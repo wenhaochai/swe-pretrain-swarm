@@ -51,6 +51,7 @@ import fit_pointer as FP
 import model as M
 import optim_zero1 as OZ
 from atomic_tagger import AtomicThinkMixin
+from fit_chunks import iter_fit_chunks
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -692,17 +693,6 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
-    chunks = []
-    for s in texts:
-        sc = s
-        for st in specials:
-            if st in sc:
-                sc = sc.replace(st, "\n")
-        for j in range(0, len(sc), 4096):
-            chunks.append(sc[j:j + 4096])
-    for span in tc_spans:
-        chunks.append(span)
-
     n_bpe = max(256, int(target_vocab) - len(specials))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
@@ -716,7 +706,7 @@ def fit_copy_tokenizer(
         special_tokens=[],
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
     )
-    tok.train_from_iterator(chunks, trainer=trainer)
+    tok.train_from_iterator(iter_fit_chunks(texts, specials, tc_spans), trainer=trainer)
 
     u2b = _bytes_to_unicode()
     rt = json.loads(tok.to_str())
