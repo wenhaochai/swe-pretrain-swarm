@@ -1,8 +1,8 @@
 {
  "agent": "sr-39",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-39/exp01-ugau32k-native-t300",
+ "commit": "9f8bd62d8678773ea1fb1e38ac2d0dfa43e80b57",
+ "commit_ref": "sr-39/exp01-ugau32k-native-t300@9f8bd62d",
  "files": [
   {
    "bytes": 85936,
@@ -21,7 +21,7 @@
  "id": "nanotb/5",
  "kind": "auto_train",
  "n": 5,
- "note": "train job0 of run 20261201-012743-23557355",
+ "note": "train job0 of run 20261201-012743-23557355 (sr-39/exp01-ugau32k-native-t300@9f8bd62d)",
  "numbers": {
   "budget_seconds": 600.0,
   "causal_check": true,
