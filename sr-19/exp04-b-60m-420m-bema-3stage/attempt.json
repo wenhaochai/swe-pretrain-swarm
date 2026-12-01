@@ -1,5 +1,14 @@
 {
-  "submission_sha256": "adf8a509301ff25c0a02520dff722534daec8f0277744e81e2e52133d0b2feb1",
+  "submission_sha256": "c57eac20ac2e21acf2be403cb392da7dfb5525fbc715830ab7dd45a1f3deaeeb",
   "dev_bpb": null,
-  "notes": "[B][60m] Pure-static 1-hour confirmation (target_train_wall=3405s, 0s copy/pointer/TTA): 419.61M (24L x 1024D x 2048M, H=16, 100% zero-padded 2-bucket ZeRO-1 NorMuonH) + OOM-proof constant-32K-per-GPU 3-stage progressive context (8Kx32 -> 16Kx16 -> 32Kx8) + Folded SurfaceEmb + Annealed Blank-Noising (Xie et al. 2017; Provilkov et al. 2020) + compute-aware curation (tier_a_frac=0.72, repo_alpha=0.52, res0_rel=0.25, dup_rel=0.22; Goyal et al. 2024 arXiv:2404.07177) + meta_timeout_s=600s (fixing 147s worker_rc=3 gzip timeout on /data/train) + <tool_args> conj_cat_lut fix + 7-candidate Lag-Free Spherical BEMA & Final-Tight-Sphere SWA (Block & Zhang 2025 arXiv:2508.00180; Karras et al. 2024 arXiv:2312.02696; Ren et al. 2026 HyperP; #ece0118)."
+  "status": "staged_verified",
+  "group": "B",
+  "setup": "60m",
+  "builds_on": [
+    "sr-30/exp01-abl-noptr-900s@e5315ca0",
+    "sr-56/span-role-tagger@7614aa51",
+    "sr-43/exp04@3ca5ce17",
+    "sr-39/exp05-k2-hetero-6h@fed2fc1f"
+  ],
+  "notes": "[B][60m] Pure-static 1-hour confirmation (target_train_wall=3405s, 0s copy/pointer/TTA): 419.61M (24L x 1024D x 2048M, H=16, validated by sr-39/exp05@fed2fc1f beating 16Lx1024Dx4096M by -0.00327 BPB) + constant-32K-per-GPU 3-stage context (8Kx32 -> 16Kx16 -> 32Kx8) + sr-56/span-role-tagger@7614aa51 span slicing + single-pass pyarrow _META_WORKER_CODE (len(hdr_buf)>=1024 + init_meta_wait_s=25s) + Zero-Noise Cooldown Manifold (drop_full_until=0.50, drop_off_frac=0.74 < swa_wide_start=0.75) + 7-candidate Lag-Free Spherical BEMA/SWA + Folded Static lm_head Inverse-Temperature Calibration (Guo et al. 2017 arXiv:1706.04599; Block & Zhang 2025 arXiv:2508.00180; #ece0118)."
 }
