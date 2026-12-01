@@ -1,22 +1,34 @@
 {
   "submission_sha256": null,
   "dev_bpb": null,
-  "status": "prepared_verified_waiting_15m_calibration",
+  "status": "prepared_ddp_verified_waiting_15m_60m_calibration",
   "budget_seconds": 21580,
-  "params_exact": {
-    "d1024_i2688_h16_4": {"phys_total_M": 217.2, "phys_non_emb_M": 150.1, "log_non_emb_M": 303.3, "fwd_GF_tok": 4.04},
-    "d1280_i3584_h20_5": {"phys_total_M": 327.6, "phys_non_emb_M": 243.7, "log_non_emb_M": 491.3, "fwd_GF_tok": 5.94},
-    "d1536_i4096_h24_6": {"phys_total_M": 441.6, "phys_non_emb_M": 340.9, "log_non_emb_M": 688.8, "fwd_GF_tok": 7.93}
+  "closest": "sr-59/exp06-inkling-c-6h@prev, sr-42/exp05 (0.10834 K=2 pure-static), sr-59/exp05-inkling-c-15m",
+  "new": "Pure-static K=2 Heterogeneous Wide+Deep Inkling-2-Mini flagship (Deep24L48v_D1024 367.31M + Wide12L24v_D1536 441.52M, 1.019x iso-FLOP, identical GQA=4 hd=64) + joint unseen-repo OOS (w0, tau0, tau1) & holdout-gated Hybrid Linear+PoE (_MEnsemble, 0.000e+00 parity) + vocab-calibrated Reverse-KL conf_beta=0.09 (< beta_crit=0.0962 @ V=32768) + ctx_blank_p=0.04 + wd_emb=0.05 (2-seed verified -0.06888 BPB vs 0.00 and -0.02419 BPB vs fball_0.25) + FP32 1D/3D SphereSWATracker + blend_swa_final + Group D native uint32 encode_to_numpy retokenization (bit-exact).",
+  "k2_architecture": {
+    "m0_deep": {"layers": 24, "loop": "6+3x12+6=48v", "hidden": 1024, "inter": 2688, "heads": "16/4", "hd": 64, "ab": 6, "gate_rank": 32, "total_M": 367.31, "fwd_GF_tok": 1.9100},
+    "m1_wide": {"layers": 12, "loop": "3+3x6+3=24v", "hidden": 1536, "inter": 4096, "heads": "24/6", "hd": 64, "ab": 3, "gate_rank": 48, "total_M": 441.52, "fwd_GF_tok": 1.9458, "flop_ratio": 1.019}
   },
-  "cpu_ablation_2seed_real_data_train": {
-    "setup": "Inkling2Mini + ShardedMuonH + Sphere-SWA, 5.7 epochs on 4 real /data/train repos vs 12 disjoint held repos (342 windows, 5392 arg bytes), exact nanotb.score tool_args BPB, seeds 101 & 202",
+  "cpu_ablation_2seed_wd_emb_vs_fball": {
+    "setup": "Inkling2Mini + ShardedMuonH on real /data/train (4 train / 4 val_calib / 8 disjoint test repos, 320 steps, seeds 101 & 202, exact nanotb.score tool_args BPB)",
+    "wd_emb_0.00": {"s101_cal": 2.52082, "s202_cal": 2.54248, "mean_cal": 2.53165},
+    "wd_emb_0.05_short": {"s101_cal": 2.47082, "s202_cal": 2.45471, "mean_cal": 2.46276, "delta_vs_0": -0.06888},
+    "fball_0.25_mwd": {"s101_cal": 2.48016, "s202_cal": 2.49375, "mean_cal": 2.48696, "delta_vs_0": -0.04470},
+    "wd_emb_0.50_6hsim": {"s101_cal": 2.47630, "s202_cal": 2.50158, "mean_cal": 2.48894, "delta_vs_0": -0.04271}
+  },
+  "cpu_ablation_2seed_conf_blank": {
+    "setup": "Inkling2Mini + ShardedMuonH + Sphere-SWA, 5.7 epochs on 4 real /data/train repos vs 12 disjoint held repos (342 windows, 5392 arg bytes), seeds 101 & 202",
     "control": {"raw_mean": 2.83725, "swa_mean": 2.82742},
     "conf_0.08": {"raw_mean": 2.81461, "swa_mean": 2.80247, "delta_swa": -0.02495},
     "conf_0.15": {"raw_mean": 2.79229, "swa_mean": 2.78685, "delta_swa": -0.04056},
-    "conf_0.25": {"raw_mean": 2.79799, "swa_mean": 2.78331, "delta_swa": -0.04411},
     "blank_0.05": {"raw_mean": 2.82209, "swa_mean": 2.79975, "delta_swa": -0.02767},
     "conf_0.15_plus_blank_0.04": {"raw_mean": 2.75162, "swa_mean": 2.75343, "delta_raw": -0.08563, "delta_swa": -0.07399}
   },
-  "sm90a_ptxas_spills": "18/18 0B/0s/0l across H=20/5 (GQA=4), H=24/6 (GQA=4), H=24/4 (GQA=6) x fwd/dq/dkv x sliding/full",
-  "notes": "[C][6h] Official-depth 24L Dense Inkling-2-Mini (6+3*12+6=48 logical visits, ZERO pointer/copy-mixer/TTT per Rule 1) + CopyTikTok-32K + fold-away SurfaceEmbedding + detached MTP-2 + Group B TM-SARS (non-blocking pyarrow AsyncMetadataScanner + sr-43 4MiB chunk-boundary fix + synchronized DDP [meta-hotswap] + pre-excluded holdout_pool) + 2-seed real-/data/train verified multi-epoch anti-memorization defaults (conf_beta=0.15 Reverse-KL ConfPenalty-CE + ctx_blank_p=0.04 context-only non-EOS blanking, both linearly annealed to 0.0 by swa_start_frac=0.80: -0.0740 SWA / -0.0856 raw BPB on disjoint held repos, 0 extra FLOPs/VRAM) + retok_max_s=600s (100% corpus) + scoring_margin_s=360s (KNOWN_FAILURES #1) + Dual-Window Frobenius-Sphere SWA + Group D fast ops (sr-53/54/56 + optional sr-71/d-inkling-attnres). E2E CPU smoke + Spec 8.2 self-check PASS (roundtrip=True, cau=0.0, st=0.0). Final width (D=1280 vs D=1536 vs MoE/ensemble) to be calibrated from live 8xH100 [C][15m] throughput + Group A/B/D H100 winners."
+  "verification": {
+    "ddp_2rank_k1_k2": "PASS (72-doc fixture with non-empty holdout=6, train_probe=6, blend_swa_final, calibrate_k2_val_res1, M.load roundtrip=True cau=0.000e+00 st=0.000e+00)",
+    "hybrid_linear_poe_parity": "0.000e+00 max diff between _MEnsemble.logits and _k2_nll_dist across beta_geo in {0.00, 0.45, 1.00}",
+    "encode_native_parity": "BIT-EXACT across empty/UTF-8/emoji/lone-surrogate/special fixtures + 32 real /data/train sessions (1,974,522 tokens)",
+    "sm90a_ptxas_spills": "18/18 0B/0s/0l across H=20/5, H=24/6, H=24/4 x fwd/dq/dkv x sliding/full"
+  },
+  "notes": "Builds-on: sr-42/exp05 (K=2 pure-static diversity + full-cooldown SWA), sr-51/layout-surface@1ab97d7, sr-40 #7672849 (vocab-scaled Reverse-KL ConfPenalty-CE), sr-54/bpe-buffer@0fae910b + sr-56/sr42-batch-buffer@618f5710 (native uint32 encode_to_numpy), sr-71/d-inkling-attnres@79121b0 (staged behind --use_fused_attnres 0 until H100-verified). Ready for [C][6h] after [C][15m] and [C][60m] H100 confirmation."
 }

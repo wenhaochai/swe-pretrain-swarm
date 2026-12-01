@@ -234,7 +234,7 @@ class SphereSWATracker:
             if k == "embed.weight" and rows is not None:
                 import lexical
                 lexical.fold_surface_into_embed(t, rows)
-            snap[k] = t.to(device="cpu", dtype=torch.bfloat16)
+            snap[k] = t.to(device="cpu", dtype=torch.bfloat16 if v.ndim == 2 else torch.float32)
             # Record exact Frobenius norm of all MuonH/AdamH 2-D matrices (excluding embed)
             if v.ndim == 2 and k != "embed.weight" and k not in self.target_norms:
                 self.target_norms[k] = float(torch.linalg.matrix_norm(v.detach().float()).item())
@@ -254,6 +254,26 @@ class SphereSWATracker:
             for s in chosen:
                 acc.add_(s[name].float())
             acc.mul_(inv_k)
+            if sphere and name in self.target_norms:
+                cur_n = float(torch.linalg.matrix_norm(acc).item())
+                if cur_n > 1e-10:
+                    acc.mul_(self.target_norms[name] / cur_n)
+            out[name] = acc
+        return out
+
+    @torch.no_grad()
+    def build_blend(
+        self,
+        sd_a: dict[str, torch.Tensor],
+        sd_b: dict[str, torch.Tensor],
+        alpha: float = 0.5,
+        sphere: bool = True,
+    ) -> dict[str, torch.Tensor]:
+        """Linear or Frobenius-sphere blend `(1 - alpha) * sd_a + alpha * sd_b`."""
+        out = {}
+        w_a, w_b = 1.0 - float(alpha), float(alpha)
+        for name in sd_a.keys():
+            acc = sd_a[name].float().mul(w_a).add_(sd_b[name].float(), alpha=w_b)
             if sphere and name in self.target_norms:
                 cur_n = float(torch.linalg.matrix_norm(acc).item())
                 if cur_n > 1e-10:

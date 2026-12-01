@@ -1228,6 +1228,102 @@ class _M:
         return out.view(B, T, -1)
 
 
+class _MEnsemble:
+    """Spec 8.2 pure-static K-member heterogeneous Inkling2Mini ensemble (stateless, causal, 0% TTA).
+
+    Computes each member's hidden states `h_k: [N, D_k]` (~67-100 MB each in BF16 on 32K windows)
+    and streams 4096-row chunks through each `lm_head` in FP32 to form exact:
+      - Linear probability mixture (`beta_geo == 0.0`): log(sum_k w_k * softmax(z_k / tau_k))
+      - Geometric / Product-of-Experts (`beta_geo == 1.0`): sum_k (w_k / tau_k) * z_k
+      - Hybrid Linear + PoE (`0 < beta_geo < 1`): (1 - beta_geo) * lp_lin + beta_geo * sum_k w_k * lp_k
+    Returns FP32 `[B, T, V]` (4.29 GB on 80 GB H100) for zero BF16 log-prob quantization loss.
+    """
+
+    def __init__(
+        self,
+        models: list[Inkling2Mini],
+        weights: list[float],
+        taus: list[float],
+        beta_geo: float,
+        tok,
+        device: torch.device,
+        context: int,
+    ):
+        self.models = models
+        w_sum = sum(max(float(w), 1e-8) for w in weights)
+        self.weights = [max(float(w), 1e-8) / w_sum for w in weights]
+        self.log_weights = [math.log(w) for w in self.weights]
+        self.inv_taus = [1.0 / max(float(t), 1e-4) for t in taus]
+        self.beta_geo = float(min(max(beta_geo, 0.0), 1.0))
+        self.tok = tok
+        self.device = device
+        self.is_copy_tok = isinstance(tok, TU.CopyTikTok)
+        self.bos_id = int(tok.bos_id) if self.is_copy_tok else None
+        self.context = int(context)
+
+    def eval(self):
+        for m in self.models:
+            m.eval()
+        return self
+
+    def tokenize(self, text: str):
+        if self.is_copy_tok:
+            return self.tok.encode(text)
+        return self.tok.encode(text, add_special_tokens=False).ids
+
+    def detokenize(self, ids):
+        if self.is_copy_tok:
+            return self.tok.decode([int(i) for i in ids])
+        return self.tok.decode([int(i) for i in ids], skip_special_tokens=False)
+
+    def token_offsets(self, text: str):
+        if self.is_copy_tok:
+            return self.tok.token_offsets(text)
+        return self.tok.encode(text, add_special_tokens=False).offsets
+
+    @torch.no_grad()
+    def logits(self, ids: torch.Tensor):
+        ids = ids.to(self.device, dtype=torch.long)
+        B, T = ids.shape
+        assert T <= self.context, f"Input length {T} exceeds context {self.context}"
+        N = B * T
+        cu, mx = doc_boundaries(ids, eos_id=self.models[0].eos_id)
+        flat_ids = ids.flatten()
+        dt = torch.bfloat16 if self.device.type == "cuda" else torch.float32
+        hs = [m.hidden(flat_ids, cu, mx).to(dt) for m in self.models]
+        Ws = [m.lm_head.weight if m.lm_head.weight.dtype == dt else m.lm_head.weight.to(dt) for m in self.models]
+        V = Ws[0].shape[0]
+        K = len(self.models)
+        out = torch.empty(N, V, dtype=torch.float32, device=self.device)
+        b_geo = self.beta_geo
+        for i in range(0, N, 4096):
+            j = min(N, i + 4096)
+            if b_geo <= 0.0:
+                z0 = (hs[0][i:j] @ Ws[0].t()).float().mul_(self.inv_taus[0])
+                lp = F.log_softmax(z0, dim=-1).add_(self.log_weights[0])
+                for k in range(1, K):
+                    zk = (hs[k][i:j] @ Ws[k].t()).float().mul_(self.inv_taus[k])
+                    lp = torch.logaddexp(lp, F.log_softmax(zk, dim=-1).add_(self.log_weights[k]))
+                out[i:j] = lp
+            elif b_geo >= 1.0:
+                acc = (hs[0][i:j] @ Ws[0].t()).float().mul_(self.weights[0] * self.inv_taus[0])
+                for k in range(1, K):
+                    acc.add_((hs[k][i:j] @ Ws[k].t()).float(), alpha=self.weights[k] * self.inv_taus[k])
+                out[i:j] = acc
+            else:
+                z0 = (hs[0][i:j] @ Ws[0].t()).float().mul_(self.inv_taus[0])
+                lp0 = F.log_softmax(z0, dim=-1)
+                lp_lin = lp0 + self.log_weights[0]
+                lp_geo = lp0 * self.weights[0]
+                for k in range(1, K):
+                    zk = (hs[k][i:j] @ Ws[k].t()).float().mul_(self.inv_taus[k])
+                    lpk = F.log_softmax(zk, dim=-1)
+                    lp_lin = torch.logaddexp(lp_lin, lpk + self.log_weights[k])
+                    lp_geo.add_(lpk, alpha=self.weights[k])
+                out[i:j] = lp_lin.mul_(1.0 - b_geo).add_(lp_geo, alpha=b_geo)
+        return out.view(B, T, V)
+
+
 @torch.no_grad()
 def _precast_eval_weights_bf16(model: Inkling2Mini):
     """Pre-casts linear weights that are unconditionally cast `.to(bf16)` during CUDA eval (bit-identical, zero cast overhead)."""
@@ -1247,6 +1343,31 @@ def _precast_eval_weights_bf16(model: Inkling2Mini):
 def load(out_dir: str, device, num_passes: int | None = None):
     dev = torch.device(device)
     cfg = json.load(open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8"))
+    ctok_path = os.path.join(out_dir, "copy_tokenizer.json")
+    if os.path.isfile(ctok_path):
+        tok = TU.CopyTikTok.load(ctok_path)
+    else:
+        from tokenizers import Tokenizer
+        tok = Tokenizer.from_file(os.path.join(out_dir, "tokenizer.json"))
+
+    if "ensemble" in cfg:
+        ens = cfg["ensemble"]
+        models, weights, taus = [], [], []
+        for entry in ens["members"]:
+            m = Inkling2Mini(entry["model"]).to(dev)
+            sd = torch.load(os.path.join(out_dir, entry["ckpt"]), map_location=dev, weights_only=True)
+            m.load_state_dict(sd)
+            m.eval()
+            if dev.type == "cuda":
+                _precast_eval_weights_bf16(m)
+            m.lm_head.requires_grad_(False)
+            models.append(m)
+            weights.append(float(entry.get("weight", 1.0)))
+            taus.append(float(entry.get("tau", 1.0)))
+        ctx = int(ens.get("seq_len", ens["members"][0]["model"]["seq_len"]))
+        beta_geo = float(ens.get("beta_geo", 0.0))
+        return _MEnsemble(models, weights, taus, beta_geo, tok, dev, ctx)
+
     model = Inkling2Mini(cfg["model"]).to(dev)
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev, weights_only=True)
     model.load_state_dict(sd)
@@ -1254,10 +1375,4 @@ def load(out_dir: str, device, num_passes: int | None = None):
     if dev.type == "cuda":
         _precast_eval_weights_bf16(model)
     model.lm_head.requires_grad_(False)
-    ctok_path = os.path.join(out_dir, "copy_tokenizer.json")
-    if os.path.isfile(ctok_path):
-        tok = TU.CopyTikTok.load(ctok_path)
-    else:
-        from tokenizers import Tokenizer
-        tok = Tokenizer.from_file(os.path.join(out_dir, "tokenizer.json"))
     return _M(model, tok, dev, cfg["model"]["seq_len"], num_passes=num_passes)
