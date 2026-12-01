@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import numpy as np
 import torch
@@ -56,7 +57,8 @@ def fixture(old_held, out):
     return sum(sizes)
 
 
-def run(control, treatment, old_held, out, reuse_panel=False, steps=320, unscaled=False):
+def run(control, treatment, old_held, out, reuse_panel=False, steps=320, unscaled=False, cutoff=None):
+    limit = ['--cutoff',str(cutoff)] if cutoff is not None else ['--steps',str(steps)]
     for f in ('codec.py','train.py','data.py'):
         assert (control/f).read_bytes()==(treatment/f).read_bytes()
     panel = old_held if reuse_panel else out
@@ -73,9 +75,14 @@ def run(control, treatment, old_held, out, reuse_panel=False, steps=320, unscale
         for first in ((False,True) if seed==53 else (True,False)):
             code = treatment if first else control
             ck = out/f'{seed}-{int(first)}'
-            subprocess.run([sys.executable,'-IB',str(code/'train.py'),'--smoke','--steps',str(steps),'--seed',str(seed),'--data',str(panel/'input'),'--out',str(ck)]+(['--control'] if unscaled else []),env=env,check=True)
+            subprocess.run([sys.executable,'-IB',str(code/'train.py'),'--smoke',*limit,'--seed',str(seed),'--data',str(panel/'input'),'--out',str(ck)]+(['--control'] if unscaled else []),env=env,check=True)
             s = json.loads((ck/'train_stats.json').read_text())
-            assert s['steps']==steps and s['input_tokens']==256*steps
+            assert s['input_tokens']==256*s['steps'] and s['seed']==seed
+            if cutoff is None:
+                assert s['steps']==steps
+            else:
+                assert abs(s['setup_s']+s['planned_loop_s']-cutoff)<1e-4
+                assert len(s['swa_steps'])==5 and s['swa_steps'][-1]==s['steps']
             if reuse_panel:
                 ref = panel/ck.name
                 assert (ck/'tokenizer.json').read_bytes()==(ref/'tokenizer.json').read_bytes()
@@ -83,14 +90,15 @@ def run(control, treatment, old_held, out, reuse_panel=False, steps=320, unscale
                 assert cfg['scale_residual_init'] is True
                 cfg['scale_residual_init'] = not unscaled
                 assert json.loads((ck/'config.json').read_text())==cfg
-                if steps==320:
+                if cutoff is None and steps==320:
                     prev = json.loads((ref/'train_stats.json').read_text())
                     assert all(prev[k]==s[k] for k in ('parameters','steps','input_tokens','seed','swa_steps'))
-            checks.append(((ck/'tokenizer.json').read_bytes(),(ck/'config.json').read_bytes(),s['parameters'],s['swa_steps']))
+            checks.append(((ck/'tokenizer.json').read_bytes(),(ck/'config.json').read_bytes(),s['parameters'],s['swa_steps'] if cutoff is None else None))
+            start = time.monotonic()
             r = score.worker(str(code),str(ck),str(panel/'held.jsonl'),0,1,str(ck/'score.json'),device=torch.device('cpu'))
             assert r['sessions']==8 and r['bytes_args']==nbytes and r['causal']['ok'] and not r['offset_failures'] and not r['roundtrip_failures']
             scores[first] = r['bits_args']/nbytes
-            print(json.dumps(dict(seed=seed,scaled=not unscaled,ffn_first=first,bpb=scores[first],bytes_args=nbytes)),flush=True)
+            print(json.dumps(dict(seed=seed,scaled=not unscaled,ffn_first=first,bpb=scores[first],bytes_args=nbytes,score_s=time.monotonic()-start)),flush=True)
         assert checks[0]==checks[1]
         print('paired delta',seed,scores[True]-scores[False],flush=True)
 
@@ -100,6 +108,8 @@ if __name__=='__main__':
     for k in ('control','treatment','old_held','out'):
         p.add_argument(k,type=Path)
     p.add_argument('--reuse-panel',action='store_true',help='old_held is an existing replication panel directory')
-    p.add_argument('--steps',type=int,default=320)
+    limit = p.add_mutually_exclusive_group()
+    limit.add_argument('--steps',type=int,default=320)
+    limit.add_argument('--cutoff',type=float)
     p.add_argument('--unscaled',action='store_true')
     run(**vars(p.parse_args()))
