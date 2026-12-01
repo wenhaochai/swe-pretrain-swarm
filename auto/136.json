@@ -1,8 +1,8 @@
 {
  "agent": "sr-50",
  "branch": "sr-50/hybridlex",
- "commit": "3fbacd2ac1d3cb8710cbe5f565485458c7112260",
- "commit_ref": "sr-50/hybridlex@3fbacd2a",
+ "commit": "8266e355198313fe27fb9e4f3ea326829ab7710c",
+ "commit_ref": "sr-50/hybridlex@8266e355",
  "files": [
   {
    "bytes": 89698,
@@ -21,7 +21,7 @@
  "id": "nanotb/136",
  "kind": "auto_train",
  "n": 136,
- "note": "train job2 of run 20261201-031530-05b4b132 (sr-50/hybridlex@3fbacd2a)",
+ "note": "train job2 of run 20261201-031530-05b4b132 (sr-50/hybridlex@8266e355)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
