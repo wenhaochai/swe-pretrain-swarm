@@ -24,6 +24,24 @@ if '--force-ema' in sys.argv:
     old_choice = 'use_ema_win = bool(val_b > 0 and bpb_ema < bpb_raw - 1e-5)'
     assert source.count(old_choice)==1
     source = source.replace(old_choice,'use_ema_win = True')
+if '--midpoint' in sys.argv:
+    sys.argv.remove('--midpoint')
+    snapshot = '                    row_nu_ema = opt.sync_fp32_to_model(use_ema=True)'
+    finalize = '                    ema_info = {'
+    assert source.count(snapshot)==source.count(finalize)==1
+    source = source.replace(snapshot, '                    raw_state = {k:v.clone() for k,v in model.state_dict().items()}\n'+snapshot)
+    # Both probes still run. Use the actual trajectory's endpoints, not diagnostic files.
+    begin = source.index('                    if use_ema_win:',source.index(snapshot))
+    end = source.index(finalize,begin)
+    source = source[:begin]+'''                    assert not args.dyn_eval and device.type=='cpu'
+                    for k,v in model.state_dict().items():
+                        if v.is_floating_point(): v.copy_(torch.lerp(raw_state[k].float(),v.float(),.5).to(v.dtype))
+                        else: assert torch.equal(raw_state[k],v)
+                    model._ws_dirty = True
+                    row_nu_final = row_nu_raw
+                    use_ema_win = False  # Custom policy, neither endpoint deployed.
+'''+source[end:]
+    source = source.replace(finalize,finalize+'\n                        "deployed_policy": "midpoint",')
 out = Path(sys.argv[1]); assert not out.exists() or not any(out.iterdir())
 sys.argv = [str(recipe/'train.py'),'--data','/data','--out',str(out),'--seed','0','--max_steps','192','--seq_len','256','--batch','2','--layers','2','--hidden','64','--heads','4','--kv_heads','4','--mlp_dim','128','--target_vocab','1024','--tok_fit_docs','20','--tok_fit_slice_toks','512','--tok_fit_max_mb','1','--prog_3stage','0','--compile','0','--ctx_warmup','64','--window_schedule','128,-1','--ptr_steps','20','--log_every','32',*sys.argv[2:]]
 __file__ = str(recipe/'train.py')
