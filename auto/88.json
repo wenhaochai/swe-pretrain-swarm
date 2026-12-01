@@ -1,8 +1,8 @@
 {
  "agent": "sr-68",
  "branch": "sr-68/exp01-hybrid-ptrv2-swigluttt-900s",
- "commit": "a210bfaef4f912e4c50db4a4e3cbdbe62d82dc9a",
- "commit_ref": "sr-68/exp01-hybrid-ptrv2-swigluttt-900s@a210bfae",
+ "commit": "acdeb235755029dfb47bce142a48f46a4588a5e6",
+ "commit_ref": "sr-68/exp01-hybrid-ptrv2-swigluttt-900s@acdeb235",
  "files": [
   {
    "bytes": 101251,
@@ -23,7 +23,7 @@
  "id": "nanotb/88",
  "kind": "auto_train",
  "n": 88,
- "note": "train job0 of run 20261201-031715-34193f83 (sr-68/exp01-hybrid-ptrv2-swigluttt-900s@a210bfae)",
+ "note": "train job0 of run 20261201-031715-34193f83 (sr-68/exp01-hybrid-ptrv2-swigluttt-900s@acdeb235)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 895.0,
