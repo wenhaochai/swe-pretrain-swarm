@@ -139,11 +139,11 @@ def parse():
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--work_match_block", type=int, default=64)
-    ap.add_argument("--tier_a_frac", type=float, default=0.75)
+    ap.add_argument("--tier_a_frac", type=float, default=0.85)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.16)
-    ap.add_argument("--res0_rel_cool", type=float, default=0.05)
-    ap.add_argument("--dup_rel", type=float, default=0.22)
+    ap.add_argument("--res0_rel", type=float, default=0.30)
+    ap.add_argument("--res0_rel_cool", type=float, default=0.08)
+    ap.add_argument("--dup_rel", type=float, default=0.28)
     ap.add_argument("--meta_timeout_s", type=float, default=110.0)
     # Exp03 Multi-Epoch Regularization (Decoupled Embed WD + Annealed Dropout)
     ap.add_argument("--embed_wd", type=float, default=0.02)
@@ -183,7 +183,7 @@ def parse():
     ap.add_argument("--upper_dyn_eval", type=int, default=1)
     ap.add_argument("--head_3ts_dyn", type=int, default=1)
     ap.add_argument("--fit_pointer", type=int, default=1)
-    ap.add_argument("--ptr_fit_docs", type=int, default=80)
+    ap.add_argument("--ptr_fit_docs", type=int, default=96)
     ap.add_argument(
         "--ensemble_spec",
         type=str,
