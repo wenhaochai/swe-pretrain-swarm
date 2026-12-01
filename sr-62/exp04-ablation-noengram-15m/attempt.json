@@ -1,25 +1,6 @@
 {
-  "engram": 0,
-  "files_sha256": {
-    "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
-    "data_pipeline.py": "0c7efefe8fbabd6606c81f8c3663772763b2214d0b93f8ff52be108e4387123b",
-    "lexical.py": "1b9b64f3bed1ec28625410ff9ee7453494debb7821e861544b11309e3b86a0bd",
-    "model.py": "cf5e0efc3565accdbfefaced057e88964cc7f017066c18e1d709e7dc6abf4612",
-    "train.py": "f0464eef7f511c028859abf7be893a7d6304e504fdabca960aee66d93e9c9de1"
-  },
-  "stage": "[C][15m]",
-  "status": "staged_verified_v2",
-  "tarball": "exp04_ablation_noengram.tar.gz",
-  "tarball_bytes": 59166,
-  "tarball_sha256": "9a294494125e2c08361b141ab6e3b3d8eec681ebc7fc389ffe4dfd8de14d1c41",
-  "target_wall_seconds": 900,
-  "test_time_adaptation": false,
-  "upgrades_v2": [
-    "train-only lossless recurring system-body macro tokens (auto/171 sr-53)",
-    "Directed +1 Positive-PMI randomized SVD init rank=64 on private slice 0:r with CUDA accel (sr-57 #1ef4f49, sr-51)",
-    "Budget-invariant WSD LR-integral contracting Frobenius-Ball Muon WD fball_final_scale=0.85 + embed/engram WD anneal + final-sphere SWA/BEMA fix (sr-57 #1ef4f49)",
-    "Group D PyArrow PackedBytes SourceDecoder (3.62x bit-exact, sr-54) + threaded tiktoken encode_to_numpy (1.22x bit-exact)",
-    "TM-SARS within-repo mean_q inversion bug fix (preserves res0_rel on singleton/all-unresolved repos)",
-    "judge fast-queue budget.json without hard-kill cap on 15m (target_total_wall=880s, score_reserve=95s)"
-  ]
+  "submission_sha256": "946956a64c676a8f2e7395f683bcb3765f489c58f83e12791f221362026e2b57",
+  "dev_bpb": null,
+  "status": "staged_post_job2",
+  "notes": "[C][15m] Exact 1-line matched control (--engram 0) vs exp04-engram-inkling2-15m (--engram 1), identical PMI-SVD rank=192 + FBall(0.85) + Group B/D stack."
 }

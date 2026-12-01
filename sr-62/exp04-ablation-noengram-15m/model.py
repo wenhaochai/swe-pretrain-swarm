@@ -155,6 +155,7 @@ class CopyTikTok:
             pb[idx] = body.encode("utf-8")
         self._header_ids = self._enc.encode(SYSTEM_HEADER, allowed_special="all")
         self.pb = pb
+        self._single_str = [b.decode("utf-8", errors="replace") for b in pb]
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
         for idx, b in enumerate(pb):
@@ -205,6 +206,8 @@ class CopyTikTok:
         return [p + t for p, t in zip(pref, tails)]
 
     def decode(self, ids) -> str:
+        if len(ids) == 1:
+            return self._single_str[int(ids[0])]
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 

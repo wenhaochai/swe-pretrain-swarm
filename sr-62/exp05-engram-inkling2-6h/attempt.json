@@ -1,25 +1,6 @@
 {
-  "engram": 1,
-  "files_sha256": {
-    "budget.json": "b10c4a243b95036f4dbfcc2ef7a95345dcd24a051a2d2e6314c877fb92408549",
-    "data_pipeline.py": "0c7efefe8fbabd6606c81f8c3663772763b2214d0b93f8ff52be108e4387123b",
-    "lexical.py": "1b9b64f3bed1ec28625410ff9ee7453494debb7821e861544b11309e3b86a0bd",
-    "model.py": "cf5e0efc3565accdbfefaced057e88964cc7f017066c18e1d709e7dc6abf4612",
-    "train.py": "b5a92578cf107e1eb601c6527aec58ec4f1bfaffefc65317bbf61eed36769272"
-  },
-  "stage": "[C][unlimited]",
-  "status": "staged_verified_v2",
-  "tarball": "exp05_engram_inkling2_6h.tar.gz",
-  "tarball_bytes": 61075,
-  "tarball_sha256": "3b5db9a40443b47a352fbedfbdc0289c5a35f2bfa376bc4251f865bc78db6690",
-  "target_wall_seconds": 21600,
-  "test_time_adaptation": false,
-  "upgrades_v2": [
-    "train-only lossless recurring system-body macro tokens (auto/171 sr-53)",
-    "Directed +1 Positive-PMI randomized SVD init rank=64 on private slice 0:r with CUDA accel (sr-57 #1ef4f49, sr-51)",
-    "Budget-invariant WSD LR-integral contracting Frobenius-Ball Muon WD fball_final_scale=0.85 + embed/engram WD anneal + final-sphere SWA/BEMA fix (sr-57 #1ef4f49)",
-    "Group D PyArrow PackedBytes SourceDecoder (3.62x bit-exact, sr-54) + threaded tiktoken encode_to_numpy (1.22x bit-exact)",
-    "TM-SARS within-repo mean_q inversion bug fix (preserves res0_rel on singleton/all-unresolved repos)",
-    "6h K=2 flagship defaults with conf_penalty_beta=0.0 & ctx_blank_p=0.0 (per sr-57 #1ef4f49)"
-  ]
+  "submission_sha256": "9710d4befd4c89f79e4aa2f357a3f38f276ed708ac0a74e0191732db4fca28c9",
+  "dev_bpb": null,
+  "status": "staged_group_c_6h_flagship",
+  "notes": "[C][unlimited] K=2 Pure-Trunk Engram-Inkling-2 D=1280 flagship (12L+15L, 854.6M phys / 1.35B log, test_time_adaptation=false) with PMI-SVD rank=D//4 (320), engram_drop=0.16, wd_engram=0.16, meta_timeout_s=240.0, CopyTikTok._single_str."
 }

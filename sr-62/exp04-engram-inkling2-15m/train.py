@@ -10,7 +10,7 @@
     (`ctx_warmup=256`, `sr-44`), exact 5:1 attention-area work-matched `StageLoader`.
   - Loss & Optim: Streaming zero-one-hot `IndexedChunkedCE` (`sr-53`, 268 MB peak grad buffer), detached
     training-only `TF-MTP-2`, `EngramMuonH` (`MuonH` + `AdamH` with `beta2: 0.95->0.985` + fused `AdamW`
-    `wd_emb=0.05, wd_engram=0.08, lr_engram=1.5x`), `1 - sqrt` D2Z WSD cooldown, annealed dropout,
+    `wd_emb=0.05, wd_engram=0.16, lr_engram=1.5x`), `1 - sqrt` D2Z WSD cooldown, annealed dropout,
     Multi-Horizon Frobenius-Spherical SWA + BEMA gated on strictly unseen-repo `val_res1` (+ `train_res1` mem-gap).
 """
 import os
@@ -109,8 +109,8 @@ def parse():
     ap.add_argument("--engram_lr_mult", type=float, default=1.5)
     ap.add_argument("--lr_mult", type=float, default=1.0)
     ap.add_argument("--wd_emb", type=float, default=0.05)
-    ap.add_argument("--wd_engram", type=float, default=0.08)
-    ap.add_argument("--pmi_rank", type=int, default=64, help="Directed +1 Positive-PMI SVD init rank (<= D//8)")
+    ap.add_argument("--wd_engram", type=float, default=0.16)
+    ap.add_argument("--pmi_rank", type=int, default=192, help="Directed +1 Positive-PMI SVD init rank (<= D//4)")
     ap.add_argument("--fball_final_scale", type=float, default=0.85, help="LR-integral Frobenius-Ball Muon final scale (1.0=off)")
     ap.add_argument("--beta1", type=float, default=0.9)
     ap.add_argument("--beta2_start", type=float, default=0.95)
@@ -123,7 +123,7 @@ def parse():
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--emb_drop", type=float, default=0.04)
     ap.add_argument("--mlp_drop", type=float, default=0.04)
-    ap.add_argument("--engram_drop", type=float, default=0.08)
+    ap.add_argument("--engram_drop", type=float, default=0.16)
     # 9-category loss weights + TF-MTP-2 + CE chunk
     ap.add_argument("--w_tool", type=float, default=0.30)
     ap.add_argument("--w_sys", type=float, default=0.15)
@@ -294,7 +294,7 @@ class EngramMuonH:
         eps: float = 1e-12,
         max_grad_norm: float = 1.0,
         wd_emb: float = 0.05,
-        wd_engram: float = 0.08,
+        wd_engram: float = 0.16,
         engram_lr_mult: float = 1.5,
     ):
         self.m = float(momentum)
@@ -894,9 +894,9 @@ def train_single_model(
             ctok.pb, canon_lut, specials=all_specials
         ).to(device)
 
-    # Directed +1 Positive-PMI SVD init on private slice 0..r (<= D//8 <= D//2), strictly on non-holdout train docs
+    # Directed +1 Positive-PMI SVD init on private slice 0..r (<= D//4 <= D//2), strictly on non-holdout train docs
     if rank == 0 and int(args.pmi_rank) > 0:
-        pmi_r_eff = min(int(args.pmi_rank), cfg["hidden"] // 8)
+        pmi_r_eff = min(int(args.pmi_rank), cfg["hidden"] // 4)
         if pmi_r_eff > 0:
             holdout_set = set(np.flatnonzero(plan.is_excl).tolist())
             pairs = lexical.sample_directed_pairs_from_corpus(
@@ -938,6 +938,7 @@ def train_single_model(
     if args.compile and device.type == "cuda":
         try:
             torch._dynamo.config.recompile_limit = 64
+            torch._dynamo.config.cache_size_limit = 64
         except Exception:
             pass
         M.compile_blocks()
