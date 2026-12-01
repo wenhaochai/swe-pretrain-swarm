@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "b34a54505e203f45e6864ed847d29ffc8b50f8c85e4139b4f1acfaf86e8e55c0",
+  "builds_on": "sr-45/rival-margin@9945af1",
+  "inspired_by": "sr-35/exp05-k2-hetero-surf-swa-wolpert-ptrv2-swigluttt-rc2@efd3c8c",
+  "literature_issue": "b5ee9d7",
+  "status": "exact_cpu_extraction_speedup_no_gpu",
+  "new": "Pure arithmetic log1p, age penalty and age feature tables, query-level breadth/progress hoisting, and local extension for unusually long inputs. No packed keys, data-derived constants, shortlist changes or changes to fitted residual.",
+  "result": "Same positions, ordered candidate IDs and float32 feature arrays on 164938 rows, 42 long TRAIN windows, both passes; 15 designed lengths, 505 prefix cuts, EOS isolation, and 32774-token extended-window case. Two pooled alternating-order CPU extraction passes: 9.943 -> 8.656 s (-12.94%) and 10.828 -> 9.608 s (-11.27%). Both clear the 3% threshold. Not a scoring-wall or quality measurement; import startup and neural execution are not included.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
