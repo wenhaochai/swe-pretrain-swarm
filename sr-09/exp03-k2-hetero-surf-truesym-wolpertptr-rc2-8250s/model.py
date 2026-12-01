@@ -1333,6 +1333,7 @@ class MHGAU(nn.Module):
         log_pos=None, sink_local=None,
         bf16_layer_views=None, w_ve_all_leaf=None,
         return_last_mlp_inputs: bool = False,
+        return_mid_hidden: bool = False,
     ):
         use_bf16 = (
             ids_flat.is_cuda
@@ -1352,6 +1353,8 @@ class MHGAU(nn.Module):
         hc = int(self.c.get("hc_mult", 4))
 
         L = len(self.layers)
+        mid_idx = max(0, (L // 2) - 1) if (return_mid_hidden and L > 0) else -1
+        h_mid_out = None
         use_triton_fast = (
             L > 0
             and TK._use_triton(raw)
@@ -1464,11 +1467,18 @@ class MHGAU(nn.Module):
                     o_mlp = F.dropout(o_mlp, p=dp, training=True)
                 h_streams = end_fn(h_mid, o_mlp, ffn_post, ffn_comb)
                 pre_mix = ffn_pre
+                if i == mid_idx:
+                    x_mid = (pre_mix.unsqueeze(-1) * h_streams.float()).sum(dim=1)
+                    h_mid_out = F.rms_norm(x_mid, (x_mid.shape[-1],), eps=self.c["eps"]).to(dt)
 
             x_final = (pre_mix.unsqueeze(-1) * h_streams.float()).sum(dim=1).to(dt)
             h_out_final = TK.fused_rms_norm(x_final, self.norm, self.c["eps"])
+            if return_last_mlp_inputs and return_mid_hidden:
+                return (h_out_final, *last_mlp_aux, h_mid_out)
             if return_last_mlp_inputs:
                 return (h_out_final, *last_mlp_aux)
+            if return_mid_hidden:
+                return (h_out_final, h_mid_out)
             return h_out_final
 
         x0 = rms_norm(raw, self.emb_norm, self.c["eps"])
@@ -1493,10 +1503,17 @@ class MHGAU(nn.Module):
                 )
             if i < n_enc:
                 skips.append(x_in)
+            if i == mid_idx:
+                x_mid = (pre_mix.unsqueeze(-1) * h_streams.float()).sum(dim=1)
+                h_mid_out = F.rms_norm(x_mid, (x_mid.shape[-1],), eps=self.c["eps"]).to(dt)
         x_final = (pre_mix.unsqueeze(-1) * h_streams.float()).sum(dim=1).to(dt)
         h_out_final = rms_norm(x_final, self.norm, self.c["eps"])
+        if return_last_mlp_inputs and return_mid_hidden:
+            return (h_out_final, *last_mlp_aux, h_mid_out)
         if return_last_mlp_inputs:
             return (h_out_final, *last_mlp_aux)
+        if return_mid_hidden:
+            return (h_out_final, h_mid_out)
         return h_out_final
 
 
@@ -2197,6 +2214,16 @@ def swiglu_head_dyn_logits(
     return h_adapted, out
 
 
+def blend_mid_final_ptr(h_final: torch.Tensor, h_mid) -> torch.Tensor:
+    """Fuses mid-network induction (`L//2 - 1`) and final semantic (`L - 1`) representations at unit RMS."""
+    if h_mid is None:
+        return h_final
+    d = h_final.shape[-1]
+    nf = F.rms_norm(h_final.float(), (d,))
+    nm = F.rms_norm(h_mid.float(), (d,))
+    return ((nf + nm) * 0.7071067811865475).to(h_final.dtype)
+
+
 def forward_single_seq_dyn(
     model: MHGAU,
     ids_1d: torch.Tensor,
@@ -2212,6 +2239,7 @@ def forward_single_seq_dyn(
     dyn_cfg: dict,
     head_fisher=None,
     bij_lut=None,
+    return_ptr_hidden: bool = False,
 ):
     """Unified single-sequence causal TTA dispatcher returning `(h_for_ptr [T, D], logits [T, V])`."""
     w_think_ident = float(dyn_cfg.get("w_think_ident", 0.12))
@@ -2220,9 +2248,17 @@ def forward_single_seq_dyn(
     eta_mlp = float(dyn_cfg.get("eta_mlp", 0.0))
     is_cuda = ids_1d.is_cuda
     if eta_mlp > 0.0 and len(model.layers) > 0:
-        h_static, h_mlp, alpha_mlp, base_skip = model.hidden(
-            ids_1d, cos, sin, dk, cu, max_seqlen, log_pos=lp, sink_local=sl, return_last_mlp_inputs=True
-        )
+        if return_ptr_hidden:
+            h_static, h_mlp, alpha_mlp, base_skip, h_mid = model.hidden(
+                ids_1d, cos, sin, dk, cu, max_seqlen, log_pos=lp, sink_local=sl,
+                return_last_mlp_inputs=True, return_mid_hidden=True,
+            )
+            h_ptr = blend_mid_final_ptr(h_static, h_mid)
+        else:
+            h_static, h_mlp, alpha_mlp, base_skip = model.hidden(
+                ids_1d, cos, sin, dk, cu, max_seqlen, log_pos=lp, sink_local=sl, return_last_mlp_inputs=True
+            )
+            h_ptr = h_static
         prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if is_cuda else False
         if is_cuda:
             torch.backends.cuda.matmul.allow_tf32 = False
@@ -2234,8 +2270,15 @@ def forward_single_seq_dyn(
         finally:
             if is_cuda:
                 torch.backends.cuda.matmul.allow_tf32 = prev_tf32
-        return h_static, logits_out
-    h_static = model.hidden(ids_1d, cos, sin, dk, cu, max_seqlen, log_pos=lp, sink_local=sl)
+        return h_ptr, logits_out
+    if return_ptr_hidden and len(model.layers) > 0:
+        h_static, h_mid = model.hidden(
+            ids_1d, cos, sin, dk, cu, max_seqlen, log_pos=lp, sink_local=sl, return_mid_hidden=True
+        )
+        h_ptr = blend_mid_final_ptr(h_static, h_mid)
+    else:
+        h_static = model.hidden(ids_1d, cos, sin, dk, cu, max_seqlen, log_pos=lp, sink_local=sl)
+        h_ptr = h_static
     Wh0 = model.lm_head.weight.detach().float()
     prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if is_cuda else False
     if is_cuda:
@@ -2247,7 +2290,7 @@ def forward_single_seq_dyn(
     finally:
         if is_cuda:
             torch.backends.cuda.matmul.allow_tf32 = prev_tf32
-    return h_static, logits_out
+    return h_ptr, logits_out
 
 
 def fuse_ptr_hidden(h0: torch.Tensor, h1=None, ptr_dual_hidden: bool = False) -> torch.Tensor:
@@ -2408,13 +2451,22 @@ class _M:
                 h_r, out_r = forward_single_seq_dyn(
                     self.model, ids_r_1d, ids_r_list, cos_r, sin_r, dk_r, cu_r, max(1, T),
                     lp_r, sl_r, self._role_tbl, self.dyn_cfg, head_fisher=self.head_fisher, bij_lut=self._bij_lut,
+                    return_ptr_hidden=use_ptr,
                 )
             else:
-                h_r = self.model.hidden(ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r)
-                W = self.model.lm_head.weight.to(h_r.dtype)
+                if use_ptr and len(self.model.layers) > 0:
+                    h_st, h_mid_r = self.model.hidden(
+                        ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r,
+                        return_mid_hidden=True,
+                    )
+                    h_r = blend_mid_final_ptr(h_st, h_mid_r)
+                else:
+                    h_st = self.model.hidden(ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r)
+                    h_r = h_st
+                W = self.model.lm_head.weight.to(h_st.dtype)
                 out_r = torch.empty((T, V), dtype=torch.float32, device=self.device)
                 for a in range(0, T, 4096):
-                    out_r[a:a + 4096] = (h_r[a:a + 4096] @ W.t()).float()
+                    out_r[a:a + 4096] = (h_st[a:a + 4096] @ W.t()).float()
 
             h_b1 = None
             if use_b1 and T > 0:
@@ -2422,10 +2474,12 @@ class _M:
                 sin_b1 = self._rope_b1[1].index_select(0, pos_r)
                 log_1m = math.log(max(1e-8, 1.0 - self.alpha_b1))
                 log_a = math.log(max(1e-8, self.alpha_b1))
+                need_ptr_b1 = use_ptr and self.ptr_dual_hidden
                 if use_dyn_b1:
                     h_b1, out_b1 = forward_single_seq_dyn(
                         self.model_b1, ids_r_1d, ids_r_list, cos_b1, sin_b1, dk_r, cu_r, max(1, T),
                         lp_r, sl_r, self._role_tbl, self.dyn_cfg_b1, head_fisher=self.head_fisher_b1, bij_lut=self._bij_lut,
+                        return_ptr_hidden=need_ptr_b1,
                     )
                     for a in range(0, T, 4096):
                         b = min(a + 4096, T)
@@ -2434,12 +2488,22 @@ class _M:
                         out_r[a:b] = torch.logaddexp(lp_m, lp_1)
                     del out_b1
                 else:
-                    h_b1 = self.model_b1.hidden(ids_r_1d, cos_b1, sin_b1, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r)
-                    W1 = self.model_b1.lm_head.weight.to(h_b1.dtype)
+                    if need_ptr_b1 and len(self.model_b1.layers) > 0:
+                        h_st1, h_mid1 = self.model_b1.hidden(
+                            ids_r_1d, cos_b1, sin_b1, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r,
+                            return_mid_hidden=True,
+                        )
+                        h_b1 = blend_mid_final_ptr(h_st1, h_mid1)
+                    else:
+                        h_st1 = self.model_b1.hidden(
+                            ids_r_1d, cos_b1, sin_b1, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r
+                        )
+                        h_b1 = h_st1
+                    W1 = self.model_b1.lm_head.weight.to(h_st1.dtype)
                     for a in range(0, T, 4096):
                         b = min(a + 4096, T)
                         lp_m = torch.log_softmax(out_r[a:b], dim=-1) + log_1m
-                        lp_1 = torch.log_softmax((h_b1[a:b] @ W1.t()).float(), dim=-1) + log_a
+                        lp_1 = torch.log_softmax((h_st1[a:b] @ W1.t()).float(), dim=-1) + log_a
                         out_r[a:b] = torch.logaddexp(lp_m, lp_1)
 
             if use_ptr and T > 0:

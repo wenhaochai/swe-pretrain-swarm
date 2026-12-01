@@ -637,17 +637,21 @@ class ShardedSplitMuonH:
         return sd
 
     @torch.no_grad()
-    def sync_fp32_to_model(self, use_lawa: bool = True, fold_surface: bool = False):
-        """Gathers sharded FP32 master (or Extrinsic Spherical Fréchet LAWA tail-averaged) weights into `model`."""
+    def sync_fp32_to_model(
+        self, use_lawa: bool = True, fold_surface: bool = False, lawa_blend: float = 1.0, raw_adam_ref=None
+    ):
+        """Gathers sharded FP32 master (or Extrinsic Spherical Fréchet LAWA chord-blended) weights into `model`."""
         use_dist = dist.is_initialized() and self.world > 1
-        apply_lawa = bool(use_lawa and self.use_lawa and self.lawa_k > 0)
+        blend = float(lawa_blend) if (use_lawa and self.use_lawa and self.lawa_k > 0) else 0.0
+        apply_lawa = blend > 0.0
 
         for key, idx in self.groups.items():
             cnt = len(idx)
             if apply_lawa:
                 pn = torch.linalg.matrix_norm(self.P_sh[key], keepdim=True)
-                en = torch.linalg.matrix_norm(self.lawa_P_sh[key], keepdim=True).clamp(min=1e-12)
-                sh_src = (self.lawa_P_sh[key] * (pn / en)).contiguous()
+                src_sh = self.lawa_P_sh[key] if blend >= 0.999999 else torch.lerp(self.P_sh[key], self.lawa_P_sh[key], blend)
+                en = torch.linalg.matrix_norm(src_sh, keepdim=True).clamp(min=1e-12)
+                sh_src = (src_sh * (pn / en)).contiguous()
             else:
                 sh_src = self.P_sh[key]
             if use_dist:
@@ -671,9 +675,10 @@ class ShardedSplitMuonH:
                 full_lawa_h = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
                 dist.all_gather_into_tensor(full_lawa_h, self.lawa_head_sh)
                 lh = full_lawa_h[:V]
+                src_h = lh if blend >= 0.999999 else torch.lerp(ref_head, lh, blend)
                 pn_h = torch.linalg.matrix_norm(ref_head)
-                en_h = torch.linalg.matrix_norm(lh).clamp(min=1e-12)
-                self.head.copy_(lh * (pn_h / en_h))
+                en_h = torch.linalg.matrix_norm(src_h).clamp(min=1e-12)
+                self.head.copy_(src_h * (pn_h / en_h))
             else:
                 self.head.copy_(ref_head)
             nu_row_sh = self.h_nu_sh.mean(dim=-1).contiguous()
@@ -684,16 +689,24 @@ class ShardedSplitMuonH:
             ref_head = self.head_sh[:V]
             if apply_lawa:
                 lh = self.lawa_head_sh[:V]
+                src_h = lh if blend >= 0.999999 else torch.lerp(ref_head, lh, blend)
                 pn_h = torch.linalg.matrix_norm(ref_head)
-                en_h = torch.linalg.matrix_norm(lh).clamp(min=1e-12)
-                self.head.copy_(lh * (pn_h / en_h))
+                en_h = torch.linalg.matrix_norm(src_h).clamp(min=1e-12)
+                self.head.copy_(src_h * (pn_h / en_h))
             else:
                 self.head.copy_(ref_head)
             row_nu = self.h_nu_sh[:V].mean(dim=-1).clone()
 
         if apply_lawa:
-            for p, lp in zip(self.adam_params, self.lawa_adam):
-                p.copy_(lp.to(p.dtype))
+            if blend >= 0.999999 or raw_adam_ref is None:
+                for p, lp in zip(self.adam_params, self.lawa_adam):
+                    p.copy_(lp.to(p.dtype))
+            else:
+                for p, ra, lp in zip(self.adam_params, raw_adam_ref, self.lawa_adam):
+                    p.copy_(torch.lerp(ra, lp, blend).to(p.dtype))
+        elif raw_adam_ref is not None:
+            for p, ra in zip(self.adam_params, raw_adam_ref):
+                p.copy_(ra.to(p.dtype))
         if fold_surface and hasattr(self.model, "fold_surface_into_embed_"):
             self.model.fold_surface_into_embed_()
 

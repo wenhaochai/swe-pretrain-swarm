@@ -63,14 +63,22 @@ def _compute_doc_eval_features(
         h_main, logits_main = M.forward_single_seq_dyn(
             model, ids, ids_list, cos, sin, dk, cu, max(1, T), lp, sl,
             role_tbl, dyn_cfg, head_fisher=head_fisher, bij_lut=bij_lut,
+            return_ptr_hidden=True,
         )
         h_main = h_main.detach()
     else:
-        h_main = model.hidden(ids, cos, sin, dk, cu, max(1, T), log_pos=lp, sink_local=sl).detach()
-        W = model.lm_head.weight.to(h_main.dtype)
+        if len(model.layers) > 0:
+            h_st, h_mid = model.hidden(
+                ids, cos, sin, dk, cu, max(1, T), log_pos=lp, sink_local=sl, return_mid_hidden=True
+            )
+            h_main = M.blend_mid_final_ptr(h_st.detach(), h_mid.detach())
+        else:
+            h_st = model.hidden(ids, cos, sin, dk, cu, max(1, T), log_pos=lp, sink_local=sl)
+            h_main = h_st.detach()
+        W = model.lm_head.weight.to(h_st.dtype)
         logits_main = torch.empty((T, W.shape[0]), dtype=torch.float32, device=ids.device)
         for a in range(0, T, 4096):
-            logits_main[a : a + 4096] = (h_main[a : a + 4096] @ W.t()).float()
+            logits_main[a : a + 4096] = (h_st[a : a + 4096] @ W.t()).float()
 
     h_b1 = None
     if model_b1 is not None and alpha_b1 > 0.0:
@@ -88,6 +96,7 @@ def _compute_doc_eval_features(
             h_b1, logits_b1 = M.forward_single_seq_dyn(
                 model_b1, ids, ids_list, cos_b1, sin_b1, dk, cu, max(1, T), lp, sl,
                 role_tbl, dyn_cfg_b1, head_fisher=head_fisher_b1, bij_lut=bij_lut,
+                return_ptr_hidden=ptr_dual_hidden,
             )
             h_b1 = h_b1.detach()
             for a in range(0, T, 4096):
@@ -97,12 +106,19 @@ def _compute_doc_eval_features(
                 logits_main[a:b] = torch.logaddexp(lp_m, lp_1)
             del logits_b1
         else:
-            h_b1 = model_b1.hidden(ids, cos_b1, sin_b1, dk, cu, max(1, T), log_pos=lp, sink_local=sl).detach()
-            W1 = model_b1.lm_head.weight.to(h_b1.dtype)
+            if ptr_dual_hidden and len(model_b1.layers) > 0:
+                h_st1, h_mid1 = model_b1.hidden(
+                    ids, cos_b1, sin_b1, dk, cu, max(1, T), log_pos=lp, sink_local=sl, return_mid_hidden=True
+                )
+                h_b1 = M.blend_mid_final_ptr(h_st1.detach(), h_mid1.detach())
+            else:
+                h_st1 = model_b1.hidden(ids, cos_b1, sin_b1, dk, cu, max(1, T), log_pos=lp, sink_local=sl)
+                h_b1 = h_st1.detach()
+            W1 = model_b1.lm_head.weight.to(h_st1.dtype)
             for a in range(0, T, 4096):
                 b = min(a + 4096, T)
                 lp_m = torch.log_softmax(logits_main[a:b], dim=-1) + log_1m
-                lp_1 = torch.log_softmax((h_b1[a:b] @ W1.t()).float(), dim=-1) + log_a
+                lp_1 = torch.log_softmax((h_st1[a:b] @ W1.t()).float(), dim=-1) + log_a
                 logits_main[a:b] = torch.logaddexp(lp_m, lp_1)
 
     h_ptr = M.fuse_ptr_hidden(h_main, h_b1, ptr_dual_hidden=ptr_dual_hidden)
@@ -155,7 +171,7 @@ def _extract_doc_window_record(
         pos_tc_t = call_positions(ids_t, enter_tc, leave_tc, eot_id, eos_id)
         pos_tc_np = pos_tc_t.detach().cpu().numpy()
     else:
-        pos_tc_np = np.flatnonzero((tags_np == 5) | (tags_np == 6) | (tags_np == 7))
+        pos_tc_np = np.flatnonzero((tags_np == 5) | (tags_np == 6) | (tags_np == 7) | (tags_np == 9))
         pos_tc_t = torch.from_numpy(pos_tc_np).to(device=device, dtype=torch.long)
     # Valid next-token targets exist up to len(ids_np) - 2
     valid_m = pos_tc_np < (len(ids_np) - 1)
@@ -164,7 +180,7 @@ def _extract_doc_window_record(
         return None
     pos_tc_t = torch.from_numpy(pos_tc_np).to(device=device, dtype=torch.long)
     tc_tags = tags_np[pos_tc_np]
-    arg_sub = np.flatnonzero((tc_tags == 6) | (tc_tags == 7))
+    arg_sub = np.flatnonzero((tc_tags == 6) | (tc_tags == 7) | (tc_tags == 9))
 
     zones_t = torch.from_numpy(zones_np).to(device=device, dtype=torch.long)
     h_ptr, lm_m = _compute_doc_eval_features(

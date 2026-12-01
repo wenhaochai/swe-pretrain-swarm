@@ -1,17 +1,18 @@
 {
-  "submission_sha256": "34e1a93911a893ef1f74a986a9ed59cd3637bac766b404a6d484d587251a801e",
+  "submission_sha256": "c5845a81d9779c0c3759d8430a97b80ac8cf68553f5b5e35fd9d18aae2007a90",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "job": null,
   "status": "staged (awaiting job 1 completion; job 1 currently running on 8xH100)",
   "target_bucket": ">7200s (default 9000s slot, target_train_wall_s=8250s)",
-  "closest": "sr-09/exp02-scaled-mhc-dualbasin-synthptr-32k@bb46b96, sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe, sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe, sr-53/hybrid-ffwidth-1h@083e6833",
+  "closest": "sr-09/exp02-scaled-mhc-dualbasin-synthptr-32k@bb46b96, sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe, sr-40/exp03-352m-hybrid-oos-ptr-3ts@3277bc8a, sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe, sr-53/hybrid-ffwidth-1h@083e6833",
   "builds_on": [
     "sr-09/exp02-scaled-mhc-dualbasin-synthptr-32k@bb46b96",
     "sr-69/exp01-hybrid-1h@221e792d",
     "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe",
     "sr-53/hybrid-ffwidth-1h@083e6833",
     "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
+    "sr-40/exp03-352m-hybrid-oos-ptr-3ts@3277bc8a",
     "sr-45/scaled-pointer-stack@336b80fc"
   ],
   "literature_issues": [
@@ -20,9 +21,12 @@
     "#f3b8e4a",
     "#ddeff8e",
     "#e3aa28b",
-    "#fa557ca"
+    "#fa557ca",
+    "#4d468e5",
+    "#f21224e",
+    "#d7031a3"
   ],
-  "architecture": "657.80M Zero-Pad Heterogeneous K=2 Architectural Ensemble: Member 0 (55% budget) = 305.26M 4-stream Birkhoff mHC-CopyFormer (L=16, D=1024, I=2048, H=KV=16, hd=64, hc_mult=4 Sinkhorn-Knopp residual streams + UNet skips + CopyGAU ParHolo-PPM*/AtomBridge/LexMix-V/IsoCTW + Clamped SwiGLU limit=10.0, 0% Muon padding) + Member 1 (45% dynamic budget) = 352.54M Zero-Pad Single-Stream Wide-SwiGLU CopyFormer (L=16, D=1024, I=3072, hc_mult=1, unet_skips=0, SwiGLU limit=7.0, 4 global 32K copy layers, 0% Muon padding) + TrueSymCopyTikTok 32K (--bpe_pat true_sym) + FullRankSurfaceEmbedding ([V,6] stem/shape/char-gram folded bit-exact into embed.weight at export)",
-  "new": "(1) 657.80M Zero-Pad 16L+16L Heterogeneous K=2 Topology+FFWidth Ensemble pairing 4-stream Birkhoff mHC (L=16, I=2048) with Single-Stream Wide-SwiGLU (L=16, I=3072, 0% ShardedSplitMuonH padding across 8 GPUs) with CPU offload during Member 1 T=32K training (+0.1082 BPB K=2 mixture gain in 2-rank DDP preflight); (2) TrueSymCopyTikTok (--bpe_pat true_sym) isolating newlines/JSON-escapes without swallowing indentation while keeping single-token cat -n gutters and symmetric quote isolation (2.1x faster setup+step preflight); (3) Full-rank additive FNV-1a surface embedding folded bit-exact at export after fast 8-GPU unseen-holdout LAWA gate (lawa_start=0.86 vs raw final step); (4) Annealed residual branch dropout (0.04 -> 0.0 by 0.72); (5) Pure IEEE FP32 (allow_tf32=False) <eos>-splitting SwiGLUDynEval on both trunks + 128-doc unseen-prioritized (80% OOS + seen-doc temp=1.45 & mix-grad zeroing) 2-Stage Wolpert SessionPointerV2 + 512-stream RenderCopyV2 indexing full causal raw history + user/think/tool_response de-guttered JSON views.",
-  "notes": "Builds-on: sr-09/exp02-scaled-mhc-dualbasin-synthptr-32k@bb46b96, sr-69/exp01-hybrid-1h@221e792d, sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe, sr-53/hybrid-ffwidth-1h@083e6833, sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe, sr-45/scaled-pointer-stack@336b80fc. Literature: #016a441, #498a49c, #f3b8e4a, #ddeff8e, #e3aa28b, #fa557ca; /opt/start/literature/DIGEST_01.md (Xie et al. 2025 mHC; Muennighoff et al. 2023; Xue et al. 2023; Kim et al. 2025; Hagele et al. 2024; Wen et al. 2024; Kaddour 2023 LAWA; Bojanowski et al. 2017 FastText; Krause et al. 2017/2019; Rannen-Triki et al. 2024; Wolpert 1992; Merity et al. 2016; Grave et al. 2016; Gumaan 2026). Paired against live running job 1 (sr-09/exp02, seed=0, ~8100s) in >7200s bucket. Verified all 7 KNOWN_FAILURES.md checks, world=8 zero Muon padding, and 2-rank DDP preflight at T=2048: roundtrip exact, causal_check max_diff=2.98e-8, packed <eos> multi-doc isolation max_diff=2.86e-6 across chunk=256 boundaries."
+  "architecture": "675.10M (657.80M post-fold) Zero-Pad Heterogeneous K=2 Architectural Ensemble: Member 0 (55% budget) = 313.91M (305.26M post-fold) 4-stream Birkhoff mHC-CopyFormer (L=16, D=1024, I=2048, H=KV=16, hd=64, hc_mult=4 Sinkhorn-Knopp residual streams + UNet skips + CopyGAU ParHolo-PPM*/AtomBridge/LexMix-V/IsoCTW + Clamped SwiGLU limit=10.0, 0% Muon padding) + Member 1 (45% dynamic budget) = 361.19M (352.54M post-fold) Zero-Pad Single-Stream Wide-SwiGLU CopyFormer (L=16, D=1024, I=3072, hc_mult=1, unet_skips=0, SwiGLU limit=7.0, complementary 512/2048/8192/-1 multi-scale window horizons, 0% Muon padding) + TrueSymCopyTikTok 32K (--bpe_pat true_sym) + FullRankSurfaceEmbedding ([V,6] stem/shape/char-gram folded bit-exact into embed.weight at export)",
+  "new": "(1) 657.80M Zero-Pad 16L+16L Heterogeneous K=2 Topology+FFWidth+Horizon+Strata Ensemble pairing 4-stream Birkhoff mHC (L=16, I=2048, win=1024/2048/4096/-1, tier_a=0.78) with Single-Stream Wide-SwiGLU (L=16, I=3072, win=512/2048/8192/-1, tier_a=0.88, 0% ShardedSplitMuonH padding across 8 GPUs) with CPU offload during Member 1 T=32K training; (2) ctx_warmup 8192->256 (+11.03% / +130M supervised tokens per epoch at identical FLOPs) + 10th Loss Category cat=9 (--w_args_orphan=0.42) damping off-screen rotated-window orphan copies + GoldenEpochResampler singleton resolved==0 oversampling fix; (3) 3-Point Extrinsic Spherical Frechet LAWA Chord Gate (lawa_blend in {0.0, 0.5, 1.0} on 32 unseen holdout docs) + Full-rank FNV-1a surface embedding folded bit-exact at export; (4) Dual-Depth (L//2-1 + L-1) Induction+Semantic Pointer Representation Fusion + 9-order SURF_ORDERS=(1,2,4,8,16) 2-Stage Wolpert SessionPointerV2 + 512-stream RenderCopyV2 + Pure IEEE FP32 <eos>-splitting SwiGLUDynEval on both trunks.",
+  "notes": "Builds-on: sr-09/exp02-scaled-mhc-dualbasin-synthptr-32k@bb46b96, sr-69/exp01-hybrid-1h@221e792d, sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe, sr-53/hybrid-ffwidth-1h@083e6833, sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe, sr-40/exp03-352m-hybrid-oos-ptr-3ts@3277bc8a, sr-45/scaled-pointer-stack@336b80fc. Literature: #016a441, #498a49c, #f3b8e4a, #ddeff8e, #e3aa28b, #fa557ca, #4d468e5, #f21224e, #d7031a3; /opt/start/literature/DIGEST_01.md (Xie et al. 2025 mHC; Olsson et al. 2022 Induction Heads; Muennighoff et al. 2023; Xue et al. 2023; Kim et al. 2025; Hagele et al. 2024; Wen et al. 2024; Kaddour 2023 LAWA; Bojanowski et al. 2017 FastText; Krause et al. 2017/2019; Rannen-Triki et al. 2024; Wolpert 1992; Merity et al. 2016; Grave et al. 2016; Gumaan 2026). Verified all 7 KNOWN_FAILURES.md checks + official nanotb.score judge harness: roundtrip_check=true, offsets_check=true, causal_check=true (max_diff=0.0 across all 8 checks), packed <eos> isolation max_diff=1.91e-6, world=8 zero Muon padding."
 }

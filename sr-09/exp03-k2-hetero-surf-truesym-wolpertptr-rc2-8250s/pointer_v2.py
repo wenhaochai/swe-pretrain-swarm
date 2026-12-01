@@ -324,8 +324,8 @@ class SessionPointerV2(nn.Module):
     """2-Head 4-Emission Source-Zone-Aware Intra-Doc Session Pointer conditioned on post-TTA trunk logits."""
 
     LEX_ORDERS = (1, 2, 4, 8)
-    SURF_ORDERS = (2, 4, 8, 16)
-    N_HASH = 8
+    SURF_ORDERS = (1, 2, 4, 8, 16)
+    N_HASH = 9
     N_EMIT = 4
     N_ZONES = 5
 
@@ -340,23 +340,23 @@ class SessionPointerV2(nn.Module):
         self.key_p2 = nn.Linear(d, 128, bias=False)
         self.query = nn.Linear(d, 128, bias=False)
 
-        # Controls layout (20 scalars):
-        #   [0..7]   : 8 hash match bonuses (lex 1,2,4,8; surf 2,4,8,16)
-        #   [8]      : log-recency slope
-        #   [9..10]  : head 0 and head 1 temperature scales
-        #   [11..14] : 4 emission LM-agreement weights
-        #   [15..19] : 5 source-zone biases (sys, user, think, tool_call, tool_response)
-        self.controls = nn.Sequential(nn.Linear(d, 96), nn.SiLU(), nn.Linear(96, 20))
+        # Controls layout (21 scalars):
+        #   [0..8]   : 9 hash match bonuses (lex 1,2,4,8; surf 1,2,4,8,16)
+        #   [9]      : log-recency slope
+        #   [10..11] : head 0 and head 1 temperature scales
+        #   [12..15] : 4 emission LM-agreement weights
+        #   [16..20] : 5 source-zone biases (sys, user, think, tool_call, tool_response)
+        self.controls = nn.Sequential(nn.Linear(d, 96), nn.SiLU(), nn.Linear(96, 21))
         # Mix features: 96 (u) + 2 (lm_top, lm_ent) + 4*2 (peak_margin, lm_agree per emit) + 1 (peak0) = 107 -> 5 gates
         self.mix = nn.Sequential(nn.Linear(96 + 11, 48), nn.SiLU(), nn.Linear(48, 1 + self.N_EMIT))
 
         nn.init.zeros_(self.controls[-1].weight)
         init_ctrl = torch.tensor([
-            1.6, 1.3, 1.0, 0.9,   # lex 1, 2, 4, 8
-            1.2, 1.2, 1.1, 1.0,   # surf 2, 4, 8, 16
-            0.2,                  # recency
-            0.1, 0.1,             # head0, head1 temp
-            0.0, 0.0, 0.0, 0.0,   # 4 emission LM agreement gates
+            1.4, 1.3, 1.0, 0.9,         # lex 1, 2, 4, 8
+            0.8, 1.2, 1.2, 1.1, 1.0,    # surf 1, 2, 4, 8, 16
+            0.2,                        # recency
+            0.1, 0.1,                   # head0, head1 temp
+            0.0, 0.0, 0.0, 0.0,         # 4 emission LM agreement gates
             -0.3, 0.0, 0.15, -0.05, 0.25,  # zones: sys(-), user, think(+), tool_call(-), tool_resp(+)
         ])
         self.controls[-1].bias.data.copy_(init_ctrl)
@@ -418,8 +418,8 @@ class SessionPointerV2(nn.Module):
 
         qp = F.normalize(self.query(hq).view(Q, 2, 64), dim=-1)
         kf = keys.float()
-        s0 = torch.mm(qp[:, 0, :], kf[:, 0, :].t()) * (11.0 + 7.0 * f[:, 9:10].tanh())
-        s1 = torch.mm(qp[:, 1, :], kf[:, 1, :].t()) * (11.0 + 7.0 * f[:, 10:11].tanh())
+        s0 = torch.mm(qp[:, 0, :], kf[:, 0, :].t()) * (11.0 + 7.0 * f[:, 10:11].tanh())
+        s1 = torch.mm(qp[:, 1, :], kf[:, 1, :].t()) * (11.0 + 7.0 * f[:, 11:12].tanh())
         s = 0.5 * (s0 + s1)
 
         j = torch.arange(T, device=ids.device)
@@ -440,8 +440,8 @@ class SessionPointerV2(nn.Module):
             s = s + f[:, idx_h : idx_h + 1] * same.to(torch.float32)
 
         # Source-zone role bias (`sys, user, think, tool_call, tool_response`) + log-recency decay
-        z_bias = f[:, 15:20].gather(1, zone_ids[None, :].expand(Q, -1))
-        s = s + z_bias - F.softplus(f[:, 8:9]) * 0.4 * torch.log1p(lag.clamp_min(0).to(torch.float32))
+        z_bias = f[:, 16:21].gather(1, zone_ids[None, :].expand(Q, -1))
+        s = s + z_bias - F.softplus(f[:, 9:10]) * 0.4 * torch.log1p(lag.clamp_min(0).to(torch.float32))
 
         lm_logp = F.log_softmax(lm.float(), dim=-1)
         lm_top = lm_logp.amax(dim=1, keepdim=True)
@@ -452,7 +452,7 @@ class SessionPointerV2(nn.Module):
         for e_idx in range(self.N_EMIT):
             emit = emissions[e_idx]
             lm_e = lm_logp.index_select(1, emit)
-            sim = s + torch.sigmoid(f[:, 11 + e_idx : 12 + e_idx]) * lm_e
+            sim = s + torch.sigmoid(f[:, 12 + e_idx : 13 + e_idx]) * lm_e
             # Guaranteed valid_src[q, pos[q]] == True (`lag == 0` & `same_doc == True`), so `-inf` never NaNs!
             sim = sim.masked_fill(~valid_src, float("-inf"))
             w = torch.softmax(sim, dim=-1)
