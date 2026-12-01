@@ -930,9 +930,11 @@ def run_screen15m(args):
             model.train()
             opt.zero_grads()
             if use_direct_leaf:
-                h = model.hidden_direct_leaf(
-                    ids, cos, sin, doc_keep, cu, mx, opt.w_act_tot,
+                h = model.hidden(
+                    ids, cos, sin, doc_keep, cu, mx,
                     log_pos=log_pos, sink_local=sink_local,
+                    bf16_layer_views=opt.bf16_layer_views,
+                    w_ve_all_leaf=opt.w_ve_all_leaf,
                 )
             else:
                 h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
