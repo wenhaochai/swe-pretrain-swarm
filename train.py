@@ -15,6 +15,8 @@ Merges Group A + Group B + Group D:
 import argparse
 import collections
 import copy
+import datetime
+import gc
 import json
 import math
 import os
@@ -230,24 +232,39 @@ def evaluate_doc_set(
     return {"args_bpb": args_bpb, "all_bpb": all_bpb, "args_bytes": a_bytes, "args_toks": int(a_toks)}
 
 
-def _average_state_dicts(snaps: list[dict], weights: list[float], spherical_2d: bool = False) -> dict:
-    """Computes linear or hypersphere-retracted (for 2D Muon/head matrices) average of FP32 CPU state_dicts."""
+def _average_state_dicts(
+    snaps: list[dict],
+    weights: list[float],
+    spherical_2d: bool = False,
+    row_spherical_head: bool = False,
+    device: torch.device | None = None,
+) -> dict:
+    """Computes linear, hypersphere-retracted, or per-row-head geodesic average of FP32 state_dicts (GPU-accelerated)."""
     assert len(snaps) == len(weights) and len(snaps) > 0
     w_sum = sum(weights)
     wn = [float(w) / w_sum for w in weights]
+    dev = device if (device is not None and device.type == "cuda") else torch.device("cpu")
     out = {}
     keys = list(snaps[0].keys())
-    for k in keys:
-        acc = snaps[0][k].float() * wn[0]
-        for s, w in zip(snaps[1:], wn[1:]):
-            acc.add_(s[k].float(), alpha=w)
-        if spherical_2d and acc.ndim == 2 and k != "embed.weight" and min(acc.shape) >= 4:
-            # Match Frobenius norm of weighted average of individual norms on the hypersphere
-            target_norm = sum(w * float(s[k].float().norm().item()) for s, w in zip(snaps, wn))
-            cur_norm = float(acc.norm().item())
-            if cur_norm > 1e-12 and target_norm > 1e-12:
-                acc.mul_(target_norm / cur_norm)
-        out[k] = acc
+    with torch.no_grad():
+        for k in keys:
+            acc = snaps[0][k].to(device=dev, dtype=torch.float32) * wn[0]
+            for s, w in zip(snaps[1:], wn[1:]):
+                acc.add_(s[k].to(device=dev, dtype=torch.float32), alpha=w)
+            if row_spherical_head and k == "lm_head.weight" and acc.ndim == 2:
+                target_rn = torch.zeros((acc.shape[0], 1), dtype=torch.float32, device=dev)
+                for s, w in zip(snaps, wn):
+                    target_rn.add_(s[k].to(device=dev, dtype=torch.float32).norm(dim=1, keepdim=True), alpha=w)
+                cur_rn = acc.norm(dim=1, keepdim=True)
+                valid = (cur_rn > 1e-12) & (target_rn > 1e-12)
+                acc.mul_(torch.where(valid, target_rn / cur_rn.clamp_min(1e-12), torch.ones_like(cur_rn)))
+            elif spherical_2d and acc.ndim == 2 and k != "embed.weight" and min(acc.shape) >= 4:
+                # Match Frobenius norm of weighted average of individual norms on the hypersphere
+                target_norm = sum(w * float(s[k].to(device=dev, dtype=torch.float32).norm().item()) for s, w in zip(snaps, wn))
+                cur_norm = float(acc.norm().item())
+                if cur_norm > 1e-12 and target_norm > 1e-12:
+                    acc.mul_(target_norm / cur_norm)
+            out[k] = acc.cpu() if dev.type == "cuda" else acc
     return out
 
 
@@ -474,7 +491,9 @@ def main():
 
     if use_ddp:
         backend = "nccl" if device.type == "cuda" else "gloo"
-        dist.init_process_group(backend=backend, rank=rank, world_size=world)
+        dist.init_process_group(
+            backend=backend, rank=rank, world_size=world, timeout=datetime.timedelta(minutes=30)
+        )
 
     train_dir = os.path.join(args.data, "train") if os.path.isdir(os.path.join(args.data, "train")) else args.data
     out_dir = args.out
@@ -935,13 +954,24 @@ def main():
                 n_swa_taken += 1
                 swa_next_frac += swa_interval
 
-        # --------------------------------------------------------- 4. Dual-Window Linear/Sphere SWA Sweep + Atomic Save
+        # --------------------------------------------------------- 4. Dual-Window Linear/Sphere/RowGeo SWA Sweep + Atomic Save
         opt.gather_fp32_master_to_rank0()
+        param_counts = model.param_counts()
         if rank == 0:
             last_snap = {k: v.detach().to("cpu", dtype=torch.float32) for k, v in model.export_inference_state_dict().items()}
             if not swa_snaps or swa_steps[-1] != step:
                 swa_snaps.append(last_snap)
                 swa_steps.append(step)
+
+        # Free training model & optimizer before GPU-accelerated SWA & eval_m allocation
+        del model, opt, ce_ws
+        gc.collect()
+        if hasattr(M, "reset_compiled_blocks"):
+            M.reset_compiled_blocks()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+        if rank == 0:
             candidates = [("last", last_snap)]
             n_s = len(swa_snaps)
             if n_s >= 2:
@@ -953,10 +983,13 @@ def main():
                     seen_k.add(k_eff)
                     sub = swa_snaps[-k_eff:]
                     w_unif = [1.0] * k_eff
-                    candidates.append((f"lin_{tag}", _average_state_dicts(sub, w_unif, spherical_2d=False)))
-                    candidates.append((f"sph_{tag}", _average_state_dicts(sub, w_unif, spherical_2d=True)))
+                    candidates.append((f"lin_{tag}", _average_state_dicts(sub, w_unif, spherical_2d=False, device=device)))
+                    candidates.append((f"sph_{tag}", _average_state_dicts(sub, w_unif, spherical_2d=True, device=device)))
                 w_rec = [float(i + 1) for i in range(n_s)]
-                candidates.append(("rec_all", _average_state_dicts(swa_snaps, w_rec, spherical_2d=True)))
+                candidates.append(("rec_all", _average_state_dicts(swa_snaps, w_rec, spherical_2d=True, device=device)))
+                candidates.append(
+                    ("rowgeo_rec", _average_state_dicts(swa_snaps, w_rec, spherical_2d=True, row_spherical_head=True, device=device))
+                )
         else:
             candidates = []
 
@@ -1018,7 +1051,7 @@ def main():
                 "swa_steps": swa_steps,
                 "probe_history": probe_history,
                 "config": save_cfg,
-                "param_counts": model.param_counts(),
+                "param_counts": param_counts,
             }
             _atomic_json_save(summary, os.path.join(out_dir, "train_summary.json"))
             print(
