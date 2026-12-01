@@ -4,6 +4,12 @@
   "closest": "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe",
   "new": "mlp_dim 2048 -> 3072 only",
   "literature": "5500450",
+  "width_common_pointer_init": {
+    "scope": "Seed 2 replay of reproduce_width_pair.sh (512 updates); insert torch.manual_seed(53002) immediately before SessionPointer construction in fit_pointer.fit for both FF128 and FF192. Leave NumPy fit sampler, fit docs and queries unchanged. All 57 exported trunk tensors per arm exactly matched their corresponding original; tokenizer files matched. Evaluate the same 32 held-out train repositories and 686697 argument bytes with width_repeat_check.py.",
+    "wide_minus_narrow": {"pointer_off": 0.01949635, "original_init": -0.00990036, "common_init": 0.00432403},
+    "common_init_contributions_per_total_byte": {"absent": 0.00909904, "seen_other": 0.00372030, "repeated_trigram": -0.00849531},
+    "interpretation": "The common-init pointer narrowed the pointer-off gap but no longer reversed the width ranking. Local repeated trigrams still favored wide. The net sign depends on pointer initialization for these two fixed trunks; one common draw does not estimate the average width effect or imply that matching initializations systematically favors narrow. Diagnostic only, no change to the GPU recipe."
+  },
   "width_pointer_off_check": {
     "scope": "Rescore the six frozen width_repeat_check checkpoints with width_repeat_check.py. Create empty checkpoint directories linking only config.json, custom_tok.json, head_fisher.pt and model.pt from the originals (omit pointer.pt). Dynamic adaptation off throughout. Same targets per width pair, 32 held-out train repositories, 686697 argument bytes. No refit.",
     "columns": ["seed", "wide_minus_narrow_off", "wide_minus_narrow_on", "pointer_on_minus_off_narrow", "pointer_on_minus_off_wide", "trigram_contribution_to_width_interaction"],
