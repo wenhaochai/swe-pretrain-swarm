@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "d59baaac6fc24329bc17a7f3b7d8e6ad0fe55054b5647c5506f37c265bb353be",
+  "dev_bpb": null,
+  "status": "staged ([B][15m-sub10] Arm C iso-time <=900s 771M K=2 Deep24+Wide16 pure-static ensemble)",
+  "closest": "sr-27/exp10b-b15m-sub10-antimem@8ebb6279",
+  "new": "[B][15m-sub10] Arm C 3-line diff over exp10b-b15m-sub10-antimem (--k2_ensemble 1 --ensemble_preset sub10_k2_772m --target_train_wall 790.0): directly tests Group B capacity-vs-passes & multi-epoch ensembling (ASSIGNMENTS.md lines 41, 43, 57) under identical <=900s total wall budget by splitting compute across two zero-ZeRO1-padding pure-static architectures (m0_deep24_d1024: 24Lx1024Dx2560M 418M, ~3.5 passes + m1_wide16_d1024: 16Lx1024Dx3072M 352M, ~4.3 passes = 771M total capacity, antithetic seed/epoch order start_ep=0 vs start_ep=2) with strictly in-clock unseen-repo 4-DOF Hybrid Linear+PoE calibration.",
+  "notes": "Literature (#cfae4be): Muennighoff et al. 2023 Scaling Data-Constrained Language Models (NeurIPS 2023, arXiv:2305.16264: excess epochs exhibit rapid diminishing returns past 4 epochs while larger capacity amortizes limited unique tokens); Allen-Zhu & Li 2023 Towards Understanding Ensemble, Knowledge Distillation and Self-Distillation in Deep Learning (ICLR 2023, arXiv:2012.09816: multi-view feature diversity); Hinton 2002 Training Products of Experts by Minimizing Contrastive Divergence (Neural Computation 14(8)); Dey et al. 2025 CompleteP (arXiv:2505.01618)."
+}
