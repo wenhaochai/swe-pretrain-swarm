@@ -1,0 +1,38 @@
+[
+  {
+    "seed": 0,
+    "ss": 4.329832342339937,
+    "ps": 4.229281812541661,
+    "sp": 4.32164846369334,
+    "pp": 4.237417681698217,
+    "first_when_second_serial": -0.1005505297982765,
+    "first_when_second_parallel": -0.08423078199512357,
+    "second_when_first_serial": -0.008183878646597087,
+    "second_when_first_parallel": 0.008135869156555842,
+    "interaction": 0.01631974780315293,
+    "sp_minus_ps": 0.09236665115167941,
+    "paired_interval": [
+      0.060840131019337676,
+      0.12318061979041771
+    ],
+    "sp_wins": 10
+  },
+  {
+    "seed": 1,
+    "ss": 4.330476506773793,
+    "ps": 4.238416470069213,
+    "sp": 4.311021884253067,
+    "pp": 4.266471606723336,
+    "first_when_second_serial": -0.09206003670457985,
+    "first_when_second_parallel": -0.04455027752973173,
+    "second_when_first_serial": -0.019454622520725273,
+    "second_when_first_parallel": 0.028055136654122848,
+    "interaction": 0.04750975917484812,
+    "sp_minus_ps": 0.07260541418385458,
+    "paired_interval": [
+      0.04289179727186702,
+      0.0996959058153612
+    ],
+    "sp_wins": 9
+  }
+]
