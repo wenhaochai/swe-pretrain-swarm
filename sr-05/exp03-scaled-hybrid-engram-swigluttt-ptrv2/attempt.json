@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "9039606bec9eed9cf389274d33629bdd72ead0395f5c18ad589bbb9ca0432301",
+  "status": "pending",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "target_train_wall": 6930.0,
+  "notes": "sr-05 exp03 (<7200s bucket toward 0.100): Strict superset of #1 sr-69/exp01-hybrid-1h@221e792d (0.13061 at 3405s). 988.61M total params = 451.74M dense 16Lx1280 Hybrid Copy-GAU + SM90 Fused SwiGLU (mlp_dim=2560, H=KV=20, hd=64, window_schedule=(1024,2048,4096,-1) -> 4 full-32K global FA3 layers at 3,7,11,15, constant N_loc=32,768 across 16Kx16->32Kx8) + 536.87M 4-Head <eos>-isolated LazyEngram (1,048,576 x 4 x 128, sparse row-wise RMS-ball Adam lr=0.012). Restores exact ISO_HOMO_COPY_BPE_PAT (~2.04B toks, fixing exp02's +11.3% 2.27B token bloat and restoring 110+ bij pairs + Head-2 canonical cross-view coalescing) + exact sr-69 9-category loss weights (w_args_synth=1.0, w_args_copy=0.72) + annealed <tool_call> TF-MTP-{2,3} (0.12/0.06, cap=3072) + Far-Crops bit-reversal packing + in-clock manifold-projected Tail-EMA (0.996). 4-Stage window-sharded causal cascade: Fisher-preconditioned 3TS (chunk in {128,256,512}) + Hyperball trust-region (max_rel_drift=0.12) Last-SwiGLU TTT (chunk in {256,512}) + SessionPointerV2 (10 features, exact vs phi_lut conjugate separation, 220 steps) + RenderedCopyV2 fitted on 64 non-holdout /data/train sessions and gated OOS on 40 unseen-repo holdout docs. Literature issue #0fdd77b."
+}
