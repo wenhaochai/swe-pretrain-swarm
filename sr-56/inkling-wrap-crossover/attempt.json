@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"launch_status":"not launched; CPU resident crossover including sham labels","parent":"sr-56/inkling-wrap-views@cead92e4","notes":"#bae8f73. Same trainer patch; controls for delivery timing, no GPU score or new optimizer trajectory."}
