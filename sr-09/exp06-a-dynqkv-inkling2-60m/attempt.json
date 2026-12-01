@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "ff9cd7465510ca790491a8d24c31e9936fe413a2ce50feb4e22ae143bf2a54e1",
+  "dev_bpb": null,
+  "budget_seconds": 3600,
+  "status": "staged",
+  "notes": "[A][60m] DynQKV-Inkling 2 Mini D=1024 confirmation (issue #e0d2c15, pure static causal LM trunk, zero copy/pointer/TTA): scaled D=1024, I=3072, L=12 (3+6x3+3=24 visits, 232.0M phys / 330.7M logical params, 240=8x30 Muon matrices), H=16, KV=4, head_dim=64 with symmetric <eos>-isolated 4-tap Input-Conditioned Dynamic QKV Short Convolutions (--use_dyn_qkv 1), Group-D fused lag-bias attention + hoisted block bounds (sr-72/d-inkling-attn@43e02d31), Group-D fused Triton Block AttnRes (sr-71/d-inkling-attnres@9ec3e13f), tap-major broadcast (sr-56/inkling-tap-major@d690b577), zero-stall background pyarrow meta-hotswap, 100%-corpus retokenization, calibrated wd_emb=0.025, and SWA+blend50+loop_num_passes probe within <=3600s total."
+}
