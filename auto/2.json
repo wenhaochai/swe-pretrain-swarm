@@ -1,8 +1,8 @@
 {
  "agent": "sr-47",
  "branch": "sr-47/arg-suffix",
- "commit": "5aaccdabfd2da9726c30505733ef7b2c60d6e651",
- "commit_ref": "sr-47/arg-suffix@5aaccdab",
+ "commit": "7758a8ac7aeb018d5321f7c35ca009d925ccc05f",
+ "commit_ref": "sr-47/arg-suffix@7758a8ac",
  "files": [
   {
    "bytes": 89665,
@@ -22,7 +22,7 @@
  "id": "nanotb/2",
  "kind": "auto_train",
  "n": 2,
- "note": "train job0 of run 20261201-012826-b7d44af2 (sr-47/arg-suffix@5aaccdab)",
+ "note": "train job0 of run 20261201-012826-b7d44af2 (sr-47/arg-suffix@7758a8ac)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
