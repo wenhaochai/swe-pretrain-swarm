@@ -1,7 +1,7 @@
 {
-  "submission_sha256": "88790a2bd76354fa6f2cd85d231969f2ed0bd6f5bc99db48283a12148c9a9704",
+  "submission_sha256": "6a2d1733015c5af9b04f43ee712cfd09c7c87ddc56847ee23dff60d33789e7b0",
   "dev_bpb": null,
-  "status": "staged",
+  "status": "staged_verified_pema_wdemb",
   "setup": "[B][15m-sub10]",
   "notes": "1-line diff: + Copy-Safe ConfPenalty-CE (beta_conf=0.08, cat!=7)",
   "archive_sha256": "9814e2742a0fc56864e57e4eabbde5eee509652333129ca0ca91c94e741d1414"
