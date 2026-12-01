@@ -70,3 +70,11 @@ Run `check_tail_ce.py ARM MODE` with the single-thread CPU flags above, fresh `A
 | Complete optimizer step | 2.251 → 2.034 s; 1194 → 1260 MiB | 2.935 → 2.323 s; 1193 → 1258 MiB |
 
 Tail saved 9.6%/20.9% complete-step time but cost ~65 MiB in peak CPU process memory. Rates varied between processes. A memory/speed tradeoff, not default-ready: production has eight chunks, and retaining eight D512/V128256 BF16 head casts alone represents ~1 GiB of tensor storage, not a measured GPU peak. No H100 or dev result and no archive change.
+
+### One saved BF16 head value, separate gradient edges
+
+`tail_checkpoint_ce(..., share_cast=True)` reuses one detached BF16 head **within the call**, while each chunk has its own `CastEdge` (from `sr-55/inkling-mix-pilot@74ebe7f3`). Never cache across optimizer steps or mutate the head during forward/backward. Not the same as sharing one differentiable cast. Default stays `False`.
+
+`check_tail_storage.py`: N2047/V2048/D32, CPU, count unique storages saved during forward by shape, dtype and storage pointer. Separate/shared: head 8/1 storages (1,048,576/131,072 bytes); logits 8/8 (8,384,512 bytes both). Both matched parent loss/dH/dW exactly. This counts retained tensors, not allocator peak. At production width and vocabulary the seven eliminated BF16 head copies would represent 876.75 MiB if the same storage pattern holds; the 500.75 MiB of retained logits would remain. Neither is measured H100 memory.
+
+Using `check_tail_ce.py ARM training` with the same flags/fixture as above, fresh `parent tail shared shared tail parent` processes: median complete step seconds 2.513/1.405/1.311/1.178/1.182/1.308; peak RSS MiB 1176/1259/1259/1251/1263/1193. This two-chunk case eliminates only one small head copy. Relative to tail alone, incremental time/RSS benefit is small or absent in one pair; both tail variants peaked higher than the original parent. All six runs matched all eight losses and complete final model bytes. No change to the staged explicit CE comparison.

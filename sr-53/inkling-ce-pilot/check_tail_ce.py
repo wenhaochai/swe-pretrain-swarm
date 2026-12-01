@@ -9,8 +9,8 @@ from optim import MuonH
 from deterministic_ce import checkpoint_ce
 from tail_checkpoint_ce import tail_checkpoint_ce
 
-torch.set_num_threads(1);torch.manual_seed(5314);arm,mode=sys.argv[1:];assert arm in ('parent','tail')
-fn=(lambda h,W,y:checkpoint_ce(h,W,y,preserve_rng_state=True)) if arm=='parent' else tail_checkpoint_ce
+torch.set_num_threads(1);torch.manual_seed(5314);arm,mode=sys.argv[1:];assert arm in ('parent','tail','shared')
+fn=(lambda h,W,y:checkpoint_ce(h,W,y,preserve_rng_state=True)) if arm=='parent' else (lambda h,W,y:tail_checkpoint_ce(h,W,y,share_cast=arm=='shared'))
 digest=hashlib.sha256();losses=[];dt=[]
 def save(x):digest.update(memoryview(x.detach().reshape(-1).contiguous().view(torch.uint8).numpy()).cast('B'))
 if mode=='operator':
