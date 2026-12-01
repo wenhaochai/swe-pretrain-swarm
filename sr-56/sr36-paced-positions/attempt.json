@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; train-only CPU loader diagnostic",
+  "notes": "Prereg #9ac30b9. Builds on sr-36/exp04@dc08623b (auto/162), sr-56/sr36-slot-positions@bce2a427 and sr-56/tagged-slot-delivery@98730535. Near-zero paced ready-get difference. No H100 or BPB claim."
+}
