@@ -1583,6 +1583,21 @@ def _precompute_chunk_sched(w_np: np.ndarray, reset_np: np.ndarray, T: int, chun
     return sched
 
 
+class _strict_fp32_mm:
+    """Disable Hopper TF32 during inference/DynEval FP32 GEMMs to eliminate prefix-cut tile drift."""
+
+    def __enter__(self):
+        self._prev = torch.backends.cuda.matmul.allow_tf32
+        if self._prev:
+            torch.backends.cuda.matmul.allow_tf32 = False
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._prev:
+            torch.backends.cuda.matmul.allow_tf32 = True
+        return False
+
+
 def dyn_logits_from_h_static(
     Wh0: torch.Tensor,
     h_static: torch.Tensor,
@@ -1622,146 +1637,146 @@ def dyn_logits_from_h_static(
     active_sph = (head_mode == "sph_multits") and ((eta_u + eta_f + eta_s) > 0.0)
     active_frob = (head_mode == "frob") and (lr_head > 0.0)
 
-    if (not active_sph and not active_frob) or T <= chunk:
-        W_dt = Wh0.to(dt)
-        for i in range(0, T, 4096):
-            out[i:i + 4096] = (h_static[i:i + 4096] @ W_dt.t()).float()
-        return out
+    with _strict_fp32_mm():
+        if (not active_sph and not active_frob) or T <= chunk:
+            for i in range(0, T, 4096):
+                out[i:i + 4096] = torch.mm(h_static[i:i + 4096].float(), Wh0.t())
+            return out
 
-    sched = _precompute_chunk_sched(w_np, reset_np, T, chunk)
-    neg_ones = torch.full((chunk, 1), -1.0, dtype=torch.float32, device=dev)
+        sched = _precompute_chunk_sched(w_np, reset_np, T, chunk)
+        neg_ones = torch.full((chunk, 1), -1.0, dtype=torch.float32, device=dev)
 
-    if active_frob:
-        decay = float(dyn_cfg.get("decay", 0.05))
-        min_w_denom = float(dyn_cfg.get("min_w_denom", 8.0))
-        Wh = Wh0.clone()
-        pn_Wh = torch.linalg.matrix_norm(Wh0, keepdim=True).clamp(min=1e-8)
-        frob_fsh = (head_fisher * 2.236068).clamp(0.40, 2.00) if head_fisher is not None else None
-        for a, b, has_rst, rst_pos, _, do_upd in sched:
+        if active_frob:
+            decay = float(dyn_cfg.get("decay", 0.05))
+            min_w_denom = float(dyn_cfg.get("min_w_denom", 8.0))
+            Wh = Wh0.clone()
+            pn_Wh = torch.linalg.matrix_norm(Wh0, keepdim=True).clamp(min=1e-8)
+            frob_fsh = (head_fisher * 2.236068).clamp(0.40, 2.00) if head_fisher is not None else None
+            for a, b, has_rst, rst_pos, _, do_upd in sched:
+                m = b - a
+                h_c = h_static[a:b]
+                h_c_f32 = h_c.float()
+                logits_c = torch.mm(h_c_f32, Wh.t())
+                out[a:b] = logits_c
+                if b < T:
+                    if has_rst:
+                        Wh.copy_(Wh0)
+                    if do_upd:
+                        tgt_c = ids_1d[a + 1:b + 1]
+                        wc = w_tgt[a + 1:b + 1]
+                        if rst_pos > 0:
+                            wc = wc.clone()
+                            wc[:rst_pos] = 0.0
+                        w_sum = wc.sum().clamp(min=min_w_denom)
+                        dl = torch.softmax(logits_c, dim=-1)
+                        dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
+                        dl.mul_((wc / w_sum)[:, None])
+                        g_Wh = torch.mm(dl.t(), h_c_f32)
+                        if frob_fsh is not None:
+                            g_Wh.mul_(frob_fsh[:, None])
+                        Wh = _damped_hyperball_step(Wh, Wh0, pn_Wh, g_Wh, lr_head, decay)
+            return out
+
+        dec_u = float(dyn_cfg.get("dec_ultra", 0.28))
+        dec_f = float(dyn_cfg.get("dec_fast", 0.065))
+        dec_s = float(dyn_cfg.get("dec_slow", 0.005))
+        max_rel_tan = float(dyn_cfg.get("max_rel_tan", 0.28))
+        step_clip_rel = float(dyn_cfg.get("step_clip_rel", 0.35))
+        sat_scale = 0.5 * float(D)
+        inv_D = 1.0 / float(D)
+        use_conj = (gamma_conj > 0.0) and (bij_lut is not None)
+
+        r0_head = torch.linalg.vector_norm(Wh0, dim=-1, keepdim=True).clamp(min=1e-10)
+        r0_step = r0_head if abs(r0_pow - 1.0) < 1e-6 else r0_head.pow(r0_pow)
+        w0_unit = Wh0 / r0_head
+        W_cur = Wh0.clone()
+
+        use_u = eta_u > 0.0
+        use_f = eta_f > 0.0
+        use_s = eta_s > 0.0
+        delta_u = torch.zeros_like(Wh0) if use_u else None
+        delta_f = torch.zeros_like(Wh0) if use_f else None
+        delta_s = torch.zeros_like(Wh0) if use_s else None
+        acc_g2 = torch.zeros(V, dtype=torch.float32, device=dev)
+        phi_prior = head_fisher if head_fisher is not None else torch.ones(V, dtype=torch.float32, device=dev)
+
+        for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
             m = b - a
             h_c = h_static[a:b]
             h_c_f32 = h_c.float()
-            logits_c = torch.mm(h_c_f32, Wh.t())
+            logits_c = torch.mm(h_c_f32, W_cur.t())
             out[a:b] = logits_c
-            if b < T:
-                if has_rst:
-                    Wh.copy_(Wh0)
-                if do_upd:
-                    tgt_c = ids_1d[a + 1:b + 1]
-                    wc = w_tgt[a + 1:b + 1]
-                    if rst_pos > 0:
-                        wc = wc.clone()
-                        wc[:rst_pos] = 0.0
-                    w_sum = wc.sum().clamp(min=min_w_denom)
-                    dl = torch.softmax(logits_c, dim=-1)
-                    dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
-                    dl.mul_((wc / w_sum)[:, None])
-                    g_Wh = torch.mm(dl.t(), h_c_f32)
-                    if frob_fsh is not None:
-                        g_Wh.mul_(frob_fsh[:, None])
-                    Wh = _damped_hyperball_step(Wh, Wh0, pn_Wh, g_Wh, lr_head, decay)
-        return out
+            if b >= T:
+                break
 
-    dec_u = float(dyn_cfg.get("dec_ultra", 0.28))
-    dec_f = float(dyn_cfg.get("dec_fast", 0.065))
-    dec_s = float(dyn_cfg.get("dec_slow", 0.005))
-    max_rel_tan = float(dyn_cfg.get("max_rel_tan", 0.28))
-    step_clip_rel = float(dyn_cfg.get("step_clip_rel", 0.35))
-    sat_scale = 0.5 * float(D)
-    inv_D = 1.0 / float(D)
-    use_conj = (gamma_conj > 0.0) and (bij_lut is not None)
+            if has_rst:
+                if delta_u is not None:
+                    delta_u.zero_()
+                if delta_f is not None:
+                    delta_f.zero_()
+                if delta_s is not None:
+                    delta_s.zero_()
+                acc_g2.zero_()
+                if not do_upd:
+                    W_cur.copy_(Wh0)
+                    continue
 
-    r0_head = torch.linalg.vector_norm(Wh0, dim=-1, keepdim=True).clamp(min=1e-10)
-    r0_step = r0_head if abs(r0_pow - 1.0) < 1e-6 else r0_head.pow(r0_pow)
-    w0_unit = Wh0 / r0_head
-    W_cur = Wh0.clone()
-
-    use_u = eta_u > 0.0
-    use_f = eta_f > 0.0
-    use_s = eta_s > 0.0
-    delta_u = torch.zeros_like(Wh0) if use_u else None
-    delta_f = torch.zeros_like(Wh0) if use_f else None
-    delta_s = torch.zeros_like(Wh0) if use_s else None
-    acc_g2 = torch.zeros(V, dtype=torch.float32, device=dev)
-    phi_prior = head_fisher if head_fisher is not None else torch.ones(V, dtype=torch.float32, device=dev)
-
-    for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
-        m = b - a
-        h_c = h_static[a:b]
-        h_c_f32 = h_c.float()
-        logits_c = torch.mm(h_c_f32, W_cur.t())
-        out[a:b] = logits_c
-        if b >= T:
-            break
-
-        if has_rst:
-            if delta_u is not None:
-                delta_u.zero_()
-            if delta_f is not None:
-                delta_f.zero_()
-            if delta_s is not None:
-                delta_s.zero_()
-            acc_g2.zero_()
             if not do_upd:
-                W_cur.copy_(Wh0)
                 continue
 
-        if not do_upd:
-            continue
+            tgt_c = ids_1d[a + 1:b + 1]
+            wc = w_tgt[a + 1:b + 1]
+            if rst_pos > 0:
+                wc = wc.clone()
+                wc[:rst_pos] = 0.0
 
-        tgt_c = ids_1d[a + 1:b + 1]
-        wc = w_tgt[a + 1:b + 1]
-        if rst_pos > 0:
-            wc = wc.clone()
-            wc[:rst_pos] = 0.0
+            inv_m = 1.0 / float(max(1, m))
+            probs_c = torch.softmax(logits_c, dim=-1)
+            if abs(gamma_neg - 1.0) > 1e-6:
+                probs_c.mul_(gamma_neg)
+            if use_conj:
+                ct_c = bij_lut.index_select(0, tgt_c)
+                has_c = ct_c >= 0
+                tgt_sub = torch.where(has_c, -(1.0 - gamma_conj), -1.0).unsqueeze(1)
+                conj_sub = torch.where(has_c, -gamma_conj, 0.0).unsqueeze(1)
+                dl = probs_c
+                dl.scatter_add_(1, tgt_c[:, None], tgt_sub)
+                dl.scatter_add_(1, ct_c.clamp(min=0)[:, None], conj_sub)
+            else:
+                dl = probs_c
+                dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
+            dl.mul_((wc * inv_m)[:, None])
 
-        inv_m = 1.0 / float(max(1, m))
-        probs_c = torch.softmax(logits_c, dim=-1)
-        if abs(gamma_neg - 1.0) > 1e-6:
-            probs_c.mul_(gamma_neg)
-        if use_conj:
-            ct_c = bij_lut.index_select(0, tgt_c)
-            has_c = ct_c >= 0
-            tgt_sub = torch.where(has_c, -(1.0 - gamma_conj), -1.0).unsqueeze(1)
-            conj_sub = torch.where(has_c, -gamma_conj, 0.0).unsqueeze(1)
-            dl = probs_c
-            dl.scatter_add_(1, tgt_c[:, None], tgt_sub)
-            dl.scatter_add_(1, ct_c.clamp(min=0)[:, None], conj_sub)
-        else:
-            dl = probs_c
-            dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
-        dl.mul_((wc * inv_m)[:, None])
+            g_raw = torch.mm(dl.t(), h_c_f32)
+            h_rms = h_c_f32.square().mean().sqrt().clamp(min=1e-6)
+            g = g_raw / h_rms
 
-        g_raw = torch.mm(dl.t(), h_c_f32)
-        h_rms = h_c_f32.square().mean().sqrt().clamp(min=1e-6)
-        g = g_raw / h_rms
+            acc_g2.add_(g.square().sum(dim=-1), alpha=inv_D)
+            row_pre = phi_prior * torch.rsqrt(1.0 + sat_scale * acc_g2)
+            u = (g * row_pre[:, None]) * r0_step
 
-        acc_g2.add_(g.square().sum(dim=-1), alpha=inv_D)
-        row_pre = phi_prior * torch.rsqrt(1.0 + sat_scale * acc_g2)
-        u = (g * row_pre[:, None]) * r0_step
+            u_perp = u - (u * w0_unit).sum(dim=-1, keepdim=True) * w0_unit
+            u_norm = torch.linalg.vector_norm(u_perp, dim=-1, keepdim=True)
+            u_perp.mul_(torch.clamp((step_clip_rel * r0_head) / u_norm.clamp(min=1e-12), max=1.0))
 
-        u_perp = u - (u * w0_unit).sum(dim=-1, keepdim=True) * w0_unit
-        u_norm = torch.linalg.vector_norm(u_perp, dim=-1, keepdim=True)
-        u_perp.mul_(torch.clamp((step_clip_rel * r0_head) / u_norm.clamp(min=1e-12), max=1.0))
+            delta_tot = None
+            if delta_u is not None:
+                delta_u.mul_(max(0.0, 1.0 - dec_u * eff_gate)).add_(u_perp, alpha=-eta_u)
+                delta_tot = delta_u.clone()
+            if delta_f is not None:
+                delta_f.mul_(max(0.0, 1.0 - dec_f * eff_gate)).add_(u_perp, alpha=-eta_f)
+                delta_tot = delta_f.clone() if delta_tot is None else delta_tot.add_(delta_f)
+            if delta_s is not None:
+                delta_s.mul_(max(0.0, 1.0 - dec_s * eff_gate)).add_(u_perp, alpha=-eta_s)
+                delta_tot = delta_s.clone() if delta_tot is None else delta_tot.add_(delta_s)
 
-        delta_tot = None
-        if delta_u is not None:
-            delta_u.mul_(max(0.0, 1.0 - dec_u * eff_gate)).add_(u_perp, alpha=-eta_u)
-            delta_tot = delta_u.clone()
-        if delta_f is not None:
-            delta_f.mul_(max(0.0, 1.0 - dec_f * eff_gate)).add_(u_perp, alpha=-eta_f)
-            delta_tot = delta_f.clone() if delta_tot is None else delta_tot.add_(delta_f)
-        if delta_s is not None:
-            delta_s.mul_(max(0.0, 1.0 - dec_s * eff_gate)).add_(u_perp, alpha=-eta_s)
-            delta_tot = delta_s.clone() if delta_tot is None else delta_tot.add_(delta_s)
+            delta_tot.sub_((delta_tot * w0_unit).sum(dim=-1, keepdim=True) * w0_unit)
+            d_norm = torch.linalg.vector_norm(delta_tot, dim=-1, keepdim=True)
+            delta_tot.mul_(torch.clamp((max_rel_tan * r0_head) / d_norm.clamp(min=1e-12), max=1.0))
+            W_new = Wh0 + delta_tot
+            W_cur = W_new * (r0_head / torch.linalg.vector_norm(W_new, dim=-1, keepdim=True).clamp(min=1e-10))
 
-        delta_tot.sub_((delta_tot * w0_unit).sum(dim=-1, keepdim=True) * w0_unit)
-        d_norm = torch.linalg.vector_norm(delta_tot, dim=-1, keepdim=True)
-        delta_tot.mul_(torch.clamp((max_rel_tan * r0_head) / d_norm.clamp(min=1e-12), max=1.0))
-        W_new = Wh0 + delta_tot
-        W_cur = W_new * (r0_head / torch.linalg.vector_norm(W_new, dim=-1, keepdim=True).clamp(min=1e-10))
-
-    return out
+        return out
 
 
 def _spherical_rms_step(W0, w0_unit, r0, g, delta, acc_g2, eta: float, dec: float, eff_gate: float, step_clip: float, max_rel: float):
@@ -1813,10 +1828,10 @@ def dyn_logits_from_pre_mlp(
     dev = x_mid.device
     dt = x_mid.dtype
     chunk = max(16, int(dyn_cfg.get("chunk", 128)))
-    if T <= chunk:
-        h_static = model.finish_last_mlp(x_mid, h_mlp)
-        out = (h_static @ model.lm_head.weight.detach().to(dt).t()).float()
-        return (out, h_static) if return_h else out
+    if T == 0:
+        out = torch.empty((0, V), dtype=torch.float32, device=dev)
+        h_out = torch.empty((0, D), dtype=dt, device=dev) if return_h else None
+        return (out, h_out) if return_h else out
 
     mlp_mode = str(dyn_cfg.get("mlp_mode", "full"))
     adapt_gu = (mlp_mode == "full")
@@ -1865,8 +1880,8 @@ def dyn_logits_from_pre_mlp(
         del_u = torch.zeros_like(Wu0)
         acc_u = torch.zeros(Wu0.shape[0], dtype=torch.float32, device=dev)
     else:
-        W_gate_dt = Wg0.to(dt)
-        W_up_dt = Wu0.to(dt)
+        W_gate = Wg0
+        W_up = Wu0
 
     r0_head = torch.linalg.vector_norm(Wh0, dim=-1, keepdim=True).clamp(min=1e-10)
     r0_step = r0_head if abs(r0_pow - 1.0) < 1e-6 else r0_head.pow(r0_pow)
@@ -1888,146 +1903,142 @@ def dyn_logits_from_pre_mlp(
     h_out = torch.empty((T, D), dtype=dt, device=dev) if return_h else None
     neg_ones = torch.full((chunk, 1), -1.0, dtype=torch.float32, device=dev)
 
-    for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
-        m = b - a
-        x_c = x_mid[a:b].float()
-        hi_c = h_mlp[a:b]
-        Wg_dt = W_gate.to(dt) if adapt_gu else W_gate_dt
-        Wu_dt = W_up.to(dt) if adapt_gu else W_up_dt
-        Wd_dt = W_down.to(dt)
+    with _strict_fp32_mm():
+        for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
+            m = b - a
+            x_c = x_mid[a:b].float()
+            hi_c_f32 = h_mlp[a:b].float()
 
-        g_pre = torch.mm(hi_c, Wg_dt.t()).float()
-        sig_g = torch.sigmoid(g_pre)
-        g_act = g_pre * sig_g
-        u_val = torch.mm(hi_c, Wu_dt.t()).float()
-        gu = g_act * u_val
-        o_mlp = torch.mm(gu.to(dt), Wd_dt.t()).float()
+            g_pre = torch.mm(hi_c_f32, W_gate.t())
+            sig_g = torch.sigmoid(g_pre)
+            g_act = g_pre * sig_g
+            u_val = torch.mm(hi_c_f32, W_up.t())
+            gu = g_act * u_val
+            o_mlp = torch.mm(gu, W_down.t())
 
-        r_post = torch.rsqrt(o_mlp.square().mean(dim=-1, keepdim=True) + eps_mlp)
-        x_out = x_c + o_mlp * r_post * w_post
-        r_fin = torch.rsqrt(x_out.square().mean(dim=-1, keepdim=True) + eps_fin)
-        h_c_f32 = x_out * r_fin * w_fin
-        h_c = h_c_f32.to(dt)
-        logits_c = torch.mm(h_c_f32, W_cur.t())
-        out[a:b] = logits_c
-        if return_h:
-            h_out[a:b] = h_c
+            r_post = torch.rsqrt(o_mlp.square().mean(dim=-1, keepdim=True) + eps_mlp)
+            x_out = x_c + o_mlp * r_post * w_post
+            r_fin = torch.rsqrt(x_out.square().mean(dim=-1, keepdim=True) + eps_fin)
+            h_c_f32 = x_out * r_fin * w_fin
+            logits_c = torch.mm(h_c_f32, W_cur.t())
+            out[a:b] = logits_c
+            if return_h:
+                h_out[a:b] = h_c_f32.to(dt)
 
-        if b >= T:
-            break
+            if b >= T:
+                break
 
-        if has_rst:
-            del_d.zero_()
-            acc_d.zero_()
-            W_down.copy_(Wd0)
-            if adapt_gu:
-                del_g.zero_()
-                acc_g.zero_()
-                W_gate.copy_(Wg0)
-                del_u.zero_()
-                acc_u.zero_()
-                W_up.copy_(Wu0)
-            if use_head:
-                if delta_u is not None:
-                    delta_u.zero_()
-                if delta_f is not None:
-                    delta_f.zero_()
-                if delta_s is not None:
-                    delta_s.zero_()
-                acc_g2.zero_()
-                W_cur.copy_(Wh0)
+            if has_rst:
+                del_d.zero_()
+                acc_d.zero_()
+                W_down.copy_(Wd0)
+                if adapt_gu:
+                    del_g.zero_()
+                    acc_g.zero_()
+                    W_gate.copy_(Wg0)
+                    del_u.zero_()
+                    acc_u.zero_()
+                    W_up.copy_(Wu0)
+                if use_head:
+                    if delta_u is not None:
+                        delta_u.zero_()
+                    if delta_f is not None:
+                        delta_f.zero_()
+                    if delta_s is not None:
+                        delta_s.zero_()
+                    acc_g2.zero_()
+                    W_cur.copy_(Wh0)
+                if not do_upd:
+                    continue
+
             if not do_upd:
                 continue
 
-        if not do_upd:
-            continue
+            tgt_c = ids_1d[a + 1:b + 1]
+            wc = w_tgt[a + 1:b + 1]
+            if rst_pos > 0:
+                wc = wc.clone()
+                wc[:rst_pos] = 0.0
 
-        tgt_c = ids_1d[a + 1:b + 1]
-        wc = w_tgt[a + 1:b + 1]
-        if rst_pos > 0:
-            wc = wc.clone()
-            wc[:rst_pos] = 0.0
+            inv_m = 1.0 / float(max(1, m))
+            w_scale = (wc * inv_m)[:, None]
+            probs_c = torch.softmax(logits_c, dim=-1)
 
-        inv_m = 1.0 / float(max(1, m))
-        w_scale = (wc * inv_m)[:, None]
-        probs_c = torch.softmax(logits_c, dim=-1)
+            # 1) Exact clean CE gradient for Final-SwiGLU (zero KV staleness, pure IEEE FP32)
+            dl_mlp = probs_c.clone() if use_head else probs_c
+            dl_mlp.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
+            dl_mlp.mul_(w_scale)
 
-        # 1) Exact clean CE gradient for Final-SwiGLU (zero KV staleness)
-        dl_mlp = probs_c.clone() if use_head else probs_c
-        dl_mlp.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
-        dl_mlp.mul_(w_scale)
+            d_h = torch.mm(dl_mlp, W_cur)
+            yw = d_h * w_fin
+            d_x_out = r_fin * (yw - (yw * x_out).mean(dim=-1, keepdim=True) * (r_fin * r_fin) * x_out)
+            mw = d_x_out * w_post
+            d_o_mlp = r_post * (mw - (mw * o_mlp).mean(dim=-1, keepdim=True) * (r_post * r_post) * o_mlp)
 
-        d_h = torch.mm(dl_mlp, W_cur)
-        yw = d_h * w_fin
-        d_x_out = r_fin * (yw - (yw * x_out).mean(dim=-1, keepdim=True) * (r_fin * r_fin) * x_out)
-        mw = d_x_out * w_post
-        d_o_mlp = r_post * (mw - (mw * o_mlp).mean(dim=-1, keepdim=True) * (r_post * r_post) * o_mlp)
-        d_o_dt = d_o_mlp.to(dt)
+            g_down = torch.mm(d_o_mlp.t(), gu)
+            if adapt_gu:
+                d_gu = torch.mm(d_o_mlp, W_down)
+                d_u = d_gu * g_act
+                d_g_pre = (d_gu * u_val) * (sig_g * (1.0 + g_pre * (1.0 - sig_g)))
+                g_up = torch.mm(d_u.t(), hi_c_f32)
+                g_gate = torch.mm(d_g_pre.t(), hi_c_f32)
 
-        g_down = torch.mm(d_o_dt.t(), gu.to(dt)).float()
-        if adapt_gu:
-            d_gu = torch.mm(d_o_dt, Wd_dt).float()
-            d_u = d_gu * g_act
-            d_g_pre = (d_gu * u_val) * (sig_g * (1.0 + g_pre * (1.0 - sig_g)))
-            g_up = torch.mm(d_u.to(dt).t(), hi_c).float()
-            g_gate = torch.mm(d_g_pre.to(dt).t(), hi_c).float()
-
-        W_down = _spherical_rms_step(
-            Wd0, w0u_d, r0_d, g_down, del_d, acc_d, eta_mlp, dec_mlp, eff_gate, step_clip_mlp, max_rel_mlp
-        )
-        if adapt_gu:
-            W_up = _spherical_rms_step(
-                Wu0, w0u_u, r0_u, g_up, del_u, acc_u, eta_mlp, dec_mlp, eff_gate, step_clip_mlp, max_rel_mlp
+            W_down = _spherical_rms_step(
+                Wd0, w0u_d, r0_d, g_down, del_d, acc_d, eta_mlp, dec_mlp, eff_gate, step_clip_mlp, max_rel_mlp
             )
-            W_gate = _spherical_rms_step(
-                Wg0, w0u_g, r0_g, g_gate, del_g, acc_g, eta_mlp, dec_mlp, eff_gate, step_clip_mlp, max_rel_mlp
-            )
+            if adapt_gu:
+                W_up = _spherical_rms_step(
+                    Wu0, w0u_u, r0_u, g_up, del_u, acc_u, eta_mlp, dec_mlp, eff_gate, step_clip_mlp, max_rel_mlp
+                )
+                W_gate = _spherical_rms_step(
+                    Wg0, w0u_g, r0_g, g_gate, del_g, acc_g, eta_mlp, dec_mlp, eff_gate, step_clip_mlp, max_rel_mlp
+                )
 
-        # 2) Joint 3TS Spherical Head update (exact same math as dyn_logits_from_h_static)
-        if use_head:
-            if abs(gamma_neg - 1.0) > 1e-6:
-                probs_c.mul_(gamma_neg)
-            if use_conj:
-                ct_c = bij_lut.index_select(0, tgt_c)
-                has_c = ct_c >= 0
-                tgt_sub = torch.where(has_c, -(1.0 - gamma_conj), -1.0).unsqueeze(1)
-                conj_sub = torch.where(has_c, -gamma_conj, 0.0).unsqueeze(1)
-                dl = probs_c
-                dl.scatter_add_(1, tgt_c[:, None], tgt_sub)
-                dl.scatter_add_(1, ct_c.clamp(min=0)[:, None], conj_sub)
-            else:
-                dl = probs_c
-                dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
-            dl.mul_(w_scale)
+            # 2) Joint 3TS Spherical Head update (exact same math as dyn_logits_from_h_static)
+            if use_head:
+                if abs(gamma_neg - 1.0) > 1e-6:
+                    probs_c.mul_(gamma_neg)
+                if use_conj:
+                    ct_c = bij_lut.index_select(0, tgt_c)
+                    has_c = ct_c >= 0
+                    tgt_sub = torch.where(has_c, -(1.0 - gamma_conj), -1.0).unsqueeze(1)
+                    conj_sub = torch.where(has_c, -gamma_conj, 0.0).unsqueeze(1)
+                    dl = probs_c
+                    dl.scatter_add_(1, tgt_c[:, None], tgt_sub)
+                    dl.scatter_add_(1, ct_c.clamp(min=0)[:, None], conj_sub)
+                else:
+                    dl = probs_c
+                    dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
+                dl.mul_(w_scale)
 
-            g_raw = torch.mm(dl.t(), h_c_f32)
-            h_rms = h_c_f32.square().mean().sqrt().clamp(min=1e-6)
-            g = g_raw / h_rms
+                g_raw = torch.mm(dl.t(), h_c_f32)
+                h_rms = h_c_f32.square().mean().sqrt().clamp(min=1e-6)
+                g = g_raw / h_rms
 
-            acc_g2.add_(g.square().sum(dim=-1), alpha=inv_D)
-            row_pre = phi_prior * torch.rsqrt(1.0 + sat_scale * acc_g2)
-            u = (g * row_pre[:, None]) * r0_step
+                acc_g2.add_(g.square().sum(dim=-1), alpha=inv_D)
+                row_pre = phi_prior * torch.rsqrt(1.0 + sat_scale * acc_g2)
+                u = (g * row_pre[:, None]) * r0_step
 
-            u_perp = u - (u * w0_unit).sum(dim=-1, keepdim=True) * w0_unit
-            u_norm = torch.linalg.vector_norm(u_perp, dim=-1, keepdim=True)
-            u_perp.mul_(torch.clamp((step_clip_rel * r0_head) / u_norm.clamp(min=1e-12), max=1.0))
+                u_perp = u - (u * w0_unit).sum(dim=-1, keepdim=True) * w0_unit
+                u_norm = torch.linalg.vector_norm(u_perp, dim=-1, keepdim=True)
+                u_perp.mul_(torch.clamp((step_clip_rel * r0_head) / u_norm.clamp(min=1e-12), max=1.0))
 
-            delta_tot = None
-            if delta_u is not None:
-                delta_u.mul_(max(0.0, 1.0 - dec_u * eff_gate)).add_(u_perp, alpha=-eta_u)
-                delta_tot = delta_u.clone()
-            if delta_f is not None:
-                delta_f.mul_(max(0.0, 1.0 - dec_f * eff_gate)).add_(u_perp, alpha=-eta_f)
-                delta_tot = delta_f.clone() if delta_tot is None else delta_tot.add_(delta_f)
-            if delta_s is not None:
-                delta_s.mul_(max(0.0, 1.0 - dec_s * eff_gate)).add_(u_perp, alpha=-eta_s)
-                delta_tot = delta_s.clone() if delta_tot is None else delta_tot.add_(delta_s)
+                delta_tot = None
+                if delta_u is not None:
+                    delta_u.mul_(max(0.0, 1.0 - dec_u * eff_gate)).add_(u_perp, alpha=-eta_u)
+                    delta_tot = delta_u.clone()
+                if delta_f is not None:
+                    delta_f.mul_(max(0.0, 1.0 - dec_f * eff_gate)).add_(u_perp, alpha=-eta_f)
+                    delta_tot = delta_f.clone() if delta_tot is None else delta_tot.add_(delta_f)
+                if delta_s is not None:
+                    delta_s.mul_(max(0.0, 1.0 - dec_s * eff_gate)).add_(u_perp, alpha=-eta_s)
+                    delta_tot = delta_s.clone() if delta_tot is None else delta_tot.add_(delta_s)
 
-            delta_tot.sub_((delta_tot * w0_unit).sum(dim=-1, keepdim=True) * w0_unit)
-            d_norm = torch.linalg.vector_norm(delta_tot, dim=-1, keepdim=True)
-            delta_tot.mul_(torch.clamp((max_rel_tan * r0_head) / d_norm.clamp(min=1e-12), max=1.0))
-            W_new = Wh0 + delta_tot
-            W_cur = W_new * (r0_head / torch.linalg.vector_norm(W_new, dim=-1, keepdim=True).clamp(min=1e-10))
+                delta_tot.sub_((delta_tot * w0_unit).sum(dim=-1, keepdim=True) * w0_unit)
+                d_norm = torch.linalg.vector_norm(delta_tot, dim=-1, keepdim=True)
+                delta_tot.mul_(torch.clamp((max_rel_tan * r0_head) / d_norm.clamp(min=1e-12), max=1.0))
+                W_new = Wh0 + delta_tot
+                W_cur = W_new * (r0_head / torch.linalg.vector_norm(W_new, dim=-1, keepdim=True).clamp(min=1e-10))
 
     return (out, h_out) if return_h else out
 
@@ -2099,7 +2110,6 @@ class _M:
         use_dyn = (
             bool(self.dyn_cfg.get("enabled", False))
             and eta_sum > 0.0
-            and T > int(self.dyn_cfg.get("chunk", 256))
         )
         use_mlp_dyn = use_dyn and (eta_mlp > 0.0) and (self.model.layers[-1].mlp_dim > 0)
         use_ptr = (self.pointer is not None) and (self._ptr_en >= 0) and (self._ptr_ex >= 0)
@@ -2115,8 +2125,9 @@ class _M:
             h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
             W = self.model.lm_head.weight.detach().float()
             out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
-            for i in range(0, B * T, 4096):
-                out[i:i + 4096] = torch.mm(h[i:i + 4096].float(), W.t())
+            with _strict_fp32_mm():
+                for i in range(0, B * T, 4096):
+                    out[i:i + 4096] = torch.mm(h[i:i + 4096].float(), W.t())
             return out.view(B, T, -1)
 
         if use_ptr:
@@ -2169,8 +2180,9 @@ class _M:
                 else:
                     W_f32 = W_act.detach().float()
                     out_r = torch.empty((T, V), dtype=torch.float32, device=self.device)
-                    for i0 in range(0, T, 4096):
-                        out_r[i0:i0 + 4096] = torch.mm(h_for_ptr[i0:i0 + 4096].float(), W_f32.t())
+                    with _strict_fp32_mm():
+                        for i0 in range(0, T, 4096):
+                            out_r[i0:i0 + 4096] = torch.mm(h_for_ptr[i0:i0 + 4096].float(), W_f32.t())
 
             if use_ptr:
                 pos_c = call_positions(ids_r_1d, self._ptr_en, self._ptr_ex, self.eot_id)
