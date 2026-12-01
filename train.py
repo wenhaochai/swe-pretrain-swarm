@@ -31,6 +31,9 @@ import math
 import os
 import shutil
 import time
+import traceback
+
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 import numpy as np
 import torch
@@ -925,10 +928,12 @@ def _probe_vram_tier(
         torch.cuda.synchronize(device)
         peak_gb = torch.cuda.max_memory_allocated(device) / (1024.0 ** 3)
         ok_local = 1 if peak_gb <= vram_cap_gb else 0
-    except torch.cuda.OutOfMemoryError:
+    except torch.cuda.OutOfMemoryError as exc:
         ok_local = 0
+        traceback.clear_frames(exc.__traceback__)
     finally:
         opt.zero_grad()
+        gc.collect()
         torch.cuda.empty_cache()
     return ok_local, peak_gb
 
