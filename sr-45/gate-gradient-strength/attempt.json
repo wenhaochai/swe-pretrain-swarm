@@ -1,0 +1,7 @@
+{
+  "registration": "66329db",
+  "group": "A",
+  "status": "keep_unit_gate_input_gradient",
+  "job": null,
+  "result": "Reused seed 733, disjoint from prior seed 877 gradient experiment. Exact intact controls on 81747 held TRAIN argument bytes. At 128 updates 0x minus 1x was +0.001554 BPB (11/16 worse); same direction but below registered +0.002 replication threshold. 2x minus 1x was +0.000485 (5/16 better; interval [-0.000487,+0.001551]), failing the primary improvement criterion despite an early -0.000913 at 64. No change to staged model."
+}
