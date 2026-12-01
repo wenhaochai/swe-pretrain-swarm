@@ -1,9 +1,9 @@
 {
-  "submission_sha256": "589ed6d66c79202410280e88d2c2525c97bb360b110af7c134830fe8d212dc3c",
+  "submission_sha256": "0c64f954a2c9e49dcaea70633ee42e0946c3dae8fbaa1b193083ec8f15adf9a2",
   "status": "prepared",
   "budget_seconds": 21600,
   "target_train_wall": 20000.0,
   "model_a_wall": 9700.0,
   "model_b_wall": 9700.0,
-  "notes": "860.10M Zero-Pad K=2 Heterogeneous Ensemble (Model A: Deep 24L x 1024D x 2560MLP = 457.34M; Model B: Ultra-Wide 16L x 1024D x 4096MLP = 402.76M; both L%8==0 -> 0% Muon shard padding) + compile-away SurfaceEmbedding + Hyperball-sphere-reprojected tight SWA [0.92..1.00] holdout-gated over (final, swa_sph, blend50_sph, swa_euc) + joint [h_A, h_B] 5-view (raw/esc_exact/esc_canon/deesc/flip) 10-order (7 canon + 3 exact) <eos>-isolated Wolpert OOS SessionPointer-V2 + RenderCopy-V2 + pure-FP32 analytical zero-FA3-bwd last_swiglu_sph / sph_multits TTT with keep_static_h=True (6h long run targeting Dev AgenticBPB <= 0.100)"
+  "notes": "860.10M Zero-Pad K=2 Heterogeneous Ensemble (Model A: Deep 24L x 1024D x 2560MLP = 457.34M; Model B: Ultra-Wide 16L x 1024D x 4096MLP = 402.76M; both L%8==0 -> 0% Muon shard padding) + compile-away SurfaceEmbedding + Hyperball-sphere-reprojected tight SWA [0.92..1.00] holdout-gated over (final, swa_sph, blend50_sph, swa_euc) + joint [h_A, h_B] 5-view (raw/esc_exact/esc_canon/deesc/flip) 10-order (7 canon + 3 exact) <eos>-isolated Wolpert OOS SessionPointer-V2 + RenderCopy-V2 + pure-FP32 analytical zero-FA3-bwd last_swiglu_sph / sph_multits TTT with keep_static_h=True (6h long run targeting Dev AgenticBPB <= 0.100) + bit-exact <eos>-isolated RenderCopy-V2"
 }
