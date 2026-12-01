@@ -1,0 +1,18 @@
+--- a/train.py
++++ b/train.py
+@@ -100,13 +100,13 @@
+ 
+     def window(self, i):
+         w = (self.a * (i % self.n) + self.b) % self.n
+-        return np.asarray(self.toks[w * self.T:(w + 1) * self.T], dtype=np.int64)
++        return self.toks[w * self.T:(w + 1) * self.T]
+ 
+     def _run(self):
+         s = self.step
+         while True:
+             allw = [self.window(s * self.B + j) for j in range(self.B)]
+-            ids = np.stack(allw[self.lo:self.lo + self.bl])
++            ids = np.stack(allw[self.lo:self.lo + self.bl], dtype=np.int64)
+             uniq = torch.from_numpy(active_rows(allw, M.CONFIG['vocab']))   # rows of the embedding with a gradient this step
+             t = torch.from_numpy(ids)
+             cu, mx = M.doc_boundaries(t)

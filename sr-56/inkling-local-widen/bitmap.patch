@@ -1,0 +1,19 @@
+--- a/train.py
++++ b/train.py
+@@ -45,6 +45,7 @@
+ import nanotb_common as NC  # noqa: E402  # nanotb: data tokenizer lookup + per-step train_curve.jsonl logging
+ 
+ import model as M  # noqa: E402
++from active_rows import active_rows
+ 
+ 
+ def parse():
+@@ -106,7 +107,7 @@
+         while True:
+             allw = [self.window(s * self.B + j) for j in range(self.B)]
+             ids = np.stack(allw[self.lo:self.lo + self.bl])
+-            uniq = torch.from_numpy(np.unique(np.concatenate(allw)))   # rows of the embedding with a gradient this step
++            uniq = torch.from_numpy(active_rows(allw, M.CONFIG['vocab']))   # rows of the embedding with a gradient this step
+             t = torch.from_numpy(ids)
+             cu, mx = M.doc_boundaries(t)
+             self.q.put((t.flatten().pin_memory(), cu.pin_memory(), mx, uniq.pin_memory()))
