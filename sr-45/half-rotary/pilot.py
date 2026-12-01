@@ -31,13 +31,16 @@ def dataset(context=256,*,seed=409,crop_seed=301,exclude_seed=None,audit=None):
     src=Path('/data');off=np.load(src/'train/offsets.npy');raw=np.memmap(src/'train/tokens.bin',dtype=np.uint32,mode='r');dec=SourceDecoder(str(src/'tokenizer/tokenizer.json'))
     meta,elapsed,err=AsyncMetadataScanner(str(src/'train'),len(off),900).join()
     if err is not None:raise RuntimeError(f'TRAIN metadata scan failed after {elapsed:.1f}s: {err}')
-    source=np.arange(len(off));forbidden=set()
-    if exclude_seed is not None:
-        old,_,_,_=select(off,meta,exclude_seed);forbidden={meta[1][i] for i in old}
-        source=np.array([i for i,r in enumerate(meta[1]) if r and r not in forbidden]);submeta=([meta[0][i] for i in source],[meta[1][i] for i in source],[meta[2][i] for i in source]);indices,unused,held,_=select(off[source],submeta,seed);ids=source[indices]
-    else:ids,unused,held,_=select(off,meta,seed)
+    source=np.arange(len(off));forbidden=set();excluded_counts=[]
+    seeds=() if exclude_seed is None else (exclude_seed,) if isinstance(exclude_seed,int) else tuple(exclude_seed)
+    submeta=meta
+    for old_seed in seeds:
+        old,_,_,_=select(off[source],submeta,old_seed);old_repos={meta[1][i] for i in source[old]};assert not old_repos&forbidden
+        excluded_counts.append(len(old_repos));forbidden.update(old_repos)
+        source=np.array([i for i,r in enumerate(meta[1]) if r and r not in forbidden]);submeta=tuple([column[i] for i in source] for column in meta)
+    indices,unused,held,_=select(off[source],submeta,seed);ids=source[indices]
     repos={meta[1][i] for i in ids};assert not repos&forbidden
-    if audit is not None:audit.update(excluded_repositories=len(forbidden),fixture_repositories=len(repos),overlap=len(repos&forbidden),confirmation_repositories=len({meta[1][ids[i]] for i in held}))
+    if audit is not None:audit.update(excluded_counts=excluded_counts,excluded_repositories=len(forbidden),fixture_repositories=len(repos),overlap=len(repos&forbidden),confirmation_repositories=len({meta[1][ids[i]] for i in held}))
     fit=sorted(set(range(len(ids)))-set(held+unused));fo=off[ids[fit]]
     tok=fit_copy_tokenizer(raw,fo,dec,1024,32,seed,slice_toks=1024);docs=[];confirm=[]
     for i in fit+held:

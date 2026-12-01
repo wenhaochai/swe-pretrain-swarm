@@ -53,6 +53,11 @@ def fit(net,batches,tok,confirm,*,embedding_lr=1.):
 def fixture(seed,full,half,windows,*,layers=3):
     tok,crops,conf=pilot.dataset(1024,seed=seed,crop_seed=301 if seed==409 else 577,exclude_seed=None if seed==409 else 409)
     sizes=np.array([r[2] for r in conf]);reference='long_context.json' if seed==409 else 'replication.json';assert sizes.tolist()==json.loads((ROOT/'sr-45/half-rotary'/reference).read_text())['bytes']
+    return build_pair(seed,full,half,windows,layers,tok,crops,conf)
+
+
+def build_pair(seed,full,half,windows,layers,tok,crops,conf):
+    sizes=np.array([r[2] for r in conf])
     batches=[]
     for i,x in enumerate(crops):
         rows,p=windows([x.numpy()],tok,seed+13*i).batch(1,1024);assert torch.equal(torch.from_numpy(rows[0]),x);batches.append((torch.from_numpy(rows),torch.from_numpy(p)))
