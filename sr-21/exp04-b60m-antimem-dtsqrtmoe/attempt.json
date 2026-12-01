@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "f586ac3da53d8d761ef417d4a4a83d651ff388e0bfb31bf82a73ad1fe534bfee",
+  "status": "staged",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "closest": "sr-21/exp05-b15m-sub10-antimem-dtsqrtmoe@b091433a",
+  "notes": "[B][60m] Pure-static Rule-1 compliant 1-hour confirmation (ptr_enable=0, dyn_eval=0, test_time_adaptation=false, target_train_wall=3405s, budget=3780s). Scales the Group B anti-memorization DT-SqrtMoE recipe to 16L x 1024D (8 dense + 8 selective-compute E=4 DT-SqrtMoE layers = 403.3M total / ~302M active, zero-padding 2-bucket ShardedSplitMuonH) with progressive native-32K schedule (8Kx32 -> 16Kx16 -> 32Kx8), TM-SARS + OrphanDamp + Jittered Multi-Window FFD, Compile-Away SurfaceEmbedding (wd_emb=0.0), CtxHomoConj + Unbiased-MTP, Fused SM90 Reverse-KL ConfPenalty (0.12) + Z-Loss (1e-4) annealed to 0 before SWA, 1-sqrt D2Z + MomCooldown + Two-Window BEMA/Sphere-SWA (swa_start=0.72, 16 snaps), and Folded Unseen-Repo Static Temperature Calibration."
+}
