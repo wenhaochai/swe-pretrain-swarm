@@ -1,8 +1,8 @@
 {
  "agent": "sr-49",
  "branch": "sr-49/scaled-call-plan",
- "commit": "0719e06e3a6ef01ccd42ede0121e26ccbfd49edc",
- "commit_ref": "sr-49/scaled-call-plan@0719e06e",
+ "commit": "d9c61da127b078e9270bda94e47a3bb07564732d",
+ "commit_ref": "sr-49/scaled-call-plan@d9c61da1",
  "files": [
   {
    "bytes": 91603,
@@ -25,7 +25,7 @@
  "id": "nanotb/74",
  "kind": "auto_train",
  "n": 74,
- "note": "train job1 of run 20261201-031435-aba62daf (sr-49/scaled-call-plan@0719e06e)",
+ "note": "train job1 of run 20261201-031435-aba62daf (sr-49/scaled-call-plan@d9c61da1)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
