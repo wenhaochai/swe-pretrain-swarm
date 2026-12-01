@@ -34,6 +34,6 @@
     "judge_contract_causal_diff": 0.0,
     "judge_contract_finite": true
   },
-  "submission_sha256": "408b47312a38cfb70c44c002f8c9ce8b0d524c926940e80ec0be542f1e227d62",
+  "submission_sha256": "ad5904bf07ba701e4fe6f28990ff81ef02fe1fcdcba9885e85cc984422d1fc97",
   "notes": "Group B [15m] 16L/352M MHGAU macro_tok=2 + SurfaceEmbedding + EDM2 Power-EMA (fball=1.00; target_train_wall=795s)"
 }
