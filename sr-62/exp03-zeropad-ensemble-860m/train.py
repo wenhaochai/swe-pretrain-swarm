@@ -3201,7 +3201,7 @@ def _run_main():
                 n_iters=10 if smoke_mode else int(args.pointer_iters),
                 ptr_cal_docs=ptr_cal_docs,
                 val_docs=val_docs,
-                n_cal_iters=4 if smoke_mode else 32,
+                n_cal_iters=4 if smoke_mode else 64,
             )
             if rank == 0:
                 print(f"[ens_pointer_v2] fit done in {time.perf_counter() - t_ptr0:.2f}s", flush=True)

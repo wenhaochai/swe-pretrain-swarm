@@ -301,7 +301,7 @@ def fit_pointer_ensemble(
                 return got
         return None
 
-    def _step_pool(doc_pool, step_opt, step_params, lr_cur):
+    def _step_pool(doc_pool, step_opt, step_params, lr_cur, logit_temp: float = 1.0):
         for pg in step_opt.param_groups:
             pg["lr"] = lr_cur
         sample = sample_doc(doc_pool)
@@ -318,7 +318,8 @@ def fit_pointer_ensemble(
             else:
                 ix = arg_pos
             st = ptr.prepare(ids_t, h_cat, eos_id=eos_id)
-            nll, base = ptr(ids_t, h_cat, ix, l_ens[ix], st, ids_t[ix + 1], field_ids=fids)
+            l_in = (l_ens[ix] / float(logit_temp)) if float(logit_temp) != 1.0 else l_ens[ix]
+            nll, base = ptr(ids_t, h_cat, ix, l_in, st, ids_t[ix + 1], field_ids=fids)
             loss = nll.mean()
             del h_cat, l_ens
         step_opt.zero_grad()
@@ -358,46 +359,52 @@ def fit_pointer_ensemble(
             return float("inf"), float("inf")
         return nll_s / (byt_s * math.log(2.0)), base_s / (byt_s * math.log(2.0))
 
+    # Stage A: seen-train retrieval training with anti-memorization temperature (T=1.40, sr-39 #e3aa28b)
+    # Prevents memorized multi-epoch ensemble logits from driving lm_gate -> 0.999 and starving key/valkey/query/controls.
+    stage_a_temp = 1.40
     all_params = list(ptr.parameters())
     for it in range(n_iters):
         frac = it / max(1, n_iters - 1)
         lr = 2.5e-4 + 0.5 * (2.5e-3 - 2.5e-4) * (1.0 + math.cos(math.pi * frac))
-        lnll, lbase = _step_pool(pool, opt, all_params, lr)
+        lnll, lbase = _step_pool(pool, opt, all_params, lr, logit_temp=stage_a_temp)
         if rank == 0 and (it % 64 == 0 or it == n_iters - 1):
-            print(f"[ens_pointer_v2] it={it:3d} nll={lnll:.4f} base={lbase:.4f}", flush=True)
+            print(f"[ens_pointer_v2 stage_a T={stage_a_temp:.2f}] it={it:3d} nll={lnll:.4f} base={lbase:.4f}", flush=True)
 
-    # Phase-2 Wolpert (1992) Out-of-Sample Gate Calibration on disjoint unseen-repo `ptr_cal_docs`
+    # Stage B: Wolpert (1992) Out-of-Sample Calibration on disjoint unseen-repo `ptr_cal_docs` at exact T=1.0
+    # Unfreezes BOTH `controls[-1]` (lm-guide/temp/decay weights) and `mix` so retrieval recalibrates cleanly to exact T=1.0.
     eval_docs = list(val_docs) if val_docs else list(holdout)
     cal_pool = list(ptr_cal_docs) if ptr_cal_docs else []
     if len(cal_pool) >= 2 and len(eval_docs) >= 1 and n_cal_iters > 0:
         bpb_pre, bpb_base = _eval_val_docs(eval_docs)
         mix_pre = {k: v.detach().clone() for k, v in ptr.mix.state_dict().items()}
+        ctrl_pre = {k: v.detach().clone() for k, v in ptr.controls[-1].state_dict().items()}
         for p in all_params:
             p.requires_grad_(False)
-        mix_params = list(ptr.mix.parameters())
-        for p in mix_params:
+        cal_params = list(ptr.mix.parameters()) + list(ptr.controls[-1].parameters())
+        for p in cal_params:
             p.requires_grad_(True)
-        mix_opt = torch.optim.AdamW(mix_params, lr=8e-4, weight_decay=0.02)
+        cal_opt = torch.optim.AdamW(cal_params, lr=1.2e-3, weight_decay=0.02)
         for it_c in range(n_cal_iters):
             frac_c = it_c / max(1, n_cal_iters - 1)
-            lr_c = 1e-4 + 0.5 * (8e-4 - 1e-4) * (1.0 + math.cos(math.pi * frac_c))
-            _step_pool(cal_pool, mix_opt, mix_params, lr_c)
+            lr_c = 1.5e-4 + 0.5 * (1.2e-3 - 1.5e-4) * (1.0 + math.cos(math.pi * frac_c))
+            _step_pool(cal_pool, cal_opt, cal_params, lr_c, logit_temp=1.0)
         for p in all_params:
             p.requires_grad_(True)
         bpb_cal, _ = _eval_val_docs(eval_docs)
         if bpb_cal < bpb_pre:
             if rank == 0:
                 print(
-                    f"[ens_pointer_v2 wolpert_cal] ACCEPTED mix cal: {bpb_pre:.5f} -> {bpb_cal:.5f} "
-                    f"({bpb_cal - bpb_pre:+.5f}, base={bpb_base:.5f})",
+                    f"[ens_pointer_v2 wolpert_cal] ACCEPTED ctrl+mix cal (T=1.0): {bpb_pre:.5f} -> {bpb_cal:.5f} "
+                    f"({bpb_cal - bpb_pre:+.5f}, vs_base={bpb_cal - bpb_base:+.5f}, base={bpb_base:.5f})",
                     flush=True,
                 )
         else:
             ptr.mix.load_state_dict(mix_pre)
+            ptr.controls[-1].load_state_dict(ctrl_pre)
             if rank == 0:
                 print(
-                    f"[ens_pointer_v2 wolpert_cal] kept pre-cal mix: pre={bpb_pre:.5f} cal={bpb_cal:.5f} "
-                    f"(base={bpb_base:.5f})",
+                    f"[ens_pointer_v2 wolpert_cal] kept pre-cal (T=1.0): pre={bpb_pre:.5f} cal={bpb_cal:.5f} "
+                    f"(vs_base={bpb_pre - bpb_base:+.5f}, base={bpb_base:.5f})",
                     flush=True,
                 )
 
@@ -575,41 +582,38 @@ def calibrate_ensemble_ttt(
     else:
         grid = [
             {"name": "static", "enabled": False, "mode": "top_k_rms", "top_k": 0, "eta_trunk": 0.0, "eta_head": 0.0},
-            {"name": "sph_2ts_512_mid", "enabled": True, "mode": "sph_multits", "head_mode": "sph_multits",
-             "chunk": 512, "eta_fast": 0.42, "eta_slow": 0.14, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.15},
-            {"name": "sph_3ts_512_conj", "enabled": True, "mode": "sph_multits", "head_mode": "sph_multits",
-             "chunk": 512, "eta_ultra": 0.28, "eta_fast": 0.34, "eta_slow": 0.12,
-             "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "gamma_conj": 0.15},
-            {"name": "sph_2ts_256_mid", "enabled": True, "mode": "sph_multits", "head_mode": "sph_multits",
-             "chunk": 256, "eta_fast": 0.38, "eta_slow": 0.13, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.15},
-            {"name": "sph_3ts_256_conj", "enabled": True, "mode": "sph_multits", "head_mode": "sph_multits",
-             "chunk": 256, "eta_ultra": 0.24, "eta_fast": 0.30, "eta_slow": 0.11,
-             "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "gamma_conj": 0.15},
-            # Zero-KV-Staleness Analytical Last-Layer SwiGLU (W_down) + Multi-TS Spherical Head (73.9M params across A+B)
+            # Clean 2TS (gamma_conj=0.0): verified #1 on sr-42 (0.12717 #fa557ca) & sr-08 (0.12819 #31ed580)
+            {"name": "sph_2ts_512_clean_mid", "enabled": True, "mode": "sph_multits", "head_mode": "sph_multits",
+             "chunk": 512, "eta_fast": 0.38, "eta_slow": 0.13, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.0},
+            {"name": "sph_2ts_512_clean_lo", "enabled": True, "mode": "sph_multits", "head_mode": "sph_multits",
+             "chunk": 512, "eta_fast": 0.26, "eta_slow": 0.09, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.0},
+            {"name": "sph_2ts_512_conj_mid", "enabled": True, "mode": "sph_multits", "head_mode": "sph_multits",
+             "chunk": 512, "eta_fast": 0.40, "eta_slow": 0.13, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.15},
+            {"name": "sph_3ts_512_clean", "enabled": True, "mode": "sph_multits", "head_mode": "sph_multits",
+             "chunk": 512, "eta_ultra": 0.22, "eta_fast": 0.30, "eta_slow": 0.10,
+             "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "gamma_conj": 0.0},
+            {"name": "sph_2ts_256_clean", "enabled": True, "mode": "sph_multits", "head_mode": "sph_multits",
+             "chunk": 256, "eta_fast": 0.34, "eta_slow": 0.11, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.0},
+            # Zero-KV-Staleness Analytical Last-Layer SwiGLU (W_down) + Clean Multi-TS Spherical Head (73.9M params across A+B)
             {"name": "swiglu_only_512", "enabled": True, "mode": "last_swiglu_sph",
              "chunk": 512, "eta_down": 0.0020, "lam_down": 0.015,
              "eta_fast": 0.0, "eta_slow": 0.0, "gamma_conj": 0.0},
-            {"name": "swiglu_2ts_512_lo", "enabled": True, "mode": "last_swiglu_sph",
+            {"name": "swiglu_2ts_512_clean_lo", "enabled": True, "mode": "last_swiglu_sph",
+             "chunk": 512, "eta_down": 0.0006, "lam_down": 0.015,
+             "eta_fast": 0.26, "eta_slow": 0.09, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.0},
+            {"name": "swiglu_2ts_512_clean_mid", "enabled": True, "mode": "last_swiglu_sph",
+             "chunk": 512, "eta_down": 0.0010, "lam_down": 0.025,
+             "eta_fast": 0.36, "eta_slow": 0.12, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.0},
+            {"name": "swiglu_2ts_512_clean_hi", "enabled": True, "mode": "last_swiglu_sph",
+             "chunk": 512, "eta_down": 0.0018, "lam_down": 0.025,
+             "eta_fast": 0.32, "eta_slow": 0.11, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.0},
+            {"name": "swiglu_2ts_512_conj_lo", "enabled": True, "mode": "last_swiglu_sph",
              "chunk": 512, "eta_down": 0.0008, "lam_down": 0.04,
-             "eta_fast": 0.42, "eta_slow": 0.14, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.15},
-            {"name": "swiglu_2ts_512_mid", "enabled": True, "mode": "last_swiglu_sph",
-             "chunk": 512, "eta_down": 0.0018, "lam_down": 0.04,
-             "eta_fast": 0.36, "eta_slow": 0.12, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.10},
-            {"name": "swiglu_2ts_512_slowdec", "enabled": True, "mode": "last_swiglu_sph",
-             "chunk": 512, "eta_down": 0.0024, "lam_down": 0.015,
-             "eta_fast": 0.40, "eta_slow": 0.14, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.10},
-            {"name": "swiglu_3ts_512_lo", "enabled": True, "mode": "last_swiglu_sph",
-             "chunk": 512, "eta_down": 0.0005, "lam_down": 0.015,
-             "eta_ultra": 0.28, "eta_fast": 0.34, "eta_slow": 0.12,
-             "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "gamma_conj": 0.15},
-            {"name": "swiglu_3ts_512_mid", "enabled": True, "mode": "last_swiglu_sph",
-             "chunk": 512, "eta_down": 0.0014, "lam_down": 0.04,
-             "eta_ultra": 0.28, "eta_fast": 0.34, "eta_slow": 0.12,
-             "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "gamma_conj": 0.15},
-            {"name": "swiglu_3ts_256_lo", "enabled": True, "mode": "last_swiglu_sph",
-             "chunk": 256, "eta_down": 0.0008, "lam_down": 0.04,
-             "eta_ultra": 0.24, "eta_fast": 0.30, "eta_slow": 0.11,
-             "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "gamma_conj": 0.15},
+             "eta_fast": 0.38, "eta_slow": 0.13, "dec_fast": 0.085, "dec_slow": 0.006, "gamma_conj": 0.15},
+            {"name": "swiglu_3ts_512_clean_lo", "enabled": True, "mode": "last_swiglu_sph",
+             "chunk": 512, "eta_down": 0.0006, "lam_down": 0.015,
+             "eta_ultra": 0.22, "eta_fast": 0.30, "eta_slow": 0.10,
+             "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "gamma_conj": 0.0},
         ]
 
     mine = _snake_shard(val_texts, ctok, rank, world)
