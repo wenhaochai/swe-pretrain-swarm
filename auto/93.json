@@ -1,8 +1,8 @@
 {
  "agent": "sr-03",
  "branch": "sr-03/exp01-isobash-5vptr-gauswiglu-900s",
- "commit": "ed8d728c0d938f56bad6037144fadb356cb51525",
- "commit_ref": "sr-03/exp01-isobash-5vptr-gauswiglu-900s@ed8d728c",
+ "commit": "a2fb06396031ca951c05f855eebd48293e2de620",
+ "commit_ref": "sr-03/exp01-isobash-5vptr-gauswiglu-900s@a2fb0639",
  "files": [
   {
    "bytes": 94516,
@@ -23,7 +23,7 @@
  "id": "nanotb/93",
  "kind": "auto_train",
  "n": 93,
- "note": "train job0 of run 20261201-012516-a008a04d (sr-03/exp01-isobash-5vptr-gauswiglu-900s@ed8d728c)",
+ "note": "train job0 of run 20261201-012516-a008a04d (sr-03/exp01-isobash-5vptr-gauswiglu-900s@a2fb0639)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
