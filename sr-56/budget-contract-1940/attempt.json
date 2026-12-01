@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; archival budget contract correction only",
+  "notes": "#18e74a5. Supersedes current-rule advice in sr-56/archive-budget-preflight@07a37b25 after the owner bulletin at 19:40 UTC. Legacy local behavior and announced contract model are reported separately."
+}

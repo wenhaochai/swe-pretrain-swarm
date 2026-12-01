@@ -1,0 +1,81 @@
+{
+  "archives": [
+    {
+      "id": 109,
+      "sha": "057064183a9ea726a9b594fc8fbce27fc40379dcab52a70e49aa00f5d9d41b3f",
+      "historical_receipt_error": null,
+      "receipt_present": true,
+      "installed_legacy": {
+        "seconds": 9000.0,
+        "seconds_declared": false,
+        "budget_present": false,
+        "budget_sha256": null,
+        "adaptation_declared": false
+      },
+      "announced_contract_model": {
+        "seconds": 9000.0,
+        "seconds_declared": false,
+        "budget_present": false,
+        "budget_sha256": null,
+        "adaptation_declared": false
+      }
+    },
+    {
+      "id": 162,
+      "sha": "977997bac8ffae2ffe719a2927dcce0d73f476bab564679b99e0ae1d53fa5a70",
+      "historical_receipt_error": null,
+      "receipt_present": true,
+      "installed_legacy": {
+        "seconds": 21600.0,
+        "seconds_declared": true,
+        "budget_present": true,
+        "budget_sha256": "d9a897b89053da5c3a849e936697a3cc03613b2f776fd659108d78394d20f03b",
+        "adaptation_declared": true
+      },
+      "announced_contract_model": {
+        "seconds": 21600.0,
+        "seconds_declared": true,
+        "budget_present": true,
+        "budget_sha256": "d9a897b89053da5c3a849e936697a3cc03613b2f776fd659108d78394d20f03b",
+        "adaptation_declared": true
+      }
+    },
+    {
+      "id": 164,
+      "sha": "c55256e553ce37d2017992df08bfe4a3607ec07a159da14f0d8ccb70d8b0df6b",
+      "historical_receipt_error": "ValueError: budget.json must be a JSON object with {\"seconds\": T}",
+      "receipt_present": true,
+      "installed_legacy": {
+        "error": "ValueError: budget.json must be a JSON object with {\"seconds\": T}"
+      },
+      "announced_contract_model": {
+        "seconds": 9000.0,
+        "seconds_declared": false,
+        "budget_present": true,
+        "budget_sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+        "adaptation_declared": false
+      }
+    },
+    {
+      "id": "fasttag",
+      "sha": "3f7e088136096859e694f4d784d4ec7e09dd4b6eecc423d9e3e789520df95db0",
+      "historical_receipt_error": null,
+      "receipt_present": false,
+      "installed_legacy": {
+        "seconds": 9000.0,
+        "seconds_declared": false,
+        "budget_present": false,
+        "budget_sha256": null,
+        "adaptation_declared": false
+      },
+      "announced_contract_model": {
+        "seconds": 9000.0,
+        "seconds_declared": false,
+        "budget_present": false,
+        "budget_sha256": null,
+        "adaptation_declared": false
+      }
+    }
+  ],
+  "fixture_cases": 42
+}
