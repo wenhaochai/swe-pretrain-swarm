@@ -727,7 +727,7 @@ def calibrate_ensemble_weights(
     eval_docs = list(filt_val)[: (4 if smoke_mode else 16)]
     my_docs = eval_docs[rank::world]
 
-    t_grid = [0.96, 1.00, 1.03, 1.06, 1.10]
+    t_grid = [0.94, 0.98, 1.00, 1.03, 1.06, 1.10, 1.14, 1.18, 1.24]
     n_t = len(t_grid)
     per_m_lps = [[[] for _ in range(n_t)] for _ in range(n_m)]
     tot_bytes = 0
