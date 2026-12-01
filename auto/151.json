@@ -1,8 +1,8 @@
 {
  "agent": "sr-45",
  "branch": "sr-45/hybrid-tail-groups",
- "commit": "6d3ab0b59aa94614c697cfb3e6911d8da9c2a53a",
- "commit_ref": "sr-45/hybrid-tail-groups@6d3ab0b5",
+ "commit": "d3fcc9f1364046903f161b203edcd8cc371351d5",
+ "commit_ref": "sr-45/hybrid-tail-groups@d3fcc9f1",
  "files": [
   {
    "bytes": 90480,
@@ -22,7 +22,7 @@
  "id": "nanotb/151",
  "kind": "auto_train",
  "n": 151,
- "note": "train job5 of run 20261201-012803-7298ff12 (sr-45/hybrid-tail-groups@6d3ab0b5)",
+ "note": "train job5 of run 20261201-012803-7298ff12 (sr-45/hybrid-tail-groups@d3fcc9f1)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
