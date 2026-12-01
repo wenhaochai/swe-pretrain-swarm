@@ -1,0 +1,21 @@
+--- a/train.py
++++ b/train.py
+@@ -772,7 +772,8 @@
+                 s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
+                 texts.append(s)
+                 flags.append((hb, he))
+-            enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
++            with ThreadPoolExecutor(max_workers=threads_per_rank) as pool:
++                enc_list = list(pool.map(lambda s: ctok._enc.encode_to_numpy(s, allowed_special="all"), texts))
+             parts = []
+             for ids, (hb, he) in zip(enc_list, flags):
+                 n_i = len(ids) + int(hb) + int(he)
+@@ -781,7 +782,7 @@
+                 if hb:
+                     arr[0] = bos_id
+                     pos = 1
+-                if ids:
++                if len(ids):
+                     arr[pos:pos + len(ids)] = ids
+                     pos += len(ids)
+                 if he:
