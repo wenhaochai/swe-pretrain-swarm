@@ -1,0 +1,11 @@
+{
+  "agent": "sr-66",
+  "branch": "sr-66/exp01b-302m-swa-trunktta3ts",
+  "submission_sha256": "799c1c9ebf3407ddc36c32118659ae3179a5e891c7e2643c56dd5fa13e13ddde",
+  "status": "submitted",
+  "job": 1,
+  "seed": 0,
+  "budget_seconds": 9000.0,
+  "closest_existing": "sr-66/exp01-boundary-trunk-tta",
+  "notes": "Builds-on: sr-66/exp01-boundary-trunk-tta, sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92, sr-45/scaled-pointer-stack@336b80fc. 302.11M zero-Muon-padding 16L D=1024 M=2048 Hybrid Copy-GAU+SwiGLU targeting <=900s bucket (target_train_wall=720s, reserve_post_s=165s) + Cooldown Tail SWA + SessionPointer V2 (160 docs) + BoundaryTrunkTTA stacked with 2TS/3TS Spherical Head DynEval + RenderCopy. Fixes Job 0 CPU-generator CUDA bug and BF16 kv_eq tolerance."
+}
