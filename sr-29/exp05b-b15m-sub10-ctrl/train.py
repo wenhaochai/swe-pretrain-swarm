@@ -149,9 +149,10 @@ def parse():
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
-    ap.add_argument("--wd_emb", type=float, default=0.03)
-    ap.add_argument("--drop_p", type=float, default=0.03)
-    ap.add_argument("--head_drop_p", type=float, default=0.025)
+    ap.add_argument("--wd_emb", type=float, default=0.04)
+    ap.add_argument("--fball_final_scale", type=float, default=0.88)
+    ap.add_argument("--drop_p", type=float, default=0.04)
+    ap.add_argument("--head_drop_p", type=float, default=0.03)
     ap.add_argument("--drop_hold_frac", type=float, default=0.50)
     ap.add_argument("--drop_zero_frac", type=float, default=0.72)
     ap.add_argument("--swa", type=int, default=1)
@@ -572,6 +573,20 @@ class SourceDecoder:
         self.eos_id = spec_s.get("<|end_of_text|>", M.EOS_ID)
         self.eot_id = spec_s.get("<|eot_id|>", None)
         self.added_contents = [t["content"] for t in added]
+        self._packed_table = None
+        try:
+            import itertools
+            import pyarrow as pa
+            import pyarrow.compute as pc
+
+            offs_b = np.fromiter(itertools.accumulate(map(len, pb), initial=0), dtype=np.int64)
+            self._packed_pa = pa
+            self._packed_pc = pc
+            self._packed_table = pa.Array.from_buffers(
+                pa.large_binary(), len(pb), [None, pa.py_buffer(offs_b), pa.py_buffer(b"".join(pb))]
+            )
+        except Exception:
+            self._packed_table = None
 
     def decode_body(self, toks, slo: int, shi: int):
         has_bos = (shi > slo) and (int(toks[slo]) == self.bos_id)
@@ -580,6 +595,14 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
+        if self._packed_table is not None:
+            idx = np.ascontiguousarray(toks[lo:hi], dtype=np.uint32)
+            pa = self._packed_pa
+            keys = pa.Array.from_buffers(pa.uint32(), len(idx), [None, pa.py_buffer(idx)])
+            values = self._packed_pc.take(self._packed_table, keys, boundscheck=True)
+            _, offsets, data = values.buffers()
+            end = int(np.frombuffer(offsets, dtype=np.int64, count=len(idx) + 1)[-1])
+            return str(memoryview(data)[:end], "utf-8", "replace"), has_bos, has_eos
         pb = self.pb
         raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
@@ -876,29 +899,29 @@ def retokenize_corpus_parallel(
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
     bs_enc = 64
 
-    with open(shard_path, "wb") as f_sh:
+    def _decode_and_encode_one(idx_doc: int):
+        s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx_doc, 0]), int(src_offs[idx_doc, 1]))
+        ids = ctok.encode_native(s) if s else ()
+        n_ids = len(ids)
+        n_i = n_ids + int(hb) + int(he)
+        arr = np.empty(n_i, dtype=np.uint16)
+        pos = 0
+        if hb:
+            arr[0] = bos_id
+            pos = 1
+        if n_ids > 0:
+            arr[pos:pos + n_ids] = ids
+            pos += n_ids
+        if he:
+            arr[pos] = eos_id
+        return arr, n_i
+
+    n_enc_workers = max(1, int(threads_per_rank))
+    with open(shard_path, "wb") as f_sh, ThreadPoolExecutor(max_workers=n_enc_workers) as pool:
         for i0 in range(0, len(my_docs), bs_enc):
-            batch_idx = my_docs[i0:i0 + bs_enc]
-            texts = []
-            flags = []
-            for idx in batch_idx:
-                s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
-                texts.append(s)
-                flags.append((hb, he))
-            enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
+            batch_idx = [int(x) for x in my_docs[i0:i0 + bs_enc]]
             parts = []
-            for ids, (hb, he) in zip(enc_list, flags):
-                n_i = len(ids) + int(hb) + int(he)
-                arr = np.empty(n_i, dtype=np.uint16)
-                pos = 0
-                if hb:
-                    arr[0] = bos_id
-                    pos = 1
-                if ids:
-                    arr[pos:pos + len(ids)] = ids
-                    pos += len(ids)
-                if he:
-                    arr[pos] = eos_id
+            for arr, n_i in pool.map(_decode_and_encode_one, batch_idx):
                 parts.append(arr)
                 my_lens.append(n_i)
             if parts:
@@ -2376,6 +2399,28 @@ def clock_wsd_schedule(
 
     mom_cd_frac = cd_prog if mom_cooldown else 0.0
     return lr, af, mom_cd_frac
+
+
+def wsd_fball_scale(t_frac: float, wsd_decay: float, min_lr_frac: float, final_scale: float) -> float:
+    """Throughput-invariant WSD LR-integral Frobenius-ball contraction schedule (`@sr-34 #3393412#3`):
+    `fball_scale(p) = final_scale ** (F(p) / F(1.0))` where `F(p) = int_0^p wsd(u) du`.
+    """
+    fs = float(final_scale)
+    if fs <= 0.0 or abs(fs - 1.0) < 1e-6:
+        return 1.0
+    p = min(1.0, max(0.0, float(t_frac)))
+    d = max(0.0, min(1.0, float(wsd_decay)))
+    s_end = max(0.0, 1.0 - d)
+    m = float(min_lr_frac)
+
+    def _F(q: float) -> float:
+        if q <= s_end or d <= 1e-8:
+            return q
+        u = min(1.0, max(0.0, (q - s_end) / d))
+        return s_end + d * (u - 0.5 * (1.0 - m) * u * u)
+
+    denom = max(1e-8, _F(1.0))
+    return float(fs ** (_F(p) / denom))
 
 
 @torch.no_grad()
@@ -5037,6 +5082,7 @@ def _run_main():
             def run_step(
                 batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
                 t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None, head_drop_cur: float = 0.0,
+                fball_scale_cur: float = 1.0, wd_emb_scale_cur: float = 1.0,
             ):
                 ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
                 do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
@@ -5193,6 +5239,8 @@ def _run_main():
                 st = opt.step(
                     lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
                     mom_cd_frac=mom_cd_cur, batch_mult=batch_mult,
+                    fball_scale=fball_scale_cur if lr_cur > 0.0 else 1.0,
+                    wd_emb_scale=wd_emb_scale_cur if lr_cur > 0.0 else 0.0,
                 )
 
                 if mtp_active:
@@ -5381,12 +5429,22 @@ def _run_main():
                 )
                 ratio = lr_cur / max(1e-12, peak_lr_m)
                 adam_lr_cur = peak_adam_lr_m * ratio
+                fball_scale_cur = wsd_fball_scale(
+                    t_frac=t_frac_sched,
+                    wsd_decay=args.wsd_decay,
+                    min_lr_frac=args.min_lr_frac,
+                    final_scale=args.fball_final_scale,
+                )
+                wd_zero_frac = min(1.0, max(0.05, float(args.swa_start))) if args.swa else 1.0
+                wd_emb_scale_cur = max(0.0, 1.0 - (t_frac_sched / wd_zero_frac)) if args.wd_emb > 0.0 else 0.0
 
                 prof_tag = f"{m_name}_S{cur_stage_idx+1}" if stage_steps == 25 else None
                 loss, st = run_step(
                     batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
                     t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
                     head_drop_cur=head_drop_cur,
+                    fball_scale_cur=fball_scale_cur,
+                    wd_emb_scale_cur=wd_emb_scale_cur,
                 )
 
                 near_boundary = (
