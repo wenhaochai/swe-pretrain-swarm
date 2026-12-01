@@ -939,5 +939,45 @@
     "fp32_max_delta": 0.007810115814208984,
     "exact_gradient_tensors": 4,
     "scope": "CPU operator, identical BF16-representable upstream gradient. Peer returns input dtype; ours always BF16. No trunk or speed inference."
+  },
+  "aot_capture": {
+    "backend": "aot_eager",
+    "fullgraph": true,
+    "device": "cpu",
+    "cases": [
+      {
+        "n": 32,
+        "states": 1,
+        "grad_max_delta": [
+          0.0,
+          0.0
+        ],
+        "output_exact": true,
+        "inputs_unchanged": true
+      },
+      {
+        "n": 65,
+        "states": 3,
+        "grad_max_delta": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "output_exact": true,
+        "inputs_unchanged": true
+      },
+      {
+        "n": 32,
+        "states": 1,
+        "grad_max_delta": [
+          0.0,
+          0.0
+        ],
+        "output_exact": true,
+        "inputs_unchanged": true
+      }
+    ],
+    "scope": "Ordered eager versus captured operator, no CUDA/Inductor, speed, or model quality result."
   }
 }
