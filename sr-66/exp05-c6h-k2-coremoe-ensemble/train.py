@@ -104,8 +104,11 @@ def parse_args():
     ap.add_argument("--lr-mult", "--lr_mult", dest="lr_mult", type=float, default=1.0)
     ap.add_argument("--min-lr-frac", type=float, default=0.015)
     ap.add_argument("--cooldown-start", type=float, default=0.55)
+    ap.add_argument("--swa-wide-start", type=float, default=0.68)
     ap.add_argument("--swa-start", type=float, default=0.78)
     ap.add_argument("--swa-every", type=int, default=4)
+    ap.add_argument("--ctx-warmup", type=int, default=1024,
+                    help="Interior mid-doc slice warmup tokens masked from CE loss when off > 0")
     ap.add_argument("--beta2-init", type=float, default=0.98)
     ap.add_argument("--beta2-final", type=float, default=0.985)
     ap.add_argument("--moe-bias-lr", type=float, default=0.002)
@@ -115,7 +118,7 @@ def parse_args():
     # Ensemble & upgraded Group B anti-memorization controls
     ap.add_argument("--members", type=str, default="wide_16e,deep18_8e",
                     help="Comma-separated ensemble member presets: wide_16e, deep18_8e, tiny_wide, tiny_deep")
-    ap.add_argument("--member-shares", type=str, default="0.52,0.48",
+    ap.add_argument("--member-shares", type=str, default="0.46,0.54",
                     help="Comma-separated clocked budget shares summing to 1.0")
     ap.add_argument("--head-row-eq", type=float, default=0.25,
                     help="RowEq-AdamH gentle radial norm equilibrium strength on lm_head.weight (0 = off)")
@@ -406,6 +409,15 @@ class SourceDecoder:
         for i, b in spec_b.items():
             pb[i] = b
         self.pb = pb
+        self._pa = None
+        self._pa_pb = None
+        try:
+            import pyarrow as _pa
+            self._pa = _pa
+            self._pa_pb = _pa.array(pb, type=_pa.large_binary())
+        except Exception:
+            self._pa = None
+            self._pa_pb = None
         self.bos_id = spec_s.get("<|begin_of_text|>", M.BOS_ID)
         self.eos_id = spec_s.get("<|end_of_text|>", M.EOS_ID)
         self.eot_id = spec_s.get("<|eot_id|>", None)
@@ -418,6 +430,13 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
+        if self._pa_pb is not None:
+            pa = self._pa
+            sl = np.asarray(toks[lo:hi], dtype=np.uint32)
+            arr = self._pa_pb.take(pa.array(sl, type=pa.uint32()))
+            buf = arr.buffers()[2]
+            raw_b = bytes(buf) if buf is not None else b""
+            return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
         pb = self.pb
         raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
@@ -859,7 +878,7 @@ def retok_and_tag_parallel(
             cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
             cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
             tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+            ctok.encode_batch_numpy(cal_texts, num_threads=threads_per_rank)
             tc = max(1e-3, time.perf_counter() - tc0)
             cal_mb_s = (cal_bytes / 1e6) / tc
             est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
@@ -893,7 +912,9 @@ def retok_and_tag_parallel(
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
     bs_enc = 64
 
-    with open(tok_shard, "wb") as f_tok, open(cat_shard, "wb") as f_cat:
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=threads_per_rank) as _enc_pool, \
+            open(tok_shard, "wb") as f_tok, open(cat_shard, "wb") as f_cat:
         for i0 in range(0, len(my_docs), bs_enc):
             batch_idx = my_docs[i0:i0 + bs_enc]
             texts, flags = [], []
@@ -901,18 +922,19 @@ def retok_and_tag_parallel(
                 s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
                 texts.append(s)
                 flags.append((hb, he))
-            enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
+            enc_list = ctok.encode_batch_numpy(texts, num_threads=threads_per_rank, executor=_enc_pool)
             tok_parts, cat_parts = [], []
             for ids, (hb, he) in zip(enc_list, flags):
-                n_i = len(ids) + int(hb) + int(he)
+                n_ids_i = int(len(ids))
+                n_i = n_ids_i + int(hb) + int(he)
                 arr = np.empty(n_i, dtype=np.uint16)
                 pos = 0
                 if hb:
                     arr[0] = bos_id
                     pos = 1
-                if ids:
-                    arr[pos:pos + len(ids)] = ids
-                    pos += len(ids)
+                if n_ids_i > 0:
+                    arr[pos:pos + n_ids_i] = ids
+                    pos += n_ids_i
                 if he:
                     arr[pos] = eos_id
                 cats = tagger.tag_doc(arr[:-1] if he else arr)
@@ -1012,6 +1034,7 @@ class TMSARSLoader:
         world: int,
         slug_equiv: SE.RepoSlugEquiv | None = None,
         slug_equiv_prob: float = 0.0,
+        ctx_warmup: int = 1024,
     ):
         self.toks = toks
         self.cats = cats
@@ -1023,6 +1046,7 @@ class TMSARSLoader:
         self.rng = np.random.default_rng(seed + 9973 * (rank + 1) + 17 * world)
         self.slug_equiv = slug_equiv
         self.slug_equiv_prob = float(slug_equiv_prob)
+        self.ctx_warmup = max(0, int(ctx_warmup))
         self.slug_replacements = 0
 
         # Build two sampling CDFs: Phase 1 (diverse) and Phase 2 (quality-annealed toward resolved=1)
@@ -1055,7 +1079,10 @@ class TMSARSLoader:
         w_repo = np.power(rep_cnt[rep_inv].astype(np.float64), float(repo_alpha) - 1.0)
         w_inst = np.power(ins_cnt[ins_inv].astype(np.float64), float(dup_alpha) - 1.0)
         w_res = np.where(res == 1, 1.0, float(res0_rel))
-        base_w = w_repo * w_inst * w_res
+        # Token-length fairness weight: eliminates 2.96x short-doc over-repetition & >64K starvation (0.99x ratio)
+        doc_lens = (self.offs[td, 1] - self.offs[td, 0]).astype(np.float64)
+        w_len = np.clip(0.95 * doc_lens / float(max(1, self.T)), 0.85, 5.0)
+        base_w = w_repo * w_inst * w_res * w_len
 
         # Normalize within each stratum to match target stratum share
         w = np.zeros(n, dtype=np.float64)
@@ -1084,7 +1111,9 @@ class TMSARSLoader:
         B, T = self.B, self.T
         ids_np = np.empty((B, T), dtype=np.int64)
         cats_np = np.empty((B, T), dtype=np.uint8)
+        warm_np = np.zeros((B, T), dtype=bool)
         use_se = bool(allow_slug_equiv and self.slug_equiv is not None and self.slug_equiv_prob > 0.0)
+        cw = self.ctx_warmup
         for b in range(B):
             pos = 0
             while pos < T:
@@ -1098,6 +1127,7 @@ class TMSARSLoader:
                 self.visits[loc] = k_vis + 1
                 rem = T - pos
                 seg_a = pos
+                off = 0
                 if L <= rem:
                     epoch_idx = k_vis
                     ids_np[b, pos:pos + L] = self.toks[s0:s1]
@@ -1126,20 +1156,33 @@ class TMSARSLoader:
                     cats_np[b, :T] = self.cats[s0 + off:s0 + off + T]
                     pos = T
                 else:
-                    # Pack tail/prefix slice into remaining window slot
-                    epoch_idx = k_vis
-                    ids_np[b, pos:T] = self.toks[s0:s0 + rem]
-                    cats_np[b, pos:T] = self.cats[s0:s0 + rem]
+                    # Pack tail (first residual hit) or golden-jittered interior slice into remaining slot
+                    span_r = L - rem
+                    n_tiles = max(1, (L + T - 1) // T)
+                    epoch_idx = k_vis // n_tiles
+                    if k_vis == 0:
+                        off = span_r
+                    else:
+                        off = int(((k_vis * self.PHI) % 1.0) * span_r)
+                    ids_np[b, pos:T] = self.toks[s0 + off:s0 + off + rem]
+                    cats_np[b, pos:T] = self.cats[s0 + off:s0 + off + rem]
                     pos = T
+                if off > 0 and cw > 0:
+                    seg_len = pos - seg_a
+                    w_len_i = min(cw, seg_len // 4)
+                    if w_len_i > 0:
+                        warm_np[b, seg_a:seg_a + w_len_i] = True
                 if use_se and epoch_idx >= 1 and float(self.rng.random()) < self.slug_equiv_prob:
                     self.slug_replacements += self.slug_equiv.apply_inplace(ids_np[b, seg_a:pos], d_idx, self.rng)
 
         ids_2d = torch.from_numpy(ids_np)
         cu, mx = M.doc_boundaries(ids_2d, self.eos_id)
         cats_2d = torch.from_numpy(cats_np)
+        warm_2d = torch.from_numpy(warm_np)
         return (
             ids_2d.to(device, non_blocking=True),
             cats_2d.to(device, non_blocking=True),
+            warm_2d.to(device, non_blocking=True),
             cu.to(device, non_blocking=True),
             mx,
         )
@@ -1471,7 +1514,7 @@ def calibrate_ensemble(
     W0 = models[0].lm_head.weight.to(torch.bfloat16)
     W1 = models[1].lm_head.weight.to(torch.bfloat16)
 
-    TAUS = [0.90, 0.94, 0.97, 1.00, 1.03, 1.06, 1.10]
+    TAUS = [0.94, 0.97, 1.00, 1.02, 1.04, 1.06, 1.09, 1.12, 1.16]
     W0S = [0.00, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 1.00]
     NT, NW = len(TAUS), len(W0S)
 
@@ -1675,11 +1718,14 @@ def train_single_member(
         res0_p1=args.res0_p1, res0_p2=args.res0_p2,
         seed=member_seed, rank=rank, world=world,
         slug_equiv=slug_equiv, slug_equiv_prob=args.slug_equiv_prob,
+        ctx_warmup=args.ctx_warmup,
     )
 
+    swa_32 = OM.SphereWeightTracker(model, mode="swa") if rank == 0 else None
     swa_22 = OM.SphereWeightTracker(model, mode="swa") if rank == 0 else None
     swa_10 = OM.SphereWeightTracker(model, mode="swa") if rank == 0 else None
     bema_99 = OM.SphereWeightTracker(model, mode="ema", beta=0.99) if rank == 0 else None
+    swa_wide_f = min(float(args.swa_wide_start), float(args.swa_start))
 
     peak_lr = float(args.lr) * float(args.lr_mult)
     peak_alr = float(args.adam_lr) * float(args.lr_mult)
@@ -1717,7 +1763,7 @@ def train_single_member(
             break
 
         phase2 = t_frac >= float(args.qual_anneal_frac)
-        allow_slug = (t_frac < float(args.swa_start))
+        allow_slug = (t_frac < swa_wide_f)
 
         if t_frac >= 0.70:
             b2_alpha = min(1.0, (t_frac - 0.70) / 0.25)
@@ -1729,11 +1775,11 @@ def train_single_member(
         cur_lr = peak_lr * lrm
         cur_alr = peak_alr * lrm
 
-        if mtp is not None and t_frac < args.swa_start:
-            if t_frac <= 0.55:
+        if mtp is not None and t_frac < swa_wide_f:
+            if t_frac <= 0.50:
                 mtp_w = float(args.mtp_weight)
             else:
-                mtp_w = float(args.mtp_weight) * max(0.0, 1.0 - (t_frac - 0.55) / max(1e-6, args.swa_start - 0.55))
+                mtp_w = float(args.mtp_weight) * max(0.0, 1.0 - (t_frac - 0.50) / max(1e-6, swa_wide_f - 0.50))
         else:
             mtp_w = 0.0
 
@@ -1753,12 +1799,12 @@ def train_single_member(
         grad_scale = 1.0 / float(args.grad_accum)
 
         for ga in range(args.grad_accum):
-            ids_2d, cats_2d, cu, mx = micros[ga]
+            ids_2d, cats_2d, warm_2d, cu, mx = micros[ga]
             h = model.hidden(ids_2d.flatten(), cu, mx)
             tgt = torch.roll(ids_2d, -1, dims=1)
             w_tok = cat_w_lut[torch.roll(cats_2d, -1, dims=1).long()]
             w_tok[:, -1] = 0.0
-            w_tok = w_tok.masked_fill(ids_2d == c["eos_id"], 0.0)
+            w_tok = w_tok.masked_fill((ids_2d == c["eos_id"]) | torch.roll(warm_2d, -1, dims=1), 0.0)
 
             loss_ce = ChunkedCE.apply(
                 h, model.lm_head.weight, tgt.flatten(), w_tok.flatten(), 4096, gW_accum, grad_scale
@@ -1794,8 +1840,8 @@ def train_single_member(
                 dist.all_reduce(moe_counts_step, op=dist.ReduceOp.SUM)
             mean_c = moe_counts_step.mean(dim=-1, keepdim=True).clamp(min=1.0)
             moe_imbal = float((moe_counts_step / mean_c).max().item())
-            if t_frac < args.swa_start:
-                bias_lr = float(args.moe_bias_lr) * (0.25 + 0.75 * max(0.0, 1.0 - t_frac / max(1e-6, args.swa_start)))
+            if t_frac < swa_wide_f:
+                bias_lr = float(args.moe_bias_lr) * (0.25 + 0.75 * max(0.0, 1.0 - t_frac / max(1e-6, swa_wide_f)))
                 b_max = float(args.moe_bias_max)
                 with torch.no_grad():
                     for li, mb in enumerate(model.moe_blocks()):
@@ -1839,9 +1885,11 @@ def train_single_member(
                     flush=True,
                 )
 
-        if rank == 0 and t_frac >= args.swa_start and (step % max(1, args.swa_every) == 0 or stop_now):
-            swa_22.update(model)
+        if rank == 0 and t_frac >= swa_wide_f and (step % max(1, args.swa_every) == 0 or stop_now):
+            swa_32.update(model)
             bema_99.update(model)
+            if t_frac >= args.swa_start:
+                swa_22.update(model)
             if t_frac >= 0.90:
                 swa_10.update(model)
 
@@ -1886,7 +1934,7 @@ def train_single_member(
         final_sd_cpu = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()} if rank == 0 else None
         best_sd_cpu = final_sd_cpu
 
-        for cname, tracker in (("swa_22", swa_22), ("swa_10", swa_10), ("bema_99", bema_99)):
+        for cname, tracker in (("swa_32", swa_32), ("swa_22", swa_22), ("swa_10", swa_10), ("bema_99", bema_99)):
             has_cand = int(rank == 0 and tracker is not None and tracker.n >= 2)
             hc_t = torch.tensor([has_cand], dtype=torch.int32, device=device)
             if use_ddp:
@@ -1937,7 +1985,7 @@ def train_single_member(
         **pc,
     }
 
-    del model, opt, mtp, gW_accum, swa_22, swa_10, bema_99, loader
+    del model, opt, mtp, gW_accum, swa_32, swa_22, swa_10, bema_99, loader
     M.reset_compiled_blocks()
     gc.collect()
     if device.type == "cuda":
