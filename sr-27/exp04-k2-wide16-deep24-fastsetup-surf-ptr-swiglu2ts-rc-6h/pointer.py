@@ -549,13 +549,29 @@ def fit_session_pointer(
         _run_opt_loop(cached_fit, s_total, lr_hi=2.5e-3, lr_lo=2.5e-4, lm_temp=1.0, eval_at=eval_pts_a, tag_prefix="pure_oos")
 
         # Arm B: Temperature-softened (`T=1.75`) pre-warm on diverse `train_docs` + unseen-repo fine-tune
-        if train_docs is not None and len(train_docs) >= 8 and s_total >= 60 and (not is_cuda or (time.perf_counter() - t0) < 35.0):
+        can_arm_b = int(
+            train_docs is not None
+            and len(train_docs) >= 8
+            and s_total >= 60
+            and (not is_cuda or (time.perf_counter() - t0) < 45.0)
+        )
+        if use_ddp:
+            arm_b_t = torch.tensor([can_arm_b], dtype=torch.long, device=device)
+            dist.broadcast(arm_b_t, src=0)
+            can_arm_b = int(arm_b_t.item())
+        if can_arm_b:
+            rng_perm = np.random.default_rng((int(seed), 9876))
             rng_warm = np.random.default_rng((int(seed), 9876, int(rank)))
             tr_arr = np.asarray(train_docs, dtype=np.int64)
-            perm_tr = rng_warm.permutation(len(tr_arr))
+            perm_tr = rng_perm.permutation(len(tr_arr))
             my_tr_docs = tr_arr[perm_tr[rank::world][: (14 if is_cuda else 2)]].tolist()
             cached_warm = _extract_doc_windows(my_tr_docs, (14 if is_cuda else 2), rng_warm)
-            if cached_warm:
+            has_warm = int(len(cached_warm) > 0)
+            if use_ddp:
+                hw_t = torch.tensor([has_warm], dtype=torch.long, device=device)
+                dist.all_reduce(hw_t, op=dist.ReduceOp.MIN)
+                has_warm = int(hw_t.item())
+            if has_warm:
                 head.load_state_dict(init_state)
                 if use_ddp:
                     for p in head.parameters():
@@ -566,6 +582,8 @@ def fit_session_pointer(
                 ft_steps = max(20, (2 * s_total) // 3)
                 eval_pts_b = {max(1, ft_steps // 2), ft_steps}
                 _run_opt_loop(cached_fit, ft_steps, lr_hi=1.2e-3, lr_lo=2.0e-4, lm_temp=1.0, eval_at=eval_pts_b, tag_prefix="warm_oos")
+            else:
+                del cached_warm
 
         del cached_fit, cached_val
         head.load_state_dict(best_state)

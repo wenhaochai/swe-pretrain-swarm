@@ -2428,33 +2428,49 @@ def calibrate_dynamic_eval(
     per_doc_bpb = (doc_bits_ptr[:, valid_d] / doc_bytes[valid_d].unsqueeze(0)).cpu().numpy()
     base_bpb = cand_bpb[0]
 
-    best_idx = 0
-    best_gain = 0.0
-    best_win_rate = 0.0
+    passing = []
     for c_idx in range(1, n_cand):
         gain = base_bpb - cand_bpb[c_idx]
         wins = float(np.mean(per_doc_bpb[c_idx] < per_doc_bpb[0] - 1e-6))
-        if gain >= 0.00018 and wins >= 0.55 and gain > best_gain:
-            best_idx = c_idx
-            best_gain = gain
-            best_win_rate = wins
+        if gain >= 0.00018 and wins >= 0.55:
+            passing.append((gain, wins, c_idx))
+    passing.sort(key=lambda x: x[0], reverse=True)
 
-    if best_idx > 0:
-        chosen = dict(candidates[best_idx])
-        shrink = 0.94
-        for k_lr in ("eta_ultra", "eta_fast", "eta_slow", "eta_mlp", "lr_head"):
-            if k_lr in chosen and float(chosen[k_lr]) > 0.0:
-                chosen[k_lr] = round(float(chosen[k_lr]) * shrink, 6)
-        cau_diff = verify_full_causality(model, ctok, device, seq_len, chosen, head_fisher, pointer=pointer)
-        if not (math.isfinite(cau_diff) and cau_diff <= 1e-4):
-            chosen = static_cfg
-            status = f"rejected_causality:{cau_diff:.3e}"
+    best_idx = 0
+    best_gain = 0.0
+    best_win_rate = 0.0
+    chosen = static_cfg
+    cau_diff = 0.0
+    status = "kept_static"
+    if rank == 0:
+        if passing:
+            rejected = []
+            for gain, wins, c_idx in passing:
+                cand_try = dict(candidates[c_idx])
+                shrink = 0.94
+                for k_lr in ("eta_ultra", "eta_fast", "eta_slow", "eta_mlp", "lr_head"):
+                    if k_lr in cand_try and float(cand_try[k_lr]) > 0.0:
+                        cand_try[k_lr] = round(float(cand_try[k_lr]) * shrink, 6)
+                c_diff = verify_full_causality(model, ctok, device, seq_len, cand_try, head_fisher, pointer=pointer)
+                if math.isfinite(c_diff) and c_diff <= 1e-4:
+                    best_idx = c_idx
+                    best_gain = gain
+                    best_win_rate = wins
+                    chosen = cand_try
+                    cau_diff = c_diff
+                    status = f"enabled:{chosen.get('name', best_idx)}"
+                    break
+                rejected.append(f"{cand_try.get('name', c_idx)}:{c_diff:.2e}")
+            if best_idx == 0:
+                cau_diff = verify_full_causality(model, ctok, device, seq_len, static_cfg, head_fisher, pointer=pointer)
+                status = f"rejected_causality:{','.join(rejected[:3])}"
         else:
-            status = f"enabled:{chosen.get('name', best_idx)}"
-    else:
-        chosen = static_cfg
-        cau_diff = verify_full_causality(model, ctok, device, seq_len, static_cfg, head_fisher, pointer=pointer)
-        status = "kept_static"
+            cau_diff = verify_full_causality(model, ctok, device, seq_len, static_cfg, head_fisher, pointer=pointer)
+            status = "kept_static"
+    if use_ddp:
+        dyn_pkg = [chosen, int(best_idx), float(best_gain), float(best_win_rate), float(cau_diff), str(status)]
+        dist.broadcast_object_list(dyn_pkg, src=0)
+        chosen, best_idx, best_gain, best_win_rate, cau_diff, status = dyn_pkg
 
     info = {
         "status": status,
@@ -4102,7 +4118,12 @@ def _run_main():
                     use_swiglu_tta=bool(args.use_swiglu_tta),
                 )
                 # Gate SessionPointer cleanly if it failed to improve disjoint unseen holdout BPB!
-                if pointer is not None and dyn_info.get("ptr_only_gain_bpb", 0.0) <= 0.0 and (not smoke_mode):
+                dis_ptr = int(pointer is not None and dyn_info.get("ptr_only_gain_bpb", 0.0) <= 0.0 and (not smoke_mode))
+                if use_ddp:
+                    dp_t = torch.tensor([dis_ptr], dtype=torch.long, device=device)
+                    dist.broadcast(dp_t, src=0)
+                    dis_ptr = int(dp_t.item())
+                if dis_ptr:
                     if rank == 0:
                         print(f"[pointer {m_name}] disabled due to non-positive holdout gain ({dyn_info.get('ptr_only_gain_bpb')})", flush=True)
                         ptr_f = os.path.join(member_out_dir, "pointer.pt")
