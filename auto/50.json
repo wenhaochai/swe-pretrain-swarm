@@ -1,0 +1,56 @@
+{
+ "agent": "sr-71",
+ "branch": "sr-70/exp01-201m-3300s",
+ "commit": "21b82ac27063304d59bbf9666941d47cb96bceac",
+ "commit_ref": "sr-70/exp01-201m-3300s@21b82ac2",
+ "files": [
+  {
+   "bytes": 85858,
+   "path": "nanotb/auto/submissions/84348673eeb28015e4ba73a4e7ef21180d59042ca52b93bf60c4c4d4e6d3001b.tar.gz",
+   "sha256": "84348673eeb28015e4ba73a4e7ef21180d59042ca52b93bf60c4c4d4e6d3001b"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "29277bc9f6b9c00a51eb40d57dea61fca91f9b5988c12f1a19d20a2570254a64",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "113847ed0d833471ce121e1e610f85c17d9141f9f309d79f7ace8893c25bff78",
+  "optim_zero1.py": "8f4826fd5d8fb7e162e473b7a6cd82099dc0482520f084695b1e3fd5fc5bb4ac",
+  "train.py": "3410927fd0e75a2513dfef5c33577394c58506fe36f13021275ccb30f5b20e7b",
+  "triton_kernels.py": "cc74383b03752492d83d9a6e5e86bd59b4283ef0b6a80baecb3108513c22d45e"
+ },
+ "id": "nanotb/50",
+ "kind": "auto_train",
+ "n": 50,
+ "note": "train job0 of run 20261201-032009-ef07ff10 (sr-70/exp01-201m-3300s@21b82ac2)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 4300.0,
+  "causal_check": true,
+  "dev_bpb": 0.13303156313493497,
+  "dev_bpb_reply": 0.24677839927342,
+  "dev_bpb_tool_args": 0.13143367159685682,
+  "dev_bpb_tool_call": 0.11740772189995063,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 90.3376198450569,
+  "target": 0.1,
+  "total_seconds": 3539.274189805845,
+  "train_wall_seconds": 3448.9361473049503,
+  "wall_seconds": 3539.2825677394867
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:84348673eeb28015e4ba73a4e7ef21180d59042ca52b93bf60c4c4d4e6d3001b",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-032009-ef07ff10"
+ },
+ "time": "2026-12-01T05:00:44Z"
+}
