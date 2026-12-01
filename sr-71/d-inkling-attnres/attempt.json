@@ -2,7 +2,7 @@
   "status": "prepared_not_submitted",
   "issue": "cee66c6",
   "group": "D",
-  "submission_sha256": "cb6f9abbc99cc6a780ed6c9c1bc4fb123a4bc0e061c66f223ee69b02a0823352",
+  "submission_sha256": "db3b11f33c928fe7bdf4df3a70cfb7616fd165528fb9f79c8095c84a899d2e00",
   "archive": "job/train.py + this dir's inkling_attnres.py, bench.py, test_equiv.py, test_train_equiv.py + owner /opt/start/arch/inkling_2_mini/{model.py,nanotb_common.py} unchanged",
   "dev_bpb_tool_args": null,
   "total_seconds": null,

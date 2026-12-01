@@ -207,6 +207,17 @@ def sec_trunk(args, res):
             for p in model.parameters():
                 p.grad = None
 
+        try:   # inference forward (scoring path: no grad), reference vs fused
+            inf = {}
+            for arm in ("ref", "fused", "ref", "fused"):
+                M._BLOCK_AR = AR.block_attn_res_ref if arm == "ref" else AR.block_attn_res
+                with torch.no_grad():
+                    inf.setdefault(arm, []).append(cuda_ms(lambda: model.hidden(ids, cu, T), iters=5, warmup=1))
+            r, f = min(inf["ref"]), min(inf["fused"])
+            res.setdefault("infer", []).append({"variant": vname, "ref_ms": r, "fused_ms": f})
+            note(f"[infer] {vname} N=65536 no-grad hidden(): ref {r:.1f} ms fused {f:.1f} ms ({r / f:.3f}x)")
+        except Exception as e:
+            note(f"[infer] {vname}: {type(e).__name__}: {str(e)[:200]}")
         for ckpt in (True, False):
             model.c["checkpoint_loop"] = ckpt
             times = {"ref": [], "fused": []}
@@ -233,6 +244,24 @@ def sec_trunk(args, res):
             except Exception as e:
                 note(f"[trunk] {vname} ckpt={int(ckpt)}: {type(e).__name__}: {str(e)[:200]}")
                 torch.cuda.empty_cache()
+        try:   # where the rest of the step goes (for group D): top CUDA kernels of one fused-AR step, ckpt on
+            model.c["checkpoint_loop"] = True
+            M._BLOCK_AR = AR.block_attn_res
+            step()
+            torch.cuda.synchronize()
+            from torch.profiler import profile, ProfilerActivity
+            with profile(activities=[ProfilerActivity.CUDA]) as prof:
+                step()
+                torch.cuda.synchronize()
+            ev = [e for e in prof.key_averages() if e.device_time_total > 0]
+            ev.sort(key=lambda e: -e.device_time_total)
+            tot = sum(e.device_time_total for e in ev) / 1e3
+            note(f"[profile] {vname} ckpt=1 fused-AR step: {tot:.1f} ms CUDA kernel time; top kernels (ms, calls):")
+            for e in ev[:14]:
+                note(f"[profile]   {e.device_time_total / 1e3:7.2f} {e.count:5d}  {e.key[:90]}")
+            res.setdefault("profile", []).append([(e.key, e.device_time_total, e.count) for e in ev[:60]])
+        except Exception as e:
+            note(f"[profile] {vname}: {type(e).__name__}: {str(e)[:200]}")
         M._BLOCK_AR = AR.block_attn_res_ref
         del model, w
         torch.cuda.empty_cache()

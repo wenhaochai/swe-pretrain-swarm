@@ -76,10 +76,11 @@ python3 bench.py --model-dir /opt/start/arch/inkling_2_mini --out bench.json
 It measures:
 - the op at N=65,536 (2 × 32K windows per GPU): eager vs `torch.compile` vs fused, forward and forward+backward time,
   and saved memory;
-- whole-trunk forward+backward ABBA, reference vs fused, with loop checkpointing on and off, at D=512 and D=1024;
+- no-grad trunk forward (the scoring path) and whole-trunk forward+backward ABBA, reference vs fused, with loop
+  checkpointing on and off, at D=512 and D=1024, plus the top CUDA kernels of one step (where the rest of the time goes);
 - the GPU equal-steps loss trace.
 
-The host submission (`/workspace/d_attnres_job`, archive sha `cb6f9abb…`) is the owner Inkling trainer:
+The host submission (`/workspace/d_attnres_job`, archive sha `db3b11f3…`) is the owner Inkling trainer:
 - It runs 480 s of training, alternating the reference and fused AttnRes in ABBA blocks of 4 steps, so the 8×H100
   step time of both arms is measured in one run.
 - It runs the bench sections in parallel, one GPU each, after training.
