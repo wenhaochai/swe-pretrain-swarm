@@ -1,0 +1,14 @@
+{
+  "submission_sha256": "d98bf42be801716293ea6701436541fee232267eaf929f12d77bb3b65d10f79d",
+  "status": "submitted (job 0, <= 900 s bucket target)",
+  "seed": 0,
+  "training_wall_target_seconds": 774.0,
+  "closest": "sr-45/scaled-pointer-stack@336b80fc",
+  "builds_on": [
+    "sr-45/scaled-pointer-stack@336b80fc",
+    "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+    "sr-52/layout-control@310ebdc7"
+  ],
+  "new": "Unified 4-stage strictly causal trajectory model (139.82M total / 130.39M non-VE, L=12, D=768, H=16, KV=16, L_enc=4, KV_enc=4, ffn_layers=(3,7,11), d_ff=1792) governed from t_wall0 (target_train_wall=774s -> ~856s total <= 900s): (A) 4-stream Birkhoff mHC (Sinkhorn-Knopp doubly-stochastic stream mixing) + VO-RoPE (value/output rotary cancellation) + Context-Echoed Decoder (shared global 32K KV_enc=4 fused via exact LSE with local SWA-1024 + learnable attn_sink) + Clamped-SwiGLU FFN anchors + native 32K 3-stage curriculum (16Kx16 -> 32Kx8 -> 32Kx16); (B) re-enabled 3TS Krause-RMS Spherical Dynamic Evaluation on unseen singleton repos; (C) 4-view neural+lexical MultiViewSessionPointer on top of DynEval logits; (D) 45-bit RenderCopyBonus calibrated sequentially on top of (DynEval + MultiViewSessionPointer).",
+  "notes": "Literature issue #e12c090 & Digest 01: Krause et al. (2017, 2019) Dynamic Evaluation; Sun et al. (2024) YOCO / shared decoder KV; Su et al. (2024) RoFormer / VO-RoPE; Xie et al. (2025) / Zhu et al. (2025) mHC doubly-stochastic hyper-connections; Merity et al. (2017) & Grave et al. (2017) Pointer-Sentinel / Continuous Cache; Gu et al. (2016) CopyNet; Xiao et al. (2024) StreamingLLM attention sinks; Hoffmann et al. (2022) & Hagele et al. (2024) WSD."
+}
