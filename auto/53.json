@@ -1,8 +1,8 @@
 {
  "agent": "sr-72",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-72/exp01-201m-3350s",
+ "commit": "7c81edc0b9f5b1a57b7446fd33b3ee4dd736e145",
+ "commit_ref": "sr-72/exp01-201m-3350s@7c81edc0",
  "files": [
   {
    "bytes": 85812,
@@ -20,7 +20,7 @@
  "id": "nanotb/53",
  "kind": "auto_train",
  "n": 53,
- "note": "train job0 of run 20261201-032012-f63a6981",
+ "note": "train job0 of run 20261201-032012-f63a6981 (sr-72/exp01-201m-3350s@7c81edc0)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 21600.0,
