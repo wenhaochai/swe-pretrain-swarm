@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Builds-on: sr-56/fasttag-shift-steps@1f6c202e. CPU binding top-k replay; both seeds matched ordered selections, per-step adapter state and final checkpoint. Not submitted or timed for speed."}

@@ -1,0 +1,529 @@
+{
+  "source_tokens": 540672,
+  "rows": [
+    {
+      "seed": 56,
+      "summary": {
+        "tokens": 3584,
+        "selection": {
+          "n_tot": 96,
+          "n_holdout": 3,
+          "tot_eff_B": 0.0,
+          "exp_kept_B": 0.0,
+          "use_repo": true,
+          "use_res": false,
+          "use_inst": false,
+          "n_repos_tot": 91,
+          "meta_pending_s1": false,
+          "n_ptr_fit": 0,
+          "n_val_eval": 3
+        },
+        "counts": [
+          397602,
+          0,
+          57116,
+          18026,
+          1189,
+          5022,
+          4673,
+          12901,
+          13549
+        ],
+        "tok": "b0a5c5e08ec0776a8e49bb946761036dc60950f71355c83b7615f1881da8fc6b",
+        "stages": [
+          {
+            "T": 256,
+            "B": 2,
+            "steps": 2,
+            "handoff": [
+              0,
+              0.069
+            ]
+          },
+          {
+            "T": 512,
+            "B": 1,
+            "steps": 3,
+            "handoff": [
+              0,
+              0.1228
+            ]
+          },
+          {
+            "T": 512,
+            "B": 2,
+            "steps": 1
+          }
+        ]
+      },
+      "steps": [
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 4,
+            "cutoffs": 0
+          },
+          "cutoffs": {
+            "h2": {
+              "n": 511,
+              "positive": 0,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 32,
+              "tied_available": 511
+            },
+            "h3": {
+              "n": 510,
+              "positive": 0,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 32,
+              "tied_available": 510
+            }
+          },
+          "adam_steps": [
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 4,
+            "cutoffs": 0
+          },
+          "cutoffs": {
+            "h2": {
+              "n": 511,
+              "positive": 26,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 6,
+              "tied_available": 485
+            },
+            "h3": {
+              "n": 510,
+              "positive": 25,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 7,
+              "tied_available": 485
+            }
+          },
+          "adam_steps": [
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0
+          ]
+        },
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 4,
+            "cutoffs": 0
+          },
+          "cutoffs": {
+            "h2": {
+              "n": 511,
+              "positive": 0,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 32,
+              "tied_available": 511
+            },
+            "h3": {
+              "n": 510,
+              "positive": 0,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 32,
+              "tied_available": 510
+            }
+          },
+          "adam_steps": [
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0
+          ]
+        },
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 4,
+            "cutoffs": 0
+          },
+          "cutoffs": {
+            "h2": {
+              "n": 511,
+              "positive": 32,
+              "k": 32,
+              "cut": 0.41999998688697815,
+              "tied_chosen": 4,
+              "tied_available": 30
+            },
+            "h3": {
+              "n": 510,
+              "positive": 32,
+              "k": 32,
+              "cut": 0.41999998688697815,
+              "tied_chosen": 4,
+              "tied_available": 30
+            }
+          },
+          "adam_steps": [
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0
+          ]
+        },
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 0,
+            "cutoffs": 0
+          },
+          "cutoffs": {},
+          "adam_steps": [
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0
+          ]
+        },
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 0,
+            "cutoffs": 0
+          },
+          "cutoffs": {},
+          "adam_steps": [
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0
+          ]
+        }
+      ],
+      "finals": {
+        "model.pt": 110,
+        "head_fisher.pt": 1
+      }
+    },
+    {
+      "seed": 57,
+      "summary": {
+        "tokens": 3584,
+        "selection": {
+          "n_tot": 96,
+          "n_holdout": 3,
+          "tot_eff_B": 0.0,
+          "exp_kept_B": 0.0,
+          "use_repo": true,
+          "use_res": false,
+          "use_inst": false,
+          "n_repos_tot": 91,
+          "meta_pending_s1": false,
+          "n_ptr_fit": 0,
+          "n_val_eval": 3
+        },
+        "counts": [
+          397818,
+          0,
+          56307,
+          18185,
+          1165,
+          5060,
+          4652,
+          12980,
+          13774
+        ],
+        "tok": "6a3175bf1cba9098e198b6a017554cae93c5e8fa28845afa1165e598cafb414c",
+        "stages": [
+          {
+            "T": 256,
+            "B": 2,
+            "steps": 2,
+            "handoff": [
+              0,
+              0.0606
+            ]
+          },
+          {
+            "T": 512,
+            "B": 1,
+            "steps": 3,
+            "handoff": [
+              0,
+              0.1077
+            ]
+          },
+          {
+            "T": 512,
+            "B": 2,
+            "steps": 1
+          }
+        ]
+      },
+      "steps": [
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 4,
+            "cutoffs": 0
+          },
+          "cutoffs": {
+            "h2": {
+              "n": 511,
+              "positive": 0,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 32,
+              "tied_available": 511
+            },
+            "h3": {
+              "n": 510,
+              "positive": 0,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 32,
+              "tied_available": 510
+            }
+          },
+          "adam_steps": [
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 4,
+            "cutoffs": 0
+          },
+          "cutoffs": {
+            "h2": {
+              "n": 511,
+              "positive": 32,
+              "k": 32,
+              "cut": 0.41999998688697815,
+              "tied_chosen": 18,
+              "tied_available": 45
+            },
+            "h3": {
+              "n": 510,
+              "positive": 32,
+              "k": 32,
+              "cut": 0.41999998688697815,
+              "tied_chosen": 19,
+              "tied_available": 45
+            }
+          },
+          "adam_steps": [
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+            2.0
+          ]
+        },
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 4,
+            "cutoffs": 0
+          },
+          "cutoffs": {
+            "h2": {
+              "n": 511,
+              "positive": 23,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 9,
+              "tied_available": 488
+            },
+            "h3": {
+              "n": 510,
+              "positive": 23,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 9,
+              "tied_available": 487
+            }
+          },
+          "adam_steps": [
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0
+          ]
+        },
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 4,
+            "cutoffs": 0
+          },
+          "cutoffs": {
+            "h2": {
+              "n": 511,
+              "positive": 0,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 32,
+              "tied_available": 511
+            },
+            "h3": {
+              "n": 510,
+              "positive": 0,
+              "k": 32,
+              "cut": 0.0,
+              "tied_chosen": 32,
+              "tied_available": 510
+            }
+          },
+          "adam_steps": [
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0
+          ]
+        },
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 0,
+            "cutoffs": 0
+          },
+          "cutoffs": {},
+          "adam_steps": [
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0
+          ]
+        },
+        {
+          "fields": {
+            "adapter": 10,
+            "clipped_or_idle_grad": 10,
+            "adamw": 30,
+            "selectors": 0,
+            "cutoffs": 0
+          },
+          "cutoffs": {},
+          "adam_steps": [
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0
+          ]
+        }
+      ],
+      "finals": {
+        "model.pt": 110,
+        "head_fisher.pt": 1
+      }
+    }
+  ]
+}
