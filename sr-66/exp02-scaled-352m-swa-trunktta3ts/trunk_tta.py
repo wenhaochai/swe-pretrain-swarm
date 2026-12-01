@@ -1489,9 +1489,9 @@ def calibrate_trunk_tta(
         _mk("head_3ts_128_conj", "head_only", 0.0, 0.015, head_dyn=hd_3ts_128_conj),
     ]
     if has_last_mlp:
-        candidates.append(_mk("last_mlp_4e3_2ts256", "last_mlp", 4e-3, 0.030, "boundary", 256, 2.0, head_dyn=hd_2ts_256))
-        candidates.append(_mk("last_mlp_8e3_2ts256", "last_mlp", 8e-3, 0.040, "boundary", 256, 2.0, head_dyn=hd_2ts_256))
-        candidates.append(_mk("last_mlp_8e3_2ts128", "last_mlp", 8e-3, 0.040, "boundary", 256, 2.0, head_dyn=hd_2ts_128))
+        candidates.append(_mk("last_mlp_4e4_2ts256", "last_mlp", 4e-4, 0.025, "boundary", 256, 2.0, head_dyn=hd_2ts_256))
+        candidates.append(_mk("last_mlp_8e4_2ts256", "last_mlp", 8e-4, 0.030, "boundary", 256, 2.0, head_dyn=hd_2ts_256))
+        candidates.append(_mk("last_mlp_8e4_2ts128", "last_mlp", 8e-4, 0.030, "boundary", 256, 2.0, head_dyn=hd_2ts_128))
     if smoke_mode:
         candidates = [candidates[0], candidates[1], candidates[-1]]
 
