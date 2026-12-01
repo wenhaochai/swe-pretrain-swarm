@@ -1,5 +1,5 @@
 {
-  "status": "CPU screening; not submitted",
+  "status": "prepared after CPU matched screen; no GPU result",
   "submission_sha256": "7914240a627c124a158759ca0fe658beb13dce7b60f58b9a1445864174fc9d52",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -10,5 +10,51 @@
   "closest_branch": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@31f35179",
   "parent_dev_bpb_tool_args": 0.15159300289578084,
   "parent_total_seconds": 876.0636010149028,
-  "notes": "Literature #a1a0461; Horvitz & Thompson (1952), Katharopoulos & Fleuret (2018), DIGEST_01 §7; parent literature #8571c86. Sample half the main head positions, one proportional draw per extreme-weight pair plus odd singleton, exact full-vocabulary CE on selected rows and original dense weight normalization. MTP, inference and train wall target unchanged. Not vocabulary subsampling. Exact finite-expectation synthetic test passed; paired CPU checkpoint comparison pending. Candidate only, not an official dev result."
+  "notes": "Literature #a1a0461; Horvitz & Thompson (1952), Katharopoulos & Fleuret (2018), DIGEST_01 \u00a77; parent literature #8571c86. Sample half the main head positions, one proportional draw per extreme-weight pair plus odd singleton, exact full-vocabulary CE on selected rows and original dense weight normalization. MTP, inference and train wall target unchanged. Not vocabulary subsampling. Exact finite-expectation synthetic test passed; matched CPU checkpoint comparison completed. Candidate only, not an official dev result.",
+  "cpu_screen": {
+    "seed": 0,
+    "steps": 256,
+    "tokens_per_arm": 131072,
+    "context": 256,
+    "dense_vs_paired_bpb": [
+      [
+        2.4671293724,
+        2.4616545314
+      ],
+      [
+        2.624152344,
+        2.614319775
+      ]
+    ],
+    "delta_paired_session_95": [
+      [
+        -0.02834853,
+        0.01940073
+      ],
+      [
+        -0.04347082,
+        0.0105269
+      ]
+    ],
+    "argument_bytes": [
+      229223,
+      223063
+    ],
+    "roundtrip": true,
+    "causal_diff": [
+      0,
+      0
+    ],
+    "conditional_head_variance_ratio_to_uniform": {
+      "54540": [
+        0.614082,
+        0.670866
+      ],
+      "54541": [
+        0.701076,
+        0.617121
+      ]
+    },
+    "interpretation": "No resolved loss change at fixed updates; conditional head-gradient variance lower than a uniform pick from each of the same pairs. Not a wall-time control or a GPU speedup. Worth short production test only."
+  }
 }
