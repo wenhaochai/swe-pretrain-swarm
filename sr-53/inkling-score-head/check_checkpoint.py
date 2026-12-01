@@ -5,21 +5,26 @@ import numpy as np
 import torch
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from score_head import score_head
+from fp32_head import fp32_head
 sys.path.insert(0,sys.argv[1]);sys.path.append('/task')
 import model as M
 from nanotb import bpb
 
 class Compact(M._M):
+    project=staticmethod(score_head)
     @torch.no_grad()
     def logits(self,ids):
         ids=ids.to(self.device,dtype=torch.long); B,T=ids.shape; assert T<=self.context
         cu,mx=M.doc_boundaries(ids); h=self.model.hidden(ids.flatten(),cu,mx,num_passes=self.num_passes)
-        return score_head(h,self.model.lm_head.weight).view(B,T,-1)
+        return self.project(h,self.model.lm_head.weight).view(B,T,-1)
+
+class Direct(Compact):
+    project=staticmethod(fp32_head)
 
 
-torch.set_num_threads(1); ckpt,arm=sys.argv[2:4]; assert arm in ('reference','compact')
+torch.set_num_threads(1); ckpt,arm=sys.argv[2:4]; assert arm in ('reference','compact','direct')
 m=M.load(ckpt,'cpu').eval();assert m.model.c['vocab']==128256
-if arm=='compact': m=Compact(m.model,m.tok,m.device,m.context,m.num_passes).eval()
+if arm!='reference': m={'compact':Compact,'direct':Direct}[arm](m.model,m.tok,m.device,m.context,m.num_passes).eval()
 T=128; n=2*T+19; data=Path('/data/train'); toks=np.memmap(data/'tokens.bin',np.uint32,'r'); offs=np.load(data/'offsets.npy'); rng=np.random.default_rng(5353)
 seqs=[]
 for lo,hi in offs[rng.permutation(len(offs))]:
