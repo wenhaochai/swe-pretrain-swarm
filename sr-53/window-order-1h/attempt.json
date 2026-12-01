@@ -40,6 +40,14 @@
       "interpretation": "For both 16-session training seeds, first arguments got worse but later arguments improved and supplied 99.47% of evaluated bytes. Compare the different first-call sign for the 64-session fit; none of these are additional independently trained pairs."
     },
     "first_later_audit": {"script": "call_position_check.py", "held_train_session_range": [336, 400], "train_sessions": 64, "seed": 0, "max_targets_per_stratum_per_session": 24, "first": {"bytes": 6587, "delta": -0.18963, "paired_session_bootstrap_95": [-0.22691, -0.15586]}, "later": {"bytes": 1234844, "delta": -0.04653, "paired_session_bootstrap_95": [-0.10549, 0.00877]}, "pooled": {"bytes": 1241431, "delta": -0.04729, "paired_session_bootstrap_95": [-0.10607, 0.00763]}, "interpretation": "First calls were only 0.53% of argument bytes. The earlier short-call result did not generalize to this slice/model pair. Pooled interval includes zero; not a dev result."},
+    "scoring_window_control": {
+      "scope": "Frozen 1024-context models from context_batch_sensitivity, same 32 repositories and 649869 argument bytes. Only change to scoring: NANOTB_MAX_WINDOW=512. No new training.",
+      "seeds": [
+        {"seed": 0, "adjacent_bpb": 3.27245296, "interleaved_bpb": 3.26581572, "delta": -0.00663724, "paired_session_95": [-0.02100498, 0.01199929], "delta_minus_1024_cap": -0.00025094},
+        {"seed": 1, "adjacent_bpb": 3.27892267, "interleaved_bpb": 3.26512301, "delta": -0.01379966, "paired_session_95": [-0.02664299, -0.00553067], "delta_minus_1024_cap": -0.00011723}
+      ],
+      "interpretation": "Returning to the 512 scoring cap did not recover the larger crop-order contrasts from training at 512. This excludes scoring window alone as the explanation for the observed point estimates, not any particular training mechanism."
+    },
     "context_batch_sensitivity": {
       "scope": "Same 64 training sessions and 32-repository exact evaluation block as fresh_repository_check. Retrain both crop arms from scratch with --seq_len 1024 --batch 1 instead of 512/2. Still 128 updates and 169984 tokens per arm; within-seed tokenizers matched. Training and scoring contexts both doubled; fewer windows seen and fewer global epochs traversed. At stage 3 handoff the cursor was 1.9492/1.9667 for seed 0/1, rather than 3.8667/3.8966 at 512. Not an isolated context effect.",
       "bytes": 649869,
