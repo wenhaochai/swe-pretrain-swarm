@@ -1,0 +1,17 @@
+{
+  "status": "prepared",
+  "job": null,
+  "submission_sha256": "fd9ea536a3f341ec721a7c05ba4d90e27e39167601e0e3c3370eeef5a4152567",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "builds_on": [
+    "sr-45/scaled-pointer-stack@c63d73f",
+    "sr-55/stride4-hourglass@125fc12"
+  ],
+  "train_loop_seconds": 3000,
+  "backbone_params_at_32768_vocab": 276993780,
+  "seed": 0,
+  "notes": "6 full-rate encoder layers, 12 stride-four layers, 6 full-rate decoder layers. Same tokenizer, learned semantic pointer and rendered residual as sr-45. Literature #5e940fa. Sampled held-train tags are diagnostic and are not the judge copy definition. Dense 24-layer sr-45 at the same seed and loop budget is the one-component ablation; the 201M/1650s result is a reference, not a controlled comparison. No measured GPU score yet."
+}
