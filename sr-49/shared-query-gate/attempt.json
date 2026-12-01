@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "CPU-only 384-update mechanism ablation. Fit one query-dependent gate scalar per block and token, broadcast across heads; compare to four independently gated heads. Same gain8, broad fit, 24 held TRAIN repos, seeds 0 and 1. Not an official submission."
+}
