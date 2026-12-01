@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "c8a41aa345e90454bcf968b4fed56506cb8d58e4e7d298a4038948d9b0392684",
+  "builds_on": "sr-45/copy-depth@b107431",
+  "literature_issue": "c15f19f",
+  "status": "cpu_exactness_and_resource_check_in_progress",
+  "new": "One-entry trigram histories use a singleton tuple; on second occurrence promote to original ordered deque(maxlen=30). The two unigram histories remain depth ten, output shortlist twelve.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
