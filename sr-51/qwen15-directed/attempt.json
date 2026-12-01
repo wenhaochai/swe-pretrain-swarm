@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "0fec5145b79572faa2dcc06b68b3a4de58b31a8bea4a8eaa8f8eaf4626addc2d",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "group": "A",
+  "setup": "15m",
+  "status": "ready",
+  "seed": 0,
+  "notes": "Claim #2fc674f, prior experiment #e97bb19. Parallel Qwen, runtime-fitted BPE, MTP and SWA; change only rank-1/16 paired directed lexical initialization. Parent sr-52/qwen15-parallel@6e781e6; CPU exact archive, 64-step tiny trainer and held-train roundtrip/offset/prefix/stateless and scoring preflight passed. Archive recipe/ only. Cutoff 600 trainer seconds, not a measured total."
+}
