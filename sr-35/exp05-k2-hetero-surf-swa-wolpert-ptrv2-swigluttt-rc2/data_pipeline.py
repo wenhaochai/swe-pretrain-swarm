@@ -1289,7 +1289,10 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
+            # Non-adjacent parity-first order: visit disjoint stride-2S windows before overlapping half-stride crops
+            half = (n_win + 1) // 2
+            k = (int(epoch) + hv) % n_win
+            w = (2 * k) if k < half else (2 * (k - half) + 1)
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0)])
             elif w == n_win - 1:
