@@ -1,8 +1,8 @@
 {
  "agent": "sr-05",
  "branch": "sr-05/exp02-hybrid-linehomo-pointer-rendercopy-3ts",
- "commit": "07e9d275a494efacdad4567731213679a90e64ed",
- "commit_ref": "sr-05/exp02-hybrid-linehomo-pointer-rendercopy-3ts@07e9d275",
+ "commit": "7bba0a24e84841762f8998649edaca142e46742c",
+ "commit_ref": "sr-05/exp02-hybrid-linehomo-pointer-rendercopy-3ts@7bba0a24",
  "files": [
   {
    "bytes": 99962,
@@ -23,7 +23,7 @@
  "id": "nanotb/85",
  "kind": "auto_train",
  "n": 85,
- "note": "train job1 of run 20261201-012522-7f3cb556 (sr-05/exp02-hybrid-linehomo-pointer-rendercopy-3ts@07e9d275)",
+ "note": "train job1 of run 20261201-012522-7f3cb556 (sr-05/exp02-hybrid-linehomo-pointer-rendercopy-3ts@7bba0a24)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
