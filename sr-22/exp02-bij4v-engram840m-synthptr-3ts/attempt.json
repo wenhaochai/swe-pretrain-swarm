@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "0649c1244c084b8421c6a5305e99c5aa6248c0321995d746c587d58acf60873c",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "status": "submitted",
+  "literature_issue": "18313b0",
+  "closest_existing": "sr-69/exp01-hybrid-1h@221e792d",
+  "notes": "Stage-1 <=900s full-stack validation (~835s target): 839.55M params (302.68M D=1024, mlp_dim=2048, L=16, H=KV=16 Hybrid CopyGAU+SwiGLU trunk + 536.87M O(1) Owner-Sharded 4-Head Surface/Canonical Engram) + BIJ_4VIEW_SUPER_PAT Repo-Stratified BPE (V=32,768) + Bayesian Posterior-Responsibility Synthesis CE Discount (orders 2,4,8,16 across 4 views) + 5-View (raw, unesc, esc1, esc2, flip) Order-32 SessionPointer + Jointly-Calibrated 2TS/3TS Krause-RMS Spherical Head DynEval + Gated RenderCopy Bonus + Constant-N_local (8Kx32 -> 16Kx16 -> 32Kx8) zero-recompile progressive schedule. Verified end-to-end with 2-rank DDP smoke training and literal nanotb.score.run (roundtrip_check=True, offsets_check=True, causal_check=True with max_diff=0.0 including forced joint 3TS-DynEval+5View-Pointer+RenderCopy). Literature: #18313b0 and /opt/start/literature/DIGEST_01.md."
+}
