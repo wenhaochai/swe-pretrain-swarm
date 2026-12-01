@@ -179,6 +179,8 @@ def parse():
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--use_head_bias", type=int, default=1)
+    ap.add_argument("--head_bias_wd", type=float, default=1.0)
+    ap.add_argument("--head_bias_lr_scale", type=float, default=1.0)
     ap.add_argument("--head_row_eq", type=float, default=0.0)
     ap.add_argument("--priv_drop", type=float, default=0.0)
     ap.add_argument("--priv_drop_start", type=float, default=0.60)
@@ -825,7 +827,7 @@ def fit_copy_tokenizer(
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
         offs = ctok.token_offsets(s)
         assert len(offs) == len(ids), "CopyTikTok token_offsets length mismatch!"
-        if offs:
+        if len(offs) > 0:
             assert offs[0][0] == 0 and offs[-1][1] == len(s), "CopyTikTok token_offsets boundary mismatch!"
     return ctok
 
@@ -2593,7 +2595,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             else:
                 matched = []
                 for i in range(len(src_offs)):
-                    s_hdr, _, _ = src_dec.decode_body(src_toks, int(src_offs[i, 0]), min(int(src_offs[i, 1]), int(src_offs[i, 0]) + 512))
+                    s_hdr, _, _ = src_dec.decode_body(src_toks, int(src_offs[i, 0]), min(int(src_offs[i, 1]), int(src_offs[i, 0]) + 4096))
                     rk = _extract_repo_name_str(s_hdr) if s_hdr else ""
                     if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0"):
                         matched.append(i)
@@ -3023,6 +3025,8 @@ def _run_main():
             horizon_b2=bool(args.horizon_b2),
             mom_warm_steps=200,
             head_row_eq=float(args.head_row_eq),
+            head_bias_lr_scale=float(args.head_bias_lr_scale),
+            head_bias_wd=float(args.head_bias_wd),
         )
         if args.compile and device.type == "cuda":
             opt.warmup_compiled_helpers()
@@ -3403,6 +3407,7 @@ def _run_main():
                         repo_alpha=args.repo_alpha,
                         res0_rel=args.res0_rel,
                         dup_rel=args.dup_rel,
+                        fix_mean_q=bool(args.fix_mean_q),
                     )
                     sel_stats0["meta_pre_s1_synced"] = True
                     sel_stats0["n_ptr_fit"] = len(fit0)
@@ -3748,6 +3753,7 @@ def _run_main():
                                     repo_alpha=args.repo_alpha,
                                     res0_rel=args.res0_rel,
                                     dup_rel=args.dup_rel,
+                                    fix_mean_q=bool(args.fix_mean_q),
                                 )
                                 sel_stats2["meta_hotswapped"] = True
                                 sel_stats2["n_ptr_fit"] = len(fit2)
@@ -3840,6 +3846,8 @@ def _run_main():
                     "use_in_surface": bool(args.use_in_surface),
                     "use_surf_head": bool(args.use_surf_head),
                     "use_head_bias": bool(args.use_head_bias),
+                    "head_bias_wd": float(args.head_bias_wd),
+                    "head_bias_lr_scale": float(args.head_bias_lr_scale),
                     "head_row_eq": float(args.head_row_eq),
                     "fix_mean_q": bool(args.fix_mean_q),
                     "sub10_sha1": bool(args.sub10_sha1),
