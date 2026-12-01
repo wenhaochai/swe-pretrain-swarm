@@ -1,8 +1,8 @@
 {
  "agent": "sr-30",
  "branch": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s",
- "commit": "1da3c74f0e605b18b77f272c5e8184a894ce5eba",
- "commit_ref": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@1da3c74f",
+ "commit": "7c309f10d7db01ef23fdfdaafa80cf2637ffcab0",
+ "commit_ref": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@7c309f10",
  "files": [
   {
    "bytes": 102662,
@@ -22,7 +22,7 @@
  "id": "nanotb/109",
  "kind": "auto_train",
  "n": 109,
- "note": "train job0 of run 20261201-031934-cfd04dad (sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@1da3c74f)",
+ "note": "train job0 of run 20261201-031934-cfd04dad (sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@7c309f10)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
