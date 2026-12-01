@@ -12,14 +12,18 @@ def network(folder,cfg):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for key in ('fit','unit_shared_run','scratch'): p.add_argument(key,type=Path)
-    a=p.parse_args(); prior=a.unit_shared_run.resolve(); root=a.scratch.resolve(); root.mkdir(); ck=root/'checkpoints'; ck.mkdir(); src=prior/'shared'; dst=root/'linear'; dst.mkdir()
+    p.add_argument('--train-clipped',action='store_true',help='use the prior linear run as control; fit a hard-bounded linear gate')
+    a=p.parse_args(); prior=a.unit_shared_run.resolve(); root=a.scratch.resolve(); root.mkdir(); ck=root/'checkpoints'; ck.mkdir()
+    control,arm=('linear','trained_clipped') if a.train_clipped else ('sigmoid','linear')
+    src=prior/('linear' if a.train_clipped else 'shared'); dst=root/arm; dst.mkdir()
     repo=Path(__file__).resolve().parents[2]
     for name in ('codec.py','data.py','model.py','train.py'):
         s=(src/name).read_text()
         if name=='model.py':
             assert 'z=self.embed(x)' in s and 'torch.zeros(1,d)' in s and 'POST_FFN_RMS = False' in s
-            old='2 * torch.sigmoid(F.linear(normalized,self.head_gate).float())'
-            assert s.count(old)==1; s=s.replace(old,'1 + 0.5 * F.linear(normalized,self.head_gate).float()')
+            tangent='1 + 0.5 * F.linear(normalized,self.head_gate).float()'
+            old,new=(tangent,'('+tangent+').clamp(0,2)') if a.train_clipped else ('2 * torch.sigmoid(F.linear(normalized,self.head_gate).float())',tangent)
+            assert s.count(old)==1; s=s.replace(old,new)
         (dst/name).write_text(s)
     sys.path.insert(0,str(src)); torch.set_num_threads(1)
     cfg=json.loads((prior/'checkpoints/0-1/config.json').read_text()); att,linear=[network(d,cfg) for d in (src,dst)]
@@ -38,10 +42,12 @@ def main():
         pair=[json.loads((d/'train_stats.json').read_text()) for d in (ref,path)]
         for k in ('seed','steps','input_tokens','parameters','swa_steps'): assert pair[0][k]==pair[1][k]
     subprocess.run([sys.executable,'-IB',str(repo/'checks/sr-49-qwen-head-gate/fresh_panel.py'),str(src),str(dst),str(ck),str(root/'raw.json')],check=True,env=env)
-    out=json.loads((root/'raw.json').read_text()); refs=json.loads((repo/'sr-49/shared-query-gate/unit-results.json').read_text())
+    previous='sr-49/linear-query-gate/results.json' if a.train_clipped else 'sr-49/shared-query-gate/unit-results.json'
+    out=json.loads((root/'raw.json').read_text()); refs=json.loads((repo/previous).read_text())
     for r,b in zip(out,refs,strict=True):
         for k in ('seed','repos','targets','nbytes'): assert r[k]==b[k]
-        r['sigmoid']=r.pop('control'); r['linear']=r.pop('gated'); r['linear_wins']=r.pop('wins'); assert abs(r['sigmoid']-b['shared'])<1e-7; r['ungated']=b['ungated']
+        r[control]=r.pop('control'); r[arm]=r.pop('gated'); r[arm+'_wins']=r.pop('wins')
+        assert abs(r[control]-b['linear' if a.train_clipped else 'shared'])<1e-7; r['ungated']=b['ungated']
     (root/'results.json').write_text(json.dumps(out,indent=2)+'\n')
 
 
