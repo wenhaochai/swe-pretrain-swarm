@@ -204,7 +204,7 @@ def run(time_cap: float = 240.0):
                 except Exception as e:  # noqa: BLE001
                     out[f"{tag}/flex"] = f"ERR {type(e).__name__}: {str(e)[:120]}"
             if H == 12:
-                for cfg in ((128, 64, 8, 2), (64, 64, 4, 3), (128, 64, 4, 2)):
+                for cfg in ((64, 64, 4, 2), (64, 64, 8, 3), (128, 64, 8, 2), (128, 64, 4, 2)):
                     cases[f"fused_full_{'x'.join(map(str, cfg))}"] = ("cfg", cfg, fused(False))
                     cases[f"fused_slide_{'x'.join(map(str, cfg))}"] = ("cfg", cfg, fused(True))
             for name, fn in cases.items():

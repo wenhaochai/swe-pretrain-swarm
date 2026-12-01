@@ -113,21 +113,25 @@ def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
         valid = mask_m[:, None] & mask_n[None, :] & (offs_n[None, :] >= ds_m[:, None]) & (dist >= 0)
         if IS_SLIDING:
             valid = valid & (dist < WINDOW)
-        band = n0 + BN > m0 - REL + 1
-        if band:
+        dp = tl.dot(do, tl.trans(v))
+        # one branch only: values bound in an `if` cannot be used in a later `if` (SSA dominance on real CUDA)
+        if n0 + BN > m0 - REL + 1:
             bias, pseg, pm = _tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
             qk = qk + tl.where(dist < REL, bias, 0.0)
-        p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
-        dp = tl.dot(do, tl.trans(v))
-        ds = p * (dp - delta[:, None])
-        dq += tl.dot(ds.to(k.dtype), k)
-        if band:
+            p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
+            ds = p * (dp - delta[:, None])
+            dq += tl.dot(ds.to(k.dtype), k)
             dsb = tl.where(dist < REL, ds, 0.0)
             dt = tl.where(inv_ok & pm[None, :], tl.gather(dsb, inv_c, axis=1), 0.0)                # [BM, LAGW]
-            dr += tl.dot(dt, tl.trans(pseg))                                                     # [BM, DR]
-            dpseg = tl.dot(tl.trans(r.to(tl.float32)), dt)                                       # [DR, LAGW]
+            dtc = dt.to(r.dtype)                                                                 # bf16 like ds -> dq
+            dr += tl.dot(dtc, tl.trans(pseg.to(r.dtype)))                                        # [BM, DR]
+            dpseg = tl.dot(tl.trans(r), dtc)                                                     # [DR, LAGW] fp32
             lag = m0 - n0 - (BN - 1) + tl.arange(0, LAGW)
             tl.atomic_add(DPS + slot * (REL * DR) + lag[None, :] * DR + offs_c[:, None], dpseg, mask=pm[None, :])
+        else:
+            p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
+            ds = p * (dp - delta[:, None])
+            dq += tl.dot(ds.to(k.dtype), k)
     tl.store(DQ + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :], (dq * sm_scale).to(q.dtype),
              mask=mask_m[:, None])
     tl.store(DR_OUT + offs_m[:, None].to(tl.int64) * srn + pid_h * srh + offs_c[None, :], dr.to(r.dtype),
@@ -200,7 +204,7 @@ def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
 
 
 class InklingAttnFused(torch.autograd.Function):
-    BM, BN, N_SLOTS, NUM_WARPS, NUM_STAGES = 64, 64, 64, 4, 2
+    BM, BN, N_SLOTS, NUM_WARPS, NUM_STAGES = 64, 64, 64, 8, 2   # 8 warps: no fwd spills on sm_90 (sr-68)
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
