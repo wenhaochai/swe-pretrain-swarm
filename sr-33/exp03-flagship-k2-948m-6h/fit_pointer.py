@@ -147,6 +147,10 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
             stats = stats2
         if rank == 0:
             print(f'[pointer oos_stage2] kept={kept_s2} s1_nll={s1_nll:.1f} s2_nll={s2_nll:.1f} n_oos_steps={n_oos_steps}', flush=True)
+    if float(stats[2].item()) > 0 and float(stats[0].item()) >= float(stats[1].item()):
+        if rank == 0:
+            print(f'[pointer] disabled on holdout (nll={float(stats[0].item()):.1f} >= base={float(stats[1].item()):.1f})', flush=True)
+        return None
     if rank==0:
         os.makedirs(out, exist_ok=True)
         print('[pointer train-holdout sampled] nll/base/tokens/bytes',stats.tolist(),flush=True)

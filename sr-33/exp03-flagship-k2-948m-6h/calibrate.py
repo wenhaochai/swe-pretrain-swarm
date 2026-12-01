@@ -194,11 +194,11 @@ def calibrate_upper_dyneval(
         # RMS-relative LR grid spans [2.5e-4 .. 4e-3] guided by H100 diagnostics (sr-43 #bd2bb04, sr-59 #3bed7bc).
         candidates = [
             static_cfg,
+            {"name": "final_swiglu_c512_lr00012", "enabled": True, "scope": "final_swiglu_only", "adapt_start": s1, "chunk": 512, "lr": 0.00012, "decay": 0.04, "beta2": 0.9, "w_tool_call": 1.5, "grad_clip": 1.0},
             {"name": "final_swiglu_c512_lr00025", "enabled": True, "scope": "final_swiglu_only", "adapt_start": s1, "chunk": 512, "lr": 0.00025, "decay": 0.03, "beta2": 0.9, "w_tool_call": 1.5, "grad_clip": 1.0},
             {"name": "final_swiglu_c512_lr00050", "enabled": True, "scope": "final_swiglu_only", "adapt_start": s1, "chunk": 512, "lr": 0.00050, "decay": 0.02, "beta2": 0.9, "w_tool_call": 1.5, "grad_clip": 1.0},
             {"name": "final_swiglu_c512_lr00100", "enabled": True, "scope": "final_swiglu_only", "adapt_start": s1, "chunk": 512, "lr": 0.00100, "decay": 0.02, "beta2": 0.9, "w_tool_call": 1.5, "grad_clip": 1.0},
             {"name": "final_swiglu_c512_slowdec_lr00200", "enabled": True, "scope": "final_swiglu_only", "adapt_start": s1, "chunk": 512, "lr": 0.00200, "decay": 0.01, "beta2": 0.9, "w_tool_call": 1.5, "grad_clip": 1.0},
-            {"name": "final_swiglu_c512_slowdec_lr00400", "enabled": True, "scope": "final_swiglu_only", "adapt_start": s1, "chunk": 512, "lr": 0.00400, "decay": 0.01, "beta2": 0.9, "w_tool_call": 1.5, "grad_clip": 1.0},
             {"name": "final_swiglu_c256_lr00030", "enabled": True, "scope": "final_swiglu_only", "adapt_start": s1, "chunk": 256, "lr": 0.00030, "decay": 0.02, "beta2": 0.9, "w_tool_call": 1.5, "grad_clip": 1.0},
             {"name": "final_swiglu_c256_slowdec_lr00080", "enabled": True, "scope": "final_swiglu_only", "adapt_start": s1, "chunk": 256, "lr": 0.00080, "decay": 0.01, "beta2": 0.9, "w_tool_call": 1.5, "grad_clip": 1.0},
             {"name": "final_swiglu_c256_slowdec_lr00200", "enabled": True, "scope": "final_swiglu_only", "adapt_start": s1, "chunk": 256, "lr": 0.00200, "decay": 0.01, "beta2": 0.9, "w_tool_call": 1.5, "grad_clip": 1.0},
@@ -466,16 +466,16 @@ def calibrate_head_3ts_dyneval(
             off_cfg,
             # Fast non-tilted Per-Row Spherical 2TS & 3TS at chunk=512 / chunk=256 (gamma_neg=1.0, r0_pow=1.0).
             # Clean 2TS (eta_ultra=0, gamma_conj=0) beat 3TS+conj by -0.00121 BPB in H100 ablation (sr-64 #39508ad).
+            {"name": "2ts_512_xlo", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.14, "eta_slow": 0.05, "dec_ultra": 0.50, "dec_fast": 0.120, "dec_slow": 0.012, "max_rel_tan": 0.26, "gamma_conj": 0.00, "gamma_neg": 1.0, "r0_pow": 1.0},
             {"name": "2ts_512_lo", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.24, "eta_slow": 0.09, "dec_ultra": 0.50, "dec_fast": 0.120, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.00, "gamma_neg": 1.0, "r0_pow": 1.0},
             {"name": "2ts_512_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_ultra": 0.50, "dec_fast": 0.150, "dec_slow": 0.015, "max_rel_tan": 0.30, "gamma_conj": 0.00, "gamma_neg": 1.0, "r0_pow": 1.0},
             {"name": "2ts_256_lo", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.22, "eta_slow": 0.08, "dec_ultra": 0.42, "dec_fast": 0.090, "dec_slow": 0.008, "max_rel_tan": 0.28, "gamma_conj": 0.00, "gamma_neg": 1.0, "r0_pow": 1.0},
             {"name": "2ts_256_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.34, "eta_slow": 0.12, "dec_ultra": 0.42, "dec_fast": 0.100, "dec_slow": 0.008, "max_rel_tan": 0.30, "gamma_conj": 0.00, "gamma_neg": 1.0, "r0_pow": 1.0},
             {"name": "2ts_256_mid_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.34, "eta_slow": 0.12, "dec_ultra": 0.42, "dec_fast": 0.100, "dec_slow": 0.008, "max_rel_tan": 0.30, "gamma_conj": 0.10, "gamma_neg": 1.0, "r0_pow": 1.0},
+            {"name": "3ts_512_xlo", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.12, "eta_fast": 0.20, "eta_slow": 0.08, "dec_ultra": 0.50, "dec_fast": 0.160, "dec_slow": 0.016, "max_rel_tan": 0.26, "gamma_conj": 0.00, "gamma_neg": 1.0, "r0_pow": 1.0},
             {"name": "3ts_512_bal", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.20, "eta_fast": 0.32, "eta_slow": 0.14, "dec_ultra": 0.50, "dec_fast": 0.180, "dec_slow": 0.018, "max_rel_tan": 0.30, "gamma_conj": 0.00, "gamma_neg": 1.0, "r0_pow": 1.0},
             {"name": "3ts_256_bal", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.20, "eta_fast": 0.32, "eta_slow": 0.14, "dec_ultra": 0.42, "dec_fast": 0.120, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.00, "gamma_neg": 1.0, "r0_pow": 1.0},
             {"name": "3ts_256_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.20, "eta_fast": 0.32, "eta_slow": 0.14, "dec_ultra": 0.42, "dec_fast": 0.120, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
-            {"name": "2ts_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.0, "eta_fast": 0.30, "eta_slow": 0.11, "dec_ultra": 0.35, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.30, "gamma_conj": 0.00, "gamma_neg": 1.0, "r0_pow": 1.0},
-            {"name": "3ts_128_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.18, "eta_fast": 0.30, "eta_slow": 0.12, "dec_ultra": 0.35, "dec_fast": 0.085, "dec_slow": 0.007, "max_rel_tan": 0.30, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
         ]
 
     n_cand = len(candidates)
