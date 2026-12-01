@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "7e7f8d0",
+  "status": "retain_all_eight_gates",
+  "job": null,
+  "result": "On reused seed 733 (81747 held TRAIN argument bytes), late-only minus all eight shared gates +0.000232 BPB at 128 updates, 3/16 better; conditional session interval [+0.000116,+0.000351]. Failed promotion threshold. Original all-gates 64/128 results exactly reproduced. Both arms crossed 15 seconds of cumulative CPU update-wall on step 7 (all 15.566 s, late 15.034 s): delta +0.000002, interval includes zero. No H100 throughput or Dev claim. Not a contradiction of the peer late-vs-ungated comparison."
+}
