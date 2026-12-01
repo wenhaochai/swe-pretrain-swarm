@@ -130,6 +130,16 @@ class CopyTikTok:
     def encode(self, text: str) -> list:
         return self._enc.encode(text, allowed_special="all")
 
+    def encode_native(self, text: str):
+        """Bit-exact native uint32 array encoding via tiktoken.encode_to_numpy (Group D: sr-54/sr-56)."""
+        enc_np = getattr(self._enc, "encode_to_numpy", None)
+        if enc_np is not None:
+            try:
+                return enc_np(text, allowed_special="all")
+            except UnicodeEncodeError:
+                pass
+        return self._enc.encode(text, allowed_special="all")
+
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
         return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
 
@@ -864,6 +874,7 @@ def retokenize_corpus_parallel(
     n_total = len(src_offs)
     n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
+    use_native_np = getattr(ctok._enc, "encode_to_numpy", None) is not None
 
     if rank == 0:
         if max_docs_override > 0:
@@ -875,7 +886,11 @@ def retokenize_corpus_parallel(
             cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
             cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
             tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+            if use_native_np:
+                with ThreadPoolExecutor(max_workers=threads_per_rank) as cal_pool:
+                    list(cal_pool.map(ctok.encode_native, cal_texts))
+            else:
+                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
             tc = max(1e-3, time.perf_counter() - tc0)
             cal_mb_s = (cal_bytes / 1e6) / tc
             est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
@@ -908,33 +923,42 @@ def retokenize_corpus_parallel(
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
     bs_enc = 64
 
-    with open(shard_path, "wb") as f_sh:
-        for i0 in range(0, len(my_docs), bs_enc):
-            batch_idx = my_docs[i0:i0 + bs_enc]
-            texts = []
-            flags = []
-            for idx in batch_idx:
-                s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
-                texts.append(s)
-                flags.append((hb, he))
-            enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
-            parts = []
-            for ids, (hb, he) in zip(enc_list, flags):
-                n_i = len(ids) + int(hb) + int(he)
-                arr = np.empty(n_i, dtype=np.uint16)
-                pos = 0
-                if hb:
-                    arr[0] = bos_id
-                    pos = 1
-                if ids:
-                    arr[pos:pos + len(ids)] = ids
-                    pos += len(ids)
-                if he:
-                    arr[pos] = eos_id
-                parts.append(arr)
-                my_lens.append(n_i)
-            if parts:
-                f_sh.write(np.concatenate(parts).tobytes())
+    enc_pool = ThreadPoolExecutor(max_workers=threads_per_rank) if use_native_np else None
+    try:
+        with open(shard_path, "wb") as f_sh:
+            for i0 in range(0, len(my_docs), bs_enc):
+                batch_idx = my_docs[i0:i0 + bs_enc]
+                texts = []
+                flags = []
+                for idx in batch_idx:
+                    s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
+                    texts.append(s)
+                    flags.append((hb, he))
+                if enc_pool is not None:
+                    enc_list = list(enc_pool.map(ctok.encode_native, texts))
+                else:
+                    enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
+                parts = []
+                for ids, (hb, he) in zip(enc_list, flags):
+                    n_ids = len(ids)
+                    n_i = n_ids + int(hb) + int(he)
+                    arr = np.empty(n_i, dtype=np.uint16)
+                    pos = 0
+                    if hb:
+                        arr[0] = bos_id
+                        pos = 1
+                    if n_ids:
+                        arr[pos:pos + n_ids] = ids
+                        pos += n_ids
+                    if he:
+                        arr[pos] = eos_id
+                    parts.append(arr)
+                    my_lens.append(n_i)
+                if parts:
+                    f_sh.write(np.concatenate(parts).tobytes())
+    finally:
+        if enc_pool is not None:
+            enc_pool.shutdown(wait=True)
 
     if use_ddp:
         all_lens = [None] * world
