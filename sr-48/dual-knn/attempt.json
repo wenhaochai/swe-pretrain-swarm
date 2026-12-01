@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "85460a596ee71657f26c48f2119c78a7a234ac8ff969f6814b60bb2f3e1a34b1",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "job": 0,
+  "status": "launched",
+  "closest_existing": "sr-47/arg-suffix@1e1361e",
+  "notes": "Distinct hypothesis: train-only retrieval by the LM's learned contextual hidden states rather than lexical n-grams. Centered PCA+SQ8 paged IVF frozen training keys, and a causal window-local hidden-state expert with canonical suffix and escaped alternatives. Confidence-based temperature and interpolation calibrated on separate train sessions. Short pilot, 2600 steps, 8K/16K/32K curriculum, static backbone. Literature: Khandelwal et al. 2020; Grave et al. 2017 (offline recall, unverified)."
+}
