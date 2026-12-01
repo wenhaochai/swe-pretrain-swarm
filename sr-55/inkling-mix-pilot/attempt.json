@@ -619,5 +619,30 @@
     "dense_rows": 128256,
     "width": 512,
     "gradient_bytes_per_entry": 4
+  },
+  "embedding_reduce": {
+    "scope": "Two loopback Gloo ranks, isolated synthetic embedding with dense Adam. No full-trunk or NCCL speed claim.",
+    "active_counts": [
+      4,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4
+    ],
+    "changed_inactive_rows": [
+      0,
+      4,
+      8,
+      12,
+      12,
+      12,
+      12,
+      12
+    ],
+    "steps": 8,
+    "equal_grad_weights_moments": true
   }
 }
