@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "2c33533724e58b88740be771b19c0cb5a50dee2ef52664816376e267f5e798a3",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "job": 4,
+  "status": "submitted",
+  "closest": "sr-46/synthesis-specialist@92d4bd1f",
+  "notes": "Same seed 0, 8000 steps, natural windows, 84M trunk and fitted inference pointer as job 2. Compute suffix odds as before but multiply them by zero: remove only posterior CE responsibility. DIGEST_01 §1 entries 1 and 6; ablation plan #4bb7884."
+}
