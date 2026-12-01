@@ -59,6 +59,7 @@ def main():
     ap.add_argument('--equal-steps', action='store_true', help='match 240 updates rather than layer positions')
     ap.add_argument('--curve', action='store_true', help='evaluate event checkpoints against the same 240-step fixed baseline')
     ap.add_argument('--fresh',action='store_true',help='BPE replication: evaluate on later train rows with no repo in the original pool')
+    ap.add_argument('--cross-route',action='store_true',help='At the end of each arm, score again with the other router and no update')
     args = ap.parse_args()
     if args.fresh and not args.bpe: ap.error('--fresh requires --bpe')
     if args.curve and not args.equal_steps: ap.error('--curve needs --equal-steps')
@@ -114,6 +115,15 @@ def main():
         arr = evaluate(net); total = arr.sum(0); results.append(arr)
         records.append(dict(active=active,steps=steps,positions=work,cap=None if args.equal_steps else cap,train_loop_cpu_wall_s=secs,bpb=total[0]/total[1],bytes=int(total[1])))
         print(json.dumps(records[-1]),flush=True)
+        if args.cross_route:
+            net.c.update(call_open_id=None if active else P.O, call_close_id=None if active else P.C)
+            alt = evaluate(net)
+            assert np.array_equal(arr[:,1],alt[:,1])
+            den = arr[:,1]; delta = alt[:,0]-arr[:,0]
+            draws = np.random.default_rng(99).integers(len(arr),size=(2000,len(arr)))
+            ci = np.quantile(delta[draws].sum(1)/den[draws].sum(1), [.025,.975])
+            print(json.dumps(dict(train_event=active,eval_event=not active,bpb=alt[:,0].sum()/den.sum(),
+                                  switched_minus_native=delta.sum()/den.sum(),ci95=ci.tolist())),flush=True)
     a,b = results; assert np.array_equal(a[:,1],b[:,1]); draws = np.random.default_rng(99).integers(len(a),size=(2000,len(a)))
     diff = (b[:,0]-a[:,0])[draws].sum(1)/a[:,1][draws].sum(1)
     print(json.dumps(dict(seed=args.seed,delta=records[1]['bpb']-records[0]['bpb'],repo_bootstrap_ci=np.quantile(diff,[.025,.975]).tolist())),flush=True)

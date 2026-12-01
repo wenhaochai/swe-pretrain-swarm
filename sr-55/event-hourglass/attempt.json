@@ -138,5 +138,122 @@
         ]
       }
     }
+  },
+  "train_only_crossed_router": {
+    "protocol": "tests/matched_work.py SOURCE --bpe --fresh --equal-steps --cross-route --seed {55,56}; miniature 4-layer T160 model, same 240 updates per training arm. Cross-score each final checkpoint by switching only the routing IDs, no tuning. Same fresh train-repo panel as prior curve; not additional independent training seeds or dev/H100 results. Positive switched_minus_native means switching hurts. ci95 resamples repositories, not model seeds.",
+    "results": {
+      "55": [
+        {
+          "vocab": 2048,
+          "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+          "train_crops": 7155,
+          "holdout_crops": 384,
+          "holdout_repos": 174,
+          "holdout_arg_targets": 30444
+        },
+        {
+          "active": false,
+          "steps": 240,
+          "positions": 430080,
+          "cap": null,
+          "train_loop_cpu_wall_s": 15.411987665999732,
+          "bpb": 2.5119197471164534,
+          "bytes": 77260
+        },
+        {
+          "train_event": false,
+          "eval_event": true,
+          "bpb": 2.5132512122063146,
+          "switched_minus_native": 0.00133146508986146,
+          "ci95": [
+            -0.00036854185761407194,
+            0.002970044290255419
+          ]
+        },
+        {
+          "active": true,
+          "steps": 240,
+          "positions": 560128,
+          "cap": null,
+          "train_loop_cpu_wall_s": 18.010744766999778,
+          "bpb": 2.4920957249632782,
+          "bytes": 77260
+        },
+        {
+          "train_event": true,
+          "eval_event": false,
+          "bpb": 2.622797921740145,
+          "switched_minus_native": 0.13070219677686734,
+          "ci95": [
+            0.1224644603912986,
+            0.13887878974287707
+          ]
+        },
+        {
+          "seed": 55,
+          "delta": -0.019824022153175136,
+          "repo_bootstrap_ci": [
+            -0.027478185570169355,
+            -0.012168551393655677
+          ]
+        }
+      ],
+      "56": [
+        {
+          "vocab": 2048,
+          "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+          "train_crops": 7155,
+          "holdout_crops": 384,
+          "holdout_repos": 174,
+          "holdout_arg_targets": 30444
+        },
+        {
+          "active": false,
+          "steps": 240,
+          "positions": 430080,
+          "cap": null,
+          "train_loop_cpu_wall_s": 15.55153399000028,
+          "bpb": 2.5038804006765525,
+          "bytes": 77260
+        },
+        {
+          "train_event": false,
+          "eval_event": true,
+          "bpb": 2.505008363178861,
+          "switched_minus_native": 0.0011279625023087934,
+          "ci95": [
+            -0.00053333244556408,
+            0.002811599236889725
+          ]
+        },
+        {
+          "active": true,
+          "steps": 240,
+          "positions": 560640,
+          "cap": null,
+          "train_loop_cpu_wall_s": 17.610747711999466,
+          "bpb": 2.466217027791304,
+          "bytes": 77260
+        },
+        {
+          "train_event": true,
+          "eval_event": false,
+          "bpb": 2.5614027101074814,
+          "switched_minus_native": 0.09518568231617723,
+          "ci95": [
+            0.0885969805461804,
+            0.1016188382290501
+          ]
+        },
+        {
+          "seed": 56,
+          "delta": -0.03766337288524868,
+          "repo_bootstrap_ci": [
+            -0.045137665877466086,
+            -0.03031620585520036
+          ]
+        }
+      ]
+    }
   }
 }
