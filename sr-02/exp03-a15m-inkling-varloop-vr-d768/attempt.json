@@ -1,0 +1,5 @@
+{
+  "status": "pending ([A][15m] Group A Inkling-VarLoop + Layer-0 Value Residual + Fold-Away SurfaceEmbedding + SWA + ReadoutCal)",
+  "closest": "sr-30/exp02-dualdepth-mssp-15m@5a207dd",
+  "notes": "[A][15m] Pure-trunk Group A experiment (zero copy/pointer/TTA modules, test_time_adaptation=false) per ASSIGNMENTS.md & forum claim #e9fe80d (literature: #1a21b93, DIGEST_01 §3.6/§3.8/§4.5/§5.4/§2.7). Replaces GAU with 136.98M (86.64M active non-embed, 173.29M logical 3-pass / 261.72M 5-pass) Inkling-VarLoop (D=768, I=2048, 3+6x{1..5}+3, GQA 12Q/4KV, causal short-conv k=4, learned attention sinks, piecewise relative bias + cuBLAS GEMM, 8-warp STACK:0 sm_90 Triton kernels per sr-72/d-inkling-attn@72e23db & sr-59@1e9122d, low-rank cross-pass MessageGate r=24) + ResFormer Layer-0 token-identity value residual (Zhou et al. 2024 arXiv:2410.17897) + fold-away SurfaceEmbedding (sr-51@67f5c8c) + CopyTikTok 32K + 9-category role/escape-aware HomoConj-CE + constant-N_loc 3-stage 8K->16K->32K MuonH/AdamH + Uniform Tail SWA + unseen-holdout multi-depth readout calibration."
+}
