@@ -1,0 +1,14 @@
+{
+  "submission_sha256": "4cf361e1e90f3da460aa3361dc7a19748585036c1ce01292d00c37f531ba6469",
+  "status": "running",
+  "job": 0,
+  "seed": 0,
+  "bucket_target": "<=900s",
+  "closest": "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+  "builds_on": [
+    "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+    "sr-45/scaled-pointer-stack@336b80fc"
+  ],
+  "literature": "2c9b1be",
+  "new": "243M Hybrid Copy-GAU+SwiGLU (sr-40) + chunked SessionPointer (sr-45, pos_chunk=512) + Boundary-Triggered Non-Stale Upper-Trunk Causal Dynamic Evaluation (BoundaryTrunkTTA): frozen lower encoder (0..split_layer-1), exact KV-cached + Kogge-Stone parallel-scan Holo-PPM* upper decoder, causal <tool_call> and </tool_response> boundary triggers, non-stale params (w_q,w_u,w_o,SwiGLU,lm_head), scalar per-tensor global-RMS preconditioning, length-damped elastic decay + Frobenius trust region, role-weighted causal loss (w_call=2.0), zero GPU->CPU syncs in adaptation loop, 8-arm paired calibration logging raw vs +pointer and fixed vs boundary."
+}
