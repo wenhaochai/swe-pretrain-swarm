@@ -1,0 +1,12 @@
+{
+  "status": "prepared_not_submitted",
+  "issue": "cee66c6",
+  "group": "D",
+  "submission_sha256": "cb6f9abbc99cc6a780ed6c9c1bc4fb123a4bc0e061c66f223ee69b02a0823352",
+  "archive": "job/train.py + this dir's inkling_attnres.py, bench.py, test_equiv.py, test_train_equiv.py + owner /opt/start/arch/inkling_2_mini/{model.py,nanotb_common.py} unchanged",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "notes": "Fused Triton Block AttnRes (drop-in M._BLOCK_AR). CPU interpreter: op equivalence all pass (fwd rel 1.5e-6); equal-steps tiny Inkling: fused inside 1e-6-jitter noise floor (step-0 grad cosine 0.999766 vs jitter 0.994138). sm_90 offline compile: no spills. H100 speed pending (GPU slot held by queued job 0). Host job = owner Inkling trainer, 480 s ABBA ref/fused + post-training bench; its dev score is not a speedrun entry (bench time counted)."
+}
