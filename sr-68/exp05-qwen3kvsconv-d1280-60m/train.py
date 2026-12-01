@@ -85,8 +85,8 @@ def parse_args():
     ap.add_argument("--time_frac_a", type=float, default=0.52, help="Share of train wall budget for Member A when --member both")
     ap.add_argument("--budget", type=float, default=0.0, help="Explicit wall-clock budget override (s); 0=auto")
     ap.add_argument("--target_budget_s", type=float, default=3600.0, help="Default total budget target (s)")
-    ap.add_argument("--dev_score_reserve_s", type=float, default=260.0, help="Reserve left for nanotb.score after train.py exits")
-    ap.add_argument("--calib_reserve_s", type=float, default=60.0, help="Reserve inside train.py for final manifest + save")
+    ap.add_argument("--dev_score_reserve_s", type=float, default=135.0, help="Reserve left for nanotb.score after train.py exits")
+    ap.add_argument("--calib_reserve_s", type=float, default=20.0, help="Reserve inside train.py for final manifest + save")
     ap.add_argument("--member_swa_reserve_s", type=float, default=120.0, help="Per-member reserve for SWA/BEMA eval + logprob cache")
     ap.add_argument("--max_steps", type=int, default=int(os.environ.get("MAX_STEPS", "0")))
 
@@ -496,7 +496,7 @@ class MuonHAdamW:
             self.h_nu,
             torch.tensor(lr, device=gh.device, dtype=torch.float32),
             self.b1,
-            b2,
+            torch.tensor(b2, device=gh.device, dtype=torch.float32),
             torch.tensor(bc1, device=gh.device, dtype=torch.float32),
             torch.tensor(bc2, device=gh.device, dtype=torch.float32),
             self.eps,
@@ -1581,12 +1581,16 @@ def main():
         torch.cuda.set_device(local)
         device = torch.device("cuda", local)
         torch.backends.cuda.matmul.allow_tf32 = True
+        try:
+            torch._dynamo.config.cache_size_limit = 64
+        except Exception:
+            pass
     else:
         device = torch.device("cpu")
 
     if use_ddp:
         backend = "nccl" if use_cuda else "gloo"
-        pg_kwargs = {"backend": backend, "timeout": datetime.timedelta(seconds=240)}
+        pg_kwargs = {"backend": backend, "timeout": datetime.timedelta(seconds=600)}
         if use_cuda:
             try:
                 dist.init_process_group(device_id=device, **pg_kwargs)

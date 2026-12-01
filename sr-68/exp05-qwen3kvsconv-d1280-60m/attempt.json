@@ -3,7 +3,8 @@
   "group": "C",
   "setup": "60m",
   "name": "exp05-qwen3kvsconv-d1280-60m",
-  "status": "staged_verified",
+  "status": "submitted",
+  "submission_sha256": "6286ffee57a08448a8b5db74985cec569d1c5d16af6a3144c782f9dcacc03a43",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
   "builds_on": [
@@ -14,5 +15,5 @@
     "sr-42 #e19a02b",
     "sr-44 #ada4966"
   ],
-  "summary": "[C][60m] Pure-static DeepQwen3KVsconv-D1280 (533M, unlooped 24Lx1280D, 3:1 SWA-2048:Full-32K native FA3, 4-tap K/V static_sconv, ResFormer V-res, per-head sigmoid attn_gate, CompleteP, Bigram Smear, SurfaceEmbedding, Copy-Safe ConfPenalty-CE=0.08, Aurora MuonH, Sphere-SWA+BEMA, EvalSinkBOS). Updated with: (1) Group D PackedBytes+encode_to_numpy retokenization (bit-exact 0 mismatches on 3,998,956 /data/train tokens, 1.48x-2.34x speedup); (2) compute_selection_plan /mean_q sampler-inversion fix (+3.0% res=1 kept mass across all 48,035 docs, fixing 1,306 all_res0 repos 0.855->0.661 with zero starvation); (3) budget.json hardened to {\"test_time_adaptation\":false} (KNOWN_FAILURES #1) with 3600s internal clock clamp; (4) local 2-rank Gloo DDP E2E + judge contract PASS (stateless_diff=0.00e+00, causal_diff=0.00e+00). Ready for fast default-queue 1h H100 run once Job 2 finishes."
+  "summary": "[C][60m] Pure-static DeepQwen3KVsconv-D1280 (533M, unlooped 24Lx1280D, 3:1 SWA-2048:Full-32K native FA3, 4-tap K/V static_sconv, ResFormer V-res, per-head sigmoid attn_gate, CompleteP, Bigram Smear, SurfaceEmbedding, Copy-Safe ConfPenalty-CE=0.08, Aurora MuonH, Sphere-SWA+BEMA). Hardened with: (1) Group D PackedBytes+encode_to_numpy (0 mismatches on 3,998,956 /data/train tokens); (2) compute_selection_plan /mean_q sampler-inversion fix (+3.0% res=1 mass on all 48,035 docs); (3) _adamh_c tensor b2 fix (eliminates Dynamo 0/0: b2==0.951 recompile storm), dynamo cache_size_limit=64, NCCL timeout=600s; (4) solo dev_score_reserve=135s, calib_reserve=20s (+165s extra training within <=3600s); (5) budget.json={\"test_time_adaptation\":false} (KNOWN_FAILURES #1); (6) verified 2-rank Gloo DDP E2E + judge contract (stateless_diff=0.0, causal_diff=0.0) + aot_eager compile."
 }
