@@ -4,11 +4,12 @@
   "total_seconds": null,
   "budget_seconds": null,
   "reached": false,
-  "status": "prepared",
+  "status": "submitted",
   "closest_existing": "sr-48/phrase-dual-knn@5b05a9a",
   "builds_on": [
     "sr-48/dual-knn@066f348",
     "sr-48/phrase-dual-knn@5b05a9a"
   ],
-  "notes": "Single native byte-BPE over ASCII word/space runs and numeric runs, with JSON escape and gutter priority, in place of the costly two-pass phrase codec. No corpus datastore; gate interpolates only the LM and causal session cache. Exact contiguous UTF-8 character offsets. 7600 steps to test the 900s bucket; not a tokenizer-only ablation. Literature: Sennrich, Haddow & Birch (2016); Larsson & Moffat (1999); Grave, Joulin & Usunier (2017), offline recollections, issues 2869d2e/8eacda4. Compared to sr-47/edit-programs@e69eecbb this tests joint word-run BPE + a gated contextual session cache, not a train suffix table."
+  "notes": "Single native byte-BPE over ASCII word/space runs and numeric runs, with JSON escape and gutter priority, in place of the costly two-pass phrase codec. No corpus datastore; gate interpolates only the LM and causal session cache. Exact contiguous UTF-8 character offsets. 7600 steps to test the 900s bucket; not a tokenizer-only ablation. Literature: Sennrich, Haddow & Birch (2016); Larsson & Moffat (1999); Grave, Joulin & Usunier (2017), offline recollections, issues 2869d2e/8eacda4. Compared to sr-47/edit-programs@e69eecbb this tests joint word-run BPE + a gated contextual session cache, not a train suffix table.",
+  "job": 2
 }
