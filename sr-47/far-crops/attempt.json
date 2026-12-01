@@ -1,11 +1,21 @@
 {
   "submission_sha256": "37cd05c4bb7199266b2df1a76eb6925da162d72920a5fcdcd9fa3958648548b9",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
+  "dev_bpb_tool_args": 0.13671435115800729,
+  "total_seconds": 3275.082359171938,
+  "budget_seconds": 9000.0,
   "reached": false,
   "job": 4,
-  "status": "submitted",
+  "status": "completed",
   "closest": "sr-50/scaledlex@edc4c20decd40e93b9d145dd6fdb9d498939cb3a",
-  "notes": "Literature #b466293; digest 01 §2.1, §2.5. Builds on sr-45/scaled-pointer-stack@c63d73f via sr-50/scaledlex@edc4c20. Same wide lexical-sharing backbone, optimizer time (3000 s), training inclusion probabilities, and inference experts as sr-50 job 1. Only change is the order of aligned training crops on long sessions after epoch zero: rotate a largest-gap bisection permutation by the original first-crop offset. All starts visited once per cycle. Synthetic 100000-token document with T=32768: mean distinct tokens across two crops vs consecutive rotation 65536 vs 49435. Coverage, not a BPB result. Compare with sr-50 job 1 when available; smaller 0.14044 reference is not a matched control."
+  "notes": "Literature #b466293; digest 01 \u00a72.1, \u00a72.5. Builds on sr-45/scaled-pointer-stack@c63d73f via sr-50/scaledlex@edc4c20. Same wide lexical-sharing backbone, optimizer time (3000 s), training inclusion probabilities, and inference experts as sr-50 job 1. Only change is the order of aligned training crops on long sessions after epoch zero: rotate a largest-gap bisection permutation by the original first-crop offset. All starts visited once per cycle. Synthetic 100000-token document with T=32768: mean distinct tokens across two crops vs consecutive rotation 65536 vs 49435. Coverage, not a BPB result. Compare with sr-50 job 1 when available; smaller 0.14044 reference is not a matched control. Matched control completed: +0.00049519 BPB (worse); retain consecutive rotation. No evidence of a training speedup.",
+  "train_wall_seconds": 3174.850157978013,
+  "score_seconds": 100.23185604601167,
+  "ok": true,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "seed": 0,
+  "steps": 15254,
+  "optimizer_seconds": 3000.39,
+  "training_tokens_billions_rounded": 2.491,
+  "delta_vs_control": 0.0004951904934092644
 }
