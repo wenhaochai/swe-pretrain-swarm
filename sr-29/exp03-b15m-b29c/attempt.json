@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "e66add264900183a8708026c7c6701d087d87c5f5d616e8965289f250cdaedd8",
+  "dev_bpb": null,
+  "status": "ready ([B][15m] <=900s pure-static screen, train_wall~808s + score~52s)",
+  "target_bucket": "900s",
+  "builds_on": [
+    "sr-30/exp01-abl-noptr-900s@e5315ca0",
+    "sr-35/exp05-k2-hetero-surf-swa-wolpert-ptrv2-swigluttt-rc2@0f0273b"
+  ],
+  "architecture": "Pure-Static Zero-Pad 12L Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2048, L=12, H=16, KV=16, hd=64, rope_dim=32, 3 global 32K copy layers) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0)",
+  "new": "1-factor B29-C ablation on matched 12Lx1024D pure-static [B][15m] trunk: enables exact prev_d128.u8 zero-FP causal-orphan damping (0.55->0.12), ctx_warmup=768, and short_pack_jitter=64 while holding window selection (args_win_select=0, win_offset_jitter=0) and PPS sampling (tier_a_frac=0.91, global_q_blend=0.50, args_density_gamma=0.0) identical to exp03-b15m-ctrl.",
+  "notes": "Verified 2-rank DDP smoke + milestone probes + 5-arm Hyperball SWA + official nanotb.score --stateless (roundtrip=true, offsets=true, causal_max_diff=0.0, stateless_max_diff=0.0, eval_static_pack_bpb parity=2e-9)."
+}
