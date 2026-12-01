@@ -132,6 +132,8 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 char_len[idx] = -1
         self.char_len = char_len
+        self.char_len_np = np.asarray(char_len, dtype=np.int32)
+        self._single_str = tuple(b.decode("utf-8", errors="replace") for b in pb)
 
     def encode(self, text: str) -> list:
         return self._enc.encode(text, allowed_special="all")
@@ -147,23 +149,39 @@ class CopyTikTok:
         b = s.encode("utf-8")
         return self.mergeable_ranks.get(b)
 
-    def token_offsets(self, text: str) -> list:
-        ids = self.encode(text)
-        n = len(ids)
+    def token_offsets(self, text: str):
+        if not text:
+            return np.zeros((0, 2), dtype=np.int64)
+        enc_np = getattr(self._enc, "encode_to_numpy", None)
+        if enc_np is not None:
+            try:
+                ids_arr = enc_np(text, allowed_special="all")
+            except UnicodeEncodeError:
+                ids_arr = np.asarray(self.encode(text), dtype=np.uint32)
+        else:
+            ids_arr = np.asarray(self.encode(text), dtype=np.uint32)
+        n = int(ids_arr.shape[0])
         if n == 0:
-            return []
-        clen = self.char_len
+            return np.zeros((0, 2), dtype=np.int64)
+        cl = self.char_len_np[ids_arr]
+        out = np.empty((n, 2), dtype=np.int64)
+        if int(cl.min()) >= 0:
+            np.cumsum(cl, dtype=np.int64, out=out[:, 1])
+            out[0, 0] = 0
+            if n > 1:
+                out[1:, 0] = out[:-1, 1]
+            return out
         pb = self.pb
-        out = [None] * n
         pos = 0
         buf = b""
         read = 0
-        for i, tid in enumerate(ids):
+        for i, tid in enumerate(ids_arr.tolist()):
             if not buf:
-                cl = clen[tid]
-                if cl >= 0:
-                    end = pos + cl
-                    out[i] = (pos, end)
+                c = int(cl[i])
+                if c >= 0:
+                    end = pos + c
+                    out[i, 0] = pos
+                    out[i, 1] = end
                     pos = end
                     read = i + 1
                     continue
@@ -173,14 +191,14 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            out[read:i + 1, 0] = pos
+            out[read:i + 1, 1] = end
             pos = end
             buf = b""
             read = i + 1
         if read < n:
-            for j in range(read, n):
-                out[j] = (pos, pos)
+            out[read:n, 0] = pos
+            out[read:n, 1] = pos
         return out
 
     def save(self, path: str):

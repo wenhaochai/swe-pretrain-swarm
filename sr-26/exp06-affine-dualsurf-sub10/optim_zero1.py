@@ -156,6 +156,8 @@ class ShardedSplitMuonH:
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
         head_row_eq: float = 0.0,
+        head_bias_lr_scale: float = 1.0,
+        head_bias_wd: float = 1.0,
     ):
         self.model = model
         self.rank, self.world = rank, world
@@ -335,9 +337,8 @@ class ShardedSplitMuonH:
         # Exact 3-Subgroup Adam matching `#2 nanotb-13/exp09` (`base=1.0x`, `fast=3.0x`, `slow=0.25x`)
         # and exact 2-group clip (`emb` vs `oned`)!
         self.emb = model.embed.weight
+        self.head_bias = [model.lm_head.bias] if model.lm_head.bias is not None else []
         fast_p, slow_p, base_1d = [], [], [model.emb_norm, model.norm]
-        if model.lm_head.bias is not None:
-            base_1d.append(model.lm_head.bias)
         for blk in model.layers:
             fast_p.extend([blk.x0_scale, blk.ve_gate])
             if blk.ss_gain is not None:
@@ -370,8 +371,17 @@ class ShardedSplitMuonH:
             {"params": fast_p, "lr": 0.0, "lr_scale": 3.0, "weight_decay": 0.0},
             {"params": slow_p, "lr": 0.0, "lr_scale": 0.25, "weight_decay": 0.0},
         ]
-        # Order flat buffer as `[emb, oned...]` so 2-slice clip `[emb_slice, oned_slice]` is 100% contiguous!
-        self.adam_params = [self.emb] + self.oned
+        if self.head_bias:
+            self._adam_groups_spec.append(
+                {
+                    "params": self.head_bias,
+                    "lr": 0.0,
+                    "lr_scale": float(head_bias_lr_scale),
+                    "weight_decay": float(head_bias_wd),
+                }
+            )
+        # Order flat buffer as `[emb, oned..., head_bias...]` so each clip slice is 100% contiguous!
+        self.adam_params = [self.emb] + self.oned + self.head_bias
         self.adam_flat_numel = sum(p.numel() for p in self.adam_params)
         self.adam_flat_buf = torch.zeros(self.adam_flat_numel, dtype=torch.float32, device=dev)
         self._adam_flat_views = []
@@ -383,7 +393,10 @@ class ShardedSplitMuonH:
             p.grad = fv
             off += n
         emb_n = self.emb.numel()
-        self._adam_clip_slices = [self.adam_flat_buf[:emb_n], self.adam_flat_buf[emb_n:]]
+        oned_n = sum(p.numel() for p in self.oned)
+        self._adam_clip_slices = [self.adam_flat_buf[:emb_n], self.adam_flat_buf[emb_n:emb_n + oned_n]]
+        if self.head_bias:
+            self._adam_clip_slices.append(self.adam_flat_buf[emb_n + oned_n:])
 
         n_all = sum(p.numel() for p in model.parameters())
         assert sum(p.numel() for p in self.muon_params + [self.head] + self.adam_params) == n_all, (
