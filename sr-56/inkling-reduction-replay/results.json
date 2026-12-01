@@ -1,0 +1,122 @@
+{
+  "rows": [
+    {
+      "seed": 56,
+      "steps": [
+        {
+          "step": 1,
+          "entries": 7616,
+          "hook_vs_late": 0,
+          "late_vs_reordered": 0,
+          "per_tensor_vs_pack": 2033,
+          "max_delta": 7.450580596923828e-09,
+          "per_tensor": {
+            "different_from_fp64_rounded": 2050,
+            "max_error_fp64": 5.122274160385132e-09,
+            "sum_squared_error_fp64": 9.66194288041981e-16
+          },
+          "packed": {
+            "different_from_fp64_rounded": 2091,
+            "max_error_fp64": 5.122274160385132e-09,
+            "sum_squared_error_fp64": 1.0861997694752807e-15
+          }
+        },
+        {
+          "step": 2,
+          "entries": 7616,
+          "hook_vs_late": 0,
+          "late_vs_reordered": 0,
+          "per_tensor_vs_pack": 2119,
+          "max_delta": 1.4901161193847656e-08,
+          "per_tensor": {
+            "different_from_fp64_rounded": 2168,
+            "max_error_fp64": 1.0710209608078003e-08,
+            "sum_squared_error_fp64": 2.735829241412272e-15
+          },
+          "packed": {
+            "different_from_fp64_rounded": 2124,
+            "max_error_fp64": 1.0710209608078003e-08,
+            "sum_squared_error_fp64": 2.7448258165730762e-15
+          }
+        },
+        {
+          "step": 3,
+          "entries": 7616,
+          "hook_vs_late": 0,
+          "late_vs_reordered": 0,
+          "per_tensor_vs_pack": 2061,
+          "max_delta": 3.725290298461914e-09,
+          "per_tensor": {
+            "different_from_fp64_rounded": 2027,
+            "max_error_fp64": 3.725290298461914e-09,
+            "sum_squared_error_fp64": 8.056102694212112e-16
+          },
+          "packed": {
+            "different_from_fp64_rounded": 2048,
+            "max_error_fp64": 3.725290298461914e-09,
+            "sum_squared_error_fp64": 7.93313564562398e-16
+          }
+        }
+      ]
+    },
+    {
+      "seed": 57,
+      "steps": [
+        {
+          "step": 1,
+          "entries": 7616,
+          "hook_vs_late": 0,
+          "late_vs_reordered": 0,
+          "per_tensor_vs_pack": 2070,
+          "max_delta": 7.450580596923828e-09,
+          "per_tensor": {
+            "different_from_fp64_rounded": 2094,
+            "max_error_fp64": 5.122274160385132e-09,
+            "sum_squared_error_fp64": 1.0318558341302092e-15
+          },
+          "packed": {
+            "different_from_fp64_rounded": 2083,
+            "max_error_fp64": 4.423782229423523e-09,
+            "sum_squared_error_fp64": 1.0049332757135355e-15
+          }
+        },
+        {
+          "step": 2,
+          "entries": 7616,
+          "hook_vs_late": 0,
+          "late_vs_reordered": 0,
+          "per_tensor_vs_pack": 2075,
+          "max_delta": 1.4901161193847656e-08,
+          "per_tensor": {
+            "different_from_fp64_rounded": 1997,
+            "max_error_fp64": 7.450580596923828e-09,
+            "sum_squared_error_fp64": 2.7666421082115552e-15
+          },
+          "packed": {
+            "different_from_fp64_rounded": 2070,
+            "max_error_fp64": 7.450580596923828e-09,
+            "sum_squared_error_fp64": 2.6841505720213613e-15
+          }
+        },
+        {
+          "step": 3,
+          "entries": 7616,
+          "hook_vs_late": 0,
+          "late_vs_reordered": 0,
+          "per_tensor_vs_pack": 2121,
+          "max_delta": 3.725290298461914e-09,
+          "per_tensor": {
+            "different_from_fp64_rounded": 2107,
+            "max_error_fp64": 5.122274160385132e-09,
+            "sum_squared_error_fp64": 8.479555539038593e-16
+          },
+          "packed": {
+            "different_from_fp64_rounded": 2106,
+            "max_error_fp64": 3.725290298461914e-09,
+            "sum_squared_error_fp64": 8.19306401542269e-16
+          }
+        }
+      ]
+    }
+  ]
+}
