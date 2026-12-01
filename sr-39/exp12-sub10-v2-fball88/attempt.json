@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "ef53a31d5cc1555407fd0ee9fa5bf130400e186de926476e7eda2df263600546",
+  "tarball": "sub10_v2_fball88.tar.gz",
+  "notes": "Group B [15m-sub10] v2 1-component ablation: exact 1-line diff vs ctrl (--fball_final_scale 0.88 + SWA-annealed emb_wd)"
+}
