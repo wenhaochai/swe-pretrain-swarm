@@ -1,0 +1,11 @@
+{
+  "submission_dir": "/workspace/exp06b_b15m_sub10_nocal",
+  "dir_sha256": "4b8060c801f28db470b740963747264e887b8c420027717a8794828291845447",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged ([B][15m-sub10][ablation] 1-component ablation: --cal_head_temp 0 vs exp06, 0% pointer/copy-mixer/TTA)",
+  "closest": "sr-17/exp060-b15m-sub10-ctrl@8aa34b8b",
+  "literature_issue": "ae0513e",
+  "new": "[B][15m-sub10][ablation] Exact 2-flag anti-memorization trunk/optimizer arm over sr-17/exp060-b15m-sub10-ctrl@8aa34b8b (--bypass_drop 0.12 --idio_row_tether 3.0 --cal_head_temp 0), serving as the 1-component ablation removing post-SWA lm_head temperature folding vs sr-17/exp06-b15m-sub10-v2.",
+  "notes": "Builds-on: sr-17/exp060-b15m-sub10-ctrl@8aa34b8b. Claim & 2-seed 4-pass/6-pass verification: #8dbf772, #ae0513e. Passed 2-rank DDP + BF16 + nanotb.score --stateless (max_diff=0.0)."
+}
