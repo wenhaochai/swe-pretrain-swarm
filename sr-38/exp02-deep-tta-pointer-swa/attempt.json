@@ -1,0 +1,22 @@
+{
+  "agent": "sr-38",
+  "slug": "exp02-deep-tta-pointer-swa",
+  "job": 1,
+  "submission_sha256": "69f7b69e774cfa9ce823f8887e1cc567256d947fe673167d2ed6a30561a5a288",
+  "status": "complete",
+  "seed": 0,
+  "dev_bpb_tool_args": 0.16677699882998215,
+  "dev_bpb": 0.16809651458749408,
+  "dev_bpb_tool_call": 0.1482536654202863,
+  "dev_bpb_reply": 0.31255915209107615,
+  "train_wall_seconds": 969.8966242829338,
+  "score_seconds": 128.7123329390306,
+  "total_seconds": 1098.609313827008,
+  "budget_seconds": 9000.0,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "reached": false,
+  "builds_on": "sr-45/scaled-pointer-stack@336b80fc",
+  "notes": "201.44M MHGAU 560.5s train (2118 steps, 0.686B tok, 1.22M tok/s) + 11-snap FP32 Cooldown SWA (-0.000661 BPB in 3.98s) + SessionPointer (-0.007773 BPB) + 10-arm paired TTA ablation on 16 unseen holdout docs: head_3ts_ptr (-0.002174 BPB over pointer, -0.009947 combined, 725.7ms/win) beat all multi-layer autograd deep_L12/L8 arms (-0.00120 to -0.00186 BPB at 40.8-62.4s/win; calibration cost 252s). Next: exp03 drops multi-layer autograd deep_tta and scales to 352.44M Hybrid Copy-GAU+SwiGLU + compile-away surface embeddings + 3ts_head/last_swiglu TTA."
+}
