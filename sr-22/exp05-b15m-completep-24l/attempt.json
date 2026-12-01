@@ -1,0 +1,14 @@
+{
+  "submission_sha256": "fc6118533a33fa97d9eafcd6747c27d8fbb8ff2ee60fa1385dd6cbc4fdd320be",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "target_total_seconds": 900.0,
+  "reached": false,
+  "status": "submitting",
+  "literature_issue": "4b507b2",
+  "closest": "sr-22/exp04-b15m-rdrop-deadcut-rowgeoswa-16l@85c73510",
+  "new": "[B][15m] Single-factor CompleteP larger-model/fewer-passes ablation: pure-static Zero-Pad 24L (420M, D=1024, mlp_dim=2048, CompleteP post_ln_init=(16/24)^0.5=0.8165, stage3_double=0, target_train_wall=752.0s) vs exp04 16L (302M), holding all Group B regularizers (MSD-RDrop, DeadSpanCutout, wsd_decay=0.56, 4-way RowGeo-LAWA/Sphere/Chord SWA, SurfaceEmbedding) and equal-token milestones (0.25B..1.25B) fixed.",
+  "notes": "Clean 3-line diff vs exp04_b15m (layers=24, stage3_double=0, target_train_wall=752.0s -> ~860s <= 900s). Tests (B22-4) CompleteP zero-pad depth scaling (420M fewer passes vs 302M more passes) at both equal-token milestones and equal [B][15m] wall time. Local CPU preflight passed roundtrip_check, offsets_check, causal_check (max_diff=0.0), and stateless_check (max_diff=0.0)."
+}
