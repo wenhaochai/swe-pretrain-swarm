@@ -476,5 +476,56 @@
         }
       ]
     }
+  },
+  "checkpoint_mix": {
+    "protocol": "Synthetic CPU. D512/N2048, two states, 24 queries: storage in autograd saved tensors excluding caller inputs and output (NOT peak RSS). D64/V128/T64 checkpoint_loop=True: nine SGD steps per arm, reference/checkpoint/checkpoint/reference, 2 processes. No pilot changes.",
+    "measurements": [
+      {
+        "saved_extra_bytes": {
+          "reference": 17227776,
+          "checkpoint": 0
+        },
+        "grad_exact": true,
+        "losses": [
+          5.522013187408447,
+          5.411318302154541,
+          5.612529754638672,
+          5.555881977081299,
+          5.470627784729004,
+          5.467007160186768,
+          5.440413475036621,
+          5.467545509338379,
+          5.5150837898254395
+        ],
+        "final_tensors": 337,
+        "steps_s": {
+          "reference": 1.9951380062972264,
+          "checkpoint": 1.8197468600357556
+        }
+      },
+      {
+        "saved_extra_bytes": {
+          "reference": 17227776,
+          "checkpoint": 0
+        },
+        "grad_exact": true,
+        "losses": [
+          5.522013187408447,
+          5.411318302154541,
+          5.612529754638672,
+          5.555881977081299,
+          5.470627784729004,
+          5.467007160186768,
+          5.440413475036621,
+          5.467545509338379,
+          5.5150837898254395
+        ],
+        "final_tensors": 337,
+        "steps_s": {
+          "reference": 2.135447264400127,
+          "checkpoint": 2.156424480788988
+        }
+      }
+    ]
   }
 }
