@@ -186,9 +186,9 @@ def parse():
     # Group B Pure Static Trunk Defaults (Rule 1: pointer/copymixer/dyneval OFF by default; Cooldown SWA ON)
     ap.add_argument("--emb_drop", type=float, default=0.03)
     ap.add_argument("--head_drop", type=float, default=0.03)
-    ap.add_argument("--emb_wd", type=float, default=0.03)
-    ap.add_argument("--swa_k", type=int, default=8)
-    ap.add_argument("--swa_start", type=float, default=0.80)
+    ap.add_argument("--emb_wd", type=float, default=0.0)
+    ap.add_argument("--swa_k", type=int, default=16)
+    ap.add_argument("--swa_start", type=float, default=0.68)
     ap.add_argument("--hybrid_dyn_eval", type=int, default=0)
     ap.add_argument("--hybrid_max_top_adapt", type=int, default=0)
     ap.add_argument("--use_pointer", type=int, default=0)
@@ -3501,6 +3501,7 @@ def _run_main():
             )
             swa_next_i = 0
             swa_acc = None
+            swa_norm_acc = None
             swa_n = 0
             curve_milestones = [0.20, 0.40, 0.60, 0.80] if (not smoke_mode and bool(val_doc_ids)) else []
             curve_next_i = 0
@@ -3608,16 +3609,25 @@ def _run_main():
                     last_sync_step = step
                     elapsed_s = new_tot
 
-                    # DDP-synchronized Cooldown SWA snapshot accumulation on CPU FP32
+                    # DDP-synchronized Full-Cooldown Frobenius Sphere-SWA snapshot accumulation on CPU FP32
                     t_sync_frac = (step / float(max(1, m_max_steps))) if m_max_steps > 0 else (elapsed_s / max(1.0, m_budget_s))
                     if swa_next_i < len(swa_milestones) and t_sync_frac >= swa_milestones[swa_next_i]:
                         opt.sync_fp32_to_model()
                         if rank == 0:
                             if swa_acc is None:
-                                swa_acc = {k: v.detach().float().cpu().clone() for k, v in model.state_dict().items()}
+                                swa_acc = {}
+                                swa_norm_acc = {}
+                                for k, v in model.state_dict().items():
+                                    vf = v.detach().float().cpu().clone()
+                                    swa_acc[k] = vf
+                                    if vf.ndim >= 2:
+                                        swa_norm_acc[k] = float(vf.norm().item())
                             else:
                                 for k, v in model.state_dict().items():
-                                    swa_acc[k].add_(v.detach().float().cpu())
+                                    vf = v.detach().float().cpu()
+                                    swa_acc[k].add_(vf)
+                                    if vf.ndim >= 2:
+                                        swa_norm_acc[k] += float(vf.norm().item())
                         swa_n += 1
                         while swa_next_i < len(swa_milestones) and t_sync_frac >= swa_milestones[swa_next_i]:
                             swa_next_i += 1
@@ -3763,62 +3773,93 @@ def _run_main():
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
-            # Auto-gated Cooldown SWA check on unseen-repo val_doc_ids
-            swa_info = {"enabled": False, "n_snaps": int(swa_n)}
+            # Auto-gated 3-way Full-Cooldown Frobenius Sphere-SWA ({final, swa_sph, blend50}) on unseen-repo val_doc_ids
+            swa_info = {"enabled": False, "n_snaps": int(swa_n), "chosen": "final"}
             if swa_n >= 1 and val_doc_ids:
-                # Include final checkpoint in the SWA average
                 if rank == 0 and swa_acc is not None:
-                    for k, v in model.state_dict().items():
-                        swa_acc[k].add_(v.detach().float().cpu())
                     swa_n_tot = swa_n + 1
-                    swa_sd_cpu = {k: (v / float(swa_n_tot)) for k, v in swa_acc.items()}
+                    swa_sd_cpu = {}
+                    blend_sd_cpu = {}
+                    for k, v in model.state_dict().items():
+                        vf = v.detach().float().cpu()
+                        swa_acc[k].add_(vf)
+                        avg = swa_acc[k] / float(swa_n_tot)
+                        if vf.ndim >= 2:
+                            fin_norm = float(vf.norm().item())
+                            r_mean = (swa_norm_acc[k] + fin_norm) / float(swa_n_tot)
+                            cur_norm = float(avg.norm().item())
+                            sph = avg * (r_mean / max(cur_norm, 1e-12))
+                            b50 = 0.5 * vf + 0.5 * sph
+                            b50_norm = float(b50.norm().item())
+                            b50 = b50 * (0.5 * (fin_norm + r_mean) / max(b50_norm, 1e-12))
+                            swa_sd_cpu[k] = sph
+                            blend_sd_cpu[k] = b50
+                        else:
+                            swa_sd_cpu[k] = avg
+                            blend_sd_cpu[k] = 0.5 * vf + 0.5 * avg
                 else:
                     swa_sd_cpu = None
+                    blend_sd_cpu = None
                 val_sub = PS._filter_docs_with_args(
                     val_doc_ids, cats_mmap, offs,
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
                     max_windows=1 if smoke_mode else 2,
-                )[: (4 if smoke_mode else 16)]
+                )[: (4 if smoke_mode else 24)]
                 if not val_sub:
                     val_sub = val_doc_ids[:8]
                 bpb_final = _eval_static_val_bpb(model, rope_cos, rope_sin, val_sub)
                 tbpb_final = _eval_static_val_bpb(model, rope_cos, rope_sin, train_curve_docs) if train_curve_docs else 0.0
                 final_sd_backup = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()} if rank == 0 else None
-                if rank == 0:
-                    model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in swa_sd_cpu.items()})
-                if use_ddp and world > 1:
-                    for p in model.parameters():
-                        dist.broadcast(p.data, src=0)
-                model.mark_weights_dirty()
-                bpb_swa = _eval_static_val_bpb(model, rope_cos, rope_sin, val_sub)
-                tbpb_swa = _eval_static_val_bpb(model, rope_cos, rope_sin, train_curve_docs) if train_curve_docs else 0.0
-                use_swa = bpb_swa < bpb_final - 1e-4
-                if not use_swa:
+
+                def _load_and_eval_cand(cand_sd):
                     if rank == 0:
-                        model.load_state_dict({k: v.to(device) for k, v in final_sd_backup.items()})
+                        model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in cand_sd.items()})
                     if use_ddp and world > 1:
                         for p in model.parameters():
                             dist.broadcast(p.data, src=0)
                     model.mark_weights_dirty()
+                    vb = _eval_static_val_bpb(model, rope_cos, rope_sin, val_sub)
+                    tb = _eval_static_val_bpb(model, rope_cos, rope_sin, train_curve_docs) if train_curve_docs else 0.0
+                    return vb, tb
+
+                bpb_swa, tbpb_swa = _load_and_eval_cand(swa_sd_cpu)
+                bpb_b50, tbpb_b50 = _load_and_eval_cand(blend_sd_cpu)
+
+                cands = [("final", bpb_final, tbpb_final, final_sd_backup), ("swa_sph", bpb_swa, tbpb_swa, swa_sd_cpu), ("blend50", bpb_b50, tbpb_b50, blend_sd_cpu)]
+                best_name, best_bpb, best_tbpb, best_sd = min(cands, key=lambda x: x[1])
+                if best_name != "final" and best_bpb >= bpb_final - 1e-4:
+                    best_name, best_bpb, best_tbpb, best_sd = "final", bpb_final, tbpb_final, final_sd_backup
+                if best_name != "blend50":
+                    if rank == 0:
+                        model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in best_sd.items()})
+                    if use_ddp and world > 1:
+                        for p in model.parameters():
+                            dist.broadcast(p.data, src=0)
+                    model.mark_weights_dirty()
+                use_swa = (best_name != "final")
                 swa_info = {
                     "enabled": bool(use_swa),
+                    "chosen": str(best_name),
                     "n_snaps": int(swa_n + 1),
                     "bpb_final": round(bpb_final, 6),
-                    "bpb_swa": round(bpb_swa, 6),
-                    "gain": round(bpb_final - bpb_swa, 6),
+                    "bpb_swa_sph": round(bpb_swa, 6),
+                    "bpb_blend50": round(bpb_b50, 6),
+                    "bpb_best": round(best_bpb, 6),
+                    "gain": round(bpb_final - best_bpb, 6),
                     "train_bpb_final": round(tbpb_final, 6),
-                    "train_bpb_swa": round(tbpb_swa, 6),
+                    "train_bpb_best": round(best_tbpb, 6),
                     "gap_final": round(bpb_final - tbpb_final, 6) if train_curve_docs else None,
-                    "gap_swa": round(bpb_swa - tbpb_swa, 6) if train_curve_docs else None,
+                    "gap_best": round(best_bpb - best_tbpb, 6) if train_curve_docs else None,
                 }
                 if rank == 0:
                     print(
                         f"[swa m{m_idx}] final={bpb_final:.5f} (tr={tbpb_final:.5f} gap={bpb_final-tbpb_final:+.5f}) "
-                        f"swa({swa_n+1})={bpb_swa:.5f} (tr={tbpb_swa:.5f} gap={bpb_swa-tbpb_swa:+.5f}) "
-                        f"gain={bpb_final - bpb_swa:+.5f} kept={use_swa}",
+                        f"swa_sph({swa_n+1})={bpb_swa:.5f} blend50={bpb_b50:.5f} "
+                        f"-> chosen={best_name} best={best_bpb:.5f} (tr={best_tbpb:.5f} gap={best_bpb-best_tbpb:+.5f}) "
+                        f"gain={bpb_final - best_bpb:+.5f}",
                         flush=True,
                     )
-                del swa_acc, swa_sd_cpu, final_sd_backup
+                del swa_acc, swa_norm_acc, swa_sd_cpu, blend_sd_cpu, final_sd_backup
 
             # Post-stack Stage A: Hybrid Chunked DynEval (`sph_head`, `last_mlp_sph`, optional `topK_ns`)
             hd_cfg = {"enabled": False}
