@@ -1,0 +1,900 @@
+{
+  "result": {
+    "docs": {
+      "256": [
+        {
+          "source_id": 1,
+          "targets": 1144,
+          "bytes": 2556,
+          "positions": 554,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 3970.7041763067245
+        },
+        {
+          "source_id": 201,
+          "targets": 1664,
+          "bytes": 3534,
+          "positions": 705,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 6197.158825095743
+        },
+        {
+          "source_id": 18,
+          "targets": 1337,
+          "bytes": 2806,
+          "positions": 628,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 4489.9812999852
+        },
+        {
+          "source_id": 206,
+          "targets": 2059,
+          "bytes": 4175,
+          "positions": 882,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 7553.852341853082
+        },
+        {
+          "source_id": 247,
+          "targets": 1607,
+          "bytes": 3397,
+          "positions": 895,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5577.867131881416
+        },
+        {
+          "source_id": 55,
+          "targets": 2384,
+          "bytes": 4634,
+          "positions": 1330,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 7735.871289744973
+        },
+        {
+          "source_id": 244,
+          "targets": 2270,
+          "bytes": 4715,
+          "positions": 710,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 8577.50900489837
+        },
+        {
+          "source_id": 115,
+          "targets": 1323,
+          "bytes": 2652,
+          "positions": 813,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 4144.471400938928
+        },
+        {
+          "source_id": 158,
+          "targets": 2285,
+          "bytes": 4372,
+          "positions": 838,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 8324.132159918547
+        },
+        {
+          "source_id": 118,
+          "targets": 1112,
+          "bytes": 2374,
+          "positions": 592,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 3602.9125043973327
+        },
+        {
+          "source_id": 165,
+          "targets": 2318,
+          "bytes": 4594,
+          "positions": 575,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 9214.830364670604
+        },
+        {
+          "source_id": 187,
+          "targets": 1690,
+          "bytes": 3235,
+          "positions": 1027,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5212.817596718669
+        },
+        {
+          "source_id": 126,
+          "targets": 904,
+          "bytes": 1899,
+          "positions": 441,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 2992.0966152325273
+        },
+        {
+          "source_id": 48,
+          "targets": 2877,
+          "bytes": 4950,
+          "positions": 797,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 11564.053373739123
+        },
+        {
+          "source_id": 225,
+          "targets": 1948,
+          "bytes": 3740,
+          "positions": 1205,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 6178.643006488681
+        },
+        {
+          "source_id": 153,
+          "targets": 662,
+          "bytes": 1391,
+          "positions": 413,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 2336.849931180477
+        }
+      ],
+      "1024": [
+        {
+          "source_id": 1,
+          "targets": 1144,
+          "bytes": 2556,
+          "positions": 1040,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 2635.7249021455646
+        },
+        {
+          "source_id": 201,
+          "targets": 1664,
+          "bytes": 3534,
+          "positions": 1451,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5052.461216345429
+        },
+        {
+          "source_id": 18,
+          "targets": 1337,
+          "bytes": 2806,
+          "positions": 1133,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 3962.4164026379585
+        },
+        {
+          "source_id": 206,
+          "targets": 2059,
+          "bytes": 4175,
+          "positions": 1825,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 6205.851606566459
+        },
+        {
+          "source_id": 247,
+          "targets": 1607,
+          "bytes": 3397,
+          "positions": 1385,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 4538.862014759332
+        },
+        {
+          "source_id": 55,
+          "targets": 2384,
+          "bytes": 4634,
+          "positions": 2140,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5743.892424151301
+        },
+        {
+          "source_id": 244,
+          "targets": 2270,
+          "bytes": 4715,
+          "positions": 2050,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5968.9286039583385
+        },
+        {
+          "source_id": 115,
+          "targets": 1323,
+          "bytes": 2652,
+          "positions": 1183,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 3251.9063915982842
+        },
+        {
+          "source_id": 158,
+          "targets": 2285,
+          "bytes": 4372,
+          "positions": 2104,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5682.999113410711
+        },
+        {
+          "source_id": 118,
+          "targets": 1112,
+          "bytes": 2374,
+          "positions": 1014,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 2621.432253599167
+        },
+        {
+          "source_id": 165,
+          "targets": 2318,
+          "bytes": 4594,
+          "positions": 1409,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 7731.8165772259235
+        },
+        {
+          "source_id": 187,
+          "targets": 1690,
+          "bytes": 3235,
+          "positions": 1489,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 4095.8533050492406
+        },
+        {
+          "source_id": 126,
+          "targets": 904,
+          "bytes": 1899,
+          "positions": 805,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 2038.510172970593
+        },
+        {
+          "source_id": 48,
+          "targets": 2877,
+          "bytes": 4950,
+          "positions": 2282,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 8520.900803819299
+        },
+        {
+          "source_id": 225,
+          "targets": 1948,
+          "bytes": 3740,
+          "positions": 1773,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 4671.399457387626
+        },
+        {
+          "source_id": 153,
+          "targets": 662,
+          "bytes": 1391,
+          "positions": 569,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 1832.6155782677233
+        }
+      ]
+    },
+    "fitdocs": {
+      "256": [
+        {
+          "source_id": 173,
+          "targets": 2323,
+          "bytes": 4538,
+          "positions": 972,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 7722.242992613465
+        },
+        {
+          "source_id": 196,
+          "targets": 1125,
+          "bytes": 2074,
+          "positions": 586,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 3999.823817051947
+        },
+        {
+          "source_id": 96,
+          "targets": 2059,
+          "bytes": 4446,
+          "positions": 1030,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 7344.089506737888
+        },
+        {
+          "source_id": 211,
+          "targets": 780,
+          "bytes": 1671,
+          "positions": 549,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 2260.2933523096144
+        },
+        {
+          "source_id": 114,
+          "targets": 1670,
+          "bytes": 3316,
+          "positions": 699,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5857.917727917433
+        },
+        {
+          "source_id": 162,
+          "targets": 1814,
+          "bytes": 3446,
+          "positions": 711,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 6733.257445938885
+        },
+        {
+          "source_id": 2,
+          "targets": 1183,
+          "bytes": 2298,
+          "positions": 697,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 3665.4277725592256
+        },
+        {
+          "source_id": 231,
+          "targets": 2161,
+          "bytes": 4076,
+          "positions": 889,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 8577.811475500464
+        },
+        {
+          "source_id": 156,
+          "targets": 1549,
+          "bytes": 2810,
+          "positions": 800,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5091.0421878397465
+        },
+        {
+          "source_id": 222,
+          "targets": 1788,
+          "bytes": 3554,
+          "positions": 673,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 6665.018385406584
+        },
+        {
+          "source_id": 170,
+          "targets": 2758,
+          "bytes": 5403,
+          "positions": 738,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 10300.023434191942
+        },
+        {
+          "source_id": 177,
+          "targets": 1314,
+          "bytes": 2573,
+          "positions": 726,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 4859.600946243852
+        },
+        {
+          "source_id": 67,
+          "targets": 1011,
+          "bytes": 2025,
+          "positions": 512,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 2746.2923335805535
+        },
+        {
+          "source_id": 203,
+          "targets": 2378,
+          "bytes": 4957,
+          "positions": 771,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 9662.496329665184
+        },
+        {
+          "source_id": 21,
+          "targets": 2043,
+          "bytes": 3241,
+          "positions": 496,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 7939.86938842386
+        },
+        {
+          "source_id": 252,
+          "targets": 775,
+          "bytes": 1672,
+          "positions": 424,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 2962.517414778471
+        }
+      ],
+      "1024": [
+        {
+          "source_id": 173,
+          "targets": 2323,
+          "bytes": 4538,
+          "positions": 2171,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5151.845210663974
+        },
+        {
+          "source_id": 196,
+          "targets": 1125,
+          "bytes": 2074,
+          "positions": 933,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 3530.9375233203173
+        },
+        {
+          "source_id": 96,
+          "targets": 2059,
+          "bytes": 4446,
+          "positions": 1819,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5742.137713357806
+        },
+        {
+          "source_id": 211,
+          "targets": 780,
+          "bytes": 1671,
+          "positions": 699,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 1689.0906160622835
+        },
+        {
+          "source_id": 114,
+          "targets": 1670,
+          "bytes": 3316,
+          "positions": 1516,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 4315.567141644657
+        },
+        {
+          "source_id": 162,
+          "targets": 1814,
+          "bytes": 3446,
+          "positions": 1580,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5719.621609315276
+        },
+        {
+          "source_id": 2,
+          "targets": 1183,
+          "bytes": 2298,
+          "positions": 1071,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 2720.5838305465877
+        },
+        {
+          "source_id": 231,
+          "targets": 2161,
+          "bytes": 4076,
+          "positions": 1709,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 7008.011762596667
+        },
+        {
+          "source_id": 156,
+          "targets": 1549,
+          "bytes": 2810,
+          "positions": 1358,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 3537.4058165848255
+        },
+        {
+          "source_id": 222,
+          "targets": 1788,
+          "bytes": 3554,
+          "positions": 1538,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5299.91665392369
+        },
+        {
+          "source_id": 170,
+          "targets": 2758,
+          "bytes": 5403,
+          "positions": 1925,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 8342.142658218741
+        },
+        {
+          "source_id": 177,
+          "targets": 1314,
+          "bytes": 2573,
+          "positions": 1175,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 3332.6364040225744
+        },
+        {
+          "source_id": 67,
+          "targets": 1011,
+          "bytes": 2025,
+          "positions": 916,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 1842.022361535579
+        },
+        {
+          "source_id": 203,
+          "targets": 2378,
+          "bytes": 4957,
+          "positions": 1877,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 7132.756147503853
+        },
+        {
+          "source_id": 21,
+          "targets": 2043,
+          "bytes": 3241,
+          "positions": 1919,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 5640.258101515472
+        },
+        {
+          "source_id": 252,
+          "targets": 775,
+          "bytes": 1672,
+          "positions": 713,
+          "gained": 0,
+          "lost": 0,
+          "base_nats": 1790.6501716822386
+        }
+      ]
+    },
+    "results": [
+      {
+        "start": 41,
+        "cells": [
+          {
+            "fit_cap": 256,
+            "score_cap": 256,
+            "bpb": [
+              2.466799608562203,
+              2.4652979662711765
+            ],
+            "margin": {
+              "delta": -0.001501642291026435,
+              "better": 15,
+              "interval": [
+                -0.0021990009116297066,
+                -0.0008552730505507931
+              ]
+            }
+          },
+          {
+            "fit_cap": 256,
+            "score_cap": 1024,
+            "bpb": [
+              1.6554664372700734,
+              1.6469243186737277
+            ],
+            "margin": {
+              "delta": -0.008542118596345977,
+              "better": 16,
+              "interval": [
+                -0.009525935924391037,
+                -0.007524030722309364
+              ]
+            }
+          },
+          {
+            "fit_cap": 1024,
+            "score_cap": 256,
+            "bpb": [
+              2.473125699378946,
+              2.472514026303846
+            ],
+            "margin": {
+              "delta": -0.00061167307509984,
+              "better": 10,
+              "interval": [
+                -0.0017546854815231317,
+                0.0005353618165824869
+              ]
+            }
+          },
+          {
+            "fit_cap": 1024,
+            "score_cap": 1024,
+            "bpb": [
+              1.6411400101001838,
+              1.6319366585602089
+            ],
+            "margin": {
+              "delta": -0.009203351539975046,
+              "better": 16,
+              "interval": [
+                -0.010429983039831017,
+                -0.007855180386031196
+              ]
+            }
+          }
+        ],
+        "retained": 0.9281530276490056,
+        "penalties_at_1024": {
+          "plain": {
+            "delta": 0.014326427169889593,
+            "better": 1,
+            "interval": [
+              0.007955692866210182,
+              0.020731324835197202
+            ]
+          },
+          "signed": {
+            "delta": 0.014987660113518661,
+            "better": 1,
+            "interval": [
+              0.00903144200547427,
+              0.020947101422709582
+            ]
+          }
+        },
+        "margin_weights": {
+          "256": 0.511678159236908,
+          "1024": 0.8508957624435425
+        }
+      },
+      {
+        "start": 71,
+        "cells": [
+          {
+            "fit_cap": 256,
+            "score_cap": 256,
+            "bpb": [
+              2.466451851603468,
+              2.4652967384392626
+            ],
+            "margin": {
+              "delta": -0.0011551131642051605,
+              "better": 12,
+              "interval": [
+                -0.001789666883707125,
+                -0.0005635687073364771
+              ]
+            }
+          },
+          {
+            "fit_cap": 256,
+            "score_cap": 1024,
+            "bpb": [
+              1.6505901541000145,
+              1.6454613055810794
+            ],
+            "margin": {
+              "delta": -0.005128848518935116,
+              "better": 16,
+              "interval": [
+                -0.005866528643991092,
+                -0.004357233603963228
+              ]
+            }
+          },
+          {
+            "fit_cap": 1024,
+            "score_cap": 256,
+            "bpb": [
+              2.4706077875259895,
+              2.470254527910937
+            ],
+            "margin": {
+              "delta": -0.00035325961505236475,
+              "better": 9,
+              "interval": [
+                -0.0014738764089602013,
+                0.0007908746515489024
+              ]
+            }
+          },
+          {
+            "fit_cap": 1024,
+            "score_cap": 1024,
+            "bpb": [
+              1.6393769266719163,
+              1.6297272878602505
+            ],
+            "margin": {
+              "delta": -0.009649638811665844,
+              "better": 16,
+              "interval": [
+                -0.010767745894554362,
+                -0.008350970879669836
+              ]
+            }
+          }
+        ],
+        "retained": 0.5315067868379323,
+        "penalties_at_1024": {
+          "plain": {
+            "delta": 0.011213227428098252,
+            "better": 0,
+            "interval": [
+              0.00731439536209146,
+              0.015534175904006475
+            ]
+          },
+          "signed": {
+            "delta": 0.01573401772082898,
+            "better": 0,
+            "interval": [
+              0.011405994974628873,
+              0.020455225335000087
+            ]
+          }
+        },
+        "margin_weights": {
+          "256": 0.545215904712677,
+          "1024": 0.8467130064964294
+        }
+      },
+      {
+        "start": 97,
+        "cells": [
+          {
+            "fit_cap": 256,
+            "score_cap": 256,
+            "bpb": [
+              2.4658712308305155,
+              2.4646428441989965
+            ],
+            "margin": {
+              "delta": -0.0012283866315188556,
+              "better": 13,
+              "interval": [
+                -0.0019105758405591163,
+                -0.0005605369340011589
+              ]
+            }
+          },
+          {
+            "fit_cap": 256,
+            "score_cap": 1024,
+            "bpb": [
+              1.6505944798817767,
+              1.6445014124153645
+            ],
+            "margin": {
+              "delta": -0.006093067466412277,
+              "better": 16,
+              "interval": [
+                -0.00682401966202717,
+                -0.005234417919095561
+              ]
+            }
+          },
+          {
+            "fit_cap": 1024,
+            "score_cap": 256,
+            "bpb": [
+              2.471890860953703,
+              2.472089594934984
+            ],
+            "margin": {
+              "delta": 0.0001987339812806991,
+              "better": 8,
+              "interval": [
+                -0.0008688931315502067,
+                0.001317417155751146
+              ]
+            }
+          },
+          {
+            "fit_cap": 1024,
+            "score_cap": 1024,
+            "bpb": [
+              1.640102115608252,
+              1.6311007920960496
+            ],
+            "margin": {
+              "delta": -0.009001323512202288,
+              "better": 16,
+              "interval": [
+                -0.010198985277779076,
+                -0.007642255940479109
+              ]
+            }
+          }
+        ],
+        "retained": 0.6769079522752905,
+        "penalties_at_1024": {
+          "plain": {
+            "delta": 0.010492364273524686,
+            "better": 1,
+            "interval": [
+              0.005782481979793487,
+              0.015466450458677287
+            ]
+          },
+          "signed": {
+            "delta": 0.013400620319314696,
+            "better": 0,
+            "interval": [
+              0.008793086462940608,
+              0.01815753421022574
+            ]
+          }
+        },
+        "margin_weights": {
+          "256": 0.5436135530471802,
+          "1024": 0.8459048867225647
+        }
+      }
+    ]
+  },
+  "fixture": {
+    "seed": 173,
+    "steps": 128,
+    "tokens": 131072,
+    "context": 1024,
+    "split": {
+      "repo": {
+        "unique_train": 125,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 0,
+        "confirm_seen_in_train": 0,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      },
+      "instance": {
+        "unique_train": 174,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 0,
+        "confirm_seen_in_train": 0,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      }
+    },
+    "confirmation_overlap_with_137": {
+      "docs": 1,
+      "repos": 1
+    }
+  }
+}
