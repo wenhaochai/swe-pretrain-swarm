@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "b6775d8c1ff00c19b32348e39a0105cafee793f78a1e783fb08345d63ec4b77d",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 21600,
+  "reached": false,
+  "status": "submitted",
+  "closest_branch": "0e708f9825de",
+  "notes": "Builds-on: 0e708f9825de. Literature: #01841bd, proposal #11789fb. Stage-1A (<=900s total bucket) 331.47M Hybrid Copy-MHGAU + Asymmetric Turn-Routed SwiGLU (AsymSynthFFN: D=1024, L=12, H=16, KV=16, hd=64, g_u=2, ffn_hidden=2048, ffn_spec_hidden=2048 active only on ~14.4% <tool_call> synthesis tokens via causal prefix Blelloch scan, 256M active FLOP-equiv) + Inference-Active CausalShiftedMTP (12.60M params fusing 1/2/3-step causal horizons on <tool_call> tokens with zero duplicate forward GEMMs) + 2 zero-padding ZeRO-1 ShardedSplitMuonH buckets + 0%-resolved dynamic selection fix + 8Kx32->16Kx16->32Kx8 curriculum + chunk-512 3TS DynEval + --target_wall_s 795 self-pacing."
+}
