@@ -1,9 +1,10 @@
 {
   "group": "A",
   "setup": "15m",
-  "status": "cpu-width-screen-running-not-submitted",
+  "status": "positive-cpu-width-screen-not-submitted",
   "job": null,
   "submission_sha256": null,
   "dev_bpb": null,
-  "notes": "Diagnostic for the d/4 recipe at sr-51/lexical-rank-quarter@d652134b. Full short-trunk shape and fitted V32768, truncated T128/96 updates, 2 seeds, 1024-session TRAIN fixture. Preregistered on a2f760e; no change to official GPU payloads."
+  "notes": "Diagnostic for the d/4 recipe at sr-51/lexical-rank-quarter@d652134b. Full short-trunk shape and fitted V32768, truncated T128/96 updates, 2 seeds, 1024-session TRAIN fixture. Preregistered on a2f760e; no change to official GPU payloads.",
+  "decision": "Prefer the d/4 short recipe for the next matched official rank comparison. Same production d512/L8/V32768 shape; both paired repository intervals favor rank128 at T128/96 steps. Official context, exposure, total wall and dev quality remain untested."
 }
