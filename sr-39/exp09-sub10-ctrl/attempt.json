@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "d8fc236f30ff0ebfa152b3f49a254a4176ca1c363210a8c727f4474928db6faa",
+  "seed": 0,
+  "status": "staged",
+  "group": "B",
+  "budget_tier": "15m-sub10",
+  "builds_on": "sr-39/exp05-k2-hetero-6h@fed2fc1f",
+  "literature_issue": "bf58be5, 7672849",
+  "notes": "[B][15m-sub10] Arm 0 pure-static control on Rule-4 fixed 10% subset (sha1(repo_key) endswith 0: 3,709 docs, 215 repos, 145.03M Marin toks -> ~114M custom-32K toks, ~6-8 multi-epoch passes in <=900s). Includes 3 upstream pipeline fixes: (1) _META_WORKER_CODE chunk-boundary <1024B header truncation fix + pyarrow 16MiB buffer (49s scan), (2) compute_selection_plan /mean_q sampler inversion fix (--fix_sampler_inversion 1), (3) GoldenEpochResampler singleton res0 100% leak fix. Zero leakage (sub10 filtered before BPE fit/retok/pretag); all 16 holdout repos used as val_doc_ids for dense 100M..900M [mem_curve] probing. Citations: Muennighoff et al. 2023 (DIGEST_01 \u00a72), Izmailov et al. 2018 (SWA)."
+}
