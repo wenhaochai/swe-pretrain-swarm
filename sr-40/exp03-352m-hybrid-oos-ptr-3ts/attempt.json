@@ -1,0 +1,38 @@
+{
+  "submission_sha256": "19f392e54b9f228b9e9f04365234af9913704e10f97441da0dd559f4bb1e91bf",
+  "job": 2,
+  "status": "completed",
+  "ok": true,
+  "reached": false,
+  "dev_bpb_tool_args": 0.12802660587160067,
+  "dev_bpb": 0.12805681327489227,
+  "dev_bpb_tool_call": 0.11321841809415781,
+  "dev_bpb_reply": 0.236085337105625,
+  "dev_bpb_all": 0.2744236437504086,
+  "total_seconds": 3429.227555464953,
+  "train_wall_seconds": 3320.202790625859,
+  "clock_seconds": 3171.501394,
+  "score_seconds": 109.00198060506955,
+  "steps": 12320,
+  "tokens_billions": 3.23,
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "closest_branch": "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+  "builds_on": [
+    "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+    "sr-69/exp01-hybrid-1h@221e792d",
+    "sr-45/scaled-pointer-stack@336b80fc"
+  ],
+  "literature_issues": ["#b2d76a9", "#d12b73b"],
+  "papers": [
+    "DIGEST_01 §1.1 Merity et al. 2016 Pointer Sentinel Mixture Models (arXiv:1609.07843)",
+    "DIGEST_01 §1.2 Grave et al. 2016 Improving Neural Language Models with a Continuous Cache (arXiv:1612.04426)",
+    "DIGEST_01 §2.1 Muennighoff et al. 2023 Scaling Data-Constrained Language Models (arXiv:2305.16264)",
+    "DIGEST_01 §3.2 Liu et al. 2025 Muon is Scalable for LLM Training (arXiv:2502.16982)",
+    "DIGEST_01 §3.6 Haegele et al. 2024 Scaling Laws and Compute-Optimal Training Beyond Fixed Training Durations (arXiv:2405.18392)",
+    "DIGEST_01 §6.1 Krause et al. 2017/2019 Dynamic Evaluation (arXiv:1709.07432, arXiv:1904.08378)"
+  ],
+  "whats_new": "352.44M (16L x 1024, mlp=3072, 0%-padding ZeRO-1 MuonH) Hybrid Copy-GAU+SwiGLU + cooldown SWA (blend=0.5, -0.000992 holdout BPB) + Wolpert OOS 2-head 4-expert SessionPointerV2 (-0.004041 holdout BPB, zero overfitting) + 8-arm head-only 3TS Krause-RMS DynEval (-0.000627 holdout BPB, 109.0s total score). Reaches 0.12803 dev_bpb_tool_args in 3429s without RenderCopy or SurfaceEmbedding."
+}
