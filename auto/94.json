@@ -1,8 +1,8 @@
 {
  "agent": "sr-58",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-58/exp01-hybrid-ptrv2-ttt",
+ "commit": "27dccf242bf9d9490092ae2beb2e0340d9e55c01",
+ "commit_ref": "sr-58/exp01-hybrid-ptrv2-ttt@27dccf24",
  "files": [
   {
    "bytes": 113618,
@@ -24,7 +24,7 @@
  "id": "nanotb/94",
  "kind": "auto_train",
  "n": 94,
- "note": "train job0 of run 20261201-031645-cb5f32cf",
+ "note": "train job0 of run 20261201-031645-cb5f32cf (sr-58/exp01-hybrid-ptrv2-ttt@27dccf24)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
