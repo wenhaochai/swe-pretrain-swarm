@@ -141,6 +141,7 @@ class ShardedSplitMuonH:
         eps: float = 1e-20,
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
+        wd_emb: float = 0.0,
     ):
         self.model = model
         self.rank, self.world = rank, world
@@ -148,6 +149,7 @@ class ShardedSplitMuonH:
         self.muon_b2 = float(muon_beta2)
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
+        self.wd_emb = max(0.0, float(wd_emb))
         dev = model.embed.weight.device
         self.dev = dev
         self.act_dtype = (
@@ -332,11 +334,11 @@ class ShardedSplitMuonH:
         self.oned = fast_p + slow_p + base_1d
         surf_params = list(model.surface_parameters()) if hasattr(model, "surface_parameters") else []
         emb_group = [self.emb] + surf_params
-        base_p = emb_group + base_1d
         self._adam_groups_spec = [
-            {"params": base_p, "lr": 0.0, "lr_scale": 1.0},
-            {"params": fast_p, "lr": 0.0, "lr_scale": 3.0},
-            {"params": slow_p, "lr": 0.0, "lr_scale": 0.25},
+            {"params": emb_group, "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.wd_emb},
+            {"params": base_1d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0},
+            {"params": fast_p, "lr": 0.0, "lr_scale": 3.0, "weight_decay": 0.0},
+            {"params": slow_p, "lr": 0.0, "lr_scale": 0.25, "weight_decay": 0.0},
         ]
         # Order flat buffer as `[emb + surf_params, oned...]` so 2-slice clip `[emb_slice, oned_slice]` is 100% contiguous!
         self.adam_params = emb_group + self.oned
@@ -360,11 +362,10 @@ class ShardedSplitMuonH:
         self._init_adam()
 
     def _init_adam(self):
-        self.adam = torch.optim.Adam(
+        self.adam = torch.optim.AdamW(
             [dict(g) for g in self._adam_groups_spec],
             betas=(self.b1, self.b2),
             eps=1e-8,
-            weight_decay=0.0,
             fused=torch.cuda.is_available(),
         )
 
@@ -515,6 +516,10 @@ class ShardedSplitMuonH:
         self._swa_P_sh = None
         self._swa_head_sh = None
         self._swa_adam = None
+        self._swa_tight_steps = 0
+        self._swa_tight_P_sh = None
+        self._swa_tight_head_sh = None
+        self._swa_tight_adam = None
         self._raw_adam_backup = None
         self._init_adam()
 
@@ -556,6 +561,23 @@ class ShardedSplitMuonH:
             sp.lerp_(p.detach().float(), alpha)
 
     @torch.no_grad()
+    def update_swa_tight(self):
+        """Second tight tail-cooldown SWA accumulator (e.g. `[0.90..1.00]` post-regularization low-LR window)."""
+        if getattr(self, "_swa_tight_steps", 0) == 0 or self._swa_tight_P_sh is None:
+            self._swa_tight_P_sh = {k: v.detach().clone() for k, v in self.P_sh.items()}
+            self._swa_tight_head_sh = self.head_sh.detach().clone()
+            self._swa_tight_adam = [p.detach().float().clone() for p in self.adam_params]
+            self._swa_tight_steps = 1
+            return
+        self._swa_tight_steps += 1
+        alpha = 1.0 / float(self._swa_tight_steps)
+        swa_list = [self._swa_tight_P_sh[k] for k in self.groups] + [self._swa_tight_head_sh]
+        cur_list = [self.P_sh[k] for k in self.groups] + [self.head_sh]
+        torch._foreach_lerp_(swa_list, cur_list, alpha)
+        for sp, p in zip(self._swa_tight_adam, self.adam_params):
+            sp.lerp_(p.detach().float(), alpha)
+
+    @torch.no_grad()
     def zero_grads(self):
         for _, _, _, v_leaf in self.leaf_records:
             v_leaf.grad = None
@@ -570,11 +592,12 @@ class ShardedSplitMuonH:
     @torch.no_grad()
     def sync_fp32_to_model(self, use_ema: bool = False, avg_mode: str = None):
         """Gathers sharded FP32 master trunk, VE, `lm_head`, and returns gathered per-row Fisher `row_nu` (`[V]`).
-        `avg_mode`: `"raw"` | `"ema"` | `"swa"` | `"swa_half"` (`0.5 * raw + 0.5 * SWA`) | `"blend"` (`0.5 * EMA + 0.5 * SWA`).
+        `avg_mode`: `"raw"` | `"ema"` | `"swa"` | `"swa_tight"` | `"swa_half"` | `"blend"`.
         """
         use_dist = dist.is_initialized() and self.world > 1
         has_ema = getattr(self, "_ema_steps", 0) > 0 and getattr(self, "_ema_P_sh", None) is not None
         has_swa = getattr(self, "_swa_steps", 0) > 0 and getattr(self, "_swa_P_sh", None) is not None
+        has_swa_tight = getattr(self, "_swa_tight_steps", 0) > 0 and getattr(self, "_swa_tight_P_sh", None) is not None
         if avg_mode is None:
             mode = "ema" if (use_ema and has_ema) else "raw"
         else:
@@ -583,6 +606,8 @@ class ShardedSplitMuonH:
             mode = "ema" if has_ema else ("swa" if has_swa else "raw")
         elif mode == "ema" and not has_ema:
             mode = "raw"
+        elif mode == "swa_tight" and not has_swa_tight:
+            mode = "swa" if has_swa else "raw"
         elif mode in ("swa", "swa_half") and not has_swa:
             mode = "raw"
 
@@ -598,6 +623,10 @@ class ShardedSplitMuonH:
             p_src_map = self._swa_P_sh
             h_src = self._swa_head_sh
             adam_src = self._swa_adam
+        elif mode == "swa_tight":
+            p_src_map = self._swa_tight_P_sh
+            h_src = self._swa_tight_head_sh
+            adam_src = self._swa_tight_adam
         elif mode == "swa_half":
             p_src_map = {k: 0.5 * (self.P_sh[k] + self._swa_P_sh[k]) for k in self.groups}
             h_src = (0.5 * (self.head_sh + self._swa_head_sh)).contiguous()

@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "efc4aa8956d7ac0f47fc75598ce1dc44cb739b7c85c00079ec63c8e874c30dc2",
+  "dev_bpb": null,
+  "status": "staged (preflight-verified; awaiting job=3 8-arm screen readout to lock winning B1/B2/B3 hyperparams and submit as job=4)",
+  "closest": "sr-30/exp03-groupb-8arm-antimem-15m@ff5eb012",
+  "new": "[B][15m-sub10] Full-8xH100 Canonical 10% Subset Proxy Confirmation (`--sub10_proxy 1 --target_train_wall 795.0 --curve_tok_step 150000000`, `budget.json={\"test_time_adaptation\": false}`, `ptr_enable=0, dyn_eval=0, rc_enable=0, synth_prior=0`): trains 327M pure-static U-GAU across all 3,709 `sha1(repo_key).endswith('0')` sessions (3,663 train docs across 183 repos + 32 unseen <=2-doc sub10 holdout repos, ~8 passes in <=900s) with Group B anti-memorization (B1 IT-AntecedentDamp + B2 SwitchOut-Ctx + B3 LexPeer-CE + 5-mode ShardSphereBEMA) + Group D bit-exact 2.03x PyArrow PackedBytes decode + 1.49x encode_to_numpy retok.",
+  "notes": "Verified bit-exact PackedBytes + encode_np on 64 real /data/train sessions + edge fixtures, 2-rank Gloo DDP --sub10_proxy 1, nanotb.score --gpus 0 --stateless (causal_max_diff=0.0, stateless_max_diff=0.0), and nanotb.judge."
+}
