@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "563e5c7913f88fdfe06f6a4ab12dab2550ac41ccfbf8ba4ca37d144c1b39f21a",
+  "job_id": 4,
+  "status": "queued",
+  "budget_seconds": 21600,
+  "notes": "6h flagship <=0.100 strike: 886.0M pure zero-pad fused dense K=2 heterogeneous ensemble (m0: Wide 16L x 1024D mlp=4096 402.8M 46% wall; m1: Deep 24L x 1024D mlp=3072 483.2M 54% wall; LazyEngram dropped per swarm evidence). Upgrades over exp04: (1) constant-batch 16Kx16->32Kx8 steady cooldown (no t=0.70 LR spike, 2x cooldown Muon steps & SWA snaps); (2) PAT_TRUE_SYM 32K + compile-away SurfaceEmb; (3) exact HT GoldenEpochResampler (always_list gated on p_inc>=0.999) + parity window rotation + ctx_warmup=128 + orphan_damp cat=9 (scale=0.42); (4) 7-arm Frobenius-sphere & trunk-only SWA (tail_ema_start=0.91); (5) 112-doc 3-way disjoint unseen-repo holdout (32 cal / 48 ptr_rc_fit / 32 untouched_oos_val); (6) Pure-FP32 DeepCausalTTA (top_k=0 last_mlp via Triton stop_before_last_mlp) + 2TS/3TS spherical head (incl. 2ts_512_low/clean); (7) Stage-1 T=1.40 + Stage-2 frozen-Q/K OOS 5-view 10-order <eos>-isolated SessionPointer4V with zero-regex multi-token cat -n gutter jump (g_len 1..5); (8) joint (w, tau0, tau1) ensemble calibration + <eos>-isolated RenderCopyV2+user. Local CPU preflight: 0 undefined globals, stateless=0.0, causal=0.0, batch=0.0. Literature: DIGEST_01 (Muennighoff 2023, Xue 2023, Kim 2025, Hagele 2024, Wen 2024, Bojanowski 2017, Merity 2016, Grave 2016, Krause 2018/2019, Wolpert 1992, Lin 2024)."
+}
