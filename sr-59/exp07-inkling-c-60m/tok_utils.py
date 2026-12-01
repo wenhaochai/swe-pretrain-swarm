@@ -62,13 +62,17 @@ CANONICAL_SPECIALS = [
 ]
 
 
-class CopyTikTok:
-    """Lossless byte-level tiktoken BPE tokenizer with exact byte/char token offsets."""
+SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
 
-    def __init__(self, pat_str, mergeable_ranks, special_tokens, vocab_size, bos_id, eos_id):
+
+class CopyTikTok:
+    """Lossless byte-level tiktoken BPE tokenizer with optional recurring system-body macro tokens (sr-53@d0609844) and exact char offsets."""
+
+    def __init__(self, pat_str, mergeable_ranks, special_tokens, vocab_size, bos_id, eos_id, system_bodies=None):
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
         self.special_tokens = dict(special_tokens)
+        self.system_bodies = {str(k): int(v) for k, v in (system_bodies or {}).items()}
         self.vocab_size = int(vocab_size)
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
@@ -85,10 +89,36 @@ class CopyTikTok:
         for s_str, tid in self.special_tokens.items():
             if 0 <= tid < self.vocab_size:
                 pb[tid] = s_str.encode("utf-8")
+        for body, tid in self.system_bodies.items():
+            if 0 <= tid < self.vocab_size:
+                pb[tid] = body.encode("utf-8")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
-        self._special_id_set = set(self.special_tokens.values())
+        char_len = [-1] * self.vocab_size
+        for idx, b in enumerate(pb):
+            try:
+                char_len[idx] = len(b.decode("utf-8"))
+            except UnicodeDecodeError:
+                char_len[idx] = -1
+        self.char_len = char_len
+        self._header_ids = self._enc.encode(SYSTEM_HEADER, allowed_special="all")
+        self._special_id_set = set(self.special_tokens.values()) | set(self.system_bodies.values())
         self._id_to_special = {v: k for k, v in self.special_tokens.items()}
+
+    def _split_system(self, text: str):
+        if not self.system_bodies:
+            return [], text
+        bos = "<|begin_of_text|>"
+        start = len(bos) if text.startswith(bos) else 0
+        if text.startswith(SYSTEM_HEADER, start):
+            start_body = start + len(SYSTEM_HEADER)
+            end = text.find("<|eot_id|>", start_body, start_body + 32780)
+            if end >= 0:
+                idx = self.system_bodies.get(text[start_body:end])
+                if idx is not None:
+                    prefix = ([self.bos_id] if start else []) + self._header_ids + [idx]
+                    return prefix, text[end:]
+        return [], text
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
@@ -97,57 +127,61 @@ class CopyTikTok:
         return self.mergeable_ranks.get(b, None)
 
     def encode(self, text: str) -> list:
-        return self._enc.encode(text, allowed_special="all")
+        prefix, rest = self._split_system(text)
+        return prefix + self._enc.encode(rest, allowed_special="all")
 
     def encode_native(self, text: str):
         """Bit-exact native uint32 array encoding via tiktoken.encode_to_numpy (Group D: sr-54/bpe-buffer, sr-56/sr42-batch-buffer)."""
+        prefix, rest = self._split_system(text)
         enc_np = getattr(self._enc, "encode_to_numpy", None)
         if enc_np is not None:
             try:
-                return enc_np(text, allowed_special="all")
+                arr = enc_np(rest, allowed_special="all")
+                if prefix:
+                    return np.concatenate([np.asarray(prefix, dtype=arr.dtype), arr])
+                return arr
             except UnicodeEncodeError:
                 pass
-        return self._enc.encode(text, allowed_special="all")
+        return prefix + self._enc.encode(rest, allowed_special="all")
 
     def decode(self, ids) -> str:
-        return self._enc.decode(list(ids))
+        pb = self.pb
+        return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
     def token_offsets(self, text: str) -> list:
         ids = self.encode(text)
-        if not ids:
+        n = len(ids)
+        if n == 0:
             return []
+        clen = self.char_len
         pb = self.pb
-        raw_text_b = text.encode("utf-8")
-        out = []
-        char_pos = 0
-        byte_pos = 0
-        pending = bytearray()
-        n_chars = len(text)
-        for tid in ids:
-            b = pb[tid]
-            start_c = char_pos
-            byte_pos += len(b)
-            if not pending and b.isascii():
-                char_pos += len(b)
-            else:
-                pending.extend(b)
-                while pending:
-                    try:
-                        s_dec = pending.decode("utf-8")
-                        char_pos += len(s_dec)
-                        pending.clear()
-                        break
-                    except UnicodeDecodeError as e:
-                        if e.start > 0:
-                            char_pos += pending[:e.start].decode("utf-8").__len__()
-                            del pending[:e.start]
-                        else:
-                            break
-            if char_pos > n_chars:
-                char_pos = n_chars
-            out.append((start_c, char_pos))
-        if out and byte_pos == len(raw_text_b) and out[-1][1] != n_chars:
-            out[-1] = (out[-1][0], n_chars)
+        out = [None] * n
+        pos = 0
+        buf = b""
+        read = 0
+        for i, tid in enumerate(ids):
+            if not buf:
+                cl = clen[tid]
+                if cl >= 0:
+                    end = pos + cl
+                    out[i] = (pos, end)
+                    pos = end
+                    read = i + 1
+                    continue
+            buf += pb[tid]
+            try:
+                s = buf.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            end = pos + len(s)
+            for j in range(read, i + 1):
+                out[j] = (pos, end)
+            pos = end
+            buf = b""
+            read = i + 1
+        if read < n:
+            for j in range(read, n):
+                out[j] = (pos, pos)
         return out
 
     def save(self, path: str):
@@ -157,6 +191,7 @@ class CopyTikTok:
             "bos_id": self.bos_id,
             "eos_id": self.eos_id,
             "special_tokens": self.special_tokens,
+            "system_bodies": self.system_bodies,
             "merges_hex": [[k.hex(), v] for k, v in self.mergeable_ranks.items()],
         }
         with open(path, "w", encoding="utf-8") as f:
@@ -174,6 +209,7 @@ class CopyTikTok:
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
+            system_bodies=d.get("system_bodies"),
         )
 
 
@@ -771,7 +807,29 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    # Compress only repeatedly observed exact complete system bodies (sr-53/system-body-token@d0609844).
+    # Header and EOT stay literal; unrecognized system bodies fall back seamlessly to literal BPE.
+    sys_counts = collections.Counter()
+    sys_samples = []
+    if src_dec.eot_id is not None:
+        for idx in cand_idxs[:128]:
+            slo, shi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            ends = np.flatnonzero(src_toks[slo:min(shi, slo + 16384)] == src_dec.eot_id)
+            if len(ends):
+                pref, _, _ = src_dec.decode_body(src_toks, slo, slo + int(ends[0]))
+                if pref.startswith("<|begin_of_text|>"):
+                    pref_s = pref[len("<|begin_of_text|>"):]
+                else:
+                    pref_s = pref
+                if pref_s.startswith(SYSTEM_HEADER):
+                    body = pref_s[len(SYSTEM_HEADER):]
+                    if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                        sys_counts[body] += 1
+                        if len(sys_samples) < 4:
+                            sys_samples.append(pref + "<|eot_id|>\n")
+    bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
+
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -804,6 +862,9 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_bodies = {body: nxt + j for j, body in enumerate(bodies)}
+    nxt += len(bodies)
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -815,9 +876,10 @@ def fit_copy_tokenizer(
         vocab_size=vocab_size,
         bos_id=special_map["<|begin_of_text|>"],
         eos_id=special_map["<|end_of_text|>"],
+        system_bodies=system_bodies,
     )
 
-    for s in texts[:min(8, len(texts))]:
+    for s in texts[:min(8, len(texts))] + sys_samples:
         ids = ctok.encode(s)
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
         offs = ctok.token_offsets(s)

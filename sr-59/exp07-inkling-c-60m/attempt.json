@@ -10,5 +10,5 @@
     "sm90a_ptxas_spills": "0B/0s/0l on H=20/5 (GQA=4) across all 6 fwd/dq/dkv sliding/full CUBINs",
     "tiling_invariant": "EXACT 1x disjoint partition across 48,035 real /data/train sessions (89.98%/82.18% @ 16K, 93.00%/84.01% @ 32K)"
   },
-  "notes": "12L24v_D1280 (350.5M phys / 539.7M log) + Directed +1 PPMI SVD lexical init (rank=64) + LR-integral contracting FBall (final_scale=0.88) + Copy-Safe StreamingChunkedCE (default conf_beta=0.0, ctx_blank_p=0.0) + wd_emb=0.05; 2-rank Gloo DDP + Spec 8.2 verified."
+  "notes": "12L24v_D1280 pure-static Inkling2Mini + lossless recurring system-body macros (sr-53@d0609844) + Directed +1 PPMI SVD init (rank=64) + LR-integral FBall (0.88) + latest-norm SphereSWA + wd_emb=0.05; 2-rank Gloo DDP + real-session Spec 8.2 verified."
 }
