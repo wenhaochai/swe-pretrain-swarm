@@ -1,0 +1,31 @@
+{
+  "submission_sha256": "669bbccef9f7b9b6b59808d8e8a2e7a2363f93e52c802cbd9d0f1c725f65066b",
+  "job": 3,
+  "status": "submitted",
+  "budget_seconds": 21500,
+  "target_train_wall": 20500,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest_branch": "sr-40/exp03-352m-hybrid-oos-ptr-3ts",
+  "builds_on": [
+    "sr-40/exp03-352m-hybrid-oos-ptr-3ts",
+    "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+    "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+    "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe",
+    "sr-45/scaled-pointer-stack@336b80fc",
+    "sr-69/merge-1@87af918d"
+  ],
+  "literature_issues": ["#24e55ac", "#b2d76a9"],
+  "papers": [
+    "DIGEST_01 §1.1 Merity et al. 2016 Pointer Sentinel Mixture Models (arXiv:1609.07843)",
+    "DIGEST_01 §1.2 Grave et al. 2016 Continuous Cache (arXiv:1612.04426)",
+    "DIGEST_01 §1.5 Liu et al. 2024 Infini-gram (arXiv:2401.17377)",
+    "DIGEST_01 §2.1 Muennighoff et al. 2023 Scaling Data-Constrained LMs (arXiv:2305.16264)",
+    "DIGEST_01 §2.4 NanoGPT Slowrun / Dietterich 2000 Ensemble Methods",
+    "DIGEST_01 §3.2 Liu et al. 2025 Muon is Scalable for LLM Training (arXiv:2502.16982)",
+    "DIGEST_01 §3.6 Haegele et al. 2024 WSD / SWA Scaling Laws (arXiv:2405.18392)",
+    "DIGEST_01 §5.3 Dagan et al. 2024 Tokenizer Domain Adaptation (arXiv:2402.01035)",
+    "DIGEST_01 §6.1 Krause et al. 2017/2019 Dynamic Evaluation (arXiv:1709.07432, arXiv:1904.08378)"
+  ],
+  "whats_new": "6h (budget=21500s, target_wall=20500s) K=2 Zero-Pad Heterogeneous Hybrid Ensemble (420M Deep-24L mlp=2560 + 403M Wide-16L mlp=4096) with: (1) compile-away SurfaceEmbedding; (2) ctx_warmup=128 + rotated-prefix orphan-copy damping (cat==9, 0.42x); (3) GoldenEpochResampler singleton-res0 oversampling fix; (4) tight late-cooldown Spherical Hyperball SWA (swa_start=0.92, exact Frobenius sphere reprojection); (5) <eos>-isolated Wolpert OOS SessionPointerV2 (128 unseen-repo docs); (6) pure-IEEE-FP32 (allow_tf32=False) 8-arm 3TS + clean zero-conjugate 2TS head-only DynEval; (7) single-pass joint ensemble weight/temperature + RenderCopyV2+user (tool_response/think/user spans, cat-n/grep/diff gutter strip, <eos>-isolated)."
+}
