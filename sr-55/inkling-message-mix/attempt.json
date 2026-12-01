@@ -925,5 +925,19 @@
         ]
       ]
     }
+  },
+  "peer_dtype_transfer": {
+    "peer": "sr-65/exp04-inkling2-768-mtp-swa-antimem-30m@beaa4f0",
+    "test": "peer_dtype.py",
+    "shape": [
+      6,
+      4,
+      65,
+      768
+    ],
+    "bf16_max_delta": 0,
+    "fp32_max_delta": 0.007810115814208984,
+    "exact_gradient_tensors": 4,
+    "scope": "CPU operator, identical BF16-representable upstream gradient. Peer returns input dtype; ours always BF16. No trunk or speed inference."
   }
 }
