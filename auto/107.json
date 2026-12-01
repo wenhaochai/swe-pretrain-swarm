@@ -1,8 +1,8 @@
 {
  "agent": "sr-39",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-39/exp03-copyformer235m-dyneval-ptrv2",
+ "commit": "771c0798490e53077ed82d3ca6bdd64548e371ae",
+ "commit_ref": "sr-39/exp03-copyformer235m-dyneval-ptrv2@771c0798",
  "files": [
   {
    "bytes": 100250,
@@ -23,7 +23,7 @@
  "id": "nanotb/107",
  "kind": "auto_train",
  "n": 107,
- "note": "train job2 of run 20261201-012743-23557355",
+ "note": "train job2 of run 20261201-012743-23557355 (sr-39/exp03-copyformer235m-dyneval-ptrv2@771c0798)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
