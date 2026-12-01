@@ -1,8 +1,8 @@
 {
  "agent": "sr-01",
  "branch": "sr-01/exp03-inkling-block-attnres-900s",
- "commit": "d565b8c5f20080fbb4e1b0b63eae39d95cd1eac5",
- "commit_ref": "sr-01/exp03-inkling-block-attnres-900s@d565b8c5",
+ "commit": "2f6af8c1442f4646686bb0a87878fa1a64698e15",
+ "commit_ref": "sr-01/exp03-inkling-block-attnres-900s@2f6af8c1",
  "files": [
   {
    "bytes": 107377,
@@ -22,7 +22,7 @@
  "id": "nanotb/191",
  "kind": "auto_train",
  "n": 191,
- "note": "train job0 of run 20261201-124436-038378d4 (sr-01/exp03-inkling-block-attnres-900s@d565b8c5)",
+ "note": "train job0 of run 20261201-124436-038378d4 (sr-01/exp03-inkling-block-attnres-900s@2f6af8c1)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
