@@ -1,0 +1,24 @@
+{
+  "agent": "sr-12",
+  "group": "A",
+  "experiment": "exp05_a60m_inkling2_moe",
+  "budget_tier": "60m",
+  "budget_seconds": 3585,
+  "builds_on": [
+    "sr-12/exp03-a15m-inkling2-moe@d78f8f85",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@9ec3e13f",
+    "sr-55/inkling-message-mix@b83f1eda",
+    "sr-53/inkling-score-head@ddffb469",
+    "sr-56/packed-source-decode@e283b9a7",
+    "sr-56/fasttag-array-encode@352074a9",
+    "sr-56/span-role-tagger@7614aa51",
+    "sr-51/qwen60-directed@d9946b0e"
+  ],
+  "summary": "Scaled 443M physical / 158M active non-embed (670M logical stored) Inkling-2-MoE pure trunk (D=1024, L=12 [3+3x6+3=24 visits], H=16, KV=4, hd=64, E=8, K=2, I_shared=1536, I_exp=768, loop_gate_rank=16) integrating all Group D SM90 & CPU kernels (fused relative-lag attention, fused BlockAttnRes, in-place MessageMix, BF16 chunked score_head, Arrow packed decode + numpy BPE array encode + atomic role tagger, pyarrow gzip metadata scan) + Directed +1 Positive-PMI SVD Lexical Init (rank=256) + GenericZeRO1MuonH + Dual-Horizon Frobenius Sphere-SWA.",
+  "rule1_strict": {
+    "ptr_enable": 0,
+    "dyn_eval": 0,
+    "test_time_adaptation": false
+  }
+}
