@@ -16,3 +16,7 @@ The benefit survives but shrinks by about two thirds as the model learns. At thi
 ## 960-step follow-up
 
 `cpu_horizon.py NEW_OUTPUT --max_steps 960 --log_every 160` completed in 395.9 CPU wall seconds. Tokenizer files were byte-identical and all four fitted vectors tensor-identical to the 192-step run. On exactly the same evaluation targets, base → corrected BPB was 2.0886983 → 2.0859931 on 512:544 (gain 0.0027053, session-bootstrap 95% [0.0012873, 0.0043583]) and 1.8634380 → 1.8617896 on 544:576 (gain 0.0016484, interval [−0.0001020, 0.0032985]). Both point estimates shrank again; the second interval now includes zero. Do not extrapolate the two-step gain to the official model. The short GPU recipe and control remain unchanged.
+
+## Judge-offset cross-check
+
+`python -I check_offset_masks.py CHECKPOINT /data 512 64` (960-step reduced checkpoint): the local diagnostic and the judge's incremental decoder agreed on every one of 5,709,107 offset rows, hence on all 655,536 argument targets in the two horizon blocks. Only 4/64 sessions passed `valid_offsets` directly; the other 60 required the judge fallback, which reconstructed all of them. Pieces splitting a UTF-8 character can share its span rather than tile the text. Thus fallback use is not a lost target here. This validates mask selection, not sampled BPB, 32K scoring latency or the production tokenizer. No recipe or queue change.
