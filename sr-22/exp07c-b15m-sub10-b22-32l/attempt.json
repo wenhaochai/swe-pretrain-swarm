@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "25bd532306373bbabac1655802b1fb066445e2501712eb17225467191f586784",
+  "dev_bpb": null,
+  "notes": "[B][15m-sub10] Single-factor 32L/537M CompleteP (D=1024, M=2048, alpha=0.50) + B22 anti-memorization stack on identical sub10 subset (~2.7 passes in <=900s, target_train_wall=755s)."
+}
