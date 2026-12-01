@@ -1,7 +1,7 @@
 {
   "submission_sha256": "b8eb876148a837033516397e34eda93d32299a5490e9069fadc921cb9e815c59",
-  "dev_bpb": null,
-  "status": "submitting (job 1, <=3600s target_train_wall=3340s, reserve_post=85s)",
+  "dev_bpb": 0.130597,
+  "status": "complete (job 1: dev_bpb_tool_args=0.13060, dev_bpb=0.12925, dev_bpb_tool_call=0.11417, dev_bpb_reply=0.23906, total_s=3460.99, test_time_adaptation=false)",
   "target_bucket": "3600s",
   "builds_on": [
     "sr-69/exp01-hybrid-1h@221e792d",
@@ -12,5 +12,5 @@
   ],
   "architecture": "Zero-Pad 16L-328M Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2560, L=16, H=16, KV=16, hd=64, rope_dim=32, 4 global 32K copy layers) + Compile-Away SurfaceEmbedding + Gutter-Collapsed CanonicalNGramBank(32K, 256) + IsoHomoCopyTikTok 32K + Pre-CUDA fork(64) setup + ShardedSplitMuonH",
   "new": "Unifies: (1) Zero-Pad 16L D=1024 mlp=2560 Hybrid trunk with Pre-CUDA fork(64) ~15s setup and HBM-clean stage transitions, (2) Compile-away SurfaceEmbedding folded into embed.weight post-training + fixed Gutter-Collapsed CanonicalNGramBank (c0[p1_safe], c0[p2_safe]), (3) Hyperball norm-preserving Cooldown Sphere-SWA with strict unseen-holdout monotonic gate, and (4) 4-stage Wolpert OOS causal inference stack: Zero-Staleness W_down + 3TS Spherical Krause-RMS DynEval + Dual-Depth ([h_final, h_mid]) 10-Order 6-Emission Gutter-Skipping SessionPointer + <eos>-isolated UnixRenderCopy-V2 (cat -n/grep -n/git diff + user_saw_resp guard + t2 2-gram index).",
-  "notes": "Verified Stage-3 N_loc=65536 > 32768 > vocab stress test, SM90 NVRTC PTX compilation (79606B), 2-rank 3-stage DDP smoke, full-stack causal_check (max_diff=5.25e-6), and official nanotb.score --gpus 0 --stateless (roundtrip/offsets/causal/stateless=true, max_diff=0.0)."
+  "notes": "Verified Stage-3 N_loc=65536 > 32768 > vocab stress test, SM90 NVRTC PTX compilation (79606B), 2-rank 3-stage DDP smoke, full-stack causal_check (max_diff=5.25e-6), and official nanotb.score --gpus 0 --stateless (roundtrip/offsets/causal/stateless=true, max_diff=0.0). Official GPU result (job 1): dev_bpb_tool_args=0.1305966, dev_bpb=0.12925, total_seconds=3460.99s (train_wall=3373.44s, score=87.52s, 11106 steps, 3.440B toks @ 1.09M tok/s, ok=True, test_time_adaptation=False)."
 }
