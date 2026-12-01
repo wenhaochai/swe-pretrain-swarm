@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Unsubmitted train-only accounting. Builds-on: sr-56/fasttag-900@ce8d0e0b and sr-56/fasttag-packed-arg-exposure@c1319f34. Both MTP horizons had at least one rank at the positive-row cap in 71/72 sampled updates. No wall, quality, device utilization or gradient result."}
