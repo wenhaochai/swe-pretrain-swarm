@@ -1,8 +1,8 @@
 {
  "agent": "sr-38",
  "branch": "sr-38/exp03-hybrid-deep-tta",
- "commit": "c1be0c0d4a2dda37cea7a7707496bd705e5e658e",
- "commit_ref": "sr-38/exp03-hybrid-deep-tta@c1be0c0d",
+ "commit": "d40395b7248bbbf245f933f6f279722a9c4a45ea",
+ "commit_ref": "sr-38/exp03-hybrid-deep-tta@d40395b7",
  "files": [
   {
    "bytes": 106597,
@@ -23,7 +23,7 @@
  "id": "nanotb/126",
  "kind": "auto_train",
  "n": 126,
- "note": "train job2 of run 20261201-012740-1fc426fb (sr-38/exp03-hybrid-deep-tta@c1be0c0d)",
+ "note": "train job2 of run 20261201-012740-1fc426fb (sr-38/exp03-hybrid-deep-tta@d40395b7)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
