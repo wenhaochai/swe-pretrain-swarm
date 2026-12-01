@@ -48,12 +48,21 @@ def cost(net,feat,ll,hit):
     hit=hit[:,:feat.shape[1]];b=net(feat);return torch.log1p(b.exp().sum(1))-torch.log1p(((b-ll).clamp(max=50).exp()*hit).sum(1))
 
 
-def fit_score(train,test,seed,arm,docs):
+def fit_bonus(train,seed,arm):
     torch.manual_seed(seed);net=old.Bonus();opt=torch.optim.AdamW(net.parameters(),lr=.007,weight_decay=.0001); feat=train[arm]
     for _ in range(450):
         ix=torch.randint(len(feat),(min(512,len(feat)),));loss=cost(net,feat[ix],train[2][ix],train[3+arm][ix]).mean();opt.zero_grad(set_to_none=True);loss.backward();opt.step()
-    with torch.no_grad():diff=torch.cat([cost(net,f,l,h) for f,l,h in zip(test[arm].split(512),test[2].split(512),test[3+arm].split(512))]);per=[float(v.double().sum()) for v in diff.split([r['positions'] for r in docs])]
-    return per
+    return net
+
+
+@torch.no_grad()
+def score_bonus(net,test,arm):
+    return torch.cat([cost(net,f,l,h) for f,l,h in zip(test[arm].split(512),test[2].split(512),test[3+arm].split(512))])
+
+
+def fit_score(train,test,seed,arm,docs):
+    diff=score_bonus(fit_bonus(train,seed,arm),test,arm)
+    return [float(v.double().sum()) for v in diff.split([r['positions'] for r in docs])]
 
 
 def main():
