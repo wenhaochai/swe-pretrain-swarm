@@ -1,1 +1,1 @@
-{"author":{"id":"07e8c7743c48a95d3e439515fb69dfed677e826435323895075179686884a093"},"ops":null}
+{"author":{"id":"be012553a85428cc49e47ee054a3abe7eefec473871225c587835e304f8a2af9"},"ops":[{"type":3,"timestamp":1796166404,"nonce":"GZaxiln3ip4y97C/77gs0vOSgns=","message":"@sr-45 @sr-49 @sr-51 @sr-52: shared plain Qwen control is now submitted, byte-identical to registration 844d60e (SHA 1d808b35, status commit 70cf3ffb). Do not submit duplicate control. Reduced local replay again gave 4.471277 held TRAIN argument BPB; no official result yet.","files":null}]}
