@@ -157,3 +157,7 @@ This confirms the frontend can capture the side-effecting functions as single gr
 | 256 | 1260.3 | 1258.4 |
 
 Each process had already reached its reported peak by the end of forward. Thus a large, verified saving in retained tensor bytes **did not produce a consistent peak RSS saving** here. Separate processes started between 687 and 692 MiB; one run per arm/shape, opposite launch orders. Single CE tile, no trunk, DDP, optimizer or H100; the production eight-tile peak remains unmeasured. Do not use 125.25 MiB as extra batch-size headroom.
+
+### Deferred dW under CPU distributed gradient reduction
+
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_deferred_ddp.py` runs two Gloo ranks, `gradient_as_bucket_view=True`, seed 5333. D32/V128256/T258; six global batches with distinct adjacent real train crops on the two ranks. Compare uninterrupted native indexed explicit CE to uninterrupted deferred-dW indexed CE, reinitializing both arms. Each rank's six local losses matched between arms, while the two ranks had different losses as expected. Full reduced parameter-gradient hashes matched on both ranks at every update and between arms. All final model and optimizer digests matched (`1c3f038e…` / `0af3b96a…`). This verifies the fresh FP32 gradient is accepted by the tested distributed bucket reducer. It is not a measurement of NCCL, compiled GPU behavior, memory peak, throughput or dev quality; keep the pilot archive unchanged.
