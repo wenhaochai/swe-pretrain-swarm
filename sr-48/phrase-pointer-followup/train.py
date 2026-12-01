@@ -165,6 +165,7 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--dyn_eval", type=int, default=0)
+    ap.add_argument("--pointer_steps", type=int, default=160)
     ap.add_argument("--copy_holdout_docs", type=int, default=64)
     ap.add_argument("--dyn_holdout_docs", type=int, default=16)
     ap.add_argument("--dyn_chunk", type=int, default=128)
@@ -174,6 +175,8 @@ def parse():
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()
+    if args.pointer_steps and args.dyn_eval:
+        ap.error("pointer follow-up uses static base logits")
     args.seed = int(args.seed) + int(args.seed_offset)
     return args
 
@@ -2819,7 +2822,7 @@ def _run_main():
             if use_ddp:
                 dist.broadcast(tw_t, src=0)
             wall_so_far = float(tw_t.item())
-            budget_s = min(raw_budget_s, max(30.0, float(args.target_train_wall) - wall_so_far - 12.0))
+            budget_s = min(raw_budget_s, max(30.0, float(args.target_train_wall) - wall_so_far - 12.0 - (45.0 if args.pointer_steps else 0.0)))
         else:
             budget_s = raw_budget_s
         if rank == 0:
@@ -3021,6 +3024,15 @@ def _run_main():
             row_nu_final, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha
         )
 
+        ptr_info = {"enabled": False}
+        if args.pointer_steps > 0 and holdout_docs:
+            from pointer import fit_session_pointer
+            t_ptr = time.perf_counter()
+            _, ptr_info = fit_session_pointer(model, ctok, toks, cats_mmap, offs, tagger,
+                                               rank, world, args.seed, holdout_docs, args.out,
+                                               n_steps=args.pointer_steps)
+            ptr_info["fit_s"] = round(time.perf_counter() - t_ptr, 2)
+
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
             ctok.save(os.path.join(args.out, "custom_tok.json"))
@@ -3033,6 +3045,7 @@ def _run_main():
                 "model": mcfg,
                 "tokenizer_path": tok_src_path,
                 "dyn_eval": dyn_cfg,
+                "pointer": ptr_info,
                 "train_summary": {
                     "steps": step,
                     "total_tokens": int(total_tokens),

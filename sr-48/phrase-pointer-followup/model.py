@@ -1791,6 +1791,13 @@ class _M:
             out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
                 out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
+            if getattr(self, "pointer", None) is not None:
+                for row in range(B):
+                    sl = slice(row * T, (row + 1) * T)
+                    out[sl] = self.pointer.apply_to_logits(ids[row], h[sl], out[sl],
+                                                          self.tok.token_to_id("<tool_call>"),
+                                                          self.tok.token_to_id("</tool_call>"),
+                                                          self.eot_id, eos=self.eos_id)
             return out.view(B, T, -1)
 
         V = self.model.lm_head.weight.shape[0]
@@ -1834,4 +1841,11 @@ def load(out_dir, device):
     dyn_cfg = cfg.get("dyn_eval", {"enabled": False, "lr_head": 0.0})
     fisher_path = os.path.join(out_dir, "head_fisher.pt")
     head_fisher = torch.load(fisher_path, map_location=device) if os.path.isfile(fisher_path) else None
-    return _M(model, tok, device, cfg["model"]["seq_len"], dyn_cfg=dyn_cfg, head_fisher=head_fisher)
+    wrapper = _M(model, tok, device, cfg["model"]["seq_len"], dyn_cfg=dyn_cfg, head_fisher=head_fisher)
+    if cfg.get("pointer", {}).get("enabled", False):
+        from pointer import SessionPointer, tables
+        canon = build_transducer_conjugate_tables(tok, tok.vocab_size)[2]
+        head = SessionPointer(cfg["model"]["hidden"], *tables(tok, canon)).to(device)
+        head.load_state_dict(torch.load(os.path.join(out_dir, "pointer.pt"), map_location=device, weights_only=True))
+        wrapper.pointer = head.eval()
+    return wrapper
