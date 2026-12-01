@@ -50,7 +50,11 @@ def main():
                metric='Held TRAIN argument BPB pooled by byte. Delta = postnorm - plain; interaction = delta(8) - delta(2). Negative favors normalization or a stronger normalization effect at depth.',
                checks='Published split and rows/picks hashes, held bytes and token counts checked. Two-block measurements are the pinned published references, not new runs. Each arm uses the parent training and scoring functions including causal/stateless checks.',
                limits='One reused 16-fit/8-held repository fixture, two seeds, width 64, context 128, FP32 CPU. Matched updates and tokens, not parameters or compute across depths; no dev or GPU timing.', pairs=[], comparisons=[])
-    for seed in (0, 1):
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--seed', type=int, choices=(0, 1))
+    seed_arg = parser.parse_args().seed
+    for seed in ((0, 1) if seed_arg is None else (seed_arg,)):
         by_depth = {}
         for depth in (2, 8):
             if depth == 2:
