@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "c96b796344a7b74e09e3150bc50ffa05489a61b9b0d96cca525dbe0b2eb29d16",
+  "submission_sha256": "e879f6c07b1d5f154d4c7109fdf1937b3619c28931adc0f364b7ade459eeff52",
   "dev_bpb": null,
   "status": "staged_after_exp04",
   "budget_s": 21600,
   "test_time_adaptation": false,
-  "notes": "[C][6h] K=2 Pure-Native Diverse Inkling-2 Ensemble (Wide-12L D=1280 24-visit GQA=4 + Deep-24L D=896 48-visit GQA=3, ZERO ptr/TTT/copy-mixer) + SM90a 0B-spill rolled-GQA num_warps=8 Triton attention (12/12 kernels 0B stack vs 3296B spills) + PMI SVD Init (r=64) + LR-Integral FBall WD (0.85) + annealed wd_emb=0.025->0 before SWA (6h matched e-fold) + Hybrid Linear+PoE Ensemble (beta_geo) + Group D 2.77x PyArrow PackedBytes decode + 1.71x encode_to_numpy + save_margin=660s + Spec 8.2 preflight PASS"
+  "notes": "[C][6h] Pure-static K=2 Heterogeneous Inkling-2 (Wide12-D1280-24v + Deep24-D896-48v, test_time_adaptation=false, ZERO ptr/copy-mixer/TTT). Upgraded with rank-0 CPU continuous-time EDM2 PowerEMATracker (pema_015, pema_020) + _retract_to_ref_norm (sph_pema15, sph_pema20, sph_all_rec) OOS-gated per member on unseen-repo val_res1, and --pmi_rank 128 (cap hidden//4, active-row-masked). Staged pending exp04 [C][60m] + Group B [B][15m-sub10] H100 readouts on multi-epoch PPMI/context-loss before 6h launch. Verified via 2-rank Gloo DDP + official nanotb.score --gpus 0 --stateless (all checks True)."
 }

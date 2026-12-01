@@ -763,6 +763,60 @@ def _average_state_dicts(
     return out
 
 
+def _retract_to_ref_norm(
+    avg_sd: dict,
+    ref_sd: dict,
+    include_embed: bool = True,
+    device: torch.device | None = None,
+) -> dict:
+    """Retracts every 2D weight matrix in `avg_sd` to `ref_sd`'s exact Frobenius norm (matches contracting FBall final radius)."""
+    dev = device if (device is not None and device.type == "cuda") else torch.device("cpu")
+    out = {}
+    with torch.no_grad():
+        for k, v in avg_sd.items():
+            t = v.to(device=dev, dtype=torch.float32)
+            if t.ndim == 2 and min(t.shape) >= 4 and (include_embed or k != "embed.weight") and k in ref_sd:
+                cur_n = float(t.norm().item())
+                ref_n = float(ref_sd[k].to(device=dev, dtype=torch.float32).norm().item())
+                if cur_n > 1e-12 and ref_n > 1e-12:
+                    t = t * (ref_n / cur_n)
+            out[k] = t.cpu() if dev.type == "cuda" else t.clone()
+    return out
+
+
+class PowerEMATracker:
+    """Rank-0 CPU-only Continuous-Time EDM2 Power-EMA tracker (0 GPU VRAM, step-spacing invariant)."""
+
+    def __init__(self, profiles: tuple[tuple[str, float], ...] = (("pema_015", 2.84), ("pema_020", 1.94))):
+        self.profiles = tuple((str(name), float(gamma)) for name, gamma in profiles)
+        self.accs: dict[str, dict[str, torch.Tensor]] = {}
+        self.last_t: float | None = None
+        self.n_updates: int = 0
+
+    def update(self, snap_cpu: dict[str, torch.Tensor], t: float) -> None:
+        t_now = float(t)
+        if t_now <= 0.0:
+            return
+        with torch.no_grad():
+            if self.last_t is None:
+                for name, _ in self.profiles:
+                    self.accs[name] = {k: v.detach().to("cpu", dtype=torch.float32).clone() for k, v in snap_cpu.items()}
+                self.last_t = t_now
+                self.n_updates = 1
+                return
+            if t_now <= self.last_t:
+                t_now = self.last_t + 1e-4
+            ratio = self.last_t / t_now
+            for name, gamma in self.profiles:
+                beta = max(0.0, min(0.999999, ratio ** (gamma + 1.0)))
+                alpha = 1.0 - beta
+                acc = self.accs[name]
+                for k, v in snap_cpu.items():
+                    acc[k].mul_(beta).add_(v, alpha=alpha)
+            self.last_t = t_now
+            self.n_updates += 1
+
+
 def _lr_schedule(progress: float, warmup_frac: float, cooldown_frac: float, anneal_min: float) -> float:
     """WSD with 1-sqrt cooldown (Haegele et al. 2024): aligns low-LR basin cleanly with SWA window [0.78..1.00]."""
     p = max(0.0, min(1.0, float(progress)))
@@ -975,7 +1029,7 @@ def parse_args():
     p.add_argument("--no_compile", action="store_true")
     p.add_argument("--ce_chunk", type=int, default=8192)
 
-    p.add_argument("--pmi_rank", type=int, default=64, help="Directed +1 Positive-PMI SVD init rank on embed & lm_head private slice 0..D//2 (0=off)")
+    p.add_argument("--pmi_rank", type=int, default=128, help="Directed +1 Positive-PMI SVD init rank on embed & lm_head private slice 0..D//2 (0=off)")
     p.add_argument("--fball_final_scale", type=float, default=0.85, help="Budget-invariant LR-integral Frobenius-Ball final Muon radius (1.0=sphere, <1.0=contracting FBall)")
     p.add_argument("--wd_muon", type=float, default=0.0, help="Optional step-based Muon FBall WD (ignored when fball_final_scale < 1.0)")
     p.add_argument("--ctx_blank_p", type=float, default=0.0, help="Context-only input blanking prob on non-tool-call/args/eos tokens, annealed to 0 before SWA")
@@ -1004,8 +1058,10 @@ def parse_args():
     p.add_argument("--log_every", type=int, default=25)
     p.add_argument("--swa_start_frac", type=float, default=0.78)
     p.add_argument("--swa_max", type=int, default=12)
+    p.add_argument("--pema_start_frac", type=float, default=0.10)
+    p.add_argument("--pema_interval", type=float, default=0.025)
     p.add_argument("--save_margin", type=float, default=660.0)
-    p.add_argument("--member_swa_margin", type=float, default=45.0)
+    p.add_argument("--member_swa_margin", type=float, default=55.0)
     p.add_argument("--max_steps", type=int, default=int(os.environ.get("MAX_STEPS", "0")))
     return p.parse_args()
 
@@ -1080,7 +1136,7 @@ def train_single_member(
     pmi_n_in, pmi_n_out, pmi_r_eff = 0, 0, 0
     if rank == 0 and pmi_fitted is not None and int(args.pmi_rank) > 0:
         di, do, al, ar = pmi_fitted
-        pmi_r_eff = min(int(di.shape[1]), int(args.pmi_rank), cfg["hidden"] // 8)
+        pmi_r_eff = min(int(di.shape[1]), int(args.pmi_rank), cfg["hidden"] // 4)
         if pmi_r_eff > 0:
             sp_ids = tuple(ctok.special_tokens.values()) if hasattr(ctok, "special_tokens") else (ctok.bos_id, ctok.eos_id)
             pmi_n_in, pmi_n_out = install_pmi_init(
@@ -1189,6 +1245,9 @@ def train_single_member(
     n_swa_taken = 0
     swa_next_frac = float(args.swa_start_frac)
     swa_interval = (1.0 - float(args.swa_start_frac)) / max(1, int(args.swa_max))
+    pema = PowerEMATracker() if (rank == 0 and float(args.pema_interval) > 0.0) else None
+    pema_next_frac = float(args.pema_start_frac) if float(args.pema_interval) > 0.0 else 2.0
+    pema_interval = max(1e-4, float(args.pema_interval)) if float(args.pema_interval) > 0.0 else 2.0
 
     lr_muon_base = float(spec.get("lr_muon", 0.010))
     lr_adam_base = float(spec.get("lr_adam", 0.004))
@@ -1394,20 +1453,31 @@ def train_single_member(
                     flush=True,
                 )
 
-        if n_swa_taken < args.swa_max and progress >= swa_next_frac:
+        want_pema = float(args.pema_interval) > 0.0 and progress >= pema_next_frac
+        want_swa = n_swa_taken < args.swa_max and progress >= swa_next_frac
+        if want_pema or want_swa:
             opt.gather_fp32_master_to_rank0()
             if rank == 0:
                 snap_cpu = {k: v.detach().to("cpu", dtype=torch.float32) for k, v in model.export_inference_state_dict().items()}
-                swa_snaps.append(snap_cpu)
-                swa_steps.append(step)
-                print(f"[m{mi}:swa] captured snap #{len(swa_snaps)} at step={step} prog={progress:.3f}", flush=True)
-            n_swa_taken += 1
-            swa_next_frac += swa_interval
+                if want_pema and pema is not None:
+                    pema.update(snap_cpu, progress)
+                if want_swa:
+                    swa_snaps.append(snap_cpu)
+                    swa_steps.append(step)
+                    print(f"[m{mi}:swa] captured snap #{len(swa_snaps)} at step={step} prog={progress:.3f}", flush=True)
+            if want_pema:
+                while pema_next_frac <= progress + 1e-9:
+                    pema_next_frac += pema_interval
+            if want_swa:
+                n_swa_taken += 1
+                swa_next_frac += swa_interval
 
-    # Dual-Window Linear / Spherical / RowGeo SWA Selection on unseen-repo val_res1
+    # Dual-Window SWA + Power-EMA Selection on unseen-repo val_res1
     opt.gather_fp32_master_to_rank0()
     if rank == 0:
         last_snap = {k: v.detach().to("cpu", dtype=torch.float32) for k, v in model.export_inference_state_dict().items()}
+        if pema is not None and pema.n_updates >= 1:
+            pema.update(last_snap, max(1.0, (pema.last_t or 0.0) + 1e-4))
         if not swa_snaps or swa_steps[-1] != step:
             swa_snaps.append(last_snap)
             swa_steps.append(step)
@@ -1434,10 +1504,18 @@ def train_single_member(
                 candidates.append((f"lin_{tag}", _average_state_dicts(sub, w_unif, spherical_2d=False, device=device)))
                 candidates.append((f"sph_{tag}", _average_state_dicts(sub, w_unif, spherical_2d=True, device=device)))
             w_rec = [float(i + 1) for i in range(n_s)]
-            candidates.append(("rec_all", _average_state_dicts(swa_snaps, w_rec, spherical_2d=True, device=device)))
+            rec_all = _average_state_dicts(swa_snaps, w_rec, spherical_2d=True, device=device)
+            candidates.append(("rec_all", rec_all))
+            candidates.append(("sph_all_rec", _retract_to_ref_norm(rec_all, last_snap, include_embed=True, device=device)))
             candidates.append(
                 ("rowgeo_rec", _average_state_dicts(swa_snaps, w_rec, spherical_2d=True, row_spherical_head=True, device=device))
             )
+        if pema is not None and pema.n_updates >= 2:
+            for pname, _ in pema.profiles:
+                psd = pema.accs[pname]
+                candidates.append((pname, psd))
+                sph_name = "sph_" + pname.replace("_0", "")
+                candidates.append((sph_name, _retract_to_ref_norm(psd, last_snap, include_embed=True, device=device)))
     else:
         candidates = []
 
@@ -1526,7 +1604,8 @@ def train_single_member(
                 os.path.join(out_dir, "models.json"),
             )
 
-    del swa_snaps, candidates, best_sd
+    pema_n_updates = int(pema.n_updates) if pema is not None else 0
+    del swa_snaps, candidates, best_sd, pema
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -1546,6 +1625,7 @@ def train_single_member(
         "best_val_res1_args_bpb": round(best_bpb, 6) if math.isfinite(best_bpb) else None,
         "swa_results": swa_results,
         "swa_steps": swa_steps,
+        "pema_updates": pema_n_updates,
         "probe_history": probe_history,
         "config": save_cfg,
         "param_counts": pc,
@@ -1712,7 +1792,7 @@ def main():
         blank_id = int(sp_ids_blank[0]) if sp_ids_blank else 0
         pmi_fitted = None
         if rank == 0 and int(args.pmi_rank) > 0:
-            max_r = min(int(args.pmi_rank), max(int(s["hidden"]) // 8 for s in specs))
+            max_r = min(int(args.pmi_rank), max(int(s["hidden"]) // 4 for s in specs))
             if max_r > 0:
                 pairs = sample_directed_pairs_from_corpus(
                     toks, offs, holdout_set, ctok.vocab_size, ctok.eos_id, seed=args.seed + 8301
