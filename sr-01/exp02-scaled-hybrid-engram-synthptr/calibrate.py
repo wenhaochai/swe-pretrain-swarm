@@ -81,14 +81,14 @@ def calibrate_head_dyneval(
 
     candidates = [
         static_cfg,
+        {"name": "2ts_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.0, "eta_fast": 0.34, "eta_slow": 0.12, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_256_lo", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.24, "eta_slow": 0.08, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.24, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
         {"name": "2ts_256_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.12, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
         {"name": "2ts_512_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.40, "eta_slow": 0.14, "dec_fast": 0.110, "dec_slow": 0.010, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_256_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.26, "eta_fast": 0.36, "eta_slow": 0.15, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_512_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.28, "eta_fast": 0.38, "eta_slow": 0.16, "dec_ultra": 0.50, "dec_fast": 0.15, "dec_slow": 0.012, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_256_tilt_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.30, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.38, "dec_fast": 0.10, "dec_slow": 0.008, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 0.75, "r0_pow": 0.90},
+        {"name": "3ts_256_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.20, "eta_fast": 0.32, "eta_slow": 0.12, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.28, "gamma_conj": 0.08, "gamma_neg": 1.0, "r0_pow": 1.0},
     ]
     if smoke_mode:
-        candidates = [candidates[0], candidates[1], candidates[3]]
+        candidates = [candidates[0], candidates[1], candidates[5]]
 
     n_cand = len(candidates)
     w_helper = M._M(model, ctok, device, seq_len, dyn_cfg=static_cfg, head_fisher=head_fisher)

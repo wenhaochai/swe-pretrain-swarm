@@ -6,7 +6,7 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-NH, HD, NE, Q_CHUNK = 3, 128, 5, 2048
+NH, HD, NE, Q_CHUNK = 3, 128, 5, 1024
 _RE_GUTTER_BYTES = re.compile(rb"^\n {0,8}[0-9]{1,7}\t$")
 
 
@@ -105,7 +105,7 @@ class SessionPointer(nn.Module):
         self.k_proj = nn.Linear(4 * hidden, NH * HD, bias=False)
         self.scale = nn.Parameter(torch.full((NH,), 1.0 / (HD ** 0.5)))
         self.mix = nn.Sequential(
-            nn.Linear(2 * NH + 2, 48),
+            nn.Linear(2 * NH + 2 + 2 * NH * NE, 48),
             nn.SiLU(),
             nn.Linear(48, 1 + NH * NE),
         )
@@ -186,13 +186,17 @@ class SessionPointer(nn.Module):
             lm_ent = -(p_lm * base).sum(dim=-1, keepdim=True) / 8.0
             lm_top = p_lm.amax(dim=-1, keepdim=True)
 
-            gates = F.log_softmax(self.mix(torch.cat([ptr_ent, ptr_max, lm_ent, lm_top], dim=-1)), dim=-1)
-            dist_v = gates[:, :1] + base
             copy = probs.new_zeros((NH * NE, qc_len, v_vocab))
             for e in range(NE):
                 idx_e = cand[e].view(1, 1, T).expand(NH, qc_len, T)
                 copy[e * NH:(e + 1) * NH].scatter_add_(2, idx_e, probs)
-            copy_lp = copy.permute(1, 0, 2).clamp_min(1e-12).log() + gates[:, 1:, None]
+            copy_qev = copy.permute(1, 0, 2)
+            lm_pair = torch.stack([base.clamp(min=-20.0) * 0.125, p_lm], dim=-1)
+            agree = torch.bmm(copy_qev.detach(), lm_pair).reshape(qc_len, 2 * NH * NE)
+
+            gates = F.log_softmax(self.mix(torch.cat([ptr_ent, ptr_max, lm_ent, lm_top, agree], dim=-1)), dim=-1)
+            dist_v = gates[:, :1] + base
+            copy_lp = copy_qev.clamp_min(1e-12).log() + gates[:, 1:, None]
             out[qp_c] = torch.logsumexp(torch.cat([dist_v[:, None, :], copy_lp], dim=1), dim=1).to(out.dtype)
 
         return out

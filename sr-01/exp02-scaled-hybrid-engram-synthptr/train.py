@@ -192,7 +192,7 @@ def parse():
     ap.add_argument("--use_rendercopy", type=int, default=1)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--target_train_wall", type=float, default=6780.0)
-    ap.add_argument("--post_loop_margin_s", type=float, default=50.0)
+    ap.add_argument("--post_loop_margin_s", type=float, default=58.0)
     ap.add_argument("--skip_warmup", type=int, default=1)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -3307,6 +3307,7 @@ def _run_main():
         ptr_mod = None
         if args.use_pointer and (len(ptr_fit_docs) > 0 or len(cal_docs) > 0):
             ptr_iters_eff = 4 if smoke_mode else int(args.pointer_iters)
+            train_docs_ptr = [d for d in range(len(offs)) if d not in holdout_set]
             if not is_speedrun:
                 clock.start()
             ptr_mod = FP.fit(
@@ -3314,7 +3315,7 @@ def _run_main():
                 rank=rank, world=world, seed=args.seed,
                 ptr_fit_docs=ptr_fit_docs, val_docs=cal_docs,
                 out_dir=args.out, dyn_cfg=dyn_cfg, head_fisher=head_fisher,
-                iters=ptr_iters_eff,
+                iters=ptr_iters_eff, train_docs=train_docs_ptr,
             )
             if not is_speedrun:
                 clock.stop()
