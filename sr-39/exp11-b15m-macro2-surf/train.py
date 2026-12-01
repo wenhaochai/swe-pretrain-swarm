@@ -3970,7 +3970,7 @@ def _run_main():
             dyn_info = {"status": "disabled" if not args.dyn_eval else "pending"}
             head_fisher = None
 
-            # Cooldown SWA milestones (triggered strictly inside `if near_boundary:` for bit-identical DDP sync!)
+            # Cooldown SWA + continuous EDM2 Power-EMA milestones (triggered strictly inside `if near_boundary:` for bit-identical DDP sync!)
             swa_k = max(0, int(args.swa_k))
             swa_milestones = (
                 [float(args.swa_start) + (0.985 - float(args.swa_start)) * (i / max(1, swa_k - 1)) for i in range(swa_k)]
@@ -3980,6 +3980,18 @@ def _run_main():
             swa_next_i = 0
             swa_acc = None
             swa_n = 0
+            # Continuous-time EDM2 Power-EMA (Karras et al. 2024, sigma_rel=0.20 -> gamma=1.94; rank-0 CPU only, OOS-gated)
+            pema_k = 32 if swa_k >= 2 else 0
+            pema_gamma = 1.94
+            pema_milestones = (
+                [0.15 + (0.985 - 0.15) * (i / max(1, pema_k - 1)) for i in range(pema_k)]
+                if pema_k >= 2
+                else []
+            )
+            pema_next_i = 0
+            pema_acc = None
+            pema_last_t = 0.0
+            pema_n = 0
             curve_milestones = [0.25, 0.50, 0.75] if (not smoke_mode and bool(val_doc_ids) and not bool(args.mem_gap_probe)) else []
             _tok_ms_list = (
                 [100_000_000, 200_000_000, 300_000_000, 400_000_000, 500_000_000, 600_000_000, 750_000_000, 900_000_000]
@@ -4094,19 +4106,38 @@ def _run_main():
                     last_sync_step = step
                     elapsed_s = new_tot
 
-                    # DDP-synchronized Cooldown SWA snapshot accumulation on CPU FP32
+                    # DDP-synchronized Cooldown SWA + continuous EDM2 Power-EMA snapshot accumulation on CPU FP32
                     t_sync_frac = (step / float(max(1, m_max_steps))) if m_max_steps > 0 else (elapsed_s / max(1.0, m_budget_s))
-                    if swa_next_i < len(swa_milestones) and t_sync_frac >= swa_milestones[swa_next_i]:
+                    hit_swa = swa_next_i < len(swa_milestones) and t_sync_frac >= swa_milestones[swa_next_i]
+                    hit_pema = pema_next_i < len(pema_milestones) and t_sync_frac >= pema_milestones[pema_next_i]
+                    if hit_swa or hit_pema:
                         opt.sync_fp32_to_model()
                         if rank == 0:
-                            if swa_acc is None:
-                                swa_acc = {k: v.detach().float().cpu().clone() for k, v in model.state_dict().items()}
-                            else:
-                                for k, v in model.state_dict().items():
-                                    swa_acc[k].add_(v.detach().float().cpu())
-                        swa_n += 1
-                        while swa_next_i < len(swa_milestones) and t_sync_frac >= swa_milestones[swa_next_i]:
-                            swa_next_i += 1
+                            sd_cpu = {k: v.detach().float().cpu() for k, v in model.state_dict().items()}
+                            if hit_swa:
+                                if swa_acc is None:
+                                    swa_acc = {k: v.clone() for k, v in sd_cpu.items()}
+                                else:
+                                    for k, v in sd_cpu.items():
+                                        swa_acc[k].add_(v)
+                            if hit_pema:
+                                t_cur = max(1e-4, float(t_sync_frac))
+                                if pema_acc is None:
+                                    pema_acc = {k: v.clone() for k, v in sd_cpu.items()}
+                                else:
+                                    beta_k = (min(pema_last_t, t_cur) / t_cur) ** (pema_gamma + 1.0)
+                                    w_new = 1.0 - beta_k
+                                    for k, v in sd_cpu.items():
+                                        pema_acc[k].mul_(beta_k).add_(v, alpha=w_new)
+                                pema_last_t = t_cur
+                        if hit_swa:
+                            swa_n += 1
+                            while swa_next_i < len(swa_milestones) and t_sync_frac >= swa_milestones[swa_next_i]:
+                                swa_next_i += 1
+                        if hit_pema:
+                            pema_n += 1
+                            while pema_next_i < len(pema_milestones) and t_sync_frac >= pema_milestones[pema_next_i]:
+                                pema_next_i += 1
                     hit_frac_curve = curve_next_i < len(curve_milestones) and t_sync_frac >= curve_milestones[curve_next_i]
                     hit_tok_curve = tok_next_i < len(tok_milestones) and total_tokens >= tok_milestones[tok_next_i]
                     if (hit_frac_curve or hit_tok_curve) and val_curve_docs:
@@ -4248,10 +4279,10 @@ def _run_main():
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
-            # Auto-gated Multi-Geometry Cooldown SWA check on unseen-repo val_doc_ids
-            # Compares final vs chord_unif / sphere_unif (global Frobenius) / rowgeo_unif (per-row lm_head+embed + sphere trunk)
-            swa_info = {"enabled": False, "n_snaps": int(swa_n), "geom": "final"}
-            if swa_n >= 1 and val_doc_ids:
+            # Auto-gated Multi-Geometry Cooldown SWA + EDM2 Power-EMA check on unseen-repo val_doc_ids
+            # Compares final vs chord / sphere / rowgeo / pema / sph_pema (all zero eval FLOPs, strictly OOS-gated)
+            swa_info = {"enabled": False, "n_snaps": int(swa_n), "pema_snaps": int(pema_n), "geom": "final"}
+            if (swa_n >= 1 or pema_n >= 1) and val_doc_ids:
                 val_sub = PS._filter_docs_with_args(
                     val_doc_ids, cats_mmap, offs,
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
@@ -4262,11 +4293,15 @@ def _run_main():
                 bpb_final = _eval_static_val_bpb(model, rope_cos, rope_sin, val_sub)
                 final_sd_backup = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()} if rank == 0 else None
 
-                cand_names = (
-                    ["chord", "sphere", "rowgeo"]
-                    if str(args.swa_geom) == "auto"
-                    else [str(args.swa_geom)]
-                )
+                cand_names = []
+                if swa_n >= 1:
+                    cand_names.extend(
+                        ["chord", "sphere", "rowgeo"]
+                        if str(args.swa_geom) == "auto"
+                        else [str(args.swa_geom)]
+                    )
+                if pema_n >= 1 and str(args.swa_geom) == "auto":
+                    cand_names.extend(["pema", "sph_pema"])
                 cands_sd = {}
                 if rank == 0 and swa_acc is not None:
                     for k, v in model.state_dict().items():
@@ -4302,6 +4337,26 @@ def _run_main():
                             else:
                                 rg_sd[k] = v_avg
                         cands_sd["rowgeo"] = rg_sd
+                if rank == 0 and pema_acc is not None and ("pema" in cand_names or "sph_pema" in cand_names):
+                    t_end = max(1.0, pema_last_t)
+                    beta_end = (min(pema_last_t, t_end) / t_end) ** (pema_gamma + 1.0)
+                    w_end = 1.0 - beta_end
+                    if w_end > 0.0:
+                        for k, v in final_sd_backup.items():
+                            pema_acc[k].mul_(beta_end).add_(v.float(), alpha=w_end)
+                    if "pema" in cand_names:
+                        cands_sd["pema"] = pema_acc
+                    if "sph_pema" in cand_names:
+                        sp_sd = {}
+                        for k, v_avg in pema_acc.items():
+                            vf = final_sd_backup[k].float()
+                            if v_avg.ndim == 2 and k != "embed.weight":
+                                fn_f = float(vf.norm())
+                                fn_a = float(v_avg.norm())
+                                sp_sd[k] = v_avg * (fn_f / max(fn_a, 1e-12)) if fn_a > 1e-12 else v_avg
+                            else:
+                                sp_sd[k] = v_avg
+                        cands_sd["sph_pema"] = sp_sd
 
                 cand_scores = {"final": bpb_final}
                 best_name = "final"
@@ -4321,7 +4376,7 @@ def _run_main():
                         best_name = cname
 
                 use_swa = best_name != "final"
-                if best_name != cand_names[-1]:
+                if cand_names and best_name != cand_names[-1]:
                     if rank == 0:
                         tgt_sd = final_sd_backup if best_name == "final" else cands_sd[best_name]
                         model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in tgt_sd.items()})
@@ -4334,6 +4389,7 @@ def _run_main():
                     "enabled": bool(use_swa),
                     "geom": str(best_name),
                     "n_snaps": int(swa_n + 1),
+                    "pema_snaps": int(pema_n + (1 if pema_n > 0 else 0)),
                     "bpb_final": round(bpb_final, 6),
                     "bpb_swa": round(best_bpb, 6),
                     "gain": round(bpb_final - best_bpb, 6),
@@ -4345,7 +4401,7 @@ def _run_main():
                         f"[swa m{m_idx}] {c_str} -> picked={best_name} (gain={bpb_final - best_bpb:+.5f})",
                         flush=True,
                     )
-                del swa_acc, cands_sd, final_sd_backup
+                del swa_acc, pema_acc, cands_sd, final_sd_backup
 
             # Compile-away SurfaceEmbedding: fold shared spelling/prefix/suffix channels into embed.weight (0 eval FLOPs)
             if getattr(model, "surface_rows", None) is not None:
