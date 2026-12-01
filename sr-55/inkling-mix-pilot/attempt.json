@@ -739,5 +739,13 @@
         "seconds": 0.5863809589991433
       }
     ]
+  },
+  "packed_isolation": {
+    "scope": "Reduced trained smoke checkpoint, CPU, fixed-length train-only fixture; not official dev or H100.",
+    "rows": 64,
+    "second_doc_rows": 32,
+    "unchanged_second_doc_max_diff": 0.0,
+    "changed_first_doc_max_diff": 7.734375,
+    "removed_boundary_second_doc_max_diff": 5.515625
   }
 }
