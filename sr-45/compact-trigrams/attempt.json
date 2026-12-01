@@ -2,7 +2,8 @@
   "submission_sha256": "c8a41aa345e90454bcf968b4fed56506cb8d58e4e7d298a4038948d9b0392684",
   "builds_on": "sr-45/copy-depth@b107431",
   "literature_issue": "c15f19f",
-  "status": "cpu_exactness_and_resource_check_in_progress",
+  "status": "cpu_exact_memory_improvement_no_gpu",
+  "results": "Against the depth-ten parent, candidate positions, ordered IDs and float feature bytes matched exactly over 164938 rows on all 42 judge-plan windows of 16 long TRAIN sessions at cap 32768. All 211 synthetic prefix cuts and EOS isolation passed. Median separately traced first-window allocation peaks 38.68 vs 25.67 MiB (33.6% lower, lower in 16/16); untraced pooled extraction 8.924 vs 8.807 seconds. Met the predeclared memory/time criterion. One CPU fixture, not process RSS, GPU memory, end-to-end speed or new dev BPB.",
   "new": "One-entry trigram histories use a singleton tuple; on second occurrence promote to original ordered deque(maxlen=30). The two unigram histories remain depth ten, output shortlist twelve.",
   "job": null,
   "dev_bpb_tool_args": null
