@@ -38,7 +38,19 @@ def check(path):
         ref = rendercopy.apply_bonus(ids[0], base.tok, z[0], fitted.bonus, eos_id=base.eos_id)[None]
         got = fitted.logits(ids)
         assert torch.isfinite(got).all() and torch.equal(got, ref)
-        assert not torch.equal(got, z)
+        changed = (got != z).any(-1)[0].nonzero().flatten()
+        active = [int(q) for q in changed if int(q) + 1 < ids.shape[1]]
+        assert active
+        worst = 0.
+        for q in active:
+            perturbed = ids.clone()
+            perturbed[:, q+1:] = 97
+            diff = (fitted.logits(perturbed)[:, :q+1] - got[:, :q+1]).abs().max().item()
+            worst = max(worst, diff)
+        assert worst <= 1e-4
+        from test_copy_isolation import check as check_isolation
+        check_isolation(str(out))
+        print(f'active_render_cuts={len(active)} max_diff={worst:.8g}')
         print(f"fit_positions={info['fit_positions']} val_positions={info['val_positions']} reload_diff=0")
 
 
