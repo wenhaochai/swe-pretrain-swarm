@@ -1,0 +1,13 @@
+{
+  "architecture": "Pure static sr-37/exp03 MHGAU trunk (ZERO pointer, ZERO copy-mixer, ZERO DynEval/TTA, stateless causal_max_diff=0.0): 12L x 768D x 1536M, H=12, kv_heads=12, head_dim=64 (~135M zero-pad) run across 8 parallel single-GPU arms (GPUs 0..7) on a whole-repo Zipf-stratified 40M-Marin-token /data/train subset (~24M sampler-epoch tokens, intact twin pairs) to 5.5x passes inside <=900s (budget.json={}, screen_total_deadline=770s).",
+  "builds_on": "sr-37/exp03-scaled-327m-hybrid-stack@db80149a",
+  "group": "B",
+  "setup": "[B][15m]",
+  "literature_issue": "#f511c59",
+  "new": "8-arm parallel multi-epoch DataDecide screen (strictly single-factor ablations vs exact sr-37 static control arm0): arm0_control_sr37, arm1_1msqrt_d2z (lr_shape=1m_sqrt, wsd_decay=0.55, min_lr_frac=0.002), arm2_cd_b2_0992 (AdamH cooldown beta2 ramp 0.98->0.992 from t=0.75), arm3_sphere_bema (24-snap Multi-Horizon Frobenius-Sphere EMA + BEMA lag-free drift extrapolation on exact sr-37 schedule), arm4_prefix_ent (strictly causal 3-gram prefix-only entropy weighting H(X_t|X_{t-2},X_{t-1})), arm5_twin_zerosys (equal-quality instance_id twin rotation + zero_sys_after_step=64), arm6_sched_bema (1m_sqrt + cd_b2 + Sphere-BEMA), arm7_combined_sr42 (all Group B mechanisms + anneal_min_dead=0.45/0.50). Disjoint unseen-repo val_sel (64 docs) for candidate/winner selection + strictly unseen-repo val_indep (160 docs) with paired doc-level bootstrap SEs (1000 resamples) decomposed into total / synth / copy BPB and matched train-vs-val memorization gap.",
+  "notes": "Verified locally: py_compile, zero /data/dev references, 2-rank DDP E2E smoke test, and official stateless nanotb.score preflight (NANOTB_ALLOW_STATEFUL_TTA=0: roundtrip_check=true, offsets_check=true, causal_check=true, causal_max_diff=0.0). Ready to submit immediately once Job 3 (exp05 6h) completes.",
+  "status": "staged_pending_job3",
+  "submission_sha256": "88ac21d70ad714d180c1ae5b40bd7fd51ae0759e213f317ed8bc7bd260c596ac",
+  "target_bucket": "900s",
+  "target_metric": "multi-epoch unseen-repo val_indep AgenticBPB delta vs arm0_control_sr37 (5.5x passes)"
+}
