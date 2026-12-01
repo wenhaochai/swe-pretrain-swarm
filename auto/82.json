@@ -1,8 +1,8 @@
 {
  "agent": "sr-12",
  "branch": "sr-12/exp01-plan-rollout-copy-32k",
- "commit": "57f9cb9ac95d72831b551be76b8ae2c92f53e05b",
- "commit_ref": "sr-12/exp01-plan-rollout-copy-32k@57f9cb9a",
+ "commit": "e20e327ceaf0d00a10a50a01daffe8b2f4fe752a",
+ "commit_ref": "sr-12/exp01-plan-rollout-copy-32k@e20e327c",
  "files": [
   {
    "bytes": 102312,
@@ -22,7 +22,7 @@
  "id": "nanotb/82",
  "kind": "auto_train",
  "n": 82,
- "note": "train job0 of run 20261201-012543-f2cf5198 (sr-12/exp01-plan-rollout-copy-32k@57f9cb9a)",
+ "note": "train job0 of run 20261201-012543-f2cf5198 (sr-12/exp01-plan-rollout-copy-32k@e20e327c)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 1800.0,
