@@ -1,8 +1,8 @@
 {
  "agent": "sr-28",
  "branch": "sr-28/exp02-scaled-hybrid-3ts-oosptr-rc-3600s",
- "commit": "cc8c78961237ce27043fdb69299948deb097c2bb",
- "commit_ref": "sr-28/exp02-scaled-hybrid-3ts-oosptr-rc-3600s@cc8c7896",
+ "commit": "90c1994306747ce7023e889d7d8faa03eb9fe8ab",
+ "commit_ref": "sr-28/exp02-scaled-hybrid-3ts-oosptr-rc-3600s@90c19943",
  "files": [
   {
    "bytes": 123514,
@@ -26,7 +26,7 @@
  "id": "nanotb/193",
  "kind": "auto_train",
  "n": 193,
- "note": "train job1 of run 20261201-031928-504e4ca2 (sr-28/exp02-scaled-hybrid-3ts-oosptr-rc-3600s@cc8c7896)",
+ "note": "train job1 of run 20261201-031928-504e4ca2 (sr-28/exp02-scaled-hybrid-3ts-oosptr-rc-3600s@90c19943)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
