@@ -1,0 +1,64 @@
+"""Train-only CPU comparison without selecting short spans; run once per seed."""
+import argparse
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--code', type=Path, required=True, help='trusted hybrid recipe source')
+    for arm in ('parent', 'density', 'placebo'):
+        p.add_argument('--' + arm, type=Path, required=True)
+    p.add_argument('--sessions', nargs=2, type=int, default=(640, 672), metavar=('START', 'STOP'))
+    args = p.parse_args()
+    sys.path.insert(0, str(args.code.resolve()))
+    import train as tr
+    from nanotb.appl import decode_offsets
+    from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
+
+    paths = [args.parent, args.density, args.placebo]
+    assert len({(path / 'custom_tok.json').read_bytes() for path in paths}) == 1
+    models = [tr.M.load(str(path), torch.device('cpu')) for path in paths]
+    data, offsets = tr.load_source_tokens('/data/train')
+    first, stop = args.sessions
+    if not 192 <= first < stop <= len(offsets):
+        p.error('choose held-out sessions after the 192 fitting sessions and within /data/train')
+    decoder = tr.SourceDecoder('/data/tokenizer/tokenizer.json')
+    bits = np.zeros(3, dtype=np.float64)
+    sessions = nbytes = targets = 0
+    with torch.inference_mode():
+        for lo, hi in offsets[first:stop]:
+            text = decoder.decode_body(data, max(lo, hi - 2048), hi)[0]
+            a = assistant_spans(text)
+            c = tool_call_spans(text, a)
+            g = tool_args_spans(text, c)
+            if not g:
+                continue
+            ids = list(models[0].tokenize(text))
+            off = decode_offsets(models[0], ids, text)
+            assert off is not None
+            mask = model_output_mask(text, off, a) & model_output_mask(text, off, c) & model_output_mask(text, off, g)
+            assert not mask[0]
+            sessions += 1
+            nbytes += span_bytes(text, g)
+            targets += int(mask.sum())
+            for j in range(1, len(ids), 128):
+                end = min(j + 128, len(ids))
+                ix = np.flatnonzero(mask[j:end]) + j
+                if not len(ix):
+                    continue
+                start = max(0, end - 256)
+                x = torch.tensor(ids[start:end]); pos = torch.tensor(ix - start - 1)
+                for k, model in enumerate(models):
+                    bits[k] += torch.nn.functional.cross_entropy(model.logits(x[None])[0, pos], x[pos + 1], reduction='sum').item() / math.log(2)
+    assert nbytes and targets
+    print(f'{sessions} sessions; {nbytes} argument bytes; {targets} targets; columns: parent, density, placebo')
+    print(bits / nbytes)
+
+
+if __name__ == '__main__':
+    main()
