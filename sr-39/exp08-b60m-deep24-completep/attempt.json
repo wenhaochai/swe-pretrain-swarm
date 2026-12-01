@@ -1,0 +1,40 @@
+{
+  "agent": "sr-39",
+  "group": "B",
+  "tier": "[B][60m]",
+  "status": "staged_pending_15m_gate",
+  "pure_static": true,
+  "budget_seconds": 3600,
+  "tarball": "b60m_deep24_completep.tar.gz",
+  "tarball_sha256": "ac002ea518d8a3f262b90bf4e35f5cde86aec4ee73e4d04394db97f660f8fc12",
+  "architecture": {
+    "layers": 24,
+    "hidden": 1024,
+    "mlp_dim": 2048,
+    "heads": 16,
+    "kv_heads": 16,
+    "head_dim": 64,
+    "rope_dim": 32,
+    "completep_depth_scale": 1,
+    "ensemble": 1
+  },
+  "group_b_flags": {
+    "subdedup": 1,
+    "conf_pen_beta": 0.08,
+    "ctx_blank_p": 0.0,
+    "swa_k": 8,
+    "swa_geom": "auto",
+    "cal_head_temp": 1
+  },
+  "group_d_synergies": [
+    "sr-54 PackedBytes PyArrow SourceDecoder (4.18x faster bit-exact decode, 0/200 doc mismatches)",
+    "sr-56 encode_to_numpy ThreadPool batch retokenization (100% bit-exact vs encode_batch)",
+    "pyarrow 16MB buffered async metadata scan (49.0s full corpus)"
+  ],
+  "local_verifications": {
+    "judge_contract_stateless_diff": 0.0,
+    "judge_contract_causal_diff": 0.0,
+    "head_temp_fold_err": 0.0,
+    "group_d_bitexact_docs": 200
+  }
+}
