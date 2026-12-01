@@ -11,11 +11,11 @@ import sys
 import tempfile
 
 import numpy as np
-from functools import partial
 
 HERE = Path(__file__).resolve().parent
 CODE = HERE.parents[1]/'sr-45/temp-range'
 sys.path[:0] = [str(HERE), str(CODE), '/task']
+from copy_strata import partition, oracle_check as copy_check
 from preflight import FLAGS, train_slice, variant
 
 
@@ -70,13 +70,13 @@ def oracle_check():
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--seed',type=int,required=True); p.add_argument('--report',type=Path,required=True); a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--copy-strata',action='store_true'); p.add_argument('--seed',type=int,required=True); p.add_argument('--report',type=Path,required=True); a=p.parse_args()
     os.environ.update(CUDA_VISIBLE_DEVICES='',NANOTB_TRITON_CPU='0',NANOTB_CPU_BF16_TEST='0',OMP_NUM_THREADS='2',MKL_NUM_THREADS='2',RAYON_NUM_THREADS='2',NANOTB_ROOT='/task',NANOTB_TRAIN_SECONDS='900',HF_HUB_OFFLINE='1')
     import torch
     from train import SourceDecoder
     from nanotb import bpb,score
     from nanotb.appl import decode_offsets
-    torch.set_num_threads(2); oracle_check()
+    torch.set_num_threads(2); oracle_check(); copy_check()
     with tempfile.TemporaryDirectory(prefix='sr45-reset-',dir='/tmp') as tmp:
         w=Path(tmp); data=w/'data'; out=w/'out'; train_slice(Path('/data'),data)
         flags=list(FLAGS); flags[flags.index('--seed')+1]=str(a.seed)
@@ -90,14 +90,21 @@ def main():
             offsets=decode_offsets(m,ids,text); assert offsets is not None
             spans=score.tool_args_spans(text,score.tool_call_spans(text,score.assistant_spans(text))); mask=score.model_output_mask(text,offsets,spans)
             bits=np.zeros(5); n=0
+            if a.copy_strata:
+                flags,by,mixed=partition(text,offsets,spans,mask); part=np.zeros((2,5))
             for lo,hi,s,bos in bpb.plan(len(t),bpb.window_len(m,max_window=256),m.bos_id,ids[0]):
                 target=np.flatnonzero(mask[s:hi])+s
                 if not len(target): continue
                 x=t[lo:hi]; x=torch.cat((torch.tensor([m.bos_id]),x)) if bos else x
                 q=torch.from_numpy(target-lo+int(bos)-1); assert q.min()>=0
                 lp=target_logp(m.logits(x[None])[0],x,m._enter_id,m._leave_id,m.eot_id,m.eos_id)
-                bits-=lp[:,q].sum(1).numpy()/math.log(2); n+=len(q)
+                scored=-lp[:,q].numpy()/math.log(2); bits+=scored.sum(1); n+=len(q)
+                if a.copy_strata:
+                    for c in (0,1): part[c]+=scored[:,flags[target]==c].sum(1)
             assert n==mask.sum(); rows.append(dict(source_id=i,bytes=score.span_bytes(text,spans),bits=bits.tolist()))
+            if a.copy_strata:
+                np.testing.assert_allclose(bits,part.sum(0),rtol=1e-10); assert sum(by)==rows[-1]['bytes']
+                rows[-1].update(new_copied_bytes=by.tolist(),new_copied_bits=part.tolist(),mixed_tokens=mixed,scored_tokens=n)
         den=sum(r['bytes'] for r in rows); bpbs=np.sum([r['bits'] for r in rows],axis=0)/den
         report=dict(seed=a.seed,bytes=den,bpb=dict(zip(NAMES,bpbs)),per_doc=rows)
         with a.report.open('x') as f: json.dump(report,f,indent=2,allow_nan=False); f.write('\n')
