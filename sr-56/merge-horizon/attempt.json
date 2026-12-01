@@ -4,7 +4,9 @@
   "dev_bpb": null,
   "total_seconds": null,
   "reached": null,
-  "status": "prepared; waiting for job 2",
+  "status": "submitted",
+  "job": 3,
+  "code_commit": "863456d",
   "seed": 0,
   "notes": "Builds-on: sr-69/merge-1@87af918d. Duration-only change: target_train_wall 3250 -> 6500 seconds, same 243M hybrid, seed and pointer stack. Baseline 0.12921718 at 3377.58s. Literature #369ff33; Muennighoff et al. 2023, DIGEST_01 \u00a72.1. Reduced CPU two-step train, save, clean exit, load, real train-text forward passed. No GPU in local sandbox for peak-size preflight. Parent already completed at the exact GPU shape. Not an equal-budget architecture ablation. No long slot.",
   "local_preflight": {
