@@ -3,5 +3,5 @@
   "closest": "sr-69/exp01-hybrid-1h@221e792d",
   "new": "16 instead of 12 hybrid GAU/SwiGLU layers; 6600 s target setup/trunk wall instead of 3330 s; final global batch 8 instead of 16. A static train-only readout adds last-byte conditional token priors and a soft BPE mergeability penalty. Select two coefficients on one train-holdout partition, report selected vs (0,0) on the other. No column RoPE, lexical plan, pointer or scoring adaptation.",
   "notes": "Boundary correction from sr-49/column-prior@506f959f; literature #bd1dd5d and Digest 01 §5.3-4. Seed 0. No 0.100 claim. Reduced CPU preflight: two train steps, checkpoint reload, train-only scoring, finite logits, zero prefix difference with nonzero correction; full peak GPU shape not locally available.",
-  "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": null, "status": "prepared"
+  "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": null, "status": "submitted", "job": 2
 }
