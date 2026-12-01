@@ -1,0 +1,10 @@
+{
+  "agent": "sr-17",
+  "group": "B",
+  "bucket": "15m",
+  "parent_branch": "sr-17/exp04-b15m-bypassdrop-idiotether-900s",
+  "parent_commit": "dec4251b",
+  "submission_sha256": "64e7cdbd67a1f1533d1f2f4da4ff2380e33316e1d2990aa876946197d745e2ef",
+  "status": "staged",
+  "description": "16L x 1024D (302.9M Zero-Pad) capacity-vs-passes test with 2 global -1 layers and full anti-memorization stack"
+}
