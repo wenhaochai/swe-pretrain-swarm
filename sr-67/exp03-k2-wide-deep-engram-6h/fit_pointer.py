@@ -43,7 +43,7 @@ def _eval_holdout(head, model, ctok, toks, cats, offs, rope, et, val_docs, T, de
             continue
         ids = torch.from_numpy(np.array(toks[lo:hi], dtype=np.int64)).to(device)
         tags = np.array(cats[lo + 1 : hi])
-        qi = np.flatnonzero((tags == 6) | (tags == 7))
+        qi = np.flatnonzero((tags == 6) | (tags == 7) | (tags == 9))
         if not len(qi):
             qi = np.arange(len(ids) - 1)
         with torch.no_grad():
@@ -78,10 +78,11 @@ def _eval_holdout(head, model, ctok, toks, cats, offs, rope, et, val_docs, T, de
 
 def _train_stage(
     head, params, model, ctok, toks, cats, offs, rope, et, doc_pool, T, device, rank, world,
-    seed_salt: int, n_iters: int, lr: float, wd: float, tag: str,
+    seed_salt: int, n_iters: int, lr: float, wd: float, tag: str, lm_temp: float = 1.0,
 ):
     optim = torch.optim.AdamW(params, lr=lr, weight_decay=wd, fused=(device.type == "cuda"))
     rng = np.random.default_rng((seed_salt, rank))
+    inv_t = 1.0 / max(1e-3, float(lm_temp))
     head.train()
     for it in range(n_iters):
         doc = int(rng.choice(doc_pool))
@@ -94,7 +95,7 @@ def _train_stage(
             hi = min(hi, lo + T)
         ids = torch.from_numpy(np.array(toks[lo:hi], dtype=np.int64)).to(device)
         tags = np.array(cats[lo + 1 : hi])
-        qi = np.flatnonzero((tags == 6) | (tags == 7))
+        qi = np.flatnonzero((tags == 6) | (tags == 7) | (tags == 9))
         if not len(qi):
             qi = np.arange(len(ids) - 1)
         with torch.no_grad():
@@ -112,6 +113,8 @@ def _train_stage(
         for _ in range(3):
             ix = torch.tensor(rng.choice(qi, size=128, replace=len(qi) < 128), device=device, dtype=torch.long)
             lm = (h[ix] @ W.T).float()
+            if abs(inv_t - 1.0) > 1e-4:
+                lm = lm * inv_t
             tgt = ids[ix + 1]
             state = head.prepare(ids, h, h_mid, eos_id=ctok.eos_id)
             nll, base = head(ids, h, ix, lm, state, tgt)
@@ -134,10 +137,12 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
     device = model.embed.weight.device
     dim = int(model.c["hidden"])
     T = int(model.c["seq_len"])
-    head = SessionPointer(dim, *tables(ctok, tagger.canon_lut)).to(device)
+    tbls = tables(ctok, tagger.canon_lut)
+    head = SessionPointer(dim, *tbls).to(device)
     if world > 1:
         for p in head.parameters():
             dist.broadcast(p.data, src=0)
+    init_state = copy.deepcopy(head.state_dict())
     rope = M.rope_tables(T, int(model.c["rope_dim"]), float(model.c["rope_theta"]), device)
     et = ctok.token_to_id("<|eot_id|>")
     et = -1 if et is None else int(et)
@@ -152,46 +157,70 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
     oos_docs = np.asarray(sorted(oos_set), dtype=np.int64)
     val_docs = list(holdout)[rank::world]
 
-    # Stage 1: Full projection + gate training on diverse train_docs (prevents Q/K overfitting)
-    all_params = list(head.parameters())
-    _train_stage(
-        head, all_params, model, ctok, toks, cats, offs, rope, et, stage1_docs, T, device, rank, world,
-        seed_salt=(seed * 31 + 4321), n_iters=n_iters, lr=0.0022, wd=0.005, tag=f"S1_train({len(stage1_docs)})",
-    )
-    bpb_s1, bpb_base, s_tok, s_byt = _eval_holdout(
-        head, model, ctok, toks, cats, offs, rope, et, val_docs, T, device, world, seed
-    )
-    best_bpb = bpb_s1
-    best_stage = "S1"
+    best_bpb = 1e9
+    best_stage = "none"
+    best_state = None
+    bpb_base = 0.0
+    s_tok = 0
+    s_byt = 0
 
-    # Stage 2 (Wolpert OOS): Freeze Q/K/controls[0], refine ONLY tiny calibration head (controls[-1] + mix) on unseen oos_docs
+    # Arm A (Pure Unseen-Repo OOS): Zero multi-epoch train memorization collapse (cf. sr-42 #fa557ca & sr-30 #4d468e5)
+    bpb_pure = None
     if len(oos_docs) >= 8:
-        s1_state = copy.deepcopy(head.state_dict())
-        gate_params = list(head.controls[-1].parameters()) + list(head.mix.parameters())
-        gate_ids = {id(p) for p in gate_params}
-        for p in head.parameters():
-            p.requires_grad_(id(p) in gate_ids)
-        n_s2 = max(12, min(40, n_iters // 3))
+        n_pure = max(12, int(n_iters * 0.75))
         _train_stage(
-            head, gate_params, model, ctok, toks, cats, offs, rope, et, oos_docs, T, device, rank, world,
-            seed_salt=(seed * 37 + 8765), n_iters=n_s2, lr=0.0015, wd=0.01, tag=f"S2_oos_gate({len(oos_docs)})",
+            head, list(head.parameters()), model, ctok, toks, cats, offs, rope, et, oos_docs, T, device, rank, world,
+            seed_salt=(seed * 29 + 1117), n_iters=n_pure, lr=0.0020, wd=0.02, tag=f"A_pure_oos({len(oos_docs)})",
+            lm_temp=1.0,
         )
-        for p in head.parameters():
-            p.requires_grad_(True)
-        bpb_s2, _, _, _ = _eval_holdout(
+        bpb_pure, bpb_base, s_tok, s_byt = _eval_holdout(
             head, model, ctok, toks, cats, offs, rope, et, val_docs, T, device, world, seed
         )
-        if bpb_s2 < bpb_s1:
-            best_bpb = bpb_s2
-            best_stage = "S2_oos_gate"
-        else:
-            head.load_state_dict(s1_state)
+        best_bpb = bpb_pure
+        best_stage = "pure_oos"
+        best_state = copy.deepcopy(head.state_dict())
+        head.load_state_dict(init_state)
+
+    # Arm B (Wolpert 2-Stage OOS with temperature-softened S1): prevents lm_gate->0.999 collapse on memorized train_docs
+    n_s1 = max(10, int(n_iters * (0.65 if len(oos_docs) >= 8 else 1.0)))
+    s1_temp = 1.75 if len(oos_docs) >= 8 else 1.0
+    _train_stage(
+        head, list(head.parameters()), model, ctok, toks, cats, offs, rope, et, stage1_docs, T, device, rank, world,
+        seed_salt=(seed * 31 + 4321), n_iters=n_s1, lr=0.0022, wd=0.008, tag=f"B1_train_T{s1_temp:.2f}({len(stage1_docs)})",
+        lm_temp=s1_temp,
+    )
+    if len(oos_docs) >= 8:
+        # Stage 2: refine full head (gentle LR) on unseen oos_docs at true lm_temp=1.0
+        n_s2 = max(12, min(48, n_iters // 3))
+        _train_stage(
+            head, list(head.parameters()), model, ctok, toks, cats, offs, rope, et, oos_docs, T, device, rank, world,
+            seed_salt=(seed * 37 + 8765), n_iters=n_s2, lr=0.0012, wd=0.015, tag=f"B2_warm_oos({len(oos_docs)})",
+            lm_temp=1.0,
+        )
+        bpb_warm, bpb_b2, st2, sb2 = _eval_holdout(
+            head, model, ctok, toks, cats, offs, rope, et, val_docs, T, device, world, seed
+        )
+        if bpb_warm < best_bpb:
+            best_bpb = bpb_warm
+            best_stage = "warm_oos"
+            best_state = copy.deepcopy(head.state_dict())
         if rank == 0:
             print(
-                f"[pointer_v2 wolpert] S1={bpb_s1:.5f} S2_oos_gate={bpb_s2:.5f} kept={best_stage} "
-                f"(d_s2={bpb_s2 - bpb_s1:+.5f})",
+                f"[pointer_v2 wolpert] pure_oos={bpb_pure:.5f} warm_oos={bpb_warm:.5f} kept={best_stage} "
+                f"(d={bpb_warm - bpb_pure:+.5f})",
                 flush=True,
             )
+    else:
+        bpb_s1, bpb_base, s_tok, s_byt = _eval_holdout(
+            head, model, ctok, toks, cats, offs, rope, et, val_docs, T, device, world, seed
+        )
+        if bpb_s1 < best_bpb:
+            best_bpb = bpb_s1
+            best_stage = "S1"
+            best_state = copy.deepcopy(head.state_dict())
+
+    if best_state is not None:
+        head.load_state_dict(best_state)
 
     if rank == 0:
         print(
