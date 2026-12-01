@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"launch_status":"not launched; two-rank CPU preprocessing check","parent":"sr-56/sr42-batch-buffer@618f5710","notes":"#0b58e99. Same sr-42 retokenizer patch with Gloo distributed merge and independent serial oracle. Frozen fasttag remains next."}
