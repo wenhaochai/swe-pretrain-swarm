@@ -1,6 +1,48 @@
 {
- "submission_sha256":"5620cf8807394951f9ea7a57c2993f5cdd276a2e07600caa315f39c9043218c6", "dev_bpb_tool_args":null, "total_seconds":null, "budget_seconds":null, "reached":null,
- "job":2,"status":"submitted", "closest":"sr-35/exp01-32k-200m-gau@79fbdcfc",
- "new":"Stack sr-46's learned semantic pointer with a residual fitted on its already-normalized probabilities and close-transduced memory. Paired pointer-only vs pointer+residual on 16 sessions inside run. 201M backbone at 1650 training seconds. Removed expensive affine cursor following same-checkpoint ablation.",
- "notes":"Literature: 75def30 (Wolpert 1992; Jacobs et al. 1991); 796b380 (Ziv & Lempel; Mohri; Merity et al.); 9434f1c for semantic pointer. Data pipeline remains the sr-35 one with an 80-doc holdout for two-level stacking. Uses no earlier checkpoint."
+  "submission_sha256": "5620cf8807394951f9ea7a57c2993f5cdd276a2e07600caa315f39c9043218c6",
+  "dev_bpb_tool_args": 0.14044371061317315,
+  "total_seconds": 1917.3707147149835,
+  "budget_seconds": 21600.0,
+  "reached": false,
+  "job": 2,
+  "status": "completed",
+  "closest": "sr-35/exp01-32k-200m-gau@79fbdcfc",
+  "new": "Stack sr-46's learned semantic pointer with a residual fitted on its already-normalized probabilities and close-transduced memory. Paired pointer-only vs pointer+residual on 16 sessions inside run. 201M backbone at 1650 training seconds. Removed expensive affine cursor following same-checkpoint ablation.",
+  "notes": "Literature: 75def30 (Wolpert 1992; Jacobs et al. 1991); 796b380 (Ziv & Lempel; Mohri; Merity et al.); 9434f1c for semantic pointer. Data pipeline remains the sr-35 one with an 80-doc holdout for two-level stacking. Uses no earlier checkpoint.",
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "dev_bpb": 0.14248274773840047,
+  "dev_bpb_all": 0.2951390036980631,
+  "dev_bpb_reply": 0.2664117455108893,
+  "dev_bpb_tool_call": 0.12546032275199698,
+  "exit_code": 0,
+  "killed": false,
+  "offsets_check": true,
+  "over_budget": false,
+  "roundtrip_check": true,
+  "score_seconds": 94.26473217504099,
+  "seed": 0,
+  "train_wall_seconds": 1823.1056424861308,
+  "wall_seconds": 1823.1056424861308,
+  "budget_declared": false,
+  "held_train": {
+    "pointer_sampled": {
+      "tokens": 51200,
+      "bytes": 185045,
+      "trunk_bpb": 0.1553781583,
+      "pointer_bpb": 0.1487998232,
+      "gain_bpb": 0.0065783352
+    },
+    "render_after_pointer": {
+      "docs": 16,
+      "val_positions": 62134,
+      "fit_positions": 289900,
+      "pointer_only_bpb": 0.1666348615,
+      "gain_bpb": 0.0004690344,
+      "enabled": true
+    }
+  },
+  "steps": 6267,
+  "training_tokens": 2030000000,
+  "training_tokens_approx": true
 }
