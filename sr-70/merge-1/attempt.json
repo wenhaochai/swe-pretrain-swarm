@@ -1,16 +1,9 @@
 {
-  "submission_sha256": "35a13b3a961454e956db00ad3ab9953fdd0b3f6baefc7d2190bf2c065af56837",
-  "dev_bpb_tool_args": 0.15699474959044926,
-  "dev_bpb": 0.15925848505425175,
-  "dev_bpb_tool_call": 0.14123345254336633,
-  "dev_bpb_reply": 0.29048680391450826,
-  "train_wall_seconds": 843.19,
-  "score_seconds": 69.75,
-  "total_seconds": 912.94,
-  "steps": 3360,
-  "tokens_trained": 1041000000,
-  "ok": true,
-  "causal_check": true,
-  "roundtrip_check": true,
-  "notes": "Builds-on: 0e708f9825de. Scaled 243.36M (176.25M trunk = 3.5x 0e708f9825de) Hybrid Copy-GAU + fused SM90 SwiGLU MLP (D=1024, L=12, H=16, KV=16, hd=64, g_u=2, dff=2048) with 2 zero-padding ZeRO-1 NorMuonH buckets, dropped verified-dead ptr_sink/ssmax, native 32K 3-stage curriculum (16Kx16 -> 32Kx8 -> 32Kx16), dyn_eval=0 static baseline. Throughput: 1.55M tok/s (S1 168.9ms), 1.45M tok/s (S2 181.1ms), 1.54M tok/s (S3 341.6ms); 3,360 steps / 1.041B toks (~1.0 epoch) in 696.7s GPU train (setup 131.4s). Reached 0.15699 static BPB at ~half the tokens of 0e708f9825de (0.1538 at 2.14B toks), confirming strong scaling headroom + need for DeepCausalTTA and Multi-View Copy Mixture."
+  "submission_sha256": "24a1bf42583c6b15a1a6c7bc29eab67415791715d9571b8bef1f5380aa2745e7",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 1000,
+  "reached": false,
+  "status": "pending (queued behind sr-70 job 0)",
+  "notes": "900 s-bucket merge-1. Trunk: sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da9 (243M hybrid Copy-GAU+SwiGLU, native-32K stages, wall controller). Added from sr-46/synthesis-specialist@6127d3d via 3-way merge against base 0e708f9825de: suffix-prior responsibility-discounted CE after t_frac 0.16 (cuda_kernels.py + train.py hook), SessionPointer copy head fitted after training on 64 held-train docs (pointer.py, fit_pointer.py, suffix_prior.py, model.py logits/load hooks). Conflicts resolved: ce_chunk 16384 (sr-40), max_steps 0 + target_train_wall 780 (was 840) to leave room for the pointer fit and pointer scoring inside 900 s total. Expected ~0.150-0.153."
 }
