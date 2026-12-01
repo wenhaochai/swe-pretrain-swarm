@@ -1,0 +1,171 @@
+{
+  "result": {
+    "results": [
+      {
+        "start": 41,
+        "full": 1.6319366585602089,
+        "common": 1.6315130251413603,
+        "random": 1.631126216675854,
+        "common_minus_random": 0.0003868084655063164,
+        "common_worse_sessions": 8,
+        "interval": [
+          -0.0019319621976145252,
+          0.0024464303374992676
+        ]
+      },
+      {
+        "start": 71,
+        "full": 1.6297272878602505,
+        "common": 1.630474874477479,
+        "random": 1.629283523788316,
+        "common_minus_random": 0.0011913506891629844,
+        "common_worse_sessions": 9,
+        "interval": [
+          -0.0003693639435174749,
+          0.0028762738644174234
+        ]
+      },
+      {
+        "start": 97,
+        "full": 1.6311007920960496,
+        "common": 1.632324826016251,
+        "random": 1.6315724837911911,
+        "common_minus_random": 0.0007523422250599321,
+        "common_worse_sessions": 11,
+        "interval": [
+          -0.001860200313708153,
+          0.0030496887437093095
+        ]
+      }
+    ],
+    "fit_counts": [
+      {
+        "source": 173,
+        "long": 2171,
+        "short": 972,
+        "common": 972
+      },
+      {
+        "source": 196,
+        "long": 933,
+        "short": 586,
+        "common": 586
+      },
+      {
+        "source": 96,
+        "long": 1819,
+        "short": 1030,
+        "common": 1030
+      },
+      {
+        "source": 211,
+        "long": 699,
+        "short": 549,
+        "common": 549
+      },
+      {
+        "source": 114,
+        "long": 1516,
+        "short": 699,
+        "common": 699
+      },
+      {
+        "source": 162,
+        "long": 1580,
+        "short": 711,
+        "common": 711
+      },
+      {
+        "source": 2,
+        "long": 1071,
+        "short": 697,
+        "common": 697
+      },
+      {
+        "source": 231,
+        "long": 1709,
+        "short": 889,
+        "common": 889
+      },
+      {
+        "source": 156,
+        "long": 1358,
+        "short": 800,
+        "common": 800
+      },
+      {
+        "source": 222,
+        "long": 1538,
+        "short": 673,
+        "common": 673
+      },
+      {
+        "source": 170,
+        "long": 1925,
+        "short": 738,
+        "common": 738
+      },
+      {
+        "source": 177,
+        "long": 1175,
+        "short": 726,
+        "common": 726
+      },
+      {
+        "source": 67,
+        "long": 916,
+        "short": 512,
+        "common": 512
+      },
+      {
+        "source": 203,
+        "long": 1877,
+        "short": 771,
+        "common": 771
+      },
+      {
+        "source": 21,
+        "long": 1919,
+        "short": 496,
+        "common": 496
+      },
+      {
+        "source": 252,
+        "long": 713,
+        "short": 424,
+        "common": 424
+      }
+    ],
+    "bytes": 55024
+  },
+  "fixture": {
+    "seed": 173,
+    "steps": 128,
+    "tokens": 131072,
+    "context": 1024,
+    "split": {
+      "repo": {
+        "unique_train": 125,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 0,
+        "confirm_seen_in_train": 0,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      },
+      "instance": {
+        "unique_train": 174,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 0,
+        "confirm_seen_in_train": 0,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      }
+    },
+    "confirmation_overlap_with_137": {
+      "docs": 1,
+      "repos": 1
+    }
+  }
+}
