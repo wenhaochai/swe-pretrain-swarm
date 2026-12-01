@@ -1,0 +1,13 @@
+{
+  "issue": "1ae9219",
+  "parent": "sr-54/full-role-setup@721aa19",
+  "status": "completed CPU fit and save comparison; no official submission",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "matched_fitted_tokenizer_sha256": "cd3e052a6327c397098a8a418c6d8b44711607f2f1f3d5a259ff7d9db542c414",
+  "wall_medians_serial_parallel_s": [136.2800, 123.3915],
+  "process_cpu_medians_serial_parallel_s": [18.3657, 19.5248],
+  "median_paired_wall_ratio": 1.3232,
+  "parallel_wins_of_four": 3,
+  "notes": "All eight fitted files matched. High wall variance; parallel arm consumed more CPU in each pair. No fork-safety, full setup, H100 or score result. Staged recipe unchanged."
+}
