@@ -1,0 +1,11 @@
+{
+  "group": "A",
+  "setup": "CPU matched-token screen for 15m recipe",
+  "registration": "a670bf0",
+  "builds_on": ["sr-52/qwen15-parallel@34317ac", "sr-45/parallel-rotary@25dd68d"],
+  "results": "End of 128 T1024 updates, D64 L3 parallel full rotary, identical input crops and sampled MTP targets: first-value minus control BPB -0.00001946 (12/16 improved) and +0.00000464 (8/16 improved). Both missed 0.002 gain; all four fitted layer gates remained below 0.012 in absolute magnitude. Unmodified control scores reproduced exactly. Zero-gate initialization reproduced hidden states and loss exactly; all gates got finite nonzero initial gradients; suffix perturbation and interleaved replay checks passed on fitted weights. No support for this zero-initialized scalar-gate version at this depth/budget. Not an ablation of all cross-layer value mixing or evidence about 32K Dev.",
+  "status": "cpu_only_no_gpu_archive",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null
+}
