@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "bb62dd48757f5591406a2530d68cc97c38384bb412650155bbfdfe1858b51af2",
+  "dev_bpb": null,
+  "status": "ready ([B][15m] <=900s 8-arm simultaneous multi-pass factorial screen, ~4.5-5.5 passes in ~802s)",
+  "target_bucket": "900s",
+  "builds_on": [
+    "sr-29/exp03-b15m-b29abc@1d4b3502",
+    "sr-30/exp01-abl-noptr-900s@e5315ca0"
+  ],
+  "architecture": "8-Arm Simultaneous Multi-Pass Factorial Screen: 8x independent 1-GPU 12L Hybrid Copy-GAU+SwiGLU (D=768, mlp=1536, L=12, H=12, KV=12, hd=64, rope_dim=32, 3 global 32K copy layers, 148.7M params) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0)",
+  "new": "Simultaneous 8-arm factorial + synergy Group B multi-pass screen (--screen_8arm 1, --screen_sub_toks 58000000 -> ~4.5-5.5 passes inside 15m) evaluating r0_ctrl, r1_b29c_orph, r2_b29c_full, r3_b29a_win, r4_b29b_pps, r5_b29ac_hyg, r6_b29abc_std, and r7_b29abc_mp with 100% identical model/seed/FLOPs, logging seen-train vs unseen-repo BPB (synth/copy split) at BOTH exact equal steps/tokens (--step_milestones 800,1600,2400,3200 = 52.4M/104.9M/157.3M/209.7M toks) AND equal wall time (~802s post-Hyperball-SWA), then saving the winning arm checkpoint for official Dev AgenticBPB scoring.",
+  "notes": "Verified 2-rank DDP smoke + equal-step/equal-token milestones + 5-arm Hyperball SWA + all_gather_object leaderboard + official nanotb.score --stateless (roundtrip=true, offsets=true, causal_max_diff=0.0, stateless_max_diff=0.0)."
+}
