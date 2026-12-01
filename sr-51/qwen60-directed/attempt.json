@@ -1,0 +1,30 @@
+{
+  "group": "A",
+  "setup": "60m",
+  "issue": "f3d8f76",
+  "status": "prepared-not-submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": "9b30506da3973a1a078741172c24369f0fedfea4afd2165fdd48d64049dc2712",
+  "archive_bytes": 12798,
+  "seed": 0,
+  "worker_cutoff_s": 3250,
+  "target_total_s": 3600,
+  "cpu_smoke": {
+    "steps": 64,
+    "input_tokens": 16384,
+    "swa_steps": [
+      52,
+      56,
+      59,
+      63,
+      64
+    ],
+    "held_train_argument_bpb": 4.384652537194109,
+    "context": 128,
+    "layers": 12,
+    "dim": 64
+  },
+  "notes": "Package only recipe/. Joint scale, coverage and duration experiment, not a one-variable ablation against the 15m model. Wait for job 0; check judge scoring time before selecting a reserve. No H100 test yet."
+}

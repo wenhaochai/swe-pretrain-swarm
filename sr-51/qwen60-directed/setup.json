@@ -1,0 +1,49 @@
+{
+  "description": "One CPU process, rank 0 of 8 for sharding. Seed 0. Wall times do not include GPU preflight, NCCL, saving or scoring. RSS includes memory-mapped input and diagnostic row copies.",
+  "affinity": [
+    64,
+    65,
+    66,
+    67
+  ],
+  "rayon_threads": 4,
+  "torch_threads": 1,
+  "arms": [
+    {
+      "seed": 0,
+      "cap": 8388608,
+      "dim": 512,
+      "rank": 32,
+      "vocab": 32768,
+      "segments": 222,
+      "ids": 8271098,
+      "sampled_pairs": 4194304,
+      "changed_input_output_rows": [
+        22700,
+        22700
+      ],
+      "load_and_fit_s": 3.4541761000000406,
+      "shard_s": 2.0754729799991765,
+      "count_and_install_cpu_s": 0.41793601400058833,
+      "peak_rss_kib": 1015112
+    },
+    {
+      "seed": 0,
+      "cap": 41943040,
+      "dim": 768,
+      "rank": 48,
+      "vocab": 32768,
+      "segments": 1080,
+      "ids": 41463979,
+      "sampled_pairs": 4194304,
+      "changed_input_output_rows": [
+        24541,
+        24539
+      ],
+      "load_and_fit_s": 3.319319911999628,
+      "shard_s": 9.666978999999628,
+      "count_and_install_cpu_s": 0.5976527760012686,
+      "peak_rss_kib": 1384052
+    }
+  ]
+}
