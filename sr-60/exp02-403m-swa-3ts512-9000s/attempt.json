@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "207257f4e602ef332bb15067703c4868fd1098b2bf7febb088f859ce0d4247d5",
+  "dev_bpb": 0.12385342845443445,
+  "dev_bpb_all": 0.2680083193971774,
+  "dev_bpb_reply": 0.2238243544960805,
+  "dev_bpb_tool_call": 0.1108249145852795,
+  "dev_bpb_tool_args": 0.12385342845443445,
+  "train_wall_seconds": 8512.90,
+  "score_seconds": 89.85,
+  "total_seconds": 8602.80,
+  "notes": "402.8M zero-pad 16L CopyGAU+SwiGLU (7.930B toks, 0.95M tok/s) + late Hyperball SWA [0.92..0.99] (-0.00296 holdout) + 3ts_512_bal_conj DynEval (-0.00702 holdout, 90s score, causal_max_diff=0.0). Diagnostic: unweighted wins_vs_static<0.60 gate accidentally rejected SessionPointer (static+ptr=0.14176, sh_c512_lo+ptr=0.14122 vs chosen 3ts_512 solo=0.14226), and active_sph bug made swiglu_3ts arms identical. Both fixed in exp03."
+}
