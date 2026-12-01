@@ -10,6 +10,11 @@ source = (recipe/'train.py').read_text()
 old = 'if 0 < args.max_steps <= 16 and args.seq_len < 8192:\n            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))'
 assert source.count(old)==2
 source = source.replace(old,'if args.seq_len == 256:\n            n_use = min(n_total, 96)')
+# Optional torch seed intervention leaves all explicit data, tokenizer and fit seeds alone.
+if '--torch-seed' in sys.argv:
+    i = sys.argv.index('--torch-seed'); init_seed = int(sys.argv[i+1]); del sys.argv[i:i+2]
+    assert source.count('torch.manual_seed(args.seed)') == 1
+    source = source.replace('torch.manual_seed(args.seed)',f'torch.manual_seed({init_seed})')
 out = Path(sys.argv[1]); assert not out.exists() or not any(out.iterdir())
 sys.argv = [str(recipe/'train.py'),'--data','/data','--out',str(out),'--seed','0','--max_steps','192','--seq_len','256','--batch','2','--layers','2','--hidden','64','--heads','4','--kv_heads','4','--mlp_dim','128','--target_vocab','1024','--tok_fit_docs','20','--tok_fit_slice_toks','512','--tok_fit_max_mb','1','--prog_3stage','0','--compile','0','--ctx_warmup','64','--window_schedule','128,-1','--ptr_steps','20','--log_every','32',*sys.argv[2:]]
 __file__ = str(recipe/'train.py')
