@@ -131,7 +131,7 @@ def parse_args():
     ap.add_argument("--b_use_v_res", type=int, default=1)
     ap.add_argument("--b_use_attn_gate", type=int, default=1)
     ap.add_argument("--b_use_smear", type=int, default=1)
-    ap.add_argument("--b_checkpoint_all", type=int, default=1)
+    ap.add_argument("--b_checkpoint_all", type=int, default=0, help="0=auto-probe uncheckpointed at Step-0 preflight (auto-enables ckpt if >62GB)")
     ap.add_argument("--b_muon_lr", type=float, default=0.006)
     ap.add_argument("--b_adam_lr", type=float, default=0.0025)
 
@@ -1805,8 +1805,8 @@ def main():
         checkpoint_all=bool(args.b_checkpoint_all),
     )
 
-    # Step-0 Member B CUDA preflight before spending 3h on Member A (KNOWN_FAILURES #7)
-    if args.member == "both" and args.preflight_b and use_cuda and (not smoke_mode):
+    # Step-0 Member B CUDA preflight (KNOWN_FAILURES #7: verifies VRAM & auto-enables ckpt if >62GB)
+    if args.member in ("B", "both") and args.preflight_b and use_cuda and (not smoke_mode):
         eff_B = max(world, int(args.batch))
         run_member_b_preflight(cfg_b, eff_B // world, args.seq_len, args.ce_chunk, device, log, world=world)
         if use_ddp:
