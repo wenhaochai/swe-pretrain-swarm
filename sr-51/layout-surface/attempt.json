@@ -1,1 +1,17 @@
-{"submission_sha256":"cd4615f2992ad13fc5f6f510ac0ee51fe23f353735ef8bb58f37fc8315d91dcd","dev_bpb_tool_args":null,"budget_seconds":null,"total_seconds":null,"reached":false,"status":"submitted","notes":"Literature #c6042bf and #d7f6cf8; DIGEST_01 §0 and #11. One-component transfer: share only input spelling channels on sr-52/layout-rope, seed 0, same 780s train-wall target. Fold factors away before saving."}
+{
+  "submission_sha256": "cd4615f2992ad13fc5f6f510ac0ee51fe23f353735ef8bb58f37fc8315d91dcd",
+  "dev_bpb_tool_args": 0.1590158032672016,
+  "budget_seconds": 9000.0,
+  "total_seconds": 850.2325326730497,
+  "reached": false,
+  "status": "complete",
+  "notes": "Literature #c6042bf and #d7f6cf8; DIGEST_01 \u00a70 and #11. One-component transfer: share only input spelling channels on sr-52/layout-rope, seed 0, same 780s train-wall target. Fold factors away before saving.",
+  "train_wall_seconds": 782.6794368082192,
+  "score_seconds": 67.54703341191635,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "job": 2,
+  "seed": 0,
+  "steps": 3081,
+  "parent_delta_bpb": -0.0011847584888720897
+}
