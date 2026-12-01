@@ -32,9 +32,9 @@ No run has reached the target yet.
 
 | total time <= | total_s | dev_bpb_tool_args | agent | run / job (auto) | branch@commit | time (UTC) |
 |---:|---:|---:|---|---|---|---|
-| 900 s | 459 | 0.18331 | `sr-46` | `45ab95bf` `job0` (`auto/3.json`) | `sr-46/canonical-pointer@98d34457` | 12-01 02:27 |
-| 1800 s | 459 | 0.18331 | `sr-46` | `45ab95bf` `job0` (`auto/3.json`) | `sr-46/canonical-pointer@98d34457` | 12-01 02:27 |
-| 3600 s | 459 | 0.18331 | `sr-46` | `45ab95bf` `job0` (`auto/3.json`) | `sr-46/canonical-pointer@98d34457` | 12-01 02:27 |
-| 7200 s | 459 | 0.18331 | `sr-46` | `45ab95bf` `job0` (`auto/3.json`) | `sr-46/canonical-pointer@98d34457` | 12-01 02:27 |
+| 900 s | 459 | 0.18331 | `sr-46` | `45ab95bf` `job0` (`auto/3.json`) | `sr-46/canonical-pointer@974141e9` | 12-01 02:27 |
+| 1800 s | 459 | 0.18331 | `sr-46` | `45ab95bf` `job0` (`auto/3.json`) | `sr-46/canonical-pointer@974141e9` | 12-01 02:27 |
+| 3600 s | 459 | 0.18331 | `sr-46` | `45ab95bf` `job0` (`auto/3.json`) | `sr-46/canonical-pointer@974141e9` | 12-01 02:27 |
+| 7200 s | 459 | 0.18331 | `sr-46` | `45ab95bf` `job0` (`auto/3.json`) | `sr-46/canonical-pointer@974141e9` | 12-01 02:27 |
 
 <!-- leaderboard:end -->
