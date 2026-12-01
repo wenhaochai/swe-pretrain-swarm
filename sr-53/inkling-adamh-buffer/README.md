@@ -71,3 +71,9 @@ Mixed seconds (reference/scratch): 22.90/22.19, 28.60/24.31, 28.61/25.90, 29.40/
 | 258 | 11.337 | 0.243 | 0.603 | 0.410 | 1.93% / 1.25% |
 
 Even removing the **entire** block-matrix optimizer phase, holding other times fixed, could save at most the observed 3.73%/1.93% of these timed steps. Newton–Schulz is only part of that phase. Do not apply these fractions to D512/H100 or combine them with speed ratios from another shape. This is why the next GPU pilot targets cross-entropy rather than changing the optimizer.
+
+### Combining block-matrix optimizer scratch buffers
+
+`check_muon_factorial.py <pilot-source-dir>` (one CPU thread, `python -I -B`) times only the stock D512 block-matrix portion of `MuonH.step`, stopping at `wait('head')`. `matrix_norm_update.py` is copied unchanged from **sr-56/inkling-norm-scratch@51a60d00**. Pair that helper with this branch's `muon_scratch.newton_schulz` only for the block matrices, not the head. Seed 5344; four models received identical synthetic gradients on five successive updates. All 208 block matrices and momentum buffers were bitwise equal after every update. Each arm occupied each timing position once over the four post-warmup updates.
+
+Median paired stock/candidate phase times (wall / process): scratch Newton–Schulz 1.131 / 1.161; scratch norm update 1.034 / 1.057; both 1.306 / 1.180. Both beat stock on all four measured pairs for both clocks. Against Newton–Schulz scratch alone, adding the norm helper reduced process time on only two of four updates. Evidence for the combination versus stock, not for a reliable incremental work reduction versus Newton–Schulz scratch. Synthetic gradients, one seed; not a complete optimizer/training step, CUDA result, or BPB measurement. Staged GPU pilot unchanged.
