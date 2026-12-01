@@ -1,5 +1,5 @@
 {
-  "status": "Passed 384-update TRAIN gate; longer CPU comparison next; not submitted",
+  "status": "Passed 384- and 1536-update TRAIN comparisons; ready for GPU screen when slot frees; not submitted",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "submission_sha256": "9a2843bb19ca9a37c050e554f9a319dd92cd54ab507956cad5dfb808b1537d18",
@@ -13,5 +13,6 @@
     "interleaved_window_reset": true,
     "ddp_ranks": 2,
     "ddp_max_abs_bias_error": 2.4015083344153254e-07
-  }
+  },
+  "horizon_results": "results1536.json"
 }
