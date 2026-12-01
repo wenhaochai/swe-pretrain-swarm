@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU training diagnostic","issue":"73c6164","submission_sha256":null,"dev_bpb":null,"notes":"Compare dynamic versus 2 sigmoid(8s) scalar gain per block 2–8. Two seeds, 384 updates, D128/H2/T128. Reproduce historical dynamic control and score same paired held TRAIN targets. No GPU recipe change."}
