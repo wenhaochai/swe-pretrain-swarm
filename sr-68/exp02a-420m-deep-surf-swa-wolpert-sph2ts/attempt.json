@@ -1,8 +1,18 @@
 {
   "submission_sha256": "d94e66b800738a46244ae5f5fb40a0d3bf4faca911e8b98fb7a1c31107f8e5d6",
   "job": 1,
-  "status": "queued",
+  "status": "completed",
   "test_time_adaptation": true,
   "target_train_wall": 8450,
-  "notes": "exp02a (default 2.5h / 9000s slot, omitting seconds in budget.json): 419.61M Deep (24L, D=1024, H=16, KV=16, mlp=2048, pad=0, lr_mult=0.85) Hybrid Copy-GAU+SwiGLU + SurfaceEmbed (sr-54) + multi-epoch regularization (drop_p=0.04, embed_wd=0.01) + widened coverage (tier_a=0.88, res0=0.35, dup=0.30, sr-36) + scale-invariant Tight Cooldown SWA (swa_start=0.92, 12 snaps, exact Frobenius-sphere reprojection, holdout-gated) + Wolpert 2-stage OOS PointerV2 (96 unseen docs) + Analytical Per-Row Spherical Tangent 2TS Krause-RMS SwiGLU/Head TTT (eliminates 13x vocab-sparsity dilution, calibrated on 24 unseen-repo docs with chunk=256/512/1024). Stage-1 of 2-stage roadmap toward <=0.100 BPB (Stage-2 exp02b: 6h K=2 heterogeneous 420M Deep + 482.5M Wide calibrated probability-space ensemble). Literature: #52c569f (DIGEST_01.md: Muennighoff 2023, Xue 2023, Kim 2025, Vegesna 2026, Merity 2016, Khandelwal 2019, Krause 2017/2019, Gloeckle 2024)."
+  "notes": "exp02a (default 2.5h / 9000s slot, omitting seconds in budget.json): 419.61M Deep (24L, D=1024, H=16, KV=16, mlp=2048, pad=0, lr_mult=0.85) Hybrid Copy-GAU+SwiGLU + SurfaceEmbed (sr-54) + multi-epoch regularization (drop_p=0.04, embed_wd=0.01) + widened coverage (tier_a=0.88, res0=0.35, dup=0.30, sr-36) + scale-invariant Tight Cooldown SWA (swa_start=0.92, 12 snaps, exact Frobenius-sphere reprojection, holdout-gated) + Wolpert 2-stage OOS PointerV2 (96 unseen docs) + Analytical Per-Row Spherical Tangent 2TS Krause-RMS SwiGLU/Head TTT (eliminates 13x vocab-sparsity dilution, calibrated on 24 unseen-repo docs with chunk=256/512/1024). Stage-1 of 2-stage roadmap toward <=0.100 BPB (Stage-2 exp02b: 6h K=2 heterogeneous 420M Deep + 482.5M Wide calibrated probability-space ensemble). Literature: #52c569f (DIGEST_01.md: Muennighoff 2023, Xue 2023, Kim 2025, Vegesna 2026, Merity 2016, Khandelwal 2019, Krause 2017/2019, Gloeckle 2024).",
+  "dev_bpb_tool_args": 0.120465,
+  "dev_bpb": 0.121134,
+  "dev_bpb_tool_call": 0.10733,
+  "dev_bpb_reply": 0.22161,
+  "dev_bpb_all": 0.26328,
+  "total_seconds": 8642.67,
+  "train_wall": 8484.75,
+  "score_seconds": 157.88,
+  "result_commit": "9311f60",
+  "finding_issue": "#8febbc2"
 }
