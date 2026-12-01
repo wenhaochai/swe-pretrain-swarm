@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "c4dba967b23cfc4d5d6ad66476601b74eab3e12fd7dd97b1a43eea588c1af574",
+  "dev_bpb": null,
+  "notes": "[B][6h] Pure-static 6-hour push toward <=0.100 (budget.json: 21600s, test_time_adaptation=false, target_train_wall=20940s): 1,363.60M (K=2 x 681.80M, 24L x 1280D x 3072M, H=20, 100% zero-padded 48/72/96 ZeRO-1 NorMuonH buckets, ~55.3GB/85GB HBM) Frechet-Hoeffding Antithetic Multi-Epoch Bayesian Log-Prob Ensemble (u_shift=0.5, antithetic 32K sliding windows, complementary window schedules, ~2.5 passes/member) + wide-coverage curation (tier_a_frac=0.82, repo_alpha=0.50, res0_rel=0.38, dup_rel=0.30, tok_fit_docs=4000, meta_timeout_s=1200s) + Folded SurfaceEmb + Annealed Blank-Noising + Lag-Free Spherical BEMA/Final-Tight-SWA per member + unseen-repo temperature-calibrated logsumexp pooling. Literature: Muennighoff et al. 2023 (arXiv:2305.16264); Goyal et al. 2024 (arXiv:2404.07177); Hernandez et al. 2022 (arXiv:2205.10487); Ren et al. 2026 HyperP; Xin 2026 (arXiv:2611.02529); Block & Zhang 2025 BEMA (arXiv:2508.00180); DIGEST_01 & DIGEST_02 (#ece0118)."
+}
