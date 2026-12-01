@@ -1,10 +1,12 @@
 {
-  "status": "Passed initial paired TRAIN screen; second fitting corpus to test replication; not submitted",
+  "status": "Replicated on disjoint fitting corpus; candidate for official comparison against fixed-bias parent; not submitted",
   "job": null,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "submission_sha256": "644abd8c5e27701009ef67d0c439a34e665d7d02a55de129288ccd9a9a665201",
   "notes": "Builds-on: sr-50/qwen-unigram-head@ed6c6857. Literature/ablation issue a007eb2, Bengio et al. (2003). Only change: zero the contextual readout matrix after normal allocation, leaving other RNG draws and the runtime train-fitted fixed bias unchanged.",
   "train_results": "results.json",
-  "paired_run_checks": "checks.json"
+  "paired_run_checks": "checks.json",
+  "altfit_results": "altfit_results.json",
+  "altfit_checks": "altfit_checks.json"
 }
