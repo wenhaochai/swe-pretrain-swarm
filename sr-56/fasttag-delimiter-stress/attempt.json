@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; frozen-candidate CPU differential test only",
+  "notes": "Builds-on: sr-56/fasttag-900@ce8d0e0b and sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159. #ce63775. All 8640 constructed slice comparisons matched. No training or scoring in this check."
+}
