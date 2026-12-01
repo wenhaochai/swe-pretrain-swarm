@@ -1,0 +1,73 @@
+{
+  "status": "CPU scoring helper; no submission",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "source": "/opt/start/arch/inkling_2_mini/model.py",
+  "source_sha256": "e16d52665fa9e535025945dcc10e82c0b7e0216d7928faf3a431b7d26682e0bf",
+  "issue": "027341c",
+  "notes": "Two independent CPU processes, D64/T129/V32768, two docs, nonuniform queries. Timed through both dense heads, no probability blend, no judge, H100 or dev. Reference uses same one-time head weight cast. Both per-depth outputs and tested prefixes bit-identical. Keep immutable caller state; no cross-call reuse.",
+  "runs": [
+    {
+      "shape": [
+        129,
+        32768
+      ],
+      "median_ms": {
+        "p5": 154.67072099909274,
+        "separate": 259.7706369997468,
+        "shared": 189.25364000006084
+      },
+      "times": {
+        "p5": [
+          0.1559068850001495,
+          0.15541305699844088,
+          0.15078794500004733,
+          0.1539283849997446
+        ],
+        "separate": [
+          0.2596561169993947,
+          0.2614171280001756,
+          0.25688622999950894,
+          0.25988515700009884
+        ],
+        "shared": [
+          0.1892677449995972,
+          0.19017258200074139,
+          0.18923953500052448,
+          0.1887002579987893
+        ]
+      }
+    },
+    {
+      "shape": [
+        129,
+        32768
+      ],
+      "median_ms": {
+        "p5": 157.83970200027397,
+        "separate": 265.33312250012386,
+        "shared": 193.47837599980267
+      },
+      "times": {
+        "p5": [
+          0.15668032000030507,
+          0.15899908400024287,
+          0.15477726700009953,
+          0.15911159900133498
+        ],
+        "separate": [
+          0.26377198900081567,
+          0.26710193699909723,
+          0.2633775640006206,
+          0.26689425599943206
+        ],
+        "shared": [
+          0.19401489299889363,
+          0.19405079100033618,
+          0.19256667599984212,
+          0.1929418590007117
+        ]
+      }
+    }
+  ]
+}
