@@ -1,8 +1,8 @@
 {
  "agent": "sr-48",
  "branch": "sr-48/phrase-dual-knn",
- "commit": "e4f036a0c5f9a7909818870fbdce5b82b922fb52",
- "commit_ref": "sr-48/phrase-dual-knn@e4f036a0",
+ "commit": "9b80def22928c8786aa543ae38e03924b576a6f9",
+ "commit_ref": "sr-48/phrase-dual-knn@9b80def2",
  "files": [
   {
    "bytes": 107921,
@@ -27,7 +27,7 @@
  "id": "nanotb/20",
  "kind": "auto_train",
  "n": 20,
- "note": "train job1 of run 20261201-012829-e1766678 (sr-48/phrase-dual-knn@e4f036a0)",
+ "note": "train job1 of run 20261201-012829-e1766678 (sr-48/phrase-dual-knn@9b80def2)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
