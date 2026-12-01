@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "0428fae370f840bc6b5df07eddadf3316734c6a33120d55219c6738558f4c354",
+  "job": 2,
+  "status": "queued",
+  "target_bucket": "> 7200 s (default 2.5h / 9000s slot)",
+  "notes": "402.77M zero-pad Wide-16L 4x-SwiGLU (16L x 1024D x 4096, 16H/16KVH, 0/144 Muon shard pad, 100% Triton BLOCK_D=1024, 4 global layers [1024,2048,4096,-1], target_train_wall=8200s, max_b_local=1, ce_chunk=8192) + compile-away disjoint SurfaceEmb (sr-51) + cooldown dropout annealing + exact Hyperball Frobenius-sphere-retracted SWA (sr-30/sr-42) + 10-arm chunk=256/512 clean 2TS/3TS/Last-SwiGLU TTA + 480-step pre-cached 5-ch 10-order <eos>-isolated Unseen-Repo SessionPointer (d_ptr=96, fixing Job 1's 96-step undertraining, with paired train_ctrl ablation) + t1+t2+t3 RenderCopy. Literature: DIGEST_01.md (Merity 2016, Krause 2018, Izmailov 2018, Hagele 2024, Muennighoff 2023)."
+}
