@@ -32,9 +32,9 @@ def prepare(data_dir, work_dir, subsets=(8, 4), n_heldout=128, n_seen=0, head_by
     metas = []
     cands = []
     seen = []
-    with gzip.open(os.path.join(train, "sessions.jsonl.gz"), "rt", encoding="utf-8") as f:
+    with gzip.open(os.path.join(train, "sessions.jsonl.gz"), "rb") as f:   # bytes: only the head of a line is decoded
         for i, line in enumerate(f):
-            head = line[:head_bytes]
+            head = line[:head_bytes].decode("utf-8", "ignore")
             m = RE_REPO.search(head) or RE_REPO2.search(head)
             repo = m.group(1) if m else f"__row{i}"
             r = RE_RES.search(head)
@@ -80,16 +80,16 @@ def prepare(data_dir, work_dir, subsets=(8, 4), n_heldout=128, n_seen=0, head_by
                         "repos": len({metas[i]["repo"] for i in idx})}
     cands.sort(key=lambda x: x[0])
     hp = os.path.join(work_dir, "heldout.jsonl.gz")
-    with gzip.open(hp, "wt", encoding="utf-8", compresslevel=1) as g:
+    with gzip.open(hp, "wb", compresslevel=1) as g:
         for _, line in cands[:n_heldout]:
-            g.write(line if line.endswith("\n") else line + "\n")
+            g.write(line if line.endswith(b"\n") else line + b"\n")
     out["heldout"] = {"path": hp, "sessions": min(n_heldout, len(cands))}
     if n_seen:
         seen.sort(key=lambda x: x[0])
         sp = os.path.join(work_dir, "seen.jsonl.gz")
-        with gzip.open(sp, "wt", encoding="utf-8", compresslevel=1) as g:
+        with gzip.open(sp, "wb", compresslevel=1) as g:
             for _, line in seen[:n_seen]:
-                g.write(line if line.endswith("\n") else line + "\n")
+                g.write(line if line.endswith(b"\n") else line + b"\n")
         out["seen"] = {"path": sp, "sessions": min(n_seen, len(seen))}
     return out
 

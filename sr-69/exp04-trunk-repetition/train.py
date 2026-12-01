@@ -2,12 +2,13 @@
 
 8 single-GPU trainings of the owner's /opt/start/arch trainers (arch/ink = inkling_2_mini, arch/qwen = qwen3; 154M,
 Marin tokenizer, MuonH), one arm per GPU, on repo-disjoint subsets of /data/train (proxy_prep: s32 ~1/32 of the repos,
-s8, s4; nested). Every arm trains the same number of tokens: each times lr-0 warm-up steps and all agree on
-steps = min over arms of (TRAIN_S / step time). Each arm is scored with nanotb.score (32K windows, tool-argument BPB) on
-128 resolved sessions from repos in no subset (held-out) and 64 resolved sessions of s32 (seen by every arm).
+s8, s4; nested). Every arm trains for the same clocked time TRAIN_S (no step barrier, so all 8 GPUs stay busy; owner
+22:40 UTC), so the faster trunk sees more steps/epochs; the table reports steps and epochs per arm. Each arm is scored
+with nanotb.score (32K windows, tool-argument BPB) on 128 resolved sessions from repos in no subset (held-out) and 64
+resolved sessions of s32 (seen by every arm).
 
 Arm 0's model is copied to --out so the judge scores something; its dev number is not the point of this job.
-Sized for the 1-hour setup (owner 20:00 UTC): ~90 s prep + compile/calibration + TRAIN_S + held-out eval + dev score <= 3600 s.
+Sized for the 1-hour setup (owner 20:00 UTC): ~3 min prep + compile + TRAIN_S + held-out eval + dev score <= 3600 s.
 """
 import argparse
 import glob
@@ -21,7 +22,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 TRAIN_S = 2600.0      # clocked train seconds per arm (NANOTB_TRAIN_SECONDS of the arm; also the step calibration budget)
-CAL_STEPS = 12        # timed lr-0 warm-up steps per arm
+CAL_STEPS = 0         # timed lr-0 warm-up steps per arm; 0 = no step agreement (equal time per arm)
 ARMS = [              # (name, code dir, subset, config override, seed)
     ("a0_ink_s32", "ink", "s32", {}, 0),
     ("a1_qwen_s32", "qwen", "s32", {}, 0),
@@ -171,8 +172,9 @@ def main():
         for r in rows:
             h, s, sm = r.get("heldout", {}), r.get("seen", {}), r.get("summary", {})
             ha, sa = h.get("bpb_tool_args", float("nan")), s.get("bpb_tool_args", float("nan"))
+            ep = (sm.get("steps") or 0) * 2 * 32768 / info.get(r.get("subset"), {}).get("marin_tokens", float("nan"))
             print(f"[px] {r['arm']:<18} {r.get('subset', '?'):<4} heldout={ha:.5f} seen={sa:.5f} gap={ha - sa:.5f} "
-                  f"heldout_bpb={h.get('bpb', float('nan')):.5f} steps={sm.get('steps')} "
+                  f"heldout_bpb={h.get('bpb', float('nan')):.5f} steps={sm.get('steps')} epochs={ep:.2f} "
                   f"train_s={sm.get('train_seconds', float('nan')):.0f} wall={r.get('train_wall')} rc={r.get('rc')}",
                   flush=True)
         src = os.path.join(args.out, "arms", ARMS[0][0])
