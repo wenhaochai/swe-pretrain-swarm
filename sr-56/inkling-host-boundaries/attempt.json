@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; CPU sparse-loader benchmark only",
+  "notes": "Builds-on: owner Inkling-2 Mini and sr-56/inkling-dense-local-loader@0b399bd7 fixture. #6f01dc9. Exact boundary computation on host array, no meaningful full-producer improvement. Frozen fasttag archive unchanged."
+}
