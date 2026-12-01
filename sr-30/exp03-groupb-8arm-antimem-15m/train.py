@@ -577,6 +577,21 @@ class SourceDecoder:
         self.eot_id = spec_s.get("<|eot_id|>", None)
         self.added_contents = [t["content"] for t in added]
         self.ws_tok_ids = tuple(sorted({i for i, b in enumerate(pb) if b in (b"/workspace", b"workspace")}))
+        # Group D (sr-54/decoder-corpus): exact PyArrow PackedBytes gather for full-session decode_body
+        self._packed_table = None
+        try:
+            import itertools
+            import pyarrow as pa
+            import pyarrow.compute as pc
+
+            offs_b = np.fromiter(itertools.accumulate(map(len, pb), initial=0), dtype=np.int64)
+            self._packed_pa = pa
+            self._packed_pc = pc
+            self._packed_table = pa.Array.from_buffers(
+                pa.large_binary(), len(pb), [None, pa.py_buffer(offs_b), pa.py_buffer(b"".join(pb))]
+            )
+        except Exception:
+            self._packed_table = None
 
     def decode_body(self, toks, slo: int, shi: int):
         has_bos = (shi > slo) and (int(toks[slo]) == self.bos_id)
@@ -585,6 +600,14 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
+        if self._packed_table is not None and (hi - lo) >= 64:
+            idx = np.ascontiguousarray(toks[lo:hi], dtype=np.uint32)
+            pa = self._packed_pa
+            keys = pa.Array.from_buffers(pa.uint32(), len(idx), [None, pa.py_buffer(idx)])
+            values = self._packed_pc.take(self._packed_table, keys, boundscheck=True)
+            _, offsets, data = values.buffers()
+            end = int(np.frombuffer(offsets, dtype=np.int64, count=len(idx) + 1)[-1])
+            return str(memoryview(data)[:end], "utf-8", "replace"), has_bos, has_eos
         raw_b = b"".join(self.pb_arr[toks[lo:hi]].tolist())
         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
 
@@ -3643,7 +3666,7 @@ def _run_main():
 
         # Initialize CUDA + NCCL AFTER forked CPU workers have cleanly exited
         if use_ddp:
-            _pg_timeout = datetime.timedelta(seconds=900)
+            _pg_timeout = datetime.timedelta(seconds=180)
             if torch.cuda.is_available():
                 local_rank = int(os.environ["LOCAL_RANK"])
                 torch.cuda.set_device(local_rank)
@@ -3704,11 +3727,11 @@ def _run_main():
         def _slice_raw_meta(raw_m):
             if raw_m is None:
                 return None
-            if len(doc_indices) != len(src_offs):
-                res_full, repos_full, insts_full = raw_m
-                idx_np = np.asarray(doc_indices, dtype=np.int64)
-                return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
-            return raw_m
+            res_full, repos_full, insts_full = raw_m
+            idx_np = np.asarray(doc_indices, dtype=np.int64)
+            if len(idx_np) == len(res_full) and np.array_equal(idx_np, np.arange(len(res_full), dtype=np.int64)):
+                return raw_m
+            return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
 
         if rank == 0:
             shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
@@ -4543,68 +4566,71 @@ def _run_main():
         ema_info = {"enabled": bool(args.ema_enable or args.swa_enable), "mode": "raw"}
         screen_val_cand_r0 = sorted(int(x) for x in (retok_stats.get("screen_val_local") or [])) if rank == 0 else []
 
-        def _try_meta_hotswap(wait_s: float = 0.20):
+        def _try_meta_hotswap(wait_s: float = 0.20, update_loader_plan: bool = True):
             nonlocal meta_pending, ptr_fit_docs, val_eval_docs, seen_train_docs, train_excl_set
             nonlocal active_train_tokens, p_inc, repo_ids, sel_stats, meta_s, meta_err
             nonlocal val_curve_docs, seen_curve_docs, holdout_texts
             if not meta_pending:
                 return False
             if rank == 0:
-                raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=wait_s, force_kill=False)
-                still_running = (meta_err2 == "running")
-                if raw_m2 is not None:
-                    act_m2 = _slice_raw_meta(raw_m2)
-                    if screen_val_cand_r0:
-                        fit2 = []
-                        cand_v2 = sorted(screen_val_cand_r0, key=lambda d: (int(offs[d, 1] - offs[d, 0]), d))
-                        r1_v2 = [d for d in cand_v2 if int(act_m2[0][d]) == 1]
-                        src_v2 = r1_v2 if len(r1_v2) >= max(4, k_val_eval // 2) else [d for d in cand_v2 if int(act_m2[0][d]) != 0]
-                        if len(src_v2) > k_val_eval and k_val_eval > 0:
-                            q_v2 = np.linspace(0, len(src_v2) - 1, k_val_eval, dtype=np.int64)
-                            val2 = sorted(src_v2[int(p)] for p in q_v2)
+                try:
+                    raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=wait_s, force_kill=False)
+                    still_running = (meta_err2 == "running")
+                    if raw_m2 is not None:
+                        act_m2 = _slice_raw_meta(raw_m2)
+                        if screen_val_cand_r0:
+                            fit2 = []
+                            cand_v2 = sorted(screen_val_cand_r0, key=lambda d: (int(offs[d, 1] - offs[d, 0]), d))
+                            r1_v2 = [d for d in cand_v2 if int(act_m2[0][d]) == 1]
+                            src_v2 = r1_v2 if len(r1_v2) >= max(4, k_val_eval // 2) else [d for d in cand_v2 if int(act_m2[0][d]) != 0]
+                            if len(src_v2) > k_val_eval and k_val_eval > 0:
+                                q_v2 = np.linspace(0, len(src_v2) - 1, k_val_eval, dtype=np.int64)
+                                val2 = sorted(src_v2[int(p)] for p in q_v2)
+                            else:
+                                val2 = sorted(src_v2)
+                            val_phs2 = {int(prompt_hashes[d]) for d in cand_v2}
+                            val_rps2 = {act_m2[1][d] for d in cand_v2 if act_m2[1][d]}
+                            excl2 = set(cand_v2)
+                            for d_i in range(len(offs)):
+                                if d_i in excl2:
+                                    continue
+                                if (act_m2[1][d_i] and act_m2[1][d_i] in val_rps2) or (int(prompt_hashes[d_i]) in val_phs2):
+                                    excl2.add(d_i)
                         else:
-                            val2 = sorted(src_v2)
-                        val_phs2 = {int(prompt_hashes[d]) for d in cand_v2}
-                        val_rps2 = {act_m2[1][d] for d in cand_v2 if act_m2[1][d]}
-                        excl2 = set(cand_v2)
-                        for d_i in range(len(offs)):
-                            if d_i in excl2:
-                                continue
-                            if (act_m2[1][d_i] and act_m2[1][d_i] in val_rps2) or (int(prompt_hashes[d_i]) in val_phs2):
-                                excl2.add(d_i)
-                    else:
-                        fit2, val2, excl2 = split_and_guard_holdout_docs(
-                            offs, act_m2, prompt_hashes, k_ptr_fit, k_val_eval,
-                            args.seed, args.seq_len, prev_fit=ptr_fit_docs, prev_val=val_eval_docs,
+                            fit2, val2, excl2 = split_and_guard_holdout_docs(
+                                offs, act_m2, prompt_hashes, k_ptr_fit, k_val_eval,
+                                args.seed, args.seq_len, prev_fit=ptr_fit_docs, prev_val=val_eval_docs,
+                            )
+                        p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
+                            offs, act_m2, prompt_hashes, excl2,
+                            T=args.seq_len,
+                            one_win_per_sess=bool(args.one_win_per_sess),
+                            tier_a_frac=args.tier_a_frac,
+                            repo_alpha=args.repo_alpha,
+                            res0_rel=args.res0_rel,
+                            dup_rel=args.dup_rel,
                         )
-                    p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
-                        offs, act_m2, prompt_hashes, excl2,
-                        T=args.seq_len,
-                        one_win_per_sess=bool(args.one_win_per_sess),
-                        tier_a_frac=args.tier_a_frac,
-                        repo_alpha=args.repo_alpha,
-                        res0_rel=args.res0_rel,
-                        dup_rel=args.dup_rel,
-                    )
-                    seen2 = pick_seen_train_eval_docs(
-                        offs, act_m2, p_inc2, excl2, val2, k_seen_eval, args.seed, args.seq_len
-                    )
-                    doc_act2 = np.minimum((offs[:, 1] - offs[:, 0]).astype(np.float64), float(args.seq_len))
-                    act_toks2 = max(int(args.seq_len), int(round(float(np.sum(doc_act2 * p_inc2)))))
-                    sel_stats2["sub10_only"] = bool(getattr(args, "sub10_only", 0))
-                    sel_stats2["meta_hotswapped"] = True
-                    sel_stats2["n_ptr_fit"] = len(fit2)
-                    sel_stats2["n_val_eval"] = len(val2)
-                    sel_stats2["n_seen_eval"] = len(seen2)
-                    sel_stats2["active_train_tokens"] = int(act_toks2)
-                    hs_pkg = (
-                        "swapped", fit2, val2, seen2, sorted(excl2), int(act_toks2),
-                        p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2,
-                    )
-                elif still_running:
-                    hs_pkg = ("running", None, None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
-                else:
-                    hs_pkg = ("failed", None, None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                        seen2 = pick_seen_train_eval_docs(
+                            offs, act_m2, p_inc2, excl2, val2, k_seen_eval, args.seed, args.seq_len
+                        )
+                        doc_act2 = np.minimum((offs[:, 1] - offs[:, 0]).astype(np.float64), float(args.seq_len))
+                        act_toks2 = max(int(args.seq_len), int(round(float(np.sum(doc_act2 * p_inc2)))))
+                        sel_stats2["sub10_only"] = bool(getattr(args, "sub10_only", 0))
+                        sel_stats2["meta_hotswapped"] = True
+                        sel_stats2["n_ptr_fit"] = len(fit2)
+                        sel_stats2["n_val_eval"] = len(val2)
+                        sel_stats2["n_seen_eval"] = len(seen2)
+                        sel_stats2["active_train_tokens"] = int(act_toks2)
+                        hs_pkg = (
+                            "swapped", fit2, val2, seen2, sorted(excl2), int(act_toks2),
+                            p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2,
+                        )
+                    elif still_running:
+                        hs_pkg = ("running", None, None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                    else:
+                        hs_pkg = ("failed", None, None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                except Exception as exc:
+                    hs_pkg = ("failed", None, None, None, None, None, None, None, None, 0.0, f"exc:{exc!r}")
             else:
                 hs_pkg = None
             if use_ddp:
@@ -4614,18 +4640,22 @@ def _run_main():
             if hs_pkg[0] == "swapped":
                 meta_pending = False
                 (
-                    _, ptr_fit_docs, val_eval_docs, seen_train_docs, excl2_l, active_train_tokens,
-                    p_inc, repo_ids, sel_stats, meta_s, meta_err,
+                    _, ptr_fit_docs, val_eval_docs, seen_train_docs, excl2_l, act_toks2_new,
+                    p_inc2_new, repo_ids2_new, sel_stats, meta_s, meta_err,
                 ) = hs_pkg
-                train_excl_set = set(excl2_l)
                 val_curve_docs = val_eval_docs[::max(1, len(val_eval_docs) // 64)][:64] if val_eval_docs else []
                 seen_curve_docs = seen_train_docs[::max(1, len(seen_train_docs) // 64)][:64] if seen_train_docs else []
-                resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
-                epoch_cache.clear()
+                if update_loader_plan:
+                    active_train_tokens = act_toks2_new
+                    p_inc = p_inc2_new
+                    repo_ids = repo_ids2_new
+                    train_excl_set = set(excl2_l)
+                    resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
+                    epoch_cache.clear()
                 if args.dyn_eval or args.rc_enable:
                     holdout_texts = _decode_docs_from_toks(ctok, toks, offs, val_eval_docs)
                 if rank == 0:
-                    print(f"[meta_hotswap] meta_s={meta_s:.1f}s err={meta_err} sel={sel_stats}", flush=True)
+                    print(f"[meta_hotswap] meta_s={meta_s:.1f}s err={meta_err} upd_loader={update_loader_plan} sel={sel_stats}", flush=True)
                 return True
             if hs_pkg[0] == "failed":
                 meta_pending = False
@@ -4700,8 +4730,6 @@ def _run_main():
                 and total_tokens >= next_pass_milestone * active_train_tokens
                 and len(val_curve_docs) > 0
             ):
-                if meta_pending:
-                    _try_meta_hotswap(wait_s=0.05)
                 did_curve_eval = True
                 m_pass = int(total_tokens // active_train_tokens)
                 next_pass_milestone = m_pass + 1
@@ -4743,7 +4771,7 @@ def _run_main():
 
             if should_finalize_now:
                 if meta_pending:
-                    _try_meta_hotswap(wait_s=0.05)
+                    _try_meta_hotswap(wait_s=0.05, update_loader_plan=False)
                 model.set_dropout(0.0)
                 model.eval()
                 row_nu_raw = opt.sync_fp32_to_model(avg_mode="raw")

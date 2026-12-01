@@ -141,8 +141,14 @@ class CopyTikTok:
     def encode(self, text: str) -> list:
         return self._enc.encode(text, allowed_special=self._allowed_special, disallowed_special=())
 
-    def encode_np(self, text: str) -> np.ndarray:
-        return self._enc.encode_to_numpy(text, allowed_special=self._allowed_special, disallowed_special=())
+    def encode_np(self, text: str):
+        enc_np = getattr(self._enc, "encode_to_numpy", None)
+        if enc_np is not None:
+            try:
+                return enc_np(text, allowed_special=self._allowed_special, disallowed_special=())
+            except UnicodeEncodeError:
+                pass
+        return self._enc.encode(text, allowed_special=self._allowed_special, disallowed_special=())
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
         return self._enc.encode_batch(
