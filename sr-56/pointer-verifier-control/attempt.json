@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "d8f46444a4b094f6188b5f5befa71f026f0ea3e10193194d855d8a413c3d9b2f",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "seed": 0,
+  "status": "prepared",
+  "notes": "Builds-on: sr-56/pointer-verifier@bec9371. Issue #3fd7990, literature #22eab3c. Disable only final scoring alpha; identical training, 1200s setup+trunk target, calibration and audit. Two-step small-scale CPU training+save/reload and train-text forward passed. Full-size preflight unavailable locally (no GPU); identical training/architecture already completed successfully on 8 H100 in job 1."
+}
