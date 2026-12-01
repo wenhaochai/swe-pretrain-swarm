@@ -1,0 +1,257 @@
+"""Owner-sharded ZeRO-1 `ShardedMuonH` + `AdamH` + decoupled `wd_emb` `AdamW`,
+plus dual-window `{w10, w05} x {linear, sphere}` `SphereSWATracker`.
+"""
+import math
+import torch
+import torch.distributed as dist
+
+NS_COEFFS = (3.4445, -4.7750, 2.0315)
+
+
+def newton_schulz(G: torch.Tensor, steps: int = 5, eps: float = 1e-5) -> torch.Tensor:
+    """Batched zeropower_via_newtonschulz5, G [n, r, c] f32 with r <= c."""
+    X = G / (torch.linalg.matrix_norm(G, keepdim=True) + eps)
+    a, b, c = NS_COEFFS
+    for _ in range(steps):
+        A = X @ X.mT
+        B = b * A + c * (A @ A)
+        X = a * X + B @ X
+    return X
+
+
+def norm_preserving(P: torch.Tensor, U: torch.Tensor, lr: float) -> torch.Tensor:
+    """Frobenius-sphere norm-preserving update per matrix in stack P [n, r, c]."""
+    pn = torch.linalg.matrix_norm(P, keepdim=True)
+    un = torch.linalg.matrix_norm(U, keepdim=True).clamp(min=1e-10)
+    newp = P - lr * U * pn / un
+    return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * pn
+
+
+def clip_(grads: list[torch.Tensor], max_norm: float) -> torch.Tensor:
+    if not grads:
+        return torch.zeros(())
+    norm = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads)))
+    torch._foreach_mul_(grads, torch.clamp(max_norm / norm.clamp(min=1e-12), max=1.0))
+    return norm
+
+
+def _adamh(W, g, mu, nu, lr, b1, b2, bc1, bc2, eps):
+    mu.lerp_(g, 1.0 - b1)
+    nu.mul_(b2).addcmul_(g, g, value=1.0 - b2)
+    u = (mu / bc1) / ((nu / bc2).sqrt() + eps)
+    W.copy_(norm_preserving(W[None], u[None], lr)[0])
+
+
+_adamh_c = _adamh
+
+
+def compile_optim(**kw):
+    global _adamh_c
+    _adamh_c = torch.compile(_adamh, **kw)
+
+
+class ShardedMuonH:
+    """Mathematically equivalent owner-sharded ZeRO-1 `MuonH` + `AdamH` (lm_head) + `AdamW` (embed with `wd_emb` + 1D/3D).
+
+    For every shape bucket with `len(idx) >= world`, each rank owns `idx[rank::world]`, computes batched
+    Newton-Schulz + norm-preserving updates ONLY on its owned matrices (`world`x less NS compute and buffer VRAM),
+    and synchronizes updated weights via one shape-bucketed `dist.all_gather`.
+    """
+
+    def __init__(
+        self,
+        model,
+        extra_adam_params=None,
+        momentum: float = 0.95,
+        beta1: float = 0.9,
+        beta2: float = 0.98,
+        eps: float = 1e-20,
+        max_grad_norm: float = 1.0,
+        wd_emb: float = 0.05,
+        rank: int = 0,
+        world: int = 1,
+        use_ddp: bool = False,
+    ):
+        self.m = float(momentum)
+        self.b1 = float(beta1)
+        self.b2 = float(beta2)
+        self.eps = float(eps)
+        self.mgn = float(max_grad_norm)
+        self.rank = int(rank)
+        self.world = int(world)
+        self.use_ddp = bool(use_ddp and world > 1)
+
+        mats = [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
+        self.muon = mats
+        self.groups = {}
+        for i, p in enumerate(mats):
+            key = tuple(sorted(p.shape))
+            self.groups.setdefault(key, []).append(i)
+
+        # Determine which matrices this rank owns (ZeRO-1 sharded when bucket >= world, else replicated)
+        self.owned_mask = [False] * len(mats)
+        self.sharded_buckets = {}
+        for key, idx in self.groups.items():
+            if self.use_ddp and len(idx) >= self.world:
+                self.sharded_buckets[key] = True
+                for pos in range(self.rank, len(idx), self.world):
+                    self.owned_mask[idx[pos]] = True
+            else:
+                self.sharded_buckets[key] = False
+                for i in idx:
+                    self.owned_mask[i] = True
+
+        self.buf = [torch.zeros_like(p) if self.owned_mask[i] else None for i, p in enumerate(mats)]
+        self.owned_indices = [i for i, ok in enumerate(self.owned_mask) if ok]
+        self.owned_bufs = [self.buf[i] for i in self.owned_indices]
+
+        self.head = model.lm_head.weight
+        self.h_mu = torch.zeros_like(self.head)
+        self.h_nu = torch.zeros_like(self.head)
+        self.t = 0
+
+        non_2d = [p for p in model.parameters() if p.ndim != 2]
+        extra = list(extra_adam_params) if extra_adam_params else []
+        self.adam_params = [model.embed.weight] + non_2d + extra
+        n_model = sum(p.numel() for p in model.parameters())
+        assert sum(p.numel() for p in self.muon + [self.head, model.embed.weight] + non_2d) == n_model
+
+        param_groups = [
+            {"params": [model.embed.weight], "lr": 0.0, "weight_decay": float(wd_emb)},
+            {"params": non_2d + extra, "lr": 0.0, "weight_decay": 0.0},
+        ]
+        self.adam = torch.optim.AdamW(
+            param_groups,
+            lr=0.0,
+            betas=(self.b1, self.b2),
+            eps=self.eps,
+            fused=model.embed.weight.is_cuda,
+        )
+
+    @torch.no_grad()
+    def step(self, lr: float, adam_lr: float, wd_emb: float | None = None, wait=lambda group: None):
+        self.t += 1
+        stats = {}
+
+        # 1. MuonH (global grad clip -> owner-sharded Nesterov + Newton-Schulz + norm_preserving -> all_gather)
+        wait("muon")
+        g_all = [p.grad for p in self.muon]
+        stats["gnorm_muon"] = clip_(g_all, self.mgn)
+
+        g_owned = [g_all[i] for i in self.owned_indices]
+        if self.owned_bufs:
+            torch._foreach_mul_(self.owned_bufs, self.m)
+            torch._foreach_add_(self.owned_bufs, g_owned)
+            upd_owned = torch._foreach_add(g_owned, torch._foreach_mul(self.owned_bufs, self.m))
+            upd_map = {idx: u for idx, u in zip(self.owned_indices, upd_owned)}
+        else:
+            upd_map = {}
+
+        for key, idx in self.groups.items():
+            r, c = key
+            if self.sharded_buckets[key]:
+                K = len(idx)
+                k_max = (K + self.world - 1) // self.world
+                my_pos = list(range(self.rank, K, self.world))
+                my_idx = [idx[pos] for pos in my_pos]
+                ps = [self.muon[i] for i in my_idx]
+                tr = [p.shape[0] > p.shape[1] for p in ps]
+                U = torch.stack([upd_map[i].mT if t else upd_map[i] for i, t in zip(my_idx, tr)])
+                P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
+                newP_local = norm_preserving(P, newton_schulz(U), lr)
+
+                if len(my_idx) < k_max:
+                    pad = torch.zeros((k_max - len(my_idx), r, c), dtype=newP_local.dtype, device=newP_local.device)
+                    send = torch.cat([newP_local, pad], dim=0).contiguous()
+                else:
+                    send = newP_local.contiguous()
+
+                gathered = [torch.empty_like(send) for _ in range(self.world)]
+                dist.all_gather(gathered, send)
+                for rnk in range(self.world):
+                    r_pos = list(range(rnk, K, self.world))
+                    r_slice = gathered[rnk][:len(r_pos)].unbind(0)
+                    for pos, q in zip(r_pos, r_slice):
+                        p = self.muon[idx[pos]]
+                        p.copy_(q.mT if p.shape[0] > p.shape[1] else q)
+            else:
+                ps = [self.muon[i] for i in idx]
+                tr = [p.shape[0] > p.shape[1] for p in ps]
+                U = torch.stack([upd_map[i].mT if t else upd_map[i] for i, t in zip(idx, tr)])
+                P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
+                newP = norm_preserving(P, newton_schulz(U), lr)
+                for p, t, q in zip(ps, tr, newP.unbind(0)):
+                    p.copy_(q.mT if t else q)
+
+        # 2. AdamH on lm_head
+        wait("head")
+        gh = self.head.grad
+        stats["gnorm_head"] = clip_([gh], self.mgn)
+        _adamh_c(
+            self.head,
+            gh,
+            self.h_mu,
+            self.h_nu,
+            torch.tensor(lr, device=gh.device),
+            self.b1,
+            self.b2,
+            torch.tensor(1.0 - self.b1 ** self.t, device=gh.device),
+            torch.tensor(1.0 - self.b2 ** self.t, device=gh.device),
+            self.eps,
+        )
+
+        # 3. AdamW on embed (with wd_emb) + 1D/3D norms/scales/queries/sconvs + optional MTP params
+        wait("adam")
+        stats["gnorm_adam"] = clip_([p.grad for p in self.adam_params if p.grad is not None], self.mgn)
+        self.adam.param_groups[0]["lr"] = float(adam_lr)
+        if wd_emb is not None:
+            self.adam.param_groups[0]["weight_decay"] = float(wd_emb)
+        self.adam.param_groups[1]["lr"] = float(adam_lr)
+        self.adam.step()
+        return stats
+
+
+class SphereSWATracker:
+    """CPU-buffered snapshot ring for dual-window `{w10, w05} x {linear, Frobenius-sphere}` SWA."""
+
+    def __init__(self, max_snaps: int = 10):
+        self.max_snaps = max(1, int(max_snaps))
+        self.snaps: list[dict[str, torch.Tensor]] = []
+        self.target_norms: dict[str, float] = {}
+
+    @torch.no_grad()
+    def add_snapshot(self, model):
+        """Captures an inference-ready snapshot (with `surface_rows` algebraically folded on the copy)."""
+        snap = {}
+        rows = getattr(model, "surface_rows", None)
+        for k, v in model.state_dict().items():
+            t = v.detach().clone()
+            if k == "embed.weight" and rows is not None:
+                import lexical
+                lexical.fold_surface_into_embed(t, rows)
+            snap[k] = t.to(device="cpu", dtype=torch.bfloat16)
+            # Record exact Frobenius norm of all MuonH/AdamH 2-D matrices (excluding embed)
+            if v.ndim == 2 and k != "embed.weight" and k not in self.target_norms:
+                self.target_norms[k] = float(torch.linalg.matrix_norm(v.detach().float()).item())
+        self.snaps.append(snap)
+        if len(self.snaps) > self.max_snaps:
+            self.snaps.pop(0)
+
+    @torch.no_grad()
+    def build_average(self, window: int, sphere: bool) -> dict[str, torch.Tensor]:
+        assert self.snaps, "No SWA snapshots collected"
+        k_use = min(len(self.snaps), max(1, int(window)))
+        chosen = self.snaps[-k_use:]
+        out = {}
+        inv_k = 1.0 / float(k_use)
+        for name in chosen[0].keys():
+            acc = torch.zeros_like(chosen[0][name], dtype=torch.float32)
+            for s in chosen:
+                acc.add_(s[name].float())
+            acc.mul_(inv_k)
+            if sphere and name in self.target_norms:
+                cur_n = float(torch.linalg.matrix_norm(acc).item())
+                if cur_n > 1e-10:
+                    acc.mul_(self.target_norms[name] / cur_n)
+            out[name] = acc
+        return out

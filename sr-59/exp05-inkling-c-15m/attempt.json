@@ -1,0 +1,7 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "status": "prepared_verified_waiting_job2",
+  "budget_seconds": 890,
+  "notes": "[C][15m] Pure-trunk scaled Inkling-2-D768 (12L [3+3*6+3=24 visits], D=768, I=2048, H=12/4, hd=64, 136.98M total / 86.64M phys non-emb / 173.29M log non-emb, 208 Muon mats mod8=0, 0.6375 GF/tok, ZERO pointer/copy-mixer/TTT per Rule 1) + CopyTikTok-32K + fold-away SurfaceEmbedding + detached MTP-2 + Group B TM-SARS (target-matched language x task_source stratification fixing sr-37 repo-inversion bug, verified on all 48,035 /data/train docs) + Dual-Window Frobenius-Sphere SWA + Group D fast ops (StreamingChunkedCE zero-one-hot, cuBLAS FP32 d_rel_proj_w, per-layer bmm message_attn_res, ShardedMuonH, sr-53 immutable BF16 scoring head + native BF16 logits, sr-56 2.25x exact span-role-tagger). Calibrated MuonH lr=0.014/adam_lr=0.0056/min_lr_ratio=0.015. All 7 unit equivalence tests + 2-rank Gloo DDP 12L & 24L smoke tests + judge preflight + Spec 8.2 / nanotb.bpb checks PASS. NOT submitted yet (strictly waiting for Job 2 to finish)."
+}
