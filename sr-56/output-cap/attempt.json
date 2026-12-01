@@ -4,7 +4,7 @@
   "total_seconds": null,
   "budget_seconds": 9000,
   "reached": null,
-  "status": "prepared; waiting for pre-reboot job 3 before submitting",
+  "status": "not submitted; retired on reassignment of sr-56 to group D",
   "seed": 0,
-  "notes": "Builds-on: sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159. See literature #32359eb. Matched ablation, same 784s target_train_wall and all scoring code unchanged except pruning unused tokenizer fallback paths. Cap tool-response bodies longer than 832 tokens to their first and last 384 tokens plus an elision marker. Keep 1/4 sessions intact by session hash. Calibrate pointer, condition EMA and validate exclusively on original non-truncated arrays. No capped text used for eval. CPU: 2 optimization steps, pointer fit, save, reload, finite train-text logits; roundtrip, causal and stateless checks passed (max differences 0). No local GPU; GPU shapes identical to completed parent."
+  "notes": "Builds-on: sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159. See literature #32359eb. Matched ablation, same 784s target_train_wall and all scoring code unchanged except pruning unused tokenizer fallback paths. Cap tool-response bodies longer than 832 tokens to their first and last 384 tokens plus an elision marker. Keep 1/4 sessions intact by session hash. Calibrate pointer, condition EMA and validate exclusively on original non-truncated arrays. No capped text used for eval. CPU: 2 optimization steps, pointer fit, save, reload, finite train-text logits; roundtrip, causal and stateless checks passed (max differences 0). No local GPU; GPU shapes identical to completed parent. Full input retention diagnostic #d1d604c. Pre-reboot control not recorded by 14:57 UTC, watcher stopped at 2h time limit; no launch."
 }
