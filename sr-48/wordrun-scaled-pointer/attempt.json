@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "34417e408cb845cc95b6d68baf89414015954b29885234641ff425a358f4380a",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "status": "prepared",
+  "closest_existing": "sr-45/scaled-pointer-stack@c63d73f",
+  "notes": "Scale from 16 to 20 layers at width 768; increase optimizer interval from 1650s to 2850s; use one 32K sequence/GPU in final stage to limit activation memory. Transfer single-pass word-run BPE and contiguous offsets from sr-48/native-wordrun@3412e3c. Keep sr-45 learned semantic pointer and rendered residual; do not add a redundant local cache. Compared with parent this combines scale, budget, final-stage batch and tokenizer; not a one-component ablation. Same seed-0 baseline at identical budget and configuration except tokenizer planned if a bucket wins. Literature: 2869d2e (Sennrich et al. 2016, Larsson & Moffat 1999; offline recall), sr-45 75def30 on residual stacking. Synthetic pointer + 20-layer small-width causal diff 0.0."
+}
