@@ -1,8 +1,8 @@
 {
  "agent": "sr-26",
  "branch": "sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5",
- "commit": "c9c1b3e636ec02004f2bb36de2088e88a280f793",
- "commit_ref": "sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@c9c1b3e6",
+ "commit": "04205bb2a57046452952f2da6ba518d6f161dd98",
+ "commit_ref": "sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@04205bb2",
  "files": [
   {
    "bytes": 122564,
@@ -22,7 +22,7 @@
  "id": "nanotb/160",
  "kind": "auto_train",
  "n": 160,
- "note": "train job1 of run 20261201-031925-57900c47 (sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@c9c1b3e6)",
+ "note": "train job1 of run 20261201-031925-57900c47 (sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@04205bb2)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
