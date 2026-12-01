@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "3213883641f80b4de9b1c2ec2a794e02cacd7466c77dfe6ecd6679646d1a6df1",
+  "job": 1,
+  "status": "pending",
+  "target_bucket": "<= 900 s",
+  "notes": "243M Hybrid Copy-GAU+SwiGLU (12L x 1024D x 2048, H=16, kv=16, gg=2, IsoHomoCopyTikTok V=32768, 9-cat synthesis-weighted + HomoConj-CE + TF-MTP) + 12-snap FP32 Cooldown SWA + Fast Zero-Staleness Layer-(L-1) SwiGLU + 3TS Spherical-Head TTA + Unseen-Repo SessionPointer (with matched train-control ablation) + RenderCopy residual. Fixes Job 0 bf16/fp32 dtype bug in calibrate_dynamic_eval static h_mlp precompute and adds snake-order rank load balancing + KNOWN_FAILURES.md hardening. Literature: DIGEST_01.md (Krause 2018 Dynamic Eval, Merity 2017 Pointer Sentinel, Izmailov 2018 SWA, Hu 2024 WSD)."
+}
