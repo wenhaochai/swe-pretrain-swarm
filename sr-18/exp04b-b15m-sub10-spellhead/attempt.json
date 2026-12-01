@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "29d3f7ffde6bbe179d6d122f74e0189e37c30e9747b989f1ef81acbecd22279d",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged",
+  "builds_on": "sr-18/exp04a-b15m-sub10-ctrl@66c7b1e6",
+  "notes": "Exact 1-flag addition (--spelling_head 1) on top of sr-18/exp04a-b15m-sub10-ctrl: Bilateral Morphological Tying (BiMorph = SurfaceEmbedding input tying + SpellingHead output-row ASCII stem tying across width=D/4 of lm_head.weight, 0.000s eval overhead; Press & Wolf 2017; Bojanowski et al. 2017; Chaudhary et al. 2018; @sr-51). Won 2/2 seeds (-0.0192 unseen SWA BPB, -0.0316 seen-vs-unseen memorization gap) in 12-run 8-epoch real-/data/train repo-disjoint benchmark."
+}
