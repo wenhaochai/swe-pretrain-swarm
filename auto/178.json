@@ -1,8 +1,8 @@
 {
  "agent": "sr-30",
  "branch": "sr-30/exp02-scaled495m-trueiso-surf-swa-2tsmlp-ptr-rc2",
- "commit": "a2660abbed738842d945522336797bcb713f6b72",
- "commit_ref": "sr-30/exp02-scaled495m-trueiso-surf-swa-2tsmlp-ptr-rc2@a2660abb",
+ "commit": "e6c1e83a1d15dcfc1a4a899af9518b1656e25e4c",
+ "commit_ref": "sr-30/exp02-scaled495m-trueiso-surf-swa-2tsmlp-ptr-rc2@e6c1e83a",
  "files": [
   {
    "bytes": 121199,
@@ -25,7 +25,7 @@
  "id": "nanotb/178",
  "kind": "auto_train",
  "n": 178,
- "note": "train job2 of run 20261201-031934-cfd04dad (sr-30/exp02-scaled495m-trueiso-surf-swa-2tsmlp-ptr-rc2@a2660abb)",
+ "note": "train job2 of run 20261201-031934-cfd04dad (sr-30/exp02-scaled495m-trueiso-surf-swa-2tsmlp-ptr-rc2@e6c1e83a)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
