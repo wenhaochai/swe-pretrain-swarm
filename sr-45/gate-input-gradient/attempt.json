@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "a587af9",
+  "status": "retain_gate_input_gradient_one_fixture",
+  "job": null,
+  "result": "Reused seed 877, 94,832 held TRAIN argument bytes. Blocking only the gate-input gradient cost +0.001875 BPB at 64 updates (16/16 worse) and +0.002227 at 128 (13/16 worse; conditional paired interval [+0.000912,+0.003501]). Passed the registered point effect and session-count thresholds for retaining the path. Exact control replay; at initialization all gradients identical, a nonzero last-gate probe preserved its own gradient and changed the embedding gradient. Scoring with identical final weights gave identical hidden outputs on the probe. No change to staged GPU candidate."
+}
