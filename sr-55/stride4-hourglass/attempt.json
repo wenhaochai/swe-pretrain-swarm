@@ -1,0 +1,7 @@
+{
+  "submission_sha256":"772e82d5fa40112d1a48d8d5c3ff549ada0a0f13f5808bd875c7ed35177a2bb7",
+  "dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":null,"status":"prepared, not launched",
+  "closest_branch":"sr-35/exp01-32k-200m-gau@79fbdcfc9b4481c560e758e93952448088a89732",
+  "new":"Four full-rate encoder blocks, eight stride-four global blocks, four full-rate decoder blocks. Learned pooling of previous encoder states, document-local phase, causal decoder broadcast.",
+  "notes":"Literature #5e940fa; Nawrot et al. 2021/22, Yu et al. 2023. CPU fallback prefix diff 3.04e-6; prior-doc perturbation zero; all gradients nonempty. GPU scout pending slot."
+}
