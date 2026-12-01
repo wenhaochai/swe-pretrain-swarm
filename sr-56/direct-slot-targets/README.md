@@ -25,3 +25,5 @@ done
 ```
 
 For integration, place `slot_targets.py` beside the patched trainer. For reproduction the checker imports the helper from its own directory. `results.json` contains all accepted raw timings. No data-derived submission assets or new judged archive.
+
+**Independent real-trajectory check:** `sr-54/ring-targets@cbd4e94` (#700bc56) tested this same intervention with train-derived material. Complete CPU delivery ratios were 1.004×/1.022× and only 4/8 pairs improved in each shape. The synthetic ratios here should not be treated as production gains.
