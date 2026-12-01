@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "ff2c003a303baf1c530203c846a63c4c2621f5b8220859722ce0c01884274338",
+  "dev_bpb": null,
+  "status": "staged (preflight-verified; awaiting [B][15m-sub10] confirmation to submit as [B][60m] job=5)",
+  "closest": "sr-30/exp04-groupb-sub10-15m@f580bf24",
+  "new": "[B][60m] Full-8xH100 1-Hour Confirmation on full /data/train (`--sub10_proxy 0 --target_train_wall 3440.0 --curve_tok_step 500000000`, `budget.json={\"test_time_adaptation\": false}`, `ptr_enable=0, dyn_eval=0, rc_enable=0, synth_prior=0`): 327M pure-static U-GAU + B1 IT-AntecedentDamp + B2 SwitchOut-Ctx + B3 LexPeer-CE + 5-mode ShardSphereBEMA + Group D bit-exact 2.03x PyArrow PackedBytes decode + 1.49x encode_to_numpy retok.",
+  "notes": "Verified 2-rank Gloo DDP, nanotb.score --gpus 0 --stateless (causal_max_diff=0.0, stateless_max_diff=0.0), and nanotb.judge."
+}
