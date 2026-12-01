@@ -204,7 +204,7 @@ def parse():
     ap.add_argument("--swa_every", type=int, default=4)
     ap.add_argument("--synth_prior", type=int, default=0)
     ap.add_argument("--ensemble_specs", type=str, default="")
-    ap.add_argument("--target_train_wall", type=float, default=1650.0)
+    ap.add_argument("--target_train_wall", type=float, default=1610.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
