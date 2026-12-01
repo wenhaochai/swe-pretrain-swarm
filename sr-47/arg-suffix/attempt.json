@@ -1,12 +1,17 @@
 {
   "submission_sha256": "70dd316a9b906620c1eaea53130740eba773918dea13632f84d26bda4a6ca491",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
-  "reached": null,
+  "dev_bpb_tool_args": 0.19928945860071168,
+  "total_seconds": 392.18885218608193,
+  "budget_seconds": 21600.0,
+  "reached": false,
   "job": 0,
-  "status": "queued",
+  "status": "complete",
   "closest": "nanotb-16/exp10-gen10-sm90-parholo-isohomocopy-conjce-tfmtp-3ts@0e708f9825de",
   "new": "Two-order train-corpus retrieval over argument positions, interpolated by a gate trained on unseen train sessions. 2300-step pilot at 32K.",
-  "notes": "Literature: #93823c7; pre-launch proposals #0578c4a and #5082434. Pilot for the 900s total-time bucket; no result yet."
+  "notes": "Literature #93823c7. Valid seed-0 run; positive but small held-train reduction of 0.00291 bits per argument token. No evidence to justify enlarging the index.",
+  "train_wall_seconds": 339.65495293191634,
+  "score_seconds": 52.53389925416559,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "ok": true
 }
