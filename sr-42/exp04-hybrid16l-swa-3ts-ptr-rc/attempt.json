@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "4d60224305ea380906ec92c4d19b55884e1b5c44a25849df0ad5922d5cf14005",
+  "job": 2,
+  "status": "queued",
+  "target_bucket": "3600s",
+  "builds_on": "sr-69/exp01-hybrid-1h@221e792d",
+  "literature_issue": "#41d84c9",
+  "architecture": "Zero-Pad 16L-306.4M Dense Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2048, L=16, H=16, KV=16, hd=64, rope_dim=32, win=(1024,2048,4096,-1), 4 global 32K copy layers at 3,7,11,15) + IsoHomoCopyTikTok 32K + ShardedSplitMuonH",
+  "new": "Hardware-aligned 16L (zero Muon bucket padding across 8 GPUs) + Hyperball norm-reprojected cooldown SWA (strict unseen holdout gate) + single-backbone-pass 3-layer causal inference stack: (1) fast non-tilted 2TS/3TS Spherical Krause-RMS Head DynEval (chunk=256/512, gamma_neg=1.0), (2) doc-isolated chunked 3-view/6-order SessionPointer with Stage-2 Wolpert (1992) OOS mix-gate calibration on unseen 80% holdout gated on disjoint 20%, (3) doc-isolated escaped+gutter-stripped RenderCopy.Bonus (80/20 disjoint holdout fit & gate). Also supports --ensemble_mode 0/2/3 sharing a single tokenizer+retok+pretag pass.",
+  "notes": "Literature: #41d84c9 (DIGEST_01.md §0, §1.1/1.5/1.11, §2.1/2.3/2.4, §3, §4, §6.1-6.3, §7, §8; Merity et al. 2016; Krause et al. 2017/2019; Rannen-Triki et al. 2024; Hagele et al. 2024; Muennighoff et al. 2023; Kim et al. 2025; Liu et al. 2024/2025; Jordan 2024; Wolpert 1992). Builds-on: sr-69/exp01-hybrid-1h@221e792d, sr-45/scaled-pointer-stack@336b80fc, sr-18 #4f206be, sr-20 #11789fb, sr-40 #b2d76a9. Local CPU smoke + deep 7-stage tool_call verification passed for both single and 2-member ensemble via nanotb.score.load_model + nanotb.bpb.causal_check (max_diff = 0.000e+00)."
+}
