@@ -1,1 +1,16 @@
-{"submission_sha256":"7a5ce04054bd608dd1df707094264c8d9d60a37457221ae18ac17059a27019b8","dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":false,"status":"prepared-not-submitted","notes":"Literature #c6042bf and #c5430a0. Input embedding uses half private, quarter full normalized spelling, and eighth each prefix/suffix channels. No extra trainable params, existing optimizer. All component row bindings are compiled to a normal embedding table at export. Matched 3,200 steps; no result yet."}
+{
+  "submission_sha256": "7a5ce04054bd608dd1df707094264c8d9d60a37457221ae18ac17059a27019b8",
+  "dev_bpb_tool_args": 0.1809723884480534,
+  "total_seconds": 492.58529041311704,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "status": "complete",
+  "notes": "Literature #c6042bf and #c5430a0. Input embedding uses half private, quarter full normalized spelling, and eighth each prefix/suffix channels. No extra trainable params, existing optimizer. All component row bindings are compiled to a normal embedding table at export. Matched 3,200 steps; no result yet.",
+  "train_wall_seconds": 415.2463421651628,
+  "score_seconds": 77.33235764317214,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "job": 1,
+  "matched_seed": 0,
+  "matched_parent_delta": -0.001544928305307669
+}
