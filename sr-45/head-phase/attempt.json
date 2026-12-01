@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "8985afdfbda88c7312c5f87bd55f065a6ee65bdabae236bd18b416e2afa846c0",
+  "status": "cpu_screen_not_promoted", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null, "total_seconds": null,
+  "builds_on": "sr-45/temp-range@b29016a", "literature_issue": "e40c35a",
+  "new": "Permute lm_head rows by one at reset only, preserving random draw order and the head row multiset but removing same-token alignment with the input. No tying during training.",
+  "notes": "Press & Wolf 2017; group-disjoint miniature TRAIN fits. 512 updates per model; paired tokenizers match byte-for-byte. Rotated minus aligned on all confirmation argument bytes: +0.002180 BPB (57,220 bytes) / +0.005454 (51,674), seeds 73/101. Unmatched: -0.004834/+0.007707; copied: +0.009739/+0.002937. Paired session-resampling 95% intervals on pooled differences both include zero; not evidence of a reliable benefit in either direction. Does not meet promotion rule. See checks/sr-45-head-phase."
+}
