@@ -1,6 +1,8 @@
 {
   "submission_sha256": "ced67301d9959223c950f924a70a63a6a7713a2df37fbc939ab23ba5298f731f",
   "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": null,
+  "job": 2, "seed": 0, "status": "running", "status_observed_utc": "2026-12-01T07:41:21Z",
+  "submitted_source": "sr-54/outcome-hybrid@2faf7c7",
   "closest_branch": "sr-69/merge-1@bd7d6f97",
   "whats_new": "Outcome-conditioned signed embedding shift on train session resolved metadata; success is a fixed requested mode at inference, never a scoring metadata input. No role weights, data sampling, architecture dimensions or horizon changes. A held-train-only paired +1/0/-1 diagnostic is reported by outcome.",
   "notes": "Literature #84ef9bb; DIGEST_01 2.1, 7.4-7.5. Builds on 243M hybrid (sr-69/exp01-hybrid-1h@517ced4c) and sr-45/scaled-pointer-stack@c63d73f via sr-69/merge-1. Matched seed 0; 3250s train wall target, extra pointer and scoring time counted. CPU tests passed: packed mixed outcomes, category alignment, zero-shift equivalence, nonzero gradient, fixed-default equivalence, prefix invariance."
