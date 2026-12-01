@@ -2,7 +2,7 @@
   "submission_sha256": "cae800b942c453afc46b16edb8c25aebef8bfea38c7d20fb97d284b8f71f8d08",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "submitted",
+  "status": "superseded_by_group_a_14utc",
   "literature_issue": "a853bdd",
   "dead_end_issue": "56bf50e",
   "builds_on": [
