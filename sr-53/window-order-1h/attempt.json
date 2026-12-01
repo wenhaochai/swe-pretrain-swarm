@@ -40,6 +40,15 @@
       "interpretation": "For both 16-session training seeds, first arguments got worse but later arguments improved and supplied 99.47% of evaluated bytes. Compare the different first-call sign for the 64-session fit; none of these are additional independently trained pairs."
     },
     "first_later_audit": {"script": "call_position_check.py", "held_train_session_range": [336, 400], "train_sessions": 64, "seed": 0, "max_targets_per_stratum_per_session": 24, "first": {"bytes": 6587, "delta": -0.18963, "paired_session_bootstrap_95": [-0.22691, -0.15586]}, "later": {"bytes": 1234844, "delta": -0.04653, "paired_session_bootstrap_95": [-0.10549, 0.00877]}, "pooled": {"bytes": 1241431, "delta": -0.04729, "paired_session_bootstrap_95": [-0.10607, 0.00763]}, "interpretation": "First calls were only 0.53% of argument bytes. The earlier short-call result did not generalize to this slice/model pair. Pooled interval includes zero; not a dev result."},
+    "context_batch_sensitivity": {
+      "scope": "Same 64 training sessions and 32-repository exact evaluation block as fresh_repository_check. Retrain both crop arms from scratch with --seq_len 1024 --batch 1 instead of 512/2. Still 128 updates and 169984 tokens per arm; within-seed tokenizers matched. Training and scoring contexts both doubled; fewer windows seen and fewer global epochs traversed. At stage 3 handoff the cursor was 1.9492/1.9667 for seed 0/1, rather than 3.8667/3.8966 at 512. Not an isolated context effect.",
+      "bytes": 649869,
+      "seeds": [
+        {"seed": 0, "adjacent_bpb": 3.27277700, "interleaved_bpb": 3.26639069, "delta": -0.00638630, "paired_session_95": [-0.02070369, 0.01207447], "first_delta": 0.17824644, "later_delta": -0.00738377},
+        {"seed": 1, "adjacent_bpb": 3.27893726, "interleaved_bpb": 3.26525483, "delta": -0.01368242, "paired_session_95": [-0.02672382, -0.00522909], "first_delta": -0.00354406, "later_delta": -0.01373720}
+      ],
+      "interpretation": "Interleaving still wins on both point estimates but less than at 512, especially for seed 0 whose interval now includes zero. Conditional on checkpoints, not evidence for a 32K effect size."
+    },
     "fresh_repository_check": {
       "selection": "Iterate /data/train/sessions.jsonl.gz from zero-based index 400 inclusive. Keep the first session for each nonempty repo_key absent from 0:400; stop after 32 distinct keys. Last selected index 484. No new training. Run call_position_check.py on those sessions with 0 32 all, using the frozen 64-session pairs.",
       "bytes": 649869, "first_bytes": 3492, "later_bytes": 646377,
