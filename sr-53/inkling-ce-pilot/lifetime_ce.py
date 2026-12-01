@@ -2,7 +2,7 @@
 import torch
 
 
-def forward(ctx,h,weight,y,fn,check,release,mark):
+def forward(ctx,h,weight,y,fn,check,release,mark,project_dw=None):
     W=weight.to(torch.bfloat16);w=torch.ones_like(y,dtype=torch.float32);inv_n=1/w.sum().clamp(min=1)
     g=h.new_empty((len(y),len(W)));loss=w.new_zeros(())
     for i in range(0,len(y),256):
@@ -12,7 +12,9 @@ def forward(ctx,h,weight,y,fn,check,release,mark):
             if not torch.equal(alt,l) or not torch.equal(buf,g[sl]):raise RuntimeError('CE parity failed')
             del buf
     if mark:mark('tiles')
-    gh=g @ W;gw=g.t() @ h
+    gh=g @ W
+    if mark:mark('hidden_grad')
+    gw=g.t() @ h if project_dw is None else project_dw(g,h)
     if mark:mark('products')
     if release:del args,g,W
     if mark:mark('before_cast')
