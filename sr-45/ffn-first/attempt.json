@@ -1,0 +1,8 @@
+{
+  "group": "A",
+  "registration": "0f7c412",
+  "status": "cpu_only_no_gpu_archive",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "result": "FFN-first serial beat the earlier attention-first serial by 0.21229 and 0.16657 held TRAIN argument BPB, but lost to the freshly replicated parallel block by 0.04805 and 0.02608. It beat parallel on 0/16 and 1/16 sessions. Same ordering at 64 updates. Fixed 128 T1024 steps with matched initialization, tokens, targets and late SWA; prior ordinary serial scores reused, both parallel controls reproduced exactly. Suffix perturbation and interleaved replay passed. Keep parallel as comparator. No official Dev or GPU timing."
+}

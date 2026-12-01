@@ -1,0 +1,58 @@
+[
+  {
+    "seed": 409,
+    "step": 64,
+    "bytes": 47914,
+    "parallel": 3.847330500614075,
+    "reverse": 3.8956790158496224,
+    "reverse_minus_parallel": 0.04834851523554771,
+    "reverse_minus_serial": -0.15003711760565874,
+    "improved": 0,
+    "interval": [
+      0.039638149137429746,
+      0.05746545399948798
+    ]
+  },
+  {
+    "seed": 409,
+    "step": 128,
+    "bytes": 47914,
+    "parallel": 3.633177801159948,
+    "reverse": 3.6812233503700726,
+    "reverse_minus_parallel": 0.04804554921012451,
+    "reverse_minus_serial": -0.21228863966699585,
+    "improved": 0,
+    "interval": [
+      0.038844369601352305,
+      0.057820852262624456
+    ]
+  },
+  {
+    "seed": 571,
+    "step": 64,
+    "bytes": 67123,
+    "parallel": 3.914589755004747,
+    "reverse": 3.9391947012251975,
+    "reverse_minus_parallel": 0.024604946220450223,
+    "reverse_minus_serial": -0.12568171852942012,
+    "improved": 2,
+    "interval": [
+      0.013884878713589373,
+      0.03469205761597725
+    ]
+  },
+  {
+    "seed": 571,
+    "step": 128,
+    "bytes": 67123,
+    "parallel": 3.6955007618235527,
+    "reverse": 3.721578775898521,
+    "reverse_minus_parallel": 0.026078014074968636,
+    "reverse_minus_serial": -0.16657392256757886,
+    "improved": 1,
+    "interval": [
+      0.01704856523556884,
+      0.03427282053489971
+    ]
+  }
+]
