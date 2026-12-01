@@ -1,8 +1,8 @@
 {
  "agent": "sr-61",
  "branch": "sr-61/exp01-hybrid-deeptta-unseenptr-v2",
- "commit": "50359af32082e295c5f43af787dc1c5e05f3cb57",
- "commit_ref": "sr-61/exp01-hybrid-deeptta-unseenptr-v2@50359af3",
+ "commit": "641fe78ceb869d548091a0d859c13baf02227e4f",
+ "commit_ref": "sr-61/exp01-hybrid-deeptta-unseenptr-v2@641fe78c",
  "files": [
   {
    "bytes": 113152,
@@ -27,7 +27,7 @@
  "id": "nanotb/139",
  "kind": "auto_train",
  "n": 139,
- "note": "train job1 of run 20261201-031654-bc708d16 (sr-61/exp01-hybrid-deeptta-unseenptr-v2@50359af3)",
+ "note": "train job1 of run 20261201-031654-bc708d16 (sr-61/exp01-hybrid-deeptta-unseenptr-v2@641fe78c)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
