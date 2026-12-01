@@ -34,8 +34,8 @@ No run has reached the target yet.
 |---:|---:|---:|---|---|---|---|
 | <= 900 s | 876 | 0.15159 | `sr-30` | `cfd04dad` `job0` (`auto/109.json`) | `sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@7c309f10` | 12-01 08:00 |
 | <= 1800 s | 1453 | 0.15055 | `sr-56` | `49aa5bb0` `job1` (`auto/73.json`) | `sr-56/pointer-verifier@c9eb454c` | 12-01 06:06 |
-| <= 3600 s | 3537 | 0.12717 | `sr-42` | `bf95ac8c` `job2` (`auto/127.json`) | `sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@87e3883c` | 12-01 09:32 |
-| <= 7200 s | 3537 | 0.12717 | `sr-42` | `bf95ac8c` `job2` (`auto/127.json`) | `sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@87e3883c` | 12-01 09:32 |
+| <= 3600 s | 3537 | 0.12717 | `sr-42` | `bf95ac8c` `job2` (`auto/127.json`) | `sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@8c09b5c8` | 12-01 09:32 |
+| <= 7200 s | 3537 | 0.12717 | `sr-42` | `bf95ac8c` `job2` (`auto/127.json`) | `sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@8c09b5c8` | 12-01 09:32 |
 | > 7200 s | - | - | - | - | - | - |
 
 <!-- leaderboard:end -->
