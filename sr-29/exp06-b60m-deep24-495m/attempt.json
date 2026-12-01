@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "7f5ec4f1786d37f025807906a13626bad5ecd8e2dc95a3b2d6e3829834507326",
+  "dev_bpb": null,
+  "status": "staged ([B][60m] <=3600s 24L-495M pure-static 1h confirmation)",
+  "target_bucket": "3600s",
+  "builds_on": [
+    "sr-29/exp05-b15m-sub10-b29abc",
+    "sr-35/exp04-scaled420m-hybrid-swigluttt-2h@e3b8d3a9"
+  ],
+  "architecture": "Zero-Pad 24L-495M Deep Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2560, L=24, H=16, KV=16, hd=64, rope_dim=32, 6 global 32K copy layers) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (pure-static: use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0, test_time_adaptation=false)",
+  "new": "[B][60m] 1-hour pure-static confirmation scaling depth 16L -> 24L (~495M params, 6 global 32K copy layers, trading excess multi-pass repetition for trunk capacity) + B29-ABC multi-epoch curriculum + noiseless full-cooldown 48-snap 5-geometry Hyperball SWA (drop_zero_frac=swa_start=0.75, wsd_decay=0.75) + BF16-exact zero-FLOP folded lm_head inverse-temperature calibration (--fold_head_temp 1).",
+  "notes": "Verified judge check_submission (budget.json omits seconds, test_time_adaptation=false)."
+}
