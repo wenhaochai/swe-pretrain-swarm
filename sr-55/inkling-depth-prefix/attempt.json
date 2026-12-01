@@ -157,5 +157,31 @@
     "replay_exact": true,
     "sha256": "b4b07bddb9f011fa2d1f8e3ee33ec90a9c4c36d25c3e5111aeaf849c3b66e9a1",
     "scope": "Synthetic hidden states on CPU. Head prefix and replay only, no full-model parity, H100, dev BPB, or throughput measurement."
+  },
+  "native_judge": {
+    "test": "native_judge.py",
+    "width": 512,
+    "vocab": 128256,
+    "window_lengths": [
+      129,
+      129,
+      92
+    ],
+    "source": "220 real TRAIN tokens, initialized network; timing and equivalence only",
+    "predictions": 219,
+    "max_bit_delta": 0,
+    "arms": [
+      "separate_full",
+      "shared_tiled",
+      "shared_tiled",
+      "separate_full"
+    ],
+    "seconds": [
+      14.027771331999247,
+      15.534586386000228,
+      14.233770619001007,
+      14.058155591999821
+    ],
+    "decision": "No CPU speedup at native width with short windows. Not 32K or H100, and not evidence for mix quality."
   }
 }
