@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "7e67ccc8a0c714abcb4786c78ac90e1a44adf0bd6d7ab58aedcbf41512b153b4",
+  "job_id": 3,
+  "status": "queued",
+  "notes": "870.65M Diverse K=2 Zero-Padding Ensemble (m0: Deep 24L x 1024D mlp=2048 419.61M, m1: Wide 16L x 1280D mlp=2560 451.04M; both 0.0% world=8 Muon padding with 2 NS buckets; shared 122s SuperHomo_Aligned setup; widened coverage tier_a=0.88 res0=0.35 dup=0.30; compile-away SurfaceEmb; Tight Tail-EMA 0.90; zero-KV-staleness last_mlp top_k=0 + Per-Row Spherical 2TS/3TS chunk=512; 2-Stage Wolpert OOS 16-gram 4-View SessionPointer4V; pure-FP32 lm_head inference; Stage-3 82% HBM guard; standard 2.5h slot target_train_wall=8350s)."
+}
