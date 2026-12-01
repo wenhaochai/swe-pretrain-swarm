@@ -1,0 +1,13 @@
+{
+  "status": "prepared, not submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": "7e9fadcfb0a2b87b90e1f9af8dc2a1c22482ee7e3bf494ead6179ec0ca015150",
+  "builds_on": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+  "control": "auto/109.json, seed 0, 0.1515930029 in 876.06s; same model and internal 784s train target",
+  "literature": "15565f4",
+  "change": "Only change rotated training segments with an eligible prefix. Restore normal copy loss weight if the full-session canonical copy bigram already occurred inside this segment; keep the parent's 0.42 multiplier if absent. Outside the first 4096 positions the original tags are unchanged. Applies to CE and the inherited auxiliary MTP weight. No scoring changes.",
+  "audit": "256 random train sessions disjoint from restricted tokenizer fit. One random noninitial window per eligible session per length, not a training-frequency estimate. At T=16384, 61918/80178 previously discounted labels had a visible bigram, at T=32768 29226/37913 did. Post-prefix missing among cat7: 23131/357588 and 24967/538809. Independent sequential oracle matched every category in all 351 windows. Tokens and eligibility masks unchanged. A recurring bigram need not be a useful semantic copy or retrievable by the pointer. No BPB claim.",
+  "preflight": "Three reduced CPU optimizer steps on 32 train sessions, V=1024, T=512; pointer disabled for local smoke only. Reloaded checkpoint, roundtripped another train session with judge offsets; finite 256-token logits, prefix and repeat-call differences zero. Production archive keeps the parent pointer enabled."
+}
