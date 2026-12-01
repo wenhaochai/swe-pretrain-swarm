@@ -1,9 +1,9 @@
 {
-  "status": "CPU worker and component benchmarks complete; fixed-step check in progress; not submitted",
+  "status": "CPU worker and component benchmarks complete; fixed-step equivalence verified; not submitted",
   "parent": "sr-54/source-decode@e02908f",
   "issue": "33d294d",
   "candidate_archive_sha256": "2fe70740f03fee6f2a292bca67b6194ead123a1bc3addc33f93d56e952b1aadd",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "notes": "Exact 14,879,565 merged training tokens/categories and worker metadata. Standalone 50 MB tmpfs merge 360.6 -> 292.3 ms (6/8 wins). Real merge won 2/4. Full phase noisy and dominated by unchanged work; no demonstrated whole-run speed gain. First fixed-step wrapper hit its background time limit; fresh pair restarted separately. Keep source-decode next."
+  "notes": "Exact 14,879,565 merged training tokens/categories and worker metadata. Standalone 50 MB tmpfs merge 360.6 -> 292.3 ms (6/8 wins). Real merge won 2/4. Full phase noisy and dominated by unchanged work; no demonstrated whole-run speed gain. First fixed-step wrapper hit its background time limit; fresh pair then matched tokenizer bytes, all 16 losses and all 62 final tensors. Keep source-decode next."
 }
