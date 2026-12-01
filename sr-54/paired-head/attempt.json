@@ -1,5 +1,5 @@
 {
-  "status": "prepared after CPU matched screen; no GPU result",
+  "status": "stopped after 960-step CPU regression; not submitted",
   "submission_sha256": "7914240a627c124a158759ca0fe658beb13dce7b60f58b9a1445864174fc9d52",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -56,5 +56,31 @@
       ]
     },
     "interpretation": "No resolved loss change at fixed updates; conditional head-gradient variance lower than a uniform pick from each of the same pairs. Not a wall-time control or a GPU speedup. Worth short production test only."
+  },
+  "long_cpu_screen": {
+    "steps": 960,
+    "tokens_per_arm": 491520,
+    "dense_vs_paired_bpb": [
+      [
+        2.01059053,
+        2.05616667
+      ],
+      [
+        2.21505156,
+        2.27966119
+      ]
+    ],
+    "delta_paired_session_95": [
+      [
+        0.02528246,
+        0.06457322
+      ],
+      [
+        0.0525621,
+        0.08512486
+      ]
+    ],
+    "seed": 0,
+    "decision": "Reject the half-row recipe: both prespecified longer-horizon blocks show a loss, with no measured H100 speedup to offset it."
   }
 }
