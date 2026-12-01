@@ -55,14 +55,20 @@ def batch(rows):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('source', type=Path); ap.add_argument('--seed', type=int, default=55)
+    ap.add_argument('--bpe', action='store_true', help='fit a 2048-token BPE on train repos; score full argument tokens per UTF-8 byte')
+    ap.add_argument('--equal-steps', action='store_true', help='match 240 updates rather than layer positions')
     args = ap.parse_args()
     sys.path.insert(0, str(args.source.resolve())); import model as M
     torch.set_num_threads(1)
-    train, hold = samples()
-    cfg = dict(M.CONFIG, vocab=259, hidden=48, heads=2, kv_heads=2, head_dim=64, gate_groups=2, mlp_dim=96, layers=4, seq_len=P.T, eos_id=999, bos_id=998, eot_id=P.E, window_schedule=(64, -1))
+    if args.bpe:
+        import bpe_crops
+        train, hold, vocab = bpe_crops.samples(P)
+    else:
+        train, hold = samples(); vocab = 259
+    cfg = dict(M.CONFIG, vocab=vocab, hidden=48, heads=2, kv_heads=2, head_dim=64, gate_groups=2, mlp_dim=96, layers=4, seq_len=P.T, eos_id=vocab+1, bos_id=vocab+2, eot_id=P.E, window_schedule=(64, -1))
     rope = M.rope_tables(P.T, 32, cfg['rope_theta'], 'cpu')
     def losses(net, ids):
-        cu,mx,pos,keep = M.doc_boundaries_and_pos(ids[:,:-1],999)
+        cu,mx,pos,keep = M.doc_boundaries_and_pos(ids[:,:-1],vocab+1)
         h = net.hidden(ids[:,:-1].reshape(-1), *(x[pos] for x in rope), keep, cu, mx)
         return F.cross_entropy(net.lm_head(h).float(), ids[:,1:].reshape(-1), reduction='none').view(-1,P.T)
     # Two full-rate and two tile-padded middle layers; fixed routing does 240 steps.
@@ -79,7 +85,7 @@ def main():
         start = time.monotonic()
         while True:
             ids,mask,valid = batch(order.choices(train,k=4)); cost = layer_work(ids,active)
-            if work + cost > cap: break
+            if (steps >= 240 if args.equal_steps else work + cost > cap): break
             seen.clear(); weight = valid * (.2 + .8 * mask)
             opt.zero_grad(); loss = (losses(net,ids) * weight).sum() / weight.sum()
             assert len(seen)==4 and sum(seen)==cost, (seen,cost)
@@ -92,9 +98,9 @@ def main():
             for j in range(0,len(hold),4):
                 rows = hold[j:j+4]; ids,mask,_ = batch(rows)
                 bits = (losses(net,ids)*mask).sum(1).double().numpy()/math.log(2)
-                for q,r in enumerate(rows): acc.setdefault(r[0],np.zeros(2))[:] += (bits[q],int(mask[q].sum()))
+                for q,r in enumerate(rows): acc.setdefault(r[0],np.zeros(2))[:] += (bits[q],r[4] if args.bpe else int(mask[q].sum()))
         arr = np.stack([acc[k] for k in sorted(acc)]); total = arr.sum(0); results.append(arr)
-        records.append(dict(active=active,steps=steps,positions=work,cap=cap,train_loop_cpu_wall_s=secs,bpb=total[0]/total[1],bytes=int(total[1])))
+        records.append(dict(active=active,steps=steps,positions=work,cap=None if args.equal_steps else cap,train_loop_cpu_wall_s=secs,bpb=total[0]/total[1],bytes=int(total[1])))
         print(json.dumps(records[-1]),flush=True)
     a,b = results; assert np.array_equal(a[:,1],b[:,1]); draws = np.random.default_rng(99).integers(len(a),size=(2000,len(a)))
     diff = (b[:,0]-a[:,0])[draws].sum(1)/a[:,1][draws].sum(1)
