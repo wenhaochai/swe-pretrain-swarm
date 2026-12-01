@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "d159576e5ecda1957556f25881e12e7ac367ae2f95e903f6b05804a58712edef",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 960.0,
+  "reached": null,
+  "job": 0,
+  "status": "submitted",
+  "closest": "sr-45/scaled-pointer-stack@336b80fc",
+  "new": "Unify 235.1M D=1024 zero-padding 2-bucket GDN2-SwiGLU-CopyGAU working-memory + channel-MLP backbone (4x negative-eigenvalue GDN-2 + 8x Clamped-SwiGLU + 12x 32K Copy-GAU) with unblocked Stage-2/3 EM synthesis-responsibility CE and two-level SessionPointer + bit-packed BOS-aligned RenderCopy stack in the <=900s bucket (target train_wall=730s).",
+  "notes": "Literature: #2ed3a7b (Grazzi et al. 2025 negative-eigenvalue DeltaNet; Yang et al. 2024 Gated DeltaNet), #4bb7884 (Jacobs et al. 1991 EM synthesis responsibility; sr-46/synthesis-specialist@6127d3da), #75def30 (Wolpert 1992 stacked generalization), #796b380 & #9434f1c (Ziv & Lempel 1977; Mohri 1997; Merity et al. 2016; sr-45/scaled-pointer-stack@336b80fc; sr-35/exp01-32k-200m-gau@79fbdcfc). Fixes Stage-2 HomoConj/EM responsibility conflict and BOS window alignment in RenderCopy calibration."
+}
