@@ -1,0 +1,50 @@
+{
+  "source_length_proxy": {
+    "docs": 48035,
+    "eligible": 48035,
+    "repos_with_eligible_docs": 3448,
+    "forced_below_one": 2,
+    "singletons_below_one": 0,
+    "planned_tokens": 985756722.5646724,
+    "extra_floor_tokens": 19690.09375,
+    "extra_from_singletons": 0.0,
+    "extra_above_peer_threshold": 0.0,
+    "expected_excess_pct": 0.001997459748361817,
+    "replay_tokens_per_epoch": 985772778.796875,
+    "epochs": 128,
+    "metadata_flags": {
+      "n_tot": 48035,
+      "n_holdout": 0,
+      "tot_eff_B": 1.3143,
+      "exp_kept_B": 0.9858,
+      "use_repo": true,
+      "use_res": true,
+      "use_inst": true,
+      "n_repos_tot": 3448
+    }
+  },
+  "miniature_native": {
+    "docs": 224,
+    "eligible": 220,
+    "repos_with_eligible_docs": 1,
+    "forced_below_one": 1,
+    "singletons_below_one": 0,
+    "planned_tokens": 42240.00012207031,
+    "extra_floor_tokens": 31.343048095703125,
+    "extra_from_singletons": 0.0,
+    "extra_above_peer_threshold": 0.0,
+    "expected_excess_pct": 0.07420229167879772,
+    "replay_tokens_per_epoch": 42270.0,
+    "epochs": 128,
+    "metadata_flags": {
+      "n_tot": 224,
+      "n_holdout": 4,
+      "tot_eff_B": 0.0001,
+      "exp_kept_B": 0.0,
+      "use_repo": false,
+      "use_res": false,
+      "use_inst": true,
+      "n_repos_tot": 1
+    }
+  }
+}
