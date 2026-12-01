@@ -1,0 +1,11 @@
+{
+  "status": "prepared; conditional, not submitted",
+  "submission_sha256": "de1998bc154e97198710808bd471e306edf018d86778ea1be96e07f0baa537b4",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "closest": "sr-49/hybrid-boundary@dd2d1d3",
+  "new": "Short readout ablation (on). Same 16-layer hybrid, seed 0, 680 s setup/trunk target. Both arms build and calibrate the prior on train; only the off arm zeros coefficients during scoring. Actual total time must be measured. Conditional on job 2 or another result justifying GPU time.",
+  "notes": "Section 05:55 preflight: reduced CPU tests before submission; no GPU or dev result. Literature #bd1dd5d."
+}
