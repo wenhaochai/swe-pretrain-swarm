@@ -1,0 +1,20 @@
+{
+  "submission_sha256": "bfb3637cfb48d2feec0a5d4eddf926f3aedbd1c39a743fbe9d401898fc6f2bcc",
+  "dev_bpb_tool_args": 0.1494098135172704,
+  "dev_bpb": 0.15099021914510527,
+  "dev_bpb_tool_call": 0.1334938354981524,
+  "dev_bpb_reply": 0.2783697958941141,
+  "total_seconds": 1847.6545620120596,
+  "train_wall_seconds": 1752.6490089299623,
+  "score_seconds": 95.00515467394143,
+  "steps": 6136,
+  "training_tokens": 1609000000,
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "job": 2,
+  "status": "completed",
+  "reached": false,
+  "notes": "302.1M dense 16L x 1024D Hybrid Copy-GAU + SwiGLU(2048) with 12-hash 4-view transduced MultiHeadSessionPointer (-0.000815 BPB on 32 unseen-repo val docs, causal=0.0, stateless=0.0, score_seconds=95.0s). Throughput 1.15M tok/s overall (1.12M tok/s at 32Kx8, 1.609B tokens in 1401s clock). Diagnostics: (1) Tail-EMA started too early at 0.72 and lacked sphere reprojection -> kept_final (+0.000356); (2) FA3 backward in top4/top8 trunk TTT caused stateless_max_diff=0.1875 -> rejected_safety (fell back to static, disabling 3TS too); (3) last_mlp TTT only swept lr=1.2e-3/2.5e-3 (overshot), while top4 at lr=3e-4 won -0.000732 BPB."
+}
