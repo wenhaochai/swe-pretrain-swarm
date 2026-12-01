@@ -1,10 +1,10 @@
 {
   "submission_sha256": "7e42314826ab6af6c21de0094baf0e174bb2a8baf3d96d3a262539c02640fed1",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.1489838046436759,
+  "total_seconds": 836.2773452459369,
   "budget_seconds": 9000,
-  "reached": null,
-  "status": "submitted, GPU result pending",
+  "reached": false,
+  "status": "completed",
   "seed": 0,
   "builds_on": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
   "control": {
@@ -349,5 +349,18 @@
     ],
     "interpretation": "Direction reversed at both seeds vs prior 64-step deltas -0.0106869/-0.0625759. Do not treat short miniature gains as evidence to scale. Total argument exposure also reverses direction without establishing cause. Keep short GPU pilot as the decisive production check; no hourly escalation unless official matched-budget result warrants it.",
     "operational": "All four training runs completed. Initial combined diagnostic command hit background time limit in evaluation; restarted evaluation only from saved checkpoints; all scores above are from the completed rerun."
-  }
+  },
+  "ok": true,
+  "error": null,
+  "killed": false,
+  "over_budget": false,
+  "train_wall_seconds": 796.35195770883,
+  "score_seconds": 39.91139632696286,
+  "steps": 3305,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "offsets_check": true,
+  "stateless_check": true,
+  "dev_access": [],
+  "judge_summary": "Seed 0, 495 scoring sessions. No training dev reads. Relative to auto/109: -0.0026092 ranked BPB, -39.7863 s total; 49 fewer updates. One comparison, not an isolated estimate of scoring speedup."
 }
