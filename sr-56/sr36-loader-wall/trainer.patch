@@ -1,0 +1,112 @@
+--- a/train.py
++++ b/train.py
+@@ -49,6 +49,7 @@
+ from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
+ import cuda_kernels as CK
+ import model as M
++from loader_wall import LoaderWall
+ import optim_zero1 as OZ
+ import post_train as PT
+ 
+@@ -1750,6 +1751,7 @@
+         for s_i in range(self.RING_DEPTH):
+             self.free_q.put(s_i)
+         self.q = queue.Queue(maxsize=self.RING_DEPTH)
++        self.wall = None
+         self._in_flight_slot = None
+         self._stop_evt = threading.Event()
+         self._started = False
+@@ -1880,16 +1882,28 @@
+             self.q.put(exc)
+ 
+     def next(self, device):
++        wall = self.wall
++        if wall is not None:
++            begin = time.perf_counter_ns()
++            recycle = None
+         # Recycle previous step's slot on MAIN THREAD ONLY (H2D DMA finished 1 full step ago -> 0.00ms wait)
+         if self._in_flight_slot is not None:
+             prev_idx = self._in_flight_slot
+             self._in_flight_slot = None
+             prev_sl = self._slots[prev_idx]
+             if device.type == "cuda" and prev_sl["evt"] is not None:
++                if wall is not None:
++                    tick = time.perf_counter_ns()
+                 prev_sl["evt"].synchronize()
++                if wall is not None:
++                    recycle = time.perf_counter_ns() - tick
+             self.free_q.put(prev_idx)
+ 
++        if wall is not None:
++            tick = time.perf_counter_ns()
+         item = self.q.get()
++        if wall is not None:
++            ready = time.perf_counter_ns() - tick
+         if isinstance(item, BaseException):
+             raise item
+         slot_idx, cu_len, mx = item
+@@ -1908,6 +1922,8 @@
+             if sl["evt"] is not None:
+                 sl["evt"].record(torch.cuda.current_stream(device))
+             self._in_flight_slot = slot_idx
++            if wall is not None:
++                wall.add(time.perf_counter_ns() - begin, ready, recycle)
+             return out
+         out = (
+             sl["ids"].clone(),
+@@ -1920,6 +1936,8 @@
+             sl["val"].clone(),
+         )
+         self.free_q.put(slot_idx)
++        if wall is not None:
++            wall.add(time.perf_counter_ns() - begin, ready, recycle)
+         return out
+ 
+ 
+@@ -2974,6 +2992,10 @@
+             )
+             active_loader[0] = loader
+             first_batch = loader.next(device)
++            profile_loader = os.environ.get("NANOTB_LOADER_WALL") == "1"
++            loader_rows = []
++            if profile_loader:
++                loader.wall = LoaderWall()
+ 
+             if rank == 0:
+                 n_params = sum(p.numel() for p in model.parameters())
+@@ -3209,6 +3231,8 @@
+                             "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
+                             "handoff": (int(ep_next), round(float(frac_next), 4)),
+                         })
++                        if profile_loader:
++                            loader_rows.append(loader.wall.row(rank, cur_stage_idx, loader))
+                         loader.stop()
+                         cur_stage_idx += 1
+                         cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
+@@ -3222,6 +3246,8 @@
+                             start_ep=ep_next, start_frac=frac_next,
+                         )
+                         active_loader[0] = loader
++                        if profile_loader:
++                            loader.wall = LoaderWall()
+                         if rank == 0:
+                             print(
+                                 f"[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
+@@ -3229,6 +3255,8 @@
+                                 flush=True,
+                             )
+ 
++            if profile_loader:
++                loader_rows.append(loader.wall.row(rank, cur_stage_idx, loader))
+             loader.stop()
+             loader = None
+             active_loader[0] = None
+@@ -3236,6 +3264,8 @@
+                 torch.cuda.synchronize()
+             t_train_done = float(time.perf_counter() - t_train0) if rank == 0 else elapsed_s
+ 
++            if profile_loader:
++                print("[loader-wall] " + json.dumps(dict(member=member_tag, rows=loader_rows)), flush=True)
+             del ce_ws
+             if mtp_ws is not None:
+                 del mtp_ws

@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; optional CPU-validated profiling patch",
+  "notes": "Preregistered #bd017c2. Builds on sr-36 auto/162@dc08623b and sr-56/sr43-member-waits@d2b0581f. Separates host ready/get, recycle sync and remaining delivery wall. No measured H100 waits, step speed or score."
+}
