@@ -1,7 +1,8 @@
-"""exp05: 6h Heterogeneous Zero-Pad K=2 Probability Ensemble (deep24 420M + wide16 403M, both D=1024 100% Triton)
-+ Compile-Away SurfaceEmbedding (MTP embed_tokens fix) + Multi-Epoch Annealed Embed Dropout & Decoupled Embed WD
-+ Tight Cooldown SWA [0.92..0.998] with Sphere Reprojection + 14-Arm Chunk-512/256 SwiGLU+2TS/3TS DynEval (h_static preserved)
-+ Wolpert 2-Stage OOS SessionPointerV2 (<eos>-masked) + Disjoint-Holdout Ensemble Mixture Calibration + Ensemble RenderCopy-V2.
+"""exp05: 6h Heterogeneous Zero-Pad K=2 Probability Ensemble (deep24-3x 495M + wide16-4x 403M = 898M, both D=1024 100% Triton)
++ Compile-Away SurfaceEmbedding (MTP embed_tokens fix) + Decoupled Embed WD + Non-Adjacent Parity Window Rotation
++ Bug-Free GoldenEpochResampler + ctx_warmup=128 Orphan-Copy Damping + 4-Arm Decoupled Spherical SWA [0.92..0.998]
++ Gentle Chunk-512/256 SwiGLU+2TS/3TS DynEval (h_static preserved) + T1=1.40 Wolpert 2-Stage OOS SessionPointerV2
++ Pure-FP32 lm_head Parity + Disjoint-Holdout Ensemble Mixture Calibration + Ensemble RenderCopy-V2.
 """
 import os
 
@@ -56,10 +57,10 @@ def parse():
     ap.add_argument("--n_members", type=int, default=2)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    # Base (Member 0: deep24) architecture overrides; Member 1 (wide16) scales from these when smoke-testing
+    # Base (Member 0: deep24-3x 495M) architecture overrides; Member 1 (wide16-4x 403M) scales from these when smoke-testing
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2048)
+    ap.add_argument("--mlp_dim", type=int, default=3072)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -148,10 +149,10 @@ def parse():
 
 
 def build_member_specs(args, world: int):
-    """Build heterogeneous K=2 specs (both D=1024 100% Triton occupancy + L % world == 0)."""
-    is_default_arch = (args.layers == 24 and args.hidden == 1024 and args.mlp_dim == 2048)
+    """Build heterogeneous K=2 specs (both D=1024 100% Triton occupancy + 0% 8-GPU Muon pad)."""
+    is_default_arch = (args.layers == 24 and args.hidden == 1024 and args.mlp_dim == 3072)
     m0 = {
-        "name": "m0_deep24" if is_default_arch else "m0_deep",
+        "name": "m0_deep24_3x" if is_default_arch else "m0_deep",
         "layers": int(args.layers),
         "hidden": int(args.hidden),
         "mlp_dim": int(args.mlp_dim),
@@ -159,12 +160,13 @@ def build_member_specs(args, world: int):
         "kv_heads": int(args.kv_heads),
         "head_dim": int(args.head_dim),
         "rope_dim": int(args.rope_dim),
+        "rope_theta": float(args.rope_theta),
         "gate_groups": int(args.gate_groups),
         "window_schedule": "1024,2048,4096,8192,2048,-1",
         "seed_offset": 0,
-        "budget_frac": 1.0 if args.n_members == 1 else 0.52,
-        "lr_mult": 0.82,
-        "embed_drop_p": 0.04,
+        "budget_frac": 1.0 if args.n_members == 1 else 0.54,
+        "lr_mult": 0.80,
+        "embed_drop_p": 0.0,
         "embed_wd": 0.015,
         "tier_a_frac": 0.89,
         "res0_rel": 0.33,
@@ -183,7 +185,7 @@ def build_member_specs(args, world: int):
         m1_mlp = int(args.mlp_dim) * 2
 
     m1 = {
-        "name": "m1_wide16" if is_default_arch else "m1_wide",
+        "name": "m1_wide16_4x" if is_default_arch else "m1_wide",
         "layers": l1,
         "hidden": int(args.hidden),
         "mlp_dim": m1_mlp,
@@ -191,12 +193,13 @@ def build_member_specs(args, world: int):
         "kv_heads": int(args.kv_heads),
         "head_dim": int(args.head_dim),
         "rope_dim": int(args.rope_dim),
+        "rope_theta": float(args.rope_theta) * 0.5,
         "gate_groups": int(args.gate_groups),
         "window_schedule": "1024,2048,4096,-1",
         "seed_offset": 1009,
-        "budget_frac": 0.48,
-        "lr_mult": 0.85,
-        "embed_drop_p": 0.05,
+        "budget_frac": 0.46,
+        "lr_mult": 0.88,
+        "embed_drop_p": 0.0,
         "embed_wd": 0.020,
         "tier_a_frac": 0.84,
         "res0_rel": 0.38,
@@ -679,7 +682,7 @@ def train_one_member(
         short_window=args.short_window,
         window_pattern=args.window_pattern,
         window_schedule=win_sched,
-        rope_theta=args.rope_theta,
+        rope_theta=float(spec["rope_theta"]),
         unet_skips=bool(args.unet_skips),
         global_shift_nope=bool(args.global_shift_nope),
         diag_beta_low=args.diag_beta_low,
@@ -718,7 +721,7 @@ def train_one_member(
     )
     if args.compile and device.type == "cuda":
         opt.warmup_compiled_helpers()
-    rope_cos, rope_sin = M.rope_tables(T_final, spec["rope_dim"], args.rope_theta, device)
+    rope_cos, rope_sin = M.rope_tables(T_final, spec["rope_dim"], float(spec["rope_theta"]), device)
 
     use_mtp = (args.mtp2_weight > 0.0 or args.mtp3_weight > 0.0) and int(args.mtp_cap) > 0
     mtp_cap = min(int(args.mtp_cap), max_local_toks)
