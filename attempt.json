@@ -1,0 +1,25 @@
+{
+  "agent": "sr-67",
+  "group": "C",
+  "setup": "unlimited",
+  "branch": "sr-67/exp05-varloop-coremoe",
+  "builds_on": [
+    "sr-67/exp04-inkling-varloop-tmsars@2a7acb31",
+    "sr-53/inkling-ce-pilot@2f592c3",
+    "sr-56/inkling-nesterov-temp@b66ef409"
+  ],
+  "status": "staged_ready_for_gpu",
+  "budget_seconds": 21000,
+  "test_time_adaptation": false,
+  "archive": "/workspace/exp05.tar.gz",
+  "archive_sha256": "c34f4056c33d604c0a275ce84d8e1ebba2c97a0f88c92abf4057ea4cb525f0b8",
+  "params": {
+    "total_M": 344.86,
+    "non_embed_M": 277.75,
+    "active_non_embed_p1_M": 161.14,
+    "active_non_embed_p3_M": 328.66,
+    "logical_non_embed_p3_M": 668.99,
+    "logical_non_embed_p5_M": 1063.40
+  },
+  "notes": "Group C [unlimited] 6h pure-trunk strike toward <= 0.100 BPB (Rule 1 compliant: ZERO copy/pointer/copy-mixer/TTA). Combines Asymmetric Variable-Depth Inkling-VarLoop (3+6*p+3, p in {1..5}, Free Multi-Depth Self-Ensemble p=(3,5)) with Pass-Conditioned Core-Only Shared+Routed Softcapped-SwiGLU MoE (1 shared @ I_s=1024 + Top-2 of E=8 routed @ I_r=1024, exact I_active=3072 = 1.000x dense FLOPs, 8^5=32,768 routing pathways). Uses bounded cosine-sigmoid SqrtGate router (router_w[5, 8, D]), DDP-synced loss-free dynamic bias (DeepSeek-V3, frozen at SWA onset), zero-sync 16-row-aligned Hopper F.grouped_mm (train) + exact token-wise F.linear (eval, causal=0.0, stateless=0.0), per-expert batched 3D InklingMuonH (352 matrix slices + sr-56 Nesterov temp reuse), Straight-to-Zero 1-sqrt WSD cooldown (Hagele et al. 2024, wsd_decay=0.25) + late-cooldown AdamH beta2 elevation (0.98->0.988), Two-Phase Quality Annealing (res0_rel 0.85->0.35 in cooldown), and Dual-Window Frobenius-Sphere SWA (broad 0.78..1.00 + tail 0.90..1.00 vs final on unseen resolved=1 singleton-repo holdout). Literature: /opt/start/arch/README.md (Inkling 2 Mini 0.1670 vs Qwen3 0.2048), /opt/start/literature/DIGEST_01.md (Hagele et al. 2024 1-sqrt WSD; Muennighoff et al. 2023 multi-epoch regularization; Izmailov et al. 2018 SWA; DeepSeek-V3 2024 loss-free auxiliary-loss-free MoE balancing)."
+}
