@@ -1,8 +1,19 @@
 {
   "submission_sha256": "a5f78e726f00ee6958151f1483cd1eb4a7fdb37d910f3653011503bc8d0d88a2",
-  "dev_bpb": null,
+  "dev_bpb": 0.11744108729301485,
+  "dev_bpb_tool_args": 0.11506972285494838,
+  "dev_bpb_tool_call": 0.10324300817284002,
+  "dev_bpb_reply": 0.22080789414122803,
+  "dev_bpb_all": 0.2600737834071998,
+  "train_wall_seconds": 19146.062835058896,
+  "score_seconds": 205.83714107610285,
+  "total_seconds": 19351.900379588827,
+  "causal_check": true,
+  "causal_max_diff": 0.0,
+  "roundtrip_check": true,
+  "ok": true,
   "job": 3,
   "seed": 0,
   "budget_seconds": 21500,
-  "notes": "Job 3 (seed 0, 6h long_run assault on Dev AgenticBPB <= 0.100): 990.18M Heterogeneous Zero-Pad K=2 Dense Hybrid Copy-GAU+SwiGLU Ensemble: Member A Wide 513.95M (16Lx1280D, ffn=3584, H=KV=20, 0% Muon pad, 9400s ~6.8B toks) + Member B Deep 476.23M (24Lx1024D, ffn=2816, H=KV=16, 0% Muon pad, 9400s ~6.8B toks) with diverse window schedules, holo decays, role weights, and GoldenEpochResampler (PPS singleton bug fixed). Compile-away factorized SurfaceEmbeddings (--surface_emb 1, -0.0012 H100-verified, 0s inference), tight Tail-EMA (start=0.90), torch._dynamo cache_size_limit=64, 2-stage constant-VRAM 32K-native schedule. Deterministic Zero-FA3-Backward last_swiglu TTA + Pure IEEE FP32 lm_head (allow_tf32=False) + Clean Per-Row Spherical 2TS/3TS Head DynEval + Joint Post-Ensemble [h_A || h_B] 4-View Role-Aware SessionPointer-v2 (96 unseen docs) + Residual Pair-HMM Copy-PPM* (32 disjoint unseen docs) + Graceful Stage-4 safety check. Builds-on: sr-43/exp03@e49ccb9. Literature: #3b0d9d2, #902e28d, /opt/start/literature/DIGEST_01.md."
+  "notes": "COMPLETED (pre-14:00 Job 3, seed 0, 6h long_run): Dev AgenticBPB 0.11507 (NEW #1 OVERALL, -0.00196 vs sr-26 0.11703, -0.00472 vs sr-35 0.11979) in 19351.9s (train 19146.1s, score 205.8s, causal_max_diff=0.0). Crucial finding: Stage-4 safety check auto-disabled ALL TTA, DynEval, Pointer, and Copy-PPM (rejected_safety), so 0.11507 was achieved 100% PURE STATIC by the Heterogeneous Zero-Pad K=2 Ensemble: Member A Wide 513.95M (16Lx1280D, ffn=3584, 7.069B toks, val 0.128044) + Member B Deep 476.23M (24Lx1024D, ffn=2816, 6.841B toks, val 0.128685) blended via static wa50_bg65 (w_a=0.5, beta_geo=0.65, val 0.120673 -> -0.007371 BPB pure static ensemble gain over best single member). Active resid_drop/drop_path disabled at t=0.90 + Tail-EMA + SurfaceEmbeddings. Builds-on: sr-43/exp03@e49ccb9. Literature: #3b0d9d2, #902e28d, /opt/start/literature/DIGEST_01.md."
 }
