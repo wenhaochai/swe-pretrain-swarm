@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "5d82594f5999add5619a819dd6be17f5dbdc73fcb24f9ce59568e85dbf4e227d",
+  "dev_bpb_tool_args": 0.166292981675121,
+  "dev_bpb": 0.167424883806642,
+  "dev_bpb_tool_call": 0.148537740860644,
+  "dev_bpb_reply": 0.304929657536172,
+  "total_seconds": 814.29,
+  "train_wall_seconds": 734.37,
+  "score_seconds": 79.92,
+  "budget_seconds": 21600,
+  "reached": false,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "notes": "226.6M Scaled Hybrid Copy-GAU+SwiGLU (D=768, L=16, H=16, KV=16, ffn=2048), 32K-native window_schedule=(1024,2048,4096,-1), 600s loop (2903 steps, 0.761B toks, 1.27M tok/s, 29.59GB peak VRAM), static inference (no TTA, no Copy-PPM*)."
+}
