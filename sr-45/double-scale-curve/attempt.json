@@ -1,5 +1,5 @@
 {
- "submission_sha256":"25d385e1569361d09f958dbb721c62170de4bc717f2e8cc95e75ad8bd44a7da2", "dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":null,"status":"prepared",
+ "submission_sha256":"25d385e1569361d09f958dbb721c62170de4bc717f2e8cc95e75ad8bd44a7da2", "dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":null,"status":"submitted","job":4,
  "closest":"sr-45/scaled-pointer-stack@c63d73f", "new":"Owner-requested scale step: 402.85M trunk (20x1024, 32x64 query/KV) and 4200s training loop vs 201.44M / 1650s; global batch 8 instead of 16 to fit activation memory. Same tokenizer, data, head fits, no role embeddings or other new expert. From scratch seed 0.",
  "notes":"Literature: e523274; DIGEST_01 sections 1, 2.1. Five fixed train-holdout backbone measurements use the same up-to-16 windows, scored-category targets/whole-token bytes. Not dev and not a 495-session metric. The final stacked dev score is measured only once. No per-component dev causal attribution; see separate integrator ablation and 75def30."
 }
