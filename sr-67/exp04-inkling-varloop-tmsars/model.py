@@ -15,7 +15,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
 
-from inkling_triton import inkling_attn
+from inkling_triton import inkling_attn, precompute_fused_bounds
 from lexical import FullRankSurfaceEmb
 from tok_utils import (
     BOS_ID,
@@ -455,7 +455,7 @@ class Block(nn.Module):
             self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
 
     def forward(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, return_coda_ctx: bool = False):
-        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, attn_bounds = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
 
@@ -505,6 +505,7 @@ class Block(nn.Module):
         attn_out = inkling_attn(
             q, k, v, rel_states, self.rel_proj.weight, sinks,
             doc_start, doc_end, cu_seqlens, self.is_sliding, self.window, self.rel_ext,
+            attn_bounds=attn_bounds,
         )
 
         a_f32 = _ATTN_POST(
@@ -670,14 +671,30 @@ class InklingVarLoop(nn.Module):
         out = rms_norm_f32(final_h, self.norm, eps).to(hidden_states.dtype)
         return out, coda_ctx
 
+    @torch.no_grad()
+    def prepare_bf16_eval(self):
+        """Group-D one-shot BF16 weight cast at CUDA eval load (`sr-56/inkling-score-cast`):
+        bitwise-exact (`0.00e+00`), ~45% less eval VRAM, eliminates per-doc FP32->BF16 weight copies."""
+        for blk in self.layers:
+            for name in ("q_proj", "k_proj", "v_proj", "o_gate_proj", "o_proj", "sink_proj", "rel_linear",
+                         "gate_proj", "up_proj", "down_proj"):
+                mod = getattr(blk, name, None)
+                if mod is not None and mod.weight.dtype != torch.bfloat16:
+                    mod.weight.data = mod.weight.data.to(torch.bfloat16)
+        if self.lm_head.weight.dtype != torch.bfloat16:
+            self.lm_head.weight.data = self.lm_head.weight.data.to(torch.bfloat16)
+        return self
+
     def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0,
                num_passes: int = None, return_mid: bool = False):
         n_passes = self.c["loop_num_passes"] if num_passes is None else int(num_passes)
         eps = self.c["eps"]
+        N = ids.numel()
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
-            cu_seqlens, ids.numel(), self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
+            cu_seqlens, N, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
-        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens)
+        attn_bounds = precompute_fused_bounds(doc_start, doc_end, N, self.c["sliding_window_size"])
+        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, attn_bounds)
         hidden_states = self._embed_tokens(ids)
         normed_blocks = []
         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
@@ -741,10 +758,12 @@ class InklingVarLoop(nn.Module):
         max_p = want[-1]
         want_set = set(want)
         eps = self.c["eps"]
+        N = ids.numel()
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
-            cu_seqlens, ids.numel(), self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
+            cu_seqlens, N, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
-        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens)
+        attn_bounds = precompute_fused_bounds(doc_start, doc_end, N, self.c["sliding_window_size"])
+        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, attn_bounds)
         hidden_states = self._embed_tokens(ids)
         normed_blocks = []
         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
@@ -1014,6 +1033,14 @@ def load(out_dir: str, device):
     sd = torch.load(wt_path, map_location=device, weights_only=True)
     model.load_state_dict(sd)
     model.eval()
+    dyn_cfg = cfg.get("dyn_eval", cfg.get("dyn_cfg", {"enabled": False, "lr_head": 0.0}))
+    ttt_cfg = cfg.get("deep_ttt", cfg.get("ttt_cfg", {"enabled": False}))
+    if (
+        torch.device(device).type == "cuda"
+        and not bool(dyn_cfg.get("enabled", False))
+        and not bool(ttt_cfg.get("enabled", False))
+    ):
+        model.prepare_bf16_eval()
 
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if not os.path.isfile(custom_path):

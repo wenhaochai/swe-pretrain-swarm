@@ -402,13 +402,29 @@ def inkling_attn_ref(
 
 
 try:
-    from inkling_attn_fused import InklingAttnFused
+    from inkling_attn_fused import InklingAttnFused, _block_bounds as _fused_block_bounds
     _HAS_FUSED = True
 except Exception:
     InklingAttnFused = None
+    _fused_block_bounds = None
     _HAS_FUSED = False
 
 _USE_FUSED_ATTN = {"sliding": False, "full": False}
+
+
+def precompute_fused_bounds(doc_start, doc_end, N: int, window: int):
+    """Hoist `_block_bounds` once per forward step when Group-D `sr-72` InklingAttnFused is active."""
+    if not (_HAS_TRITON and _HAS_FUSED and N > 0 and doc_start.is_cuda and torch.is_grad_enabled()):
+        return None
+    if not (_USE_FUSED_ATTN["sliding"] or _USE_FUSED_ATTN["full"]):
+        return None
+    f_bm, f_bn = InklingAttnFused.FWD_TILE[:2]
+    b_bm, b_bn = InklingAttnFused.BWD_TILE[:2]
+    b_sf = _fused_block_bounds(doc_start, doc_end, N, True, window, f_bm, f_bn)[0] if _USE_FUSED_ATTN["sliding"] else None
+    b_sb = _fused_block_bounds(doc_start, doc_end, N, True, window, b_bm, b_bn) if _USE_FUSED_ATTN["sliding"] else (None, None)
+    b_ff = _fused_block_bounds(doc_start, doc_end, N, False, window, f_bm, f_bn)[0] if _USE_FUSED_ATTN["full"] else None
+    b_fb = _fused_block_bounds(doc_start, doc_end, N, False, window, b_bm, b_bn) if _USE_FUSED_ATTN["full"] else (None, None)
+    return (b_sf, b_sb[0], b_sb[1], b_ff, b_fb[0], b_fb[1])
 
 
 def autotune_inkling_attn(
@@ -501,11 +517,20 @@ def autotune_inkling_attn(
     return dict(_USE_FUSED_ATTN)
 
 
-def inkling_attn(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, cu_seqlens, is_sliding, window, rel_ext):
+def inkling_attn(
+    q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, cu_seqlens, is_sliding, window, rel_ext,
+    attn_bounds=None,
+):
     if _HAS_TRITON and q.is_cuda:
         if _HAS_FUSED and torch.is_grad_enabled() and _USE_FUSED_ATTN["sliding" if is_sliding else "full"]:
+            if attn_bounds is not None:
+                b_sf, b_sbl, b_sbh, b_ff, b_fbl, b_fbh = attn_bounds
+                f_lo, b_lo, b_hi = (b_sf, b_sbl, b_sbh) if is_sliding else (b_ff, b_fbl, b_fbh)
+            else:
+                f_lo = b_lo = b_hi = None
             return InklingAttnFused.apply(
-                q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
+                q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
+                f_lo, b_lo, b_hi,
             )
         return _InklingTritonAttn.apply(
             q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
