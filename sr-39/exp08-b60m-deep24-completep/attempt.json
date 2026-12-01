@@ -6,7 +6,7 @@
   "pure_static": true,
   "budget_seconds": 3600,
   "tarball": "b60m_deep24_completep.tar.gz",
-  "tarball_sha256": "6ca90336895020d4a69e4d440dff3cb0f08fc38ae16bafc80a03d482c08c004a",
+  "tarball_sha256": "ac0a84a69378c7c201e25e954070a2443ad7531d51981bb7c64b027d777c485d",
   "target_train_wall": 3500.0,
   "post_reserve_s": 55.0,
   "architecture": {
@@ -27,13 +27,16 @@
     "ctx_blank_p": 0.0,
     "swa_k": 16,
     "swa_geom": "auto",
-    "cal_head_temp": 1
+    "cal_head_temp": 1,
+    "use_surface_emb": 1
   },
   "group_d_synergies": [
     "sr-53 train-only lossless system-body macro extended with 6 non-argument bracketed tool-response status macros (--macro_tok 2: -4.77% total tokens, +84% more >32K tail savings vs sr-53, 0.784x native encode time, 0/500 <tool_args> collisions)",
     "sr-54 PackedBytes PyArrow SourceDecoder (4.18x faster bit-exact decode, 0/200 doc mismatches)",
     "sr-56 encode_to_numpy persistent ThreadPool zero-copy slice-pack retokenization (24/24 bit-exact vs encode_batch)",
-    "pyarrow 16MB buffered async metadata scan (49.0s full corpus)"
+    "pyarrow 16MB buffered async metadata scan (49.0s full corpus)",
+    "sr-51 layout-surface compile-away SurfaceEmbedding (0 eval FLOPs, fold max_diff=0.0)",
+    "sr-56 #745d101 single_str O(1) singleton decode fast-path"
   ],
   "local_verifications": {
     "judge_contract_stateless_diff": 0.0,
