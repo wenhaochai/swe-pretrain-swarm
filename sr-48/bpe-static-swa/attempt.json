@@ -1,7 +1,7 @@
 {
   "status": "prepared, not queued",
   "job": null,
-  "submission_sha256": null,
+  "submission_sha256": "6e3f51bbcf605f2e7b4b7cf07f6c8e6110c8c80ee2efa0e6a40bf5cb3743d841",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "closest_existing": "sr-48/bpe-hybrid-control@2a6bd5668443be43135fa00057f6c37314a8eb77",
