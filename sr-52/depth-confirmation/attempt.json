@@ -1,0 +1,1 @@
+{"group":"A","setup":"60m candidate CPU depth diagnostic","issue":"24a071c","submission_sha256":null,"dev_bpb":null,"notes":"Frozen 1536-step broad-shard parallel checkpoints, 2 blocks then 8. Fresh held TRAIN panel reused with 96 draws/session. Equal input tokens, not equal FLOPs or time; conditional repo bootstrap intervals."}
