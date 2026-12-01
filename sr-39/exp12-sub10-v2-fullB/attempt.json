@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "ac70fda19fbd56f57ff9961cac59f3e83c4d4181b18d4fa0c04249f95f7979c3",
+  "submission_sha256": "0b8c6b9e83b7c9969563ae612526f77a1d3267d8d4475763c86e18ad2f4f5711",
   "tarball": "sub10_v2_fullB.tar.gz",
-  "notes": "Group B [15m-sub10] v2 Full Group-B stack: fball=0.88 + SubDedup + ConfPenalty(0.08) + CalHeadTemp + EDM2 Power-EMA + macro_tok=2"
+  "notes": "Group B [15m-sub10] v2 Full Group-B stack: SubDedup + ConfPenalty(0.08) + CalHeadTemp + EDM2 Power-EMA + macro_tok=2 (fball=1.00, target_train_wall=795s)"
 }
