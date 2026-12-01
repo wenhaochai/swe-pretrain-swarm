@@ -310,5 +310,44 @@
       23
     ],
     "interpretation": "Changing scoring codec alone moves any fixed checkpoint less than 0.00007 BPB here. Native matched train+score differences mirror suffix-aligned results (-0.0106869/-0.0625759). In these small static models the window placement change explains essentially none of the pooled loss gain. Not proof about 32K, pointer retrieval, H100 speed, or dev."
+  },
+  "miniature_256_updates": {
+    "scope": "Fresh from-scratch 256-update runs vs prior fresh 64-update runs, not checkpoint continuation. Each budget uses its own step-fraction LR/auxiliary schedule. Same T1024x1, width 64, 32 fit repos, shared fit-only tokenizer, seeds 2/3 and 24 disjoint eval repos. 262144 slots/arm. All 263539 targets / 517224 argument bytes, identical suffix histories; not dev.",
+    "off": [
+      3.3685731,
+      3.3459833
+    ],
+    "on": [
+      3.4599437,
+      3.4639368
+    ],
+    "delta": [
+      0.0913706,
+      0.1179535
+    ],
+    "paired_repo_ci95": [
+      [
+        0.0621338,
+        0.1103627
+      ],
+      [
+        0.083187,
+        0.1396965
+      ]
+    ],
+    "wins": [
+      2,
+      2
+    ],
+    "arg_targets_off": [
+      30322,
+      30015
+    ],
+    "arg_targets_on": [
+      28532,
+      28299
+    ],
+    "interpretation": "Direction reversed at both seeds vs prior 64-step deltas -0.0106869/-0.0625759. Do not treat short miniature gains as evidence to scale. Total argument exposure also reverses direction without establishing cause. Keep short GPU pilot as the decisive production check; no hourly escalation unless official matched-budget result warrants it.",
+    "operational": "All four training runs completed. Initial combined diagnostic command hit background time limit in evaluation; restarted evaluation only from saved checkpoints; all scores above are from the completed rerun."
   }
 }
