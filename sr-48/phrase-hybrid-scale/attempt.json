@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "4a52e4f077a8ffdf509a830392474ec1b7f1e942009d99d78fdc093a655a80b0",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "status": "prepared",
+  "closest_existing": "sr-69/exp01-hybrid-1h@221e792d",
+  "notes": "Transfer two-stage phrase BPE (20480 base + 12288 phrase symbols) from sr-48/phrase-dual-knn@5b05a9a to the 243M sr-69 GAU/SwiGLU hybrid; increase depth from 12 to 16 (302109256 parameters in final model) and target train wall 3330 to 6900s. Retain 32Kx8 rather than 32Kx16 final batch for activation memory. No pointer, local cache or adaptation. Tests whether multi-epoch training amortizes slower encoding and retains the fixed-step quality gain; not a tokenizer-only comparison. Literature: Sennrich et al. 2016; Larsson & Moffat 1999 (2869d2e); Hoffmann et al. 2022, Muennighoff et al. 2023 (ca58f83), offline recall. If a bucket wins, compare identical scaled model/seed/time with and without phrase stage. Per-run compiler cache, train-only fitting; no fitted artifacts shipped.",
+  "local_check": "Two reduced CPU optimizer steps on 8 train sessions, isolated process reloaded 640-base/384-phrase model; 8 causal checks max diff 0.0, exact offsets and roundtrip. Not a full-scale GPU test."
+}
