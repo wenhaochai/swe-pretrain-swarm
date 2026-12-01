@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "17668d7781527ce049fecdcec763938991c7bf61beebb4ad247e97b31e6d2840",
+  "status": "submitted (job 0, <= 3600s bucket)",
+  "closest": "sr-69/exp01-hybrid-1h@221e792d, sr-45/scaled-pointer-stack@336b80fc, sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+  "new": "302.42M physical (up to 537.42M active at K=3) L=16 D=1024 mlp_dim=2048 Function-Preserving Looped Prelude-Core-Coda (4+8*K+4) Hybrid Copy-GAU+SwiGLU with untied per-pass CorePassNormBank + CoreMessageGate (Stage 1-2 K=1 -> Stage 3 stochastic varloop K in {1,2,3} from t_frac=0.55) + post-loop paired K-selection + SessionPointer + Joint 3TS Krause-Spherical DynEval (including pure zero-mean gamma_neg=1.0, r0_pow=1.0 candidates) + RenderCopy Bonus (--target_train_wall 3340s).",
+  "notes": "Literature: #605c43d (DIGEST_01.md: Dehghani et al. 2018; Geiping et al. 2025; Saunshi et al. 2025; Muennighoff et al. 2023; Jordan 2024; Liu et al. 2025; Zhou et al. 2024; Hu et al. 2024; Hagele et al. 2024; Gemma Team 2024/2025; Yang et al. 2025; Jelassi et al. 2024; Zhao et al. 2024; Li et al. 2021; Lin et al. 2024; Helm et al. 2025; Huerta-Enochian and Ko 2024; Shi et al. 2024; Dagan et al. 2024; Deletang et al. 2023; Gloeckle et al. 2024; Aynetdinov and Akbik 2025; Merity et al. 2016; Grave et al. 2016; Li et al. 2017; Liu et al. 2024; Santosh et al. 2025; Gumaan 2026; Krause et al. 2017/2019; Rannen-Triki et al. 2024; Bansal et al. 2025; Wolpert 1992)."
+}
