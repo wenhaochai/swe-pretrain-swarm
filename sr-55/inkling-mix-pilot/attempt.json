@@ -437,5 +437,20 @@
     ],
     "exact_loss_and_gradients": true,
     "scope": "Weak references to explicit BF16 weight casts only. Not RSS, CUDA allocation, or total autograd storage. One resident production V128256/D512 BF16 head would occupy 125.25 MiB."
+  },
+  "pilot_shape_replay_ledger": {
+    "source": "sr-54/inkling-replay@6660624",
+    "reproduce": "In shape_ledger.py main(), replace (32768,65536) with (2048,) and run python -I -B shape_ledger.py /opt/start/arch/inkling_2_mini.",
+    "tokens_per_rank": 2048,
+    "hidden": 512,
+    "reference_bytes": 1244184552,
+    "additional_bytes_by_layer": {
+      "3": 285501440,
+      "4": 287598592,
+      "6": 300197888,
+      "7": 304392192,
+      "8": 304392192
+    },
+    "scope": "Shape-only distinct hidden-graph saved storages. No real attention kernel, allocator peak, throughput or quality result; baseline pilot unchanged."
   }
 }
