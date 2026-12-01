@@ -1,5 +1,78 @@
 {
- "submission_sha256":"25d385e1569361d09f958dbb721c62170de4bc717f2e8cc95e75ad8bd44a7da2", "dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":null,"status":"submitted","job":4,
- "closest":"sr-45/scaled-pointer-stack@c63d73f", "new":"Owner-requested scale step: 402.85M trunk (20x1024, 32x64 query/KV) and 4200s training loop vs 201.44M / 1650s; global batch 8 instead of 16 to fit activation memory. Same tokenizer, data, head fits, no role embeddings or other new expert. From scratch seed 0.",
- "notes":"Literature: e523274; DIGEST_01 sections 1, 2.1. Five fixed train-holdout backbone measurements use the same up-to-16 windows, scored-category targets/whole-token bytes. Not dev and not a 495-session metric. The final stacked dev score is measured only once. No per-component dev causal attribution; see separate integrator ablation and 75def30."
+  "submission_sha256": "25d385e1569361d09f958dbb721c62170de4bc717f2e8cc95e75ad8bd44a7da2",
+  "dev_bpb_tool_args": 0.1336474395955793,
+  "total_seconds": 4490.338211495895,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "status": "completed",
+  "job": 4,
+  "closest": "sr-45/scaled-pointer-stack@c63d73f",
+  "new": "Owner-requested scale step: 402.85M trunk (20x1024, 32x64 query/KV) and 4200s training loop vs 201.44M / 1650s; global batch 8 instead of 16 to fit activation memory. Same tokenizer, data, head fits, no role embeddings or other new expert. From scratch seed 0.",
+  "notes": "Literature: e523274; DIGEST_01 sections 1, 2.1. Five fixed train-holdout backbone measurements use the same up-to-16 windows, scored-category targets/whole-token bytes. Not dev and not a 495-session metric. The final stacked dev score is measured only once. No per-component dev causal attribution; see separate integrator ablation and 75def30.",
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "dev_bpb": 0.13547253782926783,
+  "dev_bpb_all": 0.2852169254694956,
+  "dev_bpb_reply": 0.2527283275744191,
+  "dev_bpb_tool_call": 0.11936671981222399,
+  "exit_code": 0,
+  "killed": false,
+  "offsets_check": true,
+  "over_budget": false,
+  "roundtrip_check": true,
+  "score_seconds": 115.83287218399346,
+  "seed": 0,
+  "train_wall_seconds": 4374.504531011917,
+  "wall_seconds": 4374.504531011917,
+  "ok": true,
+  "budget_declared": false,
+  "held_train_curve": [
+    {
+      "wall_seconds": 658.3,
+      "loop_seconds": 525.8,
+      "step": 3048,
+      "tokens": 399507456,
+      "trunk_bpb": 0.3142764,
+      "positions": 66727,
+      "token_bytes": 243326
+    },
+    {
+      "wall_seconds": 1180.4,
+      "loop_seconds": 1050.6,
+      "step": 5896,
+      "tokens": 772800512,
+      "trunk_bpb": 0.2958121,
+      "positions": 66727,
+      "token_bytes": 243326
+    },
+    {
+      "wall_seconds": 2230.7,
+      "loop_seconds": 2100.8,
+      "step": 11360,
+      "tokens": 1488977920,
+      "trunk_bpb": 0.2302593,
+      "positions": 66727,
+      "token_bytes": 243326
+    },
+    {
+      "wall_seconds": 3280.5,
+      "loop_seconds": 3150.7,
+      "step": 14824,
+      "tokens": 2168717312,
+      "trunk_bpb": 0.1776458,
+      "positions": 66727,
+      "token_bytes": 243326
+    },
+    {
+      "wall_seconds": 4330.0,
+      "loop_seconds": 4200.2,
+      "step": 17355,
+      "tokens": 2832203776,
+      "trunk_bpb": 0.151401,
+      "positions": 66727,
+      "token_bytes": 243326
+    }
+  ],
+  "held_train_pointer_gain_bpb": 0.0071867023,
+  "held_train_render_after_pointer_gain_bpb": 0.000421486
 }
