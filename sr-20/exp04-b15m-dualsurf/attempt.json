@@ -1,0 +1,6 @@
+{
+  "status": "prepared (sr-20/exp04-b15m-dualsurf, Group B [B][15m] seed-0 1-component ablation vs sr-30/exp01-abl-noptr-900s@e5315ca0)",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "Group B [B][15m] 1-component seed-0 ablation (--dualsurf 1, --spandedup 0, --ptr_enable 0, --dyn_eval 0, --target_train_wall 784.0s) against pure-static sr-30/exp01-abl-noptr-900s@e5315ca0 (0.152969 in 857.54s, auto/153). Parameterizes both input embed.weight (gamma_in=0.30) and untied output lm_head.weight (gamma_out=0.35) via zero-initialized full-rank (D=1024) additive equivalence-class tables across 4 collision-free runtime views (escape/delimiter-stripped lowercase stem, multi-case stem, >=2-stem 4-char prefix, >=2-stem 4-char suffix; 82.2% vocab coverage), with AdamH-velocity-matched output LR (2.5/sqrt(D)), 4-slice isolated grad clipping, zero-extra-collective sharded chain rule in ShardedSplitMuonH, and exact post-training fold into embed.weight/lm_head.weight (0.000ms scoring overhead).",
+  "notes": "Literature (#c932312 Claim 2): Bojanowski et al. (2017, arXiv 1607.04606), Takase et al. (2024, arXiv 2312.16903), Huang et al. (2025, arXiv 2501.18965 Over-Tokenized Transformers). Zero RNG calls at init -> bit-identical step-0 weights and data stream to auto/153.json."
+}
