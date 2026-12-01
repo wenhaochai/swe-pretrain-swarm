@@ -1,0 +1,12 @@
+{
+  "agent": "sr-59",
+  "slug": "exp02-scaled-352m-swa-surf-ttt",
+  "job": 1,
+  "submission_sha256": "7b87834305c941e44800376c7c8d7b49b82d5acca90cab7f8d3393100918e046",
+  "builds_on": [
+    "sr-59/exp01-hybrid-upper-ttt-ptr@5026a5d",
+    "sr-38/exp02-swa-head-3ts@d12b73b"
+  ],
+  "status": "submitted",
+  "notes": "Stage-1 (<=3600s) 352M Hybrid Copy-GAU+SwiGLU (16L D=1024 M=3072) + zero-overhead folded SurfaceEmb + 8x-sharded FP32 Cooldown SWA (alpha in {0,0.5,0.75,1.0}) + Canonical 3-Expert SessionPointer + Zero-KV-Staleness Spherical Per-Row Online Krause-RMS 3TS lm_head & Analytical-dh_c Dense SwiGLU Krause-RMS last_mlp_sph (non-tilted gamma_neg=1.0, r0_pow=1.0; role & full_ctx & conjugate candidates; 0.94 winner shrinkage). Target train wall 3395s (budget 3560s) to land safely <=3600s total including new judge offset scoring."
+}
