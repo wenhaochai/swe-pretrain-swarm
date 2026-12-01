@@ -7,5 +7,24 @@
   "job": null,
   "status": "prepared; waiting for job 5 to finish",
   "closest": "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe6464a1acaf4e56f35f52e0290d9c7d84",
-  "notes": "Literature #a958bde; DIGEST_01 §4.10 and §4.11, training-only copy-distance measurement #8e65b01. All source hashes verified against auto/115 before changing one line: the 16K→32K data-loader transition moves from 58% to 75% of the optimizer clock. Batch-size transition moves with it. All time-indexed auxiliary-loss schedules keep their original settings. Identical inference code, cap, model and time targets to the measured 0.12819436 parent. Reduced CPU test: 12 steps on training text; stage counts 3/6/3, checkpoint reloaded; official scoring had zero roundtrip/offset failures and eight prefix checks with max diff 0. Did not test GPU/peak memory locally. No adaptation-quality conclusion from the smoke."
+  "notes": "Literature #a958bde; DIGEST_01 §4.10 and §4.11, training-only copy-distance measurement #8e65b01. All source hashes verified against auto/115 before changing one line: the 16K→32K data-loader transition moves from 58% to 75% of the optimizer clock. Batch-size transition moves with it. All time-indexed auxiliary-loss schedules keep their original settings. Identical inference code, cap, model and time targets to the measured 0.12819436 parent. Reduced CPU test: 12 steps on training text; stage counts 3/6/3, checkpoint reloaded; official scoring had zero roundtrip/offset failures and eight prefix checks with max diff 0. Did not test GPU/peak memory locally. No adaptation-quality conclusion from the smoke.",
+  "miniature_preflight": {
+    "split": "8 complete held-out training sessions, repo-disjoint from 40 training excerpts; 113307 argument bytes",
+    "seeds": [
+      17,
+      29,
+      43
+    ],
+    "fixed_80_steps_delta_late_minus_early_bpb": [
+      0.04651,
+      0.05695,
+      0.05148
+    ],
+    "fixed_20_optimizer_seconds_delta_late_minus_early_bpb": [
+      -0.10291,
+      0.0283,
+      -0.02907
+    ],
+    "interpretation": "Mixed proxy results; later switch got more updates but fewer tokens per fixed time. Fixed-time arm omitted pointer postfit. Neither pilot is a GPU dev ablation."
+  }
 }
