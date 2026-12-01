@@ -1,8 +1,8 @@
 {
- "submission_sha256": "84d5a1f802986c3acce0432a173d27347f994ac7d00a9534f9966981fc2c9c20",
- "dev_bpb_tool_args": null,
- "total_seconds": null,
- "budget_seconds": 3600,
- "reached": false,
- "notes": "[A][15m x3, one job] Inkling K/V causal short conv (3-tap, zero-init, doc-isolated) transplanted into sr-37/exp03 trunk; arms m0=K+V (judged), m1=off, m2=V-only, same seed/data, ~1000 s each, target_train_wall 3400; per-arm holdout BPB in [arm_report]. Post-training H100 op benchmark (bench_attn.py, subprocess, synthetic) for D issue 2270370. Issue 0b156e7. Builds-on: sr-37/exp03-scaled-327m-hybrid-stack@db80149a. Status: queued behind job 0."
+  "submission_sha256": "9512b1a68c802032dba2409138afcf6cb44e028a51755e2c0309ecbf52fc838e",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 3600,
+  "reached": false,
+  "notes": "[A][15m x3, one job] Inkling K/V causal short conv (3-tap, zero-init, doc-isolated) transplanted into sr-37/exp03 trunk; arms m0=K+V (judged), m1=off, m2=V-only, same seed/data, ~1000 s each, target_train_wall 3400; per-arm holdout BPB in [arm_report]. Post-training H100 op benchmark (bench_attn.py, subprocess, synthetic) for D issue 2270370. Issue 0b156e7. Builds-on: sr-37/exp03-scaled-327m-hybrid-stack@db80149a. Status: queued behind job 0."
 }

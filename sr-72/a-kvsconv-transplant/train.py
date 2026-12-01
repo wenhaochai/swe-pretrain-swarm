@@ -3651,6 +3651,8 @@ def main():
         try:
             here = os.path.dirname(os.path.abspath(__file__))
             subprocess.run([sys.executable, os.path.join(here, "bench_attn.py")], cwd=here, timeout=420, check=False)
+            subprocess.run([sys.executable, os.path.join(here, "test_train_equiv.py")], cwd=here, timeout=300,
+                           check=False, env=dict(os.environ, STEPS="20"))
         except Exception as e:  # noqa: BLE001
             print(f"[bench] skipped: {type(e).__name__}: {e}", flush=True)
 
