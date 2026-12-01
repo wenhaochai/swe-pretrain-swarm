@@ -46,6 +46,7 @@ def main():
     data, offsets = tr.load_source_tokens('/data/train')
     decoder = tr.SourceDecoder('/data/tokenizer/tokenizer.json')
     numbers = np.array([int(b) if b.isdigit() and len(b)<=8 else -1 for b in tok.pb])
+    decimal_ids = torch.from_numpy(np.flatnonzero(numbers >= 0))
     contains = np.array([any(48 <= ch <= 57 for ch in b) for b in tok.pb])
     stats = defaultdict(lambda: np.zeros(2))
     bytes_total = 0
@@ -68,7 +69,8 @@ def main():
                 x = torch.from_numpy(ids[start:end]); pos = torch.from_numpy(ix-start-1)
                 logits = model.logits(x[None])[0,pos]
                 losses = torch.nn.functional.cross_entropy(logits,x[pos+1],reduction='none').numpy()/math.log(2)
-                for i,loss in zip(ix,losses):
+                dec_nll = (logits.logsumexp(-1) - logits.index_select(-1,decimal_ids).logsumexp(-1)).numpy()/math.log(2)
+                for i,loss,entry in zip(ix,losses,dec_nll):
                     row = np.array([1,loss]); stats['all'] += row
                     t = ids[i]; value = numbers[t]
                     if not contains[t]:
@@ -77,6 +79,8 @@ def main():
                     if value < 0:
                         continue
                     stats['decimal_token'] += row
+                    stats['decimal_category_cost'] += [1, entry]
+                    stats['decimal_value_given_category'] += [1, loss-entry]
                     prefix = numbers[ids[start:i]]; prefix = prefix[prefix>=0]
                     if not len(prefix):
                         stats['no_prior_decimal_token'] += row
