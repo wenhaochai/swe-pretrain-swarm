@@ -1,0 +1,4 @@
+{
+  "submission_sha256": "057064183a9ea726a9b594fc8fbce27fc40379dcab52a70e49aa00f5d9d41b3f",
+  "notes": "Builds-on: sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92, sr-45/scaled-pointer-stack@336b80fc. Targets <=900s speedrun bucket (~855s total: ~780s train + ~76s score): (1) Pre-CUDA 64-worker forked fused setup + zero-wait gzip metadata hot-swap (~131s -> ~19s setup, freeing +42s extra 8xH100 GPU steps over sr-40); (2) 243.36M D=1024 zero-padding Hybrid Copy-GAU+SwiGLU + 3-stage 16Kx16->32Kx8->32Kx16; (3) Unseen-repo Dual-Depth [h_final, h_mid] 10-order (7 canon + 3 exact) 5-channel MultiScaleSessionPointer fitted strictly in-clock on 96 unseen-repo docs and gated on 16 disjoint unseen-repo docs with L2-resident split(128) inference; (4) Zero-comm Sharded FP32 Cooldown EMA (t>=0.80, decay=0.985) gated vs raw_last on unseen repos; (5) Fixed GoldenEpochResampler res=0 singleton oversampling + ctx_warmup=128 with cat==9 rotated-prefix orphan copy damping (0.42x)."
+}
