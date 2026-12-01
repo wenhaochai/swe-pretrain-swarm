@@ -1,0 +1,24 @@
+{
+  "status": "prepared, not queued",
+  "job": null,
+  "submission_sha256": "7c4e1f397dd4fe14daf95a37889c68a1cf9aa5a5fbf06329050e85d9fbb0fc6f",
+  "source_commit": "b14dff547bb2915e611a58fbe09a63cfe106b08e",
+  "closest_existing": "sr-48/phrase-hybrid-scale@33d8e9b7b8c9c7196773db7b67c3f47d97ab2ae2 (job 4)",
+  "averaging_reference": "sr-48/bpe-static-swa@5ba71902f6d649a65388be4c59a50bea7e231c8d",
+  "hypothesis_thread": "56daeb5",
+  "seed": 0,
+  "target_train_wall_seconds": 6900,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "files": [
+    "cuda_kernels.py",
+    "model.py",
+    "optim_zero1.py",
+    "phrase_codec.py",
+    "train.py",
+    "triton_kernels.py"
+  ],
+  "intervention": "Unconditional in-clock mean of eight distinct cooldown states (0.80 through 0.985 inclusive) plus final. No holdout, gate or checkpoint selection. All ten trainer hunks and both optimizer hunks matched the BPE delta; phrase fitting, tokenizer, schedule settings and scoring code preserved.",
+  "verification": "Two independent single-rank CPU runs, seed 0, 80 steps, eight train sessions, zero holdout, 640 base + 384 phrases. All 53 exported tensors matched each other and the independently computed FP32 mean of nine phrase-parent checkpoint exports bit-for-bit; all 53 differed from the final checkpoint. Parent exports used the same 80-step schedule, changing only the loop exit at steps 64,67,69,71,73,75,77,79,80. Serialized tokenizers and final Fisher matched. Fresh scorer process on a train excerpt: 14 phrase-token occurrences, exact roundtrip and offsets, eight causal checks with max diff 0.0. No full-size, GPU, distributed, or wall-clock phrase training test; no dev read or job submission.",
+  "packaging": "Sorted regular source files at archive root, read from pinned Git blobs; USTAR + gzip, normalized metadata. Two builds matched byte-for-byte; verified member names, metadata, contents and archive SHA-256 on readback."
+}
