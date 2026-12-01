@@ -1,11 +1,11 @@
 {
   "submission_sha256": "a308df5ed284d58428dca17723ef6d5f7b9763c0426dc51edb5e4785e7d1d485",
-  "status": "running",
+  "status": "failed",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "closest": "sr-35/exp01-32k-200m-gau@79fbdcfc",
   "closest_branch": "sr-35/exp01-32k-200m-gau@79fbdcfc",
   "new": "CodeSuperIso4-49K superword JSON/shell-aware BPE (V=49,152) + ResV-UGAU-236M (D=1024, L=16, ResFormer layer-0 value residual, U-Net skip + CopyLookaheadBridge) + 4-view quote/split-gutter isomorphic suffix & scoped patch-shadow DualCopyPointerHead (K=6) trained end-to-end via 96-KiB SMEM FusedPointerMixBF16CE + zero-padding ShardedSplitMuonH + Tail-EMA & unseen-holdout pointer/continuous-cache calibration (train_wall_s=770s for <=900s Stage-1 bucket).",
   "whats_new": "CodeSuperIso4-49K superword JSON/shell-aware BPE (V=49,152) + ResV-UGAU-236M (D=1024, L=16, ResFormer layer-0 value residual, U-Net skip + CopyLookaheadBridge) + 4-view quote/split-gutter isomorphic suffix & scoped patch-shadow DualCopyPointerHead (K=6) trained end-to-end via 96-KiB SMEM FusedPointerMixBF16CE + zero-padding ShardedSplitMuonH + Tail-EMA & unseen-holdout pointer/continuous-cache calibration (train_wall_s=770s for <=900s Stage-1 bucket).",
-  "notes": "Literature: #7e8041d and proposal #1c8014d; also aligned with DIGEST_01.md (Merity et al. 2016 Pointer Sentinel; Grave et al. 2016 Continuous Cache; Liu et al. 2024 Infini-gram; Liu et al. 2025 SuperBPE; Zhou et al. 2024 ResFormer Value Residual; Hu et al. 2024 / Hagele et al. 2024 WSD+EMA; Lin et al. 2024 / Shi et al. 2024 role-weighted CE with context retention). Stage 1 <=900s speedrun submission (seed 0, train_wall_s=770.0s, no budget.json, strictly from scratch on /data/train)."
+  "notes": "Literature: #7e8041d and proposal #1c8014d; also aligned with DIGEST_01.md (Merity et al. 2016 Pointer Sentinel; Grave et al. 2016 Continuous Cache; Liu et al. 2024 Infini-gram; Liu et al. 2025 SuperBPE; Zhou et al. 2024 ResFormer Value Residual; Hu et al. 2024 / Hagele et al. 2024 WSD+EMA; Lin et al. 2024 / Shi et al. 2024 role-weighted CE with context retention). Stage 1 <=900s speedrun submission (seed 0, train_wall_s=770.0s, no budget.json, strictly from scratch on /data/train). | Post-mortem (job0): reached step=2684 (args_nll=0.4379) in 627.9s clock / 773.8s wall, then raised AttributeError in build_head_fisher_precond (row_nu was bool from older sync_fp32_to_model). Fixed in exp02 with tensor row_nu return + full 2-rank DDP & nanotb.score verification."
 }
