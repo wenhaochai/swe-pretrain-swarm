@@ -1,5 +1,8 @@
 {
-  "submission_sha256": "f2737d929b7088e4f10055537fdfcab4b95c8a907303e307bf4f1d1cc3e3586b",
+  "submission_sha256": "d463ee84bc20d5028c992db642aa8e5c6bec4c3fb6779a52344d07927b240adb",
   "dev_bpb": null,
-  "notes": "exp02 v3 (<=7200s speedrun, target_train_wall=6800s): 495.1M Zero-Pad Hybrid (24L x 1024D x 3072 SwiGLU, 8 KV / 16 Q GQA, SSSL, 0% Muon NS padding) + PAT_TRUE_SYM IsoHomoCopyTikTok + 4-ch Compile-Away SurfaceEmbedding + 5-Emission Posterior-Responsibility CE + Per-Visit Non-Adjacent Window Rotation + Delayed Annealed Dropout (0.025 on [0.36..0.78]) + Stage-3 32K x 8 (ga=1) + 5-Arm Hyperball SWA [0.90..1.00] (raw/ema/swa/swa_half/blend) + 11-Arm Pure-IEEE-FP32 2TS/Last-SwiGLU DynEval (incl. zero-head-alloc mlp_256_low/mid & 2ts_512_xxlow + ranked causality fallback) + 320-step 5-ckpt Early-Stopped Dual-Depth 10-Order MultiScaleSessionPointer + <eos>-isolated RenderCopyV2+user+t1=16+t2+unix (deferred int->deque + packed keys/entries + user_saw_resp + grep/diff)."
+  "status": "submitted (job 2) \u2014 495M Zero-Pad Hybrid full stack targeting <=7200s #1",
+  "closest": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+  "new": "exp02 v3.1 (<=7200s speedrun, target_train_wall=6800s): 495.1M Zero-Pad Hybrid (24L x 1024D x 3072 SwiGLU, 8 KV / 16 Q GQA, SSSL, 0% Muon NS padding) + PAT_TRUE_SYM IsoHomoCopyTikTok + 4-ch Compile-Away SurfaceEmbedding + 5-Emission Posterior-Responsibility CE + Per-Visit Non-Adjacent Window Rotation + Delayed Annealed Dropout (0.025 on [0.36..0.78]) + Stage-3 32K x 8 (ga=1) + 5-Arm Hyperball SWA [0.90..1.00] (raw/ema/swa/swa_half/blend) + 11-Arm Pure-IEEE-FP32 2TS/Last-SwiGLU DynEval (zero T<=chunk shortcut, 0.000e+00 BF16 causal diff) + 320-step 5-ckpt Early-Stopped Dual-Depth MultiScaleSessionPointer + <eos>-isolated RenderCopyV2 (t1=20, implied-horizon skip, signed nearest-rival suffix margin, 384-step OOS early stopping).",
+  "notes": "Builds-on: sr-30/exp01@73dee159, sr-37/exp03@db80149a, sr-59/exp02@b9a09255, sr-45/rival-margin@cc9aea7, sr-65/exp02@a8c7e64d."
 }

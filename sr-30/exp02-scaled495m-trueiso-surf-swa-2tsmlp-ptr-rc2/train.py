@@ -200,7 +200,7 @@ def parse():
     ap.add_argument("--ptr_steps", type=int, default=320)
     ap.add_argument("--ptr_force_save", type=int, default=0)
     ap.add_argument("--rc_enable", type=int, default=1)
-    ap.add_argument("--rc_steps", type=int, default=280)
+    ap.add_argument("--rc_steps", type=int, default=384)
     ap.add_argument("--target_train_wall", type=float, default=6800.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -2270,14 +2270,18 @@ def calibrate_dynamic_eval(
             ids_list = w_helper.tokenize(text)
             if len(ids_list) <= min_doc_toks:
                 continue
+            offs_list = w_helper.token_offsets(text)
+            if not offs_list:
+                continue
             if len(ids_list) > seq_len * 3:
                 ids_list = ids_list[:seq_len * 3]
-            offs_list = w_helper.token_offsets(text)
+                offs_list = offs_list[:seq_len * 3]
+                text = text[:offs_list[-1][1]]
             asst_sp = assistant_spans(text)
             tc_sp = tool_call_spans(text, asst_sp)
             a_spans = tool_args_spans(text, tc_sp)
             a_bytes = span_bytes(text, a_spans)
-            if a_bytes <= 0 or not offs_list:
+            if a_bytes <= 0:
                 continue
             offs_np = np.asarray(offs_list, dtype=np.int64)
             a_mask = model_output_mask(text, offs_np, a_spans)
@@ -2442,7 +2446,7 @@ def calibrate_rendercopy(
     rank: int,
     world: int,
     use_ddp: bool,
-    n_steps: int = 280,
+    n_steps: int = 384,
     seed: int = 0,
     smoke_mode: bool = False,
 ):
@@ -2478,14 +2482,18 @@ def calibrate_rendercopy(
             ids_list = w_eval.tokenize(text)
             if len(ids_list) < 16:
                 continue
+            offs_list = w_eval.token_offsets(text)
+            if not offs_list:
+                continue
             if len(ids_list) > seq_len * 3:
                 ids_list = ids_list[:seq_len * 3]
-            offs_list = w_eval.token_offsets(text)
+                offs_list = offs_list[:seq_len * 3]
+                text = text[:offs_list[-1][1]]
             asst_sp = assistant_spans(text)
             tc_sp = tool_call_spans(text, asst_sp)
             a_spans = tool_args_spans(text, tc_sp)
             a_bytes = span_bytes(text, a_spans)
-            if a_bytes <= 0 or not offs_list:
+            if a_bytes <= 0:
                 continue
             offs_np = np.asarray(offs_list, dtype=np.int64)
             a_mask = model_output_mask(text, offs_np, a_spans)
@@ -2603,11 +2611,16 @@ def calibrate_rendercopy(
                 torch.full((n_fit_q,), 0.20, dtype=torch.float32, device=device),
             )
 
-            eff_steps = min(int(n_steps), 40) if smoke_mode else int(n_steps)
-            lr_hi, lr_lo = 4.0e-3, 4.0e-4
-            opt_rc = torch.optim.AdamW(net.parameters(), lr=lr_hi, weight_decay=1.0e-2)
+            eff_steps = min(int(n_steps), 48) if smoke_mode else int(n_steps)
+            eval_every = max(12, eff_steps // 6)
+            lr_hi, lr_lo = 4.5e-3, 4.0e-4
+            opt_rc = torch.optim.AdamW(net.parameters(), lr=lr_hi, weight_decay=8.0e-3)
             rng_rc = np.random.default_rng((int(seed), 6061))
             bsz = min(4096, n_fit_q)
+            best_rc_gain = float(init_gain_bpb)
+            best_sd_rc = {k: v.detach().clone() for k, v in init_sd_rc.items()}
+            rc_mode = "init"
+            fit_gain_bpb = float(init_gain_bpb)
             net.train()
             for it in range(eff_steps):
                 prog = float(it) / float(max(1, eff_steps - 1))
@@ -2623,18 +2636,20 @@ def calibrate_rendercopy(
                 loss_rc.backward()
                 torch.nn.utils.clip_grad_norm_(net.parameters(), 2.0)
                 opt_rc.step()
+                if ((it + 1) % eval_every == 0) or (it + 1 == eff_steps):
+                    with torch.no_grad():
+                        net.eval()
+                        cur_dnll = _rc_delta_nll(net, F_val_t, LP_val_t, H_val_t)
+                        cur_gain = -float(cur_dnll.double().sum().item() / ln2) / tot_val_b
+                        fit_gain_bpb = cur_gain
+                        if cur_gain > best_rc_gain:
+                            best_rc_gain = cur_gain
+                            best_sd_rc = {k: v.detach().clone() for k, v in net.state_dict().items()}
+                            rc_mode = f"trained@{it + 1}"
+                        net.train()
 
-            with torch.no_grad():
-                net.eval()
-                fit_dnll = _rc_delta_nll(net, F_val_t, LP_val_t, H_val_t)
-                fit_gain_bpb = -float(fit_dnll.double().sum().item() / ln2) / tot_val_b
-                if init_gain_bpb > fit_gain_bpb:
-                    net.load_state_dict(init_sd_rc)
-                    best_rc_gain = init_gain_bpb
-                    rc_mode = "init"
-                else:
-                    best_rc_gain = fit_gain_bpb
-                    rc_mode = "trained"
+            net.load_state_dict(best_sd_rc)
+            net.eval()
 
             accepted = bool(best_rc_gain >= 0.00005)
             bonus_json = {k: v.detach().cpu().tolist() for k, v in net.state_dict().items()} if (accepted or smoke_mode) else None

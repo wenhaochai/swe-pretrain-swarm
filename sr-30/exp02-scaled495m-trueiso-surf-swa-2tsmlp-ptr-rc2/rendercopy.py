@@ -84,7 +84,7 @@ def candidates(ids, tok):
         if q is None:
             t1[key] = entry
         elif type(q) is int:
-            t1[key] = _deque((q, entry), maxlen=16)
+            t1[key] = _deque((q, entry), maxlen=20)
         else:
             q.append(entry)
         if j - 2 >= min_j:
@@ -226,10 +226,10 @@ def candidates(ids, tok):
         raw_max = i - doc_lo + 1
         for role, (t1, t2, t3) in enumerate(tables):
             seen = set()
-            for q in (
-                t3.get(tri_key) if has_tri else None,
-                t2.get(bi_key) if has_bi else None,
-                t1.get(tid),
+            for horizon, q in (
+                (3, t3.get(tri_key) if has_tri else None),
+                (2, t2.get(bi_key) if has_bi else None),
+                (1, t1.get(tid)),
             ):
                 if q is None:
                     continue
@@ -243,7 +243,7 @@ def candidates(ids, tok):
                     s = streams[no]
                     src_max = (j - doc_lo) if no == 0 else j
                     limit = min(120, raw_max, src_max)
-                    n = 1
+                    n = min(horizon, limit)
                     while n < limit and s[j - 1 - n] == raw[i - n]:
                         n += 1
                     age = max(0, i - (closed[no] if no else j))
@@ -299,9 +299,19 @@ class Bonus(torch.nn.Module):
         )
         torch.nn.init.zeros_(self.net[-1].weight)
         torch.nn.init.constant_(self.net[-1].bias, -4.0)
+        self.margin_weight = torch.nn.Parameter(torch.zeros(()))
+
+    @staticmethod
+    def margin(f: torch.Tensor) -> torch.Tensor:
+        length = torch.maximum(f[:, :, 1], f[:, :, 2])
+        valid = f[:, :, 0] != 0
+        values, indices = length.masked_fill(~valid, -1.0).topk(2, dim=1)
+        rival = values[:, :1].expand_as(length).scatter(1, indices[:, :1], values[:, 1:2])
+        return torch.where(valid & (rival >= 0.0), length - rival, 0.0)
 
     def forward(self, f):
         b = self.net(f).squeeze(-1) + 1.5 * torch.maximum(f[:, :, 1], f[:, :, 2])
+        b = b + self.margin_weight * self.margin(f)
         return b.clamp(-20.0, 12.0).masked_fill(f[:, :, 0] == 0, -80.0)
 
 
