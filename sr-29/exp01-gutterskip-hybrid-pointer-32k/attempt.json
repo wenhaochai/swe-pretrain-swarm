@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "faf87723b6f1386497707e0fb00df4fe177a5b75d56aa9bb4399c4013408c247",
+  "status": "running (job 0)",
+  "closest": "sr-45/scaled-pointer-stack@336b80fc",
+  "new": "252M Hybrid Copy-GAU+SwiGLU (seed 0, <=900s target_train_wall=755s) unifying: (1) GUTTER_QUOTE_BIJ_PAT 1-to-1 cat-n tab-indent <-> escaped-newline bijection, (2) Causal Gutter-Skip Predecessor Graph driving 4-Emission SessionPointer (raw, esc, flip, gut) + zero-FLOP CanonicalNGramBank(32K, 256), and (3) Out-of-Sample Wolpert Stacking of 3TS Spherical Head DynEval + SessionPointer on 64/16 unseen holdout split (fixing sr-45's in-sample gate bias and dyn_eval mutual exclusion) while dropping throwaway 3-stage compile warmup.",
+  "notes": "Literature #93c67ae & DIGEST_01 (§1 Merity et al. 2016; See et al. 2017; Khandelwal et al. 2020; §4 Dao & Gu 2024; §5 Cheng et al. 2026 Engram; §6 Krause et al. 2018; §7 Wolpert 1992 Stacked Generalization). Matched seed-0 <=900s parent control: sr-52/layout-control@e9c70978 (0.15963 at 852.6s)."
+}
