@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "26fcfdc",
+  "status": "replicated_on_fresh_repositories",
+  "job": null,
+  "result": "Reconstructed and excluded all 156+181 prior fixture repositories. The new fixture used 205 repositories (zero overlap), with 16 held sessions from 16 repositories separate from fitting. Seed 733, new tokenizer/initialization/crops. At 128 T1024 updates and SWA, gated minus ungated gain8 was -0.008852 BPB on 81,747 held TRAIN argument bytes, 16/16 better, conditional paired session interval [-0.010734,-0.006851]. Also ahead on all 16 at step 64 (-0.008058). Suffix perturbation and interleaved replay passed. This supports the unchanged staged gated candidate, not an official Dev result. Neither the queued job 7 nor the staged archive was modified."
+}
