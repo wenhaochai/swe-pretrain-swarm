@@ -141,6 +141,7 @@ class ShardedSplitMuonH:
         eps: float = 1e-20,
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
+        wd_emb: float = 0.0,
     ):
         self.model = model
         self.rank, self.world = rank, world
@@ -148,6 +149,7 @@ class ShardedSplitMuonH:
         self.muon_b2 = float(muon_beta2)
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
+        self.wd_emb = float(wd_emb)
         dev = model.embed.weight.device
         self.dev = dev
         self.act_dtype = (
@@ -174,7 +176,7 @@ class ShardedSplitMuonH:
         for blk in model.layers:
             self.muon_params.append(blk.w_ve.weight)
 
-        # Canonical zero-padding bucket grouping (auto-transposes tall projection matrices into matching wide buckets):
+        # Canonical 2-bucket grouping (auto-transposes tall projection matrices into matching wide buckets):
         self.is_transposed = [False] * len(self.muon_params)
         for l_idx in range(L):
             b = self._layer_base[l_idx]
@@ -293,6 +295,12 @@ class ShardedSplitMuonH:
         self.cum_b1 = 1.0
         self.cum_b2_head = 1.0
         self.cum_b2_muon = 1.0
+        self.swa_n = 0
+        self.swa_wsum = 0.0
+        self.swa_P_sh = None
+        self.swa_head_sh = None
+        self.swa_adam = None
+        self.last_adam = None
 
         # Preallocated single 32-byte non-blocking H2D schedule buffer:
         # [lr, mom, v_alpha_muon, bc2_muon, one_m_b2_head, bc1_h, bc2_h, adam_lr]
@@ -329,22 +337,12 @@ class ShardedSplitMuonH:
             if blk.w_ctw0 is not None:
                 base_1d.extend([blk.w_ctw0, blk.b_ctw0, blk.w_ctw1, blk.b_ctw1])
 
-        if getattr(model, "use_engram", False):
-            fast_p.extend([model.engram_early_bg, model.engram_late_bg])
-            base_1d.extend([
-                model.engram_early_norm,
-                model.engram_early_wg,
-                model.engram_early_proj.weight,
-                model.engram_late_wg,
-                model.engram_late_proj.weight,
-            ])
-
         self.oned = fast_p + slow_p + base_1d
-        base_p = [self.emb] + base_1d
         self._adam_groups_spec = [
-            {"params": base_p, "lr": 0.0, "lr_scale": 1.0},
-            {"params": fast_p, "lr": 0.0, "lr_scale": 3.0},
-            {"params": slow_p, "lr": 0.0, "lr_scale": 0.25},
+            {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.wd_emb},
+            {"params": base_1d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0},
+            {"params": fast_p, "lr": 0.0, "lr_scale": 3.0, "weight_decay": 0.0},
+            {"params": slow_p, "lr": 0.0, "lr_scale": 0.25, "weight_decay": 0.0},
         ]
         # Order flat buffer as `[emb, oned...]` so 2-slice clip `[emb_slice, oned_slice]` is 100% contiguous!
         self.adam_params = [self.emb] + self.oned
@@ -361,18 +359,14 @@ class ShardedSplitMuonH:
         emb_n = self.emb.numel()
         self._adam_clip_slices = [self.adam_flat_buf[:emb_n], self.adam_flat_buf[emb_n:]]
 
-        n_all = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        n_all = sum(p.numel() for p in model.parameters())
         assert sum(p.numel() for p in self.muon_params + [self.head] + self.adam_params) == n_all, (
             "Parameter accounting mismatch in ShardedSplitMuonH!"
         )
-        self._ema_P_sh = None
-        self._ema_head_sh = None
-        self._ema_adam = None
-        self._ema_count = 0
         self._init_adam()
 
     def _init_adam(self):
-        self.adam = torch.optim.Adam(
+        self.adam = torch.optim.AdamW(
             [dict(g) for g in self._adam_groups_spec],
             betas=(self.b1, self.b2),
             eps=1e-8,
@@ -519,48 +513,105 @@ class ShardedSplitMuonH:
         self.cum_b1 = 1.0
         self.cum_b2_head = 1.0
         self.cum_b2_muon = 1.0
-        self._ema_P_sh = None
-        self._ema_head_sh = None
-        self._ema_adam = None
-        self._ema_count = 0
+        self.swa_n = 0
+        self.swa_wsum = 0.0
+        self.swa_P_sh = None
+        self.swa_head_sh = None
+        self.swa_adam = None
+        self.last_adam = None
         self._init_adam()
 
     @torch.no_grad()
-    def update_tail_ema(self, decay: float = 0.85):
-        """Sharded manifold-aware Tail-EMA (`Polyak & Juditsky 1992`; `Izmailov et al. 2018`)."""
-        if self._ema_P_sh is None:
-            self._ema_P_sh = {k: v.detach().clone() for k, v in self.P_sh.items()}
-            self._ema_head_sh = self.head_sh.detach().clone()
-            self._ema_adam = [p.detach().float().clone() for p in self.adam_params]
-            self._ema_count = 1
+    def swa_update(self, weight: float = 1.0):
+        """Zero-comm 8x-sharded FP32 Cooldown SWA accumulation over MuonH trunk, AdamH head, and Adam params."""
+        w = float(weight)
+        if w <= 0.0:
             return
-        one_m = 1.0 - float(decay)
-        for k, v in self.P_sh.items():
-            self._ema_P_sh[k].lerp_(v, one_m)
-        self._ema_head_sh.lerp_(self.head_sh, one_m)
-        for ea, p in zip(self._ema_adam, self.adam_params):
-            ea.lerp_(p.detach().float(), one_m)
-        self._ema_count += 1
+        if self.swa_P_sh is None:
+            self.swa_P_sh = {k: v.clone() for k, v in self.P_sh.items()}
+            self.swa_head_sh = self.head_sh.clone()
+            self.swa_adam = [p.detach().float().clone() for p in self.adam_params]
+            self.swa_n = 1
+            self.swa_wsum = w
+            return
+        self.swa_n += 1
+        self.swa_wsum += w
+        frac = w / max(self.swa_wsum, 1e-12)
+        for k, cur in self.P_sh.items():
+            self.swa_P_sh[k].lerp_(cur, frac)
+        self.swa_head_sh.lerp_(self.head_sh, frac)
+        for s_a, p in zip(self.swa_adam, self.adam_params):
+            s_a.lerp_(p.detach().float(), frac)
 
     @torch.no_grad()
-    def apply_tail_ema_to_shards(self):
-        """Projects sharded Tail-EMA back onto the exact Frobenius/row-sphere manifold before `sync_fp32_to_model`."""
-        if self._ema_P_sh is None or self._ema_count < 2:
-            return False
-        for k, v in self.P_sh.items():
-            cur_n = v.norm(dim=(-2, -1), keepdim=True).clamp(min=1e-12)
-            ema_v = self._ema_P_sh[k]
-            ema_n = ema_v.norm(dim=(-2, -1), keepdim=True).clamp(min=1e-12)
-            v.copy_(ema_v * (cur_n / ema_n))
-        if self.head_valid_rows > 0:
-            hs = self.head_sh[:self.head_valid_rows]
-            eh = self._ema_head_sh[:self.head_valid_rows]
-            cur_rn = hs.norm(dim=-1, keepdim=True).clamp(min=1e-12)
-            ema_rn = eh.norm(dim=-1, keepdim=True).clamp(min=1e-12)
-            hs.copy_(eh * (cur_rn / ema_rn))
-        for ea, p in zip(self._ema_adam, self.adam_params):
-            p.copy_(ea.to(p.dtype))
-        return True
+    def snapshot_final_adam(self):
+        """Caches final `adam_params` before evaluating SWA blend alphas on unseen-repo holdout."""
+        self.last_adam = [p.detach().float().clone() for p in self.adam_params]
+
+    @torch.no_grad()
+    def free_swa(self):
+        self.swa_P_sh = None
+        self.swa_head_sh = None
+        self.swa_adam = None
+        self.last_adam = None
+
+    @torch.no_grad()
+    def sync_swa_blend_to_model(self, alpha: float = 0.0, project_sphere: bool = True):
+        """Syncs `(1-alpha)*final + alpha*swa` (with optional Frobenius hypersphere projection) to `self.model`."""
+        a = float(alpha)
+        if self.swa_P_sh is None or self.swa_n == 0 or a <= 0.0:
+            if self.last_adam is not None:
+                for p, la in zip(self.adam_params, self.last_adam):
+                    p.copy_(la.to(p.dtype))
+            return self.sync_fp32_to_model()
+        use_dist = dist.is_initialized() and self.world > 1
+        for key, idx in self.groups.items():
+            cnt = len(idx)
+            cur = self.P_sh[key]
+            blend = cur.lerp(self.swa_P_sh[key], a)
+            if project_sphere:
+                cur_n = torch.linalg.matrix_norm(cur, dim=(-2, -1), keepdim=True).clamp(min=1e-12)
+                bld_n = torch.linalg.matrix_norm(blend, dim=(-2, -1), keepdim=True).clamp(min=1e-12)
+                blend = blend * (cur_n / bld_n)
+            if use_dist:
+                tot = len(self.padded_idx[key])
+                d_out, d_in = key
+                full_fp32 = torch.empty((tot, d_out, d_in), dtype=torch.float32, device=self.dev)
+                dist.all_gather_into_tensor(full_fp32, blend.contiguous())
+                src = full_fp32[:cnt]
+            else:
+                src = blend[:cnt]
+            for pos_in_grp, orig_i in enumerate(idx):
+                mat = src[pos_in_grp].t() if self.is_transposed[orig_i] else src[pos_in_grp]
+                self.muon_params[orig_i].copy_(mat)
+
+        V, D = self.head_vocab, self.head.shape[1]
+        h_blend = self.head_sh.lerp(self.swa_head_sh, a)
+        if project_sphere:
+            sq_cur = self.head_sh.square().sum()
+            sq_bld = h_blend.square().sum()
+            if use_dist:
+                pair = torch.stack([sq_cur, sq_bld])
+                dist.all_reduce(pair, op=dist.ReduceOp.SUM)
+                sq_cur, sq_bld = pair[0], pair[1]
+            h_blend = h_blend * (sq_cur.clamp(min=1e-12).sqrt() / sq_bld.clamp(min=1e-12).sqrt())
+        if use_dist:
+            full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
+            dist.all_gather_into_tensor(full_head, h_blend.contiguous())
+            self.head.copy_(full_head[:V])
+            nu_row_sh = self.h_nu_sh.mean(dim=-1).contiguous()
+            full_nu = torch.empty((self.head_vocab_pad,), dtype=torch.float32, device=self.dev)
+            dist.all_gather_into_tensor(full_nu, nu_row_sh)
+            row_nu = full_nu[:V].clone()
+        else:
+            self.head.copy_(h_blend[:V])
+            row_nu = self.h_nu_sh[:V].mean(dim=-1).clone()
+
+        base_adam = self.last_adam if self.last_adam is not None else [p.detach().float() for p in self.adam_params]
+        for p, la, sa in zip(self.adam_params, base_adam, self.swa_adam):
+            p.copy_(la.lerp(sa, a).to(p.dtype))
+        self.model._ws_dirty = True
+        return row_nu
 
     @torch.no_grad()
     def zero_grads(self):
@@ -797,246 +848,3 @@ class ShardedSplitMuonH:
                     self.muon_params[oi].copy_(w.t() if self.is_transposed[oi] else w)
             self.head.copy_(self.head_act[:self.head_vocab])
         return stats
-
-
-class SparseLazyEngramOptimizer:
-    """8-GPU Owner-Sharded Sparse LazyAdam (`Duchi et al. 2011`; `Kingma & Ba 2015` SparseAdam) for 537M O(1) Engram.
-
-    - Forward replica: `model.engram_weight` (`[R_tot, E]` BF16, `requires_grad=False`, `1.07 GB`).
-    - Optimizer shard: `(P_sh, m_sh, v_sh, step_sh)` (`[R_tot // world, E]` FP32, `0.81 GB`/rank on 8 GPUs).
-    - Step: local `unique` coalescing -> `all_to_all_single` active `(idx, grad)` to owner rank -> lazy per-row
-      step bias-corrected Adam + per-row RMS clip (`1.0`) + RMS ball (`0.50`) -> active-row `all_gather_into_tensor`
-      + `index_copy_` into `model.engram_weight` (`~18x` less NVLink traffic than dense all-reduce!).
-    """
-
-    def __init__(
-        self,
-        model,
-        rank: int = 0,
-        world: int = 1,
-        betas=(0.9, 0.99),
-        eps: float = 1e-8,
-        max_grad_rms: float = 1.0,
-        max_row_rms: float = 0.50,
-    ):
-        self.model = model
-        self.rank = int(rank)
-        self.world = int(world)
-        self.b1 = float(betas[0])
-        self.b2 = float(betas[1])
-        self.eps = float(eps)
-        self.max_grad_rms = float(max_grad_rms)
-        self.max_row_rms = float(max_row_rms)
-
-        w = model.engram_weight
-        self.dev = w.device
-        self.R_tot, self.E = w.shape
-        assert self.R_tot % max(1, self.world) == 0, f"engram rows {self.R_tot} must be divisible by world={self.world}"
-        self.R_sh = self.R_tot // max(1, self.world)
-        self.row_lo = self.rank * self.R_sh
-        self.row_hi = self.row_lo + self.R_sh
-
-        self.P_sh = w.detach()[self.row_lo:self.row_hi].float().clone().contiguous()
-        self.m_sh = torch.zeros_like(self.P_sh)
-        self.v_sh = torch.zeros_like(self.P_sh)
-        self.step_sh = torch.zeros((self.R_sh,), dtype=torch.int32, device=self.dev)
-        if self.world > 1:
-            self.split_bounds = torch.arange(1, self.world, dtype=torch.long, device=self.dev) * self.R_sh
-        else:
-            self.split_bounds = None
-        self._ema_P_sh = None
-        self._ema_count = 0
-
-    @torch.no_grad()
-    def reset_from_model(self):
-        self.P_sh.copy_(self.model.engram_weight.detach()[self.row_lo:self.row_hi].float())
-        self.m_sh.zero_()
-        self.v_sh.zero_()
-        self.step_sh.zero_()
-        self.model._engram_grad_box.clear()
-        self._ema_P_sh = None
-        self._ema_count = 0
-
-    @torch.no_grad()
-    def clear_grads(self):
-        self.model._engram_grad_box.clear()
-
-    @torch.no_grad()
-    def step(self, lr_engram: float) -> int:
-        entries = list(self.model._engram_grad_box)
-        self.model._engram_grad_box.clear()
-        if lr_engram <= 0.0:
-            return 0
-
-        dev = self.dev
-        world = self.world
-        use_dist = dist.is_initialized() and world > 1
-        is_nccl = use_dist and (dist.get_backend() == "nccl")
-
-        if entries:
-            idx_all = torch.cat([ix.reshape(-1) for ix, _ in entries], dim=0)
-            g_parts = []
-            for ix, de in entries:
-                h_e = ix.shape[1]
-                g_parts.append(de.float().unsqueeze(1).expand(-1, h_e, -1).reshape(-1, self.E))
-            g_all = torch.cat(g_parts, dim=0)
-            uniq_idx, inv = torch.unique(idx_all, sorted=True, return_inverse=True)
-            loc_g = torch.zeros((uniq_idx.numel(), self.E), dtype=torch.float32, device=dev)
-            loc_g.index_add_(0, inv, g_all)
-            if use_dist:
-                loc_g.mul_(1.0 / float(world))
-        else:
-            uniq_idx = torch.zeros((0,), dtype=torch.long, device=dev)
-            loc_g = torch.zeros((0, self.E), dtype=torch.float32, device=dev)
-
-        # 1. Exchange active sparse `(uniq_idx, loc_g)` to owner shards
-        if not use_dist:
-            recv_idx = uniq_idx
-            recv_g = loc_g
-        elif is_nccl:
-            cuts = torch.searchsorted(uniq_idx, self.split_bounds)
-            send_counts = torch.empty((world,), dtype=torch.long, device=dev)
-            send_counts[0] = cuts[0]
-            if world > 2:
-                send_counts[1:-1] = cuts[1:] - cuts[:-1]
-            send_counts[-1] = uniq_idx.numel() - cuts[-1]
-            recv_counts = torch.empty_like(send_counts)
-            dist.all_to_all_single(recv_counts, send_counts)
-            s_list = send_counts.cpu().tolist()
-            r_list = recv_counts.cpu().tolist()
-            tot_recv = sum(r_list)
-            recv_idx = torch.empty((tot_recv,), dtype=torch.long, device=dev)
-            recv_g = torch.empty((tot_recv, self.E), dtype=torch.float32, device=dev)
-            if tot_recv > 0 or sum(s_list) > 0:
-                dist.all_to_all_single(recv_idx, uniq_idx, output_split_sizes=r_list, input_split_sizes=s_list)
-                dist.all_to_all_single(recv_g, loc_g, output_split_sizes=r_list, input_split_sizes=s_list)
-        else:
-            n_loc_t = torch.tensor([uniq_idx.numel()], dtype=torch.long, device=dev)
-            n_all_t = [torch.zeros_like(n_loc_t) for _ in range(world)]
-            dist.all_gather(n_all_t, n_loc_t)
-            counts = [int(x.item()) for x in n_all_t]
-            max_c = max(max(counts), 1)
-            pad_idx = torch.zeros((max_c,), dtype=torch.long, device=dev)
-            pad_g = torch.zeros((max_c, self.E), dtype=torch.float32, device=dev)
-            if uniq_idx.numel() > 0:
-                pad_idx[:uniq_idx.numel()] = uniq_idx
-                pad_g[:uniq_idx.numel()] = loc_g
-            ag_idx = [torch.empty_like(pad_idx) for _ in range(world)]
-            ag_g = [torch.empty_like(pad_g) for _ in range(world)]
-            dist.all_gather(ag_idx, pad_idx)
-            dist.all_gather(ag_g, pad_g)
-            parts_i, parts_g = [], []
-            for rk, c_rk in enumerate(counts):
-                if c_rk > 0:
-                    ix_rk = ag_idx[rk][:c_rk]
-                    m_rk = (ix_rk >= self.row_lo) & (ix_rk < self.row_hi)
-                    if m_rk.any():
-                        parts_i.append(ix_rk[m_rk])
-                        parts_g.append(ag_g[rk][:c_rk][m_rk])
-            recv_idx = torch.cat(parts_i, dim=0) if parts_i else torch.zeros((0,), dtype=torch.long, device=dev)
-            recv_g = torch.cat(parts_g, dim=0) if parts_g else torch.zeros((0, self.E), dtype=torch.float32, device=dev)
-
-        # 2. Sparse LazyAdam update ONLY on active rows in `[row_lo, row_hi)`
-        if recv_idx.numel() > 0:
-            loc_rows = recv_idx - self.row_lo
-            own_rows, own_inv = torch.unique(loc_rows, sorted=True, return_inverse=True)
-            g_own = torch.zeros((own_rows.numel(), self.E), dtype=torch.float32, device=dev)
-            g_own.index_add_(0, own_inv, recv_g)
-
-            g_rms = g_own.square().mean(dim=-1, keepdim=True).sqrt().clamp(min=1e-12)
-            g_own.mul_(torch.clamp(self.max_grad_rms / g_rms, max=1.0))
-
-            st_new = self.step_sh.index_select(0, own_rows) + 1
-            self.step_sh.index_copy_(0, own_rows, st_new)
-            st_f = st_new.to(torch.float32).unsqueeze(-1)
-
-            m_cur = self.m_sh.index_select(0, own_rows)
-            v_cur = self.v_sh.index_select(0, own_rows)
-            p_cur = self.P_sh.index_select(0, own_rows)
-
-            m_cur.lerp_(g_own, 1.0 - self.b1)
-            v_cur.lerp_(g_own.square(), 1.0 - self.b2)
-
-            bc1 = 1.0 - torch.pow(self.b1, st_f)
-            bc2 = 1.0 - torch.pow(self.b2, st_f)
-            upd = (m_cur / bc1) / ((v_cur / bc2).sqrt().add_(self.eps))
-            p_cur.add_(upd, alpha=-float(lr_engram))
-
-            p_rms = p_cur.square().mean(dim=-1, keepdim=True).sqrt().clamp(min=1e-12)
-            p_cur.mul_(torch.clamp(self.max_row_rms / p_rms, max=1.0))
-
-            self.m_sh.index_copy_(0, own_rows, m_cur)
-            self.v_sh.index_copy_(0, own_rows, v_cur)
-            self.P_sh.index_copy_(0, own_rows, p_cur)
-
-            own_glob_idx = own_rows + self.row_lo
-            own_bf16 = p_cur.to(torch.bfloat16)
-        else:
-            own_glob_idx = torch.zeros((0,), dtype=torch.long, device=dev)
-            own_bf16 = torch.zeros((0, self.E), dtype=torch.bfloat16, device=dev)
-
-        # 3. Broadcast ONLY active updated rows back into `model.engram_weight`
-        if not use_dist:
-            if own_glob_idx.numel() > 0:
-                self.model.engram_weight.data.index_copy_(0, own_glob_idx, own_bf16)
-            return int(own_glob_idx.numel())
-
-        u_cnt = torch.tensor([own_glob_idx.numel()], dtype=torch.long, device=dev)
-        if is_nccl:
-            u_all = torch.empty((world,), dtype=torch.long, device=dev)
-            dist.all_gather_into_tensor(u_all, u_cnt)
-            u_list = u_all.cpu().tolist()
-        else:
-            u_all_l = [torch.zeros_like(u_cnt) for _ in range(world)]
-            dist.all_gather(u_all_l, u_cnt)
-            u_list = [int(x.item()) for x in u_all_l]
-
-        max_u = max(u_list)
-        if max_u > 0:
-            pad_i = torch.zeros((max_u,), dtype=torch.long, device=dev)
-            pad_w = torch.zeros((max_u, self.E), dtype=torch.bfloat16, device=dev)
-            n_me = own_glob_idx.numel()
-            if n_me > 0:
-                pad_i[:n_me] = own_glob_idx
-                pad_w[:n_me] = own_bf16
-            if is_nccl:
-                gat_i = torch.empty((world, max_u), dtype=torch.long, device=dev)
-                gat_w = torch.empty((world, max_u, self.E), dtype=torch.bfloat16, device=dev)
-                dist.all_gather_into_tensor(gat_i, pad_i)
-                dist.all_gather_into_tensor(gat_w, pad_w)
-                valid_i = [gat_i[rk, :c_rk] for rk, c_rk in enumerate(u_list) if c_rk > 0]
-                valid_w = [gat_w[rk, :c_rk] for rk, c_rk in enumerate(u_list) if c_rk > 0]
-            else:
-                pad_wf = pad_w.float()
-                gat_i_l = [torch.empty_like(pad_i) for _ in range(world)]
-                gat_wf_l = [torch.empty_like(pad_wf) for _ in range(world)]
-                dist.all_gather(gat_i_l, pad_i)
-                dist.all_gather(gat_wf_l, pad_wf)
-                valid_i = [gat_i_l[rk][:c_rk] for rk, c_rk in enumerate(u_list) if c_rk > 0]
-                valid_w = [gat_wf_l[rk][:c_rk].to(torch.bfloat16) for rk, c_rk in enumerate(u_list) if c_rk > 0]
-            self.model.engram_weight.data.index_copy_(0, torch.cat(valid_i, dim=0), torch.cat(valid_w, dim=0))
-        return int(sum(u_list))
-
-    @torch.no_grad()
-    def update_tail_ema(self, decay: float = 0.85):
-        if self._ema_P_sh is None:
-            self._ema_P_sh = self.P_sh.detach().clone()
-            self._ema_count = 1
-            return
-        self._ema_P_sh.lerp_(self.P_sh, 1.0 - float(decay))
-        self._ema_count += 1
-
-    @torch.no_grad()
-    def sync_to_model(self, use_ema: bool = True):
-        src_sh = self._ema_P_sh if (use_ema and self._ema_P_sh is not None and self._ema_count >= 2) else self.P_sh
-        sh_bf16 = src_sh.to(torch.bfloat16).contiguous()
-        use_dist = dist.is_initialized() and self.world > 1
-        if not use_dist:
-            self.model.engram_weight.data.copy_(sh_bf16)
-        elif dist.get_backend() == "nccl":
-            dist.all_gather_into_tensor(self.model.engram_weight.data, sh_bf16)
-        else:
-            sh_f = src_sh.float().contiguous()
-            parts = [torch.empty_like(sh_f) for _ in range(self.world)]
-            dist.all_gather(parts, sh_f)
-            self.model.engram_weight.data.copy_(torch.cat(parts, dim=0).to(torch.bfloat16))

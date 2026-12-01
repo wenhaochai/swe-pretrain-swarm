@@ -175,8 +175,7 @@ void dense_ce_online_bf16_inplace_kernel(
             nll_eff = (1.0f - b_eff) * nll_t + b_eff * (lse - z_c);
         }
         float py = __expf(-nll_t);
-        responsibility = (odds > 0.0f) ? (0.25f + 0.75f * py / (py + odds)) : 1.0f;
-        if (has_conj) responsibility = 1.0f;
+        responsibility = (odds > 0.0f && !has_conj) ? (0.25f + 0.75f * py / (py + odds)) : 1.0f;
         if (!has_conj && odds > 0.0f) {
             nll_eff = 0.25f * nll_t - 0.75f * __logf((py + odds) / (1.0f + odds));
         }
@@ -405,20 +404,19 @@ class FusedDenseBF16CE(torch.autograd.Function):
                     g_f.scatter_add_(1, tc[:, None], tgt_sub)
                     g_f.scatter_add_(1, ct_safe[:, None], conj_sub)
                 else:
+                    has_c = None
                     nll_eff = nll_t
                     g_f.scatter_add_(1, tc[:, None], torch.full((m, 1), -1.0, device=lf.device, dtype=torch.float32))
                 odds = (code - 1.0).clamp_min(0.0)
-                if b_conj_val > 0.0:
+                if has_c is not None:
                     odds = torch.where(has_c, torch.zeros_like(odds), odds)
                 py = (-nll_t).exp()
-                has_o = odds > 0.0
-                if has_o.any():
-                    nll_eff = torch.where(
-                        has_o,
-                        0.25 * nll_t - 0.75 * torch.log((py + odds) / (1.0 + odds)),
-                        nll_eff,
-                    )
-                r = 0.25 + 0.75 * py / (py + odds).clamp_min(1e-38)
+                r = torch.where(odds > 0.0, 0.25 + 0.75 * py / (py + odds).clamp_min(1e-38), torch.ones_like(py))
+                nll_eff = torch.where(
+                    odds > 0.0,
+                    0.25 * nll_t - 0.75 * torch.log(((py + odds) / (1.0 + odds)).clamp_min(1e-38)),
+                    nll_eff,
+                )
                 loss = loss + (nll_eff * wc).sum()
                 a_nll = a_nll + (nll_t * ac).sum()
                 g_f.mul_((wc * inv_w * r)[:, None])

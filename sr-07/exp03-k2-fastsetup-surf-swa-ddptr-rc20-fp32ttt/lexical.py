@@ -1,8 +1,8 @@
-"""Disjoint input embedding channels for token, normalized lemma, prefix, suffix.
+"""Disjoint compile-away input embedding channels for token, normalized lemma, prefix, and suffix.
 
-Builds-on: `sr-51/surface-embedding@67f5c8cf` (Literature #c6042bf, #c5430a0).
-Feature row IDs are grouped only within a channel, so the entire representation
-folds into an ordinary `nn.Embedding` table after training with zero inference overhead.
+Adapted from sr-51/layout-surface@1ab97d7 (matched seed-0 ablation: -0.00155 BPB at +1.0s train, 0 inference cost).
+Because each channel indexes a static function of the token ID into disjoint column slices of `embed.weight`,
+the entire factorized table folds algebraically into a single `[V, D]` `embed.weight` tensor before inference/save.
 """
 import re
 import numpy as np
@@ -12,14 +12,13 @@ from torch.nn import functional as F
 
 def surface_rows(pieces, canonical, specials=()):
     V = len(pieces)
-    out = np.repeat(np.arange(V)[:, None], 3, axis=1)
+    out = np.repeat(np.arange(V, dtype=np.int64)[:, None], 3, axis=1)
     dictionaries = [{} for _ in range(3)]
     special = set(specials)
     for i, raw in enumerate(pieces):
         if not raw or i in special:
             continue
-        c_idx = int(canonical[i]) if i < len(canonical) else i
-        c = pieces[c_idx] if 0 <= c_idx < V else raw
+        c = pieces[int(canonical[i])]
         norm = c.strip(b" ").lower()
         if norm and re.fullmatch(rb"[a-z0-9_]+", norm):
             numerical = re.sub(rb"[0-9]", b"#", norm)
@@ -33,7 +32,7 @@ def surface_rows(pieces, canonical, specials=()):
 
 def embed(ids, weight, rows):
     d = weight.shape[1]
+    # 1/2 private, 1/4 normalized spelling/lemma, 1/8 3-char prefix, 1/8 3-char suffix.
     cuts = (0, d // 2, (3 * d) // 4, (7 * d) // 8, d)
-    r = rows.index_select(0, ids)
-    maps = (ids, r[:, 0], r[:, 1], r[:, 2])
+    maps = (ids, *rows[ids].unbind(-1))
     return torch.cat([F.embedding(x, weight[:, a:b]) for x, a, b in zip(maps, cuts, cuts[1:])], dim=-1)

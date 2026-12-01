@@ -1,0 +1,21 @@
+{
+  "submission_sha256": "cae800b942c453afc46b16edb8c25aebef8bfea38c7d20fb97d284b8f71f8d08",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "submitted",
+  "literature_issue": "a853bdd",
+  "dead_end_issue": "56bf50e",
+  "builds_on": [
+    "sr-07/exp02-hybrid-engram-wfst-2h@b848313f",
+    "sr-38/exp05-sub010-nextgen@9fe2e6db",
+    "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+    "sr-30/exp02-scaled495m-trueiso-surf-swa-2tsmlp-ptr-rc2@309e0780",
+    "sr-24/exp02-fast16l-k2-engram-dualptr@7e6f1996",
+    "sr-27/exp04-k2-wide16-deep24-fastsetup-surf-ptr-swiglu2ts-rc-6h@8da99d42",
+    "sr-51/layout-surface@7269e05c",
+    "sr-51/directed-init@7bacc9ad",
+    "sr-53/visible-copy-prefix@c306dc8c",
+    "sr-32/exp02-scaled352m-lex-wdown-ptr4-rc-2h@0ee8f2b2"
+  ],
+  "notes": "Fast-pool (<=9000s, target_train_wall=8280s) K=2 Zero-Muon-Pad Heterogeneous Hybrid Copy-GAU+SwiGLU Ensemble: m0 (16L x 1024D, mlp=3072, SSSL, rope_theta=5e5, wall_frac=0.47) + m1 (24L x 1024D, mlp=2560, SSSSSL, rope_theta=1e6, wall_frac=0.53) (~2.0-2.2 epochs each with dynamic wall re-budgeting). Pre-CUDA 64-worker forked fused setup + pyarrow SIMD async metadata streaming + GoldenEpochResampler singleton fix (tier_a=0.85, res0=0.30, ctx_warmup=128) + 10-cat rotated-prefix orphan-copy damping (0.42) + Directed PPMI Count-Init (rank=64) + Compile-Away Surface Embeddings + Decaying emb/head dropout (0.03->0 over [0.65,0.84]) + 6-point IEEE-FP32 Frobenius-Sphere Cooldown SWA (swa_start_frac=0.84) + <eos>-safe Dual-Depth (mid+final) 5-View SessionPointerV3 with 2-stage Wolpert OOS gate calibration + Byte-Weighted IEEE-FP32 Upper-TTT (<=320ms/win) + <eos>-safe RenderCopyV3 (t1_maxlen=20, +user, hunk-gated diff strip, rival margin). Literature: #a853bdd."
+}

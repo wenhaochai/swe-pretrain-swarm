@@ -487,7 +487,7 @@ if _HAS_TRITON:
 
             if USE_HOLO:
                 ve2 = tl.load(
-                    ve_all_ptr + offs_n[:, None] * stride_ven + ve_col_off + h_idx * 64 + 32 + d32[None, :],
+                    ve_all_ptr + offs_n.to(tl.int64)[:, None] * stride_ven + ve_col_off + h_idx * 64 + 32 + d32[None, :],
                     mask=mask_n[:, None], other=0.0,
                 ).to(tl.bfloat16).to(tl.float32)
                 aq = tl.load(atom_q_ptr + h_idx).to(tl.float32)
@@ -552,7 +552,7 @@ if _HAS_TRITON:
 
             if USE_HOLO:
                 ve2 = tl.load(
-                    ve_all_ptr + offs_n[:, None] * stride_ven + ve_col_off + kv * 64 + 32 + d32[None, :],
+                    ve_all_ptr + offs_n.to(tl.int64)[:, None] * stride_ven + ve_col_off + kv * 64 + 32 + d32[None, :],
                     mask=mask_n[:, None], other=0.0,
                 ).to(tl.bfloat16).to(tl.float32)
                 ak = tl.load(atom_k_ptr + kv).to(tl.float32)
@@ -645,7 +645,7 @@ if _HAS_TRITON:
                         if USE_SSMAX:
                             lp = tl.load(logpos_ptr + offs_n, mask=mask_n, other=0.0).to(tl.float32)
                             ve2 = tl.load(
-                                ve_all_ptr + offs_n[:, None] * stride_ven + ve_col_off + h_idx * 64 + 32 + d32[None, :],
+                                ve_all_ptr + offs_n.to(tl.int64)[:, None] * stride_ven + ve_col_off + h_idx * 64 + 32 + d32[None, :],
                                 mask=mask_n[:, None], other=0.0,
                             ).to(tl.bfloat16).to(tl.float32)
                             dot_ss = (
@@ -1314,7 +1314,7 @@ if _HAS_TRITON:
         sig = tl.sigmoid(gv)
         g_ve = (2.0 * sig).to(tl.bfloat16).to(tl.float32)[:, None]
         ve = tl.load(
-            ve_all_ptr + offs_n[:, None] * stride_ven + ve_col_off + kv * 64 + d64[None, :],
+            ve_all_ptr + offs_n.to(tl.int64)[:, None] * stride_ven + ve_col_off + kv * 64 + d64[None, :],
             mask=mask_n[:, None], other=0.0,
         ).to(tl.bfloat16).to(tl.float32)
         if USE_LEXMIX_V:
@@ -1368,7 +1368,7 @@ if _HAS_TRITON:
             sig = tl.sigmoid(gv)
             g_ve = (2.0 * sig).to(tl.bfloat16).to(tl.float32)[:, None]
 
-            ve_base = offs_n[:, None] * stride_ven + ve_col_off + kv * 64
+            ve_base = offs_n.to(tl.int64)[:, None] * stride_ven + ve_col_off + kv * 64
             ve_lo = tl.load(ve_all_ptr + ve_base + d32[None, :], mask=mask_n[:, None], other=0.0).to(tl.bfloat16).to(tl.float32)
             ve_hi = tl.load(ve_all_ptr + ve_base + 32 + d32[None, :], mask=mask_n[:, None], other=0.0).to(tl.bfloat16).to(tl.float32)
 
@@ -1410,7 +1410,7 @@ if _HAS_TRITON:
                 dak_acc += tl.sum(dxk_hi * ve_hi)
                 dve_hi = dve_hi + aq * dxq_hi + ak * dxk_hi
 
-            dve_base = offs_n[:, None] * stride_dven + dve_col_off + kv * 64
+            dve_base = offs_n.to(tl.int64)[:, None] * stride_dven + dve_col_off + kv * 64
             tl.store(dve_all_ptr + dve_base + d32[None, :], dve_lo.to(tl.bfloat16), mask=mask_n[:, None])
             tl.store(dve_all_ptr + dve_base + 32 + d32[None, :], dve_hi.to(tl.bfloat16), mask=mask_n[:, None])
             base_n += step_n

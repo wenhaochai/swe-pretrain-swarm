@@ -1,16 +1,18 @@
-"""1.32B Scaled Dual-Site Canonical Engram (1.07B O(1)) + 24L D=1024 BOS-Aligned U-GAU (248M)
-+ 5-Channel Gutter-Coalescing WFST SessionPointer + Responsibility Copy-Discounted SMEM CE
-+ Composed 3TS Fisher-Preconditioned Causal DynEval (`sr-07/exp02`).
+"""Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW UGAU (`MHGAU`)
++ `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
++ Bidirectional/Gutter-Transducer Conjugate Tables + Unified Bijective-Conjugate / Cache-Tilted Multi-Rate 3TS DynEval.
 
-Campaign: `speedrun` (`sr-07`).
+Lane: Infra / throughput (MFU) (`nanotb-16/exp10`).
 Builds-on:
-  - `sr-45/scaled-pointer-stack@336b80fc` (`c63d73f`): Scaled Pointer Stack (`0.14044` in `1917s`)
-  - `sr-23/exp01-lazyengram-32k-ugau@e1e4cfc3`: Owner-Sharded `SparseLazyEngramOptimizer` + 32K BOS-Aligned U-GAU
-  - `sr-46/synthesis-specialist@6127d3da`: Posterior-Responsibility Copy-Discounted Synthesis-Specialist CE
-  - Literature review `#d4f966b`: Mohri et al. (2002), Jacobs et al. (1991), Merity et al. (2017), Grave et al. (2017),
-    Krause et al. (2018, 2019), Liu et al. (2024), Muennighoff et al. (2023), Hägele et al. (2024).
+  - `nanotb-16/exp09-gen9-sm90-isoctw-ordfhrr-396ce-zero1-2ts` (Gen-9 inter-layer fused trunk, 396-CTA BF16 CE, ZeRO-1 MuonH)
+  - `nanotb-13/exp09-holoppmstar-atombridge-lexmix-isoctw-ugau` (Holo-PPM* + AtomBridge + LexMix-V GAU architecture)
+  - `nanotb-30/exp04-isohomocopy-transducerce-syncfreetfmtp-conj3tsdyneval` (IsoHomoCopyTikTok, HomoConj-CE, TF-MTP-{2,3}, Conj-3TS DynEval)
+
+Every layer in `MHGAU.layers` is strictly a single GAU-class block (`Spec §4`, `O = W_o(U * (A V))`),
+with zero standalone FFN/MLP sublayers and zero external match/copy/cache predictors.
 """
 import base64
+import contextlib
 import inspect
 import json
 import math
@@ -23,7 +25,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import triton_kernels as TK
-from wfst_pointer import SessionPointer, call_positions, tables as wfst_tables
 
 BOS_ID, EOS_ID = 128000, 128001
 
@@ -44,9 +45,11 @@ HOMO_COPY_BPE_PAT = ISO_HOMO_COPY_BPE_PAT
 COPY_BPE_PAT = ISO_HOMO_COPY_BPE_PAT
 
 DEFAULT_TOKENIZER_PATHS = (
-    "/data/tokenizer.json",
     "/data/tokenizer/tokenizer.json",
     "/task/tokenizer/tokenizer.json",
+    "<root>/marin_store_big/nanotb_public/dev/tokenizer/tokenizer.json",
+    "<root>/marin_store_big/nanotb/tokenizer/tokenizer.json",
+    "<root>/marin_store_big/synth_analysis/<private>/tokenizer/tokenizer.json",
 )
 
 CONFIG = dict(
@@ -56,7 +59,7 @@ CONFIG = dict(
     eot_id=-1,
     hidden=1024,
     mlp_dim=2048,
-    layers=16,
+    layers=12,
     heads=16,
     kv_heads=16,
     gate_groups=2,
@@ -65,7 +68,7 @@ CONFIG = dict(
     ve_gate_dim=32,
     unet_skips=True,
     global_shift_nope=True,
-    diag_beta_low=0.20,
+    diag_beta_low=0.05,
     diag_beta_high=0.80,
     use_ctw_isocopy=True,
     use_holo=True,
@@ -79,18 +82,12 @@ CONFIG = dict(
     ctw0_bias_init=-2.0,
     holo_gammas=(0.35, 0.65, 0.82),
     atom_init=0.25,
-    window_schedule=(1024, 2048, 4096, 8192, 2048, -1, 1024, 2048, 4096, 8192, -1, 1024, 2048, 4096, 8192, -1),
+    window_schedule=(1024, 2048, 4096, 8192, 2048, -1),
     window_pattern="SSSL",
     short_window=2048,
     rope_theta=1000000.0,
     eps=1e-5,
     seq_len=32768,
-    use_engram=True,
-    engram_buckets=1048576,
-    engram_heads=4,
-    engram_dim=256,
-    engram_gate_groups=16,
-    use_bos_align=True,
 )
 
 _FA3_CAPS = {}
@@ -337,158 +334,6 @@ def build_rfc8259_conjugate_table(tok, vocab_size: int):
     src_list = [i for i in range(vocab_size) if bij_lut[i] > i]
     dst_list = [int(bij_lut[i]) for i in src_list]
     return phi_train, src_list, dst_list
-
-
-def build_engram_canon_tables(tok, vocab_size: int):
-    """Builds cross-view canonical & `cat -n` gutter+indent coalescing LUTs strictly from `tok`'s vocabulary:
-      - `canon_i32[V]`: collapses single/double RFC-8259 escaped tokens (`\\n    `, ` \\"`) -> raw (`\n    `, ` "`)
-        and `cat -n` gutter tokens (`\n    43\t`) -> `id(b"\n")`.
-      - `gutter_bool[V]`: True iff token matches `_RE_GUTTER_BYTES` (`\n    43\t`).
-      - `nl_indent_i32[V]`: for pure-indent whitespace tokens `b_seq` (`'    '`, `'\t'`), maps to `canon(id(b"\n" + b_seq))`
-        so `[gutter, '    ']` coalesces causally into `id(b"\n    ")`, matching `<think>` and `<tool_args>` 1-for-1!
-    """
-    _, _, canon_lut, _ = build_transducer_conjugate_tables(tok, vocab_size)
-    canon_i32 = canon_lut.astype(np.int32)
-    gutter_bool = np.zeros(vocab_size, dtype=bool)
-    nl_indent_i32 = np.full(vocab_size, -1, dtype=np.int32)
-    if not isinstance(tok, CopyTikTok):
-        return canon_i32, gutter_bool, nl_indent_i32
-
-    specials_set = set(tok.special_tokens.values())
-    mr = tok.mergeable_ranks
-    for b_seq, tid in mr.items():
-        tid_i = int(tid)
-        if tid_i < 0 or tid_i >= vocab_size or tid_i in specials_set or not b_seq:
-            continue
-        if _RE_GUTTER_BYTES.match(b_seq) is not None:
-            gutter_bool[tid_i] = True
-        elif all(ch in (32, 9) for ch in b_seq):
-            comb_id = mr.get(b"\n" + b_seq, -1)
-            if 0 <= comb_id < vocab_size and comb_id not in specials_set:
-                nl_indent_i32[tid_i] = int(canon_i32[comb_id])
-    return canon_i32, gutter_bool, nl_indent_i32
-
-
-# Overflow-free 43-bit odd primes (`4 * 65537 * M_k < 2^62 < INT64_MAX`, bit-exact across CPU & CUDA!)
-_ENG_M0 = 8796093022237
-_ENG_M1 = 1152921504606847 & 0xFFFFFFFFFFF  # 14615016373317-class odd primes < 2^44
-_ENG_P0 = 9617489410033
-_ENG_P1 = 12980742146337
-_ENG_P2 = 15485863000019
-_ENG_P3 = 16999999999981
-_ENG_MIX = 2654435761
-
-
-def _avalanche_hash(acc: torch.Tensor, mask: int) -> torch.Tensor:
-    h = acc ^ (acc >> 21)
-    h = ((h & 0x7FFFFFFF) * _ENG_MIX) ^ (h >> 31)
-    return (h ^ (h >> 17)) & mask
-
-
-def compute_engram_indices(
-    ids_flat: torch.Tensor,
-    dk_flat: torch.Tensor,
-    canon_lut: torch.Tensor,
-    gutter_mask: torch.Tensor,
-    nl_indent_lut: torch.Tensor,
-    num_buckets: int = 524288,
-) -> torch.Tensor:
-    """Strictly causal document-masked 4-head n-gram lookup indices (`[N, 4]` int64 in `[0, 4 * num_buckets)`):
-      - Head 0: Surface 2-gram `(t_t, t_{t-1})`
-      - Head 1: Surface 3-gram `(t_t, t_{t-1}, t_{t-2})`
-      - Head 2: Surface 4-gram `(t_t, t_{t-1}, t_{t-2}, t_{t-3})`
-      - Head 3: Gutter-coalesced canonical 3-gram `(c_t, c'_{t-1}, c'_{t-2})` unifying `<tool_response>`, `<think>`, `<tool_args>`.
-    """
-    N = ids_flat.shape[0]
-    dev = ids_flat.device
-    if N == 0:
-        return torch.zeros((0, 4), dtype=torch.long, device=dev)
-    SENT = 65537
-    B_eng = int(num_buckets)
-    mask = B_eng - 1
-
-    t0 = ids_flat.to(torch.long)
-    dk1 = dk_flat.reshape(N).bool().clone()
-    dk1[0] = False
-    dk2 = torch.zeros_like(dk1)
-    if N > 1:
-        dk2[1:] = dk1[1:] & dk1[:-1]
-    dk3 = torch.zeros_like(dk1)
-    if N > 2:
-        dk3[2:] = dk2[2:] & dk1[:-2]
-
-    p1 = torch.full((N,), SENT, dtype=torch.long, device=dev)
-    p2 = torch.full((N,), SENT, dtype=torch.long, device=dev)
-    p3 = torch.full((N,), SENT, dtype=torch.long, device=dev)
-    if N > 1:
-        p1[1:] = torch.where(dk1[1:], t0[:-1], SENT)
-    if N > 2:
-        p2[2:] = torch.where(dk2[2:], t0[:-2], SENT)
-    if N > 3:
-        p3[3:] = torch.where(dk3[3:], t0[:-3], SENT)
-
-    s2 = t0 * _ENG_P0 + p1 * _ENG_P1
-    s3 = s2 + p2 * _ENG_P2
-    s4 = s3 + p3 * _ENG_P3
-    h0 = _avalanche_hash(s2, mask)
-    h1 = _avalanche_hash(s3, mask) + B_eng
-    h2 = _avalanche_hash(s4, mask) + (2 * B_eng)
-
-    # Head 3: Gutter-coalesced cross-view canonical 3-gram (100% causal: reads only t, t-1, t-2, t-3 within doc!)
-    c_raw = canon_lut.index_select(0, t0).to(torch.long)
-    nl_ind = nl_indent_lut.index_select(0, t0).to(torch.long)
-    prev_is_gut = torch.zeros_like(dk1)
-    if N > 1:
-        prev_is_gut[1:] = dk1[1:] & gutter_mask.index_select(0, t0[:-1])
-    coalesced = prev_is_gut & (nl_ind >= 0)
-    c0 = torch.where(coalesced, nl_ind, c_raw)
-
-    c_m1 = torch.full((N,), SENT, dtype=torch.long, device=dev)
-    c_m2 = torch.full((N,), SENT, dtype=torch.long, device=dev)
-    c_m3 = torch.full((N,), SENT, dtype=torch.long, device=dev)
-    if N > 1:
-        c_m1[1:] = torch.where(dk1[1:], c0[:-1], SENT)
-    if N > 2:
-        c_m2[2:] = torch.where(dk2[2:], c0[:-2], SENT)
-    if N > 3:
-        c_m3[3:] = torch.where(dk3[3:], c0[:-3], SENT)
-
-    prev_coal = torch.zeros_like(dk1)
-    if N > 1:
-        prev_coal[1:] = dk1[1:] & coalesced[:-1]
-
-    cp1 = torch.where(coalesced, c_m2, c_m1)
-    cp2 = torch.where(coalesced | prev_coal, c_m3, c_m2)
-    sc3 = c0 * _ENG_P1 + cp1 * _ENG_P2 + cp2 * _ENG_P3
-    h3 = _avalanche_hash(sc3, mask) + (3 * B_eng)
-
-    return torch.stack([h0, h1, h2, h3], dim=1)
-
-
-class _EngramLookupFn(torch.autograd.Function):
-    """O(1) sparse gather across 4 Engram tables with zero dense `[R_tot, E]` gradient allocation."""
-
-    @staticmethod
-    def forward(ctx, anchor: torch.Tensor, engram_weight: torch.Tensor, idx_4: torch.Tensor, grad_box):
-        N, H_eng = idx_4.shape
-        if N == 0:
-            e_sum = torch.zeros((0, engram_weight.shape[1]), dtype=anchor.dtype, device=anchor.device)
-        else:
-            gathered = engram_weight.index_select(0, idx_4.reshape(-1)).view(N, H_eng, -1)
-            e_sum = gathered.sum(dim=1).to(anchor.dtype)
-        if grad_box is not None and anchor.requires_grad:
-            ctx.save_for_backward(idx_4)
-            ctx.grad_box = grad_box
-        else:
-            ctx.grad_box = None
-        return anchor, e_sum
-
-    @staticmethod
-    def backward(ctx, d_anchor, de_sum):
-        if ctx.grad_box is not None and de_sum is not None:
-            (idx_4,) = ctx.saved_tensors
-            ctx.grad_box.append((idx_4, de_sum.detach()))
-        return d_anchor, None, None, None
 
 
 def resolve_tokenizer_path(*extra_candidates) -> str:
@@ -1070,50 +915,10 @@ class MHGAU(nn.Module):
         self.lm_head = nn.Linear(D, V, bias=False)
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
-        self.surface_rows = None
-        self.use_engram = bool(c.get("use_engram", False))
-        self._engram_grad_box = []
-        if self.use_engram:
-            self.engram_buckets = int(c.get("engram_buckets", 524288))
-            assert self.engram_buckets > 0 and (self.engram_buckets & (self.engram_buckets - 1)) == 0
-            self.engram_heads = int(c.get("engram_heads", 4))
-            assert self.engram_heads == 4
-            self.engram_dim = int(c.get("engram_dim", 256))
-            self.engram_gg = int(c.get("engram_gate_groups", 16))
-            assert D % self.engram_gg == 0
-            tot_rows = self.engram_heads * self.engram_buckets
-            self.engram_weight = nn.Parameter(
-                torch.zeros((tot_rows, self.engram_dim), dtype=torch.bfloat16), requires_grad=False
-            )
-            self.engram_early_norm = nn.Parameter(torch.ones(D))
-            self.engram_early_wg = nn.Parameter(torch.empty((self.engram_gg, D)))
-            self.engram_early_bg = nn.Parameter(torch.full((self.engram_gg,), -1.5))
-            self.engram_early_proj = nn.Linear(self.engram_dim, D, bias=False)
-            self.engram_late_wg = nn.Parameter(torch.empty((self.engram_gg, D)))
-            self.engram_late_bg = nn.Parameter(torch.full((self.engram_gg,), -1.5))
-            self.engram_late_proj = nn.Linear(self.engram_dim, D, bias=False)
-            self.register_buffer("engram_canon_lut", torch.arange(V, dtype=torch.int32))
-            self.register_buffer("engram_gutter_mask", torch.zeros(V, dtype=torch.bool))
-            self.register_buffer("engram_nl_indent_lut", torch.full((V,), -1, dtype=torch.int32))
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
         self.reset_parameters()
-
-    @torch.no_grad()
-    def init_engram_luts(self, tok):
-        if not self.use_engram:
-            return {"n_gutter": 0, "n_nl_indent": 0}
-        V = int(self.c["vocab"])
-        dev = self.engram_canon_lut.device
-        canon_i32, gutter_bool, nl_ind_i32 = build_engram_canon_tables(tok, V)
-        self.engram_canon_lut.copy_(torch.from_numpy(canon_i32).to(device=dev, dtype=torch.int32))
-        self.engram_gutter_mask.copy_(torch.from_numpy(gutter_bool).to(device=dev, dtype=torch.bool))
-        self.engram_nl_indent_lut.copy_(torch.from_numpy(nl_ind_i32).to(device=dev, dtype=torch.int32))
-        return {
-            "n_gutter": int(gutter_bool.sum()),
-            "n_nl_indent": int((nl_ind_i32 >= 0).sum()),
-        }
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1126,6 +931,7 @@ class MHGAU(nn.Module):
                 EKV = self.layers[0].EKV
                 EU = self.layers[0].EU
                 EQ = self.layers[0].EQ
+                D_ff = self.layers[0].mlp_dim
                 dev = self.embed.weight.device
                 self._packed_ws = {
                     "w_ve_all": torch.empty((L * EKV, D), dtype=torch.bfloat16, device=dev),
@@ -1133,11 +939,11 @@ class MHGAU(nn.Module):
                     "w_uvqk": [torch.empty((EU + EKV + EQ + EKV, D), dtype=torch.bfloat16, device=dev) for _ in range(L)],
                     "w_o": [torch.empty((D, EU), dtype=torch.bfloat16, device=dev) for _ in range(L)],
                     "w_gu": [
-                        torch.empty((2 * blk.mlp_dim, D), dtype=torch.bfloat16, device=dev) if blk.mlp_dim > 0 else None
+                        torch.empty((2 * D_ff, D), dtype=torch.bfloat16, device=dev) if blk.mlp_dim > 0 else None
                         for blk in self.layers
                     ],
                     "w_down": [
-                        torch.empty((D, blk.mlp_dim), dtype=torch.bfloat16, device=dev) if blk.mlp_dim > 0 else None
+                        torch.empty((D, D_ff), dtype=torch.bfloat16, device=dev) if blk.mlp_dim > 0 else None
                         for blk in self.layers
                     ],
                 }
@@ -1179,15 +985,6 @@ class MHGAU(nn.Module):
         self.lm_head.weight.copy_(z / math.sqrt(D))
         self.emb_norm.fill_(1.0)
         self.norm.fill_(1.0)
-        if self.use_engram:
-            self.engram_weight.zero_()
-            self.engram_early_norm.fill_(1.0)
-            self.engram_early_wg.copy_(tn(self.engram_early_wg.shape) / math.sqrt(D))
-            self.engram_early_bg.fill_(-1.5)
-            self.engram_early_proj.weight.copy_(tn(self.engram_early_proj.weight.shape) / math.sqrt(self.engram_dim))
-            self.engram_late_wg.copy_(tn(self.engram_late_wg.shape) / math.sqrt(D))
-            self.engram_late_bg.fill_(-1.5)
-            self.engram_late_proj.weight.copy_(tn(self.engram_late_proj.weight.shape) / math.sqrt(self.engram_dim))
 
         for blk in self.layers:
             for lin in (blk.w_u, blk.w_v, blk.w_q, blk.w_k, blk.w_o, blk.w_ve):
@@ -1258,32 +1055,12 @@ class MHGAU(nn.Module):
             log_pos = log_pos.reshape(-1)
         return dk_flat, log_pos, sink_global, sink_local
 
-    def _apply_engram_early(self, raw0: torch.Tensor, e_sum: torch.Tensor, dt: torch.dtype) -> torch.Tensor:
-        N, D = raw0.shape
-        if N == 0:
-            return raw0
-        if TK._use_triton(raw0) and dt == torch.bfloat16:
-            ctx = TK.fused_rms_norm(raw0, self.engram_early_norm, self.c["eps"])
-        else:
-            ctx = rms_norm(raw0, self.engram_early_norm, self.c["eps"]).to(dt)
-        gate = torch.sigmoid(F.linear(ctx, self.engram_early_wg.to(dt), self.engram_early_bg.to(dt)))
-        val = F.linear(e_sum, self.engram_early_proj.weight.to(dt))
-        return raw0 + (val.view(N, self.engram_gg, -1) * gate.unsqueeze(-1)).reshape(N, D)
-
-    def _apply_engram_late(self, h_trunk: torch.Tensor, e_sum: torch.Tensor, dt: torch.dtype) -> torch.Tensor:
-        N, D = h_trunk.shape
-        if N == 0:
-            return h_trunk
-        gate = torch.sigmoid(F.linear(h_trunk, self.engram_late_wg.to(dt), self.engram_late_bg.to(dt)))
-        val = F.linear(e_sum, self.engram_late_proj.weight.to(dt))
-        return h_trunk + (val.view(N, self.engram_gg, -1) * gate.unsqueeze(-1)).reshape(N, D)
-
     def embed_tokens(self, ids):
         rows = getattr(self, "surface_rows", None)
         if rows is None:
             return self.embed(ids)
-        from lexical import embed
-        return embed(ids, self.embed.weight, rows)
+        import lexical
+        return lexical.embed(ids, self.embed.weight, rows)
 
     @torch.no_grad()
     def fold_surface_rows(self):
@@ -1297,6 +1074,7 @@ class MHGAU(nn.Module):
         self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
         log_pos=None, sink_local=None,
         bf16_layer_views=None, w_ve_all_leaf=None,
+        return_mid: bool = False,
     ):
         use_bf16 = (
             ids_flat.is_cuda
@@ -1304,23 +1082,10 @@ class MHGAU(nn.Module):
             or (TK._TRITON_CPU and TK._HAS_TRITON)
         )
         dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw0 = self.embed_tokens(ids_flat).to(dt)
+        raw = self.embed_tokens(ids_flat).to(dt)
+        if self.training and getattr(self, "emb_drop_p", 0.0) > 0.0:
+            raw = F.dropout(raw, p=float(self.emb_drop_p), training=True)
         dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
-
-        if self.use_engram:
-            if torch.is_grad_enabled():
-                self._engram_grad_box.clear()
-            idx_4 = compute_engram_indices(
-                ids_flat, dk_flat,
-                self.engram_canon_lut, self.engram_gutter_mask, self.engram_nl_indent_lut,
-                self.engram_buckets,
-            )
-            gbox = self._engram_grad_box if torch.is_grad_enabled() else None
-            raw0, e_sum = _EngramLookupFn.apply(raw0, self.engram_weight, idx_4, gbox)
-            raw = self._apply_engram_early(raw0, e_sum, dt)
-        else:
-            raw = raw0
-            e_sum = None
 
         L = len(self.layers)
         use_triton_fast = (
@@ -1351,6 +1116,7 @@ class MHGAU(nn.Module):
             ve_all_det = ve_all.detach()
             dve_box = [None]
             n_enc = L // 2
+            x_mid_enc = None
             skips = []
             x = raw
 
@@ -1431,8 +1197,10 @@ class MHGAU(nn.Module):
                         )
                         if i < n_enc and not skip_is_self:
                             skips.append(x)
+                        if i == n_enc - 1:
+                            x_mid_enc = x
                     else:
-                        h_trunk = TK._SwiGLUPostFinalNormFn.apply(
+                        out_h = TK._SwiGLUPostFinalNormFn.apply(
                             x_mid, h_mlp,
                             W_gu_l,
                             None if direct_leaf else blk.w_gate.weight,
@@ -1442,7 +1210,9 @@ class MHGAU(nn.Module):
                             blk.post_mlp_layernorm, self.norm,
                             direct_leaf, blk.eps,
                         )
-                        return self._apply_engram_late(h_trunk, e_sum, dt) if self.use_engram else h_trunk
+                        if return_mid:
+                            return out_h, (x_mid_enc if x_mid_enc is not None else out_h)
+                        return out_h
                 elif i < L - 1:
                     nxt = self.layers[i + 1]
                     if nxt.use_skip:
@@ -1471,18 +1241,23 @@ class MHGAU(nn.Module):
                     )
                     if i < n_enc and not skip_is_self:
                         skips.append(x)
+                    if i == n_enc - 1:
+                        x_mid_enc = x
                 else:
-                    h_trunk = TK._GGPostFinalNormFn.apply(
+                    out_h = TK._GGPostFinalNormFn.apply(
                         x, proj, av, v, blk.diag_beta,
                         blk.w_ctw0, blk.b_ctw0, blk.w_ctw1, blk.b_ctw1, blk.s_iso,
                         W_o_l, None if direct_leaf else blk.w_o.weight,
                         blk.post_gau_layernorm, self.norm,
                         blk.H, blk.KV, blk.g_u, blk.use_ctw, direct_leaf, blk.eps,
                     )
-                    return self._apply_engram_late(h_trunk, e_sum, dt) if self.use_engram else h_trunk
+                    if return_mid:
+                        return out_h, (x_mid_enc if x_mid_enc is not None else out_h)
+                    return out_h
 
         x0 = rms_norm(raw, self.emb_norm, self.c["eps"])
         n_enc = L // 2
+        x_mid_enc = None
         skips = []
         x = raw
         for i, blk in enumerate(self.layers):
@@ -1491,8 +1266,12 @@ class MHGAU(nn.Module):
             x = blk(x, x0, sk, cos, sin, dk_flat, lp_flat, sk_mask, cu_seqlens, max_seqlen)
             if i < n_enc:
                 skips.append(x)
-        h_trunk = rms_norm(x, self.norm, self.c["eps"]).to(dt)
-        return self._apply_engram_late(h_trunk, e_sum, dt) if self.use_engram else h_trunk
+            if i == n_enc - 1:
+                x_mid_enc = x
+        out_h = rms_norm(x, self.norm, self.c["eps"])
+        if return_mid:
+            return out_h, (x_mid_enc if x_mid_enc is not None else out_h)
+        return out_h
 
 
 def doc_boundaries_and_pos(ids_2d, eos_id: int = EOS_ID):
@@ -1608,6 +1387,7 @@ def compute_causal_role_and_reset(
     w_think_ident: float = 0.12,
     w_tool_ident: float = 0.90,
     w_tool_other: float = 0.50,
+    full_ctx: bool = False,
 ):
     """Pure left-to-right causal finite-state scanner (`0` lookahead).
     Returns `(w, reset_on_tgt)`:
@@ -1729,6 +1509,16 @@ def compute_causal_role_and_reset(
             prev_id = tid
             continue
 
+        if full_ctx:
+            if role == 3:
+                w[i] = 0.0
+            elif sub == 1:
+                w[i] = 0.35
+            else:
+                w[i] = 1.0
+            prev_id = tid
+            continue
+
         ident = bool(is_ident[tid])
         if sub == 2:
             w[i] = 1.0
@@ -1828,9 +1618,8 @@ def dyn_logits_from_h_static(
     active_frob = (head_mode == "frob") and (lr_head > 0.0)
 
     if (not active_sph and not active_frob) or T <= chunk:
-        W_dt = Wh0.to(dt)
         for i in range(0, T, 4096):
-            out[i:i + 4096] = (h_static[i:i + 4096] @ W_dt.t()).float()
+            out[i:i + 4096] = F.linear(h_static[i:i + 4096].float(), Wh0)
         return out
 
     sched = _precompute_chunk_sched(w_np, reset_np, T, chunk)
@@ -1844,9 +1633,8 @@ def dyn_logits_from_h_static(
         frob_fsh = (head_fisher * 2.236068).clamp(0.40, 2.00) if head_fisher is not None else None
         for a, b, has_rst, rst_pos, _, do_upd in sched:
             m = b - a
-            Wh_dt = Wh.to(dt)
             h_c = h_static[a:b]
-            logits_c = (h_c @ Wh_dt.t()).float()
+            logits_c = F.linear(h_c.float(), Wh)
             out[a:b] = logits_c
             if b < T:
                 if has_rst:
@@ -1893,7 +1681,7 @@ def dyn_logits_from_h_static(
     for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
         m = b - a
         h_c = h_static[a:b]
-        logits_c = (h_c @ W_cur.to(dt).t()).float()
+        logits_c = F.linear(h_c.float(), W_cur)
         out[a:b] = logits_c
         if b >= T:
             break
@@ -1968,13 +1756,38 @@ def dyn_logits_from_h_static(
     return out
 
 
-class _M:
-    """Spec §6 model wrapper supporting IsoHomoCopyTikTok + Composed 3TS Causal DynEval -> 5-Channel WFST SessionPointer."""
+@contextlib.contextmanager
+def _ieee_fp32_matmul():
+    """Force IEEE-754 23-bit mantissa FP32 matmuls (disabling 10-bit TF32) for exact lm_head causality."""
+    if not torch.cuda.is_available():
+        yield
+        return
+    prev = torch.backends.cuda.matmul.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        yield
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = prev
 
-    def __init__(self, model: MHGAU, tok, device, context: int, dyn_cfg=None, head_fisher=None, pointer=None):
+
+class _M:
+    """Spec §6 model wrapper supporting IsoHomoCopyTikTok + SessionPointer + Upper-Decoder KV-Cached Krause TTT."""
+
+    def __init__(
+        self,
+        model: MHGAU,
+        tok,
+        device,
+        context: int,
+        dyn_cfg=None,
+        head_fisher=None,
+        ttt_cfg=None,
+        ttt_rms=None,
+        head_precond=None,
+        pointer=None,
+    ):
         self.model, self.tok, self.device = model, tok, device
-        self.pointer = pointer
-        self.bos_id = int(model.c.get("bos_id", BOS_ID)) if bool(model.c.get("use_bos_align", True)) else None
+        self.bos_id = None
         self.eos_id = int(model.c.get("eos_id", EOS_ID))
         self.context = context
         self._is_custom = isinstance(tok, CopyTikTok)
@@ -1982,16 +1795,16 @@ class _M:
         self._rope = rope_tables(context, r_dim, model.c["rope_theta"], device)
         self.dyn_cfg = dict(dyn_cfg) if dyn_cfg else {"enabled": False, "lr_head": 0.0}
         self.head_fisher = head_fisher.to(device=device, dtype=torch.float32) if head_fisher is not None else None
+        self.ttt_cfg = dict(ttt_cfg) if ttt_cfg else {"enabled": False, "mode": "static"}
+        self.ttt_rms = dict(ttt_rms) if ttt_rms is not None else None
+        self.head_precond = head_precond.to(device=device, dtype=torch.float32) if head_precond is not None else None
+        self.pointer = pointer
         V = int(model.c["vocab"])
         self._role_tbl = build_vocab_role_tables(
             tok, V, model.c.get("bos_id", BOS_ID), self.eos_id
         )
         cfg_eot = int(model.c.get("eot_id", -1))
         self.eot_id = cfg_eot if cfg_eot >= 0 else int(self._role_tbl.get("eot_id", -1))
-        tc_enter = tok.token_to_id("<tool_call>")
-        tc_exit = tok.token_to_id("</tool_call>")
-        self.enter_id = -1 if tc_enter is None else int(tc_enter)
-        self.exit_id = -1 if tc_exit is None else int(tc_exit)
         _, bij_np, _, _ = build_transducer_conjugate_tables(tok, V)
         if bool((bij_np >= 0).any()):
             self._bij_lut = torch.from_numpy(bij_np).to(device=device, dtype=torch.long)
@@ -2013,24 +1826,54 @@ class _M:
             return self.tok.decode(ids)
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
-    def _apply_pointer_1d(self, seq_1d: torch.Tensor, h_1d: torch.Tensor, logits_2d: torch.Tensor):
-        if self.pointer is None or self.enter_id < 0:
-            return logits_2d
-        pos = call_positions(seq_1d, self.enter_id, self.exit_id, self.eot_id, self.eos_id)
-        if pos.numel() == 0:
-            return logits_2d
-        state = self.pointer.prepare(seq_1d, h_1d)
-        for k in range(0, int(pos.numel()), 256):
-            ix = pos[k : k + 256]
-            logits_2d[ix] = self.pointer(seq_1d, h_1d, ix, logits_2d[ix], state)
-        return logits_2d
-
     @torch.no_grad()
     def logits(self, ids):
+        with _ieee_fp32_matmul():
+            return self._logits_ieee(ids)
+
+    @torch.no_grad()
+    def _logits_ieee(self, ids):
+        import upper_ttt as UT
+
         ids_cpu = ids if not ids.is_cuda else ids.cpu()
         ids = ids.to(self.device)
         B, T = ids.shape
         assert T <= self.context
+
+        ttt_eta_sum = (
+            float(self.ttt_cfg.get("eta_trunk", 0.0))
+            + float(self.ttt_cfg.get("eta_head", 0.0))
+            + float(self.ttt_cfg.get("eta_ultra", 0.0))
+            + float(self.ttt_cfg.get("eta_fast", 0.0))
+            + float(self.ttt_cfg.get("eta_slow", 0.0))
+        )
+        use_upper_ttt = (
+            bool(self.ttt_cfg.get("enabled", False))
+            and str(self.ttt_cfg.get("mode", "static")) != "static"
+            and ttt_eta_sum > 0.0
+            and T > int(self.ttt_cfg.get("chunk", 512))
+        )
+        if use_upper_ttt:
+            V = self.model.lm_head.weight.shape[0]
+            outs = []
+            for r in range(B):
+                ids_r_2d = ids[r:r + 1]
+                cu_r, _, pos_r, dk_r = doc_boundaries_and_pos(ids_r_2d, eos_id=self.eos_id)
+                dk_np = dk_r.detach().cpu().numpy()
+                cos_r = self._rope[0].index_select(0, pos_r)
+                sin_r = self._rope[1].index_select(0, pos_r)
+                ids_r_1d = ids_r_2d.reshape(-1)
+                lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
+                sl_r = (~dk_r) | (ids_r_1d == self.eot_id) if self.eot_id >= 0 else (~dk_r)
+                out_r = UT.upper_ttt_logits(
+                    self.model, ids_r_1d, ids_cpu[r].tolist(),
+                    cos_r, sin_r, dk_r, dk_np, cu_r, lp_r, sl_r,
+                    self._role_tbl, self.ttt_rms, self.head_precond, self.ttt_cfg,
+                    pointer=self.pointer, tok=self.tok, eot_id=self.eot_id,
+                    head_fisher=self.head_fisher, bij_lut=self._bij_lut,
+                )
+                outs.append(out_r.view(1, T, V))
+            return torch.cat(outs, dim=0)
 
         eta_sum = (
             float(self.dyn_cfg.get("eta_ultra", 0.0))
@@ -2050,16 +1893,27 @@ class _M:
             ids_flat = ids.reshape(-1)
             log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
             sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
-            h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
-            W = self.model.lm_head.weight.to(h.dtype)
+            if self.pointer is not None:
+                h, h_mid = self.model.hidden(
+                    ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local, return_mid=True
+                )
+            else:
+                h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
+                h_mid = None
+            W = self.model.lm_head.weight.detach().float()
             out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
-                out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
-            out_3d = out.view(B, T, -1)
+                out[i:i + 4096] = F.linear(h[i:i + 4096].float(), W)
+            out = out.view(B, T, -1)
             if self.pointer is not None:
+                h_3d = h.view(B, T, -1)
+                hm_3d = h_mid.view(B, T, -1) if h_mid is not None else None
                 for r in range(B):
-                    self._apply_pointer_1d(ids[r], h[r * T : (r + 1) * T], out_3d[r])
-            return out_3d
+                    UT.apply_pointer_to_logits(
+                        self.pointer, self.tok, self.eot_id, ids[r], h_3d[r], out[r],
+                        h_mid_1d=hm_3d[r] if hm_3d is not None else None,
+                    )
+            return out
 
         V = self.model.lm_head.weight.shape[0]
         Wh0 = self.model.lm_head.weight.detach().float()
@@ -2073,7 +1927,13 @@ class _M:
             ids_r_1d = ids_r_2d.reshape(-1)
             lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
             sl_r = (~dk_r) | (ids_r_1d == self.eot_id) if self.eot_id >= 0 else (~dk_r)
-            h_static = self.model.hidden(ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r)
+            if self.pointer is not None:
+                h_static, h_mid_r = self.model.hidden(
+                    ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r, return_mid=True
+                )
+            else:
+                h_static = self.model.hidden(ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r)
+                h_mid_r = None
             w_np, reset_np = compute_causal_role_and_reset(
                 ids_cpu[r].tolist(), self._role_tbl, w_think_ident=w_think_ident
             )
@@ -2083,51 +1943,139 @@ class _M:
                 bij_lut=self._bij_lut,
             )
             if self.pointer is not None:
-                self._apply_pointer_1d(ids_r_1d, h_static, out_r)
+                UT.apply_pointer_to_logits(self.pointer, self.tok, self.eot_id, ids_r_1d, h_static, out_r, h_mid_1d=h_mid_r)
             outs.append(out_r.view(1, T, V))
         return torch.cat(outs, dim=0)
 
 
-def load(out_dir, device):
+class _EnsembleM:
+    """Strictly causal, stateless calibrated log-probability mixture of multiple `_M` models sharing one tokenizer,
+    with optional causal rendered-copy bonus (`rendercopy.Bonus`) applied once at the ensemble output layer.
+    """
+
+    def __init__(self, members, weights, temps, tok, context: int, render_bonus=None):
+        self.members = members
+        w_sum = sum(float(w) for w in weights)
+        self.log_weights = [math.log(max(1e-12, float(w) / max(1e-12, w_sum))) for w in weights]
+        self.temps = [max(1e-4, float(t)) for t in temps]
+        self.tok = tok
+        self.context = int(context)
+        self.render_bonus = render_bonus
+        self.bos_id = getattr(members[0], "bos_id", None)
+        self.eos_id = getattr(members[0], "eos_id", EOS_ID)
+        self.eot_id = getattr(members[0], "eot_id", -1)
+
+    def tokenize(self, s: str):
+        return self.members[0].tokenize(s)
+
+    def detokenize(self, ids):
+        return self.members[0].detokenize(ids)
+
+    def decode(self, ids):
+        return self.members[0].detokenize(ids)
+
+    def token_offsets(self, s: str):
+        return self.members[0].token_offsets(s)
+
+    @torch.no_grad()
+    def logits(self, ids: torch.Tensor) -> torch.Tensor:
+        """Returns exact log-probabilities `log(sum_m w_m softmax(logits_m / temp_m))` in float32,
+        plus optional causal rendered-copy `logaddexp` bonus.
+        """
+        ids_cpu = ids if not ids.is_cuda else ids.cpu()
+        B, T = ids.shape
+        acc = None
+        for m, lw, tau in zip(self.members, self.log_weights, self.temps):
+            lg = m.logits(ids)
+            if acc is None:
+                acc = torch.empty_like(lg, dtype=torch.float32)
+                for a in range(0, T, 2048):
+                    b = min(T, a + 2048)
+                    sl = lg[:, a:b].float()
+                    if tau != 1.0:
+                        sl = sl / tau
+                    acc[:, a:b] = F.log_softmax(sl, dim=-1) + lw
+            else:
+                for a in range(0, T, 2048):
+                    b = min(T, a + 2048)
+                    sl = lg[:, a:b].float()
+                    if tau != 1.0:
+                        sl = sl / tau
+                    acc[:, a:b] = torch.logaddexp(acc[:, a:b], F.log_softmax(sl, dim=-1) + lw)
+            del lg
+        if self.render_bonus is not None:
+            import rendercopy as RC
+            for r in range(B):
+                RC.apply_bonus(ids_cpu[r].tolist(), self.tok, acc[r], self.render_bonus, eos_id=self.eos_id)
+        return acc
+
+
+def _load_single(out_dir, device, tok_override=None):
     cfg = json.load(open(os.path.join(out_dir, "config.json")))
     model = MHGAU(cfg["model"]).to(device)
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
     model.load_state_dict(sd)
     model.eval()
-    custom_path = os.path.join(out_dir, "custom_tok.json")
-    if os.path.isfile(custom_path):
-        tok = CopyTikTok.load(custom_path)
+    if tok_override is not None:
+        tok = tok_override
     else:
-        from tokenizers import Tokenizer
-        tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
-        tok = Tokenizer.from_file(tok_path)
+        custom_path = os.path.join(out_dir, "custom_tok.json")
+        if os.path.isfile(custom_path):
+            tok = CopyTikTok.load(custom_path)
+        else:
+            from tokenizers import Tokenizer
+            tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
+            tok = Tokenizer.from_file(tok_path)
     dyn_cfg = cfg.get("dyn_eval", {"enabled": False, "lr_head": 0.0})
     fisher_path = os.path.join(out_dir, "head_fisher.pt")
     head_fisher = torch.load(fisher_path, map_location=device) if os.path.isfile(fisher_path) else None
-    ptr_path = os.path.join(out_dir, "pointer.pt")
+
+    ttt_cfg = cfg.get("upper_ttt", {"enabled": False, "mode": "static"})
+    ttt_rms = None
+    head_precond = None
+    ttt_rms_path = os.path.join(out_dir, "ttt_rms.pt")
+    if os.path.isfile(ttt_rms_path):
+        pkg = torch.load(ttt_rms_path, map_location=device)
+        ttt_rms = pkg.get("ttt_rms")
+        head_precond = pkg.get("head_precond")
+
     pointer = None
+    ptr_path = os.path.join(out_dir, "pointer.pt")
     if os.path.isfile(ptr_path):
-        ptr_obj = torch.load(ptr_path, map_location=device)
-        if isinstance(ptr_obj, dict) and "state_dict" in ptr_obj:
-            ptr_mode = str(ptr_obj.get("mode", "wfst5"))
-            ptr_sd = ptr_obj["state_dict"]
-        else:
-            ptr_mode = str(cfg.get("pointer_mode", "wfst5"))
-            ptr_sd = ptr_obj
-        _, _, canon_np, _ = build_transducer_conjugate_tables(tok, int(cfg["model"]["vocab"]))
-        keys_lut, gutter_mask, nl_indent_raw, emissions = wfst_tables(tok, canon_np, mode=ptr_mode)
+        from pointer import SessionPointer
+        V = int(cfg["model"]["vocab"])
         pointer = SessionPointer(
             int(cfg["model"]["hidden"]),
-            keys_lut,
-            gutter_mask,
-            nl_indent_raw,
-            emissions,
-            mode=ptr_mode,
-            eos_id=int(cfg["model"]["eos_id"]),
+            torch.empty(V, dtype=torch.long),
+            torch.empty((SessionPointer.N_VIEWS, V), dtype=torch.long),
         ).to(device)
-        pointer.load_state_dict(ptr_sd)
+        pointer.load_state_dict(torch.load(ptr_path, map_location=device))
         pointer.eval()
+
     return _M(
         model, tok, device, cfg["model"]["seq_len"],
-        dyn_cfg=dyn_cfg, head_fisher=head_fisher, pointer=pointer,
+        dyn_cfg=dyn_cfg, head_fisher=head_fisher,
+        ttt_cfg=ttt_cfg, ttt_rms=ttt_rms, head_precond=head_precond,
+        pointer=pointer,
     )
+
+
+def load(out_dir, device):
+    cfg = json.load(open(os.path.join(out_dir, "config.json")))
+    ens_dirs = cfg.get("ensemble")
+    if ens_dirs:
+        custom_path = os.path.join(out_dir, "custom_tok.json")
+        tok = CopyTikTok.load(custom_path) if os.path.isfile(custom_path) else None
+        members = [_load_single(os.path.join(out_dir, d), device, tok_override=tok) for d in ens_dirs]
+        weights = cfg.get("ensemble_weights", [1.0 / len(members)] * len(members))
+        temps = cfg.get("ensemble_temps", [1.0] * len(members))
+        ctx = min(m.context for m in members)
+        render_bonus = None
+        rc_path = os.path.join(out_dir, "rendercopy_bonus.pt")
+        if bool(cfg.get("rendercopy_enabled", False)) and os.path.isfile(rc_path):
+            import rendercopy as RC
+            render_bonus = RC.Bonus().to(device)
+            render_bonus.load_state_dict(torch.load(rc_path, map_location=device))
+            render_bonus.eval()
+        return _EnsembleM(members, weights, temps, members[0].tok, ctx, render_bonus=render_bonus)
+    return _load_single(out_dir, device)
