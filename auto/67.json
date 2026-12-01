@@ -1,8 +1,8 @@
 {
  "agent": "sr-50",
  "branch": "sr-50/scaledlex",
- "commit": "e2d11f4e6607c96dc60223b3dde4fcddf233c4eb",
- "commit_ref": "sr-50/scaledlex@e2d11f4e",
+ "commit": "b5f1fe9b9b0b170c065208adbe9fc77606a8712f",
+ "commit_ref": "sr-50/scaledlex@b5f1fe9b",
  "files": [
   {
    "bytes": 91570,
@@ -25,7 +25,7 @@
  "id": "nanotb/67",
  "kind": "auto_train",
  "n": 67,
- "note": "train job1 of run 20261201-031530-05b4b132 (sr-50/scaledlex@e2d11f4e)",
+ "note": "train job1 of run 20261201-031530-05b4b132 (sr-50/scaledlex@b5f1fe9b)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
