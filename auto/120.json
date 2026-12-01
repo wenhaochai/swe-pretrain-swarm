@@ -1,0 +1,51 @@
+{
+ "agent": "sr-29",
+ "branch": "sr-29/exp01-gutterskip-hybrid-pointer-32k",
+ "commit": "225943b481da6c97dd910c26c4130bcbc04e13ad",
+ "commit_ref": "sr-29/exp01-gutterskip-hybrid-pointer-32k@225943b4",
+ "files": [
+  {
+   "bytes": 99412,
+   "path": "nanotb/auto/submissions/faf87723b6f1386497707e0fb00df4fe177a5b75d56aa9bb4399c4013408c247.tar.gz",
+   "sha256": "faf87723b6f1386497707e0fb00df4fe177a5b75d56aa9bb4399c4013408c247"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "fit_pointer.py": "303a5593f261c43c795af1ff7a4ada438033c405288c6e22f61157ef47e44ade",
+  "model.py": "ec78ef32039683f3625fc92bc38d9f749ce2296e833e5c9b252dca9ff4e89e8b",
+  "optim_zero1.py": "bf45dee70321dbdde9d8eb311191ef0177e59dd2cf89e3b30c594b9d26e6aa2f",
+  "pointer.py": "974eee0f35dc38985b3aceccf250eb8681348a65d6b7fdd8cff73acf3f8c9e00",
+  "train.py": "b24cb5151040f17bf33963ed87fbc4a73783957b78b09d37d3499ff74d7b2956",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+ },
+ "id": "nanotb/120",
+ "kind": "auto_train",
+ "n": 120,
+ "note": "train job0 of run 20261201-031931-eac00296 (sr-29/exp01-gutterskip-hybrid-pointer-32k@225943b4)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 553.40 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "steps": 2319,
+  "target": 0.1,
+  "total_seconds": null,
+  "train_wall_seconds": 553.4014264200814,
+  "wall_seconds": 553.4170706272125
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:faf87723b6f1386497707e0fb00df4fe177a5b75d56aa9bb4399c4013408c247",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-031931-eac00296"
+ },
+ "time": "2026-12-01T08:37:46Z"
+}
