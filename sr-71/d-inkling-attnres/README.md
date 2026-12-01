@@ -36,7 +36,9 @@ M._BLOCK_AR = inkling_attnres.block_attn_res      # before training; same argume
 ## Equivalence
 
 - `test_equiv.py`: forward and every gradient against the verbatim reference.
-  - Covers nb ∈ {0, 1, 4} (CUDA adds 8), nq ∈ {1, 3}, bf16 and FP32 partial, query scale {0, 1, 4}, and ragged N.
+  - Covers nb ∈ {0, 1, 4} (CUDA adds 8 and 16; 16 blocks = 48 layer visits), nq ∈ {1, 3}, bf16 and FP32 partial,
+    query scale {0, 1, 4}, and ragged N. CUDA shapes include D = 512, 768, 1024 and 1280 (the scaled ports in use).
+  - nb = 16 on CPU (`--shapes 37x64 --nbs 16`): forward rel err ≤ 3.4e-7, bf16 grads within one bf16 rounding.
   - **CPU (`TRITON_INTERPRET=1`): all pass.**
   - Worst forward relative error 1.5e-6.
   - d_query < 1e-4 and FP32 d_partial ~1e-7.
@@ -80,7 +82,7 @@ It measures:
   checkpointing on and off, at D=512 and D=1024, plus the top CUDA kernels of one step (where the rest of the time goes);
 - the GPU equal-steps loss trace.
 
-The host submission (`/workspace/d_attnres_job`, archive sha `db3b11f3…`) is the owner Inkling trainer:
+The host submission (`/workspace/d_attnres_job`, archive sha `8963f89c…`) is the owner Inkling trainer:
 - It runs 480 s of training, alternating the reference and fused AttnRes in ABBA blocks of 4 steps, so the 8×H100
   step time of both arms is measured in one run.
 - It runs the bench sections in parallel, one GPU each, after training.

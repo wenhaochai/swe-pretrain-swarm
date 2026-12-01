@@ -51,14 +51,21 @@ def case(N, D, nb, nq, partial_dtype, block_dtype, device, seed, qscale=1.0):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--shapes", default="", help="override, e.g. 37x64,64x96")
+    ap.add_argument("--nbs", default="", help="override the block counts, e.g. 16")
     a = ap.parse_args()
     shapes = [(37, 64), (64, 96), (200, 512)]
-    if a.device == "cuda":
-        shapes += [(65536, 512), (65536, 1024), (32768, 768)]
+    if a.device == "cuda":   # owner D=512 and the scaled ports in use (D=768, 1024, 1280)
+        shapes += [(65536, 512), (65536, 1024), (32768, 768), (16384, 1280)]
+    if a.shapes:
+        shapes = [tuple(int(v) for v in s.split("x")) for s in a.shapes.split(",")]
+    nbs = (0, 1, 4) if a.device == "cpu" else (0, 1, 4, 8, 16)   # 16 blocks = 48 layer visits
+    if a.nbs:
+        nbs = tuple(int(v) for v in a.nbs.split(","))
     worst = 0.0
     seed = 0
     for N, D in shapes:
-        for nb in (0, 1, 4) if a.device == "cpu" else (0, 1, 4, 8):
+        for nb in nbs:
             for nq in (1, 3):
                 for pdt in (torch.bfloat16, torch.float32):
                     for qscale in (0.0, 1.0, 4.0):
