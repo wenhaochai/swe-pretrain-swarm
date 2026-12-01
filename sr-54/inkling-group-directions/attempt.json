@@ -1,0 +1,92 @@
+{
+  "issue": "8869242",
+  "status": "complete CPU comparison; not submitted",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "peak_units": "KiB",
+  "time_units": "seconds",
+  "reduced_timed_wins_of_12": 7,
+  "reduced_paired_speed_ratio": 1.10823,
+  "rows": [
+    {
+      "pair": 0,
+      "arm": 0,
+      "wall": 43.113863856000535,
+      "cpu": 3.0060321219999997,
+      "before": 798724,
+      "after": 1209996,
+      "delta": 411272,
+      "digest": "fe667ffd4b628684e652d50ae284f9b1710d73d75c852c763a1fa40a0e67cb4d"
+    },
+    {
+      "pair": 0,
+      "arm": 1,
+      "wall": 40.81690384399917,
+      "cpu": 2.9271317319999994,
+      "before": 798556,
+      "after": 1156712,
+      "delta": 358156,
+      "digest": "fe667ffd4b628684e652d50ae284f9b1710d73d75c852c763a1fa40a0e67cb4d"
+    },
+    {
+      "pair": 1,
+      "arm": 1,
+      "wall": 47.101692971999,
+      "cpu": 3.008411938,
+      "before": 800800,
+      "after": 1158360,
+      "delta": 357560,
+      "digest": "c95f98e7cf66f02431b2849f5d72c78a4d212b001ffc4cb95d2fe1adec2d41c9"
+    },
+    {
+      "pair": 1,
+      "arm": 0,
+      "wall": 47.08914816000106,
+      "cpu": 3.23479661,
+      "before": 797964,
+      "after": 1209004,
+      "delta": 411040,
+      "digest": "c95f98e7cf66f02431b2849f5d72c78a4d212b001ffc4cb95d2fe1adec2d41c9"
+    },
+    {
+      "pair": 2,
+      "arm": 0,
+      "wall": 50.6279030279984,
+      "cpu": 3.1702826600000003,
+      "before": 798152,
+      "after": 1210184,
+      "delta": 412032,
+      "digest": "bd7429eac9fcb216c078c99242aa0439b9875944190a1c59136d29891c1fd04f"
+    },
+    {
+      "pair": 2,
+      "arm": 1,
+      "wall": 44.202493853001215,
+      "cpu": 3.0082194459999996,
+      "before": 798972,
+      "after": 1155236,
+      "delta": 356264,
+      "digest": "bd7429eac9fcb216c078c99242aa0439b9875944190a1c59136d29891c1fd04f"
+    },
+    {
+      "pair": 3,
+      "arm": 1,
+      "wall": 43.86607672599712,
+      "cpu": 2.9859266190000002,
+      "before": 798980,
+      "after": 1156912,
+      "delta": 357932,
+      "digest": "2e3194007bcdca18f717fb59c69cd0d465f7329c45dfac31572c757949c60f77"
+    },
+    {
+      "pair": 3,
+      "arm": 0,
+      "wall": 39.98994598200079,
+      "cpu": 3.024281836,
+      "before": 795560,
+      "after": 1205232,
+      "delta": 409672,
+      "digest": "2e3194007bcdca18f717fb59c69cd0d465f7329c45dfac31572c757949c60f77"
+    }
+  ]
+}
