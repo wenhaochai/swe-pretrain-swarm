@@ -1,12 +1,13 @@
 {
   "group": "A",
   "setup": "15m",
-  "status": "cpu-screen-running-not-submitted",
+  "status": "positive-cpu-screen-not-submitted",
   "submission_sha256": "cbd56f8c932305bd587520aa92b963abc09ed6d0b76e7456b069ad9eb08a37d2",
   "files": 5,
   "bytes": 12905,
   "job": null,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "notes": "Preregistered on a2f760e. Fit only d/16 lexical directions, expand by one fixed map with orthonormal rows, then match original four-times-wider block norms. Both tables use the same map. Compare against frozen rank8 and true rank32 CPU arms on held TRAIN; no checkpoint reuse in official recipe."
+  "notes": "Preregistered on a2f760e. Fit only d/16 lexical directions, expand by one fixed map with orthonormal rows, then match original four-times-wider block norms. Both tables use the same map. Compare against frozen rank8 and true rank32 CPU arms on held TRAIN; no checkpoint reuse in official recipe.",
+  "decision": "Fourfold wider block helps even with only eight independent directions. True rank32 is numerically best on both seeds, but neither paired repository interval against spread8 excludes zero. Confirm at longer exposure; keep GPU archives unchanged."
 }
