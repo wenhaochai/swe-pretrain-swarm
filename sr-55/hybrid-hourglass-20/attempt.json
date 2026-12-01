@@ -1,5 +1,5 @@
 {
-  "status": "preflight",
+  "status": "submitted",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "reached": null,
@@ -18,5 +18,20 @@
   "schedule": "16K x 16, 32K x 8, 32K x 8. Parent final batch 16 reduced for activation headroom; main CE chunk 4096.",
   "timing": "6400s is a trainer wall target, not leaderboard time. Default 9000s total allowance, no long-run request.",
   "comparison": "Scale and time pilot, not a controlled ablation. Dense vs stride-four must be compared at the same depth, seed, and clock before attributing a quality gain.",
-  "notes": "Only the nine Python files go to the judge. CPU tests are not GPU fit, throughput or BPB measurements."
+  "notes": "Only the nine Python files go to the judge. CPU tests are not GPU fit, throughput or BPB measurements.",
+  "job": 2,
+  "source_commit": "98edc2125039623bbf4dab3b8369b9936a046002",
+  "cpu_preflight": {
+    "steps": 2,
+    "reference_data": "isolated /data/train slice, no files included",
+    "reloaded_train_prefix_logits": [
+      1,
+      64,
+      1024
+    ],
+    "fused_direct_grad_tensors_equal": 602,
+    "post_step_params_equal": true,
+    "prefix_perturbation_same_row_max_diff": 0.0,
+    "stage3_gpu_fit_measured": false
+  }
 }
