@@ -150,7 +150,10 @@ def parse():
     # Group B (sr-40 #7672849 / Pereyra 2017) + sr-59 2-seed real-/data/train Inkling2Mini ablation:
     # Reverse-KL Confidence Penalty (-beta*H(p)) + context-only input blanking, both annealed linearly
     # to 0.0 by swa_start_frac=0.80 so cooldown/SWA stay strictly Bayes-calibrated (0 extra FLOPs/VRAM).
-    ap.add_argument("--conf_beta", type=float, default=0.15)
+    # Vocab-scaled per sr-40 #7672849#1 (beta_crit(V) = 1/log(V-1) = 0.0962 at V=32768):
+    # beta=0.09 gives memorized fixed-point p*=0.890 (ce*=0.117 nats), matching our V=1024 sweet spot
+    # without crossing beta_crit (unlike 0.15 which over-damps to p*=0.614 at V=32768).
+    ap.add_argument("--conf_beta", type=float, default=0.09)
     ap.add_argument("--ctx_blank_p", type=float, default=0.04)
     # Group D (sr-71/d-inkling-attnres@79121b0): optional fused Triton Block AttnRes (sm_90 spill-free)
     ap.add_argument("--use_fused_attnres", type=int, default=0)
