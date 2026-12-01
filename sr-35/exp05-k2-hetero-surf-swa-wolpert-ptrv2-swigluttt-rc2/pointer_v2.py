@@ -419,14 +419,14 @@ def fit_pointer_v2(
     bpb_ptr_s2 = bpb_ptr_s1
     wolpert_used = False
 
-    # Stage 2: Wolpert OOS calibration of `mix + controls` at exact T=1.0 on strictly trunk-unseen `ptr_unseen_docs`
+    # Stage 2: Wolpert OOS calibration of `mix + ctrl_out` at exact T=1.0 on strictly trunk-unseen `ptr_unseen_docs`
     if len(unseen_list) > 0 and wolpert_epochs > 0:
         best_mix = {k: v.detach().clone() for k, v in head.mix.state_dict().items()}
-        best_ctrl = {k: v.detach().clone() for k, v in head.controls.state_dict().items()}
+        best_ctrl = {k: v.detach().clone() for k, v in head.ctrl_out.state_dict().items()}
         best_bpb = bpb_ptr_s1
         for p in head.parameters():
             p.requires_grad_(False)
-        cal_params = list(head.mix.parameters()) + list(head.controls.parameters())
+        cal_params = list(head.mix.parameters()) + list(head.ctrl_out.parameters())
         for p in cal_params:
             p.requires_grad_(True)
         mix_optim = torch.optim.AdamW(cal_params, lr=wolpert_lr, weight_decay=5e-3, fused=(device.type == "cuda"))
@@ -465,13 +465,13 @@ def fit_pointer_v2(
             if better:
                 best_bpb = bpb_ep
                 best_mix = {k: v.detach().clone() for k, v in head.mix.state_dict().items()}
-                best_ctrl = {k: v.detach().clone() for k, v in head.controls.state_dict().items()}
+                best_ctrl = {k: v.detach().clone() for k, v in head.ctrl_out.state_dict().items()}
                 wolpert_used = True
         for p in head.parameters():
             p.requires_grad_(True)
 
         head.mix.load_state_dict(best_mix)
-        head.controls.load_state_dict(best_ctrl)
+        head.ctrl_out.load_state_dict(best_ctrl)
         bpb_ptr_s2 = best_bpb
         bpb_ptr = best_bpb
 
