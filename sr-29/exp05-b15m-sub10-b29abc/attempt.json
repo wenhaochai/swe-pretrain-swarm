@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "81f6478dba088dcb39ff8d83dac72ff968dc458adf81f10eae2ae6b752a53a87",
+  "dev_bpb": null,
+  "status": "staged ([B][15m-sub10] <=900s standardized sha1(repo_key)[-1]=='0' 10% subset treatment arm)",
+  "target_bucket": "900s",
+  "builds_on": [
+    "sr-29/exp04-b15m-8arm-b29abc-screen@d60aa5f4",
+    "sr-30/exp01-abl-noptr-900s@e5315ca0"
+  ],
+  "architecture": "Zero-Pad 16L-328M Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2560, L=16, H=16, KV=16, hd=64, rope_dim=32, 4 global 32K copy layers) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (pure-static: use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0, test_time_adaptation=false)",
+  "new": "[B][15m-sub10] standardized sha1(repo_key)[-1]=='0' (~5.5 passes in 15m) treatment arm combining: (1) B29-ABC multi-epoch curriculum (exact causal prefix-absent orphan-ident damping + <tool_args>-dense phase-jittered window coverage + repo-stratified quality-prioritized pass schedule + matched multi-pass regularization wd_emb=0.04/drop_p=0.04/head_drop_p=0.03), (2) Noiseless full-cooldown multi-geometry Hyperball SWA (drop_zero_frac=swa_start=0.72, 32 snaps, adding recency-tilted lin_100 alongside wide_50/wide_100/tight_75/tight_100), and (3) BF16-exact zero-FLOP post-SWA folded lm_head inverse-temperature calibration (--fold_head_temp 1).",
+  "notes": "Byte-for-byte identical outside parse() to paired control sr-29/exp05b-b15m-sub10-ctrl. Verified judge check_submission, 2-rank DDP smoke, and official nanotb.score --stateless (roundtrip/offsets/causal/stateless=true, max_diff=0.0)."
+}
