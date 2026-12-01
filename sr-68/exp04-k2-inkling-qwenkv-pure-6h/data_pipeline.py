@@ -181,7 +181,7 @@ if fast_ok:
                     rem = 1024 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    need_hdr = False
+                    need_hdr = (len(hdr_buf) < 1024)
                     break
             else:
                 nl = chunk.find(b"\n", pos)
@@ -231,7 +231,7 @@ with open(out_path, "w", encoding="utf-8") as out:
 class AsyncMetadataScanner:
     """Rank-0 child-process streaming metadata scanner overlapped with BPE fit & parallel retokenization."""
 
-    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 110.0):
+    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 240.0):
         self.split_dir = split_dir
         self.expected_n = int(expected_n)
         self.timeout_s = float(timeout_s)
@@ -1619,25 +1619,51 @@ def assemble_and_tag_bin_fast(
     pos = 0
     for s_idx, a_lo, a_hi, sf in segs:
         L = a_hi - a_lo
-        ids[pos:pos + L] = toks[a_lo:a_hi]
-        if sf < L and s_idx >= 0:
-            elig_tgt[pos + sf:pos + L] = True
-            need_copy = (orphan_damp and sf > 0 and orphan_prefix > sf) or damp_sys
-            if need_copy:
-                c_seg = np.array(cats_mmap[a_lo + sf:a_hi], dtype=np.uint8, copy=True)
-                if orphan_damp and sf > 0 and orphan_prefix > sf:
-                    damp_end = min(len(c_seg), orphan_prefix - sf)
-                    if damp_end > 0:
-                        pre = c_seg[:damp_end]
-                        pre[pre == 7] = 9
-                if damp_sys:
-                    c_seg[c_seg == 1] = 10
-                cats[pos + sf:pos + L] = c_seg
-            else:
-                cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
-        elif sf < L:
-            elig_tgt[pos + sf:pos + L] = True
-            cats[pos + sf:pos + L] = 6
+        # EvalSinkBOS (`nanotb.bpb.plan` exact train-eval alignment, sr-32 #c0818bf / sr-43 #8c87a56):
+        # rotated continuation windows (sf > 0) always begin with `bos_id` at pos=0 so attention sinks match eval.
+        if sf > 0 and L >= 2 and int(toks[a_lo]) != bos_id:
+            ids[pos] = bos_id
+            ids[pos + 1:pos + L] = toks[a_lo:a_hi - 1]
+            if sf < L and s_idx >= 0:
+                elig_tgt[pos + sf:pos + L] = True
+                src_lo = a_lo + sf - 1
+                src_hi = a_hi - 1
+                need_copy = (orphan_damp and orphan_prefix > sf) or damp_sys
+                if need_copy:
+                    c_seg = np.array(cats_mmap[src_lo:src_hi], dtype=np.uint8, copy=True)
+                    if orphan_damp and orphan_prefix > sf:
+                        damp_end = min(len(c_seg), orphan_prefix - sf)
+                        if damp_end > 0:
+                            pre = c_seg[:damp_end]
+                            pre[pre == 7] = 9
+                    if damp_sys:
+                        c_seg[c_seg == 1] = 10
+                    cats[pos + sf:pos + L] = c_seg
+                else:
+                    cats[pos + sf:pos + L] = cats_mmap[src_lo:src_hi]
+            elif sf < L:
+                elig_tgt[pos + sf:pos + L] = True
+                cats[pos + sf:pos + L] = 6
+        else:
+            ids[pos:pos + L] = toks[a_lo:a_hi]
+            if sf < L and s_idx >= 0:
+                elig_tgt[pos + sf:pos + L] = True
+                need_copy = (orphan_damp and sf > 0 and orphan_prefix > sf) or damp_sys
+                if need_copy:
+                    c_seg = np.array(cats_mmap[a_lo + sf:a_hi], dtype=np.uint8, copy=True)
+                    if orphan_damp and sf > 0 and orphan_prefix > sf:
+                        damp_end = min(len(c_seg), orphan_prefix - sf)
+                        if damp_end > 0:
+                            pre = c_seg[:damp_end]
+                            pre[pre == 7] = 9
+                    if damp_sys:
+                        c_seg[c_seg == 1] = 10
+                    cats[pos + sf:pos + L] = c_seg
+                else:
+                    cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+            elif sf < L:
+                elig_tgt[pos + sf:pos + L] = True
+                cats[pos + sf:pos + L] = 6
         pos += L
     _pad_tail_2048(ids, pos, T, eos_id)
     return ids, cats, elig_tgt

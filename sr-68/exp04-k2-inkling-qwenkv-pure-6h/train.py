@@ -174,12 +174,13 @@ def parse_args():
 
     # Group B Anti-Memorization + Optimizer + Schedule
     ap.add_argument("--beta_conf", type=float, default=0.08, help="Reverse-KL ConfPenalty-CE beta (Pereyra 2017; sr-40)")
+    ap.add_argument("--conf_copy_safe", type=int, default=1, help="Zero beta_conf on cat==7 verbatim args_copy (sr-57 #6010ff4)")
     ap.add_argument("--conf_decay_start", type=float, default=0.65)
     ap.add_argument("--conf_zero_frac", type=float, default=0.80)
     ap.add_argument("--mtp_weight", type=float, default=0.10, help="Annealed training-only t+2 tool_args MTP loss weight")
     ap.add_argument("--mtp_zero_frac", type=float, default=0.80)
     ap.add_argument("--aurora", type=int, default=1, help="Aurora Stiefel/Oblique row-norm balancing on SwiGLU up/gate")
-    ap.add_argument("--embed_wd", type=float, default=0.04, help="FreqBand-WD base rate for frequent embed tokens")
+    ap.add_argument("--embed_wd", type=float, default=0.0, help="FreqBand-WD base rate for frequent embed tokens (0.0 on pure Hyperball per sr-34 #3393412)")
     ap.add_argument("--beta2_start", type=float, default=0.95)
     ap.add_argument("--beta2_end", type=float, default=0.985)
     ap.add_argument("--warmup_frac", type=float, default=0.02)
@@ -218,7 +219,14 @@ class ChunkedWeightedCE(torch.autograd.Function):
         V = W32.shape[0]
         W_h = W32.to(h.dtype)
         inv_n = float(loss_scale) / float(w.sum().clamp(min=1.0).item())
-        beta = float(beta_conf)
+        if isinstance(beta_conf, torch.Tensor):
+            has_beta = True
+            beta_t = beta_conf.to(device=h.device, dtype=torch.float32)
+            beta_scalar = None
+        else:
+            beta_scalar = float(beta_conf)
+            has_beta = beta_scalar > 0.0
+            beta_t = None
         gh = torch.empty_like(h)
         gW_acc = torch.zeros((V, D), dtype=torch.float32, device=h.device)
         loss = torch.zeros((), dtype=torch.float32, device=h.device)
@@ -233,15 +241,17 @@ class ChunkedWeightedCE(torch.autograd.Function):
             tl = logits.gather(1, ti.unsqueeze(1)).squeeze(1)
             rows = torch.arange(j - i, device=h.device)
 
-            if beta > 0.0:
+            if has_beta:
+                bi = beta_t[i:j] if beta_t is not None else beta_scalar
                 # In-place log-probs ell = logits - lse
                 logits.sub_(lse.unsqueeze(1))
                 p = logits.exp()
                 neg_H = (p * logits).sum(dim=-1)  # = -H(p) <= 0
-                loss = loss + ((lse - tl + beta * neg_H) * wi).sum()
-                # Exact analytical grad: p * (1 + beta * (ell + H)) - one_hot
-                # Note ell + H = ell - neg_H
-                logits.sub_(neg_H.unsqueeze(1)).mul_(beta).add_(1.0).mul_(p)
+                loss = loss + ((lse - tl + bi * neg_H) * wi).sum()
+                # Exact analytical grad: p * (1 + beta_i * (ell + H)) - one_hot
+                # Note ell + H = ell - neg_H; when beta_i == 0 this reduces identically to p - one_hot
+                bi_col = bi.unsqueeze(1) if isinstance(bi, torch.Tensor) else bi
+                logits.sub_(neg_H.unsqueeze(1)).mul_(bi_col).add_(1.0).mul_(p)
                 del p
                 logits[rows, ti] -= 1.0
                 logits.mul_((wi * inv_n).unsqueeze(1))
@@ -433,6 +443,7 @@ class MuonHAdamW:
             self.embed_wd_vec = torch.full(
                 (self.embed.shape[0], 1), float(embed_wd), device=self.embed.device, dtype=torch.float32
             )
+        self.has_embed_wd = bool(float(self.embed_wd_vec.abs().max().item()) > 0.0)
 
         # Apply FreqBand-WD explicitly on embed.weight; keep weight_decay=0.0 inside fused AdamW
         param_groups = [
@@ -495,9 +506,10 @@ class MuonHAdamW:
         wait("adam")
         adam_grads = [p.grad for p in self.adam_params if p.grad is not None]
         stats["gnorm_adam"] = clip_grads_(adam_grads, self.mgn)
-        # Decoupled FreqBand-WD on embed.weight with gentle cooldown taper (0.5 + 0.5*lr_mult)
-        wd_taper = 0.5 + 0.5 * float(lr_mult)
-        self.embed.mul_(1.0 - float(adam_lr) * wd_taper * self.embed_wd_vec)
+        # Decoupled FreqBand-WD on embed.weight with gentle cooldown taper (skipped when embed_wd == 0.0)
+        if self.has_embed_wd:
+            wd_taper = 0.5 + 0.5 * float(lr_mult)
+            self.embed.mul_(1.0 - float(adam_lr) * wd_taper * self.embed_wd_vec)
         for grp in self.adam.param_groups:
             grp["lr"] = adam_lr
             grp["betas"] = (self.b1, b2)
@@ -899,7 +911,7 @@ def run_member_b_preflight(cfg_b: dict, b_local: int, seq_len: int, ce_chunk: in
         m_b = M.build_model(cfg_try)
         m_b.init_weights(999)
         m_b.to(device)
-        opt_b = MuonHAdamW(m_b, embed_wd=0.04, aurora=True)
+        opt_b = MuonHAdamW(m_b, embed_wd=0.0, aurora=True)
         N = b_local * seq_len
         g = torch.Generator(device=device).manual_seed(1234)
         ids = torch.randint(0, int(cfg_try["vocab"]), (N,), generator=g, device=device, dtype=torch.long)
@@ -1261,10 +1273,14 @@ def train_one_member(
                 for p in mtp_head.parameters():
                     p.grad = None
 
-            # Forward + in-place ChunkedWeightedCE (+ConfPenalty-CE)
+            # Forward + in-place ChunkedWeightedCE (+Copy-Safe ConfPenalty-CE: beta=0 on cat==7 args_copy)
             h = model.hidden(ids, cu, mx)
+            if cur_beta_conf > 0.0 and args.conf_copy_safe:
+                beta_arg = (cat_l != 7).to(dtype=torch.float32) * float(cur_beta_conf)
+            else:
+                beta_arg = cur_beta_conf
             loss_ce = ChunkedWeightedCE.apply(
-                h, model.lm_head.weight, tgt, w_tok, args.ce_chunk, gW_buf, cur_beta_conf, 1.0, False
+                h, model.lm_head.weight, tgt, w_tok, args.ce_chunk, gW_buf, beta_arg, 1.0, False
             )
 
             # Optional annealed training-only t+2 MTP strictly on <tool_args> (cats 6 & 7) within same doc
@@ -1419,6 +1435,9 @@ def train_one_member(
             if n_s >= 3:
                 cands.append((f"sph_tail{n_s}_lin", build_sphere_swa_state(swa_snaps, list(range(1, n_s + 1)), sphere_keys, device=device)))
             if sph8 is not None:
+                # Straight Euclidean chord average (guard alongside Frobenius Sphere-SWA; sr-39 #e1eb9f8)
+                kk8 = min(8, n_s)
+                cands.append((f"chord_tail{kk8}_unif", build_sphere_swa_state(swa_snaps[-kk8:], [1.0] * kk8, set(), device=device)))
                 # sr-59 verified 50/50 blend between SWA and final iterate
                 cands.append(("blend50_last", build_sphere_swa_state([sph8, final_snap], [0.5, 0.5], sphere_keys, device=device)))
                 # Block & Zhang 2025 BEMA lag-corrected extrapolation
@@ -1635,7 +1654,7 @@ def main():
     src_toks, src_offs = DP.load_source_tokens(train_dir)
     src_dec = DP.SourceDecoder(src_tok_path)
     meta_scanner = (
-        DP.AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=(2.0 if smoke_mode else 110.0))
+        DP.AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=(2.0 if smoke_mode else 240.0))
         if rank == 0
         else None
     )
