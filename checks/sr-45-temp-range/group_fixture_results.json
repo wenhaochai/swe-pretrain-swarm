@@ -1,0 +1,96 @@
+[
+  {
+    "original": {
+      "repo": {
+        "unique_train": 131,
+        "unique_fit": 15,
+        "unique_confirm": 15,
+        "fit_seen_in_train": 10,
+        "confirm_seen_in_train": 11,
+        "confirm_seen_in_fit": 3,
+        "unknown": 0
+      },
+      "instance": {
+        "unique_train": 183,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 6,
+        "confirm_seen_in_train": 8,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      }
+    },
+    "group_disjoint": {
+      "repo": {
+        "unique_train": 129,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 0,
+        "confirm_seen_in_train": 0,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      },
+      "instance": {
+        "unique_train": 180,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 0,
+        "confirm_seen_in_train": 0,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      }
+    },
+    "seed": 73,
+    "steps": 17,
+    "fit_bytes": 3581,
+    "confirm_bytes": 3299,
+    "native_use_repo": true
+  },
+  {
+    "original": {
+      "repo": {
+        "unique_train": 130,
+        "unique_fit": 16,
+        "unique_confirm": 14,
+        "fit_seen_in_train": 8,
+        "confirm_seen_in_train": 11,
+        "confirm_seen_in_fit": 2,
+        "unknown": 0
+      },
+      "instance": {
+        "unique_train": 184,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 6,
+        "confirm_seen_in_train": 9,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      }
+    },
+    "group_disjoint": {
+      "repo": {
+        "unique_train": 127,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 0,
+        "confirm_seen_in_train": 0,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      },
+      "instance": {
+        "unique_train": 176,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 0,
+        "confirm_seen_in_train": 0,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      }
+    },
+    "seed": 101,
+    "steps": 17,
+    "fit_bytes": 2257,
+    "confirm_bytes": 3402,
+    "native_use_repo": true
+  }
+]
