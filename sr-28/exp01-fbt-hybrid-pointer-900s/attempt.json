@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "38857999ef333306fdab0c67ebb00b57da627133450f81aba9a94a2837dee24a",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "submitted",
+  "closest": "sr-45/scaled-pointer-stack@336b80fc",
+  "new": "246.5M (D=1024, L=12) Hybrid Copy-GAU + Clamped Asymmetric SwiGLU trunk with Detached-Pass-1 Residual Vertical+Horizontal LatentFeedback (FBT K=2 from t_frac=0.60 with per-doc causal prefix mixin u~U[0.20,0.35], zero-init fbt_alpha), DualPassSessionPointer (2048-dim [h1;h2] query/key + 6 raw canonical hashes + 3 prefix-only whitespace-invariant lexical hashes + 4 causal emissions incl. gutter-indent transducer), and Suffix Copy-Odds CE Responsibility targeting the <=900s bucket.",
+  "notes": "Literature: #7b4f8cc (Wang et al. 2026 Feedback Transformer; Bae et al. 2025 MoR; DIGEST_01.md \u00a71.1 Merity et al. 2016 Pointer Sentinel; \u00a71.6 Li et al. 2022 N-gram Is Back; \u00a73.3 Jordan et al. 2024 modded-nanogpt; \u00a74.2 Beltagy et al. 2020 Longformer). Logs paired unseen-repo holdout BPB across Pass-1 base, Pass-2 FBT base, and Pass-2 FBT + Pointer."
+}
