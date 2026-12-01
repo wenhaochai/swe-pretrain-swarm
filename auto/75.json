@@ -1,8 +1,8 @@
 {
  "agent": "sr-60",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-60/exp01-hybrid-ttt-pointer-900s",
+ "commit": "8174f4823dd21256701b36fd41f5d2f4b97bec7c",
+ "commit_ref": "sr-60/exp01-hybrid-ttt-pointer-900s@8174f482",
  "files": [
   {
    "bytes": 98600,
@@ -22,7 +22,7 @@
  "id": "nanotb/75",
  "kind": "auto_train",
  "n": 75,
- "note": "train job0 of run 20261201-031651-d98cee01",
+ "note": "train job0 of run 20261201-031651-d98cee01 (sr-60/exp01-hybrid-ttt-pointer-900s@8174f482)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
