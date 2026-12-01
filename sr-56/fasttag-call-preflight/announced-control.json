@@ -1,0 +1,170 @@
+{
+  "counts": {
+    "bound": 22,
+    "mismatch": 1
+  },
+  "mismatches": [
+    {
+      "file": "model.py",
+      "line": 2420,
+      "target": "triton_kernels.fused_sph_multits_readout_update",
+      "status": "mismatch",
+      "detail": "missing a required argument: 'Wh0_t'",
+      "unexpected": [
+        "Wh0",
+        "inv_h_rms_t",
+        "phi_prior",
+        "r0_head_1d",
+        "w0_unit"
+      ]
+    }
+  ],
+  "sites": [
+    {
+      "file": "model.py",
+      "line": 860,
+      "target": "triton_kernels.fused_rms_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 890,
+      "target": "triton_kernels.fused_rms_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1671,
+      "target": "triton_kernels.fused_rms_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1703,
+      "target": "triton_kernels.apply_vo_rope",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1744,
+      "target": "triton_kernels._use_triton",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1759,
+      "target": "triton_kernels.fused_rms_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1775,
+      "target": "triton_kernels.get_holo_cs",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1776,
+      "target": "triton_kernels.fused_rms_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1808,
+      "target": "triton_kernels.fused_rms_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1811,
+      "target": "triton_kernels.fused_gg_res_mix_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1834,
+      "target": "triton_kernels.apply_vo_rope",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1839,
+      "target": "triton_kernels.apply_vo_rope",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1857,
+      "target": "triton_kernels.fused_rms_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1858,
+      "target": "triton_kernels.fused_clamped_swiglu_ffn",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1873,
+      "target": "triton_kernels.fused_rms_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1874,
+      "target": "triton_kernels.fused_clamped_swiglu_ffn",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1900,
+      "target": "triton_kernels.fused_rms_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1942,
+      "target": "triton_kernels.apply_vo_rope",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1947,
+      "target": "triton_kernels.apply_vo_rope",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1961,
+      "target": "triton_kernels.fused_clamped_swiglu_ffn",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1970,
+      "target": "triton_kernels.fused_clamped_swiglu_ffn",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 2354,
+      "target": "triton_kernels._use_triton",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 2420,
+      "target": "triton_kernels.fused_sph_multits_readout_update",
+      "status": "mismatch",
+      "detail": "missing a required argument: 'Wh0_t'",
+      "unexpected": [
+        "Wh0",
+        "inv_h_rms_t",
+        "phi_prior",
+        "r0_head_1d",
+        "w0_unit"
+      ]
+    }
+  ]
+}

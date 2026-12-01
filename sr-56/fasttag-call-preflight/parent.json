@@ -1,0 +1,231 @@
+{
+  "counts": {
+    "bound": 26,
+    "not_plain_definition": 11
+  },
+  "mismatches": [],
+  "sites": [
+    {
+      "file": "fit_pointer.py",
+      "line": 23,
+      "target": "model.rope_tables",
+      "status": "bound"
+    },
+    {
+      "file": "fit_pointer.py",
+      "line": 49,
+      "target": "model.doc_boundaries_and_pos",
+      "status": "bound"
+    },
+    {
+      "file": "fit_pointer.py",
+      "line": 108,
+      "target": "pointer.MultiScaleSessionPointer",
+      "status": "not_plain_definition"
+    },
+    {
+      "file": "fit_pointer.py",
+      "line": 108,
+      "target": "pointer.tables",
+      "status": "bound"
+    },
+    {
+      "file": "fit_pointer.py",
+      "line": 113,
+      "target": "model.rope_tables",
+      "status": "bound"
+    },
+    {
+      "file": "fit_pointer.py",
+      "line": 147,
+      "target": "model.doc_boundaries_and_pos",
+      "status": "bound"
+    },
+    {
+      "file": "fit_pointer.py",
+      "line": 161,
+      "target": "model.doc_boundaries_and_pos",
+      "status": "bound"
+    },
+    {
+      "file": "fit_pointer.py",
+      "line": 230,
+      "target": "model.doc_boundaries_and_pos",
+      "status": "bound"
+    },
+    {
+      "file": "fit_pointer.py",
+      "line": 239,
+      "target": "pointer.call_positions",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 495,
+      "target": "triton_kernels.fused_rms_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1077,
+      "target": "triton_kernels._use_triton",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1097,
+      "target": "triton_kernels.get_holo_cs",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1098,
+      "target": "triton_kernels.fused_rms_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1107,
+      "target": "triton_kernels.fused_gg_res_mix_norm",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1779,
+      "target": "pointer.call_positions",
+      "status": "bound"
+    },
+    {
+      "file": "model.py",
+      "line": 1897,
+      "target": "pointer.MultiScaleSessionPointer",
+      "status": "not_plain_definition"
+    },
+    {
+      "file": "train.py",
+      "line": 738,
+      "target": "model.CopyTikTok",
+      "status": "not_plain_definition"
+    },
+    {
+      "file": "train.py",
+      "line": 939,
+      "target": "model.build_transducer_conjugate_tables",
+      "status": "bound"
+    },
+    {
+      "file": "train.py",
+      "line": 1903,
+      "target": "model.doc_boundaries_and_pos_np",
+      "status": "bound"
+    },
+    {
+      "file": "train.py",
+      "line": 2099,
+      "target": "model._M",
+      "status": "not_plain_definition"
+    },
+    {
+      "file": "train.py",
+      "line": 2163,
+      "target": "model._M",
+      "status": "not_plain_definition"
+    },
+    {
+      "file": "train.py",
+      "line": 2165,
+      "target": "model.rope_tables",
+      "status": "bound"
+    },
+    {
+      "file": "train.py",
+      "line": 2207,
+      "target": "model.doc_boundaries_and_pos",
+      "status": "bound"
+    },
+    {
+      "file": "train.py",
+      "line": 2217,
+      "target": "model.compute_causal_role_and_reset",
+      "status": "bound"
+    },
+    {
+      "file": "train.py",
+      "line": 2228,
+      "target": "model.dyn_logits_from_h_static",
+      "status": "bound"
+    },
+    {
+      "file": "train.py",
+      "line": 2517,
+      "target": "model.resolve_tokenizer_path",
+      "status": "bound"
+    },
+    {
+      "file": "train.py",
+      "line": 2924,
+      "target": "model.MHGAU",
+      "status": "not_plain_definition"
+    },
+    {
+      "file": "train.py",
+      "line": 2926,
+      "target": "model.get_fa3_caps",
+      "status": "bound"
+    },
+    {
+      "file": "train.py",
+      "line": 2930,
+      "target": "cuda_kernels.verify_dense_bf16_ce",
+      "status": "bound"
+    },
+    {
+      "file": "train.py",
+      "line": 2933,
+      "target": "optim_zero1.compile_optim_helpers",
+      "status": "bound"
+    },
+    {
+      "file": "train.py",
+      "line": 2935,
+      "target": "optim_zero1.ShardedSplitMuonH",
+      "status": "not_plain_definition"
+    },
+    {
+      "file": "train.py",
+      "line": 2942,
+      "target": "model.rope_tables",
+      "status": "bound"
+    },
+    {
+      "file": "train.py",
+      "line": 2969,
+      "target": "cuda_kernels.DenseBF16CEWorkspace",
+      "status": "not_plain_definition"
+    },
+    {
+      "file": "train.py",
+      "line": 3013,
+      "target": "cuda_kernels.DenseBF16CEWorkspace",
+      "status": "not_plain_definition"
+    },
+    {
+      "file": "train.py",
+      "line": 3389,
+      "target": "fit_pointer.eval_trunk_bpb",
+      "status": "not_plain_definition"
+    },
+    {
+      "file": "train.py",
+      "line": 3391,
+      "target": "fit_pointer.eval_trunk_bpb",
+      "status": "not_plain_definition"
+    },
+    {
+      "file": "train.py",
+      "line": 3424,
+      "target": "fit_pointer.fit",
+      "status": "bound"
+    }
+  ]
+}

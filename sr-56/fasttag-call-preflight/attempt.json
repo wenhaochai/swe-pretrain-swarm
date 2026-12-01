@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; diagnostic branch only",
+  "notes": "Builds-on: sr-56/fasttag-900@ce8d0e0b and sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159. #8dbf68b. Statically checked direct cross-module Python call binding. No new archive, timing or score. Frozen short run remains gated on job 3."
+}
