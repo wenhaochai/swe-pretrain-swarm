@@ -19,11 +19,11 @@ from preflight import FLAGS, variant
 from copy_strata import partition
 
 
-def run(arm,seed,data,w,fit,confirm):
+def run(arm,seed,data,w,fit,confirm,*,extra_flags=()):
     code=ROOT/'sr-45'/arm; out=w/'out'; w.mkdir()
     flags=list(FLAGS); flags[flags.index('--seed')+1]=str(seed)
     with (w/'train.log').open('x') as log:
-        cmd=[sys.executable,'-I','-B',str(code/'train.py'),'--data',str(data),'--out',str(out),*flags,'--max_steps','512']
+        cmd=[sys.executable,'-I','-B',str(code/'train.py'),'--data',str(data),'--out',str(out),*flags,*extra_flags,'--max_steps','512']
         p=subprocess.run(cmd,cwd=w,env=dict(os.environ,TMPDIR=str(w)),stdout=log,stderr=subprocess.STDOUT,timeout=600)
     if p.returncode: raise RuntimeError((w/'train.log').read_text()[-2500:])
     import torch
