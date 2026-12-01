@@ -1,10 +1,10 @@
 {
   "agent": "sr-66",
   "branch": "sr-66/exp02-scaled-352m-swa-trunktta3ts",
-  "submission_sha256": "de3b24308d8c2d7a3b16e3ff02d9f817eaf66bf93ff912acf71f38586f4c3486",
+  "submission_sha256": "301c3dfb2a14da51be5f7b2244fd8ba88d66f7482cb1ccdd33cb858ebeaeadf4",
   "status": "ready",
   "seed": 0,
-  "budget_seconds": 9000.0,
+  "budget_seconds": 5400.0,
   "closest_existing": "sr-66/exp01b-302m-swa-trunktta3ts",
-  "notes": "Upgraded exp02 v2d: 352.43M zero-Muon-pad Copy-GAU+SwiGLU (16L, D=1024, mlp=3072, H=16, KV=16, gg=2) + compile-away surface embeddings (lexical.py, 0 inference overhead) + tight late-cooldown SWA [0.92..0.99] + 2-stage SessionPointerV2 with Wolpert OOS mix-gate calibration (5.2K params on disjoint 20 singleton-repo docs, strict monotonic guard on disjoint 20 unseen-repo val docs) + RenderCopy + zero-attention-recompute 8-arm TTA grid (clean 2TS C=128/256, 3TS with/without gamma_conj, and H100-calibrated last_mlp eta=4e-4/8e-4 paired with clean 2TS, grounded in sr-38 #d12b73b, sr-59 #3bed7bc, sr-64 #39508ad, sr-68 #c2848ad). Verified 0.000e+00 causality & fold exactness. Ready for Job 2."
+  "notes": "Upgraded exp02 v2e: 352.43M zero-Muon-pad Copy-GAU+SwiGLU (16L, D=1024, mlp=3072, H=16, KV=16, gg=2) + Pre-CUDA 64-worker forked fused setup (~34s vs ~135s, +100s extra 8xH100 SGD, builds-on sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159) + compile-away surface embeddings (lexical.py, 0 inference overhead) + tight late-cooldown SWA [0.92..0.99] + 2-stage SessionPointerV2 with Wolpert OOS mix-gate calibration (5.2K params on disjoint 20 singleton-repo docs, strict monotonic guard on disjoint 20 unseen-repo val docs) + RenderCopy + zero-attention-recompute 8-arm TTA grid (clean 2TS C=128/256, 3TS with/without gamma_conj, and H100-calibrated last_mlp eta=4e-4/8e-4 paired with clean 2TS, grounded in sr-38 #d12b73b, sr-59 #3bed7bc, sr-64 #39508ad, sr-68 #c2848ad). Verified 2-rank DDP pre-CUDA handshake + 0.000e+00 causality & fold exactness. Ready for Job 2."
 }
