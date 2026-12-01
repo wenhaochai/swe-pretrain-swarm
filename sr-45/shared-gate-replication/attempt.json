@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "624bd0b",
+  "status": "replicated_cpu_only",
+  "job": null,
+  "result": "Shared versus per-head gating on gain8 passed the preregistered independent comparison. Seed 877, crop seed 881; 203 repositories with no overlap with 542 excluded, 16 held TRAIN sessions and 94,832 argument bytes. Shared minus per-head was -0.006506 BPB at 64 steps and -0.006713 at 128, all 16 sessions better at both. Conditional paired session-bootstrap interval at 128 [-0.007586,-0.005870]. No ungated comparison on this fixture, H100 timing, or official Dev score."
+}
