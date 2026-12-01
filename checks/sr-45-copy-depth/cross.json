@@ -1,0 +1,200 @@
+{
+  "seed": 173,
+  "steps": 128,
+  "tokens": 131072,
+  "context": 1024,
+  "split": {
+    "repo": {
+      "unique_train": 125,
+      "unique_fit": 16,
+      "unique_confirm": 16,
+      "fit_seen_in_train": 0,
+      "confirm_seen_in_train": 0,
+      "confirm_seen_in_fit": 0,
+      "unknown": 0
+    },
+    "instance": {
+      "unique_train": 174,
+      "unique_fit": 16,
+      "unique_confirm": 16,
+      "fit_seen_in_train": 0,
+      "confirm_seen_in_train": 0,
+      "confirm_seen_in_fit": 0,
+      "unknown": 0
+    }
+  },
+  "confirmation_overlap_with_137": {
+    "docs": 1,
+    "repos": 1
+  },
+  "results": [
+    {
+      "start": 41,
+      "bpb_fit_rows_score_cols": [
+        [
+          1.6463435050218576,
+          1.6426743124121388
+        ],
+        [
+          1.6462954181090486,
+          1.6420892922201291
+        ]
+      ],
+      "inference_only": {
+        "delta_bpb": -0.0036691926097185113,
+        "by_group": {
+          "gained": -0.006453672624894425,
+          "lost": 1.7333814257756817e-06,
+          "both_hit": 0.0031465208415773155,
+          "both_miss_with_candidates": -0.00036377420782717743
+        },
+        "better_sessions": 15
+      },
+      "refit_at_ten": {
+        "delta_bpb": -0.0005850201920098452,
+        "by_group": {
+          "gained": -0.00024849867477389485,
+          "lost": 3.1926358086015277e-06,
+          "both_hit": -0.00179159011037115,
+          "both_miss_with_candidates": 0.001451875957326598
+        },
+        "better_sessions": 13
+      },
+      "refit_only_at_five": {
+        "delta_bpb": -4.808691280875365e-05,
+        "by_group": {
+          "gained": 0.00017524127117120704,
+          "lost": 2.7575758688318963e-06,
+          "both_hit": -0.001014887092561981,
+          "both_miss_with_candidates": 0.0007888013327131885
+        },
+        "better_sessions": 8
+      },
+      "joint": {
+        "delta_bpb": -0.004254212801728357,
+        "by_group": {
+          "gained": -0.00670217129966832,
+          "lost": 4.92601723437721e-06,
+          "both_hit": 0.0013549307312061658,
+          "both_miss_with_candidates": 0.0010881017494994206
+        },
+        "better_sessions": 16
+      }
+    },
+    {
+      "start": 71,
+      "bpb_fit_rows_score_cols": [
+        [
+          1.642979946372045,
+          1.6399650991454182
+        ],
+        [
+          1.6439877864034087,
+          1.6400275108010178
+        ]
+      ],
+      "inference_only": {
+        "delta_bpb": -0.0030148472266267427,
+        "by_group": {
+          "gained": -0.005460808851344618,
+          "lost": 1.4740806350860911e-06,
+          "both_hit": 0.0036589494051121815,
+          "both_miss_with_candidates": -0.0012144618610293917
+        },
+        "better_sessions": 15
+      },
+      "refit_at_ten": {
+        "delta_bpb": 6.241165559974036e-05,
+        "by_group": {
+          "gained": -0.00034764674874310643,
+          "lost": 2.64950144467978e-06,
+          "both_hit": -0.002211810682939496,
+          "both_miss_with_candidates": 0.002619219585837663
+        },
+        "better_sessions": 7
+      },
+      "refit_only_at_five": {
+        "delta_bpb": 0.0010078400313637637,
+        "by_group": {
+          "gained": 0.0001902215814879291,
+          "lost": 2.474944086259392e-06,
+          "both_hit": -0.0011122254119145798,
+          "both_miss_with_candidates": 0.001927368917704155
+        },
+        "better_sessions": 4
+      },
+      "joint": {
+        "delta_bpb": -0.0029524355710270024,
+        "by_group": {
+          "gained": -0.005808455600087725,
+          "lost": 4.123582079765871e-06,
+          "both_hit": 0.0014471387221726855,
+          "both_miss_with_candidates": 0.0014047577248082715
+        },
+        "better_sessions": 16
+      }
+    },
+    {
+      "start": 97,
+      "bpb_fit_rows_score_cols": [
+        [
+          1.6446962925597788,
+          1.6409269969570313
+        ],
+        [
+          1.645189303765986,
+          1.640853242866335
+        ]
+      ],
+      "inference_only": {
+        "delta_bpb": -0.00376929560274742,
+        "by_group": {
+          "gained": -0.006235913676332987,
+          "lost": 1.240802753589235e-06,
+          "both_hit": 0.003121094201494324,
+          "both_miss_with_candidates": -0.0006557169306623456
+        },
+        "better_sessions": 15
+      },
+      "refit_at_ten": {
+        "delta_bpb": -7.375409069645863e-05,
+        "by_group": {
+          "gained": -0.0002956921417658969,
+          "lost": 3.1678217226535806e-06,
+          "both_hit": -0.000495681228442296,
+          "both_miss_with_candidates": 0.0007144514577890807
+        },
+        "better_sessions": 7
+      },
+      "refit_only_at_five": {
+        "delta_bpb": 0.0004930112062072181,
+        "by_group": {
+          "gained": 0.00015206723301169946,
+          "lost": 2.5070290838380748e-06,
+          "both_hit": 0.00046385168839536414,
+          "both_miss_with_candidates": -0.00012541474428368356
+        },
+        "better_sessions": 4
+      },
+      "joint": {
+        "delta_bpb": -0.003843049693443878,
+        "by_group": {
+          "gained": -0.006531605818098884,
+          "lost": 4.408624476242815e-06,
+          "both_hit": 0.002625412973052028,
+          "both_miss_with_candidates": 5.873452712673516e-05
+        },
+        "better_sessions": 16
+      }
+    }
+  ],
+  "candidate_rows": {
+    "gained": 217,
+    "lost": 1,
+    "both_hit": 16414,
+    "both_miss_with_candidates": 7020
+  },
+  "no_candidate_rows": 3932,
+  "bytes": 55024,
+  "diagonals_exact": true
+}
