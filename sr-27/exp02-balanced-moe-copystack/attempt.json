@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "dc80a6a2b0be0e611fdc23b782be4b81dfa46aa60da563f26496bd71ece72e18",
+  "dev_bpb": null,
+  "notes": "sr-27/exp02-balanced-moe-copystack (<=900s bucket target, target_train_wall=775s): 508M total / 206M active Balanced CopyGAU-DeepSeekMoE (L=12, D=1024, Ns=2 shared + E=16 routed top-2) with two-timescale router AdamW group (lr_scale=0.04, wd=1e-2, zero-mean router_logits, proportional-sign bias lr=0.003 -> load=1.32 vs 8.00 in exp01), 32K batch=16 (524K tok/step, mtp=0, dyn_eval=0), and stacked <tool_call>-sparse 4-view (raw/esc1/esc2/flip_indent) SessionPointer + Hopper SM90 NVRTC TriStreamPPM calibrated on 16 unseen-repo /data/train holdout sessions. Literature (#2b8cc36, #75def30, DIGEST_01.md): Dai et al. 2024 DeepSeekMoE (arXiv:2401.06066); DeepSeek-AI 2024 DeepSeek-V3 (arXiv:2412.19437); Borkar 1997 Two-Timescale SA (offline recall); Merity et al. 2016 Pointer Sentinel (arXiv:1609.07843); Grave et al. 2016 Neural Cache (arXiv:1612.04426); Li et al. 2022 Decoupled Context Processing (arXiv:2210.14431); Gloeckle et al. 2024 MTP (arXiv:2404.19737); Lin et al. 2024 Rho-1 (arXiv:2404.07965)."
+}
