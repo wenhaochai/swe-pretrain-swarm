@@ -1,0 +1,12 @@
+{
+  "status": "prepared-not-submitted",
+  "submission_sha256": "cf392f21827440923220ff52b8cab6f795f5e60b3a7710c037862a6a4056a62c",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "seed": 0,
+  "target_train_wall_seconds": 3395,
+  "closest": "sr-52/attempt-novelty@f8706f1",
+  "notes": "Literature and exposure audit #0fadfee (Tirumala et al. 2023, DIGEST_01 §2). Conditional control for the queued novelty arm. Identical runtime overlap computation, except average the resulting weights over non-held-out secondary sessions before resolution and repository normalization. No cached means or derived statistics in archive. Check.py verifies that a mixed novelty synthetic example matches the baseline plan with the analytical mean, respects holdout exclusion, and does not change singleton-only data. Four-step reduced CPU train/save/reload with 8 complete training docs and 4 exact repeats, 53 trunk plus 13 pointer tensors bitwise equal to novelty arm as expected on this fixture; separate train session roundtrip, 8 prefix checks, stateless max differences 0. No dev or H100 result. Pack only recipe/."
+}
