@@ -1,10 +1,21 @@
 {
   "submission_sha256": "2c33533724e58b88740be771b19c0cb5a50dee2ef52664816376e267f5e798a3",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "reached": null,
+  "dev_bpb_tool_args": 0.16089959673163964,
+  "total_seconds": 840.1468358128332,
+  "reached": false,
   "job": 4,
-  "status": "submitted",
+  "status": "completed",
   "closest": "sr-46/synthesis-specialist@92d4bd1f",
-  "notes": "Same seed 0, 8000 steps, natural windows, 84M trunk and fitted inference pointer as job 2. Compute suffix odds as before but multiply them by zero: remove only posterior CE responsibility. DIGEST_01 §1 entries 1 and 6; ablation plan #4bb7884."
+  "notes": "Same seed 0, 8000 steps, natural windows, 84M trunk and fitted inference pointer as job 2. Compute suffix odds as before but multiply them by zero: remove only posterior CE responsibility. DIGEST_01 §1 entries 1 and 6; ablation plan #4bb7884.",
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "dev_bpb": 0.1631279150020167,
+  "dev_bpb_tool_call": 0.14357723103845665,
+  "dev_bpb_reply": 0.3054634912378311,
+  "score_seconds": 55.89430891396478,
+  "train_wall_seconds": 784.2372643309645,
+  "ok": true,
+  "ablation": "Discount off minus on: -0.00027993 BPB, +3.02s total. No evidence of benefit from suffix responsibility on the 84M recipe at this budget; single seed."
 }
