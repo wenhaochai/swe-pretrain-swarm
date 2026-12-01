@@ -1,0 +1,57 @@
+--- a/train.py
++++ b/train.py
+@@ -82,7 +82,8 @@
+ class Loader:
+     """Background thread: for step s, this rank's windows perm[(s*B + j) % n], j in its slice of the global batch."""
+ 
+-    def __init__(self, toks, T, B, rank, world, data_seed, start_step=0):
++    def __init__(self, toks, T, B, rank, world, data_seed, start_step=0, need_rows=True):
++        self.need_rows = need_rows
+         self.toks, self.T = toks, T
+         self.n = len(toks) // T
+         rng = np.random.default_rng(data_seed)
+@@ -104,17 +105,21 @@
+     def _run(self):
+         s = self.step
+         while True:
+-            allw = [self.window(s * self.B + j) for j in range(self.B)]
+-            ids = np.stack(allw[self.lo:self.lo + self.bl])
+-            uniq = torch.from_numpy(np.unique(np.concatenate(allw)))   # rows of the embedding with a gradient this step
++            if self.need_rows:
++                allw = [self.window(s * self.B + j) for j in range(self.B)]
++                ids = np.stack(allw[self.lo:self.lo + self.bl])
++                uniq = torch.from_numpy(np.unique(np.concatenate(allw))).pin_memory()
++            else:
++                ids = np.stack([self.window(s * self.B + j) for j in range(self.lo, self.lo + self.bl)])
++                uniq = None
+             t = torch.from_numpy(ids)
+             cu, mx = M.doc_boundaries(t)
+-            self.q.put((t.flatten().pin_memory(), cu.pin_memory(), mx, uniq.pin_memory()))
++            self.q.put((t.flatten().pin_memory(), cu.pin_memory(), mx, uniq))
+             s += 1
+ 
+     def next(self, device):
+         ids, cu, mx, uniq = self.q.get()
+-        self.uniq = uniq.to(device, non_blocking=True)
++        self.uniq = uniq.to(device, non_blocking=True) if uniq is not None else None
+         return ids.to(device, non_blocking=True), cu.to(device, non_blocking=True), mx
+ 
+ 
+@@ -386,7 +391,7 @@
+         _adamh_c = torch.compile(_adamh)
+ 
+     train_toks = load_tokens(os.path.join(args.data, "train"))
+-    loader = Loader(train_toks, T, B, rank, world, data_seed=42 + args.seed)
++    loader = Loader(train_toks, T, B, rank, world, data_seed=42 + args.seed, need_rows=bool(args.sparse_embed_reduce))
+     gW = torch.zeros_like(model.lm_head.weight)
+     group_of = {}
+     for p in opt.muon:
+@@ -462,7 +467,7 @@
+             _train_curve = [(int(s_), float(ts_), torch.tensor(float(ls_), device=device))
+                             for s_, ts_, ls_ in rckpt["train_curve"]]
+         del rckpt
+-    loader = Loader(train_toks, T, B, rank, world, data_seed=42 + args.seed, start_step=step)
++    loader = Loader(train_toks, T, B, rank, world, data_seed=42 + args.seed, start_step=step, need_rows=bool(args.sparse_embed_reduce))
+ 
+     lev_fpt, causal_fpt = flops_per_token(c, T)
+     _, causal_fpt_1pass = flops_per_token(c, T, num_passes=1)

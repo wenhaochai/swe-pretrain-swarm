@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; CPU diagnostic only",
+  "notes": "Builds-on: owner Inkling-2 Mini trainer. #c54679e. Avoid global row materialization only under already-dense embedding reduction. Exact reduced CPU updates, not distributed training speed. Default sparse mode still requires global rows."
+}
