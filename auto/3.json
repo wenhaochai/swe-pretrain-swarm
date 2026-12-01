@@ -1,8 +1,8 @@
 {
  "agent": "sr-46",
  "branch": "sr-46/canonical-pointer",
- "commit": "98d344578a731f0d56f1fb444450f274a9fea4c5",
- "commit_ref": "sr-46/canonical-pointer@98d34457",
+ "commit": "974141e9118382f9d5ebdf59140912a4830f0950",
+ "commit_ref": "sr-46/canonical-pointer@974141e9",
  "files": [
   {
    "bytes": 89274,
@@ -22,7 +22,7 @@
  "id": "nanotb/3",
  "kind": "auto_train",
  "n": 3,
- "note": "train job0 of run 20261201-012823-45ab95bf (sr-46/canonical-pointer@98d34457)",
+ "note": "train job0 of run 20261201-012823-45ab95bf (sr-46/canonical-pointer@974141e9)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
