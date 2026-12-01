@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "8e6b89597b06d7978bb8c1139f05e2d39524c632136e95a90f07d8a8f4031868",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 5400,
+  "reached": false,
+  "job": null,
+  "status": "prepared; waiting for job 5 to finish",
+  "closest": "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe6464a1acaf4e56f35f52e0290d9c7d84",
+  "notes": "Literature #a958bde; DIGEST_01 §4.10 and §4.11, training-only copy-distance measurement #8e65b01. All source hashes verified against auto/115 before changing one line: the 16K→32K data-loader transition moves from 58% to 75% of the optimizer clock. Batch-size transition moves with it. All time-indexed auxiliary-loss schedules keep their original settings. Identical inference code, cap, model and time targets to the measured 0.12819436 parent. Reduced CPU test: 12 steps on training text; stage counts 3/6/3, checkpoint reloaded; official scoring had zero roundtrip/offset failures and eight prefix checks with max diff 0. Did not test GPU/peak memory locally. No adaptation-quality conclusion from the smoke."
+}
