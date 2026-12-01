@@ -1,0 +1,20 @@
+{
+  "status": "prepared-not-submitted",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "training_wall_target_seconds": 3470,
+  "seed": 0,
+  "submission_sha256": "7beca32cc21032152a677e78b4a4735f2342570cce33cd0503a2dbaa3724d46d",
+  "closest": "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
+  "new": "Only change: SwiGLU intermediate width 2048 to 3072, transferring the width intervention of sr-53/hybrid-ffwidth-1h@c8af357 to the 16-layer recipe.",
+  "control": {
+    "record": "auto/127.json",
+    "dev_bpb_tool_args": 0.12716889707341994,
+    "total_seconds": 3536.52
+  },
+  "literature_issue": "4261879",
+  "notes": "No budget override. Matched to parent source; CPU test on 96 training sessions with two layers/hidden 64, 6 updates, contexts 768/1536. Exercised SWA selection, pointer fit, head calibration and RenderCopy. Reloaded and scored a separate train session (37471 tokens), roundtrip, offsets, eight causality and stateless checks passed. Not dev evidence; full-size 32K GPU memory and timing untested."
+}
