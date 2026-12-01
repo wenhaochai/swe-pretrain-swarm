@@ -1075,6 +1075,10 @@ _MLP_POST = _mlp_and_sconv
 def compile_blocks(**kw):
     """Compile all fixed-shape dense stages (Triton attention & Triton Block AttnRes run directly)."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    try:
+        torch._dynamo.config.cache_size_limit = max(64, int(getattr(torch._dynamo.config, "cache_size_limit", 8)))
+    except Exception:
+        pass
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)

@@ -119,12 +119,16 @@ class CopyTikTok:
             pb[idx] = s.encode("utf-8")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
+        ps = [None] * self.vocab_size
         char_len = [-1] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
-                char_len[idx] = len(b.decode("utf-8"))
+                s = b.decode("utf-8")
+                ps[idx] = s
+                char_len[idx] = len(s)
             except UnicodeDecodeError:
                 char_len[idx] = -1
+        self.ps = ps
         self.char_len = char_len
 
     def encode(self, text: str) -> list:
@@ -144,6 +148,17 @@ class CopyTikTok:
         return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
 
     def decode(self, ids) -> str:
+        n = len(ids)
+        if n == 1:
+            s = self.ps[int(ids[0])]
+            if s is not None:
+                return s
+        elif n == 2:
+            s0 = self.ps[int(ids[0])]
+            if s0 is not None:
+                s1 = self.ps[int(ids[1])]
+                if s1 is not None:
+                    return s0 + s1
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
@@ -178,14 +193,17 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            for j in range(read, i):
+                out[j] = (pos, pos)
+            out[i] = (pos, end)
             pos = end
             buf = b""
             read = i + 1
         if read < n:
-            for j in range(read, n):
+            end_all = max(pos, len(text))
+            for j in range(read, n - 1):
                 out[j] = (pos, pos)
+            out[n - 1] = (pos, end_all)
         return out
 
     def save(self, path: str):
@@ -858,13 +876,17 @@ def fit_copy_tokenizer(
         eos_id=eos_id,
     )
 
-    for s in texts[:min(8, len(texts))]:
+    for s in list(texts[:min(8, len(texts))]) + ["café 🚀 中文 — def f(x): return 'αβγ'\n"]:
         ids = ctok.encode(s)
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
         offs = ctok.token_offsets(s)
         assert len(offs) == len(ids), "CopyTikTok token_offsets length mismatch!"
         if offs:
             assert offs[0][0] == 0 and offs[-1][1] == len(s), "CopyTikTok token_offsets boundary mismatch!"
+            prev = 0
+            for a, b in offs:
+                assert a == prev and a <= b, f"CopyTikTok token_offsets tiling mismatch: {(a, b)} prev={prev}"
+                prev = b
     return ctok
 
 
