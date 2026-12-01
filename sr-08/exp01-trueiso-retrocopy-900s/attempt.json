@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "220db04f0bca6232c8d1ed930c3ed0bd908dbc1fce3a303d9c64983445367863",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "status": "running",
+  "closest_branch": "nanotb/arch_ref@0e708f9825de",
+  "whats_new": "PAT_TRUE_SYM BPE (3.3x faster fit, +1.96% L>=8 canonical copy) + Gutter-Continuous 4-View Directional FST LZ77 Transducer + Layer-0 x0 CopyHint + Posterior-Responsibility PointerSentinelGate SMEM CE + 32K-native bos_align zero-sync speedrun loop (target <=900s total).",
+  "notes": "Builds-on: nanotb/arch_ref@0e708f9825de. Literature: #cc0df10 (Merity et al. 2017 Pointer Sentinel Mixture Models; Borgeaud et al. 2022 RETRO; Krause et al. 2018 Dynamic Evaluation), #796b380 (Ziv & Lempel 1977 LZ77; Mohri, Pereira & Riley 2002 Weighted FST). Stage 1 <=900s speedrun anchor testing end-to-end co-trained transduced pointer-sentinel + x0 CopyHint + 32K-native progressive schedule."
+}
