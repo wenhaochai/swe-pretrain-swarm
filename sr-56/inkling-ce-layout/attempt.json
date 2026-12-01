@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Unsubmitted CPU-only trainer layout diagnostic on pinned owner Inkling; Builds-on: sr-56/inkling-slab-replay@e7ae412c (harness only). Exact reduced updates, no reproducible complete-step speed improvement."}
