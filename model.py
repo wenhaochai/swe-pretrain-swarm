@@ -1517,12 +1517,21 @@ class Inkling2Mini(nn.Module):
 
 # --------------------------------------------------------------------------------------------- Spec 8.2 Interface
 class _M:
-    """Strictly causal, strictly stateless Spec 8.2 model wrapper (single model or K-member probability ensemble)."""
+    """Strictly causal, strictly stateless Spec 8.2 model wrapper (single model or K-member linear/PoE hybrid ensemble)."""
 
-    def __init__(self, models: list[Inkling2Mini], weights: list[float], tok: CopyTikTok, device: torch.device, context: int):
+    def __init__(
+        self,
+        models: list[Inkling2Mini],
+        weights: list[float],
+        tok: CopyTikTok,
+        device: torch.device,
+        context: int,
+        beta_geo: float = 0.0,
+    ):
         self.models = models
         w_sum = sum(weights)
         self.weights = [float(w) / w_sum for w in weights]
+        self.beta_geo = min(max(float(beta_geo), 0.0), 1.0)
         self.tok = tok
         self.device = torch.device(device)
         # Training windows start anywhere in a session without a prepended BOS (window 0 begins with
@@ -1575,18 +1584,38 @@ class _M:
             out = out.view(B, T, V)
             return out.squeeze(0) if was_1d else out
 
-        # K-member log-probability mixture in chunked FP32 (strictly causal, strictly stateless)
+        # K-member hybrid linear + geometric (PoE) log-probability mixture in chunked FP32
+        # (strictly causal, strictly stateless, 0 extra forward passes)
         hs = [m.hidden(flat_ids, cu, mx) for m in self.models]
         ws = [m.lm_head.weight.to(hs[idx].dtype) for idx, m in enumerate(self.models)]
         log_ws = [math.log(max(w, 1e-12)) for w in self.weights]
+        use_lin = self.beta_geo < 1.0 - 1e-6
+        use_geo = self.beta_geo > 1e-6
+        log_1mb = math.log(max(1.0 - self.beta_geo, 1e-12)) if (use_lin and use_geo) else 0.0
+        log_b = math.log(max(self.beta_geo, 1e-12)) if (use_lin and use_geo) else 0.0
         out = torch.empty((N, V), dtype=torch.float32, device=self.device)
         for i in range(0, N, chunk):
             j = min(N, i + chunk)
-            acc = None
+            acc_lin = None
+            acc_geo = None
             for idx in range(len(self.models)):
-                lp = F.log_softmax(F.linear(hs[idx][i:j], ws[idx]).float(), dim=-1) + log_ws[idx]
-                acc = lp if acc is None else torch.logaddexp(acc, lp)
-            out[i:j] = acc
+                w_k = self.weights[idx]
+                if w_k <= 0.0:
+                    continue
+                lp = F.log_softmax(F.linear(hs[idx][i:j], ws[idx]).float(), dim=-1)
+                if use_lin:
+                    lp_w = lp + log_ws[idx]
+                    acc_lin = lp_w if acc_lin is None else torch.logaddexp(acc_lin, lp_w)
+                if use_geo:
+                    lp_g = lp * w_k
+                    acc_geo = lp_g if acc_geo is None else (acc_geo + lp_g)
+            if not use_geo:
+                out[i:j] = acc_lin
+            elif not use_lin:
+                out[i:j] = F.log_softmax(acc_geo, dim=-1)
+            else:
+                lp_geo = F.log_softmax(acc_geo, dim=-1)
+                out[i:j] = torch.logaddexp(acc_lin + log_1mb, lp_geo + log_b)
         out = out.view(B, T, V)
         return out.squeeze(0) if was_1d else out
 
@@ -1648,7 +1677,8 @@ def load(out_dir: str, device="cuda"):
             )
             models.append(m)
             weights.append(float(item.get("weight", 1.0)))
-        return _M(models, weights, tok, dev, ctx)
+        beta_geo = float(spec.get("beta_geo", 0.0))
+        return _M(models, weights, tok, dev, ctx, beta_geo=beta_geo)
 
     cfg_path = os.path.join(out_dir, "config.json")
     w_path = os.path.join(out_dir, "weights.pt")

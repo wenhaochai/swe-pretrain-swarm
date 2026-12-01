@@ -39,6 +39,7 @@ import torch.nn.functional as F
 
 import model as M
 from cuda_kernels import DenseBF16CEWorkspace, FusedDenseBF16CE, verify_dense_bf16_ce
+from lexical import compute_pmi_svd_factors, install_pmi_init, sample_directed_pairs_from_corpus
 from optim_inkling import ShardedInklingMuonH
 from tokenizer_util import (
     AsyncMetadataScanner,
@@ -179,12 +180,14 @@ def _build_batch_tensors(
     is_orphan1 = is_copy1 & (hi1 > 0) & (ORPHAN_DIST_THRESH[hi1] >= j1)
     if orphan_scale < 1.0 and is_orphan1.any():
         w1 = np.where(is_orphan1, w1 * float(orphan_scale), w1)
-    a1 = np.where(m1 & ((cat1 == 6) | (cat1 == 7)), 1.0, 0.0).astype(np.float32)
+    # Sign-encoded Copy-Safe args mask: +1.0 for cat 6 (args_synth -> conf active), -1.0 for cat 7 (args_copy -> conf OFF!)
+    a1 = np.where(m1 & (cat1 == 6), 1.0, np.where(is_copy1, -1.0, 0.0)).astype(np.float32)
+    in_cat = (cat_arr & 0x0F).astype(np.uint8)
     n_orphan1 = int(is_orphan1.sum())
     n_copy1 = int(is_copy1.sum())
 
     if not compute_mtp2:
-        return ids, tgt1, w1, a1, None, None, None, n_orphan1, n_copy1
+        return ids, in_cat, tgt1, w1, a1, None, None, None, n_orphan1, n_copy1
 
     # Detached-head TF-MTP-2 targets (t -> t+2)
     tgt2 = np.full((bs, T), eos_id, dtype=np.int64)
@@ -206,11 +209,12 @@ def _build_batch_tensors(
         & score_from[:, 2:]
     )
     w2 = np.where(m2, w_cat_lut[cat2], 0.0).astype(np.float32)
-    is_orphan2 = m2 & (cat2 == 7) & (hi2 > 0) & (ORPHAN_DIST_THRESH[hi2] >= j2)
+    is_copy2 = m2 & (cat2 == 7)
+    is_orphan2 = is_copy2 & (hi2 > 0) & (ORPHAN_DIST_THRESH[hi2] >= j2)
     if orphan_scale < 1.0 and is_orphan2.any():
         w2 = np.where(is_orphan2, w2 * float(orphan_scale), w2)
-    a2 = np.where(m2 & ((cat2 == 6) | (cat2 == 7)), 1.0, 0.0).astype(np.float32)
-    return ids, tgt1, w1, a1, tgt2, w2, a2, n_orphan1, n_copy1
+    a2 = np.where(m2 & (cat2 == 6), 1.0, np.where(is_copy2, -1.0, 0.0)).astype(np.float32)
+    return ids, in_cat, tgt1, w1, a1, tgt2, w2, a2, n_orphan1, n_copy1
 
 
 @torch.no_grad()
@@ -513,6 +517,178 @@ def collect_member_val_logprobs(
     return args_lp, args_b, all_lp, all_b
 
 
+@torch.no_grad()
+def optimize_k2_hybrid_ensemble(
+    cfg0_path: str,
+    w0_path: str,
+    cfg1_path: str,
+    w1_path: str,
+    doc_indices: list[int],
+    offs: np.ndarray,
+    toks: np.ndarray,
+    cats: np.ndarray,
+    pb_lens: np.ndarray,
+    eos_id: int,
+    seq_len: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    ce_chunk: int = 1024,
+    max_windows_per_doc: int = 0,
+    geo_hysteresis_bpb: float = 1e-4,
+):
+    """Jointly optimizes (w0, beta_geo) for K=2 hybrid Linear + PoE blending on unseen-repo `val_res1`."""
+    m0 = M._load_single_member(cfg0_path, w0_path, device)
+    m1 = M._load_single_member(cfg1_path, w1_path, device)
+    my_docs = doc_indices[rank::world]
+    pb_lens_t = torch.as_tensor(pb_lens, dtype=torch.float64, device=device)
+
+    w0_grid = [k / 20.0 for k in range(21)]
+    beta_grid = [0.0, 0.25, 0.50, 0.75, 1.0]
+    n_w = len(w0_grid)
+    n_b = len(beta_grid)
+    args_nll = torch.zeros((n_w, n_b), dtype=torch.float64, device=device)
+    all_nll = torch.zeros((n_w, n_b), dtype=torch.float64, device=device)
+    tot_bytes = torch.zeros(2, dtype=torch.float64, device=device)  # [args_bytes, all_bytes]
+    sub_chunk = min(512, max(64, int(ce_chunk)))
+
+    def _accum(h0_sel, h1_sel, tgt_sel, W0, W1, nll_mat):
+        n_sel = int(tgt_sel.shape[0])
+        if n_sel == 0:
+            return
+        for a in range(0, n_sel, sub_chunk):
+            b = min(n_sel, a + sub_chunk)
+            t_ab = tgt_sel[a:b]
+            lp0 = F.log_softmax(F.linear(h0_sel[a:b], W0).float(), dim=-1)
+            lp1 = F.log_softmax(F.linear(h1_sel[a:b], W1).float(), dim=-1)
+            idx_r = torch.arange(b - a, device=device)
+            lp0_y = lp0[idx_r, t_ab]
+            lp1_y = lp1[idx_r, t_ab]
+            for wi, w0 in enumerate(w0_grid):
+                w1 = 1.0 - w0
+                if w0 == 0.0:
+                    lp_lin_y = lp1_y
+                    lp_geo_y = lp1_y
+                elif w1 == 0.0:
+                    lp_lin_y = lp0_y
+                    lp_geo_y = lp0_y
+                else:
+                    lp_lin_y = torch.logaddexp(lp0_y + math.log(w0), lp1_y + math.log(w1))
+                    mix_g = lp0 * w0 + lp1 * w1
+                    lp_geo_y = (lp0_y * w0 + lp1_y * w1) - torch.logsumexp(mix_g, dim=-1)
+                for bi, bg in enumerate(beta_grid):
+                    if bg <= 0.0:
+                        lp_y = lp_lin_y
+                    elif bg >= 1.0:
+                        lp_y = lp_geo_y
+                    else:
+                        lp_y = torch.logaddexp(lp_lin_y + math.log(1.0 - bg), lp_geo_y + math.log(bg))
+                    nll_mat[wi, bi] += (-lp_y).double().sum()
+
+    with M.eager_blocks():
+        for s_idx in my_docs:
+            slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
+            L = shi - slo
+            if L <= 2:
+                continue
+            stride = max(1, seq_len // 2)
+            lo = 0
+            prev_end = 0
+            n_win_done = 0
+            while True:
+                hi = min(L, lo + seq_len)
+                seg_len = hi - lo
+                if seg_len <= 1:
+                    break
+                ids_np = np.array(toks[slo + lo:slo + hi], dtype=np.int64, copy=True)
+                cat_np = np.array(cats[slo + lo:slo + hi], dtype=np.uint8, copy=True) & 0x0F
+                ids_t = torch.from_numpy(ids_np).to(device=device, dtype=torch.long)
+                cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
+                h0 = m0.hidden(ids_t, cu, mx)
+                h1 = m1.hidden(ids_t, cu, mx)
+                W0 = m0.lm_head.weight.to(h0.dtype)
+                W1 = m1.lm_head.weight.to(h1.dtype)
+
+                sf = max(1, prev_end - lo)
+                ph0 = h0[sf - 1:seg_len - 1]
+                ph1 = h1[sf - 1:seg_len - 1]
+                tgt = ids_t[sf:seg_len]
+                cat_tgt = torch.from_numpy(cat_np[sf:seg_len]).to(device=device)
+                is_valid = ids_t[sf - 1:seg_len - 1] != eos_id
+                is_args = is_valid & ((cat_tgt == 6) | (cat_tgt == 7))
+
+                if is_args.any():
+                    tot_bytes[0] += pb_lens_t[tgt[is_args]].sum()
+                    _accum(ph0[is_args], ph1[is_args], tgt[is_args], W0, W1, args_nll)
+                if is_valid.any():
+                    tot_bytes[1] += pb_lens_t[tgt[is_valid]].sum()
+                    # Only compute full-token fallback when args_bytes is still 0 (tiny synthetic tests)
+                    if float(tot_bytes[0].item()) <= 0.0:
+                        _accum(ph0[is_valid], ph1[is_valid], tgt[is_valid], W0, W1, all_nll)
+
+                n_win_done += 1
+                if hi >= L or (max_windows_per_doc > 0 and n_win_done >= max_windows_per_doc):
+                    break
+                prev_end = hi
+                lo += stride
+
+    del m0, m1
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    if use_ddp:
+        dist.all_reduce(args_nll, op=dist.ReduceOp.SUM)
+        dist.all_reduce(all_nll, op=dist.ReduceOp.SUM)
+        dist.all_reduce(tot_bytes, op=dist.ReduceOp.SUM)
+
+    args_b = float(tot_bytes[0].item())
+    all_b = float(tot_bytes[1].item())
+    if args_b > 0.0:
+        nll_np = args_nll.cpu().numpy()
+        ln2_b = math.log(2.0) * args_b
+        metric_name = "val_res1_args_bpb"
+    elif all_b > 0.0:
+        nll_np = all_nll.cpu().numpy()
+        ln2_b = math.log(2.0) * all_b
+        metric_name = "val_res1_all_bpb"
+    else:
+        return [0.5, 0.5], 0.0, {"metric": "none", "m0_bpb": float("nan"), "m1_bpb": float("nan"), "ens_50_50_bpb": float("nan"), "ens_opt_bpb": float("nan")}
+
+    bpb_mat = nll_np / ln2_b
+    m0_bpb = float(bpb_mat[-1, 0])   # w0 = 1.0, beta = 0.0
+    m1_bpb = float(bpb_mat[0, 0])    # w0 = 0.0, beta = 0.0
+    ens50_lin = float(bpb_mat[10, 0])  # w0 = 0.5, beta = 0.0
+
+    # Best pure-linear mixture (beta_geo = 0.0)
+    lin_wi = int(np.argmin(bpb_mat[:, 0]))
+    best_lin_bpb = float(bpb_mat[lin_wi, 0])
+    best_w0 = w0_grid[lin_wi]
+    best_beta = 0.0
+    best_bpb = best_lin_bpb
+
+    # Check if hybrid linear + PoE beats best pure-linear by >= geo_hysteresis_bpb
+    hyb_flat = int(np.argmin(bpb_mat))
+    hyb_wi, hyb_bi = divmod(hyb_flat, n_b)
+    hyb_bpb = float(bpb_mat[hyb_wi, hyb_bi])
+    if hyb_bi > 0 and hyb_bpb < best_lin_bpb - float(geo_hysteresis_bpb):
+        best_w0 = w0_grid[hyb_wi]
+        best_beta = beta_grid[hyb_bi]
+        best_bpb = hyb_bpb
+
+    return [round(best_w0, 4), round(1.0 - best_w0, 4)], float(best_beta), {
+        "metric": metric_name,
+        "m0_bpb": round(m0_bpb, 6),
+        "m1_bpb": round(m1_bpb, 6),
+        "ens_50_50_bpb": round(ens50_lin, 6),
+        "ens_lin_opt_bpb": round(best_lin_bpb, 6),
+        "ens_opt_bpb": round(best_bpb, 6),
+        "beta_geo": float(best_beta),
+        "geo_gain_vs_lin": round(best_bpb - best_lin_bpb, 6),
+        "ens_gain_vs_best_single": round(best_bpb - min(m0_bpb, m1_bpb), 6),
+    }
+
+
 def optimize_k2_ensemble_weights(lp0: np.ndarray, lp1: np.ndarray, bytes_arr: np.ndarray):
     """Exact 1D convex log-prob mixture optimization over w0 in [0.00, 1.00] (step 0.025)."""
     tot_b = float(bytes_arr.astype(np.float64).sum())
@@ -606,6 +782,38 @@ def _dropout_scale(progress: float, anneal_tail: float = 0.15) -> float:
     if progress <= start:
         return 1.0
     return max(0.0, 1.0 - (progress - start) / anneal_tail)
+
+
+def _fball_scale_schedule(
+    progress: float,
+    final_scale: float,
+    warmup_frac: float,
+    cooldown_frac: float,
+    anneal_min: float,
+) -> float | None:
+    """Budget-invariant LR-integral Frobenius-Ball radius schedule: 1.0 -> `final_scale` cleanly, freezing in SWA."""
+    fs = float(final_scale)
+    if fs >= 0.999999:
+        return None
+    fs = max(0.25, fs)
+    w = max(0.0, float(warmup_frac))
+    c = max(0.0, float(cooldown_frac))
+    m = max(0.0, float(anneal_min))
+    cd = max(w, 1.0 - c)
+
+    def _F(x: float) -> float:
+        x = max(0.0, min(1.0, x))
+        if w > 0.0 and x <= w:
+            return 0.5 * x * x / w
+        base = 0.5 * w
+        if x <= cd or c <= 0.0:
+            return base + max(0.0, x - w)
+        t = min(1.0, (x - cd) / max(1e-6, 1.0 - cd))
+        return base + max(0.0, cd - w) + (1.0 - cd) * (t - (2.0 / 3.0) * (1.0 - m) * (t ** 1.5))
+
+    f_tot = max(1e-6, _F(1.0))
+    frac = _F(float(progress)) / f_tot
+    return fs ** frac
 
 
 def _conf_beta_schedule(progress: float, beta_max: float, anneal_start: float = 0.55, anneal_end: float = 0.76) -> float:
@@ -767,7 +975,11 @@ def parse_args():
     p.add_argument("--no_compile", action="store_true")
     p.add_argument("--ce_chunk", type=int, default=8192)
 
-    p.add_argument("--beta_conf", type=float, default=0.0, help="Reverse-KL ConfPenalty-CE coefficient (default 0.0 per Inkling2+MuonH pilot; toggle via CLI if H100 wins)")
+    p.add_argument("--pmi_rank", type=int, default=64, help="Directed +1 Positive-PMI SVD init rank on embed & lm_head private slice 0..D//2 (0=off)")
+    p.add_argument("--fball_final_scale", type=float, default=0.85, help="Budget-invariant LR-integral Frobenius-Ball final Muon radius (1.0=sphere, <1.0=contracting FBall)")
+    p.add_argument("--wd_muon", type=float, default=0.0, help="Optional step-based Muon FBall WD (ignored when fball_final_scale < 1.0)")
+    p.add_argument("--ctx_blank_p", type=float, default=0.0, help="Context-only input blanking prob on non-tool-call/args/eos tokens, annealed to 0 before SWA")
+    p.add_argument("--beta_conf", type=float, default=0.0, help="Copy-Safe Reverse-KL ConfPenalty-CE coeff (skips cat==7 copy tokens, annealed to 0 before SWA)")
     p.add_argument("--beta_conf_start", type=float, default=0.55)
     p.add_argument("--beta_conf_end", type=float, default=0.76)
     p.add_argument("--orphan_scale", type=float, default=0.25, help="Loss weight multiplier on guaranteed causal orphans")
@@ -792,7 +1004,7 @@ def parse_args():
     p.add_argument("--log_every", type=int, default=25)
     p.add_argument("--swa_start_frac", type=float, default=0.78)
     p.add_argument("--swa_max", type=int, default=12)
-    p.add_argument("--save_margin", type=float, default=600.0)
+    p.add_argument("--save_margin", type=float, default=660.0)
     p.add_argument("--member_swa_margin", type=float, default=45.0)
     p.add_argument("--max_steps", type=int, default=int(os.environ.get("MAX_STEPS", "0")))
     return p.parse_args()
@@ -822,6 +1034,8 @@ def train_single_member(
     world: int,
     use_ddp: bool,
     out_dir: str,
+    pmi_fitted=None,
+    blank_id: int = 0,
 ):
     """Trains one heterogeneous Inkling-2 member with full Group B/D stack, Dual-SWA, and atomic checkpointing."""
     m_name = str(spec.get("name", f"m{mi}"))
@@ -863,6 +1077,19 @@ def train_single_member(
     if cfg["use_surface_emb"]:
         model.attach_surface_rows(ctok)
 
+    pmi_n_in, pmi_n_out, pmi_r_eff = 0, 0, 0
+    if rank == 0 and pmi_fitted is not None and int(args.pmi_rank) > 0:
+        di, do, al, ar = pmi_fitted
+        pmi_r_eff = min(int(di.shape[1]), int(args.pmi_rank), cfg["hidden"] // 8)
+        if pmi_r_eff > 0:
+            sp_ids = tuple(ctok.special_tokens.values()) if hasattr(ctok, "special_tokens") else (ctok.bos_id, ctok.eos_id)
+            pmi_n_in, pmi_n_out = install_pmi_init(
+                model.embed.weight,
+                model.lm_head.weight,
+                (di[:, :pmi_r_eff], do[:, :pmi_r_eff], al, ar),
+                special_ids=sp_ids,
+            )
+
     if use_ddp:
         for p in model.parameters():
             dist.broadcast(p.data, src=0)
@@ -878,6 +1105,8 @@ def train_single_member(
         eps=1e-10,
         max_grad_norm=1.0,
         wd_emb=args.wd_emb,
+        wd_muon=args.wd_muon,
+        fball_min_scale=0.25,
     )
     opt.sync_head_from_model()
 
@@ -897,6 +1126,7 @@ def train_single_member(
             f"non_emb={pc['non_embed_params']/1e6:.2f}M logical={pc['logical_non_embed_params']/1e6:.2f}M "
             f"muon_mats={len(opt.muon)} (mod {world}={len(opt.muon)%world}) "
             f"n_ar={cfg['n_layers_per_attn_res_block']} surface_emb={model.surface_rows is not None} "
+            f"pmi_r={pmi_r_eff}({pmi_n_in}/{pmi_n_out}) fball_fs={args.fball_final_scale} wd_m={args.wd_muon} blk_p={args.ctx_blank_p} "
             f"mtp2={cfg['use_mtp2']} beta_conf={args.beta_conf} orphan_scale={args.orphan_scale} ce_ok={ok_ce}",
             flush=True,
         )
@@ -1026,8 +1256,9 @@ def train_single_member(
             mtp_w_cur = float(args.mtp2_weight) * max(0.0, 1.0 - (progress - cd_start) / (mtp_end - cd_start))
 
         beta_conf_cur = _conf_beta_schedule(progress, args.beta_conf, args.beta_conf_start, args.beta_conf_end)
+        ctx_blank_cur = _conf_beta_schedule(progress, args.ctx_blank_p, args.beta_conf_start, args.beta_conf_end)
 
-        ids_np, tgt1_np, w1_np, a1_np, tgt2_np, w2_np, a2_np, n_orph, n_cpy = _build_batch_tensors(
+        ids_np, in_cat_np, tgt1_np, w1_np, a1_np, tgt2_np, w2_np, a2_np, n_orph, n_cpy = _build_batch_tensors(
             my_bins, bin_cursor, cur_bs, cur_T, toks, cats, offs, ctok.eos_id, w_cat_lut,
             mtp_w_cur > 0.0, orphan_scale=args.orphan_scale,
         )
@@ -1036,6 +1267,13 @@ def train_single_member(
         copy_acc += n_cpy
 
         ids_2d = torch.from_numpy(ids_np).to(device=device, dtype=torch.long, non_blocking=True)
+        if ctx_blank_cur > 0.0:
+            in_cat_2d = torch.from_numpy(in_cat_np).to(device=device, dtype=torch.uint8, non_blocking=True)
+            ctx_ok = (in_cat_2d != 5) & (in_cat_2d != 6) & (in_cat_2d != 7) & (ids_2d != ctok.eos_id)
+            flip = (torch.rand(ids_2d.shape, device=device) < ctx_blank_cur) & ctx_ok
+            ids_in_2d = torch.where(flip, blank_id, ids_2d)
+        else:
+            ids_in_2d = ids_2d
         tgt1 = torch.from_numpy(tgt1_np.reshape(-1)).to(device=device, dtype=torch.long, non_blocking=True)
         w1 = torch.from_numpy(w1_np.reshape(-1)).to(device=device, dtype=torch.float32, non_blocking=True)
         a1 = torch.from_numpy(a1_np.reshape(-1)).to(device=device, dtype=torch.float32, non_blocking=True)
@@ -1055,7 +1293,7 @@ def train_single_member(
 
         opt.zero_grad()
         cu, mx = M.doc_boundaries(ids_2d, eos_id=ctok.eos_id)
-        h_main = model.hidden(ids_2d.reshape(-1), cu, mx)
+        h_main = model.hidden(ids_in_2d.reshape(-1), cu, mx)
 
         head_works = []
         args_stats = [None, None]
@@ -1080,12 +1318,14 @@ def train_single_member(
         loss.backward()
 
         lr_mult = _lr_schedule(progress, args.warmup_frac, args.cooldown_frac, args.anneal_min)
+        fb_sc = _fball_scale_schedule(progress, args.fball_final_scale, args.warmup_frac, args.cooldown_frac, args.anneal_min)
         opt.step(
             lr_muon=lr_muon_base * lr_mult,
             lr_adam=lr_adam_base * lr_mult,
             head_works=head_works,
             lr_head=lr_head_base * lr_mult,
             ce_ws=ce_ws,
+            fball_scale=fb_sc,
         )
 
         step += 1
@@ -1465,6 +1705,24 @@ def main():
         p1_inc, p2_inc, repo_ids, sess_hashes, val_docs, train_probe_docs = plan_obj
         holdout_set = set(val_docs)
 
+        # Shared Directed +1 Positive-PMI SVD Init (computed ONCE on rank 0 strictly on non-holdout docs, ~1.5s)
+        sp_ids_blank = ctok.encode(" ")
+        blank_id = int(sp_ids_blank[0]) if sp_ids_blank else 0
+        pmi_fitted = None
+        if rank == 0 and int(args.pmi_rank) > 0:
+            max_r = min(int(args.pmi_rank), max(int(s["hidden"]) // 8 for s in specs))
+            if max_r > 0:
+                pairs = sample_directed_pairs_from_corpus(
+                    toks, offs, holdout_set, ctok.vocab_size, ctok.eos_id, seed=args.seed + 8301
+                )
+                pmi_fitted, pmi_stats = compute_pmi_svd_factors(pairs, ctok.vocab_size, max_r, seed=args.seed + 8301)
+                print(
+                    f"[pmi] rank={pmi_stats['rank']} nnz={pmi_stats['nnz']} "
+                    f"active={pmi_stats.get('active_l', 0)}/{pmi_stats.get('active_r', 0)} "
+                    f"elapsed={pmi_stats['elapsed_s']}s blank_id={blank_id}",
+                    flush=True,
+                )
+
         # --------------------------------------------------------- 2. Train K Heterogeneous Pure-Native Inkling-2 Members
         final_train_deadline = t_wall0 + max(20.0, float(args.budget) - float(args.save_margin))
         member_summaries = []
@@ -1516,60 +1774,31 @@ def main():
                 world=world,
                 use_ddp=use_ddp,
                 out_dir=out_dir,
+                pmi_fitted=pmi_fitted,
+                blank_id=blank_id,
             )
             member_summaries.append(msum)
 
-        # --------------------------------------------------------- 3. Exact 1D Convex Ensemble Weighting -> models.json
+        # --------------------------------------------------------- 3. Holdout-Gated Hybrid Linear+PoE Ensemble -> models.json
         ens_weights = [1.0 / n_members] * n_members
+        ens_beta_geo = 0.0
         ens_stats = {}
 
-        if n_members >= 2 and val_docs:
-            per_m_args_lp = []
-            per_m_all_lp = []
-            args_b_ref = None
-            all_b_ref = None
-            for mi in range(n_members):
-                cfg_p = os.path.join(out_dir, member_summaries[mi]["config_file"])
-                w_p = os.path.join(out_dir, member_summaries[mi]["weights_file"])
-                a_lp, a_b, t_lp, t_b = collect_member_val_logprobs(
-                    cfg_p, w_p, val_docs, offs, toks, cats, ctok.pb_lens,
-                    ctok.eos_id, args.seq_len, device, rank, world, ce_chunk, args.val_max_windows,
-                )
-                if use_ddp:
-                    g_alp = [None] * world
-                    g_ab = [None] * world
-                    g_tlp = [None] * world
-                    g_tb = [None] * world
-                    dist.all_gather_object(g_alp, a_lp)
-                    dist.all_gather_object(g_ab, a_b)
-                    dist.all_gather_object(g_tlp, t_lp)
-                    dist.all_gather_object(g_tb, t_b)
-                    if rank == 0:
-                        a_lp = np.concatenate(g_alp) if any(len(x) > 0 for x in g_alp) else np.zeros(0, dtype=np.float32)
-                        a_b = np.concatenate(g_ab) if any(len(x) > 0 for x in g_ab) else np.zeros(0, dtype=np.float32)
-                        t_lp = np.concatenate(g_tlp) if any(len(x) > 0 for x in g_tlp) else np.zeros(0, dtype=np.float32)
-                        t_b = np.concatenate(g_tb) if any(len(x) > 0 for x in g_tb) else np.zeros(0, dtype=np.float32)
-                if rank == 0:
-                    per_m_args_lp.append(a_lp)
-                    per_m_all_lp.append(t_lp)
-                    if args_b_ref is None:
-                        args_b_ref = a_b
-                        all_b_ref = t_b
-
-            if rank == 0 and n_members == 2:
-                if len(per_m_args_lp[0]) > 0 and float(args_b_ref.sum()) > 0:
-                    ens_weights, ens_stats = optimize_k2_ensemble_weights(
-                        per_m_args_lp[0], per_m_args_lp[1], args_b_ref
-                    )
-                    ens_stats["metric"] = "val_res1_args_bpb"
-                else:
-                    ens_weights, ens_stats = optimize_k2_ensemble_weights(
-                        per_m_all_lp[0], per_m_all_lp[1], all_b_ref
-                    )
-                    ens_stats["metric"] = "val_res1_all_bpb"
+        if n_members == 2 and val_docs:
+            cfg0_p = os.path.join(out_dir, member_summaries[0]["config_file"])
+            w0_p = os.path.join(out_dir, member_summaries[0]["weights_file"])
+            cfg1_p = os.path.join(out_dir, member_summaries[1]["config_file"])
+            w1_p = os.path.join(out_dir, member_summaries[1]["weights_file"])
+            ens_weights, ens_beta_geo, ens_stats = optimize_k2_hybrid_ensemble(
+                cfg0_p, w0_p, cfg1_p, w1_p, val_docs, offs, toks, cats, ctok.pb_lens,
+                ctok.eos_id, args.seq_len, device, rank, world, use_ddp, ce_chunk, args.val_max_windows,
+            )
+            if rank == 0:
                 print(
-                    f"[ensemble] opt_weights={ens_weights} m0={ens_stats['m0_bpb']:.5f} m1={ens_stats['m1_bpb']:.5f} "
-                    f"ens50={ens_stats['ens_50_50_bpb']:.5f} ens_opt={ens_stats['ens_opt_bpb']:.5f} "
+                    f"[ensemble] opt_weights={ens_weights} beta_geo={ens_beta_geo:.2f} "
+                    f"m0={ens_stats['m0_bpb']:.5f} m1={ens_stats['m1_bpb']:.5f} "
+                    f"ens50={ens_stats['ens_50_50_bpb']:.5f} ens_lin={ens_stats.get('ens_lin_opt_bpb', float('nan')):.5f} "
+                    f"ens_opt={ens_stats['ens_opt_bpb']:.5f} geo_d={ens_stats.get('geo_gain_vs_lin', 0.0):+.5f} "
                     f"gain={ens_stats.get('ens_gain_vs_best_single', 0.0):+.5f}",
                     flush=True,
                 )
@@ -1578,6 +1807,7 @@ def main():
             if n_members >= 2:
                 models_spec = {
                     "context": int(args.seq_len),
+                    "beta_geo": float(ens_beta_geo),
                     "members": [
                         {
                             "name": member_summaries[mi]["name"],
@@ -1594,6 +1824,7 @@ def main():
                 "n_members": n_members,
                 "wall_s": round(time.perf_counter() - t_wall0, 2),
                 "ensemble_weights": ens_weights,
+                "ensemble_beta_geo": float(ens_beta_geo),
                 "ensemble_stats": ens_stats,
                 "beta_conf": float(args.beta_conf),
                 "orphan_scale": float(args.orphan_scale),
@@ -1601,7 +1832,11 @@ def main():
                 "members": member_summaries,
             }
             _atomic_json_save(summary, os.path.join(out_dir, "train_summary.json"))
-            print(f"[done] K={n_members} total_wall={summary['wall_s']}s weights={ens_weights}", flush=True)
+            print(
+                f"[done] K={n_members} total_wall={summary['wall_s']}s "
+                f"weights={ens_weights} beta_geo={ens_beta_geo:.2f}",
+                flush=True,
+            )
 
         if use_ddp:
             dist.barrier()

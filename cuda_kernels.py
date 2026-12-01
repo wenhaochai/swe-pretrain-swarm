@@ -59,7 +59,7 @@ void dense_ce_online_bf16_inplace_kernel(
     const int tgt_i = valid_tgt ? (int)target64 : -1;
     const int64_t conj64 = conj_targets[row];
     const float b_raw = *beta_conj_ptr;
-    const float b_conf = *beta_conf_ptr;
+    const float b_conf = (ta_i < 0.0f) ? 0.0f : (*beta_conf_ptr);
     const bool has_conj = (b_raw > 0.0f && conj64 >= 0 && conj64 < VOCAB_SIZE && (int)conj64 != tgt_i);
     const int conj_i = has_conj ? (int)conj64 : -1;
     const float b_eff = has_conj ? b_raw : 0.0f;
@@ -200,7 +200,7 @@ void dense_ce_online_bf16_inplace_kernel(
             nll_eff = (1.0f - b_eff) * nll_t + b_eff * (lse - z_c);
         }
         w_losses[row] = w_i * (nll_eff - b_conf * h_ent);
-        ta_losses[row] = ta_i * nll_t;
+        ta_losses[row] = fabsf(ta_i) * nll_t;
     }
 
     const float scale = w_i * (*inv_n_ptr);
@@ -423,9 +423,11 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 p_f = logp.exp()
                 if b_conf_val > 0.0:
                     h_ent = -(p_f * logp).sum(dim=-1)
-                    g_f = p_f * (1.0 + b_conf_val * (logp + h_ent[:, None]))
+                    b_row = torch.where(ac < 0.0, 0.0, b_conf_val)
+                    g_f = p_f * (1.0 + b_row[:, None] * (logp + h_ent[:, None]))
                 else:
                     h_ent = None
+                    b_row = None
                     g_f = p_f
                 if b_conj_val > 0.0:
                     has_c = (ct_c >= 0) & (ct_c < V) & (ct_c != tc)
@@ -440,9 +442,9 @@ class FusedDenseBF16CE(torch.autograd.Function):
                     nll_eff = nll_t
                     g_f.scatter_add_(1, tc[:, None], torch.full((m, 1), -1.0, device=lf.device, dtype=torch.float32))
                 if h_ent is not None:
-                    nll_eff = nll_eff - b_conf_val * h_ent
+                    nll_eff = nll_eff - b_row * h_ent
                 loss = loss + (nll_eff * wc).sum()
-                a_nll = a_nll + (nll_t * ac).sum()
+                a_nll = a_nll + (nll_t * ac.abs()).sum()
                 g_f.mul_((wc * inv_w)[:, None])
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
@@ -478,7 +480,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
 
         if args_stats_out is not None:
             args_stats_out[0] = a_nll.detach()
-            args_stats_out[1] = a_mask.sum().detach()
+            args_stats_out[1] = a_mask.abs().sum().detach()
         ctx.save_for_backward(gh)
         return loss * inv_w
 
