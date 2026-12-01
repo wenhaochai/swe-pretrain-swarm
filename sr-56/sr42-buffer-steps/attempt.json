@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Not submitted. Paired six-step single-member CPU training and checkpoint replay on train excerpts; no GPU or judge. Builds-on: sr-56/sr42-batch-buffer@618f5710, sr-42/exp05-k2-wide16-deep24-surf-ddptr-swiglu2ts-rc-6h@a2f90139."}

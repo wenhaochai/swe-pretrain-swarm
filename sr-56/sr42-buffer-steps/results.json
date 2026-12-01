@@ -1,0 +1,192 @@
+{
+  "seed": 56,
+  "source_tokens": 540672,
+  "metrics": [
+    {
+      "losses": [
+        [
+          "1",
+          "7.9913",
+          "0.0000"
+        ],
+        [
+          "2",
+          "7.9246",
+          "0.0000"
+        ],
+        [
+          "3",
+          "8.0371",
+          "0.0000"
+        ],
+        [
+          "4",
+          "7.9847",
+          "7.9925"
+        ],
+        [
+          "5",
+          "8.0391",
+          "0.0000"
+        ],
+        [
+          "6",
+          "7.8782",
+          "0.0000"
+        ]
+      ],
+      "stages": [
+        {
+          "T": 256,
+          "B": 2,
+          "steps": 2,
+          "handoff": [
+            0,
+            0.0417
+          ]
+        },
+        {
+          "T": 512,
+          "B": 1,
+          "steps": 3,
+          "handoff": [
+            0,
+            0.0729
+          ]
+        },
+        {
+          "T": 512,
+          "B": 2,
+          "steps": 1
+        }
+      ],
+      "exposure": 3584,
+      "selection": {
+        "n_tot": 96,
+        "n_holdout": 0,
+        "tot_eff_B": 0.0,
+        "exp_kept_B": 0.0,
+        "use_repo": false,
+        "use_res": false,
+        "use_inst": false,
+        "n_repos_tot": 1
+      },
+      "probe": [
+        397602,
+        0,
+        57116,
+        18026,
+        1189,
+        5022,
+        4673,
+        12901,
+        13549
+      ],
+      "tokenizer": "b0a5c5e08ec0776a8e49bb946761036dc60950f71355c83b7615f1881da8fc6b"
+    },
+    {
+      "losses": [
+        [
+          "1",
+          "7.9913",
+          "0.0000"
+        ],
+        [
+          "2",
+          "7.9246",
+          "0.0000"
+        ],
+        [
+          "3",
+          "8.0371",
+          "0.0000"
+        ],
+        [
+          "4",
+          "7.9847",
+          "7.9925"
+        ],
+        [
+          "5",
+          "8.0391",
+          "0.0000"
+        ],
+        [
+          "6",
+          "7.8782",
+          "0.0000"
+        ]
+      ],
+      "stages": [
+        {
+          "T": 256,
+          "B": 2,
+          "steps": 2,
+          "handoff": [
+            0,
+            0.0417
+          ]
+        },
+        {
+          "T": 512,
+          "B": 1,
+          "steps": 3,
+          "handoff": [
+            0,
+            0.0729
+          ]
+        },
+        {
+          "T": 512,
+          "B": 2,
+          "steps": 1
+        }
+      ],
+      "exposure": 3584,
+      "selection": {
+        "n_tot": 96,
+        "n_holdout": 0,
+        "tot_eff_B": 0.0,
+        "exp_kept_B": 0.0,
+        "use_repo": false,
+        "use_res": false,
+        "use_inst": false,
+        "n_repos_tot": 1
+      },
+      "probe": [
+        397602,
+        0,
+        57116,
+        18026,
+        1189,
+        5022,
+        4673,
+        12901,
+        13549
+      ],
+      "tokenizer": "b0a5c5e08ec0776a8e49bb946761036dc60950f71355c83b7615f1881da8fc6b"
+    }
+  ],
+  "equal": {
+    "losses": true,
+    "stages": true,
+    "exposure": true,
+    "selection": true,
+    "probe": true,
+    "tokenizer": true
+  },
+  "tensors": {
+    "model.pt": {
+      "count": 110,
+      "different": []
+    },
+    "head_fisher.pt": {
+      "count": 1,
+      "different": []
+    }
+  },
+  "trainer_wall_s": [
+    55.93,
+    76.02
+  ]
+}
