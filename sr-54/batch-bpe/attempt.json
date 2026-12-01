@@ -2,8 +2,8 @@
   "parent": "sr-54/source-decode@e02908f",
   "issue": "4116690",
   "candidate_archive_sha256": "83ecd2555e4fc914e3d5ca66e86054604734e7efa7193bd704eadc9373e085ff",
-  "status": "worker comparison complete; scratch training check pending; not submitted",
+  "status": "worker comparison complete; fixed-step scratch training equivalence verified; not submitted",
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
-  "notes": "Exact 14,900,803 token/category pairs and worker metadata. Four-worker pass 1 plus merge: 31.050 vs 28.929 s arm medians, 3/4 wins, median paired ratio 1.178. Encode alone won only 2/6. Keep separate from staged source-decoder run."
+  "notes": "Exact 14,900,803 token/category pairs and worker metadata. Four-worker pass 1 plus merge: 31.050 vs 28.929 s arm medians, 3/4 wins, median paired ratio 1.178. Encode alone won only 2/6. All 16 logged losses, tokenizer bytes and 62 final tensors matched. Keep separate from staged source-decoder run."
 }

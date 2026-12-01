@@ -12,3 +12,5 @@ The CPU benchmark fits V4096 on train data, checks every tail length including e
 ## CPU worker results
 
 All 14,900,803 token/category pairs and worker metadata matched. Pool pass 1 plus merge (serial / batched seconds): 16.38/28.78, 53.92/46.61, 36.31/29.08, 25.79/21.51. Arm medians **31.05 / 28.93 s**, batched faster in **3/4** pairs; median within-pair serial/batched ratio **1.178×**. Encoding alone on 32 texts: 2.360 / 2.055 s medians but faster only **2/6** pairs. Shared-host variation is substantial. This justifies a larger production-like CPU check, not a claim about eight-rank startup or H100 steps. Do not replace the staged one-change decoder run.
+
+Fixed-step CPU check: two fresh 16-update trainers produced identical fitted tokenizer bytes, all 16 logged losses (final CE 6.4848), and all 62 final checkpoint tensors. This sequential pair tests equivalence, not training speed.
