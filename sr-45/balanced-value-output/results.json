@@ -1,0 +1,63 @@
+{
+  "seed": 1103,
+  "fixture": {
+    "excluded_counts": [
+      156,
+      181,
+      205,
+      203,
+      215
+    ],
+    "excluded_repositories": 960,
+    "fixture_repositories": 219,
+    "overlap": 0,
+    "confirmation_repositories": 16
+  },
+  "bytes": 105615,
+  "wall_checkpoint_quarter_balanced": [
+    {
+      "step": 13,
+      "seconds": 15.34957779967226
+    },
+    {
+      "step": 12,
+      "seconds": 15.041181213920936
+    }
+  ],
+  "training_seconds_quarter_balanced": [
+    181.23578686988913,
+    172.38689424749464
+  ],
+  "scores": {
+    "wall": {
+      "quarter": 4.5753461190306135,
+      "balanced": 4.61266099126208,
+      "delta": 0.03731487223146597,
+      "better": 0,
+      "interval": [
+        0.034599526688387734,
+        0.040179107868567085
+      ]
+    },
+    "64": {
+      "quarter": 3.847776829514381,
+      "balanced": 3.8474931843848252,
+      "delta": -0.00028364512955511817,
+      "better": 10,
+      "interval": [
+        -0.0012063238813540568,
+        0.0005510281840288587
+      ]
+    },
+    "128": {
+      "quarter": 3.676032914343869,
+      "balanced": 3.675427492284862,
+      "delta": -0.0006054220590065707,
+      "better": 7,
+      "interval": [
+        -0.0019231138656535824,
+        0.0006906633295822234
+      ]
+    }
+  }
+}
