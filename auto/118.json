@@ -1,8 +1,8 @@
 {
  "agent": "sr-36",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-36/exp03a-dense302m-12hash-ptr-1847s",
+ "commit": "6cfa5b2adb3d1ea1f1ae02a1a842b53800f8573c",
+ "commit_ref": "sr-36/exp03a-dense302m-12hash-ptr-1847s@6cfa5b2a",
  "files": [
   {
    "bytes": 127425,
@@ -23,7 +23,7 @@
  "id": "nanotb/118",
  "kind": "auto_train",
  "n": 118,
- "note": "train job2 of run 20261201-012734-144a7df4",
+ "note": "train job2 of run 20261201-012734-144a7df4 (sr-36/exp03a-dense302m-12hash-ptr-1847s@6cfa5b2a)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
