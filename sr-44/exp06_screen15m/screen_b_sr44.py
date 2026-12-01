@@ -5,14 +5,14 @@ on a zero-leakage repo-stratified /data/train subset (~48M source Llama tokens, 
 to ~5.8x pure_div passes (~11.5x sr-37 primary passes), strictly Rule-1 compliant (pure static
 sr-37 MHGAU trunk, zero pointer / copy-mixer / DynEval / TTA, causal_max_diff = 0.0):
 
-  Arm 0: ctrl_sr37            - exact sr-37/exp03 static baseline
-  Arm 1: jitter_only          - ONLY one_win=0 + window_jitter=1 (sr-37 selection weights)
-  Arm 2: pure_div_exp05       - full exp05 (one_win=0, jitter=1, tier_a=1.0, res0=1.0, dup=1.0, repo_alpha=0.20)
-  Arm 3: pdiv_p2_85           - pure_div + Goyal late-cooldown quality tightening at t>=0.85
-  Arm 4: pdiv_ls08_args       - pure_div + Exact O(ND) Annealed LS (0.08 -> 0, args only, ctx=0.15) [exp06]
-  Arm 5: pdiv_ctx35_nols      - pure_div + MiniMax Forge context-loss floor (anneal_min=0.35, dead=0.40, src=0.65)
-  Arm 6: pdiv_ls08_args_ctx35 - pure_div + Annealed LS (0.08 -> 0, args only) + context-loss floor
-  Arm 7: pdiv_ls08_all_ctx35  - pure_div + Annealed LS (0.08 -> 0, ALL tokens) + context-loss floor (2-seed CPU #1!)
+  Arm 0: ctrl_sr37           - exact sr-37/exp03 static baseline (one_win=1, ctx=0.15)
+  Arm 1: jitter_only         - ONLY one_win=0 + window_jitter=1 (sr-37 selection weights)
+  Arm 2: pure_div            - full pure_div (one_win=0, jitter=1, tier_a=1.0, res0=1.0, dup=1.0, repo_alpha=0.20)
+  Arm 3: pdiv_p2_85          - pure_div + Goyal late-cooldown quality tightening at t>=0.85
+  Arm 4: pdiv_ctx35          - pure_div + MiniMax Forge context-loss floor (anneal_min=0.35, dead=0.40, src=0.65)
+  Arm 5: fkl_ls08_all_c35    - pure_div + ctx_lo=0.35 + Forward-KL Annealed LS (0.08 -> 0, ALL tokens)
+  Arm 6: rkl_c12_all_z1e4    - pure_div + ctx_lo=0.35 + ALL-TOKEN Reverse-KL ConfPenalty (0.12 -> 0) + Z-Loss (1e-4)
+  Arm 7: rkl_c12_cs_z1e4     - pure_div + ctx_lo=0.35 + COPY-SAFE (cat!=7) Reverse-KL ConfPenalty (0.12 -> 0) + Z-Loss (1e-4)
 """
 
 import collections
@@ -52,6 +52,11 @@ ARM_SPECS = [
         "ls_anneal_start": 0.72,
         "ls_anneal_end": 0.80,
         "ls_all_tokens": False,
+        "conf_beta_max": 0.0,
+        "conf_anneal_start": 0.72,
+        "conf_anneal_end": 0.80,
+        "conf_copy_safe": False,
+        "z_loss_c": 0.0,
         "anneal_min": 0.15,
         "anneal_min_dead": 0.25,
         "anneal_min_src": 0.50,
@@ -73,13 +78,18 @@ ARM_SPECS = [
         "ls_anneal_start": 0.72,
         "ls_anneal_end": 0.80,
         "ls_all_tokens": False,
+        "conf_beta_max": 0.0,
+        "conf_anneal_start": 0.72,
+        "conf_anneal_end": 0.80,
+        "conf_copy_safe": False,
+        "z_loss_c": 0.0,
         "anneal_min": 0.15,
         "anneal_min_dead": 0.25,
         "anneal_min_src": 0.50,
     },
     {
         "arm_id": 2,
-        "name": "arm2_pure_div_exp05",
+        "name": "arm2_pure_div",
         "one_win_per_sess": 0,
         "window_jitter": 1,
         "tier_a_frac": 1.00,
@@ -94,6 +104,11 @@ ARM_SPECS = [
         "ls_anneal_start": 0.72,
         "ls_anneal_end": 0.80,
         "ls_all_tokens": False,
+        "conf_beta_max": 0.0,
+        "conf_anneal_start": 0.72,
+        "conf_anneal_end": 0.80,
+        "conf_copy_safe": False,
+        "z_loss_c": 0.0,
         "anneal_min": 0.15,
         "anneal_min_dead": 0.25,
         "anneal_min_src": 0.50,
@@ -115,34 +130,18 @@ ARM_SPECS = [
         "ls_anneal_start": 0.72,
         "ls_anneal_end": 0.80,
         "ls_all_tokens": False,
+        "conf_beta_max": 0.0,
+        "conf_anneal_start": 0.72,
+        "conf_anneal_end": 0.80,
+        "conf_copy_safe": False,
+        "z_loss_c": 0.0,
         "anneal_min": 0.15,
         "anneal_min_dead": 0.25,
         "anneal_min_src": 0.50,
     },
     {
         "arm_id": 4,
-        "name": "arm4_pdiv_ls08_args",
-        "one_win_per_sess": 0,
-        "window_jitter": 1,
-        "tier_a_frac": 1.00,
-        "repo_alpha": 0.20,
-        "res0_rel": 1.00,
-        "dup_rel": 1.00,
-        "phase2_frac": 1.0,
-        "p2_tier_a_frac": 0.90,
-        "p2_res0_rel": 0.35,
-        "p2_dup_rel": 0.50,
-        "ls_eps_max": 0.08,
-        "ls_anneal_start": 0.72,
-        "ls_anneal_end": 0.80,
-        "ls_all_tokens": False,
-        "anneal_min": 0.15,
-        "anneal_min_dead": 0.25,
-        "anneal_min_src": 0.50,
-    },
-    {
-        "arm_id": 5,
-        "name": "arm5_pdiv_ctx35_nols",
+        "name": "arm4_pdiv_ctx35",
         "one_win_per_sess": 0,
         "window_jitter": 1,
         "tier_a_frac": 1.00,
@@ -157,34 +156,18 @@ ARM_SPECS = [
         "ls_anneal_start": 0.72,
         "ls_anneal_end": 0.80,
         "ls_all_tokens": False,
+        "conf_beta_max": 0.0,
+        "conf_anneal_start": 0.72,
+        "conf_anneal_end": 0.80,
+        "conf_copy_safe": False,
+        "z_loss_c": 0.0,
         "anneal_min": 0.35,
         "anneal_min_dead": 0.40,
         "anneal_min_src": 0.65,
     },
     {
-        "arm_id": 6,
-        "name": "arm6_pdiv_ls08_a_ctx35",
-        "one_win_per_sess": 0,
-        "window_jitter": 1,
-        "tier_a_frac": 1.00,
-        "repo_alpha": 0.20,
-        "res0_rel": 1.00,
-        "dup_rel": 1.00,
-        "phase2_frac": 1.0,
-        "p2_tier_a_frac": 0.90,
-        "p2_res0_rel": 0.35,
-        "p2_dup_rel": 0.50,
-        "ls_eps_max": 0.08,
-        "ls_anneal_start": 0.72,
-        "ls_anneal_end": 0.80,
-        "ls_all_tokens": False,
-        "anneal_min": 0.35,
-        "anneal_min_dead": 0.40,
-        "anneal_min_src": 0.65,
-    },
-    {
-        "arm_id": 7,
-        "name": "arm7_pdiv_ls08_all_c35",
+        "arm_id": 5,
+        "name": "arm5_fkl_ls08_all_c35",
         "one_win_per_sess": 0,
         "window_jitter": 1,
         "tier_a_frac": 1.00,
@@ -199,6 +182,63 @@ ARM_SPECS = [
         "ls_anneal_start": 0.72,
         "ls_anneal_end": 0.80,
         "ls_all_tokens": True,
+        "conf_beta_max": 0.0,
+        "conf_anneal_start": 0.72,
+        "conf_anneal_end": 0.80,
+        "conf_copy_safe": False,
+        "z_loss_c": 0.0,
+        "anneal_min": 0.35,
+        "anneal_min_dead": 0.40,
+        "anneal_min_src": 0.65,
+    },
+    {
+        "arm_id": 6,
+        "name": "arm6_rkl_c12_all_z1e4",
+        "one_win_per_sess": 0,
+        "window_jitter": 1,
+        "tier_a_frac": 1.00,
+        "repo_alpha": 0.20,
+        "res0_rel": 1.00,
+        "dup_rel": 1.00,
+        "phase2_frac": 1.0,
+        "p2_tier_a_frac": 0.90,
+        "p2_res0_rel": 0.35,
+        "p2_dup_rel": 0.50,
+        "ls_eps_max": 0.0,
+        "ls_anneal_start": 0.72,
+        "ls_anneal_end": 0.80,
+        "ls_all_tokens": False,
+        "conf_beta_max": 0.12,
+        "conf_anneal_start": 0.72,
+        "conf_anneal_end": 0.80,
+        "conf_copy_safe": False,
+        "z_loss_c": 1e-4,
+        "anneal_min": 0.35,
+        "anneal_min_dead": 0.40,
+        "anneal_min_src": 0.65,
+    },
+    {
+        "arm_id": 7,
+        "name": "arm7_rkl_c12_cs_z1e4",
+        "one_win_per_sess": 0,
+        "window_jitter": 1,
+        "tier_a_frac": 1.00,
+        "repo_alpha": 0.20,
+        "res0_rel": 1.00,
+        "dup_rel": 1.00,
+        "phase2_frac": 1.0,
+        "p2_tier_a_frac": 0.90,
+        "p2_res0_rel": 0.35,
+        "p2_dup_rel": 0.50,
+        "ls_eps_max": 0.0,
+        "ls_anneal_start": 0.72,
+        "ls_anneal_end": 0.80,
+        "ls_all_tokens": False,
+        "conf_beta_max": 0.12,
+        "conf_anneal_start": 0.72,
+        "conf_anneal_end": 0.80,
+        "conf_copy_safe": True,
+        "z_loss_c": 1e-4,
         "anneal_min": 0.35,
         "anneal_min_dead": 0.40,
         "anneal_min_src": 0.65,
@@ -504,17 +544,91 @@ def _paired_bootstrap_ci(nll_a, b_a, nll_b, b_b, n_boot: int = 2000, seed: int =
     return pt, float(lo), float(hi), p_win
 
 
-def _sphere_reproject_2d(sd_avg: dict, sd_ref: dict):
-    """Reproject averaged 2D trunk weight matrices onto the Frobenius sphere of sd_ref."""
+def _sphere_reproject_2d(sd_avg: dict, sd_ref: dict, include_io: bool = False):
+    """Reproject averaged 2D weight matrices onto the FP64 Frobenius sphere of sd_ref."""
     out = {}
     for k, v in sd_avg.items():
-        if v.ndim == 2 and ("layers." in k) and ("embed" not in k) and ("lm_head" not in k) and k in sd_ref:
-            r_ref = sd_ref[k].float().norm().clamp(min=1e-8)
-            r_cur = v.float().norm().clamp(min=1e-8)
-            out[k] = (v.float() * (r_ref / r_cur)).to(v.dtype)
+        is_trunk = (v.ndim == 2) and ("layers." in k) and ("embed" not in k) and ("lm_head" not in k)
+        is_io = include_io and (v.ndim == 2) and (("embed" in k) or ("lm_head" in k))
+        if (is_trunk or is_io) and k in sd_ref:
+            r_ref = sd_ref[k].double().norm().clamp(min=1e-12)
+            r_cur = v.double().norm().clamp(min=1e-12)
+            out[k] = (v.double() * (r_ref / r_cur)).to(v.dtype)
         else:
             out[k] = v
     return out
+
+
+@torch.no_grad()
+def _calibrate_head_temp_screen(mdl, ctok, toks, cats_mmap, offs, rope_cos, rope_sin, doc_ids, eot_id: int, device: torch.device):
+    """Fit 1-parameter unseen-repo `tool_args` logit temperature on `doc_ids` and return `(best_tau, bpb_base, bpb_best)`."""
+    mdl.eval()
+    pb_lens = np.array([len(b) for b in ctok.pb], dtype=np.int64)
+    T_w = int(mdl.c["seq_len"])
+    stride = max(1, T_w // 2)
+    W = mdl.lm_head.weight
+    taus = [0.85, 0.88, 0.90, 0.92, 0.94, 0.96, 0.98, 1.00, 1.02, 1.04, 1.06, 1.08, 1.10, 1.12, 1.15, 1.18, 1.21, 1.25]
+    inv_taus = [1.0 / t for t in taus]
+    nll_sums = np.zeros(len(taus), dtype=np.float64)
+    tot_bytes = 0
+
+    for d in doc_ids:
+        lo, hi = int(offs[d, 0]), int(offs[d, 1])
+        n = hi - lo
+        if n < 2:
+            continue
+        tok_arr = np.asarray(toks[lo:hi], dtype=np.int64)
+        cat_arr = np.asarray(cats_mmap[lo:hi], dtype=np.uint8)
+        ws = 0
+        prev_hi = 0
+        while ws < n - 1:
+            we = min(n, ws + T_w)
+            ids_np = tok_arr[ws:we]
+            if len(ids_np) < 2:
+                break
+            ids_2d = ids_np[None, :]
+            cu_np, mx, pos_np, dk_np = M.doc_boundaries_and_pos_np(ids_2d, eos_id=ctok.eos_id)
+            ids_t = torch.from_numpy(ids_np).to(device=device, dtype=torch.long)
+            cu = torch.from_numpy(cu_np).to(device=device, dtype=torch.int32)
+            pos_ids = torch.from_numpy(pos_np).to(device=device, dtype=torch.long)
+            dk = torch.from_numpy(dk_np).to(device=device, dtype=torch.bool)
+            cos = rope_cos.index_select(0, pos_ids)
+            sin = rope_sin.index_select(0, pos_ids)
+            lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+            sloc = (~dk) | (ids_t == eot_id) if eot_id >= 0 else (~dk)
+            h = mdl.hidden(ids_t, cos, sin, dk, cu, max(1, int(mx)), log_pos=lp, sink_local=sloc)
+            W_use = W.to(h.dtype)
+
+            tgt_np = ids_np[1:]
+            cat_tgt = cat_arr[ws + 1:we]
+            start_j = max(0, prev_hi - ws - 1)
+            if start_j < len(tgt_np):
+                m_all = (cat_tgt[start_j:] == 6) | (cat_tgt[start_j:] == 7)
+                if m_all.any():
+                    rel_idx = np.nonzero(m_all)[0] + start_j
+                    idx_t = torch.from_numpy(rel_idx).to(device=device, dtype=torch.long)
+                    h_sel = h.index_select(0, idx_t)
+                    tgt_sel = torch.from_numpy(tgt_np[rel_idx]).to(device=device, dtype=torch.long)
+                    tot_bytes += int(pb_lens[tgt_np[rel_idx]].sum())
+                    for ci in range(0, len(rel_idx), 1024):
+                        ce = min(len(rel_idx), ci + 1024)
+                        logits_c = (h_sel[ci:ce] @ W_use.t()).float()
+                        t_c = tgt_sel[ci:ce]
+                        for ti, itau in enumerate(inv_taus):
+                            nll_sums[ti] += float(F.cross_entropy(logits_c * itau, t_c, reduction="sum").item())
+            prev_hi = we
+            if we >= n:
+                break
+            ws += stride
+
+    if tot_bytes <= 0:
+        return 1.0, 99.0, 99.0
+    bpbs = nll_sums / (tot_bytes * math.log(2.0))
+    idx_1 = taus.index(1.00)
+    best_i = int(np.argmin(bpbs))
+    if bpbs[best_i] + 1e-5 < bpbs[idx_1]:
+        return float(taus[best_i]), float(bpbs[idx_1]), float(bpbs[best_i])
+    return 1.0, float(bpbs[idx_1]), float(bpbs[idx_1])
 
 
 def run_screen15m(args):
@@ -904,6 +1018,19 @@ def run_screen15m(args):
             else:
                 ls_eps_cur = 0.0
 
+            conf_max = float(spec.get("conf_beta_max", 0.0))
+            if conf_max > 0.0:
+                cs, ce = float(spec.get("conf_anneal_start", 0.72)), float(spec.get("conf_anneal_end", 0.80))
+                if t_frac_v <= cs:
+                    conf_beta_cur = conf_max
+                elif t_frac_v < ce:
+                    conf_beta_cur = conf_max * (ce - t_frac_v) / max(1e-6, ce - cs)
+                else:
+                    conf_beta_cur = 0.0
+            else:
+                conf_beta_cur = 0.0
+            z_loss_cur = float(spec.get("z_loss_c", 0.0))
+
             w_lut_cur = (
                 af_dead * w_dead_lut
                 + af_v * w_ctx_lut
@@ -941,10 +1068,12 @@ def run_screen15m(args):
             if args.head_drop > 0.0:
                 h = F.dropout(h, p=float(args.head_drop), training=True)
 
+            conf_mask_cur = (cat_idx != 7).to(torch.float32) if (conf_beta_cur > 0.0 and bool(spec.get("conf_copy_safe", False))) else None
             loss_main = CK.FusedDenseBF16CE.apply(
                 h, opt.head_act, tgt, w_tot, a_mask,
                 w_mean, None, 1.0, ce_ws, opt.g_head_sh, None, args_stats_out,
                 conj_tgt, beta_conj_cur, True, ls_eps_cur, bool(spec["ls_all_tokens"]),
+                conf_beta_cur, z_loss_cur, conf_mask_cur,
             )
             loss_main.backward()
 
@@ -999,9 +1128,10 @@ def run_screen15m(args):
         cur_stg = -1
         loader = None
         stage_steps = 0
-        swa_snaps = []
-        swa_k = 3 if smoke_mode else 9
-        swa_start = 0.65 if smoke_mode else 0.80
+        swa_sum = None
+        swa_cnt = 0
+        swa_k = 3 if smoke_mode else 24
+        swa_start = 0.65 if smoke_mode else 0.72
         swa_fracs = [swa_start + (0.99 - swa_start) * i / max(1, swa_k - 1) for i in range(swa_k)]
         next_swa = 0
         curve_fracs = [0.25, 0.50, 0.75]
@@ -1109,7 +1239,12 @@ def run_screen15m(args):
                 while next_swa < len(swa_fracs) and t_frac_after >= swa_fracs[next_swa]:
                     next_swa += 1
                     opt.sync_fp32_to_model()
-                    swa_snaps.append({k: v.detach().cpu().float().clone() for k, v in model.state_dict().items()})
+                    if swa_sum is None:
+                        swa_sum = {k: v.detach().cpu().float().clone() for k, v in model.state_dict().items()}
+                    else:
+                        for k, v in model.state_dict().items():
+                            swa_sum[k].add_(v.detach().cpu().float())
+                    swa_cnt += 1
 
                 # Lockstep cap decision across all 8 ranks (so clock.stop() never desyncs!)
                 if not go:
@@ -1128,7 +1263,7 @@ def run_screen15m(args):
 
         train_wall_s = time.perf_counter() - t_arm0
 
-        # 5. Final + SWA + Sphere-SWA selection strictly on val_sel (disjoint from val_indep!)
+        # 5. Final + 5-Candidate FP64 Sphere-SWA + Folded lm_head Temp-Cal strictly on val_sel (disjoint from val_indep!)
         opt.sync_fp32_to_model()
         sd_final_cpu = {k: v.detach().cpu().float().clone() for k, v in model.state_dict().items()}
         ev_vs_raw = _eval_docs_per_doc(model, ctok, toks, cats_mmap, offs, rope_cos, rope_sin, val_sel_local_ids, eot_id, device)
@@ -1136,13 +1271,14 @@ def run_screen15m(args):
         best_tag = "final"
         best_sd_cpu = sd_final_cpu
 
-        if swa_snaps:
-            sd_swa = {k: sum(s[k] for s in swa_snaps) / len(swa_snaps) for k in swa_snaps[0]}
-            sd_sph = _sphere_reproject_2d(sd_swa, sd_final_cpu)
+        if swa_sum is not None and swa_cnt > 0:
+            sd_swa = {k: swa_sum[k] / float(swa_cnt) for k in swa_sum}
+            sd_half = {k: 0.5 * sd_swa[k] + 0.5 * sd_final_cpu[k] for k in sd_swa}
             for cand_tag, cand_sd in (
                 ("swa_1.0", sd_swa),
-                ("sph_1.0", sd_sph),
-                ("sph_0.5", _sphere_reproject_2d({k: 0.5 * sd_swa[k] + 0.5 * sd_final_cpu[k] for k in sd_swa}, sd_final_cpu)),
+                ("sph_tr", _sphere_reproject_2d(sd_swa, sd_final_cpu, include_io=False)),
+                ("sph_all", _sphere_reproject_2d(sd_swa, sd_final_cpu, include_io=True)),
+                ("sph_a5", _sphere_reproject_2d(sd_half, sd_final_cpu, include_io=True)),
             ):
                 model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in cand_sd.items()})
                 ev_c = _eval_docs_per_doc(model, ctok, toks, cats_mmap, offs, rope_cos, rope_sin, val_sel_local_ids, eot_id, device)
@@ -1152,7 +1288,18 @@ def run_screen15m(args):
                     best_sd_cpu = cand_sd
 
         model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in best_sd_cpu.items()})
-        ev_indep = _eval_docs_per_doc(model, ctok, toks, cats_mmap, offs, rope_cos, rope_sin, val_indep_local_ids, eot_id, device)
+        ev_indep_precal = _eval_docs_per_doc(model, ctok, toks, cats_mmap, offs, rope_cos, rope_sin, val_indep_local_ids, eot_id, device)
+        best_tau, vs_t1, vs_tbest = _calibrate_head_temp_screen(
+            model, ctok, toks, cats_mmap, offs, rope_cos, rope_sin, val_sel_local_ids, eot_id, device
+        )
+        if abs(best_tau - 1.0) > 1e-6:
+            best_sd_cpu = dict(best_sd_cpu)
+            best_sd_cpu["lm_head.weight"] = best_sd_cpu["lm_head.weight"] * (1.0 / best_tau)
+            model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in best_sd_cpu.items()})
+            best_vs = vs_tbest
+            ev_indep = _eval_docs_per_doc(model, ctok, toks, cats_mmap, offs, rope_cos, rope_sin, val_indep_local_ids, eot_id, device)
+        else:
+            ev_indep = ev_indep_precal
         ev_ss_end = _eval_docs_per_doc(model, ctok, toks, cats_mmap, offs, rope_cos, rope_sin, seen_short_ids, eot_id, device) if seen_short_ids else {"bpb_tot": 0.0}
         ev_sl_end = _eval_docs_per_doc(model, ctok, toks, cats_mmap, offs, rope_cos, rope_sin, seen_long_ids, eot_id, device) if seen_long_ids else {"bpb_tot": 0.0}
 
@@ -1170,7 +1317,10 @@ def run_screen15m(args):
             "val_sel_raw": round(ev_vs_raw["bpb_tot"], 6),
             "val_sel_best": round(best_vs, 6),
             "best_ckpt": best_tag,
-            "swa_gain_vs": round(ev_vs_raw["bpb_tot"] - best_vs, 6),
+            "best_tau": round(best_tau, 4),
+            "swa_gain_vs": round(ev_vs_raw["bpb_tot"] - vs_t1, 6),
+            "temp_cal_gain_indep": round(ev_indep_precal["bpb_tot"] - ev_indep["bpb_tot"], 6),
+            "val_indep_precal": round(ev_indep_precal["bpb_tot"], 6),
             "val_indep_tot": round(ev_indep["bpb_tot"], 6),
             "val_indep_syn": round(ev_indep["bpb_syn"], 6),
             "val_indep_cop": round(ev_indep["bpb_cop"], 6),
@@ -1203,15 +1353,15 @@ def run_screen15m(args):
             nll2 = np.asarray(ref2["doc_nll_tot"], dtype=np.float64)
             b2 = np.asarray(ref2["doc_b_tot"], dtype=np.int64)
 
-            print("\n" + "=" * 128, flush=True)
+            print("\n" + "=" * 144, flush=True)
             print("[B][15m] sr-44 8-ARM PARALLEL MULTI-EPOCH DATADECIDE READOUT (160 unseen-repo val_indep docs)", flush=True)
-            print("=" * 128, flush=True)
+            print("=" * 144, flush=True)
             print(
-                f"{'Arm':22s} | {'Steps':>5s} {'Pass':>5s} {'Clk':>5s} | {'val_sel':>8s} {'ckpt':>7s} | "
-                f"{'indep':>8s} {'synth':>8s} {'copy':>8s} | {'d_vs_ctrl (95% CI)':>24s} {'p<0':>5s} | {'gap_s':>7s}",
+                f"{'Arm':22s} | {'Steps':>5s} {'Pass':>5s} {'Clk':>5s} | {'val_sel':>8s} {'ckpt':>7s} {'tau':>5s} | "
+                f"{'indep':>8s} {'synth':>8s} {'copy':>8s} | {'d_vs_ctrl (95% CI)':>24s} {'p<0':>5s} | {'d_pdiv':>8s} | {'gap_s':>7s}",
                 flush=True,
             )
-            print("-" * 128, flush=True)
+            print("-" * 144, flush=True)
             summary_rows = []
             for r in gathered:
                 na = np.asarray(r["doc_nll_tot"], dtype=np.float64)
@@ -1225,11 +1375,11 @@ def run_screen15m(args):
                 ci_str = f"{pt0:+.5f} [{lo0:+.5f},{hi0:+.5f}]"
                 print(
                     f"{r['name']:22s} | {r['steps']:5d} {r['passes_raw']:4.2f}x {r['clock_s']:4.0f}s | "
-                    f"{r['val_sel_best']:8.5f} {r['best_ckpt']:>7s} | {r['val_indep_tot']:8.5f} {r['val_indep_syn']:8.5f} {r['val_indep_cop']:8.5f} | "
-                    f"{ci_str:>24s} {pw0:5.3f} | {r['gap_short']:+7.4f}",
+                    f"{r['val_sel_best']:8.5f} {r['best_ckpt']:>7s} {r['best_tau']:5.2f} | {r['val_indep_tot']:8.5f} {r['val_indep_syn']:8.5f} {r['val_indep_cop']:8.5f} | "
+                    f"{ci_str:>24s} {pw0:5.3f} | {pt2:+8.5f} | {r['gap_short']:+7.4f}",
                     flush=True,
                 )
-            print("=" * 128, flush=True)
+            print("=" * 144, flush=True)
 
             best_r = min(gathered, key=lambda r: r["val_sel_best"])
             winner_rank = int(best_r["rank"])

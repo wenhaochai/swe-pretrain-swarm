@@ -186,7 +186,7 @@ def parse():
     # Exp03 Multi-Epoch Regularization + Hybrid DynEval + Stacked Pointer + CopyMixer + Shared-Tok Ensemble
     ap.add_argument("--emb_drop", type=float, default=0.03)
     ap.add_argument("--head_drop", type=float, default=0.03)
-    ap.add_argument("--emb_wd", type=float, default=0.03)
+    ap.add_argument("--emb_wd", type=float, default=0.0)
     ap.add_argument("--swa_k", type=int, default=8)
     ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--hybrid_dyn_eval", type=int, default=0)
