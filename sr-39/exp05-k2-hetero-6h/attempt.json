@@ -2,7 +2,19 @@
   "submission_sha256": "71e1a40819ec2c16b70943b1e8dcba5190007fa60c7ea8866036da7fd226f0d4",
   "job": 3,
   "seed": 0,
-  "status": "running",
+  "status": "completed",
+  "dev_bpb_tool_args": 0.109611527335706,
+  "dev_bpb": 0.111312088100707,
+  "dev_bpb_tool_call": 0.0983454881686538,
+  "dev_bpb_reply": 0.205713310921759,
+  "dev_bpb_all": 0.248135860271611,
+  "total_seconds": 20140.0094742049,
+  "train_wall_seconds": 19937.4494162858,
+  "score_seconds": 202.444099382032,
+  "ok": true,
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "roundtrip_check": true,
   "builds_on": "sr-39/exp03-copyformer235m-dyneval-ptrv2",
-  "notes": "Pre-reassignment 6h K=2 heterogeneous ensemble (job 3, submitted before Group B reassignment). Keeps /shared/long_run/sr-39 untouched until completion."
+  "notes": "Pre-reassignment 6h K=2 heterogeneous ensemble (m0 Wide 16L 403M + m1 Deep 24L 420M). Official Dev AgenticBPB 0.10961 (#2 overall). Deep 24L beat Wide 16L by -0.00327 BPB on holdout (0.119844 vs 0.123110); sph_all_1.00 SWA gave -0.002075 BPB; dyn_cal stayed kept_static (0.000000); ptr_v2 gave only -0.000309; K=2 ensemble gave -0.007725 BPB (0.119844 -> 0.112119). Removed /shared/long_run/sr-39 and launched [B][15m] Arm 0 pure-static control (job 4)."
 }
