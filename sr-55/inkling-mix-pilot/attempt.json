@@ -417,5 +417,25 @@
       1.2198092010003165
     ],
     "scope": "Two loopback CPU Gloo DDP ranks, distinct synthetic IDs per rank, six reduced checkpointed MuonH steps. Columns reference/cast edge. No H100 or BPB claim; retain baseline."
+  },
+  "cast_lifetime": {
+    "test": "tests/cast_lifetime.py",
+    "rows": 513,
+    "hidden": 64,
+    "vocab": 32768,
+    "reference_shared_total_casts": [
+      6,
+      1
+    ],
+    "pre_backward_live_cast_bytes": [
+      0,
+      4194304
+    ],
+    "post_backward_live_cast_bytes": [
+      0,
+      0
+    ],
+    "exact_loss_and_gradients": true,
+    "scope": "Weak references to explicit BF16 weight casts only. Not RSS, CUDA allocation, or total autograd storage. One resident production V128256/D512 BF16 head would occupy 125.25 MiB."
   }
 }
