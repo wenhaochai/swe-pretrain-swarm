@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "0c9e1d60791005adab6d5fea97a019294ea67a70d93e4848595be3c624ccf410",
+  "job": 2,
+  "status": "submitted",
+  "target_bucket": "<=21600s (<=0.100 target)",
+  "budget_seconds": 21600,
+  "target_train_wall": 20500.0,
+  "ttt_max_score_s": 620.0,
+  "notes": "Builds-on: sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64, sr-37/exp03-scaled-327m-hybrid-stack@db80149a, sr-59/exp02-scaled-352m-swa-surf-ttt@b9a09255, sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159, sr-45/implied-overlap@ba387b0, sr-45 (#87fe7bd, #0632df6), sr-39 (#81c329e), sr-38@6e02f47. Literature: #6cd0083 & #42290c2 (DIGEST_01: Izmailov et al. 2018; Merity et al. 2016; Grave et al. 2016; Krause et al. 2018/2019; Bojanowski et al. 2017; Shazeer 2020; Muennighoff et al. 2023; Herbster & Warmuth 1998; Guo et al. 2017). 898M K=2 Heterogeneous Zero-Pad Hybrid Ensemble (wide_403m 16L-1024D-4096M + deep_495m 24L-1024D-3072M, diverse window schedules, RoPE bases 1e6/5e5, Holo decay spectra, seeds 0/137) + Compile-Away SurfaceEmb + Cooldown-Annealed Emb/Head Dropout (0.025/0.035->0) + Dual-Window Hyperball Frobenius-Sphere SWA (wide 0.80..1.00 + tight 0.90..1.00 + final) + Unseen-Repo 160-Doc Multi-Scale Dual-Depth 10-Order 5-Channel SessionPointer + Pure-FP32 c256/c512 Last-SwiGLU (lr_mlp 2e-4..8e-4 calibrated from job1 telemetry) + 2TS/3TS Spherical DynEval (ttt_max_score_s=620s) + Joint Per-Member Temp+Simplex Ensemble Calibration + RenderCopy Implied-Overlap Depth-20 + user_saw_resp Guard + Signed Nearest-Rival Margin (rival_w) + Stage-4 Strictly Causal Bayesian Fixed-Share Online Temp Mixer. Verified bit-exact stateless=(0.0,0.0) & causal<=2.86e-6 across A/B/A/B and T<=chunk cuts."
+}
