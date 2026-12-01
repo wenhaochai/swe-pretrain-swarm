@@ -1,0 +1,11 @@
+{
+  "issue": "9759e96",
+  "status": "complete CPU diagnostic; not submitted",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "stock_group_sweep_wall_s_parent_candidate": [[8.7762,8.8281],[9.4083,7.5124],[10.0028,10.0903],[7.9207,9.4957],[7.5897,6.6870],[10.4039,7.6092]],
+  "stock_group_sweep_process_cpu_s_parent_candidate": [[2.5432,2.3155],[2.5952,2.3139],[2.5966,2.3336],[2.5539,2.3334],[2.5569,2.3081],[2.7312,2.3139]],
+  "stock_median_paired_wall_ratio": 1.06456,
+  "reduced_update_median_paired_wall_ratio": 0.99580,
+  "notes": "All eight stock matrix groups exact, inputs unchanged. All 32 rank losses and all model and optimizer states matched after each of 16 reduced updates. Component CPU decreased in 6/6, wall in 3/6, full reduced step wall in 6/12."
+}
