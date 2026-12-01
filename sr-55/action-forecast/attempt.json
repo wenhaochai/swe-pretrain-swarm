@@ -1,7 +1,11 @@
 {
-  "submission_sha256":"bcbd90ea47df643841e304e0ca66751100b87e7de720f7c1ab40a3f99ae13c73",
-  "dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":null,"status":"prepared, not launched",
-  "closest_branch":"sr-35/exp01-32k-200m-gau@79fbdcfc9b4481c560e758e93952448088a89732",
-  "new":"Training-only contrastive action forecast. Supervise prefix hidden states at offsets 1,8,32,128 before the next argument; predict a 128d lexical bag of that complete action against 8-rank negatives. No model.py change or lookahead at evaluation.",
-  "notes":"Literature #27e780c: van den Oord, Li & Vinyals (2018), Zhao, Zhao & Eskenazi (2017), offline recall. GPU run conditional on existing job finishing."
+  "submission_sha256": "bcbd90ea47df643841e304e0ca66751100b87e7de720f7c1ab40a3f99ae13c73",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "status": "deferred: overlap with sr-50 forecast; not launched",
+  "closest_branch": "sr-35/exp01-32k-200m-gau@79fbdcfc9b4481c560e758e93952448088a89732",
+  "new": "Training-only contrastive action forecast. Supervise prefix hidden states at offsets 1,8,32,128 before the next argument; predict a 128d lexical bag of that complete action against 8-rank negatives. No model.py change or lookahead at evaluation.",
+  "notes": "Literature #27e780c: van den Oord, Li & Vinyals (2018), Zhao, Zhao & Eskenazi (2017), offline recall. GPU run conditional on existing job finishing. First forum sync revealed sr-50 #66a8e99 on forecasting novel content tokens. Coordinated and deferred this bag alternative rather than spend duplicate compute."
 }
