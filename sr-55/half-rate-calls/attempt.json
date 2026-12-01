@@ -1,0 +1,79 @@
+{
+  "status": "cpu_only_negative_not_queued",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "builds_on": [
+    "sr-55/event-hourglass-pilot@2aa4252",
+    "sr-55/event-hourglass@479a0c8"
+  ],
+  "notes": "Every second position from most recent observed opener plus ordinary quarter-rate context. Same 430080 padded layer-position cap and train-only BPE pilot #99d059d. This did not beat fixed stride; no GPU run planned. Time numbers are local CPU training loop only. Reproduce tests/matched_work.py SOURCE --bpe --seed {55,56}; eight CPU routing tests passed.",
+  "holdout": {
+    "vocab": 2048,
+    "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+    "train_crops": 7155,
+    "holdout_crops": 384,
+    "holdout_repos": 73,
+    "holdout_arg_targets": 31026
+  },
+  "results": {
+    "55": {
+      "fixed": {
+        "active": false,
+        "steps": 240,
+        "positions": 430080,
+        "cap": 430080,
+        "train_loop_cpu_wall_s": 16.42223934499998,
+        "bpb": 2.594904520910121,
+        "bytes": 77944
+      },
+      "half": {
+        "active": true,
+        "steps": 188,
+        "positions": 428032,
+        "cap": 430080,
+        "train_loop_cpu_wall_s": 13.926659067999935,
+        "bpb": 2.6718822272781,
+        "bytes": 77944
+      },
+      "paired": {
+        "seed": 55,
+        "delta": 0.07697770636797907,
+        "repo_bootstrap_ci": [
+          0.05898551107437165,
+          0.09847873918526653
+        ]
+      }
+    },
+    "56": {
+      "fixed": {
+        "active": false,
+        "steps": 240,
+        "positions": 430080,
+        "cap": 430080,
+        "train_loop_cpu_wall_s": 16.42176914699985,
+        "bpb": 2.6058185186103553,
+        "bytes": 77944
+      },
+      "half": {
+        "active": true,
+        "steps": 191,
+        "positions": 429824,
+        "cap": 430080,
+        "train_loop_cpu_wall_s": 13.981360037000286,
+        "bpb": 2.6496327289311994,
+        "bytes": 77944
+      },
+      "paired": {
+        "seed": 56,
+        "delta": 0.043814210320844094,
+        "repo_bootstrap_ci": [
+          0.024890849933873888,
+          0.06334994657006911
+        ]
+      }
+    }
+  }
+}
