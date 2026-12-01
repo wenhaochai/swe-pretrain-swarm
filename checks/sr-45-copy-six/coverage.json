@@ -1,0 +1,7 @@
+{
+  "targets": 55044,
+  "candidate_queries": 50035,
+  "pruned_rows": 4936,
+  "full_hits": 38935,
+  "lost_hits": 110
+}

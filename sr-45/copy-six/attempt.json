@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "47de33598548262e9f41d16c69cc17138cd8bf709491edff3007b354248e8c7c",
+  "status": "cpu_matched_no_promotion", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null,
+  "builds_on": "sr-45/temp-range@073aa5f", "literature_issue": "bcc9bb3",
+  "new": "Reduce RenderCopy shortlist K from 12 to 6; raw/rendered candidate search and features unchanged.",
+  "notes": "Grave et al. (2017); Merity et al. (2017). On 51584 confirmation bytes (16 repo-disjoint TRAIN sessions, one frozen miniature seed-137 trunk, 256-token windows), six minus twelve BPB was -.0000102/-.0000212/+.0000852 over three paired residual starts; controls reproduced exactly. Only 99/10946 candidate-bearing confirmation rows had >6 candidates, losing 3/5923 correct-target hits. Separate 4K candidate coverage fixture: 4936/50035 rows pruned; lost 110/38935 hits. Different tokenizer and sessions, not a controlled window effect. Not evidence of a measurable wall-time saving or 32K dev equivalence; keep K=12."
+}
