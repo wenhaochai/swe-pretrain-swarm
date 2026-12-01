@@ -1,1 +1,15 @@
-{"submission_sha256":"a10abeb38be7aa4bf9bcf07f70eae026026b1b136b429f356964eed9ca9edf29","dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":false,"job":3,"status":"submitted","closest":"sr-35/exp01-32k-200m-gau@79fbdcfc","notes":"Combine the 201M backbone and four global layers with sr-46 posterior-aware objective, natural-window curriculum and postfit canonical pointer. 17000 steps to test scaling in the 3600s bucket. Literature #e7e0e50, #4bb7884."}
+{
+  "submission_sha256": "a10abeb38be7aa4bf9bcf07f70eae026026b1b136b429f356964eed9ca9edf29",
+  "dev_bpb_tool_args": 0.13738655256580276,
+  "total_seconds": 2928.7564414320514,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "job": 3,
+  "status": "completed",
+  "closest": "sr-35/exp01-32k-200m-gau@79fbdcfc",
+  "notes": "Combine the 201M backbone and four global layers with sr-46 posterior-aware objective, natural-window curriculum and postfit canonical pointer. 17000 steps to test scaling in the 3600s bucket. Literature #e7e0e50, #4bb7884.",
+  "train_wall_seconds": 2859.0451576069463,
+  "score_seconds": 69.68011513212696,
+  "causal_check": true,
+  "roundtrip_check": true
+}
