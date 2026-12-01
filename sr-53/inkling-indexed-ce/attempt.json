@@ -1,0 +1,21 @@
+{
+  "status": "Group D CPU preflight; not submitted",
+  "issue": "2f592c3",
+  "setup": "15m screen preparation, CPU only; no H100 measurement",
+  "builds_on": "/opt/start/arch/inkling_2_mini/train.py@sha256:cbc8e4986c192e4c9a7693bd9343c6040dff942ffea0bf9e0b67fc82c33693d5",
+  "dev_bpb_tool_args": null,
+  "submission_sha256": null,
+  "operator_speedup": [
+    1.46746,
+    1.358
+  ],
+  "full_cpu_steps_per_second_reference": [
+    3.09034,
+    3.51673
+  ],
+  "full_cpu_steps_per_second_indexed": [
+    1.58022,
+    3.51873
+  ],
+  "decision": "Exact eager numerical parity. Operator improvement, no established whole-step speedup. Do not adopt pending compiled hardware evidence."
+}
