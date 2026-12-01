@@ -445,7 +445,8 @@ if fast_ok:
                     rem = 1024 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    need_hdr = False
+                    if len(hdr_buf) >= 1024:
+                        need_hdr = False
                     break
             else:
                 nl = chunk.find(b"\n", pos)
@@ -1393,6 +1394,7 @@ def compute_selection_plan(
     repo_alpha: float,
     res0_rel: float,
     dup_rel: float,
+    res1_dup_rel: float = 0.90,
 ):
     """Group-B TM-SARS: Target-Matched Stratified Anti-Repetition Selection strictly excluding `holdout_set`.
 
@@ -1488,7 +1490,11 @@ def compute_selection_plan(
     if use_res:
         q_raw[res_arr == 0] *= float(res0_rel)
     if use_inst:
-        q_raw[~is_prim] *= float(dup_rel)
+        if use_res:
+            q_raw[(~is_prim) & (res_arr == 1)] *= float(res1_dup_rel)
+            q_raw[(~is_prim) & (res_arr != 1)] *= float(dup_rel)
+        else:
+            q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
     def _solve_pps(idx_arr: np.ndarray, scores_sub: np.ndarray, eff_sub: np.ndarray, target_toks: float) -> np.ndarray:

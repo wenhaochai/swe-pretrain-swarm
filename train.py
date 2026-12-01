@@ -396,7 +396,7 @@ def parse_args():
     p.add_argument("--wd_emb", type=float, default=0.05)
     p.add_argument("--warmup_frac", type=float, default=0.04)
     p.add_argument("--cooldown_frac", type=float, default=0.28)
-    p.add_argument("--anneal_min", type=float, default=0.15)
+    p.add_argument("--anneal_min", type=float, default=0.015)
     p.add_argument("--drop_emb", type=float, default=0.04)
     p.add_argument("--drop_mlp", type=float, default=0.04)
     p.add_argument("--drop_head", type=float, default=0.04)
@@ -409,7 +409,7 @@ def parse_args():
     p.add_argument("--max_docs", type=int, default=0, help="Debug cap on retokenized docs (0 = full corpus)")
     p.add_argument("--val_docs", type=int, default=32)
     p.add_argument("--val_max_windows", type=int, default=0, help="Debug cap on eval windows/doc (0 = full doc)")
-    p.add_argument("--probe_every", type=int, default=200)
+    p.add_argument("--probe_every", type=int, default=500)
     p.add_argument("--log_every", type=int, default=20)
     p.add_argument("--swa_start_frac", type=float, default=0.75)
     p.add_argument("--swa_max", type=int, default=10)
@@ -754,9 +754,19 @@ def main():
                 my_bins, cur_T = _rebuild_bins(cur_stage, cur_phase, cur_epoch)
                 bin_cursor = 0
 
+            # Anneal detached-head TF-MTP-2 weight to 0.0 before final tight SWA window
+            cd_start = max(args.warmup_frac, 1.0 - args.cooldown_frac)
+            if not cfg["use_mtp2"] or args.mtp2_weight <= 0.0:
+                mtp_w_cur = 0.0
+            elif progress <= cd_start:
+                mtp_w_cur = float(args.mtp2_weight)
+            else:
+                mtp_end = max(cd_start + 1e-4, 0.94)
+                mtp_w_cur = float(args.mtp2_weight) * max(0.0, 1.0 - (progress - cd_start) / (mtp_end - cd_start))
+
             # Build batch & move to device
             ids_np, tgt1_np, w1_np, a1_np, tgt2_np, w2_np, a2_np = _build_batch_tensors(
-                my_bins, bin_cursor, cur_bs, cur_T, toks, cats, ctok.eos_id, w_cat_lut, cfg["use_mtp2"]
+                my_bins, bin_cursor, cur_bs, cur_T, toks, cats, ctok.eos_id, w_cat_lut, mtp_w_cur > 0.0
             )
             bin_cursor += cur_bs
 
@@ -769,7 +779,7 @@ def main():
             w_mean1 = w1.sum()
             w_work1 = dist.all_reduce(w_mean1, op=dist.ReduceOp.AVG, async_op=True) if use_ddp else None
 
-            if cfg["use_mtp2"]:
+            if mtp_w_cur > 0.0:
                 tgt2 = torch.from_numpy(tgt2_np.reshape(-1)).to(device=device, dtype=torch.long, non_blocking=True)
                 w2 = torch.from_numpy(w2_np.reshape(-1)).to(device=device, dtype=torch.float32, non_blocking=True)
                 a2 = torch.from_numpy(a2_np.reshape(-1)).to(device=device, dtype=torch.float32, non_blocking=True)
@@ -793,7 +803,7 @@ def main():
                 opt.g_head_sh, head_works, args_stats,
                 None, 0.0, True,
             )
-            if cfg["use_mtp2"] and args.mtp2_weight > 0.0:
+            if mtp_w_cur > 0.0:
                 h_mtp = model.mtp2_hidden(h_main)
                 loss_mtp = FusedDenseBF16CE.apply(
                     h_mtp, opt.head_bf16, tgt2, w2, a2,
@@ -801,7 +811,7 @@ def main():
                     None, None, None,
                     None, 0.0, False,
                 )
-                loss = loss_main + float(args.mtp2_weight) * loss_mtp
+                loss = loss_main + mtp_w_cur * loss_mtp
             else:
                 loss = loss_main
 

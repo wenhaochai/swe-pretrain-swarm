@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "19ce22181e180a85847d441d55a5df22a52928c17400a6f9849501c81b338417",
+  "dev_bpb": null,
+  "status": "staged_waiting_job2",
+  "budget_s": 3600,
+  "notes": "[C][60m] Pure-Trunk Scaled Inkling-2-D1024 (221M phys / 308M log, ZERO ptr/TTT/copy-mixer) + IsoHomoCopyTikTok-32K + SurfaceEmb + Annealed TF-MTP-2 + TM-SARS (pyarrow+4MiB-fix+(1,1)-twin-prio) + Multi-Window Jitter + D2Z anneal_min=0.015 + Dual-SWA"
+}
