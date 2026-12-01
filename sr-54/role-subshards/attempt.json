@@ -1,0 +1,12 @@
+{
+  "issue": "3c993c6",
+  "parent": "sr-54/full-role-setup@721aa19",
+  "status": "CPU validation complete; not promoted",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "matched_tokens_and_categories": 33377122,
+  "four_vs_sixteen_shards_wall_seconds": [[80.5929,80.8186],[69.4058,66.5739],[52.4716,65.4131],[90.3849,79.8014]],
+  "median_paired_speed_ratio": 1.01987,
+  "candidate_wins_of_four": 2,
+  "notes": "Four workers in both arms. Exact metadata, fresh tokenizer bytes, 16 losses, 62 checkpoint tensors. No consistent throughput gain."
+}
