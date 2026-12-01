@@ -184,7 +184,7 @@ def parse():
     ap.add_argument("--screen_8arm", type=int, default=1)
     ap.add_argument("--screen_sub_toks", type=int, default=58000000)
     ap.add_argument("--short_pack_jitter", type=float, default=64.0)
-    ap.add_argument("--meta_timeout_s", type=float, default=90.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=240.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -439,7 +439,7 @@ with open(out_path, "w", encoding="utf-8") as out:
 class AsyncMetadataScanner:
     """Rank-0 child-process streaming metadata scanner overlapped with BPE fit & parallel retokenization."""
 
-    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 110.0):
+    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 240.0):
         self.split_dir = split_dir
         self.expected_n = int(expected_n)
         self.timeout_s = float(timeout_s)
