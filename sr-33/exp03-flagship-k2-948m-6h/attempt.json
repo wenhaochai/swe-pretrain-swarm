@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "pending_job3_submission",
+  "dev_bpb": null,
+  "status": "preflight_verified_ready_for_6h_slot",
+  "budget_seconds": 21600,
+  "target_train_wall": 20200,
+  "notes": "948.25M K=2 zero-pad heterogeneous Hybrid Copy-GAU+SwiGLU ensemble (DeepAttn-24 mlp=3072 495.13M + WideFFN-16 mlp=5120 453.12M; 0.00% Muon pad @ world=8, 0.00% Triton lane waste @ D=1024; no_s3_double=True -> ~36-42GB peak VRAM) + PAT_TRUE_SYM TrueIsoCopyTikTok (+2.48% canonical 8-gram copy recall on 40 /data/train sessions) + compile-away SurfaceEmbed + Frobenius-Sphere SWA@0.90 + Dual-Depth 5-channel MultiScaleSessionPointer (h_final + h_mid) + Pure IEEE-754 FP32 stateless Final-SwiGLU DynEval (allow_tf32=False, zero FA3-bwd, zero BF16 ULP stalling) + Spherical 2TS/3TS Head DynEval + EnsembleMixer + <eos>-safe RenderCopy. Local 2-rank DDP preflight: official nanotb.bpb.causal_check PASS (all TTT stages forced active), stateless_max_diff=0.000e+00, 20/20 /data/train roundtrips exact. Literature: #ece7885, #528a35f."
+}
