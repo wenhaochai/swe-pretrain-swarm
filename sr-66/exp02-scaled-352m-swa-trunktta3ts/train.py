@@ -129,8 +129,9 @@ def parse():
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--use_swa", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.88)
+    ap.add_argument("--swa_start", type=float, default=0.92)
     ap.add_argument("--swa_every", type=int, default=4)
+    ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
@@ -179,8 +180,8 @@ def parse():
     ap.add_argument("--use_trunk_tta", type=int, default=1)
     ap.add_argument("--use_rendercopy", type=int, default=1)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
-    ap.add_argument("--target_train_wall", type=float, default=3220.0)
-    ap.add_argument("--reserve_post_s", type=float, default=160.0)
+    ap.add_argument("--target_train_wall", type=float, default=3300.0)
+    ap.add_argument("--reserve_post_s", type=float, default=110.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -2523,6 +2524,15 @@ def _run_main():
         )
         model = M.MHGAU(mcfg).to(device)
         model.reset_parameters(args.seed)
+        if args.use_surface_emb:
+            import lexical as LEX
+            s_rows = LEX.surface_rows(ctok.pb, tagger.canon_lut, ctok.special_tokens.values())
+            model.surface_rows = s_rows.to(device)
+            if rank == 0:
+                print(
+                    f"[lexical] compile-away surface_rows enabled: unique_groups={[int(torch.unique(s_rows[:, i]).numel()) for i in range(3)]}",
+                    flush=True,
+                )
         _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
 
         if not args.smem_ce and device.type == "cuda":
@@ -2746,11 +2756,11 @@ def _run_main():
             total_loss = loss_main
             if mtp_active:
                 W_det = opt.head_act.detach()
-                emb_det = model.embed.weight.detach()
                 if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
                     m2 = idx2.numel()
                     h2_in = h.index_select(0, idx2)
-                    e1_2 = emb_det.index_select(0, tgt.index_select(0, idx2))
+                    with torch.no_grad():
+                        e1_2 = model.embed_tokens(tgt.index_select(0, idx2)).detach()
                     z2 = mtp_mod.head2(h2_in, e1_2)
                     tgt2 = tgt.index_select(0, idx2 + 1)
                     loss2 = CK.FusedDenseBF16CE.apply(
@@ -2762,8 +2772,9 @@ def _run_main():
                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
                     m3 = idx3.numel()
                     h3_in = h.index_select(0, idx3)
-                    e1_3 = emb_det.index_select(0, tgt.index_select(0, idx3))
-                    e2_3 = emb_det.index_select(0, tgt.index_select(0, idx3 + 1))
+                    with torch.no_grad():
+                        e1_3 = model.embed_tokens(tgt.index_select(0, idx3)).detach()
+                        e2_3 = model.embed_tokens(tgt.index_select(0, idx3 + 1)).detach()
                     z3 = mtp_mod.head3(h3_in, e1_3, e2_3)
                     tgt3 = tgt.index_select(0, idx3 + 2)
                     loss3 = CK.FusedDenseBF16CE.apply(
@@ -3129,6 +3140,11 @@ def _run_main():
             }
             if rank == 0:
                 print(f"[swa_select] {swa_info}", flush=True)
+
+        # Compile away surface embedding rows into ordinary embed.weight (zero inference overhead!)
+        if getattr(model, "surface_rows", None) is not None:
+            model.fold_surface_rows()
+            model.mark_weights_dirty()
 
         head_fisher = build_head_fisher_precond(
             row_nu_final, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha

@@ -1057,6 +1057,22 @@ class MHGAU(nn.Module):
             log_pos = log_pos.reshape(-1)
         return dk_flat, log_pos, sink_global, sink_local
 
+    def embed_tokens(self, ids):
+        rows = getattr(self, "surface_rows", None)
+        if rows is None:
+            return self.embed(ids)
+        import lexical as LEX
+        return LEX.embed(ids, self.embed.weight, rows)
+
+    @torch.no_grad()
+    def fold_surface_rows(self):
+        rows = getattr(self, "surface_rows", None)
+        if rows is None:
+            return
+        ids = torch.arange(len(self.embed.weight), device=self.embed.weight.device)
+        self.embed.weight.copy_(self.embed_tokens(ids))
+        self.surface_rows = None
+
     def hidden(
         self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
         log_pos=None, sink_local=None,
@@ -1068,7 +1084,7 @@ class MHGAU(nn.Module):
             or (TK._TRITON_CPU and TK._HAS_TRITON)
         )
         dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw = self.embed(ids_flat).to(dt)
+        raw = self.embed_tokens(ids_flat).to(dt)
         if self.training and self.emb_drop > 0.0:
             raw = F.dropout(raw, p=self.emb_drop, training=True)
         dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
