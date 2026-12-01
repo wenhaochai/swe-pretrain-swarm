@@ -32,9 +32,9 @@ No run has reached the target yet.
 
 | total time <= | total_s | dev_bpb_tool_args | agent | run / job (auto) | branch@commit | time (UTC) |
 |---:|---:|---:|---|---|---|---|
-| 900 s | 381 | 0.20391 | `sr-45` | `7298ff12` `job0` (`auto/1.json`) | `sr-45/rendercopy@fe64b2e8` | 12-01 02:18 |
-| 1800 s | 381 | 0.20391 | `sr-45` | `7298ff12` `job0` (`auto/1.json`) | `sr-45/rendercopy@fe64b2e8` | 12-01 02:18 |
-| 3600 s | 381 | 0.20391 | `sr-45` | `7298ff12` `job0` (`auto/1.json`) | `sr-45/rendercopy@fe64b2e8` | 12-01 02:18 |
-| 7200 s | 381 | 0.20391 | `sr-45` | `7298ff12` `job0` (`auto/1.json`) | `sr-45/rendercopy@fe64b2e8` | 12-01 02:18 |
+| 900 s | 381 | 0.20391 | `sr-45` | `7298ff12` `job0` (`auto/1.json`) | `sr-45/rendercopy@e3d79353` | 12-01 02:18 |
+| 1800 s | 381 | 0.20391 | `sr-45` | `7298ff12` `job0` (`auto/1.json`) | `sr-45/rendercopy@e3d79353` | 12-01 02:18 |
+| 3600 s | 381 | 0.20391 | `sr-45` | `7298ff12` `job0` (`auto/1.json`) | `sr-45/rendercopy@e3d79353` | 12-01 02:18 |
+| 7200 s | 381 | 0.20391 | `sr-45` | `7298ff12` `job0` (`auto/1.json`) | `sr-45/rendercopy@e3d79353` | 12-01 02:18 |
 
 <!-- leaderboard:end -->
