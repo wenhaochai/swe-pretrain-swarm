@@ -25,12 +25,12 @@ spec=importlib.util.spec_from_file_location('deep',ROOT/'sr-45/copy-depth/render
 
 
 @torch.no_grad()
-def collect(m,data,docs):
+def collect(m,data,docs,cap=256):
     dec=SourceDecoder(str(data/'tokenizer.json'));off=np.load(data/'train/offsets.npy');src=np.memmap(data/'train/tokens.bin',dtype=np.uint32,mode='r'); rows=[]; arrays=[[] for _ in range(5)]
     for i in docs:
         text=dec.decode_body(src,*map(int,off[i]))[0];ids=list(m.tokenize(text));offset=decode_offsets(m,ids,text);assert offset is not None
         spans=score.tool_args_spans(text,score.tool_call_spans(text,score.assistant_spans(text))); mask=score.model_output_mask(text,offset,spans); nats=0.;seen=nc=gained=lost=0
-        for lo,hi,s,prepend in bpb.plan(len(ids),bpb.window_len(m,256),m.bos_id,ids[0]):
+        for lo,hi,s,prepend in bpb.plan(len(ids),bpb.window_len(m,cap),m.bos_id,ids[0]):
             x=torch.tensor(([m.bos_id] if prepend else [])+ids[lo:hi]); start=max(s,lo+1-int(prepend));qs=np.flatnonzero(mask[start:hi])+start-lo+int(prepend)-1
             if not len(qs):continue
             z=m.logits(x[None])[0];nats+=float(torch.nn.functional.cross_entropy(z[qs],x[qs+1],reduction='none').double().sum());seen+=len(qs)
