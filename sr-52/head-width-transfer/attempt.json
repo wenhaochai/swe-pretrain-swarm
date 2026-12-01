@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU width transfer","issue":"24a071c","submission_sha256":null,"dev_bpb":null,"notes":"Eight layers D128/H2/FF384, 64 channels/head as in the staged GPU recipe. Scores serial then parallel on held TRAIN, 96 paired targets per repository. This changes several dimensions from the earlier screen, not the GPU recipe."}
