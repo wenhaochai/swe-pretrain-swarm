@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; diagnostic patch only",
+  "notes": "Builds-on: sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@c1c2382d and sr-56/loader-wait-probe@30746e47. Preregistered #b6ca23c. Host ready-queue instrumentation for a future matched GPU test; no training or BPB improvement claimed. Frozen fasttag-900 remains next."
+}

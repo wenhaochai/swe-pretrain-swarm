@@ -1,0 +1,68 @@
+--- a/train.py
++++ b/train.py
+@@ -50,6 +50,7 @@
+ import copy_mixture as CM
+ import cuda_kernels as CK
+ import model as M
++from stage_waits import StageWaits
+ import optim_zero1 as OZ
+ import pointer as PTR
+ 
+@@ -1774,6 +1775,7 @@
+         for s_i in range(self.RING_DEPTH):
+             self.free_q.put(s_i)
+         self.q = queue.Queue(maxsize=self.RING_DEPTH)
++        self._ready_get = self.q.get
+         self._in_flight_slot = None
+         self._stop_evt = threading.Event()
+         self._started = False
+@@ -1914,7 +1916,7 @@
+                 prev_sl["evt"].synchronize()
+             self.free_q.put(prev_idx)
+ 
+-        item = self.q.get()
++        item = self._ready_get()
+         if isinstance(item, BaseException):
+             raise item
+         slot_idx, cu_len, mx = item
+@@ -2979,6 +2981,8 @@
+             orphan_prefix=min(orphan_pref_eff, cur_T // 4),
+         )
+         first_batch = loader.next(device)
++        waits = StageWaits(rank)
++        waits.start(loader, cur_stage_idx)
+ 
+         if device.type == "cuda":
+             torch.cuda.synchronize()
+@@ -3156,6 +3160,7 @@
+                         "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
+                         "handoff": (int(ep_next), round(float(frac_next), 4)),
+                     })
++                    waits.finish()
+                     loader.stop()
+                     cur_stage_idx += 1
+                     cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
+@@ -3168,6 +3173,7 @@
+                         start_ep=ep_next, start_frac=frac_next,
+                         orphan_prefix=min(orphan_pref_eff, cur_T // 4),
+                     )
++                    waits.start(loader, cur_stage_idx)
+                     if rank == 0:
+                         print(
+                             f"[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
+@@ -3175,6 +3181,7 @@
+                             flush=True,
+                         )
+ 
++        waits.finish()
+         loader.stop()
+         loader = None
+         if device.type == "cuda":
+@@ -3288,6 +3295,7 @@
+             )
+ 
+         clock.stop()
++        print("[stage-ready] " + json.dumps(waits.rows), flush=True)
+         t_train_done = float(clock.total()) if rank == 0 else t_loop_done
+ 
+         if rank == 0:
