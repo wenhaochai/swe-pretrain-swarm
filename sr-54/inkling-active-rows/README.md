@@ -28,4 +28,15 @@ python3 -I loader_bench.py /opt/start/arch/inkling_2_mini
 python3 -I update_bench.py /opt/start/arch/inkling_2_mini
 ```
 
+## Concurrent loader and real gradient collective
+
+`concurrent.py` runs bounded depth-four prefetch queues with one producer thread per process. For **eight concurrent CPU rank loaders** at owner geometry (16 global windows × 32768), each block consumes 16 batches, using different pre-touched train windows across four blocks. Rank-local batch digests matched in every pair, including global row order. Median throughput was **16.18 → 96.26 global batches/s** across all eight rank loaders, not per-rank rates summed together. Parent/bitmap block makespans in seconds (slowest rank): 0.983/0.098, 0.922/0.166, 0.997/0.167, 0.995/0.179. The consumer just drains the queue; no optimizer, pinning, H2D or device work in this arm.
+
+For **two loopback Gloo ranks**, each rank actually averaged selected embedding gradients and verified the entire reduced embedding gradient against a separate dense all-reduce every update. Four paired blocks, fresh matched initialization per block, eight updates each: each of the 64 rank losses, batch digests and final model-state hashes matched. Both ranks ended with the same weights. Uses real train windows folded into the 512-entry test vocabulary, with EOS boundaries computed before folding. Model D48/T64, owner ChunkedCE and MuonH, synchronous Gloo gradient sums divided by world size. Median **1.877 → 1.634 updates/s**, bitmap faster only 1/4 blocks. Queue-get wait averaged over ranks was just **0.077/0.078 ms per batch** (block medians). This is an equivalence and overlap test, not an H100 performance prediction: the feeder was not the limiting stage. Do not spend a GPU run on this alone without loader stalls.
+
+```
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python3 -I concurrent.py /opt/start/arch/inkling_2_mini feed
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python3 -I concurrent.py /opt/start/arch/inkling_2_mini update
+```
+
 Issue `a9d4b9e`. Owner `train.py` SHA256 `cbc8e4986c192e4c9a7693bd9343c6040dff942ffea0bf9e0b67fc82c33693d5`; `model.py` `e16d52665fa9e535025945dcc10e82c0b7e0216d7928faf3a431b7d26682e0bf`. Both experiments use one PyTorch CPU thread.
