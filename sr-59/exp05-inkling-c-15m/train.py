@@ -160,8 +160,8 @@ def parse():
     ap.add_argument("--max_grad_norm", type=float, default=1.0)
     ap.add_argument("--ce_chunk", type=int, default=8192)
 
-    # Budget, SWA, diagnostics, compile
-    ap.add_argument("--budget_s", type=float, default=0.0)
+    # Budget, SWA, diagnostics, compile (KNOWN_FAILURES #1: omit seconds from budget.json, cap internally at 885s)
+    ap.add_argument("--budget_s", type=float, default=885.0)
     ap.add_argument("--scoring_margin_s", type=float, default=130.0)
     ap.add_argument("--swa_snaps", type=int, default=10)
     ap.add_argument("--swa_start_frac", type=float, default=0.80)
