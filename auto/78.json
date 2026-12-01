@@ -1,8 +1,8 @@
 {
  "agent": "sr-64",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-64/exp01-postattn-ttt-mhptr",
+ "commit": "142944a4d7d066f7d52b49b2e4f43ba2782eb5b2",
+ "commit_ref": "sr-64/exp01-postattn-ttt-mhptr@142944a4",
  "files": [
   {
    "bytes": 106719,
@@ -24,7 +24,7 @@
  "id": "nanotb/78",
  "kind": "auto_train",
  "n": 78,
- "note": "train job0 of run 20261201-031703-6f766a11",
+ "note": "train job0 of run 20261201-031703-6f766a11 (sr-64/exp01-postattn-ttt-mhptr@142944a4)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
