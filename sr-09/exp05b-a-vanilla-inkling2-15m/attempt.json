@@ -1,7 +1,7 @@
 {
-  "submission_sha256": "fcabc789091bc69ecb9d7a637906536827bec5b36937e9075784feabc9fe60ff",
+  "submission_sha256": "ca99122447892ed00b321acf1b6e7a2a20e7b87f604049b9e7cc6b53307daabb",
   "dev_bpb": null,
   "budget_seconds": 900,
   "status": "staged",
-  "notes": "[A][15m] Paired 1-component vanilla Inkling 2 Mini control (--use_dyn_qkv 0, issue #e0d2c15, pure static causal LM trunk, zero copy/pointer/TTA): identical D=768, I=2048, L=12 (24 visits), H=12, KV=4, seed=0, Two-Phase TM-SARS, IsoHomoCopyTikTok V=32768, SurfaceEmbedding, detached TF-MTP-2, Group-D fused kernels (sr-72/d-inkling-attn@43e02d31, sr-71/d-inkling-attnres@9ec3e13f, sr-56/inkling-tap-major@d690b577), and SWA+blend50+loop_num_passes probe, differing from DynQKV-Inkling 2 Mini solely in --use_dyn_qkv 0 vs 1."
+  "notes": "[A][15m] Paired 1-component vanilla Inkling 2 Mini control (--use_dyn_qkv 0, issue #e0d2c15, pure static causal LM trunk, test_time_adaptation=false, zero copy/pointer/TTA): differs from sr-09/exp05v2-a-dynqkv-inkling2-15m in ONLY 2 lines (use_dyn_qkv=False in model.py & --use_dyn_qkv default 0 in train.py); shares identical D=768, I=2048, L=12 (24 visits), H=12, KV=4, seed=0, Two-Phase TM-SARS, IsoHomoCopyTikTok V=32768, SurfaceEmbedding, detached TF-MTP-2, Group-D fused kernels + PackedBytes (4.76x) + encode_native (2.02x), SWA-annealed wd_emb_scale, loop_num_passes probe, and 0ms folded unseen-repo OOS inv_temp calibration."
 }

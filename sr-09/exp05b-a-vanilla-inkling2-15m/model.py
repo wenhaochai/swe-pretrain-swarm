@@ -1032,6 +1032,10 @@ _BAR_3D_EAGER = {2: _bar_3d_k2, 4: _bar_3d_k4}
 def compile_blocks(compile_bar: bool = True, **kw):
     """Compile all fixed-shape dense stages (+ fixed-K Block AttnRes when Triton AttnRes is off)."""
     global _SLIDE_PRE, _SLIDE_PRE_DYN, _FULL_PRE, _FULL_PRE_DYN, _ATTN_POST, _MLP_POST, _MSG_GATE, _BAR_1D, _BAR_3D
+    try:
+        torch._dynamo.config.recompile_limit = max(64, int(getattr(torch._dynamo.config, "recompile_limit", 8)))
+    except Exception:
+        pass
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _SLIDE_PRE_DYN = torch.compile(_sliding_attn_pre_dynqkv, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)

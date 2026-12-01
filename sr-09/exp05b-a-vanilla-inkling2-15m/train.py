@@ -18,6 +18,7 @@ Single-component Group A test (`--use_dyn_qkv 1` vs `--use_dyn_qkv 0` stock Inkl
 import argparse
 import collections
 import copy
+import datetime
 import json
 import math
 import os
@@ -138,6 +139,39 @@ def _build_batch_tensors(
     return ids, tgt1, w1, a1, tgt2, w2, a2
 
 
+def _build_eval_windows(
+    doc_indices: list[int],
+    offs: np.ndarray,
+    seq_len: int,
+    max_windows_per_doc: int = 0,
+) -> list[tuple[int, int, int]]:
+    """Enumerates `(w_lo, w_hi, sf)` across `doc_indices` and sorts longest-first for balanced DDP sharding."""
+    stride = max(1, seq_len // 2)
+    wins: list[tuple[int, int, int, int, int]] = []
+    for s_idx in doc_indices:
+        slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
+        L = shi - slo
+        if L <= 2:
+            continue
+        lo = 0
+        prev_end = 0
+        n_win_done = 0
+        while True:
+            hi = min(L, lo + seq_len)
+            seg_len = hi - lo
+            if seg_len <= 1:
+                break
+            sf = max(1, prev_end - lo)
+            wins.append((-seg_len, int(s_idx), int(lo), slo + lo, sf))
+            n_win_done += 1
+            if hi >= L or (max_windows_per_doc > 0 and n_win_done >= max_windows_per_doc):
+                break
+            prev_end = hi
+            lo += stride
+    wins.sort()
+    return [(w_lo, w_lo - neg_len, sf) for neg_len, _s, _lo, w_lo, sf in wins]
+
+
 @torch.no_grad()
 def evaluate_doc_set(
     model: M.Inkling2Mini,
@@ -157,7 +191,7 @@ def evaluate_doc_set(
     max_windows_per_doc: int = 0,
     num_passes: int | None = None,
 ):
-    """Exact byte-weighted `args_bpb` and `all_bpb` on a set of documents (distributed across DDP ranks)."""
+    """Exact byte-weighted `args_bpb` and `all_bpb` on a set of documents (window-sharded across DDP ranks)."""
     was_training = model.training
     model.eval()
     args_nll = 0.0
@@ -166,61 +200,42 @@ def evaluate_doc_set(
     all_bytes = 0.0
     args_toks = 0
 
-    my_docs = doc_indices[rank::world]
+    all_wins = _build_eval_windows(doc_indices, offs, seq_len, max_windows_per_doc)
+    my_wins = all_wins[rank::world]
     act_dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
     W_eval = head_w.to(device=device, dtype=act_dtype)
     pb_lens_t = torch.as_tensor(pb_lens, dtype=torch.float32, device=device)
 
     with M.eager_blocks():
-        for s_idx in my_docs:
-            slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
-            L = shi - slo
-            if L <= 2:
-                continue
-            # Match 32K sliding evaluation stride (T/2 overlap, score only tail of overlapping windows)
-            stride = max(1, seq_len // 2)
-            lo = 0
-            prev_end = 0
-            n_win_done = 0
-            while True:
-                hi = min(L, lo + seq_len)
-                seg_len = hi - lo
-                if seg_len <= 1:
-                    break
-                ids_np = np.array(toks[slo + lo:slo + hi], dtype=np.int64, copy=True)
-                cat_np = np.array(cats[slo + lo:slo + hi], dtype=np.uint8, copy=True)
-                ids_t = torch.from_numpy(ids_np).to(device=device, dtype=torch.long)
-                cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
-                h = model.hidden(ids_t, cu, mx, num_passes=num_passes)
+        for w_lo, w_hi, sf in my_wins:
+            seg_len = w_hi - w_lo
+            ids_np = np.array(toks[w_lo:w_hi], dtype=np.int64, copy=True)
+            cat_np = np.array(cats[w_lo:w_hi], dtype=np.uint8, copy=True)
+            ids_t = torch.from_numpy(ids_np).to(device=device, dtype=torch.long)
+            cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
+            h = model.hidden(ids_t, cu, mx, num_passes=num_passes)
 
-                sf = max(1, prev_end - lo)
-                pred_h = h[sf - 1:seg_len - 1]
-                tgt = ids_t[sf:seg_len]
-                cat_tgt = torch.from_numpy(cat_np[sf:seg_len]).to(device=device)
-                is_valid = ids_t[sf - 1:seg_len - 1] != eos_id
-                is_args = is_valid & ((cat_tgt == 6) | (cat_tgt == 7))
+            pred_h = h[sf - 1:seg_len - 1]
+            tgt = ids_t[sf:seg_len]
+            cat_tgt = torch.from_numpy(cat_np[sf:seg_len]).to(device=device)
+            is_valid = ids_t[sf - 1:seg_len - 1] != eos_id
+            is_args = is_valid & ((cat_tgt == 6) | (cat_tgt == 7))
 
-                n_pred = pred_h.shape[0]
-                for i in range(0, n_pred, ce_chunk):
-                    j = min(n_pred, i + ce_chunk)
-                    logits = F.linear(pred_h[i:j].to(act_dtype), W_eval).float()
-                    nll = F.cross_entropy(logits, tgt[i:j], reduction="none")
-                    b_len = pb_lens_t[tgt[i:j]]
-                    vm = is_valid[i:j]
-                    am = is_args[i:j]
-                    if vm.any():
-                        all_nll += float(nll[vm].sum().item())
-                        all_bytes += float(b_len[vm].sum().item())
-                    if am.any():
-                        args_nll += float(nll[am].sum().item())
-                        args_bytes += float(b_len[am].sum().item())
-                        args_toks += int(am.sum().item())
-
-                n_win_done += 1
-                if hi >= L or (max_windows_per_doc > 0 and n_win_done >= max_windows_per_doc):
-                    break
-                prev_end = hi
-                lo += stride
+            n_pred = pred_h.shape[0]
+            for i in range(0, n_pred, ce_chunk):
+                j = min(n_pred, i + ce_chunk)
+                logits = F.linear(pred_h[i:j].to(act_dtype), W_eval).float()
+                nll = F.cross_entropy(logits, tgt[i:j], reduction="none")
+                b_len = pb_lens_t[tgt[i:j]]
+                vm = is_valid[i:j]
+                am = is_args[i:j]
+                if vm.any():
+                    all_nll += float(nll[vm].sum().item())
+                    all_bytes += float(b_len[vm].sum().item())
+                if am.any():
+                    args_nll += float(nll[am].sum().item())
+                    args_bytes += float(b_len[am].sum().item())
+                    args_toks += int(am.sum().item())
 
     stats = torch.tensor([args_nll, args_bytes, all_nll, all_bytes, float(args_toks)], dtype=torch.float64, device=device)
     if use_ddp:
@@ -233,6 +248,123 @@ def evaluate_doc_set(
     args_bpb = (a_nll / (ln2 * max(1.0, a_bytes))) if a_bytes > 0 else float("nan")
     all_bpb = (tot_nll / (ln2 * max(1.0, tot_bytes))) if tot_bytes > 0 else float("nan")
     return {"args_bpb": args_bpb, "all_bpb": all_bpb, "args_bytes": a_bytes, "args_toks": int(a_toks)}
+
+
+@torch.no_grad()
+def calibrate_single_member_inv_temp(
+    model: M.Inkling2Mini,
+    head_w: torch.Tensor,
+    doc_indices: list[int],
+    offs: np.ndarray,
+    toks: np.ndarray,
+    cats: np.ndarray,
+    pb_lens: np.ndarray,
+    eos_id: int,
+    seq_len: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    ce_chunk: int = 1024,
+    max_windows_per_doc: int = 0,
+    num_passes: int | None = None,
+    calib_deadline: float | None = None,
+) -> dict:
+    """Window-sharded unseen-repo `lm_head` inverse-temperature sweep, folded into `lm_head.weight` at 0.0ms eval cost."""
+    was_training = model.training
+    model.eval()
+    inv_temps = (
+        0.85, 0.88, 0.91, 0.94, 0.96, 0.98, 0.99, 1.0,
+        1.01, 1.02, 1.03, 1.04, 1.06, 1.08, 1.10, 1.12, 1.15, 1.18,
+    )
+    idx_1 = inv_temps.index(1.0)
+    G = len(inv_temps)
+    arg_nlls = np.zeros(G, dtype=np.float64)
+    args_bytes = 0.0
+    args_toks = 0
+
+    all_wins = _build_eval_windows(doc_indices, offs, seq_len, max_windows_per_doc)
+    my_wins = all_wins[rank::world]
+    act_dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    W_eval = head_w.detach().to(device=device, dtype=act_dtype).contiguous()
+    pb_lens_t = torch.as_tensor(pb_lens, dtype=torch.float32, device=device)
+
+    with M.eager_blocks():
+        for wi, (w_lo, w_hi, sf) in enumerate(my_wins):
+            if calib_deadline is not None and wi > 0 and time.perf_counter() >= calib_deadline:
+                break
+            seg_len = w_hi - w_lo
+            ids_np = np.array(toks[w_lo:w_hi], dtype=np.int64, copy=True)
+            cat_np = np.array(cats[w_lo:w_hi], dtype=np.uint8, copy=True)
+            ids_t = torch.from_numpy(ids_np).to(device=device, dtype=torch.long)
+            tgt = ids_t[sf:seg_len]
+            cat_tgt = torch.from_numpy(cat_np[sf:seg_len]).to(device=device)
+            is_valid = ids_t[sf - 1:seg_len - 1] != eos_id
+            is_args = is_valid & ((cat_tgt == 6) | (cat_tgt == 7))
+            arg_idx = torch.nonzero(is_args, as_tuple=False).squeeze(-1)
+            if arg_idx.numel() == 0:
+                continue
+
+            cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
+            h = model.hidden(ids_t, cu, mx, num_passes=num_passes)
+            h_arg = h[arg_idx + (sf - 1)]
+            tgt_arg = tgt[arg_idx]
+            args_bytes += float(pb_lens_t[tgt_arg].sum().item())
+            args_toks += int(tgt_arg.numel())
+
+            n_a = int(tgt_arg.numel())
+            for ci in range(0, n_a, ce_chunk):
+                cj = min(n_a, ci + ce_chunk)
+                logits = F.linear(h_arg[ci:cj].to(act_dtype), W_eval).float()
+                tc = tgt_arg[ci:cj]
+                for gi, it in enumerate(inv_temps):
+                    sc = logits * it if it != 1.0 else logits
+                    arg_nlls[gi] += float(F.cross_entropy(sc, tc, reduction="sum").item())
+
+    vec = np.zeros(G + 2, dtype=np.float64)
+    vec[:G] = arg_nlls
+    vec[G] = args_bytes
+    vec[G + 1] = float(args_toks)
+    vec_t = torch.from_numpy(vec).to(device=device, dtype=torch.float64)
+    if use_ddp:
+        dist.all_reduce(vec_t, op=dist.ReduceOp.SUM)
+    if was_training:
+        model.train()
+
+    vec_out = vec_t.cpu().numpy()
+    tot_nlls = vec_out[:G]
+    tot_bytes = float(vec_out[G])
+    tot_toks = int(round(float(vec_out[G + 1])))
+    ln2 = math.log(2.0)
+    if tot_bytes <= 0.0 or tot_toks < 500:
+        bpb_1 = (float(tot_nlls[idx_1]) / (ln2 * max(1.0, tot_bytes))) if tot_bytes > 0.0 else float("nan")
+        return {
+            "inv_temp": 1.0,
+            "folded": False,
+            "bpb_1": bpb_1,
+            "best_bpb": bpb_1,
+            "args_toks": tot_toks,
+        }
+    bpbs = tot_nlls / (ln2 * tot_bytes)
+    bpb_1 = float(bpbs[idx_1])
+    best_gi = int(np.argmin(bpbs))
+    best_bpb = float(bpbs[best_gi])
+    best_it = float(inv_temps[best_gi])
+    if best_it != 1.0 and math.isfinite(best_bpb) and (best_bpb + 1.5e-4 < bpb_1):
+        return {
+            "inv_temp": best_it,
+            "folded": True,
+            "bpb_1": bpb_1,
+            "best_bpb": best_bpb,
+            "args_toks": tot_toks,
+        }
+    return {
+        "inv_temp": 1.0,
+        "folded": False,
+        "bpb_1": bpb_1,
+        "best_bpb": bpb_1,
+        "args_toks": tot_toks,
+    }
 
 
 def _average_state_dicts(
@@ -651,7 +783,7 @@ def parse_args():
     p.add_argument("--fit_docs", type=int, default=2500)
     p.add_argument("--fit_max_mb", type=float, default=42.0)
     p.add_argument("--retok_max_s", type=float, default=180.0)
-    p.add_argument("--meta_timeout_s", type=float, default=180.0)
+    p.add_argument("--meta_timeout_s", type=float, default=360.0)
     p.add_argument("--max_docs", type=int, default=0, help="Debug cap on retokenized docs (0 = full corpus)")
     p.add_argument("--val_docs", type=int, default=32)
     p.add_argument("--val_max_windows", type=int, default=0, help="Debug cap on eval windows/doc (0 = full doc)")
@@ -684,7 +816,10 @@ def main():
 
     if use_ddp:
         backend = "nccl" if device.type == "cuda" else "gloo"
-        dist.init_process_group(backend=backend, rank=rank, world_size=world)
+        pg_kw = {"backend": backend, "rank": rank, "world_size": world, "timeout": datetime.timedelta(minutes=30)}
+        if device.type == "cuda":
+            pg_kw["device_id"] = device
+        dist.init_process_group(**pg_kw)
 
     train_dir = os.path.join(args.data, "train") if os.path.isdir(os.path.join(args.data, "train")) else args.data
     out_dir = args.out
@@ -1172,14 +1307,16 @@ def main():
 
             loss.backward()
 
-            # WSD learning-rate schedule + ShardedInklingMuonH step
+            # WSD learning-rate schedule + SWA-annealed embedding weight decay + ShardedInklingMuonH step
             lr_mult = _lr_schedule(progress, args.warmup_frac, args.cooldown_frac, args.anneal_min)
+            wd_emb_scale = max(0.0, 1.0 - progress / max(1e-6, float(args.swa_start_frac)))
             opt.step(
                 lr_muon=args.lr_muon * lr_mult,
                 lr_adam=args.lr_adam * lr_mult,
                 head_works=head_works,
                 lr_head=args.lr_head * lr_mult,
                 ce_ws=ce_ws,
+                wd_emb_scale=wd_emb_scale,
             )
 
             step += 1
@@ -1291,6 +1428,7 @@ def main():
         loop_pass_probe = {}
 
         best_eval_passes = int(args.eval_passes)
+        best_inv_temp = 1.0
         if val_docs:
             n_cands = len(candidates) if rank == 0 else 0
             if use_ddp:
@@ -1333,9 +1471,14 @@ def main():
                 if use_ddp:
                     for p in eval_m.parameters():
                         dist.broadcast(p.data, src=0)
+                skip_default_pass = math.isfinite(best_bpb) if rank == 0 else False
+                if use_ddp:
+                    sk_t = torch.tensor([1 if skip_default_pass else 0], dtype=torch.int32, device=device)
+                    dist.broadcast(sk_t, src=0)
+                    skip_default_pass = bool(sk_t.item())
                 has_real_args_bpb = False
                 for p_try in (2, 3, 4):
-                    if p_try == int(args.eval_passes) and math.isfinite(best_bpb):
+                    if p_try == int(args.eval_passes) and skip_default_pass:
                         if rank == 0:
                             loop_pass_probe[str(p_try)] = round(best_bpb, 6)
                         continue
@@ -1368,12 +1511,45 @@ def main():
                         flush=True,
                     )
 
+                if use_ddp:
+                    ep_t = torch.tensor([int(best_eval_passes)], dtype=torch.int32, device=device)
+                    dist.broadcast(ep_t, src=0)
+                    best_eval_passes = int(ep_t.item())
+
+                # Zero-FLOP unseen-repo `lm_head.weight` inverse-temperature folding (`0.0ms` scoring cost)
+                t_tc0 = time.perf_counter()
+                tc_deadline = t_wall0 + float(args.budget) - 8.0
+                tc_res = calibrate_single_member_inv_temp(
+                    eval_m, eval_m.lm_head.weight, val_docs, offs, toks, cats, ctok.pb_lens,
+                    ctok.eos_id, args.seq_len, device, rank, world, use_ddp, ce_chunk, args.val_max_windows,
+                    num_passes=int(best_eval_passes), calib_deadline=tc_deadline,
+                )
+                if rank == 0:
+                    best_inv_temp = float(tc_res["inv_temp"])
+                    if tc_res["folded"] and best_sd is not None and "lm_head.weight" in best_sd:
+                        best_sd = dict(best_sd)
+                        w_h = best_sd["lm_head.weight"]
+                        best_sd["lm_head.weight"] = (w_h.float() * best_inv_temp).to(dtype=w_h.dtype)
+                        best_bpb = float(tc_res["best_bpb"])
+                    print(
+                        f"[temp-calib] inv_temp={best_inv_temp:.3f} folded={tc_res['folded']} "
+                        f"bpb_1={tc_res['bpb_1']:.5f} best_bpb={tc_res['best_bpb']:.5f} "
+                        f"toks={tc_res['args_toks']} ({time.perf_counter() - t_tc0:.2f}s)",
+                        flush=True,
+                    )
+
                 del eval_m
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
         if rank == 0:
-            save_cfg = dict(cfg, use_surface_emb=False, use_mtp2=False, eval_num_passes=int(best_eval_passes))
+            save_cfg = dict(
+                cfg,
+                use_surface_emb=False,
+                use_mtp2=False,
+                eval_num_passes=int(best_eval_passes),
+                folded_inv_temp=round(float(best_inv_temp), 4),
+            )
             _atomic_json_save(save_cfg, os.path.join(out_dir, "config.json"))
             _atomic_torch_save(best_sd, os.path.join(out_dir, "weights.pt"))
             summary = {
@@ -1382,6 +1558,7 @@ def main():
                 "wall_s": round(time.perf_counter() - t_wall0, 2),
                 "best_swa": best_name,
                 "best_val_res1_args_bpb": round(best_bpb, 6) if math.isfinite(best_bpb) else None,
+                "folded_inv_temp": round(float(best_inv_temp), 4),
                 "swa_results": swa_results,
                 "loop_pass_probe": loop_pass_probe,
                 "swa_steps": swa_steps,
