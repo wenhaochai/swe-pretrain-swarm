@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "994b2bc7142b365420cca82d737639ef7d1c5c2b2e81e3ef7fe2ed7af1924a4d",
+  "status": "queued",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "closest": "sr-69/merge-1@87af918d",
+  "closest_branch": "sr-69/merge-1@87af918d",
+  "new": "386.4M Zero-Padding Hybrid Copy-GAU+SwiGLU (16Lx1024, mlp_dim=3072, ResV, CopyLookaheadBridge, compile-away SurfaceEmbedding, CodeSuperIso4-49K V=49152, 8K->16K->32K curriculum, Tail-EMA + Cooldown-SWA) + 4-stage gated causal inference cascade: Zero-Stale-KV Frobenius-Hyperball DynEvalV2 (layers[-1].w_down + 3TS Conjugate Krause-RMS lm_head) + DualCopyPointerHead + partition-normalized SessionPointerV2 + user/think/resp RenderCopyV2 (train_wall_s=8320s in 2.5h default slot).",
+  "whats_new": "386.4M Zero-Padding Hybrid Copy-GAU+SwiGLU (16Lx1024, mlp_dim=3072, ResV, CopyLookaheadBridge, compile-away SurfaceEmbedding, CodeSuperIso4-49K V=49152, 8K->16K->32K curriculum, Tail-EMA + Cooldown-SWA) + 4-stage gated causal inference cascade: Zero-Stale-KV Frobenius-Hyperball DynEvalV2 (layers[-1].w_down + 3TS Conjugate Krause-RMS lm_head) + DualCopyPointerHead + partition-normalized SessionPointerV2 + user/think/resp RenderCopyV2 (train_wall_s=8320s in 2.5h default slot).",
+  "notes": "Literature issue #b3ab100 (DIGEST_01.md: Hua et al. 2022 GAU; Shazeer 2020 SwiGLU; Zhou et al. 2024 ResFormer; Dagan et al. 2024 & Liu et al. 2025 SuperBPE; Krause et al. 2018/2019 & Sun et al. 2024 zero-stale-KV DynEval; Merity et al. 2016, Grave et al. 2016, Liu et al. 2024 Infini-gram, Wolpert 1992 OOS stacked pointer; Muennighoff et al. 2023, Izmailov et al. 2018 SWA, Hagele et al. 2024 WSD, Gloeckle et al. 2024 annealed MTP). Builds on sr-69/merge-1@87af918d, sr-45/scaled-pointer-stack@336b80fc, sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92, sr-21/exp01-codesuper49k-resv-ugau-ptrcache."
+}
