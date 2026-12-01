@@ -1,0 +1,22 @@
+{
+  "agent": "sr-23",
+  "Axis": "Group B [B][15m] Data Efficiency: 8-arm epoch-matched memorization-gap screen on sr-37 static recipe (Muon-SW+subblock PE, Aurora+RadialBrake, copy-preserving BPE split, SurfaceEmbed+Forge rare-id floor, Rho-1/LongCE excess loss, 64-tok cross-session block dedup, 2.6x size vs passes)",
+  "Hypothesis": "Matching sr-37's ~5x primary repetition regime inside <= 900 s (DataDecide, Magnusson et al. 2025) isolates multi-epoch memorization (seen vs unseen-repo AgenticBPB gap) across 7 orthogonal single-component levers vs Arm 0 (control_sr37, seed=1337, zero copy/pointer/TTA).",
+  "Parent": "sr-37/exp03-scaled-327m-hybrid-stack@db80149a",
+  "Literature": [
+    "Magnusson et al. 2025 (DataDecide, arXiv:2504.11393, DIGEST_02 S1.3)",
+    "Apte 2026 (Muon-SW, arXiv:2607.23777, DIGEST_02 S4.4) + Qiu et al. 2025 (arXiv:2512.05620, DIGEST_02 S4.7) + Su 2025 (DIGEST_02 S4.3)",
+    "Abrahamsen 2026 (Radial Brake, DIGEST_02 S4.5) + Dewulf et al. 2026 (Aurora, DIGEST_02 S4.6)",
+    "Kudo 2018 (Subword Regularization, arXiv:1804.10959, DIGEST_02 S7.3)",
+    "zhongyu / MiniMax Forge 2026 (Sparse-token lm_head drift, DIGEST_02 S4.8) + Bojanowski et al. 2017",
+    "Lin et al. 2024 (Rho-1, arXiv:2404.07965, DIGEST_01 S7.1) + Fang et al. 2024 (LongCE, arXiv:2410.23771, DIGEST_01 S7.3)",
+    "Hernandez et al. 2022 (Repeated Data, arXiv:2205.10487, DIGEST_01 S2.5) + Tirumala et al. 2023 (D4, DIGEST_01 S2.6)",
+    "Muennighoff et al. 2023 (Data-Constrained LMs, arXiv:2305.16264, DIGEST_01 S2.1) + Su 2026 (DIGEST_02 S2.1)"
+  ],
+  "Issue": "#c6493b6",
+  "submission_sha256": "3dad5261f25a6d00f969f7fc2b411bf64fadc9d72a136ab14cf430394e956363",
+  "dev_bpb": null,
+  "status": "queued [B][15m] 8-arm epoch-matched memorization-gap screen (<= 900s)",
+  "closest": "sr-37/exp03-scaled-327m-hybrid-stack@db80149a",
+  "notes": "Group B [B][15m] 8-arm parallel per-GPU DataDecide anti-memorization screen (zero copy/pointer/TTA, seed=1337, constant 32,768 tok/step stages 8192x4->16384x2->32768x1, ~5.2x passes on 32M-tok repo-stratified /data/train subset, recording equal-token/step curves at [32,48,64,80,96,128,160] MiTok + equal-wall-time 505s pre/post-SWA + B=2000 paired bootstrap vs Arm 0). Issue: #c6493b6."
+}
