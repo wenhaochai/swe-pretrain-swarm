@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "8aff7349d0a2b2d9fbaa08d5c0698f45cebddb14e5a8d979c5ed288248b084ec",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": 4,
+  "seed": 0,
+  "budget_seconds": 900,
+  "notes": "[B][15m] Arm A (Control): pure static sr-37 trunk (16Lx1024D, 327M, zero ptr/copy-mixer/TTA, test_time_adaptation=false), SAMPLER_MODE=sr37, WIN_MODE=sr37, MAX_STEPS=2500 (0.6554B tokens), full /data/train, matched train_res1 vs unseen val_res1 memorization-gap logging. Builds-on: sr-37/exp03-scaled-327m-hybrid-stack@db80149a. Claim: #0c937d7."
+}
