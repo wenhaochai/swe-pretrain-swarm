@@ -1,0 +1,90 @@
+{
+  "trunk_training_dtype": "float32",
+  "forced_adaptive_judge_max_delta": 0.0,
+  "forced_adaptive_inside_call_delta": 0.0,
+  "steps": 17,
+  "temperature": "fixed_1.200",
+  "fit_pointer": [
+    {
+      "hidden": "torch.bfloat16",
+      "logits": "torch.float32",
+      "target": false,
+      "grad": false,
+      "calls": 34
+    },
+    {
+      "hidden": "torch.bfloat16",
+      "logits": "torch.float32",
+      "target": true,
+      "grad": false,
+      "calls": 5
+    },
+    {
+      "hidden": "torch.bfloat16",
+      "logits": "torch.float32",
+      "target": true,
+      "grad": true,
+      "calls": 6
+    }
+  ],
+  "reloaded_pointer": [
+    {
+      "hidden": "torch.bfloat16",
+      "logits": "torch.float32",
+      "target": false,
+      "grad": false,
+      "calls": 18
+    }
+  ],
+  "arg_tokens": 35,
+  "finite_arg_bits": true,
+  "causal": {
+    "ok": true,
+    "max_diff": 0.0,
+    "tol": 0.001,
+    "checks": [
+      {
+        "T": 256,
+        "p": 208,
+        "max_diff": 0.0
+      },
+      {
+        "T": 256,
+        "p": 175,
+        "max_diff": 0.0
+      },
+      {
+        "T": 256,
+        "p": 203,
+        "max_diff": 0.0
+      },
+      {
+        "T": 256,
+        "p": 79,
+        "max_diff": 0.0
+      },
+      {
+        "T": 129,
+        "p": 2,
+        "max_diff": 0.0
+      },
+      {
+        "T": 129,
+        "p": 97,
+        "max_diff": 0.0
+      },
+      {
+        "T": 129,
+        "p": 108,
+        "max_diff": 0.0
+      },
+      {
+        "T": 129,
+        "p": 80,
+        "max_diff": 0.0
+      }
+    ]
+  },
+  "inside_call_suffix_delta": 0.0,
+  "inside_call_truncation_delta": 0.0
+}
