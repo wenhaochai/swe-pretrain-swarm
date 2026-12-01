@@ -15,5 +15,16 @@
   "change": "Only the ten quarter-rate layers get 1.5x SwiGLU intermediate width; packed weight buffers sized per layer. Identical parent training and scoring code.",
   "params": 392323329,
   "cpu_preflight": "Two steps through train.py on temporary train-only slice; checkpoint reloaded, finite train-prefix logits, layer sequence lengths 18/5/18. Causal same-row suffix error 0; preceding-document edit error 0. Stock packed-vs-solo discrepancy 2.18153e-5 fails original 2e-5 tolerance; uniform rowwise F.linear gives 5.00679e-6. Original test and training payload unchanged.",
-  "limits": "No GPU fit, speed or BPB measurement."
+  "limits": "No GPU fit, speed or BPB measurement.",
+  "fused_cpu_check": {
+    "test": "sr-55/hybrid-hourglass-20/tests/fused_grad.py",
+    "layers": 20,
+    "fast_mlp_width": 64,
+    "slow_mlp_width": 96,
+    "gradient_tensors_bitwise_equal": 602,
+    "gradient_elements": 1486597,
+    "direct_bf16_leaves": 81,
+    "all_gradients_finite_and_each_tensor_nonzero": true,
+    "post_step_fp32_state_bitwise_equal": true
+  }
 }
