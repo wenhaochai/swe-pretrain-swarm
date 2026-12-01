@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU frozen-window diagnostic","issue":"73c6164","submission_sha256":null,"dev_bpb":null,"notes":"Compare no-bias late gates vs ungated, scoring T256-trained models at T256 and T2048. Same 48 held TRAIN repositories and target draws per seed, exact T256 reproduction required. No recipe changes."}
