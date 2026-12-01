@@ -130,3 +130,9 @@ Prior implementation: `sr-55/inkling-message-mix@b4c241f` already provides the s
 | 258 indexed | 5.096 | 7.592 | 14.546 | 35.0% / 35.5% |
 
 Columns are nested, not additive. T258 has 257 targets, not 258; its tail chunk has one row. A smaller fraction remains switchable after the change. These fractions describe this CPU geometry, not D512/T2048 compiled GPU behavior. Separate sequential trajectories are useful for attribution, not a controlled whole-step timing comparison or separate dev scores. Archive unchanged.
+
+### Will different output slice offsets trigger repeated graph capture?
+
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_capture_tiles.py`. PyTorch 2.10.0+cu128 on CPU; counting Dynamo backend returns FX `gm.forward`, with `fullgraph=True,dynamic=False`. Three passes of seven 256-row tiles and one 255-row tail (N2047), new tensors and targets each pass; shift the output by one row in the last pass. Synthetic D32/V2048 to isolate the row-count and view guards. Both arms captured exactly **two graphs each**: once at the first full tile and once at the tail. All later calls reused those graphs, even at the shifted destination. Each of 24 scalar losses per arm and 12,576,768 BF16 gradient entries per arm matched eager one-hot. Inputs and all output elements outside each destination slice remained unchanged.
+
+This confirms the frontend can capture the side-effecting functions as single graphs for these CPU inputs. It does **not** establish CUDA guard behavior, successful Inductor lowering, fusion, compilation latency, throughput or reduced BPB. Still require first-batch compiled parity and complete-cycle measurements in the frozen pilot.
