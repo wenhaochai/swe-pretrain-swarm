@@ -18,11 +18,11 @@ import pilot
 
 
 @torch.no_grad()
-def evaluate(net,tok,confirm):
+def evaluate(net,tok,confirm,*,cap=1024):
     bits=[]
     for ids,mask,_ in confirm:
         total=0.;seen=0
-        for lo,hi,start,pre in pilot.bpb.plan(len(ids),1023,tok.bos_id,ids[0]):
+        for lo,hi,start,pre in pilot.bpb.plan(len(ids),cap-1,tok.bos_id,ids[0]):
             first=max(start,lo+1-int(pre));j=np.flatnonzero(mask[first:hi])+first
             if not len(j):continue
             x=torch.tensor(([tok.bos_id] if pre else [])+ids[lo:hi]);p=j-lo+int(pre)-1
