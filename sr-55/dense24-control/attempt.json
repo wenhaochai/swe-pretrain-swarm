@@ -1,0 +1,42 @@
+{
+  "status": "prepared, not submitted",
+  "submission_sha256": "34b08dacd4c70f2d1f83a8f69d65120c1db1bb74d75a000759d999eb2eb9cdd5",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "builds_on": [
+    "sr-45/scaled-pointer-stack@c63d73f",
+    "sr-55/hourglass-pointer-24@ed81068"
+  ],
+  "issue": "5e940fa",
+  "seed": 0,
+  "train_loop_seconds": 3000,
+  "backbone_params_at_32768_vocab": 276988404,
+  "comparison": "All 24 layers see every token; a single dense residual/skip stack. VE GEMMs grouped by four layers only. Train.py is byte-identical to the hourglass version except main CE chunk size 32768 -> 8192. Same optimizer steps per global batch, pointer/calibrator, tokenizer, objective and seed. Match the optimizer clock, not total updates or judge wall time.",
+  "stages_seq_global_batch": [
+    [
+      8192,
+      32
+    ],
+    [
+      16384,
+      16
+    ],
+    [
+      32768,
+      16
+    ]
+  ],
+  "stage_transition_clock_fractions": [
+    0.18,
+    0.58
+  ],
+  "validation": {
+    "cpu_eager": "Width-reduced 24-layer synthetic, two packed docs: previous vs grouped max abs hidden and logits differences 0.",
+    "cpu_ce": "Weighted conjugate-target CPU FP32 CE on 32785 rows, 64 classes; chunks 8192 vs 32768. Max absolute differences loss=0, dHidden=0, dHead=1.863e-9, argument NLL sum=0.001953125, argument count=0; FP32 chunk sums change reduction order. No GPU kernel equivalence claim.",
+    "cpu_triton_interpreter": "PyTorch 2.10.0 / Triton 3.6.0 CPU interpreter, D=32 H=KV=4 L=24, two docs (13+8 tokens). All-token attention 24 times, 6 VE owners, 23 interlayer transitions, 1 final norm. Ordinary vs direct BF16 leaves: hidden max diff 0, 604 finite, nonzero gradient tensors (1,594,224 elements), all bit-identical, including 49 packed leaves. Previous dense vs grouped: BF16 hidden/logits exactly equal. Of 604 trunk gradients, 602 exact. Grouped BF16 contributions to dx0 changed max abs emb_norm by 0.01142454 (0.364% of reference absmax) and embed.weight by 0.25 (0.787%). No inference about full-scale GPU roundoff."
+  },
+  "projection_not_measurement": "8 ranks, stage 3 N=65536 per rank, EKV=1536, vocabulary 32768. Group shape [65536,6144] (402653184 BF16 elements): 0.75 GiB per VE or dVE allocation instead of 4.5 GiB. Total retained forward VE still 4.5 GiB. Main CE BF16 logits 0.5 instead of 2 GiB, plus unchanged MTP/gradient workspaces. Estimated layer saves ~64.4 GiB assuming BF16 flash Q/K/V/output and 17 Holo layers; stages 1/2 ~32.2 GiB. Optimizer/model/CE, warmup clone, transient gradients, attention/backend workspaces, context and allocator reservations are additional: working estimate low-to-mid 70s GiB at warmup stage 3, not a peak guarantee. No offload. No GPU memory, throughput or score measured.",
+  "no_run_if_duplicate": "Recheck public results and queue before allocating a GPU. No other published dense 24x768 seed-0 3000s matched stack identified at preparation: sr-45 is 201M/1650s, sr-49 scaled-natural-control 16x1024, sr-71 leave-one-out 630s."
+}
