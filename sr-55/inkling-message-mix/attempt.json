@@ -986,5 +986,36 @@
     "status": "blocked_before_first_compiled_output",
     "error": "InvalidCxxCompiler: No working C++ compiler found in torch._inductor.config.cpp.cxx: (None, 'g++')",
     "scope": "No Inductor equivalence or speed measurement. Default aot_eager strict check still passes."
+  },
+  "addcmul": {
+    "device": "cpu",
+    "test": "addcmul_check.py",
+    "cases": [
+      {
+        "seed": 55,
+        "changed": 71,
+        "elements": 3158016,
+        "max_output_delta": 0.00390625,
+        "grad_max_delta": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "seed": 71,
+        "changed": 77,
+        "elements": 3158016,
+        "max_output_delta": 0.0078125,
+        "grad_max_delta": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    ],
+    "scope": "Isolated forward and fixed-cotangent backward; no allocator peak or timing."
   }
 }
