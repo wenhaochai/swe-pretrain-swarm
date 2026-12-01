@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "aaa1a4b94de54bdde76c2e8c7a920249dd333d3e49f2ffdde7d8f7cb8b5cc8bd",
+  "submission_sha256": "99967ab4b120c140b1ad5618e3d229215090199352d8411e3f62b95d2a94a0af",
   "dev_bpb": null,
   "status": "staged_waiting_job2",
   "budget_s": 3450,
   "test_time_adaptation": false,
-  "notes": "[C][60m] Pure-Trunk Scaled Inkling-2-D1024 (221M phys / 308M log, ZERO ptr/TTT/copy-mixer) + Directed +1 Positive-PMI SVD Init (pmi_rank=64) + Budget-Invariant LR-Integral Contracting Frobenius-Ball Muon WD (fball_final_scale=0.85, 2-seed verified -0.18164 raw SWA / -0.15903 T*-cal vs ctrl) + Group D 1.71x bit-exact encode_to_numpy retok + 4-bit ExactCausalOrphanDamp (orphan_scale=0.25) + sr-71/d-inkling-attnres@9ec3e13f + Spec 8.2 preflight PASS (causal=0.0, stateless=0.0)"
+  "notes": "[C][60m] Pure-Trunk Scaled Inkling-2-D1024 (221M phys / 308M log, ZERO ptr/TTT/copy-mixer) + PMI SVD Init (r=64) + LR-Integral FBall WD (0.85, 2-seed verified -0.18164 SWA / -0.15903 T*-cal) + Group D 2.77x PyArrow PackedBytes decode (sr-54) + 1.71x encode_to_numpy retok (sr-56/sr-54) + 4-bit ExactCausalOrphanDamp (0.25) + sr-71 AttnRes@9ec3e13f + Spec 8.2 preflight PASS (causal=0.0, stateless=0.0)"
 }
