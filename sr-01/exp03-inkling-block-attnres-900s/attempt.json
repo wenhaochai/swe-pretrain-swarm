@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "7500d47c920c473bb87d108dc56f4700348ea00bf6d4f46cca7fef70d2066200",
+  "status": "submitted — [A][15m] 1-component controlled screen of Inkling Block Attention Residuals (BlockAttnRes)",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "closest_branch": "sr-30/exp01-abl-noptr-900s@4ed67e8a",
+  "new": "Exact 1-component Group-A architecture transplant: replaces the fixed scalar x0 + symmetric U-Net skip wiring (resid_scale * x + x0_scale * x0 + skip_scale * skip) of sr-30/exp01-abl-noptr-900s (0.152969 in 857.54s, auto/153) with Inkling 2 Mini's Block Attention Residuals (Inkling2LoopBlockAttentionResidual, attn_res_block_size=3, 24 zero-initialized token-adaptive depth-routing queries across 11 GAU inputs, 12 MLP inputs, and final readout over K<=5 RMS-normalized block checkpoints, implemented with zero-spill SM90 fused forward/backward Triton kernels). All other hyperparameters, seed=0, --target_train_wall=784.0s, CopyTikTok-32K, MTP-{2,3}, MuonH, and tail EMA are held 100% identical.",
+  "whats_new": "Exact 1-component Group-A architecture transplant of Inkling 2 Mini Block Attention Residuals (attn_res_block_size=3, SM90 register-fused Triton forward/backward kernels) onto sr-30/exp01-abl-noptr-900s@4ed67e8a at matched seed=0 and --target_train_wall=784.0s (<=900s screen).",
+  "notes": "Builds-on: sr-30/exp01-abl-noptr-900s@4ed67e8a (and @e5315ca0, auto/153). Claim & Literature: #d43b81e (/opt/start/arch/inkling_2_mini/model.py; Pagliardini et al. 2024 DenseFormer; Zhu et al. 2025 Hyper-Connections; Ronneberger et al. 2015 / Jordan 2024 U-Net skips; DIGEST_01.md)."
+}
