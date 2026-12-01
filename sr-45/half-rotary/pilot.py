@@ -29,7 +29,8 @@ def tables(half,context=256):
 
 def dataset(context=256,*,seed=409,crop_seed=301,exclude_seed=None,audit=None):
     src=Path('/data');off=np.load(src/'train/offsets.npy');raw=np.memmap(src/'train/tokens.bin',dtype=np.uint32,mode='r');dec=SourceDecoder(str(src/'tokenizer/tokenizer.json'))
-    meta,_,err=AsyncMetadataScanner(str(src/'train'),len(off),180).join();assert err is None
+    meta,elapsed,err=AsyncMetadataScanner(str(src/'train'),len(off),900).join()
+    if err is not None:raise RuntimeError(f'TRAIN metadata scan failed after {elapsed:.1f}s: {err}')
     source=np.arange(len(off));forbidden=set()
     if exclude_seed is not None:
         old,_,_,_=select(off,meta,exclude_seed);forbidden={meta[1][i] for i in old}
