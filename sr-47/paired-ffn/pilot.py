@@ -1,5 +1,6 @@
 """Paired CPU screen on an existing train-only miniature fixture; not a submission."""
 import argparse
+from collections import deque
 import importlib.util
 import json
 import sys
@@ -24,6 +25,7 @@ def main():
     p.add_argument('--panel', choices=['eval', 'full-eval'], default='eval')
     p.add_argument('--updates', type=int, default=80)
     p.add_argument('--shared-width', type=int, choices=[128, 256], default=128)
+    p.add_argument('--seconds', type=float, default=None)
     args = p.parse_args()
     if args.updates < 8:
         p.error('need at least eight updates for SWA')
@@ -89,24 +91,32 @@ def main():
 
             start = time.perf_counter()
             avg = {}
+            tail = deque(maxlen=8)
             for step, batch in enumerate(batches):
                 h = hidden(batch[:, :T])
                 loss = F.cross_entropy(net.lm_head(h), batch[:, 1:T+1].reshape(-1))
                 loss += .15 * F.cross_entropy(mtp(h), batch[:, 2:].reshape(-1))
                 opt.zero_grad(); loss.backward(); opt.step()
-                if step >= args.updates - 8:
+                if args.seconds is not None:
+                    tail.append({n: w.detach().clone() for n, w in net.named_parameters()})
+                    if time.perf_counter() - start >= args.seconds:
+                        break
+                elif step >= args.updates - 8:
                     for n, w in net.named_parameters():
                         if n not in avg:
                             avg[n] = w.detach().clone()
                         else:
                             avg[n].add_(w.detach())
             seconds = time.perf_counter() - start
+            if args.seconds is not None:
+                assert seconds >= args.seconds and len(tail) == 8
+                avg = {n: torch.stack([snap[n] for snap in tail]).sum(0) for n in tail[0]}
             with torch.no_grad():
                 for n, w in net.named_parameters():
                     w.copy_(avg[n] / 8)
                 bits = sum(np.nansum(bpb.token_bits(Runner(), ids, 'cpu')[mask]) for ids, mask, _ in panel)
             nbytes = sum(n for _, _, n in panel)
-            print(json.dumps(dict(seed=seed, shared=shared, updates=args.updates, positions=args.updates*2*T,
+            print(json.dumps(dict(seed=seed, shared=shared, updates=step+1, positions=(step+1)*2*T,
                                   width=width, scoring_params=sum(w.numel() for w in net.parameters()),
                                   optimizer_loop_seconds=seconds, bytes_args=nbytes, bpb=bits/nbytes)), flush=True)
 
