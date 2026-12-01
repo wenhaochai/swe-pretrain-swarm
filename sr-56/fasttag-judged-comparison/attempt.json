@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; offline receipt comparison only",
+  "notes": "Builds-on: sr-56/fasttag-900@ce8d0e0b and sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159. Preregistered #8cb8490. No candidate receipt or score; frozen archive unchanged."
+}

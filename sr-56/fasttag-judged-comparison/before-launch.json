@@ -1,0 +1,18 @@
+{
+  "parent": {
+    "receipt": "nanotb/109",
+    "state": "comparable",
+    "errors": [],
+    "unknown": [],
+    "stateless_check": "not separately recorded",
+    "metrics": {
+      "total_seconds": 876.0636010149028,
+      "train_wall_seconds": 795.0654412258882,
+      "score_seconds": 80.99164046603255,
+      "dev_bpb_tool_args": 0.15159300289578084,
+      "steps": 3354
+    }
+  },
+  "old_exact_receipts": 0,
+  "fasttag_comparison": "awaiting actual launch identity"
+}
