@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "3038101750f5ee87581189e6cecda57ee5bc53eaa5cab9b5fbe8f00fef54e607",
+  "builds_on": "sr-45/compact-trigrams@196c0e9",
+  "literature_issue": "215280b",
+  "status": "cpu_coverage_and_fitted_comparison_no_gpu",
+  "new": "From 20 unigram occurrences, keep the newest five, prefer different continuation IDs among the older entries, then backfill most recent duplicates to ten. Trigram histories, shortlist K=12, and residual are unchanged.",
+  "coverage": "Plain10, plain20, diverse: 80152/80813/80692 hits on 95384 long TRAIN argument targets. +661 and +540 vs plain10; both improved all 16 sessions. Diverse retained 81.7% of net gain. Pooled CPU extraction on 42 windows: 9.413/11.116/10.472 seconds respectively. Synthetic prefix cuts, rare continuation and EOS checks passed.",
+  "likelihood": "On the separate seed-173 miniature 1024-context fixture, three matched residual fit starts on one frozen trunk/pointer, 55024 confirmation bytes: diverse vs plain10 delta -0.000249/-0.000139/-0.000090 BPB; plain20 vs plain10 -0.000949/-0.000651/-0.000751. Prior plain10 session losses reproduced exactly. Each session-bootstrap interval vs plain10 includes zero. Diverse passes the directional gate, but plain20 is the stronger quality candidate to independently replicate. Not official dev or H100 timing.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
