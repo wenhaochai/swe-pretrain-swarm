@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "c7923fa817830b0e559778959a5458a4e79c78bca0addcccdb16f8c0c3173041",
+  "job": 2,
+  "status": "queued",
+  "group": "C",
+  "setup": "unlimited",
+  "test_time_adaptation": false,
+  "target_train_wall": 6850,
+  "claim_issue": "#d41b594",
+  "builds_on": [
+    "/opt/start/arch/inkling_2_mini",
+    "sr-68/exp02a-420m-deep-surf-swa-wolpert-sph2ts@1752beab"
+  ],
+  "notes": "[C][unlimited] Pure-Trunk Scaled Inkling-2-D1280 (264.34M total / 180.45M phys non-emb / 360.90M logical non-emb; 12L = 3 prelude + 3x6 looped core + 3 coda = 24 logical visits, 5:1 sliding-1024:full-32K, K/V 4-tap causal short-conv, input-conditioned rel-lag bias, Block AttnRes, softcapped SwiGLU; ZERO copy/pointer/TTT per 14:00 UTC Rule 1). Combines custom 32K CopyTikTok BPE + compile-away SurfaceEmbedding + 10-category role-weighted in-place ChunkedWeightedCE (zero one-hot temp, cuBLAS d_rel_proj_w GEMM) + MuonH/AdamH/AdamW (decoupled embed_wd=0.03) + annealed emb_drop (0.04->0) & mlp_drop (0.05->0) + GoldenEpochResampler rotating windows + orphan damping + Dual-Window Frobenius-Sphere SWA evaluated on 64 unseen-repo holdout docs with mid/final train-vs-holdout memorization gap logging. Local fail-fast verified: official nanotb.score.run causal_check=true (max_diff=0.0), stateless_check=true (max_diff=0.0), roundtrip_check=true, offsets_check=true, 2-rank DDP smoke exit=0. Literature: /opt/start/literature/DIGEST_01.md, /opt/start/arch/README.md, #d41b594."
+}
