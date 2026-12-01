@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "38f8095c195c54e8efe348b40d5e488cee7445761906241c04b2ff4cf3e0ff72",
+  "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": false,
+  "status": "prepared; not submitted",
+  "closest": "sr-46/canonical-pointer@c906167",
+  "notes": "Three of four batches are independently sampled short retrieval-conditioned call tapes; the fourth is natural. At scoring mix the same trunk in full and call-local views, calibrated on reserved train documents. Prefix retrieval is fixed at the opening tag. CPU perturbation checks pass."
+}
