@@ -43,3 +43,18 @@ Run `python -I -B check_scratch_ddp.py "$PILOT_DIR"` with `sr-53/inkling-ce-pilo
 | Mixed BAAB | 0.223 | 0.241 |
 
 Median paired indexed/scratch step-time ratio **1.080**, with scratch faster on **15/16** matched steps. The all-indexed control also favored the scratch label slightly. This is one timed cycle per trajectory, not 16 independent runs. Unlike the small V2048 SGD diagnostic, this geometry shows an eager complete-step benefit. Absolute CPU rates differ substantially from the earlier one-hot/indexed replay; do not chain those rates or infer CUDA or end-to-end dev performance. No GPU archive change.
+
+### Full-width gradient projections: measure more than the CE kernel
+
+`check_head_grads.py "$PILOT_DIR" ARM` with the CPU flags above, `ARM=reference indexed scratch scratch indexed reference` in fresh processes. Pinned pilot `d5ae274`. Synthetic BF16 D512 hidden and V128256 head; alternate N256 and N255 three times (the shapes at T2048 with 2047 targets), with uniform weights and global scale 1/2047. Report median of the last two visits per size, excluding hashing. Time includes CE and the two pilot-shaped **single-chunk** gradient projections `g @ W` and `(g.T @ h).float()`. The pilot actually projects the complete multi-chunk buffer, so summing these times would be wrong. The BF16 head is already materialized. No trunk, optimizer or collective is timed.
+
+| Fresh process | Full head seconds (N256 / N255) | Whole-process peak MiB |
+|---|---|---:|
+| One-hot | 15.703 / 14.135 | 1197 |
+| Indexed | 18.163 / 19.072 | 1016 |
+| Scratch | 15.119 / 13.493 | 1016 |
+| Scratch | 16.346 / 17.360 | 1015 |
+| Indexed | 15.859 / 14.391 | 1013 |
+| One-hot | 13.523 / 13.064 | 1203 |
+
+All six scalar losses and hashes of the complete BF16 CE buffer, BF16 hidden gradient and FP32 head gradient matched across all arms. Both indexed variants used ~181–190 MiB less peak process memory than one-hot, but scratch showed **no further peak saving** over indexed here. Neither variant consistently beat one-hot in projected-head time. Results are CPU measurements, not a prediction of H100 memory or latency.
