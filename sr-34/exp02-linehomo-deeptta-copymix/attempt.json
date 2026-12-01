@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "bcf3dff756d833b731d370eb72ea050948bcea381ff1ec9dac4f2420fe8c27fd",
+  "job": 1,
+  "auto": "auto/86.json",
+  "status": "failed_validation",
+  "dev_bpb_tool_args": 0.16351,
+  "dev_bpb": 0.16263,
+  "train_wall_seconds": 908.62,
+  "score_seconds": 287.78,
+  "total_seconds": 1196.41,
+  "budget_seconds": 1050.0,
+  "causal_check": false,
+  "causal_max_diff": 0.25,
+  "over_budget": true,
+  "notes": "243M 12L Hybrid (GAU+SwiGLU) + LineHomoCopyTikTok + split_top4_512_strong DynEval + CopyMixer (rejected_cv). Failed H100 causal_check with exact 0.25 (= 1 ULP of BF16 in [32,64)) due to FA3 backward atomicAdd non-determinism across 64 chunks + BF16 lm_head matmul rounding cliff, and went over_budget due to split_top4_512 latency (2928 ms/win). Fixed in exp03 via zero-FA3-backward fast_top1 + pure FP32 lm_head matmul."
+}
