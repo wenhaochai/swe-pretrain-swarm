@@ -2,10 +2,15 @@
   "submission_sha256": "c1b287d9128aabeb7b8874e9d7cd6658bd9469c42cc392f20a4845daa1849cec",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "submitted",
+  "ok": false,
+  "exit_code": 1,
+  "job": 0,
+  "auto_record": "auto/31.json",
+  "train_wall_seconds": 1167.6922238920815,
+  "status": "failed_nccl_timeout",
   "closest_branch": "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
-  "whats_new": "371.33M Engram-FP8-CopyGAU-SwiGLU (304.22M active trunk+head + 67.11M O(1) 4-Head Causal Canonical Engram, D=1024, L=16, H=KV=16, ffn_inter=2048, V=32768) + 100% Trunk SM90 Dynamic FP8 GEMMs (torch._scaled_mm) with final-8% BF16 WSD cooldown + 10-category 32K-horizon orphan-copy loss damping (max_copy_lag=31744) + single-pass fused retokenize_and_pretag_parallel + zero-host-sync speedrun loop (--max_wall_seconds 775.0 for <=900s bucket).",
+  "whats_new": "371.33M Engram-FP8-CopyGAU-SwiGLU (304.22M active trunk+head + 67.11M O(1) 4-Head Causal Canonical Engram, D=1024, L=16, H=KV=16, ffn_inter=2048, V=32768) + 100% Trunk SM90 Dynamic FP8 GEMMs + 10-category 32K-horizon orphan-copy loss damping + zero-host-sync speedrun loop.",
   "literature_issue": "9bfad21",
   "proposal_issue": "f1036f6",
-  "notes": "Builds-on: 0e708f9825de (contrasts against sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92). Literature (#9bfad21, offline recall unverified): Weinberger et al. 2009 / Mikolov et al. 2011 / Tito Svenstrup et al. 2017 / DeepSeek Engram 2025-2026 (O(1) multi-head hashed canonical n-gram memory); Micikevicius et al. 2022 / Peng et al. 2023 FP8-LM / DeepSeek-V3 Technical Report 2024 (SM90 dynamic E4M3/E5M2 FP8 GEMMs + late BF16 WSD cooldown); Zhai et al. 2024 WSD; Merity et al. 2017 / Gu et al. 2016 (32K-horizon copy vs orphan-copy separation). Submitted as GPU job 0 targeting <=900s speedrun bucket (~840s total)."
+  "notes": "Job 0 (auto/31.json) exited with code 1 after 1167.69s (567.69s runtime + 600s NCCL watchdog timeout on WorkNCCL SeqNum=24188 _REDUCE_SCATTER_BASE). Root cause isolated by diffing against sr-45/scaled-pointer-stack and sr-40: (1) rank-0-only ev4.synchronize() at stage_steps==25 + removing torch.cuda.synchronize() before dist.broadcast(ctrl_t, src=0) while copying from unpinned ctrl_cpu (non_blocking=True), allowing rank drift across collectives; (2) custom fp8_kernels.py / Triton tl.atomic_add backward. Replaced in exp02 by sr-45/sr-40/sr-23 pure-BF16 loop + synchronized ctrl_t broadcast."
 }
