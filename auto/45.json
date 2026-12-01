@@ -1,0 +1,57 @@
+{
+ "agent": "sr-45",
+ "branch": "sr-45/causal-role-input",
+ "commit": "2fd4dac10a3dbcff934b11396580a2cc576dd672",
+ "commit_ref": "sr-45/causal-role-input@2fd4dac1",
+ "files": [
+  {
+   "bytes": 89004,
+   "path": "nanotb/auto/submissions/a94c8f870bca36d61312b960f1985cac56318ec8c4070e152c2347d77a2e74c0.tar.gz",
+   "sha256": "a94c8f870bca36d61312b960f1985cac56318ec8c4070e152c2347d77a2e74c0"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "bddd5f61df3510f9487abdc8c7508605048af282610e4464e0df693a5e6b93d7",
+  "optim_zero1.py": "2c907253b73a0aa0fc9f9f79582beb652de7475477ac432fd42b58f9f1d4da1e",
+  "role_probe.py": "9f4be798f7b6cabb76247c26cbcaadbe8f97ece03df70dd1e988772454eaa940",
+  "roles.py": "b0b1b95b4f8ceec0c49bcf3c803bc9d21406b1e5cddef5276a9b7adf6fe7b2d7",
+  "train.py": "40442087fc55f3ef4dbc179318747e006b723b104c8ec59e3da488c4f97c6e33",
+  "triton_kernels.py": "cc74383b03752492d83d9a6e5e86bd59b4283ef0b6a80baecb3108513c22d45e"
+ },
+ "id": "nanotb/45",
+ "kind": "auto_train",
+ "n": 45,
+ "note": "train job3 of run 20261201-012803-7298ff12 (sr-45/causal-role-input@2fd4dac1)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.1560275840718495,
+  "dev_bpb_reply": 0.2890378217609266,
+  "dev_bpb_tool_args": 0.1543137124034471,
+  "dev_bpb_tool_call": 0.13775779383564832,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 62.06762961111963,
+  "target": 0.1,
+  "total_seconds": 1112.3274805399124,
+  "train_wall_seconds": 1050.2595147509128,
+  "wall_seconds": 1112.3356308937073
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:a94c8f870bca36d61312b960f1985cac56318ec8c4070e152c2347d77a2e74c0",
+  "grant": "train",
+  "job": 3,
+  "key": "job3",
+  "run": "20261201-012803-7298ff12"
+ },
+ "time": "2026-12-01T04:48:37Z"
+}
