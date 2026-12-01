@@ -1,4 +1,12 @@
-# Inkling cross-pass message mixing: negative CPU screen
+# Inkling cross-pass message mixing
+
+## Ordered accumulation: CPU equivalence passed
+
+For the CPU-tested variant, import `message_attn_res_all` from `ordered_mix.py` instead of the original Inkling function. The output accumulator is a new tensor, not an input or a persistent cache. Each FP32 multiply and add uses the reference order. Run `python -I -B check.py /opt/start/arch/inkling_2_mini/model.py --ordered`.
+
+Two fresh processes reproduced exact outputs and gradients on four state counts and identical nine-step miniature model loss traces. Operator forward/backward was 1.044x and 1.032x faster; full-model CPU throughput was 3.759 → 3.803 and 3.560 → 3.587 steps/s. These small differences do not establish a GPU or end-to-end gain. Test on H100 before deployment.
+
+## Batched GEMM: failed CPU equivalence
 
 `message_mix.message_attn_res_all` has the same signature as the supplied Inkling 2 Mini operator. It changes only the weighted sum of previous states to a token-wise FP32 batched matrix multiplication. **Do not substitute it in a timed run yet:** it failed the equal-step loss check. A batched GEMM can change rounding and the backward accumulation order.
 

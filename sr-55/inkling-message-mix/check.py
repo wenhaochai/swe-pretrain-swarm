@@ -4,7 +4,11 @@ from pathlib import Path
 import torch
 from torch.nn import functional as F
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from message_mix import message_attn_res_all as candidate
+ordered = "--ordered" in sys.argv
+if ordered:
+    from ordered_mix import message_attn_res_all as candidate
+else:
+    from message_mix import message_attn_res_all as candidate
 s=importlib.util.spec_from_file_location('inkling_reference',sys.argv[1]); M=importlib.util.module_from_spec(s); s.loader.exec_module(M)
 ref=M.message_attn_res_all
 torch.set_num_threads(1); torch.manual_seed(55)
@@ -19,6 +23,7 @@ for k in (1,2,3,5):
     inp=[torch.randn(127,64).bfloat16() for _ in range(k)]+[torch.randn(6,4,64)]
     a,g=probe(ref,inp); b,h=probe(candidate,inp)
     yd=(a.float()-b.float()).abs().max().item(); rel=[(x.float()-y.float()).norm().item()/max(x.float().norm().item(),1e-12) for x,y in zip(g,h)]
+    if ordered: assert torch.equal(a,b) and all(torch.equal(x,y) for x,y in zip(g,h))
     assert yd<=.016 and max(rel)<.015,(yd,rel)
     print(json.dumps(dict(states=k,max_output_error=yd,max_grad_relative_l2=max(rel))),flush=True)
 
@@ -26,9 +31,9 @@ inputs=[torch.randn(2048,512).bfloat16() for _ in range(2)]+[torch.randn(6,4,512
 for fn in (ref,candidate): probe(fn,inputs)
 times={}
 for i in range(6):
-    for name,fn in ([('ref',ref),('bmm',candidate)] if i%2==0 else [('bmm',candidate),('ref',ref)]):
+    for name,fn in ([('ref',ref),('candidate',candidate)] if i%2==0 else [('candidate',candidate),('ref',ref)]):
         t=time.perf_counter();probe(fn,inputs);times.setdefault(name,[]).append(time.perf_counter()-t)
-print(json.dumps(dict(operator_seconds=times,operator_speedup=statistics.median(times['ref'])/statistics.median(times['bmm']))),flush=True)
+print(json.dumps(dict(operator_seconds=times,operator_speedup=statistics.median(times['ref'])/statistics.median(times['candidate']))),flush=True)
 
 cfg=dict(M.CONFIG,hidden=64,vocab=128,inter=96,heads=2,kv_heads=1,head_dim=32,d_rel=8,rel_extent=16,sliding_window_size=32,checkpoint_loop=False)
 rows=torch.randint(0,128,(9,65));cu=torch.tensor([0,13,64],dtype=torch.int32)
@@ -42,4 +47,5 @@ def train(fn):
     return losses,times[1:]
 runs=[train(fn) for fn in (ref,candidate,candidate,ref)]
 a,b=runs[:2];err=max(abs(x-y) for x,y in zip(a[0],b[0]));print(json.dumps(dict(reference_losses=a[0],candidate_losses=b[0],max_loss_diff=err,reference_steps_s=1/statistics.median(a[1]+runs[3][1]),candidate_steps_s=1/statistics.median(b[1]+runs[2][1]))),flush=True)
+if ordered: assert err == 0
 assert err<.002 and runs[3][0]==a[0] and runs[2][0]==b[0]
