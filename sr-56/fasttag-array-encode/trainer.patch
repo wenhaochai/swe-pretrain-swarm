@@ -1,0 +1,29 @@
+--- a/train.py
++++ b/train.py
+@@ -2332,6 +2332,9 @@
+     return np.uint64(ph), np.uint64(sh)
+ 
+ 
++from array_encoder import encode_array
++
++
+ def _fused_worker_pass1(task):
+     w_id, d0, d1 = task
+     src_toks, src_offs, src_dec, ctok, tagger, doc_indices, tmp_dir = _FUSED_SETUP_CTX
+@@ -2353,14 +2356,14 @@
+             slo, shi = int(src_offs[src_idx, 0]), int(src_offs[src_idx, 1])
+             s, hb, he = src_dec.decode_body(src_toks, slo, shi)
+             repo_fbs[k_loc] = _extract_repo_name_str(s) if s else ""
+-            ids_body = ctok.encode(s) if s else []
++            ids_body = encode_array(ctok, s) if s else []
+             n_i = len(ids_body) + int(hb) + int(he)
+             arr = np.empty(n_i, dtype=np.uint16)
+             p_w = 0
+             if hb:
+                 arr[0] = bos_id
+                 p_w = 1
+-            if ids_body:
++            if len(ids_body):
+                 arr[p_w:p_w + len(ids_body)] = ids_body
+                 p_w += len(ids_body)
+             if he:

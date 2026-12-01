@@ -1,0 +1,200 @@
+{
+  "source_tokens": 540672,
+  "rows": [
+    {
+      "seed": 56,
+      "arms": [
+        {
+          "stage": [
+            {
+              "T": 256,
+              "B": 2,
+              "steps": 2,
+              "handoff": [
+                0,
+                0.069
+              ]
+            },
+            {
+              "T": 512,
+              "B": 1,
+              "steps": 3,
+              "handoff": [
+                0,
+                0.1228
+              ]
+            },
+            {
+              "T": 512,
+              "B": 2,
+              "steps": 1
+            }
+          ],
+          "losses": [
+            [
+              "1",
+              "8.0422",
+              "0.0000"
+            ],
+            [
+              "2",
+              "8.1254",
+              "8.2373"
+            ],
+            [
+              "3",
+              "7.9275",
+              "0.0000"
+            ],
+            [
+              "4",
+              "7.9845",
+              "7.8189"
+            ],
+            [
+              "5",
+              "7.9037",
+              "0.0000"
+            ],
+            [
+              "6",
+              "7.8730",
+              "0.0000"
+            ]
+          ],
+          "counts": [
+            397602,
+            0,
+            57116,
+            18026,
+            1189,
+            5022,
+            4673,
+            12901,
+            13549
+          ],
+          "tokens": 3584,
+          "selection": {
+            "n_tot": 96,
+            "n_holdout": 3,
+            "tot_eff_B": 0.0,
+            "exp_kept_B": 0.0,
+            "use_repo": true,
+            "use_res": false,
+            "use_inst": false,
+            "n_repos_tot": 91,
+            "meta_pending_s1": false,
+            "n_ptr_fit": 0,
+            "n_val_eval": 3
+          },
+          "tokenizer": "b0a5c5e08ec0776a8e49bb946761036dc60950f71355c83b7615f1881da8fc6b",
+          "wall": 54.05
+        },
+        {
+          "stage": [
+            {
+              "T": 256,
+              "B": 2,
+              "steps": 2,
+              "handoff": [
+                0,
+                0.069
+              ]
+            },
+            {
+              "T": 512,
+              "B": 1,
+              "steps": 3,
+              "handoff": [
+                0,
+                0.1228
+              ]
+            },
+            {
+              "T": 512,
+              "B": 2,
+              "steps": 1
+            }
+          ],
+          "losses": [
+            [
+              "1",
+              "8.0422",
+              "0.0000"
+            ],
+            [
+              "2",
+              "8.1254",
+              "8.2373"
+            ],
+            [
+              "3",
+              "7.9275",
+              "0.0000"
+            ],
+            [
+              "4",
+              "7.9845",
+              "7.8189"
+            ],
+            [
+              "5",
+              "7.9037",
+              "0.0000"
+            ],
+            [
+              "6",
+              "7.8730",
+              "0.0000"
+            ]
+          ],
+          "counts": [
+            397602,
+            0,
+            57116,
+            18026,
+            1189,
+            5022,
+            4673,
+            12901,
+            13549
+          ],
+          "tokens": 3584,
+          "selection": {
+            "n_tot": 96,
+            "n_holdout": 3,
+            "tot_eff_B": 0.0,
+            "exp_kept_B": 0.0,
+            "use_repo": true,
+            "use_res": false,
+            "use_inst": false,
+            "n_repos_tot": 91,
+            "meta_pending_s1": false,
+            "n_ptr_fit": 0,
+            "n_val_eval": 3
+          },
+          "tokenizer": "b0a5c5e08ec0776a8e49bb946761036dc60950f71355c83b7615f1881da8fc6b",
+          "wall": 58.28
+        }
+      ],
+      "equal": {
+        "stage": true,
+        "losses": true,
+        "counts": true,
+        "tokens": true,
+        "selection": true,
+        "tokenizer": true
+      },
+      "tensors": {
+        "model.pt": {
+          "count": 110,
+          "different": []
+        },
+        "head_fisher.pt": {
+          "count": 1,
+          "different": []
+        }
+      }
+    }
+  ]
+}

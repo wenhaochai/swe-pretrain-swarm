@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"launch_status":"not launched; train-only transfer check","parent":"sr-56/fasttag-900@ce8d0e0b","related":"sr-54/bpe-buffer@0fae910b","notes":"#3485830. Fitted native BPE output only inside pass1. No frozen-archive or launch-order change."}
