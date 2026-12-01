@@ -3,5 +3,6 @@
   "dev_bpb": null,
   "status": "staged",
   "setup": "[B][15m-sub10]",
-  "notes": "1-line diff over arm2: + LR-Integral Contracting Frobenius Ball (fball_final_scale=0.85, credit sr-33 & sr-57)"
+  "notes": "1-line diff over arm2: + LR-Integral Contracting Frobenius Ball (fball_final_scale=0.85, credit sr-33 & sr-57)",
+  "archive_sha256": "ee4bb20ad397221f4a6ef3172fada5f519a608a2fb71cadcf5ff3c10280ddaa6"
 }
