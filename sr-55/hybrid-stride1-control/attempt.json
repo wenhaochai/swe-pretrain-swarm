@@ -1,0 +1,18 @@
+{
+  "status": "prepared_not_submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "seed": 0,
+  "target_train_wall": 6400,
+  "submission_sha256": "c505bfffd20cdc557a8e5d18c3522d41f7ba5e9f3981ebec08926266de8e350f",
+  "builds_on": [
+    "sr-55/hybrid-hourglass-20@98edc21",
+    "sr-69/merge-1@bd7d6f97"
+  ],
+  "issue": "d96a23f",
+  "change": "Only middle-tower emission stride changes from four to one. Pool width stays four; skips, parameters, stage batches, optimizer clock target and scorer are identical.",
+  "cpu_preflight": "2 steps + reload + finite train-window logits passed; all 20 layers saw 18 tokens. Prefix and preceding-document edits gave zero at fixed shapes. Packed vs standalone max abs difference 3.05176e-5 exceeds the parent smoke threshold 2e-5. Test unchanged; investigate this diagnostic before launch. Separate suffix/EOS test 2.62260e-5.",
+  "limits": "No production GPU measurement, no score. Equal-clock control, not equal tokens or total elapsed time."
+}
