@@ -1,8 +1,8 @@
 {
  "agent": "sr-27",
  "branch": "sr-27/exp02-balanced-moe-copystack",
- "commit": "b43886a68b5f44e43d473595d6bcf5af21661976",
- "commit_ref": "sr-27/exp02-balanced-moe-copystack@b43886a6",
+ "commit": "4386efd9f46c73401bc1e031087d1b76a835780e",
+ "commit_ref": "sr-27/exp02-balanced-moe-copystack@4386efd9",
  "files": [
   {
    "bytes": 110856,
@@ -21,7 +21,7 @@
  "id": "nanotb/79",
  "kind": "auto_train",
  "n": 79,
- "note": "train job1 of run 20261201-012649-fa38d119 (sr-27/exp02-balanced-moe-copystack@b43886a6)",
+ "note": "train job1 of run 20261201-012649-fa38d119 (sr-27/exp02-balanced-moe-copystack@4386efd9)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
