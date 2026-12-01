@@ -227,9 +227,10 @@ def message_attn_res_all(prev_normed_blocks: list, prev_hidden: torch.Tensor, qu
     qf = queries.float().reshape(L_loop * Q_num, D) * (D ** -0.5)
     scores = torch.stack([F.linear(s.float(), qf) for s in states], dim=-1)
     probs = F.softmax(scores, dim=-1)
+    # Group-D ordered in-place FP32 accumulation (sr-55/inkling-message-mix@b83f1eda)
     out = probs[:, :, 0:1] * states[0].float().unsqueeze(1)
     for k in range(1, len(states)):
-        out = out + probs[:, :, k : k + 1] * states[k].float().unsqueeze(1)
+        out.add_(probs[:, :, k : k + 1] * states[k].float().unsqueeze(1))
     return out.to(prev_hidden.dtype).permute(1, 0, 2).reshape(L_loop, Q_num, -1, D)
 
 
@@ -251,7 +252,14 @@ def _msg_gate_fn(
     return (1.0 - fg) * hf + mg * mf
 
 
-_BLOCK_AR = _block_attn_res_impl
+try:
+    from inkling_attnres import block_attn_res as _triton_block_attn_res
+    _HAS_TRITON_AR = True
+except Exception:
+    _triton_block_attn_res = None
+    _HAS_TRITON_AR = False
+
+_BLOCK_AR = _triton_block_attn_res if _HAS_TRITON_AR else _block_attn_res_impl
 _MSG_GATE = _msg_gate_fn
 
 
@@ -344,15 +352,39 @@ _ATTN_POST = _attn_out_and_sconv
 _MLP_POST = _mlp_and_sconv
 
 
+_COMPILED_CACHE = None
+
+
 def compile_blocks(**kw):
-    """Compile fixed-shape per-sublayer primitives + Block AttnRes (sr-71); outer loops & Triton attn stay eager."""
+    """Compile fixed-shape per-sublayer primitives; Triton Block AttnRes (sr-71) & Triton attn stay eager."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _BLOCK_AR, _COMPILED_CACHE
+    _COMPILED_CACHE = (
+        torch.compile(_sliding_attn_pre, **kw),
+        torch.compile(_full_attn_pre, **kw),
+        torch.compile(_attn_out_and_sconv, **kw),
+        torch.compile(_mlp_and_sconv, **kw),
+        torch.compile(_msg_gate_fn, **kw),
+        _triton_block_attn_res if _HAS_TRITON_AR else torch.compile(_block_attn_res_impl, **kw),
+    )
+    set_compiled_blocks(True)
+
+
+def set_compiled_blocks(enabled: bool):
+    """Zero-cost toggle between cached compiled primitives (fixed-shape train) and eager primitives (variable-len eval)."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _BLOCK_AR
-    _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
-    _FULL_PRE = torch.compile(_full_attn_pre, **kw)
-    _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
-    _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
-    _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
-    _BLOCK_AR = torch.compile(_block_attn_res_impl, **kw)
+    if enabled and _COMPILED_CACHE is not None:
+        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _BLOCK_AR = _COMPILED_CACHE
+    else:
+        _SLIDE_PRE = _sliding_attn_pre
+        _FULL_PRE = _full_attn_pre
+        _ATTN_POST = _attn_out_and_sconv
+        _MLP_POST = _mlp_and_sconv
+        _MSG_GATE = _msg_gate_fn
+        _BLOCK_AR = _triton_block_attn_res if _HAS_TRITON_AR else _block_attn_res_impl
+
+
+def uncompile_blocks():
+    set_compiled_blocks(False)
 
 
 class Block(nn.Module):

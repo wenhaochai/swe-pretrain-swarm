@@ -303,8 +303,9 @@ class InklingMuonH:
                 U = torch.stack([upd[i].mT if t else upd[i] for i, t in zip(idx, tr)])
                 P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
                 newP = norm_preserving(P, newton_schulz(U), lr)
-                for p, t, q in zip(ps, tr, newP.unbind(0)):
-                    p.copy_(q.mT if t else q)
+                # Group-D batched parameter writeback (sr-56/inkling-group-writeback@cd6bb785)
+                dsts = [p.mT if t else p for p, t in zip(ps, tr)]
+                torch._foreach_copy_(dsts, newP.unbind(0))
 
         wait("head")
         gh = self.head.grad
@@ -611,6 +612,15 @@ def main():
             _ce_chunk_c = torch.compile(_ce_chunk)
             _adamh_c = torch.compile(_adamh)
 
+        # Step-0 live H100 equivalence + speed autotune: zero-spill stock Triton vs sr-72/d-inkling-attn@46e506c8
+        if device.type == "cuda":
+            import inkling_triton as IT
+            IT.autotune_inkling_attn(
+                N=int(stages[-1][0]), H=int(args.heads), KV=int(args.kv_heads), HD=int(args.head_dim),
+                DR=int(args.d_rel), REL=int(args.rel_extent), WINDOW=int(args.sliding_window),
+                device=device, is_ddp=use_ddp, rank=rank, log_fn=lambda msg: print(msg, flush=True),
+            )
+
         opt = InklingMuonH(
             model, momentum=0.95, beta1=0.9, beta2=0.98, eps=1e-12,
             max_grad_norm=args.max_grad_norm, embed_wd=args.embed_wd,
@@ -815,6 +825,7 @@ def main():
                 swa_next_i += 1
 
             if gap_next_i < len(gap_grid) and t_frac >= gap_grid[gap_next_i]:
+                M.set_compiled_blocks(False)
                 model.eval()
                 eval_p3 = {"passes": [int(args.loop_num_passes)], "weights": [1.0], "temps": [1.0]}
                 tr_bpb, _, _, _ = CS.eval_holdout_stack(
@@ -824,6 +835,7 @@ def main():
                     model, ctok, holdout_texts[:8], T_final, device, rank, world, use_ddp, eval_plan=eval_p3
                 )
                 model.train()
+                M.set_compiled_blocks(True)
                 gap_rec = {
                     "t_frac": round(t_frac, 3), "step": step, "toks_M": round(tokens_seen / 1e6, 2),
                     "train_res1_bpb": round(tr_bpb, 5), "val_res1_bpb": round(va_bpb, 5),
@@ -875,6 +887,7 @@ def main():
         # 7. Fold FullRankSurfaceEmb bit-identically into `embed.weight` (zero inference overhead!)
         if swa is not None and swa.n >= 2:
             swa.add(model)
+        M.uncompile_blocks()
         model.eval()
         head_fisher = opt.build_head_fisher_precond(prior_alpha=4.0)
 
