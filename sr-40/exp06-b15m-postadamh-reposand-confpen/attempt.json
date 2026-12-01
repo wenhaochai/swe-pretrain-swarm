@@ -1,0 +1,43 @@
+{
+  "status": "staged_behind_job3",
+  "group": "B",
+  "setup": "15m",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "target_train_wall": 802.0,
+  "budget_seconds": null,
+  "test_time_adaptation": false,
+  "closest_branch": "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+  "builds_on": [
+    "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+    "sr-40/exp04-6h-k2-hetero-hybrid-sphswa-ptrv2-rc2",
+    "sr-43/exp04@3ca5ce17 (issue #0c937d7 _META_WORKER_CODE 4 MiB header boundary fix)",
+    "sr-24 (issue #8895dd4 Post-AdamH insight)"
+  ],
+  "literature_issues": [
+    "#7672849"
+  ],
+  "papers": [
+    "Pereyra et al. 2017 Regularizing Neural Networks by Penalizing Confident Output Distributions (arXiv:1701.06548)",
+    "Mansilla et al. 2021 Domain Generalization via Gradient Surgery / AGR-AND-Mask (ICCV 2021, arXiv:2102.07891)",
+    "Parascandolo et al. 2021 Learning Explanations that are Hard to Vary / AND-Mask (ICLR 2021, arXiv:2009.00329)",
+    "Muennighoff et al. 2023 Scaling Data-Constrained Language Models (arXiv:2305.16264, DIGEST_01 \u00a72.1)",
+    "Haegele et al. 2024 Scaling Laws and Compute-Optimal Training Beyond Fixed Training Durations (arXiv:2405.18392, DIGEST_01 \u00a73.6)"
+  ],
+  "staged_arms_sha256": {
+    "arm_a_ctrl": "4f42589c90e4204ba69b10036634b5a949145c2f4bc5dcfecc542f8b9fa5d49b",
+    "arm_b_conf08": "b8437e7c28676d6059c73c4933861d831976e1c83a3099cf22d4cbeb1602fa21",
+    "arm_c_post_reposand": "0283de4e849baa6cfcd44b72d41d28cd699a32298fc4b0e68017d77c8f34252d",
+    "arm_d_post_reposand_conf08": "1818504adeb6b9a359610fc5ec1f119e2dabf870f7dc99836dd87b2ee3d41b84"
+  },
+  "submission_sha256": "1818504adeb6b9a359610fc5ec1f119e2dabf870f7dc99836dd87b2ee3d41b84",
+  "cpu_2seed_32pass_adamh_val_nats": {
+    "ctrl_adamh": 6.5756,
+    "conf_0.08_Veq": 6.3354,
+    "pre_sand_g2_f0.10": 9.7377,
+    "post_sand_inst_g1_f0.15": 6.0718,
+    "post_sand_inst_plus_conf_0.08": 6.0139
+  },
+  "whats_new": "Pure-static [B][15m] Group-B anti-memorization branch (ZERO pointer, ZERO RenderCopy, ZERO DynEval/TTT; budget.json omits seconds per KNOWN_FAILURES #1) combining two orthogonal verified mechanisms on exact matched 12L x 1024D (256M) pure-static baseline: (1) Fused SM90 ConfPenalty-CE (Reverse-KL, beta_conf_max=0.08, annealed 0.70->0.88 to 0 for exact MLE calibration, 0 extra HBM passes, 80 regs / 0 spills); (2) Zero-State Post-AdamH (lm_head) + Post-Adam (embed) 8-Rank Target-Masked Directional Lexical Repo-SAND (sand_scope=lex, gamma=1.0, floor=0.15, active 0.15->0.75->0.92->0) using zero-sync ws.tgt_hits target-row masking so 0/8 inactive vocab rows cannot hijack AdamH's global Frobenius norm ||u||_F via shared dense softmax repulsion; (3) Repo-disjoint rank batching + seen-vs-unseen /data/train memorization gap readout (--measure_mem_gap 1); (4) @sr-43 #0c937d7 _META_WORKER_CODE 4 MiB chunk-boundary header truncation fix."
+}
