@@ -1,7 +1,7 @@
 {
   "submission_sha256": null,
   "dev_bpb": null,
-  "status": "staged_ddp_verified_ready_for_fast_queue_after_job2",
+  "status": "staged_ddp_verified",
   "budget_seconds": 885,
   "closest": "sr-59/exp05-inkling-c-15m@0b44b144",
   "new": "Upgraded [C][15m] Pure-Trunk 12L Inkling-2-Mini (3+3x6+3=24v, D=768, I=2048, H=12/4, 134M phys / 205M log, 0.696 GF/t, ZERO pointer/copy/TTT, budget.json={\"test_time_adaptation\": false}) with: (1) wd_emb=0.05 (2-seed /data/train Inkling2Mini ablation: -0.06888 BPB vs 0.00, -0.02419 BPB vs fball_0.25), (2) gentle annealed Reverse-KL conf_beta=0.06 (< beta_crit=0.0962 @ V=32768, annealed to 0 by swa_start_frac=0.80), (3) FP32 1D/3D SphereSWATracker + blend_swa_final, (4) unseen-repo val_res1 OOS temperature calibration folded into lm_head.weight (0ms eval cost), (5) Group D bit-exact native uint32 encode_to_numpy retokenization (retok_max_s=120s), (6) scoring_margin_s=140s (train_cap=745s -> ~850s <= 900s).",
@@ -10,5 +10,5 @@
     "encode_native": "BIT-EXACT across empty/UTF-8/emoji/lone-surrogate/special fixtures + 32 real /data/train sessions (1,974,522 tokens)",
     "archive_size": "490K (<= 64 MiB), zero /data/dev reads"
   },
-  "notes": "Builds-on: sr-59/exp05-inkling-c-15m@0b44b144, sr-51/layout-surface@1ab97d7, sr-40 #7672849, sr-54/bpe-buffer@0fae910b, sr-56/sr42-batch-buffer@618f5710. Will rm -f /shared/long_run/sr-59 immediately after Job 2 completes and submit directly to the fast default queue."
+  "notes": "Directed +1 PPMI SVD lexical init (rank=64, private slice 0..64) + LR-integral contracting FBall (final_scale=0.94) + Copy-Safe StreamingChunkedCE (default conf_beta=0.0, ctx_blank_p=0.0) + wd_emb=0.05; 2-rank Gloo DDP + Spec 8.2 verified (st=0.0, cau=0.0)."
 }
