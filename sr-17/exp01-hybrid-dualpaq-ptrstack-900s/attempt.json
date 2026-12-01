@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "28fdbdd7e985e003685bc2a4fe28212e5eabe48cbf41a8fdaa8b2e90e5e9fa4b",
+  "dev_bpb": null,
+  "notes": "Stage 1 <=900s run (target_train_wall_s=745s, seed 0): 212.5M HybridCopyGAU-SwiGLU (16L-768D-2048FFN, Holo-PPM* + AtomBridge + LexMix-V + IsoCTW + SSSL 1024/2048/4096/-1 + global_shift_nope) + bos_align=1 + jointly-trained C++/CUDA DualStreamPAQHead (4-stream + 6-cursor PAQ inside 396-CTA BF16 SMEM CE) + post-SWA StackedSessionPointer (full-32K 6-order x 3-emission + delayed-context semantic scatter pointer stacked on lm_head+DualStreamPAQHead) + ShardedSplitMuonH + Hyperball FP32 SWA + in-clock 3-way held-out ablation (trunk_bpb -> dual_paq_bpb -> stacked_ptr_bpb). Literature: #8ed84a1 + DIGEST_01 (Merity 2016, Grave 2016, Li 2022, Wolpert 1992, Lin 2024 Rho-1, Muennighoff 2023, Haegele 2024, Jordan 2024, Zhou 2024, Liu 2025 SuperBPE, Yang 2025, Zhao 2024)."
+}
