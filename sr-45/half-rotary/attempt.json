@@ -1,0 +1,10 @@
+{
+  "group": "A",
+  "setup": "CPU mechanism pilot for 15m screen; not an official run",
+  "literature_issue": "e5eb0d3",
+  "builds_on": "sr-45/copy-log-table@939e594 (repository and TRAIN fixture only); supplied /opt/start/arch/qwen3/model.py sha256 2e6af0e197101ce092b813a23c5c31540505dd025ebe034482dbfd7728c28861",
+  "results": "Three dense Transformer blocks, D64/H4, AdamW, B1 T256, 128 identical training crops per arm. Same initialization, runtime BPE, 0.12/0.06 auxiliary horizons and 4-snapshot SWA. Evaluation on 47,914 argument bytes, 16 repositories excluded from training and tokenizer fitting. Full vs half rotary BPB 4.044338 vs 4.045852 at 64 steps; 3.901192 vs 3.902747 at 128 SWA. Half minus full +0.001555, 5/16 better, paired conditional session interval [-0.001535,+0.005109]. Missed both prespecified screen criteria. Keep full rotary as next baseline; short sequences barely exercise the slowest frequencies. This is not evidence that half rotary loses at 32K. Both arms passed prefix edit/EOS isolation and finite gradient checks.",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null
+}
