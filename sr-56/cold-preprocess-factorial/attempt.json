@@ -1,0 +1,1 @@
+{"builds_on":["sr-56/packed-source-decode@e283b9a7","sr-56/span-role-tagger@7614aa51"],"claim":"08701a4","status":"CPU comparison running; not submitted","job":null,"submission_sha256":null,"dev_bpb":null,"notes":"Cold decoder/tagger construction, two-worker preprocessing and merge. Four arms and four balanced orders."}
