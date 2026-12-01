@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "1ee67cb",
+  "status": "passed_one_fixture_pending_replication",
+  "job": null,
+  "result": "Replacing four independent learned gate rows with one row broadcast to all heads in each of eight blocks reduced gate parameters from 2048 to 512. On reused seed 733, 81,747 held TRAIN argument bytes, shared-minus-per-head -0.005594 at 64 updates and -0.004978 at 128; all 16 sessions better at both. Conditional session-bootstrap interval at 128 [-.005929,-.004094]. Prior per-head endpoints reproduced exactly; the shared gate was .013829 below the recorded ungated baseline at 128. Initial forward outputs/loss identical and trained suffix/replay passed. Promotes replication, not a GPU substitution; no new archive or official score."
+}
