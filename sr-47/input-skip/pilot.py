@@ -24,6 +24,7 @@ def main():
         p.add_argument('--' + key, type=Path, required=True)
     p.add_argument('--panel', choices=['eval', 'full-eval'], default='eval')
     p.add_argument('--updates', type=int, default=80)
+    p.add_argument('--seeds', nargs='+', type=int, default=[47, 71])
     p.add_argument('--seconds', type=float, default=None)
     args = p.parse_args()
     if args.updates < 8:
@@ -53,7 +54,7 @@ def main():
         off = np.asarray(tok.token_offsets(text))
         mask = np.logical_and.reduce([score.model_output_mask(text, off, s) for s in (spans, calls, ag)])
         panel.append((ids, mask, score.span_bytes(text, ag)))
-    for seed in (47, 71):
+    for pair, seed in enumerate(args.seeds):
         rng = np.random.default_rng(seed)
         batches = []
         for _ in range(args.updates):
@@ -63,7 +64,7 @@ def main():
                 j = rng.integers(len(d) - T - 1)
                 rows.append(d[j:j + T + 2])
             batches.append(torch.stack(rows))
-        for skip in ((False, True) if seed == 47 else (True, False)):
+        for skip in ((False, True) if pair % 2 == 0 else (True, False)):
             torch.manual_seed(seed)
             width = 128
             net = Qwen3(dict(CONFIG, hidden=64, inter=width, heads=4, kv_heads=2, head_dim=16,
