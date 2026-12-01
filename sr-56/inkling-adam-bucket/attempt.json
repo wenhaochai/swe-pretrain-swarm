@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Not launched. Two-rank CPU Gloo complete reduced steps with late FP32 small Adam bucket. Builds-on: owner Inkling-2-mini, sr-56/inkling-row-union@0e53f74e and sr-56/inkling-head-exchange@04710cfb."}
