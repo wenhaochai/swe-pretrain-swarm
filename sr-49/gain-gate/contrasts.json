@@ -1,0 +1,18 @@
+[
+  {
+    "seed": 0,
+    "gate_effect_gain1": -0.00986351280313924,
+    "gate_effect_gain8": -0.009736958420071051,
+    "interaction": 0.00012655438306818922,
+    "gain_effect_ungated": -0.0188294173950605,
+    "gain_effect_gated": -0.01870286301199231
+  },
+  {
+    "seed": 1,
+    "gate_effect_gain1": -0.020134982560918946,
+    "gate_effect_gain8": -0.016613701363159095,
+    "interaction": 0.0035212811977598513,
+    "gain_effect_ungated": -0.02906802260563346,
+    "gain_effect_gated": -0.025546741407873608
+  }
+]
