@@ -195,6 +195,7 @@ if _HAS_TRITON:
         IS_SLIDING: tl.constexpr,
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
+        INTERIOR: tl.constexpr = False,
     ):
         pid_m = tl.program_id(0)
         pid_h = tl.program_id(1)
@@ -222,6 +223,8 @@ if _HAS_TRITON:
         acc = tl.zeros([BLOCK_M, HD], dtype=tl.float32)
 
         q_min_idx = pid_m * BLOCK_M
+        if INTERIOR:
+            max_doc_start = tl.max(ds_m, axis=0)
         for start_n in range(n_block_start, kv_end_tok, BLOCK_N):
             offs_n = start_n + tl.arange(0, BLOCK_N)
             mask_n = offs_n < kv_end_tok
@@ -233,9 +236,17 @@ if _HAS_TRITON:
 
             qk = tl.dot(q, tl.trans(k)) * sm_scale
             dist = offs_m[:, None] - offs_n[None, :]
-            valid = mask_m[:, None] & mask_n[None, :] & (offs_n[None, :] >= ds_m[:, None]) & (dist >= 0)
-            if IS_SLIDING:
-                valid = valid & (dist < WINDOW)
+            full = False
+            if INTERIOR:
+                full = (q_min_idx + BLOCK_M <= N) & (start_n >= max_doc_start) & (start_n + BLOCK_N - 1 <= q_min_idx)
+                if IS_SLIDING:
+                    full = full & (q_min_idx + BLOCK_M - 1 - start_n < WINDOW)
+            if full:
+                valid = tl.full((BLOCK_M, BLOCK_N), True, tl.int1)
+            else:
+                valid = mask_m[:, None] & mask_n[None, :] & (offs_n[None, :] >= ds_m[:, None]) & (dist >= 0)
+                if IS_SLIDING:
+                    valid = valid & (dist < WINDOW)
 
             if start_n + BLOCK_N > q_min_idx - REL_EXTENT + 1:
                 in_rel = valid & (dist < REL_EXTENT)
@@ -244,7 +255,8 @@ if _HAS_TRITON:
                 rel_b = tl.load(r_ptrs, mask=in_rel, other=0.0).to(tl.float32)
                 qk = qk + rel_b
 
-            qk = tl.where(valid, qk, -float("inf"))
+            if not full:
+                qk = tl.where(valid, qk, -float("inf"))
             m_ij = tl.maximum(m_i, tl.max(qk, 1))
             alpha = tl.exp(m_i - m_ij)
             p = tl.exp(qk - m_ij[:, None])
