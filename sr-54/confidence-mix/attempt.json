@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "450c71d5d9fca2fc603233722278ec4a78e03fbca76e58c592232294213cba2b",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 1000,
+  "reached": null,
+  "status": "prepared, not submitted",
+  "seed": 0,
+  "source": "sr-54/confidence-mix@651f4bb:sr-54/confidence-mix/recipe",
+  "closest_branch": "sr-70/merge-1@673e5580",
+  "parent_dev_bpb_tool_args": 0.15828610188923958,
+  "parent_total_seconds": 868.27,
+  "literature_issue": "3f06546",
+  "whats_new": "Frozen post-pointer causal temperature mixture; unchanged optimizer, data selection, horizon and pointer fit. Extra timed diagnostic compares identical train-holdout logits with and without mixing. No scoring policy is selected by the probe.",
+  "notes": "The archive contains the 11 files beneath recipe/ only; it excludes this record, tests, trained weights, and data-derived artifacts. Reduced CPU training/reload completed; final probe totals verified separately against independent scoring calls. No 32K GPU result yet."
+}
