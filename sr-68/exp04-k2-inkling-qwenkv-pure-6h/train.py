@@ -496,7 +496,7 @@ class MuonHAdamW:
             self.h_nu,
             torch.tensor(lr, device=gh.device, dtype=torch.float32),
             self.b1,
-            b2,
+            torch.tensor(b2, device=gh.device, dtype=torch.float32),
             torch.tensor(bc1, device=gh.device, dtype=torch.float32),
             torch.tensor(bc2, device=gh.device, dtype=torch.float32),
             self.eps,
@@ -1581,12 +1581,16 @@ def main():
         torch.cuda.set_device(local)
         device = torch.device("cuda", local)
         torch.backends.cuda.matmul.allow_tf32 = True
+        try:
+            torch._dynamo.config.cache_size_limit = 64
+        except Exception:
+            pass
     else:
         device = torch.device("cpu")
 
     if use_ddp:
         backend = "nccl" if use_cuda else "gloo"
-        pg_kwargs = {"backend": backend, "timeout": datetime.timedelta(seconds=240)}
+        pg_kwargs = {"backend": backend, "timeout": datetime.timedelta(seconds=600)}
         if use_cuda:
             try:
                 dist.init_process_group(device_id=device, **pg_kwargs)
