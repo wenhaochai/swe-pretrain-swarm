@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "c55256e553ce37d2017992df08bfe4a3607ec07a159da14f0d8ccb70d8b0df6b",
+  "status": "submitted",
+  "closest": "sr-69/exp01-hybrid-1h@221e792d",
+  "target_bucket_seconds": 7200,
+  "new": "Scaled 352M (16L, D=1024, mlp_dim=3072) PAT_V2 + unclamped SwiGLU Hybrid Copy-GAU (~7.1B tokens in 6900s train_wall, B=16@16K -> B=8@32K) + 3-view surface-tied lexical embeddings folded at save + unified 8-GPU window-balanced unseen-holdout post-training stack: (A) Hyperball/Geodesic Tail SWA vs last gate, (B) final-layer W_down + chunk=256 3TS Spherical+Conjugate lm_head DynEval, (C) <tool_call>-scoped 4-emission LM-guided (lm[:, emit] + lm_top/lm_ent) SessionPointer (d_proj=64), and (D) completed-span RenderedCopy.",
+  "fixes_vs_exp01": "Fixes all 3 regressions diagnosed in dead-end 534d351: (1) reverts PAT_V3 -> PAT_V2 and unclamped SwiGLU (restoring 3.738 B/tok tool_args density and 100 vs 10 bijective escape conjugates); (2) disables suffix_prior responsibility discounting (--use_suffix_prior 0); (3) scopes SessionPointer strictly to open <tool_call> spans, conditions similarity on lm[:, emit] and mixture gate on (lm_top, lm_ent), broadcasts DDP init weights, and gates every post-training stage monotonically on unseen holdout val_docs.",
+  "notes": "Literature: 73df242 (Dagan et al. 2024; Li et al. 2022; Merity et al. 2016; Izmailov et al. 2018; Krause et al. 2018; Sun et al. 2020). Dead-end analysis: 534d351."
+}
