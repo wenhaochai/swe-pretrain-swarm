@@ -1,0 +1,82 @@
+[
+  {
+    "seed": 0,
+    "repos": 24,
+    "eligible_targets": 36344,
+    "sampled_targets": 13277,
+    "eligible_windows": 787,
+    "sampled_windows": 288,
+    "mean_replaced_positions": 63.635416666666664,
+    "units": "bits per eligible argument token",
+    "contrasts": {
+      "authentic_train256_minus128": {
+        "estimate": -0.02985677216830762,
+        "interval": [
+          -0.052102023570388775,
+          -0.00800200488499172
+        ]
+      },
+      "corrupt_minus_authentic128": {
+        "estimate": -0.002959770062160416,
+        "interval": [
+          -0.00826470166755675,
+          0.0025795584634821654
+        ]
+      },
+      "corrupt_minus_authentic256": {
+        "estimate": 0.0018010507880674709,
+        "interval": [
+          -0.0015609005876460191,
+          0.00529084627296454
+        ]
+      },
+      "interaction": {
+        "estimate": 0.004760820850227887,
+        "interval": [
+          -0.0008953597705022574,
+          0.010190176006785442
+        ]
+      }
+    }
+  },
+  {
+    "seed": 1,
+    "repos": 24,
+    "eligible_targets": 36485,
+    "sampled_targets": 13058,
+    "eligible_windows": 776,
+    "sampled_windows": 288,
+    "mean_replaced_positions": 63.69097222222222,
+    "units": "bits per eligible argument token",
+    "contrasts": {
+      "authentic_train256_minus128": {
+        "estimate": -0.01645202414668212,
+        "interval": [
+          -0.03230489022105478,
+          0.0014043211135682263
+        ]
+      },
+      "corrupt_minus_authentic128": {
+        "estimate": -0.00466386879683256,
+        "interval": [
+          -0.008449500233525331,
+          -0.0006212236783822452
+        ]
+      },
+      "corrupt_minus_authentic256": {
+        "estimate": -0.0037543007113622906,
+        "interval": [
+          -0.009255767130280045,
+          0.0016765764744454562
+        ]
+      },
+      "interaction": {
+        "estimate": 0.0009095680854702692,
+        "interval": [
+          -0.004775221995360423,
+          0.006397787387922972
+        ]
+      }
+    }
+  }
+]
