@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "93fe6d1b131c6fc19c00d06bd5492c8523bfb28e55997fb50285360a2eff4165",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": false,
+  "status": "prepared-not-submitted",
+  "control": "sr-51/fast-surface@7734f8e (pending matched control); seed 0, same 784 s train target",
+  "notes": "Follow-up to #c6042bf, DIGEST_01 sections 1.1 and 1.5. Fit global copy odds and high-agreement residual after the frozen pointer is selected; confirmation on separate unused train sessions requires pooled gain and strict majority of session wins, otherwise identity. No pilot-fitted constants or data files. Six CPU tests pass. Two-rank CPU/Gloo synthetic calibration exactly matched serial counts, paired deltas and decisions for both acceptance and rejection. Single-step synthetic production smoke exercised accepted config reload. No GPU time, peak memory, real-corpus acceptance or dev effect measured. Do not launch before the unchanged fast-surface comparison."
+}
