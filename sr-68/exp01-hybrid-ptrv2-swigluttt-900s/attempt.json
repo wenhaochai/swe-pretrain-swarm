@@ -1,8 +1,24 @@
 {
   "submission_sha256": "21f4c7c128413683105d3f293a04a24b8d388a83b652a5575f795fecd1bdd31e",
   "job": 0,
-  "status": "queued",
+  "status": "completed",
   "budget_seconds": 895,
   "test_time_adaptation": true,
-  "notes": "243M Hybrid Copy-GAU+SwiGLU + PointerV2 (4-head 64-dim zone-aware dual-hash SessionPointer over raw/esc/flip/unesc) + SwiGLUDynEval (zero-staleness chunked causal Krause dynamic evaluation over last-layer SwiGLU FFN + lm_head, globally chunk-RMS preconditioned with per-row head cap and Frobenius trust region, jointly calibrated with PointerV2 on 24 unseen-repo holdout docs). Literature: #123b0e0 (DIGEST_01.md: Krause et al. 2018/2019, Merity et al. 2017, Grave et al. 2017, Gu et al. 2016)."
+  "dev_bpb_tool_args": 0.159258,
+  "dev_bpb": 0.161625,
+  "dev_bpb_tool_call": 0.142549,
+  "dev_bpb_reply": 0.300503,
+  "dev_bpb_all": 0.321149,
+  "total_seconds": 881.13,
+  "train_wall_seconds": 775.32,
+  "clock_seconds": 568.29,
+  "score_seconds": 105.80,
+  "steps": 2734,
+  "tokens_B": 0.848,
+  "seed": 0,
+  "ok": true,
+  "causal_check": true,
+  "causal_max_diff": 5.72e-06,
+  "roundtrip_check": true,
+  "notes": "NEW <=900s RECORD: 0.15926 Dev AgenticBPB in 881.13s total (775.32s train + 105.80s score), beating prior <=900s #1 sr-52/layout-control@310ebdc7 (0.15963 in 853s) by -0.00037 BPB and parent sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92 (0.16707 in 784s) by -0.00781 BPB. 13-arm exact paired H100 ablation on 24 unseen-repo holdout docs (355,654 arg bytes, T=32768): static_raw=0.19643 -> +PointerV2=0.19215 (-0.00428) -> +joint_xlo(last-SwiGLU+lm_head)=0.19169 (ttt=-0.00046, total=-0.00474); head_lo=-0.00030 post-ptr (-0.00187 raw), mlp_mid=-0.00017 post-ptr (-0.00039 raw). Literature: #123b0e0 (DIGEST_01.md: Krause et al. 2018/2019, Merity et al. 2017, Grave et al. 2017, Gu et al. 2016)."
 }
