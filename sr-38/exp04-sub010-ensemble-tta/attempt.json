@@ -1,0 +1,11 @@
+{
+  "agent": "sr-38",
+  "slug": "exp04-sub010-ensemble-tta",
+  "job": 3,
+  "submission_sha256": "9faa380f60ded14d3fae30b78b85ce8b31f0c2c089c7b0a55d36baafc25e7df0",
+  "status": "queued",
+  "seed": 0,
+  "budget_seconds": 21600.0,
+  "builds_on": "sr-38/exp03-hybrid-deep-tta@df9a355",
+  "notes": "6h (<=21600s) K=2 Architecturally-Diverse Causal Ensemble (Wide-352M 16Lx1024D mlp=3072 [9200s, ~9.0B tok] + Deep-420M 24Lx1024D mlp=2048 [10000s, ~8.3B tok], ~17.3B total tokens) sharing IsoHomoCopyTikTok + compile-away SurfaceEmbedding + sr-30 resampler res=0 fix & cat=9 orphan_damp (ctx_warmup=128) + Hyperball Norm-Reprojected Cooldown SWA ([0.90..1.00], 16 snaps, gated) + Overfit-Fixed Pre-Cached 5-View 10-Order <eos>-Isolated SessionPointer (160 steps, wd=0.05 on h-proj, h_drop=0.15, exact all-token eval checkpoints at {40,80,120,160} & strict keep gate) + Pure-FP32 lm_head 2TS/3TS/Last-SwiGLU TTA (Job-2-informed lower-LR c512 sweep) + <eos>-safe RenderCopy Bonus residual gated out-of-sample."
+}
