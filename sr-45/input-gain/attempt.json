@@ -1,0 +1,8 @@
+{
+  "registration": "94a5941",
+  "group": "A",
+  "status": "passed_cpu_screen_pending_transfer",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "result": "8x input embedding gain in the full-rotary parallel Transformer improved held TRAIN argument BPB by 0.027109 and 0.023289 at step 128, with 15/16 and 14/16 improved sessions. Both controls reproduced exactly; both passed the prespecified .002 BPB and 10/16 criteria. Also ahead at 64 steps. First-block input RMS rose from about .020 to .160; initial update RMS changed by under .0003 in each fixture. Exact prefix and replay checks passed. This is an equal-step D64/L3 CPU comparison on two existing fixtures, not an official score or H100 timing. Recommend production-depth confirmation against the unchanged parallel control."
+}
