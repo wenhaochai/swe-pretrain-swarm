@@ -88,15 +88,15 @@ def parse():
     ap.add_argument("--window_schedule", type=str, default="")
     ap.add_argument("--enc_window_schedule", type=str, default="512,1024,2048,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    # MHGAUCED Architecture (`L=12, D=768, H=16, KV=16, L_enc=4, KV_enc=4, ffn_layers=3,7,11`)
+    # MHGAUCED Architecture (`L=12, D=1024, H=16, KV=16, L_enc=4, KV_enc=4, ffn_layers=1,2,3,5,7,9,10,11, d_ff=2048`: zero Muon padding)
     ap.add_argument("--layers", type=int, default=12)
     ap.add_argument("--enc_layers", type=int, default=4)
     ap.add_argument("--enc_kv_heads", type=int, default=4)
     ap.add_argument("--ced_every", type=int, default=2)
     ap.add_argument("--ced_loc_window", type=int, default=1024)
-    ap.add_argument("--ffn_layers", type=str, default="3,7,11")
-    ap.add_argument("--d_ff", type=int, default=1792)
-    ap.add_argument("--hidden", type=int, default=768)
+    ap.add_argument("--ffn_layers", type=str, default="1,2,3,5,7,9,10,11")
+    ap.add_argument("--d_ff", type=int, default=2048)
+    ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -174,14 +174,15 @@ def parse():
     ap.add_argument("--ce_chunk", type=int, default=32768)
     ap.add_argument("--dyn_eval", type=int, default=1)
     ap.add_argument("--dyn_holdout_docs", type=int, default=24)
-    ap.add_argument("--dyn_chunk", type=int, default=128)
+    ap.add_argument("--ptr_fit_docs", type=int, default=48)
+    ap.add_argument("--dyn_chunk", type=int, default=512)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--use_pointer", type=int, default=1)
     ap.add_argument("--ptr_iters", type=int, default=128)
     ap.add_argument("--use_rendercopy", type=int, default=1)
-    # Wall-time governor from `t_wall0` (`target_train_wall=774s` + `~82s` dev score = `~856s <= 900s`)
-    ap.add_argument("--target_train_wall", type=float, default=774.0)
-    ap.add_argument("--post_cal_reserve_s", type=float, default=20.0)
+    # Wall-time governor from `t_wall0` (`target_train_wall=764s` + `~94s` dev score = `~858s <= 900s`)
+    ap.add_argument("--target_train_wall", type=float, default=764.0)
+    ap.add_argument("--post_cal_reserve_s", type=float, default=24.0)
     ap.add_argument("--train_seconds", type=float, default=0.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--smoke", action="store_true")
@@ -2001,16 +2002,17 @@ def calibrate_dynamic_eval(
 
     candidates = [
         static_cfg,
-        {"name": "2ts_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.12, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_fast": 0.16, "dec_slow": 0.015, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "3ts_512_conserv_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.24, "eta_fast": 0.28, "eta_slow": 0.12, "dec_ultra": 0.55, "dec_fast": 0.16, "dec_slow": 0.015, "max_rel_tan": 0.28, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "3ts_512_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.30, "eta_fast": 0.38, "eta_slow": 0.16, "dec_ultra": 0.55, "dec_fast": 0.16, "dec_slow": 0.015, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_256_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
         {"name": "3ts_256_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.26, "eta_fast": 0.36, "eta_slow": 0.15, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_conserv_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.22, "eta_fast": 0.24, "eta_slow": 0.10, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.28, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid_tilt", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.0, "gamma_neg": 0.72, "r0_pow": 0.90},
-        {"name": "3ts_128_mid_tilt_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 0.72, "r0_pow": 0.90},
     ]
     if smoke_mode:
-        candidates = [candidates[0], candidates[4], candidates[7]]
+        candidates = [
+            static_cfg,
+            {"name": "3ts_128_smoke", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.28, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.30, "dec_fast": 0.08, "dec_slow": 0.006, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
+        ]
 
     n_cand = len(candidates)
     w_helper = M._M(model, ctok, device, seq_len, dyn_cfg=static_cfg, head_fisher=head_fisher)
@@ -2019,7 +2021,7 @@ def calibrate_dynamic_eval(
     eot_id_h = int(w_helper.eot_id)
     ln2 = math.log(2.0)
     Wh0 = model.lm_head.weight.detach().float()
-    min_doc_toks = max(64, int(dyn_chunk))
+    min_doc_toks = 64 if smoke_mode else max(128, int(dyn_chunk))
 
     doc_bits = torch.zeros((n_cand, n_docs), dtype=torch.float64, device=device)
     doc_bytes = torch.zeros((n_docs,), dtype=torch.float64, device=device)
@@ -2104,13 +2106,18 @@ def calibrate_dynamic_eval(
 
     best_idx = 0
     best_gain = 0.0
+    best_adj_gain = 0.0
     best_win_rate = 0.0
     for c_idx in range(1, n_cand):
         gain = base_bpb - cand_bpb[c_idx]
+        c_chunk = int(candidates[c_idx].get("chunk", 512))
+        lat_pen = 0.00035 if c_chunk <= 256 else 0.0
+        adj_gain = gain - lat_pen
         wins = float(np.mean(per_doc_bpb[c_idx] < per_doc_bpb[0] - 1e-6))
-        if (gain >= 0.00018 and wins >= 0.55 and gain > best_gain) or (smoke_mode and c_idx == n_cand - 1 and best_idx == 0):
+        if (gain >= 0.00050 and wins >= 0.58 and adj_gain > best_adj_gain) or (smoke_mode and c_idx == n_cand - 1 and best_idx == 0):
             best_idx = c_idx
             best_gain = gain
+            best_adj_gain = adj_gain
             best_win_rate = wins
 
     if best_idx > 0:
@@ -2242,11 +2249,17 @@ def _run_main():
             prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = compute_prompt_hashes_and_shards(
                 toks, offs, tagger, args.stratify_shards, args.seed + 1000
             )
-            k_hold = int(args.dyn_holdout_docs) if need_holdout else 0
+            k_val = int(args.dyn_holdout_docs) if need_holdout else 0
+            k_ptr = int(args.ptr_fit_docs) if (args.use_pointer and int(args.ptr_iters) > 0) else 0
             if 0 < args.max_steps <= 16 and need_holdout:
-                k_hold = min(max(2, k_hold), max(2, len(offs) // 16))
-            holdout_docs = pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_hold, args.seed, args.seq_len)
-            holdout_set = set(holdout_docs)
+                k_val = min(max(2, k_val), max(2, len(offs) // 24))
+                k_ptr = min(max(4, k_ptr), max(4, len(offs) // 12))
+            all_unseen = list(pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_val + k_ptr, args.seed, args.seq_len))
+            split_rng = np.random.default_rng((args.seed, 90210))
+            split_rng.shuffle(all_unseen)
+            holdout_docs = sorted(all_unseen[:k_val])
+            ptr_fit_docs = sorted(all_unseen[k_val:])
+            holdout_set = set(all_unseen)
             p_inc, repo_ids, sel_stats = compute_selection_plan(
                 offs, meta, prompt_hashes, holdout_set,
                 T=args.seq_len,
@@ -2256,7 +2269,7 @@ def _run_main():
                 res0_rel=args.res0_rel,
                 dup_rel=args.dup_rel,
             )
-            plan_pkg = (sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, p_inc, repo_ids, sel_stats, meta_s, meta_err)
+            plan_pkg = (sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, ptr_fit_docs, p_inc, repo_ids, sel_stats, meta_s, meta_err)
         else:
             plan_pkg = None
 
@@ -2264,8 +2277,8 @@ def _run_main():
             obj_list = [plan_pkg]
             dist.broadcast_object_list(obj_list, src=0)
             plan_pkg = obj_list[0]
-        sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, p_inc, repo_ids, sel_stats, meta_s, meta_err = plan_pkg
-        holdout_set = set(holdout_docs)
+        sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, ptr_fit_docs, p_inc, repo_ids, sel_stats, meta_s, meta_err = plan_pkg
+        holdout_set = set(holdout_docs) | set(ptr_fit_docs)
         resampler = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777)
 
         holdout_texts = []
@@ -2837,6 +2850,7 @@ def _run_main():
                 rank=rank, world=world, seed=args.seed,
                 holdout_indices=holdout_docs, out_dir=args.out,
                 n_train_iters=int(args.ptr_iters),
+                ptr_fit_indices=ptr_fit_docs,
             )
             dyn_cfg["use_pointer"] = True
         else:

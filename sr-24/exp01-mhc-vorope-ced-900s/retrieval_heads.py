@@ -480,8 +480,9 @@ def fit_session_pointer(
     holdout_indices,
     out_dir: str,
     n_train_iters: int = 128,
+    ptr_fit_indices=None,
 ):
-    """Post-trains `MultiViewSessionPointer` on `/data/train` (excluding holdout) and saves `pointer.pt`."""
+    """Post-trains `MultiViewSessionPointer` out-of-sample on `ptr_fit_indices` (Wolpert 1992) and saves `pointer.pt`."""
     import model as M_mod
 
     device = model.embed.weight.device
@@ -499,7 +500,12 @@ def fit_session_pointer(
     rng = np.random.default_rng((int(seed), 4321, int(rank)))
     holdout_set = set(int(x) for x in holdout_indices)
     doc_lens = offs[:, 1] - offs[:, 0]
-    all_docs = [i for i in range(len(offs)) if (i not in holdout_set) and int(doc_lens[i]) >= 4]
+    if ptr_fit_indices is not None and len(ptr_fit_indices) > 0:
+        all_docs = [int(i) for i in ptr_fit_indices if (int(i) not in holdout_set) and int(doc_lens[int(i)]) >= 4]
+    else:
+        all_docs = []
+    if not all_docs:
+        all_docs = [i for i in range(len(offs)) if (i not in holdout_set) and int(doc_lens[i]) >= 4]
     if not all_docs:
         all_docs = [i for i in range(len(offs)) if int(doc_lens[i]) >= 2]
     train_docs = np.asarray(all_docs, dtype=np.int64)
