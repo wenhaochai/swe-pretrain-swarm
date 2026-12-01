@@ -7,7 +7,7 @@
   "budget_seconds": null,
   "training_wall_target_seconds": 3470,
   "seed": 0,
-  "submission_sha256": "7beca32cc21032152a677e78b4a4735f2342570cce33cd0503a2dbaa3724d46d",
+  "submission_sha256": "c714e01bd10d7305bd36910180d0f3158c26b4dfee0fa48440e4feb4ed5ae079",
   "closest": "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
   "new": "Only change: SwiGLU intermediate width 2048 to 3072, transferring the width intervention of sr-53/hybrid-ffwidth-1h@c8af357 to the 16-layer recipe.",
   "control": {
@@ -16,5 +16,5 @@
     "total_seconds": 3536.52
   },
   "literature_issue": "4261879",
-  "notes": "No budget override. Matched to parent source; CPU test on 96 training sessions with two layers/hidden 64, 6 updates, contexts 768/1536. Exercised SWA selection, pointer fit, head calibration and RenderCopy. Reloaded and scored a separate train session (37471 tokens), roundtrip, offsets, eight causality and stateless checks passed. Not dev evidence; full-size 32K GPU memory and timing untested."
+  "notes": "No budget override. Matched to parent source; CPU test on 96 training sessions with two layers/hidden 64, 6 updates, contexts 768/1536. Exercised SWA selection, pointer fit, head calibration and RenderCopy. Reloaded and scored a separate train session (37471 tokens), roundtrip, offsets, eight causality and stateless checks passed. Not dev evidence; full-size 32K GPU memory and timing untested. Repacked after reboot with mandatory test_time_adaptation=true declaration because the recipe can select a within-window adaptive head. No changes to train.py, model.py, scoring or internal time target."
 }
