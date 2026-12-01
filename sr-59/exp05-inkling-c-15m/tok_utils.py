@@ -263,9 +263,9 @@ re_src = re.compile(rb'"task_source"\s*:\s*"([^"]*)"')
 def iter_chunks(file_path):
     try:
         import pyarrow as pa
-        with pa.input_stream(file_path, compression="gzip") as s:
+        with pa.input_stream(file_path, compression="gzip", buffer_size=16777216) as s:
             while True:
-                buf = s.read(4194304)
+                buf = s.read(16777216)
                 if not buf:
                     break
                 yield buf
@@ -359,7 +359,8 @@ if fast_ok:
                     rem = 1024 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    need_hdr = False
+                    if len(hdr_buf) >= 1024:
+                        need_hdr = False
                     break
             else:
                 nl = chunk.find(b"\n", pos)
@@ -412,15 +413,16 @@ with open(out_path, "w", encoding="utf-8") as out:
 
 
 class AsyncMetadataScanner:
-    """Rank-0 child-process streaming metadata scanner overlapped with BPE fit & parallel retokenization."""
+    """Rank-0 child-process streaming metadata scanner overlapped with BPE fit, retok, and Stage-1 GPU training."""
 
-    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 110.0):
+    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 240.0):
         self.split_dir = split_dir
         self.expected_n = int(expected_n)
         self.timeout_s = float(timeout_s)
         self.result = None
         self.elapsed_s = 0.0
         self.error = None
+        self._done = False
         self._t0 = time.perf_counter()
         self._proc = None
         self._tmp_path = None
@@ -433,6 +435,8 @@ class AsyncMetadataScanner:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
+        else:
+            self._done = True
 
     def _find_source(self):
         for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
@@ -441,20 +445,28 @@ class AsyncMetadataScanner:
                 return p
         return None
 
-    def join(self):
-        if self._proc is None:
-            self.elapsed_s = time.perf_counter() - self._t0
-            return self.result, self.elapsed_s, self.error
-        try:
-            rem = max(1.0, self.timeout_s - (time.perf_counter() - self._t0) + 2.0)
+    def _cleanup_tmp(self):
+        if self._tmp_path and os.path.exists(self._tmp_path):
             try:
-                _, err_b = self._proc.communicate(timeout=rem)
-            except subprocess.TimeoutExpired:
+                os.unlink(self._tmp_path)
+            except OSError:
+                pass
+        self._tmp_path = None
+
+    def close(self):
+        if self._proc is not None and self._proc.poll() is None:
+            try:
                 self._proc.kill()
-                self._proc.wait()
-                self.error = f"timeout>{self.timeout_s:.0f}s"
-                return None, time.perf_counter() - self._t0, self.error
-            rc = self._proc.returncode
+                self._proc.wait(timeout=2.0)
+            except Exception:
+                pass
+        self._proc = None
+        self._done = True
+        self._cleanup_tmp()
+
+    def _parse_finished(self, err_b: bytes = b""):
+        try:
+            rc = self._proc.returncode if self._proc is not None else -1
             if rc != 0:
                 self.error = f"worker_rc={rc}:{(err_b or b'').decode('utf-8', 'ignore')[:160]}"
                 return None, time.perf_counter() - self._t0, self.error
@@ -492,11 +504,52 @@ class AsyncMetadataScanner:
             return None, time.perf_counter() - self._t0, self.error
         finally:
             self.elapsed_s = time.perf_counter() - self._t0
-            if self._tmp_path and os.path.exists(self._tmp_path):
-                try:
-                    os.unlink(self._tmp_path)
-                except OSError:
-                    pass
+            self._proc = None
+            self._done = True
+            self._cleanup_tmp()
+
+    def try_join(self, wait_s: float = 0.0):
+        """Non-blocking poll (optional short wait); returns (meta, elapsed_s, err, done)."""
+        if self._done or self._proc is None:
+            self._done = True
+            return self.result, self.elapsed_s, self.error, True
+        rc = self._proc.poll()
+        if rc is None and wait_s > 0.0:
+            try:
+                self._proc.wait(timeout=float(wait_s))
+                rc = self._proc.returncode
+            except subprocess.TimeoutExpired:
+                rc = None
+        if rc is None:
+            elapsed = time.perf_counter() - self._t0
+            if elapsed > self.timeout_s + 5.0:
+                self.close()
+                self.error = f"timeout>{self.timeout_s:.0f}s"
+                self.elapsed_s = elapsed
+                return None, elapsed, self.error, True
+            return None, elapsed, None, False
+        err_b = b""
+        if self._proc.stderr is not None:
+            try:
+                err_b = self._proc.stderr.read()
+            except Exception:
+                pass
+        meta, elapsed, err = self._parse_finished(err_b)
+        return meta, elapsed, err, True
+
+    def join(self):
+        if self._done or self._proc is None:
+            self.elapsed_s = time.perf_counter() - self._t0
+            return self.result, self.elapsed_s, self.error
+        rem = max(1.0, self.timeout_s - (time.perf_counter() - self._t0) + 2.0)
+        try:
+            _, err_b = self._proc.communicate(timeout=rem)
+        except subprocess.TimeoutExpired:
+            self.close()
+            self.error = f"timeout>{self.timeout_s:.0f}s"
+            self.elapsed_s = time.perf_counter() - self._t0
+            return None, self.elapsed_s, self.error
+        return self._parse_finished(err_b)
 
 
 def _bytes_to_unicode():
@@ -1186,8 +1239,9 @@ def run_pre_cuda_fused_setup(args, pre_rank: int):
         total_toks = int(ends[-1]) if len(ends) else 0
         retok_s = round(time.perf_counter() - t_r0, 2)
 
-        meta_full, meta_s, meta_err = meta_scanner.join()
+        meta_full, meta_s, meta_err, meta_done = meta_scanner.try_join(0.15)
         has_meta = meta_full is not None
+        meta_pending = not meta_done
         if has_meta:
             res_full, repos_full, insts_full, langs_full, srcs_full = meta_full
             res_sub = res_full[final_doc_indices]
@@ -1200,10 +1254,20 @@ def run_pre_cuda_fused_setup(args, pre_rank: int):
             res_sub = np.full(len(offs), -1, dtype=np.int8)
             meta_sub = None
 
-        holdout_docs, train_probe_docs = pick_unseen_holdout_and_probe_docs(
-            offs, meta_sub, all_ph, args.holdout_docs, args.seed, args.seq_len
-        )
-        holdout_set = set(holdout_docs)
+        if meta_pending and args.holdout_docs > 0:
+            pool_k = min(max(args.holdout_docs * 2, 64), max(0, len(offs) // 4))
+            holdout_pool, probe_pool = pick_unseen_holdout_and_probe_docs(
+                offs, meta_sub, all_ph, pool_k, args.seed, args.seq_len
+            )
+            holdout_docs = holdout_pool[:args.holdout_docs]
+            train_probe_docs = probe_pool[:args.holdout_docs]
+            holdout_set = set(holdout_pool)
+        else:
+            holdout_docs, train_probe_docs = pick_unseen_holdout_and_probe_docs(
+                offs, meta_sub, all_ph, args.holdout_docs, args.seed, args.seq_len
+            )
+            holdout_pool = list(holdout_docs)
+            holdout_set = set(holdout_docs)
 
         # Dual Group B selection plans: broad plateau vs resolved-aligned cooldown
         p_inc_plat, repo_ids, plat_stats = compute_selection_plan(
@@ -1241,12 +1305,14 @@ def run_pre_cuda_fused_setup(args, pre_rank: int):
             "bos_id": int(ctok.bos_id),
             "eos_id": int(ctok.eos_id),
             "holdout_docs": [int(x) for x in holdout_docs],
+            "holdout_pool": [int(x) for x in holdout_pool],
             "train_probe_docs": [int(x) for x in train_probe_docs],
             "fit_s": fit_s,
             "retok_s": retok_s,
             "meta_s": round(meta_s, 2),
             "meta_err": meta_err,
             "has_meta": has_meta,
+            "meta_pending": meta_pending,
             "setup_total_s": round(time.perf_counter() - t0, 2),
             "n_workers": int(len(active_ws)),
             "plat_stats": plat_stats,
@@ -1256,6 +1322,9 @@ def run_pre_cuda_fused_setup(args, pre_rank: int):
         with open(sentinel_tmp, "w", encoding="utf-8") as f:
             json.dump(info, f)
         os.replace(sentinel_tmp, sentinel)
+        if meta_pending:
+            info["_meta_scanner"] = meta_scanner
+            info["_final_doc_indices"] = final_doc_indices
         return info
     else:
         t_wait = time.perf_counter()

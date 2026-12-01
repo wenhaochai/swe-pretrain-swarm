@@ -109,7 +109,7 @@ def parse():
     ap.add_argument("--pre_cuda_workers", type=int, default=64)
     ap.add_argument("--retok_max_s", type=float, default=45.0)
     ap.add_argument("--retok_max_docs", type=int, default=0)
-    ap.add_argument("--meta_timeout_s", type=float, default=110.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=240.0)
     ap.add_argument("--holdout_docs", type=int, default=32)
 
     # Constant N_per_gpu curriculum (2x16K -> 1x32K)
@@ -296,6 +296,13 @@ class DualRegimeLoader:
         self.bins = []
         self.ptr = 0
         self.total_epochs_completed = 0
+
+    def update_resamplers(self, p_inc_plat: np.ndarray, p_inc_cool: np.ndarray, repo_ids: np.ndarray, holdout_set: set):
+        """Hot-swap TM-SARS resamplers once background AsyncMetadataScanner completes (0s GPU stall)."""
+        self.resampler_plat = TU.GoldenEpochResampler(p_inc_plat, repo_ids, holdout_set, seed=self.seed)
+        self.resampler_cool = TU.GoldenEpochResampler(p_inc_cool, repo_ids, holdout_set, seed=self.seed + 999)
+        self.bins = []
+        self.ptr = 0
 
     def _rebuild_epoch(self, win_T: int, regime: str, epoch: int):
         resampler = self.resampler_cool if regime == "cool" else self.resampler_plat
@@ -565,13 +572,18 @@ def main():
     toks = np.memmap(os.path.join(tmp_dir, "merged.u16"), dtype=np.uint16, mode="r", shape=(setup_info["total_toks"],))
     cats = np.memmap(os.path.join(tmp_dir, "merged_cats.u8"), dtype=np.uint8, mode="r", shape=(setup_info["total_toks"],))
     offs = np.load(os.path.join(tmp_dir, "offs.npy"))
+    prompt_hashes = np.load(os.path.join(tmp_dir, "prompt_hashes.npy"))
     sess_hashes = np.load(os.path.join(tmp_dir, "sess_hashes.npy"))
     p_inc_plat = np.load(os.path.join(tmp_dir, "p_inc_plat.npy"))
     p_inc_cool = np.load(os.path.join(tmp_dir, "p_inc_cool.npy"))
     repo_ids = np.load(os.path.join(tmp_dir, "repo_ids.npy"))
     holdout_docs = list(setup_info["holdout_docs"])
+    holdout_pool = list(setup_info.get("holdout_pool", holdout_docs))
     train_probe_docs = list(setup_info["train_probe_docs"])
-    holdout_set = set(holdout_docs)
+    holdout_set = set(holdout_pool)
+    meta_pending = bool(setup_info.get("meta_pending", False))
+    meta_scanner = setup_info.get("_meta_scanner", None) if rank == 0 else None
+    final_doc_indices = setup_info.get("_final_doc_indices", None) if rank == 0 else None
 
     # Budget accounting (wall-clock anchored at T_WALL_START + nanotb.clock)
     if _HAS_CLOCK:
@@ -686,7 +698,8 @@ def main():
     if rank == 0:
         print(
             f"[setup] {setup_info['setup_total_s']}s (fit={setup_info['fit_s']}s retok={setup_info['retok_s']}s "
-            f"meta={setup_info['meta_s']}s has_meta={setup_info['has_meta']} docs={setup_info['n_docs']}/{setup_info['n_total_docs']} "
+            f"meta={setup_info['meta_s']}s has_meta={setup_info['has_meta']} meta_pending={meta_pending} "
+            f"docs={setup_info['n_docs']}/{setup_info['n_total_docs']} "
             f"toks={setup_info['total_toks']/1e9:.3f}B V={ctok.vocab_size} eos={ctok.eos_id})",
             flush=True,
         )
@@ -764,6 +777,84 @@ def main():
         if float(ctrl[0].item()) > 0.5:
             break
         progress = float(ctrl[1].item())
+
+        # Non-blocking TM-SARS metadata hot-swap (0s GPU stall while background pyarrow scanner finishes)
+        if meta_pending and (step % 16 == 0 or progress >= args.cooldown_start or progress >= next_probe_frac):
+            meta_flag = torch.zeros(1, dtype=torch.int32, device=device)
+            meta_full = None
+            meta_s_hs, meta_err_hs = 0.0, None
+            if rank == 0 and meta_scanner is not None:
+                meta_full, meta_s_hs, meta_err_hs, mdone = meta_scanner.try_join(0.0)
+                if mdone:
+                    meta_flag[0] = 1
+            if use_ddp:
+                dist.broadcast(meta_flag, src=0)
+            if int(meta_flag.item()) == 1:
+                meta_pending = False
+                payload = None
+                if rank == 0:
+                    if meta_full is not None and final_doc_indices is not None:
+                        res_full, repos_full, insts_full, langs_full, srcs_full = meta_full
+                        res_sub = res_full[final_doc_indices]
+                        repos_sub = [repos_full[int(i)] for i in final_doc_indices]
+                        insts_sub = [insts_full[int(i)] for i in final_doc_indices]
+                        langs_sub = [langs_full[int(i)] for i in final_doc_indices]
+                        srcs_sub = [srcs_full[int(i)] for i in final_doc_indices]
+                        meta_sub = (res_sub, repos_sub, insts_sub, langs_sub, srcs_sub)
+                        # Filter strictly from pre-excluded unseen holdout_pool (preferring res==1, 0 leakage)
+                        h_r1 = [d for d in holdout_pool if res_sub[d] == 1]
+                        h_rest = [d for d in holdout_pool if res_sub[d] != 1]
+                        new_holdout = sorted((h_r1 + h_rest)[:args.holdout_docs]) if args.holdout_docs > 0 else []
+                        # Matched res==1 seen train probe docs strictly disjoint from holdout_pool
+                        lens = offs[:, 1] - offs[:, 0]
+                        min_l = int(max(512, min(args.seq_len // 2, float(np.quantile(lens, 0.15)))))
+                        max_l = int(max(args.seq_len, float(np.quantile(lens, 0.90))))
+                        p_r1 = [i for i in range(len(offs)) if i not in holdout_set and res_sub[i] == 1 and min_l <= lens[i] <= max_l]
+                        if len(p_r1) < args.holdout_docs:
+                            p_r1 = [i for i in range(len(offs)) if i not in holdout_set and min_l <= lens[i] <= max_l]
+                        rng_p = np.random.default_rng((args.seed, 314159))
+                        rng_p.shuffle(p_r1)
+                        new_probe = sorted(int(x) for x in p_r1[:min(args.holdout_docs, len(p_r1))])
+                        new_p_plat, new_rids, ps_hs = TU.compute_selection_plan(
+                            offs, meta_sub, prompt_hashes, holdout_set, args.seq_len,
+                            one_win_per_sess=bool(args.plat_one_win),
+                            tier_a_frac=float(args.plat_tier_a_frac),
+                            repo_alpha=float(args.repo_alpha),
+                            res0_rel=float(args.plat_res0_rel),
+                            dup_rel=float(args.plat_dup_rel),
+                        )
+                        new_p_cool, _, cs_hs = TU.compute_selection_plan(
+                            offs, meta_sub, prompt_hashes, holdout_set, args.seq_len,
+                            one_win_per_sess=bool(args.cool_one_win),
+                            tier_a_frac=float(args.cool_tier_a_frac),
+                            repo_alpha=float(args.repo_alpha),
+                            res0_rel=float(args.cool_res0_rel),
+                            dup_rel=float(args.cool_dup_rel),
+                        )
+                        payload = (True, new_p_plat, new_p_cool, new_rids, new_holdout, new_probe)
+                        print(
+                            f"[meta-hotswap] step={step} wall={time.perf_counter()-T_WALL_START:.1f}s "
+                            f"meta_s={meta_s_hs:.1f}s res1={int((res_sub==1).sum())} "
+                            f"holdout={len(new_holdout)}(res1={sum(1 for d in new_holdout if res_sub[d]==1)}) "
+                            f"plat_toks={ps_hs.get('exp_kept_B', 0.0):.3f}B cool_toks={cs_hs.get('exp_kept_B', 0.0):.3f}B",
+                            flush=True,
+                        )
+                    else:
+                        payload = (False, None, None, None, None, None)
+                        print(
+                            f"[meta-hotswap] step={step} wall={time.perf_counter()-T_WALL_START:.1f}s "
+                            f"has_meta=False err={meta_err_hs}",
+                            flush=True,
+                        )
+                if use_ddp:
+                    obj_list = [payload]
+                    dist.broadcast_object_list(obj_list, src=0, device=device)
+                    payload = obj_list[0]
+                if payload is not None and payload[0]:
+                    _, new_p_plat, new_p_cool, new_rids, new_holdout, new_probe = payload
+                    loader.update_resamplers(new_p_plat, new_p_cool, new_rids, holdout_set)
+                    holdout_docs = list(new_holdout)
+                    train_probe_docs = list(new_probe)
 
         # Determine curriculum stage, data regime, LR, dropout, MTP weight
         win_T = stage1_T if progress < args.stage1_frac else stage2_T
@@ -997,6 +1088,8 @@ def main():
             flush=True,
         )
 
+    if rank == 0 and meta_scanner is not None:
+        meta_scanner.close()
     if use_ddp:
         dist.barrier()
     if rank == 0:

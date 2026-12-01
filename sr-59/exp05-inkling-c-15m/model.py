@@ -120,17 +120,27 @@ def doc_boundaries(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
 
 
 def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float):
-    """Precompute per-token document bounds, log-position scale, and 3-lag same-document masks without host sync."""
+    """Precompute per-token document bounds, log-position scale, and 3-lag same-document masks without host sync.
+
+    Integrates Group D linear expansion (`sr-54/inkling-docmeta@6f05c06`) + single-doc fast path
+    (`sr-56/inkling-linear-docmeta@181f88f6`): avoids searchsorted and builds contiguous bounds.
+    """
     device = cu_seqlens.device
     idx = torch.arange(n_tokens, device=device, dtype=torch.int32)
-    seg = torch.searchsorted(cu_seqlens[1:], idx, right=True)
-    doc_start = cu_seqlens[seg]
-    doc_end = cu_seqlens[seg + 1]
-    doc_pos = idx - doc_start
+    if cu_seqlens.numel() == 2:
+        doc_start = torch.zeros_like(idx)
+        doc_end = torch.full_like(idx, n_tokens)
+        doc_pos = idx
+    else:
+        lengths = (cu_seqlens[1:] - cu_seqlens[:-1]).long()
+        seg = torch.repeat_interleave(lengths, output_size=n_tokens)
+        doc_start = cu_seqlens[seg]
+        doc_end = cu_seqlens[seg + 1]
+        doc_pos = idx - doc_start
     log_scale = 1.0 + alpha * torch.log(((doc_pos + 1).float() / float(n_floor)).clamp(min=1.0))
-    same1 = (seg[1:] == seg[:-1]).float().unsqueeze(-1) if n_tokens > 1 else idx.new_zeros((0, 1), dtype=torch.float32)
-    same2 = (seg[2:] == seg[:-2]).float().unsqueeze(-1) if n_tokens > 2 else idx.new_zeros((0, 1), dtype=torch.float32)
-    same3 = (seg[3:] == seg[:-3]).float().unsqueeze(-1) if n_tokens > 3 else idx.new_zeros((0, 1), dtype=torch.float32)
+    same1 = (doc_pos[1:] >= 1).float().unsqueeze(-1) if n_tokens > 1 else idx.new_zeros((0, 1), dtype=torch.float32)
+    same2 = (doc_pos[2:] >= 2).float().unsqueeze(-1) if n_tokens > 2 else idx.new_zeros((0, 1), dtype=torch.float32)
+    same3 = (doc_pos[3:] >= 3).float().unsqueeze(-1) if n_tokens > 3 else idx.new_zeros((0, 1), dtype=torch.float32)
     return doc_start, doc_end, log_scale, same1, same2, same3
 
 
@@ -159,14 +169,18 @@ def dynamic_sconv(
     same3: torch.Tensor,
     num_heads: int,
 ):
-    """4-tap dynamic causal short conv `(dyn_conv(x, dyn_in) + x) / 3` for full-attention K/V, isolated per doc."""
+    """4-tap dynamic causal short conv `(dyn_conv(x, dyn_in) + x) / 3` for full-attention K/V, isolated per doc.
+
+    Uses Group D tap-major layout (`sr-56/inkling-tap-major@82fddd10`) to materialize `[4, N, C]` directly
+    without an intermediate `[N, H, hd, 4]` broadcast + permute.
+    """
     N, C = x.shape
     hd = C // num_heads
     xf = x.float()
     dt = x.dtype
-    dyn_w = F.linear(dyn_in.to(dt), w_proj.to(dt)).float().view(N, num_heads, 1, 4)
-    st_w = static_w3.squeeze(1).float().T.view(1, num_heads, hd, 4)
-    w = (st_w + dyn_w).permute(3, 0, 1, 2).reshape(4, N, C)
+    dyn_w = F.linear(dyn_in.to(dt), w_proj.to(dt)).float().view(N, num_heads, 4).permute(2, 0, 1).contiguous().unsqueeze(-1)
+    st_w = static_w3.squeeze(1).float().view(4, 1, num_heads, hd)
+    w = (st_w + dyn_w).reshape(4, N, C)
     y = xf * w[0]
     if N > 1:
         y = y + F.pad(xf[:-1] * same1, (0, 0, 1, 0)) * w[1]
