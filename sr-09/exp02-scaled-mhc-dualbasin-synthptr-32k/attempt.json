@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "ef4f8cb18b26be840dc63ff90251c5b58d2fb135f8abfc7884a2c12d09ab99ad",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": 1,
+  "status": "queued",
+  "closest": "sr-69/exp01-hybrid-1h@221e792, sr-45/scaled-pointer-stack@c63d73f",
+  "notes": "Builds-on: sr-69/exp01-hybrid-1h@221e792, sr-45/scaled-pointer-stack@c63d73f, sr-09/exp01-mhc-copyformer-lawa-32k@db9393f. Literature: #498a49c, #f3b8e4a; DIGEST_01.md (Xie et al. 2025 mHC; Sun et al. 2024 TTT; Krause et al. 2018/2019 Dynamic Evaluation; Grave et al. 2017 Continuous Cache; Merity et al. 2017 Pointer Sentinel; Gumaan 2026 Behavioral Failure Modes; Kaddour 2023 LAWA; Wen et al. 2025 River-Valley WSD; Muennighoff et al. 2023 Data-Constrained Scaling; Hoffmann et al. 2022). Scales mHC-CopyFormer to 305.26M params (238.15M trunk: D=1024, I=2048, L=16, H=KV=16, hd=64, hc_mult=4 BF16-bmm Birkhoff Sinkhorn-Knopp residual streams + CopyGAU ParHolo-PPM*/AtomBridge/LexMix-V/IsoCTW + Clamped SwiGLU) over 8,100 s train wall (~2.25 h inside the fast default 2.5 h slot, ~10B tokens, logging full loss-vs-time curve) with --max_micro_toks 32768 (mb=2 in Stage 3, fixing #f3b8e4a OOM), 4-order intra-doc suffix-prior posterior responsibility (target_odds_v2), decoupled emb_wd=0.03 + Dual-Basin Cyclic River-Valley Spherical LAWA (Basin 1 [0.58,0.68], Basin 2 [0.82,1.00], holdout-gated log-space mixture), Zero-Staleness Post-Attention SwiGLUDynEval (last-layer W_down + 3TS spherical tangent lm_head, window-sharded holdout calibration), and Unseen-Repo 2-Head 4-Emission 5-Zone SessionPointerV2 fitted post-TTA."
+}
