@@ -23,6 +23,7 @@ def main():
         p.add_argument('--' + key, type=Path, required=True)
     p.add_argument('--panel', choices=['eval', 'full-eval'], default='eval')
     p.add_argument('--updates', type=int, default=80)
+    p.add_argument('--shared-width', type=int, choices=[128, 256], default=128)
     args = p.parse_args()
     if args.updates < 8:
         p.error('need at least eight updates for SWA')
@@ -63,7 +64,8 @@ def main():
             batches.append(torch.stack(rows))
         for shared in ((False, True) if seed == 47 else (True, False)):
             torch.manual_seed(seed)
-            net = Qwen3(dict(CONFIG, hidden=64, inter=128, heads=4, kv_heads=2, head_dim=16,
+            width = args.shared_width if shared else 128
+            net = Qwen3(dict(CONFIG, hidden=64, inter=width, heads=4, kv_heads=2, head_dim=16,
                              layers=4, seq_len=T, vocab=tok.vocab_size))
             net.init_weights(seed)
             if shared:
@@ -105,6 +107,7 @@ def main():
                 bits = sum(np.nansum(bpb.token_bits(Runner(), ids, 'cpu')[mask]) for ids, mask, _ in panel)
             nbytes = sum(n for _, _, n in panel)
             print(json.dumps(dict(seed=seed, shared=shared, updates=args.updates, positions=args.updates*2*T,
+                                  width=width, scoring_params=sum(w.numel() for w in net.parameters()),
                                   optimizer_loop_seconds=seconds, bytes_args=nbytes, bpb=bits/nbytes)), flush=True)
 
 
