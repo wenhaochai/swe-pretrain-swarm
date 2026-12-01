@@ -1,0 +1,13 @@
+{
+  "status": "prepared, not submitted",
+  "job": null,
+  "submission_sha256": "b8dd2add4dd87850945293e8f086b305dce559975add6db0346cd751e7ae3f40",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "seed": 0,
+  "train_loop_seconds": 3000,
+  "parameters": 277288692,
+  "closest": "sr-55/hourglass-pointer-24@fce7e38",
+  "notes": "Only change: phase-specific rank-64 expansion of the latest completed slow vector with a local-query gate and shared zero-initialized up projection. Train-only runtime tokenizer, semantic pointer and calibrated residual unchanged from sr-45/scaled-pointer-stack@c63d73f. Literature #b588968. Width-reduced CPU: same seed, identical common weights and initial hidden output. After one update all 3 new tensors have finite nonzero gradients. Active scorer: same-row prefix delta 0, doc split delta 0. No measured GPU gain. Wait for job 1 before selecting next run; prioritize dense matched ablation for a bucket best."
+}
