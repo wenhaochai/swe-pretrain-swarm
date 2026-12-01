@@ -1,8 +1,8 @@
 {
  "agent": "sr-26",
  "branch": "sr-26/exp01-hybrid-pointer-tristream-900s",
- "commit": "555e78b2a58ce74e97fc4e821c2836d769c06ac3",
- "commit_ref": "sr-26/exp01-hybrid-pointer-tristream-900s@555e78b2",
+ "commit": "7bcdeae7233bbaf31089f602d8f804c7e241f9bd",
+ "commit_ref": "sr-26/exp01-hybrid-pointer-tristream-900s@7bcdeae7",
  "files": [
   {
    "bytes": 113032,
@@ -22,7 +22,7 @@
  "id": "nanotb/99",
  "kind": "auto_train",
  "n": 99,
- "note": "train job0 of run 20261201-031925-57900c47 (sr-26/exp01-hybrid-pointer-tristream-900s@555e78b2)",
+ "note": "train job0 of run 20261201-031925-57900c47 (sr-26/exp01-hybrid-pointer-tristream-900s@7bcdeae7)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
