@@ -1,0 +1,8 @@
+{
+  "group": "A",
+  "registration": "d58f557",
+  "status": "cpu_only_no_gpu_archive",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "result": "Removing token-wise key RMS normalization while retaining learned channel scales and fixed sqrt(3) gain cost +0.003482/+0.001594 held TRAIN BPB at 128 updates; 4/16 and 5/16 sessions improved. Both controls exactly reproduced. Initial aggregate RMS was 0.963-0.999 across the six fixture/layer measurements, with appreciable token/head radius variation. Step 64 directions disagreed. Suffix perturbation and replay passed. Keep normalized keys in this parallel Qwen baseline; no H100 timing or official score."
+}
