@@ -2355,6 +2355,13 @@ def _load_single(member_dir: str, device, shared_tok=None):
     tok = shared_tok if shared_tok is not None else _load_tok(member_dir, cfg)
     dyn_cfg = cfg.get("dyn_eval", {"enabled": False, "lr_head": 0.0})
     ttt_cfg = cfg.get("ttt_eval", {"enabled": False})
+    if (
+        arch == "inkling2"
+        and torch.device(device).type == "cuda"
+        and not bool(dyn_cfg.get("enabled", False))
+        and hasattr(model, "prepare_bf16_eval")
+    ):
+        model.prepare_bf16_eval()
     fisher_path = os.path.join(member_dir, "head_fisher.pt")
     head_fisher = torch.load(fisher_path, map_location=device) if os.path.isfile(fisher_path) else None
     precond_path = os.path.join(member_dir, "ttt_precond.pt")

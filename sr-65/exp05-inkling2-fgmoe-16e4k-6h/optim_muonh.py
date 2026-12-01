@@ -338,8 +338,7 @@ class MuonH:
                 U = torch.stack([upd[i].mT if t else upd[i] for i, t in zip(idx, tr)])
                 P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
                 newP = norm_preserving(P, newton_schulz(U), lr)
-                for p, t, q in zip(ps, tr, newP.unbind(0)):
-                    p.copy_(q.mT if t else q)
+                torch._foreach_copy_([p.mT if t else p for p, t in zip(ps, tr)], newP.unbind(0))
             lr_routed = lr * self.moe_routed_lr_mult
             for _, j_idx in self.moe_groups.items():
                 ps = [self.moe_banks[j] for j in j_idx]
