@@ -4,11 +4,9 @@ import torch
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-class CastEdge(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx,weight,value):return value
-    @staticmethod
-    def backward(ctx,grad):return grad.float(),None
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parent));from cast_edge import CastEdge
 
 torch.set_num_threads(1);torch.manual_seed(55);n,d,v=513,64,32768
 h=torch.randn(n,d).bfloat16();w=torch.randn(v,d)/d**.5;y=torch.randint(v,(n,))
