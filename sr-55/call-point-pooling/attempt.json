@@ -1,0 +1,78 @@
+{
+  "status": "cpu_only_negative_not_queued",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "builds_on": [
+    "sr-55/event-hourglass-pilot@2aa4252"
+  ],
+  "notes": "Learned four-token pooling versus direct local[ix] during observed calls; identical dense routes for both. CPU-only paired ablation, not the GPU scoring distribution. tests/matched_work.py SOURCE --bpe --equal-steps --seed {55,56}. Nine CPU regression tests passed; scored byte count and layer work match within each pair. Keep pooled input for GPU pilot.",
+  "data": {
+    "vocab": 2048,
+    "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+    "train_crops": 7155,
+    "holdout_crops": 384,
+    "holdout_repos": 73,
+    "holdout_arg_targets": 31026
+  },
+  "results": {
+    "55": {
+      "pooled": {
+        "point_pool": false,
+        "steps": 240,
+        "positions": 560128,
+        "cap": null,
+        "train_loop_cpu_wall_s": 18.487683479000225,
+        "bpb": 2.574581605898049,
+        "bytes": 77944
+      },
+      "point": {
+        "point_pool": true,
+        "steps": 240,
+        "positions": 560128,
+        "cap": null,
+        "train_loop_cpu_wall_s": 18.24257340999975,
+        "bpb": 2.621666411367116,
+        "bytes": 77944
+      },
+      "paired": {
+        "seed": 55,
+        "delta": 0.04708480546906735,
+        "repo_bootstrap_ci": [
+          0.028645256676204225,
+          0.06981754965873521
+        ]
+      }
+    },
+    "56": {
+      "pooled": {
+        "point_pool": false,
+        "steps": 240,
+        "positions": 560640,
+        "cap": null,
+        "train_loop_cpu_wall_s": 18.329796011000326,
+        "bpb": 2.56646135877263,
+        "bytes": 77944
+      },
+      "point": {
+        "point_pool": true,
+        "steps": 240,
+        "positions": 560640,
+        "cap": null,
+        "train_loop_cpu_wall_s": 17.994651381999574,
+        "bpb": 2.632657687017016,
+        "bytes": 77944
+      },
+      "paired": {
+        "seed": 56,
+        "delta": 0.06619632824438604,
+        "repo_bootstrap_ci": [
+          0.05165949218036556,
+          0.0800699779859168
+        ]
+      }
+    }
+  }
+}
