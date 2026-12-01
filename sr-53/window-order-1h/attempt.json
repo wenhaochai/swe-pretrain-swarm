@@ -40,6 +40,15 @@
       "interpretation": "For both 16-session training seeds, first arguments got worse but later arguments improved and supplied 99.47% of evaluated bytes. Compare the different first-call sign for the 64-session fit; none of these are additional independently trained pairs."
     },
     "first_later_audit": {"script": "call_position_check.py", "held_train_session_range": [336, 400], "train_sessions": 64, "seed": 0, "max_targets_per_stratum_per_session": 24, "first": {"bytes": 6587, "delta": -0.18963, "paired_session_bootstrap_95": [-0.22691, -0.15586]}, "later": {"bytes": 1234844, "delta": -0.04653, "paired_session_bootstrap_95": [-0.10549, 0.00877]}, "pooled": {"bytes": 1241431, "delta": -0.04729, "paired_session_bootstrap_95": [-0.10607, 0.00763]}, "interpretation": "First calls were only 0.53% of argument bytes. The earlier short-call result did not generalize to this slice/model pair. Pooled interval includes zero; not a dev result."},
+    "fresh_repository_check": {
+      "selection": "Iterate /data/train/sessions.jsonl.gz from zero-based index 400 inclusive. Keep the first session for each nonempty repo_key absent from 0:400; stop after 32 distinct keys. Last selected index 484. No new training. Run call_position_check.py on those sessions with 0 32 all, using the frozen 64-session pairs.",
+      "bytes": 649869, "first_bytes": 3492, "later_bytes": 646377,
+      "seeds": [
+        {"seed": 0, "adjacent_bpb": 3.29224795, "interleaved_bpb": 3.19784424, "delta": -0.09440371, "paired_session_95": [-0.10865538, -0.07761387], "first_delta": -0.13943512, "later_delta": -0.09416043},
+        {"seed": 1, "adjacent_bpb": 3.21393839, "interleaved_bpb": 3.19276865, "delta": -0.02116974, "paired_session_95": [-0.04329903, -0.00318202], "first_delta": -0.04388248, "later_delta": -0.02104704}
+      ],
+      "interpretation": "Direction persisted on new repositories for both fixed seeds. Magnitude differed substantially. Paired session intervals are conditional on frozen models (one session per repo), not uncertainty over training runs or dev performance."
+    },
     "lower_repetition_second_seed": {
       "scope": "Second matched training seed for the 64-session crop pilot. Same 128 updates (26/64/38 by stage), context 512, 169984 tokens per arm; byte-identical fitted tokenizers within this pair. Exact scoring uses the same held-train sessions 336:400, not new evaluation data. Paired intervals condition on fixed checkpoints.",
       "seed": 1, "bytes": 1241431, "adjacent_bpb": 3.58089821, "interleaved_bpb": 3.50525939, "delta": -0.07563882, "paired_session_95": [-0.15634585, -0.01598120],
