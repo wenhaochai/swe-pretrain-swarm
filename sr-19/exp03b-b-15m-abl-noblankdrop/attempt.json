@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "cf54443f2f80a8f713e3623eac7a41ecddd65348eb544adc381e6c4eab2ac5e7",
+  "dev_bpb": null,
+  "notes": "[B][15m] Same-budget (<=900s), same-seed (seed=0) 1-component knockout ablation of sr-19/exp03-b-15m-blanknoise-repouniform@4f0b4f14 (setting tok_blank_p=0, priv_blank_p=0, emb_drop=0, head_drop=0, emb_wd=0 while keeping 12L x 1024D x 2048M trunk, Folded SurfaceEmb, Un-inverted Repo-Uniform Selection, and Dual Hyperball SWA identical). Literature: Xie et al. 2017 (arXiv:1703.02573); Provilkov et al. 2020 (arXiv:1910.13267); Xue et al. 2023 (arXiv:2305.13230); DIGEST_01 & DIGEST_02 (#ece0118)."
+}
