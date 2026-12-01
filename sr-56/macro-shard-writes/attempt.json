@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Builds-on: sr-53/macro-native-pack@055e57dd and sr-56/macro-native-pool@cbc608ca. Unsubmitted CPU shard diagnostic. All 20 pool outputs matched; direct writes won only 2/8 timed pairs."}

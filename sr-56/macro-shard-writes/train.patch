@@ -1,0 +1,21 @@
+--- a/train.py
++++ b/train.py
+@@ -2389,14 +2389,14 @@
+             cat_buf.append(c_arr)
+             buf_toks += n_i
+             if buf_toks >= (4 << 20):
+-                f_tok.write(np.concatenate(tok_buf).tobytes())
+-                f_cat.write(np.concatenate(cat_buf).tobytes())
++                f_tok.writelines(tok_buf)
++                f_cat.writelines(cat_buf)
+                 tok_buf.clear()
+                 cat_buf.clear()
+                 buf_toks = 0
+         if tok_buf:
+-            f_tok.write(np.concatenate(tok_buf).tobytes())
+-            f_cat.write(np.concatenate(cat_buf).tobytes())
++            f_tok.writelines(tok_buf)
++            f_cat.writelines(cat_buf)
+     return w_id, lens, phs, shs, repo_fbs
+ 
+ 
