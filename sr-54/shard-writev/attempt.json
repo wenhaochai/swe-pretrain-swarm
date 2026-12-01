@@ -1,0 +1,9 @@
+{
+  "status": "local CPU ablation; not submitted",
+  "parent": "sr-54/source-decode@e02908f",
+  "issue": "1ae9b6b",
+  "submission_sha256": "57cd98890120105d22d4621d07146e6bd52edf5b257cf3aac109b795d508c4e8",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Exact four-worker outputs across 384 train sessions. Faster isolated flush but only 1/4 wins through pass 1 and merge; do not promote on this evidence. Not the staged source-decode-only run."
+}
