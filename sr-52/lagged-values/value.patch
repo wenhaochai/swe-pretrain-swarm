@@ -1,0 +1,35 @@
+--- a/model.py
++++ b/model.py
+@@ -469,6 +469,14 @@
+             yi = F.scaled_dot_product_attention(qi, ki, vi, attn_mask=mask, enable_gqa=enable_gqa)
+         outs.append(yi.squeeze(0).transpose(0, 1).to(q.dtype))
+     return torch.cat(outs, dim=0) if outs else q.new_empty((0, q.shape[1], q.shape[2]))
++
++
++def shift_half_values(v, doc_keep):
++    split = v.size(-1) // 2
++    tail = v[..., split:]
++    prev = torch.cat((torch.zeros_like(tail[:1]), tail[:-1]), dim=0)
++    shifted = torch.where(doc_keep.view(-1, 1, 1), prev, tail)
++    return torch.cat((v[..., :split], shifted), dim=-1).contiguous()
+ 
+ 
+ def gau_varlen_attn(q, k, v, cu_seqlens, max_seqlen: int, window: int):
+@@ -883,7 +891,7 @@
+             self.H, self.KV, self.hd, self.r_dim, self.veg_dim,
+             self.do_shift, self.use_holo, self.use_lexmix_v, self.eps,
+         )
+-        av = gau_varlen_attn(q, k, v, cu_seqlens, max_seqlen, self.window)
++        av = gau_varlen_attn(q, k, shift_half_values(v, doc_keep), cu_seqlens, max_seqlen, self.window)
+         x_mid = _POST(
+             x, u, av, v, self.diag_beta, self.w_o.weight,
+             self.post_gau_layernorm, self.KV, self.G_q, self.g_u, self.hd, self.eps,
+@@ -1148,7 +1156,7 @@
+                     blk.layer_idx, blk.H, blk.KV, blk.g_u, blk.r_dim, blk.veg_dim,
+                     blk.use_holo, blk.use_lexmix_v, direct_leaf, blk.eps,
+                 )
+-                av = gau_varlen_attn(q, k, v, cu_seqlens, max_seqlen, blk.window)
++                av = gau_varlen_attn(q, k, shift_half_values(v, dk_flat), cu_seqlens, max_seqlen, blk.window)
+ 
+                 if blk.mlp_dim > 0:
+                     x_mid, h_mlp = TK._GGPostPreFusedFn.apply(

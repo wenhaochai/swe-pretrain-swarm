@@ -1,0 +1,7 @@
+{
+  "status": "negative-cpu-screen-not-submitted",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Builds-on: sr-59/exp02-scaled-352m-swa-surf-ttt@b9a09255. Literature and protocol #4615710, /opt/start/arch/README.md and So et al., Primer (2021). This is only a static CPU diagnostic patch; no adapted-path implementation. Apply value.patch to a fresh copy of the parent recipe, not to the parent control. Compare static D64/2L/T256 models at 384 x 1024 input tokens, same seed and BPE within comparison. Two seeds, 48 held-training repos, 9216 sampled targets/seed, 704688 argument bytes. Fixed lagged values minus parent +0.462368 and +0.433849 BPB (0/48 repo wins both); conditional paired repo bootstrap intervals [+0.41017,+0.51726] and [+0.34798,+0.53464]. Prefix-visible target contribution +0.47091/+0.48282, absent-target contribution -0.00854/-0.04897. Synthetic boundary and prefix/repeated-call probes passed. Stop this intervention. Does not ablate learned convex mixing, learned K/V conv, or the full Inkling architecture."
+}

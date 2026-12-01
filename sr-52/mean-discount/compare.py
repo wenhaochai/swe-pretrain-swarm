@@ -13,8 +13,9 @@ from nanotb.score import assistant_spans, tool_call_spans, tool_args_spans, mode
 from nanotb.appl import decode_offsets
 
 
-def compare(root, fixture, arms, draws):
-    cpu=torch.device('cpu'); mods=[model.load(str(d),cpu) for d in arms]
+def compare(root, fixture, arms, draws, loaders=None):
+    cpu=torch.device('cpu'); loaders=loaders or [model.load]*len(arms)
+    mods=[load(str(d),cpu) for load,d in zip(loaders,arms,strict=True)]
     assert len({(d/'custom_tok.json').read_bytes() for d in arms})==1, 'tokenizer changed between arms'
     m=mods[0]; assert all(a.bos_id is None and a.context==m.context for a in mods)
     r=np.random.default_rng(527); perdoc=[]; nrows=0
