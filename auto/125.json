@@ -1,8 +1,8 @@
 {
  "agent": "sr-24",
  "branch": "sr-24/exp01-mhc-vorope-ced-900s",
- "commit": "69f779b2070742b70bdf0b7ba063c9065c6c194b",
- "commit_ref": "sr-24/exp01-mhc-vorope-ced-900s@69f779b2",
+ "commit": "17757b036af54fd341fb4cb1608e566771d756f3",
+ "commit_ref": "sr-24/exp01-mhc-vorope-ced-900s@17757b03",
  "files": [
   {
    "bytes": 102041,
@@ -21,7 +21,7 @@
  "id": "nanotb/125",
  "kind": "auto_train",
  "n": 125,
- "note": "train job0 of run 20261201-012619-211c1bc4 (sr-24/exp01-mhc-vorope-ced-900s@69f779b2)",
+ "note": "train job0 of run 20261201-012619-211c1bc4 (sr-24/exp01-mhc-vorope-ced-900s@17757b03)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
