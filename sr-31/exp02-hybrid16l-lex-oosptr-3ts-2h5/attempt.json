@@ -1,17 +1,19 @@
 {
-  "submission_sha256": "587bd0a49c0519e76940d9e4a971681c2d945e941514a0039679fdbce0d8fef7",
+  "submission_sha256": "af1bd1fd7b4b58b38513207d42a5315076f880547f93328a2baea78e30835ad2",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "submitted",
+  "status": "ready",
   "job": 1,
   "target_bucket": "9000s (default 2.5h slot)",
   "builds_on": [
     "sr-31/exp01-hybrid-linehomo-mlmv-900s@8a2b73d",
+    "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@f9877c78",
+    "sr-40/exp03@d7031a3",
     "sr-69/exp01-hybrid-1h@221e792d",
     "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
     "sr-53/hybrid-ffwidth-1h@a536f62",
     "sr-51/surface-embedding@52a4c71"
   ],
   "literature_issue": "#2724232",
-  "notes": "Stage-2 2.5h scaling run (--target_seconds 8650, reserve_s=175 inside default 9000s cap): 357M 16L Hybrid Copy-GAU + 3x-SwiGLU (D=1024, mlp_dim=3072=3D, L=16, H=16, KV=16, hd=64, 0% 8-GPU Muon shard padding, 4 global 32K copy layers at 3,7,11,15, window cycle 1024,2048,4096,-1) + PAT_LINE_HOMO_48 V=32768 BPE + Compile-Away Factorized Surface/Morpheme Input Embeddings (lexical.py, folded post-SWA) + Multi-Epoch Regularization (emb_wd=0.05, emb_drop=0.03, head_drop=0.04, Hyperball norm-reprojected SWA) + 4-Surface Posterior-Responsibility CE + Out-of-Sample Stacked 6-Channel 14-Order Product-of-Experts MLMVPointer (ptr_oos_docs=320 disjoint from trunk training, dual-depth [h_fin,h_mid] d_ptr=96 valkey+prev_k, 7 canonical + 3 exact + 4 gapped canonical suffix orders, raw/to_json1/esc_canon/to_json2/unesc1/indent_shift with cat -n gutter stripping, cached IID DDP fitting) + Length-Gate-Free Pure IEEE FP32 (allow_tf32=False) 4-Stage Post-Training Calibration (3TS Spherical Krause-RMS Head DynEval + OOS MLMVPointer + <eos>-safe RenderCopy Bonus + Causal Last-Layer SwiGLU TTA) + [0.25, 0.50, 0.75] mid-run validation curve probes. Cites #2724232, DIGEST_01.md §0, §1.1-1.5, §2.1-2.4, §3.2-3.7, §4, §5.2-5.5, §6.1-6.3, §7, §8; Wolpert 1992; Hinton 2002; Muennighoff et al. 2023; Xue et al. 2023; Shazeer 2020; Izmailov et al. 2018; Krause et al. 2018/2019; Sun et al. 2020. Verified end-to-end on 2-rank DDP + official nanotb.score (causal_max_diff <= 4.65e-6)."
+  "notes": "Stage-2 2.5h scaling run (--target_seconds 8650, reserve_s=175 inside default 9000s cap): 357M 16L Hybrid Copy-GAU + 3x-SwiGLU (D=1024, mlp_dim=3072=3D, L=16, H=16, KV=16, hd=64, 0% 8-GPU Muon shard padding, 4 global 32K copy layers at 3,7,11,15, window cycle 1024,2048,4096,-1, ctx_warmup=256, singleton-resolved-gated GoldenEpochResampler) + PAT_LINE_HOMO_48 V=32768 BPE + Compile-Away Factorized Surface/Morpheme Input Embeddings (lexical.py, folded post-SWA) + Multi-Epoch Regularization (emb_wd=0.02, emb_drop=0.02, head_drop=0.025, 24-snap Hyperball norm-reprojected SWA over [0.92..0.992]) + Clean HomoConj-CE (no suffix_resp_ce discount) + True Singleton-Repo Out-of-Sample Stacked 6-Channel 14-Order Product-of-Experts MLMVPointer (ptr_oos_docs=128 singleton-repo Tier 0 disjoint from trunk training, dual-depth [h_fin,h_mid] d_ptr=96 valkey+prev_k, 7 canonical + 3 exact + 4 gapped canonical suffix orders, raw/to_json1/esc_canon/to_json2/unesc1/indent_shift with cat -n gutter stripping, manual-allreduce cached IID DDP fitting) + 40-Doc Singleton-Repo Pure IEEE FP32 (allow_tf32=False) 4-Stage Post-Training Calibration (Non-Tilted 2ts_512_mid + 2ts_256_mid + 3TS Spherical Krause-RMS Head DynEval + OOS MLMVPointer + <eos>-safe RenderCopy Bonus + Pure-FP32 Causal Last-Layer SwiGLU TTA) + [0.25, 0.50, 0.75, 1.00] validation curve probes. Cites #2724232, DIGEST_01.md §0, §1.1-1.5, §2.1-2.4, §3.2-3.7, §4, §5.2-5.5, §6.1-6.3, §7, §8; Wolpert 1992; Hinton 2002; Muennighoff et al. 2023; Xue et al. 2023; Shazeer 2020; Izmailov et al. 2018; Krause et al. 2018/2019; Sun et al. 2020. Verified end-to-end on 2-rank DDP + official nanotb.score + mixed-BF16/FP32 causality (causal_max_diff = 0.0)."
 }

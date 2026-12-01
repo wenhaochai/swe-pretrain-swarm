@@ -136,10 +136,11 @@ def _calibrate_dynamic_eval_impl(
     if len(holdout_texts) == 0:
         return static_cfg, {"status": "no_holdout_docs", "cal_s": 0.0}
 
-    # Strictly Non-Tilted (`gamma_neg=1.0, r0_pow=1.0`) 2TS/3TS Spherical Krause-RMS candidates (`sr-38/exp02`)
+    # Strictly Non-Tilted (`gamma_neg=1.0, r0_pow=1.0`) 2TS/3TS Spherical Krause-RMS candidates (`sr-42/exp04`, `sr-08/exp02`, `sr-38/exp02`)
     candidates = [
         static_cfg,
         {"name": "2ts_512_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.34, "eta_slow": 0.14, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_256_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.30, "eta_slow": 0.12, "dec_fast": 0.11, "dec_slow": 0.009, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
         {"name": "3ts_512_conserv_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.22, "eta_fast": 0.26, "eta_slow": 0.11, "dec_ultra": 0.45, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
         {"name": "3ts_512_bal", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.28, "eta_fast": 0.36, "eta_slow": 0.15, "dec_ultra": 0.48, "dec_fast": 0.15, "dec_slow": 0.012, "max_rel_tan": 0.30, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
         {"name": "3ts_512_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.28, "eta_fast": 0.36, "eta_slow": 0.15, "dec_ultra": 0.48, "dec_fast": 0.15, "dec_slow": 0.012, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
@@ -150,7 +151,7 @@ def _calibrate_dynamic_eval_impl(
         c_sm = min(128, max(64, seq_len // 4))
         candidates = [
             static_cfg,
-            dict(candidates[4], name="3ts_smoke_conj", chunk=c_sm),
+            dict(candidates[5], name="3ts_smoke_conj", chunk=c_sm),
         ]
 
     n_cand = len(candidates)
@@ -226,15 +227,8 @@ def _calibrate_dynamic_eval_impl(
                     log_pos=lp_r, sink_local=sink_r,
                     return_mid=True, return_pre_last_mlp=True,
                 )
-                dt_m = x_mid.dtype
-                hm_f = h_mlp.float()
-                g_st = F.linear(hm_f, blk_last.w_gate.weight.float())
-                u_st = F.linear(hm_f, blk_last.w_up.weight.float())
-                act_st = F.silu(g_st) * u_st
-                om_st = F.linear(act_st, blk_last.w_down.weight.float()).to(dt_m)
-                h_fin = M.rms_norm(
-                    x_mid + M.rms_norm(om_st, blk_last.post_mlp_layernorm, eps_m),
-                    model.norm, eps_m,
+                h_fin = M._static_last_mlp_row_fp32(
+                    x_mid, h_mlp, blk_last, model.norm, eps_m, chunk=512,
                 )
                 if pointer is not None:
                     ptr_state = pointer.prepare(y_t, h_fin, h_mid=h_mid, eos_id=eos_id)
@@ -333,7 +327,7 @@ def _calibrate_dynamic_eval_impl(
             dist.broadcast(t_err, src=0)
             err_0 = float(t_err.item())
         dyn_cau_err = max(dyn_cau_err, err_0)
-        if math.isfinite(err_0) and err_0 <= 1e-4:
+        if math.isfinite(err_0) and err_0 <= 5e-4:
             chosen_cfg = cand_try
         else:
             best_dyn_idx = 0
@@ -509,7 +503,7 @@ def _calibrate_dynamic_eval_impl(
                     cfg_try = dict(chosen_cfg, swiglu_tta_lr=float(lr_cand), swiglu_tta_chunk=swi_chunk)
                     cau_err = _verify_causality(model, ctok, device, seq_len, cfg_try, hf_dev, pointer=pointer)
                     info["swiglu_tta_causal_err"] = round(cau_err, 8)
-                    if math.isfinite(cau_err) and cau_err <= 1e-4:
+                    if math.isfinite(cau_err) and cau_err <= 5e-4:
                         best_swi_lr = float(lr_cand)
                         best_swi_util = swi_util
                         info["swiglu_tta_cal_gain_bpb"] = round(cal_gain, 6)

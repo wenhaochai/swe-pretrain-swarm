@@ -8,7 +8,7 @@ def target_odds(ids: torch.Tensor, target: torch.Tensor, pos: torch.Tensor, cano
 
     Checks canonical suffix lengths `k in (2, 4, 8)` via stable chronological sort and scores matches
     against raw (`emissions[0]`), single-JSON-escaped / gutter-transduced (`emissions[1]`),
-    double-JSON-escaped (`emissions[2]`), and unescaped (`emissions[3]`) continuations.
+    double-JSON-escaped (`emissions[3]`), and unescaped (`emissions[4]`) continuations.
     """
     n = ids.numel()
     if n < 2:
@@ -16,8 +16,8 @@ def target_odds(ids: torch.Tensor, target: torch.Tensor, pos: torch.Tensor, cano
     x = canon[ids]
     loc = torch.arange(n, device=ids.device)
     esc1 = emissions[1]
-    esc2 = emissions[2]
-    unesc1 = emissions[3]
+    esc2 = emissions[3]
+    unesc1 = emissions[4]
 
     h = x + 1
     odds = torch.zeros(n, device=ids.device, dtype=torch.float32)

@@ -19,6 +19,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
 import collections
+import datetime
 import gzip
 import hashlib
 import heapq
@@ -129,7 +130,7 @@ def parse():
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--ctx_warmup", type=int, default=256)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -165,7 +166,7 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--dyn_eval", type=int, default=1)
-    ap.add_argument("--dyn_holdout_docs", type=int, default=24)
+    ap.add_argument("--dyn_holdout_docs", type=int, default=40)
     ap.add_argument("--dyn_chunk", type=int, default=512)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--target_seconds", type=float, default=8650.0,
@@ -182,7 +183,7 @@ def parse():
     ap.add_argument("--head_drop", type=float, default=0.025)
     ap.add_argument("--use_swa", type=int, default=1)
     ap.add_argument("--swa_start", type=float, default=0.92)
-    ap.add_argument("--swa_snaps", type=int, default=10)
+    ap.add_argument("--swa_snaps", type=int, default=24)
     ap.add_argument("--val_curve_probes", type=int, default=1)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -1341,10 +1342,14 @@ class GoldenEpochResampler:
         for rid in sorted(by_repo.keys()):
             grp = by_repo[rid]
             grp.sort(key=lambda idx: (-float(p_inc[idx]), idx))
-            always_list.append(grp[0])
+            if float(p_inc[grp[0]]) >= 0.999:
+                always_list.append(grp[0])
+                rem_grp = grp[1:]
+            else:
+                rem_grp = grp
             u0 = float(rng.random())
-            if len(grp) > 1:
-                r_idxs = np.asarray(grp[1:], dtype=np.int64)
+            if len(rem_grp) > 0:
+                r_idxs = np.asarray(rem_grp, dtype=np.int64)
                 ps = p_inc[r_idxs].astype(np.float64)
                 cc = np.cumsum(ps)
                 cp = np.empty_like(cc)
@@ -2041,6 +2046,7 @@ def pick_ptr_oos_docs(
 
     rng = np.random.default_rng((seed, 7717))
     tiers = [
+        np.flatnonzero((doc_lens >= min_l) & (repo_counts == 1) & (prompt_counts == 1)),
         np.flatnonzero((doc_lens >= min_l) & (repo_counts <= 2) & (prompt_counts == 1)),
         np.flatnonzero((doc_lens >= min_l) & (repo_counts <= 5) & (prompt_counts <= 2)),
         np.flatnonzero(doc_lens >= min_l),
@@ -2776,9 +2782,9 @@ def _run_main():
             local_rank = int(os.environ["LOCAL_RANK"])
             torch.cuda.set_device(local_rank)
             device = torch.device("cuda", local_rank)
-            dist.init_process_group("nccl", device_id=device)
+            dist.init_process_group("nccl", device_id=device, timeout=datetime.timedelta(seconds=300))
         else:
-            dist.init_process_group("gloo")
+            dist.init_process_group("gloo", timeout=datetime.timedelta(seconds=300))
             device = torch.device("cpu")
         rank, world = dist.get_rank(), dist.get_world_size()
     else:

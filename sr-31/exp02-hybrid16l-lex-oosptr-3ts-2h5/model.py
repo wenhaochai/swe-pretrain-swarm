@@ -1741,6 +1741,37 @@ def dyn_logits_from_h_static(
 import rendercopy as RC
 
 
+def _static_last_mlp_row_fp32(
+    x_mid_r: torch.Tensor,
+    h_mlp_r: torch.Tensor,
+    blk_last: MHGAULayer,
+    final_norm: torch.Tensor,
+    eps: float,
+    chunk: int = 512,
+) -> torch.Tensor:
+    """Pure IEEE FP32 fixed-chunk static last-layer SwiGLU + RMSNorm (zero BF16 ULP cliff)."""
+    T, D = x_mid_r.shape
+    dev = x_mid_r.device
+    out = torch.empty((T, D), dtype=torch.float32, device=dev)
+    if T == 0:
+        return out
+    Wg0 = blk_last.w_gate.weight.detach().float()
+    Wu0 = blk_last.w_up.weight.detach().float()
+    Wd0 = blk_last.w_down.weight.detach().float()
+    post_ln = blk_last.post_mlp_layernorm.detach().float()
+    fin_ln = final_norm.detach().float()
+    step = max(128, int(chunk))
+    for a in range(0, T, step):
+        b = min(T, a + step)
+        xm_f = x_mid_r[a:b].float()
+        hm_f = h_mlp_r[a:b].float()
+        act = F.silu(F.linear(hm_f, Wg0)) * F.linear(hm_f, Wu0)
+        om = F.linear(act, Wd0)
+        om_n = F.rms_norm(om, (D,), weight=post_ln, eps=eps)
+        out[a:b] = F.rms_norm(xm_f + om_n, (D,), weight=fin_ln, eps=eps)
+    return out
+
+
 def _swiglu_tta_row(
     x_mid_r: torch.Tensor,
     h_mlp_r: torch.Tensor,
@@ -1758,13 +1789,12 @@ def _swiglu_tta_row(
 ):
     """Zero-staleness fixed-chunk causal post-attention SwiGLU[-1] Krause TTA for `[T, D]`.
 
-    Uses fixed `range(0, T, chunk)` shapes (`causal_max_diff == 0.0` even under cuBLAS tile selection)
-    and role-weighted targets `w_tgt` (freezing `system` and non-identifier `<think>` drift).
+    Runs post-MLP residual and RMSNorm in pure IEEE FP32 (eliminating the 7-bit BF16 ULP cliff)
+    with fixed `range(0, T, chunk)` shapes and role-weighted targets `w_tgt`.
     """
     T, D = x_mid_r.shape
     dev = x_mid_r.device
-    dt = x_mid_r.dtype
-    h_fin_out = torch.empty((T, D), dtype=dt, device=dev)
+    h_fin_out = torch.empty((T, D), dtype=torch.float32, device=dev)
     if T == 0:
         return h_fin_out
 
@@ -1774,8 +1804,8 @@ def _swiglu_tta_row(
     ng0 = float(Wg0.norm().clamp_min(1e-6).item())
     nu0 = float(Wu0.norm().clamp_min(1e-6).item())
     nd0 = float(Wd0.norm().clamp_min(1e-6).item())
-    post_ln = blk_last.post_mlp_layernorm.detach()
-    fin_ln = final_norm.detach()
+    post_ln = blk_last.post_mlp_layernorm.detach().float()
+    fin_ln = final_norm.detach().float()
     Wh_fp32 = W_head.detach().float()
 
     Wg = Wg0.clone()
@@ -1784,13 +1814,14 @@ def _swiglu_tta_row(
     sched = _precompute_chunk_sched(w_np, reset_np, T, chunk)
 
     for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
-        xm = x_mid_r[a:b]
+        xm_f = x_mid_r[a:b].float()
         hm_f = h_mlp_r[a:b].float()
         g = F.linear(hm_f, Wg)
         u = F.linear(hm_f, Wu)
         act = F.silu(g) * u
-        om = F.linear(act, Wd).to(dt)
-        hf = rms_norm(xm + rms_norm(om, post_ln, eps), fin_ln, eps)
+        om = F.linear(act, Wd)
+        om_n = F.rms_norm(om, (D,), weight=post_ln, eps=eps)
+        hf = F.rms_norm(xm_f + om_n, (D,), weight=fin_ln, eps=eps)
         h_fin_out[a:b] = hf
         if b >= T:
             break
@@ -1815,14 +1846,15 @@ def _swiglu_tta_row(
             Wg_req = Wg.detach().requires_grad_(True)
             Wu_req = Wu.detach().requires_grad_(True)
             Wd_req = Wd.detach().requires_grad_(True)
-            xm_t = xm[s_in:-1].detach().float()
+            xm_t = xm_f[s_in:-1].detach()
             hm_t = hm_f[s_in:-1].detach()
             gt = F.linear(hm_t, Wg_req)
             ut = F.linear(hm_t, Wu_req)
             act_t = F.silu(gt) * ut
             om_t = F.linear(act_t, Wd_req)
-            hf_t = rms_norm((xm_t + rms_norm(om_t.to(dt), post_ln, eps).float()).to(dt), fin_ln, eps)
-            lg_t = F.linear(hf_t.float(), Wh_fp32)
+            om_tn = F.rms_norm(om_t, (D,), weight=post_ln, eps=eps)
+            hf_t = F.rms_norm(xm_t + om_tn, (D,), weight=fin_ln, eps=eps)
+            lg_t = F.linear(hf_t, Wh_fp32)
             per_tok = F.cross_entropy(lg_t, ids_r[a + 1 + s_in : b], reduction="none")
             loss_t = (per_tok * wc).sum() / max(8.0, w_sum)
             gg, gu, gd = torch.autograd.grad(loss_t, (Wg_req, Wu_req, Wd_req))
@@ -1945,21 +1977,19 @@ class _M:
             )
             blk_last = self.model.layers[-1]
             eps_m = float(self.model.c["eps"])
+            D_m = int(self.model.c["hidden"])
             if has_ptr:
-                # Preserve static unperturbed `h_ptr` in pure IEEE FP32 so `MLMVPointer` Q/K/gate see zero TTA shift
-                dt_m = x_mid_all.dtype
-                hm_f = h_mlp_all.float()
-                g_st = F.linear(hm_f, blk_last.w_gate.weight.float())
-                u_st = F.linear(hm_f, blk_last.w_up.weight.float())
-                act_st = F.silu(g_st) * u_st
-                om_st = F.linear(act_st, blk_last.w_down.weight.float()).to(dt_m)
-                h_ptr = rms_norm(
-                    x_mid_all + rms_norm(om_st, blk_last.post_mlp_layernorm, eps_m),
-                    self.model.norm, eps_m,
-                )
+                # Preserve static unperturbed `h_ptr` in pure IEEE FP32 so `MLMVPointer` sees zero TTA shift & zero BF16 ULP cliff
+                h_ptr = torch.empty((B * T, D_m), dtype=torch.float32, device=self.device)
+                for r in range(B):
+                    s0, s1 = r * T, (r + 1) * T
+                    h_ptr[s0:s1] = _static_last_mlp_row_fp32(
+                        x_mid_all[s0:s1], h_mlp_all[s0:s1],
+                        blk_last, self.model.norm, eps_m, chunk=swiglu_chunk,
+                    )
             else:
                 h_ptr = None
-            h = torch.empty_like(x_mid_all)
+            h = torch.empty((B * T, D_m), dtype=torch.float32, device=self.device)
             for r in range(B):
                 s0, s1 = r * T, (r + 1) * T
                 w_tgt, w_np, reset_np = role_cache[r]

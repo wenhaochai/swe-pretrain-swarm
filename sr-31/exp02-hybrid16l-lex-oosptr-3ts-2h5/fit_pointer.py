@@ -244,7 +244,6 @@ def fit(
     tot_bytes = 0
 
     with torch.no_grad():
-        W_dt = W_head.to(trunk.embed.weight.dtype)
         for _, a, b, score_from in my_val_specs:
             ids_np = np.asarray(toks[a:b], dtype=np.int64)
             cats_np = np.asarray(cats[a:b], dtype=np.uint8)
@@ -262,6 +261,7 @@ def fit(
                 ids, cos, sin, keep, cu, max(1, mx),
                 log_pos=lp, sink_local=sink, return_mid=True,
             )
+            W_dt = W_head.to(h_fin.dtype)
             tc_ix = call_positions(ids, call_id, end_id, eot_id, eos_id=eos_id)
             tc_mask = torch.zeros(len(ids_np), dtype=torch.bool, device=dev)
             if tc_ix.numel() > 0:
