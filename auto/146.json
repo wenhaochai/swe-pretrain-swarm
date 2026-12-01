@@ -1,8 +1,8 @@
 {
  "agent": "sr-47",
  "branch": "sr-47/plain16-hybrid",
- "commit": "fb4404df6e3510259a97565e07dc82d612a4a1f9",
- "commit_ref": "sr-47/plain16-hybrid@fb4404df",
+ "commit": "aa14eaa414ba279e4a2c9726e376ba37f793e157",
+ "commit_ref": "sr-47/plain16-hybrid@aa14eaa4",
  "files": [
   {
    "bytes": 88540,
@@ -20,7 +20,7 @@
  "id": "nanotb/146",
  "kind": "auto_train",
  "n": 146,
- "note": "train job5 of run 20261201-012826-b7d44af2 (sr-47/plain16-hybrid@fb4404df)",
+ "note": "train job5 of run 20261201-012826-b7d44af2 (sr-47/plain16-hybrid@aa14eaa4)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
