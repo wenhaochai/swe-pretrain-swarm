@@ -178,7 +178,7 @@ def parse():
     ap.add_argument("--use_rendercopy", type=int, default=1)
     ap.add_argument("--use_top_ttt", type=int, default=1)
     ap.add_argument("--ttt_holdout_docs", type=int, default=16)
-    ap.add_argument("--ttt_max_proj_score_s", type=float, default=320.0)
+    ap.add_argument("--ttt_max_proj_score_s", type=float, default=700.0)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--target_train_wall", type=float, default=20000.0)
     # 2-Model Zero-Pad Architecturally Diverse Ensemble (both L % 8 == 0 -> 0% Muon shard padding):
