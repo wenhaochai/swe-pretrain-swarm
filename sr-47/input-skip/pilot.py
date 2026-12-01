@@ -24,6 +24,7 @@ def main():
         p.add_argument('--' + key, type=Path, required=True)
     p.add_argument('--panel', choices=['eval', 'full-eval'], default='eval')
     p.add_argument('--updates', type=int, default=80)
+    p.add_argument('--layers', type=int, choices=(4, 8), default=4)
     p.add_argument('--seeds', nargs='+', type=int, default=[47, 71])
     p.add_argument('--seconds', type=float, default=None)
     args = p.parse_args()
@@ -68,7 +69,7 @@ def main():
             torch.manual_seed(seed)
             width = 128
             net = Qwen3(dict(CONFIG, hidden=64, inter=width, heads=4, kv_heads=2, head_dim=16,
-                             layers=4, seq_len=T, vocab=tok.vocab_size))
+                             layers=args.layers, seq_len=T, vocab=tok.vocab_size))
             net.init_weights(seed)
             if skip:
                 net.input_gate = torch.nn.Parameter(torch.zeros(()))
@@ -125,7 +126,7 @@ def main():
                 bits = sum(np.nansum(bpb.token_bits(Runner(), ids, 'cpu')[mask]) for ids, mask, _ in panel)
             nbytes = sum(n for _, _, n in panel)
             print(json.dumps(dict(seed=seed, skip=skip, gate=float(net.input_gate.detach()) if skip else None, updates=step+1, positions=(step+1)*2*T,
-                                  width=width, scoring_params=sum(w.numel() for w in net.parameters()),
+                                  layers=args.layers, width=width, scoring_params=sum(w.numel() for w in net.parameters()),
                                   optimizer_loop_seconds=seconds, bytes_args=nbytes, bpb=bits/nbytes)), flush=True)
 
 
