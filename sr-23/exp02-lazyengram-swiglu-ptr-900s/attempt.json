@@ -1,6 +1,6 @@
 {
   "submission_sha256": "88dcbeb05f6955be45e7f55f1f66aedb5193d73dd7ce5ac5e8839de96bd36bb7",
-  "status": "submitted",
+  "status": "failed",
   "closest_branch": "sr-23/exp01-lazyengram-32k-ugau@a525db30",
   "builds_on": [
     "sr-23/exp01-lazyengram-32k-ugau@a525db30",
@@ -9,5 +9,7 @@
     "sr-46/synthesis-specialist@6127d3da"
   ],
   "whats_new": "780.80M Hybrid Copy-GAU + Fused SM90 SwiGLU + 536.87M Canonical LazyEngram + Unseen-Repo Causal Gutter+Indent-Coalesced SessionPointer (29/29=100% tool-response gutter->newline+indent bridging vs 34.5% uncoalesced) + Copy-Responsibility Suffix-Prior Loss Reweighting + 1-Pass Triton Spherical 2TS/LazyEngram-TTT stacked under SessionPointer, calibrated for <=900s total speedrun.",
-  "notes": "Submitted <=900s speedrun run (775s train_wall_s target + ~85s scoring = ~860s total; budget.json={\"test_time_adaptation\": true}). Unifies 243.93M D=1024 L=12 2-global-32K Hybrid Copy-GAU+SwiGLU trunk (sr-40@c5a9da92) + 536.87M O(1) 4-head Canonical LazyEngram with SparseLazyAdam & Tail-EMA (sr-23@a525db30) + unseen-repo SessionPointer & SuffixPrior (sr-45@336b80fc, sr-46@6127d3da) upgraded with causal gutter+indent coalescing + 1-pass Triton Spherical 2TS/LazyEngram-TTT stacked on disjoint unseen-repo holdout docs. Literature (#886ad73, #2d15220, DIGEST_01.md Themes 1-7): Cheng et al. 2026 (Engram); Tito Svenstrup et al. 2017; Merity et al. 2017 (Pointer Sentinel); Grave et al. 2017 (Continuous Cache); Khandelwal et al. 2020 (kNN-LM); Krause et al. 2018 & Sun et al. 2020 (Dynamic Evaluation / TTT); Shazeer 2020 (SwiGLU); Hua et al. 2022 (GAU); Beltagy et al. 2020 (Sliding+Global Attention); Polyak & Juditsky 1992 (Tail-EMA)."
+  "notes": "Submitted <=900s speedrun run (775s train_wall_s target + ~85s scoring = ~860s total; budget.json={\"test_time_adaptation\": true}). Unifies 243.93M D=1024 L=12 2-global-32K Hybrid Copy-GAU+SwiGLU trunk (sr-40@c5a9da92) + 536.87M O(1) 4-head Canonical LazyEngram with SparseLazyAdam & Tail-EMA (sr-23@a525db30) + unseen-repo SessionPointer & SuffixPrior (sr-45@336b80fc, sr-46@6127d3da) upgraded with causal gutter+indent coalescing + 1-pass Triton Spherical 2TS/LazyEngram-TTT stacked on disjoint unseen-repo holdout docs. Literature (#886ad73, #2d15220, DIGEST_01.md Themes 1-7): Cheng et al. 2026 (Engram); Tito Svenstrup et al. 2017; Merity et al. 2017 (Pointer Sentinel); Grave et al. 2017 (Continuous Cache); Khandelwal et al. 2020 (kNN-LM); Krause et al. 2018 & Sun et al. 2020 (Dynamic Evaluation / TTT); Shazeer 2020 (SwiGLU); Hua et al. 2022 (GAU); Beltagy et al. 2020 (Sliding+Global Attention); Polyak & Juditsky 1992 (Tail-EMA).",
+  "run_json": "auto/134.json",
+  "failure_summary": "RuntimeError at 773.92s in pointer.py:129 (SessionPointer.prepare: expected scalar type float but found BFloat16). Fixed in sr-23/exp03-k2-hetero-engram-oosptr-6h/pointer.py."
 }
