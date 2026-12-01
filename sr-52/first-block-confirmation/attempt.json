@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU placement confirmation","issue":"24a071c","dev_bpb":null,"submission_sha256":null,"notes":"Paired frozen 384-update checkpoints on the separate held TRAIN panel. Scores in order first-only then all-parallel. Not an equivalence test or production score."}
