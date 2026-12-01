@@ -7,10 +7,11 @@ from indexed_ce import ce_chunk
 from vocab_dw import vocab_dw
 from subtile_ce import subtile_ce
 from reuse_ce import reuse_ce
+from subtile_reuse import subtile_reuse
 
-arm=sys.argv[1];assert arm in ('reference','release','vocab','combined','combined_release','reuse','reuse_release');joint=arm.startswith('combined');trace={}
-release_weight=arm in ('combined_release','reuse_release')
-fn=reuse_ce if arm.startswith('reuse') else subtile_ce if joint else ce_chunk
+arm=sys.argv[1];assert arm in ('reference','release','vocab','combined','combined_release','reuse','reuse_release','subtile_reuse_release');joint=arm.startswith('combined');trace={}
+release_weight=arm in ('combined_release','reuse_release','subtile_reuse_release')
+fn=subtile_reuse if arm=='subtile_reuse_release' else reuse_ce if arm.startswith('reuse') else subtile_ce if joint else ce_chunk
 def mark(phase):
     status=Path('/proc/self/status').read_text().splitlines();current=int(next(s for s in status if s.startswith('VmRSS:')).split()[1]);trace[phase]=[current/1024,resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024]
 class Probe(LifetimeCE):
