@@ -200,7 +200,7 @@ def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
 
 
 class InklingAttnFused(torch.autograd.Function):
-    BM, BN, N_SLOTS = 64, 64, 64
+    BM, BN, N_SLOTS, NUM_WARPS, NUM_STAGES = 64, 64, 64, 4, 2
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
@@ -211,7 +211,8 @@ class InklingAttnFused(torch.autograd.Function):
         sinks_f = sinks.float().contiguous()
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
-        BM, BN = InklingAttnFused.BM, InklingAttnFused.BN
+        A = InklingAttnFused
+        BM, BN, NW, NST = A.BM, A.BN, A.NUM_WARPS, A.NUM_STAGES
         kv_lo, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
         out = torch.empty_like(q)
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
@@ -220,9 +221,10 @@ class InklingAttnFused(torch.autograd.Function):
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
             N, HD ** -0.5,
             GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
-            LAGW=triton.next_power_of_2(BM + BN), num_warps=4, num_stages=2)
+            LAGW=triton.next_power_of_2(BM + BN), num_warps=NW, num_stages=NST)
         ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo, q_hi)
         ctx.cfg = (is_sliding, window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype)
+        ctx.tile = (BM, BN, NW, NST)
         return out
 
     @staticmethod
@@ -231,7 +233,8 @@ class InklingAttnFused(torch.autograd.Function):
         is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
-        BM, BN, NS = InklingAttnFused.BM, InklingAttnFused.BN, InklingAttnFused.N_SLOTS
+        BM, BN, NW, NST = ctx.tile
+        NS = InklingAttnFused.N_SLOTS
         LAGW = triton.next_power_of_2(BM + BN)
         do = dout.to(q.dtype).contiguous()
         delta = (do.float() * out.float()).sum(-1).contiguous()
@@ -240,7 +243,7 @@ class InklingAttnFused(torch.autograd.Function):
         dr = torch.empty_like(r)
         dps = torch.zeros((NS, rel_ext, DR), dtype=torch.float32, device=q.device)
         common = dict(GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
-                      LAGW=LAGW, num_warps=4, num_stages=2)
+                      LAGW=LAGW, num_warps=NW, num_stages=NST)
         _bwd_dq_kernel[(triton.cdiv(N, BM), H)](
             q, k, v, r, P, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),

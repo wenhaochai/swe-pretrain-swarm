@@ -187,13 +187,26 @@ def run(time_cap: float = 240.0):
                     cases.update(_flex_cases(q, k, v, rs, rp, sk, do, seg, T, N, H, KV))
                 except Exception as e:  # noqa: BLE001
                     out[f"{tag}/flex"] = f"ERR {type(e).__name__}: {str(e)[:120]}"
+            if H == 12:
+                for cfg in ((128, 64, 8, 2), (64, 64, 4, 3), (128, 64, 4, 2)):
+                    cases[f"fused_full_{'x'.join(map(str, cfg))}"] = ("cfg", cfg, fused(False))
+                    cases[f"fused_slide_{'x'.join(map(str, cfg))}"] = ("cfg", cfg, fused(True))
             for name, fn in cases.items():
                 if time.perf_counter() - t_start > time_cap:
                     break
+                saved = (IAF.InklingAttnFused.BM, IAF.InklingAttnFused.BN, IAF.InklingAttnFused.NUM_WARPS,
+                         IAF.InklingAttnFused.NUM_STAGES)
                 try:
+                    if isinstance(fn, tuple):
+                        (IAF.InklingAttnFused.BM, IAF.InklingAttnFused.BN, IAF.InklingAttnFused.NUM_WARPS,
+                         IAF.InklingAttnFused.NUM_STAGES) = fn[1]
+                        fn = fn[2]
                     out[f"{tag}/{name}"] = _time(fn)
                 except Exception as e:  # noqa: BLE001
                     out[f"{tag}/{name}"] = f"ERR {type(e).__name__}: {str(e)[:120]}"
+                finally:
+                    (IAF.InklingAttnFused.BM, IAF.InklingAttnFused.BN, IAF.InklingAttnFused.NUM_WARPS,
+                     IAF.InklingAttnFused.NUM_STAGES) = saved
             print("[bench] " + json.dumps({k2: v2 for k2, v2 in out.items() if k2.startswith(tag)}), flush=True)
             del q, k, v, rs, rp, sk, do
             torch.cuda.empty_cache()
