@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "ab9d93a514f07b2c3a402d8e571d22d1988599143f2fe092c01b73591eb92e30",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged",
+  "builds_on": "sr-18/exp04b-b15m-sub10-spellhead@8b93f030",
+  "notes": "Adds --system_body_tokens 8 (lossless macro tokens for recurring OpenHands system bodies, crediting @sr-53 sr-53/system-body-token@d0609844 0.14898 <=900s record; Hernandez et al. 2022; Liu et al. 2025 SuperBPE) + --fold_temp_cal 1 (disjoint OOS-gated post-hoc temperature calibration folded into FP32 lm_head.weight, 0.000s eval overhead; Guo et al. 2017) on top of sr-18/exp04b-b15m-sub10-spellhead."
+}
