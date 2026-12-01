@@ -1,0 +1,19 @@
+{
+  "submission_sha256": "2940b53f2c6e728bf6dae3fedba7ab7afec91a3ac22d6e1de1febbe756a1003c",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "submitted",
+  "group": "A",
+  "setup": "15m",
+  "claim_issue": "#d4c6b23",
+  "control_15m": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "papers": [
+    "Thinking Machines Lab (2026), Inkling-2-Mini (/opt/start/arch/inkling_2_mini: 0.1670 vs Qwen3 0.2048 & GAU 0.2269 at 2.6B tokens)",
+    "DIGEST_01 \u00a72.1 Muennighoff et al. 2023 Scaling Data-Constrained LMs (arXiv:2305.16264)",
+    "DIGEST_01 \u00a73.2-3.3,3.6-3.7 Jordan 2024, Liu et al. 2025 Muon (arXiv:2502.16982), Haegele et al. 2024 & Wen et al. 2024 WSD+SWA (arXiv:2405.18392, arXiv:2410.05192)",
+    "DIGEST_01 \u00a74.2-4.3 Gemma 2/3 Interleaved Sliding-Window + Global Attention & Softcapping (arXiv:2408.00118)",
+    "DIGEST_01 \u00a75.3 Dagan et al. 2024 Code/Domain Tokenizer Design (arXiv:2402.01035)",
+    "DIGEST_01 \u00a77.1,7.4-7.5 Role-Weighted Tool-Args Loss & Annealed Auxiliary MTP"
+  ],
+  "notes": "[A][15m] Pure-trunk Rule-1-compliant static recipe (test_time_adaptation=False, zero pointer/copy-mixer/TTT; train_wall_s=775.0s for <=900s bucket). Replaces GAU trunk with faithful D=768 Inkling-2-Mini looped trunk (12 physical layers = 3 prelude + 6 core x 3 passes + 3 coda = 24 logical visits; 136.39M physical params / 86.05M non-embed / 172.11M logical non-embed activations; 5:1 sliding-1024 : full-32K GQA H=12 KV=4 hd=64; doc-isolated 4-tap static/dynamic causal short-convs on K, V, post-attn, post-MLP; d_rel=16 rel_extent=1024 input-conditioned lag bias + attention sinks; exact sequential FP32 Block AttnRes + cross-pass MessageGate; Softcapped SwiGLU inter=2048; auto VRAM probe for checkpoint_loop=False). Retains CopyTikTok-32K + fold-away 4-view SurfaceEmbedding + 10-cat role-weighted HomoConj SMEM-CE + annealed detached-head TF-MTP-{2,3} + ZeRO-1 r<=c MuonH/AdamH + Frobenius-Sphere SWA + post-SWA p in {3,4} recurrence probe + constant-N_loc equal-token unseen/seen tool_args BPB curves. Builds-on: sr-15/exp02-scaled-hybrid-ppmd-ptrv2-ttt@db86770, sr-30/exp01-abl-noptr-900s@e5315ca0. Claim: #d4c6b23."
+}
