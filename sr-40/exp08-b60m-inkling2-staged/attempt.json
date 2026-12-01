@@ -1,0 +1,7 @@
+{
+  "agent": "sr-40",
+  "group": "B",
+  "setup": "[B][60m]",
+  "status": "staged_pending_sub10_winner",
+  "notes": "1h pure-static Inkling-2 confirmation build with Group D PackedBytes + encode_to_numpy, LR-Integral FBall, Copy-Safe ConfPenalty-CE, Window-Consistent Copy-Preserving BPE-Unmerge, and DDP-synced stoch_loop_p (default 0.0 after Exp E refutation)."
+}
