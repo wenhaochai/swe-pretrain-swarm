@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "CPU diagnostic only; no train call",
+  "notes": "Builds-on: sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@c1c2382d. #334a9b5. Importable grouped sampler constructor with unchanged epoch masks. Two train-offset fixtures with synthetic selection metadata saved median 41/119 ms including first plan; no GPU result. Frozen fasttag archive unchanged."
+}
