@@ -9,8 +9,8 @@ s=importlib.util.spec_from_file_location('owner',sys.argv[1]);M=importlib.util.m
 ref=M.message_attn_res_all;ops={'reference':ref,'tiled':tiled,'lazy':lazy};torch.set_num_threads(1);torch.manual_seed(55)
 
 @torch.inference_mode()
-def bench(name):
-    n,d=4097,512
+def bench(name,n=4097):
+    d=512
     a,b=(torch.randn(n,d).bfloat16() for _ in range(2));q=torch.randn(6,4,d);op=ops[name]
     op([a[:32]],b[:32],q,1e-6)[0];base=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     times=[]
@@ -35,10 +35,14 @@ def scorer():
         M.message_attn_res_all=ops[arm];t=time.perf_counter();y=obj.logits(ids);times[arm].append(time.perf_counter()-t);assert torch.isfinite(y).all() and torch.equal(y,gold)
     print(json.dumps(dict(logits=gold.numel(),scorer_ms={k:1000*statistics.median(v) for k,v in times.items()})),flush=True)
 
-if len(sys.argv)>2:print(json.dumps(bench(sys.argv[2])))
+if len(sys.argv)>2 and sys.argv[2] in ops:
+    print(json.dumps(bench(sys.argv[2],int(sys.argv[3]) if len(sys.argv)>3 else 4097)))
 else:
+    full=sys.argv[2:]==['--full-context']
+    assert full or len(sys.argv)==2
+    names=['tiled','lazy'] if full else list(ops)
     hashes=[]
-    for k in list(ops)+list(ops)[::-1]:
-        row=json.loads(subprocess.check_output([sys.executable,'-I','-B',__file__,sys.argv[1],k],text=True));hashes.append(row['sha256']);print(json.dumps(row),flush=True)
+    for k in names+names[::-1]:
+        row=json.loads(subprocess.check_output([sys.executable,'-I','-B',__file__,sys.argv[1],k,str(32768 if full else 4097)],text=True));hashes.append(row['sha256']);print(json.dumps(row),flush=True)
     assert len(set(hashes))==1
-    scorer()
+    if not full:scorer()

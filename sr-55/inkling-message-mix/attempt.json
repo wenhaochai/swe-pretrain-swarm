@@ -440,6 +440,41 @@
           "lazy": 388.0708390001928
         }
       }
-    ]
+    ],
+    "full_context": {
+      "shape": {
+        "tokens": 32768,
+        "width": 512,
+        "queries": 24,
+        "states": 2
+      },
+      "protocol": "Single CPU thread. Tiled/lazy then lazy/tiled, fresh processes, three timed calls per median. No untiled reference to bound memory. Hash outside timing. Measurements are isolated operator high-water RSS above warm input baseline, not whole scorer. Timing ordering reversed; no speed conclusion.",
+      "measurements": [
+        {
+          "name": "tiled",
+          "ms": 1064.5797199995286,
+          "rss_delta_mib": 799.4609375,
+          "sha256": "fd6edc2a88870e68ecebc6dc4c3f4335647a96dd1bb1b01acb8d12621eb2eba1"
+        },
+        {
+          "name": "lazy",
+          "ms": 5296.814588000416,
+          "rss_delta_mib": 268.71484375,
+          "sha256": "fd6edc2a88870e68ecebc6dc4c3f4335647a96dd1bb1b01acb8d12621eb2eba1"
+        },
+        {
+          "name": "lazy",
+          "ms": 5698.589200001152,
+          "rss_delta_mib": 268.46875,
+          "sha256": "fd6edc2a88870e68ecebc6dc4c3f4335647a96dd1bb1b01acb8d12621eb2eba1"
+        },
+        {
+          "name": "tiled",
+          "ms": 10095.864046001225,
+          "rss_delta_mib": 798.4140625,
+          "sha256": "fd6edc2a88870e68ecebc6dc4c3f4335647a96dd1bb1b01acb8d12621eb2eba1"
+        }
+      ]
+    }
   }
 }
