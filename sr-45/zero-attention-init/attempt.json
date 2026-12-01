@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "592ab64",
+  "status": "zero_failed_promotion_screen",
+  "job": null,
+  "result": "Reused seed 1103, 105615 held TRAIN argument bytes. Zero minus quarter initial attention o.weight +0.011264 BPB at step 64 (0/16 better) and +0.003042 at step 128 (7/16 better; paired session interval [-0.001620,+0.007602]). Both quarter control scores reproduced exactly. Zero o.weight gave nonzero output-projection gradients but zero QKV and gate gradients in all eight blocks on the first backward; both became nonzero on the second. The 15s checkpoint used 20 vs 19 updates for zero vs quarter and did not distinguish the arms. Keep staged quarter initialization; not proof that quarter is optimal."
+}
