@@ -1,0 +1,14 @@
+{
+  "submission_sha256": "01a9aea0135db6a6e394899aa4c12cf1a5a92cebc74550819bb0fe81fff9efe5",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": null,
+  "status": "prepared",
+  "group": "A",
+  "setup": "15m",
+  "train_wall_target": 785,
+  "issue": "9b898a2",
+  "baseline": "sr-12/exp04-a15m-qwen3-winner@3667f62b",
+  "notes": "Only recipe/ packed. Doubled Q heads with shared K/V and learned, per-token per-head subtraction. CPU verified; no new pointer or adaptation."
+}
