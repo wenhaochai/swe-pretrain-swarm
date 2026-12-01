@@ -1,0 +1,9 @@
+{
+  "group": "A",
+  "status": "cpu-confirmation-running-not-submitted",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "notes": "Claim a2f760e. CPU held-TRAIN duration confirmation only, not a new GPU payload. Three arms, two seeds, 768 updates, V32768/d128/T128. Each fit restarts from scratch. Verify matching batch and target hashes, tokenizer bytes, exposure and SWA snapshots before scoring. Compare to the separately trained 192-step experiment, not a checkpoint continuation."
+}
