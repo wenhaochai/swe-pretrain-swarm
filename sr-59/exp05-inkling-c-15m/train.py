@@ -468,42 +468,43 @@ def eval_probe_bpb(
             continue
         lo, prev = 0, 0
         n_win_d = 0
-        while True:
-            hi = min(L, lo + seq_len)
-            seg_len = hi - lo
-            sf = prev - lo
-            ids_np = np.asarray(toks[slo + lo:slo + hi], dtype=np.int64)
-            cat_np = np.asarray(cats[slo + lo:slo + hi], dtype=np.uint8)
-            ids_t = torch.from_numpy(ids_np).unsqueeze(0).to(device)
-            cu, mx = M.doc_boundaries(ids_t, eos_id=eos_id)
-            h = model.hidden(ids_t.flatten(), cu, mx)
-            # Score positions [start_p .. seg_len - 2] predicting [start_p + 1 .. seg_len - 1]
-            start_p = max(0, int(sf))
-            end_p = seg_len - 1
-            if end_p > start_p:
-                tgt_all = torch.from_numpy(ids_np[start_p + 1:end_p + 1]).to(device)
-                cat_tgt = cat_np[start_p + 1:end_p + 1]
-                h_use = h[start_p:end_p].to(dt)
-                n_sc = end_p - start_p
-                nll_parts = []
-                for i in range(0, n_sc, chunk):
-                    j = min(n_sc, i + chunk)
-                    lg = (h_use[i:j] @ W_dt.t()).float()
-                    lse = torch.logsumexp(lg, dim=-1)
-                    tl = lg.gather(1, tgt_all[i:j, None]).squeeze(1)
-                    nll_parts.append((lse - tl).cpu().numpy())
-                nll_arr = np.concatenate(nll_parts)
-                all_nll += float(nll_arr.sum())
-                all_tok += float(n_sc)
-                is_arg = (cat_tgt == 6) | (cat_tgt == 7)
-                if np.any(is_arg):
-                    arg_bits += float(nll_arr[is_arg].sum()) * inv_ln2
-                    arg_bytes += float(pb_lens[ids_np[start_p + 1:end_p + 1][is_arg]].sum())
-            n_win_d += 1
-            if hi >= L or (max_wins_per_doc > 0 and n_win_d >= max_wins_per_doc):
-                break
-            prev = hi
-            lo += S
+        with M.eager_blocks():
+            while True:
+                hi = min(L, lo + seq_len)
+                seg_len = hi - lo
+                sf = prev - lo
+                ids_np = np.asarray(toks[slo + lo:slo + hi], dtype=np.int64)
+                cat_np = np.asarray(cats[slo + lo:slo + hi], dtype=np.uint8)
+                ids_t = torch.from_numpy(ids_np).unsqueeze(0).to(device)
+                cu, mx = M.doc_boundaries(ids_t, eos_id=eos_id)
+                h = model.hidden(ids_t.flatten(), cu, mx)
+                # Score positions [start_p .. seg_len - 2] predicting [start_p + 1 .. seg_len - 1]
+                start_p = max(0, int(sf))
+                end_p = seg_len - 1
+                if end_p > start_p:
+                    tgt_all = torch.from_numpy(ids_np[start_p + 1:end_p + 1]).to(device)
+                    cat_tgt = cat_np[start_p + 1:end_p + 1]
+                    h_use = h[start_p:end_p].to(dt)
+                    n_sc = end_p - start_p
+                    nll_parts = []
+                    for i in range(0, n_sc, chunk):
+                        j = min(n_sc, i + chunk)
+                        lg = (h_use[i:j] @ W_dt.t()).float()
+                        lse = torch.logsumexp(lg, dim=-1)
+                        tl = lg.gather(1, tgt_all[i:j, None]).squeeze(1)
+                        nll_parts.append((lse - tl).cpu().numpy())
+                    nll_arr = np.concatenate(nll_parts)
+                    all_nll += float(nll_arr.sum())
+                    all_tok += float(n_sc)
+                    is_arg = (cat_tgt == 6) | (cat_tgt == 7)
+                    if np.any(is_arg):
+                        arg_bits += float(nll_arr[is_arg].sum()) * inv_ln2
+                        arg_bytes += float(pb_lens[ids_np[start_p + 1:end_p + 1][is_arg]].sum())
+                n_win_d += 1
+                if hi >= L or (max_wins_per_doc > 0 and n_win_d >= max_wins_per_doc):
+                    break
+                prev = hi
+                lo += S
 
     vec = torch.tensor([arg_bits, arg_bytes, all_nll, all_tok], dtype=torch.float64, device=device)
     if use_ddp:
@@ -970,7 +971,9 @@ def main():
         if not clk_ok:
             break
 
-    # 6. Fold compile-away SurfaceEmbedding algebraically (0ms eval cost, 0.0 diff) & add final snapshot
+    # 6. Restore eager blocks (zero Inductor recompiles on variable-length eval/SWA windows),
+    # fold compile-away SurfaceEmbedding algebraically (0ms eval cost, 0.0 diff) & add final snapshot
+    M.uncompile_blocks()
     if rank == 0 and swa_tracker is not None:
         swa_tracker.add_snapshot(model)
     model.fold_surface_rows()

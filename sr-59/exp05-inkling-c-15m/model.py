@@ -765,6 +765,34 @@ def compile_blocks(**kw):
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
 
 
+def uncompile_blocks():
+    """Restore eager stage callables so variable-length eval/SWA windows never trigger Inductor recompiles."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    _SLIDE_PRE = _sliding_attn_pre
+    _FULL_PRE = _full_attn_pre
+    _ATTN_POST = _attn_out_and_sconv
+    _MLP_POST = _mlp_and_sconv
+    _MSG_GATE = _msg_gate_fn
+
+
+class _EagerBlocksCtx:
+    def __enter__(self):
+        global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+        self._saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE)
+        uncompile_blocks()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE = self._saved
+        return False
+
+
+def eager_blocks():
+    """Context manager: temporarily bypass compiled block stages for variable-length probe evaluation."""
+    return _EagerBlocksCtx()
+
+
 def _token_drop_path(x: torch.Tensor, p: float, training: bool) -> torch.Tensor:
     """Token-level stochastic depth: drops residual update on fraction `p` of tokens while keeping all grads active."""
     if not training or p <= 0.0:

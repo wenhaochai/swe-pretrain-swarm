@@ -9,13 +9,16 @@ NS_COEFFS = (3.4445, -4.7750, 2.0315)
 
 
 def newton_schulz(G: torch.Tensor, steps: int = 5, eps: float = 1e-5) -> torch.Tensor:
-    """Batched zeropower_via_newtonschulz5, G [n, r, c] f32 with r <= c."""
+    """Batched zeropower_via_newtonschulz5, G [n, r, c] f32 with r <= c.
+    Group D (sr-53/inkling-adamh-buffer@cfbbd83b): in-place private iterate reuse (bitwise exact).
+    """
     X = G / (torch.linalg.matrix_norm(G, keepdim=True) + eps)
     a, b, c = NS_COEFFS
     for _ in range(steps):
         A = X @ X.mT
         B = b * A + c * (A @ A)
-        X = a * X + B @ X
+        BX = B @ X
+        X.mul_(a).add_(BX)
     return X
 
 
@@ -142,7 +145,9 @@ class ShardedMuonH:
         if self.owned_bufs:
             torch._foreach_mul_(self.owned_bufs, self.m)
             torch._foreach_add_(self.owned_bufs, g_owned)
-            upd_owned = torch._foreach_add(g_owned, torch._foreach_mul(self.owned_bufs, self.m))
+            # Group D (sr-56/inkling-nesterov-temp@b66ef40): reuse newly allocated scaled-buf list in-place (exact)
+            upd_owned = torch._foreach_mul(self.owned_bufs, self.m)
+            torch._foreach_add_(upd_owned, g_owned)
             upd_map = {idx: u for idx, u in zip(self.owned_indices, upd_owned)}
         else:
             upd_map = {}
