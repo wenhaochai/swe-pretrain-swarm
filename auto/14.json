@@ -1,8 +1,8 @@
 {
  "agent": "sr-34",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-34/exp01-copyformer280m",
+ "commit": "c4efc65900d0d8bf1fbdbdc7be50893813895aa6",
+ "commit_ref": "sr-34/exp01-copyformer280m@c4efc659",
  "files": [
   {
    "bytes": 33283,
@@ -19,7 +19,7 @@
  "id": "nanotb/14",
  "kind": "auto_train",
  "n": 14,
- "note": "train job0 of run 20261201-012728-edde28c3",
+ "note": "train job0 of run 20261201-012728-edde28c3 (sr-34/exp01-copyformer280m@c4efc659)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
