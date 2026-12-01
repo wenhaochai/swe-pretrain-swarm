@@ -139,7 +139,7 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
-    ap.add_argument("--meta_timeout_s", type=float, default=90.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=260.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -239,6 +239,7 @@ _META_WORKER_CODE = r"""
 import json, re, sys, time, zlib
 
 path, out_path, timeout_s = sys.argv[1], sys.argv[2], float(sys.argv[3])
+max_records = int(sys.argv[4]) if len(sys.argv) > 4 else 0
 t0 = time.perf_counter()
 re_res = re.compile(rb'"resolved"\s*:\s*(true|false|1|0|null)')
 re_repo = re.compile(rb'"repo_key"\s*:\s*"([^"]*)"')
@@ -248,9 +249,9 @@ re_inst = re.compile(rb'"instance_id"\s*:\s*"([^"]*)"')
 def iter_chunks(file_path):
     try:
         import pyarrow as pa
-        with pa.input_stream(file_path, compression="gzip") as s:
+        with pa.input_stream(file_path, compression="gzip", buffer_size=8<<20) as s:
             while True:
-                buf = s.read(4194304)
+                buf = s.read(8<<20)
                 if not buf:
                     break
                 yield buf
@@ -322,9 +323,13 @@ if fast_ok:
     for chunk in iter_chunks(path):
         if time.perf_counter() - t0 > timeout_s:
             sys.exit(3)
+        if max_records > 0 and len(rows) >= max_records:
+            break
         pos = 0
         clen = len(chunk)
         while pos < clen:
+            if max_records > 0 and len(rows) >= max_records:
+                break
             if need_hdr:
                 nl = chunk.find(b"\n", pos)
                 if nl >= 0:
@@ -340,7 +345,8 @@ if fast_ok:
                     rem = 1024 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    need_hdr = False
+                    if len(hdr_buf) >= 1024:
+                        need_hdr = False
                     break
             else:
                 nl = chunk.find(b"\n", pos)
@@ -352,15 +358,19 @@ if fast_ok:
                     need_hdr = True
                 else:
                     break
-    if hdr_buf:
+    if hdr_buf and (max_records <= 0 or len(rows) < max_records):
         emit_hdr(bytes(hdr_buf))
 else:
     line_buf = bytearray()
     for chunk in iter_chunks(path):
         if time.perf_counter() - t0 > timeout_s:
             sys.exit(3)
+        if max_records > 0 and len(rows) >= max_records:
+            break
         pos = 0
         while True:
+            if max_records > 0 and len(rows) >= max_records:
+                break
             nl = chunk.find(b"\n", pos)
             if nl < 0:
                 line_buf.extend(chunk[pos:])
@@ -375,7 +385,7 @@ else:
                 rows.append(f"{rvi}\t{rk}\t{ik}\n")
                 line_buf.clear()
             pos = nl + 1
-    if line_buf:
+    if line_buf and (max_records <= 0 or len(rows) < max_records):
         d = json.loads(line_buf)
         rv = d.get("resolved")
         rvi = -1 if rv is None else int(bool(rv))
@@ -390,9 +400,11 @@ with open(out_path, "w", encoding="utf-8") as out:
 class AsyncMetadataScanner:
     """Rank-0 child-process streaming metadata scanner overlapped with BPE fit & parallel retokenization."""
 
-    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 110.0):
+    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 260.0, max_records: int = 0):
         self.split_dir = split_dir
         self.expected_n = int(expected_n)
+        self.max_records = int(max_records)
+        self.target_n = min(self.expected_n, self.max_records) if self.max_records > 0 else self.expected_n
         self.timeout_s = float(timeout_s)
         self.result = None
         self.elapsed_s = 0.0
@@ -401,11 +413,11 @@ class AsyncMetadataScanner:
         self._proc = None
         self._tmp_path = None
         path = self._find_source()
-        if path is not None and self.expected_n > 0:
+        if path is not None and self.target_n > 0:
             fd, self._tmp_path = tempfile.mkstemp(prefix="nanotb_meta_", suffix=".tsv")
             os.close(fd)
             self._proc = subprocess.Popen(
-                [sys.executable, "-I", "-c", _META_WORKER_CODE, path, self._tmp_path, str(self.timeout_s)],
+                [sys.executable, "-I", "-c", _META_WORKER_CODE, path, self._tmp_path, str(self.timeout_s), str(self.target_n if self.max_records > 0 else 0)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
@@ -435,13 +447,13 @@ class AsyncMetadataScanner:
                 self.error = f"worker_rc={rc}:{(err_b or b'').decode('utf-8', 'ignore')[:160]}"
                 return None, time.perf_counter() - self._t0, self.error
 
-            res_arr = np.full(self.expected_n, -1, dtype=np.int8)
-            repos = [""] * self.expected_n
-            insts = [""] * self.expected_n
+            res_arr = np.full(self.target_n, -1, dtype=np.int8)
+            repos = [""] * self.target_n
+            insts = [""] * self.target_n
             n_read = 0
             with open(self._tmp_path, "r", encoding="utf-8") as f:
                 for line in f:
-                    if n_read >= self.expected_n:
+                    if n_read >= self.target_n:
                         n_read += 1
                         break
                     parts = line.rstrip("\n").split("\t")
@@ -453,8 +465,8 @@ class AsyncMetadataScanner:
                         repos[n_read] = parts[1]
                         insts[n_read] = parts[2]
                     n_read += 1
-            if n_read != self.expected_n:
-                self.error = f"count_mismatch:{n_read}!={self.expected_n}"
+            if n_read != self.target_n:
+                self.error = f"count_mismatch:{n_read}!={self.target_n}"
                 return None, time.perf_counter() - self._t0, self.error
             self.result = (res_arr, repos, insts)
             return self.result, time.perf_counter() - self._t0, None

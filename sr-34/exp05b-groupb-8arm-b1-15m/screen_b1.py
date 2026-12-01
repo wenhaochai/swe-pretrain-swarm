@@ -356,13 +356,15 @@ def _select_repo_stratified_subset(
     lens = np.maximum(0, src_offs[:, 1] - src_offs[:, 0]).astype(np.int64)
     if meta_res is not None:
         res_arr, repos, insts = meta_res
+        N_meta = len(res_arr)
     else:
         res_arr = np.full(N, -1, dtype=np.int8)
         repos = [f"doc_{i}" for i in range(N)]
         insts = [f"inst_{i}" for i in range(N)]
+        N_meta = N
 
     repo_to_docs: dict[str, list[int]] = {}
-    for i in range(N):
+    for i in range(N_meta):
         rk = repos[i] if repos[i] else f"__anon_{i}"
         repo_to_docs.setdefault(rk, []).append(i)
 
@@ -386,6 +388,9 @@ def _select_repo_stratified_subset(
     val_excl_src = set()
     for rk in val_repo_set:
         val_excl_src.update(repo_to_docs[rk])
+    if N_meta < N:
+        # Exclude unscanned tail from BPE fitting so zero val_repo docs can leak into tokenizer merges
+        val_excl_src.update(range(N_meta, N))
 
     rem_repos = [rk for rk in repo_to_docs.keys() if rk not in val_repo_set]
     rng2 = np.random.default_rng(seed + 43)
@@ -457,13 +462,14 @@ def run_b1_8arm_screen(
 
     if rank == 0:
         os.makedirs(out_dir, exist_ok=True)
-        scanner = T_mod.AsyncMetadataScanner(split_dir, N_corpus, timeout_s=110.0)
+        scan_cap = 0 if smoke_mode else 8000
+        scanner = T_mod.AsyncMetadataScanner(split_dir, N_corpus, timeout_s=180.0, max_records=scan_cap)
         meta_res, meta_s, meta_err = scanner.join()
-        if meta_err:
-            print(f"[b1_8arm] metadata fallback ({meta_err}) in {meta_s:.1f}s", flush=True)
+        if meta_err or meta_res is None:
+            print(f"[b1_8arm] metadata fallback ({meta_err or 'no_source'}) in {meta_s:.1f}s", flush=True)
             meta_res = None
         else:
-            print(f"[b1_8arm] metadata scanned N={N_corpus} in {meta_s:.1f}s", flush=True)
+            print(f"[b1_8arm] metadata scanned N={len(meta_res[0])}/{N_corpus} in {meta_s:.1f}s", flush=True)
 
         sub_src_idxs, val_sub_idxs, train_sub_idxs, val_excl_src, sub_meta_tuple, sel_sub_info = (
             _select_repo_stratified_subset(
@@ -764,7 +770,8 @@ def run_b1_8arm_screen(
         w_synth_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], dtype=torch.float32, device=device)
         w_copy_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=torch.float32, device=device)
         mtp_cat_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0], dtype=torch.float32, device=device)
-        conj_cat_lut = torch.tensor([True, False, True, True, False, False, True, True, True], dtype=torch.bool, device=device)
+        # CtxHomoConj (credit sr-26 #ec98d22): keep cat 6/7 (<tool_args>) free of illegal unescaped JSON char mass
+        conj_cat_lut = torch.tensor([True, False, True, True, False, False, False, False, True], dtype=torch.bool, device=device)
 
         phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
         has_conj_vocab = bool(int(np.sum(tagger.phi_arr >= 0)) > 0 and args.beta_conj_max > 0.0)
@@ -870,12 +877,17 @@ def run_b1_8arm_screen(
                 if lam2_cur > 0.0 and N_loc >= 2:
                     valid2 = valid[:-1] & valid[1:]
                     w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
-                    w2_sel, idx2 = torch.topk(w2_cand, k=min(mtp_cap, N_loc - 1), largest=True, sorted=False)
+                    # Unbiased-MTP (credit sr-26 #ec98d22): break equal-weight ties across full 32K batch
+                    w2_key = w2_cand + 1e-4 * torch.rand_like(w2_cand) * (w2_cand > 0.0).to(torch.float32)
+                    _, idx2 = torch.topk(w2_key, k=min(mtp_cap, N_loc - 1), largest=True, sorted=False)
+                    w2_sel = w2_cand.index_select(0, idx2)
                     w2_sum = w2_sel.sum()
                 if lam3_cur > 0.0 and N_loc >= 3:
                     valid3 = valid[:-2] & valid[1:-1] & valid[2:]
                     w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
-                    w3_sel, idx3 = torch.topk(w3_cand, k=min(mtp_cap, N_loc - 2), largest=True, sorted=False)
+                    w3_key = w3_cand + 1e-4 * torch.rand_like(w3_cand) * (w3_cand > 0.0).to(torch.float32)
+                    _, idx3 = torch.topk(w3_key, k=min(mtp_cap, N_loc - 2), largest=True, sorted=False)
+                    w3_sel = w3_cand.index_select(0, idx3)
                     w3_sum = w3_sel.sum()
 
             w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum])
@@ -1196,14 +1208,13 @@ def run_b1_8arm_screen(
         if swa_n >= 1 and swa_acc is not None:
             swa_sd = {k: (swa_acc[k] + final_sd_cpu[k]) / float(swa_n + 1) for k in final_sd_cpu}
             cand_sds["swa"] = swa_sd
-            if m_muon_wd == 0.0:
-                swa_sph = {}
-                for k, v in swa_sd.items():
-                    if v.ndim == 2 and ("embed" not in k):
-                        swa_sph[k] = v * (final_sd_cpu[k].norm().clamp(min=1e-10) / v.norm().clamp(min=1e-10))
-                    else:
-                        swa_sph[k] = v
-                cand_sds["swa_sph"] = swa_sph
+            swa_sph = {}
+            for k, v in swa_sd.items():
+                if v.ndim == 2 and ("embed" not in k):
+                    swa_sph[k] = v * (final_sd_cpu[k].norm().clamp(min=1e-10) / v.norm().clamp(min=1e-10))
+                else:
+                    swa_sph[k] = v
+            cand_sds["swa_sph"] = swa_sph
         if swa_late_n >= 1 and swa_late_acc is not None:
             cand_sds["swa_late"] = {k: (swa_late_acc[k] + final_sd_cpu[k]) / float(swa_late_n + 1) for k in final_sd_cpu}
         if ema_n >= 1 and ema_fast_acc is not None:
