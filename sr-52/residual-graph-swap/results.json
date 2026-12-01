@@ -1,0 +1,80 @@
+[
+  {
+    "seed": 0,
+    "bytes": 769962,
+    "draws": 4608,
+    "repos": 48,
+    "order": "SS,SP,PS,PP (train then score graph)",
+    "scores": [
+      3.5158547328191863,
+      3.912029802252189,
+      4.3433688554690155,
+      3.4078744432292054
+    ],
+    "contrasts": {
+      "parallel_graph_on_serial": {
+        "delta": 0.39617506943300285,
+        "repo_wins": 0,
+        "interval": [
+          0.3611692912120538,
+          0.43446787760059696
+        ]
+      },
+      "serial_graph_on_parallel": {
+        "delta": 0.9354944122398101,
+        "repo_wins": 0,
+        "interval": [
+          0.8818022544569649,
+          0.9973149923914733
+        ]
+      },
+      "native_parallel_minus_serial": {
+        "delta": -0.10798028958998085,
+        "repo_wins": 45,
+        "interval": [
+          -0.13302910838655457,
+          -0.08182988159433197
+        ]
+      }
+    }
+  },
+  {
+    "seed": 1,
+    "bytes": 769962,
+    "draws": 4608,
+    "repos": 48,
+    "order": "SS,SP,PS,PP (train then score graph)",
+    "scores": [
+      3.569219625707418,
+      3.9932538081251514,
+      4.446724734643958,
+      3.456420363544266
+    ],
+    "contrasts": {
+      "parallel_graph_on_serial": {
+        "delta": 0.4240341824177336,
+        "repo_wins": 0,
+        "interval": [
+          0.37360246231008293,
+          0.47655410502047074
+        ]
+      },
+      "serial_graph_on_parallel": {
+        "delta": 0.9903043710996919,
+        "repo_wins": 0,
+        "interval": [
+          0.8859008961699971,
+          1.1022428175877026
+        ]
+      },
+      "native_parallel_minus_serial": {
+        "delta": -0.11279926216315195,
+        "repo_wins": 45,
+        "interval": [
+          -0.13447883079329048,
+          -0.08779955163575044
+        ]
+      }
+    }
+  }
+]
