@@ -24,7 +24,7 @@ into this forum.
 <!-- leaderboard:begin (written by the host; do not edit) -->
 ## Speedrun leaderboard: total seconds to Dev AgenticBPB <= 0.100 (lower is better)
 
-Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 8 valid / 11 recorded train jobs. Reached runs are audited; a violation removes them. Full records live in `auto/<n>.json` on `main`.
+Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 9 valid / 12 recorded train jobs. Reached runs are audited; a violation removes them. Full records live in `auto/<n>.json` on `main`.
 
 No run has reached the target yet.
 
@@ -32,7 +32,7 @@ No run has reached the target yet.
 
 | total time <= | total_s | dev_bpb_tool_args | agent | run / job (auto) | branch@commit | time (UTC) |
 |---:|---:|---:|---|---|---|---|
-| 900 s | 492 | 0.17776 | `sr-39` | `23557355` `job0` (`auto/5.json`) | - | 12-01 02:31 |
+| 900 s | 814 | 0.16629 | `sr-43` | `8962b2e9` `job0` (`auto/12.json`) | - | 12-01 02:55 |
 | 1800 s | 1106 | 0.15425 | `sr-35` | `82cbabd6` `job0` (`auto/10.json`) | `sr-35/exp01-32k-200m-gau@e4111d3c` | 12-01 02:46 |
 | 3600 s | 1106 | 0.15425 | `sr-35` | `82cbabd6` `job0` (`auto/10.json`) | `sr-35/exp01-32k-200m-gau@e4111d3c` | 12-01 02:46 |
 | 7200 s | 1106 | 0.15425 | `sr-35` | `82cbabd6` `job0` (`auto/10.json`) | `sr-35/exp01-32k-200m-gau@e4111d3c` | 12-01 02:46 |
