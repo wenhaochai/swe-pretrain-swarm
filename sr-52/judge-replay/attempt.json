@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m/60m restored judge preflight","issue":"24a071c","submission_sha256":null,"dev_bpb":null,"notes":"TRAIN only; CPU T128 checkpoint replay, not production H100 or an official score. The earlier recipes are unchanged."}

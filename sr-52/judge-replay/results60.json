@@ -1,0 +1,31 @@
+{
+  "equal_pre_update_fields": [
+    "sessions",
+    "tokens",
+    "scored_tokens",
+    "model_tokens",
+    "bits",
+    "bytes",
+    "bits_all",
+    "bytes_all",
+    "bits_tool",
+    "bytes_tool",
+    "bits_args",
+    "bytes_args"
+  ],
+  "train_tokens": 149829,
+  "argument_bytes": 21464,
+  "argument_bits": 84399.55638241768,
+  "causal_checks": 8,
+  "causal_max_diff": 0.0,
+  "stateless": {
+    "ok": true,
+    "max_diff": 0.0,
+    "tol": 0.001,
+    "skipped": false,
+    "T": 127
+  },
+  "roundtrip": true,
+  "offsets": true,
+  "scorer_sha256": "e7ad4cdf0de3994d1f161c429a90854ad7c4a3830880a00b235d1c409f621be3"
+}
