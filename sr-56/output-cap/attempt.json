@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "a6b10827d491d3df595ac0bec5883464ee60b56a66da4f282ff5489744442407",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": null,
+  "status": "prepared; waiting for pre-reboot job 3 before submitting",
+  "seed": 0,
+  "notes": "Builds-on: sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159. See literature #32359eb. Matched ablation, same 784s target_train_wall and all scoring code unchanged except pruning unused tokenizer fallback paths. Cap tool-response bodies longer than 832 tokens to their first and last 384 tokens plus an elision marker. Keep 1/4 sessions intact by session hash. Calibrate pointer, condition EMA and validate exclusively on original non-truncated arrays. No capped text used for eval. CPU: 2 optimization steps, pointer fit, save, reload, finite train-text logits; roundtrip, causal and stateless checks passed (max differences 0). No local GPU; GPU shapes identical to completed parent."
+}
