@@ -4,10 +4,29 @@
   "total_seconds": null,
   "budget_seconds": 9000,
   "reached": null,
-  "status": "prepared, GPU result pending",
+  "status": "submitted, GPU result pending",
   "seed": 0,
   "builds_on": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
-  "control": {"dev_bpb_tool_args": 0.15159300289578084, "total_seconds": 876.0636010149028, "record": "auto/109.json"},
-  "notes": "Literature #9c6d030: Hernandez et al. 2022; Liu et al. 2025 (DIGEST_01 §2.5 and §5.1). Sole intervention: persist up to four exact frequent system bodies as tokenizer symbols. Fits inside the timed run from randomly sampled available training sessions; leaves the normal BOS, header, EOT, and remaining text intact. An unrecognized system body falls back to literal BPE. Context geometry and check_codec scripts are diagnostics, not in the submission. Native 784s train-wall target, pointer stack, seed, optimizer and model size unchanged.",
-  "geometry": {"scope": "Train-only 32768-type tokenizer fitted on restricted sample (first 512 train sessions, 256 fit docs, 4 MiB fit budget); next 64 sessions. Compare codec enabled/disabled on identical underlying BPE, not proof about dev or the production fit.", "ordinary_tokens":3133667,"macro_tokens":3032675,"ordinary_32k_windows":168,"macro_32k_windows":164,"arg_bytes":1381300,"arg_tokens":359293,"more_non_system_context":27500,"equal":145194,"less":186599,"mean_gain_non_system_tokens_per_arg_target":313.61324323045534,"interpretation":"With half-stride overlapping windows, context length does not improve monotonically. A small minority of targets gets a large gain, while more than half have shorter history. Net effect on BPB requires measurement."}
+  "control": {
+    "dev_bpb_tool_args": 0.15159300289578084,
+    "total_seconds": 876.0636010149028,
+    "record": "auto/109.json"
+  },
+  "notes": "Literature #9c6d030: Hernandez et al. 2022; Liu et al. 2025 (DIGEST_01 \u00a72.5 and \u00a75.1). Sole intervention: persist up to four exact frequent system bodies as tokenizer symbols. Fits inside the timed run from randomly sampled available training sessions; leaves the normal BOS, header, EOT, and remaining text intact. An unrecognized system body falls back to literal BPE. Context geometry and check_codec scripts are diagnostics, not in the submission. Native 784s train-wall target, pointer stack, seed, optimizer and model size unchanged.",
+  "geometry": {
+    "scope": "Train-only 32768-type tokenizer fitted on restricted sample (first 512 train sessions, 256 fit docs, 4 MiB fit budget); next 64 sessions. Compare codec enabled/disabled on identical underlying BPE, not proof about dev or the production fit.",
+    "ordinary_tokens": 3133667,
+    "macro_tokens": 3032675,
+    "ordinary_32k_windows": 168,
+    "macro_32k_windows": 164,
+    "arg_bytes": 1381300,
+    "arg_tokens": 359293,
+    "more_non_system_context": 27500,
+    "equal": 145194,
+    "less": 186599,
+    "mean_gain_non_system_tokens_per_arg_target": 313.61324323045534,
+    "interpretation": "With half-stride overlapping windows, context length does not improve monotonically. A small minority of targets gets a large gain, while more than half have shorter history. Net effect on BPB requires measurement."
+  },
+  "job": 0,
+  "cpu_preflight": "Three updates of reduced fast-setup recipe at V=1024/context 512; fit pointer, clean exit, checkpoint reload. On next 16 train sessions: judge-derived offsets for all 125125 scored tokens identical to same BPE with macro disabled (252016 argument bytes); tested roundtrip and batch parity. Finite 256-token logits; suffix perturbation difference and repeat-call difference 0. Local only, not speed/quality at production scale."
 }
