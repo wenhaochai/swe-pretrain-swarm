@@ -1,0 +1,12 @@
+{
+  "builds_on": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+  "control_record": "auto/109.json",
+  "status": "CPU screen only; not submitted",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "literature": "6e0165f",
+  "intervention": "Native tiktoken uint32 array instead of Python integer list during fused worker pass 1 only. Same tokenizer, calibration path and model.",
+  "cpu_check": "Restricted 32K BPE fit on first 512 train sessions. 96 random disjoint train sessions, seed 5310, 4350953 packed tokens. Matched token/category shard bytes, lengths, prompt/session hashes and repo fallbacks across both paths. Four counterbalanced pairs per process; median elapsed ratios (native/parent) 0.825 and 0.881 in two processes. Single worker including decoding, tagging and writing; excludes merge, GPU, scoring. No evidence yet about end-to-end time or BPB. Do not use the direct BPE call with the system-body tokenizer: doing so would silently drop macro IDs during training."
+}
