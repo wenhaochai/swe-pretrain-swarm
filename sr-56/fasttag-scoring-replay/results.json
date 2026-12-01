@@ -1,0 +1,161 @@
+{
+  "source_tokens": 540672,
+  "arms": [
+    {
+      "probe": {
+        "rows": [
+          {
+            "tokens": 0,
+            "windows": 0,
+            "first_text_bos": false,
+            "id_offsets_sha": "a683096011db3975a1e401e33b0047d1f2677a11efe85ef12806f016ae039795",
+            "bits_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          {
+            "tokens": 1,
+            "windows": 1,
+            "first_text_bos": false,
+            "id_offsets_sha": "914b1a5aa4707a03aab3c2328784d60efbe088af162c8277067c79e47ad68fe0",
+            "bits_sha": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19"
+          },
+          {
+            "tokens": 35,
+            "windows": 1,
+            "first_text_bos": false,
+            "id_offsets_sha": "f0eff4dfa759927438f5553b9ce614b95bb6d2a566e8379d2beba3d214cf3699",
+            "bits_sha": "f6322734bdbe3c084341091af46173282de5fea91bef86dce36da9a4984f7e90"
+          },
+          {
+            "tokens": 106,
+            "windows": 3,
+            "first_text_bos": true,
+            "id_offsets_sha": "503a25c8a5fd394f4572bed69cf9685fe77f9ca50c851aead754fbf8587efcd1",
+            "bits_sha": "3eda45b2b0539998c12e3f885825686e8a1ac3d40c7effbb376ee93c5e963ac0"
+          },
+          {
+            "tokens": 180,
+            "windows": 5,
+            "first_text_bos": false,
+            "id_offsets_sha": "87103a9be73bba31d0e4426f5971547968d017167d14e902514ed87fbe536917",
+            "bits_sha": "cd1b8f3bab53659346a260069322e431d213dbcd7e5f03826358bcbd0e3a96d0"
+          }
+        ],
+        "stateless_diff": 0.0,
+        "causal_diff": 0.0,
+        "perturbations": 8
+      },
+      "wall_process_s": 49.88935740800298,
+      "exposure": 3584,
+      "losses": [
+        [
+          "1",
+          "8.0422",
+          "0.0000"
+        ],
+        [
+          "2",
+          "8.1254",
+          "8.2373"
+        ],
+        [
+          "3",
+          "7.9275",
+          "0.0000"
+        ],
+        [
+          "4",
+          "7.9845",
+          "7.8189"
+        ],
+        [
+          "5",
+          "7.9037",
+          "0.0000"
+        ],
+        [
+          "6",
+          "7.8730",
+          "0.0000"
+        ]
+      ]
+    },
+    {
+      "probe": {
+        "rows": [
+          {
+            "tokens": 0,
+            "windows": 0,
+            "first_text_bos": false,
+            "id_offsets_sha": "a683096011db3975a1e401e33b0047d1f2677a11efe85ef12806f016ae039795",
+            "bits_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          {
+            "tokens": 1,
+            "windows": 1,
+            "first_text_bos": false,
+            "id_offsets_sha": "914b1a5aa4707a03aab3c2328784d60efbe088af162c8277067c79e47ad68fe0",
+            "bits_sha": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19"
+          },
+          {
+            "tokens": 35,
+            "windows": 1,
+            "first_text_bos": false,
+            "id_offsets_sha": "f0eff4dfa759927438f5553b9ce614b95bb6d2a566e8379d2beba3d214cf3699",
+            "bits_sha": "f6322734bdbe3c084341091af46173282de5fea91bef86dce36da9a4984f7e90"
+          },
+          {
+            "tokens": 106,
+            "windows": 3,
+            "first_text_bos": true,
+            "id_offsets_sha": "503a25c8a5fd394f4572bed69cf9685fe77f9ca50c851aead754fbf8587efcd1",
+            "bits_sha": "3eda45b2b0539998c12e3f885825686e8a1ac3d40c7effbb376ee93c5e963ac0"
+          },
+          {
+            "tokens": 180,
+            "windows": 5,
+            "first_text_bos": false,
+            "id_offsets_sha": "87103a9be73bba31d0e4426f5971547968d017167d14e902514ed87fbe536917",
+            "bits_sha": "cd1b8f3bab53659346a260069322e431d213dbcd7e5f03826358bcbd0e3a96d0"
+          }
+        ],
+        "stateless_diff": 0.0,
+        "causal_diff": 0.0,
+        "perturbations": 8
+      },
+      "wall_process_s": 68.37003348800135,
+      "exposure": 3584,
+      "losses": [
+        [
+          "1",
+          "8.0422",
+          "0.0000"
+        ],
+        [
+          "2",
+          "8.1254",
+          "8.2373"
+        ],
+        [
+          "3",
+          "7.9275",
+          "0.0000"
+        ],
+        [
+          "4",
+          "7.9845",
+          "7.8189"
+        ],
+        [
+          "5",
+          "7.9037",
+          "0.0000"
+        ],
+        [
+          "6",
+          "7.8730",
+          "0.0000"
+        ]
+      ]
+    }
+  ]
+}

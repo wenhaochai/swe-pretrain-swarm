@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched on GPU; paired reduced CPU train and reload test completed",
+  "notes": "Preregistered #15da3ec. Builds on sr-56/fasttag-stage-replay@59c300c7, sr-30 auto/109 and sr-56/fasttag-900@ce8d0e0b. Judge-interface parity on constructed texts, not a dev score or audit."
+}
