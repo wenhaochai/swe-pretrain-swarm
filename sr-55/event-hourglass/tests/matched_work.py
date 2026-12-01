@@ -57,7 +57,9 @@ def main():
     ap.add_argument('source', type=Path); ap.add_argument('--seed', type=int, default=55)
     ap.add_argument('--bpe', action='store_true', help='fit a 2048-token BPE on train repos; score full argument tokens per UTF-8 byte')
     ap.add_argument('--equal-steps', action='store_true', help='match 240 updates rather than layer positions')
+    ap.add_argument('--curve', action='store_true', help='evaluate event checkpoints against the same 240-step fixed baseline')
     args = ap.parse_args()
+    if args.curve and not args.equal_steps: ap.error('--curve needs --equal-steps')
     sys.path.insert(0, str(args.source.resolve())); import model as M
     torch.set_num_threads(1)
     if args.bpe:
@@ -71,6 +73,15 @@ def main():
         cu,mx,pos,keep = M.doc_boundaries_and_pos(ids[:,:-1],vocab+1)
         h = net.hidden(ids[:,:-1].reshape(-1), *(x[pos] for x in rope), keep, cu, mx)
         return F.cross_entropy(net.lm_head(h).float(), ids[:,1:].reshape(-1), reduction='none').view(-1,P.T)
+    def evaluate(net):
+        net.eval(); acc = {}
+        with torch.no_grad():
+            for j in range(0,len(hold),4):
+                rows = hold[j:j+4]; ids,mask,_ = batch(rows)
+                bits = (losses(net,ids)*mask).sum(1).double().numpy()/math.log(2)
+                for q,r in enumerate(rows): acc.setdefault(r[0],np.zeros(2))[:] += (bits[q],r[4] if args.bpe else int(mask[q].sum()))
+        net.train()
+        return np.stack([acc[k] for k in sorted(acc)])
     # Two full-rate and two tile-padded middle layers; fixed routing does 240 steps.
     cap = 240 * (2 * 640 + 2 * 256)
     records, results = [], []
@@ -91,15 +102,14 @@ def main():
             assert len(seen)==4 and sum(seen)==cost, (seen,cost)
             loss.backward(); torch.nn.utils.clip_grad_norm_(net.parameters(),1.); opt.step()
             work += cost; steps += 1
+            if args.curve and active and steps in (192,200,208,216,224,232):
+                arr = evaluate(net); baseline = results[0]; assert np.array_equal(arr[:,1],baseline[:,1])
+                delta = arr[:,0] - baseline[:,0]; draws = np.random.default_rng(99).integers(len(arr),size=(2000,len(arr)))
+                interval = np.quantile(delta[draws].sum(1)/arr[:,1][draws].sum(1), [.025,.975])
+                print(json.dumps(dict(checkpoint=steps,delta=delta.sum()/arr[:,1].sum(),repo_bootstrap_ci=interval.tolist())),flush=True)
         secs = time.monotonic()-start
         for h in hooks: h.remove()
-        net.eval(); acc = {}
-        with torch.no_grad():
-            for j in range(0,len(hold),4):
-                rows = hold[j:j+4]; ids,mask,_ = batch(rows)
-                bits = (losses(net,ids)*mask).sum(1).double().numpy()/math.log(2)
-                for q,r in enumerate(rows): acc.setdefault(r[0],np.zeros(2))[:] += (bits[q],r[4] if args.bpe else int(mask[q].sum()))
-        arr = np.stack([acc[k] for k in sorted(acc)]); total = arr.sum(0); results.append(arr)
+        arr = evaluate(net); total = arr.sum(0); results.append(arr)
         records.append(dict(active=active,steps=steps,positions=work,cap=None if args.equal_steps else cap,train_loop_cpu_wall_s=secs,bpb=total[0]/total[1],bytes=int(total[1])))
         print(json.dumps(records[-1]),flush=True)
     a,b = results; assert np.array_equal(a[:,1],b[:,1]); draws = np.random.default_rng(99).integers(len(a),size=(2000,len(a)))
