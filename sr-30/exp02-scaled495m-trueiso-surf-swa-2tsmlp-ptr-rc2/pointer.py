@@ -103,10 +103,11 @@ def _prefix_hashes(seq_ids: torch.Tensor, orders, seg_starts: torch.Tensor, pos_
 class MultiScaleSessionPointer(nn.Module):
     N_CHANNELS = 5
 
-    def __init__(self, d: int, canon: torch.Tensor, emissions: torch.Tensor, d_ptr: int = 96):
+    def __init__(self, d: int, canon: torch.Tensor, emissions: torch.Tensor, d_ptr: int = 96, dropout: float = 0.10):
         super().__init__()
         self.d = int(d)
         self.d_ptr = int(d_ptr)
+        self.drop_p = float(dropout)
         self.register_buffer("canon", canon.to(torch.long))
         self.register_buffer("emissions", emissions.to(torch.long))
 
@@ -154,6 +155,8 @@ class MultiScaleSessionPointer(nn.Module):
         T = int(ids.numel())
         dev = ids.device
         h_cat = self._fuse_states(h_final, h_mid)
+        if self.training and self.drop_p > 0.0:
+            h_cat = F.dropout(h_cat, p=self.drop_p, training=True)
 
         doc_start = torch.zeros(T, dtype=torch.bool, device=dev)
         if T > 0:

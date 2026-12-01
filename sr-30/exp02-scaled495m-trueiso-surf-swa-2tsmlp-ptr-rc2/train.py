@@ -51,7 +51,9 @@ import cuda_kernels as CK
 import fit_pointer as FP
 import model as M
 import optim_zero1 as OZ
+import pointer as PT
 import rendercopy as R
+import suffix_prior as SP
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -173,6 +175,7 @@ def parse():
     ap.add_argument("--anneal_start", type=float, default=0.68)
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
+    ap.add_argument("--synth_prior", type=int, default=1)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
@@ -1522,7 +1525,9 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
+            k_rot = (int(epoch) + hv) % n_win
+            n_even = (n_win + 1) // 2
+            w = (2 * k_rot) if (k_rot < n_even) else (2 * (k_rot - n_even) + 1)
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0)])
             elif w == n_win - 1:
@@ -2200,17 +2205,18 @@ def calibrate_dynamic_eval(
     mlp_chunk = eff_chunk if smoke_mode else max(eff_chunk, 512)
     candidates = [
         static_cfg,
-        {"name": "2ts_256_conserv", "enabled": True, "head_mode": "sph_multits", "chunk": eff_chunk, "eta_ultra": 0.0, "eta_fast": 0.26, "eta_slow": 0.10, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_256_low", "enabled": True, "head_mode": "sph_multits", "chunk": eff_chunk, "eta_ultra": 0.0, "eta_fast": 0.26, "eta_slow": 0.10, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.26, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
         {"name": "2ts_256_mid", "enabled": True, "head_mode": "sph_multits", "chunk": eff_chunk, "eta_ultra": 0.0, "eta_fast": 0.38, "eta_slow": 0.15, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "2ts_256_mid_conj", "enabled": True, "head_mode": "sph_multits", "chunk": eff_chunk, "eta_ultra": 0.0, "eta_fast": 0.38, "eta_slow": 0.15, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.30, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "2ts_256_strong", "enabled": True, "head_mode": "sph_multits", "chunk": eff_chunk, "eta_ultra": 0.0, "eta_fast": 0.50, "eta_slow": 0.20, "eta_mlp": 0.0, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.30, "gamma_conj": 0.08, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "2ts_256_tilt", "enabled": True, "head_mode": "sph_multits", "chunk": eff_chunk, "eta_ultra": 0.0, "eta_fast": 0.38, "eta_slow": 0.15, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.30, "gamma_conj": 0.08, "gamma_neg": 0.78, "r0_pow": 0.92},
-        {"name": "2ts_512_mlp_light", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.34, "eta_slow": 0.14, "eta_mlp": 0.08, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.08, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "2ts_512_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.38, "eta_slow": 0.15, "eta_mlp": 0.15, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.30, "gamma_conj": 0.08, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "2ts_512_mlp_strong", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.44, "eta_slow": 0.18, "eta_mlp": 0.24, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.30, "gamma_conj": 0.08, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_xlow", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.22, "eta_slow": 0.09, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.24, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_low", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.30, "eta_slow": 0.12, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.26, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_mid", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.38, "eta_slow": 0.15, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_mlp_xlow", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.22, "eta_slow": 0.09, "eta_mlp": 0.05, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.25, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_mlp_low", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.30, "eta_slow": 0.12, "eta_mlp": 0.09, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.38, "eta_slow": 0.15, "eta_mlp": 0.15, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.30, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_mlp_conj", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.34, "eta_slow": 0.14, "eta_mlp": 0.10, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.06, "gamma_neg": 1.0, "r0_pow": 1.0},
     ]
     if smoke_mode:
-        candidates = [candidates[0], candidates[2], candidates[5], candidates[7]]
+        candidates = [candidates[0], candidates[2], candidates[5], candidates[8]]
 
     n_cand = len(candidates)
     w_helper = M._M(model, ctok, device, seq_len, dyn_cfg=static_cfg, head_fisher=head_fisher)
@@ -2282,7 +2288,7 @@ def calibrate_dynamic_eval(
                             log_pos=log_pos_r, sink_local=sink_r,
                         )
                         dt_w = xm_w.dtype
-                        o_f = torch.mm(act_w.float(), W_down0.t())
+                        o_f = M._mm_ieee_f32(act_w, W_down0.t())
                         rstd_o = torch.rsqrt(o_f.square().mean(dim=-1, keepdim=True) + mlp_eps)
                         x_f = xm_w.float() + o_f * rstd_o * post_mlp_ln.view(1, -1)
                         rstd_f = torch.rsqrt(x_f.square().mean(dim=-1, keepdim=True) + mlp_eps)
@@ -3387,6 +3393,13 @@ def _run_main():
         n_conj_pairs = int(np.sum(tagger.phi_arr >= 0))
         conj_stats = tagger.conj_stats
         has_conj_vocab = (n_conj_pairs > 0) and (args.beta_conj_max > 0.0)
+        if bool(args.synth_prior):
+            _can_cpu, _em_cpu = PT.tables(ctok, tagger.canon_lut)
+            can_gpu = _can_cpu.to(device=device, dtype=torch.long)
+            em_gpu = _em_cpu.to(device=device, dtype=torch.long)
+            del _can_cpu, _em_cpu
+        else:
+            can_gpu = em_gpu = None
 
         ce_chunk_eff = min(int(args.ce_chunk), max_local_toks)
         ce_ws = CK.DenseBF16CEWorkspace(
@@ -3493,9 +3506,16 @@ def _run_main():
                 w_tot = w_lut_cur.index_select(0, cat_idx) * vf
                 a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 9)).to(torch.float32) * vf
 
+                odds = None
+                if bool(args.synth_prior) and can_gpu is not None and t_frac_cur > float(args.stage1_end):
+                    odds = SP.target_odds(ids, tgt, pos_ids, can_gpu, em_gpu)
+                    a_mask = a_mask * (1.0 + odds)
+
                 if beta_conj_cur > 0.0:
                     raw_phi = phi_lut_gpu.index_select(0, tgt)
                     use_conj = conj_cat_lut.index_select(0, cat_idx) & valid
+                    if odds is not None:
+                        use_conj = use_conj & (a_mask <= 1.0)
                     conj_tgt = torch.where(use_conj, raw_phi, -1)
                 else:
                     conj_tgt = None

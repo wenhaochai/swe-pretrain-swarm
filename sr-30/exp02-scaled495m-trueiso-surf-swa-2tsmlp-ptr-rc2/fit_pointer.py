@@ -218,10 +218,20 @@ def fit(
     rng = np.random.default_rng((int(seed), 4321, int(rank)))
 
     fit_pool = list(fit_docs) if len(fit_docs) >= world else list(range(len(offs)))
-    fit_pool.sort(key=lambda d: -(int(offs[d, 1]) - int(offs[d, 0])))
-    my_fit_docs = fit_pool[rank::world]
+    if len(fit_pool) >= max(24, 3 * world):
+        rng_es = np.random.default_rng((int(seed), 97531))
+        perm_pool = list(fit_pool)
+        rng_es.shuffle(perm_pool)
+        n_es = min(max(world, 16), len(perm_pool) // 5)
+        es_pool = sorted(perm_pool[:n_es], key=lambda d: -(int(offs[d, 1]) - int(offs[d, 0])))
+        train_pool = sorted(perm_pool[n_es:], key=lambda d: -(int(offs[d, 1]) - int(offs[d, 0])))
+    else:
+        es_pool = []
+        train_pool = sorted(fit_pool, key=lambda d: -(int(offs[d, 1]) - int(offs[d, 0])))
+
+    my_fit_docs = train_pool[rank::world]
     if not my_fit_docs:
-        my_fit_docs = [fit_pool[rank % len(fit_pool)]]
+        my_fit_docs = [train_pool[rank % len(train_pool)]]
 
     # 1. Pre-extract frozen `(ids, qi_dev, hf, hm, lm_qi_bf16)` once per rank (~1.1s on 8xH100, <= 3.6 GiB VRAM)
     cached_windows = []
@@ -271,11 +281,60 @@ def fit(
             hf, hm = model.hidden(ids, rope[0][pos], rope[1][pos], dk, cu, max(1, len(ids)), return_mid=True)
         cached_windows.append((ids, qi_dev, hf.detach(), hm.detach(), None))
 
-    # 2. Fit MultiScaleSessionPointer with cosine LR schedule directly on top of TTA-adapted logits
-    lr_max, lr_min = 2.5e-3, 2.5e-4
-    optim = torch.optim.AdamW(head.parameters(), lr=lr_max, weight_decay=0.008, fused=(device.type == "cuda"))
+    # 1b. Pre-extract disjoint early-stopping windows from `es_pool` (keeps `val_docs` 100% untouched!)
+    cached_es_windows = []
+    pb_lens = ctok.pb_lens
+    if es_pool:
+        es_wins_meta = []
+        for doc in es_pool:
+            slo, shi = int(offs[doc, 0]), int(offs[doc, 1])
+            has_eos = (shi > slo) and (int(toks[shi - 1]) == eos_id)
+            shi_ne = shi - int(has_eos)
+            n = shi_ne - slo
+            if n < 2:
+                continue
+            hi = min(n, T)
+            es_wins_meta.append((slo, 0, hi, 1))
+        es_wins_meta.sort(key=lambda w: -(w[2] - w[1]))
+        my_es_meta = es_wins_meta[rank::world][: (4 if device.type == "cuda" else 1)]
+        with torch.no_grad():
+            for slo, lo, hi, score_from in my_es_meta:
+                ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
+                cats_np = np.asarray(cats[slo + lo : slo + hi], dtype=np.uint8)
+                arg_mask = (cats_np[score_from:] == 6) | (cats_np[score_from:] == 7)
+                if not np.any(arg_mask):
+                    continue
+                q_pos_np = np.flatnonzero(arg_mask) + (score_from - 1)
+                ids = torch.from_numpy(ids_np).to(device)
+                hf, hm, out_dyn = _extract_window_features(
+                    model, ids, ids_np, rope, eos_id, et_id,
+                    use_dyn, eff_dyn, fsh_dev, role_tbl, bij_lut,
+                    Wh0, W_down0, post_mlp_ln, final_ln, mlp_eps,
+                )
+                tc_ix = call_positions(ids, en_id, ex_id, et_id)
+                tc_set = set(tc_ix.cpu().tolist())
+                q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                tgt = ids.index_select(0, q_ix + 1)
+                in_tc = torch.tensor([int(p_i) in tc_set for p_i in q_pos_np], dtype=torch.bool, device=device)
+                lm_q = out_dyn.index_select(0, q_ix).to(torch.bfloat16) if out_dyn is not None else None
+                del out_dyn
+                w_b = int(pb_lens[ids_np[q_pos_np + 1]].sum())
+                cached_es_windows.append((ids, q_ix, tgt, in_tc, hf.detach(), hm.detach(), lm_q, w_b))
+
+    # 2. Fit regularized MultiScaleSessionPointer with cosine LR + disjoint early-stopping checkpoint selection
+    lr_max, lr_min = 2.2e-3, 2.0e-4
+    optim = torch.optim.AdamW(head.parameters(), lr=lr_max, weight_decay=0.035, fused=(device.type == "cuda"))
     W_f32 = model.lm_head.weight.detach().float()
     q_batch = 192 if device.type == "cuda" else 32
+    ckpt_steps = {
+        max(1, int(round(0.35 * n_steps))),
+        max(1, int(round(0.68 * n_steps))),
+        max(1, int(n_steps)),
+    }
+    best_es_bpb = float("inf")
+    best_step = int(n_steps)
+    best_sd = None
+    ln2 = math.log(2.0)
     head.train()
 
     for it in range(int(n_steps)):
@@ -312,7 +371,41 @@ def fit(
         torch.nn.utils.clip_grad_norm_(head.parameters(), 2.0)
         optim.step()
 
-    del cached_windows
+        if es_pool and ((it + 1) in ckpt_steps):
+            head.eval()
+            es_nll = 0.0
+            es_b = 0
+            with torch.no_grad():
+                for ids_e, q_ix_e, tgt_e, in_tc_e, hf_e, hm_e, lm_q_e, w_b_e in cached_es_windows:
+                    st_e = head.prepare(ids_e, hf_e, hm_e, eos_id=eos_id)
+                    for c0 in range(0, len(q_ix_e), 128):
+                        qc = q_ix_e[c0 : c0 + 128]
+                        tc = tgt_e[c0 : c0 + 128]
+                        mc = in_tc_e[c0 : c0 + 128]
+                        lm_c = (
+                            lm_q_e[c0 : c0 + 128].float()
+                            if lm_q_e is not None
+                            else M._mm_ieee_f32(hf_e.index_select(0, qc), W_f32.t())
+                        )
+                        p_nll, b_nll = head(ids_e, qc, lm_c, st_e, target=tc)
+                        es_nll += float(torch.where(mc, p_nll, b_nll).sum().item())
+                    es_b += w_b_e
+            es_vec = torch.tensor([es_nll, float(es_b)], dtype=torch.float64, device=device)
+            if world > 1 and dist.is_initialized():
+                dist.all_reduce(es_vec, op=dist.ReduceOp.SUM)
+            tot_es_b = float(es_vec[1].item())
+            if tot_es_b > 0.0:
+                cur_es_bpb = (float(es_vec[0].item()) / ln2) / tot_es_b
+                if cur_es_bpb < best_es_bpb - 1e-6:
+                    best_es_bpb = cur_es_bpb
+                    best_step = it + 1
+                    best_sd = {k: v.detach().clone() for k, v in head.state_dict().items()}
+            head.train()
+
+    del cached_windows, cached_es_windows
+    if best_sd is not None:
+        head.load_state_dict(best_sd)
+        del best_sd
     head.eval()
 
     # 3. Exact all-argument-token unseen-repo evaluation (`val_docs`, strictly disjoint from `fit_docs` & trunk train!)
@@ -393,7 +486,7 @@ def fit(
         if saved:
             torch.save(head.state_dict(), os.path.join(out_dir, "pointer.pt"))
         print(
-            f"[pointer] fit_steps={n_steps} unseen_val_bytes={int(all_b)} "
+            f"[pointer] fit_steps={best_step}/{n_steps} unseen_val_bytes={int(all_b)} "
             f"trunk_bpb={base_bpb:.6f} pointer_bpb={ptr_bpb:.6f} delta={delta_bpb:+.6f} "
             f"saved={saved} elapsed={elapsed:.2f}s",
             flush=True,
@@ -403,6 +496,7 @@ def fit(
         "trunk_bpb": round(base_bpb, 6),
         "pointer_bpb": round(ptr_bpb, 6),
         "delta_bpb": round(delta_bpb, 6),
+        "best_step": int(best_step),
         "val_bytes": int(round(all_b)),
         "saved": saved,
         "fit_s": round(elapsed, 2),
