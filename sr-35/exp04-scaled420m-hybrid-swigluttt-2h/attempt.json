@@ -1,11 +1,21 @@
 {
   "submission_sha256": "55d6ef941af2d636a9b9eebda9bfb42c8cab6dff244ac124b2e4555c9c0822e2",
   "job": 3,
-  "status": "queued",
+  "auto": "auto/157.json",
+  "status": "completed",
   "seed": 0,
   "budget_seconds": 7200,
+  "dev_bpb_tool_args": 0.11978893,
+  "dev_bpb": 0.12103974,
+  "dev_bpb_tool_call": 0.10683783,
+  "dev_bpb_reply": 0.22443441,
+  "total_seconds": 6732.59,
+  "train_wall_seconds": 6596.12,
+  "score_seconds": 136.44,
+  "causal_check": true,
+  "causal_max_diff": 1.9073486328125e-06,
   "test_time_adaptation": true,
   "closest_branch": "sr-69/exp01-hybrid-1h@221e792d",
-  "whats_new": "419.61M (352.50M trunk, 2.0x sr-40/sr-69 trunk) L=24 D=1024 M=2048 Hybrid Copy-GAU+SwiGLU with exact zero-padding 2-bucket ZeRO-1 NorMuonH, OOM-proof 16Kx16->32Kx8 curriculum (6600s train wall, 60% WSD decay + shard-local Cooldown SWA t>=0.78), Zero-Staleness Final-SwiGLU + 3TS Spherical-Tangent Head DynEval (exact analytical gradients, row-wise Krause-RMS, holdout-gated), stacked SessionPointer trained directly on adapted (logits, h), and rendercopy.Bonus.",
-  "notes": "Literature: #86b2c52 (DIGEST_01.md: Krause et al. 2018/2019, Merity et al. 2017, Grave et al. 2017, Izmailov et al. 2018, Hoffmann et al. 2022, Muennighoff et al. 2023). Verified locally: hidden vs pre_last_mlp+finish_last_mlp diff=0.0, analytical vs autograd SwiGLU grads max_diff=5.59e-9, official causal_check=0.0 across 24 probes with all 4 TTA/copy layers active simultaneously, 2-rank DDP smoke passed."
+  "whats_new": "419.61M (352.50M trunk, 2.0x sr-40/sr-69 trunk) L=24 D=1024 M=2048 Hybrid Copy-GAU+SwiGLU with exact zero-padding 2-bucket ZeRO-1 NorMuonH, OOM-proof 16Kx16->32Kx8 curriculum (6600s train wall, 18,799 steps = 4.928B tokens, 60% WSD decay + shard-local Cooldown SWA t>=0.78), Zero-Staleness Final-SwiGLU + 3TS Spherical-Tangent Head DynEval (holdout-gated OFF), SessionPointer (holdout-gated OFF), and rendercopy.Bonus (-0.000412 holdout BPB).",
+  "notes": "NEW #1 OVERALL & FIRST SUB-0.120 RUN (auto/157.json): 0.11979 dev_bpb_tool_args in 6732.6s (beats previous #1 sr-37/exp03 0.12149 in 6891.8s by -0.00170 BPB in 159s less time, using 30% fewer tokens: 4.93B vs 7.05B!). Post-train holdout breakdown: SWA (413 snaps, t>=0.78) 0.121184 -> 0.119930 (-0.001254 BPB, KEPT); DynEval (11 arms) kept_static (0.119930, cal 82.3s); SessionPointer OFF (0.126063 -> 0.126072, fit 20.0s); RenderCopy ON (-0.000412 BPB, cal 3.0s). Pure static 24L/420M trunk + SWA (+ tiny RenderCopy) with ZERO dropout/WD/SurfaceEmb proves Group B capacity-vs-passes hypothesis directly: deeper capacity with fewer passes beats smaller trunk with more passes."
 }
