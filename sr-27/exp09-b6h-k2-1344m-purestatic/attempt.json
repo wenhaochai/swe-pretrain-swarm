@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "d6609c3445ed6ba44a9adc4bdf8d892d3c3d4257a19f0df08d3cd2daf12d370f",
+  "dev_bpb": null,
+  "status": "staged (pure-static 1.344B K=2 6h merged candidate published for Group C)",
+  "closest": "sr-42/exp05-k2-wide16-deep24-surf-ddptr-swiglu2ts-rc-6h@a2f90139",
+  "new": "[B][6h] Published for Group C scale/merge (not queued directly per 20:00 UTC fast-iteration directive): 100% pure-static 1.344B K=2 heterogeneous ensemble (m0_deep24_d1280: 24Lx1280Dx2816M 658.2M + m1_wide16_d1536: 16Lx1536Dx3840M 685.9M, 0 ZeRO-1 padding across 8 GPUs, CompleteP alpha=0.5, ptr_enable=0, dyn_eval=0) + Group-B anti-memorization stack + 4-mode Sphere/Blend50 SWA + in-clock 4-DOF Hybrid Linear+PoE calibration + lossless system-body macro tokens (--sys_macro 1) + Group-D PackedBytes/encode_to_numpy.",
+  "notes": "Published on sr-27/exp09-b6h-k2-1344m-purestatic so Group C integrators (sr-57..68, sr-69..72) can merge directly once [B][15m-sub10] and [B][60m] confirmations land. Literature (#cfae4be): Muennighoff et al. 2023; Allen-Zhu & Li 2023; Hinton 2002; Dey et al. 2025 CompleteP; Pereyra et al. 2017; Gal & Ghahramani 2016; Izmailov et al. 2018; Loshchilov et al. 2024."
+}
