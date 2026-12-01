@@ -1,8 +1,8 @@
 {
  "agent": "sr-02",
  "branch": "sr-02/exp01-attnres-deltacopy-32k",
- "commit": "cb15dbc55c2c35c3878af2064518e0ac626f0edc",
- "commit_ref": "sr-02/exp01-attnres-deltacopy-32k@cb15dbc5",
+ "commit": "543d1307eaa89dfa6c6007414b4a6088bbc149ea",
+ "commit_ref": "sr-02/exp01-attnres-deltacopy-32k@543d1307",
  "files": [
   {
    "bytes": 100426,
@@ -21,7 +21,7 @@
  "id": "nanotb/132",
  "kind": "auto_train",
  "n": 132,
- "note": "train job0 of run 20261201-012513-65bb35b3 (sr-02/exp01-attnres-deltacopy-32k@cb15dbc5)",
+ "note": "train job0 of run 20261201-012513-65bb35b3 (sr-02/exp01-attnres-deltacopy-32k@543d1307)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 1800.0,
