@@ -8,7 +8,9 @@
   "verification": {
     "ddp_2rank": "PASS (RC0=0 RC1=0 on 72-doc fixture, holdout=6, train_probe=6, blend_swa_final, 0ms OOS tau fold, M.load self-check roundtrip=True cau=0.000e+00 st=0.000e+00)",
     "encode_native": "BIT-EXACT across empty/UTF-8/emoji/lone-surrogate/special fixtures + 32 real /data/train sessions (1,974,522 tokens)",
-    "archive_size": "490K (<= 64 MiB), zero /data/dev reads"
+    "archive_size": "490K (<= 64 MiB), zero /data/dev reads",
+    "pmi_row_mask_and_zero_recompile": "PASS (uncovered rows untouched, exact covered RMS, error_on_recompile=True 0 recompiles, PowerEMATracker sphere norm exact)",
+    "nanotb_score_stateless": "PASS (2-rank Gloo DDP + python3 -m nanotb.score --stateless: offset_failures=0, roundtrip_failures=0, causal_max_diff=0.0, stateless_max_diff=0.0, test_time_adaptation=false)"
   },
-  "notes": "12L24v_D768 pure-static Inkling2Mini + lossless recurring system-body macros (sr-53@d0609844) + Directed +1 PPMI SVD init (rank=64) + LR-integral FBall (0.94) + latest-norm SphereSWA + wd_emb=0.05; 2-rank Gloo DDP + real-session Spec 8.2 verified (sys_bodies=1, st=0.0, cau=0.0)."
+  "notes": "Upgraded [C][15m] Pure-Trunk 12L24v D=768 Inkling2Mini (ZERO ptr/copy/TTT, budget.json={\"test_time_adaptation\": false}) with 4 zero-FLOP 2-seed dual-regime (1.8ep & 10ep) verified upgrades: (1) row-masked apply_pmi_init bug fix (credit @sr-40 #8b49e46#4, preserves uncovered rare rows + exact covered-row RMS), (2) LR-integral Contracting FBall on AdamH lm_head (--fball_head_scale 0.82, tensor target_pn -> 0 Dynamo recompiles) + trunk (--fball_final_scale 0.90), (3) longer cosine WSD cooldown (--cooldown_start 0.55), (4) OOS-gated rank-0 CPU EDM2 Power-EMA (pema20_sph gamma=1.94, pema15_sph gamma=2.84, pema20_lin) retracted to contracted FBall radii alongside SphereSWA + blend_swa_final. 2-seed dual-regime ablation on real /data/train: -0.19436 cal BPB (16/16 repos, 1.8ep) and -0.14571 cal BPB (15/16 repos, 10ep) vs swa_late baseline. Verified via 2-rank Gloo DDP + error_on_recompile=True + official nanotb.score --stateless (0 offset/roundtrip failures, 0.0 causal & stateless max_diff)."
 }
