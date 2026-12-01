@@ -17,5 +17,9 @@
   "causal_check": true,
   "roundtrip_check": true,
   "causal_max_diff": 3.814697265625e-06,
-  "offsets_check": true
+  "offsets_check": true,
+  "steps": 15287,
+  "training_tokens_billions_rounded": 2.497,
+  "optimizer_seconds": 3000.09,
+  "million_tokens_per_optimizer_second_rounded": 0.83
 }
