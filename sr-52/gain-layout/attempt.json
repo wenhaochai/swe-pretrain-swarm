@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU interaction","issue":"24a071c","submission_sha256":null,"dev_bpb":null,"notes":"CPU T128/d64/8 blocks, sampled held TRAIN argument BPB. Factorial rows list serial then parallel; intervals only for the within-gain parallel-minus-serial contrast, not for the interaction. No submission change."}
