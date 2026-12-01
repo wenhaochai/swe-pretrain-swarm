@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "af1bd1fd7b4b58b38513207d42a5315076f880547f93328a2baea78e30835ad2",
+  "submission_sha256": "6a2fa7b50ad2525e00b2d6adc8cea911fff093a74f31287a5add07318ce8e83c",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "ready",
+  "status": "submitted",
   "job": 1,
   "target_bucket": "9000s (default 2.5h slot)",
   "builds_on": [

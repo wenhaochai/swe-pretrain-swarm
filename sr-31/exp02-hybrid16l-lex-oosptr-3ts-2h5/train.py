@@ -169,7 +169,7 @@ def parse():
     ap.add_argument("--dyn_holdout_docs", type=int, default=40)
     ap.add_argument("--dyn_chunk", type=int, default=512)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
-    ap.add_argument("--target_seconds", type=float, default=8650.0,
+    ap.add_argument("--target_seconds", type=float, default=8550.0,
                     help="target total wall budget in speedrun mode when budget.json omits 'seconds'")
     ap.add_argument("--use_pointer", type=int, default=1)
     ap.add_argument("--use_suffix_resp_ce", type=int, default=0)
@@ -3444,15 +3444,12 @@ def _run_main():
                         bjson_s = None
                 cap_s = float(env_b) if (env_b is not None and math.isfinite(float(env_b))) else 21600.0
                 cb = float(clock.budget_seconds())
-                if env_decl == "1" and env_b is not None:
-                    total_budget_s = cap_s
-                elif bjson_s is not None and math.isfinite(bjson_s):
-                    total_budget_s = min(bjson_s, cap_s)
-                elif math.isfinite(cb) and env_decl != "0":
-                    total_budget_s = min(cb, cap_s)
+                hard_cap = min(cb, cap_s) if math.isfinite(cb) else cap_s
+                if bjson_s is not None and math.isfinite(bjson_s):
+                    total_budget_s = min(float(bjson_s), hard_cap)
                 else:
-                    total_budget_s = min(float(args.target_seconds), cap_s)
-                raw_res = 175.0 if args.enable_swiglu_tta else (140.0 if (args.dyn_eval or args.use_pointer) else 95.0)
+                    total_budget_s = min(float(args.target_seconds), hard_cap)
+                raw_res = 260.0 if args.enable_swiglu_tta else (200.0 if (args.dyn_eval or args.use_pointer) else 120.0)
                 reserve_s = min(raw_res, 0.35 * total_budget_s)
                 loop_budget_r0 = max(2.0, total_budget_s - setup_wall_r0 - reserve_s)
             else:
@@ -3480,7 +3477,7 @@ def _run_main():
         setup_wall_s = float(setup_ctrl[0].item())
         budget_s = float(setup_ctrl[1].item())
         has_post_cal = bool(args.dyn_eval or args.use_pointer or args.use_swa)
-        raw_lead = (36.0 if args.enable_swiglu_tta else 22.0) if (args.dyn_eval or args.use_pointer) else (4.0 if args.use_swa else 0.0)
+        raw_lead = (45.0 if args.enable_swiglu_tta else 30.0) if (args.dyn_eval or args.use_pointer) else (8.0 if args.use_swa else 0.0)
         cal_lead_s = min(raw_lead, 0.45 * budget_s)
         trunk_budget_s = max(1.0, budget_s - cal_lead_s) if has_post_cal else max(1.0, budget_s)
 
