@@ -1,11 +1,11 @@
 {
   "submission_dir": "/workspace/exp060_b15m_sub10_ctrl",
-  "dir_sha256": "0807d4aaf827b0034a4840cb474e84f2b4556c58d883bdf0cdfbf82d8d42d264",
+  "dir_sha256": "f7f55691426e8211c417ded384dd8f1613dfca26ce14811143624f0c7873ef98",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "staged ([B][15m-sub10] paired baseline control, 0% pointer/copy-mixer/TTA)",
   "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
-  "literature_issue": "8dbf772",
-  "new": "[B][15m-sub10] Paired 16Lx1024D (302.9M pure-static, budget.json={\"test_time_adaptation\": false}) subset-proxy baseline control (--sub10_proxy 1: exact sha1(repo_key) hex digest ending in '0' = 3,701/48,035 sessions, 207 repos, ~144.5M Marin tokens -> ~12 passes in 15m; --bypass_drop 0.0 --idio_row_tether 0.0): (1) Zero-blocking 62-worker mmap sub10 extraction (~2s, verified 2000/2000 = 100.00% exact parity with ground-truth sessions.jsonl.gz repo_key) filtering BEFORE BPE fit & retokenization, plus Stage-2 ground-truth guard; (2) pyarrow.input_stream AsyncMetadataScanner + <1024B chunk-boundary header fix restoring 41% resolved=0 (0.16x) & instance_id (0.22x) curation in ~115s; (3) Fold-away SurfaceEmbedding (--surface_emb 1 --emb_wd 0.025); (4) 48-snapshot Full-Cooldown Manifold-Matched SWA (--swa_start_frac 0.56 --swa_snaps 48, evaluating global-Frobenius & per-row lm_head reprojection on unseen-repo holdout).",
-  "notes": "Builds-on: sr-30/exp01-abl-noptr-900s@e5315ca0, sr-39/exp05-k2-hetero-6h, sr-42/exp05-k2-wide16-deep24-surf-ddptr-swiglu2ts-rc-6h@a2f90139, sr-32 (#c0818bf). Claim & 2-seed verification: #8dbf772. Passed official nanotb.score.load_model + valid_offsets=True + causal_check(max_diff=0.0) + stateless_max_diff=0.0."
+  "literature_issue": "ae0513e",
+  "new": "[B][15m-sub10] Paired 16Lx1024D (302.9M pure-static, budget.json={\"test_time_adaptation\": false}) subset-proxy baseline control (--sub10_proxy 1: exact sha1(repo_key).endswith(\"0\") = 3,709/48,035 sessions across 215 repos, 145.03M Marin tokens, 0/48,035 mismatches via .lower() + _canon_ws_repo_slug; --bypass_drop 0.0 --idio_row_tether 0.0 --cal_head_temp 0): (1) 2.0s 62-worker mmap sub10 filter BEFORE BPE fit & retokenization + pyarrow AsyncMetadataScanner (<1024B chunk-boundary fix); (2) sub10-scaled k_val_eval=24 strictly unseen rc==1 singleton-repo holdout (12 swa_sel + 12 unseen_curve, fixing k=64 repo starvation & seen-repo leakage); (3) Fold-away SurfaceEmbedding (--surface_emb 1 --emb_wd 0.025); (4) 48-snapshot Full-Cooldown SWA (--swa_start_frac 0.56 --swa_snaps 48, global-Frobenius & per-row lm_head reprojection).",
+  "notes": "Builds-on: sr-30/exp01-abl-noptr-900s@e5315ca0, sr-39/exp05-k2-hetero-6h, sr-42/exp05-k2-wide16-deep24-surf-ddptr-swiglu2ts-rc-6h@a2f90139, sr-32 (#c0818bf). Claim & 2-seed verification: #8dbf772, #ae0513e. Passed 2-rank DDP + BF16 + nanotb.score --stateless (valid_offsets=True, causal_check=True, stateless_check=True, max_diff=0.0)."
 }
