@@ -1,0 +1,20 @@
+{
+  "agent": "sr-44",
+  "experiment": "exp04",
+  "job": 3,
+  "budget_seconds": 21600,
+  "submission_sha256": "0a10cbd667170c5cdf8313cf3cbb6e39e341c87809fbfd8b826788860a6a2446",
+  "prior_job": {
+    "experiment": "exp03",
+    "job": 2,
+    "auto": "auto/155.json",
+    "dev_bpb_tool_args": 0.12521688220396296,
+    "dev_bpb": 0.12625753746198168,
+    "dev_bpb_tool_call": 0.11213988532976185,
+    "dev_bpb_reply": 0.22903880869942936,
+    "total_seconds": 7814.89,
+    "train_wall_seconds": 7724.63,
+    "score_seconds": 90.26
+  },
+  "notes": "6h (21600s) 1.32B K=3 zero-pad D=1024 heterogeneous hybrid ensemble (16Lx4096M 402.8M + 20Lx3072M 423.8M + 24Lx3072M 495.1M) + compile-away SurfaceEmb + ctx_warmup=128 orphan-damp fix + Dual-Window 4-Arm Hyperball SWA (0.88/0.94) + Two-Pass 160-doc Dual-Depth 5-Ch 10-Order SessionPointer + Pure-FP32 gentle chunk=512 SwiGLU+2TS/3TS TTT + Joint (weights,temps) calibration + CopyGateMLP + RenderCopyV2 (t1/t2/t3 + <user> + rival_margin)"
+}
