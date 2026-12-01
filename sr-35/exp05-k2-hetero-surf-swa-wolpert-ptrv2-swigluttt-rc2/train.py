@@ -1,8 +1,8 @@
 """exp05: 6h Heterogeneous Zero-Pad K=2 Probability Ensemble (deep24-3x 495M + wide16-4x 403M = 898M, both D=1024 100% Triton)
-+ Compile-Away SurfaceEmbedding (MTP embed_tokens fix) + Decoupled Embed WD + Non-Adjacent Parity Window Rotation
-+ Bug-Free GoldenEpochResampler + ctx_warmup=128 Orphan-Copy Damping + 4-Arm Decoupled Spherical SWA [0.92..0.998]
-+ Gentle Chunk-512/256 SwiGLU+2TS/3TS DynEval (h_static preserved) + T1=1.40 Wolpert 2-Stage OOS SessionPointerV2
-+ Pure-FP32 lm_head Parity + Disjoint-Holdout Ensemble Mixture Calibration + Ensemble RenderCopy-V2.
++ Compile-Away SurfaceEmbedding (MTP embed_tokens fix) + Multi-Epoch Cooldown-Annealed Embed/Head Dropout & Embed WD
++ Bug-Free GoldenEpochResampler + ctx_warmup=128 Orphan-Copy Damping + 5-Arm Decoupled Spherical SWA [0.84..1.00]
++ Gentle Chunk-512/256 SwiGLU+Clean-3TS DynEval (h_static preserved) + T1=1.40 Wolpert 2-Stage OOS SessionPointerV2
++ Pure-FP32 lm_head Parity + Disjoint-Holdout Ensemble Mixture Calibration + Ensemble RenderCopy-V2 (doc_start/t2/user_saw_resp).
 """
 import os
 
@@ -98,8 +98,8 @@ def parse():
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
     ap.add_argument("--use_swa", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.92)
-    ap.add_argument("--swa_every", type=int, default=12)
+    ap.add_argument("--swa_start", type=float, default=0.84)
+    ap.add_argument("--swa_every", type=int, default=20)
     # Data pipeline / Tokenizer
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
@@ -166,8 +166,9 @@ def build_member_specs(args, world: int):
         "seed_offset": 0,
         "budget_frac": 1.0 if args.n_members == 1 else 0.54,
         "lr_mult": 0.80,
-        "embed_drop_p": 0.0,
-        "embed_wd": 0.015,
+        "embed_drop_p": 0.025,
+        "head_drop_p": 0.025,
+        "embed_wd": 0.025,
         "tier_a_frac": 0.89,
         "res0_rel": 0.33,
         "dup_rel": 0.28,
@@ -199,8 +200,9 @@ def build_member_specs(args, world: int):
         "seed_offset": 1009,
         "budget_frac": 0.46,
         "lr_mult": 0.88,
-        "embed_drop_p": 0.0,
-        "embed_wd": 0.020,
+        "embed_drop_p": 0.030,
+        "head_drop_p": 0.030,
+        "embed_wd": 0.030,
         "tier_a_frac": 0.84,
         "res0_rel": 0.38,
         "dup_rel": 0.33,
@@ -810,7 +812,7 @@ def train_one_member(
 
     def run_step(
         batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
-        t_frac_cur: float = 0.0, batch_mult: float = 1.0,
+        t_frac_cur: float = 0.0, batch_mult: float = 1.0, head_drop_p: float = 0.0,
     ):
         ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
         vf = valid.to(torch.float32)
@@ -877,6 +879,8 @@ def train_one_member(
             )
         else:
             h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
+        if head_drop_p > 0.0 and model.training:
+            h = F.dropout(h, p=head_drop_p, training=True)
 
         loss_main = CK.FusedDenseBF16CE.apply(
             h, opt.head_act, tgt, w_tot, a_mask,
@@ -1011,7 +1015,7 @@ def train_one_member(
     if rank == 0:
         print(
             f"[member {member_idx}: {m_name}] params={n_params/1e6:.2f}M L={spec['layers']} D={spec['hidden']} "
-            f"M={spec['mlp_dim']} budget={member_budget_s:.1f}s drop={spec['embed_drop_p']}->0 "
+            f"M={spec['mlp_dim']} budget={member_budget_s:.1f}s drop=(emb={spec['embed_drop_p']},head={spec['head_drop_p']})->0 "
             f"embed_wd={spec['embed_wd']} surf={model.surface_rows is not None} smem_ce={smem_ok} "
             f"stages={stages} sel={sel_stats}",
             flush=True,
@@ -1034,6 +1038,7 @@ def train_one_member(
     last_sync_step = 0
     last_sync_m = 0.0
     drop_init = float(spec["embed_drop_p"])
+    head_drop_init = float(spec["head_drop_p"])
 
     try:
         while True:
@@ -1066,17 +1071,19 @@ def train_one_member(
                 crit_batch_exp=args.crit_batch_exp,
                 sde_ramp_steps=args.sde_ramp_steps,
             )
-            # Anneal embed dropout linearly to 0 across WSD cooldown so final/SWA weights see 0 dropout
-            model.drop_p = drop_init * max(0.0, 1.0 - cd_prog)
+            # Anneal embed & head dropout linearly to 0 across WSD cooldown so final/SWA weights see 0 dropout
+            drop_scale = max(0.0, 1.0 - cd_prog)
+            model.drop_p = drop_init * drop_scale
+            head_drop_cur = head_drop_init * drop_scale
             ratio = lr_cur / max(1e-12, peak_lr)
             adam_lr_cur = peak_adam_lr * ratio
 
             loss, st = run_step(
                 batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
-                t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult,
+                t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, head_drop_p=head_drop_cur,
             )
 
-            # Tight Cooldown SWA (`t_frac >= swa_start`, default 0.92..0.998)
+            # Cooldown SWA (`t_frac >= swa_start`, default 0.84..1.00 matching LR 0.30->0.015 band)
             if bool(args.use_swa) and t_frac_sched >= float(args.swa_start):
                 swa_int = 1 if smoke_mode else max(1, int(args.swa_every))
                 if (opt.swa_n == 0) or (step % swa_int == 0):
@@ -1191,11 +1198,14 @@ def train_one_member(
     head_fisher = build_head_fisher_precond(row_nu_final, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha)
 
     # A. Decoupled Trunk/Readout Spherical Cooldown SWA Gate on unseen `cal_docs` (surface_rows STILL attached!)
+    if bool(args.use_swa) and opt.swa_n > 0:
+        opt.update_swa()
     swa_info = {"enabled": bool(args.use_swa), "swa_n": int(opt.swa_n), "chosen": "final"}
     if bool(args.use_swa) and opt.swa_n >= 2 and len(cal_docs) > 0:
         bpb_final, _ = EC.eval_trunk_holdout_bpb(model, ctok, toks, cats_mmap, offs, cal_docs, rank, world)
         swa_arms = [
             ("swa_all", 1.0, 1.0),
+            ("half_all", 0.5, 0.5),
             ("swa_trunk_only", 1.0, 0.0),
             ("half_trunk_only", 0.5, 0.0),
         ]
