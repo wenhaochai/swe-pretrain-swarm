@@ -165,6 +165,7 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--dyn_eval", type=int, default=0)
+    ap.add_argument("--rendercopy", type=int, default=1)
     ap.add_argument("--pointer_steps", type=int, default=160)
     ap.add_argument("--copy_holdout_docs", type=int, default=64)
     ap.add_argument("--dyn_holdout_docs", type=int, default=16)
@@ -175,7 +176,7 @@ def parse():
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()
-    if args.pointer_steps and args.dyn_eval:
+    if (args.pointer_steps or args.rendercopy) and args.dyn_eval:
         ap.error("pointer follow-up uses static base logits")
     args.seed = int(args.seed) + int(args.seed_offset)
     return args
@@ -2340,7 +2341,7 @@ def _run_main():
         resampler = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777)
 
         holdout_texts = []
-        if args.dyn_eval:
+        if args.dyn_eval or args.rendercopy:
             for d_i in holdout_docs:
                 src_i = int(doc_indices[d_i])
                 slo, shi = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
@@ -2822,7 +2823,7 @@ def _run_main():
             if use_ddp:
                 dist.broadcast(tw_t, src=0)
             wall_so_far = float(tw_t.item())
-            budget_s = min(raw_budget_s, max(30.0, float(args.target_train_wall) - wall_so_far - 12.0 - (45.0 if args.pointer_steps else 0.0)))
+            budget_s = min(raw_budget_s, max(30.0, float(args.target_train_wall) - wall_so_far - 12.0 - (45.0 if args.pointer_steps else 0.0) - (45.0 if args.rendercopy else 0.0)))
         else:
             budget_s = raw_budget_s
         if rank == 0:
@@ -3024,14 +3025,27 @@ def _run_main():
             row_nu_final, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha
         )
 
+        ptr = None
         ptr_info = {"enabled": False}
         if args.pointer_steps > 0 and holdout_docs:
             from pointer import fit_session_pointer
             t_ptr = time.perf_counter()
-            _, ptr_info = fit_session_pointer(model, ctok, toks, cats_mmap, offs, tagger,
+            ptr, ptr_info = fit_session_pointer(model, ctok, toks, cats_mmap, offs, tagger,
                                                rank, world, args.seed, holdout_docs, args.out,
                                                n_steps=args.pointer_steps)
             ptr_info["fit_s"] = round(time.perf_counter() - t_ptr, 2)
+
+        bonus_sd, bonus_info = None, {"enabled": False}
+        if args.rendercopy and holdout_texts:
+            import rendercopy as RC
+            t_rc = time.perf_counter()
+            wrapper = M._M(model, ctok, device, T_final, dyn_cfg=dyn_cfg)
+            wrapper.pointer = ptr
+            bonus_sd, bonus_info = RC.fit_rendercopy_bonus(
+                wrapper, ctok, holdout_texts, T_final, device, rank, world, use_ddp,
+                eos_id=ctok.eos_id, smoke_mode=0 < args.max_steps <= 16,
+            )
+            bonus_info["fit_s"] = round(time.perf_counter() - t_rc, 2)
 
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
@@ -3046,6 +3060,8 @@ def _run_main():
                 "tokenizer_path": tok_src_path,
                 "dyn_eval": dyn_cfg,
                 "pointer": ptr_info,
+                "rendercopy": bonus_info,
+                "bonus_weights": bonus_sd,
                 "train_summary": {
                     "steps": step,
                     "total_tokens": int(total_tokens),

@@ -1798,6 +1798,11 @@ class _M:
                                                           self.tok.token_to_id("<tool_call>"),
                                                           self.tok.token_to_id("</tool_call>"),
                                                           self.eot_id, eos=self.eos_id)
+            if getattr(self, "bonus", None) is not None:
+                from rendercopy import apply_bonus
+                for row in range(B):
+                    sl = slice(row * T, (row + 1) * T)
+                    out[sl] = apply_bonus(ids_cpu[row], self.tok, out[sl], self.bonus, eos_id=self.eos_id)
             return out.view(B, T, -1)
 
         V = self.model.lm_head.weight.shape[0]
@@ -1848,4 +1853,9 @@ def load(out_dir, device):
         head = SessionPointer(cfg["model"]["hidden"], *tables(tok, canon)).to(device)
         head.load_state_dict(torch.load(os.path.join(out_dir, "pointer.pt"), map_location=device, weights_only=True))
         wrapper.pointer = head.eval()
+    if cfg.get("rendercopy", {}).get("enabled", False):
+        from rendercopy import Bonus
+        wrapper.bonus = Bonus().to(device)
+        wrapper.bonus.load_state_dict({k: torch.as_tensor(v, dtype=torch.float32) for k, v in cfg["bonus_weights"].items()})
+        wrapper.bonus.eval()
     return wrapper
