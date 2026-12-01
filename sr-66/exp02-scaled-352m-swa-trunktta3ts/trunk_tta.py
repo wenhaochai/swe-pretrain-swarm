@@ -1433,8 +1433,14 @@ def calibrate_trunk_tta(
         grms = {nm: max(1e-6, math.sqrt(float(acc_sq[i].item()) / cnt_g)) for i, nm in enumerate(p_names)}
     kv_eq = 0.0
 
-    # Dominating 8-arm ZERO-ATTENTION-RECOMPUTE grid (grounded in sr-38 #d12b73b, sr-59 #3bed7bc, sr-64 #39508ad):
-    # static vs clean 2TS (C=128/256) vs 3TS (with/without conj) vs zero-KV-staleness last_mlp + clean 2TS!
+    # Dominating 8-arm ZERO-ATTENTION-RECOMPUTE grid (grounded in sr-42 #fa557ca, sr-08 #31ed580, sr-38 #d12b73b, sr-64 #39508ad):
+    # static vs clean 2TS (C=512/256/128) vs clean 3TS vs zero-KV-staleness last_mlp + clean 2TS!
+    hd_2ts_512 = {
+        "enabled": True, "head_mode": "sph_multits", "chunk": 512,
+        "eta_ultra": 0.0, "eta_fast": 0.42, "eta_slow": 0.16,
+        "dec_fast": 0.14, "dec_slow": 0.014, "max_rel_tan": 0.30,
+        "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0,
+    }
     hd_2ts_128 = {
         "enabled": True, "head_mode": "sph_multits", "chunk": 128,
         "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.12,
@@ -1452,12 +1458,6 @@ def calibrate_trunk_tta(
         "eta_ultra": 0.20, "eta_fast": 0.32, "eta_slow": 0.12,
         "dec_ultra": 0.30, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.28,
         "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0,
-    }
-    hd_3ts_128_conj = {
-        "enabled": True, "head_mode": "sph_multits", "chunk": 128,
-        "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14,
-        "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30,
-        "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0,
     }
 
     def _mk(name, mode, et, dec, bmode="boundary", cmax=256, wc=2.0, head_dyn=None):
@@ -1483,15 +1483,15 @@ def calibrate_trunk_tta(
 
     candidates = [
         dict(static_cfg, grms=grms),
-        _mk("head_2ts_128", "head_only", 0.0, 0.015, head_dyn=hd_2ts_128),
+        _mk("head_2ts_512", "head_only", 0.0, 0.015, head_dyn=hd_2ts_512),
         _mk("head_2ts_256", "head_only", 0.0, 0.015, head_dyn=hd_2ts_256),
+        _mk("head_2ts_128", "head_only", 0.0, 0.015, head_dyn=hd_2ts_128),
         _mk("head_3ts_128_nc", "head_only", 0.0, 0.015, head_dyn=hd_3ts_128_nc),
-        _mk("head_3ts_128_conj", "head_only", 0.0, 0.015, head_dyn=hd_3ts_128_conj),
     ]
     if has_last_mlp:
+        candidates.append(_mk("last_mlp_4e4_2ts512", "last_mlp", 4e-4, 0.025, "boundary", 256, 2.0, head_dyn=hd_2ts_512))
         candidates.append(_mk("last_mlp_4e4_2ts256", "last_mlp", 4e-4, 0.025, "boundary", 256, 2.0, head_dyn=hd_2ts_256))
         candidates.append(_mk("last_mlp_8e4_2ts256", "last_mlp", 8e-4, 0.030, "boundary", 256, 2.0, head_dyn=hd_2ts_256))
-        candidates.append(_mk("last_mlp_8e4_2ts128", "last_mlp", 8e-4, 0.030, "boundary", 256, 2.0, head_dyn=hd_2ts_128))
     if smoke_mode:
         candidates = [candidates[0], candidates[1], candidates[-1]]
 

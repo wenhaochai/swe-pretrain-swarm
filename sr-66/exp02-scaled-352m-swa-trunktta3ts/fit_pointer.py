@@ -28,6 +28,12 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
     val = list(holdout)[rank::world]
     train_docs = np.asarray(sorted(set(range(len(offs))) - set(holdout)))
     stats = torch.zeros(4, device=device)
+    # Anti-gate-collapse Stage-1 logit softening (verified in #e3aa28b / #fa557ca):
+    # After 3-4 epochs, in-sample LM logits are overconfident (base NLL ~0.2 vs OOS ~0.5),
+    # which drives lm_gate -> 0.999 and starves key/valkey/query/controls of gradient.
+    # Dividing Stage-1 train logits by 1.40 restores OOS-like entropy during Stage 1,
+    # then Stage 2 recalibrates (head.mix + head.controls[-1]) on exact T=1.0 unseen-repo logits.
+    stage_a_temp = 1.40 if len(holdout) >= 16 else 1.0
 
     for it in range(n_train_docs + len(val)):
         train = it < n_train_docs
@@ -61,9 +67,10 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
             ix = torch.tensor(rng.choice(qi, size=128, replace=len(qi) < 128), device=device)
             lm = (h[ix] @ W.T).float()
             tgt = ids[ix + 1]
+            lm_in = (lm * (1.0 / stage_a_temp)) if (train and stage_a_temp != 1.0) else lm
             with torch.set_grad_enabled(train):
                 state = head.prepare(ids, h)
-                nll, base = head(ids, h, ix, lm, state, tgt)
+                nll, base = head(ids, h, ix, lm_in, state, tgt)
             if train:
                 optim.zero_grad(set_to_none=True)
                 nll.mean().backward()
@@ -133,39 +140,44 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
             return ids_d, h_d, batches
 
         def _eval_oos_val(val_cache):
-            st_v = torch.zeros(2, dtype=torch.float64, device=device)
+            st_v = torch.zeros(3, dtype=torch.float64, device=device)
             head.eval()
             with torch.no_grad():
                 for ids_d, h_d, batches in val_cache:
                     state_d = head.prepare(ids_d, h_d)
                     for ix_d, lm_d, tgt_d, b_cnt in batches:
-                        nll_d, _ = head(ids_d, h_d, ix_d, lm_d, state_d, tgt_d)
+                        nll_d, base_d = head(ids_d, h_d, ix_d, lm_d, state_d, tgt_d)
                         st_v[0] += float(nll_d.double().sum().item())
-                        st_v[1] += b_cnt
+                        st_v[1] += float(base_d.double().sum().item())
+                        st_v[2] += b_cnt
             if world > 1:
                 dist.all_reduce(st_v)
-            return float(st_v[0].item() / max(1.0, st_v[1].item())) / math.log(2.0)
+            denom = max(1.0, float(st_v[2].item())) * math.log(2.0)
+            return float(st_v[0].item()) / denom, float(st_v[1].item()) / denom
 
         rng_s2 = np.random.default_rng((seed, 9876, rank))
         val_cache = [_extract_doc_cache(d, 5, rng_s2) for d in oos_val_docs[rank::world]]
-        pre_val_bpb = _eval_oos_val(val_cache)
+        pre_val_bpb, base_val_bpb = _eval_oos_val(val_cache)
 
         # Equal synchronized step count per rank so DDP all_reduce never hangs
         n_cal_steps = max(1, (len(oos_cal_docs) + world - 1) // world)
         cal_docs_rank = [oos_cal_docs[(rank + s * world) % len(oos_cal_docs)] for s in range(n_cal_steps)]
-        cal_cache = [_extract_doc_cache(d, 4, rng_s2) for d in cal_docs_rank]
+        cal_cache = [_extract_doc_cache(d, 8, rng_s2) for d in cal_docs_rank]
 
         pre_mix_state = {k: v.detach().clone() for k, v in head.mix.state_dict().items()}
+        pre_ctrl_state = {k: v.detach().clone() for k, v in head.controls[-1].state_dict().items()}
         for p in head.parameters():
             p.requires_grad_(False)
         for p in head.mix.parameters():
             p.requires_grad_(True)
-        mix_params = list(head.mix.parameters())
-        opt_mix = torch.optim.AdamW(mix_params, lr=1.2e-3, weight_decay=0.02, fused=(device.type == 'cuda'))
+        for p in head.controls[-1].parameters():
+            p.requires_grad_(True)
+        s2_params = list(head.mix.parameters()) + list(head.controls[-1].parameters())
+        opt_mix = torch.optim.AdamW(s2_params, lr=2.0e-3, weight_decay=0.02, fused=(device.type == 'cuda'))
 
         head.train()
-        n_epochs_s2 = 3
-        tot_s2 = max(1, n_epochs_s2 * len(cal_cache) * 4)
+        n_epochs_s2 = 5
+        tot_s2 = max(1, n_epochs_s2 * len(cal_cache) * 8)
         step_s2 = 0
         for ep_s2 in range(n_epochs_s2):
             for ids_d, h_d, batches in cal_cache:
@@ -173,32 +185,35 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
                     state_d = head.prepare(ids_d, h_d)
                 for ix_d, lm_d, tgt_d, _ in batches:
                     prog_s2 = float(step_s2) / float(max(1, tot_s2 - 1))
-                    opt_mix.param_groups[0]['lr'] = 2e-4 + 0.5 * (1.2e-3 - 2e-4) * (1.0 + math.cos(math.pi * prog_s2))
+                    opt_mix.param_groups[0]['lr'] = 2e-4 + 0.5 * (2.0e-3 - 2e-4) * (1.0 + math.cos(math.pi * prog_s2))
                     step_s2 += 1
                     nll_d, _ = head(ids_d, h_d, ix_d, lm_d, state_d, tgt_d)
                     opt_mix.zero_grad(set_to_none=True)
                     nll_d.mean().backward()
                     if world > 1:
-                        grad_m = torch.cat([p.grad.flatten() for p in mix_params])
+                        grad_m = torch.cat([p.grad.flatten() for p in s2_params])
                         dist.all_reduce(grad_m)
                         grad_m.div_(world)
-                        for p, g in zip(mix_params, grad_m.split([p.numel() for p in mix_params])):
+                        for p, g in zip(s2_params, grad_m.split([p.numel() for p in s2_params])):
                             p.grad.copy_(g.view_as(p))
-                    torch.nn.utils.clip_grad_norm_(mix_params, 1.0)
+                    torch.nn.utils.clip_grad_norm_(s2_params, 1.0)
                     opt_mix.step()
 
-        post_val_bpb = _eval_oos_val(val_cache)
+        post_val_bpb, _ = _eval_oos_val(val_cache)
         accepted = post_val_bpb < pre_val_bpb - 5e-5
         if not accepted:
             head.mix.load_state_dict(pre_mix_state)
+            head.controls[-1].load_state_dict(pre_ctrl_state)
         for p in head.parameters():
             p.requires_grad_(True)
         if rank == 0:
             tag_s2 = "ACCEPTED" if accepted else "REVERTED"
+            best_val = post_val_bpb if accepted else pre_val_bpb
             print(
-                f"[pointer_v2 stage2_wolpert] {tag_s2} pre_oos_val={pre_val_bpb:.5f} "
-                f"post_oos_val={post_val_bpb:.5f} gain={pre_val_bpb - post_val_bpb:+.5f} "
-                f"(cal_docs={len(oos_cal_docs)} val_docs={len(oos_val_docs)})",
+                f"[pointer_v2 stage2_wolpert] {tag_s2} base_oos_val={base_val_bpb:.5f} "
+                f"pre_oos_val={pre_val_bpb:.5f} post_oos_val={post_val_bpb:.5f} "
+                f"s2_gain={pre_val_bpb - post_val_bpb:+.5f} total_ptr_gain={base_val_bpb - best_val:+.5f} "
+                f"(stage_a_temp={stage_a_temp:.2f} cal_docs={len(oos_cal_docs)} val_docs={len(oos_val_docs)})",
                 flush=True,
             )
         del val_cache, cal_cache
