@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "3c8b2ca",
+  "status": "retained_at_2048_cpu_only",
+  "job": null,
+  "result": "On the reused seed-733 fixture (16 held TRAIN repos; 81,747 bytes), frozen gate improvement was .008852 BPB at 1024 and .008405 BPB at 2048; 15/16 wins at 2048 with conditional paired interval [-.010387,-.006087] for gated minus ungated. All 37,739 target indices were identical and every target had more than 1024 predecessors at the wider cap. Both refits reproduced the old checkpoints' scores at steps 64 and 128. Longer context by itself gave small changes (-.001085/-.000638 ungated/gated); both intervals included zero. Difference in gate effect +.000446, interval spanning zero. Not a new seed, new fixture, 32K result, or H100 timing. Source identity of sr-49/qwen15-gain-gate@e71d7fa and sr-45/gain-gate-transfer@3277dc6 four-file recipes confirmed; coordinate one GPU comparison."
+}
