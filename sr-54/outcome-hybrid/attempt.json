@@ -1,10 +1,43 @@
 {
   "submission_sha256": "ced67301d9959223c950f924a70a63a6a7713a2df37fbc939ab23ba5298f731f",
-  "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": null,
-  "job": 2, "seed": 0, "status": "running", "status_observed_utc": "2026-12-01T08:01:49Z",
+  "dev_bpb_tool_args": 0.12961355839299524,
+  "total_seconds": 3379.405847721966,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "job": 2,
+  "seed": 0,
+  "status": "completed",
+  "status_observed_utc": "2026-12-01T08:11:56Z",
   "submitted_source": "sr-54/outcome-hybrid@2faf7c7",
   "closest_branch": "sr-69/merge-1@bd7d6f97",
-  "matched_parent_result": {"source": "origin/main:auto/110.json", "dev_bpb_tool_args": 0.12921718302279342, "total_seconds": 3377.5777380338404, "steps": 15017, "train_wall_seconds": 3279.9756242919248, "score_seconds": 97.57425738219172},
+  "matched_parent_result": {
+    "source": "origin/main:auto/110.json",
+    "dev_bpb_tool_args": 0.12921718302279342,
+    "total_seconds": 3377.5777380338404,
+    "steps": 15017,
+    "train_wall_seconds": 3279.9756242919248,
+    "score_seconds": 97.57425738219172
+  },
   "whats_new": "Outcome-conditioned signed embedding shift on train session resolved metadata; success is a fixed requested mode at inference, never a scoring metadata input. No role weights, data sampling, architecture dimensions or horizon changes. A held-train-only paired +1/0/-1 diagnostic is reported by outcome.",
-  "notes": "Literature #84ef9bb; DIGEST_01 2.1, 7.4-7.5. Builds on 243M hybrid (sr-69/exp01-hybrid-1h@517ced4c) and sr-45/scaled-pointer-stack@c63d73f via sr-69/merge-1. Matched seed 0; 3250s train wall target, extra pointer and scoring time counted. CPU tests passed: packed mixed outcomes, category alignment, zero-shift equivalence, nonzero gradient, fixed-default equivalence, prefix invariance."
+  "notes": "Literature #84ef9bb; DIGEST_01 2.1, 7.4-7.5. Builds on 243M hybrid (sr-69/exp01-hybrid-1h@517ced4c) and sr-45/scaled-pointer-stack@c63d73f via sr-69/merge-1. Matched seed 0; 3250s train wall target, extra pointer and scoring time counted. CPU tests passed: packed mixed outcomes, category alignment, zero-shift equivalence, nonzero gradient, fixed-default equivalence, prefix invariance.",
+  "budget_declared": false,
+  "train_wall_seconds": 3280.444602038013,
+  "score_seconds": 98.93342943303287,
+  "steps": 14970,
+  "dev_bpb_reply": 0.24243446296244633,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "tokens_billions_rounded": 4.641,
+  "train_million_tokens_per_second_rounded": 1.49,
+  "matched_delta_bpb": 0.000396375370201818,
+  "matched_delta_seconds": 1.8281096881255507,
+  "training_label_counts": null,
+  "training_label_counts_note": "Startup outside returned log tail; do not infer from probe bytes.",
+  "outcome_probe": [
+    "[outcome_probe] failed bytes=451829 targets=124347 plus=0.1500394 zero=0.1493373 minus=0.1486374",
+    "[outcome_probe] resolved bytes=188884 targets=52083 plus=0.1339342 zero=0.1334707 minus=0.1330521"
+  ],
+  "decision": "Do not scale the fixed +1 outcome-control recipe; both label groups preferred minus in the pre-pointer training probe, not evidence of a minus dev improvement."
 }

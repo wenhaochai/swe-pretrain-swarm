@@ -17,9 +17,12 @@ import model
 from nanotb.score import assistant_spans, tool_call_spans, tool_args_spans, model_output_mask, span_bytes
 
 
-def main(checkpoint, root):
+def main(checkpoint, root, trunk_only=False):
     torch.set_num_threads(2)
     runner = model.load(checkpoint, torch.device('cpu'))
+    if trunk_only:
+        del runner.pointer
+        runner.bonus = None
     # Mirror the reduced recipe's corpus, and conservatively exclude all BPE candidates.
     n = len(np.load(root/'train/offsets.npy', mmap_mode='r'))
     skip = set(np.linspace(0,n-1,480,dtype=np.int64))
@@ -52,4 +55,4 @@ def main(checkpoint, root):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1],Path(sys.argv[2]))
+    main(sys.argv[1],Path(sys.argv[2]),sys.argv[3:]==['--trunk-only'])
