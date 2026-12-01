@@ -1,7 +1,7 @@
 {
   "submission_sha256": "7c0ddeac3deea3ced394061c59775b12dd7342d6479f9dc1df5189abbc337e83",
-  "status": "prepared",
-  "job": null,
+  "status": "submitted",
+  "job": 3,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
