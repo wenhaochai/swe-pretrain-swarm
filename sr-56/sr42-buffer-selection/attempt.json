@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Not launched. CPU two-rank calibrated multibatch selection replay, no optimizer or judge. Builds-on: sr-56/sr42-buffer-gloo@ef7d7eb8, sr-56/sr42-batch-buffer@618f5710 and sr-42 auto/166."}
