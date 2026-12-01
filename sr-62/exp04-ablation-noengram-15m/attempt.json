@@ -1,0 +1,17 @@
+{
+  "budget_seconds": 900,
+  "engram": 0,
+  "files_sha256": {
+    "budget.json": "18d830b8b07c160a84ae630642ac83b7b1109f222f94d23d7d0ec42925885f7f",
+    "data_pipeline.py": "eade2d126111ebb89e815e7aae768c9574a2072837d9dad844cbda05b8fa9e8f",
+    "lexical.py": "22e2634f758977084a8cfa0bf1a46747046f0d161d064f787a9fc5d2c439d0a9",
+    "model.py": "e18c59d261a094055bd7acbb1460884f100ae4f50db6e28098a6f84db78c038e",
+    "train.py": "8ccb9a6a84b7bf8edd10607b3f6254cae49b439953b38e3ca7915a1bffbe6ff8"
+  },
+  "stage": "[C][15m]-ablation",
+  "status": "staged_verified",
+  "tarball": "exp04_ablation_noengram.tar.gz",
+  "tarball_bytes": 54403,
+  "tarball_sha256": "8d6cd135f3caab787fc86f21b862387f168b21696d94ce223097b98571348250",
+  "test_time_adaptation": false
+}

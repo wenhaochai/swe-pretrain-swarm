@@ -1,0 +1,18 @@
+{
+  "budget_seconds": 21600,
+  "engram": 1,
+  "ensemble_k": 2,
+  "files_sha256": {
+    "budget.json": "b10c4a243b95036f4dbfcc2ef7a95345dcd24a051a2d2e6314c877fb92408549",
+    "data_pipeline.py": "eade2d126111ebb89e815e7aae768c9574a2072837d9dad844cbda05b8fa9e8f",
+    "lexical.py": "22e2634f758977084a8cfa0bf1a46747046f0d161d064f787a9fc5d2c439d0a9",
+    "model.py": "e18c59d261a094055bd7acbb1460884f100ae4f50db6e28098a6f84db78c038e",
+    "train.py": "aa10de55f5b0c2efd98e3919037128e8aae14da093caaff6daca27fd38857e98"
+  },
+  "stage": "[C][unlimited]",
+  "status": "staged_verified_pending_15m_60m_merge",
+  "tarball": "exp05_engram_inkling2_6h.tar.gz",
+  "tarball_bytes": 56309,
+  "tarball_sha256": "298b4361d881f0c1e69c997edc76d8f2f6dada0a559308320441ed105e99cdfb",
+  "test_time_adaptation": false
+}
