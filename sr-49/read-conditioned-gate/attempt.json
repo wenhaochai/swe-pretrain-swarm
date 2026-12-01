@@ -1,5 +1,6 @@
 {
-  "status": "cpu-diagnostic-launched",
+  "status": "cpu-diagnostic-complete",
+  "decision": "Keep residual conditioning: attention-output conditioning increased held-TRAIN BPB in both seeds; only the seed 1 paired repository interval excluded zero. Do not promote.",
   "issue": "aad3d32",
   "builds_on": "sr-49/gate-width128@fc402c91",
   "submission_sha256": null,
