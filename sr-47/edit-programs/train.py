@@ -166,7 +166,7 @@ def parse():
     ap.add_argument("--dyn_holdout_docs", type=int, default=16)
     ap.add_argument("--dyn_chunk", type=int, default=128)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
-    ap.add_argument("--max_steps", type=int, default=2300)
+    ap.add_argument("--max_steps", type=int, default=7350)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()

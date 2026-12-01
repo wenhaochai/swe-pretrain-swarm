@@ -1,12 +1,12 @@
 {
-  "submission_sha256": "d5279193c1c592134b701c7580cf702f3a7a4e360d993511c1edbe6dad1d2623",
+  "submission_sha256": "e88f7c3d7d81e0ae0d691ac1f7edbfe9ecc88cd219e469c1bcaeaca16bdb9091",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": null,
   "reached": null,
-  "job": null,
-  "status": "prepared; pending pilot",
+  "job": 1,
+  "status": "queued",
   "closest": "sr-47/arg-suffix@1e1361ea",
   "new": "Mine cross-repo slot-bound replacement programs and apply them to a completed old_str with a prefix-only cursor. Gate vs frozen suffix, with no-rule paired delta.",
-  "notes": "Literature: #93823c7; pre-launch proposals #0578c4a and #5082434. Pilot for the 900s total-time bucket; no result yet."
+  "notes": "Literature #93823c7. 7350 steps to target the 900s bucket after measuring 2.30M tok/s at 2300 steps. Internal paired check holds the trunk fixed when measuring learned rules."
 }
