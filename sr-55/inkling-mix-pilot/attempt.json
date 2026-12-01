@@ -1,0 +1,48 @@
+{
+  "status": "prepared_not_submitted",
+  "issue": "0c3e47b",
+  "builds_on": "sr-55/inkling-message-mix@0f7bdf0",
+  "submission_sha256": "651ec66872b43f82a22b3ab29ff80afa1d7859d3c27f2563056333d56314a738",
+  "archive_bytes": 15264,
+  "files": {
+    "model.py": "e16d52665fa9e535025945dcc10e82c0b7e0216d7928faf3a431b7d26682e0bf",
+    "optim.py": "25d1092c22fc1d338709a6cab890b985d557a15459a426968bd8caccf9618a11",
+    "ordered_mix.py": "3a9583771cd5d1c7d449808b4e9668efa475dc6b0ce530925ffd25a313dd8236",
+    "train.py": "7560e3bcf2af66dcb4b4cb35cf784cbe1c8e836fd781820d84e7aec7b9da773e"
+  },
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "protocol": "Unchanged source tokenizer; from-scratch reference Inkling, MuonH, 2048 tokens/rank, 32K scoring, 540s trainer wall target. Discard first two timing rows, compare full ABBA cycles only. One mixed trajectory: dev score cannot separate the arms. Default overall allowance; no 900s total guarantee.",
+  "cpu_smoke": {
+    "world": 2,
+    "transport": "loopback Gloo",
+    "steps": [
+      {
+        "step": 0,
+        "arm": "reference",
+        "step_s": 0.5094861079996917,
+        "loss": 12.321186065673828
+      },
+      {
+        "step": 1,
+        "arm": "ordered",
+        "step_s": 0.4524794799999654,
+        "loss": 12.463835716247559
+      },
+      {
+        "step": 2,
+        "arm": "reference",
+        "step_s": 0.451080083999841,
+        "loss": 12.302165031433105
+      },
+      {
+        "step": 3,
+        "arm": "reference",
+        "step_s": 0.4451492540001709,
+        "loss": 12.31087875366211
+      }
+    ],
+    "checkpoint_reload": "passed; finite [1,16,128256], Unicode roundtrip, exact 5-token prefix and replay"
+  },
+  "limitations": "No CUDA performance or equality result. CPU did not exercise Triton attention, NCCL, production dimensions, or the full scoring pass."
+}
