@@ -1,0 +1,924 @@
+[
+  {
+    "seed": 56,
+    "steps": [
+      {
+        "count": 3072,
+        "matched": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "params": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "adam": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          }
+        },
+        "trajectory": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "params": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "adam": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          }
+        },
+        "walls": [
+          0.6099013460043352,
+          0.7829858999975841
+        ]
+      },
+      {
+        "count": 1279,
+        "matched": {
+          "loss": [
+            1,
+            9.5367431640625e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 45010,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 4702,
+            "maximum": 1.7695128917694092e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 84783,
+            "maximum": 5.820766091346741e-11
+          }
+        },
+        "trajectory": {
+          "loss": [
+            1,
+            9.5367431640625e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 45010,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 4702,
+            "maximum": 1.7695128917694092e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 84783,
+            "maximum": 5.820766091346741e-11
+          }
+        },
+        "walls": [
+          0.3162141540015,
+          0.1999696929997299
+        ]
+      },
+      {
+        "count": 0,
+        "matched": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "params": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "adam": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          }
+        },
+        "trajectory": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 6557,
+            "maximum": 3.119930624961853e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 84021,
+            "maximum": 5.820766091346741e-11
+          }
+        },
+        "walls": [
+          0.32206553599826293,
+          0.07780776800063904
+        ]
+      },
+      {
+        "count": 316,
+        "matched": {
+          "loss": [
+            1,
+            4.76837158203125e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 44941,
+            "maximum": 6.402842700481415e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 3273,
+            "maximum": 1.4901161193847656e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 83493,
+            "maximum": 6.548361852765083e-11
+          }
+        },
+        "trajectory": {
+          "loss": [
+            1,
+            4.76837158203125e-07
+          ],
+          "hidden": [
+            19389,
+            4.3655745685100555e-11
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 45756,
+            "maximum": 6.984919309616089e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 9085,
+            "maximum": 3.166496753692627e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 90913,
+            "maximum": 8.731149137020111e-11
+          }
+        },
+        "walls": [
+          0.47921722400496947,
+          0.019900546001736075
+        ]
+      },
+      {
+        "count": 2600,
+        "matched": {
+          "loss": [
+            1,
+            9.5367431640625e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 34453,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 753,
+            "maximum": 1.4901161193847656e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 28499,
+            "maximum": 5.820766091346741e-11
+          }
+        },
+        "trajectory": {
+          "loss": [
+            2,
+            9.5367431640625e-07
+          ],
+          "hidden": [
+            117328,
+            9.094947017729282e-12
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 44453,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 10884,
+            "maximum": 3.166496753692627e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 90632,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "walls": [
+          0.5766482120016008,
+          0.5223236919991905
+        ]
+      },
+      {
+        "count": 3072,
+        "matched": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "params": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "adam": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          }
+        },
+        "trajectory": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            129263,
+            7.275957614183426e-12
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 44281,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 8,
+            "entries": 12295,
+            "maximum": 5.960464477539063e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 90327,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "walls": [
+          0.49371602600149345,
+          0.5921548159967642
+        ]
+      },
+      {
+        "count": 718,
+        "matched": {
+          "loss": [
+            2,
+            9.5367431640625e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 44862,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 2564,
+            "maximum": 1.4901161193847656e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 70851,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "trajectory": {
+          "loss": [
+            1,
+            9.5367431640625e-07
+          ],
+          "hidden": [
+            45375,
+            3.637978807091713e-11
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 45570,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 8,
+            "entries": 13742,
+            "maximum": 5.960464477539063e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 90712,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "walls": [
+          0.3909225130046252,
+          0.1029451889990014
+        ]
+      },
+      {
+        "count": 1279,
+        "matched": {
+          "loss": [
+            2,
+            4.76837158203125e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 44789,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 2043,
+            "maximum": 1.4901161193847656e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 60751,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "trajectory": {
+          "loss": [
+            1,
+            4.76837158203125e-07
+          ],
+          "hidden": [
+            75891,
+            1.4551915228366852e-11
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 45756,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 8,
+            "entries": 15032,
+            "maximum": 5.960464477539063e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 90404,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "walls": [
+          0.595115304000501,
+          0.2002565950024291
+        ]
+      }
+    ]
+  },
+  {
+    "seed": 57,
+    "steps": [
+      {
+        "count": 3072,
+        "matched": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "params": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "adam": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          }
+        },
+        "trajectory": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "params": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "adam": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          }
+        },
+        "walls": [
+          0.1375142210017657,
+          0.5830054760008352
+        ]
+      },
+      {
+        "count": 1279,
+        "matched": {
+          "loss": [
+            1,
+            4.76837158203125e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 44995,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 7,
+            "entries": 4824,
+            "maximum": 1.1920928955078125e-07
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 85007,
+            "maximum": 5.820766091346741e-11
+          }
+        },
+        "trajectory": {
+          "loss": [
+            1,
+            4.76837158203125e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 44995,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 7,
+            "entries": 4824,
+            "maximum": 1.1920928955078125e-07
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 85007,
+            "maximum": 5.820766091346741e-11
+          }
+        },
+        "walls": [
+          0.0964636810022057,
+          0.018587822996778414
+        ]
+      },
+      {
+        "count": 0,
+        "matched": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "params": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "adam": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          }
+        },
+        "trajectory": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "params": {
+            "tensors": 7,
+            "entries": 6776,
+            "maximum": 1.5273690223693848e-07
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 84320,
+            "maximum": 5.820766091346741e-11
+          }
+        },
+        "walls": [
+          0.3930010690019117,
+          0.010825800003658514
+        ]
+      },
+      {
+        "count": 316,
+        "matched": {
+          "loss": [
+            2,
+            9.5367431640625e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 44970,
+            "maximum": 6.984919309616089e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 3313,
+            "maximum": 1.4901161193847656e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 83397,
+            "maximum": 5.820766091346741e-11
+          }
+        },
+        "trajectory": {
+          "loss": [
+            2,
+            9.5367431640625e-07
+          ],
+          "hidden": [
+            19582,
+            4.3655745685100555e-11
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 45726,
+            "maximum": 6.402842700481415e-10
+          },
+          "params": {
+            "tensors": 7,
+            "entries": 9322,
+            "maximum": 1.5273690223693848e-07
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 91141,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "walls": [
+          0.7290803479991155,
+          0.08704075300192926
+        ]
+      },
+      {
+        "count": 2600,
+        "matched": {
+          "loss": [
+            1,
+            9.5367431640625e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 41534,
+            "maximum": 2.3283064365386963e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 1923,
+            "maximum": 1.4901161193847656e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 49230,
+            "maximum": 5.820766091346741e-11
+          }
+        },
+        "trajectory": {
+          "loss": [
+            1,
+            9.5367431640625e-07
+          ],
+          "hidden": [
+            119016,
+            7.275957614183426e-12
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 45357,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 7,
+            "entries": 11278,
+            "maximum": 1.5273690223693848e-07
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 91153,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "walls": [
+          0.6837335349991918,
+          0.4103846939979121
+        ]
+      },
+      {
+        "count": 3072,
+        "matched": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "params": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          },
+          "adam": {
+            "tensors": 0,
+            "entries": 0,
+            "maximum": 0.0
+          }
+        },
+        "trajectory": {
+          "loss": [
+            0,
+            0.0
+          ],
+          "hidden": [
+            131278,
+            7.275957614183426e-12
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 44483,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 7,
+            "entries": 12721,
+            "maximum": 1.5273690223693848e-07
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 90746,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "walls": [
+          0.5982386409959872,
+          0.6004680100013502
+        ]
+      },
+      {
+        "count": 718,
+        "matched": {
+          "loss": [
+            1,
+            4.76837158203125e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 44779,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 2598,
+            "maximum": 7.450580596923828e-09
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 70337,
+            "maximum": 5.820766091346741e-11
+          }
+        },
+        "trajectory": {
+          "loss": [
+            1,
+            4.76837158203125e-07
+          ],
+          "hidden": [
+            45386,
+            2.1827872842550278e-11
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 45623,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 7,
+            "entries": 14189,
+            "maximum": 1.5273690223693848e-07
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 90740,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "walls": [
+          0.5041016559989657,
+          0.09673044800001662
+        ]
+      },
+      {
+        "count": 1279,
+        "matched": {
+          "loss": [
+            1,
+            4.76837158203125e-07
+          ],
+          "hidden": [
+            0,
+            0.0
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 42475,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 6,
+            "entries": 1405,
+            "maximum": 1.4901161193847656e-08
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 51040,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "trajectory": {
+          "loss": [
+            1,
+            4.76837158203125e-07
+          ],
+          "hidden": [
+            74188,
+            1.4551915228366852e-11
+          ],
+          "grads": {
+            "tensors": 10,
+            "entries": 45414,
+            "maximum": 4.656612873077393e-10
+          },
+          "params": {
+            "tensors": 8,
+            "entries": 15403,
+            "maximum": 1.5273690223693848e-07
+          },
+          "adam": {
+            "tensors": 20,
+            "entries": 90428,
+            "maximum": 1.1641532182693481e-10
+          }
+        },
+        "walls": [
+          0.6104885110034957,
+          0.18348558800062165
+        ]
+      }
+    ]
+  }
+]
