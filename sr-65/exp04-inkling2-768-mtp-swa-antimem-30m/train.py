@@ -140,16 +140,16 @@ def parse():
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
-    # Within-Repo PPS + Anti-Repetition Full-Unique-Token Traversal (fixing sr-37 7.94x repetition trap)
+    # TM-SARS (Target-Matched Stratified Anti-Repetition Sampling, cf. sr-43 #0c937d7) + Jittered Multi-Window Tiling
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=0)
-    ap.add_argument("--ctx_warmup", type=int, default=512)
+    ap.add_argument("--ctx_warmup", type=int, default=4096)
     ap.add_argument("--work_match_block", type=int, default=64)
-    ap.add_argument("--tier_a_frac", type=float, default=0.96)
-    ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.50)
-    ap.add_argument("--dup_rel", type=float, default=0.40)
-    ap.add_argument("--meta_timeout_s", type=float, default=90.0)
+    ap.add_argument("--tier_a_frac", type=float, default=0.92)
+    ap.add_argument("--repo_alpha", type=float, default=0.25)
+    ap.add_argument("--res0_rel", type=float, default=0.75)
+    ap.add_argument("--dup_rel", type=float, default=0.35)
+    ap.add_argument("--meta_timeout_s", type=float, default=180.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -223,6 +223,8 @@ re_res = re.compile(rb'"resolved"\s*:\s*(true|false|1|0|null)')
 re_repo = re.compile(rb'"repo_key"\s*:\s*"([^"]*)"')
 re_repo2 = re.compile(rb'"repo"\s*:\s*"([^"]*)"')
 re_inst = re.compile(rb'"instance_id"\s*:\s*"([^"]*)"')
+re_lang = re.compile(rb'"language"\s*:\s*"([^"]*)"')
+re_src = re.compile(rb'"task_source"\s*:\s*"([^"]*)"')
 
 def iter_chunks(file_path):
     try:
@@ -286,6 +288,8 @@ def emit_hdr(hdr):
     mr = re_res.search(hdr)
     mk = re_repo.search(hdr) or re_repo2.search(hdr)
     mi = re_inst.search(hdr)
+    ml = re_lang.search(hdr)
+    ms = re_src.search(hdr)
     if mr:
         v = mr.group(1)
         rv = 1 if v in (b"1", b"true") else (0 if v in (b"0", b"false") else -1)
@@ -293,7 +297,9 @@ def emit_hdr(hdr):
         rv = -1
     rk = mk.group(1).decode("utf-8", "ignore").replace("\t", " ").replace("\n", " ") if mk else ""
     ik = mi.group(1).decode("utf-8", "ignore").replace("\t", " ").replace("\n", " ") if mi else ""
-    rows.append(f"{rv}\t{rk}\t{ik}\n")
+    lk = ml.group(1).decode("utf-8", "ignore").replace("\t", " ").replace("\n", " ") if ml else ""
+    sk = ms.group(1).decode("utf-8", "ignore").replace("\t", " ").replace("\n", " ") if ms else ""
+    rows.append(f"{rv}\t{rk}\t{ik}\t{lk}\t{sk}\n")
 
 if fast_ok:
     need_hdr = True
@@ -351,7 +357,9 @@ else:
                 rvi = -1 if rv is None else int(bool(rv))
                 rk = str(d.get("repo_key") or d.get("repo") or "").replace("\t", " ").replace("\n", " ")
                 ik = str(d.get("instance_id") or "").replace("\t", " ").replace("\n", " ")
-                rows.append(f"{rvi}\t{rk}\t{ik}\n")
+                lk = str(d.get("language") or "").replace("\t", " ").replace("\n", " ")
+                sk = str(d.get("task_source") or "").replace("\t", " ").replace("\n", " ")
+                rows.append(f"{rvi}\t{rk}\t{ik}\t{lk}\t{sk}\n")
                 line_buf.clear()
             pos = nl + 1
     if line_buf:
@@ -360,7 +368,9 @@ else:
         rvi = -1 if rv is None else int(bool(rv))
         rk = str(d.get("repo_key") or d.get("repo") or "").replace("\t", " ").replace("\n", " ")
         ik = str(d.get("instance_id") or "").replace("\t", " ").replace("\n", " ")
-        rows.append(f"{rvi}\t{rk}\t{ik}\n")
+        lk = str(d.get("language") or "").replace("\t", " ").replace("\n", " ")
+        sk = str(d.get("task_source") or "").replace("\t", " ").replace("\n", " ")
+        rows.append(f"{rvi}\t{rk}\t{ik}\t{lk}\t{sk}\n")
 
 with open(out_path, "w", encoding="utf-8") as out:
     out.writelines(rows)
@@ -417,6 +427,8 @@ class AsyncMetadataScanner:
             res_arr = np.full(self.expected_n, -1, dtype=np.int8)
             repos = [""] * self.expected_n
             insts = [""] * self.expected_n
+            langs = [""] * self.expected_n
+            srcs = [""] * self.expected_n
             n_read = 0
             with open(self._tmp_path, "r", encoding="utf-8") as f:
                 for line in f:
@@ -431,11 +443,15 @@ class AsyncMetadataScanner:
                             res_arr[n_read] = -1
                         repos[n_read] = parts[1]
                         insts[n_read] = parts[2]
+                        if len(parts) >= 4:
+                            langs[n_read] = parts[3]
+                        if len(parts) >= 5:
+                            srcs[n_read] = parts[4]
                     n_read += 1
             if n_read != self.expected_n:
                 self.error = f"count_mismatch:{n_read}!={self.expected_n}"
                 return None, time.perf_counter() - self._t0, self.error
-            self.result = (res_arr, repos, insts)
+            self.result = (res_arr, repos, insts, langs, srcs)
             return self.result, time.perf_counter() - self._t0, None
         except Exception as exc:
             self.error = str(exc)
@@ -1203,7 +1219,7 @@ def compute_prompt_hashes_and_shards(toks, offs: np.ndarray, tagger, n_shards: i
 
 
 def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, k_holdout: int, seed: int, seq_len: int):
-    """Picks up to `k_holdout` singleton-repo (or singleton-prompt) sessions strictly from `--data/train`."""
+    """Picks up to `k_holdout` singleton-repo (`resolved=1` & `(lang, src)`-stratified to match dev/heldout) sessions strictly from `--data/train`."""
     n = len(offs)
     if k_holdout <= 0 or n < max(96, k_holdout * 8):
         return []
@@ -1213,10 +1229,51 @@ def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, 
 
     rng = np.random.default_rng((seed, 271828))
     if meta is not None:
-        _, repos, _ = meta
+        res_arr, repos = meta[0], meta[1]
+        langs = meta[3] if len(meta) >= 4 else [""] * n
+        srcs = meta[4] if len(meta) >= 5 else [""] * n
         rc = collections.Counter(r for r in repos if r)
-        singletons = [i for i in range(n) if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l]
-        rng.shuffle(singletons)
+        valid_r = res_arr >= 0
+        p_res1 = float(np.mean(res_arr[valid_r] == 1)) if np.any(valid_r) else 0.5
+        prefer_res1 = (int(valid_r.sum()) >= int(0.5 * max(1, n))) and (0.05 < p_res1 < 0.95)
+        if prefer_res1:
+            cand_res1 = [i for i in range(n) if repos[i] and rc[repos[i]] == 1 and res_arr[i] == 1 and min_l <= lens[i] <= max_l]
+            # Stratify singleton `res=1` holdout docs to match `/data/train` `res=1` `(lang, src)` shares
+            strat_w = collections.Counter()
+            for i in range(n):
+                if res_arr[i] == 1:
+                    sk = f"{langs[i]}|{srcs[i]}"
+                    if sk != "|":
+                        strat_w[sk] += int(lens[i])
+            tot_sw = sum(strat_w.values())
+            singletons = []
+            if tot_sw > 0 and len(strat_w) >= 2 and cand_res1:
+                by_sk = collections.defaultdict(list)
+                for i in cand_res1:
+                    by_sk[f"{langs[i]}|{srcs[i]}"].append(i)
+                for sk in by_sk:
+                    rng.shuffle(by_sk[sk])
+                for sk, w_sk in sorted(strat_w.items(), key=lambda kv: -kv[1]):
+                    want = int(round(k_holdout * (w_sk / tot_sw)))
+                    if want > 0 and by_sk.get(sk):
+                        singletons.extend(by_sk[sk][:want])
+                if len(singletons) > k_holdout:
+                    singletons = singletons[:k_holdout]
+                seen = set(singletons)
+                rem_res1 = [i for i in cand_res1 if i not in seen]
+                rng.shuffle(rem_res1)
+                singletons.extend(rem_res1)
+            else:
+                singletons = list(cand_res1)
+                rng.shuffle(singletons)
+            if len(singletons) < k_holdout:
+                seen = set(singletons)
+                extra_s = [i for i in range(n) if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l and i not in seen]
+                rng.shuffle(extra_s)
+                singletons.extend(extra_s)
+        else:
+            singletons = [i for i in range(n) if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l]
+            rng.shuffle(singletons)
     else:
         singletons = []
 
@@ -1249,7 +1306,7 @@ def compute_selection_plan(
     res0_rel: float,
     dup_rel: float,
 ):
-    """Within-Repo Token-Weighted Normalized Adaptive Selection, excluding `holdout_set`."""
+    """TM-SARS: Target-Matched Stratified Anti-Repetition PPS (fixes sr-37 within-repo `res0` cancellation bug, cf. sr-43 #0c937d7)."""
     N = len(offs)
     if N == 0:
         return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.int32), {"n_tot": 0}
@@ -1261,21 +1318,29 @@ def compute_selection_plan(
     eff_L_train = np.where(is_hold, 0.0, eff_L)
 
     if meta is not None:
-        res_arr, repos, insts = meta
+        res_arr, repos, insts = meta[0], meta[1], meta[2]
+        langs = meta[3] if len(meta) >= 4 else [""] * N
+        srcs = meta[4] if len(meta) >= 5 else [""] * N
+        n_tr = max(1, N - len(holdout_set))
         non_empty_r = [r for i, r in enumerate(repos) if r and not is_hold[i]]
-        use_repo = (len(non_empty_r) >= int(0.5 * max(1, N - len(holdout_set)))) and (len(set(non_empty_r)) >= 4)
+        use_repo = (len(non_empty_r) >= int(0.5 * n_tr)) and (len(set(non_empty_r)) >= 4)
         valid_r = (res_arr >= 0) & (~is_hold)
         p_res1 = float(np.mean(res_arr[valid_r] == 1)) if np.any(valid_r) else 0.5
-        use_res = (int(valid_r.sum()) >= int(0.5 * max(1, N - len(holdout_set)))) and (0.05 < p_res1 < 0.95)
+        use_res = (int(valid_r.sum()) >= int(0.5 * n_tr)) and (0.05 < p_res1 < 0.95)
         non_empty_i = [x for i, x in enumerate(insts) if x and not is_hold[i]]
-        use_inst = (len(non_empty_i) >= int(0.5 * max(1, N - len(holdout_set)))) and (len(set(non_empty_i)) < len(non_empty_i))
+        use_inst = (len(non_empty_i) >= int(0.5 * n_tr)) and (len(set(non_empty_i)) < len(non_empty_i))
+        strat_keys = [f"{langs[i]}|{srcs[i]}" for i in range(N)]
+        non_empty_s = [k for i, k in enumerate(strat_keys) if k != "|" and not is_hold[i]]
+        use_strat = use_res and (len(non_empty_s) >= int(0.5 * n_tr)) and (len(set(non_empty_s)) >= 2)
     else:
         res_arr = np.full(N, -1, dtype=np.int8)
         repos = [""] * N
         insts = [""] * N
+        strat_keys = ["|"] * N
         use_repo = False
         use_res = False
         use_inst = False
+        use_strat = False
 
     if use_repo:
         repo_map = {}
@@ -1296,7 +1361,7 @@ def compute_selection_plan(
     if use_repo:
         pos_rt = repo_toks[repo_toks > 0]
         med_rt = float(np.median(pos_rt)) if len(pos_rt) else 1.0
-        repo_w = np.clip((np.maximum(repo_toks, 1.0) / max(1.0, med_rt)) ** (-repo_alpha), 0.12, 3.0)
+        repo_w = np.clip((np.maximum(repo_toks, 1.0) / max(1.0, med_rt)) ** (-repo_alpha), 0.25, 2.5)
         unk_rid = repo_map.get("__unknown__")
         if unk_rid is not None:
             repo_w[unk_rid] = 1.0
@@ -1341,15 +1406,63 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    # Preserves `q_raw` globally across repos (never dividing by `mean_q[repo]`, which cancelled `res0_rel` on res0-only repos)
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
     if (not use_repo) and (not use_res) and (not use_inst):
         p_inc = np.where(is_hold, 0.0, 1.0).astype(np.float32)
-    else:
+    elif use_strat:
+        # Dynamically estimate `(language, task_source)` target token shares strictly from `/data/train` `resolved==1`
+        by_strat = collections.defaultdict(list)
+        for i in range(N):
+            if not is_hold[i]:
+                by_strat[strat_keys[i]].append(i)
+        strat_cap = {}
+        strat_res1 = {}
+        for sk, idxs in by_strat.items():
+            idx_a = np.asarray(idxs, dtype=np.int64)
+            strat_cap[sk] = float(eff_L_train[idx_a].sum())
+            strat_res1[sk] = float(eff_L_train[idx_a[res_arr[idx_a] == 1]].sum())
+        tot_res1 = sum(strat_res1.values())
+        if tot_res1 <= 0.0:
+            use_strat = False
+        else:
+            p_target = {sk: strat_res1[sk] / tot_res1 for sk in by_strat}
+            # Largest total epoch size that matches all major (`>=2%`) target strata without exceeding p_inc=1.0
+            major_caps = [strat_cap[sk] / p_target[sk] for sk in by_strat if p_target[sk] >= 0.02 and strat_cap[sk] > 0.0]
+            s_max = min(major_caps) if major_caps else tot_eff
+            s_tot = min(float(tier_a_frac) * tot_eff, s_max)
+            p_inc = np.zeros(N, dtype=np.float32)
+            for sk, idxs in by_strat.items():
+                idx_a = np.asarray(idxs, dtype=np.int64)
+                cap_g = strat_cap[sk]
+                tgt_g = min(cap_g, s_tot * p_target[sk])
+                if tgt_g <= 0.0 or cap_g <= 0.0:
+                    continue
+                if tgt_g >= 0.995 * cap_g:
+                    p_inc[idx_a] = 1.0
+                else:
+                    sc_g = score[idx_a]
+                    el_g = eff_L_train[idx_a]
+                    # Within-stratum gentle repo balancing anchored to stratum median repo size
+                    if use_repo:
+                        r_g = repo_ids[idx_a]
+                        rt_g = repo_toks[r_g]
+                        med_g = float(np.median(rt_g)) if len(rt_g) else 1.0
+                        rw_g = np.clip((np.maximum(rt_g, 1.0) / max(1.0, med_g)) ** (-repo_alpha), 0.25, 2.5)
+                        sc_g = rw_g * q_raw[idx_a]
+                    lo, hi = 0.0, 200.0
+                    for _ in range(45):
+                        mid = 0.5 * (lo + hi)
+                        if float(np.sum(np.minimum(1.0, mid * sc_g) * el_g)) < tgt_g:
+                            lo = mid
+                        else:
+                            hi = mid
+                    p_inc[idx_a] = np.minimum(1.0, 0.5 * (lo + hi) * sc_g).astype(np.float32)
+            p_inc[is_hold] = 0.0
+    if not use_strat and ((use_repo) or (use_res) or (use_inst)):
         target_t = float(tier_a_frac) * tot_eff
         if target_t >= 0.995 * tot_eff:
             p_inc = np.where(is_hold, 0.0, 1.0).astype(np.float32)
@@ -1372,6 +1485,7 @@ def compute_selection_plan(
         "use_repo": bool(use_repo),
         "use_res": bool(use_res),
         "use_inst": bool(use_inst),
+        "use_strat": bool(use_strat),
         "n_repos_tot": int(n_repos),
     }
     return p_inc, repo_ids, stats
@@ -1484,11 +1598,18 @@ def build_eval_aligned_bins(
                 lo = w * S
                 full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
         else:
+            # Adaptive Multi-Window Tiling + Golden-Ratio Cross-Epoch Offset Jitter (>=87.5% active tokens, 100% coverage)
+            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+            if int(epoch) > 0 and warm > 256:
+                frac = ((int(epoch) * 0.6180339887498949) + (hv % 10007) / 10007.0) % 1.0
+                warm_ep = max(256, int(warm - frac * (warm * 0.75)))
+            else:
+                warm_ep = warm
             lo, prev = 0, 0
             while True:
                 hi = min(n, lo + T)
                 seg_len = hi - lo
-                sf = prev - lo
+                sf = max(0, prev - lo)
                 if seg_len == T:
                     full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
                 else:
@@ -1496,7 +1617,7 @@ def build_eval_aligned_bins(
                 if hi >= n:
                     break
                 prev = hi
-                lo += S
+                lo = max(lo + 1, prev - warm_ep)
 
     short_segs.sort()
     packed_bins = []
@@ -4500,11 +4621,18 @@ def _run_main():
         if rank == 0:
             raw_meta, meta_s, meta_err = meta_scanner.join()
             if raw_meta is not None and len(doc_indices) != len(src_offs):
-                res_full, repos_full, insts_full = raw_meta
+                res_full, repos_full, insts_full, langs_full, srcs_full = raw_meta
                 idx_np = np.asarray(doc_indices, dtype=np.int64)
-                meta = (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
+                meta = (
+                    res_full[idx_np],
+                    [repos_full[int(i)] for i in idx_np],
+                    [insts_full[int(i)] for i in idx_np],
+                    [langs_full[int(i)] for i in idx_np],
+                    [srcs_full[int(i)] for i in idx_np],
+                )
             else:
                 meta = raw_meta
+            res_for_probe = meta[0] if meta is not None else None
             prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = compute_prompt_hashes_and_shards(
                 toks, offs, tagger, args.stratify_shards, args.seed + 1000
             )
@@ -4525,7 +4653,26 @@ def _run_main():
                 res0_rel=args.res0_rel,
                 dup_rel=args.dup_rel,
             )
-            plan_pkg = (sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, ptr_fit_docs, p_inc, repo_ids, sel_stats, meta_s, meta_err)
+            k_tp = int(getattr(args, "train_probe_docs", 32)) if need_holdout else 0
+            if 0 < args.max_steps <= 16 and k_tp > 0:
+                k_tp = min(4, max(2, len(offs) // 16))
+            train_probe_docs = []
+            if k_tp > 0 and len(offs) > len(holdout_set) + 4:
+                rng_tp = np.random.default_rng((args.seed, 4242))
+                if res_for_probe is not None and int(np.sum(res_for_probe == 1)) >= k_tp * 2:
+                    tp_cands = [
+                        i for i in range(len(offs))
+                        if i not in holdout_set and res_for_probe[i] == 1 and int(offs[i, 1] - offs[i, 0]) >= 512
+                    ]
+                else:
+                    tp_cands = [
+                        i for i in range(len(offs))
+                        if i not in holdout_set and int(offs[i, 1] - offs[i, 0]) >= 512
+                    ]
+                if tp_cands:
+                    rng_tp.shuffle(tp_cands)
+                    train_probe_docs = sorted(int(x) for x in tp_cands[: min(k_tp, len(tp_cands))])
+            plan_pkg = (sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, ptr_fit_docs, train_probe_docs, p_inc, repo_ids, sel_stats, meta_s, meta_err)
         else:
             plan_pkg = None
 
@@ -4533,7 +4680,7 @@ def _run_main():
             obj_list = [plan_pkg]
             dist.broadcast_object_list(obj_list, src=0)
             plan_pkg = obj_list[0]
-        sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, ptr_fit_docs, p_inc, repo_ids, sel_stats, meta_s, meta_err = plan_pkg
+        sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, ptr_fit_docs, train_probe_docs, p_inc, repo_ids, sel_stats, meta_s, meta_err = plan_pkg
         holdout_set = set(holdout_docs) | set(ptr_fit_docs)
 
         holdout_texts = []
@@ -4544,21 +4691,14 @@ def _run_main():
                 s_txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
                 holdout_texts.append(s_txt)
 
-        # Sample disjoint in-training `resolved=1` sessions to measure train-vs-unseen-holdout memorization gap
-        k_tp = int(getattr(args, "train_probe_docs", 32))
-        if 0 < args.max_steps <= 16 and k_tp > 0:
-            k_tp = min(4, max(2, len(offs) // 16))
+        # Matched in-training `resolved=1` sessions to measure train-vs-unseen-holdout memorization gap
         train_probe_texts = []
-        if need_holdout and k_tp > 0 and len(offs) > len(holdout_set) + 4:
-            rng_tp = np.random.default_rng((args.seed, 4242))
-            tp_cands = [i for i in range(len(offs)) if i not in holdout_set and int(offs[i, 1] - offs[i, 0]) >= 512]
-            if tp_cands:
-                rng_tp.shuffle(tp_cands)
-                for d_i in sorted(tp_cands[: min(k_tp, len(tp_cands))]):
-                    src_i = int(doc_indices[d_i])
-                    slo, shi = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
-                    s_txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
-                    train_probe_texts.append(s_txt)
+        if need_holdout and train_probe_docs:
+            for d_i in train_probe_docs:
+                src_i = int(doc_indices[d_i])
+                slo, shi = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
+                s_txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
+                train_probe_texts.append(s_txt)
 
         smoke_mode = 0 < args.max_steps <= 16
         local_wins, doc_bytes_np, n_tot_wins = (

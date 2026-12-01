@@ -1956,6 +1956,12 @@ class _M:
         else:
             self.use_pointer = True
         self.head_fisher = head_fisher.to(device=device, dtype=torch.float32) if head_fisher is not None else None
+        self._is_cuda = (torch.device(self.device).type == "cuda")
+        self._W_head_bf16 = (
+            model.lm_head.weight.detach().to(torch.bfloat16)
+            if (self._is_cuda and model.lm_head.weight.dtype != torch.bfloat16)
+            else None
+        )
         V = int(model.c["vocab"])
         self._role_tbl = build_vocab_role_tables(
             tok, V, model.c.get("bos_id", BOS_ID), self.eos_id
@@ -2086,6 +2092,14 @@ class _M:
                     h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
                     hm_3d = None
                 h_3d = h.view(B, T, -1)
+            has_post = (
+                need_mid
+                or (self.rc_bonus is not None)
+                or (self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none")
+            )
+            if (not has_post) and self._is_cuda and h.dtype == torch.bfloat16:
+                W_bf = self._W_head_bf16 if self._W_head_bf16 is not None else self.model.lm_head.weight.to(torch.bfloat16)
+                return (h @ W_bf.t()).view(B, T, -1)
             W = self.model.lm_head.weight.to(h.dtype)
             out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
