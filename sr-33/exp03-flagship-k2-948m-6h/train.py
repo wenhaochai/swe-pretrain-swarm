@@ -137,7 +137,9 @@ def parse():
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--orphan_prefix", type=int, default=4096)
+    ap.add_argument("--orphan_scale", type=float, default=0.42)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.85)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -1422,10 +1424,14 @@ class GoldenEpochResampler:
         for rid in sorted(by_repo.keys()):
             grp = by_repo[rid]
             grp.sort(key=lambda idx: (-float(p_inc[idx]), idx))
-            always_list.append(grp[0])
+            if float(p_inc[grp[0]]) >= 0.999:
+                always_list.append(grp[0])
+                rest_grp = grp[1:]
+            else:
+                rest_grp = grp
             u0 = float(rng.random())
-            if len(grp) > 1:
-                r_idxs = np.asarray(grp[1:], dtype=np.int64)
+            if len(rest_grp) > 0:
+                r_idxs = np.asarray(rest_grp, dtype=np.int64)
                 ps = p_inc[r_idxs].astype(np.float64)
                 cc = np.cumsum(ps)
                 cp = np.empty_like(cc)
@@ -1668,8 +1674,8 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
             ids[pos + 2047:T:2048] = eos_id
 
 
-def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` (`100%` bit-exact to `assemble_and_tag_bin`)."""
+def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int, orphan_prefix: int = 4096):
+    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` with rotated-prefix orphan-copy damping (`cat=9`)."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -1679,7 +1685,12 @@ def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: 
         ids[pos:pos + L] = toks[a_lo:a_hi]
         if sf < L and s_idx >= 0:
             elig_tgt[pos + sf:pos + L] = True
-            cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+            seg_c = cats_mmap[a_lo + sf:a_hi]
+            cats[pos + sf:pos + L] = seg_c
+            if sf > 0 and orphan_prefix > sf:
+                o_end = min(L, orphan_prefix)
+                sl = cats[pos + sf:pos + o_end]
+                sl[sl == 7] = 9
         elif sf < L:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
@@ -2681,21 +2692,21 @@ def _run_main():
                 mtp_params = []
 
             w_dead_lut = torch.tensor(
-                [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 dtype=torch.float32, device=device,
             )
             w_ctx_lut = torch.tensor(
-                [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0],
+                [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0],
                 dtype=torch.float32, device=device,
             )
             w_src_lut = torch.tensor(
-                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0],
                 dtype=torch.float32, device=device,
             )
-            w_synth_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], dtype=torch.float32, device=device)
-            w_copy_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=torch.float32, device=device)
-            mtp_cat_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0], dtype=torch.float32, device=device)
-            conj_cat_lut = torch.tensor([True, False, True, True, False, False, True, True, True], dtype=torch.bool, device=device)
+            w_synth_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], dtype=torch.float32, device=device)
+            w_copy_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, float(args.orphan_scale)], dtype=torch.float32, device=device)
+            mtp_cat_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, float(args.orphan_scale)], dtype=torch.float32, device=device)
+            conj_cat_lut = torch.tensor([True, False, True, True, False, False, True, True, True, True], dtype=torch.bool, device=device)
 
             ce_chunk_eff = min(int(args.ce_chunk), max_local_toks)
             ce_ws = CK.DenseBF16CEWorkspace(
@@ -2762,7 +2773,7 @@ def _run_main():
                     + w7_cur * w_copy_lut
                 )
                 w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-                a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
+                a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 9)).to(torch.float32) * vf
 
                 if beta_conj_cur > 0.0:
                     raw_phi = phi_lut_gpu.index_select(0, tgt)
@@ -3227,7 +3238,7 @@ def _run_main():
                         vf32 = vf.to(torch.float32)
                         vs32 = s_avg[k]
                         wb = vf32 * (1.0 - alpha) + vs32 * alpha
-                        if vf.ndim >= 2 and ("embed" not in k) and ("lm_head" not in k):
+                        if vf.ndim >= 2 and ("embed" not in k):
                             nf = float(vf32.norm().item())
                             nb = float(wb.norm().item())
                             if nf > 0.0 and nb > 1e-12:
@@ -3235,7 +3246,7 @@ def _run_main():
                         out_sd[k] = wb.to(dtype=vf.dtype)
                     return out_sd
 
-                swa_alphas = [0.5, 1.0]
+                swa_alphas = [0.5, 0.75, 1.0]
                 swa_scores = {}
                 for alpha in swa_alphas:
                     if rank == 0:
