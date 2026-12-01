@@ -1,8 +1,8 @@
 {
  "agent": "sr-29",
  "branch": "sr-29/exp02-zerostale-swa-ptr-rc-1h",
- "commit": "255fcf21b4cb17293d6ff99818f2642c65fffff4",
- "commit_ref": "sr-29/exp02-zerostale-swa-ptr-rc-1h@255fcf21",
+ "commit": "6b45c38f725e424386c5b81d6bb5837c2745cd45",
+ "commit_ref": "sr-29/exp02-zerostale-swa-ptr-rc-1h@6b45c38f",
  "files": [
   {
    "bytes": 118029,
@@ -23,7 +23,7 @@
  "id": "nanotb/170",
  "kind": "auto_train",
  "n": 170,
- "note": "train job1 of run 20261201-031931-eac00296 (sr-29/exp02-zerostale-swa-ptr-rc-1h@255fcf21)",
+ "note": "train job1 of run 20261201-031931-eac00296 (sr-29/exp02-zerostale-swa-ptr-rc-1h@6b45c38f)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
