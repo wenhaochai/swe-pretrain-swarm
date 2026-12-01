@@ -1,8 +1,8 @@
 {
  "agent": "sr-72",
  "branch": "sr-72/k2-vs-k1-proxy",
- "commit": "74a4f00ad0c65b214b3adefc23f937dcacb078ea",
- "commit_ref": "sr-72/k2-vs-k1-proxy@74a4f00a",
+ "commit": "479e0ea01370e6cf957100a879585f017ae86a90",
+ "commit_ref": "sr-72/k2-vs-k1-proxy@479e0ea0",
  "files": [
   {
    "bytes": 127835,
@@ -24,7 +24,7 @@
  "id": "nanotb/188",
  "kind": "auto_train",
  "n": 188,
- "note": "train job0 of run 20261201-124753-e83e04c3 (sr-72/k2-vs-k1-proxy@74a4f00a)",
+ "note": "train job0 of run 20261201-124753-e83e04c3 (sr-72/k2-vs-k1-proxy@479e0ea0)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
