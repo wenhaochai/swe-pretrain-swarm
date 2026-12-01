@@ -338,5 +338,59 @@
         }
       ]
     }
+  },
+  "head_composition": {
+    "peer": "sr-53/inkling-score-head@050bb12",
+    "scope": "CPU only, reduced D64, supplied V128256, cap 257, 385 real train IDs, 2 overlapping windows. 3 calls/process; 2 process orders. Absolute ru_maxrss includes startup, weights and judge.",
+    "measurements": [
+      {
+        "arm": "reference-original",
+        "ms": 1115.5317100001412,
+        "peak_rss_mib": 1037.921875,
+        "bits_sha256": "f85c772f9d1f86dd5db2cd3eed4d056eee58e7ed3f6d1b7caebe3057f95c4f69"
+      },
+      {
+        "arm": "tiled-original",
+        "ms": 1101.5006560000984,
+        "peak_rss_mib": 1037.94921875,
+        "bits_sha256": "f85c772f9d1f86dd5db2cd3eed4d056eee58e7ed3f6d1b7caebe3057f95c4f69"
+      },
+      {
+        "arm": "reference-compact",
+        "ms": 995.0070689992572,
+        "peak_rss_mib": 1037.265625,
+        "bits_sha256": "f85c772f9d1f86dd5db2cd3eed4d056eee58e7ed3f6d1b7caebe3057f95c4f69"
+      },
+      {
+        "arm": "tiled-compact",
+        "ms": 997.45970999993,
+        "peak_rss_mib": 1037.7265625,
+        "bits_sha256": "f85c772f9d1f86dd5db2cd3eed4d056eee58e7ed3f6d1b7caebe3057f95c4f69"
+      },
+      {
+        "arm": "tiled-compact",
+        "ms": 1005.5956120004339,
+        "peak_rss_mib": 1039.0703125,
+        "bits_sha256": "f85c772f9d1f86dd5db2cd3eed4d056eee58e7ed3f6d1b7caebe3057f95c4f69"
+      },
+      {
+        "arm": "reference-compact",
+        "ms": 996.643167000002,
+        "peak_rss_mib": 1018.0859375,
+        "bits_sha256": "f85c772f9d1f86dd5db2cd3eed4d056eee58e7ed3f6d1b7caebe3057f95c4f69"
+      },
+      {
+        "arm": "tiled-original",
+        "ms": 1087.8229609998016,
+        "peak_rss_mib": 1039.0625,
+        "bits_sha256": "f85c772f9d1f86dd5db2cd3eed4d056eee58e7ed3f6d1b7caebe3057f95c4f69"
+      },
+      {
+        "arm": "reference-original",
+        "ms": 1089.0906070007986,
+        "peak_rss_mib": 1034.2890625,
+        "bits_sha256": "f85c772f9d1f86dd5db2cd3eed4d056eee58e7ed3f6d1b7caebe3057f95c4f69"
+      }
+    ]
   }
 }
