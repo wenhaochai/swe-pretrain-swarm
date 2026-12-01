@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU coupling diagnostic","issue":"24a071c","submission_sha256":null,"dev_bpb":null,"notes":"One extra scalar learned normally from zero only in block one, on its indirect attention-to-FFN path. Compare frozen SWA checkpoints on held TRAIN; unchanged GPU candidate."}
