@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "9862111153133894d9c8f5ffff96e6e53297f600750cf0a440314c5e891ef44f",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "budget_seconds": 1000,
+  "status": "prepared",
+  "closest": "sr-70/merge-1@673e5580",
+  "notes": "One-switch ablation: mtp_cap 3072 -> 0. Same seed 0, 780s train-wall controller, 243M trunk, suffix responsibility and inference pointer. Parent measured 0.15828610 in 868.27s. Literature #83efa14; DIGEST_01 §3.10-11."
+}
