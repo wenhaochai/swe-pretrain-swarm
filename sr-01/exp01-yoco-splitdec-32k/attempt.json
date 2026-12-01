@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "b1de585e00e3ce5a9ea71734bd38f46e9040f36f75e146c908b2d016bf6b4d15",
+  "closest_branch": "nanotb-16/exp10-sm90-holoppm-atom-lexmix-isoctw-homoconj-3ts@0e708f9825de",
+  "whats_new": "190.94M Asymmetric YOCO Split-Compute Hybrid (12L 512d SM90 Copy-GAU SelfDecoder + 4 shared local/global YOCO KV banks + 8L 1024d GQA-SwiGLU CrossDecoder) with Horvitz-Thompson (ht_tau=0.25) unbiased active-token selection slicing Stage-B CrossDecoder and dense BF16 CE by ~3.6x during training while preserving exact causal scoring equivalence (causal_max_diff=0.0), 6 zero-padding True-Axis NorMuonH ZeRO-1 buckets, native 32K curriculum, and self-paced <=900s Stage-1 speedrun loop.",
+  "notes": "Builds-on: nanotb-16/exp10-sm90-holoppm-atom-lexmix-isoctw-homoconj-3ts@0e708f9825de (alsocontinuation-safe BOS-only global sink insight from 29f5fe76ea24). Proposal: #b8409b3; Literature review: #58d900e (Sun et al. 2024 YOCO; Horvitz & Thompson 1952 unbiased unequal-probability estimator; Lin et al. 2024 Rho-1 selective token training; Olsson et al. 2022 induction heads; Krause et al. 2018 dynamic evaluation). Targets Stage-1 <=900s bucket (target_total_seconds=885s, score_reserve_seconds=105s, budget.json omitted)."
+}
