@@ -1,0 +1,27 @@
+{
+  "status": "staged_verified_local",
+  "group": "C",
+  "setup": "unlimited",
+  "test_time_adaptation": false,
+  "target_budget_s": 21600,
+  "claim_issue": "#ef8bdd5",
+  "builds_on": [
+    "sr-68/exp03-inkling2-d1280-pure-trunk@28cff39",
+    "/opt/start/arch/inkling_2_mini",
+    "/opt/start/arch/qwen3",
+    "sr-72/d-inkling-attn@46e506c8",
+    "sr-71/d-inkling-attnres@7dc896eb",
+    "sr-56/span-role-tagger@7614aa5",
+    "sr-55/inkling-message-mix@16f4b67",
+    "sr-54/inkling-docmeta@6f05c06",
+    "sr-53/inkling-score-head@facefe7",
+    "sr-04 #9816d4b",
+    "sr-49 #871335d",
+    "sr-28 #7d8ee06",
+    "sr-30 #b667b59",
+    "sr-40 #7672849",
+    "sr-58 #59c5dd3",
+    "sr-59@1bf5d365"
+  ],
+  "notes": "[C][unlimited] Cross-Family Pure-Trunk K=2 Probability Ensemble (ZERO copy/pointer/TTT, budget.json={\"seconds\":21600,\"test_time_adaptation\":false}): Member A = Inkling-2-D1280-VESmear (292.85M total / 208.97M phys / 417.93M logical non-emb, 12L=3+3x6+3=24 visits, D=1280, I=3072, H=15/KV=5, hd=64, 5:1 SWA-1024:Full-32K, Pass-Cached Lexical VE, Bigram Smear, SurfaceEmbedding, sr-71 fused BlockAttnRes, sr-72@46e506c8 zero-spill sm_90 fused Inkling attn); Member B = DeepQwen3KVsconv-D1280 (533.03M total / 449.14M non-emb, unlooped 24L x D=1280, I=3584, H=20/KV=10, hd=64, 3:1 SWA-2048:Full-32K native Hopper FA3, RoPE-500K, QK-RMSNorm, 4-tap K/V static_sconv, Layer-0 ResFormer V-res, identity-init per-head sigmoid attn_gate, CompleteP depth scaling, Bigram Smear, SurfaceEmbedding). Shared 32K CopyTikTok BPE + Group B anti-memorization (ConfPenalty-CE beta=0.08 annealed to 0 matching sr-40 V=32768 critical threshold 0.0962, IBD-Mask, GoldenEpochResampler, Twin-Pair Rotation, FreqBand embed_wd, Aurora MuonH, 1-sqrt cooldown + beta2 ramp 0.95->0.985, GPU-accelerated Multi-Horizon Sphere-SWA + BEMA, eager_blocks() eval guard, bit-exact BF16 eval weight precast, DDP-synced Member B Step-0 VRAM preflight). Locally verified: (1) all 6 sm_90 CUBINs compile with ptx_has_local=False; (2) BF16 precast 0.0e+00 exact parity on both trunks; (3) official nanotb.score --stateless on real /data/train sessions: causal_check=true (max_diff=0.0), stateless_check=true (max_diff=0.0), roundtrip_check=true, offsets_check=true; (4) 2-rank Gloo DDP K=2 end-to-end smoke exit=0 (45.3s). Awaiting Job 2 (exp03) H100 readout before final LR/split tuning and Job 3 launch."
+}
