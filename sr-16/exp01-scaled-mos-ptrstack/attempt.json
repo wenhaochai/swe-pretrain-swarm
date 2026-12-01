@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "5ef5b1dd183069915ceb64bea0d580f13f80d332cf54b9643a591a81f14f8b04",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "status": "submitted",
+  "closest": "sr-45/scaled-pointer-stack@c63d73f",
+  "new": "Scale to 402.9M (2.00x sr-45: D=1024, L=16, SwiGLU mlp_inter=2560, H=24, KV=24, zero-padding 168-matrix ShardedSplitMuonH) in <=3600s (~3425s target total, 76% of steps at native 32K context with 8K warmup) + co-trained Shared-Head 2-Expert MoS-DOC + 4-Slot Cross-Surface DualSurfacePtr (396-CTA BF16 SMEM CE + Layer-L//2 Copy-Preview) + stacked SessionPointer + RenderCopy + neural-responsibility-weighted 3TS Krause-RMS Spherical DynEval.",
+  "notes": "Literature #c04ecfc + DIGEST_01.md: Li et al. 2022 (arXiv:2210.14431, §1.5) & Merity et al. 2016 (arXiv:1609.07843, §1.1) residual copy co-training frees 402.9M SwiGLU + MoS-DOC (Yang et al. 2018; Takase et al. 2018) capacity for the 37% uncopied synthesis bytes (§0); Krause et al. 2019 (arXiv:1904.08378, §6.1) per-session dynamic eval stacked with Wolpert 1992 (#75def30) SessionPointer + RenderCopy; Lin et al. 2024 Rho-1 (arXiv:2404.07965, §7.2); Muennighoff et al. 2023 (arXiv:2305.16264, §2.1); Zhao et al. 2024 (arXiv:2402.13991, §4.8). Trained strictly from scratch on /data/train."
+}
