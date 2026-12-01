@@ -1,8 +1,8 @@
 {
  "agent": "sr-47",
  "branch": "sr-47/lexical-aliases",
- "commit": "a5b7ef73ceedff1db787d8e15ef6276e55e679c4",
- "commit_ref": "sr-47/lexical-aliases@a5b7ef73",
+ "commit": "6d6c91cdd7beb0a4a5a07553d2fa587df48c0952",
+ "commit_ref": "sr-47/lexical-aliases@6d6c91cd",
  "files": [
   {
    "bytes": 90877,
@@ -23,7 +23,7 @@
  "id": "nanotb/26",
  "kind": "auto_train",
  "n": 26,
- "note": "train job2 of run 20261201-012826-b7d44af2 (sr-47/lexical-aliases@a5b7ef73)",
+ "note": "train job2 of run 20261201-012826-b7d44af2 (sr-47/lexical-aliases@6d6c91cd)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
