@@ -185,54 +185,51 @@ def parse():
     ap.add_argument("--swa_snaps", type=int, default=10)
     ap.add_argument("--swa_frac", type=float, default=0.08)
     ap.add_argument("--use_pointer", type=int, default=1)
-    ap.add_argument("--pointer_iters", type=int, default=150)
+    ap.add_argument("--pointer_iters", type=int, default=180)
     ap.add_argument("--use_deep_ttt", type=int, default=1)
     ap.add_argument("--use_3ts_dyn", type=int, default=1)
-    ap.add_argument("--ttt_max_overhead_s", type=float, default=85.0)
+    ap.add_argument("--ttt_max_overhead_s", type=float, default=140.0)
     ap.add_argument("--use_rendercopy", type=int, default=1)
     ap.add_argument("--dyn_eval", type=int, default=0)
-    ap.add_argument("--dyn_holdout_docs", type=int, default=24)
-    ap.add_argument("--ptr_fit_holdout_docs", type=int, default=64)
+    ap.add_argument("--dyn_holdout_docs", type=int, default=32)
+    ap.add_argument("--ptr_fit_holdout_docs", type=int, default=96)
     ap.add_argument("--dyn_chunk", type=int, default=128)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--target_train_wall", type=float, default=20700.0)
-    ap.add_argument("--post_cal_reserve_s", type=float, default=160.0)
+    ap.add_argument("--post_cal_reserve_s", type=float, default=180.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument(
         "--ensemble_specs",
         type=str,
         default=json.dumps([
             {
-                "name": "m0_wide_dense",
-                "frac": 0.50,
+                "name": "m0_wide16_4x",
+                "frac": 0.48,
                 "layers": 16,
-                "hidden": 1280,
-                "mlp_dim": 3584,
-                "heads": 20,
-                "kv_heads": 20,
-                "window_schedule": "1024,2048,4096,8192,2048,-1",
+                "hidden": 1024,
+                "mlp_dim": 4096,
+                "heads": 16,
+                "kv_heads": 16,
+                "window_schedule": "1024,2048,8192,-1",
                 "holo_gammas": "0.35,0.65,0.82",
+                "rope_theta": 1000000.0,
                 "use_engram": 0,
-                "lr_mult": 0.85,
+                "lr_mult": 0.90,
                 "seed_offset": 0,
             },
             {
-                "name": "m1_deep_engram",
-                "frac": 0.50,
+                "name": "m1_deep24_3x",
+                "frac": 0.52,
                 "layers": 24,
                 "hidden": 1024,
                 "mlp_dim": 3072,
                 "heads": 16,
                 "kv_heads": 16,
-                "window_schedule": "512,2048,4096,-1",
-                "holo_gammas": "0.28,0.58,0.86",
-                "use_engram": 1,
-                "engram_buckets": 524288,
-                "engram_heads": 4,
-                "engram_dim": 256,
-                "engram_gate_groups": 16,
-                "engram_lr": 0.025,
-                "lr_mult": 0.85,
+                "window_schedule": "768,2048,-1,1536,4096,-1",
+                "holo_gammas": "0.25,0.55,0.78",
+                "rope_theta": 500000.0,
+                "use_engram": 0,
+                "lr_mult": 0.80,
                 "seed_offset": 1337,
             },
         ]),
