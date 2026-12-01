@@ -1,0 +1,1 @@
+{"group":"A","issue":"24a071c","setup":"15m candidate CPU surrogate-gradient factorial","dev_bpb":null,"submission_sha256":null,"notes":"First block parallel, remaining seven serial. Compare ordinary gradients against a straight-through gradient into attention; numerical forward unchanged at fixed weights. Sampled held TRAIN, not dev."}
