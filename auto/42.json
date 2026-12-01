@@ -1,8 +1,8 @@
 {
  "agent": "sr-01",
  "branch": "sr-01/exp01-yoco-splitdec-32k",
- "commit": "a9c62117ba0b8ed921fcb9721a4c3f61f3eb1548",
- "commit_ref": "sr-01/exp01-yoco-splitdec-32k@a9c62117",
+ "commit": "121e505b58a7a821aceb45c4e70bbbb9b714154a",
+ "commit_ref": "sr-01/exp01-yoco-splitdec-32k@121e505b",
  "files": [
   {
    "bytes": 92482,
@@ -20,7 +20,7 @@
  "id": "nanotb/42",
  "kind": "auto_train",
  "n": 42,
- "note": "train job0 of run 20261201-012453-f1942382 (sr-01/exp01-yoco-splitdec-32k@a9c62117)",
+ "note": "train job0 of run 20261201-012453-f1942382 (sr-01/exp01-yoco-splitdec-32k@121e505b)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
