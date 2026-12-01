@@ -374,7 +374,7 @@ def calibrate_dynamic_eval(
     use_ddp: bool,
     smoke_mode: bool = False,
 ):
-    """14-Arm Chunk-512/256/128 Analytical Final-SwiGLU + Per-Row Spherical 2TS/3TS DynEval calibration.
+    """16-Arm Chunk-512/256 Analytical Final-SwiGLU + Per-Row Spherical 2TS/3TS DynEval calibration.
     Uses LPT-sharded pre-tagged `cats_mmap` (0 re-tokenization, 0 autograd, 0 trunk recompute).
     """
     t0 = time.perf_counter()
@@ -406,11 +406,14 @@ def calibrate_dynamic_eval(
         {"name": f"2ts_{c_hi}_low", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.0, "eta_fast": 0.22, "eta_slow": 0.08, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
         {"name": f"2ts_{c_hi}_clean", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
         {"name": f"2ts_{c_mid}_clean", "enabled": True, "head_mode": "sph_multits", "chunk": c_mid, "eta_ultra": 0.0, "eta_fast": 0.30, "eta_slow": 0.11, "dec_fast": 0.11, "dec_slow": 0.008, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
+        # Clean 3TS head (gamma_conj=0.0; sr-38 #9574b2d & sr-42 #fa557ca strong-trunk winner)
+        {"name": f"3ts_{c_hi}_clean_low", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.16, "eta_fast": 0.26, "eta_slow": 0.10, "dec_ultra": 0.48, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
         # 3TS + bijective conjugate at chunk 512/256
         {"name": f"3ts_{c_hi}_conj", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.22, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.50, "dec_fast": 0.15, "dec_slow": 0.012, "max_rel_tan": 0.30, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
         {"name": f"3ts_{c_mid}_conj", "enabled": True, "head_mode": "sph_multits", "chunk": c_mid, "eta_ultra": 0.24, "eta_fast": 0.32, "eta_slow": 0.13, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
-        # Joint Final-SwiGLU + Clean 2TS head (xlow/soft/mid/strong LRs for sub-0.115 trunks)
+        # Joint Final-SwiGLU + Clean 2TS/3TS head (xlow/soft/mid/strong LRs for sub-0.115 trunks)
         {"name": f"2ts_{c_hi}_mlp_xlow", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.0, "eta_fast": 0.24, "eta_slow": 0.09, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0025, "dec_mlp": 0.04, "mlp_mode": "full"},
+        {"name": f"3ts_{c_hi}_clean_mlp_xlow", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.16, "eta_fast": 0.26, "eta_slow": 0.10, "dec_ultra": 0.48, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.003, "dec_mlp": 0.04, "mlp_mode": "full"},
         {"name": f"2ts_{c_hi}_mlp_soft", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.005, "dec_mlp": 0.04, "mlp_mode": "full"},
         {"name": f"2ts_{c_hi}_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.010, "dec_mlp": 0.05, "mlp_mode": "full"},
         {"name": f"2ts_{c_hi}_mlp_strong", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.016, "dec_mlp": 0.06, "mlp_mode": "full"},
@@ -422,7 +425,7 @@ def calibrate_dynamic_eval(
         {"name": f"mlp_only_{c_hi}", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.0, "eta_fast": 0.0, "eta_slow": 0.0, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.008, "dec_mlp": 0.05, "mlp_mode": "full"},
     ]
     if smoke_mode:
-        candidates = [candidates[0], candidates[1], candidates[7], candidates[11]]
+        candidates = [candidates[0], candidates[4], candidates[8], candidates[13]]
 
     n_cand = len(candidates)
     w_helper = M._M(model, ctok, device, seq_len, dyn_cfg=static_cfg, head_fisher=head_fisher)
