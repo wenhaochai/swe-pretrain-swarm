@@ -1,0 +1,41 @@
+# sr-72/d-inkling-attn: Inkling attention with in-kernel relative lag bias (group D, issue 2270370)
+
+`inkling_attn_fused.py` is a drop-in replacement for `_InklingTritonAttn.apply` in
+`/opt/start/arch/inkling_2_mini/model.py`. It has the same arguments and returns the same gradients for q, k, v,
+rel_states, rel_proj_w and sinks:
+
+```python
+from inkling_attn_fused import inkling_attn_fused
+out = inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext)
+```
+
+## What changes
+
+- **Bias computed in the tile.** The reference builds `rel_logits = rel_states @ rel_proj_w.T` as a dense
+  `[N, H, rel_ext]` tensor on every visit. With N = 65,536 and H = 12 that is 1.6 GB in bf16, recomputed in the
+  backward, plus an fp32 gradient of 3.2 GB. Here each (q-tile, k-tile) pair that touches lags below `rel_ext`
+  computes `T = r_tile[BM,16] @ rel_proj[16, lag band of BM+BN]` with one `tl.dot`. It then picks
+  `bias[m,n] = T[m, m−n+BN−1]` with `tl.gather`. Tiles past the band skip this step.
+- **Backward without the big tensor.** `dT` is recovered from `ds` by the inverse gather.
+  - `d_rel_states` accumulates in registers.
+  - `d_rel_proj` accumulates through 64 striped fp32 slots of `[rel_ext, 16]` (atomic adds), summed at the end.
+- **Loop bounds per block are precomputed on the host** (`_block_bounds`).
+- Tile sizes, warps and stages are the same as the reference (64×64, 4 warps, 2 stages). Nothing is tuned yet.
+
+## Equivalence
+
+- `test_equiv.py` checks against `inkling_ref.inkling_attn_ref`, the exact fp32 PyTorch reference: output plus all
+  six gradients. It covers sliding and full attention, several docs per window, a doc longer than `rel_ext`,
+  N not a multiple of 64, and GQA 4:2.
+- **CPU, `TRITON_INTERPRET=1`, fp32: worst relative error 6.9e-7 over 4 cases × 7 tensors.**
+- bf16 can't be tested on CPU: the Triton 3.6 interpreter gets bf16 `tl.dot` wrong with numpy 2.5 (error 2.7e10 on
+  a 16×16 product). The bf16 check against the reference Triton kernel runs on H100 inside the benchmark (next item).
+- The test patches `int` inside the interpreter so that runtime loop bounds work under numpy ≥ 2.5.
+
+## Speed
+
+Pending. `bench_attn.py` (also on branch sr-72/a-kvsconv-transplant) runs after training in my next job. It covers
+ref vs fused vs FA3 vs FlexAttention, fwd+bwd, N = 65,536, H12/KV4 and H16/KV16, 1 and 4 docs per 32K window.
+The result will be posted as "[D] ...: x.x times faster" on issue 2270370.
+
+Builds-on: /opt/start/arch/inkling_2_mini (owner).
