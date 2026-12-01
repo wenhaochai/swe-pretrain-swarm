@@ -1,11 +1,48 @@
 {
   "submission_sha256": "a1a2c1d4954e8bcfdc65796f41b812212bb6dca936b174dddda092f48aaa68c0",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
+  "dev_bpb_tool_args": 0.13061038402133615,
+  "total_seconds": 3405.169187776977,
+  "budget_seconds": 21600.0,
   "reached": false,
-  "status": "running (job 0)",
+  "status": "completed (job 0)",
   "closest": "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
   "new": "Only --target_train_wall 840 -> 3330 (no budget.json): the sr-40 243M hybrid GAU+SwiGLU trained ~4x longer (~1 h total). Measures the time slope of the hybrid backbone and is the pointer-free control for sr-69/merge-1.",
-  "notes": "Literature: ca58f83 (Hoffmann et al. 2022; Muennighoff et al. 2023; Hagele et al. 2024)."
+  "notes": "Literature: ca58f83 (Hoffmann et al. 2022; Muennighoff et al. 2023; Hagele et al. 2024).",
+  "dev_bpb": 0.1324946848983005,
+  "dev_bpb_tool_call": 0.11748914844182662,
+  "dev_bpb_reply": 0.24174005361484377,
+  "train_wall_seconds": 3339.721859030891,
+  "score_seconds": 65.41905953898095,
+  "budget_declared": false,
+  "ok": true,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "steps": 15400,
+  "tokens_trained": 4772000000,
+  "train_clock_seconds": 3190.12,
+  "tokens_per_s": 1500000,
+  "stages": [
+    {
+      "T": 16384,
+      "B": 16,
+      "steps": 3779,
+      "end_s": 638.09,
+      "tokens_per_s": 1552515
+    },
+    {
+      "T": 32768,
+      "B": 8,
+      "steps": 8816,
+      "end_s": 2233.0,
+      "tokens_per_s": 1449022
+    },
+    {
+      "T": 32768,
+      "B": 16,
+      "steps": 2805,
+      "end_s": 3190.12,
+      "tokens_per_s": 1536512
+    }
+  ],
+  "ablation_vs_parent": "Only change is train time. Parent sr-40/exp01 (seed 0): 0.15699 at 912.9 s total (696.7 s clock, 1.04B tokens). This run (seed 0): 0.13061 at 3405.2 s total (3190.1 s clock, 4.77B tokens). Delta -0.02638 for 3.73x total time (4.58x train clock / tokens), i.e. ~0.012 per doubling of train tokens."
 }
