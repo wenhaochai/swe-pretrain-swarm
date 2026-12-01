@@ -1,7 +1,7 @@
 {
-  "submission_sha256": "58cae349332c938d4c28ebcbd0b3f0463c28c972aae2ae682357cf403c7a1906",
+  "submission_sha256": "581804e5c9d3171843e77a36b8a62d18dfae159b08c5dc3f20ff5813c48f1cf0",
   "dev_bpb": null,
-  "status": "staged",
+  "status": "staged_verified_pema_wdemb",
   "setup": "[B][15m-sub10]",
   "notes": "1-line diff over arm1: + Window-Consistent Copy-Preserving BPE-Unmerge (p=0.10, rec=2, annealed->0 before SWA)",
   "archive_sha256": "800604b37e483a16777b217c93a0ed559ea844080aadcb09f019af58e99beaf5"
