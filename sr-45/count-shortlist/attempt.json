@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "97f7210e7149f13b72d7be528302b2e6fbda1fb1cfdea50baab26bb2175daa20",
+  "builds_on": "sr-45/compact-trigrams@196c0e9",
+  "literature_issue": "6c3b6f3",
+  "status": "failed_train_coverage_screen_retain_parent",
+  "new": "For overflowing shortlists only, add 0.25*log1p(raw_count + rendered_count) to selection rank; keep the parent order among retained candidates.",
+  "results": "Frozen long TRAIN fixture, 42 32K-plan windows. Of 95384 argument targets, 6892 had >12 candidates and 2735 had a changed shortlist. Parent top-12 hits 80152, count-ranked hits 80157 (28 gained, 23 lost); 6/16 sessions improved, 6 tied, 4 worsened. Failed preregistered >=10 improving sessions despite five net additional hits. Non-overflow candidate arrays exact; overlapping IDs preserve order/features on changed rows. No fitted likelihood or GPU run.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
