@@ -11,6 +11,7 @@ Cases (fwd+bwd, median ms over a few reps, peak extra memory):
 """
 import json
 import math
+import os
 import time
 
 import torch
@@ -97,9 +98,17 @@ def run(time_cap: float = 400.0):
     out = {"N": N, "gpu": torch.cuda.get_device_name(dev)}
     layouts = {"1doc": [10**9], "4doc": [8192, 8192, 8192, 8192]}
     shapes = [(12, 4, 64), (16, 16, 64)]   # sr-21/sr-60 style D768 Inkling heads; sr-37 GAU heads
+    # BENCH_PART splits the bench across GPUs (train.py runs one part per GPU): all | h12 | h16 | sweep0 | sweep1
+    part = os.environ.get("BENCH_PART", "all")
+    out["part"] = part
+    sweep = part.startswith("sweep")
+    if part == "h16":
+        shapes = shapes[1:]
+    elif part != "all":
+        shapes = shapes[:1]
     for (H, KV, hd) in shapes:
         fa3, glob_ok, win_ok = M.get_fa3_caps(H, KV, hd)
-        if fa3 is not None and H == 12:   # API probe for the far-field split (needs a bwd taking global out/lse)
+        if fa3 is not None and H == 12 and part in ("all", "h12"):   # API probe for the far-field split (needs a bwd taking global out/lse)
             try:
                 import inspect
                 pr = {"attrs": [a for a in dir(fa3) if not a.startswith("__")]}
@@ -180,7 +189,7 @@ def run(time_cap: float = 400.0):
                 return f
 
             # bf16 equivalence on H100: fused (in-kernel bias) vs reference Triton kernel, fwd + all grads
-            for sl in (True, False):
+            for sl in (() if sweep else (True, False)):
                 try:
                     res = {}
                     for nm, fn in (("ref", IR._InklingTritonAttn.apply), ("fused", IAF.inkling_attn_fused)):
@@ -205,15 +214,19 @@ def run(time_cap: float = 400.0):
                     cases["fa3_slide"] = fa(1024)
                     cases["fa3_slide_fwd"] = fa_fwd(1024)
             cases["rel_logits_fwd"] = lambda: F.linear(rs.detach(), rp.detach().bfloat16())
-            if H == 12:
+            if sweep:
+                cases = {}
+            elif H == 12:
                 try:
                     cases.update(_flex_cases(q, k, v, rs, rp, sk, do, seg, T, N, H, KV))
                 except Exception as e:  # noqa: BLE001
                     out[f"{tag}/flex"] = f"ERR {type(e).__name__}: {str(e)[:120]}"
-            if H == 12:
-                for cfg in (((64, 64, 8, 2), (64, 64, 8, 2)), ((64, 64, 4, 2), (64, 64, 4, 2)),
+            if H == 12 and part != "h12":
+                for i, cfg in enumerate((((64, 64, 8, 2), (64, 64, 8, 2)), ((64, 64, 4, 2), (64, 64, 4, 2)),
                             ((32, 64, 8, 2), (32, 64, 8, 2)), ((32, 32, 4, 2), (32, 32, 4, 2)),
-                            ((128, 64, 8, 2), (32, 64, 8, 2)), ((64, 64, 8, 3), (32, 64, 8, 3))):
+                            ((128, 64, 8, 2), (32, 64, 8, 2)), ((64, 64, 8, 3), (32, 64, 8, 3)))):
+                    if part in ("sweep0", "sweep1") and i % 2 != int(part[-1]):
+                        continue
                     nm = "_".join("x".join(map(str, t)) for t in cfg)
                     cases[f"fused_full_{nm}"] = ("cfg", cfg, fused(False))
                     cases[f"fused_slide_{nm}"] = ("cfg", cfg, fused(True))
@@ -230,48 +243,49 @@ def run(time_cap: float = 400.0):
                     out[f"{tag}/{name}"] = f"ERR {type(e).__name__}: {str(e)[:120]}"
                 finally:
                     IAF.InklingAttnFused.FWD_TILE, IAF.InklingAttnFused.BWD_TILE = saved
-            print("[bench] " + json.dumps({k2: v2 for k2, v2 in out.items() if k2.startswith(tag)}), flush=True)
+            print("[bench] " + json.dumps({"part": part, **{k2: v2 for k2, v2 in out.items() if k2.startswith(tag)}}), flush=True)
             del q, k, v, rs, rp, sk, do
             torch.cuda.empty_cache()
 
-    # short convs: Inkling static_sconv on K/V width 256 and GAU kv_short_conv on width 1024
-    try:
-        x = torch.randn(N, 256, device=dev).bfloat16().requires_grad_()
-        w3 = (torch.randn(4, 1, 256, device=dev) * 0.02).requires_grad_()
-        same = [torch.ones(N - j, 1, device=dev) for j in (1, 2, 3)]
-        dy = torch.randn(N, 256, device=dev).bfloat16()
-        sc_c = torch.compile(IR.static_sconv, dynamic=False)
+    if part in ("all", "h16"):
+        # short convs: Inkling static_sconv on K/V width 256 and GAU kv_short_conv on width 1024
+        try:
+            x = torch.randn(N, 256, device=dev).bfloat16().requires_grad_()
+            w3 = (torch.randn(4, 1, 256, device=dev) * 0.02).requires_grad_()
+            same = [torch.ones(N - j, 1, device=dev) for j in (1, 2, 3)]
+            dy = torch.randn(N, 256, device=dev).bfloat16()
+            sc_c = torch.compile(IR.static_sconv, dynamic=False)
 
-        def sc(fn):
-            def f():
-                y = fn(x, w3, *same)
-                torch.autograd.backward(y, dy)
-                x.grad = w3.grad = None
-            return f
+            def sc(fn):
+                def f():
+                    y = fn(x, w3, *same)
+                    torch.autograd.backward(y, dy)
+                    x.grad = w3.grad = None
+                return f
 
-        out["sconv256_eager"] = _time(sc(IR.static_sconv))
-        out["sconv256_compiled"] = _time(sc(sc_c))
-        x2 = torch.randn(N, 1024, device=dev).bfloat16().requires_grad_()
-        w2 = (torch.randn(3 * 1024, device=dev) * 0.02).requires_grad_()
-        dk = torch.ones(N, dtype=torch.bool, device=dev)
-        keeps = M.sconv_keep_masks(dk, 3)
-        dy2 = torch.randn(N, 1024, device=dev).bfloat16()
-        kv_c = torch.compile(M.kv_short_conv, dynamic=False)
+            out["sconv256_eager"] = _time(sc(IR.static_sconv))
+            out["sconv256_compiled"] = _time(sc(sc_c))
+            x2 = torch.randn(N, 1024, device=dev).bfloat16().requires_grad_()
+            w2 = (torch.randn(3 * 1024, device=dev) * 0.02).requires_grad_()
+            dk = torch.ones(N, dtype=torch.bool, device=dev)
+            keeps = M.sconv_keep_masks(dk, 3)
+            dy2 = torch.randn(N, 1024, device=dev).bfloat16()
+            kv_c = torch.compile(M.kv_short_conv, dynamic=False)
 
-        def kvf(fn):
-            def f():
-                y = fn(x2, w2, keeps)
-                torch.autograd.backward(y, dy2)
-                x2.grad = w2.grad = None
-            return f
+            def kvf(fn):
+                def f():
+                    y = fn(x2, w2, keeps)
+                    torch.autograd.backward(y, dy2)
+                    x2.grad = w2.grad = None
+                return f
 
-        out["kvconv1024_eager"] = _time(kvf(M.kv_short_conv))
-        out["kvconv1024_compiled"] = _time(kvf(kv_c))
-        # bandwidth floor: one read + one write of x and dy in bf16 (fwd + bwd ~ 4 passes)
-        out["sconv256_floor_ms"] = round(4 * N * 256 * 2 / 3.0e12 * 1e3, 3)
-        out["kvconv1024_floor_ms"] = round(4 * N * 1024 * 2 / 3.0e12 * 1e3, 3)
-    except Exception as e:  # noqa: BLE001
-        out["sconv"] = f"ERR {type(e).__name__}: {str(e)[:160]}"
+            out["kvconv1024_eager"] = _time(kvf(M.kv_short_conv))
+            out["kvconv1024_compiled"] = _time(kvf(kv_c))
+            # bandwidth floor: one read + one write of x and dy in bf16 (fwd + bwd ~ 4 passes)
+            out["sconv256_floor_ms"] = round(4 * N * 256 * 2 / 3.0e12 * 1e3, 3)
+            out["kvconv1024_floor_ms"] = round(4 * N * 1024 * 2 / 3.0e12 * 1e3, 3)
+        except Exception as e:  # noqa: BLE001
+            out["sconv"] = f"ERR {type(e).__name__}: {str(e)[:160]}"
     out["bench_wall_s"] = round(time.perf_counter() - t_start, 1)
     print("[bench] " + json.dumps({k2: v2 for k2, v2 in out.items() if "/" not in k2}), flush=True)
     return out

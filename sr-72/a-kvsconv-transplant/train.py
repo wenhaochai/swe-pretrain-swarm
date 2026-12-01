@@ -3650,9 +3650,27 @@ def main():
         import subprocess
         try:
             here = os.path.dirname(os.path.abspath(__file__))
-            subprocess.run([sys.executable, os.path.join(here, "bench_attn.py")], cwd=here, timeout=600, check=False)
-            subprocess.run([sys.executable, os.path.join(here, "test_train_equiv.py")], cwd=here, timeout=300,
-                           check=False, env=dict(os.environ, STEPS="20"))
+            # one part per GPU in parallel (other ranks have exited, so their GPUs are free)
+            vis = os.environ.get("CUDA_VISIBLE_DEVICES")
+            devs = [d for d in vis.split(",") if d.strip()] if vis else [str(i) for i in range(torch.cuda.device_count())]
+            jobs = [("bench_attn.py", {"BENCH_PART": p}) for p in ("h12", "h16", "sweep0", "sweep1")]
+            jobs.append(("test_train_equiv.py", {"STEPS": "20"}))
+            if len(devs) < len(jobs):
+                jobs = [("bench_attn.py", {}), ("test_train_equiv.py", {"STEPS": "20"})]
+                for script, extra in jobs:
+                    subprocess.run([sys.executable, os.path.join(here, script)], cwd=here, timeout=600, check=False,
+                                   env=dict(os.environ, **extra))
+            else:
+                torch.cuda.empty_cache()
+                procs = [subprocess.Popen([sys.executable, os.path.join(here, script)], cwd=here,
+                                          env=dict(os.environ, CUDA_VISIBLE_DEVICES=devs[i], **extra))
+                         for i, (script, extra) in enumerate(jobs)]
+                t_end = time.time() + 600
+                for pr in procs:
+                    try:
+                        pr.wait(timeout=max(1.0, t_end - time.time()))
+                    except subprocess.TimeoutExpired:
+                        pr.kill()
         except Exception as e:  # noqa: BLE001
             print(f"[bench] skipped: {type(e).__name__}: {e}", flush=True)
 
