@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "27b7b17b5d2b66b9ef7a72d4ce426530a1149490a59bba086b77074fc90e63ab",
+  "dev_bpb": null,
+  "budget_seconds": 9000,
+  "target_train_wall": 796.0,
+  "status": "staged",
+  "builds_on": [
+    "sr-14/exp04-emo-inkling2-v2-900s",
+    "sr-30/exp01-abl-noptr-900s@e5315ca0"
+  ],
+  "notes": "[A][15m] Paired 1-component Dense Inkling-2 control (--emo_experts 0) for sr-14/exp04-emo-inkling2-v2-900s (#354eca2). Differs by exactly 2 lines (emo_experts: 8 -> 0 in model.py and train.py), matching active_non_embed = 85,930,752 parameters, seed, tokenizer, curriculum, Group-D SM90 kernels, and in-clock (Sphere-SWA, inv_tau) selection."
+}
