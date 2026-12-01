@@ -1654,7 +1654,7 @@ def main():
     src_toks, src_offs = DP.load_source_tokens(train_dir)
     src_dec = DP.SourceDecoder(src_tok_path)
     meta_scanner = (
-        DP.AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=(2.0 if smoke_mode else 240.0))
+        DP.AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=(2.0 if smoke_mode else 360.0))
         if rank == 0
         else None
     )
