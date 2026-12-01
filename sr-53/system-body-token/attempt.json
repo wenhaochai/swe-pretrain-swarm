@@ -83,5 +83,31 @@
       2
     ],
     "interpretation": "The miniature improvement is not attributable to more total argument targets at these seeds. The category mix and sampled content changed: both runs saw more than twice as many synthesis-tagged arguments. Not causal evidence that these targets drove the improvement; production geometry differs."
+  },
+  "miniature_fresh_by_donor": {
+    "scope": "Same 4 fixed mini checkpoints, 24 new randomly sampled train sessions excluding prior equal-history panel. Score all 1057 calls, 543445 argument bytes, 281600 targets. Group by whether canonical bigram ending in target appeared strictly earlier inside the identical scoring window. Retrospective diagnostic only, not available to a predictor.",
+    "absent_present_counts": [
+      128897,
+      152703
+    ],
+    "off_bpb": [
+      3.9477498,
+      3.9043905
+    ],
+    "on_bpb": [
+      3.8402726,
+      3.8052392
+    ],
+    "delta_contribution_absent_present_per_total_byte": [
+      [
+        -0.0449456,
+        -0.0625315
+      ],
+      [
+        -0.0461221,
+        -0.0530292
+      ]
+    ],
+    "interpretation": "Benefit replicated in both strata; not confined to tokens without locally available matching bigrams. Does not explain the training mechanism or predict full-scale results."
   }
 }
