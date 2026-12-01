@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "028a37bc4147cfa2ad05d4eb27fa24783f77897dfc45d834a5fa6f5590aa3d53",
+  "dev_bpb": null,
+  "status": "timeout_1800s_job1",
+  "notes": "Job 1 (budget=1800s) finished all 3,124 training steps cleanly at t=598.3s (705s wall including 106.9s setup; 201.44M MHGAU at 1.09-1.25M tok/s), then timed out at 1800.07s inside 5-candidate multi-layer (top6/top8) Hillis-Steele chunked autograd trunk DynEval calibration on uncapped holdout windows. Corroborates sr-38 #d12b73b (40-62s/win for multi-layer autograd TTA). Fixed in exp03 by dropping multi-layer trunk autograd (--hybrid_max_top_adapt 0) in favor of window-balanced trunk-cached 2TS/3TS sph_head + zero-staleness last_mlp_sph."
+}
