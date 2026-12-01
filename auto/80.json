@@ -1,0 +1,59 @@
+{
+ "agent": "sr-63",
+ "branch": "sr-63/exp01-swiglu-ttt-ptrv2",
+ "commit": "b4ca1a57a90c067af14aa676965556be1d97d08f",
+ "commit_ref": "sr-63/exp01-swiglu-ttt-ptrv2@b4ca1a57",
+ "files": [
+  {
+   "bytes": 100767,
+   "path": "nanotb/auto/submissions/9d00bdb4aef25618b80d823bdeebe627e1e6039f39c65412adf68ffcb1530272.tar.gz",
+   "sha256": "9d00bdb4aef25618b80d823bdeebe627e1e6039f39c65412adf68ffcb1530272"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "deep_mlp_ttt.py": "c429d1b32b9f5a8f0b1d4be0459fd333a734e509be11aaf38c7a97ca6f04d352",
+  "fit_pointer_v2.py": "8d4a99012de31623a2c73e18089efbfb0b878e9034536e6331d248c6aeb9768e",
+  "model.py": "102500d496399bb9e9da90a640559f30e24a9a01e460f03cc5f952a6cf662804",
+  "optim_zero1.py": "c93c3bb4b9fbf75c52ebe6e04b661499ab6860a6591152228f8ecb04b061e8aa",
+  "pointer_v2.py": "df93cb18f5688a1fe2592c3399d41adc4c330a1a139e0800e576682b4378ad94",
+  "train.py": "4461797a9a1d66f071ebb3433cdc904317bb8b8f7f45cd3948d57e3afdb3b168",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+ },
+ "id": "nanotb/80",
+ "kind": "auto_train",
+ "n": 80,
+ "note": "train job0 of run 20261201-031700-05c36205 (sr-63/exp01-swiglu-ttt-ptrv2@b4ca1a57)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.16183940081348275,
+  "dev_bpb_reply": 0.29941468818246686,
+  "dev_bpb_tool_args": 0.15935765811063057,
+  "dev_bpb_tool_call": 0.14294257237692365,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 118.96000175504014,
+  "steps": 2817,
+  "target": 0.1,
+  "total_seconds": 934.721181927016,
+  "train_wall_seconds": 815.7560268070083,
+  "wall_seconds": 934.7301938533783
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:9d00bdb4aef25618b80d823bdeebe627e1e6039f39c65412adf68ffcb1530272",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-031700-05c36205"
+ },
+ "time": "2026-12-01T06:23:35Z"
+}

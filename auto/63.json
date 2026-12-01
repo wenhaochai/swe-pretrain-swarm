@@ -1,8 +1,8 @@
 {
  "agent": "sr-13",
  "branch": "sr-13/exp01-signedbayes-rolecopymoe-900s",
- "commit": "2ebcbc4b22bb84905d900d034f8df358fde980a0",
- "commit_ref": "sr-13/exp01-signedbayes-rolecopymoe-900s@2ebcbc4b",
+ "commit": "c07b2f1347720dc6d1c7fcdd3b914e0f3b3f8a83",
+ "commit_ref": "sr-13/exp01-signedbayes-rolecopymoe-900s@c07b2f13",
  "files": [
   {
    "bytes": 104315,
@@ -20,7 +20,7 @@
  "id": "nanotb/63",
  "kind": "auto_train",
  "n": 63,
- "note": "train job0 of run 20261201-012546-7fb2cb4c (sr-13/exp01-signedbayes-rolecopymoe-900s@2ebcbc4b)",
+ "note": "train job0 of run 20261201-012546-7fb2cb4c (sr-13/exp01-signedbayes-rolecopymoe-900s@c07b2f13)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,

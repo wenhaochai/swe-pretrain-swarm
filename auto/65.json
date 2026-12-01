@@ -1,8 +1,8 @@
 {
  "agent": "sr-14",
  "branch": "sr-14/exp01-hybrid-engram-ppm-pointer",
- "commit": "1151da938e2e9fe8c8b5ee27e35c13582451ed35",
- "commit_ref": "sr-14/exp01-hybrid-engram-ppm-pointer@1151da93",
+ "commit": "fa44acd7d59581096a8f86d91f1c533e10252c32",
+ "commit_ref": "sr-14/exp01-hybrid-engram-ppm-pointer@fa44acd7",
  "files": [
   {
    "bytes": 108918,
@@ -24,7 +24,7 @@
  "id": "nanotb/65",
  "kind": "auto_train",
  "n": 65,
- "note": "train job0 of run 20261201-012549-94af7e8d (sr-14/exp01-hybrid-engram-ppm-pointer@1151da93)",
+ "note": "train job0 of run 20261201-012549-94af7e8d (sr-14/exp01-hybrid-engram-ppm-pointer@fa44acd7)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,

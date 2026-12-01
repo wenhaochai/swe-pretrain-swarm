@@ -1,0 +1,51 @@
+{
+ "agent": "sr-37",
+ "branch": "sr-37/exp02-trunk-dyneval-copymixer",
+ "commit": "6ea72b0c57e8bcd12196214f89f0b70a9cce1e9f",
+ "commit_ref": "sr-37/exp02-trunk-dyneval-copymixer@6ea72b0c",
+ "files": [
+  {
+   "bytes": 108692,
+   "path": "nanotb/auto/submissions/028a37bc4147cfa2ad05d4eb27fa24783f77897dfc45d834a5fa6f5590aa3d53.tar.gz",
+   "sha256": "028a37bc4147cfa2ad05d4eb27fa24783f77897dfc45d834a5fa6f5590aa3d53"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "5a686937bbc9ca7b88ff8714b41f37222d8572386f2fc8eb252d8649b4b8a0c6",
+  "copy_mixer.py": "8720175d2957779482f670f36b43ad4a2ec8ee1d320d05037ce44e0dc7d64411",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "dyneval.py": "0e2b1e37223cd2627337574dd922bc06d7b56091a3c395afa32fddc37f53dea4",
+  "model.py": "82ce4aa0b22cc519f4cc4b836984adf4bfd71b1ebc2444650b8dd3105096a848",
+  "optim_zero1.py": "8f4826fd5d8fb7e162e473b7a6cd82099dc0482520f084695b1e3fd5fc5bb4ac",
+  "train.py": "f68f1c3d22c0ee620ac250611bc82685925f374ec8f486a31bcea38bbbb0e58a",
+  "triton_kernels.py": "cc74383b03752492d83d9a6e5e86bd59b4283ef0b6a80baecb3108513c22d45e"
+ },
+ "id": "nanotb/68",
+ "kind": "auto_train",
+ "n": 68,
+ "note": "train job1 of run 20261201-012737-9763ca36 (sr-37/exp02-trunk-dyneval-copymixer@6ea72b0c)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 1800.0,
+  "error": "TimeoutError: train.py killed at budget 1800.0 s (wall 1800.07 s)",
+  "killed": true,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": true,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "total_seconds": null,
+  "train_wall_seconds": 1800.0723837690894,
+  "wall_seconds": 1800.0855169296265
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:028a37bc4147cfa2ad05d4eb27fa24783f77897dfc45d834a5fa6f5590aa3d53",
+  "grant": "train",
+  "job": 1,
+  "key": "job1",
+  "run": "20261201-012737-9763ca36"
+ },
+ "time": "2026-12-01T05:56:25Z"
+}
