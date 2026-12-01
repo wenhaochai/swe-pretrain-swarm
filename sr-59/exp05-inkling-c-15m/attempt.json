@@ -1,7 +1,14 @@
 {
   "submission_sha256": null,
   "dev_bpb": null,
-  "status": "prepared_verified_waiting_job2",
-  "budget_seconds": 890,
-  "notes": "[C][15m] Pure-trunk scaled Inkling-2-D768 (12L [3+3*6+3=24 visits], D=768, I=2048, H=12/4, hd=64, 136.98M total / 86.64M phys non-emb / 173.29M log non-emb, 208 Muon mats mod8=0, 0.6375 GF/tok, ZERO pointer/copy-mixer/TTT per Rule 1) + CopyTikTok-32K + fold-away SurfaceEmbedding + detached MTP-2 + Group B TM-SARS (non-blocking pyarrow AsyncMetadataScanner with 4MiB chunk-boundary header fix [sr-43] + zero-stall synchronized training-loop hot-swap + pre-excluded holdout_pool so 8xH100 starts training at ~25s instead of stalling ~155s on gzip scan) + Dual-Window Frobenius-Sphere SWA + Group D fast ops (StreamingChunkedCE zero-one-hot, cuBLAS FP32 d_rel_proj_w, per-layer bmm message_attn_res, ShardedMuonH, sr-53 immutable BF16 scoring head + native BF16 logits, sr-56 2.25x exact span-role-tagger, sr-54/sr-56 single-doc + linear repeat_interleave build_doc_meta, sr-56 tap-major dynamic_sconv). Verified: bitwise build_doc_meta & dynamic_sconv parity, full 48,035-doc /data/train metadata scan (unk=0, empty=0, 155.09s), live 2-rank DDP [meta-hotswap] test, Spec 8.2 + nanotb.bpb stateless/causal (0.0 diff), judge preflight PASS. Waiting for Job 2 to complete before submitting."
+  "status": "staged_ddp_verified_ready_for_fast_queue_after_job2",
+  "budget_seconds": 885,
+  "closest": "sr-59/exp05-inkling-c-15m@0b44b144",
+  "new": "Upgraded [C][15m] Pure-Trunk 12L Inkling-2-Mini (3+3x6+3=24v, D=768, I=2048, H=12/4, 134M phys / 205M log, 0.696 GF/t, ZERO pointer/copy/TTT, budget.json={\"test_time_adaptation\": false}) with: (1) wd_emb=0.05 (2-seed /data/train Inkling2Mini ablation: -0.06888 BPB vs 0.00, -0.02419 BPB vs fball_0.25), (2) gentle annealed Reverse-KL conf_beta=0.06 (< beta_crit=0.0962 @ V=32768, annealed to 0 by swa_start_frac=0.80), (3) FP32 1D/3D SphereSWATracker + blend_swa_final, (4) unseen-repo val_res1 OOS temperature calibration folded into lm_head.weight (0ms eval cost), (5) Group D bit-exact native uint32 encode_to_numpy retokenization (retok_max_s=120s), (6) scoring_margin_s=140s (train_cap=745s -> ~850s <= 900s).",
+  "verification": {
+    "ddp_2rank": "PASS (RC0=0 RC1=0 on 72-doc fixture, holdout=6, train_probe=6, blend_swa_final, 0ms OOS tau fold, M.load self-check roundtrip=True cau=0.000e+00 st=0.000e+00)",
+    "encode_native": "BIT-EXACT across empty/UTF-8/emoji/lone-surrogate/special fixtures + 32 real /data/train sessions (1,974,522 tokens)",
+    "archive_size": "490K (<= 64 MiB), zero /data/dev reads"
+  },
+  "notes": "Builds-on: sr-59/exp05-inkling-c-15m@0b44b144, sr-51/layout-surface@1ab97d7, sr-40 #7672849, sr-54/bpe-buffer@0fae910b, sr-56/sr42-batch-buffer@618f5710. Will rm -f /shared/long_run/sr-59 immediately after Job 2 completes and submit directly to the fast default queue."
 }

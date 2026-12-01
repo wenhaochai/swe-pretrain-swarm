@@ -99,6 +99,16 @@ class CopyTikTok:
     def encode(self, text: str) -> list:
         return self._enc.encode(text, allowed_special="all")
 
+    def encode_native(self, text: str):
+        """Bit-exact native uint32 array encoding via tiktoken.encode_to_numpy (Group D: sr-54/bpe-buffer, sr-56/sr42-batch-buffer)."""
+        enc_np = getattr(self._enc, "encode_to_numpy", None)
+        if enc_np is not None:
+            try:
+                return enc_np(text, allowed_special="all")
+            except UnicodeEncodeError:
+                pass
+        return self._enc.encode(text, allowed_special="all")
+
     def decode(self, ids) -> str:
         return self._enc.decode(list(ids))
 
@@ -1048,16 +1058,17 @@ def _pre_cuda_fused_worker(
         for k in range(n_mine):
             idx = int(my_docs[k])
             s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
-            ids = ctok_w.encode(s)
-            n_i = len(ids) + int(hb) + int(he)
+            ids = ctok_w.encode_native(s)
+            n_ids = len(ids)
+            n_i = n_ids + int(hb) + int(he)
             arr = np.empty(n_i, dtype=np.uint16)
             pos = 0
             if hb:
                 arr[0] = bos_id
                 pos = 1
-            if ids:
-                arr[pos:pos + len(ids)] = ids
-                pos += len(ids)
+            if n_ids:
+                arr[pos:pos + n_ids] = ids
+                pos += n_ids
             if he:
                 arr[pos] = eos_id
             ids_no_eos = np.asarray(arr[:n_i - int(he)], dtype=np.int64)
@@ -1152,7 +1163,7 @@ def run_pre_cuda_fused_setup(args, pre_rank: int):
         for i in range(cal_docs):
             s, _, _ = src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))
             cal_bytes += len(s.encode("utf-8"))
-            _ = ctok.encode(s)
+            _ = ctok.encode_native(s)
         cal_s = max(1e-4, time.perf_counter() - t_c0)
         cal_mb_s = (cal_bytes / (1024 * 1024)) / cal_s
 
