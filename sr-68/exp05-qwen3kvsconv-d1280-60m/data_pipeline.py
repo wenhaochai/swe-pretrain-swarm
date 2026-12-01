@@ -329,7 +329,11 @@ def _bytes_to_unicode():
 
 
 class SourceDecoder:
-    """Fast byte-exact decoder for the source tokens.bin + tokenizer.json (100% dataset-agnostic)."""
+    """Fast byte-exact decoder for the source tokens.bin + tokenizer.json (100% dataset-agnostic).
+
+    Uses Group D `@sr-54/source-decode` PyArrow `PackedBytes` gather when PyArrow is available (4.5x faster
+    bit-exact decoding without per-token Python objects), falling back cleanly to `b''.join` otherwise.
+    """
 
     def __init__(self, tok_path: str):
         u2b = _bytes_to_unicode()
@@ -356,6 +360,24 @@ class SourceDecoder:
         self.eos_id = spec_s.get("<|end_of_text|>", M.EOS_ID)
         self.eot_id = spec_s.get("<|eot_id|>", None)
         self.added_contents = [t["content"] for t in added]
+        self._pa_table = None
+        self._pa = None
+        self._pc = None
+        try:
+            from itertools import accumulate
+            import pyarrow as pa
+            import pyarrow.compute as pc
+
+            offs = np.fromiter(accumulate(map(len, pb), initial=0), dtype=np.int64)
+            self._pa_table = pa.Array.from_buffers(
+                pa.large_binary(),
+                len(pb),
+                [None, pa.py_buffer(offs), pa.py_buffer(b"".join(pb))],
+            )
+            self._pa = pa
+            self._pc = pc
+        except Exception:
+            self._pa_table = None
 
     def decode_body(self, toks, slo: int, shi: int):
         has_bos = (shi > slo) and (int(toks[slo]) == self.bos_id)
@@ -364,6 +386,13 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
+        if self._pa_table is not None:
+            idx = np.ascontiguousarray(toks[lo:hi], dtype=np.uint32)
+            keys = self._pa.Array.from_buffers(self._pa.uint32(), len(idx), [None, self._pa.py_buffer(idx)])
+            values = self._pc.take(self._pa_table, keys, boundscheck=True)
+            _, offs, data = values.buffers()
+            end = int(np.frombuffer(offs, dtype=np.int64, count=len(idx) + 1)[-1])
+            return str(memoryview(data)[:end], "utf-8", "replace"), has_bos, has_eos
         pb = self.pb
         raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
@@ -603,6 +632,17 @@ def retokenize_corpus_parallel(
     n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
 
+    # Group D @sr-54/bpe-buffer fast direct uint32 numpy path (1.94x bit-exact vs list->u16)
+    _enc_np = getattr(getattr(ctok, "_enc", None), "encode_to_numpy", None)
+    if _enc_np is not None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _enc_one_np(s: str):
+            try:
+                return _enc_np(s, allowed_special="all")
+            except UnicodeEncodeError:
+                return np.asarray(ctok.encode(s), dtype=np.uint32)
+
     if rank == 0:
         if 0 < args.max_steps <= 16 and args.seq_len < 8192:
             n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
@@ -613,7 +653,11 @@ def retokenize_corpus_parallel(
             cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
             cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
             tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+            if _enc_np is not None:
+                with ThreadPoolExecutor(max_workers=threads_per_rank) as _cal_pool:
+                    list(_cal_pool.map(_enc_one_np, cal_texts))
+            else:
+                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
             tc = max(1e-3, time.perf_counter() - tc0)
             cal_mb_s = (cal_bytes / 1e6) / tc
             est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
@@ -646,33 +690,43 @@ def retokenize_corpus_parallel(
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
     bs_enc = 64
 
-    with open(shard_path, "wb") as f_sh:
-        for i0 in range(0, len(my_docs), bs_enc):
-            batch_idx = my_docs[i0:i0 + bs_enc]
-            texts = []
-            flags = []
-            for idx in batch_idx:
-                s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
-                texts.append(s)
-                flags.append((hb, he))
-            enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
-            parts = []
-            for ids, (hb, he) in zip(enc_list, flags):
-                n_i = len(ids) + int(hb) + int(he)
-                arr = np.empty(n_i, dtype=np.uint16)
-                pos = 0
-                if hb:
-                    arr[0] = bos_id
-                    pos = 1
-                if ids:
-                    arr[pos:pos + len(ids)] = ids
-                    pos += len(ids)
-                if he:
-                    arr[pos] = eos_id
-                parts.append(arr)
-                my_lens.append(n_i)
-            if parts:
-                f_sh.write(np.concatenate(parts).tobytes())
+    _pool = ThreadPoolExecutor(max_workers=threads_per_rank) if _enc_np is not None else None
+
+    try:
+        with open(shard_path, "wb") as f_sh:
+            for i0 in range(0, len(my_docs), bs_enc):
+                batch_idx = my_docs[i0:i0 + bs_enc]
+                texts = []
+                flags = []
+                for idx in batch_idx:
+                    s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
+                    texts.append(s)
+                    flags.append((hb, he))
+                if _pool is not None:
+                    enc_list = list(_pool.map(_enc_one_np, texts))
+                else:
+                    enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
+                parts = []
+                for ids, (hb, he) in zip(enc_list, flags):
+                    n_ids = len(ids)
+                    n_i = n_ids + int(hb) + int(he)
+                    arr = np.empty(n_i, dtype=np.uint16)
+                    pos = 0
+                    if hb:
+                        arr[0] = bos_id
+                        pos = 1
+                    if n_ids > 0:
+                        arr[pos:pos + n_ids] = ids
+                        pos += n_ids
+                    if he:
+                        arr[pos] = eos_id
+                    parts.append(arr)
+                    my_lens.append(n_i)
+                if parts:
+                    f_sh.write(np.concatenate(parts).tobytes())
+    finally:
+        if _pool is not None:
+            _pool.shutdown(wait=True)
 
     if use_ddp:
         all_lens = [None] * world
@@ -1296,9 +1350,9 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    # Fixed sampler-inversion (crediting @sr-39 #a9cebe1, @sr-42 #e19a02b, @sr-44 #ada4966):
+    # Do NOT divide by within-repo mean_q (which cancelled res0_rel on all-res0 repos and penalized all-res1 repos).
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())

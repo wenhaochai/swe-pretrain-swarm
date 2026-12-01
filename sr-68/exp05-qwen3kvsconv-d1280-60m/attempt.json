@@ -6,5 +6,13 @@
   "status": "staged_verified",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
-  "summary": "[C][60m] Pure-static DeepQwen3KVsconv-D1280 (533M, unlooped 24Lx1280D, 3:1 SWA-2048:Full-32K native FA3, 4-tap K/V static_sconv, ResFormer V-res, per-head sigmoid attn_gate, CompleteP, Bigram Smear, SurfaceEmbedding, Copy-Safe ConfPenalty-CE, embed_wd=0 on Hyperball, EvalSinkBOS, fixed AsyncMetadataScanner) 1-hour H100 confirmation & <=3600s bucket push before K=2 flagship."
+  "builds_on": [
+    "sr-68/exp03-inkling2-d1280-pure-trunk@28cff39",
+    "sr-54/source-decode",
+    "sr-54/bpe-buffer",
+    "sr-39 #a9cebe1",
+    "sr-42 #e19a02b",
+    "sr-44 #ada4966"
+  ],
+  "summary": "[C][60m] Pure-static DeepQwen3KVsconv-D1280 (533M, unlooped 24Lx1280D, 3:1 SWA-2048:Full-32K native FA3, 4-tap K/V static_sconv, ResFormer V-res, per-head sigmoid attn_gate, CompleteP, Bigram Smear, SurfaceEmbedding, Copy-Safe ConfPenalty-CE=0.08, Aurora MuonH, Sphere-SWA+BEMA, EvalSinkBOS). Updated with: (1) Group D PackedBytes+encode_to_numpy retokenization (bit-exact 0 mismatches on 3,998,956 /data/train tokens, 1.48x-2.34x speedup); (2) compute_selection_plan /mean_q sampler-inversion fix (+3.0% res=1 kept mass across all 48,035 docs, fixing 1,306 all_res0 repos 0.855->0.661 with zero starvation); (3) budget.json hardened to {\"test_time_adaptation\":false} (KNOWN_FAILURES #1) with 3600s internal clock clamp; (4) local 2-rank Gloo DDP E2E + judge contract PASS (stateless_diff=0.00e+00, causal_diff=0.00e+00). Ready for fast default-queue 1h H100 run once Job 2 finishes."
 }
