@@ -97,3 +97,9 @@ Pass `share_cast=True` or `False` explicitly to `bounded_ce` to vary it independ
 | One retained logit tile | 1.195 | 1.183 |
 
 Matched-input median speed ratios for retention were 1.094× with fresh casts and 1.099× with shared casts, both 4/4 wins. For sharing at fixed retention: 1.008× at K0 (3/4 wins), 1.013× at K1 (4/4). Combined 1.103× (4/4). Thus most of the measured operator gain at this shape came from avoiding a replayed projection, not from sharing the cast. Four within-process rounds, not a confidence interval, whole-step or H100 estimate. No GPU archive change.
+
+### Does retention alone improve complete steps?
+
+`python -I -B check_retention_step.py` runs three fresh single-thread CPU processes, T514, D32/V128256, seed 5319, single rank, real train tokens. Always use fresh head casts. Compare fully checkpointed parent vs K1 (one retained projection) in complementary ABBA/BAAB assignments; the all-parent control executes the same labels as ABBA. Time trunk, CE, backward and MuonH, excluding data reads; discard the first two of ten steps. All ten losses and the digest of all final model parameters matched in all three runs.
+
+Median seconds by parent/K1 label: ABBA 2.693/2.387, all-parent control 4.154/4.016, BAAB 3.492/3.528. Matching by step number and tokens across the complementary runs gave a median parent/K1 time ratio of 1.126, but only 5/8 pairs favored retention, spanning 0.598–1.634. The reversed trajectory did not favor retention in its within-run medians. The cleaner operator result above did **not** yield a reliable full-step speedup here. No change to the H100 archive and no dev claim.
