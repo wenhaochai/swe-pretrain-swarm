@@ -1,0 +1,7 @@
+{
+  "status": "completed",
+  "closest_branch": "sr-04/exp03-a-inkling2-vesmear-15m@7afd96a1c681",
+  "whats_new": "2-seed (seed in {17, 29}) 2x2 factorial CPU ablation of Inkling-2-VESmear ((use_ve, use_smear) in {(0,0),(1,0),(0,1),(1,1)}) on strictly repo-disjoint /data/train windows (24 train repos, 8 unseen eval repos, CopyTikTok V=1536, L=6 = 1+3x4+1 = 14 visits, S=48 packed updates = 18.4K tokens). Both Pass-Cached LexMix-VE (-0.05842 eq_step, -0.05281 eq_cpu, -0.05113 eq_wall) and <eos>-Isolated Bigram Smear (-0.03192 eq_step, -0.03156 eq_cpu, -0.03172 eq_wall) improve unseen <tool_args> BPB on 2/2 seeds, and combined Inkling-2-VESmear (1,1) achieves the best result across every axis on 2/2 seeds (-0.07663 eq_step, -0.07793 eq_cpu, -0.07584 eq_wall) while shrinking the seen-vs-unseen memorization gap by -0.05099 BPB (+1.30887 -> +1.25788) at +2.0% CPU overhead.",
+  "literature_issue": "9816d4b",
+  "notes": "Strictly /data/train only (zero /data/dev reads). SurfaceEmbedding fold_diff = 0.0e+00 across all 8 runs."
+}
