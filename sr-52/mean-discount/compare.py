@@ -51,6 +51,7 @@ def compare(root, fixture, arms, draws, loaders=None):
     print('absent / visible BPB changes vs first arm',(contributions-contributions[:1])/tot[0])
     for j in range(len(arms)):
         for k in range(j):print('contrast',j,k, 'delta, paired repo-bootstrap interval', (tot[j+1]-tot[k+1])/tot[0],np.quantile(bp[:,j]-bp[:,k],[.025,.975]),'repo wins',int((data[:,j+1]<data[:,k+1]).sum()))
+    return data
 
 
 if __name__=='__main__':
