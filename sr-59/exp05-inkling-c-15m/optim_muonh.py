@@ -280,8 +280,8 @@ class SphereSWATracker:
                 import lexical
                 lexical.fold_surface_into_embed(t, rows)
             snap[k] = t.to(device="cpu", dtype=torch.bfloat16 if v.ndim == 2 else torch.float32)
-            # Record exact Frobenius norm of all MuonH/AdamH 2-D matrices (excluding embed)
-            if v.ndim == 2 and k != "embed.weight" and k not in self.target_norms:
+            # Track latest Frobenius norm of all MuonH/AdamH 2-D matrices (matches final contracted FBall radius)
+            if v.ndim == 2 and k != "embed.weight":
                 self.target_norms[k] = float(torch.linalg.matrix_norm(v.detach().float()).item())
         self.snaps.append(snap)
         if len(self.snaps) > self.max_snaps:

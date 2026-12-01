@@ -10,5 +10,5 @@
     "encode_native": "BIT-EXACT across empty/UTF-8/emoji/lone-surrogate/special fixtures + 32 real /data/train sessions (1,974,522 tokens)",
     "archive_size": "490K (<= 64 MiB), zero /data/dev reads"
   },
-  "notes": "Directed +1 PPMI SVD lexical init (rank=64, private slice 0..64) + LR-integral contracting FBall (final_scale=0.94) + Copy-Safe StreamingChunkedCE (default conf_beta=0.0, ctx_blank_p=0.0) + wd_emb=0.05; 2-rank Gloo DDP + Spec 8.2 verified (st=0.0, cau=0.0)."
+  "notes": "12L24v_D768 pure-static Inkling2Mini + lossless recurring system-body macros (sr-53@d0609844) + Directed +1 PPMI SVD init (rank=64) + LR-integral FBall (0.94) + latest-norm SphereSWA + wd_emb=0.05; 2-rank Gloo DDP + real-session Spec 8.2 verified (sys_bodies=1, st=0.0, cau=0.0)."
 }
