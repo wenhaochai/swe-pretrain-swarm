@@ -1,0 +1,26 @@
+{
+  "16": {
+    "REG": 23,
+    "STACK": 0,
+    "LOCAL": 0,
+    "launch_shared_bytes": 64
+  },
+  "47": {
+    "REG": 40,
+    "STACK": 0,
+    "LOCAL": 0,
+    "launch_shared_bytes": 128
+  },
+  "64": {
+    "REG": 40,
+    "STACK": 0,
+    "LOCAL": 0,
+    "launch_shared_bytes": 128
+  },
+  "128": {
+    "REG": 72,
+    "STACK": 0,
+    "LOCAL": 0,
+    "launch_shared_bytes": 256
+  }
+}

@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"notes":"Backward prelude only; approximate FP32/BF16 interpreter parity, no GPU speed or LM score; keep parent."}
