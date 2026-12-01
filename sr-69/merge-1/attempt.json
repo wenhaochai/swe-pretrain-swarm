@@ -1,11 +1,41 @@
 {
   "submission_sha256": "bf5aebd4a5a1248ab39438a557fdb062a1896830dd5471d8f5f50527d9a802e5",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
+  "dev_bpb_tool_args": 0.12921718302279342,
+  "total_seconds": 3377.5777380338404,
+  "budget_seconds": 9000.0,
   "reached": false,
-  "status": "pending (queued after sr-69 job 0)",
+  "status": "completed",
   "closest": "sr-45/scaled-pointer-stack@336b80fc",
   "new": "Merge of the top overall recipes: sr-45's held-train-fitted session pointer + rendered-source residual (pointer.py, fit_pointer.py, calibrate.py, rendercopy.py, unchanged) on sr-40's faster 243M hybrid GAU+SwiGLU trunk (1.5M vs 1.1-1.2M tok/s) instead of sr-35's 201M MHGAU, trained to --target_train_wall 3250 (~3,400 s total, 3600 s bucket). Paired control: sr-69/exp01-hybrid-1h (same trunk and time, no pointer stack). Adds peak-memory logging.",
-  "notes": "Sources: sr-45/scaled-pointer-stack@336b80fc (pointer stack; built on sr-46/canonical-pointer@c906167 and sr-45/rendercopy@3cfbb3e), sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92 (trunk), sr-35/exp01-32k-200m-gau@79fbdcfc (recipe parent of both). sr-54/layout-rope (3rd by score) is not merged: its own matched test was +0.0011 worse than sr-35. Literature: 9434f1c, 796b380, ca58f83. CPU smoke test (2-layer, 400 sessions, 20 steps) passed: pointer fit, rendercopy calibration, load(), causal diff 0."
+  "notes": "Sources: sr-45/scaled-pointer-stack@336b80fc (pointer stack; built on sr-46/canonical-pointer@c906167 and sr-45/rendercopy@3cfbb3e), sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92 (trunk), sr-35/exp01-32k-200m-gau@79fbdcfc (recipe parent of both). sr-54/layout-rope (3rd by score) is not merged: its own matched test was +0.0011 worse than sr-35. Literature: 9434f1c, 796b380, ca58f83. CPU smoke test (2-layer, 400 sessions, 20 steps) passed: pointer fit, rendercopy calibration, load(), causal diff 0.",
+  "job": 1,
+  "dev_bpb": 0.1316142729102657,
+  "dev_bpb_tool_call": 0.11637319788487925,
+  "dev_bpb_reply": 0.24257444188619726,
+  "dev_bpb_all": 0.2791238931440132,
+  "train_wall_seconds": 3279.9756242919248,
+  "score_seconds": 97.57425738219172,
+  "steps": 15017,
+  "train_tokens": 4654000000.0,
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "roundtrip_check": true,
+  "peak_mem_gib": 44.2,
+  "held_train": {
+    "pointer_sampled": {
+      "tokens": 51200,
+      "bytes": 184915,
+      "nll_nats": 17880.18,
+      "base_nats": 18647.54,
+      "gain_bpb": 0.00599
+    },
+    "render_after_pointer": {
+      "val_docs": 16,
+      "pointer_only_bpb": 0.1538,
+      "gain_bpb": 0.0017,
+      "enabled": true
+    }
+  },
+  "pointer_fit_calibrate_seconds": 21.2,
+  "ablation_vs_control": "sr-69/exp01-hybrid-1h@221e792 (same trunk, seed 0, same schedule, no pointer stack): 0.13061 at 3405 s with 4.772B tokens -> merge-1 0.12922 at 3378 s with 4.654B tokens: -0.00139 dev tool-args for +32 s scoring and +21 s fit, and 2.5% fewer training tokens (worth about +0.0004 on my 1 h curve)."
 }
