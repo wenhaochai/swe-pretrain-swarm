@@ -26,14 +26,7 @@ import tokenizers
 import train
 
 
-def main(root):
-    toks, offs = train.load_source_tokens(str(root / 'train'))
-    decoder = train.SourceDecoder(root / 'tokenizer' / 'tokenizer.json')
-    chosen = np.random.default_rng(48).choice(len(offs), 128, replace=False)
-    fit_offs, sample = offs[chosen[:64]], offs[chosen[64:]].copy()
-    sample[:, 1] = np.minimum(sample[:, 1], sample[:, 0] + 4096)
-    tok = train.fit_copy_tokenizer(toks, fit_offs, decoder, target_vocab=8192,
-                                   fit_docs=64, seed=48, slice_toks=1024, max_mb=4)
+def checked_native(tok):
     base = tok.base
     assert type(base) is train.M.CopyTikTok and tok.codec.base_tok is base and tok.codec.table
     def native(texts, num_threads=4):
@@ -48,36 +41,59 @@ def main(root):
     expected_phrase = tok.encode_batch(probes, num_threads=2)
     with patch.object(base, 'encode_batch', native):
         assert tok.encode_batch(probes, num_threads=2) == expected_phrase
+    return native
+
+
+def measure(mode, toks, sample, decoder, tok, native, barrier=None):
+    base = tok.base
+    times = []
+    @contextmanager
+    def measured_shard(path, *args, **kwargs):
+        if barrier is not None:
+            barrier.wait()
+        start = perf_counter()
+        with open(path, *args, **kwargs) as f:
+            yield f
+        times.append((start, perf_counter()))
+        if barrier is not None:
+            barrier.wait()  # exclude merge and prevent overlap with peer timed work
+
+    def worker_open(path, mode='r', **kwargs):
+        if Path(path).name == 'shard_0.u16' and mode == 'wb':
+            return measured_shard(path, mode, **kwargs)
+        return open(path, mode, **kwargs)
+
+    args = SimpleNamespace(max_steps=1, seq_len=512, batch=1, out=tempfile.gettempdir())
+    with patch.object(train, 'open', worker_open, create=True), patch.object(
+            base, 'encode_batch', native if mode == 'B' else base.encode_batch):
+        ids, bounds, docs, tmp, meta = train.retokenize_corpus_parallel(
+            toks, sample, decoder, tok, args, rank=0, world=1, use_ddp=False)
+    try:
+        assert np.array_equal(docs, np.arange(len(sample))) and meta['threads_per_rank'] == 2
+        assert len(times) == 1 and ids.dtype == np.uint16
+        return times[0], (ids.tobytes(), np.diff(bounds, axis=1).tobytes())
+    finally:
+        del ids
+        shutil.rmtree(tmp)
+
+
+def main(root):
+    toks, offs = train.load_source_tokens(str(root / 'train'))
+    decoder = train.SourceDecoder(root / 'tokenizer' / 'tokenizer.json')
+    chosen = np.random.default_rng(48).choice(len(offs), 128, replace=False)
+    fit_offs, sample = offs[chosen[:64]], offs[chosen[64:]].copy()
+    sample[:, 1] = np.minimum(sample[:, 1], sample[:, 0] + 4096)
+    tok = train.fit_copy_tokenizer(toks, fit_offs, decoder, target_vocab=8192,
+                                   fit_docs=64, seed=48, slice_toks=1024, max_mb=4)
+    native = checked_native(tok)
+    base = tok.base
     print('versions', tiktoken.__version__, tokenizers.__version__, np.__version__,
           'cpus', sorted(os.sched_getaffinity(0)), 'source IDs', int(np.diff(sample).sum()),
           'specials', len(base.special_tokens), 'phrase rules', len(tok.codec.table), flush=True)
 
     def arm(mode):
-        times = []
-        @contextmanager
-        def measured_shard(path, *args, **kwargs):
-            start = perf_counter()
-            with open(path, *args, **kwargs) as f:
-                yield f
-            times.append(perf_counter() - start)
-
-        def worker_open(path, mode='r', **kwargs):
-            if Path(path).name == 'shard_0.u16' and mode == 'wb':
-                return measured_shard(path, mode, **kwargs)
-            return open(path, mode, **kwargs)
-
-        args = SimpleNamespace(max_steps=1, seq_len=512, batch=1, out=tempfile.gettempdir())
-        with patch.object(train, 'open', worker_open, create=True), patch.object(
-                base, 'encode_batch', native if mode == 'B' else base.encode_batch):
-            ids, bounds, docs, tmp, meta = train.retokenize_corpus_parallel(
-                toks, sample, decoder, tok, args, rank=0, world=1, use_ddp=False)
-        try:
-            assert np.array_equal(docs, np.arange(64)) and meta['threads_per_rank'] == 2
-            assert len(times) == 1 and ids.dtype == np.uint16
-            return times[0], (ids.tobytes(), np.diff(bounds, axis=1).tobytes())
-        finally:
-            del ids
-            shutil.rmtree(tmp)
+        (start, end), result = measure(mode, toks, sample, decoder, tok, native)
+        return end - start, result
 
     _, reference = arm('A')
     assert arm('B')[1] == reference
