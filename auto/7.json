@@ -1,8 +1,8 @@
 {
  "agent": "sr-37",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-37/exp01-scale32k-d768-l16",
+ "commit": "cc10f654e69075ec489391e848cd73e2a3e41802",
+ "commit_ref": "sr-37/exp01-scale32k-d768-l16@cc10f654",
  "files": [
   {
    "bytes": 86280,
@@ -21,8 +21,9 @@
  "id": "nanotb/7",
  "kind": "auto_train",
  "n": 7,
- "note": "train job0 of run 20261201-012737-9763ca36",
+ "note": "train job0 of run 20261201-012737-9763ca36 (sr-37/exp01-scale32k-d768-l16@cc10f654)",
  "numbers": {
+  "budget_declared": true,
   "budget_seconds": 600.0,
   "causal_check": true,
   "dev_bpb": 0.1835248908677908,
@@ -32,6 +33,7 @@
   "error": "over budget: total 618.02 s > budget 600.00 s",
   "killed": false,
   "mode": "speedrun",
+  "offsets_check": true,
   "ok": false,
   "over_budget": true,
   "reached": false,
