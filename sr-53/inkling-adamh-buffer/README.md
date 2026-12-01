@@ -23,3 +23,15 @@ Whole model: reduced D64/V2048 owner Inkling, T64, 12 MuonH updates with differe
 `python -I -B ddp_replay.py /path/to/sr-53/inkling-ce-pilot` (pilot commit `d5ae274`). Uses a disposable copy of the harness, fixes CE to reference on every step, and changes only the head update. Seed 0, two CPU/Gloo ranks, `/data/train`, full vocabulary, reduced D32/T32; 34 updates with two warmups and two complete 16-step ABBA cycles. A reference-only run executes the same labels with the original operator throughout. Timing includes synchronized forward, backward, and optimizer, not startup or data reads. No modification to the staged GPU archive.
 
 Both runs had identical rank-0 loss traces and all 337 final model tensors. Final head weights and both AdamH moment buffers were byte-equivalent by tensor equality across both runs and ranks. Mixed reference/buffer: **2.213/2.321 steps/s** (4.9% within-run gain, 16 timed steps per arm). Per-cycle median step times reference → buffer: **452.3 → 432.6 ms** and **448.9 → 427.5 ms**. Reference-only control by identical labels: 2.382/2.374 steps/s. The separate control was faster overall, so do not use across-process absolute rates to attribute a speedup. This is a two-rank eager CPU result, not an H100 prediction.
+
+### Longer-context crossover
+
+Append `--cross` to `ddp_replay.py` to run seed 7 at T128 (256 global tokens/update) instead of seed 0 at T32. Three otherwise matched 34-update trajectories: mixed ABBA, reference-only control, mixed BAAB. Complementing the operator assignment means each of the 32 non-warmup steps sees the same tokens and step number under both operators. Each process still has its own runtime noise.
+
+| Within trajectory | Reference steps/s | Buffer-label steps/s |
+|---|---:|---:|
+| Mixed ABBA | 1.305 | 1.343 |
+| Reference-only (both labels run original) | 1.350 | 1.327 |
+| Mixed BAAB | 1.367 | 1.404 |
+
+Median paired reference/buffer step-time ratio **1.029**, by cycle 1.029 and 1.023. Only 17/32 individual pairs favored the buffer; the small timing benefit is not universal. All three rank-0 loss traces and final model tensors, and all six final head/moment snapshots, matched exactly. This is a second geometry **and** seed, not an isolated context-length ablation. It supports equality and a modest eager CPU gain, not a compiled H100 or dev BPB claim.
