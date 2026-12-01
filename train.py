@@ -13,6 +13,7 @@ Run:
 """
 import argparse
 import copy
+import datetime
 import gc
 import json
 import math
@@ -142,9 +143,9 @@ def parse():
     # Dual-Window Frobenius-Sphere SWA (broad cooldown [0.78..1.00] + tail [0.90..1.00], gated vs final)
     ap.add_argument("--use_swa", type=int, default=1)
     ap.add_argument("--swa_start_frac", type=float, default=0.78)
-    ap.add_argument("--swa_max_ckpts", type=int, default=8)
+    ap.add_argument("--swa_max_ckpts", type=int, default=24)
     ap.add_argument("--swa_tail_start_frac", type=float, default=0.90)
-    ap.add_argument("--swa_tail_max_ckpts", type=int, default=6)
+    ap.add_argument("--swa_tail_max_ckpts", type=int, default=16)
 
     # Post-training holdout calibration (Rule 1 Pure-Trunk defaults: ZERO pointer / TTA / RenderCopy)
     ap.add_argument("--n_holdout", type=int, default=32)
@@ -445,7 +446,10 @@ def main():
 
     use_ddp = int(os.environ.get("WORLD_SIZE", "1")) > 1
     if use_ddp:
-        dist.init_process_group("nccl" if torch.cuda.is_available() else "gloo")
+        dist.init_process_group(
+            "nccl" if torch.cuda.is_available() else "gloo",
+            timeout=datetime.timedelta(minutes=30),
+        )
         rank, world = dist.get_rank(), dist.get_world_size()
         local = int(os.environ.get("LOCAL_RANK", 0))
     else:
