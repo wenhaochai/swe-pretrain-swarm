@@ -3430,7 +3430,7 @@ def _run_main():
             bpb_swa = eval_static_holdout_bpb(model, ctok, holdout_texts, T_final, device, rank, world, use_ddp)
             use_swa_winner = math.isfinite(bpb_swa) and (not math.isfinite(bpb_last) or bpb_swa < bpb_last)
             if not use_swa_winner:
-                opt.swa_swap()
+                opt.swa_swap(reproject=False)
                 opt.sync_fp32_to_model()
             swa_info = {
                 "status": "selected_swa" if use_swa_winner else "kept_last",

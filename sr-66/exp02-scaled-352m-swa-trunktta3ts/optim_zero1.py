@@ -536,16 +536,38 @@ class ShardedSplitMuonH:
             buf.lerp_(p.detach().float(), alpha)
 
     @torch.no_grad()
-    def swa_swap(self) -> bool:
-        """Swap current FP32 sharded params with SWA accumulators in-place (for A/B holdout selection)."""
+    def swa_swap(self, reproject: bool = True) -> bool:
+        """Swap current FP32 sharded params with SWA accumulators in-place (for A/B holdout selection).
+
+        When `reproject=True` (entering SWA), reprojects every Muon 2D matrix back onto its exact
+        Hyperball Frobenius sphere (`||P_last||_F`) and `lm_head` back onto its exact global
+        Frobenius sphere (`||W_head_last||_F`), eliminating Hyperball chord shrinkage.
+        When `reproject=False` (reverting to last), restores bit-exact `last` weights.
+        """
         if self._swa_P_sh is None or self.swa_n <= 0:
             return False
         for k in self.P_sh:
             tmp = self.P_sh[k].clone()
-            self.P_sh[k].copy_(self._swa_P_sh[k])
+            src = self._swa_P_sh[k]
+            if reproject:
+                pn = torch.linalg.matrix_norm(tmp, keepdim=True)
+                sn = torch.linalg.matrix_norm(src, keepdim=True).clamp(min=1e-10)
+                src = src * (pn / sn)
+            self.P_sh[k].copy_(src)
             self._swa_P_sh[k].copy_(tmp)
         tmp_h = self.head_sh.clone()
-        self.head_sh.copy_(self._swa_head_sh)
+        src_h = self._swa_head_sh
+        if reproject:
+            v = self.head_valid_rows
+            norms_sq = torch.zeros(2, dtype=torch.float64, device=tmp_h.device)
+            if v > 0:
+                norms_sq[0] = tmp_h[:v].double().square().sum()
+                norms_sq[1] = src_h[:v].double().square().sum()
+            if self.world > 1:
+                dist.all_reduce(norms_sq, op=dist.ReduceOp.SUM)
+            scale_h = float(torch.sqrt(norms_sq[0].clamp(min=1e-20) / norms_sq[1].clamp(min=1e-20)).item())
+            src_h = src_h * scale_h
+        self.head_sh.copy_(src_h)
         self._swa_head_sh.copy_(tmp_h)
         for buf, p in zip(self._swa_adam, self.adam_params):
             tmp_a = p.data.detach().float().clone()

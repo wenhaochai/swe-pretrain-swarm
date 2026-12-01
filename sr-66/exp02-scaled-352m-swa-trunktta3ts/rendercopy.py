@@ -44,12 +44,18 @@ def candidates(ids, tok):
     in_call = False; lo = 0; last_field = 0; tail = b''
     qpos, cands, feats = [], [], []
     span_start = None
+    eos_id = int(getattr(tok, 'eos_id', -1))
+    doc_start = 0
     for i, tid in enumerate(raw):
-        if i: add(0,i)  # the continuation at i is known now; never insert i+1
+        if tid == eos_id:
+            tables = [[{}, {}], [{}, {}]]
+            in_call = False; lo = i + 1; last_field = 0; tail = b''; span_start = None; doc_start = i + 1
+            continue
+        if i > doc_start: add(0,i)  # the continuation at i is known now; never insert i+1
         if tid == response or tid == think:
             span_start = i+1
         if tid == endresp or tid == endthink:
-            render(0 if span_start is None else span_start,i); span_start = None
+            render(doc_start if span_start is None else span_start,i); span_start = None
         if tid == call: in_call = True; lo = i; last_field = 0; tail = b''
         if tid == endcall: in_call = False
         if not in_call: continue
@@ -59,11 +65,11 @@ def candidates(ids, tok):
         best = {}
         for role, (t1,t3) in enumerate(tables):
             seen = set()
-            for q in (t3.get(tuple(raw[i-2:i+1]), ()) if i>=2 else (),t1.get(tid, ())):
+            for q in (t3.get(tuple(raw[i-2:i+1]), ()) if i - doc_start >= 2 else (),t1.get(tid, ())):
                 for no,j in reversed(q):
                     if (no,j) in seen: continue
                     seen.add((no,j)); s=streams[no]; n=1
-                    limit=min(120,i+1,j)
+                    limit=min(120, i - doc_start + 1, (j - doc_start) if no == 0 else j)
                     while n < limit and s[j-1-n] == raw[i-n]: n+=1
                     age = i - (closed[no] if no else j)
                     nxt=s[j]; score=math.log1p(n) - .025*math.log1p(age)
