@@ -1,0 +1,33 @@
+{
+  "status": "prepared-not-submitted",
+  "group": "A",
+  "setup": "60m",
+  "issue": "220301b",
+  "parent": "sr-52/qwen15-parallel@82d4edc",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "submission_sha256": "799a0a301be02fa55bb0df21bf4bb331bebad9ebc90bae32fec31ea7b34d5410",
+  "archive_bytes": 11082,
+  "worker_cutoff_seconds": 3240,
+  "total_target_seconds": 3600,
+  "source_token_cap_per_rank": 33554432,
+  "cpu_preflight": {
+    "seed": 0,
+    "steps": 64,
+    "input_tokens": 32768,
+    "swa_steps": [
+      52,
+      56,
+      59,
+      63,
+      64
+    ],
+    "setup_s": 2.9325141340013943,
+    "planned_loop_s": 3237.0674858659986,
+    "clock_s": 1.0711843780027266,
+    "trainer_elapsed_s": 4.021919759001321,
+    "parameters": 246144,
+    "world": 2
+  },
+  "notes": "No measured GPU score time, deadline, or peak memory. Initial local standalone rendezvous failed hostname lookup; loopback static two-rank smoke passed. Full-size dispatcher verified with fit/shard stubs, not a production retokenization benchmark. Remeasure reserve after 15m screen before submitting."
+}
