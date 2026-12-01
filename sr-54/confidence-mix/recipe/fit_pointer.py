@@ -62,3 +62,4 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out):
     if rank==0:
         print('[pointer train-holdout sampled] nll/base/tokens/bytes',stats.tolist(),flush=True)
         torch.save(head.state_dict(),os.path.join(out,'pointer.pt'))
+    return head

@@ -3012,7 +3012,9 @@ def _run_main():
         )
 
         from fit_pointer import fit
-        fit(model, ctok, toks, cats_mmap, offs, tagger, rank, world, args.seed, holdout_docs, args.out)
+        head = fit(model, ctok, toks, cats_mmap, offs, tagger, rank, world, args.seed, holdout_docs, args.out)
+        from probe_mix import probe
+        probe(model, head, ctok, toks, cats_mmap, offs, holdout_docs, rank, world)
 
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
