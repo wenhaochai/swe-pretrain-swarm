@@ -1,0 +1,110 @@
+{
+  "seed": 173,
+  "steps": 128,
+  "tokens": 131072,
+  "context": 1024,
+  "split": {
+    "repo": {
+      "unique_train": 125,
+      "unique_fit": 16,
+      "unique_confirm": 16,
+      "fit_seen_in_train": 0,
+      "confirm_seen_in_train": 0,
+      "confirm_seen_in_fit": 0,
+      "unknown": 0
+    },
+    "instance": {
+      "unique_train": 174,
+      "unique_fit": 16,
+      "unique_confirm": 16,
+      "fit_seen_in_train": 0,
+      "confirm_seen_in_train": 0,
+      "confirm_seen_in_fit": 0,
+      "unknown": 0
+    }
+  },
+  "confirmation_overlap_with_137": {
+    "docs": 1,
+    "repos": 1
+  },
+  "results": [
+    {
+      "start": 41,
+      "selected_cap": 1.0,
+      "fit_deltas_vs_shallow": [
+        0.0,
+        -0.0014263555175043755,
+        -0.0019564183454035627,
+        -0.002518327370994189,
+        -0.0030466849247001385,
+        -0.003338663549527397,
+        -0.0034475230063299445,
+        -0.0034552273916128792
+      ],
+      "confirmation_bpb": 1.642978811420355,
+      "vs_shallow": -0.0033646936015026187,
+      "vs_frozen_deep": 0.00030449900821589315,
+      "vs_refit_deep": 0.0008895192002257282,
+      "better_than_refit_docs": 4,
+      "vs_shallow_strata": {
+        "gained": -0.005989379581414806,
+        "lost": 3.275936160048794e-07,
+        "both_hit": 0.0012019106791646384,
+        "both_miss": 0.0014224477071315442
+      }
+    },
+    {
+      "start": 71,
+      "selected_cap": 1.0,
+      "fit_deltas_vs_shallow": [
+        0.0,
+        -0.001283546393281197,
+        -0.001769796628093885,
+        -0.002243692446079817,
+        -0.002728963392818507,
+        -0.0029875046650567503,
+        -0.0030344867572175086,
+        -0.0030441956698071286
+      ],
+      "confirmation_bpb": 1.6399209658489045,
+      "vs_shallow": -0.003058980523140415,
+      "vs_frozen_deep": -4.413329651367202e-05,
+      "vs_refit_deep": -0.00010654495211343096,
+      "better_than_refit_docs": 6,
+      "vs_shallow_strata": {
+        "gained": -0.004987256750581236,
+        "lost": 2.413925869579607e-07,
+        "both_hit": 0.0009118751958451188,
+        "both_miss": 0.0010161596390087443
+      }
+    },
+    {
+      "start": 97,
+      "selected_cap": 1.0,
+      "fit_deltas_vs_shallow": [
+        0.0,
+        -0.001403513555561636,
+        -0.001932001049613797,
+        -0.0024723910666272705,
+        -0.0030108603333935187,
+        -0.0033075316579863276,
+        -0.0034175632119109655,
+        -0.0034242323476725988
+      ],
+      "confirmation_bpb": 1.6414307486407134,
+      "vs_shallow": -0.0032655439190655026,
+      "vs_frozen_deep": 0.0005037516836819174,
+      "vs_refit_deep": 0.0005775057743783728,
+      "better_than_refit_docs": 6,
+      "vs_shallow_strata": {
+        "gained": -0.005776225046250032,
+        "lost": 3.272953246690718e-07,
+        "both_hit": 0.0011653282665408454,
+        "both_miss": 0.001345025565319014
+      }
+    }
+  ],
+  "positions_with_new_ids": 6058,
+  "max_union": 16,
+  "oracle_error": 9.367506770274758e-16
+}
