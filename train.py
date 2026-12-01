@@ -154,7 +154,7 @@ def parse():
     ap.add_argument("--ptr_iters", type=int, default=140)
     ap.add_argument("--use_tta", type=int, default=0)
     ap.add_argument("--use_rendercopy", type=int, default=0)
-    ap.add_argument("--post_cal_reserve_s", type=float, default=360.0)
+    ap.add_argument("--post_cal_reserve_s", type=float, default=540.0)
     ap.add_argument("--target_train_wall", type=float, default=0.0)
     ap.add_argument("--gap_probe", type=int, default=1)
 
