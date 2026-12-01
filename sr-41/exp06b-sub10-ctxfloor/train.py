@@ -179,11 +179,11 @@ def parse():
     ap.add_argument("--swa_start", type=float, default=0.80)
     # Group B Component 1: Copy-Aware Smooth Convex Per-Token Loss Flooring (0.0 = exact sr-37/exp03 control)
     ap.add_argument("--loss_floor_synth", type=float, default=0.0)
-    ap.add_argument("--loss_floor_ctx", type=float, default=0.0)
+    ap.add_argument("--loss_floor_ctx", type=float, default=0.35)
     ap.add_argument("--loss_floor_copy", type=float, default=0.0)
     ap.add_argument("--loss_floor_temp", type=float, default=0.05)
     ap.add_argument("--loss_floor_start", type=float, default=0.0)
-    ap.add_argument("--loss_floor_anneal_start", type=float, default=0.85)
+    ap.add_argument("--loss_floor_anneal_start", type=float, default=1.0)
     # Group B Component 2: Dense Post-Hoc Power-EMA + 5-Bin Convex Trajectory Soup + Hyperball Sphere Reprojection
     ap.add_argument("--ema_soup", type=int, default=1)
     ap.add_argument("--ema_every", type=int, default=32)
