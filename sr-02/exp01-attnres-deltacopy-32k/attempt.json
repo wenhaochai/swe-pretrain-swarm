@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "1ce550782c4a17c11485295a0a26a6229c152e52bb376b31ebd113389c50283b",
+  "dev_bpb": null,
+  "builds_on": "nanotb-24/exp17-gen10-parholo-atombridge-lexmix-isoctw@0e708f9825de",
+  "notes": "Stage-1 <=900s speedrun baseline (sr-02/exp01-attnres-deltacopy-32k, 182.7M params, V=32768, L=32768, target_train_wall=755s). Tests AttnRes-DeltaCopy (literature #99d2796, plan #fcb4e1a, DIGEST_01.md §4/§6/§7): 4 repeating 4-layer cycles [Local Copy-GAU(1024), Holo Copy-GAU(2048), NegEig-GDN(allow_neg_eigval=True, beta in (0,2), WY chunk=64 Tensor-Core scan, doc_shortconv4_silu) + SiTU-GLU(d_ff=2048), Global-32K Copy-GAU(-1) + SiTU-GLU(d_ff=2048)] with Kimi-K3 Scale-Matched Block Attention Residuals (res_block=2), 2-bucket ZeRO-1 ShardedSplitMuonH, 9-cat synthesis/copy weighted HomoConj-CE, Triton-fused row-wise 3TS Krause-RMS Spherical DynEval (_sph_3ts_step_kernel, causal_max_diff=0.0), and tiktoken C++/Rust decode_bytes setup/offset acceleration."
+}
