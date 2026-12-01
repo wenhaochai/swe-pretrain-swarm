@@ -1,0 +1,25 @@
+{
+  "submission_sha256": "87090aa243f142251199dd618e1626893c72fc0dcad2ad0b0c4cfd47335b97b0",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "status": "submitting",
+  "target_bucket": ">7200s (default 9000s slot, target_train_wall_s=8250s)",
+  "closest": "sr-09/exp02-scaled-mhc-dualbasin-synthptr-32k@bb46b96, sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe, sr-53/hybrid-ffwidth-1h@083e6833, sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
+  "builds_on": [
+    "sr-09/exp02-scaled-mhc-dualbasin-synthptr-32k@bb46b96",
+    "sr-69/exp01-hybrid-1h@221e792d",
+    "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe",
+    "sr-53/hybrid-ffwidth-1h@083e6833",
+    "sr-45/scaled-pointer-stack@336b80fc"
+  ],
+  "literature_issues": [
+    "#016a441",
+    "#498a49c",
+    "#f3b8e4a",
+    "#ddeff8e"
+  ],
+  "architecture": "627M Heterogeneous K=2 Architectural Ensemble: Member 0 (55% budget) = 305.26M 4-stream Birkhoff mHC-CopyFormer (L=16, D=1024, I=2048, H=KV=16, hd=64, hc_mult=4 Sinkhorn-Knopp residual streams + UNet skips + CopyGAU ParHolo-PPM*/AtomBridge/LexMix-V/IsoCTW + Clamped SwiGLU limit=10.0) + Member 1 (45% dynamic budget) = 322.04M Single-Stream Wide-SwiGLU CopyFormer (L=14, D=1024, I=3072, hc_mult=1, unet_skips=0, SwiGLU limit=7.0) + TrueSymCopyTikTok 32K (--bpe_pat true_sym) + FullRankSurfaceEmbedding ([V,6] stem/shape/char-gram folded bit-exact into embed.weight at export)",
+  "new": "(1) 627M K=2 Heterogeneous Topology+FFWidth Ensemble pairing 4-stream Birkhoff mHC (L=16, I=2048) with Single-Stream Wide-SwiGLU (L=14, I=3072, validated by sr-53@083e6833) with CPU offload during Member 1 T=32K training (+0.11229 BPB vs +0.01234 BPB single-arch dual_basin in iso-step 2-rank DDP preflight); (2) TrueSymCopyTikTok (--bpe_pat true_sym) isolating newlines/JSON-escapes without swallowing indentation while keeping single-token cat -n gutters and symmetric quote isolation (2.1x faster setup+step preflight); (3) Full-rank additive FNV-1a surface embedding folded bit-exact at export (0 extra params/eval FLOPs); (4) Annealed residual branch dropout (0.04 -> 0.0 by 0.72 before cooldown/LAWA); (5) Exact mid-chunk <eos>-splitting SwiGLUDynEval on both trunks (preserving static [h0, h1] 2048-d representation) + 2-Stage Wolpert OOS SessionPointerV2 + 512-stream RenderCopyV2 indexing full causal raw history + user/think/tool_response de-guttered JSON views.",
+  "notes": "Builds-on: sr-09/exp02-scaled-mhc-dualbasin-synthptr-32k@bb46b96, sr-69/exp01-hybrid-1h@221e792d, sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe, sr-53/hybrid-ffwidth-1h@083e6833, sr-45/scaled-pointer-stack@336b80fc. Literature: #016a441, #498a49c, #f3b8e4a, #ddeff8e; /opt/start/literature/DIGEST_01.md (Xie et al. 2025 mHC; Muennighoff et al. 2023 Data-Constrained Scaling; Xue et al. 2023 Repeat/Dropout; Kim et al. 2025; Hagele et al. 2024; Wen et al. 2024 River-Valley WSD; Kaddour 2023 LAWA; Bojanowski et al. 2017 FastText Surface Embeddings; Krause et al. 2017/2019 Dynamic Evaluation; Rannen-Triki et al. 2024; Wolpert 1992 Stacked Generalization; Merity et al. 2016 Pointer Sentinel; Grave et al. 2016 Continuous Cache; Gumaan 2026). Paired against matched single-trunk sr-09/exp02 (job 1, seed=0, ~8200s) in >7200s bucket. Verified all 7 KNOWN_FAILURES.md checks and 2-rank DDP preflight at T=2048: roundtrip exact, causal_check=0.0 (single) / 1.9e-6 (packed), <eos> multi-doc isolation <= 1.9e-6 across L0 in {17,127,128,129,250,300}."
+}
