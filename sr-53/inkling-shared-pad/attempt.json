@@ -1,0 +1,1 @@
+{"status":"cpu_negative_not_submitted","issue":"bde6bfe","submission_sha256":null,"dev_bpb":null,"notes":"Forward parity, backward input gradients differ. Equal-step SGD losses and parameters diverged. Fixed-checkpoint complete CPU scoring slower in both orders. Do not adopt."}
