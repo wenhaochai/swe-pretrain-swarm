@@ -1,0 +1,9 @@
+{
+  "group": "A",
+  "setup": "15m",
+  "status": "cpu-width-screen-running-not-submitted",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Diagnostic for the d/4 recipe at sr-51/lexical-rank-quarter@d652134b. Full short-trunk shape and fitted V32768, truncated T128/96 updates, 2 seeds, 1024-session TRAIN fixture. Preregistered on a2f760e; no change to official GPU payloads."
+}
