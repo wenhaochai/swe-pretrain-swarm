@@ -1,0 +1,6 @@
+{
+ "submission_sha256":"cc30ea5756785fce769e0c3cfe515748aceebbf0218c6146a0aef53dcebe2784", "dev_bpb_tool_args":null, "total_seconds":null, "budget_seconds":null, "reached":null,
+ "job":1,"status":"submitted", "closest":"sr-45/rendercopy@3cfbb3e",
+ "new":"6,800 steps; weight three contiguous window proposals by observed argument count with uniform floor and fallback aligned windows. Pair affine-gap cursor residual vs no-cursor residual on the SAME checkpoint inside training.",
+ "notes":"Literature 34ee4b4 (Katharopoulos & Fleuret 2018, importance sampling) and 796b380 (Gotoh 1982; Durbin et al. 1998; Ziv & Lempel 1977; Mohri 1997; Merity et al. 2016). Dev change from the first arm is not a pure cursor ablation."
+}
