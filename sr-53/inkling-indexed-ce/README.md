@@ -31,3 +31,15 @@ For CPU Inductor use the same command without `eager-control`, with a new `TORCH
 Run `check_scratch.py /opt/start/arch/inkling_2_mini ARM MODE` in fresh processes, `ARM=indexed scratch scratch indexed`, once per `MODE=operator training`. Run `check_scratch_pair.py` separately. Use the same single-thread CPU flags as above. Full-shape operator N256/V128256/D64: same six weighted losses and complete buffer digests for all arms. Peak whole-process RSS was 967/779/779/966 MiB. Median warm kernel times were 0.402/0.321/0.322/1.202 s; do not attribute the unusually slow last process to the operator. Alternating execution order on identical batches within a process gave 8/8 scratch wins, median indexed/scratch time **1.253×** (range 1.239–1.260), with exact scalar and full buffer equality.
 
 Reduced D64/V2048 whole Inkling SGD: all 12 losses and final parameter bytes matched. Complete median step times were 0.273/0.283/0.281/0.265 s in the same arm order: scratch was **slower** on both pairs. The ~188 MiB process peak reduction is an eager CPU full-head-chunk result, not a GPU allocator or full-training memory measurement. Keep as a memory option; do not fold into the compiled one-hot/indexed pilot or claim better dev BPB.
+
+## Two-rank scratch-buffer crossover at full vocabulary
+
+Run `python -I -B check_scratch_ddp.py "$PILOT_DIR"` with `sr-53/inkling-ce-pilot@497fefbc`. Uses a disposable copy: the pilot's `reference` label means indexed CE here, and its `indexed` label means scratch CE. The reference-only control uses indexed CE throughout. Seed 11, two CPU/Gloo ranks, real train tokens, D32/V128256/T258, 257 targets per rank, 18 MuonH updates. Each timed pair compares the same step and tokens in complementary mixed runs, excluding two warmups. All rank-0 losses and all 337 final model tensors (8,448,256 elements) matched across three trajectories.
+
+| Complete CPU steps/s | Indexed label | Scratch label |
+|---|---:|---:|
+| Mixed ABBA | 0.213 | 0.227 |
+| All-indexed control | 0.215 | 0.218 |
+| Mixed BAAB | 0.223 | 0.241 |
+
+Median paired indexed/scratch step-time ratio **1.080**, with scratch faster on **15/16** matched steps. The all-indexed control also favored the scratch label slightly. This is one timed cycle per trajectory, not 16 independent runs. Unlike the small V2048 SGD diagnostic, this geometry shows an eager complete-step benefit. Absolute CPU rates differ substantially from the earlier one-hot/indexed replay; do not chain those rates or infer CUDA or end-to-end dev performance. No GPU archive change.
