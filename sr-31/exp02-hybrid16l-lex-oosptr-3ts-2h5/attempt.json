@@ -1,8 +1,13 @@
 {
   "submission_sha256": "6a2fa7b50ad2525e00b2d6adc8cea911fff093a74f31287a5add07318ce8e83c",
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "status": "submitted",
+  "dev_bpb": 0.1313632725896173,
+  "dev_bpb_tool_args": 0.13250138845904935,
+  "dev_bpb_tool_call": 0.11576418456200781,
+  "dev_bpb_reply": 0.24492989702594656,
+  "total_seconds": 8389.733428683132,
+  "train_wall_seconds": 8318.142905184068,
+  "score_seconds": 71.5311464110855,
+  "status": "completed",
   "job": 1,
   "target_bucket": "9000s (default 2.5h slot)",
   "builds_on": [
