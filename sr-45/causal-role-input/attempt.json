@@ -1,7 +1,11 @@
 {
   "submission_sha256": "a94c8f870bca36d61312b960f1985cac56318ec8c4070e152c2347d77a2e74c0",
-  "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": null,
-  "status": "prepared", "job": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "status": "submitted",
+  "job": 3,
   "closest": "sr-35/exp01-32k-200m-gau@79fbdcfc",
   "new": "Prefix-parsed role vectors added to the token embedding before the 201M GAU; same 900-second training schedule, no pointer, no residual copy expert, no changes to loss weights. IDs for reasoning, response, call shell and five string fields come from tokens observed in this window, not copied targets or hindsight tags.",
   "notes": "Literature: 64650c1. Up to 32 sessions excluded from BPE and backbone fitting are reserved for a report-only, same-trained-checkpoint role-on versus role-zero diagnostic. This tests reliance on side information, not the counterfactual of training without roles. The official separate 0.154252 sr-35 run is the training-control reference, not a paired seed or tokenizer. CPU checks: prefix cuts, arbitrary windows, reset isolation, byte/merge equivalence, real loader/optimizer gradients, model perturbation (max 1.2e-6). No dev result yet."
