@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "735f8c79f250bbdd5ccd03087ba9775f471e30df73e0a7919ed67fe8e2afffc1",
+  "builds_on": "sr-45/compact-trigrams@2e4e5e2",
+  "literature_issue": "555d8c5",
+  "status": "cpu_exact_but_slower_retain_scalar",
+  "results": "Bytewise exact positions, ordered candidate IDs and feature bytes in both passes over 164938 candidate rows in 42 windows from 16 long TRAIN sessions. All 15 designed suffix lengths, prefix truncations and EOS isolation passed. Scalar vs block extraction: 8.765252 vs 9.107157 s, then 8.717161 vs 9.025634 s in reverse initial order. Ratios 1.039007 and 1.035387 both fail the preregistered <=0.97 cutoff. Retain compact scalar parent. CPU extraction only; no GPU or dev score.",
+  "new": "After matching four suffix tokens, compare blocks of eight tokens with exact list equality, then finish scalar. The 120-token hard bound and all scoring rules are unchanged.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
