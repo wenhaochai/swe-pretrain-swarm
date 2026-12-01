@@ -304,5 +304,206 @@
         }
       ]
     }
+  },
+  "middle_only": {
+    "protocol": "--middle --curve --bpe --fresh --equal-steps, seeds 55+56. Filter only layers 1 and 2, not full-rate encoder or decoder. Hook-verified filtered rows count includes tile padding. Same 174 TRAIN holdout repos, same initialization on probe, same batches as native arms. 240 primary, 236 and 228 descriptive; not equal H100 time. Loop clock excludes checkpoint evaluation, not a dedicated speed benchmark.",
+    "results": {
+      "55": [
+        {
+          "vocab": 2048,
+          "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+          "train_crops": 7155,
+          "holdout_crops": 384,
+          "holdout_repos": 174,
+          "holdout_arg_targets": 30444
+        },
+        {
+          "arm": "event",
+          "active": true,
+          "filtered_rows": 0,
+          "steps": 240,
+          "positions": 560128,
+          "cap": null,
+          "train_loop_cpu_wall_s": 18.78957639300006,
+          "bpb": 2.4920957249632782,
+          "bytes": 77260
+        },
+        {
+          "seed": 55,
+          "filtered_steps": 224,
+          "baseline_steps": 240,
+          "delta": 0.008901420968089753,
+          "repo_bootstrap_ci": [
+            0.00013262082363705256,
+            0.017104363178390557
+          ]
+        },
+        {
+          "seed": 55,
+          "filtered_steps": 228,
+          "baseline_steps": 240,
+          "delta": 0.01408761991094055,
+          "repo_bootstrap_ci": [
+            0.006292073092732354,
+            0.022223132342717975
+          ]
+        },
+        {
+          "seed": 55,
+          "filtered_steps": 232,
+          "baseline_steps": 240,
+          "delta": 0.009854480702822568,
+          "repo_bootstrap_ci": [
+            0.0028204545819974745,
+            0.016895791667286112
+          ]
+        },
+        {
+          "seed": 55,
+          "filtered_steps": 236,
+          "baseline_steps": 240,
+          "delta": 0.007801664867096146,
+          "repo_bootstrap_ci": [
+            0.001625456158485783,
+            0.013577232628323733
+          ]
+        },
+        {
+          "seed": 55,
+          "filtered_steps": 238,
+          "baseline_steps": 240,
+          "delta": -0.00012916334271001055,
+          "repo_bootstrap_ci": [
+            -0.006516697174244191,
+            0.005816958080369615
+          ]
+        },
+        {
+          "arm": "middle_value_conv",
+          "active": true,
+          "filtered_rows": 252928,
+          "steps": 240,
+          "positions": 560128,
+          "cap": null,
+          "train_loop_cpu_wall_s": 19.180738838000252,
+          "bpb": 2.4838482019255226,
+          "bytes": 77260
+        },
+        {
+          "mean_abs_lag_weights": [
+            0.023863084614276886,
+            0.028446780517697334
+          ]
+        },
+        {
+          "seed": 55,
+          "filtered_steps": 240,
+          "baseline_steps": 240,
+          "delta": -0.008247523037754629,
+          "repo_bootstrap_ci": [
+            -0.014773813170861289,
+            -0.002052074118868061
+          ]
+        }
+      ],
+      "56": [
+        {
+          "vocab": 2048,
+          "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+          "train_crops": 7155,
+          "holdout_crops": 384,
+          "holdout_repos": 174,
+          "holdout_arg_targets": 30444
+        },
+        {
+          "arm": "event",
+          "active": true,
+          "filtered_rows": 0,
+          "steps": 240,
+          "positions": 560640,
+          "cap": null,
+          "train_loop_cpu_wall_s": 18.473673595000037,
+          "bpb": 2.466217027791304,
+          "bytes": 77260
+        },
+        {
+          "seed": 56,
+          "filtered_steps": 224,
+          "baseline_steps": 240,
+          "delta": 0.024278088271170502,
+          "repo_bootstrap_ci": [
+            0.016020216352757098,
+            0.03234516338937545
+          ]
+        },
+        {
+          "seed": 56,
+          "filtered_steps": 228,
+          "baseline_steps": 240,
+          "delta": 0.012009022152906886,
+          "repo_bootstrap_ci": [
+            0.005023840629076435,
+            0.018849567991584788
+          ]
+        },
+        {
+          "seed": 56,
+          "filtered_steps": 232,
+          "baseline_steps": 240,
+          "delta": 0.00522010909557991,
+          "repo_bootstrap_ci": [
+            -0.0007988847083508199,
+            0.01162516643891791
+          ]
+        },
+        {
+          "seed": 56,
+          "filtered_steps": 236,
+          "baseline_steps": 240,
+          "delta": -0.004644416640626731,
+          "repo_bootstrap_ci": [
+            -0.00996732249747941,
+            0.0011486375222601
+          ]
+        },
+        {
+          "seed": 56,
+          "filtered_steps": 238,
+          "baseline_steps": 240,
+          "delta": -0.007750106792337039,
+          "repo_bootstrap_ci": [
+            -0.012719270312508527,
+            -0.0024811388510431794
+          ]
+        },
+        {
+          "arm": "middle_value_conv",
+          "active": true,
+          "filtered_rows": 253440,
+          "steps": 240,
+          "positions": 560640,
+          "cap": null,
+          "train_loop_cpu_wall_s": 18.897165654001583,
+          "bpb": 2.4593039370449943,
+          "bytes": 77260
+        },
+        {
+          "mean_abs_lag_weights": [
+            0.026834743097424507,
+            0.02710057608783245
+          ]
+        },
+        {
+          "seed": 56,
+          "filtered_steps": 240,
+          "baseline_steps": 240,
+          "delta": -0.006913090746310302,
+          "repo_bootstrap_ci": [
+            -0.011454541383048376,
+            -0.0018402811437046
+          ]
+        }
+      ]
+    }
   }
 }

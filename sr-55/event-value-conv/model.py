@@ -787,7 +787,10 @@ class MHGAULayer(nn.Module):
 
         self.w_u = nn.Linear(D, EU, bias=False)
         self.w_v = nn.Linear(D, EKV, bias=False)
-        self.value_lags = nn.Parameter(torch.zeros(3, KV, hd)) if c.get("value_conv", False) else None
+        use_filter = c.get("value_conv", False)
+        if use_filter == "middle":
+            use_filter = (first, last) == _tower_ranges(c["layers"])[1]
+        self.value_lags = nn.Parameter(torch.zeros(3, KV, hd)) if use_filter else None
         self.w_q = nn.Linear(D, EQ, bias=False)
         self.w_k = nn.Linear(D, EKV, bias=False)
         self.w_o = nn.Linear(EU, D, bias=False)

@@ -60,6 +60,7 @@ def main():
     ap.add_argument('--fresh',action='store_true',help='BPE replication: evaluate on later train rows with no repo in the original pool')
     ap.add_argument('--cross-route',action='store_true',help='At the end of each arm, score again with the other router and no update')
     ap.add_argument('--late-route',action='store_true',help='Add a third arm: first 120 updates fixed, then dense calls under the same layer-position cap')
+    ap.add_argument('--middle',action='store_true',help='Filter only middle-tower values; skip encoder and decoder')
     args = ap.parse_args()
     if args.late_route and (args.equal_steps or args.cross_route): ap.error('--late-route uses the position cap and native scoring')
     if args.fresh and not args.bpe: ap.error('--fresh requires --bpe')
@@ -97,10 +98,10 @@ def main():
     cap = 240 * (2 * 640 + 2 * 256)
     records, results = [], []
     assert args.fresh and args.bpe and args.equal_steps and not (args.cross_route or args.late_route)
-    arms = ['event','event_value_conv']
+    arms = ['event','middle_value_conv' if args.middle else 'event_value_conv']
     for arm in arms:
         torch.manual_seed(args.seed); order = random.Random(args.seed)
-        net = M.MHGAU(dict(cfg,value_conv=arm==arms[1],call_open_id=P.O,call_close_id=P.C))
+        net = M.MHGAU(dict(cfg,value_conv=('middle' if args.middle else True) if arm==arms[1] else False,call_open_id=P.O,call_close_id=P.C))
         active = True
         probe,_,_ = batch(hold[:4])
         with torch.no_grad(): init = losses(net,probe)
@@ -109,7 +110,7 @@ def main():
         opt = torch.optim.AdamW(net.parameters(), lr=.002)
         seen = []
         hooks = [b.register_forward_pre_hook(lambda _, a: seen.append(len(a[0]))) for b in net.layers]
-        work = steps = 0
+        work = steps = filtered_rows = 0
         scoring_time = 0.
         start = time.monotonic()
         while True:
@@ -118,6 +119,7 @@ def main():
             seen.clear(); weight = valid * (.2 + .8 * mask)
             opt.zero_grad(); loss = (losses(net,ids) * weight).sum() / weight.sum()
             assert len(seen)==4 and sum(seen)==cost, (seen,cost)
+            filtered_rows += sum(n for n,b in zip(seen,net.layers) if b.value_lags is not None)
             loss.backward(); torch.nn.utils.clip_grad_norm_(net.parameters(),1.); opt.step()
             work += cost; steps += 1
             if args.curve and arm == arms[1] and steps in (224,228,232,236,238):
@@ -127,10 +129,12 @@ def main():
         secs = time.monotonic()-start-scoring_time
         for h in hooks: h.remove()
         arr = evaluate(net); total = arr.sum(0); results.append(arr)
-        records.append(dict(arm=arm,active=active,steps=steps,positions=work,cap=None if args.equal_steps else cap,train_loop_cpu_wall_s=secs,bpb=total[0]/total[1],bytes=int(total[1])))
+        records.append(dict(arm=arm,active=active,filtered_rows=filtered_rows,steps=steps,positions=work,cap=None if args.equal_steps else cap,train_loop_cpu_wall_s=secs,bpb=total[0]/total[1],bytes=int(total[1])))
         print(json.dumps(records[-1]),flush=True)
         if arm == arms[1]:
-            norms = [float(b.value_lags.detach().abs().mean()) for b in net.layers]
+            layers = [i for i,b in enumerate(net.layers) if b.value_lags is not None]
+            assert layers == ([1,2] if args.middle else [0,1,2,3])
+            norms = [float(net.layers[i].value_lags.detach().abs().mean()) for i in layers]
             assert min(norms)>0 and work == records[0]['positions']
             print(json.dumps(dict(mean_abs_lag_weights=norms)),flush=True)
     print(json.dumps(compare(*results,240)),flush=True)
