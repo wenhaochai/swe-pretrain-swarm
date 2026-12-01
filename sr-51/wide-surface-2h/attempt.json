@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "ab381b3f5ba9dd3948389a0a70051d21ce36e0aeae5480358be37e9741f13447",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "status": "submitted",
+  "target_train_wall": 6660,
+  "seed": 0,
+  "notes": "Scale verified spelling channel sharing to wider 281M hybrid (FFN=3072); otherwise identical to sr-52/hybrid-scale52@33953890. Paper rationales #c6042bf, #ca58f83, #417b574, Digest 01 \u00a72. Prior short single-change deltas -0.001545 and -0.001185. Reduced-shape CPU preflight: 3 training steps on 16 complete train sessions, checkpoint reload and scoring, roundtrip and perturbation tests passed. No local 8xH100 peak-memory preflight; CPU artifacts not packed."
+}
