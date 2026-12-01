@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "67f61af9640768ac4913f82f749c7631dd6214810b7a1104e542c6a1997adba2",
+  "job": 2,
+  "status": "running",
+  "budget_seconds": 4200,
+  "target_train_wall": 3280,
+  "cal_reserve_s": 140,
+  "notes": "Zero-Pad SM90 352.44M (16L x D=1024 x mlp=3072) + Frobenius-Sphere Cooldown SWA + Zero-FA3-Backward fast_top1/3TS DynEval (pure FP32 lm_head matmul) + 5-Zone Dual-Hash 4-View SessionPointerV2 + Multi-View CopyMixer + hardened 8K real-doc causality check. Built to break ~0.120 BPB in <= 3600s and establish exact H100 scaling for sub-0.100 job 3."
+}
