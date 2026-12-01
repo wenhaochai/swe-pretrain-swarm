@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "345a11825dd458f6470c3b03037a402bb343c89248db9499c03610f703eb0f53",
+  "dev_bpb": null,
+  "builds_on": [
+    "sr-02/exp01-attnres-deltacopy-32k@5b57b50",
+    "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe",
+    "sr-45/scaled-pointer-stack@336b80fc"
+  ],
+  "notes": "Stage-2 >7200s speedrun push targeting Dev AgenticBPB <= 0.100 in ~8500s total (budget.json seconds=9000, target_train_wall=8220s, V=32768, L=32768). Grounded in literature #52bb0ae, #99d2796, and DIGEST_01.md: (1) Architecturally Orthogonal 2-Trunk Log-Probability Mixture (545.7M total params: Member 0 = 268.8M AttnRes-DeltaCopy-16L with NegEig-GDN + SiTU-GLU + rope_theta=1e6 + u_offset=0.0; Member 1 = 277.0M AttnRes-MultiScale-Hybrid-16L with Medium-Holo Copy-GAU(4096) + SSMax + Recency + SwiGLU + rope_theta=5e5 + antithetic u_offset=0.5, both zero-padding world=8 ShardedSplitMuonH) breaking the 1-rank softmax ceiling via Jensen strict convexity on log-loss; (2) TrueIsoCopyTikTok (PAT_TRUE_SYM) isolating newline/JSON escapes without greedily swallowing leading indentation spaces (+7.5% exact pointer matches, 3.3x faster BPE fit) + symmetric raw/escaped quote tokenization; (3) Compile-away 4-channel SurfaceEmbedding (folded to exact 0-overhead nn.Embedding before saving, max_diff=0.0); (4) Hyperball-Retracted FP32 Cooldown SWA (retract_muon=True onto ||W_final||_F, gated per trunk on unseen-repo cal_docs) + Cooldown-Zeroed HomoConj-CE (beta_conj -> 0 at wsd_decay=0.78); (5) 2-Stage Wolpert OOF DualSessionPointer5V (D_cat=2048, 5-scale rolling hashes n in {1,2,4,6,10} + canonicalized unigram + 2-slot suffix cache + <tool_response>/<tool_call>/user zone biases) + <eos>-safe RenderCopyV2 (indexing <tool_response>, <think>, non-response user turns, and truncated mid-span windows across raw + stripped cat/grep/diff + RFC-8259 JSON views) + Post-Pointer Per-Trunk 3TS Krause-RMS Spherical DynEval (all 4 inference layers verified under nanotb.score causal_check with max_diff=0.0)."
+}
