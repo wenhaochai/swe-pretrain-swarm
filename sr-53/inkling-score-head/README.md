@@ -52,3 +52,15 @@ For each checkpoint run `check_prepared.py /opt/start/arch/inkling_2_mini "$CHEC
 | D512 | reversed | 0.0433 s | 3.581 → 3.473 | 2.717 → 2.535 |
 
 At full width this saved 6.7–7.1% of subsequent CPU scoring time; even the three-call startup comparison favored preparation. At small width the effect was inconsistent. The short windows emphasize head conversion relative to long-context attention. No compiled H100, full-32K or official dev measurement, and no claim that preparing the head and returning compact logits have additive benefits.
+## Prepared × compact, full width at T256
+
+Run `check_cross.py /opt/start/arch/inkling_2_mini "$CHECKPOINT_DIR" "$arm"` with the single-thread CPU flags above and the D512 initialized fixture. Fresh processes in `reference prepared compact both both compact prepared reference` order. One pretokenized train excerpt, four overlapping T256 windows. Startup includes checkpoint load, any conversion, and the entire first `bpb.token_bits` pass. Steady = median of two subsequent passes. Numbers below are seconds in forward/reverse order, not independent data samples.
+
+| Arm | Load through first score | Steady scoring |
+|---|---:|---:|
+| Reference | 10.544 / 10.678 | 8.993 / 9.085 |
+| Prepared weight | 10.625 / 10.453 | 9.139 / 8.870 |
+| Compact output | 10.881 / 10.475 | 9.092 / 8.942 |
+| Both | 10.494 / 10.593 | 8.916 / 8.757 |
+
+All 526 predicted token-bit values matched in all 24 passes (SHA256 `823528ddb6340683b03f4533fe068aa1ef783807e31b1e2c6160b7cd0c2bdd8c`). Relative to reference, both changes together cut steady scoring time by 0.9% and 3.6%; neither change alone consistently helped. Startup-inclusive savings were under 1% in both pairs. Do not sum the earlier short-window savings or promote to a separate GPU job on these timings. This check measures CPU scoring, not training, 32K windows, or official dev BPB.
