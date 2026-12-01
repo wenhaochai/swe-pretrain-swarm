@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "d0fe5bb7bf93883543f52b4cad041fac339f83626c1d1a8286dfba9513167fb9",
+  "dev_bpb": null,
+  "status": "submitted_job_3",
+  "budget_seconds": 21600,
+  "notes": "Job 3 (6h long-run slot, budget.json=21600s, target_train_wall=20100s, post_reserve_s=600s -> expected total_seconds ~20340s): 897.88M zero-pad K=2 heterogeneous dense Hybrid ensemble (--use_engram 0, --use_surface_emb 1 compile-away folded SurfaceEmbedding, --ctx_warmup 128, --holdout_docs 160, GoldenEpochResampler singleton-failed fix, recompile_limit=64, NCCL timeout 1800s). Member 0: Wide-16L (402.77M, D=1024, mlp=4096, H=16/16, rope_theta=1e6, seed=0, ~9.0B toks). Member 1: Deep-24L (495.11M, D=1024, mlp=3072, H=16/16, staggered global windows 1024/4096/-1/2048/8192/-1, rope_theta=5e5, seed=1337, ~7.0B toks). Four post-SWA fixes from Job 2 diagnostic: (1) pure IEEE FP32 lm_head DynEval gradient matmuls; (2) strong-trunk chunk=512 ultra-gentle DynEval arms + lowered tier-1 margin 0.00015; (3) anti-overfit unseen-repo SessionPointer (128 windows, drop=0.15, wd=0.05, val early-stop); (4) fixed MultiViewCopyMixer vanishing-gate collapse (non-zero gate_fc2 init, bias=-3.5, linear skip gate_lin, lr=0.015). Verified 100% E2E K=2 + reload + all-active causal_check=0.000e+00 + stateless=0.000e+00.",
+  "builds_on": [
+    "sr-37/exp03-scaled-327m-hybrid-stack@db80149"
+  ]
+}
