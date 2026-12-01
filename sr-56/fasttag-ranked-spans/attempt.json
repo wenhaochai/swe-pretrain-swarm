@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; CPU judge accounting fixture",
+  "notes": "#f6f2999. Builds on auto/109, sr-56/fasttag-900 and sr-56/fasttag-scoring-replay@bc584104. Both byte-only codec fixtures match independent ranked byte/mask oracle. No model bits, GPU or BPB."
+}

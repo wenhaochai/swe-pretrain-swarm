@@ -1,0 +1,24 @@
+[
+  {
+    "cases": 26,
+    "eligible_spans": 8,
+    "argument_bytes": 128,
+    "position_cost_sum": 18024.0,
+    "contributing_cases": 7,
+    "rank_partition": [
+      13,
+      13
+    ]
+  },
+  {
+    "cases": 26,
+    "eligible_spans": 8,
+    "argument_bytes": 128,
+    "position_cost_sum": 18024.0,
+    "contributing_cases": 7,
+    "rank_partition": [
+      13,
+      13
+    ]
+  }
+]
