@@ -267,7 +267,7 @@ for chunk in iter_chunks(path):
                 rem = 1024 - len(hdr_buf)
                 if rem > 0:
                     hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                need_hdr = False
+                need_hdr = (len(hdr_buf) < 1024)
                 break
         else:
             nl = chunk.find(b"\n", pos)
@@ -1981,7 +1981,7 @@ def main():
     tmp_dir = None
     try:
         # 1. Start async metadata scanner on rank 0 BEFORE BPE fit/retok (100% overlapped)
-        meta_scanner = AsyncMetadataScanner(args.data, timeout_s=180.0) if rank == 0 else None
+        meta_scanner = AsyncMetadataScanner(args.data, timeout_s=240.0) if rank == 0 else None
 
         # 2. Load source corpus + fit IsoHomoCopyTikTok (V=32,768) on rank 0, broadcast to all ranks
         src_toks, src_offs, src_dir = load_source_corpus(args.data)
@@ -2015,7 +2015,7 @@ def main():
 
         # 4. Collect async metadata and build strict unseen-repo resolved=1 validation split
         if rank == 0:
-            res_all, rep_all, ins_all, st_all, meta_info = meta_scanner.collect(len(src_offs), max_wait_s=120.0)
+            res_all, rep_all, ins_all, st_all, meta_info = meta_scanner.collect(len(src_offs), max_wait_s=180.0)
             resolved = res_all[doc_indices]
             repo_ids = rep_all[doc_indices]
             inst_ids = ins_all[doc_indices]
