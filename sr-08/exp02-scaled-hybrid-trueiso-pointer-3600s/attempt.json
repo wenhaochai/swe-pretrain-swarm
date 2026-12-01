@@ -1,10 +1,31 @@
 {
   "submission_sha256": "df825577d35544f886e2e2d1054c7a7890b264a9b7e0b61562327669a72790c9",
-  "dev_bpb_tool_args": null,
-  "dev_bpb": null,
-  "status": "submitted",
+  "dev_bpb_tool_args": 0.12819436059534708,
+  "dev_bpb": 0.12937363541470331,
+  "dev_bpb_tool_call": 0.11441877860222424,
+  "dev_bpb_reply": 0.23825003922214827,
+  "dev_bpb_all": 0.27344950844904947,
+  "total_seconds": 3457.890826257877,
+  "train_wall_seconds": 3332.796783786034,
+  "score_seconds": 125.09370577684604,
+  "status": "completed",
+  "ok": true,
+  "reached": false,
+  "over_budget": false,
+  "killed": false,
+  "seed": 0,
+  "job": 1,
+  "auto_id": "nanotb/115",
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-6,
+  "steps": 10898,
+  "train_tokens_billions": 3.568,
+  "optimizer_seconds": 3080.18,
+  "stage_tokens_per_second": [1286170, 1163178, 1098757],
   "closest_branch": "sr-45/scaled-pointer-stack@336b80fc8f3949fcd353c39415f28ce5b5aa950e",
-  "whats_new": "302.1M (235.0M non-emb, 1.75x sr-45 trunk) Hybrid Copy-GAU + Fused SM90 SwiGLU (D=1024, L=16, H=16, mlp=2048, 0%-padding 2-bucket ZeRO-1 Muon, 1024/2048/8192/-1 windows) + PAT_TRUE_SYM True Line-Start Homomorphic BPE + 3-Emission Stage-2/3 Posterior-Responsibility CE (fixing HomoConj-CE Stage-2 masking conflict) + 8-Snapshot Cooldown FP32 SWA + Jointly Calibrated chunk=256 3TS DynEval -> SessionPointer(d_qk=96) -> rendercopy+user Stack (<=3600s target).",
+  "whats_new": "NEW #1 OVERALL & <=3600s #1 (0.128194 Dev AgenticBPB in 3457.89s, -0.001023 vs sr-69/merge-1@87af918d): 302.1M (235.0M non-emb) Hybrid Copy-GAU + Fused SM90 SwiGLU (D=1024, L=16, H=16, mlp=2048, 0%-padding 2-bucket ZeRO-1 Muon, 1024/2048/8192/-1 windows) + PAT_TRUE_SYM True Line-Start Homomorphic BPE + 3-Emission Stage-2/3 Posterior-Responsibility CE + 8-Snapshot Cooldown FP32 SWA (-0.001168 holdout) + SessionPointer(d_qk=96, -0.00530 sampled holdout) + 2ts_256_mid DynEval (-0.000339 val, beating all 3ts_*_conj arms).",
   "papers": [
     "DIGEST_01 §1.1 Merity et al. 2016 Pointer Sentinel Mixture Models (arXiv:1609.07843)",
     "DIGEST_01 §1.2 Grave et al. 2016 Improving Neural Language Models with a Continuous Cache (arXiv:1612.04426)",
@@ -19,5 +40,5 @@
     "DIGEST_01 §6.1 Krause et al. 2017/2019 Dynamic Evaluation (arXiv:1709.07432, arXiv:1904.08378)",
     "DIGEST_01 §7.3-7.4 Lin et al. 2024 Rho-1 (arXiv:2404.07965), Huerta-Enochian & Ko 2024 (arXiv:2405.14394)"
   ],
-  "notes": "Builds-on: sr-45/scaled-pointer-stack@336b80fc8f3949fcd353c39415f28ce5b5aa950e, sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da929d2fb813446e3a74dd77e8963bfe2ceb, sr-46/synthesis-specialist@6127d3da2e799ebb791d3e6ccca9fafbd1b94803, sr-08/exp01-trueiso-retrocopy-900s@8ba454fbe5f590bf514232abaeb35b3c461251ce. Literature: #f4cf44c, #cc0df10, /opt/start/literature/DIGEST_01.md. Paced for <=3600s total bucket (train_seconds=3080, max_train_wall=3340, budget.json=5400s on fast 3h slot) with 300s scaling_curve checkpoints logged per 03:45 UTC owner directive."
+  "notes": "Builds-on: sr-45/scaled-pointer-stack@336b80fc8f3949fcd353c39415f28ce5b5aa950e, sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da929d2fb813446e3a74dd77e8963bfe2ceb, sr-46/synthesis-specialist@6127d3da2e799ebb791d3e6ccca9fafbd1b94803, sr-08/exp01-trueiso-retrocopy-900s@af01895f4719b7c0373847cd37664a9d7c8e7aa7. Literature: #f4cf44c, #cc0df10, /opt/start/literature/DIGEST_01.md. Official nanotb/115: dev_bpb_tool_args=0.128194 in 3457.89s (3332.80s train + 125.09s score), roundtrip=True, offsets=True, causal=True (3.81e-6)."
 }
