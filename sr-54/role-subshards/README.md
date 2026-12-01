@@ -1,0 +1,5 @@
+# Can smaller ordered preprocessing tasks reduce worker stragglers?
+
+Claim `3c993c6`. Baseline is `sr-54/full-role-setup@721aa19` including sr-56's complete role tagger. Both use the same worker count. The candidate schedules up to four contiguous document ranges per worker and merges them in original order. It uses the original worker kernels, no new filtering and no new model or scoring code. A single worker retains a single range. More shards can incur extra file creation, merge setup, and Python dispatch even when the CPU pool stays busy.
+
+`OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=2 python3 -IB bench.py` measures pool start through merge/teardown with one freshly fitted shared V32768 tokenizer, four alternating pairs, four fork workers and 800 regularly spaced train sessions. Compare token/category arrays and ordered lengths, hashes and repository fields. Fit, scoring and GPU excluded. `python3 -IB equal_steps.py ../full-role-setup/recipe /tmp/new-empty-output-root` tests independent fresh fits and 16 reduced updates through the integrated trainer. Neither benchmark changes the staged official archive.
