@@ -1,9 +1,11 @@
 {
-  "status": "cpu-diagnostic",
+  "status": "cpu-diagnostic-complete",
   "issue": "aad3d32",
   "builds_on": "sr-49/read-conditioned-gate@3cc512ee",
   "submission_sha256": null,
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
-  "notes": "Two D128/T256 fits from scratch, constrain per-token mean attention gain to one. Primary endpoint centered minus unconstrained argument BPB on 24 held TRAIN repos. No official GPU submission."
+  "notes": "Two D128/T256 fits from scratch, constrain per-token mean attention gain to one. Primary endpoint centered minus unconstrained argument BPB on 24 held TRAIN repos. No official GPU submission.",
+  "decision": "Keep unconstrained head gates. Fixing mean gain at one worsened both seeds.",
+  "recovery": "Both fits finished. Initial scorer timed out after emitting seed 0. Seed 1 alone was rescored from its saved checkpoint; both control scores were reproduced."
 }
