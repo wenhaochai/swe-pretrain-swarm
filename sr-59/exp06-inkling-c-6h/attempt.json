@@ -1,0 +1,7 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "status": "prepared_verified_waiting_15m_calibration",
+  "budget_seconds": 21580,
+  "notes": "[C][6h] Official-depth 24L Dense Inkling-2-Mini (6+3*12+6=48 logical visits, D=1024, I=2688, H=16/4, hd=64, 367M phys / 600M log, ZERO pointer/copy-mixer/TTT per Rule 1) + CopyTikTok-32K + fold-away SurfaceEmbedding + detached MTP-2 + Group B TM-SARS (non-blocking pyarrow AsyncMetadataScanner + sr-43 4MiB chunk-boundary fix + synchronized DDP [meta-hotswap] + pre-excluded holdout_pool) + multi-epoch regularization (emb/mlp/head/loop drop + wd_emb annealed to 0 before SWA) + optional ConfPenalty-CE (--conf_beta, Pereyra 2017 / sr-40 #7672849, verified exact analytical grad <=3.3e-9 vs FP32 autograd, annealed to 0 before SWA) + Dual-Window Frobenius-Sphere SWA + Group D fast ops (sr-53 immutable BF16 head + NS scratch reuse, sr-54/sr-56 docmeta + tap-major sconv + span-role-tagger + Nesterov temp, eager_blocks/uncompile_blocks hygiene, optional vendored sr-71/d-inkling-attnres@79121b0 verified via TRITON_INTERPRET up to nb=8 nq=3 <=6.6e-7). Judge preflight PASS (budget=21580s declared=True). Waiting on Job 2 -> [C][15m] calibration -> Group A/B/D H100 results before final [C][6h] submission (via /shared/long_run/sr-59)."
+}
