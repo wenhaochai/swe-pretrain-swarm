@@ -22,6 +22,29 @@ def pad_pairs(n, windows):
     return (n//128)*pairs(128,windows)+pairs(n%128,windows)
 
 
+def matched_pairing(rows, T, fast, mid, permutations=64):
+    # Compare the identical group of sixteen crops. Only their rank assignment changes.
+    values=np.asarray(rows,dtype=np.int64)[:,1]; n=len(values)//16*16
+    rng=np.random.default_rng(5522); metrics=[]
+    lut=np.array([pairs(k,mid) for k in range(int(values.max())+1)],dtype=np.int64)
+    dlut=np.array([pad_pairs(k,mid) for k in range(256)],dtype=np.int64)
+    def load(x):
+        real=x.sum(-1); pad=(-real)%256
+        layer=2*T*10+(real+pad)*10
+        attn=2*pairs(T,fast)+lut[x].sum(-1)+dlut[pad]
+        return np.stack([real,layer,attn],axis=-1)
+    for _ in range(permutations):
+        group=rng.permutation(values)[:n].reshape(-1,16)
+        original=group.reshape(-1,8,2); ordered=np.sort(group,axis=1)
+        paired=np.stack([ordered[:,:8],ordered[:,8:][:,::-1]],axis=-1)
+        assert np.array_equal(np.sort(paired.reshape(-1,16),axis=1),ordered)
+        a,b=load(original),load(paired)
+        assert np.array_equal(a[:,:,0].sum(1),b[:,:,0].sum(1))
+        metrics.append([a.max(1).mean(0),b.max(1).mean(0),a.mean((0,1)),b.mean((0,1))])
+    a,b,c,d=np.mean(metrics,axis=0)
+    return dict(fields=['real_middle_positions','padded_layer_rows','attention_pairs_per_head'],permutations=permutations,groups_per_permutation=n//16,baseline_mean_max=a.tolist(),paired_mean_max=b.tolist(),paired_over_baseline_max=(b/a).tolist(),paired_over_baseline_mean=(d/c).tolist())
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('source', type=Path)
     p.add_argument('--sessions',type=int,default=768); p.add_argument('--fit-docs',type=int,default=2800); a=p.parse_args()
@@ -53,6 +76,7 @@ def main():
         costs=np.asarray(costs,dtype=np.float64); g=len(costs)//8*8; assert g>=8
         busiest=costs[:g].reshape(-1,8,3,3).max(axis=1).mean(axis=0)
         mean=costs.mean(axis=0); result[T]=dict(eligible_crops=len(rows),rank_batches=len(costs),eight_rank_groups=g//8,fields=['real_middle_positions','padded_layer_rows','attention_pairs_per_head'],arms=['fixed','full','half'],mean=mean.tolist(),mean_ratio=(mean/mean[:1]).tolist(),mean_rank_max_ratio=(busiest/busiest[:1]).tolist())
+    result[16384]["within_step_pairing"]=matched_pairing(obs[16384],16384,fast,mid)
     print(json.dumps(dict(sample_sessions=a.sessions,fit_docs=a.fit_docs,vocab=bpe.vocab_size,stages=result)),flush=True)
 
 if __name__=='__main__': main()

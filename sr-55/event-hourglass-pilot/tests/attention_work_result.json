@@ -67,7 +67,37 @@
           1.06921875,
           1.058191196131451
         ]
-      ]
+      ],
+      "within_step_pairing": {
+        "fields": [
+          "real_middle_positions",
+          "padded_layer_rows",
+          "attention_pairs_per_head"
+        ],
+        "permutations": 64,
+        "groups_per_permutation": 40,
+        "baseline_mean_max": [
+          13620.603515625,
+          465165.0,
+          1628786797.2257817
+        ],
+        "paired_mean_max": [
+          12271.337499999996,
+          451659.0,
+          1584693980.897266
+        ],
+        "paired_over_baseline_max": [
+          0.9009393369334052,
+          0.9709651414014382,
+          0.9729290436270625
+        ],
+        "paired_over_baseline_mean": [
+          1.0,
+          1.0000140615411786,
+          1.000000250369571
+        ],
+        "limitations": "Same global crops, not necessarily same gradient: MTP selects top-k locally per rank. No packing or production sampler; 64 reshuffles of same 655 eligible sessions, not independent samples. Random assignment comparator."
+      }
     },
     "32768": {
       "eligible_crops": 387,
