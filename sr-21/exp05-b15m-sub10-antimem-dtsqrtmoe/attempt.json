@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "07385ba78efb6c435a79a91947de9da8cd46d7a828376edbbd621216adcaceac",
+  "status": "staged",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "closest": "sr-21/exp05b-b15m-sub10-ctrl@7149115a",
+  "notes": "[B][15m-sub10] Pure-static Rule-1 compliant 10% subset proxy (sha1(repo_key).hexdigest().endswith(\"0\"): 3,709/48,035 sessions, 215/3,447 repos, ~6-8 epochs in <=900s; ptr_enable=0, dyn_eval=0, test_time_adaptation=false, target_train_wall=795s, budget=1050s). Exact 2-line addition over sr-21/exp05b-b15m-sub10-ctrl: fuses zero-extra-HBM shifted-accumulator Reverse-KL Confidence Penalty (conf_beta_max=0.12, Pereyra et al. 2017) + Logit Z-Loss (z_loss_c=1e-4, Chowdhery et al. 2022) into the 396-CTA SM90 BF16 SMEM CE kernel, annealed linearly to 0.0 over [0.70, 0.76] so 100% of late SWA/BEMA snapshots lie on the unregularized eval objective, followed by folded unseen-repo static temperature calibration. Literature: Muennighoff et al. (2023, Data-Constrained LMs, arXiv:2305.16264); Hernandez et al. (2022, Repeated Data, arXiv:2205.10487); Pereyra et al. (2017, Penalizing Confident Output Distributions, arXiv:1701.06548); Chowdhery et al. (2022, PaLM Z-Loss, arXiv:2204.02311); Block & Zhang (2025, BEMA, arXiv:2508.00180); Karras et al. (2024, Frobenius-Sphere SWA, arXiv:2312.02696); Guo et al. (2017, Calibration of Modern NNs, ICML); Dai et al. (2024, DeepSeekMoE)."
+}
