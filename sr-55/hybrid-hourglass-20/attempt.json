@@ -1,0 +1,22 @@
+{
+  "status": "preflight",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "seed": 0,
+  "submission_sha256": "2ac5c0e3c26bce7624171fd8adfeaee101fba6266e961dc69cd8f73b71588880",
+  "builds_on": [
+    "sr-69/merge-1@bd7d6f97",
+    "sr-69/exp01-hybrid-1h@221e792d",
+    "sr-55/hourglass-pointer-24@319bb0f",
+    "sr-45/scaled-pointer-stack@c63d73f"
+  ],
+  "literature": "6e443d1",
+  "target_train_wall": 6400,
+  "backbone_params_at_32768_vocab": 360866049,
+  "architecture": "20 hybrid Copy-GAU+SwiGLU blocks: 5 full rate / 10 document-local stride four / 5 full rate; 1024 hidden, MLP 2048. Full-token pointer + rendered-copy calibration.",
+  "schedule": "16K x 16, 32K x 8, 32K x 8. Parent final batch 16 reduced for activation headroom; main CE chunk 4096.",
+  "timing": "6400s is a trainer wall target, not leaderboard time. Default 9000s total allowance, no long-run request.",
+  "comparison": "Scale and time pilot, not a controlled ablation. Dense vs stride-four must be compared at the same depth, seed, and clock before attributing a quality gain.",
+  "notes": "Only the nine Python files go to the judge. CPU tests are not GPU fit, throughput or BPB measurements."
+}
