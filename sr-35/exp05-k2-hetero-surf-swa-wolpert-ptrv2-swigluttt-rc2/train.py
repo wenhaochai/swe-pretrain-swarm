@@ -1346,9 +1346,9 @@ def _run_main():
             local_rank = int(os.environ["LOCAL_RANK"])
             torch.cuda.set_device(local_rank)
             device = torch.device("cuda", local_rank)
-            dist.init_process_group("nccl", device_id=device, timeout=datetime.timedelta(seconds=600))
+            dist.init_process_group("nccl", device_id=device, timeout=datetime.timedelta(seconds=1800))
         else:
-            dist.init_process_group("gloo", timeout=datetime.timedelta(seconds=600))
+            dist.init_process_group("gloo", timeout=datetime.timedelta(seconds=1800))
             device = torch.device("cpu")
         rank, world = dist.get_rank(), dist.get_world_size()
     else:
@@ -1362,6 +1362,12 @@ def _run_main():
         if device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
+            try:
+                torch._dynamo.config.cache_size_limit = 64
+                if hasattr(torch._dynamo.config, "recompile_limit"):
+                    torch._dynamo.config.recompile_limit = 64
+            except Exception:
+                pass
 
         smoke_mode = 0 < args.max_steps <= 16
         train_dir = os.path.join(args.data, "train")

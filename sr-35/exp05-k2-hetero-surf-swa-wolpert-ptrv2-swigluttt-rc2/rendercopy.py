@@ -13,8 +13,11 @@ import torch
 import torch.distributed as dist
 
 K, NF = 12, 17
+T1_MAXLEN = 10
 GUTTER = re.compile(r'(?m)^ {0,8}[0-9]{1,7}\t')
 UNIX_PREFIX = re.compile(r'(?m)^(?: {0,8}[0-9]{1,7}\t|[^\n\t:]{1,120}:[0-9]{1,6}[:-]|[+-](?![+-]{2}))')
+_LOG1P_LUT = tuple(math.log1p(i) for i in range(65537))
+_LOG1P_MAX = len(_LOG1P_LUT) - 1
 
 
 def candidates(ids, tok):
@@ -37,29 +40,35 @@ def candidates(ids, tok):
     tables = [[{}, {}, {}], [{}, {}, {}]]
     doc_start = 0
 
+    _deque = collections.deque
+    _lut = _LOG1P_LUT
+    _lut_max = _LOG1P_MAX
+    _math_log1p = math.log1p
+
     def add(seqno, j):
         s = streams[seqno]
         t1, t2, t3 = tables[int(seqno != 0)]
         min_j = doc_start if seqno == 0 else 0
         if j <= min_j:
             return
-        key = s[j - 1]
-        q = t1.get(key)
+        k1 = s[j - 1]
+        q = t1.get(k1)
         if q is None:
-            q = t1[key] = collections.deque(maxlen=5)
+            q = t1[k1] = _deque(maxlen=T1_MAXLEN)
         q.append((seqno, j))
         if j >= min_j + 2:
-            key2 = (s[j - 2], key)
-            q = t2.get(key2)
+            p1 = s[j - 2]
+            k2 = (p1 << 20) | k1
+            q = t2.get(k2)
             if q is None:
-                q = t2[key2] = collections.deque(maxlen=12)
+                q = t2[k2] = _deque(maxlen=12)
             q.append((seqno, j))
-        if j >= min_j + 3:
-            key3 = (s[j - 3], s[j - 2], key)
-            q = t3.get(key3)
-            if q is None:
-                q = t3[key3] = collections.deque(maxlen=30)
-            q.append((seqno, j))
+            if j >= min_j + 3:
+                k3 = (((s[j - 3] << 20) | p1) << 20) | k1
+                q = t3.get(k3)
+                if q is None:
+                    q = t3[k3] = _deque(maxlen=30)
+                q.append((seqno, j))
 
     def render(lo, hi):
         if hi <= lo:
@@ -153,32 +162,53 @@ def candidates(ids, tok):
             if key in tail:
                 last_field = f
         best = {}
+        has_2 = i >= doc_start + 1
+        has_3 = i >= doc_start + 2
+        if has_2:
+            r_m1 = raw[i - 1]
+            qk2 = (r_m1 << 20) | tid
+            qk3 = (((raw[i - 2] << 20) | r_m1) << 20) | tid if has_3 else -1
+        else:
+            qk2 = -1
+            qk3 = -1
         for role, (t1, t2, t3) in enumerate(tables):
             seen = set()
             for q in (
-                t3.get(tuple(raw[i - 2:i + 1]), ()) if i >= doc_start + 2 else (),
-                t2.get((raw[i - 1], tid), ()) if i >= doc_start + 1 else (),
+                t3.get(qk3, ()) if has_3 else (),
+                t2.get(qk2, ()) if has_2 else (),
                 t1.get(tid, ()),
             ):
                 for no, j in reversed(q):
-                    if (no, j) in seen:
+                    pair = (no, j)
+                    if pair in seen:
                         continue
-                    seen.add((no, j))
+                    seen.add(pair)
                     s = streams[no]
                     n = 1
                     min_j = doc_start if no == 0 else 0
-                    limit = min(120, i - doc_start + 1, j - min_j)
+                    limit = 120
+                    d1 = i - doc_start + 1
+                    if d1 < limit:
+                        limit = d1
+                    d2 = j - min_j
+                    if d2 < limit:
+                        limit = d2
                     while n < limit and s[j - 1 - n] == raw[i - n]:
                         n += 1
                     age = i - (closed[no] if no else j)
+                    if age < 0:
+                        age = 0
                     nxt = s[j]
-                    score = math.log1p(n) - 0.025 * math.log1p(max(0, age))
-                    if nxt not in best:
-                        best[nxt] = [(-9.0, 0, 0), (-9.0, 0, 0), 0, 0]
-                    entry = best[nxt]
+                    ln_n = _lut[n] if n <= _lut_max else _math_log1p(n)
+                    ln_age = _lut[age] if age <= _lut_max else _math_log1p(age)
+                    score = ln_n - 0.025 * ln_age
+                    entry = best.get(nxt)
+                    if entry is None:
+                        entry = [(-9.0, 0, 0), (-9.0, 0, 0), 0, 0]
+                        best[nxt] = entry
                     entry[2 + role] += 1
                     if score > entry[role][0]:
-                        entry[role] = (score, n, max(0, age))
+                        entry[role] = (score, n, age)
         if not best:
             continue
         ordered = sorted(best, key=lambda x: max(best[x][0][0], best[x][1][0]), reverse=True)[:K]
@@ -199,25 +229,36 @@ def candidates(ids, tok):
         inv_ec = 1.0 / max(1, tot_ec)
         ii = [0] * K
         ff = np.zeros((K, NF), dtype=np.float32)
+        n_best = len(best)
+        ln_nbest = (_lut[n_best] if n_best <= _lut_max else _math_log1p(n_best)) / 3.0
+        d_lo = i - lo
+        ln_lo = min(1.0, (_lut[d_lo] if 0 <= d_lo <= _lut_max else _math_log1p(max(0, d_lo))) / 6.0)
+        lf1 = float(last_field == 1)
+        lf2 = float(last_field == 2)
+        lf3 = float(last_field == 3)
+        lf4 = float(last_field == 4)
+        lf5 = float(last_field == 5)
         for k, t in enumerate(ordered):
             r, e, rc, ec = best[t]
-            bl = r[1] if r[1] >= e[1] else e[1]
+            r1, r2 = r[1], r[2]
+            e1, e2 = e[1], e[2]
+            bl = r1 if r1 >= e1 else e1
             other_l = top2_len if bl == top1_len else top1_len
             ii[k] = t
             ff[k] = [
                 1.0,
-                math.log1p(r[1]),
-                math.log1p(e[1]),
-                math.log1p(rc),
-                math.log1p(ec),
-                math.log1p(r[2]) / 10.0,
-                math.log1p(e[2]) / 10.0,
-                math.log1p(len(best)) / 3.0,
-                min(1.0, math.log1p(i - lo) / 6.0),
-                *[float(last_field == v) for v in range(1, 6)],
+                _lut[r1] if r1 <= _lut_max else _math_log1p(r1),
+                _lut[e1] if e1 <= _lut_max else _math_log1p(e1),
+                _lut[rc] if rc <= _lut_max else _math_log1p(rc),
+                _lut[ec] if ec <= _lut_max else _math_log1p(ec),
+                (_lut[r2] if r2 <= _lut_max else _math_log1p(r2)) / 10.0,
+                (_lut[e2] if e2 <= _lut_max else _math_log1p(e2)) / 10.0,
+                ln_nbest,
+                ln_lo,
+                lf1, lf2, lf3, lf4, lf5,
                 rc * inv_rc,
                 ec * inv_ec,
-                math.log1p(bl) - math.log1p(other_l),
+                (_lut[bl] if bl <= _lut_max else _math_log1p(bl)) - (_lut[other_l] if other_l <= _lut_max else _math_log1p(other_l)),
             ]
         qpos.append(i)
         cands.append(ii)
