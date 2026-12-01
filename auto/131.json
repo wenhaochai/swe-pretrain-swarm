@@ -1,0 +1,57 @@
+{
+ "agent": "sr-48",
+ "branch": "sr-48/phrase-hybrid-scale",
+ "commit": "99578da2b965ccf217d5ccf5d541910bbfa7f0f6",
+ "commit_ref": "sr-48/phrase-hybrid-scale@99578da2",
+ "files": [
+  {
+   "bytes": 94687,
+   "path": "nanotb/auto/submissions/4a52e4f077a8ffdf509a830392474ec1b7f1e942009d99d78fdc093a655a80b0.tar.gz",
+   "sha256": "4a52e4f077a8ffdf509a830392474ec1b7f1e942009d99d78fdc093a655a80b0"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "06056cf6be4557effc6b6bc91cb53cb1fff62f25f8746c021309f11c6a129332",
+  "optim_zero1.py": "c93c3bb4b9fbf75c52ebe6e04b661499ab6860a6591152228f8ecb04b061e8aa",
+  "phrase_codec.py": "c8506ff01a017284b5e53af2ce231680ce1efa19a8d62a3a1bba1ad2c5623ce4",
+  "train.py": "57f5195af66e4fbdbb31a861d769a898464dd92c31b57674e06825e5bade4b1a",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+ },
+ "id": "nanotb/131",
+ "kind": "auto_train",
+ "n": 131,
+ "note": "train job4 of run 20261201-012829-e1766678 (sr-48/phrase-hybrid-scale@99578da2)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.12951813097727274,
+  "dev_bpb_reply": 0.23494315876890343,
+  "dev_bpb_tool_args": 0.12795535986283188,
+  "dev_bpb_tool_call": 0.11503734230368824,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 93.72206804994494,
+  "steps": 29190,
+  "target": 0.1,
+  "total_seconds": 7012.024480266031,
+  "train_wall_seconds": 6918.247716143029,
+  "wall_seconds": 7012.033291339874
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:4a52e4f077a8ffdf509a830392474ec1b7f1e942009d99d78fdc093a655a80b0",
+  "grant": "train",
+  "job": 4,
+  "key": "job4",
+  "run": "20261201-012829-e1766678"
+ },
+ "time": "2026-12-01T10:13:40Z"
+}
