@@ -1,0 +1,1723 @@
+
+
+
+{
+  "rows": [
+    {
+      "seed": 56,
+      "docs": 24,
+      "source_retokenized": 1469950,
+      "source_arg": 170654,
+      "bin_counts": [
+        [
+          24,
+          24
+        ],
+        [
+          24,
+          24
+        ],
+        [
+          24,
+          24
+        ],
+        [
+          24,
+          24
+        ]
+      ],
+      "replicates": [
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 182221,
+            "unique": 124332,
+            "deep": 96007,
+            "padding": 158769,
+            "warm": 296,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 174344,
+            "unique": 108630,
+            "deep": 96544,
+            "padding": 129757,
+            "warm": 201,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 196507,
+            "unique": 131400,
+            "deep": 101530,
+            "padding": 129082,
+            "warm": 206,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 186036,
+            "unique": 105955,
+            "deep": 106789,
+            "padding": 90070,
+            "warm": 78,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 186676,
+            "unique": 121911,
+            "deep": 92343,
+            "padding": 163291,
+            "warm": 168,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 192778,
+            "unique": 124824,
+            "deep": 111545,
+            "padding": 138561,
+            "warm": 78,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 183439,
+            "unique": 129317,
+            "deep": 107612,
+            "padding": 125752,
+            "warm": 107,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 169468,
+            "unique": 99884,
+            "deep": 81366,
+            "padding": 176264,
+            "warm": 281,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 216177,
+            "unique": 128846,
+            "deep": 118266,
+            "padding": 123753,
+            "warm": 340,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 186203,
+            "unique": 116094,
+            "deep": 104953,
+            "padding": 121566,
+            "warm": 203,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 179396,
+            "unique": 112836,
+            "deep": 104244,
+            "padding": 148825,
+            "warm": 162,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 190707,
+            "unique": 125278,
+            "deep": 107539,
+            "padding": 137955,
+            "warm": 321,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 178898,
+            "unique": 111887,
+            "deep": 100143,
+            "padding": 147041,
+            "warm": 79,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 188612,
+            "unique": 119649,
+            "deep": 97965,
+            "padding": 121652,
+            "warm": 321,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 185172,
+            "unique": 115558,
+            "deep": 99601,
+            "padding": 154252,
+            "warm": 365,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 197825,
+            "unique": 128673,
+            "deep": 106762,
+            "padding": 139094,
+            "warm": 206,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 198319,
+            "unique": 123019,
+            "deep": 104249,
+            "padding": 163877,
+            "warm": 365,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 187203,
+            "unique": 120814,
+            "deep": 99572,
+            "padding": 132572,
+            "warm": 120,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 175289,
+            "unique": 108777,
+            "deep": 95534,
+            "padding": 177708,
+            "warm": 235,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 186415,
+            "unique": 117712,
+            "deep": 101269,
+            "padding": 141371,
+            "warm": 120,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 187854,
+            "unique": 119948,
+            "deep": 103294,
+            "padding": 185487,
+            "warm": 251,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 186248,
+            "unique": 120928,
+            "deep": 92803,
+            "padding": 148668,
+            "warm": 330,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 192290,
+            "unique": 119502,
+            "deep": 101313,
+            "padding": 156968,
+            "warm": 281,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 193235,
+            "unique": 118978,
+            "deep": 100850,
+            "padding": 117409,
+            "warm": 409,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 182044,
+            "unique": 117589,
+            "deep": 93032,
+            "padding": 181910,
+            "warm": 365,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 184853,
+            "unique": 127487,
+            "deep": 103810,
+            "padding": 151512,
+            "warm": 73,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 178219,
+            "unique": 106785,
+            "deep": 90467,
+            "padding": 214332,
+            "warm": 252,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 176378,
+            "unique": 115606,
+            "deep": 97777,
+            "padding": 141548,
+            "warm": 79,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 170645,
+            "unique": 122712,
+            "deep": 91303,
+            "padding": 182396,
+            "warm": 113,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 183599,
+            "unique": 116913,
+            "deep": 102893,
+            "padding": 154949,
+            "warm": 195,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 175453,
+            "unique": 118175,
+            "deep": 87998,
+            "padding": 164497,
+            "warm": 243,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 205800,
+            "unique": 106207,
+            "deep": 0,
+            "padding": 0,
+            "warm": 854,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 185586,
+            "unique": 115743,
+            "deep": 99872,
+            "padding": 157884,
+            "warm": 292,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ]
+      ]
+    },
+    {
+      "seed": 57,
+      "docs": 24,
+      "source_retokenized": 1266818,
+      "source_arg": 131471,
+      "bin_counts": [
+        [
+          24,
+          23
+        ],
+        [
+          24,
+          23
+        ],
+        [
+          24,
+          23
+        ],
+        [
+          24,
+          23
+        ]
+      ],
+      "replicates": [
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 150046,
+            "unique": 94302,
+            "deep": 86697,
+            "padding": 142585,
+            "warm": 0,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 161265,
+            "unique": 116529,
+            "deep": 97800,
+            "padding": 90162,
+            "warm": 104,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 146310,
+            "unique": 90858,
+            "deep": 86724,
+            "padding": 184288,
+            "warm": 305,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 146583,
+            "unique": 90868,
+            "deep": 86674,
+            "padding": 172372,
+            "warm": 0,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 157151,
+            "unique": 95636,
+            "deep": 95815,
+            "padding": 182432,
+            "warm": 104,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 165861,
+            "unique": 101839,
+            "deep": 94928,
+            "padding": 159048,
+            "warm": 201,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 159836,
+            "unique": 101952,
+            "deep": 93764,
+            "padding": 141417,
+            "warm": 201,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 168348,
+            "unique": 104442,
+            "deep": 95857,
+            "padding": 128210,
+            "warm": 183,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 142424,
+            "unique": 92523,
+            "deep": 81091,
+            "padding": 175002,
+            "warm": 79,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 153528,
+            "unique": 96134,
+            "deep": 91680,
+            "padding": 163762,
+            "warm": 122,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 139095,
+            "unique": 91612,
+            "deep": 80985,
+            "padding": 118090,
+            "warm": 79,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 155553,
+            "unique": 100243,
+            "deep": 91870,
+            "padding": 156424,
+            "warm": 0,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 153510,
+            "unique": 102810,
+            "deep": 86092,
+            "padding": 137182,
+            "warm": 201,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 158311,
+            "unique": 103301,
+            "deep": 87496,
+            "padding": 121688,
+            "warm": 305,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 147449,
+            "unique": 98749,
+            "deep": 83320,
+            "padding": 126637,
+            "warm": 122,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 155980,
+            "unique": 105722,
+            "deep": 91151,
+            "padding": 162997,
+            "warm": 122,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 150730,
+            "unique": 95532,
+            "deep": 88091,
+            "padding": 164866,
+            "warm": 104,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 156319,
+            "unique": 95410,
+            "deep": 95724,
+            "padding": 162925,
+            "warm": 0,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 158237,
+            "unique": 100138,
+            "deep": 87258,
+            "padding": 173149,
+            "warm": 305,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 161730,
+            "unique": 104828,
+            "deep": 102720,
+            "padding": 131747,
+            "warm": 122,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 161095,
+            "unique": 99504,
+            "deep": 100604,
+            "padding": 90658,
+            "warm": 0,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 155122,
+            "unique": 102713,
+            "deep": 91888,
+            "padding": 138210,
+            "warm": 122,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 150781,
+            "unique": 91810,
+            "deep": 88286,
+            "padding": 139674,
+            "warm": 226,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 163482,
+            "unique": 97108,
+            "deep": 91577,
+            "padding": 167993,
+            "warm": 183,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 178776,
+            "unique": 110908,
+            "deep": 105950,
+            "padding": 99119,
+            "warm": 305,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 154685,
+            "unique": 90368,
+            "deep": 89605,
+            "padding": 145664,
+            "warm": 305,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 167485,
+            "unique": 103266,
+            "deep": 97631,
+            "padding": 166951,
+            "warm": 201,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 160582,
+            "unique": 97303,
+            "deep": 91636,
+            "padding": 165096,
+            "warm": 104,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 166421,
+            "unique": 102052,
+            "deep": 97761,
+            "padding": 127244,
+            "warm": 104,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 160262,
+            "unique": 102168,
+            "deep": 93412,
+            "padding": 136338,
+            "warm": 201,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 146814,
+            "unique": 90127,
+            "deep": 83780,
+            "padding": 170582,
+            "warm": 0,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ],
+        [
+          {
+            "T": 16384,
+            "exposure": 1572864,
+            "occ": 153343,
+            "unique": 76660,
+            "deep": 0,
+            "padding": 30276,
+            "warm": 555,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          },
+          {
+            "T": 32768,
+            "exposure": 1572864,
+            "occ": 155418,
+            "unique": 104667,
+            "deep": 96504,
+            "padding": 130053,
+            "warm": 122,
+            "boundary": 0,
+            "judge_only": 0,
+            "train_only": 0
+          }
+        ]
+      ]
+    }
+  ]
+}
