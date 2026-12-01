@@ -298,5 +298,40 @@
         0.61646
       ]
     ]
+  },
+  "detached_value_private_cast_edge": {
+    "test": "tests/private_cast_edge.py",
+    "scope": "Isolated checkpointed CE forward/backward, synthetic CPU 513x64, V32768, 3 chunks. BF16 value valid for one forward/backward only. No whole step, DDP, H100 or dev measurement.",
+    "matched_head_grads": 2097152,
+    "loss": 10.86463737487793,
+    "reference_seconds": [
+      [
+        0.50293,
+        0.501634,
+        0.489807,
+        0.497134
+      ],
+      [
+        0.49517,
+        0.483695,
+        0.48385,
+        0.504125
+      ]
+    ],
+    "edge_seconds": [
+      [
+        0.497075,
+        0.478286,
+        0.480619,
+        0.487462
+      ],
+      [
+        0.478959,
+        0.502258,
+        0.484338,
+        0.477736
+      ]
+    ],
+    "negative_control": "Naive shared differentiable cast mismatches head gradients in both runs."
   }
 }
