@@ -1,0 +1,83 @@
+{
+  "stats": {
+    "seed": 0,
+    "steps": 64,
+    "input_tokens": 32768,
+    "swa_steps": [
+      52,
+      56,
+      59,
+      63,
+      64
+    ],
+    "setup_s": 2.9804006700014725,
+    "planned_loop_s": 3237.0195993299985,
+    "clock_s": 1.145776756991836,
+    "trainer_elapsed_s": 4.143520252000599,
+    "parameters": 246656,
+    "world": 2
+  },
+  "gate_norms": [
+    0.13672399520874023,
+    0.17484533786773682
+  ],
+  "sessions": 3,
+  "argument_bytes": 19748,
+  "causal": {
+    "ok": true,
+    "max_diff": 0.0,
+    "tol": 0.001,
+    "seed": 2206643957,
+    "checks": [
+      {
+        "T": 128,
+        "p": 76,
+        "max_diff": 0.0
+      },
+      {
+        "T": 128,
+        "p": 80,
+        "max_diff": 0.0
+      },
+      {
+        "T": 128,
+        "p": 87,
+        "max_diff": 0.0
+      },
+      {
+        "T": 128,
+        "p": 119,
+        "max_diff": 0.0
+      },
+      {
+        "T": 65,
+        "p": 49,
+        "max_diff": 0.0
+      },
+      {
+        "T": 65,
+        "p": 39,
+        "max_diff": 0.0
+      },
+      {
+        "T": 65,
+        "p": 39,
+        "max_diff": 0.0
+      },
+      {
+        "T": 65,
+        "p": 44,
+        "max_diff": 0.0
+      }
+    ]
+  },
+  "stateless": {
+    "ok": true,
+    "max_diff": 0.0,
+    "tol": 0.001,
+    "skipped": false,
+    "T": 127
+  },
+  "roundtrip": true,
+  "offsets": true
+}

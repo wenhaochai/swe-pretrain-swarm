@@ -1,0 +1,19 @@
+{
+  "status": "prepared-not-submitted",
+  "group": "A",
+  "setup": "60m",
+  "issue": "f88ebb6",
+  "control": "sr-52/qwen60-parallel@f36a0ec",
+  "screen": "sr-49/qwen-head-gate@3fa7cee",
+  "submission_sha256": "cd27032624db71fe068429f80fc1a4fda84953027b2d10dd1f0f247e90c6b35e",
+  "archive_bytes": 11156,
+  "target_total_seconds": 3600,
+  "worker_cutoff_seconds": 3240,
+  "budget_declared": false,
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "notes": "Stage only; measure 15m short-run end-to-end timing before using the 60m reserve. Compared with the one-hour control, only model.py changes. Reduced two-rank CPU trainer and stateless judge worker passed. Pack recipe/ only: no trained checkpoint, fitted tokenizer, panel or derived arrays."
+}
