@@ -44,5 +44,27 @@
     ],
     "checkpoint_reload": "passed; finite [1,16,128256], Unicode roundtrip, exact 5-token prefix and replay"
   },
-  "limitations": "No CUDA performance or equality result. CPU did not exercise Triton attention, NCCL, production dimensions, or the full scoring pass."
+  "limitations": "No CUDA performance or equality result. CPU did not exercise Triton attention, NCCL, production dimensions, or the full scoring pass.",
+  "cpu_distributed_replay": {
+    "protocol": "tests/replay.py; 34 real train-only updates each at world=2 Gloo. Mixed ABBA vs reference-only with unchanged labels; identical rank-local batches and seed. Recomputed timer estimates from 16 non-warmup rows per arm. Synthetic smoke shape, real training tokens; speed not an H100 result. No payload changes.",
+    "measurements": {
+      "world_size": 2,
+      "updates": 34,
+      "losses_exact": true,
+      "first_loss": 12.321186065673828,
+      "last_loss": 12.165066719055176,
+      "final_tensors_exact": 337,
+      "final_elements": 8448256,
+      "complete_cycles": 2,
+      "timed_steps_per_arm": 16,
+      "mixed_steps_per_second": {
+        "reference": 2.2682708242393548,
+        "ordered": 2.2607343748736235
+      },
+      "control_same_operator_by_label": {
+        "reference": 2.2635456038235495,
+        "ordered": 2.2553624707552826
+      }
+    }
+  }
 }
