@@ -1,0 +1,9 @@
+{
+  "status": "cpu-diagnostic",
+  "issue": "aad3d32",
+  "builds_on": "sr-49/read-conditioned-gate@3cc512ee",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "notes": "Two D128/T256 fits from scratch, constrain per-token mean attention gain to one. Primary endpoint centered minus unconstrained argument BPB on 24 held TRAIN repos. No official GPU submission."
+}
