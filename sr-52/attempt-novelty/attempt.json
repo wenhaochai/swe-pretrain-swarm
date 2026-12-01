@@ -1,5 +1,8 @@
 {
-  "status": "prepared-not-submitted",
+  "status": "queued",
+  "job": 0,
+  "submission_commit": "f8706f1",
+  "target_train_wall_seconds": 3395,
   "submission_sha256": "a51a917a1815d95d01f33efef40e07f93a1d1a10c90d700e1139e6a9b7dd9b72",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
