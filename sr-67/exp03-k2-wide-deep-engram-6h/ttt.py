@@ -353,93 +353,101 @@ def run_last_mlp_ttt(
     base_wh = model.lm_head.weight.detach().float()
 
     h_static = None
-    if return_static_h and eta_mlp > 0.0:
-        with torch.no_grad():
-            g0 = F.linear(h_mlp, base_wg.to(dt))
-            u0 = F.linear(h_mlp, base_wu.to(dt))
-            o0 = F.linear((F.silu(g0.float()) * u0.float()).to(dt), base_wd.to(dt))
-            x0_out = x_mid + F.rms_norm(o0.float(), (D,), weight=post_ln, eps=eps).to(dt)
-            h_static = F.rms_norm(x0_out.float(), (D,), weight=final_ln, eps=eps).to(dt)
-            if e_sum is not None:
-                h_static = model._apply_engram_late(h_static, e_sum, dt)
+    prev_tf32 = bool(torch.backends.cuda.matmul.allow_tf32) if dev.type == "cuda" else False
+    if dev.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        if return_static_h and eta_mlp > 0.0:
+            with torch.no_grad():
+                hm_f = h_mlp.float()
+                g0 = F.linear(hm_f, base_wg)
+                u0 = F.linear(hm_f, base_wu)
+                o0 = F.linear(F.silu(g0) * u0, base_wd)
+                x0_out = x_mid.float() + F.rms_norm(o0, (D,), weight=post_ln, eps=eps)
+                h_static = F.rms_norm(x0_out, (D,), weight=final_ln, eps=eps).to(dt)
+                if e_sum is not None:
+                    h_static = model._apply_engram_late(h_static, e_sum, dt)
 
-    p_wg = base_wg.clone().requires_grad_(eta_mlp > 0.0)
-    p_wu = base_wu.clone().requires_grad_(eta_mlp > 0.0)
-    p_wd = base_wd.clone().requires_grad_(eta_mlp > 0.0)
-    p_wh = base_wh.clone().requires_grad_(eta_head > 0.0)
+        p_wg = base_wg.clone().requires_grad_(eta_mlp > 0.0)
+        p_wu = base_wu.clone().requires_grad_(eta_mlp > 0.0)
+        p_wd = base_wd.clone().requires_grad_(eta_mlp > 0.0)
+        p_wh = base_wh.clone().requires_grad_(eta_head > 0.0)
 
-    cur_params = [p_wg, p_wu, p_wd, p_wh]
-    base_params = [base_wg, base_wu, base_wd, base_wh]
-    p0_norms = [max(1e-8, float(p.norm().item())) for p in base_params]
-    p0_rms = [pn / math.sqrt(float(p.numel())) for pn, p in zip(p0_norms, base_params)]
-    g_refs = [
-        float(gmap.get(f"l{li}.w_gate", 1e-4)),
-        float(gmap.get(f"l{li}.w_up", 1e-4)),
-        float(gmap.get(f"l{li}.w_down", 1e-4)),
-        float(gmap.get("lm_head", 1e-4)),
-    ]
-    etas = [eta_mlp, eta_mlp, eta_mlp, eta_head]
+        cur_params = [p_wg, p_wu, p_wd, p_wh]
+        base_params = [base_wg, base_wu, base_wd, base_wh]
+        p0_norms = [max(1e-8, float(p.norm().item())) for p in base_params]
+        p0_rms = [pn / math.sqrt(float(p.numel())) for pn, p in zip(p0_norms, base_params)]
+        g_refs = [
+            float(gmap.get(f"l{li}.w_gate", 1e-4)),
+            float(gmap.get(f"l{li}.w_up", 1e-4)),
+            float(gmap.get(f"l{li}.w_down", 1e-4)),
+            float(gmap.get("lm_head", 1e-4)),
+        ]
+        etas = [eta_mlp, eta_mlp, eta_mlp, eta_head]
 
-    sched = precompute_causal_chunks(
-        ids_list, w_np, reset_np, chunk_max,
-        flush_ids=(flush_ids if use_flush else None), min_flush=min_flush,
-    )
-    out_h = torch.empty((T, D), dtype=dt, device=dev)
-    out_logits = torch.empty((T, V), dtype=torch.float32, device=dev)
+        sched = precompute_causal_chunks(
+            ids_list, w_np, reset_np, chunk_max,
+            flush_ids=(flush_ids if use_flush else None), min_flush=min_flush,
+        )
+        out_h = torch.empty((T, D), dtype=dt, device=dev)
+        out_logits = torch.empty((T, V), dtype=torch.float32, device=dev)
 
-    for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
-        xm_c = x_mid[a:b]
-        hm_c = h_mlp[a:b]
-        need_grad = (b < T) and do_upd and ((eta_mlp > 0.0) or (eta_head > 0.0)) and (not has_rst or rst_pos < (b - a))
-        with torch.set_grad_enabled(need_grad):
-            g_c = F.linear(hm_c, p_wg.to(dt))
-            u_c = F.linear(hm_c, p_wu.to(dt))
-            act = (F.silu(g_c.float()) * u_c.float()).to(dt)
-            o_mlp = F.linear(act, p_wd.to(dt))
-            x_out = xm_c + F.rms_norm(o_mlp.float(), (D,), weight=post_ln, eps=eps).to(dt)
-            h_out = F.rms_norm(x_out.float(), (D,), weight=final_ln, eps=eps).to(dt)
-            if e_sum is not None:
-                h_out = model._apply_engram_late(h_out, e_sum[a:b], dt)
-            logits_c = F.linear(h_out.float(), p_wh)
+        for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
+            xm_c = x_mid[a:b].float()
+            hm_c = h_mlp[a:b].float()
+            need_grad = (b < T) and do_upd and ((eta_mlp > 0.0) or (eta_head > 0.0)) and (not has_rst or rst_pos < (b - a))
+            with torch.set_grad_enabled(need_grad):
+                g_c = F.linear(hm_c, p_wg)
+                u_c = F.linear(hm_c, p_wu)
+                act = F.silu(g_c) * u_c
+                o_mlp = F.linear(act, p_wd)
+                x_out = xm_c + F.rms_norm(o_mlp, (D,), weight=post_ln, eps=eps)
+                h_out_f = F.rms_norm(x_out, (D,), weight=final_ln, eps=eps)
+                if e_sum is not None:
+                    h_out_f = model._apply_engram_late(h_out_f.to(dt), e_sum[a:b], dt).float()
+                logits_c = F.linear(h_out_f, p_wh)
 
-            out_h[a:b] = h_out.detach()
-            out_logits[a:b] = logits_c.detach()
+                out_h[a:b] = h_out_f.detach().to(dt)
+                out_logits[a:b] = logits_c.detach()
 
-            if b < T:
-                if has_rst:
-                    _reset_params_to_base(cur_params, base_params)
-                    # If tokens exist strictly after reset inside this chunk, compute post-reset loss from base weights
-                    if do_upd and rst_pos < (b - a) and ((eta_mlp > 0.0) or (eta_head > 0.0)):
-                        xm_p = x_mid[a + rst_pos : b]
-                        hm_p = h_mlp[a + rst_pos : b]
-                        g_p = F.linear(hm_p, p_wg.to(dt))
-                        u_p = F.linear(hm_p, p_wu.to(dt))
-                        act_p = (F.silu(g_p.float()) * u_p.float()).to(dt)
-                        o_p = F.linear(act_p, p_wd.to(dt))
-                        x_p = xm_p + F.rms_norm(o_p.float(), (D,), weight=post_ln, eps=eps).to(dt)
-                        h_p = F.rms_norm(x_p.float(), (D,), weight=final_ln, eps=eps).to(dt)
-                        if e_sum is not None:
-                            h_p = model._apply_engram_late(h_p, e_sum[a + rst_pos : b], dt)
-                        lg_p = F.linear(h_p.float(), p_wh)
-                        tgt_p = ids_1d[a + rst_pos + 1 : b + 1]
-                        wc_p = w_tgt[a + rst_pos + 1 : b + 1]
-                        denom_w = wc_p.sum().clamp_min(min_w_denom)
-                        loss = (F.cross_entropy(lg_p, tgt_p, reduction="none") * wc_p).sum() / denom_w
+                if b < T:
+                    if has_rst:
+                        _reset_params_to_base(cur_params, base_params)
+                        # If tokens exist strictly after reset inside this chunk, compute post-reset loss from base weights
+                        if do_upd and rst_pos < (b - a) and ((eta_mlp > 0.0) or (eta_head > 0.0)):
+                            xm_p = x_mid[a + rst_pos : b].float()
+                            hm_p = h_mlp[a + rst_pos : b].float()
+                            g_p = F.linear(hm_p, p_wg)
+                            u_p = F.linear(hm_p, p_wu)
+                            act_p = F.silu(g_p) * u_p
+                            o_p = F.linear(act_p, p_wd)
+                            x_p = xm_p + F.rms_norm(o_p, (D,), weight=post_ln, eps=eps)
+                            h_p_f = F.rms_norm(x_p, (D,), weight=final_ln, eps=eps)
+                            if e_sum is not None:
+                                h_p_f = model._apply_engram_late(h_p_f.to(dt), e_sum[a + rst_pos : b], dt).float()
+                            lg_p = F.linear(h_p_f, p_wh)
+                            tgt_p = ids_1d[a + rst_pos + 1 : b + 1]
+                            wc_p = w_tgt[a + rst_pos + 1 : b + 1]
+                            denom_w = wc_p.sum().clamp_min(min_w_denom)
+                            loss = (F.cross_entropy(lg_p, tgt_p, reduction="none") * wc_p).sum() / denom_w
+                            loss.backward()
+                            _apply_trust_region_step(
+                                cur_params, base_params, p0_norms, p0_rms, g_refs, etas,
+                                lam, max_drift, eff_gate, head_row_scale=head_row_scale,
+                            )
+                    elif need_grad:
+                        tgt_c = ids_1d[a + 1 : b + 1]
+                        wc = w_tgt[a + 1 : b + 1]
+                        denom_w = wc.sum().clamp_min(max(min_w_denom, 0.25 * (b - a)))
+                        loss = (F.cross_entropy(logits_c, tgt_c, reduction="none") * wc).sum() / denom_w
                         loss.backward()
                         _apply_trust_region_step(
                             cur_params, base_params, p0_norms, p0_rms, g_refs, etas,
                             lam, max_drift, eff_gate, head_row_scale=head_row_scale,
                         )
-                elif need_grad:
-                    tgt_c = ids_1d[a + 1 : b + 1]
-                    wc = w_tgt[a + 1 : b + 1]
-                    denom_w = wc.sum().clamp_min(max(min_w_denom, 0.25 * (b - a)))
-                    loss = (F.cross_entropy(logits_c, tgt_c, reduction="none") * wc).sum() / denom_w
-                    loss.backward()
-                    _apply_trust_region_step(
-                        cur_params, base_params, p0_norms, p0_rms, g_refs, etas,
-                        lam, max_drift, eff_gate, head_row_scale=head_row_scale,
-                    )
+    finally:
+        if dev.type == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
     if return_mid:
         return out_h, out_logits, (h_static if h_static is not None else out_h), h_mid_trunk
     if return_static_h:

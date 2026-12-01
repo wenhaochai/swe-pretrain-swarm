@@ -95,7 +95,7 @@ def eval_holdout_stack(
 
 
 def verify_causal_quick(wrapper, text: str, max_len: int = 2048):
-    """Hardened strict-causality check on a real holdout prefix (tests multi-chunk TTA updates)."""
+    """Hardened strict-causality check: tests BOTH suffix-perturbation AND prefix-truncation (including cut < chunk)."""
     max_len = min(int(max_len), int(wrapper.context))
     ids = wrapper.tokenize(text)[:max_len]
     if len(ids) < 64:
@@ -106,9 +106,17 @@ def verify_causal_quick(wrapper, text: str, max_len: int = 2048):
     V = int(wrapper.members[0].model.c["vocab"]) if hasattr(wrapper, "members") else int(wrapper.model.c["vocab"])
     x2[0, cut:] = (x2[0, cut:] + 137) % max(2, V - 16)
     with torch.no_grad():
-        l1 = F.log_softmax(wrapper.logits(x1)[0, :cut].float(), dim=-1)
+        lg1 = wrapper.logits(x1)[0].float()
+        l1 = F.log_softmax(lg1[:cut], dim=-1)
         l2 = F.log_softmax(wrapper.logits(x2)[0, :cut].float(), dim=-1)
-    return float((l1 - l2).abs().max().item())
+        d_pert = float((l1 - l2).abs().max().item())
+        # Also test strict prefix truncation (short cut < chunk AND mid cut across chunks)
+        short_cut = min(96, cut)
+        l_short = F.log_softmax(wrapper.logits(x1[:, :short_cut])[0].float(), dim=-1)
+        d_short = float((l1[:short_cut] - l_short).abs().max().item())
+        l_mid = F.log_softmax(wrapper.logits(x1[:, :cut])[0].float(), dim=-1)
+        d_mid = float((l1 - l_mid).abs().max().item())
+    return max(d_pert, d_short, d_mid)
 
 
 def calibrate_deep_ttt(
@@ -242,6 +250,9 @@ def calibrate_deep_ttt(
     best_ttt = dict(off_ttt)
     best_dyn = dict(off_dyn)
     best_bpb = bpb_ptr
+    best_dyn_only_name = "off"
+    best_dyn_only = dict(off_dyn)
+    best_dyn_only_bpb = bpb_ptr
     results = []
 
     for name, tcfg, dcfg in cands:
@@ -266,36 +277,68 @@ def calibrate_deep_ttt(
             best_name = name
             best_ttt = dict(tcfg)
             best_dyn = dict(dcfg)
+        if (not bool(tcfg.get("enabled", False))) and bool(dcfg.get("enabled", False)):
+            if bpb_c < best_dyn_only_bpb - 0.00025 and est_extra_s <= max_overhead_s:
+                best_dyn_only_bpb = bpb_c
+                best_dyn_only_name = name
+                best_dyn_only = dict(dcfg)
 
     # Also measure winning TTA WITHOUT pointer for clean paired ablation!
     bpb_ttt_noptr = bpb_static
     is_active = bool(best_ttt.get("enabled", False)) or bool(best_dyn.get("enabled", False))
     if is_active:
-        if pointer is not None:
+        # Strict causal safety verification on rank 0 (with graceful fallback to pure-3TS if combo ever drifts)
+        def _check_causal(t_cfg, d_cfg):
+            cd = 0.0
+            if rank == 0:
+                w_chk = M._M(
+                    model, ctok, device, seq_len,
+                    dyn_cfg=d_cfg, head_fisher=head_fisher,
+                    ttt_cfg=t_cfg, ttt_gref=ttt_gref, pointer=pointer,
+                )
+                cd = verify_causal_quick(w_chk, holdout_texts[0])
+            ct = torch.tensor([cd], dtype=torch.float32, device=device)
+            if use_ddp and world > 1:
+                dist.broadcast(ct, src=0)
+            return float(ct.item())
+
+        c_diff = _check_causal(best_ttt, best_dyn)
+        if c_diff > 1e-4:
+            if bool(best_ttt.get("enabled", False)) and bool(best_dyn_only.get("enabled", False)):
+                c_dyn = _check_causal(off_ttt, best_dyn_only)
+                if c_dyn <= 1e-4:
+                    if rank == 0:
+                        print(
+                            f"[tta_cal] WARNING {best_name} causal_diff={c_diff:.2e} > 1e-4; "
+                            f"gracefully falling back to pure-3TS {best_dyn_only_name} (causal={c_dyn:.2e})!",
+                            flush=True,
+                        )
+                    best_name = f"{best_dyn_only_name}_fallback"
+                    best_ttt = dict(off_ttt)
+                    best_dyn = dict(best_dyn_only)
+                    best_bpb = best_dyn_only_bpb
+                    c_diff = c_dyn
+                else:
+                    if rank == 0:
+                        print(f"[tta_cal] WARNING causal_diff={c_diff:.2e} & dyn={c_dyn:.2e} > 1e-4; disabling TTA!", flush=True)
+                    best_name = "off_causal_guard"
+                    best_ttt = dict(off_ttt)
+                    best_dyn = dict(off_dyn)
+                    best_bpb = bpb_ptr
+                    c_diff = c_dyn
+            else:
+                if rank == 0:
+                    print(f"[tta_cal] WARNING causal_diff={c_diff:.2e} > 1e-4; disabling TTA!", flush=True)
+                best_name = "off_causal_guard"
+                best_ttt = dict(off_ttt)
+                best_dyn = dict(off_dyn)
+                best_bpb = bpb_ptr
+
+        if (bool(best_ttt.get("enabled", False)) or bool(best_dyn.get("enabled", False))) and pointer is not None:
             bpb_ttt_noptr, _, _, _ = eval_holdout_stack(
                 model, ctok, holdout_texts, seq_len, device, rank, world, use_ddp,
                 ttt_cfg=best_ttt, ttt_gref=ttt_gref, dyn_cfg=best_dyn, head_fisher=head_fisher, pointer=None,
             )
-        # Strict causal safety verification on rank 0
-        c_diff = 0.0
-        if rank == 0:
-            w_chk = M._M(
-                model, ctok, device, seq_len,
-                dyn_cfg=best_dyn, head_fisher=head_fisher,
-                ttt_cfg=best_ttt, ttt_gref=ttt_gref, pointer=pointer,
-            )
-            c_diff = verify_causal_quick(w_chk, holdout_texts[0])
-        c_t = torch.tensor([c_diff], dtype=torch.float32, device=device)
-        if use_ddp and world > 1:
-            dist.broadcast(c_t, src=0)
-        c_diff = float(c_t.item())
-        if c_diff > 1e-4:
-            if rank == 0:
-                print(f"[tta_cal] WARNING causal_diff={c_diff:.2e} > 1e-4; disabling TTA!", flush=True)
-            best_name = "off_causal_guard"
-            best_ttt = dict(off_ttt)
-            best_dyn = dict(off_dyn)
-            best_bpb = bpb_ptr
     else:
         c_diff = 0.0
 
