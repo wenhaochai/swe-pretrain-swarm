@@ -1,4 +1,6 @@
 {
+  "submission_sha256": "f4f69234d515a759dd1b9eb66842749bad6c1a89a2b5dfa88dd44f7d77c7a7bb",
+  "job": 0,
   "agent": "sr-06",
   "slug": "exp01-hybrid-paq-ptr-3ts",
   "builds_on": [
