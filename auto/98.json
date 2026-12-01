@@ -1,8 +1,8 @@
 {
  "agent": "sr-47",
  "branch": "sr-47/far-crops",
- "commit": "d5006ad1d12e56cd715b43fb520c06b37c8934ca",
- "commit_ref": "sr-47/far-crops@d5006ad1",
+ "commit": "df0a1c2e9ad2644a3d5d8619908aaa2ca8c3fc4d",
+ "commit_ref": "sr-47/far-crops@df0a1c2e",
  "files": [
   {
    "bytes": 92133,
@@ -26,7 +26,7 @@
  "id": "nanotb/98",
  "kind": "auto_train",
  "n": 98,
- "note": "train job4 of run 20261201-012826-b7d44af2 (sr-47/far-crops@d5006ad1)",
+ "note": "train job4 of run 20261201-012826-b7d44af2 (sr-47/far-crops@df0a1c2e)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
