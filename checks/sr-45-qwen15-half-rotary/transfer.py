@@ -47,13 +47,13 @@ def fit(net,batches,tok,confirm):
     return results
 
 
-def fixture(seed,full,half,windows):
+def fixture(seed,full,half,windows,*,layers=3):
     tok,crops,conf=pilot.dataset(1024,seed=seed,crop_seed=301 if seed==409 else 577,exclude_seed=None if seed==409 else 409)
     sizes=np.array([r[2] for r in conf]);reference='long_context.json' if seed==409 else 'replication.json';assert sizes.tolist()==json.loads((ROOT/'sr-45/half-rotary'/reference).read_text())['bytes']
     batches=[]
     for i,x in enumerate(crops):
         rows,p=windows([x.numpy()],tok,seed+13*i).batch(1,1024);assert torch.equal(torch.from_numpy(rows[0]),x);batches.append((torch.from_numpy(rows),torch.from_numpy(p)))
-    cfg=dict(dim=64,layers=3,heads=4,inter=192,vocab=tok.vocab_size,context=1024);torch.manual_seed(seed);a=full.Net(cfg);torch.manual_seed(seed);b=half.Net(cfg)
+    cfg=dict(dim=64,layers=layers,heads=4,inter=192,vocab=tok.vocab_size,context=1024);torch.manual_seed(seed);a=full.Net(cfg);torch.manual_seed(seed);b=half.Net(cfg)
     assert all(torch.equal(v,b.state_dict()[k]) for k,v in a.state_dict().items())
     return tok,conf,sizes,batches,a,b
 
