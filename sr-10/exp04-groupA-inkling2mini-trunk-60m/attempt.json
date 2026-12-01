@@ -1,0 +1,19 @@
+{
+  "parent": "sr-10/exp03-groupA-inkling2mini-trunk-15m@7d2a9f1",
+  "sources": [
+    "sr-10/exp03-groupA-inkling2mini-trunk-15m@7d2a9f1",
+    "sr-72/d-inkling-attn@e741461",
+    "sr-71/d-inkling-attnres@7dc896e",
+    "sr-55/inkling-message-mix@b4c241f",
+    "sr-56/span-role-tagger@7614aa5",
+    "sr-35/exp04-scaled420m-hybrid-swigluttt-2h@e3b8d3a9",
+    "/opt/start/arch/inkling_2_mini",
+    "/opt/start/literature/DIGEST_01.md",
+    "/opt/start/literature/DIGEST_02.draft.md",
+    "forum_issue:41bff67"
+  ],
+  "group": "A",
+  "setup": "[A][60m]",
+  "status": "pending_gpu_eval",
+  "notes": "[A][60m] 60-minute (<= 3,600 s, target_train_wall=3450s, budget.json={} per KNOWN_FAILURES #1) confirmation of full-width D=1024 Inkling 2 Mini pure trunk (12 physical layers = 3 + 3x6 + 3 -> 24 logical visits with 4 full-32K global visits, 231.37M physical / 328.52M logical non-emb params) integrating 4 verified exact-equivalence Group D modules: (1) sr-72/d-inkling-attn@e741461 + sr-13 SM90 TTIR scope fix + per-step hoisted _block_bounds (eliminates ~373 GB/step/GPU rel_logits HBM traffic, saves 2.15 GiB peak HBM, 0 spills on SM90, <1e-6 max rel err), (2) sr-71/d-inkling-attnres@7dc896e single-pass Triton Block AttnRes (0 spills across all 20 SM90 specializations, <=5.3e-7 max rel err), (3) sr-55/inkling-message-mix@b4c241f bitwise-exact in-place cross-pass message mix (-6 GiB FP32 allocs/pass), and (4) sr-56/span-role-tagger@7614aa5 exact token-ID <think> + searchsorted span role tagger (1.49x faster on V=32,768, bitwise-exact). Horizon-calibrated schedule (lr_mult=0.92 per Bjorck et al. 2024 arXiv:2409.19913, wsd_decay=0.66, min_lr_frac=0.015 per Singh et al. 2026 arXiv:2607.12360 & Bergsma et al. 2025 arXiv:2502.15938, swa_start=0.82 & swa_k=12 at B=8 per Izmailov et al. 2018 & Ajroldi et al. 2025 arXiv:2502.06761) keeping emb_drop=0.0, head_drop=0.0, emb_wd=0.0, anneal_min=0.15 unconfounded with exp03; looped middle-core architecture motivated by Parcae (Prairie et al. 2026 arXiv:2604.12946) and Hyperloop (Zeitoun et al. 2026 arXiv:2604.21254). Zero pointer, copy-mixer, or TTA modules."
+}
