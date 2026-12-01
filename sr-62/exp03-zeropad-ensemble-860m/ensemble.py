@@ -82,10 +82,10 @@ def _static_hidden_and_logits(model, ids_t, rope, eos_id, eot_id):
     lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
     sink_loc = (~dk) | (ids_t == eot_id) if eot_id >= 0 else (~dk)
     h = model.hidden(ids_t, cos, sin, dk, cu, max(1, max_len), log_pos=lp, sink_local=sink_loc)
-    W = model.lm_head.weight.to(h.dtype)
-    logits = torch.empty((T, W.shape[0]), dtype=torch.float32, device=ids_t.device)
+    W_f32 = model.lm_head.weight.detach().float()
+    logits = torch.empty((T, W_f32.shape[0]), dtype=torch.float32, device=ids_t.device)
     for i in range(0, T, 4096):
-        logits[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()
+        logits[i : i + 4096] = torch.mm(h[i : i + 4096].float(), W_f32.t())
     return h, logits
 
 
