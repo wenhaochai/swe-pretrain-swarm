@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "f2fa02cf108ca6b733f44ffe2367ab126862a1a381543ff2d292696119173671",
+  "status": "prepared-not-submitted",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "notes": "Builds on sr-51/fast-surface@ebc242e; literature #e97bb19, #c6042bf, DIGEST_01 sections 0 and 5. One change from parent: after model.reset_parameters, fit directed discounted PPMI on a bounded sample of trunk-eligible in-document adjacent tokens from timed retokenization; initialize rank<=64 private input and head coordinates, each preserving its original block norm. No inference change or persisted count tables. No GPU/peak-memory preflight available, no dev score. Three-step, 0.72M reduced CPU trainer and checkpoint reload, exact train roundtrip, zero future-perturbation and repeat diffs. Does not supersede pending wide-surface job or matched fast-surface control."
+}
