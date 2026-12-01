@@ -1,0 +1,32 @@
+[
+  {
+    "seed": 0,
+    "targets": 1152,
+    "repos": 24,
+    "bits_per_sampled_target": [
+      9.926870936434206,
+      9.915163591952645
+    ],
+    "interval": [
+      -0.02258489396311679,
+      -0.0010673274333031517
+    ],
+    "interpolated_minus_standard": -0.011707344481560966,
+    "interpolated_wins": 15
+  },
+  {
+    "seed": 1,
+    "targets": 1152,
+    "repos": 24,
+    "bits_per_sampled_target": [
+      9.756934018846364,
+      9.757737869701467
+    ],
+    "interval": [
+      -0.008162088359244042,
+      0.009849262596365647
+    ],
+    "interpolated_minus_standard": 0.0008038508551031498,
+    "interpolated_wins": 12
+  }
+]
