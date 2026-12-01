@@ -1,0 +1,16 @@
+--- a/train.py
++++ b/train.py
+@@ -3108,8 +3108,11 @@
+                     w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
+                     w2_sum = w2_sel.sum()
+                 if lam3_cur > 0.0 and N_loc >= 3:
+-                    valid3 = valid[:-2] & valid[1:-1] & valid[2:]
+-                    w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
++                    if idx2 is not None:
++                        w3_cand = w2_cand[1:] * valid[:-2].to(torch.float32)
++                    else:
++                        valid3 = valid[:-2] & valid[1:-1] & valid[2:]
++                        w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
+                     k3 = min(mtp_cap, N_loc - 2)
+                     w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
+                     w3_sum = w3_sel.sum()

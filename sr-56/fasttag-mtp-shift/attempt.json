@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Builds-on: sr-56/fasttag-900@ce8d0e0b and sr-56/fasttag-mtp-occupancy@c2f1b69d. Unsubmitted CPU selector-only diagnostic; exact ordered top-k indices/weights/sums; favorable but noisy phase timings. No full-step or judged result."}
