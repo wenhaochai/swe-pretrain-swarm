@@ -7,10 +7,10 @@ from torch import distributed as dist
 sys.path.insert(0,str(Path(__file__).resolve().parent));import train as P
 from paired_ce import ExplicitCE,ce_chunk
 from deferred_dw import DeferredDW
-from joint_ce import ReleaseJointCE,subtile_ce
+from joint_ce import ReleaseJointCE,ReleaseReuseCE,subtile_ce
 from reuse_ce import reuse_ce
 
-CANDIDATES={'deferred':(DeferredDW,ce_chunk),'joint-release':(ReleaseJointCE,subtile_ce),'reuse':(ExplicitCE,reuse_ce)}
+CANDIDATES={'deferred':(DeferredDW,ce_chunk),'joint-release':(ReleaseJointCE,subtile_ce),'reuse':(ExplicitCE,reuse_ce),'subtile-reuse-release':(ReleaseReuseCE,ReleaseReuseCE.kernel)}
 
 
 def digest(tree):
