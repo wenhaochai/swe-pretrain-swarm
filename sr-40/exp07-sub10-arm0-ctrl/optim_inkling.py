@@ -301,9 +301,9 @@ class ShardedInklingMuonH:
             adam_emb_rest = self.adam_emb
         adam_groups = []
         if adam_emb_rest:
-            adam_groups.append({"params": adam_emb_rest, "lr": 0.0, "weight_decay": self.wd_emb})
+            adam_groups.append({"params": adam_emb_rest, "lr": 0.0, "weight_decay": self.wd_emb, "is_emb": True})
         if self.adam_other:
-            adam_groups.append({"params": self.adam_other, "lr": 0.0, "weight_decay": 0.0})
+            adam_groups.append({"params": self.adam_other, "lr": 0.0, "weight_decay": 0.0, "is_emb": False})
         self.adam = torch.optim.AdamW(
             adam_groups,
             betas=(self.b1, self.b2),
@@ -388,6 +388,7 @@ class ShardedInklingMuonH:
         sand_floor: float = 0.15,
         lr_mult: float = 1.0,
         fball_scale: float = 1.0,
+        wd_emb_scale: float = 1.0,
     ):
         """Executes 1 owner-sharded ZeRO-1 step across PE-NorMuonH/Muon-SW + sharded lm_head AdamH + AdamW (+ Lexical Repo-SAND)."""
         self.t += 1
@@ -568,7 +569,7 @@ class ShardedInklingMuonH:
                     stats["sand_agr_emb"] = agr_row_e.mean()
                 _adamw_emb_step(
                     self.embed.data, emb_g, self.e_mu, self.e_nu,
-                    lr_adam, self.wd_emb, self.b1, self.b2, bc1, bc2, self.eps, gate_row=gate_e,
+                    lr_adam, self.wd_emb * max(0.0, float(wd_emb_scale)), self.b1, self.b2, bc1, bc2, self.eps, gate_row=gate_e,
                 )
             else:
                 if p.grad is None:
@@ -577,8 +578,11 @@ class ShardedInklingMuonH:
                     p.grad.copy_(self._adam_flat_g[off_a:off_a + n].view_as(p).to(p.dtype))
             off_a += n
         if self.adam is not None:
+            wd_e_cur = self.wd_emb * max(0.0, float(wd_emb_scale))
             for grp in self.adam.param_groups:
                 grp["lr"] = lr_adam
+                if grp.get("is_emb", False):
+                    grp["weight_decay"] = wd_e_cur
             self.adam.step()
 
         # 5) Finish async weight all-gathers (head + Muon)

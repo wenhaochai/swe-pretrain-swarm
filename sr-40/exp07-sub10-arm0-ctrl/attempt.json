@@ -1,7 +1,7 @@
 {
-  "submission_sha256": "c679d895469e0967686181ae2a3db7569f20bbd23fe39731f9615fd81246700c",
+  "submission_sha256": "2fd9f9ce4ae9217324e80e7751caf4e12278652b46452a8e93632c6141b3c626",
   "dev_bpb": null,
-  "status": "staged",
+  "status": "staged_verified_pema_wdemb",
   "setup": "[B][15m-sub10]",
   "notes": "Pure-static Inkling-2 wide12_d1280 K=1 sub10 baseline (beta_conf=0.0, bpe_unmerge_p=0.0, fball=1.0)",
   "archive_sha256": "bfd96c90459578721ea67032e18169e0d0dbe1adfb58e013985beb3922654317"
