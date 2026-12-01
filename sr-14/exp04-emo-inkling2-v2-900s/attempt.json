@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "e1439430a3142874aa5d4f1da8730648d26955a5a2ad71c76898f478cf6cfad6",
+  "dev_bpb": null,
+  "budget_seconds": 9000,
+  "target_train_wall": 796.0,
+  "status": "staged",
+  "builds_on": [
+    "sr-14/exp03-emo-inkling2-900s@f8b9432a",
+    "sr-30/exp01-abl-noptr-900s@e5315ca0",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@9ec3e13f",
+    "sr-56/span-role-tagger@7614aa51"
+  ],
+  "notes": "[A][15m] Causal Segment EMO-Inkling-2 v2 (#354eca2: Wang, Bhagia & Min 2026 arXiv:2605.06663 EMO; Thinking Machines Lab 2026 Inkling 2 Mini; DeepSeek-AI 2024 aux-loss-free bias; Borkar 1997 two-timescale SA; Krajewski et al. 2024 arXiv:2402.07871 MoE scaling; Kosson et al. 2025 Sphere-SWA): 100% pure-static causal LM trunk (budget.json={\"test_time_adaptation\": false}, zero copy/pointer/TTA), D=768, H=12, KV=4, hd=64, d_rel=16, L=12 physical (3 dense I=2048 prelude + 6x3 looped core + 3 coda = 24 visits, 5:1 sliding-1024 : full-32K). Exact active-FLOP parity vs Dense Inkling-2 (sr-14/exp04b-dense-inkling2-900s): 1 Shared SwiGLU-1024 + Top-2/E=8 Causal-Segment Specialist SwiGLU-512 -> I_active = 2048 (active_non_embed - router = 85,930,752 vs Dense 85,930,752; physical non-embed 149.76M vs 85.93M; init MLP std ratio 0.9953). Upgrades over exp03: (1) exact I_sh=1024 + 2*512=2048 active FFN parity + 1/sqrt(I_active) variance-preserving init + radius-sqrt(K) L2-sphere SqrtGate; (2) zero-spill Hopper sm_90 Triton CUBINs verified via cuobjdump -res-usage (_fwd_kernel REG:255 STACK:0, adaptive BWD_TILE <=24B at DR=16 / 0B at DR=32, 4x-sparse _moe_grouped_mm_eval_kernel 64x128x64 w8 s3 REG:254 STACK:0 with 0.0 causal_max_diff); (3) Borkar two-timescale router Adam group (1.25/sqrt(D)) + unit-sphere retraction + mean-centered softcapped logits + smooth tanh bias controller + Krajewski (K/E)**0.30 specialist MuonH LR scaling + inactive-slice freeze guard; (4) in-clock uncompile_blocks() + single-pass joint (Sphere-SWA, inv_tau) selection on unseen-repo /data/train holdout (auto-rejecting SWA in 15m if raw wins)."
+}
