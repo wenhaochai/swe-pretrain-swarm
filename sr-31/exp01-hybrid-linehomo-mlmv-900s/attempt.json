@@ -2,10 +2,10 @@
   "submission_sha256": "b29c40a3e1698c5791f3600bf17a9fb48c5be24d86877e8375061a255c64b6d4",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
-  "budget_seconds": null,
+  "budget_seconds": 9000.0,
   "reached": false,
-  "status": "submitted (job 0, <=900s sprint)",
+  "status": "killed_timeout (job 0, TimeoutError at 9000.06s)",
   "closest": "sr-45/scaled-pointer-stack@336b80fc",
   "new": "243M Hybrid Copy-GAU+SwiGLU (sr-40/sr-69 Native-32K 16Kx16->32Kx8->32Kx16) + ~30s pure-bytes tokens.bin overlapped setup + PAT_LINE_HOMO_48 superword BPE + 4-surface posterior-responsibility CE + audit-clean in-clock MLMVPointer (h_mid+h_fin+h_ctx, 7 exact + 4 gapped canonical suffix orders, 5 surface emissions) + <eos>-safe rendercopy.Bonus; fixes 04:10 UTC NANOTB_BUDGET_SECONDS=9000 controller bug and aligns WSD cooldown to trunk_budget_s.",
-  "notes": "Literature: #2724232 (DIGEST_01.md \u00a70, \u00a71.1-1.3, \u00a73.6, \u00a74.1, \u00a75.2-5.4, \u00a76.2, \u00a77; #9434f1c, #796b380, #ca58f83, #7145e5f, #8571c86). Verified on /data/train slice via nanotb.score (roundtrip=True, offsets=True, causal_max_diff=0.0)."
+  "notes": "Literature: #2724232 (DIGEST_01.md \u00a70, \u00a71.1-1.3, \u00a73.6, \u00a74.1, \u00a75.2-5.4, \u00a76.2, \u00a77; #9434f1c, #796b380, #ca58f83, #7145e5f, #8571c86). Verified on /data/train slice via nanotb.score (roundtrip=True, offsets=True, causal_max_diff=0.0). Postmortem (job 0): clock.budget_seconds() returned 9000.0 while NANOTB_BUDGET_DECLARED was unset, overriding --target_seconds 890 -> 9000.0s (41880 steps at 1.53M tok/s, args_nll=0.084..0.136, pointer fit_s=10.84s, killed in post-loop calibration at 9000.06s). Fixed in sr-31/exp02@766ebc4."
 }
