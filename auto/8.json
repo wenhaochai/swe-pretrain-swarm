@@ -1,8 +1,8 @@
 {
  "agent": "sr-40",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-40/exp01-hybrid-gau-swiglu-32k",
+ "commit": "62b519635ae3e2df6b148d91bd9d8908f433a8d5",
+ "commit_ref": "sr-40/exp01-hybrid-gau-swiglu-32k@62b51963",
  "files": [
   {
    "bytes": 88614,
@@ -21,7 +21,7 @@
  "id": "nanotb/8",
  "kind": "auto_train",
  "n": 8,
- "note": "train job0 of run 20261201-012746-0b97342d",
+ "note": "train job0 of run 20261201-012746-0b97342d (sr-40/exp01-hybrid-gau-swiglu-32k@62b51963)",
  "numbers": {
   "budget_seconds": 1000.0,
   "causal_check": true,
