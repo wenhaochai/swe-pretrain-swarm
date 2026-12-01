@@ -271,5 +271,32 @@
     },
     "loss": 12.3895845413208,
     "matched_gradients": 337
+  },
+  "shared_training_head_cast": {
+    "test": "tests/head_cast.py",
+    "decision": "Reject sharing one BF16 training head cast across checkpointed CE chunks for exact-equivalence comparisons; inference-only precast is separate.",
+    "scope": "CPU synthetic D64/V32768; forward loss and all hidden gradients exact.",
+    "rows": [
+      256,
+      513
+    ],
+    "different_head_gradient_entries": [
+      0,
+      2045791
+    ],
+    "max_abs_head_grad_delta": [
+      0,
+      1.5183351933956146e-05
+    ],
+    "reference_shared_median_seconds": [
+      [
+        0.27684,
+        0.24671
+      ],
+      [
+        0.64719,
+        0.61646
+      ]
+    ]
   }
 }
