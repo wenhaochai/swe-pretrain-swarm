@@ -1,0 +1,90 @@
+[
+  {
+    "seed": 19,
+    "steps": 128,
+    "fixed": "fixed_1.200",
+    "delta": 0.00018352385986245673,
+    "joint_interval": [
+      -0.007601184909399338,
+      0.001785168525418545
+    ],
+    "fit_choice_fraction": 0.96,
+    "confirm_leave_one_out": [
+      -0.00017554122355980555,
+      0.001290561717034384
+    ],
+    "fixed_selection_counts": {
+      "fixed_1.200": 9600,
+      "fixed_1.175": 354,
+      "fixed_1.150": 45,
+      "fixed_1.125": 1
+    }
+  },
+  {
+    "seed": 43,
+    "steps": 128,
+    "fixed": "fixed_1.200",
+    "delta": -0.00010428100825566254,
+    "joint_interval": [
+      -0.0049196307525256385,
+      0.0025531110368880662
+    ],
+    "fit_choice_fraction": 0.9982,
+    "confirm_leave_one_out": [
+      -0.000600978773547475,
+      0.0017006170490727628
+    ],
+    "fixed_selection_counts": {
+      "fixed_1.200": 9982,
+      "fixed_1.175": 17,
+      "fixed_1.150": 1
+    }
+  },
+  {
+    "seed": 19,
+    "steps": 512,
+    "fixed": "fixed_1.050",
+    "delta": -0.006391712973331944,
+    "joint_interval": [
+      -0.019677310279691534,
+      0.0010187901917549022
+    ],
+    "fit_choice_fraction": 0.4795,
+    "confirm_leave_one_out": [
+      -0.007592479431624432,
+      -0.002493651924614921
+    ],
+    "fixed_selection_counts": {
+      "fixed_1.050": 4795,
+      "fixed_1.075": 2698,
+      "fixed_1.025": 1933,
+      "identity": 146,
+      "fixed_1.100": 413,
+      "fixed_1.125": 14,
+      "fixed_0.975": 1
+    }
+  },
+  {
+    "seed": 43,
+    "steps": 512,
+    "fixed": "fixed_1.175",
+    "delta": -0.003506770127513445,
+    "joint_interval": [
+      -0.014277728997912997,
+      0.002945989864650709
+    ],
+    "fit_choice_fraction": 0.2951,
+    "confirm_leave_one_out": [
+      -0.005243912658558676,
+      -0.0008714378388855711
+    ],
+    "fixed_selection_counts": {
+      "fixed_1.200": 3843,
+      "fixed_1.175": 2951,
+      "fixed_1.150": 2222,
+      "fixed_1.100": 145,
+      "fixed_1.125": 835,
+      "fixed_1.075": 4
+    }
+  }
+]
