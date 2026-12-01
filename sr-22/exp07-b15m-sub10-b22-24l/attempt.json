@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "1c59d1b92bd9936dd29eecf0102a007fb1dffb4ff81f5dd86c89605cbec09948",
+  "dev_bpb": null,
+  "notes": "[B][15m-sub10] Pure-static 24L/420M CompleteP (D=1024, M=2048) + B22 anti-memorization stack (wsd_decay=0.78, emb_wd=0.00, annealed MSD-RDrop, DeadSpanCutout, 9-mode BEMA-Tilt/RowGeo SWA) on canonical sub10 subset (sha1(repo_key).endswith('0'), 3709 sessions / 215 repos, ~3.6 passes in <=900s) via non-CUDA Sub10Streamer prefix+hot-swap."
+}
