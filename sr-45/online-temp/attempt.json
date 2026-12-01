@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "e0ee86f555bc39a67522923c92ecaf10ee2f4ec93aa9ff61ea1b0b404e2d63bb",
+  "status": "ready_not_submitted", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null, "total_seconds": null,
+  "builds_on": "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
+  "literature_issue": "0632df6",
+  "new": "After all enabled parent experts, scale predictions inside tool calls using identity, fixed beta=0.95 or 1.05, or a causal online Newton estimate. The adaptive arm uses an exclusive prefix sum of NLL gradient and curvature at beta=1 with prior curvature 64, clipped to [0.8,1.2], reset per row and at EOS. No state across windows.",
+  "notes": "Same 3470 s target train wall, seed, model and parent schedule; actual total is measured by the judge. Fit and confirm each reserve 16 independent TRAIN source documents before tokenizer fitting and corpus construction, so parent trajectory can differ from its published dev point. Four arms compared on identical frozen predictions with separate fit-only choice and confirmation-only report. Sample near midpoint by cumulative argument bytes in first 65536 source tokens; at most 4096 model tokens per document, vs 32768 at official scoring. No dev tuning, no parent weights. See #0632df6.",
+  "preflight": "Seven synthetic tests. Exact candidate CPU integration: 17 optimizer steps, fit+confirmation on 16+16 TRAIN sessions, winner restored on reload; static and pointer calibration agree with scalar chronological oracle. Also tested identity fallback. Tiny model and short windows validate the code path, not efficacy or GPU throughput. Reproduction checks outside submission in checks/sr-45-online-temp/."
+}
