@@ -1279,37 +1279,41 @@ def evaluate_windows(
 ) -> dict:
     """Computes exact tool_args BPB (`cats in {6,7}`) and overall BPB across `windows` distributed over all ranks."""
     model.eval()
-    W = model.lm_head.weight.to(torch.bfloat16)
-    nll_args = torch.zeros((), device=device, dtype=torch.float64)
-    bytes_args = torch.zeros((), device=device, dtype=torch.float64)
-    nll_all = torch.zeros((), device=device, dtype=torch.float64)
-    bytes_all = torch.zeros((), device=device, dtype=torch.float64)
+    was_compiled = M.set_compiled_blocks(False)
+    try:
+        W = model.lm_head.weight.to(torch.bfloat16)
+        nll_args = torch.zeros((), device=device, dtype=torch.float64)
+        bytes_args = torch.zeros((), device=device, dtype=torch.float64)
+        nll_all = torch.zeros((), device=device, dtype=torch.float64)
+        bytes_all = torch.zeros((), device=device, dtype=torch.float64)
 
-    mine = range(rank, len(windows), world)
-    for wi in mine:
-        ids_np, cats_np = windows[wi]
-        ids_2d = torch.from_numpy(ids_np).unsqueeze(0).to(device)
-        cats_t = torch.from_numpy(cats_np).to(device)
-        cu, mx = M.doc_boundaries(ids_2d, eos_id)
-        h = model.hidden(ids_2d.flatten(), cu, mx)
-        tgt = ids_2d[0, 1:]
-        tgt_cats = cats_t[1:]
-        valid = (ids_2d[0, :-1] != eos_id)
-        is_args = valid & ((tgt_cats == 6) | (tgt_cats == 7))
-        t_bytes = pb_lens_t[tgt].double()
-        h_pred = h[:-1]
+        mine = range(rank, len(windows), world)
+        for wi in mine:
+            ids_np, cats_np = windows[wi]
+            ids_2d = torch.from_numpy(ids_np).unsqueeze(0).to(device)
+            cats_t = torch.from_numpy(cats_np).to(device)
+            cu, mx = M.doc_boundaries(ids_2d, eos_id)
+            h = model.hidden(ids_2d.flatten(), cu, mx)
+            tgt = ids_2d[0, 1:]
+            tgt_cats = cats_t[1:]
+            valid = (ids_2d[0, :-1] != eos_id)
+            is_args = valid & ((tgt_cats == 6) | (tgt_cats == 7))
+            t_bytes = pb_lens_t[tgt].double()
+            h_pred = h[:-1]
 
-        for i in range(0, h_pred.shape[0], 4096):
-            lg = (h_pred[i:i + 4096] @ W.t()).float()
-            ti = tgt[i:i + 4096]
-            nll = (torch.logsumexp(lg, dim=-1) - lg.gather(1, ti[:, None]).squeeze(1)).double()
-            vi = valid[i:i + 4096]
-            ai = is_args[i:i + 4096]
-            bi = t_bytes[i:i + 4096]
-            nll_all += (nll * vi.double()).sum()
-            bytes_all += (bi * vi.double()).sum()
-            nll_args += (nll * ai.double()).sum()
-            bytes_args += (bi * ai.double()).sum()
+            for i in range(0, h_pred.shape[0], 4096):
+                lg = (h_pred[i:i + 4096] @ W.t()).float()
+                ti = tgt[i:i + 4096]
+                nll = (torch.logsumexp(lg, dim=-1) - lg.gather(1, ti[:, None]).squeeze(1)).double()
+                vi = valid[i:i + 4096]
+                ai = is_args[i:i + 4096]
+                bi = t_bytes[i:i + 4096]
+                nll_all += (nll * vi.double()).sum()
+                bytes_all += (bi * vi.double()).sum()
+                nll_args += (nll * ai.double()).sum()
+                bytes_args += (bi * ai.double()).sum()
+    finally:
+        M.set_compiled_blocks(was_compiled)
 
     vec = torch.stack([nll_args, bytes_args, nll_all, bytes_all])
     if use_ddp:
@@ -1444,12 +1448,15 @@ def calibrate_ensemble(
         return w_eq, t_eq, {"mode": "default_equal"}
 
     assert K == 2, "Exact 3-scalar grid calibrator supports K=2 members"
+    M.set_compiled_blocks(False)
     models = []
     for mem in members_meta:
         m = M.Inkling2CoreMoE(mem["model_config"]).to(device)
         sd = torch.load(os.path.join(out_dir, mem["weights_file"]), map_location=device, weights_only=True)
         m.load_state_dict(sd)
         m.eval()
+        if device.type == "cuda":
+            m.prepare_bf16_eval()
         models.append(m)
 
     W0 = models[0].lm_head.weight.to(torch.bfloat16)

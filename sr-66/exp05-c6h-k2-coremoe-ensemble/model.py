@@ -670,7 +670,11 @@ class _InklingTritonAttn(torch.autograd.Function):
     N_SLOTS = 64
 
     @staticmethod
-    def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int, rel_ext: int):
+    def forward(
+        ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end,
+        is_sliding: bool, window: int, rel_ext: int,
+        fwd_kv_lo=None, bwd_kv_lo=None, bwd_q_hi=None,
+    ):
         q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
         N, H, HD = q.shape
         if N == 0:
@@ -682,7 +686,7 @@ class _InklingTritonAttn(torch.autograd.Function):
         sinks_f = sinks.float().contiguous()
         KV, DR = k.shape[1], r.shape[-1]
         BM, BN, NW, NST = _InklingTritonAttn.FWD_TILE
-        kv_lo, _ = _attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+        kv_lo = fwd_kv_lo if fwd_kv_lo is not None else _attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)[0]
         out = torch.empty_like(q)
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
         _inkling_attn_fwd_kernel[(triton.cdiv(N, BM), H)](
@@ -692,7 +696,7 @@ class _InklingTritonAttn(torch.autograd.Function):
             GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
             LAGW=triton.next_power_of_2(BM + BN), num_warps=NW, num_stages=NST,
         )
-        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end)
+        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, bwd_kv_lo, bwd_q_hi)
         ctx.cfg = (is_sliding, window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype)
         ctx.tile = _InklingTritonAttn.BWD_TILE
         return out
@@ -700,13 +704,16 @@ class _InklingTritonAttn(torch.autograd.Function):
     @staticmethod
     def backward(ctx, dout):
         if ctx.is_empty:
-            return dout, None, None, None, None, None, None, None, None, None, None
-        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end = ctx.saved_tensors
+            return dout, None, None, None, None, None, None, None, None, None, None, None, None, None
+        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, bwd_kv_lo, bwd_q_hi = ctx.saved_tensors
         is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
         BM, BN, NW, NST = ctx.tile
-        kv_lo, q_hi = _attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+        if bwd_kv_lo is not None and bwd_q_hi is not None:
+            kv_lo, q_hi = bwd_kv_lo, bwd_q_hi
+        else:
+            kv_lo, q_hi = _attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
         NS = _InklingTritonAttn.N_SLOTS
         LAGW = triton.next_power_of_2(BM + BN)
         do = dout.to(q.dtype).contiguous()
@@ -730,7 +737,7 @@ class _InklingTritonAttn(torch.autograd.Function):
             N, HD ** -0.5, **common,
         )
         dP = dps.sum(0).to(p_dtype)
-        return dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None
+        return dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None, None, None, None
 
 
 def inkling_attn_ref(
@@ -1163,24 +1170,131 @@ _MOE_SHARED = _moe_shared_fn
 _MOE_POST = _moe_post_sconv
 
 
+_COMPILED_CACHE = None
+_IS_COMPILED = False
+
+
 def compile_blocks(**kw):
     """Compile fixed-shape dense stages; Triton attention, fused BlockAttnRes, & grouped_mm run directly."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _BLOCK_AR, _MOE_ACT, _MOE_SHARED, _MOE_POST
+    global _COMPILED_CACHE
     try:
         import torch._dynamo as _dynamo
         _dynamo.config.cache_size_limit = max(64, int(_dynamo.config.cache_size_limit))
     except Exception:
         pass
-    _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
-    _FULL_PRE = torch.compile(_full_attn_pre, **kw)
-    _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
-    _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
-    _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
-    if not _HAS_TRITON:
-        _BLOCK_AR = torch.compile(_block_attn_res_impl, **kw)
-    _MOE_ACT = torch.compile(_softcap_swiglu_act, **kw)
-    _MOE_SHARED = torch.compile(_moe_shared_fn, **kw)
-    _MOE_POST = torch.compile(_moe_post_sconv, **kw)
+    _COMPILED_CACHE = (
+        torch.compile(_sliding_attn_pre, **kw),
+        torch.compile(_full_attn_pre, **kw),
+        torch.compile(_attn_out_and_sconv, **kw),
+        torch.compile(_mlp_and_sconv, **kw),
+        torch.compile(_msg_gate_fn, **kw),
+        _block_attn_res_dispatch if _HAS_TRITON else torch.compile(_block_attn_res_impl, **kw),
+        torch.compile(_softcap_swiglu_act, **kw),
+        torch.compile(_moe_shared_fn, **kw),
+        torch.compile(_moe_post_sconv, **kw),
+    )
+    set_compiled_blocks(True)
+
+
+def set_compiled_blocks(enabled: bool) -> bool:
+    """Zero-cost toggle between compiled fixed-shape stages and eager stages (prevents variable-len eval recompiles)."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _BLOCK_AR, _MOE_ACT, _MOE_SHARED, _MOE_POST, _IS_COMPILED
+    prev = _IS_COMPILED
+    if enabled and _COMPILED_CACHE is not None:
+        (
+            _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST,
+            _MSG_GATE, _BLOCK_AR, _MOE_ACT, _MOE_SHARED, _MOE_POST,
+        ) = _COMPILED_CACHE
+        _IS_COMPILED = True
+    else:
+        _SLIDE_PRE = _sliding_attn_pre
+        _FULL_PRE = _full_attn_pre
+        _ATTN_POST = _attn_out_and_sconv
+        _MLP_POST = _mlp_and_sconv
+        _MSG_GATE = _msg_gate_fn
+        _BLOCK_AR = _block_attn_res_dispatch if _HAS_TRITON else _block_attn_res_impl
+        _MOE_ACT = _softcap_swiglu_act
+        _MOE_SHARED = _moe_shared_fn
+        _MOE_POST = _moe_post_sconv
+        _IS_COMPILED = False
+    return prev
+
+
+if _HAS_TRITON:
+    @triton.jit
+    def _causal_linear_bf16_kernel(
+        X_ptr, W_ptr, Y_ptr,
+        M, N, K,
+        stride_xm, stride_xk,
+        stride_wn, stride_wk,
+        stride_ym, stride_yn,
+        BLOCK_M: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        BLOCK_K: tl.constexpr,
+    ):
+        """Fixed-tile zero-split-K BF16 matmul Y[M, N] = X[M, K] @ W[N, K]^T for 0.00e+00 bitwise causal eval."""
+        pid_m = tl.program_id(0)
+        pid_n = tl.program_id(1)
+        offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        mask_m = offs_m < M
+        mask_n = offs_n < N
+        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+        for k0 in range(0, K, BLOCK_K):
+            offs_k = k0 + tl.arange(0, BLOCK_K)
+            mask_k = offs_k < K
+            x = tl.load(
+                X_ptr + offs_m[:, None].to(tl.int64) * stride_xm + offs_k[None, :].to(tl.int64) * stride_xk,
+                mask=mask_m[:, None] & mask_k[None, :],
+                other=0.0,
+            )
+            w = tl.load(
+                W_ptr + offs_n[:, None].to(tl.int64) * stride_wn + offs_k[None, :].to(tl.int64) * stride_wk,
+                mask=mask_n[:, None] & mask_k[None, :],
+                other=0.0,
+            )
+            acc = tl.dot(x, tl.trans(w), acc)
+        tl.store(
+            Y_ptr + offs_m[:, None].to(tl.int64) * stride_ym + offs_n[None, :].to(tl.int64) * stride_yn,
+            acc.to(tl.bfloat16),
+            mask=mask_m[:, None] & mask_n[None, :],
+        )
+
+
+def _causal_linear_bf16(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    """Prefix-invariant fixed-tile BF16 linear on CUDA (exact F.linear on CPU)."""
+    M, K = x.shape
+    N = w.shape[0]
+    if M == 0:
+        return x.new_empty((0, N), dtype=torch.bfloat16)
+    if _HAS_TRITON and x.is_cuda:
+        xc = x.to(torch.bfloat16).contiguous()
+        wc = w.to(torch.bfloat16).contiguous()
+        y = torch.empty((M, N), device=xc.device, dtype=torch.bfloat16)
+        BM, BN, BK = 32, 64, 64
+        _causal_linear_bf16_kernel[(triton.cdiv(M, BM), triton.cdiv(N, BN))](
+            xc, wc, y,
+            M, N, K,
+            xc.stride(0), xc.stride(1),
+            wc.stride(0), wc.stride(1),
+            y.stride(0), y.stride(1),
+            BLOCK_M=BM, BLOCK_N=BN, BLOCK_K=BK,
+            num_warps=4, num_stages=3,
+        )
+        return y
+    return F.linear(x, w.to(x.dtype))
+
+
+class _ContiguousGrad(torch.autograd.Function):
+    """Identity in forward; guarantees contiguous grad_output in backward for SM90 F.grouped_mm."""
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor) -> torch.Tensor:
+        return x
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor) -> torch.Tensor:
+        return grad_out.contiguous()
 
 
 class CoreMoE(nn.Module):
@@ -1190,8 +1304,9 @@ class CoreMoE(nn.Module):
       expert independently on its own Frobenius sphere with zero padding across `world=8`.
     - `load_bias[P, E]` is strictly READ-ONLY inside `forward()` (100% safe under gradient checkpointing
       and DDP) and updated once per optimizer step in `train.py` from global `all_reduce` token counts.
-    - Uses zero-sync 16-row-aligned `F.grouped_mm` (SM90 CUTLASS WGMMA) for compute-bound training/eval,
-      with a tiny-sequence exact fallback (`not training and N <= 128`) for fast deterministic `causal_check`.
+    - Training (CUDA): zero-sync 16-row-aligned 2-GEMM fused `F.grouped_mm` (SM90 CUTLASS WGMMA) with
+      `_ContiguousGrad` backward safety and tail zero-masking.
+    - Eval: fixed-tile zero-split-K `_causal_linear_bf16` for `0.00e+00` bitwise prefix invariance at all `N`.
     """
 
     def __init__(self, D: int, I_s: int, I_e: int, E: int, top_k: int, num_passes: int, gate_cap: float, up_cap: float):
@@ -1246,8 +1361,30 @@ class CoreMoE(nn.Module):
         wu = self.w_up.to(torch.bfloat16)
         wd = self.w_down.to(torch.bfloat16)
 
-        if (not self.training) and N <= 128:
-            # Tiny-sequence exact eval path (avoids padding alloc on 1..128 token causal_check)
+        if not self.training:
+            # Prefix-invariant fixed-tile BF16 linear on CUDA (0.00e+00 bitwise causal_check across all N)
+            y_routed = torch.zeros((N, D), device=h.device, dtype=torch.float32)
+            for e in range(E):
+                tok_pos, slot_pos = torch.nonzero(topk_idx == e, as_tuple=True)
+                if tok_pos.numel() == 0:
+                    continue
+                he = h.index_select(0, tok_pos)
+                ge = _causal_linear_bf16(he, wg[e])
+                ue = _causal_linear_bf16(he, wu[e])
+                ae = _softcap_swiglu_act(ge, ue, self.gate_cap, self.up_cap)
+                ye = _causal_linear_bf16(ae, wd[e]).float()
+                ye = ye * weights[tok_pos, slot_pos].unsqueeze(-1)
+                y_routed.index_add_(0, tok_pos, ye)
+            return (y_shared.float() + y_routed).to(h.dtype)
+
+        flat_e = topk_idx.reshape(-1)                                          # [M = N*K]
+        flat_w = weights.reshape(-1)                                           # [M]
+        M = flat_e.shape[0]
+        counts = torch.bincount(flat_e, minlength=E)                           # [E] int64
+        self._last_counts[p_idx] = counts.detach()
+
+        if not (h.is_cuda and hasattr(F, "grouped_mm")):
+            # Exact per-expert fallback for CPU training / parity tests
             y_routed = torch.zeros((N, D), device=h.device, dtype=torch.float32)
             for e in range(E):
                 tok_pos, slot_pos = torch.nonzero(topk_idx == e, as_tuple=True)
@@ -1262,14 +1399,7 @@ class CoreMoE(nn.Module):
                 y_routed.index_add_(0, tok_pos, ye)
             return (y_shared.float() + y_routed).to(h.dtype)
 
-        # Zero-sync 16-row-aligned F.grouped_mm fast path
-        flat_e = topk_idx.reshape(-1)                                          # [M = N*K]
-        flat_w = weights.reshape(-1)                                           # [M]
-        M = flat_e.shape[0]
-        counts = torch.bincount(flat_e, minlength=E)                           # [E] int64
-        if self.training:
-            self._last_counts[p_idx] = counts.detach()
-
+        # Zero-sync 16-row-aligned 2-GEMM fused F.grouped_mm fast path (SM90 CUTLASS)
         pad_counts = ((counts + 15) // 16) * 16
         offs_pad = pad_counts.cumsum(0, dtype=torch.int32)
         max_M_pad = ((M + 16 * E + 15) // 16) * 16
@@ -1284,10 +1414,13 @@ class CoreMoE(nn.Module):
         x_pad = torch.zeros((max_M_pad, D), device=h.device, dtype=torch.bfloat16)
         x_pad.index_copy_(0, dst, h.index_select(0, tok_src))
 
-        gate_p = F.grouped_mm(x_pad, wg.transpose(-1, -2), offs=offs_pad)
-        up_p = F.grouped_mm(x_pad, wu.transpose(-1, -2), offs=offs_pad)
-        act_p = _MOE_ACT(gate_p, up_p, self.gate_cap, self.up_cap)
-        y_pad = F.grouped_mm(act_p, wd.transpose(-1, -2), offs=offs_pad)
+        w_gu = torch.cat([wg, wu], dim=1).contiguous()
+        gu_pad = _ContiguousGrad.apply(F.grouped_mm(x_pad, w_gu.transpose(-1, -2), offs=offs_pad))
+        valid_mask = (torch.arange(max_M_pad, device=h.device, dtype=torch.int32) < offs_pad[-1]).unsqueeze(1)
+        gu_pad = torch.where(valid_mask, gu_pad, torch.zeros_like(gu_pad))
+        gate_p, up_p = gu_pad.chunk(2, dim=-1)
+        act_p = _MOE_ACT(gate_p, up_p, self.gate_cap, self.up_cap).contiguous()
+        y_pad = _ContiguousGrad.apply(F.grouped_mm(act_p, wd.transpose(-1, -2), offs=offs_pad))
 
         y_sorted = y_pad.index_select(0, dst).float() * flat_w.index_select(0, perm).unsqueeze(-1)
         y_routed = torch.zeros((N, D), device=h.device, dtype=torch.float32)
@@ -1374,7 +1507,7 @@ class Block(nn.Module):
             self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
 
     def forward(self, hidden_states: torch.Tensor, normed_blocks: list[torch.Tensor], messages, meta, pass_idx: int = 0):
-        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, attn_bounds = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
 
@@ -1422,9 +1555,17 @@ class Block(nn.Module):
             )
 
         if _HAS_TRITON and q.is_cuda and self.hd >= 16 and self.d_rel >= 16:
+            if attn_bounds is not None:
+                b_sf, b_sb, b_ff, b_fb = attn_bounds
+                f_lo = b_sf[0] if self.is_sliding else b_ff[0]
+                b_pair = b_sb if self.is_sliding else b_fb
+                b_lo, b_hi = (b_pair[0], b_pair[1]) if b_pair is not None else (None, None)
+            else:
+                f_lo, b_lo, b_hi = None, None, None
             attn_out = _InklingTritonAttn.apply(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                f_lo, b_lo, b_hi,
             )
         else:
             attn_out = inkling_attn_ref(
@@ -1585,13 +1726,53 @@ class Inkling2CoreMoE(nn.Module):
             logical_total_params=logical_non_emb + emb + head,
         )
 
+    @torch.no_grad()
+    def prepare_bf16_eval(self):
+        """Group-D one-shot BF16 weight cast at eval load (sr-56/inkling-score-cast): bitwise-exact, ~45% less VRAM."""
+        for blk in self.layers:
+            for name in ("q_proj", "k_proj", "v_proj", "o_gate_proj", "o_proj", "sink_proj", "rel_linear"):
+                mod = getattr(blk, name, None)
+                if mod is not None and mod.weight.dtype != torch.bfloat16:
+                    mod.weight.data = mod.weight.data.to(torch.bfloat16)
+            if blk.is_moe:
+                m = blk.moe
+                for name in ("shared_gate", "shared_up", "shared_down"):
+                    mod = getattr(m, name)
+                    if mod.weight.dtype != torch.bfloat16:
+                        mod.weight.data = mod.weight.data.to(torch.bfloat16)
+                for p in (m.w_gate, m.w_up, m.w_down):
+                    if p.dtype != torch.bfloat16:
+                        p.data = p.data.to(torch.bfloat16)
+            else:
+                for name in ("gate_proj", "up_proj", "down_proj"):
+                    mod = getattr(blk, name)
+                    if mod.weight.dtype != torch.bfloat16:
+                        mod.weight.data = mod.weight.data.to(torch.bfloat16)
+        if self.lm_head.weight.dtype != torch.bfloat16:
+            self.lm_head.weight.data = self.lm_head.weight.data.to(torch.bfloat16)
+        return self
+
     def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes: int | None = None):
         n_passes = self.c["loop_num_passes"] if num_passes is None else int(num_passes)
         eps = self.c["eps"]
+        N = ids.numel()
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
-            cu_seqlens, ids.numel(), self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
+            cu_seqlens, N, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
-        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens)
+        attn_bounds = None
+        if _HAS_TRITON and ids.is_cuda and N > 0:
+            win = self.c["sliding_window_size"]
+            f_bm, f_bn = _InklingTritonAttn.FWD_TILE[:2]
+            b_sf = _attn_block_bounds(doc_start, doc_end, N, True, win, f_bm, f_bn)
+            b_ff = _attn_block_bounds(doc_start, doc_end, N, False, win, f_bm, f_bn)
+            if torch.is_grad_enabled():
+                b_bm, b_bn = _InklingTritonAttn.BWD_TILE[:2]
+                b_sb = _attn_block_bounds(doc_start, doc_end, N, True, win, b_bm, b_bn)
+                b_fb = _attn_block_bounds(doc_start, doc_end, N, False, win, b_bm, b_bn)
+            else:
+                b_sb = b_fb = None
+            attn_bounds = (b_sf, b_sb, b_ff, b_fb)
+        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, attn_bounds)
 
         if self.surface_rows is not None:
             import lexical as LEX
@@ -1825,6 +2006,8 @@ def load(out_dir: str, device, num_passes: int | None = None):
             sd = torch.load(os.path.join(out_dir, mem["weights_file"]), map_location=device, weights_only=True)
             m.load_state_dict(sd)
             m.eval()
+            if torch.device(device).type == "cuda":
+                m.prepare_bf16_eval()
             models.append(m)
             weights.append(float(mem["weight"]))
             temps.append(float(mem["temp"]))
@@ -1837,4 +2020,6 @@ def load(out_dir: str, device, num_passes: int | None = None):
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device, weights_only=True)
     model.load_state_dict(sd)
     model.eval()
+    if torch.device(device).type == "cuda":
+        model.prepare_bf16_eval()
     return _M(model, tok, torch.device(device), cfg["model"]["seq_len"], num_passes=num_passes)
