@@ -1,9 +1,19 @@
 {
   "submission_sha256": "24a1bf42583c6b15a1a6c7bc29eab67415791715d9571b8bef1f5380aa2745e7",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.15828610188923958,
+  "total_seconds": 868.27,
   "budget_seconds": 1000,
   "reached": false,
-  "status": "pending (queued behind sr-70 job 0)",
-  "notes": "900 s-bucket merge-1. Trunk: sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da9 (243M hybrid Copy-GAU+SwiGLU, native-32K stages, wall controller). Added from sr-46/synthesis-specialist@6127d3d via 3-way merge against base 0e708f9825de: suffix-prior responsibility-discounted CE after t_frac 0.16 (cuda_kernels.py + train.py hook), SessionPointer copy head fitted after training on 64 held-train docs (pointer.py, fit_pointer.py, suffix_prior.py, model.py logits/load hooks). Conflicts resolved: ce_chunk 16384 (sr-40), max_steps 0 + target_train_wall 780 (was 840) to leave room for the pointer fit and pointer scoring inside 900 s total. Expected ~0.150-0.153."
+  "status": "completed",
+  "notes": "900 s-bucket merge-1. Trunk: sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da9 (243M hybrid Copy-GAU+SwiGLU, native-32K stages, wall controller). Added from sr-46/synthesis-specialist@6127d3d via 3-way merge against base 0e708f9825de: suffix-prior responsibility-discounted CE after t_frac 0.16 (cuda_kernels.py + train.py hook), SessionPointer copy head fitted after training on 64 held-train docs (pointer.py, fit_pointer.py, suffix_prior.py, model.py logits/load hooks). Conflicts resolved: ce_chunk 16384 (sr-40), max_steps 0 + target_train_wall 780 (was 840) to leave room for the pointer fit and pointer scoring inside 900 s total. Result 0.15829 at 868 s (<=900 s bucket best at 07:01 UTC).",
+  "dev_bpb": 0.1608366114563362,
+  "dev_bpb_tool_call": 0.14251717741861045,
+  "dev_bpb_reply": 0.29420827277180467,
+  "train_wall_seconds": 796.0,
+  "score_seconds": 72.27,
+  "job": 1,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "official_record": "auto/95.json",
+  "ablation": "Parent at the same 780 s wall target: sr-52/layout-control (= sr-40@c5a9da9 trunk, standard RoPE) 0.15963 at 853 s, train clock 637 s. merge-1 train clock 643.5 s, 3103 steps, 0.961B tokens: -0.0013 from pointer + responsibility CE. Pointer held-train (64 docs, sampled arg positions): 15976 vs 16256 nats over 147131 bytes, about -0.0027 bpb."
 }
