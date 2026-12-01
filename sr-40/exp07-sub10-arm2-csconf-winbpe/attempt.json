@@ -3,5 +3,6 @@
   "dev_bpb": null,
   "status": "staged",
   "setup": "[B][15m-sub10]",
-  "notes": "1-line diff over arm1: + Window-Consistent Copy-Preserving BPE-Unmerge (p=0.10, rec=2, annealed->0 before SWA)"
+  "notes": "1-line diff over arm1: + Window-Consistent Copy-Preserving BPE-Unmerge (p=0.10, rec=2, annealed->0 before SWA)",
+  "archive_sha256": "800604b37e483a16777b217c93a0ed559ea844080aadcb09f019af58e99beaf5"
 }

@@ -15,10 +15,18 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from itertools import accumulate
 
 import numpy as np
 import torch
 import torch.distributed as dist
+
+try:
+    import pyarrow as _pa
+    import pyarrow.compute as _pc
+except Exception:
+    _pa = None
+    _pc = None
 
 BOS_FALLBACK = 128000
 EOS_FALLBACK = 128001
@@ -35,9 +43,6 @@ ISO_HOMO_COPY_BPE_PAT = (
 DEFAULT_TOKENIZER_PATHS = (
     "/data/tokenizer/tokenizer.json",
     "/task/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb_public/dev/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/synth_analysis/<private>/tokenizer/tokenizer.json",
 )
 
 CANONICAL_SPECIALS = [
@@ -130,8 +135,26 @@ class CopyTikTok:
     def encode(self, text: str) -> list:
         return self._enc.encode(text, allowed_special="all")
 
+    def encode_array(self, text: str):
+        """Native uint32 array encoding (sr-54/bpe-buffer, sr-56/sr42-batch-buffer) with surrogate fallback."""
+        fn = getattr(self._enc, "encode_to_numpy", None)
+        if fn is not None:
+            try:
+                return fn(text, allowed_special="all")
+            except UnicodeEncodeError:
+                pass
+        return self._enc.encode(text, allowed_special="all")
+
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
         return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+
+    def encode_array_batch(self, texts: list, num_threads: int = 4, pool=None) -> list:
+        if getattr(self._enc, "encode_to_numpy", None) is None:
+            return self.encode_batch(texts, num_threads=num_threads)
+        if pool is not None:
+            return list(pool.map(self.encode_array, texts))
+        with ThreadPoolExecutor(max_workers=max(1, int(num_threads))) as ex:
+            return list(ex.map(self.encode_array, texts))
 
     def decode(self, ids) -> str:
         pb = self.pb
@@ -605,6 +628,30 @@ def _bytes_to_unicode():
     return {chr(c): b for b, c in zip(bs, cs)}
 
 
+class PackedBytes:
+    """Native PyArrow gather for SourceDecoder's variable-length byte pieces (sr-54/source-decode)."""
+
+    def __init__(self, pieces):
+        offsets = np.fromiter(accumulate(map(len, pieces), initial=0), dtype=np.int64)
+        self.table = _pa.Array.from_buffers(
+            _pa.large_binary(),
+            len(pieces),
+            [None, _pa.py_buffer(offsets), _pa.py_buffer(b"".join(pieces))],
+        )
+
+    def text(self, ids) -> str:
+        idx = np.ascontiguousarray(ids, dtype=np.uint32)
+        if len(idx) == 0:
+            return ""
+        keys = _pa.Array.from_buffers(_pa.uint32(), len(idx), [None, _pa.py_buffer(idx)])
+        values = _pc.take(self.table, keys, boundscheck=True)
+        _, offsets, data = values.buffers()
+        end = int(np.frombuffer(offsets, dtype=np.int64, count=len(idx) + 1)[-1])
+        if end == 0 or data is None:
+            return ""
+        return str(memoryview(data)[:end], "utf-8", "replace")
+
+
 class SourceDecoder:
     """Fast byte-exact decoder for the source tokens.bin + tokenizer.json."""
 
@@ -626,6 +673,7 @@ class SourceDecoder:
         for i, b in spec_b.items():
             pb[i] = b
         self.pb = pb
+        self._packed = PackedBytes(pb) if (_pa is not None and _pc is not None) else None
         self.bos_id = spec_s.get("<|begin_of_text|>", BOS_FALLBACK)
         self.eos_id = spec_s.get("<|end_of_text|>", EOS_FALLBACK)
         self.eot_id = spec_s.get("<|eot_id|>", None)
@@ -638,6 +686,8 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
+        if self._packed is not None:
+            return self._packed.text(toks[lo:hi]), has_bos, has_eos
         pb = self.pb
         raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
@@ -885,7 +935,7 @@ def retokenize_corpus_parallel(
             cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
             cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
             tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+            ctok.encode_array_batch(cal_texts, num_threads=threads_per_rank)
             tc = max(1e-3, time.perf_counter() - tc0)
             cal_mb_s = (cal_bytes / 1e6) / tc
             est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
@@ -921,7 +971,7 @@ def retokenize_corpus_parallel(
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
     bs_enc = 64
 
-    with open(shard_path, "wb") as f_sh:
+    with open(shard_path, "wb") as f_sh, ThreadPoolExecutor(max_workers=max(1, int(threads_per_rank))) as enc_pool:
         for i0 in range(0, len(my_docs), bs_enc):
             batch_idx = my_docs[i0:i0 + bs_enc]
             texts = []
@@ -930,18 +980,19 @@ def retokenize_corpus_parallel(
                 s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
                 texts.append(s)
                 flags.append((hb, he))
-            enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
+            enc_list = ctok.encode_array_batch(texts, num_threads=threads_per_rank, pool=enc_pool)
             parts = []
             for ids, (hb, he) in zip(enc_list, flags):
-                n_i = len(ids) + int(hb) + int(he)
+                n_ids = len(ids)
+                n_i = n_ids + int(hb) + int(he)
                 arr = np.empty(n_i, dtype=np.uint16)
                 pos = 0
                 if hb:
                     arr[0] = bos_id
                     pos = 1
-                if ids:
-                    arr[pos:pos + len(ids)] = ids
-                    pos += len(ids)
+                if n_ids:
+                    arr[pos:pos + n_ids] = ids
+                    pos += n_ids
                 if he:
                     arr[pos] = eos_id
                 parts.append(arr)
