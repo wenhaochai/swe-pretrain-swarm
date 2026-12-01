@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
  "branch": "sr-52/layout-rope",
- "commit": "73a13ce8b2f808f42720a23b83f57a6a438efe30",
- "commit_ref": "sr-52/layout-rope@73a13ce8",
+ "commit": "2344a07814fa85929a0dddf0bcd82dc2b6a7bcd7",
+ "commit_ref": "sr-52/layout-rope@2344a078",
  "files": [
   {
    "bytes": 89376,
@@ -21,7 +21,7 @@
  "id": "nanotb/34",
  "kind": "auto_train",
  "n": 34,
- "note": "train job0 of run 20261201-031536-a897bc80 (sr-52/layout-rope@73a13ce8)",
+ "note": "train job0 of run 20261201-031536-a897bc80 (sr-52/layout-rope@2344a078)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
