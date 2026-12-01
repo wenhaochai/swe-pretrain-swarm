@@ -1,8 +1,18 @@
 {
   "submission_sha256": "e602b2f7b4463094c79001dd3f43552039ce183530228f3ee7c918b0fe8758eb",
   "job": 1,
-  "status": "queued",
+  "status": "completed",
   "budget_seconds": 4200,
   "target_train_wall": 3240.0,
-  "notes": "374M 18L-1024D-2816MLP Hybrid Copy-GAU+SwiGLU + compile-away SurfaceEmbedding + tight cooldown SWA [0.92..1.00] + Wolpert Phase-2 OOS SessionPointer-V2 + Unix-prefix RenderCopy-V2 + zero-autograd analytical last_swiglu_sph / sph_multits TTT + Deadlock-Free Stage-3 HBM Guard (<=3600s bucket)"
+  "notes": "Completed H100 job 1: dev_bpb_tool_args=0.129873 in 3498.76s (train=3365.52s, score=133.22s, 11142 steps, 2.921B toks, 0.95M tok/s). SWA: 0.130522->0.129590 (-0.000932). Stage-A SessionPointer collapsed on seen train docs (nll==base by step 64, OOS gain -0.00002). RenderCopy-V2: +0.000119 gain. Analytical last-layer SwiGLU swiglu_2ts_512_lo beat sph_2ts_512_mid on raw LM (-0.00026 vs -0.00020 at +4s proj dev) but neither cleared the 0.0003 threshold with gamma_conj=0.15; both bugs fixed in exp03 (job 2, 6h).",
+  "ok": true,
+  "dev_bpb_tool_args": 0.12987319422998037,
+  "dev_bpb": 0.1316042180643923,
+  "dev_bpb_tool_call": 0.11633719045461363,
+  "dev_bpb_reply": 0.24275333061187165,
+  "total_seconds": 3498.7640676950105,
+  "train_seconds": 3365.52,
+  "score_seconds": 133.22289718617685,
+  "causal_check": true,
+  "roundtrip_check": true
 }
