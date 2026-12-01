@@ -1,0 +1,21 @@
+{
+  "submission_sha256": "9d00bdb4aef25618b80d823bdeebe627e1e6039f39c65412adf68ffcb1530272",
+  "builds_on": "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+  "literature": "#8152d62, /opt/start/literature/DIGEST_01.md (\u00a71.1, \u00a71.3, \u00a74, \u00a76)",
+  "seed": 0,
+  "dev_bpb_tool_args": 0.15935765811063057,
+  "dev_bpb": 0.16183940081348275,
+  "dev_bpb_tool_call": 0.14294257237692365,
+  "dev_bpb_reply": 0.29941468818246686,
+  "train_wall_seconds": 815.756,
+  "score_seconds": 118.96,
+  "total_seconds": 934.721,
+  "steps": 2816,
+  "tokens_trained": 873000000,
+  "clock_seconds": 585.3,
+  "ok": true,
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "roundtrip_check": true,
+  "notes": "Builds-on: sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92; Literature: #8152d62 + DIGEST_01.md. 243.36M Hybrid Copy-GAU+SwiGLU (12L D=1024 mlp=2048 H=16 KV=16) + Zero-Staleness Layer-11 SwiGLU+Norms+3TS Conjugate-Head Causal TTT + 5-view SessionPointerV2 (gutter-canonicalized, 6 contiguous + 2 gapped suffix hashes, d_k=96 semantic keys). Trained only 585.3s optimizer clock (2,816 steps, 0.873B toks, 1.49M tok/s \u2014 9% fewer tokens than sr-52/layout-control's 3,073 steps) yet beat sr-52/layout-control (0.15936 vs 0.15963). Paired 10-arm holdout ablation on 24 unseen repos (391,563 arg bytes, exact same checkpoint): static=0.162694; head_3ts_256_conj=0.160913 (-0.001781, 83% win); mlp_only_256_lr3e-3=0.162026 (-0.000668, 75% win; lr1e-3: -0.000433, 88% win); mlp_head_256_lr1e-3=0.160863 (-0.001831, 79% win); mlp_head_512_lr4e-3=0.160693 (-0.002000, 75% win \u2014 #1 overall AND 2x fewer chunks than C=256). SessionPointerV2 stacked on top of mlp_head_512_lr4e-3 gained an additional -0.001305 BPB on unseen holdout (0.16836 -> 0.16706, fit_s=46.0s), for -0.003305 BPB combined post-training gain. Total wall 934.72s (815.76s train + 118.96s scoring including +25s judge offset derivation). Next: Stage 2 exp02 (302M zero-pad 16L x 2048, wd_emb=0.03, tight Tail-SWA 0.92, refined chunk=512/1024 TTT grid, 100% OOS 96-doc SessionPointerV2) targeting <=3600s."
+}
