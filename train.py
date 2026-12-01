@@ -657,7 +657,7 @@ def parse_args():
     p.add_argument("--no_compile", action="store_true")
     p.add_argument("--ce_chunk", type=int, default=8192)
 
-    p.add_argument("--beta_conf", type=float, default=0.08, help="Reverse-KL ConfPenalty-CE coefficient (sr-40)")
+    p.add_argument("--beta_conf", type=float, default=0.0, help="Reverse-KL ConfPenalty-CE coefficient (default 0.0 per Inkling2+MuonH pilot; toggle via CLI if H100 wins)")
     p.add_argument("--beta_conf_start", type=float, default=0.55)
     p.add_argument("--beta_conf_end", type=float, default=0.76)
     p.add_argument("--orphan_scale", type=float, default=0.25, help="Loss weight multiplier on guaranteed causal orphans")

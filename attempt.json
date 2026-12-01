@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "e07d0666e4654667b910e0edeb257346e29efa4700b052339c075dba02166b63",
+  "submission_sha256": "0662b328d21106de41b78b01d0fb3f71c9c406e1658561925ea2a4dec911df16",
   "dev_bpb": null,
   "status": "staged_waiting_job2_and_job3",
   "budget_s": 21600,
   "test_time_adaptation": false,
-  "notes": "[C][6h] K=2 Pure-Native Inkling-2 Heterogeneous Ensemble (Wide12-D1280-24v + Deep24-D896-48v, 616.2M inf / 473.6M phys / 947.2M log non-emb, ZERO ptr/copy-mixer/TTT) + sr-71/d-inkling-attnres@9ec3e13f fused Triton Block AttnRes (covers 100% nb=0..16 for Deep24 & Wide12, sm_90 STACK:0 fwd) + per-layer msg mat (~15GB saved) + 3-tier auto-VRAM ckpt (~29GB saved) + Fused ConfPenalty-CE + 4-Bit ExactCausalOrphanDamp + 1-sqrt(t) WSD + save_margin=600s (KNOWN_FAILURES #1) + official nanotb.score preflight PASS (causal=0.0, stateless=0.0) + retok_max_s=600s (100% corpus guaranteed)"
+  "notes": "[C][6h] K=2 Pure-Native Inkling-2 Heterogeneous Ensemble (Wide12-D1280-24v + Deep24-D896-48v, 616.2M inf / 473.6M phys / 947.2M log non-emb, ZERO ptr/copy-mixer/TTT) + sr-71/d-inkling-attnres@9ec3e13f (nb=0..16, sm_90 STACK:0 fwd) + per-layer msg mat (~15GB saved) + 3-tier auto-VRAM ckpt (~29GB saved) + 4-Bit ExactCausalOrphanDamp + 1-sqrt(t) WSD + save_margin=600s + retok_max_s=600s + beta_conf=0.0 default (per 2-vocab x 3-seed Inkling2+MuonH pilot) + official nanotb.score preflight PASS (causal=0.0, stateless=0.0)"
 }
