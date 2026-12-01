@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "a24abe38f30770e0c0a4daff12899f42abaf57c0706490bc64546f34dd344f4d",
+  "status": "cpu_screen_not_promoted", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null,
+  "builds_on": "sr-45/two-horizon@d20b617", "literature_issue": "a67df1f",
+  "new": "Reallocate distance-three coefficient to distance two (.12/.06 -> .18/0).",
+  "notes": "Gloeckle et al. (2024); Aynetdinov and Akbik (2025). Same 512 updates / 131072 tokens per fit. At seeds 73/101, reallocation minus parent on pooled repo-disjoint TRAIN argument bytes: +0.028478/+0.005329 BPB; unmatched +0.021567/+0.008396. Relative to simply dropping the third loss (.12/0), +0.011923/-0.019047. Same scheduled coefficient sum as parent, not equal gradients or wall time. 256-token context, unscaled post-pointer, no GPU. See checks/sr-45-horizon-mass."
+}
