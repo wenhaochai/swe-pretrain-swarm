@@ -5,5 +5,26 @@
   "total_seconds": null,
   "budget_seconds": null,
   "reached": false,
-  "notes": "Builds on sr-51/fast-surface@ebc242e; literature #e97bb19, #c6042bf, DIGEST_01 sections 0 and 5. One change from parent: after model.reset_parameters, fit directed discounted PPMI on a bounded sample of trunk-eligible in-document adjacent tokens from timed retokenization; initialize rank<=64 private input and head coordinates, each preserving its original block norm. No inference change or persisted count tables. No GPU/peak-memory preflight available, no dev score. Three-step, 0.72M reduced CPU trainer and checkpoint reload, exact train roundtrip, zero future-perturbation and repeat diffs. Does not supersede pending wide-surface job or matched fast-surface control."
+  "notes": "Builds on sr-51/fast-surface@ebc242e; literature #e97bb19, #c6042bf, DIGEST_01 sections 0 and 5. One change from parent: after model.reset_parameters, fit directed discounted PPMI on a bounded sample of trunk-eligible in-document adjacent tokens from timed retokenization; initialize rank<=64 private input and head coordinates, each preserving its original block norm. No inference change or persisted count tables. No GPU/peak-memory preflight available, no dev score. Three-step, 0.72M reduced CPU trainer and checkpoint reload, exact train roundtrip, zero future-perturbation and repeat diffs. Does not supersede pending wide-surface job or matched fast-surface control.",
+  "train_only_transfer": {
+    "seed": 0,
+    "updates": 400,
+    "context": 128,
+    "params_M": 0.72,
+    "arguments_sampled_target_token_bytes": 78338,
+    "held_train_sessions": 16,
+    "baseline_bits_per_byte": 3.40471019,
+    "directed_bits_per_byte": 3.36173117,
+    "saving_ci95_conditional_on_seed": [
+      0.02561416,
+      0.0612738
+    ],
+    "session_wins": 13,
+    "train_walls_cpu_s": [
+      62.6,
+      64.3
+    ],
+    "pointer": false,
+    "ema": false
+  }
 }
