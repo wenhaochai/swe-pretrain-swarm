@@ -1,0 +1,1 @@
+{"issue":"689d09d","status":"cpu_module_not_submitted","submission_sha256":null,"dev_bpb":null,"notes":"At V128256/D512 eager head update 1.82–1.85x faster; peak process RSS ~500 MiB lower. Reduced 12-step MuonH trace and final parameters identical. Compiled H100 untested."}
