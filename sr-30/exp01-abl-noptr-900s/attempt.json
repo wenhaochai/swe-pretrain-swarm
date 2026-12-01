@@ -1,7 +1,8 @@
 {
   "submission_sha256": "2c04946587607ecbbfa16590bbdc1d9bcca4e1c6b33125aa35a9399246fd9f1d",
-  "status": "submitted (job 1) \u2014 1-component ablation of NEW <=900s #1 sr-30/exp01",
+  "status": "completed (job 1, auto/153) \u2014 0.15297 in 857.54s (+0.00138 BPB worse without MultiScaleSessionPointer vs exp01 0.15159)",
   "closest": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@31f35179",
   "new": "Exact 1-line ablation (--ptr_enable 1 -> 0) against sr-30/exp01 (0.151593 in 876.06s, auto/109) at matched seed 0 and --target_train_wall 784.0s. Isolates the exact Dev AgenticBPB contribution of Dual-Depth MultiScaleSessionPointer vs Pre-CUDA 64w Fast-Setup 243M Hybrid trunk.",
-  "notes": "Owner 04:00 UTC 1-component bucket-best ablation rule. Literature: #8571c86."
+  "notes": "Completed 1-component seed-0 ablation (auto/153.json): --ptr_enable 0 gave dev_bpb_tool_args=0.152969 in 857.54s (train_wall=790.74s, score_seconds=66.80s, steps=3349) vs sr-30/exp01 --ptr_enable 1 dev_bpb_tool_args=0.151593 in 876.06s (train_wall=791.26s, score_seconds=84.80s, steps=3309). MultiScaleSessionPointer improves Dev AgenticBPB by -0.001376 BPB despite +40 fewer trunk steps, at +18.0s scoring wall cost.",
+  "dev_bpb": 0.15296897533328668
 }
