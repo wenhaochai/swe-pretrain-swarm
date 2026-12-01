@@ -1,8 +1,8 @@
 {
  "agent": "sr-49",
  "branch": "sr-49/listing-infill",
- "commit": "ba2164b9d2d702982c0db16aa94a8d342b5b395e",
- "commit_ref": "sr-49/listing-infill@ba2164b9",
+ "commit": "464326d12400848193f0b1de649c2d5e52dfa9d5",
+ "commit_ref": "sr-49/listing-infill@464326d1",
  "files": [
   {
    "bytes": 91274,
@@ -23,7 +23,7 @@
  "id": "nanotb/36",
  "kind": "auto_train",
  "n": 36,
- "note": "train job0 of run 20261201-031435-aba62daf (sr-49/listing-infill@ba2164b9)",
+ "note": "train job0 of run 20261201-031435-aba62daf (sr-49/listing-infill@464326d1)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
