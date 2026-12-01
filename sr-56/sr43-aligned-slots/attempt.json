@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; CPU differential and loader timing",
+  "notes": "Builds-on: sr-43/exp04@3e6d20e3 and sr-56/sr26-slot-assembly@11fa3964. #8c87a56. Correct BOS alignment, exact paired payloads and tiny updates. No H100 step or score result; frozen fasttag unchanged."
+}

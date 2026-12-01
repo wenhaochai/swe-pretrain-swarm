@@ -1,0 +1,46 @@
+--- a/train.py
++++ b/train.py
+@@ -57,6 +57,7 @@
+ import copy_ppm as CP
+ import pointer as PTR
+ import model as M
++from slot_assembly import assemble_into
+ import optim_zero1 as OZ
+ 
+ warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
+@@ -1830,7 +1831,6 @@
+         ep = self._cur_ep
+         pos = self.ep_step
+         T = self.T
+-        ids_2d = np.empty((self.bl, T), dtype=np.int64)
+         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
+         elig_2d = np.empty((self.bl, T), dtype=bool)
+         try:
+@@ -1850,23 +1850,18 @@
+                     ep += 1
+                     pos = 0
+                     self._load_epoch(ep)
++                sl = self._slots[slot_idx]
++                ids_2d = sl["ids"].numpy().reshape(self.bl, T)
+                 base = pos * self.B + self.lo
+                 for j in range(self.bl):
+                     b_idx = int(self._perm[base + j])
+-                    ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
+-                        self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+-                        bos_align=self.bos_align,
+-                    )
+-                    ids_2d[j] = ids_1d
+-                    cats_2d[j] = cats_1d
+-                    elig_2d[j] = elig_1d
++                    assemble_into(self.toks, self.cats_mmap, self.bins[b_idx], ids_2d[j],
++                                  cats_2d[j], elig_2d[j], self.bos_id, self.eos_id, self.bos_align)
+                 tgt_flat, cat_tgt_flat, valid_flat = build_dense_targets(ids_2d, cats_2d, elig_2d, self.eos_id)
+                 cu_np, mx, pos_np, dk_np = M.doc_boundaries_and_pos_np(ids_2d, eos_id=self.eos_id)
+ 
+                 # Pure NumPy writes into pre-pinned CPU slot — ZERO CUDA API calls in bg thread!
+-                sl = self._slots[slot_idx]
+                 cu_len = len(cu_np)
+-                sl["ids"].numpy()[:] = ids_2d.reshape(-1)
+                 sl["cu"].numpy()[:cu_len] = cu_np
+                 sl["pos"].numpy()[:] = pos_np
+                 sl["dk"].numpy()[:] = dk_np
