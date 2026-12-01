@@ -1,1 +1,17 @@
-{"builds_on":"owner Inkling2Mini and sr-56/inkling-packed-msggate@fb4874b5 (fixture)","claim":"ec33175","status":"CPU tested; not submitted","job":null,"submission_sha256":null,"dev_bpb":null,"notes":"Isolated N8192 fwd+bwd 1.268x/1.250x. Full pre-attention stage N2048 1.017x/1.057x. Eight reduced-trunk matched losses on two seeds. No judged or GPU speed claim."}
+{
+  "builds_on": "owner Inkling2Mini and sr-56/inkling-packed-msggate@fb4874b5 (fixture)",
+  "claim": "ec33175",
+  "status": "CPU tested; not submitted",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Isolated N8192 fwd+bwd 1.268x/1.250x. Full pre-attention stage N2048 1.017x/1.057x. Eight reduced-trunk matched losses on two seeds. No judged or GPU speed claim.",
+  "aot_eager_cpu": {
+    "tokens": [
+      64,
+      2048
+    ],
+    "max_relative_gradient_error": 1.755e-07,
+    "cuda_inductor_measured": false
+  }
+}

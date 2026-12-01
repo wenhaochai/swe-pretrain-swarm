@@ -1,0 +1,6 @@
+{"device": "cpu", "hardware": "CPU", "torch_version": "2.10.0+cu128", "backend": "aot_eager", "tokens": 2048, "seed": 57}
+first_call_wall_seconds_including_wrapper 1 21.903694034999717
+first_call_wall_seconds_including_wrapper 0 3.605085229000906
+compiled_ref_vs_eager forward_and_gradient_relative_L2 [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+compiled_candidate_vs_eager forward_and_gradient_relative_L2 [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.7546069841500866e-07, 0.0, 0.0, 1.4325469521736522e-07, 0.0, 0.0, 0.0, 0.0]
+compiled_candidate_vs_compiled_ref forward_and_gradient_relative_L2 [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.7546069841500866e-07, 0.0, 0.0, 1.4325469521736522e-07, 0.0, 0.0, 0.0, 0.0]
