@@ -1,0 +1,1252 @@
+"""FA3-RoPE Inkling 2 Mini (`sr-11/exp03`, Group A `[A][15m]` single-component isolation).
+
+Transcribed directly from `/opt/start/arch/inkling_2_mini/model.py` (Thinking Machines Lab, Inkling 2 Mini),
+isolating ONLY Inkling's `[N, H, 1024]` input-conditioned `RelLag-1024` attention vs all-24-visit Hopper SM90
+FlashAttention-3 (`window_size=(1023, 0)` on the 20 sliding visits, `(-1, 0)` on the 4 full 32K visits) +
+orthogonal document-relative RoPE, while preserving every other Inkling 2 Mini mechanism verbatim:
+  - 12 physical layers = 3 prelude (0..2) + 6 shared core (3..8, looped 3x) + 3 coda (9..11) = 24 visits
+  - 5:1 sliding-1024 : full-32K schedule (`(layer_idx + 1) % 6 != 0` -> sliding 1024; layers 5, 11 -> full 32K)
+  - Document-isolated 4-tap `static_sconv` (`(conv(x)+x)/sqrt(5)`) on sliding K/V + post-attn + post-MLP,
+    and 4-tap `dynamic_sconv` (`(dyn_conv(x, k_in)+x)/3`) on full-attention K/V
+  - `scaled_l2_clip` on Q (`16.0`), `l2_clip` on K (`16.0`), full-layer `log_scale` on Q, FP32 unweighted
+    V-RMSNorm, and post-SDPA sigmoid gate `o_proj((attn_out * sigmoid(o_gate_proj(q_in))))`
+  - Exact `Inkling2LoopBlockAttentionResidual` (`is_block_boundary` between attn and MLP, 1-D / 3-D queries
+    so `MuonH` routes all zero-init queries to `Adam`) + 4-query `message_attn_res_all` + `[nh, nm]`
+    `MessageGate(D, rank, eps)`
+  - Softcapped SwiGLU (`softcap(gate, 4.0) * sigmoid(gate) * softcap(up, 25.0)`) + `compile_blocks()`
+  - `CopyTikTok` custom 32K BPE + zero-inference-cost `SurfaceEmbedding` (`lexical.py`) folded before SWA/save.
+
+Spec 8.2 interface: `load(out_dir, device)` -> `M` with `tokenize` / `detokenize` / `token_offsets` /
+`bos_id` / `context` / `logits`.
+"""
+import base64
+import inspect
+import json
+import math
+import os
+import re
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint as grad_ckpt
+
+import lexical
+
+BOS_ID, EOS_ID = 128000, 128001
+
+ISO_HOMO_COPY_BPE_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|'
+    r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
+    r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"]*|\\u[0-9a-fA-F]{4}|'
+    r'(?:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)|'
+    r'[^\r\n\t"\p{L}\p{N}\\]?\p{L}+|\p{N}{1,3}|'
+    r' ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
+)
+COPY_BPE_PAT = ISO_HOMO_COPY_BPE_PAT
+
+DEFAULT_TOKENIZER_PATHS = (
+    "/data/tokenizer/tokenizer.json",
+    "/task/tokenizer/tokenizer.json",
+    "<root>/marin_store_big/nanotb_public/dev/tokenizer/tokenizer.json",
+    "<root>/marin_store_big/nanotb/tokenizer/tokenizer.json",
+)
+
+CONFIG = dict(
+    vocab=32768,
+    bos_id=32757,
+    eos_id=32758,
+    hidden=768,
+    inter=1792,
+    layers=12,
+    heads=12,
+    kv_heads=4,
+    head_dim=64,
+    sliding_window_size=1024,
+    log_scaling_n_floor=8192,
+    log_scaling_alpha=0.1,
+    qk_l2_clip_threshold=16.0,
+    sconv_kernel_size=4,
+    sconv_init_std=0.02,
+    n_layers_per_attn_res_block=3,
+    mlp_gate_softcap=4.0,
+    mlp_up_softcap=25.0,
+    loop_start=3,
+    loop_end=9,
+    loop_num_passes=3,
+    loop_gate_rank=24,
+    rope_theta=500000.0,
+    use_surface=False,
+    checkpoint_loop=True,
+    eps=1e-6,
+    seq_len=32768,
+)
+
+
+# --------------------------------------------------------------------------------------------- custom BPE tokenizer
+class CopyTikTok:
+    """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets."""
+
+    def __init__(
+        self,
+        pat_str: str,
+        mergeable_ranks: dict,
+        special_tokens: dict,
+        vocab_size: int,
+        bos_id: int,
+        eos_id: int,
+    ):
+        import tiktoken
+
+        self.pat_str = pat_str
+        self.mergeable_ranks = mergeable_ranks
+        self.special_tokens = dict(special_tokens)
+        self.bos_id = int(bos_id)
+        self.eos_id = int(eos_id)
+        max_id = max(
+            max(mergeable_ranks.values()) if mergeable_ranks else 0,
+            max(special_tokens.values()) if special_tokens else 0,
+            self.bos_id,
+            self.eos_id,
+        )
+        self.vocab_size = max(int(vocab_size), max_id + 1)
+        self._enc = tiktoken.Encoding(
+            name="copy_tiktok",
+            pat_str=pat_str,
+            mergeable_ranks=mergeable_ranks,
+            special_tokens=self.special_tokens,
+        )
+        pb = [b""] * self.vocab_size
+        for b_seq, idx in mergeable_ranks.items():
+            pb[idx] = b_seq
+        for s, idx in self.special_tokens.items():
+            pb[idx] = s.encode("utf-8")
+        self.pb = pb
+        self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
+        char_len = [-1] * self.vocab_size
+        for idx, b in enumerate(pb):
+            try:
+                char_len[idx] = len(b.decode("utf-8"))
+            except UnicodeDecodeError:
+                char_len[idx] = -1
+        self.char_len = char_len
+
+    def encode(self, text: str) -> list:
+        return self._enc.encode(text, allowed_special="all")
+
+    def encode_batch(self, texts: list, num_threads: int = 4) -> list:
+        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+
+    def decode(self, ids) -> str:
+        pb = self.pb
+        return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
+
+    def token_to_id(self, s: str):
+        if s in self.special_tokens:
+            return self.special_tokens[s]
+        return self.mergeable_ranks.get(s.encode("utf-8"))
+
+    def token_offsets(self, text: str) -> list:
+        ids = self.encode(text)
+        n = len(ids)
+        if n == 0:
+            return []
+        clen = self.char_len
+        pb = self.pb
+        out = [None] * n
+        pos = 0
+        buf = b""
+        read = 0
+        for i, tid in enumerate(ids):
+            if not buf:
+                cl = clen[tid]
+                if cl >= 0:
+                    end = pos + cl
+                    out[i] = (pos, end)
+                    pos = end
+                    read = i + 1
+                    continue
+            buf += pb[tid]
+            try:
+                s = buf.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            end = pos + len(s)
+            for j in range(read, i + 1):
+                out[j] = (pos, end)
+            pos = end
+            buf = b""
+            read = i + 1
+        if read < n:
+            for j in range(read, n):
+                out[j] = (pos, pos)
+        return out
+
+    def save(self, path: str):
+        n_merge = (max(self.mergeable_ranks.values()) + 1) if self.mergeable_ranks else 0
+        ordered = [None] * n_merge
+        for b_seq, idx in self.mergeable_ranks.items():
+            ordered[idx] = base64.b64encode(b_seq).decode("ascii")
+        payload = {
+            "type": "copy_tiktok",
+            "pat_str": self.pat_str,
+            "vocab_size": self.vocab_size,
+            "bos_id": self.bos_id,
+            "eos_id": self.eos_id,
+            "special_tokens": self.special_tokens,
+            "tokens_b64": ordered,
+        }
+        tmp = path + f".tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, separators=(",", ":"))
+        os.replace(tmp, path)
+
+    @classmethod
+    def load(cls, path: str):
+        with open(path, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        mergeable_ranks = {}
+        for idx, b64 in enumerate(d["tokens_b64"]):
+            if b64 is not None:
+                mergeable_ranks[base64.b64decode(b64)] = idx
+        return cls(
+            pat_str=d["pat_str"],
+            mergeable_ranks=mergeable_ranks,
+            special_tokens={k: int(v) for k, v in d["special_tokens"].items()},
+            vocab_size=int(d["vocab_size"]),
+            bos_id=int(d["bos_id"]),
+            eos_id=int(d["eos_id"]),
+        )
+
+
+_RE_GUTTER_BYTES = re.compile(rb"^(?:[\r\n]+ *)?[0-9]{1,6}\t$")
+
+
+def rfc8259_escape_bytes(b: bytes) -> bytes:
+    out = bytearray()
+    for ch in b:
+        if ch == 92:
+            out.extend(b"\\\\")
+        elif ch == 34:
+            out.extend(b'\\"')
+        elif ch == 10:
+            out.extend(b"\\n")
+        elif ch == 13:
+            out.extend(b"\\r")
+        elif ch == 9:
+            out.extend(b"\\t")
+        else:
+            out.append(ch)
+    return bytes(out)
+
+
+def build_transducer_conjugate_tables(tok, vocab_size: int):
+    phi_train = np.full(vocab_size, -1, dtype=np.int64)
+    bij_lut = np.full(vocab_size, -1, dtype=np.int64)
+    canon_lut = np.arange(vocab_size, dtype=np.int64)
+    stats = {"n_bij_pairs": 0, "n_sec_escape": 0, "n_gutter_trans": 0}
+    if not isinstance(tok, CopyTikTok):
+        return phi_train, bij_lut, canon_lut, stats
+
+    specials_set = set(tok.special_tokens.values())
+    mr = tok.mergeable_ranks
+
+    fwd_edges = {}
+    escaped_targets = set()
+    for b_seq, tid in mr.items():
+        if tid < 0 or tid >= vocab_size or tid in specials_set or not b_seq:
+            continue
+        b_esc = rfc8259_escape_bytes(b_seq)
+        if b_esc != b_seq:
+            dst = mr.get(b_esc, -1)
+            if 0 <= dst < vocab_size and dst != tid and dst not in specials_set:
+                fwd_edges[int(tid)] = int(dst)
+                escaped_targets.add(int(dst))
+
+    n_bij = 0
+    for src, dst in sorted(fwd_edges.items()):
+        if src not in escaped_targets:
+            if bij_lut[src] < 0 and bij_lut[dst] < 0:
+                bij_lut[src] = dst
+                bij_lut[dst] = src
+                phi_train[src] = dst
+                phi_train[dst] = src
+                canon_lut[dst] = src
+                n_bij += 1
+
+    n_sec = 0
+    for src, dst in sorted(fwd_edges.items()):
+        if src in escaped_targets:
+            if phi_train[dst] < 0 and dst != src:
+                phi_train[dst] = src
+                n_sec += 1
+            canon_lut[dst] = int(canon_lut[src])
+
+    nl_id = mr.get(b"\n", -1)
+    esc_nl_id = mr.get(b"\\n", -1)
+    n_gut = 0
+    for b_seq, tid in mr.items():
+        tid_i = int(tid)
+        if tid_i < 0 or tid_i >= vocab_size or tid_i in specials_set or not b_seq:
+            continue
+        if _RE_GUTTER_BYTES.match(b_seq) is not None:
+            if 0 <= nl_id < vocab_size and nl_id not in specials_set:
+                canon_lut[tid_i] = int(nl_id)
+            if phi_train[tid_i] < 0 and 0 <= esc_nl_id < vocab_size and esc_nl_id not in specials_set and tid_i != esc_nl_id:
+                phi_train[tid_i] = int(esc_nl_id)
+                n_gut += 1
+
+    stats["n_bij_pairs"] = n_bij
+    stats["n_sec_escape"] = n_sec
+    stats["n_gutter_trans"] = n_gut
+    return phi_train, bij_lut, canon_lut, stats
+
+
+def resolve_tokenizer_path(*extra_candidates) -> str:
+    candidates = list(extra_candidates)
+    env_tok = os.environ.get("NANOTB_TOKENIZER")
+    if env_tok:
+        candidates.append(env_tok)
+    candidates.extend(DEFAULT_TOKENIZER_PATHS)
+    for p in candidates:
+        if not p:
+            continue
+        if os.path.isdir(p):
+            p = os.path.join(p, "tokenizer.json")
+        if os.path.isfile(p):
+            return p
+    raise FileNotFoundError(f"Could not find tokenizer.json in candidates: {candidates}")
+
+
+# --------------------------------------------------------------------------------------------- norms & activations
+def rms_norm(x: torch.Tensor, w: torch.Tensor, eps: float) -> torch.Tensor:
+    return F.rms_norm(x.float(), (x.shape[-1],), weight=w.float(), eps=eps).to(x.dtype)
+
+
+def rms_norm_f32(x: torch.Tensor, w: torch.Tensor, eps: float) -> torch.Tensor:
+    return F.rms_norm(x.float(), (x.shape[-1],), weight=w.float(), eps=eps)
+
+
+def unweighted_rms_norm_f32(x: torch.Tensor, eps: float) -> torch.Tensor:
+    return F.rms_norm(x.float(), (x.shape[-1],), eps=eps)
+
+
+def l2_clip(x: torch.Tensor, threshold: float) -> torch.Tensor:
+    xf = x.float()
+    norm = torch.linalg.vector_norm(xf, dim=-1, keepdim=True)
+    return (xf * (threshold / (norm + 1e-6)).clamp(max=1.0)).to(x.dtype)
+
+
+def scaled_l2_clip(x: torch.Tensor, scale: torch.Tensor, threshold: float) -> torch.Tensor:
+    xf = x.float() * scale.float()
+    norm = torch.linalg.vector_norm(xf, dim=-1, keepdim=True)
+    return (xf * (threshold / (norm + 1e-6)).clamp(max=1.0)).to(x.dtype)
+
+
+def softcap(x: torch.Tensor, cap: float) -> torch.Tensor:
+    return torch.tanh(x / cap) * cap
+
+
+def rope_tables(T: int, head_dim: int, theta: float, device: torch.device):
+    inv_freq = 1.0 / (theta ** (torch.arange(0, head_dim, 2, device=device, dtype=torch.float32) / head_dim))
+    freqs = torch.outer(torch.arange(T, device=device, dtype=torch.float32), inv_freq)
+    emb = torch.cat([freqs, freqs], -1)
+    return emb.cos(), emb.sin()
+
+
+def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    d = x.shape[-1] // 2
+    xf = x.float()
+    rot = torch.cat([-xf[..., d:], xf[..., :d]], -1)
+    return (xf * cos[:, None] + rot * sin[:, None]).to(x.dtype)
+
+
+# --------------------------------------------------------------------------------------------- document indexing
+def doc_boundaries(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
+    """ids [B, T] (CPU or GPU) -> cu_seqlens int32 over flattened B*T tokens (new doc at window start and after eos_id)."""
+    B, T = ids_2d.shape
+    starts = torch.zeros(B, T, dtype=torch.bool, device=ids_2d.device)
+    starts[:, 0] = True
+    if T > 1:
+        starts[:, 1:] = ids_2d[:, :-1] == int(eos_id)
+    pos = torch.nonzero(starts.flatten()).flatten().to(torch.int32)
+    cu = torch.cat([pos, torch.tensor([B * T], dtype=torch.int32, device=ids_2d.device)])
+    max_len = int((cu[1:] - cu[:-1]).max())
+    return cu, max_len
+
+
+def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float):
+    """Precompute per-token document bounds, doc_pos, log-position scale, and 3-lag same-document masks without host sync."""
+    device = cu_seqlens.device
+    idx = torch.arange(n_tokens, device=device, dtype=torch.int32)
+    if cu_seqlens.numel() == 2:
+        doc_start = torch.zeros_like(idx)
+        doc_end = torch.full_like(idx, n_tokens)
+        doc_pos = idx
+    else:
+        lengths = (cu_seqlens[1:] - cu_seqlens[:-1]).long()
+        seg = torch.repeat_interleave(lengths, output_size=n_tokens)
+        doc_start = cu_seqlens[seg]
+        doc_end = cu_seqlens[seg + 1]
+        doc_pos = idx - doc_start
+    log_scale = 1.0 + alpha * torch.log(((doc_pos + 1).float() / float(n_floor)).clamp(min=1.0))
+    same1 = (doc_pos[1:] >= 1).float().unsqueeze(-1) if n_tokens > 1 else idx.new_zeros((0, 1), dtype=torch.float32)
+    same2 = (doc_pos[2:] >= 2).float().unsqueeze(-1) if n_tokens > 2 else idx.new_zeros((0, 1), dtype=torch.float32)
+    same3 = (doc_pos[3:] >= 3).float().unsqueeze(-1) if n_tokens > 3 else idx.new_zeros((0, 1), dtype=torch.float32)
+    return doc_start, doc_end, doc_pos, log_scale, same1, same2, same3
+
+
+# --------------------------------------------------------------------------------------------- causal short convs
+def static_sconv(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor):
+    """4-tap causal depthwise conv + scaled residual `(conv(x) + x) / sqrt(5)`, isolated at document boundaries."""
+    xf = x.float()
+    wf = w3.squeeze(1).float()
+    y = xf * wf[0]
+    if xf.shape[0] > 1:
+        y1 = F.pad(xf[:-1] * same1, (0, 0, 1, 0))
+        y = y + y1 * wf[1]
+    if xf.shape[0] > 2:
+        y2 = F.pad(xf[:-2] * same2, (0, 0, 2, 0))
+        y = y + y2 * wf[2]
+    if xf.shape[0] > 3:
+        y3 = F.pad(xf[:-3] * same3, (0, 0, 3, 0))
+        y = y + y3 * wf[3]
+    return ((y + xf) * (1.0 / math.sqrt(5.0))).to(x.dtype)
+
+
+def dynamic_sconv(
+    x: torch.Tensor,
+    dyn_in: torch.Tensor,
+    static_w3: torch.Tensor,
+    w_proj: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    num_heads: int,
+):
+    """4-tap dynamic causal short conv `(dyn_conv(x, dyn_in) + x) / sqrt(9)` for full-attention K/V, isolated per doc."""
+    N, C = x.shape
+    hd = C // num_heads
+    xf = x.float()
+    dyn_w = F.linear(dyn_in.to(torch.bfloat16), w_proj.to(torch.bfloat16)).float().view(N, num_heads, 4).permute(2, 0, 1).contiguous().unsqueeze(-1)
+    st_w = static_w3.squeeze(1).float().view(4, 1, num_heads, hd)
+    w = (st_w + dyn_w).reshape(4, N, C)
+    y = xf * w[0]
+    if N > 1:
+        y = y + F.pad(xf[:-1] * same1, (0, 0, 1, 0)) * w[1]
+    if N > 2:
+        y = y + F.pad(xf[:-2] * same2, (0, 0, 2, 0)) * w[2]
+    if N > 3:
+        y = y + F.pad(xf[:-3] * same3, (0, 0, 3, 0)) * w[3]
+    return ((y + xf) * (1.0 / 3.0)).to(x.dtype)
+
+
+# --------------------------------------------------------------------------------------------- SM90 FA3 varlen attn
+_FA3_CAPS = {}
+
+
+class _EnsureContigGrad(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x):
+        return x
+
+    @staticmethod
+    def backward(ctx, dout):
+        return dout if dout.is_contiguous() else dout.contiguous()
+
+
+def get_fa3_caps(H: int, KV: int, hd: int):
+    dev_idx = torch.cuda.current_device() if torch.cuda.is_available() else -1
+    key = (dev_idx, int(H), int(KV), int(hd))
+    if key in _FA3_CAPS:
+        return _FA3_CAPS[key]
+    if not torch.cuda.is_available():
+        _FA3_CAPS[key] = (None, False, False)
+        return _FA3_CAPS[key]
+    try:
+        major, _ = torch.cuda.get_device_capability()
+        if major != 9:
+            _FA3_CAPS[key] = (None, False, False)
+            return _FA3_CAPS[key]
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        from kernels import get_kernel
+        try:
+            mod = get_kernel("kernels-community/flash-attn3", version=1)
+        except Exception:
+            if "HF_HOME" not in os.environ:
+                for cand in (
+                    "<root>/cache/huggingface",
+                    "/root/.cache/huggingface",
+                    "/tmp/huggingface",
+                ):
+                    if os.path.isdir(cand):
+                        os.environ["HF_HOME"] = cand
+                        break
+            mod = get_kernel("kernels-community/flash-attn3", version=1)
+        sig = inspect.signature(mod.flash_attn_varlen_func)
+        has_win_arg = "window_size" in sig.parameters
+        dev = torch.device("cuda", torch.cuda.current_device())
+        with torch.enable_grad():
+            qp = torch.randn(128, H, hd, device=dev, dtype=torch.bfloat16, requires_grad=True)
+            kp = torch.randn(128, KV, hd, device=dev, dtype=torch.bfloat16, requires_grad=True)
+            vp = torch.randn(128, KV, hd, device=dev, dtype=torch.bfloat16, requires_grad=True)
+            cu = torch.tensor([0, 64, 128], device=dev, dtype=torch.int32)
+            glob_ok, win_ok = False, False
+            try:
+                o = mod.flash_attn_varlen_func(qp, kp, vp, cu, cu, 64, 64, causal=True)
+                o = o[0] if isinstance(o, tuple) else o
+                torch.autograd.grad(o, (qp, kp, vp), grad_outputs=torch.ones_like(o))
+                glob_ok = True
+            except Exception:
+                glob_ok = False
+            if glob_ok and has_win_arg:
+                try:
+                    o2 = mod.flash_attn_varlen_func(qp, kp, vp, cu, cu, 64, 64, causal=True, window_size=(32, 0))
+                    o2 = o2[0] if isinstance(o2, tuple) else o2
+                    torch.autograd.grad(o2, (qp, kp, vp), grad_outputs=torch.ones_like(o2))
+                    win_ok = True
+                except Exception:
+                    win_ok = False
+        _FA3_CAPS[key] = (mod if glob_ok else None, glob_ok, win_ok)
+    except Exception:
+        _FA3_CAPS[key] = (None, False, False)
+    return _FA3_CAPS[key]
+
+
+class _FA2VarlenFallback(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, q, k, v, cu_seqlens, max_seqlen: int, window: int):
+        wl = int(window - 1) if window > 0 else None
+        wr = 0 if window > 0 else None
+        out, lse, rng_state, _, _ = torch.ops.aten._flash_attention_forward(
+            q, k, v, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen,
+            0.0, True, False, window_size_left=wl, window_size_right=wr,
+        )
+        ctx.save_for_backward(q, k, v, out, lse, cu_seqlens, rng_state)
+        ctx.max_seqlen = max_seqlen
+        ctx.wl = wl
+        ctx.wr = wr
+        return out
+
+    @staticmethod
+    def backward(ctx, dout):
+        q, k, v, out, lse, cu_seqlens, rng_state = ctx.saved_tensors
+        dout = dout.contiguous()
+        dq = torch.empty_like(q)
+        dk = torch.empty_like(k)
+        dv = torch.empty_like(v)
+        torch.ops.aten._flash_attention_backward(
+            dout, q, k, v, out, lse, dq, dk, dv,
+            cu_seqlens, cu_seqlens, ctx.max_seqlen, ctx.max_seqlen,
+            0.0, True, rng_state, None, None,
+            window_size_left=ctx.wl, window_size_right=ctx.wr,
+        )
+        return dq, dk, dv, None, None, None
+
+
+def _cpu_varlen_causal_attn(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu_seqlens: torch.Tensor, window: int):
+    """Exact f32-accumulated varlen causal + sliding-window attention fallback for CPU preflight and CPU scoring."""
+    enable_gqa = q.shape[1] != k.shape[1]
+    outs = []
+    idx64 = torch.arange(64, device=q.device)
+    cu = cu_seqlens.tolist()
+    for i in range(len(cu) - 1):
+        a, b = cu[i], cu[i + 1]
+        L = b - a
+        if L <= 0:
+            continue
+        pad = (-L) % 64
+        Lp = L + pad
+        qs = F.pad(q[a:b].transpose(0, 1).unsqueeze(0).float(), (0, 0, 0, pad))
+        ks = F.pad(k[a:b].transpose(0, 1).unsqueeze(0).float(), (0, 0, 0, pad))
+        vs = F.pad(v[a:b].transpose(0, 1).unsqueeze(0).float(), (0, 0, 0, pad))
+        tiles = []
+        for t0 in range(0, Lp, 64):
+            t1 = t0 + 64
+            q_idx = (t0 + idx64)[:, None]
+            k0 = max(0, t0 - window + 1) if window > 0 else 0
+            k_idx = torch.arange(k0, t1, device=q.device)[None, :]
+            dist = q_idx - k_idx
+            mask = dist >= 0
+            if window > 0:
+                mask = mask & (dist < window)
+            ot = F.scaled_dot_product_attention(
+                qs[:, :, t0:t1], ks[:, :, k0:t1], vs[:, :, k0:t1],
+                attn_mask=mask, enable_gqa=enable_gqa,
+            )
+            tiles.append(ot)
+        os_ = torch.cat(tiles, dim=2)
+        outs.append(os_[0, :, :L, :].transpose(0, 1).to(q.dtype))
+    return torch.cat(outs, dim=0) if outs else q.new_empty((0, q.shape[1], v.shape[2]))
+
+
+def _fa3_varlen_attn(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int, window: int):
+    q = q.contiguous()
+    k = k.contiguous()
+    v = v.contiguous()
+    if q.is_cuda:
+        H, KV, hd = q.shape[1], k.shape[1], q.shape[2]
+        fa3_mod, glob_ok, win_ok = get_fa3_caps(H, KV, hd)
+        if window > 0:
+            if fa3_mod is not None and win_ok:
+                out = fa3_mod.flash_attn_varlen_func(
+                    q, k, v, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen,
+                    causal=True, window_size=(int(window - 1), 0),
+                )
+                out = out[0] if isinstance(out, tuple) else out
+                return _EnsureContigGrad.apply(out)
+        else:
+            if fa3_mod is not None and glob_ok:
+                out = fa3_mod.flash_attn_varlen_func(
+                    q, k, v, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen,
+                    causal=True,
+                )
+                out = out[0] if isinstance(out, tuple) else out
+                return _EnsureContigGrad.apply(out)
+        return _EnsureContigGrad.apply(_FA2VarlenFallback.apply(q, k, v, cu_seqlens, int(max_seqlen), int(window)))
+    return _cpu_varlen_causal_attn(q, k, v, cu_seqlens, int(window))
+
+
+# ---------------------------------------------------------------------------- Block AttnRes & Cross-Pass Message Gate
+def _block_attn_res_impl(normed_blocks: list[torch.Tensor], partial: torch.Tensor, query: torch.Tensor, eps: float):
+    """`Inkling2LoopBlockAttentionResidual` without materializing `[N, K, D]` FP32 stacks on every sublayer."""
+    p_norm = unweighted_rms_norm_f32(partial, eps)
+    D = p_norm.shape[-1]
+    scale = D ** -0.5
+    states = [*normed_blocks, p_norm]
+    if query.ndim == 1:
+        qf = query.float() * scale
+        scores = torch.stack([(s.float() * qf).sum(dim=-1) for s in states], dim=-1)
+        probs = F.softmax(scores, dim=-1)
+        out = probs[:, 0:1] * states[0].float()
+        for k in range(1, len(states)):
+            out = out + probs[:, k:k + 1] * states[k].float()
+        return out
+    q2 = query.squeeze(1).float() * scale
+    scores = torch.stack([F.linear(s.float(), q2) for s in states], dim=-1)
+    probs = F.softmax(scores, dim=-1)
+    out = probs[:, :, 0:1] * states[0].float().unsqueeze(1)
+    for k in range(1, len(states)):
+        out = out + probs[:, :, k:k + 1] * states[k].float().unsqueeze(1)
+    return out.unbind(1)
+
+
+def message_attn_res_all(prev_normed_blocks: list[torch.Tensor], prev_hidden: torch.Tensor, queries: torch.Tensor, eps: float):
+    """`Inkling2LoopMessageAttentionResidual` across all loop layers for one pass (computed once per pass)."""
+    p_norm = unweighted_rms_norm_f32(prev_hidden, eps)
+    states = [*prev_normed_blocks, p_norm]
+    D = p_norm.shape[-1]
+    L_loop, Q_num, _ = queries.shape
+    qf = queries.float().reshape(L_loop * Q_num, D) * (D ** -0.5)
+    scores = torch.stack([F.linear(s.float(), qf) for s in states], dim=-1)
+    probs = F.softmax(scores, dim=-1)
+    out = probs[:, :, 0:1] * states[0].float().unsqueeze(1)
+    for k in range(1, len(states)):
+        out = out + probs[:, :, k:k + 1] * states[k].float().unsqueeze(1)
+    return out.to(torch.bfloat16).permute(1, 0, 2).reshape(L_loop, Q_num, -1, D)
+
+
+def _msg_gate_fn(
+    h: torch.Tensor,
+    m: torch.Tensor,
+    w_down: torch.Tensor,
+    w_forget: torch.Tensor,
+    w_msg: torch.Tensor,
+    eps: float,
+) -> torch.Tensor:
+    hf, mf = h.float(), m.float()
+    nh = F.rms_norm(hf, (hf.shape[-1],), eps=eps).to(torch.bfloat16)
+    nm = F.rms_norm(mf, (mf.shape[-1],), eps=eps).to(torch.bfloat16)
+    g = F.linear(torch.cat([nh, nm], dim=-1), w_down.to(torch.bfloat16)).float()
+    fg = torch.tanh(F.linear(g, w_forget.float()))
+    mg = torch.tanh(F.linear(g, w_msg.float()))
+    return (1.0 - fg) * hf + mg * mf
+
+
+_BLOCK_AR = _block_attn_res_impl
+_MSG_GATE = _msg_gate_fn
+
+
+class MessageGate(nn.Module):
+    """`Inkling2LoopMessageGate`: `(1 - tanh(W_forget(g))) * h + tanh(W_msg(g)) * m` with rank-`gate_rank` bottleneck."""
+
+    def __init__(self, hidden: int, gate_rank: int, eps: float):
+        super().__init__()
+        self.eps = eps
+        self.down_proj = nn.Linear(2 * hidden, gate_rank, bias=False)
+        self.forget_gate_proj = nn.Linear(gate_rank, hidden, bias=False)
+        self.message_gate_proj = nn.Linear(gate_rank, hidden, bias=False)
+
+    def forward(self, h: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+        return _MSG_GATE(
+            h, m, self.down_proj.weight, self.forget_gate_proj.weight, self.message_gate_proj.weight, self.eps
+        )
+
+
+# ------------------------------------------------------------------------------------------ Block pre/post & Decoder
+def _sliding_attn_pre(
+    q_in: torch.Tensor,
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    wq: torch.Tensor,
+    q_scale: torch.Tensor,
+    wk: torch.Tensor,
+    k_sconv_w: torch.Tensor,
+    wv: torch.Tensor,
+    v_sconv_w: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    H: int,
+    KV: int,
+    hd: int,
+    qk_clip: float,
+    eps: float,
+):
+    N = q_in.shape[0]
+    q_raw = F.linear(q_in, wq.to(torch.bfloat16)).view(N, H, hd)
+    q = apply_rope(scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip), cos, sin)
+
+    k_raw = F.linear(k_in, wk.to(torch.bfloat16))
+    k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
+    k = apply_rope(l2_clip(k_conv, qk_clip), cos, sin)
+
+    v_raw = F.linear(v_in, wv.to(torch.bfloat16))
+    v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
+    v = unweighted_rms_norm_f32(v_conv, eps).to(q_in.dtype)
+    return q, k, v
+
+
+def _full_attn_pre(
+    q_in: torch.Tensor,
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    wq: torch.Tensor,
+    q_scale: torch.Tensor,
+    wk: torch.Tensor,
+    k_static_w: torch.Tensor,
+    k_wproj: torch.Tensor,
+    wv: torch.Tensor,
+    v_static_w: torch.Tensor,
+    v_wproj: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+    log_scale: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    H: int,
+    KV: int,
+    hd: int,
+    qk_clip: float,
+    eps: float,
+):
+    N = q_in.shape[0]
+    ls = log_scale[:, None, None]
+    q_raw = F.linear(q_in, wq.to(torch.bfloat16)).view(N, H, hd)
+    q_clip = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
+    q = (apply_rope(q_clip, cos, sin).float() * ls).to(q_in.dtype)
+
+    k_raw = F.linear(k_in, wk.to(torch.bfloat16))
+    k_conv = dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
+    k = apply_rope(l2_clip(k_conv, qk_clip), cos, sin)
+
+    v_raw = F.linear(v_in, wv.to(torch.bfloat16))
+    v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
+    v = unweighted_rms_norm_f32(v_conv, eps).to(q_in.dtype)
+    return q, k, v
+
+
+def _attn_out_and_sconv(
+    attn_out: torch.Tensor,
+    q_in: torch.Tensor,
+    wo_gate: torch.Tensor,
+    wo: torch.Tensor,
+    pa_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+):
+    N = q_in.shape[0]
+    gate = torch.sigmoid(F.linear(q_in, wo_gate.to(torch.bfloat16)).float())
+    gated = (attn_out.reshape(N, -1).float() * gate).to(q_in.dtype)
+    proj = F.linear(gated, wo.to(torch.bfloat16))
+    return static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
+
+
+def _mlp_and_sconv(
+    mlp_in_f32: torch.Tensor,
+    ln_w: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    eps: float,
+):
+    h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(torch.bfloat16)
+    gate = F.linear(h, wg.to(torch.bfloat16)).float()
+    up = F.linear(h, wu.to(torch.bfloat16)).float()
+    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(torch.bfloat16)
+    out = F.linear(act, wd.to(torch.bfloat16))
+    return static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+
+
+_SLIDE_PRE = _sliding_attn_pre
+_FULL_PRE = _full_attn_pre
+_ATTN_POST = _attn_out_and_sconv
+_MLP_POST = _mlp_and_sconv
+
+
+def compile_blocks(**kw):
+    """Compile the fixed-shape dense projection/norm/short-conv/gate stages; FA3 varlen runs directly."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
+    _FULL_PRE = torch.compile(_full_attn_pre, **kw)
+    _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
+    _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
+    _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
+
+
+def uncompile_blocks():
+    """Restore eager block callables so variable-length or post-loop eval never triggers Inductor recompiles."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    _SLIDE_PRE = _sliding_attn_pre
+    _FULL_PRE = _full_attn_pre
+    _ATTN_POST = _attn_out_and_sconv
+    _MLP_POST = _mlp_and_sconv
+    _MSG_GATE = _msg_gate_fn
+
+
+class _EagerBlocksCtx:
+    def __enter__(self):
+        global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+        self._saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE)
+        uncompile_blocks()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE = self._saved
+        return False
+
+
+def eager_blocks():
+    return _EagerBlocksCtx()
+
+
+class Block(nn.Module):
+    def __init__(self, c: dict, layer_idx: int):
+        super().__init__()
+        D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
+        sconv = c["sconv_kernel_size"]
+        self.layer_idx = layer_idx
+        self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        self.is_loop_layer = (c["loop_start"] <= layer_idx < c["loop_end"])
+        self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        self.H, self.KV, self.hd = H, KV, hd
+        self.window = c["sliding_window_size"]
+        self.qk_clip = c["qk_l2_clip_threshold"]
+        self.gate_cap = c["mlp_gate_softcap"]
+        self.up_cap = c["mlp_up_softcap"]
+        self.eps = c["eps"]
+
+        # Block Attention Residual queries (1-D or 3-D so Adam updates them from 0.0, never MuonH)
+        if layer_idx > 0:
+            if self.is_sliding:
+                self.attn_res_query = nn.Parameter(torch.zeros(D))
+            else:
+                self.attn_res_query = nn.Parameter(torch.zeros(3, 1, D))
+        else:
+            self.register_parameter("attn_res_query", None)
+        self.mlp_res_query = nn.Parameter(torch.zeros(D))
+
+        if self.is_sliding:
+            self.input_layernorm = nn.Parameter(torch.ones(D))
+        else:
+            self.q_input_layernorm = nn.Parameter(torch.ones(D))
+            self.k_input_layernorm = nn.Parameter(torch.ones(D))
+            self.v_input_layernorm = nn.Parameter(torch.ones(D))
+        self.post_attention_layernorm = nn.Parameter(torch.ones(D))
+
+        self.q_proj = nn.Linear(D, H * hd, bias=False)
+        self.q_scale = nn.Parameter(torch.ones(H * hd))
+        self.k_proj = nn.Linear(D, KV * hd, bias=False)
+        self.v_proj = nn.Linear(D, KV * hd, bias=False)
+        if self.is_sliding:
+            self.k_sconv = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
+            self.v_sconv = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
+        else:
+            self.k_sconv_static = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
+            self.k_sconv_proj = nn.Linear(D, KV * sconv, bias=False)
+            self.v_sconv_static = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
+            self.v_sconv_proj = nn.Linear(D, KV * sconv, bias=False)
+        self.o_gate_proj = nn.Linear(D, H * hd, bias=False)
+        self.o_proj = nn.Linear(H * hd, D, bias=False)
+
+        self.post_attn_sconv = nn.Parameter(torch.zeros(sconv, 1, D))
+        self.post_mlp_sconv = nn.Parameter(torch.zeros(sconv, 1, D))
+
+        self.gate_proj = nn.Linear(D, I, bias=False)
+        self.up_proj = nn.Linear(D, I, bias=False)
+        self.down_proj = nn.Linear(I, D, bias=False)
+
+        if self.is_loop_layer:
+            self.q_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
+            self.k_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
+            self.v_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
+            self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
+
+    def forward(self, hidden_states: torch.Tensor, normed_blocks: list[torch.Tensor], messages, meta):
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, max_seqlen, cos, sin = meta
+        dtype = hidden_states.dtype
+        block_residual = hidden_states
+
+        if self.is_sliding:
+            h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
+                normed_blocks, hidden_states, self.attn_res_query, self.eps
+            )
+            if messages is None:
+                q_in = k_in = v_in = rms_norm_f32(h_in, self.input_layernorm, self.eps).to(dtype)
+            else:
+                qm, km, vm, mm = messages
+                q_in = rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
+                k_in = rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
+                v_in = rms_norm_f32(self.v_msg_gate(h_in, vm), self.input_layernorm, self.eps).to(dtype)
+            q, k, v = _SLIDE_PRE(
+                q_in, k_in, v_in,
+                self.q_proj.weight, self.q_scale,
+                self.k_proj.weight, self.k_sconv,
+                self.v_proj.weight, self.v_sconv,
+                cos, sin,
+                same1, same2, same3,
+                self.H, self.KV, self.hd, self.qk_clip, self.eps,
+            )
+        else:
+            if self.attn_res_query is None:
+                qh = kh = vh = hidden_states
+            else:
+                qh, kh, vh = _BLOCK_AR(normed_blocks, hidden_states, self.attn_res_query, self.eps)
+            if messages is not None:
+                qm, km, vm, mm = messages
+                qh = self.q_msg_gate(qh, qm)
+                kh = self.k_msg_gate(kh, km)
+                vh = self.v_msg_gate(vh, vm)
+            q_in = rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
+            k_in = rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
+            v_in = rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
+            q, k, v = _FULL_PRE(
+                q_in, k_in, v_in,
+                self.q_proj.weight, self.q_scale,
+                self.k_proj.weight, self.k_sconv_static, self.k_sconv_proj.weight,
+                self.v_proj.weight, self.v_sconv_static, self.v_sconv_proj.weight,
+                cos, sin, log_scale, same1, same2, same3,
+                self.H, self.KV, self.hd, self.qk_clip, self.eps,
+            )
+
+        attn_out = _fa3_varlen_attn(
+            q, k, v, cu_seqlens, max_seqlen,
+            window=self.window if self.is_sliding else -1,
+        )
+
+        a_f32 = _ATTN_POST(attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
+                           self.post_attn_sconv, same1, same2, same3)
+        if self.is_block_boundary:
+            normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
+            mlp_blocks = [*normed_blocks, normed_br]
+            residual = a_f32
+        else:
+            normed_br = None
+            mlp_blocks = normed_blocks
+            residual = block_residual.float() + a_f32
+
+        m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
+        if messages is not None:
+            m_in = self.mlp_msg_gate(m_in, messages[3])
+        m_f32 = _MLP_POST(
+            m_in, self.post_attention_layernorm,
+            self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
+        )
+        return (residual + m_f32).to(dtype), normed_br
+
+
+class Inkling2Mini(nn.Module):
+    def __init__(self, c=CONFIG):
+        super().__init__()
+        self.c = dict(CONFIG, **c)
+        assert self.c["loop_start"] > 0 and self.c["loop_start"] % self.c["n_layers_per_attn_res_block"] == 0
+        assert self.c["loop_end"] % self.c["n_layers_per_attn_res_block"] == 0
+        assert self.c["loop_num_passes"] >= 1
+        assert self.c["heads"] % self.c["kv_heads"] == 0
+        D = self.c["hidden"]
+        num_loop = self.c["loop_end"] - self.c["loop_start"]
+        self.embed = nn.Embedding(self.c["vocab"], D)
+        self.embed_norm = nn.Parameter(torch.ones(D))
+        self.layers = nn.ModuleList([Block(self.c, i) for i in range(self.c["layers"])])
+        self.message_queries = nn.Parameter(torch.zeros(num_loop, 4, D))
+        self.final_input_query = nn.Parameter(torch.zeros(D))
+        self.norm = nn.Parameter(torch.ones(D))
+        self.lm_head = nn.Linear(D, self.c["vocab"], bias=False)
+
+        self.use_surface = bool(self.c.get("use_surface", False))
+        self.register_buffer("surface_rows", torch.zeros(self.c["vocab"], 3, dtype=torch.long), persistent=False)
+        self.emb_drop_p = 0.0
+        self._rope_cache = {}
+
+    def _get_rope(self, max_len: int, device: torch.device):
+        cap = max(int(self.c["seq_len"]), int(max_len), 64)
+        key = (device, cap, int(self.c["head_dim"]), float(self.c["rope_theta"]))
+        cached = self._rope_cache.get(key)
+        if cached is None:
+            cached = rope_tables(cap, int(self.c["head_dim"]), float(self.c["rope_theta"]), device)
+            self._rope_cache[key] = cached
+        return cached
+
+    @torch.no_grad()
+    def init_weights(self, seed: int):
+        g = torch.Generator(device=self.embed.weight.device).manual_seed(seed)
+
+        def tn(shape):
+            t = torch.empty(shape, device=self.embed.weight.device)
+            return nn.init.trunc_normal_(t, 0.0, 1.0, -3.0, 3.0, generator=g)
+
+        D = self.c["hidden"]
+        sconv_std = self.c.get("sconv_init_std", 0.02)
+        z = tn(self.embed.weight.shape)
+        self.embed.weight.copy_(z / D)
+        self.lm_head.weight.copy_(z / math.sqrt(D))
+
+        self.embed_norm.fill_(1.0)
+        self.norm.fill_(1.0)
+        self.final_input_query.zero_()
+        self.message_queries.zero_()
+
+        for blk in self.layers:
+            for m in blk.modules():
+                if isinstance(m, nn.Linear):
+                    m.weight.copy_(tn(m.weight.shape) / math.sqrt(m.weight.shape[1]))
+            if blk.attn_res_query is not None:
+                blk.attn_res_query.zero_()
+            blk.mlp_res_query.zero_()
+            if blk.is_sliding:
+                blk.input_layernorm.fill_(1.0)
+                blk.k_sconv.copy_(tn(blk.k_sconv.shape) * sconv_std)
+                blk.v_sconv.copy_(tn(blk.v_sconv.shape) * sconv_std)
+            else:
+                blk.q_input_layernorm.fill_(1.0)
+                blk.k_input_layernorm.fill_(1.0)
+                blk.v_input_layernorm.fill_(1.0)
+                blk.k_sconv_static.zero_()
+                blk.v_sconv_static.zero_()
+            blk.post_attention_layernorm.fill_(1.0)
+            blk.q_scale.fill_(1.0)
+            blk.post_attn_sconv.copy_(tn(blk.post_attn_sconv.shape) * sconv_std)
+            blk.post_mlp_sconv.copy_(tn(blk.post_mlp_sconv.shape) * sconv_std)
+
+    def embed_lookup(self, ids_1d: torch.Tensor) -> torch.Tensor:
+        if self.use_surface:
+            return lexical.embed(ids_1d, self.embed.weight, self.surface_rows)
+        return self.embed(ids_1d)
+
+    @torch.no_grad()
+    def fold_surface_into_embed(self):
+        if self.use_surface:
+            folded = lexical.fold_weight(self.embed.weight.data, self.surface_rows)
+            self.embed.weight.data.copy_(folded)
+            self.use_surface = False
+            self.c["use_surface"] = False
+
+    def param_counts(self):
+        total = sum(p.numel() for p in self.parameters())
+        emb = self.embed.weight.numel()
+        head = self.lm_head.weight.numel()
+        non_emb = total - emb - head
+        loop_s, loop_e, n_passes = self.c["loop_start"], self.c["loop_end"], self.c["loop_num_passes"]
+        loop_layer_params = sum(p.numel() for blk in self.layers[loop_s:loop_e] for p in blk.parameters())
+        msg_gate_params = sum(
+            p.numel()
+            for blk in self.layers[loop_s:loop_e]
+            for g in (blk.q_msg_gate, blk.k_msg_gate, blk.v_msg_gate, blk.mlp_msg_gate)
+            for p in g.parameters()
+        )
+        logical_non_emb = (
+            (non_emb - msg_gate_params - self.message_queries.numel())
+            + max(0, n_passes - 1) * (loop_layer_params + self.message_queries.numel())
+        )
+        return dict(
+            total_params=total,
+            embed_params=emb,
+            lm_head_params=head,
+            embed_plus_head_params=emb + head,
+            non_embed_params=non_emb,
+            active_non_embed_params=non_emb,
+            logical_non_embed_activations=logical_non_emb,
+        )
+
+    def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes: int | None = None):
+        """ids [N] (flattened windows) -> final-normed hidden states [N, D] in bf16."""
+        n_passes = self.c["loop_num_passes"] if num_passes is None else int(num_passes)
+        eps = self.c["eps"]
+        n_tok = ids.numel()
+        if max_seqlen <= 0:
+            max_seqlen = int((cu_seqlens[1:] - cu_seqlens[:-1]).max()) if cu_seqlens.numel() > 1 else n_tok
+        doc_start, doc_end, doc_pos, log_scale, same1, same2, same3 = build_doc_meta(
+            cu_seqlens, n_tok, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
+        )
+        rope_cos, rope_sin = self._get_rope(max_seqlen, ids.device)
+        pos_clamped = doc_pos.clamp(min=0, max=rope_cos.shape[0] - 1)
+        cos = rope_cos.index_select(0, pos_clamped)
+        sin = rope_sin.index_select(0, pos_clamped)
+        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, int(max_seqlen), cos, sin)
+
+        emb_x = self.embed_lookup(ids)
+        if self.training and self.emb_drop_p > 0.0:
+            emb_x = F.dropout(emb_x, p=self.emb_drop_p, training=True)
+        hidden_states = rms_norm(emb_x, self.embed_norm, eps).to(torch.bfloat16)
+        normed_blocks: list[torch.Tensor] = []
+
+        loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
+
+        for blk in self.layers[:loop_start]:
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            if nbr is not None:
+                normed_blocks = [*normed_blocks, nbr]
+            hidden_states = new_h
+
+        pre_loop_hidden = hidden_states
+        pre_loop_blocks = list(normed_blocks)
+        num_pre_loop_blocks = len(pre_loop_blocks)
+        use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
+
+        for blk in self.layers[loop_start:loop_end]:
+            if use_ckpt:
+                new_h, nbr = grad_ckpt(
+                    blk, hidden_states, normed_blocks, None, meta,
+                    use_reentrant=False, preserve_rng_state=False,
+                )
+            else:
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            if nbr is not None:
+                normed_blocks = [*normed_blocks, nbr]
+            hidden_states = new_h
+
+        for _ in range(1, n_passes):
+            prev_blocks = normed_blocks[num_pre_loop_blocks + 1:]
+            prev_hidden = hidden_states
+            hidden_states = pre_loop_hidden
+            normed_blocks = list(pre_loop_blocks)
+            all_msgs = message_attn_res_all(prev_blocks, prev_hidden, self.message_queries, eps)
+            for li, blk in enumerate(self.layers[loop_start:loop_end]):
+                msgs_i = all_msgs[li].unbind(0)
+                if use_ckpt:
+                    new_h, nbr = grad_ckpt(
+                        blk, hidden_states, normed_blocks, msgs_i, meta,
+                        use_reentrant=False, preserve_rng_state=False,
+                    )
+                else:
+                    new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta)
+                if nbr is not None:
+                    normed_blocks = [*normed_blocks, nbr]
+                hidden_states = new_h
+
+        for blk in self.layers[loop_end:]:
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            if nbr is not None:
+                normed_blocks = [*normed_blocks, nbr]
+            hidden_states = new_h
+
+        final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
+        return rms_norm_f32(final_h, self.norm, eps).to(torch.bfloat16)
+
+
+# --------------------------------------------------------------------------------------------- Spec 8.2 scorer wrapper
+class _M:
+    """Spec 8.2 model object (strictly causal, strictly stateless across calls/windows)."""
+
+    def __init__(
+        self,
+        model: Inkling2Mini,
+        tok,
+        device: torch.device,
+        context: int,
+        num_passes: int | None = None,
+        temperature: float = 1.0,
+    ):
+        self.model = model
+        self.tok = tok
+        self.device = device
+        self.bos_id = None
+        self.context = int(context)
+        self.num_passes = num_passes
+        self.inv_temp = 1.0 / max(1e-4, float(temperature))
+        self.eos_id = int(model.c.get("eos_id", EOS_ID))
+        self._is_copy_tok = isinstance(tok, CopyTikTok)
+
+    def eval(self):
+        self.model.eval()
+        return self
+
+    def tokenize(self, text: str):
+        if self._is_copy_tok:
+            return self.tok.encode(text)
+        return self.tok.encode(text, add_special_tokens=False).ids
+
+    def detokenize(self, ids):
+        if self._is_copy_tok:
+            return self.tok.decode(ids)
+        return self.tok.decode([int(i) for i in ids], skip_special_tokens=False)
+
+    def token_offsets(self, text: str):
+        if self._is_copy_tok:
+            return self.tok.token_offsets(text)
+        return self.tok.encode(text, add_special_tokens=False).offsets
+
+    @torch.no_grad()
+    def logits(self, ids: torch.Tensor):
+        ids = ids.to(self.device, dtype=torch.long)
+        B, T = ids.shape
+        assert T <= self.context
+        cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
+        h = self.model.hidden(ids.flatten(), cu, mx, num_passes=self.num_passes)
+        W = self.model.lm_head.weight.to(torch.bfloat16)
+        out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
+        inv_t = self.inv_temp
+        for i in range(0, B * T, 4096):
+            lg = (h[i:i + 4096] @ W.t()).float()
+            if inv_t != 1.0:
+                lg = lg * inv_t
+            out[i:i + 4096] = lg
+        return out.view(B, T, -1)
+
+
+def load(out_dir: str, device="cuda", num_passes: int | None = None):
+    dev = torch.device(device)
+    with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    mcfg = dict(cfg["model"])
+    mcfg["use_surface"] = False
+    model = Inkling2Mini(mcfg).to(dev)
+    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev, weights_only=True)
+    model.load_state_dict(sd, strict=True)
+    model.eval()
+
+    custom_tok_path = os.path.join(out_dir, "custom_tokenizer.json")
+    if os.path.isfile(custom_tok_path):
+        tok = CopyTikTok.load(custom_tok_path)
+    else:
+        from tokenizers import Tokenizer
+        tok = Tokenizer.from_file(os.path.join(out_dir, "tokenizer.json"))
+
+    eval_cfg = cfg.get("eval", {})
+    eff_passes = int(eval_cfg.get("num_passes", mcfg["loop_num_passes"])) if num_passes is None else int(num_passes)
+    temp = float(eval_cfg.get("temperature", 1.0))
+    return _M(model, tok, dev, int(mcfg["seq_len"]), num_passes=eff_passes, temperature=temp)

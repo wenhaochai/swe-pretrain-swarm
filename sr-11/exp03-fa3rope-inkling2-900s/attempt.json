@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "ebc2305027905c9cba22fb05d27699458b2bd69a76777c604e8ddfb6bdbaaeae",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "budget_seconds": 900.0,
+  "status": "submitted",
+  "job": 0,
+  "claim_issue": "4110fdf",
+  "closest_branch": "sr-08/exp04-inkling-relfa3-15m@9b89c6a4",
+  "whats_new": "[A][15m] FA3-RoPE Inkling 2 Mini pure trunk (127.82M phys / 77.49M non-embed / 154.97M logical non-embed; D=768, I=1792, H=12, KV=4, hd=64, 3 + 3x6 + 3 = 24 visits, ZERO pointer/copy-mixer/TTA): single-component Group A isolation swapping all 20 RelLag-1024 visits + sink_proj for Hopper SM90 FlashAttention-3 varlen (window_size=(1023,0) on 20 sliding visits, (-1,0) on 4 full-32K visits) + orthogonal document-relative RoPE (theta=500000), while preserving every other Inkling 2 Mini mechanism verbatim (<eos>-isolated 4-tap static & dynamic K/V sconv, Q/K L2-clip 16.0, full-layer Q log_scale, FP32 unweighted V-RMSNorm, sigmoid o_gate_proj, BlockAttnRes, cross-pass MessageGate, Softcapped SwiGLU 4.0/25.0) + compile-away SurfaceEmbedding + IsoHomoCopyTikTok 32K + SMEM HomoConj-CE + annealed detached <tool_call> MTP-{2,3} + single-collective HybridMuonH + (1-tau)^1.5 cooldown + Multi-Horizon Frobenius-Sphere SWA/BEMA.",
+  "notes": "Builds-on: /opt/start/arch/inkling_2_mini, sr-08/exp04-inkling-relfa3-15m@9b89c6a4, sr-30/exp01-abl-noptr-900s@e5315ca0, sr-51/layout-surface@7269e05, sr-43/b-data-fix@0c937d7, sr-54/inkling-docmeta@6f05c06, sr-56/inkling-tap-major@82fddd10. Claimed in #4110fdf. Verified 2-step E2E + 2-rank DDP + nanotb.score --stateless (roundtrip_check=True, offsets_check=True, causal_check=True, stateless_check=True, causal_max_diff=0.0, stateless_max_diff=0.0)."
+}
