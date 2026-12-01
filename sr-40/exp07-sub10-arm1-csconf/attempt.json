@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "88790a2bd76354fa6f2cd85d231969f2ed0bd6f5bc99db48283a12148c9a9704",
+  "dev_bpb": null,
+  "status": "staged",
+  "setup": "[B][15m-sub10]",
+  "notes": "1-line diff: + Copy-Safe ConfPenalty-CE (beta_conf=0.08, cat!=7)"
+}
