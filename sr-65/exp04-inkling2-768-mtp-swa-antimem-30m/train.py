@@ -742,6 +742,17 @@ def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
     return tempfile.mkdtemp(prefix="nanotb_retok_")
 
 
+def _encode_one_native(ctok: M.CopyTikTok, text: str):
+    """Bit-exact native uint32 array encoding via tiktoken.encode_to_numpy (Group D: sr-54/bpe-buffer, sr-56/sr42-batch-buffer)."""
+    enc_np = getattr(ctok._enc, "encode_to_numpy", None)
+    if enc_np is not None:
+        try:
+            return enc_np(text, allowed_special="all")
+        except UnicodeEncodeError:
+            pass
+    return ctok.encode(text)
+
+
 def retokenize_corpus_parallel(
     src_toks,
     src_offs: np.ndarray,
@@ -753,10 +764,13 @@ def retokenize_corpus_parallel(
     use_ddp: bool,
 ):
     """Re-tokenizes `--data/train` across all DDP ranks in parallel into a shared `np.uint16` memmap."""
+    from concurrent.futures import ThreadPoolExecutor
+    from functools import partial
     t0 = time.perf_counter()
     n_total = len(src_offs)
     n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
+    enc_fn = partial(_encode_one_native, ctok)
 
     if rank == 0:
         if 0 < args.max_steps <= 16 and args.seq_len < 8192:
@@ -768,7 +782,8 @@ def retokenize_corpus_parallel(
             cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
             cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
             tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+            with ThreadPoolExecutor(max_workers=threads_per_rank) as cal_pool:
+                list(cal_pool.map(enc_fn, cal_texts))
             tc = max(1e-3, time.perf_counter() - tc0)
             cal_mb_s = (cal_bytes / 1e6) / tc
             est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
@@ -801,7 +816,7 @@ def retokenize_corpus_parallel(
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
     bs_enc = 64
 
-    with open(shard_path, "wb") as f_sh:
+    with open(shard_path, "wb") as f_sh, ThreadPoolExecutor(max_workers=threads_per_rank) as enc_pool:
         for i0 in range(0, len(my_docs), bs_enc):
             batch_idx = my_docs[i0:i0 + bs_enc]
             texts = []
@@ -810,18 +825,19 @@ def retokenize_corpus_parallel(
                 s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
                 texts.append(s)
                 flags.append((hb, he))
-            enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
+            enc_list = list(enc_pool.map(enc_fn, texts))
             parts = []
             for ids, (hb, he) in zip(enc_list, flags):
-                n_i = len(ids) + int(hb) + int(he)
+                n_ids = len(ids)
+                n_i = n_ids + int(hb) + int(he)
                 arr = np.empty(n_i, dtype=np.uint16)
                 pos = 0
                 if hb:
                     arr[0] = bos_id
                     pos = 1
-                if ids:
-                    arr[pos:pos + len(ids)] = ids
-                    pos += len(ids)
+                if n_ids:
+                    arr[pos:pos + n_ids] = ids
+                    pos += n_ids
                 if he:
                     arr[pos] = eos_id
                 parts.append(arr)
