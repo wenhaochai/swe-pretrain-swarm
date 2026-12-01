@@ -520,7 +520,7 @@ def chunked_final_swiglu_dyneval(
     step_c = 0
 
     out_logits = torch.empty((T, V), dtype=torch.float32, device=dev)
-    out_hidden = torch.empty((T, D), dtype=dt, device=dev)
+    out_hidden = torch.empty((T, D), dtype=torch.float32, device=dev)
 
     prev_tf32 = bool(torch.backends.cuda.matmul.allow_tf32) if dev.type == "cuda" else False
     if dev.type == "cuda":
@@ -551,7 +551,7 @@ def chunked_final_swiglu_dyneval(
                 logits_c = F.linear(h_c, w_head)
 
                 # Strictly causal emission BEFORE any parameter update on chunk [s:e]
-                out_hidden[s:e].copy_(h_c.detach().to(dt))
+                out_hidden[s:e].copy_(h_c.detach())
                 out_logits[s:e].copy_(logits_c.detach())
 
                 if has_rst and do_adapt:

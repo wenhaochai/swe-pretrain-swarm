@@ -841,7 +841,7 @@ def calibrate_dynamic_eval(
     t0 = time.perf_counter()
     wrap = wrapper if wrapper is not None else M._M(
         model, ctok, device, seq_len,
-        dyn_cfg=dyn_cfg, upper_dyn_cfg=upper_dyn_cfg, pointer=pointer,
+        dyn_cfg=dyn_cfg, head_fisher=head_fisher, upper_dyn_cfg=upper_dyn_cfg, pointer=pointer,
     )
     if precomputed is None:
         windows, doc_bytes_np = _extract_holdout_windows(ctok, holdout_texts, seq_len, rank, world, smoke_mode=smoke_mode)

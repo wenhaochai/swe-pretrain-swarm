@@ -146,9 +146,57 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
         else:
             stats = stats2
         if rank == 0:
-            print(f'[pointer oos_stage2] kept={kept_s2} s1_nll={s1_nll:.1f} s2_nll={s2_nll:.1f} n_oos_steps={n_oos_steps}', flush=True)
+            print(f'[pointer oos_stage2a_mix] kept={kept_s2} s1_nll={s1_nll:.1f} s2_nll={s2_nll:.1f} n_oos_steps={n_oos_steps}', flush=True)
+
+        # Stage 2b (Full-Pointer OOS Fine-Tune): adapt all parameters (key/valkey/query/controls/mix)
+        # on unseen OOS repos where base NLL is unmemorized (2.5x stronger copy signal, sr-61 #856a0f6);
+        # monotonically gated against the Stage-1 / Stage-2a winner on disjoint unseen holdout!
+        best_sd = {k: v.detach().clone() for k, v in head.state_dict().items()}
+        best_nll = float(stats[0].item())
+        opt_full = torch.optim.AdamW(head.parameters(), lr=0.00045, weight_decay=0.02, fused=device.type == 'cuda')
+        n_oos_full = max(4, min(48, (n_steps * 3) // 8))
+        for it3 in range(n_oos_full):
+            doc = int(rng.choice(oos_docs))
+            lo, hi = map(int, offs[doc]); lo += int(rng.integers(max(1, hi - lo - T + 1))); hi = min(hi, lo + T)
+            if hi - lo < 2:
+                lo, hi = map(int, offs[0]); hi = min(hi, lo + T)
+            ids = torch.from_numpy(np.array(toks[lo:hi], dtype=np.int64)).to(device)
+            tags = np.array(cats[lo + 1 : hi]); qi = np.flatnonzero((tags == 6) | (tags == 7))
+            if not len(qi): qi = np.arange(len(ids) - 1)
+            with torch.no_grad():
+                cu, _, pos, dk = M.doc_boundaries_and_pos(ids[None], ctok.eos_id)
+                h, h_mid = model.hidden(ids, rope[0][pos], rope[1][pos], dk, cu, len(ids), log_pos=torch.log1p(pos.float() / 16.), sink_local=(~dk) | (ids == et), return_mid=True)
+                h = h.detach()
+                h_mid = h_mid.detach()
+                W = model.lm_head.weight.float()
+            for _ in range(3):
+                ix = torch.tensor(rng.choice(qi, size=128, replace=len(qi) < 128), device=device)
+                lm = M.fp32_linear(h[ix], W)
+                tgt = ids[ix + 1]
+                state = head.prepare(ids, h, h_mid, eos_id=ctok.eos_id)
+                nll, _ = head(ids, h, ix, lm, state, tgt)
+                opt_full.zero_grad(set_to_none=True); nll.mean().backward()
+                if world > 1:
+                    grad = torch.cat([p.grad.flatten() for p in head.parameters()]); dist.all_reduce(grad); grad.div_(world)
+                    for p, g in zip(head.parameters(), grad.split([p.numel() for p in head.parameters()])): p.grad.copy_(g.view_as(p))
+                torch.nn.utils.clip_grad_norm_(head.parameters(), 1.5)
+                if it3 == (3 * n_oos_full) // 4:
+                    opt_full.param_groups[0]['lr'] = 0.00015
+                opt_full.step()
+        stats3 = _eval_val()
+        s3_nll = float(stats3[0].item())
+        kept_s3 = s3_nll < best_nll
+        if not kept_s3:
+            head.load_state_dict(best_sd)
+        else:
+            stats = stats3
+        if rank == 0:
+            print(f'[pointer oos_stage2b_full] kept={kept_s3} prev_nll={best_nll:.1f} s3_nll={s3_nll:.1f} n_oos_full={n_oos_full}', flush=True)
     if float(stats[2].item()) > 0 and float(stats[0].item()) >= float(stats[1].item()):
         if rank == 0:
+            stale_ptr = os.path.join(out, 'pointer.pt')
+            if os.path.isfile(stale_ptr):
+                os.remove(stale_ptr)
             print(f'[pointer] disabled on holdout (nll={float(stats[0].item()):.1f} >= base={float(stats[1].item()):.1f})', flush=True)
         return None
     if rank==0:

@@ -2003,6 +2003,23 @@ def dyn_logits_from_h_static(
             out[i:i + 4096] = fp32_linear(h_static[i:i + 4096], Wh0)
         return out
 
+    prev_tf32 = bool(torch.backends.cuda.matmul.allow_tf32) if dev.type == "cuda" else False
+    if dev.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        return _dyn_logits_from_h_static_inner(
+            out, Wh0, h_static, ids_1d, w_tgt, w_np, reset_np, head_fisher, dyn_cfg, bij_lut,
+            T, D, V, dev, dt, chunk, active_frob, eta_u, eta_f, eta_s, lr_head, gamma_conj, gamma_neg, r0_pow,
+        )
+    finally:
+        if dev.type == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+
+
+def _dyn_logits_from_h_static_inner(
+    out, Wh0, h_static, ids_1d, w_tgt, w_np, reset_np, head_fisher, dyn_cfg, bij_lut,
+    T, D, V, dev, dt, chunk, active_frob, eta_u, eta_f, eta_s, lr_head, gamma_conj, gamma_neg, r0_pow,
+):
     sched = _precompute_chunk_sched(w_np, reset_np, T, chunk)
     neg_ones = torch.full((chunk, 1), -1.0, dtype=torch.float32, device=dev)
 
@@ -2225,10 +2242,11 @@ class _M:
         B, T = ids.shape
         assert T <= self.context
 
+        # Always route enabled DynEval paths uniformly regardless of T <= chunk so short prefixes
+        # (e.g. causal_check at T=96) execute the exact same pure-FP32 math as chunk 0 of T > chunk.
         use_upper_dyn = (
             bool(self.upper_dyn_cfg.get("enabled", False))
             and float(self.upper_dyn_cfg.get("lr", 0.0)) > 0.0
-            and T > int(self.upper_dyn_cfg.get("chunk", 2048))
         )
         eta_sum = (
             float(self.dyn_cfg.get("eta_ultra", 0.0))
@@ -2239,7 +2257,6 @@ class _M:
         use_dyn = (
             bool(self.dyn_cfg.get("enabled", False))
             and eta_sum > 0.0
-            and T > int(self.dyn_cfg.get("chunk", 128))
         )
 
         if use_upper_dyn:
