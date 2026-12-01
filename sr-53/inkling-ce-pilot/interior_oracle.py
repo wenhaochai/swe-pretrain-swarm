@@ -1,4 +1,4 @@
-"""Dense-mask, per-key-tile oracle for the BF16 Triton interpreter screen."""
+"""Dense-mask, per-key-tile oracle for the low-precision Triton interpreter screen."""
 import torch
 
 
@@ -12,5 +12,5 @@ def oracle(q,k,v,r,s,ds,w):
         score=torch.einsum('qhd,khd->hqk',q.float(),k[sl])*d**-.5
         score+=r.permute(1,0,2).float().gather(2,bias_ix).masked_fill((dist<0)|(dist>=rel),0)
         score.masked_fill_(~valid,-torch.inf);new_m=torch.maximum(m,score.amax(-1));a=(m-new_m).exp();p=(score-new_m[:,:,None]).exp()
-        den=den*a+p.sum(-1);acc=acc*a[:,:,None]+torch.einsum('hqk,khd->hqd',p.bfloat16().float(),v[sl]);m=new_m
-    return (acc/den[:,:,None]).transpose(0,1).bfloat16(),(m+den.log()).T
+        den=den*a+p.sum(-1);acc=acc*a[:,:,None]+torch.einsum('hqk,khd->hqd',p.to(q.dtype).float(),v[sl]);m=new_m
+    return (acc/den[:,:,None]).transpose(0,1).to(q.dtype),(m+den.log()).T
