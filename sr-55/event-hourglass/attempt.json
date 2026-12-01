@@ -1,0 +1,14 @@
+{
+  "submission_sha256": "b11a46dbf8e004af8ebed4f044ef32fe7ad86f4b446353542e0c5614a952548b",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": null,
+  "status": "prepared_not_submitted; pre-reboot matched-control receipt exists; no completion record yet",
+  "seed": 0,
+  "target_train_wall": 6400,
+  "builds_on": ["sr-55/hybrid-hourglass-20@6c76888e7bde05dd9576d0cbe6703f683ce8e997", "sr-69/merge-1@bd7d6f97"],
+  "notes": "Literature issue #4f5cd44 (Nawrot et al., Raposo et al., Pagnoni et al.; digest 5.5). Matched against the fixed-stride 360.9M 20-layer parent. Route every observed token inside a tool call through the middle ten layers in addition to fixed quarter-rate anchors. No change to weights, loss, optimizer, data, time target or pointer. Role special IDs come from the run-time train tokenizer. Inference pads middle GEMMs to the full input length, with unused isolated dummy documents, preventing shape-dependent BF16 GEMM choice. No test-time weight adaptation.",
+  "preflight": "Eight CPU route/logit tests passed; BF16 same-length suffix perturbations with open, close, eot and EOS: shared 33-position prefix bitwise identical. Final candidate also trained 2 steps through train.py (width 32, all 20 layers) on a temporary /data/train slice; model.load returned finite train-prefix logits [1,64,1024]. Production GPU memory, throughput and BPB unmeasured.",
+  "diagnostic": "Not in submission archive: standalone Marin train-only workload estimate on 4096 uniformly sampled aligned windows, whole-session tag parsing and fixed window-local stride. Open call spans 13.60% of Marin tokens; full-call plus stride-4 context selects 35.20% of middle positions; 95th percentile 42.05%, max 100%. Not measured production sampling or time. Other tested context strides 6/8 select 28.00%/24.40%."
+}
