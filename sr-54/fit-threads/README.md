@@ -1,0 +1,7 @@
+# Does bounded parallelism shorten an exact V32768 tokenizer fit?
+
+Claim `1ae9219`. The previous `sr-54/role-v32k` setup runs found that fit wall time was both substantial and highly variable. The local environment sets `TOKENIZERS_PARALLELISM=false`; this diagnostic explicitly compares false and true in fresh processes with `RAYON_NUM_THREADS=2` in both. This does not establish which setting the official node uses. The implementation of `fit_copy_tokenizer` is unchanged (`sr-54/full-role-setup@721aa19`).
+
+Run `python3 -I bench.py`. Four alternating pairs. Each child pins itself to the same six allowed CPUs, opens training arrays and constructs the source decoder before timing. Time selecting fit samples, constructing chunks, fitting BPE, conversion, the trainer's roundtrip checks, and saving the fitted tokenizer; exclude process/import startup, opening source and output hashing. Fit freshly from `/data/train`, target V32768, seed 0, 2800 docs, 4096-token slices, 48 MB and 10% tool-call fraction. Compare SHA256 of the entire serialized tokenizer in all arms; fail on drift. Report elapsed wall and process CPU across threads separately. No fitted product leaves the diagnostic.
+
+No post-fit forks, model updates or scoring are tested here. A standalone fit win would still need fork-safe integration and a full setup comparison. This script never sets parallelism for an official training job.
