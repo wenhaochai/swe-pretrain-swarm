@@ -90,7 +90,9 @@
     "ddp_2rank_k1_k2": "PASS (72-doc fixture with non-empty holdout=6, train_probe=6, blend_swa_final, calibrate_k2_val_res1, M.load roundtrip=True cau=0.000e+00 st=0.000e+00)",
     "hybrid_linear_poe_parity": "0.000e+00 max diff between _MEnsemble.logits and _k2_nll_dist across beta_geo in {0.00, 0.45, 1.00}",
     "encode_native_parity": "BIT-EXACT across empty/UTF-8/emoji/lone-surrogate/special fixtures + 32 real /data/train sessions (1,974,522 tokens)",
-    "sm90a_ptxas_spills": "18/18 0B/0s/0l across H=20/5, H=24/6, H=24/4 x fwd/dq/dkv x sliding/full"
+    "sm90a_ptxas_spills": "18/18 0B/0s/0l across H=20/5, H=24/6, H=24/4 x fwd/dq/dkv x sliding/full",
+    "pmi_row_mask_and_zero_recompile": "PASS (uncovered rows untouched, exact covered RMS, error_on_recompile=True 0 recompiles, PowerEMATracker sphere norm exact)",
+    "nanotb_score_stateless": "PASS (2-rank Gloo DDP + python3 -m nanotb.score --stateless: offset_failures=0, roundtrip_failures=0, causal_max_diff=0.0, stateless_max_diff=0.0, test_time_adaptation=false)"
   },
-  "notes": "K=2 Wide+Deep pure-static Inkling2Mini + lossless recurring system-body macros (sr-53@d0609844) + Directed +1 PPMI SVD init (rank=64) + LR-integral FBall (0.85) + latest-norm SphereSWA + wd_emb=0.05; 2-rank Gloo DDP + real-session Spec 8.2 verified."
+  "notes": "Upgraded [C][6h] Pure-Trunk K=2 Wide+Deep Inkling2Mini flagship (Deep24L48v_D1024 + Wide12L24v_D1536, ZERO ptr/copy/TTT, budget.json={\"seconds\": 21580, \"test_time_adaptation\": false}) with: (1) row-masked apply_pmi_init bug fix (@sr-40 #8b49e46#4) + --pmi_rank 128 (beats no-PMI by -0.04338 cal even at 10 epochs once row-masked + paired with fball_head + cool55!), (2) LR-integral Contracting FBall on AdamH lm_head (--fball_head_scale 0.80, tensor target_pn -> 0 recompiles) + trunk (--fball_final_scale 0.85), (3) longer cosine WSD cooldown (--cooldown_start 0.55) + 6h-calibrated SWA-annealed wd_emb=0.03, (4) OOS-gated rank-0 CPU EDM2 Power-EMA (pema20_sph gamma=1.94, pema15_sph gamma=2.84, pema20_lin) retracted to contracted FBall radii alongside SphereSWA + blend_swa_final."
 }

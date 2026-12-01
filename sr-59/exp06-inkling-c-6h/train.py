@@ -130,18 +130,19 @@ def parse():
     ap.add_argument("--cool_res0_rel", type=float, default=0.30)
     ap.add_argument("--cool_dup_rel", type=float, default=0.25)
     ap.add_argument("--cool_one_win", type=int, default=0)
-    ap.add_argument("--cooldown_start", type=float, default=0.72)
+    ap.add_argument("--cooldown_start", type=float, default=0.55)
     ap.add_argument("--window_jitter", type=int, default=1)
     ap.add_argument("--emb_drop", type=float, default=0.04)
     ap.add_argument("--mlp_drop", type=float, default=0.05)
     ap.add_argument("--head_drop", type=float, default=0.04)
     ap.add_argument("--loop_drop_path", type=float, default=0.04)
-    ap.add_argument("--wd_emb", type=float, default=0.05)
-    # Directed +1 Positive-PMI SVD Lexical Init (sr-51 #2fc674f / sr-57 #1ef4f49 / sr-12 #e032d28 / sr-59 2-seed ablation)
-    # + Throughput-invariant LR-Integral Contracting FBall (sr-57 #1ef4f49 / sr-59 16/16 repo-seed sweep: -0.08890 BPB)
-    ap.add_argument("--pmi_rank", type=int, default=64)
+    ap.add_argument("--wd_emb", type=float, default=0.03)
+    # Row-Masked Directed +1 Positive-PMI SVD Lexical Init (sr-51 / sr-57 / sr-40 / sr-59 2-seed dual-regime ablation)
+    # + Throughput-invariant LR-Integral Contracting FBall on BOTH MuonH trunk AND AdamH lm_head
+    ap.add_argument("--pmi_rank", type=int, default=128)
     ap.add_argument("--pmi_max_toks", type=int, default=8000000)
     ap.add_argument("--fball_final_scale", type=float, default=0.85)
+    ap.add_argument("--fball_head_scale", type=float, default=0.80)
 
     # 9-category role loss weighting (healthy context floor anneal_min=0.45)
     # Categories: 0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src
@@ -177,6 +178,7 @@ def parse():
     ap.add_argument("--scoring_margin_s", type=float, default=520.0)
     ap.add_argument("--swa_snaps", type=int, default=16)
     ap.add_argument("--swa_start_frac", type=float, default=0.76)
+    ap.add_argument("--pema_updates", type=int, default=32)
     ap.add_argument("--probe_every_frac", type=float, default=0.25)
     ap.add_argument("--probe_max_wins", type=int, default=0)
     ap.add_argument("--max_steps", type=int, default=0)
@@ -1055,6 +1057,13 @@ def train_one_member(
         [args.swa_start_frac + (1.0 - args.swa_start_frac) * (i + 1) / max(1, args.swa_snaps) for i in range(args.swa_snaps)]
         if args.swa_snaps > 0 else []
     )
+    pema20 = OM.PowerEMATracker(gamma=1.94) if (rank == 0 and args.pema_updates > 0) else None
+    pema15 = OM.PowerEMATracker(gamma=2.84) if (rank == 0 and args.pema_updates > 0) else None
+    next_pema_idx = 0
+    pema_marks = (
+        [0.12 + 0.88 * (i + 1) / max(1, args.pema_updates) for i in range(args.pema_updates)]
+        if args.pema_updates > 0 else []
+    )
     next_probe_frac = float(args.probe_every_frac) if args.probe_every_frac > 0.0 else 2.0
 
     stage1_T = args.seq_len // 2 if (args.seq_len >= 512 and (args.n_per_gpu % (args.seq_len // 2) == 0)) else args.seq_len
@@ -1242,11 +1251,18 @@ def train_one_member(
             cooldown_start=float(args.cooldown_start),
             min_lr_ratio=float(args.min_lr_ratio),
         )
+        fb_head_scale = OM.fball_scale_schedule(
+            progress,
+            final_scale=float(args.fball_head_scale),
+            cooldown_start=float(args.cooldown_start),
+            min_lr_ratio=float(args.min_lr_ratio),
+        )
         stats = opt.step(
             lr=eff_lr * lr_m,
             adam_lr=eff_adam_lr * lr_m,
             wd_emb=args.wd_emb * drop_s,
             fball_scale=fb_scale,
+            fball_head_scale=fb_head_scale,
             wait=wait_group,
         )
 
@@ -1264,6 +1280,13 @@ def train_one_member(
                 f"tok={tokens_seen/1e9:.3f}B ({tps/1e3:.1f}k tok/s) ep={loader.epoch}",
                 flush=True,
             )
+
+        if next_pema_idx < len(pema_marks) and progress >= pema_marks[next_pema_idx]:
+            if rank == 0 and pema20 is not None:
+                pema20.update(model, float(step))
+                pema15.update(model, float(step))
+            while next_pema_idx < len(pema_marks) and progress >= pema_marks[next_pema_idx]:
+                next_pema_idx += 1
 
         if next_swa_idx < len(swa_marks) and progress >= swa_marks[next_swa_idx]:
             if rank == 0:
@@ -1298,6 +1321,9 @@ def train_one_member(
     M.uncompile_blocks()
     if rank == 0 and swa_tracker is not None:
         swa_tracker.add_snapshot(model)
+    if rank == 0 and pema20 is not None:
+        pema20.update(model, float(max(1, step)))
+        pema15.update(model, float(max(1, step)))
     model.fold_surface_rows()
     model.eval()
 
@@ -1397,6 +1423,36 @@ def train_one_member(
                         best_val_bpb, best_val_ce, best_name = b_bpb, b_ce, bname
                         best_sd_cpu = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
+    # OOS-gated EDM2 Power-EMA candidates (gamma=1.94 & gamma=2.84, Frobenius-sphere retracted & linear)
+    n_pema_t = torch.tensor([pema20.n_updates if (rank == 0 and pema20 is not None) else 0], dtype=torch.int64, device=device)
+    if use_ddp:
+        dist.broadcast(n_pema_t, src=0)
+    if int(n_pema_t.item()) >= 2 and len(holdout_docs) > 0:
+        for pname, p_obj, is_sph in (
+            ("pema20_sph", pema20, True),
+            ("pema15_sph", pema15, True),
+            ("pema20_lin", pema20, False),
+        ):
+            if rank == 0:
+                p_sd = p_obj.build(sphere=is_sph)
+                model.load_state_dict(p_sd)
+            if use_ddp:
+                for p in model.parameters():
+                    dist.broadcast(p.data, src=0)
+            p_bpb, p_ce = eval_probe_bpb(
+                model, toks, cats, offs, ctok.pb_lens, holdout_docs, args.seq_len, ctok.eos_id,
+                device, rank, world, use_ddp, chunk=args.ce_chunk, max_wins_per_doc=args.probe_max_wins,
+            )
+            if rank == 0:
+                print(f"[{tag} pema {pname}] val_res1_bpb={p_bpb:.5f} (ce={p_ce:.4f}) delta={p_bpb - final_val_bpb:+.5f}", flush=True)
+                better = (
+                    (math.isfinite(p_bpb) and (not math.isfinite(best_val_bpb) or p_bpb < best_val_bpb))
+                    or ((not math.isfinite(p_bpb)) and (not math.isfinite(best_val_bpb)) and math.isfinite(p_ce) and p_ce < best_val_ce)
+                )
+                if better:
+                    best_val_bpb, best_val_ce, best_name = p_bpb, p_ce, pname
+                    best_sd_cpu = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
     save_sd_cpu = None
     if rank == 0 and best_sd_cpu is not None:
         save_sd_cpu = {k: (v.to(torch.bfloat16) if v.ndim == 2 else v.float()).cpu() for k, v in best_sd_cpu.items()}
@@ -1416,7 +1472,7 @@ def train_one_member(
     }
 
     # Release all training VRAM cleanly before next member or calibration
-    del opt, mtp_head, gW_buf, works, loader, swa_tracker, model, best_sd_cpu, final_sd_cpu
+    del opt, mtp_head, gW_buf, works, loader, swa_tracker, pema20, pema15, model, best_sd_cpu, final_sd_cpu
     gc.collect()
     if use_cuda:
         torch.cuda.empty_cache()

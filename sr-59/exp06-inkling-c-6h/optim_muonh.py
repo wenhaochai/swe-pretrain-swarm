@@ -65,11 +65,11 @@ def clip_(grads: list[torch.Tensor], max_norm: float) -> torch.Tensor:
     return norm
 
 
-def _adamh(W, g, mu, nu, lr, b1, b2, bc1, bc2, eps):
+def _adamh(W, g, mu, nu, lr, b1, b2, bc1, bc2, eps, target_pn):
     mu.lerp_(g, 1.0 - b1)
     nu.mul_(b2).addcmul_(g, g, value=1.0 - b2)
     u = (mu / bc1) / ((nu / bc2).sqrt() + eps)
-    W.copy_(norm_preserving(W[None], u[None], lr)[0])
+    W.copy_(norm_preserving(W[None], u[None], lr, target_pn=target_pn)[0])
 
 
 _adamh_c = _adamh
@@ -137,6 +137,7 @@ class ShardedMuonH:
         self.owned_bufs = [self.buf[i] for i in self.owned_indices]
 
         self.head = model.lm_head.weight
+        self.head_init_norm = torch.linalg.matrix_norm(self.head.data.float()).clamp(min=1e-10).view(1, 1, 1)
         self.h_mu = torch.zeros_like(self.head)
         self.h_nu = torch.zeros_like(self.head)
         self.t = 0
@@ -166,6 +167,7 @@ class ShardedMuonH:
         adam_lr: float,
         wd_emb: float | None = None,
         fball_scale: float = 1.0,
+        fball_head_scale: float = 1.0,
         wait=lambda group: None,
     ):
         self.t += 1
@@ -233,10 +235,11 @@ class ShardedMuonH:
                 for p, t, q in zip(ps, tr, newP.unbind(0)):
                     p.copy_(q.mT if t else q)
 
-        # 2. AdamH on lm_head
+        # 2. AdamH on lm_head (with optional LR-integral contracting Frobenius-ball radius via tensor target_pn -> 0 recompiles)
         wait("head")
         gh = self.head.grad
         stats["gnorm_head"] = clip_([gh], self.mgn)
+        head_tpn = (self.head_init_norm * float(fball_head_scale)).to(device=gh.device, dtype=self.head.dtype)
         _adamh_c(
             self.head,
             gh,
@@ -248,6 +251,7 @@ class ShardedMuonH:
             torch.tensor(1.0 - self.b1 ** self.t, device=gh.device),
             torch.tensor(1.0 - self.b2 ** self.t, device=gh.device),
             self.eps,
+            head_tpn,
         )
 
         # 3. AdamW on embed (with wd_emb) + 1D/3D norms/scales/queries/sconvs + optional MTP params
@@ -325,3 +329,53 @@ class SphereSWATracker:
                     acc.mul_(self.target_norms[name] / cur_n)
             out[name] = acc
         return out
+
+
+class PowerEMATracker:
+    """Rank-0 CPU-only continuous-time EDM2 Power-EMA (`beta_k = (t_{k-1}/t_k)^(gamma+1)`)
+    with Frobenius-sphere retraction to the latest contracted FBall radii (0 GPU VRAM; sr-40 #8b49e46 / sr-57 #1ef4f49).
+    """
+
+    def __init__(self, gamma: float = 1.94):
+        self.gamma = float(gamma)
+        self.ema: dict[str, torch.Tensor] | None = None
+        self.last_t: float = 0.0
+        self.n_updates: int = 0
+        self.target_norms: dict[str, float] = {}
+
+    @torch.no_grad()
+    def update(self, model, step_t: float):
+        """Updates FP32 CPU Power-EMA with `surface_rows` algebraically folded on the copy."""
+        step_t = max(1.0, float(step_t))
+        rows = getattr(model, "surface_rows", None)
+        cur: dict[str, torch.Tensor] = {}
+        for k, v in model.state_dict().items():
+            t = v.detach().float().clone()
+            if k == "embed.weight" and rows is not None:
+                import lexical
+                lexical.fold_surface_into_embed(t, rows)
+            cur[k] = t.cpu()
+            if v.ndim == 2 and k != "embed.weight":
+                self.target_norms[k] = float(torch.linalg.matrix_norm(v.detach().float()).item())
+        if self.ema is None or self.last_t <= 0.0:
+            self.ema = cur
+        else:
+            beta = float((self.last_t / max(step_t, self.last_t + 1e-6)) ** (self.gamma + 1.0))
+            for k in self.ema:
+                self.ema[k].mul_(beta).add_(cur[k], alpha=1.0 - beta)
+        self.last_t = step_t
+        self.n_updates += 1
+
+    @torch.no_grad()
+    def build(self, sphere: bool = True) -> dict[str, torch.Tensor]:
+        assert self.ema is not None, "No Power-EMA updates collected"
+        out = {}
+        for name, v in self.ema.items():
+            acc = v.clone()
+            if sphere and name in self.target_norms:
+                cur_n = float(torch.linalg.matrix_norm(acc).item())
+                if cur_n > 1e-10:
+                    acc.mul_(self.target_norms[name] / cur_n)
+            out[name] = acc
+        return out
+
