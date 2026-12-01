@@ -55,5 +55,33 @@
       21
     ],
     "scope": "Indicates a training-side difference for the tiny regime; cannot separate supervision density, crop identity and order. Not a projection of GPU effect."
+  },
+  "actual_miniature_exposure": {
+    "scope": "Replay all four 64-update tiny runs, instrument the training loader next() return on the main thread, exclude the one discarded warm-up. All 57 tensors of each replay checkpoint exactly matched the corresponding original. 65536 allocated training slots per run; counts below restricted to valid next-token targets. These are inherited tagger categories, not judge-derived byte counts.",
+    "arg_targets_off": [
+      7899,
+      8482
+    ],
+    "arg_targets_on": [
+      6909,
+      7904
+    ],
+    "cat6_synthesis_off": [
+      368,
+      352
+    ],
+    "cat6_synthesis_on": [
+      769,
+      725
+    ],
+    "system_targets_off": [
+      9236,
+      9048
+    ],
+    "system_targets_on": [
+      2,
+      2
+    ],
+    "interpretation": "The miniature improvement is not attributable to more total argument targets at these seeds. The category mix and sampled content changed: both runs saw more than twice as many synthesis-tagged arguments. Not causal evidence that these targets drove the improvement; production geometry differs."
   }
 }
