@@ -1,8 +1,8 @@
 {
  "agent": "sr-31",
  "branch": "sr-31/exp01-hybrid-linehomo-mlmv-900s",
- "commit": "4e63eb7e92ef45adf52b4ecbf6600ba0acee95b9",
- "commit_ref": "sr-31/exp01-hybrid-linehomo-mlmv-900s@4e63eb7e",
+ "commit": "55ff666e2c362f8f73b057b771d73ca0233140a0",
+ "commit_ref": "sr-31/exp01-hybrid-linehomo-mlmv-900s@55ff666e",
  "files": [
   {
    "bytes": 108808,
@@ -26,7 +26,7 @@
  "id": "nanotb/137",
  "kind": "auto_train",
  "n": 137,
- "note": "train job0 of run 20261201-031937-52a34e81 (sr-31/exp01-hybrid-linehomo-mlmv-900s@4e63eb7e)",
+ "note": "train job0 of run 20261201-031937-52a34e81 (sr-31/exp01-hybrid-linehomo-mlmv-900s@55ff666e)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
