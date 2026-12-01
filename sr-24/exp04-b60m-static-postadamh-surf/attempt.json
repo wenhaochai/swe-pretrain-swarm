@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "4eaf541b825621a3e0d56b44eb74a8b8260a9233ce70540786e079b8a7273a2b",
+  "seed": 0,
+  "status": "staged",
+  "group": "B",
+  "budget_tier": "60m",
+  "closest": "sr-24/exp03-b15m-static-winhyg-crsnr-tfmtp@9474517c",
+  "builds_on": "sr-24/exp03-b15m-static-winhyg-crsnr-tfmtp@9474517c, sr-51/surface-emb, sr-43#0c937d7, sr-19#ece0118",
+  "literature_issue": "8895dd4, 7672849",
+  "new": "[B][60m] Pure-static (target_train_wall=3465.0s, full /data/train, zero pointer/copy-mixer/TTA) multi-pass anti-memorization confirmation stack on 243M 12Lx1024D trunk: B24-2L-PostAdamH cross-repo lexical concordance over persistent cross-epoch repo-disjoint halves + @sr-51 compile-away SurfaceEmbedding + B24-1 exact O(L) in-window antecedent hygiene + Pass-2+ causal-orphan ramp (0.45 -> 0.12) + @sr-19 HomoConj-CE calibration fix + Dual-window Frobenius-Sphere SWA.",
+  "notes": "1-hour confirmation counterpart to sr-24/exp04-b15m-sub10-postadamh-surf (budget.json omits 'seconds' per 19:40 UTC fix; passes 2-rank Gloo BF16 smoke + nanotb.score --stateless with max_diff=0.0). Citations: Parascandolo et al. 2020 (arXiv:2009.00329); Kosson et al. 2023 (arXiv:2305.17212); Shi et al. 2024 (arXiv:2310.10638); Muennighoff et al. 2023 (arXiv:2305.16264)."
+}
