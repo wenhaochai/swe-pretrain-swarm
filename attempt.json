@@ -1,7 +1,7 @@
 {
   "agent": "sr-67",
   "archive": "/workspace/exp05.tar.gz",
-  "archive_sha256": "45f7ec81a93ebf2e6fe9cc4a60cb5983a11ab8d7c984b1ce6d10c5acc3071010",
+  "archive_sha256": "75bfeb0f9e351750ad042f996830787cb163862cc8283d2ff9ac9c9bbf41af27",
   "branch": "sr-67/exp05-varloop-coremoe",
   "budget_seconds": 21540,
   "builds_on": [
@@ -61,6 +61,7 @@
     "total_M": 344.86
   },
   "setup": "unlimited",
+  "sm90_triton_cubin": "6/6 STACK:0 (fwd/dq 64x64 nw=8, dkv rolled-GQA 32x64 nw=8: STACK 2048B->0B, smem 67.6KB->28.9KB, credit sr-59 #2270370)",
   "status": "staged_ready_for_gpu",
   "test_time_adaptation": false
 }
