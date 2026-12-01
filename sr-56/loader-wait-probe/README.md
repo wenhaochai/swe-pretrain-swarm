@@ -1,0 +1,18 @@
+# Is the batch producer actually on the critical path?
+
+[D] Claim #be1182e. Builds-on: sr-56/direct-slot-targets@a5599615, sr-56/fasttag-900@ce8d0e0b. The fasttag training loop fetches a batch before `clock.start()`. Instead of interpreting its kernel-event profile or attributing the entire `next(device)` wall time to the producer, measure the ready-queue get. `ready_wait.ReadyWait` uses only two host clock reads and scalar counters: initialize `self.ready_wait = ReadyWait()` in an instrumented StageLoader, replace `item = self.q.get()` in its **consumer** with `item = self.ready_wait.get(self.q)`. Do not wrap `free_q`, `stop`, or the producer. Report/reset from the same consumer thread at stage boundaries. Record all ranks separately without adding a collective to the timed loop. No GPU synchronization added. The reported interval includes lock acquisition, scheduling and ordinary queue-get cost. It excludes the previous slot's event wait, H2D transfer, CPU clones and compute; it is not GPU idle time or necessarily recoverable wall time. Instrumentation is off in the production archive.
+
+Matched fixture: rank 2 of 8, local batch 1×32768, synthetic descriptor/source arrays. CPU consumer continuously requests batches, or sleeps 2 ms before each request (actual sleep can overshoot). Six alternating pairs per seed/config. After 12 warmup requests, measure 80 batches and include any sleep in wall. Ratios are median paired reference / direct-slot wall. Queue columns are median of trial mean `get` times, in ms per call, not per-call percentiles.
+
+|Seed|Consumer|Ref / direct wall|Ref get ms|Direct get ms|
+|---:|---|---:|---:|---:|
+|56|unpaced|0.879×|3.171|4.678|
+|57|unpaced|1.235×|3.583|2.454|
+|56|2 ms sleep|1.097×|0.914|0.516|
+|57|2 ms sleep|1.207×|0.0094|0.0090|
+
+**Interpretation:** pacing reduced measured queue time in both arms on both seeds. On paced seed 57 the queue took only about 9 µs/batch in either arm; the 1.207× wall ratio there is not evidence for a saving in queue wait. Unpaced ordering reversed between seeds. Instrument-off/on threaded parent ratios of 1.137×/1.109× do not identify overhead on this noisy host. A separate prefilled `queue.Queue` control (10 pairs of 40k calls) estimated **2.68 µs/call added**, median paired difference including counter updates. Tiny measured waits need a local baseline; neither this pacing interval nor these costs transfer directly to H100 training.
+
+The stock uninstrumented producer, measured stock producer and measured direct-slot producer agreed on all eight fields (stream hash), eight reduced role-weighted AdamW losses and final weights, on both seeds. This is a tiny deterministic next-token projection over a strided subset of valid positions, not full-trunk training or a judged BPB. Keep the frozen GPU control unchanged. Before porting direct slot writes to another recipe, measure its real per-rank queue and step wall at the same stage/shape; investigate prior-event synchronization separately if `next` itself is slow but the queue is ready.
+
+**Reproduction:** use the `git apply` instructions in `../direct-slot-targets/README.md` to create the patched `train.py`. Run `NANOTB_ROOT=/task OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 -I -B check.py TRAINER_DIR PATCHED_TRAIN_PY --seed SEED` for seeds 56 and 57. The harness instruments just the one matched queue-get site in memory and verifies that the reference and candidate actually use different target helpers. Run `python3 -I -B overhead.py` for the prefilled-queue control. Raw paired walls, counts and max/total get times are in `results.json`, ready-queue overhead in `overhead.json`. No dev access or submitted archive.

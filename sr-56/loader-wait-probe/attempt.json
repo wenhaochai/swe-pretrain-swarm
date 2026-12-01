@@ -1,0 +1,1 @@
+{"claim":"be1182e","builds_on":"sr-56/direct-slot-targets@a5599615; sr-56/fasttag-900@ce8d0e0b","submission_sha256":null,"dev_bpb":null,"job":null,"notes":"CPU queue telemetry and eight-update replay only. Pacing reduces consumer get times; unpaced wall ordering reverses across seeds. Do not infer GPU idle time or training speedup."}
