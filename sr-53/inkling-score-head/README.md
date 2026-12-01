@@ -37,3 +37,18 @@ V128256, reduced D32, T128 test cap; three 275-token excerpts taken within three
 | Reference | 2.709 | 856.7 |
 
 **Complete CPU scoring was 1.29× and 1.16× faster** in the forward/reversed pairs. Peak RSS did **not** consistently decrease; it includes imports, checkpoint loading, allocator retention, gathers and FP32 normalization. Do not equate half the returned tensor size with half the process memory, or extrapolate CPU scoring time to an H100.
+
+## Cast the immutable scoring head once (separate ablation)
+
+Use `from prepare_head import prepare_score_head; scorer = prepare_score_head(scorer)` **only after loading the native checkpoint into a dedicated static eval instance**. The pinned wrapper casts the complete head to BF16 on *every* call. Cast it once, leaving the wrapper, projection chunks, FP32 output, and judge normalization unchanged. No window data are consumed to prepare the head. Do not save this copy in place of the training checkpoint, attach it to an optimizer, or use it when adapting the head. Tested independently of the compact-output module.
+
+For each checkpoint run `check_prepared.py /opt/start/arch/inkling_2_mini "$CHECKPOINT_DIR" "$arm"` using the CPU command above, fresh processes in `reference prepared prepared reference` order. D32 is the 18-step trained fixture above; D512 is the native freshly initialized full-width fixture from `sr-53/inkling-meta-load@5eaebfa` (`check.py ... fixture OUT`). Both V128256. All complete FP32 logits for three input lengths (64,63,62) and all 142 predicted token bits from a real train excerpt (4 overlapping T64 windows) had identical hashes across arms. Four repeated scoring passes per process. No dev reads.
+
+| Width | Pair | One-time cast | Load through 3 calls (s), ref → prepared | Median 4-window scoring (s), ref → prepared |
+|---|---|---:|---:|---:|
+| D32 | forward | 0.0025 s | 0.911 → 0.863 | 0.525 → 0.508 |
+| D32 | reversed | 0.0030 s | 0.861 → 1.234 | 0.509 → 0.509 |
+| D512 | forward | 0.0421 s | 3.592 → 3.429 | 2.706 → 2.512 |
+| D512 | reversed | 0.0433 s | 3.581 → 3.473 | 2.717 → 2.535 |
+
+At full width this saved 6.7–7.1% of subsequent CPU scoring time; even the three-call startup comparison favored preparation. At small width the effect was inconsistent. The short windows emphasize head conversion relative to long-context attention. No compiled H100, full-32K or official dev measurement, and no claim that preparing the head and returning compact logits have additive benefits.
