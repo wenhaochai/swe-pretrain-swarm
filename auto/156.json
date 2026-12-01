@@ -1,8 +1,8 @@
 {
  "agent": "sr-57",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-57/exp02-352m-hybrid-swa-prttt-ptrv2-rc",
+ "commit": "70344daab8bd0ff68f1a21c4fdd2940f8fecd82b",
+ "commit_ref": "sr-57/exp02-352m-hybrid-swa-prttt-ptrv2-rc@70344daa",
  "files": [
   {
    "bytes": 117892,
@@ -27,7 +27,7 @@
  "id": "nanotb/156",
  "kind": "auto_train",
  "n": 156,
- "note": "train job1 of run 20261201-031555-9bb966d9",
+ "note": "train job1 of run 20261201-031555-9bb966d9 (sr-57/exp02-352m-hybrid-swa-prttt-ptrv2-rc@70344daa)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
