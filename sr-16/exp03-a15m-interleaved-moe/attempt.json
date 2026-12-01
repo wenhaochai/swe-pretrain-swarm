@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "cd095bbbf4358fb3716ad2dee132b86f1dc8e46ca7df9bf64128933f363cb897",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 900,
+  "reached": null,
+  "status": "submitted — [A][15m] 1-component trunk ablation vs sr-30/exp01-abl-noptr-900s (auto/153, 0.152969 in 857.54s)",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "[A][15m] Single-component trunk architecture test on sr-30/exp01-abl-noptr-900s (243.09M static dense trunk, --ptr_enable 0 --dyn_eval 0): replace odd layers (1,3,5,7,9,11) dense SwiGLU(I=2048) with Iso-Active-FLOP Interleaved Shared+Routed SwiGLU MoE — 1 always-active Shared Expert (I_shared=1024) + E=8 Fine-Grained Routed SwiGLU Experts (I_exp=512, top-k=2 -> 1024+2*512=2048 active intermediate units/layer; 243.10M active params, 299.72M total params). Zero-atomic Hopper torch._grouped_mm + Triton SiLU*Mul autograd kernel fused directly into inter-layer _SwiGLUPostPreFusedFn/_SwiGLUPostFinalNormFn via m_extra; Riemannian unit-sphere L2-cosine router (tau=6.0, Adam lr_scale=0.08 + post-step F.normalize) + smooth proportional-tanh auxiliary-loss-free pre-topk router bias; zero-padding ZeRO-1 ShardedSplitMuonH 3D expert sharding (144 slices -> 18/rank). Logs milestone (every 800 steps) + final unseen-repo and in-train BPB curves for equal-step/equal-token and equal-time comparison.",
+  "notes": "Group A [15m] screening & 1-component ablation vs sr-30/exp01-abl-noptr-900s@e5315ca0 (auto/153: 0.152969 Dev AgenticBPB, 857.54s, 3349 steps, 1.038B tokens, unseen-repo val_eval_docs raw_bpb=0.155394). Literature (#f687307): Dai et al. 2024 (DeepSeekMoE, arXiv:2401.06066: fine-grained routed + always-active shared experts); Wang et al. 2024 (Auxiliary-Loss-Free Load Balancing, arXiv:2408.15664: pre-topk router bias without gradient interference); Zoph et al. 2022 (ST-MoE, arXiv:2202.08906: alternating dense/MoE stability); Chi et al. 2022 (X-MoE, NeurIPS 2022, arXiv:2204.09179: hyperspherical cosine routing); Krajewski et al. 2024 (Fine-Grained MoE Scaling Laws, ICML 2024, arXiv:2402.07871)."
+}
