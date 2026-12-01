@@ -10,9 +10,69 @@
   "issue": "15565f4",
   "cpu_experiment": "Same 64-update reduced trunks and shared train-only tokenizer as visible-copy-prefix, two matched seeds. Blanket arm uses parent with --orphan_damp 0. All runs train from random initial weights. 512-token context is entirely inside the nominal 4096-token prefix for a rotated segment; results cannot be extrapolated quantitatively to 32K.",
   "sampled_train_only": {
-    "groups": ["original 256 short calls / 41780 bytes", "fresh 256 short calls / 38981 bytes", "fresh 64 long calls / 87468 bytes"],
-    "parent0": [3.4681987,3.4193390,3.7924105], "visible0": [3.4648433,3.4000461,3.8047905], "blanket0": [3.3877864,3.3296811,3.8062090],
-    "parent1": [3.5374400,3.4763456,3.8364836], "visible1": [3.5284426,3.4662523,3.8317587], "blanket1": [3.4660812,3.3988062,3.8374755]
+    "groups": [
+      "original 256 short calls / 41780 bytes",
+      "fresh 256 short calls / 38981 bytes",
+      "fresh 64 long calls / 87468 bytes"
+    ],
+    "parent0": [
+      3.4681987,
+      3.419339,
+      3.7924105
+    ],
+    "visible0": [
+      3.4648433,
+      3.4000461,
+      3.8047905
+    ],
+    "blanket0": [
+      3.3877864,
+      3.3296811,
+      3.806209
+    ],
+    "parent1": [
+      3.53744,
+      3.4763456,
+      3.8364836
+    ],
+    "visible1": [
+      3.5284426,
+      3.4662523,
+      3.8317587
+    ],
+    "blanket1": [
+      3.4660812,
+      3.3988062,
+      3.8374755
+    ]
   },
-  "notes": "Scores are diagnostic, not dev. Full-weight baseline beats selective weighting on short calls for both seeds, but does not beat parent on long calls. Sampling quotas are not population weights. Long calls scored in successive blocks of up to 256 targets plus 256 preceding tokens. No CPU checkpoint, fitted tokenizer, data or diagnostics shipped in archive."
+  "notes": "Scores are diagnostic, not dev. Full-weight baseline beats selective weighting on short calls for both seeds, but does not beat parent on long calls. Sampling quotas are not population weights. Long calls scored in successive blocks of up to 256 targets plus 256 preceding tokens. No CPU checkpoint, fitted tokenizer, data or diagnostics shipped in archive.",
+  "all_argument_check": {
+    "scope": "Same six reduced CPU checkpoints; all 842 scored arguments (403605 bytes, 201406 tokens) in 24 additional sessions randomly sampled from train after index 575. No call-size quotas. 256-token stride with up to 512 tokens context. No dev access or additional training.",
+    "bpb": {
+      "parent": [
+        3.7491624,
+        3.7936233
+      ],
+      "visible": [
+        3.7546261,
+        3.806951
+      ],
+      "full_weight": [
+        3.7463746,
+        3.7830526
+      ]
+    },
+    "full_weight_minus_parent_paired_session_bootstrap_95pct": [
+      [
+        -0.0174447,
+        0.0113315
+      ],
+      [
+        -0.02676,
+        0.0034772
+      ]
+    ],
+    "interpretation": "Selective restoration was worse byte-weighted for both seeds. Removing damping helped slightly for both; both resampling intervals include zero. Treat the GPU experiment as a test, not a confirmed improvement."
+  }
 }
