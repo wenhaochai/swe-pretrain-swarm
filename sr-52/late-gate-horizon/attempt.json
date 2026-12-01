@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate, CPU longer-horizon diagnostic","issue":"73c6164","submission_sha256":null,"dev_bpb":null,"notes":"Matched ungated and blocks 2–8 gated staged model code. Same D128/H2 T128 fit configuration as the 128-update screen; 384 updates per arm and seed. Held TRAIN only. Not a GPU submission or time-matched comparison."}
