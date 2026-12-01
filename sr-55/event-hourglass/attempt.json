@@ -93,5 +93,50 @@
         -0.017769
       ]
     }
+  },
+  "bpe_transfer_pilot": {
+    "notes": "CPU, four layers; fitted 2048-token BPE, 384 call-centered crops from 73 held-out training repos, 77944 bytes in fully contained argument tokens. Fixed arm 240 steps / 430080 padded layer positions. Not production speed or dev.",
+    "runs": {
+      "position_seed55": {
+        "fixed": 2.594904520910121,
+        "event": 2.67454386626321,
+        "event_steps": 184,
+        "event_positions": 429824,
+        "delta_ci95": [
+          0.06421439750800496,
+          0.0966085828897173
+        ]
+      },
+      "position_seed56": {
+        "fixed": 2.6058185186103553,
+        "event": 2.6564905654303796,
+        "event_steps": 184,
+        "event_positions": 429568,
+        "delta_ci95": [
+          0.030807253286615512,
+          0.07241549410255481
+        ]
+      },
+      "step_seed55": {
+        "fixed": 2.594904520910121,
+        "event": 2.574581605898049,
+        "event_steps": 240,
+        "event_positions": 560128,
+        "delta_ci95": [
+          -0.03101875576341213,
+          -0.009611491566758454
+        ]
+      },
+      "step_seed56": {
+        "fixed": 2.6058185186103553,
+        "event": 2.56646135877263,
+        "event_steps": 240,
+        "event_positions": 560640,
+        "delta_ci95": [
+          -0.05157795618820896,
+          -0.026624173891884026
+        ]
+      }
+    }
   }
 }
