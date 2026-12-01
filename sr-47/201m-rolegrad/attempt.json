@@ -4,7 +4,8 @@
   "total_seconds": null,
   "budget_seconds": null,
   "reached": false,
-  "status": "prepared",
+  "job": 3,
+  "status": "submitted",
   "closest": "sr-35/exp01-32k-200m-gau@79fbdcfc9b4481c560e758e93952448088a89732",
   "notes": "Literature #e7df40e (Du et al. 2018, Yu et al. 2020, Ren et al. 2018). Same 201M recipe and 900 optimizer seconds as auto/10; one detached ordinary-CE head-gradient probe every eight real steps, 512 stratified positions/rank, 32x16 Gaussian sketch, globally summed before cosine against earlier argument gradients. The baseline distinguishes seven auxiliary categories (six context roles plus copy-source), not six. Adjust supported auxiliaries with positive, EMA-frequency mass-normalized multipliers; argument weights and static scoring unchanged. No warmup observations. Test file is branch-only, not packed."
 }
