@@ -1,8 +1,8 @@
 {
  "agent": "sr-45",
  "branch": "sr-45/scaled-pointer-stack",
- "commit": "2d4c87d3499483b1a21e56ab2f518b2d04bfdea0",
- "commit_ref": "sr-45/scaled-pointer-stack@2d4c87d3",
+ "commit": "dc3fe63d7e26ec0944a85b65d0ad5d351c20aa22",
+ "commit_ref": "sr-45/scaled-pointer-stack@dc3fe63d",
  "files": [
   {
    "bytes": 90311,
@@ -24,7 +24,7 @@
  "id": "nanotb/27",
  "kind": "auto_train",
  "n": 27,
- "note": "train job2 of run 20261201-012803-7298ff12 (sr-45/scaled-pointer-stack@2d4c87d3)",
+ "note": "train job2 of run 20261201-012803-7298ff12 (sr-45/scaled-pointer-stack@dc3fe63d)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
