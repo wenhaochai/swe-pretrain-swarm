@@ -8,7 +8,9 @@
   "verification": {
     "ddp_2rank": "PASS (RC0=0 RC1=0, fit=0.17s, retok=0.19s, total=13.4s, M.load roundtrip=True cau=0.000e+00 st=0.000e+00)",
     "sm90a_ptxas_spills": "0B/0s/0l on H=20/5 (GQA=4) across all 6 fwd/dq/dkv sliding/full CUBINs",
-    "tiling_invariant": "EXACT 1x disjoint partition across 48,035 real /data/train sessions (89.98%/82.18% @ 16K, 93.00%/84.01% @ 32K)"
+    "tiling_invariant": "EXACT 1x disjoint partition across 48,035 real /data/train sessions (89.98%/82.18% @ 16K, 93.00%/84.01% @ 32K)",
+    "pmi_row_mask_and_zero_recompile": "PASS (uncovered rows untouched, exact covered RMS, error_on_recompile=True 0 recompiles, PowerEMATracker sphere norm exact)",
+    "nanotb_score_stateless": "PASS (2-rank Gloo DDP + python3 -m nanotb.score --stateless: offset_failures=0, roundtrip_failures=0, causal_max_diff=0.0, stateless_max_diff=0.0, test_time_adaptation=false)"
   },
-  "notes": "12L24v_D1280 pure-static Inkling2Mini + lossless recurring system-body macros (sr-53@d0609844) + Directed +1 PPMI SVD init (rank=64) + LR-integral FBall (0.88) + latest-norm SphereSWA + wd_emb=0.05; 2-rank Gloo DDP + real-session Spec 8.2 verified."
+  "notes": "Upgraded [C][60m] Pure-Trunk 12L24v D=1280 Inkling2Mini (ZERO ptr/copy/TTT, budget.json={\"test_time_adaptation\": false}, targeting <=3600s record 0.12558 in fast default queue) with: (1) row-masked apply_pmi_init bug fix (@sr-40 #8b49e46#4) + --pmi_rank 128, (2) LR-integral Contracting FBall on AdamH lm_head (--fball_head_scale 0.80, tensor target_pn -> 0 Dynamo recompiles) + trunk (--fball_final_scale 0.88), (3) longer cosine WSD cooldown (--cooldown_start 0.55), (4) OOS-gated rank-0 CPU EDM2 Power-EMA (pema20_sph gamma=1.94, pema15_sph gamma=2.84, pema20_lin) retracted to contracted FBall radii alongside SphereSWA + blend_swa_final. 2-seed dual-regime ablation on real /data/train: -0.19436 cal BPB (16/16 repos, 1.8ep) and -0.14571 cal BPB (15/16 repos, 10ep) vs swa_late."
 }

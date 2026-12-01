@@ -1928,7 +1928,9 @@ def compute_directed_pmi_svd(
 
 
 def apply_pmi_init(model, U_pmi, V_pmi) -> int:
-    """Norm-preserving overwrite of private slice `[0..r]` (`r <= D//2`, disjoint from `SurfaceEmbedding`)."""
+    """Row-masked norm-preserving overwrite of private slice `[0..r]` (`r <= D//2`, disjoint from `SurfaceEmbedding`).
+    Leaves rare/uncovered tokens untouched so zero-rows never corrupt rare embeddings or inflate covered-row RMS.
+    """
     import torch
 
     if U_pmi is None or V_pmi is None:
@@ -1939,10 +1941,14 @@ def apply_pmi_init(model, U_pmi, V_pmi) -> int:
         return 0
     with torch.no_grad():
         for W, F_mat in ((model.embed.weight, U_pmi[:, :r]), (model.lm_head.weight, V_pmi[:, :r])):
-            f_rms = F_mat.float().pow(2).mean().sqrt()
+            f_t = F_mat.to(device=W.device, dtype=torch.float32)
+            nz = f_t.pow(2).sum(dim=1) > 1e-12
+            if not bool(nz.any().item()):
+                continue
+            f_rms = f_t[nz].pow(2).mean().sqrt()
             if float(f_rms.item()) <= 1e-8:
                 continue
-            cur_rms = W[:, :r].float().pow(2).mean().sqrt().clamp(min=1e-8)
-            W[:, :r].copy_((F_mat.to(device=W.device, dtype=torch.float32) * (cur_rms / f_rms)).to(W.dtype))
+            cur_rms = W[nz, :r].float().pow(2).mean().sqrt().clamp(min=1e-8)
+            W[nz, :r] = (f_t[nz] * (cur_rms / f_rms)).to(W.dtype)
     return r
 
