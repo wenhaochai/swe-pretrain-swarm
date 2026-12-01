@@ -1,10 +1,14 @@
 {
   "submission_sha256": "4a7d3e2345da18057fc487649058affdbb25b4b7d7bc98ce07102214394bb7a4",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.23554817837722353,
+  "total_seconds": 849.7528110998683,
   "reached": false,
-  "status": "submitted",
+  "status": "completed",
   "closest_branch": "sr-45/scaled-pointer-stack@336b80fc8f3949fcd353c39415f28ce5b5aa950e",
   "whats_new": "168.3M Hybrid CopyGAU + fused Triton SwiGLU FFN (D=768, d_ff=1536, L=12, H=16, hd=64) + StrictIsoBashBPE (4-view isomorphic pre-tokenizer for raw / cat-n / 1st-order JSON / 2nd-order bash-in-JSON) + Layer-0 4-view CopyLookahead + two-level Wolpert stacking on disjoint singleton-repo /data/train holdouts: Level-1 5-View Isomorphic SessionPointer (raw, any_to_json1, any_to_bash2, canon_raw, space_flip) -> Level-2 GPU Triton NP-FixedShare shifting-expert suffix mixer (<2ms/win). Replaces slow sequential head DynEval to target <=900s bucket (~835s total).",
-  "notes": "Literature: #1d7ba8f (Mohri et al. 2002 FST transduction; Herbster & Warmuth 1998 Fixed-Share; Vovk 1990; Cleary & Witten 1984 PPM; Shazeer 2020 SwiGLU; Jordan 2024 Muon; Lin et al. 2024 Rho-1), #75def30 (Wolpert 1992 stacked generalization), #9434f1c (Merity et al. 2016 Pointer Sentinel; Jacobs et al. 1991), and DIGEST_01.md (Dagan et al. 2024; Zhao et al. 2024 intra-session masking; Li et al. 2021 seq-len warmup; Hu et al. 2024 WSD)."
+  "notes": "Literature: #1d7ba8f (Mohri et al. 2002 FST transduction; Herbster & Warmuth 1998 Fixed-Share; Vovk 1990; Cleary & Witten 1984 PPM; Shazeer 2020 SwiGLU; Jordan 2024 Muon; Lin et al. 2024 Rho-1), #75def30 (Wolpert 1992 stacked generalization), #9434f1c (Merity et al. 2016 Pointer Sentinel; Jacobs et al. 1991), and DIGEST_01.md (Dagan et al. 2024; Zhao et al. 2024 intra-session masking; Li et al. 2021 seq-len warmup; Hu et al. 2024 WSD). | Completed auto/93.json: dev_bpb_tool_args=0.235548 in 849.75s (771.92s train + 77.84s score; causal/roundtrip/offsets all passed). Diagnosis: omitting head DynEval saved score time (77.8s) and 5-view pointer + NP-FixedShare verified end-to-end, but omitting DynEval cost ~0.075 BPB on unseen repos and D=768/12L/772s under-trained trunk.",
+  "dev_bpb": 0.23554817837722353,
+  "train_wall_seconds": 771.9158975398168,
+  "score_seconds": 77.83650963217951,
+  "auto_record": "auto/93.json"
 }
