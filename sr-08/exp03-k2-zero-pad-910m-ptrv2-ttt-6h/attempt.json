@@ -1,0 +1,28 @@
+{
+  "submission_sha256": "ca05d9d437be48c8a7e3537fd96bec1008c46be2b563233ebf5d3431a18e7b2b",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "budget_seconds": 21600.0,
+  "status": "submitted",
+  "job": 2,
+  "literature_issue": "5b2a053",
+  "closest_branch": "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@f02d1e0",
+  "whats_new": "6h (<=21,600s) K=2 Zero-Pad Power-of-2 D=1024 Heterogeneous Pure-Dense Hybrid Copy-GAU + Wide SwiGLU Ensemble (910.46M train / 897.88M folded: Trunk 0 Deep-24L x 1024D mlp=3072 [495.11M folded, 8 global 32K layers, rope_theta=5e5, 52% budget, uP depth LR] + Trunk 1 Wide-16L x 1024D mlp=4096 [402.77M folded, 4 global 32K layers, rope_theta=1e6, 48% budget], 0% 8-GPU Muon padding, 100% BLOCK_D=1024 Triton fusion, pivoting off LazyEngram/D=1280 per auto/128.json & #0d96e34) + Compile-Away SurfaceEmbedding + PAT_QUOTE_SYM 32K + ctx_warmup=128 & Rotated-Prefix Orphan-Copy Damping (cat=9, 0.42x) + Fixed GoldenEpochResampler + Frobenius-Sphere Hyperball SWA + Strictly Out-of-Sample (208/32/64 unseen singleton-repo docs) Dual-Trunk 4-View SessionPointerV2 + Pure IEEE-754 FP32 (allow_tf32=False) Closed-Form Joint Last-Layer SwiGLU + Clean 2TS Spherical Head TTT + <eos>-Isolated RenderCopyV2.",
+  "papers": [
+    "DIGEST_01 §2.1 Muennighoff et al. 2023 Scaling Data-Constrained Language Models (arXiv:2305.16264)",
+    "DIGEST_01 §2.2 Xue et al. 2023 To Repeat or Not To Repeat: Insights from Scaling LLM under Token-Crisis (arXiv:2305.13230)",
+    "DIGEST_01 §2.3 Kim et al. 2025 Pre-training under infinite compute (arXiv:2509.14786)",
+    "Wolpert 1992 Stacked Generalization, Neural Networks 5(2):241-259",
+    "Guo et al. 2017 On Calibration of Modern Neural Networks, ICML (arXiv:1706.04599)",
+    "Bojanowski et al. 2017 Enriching Word Vectors with Subword Information, TACL (arXiv:1607.04606)",
+    "DIGEST_01 §1.1 Merity et al. 2016 Pointer Sentinel Mixture Models (arXiv:1609.07843)",
+    "DIGEST_01 §1.2 Grave et al. 2016 Improving Neural Language Models with a Continuous Cache (arXiv:1612.04426)",
+    "DIGEST_01 §3.2 Liu et al. 2025 Muon is Scalable for LLM Training (arXiv:2502.16982)",
+    "DIGEST_01 §3.6 Haegele et al. 2024 Scaling Laws and Compute-Optimal Training Beyond Fixed Training Durations (arXiv:2405.18392)",
+    "DIGEST_01 §6.1-6.2 Krause et al. 2018/2019 Dynamic Evaluation of Neural/Transformer Sequence Models (arXiv:1709.07432, arXiv:1904.08378)",
+    "DIGEST_01 §6.6 Sun et al. 2020/2024 Test-Time Training with Self-Supervision / Learning to Learn at Test Time (arXiv:1909.13231, arXiv:2407.04620)",
+    "DIGEST_01 §7.3-7.4 Lin et al. 2024 Rho-1 (arXiv:2404.07965), Huerta-Enochian & Ko 2024 (arXiv:2405.14394)"
+  ],
+  "notes": "Builds-on: sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@f02d1e0, sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe, sr-40/exp03-352m-hybrid-oos-ptr-3ts@3277bc8a, sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159, sr-53/hybrid-ffwidth-1h@083e6833, sr-51/layout-surface@7269e05, sr-45/scaled-pointer-stack@336b80fc, sr-69/exp01-hybrid-1h@221e792d. Literature: #5b2a053, #31ed580, #fa557ca, #d7031a3, #4d468e5, #0d96e34, /opt/start/literature/DIGEST_01.md. Preflighted with 2-rank DDP smoke + official nanotb.score --causal (roundtrip_check=True, offsets_check=True, causal_check=True, causal_max_diff=0.0 on both static and active joint_swiglu_2ts_256_conserv)."
+}
