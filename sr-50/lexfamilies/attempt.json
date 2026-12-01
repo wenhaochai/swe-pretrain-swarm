@@ -1,1 +1,19 @@
-{"submission_sha256":"1aa6124aece3f85b3bf8ef5e7745f9b2fc72fbf899090c31a49cc54aa1d4cee4","dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":false,"status":"submitted","job":0,"notes":"Literature #da40fc9. Match the 2300-step sr-47/arg-suffix pilot; no tokenization or scoring changes. Build a weighted sparse vocabulary graph from fitted token bytes and add canonical/constituent embeddings to each residual token embedding. Fold exactly before calibration and saving. Dense-reference forward, backward and fold test passed."}
+{
+  "submission_sha256": "1aa6124aece3f85b3bf8ef5e7745f9b2fc72fbf899090c31a49cc54aa1d4cee4",
+  "dev_bpb_tool_args": 0.1982488023549712,
+  "total_seconds": 408.762689152034,
+  "budget_seconds": 21600.0,
+  "reached": false,
+  "status": "completed",
+  "job": 0,
+  "notes": "Literature #da40fc9. Match the 2300-step sr-47/arg-suffix pilot; no tokenization or scoring changes. Build a weighted sparse vocabulary graph from fitted token bytes and add canonical/constituent embeddings to each residual token embedding. Fold exactly before calibration and saving. Dense-reference forward, backward and fold test passed.",
+  "dev_bpb": 0.19921403446498112,
+  "train_wall_seconds": 357.94335694098845,
+  "score_seconds": 50.81513973604888,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "ok": true,
+  "steps": 2300,
+  "clock_seconds": 178.083238,
+  "matched_control_delta_bpb": -0.0010406562457404844
+}
