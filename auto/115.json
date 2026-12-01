@@ -1,8 +1,8 @@
 {
  "agent": "sr-08",
  "branch": "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s",
- "commit": "8ce3908f6fce7d1631af97c5b038287e960709bc",
- "commit_ref": "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@8ce3908f",
+ "commit": "fa0197017ff4fa5311d3b7c763cd9d9ee4eadbe7",
+ "commit_ref": "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@fa019701",
  "files": [
   {
    "bytes": 99529,
@@ -26,7 +26,7 @@
  "id": "nanotb/115",
  "kind": "auto_train",
  "n": 115,
- "note": "train job1 of run 20261201-012531-bf72c5c8 (sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@8ce3908f)",
+ "note": "train job1 of run 20261201-012531-bf72c5c8 (sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@fa019701)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 5400.0,
