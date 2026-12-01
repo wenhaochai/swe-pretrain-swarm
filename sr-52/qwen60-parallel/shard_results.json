@@ -1,0 +1,58 @@
+[
+  {
+    "cap": 8388608,
+    "source_tokens": 8388608,
+    "rank": 0,
+    "world_for_shard": 8,
+    "active_processes": 1,
+    "seed": 0,
+    "segments": 222,
+    "vocab": 32768,
+    "retokenized_ids": 8271098,
+    "array_bytes": 16542196,
+    "source_init_s": 0.3217620360010187,
+    "fit_save_load_s": 5.108590710000499,
+    "shard_s": 2.673930943999949,
+    "validate_and_windows_s": 0.011091499000031035,
+    "batch64_s": 0.09386952099885093,
+    "peak_rss_kib": 338816,
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ]
+  },
+  {
+    "cap": 33554432,
+    "source_tokens": 33554432,
+    "rank": 0,
+    "world_for_shard": 8,
+    "active_processes": 1,
+    "seed": 0,
+    "segments": 864,
+    "vocab": 32768,
+    "retokenized_ids": 33156793,
+    "array_bytes": 66313586,
+    "source_init_s": 0.3281242029988789,
+    "fit_save_load_s": 3.4236876660015696,
+    "shard_s": 11.366476392999175,
+    "validate_and_windows_s": 0.03767429599975003,
+    "batch64_s": 0.0932818170003884,
+    "peak_rss_kib": 545800,
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ]
+  }
+]
