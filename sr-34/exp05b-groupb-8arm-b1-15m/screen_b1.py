@@ -575,11 +575,12 @@ def run_b1_8arm_screen(
         # Initialize nanotb judge clock cleanly and broadcast shared training budget
         clock.init(out_dir)
         raw_budget_s = float(clock.budget_seconds())
+        eff_budget_s = min(raw_budget_s, 860.0)
         if rank == 0:
             wall_so_far = time.perf_counter() - t_wall0
-            rem_wall = max(30.0, raw_budget_s - wall_so_far - float(args.b1_post_reserve_s))
+            rem_wall = max(30.0, eff_budget_s - wall_so_far - float(args.b1_post_reserve_s))
             arm_train_budget = min(float(args.b1_arm_train_s), rem_wall)
-            wall_stop_s = max(wall_so_far + 25.0, raw_budget_s - float(args.b1_post_reserve_s))
+            wall_stop_s = max(wall_so_far + 25.0, eff_budget_s - float(args.b1_post_reserve_s))
             bcast_t = [arm_train_budget, wall_stop_s]
             print(
                 f"[b1_8arm] retok={retok_s:.1f}s pretag={pretag_s:.1f}s "

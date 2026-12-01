@@ -1,5 +1,5 @@
 {
   "dev_bpb": null,
-  "submission_sha256": "7981c443e0f49a4fcc68c9e5811e2e663411af2318fb4b7066c2a110624d167b",
-  "notes": "Updated [B][15m] 8-arm parallel-GPU B1a/B1b screen (16L x 768D x 1536M = 134M, 900s budget, pure-static). Upgraded decoupled WD to Frobenius-Ball projection ||W|| in [0.25, 1.0]*||W_0|| (zero extra comm, FP64 exact on sharded lm_head) and calibrated Arms 5-7 from real-/data/train 11-arm T*-cal calibration (ef=0.25+drop0.05 hit -0.0835 BPB pure rep gain): r0=ctrl_sr37, r1=drop_005, r2=drop_010, r3=dp_012, r4=drop005_dp010, r5=fball_wd025, r6=fball_wd045, r7=fball_wd025_drop005 (exact 2x2 factorial with r0/r1/r5). Staged to submit immediately when pre-14:00 Job 3 completes."
+  "submission_sha256": "ca9cbb1cb44e51c469bcff194080397260f8349651a50c1a14ed675322890498",
+  "notes": "Updated [B][15m] 8-arm parallel-GPU B1a/B1b screen (16L x 768D x 1536M = 134M, 900s budget, pure-static). Upgraded decoupled WD to Frobenius-Ball projection ||W|| in [0.25, 1.0]*||W_0|| (zero extra comm, FP64 exact on sharded lm_head) and calibrated Arms 5-7 from real-/data/train 11-arm T*-cal calibration (ef=0.25+drop0.05 hit -0.0835 BPB pure rep gain): r0=ctrl_sr37, r1=drop_005, r2=drop_010, r3=dp_012, r4=drop005_dp010, r5=fball_wd025, r6=fball_wd045, r7=fball_wd025_drop005 (exact 2x2 factorial with r0/r1/r5). Staged to submit immediately when pre-14:00 Job 3 completes. | KNOWN_FAILURES #1 fix: omit seconds from budget.json, cap eff_budget_s=min(raw,860s) internally."
 }
