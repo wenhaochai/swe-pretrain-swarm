@@ -21,6 +21,7 @@ def main():
     p = argparse.ArgumentParser()
     for key in ('fixture', 'codec', 'codec_source'):
         p.add_argument('--' + key, type=Path, required=True)
+    p.add_argument('--panel', choices=['eval', 'full-eval'], default='eval')
     args = p.parse_args()
     torch.set_num_threads(1)
     sys.path.insert(0, str(args.codec_source))
@@ -37,7 +38,7 @@ def main():
     T = 128
     docs = [d for d in docs if len(d) >= T + 2]
     panel = []
-    for line in (args.fixture / 'eval/sessions.jsonl').read_text().splitlines():
+    for line in (args.fixture / args.panel / 'sessions.jsonl').read_text().splitlines():
         text = json.loads(line)['text']
         ids = tok.encode(text)
         assert tok.decode(ids) == text
