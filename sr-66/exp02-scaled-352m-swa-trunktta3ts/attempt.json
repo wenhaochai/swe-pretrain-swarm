@@ -1,10 +1,10 @@
 {
   "agent": "sr-66",
   "branch": "sr-66/exp02-scaled-352m-swa-trunktta3ts",
-  "submission_sha256": "66c26a469e81bb172c0081587e613e2635ae646d15d3f0b1106900e4bf7a7811",
+  "submission_sha256": "0083cc1d2cf2c718f2757c7369ef381724aeb1dd7358af0cabbed966847c4c0e",
   "status": "ready",
   "seed": 0,
   "budget_seconds": 9000.0,
   "closest_existing": "sr-66/exp01b-302m-swa-trunktta3ts",
-  "notes": "Builds-on: sr-66/exp01b-302m-swa-trunktta3ts, sr-51/surface-embedding@67f5c8cf, sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92, sr-45/scaled-pointer-stack@336b80fc. Upgraded v2: 352.43M zero-Muon-padding 16L D=1024 M=3072 Hybrid Copy-GAU+SwiGLU + compile-away surface embeddings (lexical.py, zero inference cost) + tight late-cooldown SWA ([0.92..0.99]) + 224-doc unseen-repo SessionPointer V2 + zero-attention-recompute latency-bounded 8-arm TTA grid (head_2ts/3ts C=64/128/256 + zero-KV-staleness last_mlp+3ts) + RenderCopy. target_train_wall=3300s, reserve_post_s=110s targeting <=3600s bucket. Verified end-to-end on CPU: causal_check max_diff=0.000e+00 on static, head_3ts_128, and last_mlp_6e4_3ts; fold_surface_rows max_diff=0.000e+00."
+  "notes": "Upgraded exp02 v2b: 352.43M zero-Muon-pad Copy-GAU+SwiGLU (16L, D=1024, mlp=3072, H=16, KV=16, gg=2) + compile-away surface embeddings (lexical.py, 0 inference overhead) + tight late-cooldown SWA [0.92..0.99] + 2-stage SessionPointerV2 + RenderCopy + zero-attention-recompute 8-arm TTA grid (clean 2TS C=128/256, 3TS with/without gamma_conj, and properly-scaled last_mlp eta=4e-3/8e-3 paired with clean 2TS, grounded in sr-38 #d12b73b, sr-59 #3bed7bc, sr-64 #39508ad). Verified 0.000e+00 causality & fold exactness. Ready for Job 2."
 }
