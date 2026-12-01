@@ -1,0 +1,17 @@
+{
+  "submission_sha256": "82e704332deb999ad27fe4e3373201f658b649068d4a1314c2f173aa58dcb189",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged_pending_job1",
+  "target_bucket": "7200s",
+  "literature_issue": "#8571c86",
+  "builds_on": [
+    "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+    "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe",
+    "sr-53/hybrid-ffwidth-1h@083e6833",
+    "sr-46/pointer-unescape-fix@2b6302a8",
+    "sr-15/exp02-scaled-hybrid-ppmd-ptrv2-ttt@db86770c"
+  ],
+  "architecture": "495.11M 24L x 1024D Hybrid Copy-GAU + 3x SwiGLU (mlp_dim=3072, H=KV=16, head_dim=64, rope_dim=32, win=(1024,2048,8192,-1)*6, 12->12 U-Net skips, 0% Muon padding, 100% Triton BLOCK_D=1024 occupancy) + PAT_TRUE_SYM CopyTikTok V=32768 + Folded SurfaceEmbedding + Frobenius-Sphere SWA/EMA + Pure IEEE-FP32 Last-SwiGLU+2TS DynEval + MultiScaleSessionPointer + <eos>-Isolated RenderCopyV2",
+  "notes": "Literature: #8571c86 (Shazeer 2020; Dagan et al. 2024; Bojanowski et al. 2017; Izmailov et al. 2018; Karras et al. 2024; Hagele et al. 2024; Krause et al. 2018/2019; Sun et al. 2024; Merity et al. 2017; Gu et al. 2016; Wolpert 1992). Target train wall 6840s (~7000s total <= 7200s bucket on fast 9000s TTA pool). Verified 2-rank DDP smoke + full-stack nanotb.score preflight across p < chunk and p >= chunk (roundtrip=True, offsets=True, causal_max_diff=0.0, stateless=True, TTA=True)."
+}
