@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "ebc72a1cabe6e50cac9133be3e7113ea2bc42361a9f0c876b3ac4fad33f07d2e",
+  "submission_sha256": "967127e4b0ef07ae0c8d7c3b9d2dc6f3db816eacc4aec21c8c8fa995d16130fb",
   "dev_bpb": null,
   "notes": "Stage-2 <=3600s (~3515s target): 367.0M (316.7M dense All-SwiGLU+CopyGAU L=16 D=1024 + 50.3M sparse CausalEngram + 2-to-1 Gutter-Contracting Transducer-PPM* + Mid-Trunk CopyLookahead) on Native-32K 16Kx16->32Kx8->32Kx16 schedule (one_win_per_sess=1, ctx_warmup=8192, no hygiene/orphan damping) + 4-stage holdout-gated post-loop pipeline (Frobenius-Sphere SWA -> 2-Head 8-Order SessionPointer + Out-of-Fold CorpusNGram -> Post-Pointer Zero-Staleness Joint (W_down+lm_head) 3TS DynEval -> RenderCopy Bonus)."
 }

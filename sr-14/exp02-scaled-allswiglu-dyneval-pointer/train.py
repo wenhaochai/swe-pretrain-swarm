@@ -183,7 +183,7 @@ def parse():
     ap.add_argument("--dyn_chunk", type=int, default=128)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--swa_start", type=float, default=0.84)
-    ap.add_argument("--train_wall_budget", type=float, default=3380.0)
+    ap.add_argument("--train_wall_budget", type=float, default=3350.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -2339,17 +2339,17 @@ def calibrate_dynamic_eval(
 
     candidates = [
         static_cfg,
-        {"name": "2ts_256_conserv", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.24, "eta_slow": 0.09, "eta_mlp": 0.0, "dec_fast": 0.10, "dec_slow": 0.008, "max_rel_tan": 0.26, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_256_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.24, "eta_fast": 0.32, "eta_slow": 0.13, "eta_mlp": 0.0, "dec_ultra": 0.40, "dec_fast": 0.11, "dec_slow": 0.009, "max_rel_tan": 0.28, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_conserv_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.18, "eta_fast": 0.22, "eta_slow": 0.09, "eta_mlp": 0.0, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.26, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.28, "eta_fast": 0.30, "eta_slow": 0.12, "eta_mlp": 0.0, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.28, "eta_fast": 0.30, "eta_slow": 0.12, "eta_mlp": 0.0, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.28, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid_tilt_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.28, "eta_fast": 0.30, "eta_slow": 0.12, "eta_mlp": 0.0, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.28, "gamma_conj": 0.12, "gamma_neg": 0.75, "r0_pow": 0.92},
-        {"name": "joint_256_mlp04_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.22, "eta_fast": 0.28, "eta_slow": 0.12, "eta_mlp": 0.04, "dec_mlp": 0.08, "max_rel_tan_mlp": 0.16, "dec_ultra": 0.40, "dec_fast": 0.11, "dec_slow": 0.009, "max_rel_tan": 0.28, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "joint_128_mlp05_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.24, "eta_fast": 0.26, "eta_slow": 0.11, "eta_mlp": 0.05, "dec_mlp": 0.06, "max_rel_tan_mlp": 0.18, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.28, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_256_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.34, "eta_slow": 0.12, "eta_mlp": 0.0, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.0, "eta_fast": 0.30, "eta_slow": 0.11, "eta_mlp": 0.0, "dec_fast": 0.070, "dec_slow": 0.005, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "joint_256_2ts_mlp008", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.34, "eta_slow": 0.12, "eta_mlp": 0.008, "dec_mlp": 0.04, "max_rel_tan_mlp": 0.06, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "joint_256_2ts_mlp012", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.32, "eta_slow": 0.12, "eta_mlp": 0.012, "dec_mlp": 0.04, "max_rel_tan_mlp": 0.08, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "joint_128_2ts_mlp010", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.0, "eta_fast": 0.28, "eta_slow": 0.10, "eta_mlp": 0.010, "dec_mlp": 0.035, "max_rel_tan_mlp": 0.07, "dec_fast": 0.070, "dec_slow": 0.005, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "3ts_256_conserv", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.16, "eta_fast": 0.28, "eta_slow": 0.11, "eta_mlp": 0.0, "dec_ultra": 0.40, "dec_fast": 0.095, "dec_slow": 0.007, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "joint_256_3ts_mlp010", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.16, "eta_fast": 0.28, "eta_slow": 0.11, "eta_mlp": 0.010, "dec_mlp": 0.04, "max_rel_tan_mlp": 0.07, "dec_ultra": 0.40, "dec_fast": 0.095, "dec_slow": 0.007, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "3ts_128_mid_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.22, "eta_fast": 0.26, "eta_slow": 0.11, "eta_mlp": 0.0, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.28, "gamma_conj": 0.08, "gamma_neg": 1.0, "r0_pow": 1.0},
     ]
     if smoke_mode:
-        candidates = [candidates[0], candidates[2], candidates[5], candidates[8]]
+        candidates = [candidates[0], candidates[1], candidates[4], candidates[7]]
 
     n_cand = len(candidates)
     w_helper = M._M(model, ctok, device, seq_len, dyn_cfg=static_cfg, head_fisher=head_fisher)
