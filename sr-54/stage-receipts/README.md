@@ -1,0 +1,7 @@
+# Read the stage schedule, not just the optimizer-step count
+
+Claim `f8cc03f`; supplemental measurement plan for `role-900-screen`, not a training or dispatch script. Run `python3 -IB readout.py /path/to/status-receipt.json`; `python3 -IB test_readout.py` tests truncated/duplicate records, section isolation, and mismatched totals. Do not run the readout on a queued status or substitute it for judge guard and archive checks. A missing/truncated summary means unknown, not zero. A missing metadata line is not proof the plan never changed.
+
+The pinned trainer increments `total_tokens` by `cur_B * cur_T` each step. Sum `steps * B * T` by stage, without an extra world-size multiplier. Cross-check stage step counts with the structured seed result and final log line, and check the three-decimal rounded billions. This counts nominal scheduled token positions, **not** unmasked examples, unique bytes, tool-argument targets, documents seen or equal data exposure. The reported metadata scanner time at a successful hot-swap is not time added to training: scanning overlaps other work.
+
+Calibrated on historical sr-54 job 0 only: 3,326 updates across 814/1,905/607 steps for a total of 1,031,012,352 nominal positions. Stage 3 is 18.25% of steps but 30.87% of positions; one more stage-3 step contributes twice as many positions as one more step in either earlier stage. No new BPB result. Use the same readout for the actual decoder and tagger receipts, and report judged total and argument BPB independently.
