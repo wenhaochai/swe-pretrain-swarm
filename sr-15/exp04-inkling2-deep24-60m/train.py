@@ -172,7 +172,7 @@ def parse():
     ap.add_argument("--tok_fit_max_mb", type=float, default=72.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--retok_max_s", type=float, default=35.0)
-    ap.add_argument("--meta_timeout_s", type=float, default=90.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=480.0)
     ap.add_argument("--holdout_docs", type=int, default=32)
     ap.add_argument("--seen_probe_docs", type=int, default=16)
     ap.add_argument("--n_shards", type=int, default=8)
@@ -201,6 +201,20 @@ re_repo2 = re.compile(rb'"repo"\s*:\s*"([^"]*)"')
 re_inst = re.compile(rb'"instance_id"\s*:\s*"([^"]*)"')
 
 def iter_chunks(file_path):
+    try:
+        import pyarrow as pa
+        s = pa.input_stream(file_path, compression="gzip", buffer_size=8388608)
+        try:
+            while True:
+                buf = s.read(4194304)
+                if not buf:
+                    break
+                yield buf
+            return
+        finally:
+            s.close()
+    except Exception:
+        pass
     gz_bin = shutil.which("pigz") or shutil.which("gzip")
     if gz_bin:
         p = subprocess.Popen([gz_bin, "-dc", file_path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -301,7 +315,8 @@ if fast_ok:
                     rem = 1024 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    need_hdr = False
+                    if len(hdr_buf) >= 1024:
+                        need_hdr = False
                     break
             else:
                 nl = chunk.find(b"\n", pos)
@@ -352,7 +367,7 @@ with open(out_path, "w", encoding="utf-8") as out:
 class AsyncMetadataScanner:
     """Rank-0 child-process (`python -I`) streaming metadata scanner overlapped with BPE fit & retokenization."""
 
-    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 90.0):
+    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 480.0):
         self.split_dir = split_dir
         self.expected_n = int(expected_n)
         self.timeout_s = float(timeout_s)
@@ -2908,11 +2923,12 @@ def _run_main():
         is_bg_cat = torch.tensor([1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0], dtype=torch.float32, device=device)
 
         # Phase-2 metadata join: if `sessions.jsonl.gz` finished while `torch.compile` + VRAM warmup ran,
-        # refresh `p_inc` (`resolved` outcome weights) with FROZEN `holdout_set` (0s stall, 0% holdout leakage)
+        # refresh `p_inc` (`resolved` outcome weights) with FROZEN `holdout_set` (0s stall, 0% holdout leakage).
+        # If still streaming (~115s via pyarrow), keep it running in the background and hot-swap non-blockingly at ~t=115s.
         if not meta_joined_final:
             if rank == 0:
                 meta_res2, meta_s2, meta_err2 = (
-                    meta_scanner.try_join(max_wait_s=4.0, force_kill=True)
+                    meta_scanner.try_join(max_wait_s=0.10, force_kill=False)
                     if meta_scanner is not None else (None, 0.0, "no_scanner")
                 )
                 if meta_res2 is not None:
@@ -2933,24 +2949,26 @@ def _run_main():
                     sel_stats2["meta_s"] = round(float(meta_s2), 2)
                     sel_stats2["meta_err"] = meta_err2
                     sel_stats2["meta_phase2_refreshed"] = True
-                    bcast_late = [True, p_inc2, repo_ids2, sel_stats2]
+                    bcast_late = [True, True, p_inc2, repo_ids2, sel_stats2]
                 else:
+                    done_now = (meta_err2 != "running")
                     sel_stats["meta_s"] = round(float(meta_s2), 2)
                     sel_stats["meta_err"] = meta_err2
-                    bcast_late = [False, None, None, sel_stats]
+                    bcast_late = [False, bool(done_now), None, None, sel_stats]
             else:
-                bcast_late = [False, None, None, None]
+                bcast_late = [False, False, None, None, None]
             if use_ddp:
                 dist.broadcast_object_list(bcast_late, src=0)
+            meta_joined_final = bool(bcast_late[1])
             if bool(bcast_late[0]):
-                p_inc, repo_ids, sel_stats = bcast_late[1], bcast_late[2], bcast_late[3]
+                p_inc, repo_ids, sel_stats = bcast_late[2], bcast_late[3], bcast_late[4]
                 resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed)
                 epoch_cache.clear()
                 pack_fn(stages[0][0], 0)
                 if stages[-1][0] != stages[0][0]:
                     pack_fn(stages[-1][0], 0)
-            elif bcast_late[3] is not None:
-                sel_stats = bcast_late[3]
+            elif bcast_late[4] is not None:
+                sel_stats = bcast_late[4]
 
         stage_idx = 0
         cur_T, cur_B, cur_end = stages[0]
@@ -2983,7 +3001,7 @@ def _run_main():
         # 7. Start Official Training Clock & Main Loop
         clock.init(args.out)
         t_loop0 = time.perf_counter()
-        ctrl_buf = torch.zeros(2, dtype=torch.float64, device=device)  # [t_frac, stop_flag]
+        ctrl_buf = torch.zeros(3, dtype=torch.float64, device=device)  # [t_frac, stop_flag, meta_ready_flag]
         t_frac = 0.0
         step = 0
         total_tokens = 0
@@ -2995,8 +3013,9 @@ def _run_main():
             mtp_head.train()
 
         while True:
-            # Synchronize `t_frac` & stage transitions across all ranks BEFORE `clock.start()`
+            # Synchronize `t_frac`, non-blocking metadata completion, & stage transitions across all ranks BEFORE `clock.start()`
             if step % 4 == 0 or t_frac >= 0.94 or (args.max_steps > 0 and step + 1 >= args.max_steps):
+                meta_bg_tuple = None
                 if rank == 0:
                     elapsed_loop = time.perf_counter() - t_loop0
                     tf_r0 = (
@@ -3006,9 +3025,67 @@ def _run_main():
                     )
                     ctrl_buf[0] = tf_r0
                     ctrl_buf[1] = 0.0
+                    ctrl_buf[2] = 0.0
+                    if not meta_joined_final and step > 0 and step % 32 == 0:
+                        meta_res_bg, meta_s_bg, meta_err_bg = (
+                            meta_scanner.try_join(max_wait_s=0.0, force_kill=False)
+                            if meta_scanner is not None else (None, 0.0, "no_scanner")
+                        )
+                        if meta_res_bg is not None:
+                            ctrl_buf[2] = 1.0
+                            meta_bg_tuple = (meta_res_bg, meta_s_bg, meta_err_bg)
+                        elif meta_err_bg != "running":
+                            ctrl_buf[2] = -1.0
+                            sel_stats["meta_s"] = round(float(meta_s_bg), 2)
+                            sel_stats["meta_err"] = meta_err_bg
                 if use_ddp:
                     dist.broadcast(ctrl_buf, src=0)
                 t_frac = float(ctrl_buf[0].item())
+                meta_sig = float(ctrl_buf[2].item())
+                if not meta_joined_final and abs(meta_sig) > 0.5:
+                    meta_joined_final = True
+                    if meta_sig > 0.5:
+                        if rank == 0 and meta_bg_tuple is not None:
+                            res_full, repos_full, insts_full = meta_bg_tuple[0]
+                            sub_res = res_full[doc_indices]
+                            sub_repos = [
+                                (repos_full[int(i)] if repos_full[int(i)] else (repo_fb_list[k] if repo_fb_list else ""))
+                                for k, i in enumerate(doc_indices)
+                            ]
+                            sub_insts = [insts_full[int(i)] for i in doc_indices]
+                            p_inc_bg, repo_ids_bg, sel_stats_bg = compute_selection_plan(
+                                offs, (sub_res, sub_repos, sub_insts), prompt_hashes, holdout_set,
+                                T=args.seq_len, one_win_per_sess=True,
+                                tier_a_frac=args.tier_a_frac, repo_alpha=args.repo_alpha,
+                                res0_rel=args.res0_rel, dup_rel=args.dup_rel,
+                            )
+                            sel_stats_bg["meta_s"] = round(float(meta_bg_tuple[1]), 2)
+                            sel_stats_bg["meta_err"] = meta_bg_tuple[2]
+                            sel_stats_bg["meta_bg_refreshed_step"] = int(step)
+                            bcast_bg = [p_inc_bg, repo_ids_bg, sel_stats_bg]
+                        else:
+                            bcast_bg = [None, None, None]
+                        if use_ddp:
+                            dist.broadcast_object_list(bcast_bg, src=0)
+                        p_inc, repo_ids, sel_stats = bcast_bg[0], bcast_bg[1], bcast_bg[2]
+                        cur_ep_m, cur_frac_m = loader.cursor_state(stage_steps_done)
+                        loader.close()
+                        resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed)
+                        epoch_cache.clear()
+                        loader = StageLoader(
+                            toks, cats_mmap, cur_T, cur_B, rank, world,
+                            data_seed=args.seed, bos_id=ctok.bos_id, eos_id=ctok.eos_id,
+                            work_match_block=args.work_match_block, epoch_cache=epoch_cache, pack_fn=pack_fn,
+                            start_ep=cur_ep_m, start_frac=cur_frac_m, orphan_prefix=args.orphan_prefix, autostart=True,
+                        )
+                        stage_steps_done = 0
+                        if rank == 0:
+                            print(
+                                f"[meta-ready] step={step} wall={time.perf_counter()-t_wall0:.1f}s "
+                                f"meta_s={sel_stats.get('meta_s')} use_res={sel_stats.get('use_res')} "
+                                f"use_inst={sel_stats.get('use_inst')}",
+                                flush=True,
+                            )
 
             if stage_idx + 1 < len(stages) and t_frac >= cur_end:
                 cur_ep, cur_frac = loader.cursor_state(stage_steps_done)

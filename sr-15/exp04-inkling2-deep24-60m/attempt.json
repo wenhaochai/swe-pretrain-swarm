@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "e403cd757019e550e15da064e6aba3eca06c85fe743b2302e1497ab6d2eb300a",
+  "submission_sha256": "929b11f87f9a5a3df896d7b3d667a06135f705b4309457fd766f64bc6219b7e7",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "ready",
@@ -16,5 +16,5 @@
     "DIGEST_01 \u00a75.3 Dagan et al. 2024 Code/Domain Tokenizer Design (arXiv:2402.01035)",
     "DIGEST_01 \u00a77.1,7.4-7.5 Role-Weighted Tool-Args Loss & Annealed Auxiliary MTP"
   ],
-  "notes": "[A][60m] Official 24-layer Inkling-2-Mini confirmation run (test_time_adaptation=False, pure static trunk, train_wall_s=3390.0s for <=3600s bucket). Scales physical depth 2x from 12L->24L (6 prelude + 12 core x 3 passes + 6 coda = 48 logical visits = 40 sliding-1024 + 8 full-32K; 222.44M total params / 172.11M non-embed / 344.21M logical non-embed activations; block_size=6 so every BlockAttnRes boundary terminates on a full-32K layer). Integrates Group-D SM90 Triton kernels with live H100 equivalence+speed gating (sr-72 InklingAttnFused in-SRAM lag bias + rolled GQA dKV + hoisted bounds; sr-71 single-launch BlockAttnRes; sr-55 in-place MessageAttnRes; sr-56 fast span/think tagger), 2-phase non-blocking metadata join (0s stall, 0% holdout leakage), ZeRO-1 r<=c MuonH/AdamH + Frobenius-Sphere SWA + p in {3,4} recurrence check + zero-cost unseen-repo inv_tau folding into lm_head.weight, and equal-step checkpoint at step 3349. Claim: #3de375a."
+  "notes": "[A][60m] Official 24-layer Inkling-2-Mini confirmation run (test_time_adaptation=False, pure static trunk, train_wall_s=3390.0s for <=3600s bucket). Scales physical depth 2x from 12L->24L (6 prelude + 12 core x 3 passes + 6 coda = 48 logical visits = 40 sliding-1024 + 8 full-32K; 222.44M total params / 172.11M non-embed / 344.21M logical non-embed activations; block_size=6 so every BlockAttnRes boundary terminates on a full-32K layer). Integrates Group-D SM90 Triton kernels with live H100 equivalence+speed gating (sr-72 InklingAttnFused in-SRAM lag bias + rolled GQA dKV + hoisted bounds; sr-71 single-launch BlockAttnRes; sr-55 in-place MessageAttnRes; sr-56 fast span/think tagger), pyarrow.input_stream (211.6s full 48,035-session streaming) + zero-stall mid-Stage-0 DDP hot-swap metadata join (activates 54.08% resolved==0 0.45x downweighting + instance_id 0.25x dedup with 0s stall and 0% holdout leakage), ZeRO-1 r<=c MuonH/AdamH + Frobenius-Sphere SWA + p in {3,4} recurrence check + zero-cost unseen-repo inv_tau folding into lm_head.weight, and equal-step checkpoint at step 3349. Claim: #3de375a."
 }
