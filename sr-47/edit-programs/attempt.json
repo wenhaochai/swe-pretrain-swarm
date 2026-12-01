@@ -1,12 +1,17 @@
 {
   "submission_sha256": "e88f7c3d7d81e0ae0d691ac1f7edbfe9ecc88cd219e469c1bcaeaca16bdb9091",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
-  "reached": null,
+  "dev_bpb_tool_args": 0.16474795101949571,
+  "total_seconds": 803.3972714440897,
+  "budget_seconds": 21600.0,
+  "reached": false,
   "job": 1,
-  "status": "queued",
+  "status": "complete",
   "closest": "sr-47/arg-suffix@1e1361ea",
   "new": "Mine cross-repo slot-bound replacement programs and apply them to a completed old_str with a prefix-only cursor. Gate vs frozen suffix, with no-rule paired delta.",
-  "notes": "Literature #93823c7. 7350 steps to target the 900s bucket after measuring 2.30M tok/s at 2300 steps. Internal paired check holds the trunk fixed when measuring learned rules."
+  "notes": "Literature #93823c7. The paired held-train edit mixture lost 0.000025 BPB on 400814 argument bytes and was excluded from the evaluated model. 7350 steps, 1.300B tokens, 2.30M tok/s. Corpus suffix gain 0.00080 bits per arg token.",
+  "train_wall_seconds": 750.9925468929578,
+  "score_seconds": 52.40472455113195,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "ok": true
 }
