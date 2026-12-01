@@ -112,18 +112,19 @@ def parse():
     ap.add_argument("--orphan_prefix", type=int, default=1024)
     ap.add_argument("--orphan_scale", type=float, default=0.40)
 
-    # 10-category role weights (multi-epoch context-loss regularization per sr-69/exp03 a4: -0.0170 BPB)
-    ap.add_argument("--w_tool", type=float, default=0.30)
+    # 10-category role weights (sr-69/exp03 a4: -0.0170 BPB real H100 + sr-40 Inkling-2 2/2:
+    # high context weights in plateau, annealed 1.0 -> 0.15 over [0.60, 1.00] so spherical MuonH sharpens on tool_args)
+    ap.add_argument("--w_tool", type=float, default=0.33)
     ap.add_argument("--w_sys", type=float, default=0.04)
-    ap.add_argument("--w_user", type=float, default=0.48)
-    ap.add_argument("--w_think", type=float, default=0.45)
+    ap.add_argument("--w_user", type=float, default=0.50)
+    ap.add_argument("--w_think", type=float, default=0.50)
     ap.add_argument("--w_reply", type=float, default=0.50)
     ap.add_argument("--w_tc_shell", type=float, default=0.75)
     ap.add_argument("--w_args", type=float, default=1.0)
     ap.add_argument("--w_args_copy", type=float, default=1.0)
     ap.add_argument("--w_copy_src", type=float, default=0.45)
-    ap.add_argument("--anneal_start", type=float, default=0.65)
-    ap.add_argument("--anneal_min", type=float, default=0.70)
+    ap.add_argument("--anneal_start", type=float, default=0.60)
+    ap.add_argument("--anneal_min", type=float, default=0.15)
 
     # Lexical fold-away FullRankSurfaceEmb + annealed head dropout
     ap.add_argument("--use_surface_emb", type=int, default=1)
