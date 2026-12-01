@@ -1,10 +1,12 @@
 {
   "agent": "sr-66",
   "branch": "sr-66/exp02-scaled-352m-swa-trunktta3ts",
-  "submission_sha256": "b2f329028a96dd4fb6924ed5838455c030c87513b6ac32cd842ada9853d24682",
-  "status": "ready",
+  "job": 2,
+  "submission_sha256": "60135c3c2c7dd8ce80c086534d294ee722fe78cc3fd45b76c1015e651f71f87d",
+  "status": "submitted",
   "seed": 0,
   "budget_seconds": 5400.0,
+  "target_train_wall": 3350.0,
   "closest_existing": "sr-66/exp01b-302m-swa-trunktta3ts",
-  "notes": "Upgraded exp02 v2g: 352.43M zero-Muon-pad Copy-GAU+SwiGLU (16L, D=1024, mlp=3072, H=16, KV=16, gg=2) + Pre-CUDA 64-worker forked fused setup (~34s vs ~135s, +100s extra 8xH100 SGD, builds-on sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159) + compile-away surface embeddings (lexical.py, 0 inference overhead) + Hyperball Frobenius-sphere norm-reprojected late-cooldown SWA [0.92..0.99] (bit-exact revert on reject, builds-on sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe) + Anti-gate-collapse 2-stage SessionPointerV2 (Stage-1 logit temp T=1.40 prevents multi-epoch lm_gate->0.999 gradient starvation, Stage-2 Wolpert OOS calibration of head.mix+controls[-1] at exact T=1.0 on 20 unseen-repo docs with strict guard on 20 disjoint unseen-repo val docs, builds-on #e3aa28b/#fa557ca) + <eos>-isolated RenderCopy + zero-attention-recompute 8-arm TTA grid including #1-winning head_2ts_512 and last_mlp_4e4_2ts512 (static, 2TS C=512/256/128, clean 3TS, last_mlp 4e-4/8e-4 + clean 2TS). Verified 2-rank DDP Hyperball SWA, Stage-1/2 pointer sync, and RenderCopy <eos> isolation & strict causality (0.0). Ready for Job 2."
+  "notes": "Submitted Job 2 (exp02 v2h): 352.43M zero-Muon-pad Copy-GAU+SwiGLU (16L, D=1024, mlp=3072, H=16, KV=16, gg=2) targeting <=3600s bucket (~3335s train + ~130s score <= 3500s). v2h fixes two major Job 1 bottlenecks: (1) Triton SM90 zero-fallback TTA & RenderCopy via MHGAU.hidden(..., return_last_mlp_in=True), eliminating run_frozen_prefix/_apply_holo_ref Python 32K GPU-sync loops (cutting cal_s+rc_s from 857s -> ~25s, verified 0.0 max_diff & 0 run_frozen_prefix calls in 2-rank DDP Gloo test on real /data/train docs), and (2) rank-0 causality verification (T_chk=1077 for C=512) + dist.broadcast_object_list of chosen arm to eliminate DDP rank divergence. Stacks pre-CUDA 64-worker forked setup (~35s), lexical compile-away embeddings, Hyperball Frobenius-sphere norm-reprojected SWA [0.92..0.99], anti-gate-collapse 2-stage SessionPointerV2 (T=1.40 S1 + Wolpert OOS S2), clean 8-arm head_2ts/last_mlp TTA, and <eos>-isolated RenderCopy."
 }
