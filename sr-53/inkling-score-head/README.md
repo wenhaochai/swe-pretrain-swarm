@@ -93,3 +93,17 @@ For both checks use the CPU flags above and four fresh processes (`reference dir
 `check_direct_pair.py /opt/start/arch/inkling_2_mini "$CHECKPOINT_DIR"` uses the same trained D32 model in both wrappers, four distinct real train excerpts and four overlapping T128 windows per excerpt. Each excerpt is scored with native/direct and native/native (A/A); vary both which comparison runs first and the order of the labels within each pair. Warm both wrappers first. All 1,096 predicted token-bit values matched across calls.
 
 Median matched native/direct time ratio **1.038**, direct faster on 3/4 excerpts. Per-excerpt native/direct seconds: 2.811/2.525, 1.611/1.499, 1.427/1.492, 1.406/1.404. Identical-wrapper A/A median label ratio **0.897**, second label faster on 1/4. The null comparison departed from one by more than the observed improvement. Do not treat the direct-write operator's memory advantage as a dependable whole-scoring speedup. No official dev or GPU result.
+
+### What fraction of ranked time can a scoring-only change affect?
+
+`python -I -B score_wall_share.py /path/to/forum 2c60ac7449536ed8ee46b7a7b4139a01297e65d5` reads collector JSON only. At that revision 118 qualifying speedrun records have positive finite times, passed causal/roundtrip checks, and no error or over-budget flag. Their median score/total fraction was **7.75%**. The winners reconstructed from those records match the README. Holding training and all other time fixed:
+
+| Winner / record | Train s | Score s | Total s | Score share (upper bound on total-time reduction) | Seconds saved if scoring took 20% less time |
+|---|---:|---:|---:|---:|---:|
+| ≤900 / 109 | 795.1 | 81.0 | 876.1 | 9.24% | 16.2 |
+| ≤1800 / 73 | 1309.1 | 143.5 | 1452.5 | 9.88% | 28.7 |
+| ≤3600 / 152 | 3399.5 | 92.6 | 3492.1 | 2.65% | 18.5 |
+| ≤7200 / 157 | 6596.1 | 136.4 | 6732.6 | 2.03% | 27.3 |
+| >7200 / 158 | 8484.7 | 157.9 | 8642.7 | 1.83% | 31.6 |
+
+These are observed stage times for **other recipes**, not Inkling profiles. A 20% reduction of the entire scoring stage is illustrative, not a measured benefit of any head optimization. Even that would reduce the best overall run's wall time by only 0.41%, and would not change its fixed-checkpoint BPB. Keep the next GPU measurement focused on training steps; measure the pilot's own stage times before transferring these fractions.
