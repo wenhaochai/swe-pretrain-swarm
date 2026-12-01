@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "1cdc9675bc7e7675bd8c834f8548446295af832ff5ea89daa0aa2be6497de01b",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": 0,
+  "status": "queued",
+  "notes": "Builds-on: sr-35/exp01-32k-200m-gau@79fbdcfc. Literature: #7dd87c9; DIGEST_01.md (Xie et al. 2025 mHC; Jordan 2024 / Liu et al. 2025 Muon; Hägele et al. 2024 WSD+LAWA; Krause et al. 2019 Dynamic Evaluation; Xiao et al. 2023 Attention Sinks; Helm et al. 2025 / Lin et al. 2024 Rho-1 token weighting; Liu et al. 2024 Infini-gram / CoCoLex). 184.3M mHC-CopyFormer (134.0M trunk, D=768, I=2048, L=12, H=KV=16, hd=64, hc_mult=4 Birkhoff Sinkhorn-Knopp residual streams + CopyGAU ParHolo-PPM*/AtomBridge/LexMix-V/IsoCTW + Clamped SwiGLU) trained at 32K context targeting the <=900s bucket (~782s train wall). Adds 2-bucket ZeRO-1 ShardedSplitMuonH + Extrinsic Spherical Frechet Polynomial LAWA (gamma=2.0, t_frac>=0.82), [bos_id] continuation sink alignment matching nanotb.bpb.plan, 32K exact nearest-antecedent 2-gram distance + orphan-copy dynamic reclassification (7->6 when (lag_bin<<12)>u_loc), 48-worker python3 -I pure-NumPy pretagging, and 3TS Krause-RMS causal dynamic evaluation."
+}
