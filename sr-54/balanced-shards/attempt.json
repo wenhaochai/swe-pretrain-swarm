@@ -1,0 +1,9 @@
+{
+  "status": "CPU setup comparison complete; not submitted",
+  "submission_sha256": "28548ca017597ae181565a40bd1f57f99f042551881fc07b4f0a3a41a7265be4",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "parent": "sr-54/source-decode@e02908f",
+  "issue": "4f2416e",
+  "notes": "Contiguous token-work-balanced preprocessing tasks; no model, data-order or scorer changes. Four-worker phase: median within-pair speed ratio 1.107 over six blocks, identical merged products on all 12 arms. Equal 16-step losses and final states. No production speed claim."
+}
