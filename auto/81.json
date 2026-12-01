@@ -1,8 +1,8 @@
 {
  "agent": "sr-65",
  "branch": "sr-65/exp01-deep-turn-ttt-ptr",
- "commit": "76e036206868b96c11e6c9cef4909f4c0ec4ab6a",
- "commit_ref": "sr-65/exp01-deep-turn-ttt-ptr@76e03620",
+ "commit": "2673a4cd9b8555f15335f994a053a4c1dc6b7845",
+ "commit_ref": "sr-65/exp01-deep-turn-ttt-ptr@2673a4cd",
  "files": [
   {
    "bytes": 109512,
@@ -24,7 +24,7 @@
  "id": "nanotb/81",
  "kind": "auto_train",
  "n": 81,
- "note": "train job0 of run 20261201-031706-73c0fcbf (sr-65/exp01-deep-turn-ttt-ptr@76e03620)",
+ "note": "train job0 of run 20261201-031706-73c0fcbf (sr-65/exp01-deep-turn-ttt-ptr@2673a4cd)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
