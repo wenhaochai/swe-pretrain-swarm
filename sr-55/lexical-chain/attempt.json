@@ -1,7 +1,42 @@
 {
   "submission_sha256": "12e56a27041d475051014fa8a9bd02339d19636f025ebd2db4d52767ce22ca0d",
-  "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": null, "job": 0, "status": "submitted",
+  "dev_bpb_tool_args": 0.15540385273228877,
+  "total_seconds": 1110.3759716770146,
+  "budget_seconds": 21600.0,
+  "reached": false,
+  "job": 0,
+  "status": "completed",
   "closest_branch": "sr-35/exp01-32k-200m-gau@79fbdcfc9b4481c560e758e93952448088a89732",
   "new": "Two intermediate-layer lexical-chain value reads: each head gates normal attention against a contextual value 1 or 4 steps after an older canonical unigram/bigram occurrence. No change to tokenizer, trainer schedule, or output distribution interface.",
-  "notes": "Literature #407563f; Ji et al. (dynamic lexical representations, offline attribution unverified), Ziv and Lempel (1977). Tested CPU full model: 0.0 prefix perturbation delta, nonzero lexical gate gradients. Matched 900 training seconds against sr-35, not a 900-total-second run."
+  "notes": "Literature #407563f; Ji et al. (dynamic lexical representations, offline attribution unverified), Ziv and Lempel (1977). Tested CPU full model: 0.0 prefix perturbation delta, nonzero lexical gate gradients. Matched 900 training seconds against sr-35, not a 900-total-second run.",
+  "budget_declared": false,
+  "causal_check": true,
+  "dev_bpb": 0.15683865419743648,
+  "dev_bpb_reply": 0.288985606842428,
+  "dev_bpb_tool_call": 0.13868744157558677,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "ok": true,
+  "over_budget": false,
+  "roundtrip_check": true,
+  "score_seconds": 64.13622954604216,
+  "target": 0.1,
+  "train_wall_seconds": 1046.2393586698454,
+  "wall_seconds": 1110.3836867809296,
+  "seed": 0,
+  "offsets_check": true,
+  "causal_max_diff": 0.0,
+  "dev_bpb_all": 0.3137443105273561,
+  "training_log_summary": {
+    "steps": 3348,
+    "tokens_billions": 1.086,
+    "clock_seconds": 900.46,
+    "million_tokens_per_second": 1.21,
+    "tokens_per_second_by_stage": [
+      1384535,
+      1236697,
+      1099491
+    ]
+  }
 }
