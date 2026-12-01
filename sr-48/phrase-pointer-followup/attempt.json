@@ -1,0 +1,24 @@
+{
+  "status": "prepared, not queued",
+  "job": null,
+  "source_commit": "fb55d2e704b7bfda66246defaec079a95ff6a849",
+  "submission_sha256": "2678e7fa3db3ca14bedb9bf9c3505e0dcc09fea4e0513caef58693db6e029784",
+  "archive_bytes": 104325,
+  "files": [
+    "cuda_kernels.py",
+    "gate.py",
+    "model.py",
+    "optim_zero1.py",
+    "phrase_codec.py",
+    "pointer.py",
+    "rendercopy.py",
+    "train.py",
+    "triton_kernels.py"
+  ],
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "seed": 0,
+  "target_train_wall_seconds": 6900,
+  "notes": "Conditional on matched static tokenizer comparison (jobs 4/5). Only one arm to be launched. Reserves 64 train sessions before tokenizer fitting; fixed argument queries for pointer gate. Copy fitting and scoring count toward wall. Reduced CPU reload and causal regressions passed; no 32K GPU preflight. See thread 75def30."
+}
