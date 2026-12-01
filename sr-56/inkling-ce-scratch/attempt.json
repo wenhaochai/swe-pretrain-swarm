@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Not launched. Eager CPU equal-update and allocation test on owner Inkling; candidate slower on both seeds. Builds-on: sr-56/inkling-indexed-ce@ca328c7b (harness only)."}

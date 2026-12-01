@@ -1,0 +1,20 @@
+--- a/train.py
++++ b/train.py
+@@ -119,16 +119,7 @@
+ 
+ 
+ # --------------------------------------------------------------------------------------------- loss (chunked CE)
+-def _ce_chunk(h, W, tgt, w, inv_n, out):
+-    """Loss sum of one chunk of rows; writes d(loss)/d(logits) (bf16) into out."""
+-    logits = (h @ W.t()).float()
+-    lse = torch.logsumexp(logits, -1)
+-    tl = logits.gather(1, tgt[:, None]).squeeze(1)
+-    loss = ((lse - tl) * w).sum()
+-    p = torch.exp(logits - lse[:, None])
+-    p = p - torch.nn.functional.one_hot(tgt, logits.shape[1]).to(p.dtype)
+-    out.copy_((p * (w * inv_n)[:, None]).to(torch.bfloat16))
+-    return loss
++from scratch_ce import ce_chunk as _ce_chunk
+ 
+ 
+ _ce_chunk_c = None
