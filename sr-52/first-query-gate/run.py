@@ -12,7 +12,7 @@ def replace(s, before, after):
     return s.replace(before,after)
 
 
-def main():
+def main(blocks=(0,)):
     ap=argparse.ArgumentParser()
     for field in ('fit','panel','out'): ap.add_argument(field,type=Path)
     a=ap.parse_args(); here=Path(__file__).resolve().parent; q=here.parent/'qwen15-parallel'
@@ -26,7 +26,8 @@ def main():
                     for old,new in [('dim=64 if tiny','dim=128 if tiny'),('heads=4 if tiny','heads=2 if tiny'),('inter=192 if tiny','inter=384 if tiny'),('layers=2 if tiny','layers=8 if tiny'),('32768 if tiny else 8_388_608','524288 if tiny else 8_388_608')]:
                         s=replace(s,old,new)
                 if name=='model.py' and gate:
-                    s=replace(s,'        self.n = nn.Parameter','        self.blocks[0].head_gate = nn.Parameter(torch.zeros(1,d))\n        self.n = nn.Parameter')
+                    gates=''.join(f'        self.blocks[{i}].head_gate = nn.Parameter(torch.zeros(1,d))\n' for i in blocks)
+                    s=replace(s,'        self.n = nn.Parameter',gates+'        self.n = nn.Parameter')
                     s=replace(s,'q,k,v = self.qkv(norm(x,self.n1))','normalized = norm(x,self.n1)\n        q,k,v = self.qkv(normalized)')
                     s=replace(s,'x = x + self.o(attention(rope(norm(q,self.nq)),rope(norm(k,self.nk)),v))','a = attention(rope(norm(q,self.nq)),rope(norm(k,self.nk)),v)\n        if hasattr(self,"head_gate"):\n            gain = 2*torch.sigmoid(F.linear(normalized,self.head_gate).float())\n            a = a*gain.to(a.dtype)\n        x = x + self.o(a)')
                 (arm/name).write_text(s)
@@ -38,7 +39,7 @@ def main():
         for k in ('seed','steps','repos','draws','bytes','input_tokens'): assert row[k]==ref[k]
         stats=[json.loads((a.out/f"{row['seed']}-{i}"/'train_stats.json').read_text()) for i in (0,1)]
         assert all(s['swa_steps']==ref['swa_steps'] for s in stats)
-        assert [s['parameters'] for s in stats]==[ref['parameters'],ref['parameters']+128]
+        assert [s['parameters'] for s in stats]==[ref['parameters'],ref['parameters']+128*len(blocks)]
     (a.out/'checked.json').write_text(json.dumps(rows,indent=2)+'\n')
 
 

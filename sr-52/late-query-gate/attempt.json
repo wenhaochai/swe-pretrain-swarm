@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU localization test","issue":"24a071c","submission_sha256":null,"dev_bpb":null,"notes":"Blocks 2–8 each have an independent zero-initialized shared-query gate. Block 1 is ungated. Same no-gate control, from-scratch seeds, held TRAIN positions and SWA schedule as the first-block-only test. No GPU archive change."}
