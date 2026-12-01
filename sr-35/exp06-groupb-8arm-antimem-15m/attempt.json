@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "5187ef76e764d80195860dbb1ea9ba30bcb24dd75c2d8be504087987ab4fe45f",
+  "job": 4,
+  "status": "queued",
+  "seed": 1337,
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "closest_branch": "sr-35/exp04-scaled420m-hybrid-swigluttt-2h@e3b8d3a9",
+  "whats_new": "Group B [B][15m] 8-arm simultaneous single-GPU DataDecide anti-memorization screen (1 arm per H100, identical repo-disjoint ~18M-token /data/train subset, identical CopyTikTok-32K & bin stream, 0% overlap with Group B peers, pure static causal trunk with ZERO pointer/copy-mixer/TTT): Arm 0 control_16L (16Lx768Dx1664M, SSSL), Arm 1 fused SM90 logit Z-loss (2e-4), Arm 2 length-invariant cooldown-annealed NEFTune (eta=0.08->0), Arm 3 zero-FLOP Pass-1 unseen-NLL MemGate-64 (u>=0.45 protects copy spans, floor 0.25), Arm 4 FP32 slow-EMA teacher EMA-PSKD (decay=0.995, T=1.5, tool_args only), Arm 5 copy-safe non-copy context token dropout (p=0.06->0 on cat_in in {0,2,3,4}), Arm 6 iso-param 24Lx640Dx1280M deep trunk (SSSSSL), Arm 7 combo (Z-loss + NEFTune + MemGate-64). Reports equal-token milestones (1.0x/2.5x/4.0x) and equal-wall post-SWA seen/unseen/gap/synth/copy with paired bootstrap 95% CIs vs Arm 0.",
+  "notes": "Queued on fast 15m 8xH100 slot (job 4, /shared/long_run/sr-35 absent). Verified locally with 3 analytical unit tests + 2-rank Gloo DDP E2E smoke tests across all 8 arms (causal_max_diff=0.0, stateless_diff=0.0)."
+}
