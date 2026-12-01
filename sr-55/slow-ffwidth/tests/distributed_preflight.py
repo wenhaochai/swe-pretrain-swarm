@@ -56,7 +56,7 @@ def check(candidate, out, profile):
     assert 1 < ids.shape[1] <= 64
     seen = []
     hooks = []
-    if profile == 'hybrid20':
+    if profile != 'tiny':
         # Inspect the CLI parser without constructing a production-width model.
         import train
         sys.argv = [str(candidate/'train.py'), '--data', 'unused', '--out', 'unused']
@@ -70,9 +70,10 @@ def check(candidate, out, profile):
         scores = runner.logits(ids)
     for hook in hooks:
         hook.remove()
-    if profile == 'hybrid20':
+    if profile != 'tiny':
         t = ids.shape[1]
-        assert seen == list(enumerate([t]*5 + [(t+3)//4]*10 + [t]*5)), seen
+        middle = t if profile == 'stride1' else (t+3)//4
+        assert seen == list(enumerate([t]*5 + [middle]*10 + [t]*5)), seen
         print('observed (layer, input tokens):', seen)
     assert scores.shape == (*ids.shape, cfg['model']['vocab']) and scores.device.type == 'cpu'
     assert scores.isfinite().all() and scores.std(dim=-1).gt(0).all()
@@ -98,7 +99,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', type=Path, help='reviewed sr55/sr69-style source directory with train.py and model.py')
     parser.add_argument('--hybrid20', action='store_true', help='preserve and check default 20-layer 5/10/5 stride-four routing and 6400s wall target')
+    parser.add_argument('--stride1', action='store_true', help='expect a full-rate middle tower with --hybrid20')
     args = parser.parse_args()
+    if args.stride1 and not args.hybrid20:
+        parser.error('--stride1 requires --hybrid20')
     candidate = args.candidate.resolve(strict=True)
     if not (candidate / 'train.py').is_file():
         parser.error('candidate must contain train.py')
@@ -125,7 +129,7 @@ def main():
         base = py + [str(candidate/'train.py')]
         help_text = subprocess.check_output(base + ['--help'], env=env, cwd="/workspace", text=True, timeout=120)
         (run/'help.txt').write_text(help_text)
-        profile = 'hybrid20' if args.hybrid20 else 'tiny'
+        profile = 'stride1' if args.stride1 else 'hybrid20' if args.hybrid20 else 'tiny'
         shape = [] if args.hybrid20 else ['--layers', '4']
         if '--mlp_dim' in help_text:
             shape += ['--mlp_dim', '64']
