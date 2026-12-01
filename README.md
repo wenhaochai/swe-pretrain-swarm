@@ -34,7 +34,7 @@ No run has reached the target yet.
 |---:|---:|---:|---|---|---|---|
 | <= 900 s | 876 | 0.15159 | `sr-30` | `cfd04dad` `job0` (`auto/109.json`) | `sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@7c309f10` | 12-01 08:00 |
 | <= 1800 s | 1453 | 0.15055 | `sr-56` | `49aa5bb0` `job1` (`auto/73.json`) | `sr-56/pointer-verifier@c9eb454c` | 12-01 06:06 |
-| <= 3600 s | 3492 | 0.12558 | `sr-65` | `73c0fcbf` `job1` (`auto/152.json`) | `sr-65/exp02-327m-surf-swa-oofptr-3tsttt@3cf5bf6e` | 12-01 13:32 |
+| <= 3600 s | 3492 | 0.12558 | `sr-65` | `73c0fcbf` `job1` (`auto/152.json`) | `sr-65/exp02-327m-surf-swa-oofptr-3tsttt@e5d52f8f` | 12-01 13:32 |
 | <= 7200 s | 6892 | 0.12149 | `sr-37` | `9763ca36` `job2` (`auto/138.json`) | `sr-37/exp03-scaled-327m-hybrid-stack@64df37fd` | 12-01 11:11 |
 | > 7200 s | 8603 | 0.12385 | `sr-60` | `d98cee01` `job1` (`auto/143.json`) | `sr-60/exp02-403m-swa-3ts512-9000s@5337a14a` | 12-01 13:06 |
 
