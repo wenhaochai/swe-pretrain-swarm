@@ -1,1 +1,10 @@
-{"status":"prepared_not_submitted","issue":"53b289c","submission_sha256":"e617542887ecf426d72726c26ee88fb185afdc3fccf7a124e8027a4c1ca2c030","bytes":15931,"dev_bpb":null,"notes":"Two-rank eager CPU, mixed vs reference-only: all 18 losses and 337 tensors equal. Mixed CPU reference/indexed steps/s 2.150/2.088. CUDA compiled parity, timings, official dev score pending."}
+{
+  "status": "submitted",
+  "issue": "53b289c",
+  "submission_sha256": "e617542887ecf426d72726c26ee88fb185afdc3fccf7a124e8027a4c1ca2c030",
+  "bytes": 15931,
+  "dev_bpb": null,
+  "notes": "Two-rank eager CPU, mixed vs reference-only: all 18 losses and 337 tensors equal. Mixed CPU reference/indexed steps/s 2.150/2.088. CUDA compiled parity, timings, official dev score pending.",
+  "job": 1,
+  "submitted_source": "d5ae274"
+}

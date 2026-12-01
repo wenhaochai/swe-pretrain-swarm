@@ -29,8 +29,13 @@ def run(fn,check):
         loss=m(ids,cu,mx);loss.backward();trace.append((loss.item(),digest({n:p.grad for n,p in m.named_parameters()})));opt.step(.006,.002)
     return trace,digest(m.state_dict()),digest(opt.state_dict())
 
+if sys.argv[1:]==['--reuse']:
+    from reuse_ce import reuse_ce
+    candidates=(reuse_ce,)
+elif not sys.argv[1:]:candidates=(reference,ce_chunk)
+else:raise SystemExit('usage: check_aot_updates.py [--reuse]')
 control=run(reference,None);print('completed eager reference',flush=True)
-for fn in (reference,ce_chunk):
+for fn in candidates:
     candidate=torch.compile(fn,backend='aot_eager',fullgraph=True,dynamic=False)
     result=run(candidate,reference);assert result==control,fn.__name__;print('matched',fn.__name__,flush=True)
 print(json.dumps(dict(torch_version=torch.__version__,losses=[v[0] for v in control[0]],model=control[1],optimizer=control[2])))
