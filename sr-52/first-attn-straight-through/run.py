@@ -16,17 +16,18 @@ def main():
     with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
         arms=[];mods=[]
         for i in (0,1):
-            arm=Path(tmp)/str(i);arm.mkdir();arms.append(arm)
-            for name in ('codec.py','data.py','train.py','model.py'):
-                s=subprocess.check_output(['git','-C',str(q),'show',f'844d60e:sr-48/qwen15-control/{name}'],text=True)
-                edits=[]
-                if name=='train.py': edits=[('layers=2 if tiny else 8','layers=8'),('32768 if tiny else 8_388_608','524288 if tiny else 8_388_608')]
-                if name=='model.py':
-                    blocks="self.blocks = nn.ModuleList(Block(d,h,c['inter']) for _ in range(c['layers']))"
-                    ff="x + (a - a.detach())" if i else "x"
-                    edits=[('x = x + self.o(attention(', 'a = self.o(attention('),('g,u = self.gate_up(norm(x,self.n2))',f"ff = {ff} if getattr(self,'first',False) else x + a\n        x = x + a\n        g,u = self.gate_up(norm(ff,self.n2))"),(blocks,blocks+'\n        self.blocks[0].first = True')]
-                for old,new in edits:assert s.count(old)==1;s=s.replace(old,new)
-                (arm/name).write_text(s)
+            arm=Path(tmp)/str(i);arms.append(arm)
+            sys.path.insert(0,str(base/'residual-placement'))
+            from study import mixed
+            mixed(q/'recipe',arm,True,8)
+            edits=[('model.py',str((True,)*4+(False,)*4),str((True,)+(False,)*7)),
+                   ('train.py','32768 if tiny else 8_388_608','524288 if tiny else 8_388_608')]
+            if i:
+                edits += [('model.py','x = x + self.o(attention(', 'a = self.o(attention('),
+                          ('model.py','        g,u = self.gate_up(norm(incoming if self.parallel else x,',
+                           '        x = x + a\n        g,u = self.gate_up(norm(incoming + (a-a.detach()) if self.parallel else x,')]
+            for name,old,new in edits:
+                path=arm/name;text=path.read_text();assert text.count(old)==1;path.write_text(text.replace(old,new))
             sys.path.insert(0,str(arm));mod=types.ModuleType('probe');exec(compile((arm/'model.py').read_text(),'<arm>','exec'),mod.__dict__);mods.append(mod)
         cfg=dict(vocab=1024,dim=64,heads=4,inter=192,layers=8,context=128);outs=[];grads=[]
         for mod in mods:
