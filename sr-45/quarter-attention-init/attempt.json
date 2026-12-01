@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "0b03fe8",
+  "status": "passed_one_fixture_pending_replication",
+  "job": null,
+  "result": "Reused seed 991, 96347 held TRAIN argument bytes. Quarter versus half initial attention o.weight gave -0.014685 BPB at 64 (15/16 better) and -0.012978 at 128 (14/16 better; paired session interval [-0.018168,-0.008254]). Both prior half-init endpoints exactly reproduced. The 15s update-wall checkpoint gave quarter 13 vs half 8 updates, so its -0.092697 BPB is not an equal-step or H100 throughput claim. Advance to disjoint replication only; no official archive change."
+}
