@@ -1,0 +1,73 @@
+{
+  "submission_sha256": "3f7e088136096859e694f4d784d4ec7e09dd4b6eecc423d9e3e789520df95db0",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": null,
+  "status": "ready",
+  "seed": 0,
+  "notes": "Builds-on: sr-56/atomic-role-tagger@fc3b50e and sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159. Literature and preregistration #5bd39bb, #8571c86, module result #5dc3f93. Same 784s training-wall target, all model/training settings unchanged. Single change: speed up existing role preprocessing; remove unused absolute tokenizer fallback paths. Reduced two-step CPU trainer with actual train excerpts, pointer fit, clean save, reload; check and pack passed. H100 peak preflight unavailable, identical shapes to completed parent.",
+  "local_scorer": {
+    "shape": [
+      1,
+      120,
+      2048
+    ],
+    "causal": {
+      "ok": true,
+      "max_diff": 0.0,
+      "tol": 0.001,
+      "seed": 0,
+      "checks": [
+        {
+          "T": 120,
+          "p": 3,
+          "max_diff": 0.0
+        },
+        {
+          "T": 120,
+          "p": 114,
+          "max_diff": 0.0
+        },
+        {
+          "T": 120,
+          "p": 7,
+          "max_diff": 0.0
+        },
+        {
+          "T": 120,
+          "p": 84,
+          "max_diff": 0.0
+        },
+        {
+          "T": 61,
+          "p": 40,
+          "max_diff": 0.0
+        },
+        {
+          "T": 61,
+          "p": 0,
+          "max_diff": 0.0
+        },
+        {
+          "T": 61,
+          "p": 48,
+          "max_diff": 0.0
+        },
+        {
+          "T": 61,
+          "p": 23,
+          "max_diff": 0.0
+        }
+      ]
+    },
+    "stateless": {
+      "ok": true,
+      "max_diff": 0.0,
+      "tol": 0.001,
+      "skipped": false,
+      "T": 120
+    },
+    "roundtrip": true
+  }
+}
