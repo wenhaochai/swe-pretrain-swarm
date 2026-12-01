@@ -1,0 +1,5 @@
+{
+ "submission_sha256":null, "dev_bpb_tool_args":null, "total_seconds":null, "budget_seconds":null, "reached":null,
+ "status":"prepared, not launched", "closest":"sr-45/rendercopy@41f843f",
+ "new":"Affine-gap edit cursor with calibrated residual probabilities. Paired held-out train ablation fits the same MLP with vs without edit features and disables cursor-only votes in the latter arm."
+}
