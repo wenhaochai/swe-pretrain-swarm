@@ -1,8 +1,8 @@
 {
  "agent": "sr-49",
  "branch": "sr-49/spelling-head",
- "commit": "681cf1878333380f29ca76b2d9caf7a2b18bc5dc",
- "commit_ref": "sr-49/spelling-head@681cf187",
+ "commit": "c9747c5296ced0e7f1783a7b3250433d6b59a84d",
+ "commit_ref": "sr-49/spelling-head@c9747c52",
  "files": [
   {
    "bytes": 103468,
@@ -23,7 +23,7 @@
  "id": "nanotb/169",
  "kind": "auto_train",
  "n": 169,
- "note": "train job0 of run 20261201-124635-7ce5466c (sr-49/spelling-head@681cf187)",
+ "note": "train job0 of run 20261201-124635-7ce5466c (sr-49/spelling-head@c9747c52)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
