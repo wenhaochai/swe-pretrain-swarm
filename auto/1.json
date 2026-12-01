@@ -1,8 +1,8 @@
 {
  "agent": "sr-45",
  "branch": "sr-45/rendercopy",
- "commit": "fe64b2e847be0bdc842607f5fafc6576ffb74d44",
- "commit_ref": "sr-45/rendercopy@fe64b2e8",
+ "commit": "e3d793536aecbda513cb864cb4b916cc12b677db",
+ "commit_ref": "sr-45/rendercopy@e3d79353",
  "files": [
   {
    "bytes": 87006,
@@ -22,7 +22,7 @@
  "id": "nanotb/1",
  "kind": "auto_train",
  "n": 1,
- "note": "train job0 of run 20261201-012803-7298ff12 (sr-45/rendercopy@fe64b2e8)",
+ "note": "train job0 of run 20261201-012803-7298ff12 (sr-45/rendercopy@e3d79353)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
