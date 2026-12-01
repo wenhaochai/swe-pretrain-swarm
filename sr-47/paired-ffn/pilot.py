@@ -22,7 +22,10 @@ def main():
     for key in ('fixture', 'codec', 'codec_source'):
         p.add_argument('--' + key, type=Path, required=True)
     p.add_argument('--panel', choices=['eval', 'full-eval'], default='eval')
+    p.add_argument('--updates', type=int, default=80)
     args = p.parse_args()
+    if args.updates < 8:
+        p.error('need at least eight updates for SWA')
     torch.set_num_threads(1)
     sys.path.insert(0, str(args.codec_source))
     spec = importlib.util.spec_from_file_location('mini_codec', args.codec_source / 'model.py')
@@ -51,7 +54,7 @@ def main():
     for seed in (47, 71):
         rng = np.random.default_rng(seed)
         batches = []
-        for _ in range(80):
+        for _ in range(args.updates):
             rows = []
             for _ in range(2):
                 d = docs[rng.integers(len(docs))]
@@ -89,7 +92,7 @@ def main():
                 loss = F.cross_entropy(net.lm_head(h), batch[:, 1:T+1].reshape(-1))
                 loss += .15 * F.cross_entropy(mtp(h), batch[:, 2:].reshape(-1))
                 opt.zero_grad(); loss.backward(); opt.step()
-                if step >= 72:
+                if step >= args.updates - 8:
                     for n, w in net.named_parameters():
                         if n not in avg:
                             avg[n] = w.detach().clone()
@@ -101,7 +104,7 @@ def main():
                     w.copy_(avg[n] / 8)
                 bits = sum(np.nansum(bpb.token_bits(Runner(), ids, 'cpu')[mask]) for ids, mask, _ in panel)
             nbytes = sum(n for _, _, n in panel)
-            print(json.dumps(dict(seed=seed, shared=shared, updates=80, positions=80*2*T,
+            print(json.dumps(dict(seed=seed, shared=shared, updates=args.updates, positions=args.updates*2*T,
                                   optimizer_loop_seconds=seconds, bytes_args=nbytes, bpb=bits/nbytes)), flush=True)
 
 
