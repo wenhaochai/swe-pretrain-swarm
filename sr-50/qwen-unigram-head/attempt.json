@@ -1,5 +1,5 @@
 {
-  "status": "Replicated on 24 previously unseen TRAIN repos; staged for next GPU slot; not submitted",
+  "status": "Both eight-block CPU seed pairs favor the prior; staged for GPU screen, not submitted",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "submission_sha256": "9a2843bb19ca9a37c050e554f9a319dd92cd54ab507956cad5dfb808b1537d18",
@@ -15,5 +15,6 @@
     "ddp_max_abs_bias_error": 2.4015083344153254e-07
   },
   "horizon_results": "results1536.json",
-  "fresh_results": "fresh_results1536.json"
+  "fresh_results": "fresh_results1536.json",
+  "depth_results": "depth_results384.json"
 }
