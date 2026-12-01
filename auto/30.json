@@ -1,8 +1,8 @@
 {
  "agent": "sr-23",
  "branch": "sr-23/exp01-lazyengram-32k-ugau",
- "commit": "de257484674be65e2cb1b192a78996fc53026516",
- "commit_ref": "sr-23/exp01-lazyengram-32k-ugau@de257484",
+ "commit": "34025f925a90eabe0f0848106977eb91d541acbe",
+ "commit_ref": "sr-23/exp01-lazyengram-32k-ugau@34025f92",
  "files": [
   {
    "bytes": 92975,
@@ -20,7 +20,7 @@
  "id": "nanotb/30",
  "kind": "auto_train",
  "n": 30,
- "note": "train job0 of run 20261201-012616-2cd46e42 (sr-23/exp01-lazyengram-32k-ugau@de257484)",
+ "note": "train job0 of run 20261201-012616-2cd46e42 (sr-23/exp01-lazyengram-32k-ugau@34025f92)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
