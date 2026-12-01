@@ -1,13 +1,13 @@
 {
   "submission_sha256": "59b12cc943370d9f6c45d03262384d75358798048b940e2251453522b3751aec",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
+  "dev_bpb_tool_args": 0.13717042421372225,
+  "total_seconds": 3283.4916695170105,
+  "budget_seconds": 9000.0,
   "reached": false,
-  "status": "submitted",
+  "status": "completed",
   "closest": "sr-45/scaled-pointer-stack@c63d73f",
   "new": "Scale hidden 768->1024, heads 24->32, training 1650->3000s. Add delayed source-side keys in pointer while retaining the champion's stacked render correction. Batch reduced 16->8 for memory at 32K. Same-checkpoint held-train ablation reports bare, left-only and delayed pointer likelihoods on identical observations.",
-  "notes": "Literature #559e536. Original smaller sr-52/late-pointer@db2d7c5. Two-step CPU smoke, pointer fit/reload, tokenizer and prefix test passed; no dev result yet.",
+  "notes": "Literature #559e536. Delayed keys slightly worse than bypass on identical sampled held-train targets. Not a paired dev comparison. Wider/longer recipe improves on sr-45 parent but trails sr-69 merge-1.",
   "job": 2,
   "submission_commit": "1524494d9c04c6b1fdb07e21d9acd57d9772e61b",
   "reference_at_submission": {
@@ -15,5 +15,45 @@
     "dev_bpb_tool_args": 0.13061038402133615,
     "total_seconds": 3405.169187776977,
     "paired": false
+  },
+  "dev_bpb": 0.13893795020275632,
+  "train_wall_seconds": 3179.5728572160006,
+  "score_seconds": 103.91844502603635,
+  "steps": 15287,
+  "clock_seconds": 3000.23,
+  "training_tokens_billions_rounded": 2.496,
+  "seed_metrics": {
+    "causal_check": true,
+    "causal_max_diff": 3.814697265625e-06,
+    "dev_bpb": 0.13893795020275632,
+    "dev_bpb_all": 0.2896783370845171,
+    "dev_bpb_reply": 0.2579663883295536,
+    "dev_bpb_tool_args": 0.13717042421372225,
+    "dev_bpb_tool_call": 0.12258864781444988,
+    "exit_code": 0,
+    "killed": false,
+    "offsets_check": true,
+    "over_budget": false,
+    "roundtrip_check": true,
+    "score_seconds": 103.91844502603635,
+    "seed": 0,
+    "total_seconds": 3283.4916695170105,
+    "train_wall_seconds": 3179.5728572160006,
+    "wall_seconds": 3179.5728572160006
+  },
+  "sampled_held_train_before_render": {
+    "tokens": 51200.0,
+    "bytes": 185045.0,
+    "delayed_bpb": 0.14615550008701192,
+    "bypass_bpb": 0.1460250617379759,
+    "bare_bpb": 0.15295070460980933,
+    "delayed_minus_bypass_bpb": 0.00013043834903603326
+  },
+  "render_held_train": {
+    "val_docs": 16,
+    "val_pointer_baseline_bpb": 0.16176836915922813,
+    "val_gain_bpb": 0.001002307422271906,
+    "fit_positions": 289900,
+    "val_positions": 62134
   }
 }
