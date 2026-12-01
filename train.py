@@ -682,7 +682,7 @@ def parse_args():
     p.add_argument("--log_every", type=int, default=25)
     p.add_argument("--swa_start_frac", type=float, default=0.78)
     p.add_argument("--swa_max", type=int, default=12)
-    p.add_argument("--save_margin", type=float, default=180.0)
+    p.add_argument("--save_margin", type=float, default=600.0)
     p.add_argument("--member_swa_margin", type=float, default=45.0)
     p.add_argument("--max_steps", type=int, default=int(os.environ.get("MAX_STEPS", "0")))
     return p.parse_args()
