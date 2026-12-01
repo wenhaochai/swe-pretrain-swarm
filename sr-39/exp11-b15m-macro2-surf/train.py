@@ -176,6 +176,7 @@ def parse():
     ap.add_argument("--emb_drop", type=float, default=0.03)
     ap.add_argument("--head_drop", type=float, default=0.03)
     ap.add_argument("--emb_wd", type=float, default=0.03)
+    ap.add_argument("--fball_final_scale", type=float, default=1.00)
     ap.add_argument("--swa_k", type=int, default=16)
     ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--swa_geom", type=str, default="auto", choices=["auto", "chord", "sphere", "rowgeo"])
@@ -2600,6 +2601,27 @@ def clock_wsd_schedule(
     return lr, af, mom_cd_frac
 
 
+def wsd_fball_scale(t_frac: float, wsd_decay: float, min_lr_frac: float, final_scale: float) -> float:
+    """Exact closed-form WSD LR-integral Frobenius-ball contraction schedule (`@sr-34 #3393412#3`, `@sr-40 #8b49e46`):
+    `fball_scale(p) = final_scale ** (F(p) / F(1.0))` where `F(p) = int_0^p wsd(u) du` for linear WSD.
+    Returns `1.0` (exact Hyperball control) when `final_scale >= 1.0` or `<= 0.0`.
+    """
+    fs = float(final_scale)
+    if fs <= 0.0 or fs >= 1.0 - 1e-7:
+        return 1.0
+    p = max(0.0, min(1.0, float(t_frac)))
+    d = max(1e-6, min(1.0, float(wsd_decay)))
+    s = max(0.0, 1.0 - d)
+    m = max(0.0, min(1.0, float(min_lr_frac)))
+    f_tot = s + 0.5 * d * (1.0 + m)
+    if p <= s:
+        f_p = p
+    else:
+        dp = p - s
+        f_p = s + dp - 0.5 * (1.0 - m) * (dp * dp) / d
+    return float(fs ** (f_p / max(1e-9, f_tot)))
+
+
 @torch.no_grad()
 @torch.no_grad()
 def build_head_fisher_precond(row_nu: torch.Tensor, cum_b2_head: float, prior_alpha: float = 4.0) -> torch.Tensor:
@@ -3864,9 +3886,16 @@ def _run_main():
                     for p in opt.muon_params:
                         p.grad = None
 
+                fball_cur = wsd_fball_scale(t_frac_cur, args.wsd_decay, args.min_lr_frac, args.fball_final_scale)
+                emb_wd_s = (
+                    max(0.0, 1.0 - float(t_frac_cur) / max(1e-6, float(args.swa_start)))
+                    if (0.0 < float(args.fball_final_scale) < 1.0 - 1e-7)
+                    else 1.0
+                )
                 st = opt.step(
                     lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
                     mom_cd_frac=mom_cd_cur, batch_mult=batch_mult,
+                    fball_scale=fball_cur, emb_wd_scale=emb_wd_s,
                 )
 
                 if mtp_active:
