@@ -1,0 +1,8 @@
+{
+  "status": "prepared-not-submitted", "group": "A", "setup": "15m", "issue": "871335d",
+  "control": "sr-45/input-gain-depth@361ae7f", "gate_screen": "sr-49/qwen-head-gate@970e1cb",
+  "submission_sha256": "3acbd2e0955ca93e29617bb0d7d0ca68de34b7e5ddec62e06d709db1e74b93e8", "archive_bytes": 11162,
+  "worker_cutoff_seconds": 600, "target_total_seconds": 900, "budget_declared": false,
+  "job": null, "dev_bpb": null, "dev_bpb_tool_args": null, "total_seconds": null, "reached": null,
+  "notes": "Separate follow-up; do not replace the gate-only dispatch. Pack recipe/ only. Production dimensions, short synthetic CPU BF16 correctness probe passed (see width-check.json); not full-length inference, H100 throughput or a GPU quality result. Small-model paired quality comparison lives on sr-49/gain-gate@7acf8a0."
+}
