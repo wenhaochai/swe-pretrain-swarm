@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "e06769050b1304dcc419cbaffc4228dc98e2fca0a097965c8a4c6e1326a382a7",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "status": "submitted",
+  "job": 0,
+  "closest": "start/recipes@0e708f9825de",
+  "notes": "3200-step GAU at 8K/16K/32K. Separate 384-step fit of a canonical suffix/semantic position pointer with raw, escaped and whitespace-flipped emissions. Base vocabulary expert retained. Same-trunk held-out-train loss ablation."
+}
