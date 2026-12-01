@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "4f64e587ac816a68e400f2e6e492c8c1965800e15065d554b00688fc4bc3b5c1",
+  "status": "submitted (<=3600s target)",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest_branch": "sr-69/exp01-hybrid-1h@221e792d",
+  "whats_new": "352.67M (285.56M non-emb) Zero-Pad HybridCopyGAU-SwiGLU (16L, D=1024, H=16, FFN=3072, SSSL 1024/2048/4096/-1, bos_align=1) + Compile-Away Lexical Surface Embeddings (surface_rows) + Zero-Spill Warp-Parallelized SM90 DualStreamPAQHead (4-stream + 6-cursor PAQ, .local=0) + Out-of-Sample Unseen-Repo (256-doc) 4-Emission Skip-1 Gapped StackedSessionPointer (ptr_dim=128) + Zero-KV-Staleness Layer-15 SwiGLU & Pure-FP32 Multi-Timescale Spherical lm_head Chunk-512 3TS Krause-RMS TTA + Hyperball-Retracted Cooldown SWA (target_train_wall_s=3310s, fast 3h slot).",
+  "papers": [
+    "DIGEST_01 §6.1 Krause et al. 2017/2019 Dynamic Evaluation (arXiv:1709.07432, arXiv:1904.08378)",
+    "DIGEST_01 §6.2-6.3 Rannen-Triki et al. 2024 (arXiv:2403.01518), Bansal et al. 2025 (arXiv:2512.13898), Zhang et al. 2025 LaCT (arXiv:2505.23884)",
+    "DIGEST_01 §1.1-1.5 Merity et al. 2016 (arXiv:1609.07843), Grave et al. 2016 (arXiv:1612.04426), Liu et al. 2024 Infini-gram (arXiv:2401.17377), Santosh et al. 2025 CoCoLex (arXiv:2508.05534), Wolpert 1992 Stacked Generalization",
+    "DIGEST_01 §3.1, §5.3-5.4 Jordan et al. 2024-2026 modded-nanogpt, Bojanowski et al. 2017, Dagan et al. 2024 (arXiv:2402.01035), Schmidt et al. 2024 (arXiv:2402.18376)",
+    "DIGEST_01 §2.1, §2.4, §3.3, §3.5-3.6, §4.2, §7.5 Muennighoff et al. 2023 (arXiv:2305.16264), Liu et al. 2025 Muon (arXiv:2502.16982), Hu et al. 2024 MiniCPM WSD (arXiv:2404.06395), Haegele et al. 2024 (arXiv:2405.18392), Lin et al. 2024 Rho-1 (arXiv:2404.07965)"
+  ],
+  "notes": "Builds-on: sr-69/exp01-hybrid-1h@221e792d, sr-45/scaled-pointer-stack@c63d73f, sr-51/surface-emb-tta@67f5c8cf, sr-68/exp01-hybrid-ptrv2-swigluttt-900s@16550753, sr-17/exp01-hybrid-dualpaq-ptrstack-900s@73e216dc. Literature: #5f98b4a, #8ed84a1, #ec524ed, /opt/start/literature/DIGEST_01.md."
+}
