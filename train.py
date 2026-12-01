@@ -114,7 +114,7 @@ def parse():
 
     # Optimizer & schedule (MuonH + AdamH + AdamW with embed_wd=0.03)
     ap.add_argument("--lr_mult", type=float, default=float(os.environ.get("LR_MULT", "0.55")))
-    ap.add_argument("--embed_wd", type=float, default=0.03)
+    ap.add_argument("--embed_wd", type=float, default=0.0)
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.22)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
@@ -133,8 +133,8 @@ def parse():
     ap.add_argument("--ptr_iters", type=int, default=140)
     ap.add_argument("--use_tta", type=int, default=0)
     ap.add_argument("--use_rendercopy", type=int, default=0)
-    ap.add_argument("--post_cal_reserve_s", type=float, default=45.0)
-    ap.add_argument("--target_train_wall", type=float, default=0.0)
+    ap.add_argument("--post_cal_reserve_s", type=float, default=65.0)
+    ap.add_argument("--target_train_wall", type=float, default=3300.0)
     ap.add_argument("--gap_probe", type=int, default=1)
 
     # Runtime / execution flags
@@ -216,10 +216,19 @@ def clip_(grads, max_norm: float):
 
 
 def _adamh(W, g, mu, nu, lr, b1, b2, bc1, bc2, eps):
+    # Group-D private-buffer AdamH (sr-53/inkling-adamh-buffer@c7a3abde): bit-identical, 2x faster & -500MiB RSS
     mu.lerp_(g, 1.0 - b1)
     nu.mul_(b2).addcmul_(g, g, value=1.0 - b2)
-    u = (mu / bc1) / ((nu / bc2).sqrt() + eps)
-    W.copy_(norm_preserving(W[None], u[None], lr)[0])
+    den = (nu / bc2).sqrt_().add_(eps)
+    u = (mu / bc1).div_(den)
+    del den
+    P = W[None]
+    u = u[None]
+    pn = torch.linalg.matrix_norm(P, keepdim=True)
+    un = torch.linalg.matrix_norm(u, keepdim=True).clamp_(min=1e-10)
+    u.mul_(lr).mul_(pn).div_(un)
+    P.sub_(u)
+    P.div_(torch.linalg.matrix_norm(P, keepdim=True).clamp_(min=1e-10)).mul_(pn)
 
 
 _adamh_c = _adamh
@@ -229,7 +238,7 @@ class InklingMuonH:
     """Official Inkling MuonH (2D block matrices) + AdamH (lm_head, tracking row Fisher) +
     Split AdamW (`embed_wd` on `embed` & `surf_emb`, `0.0` WD on 1D/3D norms, scales, queries, sconv)."""
 
-    def __init__(self, model, momentum=0.95, beta1=0.9, beta2=0.98, eps=1e-12, max_grad_norm=1.0, embed_wd=0.03):
+    def __init__(self, model, momentum=0.95, beta1=0.9, beta2=0.98, eps=1e-12, max_grad_norm=1.0, embed_wd=0.0):
         self.m, self.b1, self.b2, self.eps, self.mgn = momentum, beta1, beta2, eps, max_grad_norm
         mats = [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
         self.muon = mats
@@ -294,8 +303,9 @@ class InklingMuonH:
                 U = torch.stack([upd[i].mT if t else upd[i] for i, t in zip(idx, tr)])
                 P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
                 newP = norm_preserving(P, newton_schulz(U), lr)
-                for p, t, q in zip(ps, tr, newP.unbind(0)):
-                    p.copy_(q.mT if t else q)
+                # Group-D batched parameter writeback (sr-56/inkling-group-writeback@cd6bb785)
+                dsts = [p.mT if t else p for p, t in zip(ps, tr)]
+                torch._foreach_copy_(dsts, newP.unbind(0))
 
         wait("head")
         gh = self.head.grad
@@ -602,6 +612,15 @@ def main():
             _ce_chunk_c = torch.compile(_ce_chunk)
             _adamh_c = torch.compile(_adamh)
 
+        # Step-0 live H100 equivalence + speed autotune: zero-spill stock Triton vs sr-72/d-inkling-attn@46e506c8
+        if device.type == "cuda":
+            import inkling_triton as IT
+            IT.autotune_inkling_attn(
+                N=int(stages[-1][0]), H=int(args.heads), KV=int(args.kv_heads), HD=int(args.head_dim),
+                DR=int(args.d_rel), REL=int(args.rel_extent), WINDOW=int(args.sliding_window),
+                device=device, is_ddp=use_ddp, rank=rank, log_fn=lambda msg: print(msg, flush=True),
+            )
+
         opt = InklingMuonH(
             model, momentum=0.95, beta1=0.9, beta2=0.98, eps=1e-12,
             max_grad_norm=args.max_grad_norm, embed_wd=args.embed_wd,
@@ -806,6 +825,7 @@ def main():
                 swa_next_i += 1
 
             if gap_next_i < len(gap_grid) and t_frac >= gap_grid[gap_next_i]:
+                M.set_compiled_blocks(False)
                 model.eval()
                 eval_p3 = {"passes": [int(args.loop_num_passes)], "weights": [1.0], "temps": [1.0]}
                 tr_bpb, _, _, _ = CS.eval_holdout_stack(
@@ -815,6 +835,7 @@ def main():
                     model, ctok, holdout_texts[:8], T_final, device, rank, world, use_ddp, eval_plan=eval_p3
                 )
                 model.train()
+                M.set_compiled_blocks(True)
                 gap_rec = {
                     "t_frac": round(t_frac, 3), "step": step, "toks_M": round(tokens_seen / 1e6, 2),
                     "train_res1_bpb": round(tr_bpb, 5), "val_res1_bpb": round(va_bpb, 5),
@@ -866,6 +887,7 @@ def main():
         # 7. Fold FullRankSurfaceEmb bit-identically into `embed.weight` (zero inference overhead!)
         if swa is not None and swa.n >= 2:
             swa.add(model)
+        M.uncompile_blocks()
         model.eval()
         head_fisher = opt.build_head_fisher_precond(prior_alpha=4.0)
 
