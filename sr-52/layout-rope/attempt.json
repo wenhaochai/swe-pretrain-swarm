@@ -1,1 +1,25 @@
-{"submission_sha256":"e9f1782059bdbf66a9ace44817e94cf37a421adfd2cee1bd39cb32d24444f696","dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":false,"job":0,"status":"submitted","closest":"sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92","new":"Replace 6/16 rotary planes with prefix-only, escape/gutter-canonicalized column and line coordinates; unchanged tokenizer and model size.","notes":"Literature #d7f6cf8. Target train wall 780s for <=900s bucket. Synthetic column/line reset, gutter equivalence and unit-phase tests passed."}
+{
+  "submission_sha256": "e9f1782059bdbf66a9ace44817e94cf37a421adfd2cee1bd39cb32d24444f696",
+  "dev_bpb_tool_args": 0.1602005617560737,
+  "total_seconds": 848.7215606940445,
+  "budget_seconds": 21600.0,
+  "reached": false,
+  "job": 0,
+  "status": "completed",
+  "closest": "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+  "new": "Replace 6/16 rotary planes with prefix-only, escape/gutter-canonicalized column and line coordinates; unchanged tokenizer and model size.",
+  "notes": "Literature #d7f6cf8. Target train wall 780s for <=900s bucket. Synthetic column/line reset, gutter equivalence and unit-phase tests passed. Seed 0. Parent at 912.94 s is not budget-matched; queued one-component control required before attributing gains.",
+  "budget_declared": false,
+  "causal_check": true,
+  "dev_bpb": 0.162211475064437,
+  "dev_bpb_reply": 0.2952913527737662,
+  "dev_bpb_tool_call": 0.14393211933475086,
+  "killed": false,
+  "ok": true,
+  "over_budget": false,
+  "roundtrip_check": true,
+  "score_seconds": 65.48136128508486,
+  "target": 0.1,
+  "train_wall_seconds": 783.2342576771043,
+  "wall_seconds": 848.7324349880219
+}
