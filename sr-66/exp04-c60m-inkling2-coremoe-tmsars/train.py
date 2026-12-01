@@ -1182,9 +1182,10 @@ class ChunkedCE(torch.autograd.Function):
     def forward(ctx, h, W32, tgt, w, chunk: int, gW_accum: torch.Tensor, grad_scale: float):
         W = W32.to(torch.bfloat16)
         inv_n = 1.0 / w.sum().clamp(min=1.0)
-        N = h.shape[0]
-        g = torch.empty(N, W.shape[0], dtype=torch.bfloat16, device=h.device)
+        N, D = h.shape
+        gh = torch.empty((N, D), dtype=torch.bfloat16, device=h.device)
         loss = torch.zeros((), device=h.device, dtype=torch.float32)
+        gs = float(grad_scale)
         for i in range(0, N, chunk):
             hi = h[i:i + chunk]
             ti = tgt[i:i + chunk]
@@ -1194,10 +1195,9 @@ class ChunkedCE(torch.autograd.Function):
             loss += ((lse - lg.gather(1, ti[:, None]).squeeze(1)) * wi).sum()
             p = torch.exp(lg - lse[:, None])
             p.scatter_add_(1, ti[:, None], torch.full((ti.shape[0], 1), -1.0, device=h.device, dtype=torch.float32))
-            g[i:i + chunk] = (p * (wi * inv_n)[:, None]).to(torch.bfloat16)
-        gW_accum.add_((g.t() @ h).float(), alpha=float(grad_scale))
-        gh = g @ W
-        del g
+            gi = (p * (wi * inv_n)[:, None]).to(torch.bfloat16)
+            gW_accum.add_((gi.t() @ hi).float(), alpha=gs)
+            gh[i:i + chunk] = gi @ W
         ctx.save_for_backward(gh)
         return loss * inv_n
 

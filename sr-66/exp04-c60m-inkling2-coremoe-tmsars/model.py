@@ -1044,7 +1044,7 @@ class CoreMoE(nn.Module):
 
         pad_counts = ((counts + 15) // 16) * 16
         offs_pad = pad_counts.cumsum(0, dtype=torch.int32)
-        max_M_pad = M + 16 * E
+        max_M_pad = ((M + 16 * E + 15) // 16) * 16
 
         perm = torch.argsort(flat_e, stable=False)                             # [M]
         eid_s = flat_e[perm]
