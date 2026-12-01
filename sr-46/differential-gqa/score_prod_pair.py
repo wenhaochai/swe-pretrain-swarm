@@ -20,7 +20,7 @@ def main(base,arm,panel,root):
         ms=[score.load_model(code,str(p),torch.device('cpu')) for code,p in zip((base,arm),ck)]
         m=ms[0]; rng=np.random.default_rng(527); per=[]
         for r in rows:
-            ids=m.tokenize(r); spans=score.tool_args_spans(r,score.tool_call_spans(r,score.assistant_spans(r))); bs=score.span_bytes(r,spans); pos=np.flatnonzero(score.model_output_mask(r,m.token_offsets(r),spans)); sample=np.sort(rng.choice(pos,min(96,len(pos)),replace=False)); sums=np.zeros(2);seen=0
+            ids=m.tokenize(r); spans=score.tool_args_spans(r,score.tool_call_spans(r,score.assistant_spans(r))); bs=score.span_bytes(r,spans); pos=np.flatnonzero(score.model_output_mask(r,np.asarray(m.token_offsets(r)),spans)); sample=np.sort(rng.choice(pos,min(96,len(pos)),replace=False)); sums=np.zeros(2);seen=0
             for lo,hi,start,pre in bpb.plan(len(ids),m.context,None,ids[0]):
                 at=sample[(sample>=max(start,lo+1))&(sample<hi)];
                 if not len(at):continue

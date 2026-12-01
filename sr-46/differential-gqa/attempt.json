@@ -11,5 +11,6 @@
   "issue": "9b898a2",
   "baseline": "sr-12/exp04-a15m-qwen3-winner@3667f62b",
   "notes": "Only recipe/ packed. Doubled Q heads with shared K/V and learned, per-token per-head subtraction. CPU verified; no new pointer or adaptation.",
-  "job": 0
+  "job": 0,
+  "literature": "#0cce55a; Ye et al., Differential Transformer (2024); modded-nanogpt, DIGEST_01 \u00a73.1"
 }

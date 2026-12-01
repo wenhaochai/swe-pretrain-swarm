@@ -15,7 +15,7 @@ def main(base,arm,panel,root,seed):
         for idx,line in enumerate(f):
             if idx not in want:continue
             r=json.loads(line)['text']; ids=m.tokenize(r); assert m.detokenize(ids)==r
-            spans=score.tool_args_spans(r,score.tool_call_spans(r,score.assistant_spans(r))); bs=score.span_bytes(r,spans); pos=np.flatnonzero(score.model_output_mask(r,m.token_offsets(r),spans));sample=np.sort(rng.choice(pos,min(96,len(pos)),replace=False)); sums=np.zeros(2); n=0; wins=[]; locs=[]
+            spans=score.tool_args_spans(r,score.tool_call_spans(r,score.assistant_spans(r))); bs=score.span_bytes(r,spans); pos=np.flatnonzero(score.model_output_mask(r,np.asarray(m.token_offsets(r)),spans));sample=np.sort(rng.choice(pos,min(96,len(pos)),replace=False)); sums=np.zeros(2); n=0; wins=[]; locs=[]
             def flush():
                 x=torch.tensor(wins); row=torch.tensor([j for j,a in enumerate(locs) for _ in a]); col=torch.tensor(np.concatenate(locs)); y=x[row,col+1]
                 for k,model in enumerate(ms):sums[k]+=bpb._bits_of(model.logits(x)[row,col],y).sum()
