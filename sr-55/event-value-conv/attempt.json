@@ -509,6 +509,6 @@
   "production_optimizer_preflight": {
     "prior_failure": "ShardedSplitMuonH constructor: Parameter accounting mismatch",
     "change": "Include active value_lags in the base flat Adam group, expose optional --middle_value_conv and save choice in mcfg. Default remains off.",
-    "test": "tests/fused_event.py SOURCE --middle-filter --gates, interpreted CPU BF16. Both paths reached backward, 636 nonzero tensors (1468693 elements) and same scalar loss. No final post-step PASS in log at publication. Not GPU validated."
+    "test": "PASS, exit 0: tests/fused_event.py SOURCE --middle-filter --gates (interpreted CPU BF16). All ten middle filters updated. Packed and direct paths bitwise equal for hidden states, logits, all 636 gradients (1,468,693 elements), post-step FP32 parameters, post-step hidden states and norms. Not GPU validated."
   }
 }
