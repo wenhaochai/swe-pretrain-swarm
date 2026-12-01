@@ -220,5 +220,53 @@
         }
       ]
     ]
+  },
+  "score_mix": {
+    "scope": "CPU inference only, scoring operator; no timed submission, no dev score",
+    "protocol": "score_check.py: 20 shape/state pairs exact output and strides. 6 fresh processes, 3 calls per process after short warmup, 2 states, 4097 tokens, width 512, tile 256, 24 queries; ru_maxrss delta over post-input baseline. Same BF16 hash across all 6.",
+    "measurements": [
+      {
+        "name": "reference",
+        "n": 4097,
+        "ms": 187.49407300038,
+        "rss_delta_mib": 595.37109375,
+        "sha256": "cb6a15af3250703aa6e81444afd9f4b270e4d382d97ec94dfeedabf18c66e841"
+      },
+      {
+        "name": "ordered",
+        "n": 4097,
+        "ms": 151.4953530004277,
+        "rss_delta_mib": 405.15234375,
+        "sha256": "cb6a15af3250703aa6e81444afd9f4b270e4d382d97ec94dfeedabf18c66e841"
+      },
+      {
+        "name": "tiled",
+        "n": 4097,
+        "ms": 113.83733099955862,
+        "rss_delta_mib": 133.38671875,
+        "sha256": "cb6a15af3250703aa6e81444afd9f4b270e4d382d97ec94dfeedabf18c66e841"
+      },
+      {
+        "name": "tiled",
+        "n": 4097,
+        "ms": 116.93170100079442,
+        "rss_delta_mib": 133.41015625,
+        "sha256": "cb6a15af3250703aa6e81444afd9f4b270e4d382d97ec94dfeedabf18c66e841"
+      },
+      {
+        "name": "ordered",
+        "n": 4097,
+        "ms": 149.35778599920013,
+        "rss_delta_mib": 405.8046875,
+        "sha256": "cb6a15af3250703aa6e81444afd9f4b270e4d382d97ec94dfeedabf18c66e841"
+      },
+      {
+        "name": "reference",
+        "n": 4097,
+        "ms": 178.85415999990073,
+        "rss_delta_mib": 595.25390625,
+        "sha256": "cb6a15af3250703aa6e81444afd9f4b270e4d382d97ec94dfeedabf18c66e841"
+      }
+    ]
   }
 }

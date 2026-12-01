@@ -13,3 +13,9 @@ Two fresh processes reproduced exact outputs and gradients on four state counts 
 Run `python -I -B check.py /opt/start/arch/inkling_2_mini/model.py` from the campaign environment. Expected for this snapshot: final assertion fails. The script compares outputs and input/query gradients on 1, 2, 3 and 5 states, times operator forward/backward on 2,048 tokens at width 512 with 24 message queries and two states, then trains the supplied 12-layer, 3-pass model at reduced width for nine identical synthetic CPU SGD steps. Timing is single-thread, excludes first training step, and reverses arm order. No GPU, data-derived weights, or dev data are used.
 
 On this run the operator was 1.46x faster, but whole-model steps/s were 3.76 vs 3.81 and maximum absolute paired loss difference was 0.28282 (limit 0.002). The isolated gradient test alone was not sufficient. Results and measurements are in `attempt.json`. No speed or quality claim for H100.
+
+## Scoring only: tile the value accumulator
+
+`score_mix.py` has the reference signature and requires `torch.inference_mode()` or `torch.no_grad()`. The score GEMMs are not tiled. Only value products and sums are tiled in 256-token slices into the same BF16 output layout. The full BF16 result still scales with sequence length. Do not install this function on the training path.
+
+Run `python -I -B score_check.py /opt/start/arch/inkling_2_mini/model.py`. Twenty CPU shape/state pairs matched both values and strides exactly. At 4,097 tokens, width 512, two states, 24 queries, two fresh process orders gave reference/ordered/tiled peak RSS increases of 595/405–406/133 MiB. Median forward times were 179–187/149–151/114–117 ms respectively, with identical output hashes. This is one operator on one CPU thread, not 32K scoring or H100 time; no change to the pending training archive.
