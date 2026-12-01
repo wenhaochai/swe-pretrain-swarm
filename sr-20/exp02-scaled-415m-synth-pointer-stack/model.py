@@ -1,15 +1,17 @@
-"""Speedrun Stage-1 Architecture (`sr-20/exp01-mtp-asym-swiglu-32k`):
-16-Layer `D=1024` Hybrid Copy-MHGAU + Causal Turn-Routed Specialist-SwiGLU (`AsymSynthFFN`)
+"""Speedrun Stage-2 Scaled Architecture (`sr-20/exp02-scaled-432m-synth-pointer-stack`):
+16-Layer `D=1024` (`432.1M` total / `342M` active) Hybrid Copy-MHGAU + Specialist-SwiGLU (`AsymSynthFFN`)
 + Inference-Active Causal Shifted Multi-Horizon Bayesian Fusion (`CausalShiftedMTP`)
-+ `IsoHomoCopyTikTok` + Unified Bijective-Conjugate / Cache-Tilted Multi-Rate 3TS DynEval.
++ Detached Suffix-Responsibility Synthesis-Specialist CE + Out-of-Sample Composed `3TS DynEval -> 4-Channel SessionPointer`.
 
 Builds-on:
-  - `0e708f9825de` (`nanotb-16/exp10`: Gen-10 Hopper SM90 Holo-PPM* + AtomBridge + LexMix-V + IsoCTW GAU, 396-CTA BF16 CE, ZeRO-1 MuonH)
-  - `qwen3_130m` (`/task/baselines/qwen3_130m`: Hyperball-compatible post-sublayer `1/sqrt(2)` RMSNorm + SwiGLU FFN)
-Literature (`01841bd`):
-  - Shazeer (2020) SwiGLU; Fedus et al. (2022) Switch / Dai et al. (2024) DeepSeekMoE shared+routed FFN
-  - Stern et al. (2018) Blockwise Parallel Decoding; Gloeckle et al. (2024) Multi-Token Prediction; Genest & Zidek (1986) Log-Linear Pooling
-  - Krause et al. (2018) Dynamic Evaluation; Mohri (2002) Weighted FSTs
+  - `sr-45/scaled-pointer-stack@c63d73f` (`0.14044` Dev AgenticBPB @ `1917s`: holdout pointer stacking)
+  - `sr-46/synthesis-specialist@6127d3da` (`0.16118` @ `837s`: detached suffix-posterior responsibility CE + `SessionPointer`)
+  - `sr-20/exp01-mtp-asym-swiglu-32k@4f8eeba` (`D=1024` Hybrid Copy-MHGAU + `AsymSynthFFN` + `CausalShiftedMTP` + `3TS DynEval`)
+Literature (`01841bd`, `75def30`, `4bb7884`, `e7e0e50`):
+  - Hoffmann et al. (2022) Compute-Optimal Scaling; Shazeer (2020) SwiGLU; Dai et al. (2024) DeepSeekMoE shared+routed FFN
+  - Jacobs, Jordan, Nowlan & Hinton (1991) Adaptive Mixtures of Local Experts; Wolpert (1992) Stacked Generalization
+  - Merity et al. (2017) Pointer Sentinel Mixture Models; Cleary & Witten (1984) PPM
+  - Stern et al. (2018) / Gloeckle et al. (2024) Multi-Token Prediction; Krause et al. (2018) Dynamic Evaluation
 """
 import base64
 import inspect
@@ -57,7 +59,7 @@ CONFIG = dict(
     eos_id=32758,
     eot_id=-1,
     hidden=1024,
-    layers=12,
+    layers=16,
     heads=16,
     kv_heads=16,
     gate_groups=2,
@@ -1999,6 +2001,7 @@ def dyn_logits_from_h_static(
     r0_step = r0_head if abs(r0_pow - 1.0) < 1e-6 else r0_head.pow(r0_pow)
     w0_unit = Wh0 / r0_head
     W_cur = Wh0.clone()
+    W_cur_dt = W_cur.to(dt)
 
     use_u = eta_u > 0.0
     use_f = eta_f > 0.0
@@ -2012,7 +2015,7 @@ def dyn_logits_from_h_static(
     for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
         m = b - a
         h_c = h_static[a:b]
-        logits_c = (h_c @ W_cur.to(dt).t()).float()
+        logits_c = (h_c @ W_cur_dt.t()).float()
         out[a:b] = logits_c
         if b >= T:
             break
@@ -2027,6 +2030,7 @@ def dyn_logits_from_h_static(
             acc_g2.zero_()
             if not do_upd:
                 W_cur.copy_(Wh0)
+                W_cur_dt = W_cur.to(dt)
                 continue
 
         if not do_upd:
@@ -2083,14 +2087,15 @@ def dyn_logits_from_h_static(
         delta_tot.mul_(torch.clamp((max_rel_tan * r0_head) / d_norm.clamp(min=1e-12), max=1.0))
         W_new = Wh0 + delta_tot
         W_cur = W_new * (r0_head / torch.linalg.vector_norm(W_new, dim=-1, keepdim=True).clamp(min=1e-10))
+        W_cur_dt = W_cur.to(dt)
 
     return out
 
 
 class _M:
-    """Spec §6 model wrapper supporting IsoHomoCopyTikTok / HuggingFace Tokenizer + Multi-Rate 3TS Causal Dynamic Eval."""
+    """Spec §6 model wrapper composing `CausalShiftedMTP` -> `3TS DynEval` -> Out-of-Sample 4-Channel `SessionPointer`."""
 
-    def __init__(self, model: MHGAU, tok, device, context: int, dyn_cfg=None, head_fisher=None):
+    def __init__(self, model: MHGAU, tok, device, context: int, dyn_cfg=None, head_fisher=None, pointer=None):
         self.model, self.tok, self.device = model, tok, device
         self.bos_id = None
         self.eos_id = int(model.c.get("eos_id", EOS_ID))
@@ -2100,6 +2105,9 @@ class _M:
         self._rope = rope_tables(context, r_dim, model.c["rope_theta"], device)
         self.dyn_cfg = dict(dyn_cfg) if dyn_cfg else {"enabled": False, "lr_head": 0.0}
         self.head_fisher = head_fisher.to(device=device, dtype=torch.float32) if head_fisher is not None else None
+        self.pointer = pointer
+        self._enter_tc_id = tok.token_to_id("<tool_call>")
+        self._leave_tc_id = tok.token_to_id("</tool_call>")
         V = int(model.c["vocab"])
         self._role_tbl = build_vocab_role_tables(
             tok, V, model.c.get("bos_id", BOS_ID), self.eos_id
@@ -2129,6 +2137,19 @@ class _M:
             return self.tok.decode(ids)
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
+    def _apply_pointer_1d(self, seq_1d: torch.Tensor, h_1d: torch.Tensor, logits_2d: torch.Tensor):
+        if self.pointer is None:
+            return
+        from pointer import call_positions
+        all_ix = call_positions(seq_1d, self._enter_tc_id, self._leave_tc_id, self.eot_id, self.eos_id)
+        if all_ix.numel() == 0:
+            return
+        state = self.pointer.prepare(seq_1d, h_1d)
+        for ix in all_ix.split(128):
+            if ix.numel() > 0:
+                lm = logits_2d.index_select(0, ix)
+                logits_2d[ix] = self.pointer(seq_1d, h_1d, ix, lm, state)
+
     @torch.no_grad()
     def logits(self, ids):
         ids_cpu = ids if not ids.is_cuda else ids.cpu()
@@ -2147,18 +2168,22 @@ class _M:
             and eta_sum > 0.0
             and T > int(self.dyn_cfg.get("chunk", 128))
         )
+        cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
+        cos = self._rope[0].index_select(0, pos_ids)
+        sin = self._rope[1].index_select(0, pos_ids)
+        ids_flat = ids.reshape(-1)
+        log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+        sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
+        h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
+
         if not use_dyn:
-            cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
-            cos = self._rope[0].index_select(0, pos_ids)
-            sin = self._rope[1].index_select(0, pos_ids)
-            ids_flat = ids.reshape(-1)
-            log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-            sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
-            h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
             W = self.model.lm_head.weight.to(h.dtype)
             out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
                 out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
+            if self.pointer is not None:
+                for r in range(B):
+                    self._apply_pointer_1d(ids[r], h[r * T : (r + 1) * T], out[r * T : (r + 1) * T])
             return out.view(B, T, -1)
 
         V = self.model.lm_head.weight.shape[0]
@@ -2166,14 +2191,8 @@ class _M:
         w_think_ident = float(self.dyn_cfg.get("w_think_ident", 0.12))
         outs = []
         for r in range(B):
-            ids_r_2d = ids[r:r + 1]
-            cu_r, _, pos_r, dk_r = doc_boundaries_and_pos(ids_r_2d, eos_id=self.eos_id)
-            cos_r = self._rope[0].index_select(0, pos_r)
-            sin_r = self._rope[1].index_select(0, pos_r)
-            ids_r_1d = ids_r_2d.reshape(-1)
-            lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
-            sl_r = (~dk_r) | (ids_r_1d == self.eot_id) if self.eot_id >= 0 else (~dk_r)
-            h_static = self.model.hidden(ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r)
+            ids_r_1d = ids[r]
+            h_static = h[r * T : (r + 1) * T]
             w_np, reset_np = compute_causal_role_and_reset(
                 ids_cpu[r].tolist(), self._role_tbl, w_think_ident=w_think_ident
             )
@@ -2182,6 +2201,8 @@ class _M:
                 Wh0, h_static, ids_r_1d, w_tgt, w_np, reset_np, self.head_fisher, self.dyn_cfg,
                 bij_lut=self._bij_lut,
             )
+            if self.pointer is not None:
+                self._apply_pointer_1d(ids_r_1d, h_static, out_r)
             outs.append(out_r.view(1, T, V))
         return torch.cat(outs, dim=0)
 
@@ -2202,4 +2223,14 @@ def load(out_dir, device):
     dyn_cfg = cfg.get("dyn_eval", {"enabled": False, "lr_head": 0.0})
     fisher_path = os.path.join(out_dir, "head_fisher.pt")
     head_fisher = torch.load(fisher_path, map_location=device) if os.path.isfile(fisher_path) else None
-    return _M(model, tok, device, cfg["model"]["seq_len"], dyn_cfg=dyn_cfg, head_fisher=head_fisher)
+    ptr_cfg = cfg.get("pointer", {"enabled": True})
+    ptr_path = os.path.join(out_dir, "pointer.pt")
+    pointer = None
+    if bool(ptr_cfg.get("enabled", True)) and os.path.isfile(ptr_path):
+        from pointer import SessionPointer
+        sd_ptr = torch.load(ptr_path, map_location=device)
+        eos_id = int(cfg["model"].get("eos_id", EOS_ID))
+        pointer = SessionPointer(int(model.c["hidden"]), sd_ptr["canon"], sd_ptr["emissions"], eos_id=eos_id).to(device)
+        pointer.load_state_dict(sd_ptr)
+        pointer.eval()
+    return _M(model, tok, device, cfg["model"]["seq_len"], dyn_cfg=dyn_cfg, head_fisher=head_fisher, pointer=pointer)

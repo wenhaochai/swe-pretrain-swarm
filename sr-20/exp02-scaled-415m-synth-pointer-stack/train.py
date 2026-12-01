@@ -1,7 +1,9 @@
-"""Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW U-GAU
-+ `IsoHomoCopyTikTok` + 396-CTA Branchless BF16 SMEM `HomoConj-CE` + Sync-Free `TF-MTP-{2,3}`
-+ Zero-Padding 2-Bucket ZeRO-1 `ShardedSplitMuonH` + Horizon-b2 SDE Critical-Batch
-+ Strictly In-Clock Unified Bijective-Conjugate / Cache-Tilted 3TS Krause-RMS DynEval (`nanotb-16/exp10`).
+"""Scaled 432M (`L=16, D=1024`) Synthesis-Specialist Hybrid Copy-MHGAU + `AsymSynthFFN` + `CausalShiftedMTP`
++ Detached 3-Order Suffix-Responsibility SMEM `HomoConj-CE` (`suffix_prior.py`)
++ Unseen-Repo Out-of-Sample Stacked 4-Channel `<eos>`-Isolated `SessionPointer` (`pointer.py`, `fit_pointer.py`)
++ Strictly In-Clock Composed `CausalShiftedMTP -> 3TS Krause-RMS DynEval -> SessionPointer` (`sr-20/exp02`).
+
+Builds on `sr-45/scaled-pointer-stack@c63d73f` and `sr-46/synthesis-specialist@6127d3da`.
 """
 import os
 
@@ -46,8 +48,11 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
+import fit_pointer as FP
 import model as M
 import optim_zero1 as OZ
+import pointer as PT
+import suffix_prior as SP
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -91,7 +96,7 @@ def parse():
     ap.add_argument("--window_pattern", type=str, default="SSSL")
     ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    ap.add_argument("--layers", type=int, default=12)
+    ap.add_argument("--layers", type=int, default=16)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--ffn_hidden", type=int, default=2048)
     ap.add_argument("--ffn_spec_hidden", type=int, default=2048)
@@ -122,10 +127,10 @@ def parse():
     ap.add_argument("--atom_init", type=float, default=0.25)
     # 3-Stage Critical-Batch + SDE Step/Beta2 Scaling + Progressive Context + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
-    ap.add_argument("--stage1_end", type=float, default=0.18)
-    ap.add_argument("--stage2_end", type=float, default=0.62)
-    ap.add_argument("--target_wall_s", type=float, default=795.0)
-    ap.add_argument("--warmup_steps", type=int, default=30)
+    ap.add_argument("--stage1_end", type=float, default=0.16)
+    ap.add_argument("--stage2_end", type=float, default=0.58)
+    ap.add_argument("--target_wall_s", type=float, default=3395.0)
+    ap.add_argument("--warmup_steps", type=int, default=40)
     ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
@@ -166,12 +171,15 @@ def parse():
     ap.add_argument("--mtp2_weight", type=float, default=0.15)
     ap.add_argument("--mtp3_weight", type=float, default=0.08)
     ap.add_argument("--mtp_cap", type=int, default=4096)
-    # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Fast Chunk-512 3TS DynEval
+    # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Detached Suffix-Responsibility + 3TS DynEval + 4-Ch SessionPointer
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=32768)
+    ap.add_argument("--suffix_odds", type=int, default=1)
+    ap.add_argument("--suffix_odds_start", type=float, default=0.14)
     ap.add_argument("--dyn_eval", type=int, default=1)
-    ap.add_argument("--dyn_holdout_docs", type=int, default=8)
+    ap.add_argument("--dyn_holdout_docs", type=int, default=96)
     ap.add_argument("--dyn_chunk", type=int, default=512)
+    ap.add_argument("--pointer_eval", type=int, default=1)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -1994,23 +2002,37 @@ def build_head_fisher_precond(row_nu: torch.Tensor, cum_b2_head: float, prior_al
     return phi_prior.contiguous()
 
 
-def verify_dyn_causality(model, ctok: M.CopyTikTok, device: torch.device, seq_len: int, dyn_cfg: dict, head_fisher) -> float:
-    """Runs exact prefix-perturbation causality check (`nanotb.bpb.causal_check` logic, including `<eos>` multi-doc boundary
-    and non-chunk-aligned `cut`) with `dyn_eval` active.
+def verify_dyn_causality(
+    model,
+    ctok: M.CopyTikTok,
+    device: torch.device,
+    seq_len: int,
+    dyn_cfg: dict,
+    head_fisher,
+    pointer=None,
+) -> float:
+    """Runs exact prefix-perturbation causality check (`nanotb.bpb.causal_check` logic, including `<eos>` multi-doc boundary,
+    `<tool_call>` pointer query spans across both sides of `<eos>`, and non-chunk-aligned `cut`) with `dyn_eval` + `pointer`.
     """
-    c_sz = max(64, int(dyn_cfg.get("chunk", 128)))
-    T_chk = min(int(seq_len), max(c_sz * 4 + 73, 640))
+    c_sz = max(64, int(dyn_cfg.get("chunk", 256)))
+    T_chk = min(int(seq_len), max(c_sz * 3 + 73, 640))
     if T_chk < 16:
         return 0.0
-    w_wrap = M._M(model, ctok, device, seq_len, dyn_cfg=dyn_cfg, head_fisher=head_fisher)
+    w_wrap = M._M(model, ctok, device, seq_len, dyn_cfg=dyn_cfg, head_fisher=head_fisher, pointer=pointer)
     g = torch.Generator().manual_seed(4242)
     V = int(model.c["vocab"])
     x = torch.randint(0, max(2, V - 8), (1, T_chk), generator=g, dtype=torch.long)
+    cut = T_chk // 2 + 17
     if T_chk > 96:
         x[0, T_chk // 3] = int(model.c["eos_id"])
+    if w_wrap._enter_tc_id is not None and T_chk > 48:
+        x[0, min(8, cut - 4)] = int(w_wrap._enter_tc_id)
+        if T_chk > 96 and (T_chk // 3 + 6) < cut:
+            x[0, T_chk // 3 + 6] = int(w_wrap._enter_tc_id)
     y = x.clone()
-    cut = T_chk // 2 + 17
     y[:, cut:] = torch.randint(0, max(2, V - 8), (1, T_chk - cut), generator=g, dtype=torch.long)
+    if w_wrap._leave_tc_id is not None and (cut + 3) < T_chk:
+        y[0, cut + 3] = int(w_wrap._leave_tc_id)
     lx = w_wrap.logits(x)[:, :cut]
     ly = w_wrap.logits(y)[:, :cut]
     diff = float((lx - ly).abs().max().item())
@@ -2030,9 +2052,9 @@ def calibrate_dynamic_eval(
     use_ddp: bool,
     smoke_mode: bool = False,
 ):
-    """Strictly IN-CLOCK 8-GPU parallel calibration of Multi-Rate (`C=128 / 256`) Unified Bijective Escape-Conjugate
+    """Strictly IN-CLOCK 8-GPU parallel calibration of Multi-Rate (`C=256 / 512`) Unified Bijective Escape-Conjugate
     & Cache-Tilted (`gamma_neg, r0_pow`) 3TS Krause-RMS Spherical DynEval on unseen `--data/train` singleton repos.
-    Caches `h_static` once per window -> 0 trunk recompute, 0 autograd, <2.2s wall across 8xH100.
+    Caches `h_static` once per window -> 0 trunk recompute, 0 autograd, <2.5s wall across 8xH100.
     """
     t0 = time.perf_counter()
     static_cfg = {
@@ -2054,16 +2076,13 @@ def calibrate_dynamic_eval(
 
     candidates = [
         static_cfg,
-        {"name": "2ts_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.12, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_256_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.26, "eta_fast": 0.36, "eta_slow": 0.15, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_conserv_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.22, "eta_fast": 0.24, "eta_slow": 0.10, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.28, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid_tilt", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.0, "gamma_neg": 0.72, "r0_pow": 0.90},
-        {"name": "3ts_128_mid_tilt_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 0.72, "r0_pow": 0.90},
+        {"name": "2ts_512_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_fast": 0.16, "dec_slow": 0.015, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_mid_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_fast": 0.16, "dec_slow": 0.015, "max_rel_tan": 0.28, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "3ts_512_conserv_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.14, "eta_fast": 0.22, "eta_slow": 0.09, "dec_ultra": 0.45, "dec_fast": 0.16, "dec_slow": 0.015, "max_rel_tan": 0.28, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "3ts_512_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.17, "eta_fast": 0.24, "eta_slow": 0.10, "dec_ultra": 0.45, "dec_fast": 0.16, "dec_slow": 0.015, "max_rel_tan": 0.28, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
     ]
     if smoke_mode:
-        candidates = [candidates[0], candidates[4], candidates[5], candidates[7]]
+        candidates = [candidates[0], candidates[2], candidates[4]]
 
     n_cand = len(candidates)
     w_helper = M._M(model, ctok, device, seq_len, dyn_cfg=static_cfg, head_fisher=head_fisher)
@@ -2160,7 +2179,7 @@ def calibrate_dynamic_eval(
     for c_idx in range(1, n_cand):
         gain = base_bpb - cand_bpb[c_idx]
         wins = float(np.mean(per_doc_bpb[c_idx] < per_doc_bpb[0] - 1e-6))
-        if gain >= 0.00018 and wins >= 0.58 and gain > best_gain:
+        if gain >= 0.00080 and wins >= 0.60 and gain > best_gain:
             best_idx = c_idx
             best_gain = gain
             best_win_rate = wins
@@ -2251,9 +2270,9 @@ def _run_main():
         meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 else None
 
         pre_hold_src = set()
-        if args.dyn_eval and args.dyn_holdout_docs > 0 and len(src_offs) >= 128:
+        if (args.dyn_eval or args.pointer_eval) and args.dyn_holdout_docs > 0 and len(src_offs) >= 128:
             rng_h = np.random.default_rng((args.seed, 9911))
-            cand_pool = rng_h.choice(len(src_offs), size=min(64, len(src_offs) // 8), replace=False)
+            cand_pool = rng_h.choice(len(src_offs), size=min(128, len(src_offs) // 8), replace=False)
             pre_hold_src = set(int(x) for x in cand_pool)
 
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`, `4200 x 4K` + `10% <tool_call>`) strictly on `--data/train`
@@ -2300,9 +2319,9 @@ def _run_main():
             prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = compute_prompt_hashes_and_shards(
                 toks, offs, tagger, args.stratify_shards, args.seed + 1000
             )
-            k_hold = int(args.dyn_holdout_docs) if args.dyn_eval else 0
-            if 0 < args.max_steps <= 16 and args.dyn_eval:
-                k_hold = min(4, max(2, len(offs) // 16))
+            k_hold = int(args.dyn_holdout_docs) if (args.dyn_eval or args.pointer_eval) else 0
+            if 0 < args.max_steps <= 16 and (args.dyn_eval or args.pointer_eval):
+                k_hold = min(8, max(4, len(offs) // 8))
             holdout_docs = pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_hold, args.seed, args.seq_len)
             holdout_set = set(holdout_docs)
             p_inc, repo_ids, sel_stats = compute_selection_plan(
@@ -2327,12 +2346,27 @@ def _run_main():
 
         resampler = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777)
 
+        # Disjoint Unseen Holdout Split (`Wolpert 1992` Stacked Generalization):
+        #   - `ptr_fit_docs` (~80 unseen singleton-repo docs): trains `SessionPointer` out-of-sample (trunk never saw them!)
+        #   - `ptr_val_docs` (~16 unseen singleton-repo docs): calibrates `3TS DynEval` AND validates `SessionPointer` out-of-sample!
+        if len(holdout_docs) >= 6:
+            ptr_val_docs = [int(d) for d in holdout_docs[::6]]
+            ptr_fit_docs = [int(d) for i, d in enumerate(holdout_docs) if i % 6 != 0]
+        elif len(holdout_docs) >= 2:
+            mid_h = max(1, len(holdout_docs) // 2)
+            ptr_val_docs = [int(d) for d in holdout_docs[:mid_h]]
+            ptr_fit_docs = [int(d) for d in holdout_docs[mid_h:]]
+        else:
+            ptr_val_docs = [int(d) for d in holdout_docs]
+            ptr_fit_docs = []
+
         holdout_texts = []
-        for d_i in holdout_docs:
-            src_i = int(doc_indices[d_i])
-            slo, shi = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
-            s_txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
-            holdout_texts.append(s_txt)
+        if args.dyn_eval:
+            for d_i in ptr_val_docs:
+                src_i = int(doc_indices[d_i])
+                slo, shi = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
+                s_txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
+                holdout_texts.append(s_txt)
 
         # 5. Build 3-Stage Critical-Batch + Progressive Context schedule + Exact 12-Layer Window-Area Cost
         T_final = int(args.seq_len)
@@ -2496,6 +2530,15 @@ def _run_main():
         conj_stats = tagger.conj_stats
         has_conj_vocab = (n_conj_pairs > 0) and (args.beta_conj_max > 0.0)
 
+        use_suffix_odds = bool(args.suffix_odds)
+        if use_suffix_odds:
+            canon_cpu, em_cpu = PT.tables(ctok, tagger.canon_lut)
+            canon_lut_gpu = canon_cpu.to(device=device, dtype=torch.long)
+            esc_lut_gpu = em_cpu[1].to(device=device, dtype=torch.long)
+        else:
+            canon_lut_gpu = esc_lut_gpu = None
+        smoke_odds = 0 < int(args.max_steps) <= 16
+
         ce_chunk_eff = min(int(args.ce_chunk), max_local_toks)
         ce_ws = CK.DenseBF16CEWorkspace(
             chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=args.hidden, device=device, world=world
@@ -2573,6 +2616,9 @@ def _run_main():
             )
             w_tot = w_lut_cur.index_select(0, cat_idx) * vf
             a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
+            if use_suffix_odds and (t_frac_cur > float(args.suffix_odds_start) or smoke_odds):
+                odds = SP.target_odds(ids, tgt, pos_ids, canon_lut_gpu, esc_lut_gpu)
+                a_mask = a_mask * (1.0 + odds)
 
             if beta_conj_cur > 0.0:
                 raw_phi = phi_lut_gpu.index_select(0, tgt)
@@ -2751,11 +2797,11 @@ def _run_main():
 
         clock.init(args.out)
         judge_budget_s = float(clock.budget_seconds())
+        cal_save_reserve_s = (10.0 if args.dyn_eval else 4.0) + (24.0 if args.pointer_eval else 0.0) + 8.0
         if float(args.target_wall_s) > 0.0:
-            cal_save_reserve_s = 12.0 if args.dyn_eval else 5.0
-            budget_s = min(judge_budget_s, max(25.0, float(args.target_wall_s) - setup_wall_s - cal_save_reserve_s))
+            budget_s = min(judge_budget_s - cal_save_reserve_s, max(25.0, float(args.target_wall_s) - setup_wall_s - cal_save_reserve_s))
         else:
-            budget_s = max(25.0, judge_budget_s - (14.0 if args.dyn_eval else 6.0))
+            budget_s = max(25.0, judge_budget_s - cal_save_reserve_s - 4.0)
 
         if rank == 0:
             n_params = sum(p.numel() for p in model.parameters())
@@ -2941,15 +2987,15 @@ def _run_main():
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-        # Final FP32 gather + strictly in-clock 3TS DynEval calibration on exact final-step weights (with CE workspaces freed!)
+        # Final FP32 gather + strictly in-clock 3TS DynEval calibration + Out-of-Sample 4-Ch SessionPointer fit!
         clock.start()
         model.eval()
         row_nu_final = opt.sync_fp32_to_model()
         head_fisher = build_head_fisher_precond(
             row_nu_final, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha
         )
+        smoke_mode = 0 < args.max_steps <= 16
         if bool(args.dyn_eval) and (not dyn_calibrated):
-            smoke_mode = 0 < args.max_steps <= 16
             dyn_cfg, dyn_info = calibrate_dynamic_eval(
                 model, ctok, head_fisher, holdout_texts,
                 seq_len=T_final, dyn_chunk=args.dyn_chunk,
@@ -2957,6 +3003,30 @@ def _run_main():
                 smoke_mode=smoke_mode,
             )
             dyn_calibrated = True
+
+        ptr_head = None
+        ptr_info = {"enabled": False, "status": "disabled"}
+        if bool(args.pointer_eval):
+            ptr_head, ptr_info = FP.fit(
+                model, ctok, toks, cats_mmap, offs, tagger,
+                rank=rank, world=world, seed=args.seed,
+                ptr_fit_docs=ptr_fit_docs, ptr_val_docs=ptr_val_docs,
+                out=args.out, dyn_cfg=dyn_cfg, head_fisher=head_fisher,
+                smoke_mode=smoke_mode,
+            )
+            if ptr_info.get("enabled", False):
+                ptr_cau = verify_dyn_causality(
+                    model, ctok, device, T_final, dyn_cfg, head_fisher, pointer=ptr_head
+                )
+                ptr_info["joint_causal_max_diff"] = float(ptr_cau)
+                if not (math.isfinite(ptr_cau) and ptr_cau <= 1e-4):
+                    ptr_info["enabled"] = False
+                    ptr_info["status"] = f"rejected_causality:{ptr_cau:.3e}"
+                    ptr_head = None
+                else:
+                    ptr_info["status"] = "enabled"
+            else:
+                ptr_info["status"] = "kept_base_lm"
         clock.stop()
         t_train_done = float(clock.total()) if rank == 0 else elapsed_s
 
@@ -2971,6 +3041,7 @@ def _run_main():
                 "model": mcfg,
                 "tokenizer_path": tok_src_path,
                 "dyn_eval": dyn_cfg,
+                "pointer": ptr_info,
                 "train_summary": {
                     "steps": step,
                     "total_tokens": int(total_tokens),
@@ -2981,10 +3052,17 @@ def _run_main():
                     "stages": stage_log,
                     "smem_ce": bool(smem_ok),
                     "ce_chunk": int(ce_chunk_eff),
+                    "suffix_odds": bool(use_suffix_odds),
                     "triton_trunk": bool(M.TK._HAS_TRITON),
                     "conj_stats": conj_stats,
                     "selection": sel_stats,
+                    "holdout_split": {
+                        "total_unseen_docs": len(holdout_docs),
+                        "ptr_fit_unseen_docs": len(ptr_fit_docs),
+                        "ptr_val_unseen_docs": len(ptr_val_docs),
+                    },
                     "dyn_calibration": dyn_info,
+                    "pointer_fit": ptr_info,
                     "probe_counts": [int(x) for x in probe_counts.tolist()],
                 },
             }
@@ -2993,7 +3071,7 @@ def _run_main():
             print(
                 f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
                 f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
-                f"stages={stage_log} dyn_cal={dyn_info} dyn_cfg={dyn_cfg}",
+                f"stages={stage_log} dyn_cal={dyn_info} ptr={ptr_info}",
                 flush=True,
             )
         _run_ok = True
