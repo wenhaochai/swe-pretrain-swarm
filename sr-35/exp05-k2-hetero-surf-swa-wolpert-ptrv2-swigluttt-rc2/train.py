@@ -1183,20 +1183,33 @@ def train_one_member(
     row_nu_final = opt.sync_fp32_to_model()
     head_fisher = build_head_fisher_precond(row_nu_final, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha)
 
-    # A. Tight Cooldown SWA vs Final FP32 Gate on unseen `cal_docs` (surface_rows STILL attached!)
+    # A. Decoupled Trunk/Readout Spherical Cooldown SWA Gate on unseen `cal_docs` (surface_rows STILL attached!)
     swa_info = {"enabled": bool(args.use_swa), "swa_n": int(opt.swa_n), "chosen": "final"}
     if bool(args.use_swa) and opt.swa_n >= 2 and len(cal_docs) > 0:
         bpb_final, _ = EC.eval_trunk_holdout_bpb(model, ctok, toks, cats_mmap, offs, cal_docs, rank, world)
-        opt.sync_swa_to_model()
-        bpb_swa, _ = EC.eval_trunk_holdout_bpb(model, ctok, toks, cats_mmap, offs, cal_docs, rank, world)
-        use_swa_win = math.isfinite(bpb_swa) and (bpb_swa < bpb_final)
-        if not use_swa_win:
+        swa_arms = [
+            ("swa_all", 1.0, 1.0),
+            ("swa_trunk_only", 1.0, 0.0),
+            ("half_trunk_only", 0.5, 0.0),
+        ]
+        arm_scores = {"final": round(bpb_final, 6)}
+        best_name, best_bpb, best_pair = "final", bpb_final, (0.0, 0.0)
+        for aname, a_tr, a_hd in swa_arms:
+            opt.sync_swa_to_model(alpha_trunk=a_tr, alpha_head=a_hd)
+            bpb_a, _ = EC.eval_trunk_holdout_bpb(model, ctok, toks, cats_mmap, offs, cal_docs, rank, world)
+            arm_scores[aname] = round(bpb_a, 6)
+            if math.isfinite(bpb_a) and bpb_a < best_bpb:
+                best_name, best_bpb, best_pair = aname, bpb_a, (a_tr, a_hd)
+        if best_name == "final":
             opt.restore_final_to_model()
+        else:
+            opt.sync_swa_to_model(alpha_trunk=best_pair[0], alpha_head=best_pair[1])
         swa_info.update({
-            "chosen": "swa" if use_swa_win else "final",
+            "chosen": best_name,
             "bpb_final": round(bpb_final, 6),
-            "bpb_swa": round(bpb_swa, 6),
-            "gain_bpb": round(bpb_final - bpb_swa, 6),
+            "bpb_best": round(best_bpb, 6),
+            "gain_bpb": round(bpb_final - best_bpb, 6),
+            "arms": arm_scores,
         })
         if rank == 0:
             print(f"[{m_name} swa-gate] {swa_info}", flush=True)

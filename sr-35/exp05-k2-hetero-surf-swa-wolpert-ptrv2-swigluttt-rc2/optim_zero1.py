@@ -578,21 +578,26 @@ class ShardedSplitMuonH:
             acc.lerp_(p.detach().float(), alpha)
 
     @torch.no_grad()
-    def sync_swa_to_model(self):
-        """Gathers shard-local FP32 Cooldown SWA weights into `model` with exact Frobenius/row-sphere reprojection."""
+    def sync_swa_to_model(self, alpha_trunk: float = 1.0, alpha_head: float = 1.0):
+        """Gathers decoupled `(alpha_trunk, alpha_head)` FP32 SWA weights with exact Frobenius/row-sphere reprojection."""
         if self.swa_n <= 0 or self.swa_P_sh is None:
             return False
         if self._final_adam_backup is None:
             self._final_adam_backup = [p.detach().clone() for p in self.adam_params]
+        a_tr = float(alpha_trunk)
+        a_hd = float(alpha_head)
         use_dist = dist.is_initialized() and self.world > 1
         for key, idx in self.groups.items():
             cnt = len(idx)
-            # Reproject chordal SWA shard onto exact Frobenius sphere of final NorMuonH shard
-            swa_sh = self.swa_P_sh[key]
             fin_sh = self.P_sh[key]
-            fin_n = fin_sh.flatten(1).norm(dim=1, keepdim=True).unsqueeze(-1)
-            swa_n = swa_sh.flatten(1).norm(dim=1, keepdim=True).unsqueeze(-1).clamp_min(1e-12)
-            proj_sh = swa_sh * (fin_n / swa_n)
+            if a_tr <= 0.0:
+                proj_sh = fin_sh
+            else:
+                swa_sh = self.swa_P_sh[key]
+                mix_sh = swa_sh if a_tr >= 1.0 else (fin_sh * (1.0 - a_tr) + swa_sh * a_tr)
+                fin_n = fin_sh.flatten(1).norm(dim=1, keepdim=True).unsqueeze(-1)
+                mix_n = mix_sh.flatten(1).norm(dim=1, keepdim=True).unsqueeze(-1).clamp_min(1e-12)
+                proj_sh = mix_sh * (fin_n / mix_n)
             if use_dist:
                 tot = len(self.padded_idx[key])
                 d_out, d_in = key
@@ -605,18 +610,28 @@ class ShardedSplitMuonH:
                 mat = src[pos_in_grp].t() if self.is_transposed[orig_i] else src[pos_in_grp]
                 self.muon_params[orig_i].copy_(mat)
         V, D = self.head_vocab, self.head.shape[1]
-        # Reproject chordal SWA head shard onto exact per-row sphere of final AdamH shard
-        h_fin_n = self.head_sh.norm(dim=-1, keepdim=True)
-        h_swa_n = self.swa_head_sh.norm(dim=-1, keepdim=True).clamp_min(1e-12)
-        proj_head_sh = self.swa_head_sh * (h_fin_n / h_swa_n)
+        if a_hd <= 0.0:
+            proj_head_sh = self.head_sh
+        else:
+            mix_h = self.swa_head_sh if a_hd >= 1.0 else (self.head_sh * (1.0 - a_hd) + self.swa_head_sh * a_hd)
+            h_fin_n = self.head_sh.norm(dim=-1, keepdim=True)
+            h_mix_n = mix_h.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+            proj_head_sh = mix_h * (h_fin_n / h_mix_n)
         if use_dist:
             full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
             dist.all_gather_into_tensor(full_head, proj_head_sh)
             self.head.copy_(full_head[:V])
         else:
             self.head.copy_(proj_head_sh[:V])
-        for p, acc in zip(self.adam_params, self.swa_adam):
-            p.copy_(acc.to(p.dtype))
+        for p_i, (p, acc, bak) in enumerate(zip(self.adam_params, self.swa_adam, self._final_adam_backup)):
+            # param 0 is `self.emb` (vocab); params 1+ are trunk norms/gates
+            a_p = a_hd if p_i == 0 else a_tr
+            if a_p <= 0.0:
+                p.copy_(bak)
+            elif a_p >= 1.0:
+                p.copy_(acc.to(p.dtype))
+            else:
+                p.copy_((bak.float() * (1.0 - a_p) + acc * a_p).to(p.dtype))
         self.model._ws_dirty = True
         return True
 
