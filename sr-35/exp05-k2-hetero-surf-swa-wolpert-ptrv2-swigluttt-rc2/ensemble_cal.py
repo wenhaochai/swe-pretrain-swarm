@@ -85,10 +85,10 @@ def eval_trunk_holdout_bpb(
             sink_local=sl,
         )
         hq = h[arg_pos]
-        Wd = W.to(hq.dtype)
+        W_f32 = W.float()
         for a in range(0, len(arg_pos), 2048):
             b = min(a + 2048, len(arg_pos))
-            lg = (hq[a:b] @ Wd.t()).float()
+            lg = torch.mm(hq[a:b].float(), W_f32.t())
             nll_sum += float(F.cross_entropy(lg, arg_tgt[a:b], reduction="sum").item())
         bytes_sum += arg_bytes
 

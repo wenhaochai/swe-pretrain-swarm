@@ -273,6 +273,7 @@ def fit_pointer_v2(
     lr_min: float = 2.0e-4,
     wolpert_epochs: int = 2,
     wolpert_lr: float = 5.0e-4,
+    stage1_base_temp: float = 1.40,
     smoke_mode: bool = False,
 ):
     """Wolpert 2-Stage OOS fitting of SessionPointerV2 with deterministic full-arg holdout validation."""
@@ -336,8 +337,7 @@ def fit_pointer_v2(
                 log_pos=torch.log1p(pos.float() * (1.0 / 16.0)),
                 sink_local=sl,
             ).detach()
-            W = model.lm_head.weight.to(h.dtype)
-        return ids, qi, h, W
+        return ids, qi, h
 
     def _allreduce_grads(params):
         if not use_ddp:
@@ -354,21 +354,21 @@ def fit_pointer_v2(
     # Cache deterministic tail-32K hidden states for cal_docs once (fast + zero random-crop noise!)
     cal_cache = []
     for doc in val_docs:
-        ids, qi, h, W = _load_doc_hidden(int(doc), None, tail_only=True)
+        ids, qi, h = _load_doc_hidden(int(doc), None, tail_only=True)
         cal_cache.append((ids, qi, h))
-    W_eval = model.lm_head.weight.detach()
+    W_f32 = model.lm_head.weight.detach().float()
+    inv_s1_temp = 1.0 / max(1.0, float(stage1_base_temp))
 
     def _eval_holdout_det():
         head.eval()
         st = torch.zeros(4, dtype=torch.float64, device=device)
         with torch.no_grad():
             for ids, qi, h in cal_cache:
-                Wd = W_eval.to(h.dtype)
                 state = head.prepare(ids, h, sids)
                 for a in range(0, len(qi), 128):
                     ix_np = qi[a : a + 128]
                     ix = torch.from_numpy(ix_np).to(device=device, dtype=torch.long)
-                    lm = (h[ix] @ Wd.T).float()
+                    lm = torch.mm(h[ix].float(), W_f32.t())
                     tgt = ids[ix + 1]
                     nll, base = head(ids, h, ix, lm, state, tgt)
                     b_sum = float(ctok.pb_lens[tgt.detach().cpu().numpy()].sum())
@@ -383,19 +383,20 @@ def fit_pointer_v2(
         bpb_base = (base_s / math.log(2.0)) / max(1.0, nbyt_s)
         return bpb_base, bpb_ptr, ntok_s, nbyt_s
 
-    # Stage 1: Full SessionPointerV2 fit on training docs
+    # Stage 1: Full SessionPointerV2 fit on training docs with base-logit softening (`stage1_base_temp=1.40`)
+    # Prevents multi-epoch train-memorization `lm_gate -> 0.999` collapse so Q/K/V/controls learn cleanly.
     head_params = list(head.parameters())
     head.train()
     for it in range(n_train_docs):
         doc = int(rng.choice(train_docs))
-        ids, qi, h, W = _load_doc_hidden(doc, rng, tail_only=False)
+        ids, qi, h = _load_doc_hidden(doc, rng, tail_only=False)
         frac = float(it) / float(max(1, n_train_docs - 1))
         lr_cur = lr_min + 0.5 * (lr_peak - lr_min) * (1.0 + math.cos(math.pi * frac))
         optim.param_groups[0]["lr"] = lr_cur
 
         for _ in range(rounds_train):
             ix = torch.tensor(rng.choice(qi, size=q_per_round, replace=(len(qi) < q_per_round)), dtype=torch.long, device=device)
-            lm = (h[ix] @ W.T).float()
+            lm = torch.mm(h[ix].float(), W_f32.t()) * inv_s1_temp
             tgt = ids[ix + 1]
             state = head.prepare(ids, h, sids)
             nll, base = head(ids, h, ix, lm, state, tgt)
@@ -407,7 +408,7 @@ def fit_pointer_v2(
 
         if (it % 64 == 0 or it == n_train_docs - 1) and rank == 0:
             print(
-                f"[pointer_v2] it={it}/{n_train_docs} lr={lr_cur:.5f} "
+                f"[pointer_v2] it={it}/{n_train_docs} lr={lr_cur:.5f} T1={stage1_base_temp:.2f} "
                 f"nll={float(nll.detach().mean()):.4f} base={float(base.detach().mean()):.4f} "
                 f"t={time.perf_counter()-t0:.1f}s",
                 flush=True,
@@ -418,25 +419,27 @@ def fit_pointer_v2(
     bpb_ptr_s2 = bpb_ptr_s1
     wolpert_used = False
 
-    # Stage 2: Wolpert OOS mix-gate calibration on strictly trunk-unseen `ptr_unseen_docs`
+    # Stage 2: Wolpert OOS calibration of `mix + controls` at exact T=1.0 on strictly trunk-unseen `ptr_unseen_docs`
     if len(unseen_list) > 0 and wolpert_epochs > 0:
-        mix_s1 = {k: v.detach().clone() for k, v in head.mix.state_dict().items()}
+        best_mix = {k: v.detach().clone() for k, v in head.mix.state_dict().items()}
+        best_ctrl = {k: v.detach().clone() for k, v in head.controls.state_dict().items()}
+        best_bpb = bpb_ptr_s1
         for p in head.parameters():
             p.requires_grad_(False)
-        mix_params = list(head.mix.parameters())
-        for p in mix_params:
+        cal_params = list(head.mix.parameters()) + list(head.controls.parameters())
+        for p in cal_params:
             p.requires_grad_(True)
-        mix_optim = torch.optim.AdamW(mix_params, lr=wolpert_lr, weight_decay=5e-3, fused=(device.type == "cuda"))
+        mix_optim = torch.optim.AdamW(cal_params, lr=wolpert_lr, weight_decay=5e-3, fused=(device.type == "cuda"))
         n_per_rank = max(1, (len(unseen_list) + world - 1) // world)
         total_w_steps = wolpert_epochs * n_per_rank
         w_rng = np.random.default_rng((seed, 7777, rank))
         w_step = 0
-        head.train()
         for ep in range(wolpert_epochs):
+            head.train()
             ep_perm = np.random.default_rng((seed, 7777 + ep)).permutation(len(unseen_list))
             for s_i in range(n_per_rank):
                 doc = int(unseen_list[int(ep_perm[(s_i * world + rank) % len(unseen_list)])])
-                ids, qi, h, W = _load_doc_hidden(doc, w_rng, tail_only=False)
+                ids, qi, h = _load_doc_hidden(doc, w_rng, tail_only=False)
                 frac = float(w_step) / float(max(1, total_w_steps - 1))
                 w_lr = (wolpert_lr * 0.1) + 0.5 * (wolpert_lr * 0.9) * (1.0 + math.cos(math.pi * frac))
                 mix_optim.param_groups[0]["lr"] = w_lr
@@ -444,31 +447,33 @@ def fit_pointer_v2(
                     state = head.prepare(ids, h, sids)
                 for _ in range(rounds_train):
                     ix = torch.tensor(w_rng.choice(qi, size=q_per_round, replace=(len(qi) < q_per_round)), dtype=torch.long, device=device)
-                    lm = (h[ix] @ W.T).float()
+                    lm = torch.mm(h[ix].float(), W_f32.t())
                     tgt = ids[ix + 1]
                     nll, _ = head(ids, h, ix, lm, state, tgt)
                     mix_optim.zero_grad(set_to_none=True)
                     nll.mean().backward()
-                    _allreduce_grads(mix_params)
-                    torch.nn.utils.clip_grad_norm_(mix_params, 2.0)
+                    _allreduce_grads(cal_params)
+                    torch.nn.utils.clip_grad_norm_(cal_params, 2.0)
                     mix_optim.step()
                 w_step += 1
+            _, bpb_ep, _, _ = _eval_holdout_det()
+            better = (bpb_ep < best_bpb) if nbyt_s > 0.0 else True
+            if use_ddp:
+                flag_t = torch.tensor([1 if better else 0], dtype=torch.int32, device=device)
+                dist.broadcast(flag_t, src=0)
+                better = bool(int(flag_t.item()) == 1)
+            if better:
+                best_bpb = bpb_ep
+                best_mix = {k: v.detach().clone() for k, v in head.mix.state_dict().items()}
+                best_ctrl = {k: v.detach().clone() for k, v in head.controls.state_dict().items()}
+                wolpert_used = True
         for p in head.parameters():
             p.requires_grad_(True)
 
-        _, bpb_ptr_s2, _, _ = _eval_holdout_det()
-        use_s2 = (bpb_ptr_s2 < bpb_ptr_s1) if nbyt_s > 0.0 else True
-        if use_ddp:
-            flag_t = torch.tensor([1 if use_s2 else 0], dtype=torch.int32, device=device)
-            dist.broadcast(flag_t, src=0)
-            use_s2 = bool(int(flag_t.item()) == 1)
-        if use_s2:
-            wolpert_used = True
-            bpb_ptr = bpb_ptr_s2
-        else:
-            head.mix.load_state_dict(mix_s1)
-            wolpert_used = False
-            bpb_ptr = bpb_ptr_s1
+        head.mix.load_state_dict(best_mix)
+        head.controls.load_state_dict(best_ctrl)
+        bpb_ptr_s2 = best_bpb
+        bpb_ptr = best_bpb
 
     del cal_cache
     enabled = (bpb_ptr < bpb_base) or smoke_mode
