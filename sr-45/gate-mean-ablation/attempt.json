@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "f886343",
+  "status": "no_detected_token_dependence_at_frozen_endpoint",
+  "job": null,
+  "result": "Reused seed 877, 94,832 held TRAIN argument bytes. Shared endpoint reproduced exactly. Replacing each block's token gate by its intact TRAIN-crop mean changed BPB by -0.000094 (6/16 worse; paired 95% interval [-0.000855,+0.000680]), failing the registered +0.002 and >=10/16 threshold. Replacing by one cost +0.029410 (16/16 worse). Restoring weights exactly reproduced session scores. Supports testing learned static per-block gains from scratch; not evidence that such a model trains as well. No change to staged candidate."
+}
