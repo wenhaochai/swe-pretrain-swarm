@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; matched local CPU diagnostic only",
+  "notes": "Builds-on: sr-56/fasttag-900@ce8d0e0b and sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159. #e1313c4. Two paired six-update reduced trunk replays exact on all saved model and Fisher tensors after two stage transitions. No judged throughput or BPB result; production archive unchanged."
+}
