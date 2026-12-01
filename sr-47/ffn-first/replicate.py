@@ -56,11 +56,16 @@ def fixture(old_held, out):
     return sum(sizes)
 
 
-def run(control, treatment, old_held, out):
+def run(control, treatment, old_held, out, reuse_panel=False, steps=320):
     for f in ('codec.py','train.py','data.py'):
         assert (control/f).read_bytes()==(treatment/f).read_bytes()
-    nbytes = fixture(old_held,out)
-    print('new held argument bytes:',nbytes,flush=True)
+    panel = old_held if reuse_panel else out
+    if reuse_panel:
+        nbytes = json.loads((panel/'53-0'/'score.json').read_text())['bytes_args']
+        assert nbytes == 58298
+    else:
+        nbytes = fixture(old_held,out)
+    print('held argument bytes:',nbytes,flush=True)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES='', OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1')
     torch.set_num_threads(1)
     for seed in (53,79):
@@ -68,11 +73,14 @@ def run(control, treatment, old_held, out):
         for first in ((False,True) if seed==53 else (True,False)):
             code = treatment if first else control
             ck = out/f'{seed}-{int(first)}'
-            subprocess.run([sys.executable,'-IB',str(code/'train.py'),'--smoke','--steps','320','--seed',str(seed),'--data',str(out/'input'),'--out',str(ck)],env=env,check=True)
+            subprocess.run([sys.executable,'-IB',str(code/'train.py'),'--smoke','--steps',str(steps),'--seed',str(seed),'--data',str(panel/'input'),'--out',str(ck)],env=env,check=True)
             s = json.loads((ck/'train_stats.json').read_text())
-            assert s['steps']==320 and s['input_tokens']==81920
+            assert s['steps']==steps and s['input_tokens']==256*steps
+            if reuse_panel:
+                for f in ('tokenizer.json','config.json'):
+                    assert (ck/f).read_bytes()==(panel/ck.name/f).read_bytes()
             checks.append(((ck/'tokenizer.json').read_bytes(),(ck/'config.json').read_bytes(),s['parameters'],s['swa_steps']))
-            r = score.worker(str(code),str(ck),str(out/'held.jsonl'),0,1,str(ck/'score.json'),device=torch.device('cpu'))
+            r = score.worker(str(code),str(ck),str(panel/'held.jsonl'),0,1,str(ck/'score.json'),device=torch.device('cpu'))
             assert r['sessions']==8 and r['bytes_args']==nbytes and r['causal']['ok'] and not r['offset_failures'] and not r['roundtrip_failures']
             scores[first] = r['bits_args']/nbytes
             print(json.dumps(dict(seed=seed,ffn_first=first,bpb=scores[first],bytes_args=nbytes)),flush=True)
@@ -84,4 +92,6 @@ if __name__=='__main__':
     p=argparse.ArgumentParser()
     for k in ('control','treatment','old_held','out'):
         p.add_argument(k,type=Path)
+    p.add_argument('--reuse-panel',action='store_true',help='old_held is an existing replication panel directory')
+    p.add_argument('--steps',type=int,default=320)
     run(**vars(p.parse_args()))
