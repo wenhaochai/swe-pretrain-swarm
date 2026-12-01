@@ -534,5 +534,54 @@
         ]
       }
     ]
+  },
+  "chunk_add_order": {
+    "scope": "Synthetic CPU head D32/V2048, production target-row geometry; per-chunk autograd, not the explicit CE or full model.",
+    "cases": [
+      {
+        "seed": 55,
+        "elements": 65536,
+        "chunks": [
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          255
+        ],
+        "forward": {
+          "changed": 6,
+          "max_delta": 5.820766091346741e-11
+        },
+        "reverse": {
+          "changed": 0,
+          "max_delta": 0.0
+        }
+      },
+      {
+        "seed": 71,
+        "elements": 65536,
+        "chunks": [
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          255
+        ],
+        "forward": {
+          "changed": 9,
+          "max_delta": 5.820766091346741e-11
+        },
+        "reverse": {
+          "changed": 0,
+          "max_delta": 0.0
+        }
+      }
+    ]
   }
 }
