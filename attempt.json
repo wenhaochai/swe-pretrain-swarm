@@ -1,0 +1,9 @@
+{
+  "job": 3,
+  "submission_sha256": "603072171aab1ca398f05b5af9ff2b3ac67d0b1ddeead236f7bdc762a8692ed2",
+  "status": "submitted",
+  "dev_bpb_tool_args": null,
+  "budget_s": 3600,
+  "test_time_adaptation": false,
+  "notes": "[C][60m] Pure-Trunk Core-MoE Inkling-2-D1024 (345M phys / 767M log, L=12 looped 3..8 x3 = 24 visits, 1 shared I=1024 + E=8 K=2 I_exp=1024 Softcapped SwiGLU MoE, 0% ptr/copy/TTT) + Directed +1 Positive-PMI SVD Lexical Init (r=64, 0.56s setup) + Group-D SM90 Fused Attention (sr-72) & BlockAttnRes (sr-71) & 5.15x PyArrow PackedBytes SourceDecoder (sr-54) + retok_max_s=600 + SWA-annealed emb_wd (0.02->0.0 by 0.78) + Dual-Horizon Sphere SWA. Verified 2-rank DDP E2E + stateless_diff=0.0 + causal_diff=0.0."
+}
