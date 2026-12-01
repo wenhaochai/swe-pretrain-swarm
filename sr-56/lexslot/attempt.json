@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "b609c0889c8b6aae7c669c9e6d9d1ecbc502f84ec759377fd38392d4266d7a4e",
+  "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": null,
+  "job": 0, "status": "submitted", "closest_existing": "sr-47/edit-programs@e69eecbb",
+  "notes": "Literature #11232db: Bentley et al. (1986), Hellendoorn and Devanbu (2017), Merity et al. (2017); offline recollection. Ordinary static lossless byte BPE; reserved model-only slots assigned on first eligible lexical token per window/document. Joint literal+slot inputs, end-to-end two-route slot/literal output marginalization with 8% auxiliary credit. No index or inference adaptation. 7300 steps, 8K/16K/32K curriculum. Compared to sr-47/edit-programs: replace external corpus suffix and frozen cursor calibration with learned document-local lexical classes, nearly matched steps. CPU oracle tests passed for causal folds, targets, output gradients and hidden gradients."
+}
