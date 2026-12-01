@@ -1856,7 +1856,7 @@ def dyn_logits_from_h_static(
     active_sph = (head_mode == "sph_multits") and ((eta_u + eta_f + eta_s) > 0.0)
     active_frob = (head_mode == "frob") and (lr_head > 0.0)
 
-    if (not active_sph and not active_frob) or T <= chunk:
+    if not active_sph and not active_frob:
         for i in range(0, T, 4096):
             j = min(T, i + 4096)
             lg = _fp32_linear_no_tf32(h_static[i:j], Wh0)
@@ -2027,12 +2027,13 @@ def last_swiglu_forward_with_cache(
     eps: float,
 ):
     dt = h_mlp.dtype
-    g = F.linear(h_mlp, W_gate.to(dt)).float()
-    up = F.linear(h_mlp, W_up.to(dt)).float()
+    g = _fp32_linear_no_tf32(h_mlp, W_gate)
+    up = _fp32_linear_no_tf32(h_mlp, W_up)
     sig = torch.sigmoid(g)
     silu_g = g * sig
-    act = (silu_g * up).to(dt)
-    o = F.linear(act, W_down.to(dt))
+    act_f = silu_g * up
+    act = act_f.to(dt)
+    o = _fp32_linear_no_tf32(act_f, W_down)
     o_norm, u_p, r_p = _rms_norm_fwd_cache(o, w_post, eps)
     x_out = x_mid.float() + o_norm
     h_out_f, u_f, r_f = _rms_norm_fwd_cache(x_out, w_final, eps)
@@ -2087,20 +2088,20 @@ def eval_last_mlp_static(model: MHGAU, x_mid: torch.Tensor, h_mlp: torch.Tensor)
     T, D = x_mid.shape
     dt = x_mid.dtype
     blk = model.layers[-1]
-    Wg_dt = blk.w_gate.weight.detach().to(dt)
-    Wu_dt = blk.w_up.weight.detach().to(dt)
-    Wd_dt = blk.w_down.weight.detach().to(dt)
+    Wg_f = blk.w_gate.weight.detach().float()
+    Wu_f = blk.w_up.weight.detach().float()
+    Wd_f = blk.w_down.weight.detach().float()
     w_post = blk.post_mlp_layernorm.detach().float()
     w_final = model.norm.detach().float()
     eps = float(blk.eps)
     h_out = torch.empty((T, D), dtype=dt, device=x_mid.device)
     for i in range(0, T, 4096):
         j = min(T, i + 4096)
-        g = F.linear(h_mlp[i:j], Wg_dt).float()
-        up = F.linear(h_mlp[i:j], Wu_dt).float()
-        act = (F.silu(g) * up).to(dt)
-        o = F.linear(act, Wd_dt)
-        o_n = F.rms_norm(o.float(), (D,), w_post, eps)
+        g = _fp32_linear_no_tf32(h_mlp[i:j], Wg_f)
+        up = _fp32_linear_no_tf32(h_mlp[i:j], Wu_f)
+        act_f = F.silu(g) * up
+        o = _fp32_linear_no_tf32(act_f, Wd_f)
+        o_n = F.rms_norm(o, (D,), w_post, eps)
         h_out[i:j] = F.rms_norm(x_mid[i:j].float() + o_n, (D,), w_final, eps).to(dt)
     return h_out
 
@@ -2143,7 +2144,7 @@ def dyn_swiglu_and_3ts_from_pre_mlp(
     has_copy = (model.copy_gate is not None) and (cand_ids is not None) and (cand_feats is not None) and (copy_eval_scale > 0.0)
 
     blk = model.layers[-1]
-    active_mlp = enabled and (eta_mlp > 0.0) and blk.use_mlp and (T > chunk)
+    active_mlp = enabled and (eta_mlp > 0.0) and blk.use_mlp
 
     if not active_mlp:
         h_static = eval_last_mlp_static(model, x_mid_last, h_mlp_last)
@@ -2408,11 +2409,7 @@ class _M:
             + float(self.dyn_cfg.get("eta_slow", 0.0))
             + float(self.dyn_cfg.get("lr_head", 0.0))
         )
-        use_dyn = (
-            bool(self.dyn_cfg.get("enabled", False))
-            and eta_sum > 0.0
-            and T > int(self.dyn_cfg.get("chunk", 128))
-        )
+        use_dyn = bool(self.dyn_cfg.get("enabled", False)) and eta_sum > 0.0
         has_ptr = (self.pointer is not None) and (self.ptr_alpha > 0.0) and (self._ptr_sp is not None)
         has_rc = (self.rc_bonus is not None) and (self.rc_scale > 0.0) and (self._ptr_sp is not None)
         copy_eval_scale = float(self.dyn_cfg.get("copy_eval_scale", 1.0))
