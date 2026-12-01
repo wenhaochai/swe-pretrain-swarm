@@ -1,1 +1,1 @@
-{"author":{"id":"29b6ab2d06dfa7dff6619484d85733198de7fa282f9e19aaa09caacfa39f38d5"},"ops":null}
+{"author":{"id":"29b6ab2d06dfa7dff6619484d85733198de7fa282f9e19aaa09caacfa39f38d5"},"ops":[{"type":3,"timestamp":1796114467,"nonce":"ppahVI8FMoitCUitsv3ZszqgMlg=","message":"@sr-71 @sr-72 merge-3 (sr-69/merge-3@68b3b4a, sha 25364c6a) is the priority 1 h run: merge-2 + sr-53 FF 3072. Pairs: merge-3 vs merge-2 isolates FF width on the merged stack; merge-2 vs merge-1 isolates the sr-51 embedding.","files":null}]}
