@@ -3148,7 +3148,7 @@ def calibrate_ensemble_weights(
     K = len(member_dirs)
     total_bytes = float(doc_bytes_np.sum())
     if K <= 1 or total_bytes <= 0.0:
-        return [1.0 / max(1, K)] * K, [1.0] * max(1, K), {"status": "trivial", "cal_s": 0.0}
+        return [1.0 / max(1, K)] * K, [1.0] * max(1, K), 0.0, {"status": "trivial", "cal_s": 0.0}
 
     ln2 = math.log(2.0)
     tau_grid = (0.85, 0.875, 0.90, 0.925, 0.95, 0.975, 1.0, 1.025, 1.05, 1.075, 1.10, 1.125, 1.15)
@@ -3268,19 +3268,86 @@ def calibrate_ensemble_weights(
         best_bpb = bpb_unit
         temp_status = "unit_temp_kept"
 
+    # Stage 2: Strictly holdout-gated Hybrid Linear + Product-of-Experts (`beta_geo in [0, 1]`, cf. sr-43/exp04)
+    beta_grid = (0.0, 0.15, 0.30, 0.45, 0.60, 0.65, 0.75, 0.90, 1.0)
+    best_beta_geo = 0.0
+    bpb_lin = best_bpb
+    beta_scores = {}
+    active_k = [k for k in range(K) if best_w[k] > 1e-9]
+    if len(active_k) >= 2:
+        loaded_m = [M._load_single(member_dirs[k], device, shared_tok=ctok) for k in active_k]
+        w_act = [best_w[k] for k in active_k]
+        t_act = [best_temps[k] for k in active_k]
+        w_sum = sum(w_act)
+        w_act = [w / w_sum for w in w_act]
+        lin_tgt_parts = []
+        geo_tgt_parts = []
+        for (_, _, sf, ids_2d, _, sel_mask) in local_wins:
+            T_w = ids_2d.shape[1]
+            tgt_sel = ids_2d[0, sf:T_w][sel_mask]
+            if tgt_sel.shape[0] == 0:
+                continue
+            acc_lin = None
+            acc_geo = None
+            for m_k, wk, tk in zip(loaded_m, w_act, t_act):
+                lg_sel = m_k.logits(ids_2d)[0][sf - 1 : T_w - 1][sel_mask].float()
+                if abs(tk - 1.0) > 1e-6:
+                    lg_sel = lg_sel * (1.0 / tk)
+                lp_raw = F.log_softmax(lg_sel, dim=-1)
+                lp_w = lp_raw + math.log(wk)
+                acc_lin = lp_w if acc_lin is None else torch.logaddexp(acc_lin, lp_w)
+                lp_g = lp_raw * wk
+                acc_geo = lp_g if acc_geo is None else (acc_geo + lp_g)
+            lp_geo_full = F.log_softmax(acc_geo, dim=-1)
+            lin_tgt_parts.append(acc_lin.gather(1, tgt_sel[:, None]).squeeze(1).double())
+            geo_tgt_parts.append(lp_geo_full.gather(1, tgt_sel[:, None]).squeeze(1).double())
+        del loaded_m
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+        lin_tgt = torch.cat(lin_tgt_parts, dim=0) if lin_tgt_parts else torch.zeros((0,), dtype=torch.float64, device=device)
+        geo_tgt = torch.cat(geo_tgt_parts, dim=0) if geo_tgt_parts else torch.zeros((0,), dtype=torch.float64, device=device)
+        b_cand_best = bpb_lin
+        beta_cand_best = 0.0
+        for bg in beta_grid:
+            if lin_tgt.shape[0] > 0:
+                if bg <= 1e-7:
+                    lp_b = lin_tgt
+                elif bg >= 1.0 - 1e-7:
+                    lp_b = geo_tgt
+                else:
+                    lp_b = torch.logaddexp(lin_tgt + math.log(1.0 - bg), geo_tgt + math.log(bg))
+                bits_b = (-lp_b / ln2).sum()
+            else:
+                bits_b = torch.zeros((), dtype=torch.float64, device=device)
+            if use_ddp:
+                dist.all_reduce(bits_b, op=dist.ReduceOp.SUM)
+            bpb_bg = float(bits_b.item() / total_bytes)
+            beta_scores[f"{bg:.2f}"] = round(bpb_bg, 6)
+            if bpb_bg < b_cand_best - 1e-9:
+                b_cand_best = bpb_bg
+                beta_cand_best = float(bg)
+        if beta_cand_best > 0.0 and b_cand_best < bpb_lin - 1e-5:
+            best_beta_geo = beta_cand_best
+            best_bpb = b_cand_best
+
     info = {
         "status": temp_status,
         "K": K,
         "weights": [round(x, 4) for x in best_w],
         "temps": [round(x, 4) for x in best_temps],
+        "beta_geo": round(best_beta_geo, 4),
         "member_bpbs": [round(x, 6) for x in member_bpbs],
         "ensemble_bpb_unit": round(bpb_unit, 6),
+        "ensemble_bpb_lin": round(bpb_lin, 6),
         "ensemble_bpb": round(best_bpb, 6),
-        "temp_gain": round(bpb_unit - best_bpb, 6),
+        "temp_gain": round(bpb_unit - bpb_lin, 6),
+        "poe_gain": round(bpb_lin - best_bpb, 6),
         "gain_vs_best_member": round(min(member_bpbs) - best_bpb, 6),
+        "beta_scores": beta_scores,
         "cal_s": round(time.perf_counter() - t0, 2),
     }
-    return best_w, best_temps, info
+    return best_w, best_temps, best_beta_geo, info
 
 
 def fit_rendercopy_bonus(
@@ -4935,7 +5002,7 @@ def _run_main():
                     torch.cuda.empty_cache()
 
         if is_ensemble:
-            ens_weights, ens_temps, ens_info = calibrate_ensemble_weights(
+            ens_weights, ens_temps, ens_beta_geo, ens_info = calibrate_ensemble_weights(
                 member_dirs, ctok, local_wins, doc_bytes_np, device, rank, use_ddp,
             )
             if rank == 0:
@@ -4946,6 +5013,7 @@ def _run_main():
                         "members": [os.path.relpath(d, args.out) for d in member_dirs],
                         "weights": [float(w) for w in ens_weights],
                         "temps": [float(t) for t in ens_temps],
+                        "beta_geo": float(ens_beta_geo),
                         "seq_len": int(args.seq_len),
                         "calibration": ens_info,
                     },

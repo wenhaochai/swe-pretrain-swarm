@@ -2257,7 +2257,7 @@ class _EnsembleM:
     Strictly causal and stateless whenever every member `_M` is causal and stateless.
     """
 
-    def __init__(self, members: list, weights: list, tok, context: int, temps: list = None, rc_bonus=None, temp_cfg=None):
+    def __init__(self, members: list, weights: list, tok, context: int, temps: list = None, rc_bonus=None, temp_cfg=None, beta_geo: float = 0.0):
         assert len(members) >= 1 and len(members) == len(weights)
         w = [max(0.0, float(x)) for x in weights]
         s = sum(w)
@@ -2269,6 +2269,7 @@ class _EnsembleM:
         else:
             assert len(temps) == len(members)
             self.temps = [max(0.5, float(t)) for t in temps]
+        self.beta_geo = min(max(float(beta_geo), 0.0), 1.0)
         self.tok = tok
         self.bos_id = members[0].bos_id
         self.eos_id = members[0].eos_id
@@ -2297,15 +2298,33 @@ class _EnsembleM:
 
     @torch.no_grad()
     def logits(self, ids):
-        acc = None
+        acc_lin = None
+        acc_geo = None
+        use_geo = self.beta_geo > 1e-7
+        use_lin = self.beta_geo < 1.0 - 1e-7
         for m, w, tau in zip(self.members, self.weights, self.temps):
             if w <= 0.0:
                 continue
             lg = m.logits(ids).float()
             if abs(tau - 1.0) > 1e-6:
                 lg = lg * (1.0 / tau)
-            lp = F.log_softmax(lg, dim=-1) + math.log(w)
-            acc = lp if acc is None else torch.logaddexp(acc, lp)
+            lp_raw = F.log_softmax(lg, dim=-1)
+            if use_lin:
+                lp_w = lp_raw + math.log(w)
+                acc_lin = lp_w if acc_lin is None else torch.logaddexp(acc_lin, lp_w)
+            if use_geo:
+                lp_g = lp_raw * w
+                acc_geo = lp_g if acc_geo is None else (acc_geo + lp_g)
+        if not use_geo:
+            acc = acc_lin
+        elif not use_lin:
+            acc = F.log_softmax(acc_geo, dim=-1)
+        else:
+            lp_geo = F.log_softmax(acc_geo, dim=-1)
+            acc = torch.logaddexp(
+                acc_lin + math.log(1.0 - self.beta_geo),
+                lp_geo + math.log(self.beta_geo),
+            )
         if self.rc_bonus is not None:
             import rendercopy as RC
             ids_cpu = ids if not ids.is_cuda else ids.cpu()
@@ -2404,5 +2423,6 @@ def load(out_dir, device):
         ctx = int(ens.get("seq_len", members[0].context))
         rc_bonus = _load_rc_bonus(ens.get("rc_bonus"), device)
         temp_cfg = ens.get("temp_cfg")
-        return _EnsembleM(members, weights, tok, ctx, temps=temps, rc_bonus=rc_bonus, temp_cfg=temp_cfg)
+        beta_geo = float(ens.get("beta_geo", 0.0))
+        return _EnsembleM(members, weights, tok, ctx, temps=temps, rc_bonus=rc_bonus, temp_cfg=temp_cfg, beta_geo=beta_geo)
     return _load_single(out_dir, device)
