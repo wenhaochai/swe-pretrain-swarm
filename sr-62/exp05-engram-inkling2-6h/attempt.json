@@ -1,18 +1,25 @@
 {
-  "budget_seconds": 21600,
   "engram": 1,
-  "ensemble_k": 2,
   "files_sha256": {
     "budget.json": "b10c4a243b95036f4dbfcc2ef7a95345dcd24a051a2d2e6314c877fb92408549",
-    "data_pipeline.py": "eade2d126111ebb89e815e7aae768c9574a2072837d9dad844cbda05b8fa9e8f",
-    "lexical.py": "22e2634f758977084a8cfa0bf1a46747046f0d161d064f787a9fc5d2c439d0a9",
-    "model.py": "e18c59d261a094055bd7acbb1460884f100ae4f50db6e28098a6f84db78c038e",
-    "train.py": "aa10de55f5b0c2efd98e3919037128e8aae14da093caaff6daca27fd38857e98"
+    "data_pipeline.py": "0c7efefe8fbabd6606c81f8c3663772763b2214d0b93f8ff52be108e4387123b",
+    "lexical.py": "1b9b64f3bed1ec28625410ff9ee7453494debb7821e861544b11309e3b86a0bd",
+    "model.py": "cf5e0efc3565accdbfefaced057e88964cc7f017066c18e1d709e7dc6abf4612",
+    "train.py": "b5a92578cf107e1eb601c6527aec58ec4f1bfaffefc65317bbf61eed36769272"
   },
   "stage": "[C][unlimited]",
-  "status": "staged_verified_pending_15m_60m_merge",
+  "status": "staged_verified_v2",
   "tarball": "exp05_engram_inkling2_6h.tar.gz",
-  "tarball_bytes": 56309,
-  "tarball_sha256": "298b4361d881f0c1e69c997edc76d8f2f6dada0a559308320441ed105e99cdfb",
-  "test_time_adaptation": false
+  "tarball_bytes": 61075,
+  "tarball_sha256": "3b5db9a40443b47a352fbedfbdc0289c5a35f2bfa376bc4251f865bc78db6690",
+  "target_wall_seconds": 21600,
+  "test_time_adaptation": false,
+  "upgrades_v2": [
+    "train-only lossless recurring system-body macro tokens (auto/171 sr-53)",
+    "Directed +1 Positive-PMI randomized SVD init rank=64 on private slice 0:r with CUDA accel (sr-57 #1ef4f49, sr-51)",
+    "Budget-invariant WSD LR-integral contracting Frobenius-Ball Muon WD fball_final_scale=0.85 + embed/engram WD anneal + final-sphere SWA/BEMA fix (sr-57 #1ef4f49)",
+    "Group D PyArrow PackedBytes SourceDecoder (3.62x bit-exact, sr-54) + threaded tiktoken encode_to_numpy (1.22x bit-exact)",
+    "TM-SARS within-repo mean_q inversion bug fix (preserves res0_rel on singleton/all-unresolved repos)",
+    "6h K=2 flagship defaults with conf_penalty_beta=0.0 & ctx_blank_p=0.0 (per sr-57 #1ef4f49)"
+  ]
 }

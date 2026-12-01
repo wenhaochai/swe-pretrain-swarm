@@ -341,6 +341,21 @@ class SourceDecoder:
         self.eos_id = spec_s.get("<|end_of_text|>", 128001)
         self.eot_id = spec_s.get("<|eot_id|>", None)
         self.added_contents = [t["content"] for t in added]
+        # Group D (`sr-54/decoder-corpus@f4d73f6b`): 3.62x exact PyArrow PackedBytes gather
+        self._packed_table = None
+        try:
+            import itertools
+            import pyarrow as pa
+            import pyarrow.compute as pc
+
+            offs_b = np.fromiter(itertools.accumulate(map(len, pb), initial=0), dtype=np.int64)
+            self._packed_pa = pa
+            self._packed_pc = pc
+            self._packed_table = pa.Array.from_buffers(
+                pa.large_binary(), len(pb), [None, pa.py_buffer(offs_b), pa.py_buffer(b"".join(pb))]
+            )
+        except Exception:
+            self._packed_table = None
 
     def decode_body(self, toks, slo: int, shi: int):
         has_bos = (shi > slo) and (int(toks[slo]) == self.bos_id)
@@ -349,6 +364,14 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
+        if self._packed_table is not None:
+            idx = np.ascontiguousarray(toks[lo:hi], dtype=np.uint32)
+            pa = self._packed_pa
+            keys = pa.Array.from_buffers(pa.uint32(), len(idx), [None, pa.py_buffer(idx)])
+            values = self._packed_pc.take(self._packed_table, keys, boundscheck=True)
+            _, offsets, data = values.buffers()
+            end = int(np.frombuffer(offsets, dtype=np.int64, count=len(idx) + 1)[-1])
+            return str(memoryview(data)[:end], "utf-8", "replace"), has_bos, has_eos
         pb = self.pb
         raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
@@ -481,7 +504,22 @@ def fit_copy_tokenizer(
             chunks.append(sc[j:j + 4096])
     chunks.extend(tc_spans)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    # Compress up to 4 exact recurring system prompt bodies from `/data/train` (`sr-53/system-body-token`,
+    # `auto/171`: -0.00261 BPB & -39.8s faster on 8xH100). Never compresses scored fields; preserves header/EOT.
+    sys_counts = collections.Counter()
+    if src_dec.eot_id is not None:
+        for idx in cand_idxs[:128]:
+            slo_s, shi_s = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            ends = np.flatnonzero(src_toks[slo_s:min(shi_s, slo_s + 16384)] == src_dec.eot_id)
+            if len(ends):
+                pref, _, _ = src_dec.decode_body(src_toks, slo_s, slo_s + int(ends[0]))
+                if pref.startswith(M.SYSTEM_HEADER):
+                    body = pref[len(M.SYSTEM_HEADER):]
+                    if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                        sys_counts[body] += 1
+    sys_bodies_list = [body for body, n in sys_counts.most_common(4) if n >= 4]
+
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(sys_bodies_list))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -514,6 +552,9 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_bodies = {body: nxt + j for j, body in enumerate(sys_bodies_list)}
+    nxt += len(sys_bodies_list)
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -522,6 +563,7 @@ def fit_copy_tokenizer(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
+        system_bodies=system_bodies,
         vocab_size=vocab_size,
         bos_id=special_map["<|begin_of_text|>"],
         eos_id=special_map["<|end_of_text|>"],
@@ -641,7 +683,12 @@ def retokenize_corpus_parallel(
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
     bs_enc = 64
 
-    with open(shard_path, "wb") as f_sh:
+    from concurrent.futures import ThreadPoolExecutor
+
+    use_native_np = getattr(ctok._enc, "encode_to_numpy", None) is not None
+    with open(shard_path, "wb") as f_sh, (
+        ThreadPoolExecutor(max_workers=max(1, int(threads_per_rank))) if (use_native_np and threads_per_rank > 1) else open(os.devnull, "rb")
+    ) as enc_pool:
         for i0 in range(0, len(my_docs), bs_enc):
             batch_idx = my_docs[i0:i0 + bs_enc]
             texts, flags = [], []
@@ -649,19 +696,25 @@ def retokenize_corpus_parallel(
                 s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
                 texts.append(s)
                 flags.append((hb, he))
-            enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
+            if use_native_np and threads_per_rank > 1:
+                enc_list = list(enc_pool.map(ctok.encode_native, texts))
+            elif use_native_np:
+                enc_list = [ctok.encode_native(t) for t in texts]
+            else:
+                enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
             tot_b = sum(len(ids) + int(hb) + int(he) for ids, (hb, he) in zip(enc_list, flags))
             if tot_b > 0:
                 buf = np.empty(tot_b, dtype=np.uint16)
                 pos = 0
                 for ids, (hb, he) in zip(enc_list, flags):
-                    n_i = len(ids) + int(hb) + int(he)
+                    n_ids = len(ids)
+                    n_i = n_ids + int(hb) + int(he)
                     if hb:
                         buf[pos] = bos_id
                         pos += 1
-                    if ids:
-                        buf[pos:pos + len(ids)] = ids
-                        pos += len(ids)
+                    if n_ids:
+                        buf[pos:pos + n_ids] = ids
+                        pos += n_ids
                     if he:
                         buf[pos] = eos_id
                         pos += 1
@@ -1253,9 +1306,8 @@ class TMSARSTwinPlan:
         q_raw[~is_prim] *= self.dup_rel
         q_raw[self.is_excl] = 0.0
 
-        repo_num = np.bincount(self.repo_ids, weights=self.eff_L_tr * q_raw, minlength=self.n_repos)
-        mean_q = repo_num / np.maximum(self.repo_toks, 1.0)
-        score = self.repo_w[self.repo_ids] * (q_raw / np.maximum(mean_q[self.repo_ids], 1e-6))
+        # Fixed within-repo mean_q inversion bug (`sr-25`/`sr-57`): preserve res0_rel on singleton/all-res0 repos
+        score = self.repo_w[self.repo_ids] * q_raw
         score[self.is_excl] = 0.0
 
         tot_eff = float(self.eff_L_tr.sum())
@@ -1276,8 +1328,8 @@ class TMSARSTwinPlan:
                 p_inc[mask] = 1.0
                 continue
             s_sc = score[mask]
-            lo, hi = 0.0, 200.0
-            for _ in range(40):
+            lo, hi = 0.0, 1e4
+            for _ in range(50):
                 mid = 0.5 * (lo + hi)
                 if float(np.sum(np.minimum(1.0, mid * s_sc) * s_eff)) < s_target:
                     lo = mid

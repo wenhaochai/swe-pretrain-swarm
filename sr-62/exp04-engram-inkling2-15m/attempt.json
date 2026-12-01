@@ -1,17 +1,25 @@
 {
-  "budget_seconds": 900,
   "engram": 1,
   "files_sha256": {
-    "budget.json": "18d830b8b07c160a84ae630642ac83b7b1109f222f94d23d7d0ec42925885f7f",
-    "data_pipeline.py": "eade2d126111ebb89e815e7aae768c9574a2072837d9dad844cbda05b8fa9e8f",
-    "lexical.py": "22e2634f758977084a8cfa0bf1a46747046f0d161d064f787a9fc5d2c439d0a9",
-    "model.py": "e18c59d261a094055bd7acbb1460884f100ae4f50db6e28098a6f84db78c038e",
-    "train.py": "5b554dae4ba266e4d13c2f9f1f0d517af15ff5578ed602c814685ceeff8e8013"
+    "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+    "data_pipeline.py": "0c7efefe8fbabd6606c81f8c3663772763b2214d0b93f8ff52be108e4387123b",
+    "lexical.py": "1b9b64f3bed1ec28625410ff9ee7453494debb7821e861544b11309e3b86a0bd",
+    "model.py": "cf5e0efc3565accdbfefaced057e88964cc7f017066c18e1d709e7dc6abf4612",
+    "train.py": "9658d3881f0a3a23f264cf86e61b8b29d20727a0cc09d56dfcb84fc83f00e218"
   },
   "stage": "[C][15m]",
-  "status": "staged_verified",
+  "status": "staged_verified_v2",
   "tarball": "exp04_engram_inkling2.tar.gz",
-  "tarball_bytes": 54407,
-  "tarball_sha256": "7f7920621d54290173f31d70acf2c26bc82ca8d7fde237a98971504e676d0337",
-  "test_time_adaptation": false
+  "tarball_bytes": 59165,
+  "tarball_sha256": "0026e04ff6ab0f7580d07d11d2639b08240c687cfa717ced63d8878268be6377",
+  "target_wall_seconds": 900,
+  "test_time_adaptation": false,
+  "upgrades_v2": [
+    "train-only lossless recurring system-body macro tokens (auto/171 sr-53)",
+    "Directed +1 Positive-PMI randomized SVD init rank=64 on private slice 0:r with CUDA accel (sr-57 #1ef4f49, sr-51)",
+    "Budget-invariant WSD LR-integral contracting Frobenius-Ball Muon WD fball_final_scale=0.85 + embed/engram WD anneal + final-sphere SWA/BEMA fix (sr-57 #1ef4f49)",
+    "Group D PyArrow PackedBytes SourceDecoder (3.62x bit-exact, sr-54) + threaded tiktoken encode_to_numpy (1.22x bit-exact)",
+    "TM-SARS within-repo mean_q inversion bug fix (preserves res0_rel on singleton/all-unresolved repos)",
+    "judge fast-queue budget.json without hard-kill cap on 15m (target_total_wall=880s, score_reserve=95s)"
+  ]
 }

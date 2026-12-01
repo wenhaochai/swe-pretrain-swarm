@@ -110,6 +110,8 @@ def parse():
     ap.add_argument("--lr_mult", type=float, default=1.0)
     ap.add_argument("--wd_emb", type=float, default=0.05)
     ap.add_argument("--wd_engram", type=float, default=0.08)
+    ap.add_argument("--pmi_rank", type=int, default=64, help="Directed +1 Positive-PMI SVD init rank (<= D//8)")
+    ap.add_argument("--fball_final_scale", type=float, default=0.85, help="LR-integral Frobenius-Ball Muon final scale (1.0=off)")
     ap.add_argument("--beta1", type=float, default=0.9)
     ap.add_argument("--beta2_start", type=float, default=0.95)
     ap.add_argument("--beta2_end", type=float, default=0.985)
@@ -139,9 +141,9 @@ def parse():
     ap.add_argument("--ce_chunk", type=int, default=4096)
     # SWA / BEMA / wall-clock / debug
     ap.add_argument("--swa_every", type=int, default=12)
-    ap.add_argument("--score_reserve_s", type=float, default=100.0)
-    ap.add_argument("--val_reserve_s", type=float, default=25.0)
-    ap.add_argument("--target_total_wall", type=float, default=0.0)
+    ap.add_argument("--score_reserve_s", type=float, default=95.0)
+    ap.add_argument("--val_reserve_s", type=float, default=20.0)
+    ap.add_argument("--target_total_wall", type=float, default=880.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=25)
@@ -308,6 +310,8 @@ class EngramMuonH:
 
         # 2. MuonH matrices: all dense 2D params in `model.layers` (includes `engram.kv_proj.weight`, excludes `engram.table`)
         self.muon = [p for blk in model.layers for p in blk.parameters() if p.ndim == 2 and id(p) not in engram_ids]
+        self.muon_init_norm = [float(torch.linalg.matrix_norm(p.detach().float()).item()) for p in self.muon]
+        self.fball_min_scale = 0.25
         self.buf = [torch.zeros_like(p) for p in self.muon]
         self.groups = {}
         for i, p in enumerate(self.muon):
@@ -334,16 +338,17 @@ class EngramMuonH:
         got_n = sum(p.numel() for p in self.muon + [self.head] + self.adam_params)
         assert got_n == expected_n, f"Optimizer parameter routing mismatch: {got_n} != {expected_n}"
 
-        pgs = [{"params": [model.embed.weight], "lr": 0.0, "weight_decay": float(wd_emb), "lr_scale": 1.0}]
+        pgs = [{"params": [model.embed.weight], "lr": 0.0, "weight_decay": float(wd_emb), "base_wd": float(wd_emb), "lr_scale": 1.0}]
         if engram_tables:
             pgs.append({
                 "params": engram_tables,
                 "lr": 0.0,
                 "weight_decay": float(wd_engram),
+                "base_wd": float(wd_engram),
                 "lr_scale": float(engram_lr_mult),
             })
         if scalar_params:
-            pgs.append({"params": scalar_params, "lr": 0.0, "weight_decay": 0.0, "lr_scale": 1.0})
+            pgs.append({"params": scalar_params, "lr": 0.0, "weight_decay": 0.0, "base_wd": 0.0, "lr_scale": 1.0})
 
         self.adam = torch.optim.AdamW(
             pgs, lr=0.0, betas=(self.b1, self.b2), eps=self.eps,
@@ -351,9 +356,18 @@ class EngramMuonH:
         )
 
     @torch.no_grad()
-    def step(self, lr: float, adam_lr: float, momentum: float, beta2: float, wait=lambda g: None):
+    def step(
+        self,
+        lr: float,
+        adam_lr: float,
+        momentum: float,
+        beta2: float,
+        wait=lambda g: None,
+        fball_scale: float | None = None,
+        wd_scale: float = 1.0,
+    ):
         stats = {}
-        # 1. MuonH (zero-alloc in-place Nesterov: `sr-56/inkling-nesterov-temp@b66ef409`)
+        # 1. MuonH (zero-alloc in-place Nesterov + LR-integral contracting Frobenius-Ball retraction)
         wait("muon")
         g_muon = [p.grad if p.grad is not None else torch.zeros_like(p) for p in self.muon]
         stats["gnorm_muon"] = clip_grads_(g_muon, self.mgn)
@@ -361,14 +375,22 @@ class EngramMuonH:
         torch._foreach_add_(self.buf, g_muon)
         torch._foreach_add_(g_muon, self.buf, alpha=momentum)
         upd = g_muon
+        use_fb = fball_scale is not None and float(fball_scale) < 0.999999
+        fb_sc = max(self.fball_min_scale, min(1.0, float(fball_scale))) if use_fb else 1.0
         for idx in self.groups.values():
             ps = [self.muon[i] for i in idx]
             tr = [p.shape[0] > p.shape[1] for p in ps]
             U = torch.stack([upd[i].mT if t else upd[i] for i, t in zip(idx, tr)])
             P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
             newP = norm_preserving(P, newton_schulz(U), lr)
-            for p, t, q in zip(ps, tr, newP.unbind(0)):
-                p.copy_(q.mT if t else q)
+            if use_fb:
+                for i_p, p, t, q in zip(idx, ps, tr, newP.unbind(0)):
+                    q_out = q.mT if t else q
+                    cur_n = torch.linalg.matrix_norm(q_out).clamp(min=1e-10)
+                    p.copy_(q_out * ((self.muon_init_norm[i_p] * fb_sc) / cur_n))
+            else:
+                for p, t, q in zip(ps, tr, newP.unbind(0)):
+                    p.copy_(q.mT if t else q)
 
         # 2. AdamH on lm_head (in-place buffer reuse: `sr-53/inkling-adamh-buffer@cfbbd83b`)
         wait("head")
@@ -397,9 +419,11 @@ class EngramMuonH:
                 p.grad = torch.zeros_like(p)
         g_adam = [p.grad for p in self.adam_params]
         stats["gnorm_adam"] = clip_grads_(g_adam, self.mgn)
+        wd_sc = max(0.0, float(wd_scale))
         for pg in self.adam.param_groups:
             pg["lr"] = adam_lr * pg["lr_scale"]
             pg["betas"] = (self.b1, beta2)
+            pg["weight_decay"] = pg["base_wd"] * wd_sc
         self.adam.step()
         return stats
 
@@ -436,10 +460,11 @@ class FrobeniusBEMA:
                     out[k] = v.detach().float().cpu().clone()
         return out
 
-    def _project_sphere(self, sd: dict) -> dict:
+    def _project_sphere(self, sd: dict, target_norms: dict = None) -> dict:
+        norms = target_norms if target_norms is not None else self.sphere_norms
         out = {}
         for k, v in sd.items():
-            rn = self.sphere_norms.get(k)
+            rn = norms.get(k)
             if rn is not None and v.ndim == 2:
                 vn = float(torch.linalg.matrix_norm(v).item())
                 out[k] = v * (rn / max(vn, 1e-10))
@@ -474,18 +499,25 @@ class FrobeniusBEMA:
                 self.tight_n += 1
 
     def build_candidates(self, model: M.EngramInkling2) -> dict:
-        cands = {"final": self._extract_cpu_sd(model)}
+        final_sd = self._extract_cpu_sd(model)
+        # Match the actual final contracted Frobenius-ball radius (exact identity when fball_final_scale==1.0)
+        target_norms = {
+            k: float(torch.linalg.matrix_norm(final_sd[k]).item())
+            for k in self.sphere_norms
+            if k in final_sd and final_sd[k].ndim == 2
+        }
+        cands = {"final": final_sd}
         if self.wide_n >= 2:
-            cands["wide"] = self._project_sphere({k: v / float(self.wide_n) for k, v in self.wide_sum.items()})
+            cands["wide"] = self._project_sphere({k: v / float(self.wide_n) for k, v in self.wide_sum.items()}, target_norms)
         if self.tight_n >= 2:
-            cands["tight"] = self._project_sphere({k: v / float(self.tight_n) for k, v in self.tight_sum.items()})
+            cands["tight"] = self._project_sphere({k: v / float(self.tight_n) for k, v in self.tight_sum.items()}, target_norms)
         if self.ema is not None and self.anchor is not None and self.wide_n >= 3:
             for alpha in (0.15, 0.25):
                 bema = {
                     k: (1.0 - alpha) * self.ema[k] + alpha * self.anchor[k]
                     for k in self.ema
                 }
-                cands[f"bema_{alpha:.2f}"] = self._project_sphere(bema)
+                cands[f"bema_{alpha:.2f}"] = self._project_sphere(bema, target_norms)
         return cands
 
 
@@ -753,6 +785,30 @@ def lr_and_drop_schedule(
     )
 
 
+def _fball_scale_schedule(
+    frac: float,
+    final_scale: float,
+    wsd_decay: float,
+    min_lr_frac: float,
+) -> float | None:
+    """Budget-invariant WSD LR-integral Frobenius-Ball radius schedule (`sr-57 #1ef4f49`)."""
+    fs = float(final_scale)
+    if fs >= 0.999999:
+        return None
+    fs = max(0.25, fs)
+    cd = max(0.05, 1.0 - float(wsd_decay))
+    m = max(0.0, float(min_lr_frac))
+
+    def _F(x: float) -> float:
+        x = max(0.0, min(1.0, x))
+        if x <= cd or cd >= 0.999999:
+            return x
+        t = min(1.0, (x - cd) / max(1e-6, 1.0 - cd))
+        return cd + (1.0 - cd) * (t - (2.0 / 3.0) * (1.0 - m) * (t ** 1.5))
+
+    return fs ** (_F(float(frac)) / max(1e-6, _F(1.0)))
+
+
 def category_weights_for_frac(args, frac: float, device) -> torch.Tensor:
     base = [
         args.w_tool, args.w_sys, args.w_user, args.w_think,
@@ -831,11 +887,32 @@ def train_single_model(
 
     model = M.EngramInkling2(cfg).to(device)
     model.init_weights(seed=seed)
+    all_specials = set(ctok.special_tokens.values()) | set(getattr(ctok, "system_bodies", {}).values())
     if args.use_surface_emb:
         _, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
         model.surface_rows = lexical.surface_rows(
-            ctok.pb, canon_lut, specials=ctok.special_tokens.values()
+            ctok.pb, canon_lut, specials=all_specials
         ).to(device)
+
+    # Directed +1 Positive-PMI SVD init on private slice 0..r (<= D//8 <= D//2), strictly on non-holdout train docs
+    if rank == 0 and int(args.pmi_rank) > 0:
+        pmi_r_eff = min(int(args.pmi_rank), cfg["hidden"] // 8)
+        if pmi_r_eff > 0:
+            holdout_set = set(np.flatnonzero(plan.is_excl).tolist())
+            pairs = lexical.sample_directed_pairs_from_corpus(
+                toks, offs, holdout_set, ctok.vocab_size, ctok.eos_id, seed=seed + 8301
+            )
+            pmi_fitted, pmi_stats = lexical.compute_pmi_svd_factors(
+                pairs, ctok.vocab_size, pmi_r_eff, seed=seed + 8301, device=device
+            )
+            n_in, n_out = lexical.install_pmi_init(
+                model.embed.weight, model.lm_head.weight, pmi_fitted, special_ids=all_specials
+            )
+            print(
+                f"[{tag}] PMI-SVD rank={pmi_stats['rank']} nnz={pmi_stats['nnz']} "
+                f"active={n_in}/{n_out} elapsed={pmi_stats['elapsed_s']}s",
+                flush=True,
+            )
 
     mtp_head = TFMTP2Head(cfg["hidden"], eps=cfg["eps"]).to(device) if args.mtp2_weight > 0.0 else None
 
@@ -1070,7 +1147,12 @@ def train_single_model(
 
             lr_cur = args.lr_muon * args.lr_mult * lr_scale
             adam_lr_cur = args.lr_adam * args.lr_mult * lr_scale
-            opt.step(lr_cur, adam_lr_cur, momentum=mom, beta2=beta2, wait=_wait)
+            fb_sc = _fball_scale_schedule(frac, args.fball_final_scale, args.wsd_decay, args.min_lr_frac)
+            wd_sc = max(0.0, 1.0 - frac / max(1e-6, decay_start))
+            opt.step(
+                lr_cur, adam_lr_cur, momentum=mom, beta2=beta2, wait=_wait,
+                fball_scale=fb_sc, wd_scale=wd_sc,
+            )
 
             if device.type == "cuda" and step == 0:
                 peak_vram_gb = float(torch.cuda.max_memory_allocated(device)) / float(1 << 30)
@@ -1254,7 +1336,11 @@ def main():
             max_mb=args.tok_fit_max_mb,
         )
         ctok.save(tok_out_path)
-        print(f"[setup] CopyTikTok V={ctok.vocab_size} bos={ctok.bos_id} eos={ctok.eos_id} fitted in {time.perf_counter()-t_setup0:.1f}s", flush=True)
+        print(
+            f"[setup] CopyTikTok V={ctok.vocab_size} bos={ctok.bos_id} eos={ctok.eos_id} "
+            f"sys_macros={len(ctok.system_bodies)} fitted in {time.perf_counter()-t_setup0:.1f}s",
+            flush=True,
+        )
     if use_ddp:
         dist.barrier()
     if rank != 0:
