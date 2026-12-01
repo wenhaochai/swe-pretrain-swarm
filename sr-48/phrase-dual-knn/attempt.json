@@ -7,11 +7,14 @@
   "status": "completed",
   "job": 1,
   "closest_existing": "sr-48/dual-knn@8772346",
-  "notes": "Hold transformer, retrieval, loss, clocked step count and final vocab size fixed. Allocate 5/8 vocabulary to low-level BPE and remaining symbols to homogeneous cross-word phrases. Globally fit both grammars strictly on train and do not cross JSON punctuation or role markers. Synthetic correctness and serialization verified; no GPU score yet. Offline literature: Re-Pair, Larsson & Moffat (1999, unverified).",
+  "notes": "Hold GAU backbone, retrieval, loss, clocked step count and final vocab size fixed. Allocate 5/8 vocabulary to low-level BPE and remaining symbols to homogeneous cross-word phrases. Globally fit both grammars strictly on train and do not cross JSON punctuation or role markers. Single-seed matched-step improvement of 0.004011 BPB; total time increased by 71.77s. See finding 2869d2e. Offline literature: Re-Pair, Larsson & Moffat (1999, unverified).",
   "train_wall_seconds": 435.2176855101716,
   "score_seconds": 63.90236636600457,
   "roundtrip_check": true,
   "causal_check": true,
   "killed": false,
-  "over_budget": false
+  "over_budget": false,
+  "dev_bpb": 0.18980391547859876,
+  "offsets_check": true,
+  "causal_max_diff": 0.0
 }
