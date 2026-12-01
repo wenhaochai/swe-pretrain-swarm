@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "fba1792117ab08e4a6231951398fe6017e4396235d4b9933d863181fa10dc6e2",
+  "seed": 0,
+  "status": "staged",
+  "group": "B",
+  "budget_tier": "15m",
+  "builds_on": "sr-37/exp03, sr-56/span-role-tagger@7614aa5",
+  "literature_issue": "bf58be5",
+  "notes": "[B][15m] Arm 0 pure-static 327M control (--subdedup 0 --dyn_eval 0 --hybrid_dyn_eval 0 --use_pointer 0 --use_copy_mixer 0, budget.json={}, target_train_wall=805s) with equal-token milestones [0.20B, 0.40B, 0.60B] and disjoint-repo mem_gap_probe."
+}
