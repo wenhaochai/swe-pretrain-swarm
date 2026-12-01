@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "9c696833a5139d7abd0673939ce996b6e7675ace459a840c4429c4e13c8fe839",
+  "submission_sha256": "e1043fdb5a83f9b0808e03ef83c2d71aeac5d4b36610d799ce767398eda6898f",
   "tarball": "sub10_v2_fullB_a4a1.tar.gz",
   "notes": "Group B [15m-sub10] v2 Merge arm: fullB + sr-69 #df2935f a4 context-token loss (w_tool=0.33, w_think/user/reply=0.50, anneal_min=0.45) + a1 multi-epoch reg (emb_drop=0.08, head_drop=0.08, emb_wd=0.08)"
 }
