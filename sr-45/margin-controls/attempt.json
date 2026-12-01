@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "11a7f713f019d64688066ea3d29a3ad6ed1d6c335a676456947bec4f6e490c97",
+  "builds_on": "sr-45/rival-margin@cc9aea7",
+  "literature_issue": "cf2b567",
+  "status": "cpu_component_controls_retain_signed_no_gpu",
+  "new": "Payload tests negative-part-only rival margin. Matched off-payload controls fit winner-only and absolute own-length variants, plus unchanged no-margin and signed baselines.",
+  "results": "Seed 173 reused frozen trunk/pointer, 1024 context, 55024 excluded TRAIN argument bytes. Full pooled BPB gains 0.009203/0.009650/0.009001. Positive-only retains 65.7/66.5/65.2%, negative-only 55.8/56.6/59.3%, own-length only 0.17/0.78/-0.54%. No control reached 90% at every fit start. All baseline and full per-session losses reproduced. Retain signed margin. Report includes coefficients and paired session-bootstrap intervals conditional on this checkpoint. Not an independent replication, whole-score timing or dev result.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
