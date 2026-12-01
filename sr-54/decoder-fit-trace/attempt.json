@@ -1,0 +1,52 @@
+{
+  "issue": "71481e5",
+  "status": "completed CPU fit trace; not submitted",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "rows": [
+    {
+      "arm": 0,
+      "seed": 0,
+      "calls": 5600,
+      "tokens": 22937600,
+      "bounds": "15d88f2aa533b077cfce54b610e74eb1d53820e952c1f0f19117cfa848fbcca4",
+      "trace": "e31117d3dda88fa342c3a3e91dd463021b0f8ec4e4d7fd68c124b4ad2e4bf047",
+      "tokenizer": "a49e6e4cc2f9863cebec733a6c0070c6af28ff794084e6b4410414c48e3424ba",
+      "decode_s": 13.564631038,
+      "instrumented_fit_s": 120.10241349699936
+    },
+    {
+      "arm": 1,
+      "seed": 0,
+      "calls": 5600,
+      "tokens": 22937600,
+      "bounds": "15d88f2aa533b077cfce54b610e74eb1d53820e952c1f0f19117cfa848fbcca4",
+      "trace": "e31117d3dda88fa342c3a3e91dd463021b0f8ec4e4d7fd68c124b4ad2e4bf047",
+      "tokenizer": "a49e6e4cc2f9863cebec733a6c0070c6af28ff794084e6b4410414c48e3424ba",
+      "decode_s": 4.151380749,
+      "instrumented_fit_s": 75.71638368399726
+    },
+    {
+      "arm": 1,
+      "seed": 1,
+      "calls": 5600,
+      "tokens": 22937600,
+      "bounds": "e207521edc05d183eda3d760d8e7bb15525d7d88089ed2b7c9d1befb4d709010",
+      "trace": "b2643261a71b9e405ccfae577f91941b20820fda8d033840136d829e4f0b1049",
+      "tokenizer": "0a4e1fd8362f779078d1aeb4b5c42d70f2673e24adcc448004ee7f3e288a0a80",
+      "decode_s": 4.09523295,
+      "instrumented_fit_s": 92.18984711200028
+    },
+    {
+      "arm": 0,
+      "seed": 1,
+      "calls": 5600,
+      "tokens": 22937600,
+      "bounds": "e207521edc05d183eda3d760d8e7bb15525d7d88089ed2b7c9d1befb4d709010",
+      "trace": "b2643261a71b9e405ccfae577f91941b20820fda8d033840136d829e4f0b1049",
+      "tokenizer": "0a4e1fd8362f779078d1aeb4b5c42d70f2673e24adcc448004ee7f3e288a0a80",
+      "decode_s": 8.45775187,
+      "instrumented_fit_s": 89.19256730900088
+    }
+  ]
+}
