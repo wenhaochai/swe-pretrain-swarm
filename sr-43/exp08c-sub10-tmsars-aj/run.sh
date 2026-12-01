@@ -10,7 +10,7 @@ SAMPLER_MODE="tmsars"
 WIN_MODE="adaptive_jitter"
 SUB10_FILTER="1"
 MAX_STEPS="2500"
-TARGET_WALL="820.0"
+TARGET_WALL="760.0"
 POST_RESERVE="35.0"
 
 exec torchrun --standalone --nproc_per_node="${NPROC}" "${HERE}/train.py" \
