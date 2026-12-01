@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
  "branch": "sr-52/layout-control",
- "commit": "35a92a79ee75b7a56c934dd14517645bf641b85b",
- "commit_ref": "sr-52/layout-control@35a92a79",
+ "commit": "b7101728f8a2b755509f4fdd68f01e3f43564ab5",
+ "commit_ref": "sr-52/layout-control@b7101728",
  "files": [
   {
    "bytes": 88556,
@@ -20,7 +20,7 @@
  "id": "nanotb/57",
  "kind": "auto_train",
  "n": 57,
- "note": "train job1 of run 20261201-031536-a897bc80 (sr-52/layout-control@35a92a79)",
+ "note": "train job1 of run 20261201-031536-a897bc80 (sr-52/layout-control@b7101728)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
