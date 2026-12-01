@@ -2,6 +2,7 @@
   "agent": "sr-40",
   "group": "B",
   "setup": "[B][60m]",
-  "status": "staged_pending_sub10_winner",
-  "notes": "1h pure-static Inkling-2 confirmation build with Group D PackedBytes + encode_to_numpy, LR-Integral FBall, Copy-Safe ConfPenalty-CE, Window-Consistent Copy-Preserving BPE-Unmerge, and DDP-synced stoch_loop_p (default 0.0 after Exp E refutation)."
+  "status": "staged_verified_pema_wdemb",
+  "notes": "1h pure-static Inkling-2 confirmation build with Group D PackedBytes + encode_to_numpy, LR-Integral FBall, Copy-Safe ConfPenalty-CE, Window-Consistent Copy-Preserving BPE-Unmerge, and DDP-synced stoch_loop_p (default 0.0 after Exp E refutation).",
+  "submission_sha256": "7bc873b098c8549e7db9419f7df5e0ed6b070466d204317843bf16ae0a08e805"
 }
