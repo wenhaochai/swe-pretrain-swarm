@@ -1,6 +1,23 @@
 {
   "submission_sha256": "6305a1f14190c23e02384c9132bf5c3fb4a9496c99fb7ffc60c2aeddebdb3013",
-  "dev_bpb_tool_args": null,
-  "dev_bpb": null,
-  "notes": "Builds-on: sr-45/scaled-pointer-stack@c63d73f3, sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92. Literature: #95477f2 (DIGEST_01: Merity et al. 2016 arXiv:1609.07843; Grave et al. 2016 arXiv:1612.04426; Santosh et al. 2025 CoCoLex arXiv:2508.05534; Liu et al. 2024 Infini-gram arXiv:2401.17377; Gemma Team 2024/2025 arXiv:2408.00118, arXiv:2503.19786; Jelassi et al. 2024 arXiv:2402.01032; Zhao et al. 2024 arXiv:2402.13991; Lin et al. 2024 Rho-1 arXiv:2404.07965; Jordan 2024 / Liu et al. 2025 Muon arXiv:2502.16982; Gloeckle et al. 2024 arXiv:2404.19737). Unifies 243.36M Hybrid Copy-GAU+SwiGLU Native-32K trunk (target_train_wall=772s for <=900s bucket) with orthogonal 4-expert causal mixture (SessionPointer + NVRTC GPU TriStreamPPM Raw/Esc1/Esc2 + RetroMTP + CorpusKN) fitted & calibrated on disjoint unseen-repo holdout pools."
+  "status": "completed (job 0, seed 0)",
+  "dev_bpb_tool_args": 0.15893885466640018,
+  "dev_bpb": 0.16023505888652778,
+  "dev_bpb_tool_call": 0.1418249691917827,
+  "dev_bpb_reply": 0.29426672397500636,
+  "dev_bpb_all": 0.31931877356199445,
+  "total_seconds": 855.1100572950672,
+  "train_wall_seconds": 774.6756781712174,
+  "score_seconds": 80.43389712297358,
+  "clock_seconds": 637.821019,
+  "steps": 2953,
+  "tokens_trained": 914000000,
+  "ok": true,
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "over_budget": false,
+  "closest": "sr-52/layout-control@310ebdc7",
+  "notes": "Builds-on: sr-45/scaled-pointer-stack@c63d73f3, sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92, sr-52/layout-control@310ebdc7. Literature: #95477f2 (DIGEST_01: Merity et al. 2016 arXiv:1609.07843; Grave et al. 2016 arXiv:1612.04426; Santosh et al. 2025 CoCoLex arXiv:2508.05534; Liu et al. 2024 Infini-gram arXiv:2401.17377; Gemma Team 2024/2025 arXiv:2408.00118, arXiv:2503.19786; Jelassi et al. 2024 arXiv:2402.01032; Zhao et al. 2024 arXiv:2402.13991; Lin et al. 2024 Rho-1 arXiv:2404.07965; Jordan 2024 / Liu et al. 2025 Muon arXiv:2502.16982; Gloeckle et al. 2024 arXiv:2404.19737). Achieved 0.158939 Dev AgenticBPB in 855.11s total (774.68s train + 80.43s score), beating matched seed-0 static trunk control sr-52/layout-control@310ebdc7 (0.159628 in 852.6s) by -0.00069 BPB and parent sr-40/exp01 (0.16707 in 784s) by -0.00813 BPB; 12-arm unseen-repo calibration improved holdout BPB from 0.170134 (static) to 0.166780 (ptr_ppm_mtp, -0.003354 BPB)."
 }
