@@ -1,0 +1,31 @@
+{
+  "rows": 175,
+  "distinct_jobs": 175,
+  "extra_same_job_rows": 0,
+  "conflicting_jobs": 0,
+  "eligible": 105,
+  "repeated_groups": [
+    {
+      "ids": [
+        47,
+        50
+      ],
+      "regime": [
+        "speedrun",
+        4300.0,
+        null,
+        null
+      ],
+      "archive_digests": [
+        "sha256:faea6769317c8c1aaa9c5a6573bc1be1c510266a8d9b48b4ef217fa1f8e8712e",
+        "sha256:84348673eeb28015e4ba73a4e7ef21180d59042ca52b93bf60c4c4d4e6d3001b"
+      ],
+      "spread": {
+        "train_wall_seconds": 1.6233292990364134,
+        "score_seconds": 23.882804728113115,
+        "total_seconds": 22.25952661782503,
+        "dev_bpb_tool_args": 2.9406565608403046e-05
+      }
+    }
+  ]
+}
