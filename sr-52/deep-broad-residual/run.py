@@ -10,6 +10,7 @@ import tempfile
 def main():
     ap=argparse.ArgumentParser()
     for field in ('fit','panel','out','broad_reference'): ap.add_argument(field,type=Path)
+    ap.add_argument("--steps",type=int,choices=(384,1536),default=384)
     a=ap.parse_args(); here=Path(__file__).resolve().parent; q=here.parent/'qwen15-parallel'
     with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
         arms=[]
@@ -21,8 +22,21 @@ def main():
                     for old,new in [('layers=2 if tiny else 8','layers=8'),('32768 if tiny else 8_388_608','524288 if tiny else 8_388_608')]:
                         assert code.count(old)==1;code=code.replace(old,new)
                 (arm/name).write_text(code)
-        subprocess.run([sys.executable,'-IB',str(q/'pair.py'),*arms,a.fit,a.panel,a.out],check=True)
+        subprocess.run([sys.executable,'-IB',str(q/'pair.py'),*arms,a.fit,a.panel,a.out,"--steps",str(a.steps)],check=True)
     def load(p): return json.loads(p.read_text())
+    if a.steps==1536:
+        long=load(a.out/'results.json'); shallow=load(here.parent/'coverage-transfer/long_results.json'); short=load(here/'factorial.json')
+        rows=[]
+        for seed,(r,sh,prev) in enumerate(zip(long,shallow,short)):
+            assert r['steps']==sh['steps']==1536 and r['input_tokens']==sh['input_tokens']==393216
+            for k in ('seed','repos','bytes','draws'): assert r[k]==sh[k]==prev['new_cell'][k]
+            for i in (0,1):
+                dst=a.out/f'{seed}-{i}'; ref=a.broad_reference/f'{seed}-{i}'
+                assert (dst/'tokenizer.json').read_bytes()==(ref/'tokenizer.json').read_bytes()
+                assert load(dst/'config.json')['layers']==8 and load(ref/'config.json')['layers']==2
+                assert load(dst/'train_stats.json')['swa_steps']==load(ref/'train_stats.json')['swa_steps']
+            rows.append(dict(new_cell=r,deep_minus_shallow=[a-b for a,b in zip(r['bpb'],sh['bpb'])],long_minus_short=[a-b for a,b in zip(r['bpb'],prev['new_cell']['bpb'])]))
+        (a.out/'horizon.json').write_text(json.dumps(rows,indent=2)+'\n');return
     cells=[load(p) for p in [q/'results.json',q/'depth_results.json',here.parent/'coverage-transfer/results.json',a.out/'results.json']]
     rows=[]
     for seed in (0,1):
