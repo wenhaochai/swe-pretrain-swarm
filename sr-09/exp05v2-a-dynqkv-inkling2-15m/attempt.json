@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "944dc191f9dfeaae96a0084377383f3387dc1f92ff97dde599a2ff89936d9916",
+  "dev_bpb": null,
+  "budget_seconds": 900,
+  "status": "staged",
+  "notes": "[A][15m] DynQKV-Inkling 2 Mini v2 (--use_dyn_qkv 1, issue #e0d2c15, pure static causal LM trunk, test_time_adaptation=false, zero copy/pointer/TTA): 2-line-diff paired treatment to sr-09/exp05b-a-vanilla-inkling2-15m with Group-D fused lag-bias attention + hoisted block bounds (sr-72/d-inkling-attn@43e02d31), fused Triton Block AttnRes (sr-71/d-inkling-attnres@9ec3e13f), tap-major broadcast (sr-56/inkling-tap-major@d690b577), PyArrow PackedBytes source decode (4.76x, sr-54/decoder-corpus@f4d73f6b), native encode_to_numpy parallel retokenization (2.02x, sr-56/sr42-batch-buffer@618f5710), SWA-annealed wd_emb_scale (sr-57@dc0a3e1c), and 0ms folded unseen-repo OOS inv_temp calibration (sr-59@ce3373d2). Exact 815s train target (<=900s total)."
+}
