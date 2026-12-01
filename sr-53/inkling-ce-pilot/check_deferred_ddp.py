@@ -8,6 +8,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parent));import train as P
 from paired_ce import ExplicitCE,ce_chunk
 from deferred_dw import DeferredDW
 from joint_ce import ReleaseJointCE,subtile_ce
+from reuse_ce import reuse_ce
+
+CANDIDATES={'deferred':(DeferredDW,ce_chunk),'joint-release':(ReleaseJointCE,subtile_ce),'reuse':(ExplicitCE,reuse_ce)}
 
 
 def digest(tree):
@@ -35,7 +38,7 @@ def worker(rank,root,candidate):
             cu,mx=P.M.doc_boundaries(ids);dist.barrier();start=time.perf_counter();m.zero_grad(set_to_none=True);loss=ddp(ids,cu,mx);loss.backward();fb=time.perf_counter()-start
             losses.append(loss.item());grads.append(digest({n:p.grad for n,p in m.named_parameters()}));start=time.perf_counter();opt.step(.006,.002);seconds.append(fb+(time.perf_counter()-start))
         return (losses,grads,digest(m.state_dict()),digest(opt.state_dict())),seconds
-    a,ta=run(ExplicitCE,ce_chunk);b,tb=run(*( (ReleaseJointCE,subtile_ce) if candidate=='joint-release' else (DeferredDW,ce_chunk) ));assert a==b
+    a,ta=run(ExplicitCE,ce_chunk);b,tb=run(*CANDIDATES[candidate]);assert a==b
     times=torch.tensor([ta,tb],dtype=torch.float64);dist.all_reduce(times,op=dist.ReduceOp.MAX)
     peer=[None]*world;dist.all_gather_object(peer,a);assert peer[0][1:]==peer[1][1:] and peer[0][0]!=peer[1][0]
     if rank==0:print(json.dumps(dict(candidate=candidate,steps=len(a[0]),max_rank_step_s=times.tolist(),post_warmup_medians=[statistics.median(v[2:]) for v in times.tolist()],rank_losses=[x[0] for x in peer],model=a[2],optimizer=a[3])),flush=True)
@@ -43,5 +46,5 @@ def worker(rank,root,candidate):
 
 if __name__=='__main__':
     os.environ['GLOO_SOCKET_IFNAME']='lo'
-    candidate=sys.argv[1] if len(sys.argv)>1 else 'deferred';assert candidate in ('deferred','joint-release')
+    candidate=sys.argv[1] if len(sys.argv)>1 else 'deferred';assert candidate in CANDIDATES
     with tempfile.TemporaryDirectory() as root:torch.multiprocessing.start_processes(worker,args=(root,candidate),nprocs=2,start_method='fork')
