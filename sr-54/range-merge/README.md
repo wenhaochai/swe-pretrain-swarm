@@ -10,3 +10,9 @@ The module uses `os.copy_file_range` if present. This local Python has no wrappe
 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=2 python3 -I bench.py ../source-decode/recipe
 python3 -I equal_steps.py ../source-decode/recipe /tmp/new-range-ab
 ```
+
+## CPU results
+
+All 14,879,565 token/category pairs and all worker metadata matched in all four real-data pairs. The actual merge call took **397.6 → 315.5 ms median**, faster in only 2/4 pairs. The full worker phase was 47.206 → 25.611 s by arm medians (3/4 wins; 1.664× median paired ratio). **Do not attribute this 21.6 s gap to the change**: the modified stage took under 1.1 s in every run. Shared-host variation in the unchanged work dominated this measurement.
+
+For a separate component test, `OMP_NUM_THREADS=1 python3 -I merge_only.py ../source-decode/recipe` uses one persistent four-worker pool, synthetic 50,332,206-byte input with unaligned offsets, and fresh tmpfs sources and destinations for every arm. Source generation and exact file hash checks are outside timing; the timed interval includes worker dispatch, merging and removal of consumed shards. Eight alternating pairs gave **360.6 → 292.3 ms median**, faster in 6/8 pairs, 1.084× median paired speed ratio. This is modest evidence for the component at this size, not for training throughput. Keep the staged official comparison separate.
