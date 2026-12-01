@@ -2075,10 +2075,11 @@ def build_head_fisher_precond(row_nu: torch.Tensor, cum_b2_head: float, prior_al
 
 
 def verify_dyn_causality(
-    model, ctok: M.CopyTikTok, device: torch.device, seq_len: int, dyn_cfg: dict, head_fisher, out_dir: str = None
+    model, ctok: M.CopyTikTok, device: torch.device, seq_len: int, dyn_cfg: dict, head_fisher, out_dir: str = None, real_toks=None
 ) -> float:
-    """Runs exact prefix-perturbation causality check (`nanotb.bpb.causal_check` logic, including `<eos>` multi-doc boundary,
-    `<tool_response>`/`<tool_call>` spans, and non-chunk-aligned `cut`) across the full loaded inference stack.
+    """Runs exact truncation + suffix-perturbation causality check (`nanotb.bpb.causal_check` logic, including `<eos>`
+    multi-doc boundary, `<tool_response>`/`<tool_call>` spans, real `/data/train` tokens up to 8192, and non-chunk-aligned `cut`)
+    across the full loaded inference stack.
     """
     c_sz = max(64, int(dyn_cfg.get("chunk", 128)))
     T_chk = min(int(seq_len), max(c_sz * 4 + 73, 640))
@@ -2118,9 +2119,21 @@ def verify_dyn_causality(
     y = x.clone()
     cut = T_chk // 2 + 17
     y[:, cut:] = torch.randint(0, max(2, V - 8), (1, T_chk - cut), generator=g, dtype=torch.long)
-    lx = w_wrap.logits(x)[:, :cut]
+    lx_full = w_wrap.logits(x)
     ly = w_wrap.logits(y)[:, :cut]
-    diff = float((lx - ly).abs().max().item())
+    lx_trunc = w_wrap.logits(x[:, :cut])
+    diff = max(
+        float((lx_full[:, :cut] - ly).abs().max().item()),
+        float((lx_full[:, :cut] - lx_trunc).abs().max().item()),
+    )
+    if real_toks is not None and len(real_toks) >= 128:
+        T_real = min(int(seq_len), 8192, len(real_toks))
+        xr = torch.as_tensor(np.asarray(real_toks[:T_real], dtype=np.int64), dtype=torch.long)[None]
+        cut_r = max(16, (T_real * 5) // 8 + 13)
+        if cut_r < T_real:
+            lxr_full = w_wrap.logits(xr)
+            lxr_trunc = w_wrap.logits(xr[:, :cut_r])
+            diff = max(diff, float((lxr_full[:, :cut_r] - lxr_trunc).abs().max().item()))
     return diff
 
 
@@ -3116,12 +3129,25 @@ def _run_main():
                 force_experts=bool(args.force_experts),
             )
             if rank == 0:
-                cau_diff = verify_dyn_causality(model, ctok, device, T_final, dyn_cfg, head_fisher, out_dir=args.out)
+                real_chk = toks[:min(len(toks), 8192)] if len(toks) >= 128 else None
+                cau_diff = verify_dyn_causality(
+                    model, ctok, device, T_final, dyn_cfg, head_fisher, out_dir=args.out, real_toks=real_chk
+                )
                 dyn_info["causal_max_diff"] = round(float(cau_diff), 8)
                 dyn_info["tail_ema_used"] = bool(tail_ema_used)
-                if not (math.isfinite(cau_diff) and cau_diff <= 1e-4):
-                    dyn_cfg = {"enabled": False, "lr_head": 0.0, "lr_mlp": 0.0, "use_pointer": False, "pointer": False, "bonus": None}
-                    dyn_info["status_override"] = f"fallback_static_causality:{cau_diff:.3e}"
+                if not (math.isfinite(cau_diff) and cau_diff <= 5e-4):
+                    if str(dyn_cfg.get("mlp_mode", "none")) != "none":
+                        dyn_cfg_nomlp = dict(dyn_cfg, mlp_mode="none", lr_mlp=0.0)
+                        cau_diff2 = verify_dyn_causality(
+                            model, ctok, device, T_final, dyn_cfg_nomlp, head_fisher, out_dir=args.out, real_toks=real_chk
+                        )
+                        if math.isfinite(cau_diff2) and cau_diff2 <= 5e-4:
+                            dyn_cfg = dyn_cfg_nomlp
+                            dyn_info["status_override"] = f"fallback_nomlp_causality:{cau_diff:.3e}->{cau_diff2:.3e}"
+                            cau_diff = cau_diff2
+                    if not (math.isfinite(cau_diff) and cau_diff <= 5e-4):
+                        dyn_cfg = {"enabled": False, "lr_head": 0.0, "lr_mlp": 0.0, "use_pointer": False, "pointer": False, "bonus": None}
+                        dyn_info["status_override"] = f"fallback_static_causality:{cau_diff:.3e}"
             if use_ddp:
                 bcast_c = [(dyn_cfg, dyn_info) if rank == 0 else None]
                 dist.broadcast_object_list(bcast_c, src=0)

@@ -1982,9 +1982,9 @@ def dyn_logits_from_h_static(
     active_frob = (head_mode == "frob") and (lr_head > 0.0)
 
     if (not active_sph and not active_frob) or T <= chunk:
-        W_dt = Wh0.to(dt)
+        Wh0_f = Wh0.float()
         for i in range(0, T, 4096):
-            out[i:i + 4096] = (h_static[i:i + 4096] @ W_dt.t()).float()
+            out[i:i + 4096] = torch.mm(h_static[i:i + 4096].float(), Wh0_f.t())
         return out
 
     sched = _precompute_chunk_sched(w_np, reset_np, T, chunk)
@@ -1993,14 +1993,13 @@ def dyn_logits_from_h_static(
     if active_frob:
         decay = float(dyn_cfg.get("decay", 0.05))
         min_w_denom = float(dyn_cfg.get("min_w_denom", 8.0))
-        Wh = Wh0.clone()
-        pn_Wh = torch.linalg.matrix_norm(Wh0, keepdim=True).clamp(min=1e-8)
+        Wh = Wh0.float().clone()
+        pn_Wh = torch.linalg.matrix_norm(Wh, keepdim=True).clamp(min=1e-8)
         frob_fsh = (head_fisher * 2.236068).clamp(0.40, 2.00) if head_fisher is not None else None
         for a, b, has_rst, rst_pos, _, do_upd in sched:
             m = b - a
-            Wh_dt = Wh.to(dt)
-            h_c = h_static[a:b]
-            logits_c = (h_c @ Wh_dt.t()).float()
+            h_cf = h_static[a:b].float()
+            logits_c = torch.mm(h_cf, Wh.t())
             out[a:b] = logits_c
             if b < T:
                 if has_rst:
@@ -2015,7 +2014,7 @@ def dyn_logits_from_h_static(
                     dl = torch.softmax(logits_c, dim=-1)
                     dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
                     dl.mul_((wc / w_sum)[:, None])
-                    g_Wh = torch.mm(dl.to(dt).t(), h_c).float()
+                    g_Wh = torch.mm(dl.t(), h_cf)
                     if frob_fsh is not None:
                         g_Wh.mul_(frob_fsh[:, None])
                     Wh = _damped_hyperball_step(Wh, Wh0, pn_Wh, g_Wh, lr_head, decay)
@@ -2046,8 +2045,8 @@ def dyn_logits_from_h_static(
 
     for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
         m = b - a
-        h_c = h_static[a:b]
-        logits_c = (h_c @ W_cur.to(dt).t()).float()
+        h_cf = h_static[a:b].float()
+        logits_c = torch.mm(h_cf, W_cur.t())
         out[a:b] = logits_c
         if b >= T:
             break
@@ -2090,8 +2089,8 @@ def dyn_logits_from_h_static(
             dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
         dl.mul_((wc * inv_m)[:, None])
 
-        g_raw = torch.mm(dl.to(dt).t(), h_c).float()
-        h_rms = h_c.float().square().mean().sqrt().clamp(min=1e-6)
+        g_raw = torch.mm(dl.t(), h_cf)
+        h_rms = h_cf.square().mean().sqrt().clamp(min=1e-6)
         g = g_raw / h_rms
 
         acc_g2.add_(g.square().sum(dim=-1), alpha=inv_D)
@@ -2235,7 +2234,7 @@ def dyn_logits_from_pre_last_mlp(
 
         h_c = h_f.to(dt)
         h_out[a:b] = h_c
-        logits_c = torch.mm(h_c, W_cur.to(dt).t()).float()
+        logits_c = torch.mm(h_f, W_cur.t())
         out[a:b] = logits_c
         if b >= T:
             break
@@ -2305,8 +2304,8 @@ def dyn_logits_from_pre_last_mlp(
             Wd = _damped_hyperball_step(Wd, Wd0, pn_Wd, g_Wd, lr_m_eff, dec_m_eff)
 
         if active_sph:
-            g_raw = torch.mm(dl.to(dt).t(), h_c).float()
-            h_rms = h_c.float().square().mean().sqrt().clamp(min=1e-6)
+            g_raw = torch.mm(dl.t(), h_f)
+            h_rms = h_f.square().mean().sqrt().clamp(min=1e-6)
             g = g_raw / h_rms
             acc_g2.add_(g.square().sum(dim=-1), alpha=inv_D)
             row_pre = phi_prior * torch.rsqrt(1.0 + sat_scale * acc_g2)
@@ -2421,13 +2420,13 @@ class _M:
             log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
             sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
             h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
-            W = self.model.lm_head.weight.to(h.dtype)
+            W_f = self.model.lm_head.weight.detach().float()
             out = torch.empty(B * T, V, dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
-                out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
+                out[i:i + 4096] = torch.mm(h[i:i + 4096].float(), W_f.t())
             return out.view(B, T, V)
 
-        Wh0 = self.model.lm_head.weight.detach().float() if use_dyn else None
+        Wh0 = self.model.lm_head.weight.detach().float()
         w_think_ident = float(self.dyn_cfg.get("w_think_ident", 0.12))
         outs = []
         for r in range(B):
@@ -2467,10 +2466,9 @@ class _M:
                         bij_lut=self._bij_lut,
                     )
                 else:
-                    W_dt = self.model.lm_head.weight.to(h_static.dtype)
                     out_r = torch.empty((T, V), dtype=torch.float32, device=self.device)
                     for i in range(0, T, 4096):
-                        out_r[i:i + 4096] = (h_static[i:i + 4096] @ W_dt.t()).float()
+                        out_r[i:i + 4096] = torch.mm(h_static[i:i + 4096].float(), Wh0.t())
 
             if has_ptr:
                 cpos = P.call_positions(ids_r_1d, self._enter_tc, self._leave_tc, self.eot_id, eos_id=self.eos_id)

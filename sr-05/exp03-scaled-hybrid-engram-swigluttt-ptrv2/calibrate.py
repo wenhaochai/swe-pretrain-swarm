@@ -61,7 +61,7 @@ def _fit_pointer_head(
         return head.eval()
     train_docs = np.asarray(all_docs, dtype=np.int64)
     rng = np.random.default_rng((int(seed), 4321, int(rank)))
-    W_lm = model.lm_head.weight.detach()
+    W_lm = model.lm_head.weight.detach().float()
 
     head.train()
     for it in range(int(n_steps)):
@@ -99,7 +99,6 @@ def _fit_pointer_head(
                     if len(inter) > 0:
                         qi = inter
 
-        W_dt = W_lm.to(h.dtype)
         if it == int(n_steps * 0.72):
             optim.param_groups[0]["lr"] = 0.0007
 
@@ -108,7 +107,7 @@ def _fit_pointer_head(
             k_s = min(192, max(16, len(qi)))
             sel_np = rng.choice(qi, size=k_s, replace=(len(qi) < k_s))
             ix = torch.from_numpy(np.asarray(sel_np, dtype=np.int64)).to(device=device, dtype=torch.long)
-            lm = (h.index_select(0, ix) @ W_dt.T).float()
+            lm = torch.mm(h.index_select(0, ix).float(), W_lm.T)
             tgt = ids.index_select(0, ix + 1)
             with torch.enable_grad():
                 state = head.prepare(ids, h, doc_keep=dk)
@@ -565,7 +564,6 @@ def fit_and_calibrate_cascade(
             rng_rc = np.random.default_rng((int(seed), 88421, int(rank)))
             n_pick = min(2 if smoke_mode else 8, len(avail_rc))
             picked_docs = rng_rc.choice(avail_rc, size=n_pick, replace=False)
-            W_dt = Wh0.to(next(model.parameters()).dtype)
             with torch.no_grad():
                 for d_tr in picked_docs:
                     lo_t, hi_t = int(offs[int(d_tr), 0]), int(offs[int(d_tr), 1])
@@ -596,7 +594,7 @@ def fit_and_calibrate_cascade(
                         log_pos=lp_t, sink_local=sink_t,
                     ).detach()
                     q_tr = torch.as_tensor(p_tr, dtype=torch.long, device=device)
-                    lg_q = (h_tr.index_select(0, q_tr) @ W_dt.t()).float()
+                    lg_q = torch.mm(h_tr.index_select(0, q_tr).float(), Wh0.t())
                     if keep_pointer and ptr_head is not None:
                         st_tr = ptr_head.prepare(ids_1d_tr, h_tr, doc_keep=dk_t)
                         ptr_chunks = []
