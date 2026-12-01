@@ -4,7 +4,9 @@
   "dev_bpb": null,
   "total_seconds": null,
   "budget_seconds": 1000,
-  "status": "prepared",
+  "status": "submitted",
   "closest": "sr-70/merge-1@673e5580",
-  "notes": "One-switch ablation: mtp_cap 3072 -> 0. Same seed 0, 780s train-wall controller, 243M trunk, suffix responsibility and inference pointer. Parent measured 0.15828610 in 868.27s. Literature #83efa14; DIGEST_01 §3.10-11."
+  "notes": "One-switch ablation: mtp_cap 3072 -> 0. Same seed 0, 780s train-wall controller, 243M trunk, suffix responsibility and inference pointer. Parent measured 0.15828610 in 868.27s. Literature #83efa14; DIGEST_01 §3.10-11.",
+  "job": 5,
+  "preflight": "Two CPU steps on a reduced 2-layer 128-token model; pointer fitting, clean exit, checkpoint reload, exact roundtrip and finite logits for 96 train tokens. No GPU exposed locally."
 }
