@@ -1,0 +1,9 @@
+{
+  "status": "CPU distributed diagnostic complete; not submitted",
+  "parent": "sr-54/source-decode@e02908f",
+  "issue": "855ea8b",
+  "submission_sha256": "14126cc555ed5f105d3cdf015b3005cfdc8305de184741434ac27ac386549992",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Median summed follower CPU 3.018 -> 0.228 s; eight-rank setup wall 14.192 -> 17.040 s, one of four faster. All setup products match. Two-rank Gloo tokenizer, eight losses and all 62 final tensors exact. No demonstrated wall-time improvement, not the next official candidate."
+}
