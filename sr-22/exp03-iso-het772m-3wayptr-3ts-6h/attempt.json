@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "946ce7c0afc6a3f46aa75ee2d166db7b5fe1bca85a2688a709ef686d1926c9c6",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 21600.0,
+  "reached": false,
+  "status": "submitting",
+  "literature_issue": "9a2c02c",
+  "prior_literature_issue": "18313b0",
+  "notes": "6h long-run scaling toward <=0.100 (budget.json=21600s, target_train_wall=20750s leaving >=850s scoring margin): 772.05M active-param 2-member heterogeneous Hybrid CopyGAU+SwiGLU ensemble sharing shift-invariant ISO_HOMO_COPY_BPE_PAT (V=32,768, 50 bijective escape pairs, 410 cat -n gutter collapses): Member 0 (352.44M, 47.5% budget, 16L, D=1024, mlp_dim=3072, windows=(1K,2K,4K,-1,1K,2K,8K,-1), rope=1e6, 3-stage 16Kx16->32Kx8->32Kx16 with >70GiB auto-cap) + Member 1 (419.61M, 52.5% budget, 24L, D=1024, mlp_dim=2048, windows=(1K,2K,4K,2K,8K,-1), rope=5e5, constant-N_local 16Kx16->32Kx8). Multi-epoch regularization (~5 epochs/member: lr_mult=0.92, embed_wd=0.03, cosine-annealed emb_drop_max=0.03->0 at stage2_end=0.70, WSD cooldown 0.78->1.0 + OOF-gated uniform SWA). 3-way repo-disjoint, BPE-disjoint unseen split (240 docs = 96 Stage-1 DualSessionPointer5V + 96 Stage-2 OOF 1/m-calibrated 2TS/3TS spherical + zero-staleness last_mlp TTA & Wolpert OOS stacking + 48 Stage-3 monotonic holdout & RenderCopy). Citations: Krause et al. 2018; Wolpert 1992; Grave et al. 2017; Muennighoff et al. 2023; Izmailov et al. 2018; Dagan et al. 2024 (/opt/start/literature/DIGEST_01.md; issues #18313b0, #9a2c02c)."
+}
