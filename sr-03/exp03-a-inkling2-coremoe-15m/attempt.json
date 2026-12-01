@@ -1,0 +1,23 @@
+{
+  "submission_sha256": "04adac87cdd028559960a43fe8f4c5d4ce44e6747c51ed963603280152282e49",
+  "dev_bpb": null,
+  "status": "submitted [A][15m] screening run",
+  "claim_issue": "3cc528d",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "builds_on": [
+    "sr-03/exp02-scaled-hybrid-3ts-5vptr-swa@0dc88eb6",
+    "sr-30/exp01-abl-noptr-900s@e5315ca0",
+    "sr-56/inkling-score-cast@f047f3b2",
+    "/opt/start/arch/inkling_2_mini"
+  ],
+  "new": "Group A [15m] Pass-Conditioned Core-MoE Inkling 2 Mini trunk (12 physical -> 24 logical visits: 3 Prelude + 3x6 Looped Core + 3 Coda; 1 Shared I_s=1024 + E=8 Routed I_e=1024 top-2 via SM90 F.grouped_mm, 1.000x active FLOPs, 344.8M phys / 231.5M act / 735.8M logical total params; pass-indexed router_weight[3,8,1024] + aux-loss-free expert_bias[3,8]), zero post-stack modules.",
+  "citations": [
+    "Liu et al. (2024/2025), DeepSeek-V3 Technical Report (Shared + fine-grained routed MoE with auxiliary-loss-free expert bias load balancing)",
+    "Dai et al. (2024), DeepSeekMoE: Towards Ultimate Expert Specialization in Mixture-of-Experts Language Models",
+    "Csordas et al. (2024), MoEUT: Mixture-of-Experts Universal Transformers (layer-shared looped trunk with routed experts)",
+    "Bae et al. (2024/2025), Mixture-of-Recursions / Looped Latent Reasoning (pass-specialized computation across shared recurrent depth)",
+    "Kosson et al. (2026), Weight-Norm Sphere SWA & Horizon-Scaled MuonH; Jordan et al. (2024), Muon",
+    "Hu et al. (2024), MiniCPM WSD Schedule; Gloeckle et al. (2024), Better & Faster LLMs via Multi-Token Prediction"
+  ],
+  "notes": "Group A [15m] screening run (target_train_wall=775s -> ~855-875s total with 8-GPU 32K dev scoring; zero pointer/copy/TTA post-stack modules). Replaces the GAU trunk with Pass-Conditioned Core-MoE Inkling 2 Mini: exact 12-physical / 24-logical-visit Inkling 2 Mini spine (3 Prelude + 3 passes x 6 Looped Core + 3 Coda, causal K/V shortconv k=4, input-conditioned relative lag bias, 5:1 W=1024 : full-32K FA3/Triton varlen attention, Block AttnRes, cross-pass MessageGate) where the 6 looped core layers replace dense I=3072 SwiGLU with 1 Shared Expert (I_s=1024) + E=8 Routed Experts (I_e=1024, top-2, routed_scale=2.0) via SM90 torch.nn.functional.grouped_mm (1.000x active FLOPs, 344.8M physical / 589.6M unrolled logical params) and pass-indexed router_weight [3,8,1024] + aux-loss-free expert_bias [3,8]. Paired with 32K CopyTikTok, constant-N_loc 2-stage context (16384x16 -> 32768x8), detached <tool_call> TF-MTP-{2,3}, 8x ZeRO-1 ShardedSplitMuonH, and window-sharded unseen-repo 3-way SWA tournament."
+}
