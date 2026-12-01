@@ -2559,9 +2559,56 @@ def split_and_guard_holdout_docs(
     return fit_docs, val_docs, train_excl
 
 
+_RE_WS_SLUG = re.compile(r"/workspace/([A-Za-z0-9_.\-]+)")
+_SUB10_SCAN_CTX = None
+
+
+def _extract_exact_repo_key_marin(src_toks, src_offs, src_dec, doc_idx: int) -> str:
+    """Extracts exact canonical OpenHands `repo_key` (`<owner>_<repo>`) from random-access `tokens.bin`."""
+    slo, shi = int(src_offs[doc_idx, 0]), int(src_offs[doc_idx, 1])
+    if shi <= slo:
+        return ""
+    eot = src_dec.eot_id
+    u_lo = slo
+    if eot is not None:
+        eots = np.flatnonzero(src_toks[slo:min(shi, slo + 8192)] == eot)
+        if len(eots) > 0:
+            u_lo = slo + int(eots[0])
+    spans = [(u_lo, min(shi, u_lo + 1800))]
+    if shi > u_lo + 1800:
+        spans.append((u_lo + 1800, min(shi, u_lo + 8192)))
+    if u_lo > slo:
+        spans.append((slo, u_lo))
+    for a, b in spans:
+        if b <= a:
+            continue
+        txt = src_dec.decode_body(src_toks, a, b)[0]
+        for m in _RE_WS_SLUG.finditer(txt):
+            slug = m.group(1)
+            if "__" in slug:
+                parts = slug.split("__")
+                if len(parts) >= 2 and parts[0] and parts[1]:
+                    return f"{parts[0]}_{parts[1]}".lower()
+    return ""
+
+
+def _sub10_scan_worker(bounds):
+    lo, hi = bounds
+    src_toks, src_offs, src_dec = _SUB10_SCAN_CTX
+    found = 0
+    matched = []
+    for i in range(int(lo), int(hi)):
+        rk = _extract_exact_repo_key_marin(src_toks, src_offs, src_dec, i)
+        if rk:
+            found += 1
+            if hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0"):
+                matched.append(i)
+    return found, matched
+
+
 def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
-    global _FUSED_SETUP_CTX
+    global _FUSED_SETUP_CTX, _SUB10_SCAN_CTX
     train_dir = os.path.join(args.data, "train")
     tok_src_path = M.resolve_tokenizer_path(
         os.path.join(args.data, "tokenizer", "tokenizer.json"),
@@ -2585,22 +2632,45 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
 
         sub10_cand_idx = None
         if args.sub10_sha1:
-            raw_m_sub, _, _ = meta_scanner.join()
-            if raw_m_sub is not None:
-                repos_all = raw_m_sub[1]
-                matched = [
-                    i for i, rk in enumerate(repos_all)
-                    if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
-                ]
-            else:
-                matched = []
-                for i in range(len(src_offs)):
-                    s_hdr, _, _ = src_dec.decode_body(src_toks, int(src_offs[i, 0]), min(int(src_offs[i, 1]), int(src_offs[i, 0]) + 4096))
-                    rk = _extract_repo_name_str(s_hdr) if s_hdr else ""
-                    if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0"):
-                        matched.append(i)
-            if len(matched) >= min(64, max(8, len(src_offs) // 32)):
+            t_s10 = time.perf_counter()
+            n_tot_raw = len(src_offs)
+            n_cpu_s10 = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
+            s_workers = min(64, max(1, n_cpu_s10 - 2), max(1, n_tot_raw // 32))
+            s_bounds = np.linspace(0, n_tot_raw, s_workers + 1, dtype=np.int64)
+            s_tasks = [(int(s_bounds[k]), int(s_bounds[k + 1])) for k in range(s_workers)]
+            _SUB10_SCAN_CTX = (src_toks, src_offs, src_dec)
+            try:
+                if s_workers > 1:
+                    with multiprocessing.get_context("fork").Pool(processes=s_workers) as s_pool:
+                        s_parts = s_pool.map(_sub10_scan_worker, s_tasks)
+                else:
+                    s_parts = [_sub10_scan_worker(s_tasks[0])]
+            finally:
+                _SUB10_SCAN_CTX = None
+            n_ws_found = sum(p[0] for p in s_parts)
+            matched = [idx for p in s_parts for idx in p[1]]
+            if n_ws_found < int(0.5 * max(1, n_tot_raw)):
+                raw_m_sub, _, _ = meta_scanner.join()
+                if raw_m_sub is not None:
+                    repos_all = raw_m_sub[1]
+                    matched = [
+                        i for i, rk in enumerate(repos_all)
+                        if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+                    ]
+                else:
+                    matched = []
+                    for i in range(n_tot_raw):
+                        s_hdr, _, _ = src_dec.decode_body(src_toks, int(src_offs[i, 0]), min(int(src_offs[i, 1]), int(src_offs[i, 0]) + 4096))
+                        rk = _extract_repo_name_str(s_hdr) if s_hdr else ""
+                        if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0"):
+                            matched.append(i)
+            if len(matched) >= min(64, max(8, n_tot_raw // 32)):
                 sub10_cand_idx = np.asarray(matched, dtype=np.int64)
+                print(
+                    f"[sub10_sha1] matched={len(sub10_cand_idx)}/{n_tot_raw} "
+                    f"ws_found={n_ws_found} in {time.perf_counter()-t_s10:.2f}s",
+                    flush=True,
+                )
 
         # 2. Fit IsoHomoCopyTikTok BPE across all 96 CPU cores
         t_tok0 = time.perf_counter()
