@@ -1,0 +1,9 @@
+{
+  "status": "cpu-diagnostic",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "issue": "871335d",
+  "control": "sr-49/shared-query-gate@b59421c",
+  "notes": "Replace 2*sigmoid(z) with its initialization tangent 1+0.5*z on the shared attention output only. Same initial function and gradients. Negative delta favors linear. 384 fixed updates, two seeds, 24 held TRAIN repos; no official GPU submission."
+}
