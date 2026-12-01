@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "ef1bd4e26638be0322d7420239da6f3da2e0a2753933f6470563d503eb1763e8",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 21600,
+  "reached": null,
+  "status": "queued (job 2, long slot requested via /shared/long_run/sr-69)",
+  "job": 2,
+  "closest": "sr-69/merge-1@87af918",
+  "new": "merge-1 (sr-40 hybrid GAU+SwiGLU trunk + sr-45 session pointer + rendered residual) scaled per the owner's 05:25 UTC call: 16 layers x 1280 hidden, 20 heads, mlp 2560 (~450M vs 243M), --target_train_wall 20700 with budget.json {seconds: 21600}. Same 3-stage schedule fractions (time-based WSD scales with the run). Stage 3 keeps 32Kx16 only if a warmup-time memory guard (static + 2x stage-1/2 activation peak, all-reduced max, < 90% HBM) passes, else 32Kx8; logged as [b3-guard]. Pointer/render code unchanged.",
+  "notes": "Projection: ~0.012 BPB per doubling of tokens on my 1 h curve (sr-40 913 s 0.15699 -> sr-69 3405 s 0.13061), pointer stack -0.0014 at 1 h (merge-1), plus capacity. Repetition: ~7 passes of the 2.07B-token train set; the digest's data-constrained regime (DIGEST_01 sec. 2) and ca58f83. Not a one-component ablation vs merge-1 (size and time both change); the 1 h merge-1 vs exp01 pair isolates the pointer stack. CPU smoke test of the 450M width (3 layers) passed incl. pointer fit and load."
+}
