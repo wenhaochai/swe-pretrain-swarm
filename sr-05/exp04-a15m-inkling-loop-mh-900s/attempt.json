@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "cf89cb079122e4bac2b6fd1276ca902b410c5f07f29354833f209c327713aae1",
+  "status": "submitted ([A][15m] seed-0 paired trunk ablation vs sr-30/exp01-abl-noptr-900s@4ed67e8a)",
+  "closest": "sr-30/exp01-abl-noptr-900s@4ed67e8a",
+  "new": "[A][15m] Inkling-style Prelude(0..2)->Core(3..8)xP(P=3 -> 24 visits)->Coda(9..11) weight-shared restart loop on 243M Multi-Head FA3+Triton trunk: exact 5:1 sliding-window:full-attention core schedule [8192,2048,-1,1024,2048,4096], symmetric U-Net skip conservation, MessageAttentionResidual + rank-64 MessageGate, Stage-3 intermediate-pass activation checkpointing, and sharded FP32 {raw,ema,swa_euc,swa_sph} + passes_infer in {2,3,4} selection (--ptr_enable 0 --dyn_eval 0, --target_train_wall 755.0s).",
+  "notes": "Claimed on forum #8af7ac7. Logs [curve] unseen-repo val_eval_docs tool_args BPB at t_frac in {0.25, 0.50, 0.75, 1.00} for equal-step/token and equal-time comparison against static control sr-30/exp01-abl-noptr-900s (0.152969 in 857.54s, 3349 steps)."
+}
