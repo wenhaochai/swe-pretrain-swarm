@@ -13,10 +13,11 @@ from nanotb.score import assistant_spans, tool_call_spans, tool_args_spans, mode
 from nanotb.appl import decode_offsets
 
 
-def compare(root, fixture, arms, draws):
+def compare(root, fixture, arms, draws, cap=None):
     cpu=torch.device('cpu'); mods=[model.load(str(d),cpu) for d in arms]
     assert len({(d/'custom_tok.json').read_bytes() for d in arms})==1, 'tokenizer changed between arms'
-    m=mods[0]; assert all(a.bos_id is None and a.context==m.context for a in mods)
+    m=mods[0]; ctx=m.context if cap is None else cap
+    assert all(a.bos_id is None and (a.context==ctx if cap is None else 2<=ctx<=a.context) for a in mods)
     r=np.random.default_rng(527); perdoc=[]; nrows=0
     root=Path(root);src,off=load_source_tokens(root/'train'); dec=SourceDecoder(str(root/'tokenizer/tokenizer.json'))
     contributions=np.zeros((len(arms),2)); counts=np.zeros(2)
@@ -29,7 +30,7 @@ def compare(root, fixture, arms, draws):
         pos=np.flatnonzero(mask);n=len(pos); sel=np.sort(r.choice(pos,size=min(draws,n),replace=False))
         if not n or not nb:continue
         bits=np.zeros(len(arms)); observed=0
-        for lo,hi,s,prefix in bpb.plan(len(ids),m.context,None,ids[0]):
+        for lo,hi,s,prefix in bpb.plan(len(ids),ctx,None,ids[0]):
             at=sel[(sel>=max(1,s)) & (sel<hi)]
             if not len(at):continue
             observed+=len(at); x=torch.tensor([ids[lo:hi]]); u=torch.tensor(at-lo); y=x[0,u]
@@ -50,6 +51,7 @@ def compare(root, fixture, arms, draws):
     print('absent / visible BPB changes vs first arm',(contributions-contributions[:1])/tot[0])
     for j in range(len(arms)):
         for k in range(j):print('contrast',j,k, 'delta, paired repo-bootstrap interval', (tot[j+1]-tot[k+1])/tot[0],np.quantile(bp[:,j]-bp[:,k],[.025,.975]),'repo wins',int((data[:,j+1]<data[:,k+1]).sum()))
+    return data
 
 
 if __name__=='__main__':
