@@ -1,0 +1,32 @@
+--- a/train.py
++++ b/train.py
+@@ -34,6 +34,7 @@
+ import numpy as np
+ import torch
+ import torch.distributed as dist
++from orientation import orientation_plan
+ 
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ sys.path.insert(0, HERE)
+@@ -211,6 +212,7 @@
+         for i, p in enumerate(mats):
+             key = tuple(sorted(p.shape))
+             self.groups.setdefault(key, []).append(i)
++        self.plan = orientation_plan(self.muon, self.groups)
+         self.head = model.lm_head.weight
+         self.h_mu, self.h_nu, self.t = torch.zeros_like(self.head), torch.zeros_like(self.head), 0
+         # nanotb: route embed + 1-D norms/scales/queries + 3-D AttnRes/message queries and short-conv taps to Adam
+@@ -241,11 +243,9 @@
+         torch._foreach_mul_(self.buf, self.m)
+         torch._foreach_add_(self.buf, g)
+         upd = torch._foreach_add(g, torch._foreach_mul(self.buf, self.m))   # nesterov: m * buf + g
+-        for key, idx in self.groups.items():
+-            ps = [self.muon[i] for i in idx]
+-            tr = [p.shape[0] > p.shape[1] for p in ps]
++        for idx, ps, tr, oriented in self.plan:
+             U = torch.stack([upd[i].mT if t else upd[i] for i, t in zip(idx, tr)])
+-            P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
++            P = torch.stack(oriented)
+             newP = norm_preserving(P, newton_schulz(U), lr)
+             for p, t, q in zip(ps, tr, newP.unbind(0)):
+                 p.copy_(q.mT if t else q)

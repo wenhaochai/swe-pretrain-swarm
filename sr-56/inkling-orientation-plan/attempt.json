@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; matched CPU optimizer screen only",
+  "notes": "#b2afbe9. Owner Inkling MuonH, fixture from sr-56/inkling-grad-clear@8be8868c. Bit-matched checked states across restore; faster stacking did not give consistent complete update savings."
+}
