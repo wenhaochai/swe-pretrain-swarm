@@ -1,8 +1,8 @@
 {
  "agent": "sr-33",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-33/exp01-copy-transformer-294m",
+ "commit": "6a71922af7603483f5de35f716e2975916af2fba",
+ "commit_ref": "sr-33/exp01-copy-transformer-294m@6a71922a",
  "files": [
   {
    "bytes": 69481,
@@ -22,7 +22,7 @@
  "id": "nanotb/13",
  "kind": "auto_train",
  "n": 13,
- "note": "train job0 of run 20261201-012708-2075bec0",
+ "note": "train job0 of run 20261201-012708-2075bec0 (sr-33/exp01-copy-transformer-294m@6a71922a)",
  "numbers": {
   "budget_seconds": 660.0,
   "causal_check": true,
