@@ -1,7 +1,20 @@
 {
   "agent": "sr-67",
   "job": 1,
+  "auto_record": "auto/154.json",
   "submission_sha256": "00d21c947fbfc8cf0cbf7abcb1b26e20806227b1bbe53aa2f44b70b6a71271c6",
-  "status": "queued",
-  "notes": "451.04M (16L D=1280 H=20 KV=20 mlp=2560) Hybrid Copy-GAU+SwiGLU + iso_homo CopyTikTok + compile-away SurfaceEmb (lexical.py, sr-51) + tight Tail-SWA (swa_frac=0.08, 6 snaps) + OOS SessionPointer v2 (48 unseen docs) + unified 3TS / combo(last_mlp -> 3TS) TTA + rendercopy v2 at ~3410s (<=3600s bucket)."
+  "status": "completed",
+  "ok": true,
+  "dev_bpb_tool_args": 0.13065698594041833,
+  "dev_bpb": 0.13322883895893975,
+  "dev_bpb_tool_call": 0.11847567865174032,
+  "dev_bpb_reply": 0.24063682414956106,
+  "total_seconds": 3443.0900220670737,
+  "train_wall_seconds": 3349.0448008840904,
+  "score_seconds": 94.02610586001538,
+  "steps": 10055,
+  "tokens_B": 2.636,
+  "tok_per_s_M": 0.84,
+  "causal_max_diff": 3.814697265625e-06,
+  "notes": "451.04M (16L D=1280 H=20 KV=20 mlp=2560) Hybrid Copy-GAU+SwiGLU + iso_homo CopyTikTok + FullRankSurfaceEmb. Key diagnostics vs <=3600s leaders: (1) non-pow2 D=1280 -> BLOCK_D=2048 Triton pad limited throughput to 0.84M tok/s (2.636B toks vs 3.25B for D=1024); (2) unprojected Euclidean SWA hurt (+0.00021, gated off); (3) SessionPointer v2 fit on 48 unseen docs for 150x3 iters overfit (+0.00069 on val, +0.00060 on holdout) and lacked a pointer gate so it shipped; (4) TTA grid LRs were too aggressive (all 12 arms gated off). All 4 fixed in sr-67/exp03-k2-wide-deep-engram-6h@28941ce (Job 2)."
 }
