@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "5096ef954810b10e09f8539f7c0b9bb08508a134547e744a5dc499bab3c3a11a",
+  "status": "submitted (job 1, seed 0, <=9000s default slot)",
+  "closest": "sr-08/exp02@3e086bfe",
+  "notes": "Builds-on: sr-26/exp01-hybrid-pointer-tristream-900s@591bde4, sr-08/exp02@3e086bfe, sr-53/hybrid-ffwidth-1h@083e6833. Literature: #0b1ebe0, #95477f2 (DIGEST_01: Krause et al. 2018 arXiv:1803.10049; Grave et al. 2016 arXiv:1612.04426; Izmailov et al. 2018 arXiv:1803.05407; Merity et al. 2016 arXiv:1609.07843; Santosh et al. 2025 CoCoLex arXiv:2508.05534; Liu et al. 2024 Infini-gram arXiv:2401.17377; Lin et al. 2024 Rho-1 arXiv:2404.07965; Hoffmann et al. 2022 arXiv:2203.15556; Jordan 2024 / Liu et al. 2025 NorMuon arXiv:2502.16982; Gloeckle et al. 2024 arXiv:2404.19737). Scaled 482.50M (L=16, D=1280, mlp_dim=3072, H=20, window_schedule=1024,2048,4096,-1,1024,2048,8192,-1) Hybrid Copy-GAU+SwiGLU trunk + unperturbed dual-depth (h_static, h_mid) 5-emission 11-ngram PointerV2 (100% unseen-repo calibration on 96 docs) + Zero-Stale Last-SwiGLU + 3TS Spherical LM-Head stateless causal DynEval (chunk=256/512) + rotated-window orphan-copy damping (cat==9, prefix=4096, scale=0.42, ctx_warmup=128) + SWA + 12-arm Bayesian CopyMixture in <=2.5h slot (target_train_wall=8460s)."
+}
