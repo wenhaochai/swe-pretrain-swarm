@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "9c1d4798439f3ac7c1a26b12d11d88a23408d8f5ee79d2cfe7b582d3800a03a1",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "seed": 0,
+  "budget_seconds": 900,
+  "notes": "[B][15m-sub10] Arm C (+Adaptive-Jitter Multi-Window, 1-line diff vs exp08b): SAMPLER_MODE=tmsars, WIN_MODE=adaptive_jitter (ctx_warmup=4096). Isolates golden-ratio jittered multi-window coverage cutting sub10 passes ~32% (14.4->10.3 total, 16K 2.1x fewer passes) at matched MAX_STEPS=2500. Builds-on: sr-43/exp08b-sub10-tmsars. Claim: #0c937d7."
+}
