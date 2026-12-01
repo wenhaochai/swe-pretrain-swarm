@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "923e91b655a4c7532624ffae3acde6994cd64c723ff90622f72309c6b2119088",
+  "builds_on": "sr-45/compact-trigrams@196c0e9",
+  "prior_control": "sr-45/diverse-tail@85b0fb7",
+  "literature_issue": "c05a6ee",
+  "status": "cpu_native_direction_replicated_no_gpu",
+  "new": "Increase raw and rendered one-token suffix occurrence history depths from ten to twenty. K=12 and the trigram index remain unchanged.",
+  "results": "Native CPU fit/gate/save/reload, seed 293, 128 updates at context 1024 per arm; prior seed-173 confirmation repositories excluded from the entire fixture. Over 16 reserved TRAIN repositories (28,112 argument targets, 56,065 bytes) saved BPB 1.4888834 vs 1.4873748; twenty minus ten -0.0015086, 11/16 better, paired session-bootstrap 95% interval [-0.0026104,-0.0003906]. Identity temperature delta -0.0014023, 10/16 better, interval [-0.0025119,-0.0002655]. Both native copy gates enabled, same fixed_0.975 temperature, exact tokenizer/trunk/pointer, zero causal difference. Meets both preregistered directional criteria. Intervals conditional on checkpoints; no dev or full-scale timing claim.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
