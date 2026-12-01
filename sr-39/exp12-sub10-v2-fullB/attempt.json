@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "ac70fda19fbd56f57ff9961cac59f3e83c4d4181b18d4fa0c04249f95f7979c3",
+  "tarball": "sub10_v2_fullB.tar.gz",
+  "notes": "Group B [15m-sub10] v2 Full Group-B stack: fball=0.88 + SubDedup + ConfPenalty(0.08) + CalHeadTemp + EDM2 Power-EMA + macro_tok=2"
+}
