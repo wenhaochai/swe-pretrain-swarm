@@ -2187,10 +2187,11 @@ class _M:
             if use_ptr:
                 pos_c = call_positions(ids_r_1d, self._ptr_en, self._ptr_ex, self.eot_id)
                 if pos_c.numel() > 0:
-                    state = self.pointer.prepare(ids_r_1d, h_for_ptr, self._sids)
-                    for k0 in range(0, int(pos_c.numel()), 128):
-                        p_sl = pos_c[k0:k0 + 128]
-                        out_r[p_sl] = self.pointer(ids_r_1d, h_for_ptr, p_sl, out_r[p_sl], state)
+                    with _strict_fp32_mm():
+                        state = self.pointer.prepare(ids_r_1d, h_for_ptr, self._sids)
+                        for k0 in range(0, int(pos_c.numel()), 128):
+                            p_sl = pos_c[k0:k0 + 128]
+                            out_r[p_sl] = self.pointer(ids_r_1d, h_for_ptr, p_sl, out_r[p_sl], state)
 
             if use_bonus:
                 out_r = R.apply_bonus(ids_cpu[r].tolist(), self.tok, out_r, self.bonus)

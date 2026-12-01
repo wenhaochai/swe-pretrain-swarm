@@ -346,6 +346,13 @@ def verify_runner_causality(runner, ctok: M.CopyTikTok, seq_len: int, chunk_hint
     ly = runner.logits(y)[:, :cut]
     lx2 = runner.logits(x)[:, :cut]
     worst = max(float((lx - ly).abs().max().item()), float((lx - lx2).abs().max().item()))
+    # Also test truncated-prefix cuts (both < chunk and > chunk) matching official nanotb.score causal_check
+    cut_short = min(cut - 1, max(32, c_sz // 2 - 7))
+    if cut_short >= 16:
+        ls = runner.logits(x[:, :cut_short])
+        worst = max(worst, float((lx[:, :cut_short] - ls).abs().max().item()))
+    lt = runner.logits(x[:, :cut])
+    worst = max(worst, float((lx - lt).abs().max().item()))
 
     if real_ids_1d is not None and len(real_ids_1d) >= 128:
         T_r = min(int(seq_len), 8192, len(real_ids_1d))
@@ -1251,7 +1258,7 @@ def train_one_member(
         if rank == 0:
             print(f"[{m_name} dyn-cal] {dyn_info}", flush=True)
 
-    # D. Wolpert 2-Stage OOS SessionPointerV2 (Stage 1: train docs; Stage 2: ptr_oos_docs; Gate: cal_docs)
+    # D. Wolpert 2-Stage OOS SessionPointerV2 (Stage 1: train docs + early stop; Stage 2: post-DynEval ptr_oos_docs; Gate: post-DynEval cal_docs)
     ptr_mod = None
     ptr_info = {"enabled": False, "status": "disabled"}
     if bool(args.fit_pointer):
@@ -1263,6 +1270,8 @@ def train_one_member(
             out=m_dir,
             exclude_all=holdout_all_set,
             ptr_unseen_docs=ptr_oos_docs,
+            dyn_cfg=dyn_cfg,
+            head_fisher=head_fisher,
             n_train_docs=int(args.pointer_train_docs),
             smoke_mode=smoke_mode,
         )

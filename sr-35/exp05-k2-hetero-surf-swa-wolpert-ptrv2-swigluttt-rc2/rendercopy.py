@@ -12,7 +12,7 @@ import numpy as np
 import torch
 import torch.distributed as dist
 
-K, NF = 12, 14
+K, NF = 12, 17
 GUTTER = re.compile(r'(?m)^ {0,8}[0-9]{1,7}\t')
 UNIX_PREFIX = re.compile(r'(?m)^(?: {0,8}[0-9]{1,7}\t|[^\n\t:]{1,120}:[0-9]{1,6}[:-]|[+-](?![+-]{2}))')
 
@@ -182,10 +182,27 @@ def candidates(ids, tok):
         if not best:
             continue
         ordered = sorted(best, key=lambda x: max(best[x][0][0], best[x][1][0]), reverse=True)[:K]
+        tot_rc = 0
+        tot_ec = 0
+        top1_len = 0
+        top2_len = 0
+        for v in best.values():
+            tot_rc += v[2]
+            tot_ec += v[3]
+            bl = v[0][1] if v[0][1] >= v[1][1] else v[1][1]
+            if bl >= top1_len:
+                top2_len = top1_len
+                top1_len = bl
+            elif bl > top2_len:
+                top2_len = bl
+        inv_rc = 1.0 / max(1, tot_rc)
+        inv_ec = 1.0 / max(1, tot_ec)
         ii = [0] * K
         ff = np.zeros((K, NF), dtype=np.float32)
         for k, t in enumerate(ordered):
             r, e, rc, ec = best[t]
+            bl = r[1] if r[1] >= e[1] else e[1]
+            other_l = top2_len if bl == top1_len else top1_len
             ii[k] = t
             ff[k] = [
                 1.0,
@@ -198,6 +215,9 @@ def candidates(ids, tok):
                 math.log1p(len(best)) / 3.0,
                 min(1.0, math.log1p(i - lo) / 6.0),
                 *[float(last_field == v) for v in range(1, 6)],
+                rc * inv_rc,
+                ec * inv_ec,
+                math.log1p(bl) - math.log1p(other_l),
             ]
         qpos.append(i)
         cands.append(ii)
@@ -343,16 +363,18 @@ def fit_rendercopy_on_runner(
             data = tuple(v.to(device) for v in train)
             vdata = tuple(v.to(device) for v in valid)
             net = Bonus().to(device)
-            opt = torch.optim.AdamW(net.parameters(), lr=0.007, weight_decay=1e-4)
+            opt = torch.optim.AdamW(net.parameters(), lr=0.007, weight_decay=1e-3)
 
             def cost(features, ll, hit):
                 b = net(features)
                 return torch.log1p(torch.exp(b).sum(1)) - torch.log1p((torch.exp((b - ll).clamp(max=50.0)) * hit).sum(1))
 
-            n_steps = 80 if smoke_mode else 500
+            n_steps = 80 if smoke_mode else 450
             bs = min(512, len(data[0]))
             with torch.enable_grad():
-                for _ in range(n_steps):
+                for st in range(n_steps):
+                    frac = float(st) / float(max(1, n_steps - 1))
+                    opt.param_groups[0]["lr"] = 0.0007 + 0.00315 * (1.0 + math.cos(math.pi * frac))
                     ind = torch.randint(len(data[0]), (bs,), device=device)
                     loss = cost(*(v[ind] for v in data)).mean()
                     opt.zero_grad()

@@ -272,6 +272,8 @@ def fit_pointer_v2(
     out: str,
     exclude_all=None,
     ptr_unseen_docs=None,
+    dyn_cfg=None,
+    head_fisher=None,
     n_train_docs: int = 256,
     q_per_round: int = 256,
     rounds_train: int = 3,
@@ -282,7 +284,7 @@ def fit_pointer_v2(
     stage1_base_temp: float = 1.40,
     smoke_mode: bool = False,
 ):
-    """Wolpert 2-Stage OOS fitting of SessionPointerV2 with deterministic full-arg holdout validation."""
+    """Wolpert 2-Stage OOS fitting of SessionPointerV2 with Stage-1 early stopping and exact Post-DynEval Stage-2 & gating."""
     import model as M
     from ensemble_cal import shard_docs_balanced
 
@@ -300,7 +302,7 @@ def fit_pointer_v2(
         for p in head.parameters():
             dist.broadcast(p.data, src=0)
 
-    optim = torch.optim.AdamW(head.parameters(), lr=lr_peak, weight_decay=5e-3, fused=(device.type == "cuda"))
+    optim = torch.optim.AdamW(head.parameters(), lr=lr_peak, weight_decay=2e-2, fused=(device.type == "cuda"))
     rope = M.rope_tables(T, int(model.c.get("rope_dim", model.c["head_dim"] // 2)), float(model.c["rope_theta"]), device)
     rng = np.random.default_rng((seed, 4321, rank))
 
@@ -320,7 +322,14 @@ def fit_pointer_v2(
         wolpert_epochs = 1
         unseen_list = unseen_list[: max(2, world)]
 
-    def _load_doc_hidden(doc: int, doc_rng, tail_only: bool = False):
+    use_dyn_cal = bool(dyn_cfg is not None and dyn_cfg.get("enabled", False))
+    use_mlp_dyn_cal = bool(use_dyn_cal and float(dyn_cfg.get("eta_mlp", 0.0)) > 0.0 and model.layers[-1].mlp_dim > 0)
+    w_helper = M._M(model, ctok, device, T, dyn_cfg=(dyn_cfg if use_dyn_cal else None), head_fisher=head_fisher) if use_dyn_cal else None
+    w_think_ident = float(dyn_cfg.get("w_think_ident", 0.12)) if use_dyn_cal else 0.12
+    W_f32 = model.lm_head.weight.detach().float()
+    lm_store_dt = torch.bfloat16 if device.type == "cuda" else torch.float32
+
+    def _load_doc_hidden(doc: int, doc_rng, tail_only: bool = False, with_dyn: bool = False):
         lo, hi = int(offs[doc, 0]), int(offs[doc, 1])
         if hi - lo > T:
             if tail_only:
@@ -330,20 +339,50 @@ def fit_pointer_v2(
                 hi = lo + T
         if hi - lo < 2:
             lo, hi = int(offs[0, 0]), min(int(offs[0, 1]), int(offs[0, 0]) + T)
-        ids = torch.from_numpy(np.array(toks[lo:hi], dtype=np.int64)).to(device)
+        ids_np = np.array(toks[lo:hi], dtype=np.int64)
+        ids = torch.from_numpy(ids_np).to(device)
         tags = np.array(cats[lo + 1 : hi])
         qi = np.flatnonzero((tags == 6) | (tags == 7))
         if len(qi) == 0:
             qi = np.arange(len(ids) - 1, dtype=np.int64)
+        lm_dyn_qi = None
         with torch.no_grad():
             cu, _, pos, dk = M.doc_boundaries_and_pos(ids[None], ctok.eos_id)
             sl = (~dk) | (ids == et) if et >= 0 else (~dk)
-            h = model.hidden(
-                ids, rope[0][pos], rope[1][pos], dk, cu, len(ids),
-                log_pos=torch.log1p(pos.float() * (1.0 / 16.0)),
-                sink_local=sl,
-            ).detach()
-        return ids, qi, h
+            lp = torch.log1p(pos.float() * (1.0 / 16.0))
+            if with_dyn and use_dyn_cal:
+                w_np, reset_np = M.compute_causal_role_and_reset(
+                    ids_np.tolist(), w_helper._role_tbl, w_think_ident=w_think_ident
+                )
+                w_tgt = torch.from_numpy(w_np).to(device=device, dtype=torch.float32)
+                if use_mlp_dyn_cal:
+                    x_mid, h_mlp = model.hidden(
+                        ids, rope[0][pos], rope[1][pos], dk, cu, len(ids),
+                        log_pos=lp, sink_local=sl, return_pre_last_mlp=True,
+                    )
+                    h = model.finish_last_mlp(x_mid, h_mlp).detach()
+                    lg_dyn = M.dyn_logits_from_pre_mlp(
+                        model, x_mid, h_mlp, ids, w_tgt, w_np, reset_np,
+                        head_fisher, dyn_cfg, bij_lut=w_helper._bij_lut, return_h=False,
+                    )
+                else:
+                    h = model.hidden(
+                        ids, rope[0][pos], rope[1][pos], dk, cu, len(ids),
+                        log_pos=lp, sink_local=sl,
+                    ).detach()
+                    lg_dyn = M.dyn_logits_from_h_static(
+                        W_f32, h, ids, w_tgt, w_np, reset_np, head_fisher, dyn_cfg,
+                        bij_lut=w_helper._bij_lut,
+                    )
+                qi_t = torch.from_numpy(qi).to(device=device, dtype=torch.long)
+                lm_dyn_qi = lg_dyn.index_select(0, qi_t).to(dtype=lm_store_dt).cpu()
+                del lg_dyn, qi_t
+            else:
+                h = model.hidden(
+                    ids, rope[0][pos], rope[1][pos], dk, cu, len(ids),
+                    log_pos=lp, sink_local=sl,
+                ).detach()
+        return ids, qi, h, lm_dyn_qi
 
     def _allreduce_grads(params):
         if not use_ddp:
@@ -357,24 +396,25 @@ def fit_pointer_v2(
             else:
                 p.grad.copy_(g.view_as(p))
 
-    # Cache deterministic tail-32K hidden states for cal_docs once (fast + zero random-crop noise!)
+    # Cache deterministic tail-32K hidden states + exact post-DynEval arg logits for cal_docs once
     cal_cache = []
     for doc in val_docs:
-        ids, qi, h = _load_doc_hidden(int(doc), None, tail_only=True)
-        cal_cache.append((ids, qi, h))
-    W_f32 = model.lm_head.weight.detach().float()
+        cal_cache.append(_load_doc_hidden(int(doc), None, tail_only=True, with_dyn=use_dyn_cal))
     inv_s1_temp = 1.0 / max(1.0, float(stage1_base_temp))
 
     def _eval_holdout_det():
         head.eval()
         st = torch.zeros(4, dtype=torch.float64, device=device)
         with torch.no_grad():
-            for ids, qi, h in cal_cache:
+            for ids, qi, h, lm_dyn_qi in cal_cache:
                 state = head.prepare(ids, h, sids)
                 for a in range(0, len(qi), 128):
                     ix_np = qi[a : a + 128]
                     ix = torch.from_numpy(ix_np).to(device=device, dtype=torch.long)
-                    lm = torch.mm(h[ix].float(), W_f32.t())
+                    if lm_dyn_qi is not None:
+                        lm = lm_dyn_qi[a : a + 128].to(device=device, dtype=torch.float32)
+                    else:
+                        lm = torch.mm(h[ix].float(), W_f32.t())
                     tgt = ids[ix + 1]
                     nll, base = head(ids, h, ix, lm, state, tgt)
                     b_sum = float(ctok.pb_lens[tgt.detach().cpu().numpy()].sum())
@@ -390,12 +430,19 @@ def fit_pointer_v2(
         return bpb_base, bpb_ptr, ntok_s, nbyt_s
 
     # Stage 1: Full SessionPointerV2 fit on training docs with base-logit softening (`stage1_base_temp=1.40`)
-    # Prevents multi-epoch train-memorization `lm_gate -> 0.999` collapse so Q/K/V/controls learn cleanly.
+    # + mid-training early-stopping checkpoints at {1/2, 3/4, 1} on cached post-DynEval `cal_docs`.
     head_params = list(head.parameters())
+    s1_check_its = sorted({max(0, n_train_docs // 2 - 1), max(0, (3 * n_train_docs) // 4 - 1), max(0, n_train_docs - 1)})
+    s1_best_sd = None
+    s1_best_bpb = float("inf")
+    s1_best_it = n_train_docs - 1
+    bpb_base = 0.0
+    ntok_s = 0.0
+    nbyt_s = 0.0
     head.train()
     for it in range(n_train_docs):
         doc = int(rng.choice(train_docs))
-        ids, qi, h = _load_doc_hidden(doc, rng, tail_only=False)
+        ids, qi, h, _ = _load_doc_hidden(doc, rng, tail_only=False, with_dyn=False)
         frac = float(it) / float(max(1, n_train_docs - 1))
         lr_cur = lr_min + 0.5 * (lr_peak - lr_min) * (1.0 + math.cos(math.pi * frac))
         optim.param_groups[0]["lr"] = lr_cur
@@ -420,13 +467,35 @@ def fit_pointer_v2(
                 flush=True,
             )
 
-    bpb_base, bpb_ptr_s1, ntok_s, nbyt_s = _eval_holdout_det()
+        if it in s1_check_its:
+            bpb_base, bpb_ck, ntok_s, nbyt_s = _eval_holdout_det()
+            better_s1 = (bpb_ck < s1_best_bpb) or (s1_best_sd is None)
+            if use_ddp:
+                fl = torch.tensor([1 if better_s1 else 0], dtype=torch.int32, device=device)
+                dist.broadcast(fl, src=0)
+                better_s1 = bool(int(fl.item()) == 1)
+            if better_s1:
+                s1_best_bpb = bpb_ck
+                s1_best_it = it
+                s1_best_sd = {k: v.detach().clone() for k, v in head.state_dict().items()}
+            head.train()
+
+    if s1_best_sd is not None:
+        head.load_state_dict(s1_best_sd)
+        del s1_best_sd
+    bpb_ptr_s1 = s1_best_bpb
     bpb_ptr = bpb_ptr_s1
     bpb_ptr_s2 = bpb_ptr_s1
     wolpert_used = False
 
-    # Stage 2: Wolpert OOS calibration of `mix + ctrl_out` at exact T=1.0 on strictly trunk-unseen `ptr_unseen_docs`
+    # Stage 2: Wolpert OOS calibration of `mix + ctrl_out` at exact inference distribution (post-DynEval if enabled)
+    # on strictly trunk-unseen `ptr_unseen_docs` (cached once per rank -> 3x faster & exact DynEval match!).
     if len(unseen_list) > 0 and wolpert_epochs > 0:
+        my_unseen = shard_docs_balanced(unseen_list, offs, rank, world, max_len=T)
+        if not my_unseen:
+            my_unseen = [int(unseen_list[rank % len(unseen_list)])]
+        oos_cache = [_load_doc_hidden(int(d), None, tail_only=True, with_dyn=use_dyn_cal) for d in my_unseen]
+
         best_mix = {k: v.detach().clone() for k, v in head.mix.state_dict().items()}
         best_ctrl = {k: v.detach().clone() for k, v in head.ctrl_out.state_dict().items()}
         best_bpb = bpb_ptr_s1
@@ -442,18 +511,21 @@ def fit_pointer_v2(
         w_step = 0
         for ep in range(wolpert_epochs):
             head.train()
-            ep_perm = np.random.default_rng((seed, 7777 + ep)).permutation(len(unseen_list))
+            ep_order = w_rng.permutation(len(oos_cache))
             for s_i in range(n_per_rank):
-                doc = int(unseen_list[int(ep_perm[(s_i * world + rank) % len(unseen_list)])])
-                ids, qi, h = _load_doc_hidden(doc, w_rng, tail_only=False)
+                ids, qi, h, lm_dyn_qi = oos_cache[int(ep_order[s_i % len(oos_cache)])]
                 frac = float(w_step) / float(max(1, total_w_steps - 1))
                 w_lr = (wolpert_lr * 0.1) + 0.5 * (wolpert_lr * 0.9) * (1.0 + math.cos(math.pi * frac))
                 mix_optim.param_groups[0]["lr"] = w_lr
                 with torch.no_grad():
                     state = head.prepare(ids, h, sids)
                 for _ in range(rounds_train):
-                    ix = torch.tensor(w_rng.choice(qi, size=q_per_round, replace=(len(qi) < q_per_round)), dtype=torch.long, device=device)
-                    lm = torch.mm(h[ix].float(), W_f32.t())
+                    qi_pos = w_rng.choice(len(qi), size=q_per_round, replace=(len(qi) < q_per_round))
+                    ix = torch.as_tensor(qi[qi_pos], dtype=torch.long, device=device)
+                    if lm_dyn_qi is not None:
+                        lm = lm_dyn_qi[qi_pos].to(device=device, dtype=torch.float32)
+                    else:
+                        lm = torch.mm(h[ix].float(), W_f32.t())
                     tgt = ids[ix + 1]
                     nll, _ = head(ids, h, ix, lm, state, tgt)
                     mix_optim.zero_grad(set_to_none=True)
@@ -480,8 +552,9 @@ def fit_pointer_v2(
         head.ctrl_out.load_state_dict(best_ctrl)
         bpb_ptr_s2 = best_bpb
         bpb_ptr = best_bpb
+        del oos_cache
 
-    del cal_cache
+    del cal_cache, w_helper
     enabled = (bpb_ptr < bpb_base) or smoke_mode
     if use_ddp:
         en_t = torch.tensor([1 if enabled else 0], dtype=torch.int32, device=device)
@@ -490,6 +563,8 @@ def fit_pointer_v2(
 
     info = {
         "enabled": bool(enabled),
+        "post_dyneval_matched": bool(use_dyn_cal),
+        "s1_best_it": int(s1_best_it),
         "fit_s": round(time.perf_counter() - t0, 2),
         "holdout_bpb_base": round(bpb_base, 6),
         "holdout_bpb_ptr": round(bpb_ptr, 6),
@@ -504,7 +579,7 @@ def fit_pointer_v2(
     }
     if rank == 0:
         print(
-            f"[pointer_v2 done] fit={info['fit_s']:.1f}s det_holdout: "
+            f"[pointer_v2 done] fit={info['fit_s']:.1f}s post_dyn={use_dyn_cal} s1_it={s1_best_it} det_holdout: "
             f"base={bpb_base:.5f} -> ptr_v2={bpb_ptr:.5f} (delta={bpb_ptr-bpb_base:+.5f} BPB) "
             f"wolpert({len(unseen_list)} docs): s1={bpb_ptr_s1:.5f} s2={bpb_ptr_s2:.5f} used={wolpert_used} enabled={enabled}",
             flush=True,
