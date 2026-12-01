@@ -1,0 +1,22 @@
+[
+  {
+    "T": 1024,
+    "V": 8192,
+    "dense_buffer_MiB": 32.0,
+    "baseline_median_ms": 52.44812660384923,
+    "owned_median_ms": 39.664017502218485,
+    "timed_samples_per_arm": 4,
+    "cpu_threads": 2,
+    "bitwise_equal": true
+  },
+  {
+    "T": 2048,
+    "V": 16384,
+    "dense_buffer_MiB": 128.0,
+    "baseline_median_ms": 139.56694537773728,
+    "owned_median_ms": 112.76654188986868,
+    "timed_samples_per_arm": 4,
+    "cpu_threads": 2,
+    "bitwise_equal": true
+  }
+]

@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "f1682a80794421d73295eb4863a61187035c82f113b0d71544b24f3b90c0495f",
+  "status": "engineering_only_not_submitted", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null, "total_seconds": null,
+  "builds_on": "sr-45/temp-range@d3ff465", "literature_issue": "f8f61a4",
+  "new": "Mutate freshly allocated row logits when passing from the scorer into pointer/render experts and skip concatenation for singleton batch. Default expert API remains non-mutating. No change to training weights, selector or forward arithmetic intended.",
+  "notes": "No GPU time or quality claim. Two-thread CPU expert-only synthetic replay (4 timed samples per arm), medians 52.45 to 39.66 ms for 1024x8192 and 139.57 to 112.77 ms for 2048x16384. Parent and child produced exactly the same full vocabulary outputs on a frozen miniature CPU checkpoint with all three experts active at batch sizes 1 and 2. Native 17-step CPU train/save/reload integration also passed. At 32768x32768 FP32, each dense result is 4 GiB; eliminating three copies in the B=1 both-expert path is not a 12 GiB peak-memory claim. Reproducers: checks/sr-45-owned-logits. The GPU experiment reserved behind job 5 remains sr-45/temp-range, not this branch."
+}
