@@ -13,9 +13,11 @@ import torch
 import torch.distributed as dist
 
 K, NF = 12, 17
-T1_MAXLEN = 10
+T1_MAXLEN = 16
 GUTTER = re.compile(r'(?m)^ {0,8}[0-9]{1,7}\t')
-UNIX_PREFIX = re.compile(r'(?m)^(?: {0,8}[0-9]{1,7}\t|[^\n\t:]{1,120}:[0-9]{1,6}[:-]|[+-](?![+-]{2}))')
+GREP_GUTTER = re.compile(r'(?m)^(?: {0,8}[0-9]{1,7}\t|[^\n\t:]{1,120}:[0-9]{1,6}[:-])')
+DIFF_HUNK = re.compile(r'(?m)^@@ -[0-9]')
+DIFF_LINE = re.compile(r'(?m)^[+-](?![+-]{2})')
 _LOG1P_LUT = tuple(math.log1p(i) for i in range(65537))
 _LOG1P_MAX = len(_LOG1P_LUT) - 1
 
@@ -51,36 +53,50 @@ def candidates(ids, tok):
         min_j = doc_start if seqno == 0 else 0
         if j <= min_j:
             return
+        entry = (seqno << 24) | j
         k1 = s[j - 1]
         q = t1.get(k1)
         if q is None:
-            q = t1[k1] = _deque(maxlen=T1_MAXLEN)
-        q.append((seqno, j))
+            t1[k1] = entry
+        elif type(q) is int:
+            t1[k1] = _deque((q, entry), maxlen=T1_MAXLEN)
+        else:
+            q.append(entry)
         if j >= min_j + 2:
             p1 = s[j - 2]
             k2 = (p1 << 20) | k1
             q = t2.get(k2)
             if q is None:
-                q = t2[k2] = _deque(maxlen=12)
-            q.append((seqno, j))
+                t2[k2] = entry
+            elif type(q) is int:
+                t2[k2] = _deque((q, entry), maxlen=12)
+            else:
+                q.append(entry)
             if j >= min_j + 3:
                 k3 = (((s[j - 3] << 20) | p1) << 20) | k1
                 q = t3.get(k3)
                 if q is None:
-                    q = t3[k3] = _deque(maxlen=30)
-                q.append((seqno, j))
+                    t3[k3] = entry
+                elif type(q) is int:
+                    t3[k3] = _deque((q, entry), maxlen=30)
+                else:
+                    q.append(entry)
 
     def render(lo, hi):
         if hi <= lo:
             return
         text = tok.decode(raw[lo:hi])
         stripped = GUTTER.sub('', text)
-        unix_stripped = UNIX_PREFIX.sub('', text)
+        grep_stripped = GREP_GUTTER.sub('', text)
         views = [text]
         if stripped != text:
             views.append(stripped)
-        if unix_stripped != text and unix_stripped != stripped:
-            views.append(unix_stripped)
+        if grep_stripped != text and grep_stripped != stripped:
+            views.append(grep_stripped)
+        if DIFF_HUNK.search(text):
+            diff_stripped = DIFF_LINE.sub('', grep_stripped)
+            if diff_stripped != grep_stripped and diff_stripped not in views:
+                views.append(diff_stripped)
         for s in views:
             z = json.dumps(s, ensure_ascii=False)[1:-1]
             if z == text:
@@ -174,15 +190,19 @@ def candidates(ids, tok):
         for role, (t1, t2, t3) in enumerate(tables):
             seen = set()
             for q in (
-                t3.get(qk3, ()) if has_3 else (),
-                t2.get(qk2, ()) if has_2 else (),
-                t1.get(tid, ()),
+                t3.get(qk3) if has_3 else None,
+                t2.get(qk2) if has_2 else None,
+                t1.get(tid),
             ):
-                for no, j in reversed(q):
-                    pair = (no, j)
-                    if pair in seen:
+                if q is None:
+                    continue
+                it = (q,) if type(q) is int else reversed(q)
+                for packed in it:
+                    if packed in seen:
                         continue
-                    seen.add(pair)
+                    seen.add(packed)
+                    no = packed >> 24
+                    j = packed & 0xFFFFFF
                     s = streams[no]
                     n = 1
                     min_j = doc_start if no == 0 else 0
