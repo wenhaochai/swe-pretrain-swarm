@@ -112,18 +112,18 @@ def parse():
     ap.add_argument("--orphan_prefix", type=int, default=1024)
     ap.add_argument("--orphan_scale", type=float, default=0.40)
 
-    # 10-category role weights (tool_args dominant + non-target annealing)
-    ap.add_argument("--w_tool", type=float, default=0.05)
+    # 10-category role weights (multi-epoch context-loss regularization per sr-69/exp03 a4: -0.0170 BPB)
+    ap.add_argument("--w_tool", type=float, default=0.30)
     ap.add_argument("--w_sys", type=float, default=0.04)
-    ap.add_argument("--w_user", type=float, default=0.25)
-    ap.add_argument("--w_think", type=float, default=0.18)
-    ap.add_argument("--w_reply", type=float, default=0.45)
+    ap.add_argument("--w_user", type=float, default=0.48)
+    ap.add_argument("--w_think", type=float, default=0.45)
+    ap.add_argument("--w_reply", type=float, default=0.50)
     ap.add_argument("--w_tc_shell", type=float, default=0.75)
     ap.add_argument("--w_args", type=float, default=1.0)
     ap.add_argument("--w_args_copy", type=float, default=1.0)
-    ap.add_argument("--w_copy_src", type=float, default=0.25)
+    ap.add_argument("--w_copy_src", type=float, default=0.45)
     ap.add_argument("--anneal_start", type=float, default=0.65)
-    ap.add_argument("--anneal_min", type=float, default=0.28)
+    ap.add_argument("--anneal_min", type=float, default=0.70)
 
     # Lexical fold-away FullRankSurfaceEmb + annealed head dropout
     ap.add_argument("--use_surface_emb", type=int, default=1)
@@ -917,7 +917,7 @@ def main():
             stage_steps += 1
             lr_m, af, cd_prog = clock_wsd_schedule(
                 step, t_frac, peak_lr, args.warmup_steps, args.wsd_decay,
-                args.min_lr_frac, args.anneal_start, args.anneal_min, wsd_mode=args.wsd_mode,
+                args.min_lr_frac, args.anneal_start, anneal_min, wsd_mode=args.wsd_mode,
             )
             lr_a = peak_alr * (lr_m / max(1e-12, peak_lr))
             beta2_cur = 0.98 + (float(args.beta2_cd) - 0.98) * cd_prog
