@@ -656,5 +656,40 @@
     },
     "intervening_predictions": 229,
     "hidden": 32
+  },
+  "tail_cast": {
+    "scope": "Synthetic CPU CE-only, N2047/D64/V8192. Unique forward saved storage excluding inputs; not total memory or full-step speed. Loss, dH and dW exact.",
+    "rows": [
+      {
+        "arm": "parent",
+        "saved_noninput_bytes": 0,
+        "seconds": 2.3351914020004187
+      },
+      {
+        "arm": "tail",
+        "saved_noninput_bytes": 41926656,
+        "seconds": 0.6656109800005652
+      },
+      {
+        "arm": "tail_edge",
+        "saved_noninput_bytes": 34586624,
+        "seconds": 0.5912877410009969
+      },
+      {
+        "arm": "tail_edge",
+        "saved_noninput_bytes": 34586624,
+        "seconds": 0.5355758130008326
+      },
+      {
+        "arm": "tail",
+        "saved_noninput_bytes": 41926656,
+        "seconds": 0.523289279999517
+      },
+      {
+        "arm": "parent",
+        "saved_noninput_bytes": 0,
+        "seconds": 0.5863809589991433
+      }
+    ]
   }
 }
