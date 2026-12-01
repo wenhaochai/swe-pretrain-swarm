@@ -3,5 +3,6 @@
   "dev_bpb": null,
   "status": "staged",
   "setup": "[B][15m-sub10]",
-  "notes": "Pure-static Inkling-2 wide12_d1280 K=1 sub10 baseline (beta_conf=0.0, bpe_unmerge_p=0.0, fball=1.0)"
+  "notes": "Pure-static Inkling-2 wide12_d1280 K=1 sub10 baseline (beta_conf=0.0, bpe_unmerge_p=0.0, fball=1.0)",
+  "archive_sha256": "bfd96c90459578721ea67032e18169e0d0dbe1adfb58e013985beb3922654317"
 }
