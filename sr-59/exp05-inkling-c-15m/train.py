@@ -107,7 +107,7 @@ def parse():
     ap.add_argument("--tok_fit_max_mb", type=float, default=76.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--pre_cuda_workers", type=int, default=64)
-    ap.add_argument("--retok_max_s", type=float, default=45.0)
+    ap.add_argument("--retok_max_s", type=float, default=75.0)
     ap.add_argument("--retok_max_docs", type=int, default=0)
     ap.add_argument("--meta_timeout_s", type=float, default=240.0)
     ap.add_argument("--holdout_docs", type=int, default=32)
@@ -162,7 +162,7 @@ def parse():
 
     # Budget, SWA, diagnostics, compile
     ap.add_argument("--budget_s", type=float, default=0.0)
-    ap.add_argument("--scoring_margin_s", type=float, default=95.0)
+    ap.add_argument("--scoring_margin_s", type=float, default=130.0)
     ap.add_argument("--swa_snaps", type=int, default=10)
     ap.add_argument("--swa_start_frac", type=float, default=0.80)
     ap.add_argument("--probe_every_frac", type=float, default=0.25)
@@ -604,9 +604,9 @@ def main():
     # Auto-scale scoring margin cleanly when not overridden
     margin_s = float(args.scoring_margin_s)
     if total_budget_s <= 950.0:
-        margin_s = min(margin_s, max(95.0, 0.14 * total_budget_s))
+        margin_s = max(margin_s, 130.0)
     elif total_budget_s >= 10000.0:
-        margin_s = max(margin_s, 220.0)
+        margin_s = max(margin_s, 360.0)
     train_wall_cap_s = max(30.0, total_budget_s - margin_s)
 
     # 3. Build Inkling2Mini model + optional compile-away SurfaceEmbedding + detached MTP-2 head
