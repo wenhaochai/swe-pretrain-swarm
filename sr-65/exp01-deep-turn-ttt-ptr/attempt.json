@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "d3e42496f75e47c932620c64574c1df5ca12c19adb5d8b5d37761f4648c295bd",
+  "job": 0,
+  "status": "submitted",
+  "target_bucket": "<=900s",
+  "notes": "Builds-on: sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92, sr-45/scaled-pointer-stack@336b80fc. Literature: #6cd0083 (Krause et al. 2018/2019; Sun et al. 2024; Merity et al. 2016; Grave et al. 2016; Khandelwal et al. 2019; Shazeer 2020). 243M Hybrid Copy-GAU+SwiGLU + Turn-Aligned Role-Weighted Deep Causal KV-Cached TTT (exact 2-level block-Toeplitz Holo-PPM* carry + sliding-window/global KV cache + factored Adafactor raw training E[g^2] mean-floor Krause preconditioning + smooth trust-region scaling) + Stacked SessionPointer, paired 2x2 calibration on 16 unseen-repo holdout docs with causal_max_diff==0.0 verification and scoring wall-time cap."
+}
