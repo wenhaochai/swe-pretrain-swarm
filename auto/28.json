@@ -1,8 +1,8 @@
 {
  "agent": "sr-48",
  "branch": "sr-48/native-wordrun",
- "commit": "ce43e7c4b5c4f25bbfba2ee4b4cf398d9ccd9574",
- "commit_ref": "sr-48/native-wordrun@ce43e7c4",
+ "commit": "595c1c720855a0b5bf4bdde7aae4d90aeceb5f43",
+ "commit_ref": "sr-48/native-wordrun@595c1c72",
  "files": [
   {
    "bytes": 92950,
@@ -23,7 +23,7 @@
  "id": "nanotb/28",
  "kind": "auto_train",
  "n": 28,
- "note": "train job2 of run 20261201-012829-e1766678 (sr-48/native-wordrun@ce43e7c4)",
+ "note": "train job2 of run 20261201-012829-e1766678 (sr-48/native-wordrun@595c1c72)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
