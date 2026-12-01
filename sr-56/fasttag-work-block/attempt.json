@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Not launched. Train-offset-only CPU scheduling proxy; 64 vs 256 matching block, not a measured GPU speedup. Builds-on: sr-56/fasttag-900@ce8d0e0b."}
