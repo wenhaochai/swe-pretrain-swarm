@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "3af0e0435bf7ca50a3bc2e7835143d753c9586fdd15976ef1c6028e61b81bb4e",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "seed": 0,
+  "budget_seconds": 900,
+  "notes": "[B][15m-sub10] Arm A (Control): pure-static 327M trunk (sr37+sr37, zero ptr/copy/TTA), canonical Rule-4 sub10 proxy (sha1(repo_key) ends in '0', 3709 docs / 215 repos / 145.03M src toks, zero-leakage before BPE+retok), MAX_STEPS=2500 (~14.4 passes), 33-doc 100% repo-disjoint holdout (31 res=1, 0 overlap), 4-pt curve + final gap_bpb. Builds-on: sr-37/exp03-scaled-327m-hybrid-stack@db80149a. Claim: #0c937d7."
+}
