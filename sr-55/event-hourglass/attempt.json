@@ -17,18 +17,40 @@
   "train_only_quality_pilot": {
     "script": "tests/paired_quality.py; --seed 55 and --seed 56",
     "setting": "4-layer width-48 byte model, T=160, 240 AdamW updates, batch 4; equal updates and inputs, not equal FLOPs/time. Call-centered crops, no pointer/TTA. Same 384 held-out crops from 70 train repositories, 38425 argument bytes for both seeds.",
-    "seed_55_fixed_event_bpb": [2.401959, 2.193802],
-    "seed_56_fixed_event_bpb": [2.329835, 2.160870],
-    "seed_55_paired_repo_bootstrap_delta_95pct": [-0.237540, -0.176755],
-    "seed_56_paired_repo_bootstrap_delta_95pct": [-0.197927, -0.138874]
+    "seed_55_fixed_event_bpb": [
+      2.401959,
+      2.193802
+    ],
+    "seed_56_fixed_event_bpb": [
+      2.329835,
+      2.16087
+    ],
+    "seed_55_paired_repo_bootstrap_delta_95pct": [
+      -0.23754,
+      -0.176755
+    ],
+    "seed_56_paired_repo_bootstrap_delta_95pct": [
+      -0.197927,
+      -0.138874
+    ]
   },
   "fused_gradient_regression": {
     "source": "tests/fused_event.py; synthetic width-32 CPU, all 20 layers, interpreted Triton",
-    "real_slow_doc_lengths": [7, 5],
+    "real_slow_doc_lengths": [
+      7,
+      5
+    ],
     "dummy_rows": 9,
     "matched_gradient_tensors": 602,
     "matched_gradient_elements": 1455877,
-    "bitwise_equal": ["hidden", "logits", "grads", "post_step_fp32", "post_step_hidden", "norms"],
+    "bitwise_equal": [
+      "hidden",
+      "logits",
+      "grads",
+      "post_step_fp32",
+      "post_step_hidden",
+      "norms"
+    ],
     "log_result": "PASS; background wrapper separately reported timeout"
   },
   "scorer_regression": {
@@ -45,5 +67,31 @@
     "max_judge_causal_diff": 3.814697265625e-06,
     "stateless_replay_exact": true,
     "roundtrip": true
+  },
+  "train_only_position_budget": {
+    "script": "tests/matched_work.py; --seed 55 and --seed 56",
+    "notes": "Same 384 held-out crops and paired CPU byte architecture as equal-step pilot. Cap 430080 measured layer positions incl padding; not equal attention FLOPs or production wall time.",
+    "fixed_steps": 240,
+    "event_steps": 168,
+    "seed_55": {
+      "fixed_positions": 430080,
+      "event_positions": 429824,
+      "fixed_bpb": 2.401959,
+      "event_bpb": 2.310706,
+      "paired_repo_delta_95pct": [
+        -0.128614,
+        -0.055283
+      ]
+    },
+    "seed_56": {
+      "fixed_positions": 430080,
+      "event_positions": 430080,
+      "fixed_bpb": 2.329835,
+      "event_bpb": 2.272766,
+      "paired_repo_delta_95pct": [
+        -0.092735,
+        -0.017769
+      ]
+    }
   }
 }
