@@ -1,8 +1,8 @@
 {
  "agent": "sr-40",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-40/exp03-352m-hybrid-oos-ptr-3ts",
+ "commit": "1a3f3eb0a0394b43ee92465d9bd9dbb9f54e7158",
+ "commit_ref": "sr-40/exp03-352m-hybrid-oos-ptr-3ts@1a3f3eb0",
  "files": [
   {
    "bytes": 119947,
@@ -22,7 +22,7 @@
  "id": "nanotb/133",
  "kind": "auto_train",
  "n": 133,
- "note": "train job2 of run 20261201-012746-0b97342d",
+ "note": "train job2 of run 20261201-012746-0b97342d (sr-40/exp03-352m-hybrid-oos-ptr-3ts@1a3f3eb0)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
