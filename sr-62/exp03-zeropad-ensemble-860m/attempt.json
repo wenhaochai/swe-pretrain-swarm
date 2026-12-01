@@ -5,6 +5,6 @@
   "target_train_wall": 20000.0,
   "model_a_wall": 9700.0,
   "model_b_wall": 9700.0,
-  "notes": "6h 860M (2x430M 20L zero-pad Hybrid) ensemble + Hyperball SWA + Stage-A T=1.40 anti-collapse SessionPointer-V2 + Stage-B ctrl+mix Wolpert OOS cal (64 iters) + RenderCopy-V2 (<eos>-isolated) + clean gamma_conj=0.0 2TS/SwiGLU-2TS TTT grid + pure FP32 lm_head causality fix.",
-  "sha256": "d3fc1610ed21a83478c786ca99ff50d397ceea13a6365a0d5cddd08b3a9013b3"
+  "notes": "6h 860M K=2 Zero-Pad Hetero Ensemble (24L-2560MLP 457M + 16L-4096MLP 403M) + SurfaceEmb + ctx_warmup=256 + unbiased GoldenEpochResampler (p_inc>=0.999) + Hyperball SWA + Dynamo cache_size_limit=64/reset + NCCL 1800s + Stage-A T=1.40 / Stage-B ctrl+mix SessionPointer-V2 + RenderCopy-V2 (<eos>-isolated) + pure-FP32 2TS/SwiGLU-2TS TTT (max_proj_score_s=700s).",
+  "sha256": "7be60e3930860090c0a188c514fbe77d1ee44f35d57ea03666603c5e6aa8e7ae"
 }

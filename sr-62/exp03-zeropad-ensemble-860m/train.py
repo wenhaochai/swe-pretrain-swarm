@@ -129,7 +129,7 @@ def parse():
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--ctx_warmup", type=int, default=256)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.85)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -1382,10 +1382,14 @@ class GoldenEpochResampler:
         for rid in sorted(by_repo.keys()):
             grp = by_repo[rid]
             grp.sort(key=lambda idx: (-float(p_inc[idx]), idx))
-            always_list.append(grp[0])
+            if float(p_inc[grp[0]]) >= 0.999:
+                always_list.append(grp[0])
+                rem = grp[1:]
+            else:
+                rem = grp
             u0 = float(rng.random())
-            if len(grp) > 1:
-                r_idxs = np.asarray(grp[1:], dtype=np.int64)
+            if len(rem) > 0:
+                r_idxs = np.asarray(rem, dtype=np.int64)
                 ps = p_inc[r_idxs].astype(np.float64)
                 cc = np.cumsum(ps)
                 cp = np.empty_like(cc)
@@ -2928,19 +2932,24 @@ def _run_main():
     args = parse()
     use_ddp = "RANK" in os.environ
     if use_ddp:
+        import datetime as _dt
         has_cuda = torch.cuda.is_available()
         if has_cuda:
             local_rank = int(os.environ["LOCAL_RANK"])
             torch.cuda.set_device(local_rank)
             device = torch.device("cuda", local_rank)
-            dist.init_process_group("nccl", device_id=device)
+            dist.init_process_group("nccl", device_id=device, timeout=_dt.timedelta(seconds=1800))
         else:
-            dist.init_process_group("gloo")
+            dist.init_process_group("gloo", timeout=_dt.timedelta(seconds=1800))
             device = torch.device("cpu")
         rank, world = dist.get_rank(), dist.get_world_size()
     else:
         rank, world = 0, 1
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    try:
+        torch._dynamo.config.cache_size_limit = max(64, int(getattr(torch._dynamo.config, "cache_size_limit", 8)))
+    except Exception:
+        pass
 
     retok_tmp_dir = None
     loader = None
@@ -3158,6 +3167,10 @@ def _run_main():
         # Offload Model A to CPU while Model B trains so Model B has 100% clean H100 VRAM!
         model_a.to("cpu")
         head_fisher_a = head_fisher_a.cpu()
+        try:
+            torch._dynamo.reset()
+        except Exception:
+            pass
         if device.type == "cuda":
             torch.cuda.empty_cache()
 

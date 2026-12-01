@@ -612,12 +612,11 @@ def run_last_swiglu_sph_ttt(
 
         keep_static_h = bool(cfg.get("keep_static_h", True))
         if keep_static_h:
-            # Compute unperturbed h_static once so SessionPointer-V2 stays 100% in-distribution with its Wolpert fit
+            # Compute unperturbed h_static once in pure FP32 so SessionPointer-V2 has zero BF16 tile drift across T
             h_out = torch.empty((T, D), dtype=dt, device=dev)
-            W_down_0_dt = W_down_0.to(dt)
             for i0 in range(0, T, 4096):
                 j0 = min(T, i0 + 4096)
-                o0 = torch.mm(z_ffn[i0:j0], W_down_0_dt.t()).float()
+                o0 = torch.mm(z_ffn[i0:j0].float(), W_down_0.t())
                 u0 = o0 * torch.rsqrt(o0.square().mean(dim=-1, keepdim=True) + eps_mlp)
                 x0_f = x_mid[i0:j0].float() + u0 * g_post_mlp
                 u_f0 = x0_f * torch.rsqrt(x0_f.square().mean(dim=-1, keepdim=True) + eps_fin)
