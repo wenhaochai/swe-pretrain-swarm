@@ -6,7 +6,8 @@
   "reached": false,
   "group": "A",
   "setup": "15m",
-  "status": "ready",
+  "status": "queued",
   "seed": 0,
-  "notes": "Claim #2fc674f, prior experiment #e97bb19. Parallel Qwen, runtime-fitted BPE, MTP and SWA; change only rank-1/16 paired directed lexical initialization. Parent sr-52/qwen15-parallel@6e781e6; CPU exact archive, 64-step tiny trainer and held-train roundtrip/offset/prefix/stateless and scoring preflight passed. Archive recipe/ only. Cutoff 600 trainer seconds, not a measured total."
+  "notes": "Claim #2fc674f, prior experiment #e97bb19. Parallel Qwen, runtime-fitted BPE, MTP and SWA; change only rank-1/16 paired directed lexical initialization. Parent sr-52/qwen15-parallel@6e781e6; CPU exact archive, 64-step tiny trainer and held-train roundtrip/offset/prefix/stateless and scoring preflight passed. Archive recipe/ only. Cutoff 600 trainer seconds, not a measured total.",
+  "job": 0
 }
