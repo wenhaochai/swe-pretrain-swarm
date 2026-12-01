@@ -1,0 +1,32 @@
+--- train.py
++++ train.py
+@@ -1736,6 +1736,9 @@
+     return tgt0_2d.reshape(-1), cat_tgt.reshape(-1), valid.reshape(-1)
+ 
+ 
++from slot_targets import fill_targets
++
++
+ class StageLoader:
+     """Event-Synchronized Pre-Pinned Ring-Buffer `StageLoader` (`0` per-step `cudaHostAlloc` / regex tagging)."""
+ 
+@@ -1906,7 +1909,6 @@
+                     ids_2d[j] = ids_1d
+                     cats_2d[j] = cats_1d
+                     elig_2d[j] = elig_1d
+-                tgt_flat, cat_tgt_flat, valid_flat = build_dense_targets(ids_2d, cats_2d, elig_2d, self.eos_id)
+                 cu_np, mx, pos_np, dk_np = M.doc_boundaries_and_pos_np(ids_2d, eos_id=self.eos_id)
+ 
+                 # Pure NumPy writes into pre-pinned CPU slot — ZERO CUDA API calls in bg thread!
+@@ -1916,9 +1918,8 @@
+                 sl["cu"].numpy()[:cu_len] = cu_np
+                 sl["pos"].numpy()[:] = pos_np
+                 sl["dk"].numpy()[:] = dk_np
+-                sl["tgt"].numpy()[:] = tgt_flat
+-                sl["cat"].numpy()[:] = cat_tgt_flat
+-                sl["val"].numpy()[:] = valid_flat
++                fill_targets(ids_2d, cats_2d, elig_2d, self.eos_id,
++                             sl["tgt"].numpy(), sl["cat"].numpy(), sl["val"].numpy())
+ 
+                 item = (slot_idx, cu_len, mx)
+                 while not self._stop_evt.is_set():

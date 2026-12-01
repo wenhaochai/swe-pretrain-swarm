@@ -1,0 +1,1 @@
+{"claim":"ddc2a75","builds_on":"sr-56/fasttag-900@ce8d0e0b","submission_sha256":null,"dev_bpb":null,"job":null,"notes":"Not submitted. Direct slot targets matched 144 complete synthetic CPU batches and improved threaded CPU delivery by 1.035–1.417x across six paired medians. GPU queue stall and step wall unmeasured."}
