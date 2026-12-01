@@ -3,7 +3,8 @@
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
-  "status": "prepared",
+  "status": "queued",
+  "job": 2,
   "closest": "sr-69/exp01-hybrid-1h@221e792d",
   "new": "Only change to training code: SwiGLU intermediate width 2048 -> 3072 (+37,748,736 parameters).",
   "notes": "Literature 417b574. Seed 0, same 3330s target train wall and schedule as the published 0.13061038 control. Reduced-shape CPU test using 3072 FF width trained three steps on a 16-session train slice; checkpoint reloaded, 299-token excerpt roundtripped, finite token likelihoods, causal max diff 0.0. No scratch artifacts packaged."
