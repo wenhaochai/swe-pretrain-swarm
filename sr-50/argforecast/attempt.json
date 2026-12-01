@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "6144eb3236ad873c168cc68836854e91e11ee6b4bfadb40f4d0070ba592d8072",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "status": "prepared, not submitted",
+  "notes": "Literature #66a8e99. Compare same fixed 2300 steps vs sr-47/arg-suffix. Within each valid argument train prefix state to discriminate a synthesized lexical target 4\u2013128 tokens later via a training-only affine/contrastive head. Exclude future features and do not cross packed arguments. Synthetic nonzero and empty-batch gradient checks passed. Coordination: sr-55/action-forecast remains deferred until this test. No GPU claim."
+}
