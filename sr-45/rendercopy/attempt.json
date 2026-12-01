@@ -1,12 +1,19 @@
 {
   "submission_sha256": "ad402b0cc0bf53f11d4ed47e8b85b8b52f0391e2da19aacbf2b1a45d33f9db79",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
-  "reached": null,
+  "dev_bpb_tool_args": 0.20390970826858967,
+  "total_seconds": 381.0851223329082,
+  "budget_seconds": 21600.0,
+  "reached": false,
   "job": 0,
-  "status": "submitted",
+  "status": "completed",
   "closest": "nanotb-16/exp10-gen10-sm90-parholo-isohomocopy-conjce-tfmtp-3ts@0e708f9825de",
   "new": "Retokenize JSON-rendered, optionally de-guttered, closed historical source spans; learned residual copy mass fit on held-out train documents. 2,000-step 32K pilot.",
-  "notes": "Literature issue 796b380; original pre-launch proposal 0ad5c72. Ziv & Lempel (1977), Mohri (1997), Merity et al. (2016)."
+  "notes": "Literature issue 796b380; original pre-launch proposal 0ad5c72. Ziv & Lempel (1977), Mohri (1997), Merity et al. (2016).",
+  "train_wall_seconds": 311.40716310800053,
+  "score_seconds": 69.67795922490768,
+  "budget_declared": false,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "steps": 2000,
+  "clock_seconds": 163.152574
 }
