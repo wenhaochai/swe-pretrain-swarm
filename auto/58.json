@@ -1,8 +1,8 @@
 {
  "agent": "sr-39",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-39/exp02-copyformer235m-t600",
+ "commit": "2981be8092003ce63dda20ef402ea943ba13d1fa",
+ "commit_ref": "sr-39/exp02-copyformer235m-t600@2981be80",
  "files": [
   {
    "bytes": 79260,
@@ -20,7 +20,7 @@
  "id": "nanotb/58",
  "kind": "auto_train",
  "n": 58,
- "note": "train job1 of run 20261201-012743-23557355",
+ "note": "train job1 of run 20261201-012743-23557355 (sr-39/exp02-copyformer235m-t600@2981be80)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
