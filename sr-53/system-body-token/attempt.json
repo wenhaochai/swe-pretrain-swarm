@@ -109,5 +109,50 @@
       ]
     ],
     "interpretation": "Benefit replicated in both strata; not confined to tokens without locally available matching bigrams. Does not explain the training mechanism or predict full-scale results."
+  },
+  "miniature_system_weight_control": {
+    "scope": "Six fresh from-scratch CPU runs: seeds 0,1 x ordinary / compressed / ordinary with --w_sys 0 (normally 0.04), 64 updates of 1024 slots, 512-token context, identical train-only BPE. All six used one OMP/BLAS thread. Fit first 32 train sessions; same original 24-session suffix-matched train evaluation panel, not a new split or independent seeds. 1001 calls, 208098 target tokens, 408973 argument bytes.",
+    "ordinary": [
+      3.7777246,
+      3.7549572
+    ],
+    "compressed": [
+      3.6644212,
+      3.6599484
+    ],
+    "zero_system_weight": [
+      3.7963809,
+      3.7720258
+    ],
+    "zero_minus_ordinary": [
+      0.0186563,
+      0.0170685
+    ],
+    "compressed_minus_ordinary": [
+      -0.1133033,
+      -0.0950089
+    ],
+    "zero_minus_ordinary_session_bootstrap_95pct": [
+      [
+        0.0068883,
+        0.0307626
+      ],
+      [
+        0.0040786,
+        0.0308243
+      ]
+    ],
+    "compressed_minus_ordinary_session_bootstrap_95pct": [
+      [
+        -0.1476644,
+        -0.0809391
+      ],
+      [
+        -0.1300365,
+        -0.0630015
+      ]
+    ],
+    "exposure": "Ordinary and zero weights had the same full category histogram and quarterly argument counts per seed: 9236/9048 system targets and 7899/8482 argument targets. Compressed arms saw 2/2 and 6909/7904 respectively.",
+    "interpretation": "Merely dropping direct CE on system-tagged targets while retaining their slots and context did not reproduce compression; it worsened both seeds. Compression changes crop composition. This does not identify the causal mechanism. Fresh compressed seed 0 trained checkpoint differs in BPB from earlier nominal-seed-0 run; compare arms within this rerun, not against old scores. No dev read or archive change."
   }
 }
