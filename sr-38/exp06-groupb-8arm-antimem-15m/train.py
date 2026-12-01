@@ -169,7 +169,7 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
-    ap.add_argument("--meta_timeout_s", type=float, default=90.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=120.0)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
@@ -253,12 +253,9 @@ def _run_full_ddp(args, rank: int, world: int, device: torch.device):
     # Step 1: Fit CopyTikTok + parallel retokenization + pretagging on `/data/train`
     src_toks, src_offs = DU.load_source_tokens(args.data)
     src_dec = DU.SourceDecoder(M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json")))
-    meta_scanner = DU.AsyncMetadataScanner(args.data, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 else None
+    meta_scanner = DU.AsyncMetadataScanner(args.data, len(src_offs), timeout_s=float(args.meta_timeout_s)) if rank == 0 else None
 
-    retok_dir = ""
     if rank == 0:
-        meta, ms, merr = meta_scanner.join()
-        print(f"[ddp] metadata scan: {ms:.1f}s ok={meta is not None} err={merr}", flush=True)
         ctok = DU.fit_copy_tokenizer(
             src_toks, src_offs, src_dec,
             target_vocab=int(args.target_vocab),
@@ -270,55 +267,65 @@ def _run_full_ddp(args, rank: int, world: int, device: torch.device):
         )
         os.makedirs(args.out, exist_ok=True)
         ctok.save(os.path.join(args.out, "custom_tok.json"))
-        retok_dir = DU._pick_retok_dir(len(src_toks) * 4, "/tmp")
-        toks_mm, offs_mm = DU.retokenize_corpus_parallel(
-            src_toks, src_offs, src_dec, ctok, retok_dir, max_seconds=float(args.retok_max_s)
-        )
-        tagger = DU.ToolArgsTokenTagger(ctok)
-        cats_mm = DU.pretag_corpus_parallel(toks_mm, offs_mm, tagger, retok_dir)
-        np.save(os.path.join(retok_dir, "phi_arr.npy"), tagger.phi_arr)
-        meta_obj = meta
+    if use_ddp:
+        dist.barrier()
+    ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
+
+    toks, offs, doc_indices, retok_dir, retok_info = DU.retokenize_corpus_parallel(
+        src_toks, src_offs, src_dec, ctok, args, rank, world, use_ddp
+    )
+    eos_id, bos_id = int(ctok.eos_id), int(ctok.bos_id)
+    eot_id = int(ctok.token_to_id("<|eot_id|>") or -1)
+    V = int(ctok.vocab_size)
+    tagger_local = DU.ToolArgsTokenTagger(ctok)
+    phi_arr = tagger_local.phi_arr
+    cats_mmap, pretag_s = DU.pretag_corpus_parallel(
+        toks, offs, tagger_local, eos_id, retok_dir, rank, world, use_ddp
+    )
+
+    if rank == 0:
+        meta_raw, ms, merr = meta_scanner.join()
+        print(f"[ddp] metadata scan: {ms:.1f}s ok={meta_raw is not None} err={merr}; pretag={pretag_s:.1f}s", flush=True)
+        if meta_raw is not None and len(doc_indices) < len(src_offs):
+            r_all, rp_all, in_all = meta_raw
+            meta_obj = (
+                r_all[doc_indices],
+                [rp_all[int(i)] for i in doc_indices],
+                [in_all[int(i)] for i in doc_indices],
+            )
+        else:
+            meta_obj = meta_raw
     else:
         meta_obj = None
 
     if use_ddp:
-        box = [retok_dir, meta_obj]
+        box = [meta_obj]
         dist.broadcast_object_list(box, src=0)
-        retok_dir, meta_obj = box[0], box[1]
+        meta_obj = box[0]
 
     try:
-        ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
-        toks = np.memmap(os.path.join(retok_dir, "tokens.bin"), dtype=np.uint16, mode="r")
-        offs = np.load(os.path.join(retok_dir, "offsets.npy"))
-        cats_mmap = np.memmap(os.path.join(retok_dir, "cats.bin"), dtype=np.uint8, mode="r")
-        phi_arr = np.load(os.path.join(retok_dir, "phi_arr.npy"))
-        eos_id, bos_id = int(ctok.eos_id), int(ctok.bos_id)
-        eot_id = int(ctok.token_to_id("<|eot_id|>") or -1)
-        V = int(ctok.vocab_size)
-
-        tagger_local = DU.ToolArgsTokenTagger(ctok)
-        prompt_hashes, shard_ids = DU.compute_prompt_hashes_and_shards(
+        prompt_hashes, sess_hashes, shard_ids, n_uniq_prompts, eff_shards = DU.compute_prompt_hashes_and_shards(
             toks, offs, tagger_local, n_shards=int(args.stratify_shards), seed=int(args.seed)
         )
         holdout_docs = DU.pick_unseen_holdout_docs(offs, meta_obj, prompt_hashes, k_holdout=160, seed=int(args.seed), seq_len=T)
         holdout_set = set(holdout_docs)
-        sel_plan = DU.compute_selection_plan(
+        p_inc, repo_ids, sel_stats = DU.compute_selection_plan(
             offs, meta_obj, prompt_hashes, holdout_set,
+            T=T, one_win_per_sess=bool(args.one_win_per_sess),
             tier_a_frac=float(args.tier_a_frac), repo_alpha=float(args.repo_alpha),
             res0_rel=float(args.res0_rel), dup_rel=float(args.dup_rel),
-            seed=int(args.seed),
         )
-        resampler = DU.GoldenEpochResampler(sel_plan, offs, T, one_win_per_sess=bool(args.one_win_per_sess), seed=int(args.seed))
+        resampler = DU.GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=int(args.seed))
         repo_slug_equiv = GB.RepoSlugEquiv(ctok, toks, eos_id=eos_id) if float(args.slug_p) > 0.0 else None
         if rank == 0 and repo_slug_equiv is not None:
             print(f"[ddp] {repo_slug_equiv.summary()}", flush=True)
 
         epoch_cache = {}
-        def _pack_fn(ep: int):
-            segs = resampler.sample_epoch_windows(ep)
-            bins = DU.build_eval_aligned_bins(segs, T)
-            costs = DU.compute_bin_costs(bins, T, layer_windows=w_sched)
-            return bins, costs
+        def _pack_fn(cur_T: int, ep: int):
+            return DU.pack_epoch_sharded_bins(
+                offs, cur_T, shard_ids, eff_shards, resampler, sess_hashes,
+                one_win_per_sess=bool(args.one_win_per_sess), ctx_warmup=0, epoch=ep, layer_windows=w_sched,
+            )
 
         loader = DU.StageLoader(
             toks, cats_mmap, T=T, B=B, rank=rank, world=world,
