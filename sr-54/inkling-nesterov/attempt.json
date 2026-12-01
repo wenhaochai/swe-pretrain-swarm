@@ -1,0 +1,8 @@
+{
+  "status": "CPU optimizer equivalence and timing complete; not submitted",
+  "parent": "sr-54/inkling-active-rows@4c3d2cc (test harness only); unchanged owner Inkling2Mini optimizer is the baseline",
+  "issue": "0013411",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "At owner shapes, avoids a second 86.45 MiB direction list; observed incremental Linux peak RSS 177280 vs 88320 KiB. Isolated directions 638.2 vs 583.1 ms; complete reduced update medians 0.478 vs 0.475 steps/s. Exact 32 rank losses, all model and optimizer states over 16 fresh updates. No CUDA peak, speed, or likelihood measurement."
+}
