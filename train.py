@@ -640,6 +640,7 @@ def parse_args():
     p.add_argument("--log_every", type=int, default=20)
     p.add_argument("--swa_start_frac", type=float, default=0.75)
     p.add_argument("--swa_max", type=int, default=10)
+    p.add_argument("--target_train_wall", type=float, default=3420.0, help="Self-cap total train.py wall (s) to stay cleanly <= 3600s including scoring even when judge passes --budget 9000")
     p.add_argument("--save_margin", type=float, default=90.0)
     p.add_argument("--max_steps", type=int, default=int(os.environ.get("MAX_STEPS", "0")))
     return p.parse_args()
@@ -942,8 +943,9 @@ def main():
         cur_bs = stage1_bs if cur_stage == 1 else stage2_bs
         bin_cursor = 0
 
-        # Budget & SWA state
-        train_deadline = t_wall0 + max(15.0, float(args.budget) - float(args.save_margin))
+        # Budget & SWA state (clamp to --target_train_wall so 1h runs stay cleanly <= 3600s even if judge passes 9000s)
+        eff_budget = min(float(args.budget), float(args.target_train_wall)) if args.target_train_wall > 0.0 else float(args.budget)
+        train_deadline = t_wall0 + max(15.0, eff_budget - float(args.save_margin))
         t_train_start = time.perf_counter()
         train_budget_s = max(10.0, train_deadline - t_train_start)
 
