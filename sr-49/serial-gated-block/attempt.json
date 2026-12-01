@@ -1,9 +1,10 @@
 {
-  "status": "cpu-diagnostic",
+  "status": "cpu-diagnostic-complete",
   "issue": "aad3d32",
   "builds_on": "sr-49/mean-one-head-gate@45a62d5c",
   "submission_sha256": null,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "notes": "Serial vs parallel FFN input after gated attention; seed 0/1 D128/T256, 384 steps, unconstrained per-head gates. Positive delta means serial worse on held TRAIN. No GPU submission."
+  "notes": "Serial vs parallel FFN input after gated attention; seed 0/1 D128/T256, 384 steps, unconstrained per-head gates. Positive delta means serial worse on held TRAIN. No GPU submission.",
+  "decision": "Keep parallel FFN input. Serial was worse on all 24 held TRAIN repos in each seed; no GPU promotion."
 }
