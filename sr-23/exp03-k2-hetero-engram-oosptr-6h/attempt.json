@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "f4518d9d07d9aae48dd51cb458d9e735b9d58cd5812d8c6bf1ed0681ca547247",
+  "submission_sha256": "83453103f9f26704300f2bff8c05edefbd80cf8bfa49078ccc696aecd0cc344e",
   "status": "submitted",
   "closest_branch": "sr-23/exp02-lazyengram-swiglu-ptr-900s@f9380460",
   "builds_on": [

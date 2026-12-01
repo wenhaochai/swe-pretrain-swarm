@@ -179,17 +179,16 @@ def eval_member_ttt_logits(
         Wg_cur = Wg0.clone()
         Wu_cur = Wu0.clone()
         Wd_cur = Wd0.clone()
-        W_gu_dt = torch.empty((2 * F_dim, D), dtype=dt, device=dev)
-        W_gu_dt[:F_dim].copy_(Wg0.to(dt))
-        W_gu_dt[F_dim:].copy_(Wu0.to(dt))
-        Wd_dt = Wd0.to(dt).contiguous()
+        W_gu_f = torch.empty((2 * F_dim, D), dtype=torch.float32, device=dev)
+        W_gu_f[:F_dim].copy_(Wg0)
+        W_gu_f[F_dim:].copy_(Wu0)
         post_mlp_ln_f = blk_last.post_mlp_layernorm.detach().float()
         final_norm_f = model.norm.detach().float()
     else:
         F_dim = 0
         eps = 1e-6
         Wg0 = Wu0 = Wd0 = pn_Wg = pn_Wu = pn_Wd = Wg_cur = Wu_cur = Wd_cur = None
-        W_gu_dt = Wd_dt = post_mlp_ln_f = final_norm_f = None
+        W_gu_f = post_mlp_ln_f = final_norm_f = None
 
     # 3. Late LazyEngram readout/TTT fast state
     model_has_engram = bool(getattr(model, "use_engram", False)) and (e_sum_all is not None)
@@ -243,21 +242,28 @@ def eval_member_ttt_logits(
 
     def _run_mlp_fwd_chunk(a: int, b: int):
         xm_c = x_mid_all[a:b]
-        hm_c = h_mlp_all[a:b]
-        gu_c = hm_c @ W_gu_dt.t()
-        g_c = gu_c[:, :F_dim].float()
-        u_c = gu_c[:, F_dim:].float()
-        sig_g = torch.sigmoid(g_c)
-        silu_g = g_c * sig_g
-        act_c = (silu_g * u_c).to(dt)
-        o_mlp = (act_c @ Wd_dt.t()).float()
+        hm_f = h_mlp_all[a:b].float()
+        prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if dev.type == "cuda" else False
+        if dev.type == "cuda" and prev_tf32:
+            torch.backends.cuda.matmul.allow_tf32 = False
+        try:
+            gu_c = hm_f @ W_gu_f.t()
+            g_c = gu_c[:, :F_dim]
+            u_c = gu_c[:, F_dim:]
+            sig_g = torch.sigmoid(g_c)
+            silu_g = g_c * sig_g
+            act_c = silu_g * u_c
+            o_mlp = act_c @ Wd_cur.t()
+        finally:
+            if dev.type == "cuda" and prev_tf32:
+                torch.backends.cuda.matmul.allow_tf32 = prev_tf32
         inv_r1 = torch.rsqrt(o_mlp.square().mean(dim=-1, keepdim=True) + eps)
         o_hat1 = o_mlp * inv_r1
         x_fin = xm_c.float() + o_hat1 * post_mlp_ln_f
         inv_r2 = torch.rsqrt(x_fin.square().mean(dim=-1, keepdim=True) + eps)
         x_hat2 = x_fin * inv_r2
         ht_c = (x_hat2 * final_norm_f).to(dt)
-        return hm_c, g_c, u_c, sig_g, silu_g, act_c, inv_r1, o_hat1, inv_r2, x_hat2, ht_c
+        return hm_f, g_c, u_c, sig_g, silu_g, act_c, inv_r1, o_hat1, inv_r2, x_hat2, ht_c
 
     for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
         m = b - a
@@ -314,9 +320,8 @@ def eval_member_ttt_logits(
                 Wg_cur.copy_(Wg0)
                 Wu_cur.copy_(Wu0)
                 Wd_cur.copy_(Wd0)
-                W_gu_dt[:F_dim].copy_(Wg0.to(dt))
-                W_gu_dt[F_dim:].copy_(Wu0.to(dt))
-                Wd_dt.copy_(Wd0.to(dt))
+                W_gu_f[:F_dim].copy_(Wg0)
+                W_gu_f[F_dim:].copy_(Wu0)
                 has_any_mlp_upd = False
                 mlp_cache = None
             if use_eng_ttt and has_any_eng_upd:
@@ -398,23 +403,29 @@ def eval_member_ttt_logits(
             u2 = dh_trunk * final_norm_f
             dx_fin = inv_r2 * (u2 - x_hat2 * (u2 * x_hat2).mean(dim=-1, keepdim=True))
             u1 = dx_fin * post_mlp_ln_f
-            do_mlp = (inv_r1 * (u1 - o_hat1 * (u1 * o_hat1).mean(dim=-1, keepdim=True))).to(dt)
+            do_mlp = inv_r1 * (u1 - o_hat1 * (u1 * o_hat1).mean(dim=-1, keepdim=True))
 
-            g_down = torch.mm(do_mlp.t(), act_c).float()
-            d_act = torch.mm(do_mlp, Wd_dt).float()
-            d_u = d_act * silu_g
-            d_g = d_act * u_c * (sig_g * (1.0 + g_c * (1.0 - sig_g)))
-            d_gu = torch.cat([d_g.to(dt), d_u.to(dt)], dim=-1)
-            g_gu = torch.mm(d_gu.t(), hm_c).float()
+            prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if dev.type == "cuda" else False
+            if dev.type == "cuda" and prev_tf32:
+                torch.backends.cuda.matmul.allow_tf32 = False
+            try:
+                g_down = torch.mm(do_mlp.t(), act_c)
+                d_act = torch.mm(do_mlp, Wd_cur)
+                d_u = d_act * silu_g
+                d_g = d_act * u_c * (sig_g * (1.0 + g_c * (1.0 - sig_g)))
+                d_gu = torch.cat([d_g, d_u], dim=-1)
+                g_gu = torch.mm(d_gu.t(), hm_c)
+            finally:
+                if dev.type == "cuda" and prev_tf32:
+                    torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
             dec_m_eff = min(1.0, dec_mlp * eff_gate)
             lr_m_eff = eta_mlp * min(1.25, max(0.25, eff_gate))
             Wg_cur = _damped_hyperball_step(Wg_cur, Wg0, pn_Wg, g_gu[:F_dim], lr_m_eff, dec_m_eff)
             Wu_cur = _damped_hyperball_step(Wu_cur, Wu0, pn_Wu, g_gu[F_dim:], lr_m_eff, dec_m_eff)
             Wd_cur = _damped_hyperball_step(Wd_cur, Wd0, pn_Wd, g_down, lr_m_eff, dec_m_eff)
-            W_gu_dt[:F_dim].copy_(Wg_cur.to(dt))
-            W_gu_dt[F_dim:].copy_(Wu_cur.to(dt))
-            Wd_dt.copy_(Wd_cur.to(dt))
+            W_gu_f[:F_dim].copy_(Wg_cur)
+            W_gu_f[F_dim:].copy_(Wu_cur)
             has_any_mlp_upd = True
 
         # 3) 1-Pass Triton Per-Row Spherical-Tangent 2TS/3TS step on `lm_head`

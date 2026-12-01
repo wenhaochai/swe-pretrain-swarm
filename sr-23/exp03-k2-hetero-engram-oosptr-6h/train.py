@@ -518,9 +518,9 @@ def _run_main():
             if torch.cuda.is_available():
                 torch.cuda.set_device(local_rank_env)
                 device = torch.device("cuda", local_rank_env)
-                dist.init_process_group("nccl", device_id=device, timeout=datetime.timedelta(seconds=300))
+                dist.init_process_group("nccl", device_id=device, timeout=datetime.timedelta(seconds=1800))
             else:
-                dist.init_process_group("gloo", timeout=datetime.timedelta(seconds=300))
+                dist.init_process_group("gloo", timeout=datetime.timedelta(seconds=1800))
                 device = torch.device("cpu")
             rank, world = dist.get_rank(), dist.get_world_size()
             dist.barrier()
@@ -541,6 +541,11 @@ def _run_main():
 
         try:
             torch._dynamo.config.recompile_limit = max(64, int(getattr(torch._dynamo.config, "recompile_limit", 8)))
+            torch._dynamo.config.cache_size_limit = max(64, int(getattr(torch._dynamo.config, "cache_size_limit", 8)))
+            if hasattr(torch._dynamo.config, "accumulated_recompile_limit"):
+                torch._dynamo.config.accumulated_recompile_limit = max(
+                    256, int(getattr(torch._dynamo.config, "accumulated_recompile_limit", 64))
+                )
         except Exception:
             pass
         torch.manual_seed(args.seed)
@@ -1234,6 +1239,10 @@ def _run_main():
             if K >= 2 and m_idx + 1 < K:
                 model = model.cpu()
                 head_fisher = head_fisher.cpu()
+                try:
+                    torch._dynamo.reset()
+                except Exception:
+                    pass
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
