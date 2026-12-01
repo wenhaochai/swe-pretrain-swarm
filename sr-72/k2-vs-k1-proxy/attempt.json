@@ -1,0 +1,2 @@
+{"submission_sha256": "d2cbcb49668b89cfbbf1e5604c72734ce0e943cde57eb911e8105a617257b3bc", "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": 9000, "reached": false,
+ "notes": "Equal-wall K=2 vs K=1 proxy on sr-37/exp03 code (D768 ~185M, data_frac 0.30 crc32 repo subset, B~6650 s: m0 B/4, m1 hetero B/4, m2=K1 B/2). Dev scores ens(m0,m1); holdout table in log line [arm_report]. Lit: Muennighoff 2023 (2305.16264), Kim et al. 2025 (2509.14786), Lobacheva 2020, Lakshminarayanan 2017; DIGEST_01 s2. Ports sr-37/exp04 NCCL timeout + dynamo recompile limit fixes."}
