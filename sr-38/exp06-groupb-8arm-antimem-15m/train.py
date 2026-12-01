@@ -169,6 +169,7 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
+    ap.add_argument("--fix_res0_norm", type=int, default=1)
     ap.add_argument("--meta_timeout_s", type=float, default=120.0)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -314,6 +315,7 @@ def _run_full_ddp(args, rank: int, world: int, device: torch.device):
             T=T, one_win_per_sess=bool(args.one_win_per_sess),
             tier_a_frac=float(args.tier_a_frac), repo_alpha=float(args.repo_alpha),
             res0_rel=float(args.res0_rel), dup_rel=float(args.dup_rel),
+            fix_res0_norm=bool(args.fix_res0_norm),
         )
         resampler = DU.GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=int(args.seed))
         repo_slug_equiv = GB.RepoSlugEquiv(ctok, toks, eos_id=eos_id) if float(args.slug_p) > 0.0 else None
@@ -538,8 +540,10 @@ def _run_full_ddp(args, rank: int, world: int, device: torch.device):
             loader.stop()
 
         opt.sync_fp32_to_model()
+        final_sd = SG._state_dict_compact(model) if rank == 0 else None
         if swa.n >= 2:
             swa.apply_to_model(model)
+        swa_sd = SG._state_dict_compact(model) if (rank == 0 and swa.n >= 2) else None
 
         if device.type == "cuda":
             torch.cuda.synchronize(device)
@@ -548,8 +552,80 @@ def _run_full_ddp(args, rank: int, world: int, device: torch.device):
             dist.destroy_process_group()
 
         if rank == 0:
+            # Internal unseen-repo resolved=1 holdout gate: pick better of `final` vs `Cooldown SWA`
+            tok_byte_len = np.zeros(V, dtype=np.uint16)
+            for tid in range(V):
+                if tid == eos_id or tid == bos_id:
+                    tok_byte_len[tid] = 0
+                else:
+                    try:
+                        tok_byte_len[tid] = min(65535, len(ctok.decode([tid]).encode("utf-8", "ignore")))
+                    except Exception:
+                        tok_byte_len[tid] = 1
+
+            def _mk_eval_docs(idx_list, max_n):
+                out_d = []
+                for s_i in idx_list[:max_n]:
+                    a, b = int(offs[s_i, 0]), int(offs[s_i, 1])
+                    if b - a < 16:
+                        continue
+                    arr = np.asarray(toks[a:b], dtype=np.int32)
+                    cats = np.asarray(cats_mmap[a:b], dtype=np.uint8)
+                    r_name = meta_obj[1][s_i] if (meta_obj is not None and meta_obj[1][s_i]) else f"doc_{s_i}"
+                    out_d.append({"ids": arr, "cats": cats, "bytes": tok_byte_len[arr], "repo": r_name})
+                return out_d
+
+            if meta_obj is not None:
+                u_cands = [i for i in holdout_docs if int(meta_obj[0][i]) == 1] or list(holdout_docs)
+                s_cands = [i for i in range(len(offs)) if i not in holdout_set and int(meta_obj[0][i]) == 1]
+            else:
+                u_cands = list(holdout_docs)
+                s_cands = [i for i in range(len(offs)) if i not in holdout_set]
+
+            max_ev = 2 if (int(args.max_steps) > 0 and int(args.max_steps) <= 8 and device.type != "cuda") else 120
+            u_docs = _mk_eval_docs(u_cands, max_ev)
+            s_docs = _mk_eval_docs(s_cands[:: max(1, len(s_cands) // max(1, min(60, max_ev)))], min(60, max_ev))
+
+            chosen_tag = "final"
+            chosen_sd = final_sd
+            holdout_report = {"steps": int(step), "swa_n": int(swa.n)}
+            if u_docs:
+                model.load_state_dict(final_sd, strict=True)
+                u_fin = GB.decomposed_eval_docs(model, u_docs, device, max_seq=T, chunk_toks=4096, logit_softcap=logit_softcap)
+                s_fin = GB.decomposed_eval_docs(model, s_docs, device, max_seq=T, chunk_toks=4096, logit_softcap=logit_softcap) if s_docs else None
+                holdout_report["final"] = {
+                    "unseen_args_bpb": u_fin["args_bpb"], "unseen_synth_bpb": u_fin["args_synth_bpb"],
+                    "unseen_copy_bpb": u_fin["args_copy_bpb"],
+                    "seen_args_bpb": s_fin["args_bpb"] if s_fin else float("nan"),
+                    "gap": (u_fin["args_bpb"] - s_fin["args_bpb"]) if s_fin else float("nan"),
+                }
+                print(
+                    f"[ddp] holdout FINAL: unseen={u_fin['args_bpb']:.5f} (syn={u_fin['args_synth_bpb']:.5f} cpy={u_fin['args_copy_bpb']:.5f}) "
+                    f"seen={holdout_report['final']['seen_args_bpb']:.5f} gap={holdout_report['final']['gap']:+.5f}",
+                    flush=True,
+                )
+                if swa_sd is not None:
+                    model.load_state_dict(swa_sd, strict=True)
+                    u_swa = GB.decomposed_eval_docs(model, u_docs, device, max_seq=T, chunk_toks=4096, logit_softcap=logit_softcap)
+                    s_swa = GB.decomposed_eval_docs(model, s_docs, device, max_seq=T, chunk_toks=4096, logit_softcap=logit_softcap) if s_docs else None
+                    holdout_report["swa"] = {
+                        "unseen_args_bpb": u_swa["args_bpb"], "unseen_synth_bpb": u_swa["args_synth_bpb"],
+                        "unseen_copy_bpb": u_swa["args_copy_bpb"],
+                        "seen_args_bpb": s_swa["args_bpb"] if s_swa else float("nan"),
+                        "gap": (u_swa["args_bpb"] - s_swa["args_bpb"]) if s_swa else float("nan"),
+                    }
+                    print(
+                        f"[ddp] holdout SWA(n={swa.n}): unseen={u_swa['args_bpb']:.5f} (delta={u_swa['args_bpb']-u_fin['args_bpb']:+.5f}) "
+                        f"seen={holdout_report['swa']['seen_args_bpb']:.5f} gap={holdout_report['swa']['gap']:+.5f}",
+                        flush=True,
+                    )
+                    if u_swa["args_bpb"] < u_fin["args_bpb"]:
+                        chosen_tag = "swa"
+                        chosen_sd = swa_sd
+            holdout_report["chosen"] = chosen_tag
+
             os.makedirs(args.out, exist_ok=True)
-            torch.save(SG._state_dict_compact(model), os.path.join(args.out, "model.pt"))
+            torch.save(chosen_sd, os.path.join(args.out, "model.pt"))
             with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
                 json.dump(
                     {
@@ -561,7 +637,9 @@ def _run_full_ddp(args, rank: int, world: int, device: torch.device):
                     f,
                     indent=2,
                 )
-            print(f"[ddp] saved pure-static checkpoint -> {args.out} (steps={step}, total {time.perf_counter()-t0_all:.1f}s)", flush=True)
+            with open(os.path.join(args.out, "ddp_holdout_report.json"), "w", encoding="utf-8") as f:
+                json.dump(holdout_report, f, indent=2)
+            print(f"[ddp] saved pure-static ({chosen_tag}) checkpoint -> {args.out} (steps={step}, total {time.perf_counter()-t0_all:.1f}s)", flush=True)
     finally:
         if device.type == "cuda":
             torch.cuda.synchronize(device)

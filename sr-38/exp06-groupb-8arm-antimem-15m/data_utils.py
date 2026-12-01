@@ -1056,20 +1056,22 @@ def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, 
     chosen_set = set()
 
     if meta is not None:
-        _, repos, _ = meta
+        res_arr, repos, _ = meta
         by_repo = collections.defaultdict(list)
         for i in range(n):
             if repos[i]:
                 by_repo[repos[i]].append(i)
-        # Prefer singleton repos first, then small multi-doc repos (taking whole repos to stay repo-disjoint)
-        small_repos = [
-            (len(idxs), r, idxs)
-            for r, idxs in by_repo.items()
-            if len(idxs) <= 8 and any(min_l <= lens[i] <= max_l for i in idxs)
-        ]
+        # Prefer resolved=1 small repos first (taking whole repos to stay strictly repo-disjoint)
+        small_repos = []
+        for r, idxs in by_repo.items():
+            if len(idxs) <= 8 and any(min_l <= lens[i] <= max_l for i in idxs):
+                n_res1 = sum(1 for i in idxs if int(res_arr[i]) == 1)
+                if n_res1 > 0:
+                    all_res1 = (n_res1 == len(idxs))
+                    small_repos.append((0 if all_res1 else 1, len(idxs), r, idxs))
         rng.shuffle(small_repos)
-        small_repos.sort(key=lambda x: x[0])
-        for _, _, idxs in small_repos:
+        small_repos.sort(key=lambda x: (x[0], x[1]))
+        for _, _, _, idxs in small_repos:
             if len(chosen) >= k_eff:
                 break
             if len(chosen) + len(idxs) <= k_eff + 4:
@@ -1139,6 +1141,7 @@ def compute_selection_plan(
     repo_alpha: float,
     res0_rel: float,
     dup_rel: float,
+    fix_res0_norm: bool = True,
 ):
     """Within-Repo Token-Weighted Normalized Adaptive Selection, excluding `holdout_set`."""
     N = len(offs)
@@ -1232,9 +1235,13 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    if fix_res0_norm:
+        # Preserve `res0_rel` downweighting on res0-only repos (fixes sr-37 within-repo normalization inversion)
+        score = repo_w[repo_ids] * q_raw
+    else:
+        repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
+        mean_q = repo_num / np.maximum(repo_toks, 1.0)
+        score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
