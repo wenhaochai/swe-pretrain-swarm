@@ -1,8 +1,10 @@
 {
-  "submission_sha256": "b73078225151cfcc669fcb671d6a03c0c21518a24303c1243bf484d613bb9834",
-  "setup": "[C][60m]",
-  "budget_seconds": 3500,
-  "status": "staged_awaiting_slot",
   "architecture": "Pure-Trunk Asymmetric Inkling-VarLoop (D=1024, I=2304, 3+6*p+3, 203.06M phys / 271.89M log@p3 / 411.01M log@p5, ZERO ptr/TTT/RenderCopy)",
-  "notes": "Merges Group-A Asymmetric VarLoop (E[p]=2.25->3.20) + Free Multi-Depth Self-Ensemble p=(3,5) + Fold-Away FullRankSurfaceEmb + FrobeniusSphereSWA, Group-B TM-SARS (1.2817B tok/ep, 11 langxsrc strata, exact resolved=1 target shares) + Adaptive Jittered Multi-Window Coverage (ctx_warmup=4096), and Group-D verified ops (sr-53 Indexed CE scatter_add_, sr-56 atomic <think> role tagger, sr-71 compiled Block AttnRes). E2E 2-stage CPU smoke + M.load + clock.jsonl + causal=1.05e-5 + stateless=0.0 verified; ready to submit immediately once Job 2 (exp03) completes."
+  "archive_sha256": "28bab89ecfd2c03db327380b1f3de98fbcd22c0f4dca6e3179f333bd216c0031",
+  "budget_seconds": 3500,
+  "notes": "Merges Group-A Asymmetric VarLoop (E[p]=2.25->3.20) + Free Multi-Depth Self-Ensemble p=(3,5) + Fold-Away FullRankSurfaceEmb + FrobeniusSphereSWA, Group-B TM-SARS (1.2817B tok/ep, 11 langxsrc strata, exact resolved=1 target shares) + Adaptive Jittered Multi-Window Coverage (ctx_warmup=4096), and Group-D verified ops (sr-53 Indexed CE scatter_add_, sr-56 atomic <think> role tagger, sr-71 compiled Block AttnRes). E2E 2-stage CPU smoke + M.load + clock.jsonl + causal=1.05e-5 + stateless=0.0 verified; ready to submit immediately once Job 2 (exp03) completes.",
+  "setup": "[C][60m]",
+  "sm90_triton_cubin": "6/6 STACK:0 (fwd/dq 64x64 nw=8, dkv rolled-GQA 32x64 nw=8: STACK 2048B->0B, smem 67.6KB->28.9KB, credit sr-59 #2270370)",
+  "status": "staged_awaiting_slot",
+  "submission_sha256": "b73078225151cfcc669fcb671d6a03c0c21518a24303c1243bf484d613bb9834"
 }
