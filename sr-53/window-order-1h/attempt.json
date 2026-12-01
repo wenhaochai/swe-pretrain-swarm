@@ -31,6 +31,7 @@
       }
     ],
     "first_later_audit": {"script": "call_position_check.py", "held_train_session_range": [336, 400], "train_sessions": 64, "seed": 0, "max_targets_per_stratum_per_session": 24, "first": {"bytes": 6587, "delta": -0.18963, "paired_session_bootstrap_95": [-0.22691, -0.15586]}, "later": {"bytes": 1234844, "delta": -0.04653, "paired_session_bootstrap_95": [-0.10549, 0.00877]}, "pooled": {"bytes": 1241431, "delta": -0.04729, "paired_session_bootstrap_95": [-0.10607, 0.00763]}, "interpretation": "First calls were only 0.53% of argument bytes. The earlier short-call result did not generalize to this slice/model pair. Pooled interval includes zero; not a dev result."},
+    "all_target_control": {"scope": "Same frozen 64-session seed-0 model pair, held-train sessions 336:400, all eligible argument targets, context 512. Not an independent replication or dev score.", "argument_bytes": 1241431, "adjacent_bpb": 3.64427758, "interleaved_bpb": 3.54973743, "delta": -0.09454015, "paired_session_bootstrap_95": [-0.11462285, -0.07537729], "first_delta": -0.16994699, "later_delta": -0.09413791},
     "status": "Complete; actual 32K judge comparison pending."
   }
 }
