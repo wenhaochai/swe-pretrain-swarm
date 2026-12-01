@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "5d42348c2d96ba46732ccc6350d201c2fc5836869820f8869c619c44a25f9604",
+  "status": "submitted",
+  "closest_branch": "sr-69/exp01-hybrid-1h@221e792dd1c9",
+  "whats_new": "327.28M (260.17M trunk = 1.48x sr-69) Sequential Fused Copy-GAU + Activation-Recomputing SwiGLU (L=16, D=1024, H=16, KV=16, mlp_inter=2560, 0% ZeRO-1 padding across 8 GPUs) trained 2.03x longer (6750s train wall in fast 9000s default slot, Native-32K 16Kx16 -> 32Kx8 -> 32Kx16) + 5 orthogonal stack additions absent from sr-69: (1) bos_align=1 (L=32767+BOS), (2) Gutter-Rewind + <eos>-Isolated + <tool_call> Donor-Provenance SessionPointer, (3) Gutter-Rewind + Forward-Skip + Conjugate-Safe (odds<=0) Copy-Responsibility SMEM CE, (4) Zero-Comm Sharded FP32 WSD Cooldown SWA (t_frac>=0.80) + min(swa,last) holdout selection + 4-point scaling curve, (5) Window-balanced Joint SessionPointer + Multi-Rate (C=512/256/128) 3TS Krause-RMS Spherical DynEval calibration with 2x2 Pointer x DynEval holdout ablation.",
+  "literature_issue": "5bec348",
+  "notes": "Builds-on: sr-69/exp01-hybrid-1h@221e792dd1c9, sr-45/scaled-pointer-stack@336b80fc8f39, sr-04/exp01-parallel-conv4swiglu-gau-252m-32k@9c2c231e97b9. Cites /opt/start/literature/DIGEST_01.md (#1 per-session dynamic evaluation, #2 argument-weighted + context loss, #3 multi-epoch + WSD cooldown SWA, #4 modded-nanogpt MuonH stack, #5 gated session pointer / suffix responsibility prior, #6 trajectory BPE supertokens, #7 local+global session-masked attention, #8 detached MTP annealed to zero). Verified all 7 items in /opt/start/KNOWN_FAILURES.md + local 2-rank preflight + exact nanotb.bpb.token_bits parity (diff=3.83e-7)."
+}
