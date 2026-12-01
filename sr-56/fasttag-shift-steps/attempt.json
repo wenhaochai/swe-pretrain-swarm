@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Builds-on: sr-56/fasttag-mtp-shift@34ed437f and sr-56/fasttag-stage-replay@59c300c7. Unsubmitted CPU trainer replay. Exact saved tensors, timing direction reverses across seeds even on auxiliary-disabled steps."}
