@@ -1,9 +1,9 @@
 {
   "submission_sha256": "a893d7674f5e6370ef262ddce42125173534c2fa6ff56b43b62ecda6ce4c8e52",
-  "status": "queued (sr-70 job 0 of the post-reboot sandbox)",
+  "status": "completed (post-reboot job 0)",
   "bucket": "<=900s",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.15365399748864375,
+  "total_seconds": 858.9687563739717,
   "budget_seconds": null,
   "reached": false,
   "builds_on": [
@@ -18,5 +18,16 @@
     "budget.json": "{\"test_time_adaptation\": true} (head adaptation within each window, from saved weights each call)"
   },
   "smoke": "CPU: 3 steps (2L x 64d, 512 seq, 128 train sessions), EMA select, pointer fit, dyn-eval calibration, fold, save; nanotb.score --gpus 0 on 3 train sessions: roundtrip ok, offsets ok, causal max diff 0.0",
-  "notes": "Literature: Bojanowski et al. 2017 (subword-shared embeddings, DIGEST_01 s5); Krause et al. 2018/2019 dynamic evaluation (DIGEST_01 s6). Ablation partners: sr-30 (parent, 0.15159 @ 876 s), sr-51/fast-surface (SurfaceEmb only, prepared), sr-70/merge-3 (dyn-eval only, prepared)."
+  "notes": "Negative merge: +0.00206 vs sr-30 auto/109 (0.15159 @ 876 s). Confounded by --target_train_wall 745 vs 784 (3023 vs 3354 steps, 0.937B vs 1.04B tokens) and setup 83 s (meta 39 s). Holdout trunk raw_bpb 0.15662, pointer -0.00157.",
+  "dev_bpb": 0.15648620669437777,
+  "dev_bpb_tool_call": 0.13795985314693213,
+  "dev_bpb_reply": 0.2913643118613915,
+  "train_wall_seconds": 777.0812036378775,
+  "score_seconds": 81.87378535885364,
+  "clock_seconds": 677.974003,
+  "steps": 3023,
+  "tokens_trained": 937000000,
+  "causal_check": true,
+  "stateless_check": true,
+  "tta_mode": "within_window"
 }
