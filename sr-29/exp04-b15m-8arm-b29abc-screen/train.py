@@ -183,6 +183,7 @@ def parse():
     ap.add_argument("--step_milestones", type=str, default="800,1600,2400,3200")
     ap.add_argument("--screen_8arm", type=int, default=1)
     ap.add_argument("--screen_sub_toks", type=int, default=58000000)
+    ap.add_argument("--sub10_proxy", type=int, default=1)
     ap.add_argument("--short_pack_jitter", type=float, default=64.0)
     ap.add_argument("--meta_timeout_s", type=float, default=240.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
@@ -1371,9 +1372,13 @@ def compute_prompt_hashes_and_shards(toks, offs: np.ndarray, tagger, n_shards: i
     return prompt_hashes, sess_hashes, shard_of, len(by_prompt), eff_shards
 
 
+def _is_sub10_repo(rk: str) -> bool:
+    return bool(rk) and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+
+
 def pick_unseen_holdout_docs(
     offs: np.ndarray, meta, prompt_hashes: np.ndarray, k_holdout: int, seed: int, seq_len: int,
-    prefer_res1: bool = False,
+    prefer_res1: bool = False, excl_sub10: bool = False,
 ):
     """Picks up to `k_holdout` repo-disjoint (or singleton-prompt) sessions strictly from `--data/train`.
     When repo metadata is available, holds out ENTIRE repos (starting from singleton & small repos, prioritizing
@@ -1396,7 +1401,7 @@ def pick_unseen_holdout_docs(
         has_res1 = bool(prefer_res1) and bool(np.any(res_arr == 1))
         by_repo = collections.defaultdict(list)
         for i in range(n):
-            if repos[i]:
+            if repos[i] and not (excl_sub10 and _is_sub10_repo(repos[i])):
                 by_repo[repos[i]].append(i)
         # Prefer singleton repos first (and all-resolved=1 repos when prefer_res1=True), taking whole repos
         small_repos = []
@@ -4107,17 +4112,26 @@ def select_screen_subcorpus(
     one_win_per_sess: bool,
     target_sub_toks: int,
     seed: int,
+    prefer_sub10: bool = True,
 ):
-    """Draws a deterministic repo-proportionally stratified training pool hitting ~target_sub_toks effective tokens."""
+    """Draws a deterministic repo-proportionally stratified training pool hitting ~target_sub_toks effective tokens.
+    When `prefer_sub10=True` and enough `sha1(repo_key).endswith('0')` sessions exist (ASSIGNMENTS.md [B][15m-sub10]),
+    draws strictly from `sub10` repositories so 100% of training stays within the standardized 10% subset proxy.
+    """
     N = len(offs)
     lens = (offs[:, 1] - offs[:, 0]).astype(np.float64)
     eff_L = np.minimum(lens, float(T)) if one_win_per_sess else lens
-    cands = [i for i in range(N) if (i not in holdout_set) and (lens[i] >= 32.0)]
+    repos = meta[1] if (meta is not None and len(meta[1]) == N) else None
+    all_cands = [i for i in range(N) if (i not in holdout_set) and (lens[i] >= 32.0)]
+    cands = all_cands
+    if prefer_sub10 and repos is not None:
+        sub10_cands = [i for i in all_cands if _is_sub10_repo(repos[i])]
+        sub10_toks = float(eff_L[sub10_cands].sum()) if sub10_cands else 0.0
+        if len(sub10_cands) >= 32 and (target_sub_toks <= 0 or sub10_toks >= float(target_sub_toks)):
+            cands = sub10_cands
     tot_cand_toks = float(eff_L[cands].sum()) if cands else 0.0
     if target_sub_toks <= 0 or tot_cand_toks <= float(target_sub_toks) or len(cands) <= 32:
         return sorted(cands), max(1.0, tot_cand_toks)
-
-    repos = meta[1] if (meta is not None and len(meta[1]) == N) else None
     by_repo = collections.defaultdict(list)
     for idx in cands:
         rk = repos[idx] if (repos is not None and repos[idx]) else "__no_repo__"
@@ -4254,9 +4268,14 @@ def _run_main():
             if smoke_mode:
                 k_ptr = min(4, max(2, len(offs) // 16)) if args.use_pointer else 0
                 k_cal = min(4, max(2, len(offs) // 16)) if (need_eval_probe or args.use_pointer) else 0
+            use_sub10 = bool(args.sub10_proxy) and (
+                meta is not None
+                and len(meta[1]) == len(offs)
+                and sum(1 for r in meta[1] if _is_sub10_repo(r)) >= 32
+            )
             holdout_docs = pick_unseen_holdout_docs(
                 offs, meta, prompt_hashes, k_ptr + k_cal, args.seed, args.seq_len,
-                prefer_res1=bool(args.prefer_res1_holdout),
+                prefer_res1=bool(args.prefer_res1_holdout), excl_sub10=use_sub10,
             )
             ptr_fit_docs, cal_eval_docs = split_holdout_ptr_cal(
                 holdout_docs, meta, k_cal, args.seed, need_ptr=bool(args.use_pointer)
@@ -4267,6 +4286,16 @@ def _run_main():
                 screen_train_docs, sub_eff_toks = select_screen_subcorpus(
                     offs, meta, holdout_set, args.seq_len,
                     bool(args.one_win_per_sess), int(args.screen_sub_toks), args.seed,
+                    prefer_sub10=use_sub10,
+                )
+                screen_train_set = set(screen_train_docs)
+                train_excl_set = set(range(len(offs))) - screen_train_set
+                train_excl_list = sorted(train_excl_set)
+            elif use_sub10:
+                screen_train_docs, sub_eff_toks = select_screen_subcorpus(
+                    offs, meta, holdout_set, args.seq_len,
+                    bool(args.one_win_per_sess), 0, args.seed,
+                    prefer_sub10=True,
                 )
                 screen_train_set = set(screen_train_docs)
                 train_excl_set = set(range(len(offs))) - screen_train_set
@@ -4325,7 +4354,7 @@ def _run_main():
             else:
                 arm_plans = None
                 p_inc, repo_ids, sel_stats = compute_selection_plan(
-                    offs, meta, prompt_hashes, holdout_set,
+                    offs, meta, prompt_hashes, train_excl_set,
                     T=args.seq_len,
                     one_win_per_sess=bool(args.one_win_per_sess),
                     tier_a_frac=args.tier_a_frac,
@@ -4339,6 +4368,9 @@ def _run_main():
                 sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
                 sel_stats["n_cal_eval"] = len(cal_eval_docs)
                 sel_stats["n_tr_probe"] = len(tr_probe_docs)
+                if screen_train_set is not None:
+                    sel_stats["n_sub_train_docs"] = len(screen_train_set)
+                    sel_stats["sub_eff_M"] = round(sub_eff_toks / 1e6, 3)
             plan_pkg = (
                 sess_hashes, shard_of, n_prompts, eff_shards,
                 holdout_docs, ptr_fit_docs, cal_eval_docs, tr_probe_docs,
@@ -5435,8 +5467,8 @@ def _run_main():
                         for k, vf in final_sd_cpu.items():
                             avg_swa = sum_dict[k] * inv_cnt
                             w_cur = (1.0 - alpha) * vf.float() + alpha * avg_swa
-                            # Hyperball Frobenius norm reprojection for 2D weight matrices (prevents chord shrinkage!)
-                            if vf.ndim == 2 and vf.is_floating_point() and ("embed" not in k) and ("lm_head" not in k):
+                            # Hyperball Frobenius norm reprojection for 2D MuonH & AdamH (lm_head) matrices (prevents chord shrinkage!)
+                            if vf.ndim == 2 and vf.is_floating_point() and ("embed" not in k):
                                 n_avg = float(w_cur.norm().item())
                                 n_fin = float(vf.float().norm().item())
                                 if n_avg > 1e-8 and n_fin > 1e-8:
