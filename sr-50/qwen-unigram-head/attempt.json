@@ -1,8 +1,17 @@
 {
-  "status": "TRAIN-only paired screen in progress; not submitted",
+  "status": "Passed 384-update TRAIN gate; longer CPU comparison next; not submitted",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "submission_sha256": "9a2843bb19ca9a37c050e554f9a319dd92cd54ab507956cad5dfb808b1537d18",
   "job": null,
-  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. Literature/ablation #a4b74c9, Bengio et al. (2003). Fit the fixed log(1+count) head bias after in-run train-shard retokenization; sum counts across ranks, center logits and learn only the neural residual. This array is not in the archive. No adaptation."
+  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. Literature/ablation #a4b74c9, Bengio et al. (2003). Fit the fixed log(1+count) head bias after in-run train-shard retokenization; sum counts across ranks, center logits and learn only the neural residual. This array is not in the archive. No adaptation.",
+  "results": "results384.json",
+  "checks": {
+    "roundtrip": true,
+    "offsets": true,
+    "causal_max_diff": 0,
+    "interleaved_window_reset": true,
+    "ddp_ranks": 2,
+    "ddp_max_abs_bias_error": 2.4015083344153254e-07
+  }
 }
