@@ -1,0 +1,13 @@
+{
+  "issue": "e4136d4",
+  "parent": "sr-54/source-decode@e02908f",
+  "candidate": "sr-54/full-role-setup@721aa19",
+  "method_credit": "sr-56/span-role-tagger@7614aa51",
+  "status": "completed CPU validation only",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "matched_tokens_and_categories": 33377122,
+  "setup_median_seconds_parent_candidate": [160.8770, 116.4863],
+  "setup_median_paired_ratio": 1.6794,
+  "notes": "Exact checked tokenizer, arrays and metadata. Candidate won 4/4 setup pairs but unchanged fit was faster in all four; retokenization won 3/4. Not a causal estimate of tagger speedup or a judged run."
+}
