@@ -94,6 +94,116 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
             f"gain={bpb_base - bpb_ptr:+.5f} toks={int(stats[2])} bytes={int(stats[3])}",
             flush=True,
         )
+
+    # Stage 2 (Wolpert OOS Mix-Gate Calibration):
+    # Train ONLY `head.mix` (~5.2K params) on the second half of unseen-repo holdout docs (`holdout[mid:]`),
+    # fixing in-sample trunk overconfidence from Stage 1, with a strict monotonic guard on disjoint `holdout[:mid]`.
+    if len(holdout) >= 16:
+        mid = len(holdout) // 2
+        oos_val_docs = list(holdout)[:mid]
+        oos_cal_docs = list(holdout)[mid:]
+
+        def _extract_doc_cache(doc_idx, n_batches, rng_loc):
+            lo, hi = map(int, offs[doc_idx])
+            lo += int(rng_loc.integers(max(1, hi - lo - T + 1)))
+            hi = min(hi, lo + T)
+            if hi - lo < 2:
+                lo, hi = map(int, offs[0])
+                hi = min(hi, lo + T)
+            ids_d = torch.from_numpy(np.array(toks[lo:hi], dtype=np.int64)).to(device)
+            tags_d = np.array(cats[lo + 1:hi])
+            qi_d = np.flatnonzero((tags_d == 6) | (tags_d == 7))
+            if not len(qi_d):
+                qi_d = np.arange(len(ids_d) - 1)
+            with torch.no_grad():
+                cu_d, _, pos_d, dk_d = M.doc_boundaries_and_pos(ids_d[None], ctok.eos_id)
+                sl_d = (~dk_d) | (ids_d == et_val) if et_val >= 0 else (~dk_d)
+                h_d = model.hidden(
+                    ids_d, rope[0][pos_d], rope[1][pos_d], dk_d, cu_d, len(ids_d),
+                    log_pos=torch.log1p(pos_d.float() / 16.0), sink_local=sl_d,
+                ).detach()
+                W_d = model.lm_head.weight.to(h_d.dtype)
+                batches = []
+                for _ in range(n_batches):
+                    ix_d = torch.tensor(rng_loc.choice(qi_d, size=128, replace=len(qi_d) < 128), device=device)
+                    lm_d = (h_d[ix_d] @ W_d.T).float()
+                    tgt_d = ids_d[ix_d + 1]
+                    b_cnt = float(ctok.pb_lens[tgt_d.cpu().numpy()].sum())
+                    batches.append((ix_d, lm_d, tgt_d, b_cnt))
+            return ids_d, h_d, batches
+
+        def _eval_oos_val(val_cache):
+            st_v = torch.zeros(2, dtype=torch.float64, device=device)
+            head.eval()
+            with torch.no_grad():
+                for ids_d, h_d, batches in val_cache:
+                    state_d = head.prepare(ids_d, h_d)
+                    for ix_d, lm_d, tgt_d, b_cnt in batches:
+                        nll_d, _ = head(ids_d, h_d, ix_d, lm_d, state_d, tgt_d)
+                        st_v[0] += float(nll_d.double().sum().item())
+                        st_v[1] += b_cnt
+            if world > 1:
+                dist.all_reduce(st_v)
+            return float(st_v[0].item() / max(1.0, st_v[1].item())) / math.log(2.0)
+
+        rng_s2 = np.random.default_rng((seed, 9876, rank))
+        val_cache = [_extract_doc_cache(d, 5, rng_s2) for d in oos_val_docs[rank::world]]
+        pre_val_bpb = _eval_oos_val(val_cache)
+
+        # Equal synchronized step count per rank so DDP all_reduce never hangs
+        n_cal_steps = max(1, (len(oos_cal_docs) + world - 1) // world)
+        cal_docs_rank = [oos_cal_docs[(rank + s * world) % len(oos_cal_docs)] for s in range(n_cal_steps)]
+        cal_cache = [_extract_doc_cache(d, 4, rng_s2) for d in cal_docs_rank]
+
+        pre_mix_state = {k: v.detach().clone() for k, v in head.mix.state_dict().items()}
+        for p in head.parameters():
+            p.requires_grad_(False)
+        for p in head.mix.parameters():
+            p.requires_grad_(True)
+        mix_params = list(head.mix.parameters())
+        opt_mix = torch.optim.AdamW(mix_params, lr=1.2e-3, weight_decay=0.02, fused=(device.type == 'cuda'))
+
+        head.train()
+        n_epochs_s2 = 3
+        tot_s2 = max(1, n_epochs_s2 * len(cal_cache) * 4)
+        step_s2 = 0
+        for ep_s2 in range(n_epochs_s2):
+            for ids_d, h_d, batches in cal_cache:
+                with torch.no_grad():
+                    state_d = head.prepare(ids_d, h_d)
+                for ix_d, lm_d, tgt_d, _ in batches:
+                    prog_s2 = float(step_s2) / float(max(1, tot_s2 - 1))
+                    opt_mix.param_groups[0]['lr'] = 2e-4 + 0.5 * (1.2e-3 - 2e-4) * (1.0 + math.cos(math.pi * prog_s2))
+                    step_s2 += 1
+                    nll_d, _ = head(ids_d, h_d, ix_d, lm_d, state_d, tgt_d)
+                    opt_mix.zero_grad(set_to_none=True)
+                    nll_d.mean().backward()
+                    if world > 1:
+                        grad_m = torch.cat([p.grad.flatten() for p in mix_params])
+                        dist.all_reduce(grad_m)
+                        grad_m.div_(world)
+                        for p, g in zip(mix_params, grad_m.split([p.numel() for p in mix_params])):
+                            p.grad.copy_(g.view_as(p))
+                    torch.nn.utils.clip_grad_norm_(mix_params, 1.0)
+                    opt_mix.step()
+
+        post_val_bpb = _eval_oos_val(val_cache)
+        accepted = post_val_bpb < pre_val_bpb - 5e-5
+        if not accepted:
+            head.mix.load_state_dict(pre_mix_state)
+        for p in head.parameters():
+            p.requires_grad_(True)
+        if rank == 0:
+            tag_s2 = "ACCEPTED" if accepted else "REVERTED"
+            print(
+                f"[pointer_v2 stage2_wolpert] {tag_s2} pre_oos_val={pre_val_bpb:.5f} "
+                f"post_oos_val={post_val_bpb:.5f} gain={pre_val_bpb - post_val_bpb:+.5f} "
+                f"(cal_docs={len(oos_cal_docs)} val_docs={len(oos_val_docs)})",
+                flush=True,
+            )
+        del val_cache, cal_cache
+
+    if rank == 0:
         torch.save(head.state_dict(), os.path.join(out, 'pointer.pt'))
     return head.eval()
 

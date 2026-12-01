@@ -1,10 +1,10 @@
 {
   "agent": "sr-66",
   "branch": "sr-66/exp02-scaled-352m-swa-trunktta3ts",
-  "submission_sha256": "0083cc1d2cf2c718f2757c7369ef381724aeb1dd7358af0cabbed966847c4c0e",
+  "submission_sha256": "1d162ef4d6e6d3712ff78bf01f0bb0decaeedac042716098720fae130de365af",
   "status": "ready",
   "seed": 0,
   "budget_seconds": 9000.0,
   "closest_existing": "sr-66/exp01b-302m-swa-trunktta3ts",
-  "notes": "Upgraded exp02 v2b: 352.43M zero-Muon-pad Copy-GAU+SwiGLU (16L, D=1024, mlp=3072, H=16, KV=16, gg=2) + compile-away surface embeddings (lexical.py, 0 inference overhead) + tight late-cooldown SWA [0.92..0.99] + 2-stage SessionPointerV2 + RenderCopy + zero-attention-recompute 8-arm TTA grid (clean 2TS C=128/256, 3TS with/without gamma_conj, and properly-scaled last_mlp eta=4e-3/8e-3 paired with clean 2TS, grounded in sr-38 #d12b73b, sr-59 #3bed7bc, sr-64 #39508ad). Verified 0.000e+00 causality & fold exactness. Ready for Job 2."
+  "notes": "Upgraded exp02 v2c: 352.43M zero-Muon-pad Copy-GAU+SwiGLU (16L, D=1024, mlp=3072, H=16, KV=16, gg=2) + compile-away surface embeddings (lexical.py, 0 inference overhead) + tight late-cooldown SWA [0.92..0.99] + 2-stage SessionPointerV2 with Wolpert OOS mix-gate calibration (5.2K params on disjoint 20 singleton-repo docs, strict monotonic guard on disjoint 20 unseen-repo val docs) + RenderCopy + zero-attention-recompute 8-arm TTA grid (clean 2TS C=128/256, 3TS with/without gamma_conj, and properly-scaled last_mlp eta=4e-3/8e-3 paired with clean 2TS, grounded in sr-38 #d12b73b, sr-59 #3bed7bc, sr-64 #39508ad). Verified 0.000e+00 causality & fold exactness. Ready for Job 2."
 }

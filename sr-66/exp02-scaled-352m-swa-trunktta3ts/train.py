@@ -173,7 +173,7 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--dyn_eval", type=int, default=0)
-    ap.add_argument("--dyn_holdout_docs", type=int, default=24)
+    ap.add_argument("--dyn_holdout_docs", type=int, default=40)
     ap.add_argument("--dyn_chunk", type=int, default=128)
     ap.add_argument("--use_pointer", type=int, default=1)
     ap.add_argument("--pointer_train_docs", type=int, default=224)
