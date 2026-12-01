@@ -933,7 +933,9 @@ class MHGAULayer(nn.Module):
 
         z_unit = F.normalize(z_chunk, p=2.0, dim=-1, eps=1e-6)
         w_unit = F.normalize(self.moe_router.weight.to(rdt), p=2.0, dim=-1, eps=1e-6)
-        scores = torch.sigmoid(self.moe_router_tau * torch.mm(z_unit, w_unit.t()))
+        raw_logits = self.moe_router_tau * torch.mm(z_unit, w_unit.t())
+        logits = raw_logits - raw_logits.mean(dim=-1, keepdim=True)
+        scores = torch.sigmoid(logits)
         with torch.no_grad():
             sel_scores = scores.detach() + self.moe_router_bias.to(rdt).view(1, self.moe_E)
             if self.training and torch.is_grad_enabled() and p_drop > 0.0 and self.moe_E > self.moe_K:

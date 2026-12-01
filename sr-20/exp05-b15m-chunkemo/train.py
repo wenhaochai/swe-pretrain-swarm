@@ -199,7 +199,7 @@ def parse():
     ap.add_argument("--moe_exp_dim", type=int, default=-1)
     ap.add_argument("--moe_chunk_size", type=int, default=256)
     ap.add_argument("--moe_router_tau", type=float, default=8.0)
-    ap.add_argument("--moe_bias_lr", type=float, default=1e-3)
+    ap.add_argument("--moe_bias_lr", type=float, default=2e-3)
     ap.add_argument("--moe_drop_max", type=float, default=0.05)
     ap.add_argument("--swa_enable", type=int, default=0)
     ap.add_argument("--swa_start", type=float, default=0.72)
@@ -3981,7 +3981,12 @@ def _run_main():
                 stg_dt = max(1e-6, tot_r0 - stage_start_s)
                 stg_step_s = stg_dt / max(1, stage_steps)
                 stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
-                ml_str = f" mload={float(st['moe_max_load']):.2f}" if "moe_max_load" in st else ""
+                if "moe_max_load" in st and "moe_min_load" in st:
+                    ml_str = f" mload=({float(st['moe_max_load']):.2f},{float(st['moe_min_load']):.2f})"
+                elif "moe_max_load" in st:
+                    ml_str = f" mload={float(st['moe_max_load']):.2f}"
+                else:
+                    ml_str = ""
                 print(
                     f"step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}x{cur_B}) "
                     f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "

@@ -51,32 +51,34 @@ def norm_preserving(P, U, lr):
     return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * pn
 
 
-def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
+def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, lr_mult_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
     """True-Axis NorMuonH shard step for d_out >= d_in (`v_dim = -1`) with horizon-invariant `v_alpha`."""
     g_sh = g_raw_sh.float() * clip_coef
+    has_g = (g_sh.square().sum(dim=(-2, -1), keepdim=True) > 0.0).float()
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
     O = polar_express_fp32(U_sh)
     v_mean = O.square().mean(dim=-1, keepdim=True)
-    v_buf_sh.lerp_(v_mean, v_alpha)
+    v_buf_sh.lerp_(v_mean, v_alpha * has_g)
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
-    newP = norm_preserving(P_sh, O_eq, lr)
+    newP = norm_preserving(P_sh, O_eq, lr * lr_mult_sh * has_g)
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
 
-def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
+def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, lr_mult_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
     """True-Axis NorMuonH shard step for d_out < d_in (`v_dim = -2`) with horizon-invariant `v_alpha`."""
     g_sh = g_raw_sh.float() * clip_coef
+    has_g = (g_sh.square().sum(dim=(-2, -1), keepdim=True) > 0.0).float()
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
     O = polar_express_fp32(U_sh)
     v_mean = O.square().mean(dim=-2, keepdim=True)
-    v_buf_sh.lerp_(v_mean, v_alpha)
+    v_buf_sh.lerp_(v_mean, v_alpha * has_g)
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
-    newP = norm_preserving(P_sh, O_eq, lr)
+    newP = norm_preserving(P_sh, O_eq, lr * lr_mult_sh * has_g)
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
@@ -248,11 +250,24 @@ class ShardedSplitMuonH:
         self.buf_sh = {}
         self.v_bufs = {}
         self.valid_mask_sh = {}
+        self.lr_mult_sh = {}
         self.has_padding = {}
         self.w_act_tot = {}
         self.g_tot_buf = {}
         self.g_sh_buf = {}
         self.padded_idx = {}
+
+        # Krajewski routed-expert Muon step-size scaling (`(K / E) ** 0.30`, e.g. `0.66x` at `K=2, E=8`)
+        # applied strictly to routed expert slots even when canonical shapes share buckets with dense projections.
+        muon_lr_mult = [1.0] * len(self.muon_params)
+        for l_idx in range(L):
+            if self._layer_has_moe[l_idx]:
+                blk = model.layers[l_idx]
+                E = blk.moe_E
+                mb = self._layer_moe_base[l_idx]
+                exp_scale = (float(blk.moe_K) / max(1.0, float(E))) ** 0.30
+                for off_e in range(3 * E):
+                    muon_lr_mult[mb + off_e] = exp_scale
 
         def _canon(orig_i):
             p = self.muon_params[orig_i]
@@ -276,6 +291,8 @@ class ShardedSplitMuonH:
             self.v_bufs[key] = torch.zeros((per,) + v_shape_2d, dtype=torch.float32, device=dev)
             vm = [1.0 if (s0 + k) < cnt else 0.0 for k in range(per)]
             self.valid_mask_sh[key] = torch.tensor(vm, dtype=torch.float32, device=dev).view(per, 1, 1)
+            lm = [muon_lr_mult[p_idx[s0 + k]] if (s0 + k) < cnt else 0.0 for k in range(per)]
+            self.lr_mult_sh[key] = torch.tensor(lm, dtype=torch.float32, device=dev).view(per, 1, 1)
 
             w_tot = torch.stack(
                 [_canon(p_idx[k]).detach().to(self.act_dtype) for k in range(tot)]
@@ -356,7 +373,6 @@ class ShardedSplitMuonH:
             if blk.w_ctw0 is not None:
                 base_1d.extend([blk.w_ctw0, blk.b_ctw0, blk.w_ctw1, blk.b_ctw1])
             if getattr(blk, "moe_router", None) is not None:
-                base_1d.append(blk.moe_router.weight)
                 self._moe_router_params.append(blk.moe_router.weight)
         if self._moe_layers:
             self._moe_counts_buf = torch.zeros(
@@ -365,7 +381,7 @@ class ShardedSplitMuonH:
         else:
             self._moe_counts_buf = None
 
-        self.oned = fast_p + slow_p + base_1d
+        self.oned = fast_p + slow_p + base_1d + self._moe_router_params
         self.surf_in_params = list(model.surf_in_parameters()) if hasattr(model, "surf_in_parameters") else []
         self.surf_out_params = list(model.surf_out_parameters()) if hasattr(model, "surf_out_parameters") else []
         if self.surf_out_params:
@@ -386,6 +402,12 @@ class ShardedSplitMuonH:
             {"params": fast_p, "lr": 0.0, "lr_scale": 3.0, "weight_decay": 0.0},
             {"params": slow_p, "lr": 0.0, "lr_scale": 0.25, "weight_decay": 0.0},
         ]
+        if self._moe_router_params:
+            # Borkar two-timescale router stability (`RMS = 1/sqrt(D)`): bounds angular step to `<= 1.25 * adam_lr` rad/step
+            # across all `D` (`lr_scale = 0.0391` at `D=1024`) so load-balancing bias tracks router drift without collapse.
+            self._adam_groups_spec.append(
+                {"params": self._moe_router_params, "lr": 0.0, "lr_scale": 1.25 / math.sqrt(float(D)), "weight_decay": 0.0}
+            )
         if self.surf_in_params:
             self._adam_groups_spec.append(
                 {"params": self.surf_in_params, "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.surf_wd}
@@ -612,7 +634,7 @@ class ShardedSplitMuonH:
             g_tmp = torch.zeros_like(self.g_sh_buf[key])
             b_tmp = torch.zeros_like(self.buf_sh[key])
             v_tmp = torch.zeros_like(self.v_bufs[key])
-            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, one, mom, zero, va, one, self.act_dtype)
+            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, self.lr_mult_sh[key], one, mom, zero, va, one, self.act_dtype)
         h_tmp = self.head_sh.clone()
         gh_tmp = torch.zeros_like(self.g_head_sh)
         hm_tmp = torch.zeros_like(self.h_mu_sh)
@@ -965,7 +987,7 @@ class ShardedSplitMuonH:
             d_out, d_in = key
             fn = _muon_shard_c_col if d_out < d_in else _muon_shard_c_row
             newP_bf16_sh = fn(
-                self.P_sh[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
+                self.P_sh[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key], self.lr_mult_sh[key],
                 clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, self.act_dtype,
             ).contiguous()
             if use_dist:
@@ -1000,15 +1022,17 @@ class ShardedSplitMuonH:
             E_moe = float(self._moe_counts_buf.shape[1])
             tot_c = self._moe_counts_buf.sum(dim=-1, keepdim=True)
             mean_c = tot_c * (1.0 / E_moe)
-            stats["moe_max_load"] = (self._moe_counts_buf / mean_c.clamp(min=1.0)).max()
+            load_ratio = self._moe_counts_buf / mean_c.clamp(min=1.0)
+            stats["moe_max_load"] = load_ratio.max()
+            stats["moe_min_load"] = load_ratio.min()
             if moe_bias_lr > 0.0:
+                rel_err = (mean_c - self._moe_counts_buf) / mean_c.clamp(min=1.0)
+                ctrl = (torch.tanh(4.0 * rel_err) + 0.5 * rel_err).clamp(-2.0, 2.0)
                 delta_b = float(moe_bias_lr) * torch.where(
-                    tot_c > 0.0,
-                    torch.sign(mean_c - self._moe_counts_buf),
-                    torch.zeros_like(self._moe_counts_buf),
+                    tot_c > 0.0, ctrl, torch.zeros_like(ctrl)
                 )
                 for m_i, blk in enumerate(self._moe_layers):
-                    blk.moe_router_bias.add_(delta_b[m_i]).clamp_(-2.0, 2.0)
+                    blk.moe_router_bias.add_(delta_b[m_i]).clamp_(-0.5, 0.5)
 
         for wk in ag_works:
             wk.wait()
