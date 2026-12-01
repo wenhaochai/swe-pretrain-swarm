@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "cb677a50ee18e11ba145cb978eb8b5959c58a6ed2fb56549f398cbb5d463fe7e",
+  "dev_bpb": 0.13166,
+  "dev_bpb_tool_args": 0.13166,
+  "dev_bpb_tool_call": 0.11515,
+  "dev_bpb_reply": 0.24798,
+  "dev_bpb_all": 0.28124,
+  "total_seconds": 3524.49,
+  "train_wall_seconds": 3405.96,
+  "score_seconds": 118.50,
+  "notes": "Job 1 (3600s budget): 352M 18L Hybrid Copy-GAU+SwiGLU + SurfaceEmb + SWA-alpha=0.75 (unprojected beat sphere_reproj, -0.00192 BPB) + SessionPointerV2 (in-sample collapsed, holdout -0.00057) + RenderCopy (+0.000150) + PR-TTT (all c128 arms regressed -> gated to static). 10,496 steps / 3.250B toks at 1.04M tok/s. Causal max_diff=3.81e-6. Forensic diagnosis identified 5 root causes of -0.00608 BPB gap vs sr-65 (0.12558) at equal 3.25B toks: (1) CLEAN_SUPER_ISO_BPE_PAT 12MB hurt reply by -0.01080 BPB; (2) stage3_batch_mult=2 halved cooldown steps; (3) in-sample pointer collapsed; (4) c128 PR-TTT regressed; (5) wd_emb=0.01/no head_drop. All 5 fixed in exp03."
+}
