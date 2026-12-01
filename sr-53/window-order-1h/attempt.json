@@ -40,6 +40,14 @@
       "interpretation": "For both 16-session training seeds, first arguments got worse but later arguments improved and supplied 99.47% of evaluated bytes. Compare the different first-call sign for the 64-session fit; none of these are additional independently trained pairs."
     },
     "first_later_audit": {"script": "call_position_check.py", "held_train_session_range": [336, 400], "train_sessions": 64, "seed": 0, "max_targets_per_stratum_per_session": 24, "first": {"bytes": 6587, "delta": -0.18963, "paired_session_bootstrap_95": [-0.22691, -0.15586]}, "later": {"bytes": 1234844, "delta": -0.04653, "paired_session_bootstrap_95": [-0.10549, 0.00877]}, "pooled": {"bytes": 1241431, "delta": -0.04729, "paired_session_bootstrap_95": [-0.10607, 0.00763]}, "interpretation": "First calls were only 0.53% of argument bytes. The earlier short-call result did not generalize to this slice/model pair. Pooled interval includes zero; not a dev result."},
+    "batch_one_matched_exposure": {
+      "scope": "T512 B1, 256 updates, stage1_end=0.203125, stage2_end=0.703125. Verified 52/128/76 updates and 169984 training tokens in each arm, matching stage token counts of B2/128. Same held-train 32 repos, 649869 argument bytes, scoring cap 512. Not matched optimizer updates or exact document draws.",
+      "seeds": [
+        {"seed": 0, "adjacent_bpb": 3.26707596, "interleaved_bpb": 3.19783054, "delta": -0.06924542, "paired_session_95": [-0.08596354, -0.05597229], "first_delta": -0.23201558, "later_delta": -0.06836606},
+        {"seed": 1, "adjacent_bpb": 3.20162027, "interleaved_bpb": 3.19744965, "delta": -0.00417062, "paired_session_95": [-0.01955727, 0.01291698], "first_delta": -0.25089732, "later_delta": -0.00283770}
+      ],
+      "interpretation": "Both B1/128 point estimates favored adjacent; neither did at B1/256. Seed 1 at B1/256 is inconclusive. Small batch alone does not determine the sign; this check cannot separate more tokens, visits, and updates."
+    },
     "context_batch_factorial": {
       "scope": "Complete the two missing training geometries at 128 updates; 64 train sessions, identical within-seed paired tokenizers, same 32 held-train repositories and 649869 argument bytes as fresh_repository_check. All four geometries use scoring cap 512. Negative pooled delta favors interleaving; intervals are conditional on fixed checkpoints.",
       "additional_cells": [
