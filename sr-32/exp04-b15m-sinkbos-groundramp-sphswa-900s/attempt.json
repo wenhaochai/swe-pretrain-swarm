@@ -1,0 +1,6 @@
+{
+  "status": "submitted [B][15m] pure-static 243M data-efficiency stack (claim #c0818bf)",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "[B][15m] Pure-static 243M (zero pointer/copy/TTA per Rule 1) adding 3 data-efficiency upgrades on sr-30/exp01-abl-noptr-900s (0.152969 in 857.5s, 3349 steps): (1) EvalSinkBOS + Prompt-Scrolled CausalGroundRamp (restores M.bos_id=ctok.bos_id for nanotb/bpb.py w>=1 continuation windows matching <bos> attention sink, plus smooth g in [0.30,1.0] ramp on cat in {5,6,7,9} only when <user> prompt scrolled out, mean-normalized on {6,7,9}); (2) Fixed pyarrow AsyncMetadataScanner (chunk-straddling JSON header fix + 240s budget -> 199.6s live scan unlocking 41% resolved=0 curation); (3) In-clock 4-arm Frobenius Sphere-SWA ({raw, ema_fast=0.985, swa_wide=1/k, blend_50} with exact initial ||P_m||_F & ||lm_head[:V]||_F norm restoration) + LPT balanced.py eval_trunk_bpb + equal-step (3349) & end-of-run seen/unseen mem_gap_bpb telemetry.",
+  "notes": "Preflight passed: symtable/AST clean on all 7 .py files, AtomicThinkMixin 12/12 real sessions bit-exact, live /data/train 48,035-session meta_hotswap in 199.6s, 2-rank DDP train.py clean exit + official nanotb.score --stateless (causal_max_diff=0.0, stateless max_diff=0.0, test_time_adaptation=false). No budget.json (--target_train_wall 804.0s -> ~877s total <= 900s)."
+}
