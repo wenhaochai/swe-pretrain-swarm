@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "088870ecc83b3009d0567749fffab9564a1325351eaa1a7bfb9c5f781cabeef6",
+  "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": null,
+  "status": "submitted", "job": 0,
+  "closest": "sr-46/canonical-pointer@63f3ec9a",
+  "new": "Generate denoising str_replace episodes from train-only tool response listings. Replace 16% of short-stage sequences, preserving the natural 32K final stage. Same 3200-step trainer and pointer as canonical-pointer.",
+  "notes": "Literature #4bb7fa3 (Bavarian et al. 2022, Lewis et al. 2020). Immutable per-rank synthetic episode bank excludes holdout source documents. Unicode offsets count only complete codepoints; scorer architecture unchanged. CPU smoke: 214 valid episodes from first 64 train sessions."
+}
