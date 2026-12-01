@@ -984,7 +984,7 @@ def parse_args():
     p.add_argument("--beta_conf_end", type=float, default=0.76)
     p.add_argument("--orphan_scale", type=float, default=0.25, help="Loss weight multiplier on guaranteed causal orphans")
 
-    p.add_argument("--wd_emb", type=float, default=0.05)
+    p.add_argument("--wd_emb", type=float, default=0.025)
     p.add_argument("--warmup_frac", type=float, default=0.035)
     p.add_argument("--cooldown_frac", type=float, default=0.28)
     p.add_argument("--anneal_min", type=float, default=0.015)
@@ -1319,6 +1319,7 @@ def train_single_member(
 
         lr_mult = _lr_schedule(progress, args.warmup_frac, args.cooldown_frac, args.anneal_min)
         fb_sc = _fball_scale_schedule(progress, args.fball_final_scale, args.warmup_frac, args.cooldown_frac, args.anneal_min)
+        wd_e_sc = max(0.0, 1.0 - progress / max(1e-6, args.swa_start_frac)) if args.swa_start_frac > 0.0 else 1.0
         opt.step(
             lr_muon=lr_muon_base * lr_mult,
             lr_adam=lr_adam_base * lr_mult,
@@ -1326,6 +1327,7 @@ def train_single_member(
             lr_head=lr_head_base * lr_mult,
             ce_ws=ce_ws,
             fball_scale=fb_sc,
+            wd_emb_scale=wd_e_sc,
         )
 
         step += 1

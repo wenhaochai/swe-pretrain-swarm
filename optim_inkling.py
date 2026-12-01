@@ -307,6 +307,7 @@ class ShardedInklingMuonH:
         lr_head: float = None,
         ce_ws=None,
         fball_scale: float | None = None,
+        wd_emb_scale: float = 1.0,
     ):
         """Executes 1 owner-sharded ZeRO-1 step across MuonH + sharded lm_head AdamH + AdamW."""
         self.t += 1
@@ -461,6 +462,7 @@ class ShardedInklingMuonH:
             off_a += n
         for grp in self.adam.param_groups:
             grp["lr"] = lr_adam
+        self.adam.param_groups[0]["weight_decay"] = self.wd_emb * max(0.0, float(wd_emb_scale))
         self.adam.step()
 
         # 5) Finish async weight all-gathers (head + Muon)
