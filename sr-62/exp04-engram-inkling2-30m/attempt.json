@@ -1,11 +1,11 @@
 {
-  "submission_sha256": "4bafbe98c26f721f5f31592da900c1b61607a85a3db14a9bcdcab6012f8908b5",
-  "sha256": "4bafbe98c26f721f5f31592da900c1b61607a85a3db14a9bcdcab6012f8908b5",
+  "submission_sha256": "4c2e14f8f6ae3afa1ca63dd9270788fe8e336752c39020dec9a735bbc5ee7b82",
+  "sha256": "4c2e14f8f6ae3afa1ca63dd9270788fe8e336752c39020dec9a735bbc5ee7b82",
   "status": "staged",
   "group": "C",
   "bucket": "30m",
   "budget_seconds": 1800,
   "test_time_adaptation": false,
   "claim_issue": "eccf080",
-  "notes": "[C][30m] Pure-Trunk Engram-Inkling-2 (12L [3+3x6+3=24 visits] D=1024 I=3072 H=16 KV=4 hd=64 + Dual-Site O(1) CausalEngram at L1 & L10 outside loop, ZERO pointer/copy-mixer/TTT) + 32K CopyTikTok + 4-view SurfaceEmbedding + EngramMuonH/AdamH + Group-B TM-SARS/Twin-Rotation/Jittered-FFD/1-sqrt-D2Z/Frobenius-BEMA + Group-D IndexedChunkedCE/AtomicThinkTagger/linear-docmeta/ordered-FP32-AttnRes/BF16-score-head. Exact --engram 0|1 ablation toggle. Passed official nanotb.score --stateless (causal=0.0, stateless=0.0, roundtrip=OK, offsets=OK) for K=1 and K=2."
+  "notes": "[C][30m] Pure-Trunk Engram-Inkling-2 (12L [3+3x6+3=24 visits] D=1024 I=3072 H=16 KV=4 hd=64 + Dual-Site O(1) CausalEngram at L1 & L10 outside loop, ZERO pointer/copy-mixer/TTT) + 32K CopyTikTok + 4-view SurfaceEmbedding + EngramMuonH/AdamH + Group-B TM-SARS/Twin-Rotation/Jittered-FFD/1-sqrt-D2Z/Frobenius-BEMA + Group-D kernels: sr-72 SSA-fixed NUM_WARPS=8 in-kernel rel-lag Triton attn (fwd STACK=0, zero dense [N,H,1024]) + precomputed kv_lo/q_hi, sr-71 fused Triton BlockAttnRes (sm_90 fwd STACK=0), sr-53 scratch Newton-Schulz (0.0 diff) & in-place AdamH, sr-56 in-place Muon Nesterov, IndexedChunkedCE, AtomicThinkTagger, BF16 score_head. Verified TRITON_INTERPRET=1 (<6e-7), 38/38 offline sm_90 CUBINs, and official nanotb.score --stateless (causal=0.0, stateless=0.0) for K=1 (Engram 1/0) and K=2."
 }

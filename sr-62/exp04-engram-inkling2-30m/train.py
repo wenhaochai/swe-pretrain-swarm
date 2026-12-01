@@ -246,13 +246,19 @@ class TFMTP2Head(nn.Module):
 NS_COEFFS = (3.4445, -4.7750, 2.0315)
 
 
+@torch.no_grad()
 def newton_schulz(G: torch.Tensor, steps: int = 5, eps: float = 1e-5) -> torch.Tensor:
+    """Bit-exact scratch-reuse Newton-Schulz (`sr-53/inkling-adamh-buffer@cfbbd83b`)."""
     X = G / (torch.linalg.matrix_norm(G, keepdim=True) + eps)
     a, b, c = NS_COEFFS
     for _ in range(steps):
         A = X @ X.mT
-        B = b * A + c * (A @ A)
-        X = a * X + B @ X
+        C = A @ A
+        A.mul_(b).add_(C.mul_(c))
+        del C
+        Y = A @ X
+        X.mul_(a).add_(Y)
+        del A, Y
     return X
 
 
@@ -347,13 +353,14 @@ class EngramMuonH:
     @torch.no_grad()
     def step(self, lr: float, adam_lr: float, momentum: float, beta2: float, wait=lambda g: None):
         stats = {}
-        # 1. MuonH
+        # 1. MuonH (zero-alloc in-place Nesterov: `sr-56/inkling-nesterov-temp@b66ef409`)
         wait("muon")
         g_muon = [p.grad if p.grad is not None else torch.zeros_like(p) for p in self.muon]
         stats["gnorm_muon"] = clip_grads_(g_muon, self.mgn)
         torch._foreach_mul_(self.buf, momentum)
         torch._foreach_add_(self.buf, g_muon)
-        upd = torch._foreach_add(g_muon, torch._foreach_mul(self.buf, momentum))
+        torch._foreach_add_(g_muon, self.buf, alpha=momentum)
+        upd = g_muon
         for idx in self.groups.values():
             ps = [self.muon[i] for i in idx]
             tr = [p.shape[0] > p.shape[1] for p in ps]
@@ -363,7 +370,7 @@ class EngramMuonH:
             for p, t, q in zip(ps, tr, newP.unbind(0)):
                 p.copy_(q.mT if t else q)
 
-        # 2. AdamH on lm_head
+        # 2. AdamH on lm_head (in-place buffer reuse: `sr-53/inkling-adamh-buffer@cfbbd83b`)
         wait("head")
         gh = self.head.grad if self.head.grad is not None else torch.zeros_like(self.head)
         stats["gnorm_head"] = clip_grads_([gh], self.mgn)
@@ -371,8 +378,17 @@ class EngramMuonH:
         self.h_nu.mul_(beta2).addcmul_(gh, gh, value=1.0 - beta2)
         self.h_bc1_w = self.h_bc1_w * self.b1 + (1.0 - self.b1)
         self.h_bc2_w = self.h_bc2_w * beta2 + (1.0 - beta2)
-        u_h = (self.h_mu / self.h_bc1_w) / ((self.h_nu / self.h_bc2_w).sqrt() + self.eps)
-        self.head.copy_(norm_preserving(self.head[None], u_h[None], lr)[0])
+        den = (self.h_nu / self.h_bc2_w).sqrt_().add_(self.eps)
+        u_h = (self.h_mu / self.h_bc1_w).div_(den)
+        del den
+        P_h = self.head[None]
+        U_h = u_h[None]
+        pn = torch.linalg.matrix_norm(P_h, keepdim=True)
+        un = torch.linalg.matrix_norm(U_h, keepdim=True).clamp_(min=1e-10)
+        U_h.mul_(lr).mul_(pn).div_(un)
+        P_h.sub_(U_h)
+        P_h.div_(torch.linalg.matrix_norm(P_h, keepdim=True).clamp_(min=1e-10)).mul_(pn)
+        del u_h, U_h
 
         # 3. Fused AdamW on embed, engram tables, scalar/1D/3D + MTP
         wait("adam")
