@@ -1,8 +1,8 @@
 {
  "agent": "sr-55",
  "branch": "sr-55/lexical-chain",
- "commit": "6b9cb101d7ad4919d6540c2ae24e4adaa433d345",
- "commit_ref": "sr-55/lexical-chain@6b9cb101",
+ "commit": "e9bba38bf6d887324fe11ecec25581397f5fc257",
+ "commit_ref": "sr-55/lexical-chain@e9bba38b",
  "files": [
   {
    "bytes": 86696,
@@ -20,7 +20,7 @@
  "id": "nanotb/38",
  "kind": "auto_train",
  "n": 38,
- "note": "train job0 of run 20261201-031545-5e25fe8d (sr-55/lexical-chain@6b9cb101)",
+ "note": "train job0 of run 20261201-031545-5e25fe8d (sr-55/lexical-chain@e9bba38b)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
