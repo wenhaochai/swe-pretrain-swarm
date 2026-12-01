@@ -1,0 +1,10 @@
+{
+  "status": "synthetic-tested; not submitted",
+  "job": null,
+  "submission_sha256": "98291bc29053b60047b64960d910ab258ac4f0d0fad4dcff1574ca71c005d7be",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "closest": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+  "notes": "Integration patch only: one-pass inverse for the five escapes produced by the pointer emission table. No change to training wall, tokenization, or main LM. 7380 exhaustive and 10000 seeded random-byte escape roundtrips pass. Impact on judged BPB is unmeasured. Finding #8571c86; no separate GPU allocation planned until there is evidence of material benefit."
+}
