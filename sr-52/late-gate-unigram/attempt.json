@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU architecture interaction","issue":"73c6164","submission_sha256":null,"dev_bpb":null,"notes":"Fit unigram bias in-run using sr-50 training code. New direct pair: ungated vs late gates, both with bias. Historical no-bias controls supply the other two cells. Held TRAIN only; no GPU recipe change."}
