@@ -1,0 +1,62 @@
+[
+  {
+    "case": "late_valid",
+    "polls": [
+      "1",
+      "2",
+      "3"
+    ],
+    "stage_steps": [
+      2,
+      3,
+      1
+    ],
+    "exposure": 3584,
+    "selection": {
+      "n_tot": 96,
+      "n_holdout": 3,
+      "tot_eff_B": 0.0,
+      "exp_kept_B": 0.0,
+      "use_repo": true,
+      "use_res": true,
+      "use_inst": true,
+      "n_repos_tot": 79,
+      "meta_hotswapped": true,
+      "n_ptr_fit": 0,
+      "n_val_eval": 3
+    },
+    "projected_rows": 96,
+    "finite_model_tensors": 110,
+    "finite_fisher": true
+  },
+  {
+    "case": "late_count_mismatch",
+    "polls": [
+      "1",
+      "2",
+      "3"
+    ],
+    "stage_steps": [
+      2,
+      3,
+      1
+    ],
+    "exposure": 3584,
+    "selection": {
+      "n_tot": 96,
+      "n_holdout": 3,
+      "tot_eff_B": 0.0,
+      "exp_kept_B": 0.0,
+      "use_repo": true,
+      "use_res": false,
+      "use_inst": true,
+      "n_repos_tot": 80,
+      "meta_pending_s1": true,
+      "n_ptr_fit": 0,
+      "n_val_eval": 3
+    },
+    "projected_rows": 0,
+    "finite_model_tensors": 110,
+    "finite_fisher": true
+  }
+]
