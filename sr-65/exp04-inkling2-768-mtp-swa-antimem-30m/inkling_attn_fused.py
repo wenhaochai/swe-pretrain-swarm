@@ -186,6 +186,37 @@ def _bwd_dkv_kernel(Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV,
     tl.store(DV + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :], dv.to(v.dtype), mask=mask_n[:, None])
 
 
+@triton.jit
+def _bwd_prelude_kernel(DO, OUT, SINK, LSE, DELTA, DSINK, rows,
+                        HD: tl.constexpr, BR: tl.constexpr, BD: tl.constexpr):
+    """sr-56/inkling-sink-prelude@cf5b611b: fuse delta=sum(do*out) and dsinks=-exp(sink-lse)*delta."""
+    r = tl.program_id(0) * BR + tl.arange(0, BR)
+    d = tl.arange(0, BD)
+    off = r[:, None].to(tl.int64) * HD + d[None, :]
+    mask = (r[:, None] < rows) & (d[None, :] < HD)
+    g = tl.load(DO + off, mask, other=0.0).to(tl.float32)
+    o = tl.load(OUT + off, mask, other=0.0).to(tl.float32)
+    delta = tl.sum(g * o, axis=1)
+    s = tl.load(SINK + r, r < rows, other=0.0)
+    l = tl.load(LSE + r, r < rows, other=0.0)
+    tl.store(DELTA + r, delta, r < rows)
+    tl.store(DSINK + r, -tl.exp(s - l) * delta, r < rows)
+
+
+def _bwd_prelude(do, out, sinks_f, lse):
+    n, h, d = do.shape
+    if n * h > 0 and 0 < d <= 256:
+        delta = torch.empty_like(lse)
+        dsinks = torch.empty_like(lse)
+        _bwd_prelude_kernel[(triton.cdiv(n * h, 16),)](
+            do, out, sinks_f, lse, delta, dsinks, n * h, d, 16, triton.next_power_of_2(d), num_warps=4,
+        )
+        return delta, dsinks
+    delta = (do.float() * out.float()).sum(-1).contiguous()
+    dsinks = -torch.exp(sinks_f - lse) * delta
+    return delta, dsinks
+
+
 def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
     """kv_lo[q block] (first kv token, floored to BN) and q_hi[kv block] (one past the last query token)."""
     nb_m, nb_n = triton.cdiv(N, BM), triton.cdiv(N, BN)
@@ -250,8 +281,7 @@ class InklingAttnFused(torch.autograd.Function):
         NS = InklingAttnFused.N_SLOTS
         LAGW = triton.next_power_of_2(BM + BN)
         do = dout.to(q.dtype).contiguous()
-        delta = (do.float() * out.float()).sum(-1).contiguous()
-        dsinks = -torch.exp(sinks_f - lse) * delta
+        delta, dsinks = _bwd_prelude(do, out, sinks_f, lse)
         dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
         dr = torch.empty_like(r)
         dps = torch.zeros((NS, rel_ext, DR), dtype=torch.float32, device=q.device)

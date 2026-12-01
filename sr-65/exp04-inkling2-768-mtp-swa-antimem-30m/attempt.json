@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "a9a6bc3e96481d35fd55487620a26fbfdfc10051d482a3568ae8a9665571b56e",
+  "submission_sha256": "e8ef767199ec032f0c5b44a4e07037f906154c6985f8c3ad25779f2dfe4b6a63",
   "archive_bytes": 168078,
   "archive_files": 15,
   "status": "staged_ready",
   "setup": "[C][30m] <= 1800 s (target_train_wall=1620s, budget.json={})",
-  "notes": "Pure-trunk Dense Inkling-2-D768 (12L -> 24 visits, ZERO ptr/copy/TTA) + MTP + Anti-Mem + 6 verified Group-D SM90/CPU modules: sr-72/d-inkling-attn@72e23dbc (with hoisted per-step _block_bounds & Step-0 live H100 equivalence+speed autotune), sr-71/d-inkling-attnres@9ec3e13f, sr-55/inkling-message-mix@b83f1eda, sr-56/span-role-tagger@7614aa51 (0 mismatches on 1.77M /data/train tokens), sr-56/inkling-group-writeback@cd6bb785 (_foreach_copy_), sr-56/inkling-score-cast@f047f3b2 (prepare_bf16_eval), plus uncompile_inkling_blocks() before SWA eval. Verified offline Hopper sm_90 CUBIN compile (0 spills) and CPU E2E train/MuonH/causal/stateless (0.00e+00)."
+  "notes": "Pure-trunk Dense Inkling-2-D768 (12L -> 24 visits, ZERO ptr/copy/TTA) + MTP + Anti-Mem + 6 verified Group-D SM90/CPU modules: sr-72/d-inkling-attn@72e23dbc (with hoisted per-step _block_bounds & Step-0 live H100 equivalence+speed autotune), sr-71/d-inkling-attnres@9ec3e13f, sr-55/inkling-message-mix@b83f1eda, sr-56/span-role-tagger@7614aa51 (0 mismatches on 1.77M /data/train tokens), sr-56/inkling-group-writeback@cd6bb785 (_foreach_copy_), sr-56/inkling-score-cast@f047f3b2 (prepare_bf16_eval), plus uncompile_inkling_blocks() before SWA eval. Verified offline Hopper sm_90 CUBIN compile (0 spills) and CPU E2E train/MuonH/causal/stateless (0.00e+00). + sr-56/inkling-sink-prelude@cf5b611b fused bwd prelude (sm_90 compiled, BF16 rel err <=1.88e-7) + full E2E train->SWA->save->load->causal/stateless audit PASS."
 }
