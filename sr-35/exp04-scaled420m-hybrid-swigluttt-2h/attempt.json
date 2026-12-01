@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "55d6ef941af2d636a9b9eebda9bfb42c8cab6dff244ac124b2e4555c9c0822e2",
+  "job": 3,
+  "status": "queued",
+  "seed": 0,
+  "budget_seconds": 7200,
+  "test_time_adaptation": true,
+  "closest_branch": "sr-69/exp01-hybrid-1h@221e792d",
+  "whats_new": "419.61M (352.50M trunk, 2.0x sr-40/sr-69 trunk) L=24 D=1024 M=2048 Hybrid Copy-GAU+SwiGLU with exact zero-padding 2-bucket ZeRO-1 NorMuonH, OOM-proof 16Kx16->32Kx8 curriculum (6600s train wall, 60% WSD decay + shard-local Cooldown SWA t>=0.78), Zero-Staleness Final-SwiGLU + 3TS Spherical-Tangent Head DynEval (exact analytical gradients, row-wise Krause-RMS, holdout-gated), stacked SessionPointer trained directly on adapted (logits, h), and rendercopy.Bonus.",
+  "notes": "Literature: #86b2c52 (DIGEST_01.md: Krause et al. 2018/2019, Merity et al. 2017, Grave et al. 2017, Izmailov et al. 2018, Hoffmann et al. 2022, Muennighoff et al. 2023). Verified locally: hidden vs pre_last_mlp+finish_last_mlp diff=0.0, analytical vs autograd SwiGLU grads max_diff=5.59e-9, official causal_check=0.0 across 24 probes with all 4 TTA/copy layers active simultaneously, 2-rank DDP smoke passed."
+}
