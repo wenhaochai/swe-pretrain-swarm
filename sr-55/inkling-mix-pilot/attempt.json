@@ -161,6 +161,95 @@
         "geometric_speed_ratio": 0.995139549983695
       },
       "ordered_label": "buffer in mixed; reference in control"
+    },
+    "reverse_replication": {
+      "protocol": "--reverse-replication. Seed 71, 34 updates, all-reference first; outer timing blocks use buffer in mixed trajectory. In the control, buffer_over_reference_by_cycle represents only the nominal slot contrast (no actual buffered update).",
+      "result": {
+        "weights": [
+          337,
+          "b6456b6774bf43ca128d0bbd1ab681bf26655508c7e4cd885c6d2c890ce84a1b"
+        ],
+        "moments": [
+          2,
+          "cdce445bbc44aa6926fffa98590fffc404007d4f6595910f3dcd09cea010003c"
+        ],
+        "losses": [
+          12.48563289642334,
+          12.506828308105469,
+          11.942831993103027,
+          12.286147117614746,
+          12.097609519958496,
+          12.05986213684082,
+          12.281698226928711,
+          12.214776992797852,
+          12.331389427185059,
+          12.158177375793457,
+          12.131365776062012,
+          12.17568588256836,
+          12.277469635009766,
+          12.282782554626465,
+          12.339228630065918,
+          12.171453475952148,
+          12.166146278381348,
+          12.054789543151855,
+          12.000349998474121,
+          12.224093437194824,
+          12.220722198486328,
+          12.216843605041504,
+          12.003121376037598,
+          11.842902183532715,
+          12.085780143737793,
+          12.048490524291992,
+          12.363633155822754,
+          11.869153022766113,
+          11.999920845031738,
+          11.971747398376465,
+          11.794756889343262,
+          12.078299522399902,
+          12.322853088378906,
+          11.885663032531738
+        ],
+        "mixed": {
+          "complete_cycles": 2,
+          "excluded_warmup": 2,
+          "excluded_tail": 0,
+          "trainer_steps_s": {
+            "reference": 2.32686167522426,
+            "ordered": 2.1783094378127794
+          },
+          "cycle_speed_ratios": [
+            0.8694708181275237,
+            0.9417198668350568
+          ],
+          "ordered_faster_cycles": 0,
+          "geometric_speed_ratio": 0.904874545483527,
+          "buffer_over_reference_by_cycle": [
+            1.1501248565806745,
+            1.0618869105531477
+          ]
+        },
+        "control": {
+          "complete_cycles": 2,
+          "excluded_warmup": 2,
+          "excluded_tail": 0,
+          "trainer_steps_s": {
+            "reference": 2.2740548814769577,
+            "ordered": 2.2787688145246716
+          },
+          "cycle_speed_ratios": [
+            1.0000571707436476,
+            0.9225802749402464
+          ],
+          "ordered_faster_cycles": 1,
+          "geometric_speed_ratio": 0.9605378803257264,
+          "buffer_over_reference_by_cycle": [
+            0.9999428325246594,
+            1.0839165188793658
+          ]
+        },
+        "seed": 71,
+        "ordered_label": "reference in both"
+      }
     }
   }
 }
