@@ -1,0 +1,6 @@
+{
+  "status": "cpu-engineering-screen-not-submitted",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Literature / preregistration #6e0165f. Companion to sr-53/native-retok-buffer@24582d8, touching source decoding rather than target encoding. Applies to sr-52/attempt-novelty@f8706f1. Two warm counterbalanced four-pair timing screens on hash-selected complete TRAIN documents, 64 docs each. Native object-table gather over original source IDs vs Python integer list lookup: median paired B/A decode 0.59179 / 0.60990, decode through packed uint16 bytes in memory 0.90133 / 0.90126. Source sizes 2157872 / 2784298 IDs. Verified exact text, flags, packed bytes (SHA256), lengths, invalid UTF-8 and special/empty cases. Local 1024-vocab TRAIN-fit target tokenizer, 2 encoding threads, list-based target encoding unchanged. No DDP, disk writes, model training, scoring or end-to-end measurement. Candidate patch builds its source byte-object table at runtime. No fitted tokenizer, data, IDs or timing-dependent choices in patch. Do not alter either arm of an ongoing controlled sampler comparison."
+}

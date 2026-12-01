@@ -1,0 +1,20 @@
+--- a/train.py
++++ b/train.py
+@@ -469,6 +469,7 @@
+         for i, b in spec_b.items():
+             pb[i] = b
+         self.pb = pb
++        self.pb_table = np.asarray(pb, dtype=object)
+         self.bos_id = spec_s.get("<|begin_of_text|>", M.BOS_ID)
+         self.eos_id = spec_s.get("<|end_of_text|>", M.EOS_ID)
+         self.eot_id = spec_s.get("<|eot_id|>", None)
+@@ -481,8 +482,7 @@
+         hi = shi - int(has_eos)
+         if hi <= lo:
+             return "", has_bos, has_eos
+-        pb = self.pb
+-        raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
++        raw_b = b"".join(self.pb_table[toks[lo:hi]].tolist())
+         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
+ 
+ 
