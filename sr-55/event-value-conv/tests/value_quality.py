@@ -1,6 +1,5 @@
-"""Paired train-only ablation with a fixed layer-position budget (not equal H100 time).
-Run: python -I -B matched_work.py /workspace/event-hourglass --seed 55
-Reuses the paired_quality sampling and splits. Each arm uses a prefix of the same batch stream.
+"""Paired train-only value filter quality at 240 updates, optionally scoring earlier checkpoints.
+Run: python -I -B value_quality.py SOURCE --bpe --fresh --equal-steps --curve --seed 55.
 """
 import argparse
 import gzip
@@ -57,7 +56,7 @@ def main():
     ap.add_argument('source', type=Path); ap.add_argument('--seed', type=int, default=55)
     ap.add_argument('--bpe', action='store_true', help='fit a 2048-token BPE on train repos; score full argument tokens per UTF-8 byte')
     ap.add_argument('--equal-steps', action='store_true', help='match 240 updates rather than layer positions')
-    ap.add_argument('--curve', action='store_true', help='evaluate event checkpoints against the same 240-step fixed baseline')
+    ap.add_argument('--curve', action='store_true', help='compare filtered checkpoints against unfiltered event routing at 240 updates')
     ap.add_argument('--fresh',action='store_true',help='BPE replication: evaluate on later train rows with no repo in the original pool')
     ap.add_argument('--cross-route',action='store_true',help='At the end of each arm, score again with the other router and no update')
     ap.add_argument('--late-route',action='store_true',help='Add a third arm: first 120 updates fixed, then dense calls under the same layer-position cap')
@@ -87,10 +86,17 @@ def main():
                 for q,r in enumerate(rows): acc.setdefault(r[0],np.zeros(2))[:] += (bits[q],r[4] if args.bpe else int(mask[q].sum()))
         net.train()
         return np.stack([acc[k] for k in sorted(acc)])
+    def compare(a,b,steps):
+        assert np.array_equal(a[:,1],b[:,1])
+        draws = np.random.default_rng(99).integers(len(a),size=(2000,len(a)))
+        delta = b[:,0]-a[:,0]
+        ratios = delta[draws].sum(1)/a[:,1][draws].sum(1)
+        return dict(seed=args.seed,filtered_steps=steps,baseline_steps=240,delta=delta.sum()/a[:,1].sum(),
+                    repo_bootstrap_ci=np.quantile(ratios,[.025,.975]).tolist())
     # Two full-rate and two tile-padded middle layers; fixed routing does 240 steps.
     cap = 240 * (2 * 640 + 2 * 256)
     records, results = [], []
-    assert args.fresh and args.bpe and args.equal_steps and not (args.cross_route or args.curve or args.late_route)
+    assert args.fresh and args.bpe and args.equal_steps and not (args.cross_route or args.late_route)
     arms = ['event','event_value_conv']
     for arm in arms:
         torch.manual_seed(args.seed); order = random.Random(args.seed)
@@ -104,6 +110,7 @@ def main():
         seen = []
         hooks = [b.register_forward_pre_hook(lambda _, a: seen.append(len(a[0]))) for b in net.layers]
         work = steps = 0
+        scoring_time = 0.
         start = time.monotonic()
         while True:
             ids,mask,valid = batch(order.choices(train,k=4)); cost = layer_work(ids,active)
@@ -113,7 +120,11 @@ def main():
             assert len(seen)==4 and sum(seen)==cost, (seen,cost)
             loss.backward(); torch.nn.utils.clip_grad_norm_(net.parameters(),1.); opt.step()
             work += cost; steps += 1
-        secs = time.monotonic()-start
+            if args.curve and arm == arms[1] and steps in (224,228,232,236,238):
+                t = time.monotonic()
+                print(json.dumps(compare(results[0],evaluate(net),steps)),flush=True)
+                scoring_time += time.monotonic()-t
+        secs = time.monotonic()-start-scoring_time
         for h in hooks: h.remove()
         arr = evaluate(net); total = arr.sum(0); results.append(arr)
         records.append(dict(arm=arm,active=active,steps=steps,positions=work,cap=None if args.equal_steps else cap,train_loop_cpu_wall_s=secs,bpb=total[0]/total[1],bytes=int(total[1])))
@@ -122,10 +133,6 @@ def main():
             norms = [float(b.value_lags.detach().abs().mean()) for b in net.layers]
             assert min(norms)>0 and work == records[0]['positions']
             print(json.dumps(dict(mean_abs_lag_weights=norms)),flush=True)
-    for i,j in ([(0,1),(0,2),(1,2)] if args.late_route else [(0,1)]):
-        a,b = results[i],results[j]; assert np.array_equal(a[:,1],b[:,1])
-        draws = np.random.default_rng(99).integers(len(a),size=(2000,len(a)))
-        diff = (b[:,0]-a[:,0])[draws].sum(1)/a[:,1][draws].sum(1)
-        print(json.dumps(dict(seed=args.seed,comparison=f'{arms[j]} minus {arms[i]}',delta=records[j]['bpb']-records[i]['bpb'],repo_bootstrap_ci=np.quantile(diff,[.025,.975]).tolist())),flush=True)
+    print(json.dumps(compare(*results,240)),flush=True)
 
 if __name__ == '__main__': main()
