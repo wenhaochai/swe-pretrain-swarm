@@ -654,6 +654,7 @@ def _average_state_dicts(
     weights: list[float],
     spherical_2d: bool = False,
     row_spherical_head: bool = False,
+    include_embed: bool = False,
     device: torch.device | None = None,
 ) -> dict:
     """Computes linear, hypersphere-retracted, or per-row-head geodesic average of FP32 state_dicts (GPU-accelerated)."""
@@ -675,12 +676,53 @@ def _average_state_dicts(
                 cur_rn = acc.norm(dim=1, keepdim=True)
                 valid = (cur_rn > 1e-12) & (target_rn > 1e-12)
                 acc.mul_(torch.where(valid, target_rn / cur_rn.clamp_min(1e-12), torch.ones_like(cur_rn)))
-            elif spherical_2d and acc.ndim == 2 and k != "embed.weight" and min(acc.shape) >= 4:
+            elif spherical_2d and acc.ndim == 2 and (include_embed or k != "embed.weight") and min(acc.shape) >= 4:
                 target_norm = sum(w * float(s[k].to(device=dev, dtype=torch.float32).norm().item()) for s, w in zip(snaps, wn))
                 cur_norm = float(acc.norm().item())
                 if cur_norm > 1e-12 and target_norm > 1e-12:
                     acc.mul_(target_norm / cur_norm)
             out[k] = acc.cpu() if dev.type == "cuda" else acc
+    return out
+
+
+def _pema_update_cpu(
+    ema_sd: dict | None,
+    snap_cpu: dict,
+    prev_step: int,
+    cur_step: int,
+    gamma: float,
+) -> dict:
+    """Exact continuous-time EDM2 Power-EMA update on CPU FP32 weights: beta_k = (t_{k-1} / t_k)^(gamma + 1)."""
+    if ema_sd is None or prev_step <= 0:
+        return {k: v.clone() for k, v in snap_cpu.items()}
+    if cur_step <= prev_step:
+        return ema_sd
+    beta = (float(prev_step) / float(cur_step)) ** (float(gamma) + 1.0)
+    alpha = max(0.0, min(1.0, 1.0 - beta))
+    with torch.no_grad():
+        for k, v in snap_cpu.items():
+            ema_sd[k].lerp_(v, alpha)
+    return ema_sd
+
+
+def _sphere_retract_state_dict(
+    avg_sd: dict,
+    ref_sd: dict,
+    include_embed: bool = False,
+    device: torch.device | None = None,
+) -> dict:
+    """Retracts 2D matrix norms of a trajectory average (e.g. Power-EMA) onto `ref_sd`'s Frobenius sphere."""
+    dev = device if (device is not None and device.type == "cuda") else torch.device("cpu")
+    out = {}
+    with torch.no_grad():
+        for k, v in avg_sd.items():
+            t = v.to(device=dev, dtype=torch.float32, copy=True)
+            if t.ndim == 2 and (include_embed or k != "embed.weight") and min(t.shape) >= 4:
+                rn = float(ref_sd[k].to(device=dev, dtype=torch.float32).norm().item())
+                cn = float(t.norm().item())
+                if cn > 1e-12 and rn > 1e-12:
+                    t.mul_(rn / cn)
+            out[k] = t.cpu() if dev.type == "cuda" else t
     return out
 
 
@@ -875,7 +917,7 @@ def _auto_check_checkpoint_loop(
 
 
 # ---------------------------------------------------------------------------
-# Group B Clean Experiment Defaults (1-line diff per paired ablation arm!)
+# Group B [B][15m-sub10] Fast-Proxy Defaults (1-line diff per paired ablation arm!)
 # ---------------------------------------------------------------------------
 DEFAULT_BUDGET_S = 835.0
 DEFAULT_SAVE_MARGIN_S = 50.0
@@ -885,9 +927,10 @@ DEFAULT_VAL_DOCS = 32
 DEFAULT_PROBE_EVERY = 400
 DEFAULT_SWA_MAX = 8
 DEFAULT_BETA_CONF = 0.08
-DEFAULT_BPE_UNMERGE_P = 0.1
+DEFAULT_BPE_UNMERGE_P = 0.10
 DEFAULT_MUON_SW_WD = 0.0
 DEFAULT_FBALL_FINAL_SCALE = 0.85
+DEFAULT_STOCH_LOOP_P = 0.0
 DEFAULT_SAND_SCOPE = "none"
 
 
@@ -946,6 +989,8 @@ def parse_args():
     p.add_argument("--sand_floor", type=float, default=0.15)
     p.add_argument("--muon_sw_wd", type=float, default=DEFAULT_MUON_SW_WD, help="Step-based Contracting Frobenius Ball Muon-SW WD (0.0 = off)")
     p.add_argument("--fball_final_scale", type=float, default=DEFAULT_FBALL_FINAL_SCALE, help="LR-Integral Contracting Frobenius Ball final radius scale (sr-33/sr-57; 1.0 = exact sphere)")
+    p.add_argument("--stoch_loop_p", type=float, default=DEFAULT_STOCH_LOOP_P, help="DDP-synced Stochastic Loop Depth prob of running (loop_passes-1) passes before cooldown (0.0 = off)")
+    p.add_argument("--stoch_loop_end", type=float, default=0.72, help="Progress fraction after which Stochastic Loop Depth locks to full loop_passes")
     p.add_argument("--bpe_unmerge_p", type=float, default=DEFAULT_BPE_UNMERGE_P, help="Window-Consistent Copy-Preserving BPE-Unmerge prob (0.0 = off)")
     p.add_argument("--bpe_unmerge_rec", type=int, default=2, help="Window-Consistent BPE-Unmerge recursion depth")
     p.add_argument("--bpe_unmerge_start", type=float, default=0.68)
@@ -1083,7 +1128,8 @@ def train_single_member(
             f"muon_mats={len(opt.muon)} (mod {world}={len(opt.muon)%world}) "
             f"n_ar={cfg['n_layers_per_attn_res_block']} surface_emb={model.surface_rows is not None} "
             f"mtp2={cfg['use_mtp2']} beta_conf={args.beta_conf}(cs={not args.no_copy_safe_conf}) "
-            f"sand={args.sand_scope} muon_sw_wd={args.muon_sw_wd} fball={args.fball_final_scale} unmerge_p={args.bpe_unmerge_p} "
+            f"sand={args.sand_scope} muon_sw_wd={args.muon_sw_wd} fball={args.fball_final_scale} "
+            f"sloop={args.stoch_loop_p} unmerge_p={args.bpe_unmerge_p} "
             f"fused_attn={M._HAS_FUSED_ATTN} orphan_scale={args.orphan_scale} ce_ok={ok_ce}",
             flush=True,
         )
@@ -1146,6 +1192,13 @@ def train_single_member(
     n_swa_taken = 0
     swa_next_frac = float(args.swa_start_frac)
     swa_interval = (1.0 - float(args.swa_start_frac)) / max(1, int(args.swa_max))
+
+    pema15_sd: dict | None = None
+    pema20_sd: dict | None = None
+    pema_last_step = 0
+    pema_updates = 0
+    pema_next_frac = 0.10
+    pema_interval = 0.025
 
     lr_muon_base = float(spec.get("lr_muon", 0.010))
     lr_adam_base = float(spec.get("lr_adam", 0.004))
@@ -1254,7 +1307,13 @@ def train_single_member(
 
         opt.zero_grad()
         cu, mx = M.doc_boundaries(ids_2d, eos_id=ctok.eos_id)
-        h_main = model.hidden(ids_2d.reshape(-1), cu, mx)
+        n_passes_cur = cfg["loop_num_passes"]
+        if args.stoch_loop_p > 0.0 and n_passes_cur > 2 and progress < args.stoch_loop_end:
+            # Stateless rank-identical hash of (m_seed, step) so all DDP ranks execute the exact same pass count.
+            u_loop = (((step + 1) * 2654435761 ^ (m_seed * 40503 + 1013904223)) & 0xFFFFFFFF) / 4294967296.0
+            if u_loop < args.stoch_loop_p:
+                n_passes_cur = n_passes_cur - 1
+        h_main = model.hidden(ids_2d.reshape(-1), cu, mx, num_passes=n_passes_cur)
 
         head_works = []
         args_stats = [None, None]
@@ -1283,6 +1342,7 @@ def train_single_member(
         fball_scale_cur = _fball_scale_schedule(
             progress, args.fball_final_scale, args.warmup_frac, args.cooldown_frac, args.anneal_min
         )
+        wd_emb_scale_cur = max(0.0, 1.0 - progress / max(1e-6, args.swa_start_frac)) if args.swa_start_frac > 0.0 else 1.0
         opt.step(
             lr_muon=lr_muon_base * lr_mult,
             lr_adam=lr_adam_base * lr_mult,
@@ -1294,6 +1354,7 @@ def train_single_member(
             sand_floor=args.sand_floor,
             lr_mult=lr_mult,
             fball_scale=fball_scale_cur,
+            wd_emb_scale=wd_emb_scale_cur,
         )
 
         step += 1
@@ -1360,20 +1421,36 @@ def train_single_member(
                     flush=True,
                 )
 
-        if n_swa_taken < args.swa_max and progress >= swa_next_frac:
+        need_swa = (n_swa_taken < args.swa_max) and (progress >= swa_next_frac)
+        need_pema = progress >= pema_next_frac
+        if need_swa or need_pema:
             opt.gather_fp32_master_to_rank0()
             if rank == 0:
                 snap_cpu = {k: v.detach().to("cpu", dtype=torch.float32) for k, v in model.export_inference_state_dict().items()}
-                swa_snaps.append(snap_cpu)
-                swa_steps.append(step)
-                print(f"[m{mi}:swa] captured snap #{len(swa_snaps)} at step={step} prog={progress:.3f}", flush=True)
-            n_swa_taken += 1
-            swa_next_frac += swa_interval
+                if need_pema:
+                    pema15_sd = _pema_update_cpu(pema15_sd, snap_cpu, pema_last_step, step, gamma=2.84)
+                    pema20_sd = _pema_update_cpu(pema20_sd, snap_cpu, pema_last_step, step, gamma=1.94)
+                    pema_last_step = step
+                    pema_updates += 1
+                if need_swa:
+                    swa_snaps.append(snap_cpu)
+                    swa_steps.append(step)
+                    print(f"[m{mi}:swa] captured snap #{len(swa_snaps)} at step={step} prog={progress:.3f}", flush=True)
+            if need_swa:
+                n_swa_taken += 1
+                swa_next_frac += swa_interval
+            if need_pema:
+                pema_next_frac = max(pema_next_frac + pema_interval, progress + 1e-6)
 
-    # Dual-Window Linear / Spherical / RowGeo SWA Selection on unseen-repo val_res1
+    # Dual-Window Linear / Spherical / RowGeo SWA + EDM2 Power-EMA Selection on unseen-repo val_res1
     opt.gather_fp32_master_to_rank0()
     if rank == 0:
         last_snap = {k: v.detach().to("cpu", dtype=torch.float32) for k, v in model.export_inference_state_dict().items()}
+        if step > pema_last_step:
+            pema15_sd = _pema_update_cpu(pema15_sd, last_snap, pema_last_step, step, gamma=2.84)
+            pema20_sd = _pema_update_cpu(pema20_sd, last_snap, pema_last_step, step, gamma=1.94)
+            pema_last_step = step
+            pema_updates += 1
         if not swa_snaps or swa_steps[-1] != step:
             swa_snaps.append(last_snap)
             swa_steps.append(step)
@@ -1402,8 +1479,18 @@ def train_single_member(
             w_rec = [float(i + 1) for i in range(n_s)]
             candidates.append(("rec_all", _average_state_dicts(swa_snaps, w_rec, spherical_2d=True, device=device)))
             candidates.append(
+                ("sph_all_rec", _average_state_dicts(swa_snaps, w_rec, spherical_2d=True, include_embed=True, device=device))
+            )
+            candidates.append(
                 ("rowgeo_rec", _average_state_dicts(swa_snaps, w_rec, spherical_2d=True, row_spherical_head=True, device=device))
             )
+        if pema_updates >= 2 and pema15_sd is not None and pema20_sd is not None:
+            candidates.append(("pema_015", pema15_sd))
+            candidates.append(("sph_pema15", _sphere_retract_state_dict(pema15_sd, last_snap, include_embed=False, device=device)))
+            candidates.append(("pema_020", pema20_sd))
+            candidates.append(("sph_pema20", _sphere_retract_state_dict(pema20_sd, last_snap, include_embed=False, device=device)))
+            pema15_sd = None
+            pema20_sd = None
     else:
         candidates = []
 
@@ -1900,6 +1987,7 @@ def main():
                 "beta_conf": float(args.beta_conf),
                 "bpe_unmerge_p": float(args.bpe_unmerge_p),
                 "fball_final_scale": float(args.fball_final_scale),
+                "stoch_loop_p": float(args.stoch_loop_p),
                 "sub10_proxy": int(args.sub10_proxy),
                 "orphan_scale": float(args.orphan_scale),
                 "ctx_warmup": int(args.ctx_warmup),
