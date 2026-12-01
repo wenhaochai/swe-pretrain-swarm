@@ -138,5 +138,24 @@
     "judge_predictions": 219,
     "max_bits_delta": 0,
     "scope": "Fixed hidden states on CPU; no GPU or BPB result"
+  },
+  "native_head_prefix": {
+    "test": "native_head_prefix.py",
+    "width": 512,
+    "vocab": 128256,
+    "tile": 128,
+    "rows": 129,
+    "exact_prefix_lengths": [
+      1,
+      2,
+      63,
+      127,
+      128,
+      129
+    ],
+    "changed_suffix_entries": 256512,
+    "replay_exact": true,
+    "sha256": "b4b07bddb9f011fa2d1f8e3ee33ec90a9c4c36d25c3e5111aeaf849c3b66e9a1",
+    "scope": "Synthetic hidden states on CPU. Head prefix and replay only, no full-model parity, H100, dev BPB, or throughput measurement."
   }
 }
