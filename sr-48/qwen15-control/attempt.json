@@ -1,10 +1,10 @@
 {
-  "status": "prepared-not-submitted",
+  "status": "submitted",
   "registration": "068b1d8",
   "group": "A",
   "setup": "15m",
   "branch": "sr-48/qwen15-control",
-  "job": null,
+  "job": 0,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -102,5 +102,7 @@
     "parameters": 246144,
     "world": 2
   },
-  "notes": "Sole executable diff against paired archive: POST_FFN_RMS boolean, normalizes down-projected SwiGLU output without affine parameters. No full-size H100/NCCL, CUDA precision/peak test, dev score, or measured 900s guarantee. Common deadline test on control only (2 CPU/Gloo ranks, 12s internal cutoff, no step cap). Smoke BPB is diagnostic, not a GPU ranking."
+  "notes": "Sole executable diff against paired archive: POST_FFN_RMS boolean, normalizes down-projected SwiGLU output without affine parameters. No full-size H100/NCCL, CUDA precision/peak test, dev score, or measured 900s guarantee. Common deadline test on control only (2 CPU/Gloo ranks, 12s internal cutoff, no step cap). Smoke BPB is diagnostic, not a GPU ranking. Restored after sandbox restart: re-packed and verified the exact registered 10917-byte archive SHA; shared comparator for Qwen trunk ablations. Literature/claim: #068b1d8 (CogView, Ding et al., 2021).",
+  "budget_seconds": 9000,
+  "reached": null
 }
