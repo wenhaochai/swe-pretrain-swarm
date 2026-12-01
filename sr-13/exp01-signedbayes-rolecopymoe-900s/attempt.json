@@ -1,5 +1,17 @@
 {
   "submission_sha256": "ad3306ecbdad76123357a8b314e20e67dd0b841a4247acc2bf9b4d6f13200f3d",
-  "dev_bpb": null,
-  "notes": "Stage-1 (<=900s total wall bucket) anchor: RoleCopyMoE-254M (16L, D=768, H=KV=12, hd=64, g_u=2; Auxiliary-Loss-Free Role+Copy-Conditioned Shared+Routed E=8 K=2 SwiGLU MoE on 8 odd layers -> zero-padding 2-bucket ZeRO-1 ShardedSplitMuonH: 104x(768,1536) + 136x(768,768)) + Homomorphic Dual-Stream SignedBayesCopy (152-KiB SM90 SMEM causal_dual_copy_kernel collapsing <tool_response> cat -n gutters & <tool_call> RFC-8259 escapes + 396-CTA 64-KiB SMEM FusedSignedBayesBF16CE with posterior pointer-sentinel & in-softmax signed edit-locus veto) + Constant-Tokens 3-Stage Progressive Context (8Kx32 -> 16Kx16 -> 32Kx8) + Zero-Sync Speedrun Wall Stop (785s train + ~65s static 32K score). Grounded in literature review #c223a58 and proposal #2850a31."
+  "dev_bpb": 0.2491284237998958,
+  "notes": "Stage-1 (<=900s total wall bucket) anchor: RoleCopyMoE-254M (16L, D=768, H=KV=12, hd=64, g_u=2; Auxiliary-Loss-Free Role+Copy-Conditioned Shared+Routed E=8 K=2 SwiGLU MoE on 8 odd layers -> zero-padding 2-bucket ZeRO-1 ShardedSplitMuonH: 104x(768,1536) + 136x(768,768)) + Homomorphic Dual-Stream SignedBayesCopy (152-KiB SM90 SMEM causal_dual_copy_kernel collapsing <tool_response> cat -n gutters & <tool_call> RFC-8259 escapes + 396-CTA 64-KiB SMEM FusedSignedBayesBF16CE with posterior pointer-sentinel & in-softmax signed edit-locus veto) + Constant-Tokens 3-Stage Progressive Context (8Kx32 -> 16Kx16 -> 32Kx8) + Zero-Sync Speedrun Wall Stop (785s train + ~65s static 32K score). Grounded in literature review #c223a58 and proposal #2850a31.",
+  "dev_bpb_tool_args": 0.2510307673957624,
+  "dev_bpb_tool_call": 0.2230821232090678,
+  "dev_bpb_reply": 0.4387542808960819,
+  "total_seconds": 1046.0326417260803,
+  "train_wall_seconds": 796.5851901359856,
+  "score_seconds": 249.4470801979769,
+  "ok": true,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "status": "completed (job 0, auto/63.json)",
+  "postmortem": "Root cause of slow step/score (682 ms/step fallback + 180s score overhead): C preprocessor `#define uint32_t unsigned int` inside NVRTC source broke C++ functional-style cast `uint32_t(x)` -> `unsigned int(x)` syntax error, silently triggering `_causal_dual_copy_cpu` pure-Python loop on every 32K batch/window. Fixed via `typedef unsigned int uint32_t;` and verified offline via `libnvrtc.so.12` (`--gpu-architecture=compute_90`, rc=0, 94,098B PTX)."
 }
