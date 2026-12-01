@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "3ac4edc4508f2ceb84629f2b30bd60c9aafb31e62d02f2ed2ffa2bb0d014fd0b",
+  "queued_job0_sha256": "c7c041a2f0c9cb87a132f9d42d1b70ece9236a8f2b23edfb56625a09540feb3e",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "running (job 0 queued; auto-resubmit fallback 3ac4edc4 ready if judge.py:136 rejects {})",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "literature_issue": "8dbf772",
+  "new": "[B][15m] Pure-static 243M (12Lx1024D, mlp=2048) anti-memorization stack on sr-30/exp01-abl-noptr-900s (0.152969 in 857.54s, 3349 steps, ZERO pointer/copy/TTA): (1) Fold-Away SurfaceEmbedding (--surface_emb 1 --emb_wd 0.025), (2) LocalBypassDrop (--bypass_drop 0.20, 0..0.60 steady -> 0.80 linear ramp to 0) stochastically dropping MHGAU zero-attention token-local shortcuts (diag_beta l>=1, x0_scale l>=L//2) while keeping W_ve(x0) inside causal AV intact, (3) RepoIdio-RowTether-AdamH (--idio_row_tether 3.0 --idio_max_repos 3) selectively tethering repo-idiosyncratic lm_head rows (repo_df < 3 on /data/train) toward global mean row norm ||W||_F/sqrt(V), (4) Product-Manifold Geodesic Norm-Reprojected Cooldown SWA (8 snaps over [0.80, 1.00], holdout alpha selection), plus in-clock equal-step (800,1600,2400,3200,3349) & post-SWA seen_train vs unseen_val <tool_args> BPB curves.",
+  "notes": "Builds-on: sr-30/exp01-abl-noptr-900s@e5315ca0, sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@c1c2382d. Claim & literature: #8dbf772. Passed 3-stage smoke, 2-rank DDP smoke, AST 41-site signature audit, and NANOTB_CPU_BF16_TEST=1 nanotb.score --stateless (roundtrip=True, offsets=True, causal_max_diff=0.0, stateless_max_diff=0.0, test_time_adaptation=False)."
+}
