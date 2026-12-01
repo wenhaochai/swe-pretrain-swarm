@@ -2,5 +2,21 @@
   "submission_sha256": "b1de585e00e3ce5a9ea71734bd38f46e9040f36f75e146c908b2d016bf6b4d15",
   "closest_branch": "nanotb-16/exp10-sm90-holoppm-atom-lexmix-isoctw-homoconj-3ts@0e708f9825de",
   "whats_new": "190.94M Asymmetric YOCO Split-Compute Hybrid (12L 512d SM90 Copy-GAU SelfDecoder + 4 shared local/global YOCO KV banks + 8L 1024d GQA-SwiGLU CrossDecoder) with Horvitz-Thompson (ht_tau=0.25) unbiased active-token selection slicing Stage-B CrossDecoder and dense BF16 CE by ~3.6x during training while preserving exact causal scoring equivalence (causal_max_diff=0.0), 6 zero-padding True-Axis NorMuonH ZeRO-1 buckets, native 32K curriculum, and self-paced <=900s Stage-1 speedrun loop.",
-  "notes": "Builds-on: nanotb-16/exp10-sm90-holoppm-atom-lexmix-isoctw-homoconj-3ts@0e708f9825de (alsocontinuation-safe BOS-only global sink insight from 29f5fe76ea24). Proposal: #b8409b3; Literature review: #58d900e (Sun et al. 2024 YOCO; Horvitz & Thompson 1952 unbiased unequal-probability estimator; Lin et al. 2024 Rho-1 selective token training; Olsson et al. 2022 induction heads; Krause et al. 2018 dynamic evaluation). Targets Stage-1 <=900s bucket (target_total_seconds=885s, score_reserve_seconds=105s, budget.json omitted)."
+  "notes": "Builds-on: nanotb-16/exp10-sm90-holoppm-atom-lexmix-isoctw-homoconj-3ts@0e708f9825de (alsocontinuation-safe BOS-only global sink insight from 29f5fe76ea24). Proposal: #b8409b3; Literature review: #58d900e (Sun et al. 2024 YOCO; Horvitz & Thompson 1952 unbiased unequal-probability estimator; Lin et al. 2024 Rho-1 selective token training; Olsson et al. 2022 induction heads; Krause et al. 2018 dynamic evaluation). Targets Stage-1 <=900s bucket (target_total_seconds=885s, score_reserve_seconds=105s, budget.json omitted). | Result (job 0): dev_bpb_tool_args=0.170357 in 948.70s (810.07s train + 138.63s score; 0.758B toks; 2ts_128_mid DynEval won 16/16 holdout docs by -0.002425 BPB with causal_max_diff=0.0, but Inductor CrossDecoder compile cost 58.0s on step 1, 8 total global 32K attn layers slowed S3 to 1.20M tok/s, and unfused chunk=128 [V,D] DynEval added +38.6s cal + ~75s score).",
+  "status": "completed",
+  "dev_bpb_tool_args": 0.1703570061777358,
+  "dev_bpb": 0.17120148552978037,
+  "dev_bpb_tool_call": 0.15141964790236864,
+  "dev_bpb_reply": 0.3152199384365426,
+  "dev_bpb_all": 0.3369235541236338,
+  "total_seconds": 948.6974553000182,
+  "train_wall_seconds": 810.0680322579574,
+  "score_seconds": 138.62898076698184,
+  "causal_check": true,
+  "causal_max_diff": 0.0,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "reached": false,
+  "steps": 2413,
+  "tokens_B": 0.758
 }
