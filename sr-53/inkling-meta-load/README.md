@@ -27,3 +27,18 @@ Each arm is a fresh interpreter, same files (normal OS caching, not cold disk). 
 | D512, reverse pair | 1.542 → 1.657 | 1.755 → 1.872 | 1831.6 → 1380.4 |
 
 At D512 the CPU process peak fell by **442–451 MiB**; time to first logits did not consistently improve. At D32 the meta path was slower and had a higher peak. Consider only for a memory-constrained load; no H100 measurement, training throughput or dev score claim. No modification to the queued job or prepared CE pilot.
+
+## File mapping ablation (optional, CPU)
+
+`load(..., mmap=True)` enables file-backed native torch ZIP checkpoint storage. The default remains `False`. Keep the checkpoint file available and unchanged for the model's lifetime; this is not a portable speed recommendation. Four paths: the native reference; identical native copy with mapped source; meta/assign with eager read; meta/assign with mapped source. Run `mapped_check.py "$M" ARM "$R/full"` under the same Python/CPU settings as above. Fresh processes, arms `native native-map meta meta-map meta-map meta native-map native`. On the trained small fixture run each arm once. Every invocation loads the tokenizer and scores three distinct Unicode/code probes. The clock and RSS stop **before** hashing the whole state, so this describes the measured workload, not an exhaustive touch of every embedding row. There were zero major page faults within the measured interval in all 12 processes; this is not a cold-storage benchmark.
+
+D512 measurements, first / reversed order. Elapsed values start at loader entry, peak RSS is through the third call:
+
+| Path | Load (s) | Through first call (s) | Through third call (s) | Peak RSS (MiB) |
+|---|---:|---:|---:|---:|
+| native | 1.589 / 1.506 | 1.807 / 1.717 | 2.301 / 2.171 | 1832 / 1832 |
+| native-map | 1.934 / 1.488 | 2.146 / 1.697 | 2.608 / 2.152 | 1834 / 1833 |
+| meta | 1.562 / 1.521 | 1.777 / 1.805 | 2.244 / 2.347 | 1380 / 1381 |
+| meta-map | 1.568 / 1.394 | 1.902 / 1.713 | 2.377 / 2.171 | 1138 / 1124 |
+
+At D512, mapping without assignment gave no peak reduction; mapping with assignment saved another 242–257 MiB against eager assignment through these three calls. It did not reliably reduce latency. All model-state and three-call logits hashes matched; D32's four post-load SGD losses and final parameter hash also matched for all arms. D32 native/native-map/meta/meta-map load-through-three seconds: 0.819/0.824/1.586/1.594. Do not extrapolate mapped CPU RSS to GPU allocation, longer sessions with more embedding rows, or multiple scorer processes.
