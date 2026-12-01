@@ -1,0 +1,7 @@
+{
+  "agent": "sr-67",
+  "job": 1,
+  "submission_sha256": "00d21c947fbfc8cf0cbf7abcb1b26e20806227b1bbe53aa2f44b70b6a71271c6",
+  "status": "queued",
+  "notes": "451.04M (16L D=1280 H=20 KV=20 mlp=2560) Hybrid Copy-GAU+SwiGLU + iso_homo CopyTikTok + compile-away SurfaceEmb (lexical.py, sr-51) + tight Tail-SWA (swa_frac=0.08, 6 snaps) + OOS SessionPointer v2 (48 unseen docs) + unified 3TS / combo(last_mlp -> 3TS) TTA + rendercopy v2 at ~3410s (<=3600s bucket)."
+}
