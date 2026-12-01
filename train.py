@@ -1254,7 +1254,7 @@ def main():
             rank=rank,
             world=world,
             use_ddp=use_ddp,
-            retok_max_s=50.0,
+            retok_max_s=600.0,
             max_docs_override=args.max_docs,
         )
         tagger = ToolArgsTokenTagger(ctok)
