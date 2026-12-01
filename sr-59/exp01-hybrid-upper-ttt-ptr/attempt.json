@@ -7,5 +7,27 @@
     "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
     "sr-45/scaled-pointer-stack@336b80fc"
   ],
-  "notes": "Stage-1 (<=900s) 243M Hybrid Copy-GAU+SwiGLU + Canonical 3-Expert SessionPointer + Frozen-Lower / Upper-Decoder KV-Cached Krause Dynamic Evaluation (exact training-RMS preconditioning, mean-floored head precond, joint end-to-end calibration with SessionPointer active)."
+  "result": {
+    "ok": true,
+    "seed": 0,
+    "dev_bpb_tool_args": 0.160309,
+    "dev_bpb": 0.163005,
+    "dev_bpb_tool_call": 0.144253,
+    "dev_bpb_reply": 0.299522,
+    "dev_bpb_all": 0.321998,
+    "total_seconds": 896.22,
+    "train_wall_seconds": 822.97,
+    "clock_seconds": 574.99,
+    "score_seconds": 73.25,
+    "steps": 2781,
+    "tokens_B": 0.862,
+    "tok_per_s": 1500000,
+    "causal_check": true,
+    "causal_max_diff": 3.814697e-06,
+    "roundtrip_check": true,
+    "pointer_gain_bpb": 0.007862,
+    "pointer_fit_s": 12.76,
+    "upper_ttt_selected": "kept_static"
+  },
+  "notes": "Stage-1 (<=900s) 243M Hybrid Copy-GAU+SwiGLU + Canonical 3-Expert SessionPointer + Upper-Decoder KV-Cached Krause Dynamic Evaluation. Valid 0.16031 in 896.22s (1.50M tok/s, pointer +0.00786 BPB in 12.76s). H100 calibration revealed sparse lm_head scalar-sigma_W 13x amplification overshoot and 251ms/win last_mlp vs 2326ms/win top4 latency; fixed in exp02 by using Spherical Per-Row Online Krause-RMS on lm_head + dense-matrix Krause-RMS on last_mlp SwiGLU."
 }
