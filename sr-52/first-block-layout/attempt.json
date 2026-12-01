@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate; eight-block CPU placement diagnostic","issue":"24a071c","submission_sha256":null,"dev_bpb":null,"notes":"Fixed unity gain, broad shard at 384 steps, paired sampled held TRAIN arguments. Confidence intervals refer to rest-only minus first-only, not to the share or the all-parallel comparison."}

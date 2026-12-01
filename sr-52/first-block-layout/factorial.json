@@ -1,0 +1,30 @@
+[
+  {
+    "seed": 0,
+    "all_serial": 3.9544948272373626,
+    "first_parallel": 3.7444905300134725,
+    "rest_parallel": 3.9119746000696844,
+    "all_parallel": 3.7273334420337894,
+    "first_only_share": 0.9244718112442056,
+    "rest_minus_first_interval": [
+      0.14111408257383257,
+      0.19627398229894352
+    ],
+    "rest_wins": 0,
+    "interaction": 0.025363139187994932
+  },
+  {
+    "seed": 1,
+    "all_serial": 4.042428150500102,
+    "first_parallel": 3.8404029260253716,
+    "rest_parallel": 4.026646589369363,
+    "all_parallel": 3.8406387830587647,
+    "first_only_share": 1.0011688278544295,
+    "rest_minus_first_interval": [
+      0.15917319321259166,
+      0.2120484268640182
+    ],
+    "rest_wins": 0,
+    "interaction": 0.01601741816413238
+  }
+]
