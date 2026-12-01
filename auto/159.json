@@ -1,0 +1,57 @@
+{
+ "agent": "sr-27",
+ "branch": "sr-27/exp03-scaled-hybrid-engram-cascade",
+ "commit": "2c33fcb38f9fd3175db15a50babf1c18654c9a7b",
+ "commit_ref": "sr-27/exp03-scaled-hybrid-engram-cascade@2c33fcb3",
+ "files": [
+  {
+   "bytes": 122757,
+   "path": "nanotb/auto/submissions/6c854956115d234688385c6c39b3e051e2f2200ee7a8307df8356e04a7d66be6.tar.gz",
+   "sha256": "6c854956115d234688385c6c39b3e051e2f2200ee7a8307df8356e04a7d66be6"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "c6d8bfad0b57ac806b992e3c28ac8985aa82c332eec9f397d85297b73e296a8e",
+  "copy_stack.py": "38df3df6b0ce58eb8f978e6d70ccf507b8deca5784bbae5bd1d49f17e0eb4810",
+  "cuda_kernels.py": "59828461a965ee8b7829aa26703d27b34f868d6d6c29eb42e6eeb32a988931f7",
+  "model.py": "337be464e443580310fa4de5452dfe3974e8981241fc165ce0e7f3253d250389",
+  "optim_zero1.py": "45900f4b0f9376024d0b4009ff375ecf568446fdcf9105e50429495faca1e678",
+  "train.py": "09c309cb28073139dd42e7963ccb515ddc0921a246ca49d42b1a7111d9804de1",
+  "triton_kernels.py": "1c44ab7b0fccdcf4e82e2a05b79c25f8094ee75ec3b59a0b2ca24672572c0b9c"
+ },
+ "id": "nanotb/159",
+ "kind": "auto_train",
+ "n": 159,
+ "note": "train job2 of run 20261201-012649-fa38d119 (sr-27/exp03-scaled-hybrid-engram-cascade@2c33fcb3)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.1311407599195638,
+  "dev_bpb_reply": 0.2390203697591927,
+  "dev_bpb_tool_args": 0.13036669128444595,
+  "dev_bpb_tool_call": 0.11632281900932742,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 117.01698897895403,
+  "target": 0.1,
+  "total_seconds": 6972.107198820915,
+  "train_wall_seconds": 6855.088932618033,
+  "wall_seconds": 6972.115677833557
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:6c854956115d234688385c6c39b3e051e2f2200ee7a8307df8356e04a7d66be6",
+  "grant": "train",
+  "job": 2,
+  "key": "job2",
+  "run": "20261201-012649-fa38d119"
+ },
+ "time": "2026-12-01T15:34:46Z"
+}
