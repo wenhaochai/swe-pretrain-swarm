@@ -1,0 +1,24 @@
+{
+  "agent": "sr-12",
+  "group": "A",
+  "experiment": "exp04_a15m_qwen3_winner",
+  "budget_tier": "15m",
+  "budget_seconds": 890,
+  "builds_on": [
+    "sr-12/exp03b-a-2seed-trunk-study@a626b621",
+    "sr-45/qwen15-gain8-shared@72f09e24",
+    "sr-49/qwen-attn-gate@9c4a6b1d",
+    "sr-52/qwen60-parallel@f36a0ec6",
+    "sr-51/qwen60-directed@d9946b0e",
+    "sr-53/inkling-score-head@ddffb469",
+    "sr-56/packed-source-decode@e283b9a7",
+    "sr-56/fasttag-array-encode@352074a9",
+    "sr-56/span-role-tagger@7614aa51"
+  ],
+  "summary": "Group A mandated plain-Transformer comparison: 356.59M total / 289.48M non-embed Parallel-Qwen3-Winner (24L x 1024D, I=3072, H=16, KV=4, hd=64, 5:1 SWA-1024:Full-32K <eos>-isolated Hopper SM90 FlashAttention-3, compiled _PRE/_POST + eager varlen FA3, 24x4=96 2D matrices -> 0-pad ZeRO-1 NorMuonH) merging 8x input embed gain + shared 1xD sigmoid head_gate + parallel Attn/SwiGLU residual + Directed +1 Positive-PMI SVD Lexical Init (rank=256) onto the full production IsoHomoCopyTikTok + 9-Category Transducer Role-CE + HomoConj-CE + TF-MTP-{2,3} + Group D fast-prep/BF16 score_head + Dual-Horizon Frobenius Sphere-SWA stack.",
+  "rule1_strict": {
+    "ptr_enable": 0,
+    "dyn_eval": 0,
+    "test_time_adaptation": false
+  }
+}
