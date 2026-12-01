@@ -1,11 +1,11 @@
 {
-  "submission_sha256": "fba1792117ab08e4a6231951398fe6017e4396235d4b9933d863181fa10dc6e2",
+  "submission_sha256": "19cf2941b0e45fac6d139aa4ae7acbc1a70be02ced5bc88d15b86dba27a652e2",
   "job": 4,
   "seed": 0,
-  "status": "queued",
+  "status": "ready_for_resubmit_after_job4_budget_fix",
   "group": "B",
   "budget_tier": "15m",
   "builds_on": "sr-37/exp03, sr-56/span-role-tagger@7614aa5",
   "literature_issue": "bf58be5",
-  "notes": "[B][15m] Arm 0 pure-static 327M control (--subdedup 0 --conf_pen_beta 0.0 --dyn_eval 0 --hybrid_dyn_eval 0 --use_pointer 0 --use_copy_mixer 0, budget.json={}, target_train_wall=805s) with equal-token milestones [0.20B, 0.40B, 0.60B] and disjoint-repo mem_gap_probe. Queued as job 4 on fast slot after removing /shared/long_run/sr-39."
+  "notes": "[B][15m] Arm 0 pure-static 327M control (--subdedup 0 --conf_pen_beta 0.0 --dyn_eval 0 --hybrid_dyn_eval 0 --use_pointer 0 --use_copy_mixer 0, budget.json={}, target_train_wall=805s) with equal-token milestones [0.20B, 0.40B, 0.60B] and disjoint-repo mem_gap_probe. Queued as job 4 on fast slot after removing /shared/long_run/sr-39. [Fixed budget.json to {\"seconds\": 1200} per auto/164 judge check; internal target_train_wall=805s.]"
 }
