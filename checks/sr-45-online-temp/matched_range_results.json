@@ -1,0 +1,50 @@
+{
+  "issue": "0632df6",
+  "metric": "TRAIN confirmation only, one bounded window per doc; not official dev. Lower is better.",
+  "runs": [
+    {
+      "seed": 19,
+      "steps": 128,
+      "fixed": "fixed_1.200",
+      "identity_bpb": 2.629967606834342,
+      "fixed_bpb": 2.51852295097781,
+      "adaptive_bpb": 2.5187064748376726,
+      "adaptive_minus_fixed": 0.00018352385986242226,
+      "confirmation_bytes": 3775,
+      "docs": 16
+    },
+    {
+      "seed": 43,
+      "steps": 128,
+      "fixed": "fixed_1.200",
+      "identity_bpb": 2.975862022485377,
+      "fixed_bpb": 2.87828816399645,
+      "adaptive_bpb": 2.878183882988194,
+      "adaptive_minus_fixed": -0.00010428100825610187,
+      "confirmation_bytes": 3736,
+      "docs": 16
+    },
+    {
+      "seed": 19,
+      "steps": 512,
+      "fixed": "fixed_1.050",
+      "identity_bpb": 2.024579395859715,
+      "fixed_bpb": 2.012187287282393,
+      "adaptive_bpb": 2.0057955743090607,
+      "adaptive_minus_fixed": -0.0063917129733321865,
+      "confirmation_bytes": 3775,
+      "docs": 16
+    },
+    {
+      "seed": 43,
+      "steps": 512,
+      "fixed": "fixed_1.175",
+      "identity_bpb": 2.174492577897629,
+      "fixed_bpb": 2.1413515966863277,
+      "adaptive_bpb": 2.137844826558814,
+      "adaptive_minus_fixed": -0.0035067701275135477,
+      "confirmation_bytes": 3736,
+      "docs": 16
+    }
+  ]
+}
