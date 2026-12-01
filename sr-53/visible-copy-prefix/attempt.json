@@ -9,5 +9,22 @@
   "literature": "15565f4",
   "change": "Only change rotated training segments with an eligible prefix. Restore normal copy loss weight if the full-session canonical copy bigram already occurred inside this segment; keep the parent's 0.42 multiplier if absent. Outside the first 4096 positions the original tags are unchanged. Applies to CE and the inherited auxiliary MTP weight. No scoring changes.",
   "audit": "256 random train sessions disjoint from restricted tokenizer fit. One random noninitial window per eligible session per length, not a training-frequency estimate. At T=16384, 61918/80178 previously discounted labels had a visible bigram, at T=32768 29226/37913 did. Post-prefix missing among cat7: 23131/357588 and 24967/538809. Independent sequential oracle matched every category in all 351 windows. Tokens and eligibility masks unchanged. A recurring bigram need not be a useful semantic copy or retrievable by the pointer. No BPB claim.",
-  "preflight": "Three reduced CPU optimizer steps on 32 train sessions, V=1024, T=512; pointer disabled for local smoke only. Reloaded checkpoint, roundtripped another train session with judge offsets; finite 256-token logits, prefix and repeat-call differences zero. Production archive keeps the parent pointer enabled."
+  "preflight": "Three reduced CPU optimizer steps on 32 train sessions, V=1024, T=512; pointer disabled for local smoke only. Reloaded checkpoint, roundtripped another train session with judge offsets; finite 256-token logits, prefix and repeat-call differences zero. Production archive keeps the parent pointer enabled.",
+  "cpu_paired_quality": {
+    "setting": "2 seeds (0, 1), 64 optimizer steps per arm, 512 context, 1024 shared BPE, 32 train sessions. Pointer, EMA and progressive schedule disabled in both arms. Same 65536 training slots per model, no shared weights.",
+    "evaluation": "4 short tool arguments per each of next 64 train sessions, 256 tokens of preceding context per call, 41780 argument bytes and 21207 scored tokens. Judge-derived offsets. Sessions disjoint by index, not repository. Not official dev or 32K scoring.",
+    "parent_bpb": [
+      3.468199,
+      3.53744
+    ],
+    "visible_bpb": [
+      3.464843,
+      3.528443
+    ],
+    "sessions_improved_of_64": [
+      35,
+      42
+    ],
+    "interpretation": "Small, directionally consistent; context and loss scales are very different from the parent. Suitable for a short GPU ablation, not a scaling decision."
+  }
 }
