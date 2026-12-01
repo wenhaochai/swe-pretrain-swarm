@@ -1,0 +1,9 @@
+{
+  "status": "CPU component preflight passed; native 32K control staged, not submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 900,
+  "submission_sha256": "e10991e55918a91ee49aa4951c89c12d38053b7efbc1b76f872dd735e1ea6375",
+  "notes": "Issue fb47761. Based on /opt/start/qwen3_smoke; native corpus tokenizer, all TRAIN windows eligible, 32768 train/score, MuonH, 720s trainer target including startup, 180s reserve. Not a one-component comparison with the retired 4K harness. Do not initialize the AdamH readout to zero: the norm-preserving update would keep it zero.",
+  "preflight": {"device": "cpu", "input_tokens": 32, "hidden": 16, "layers": 1, "head_gradient_max_absolute_error": 2.384185791015625e-7, "muonh_update": true, "save_load": true, "prefix_causal": true, "interleaved_reset": true, "roundtrip": true, "offsets": true, "gpu_forward_backward_verified": false}
+}
