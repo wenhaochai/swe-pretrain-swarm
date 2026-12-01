@@ -1,6 +1,22 @@
 {
- "submission_sha256":"cc30ea5756785fce769e0c3cfe515748aceebbf0218c6146a0aef53dcebe2784", "dev_bpb_tool_args":null, "total_seconds":null, "budget_seconds":null, "reached":null,
- "job":1,"status":"submitted", "closest":"sr-45/rendercopy@3cfbb3e",
- "new":"6,800 steps; weight three contiguous window proposals by observed argument count with uniform floor and fallback aligned windows. Pair affine-gap cursor residual vs no-cursor residual on the SAME checkpoint inside training.",
- "notes":"Literature 34ee4b4 (Katharopoulos & Fleuret 2018, importance sampling) and 796b380 (Gotoh 1982; Durbin et al. 1998; Ziv & Lempel 1977; Mohri 1997; Merity et al. 2016). Dev change from the first arm is not a pure cursor ablation."
+  "submission_sha256": "cc30ea5756785fce769e0c3cfe515748aceebbf0218c6146a0aef53dcebe2784",
+  "dev_bpb_tool_args": 0.16745714829950165,
+  "total_seconds": 806.8109691978898,
+  "budget_seconds": 21600.0,
+  "reached": false,
+  "job": 1,
+  "status": "completed",
+  "closest": "sr-45/rendercopy@3cfbb3e",
+  "new": "6,800 steps; weight three contiguous window proposals by observed argument count with uniform floor and fallback aligned windows. Pair affine-gap cursor residual vs no-cursor residual on the SAME checkpoint inside training.",
+  "notes": "Literature 34ee4b4 (Katharopoulos & Fleuret 2018, importance sampling) and 796b380 (Gotoh 1982; Durbin et al. 1998; Ziv & Lempel 1977; Mohri 1997; Merity et al. 2016). Dev change from the first arm is not a pure cursor ablation.",
+  "train_wall_seconds": 706.1465033928398,
+  "score_seconds": 100.66446580504999,
+  "budget_declared": false,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "steps": 6800,
+  "holdout_baseline_bpb": 0.18226701729448103,
+  "holdout_suffix_gain": 0.006682613168347068,
+  "holdout_cursor_marginal_gain": 0.00022481211573795165,
+  "holdout_val_docs": 16
 }
