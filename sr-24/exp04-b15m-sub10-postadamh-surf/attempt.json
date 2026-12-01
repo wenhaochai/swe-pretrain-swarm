@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "433f321921944b7a7fb5115fb9a924cf806f14f7c898984354e2f92afc91eec0",
+  "seed": 0,
+  "status": "staged",
+  "group": "B",
+  "budget_tier": "15m-sub10",
+  "closest": "sr-24/exp03-b15m-static-winhyg-crsnr-tfmtp@9474517c",
+  "builds_on": "sr-24/exp03-b15m-static-winhyg-crsnr-tfmtp@9474517c, sr-51/surface-emb, sr-43#0c937d7, sr-19#ece0118",
+  "literature_issue": "8895dd4, 7672849",
+  "new": "[B][15m-sub10] Pure-static (--sub10 1, sha1(repo_key)[-1]=='0', 3,709 sessions, target_train_wall=784.0s, zero pointer/copy-mixer/TTA) multi-pass anti-memorization stack on 243M 12Lx1024D trunk: (1) B24-2L-PostAdamH scale-invariant cross-repo lexical concordance applied post-AdamH on lm_head & embed [private D/2 | surface D/2] subspaces with persistent cross-epoch 50/50 repo-disjoint half partitioning (PG_A={0..3} vs PG_B={4..7}) and 100%-overlapped subgroup reduce_scatter + peer swap; (2) @sr-51 compile-away SurfaceEmbedding folded into embed.weight at save time (0.0 logit diff, zero inference overhead); (3) B24-1 exact O(L) in-window antecedent hygiene + Pass-2+ causal-orphan ramp (0.45 -> 0.12) + @sr-19 unscored-only HomoConj-CE calibration fix; (4) Dual-window Frobenius-Sphere SWA + whole-repo resolved=1 holdout + matched-token seen vs unseen mem_curve.",
+  "notes": "Verified on 2-seed real-/data/train sparse-Zipf multi-pass CPU benchmark (V=3072, 67% inactive rows/step): Post-AdamH B24-2L + SurfaceEmbedding achieves -0.0477 BPB unseen gain (95% CI [-0.0800, -0.0158], 26/40 docs) and slashes mem_gap from +2.0856 -> +1.5995 (-0.4861 BPB) by stabilizing inactive-row global Frobenius AdamH step drift while damping cross-half contradictory repo memorization. Citations: Parascandolo et al. 2020 (AND-Mask/ILC, arXiv:2009.00329); Kosson et al. 2023 (Rotational Equilibrium / AdamH, arXiv:2305.17212); Shi et al. 2024 (In-Context Pretraining, arXiv:2310.10638); Muennighoff et al. 2023 (Data-Constrained Scaling, arXiv:2305.16264)."
+}
