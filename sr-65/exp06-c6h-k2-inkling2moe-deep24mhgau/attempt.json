@@ -1,0 +1,10 @@
+{
+  "agent": "sr-65",
+  "group": "C",
+  "setup": "[C][unlimited] <= 21600 s (target_train_wall=20150s, budget.json={\"seconds\": 21600})",
+  "status": "staged_ready",
+  "archive_bytes": 174501,
+  "archive_files": 15,
+  "submission_sha256": "e46506d8fdb7b1a9c7785dbf5a66f5c9741df4dd5e23ff22d78fabc73ec5d587",
+  "notes": "Cross-family pure-static K=2 6h flagship (840.02M physical, 0% ptr/copy/RenderCopy/TTA per Rule 1): Member 0 (54% clock, ~10.7ks) = Inkling-2-Mini Core Fine-Grained MoE (L=12, D=1024, 3-pass core loops = 24 logical visits, E=16 Top-4, 344.91M phys / 164.36M active non-emb / 669.14M logical non-emb, MuonH + 2D/3D Frobenius-Sphere Dual-Window SWA, sr-72@43e02d31 rolled-GQA 32x64w8 SM90 zero-spill attn + sr-56@cf5b611b prelude + sr-71@9ec3e13f fused AttnRes + sr-55@b83f1eda message-mix + sr-56@cd6bb785/f047f3b2/7614aa51); Member 1 (46% clock, ~9.1ks) = Deep-24L MHGAU (L=24, D=1024, M=3072, H=16/16, 495.11M phys, window_schedule=1024,2048,4096,-1, lr_mult=0.88, ShardedSplitMuonH + FP64 Frobenius-Sphere Dual-Window SWA). Both members share TM-SARS (sr-43 #0c937d7), fixed chunk-boundary header parser, SurfaceEmbedding, TF-MTP-{2,3}, and unseen-repo joint (w_k, tau_k) logsumexp calibration. Verified full E2E K=2 CPU train->SWA->joint-cal->model.load()->logits roundtrip (finite=True, stateless=0.00e+00, causal=0.00e+00) and offline Hopper sm_90 CUBIN compile."
+}
