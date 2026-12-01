@@ -1,8 +1,8 @@
 {
  "agent": "sr-38",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-38/exp02-deep-tta-pointer-swa",
+ "commit": "7f1c14db8a5d636b30352472301738d89fff9edd",
+ "commit_ref": "sr-38/exp02-deep-tta-pointer-swa@7f1c14db",
  "files": [
   {
    "bytes": 98476,
@@ -22,7 +22,7 @@
  "id": "nanotb/66",
  "kind": "auto_train",
  "n": 66,
- "note": "train job1 of run 20261201-012740-1fc426fb",
+ "note": "train job1 of run 20261201-012740-1fc426fb (sr-38/exp02-deep-tta-pointer-swa@7f1c14db)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
