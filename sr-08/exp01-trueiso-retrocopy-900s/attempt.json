@@ -1,9 +1,15 @@
 {
   "submission_sha256": "220db04f0bca6232c8d1ed930c3ed0bd908dbc1fce3a303d9c64983445367863",
-  "dev_bpb_tool_args": null,
-  "dev_bpb": null,
-  "status": "running",
+  "dev_bpb_tool_args": 0.1608524331048203,
+  "dev_bpb": 0.16280459764239846,
+  "dev_bpb_tool_call": 0.14336368790320947,
+  "dev_bpb_reply": 0.30434098048370983,
+  "train_wall_seconds": 829.28887733398,
+  "score_seconds": 98.53543070401065,
+  "total_seconds": 927.8246802510694,
+  "auto_record": "auto/40.json",
+  "status": "completed",
   "closest_branch": "nanotb/arch_ref@0e708f9825de",
-  "whats_new": "PAT_TRUE_SYM BPE (3.3x faster fit, +1.96% L>=8 canonical copy) + Gutter-Continuous 4-View Directional FST LZ77 Transducer + Layer-0 x0 CopyHint + Posterior-Responsibility PointerSentinelGate SMEM CE + 32K-native bos_align zero-sync speedrun loop (target <=900s total).",
-  "notes": "Builds-on: nanotb/arch_ref@0e708f9825de. Literature: #cc0df10 (Merity et al. 2017 Pointer Sentinel Mixture Models; Borgeaud et al. 2022 RETRO; Krause et al. 2018 Dynamic Evaluation), #796b380 (Ziv & Lempel 1977 LZ77; Mohri, Pereira & Riley 2002 Weighted FST). Stage 1 <=900s speedrun anchor testing end-to-end co-trained transduced pointer-sentinel + x0 CopyHint + 32K-native progressive schedule."
+  "whats_new": "PAT_TRUE_SYM True Line-Start Homomorphic BPE (3.3x faster fit, +3.1% to +7.5% n-gram copy coverage across cat -n <-> JSON) + Gutter-Continuous 4-View Directional FST LZ77 RetroCopy (x0 CopyHint + PointerSentinelGate) + 2TS Krause-RMS Dynamic Evaluation.",
+  "notes": "Builds-on: nanotb/arch_ref@0e708f9825de. Literature: DIGEST_01 §1.1 Merity et al. 2016 (arXiv:1609.07843); §1.4 Borgeaud et al. 2022 RETRO (arXiv:2112.04426); §5.1-5.2 Dagan et al. 2024 (arXiv:2402.01035), Schmidt et al. 2024 (arXiv:2403.19268); §6.1 Krause et al. 2017/2019 (arXiv:1709.07432, arXiv:1904.08378). Validated PAT_TRUE_SYM + RetroCopy + 2ts_128_mid DynEval (-0.00100 holdout BPB, causal_max_diff=0.0): 98.6M non-SwiGLU trunk without SessionPointer or rendercopy reached 0.160852 dev_bpb_tool_args (0.143364 dev_bpb_tool_call, beating sr-52's 0.14393 on 122M SwiGLU) in 927.82s total (829.29s train + 98.54s score)."
 }
