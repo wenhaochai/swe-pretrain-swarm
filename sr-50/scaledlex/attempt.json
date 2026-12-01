@@ -1,10 +1,21 @@
 {
   "submission_sha256": "d27bdf4124290f07659682dc0d10b9188976faaca03d76ecc7fc11f68bc5c17c",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
+  "dev_bpb_tool_args": 0.13621916066459802,
+  "total_seconds": 3304.9316765270196,
+  "budget_seconds": 9000.0,
   "reached": false,
-  "status": "submitted",
+  "status": "completed",
   "notes": "Owner 03:45 scale request. Parent stacked pointer same, 1650\u21923000s optimizer, D768\u21921024 H24\u219232, batch 16\u21928 to fit 32K. Only added method is folded lexical-family embeddings, small-arm evidence #da40fc9, same-seed 2300 steps 0.199289 vs 0.198249, similar ms/step. Digest 01 \u00a70, \u00a71.11 and \u00a72.1. Do not attribute large-vs-parent delta solely to lexical sharing.",
-  "job": 1
+  "job": 1,
+  "ok": true,
+  "train_wall_seconds": 3180.3246653229,
+  "score_seconds": 124.60660022497177,
+  "killed": false,
+  "over_budget": false,
+  "error": null,
+  "dev_bpb": 0.1379974638559454,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "offsets_check": true
 }
