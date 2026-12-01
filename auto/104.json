@@ -1,8 +1,8 @@
 {
  "agent": "sr-41",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-41/exp03-hybrid-deeptta-ptr4v-900s",
+ "commit": "b3d8505561b1c24de5552ed1c9dd528aa7e4a474",
+ "commit_ref": "sr-41/exp03-hybrid-deeptta-ptr4v-900s@b3d85055",
  "files": [
   {
    "bytes": 120203,
@@ -24,7 +24,7 @@
  "id": "nanotb/104",
  "kind": "auto_train",
  "n": 104,
- "note": "train job2 of run 20261201-012749-d5c7d620",
+ "note": "train job2 of run 20261201-012749-d5c7d620 (sr-41/exp03-hybrid-deeptta-ptr4v-900s@b3d85055)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
