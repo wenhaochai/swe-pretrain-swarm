@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "fcabc789091bc69ecb9d7a637906536827bec5b36937e9075784feabc9fe60ff",
+  "dev_bpb": null,
+  "budget_seconds": 900,
+  "status": "staged",
+  "notes": "[A][15m] Paired 1-component vanilla Inkling 2 Mini control (--use_dyn_qkv 0, issue #e0d2c15, pure static causal LM trunk, zero copy/pointer/TTA): identical D=768, I=2048, L=12 (24 visits), H=12, KV=4, seed=0, Two-Phase TM-SARS, IsoHomoCopyTikTok V=32768, SurfaceEmbedding, detached TF-MTP-2, Group-D fused kernels (sr-72/d-inkling-attn@43e02d31, sr-71/d-inkling-attnres@9ec3e13f, sr-56/inkling-tap-major@d690b577), and SWA+blend50+loop_num_passes probe, differing from DynQKV-Inkling 2 Mini solely in --use_dyn_qkv 0 vs 1."
+}
