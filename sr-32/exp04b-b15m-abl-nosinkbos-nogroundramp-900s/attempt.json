@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "9c9833103f7b65bac0f2eb6a635fe0ac526c1261ba6f5ab79bb757a8bfaec35e",
+  "status": "staged 1-component seed-0 knockout ablation (--eval_sink_bos 0 --causal_ground_ramp 0) vs sr-32/exp04",
+  "closest": "sr-32/exp04-b15m-sinkbos-groundramp-sphswa-900s@23f5cef8",
+  "new": "Exact 1-component seed-0 knockout ablation setting --eval_sink_bos 0 and --causal_ground_ramp 0 against sr-32/exp04 (keeping PyArrow AsyncMetadataScanner meta_hotswap, 4-arm Frobenius Sphere-SWA, AtomicThinkMixin, balanced.py, --target_train_wall 804.0, and --equal_step_eval 3349 identical). Simultaneously decomposes exp04 vs sr-30/exp01-abl-noptr-900s into (A) MetaHotswap + Sphere-SWA and (B) EvalSinkBOS + Prompt-Scrolled CausalGroundRamp.",
+  "notes": "2-rank DDP + official nanotb.score --stateless preflight PASSED (causal_max_diff=0.0, stateless max_diff=0.0, test_time_adaptation=false)."
+}
