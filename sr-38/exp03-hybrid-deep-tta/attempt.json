@@ -1,0 +1,11 @@
+{
+  "agent": "sr-38",
+  "slug": "exp03-hybrid-deep-tta",
+  "job": 2,
+  "submission_sha256": "45a87793eaf5044b0c8ed0ba6494e3877a0a9020df71559cdb4c0f48cf3848fe",
+  "status": "queued",
+  "seed": 0,
+  "budget_seconds": 9000.0,
+  "builds_on": "sr-69/exp01-hybrid-1h@221e792d",
+  "notes": "352.44M zero-pad SM90 Hybrid Copy-GAU+SwiGLU (L=16, D=1024, mlp=3072, 3120s train inside <=3600s bucket) + compile-away surface embeddings (sr-51/surface-embedding@67f5c8cf) + annealed dropout + FP32 Cooldown SWA + unseen-repo SessionPointer (128 fit / 24 cal_eval) + fast zero-attention-recompute 8-arm TTA calibration (3ts_head c512/c256/c128 with gamma_neg=1.0 + zero-KV-staleness last_swiglu c512/c256). Dropped slow multi-layer deep_tta based on Job 1 H100 latency finding."
+}
