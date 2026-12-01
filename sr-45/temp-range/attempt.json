@@ -1,6 +1,7 @@
 {
   "submission_sha256": "a8dac5253c4db56b4edbf64e66fba8ee3192e128576e8f9accc63bd11ad3b87d",
-  "status": "ready_not_submitted", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null, "total_seconds": null,
+  "status": "submitted", "job": 6, "dev_bpb": null, "dev_bpb_tool_args": null, "total_seconds": null,
+  "launch": "Guarded handoff after job 5 became terminal; exact reserved payload sr-45/temp-range@073aa5f. Scheduler confirmed queued, no result yet.",
   "builds_on": "sr-45/online-temp@e24ef1d",
   "trunk_parent": "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
   "literature_issue": "0632df6",
