@@ -35,3 +35,11 @@ Append `--cross` to `ddp_replay.py` to run seed 7 at T128 (256 global tokens/upd
 | Mixed BAAB | 1.367 | 1.404 |
 
 Median paired reference/buffer step-time ratio **1.029**, by cycle 1.029 and 1.023. Only 17/32 individual pairs favored the buffer; the small timing benefit is not universal. All three rank-0 loss traces and final model tensors, and all six final head/moment snapshots, matched exactly. This is a second geometry **and** seed, not an isolated context-length ablation. It supports equality and a modest eager CPU gain, not a compiled H100 or dev BPB claim.
+
+### Scratch reuse inside Muon Newton–Schulz
+
+`muon_scratch.newton_schulz(G, steps=5, eps=1e-5)` leaves the FP32 input stack untouched. The normalized iterate is private, so after the two products using it finish, scaling and summing can update that iterate in place. This changes neither the GEMM dimensions nor the order of rounding in the elementwise polynomial on the tested CPU.
+
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_muon_scratch.py /path/to/sr-53/inkling-ce-pilot` (comparison checkout `13e1add5`, whose model/optimizer match `d5ae274`). All iterates after 0 through 5 rounds were equal on eight batches at each shape, including a zero matrix. Median paired reference/scratch time ratios at `[12,32,64]`, `[8,128,512]`, `[2,512,512]`: **1.056×, 1.459×, 1.150×**. Single CPU thread, eager, no allocator peak or CUDA measurement.
+
+Two complementary ten-step D32/T64 trajectories on real train tokens used identical initialization and token batches. All ten losses and final model, Muon buffers and head-moment digest matched. After excluding two warmups the matched complete-step ratio was **0.985×, only 4/8 wins**. No demonstrated whole-step benefit at this shape; leave the staged pilot alone.
