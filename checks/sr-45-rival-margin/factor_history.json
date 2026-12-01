@@ -1,0 +1,85 @@
+{
+  "result": {
+    "results": [
+      {
+        "start": 41,
+        "short": 1.6469243186737277,
+        "long_copy_only": 1.636214400554559,
+        "long_neural_only": 1.6507487566562664,
+        "full": 1.6319366585602089,
+        "copy_minus_neural": -0.014534356101707502,
+        "ci_copy_minus_neural": [
+          -0.020664251982138712,
+          -0.00834229410771846
+        ],
+        "copy_better_sessions": 14,
+        "neural_recovered": -0.25517245210872513,
+        "copy_recovered": 0.7145823989902507,
+        "interaction": -0.00810217997688878
+      },
+      {
+        "start": 71,
+        "short": 1.6454613055810794,
+        "long_copy_only": 1.6315353123442478,
+        "long_neural_only": 1.6590158095537402,
+        "full": 1.6297272878602505,
+        "copy_minus_neural": -0.027480497209492416,
+        "ci_copy_minus_neural": [
+          -0.03541627616077443,
+          -0.02013101180129894
+        ],
+        "copy_better_sessions": 16,
+        "neural_recovered": -0.861477609416768,
+        "copy_recovered": 0.8850881881489294,
+        "interaction": -0.015362528456658087
+      },
+      {
+        "start": 97,
+        "short": 1.6445014124153645,
+        "long_copy_only": 1.635566032966323,
+        "long_neural_only": 1.6559001731206329,
+        "full": 1.6311007920960496,
+        "copy_minus_neural": -0.020334140154309788,
+        "ci_copy_minus_neural": [
+          -0.027315596918718783,
+          -0.013386471885684021
+        ],
+        "copy_better_sessions": 15,
+        "neural_recovered": -0.8506144069195688,
+        "copy_recovered": 0.6667884945715905,
+        "interaction": -0.015864001575541797
+      }
+    ],
+    "confirmation_bytes": 55024
+  },
+  "fixture": {
+    "seed": 173,
+    "steps": 128,
+    "tokens": 131072,
+    "context": 1024,
+    "split": {
+      "repo": {
+        "unique_train": 125,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 0,
+        "confirm_seen_in_train": 0,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      },
+      "instance": {
+        "unique_train": 174,
+        "unique_fit": 16,
+        "unique_confirm": 16,
+        "fit_seen_in_train": 0,
+        "confirm_seen_in_train": 0,
+        "confirm_seen_in_fit": 0,
+        "unknown": 0
+      }
+    },
+    "confirmation_overlap_with_137": {
+      "docs": 1,
+      "repos": 1
+    }
+  }
+}

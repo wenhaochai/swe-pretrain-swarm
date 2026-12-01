@@ -23,21 +23,21 @@ def windows(ids,mask,m,cap):
 
 
 @torch.no_grad()
-def split_collect(m,data,docs,prior):
+def split_collect(m,data,docs,prior,*,neural_cap=256,copy_cap=1024):
     off=np.load(data/'train/offsets.npy');src=np.memmap(data/'train/tokens.bin',np.uint32,'r');dec=pair.SourceDecoder(str(data/'tokenizer.json'));ft=[];ll=[];ht=[];counts=[]
     for idx,i in enumerate(docs):
         text=dec.decode_body(src,*map(int,off[i]))[0];ids=list(m.tokenize(text));offset=pair.decode_offsets(m,ids,text);assert offset is not None
         sc=pair.score;spans=sc.tool_args_spans(text,sc.tool_call_spans(text,sc.assistant_spans(text)));mask=sc.model_output_mask(text,offset,spans)
         keys=[];cc=[];ff=[]
-        for x,q,j in windows(ids,mask,m,1024):
+        for x,q,j in windows(ids,mask,m,copy_cap):
             p,c,f=variant.candidates(x,m.tok);sel=np.isin(p,q);sub=np.searchsorted(q,p[sel]);assert np.array_equal(q[sub],p[sel]);keys.extend(j[sub]);cc.extend(c[sel]);ff.extend(f[sel])
         keys=np.asarray(keys,dtype=np.int64);assert np.all(np.diff(keys)>0);cc=torch.tensor(np.asarray(cc));ff=torch.tensor(np.asarray(ff));n=0;base=0.;nq=0
-        for x,q,j in windows(ids,mask,m,256):
+        for x,q,j in windows(ids,mask,m,neural_cap):
             z=m.logits(x[None])[0];base+=float(F.cross_entropy(z[q],x[q+1],reduction='none').double().sum());nq+=len(q)
             take=np.flatnonzero(np.isin(j,keys));ix=np.searchsorted(keys,j[take]);assert np.array_equal(ix,np.arange(n,n+len(ix)));n+=len(ix)
             if not len(ix):continue
             p=q[take];target=x[p+1,None];c,f=cc[ix],ff[ix];lg=z[p];feat,lse,_=variant.enrich(lg,c,f);ft.append(feat);ll.append(lg.gather(1,target)-lse);ht.append((c==target)&(f[:,:,0]!=0))
-        a,b=(prior[str(k)][idx] for k in (256,1024));assert i==a['source_id']==b['source_id'] and nq==a['targets']==b['targets'] and base==a['base_nats'] and n==len(keys)==b['positions'];counts.append(n)
+        a,b=(prior[str(k)][idx] for k in (neural_cap,copy_cap));assert i==a['source_id']==b['source_id'] and nq==a['targets']==b['targets'] and base==a['base_nats'] and n==len(keys)==b['positions'];counts.append(n)
     feat,logp,hit=map(torch.cat,(ft,ll,ht));return [feat,feat,logp,hit,hit],counts
 
 
