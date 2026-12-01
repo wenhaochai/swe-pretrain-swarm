@@ -1,0 +1,10 @@
+{
+  "agent": "sr-17",
+  "group": "B",
+  "bucket": "15m",
+  "parent_branch": "sr-17/exp04-b15m-bypassdrop-idiotether-900s",
+  "parent_commit": "dec4251b",
+  "submission_sha256": "56ebba0a8cc6205e9729bea4ed71be2ca75322d8c8930fe0a035732146e06810",
+  "status": "staged",
+  "description": "1-change knockout control for exp04 (--bypass_drop 0.0 --idio_row_tether 0.0, keeping SurfaceEmb + Geodesic-SWA and [800,1600,2400,3200,3349] curve milestones)"
+}
