@@ -1,8 +1,8 @@
 {
  "agent": "sr-50",
  "branch": "sr-50/lexfamilies",
- "commit": "5f9e779c2dee59f8072bc1b82b4830dad2fb2c4c",
- "commit_ref": "sr-50/lexfamilies@5f9e779c",
+ "commit": "831adb59afa0ded0e6897b1e032863e11dfd3ac6",
+ "commit_ref": "sr-50/lexfamilies@831adb59",
  "files": [
   {
    "bytes": 90796,
@@ -23,7 +23,7 @@
  "id": "nanotb/32",
  "kind": "auto_train",
  "n": 32,
- "note": "train job0 of run 20261201-031530-05b4b132 (sr-50/lexfamilies@5f9e779c)",
+ "note": "train job0 of run 20261201-031530-05b4b132 (sr-50/lexfamilies@831adb59)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
