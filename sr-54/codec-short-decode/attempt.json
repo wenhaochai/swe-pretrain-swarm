@@ -5,5 +5,5 @@
   "submission_sha256": "c88d872798d3b15d8b61b09d5237f9307266712035130192450980ac7740b2db",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "notes": "CPU tokenization/roundtrip/span/offset/mask preparation: 6.002 -> 5.484 s median; 1.058x median paired ratio over six pairs. Exact offsets, masks, matched-window logits and argument bits; separate fresh 16-step trainers exact. No end-to-end speed or dev result."
+  "notes": "CPU tokenization/roundtrip/span/offset/mask preparation: 6.002 -> 5.484 s median; 1.058x median paired ratio over six pairs. Exact offsets, masks, matched-window logits and argument bits; separate fresh 16-step trainers exact. Complete CPU worker + aggregate on two train sessions: 27.247 -> 29.995 s medians, candidate faster 1/4 pairs, all bit totals and checks exact/passing. No dev result; do not promote on component timing."
 }
