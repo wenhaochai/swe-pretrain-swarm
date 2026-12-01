@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "86fa31d6db5fdb109b58a7495945f060e02969f274127ec4db046ffd41471261",
+  "seed": 0,
+  "status": "staged",
+  "group": "B",
+  "budget_tier": "15m-sub10",
+  "builds_on": "sr-39/exp09-sub10-subdedup-cp08",
+  "literature_issue": "bf58be5, 7672849",
+  "notes": "[B][15m-sub10] Arm 3 exact 1-line stacking (--ctx_blank_p 0.08) on top of sr-39/exp09-sub10-subdedup-cp08: adds copy-safe context-only input blanking (Xie et al. 2017, replacing non-BOS/non-doc0 context tokens with space-token embedding so RMSNorm never sees exact-zero rows, annealed [0.70, 0.85]). Produced largest mem_gap reduction (-0.1948 BPB) in 2-seed real-/data/train CPU micro-benchmark, targeting 6-8 pass multi-epoch regime. Citations: Xie et al. 2017 (Data Noising as Smoothing in Neural Network Language Models), Pereyra et al. 2017, Lee et al. 2022, Muennighoff et al. 2023."
+}
