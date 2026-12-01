@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "8c1b979b18ca501b3ce89f28683f1796451a06db745ea30173b84f9ab48dd4a4",
+  "sha256": "8c1b979b18ca501b3ce89f28683f1796451a06db745ea30173b84f9ab48dd4a4",
+  "status": "staged",
+  "group": "C",
+  "bucket": "unlimited",
+  "budget_seconds": 21600,
+  "test_time_adaptation": false,
+  "claim_issue": "eccf080",
+  "notes": "[C][unlimited] Pre-staged 6h Flagship K=2 Cross-Topology Pure-Trunk Engram-Inkling-2 (ZERO ptr/copy-mixer/TTT): M0=12L [3+3x6+3=24v] D=1280 H=20 KV=5 hd=64 I=3584 Eng(1,10) (243.7M phys / 491.3M log dense + 69.7M Engram + 83.9M emb/hd = 397.3M) + M1=15L [3+3x6+6=27v] D=1280 I=3584 Eng(2,13) (303.6M phys / 551.2M log dense + 69.7M Engram = 457.2M). Integrates sr-72@46e506c8/sr-59 zero-spill fwd 64x64w8 (0B) / bwd 32x64w8 rolled GQA (24B dkv), sr-71 fused BlockAttnRes, sr-53/sr-56 optimizers, AND Group-B/C sr-40/sr-59@253131d annealed Reverse-KL ConfPenalty-CE (beta=0.15, zero extra [chunk,V] VRAM, exact autograd parity dh=9.54e-7) + copy-safe ctx_blank_p=0.04 (protects tool_call/args cats 5-7, copy_src cat 8, and BOS/EOS; both annealed to 0 by anneal_start=0.72 so SWA/cooldown stays Bayes-calibrated). Final D (1280 vs 1024) & anti-mem tuning to be confirmed from live exp04 H100 tok/s & VRAM telemetry before submission. Verified 2-rank DDP K=2 + official nanotb.score --stateless (causal=0.0, stateless=0.0)."
+}

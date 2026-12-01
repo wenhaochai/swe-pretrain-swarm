@@ -1,11 +1,11 @@
 {
-  "submission_sha256": "4c2e14f8f6ae3afa1ca63dd9270788fe8e336752c39020dec9a735bbc5ee7b82",
-  "sha256": "4c2e14f8f6ae3afa1ca63dd9270788fe8e336752c39020dec9a735bbc5ee7b82",
+  "submission_sha256": "920699c305618e22a21eb8278123b0b569fc6c4dceb59486dc1eaae6a1932f64",
+  "sha256": "920699c305618e22a21eb8278123b0b569fc6c4dceb59486dc1eaae6a1932f64",
   "status": "staged",
   "group": "C",
   "bucket": "30m",
   "budget_seconds": 1800,
   "test_time_adaptation": false,
   "claim_issue": "eccf080",
-  "notes": "[C][30m] Pure-Trunk Engram-Inkling-2 (12L [3+3x6+3=24 visits] D=1024 I=3072 H=16 KV=4 hd=64 + Dual-Site O(1) CausalEngram at L1 & L10 outside loop, ZERO pointer/copy-mixer/TTT) + 32K CopyTikTok + 4-view SurfaceEmbedding + EngramMuonH/AdamH + Group-B TM-SARS/Twin-Rotation/Jittered-FFD/1-sqrt-D2Z/Frobenius-BEMA + Group-D kernels: sr-72 SSA-fixed NUM_WARPS=8 in-kernel rel-lag Triton attn (fwd STACK=0, zero dense [N,H,1024]) + precomputed kv_lo/q_hi, sr-71 fused Triton BlockAttnRes (sm_90 fwd STACK=0), sr-53 scratch Newton-Schulz (0.0 diff) & in-place AdamH, sr-56 in-place Muon Nesterov, IndexedChunkedCE, AtomicThinkTagger, BF16 score_head. Verified TRITON_INTERPRET=1 (<6e-7), 38/38 offline sm_90 CUBINs, and official nanotb.score --stateless (causal=0.0, stateless=0.0) for K=1 (Engram 1/0) and K=2."
+  "notes": "[C][30m] Pure-Trunk Engram-Inkling-2 (12L [3+3x6+3=24 visits] D=1024 I=3072 H=16 KV=4 hd=64 + Dual-Site O(1) CausalEngram at L1 & L10 outside loop, ZERO pointer/copy-mixer/TTT) + 32K CopyTikTok + 4-view SurfaceEmbedding + EngramMuonH/AdamH + Group-B TM-SARS/Twin-Rotation/Jittered-FFD/1-sqrt-D2Z/Frobenius-BEMA + Group-D kernels: sr-72@46e506c8 & sr-59 zero-spill in-kernel rel-lag Triton attn (fwd 64x64w8 0B spill; bwd 32x64w8 rolled GQA 56B dq / 24B dkv vs 2048B, smem 29.2KB, once-per-fwd kv_lo/q_hi), sr-71 fused Triton BlockAttnRes, sr-53 scratch Newton-Schulz & in-place AdamH, sr-56 in-place Muon Nesterov, IndexedChunkedCE, AtomicThinkTagger, BF16 score_head, retok_max_s=600. Verified TRITON_INTERPRET=1 (<=7.15e-7), sm_90a ptxas -v, and official nanotb.score --stateless (causal=0.0, stateless=0.0). Matched 1-line --engram 0 ablation staged at sha256=ba1a838d46388347deb658e924c9e6735948b26c1d67681cb0cfae745bad99a4."
 }

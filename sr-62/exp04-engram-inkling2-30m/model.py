@@ -752,7 +752,7 @@ if _HAS_TRITON:
             if IS_SLIDING:
                 valid = valid & (dist < WINDOW)
             band = n0 + BN > m0 - REL + 1
-            for g in tl.static_range(0, GQA):
+            for g in range(0, GQA):  # rolled GQA: cuts sm_90 dkv spill 2048B -> 24B (sr-59 / sr-72@46e506c8)
                 h = pid_kv * GQA + g
                 q = tl.load(
                     Q + offs_m[:, None].to(tl.int64) * sqn + h * sqh + offs_d[None, :],
@@ -808,14 +808,16 @@ def _attn_block_bounds(doc_start: torch.Tensor, doc_end: torch.Tensor, N: int, i
 
 
 class _InklingTritonAttn(torch.autograd.Function):
-    """Fused in-kernel rel-lag Triton attention (`sr-72/d-inkling-attn`, `NUM_WARPS=8`, zero dense `[N,H,1024]`)."""
+    """Fused in-kernel rel-lag Triton attention (`sr-72@46e506c8` + `sr-59`: fwd 64x64w8 0B spill, bwd 32x64w8 <=24B spill)."""
 
-    BM, BN, N_SLOTS, NUM_WARPS, NUM_STAGES = 64, 64, 64, 8, 2
+    FWD_TILE = (64, 64, 8, 2)
+    BWD_TILE = (32, 64, 8, 2)
+    N_SLOTS = 64
 
     @staticmethod
     def forward(
         ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end,
-        kv_lo, q_hi, is_sliding: bool, window: int, rel_ext: int,
+        kv_lo_fwd, kv_lo_bwd, q_hi_bwd, is_sliding: bool, window: int, rel_ext: int,
     ):
         q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
         r = rel_states.to(q.dtype).contiguous()
@@ -824,26 +826,29 @@ class _InklingTritonAttn(torch.autograd.Function):
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
         A = _InklingTritonAttn
-        BM, BN, NW, NST = A.BM, A.BN, A.NUM_WARPS, A.NUM_STAGES
-        if kv_lo is None or q_hi is None:
-            kv_lo, q_hi = _attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+        BM_f, BN_f, NW_f, NST_f = A.FWD_TILE
+        BM_b, BN_b, NW_b, NST_b = A.BWD_TILE
+        if kv_lo_fwd is None:
+            kv_lo_fwd, _ = _attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM_f, BN_f)
+        if kv_lo_bwd is None or q_hi_bwd is None:
+            kv_lo_bwd, q_hi_bwd = _attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM_b, BN_b)
         out = torch.empty_like(q)
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
-        _inkling_attn_fwd_kernel[(triton.cdiv(N, BM), H)](
-            q, k, v, r, P, sinks_f, doc_start, kv_lo, out, lse,
+        _inkling_attn_fwd_kernel[(triton.cdiv(N, BM_f), H)](
+            q, k, v, r, P, sinks_f, doc_start, kv_lo_fwd, out, lse,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
             N, HD ** -0.5,
             GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
-            BM=BM, BN=BN, LAGW=triton.next_power_of_2(BM + BN), num_warps=NW, num_stages=NST,
+            BM=BM_f, BN=BN_f, LAGW=triton.next_power_of_2(BM_f + BN_f), num_warps=NW_f, num_stages=NST_f,
         )
-        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo, q_hi)
+        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo_bwd, q_hi_bwd)
         ctx.cfg = (is_sliding, window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype)
-        ctx.tile = (BM, BN, NW, NST)
+        ctx.tile = (BM_b, BN_b, NW_b, NST_b)
         return out
 
     @staticmethod
     def backward(ctx, dout):
-        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo, q_hi = ctx.saved_tensors
+        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo_bwd, q_hi_bwd = ctx.saved_tensors
         is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
@@ -861,17 +866,17 @@ class _InklingTritonAttn(torch.autograd.Function):
             BM=BM, BN=BN, LAGW=LAGW, num_warps=NW, num_stages=NST,
         )
         _inkling_attn_bwd_dq_kernel[(triton.cdiv(N, BM), H)](
-            q, k, v, r, P, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+            q, k, v, r, P, do, lse, delta, doc_start, kv_lo_bwd, dq, dr, dps,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
             N, HD ** -0.5, NS, **common,
         )
         _inkling_attn_bwd_dkv_kernel[(triton.cdiv(N, BN), KV)](
-            q, k, v, r, P, do, lse, delta, doc_end, q_hi, dk, dv,
+            q, k, v, r, P, do, lse, delta, doc_end, q_hi_bwd, dk, dv,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
             N, HD ** -0.5, **common,
         )
         dP = dps.sum(0).to(p_dtype)
-        return dq, dk, dv, dr.to(r_dtype), dP, dsinks, None, None, None, None, None, None, None
+        return dq, dk, dv, dr.to(r_dtype), dP, dsinks, None, None, None, None, None, None, None, None
 
 
 def inkling_attn_ref(
@@ -1427,7 +1432,7 @@ class Block(nn.Module):
     ):
         (
             doc_start, doc_end, log_scale, same1, same2, same3, eng_hashes,
-            kv_lo_sl, q_hi_sl, kv_lo_fu, q_hi_fu,
+            kv_lo_sl_f, kv_lo_sl_b, q_hi_sl_b, kv_lo_fu_f, kv_lo_fu_b, q_hi_fu_b,
         ) = meta
         dtype = hidden_states.dtype
 
@@ -1480,10 +1485,10 @@ class Block(nn.Module):
             )
 
         if _HAS_TRITON and q.is_cuda and self.d_rel >= 16 and (self.d_rel & (self.d_rel - 1)) == 0:
-            kv_lo, q_hi = (kv_lo_sl, q_hi_sl) if self.is_sliding else (kv_lo_fu, q_hi_fu)
+            kv_f, kv_b, qh_b = (kv_lo_sl_f, kv_lo_sl_b, q_hi_sl_b) if self.is_sliding else (kv_lo_fu_f, kv_lo_fu_b, q_hi_fu_b)
             attn_out = _InklingTritonAttn.apply(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, kv_lo, q_hi, self.is_sliding, self.window, self.rel_ext,
+                doc_start, doc_end, kv_f, kv_b, qh_b, self.is_sliding, self.window, self.rel_ext,
             )
         else:
             attn_out = inkling_attn_ref(
@@ -1688,19 +1693,17 @@ class EngramInkling2(nn.Module):
         )
         eng_hashes = compute_engram_hashes(ids, pos, self.c["engram_table_size"]) if self.c["engram_layers"] else None
         if _HAS_TRITON and ids.is_cuda and N > 0:
-            kv_lo_sl, q_hi_sl = _attn_block_bounds(
-                doc_start, doc_end, N, True, self.c["sliding_window_size"],
-                _InklingTritonAttn.BM, _InklingTritonAttn.BN,
-            )
-            kv_lo_fu, q_hi_fu = _attn_block_bounds(
-                doc_start, doc_end, N, False, self.c["sliding_window_size"],
-                _InklingTritonAttn.BM, _InklingTritonAttn.BN,
-            )
+            bf, bnf = _InklingTritonAttn.FWD_TILE[0], _InklingTritonAttn.FWD_TILE[1]
+            bb, bnb = _InklingTritonAttn.BWD_TILE[0], _InklingTritonAttn.BWD_TILE[1]
+            kv_lo_sl_f, _ = _attn_block_bounds(doc_start, doc_end, N, True, self.c["sliding_window_size"], bf, bnf)
+            kv_lo_sl_b, q_hi_sl_b = _attn_block_bounds(doc_start, doc_end, N, True, self.c["sliding_window_size"], bb, bnb)
+            kv_lo_fu_f, _ = _attn_block_bounds(doc_start, doc_end, N, False, self.c["sliding_window_size"], bf, bnf)
+            kv_lo_fu_b, q_hi_fu_b = _attn_block_bounds(doc_start, doc_end, N, False, self.c["sliding_window_size"], bb, bnb)
         else:
-            kv_lo_sl = q_hi_sl = kv_lo_fu = q_hi_fu = None
+            kv_lo_sl_f = kv_lo_sl_b = q_hi_sl_b = kv_lo_fu_f = kv_lo_fu_b = q_hi_fu_b = None
         meta = (
             doc_start, doc_end, log_scale, same1, same2, same3, eng_hashes,
-            kv_lo_sl, q_hi_sl, kv_lo_fu, q_hi_fu,
+            kv_lo_sl_f, kv_lo_sl_b, q_hi_sl_b, kv_lo_fu_f, kv_lo_fu_b, q_hi_fu_b,
         )
 
         h = rms_norm_f32(self.embed_tokens(ids), self.embed_norm, self.c["eps"]).to(torch.bfloat16)

@@ -93,7 +93,7 @@ def parse():
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2400)
     ap.add_argument("--tok_fit_max_mb", type=float, default=44.0)
-    ap.add_argument("--retok_max_s", type=float, default=120.0)
+    ap.add_argument("--retok_max_s", type=float, default=600.0)
     ap.add_argument("--meta_timeout_s", type=float, default=145.0)
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--tier_a_frac", type=float, default=0.85)
