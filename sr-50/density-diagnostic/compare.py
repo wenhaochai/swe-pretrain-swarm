@@ -11,6 +11,8 @@ import torch
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--code', type=Path, required=True, help='trusted hybrid recipe source')
+    p.add_argument('--sessions', nargs=2, type=int, default=(256, 384), metavar=('START', 'STOP'),
+                   help='half-open range of held-out training sessions (default: 256 384)')
     for arm in ('parent', 'density', 'placebo'):
         p.add_argument('--' + arm, type=Path, nargs=2, required=True, metavar=('SEED0', 'SEED1'))
     args = p.parse_args()
@@ -31,7 +33,10 @@ def main():
     bits = np.zeros((2, 3), dtype=np.float64)
     lower_than_parent = np.zeros((2, 3), dtype=np.int64)
     nbytes = count = 0
-    for lo, hi in offsets[256:384]:
+    first, stop = args.sessions
+    if not 192 <= first < stop <= len(offsets):
+        p.error('choose sessions after the 192 pilot fitting sessions and within /data/train')
+    for lo, hi in offsets[first:stop]:
         text = decoder.decode_body(tokens, max(lo, hi - 2048), hi)[0]
         spans = tool_args_spans(text, tool_call_spans(text, assistant_spans(text)))
         if not spans:
