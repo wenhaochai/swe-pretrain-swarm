@@ -93,6 +93,7 @@ def parse():
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=20)
     ap.add_argument("--hidden", type=int, default=1024)
+    ap.add_argument("--middle_value_conv", action="store_true", help="learn causal value lags only in the compressed tower")
     ap.add_argument("--mlp_dim", type=int, default=2048)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
@@ -2390,6 +2391,7 @@ def _run_main():
             bos_id=ctok.bos_id,
             eos_id=ctok.eos_id,
             eot_id=eot_id,
+            value_conv="middle" if args.middle_value_conv else False,
             call_open_id=ctok.token_to_id("<tool_call>"),
             call_close_id=ctok.token_to_id("</tool_call>"),
             layers=args.layers,

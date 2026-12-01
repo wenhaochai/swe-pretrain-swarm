@@ -17,6 +17,7 @@ assert not torch.cuda.is_available() and TK._TRITON_CPU and TK._HAS_TRITON
 assert type(TK._silu_mul_bwd_kernel).__name__=='InterpretedFunction'
 print('torch/triton',torch.__version__,triton.__version__,flush=True)
 c=dict(M.CONFIG,layers=20,hidden=32,heads=4,kv_heads=4,mlp_dim=64,vocab=80,call_open_id=77,call_close_id=78,eot_id=79)
+if '--middle-filter' in sys.argv: c['value_conv']='middle'
 if '--gates' in sys.argv: c.update(use_ssmax=True,use_ptr_sink=True)
 if '--merged' in sys.argv: c['mlp_dim']=512 # exercise same canonical optimizer bucket as w_u/w_o
 lengths=(13,8); pos=torch.cat([torch.arange(n) for n in lengths]); cu=torch.tensor([0,13,21],dtype=torch.int32)
@@ -83,6 +84,12 @@ def one(direct):
     # Check packing on a real update, including (gate,up) transposes, VE offsets,
     # all live leaf refreshes, Adam updates, and checkpoint master restoration.
     stats=opt.step(.014,.001,grads['lm_head.weight'],[]); opt.sync_fp32_to_model()
+    if c.get('value_conv'):
+        live = [i for i,b in enumerate(m.layers) if b.value_lags is not None]
+        assert live == list(range(5,15))
+        for i in live:
+            p = m.layers[i].value_lags
+            assert any(t is p for t in opt.adam_params) and p.count_nonzero() > 0
     for i,p in enumerate(opt.muon_params):
         n=names[id(p)]; k,j=opt.param_to_slot[i]; t=opt.g_tot_buf[k][j]; assert torch.equal(t.T if opt.is_transposed[i] else t,grads[n]),n
     assert all(t.isfinite().all() for t in stats.values()); assert all(p.isfinite().all() for p in m.parameters())

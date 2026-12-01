@@ -306,6 +306,8 @@ class ShardedSplitMuonH:
         fast_p, slow_p, base_1d = [], [], [model.emb_norm, model.norm, *model.patch_norms, model.patch_pool, model.patch_gate]
         for blk in model.layers:
             fast_p.extend([blk.x0_scale, blk.ve_gate])
+            if blk.value_lags is not None:
+                base_1d.append(blk.value_lags)
             if blk.ss_gain is not None:
                 fast_p.append(blk.ss_gain)
             if blk.rec_lin is not None:
