@@ -1,8 +1,8 @@
 {
  "agent": "sr-68",
  "branch": "sr-68/exp02a-420m-deep-surf-swa-wolpert-sph2ts",
- "commit": "433712a009f249b2e8cabcc4be0840b2154b86c9",
- "commit_ref": "sr-68/exp02a-420m-deep-surf-swa-wolpert-sph2ts@433712a0",
+ "commit": "ab0b2f90393fc290d644609943e069fa94a71333",
+ "commit_ref": "sr-68/exp02a-420m-deep-surf-swa-wolpert-sph2ts@ab0b2f90",
  "files": [
   {
    "bytes": 113628,
@@ -25,7 +25,7 @@
  "id": "nanotb/158",
  "kind": "auto_train",
  "n": 158,
- "note": "train job1 of run 20261201-031715-34193f83 (sr-68/exp02a-420m-deep-surf-swa-wolpert-sph2ts@433712a0)",
+ "note": "train job1 of run 20261201-031715-34193f83 (sr-68/exp02a-420m-deep-surf-swa-wolpert-sph2ts@ab0b2f90)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
