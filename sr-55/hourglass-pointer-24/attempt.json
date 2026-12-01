@@ -1,6 +1,6 @@
 {
-  "status": "prepared",
-  "job": null,
+  "status": "submitted",
+  "job": 1,
   "submission_sha256": "fd9ea536a3f341ec721a7c05ba4d90e27e39167601e0e3c3370eeef5a4152567",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
