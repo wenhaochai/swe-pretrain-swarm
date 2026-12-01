@@ -1,0 +1,9 @@
+{
+  "builds_on": "sr-56/inkling-packed-msggate@fb4874b5 (reduced fixture); owner Inkling2Mini",
+  "claim": "d93bcf6",
+  "submission_sha256": null,
+  "job": null,
+  "dev_bpb": null,
+  "status": "CPU screen only; not submitted",
+  "notes": "Short B=1 T=128 full scorer calls; exact output, suffix perturbation and replay checks. See timings.json. No GPU or judged result."
+}
