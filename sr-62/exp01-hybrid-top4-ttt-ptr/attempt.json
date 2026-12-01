@@ -1,6 +1,16 @@
 {
   "submission_sha256": "602cbe507709d53df6d7354f10fdcb8155bf4b1ee9c597ead749e390ea6de86f",
   "job": 0,
-  "status": "pending",
-  "notes": "243M 12L-1024D Hybrid Copy-GAU+SwiGLU + SessionPointer + Adaptive Top-K/Spherical TTT (<=900s bucket)"
+  "status": "completed",
+  "dev_bpb_tool_args": 0.16231773101642327,
+  "dev_bpb": 0.16472560922535004,
+  "dev_bpb_tool_call": 0.14591921067201674,
+  "dev_bpb_reply": 0.30164253653072354,
+  "train_wall_seconds": 844.2815299008507,
+  "score_seconds": 72.64781683892943,
+  "total_seconds": 916.9345211950131,
+  "steps": 2639,
+  "causal_check": true,
+  "causal_max_diff": 1.9073486328125e-06,
+  "notes": "243M 12L-1024D Hybrid Copy-GAU+SwiGLU + SessionPointer + Top-K TTT cal (auto-selected static after autograd top2/top4 burned 136.8s and regressed; 0.818B toks @ 1.49M tok/s)"
 }
