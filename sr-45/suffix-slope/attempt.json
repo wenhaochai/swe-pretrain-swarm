@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "47ad6c3ab9cf52bb2c73ef4616c0f4de3eb831ed9b31660fba6584498128dc1d",
+  "status": "cpu_matched_no_promotion", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null,
+  "builds_on": "sr-45/temp-range@073aa5f", "literature_issue": "0e1e7d0",
+  "new": "Remove the explicit 1.5 times max log suffix-length term only. Length features remain available to the trainable MLP; field tags are the original ones.",
+  "notes": "Grave, Joulin & Usunier (2017). Diagnostic fixture sr-45/field-recency@772c844: 256-update seed-137 miniature trunk, frozen post-pointer logits, 16 fit and 16 confirmation TRAIN repositories. Identical 450 AdamW minibatches per fit; old per-session extra NLLs exactly reproduced. On 51584 argument bytes, learned-only minus parent BPB was +.000666/-.000240/+.000487 at residual seeds 41/71/97. No consistent advantage, no GPU. Residual starts share the same trunk and documents; not a general claim that 1.5 is optimal."
+}
