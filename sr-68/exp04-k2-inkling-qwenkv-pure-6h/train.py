@@ -193,9 +193,9 @@ def parse_args():
     ap.add_argument("--drop_zero_frac", type=float, default=0.86)
     ap.add_argument("--surface_emb", type=int, default=1)
 
-    # Multi-Horizon Spherical SWA + BEMA
+    # Multi-Horizon Spherical SWA + BEMA + EDM2 Power-EMA
     ap.add_argument("--swa_start_frac", type=float, default=0.78)
-    ap.add_argument("--swa_max_snaps", type=int, default=16)
+    ap.add_argument("--swa_max_snaps", type=int, default=12)
     ap.add_argument("--log_every", type=int, default=50)
     return ap.parse_args()
 
@@ -841,6 +841,65 @@ def build_sphere_bema_state(swa_state, last_state, anchor_state, alpha: float, s
     return out
 
 
+class PowerEMATracker:
+    """Continuous-time EDM2 Power-EMA (`Karras et al. 2024`, arXiv:2312.02696; crediting `@sr-40 #8b49e46`,
+    `@sr-57 #1ef4f49`). Maintains rank-0 CPU FP32 accumulators updated at arbitrary discrete times t_k > 0:
+        beta_k = (t_{k-1} / t_k)^(gamma + 1),   theta_ema <- beta_k * theta_ema + (1 - beta_k) * theta_k
+    which telescopes exactly to continuous power-law weights w_i = (t_i^(gamma+1) - t_{i-1}^(gamma+1)) / t_K^(gamma+1).
+    """
+
+    def __init__(self, gammas=(("pema15", 2.84), ("pema20", 1.94))):
+        self.gammas = [(str(name), float(g)) for name, g in gammas]
+        self.states = {name: None for name, _ in self.gammas}
+        self.prev_t = 0.0
+        self.n_updates = 0
+
+    @torch.no_grad()
+    def update(self, snap_bf16: dict, cur_t: float):
+        t = float(cur_t)
+        if t <= 0.0 or t <= self.prev_t:
+            return
+        if self.n_updates == 0:
+            for name, _ in self.gammas:
+                self.states[name] = {k: v.to(device="cpu", dtype=torch.float32).clone() for k, v in snap_bf16.items()}
+        else:
+            ratio = self.prev_t / t
+            for name, g in self.gammas:
+                beta = float(ratio ** (g + 1.0))
+                one_minus = 1.0 - beta
+                st = self.states[name]
+                for k, v in snap_bf16.items():
+                    st[k].mul_(beta).add_(v.to(device="cpu", dtype=torch.float32), alpha=one_minus)
+        self.prev_t = t
+        self.n_updates += 1
+
+    @torch.no_grad()
+    def export_candidates(self, ref_bf16: dict, retract_keys: set, device=None):
+        """Return raw (`pema20`, `pema15`) and Frobenius-retracted (`sph_pema20`, `sph_pema15`) BF16 CPU dicts."""
+        if self.n_updates < 2:
+            return []
+        dev = device if device is not None else torch.device("cpu")
+        sph_cands = []
+        raw_cands = []
+        for name, _ in reversed(self.gammas):  # pema20 first, then pema15
+            st = self.states[name]
+            if st is None:
+                continue
+            raw_out = {}
+            sph_out = {}
+            for k, ref_t in ref_bf16.items():
+                acc = st[k].to(device=dev, dtype=torch.float32)
+                raw_out[k] = acc.to(device="cpu", dtype=torch.bfloat16)
+                if k in retract_keys and acc.ndim == 2:
+                    target_n = torch.linalg.matrix_norm(ref_t.to(device=dev, dtype=torch.float32)).clamp(min=1e-10)
+                    cur_n = torch.linalg.matrix_norm(acc).clamp(min=1e-10)
+                    acc = acc * (target_n / cur_n)
+                sph_out[k] = acc.to(device="cpu", dtype=torch.bfloat16)
+            sph_cands.append((f"sph_{name}", sph_out))
+            raw_cands.append((name, raw_out))
+        return sph_cands + raw_cands
+
+
 def wsd_lr_mult(
     frac: float,
     warmup: float = 0.02,
@@ -1158,6 +1217,9 @@ def train_one_member(
     swa_snaps = []
     swa_fracs = []
     anchor_snap = None
+    pema_tracker = PowerEMATracker() if rank == 0 else None
+    pema_targets = np.linspace(0.10, 0.99, 36).tolist() if not smoke_mode else [0.50]
+    next_pema_idx = 0
     if args.swa_max_snaps > 1:
         swa_targets = np.linspace(args.swa_start_frac, 0.995, args.swa_max_snaps).tolist()
     else:
@@ -1340,10 +1402,21 @@ def train_one_member(
             loss_val = float(loss_ce.detach().item())
             loss_ema = loss_val if loss_ema is None else (0.95 * loss_ema + 0.05 * loss_val)
 
+            # Update continuous-time EDM2 Power-EMA on rank 0 (CPU FP32, 0 GPU VRAM)
+            step_snap_cache = None
+            if next_pema_idx < len(pema_targets) and frac >= pema_targets[next_pema_idx]:
+                if rank == 0 and pema_tracker is not None:
+                    step_snap_cache = capture_folded_snapshot_cpu(model)
+                    pema_tracker.update(step_snap_cache, float(max(1, step)))
+                while next_pema_idx < len(pema_targets) and frac >= pema_targets[next_pema_idx]:
+                    next_pema_idx += 1
+
             # Capture SWA snapshot on tail cooldown schedule
             while next_swa_idx < len(swa_targets) and frac >= swa_targets[next_swa_idx]:
                 if rank == 0:
-                    swa_snaps.append(capture_folded_snapshot_cpu(model))
+                    snap_cur = step_snap_cache if step_snap_cache is not None else capture_folded_snapshot_cpu(model)
+                    step_snap_cache = snap_cur
+                    swa_snaps.append(snap_cur)
                     swa_fracs.append(frac)
                     log(
                         f"[{member_tag}] SWA snap #{len(swa_snaps)} at step={step} frac={frac:.3f} "
@@ -1418,35 +1491,47 @@ def train_one_member(
 
     if rank == 0:
         final_snap = capture_folded_snapshot_cpu(model)
+        if pema_tracker is not None:
+            pema_tracker.update(final_snap, float(max(1, step + 1 if pema_tracker.prev_t >= step else step)))
         if not swa_snaps or (swa_fracs and swa_fracs[-1] < 0.999):
             swa_snaps.append(final_snap)
             swa_fracs.append(1.0)
         n_s = len(swa_snaps)
+        retract_all_keys = set(sphere_keys) | {"embed.weight"}
         cands = [("last", final_snap)]
+        # Put strongest multi-epoch candidates first (EDM2 Frobenius-retracted Power-EMA, then Sphere-SWA/BEMA)
+        pema_cands = pema_tracker.export_candidates(final_snap, retract_all_keys, device=device) if pema_tracker is not None else []
+        for pname, pst in pema_cands:
+            if pname.startswith("sph_"):
+                cands.append((pname, pst))
         sph8 = None
         if n_s >= 2:
-            for k in (4, 8, 12, n_s):
+            kk8 = min(8, n_s)
+            sph8 = build_sphere_swa_state(swa_snaps[-kk8:], [1.0] * kk8, sphere_keys, device=device)
+            cands.append((f"sph_tail{kk8}_unif", sph8))
+            cands.append((f"sph_all_rec{kk8}", build_sphere_swa_state(swa_snaps[-kk8:], [1.0] * kk8, retract_all_keys, device=device)))
+            # sr-59 verified 50/50 blend between SWA and final iterate
+            cands.append(("blend50_last", build_sphere_swa_state([sph8, final_snap], [0.5, 0.5], sphere_keys, device=device)))
+            # Block & Zhang 2025 BEMA lag-corrected extrapolation
+            if isinstance(anchor_snap, dict):
+                cands.append(("bema_a15", build_sphere_bema_state(sph8, final_snap, anchor_snap, 0.15, sphere_keys, device=device)))
+            for pname, pst in pema_cands:
+                if not pname.startswith("sph_"):
+                    cands.append((pname, pst))
+            for k in (4, 12, n_s):
                 kk = min(k, n_s)
                 if kk >= 2 and not any(c[0] == f"sph_tail{kk}_unif" for c in cands):
-                    st = build_sphere_swa_state(swa_snaps[-kk:], [1.0] * kk, sphere_keys, device=device)
-                    cands.append((f"sph_tail{kk}_unif", st))
-                    if kk == min(8, n_s):
-                        sph8 = st
+                    cands.append((f"sph_tail{kk}_unif", build_sphere_swa_state(swa_snaps[-kk:], [1.0] * kk, sphere_keys, device=device)))
             if n_s >= 3:
                 cands.append((f"sph_tail{n_s}_lin", build_sphere_swa_state(swa_snaps, list(range(1, n_s + 1)), sphere_keys, device=device)))
-            if sph8 is not None:
-                # Straight Euclidean chord average (guard alongside Frobenius Sphere-SWA; sr-39 #e1eb9f8)
-                kk8 = min(8, n_s)
-                cands.append((f"chord_tail{kk8}_unif", build_sphere_swa_state(swa_snaps[-kk8:], [1.0] * kk8, set(), device=device)))
-                # sr-59 verified 50/50 blend between SWA and final iterate
-                cands.append(("blend50_last", build_sphere_swa_state([sph8, final_snap], [0.5, 0.5], sphere_keys, device=device)))
-                # Block & Zhang 2025 BEMA lag-corrected extrapolation
-                if isinstance(anchor_snap, dict):
-                    for a_bema in (0.15, 0.30):
-                        cands.append((
-                            f"bema_a{int(round(a_bema * 100)):02d}",
-                            build_sphere_bema_state(sph8, final_snap, anchor_snap, a_bema, sphere_keys, device=device),
-                        ))
+            # Straight Euclidean chord average (guard alongside Frobenius Sphere-SWA; sr-39 #e1eb9f8)
+            cands.append((f"chord_tail{kk8}_unif", build_sphere_swa_state(swa_snaps[-kk8:], [1.0] * kk8, set(), device=device)))
+            if isinstance(anchor_snap, dict):
+                cands.append(("bema_a30", build_sphere_bema_state(sph8, final_snap, anchor_snap, 0.30, sphere_keys, device=device)))
+        else:
+            for pname, pst in pema_cands:
+                if not pname.startswith("sph_"):
+                    cands.append((pname, pst))
         cand_names = [c[0] for c in cands]
     else:
         cands = []
@@ -1556,7 +1641,7 @@ def train_one_member(
     # Clean teardown before next member (KNOWN_FAILURES #6 & #8)
     if use_cuda:
         torch.cuda.synchronize(device)
-    del model, opt, mtp_head, gW_buf, swa_snaps, cands, best_state, anchor_snap
+    del model, opt, mtp_head, gW_buf, swa_snaps, cands, best_state, anchor_snap, pema_tracker
     gc.collect()
     if use_cuda:
         torch.cuda.empty_cache()
