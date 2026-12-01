@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate, CPU equal-token pilot only","submission_sha256":null,"dev_bpb":null,"issue":"24a071c","notes":"The two initialization seeds reuse the same 16 repository-disjoint held-TRAIN sessions, tokenizer and crops. See results.json. No GPU result; no fitted artifacts shipped."}

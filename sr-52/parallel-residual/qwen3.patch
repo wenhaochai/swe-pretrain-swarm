@@ -1,0 +1,12 @@
+--- a/model.py
++++ b/model.py
+@@ -128,8 +128,8 @@
+ def block_post(x, o, wo, ln_pa, ln_pre_mlp, wg, wu, wd, ln_pm, eps: float):
+     N = x.shape[0]
+     a = F.linear(o.reshape(N, -1), wo.to(torch.bfloat16))
++    h = rms_norm(x, ln_pre_mlp, eps)
+     x = x + rms_norm(a, ln_pa, eps)
+-    h = rms_norm(x, ln_pre_mlp, eps)
+     m = F.linear(F.silu(F.linear(h, wg.to(torch.bfloat16))) * F.linear(h, wu.to(torch.bfloat16)), wd.to(torch.bfloat16))
+     return x + rms_norm(m, ln_pm, eps)
+ 
