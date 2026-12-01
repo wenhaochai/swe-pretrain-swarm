@@ -5,7 +5,7 @@ import torch
 src=Path(__file__).resolve().parent;sys.path.insert(0,str(src));import model as M
 assert os.environ.get('TRITON_INTERPRET')=='1'
 torch.set_num_threads(1);torch.manual_seed(5356)
-modes={():torch.float32,('--bf16',):torch.bfloat16,('--fp16',):torch.float16};dtype=modes[tuple(sys.argv[1:])];low=dtype!=torch.float32
+modes={():torch.float32,('--bf16',):torch.bfloat16,('--fp16',):torch.float16};query32="--query32" in sys.argv;dtype=modes[tuple(a for a in sys.argv[1:] if a!="--query32")];low=dtype!=torch.float32
 with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)/'frozen_model.py';path.write_bytes(subprocess.check_output(['git','-C',str(src),'show','d5ae274:sr-53/inkling-ce-pilot/model.py']))
     spec=importlib.util.spec_from_file_location('frozen_model',path);base=importlib.util.module_from_spec(spec);sys.modules[spec.name]=base;spec.loader.exec_module(base)
@@ -18,9 +18,11 @@ with tempfile.TemporaryDirectory() as tmp:
         if low:q,k,v,r=(t.to(dtype) for t in (q,k,v,r))
         for w in (0,1024 if low else 129):
             results=[]
-            for kernel,kw in ((base._inkling_attn_fwd_kernel,{}),(M._inkling_attn_fwd_kernel,{}),(M._inkling_attn_fwd_kernel,{'INTERIOR':True})):
+            arms=[(base._inkling_attn_fwd_kernel,{},64),(M._inkling_attn_fwd_kernel,{},64)]
+            arms.append((M._inkling_attn_fwd_kernel,{},32) if query32 else (M._inkling_attn_fwd_kernel,{"INTERIOR":True},64))
+            for kernel,kw,bm in arms:
                 out=torch.empty_like(q);lse=torch.empty_like(s)
-                kernel[((n+63)//64,H)](q,k,v,r,s,ds,out,lse,*q.stride()[:2],*k.stride()[:2],*r.stride()[:2],s.stride(0),n,D**-.5,H=H,GQA_GROUPS=H//KV,HD=D,REL_EXTENT=R,WINDOW=w,IS_SLIDING=bool(w),BLOCK_M=64,BLOCK_N=64,**kw)
+                kernel[((n+bm-1)//bm,H)](q,k,v,r,s,ds,out,lse,*q.stride()[:2],*k.stride()[:2],*r.stride()[:2],s.stride(0),n,D**-.5,H=H,GQA_GROUPS=H//KV,HD=D,REL_EXTENT=R,WINDOW=w,IS_SLIDING=bool(w),BLOCK_M=bm,BLOCK_N=64,**kw)
                 assert torch.isfinite(out).all() and torch.isfinite(lse).all();results.append((out,lse))
             assert all(torch.equal(x,y) for res in results[1:] for x,y in zip(results[0],res))
             print('exact output/LSE',cuts,w,flush=True)
