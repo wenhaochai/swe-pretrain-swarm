@@ -1,0 +1,228 @@
+{
+  "seed": 991,
+  "pool_size": 17547,
+  "docs": [
+    {
+      "source_id": 21112,
+      "model_length": 43221,
+      "targets": 3128,
+      "argument_bytes": 9852,
+      "net": {
+        "4096": 39,
+        "32768": 63
+      }
+    },
+    {
+      "source_id": 2776,
+      "model_length": 51987,
+      "targets": 5394,
+      "argument_bytes": 18273,
+      "net": {
+        "4096": 58,
+        "32768": 62
+      }
+    },
+    {
+      "source_id": 2959,
+      "model_length": 51975,
+      "targets": 6782,
+      "argument_bytes": 18127,
+      "net": {
+        "4096": 64,
+        "32768": 63
+      }
+    },
+    {
+      "source_id": 25959,
+      "model_length": 76991,
+      "targets": 10810,
+      "argument_bytes": 33246,
+      "net": {
+        "4096": 106,
+        "32768": 111
+      }
+    },
+    {
+      "source_id": 41132,
+      "model_length": 48390,
+      "targets": 6996,
+      "argument_bytes": 22767,
+      "net": {
+        "4096": 52,
+        "32768": 51
+      }
+    },
+    {
+      "source_id": 736,
+      "model_length": 43151,
+      "targets": 4986,
+      "argument_bytes": 13543,
+      "net": {
+        "4096": 44,
+        "32768": 61
+      }
+    },
+    {
+      "source_id": 36065,
+      "model_length": 44670,
+      "targets": 5776,
+      "argument_bytes": 15719,
+      "net": {
+        "4096": 60,
+        "32768": 77
+      }
+    },
+    {
+      "source_id": 36551,
+      "model_length": 42181,
+      "targets": 4334,
+      "argument_bytes": 11583,
+      "net": {
+        "4096": 32,
+        "32768": 48
+      }
+    },
+    {
+      "source_id": 5776,
+      "model_length": 67193,
+      "targets": 10072,
+      "argument_bytes": 29782,
+      "net": {
+        "4096": 97,
+        "32768": 86
+      }
+    },
+    {
+      "source_id": 5189,
+      "model_length": 56013,
+      "targets": 5123,
+      "argument_bytes": 15136,
+      "net": {
+        "4096": 32,
+        "32768": 66
+      }
+    },
+    {
+      "source_id": 32917,
+      "model_length": 54735,
+      "targets": 6242,
+      "argument_bytes": 17014,
+      "net": {
+        "4096": 39,
+        "32768": 54
+      }
+    },
+    {
+      "source_id": 42958,
+      "model_length": 46078,
+      "targets": 5426,
+      "argument_bytes": 15476,
+      "net": {
+        "4096": 48,
+        "32768": 75
+      }
+    },
+    {
+      "source_id": 31194,
+      "model_length": 52737,
+      "targets": 2927,
+      "argument_bytes": 9287,
+      "net": {
+        "4096": 27,
+        "32768": 33
+      }
+    },
+    {
+      "source_id": 23471,
+      "model_length": 37080,
+      "targets": 4555,
+      "argument_bytes": 15031,
+      "net": {
+        "4096": 24,
+        "32768": 32
+      }
+    },
+    {
+      "source_id": 8702,
+      "model_length": 40218,
+      "targets": 7371,
+      "argument_bytes": 23518,
+      "net": {
+        "4096": 54,
+        "32768": 48
+      }
+    },
+    {
+      "source_id": 34482,
+      "model_length": 56694,
+      "targets": 5462,
+      "argument_bytes": 16632,
+      "net": {
+        "4096": 79,
+        "32768": 72
+      }
+    }
+  ],
+  "first_window_then_later": {
+    "4096": [
+      {
+        "targets": 1842,
+        "candidate_rows": 1537,
+        "old_hits": 1118,
+        "new_hits": 1123,
+        "gains": 5,
+        "losses": 0,
+        "gain_raw": 1,
+        "gain_rendered": 1,
+        "gain_both": 3,
+        "loss_raw": 0,
+        "loss_rendered": 0,
+        "loss_both": 0
+      },
+      {
+        "targets": 93542,
+        "candidate_rows": 85971,
+        "old_hits": 67265,
+        "new_hits": 68115,
+        "gains": 866,
+        "losses": 16,
+        "gain_raw": 347,
+        "gain_rendered": 230,
+        "gain_both": 289,
+        "loss_raw": 11,
+        "loss_rendered": 5,
+        "loss_both": 0
+      }
+    ],
+    "32768": [
+      {
+        "targets": 47918,
+        "candidate_rows": 46881,
+        "old_hits": 40349,
+        "new_hits": 40794,
+        "gains": 454,
+        "losses": 9,
+        "gain_raw": 169,
+        "gain_rendered": 100,
+        "gain_both": 185,
+        "loss_raw": 7,
+        "loss_rendered": 2,
+        "loss_both": 0
+      },
+      {
+        "targets": 47466,
+        "candidate_rows": 46479,
+        "old_hits": 38801,
+        "new_hits": 39358,
+        "gains": 569,
+        "losses": 12,
+        "gain_raw": 201,
+        "gain_rendered": 164,
+        "gain_both": 204,
+        "loss_raw": 8,
+        "loss_rendered": 4,
+        "loss_both": 0
+      }
+    ]
+  }
+}
