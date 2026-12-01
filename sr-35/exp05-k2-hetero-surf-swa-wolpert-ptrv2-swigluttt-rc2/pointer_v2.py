@@ -157,7 +157,7 @@ class SessionPointerV2(nn.Module):
         self.query = nn.Linear(d, h_tot, bias=False)
         self.ctrl_in = nn.Linear(d, 96)
         self.ctrl_out = nn.Linear(96, N_VIEWS * CTRL_PER_HEAD)
-        self.mix = nn.Sequential(nn.Linear(96 + 2 + N_VIEWS * 3, 64), nn.SiLU(), nn.Linear(64, 1 + N_VIEWS))
+        self.mix = nn.Sequential(nn.Linear(96 + 2 + N_VIEWS * 5, 64), nn.SiLU(), nn.Linear(64, 1 + N_VIEWS))
 
         nn.init.zeros_(self.ctrl_out.weight)
         per_head_init = torch.tensor(
@@ -233,14 +233,20 @@ class SessionPointerV2(nn.Module):
             w = s.softmax(-1)
             peak = s.amax(1, keepdim=True)
             lse = s.logsumexp(1, keepdim=True)
-            features.append(peak - lse)
+            peak_log = peak - lse
+            votes_full = torch.zeros_like(lm_lp).scatter_add(1, emit.expand(Q, -1), w)
+            modal_p = votes_full.amax(1, keepdim=True)
+            agree = (modal_p - peak_log.exp()).clamp_min(0.0)
+            features.append(peak_log)
             features.append(peak * 0.1)
             features.append((w * lm_emit).sum(1, keepdim=True))
+            features.append(modal_p.clamp_min(1e-12).log())
+            features.append(agree)
 
             if target is None:
-                votes = torch.zeros_like(lm_lp).scatter_add_(1, emit.expand(Q, -1), w)
+                votes = votes_full
             else:
-                votes = (w * (target[:, None] == emit[None, :])).sum(1)
+                votes = votes_full.gather(1, target[:, None])[:, 0]
             experts.append(votes)
 
         gates = self.mix(torch.cat(features, dim=1)).softmax(dim=1)  # [Q, 5]
@@ -271,7 +277,7 @@ def fit_pointer_v2(
     rounds_train: int = 3,
     lr_peak: float = 2.0e-3,
     lr_min: float = 2.0e-4,
-    wolpert_epochs: int = 2,
+    wolpert_epochs: int = 3,
     wolpert_lr: float = 5.0e-4,
     stage1_base_temp: float = 1.40,
     smoke_mode: bool = False,
@@ -429,7 +435,7 @@ def fit_pointer_v2(
         cal_params = list(head.mix.parameters()) + list(head.ctrl_out.parameters())
         for p in cal_params:
             p.requires_grad_(True)
-        mix_optim = torch.optim.AdamW(cal_params, lr=wolpert_lr, weight_decay=5e-3, fused=(device.type == "cuda"))
+        mix_optim = torch.optim.AdamW(cal_params, lr=wolpert_lr, weight_decay=2e-2, fused=(device.type == "cuda"))
         n_per_rank = max(1, (len(unseen_list) + world - 1) // world)
         total_w_steps = wolpert_epochs * n_per_rank
         w_rng = np.random.default_rng((seed, 7777, rank))
