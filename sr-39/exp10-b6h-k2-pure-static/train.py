@@ -186,7 +186,7 @@ def parse():
     ap.add_argument("--use_pointer", type=int, default=0)
     ap.add_argument("--use_copy_mixer", type=int, default=0)
     ap.add_argument("--holdout_docs", type=int, default=32)
-    ap.add_argument("--post_reserve_s", type=float, default=110.0)
+    ap.add_argument("--post_reserve_s", type=float, default=55.0)
     # Group B (Data Efficiency — pure static, zero scoring cost, bit-identical control when disabled)
     ap.add_argument("--subdedup", type=int, default=1)
     ap.add_argument("--subdedup_c0", type=float, default=2.0)
@@ -225,9 +225,9 @@ def parse():
     ap.add_argument("--m1_heads", type=int, default=0)
     ap.add_argument("--m1_kv_heads", type=int, default=0)
     ap.add_argument("--m1_head_dim", type=int, default=0)
-    ap.add_argument("--m1_window_schedule", type=str, default="2048,8192,-1,1024,4096,-1")
+    ap.add_argument("--m1_window_schedule", type=str, default="1024,4096,-1,2048,8192,-1")
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
-    ap.add_argument("--m1_frac", type=float, default=0.50)
+    ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
     ap.add_argument("--target_train_wall", type=float, default=21000.0)
     ap.add_argument("--max_steps", type=int, default=0)
@@ -391,6 +391,68 @@ else:
 with open(out_path, "w", encoding="utf-8") as out:
     out.writelines(rows)
 """
+
+_RE_SUB10_SLUG_DELIM = re.compile(r"/(?:workspace|testbed|repo|app)/([A-Za-z0-9_.\-+]{3,128})(?=[/\s\"'`),;:\]}])")
+_SUB10_FAST_CTX = None
+
+
+def _extract_exact_sub10_repo_key(s: str) -> str:
+    """Delimiter-guarded exact `<owner>_<repo>` extractor (lower-cased; avoids slice-boundary truncation)."""
+    for m in _RE_SUB10_SLUG_DELIM.finditer(s):
+        slug = m.group(1)
+        if "__" in slug:
+            parts = slug.split("__")
+            if len(parts) >= 2 and parts[0] and parts[1]:
+                return f"{parts[0]}_{parts[1]}".lower()
+    return ""
+
+
+def _sub10_fast_worker(bounds):
+    i0, i1 = bounds
+    toks, offs, dec = _SUB10_FAST_CTX
+    out = []
+    for i in range(i0, i1):
+        slo, shi = int(offs[i, 0]), int(offs[i, 1])
+        s, _, _ = dec.decode_body(toks, slo, min(shi, slo + 2200))
+        rk = _extract_exact_sub10_repo_key(s) if s else ""
+        if (not rk) and (shi - slo > 2000):
+            s2, _, _ = dec.decode_body(toks, slo + 2000, min(shi, slo + 6144))
+            rk = _extract_exact_sub10_repo_key(s2) if s2 else ""
+        if (not rk) and (shi - slo > 6000):
+            s3, _, _ = dec.decode_body(toks, slo + 6000, min(shi, slo + 16384))
+            rk = _extract_exact_sub10_repo_key(s3) if s3 else ""
+        if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0"):
+            out.append((i, rk))
+    return out
+
+
+def _fast_sub10_prefilter(src_toks, src_offs: np.ndarray, src_dec):
+    """~1.0s exact Rule-4 sub10 prefilter on random-access tokens.bin (verified 3709/3709, sym_diff=0 vs sessions.jsonl.gz)."""
+    import multiprocessing as _mp
+    global _SUB10_FAST_CTX
+    n = len(src_offs)
+    if n <= 0:
+        return [], []
+    n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
+    n_w = min(32, max(1, n_cpu - 2), max(1, n // 128))
+    _SUB10_FAST_CTX = (src_toks, src_offs, src_dec)
+    try:
+        if n_w <= 1:
+            pairs = _sub10_fast_worker((0, n))
+        else:
+            bounds = np.linspace(0, n, n_w + 1, dtype=np.int64)
+            tasks = [(int(bounds[k]), int(bounds[k + 1])) for k in range(n_w)]
+            pool = _mp.get_context("fork").Pool(processes=n_w)
+            try:
+                parts = pool.map(_sub10_fast_worker, tasks)
+            finally:
+                pool.close()
+                pool.join()
+            pairs = [p for part in parts for p in part]
+        return [p[0] for p in pairs], [p[1] for p in pairs]
+    finally:
+        _SUB10_FAST_CTX = None
+
 
 class AsyncMetadataScanner:
     """Rank-0 child-process streaming metadata scanner overlapped with BPE fit & parallel retokenization."""
@@ -2896,54 +2958,74 @@ def _run_main():
 
         # Optional Rule-4 `[B][15m-sub10]` proxy: filter strictly to `sha1(repo_key).hexdigest().endswith("0")`
         # BEFORE BPE fit, retokenization, pretagging, and SubDedup (zero leakage from non-sub10 repos!).
+        # Uses ~1.0s random-access `tokens.bin` delimiter-guarded prefilter (verified 3,709/3,709 sym_diff=0)
+        # while keeping `meta_scanner` overlapped in background for exact `resolved` labels!
         raw_meta_pre = None
         meta_s_pre = 0.0
         meta_err_pre = ""
+        sub10_orig_idx = None
+        sub10_fast_repos = None
         if bool(args.sub10_proxy):
             sub10_bcast = [None]
             if rank == 0:
-                raw_meta_full, meta_s_pre, meta_err_pre = meta_scanner.join()
                 smoke_sub10 = 0 < args.max_steps <= 16
-                if raw_meta_full is None:
-                    if smoke_sub10:
-                        sub10_idx = list(range(len(src_offs)))
-                        print(f"[sub10] smoke fallback (no metadata): keeping all {len(src_offs)} docs", flush=True)
-                    else:
-                        raise RuntimeError(f"--sub10_proxy 1 requires metadata scan, but failed: {meta_err_pre}")
+                t_s10 = time.perf_counter()
+                fast_idx, fast_repos = _fast_sub10_prefilter(src_toks, src_offs, src_dec)
+                dt_s10 = time.perf_counter() - t_s10
+                if fast_idx:
+                    sub10_idx = fast_idx
+                    sub10_orig_idx = np.asarray(sub10_idx, dtype=np.int64)
+                    sub10_fast_repos = fast_repos
+                    n_s10_repos = len(set(fast_repos))
+                    n_s10_toks = int(np.sum(src_offs[sub10_orig_idx, 1] - src_offs[sub10_orig_idx, 0]))
+                    print(
+                        f"[sub10] fast prefilter {len(src_offs)} -> {len(sub10_idx)} docs "
+                        f"({n_s10_repos} repos, {n_s10_toks/1e6:.2f}M src toks) "
+                        f"in {dt_s10:.2f}s (overlapped with async metadata scan)",
+                        flush=True,
+                    )
                 else:
-                    res_full, repos_full, insts_full = raw_meta_full
-                    sub10_idx = [
-                        i for i, rk in enumerate(repos_full)
-                        if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
-                    ]
-                    if not sub10_idx:
+                    raw_meta_full, meta_s_pre, meta_err_pre = meta_scanner.join()
+                    meta_scanner = None
+                    if raw_meta_full is None:
                         if smoke_sub10:
                             sub10_idx = list(range(len(src_offs)))
-                            raw_meta_pre = raw_meta_full
-                            print(f"[sub10] smoke fallback (0 matching sha1..0 repos): keeping all {len(src_offs)} docs", flush=True)
+                            print(f"[sub10] smoke fallback (no metadata): keeping all {len(src_offs)} docs", flush=True)
                         else:
-                            raise RuntimeError("--sub10_proxy 1 matched 0 sessions with sha1(repo_key) ending in '0'")
+                            raise RuntimeError(f"--sub10_proxy 1 requires metadata scan, but failed: {meta_err_pre}")
                     else:
-                        idx_np_s10 = np.asarray(sub10_idx, dtype=np.int64)
-                        raw_meta_pre = (
-                            res_full[idx_np_s10],
-                            [repos_full[i] for i in sub10_idx],
-                            [insts_full[i] for i in sub10_idx],
-                        )
-                        n_s10_repos = len({repos_full[i] for i in sub10_idx})
-                        n_s10_res1 = int((res_full[idx_np_s10] == 1).sum())
-                        n_s10_toks = int(np.sum(src_offs[idx_np_s10, 1] - src_offs[idx_np_s10, 0]))
-                        print(
-                            f"[sub10] filtered {len(src_offs)} -> {len(sub10_idx)} docs "
-                            f"({n_s10_repos} repos, {n_s10_res1} res1, {n_s10_toks/1e6:.2f}M src toks) "
-                            f"in {meta_s_pre:.1f}s (sha1(repo_key) endswith '0')",
-                            flush=True,
-                        )
+                        res_full, repos_full, insts_full = raw_meta_full
+                        sub10_idx = [
+                            i for i, rk in enumerate(repos_full)
+                            if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+                        ]
+                        if not sub10_idx:
+                            if smoke_sub10:
+                                sub10_idx = list(range(len(src_offs)))
+                                raw_meta_pre = raw_meta_full
+                                print(f"[sub10] smoke fallback (0 matching sha1..0 repos): keeping all {len(src_offs)} docs", flush=True)
+                            else:
+                                raise RuntimeError("--sub10_proxy 1 matched 0 sessions with sha1(repo_key) ending in '0'")
+                        else:
+                            idx_np_s10 = np.asarray(sub10_idx, dtype=np.int64)
+                            raw_meta_pre = (
+                                res_full[idx_np_s10],
+                                [repos_full[i] for i in sub10_idx],
+                                [insts_full[i] for i in sub10_idx],
+                            )
+                            n_s10_repos = len({repos_full[i] for i in sub10_idx})
+                            n_s10_res1 = int((res_full[idx_np_s10] == 1).sum())
+                            n_s10_toks = int(np.sum(src_offs[idx_np_s10, 1] - src_offs[idx_np_s10, 0]))
+                            print(
+                                f"[sub10] filtered {len(src_offs)} -> {len(sub10_idx)} docs "
+                                f"({n_s10_repos} repos, {n_s10_res1} res1, {n_s10_toks/1e6:.2f}M src toks) "
+                                f"in {meta_s_pre:.1f}s (sha1(repo_key) endswith '0')",
+                                flush=True,
+                            )
                 sub10_bcast[0] = sub10_idx
             if use_ddp:
                 dist.broadcast_object_list(sub10_bcast, src=0)
             src_offs = src_offs[np.asarray(sub10_bcast[0], dtype=np.int64)]
-            meta_scanner = None
 
         pre_hold_src = set()
         if args.dyn_eval and args.dyn_holdout_docs > 0 and len(src_offs) >= 128:
@@ -2988,6 +3070,23 @@ def _run_main():
         if rank == 0:
             if meta_scanner is not None:
                 raw_meta, meta_s, meta_err = meta_scanner.join()
+                if sub10_orig_idx is not None:
+                    if raw_meta is not None:
+                        res_f, repos_f, insts_f = raw_meta
+                        raw_meta = (
+                            res_f[sub10_orig_idx],
+                            [repos_f[int(i)] for i in sub10_orig_idx],
+                            [insts_f[int(i)] for i in sub10_orig_idx],
+                        )
+                        n_res1_s10 = int((raw_meta[0] == 1).sum())
+                        print(f"[sub10] overlapped metadata joined in {meta_s:.1f}s: {n_res1_s10}/{len(sub10_orig_idx)} res1", flush=True)
+                    elif sub10_fast_repos is not None:
+                        raw_meta = (
+                            np.full(len(sub10_orig_idx), -1, dtype=np.int8),
+                            sub10_fast_repos,
+                            [""] * len(sub10_orig_idx),
+                        )
+                        print(f"[sub10] metadata fallback ({meta_err}); using exact fast_sub10 repos", flush=True)
             else:
                 raw_meta, meta_s, meta_err = raw_meta_pre, meta_s_pre, meta_err_pre
             if raw_meta is not None and len(doc_indices) != len(src_offs):
