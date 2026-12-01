@@ -176,6 +176,7 @@ def parse():
     ap.add_argument("--mtp_cap", type=int, default=3072)
     # Stage-2 Orthogonal Dual-Trunk Ensemble + SurfaceEmb + SWA + OOF Pointer + RenderCopyV2 + 3TS DynEval
     ap.add_argument("--ensemble_mode", type=int, default=2)
+    ap.add_argument("--synth_prior", type=int, default=1)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--ffn_dropout", type=float, default=0.03)
     ap.add_argument("--use_swa", type=int, default=1)
@@ -3000,6 +3001,16 @@ def train_single_trunk(
     mtp_cat_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0], dtype=torch.float32, device=device)
     conj_cat_lut = torch.tensor([True, False, True, True, False, False, True, True, True], dtype=torch.bool, device=device)
 
+    from pointer import tables as _ptr_tables
+    from suffix_prior import target_odds as _target_odds
+    if bool(args.synth_prior):
+        _can_cpu, _em_cpu = _ptr_tables(ctok, tagger.canon_lut)
+        can_gpu = _can_cpu.to(device=device, dtype=torch.long)
+        em_gpu = _em_cpu.to(device=device, dtype=torch.long)
+        del _can_cpu, _em_cpu
+    else:
+        can_gpu = em_gpu = None
+
     phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
     n_conj_pairs = int(np.sum(tagger.phi_arr >= 0))
     has_conj_vocab = (n_conj_pairs > 0) and (args.beta_conj_max > 0.0)
@@ -3062,12 +3073,19 @@ def train_single_trunk(
         w_tot = w_lut_step.index_select(0, cat_l) * val_f
         a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * val_f
 
+        odds = None
+        if bool(args.synth_prior) and can_gpu is not None and (t_frac_cur > 0.16 or (0 < args.max_steps <= 16 and t_frac_cur > 0.30)):
+            odds = _target_odds(ids, tgt, pos_ids, can_gpu, em_gpu)
+            a_mask = a_mask * (1.0 + odds)
+
         # Anneal HomoConj-CE to exact 0.0 by WSD cooldown (`wsd_decay = 0.78`) so final & SWA iterates are unsmoothed
         conj_decay = max(0.0, min(1.0, (float(args.wsd_decay) - t_frac_cur) / max(1e-6, float(args.wsd_decay))))
         beta_conj_cur = float(args.beta_conj_max) * conj_decay if has_conj_vocab else 0.0
         if beta_conj_cur > 1e-6:
             raw_conj = phi_lut_gpu.index_select(0, tgt)
             elig_conj = conj_cat_lut.index_select(0, cat_l) & valid
+            if odds is not None:
+                elig_conj = elig_conj & (a_mask <= 1.0)
             conj_tgt = torch.where(elig_conj, raw_conj, -1)
         else:
             conj_tgt = None
