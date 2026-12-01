@@ -1,0 +1,9 @@
+{
+  "status": "CPU schedule comparison complete; not submitted",
+  "parent": "sr-54/source-decode@e02908f",
+  "issue": "3437c29",
+  "submission_sha256": "76636209d35e33e84565c1daf23146c1c165f9e6eea606262532c8955b9bf194",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Exact bins, cost bytes and permutations across all 24 epoch configurations. Default one-window 32K CPU schedule construction 171.729 -> 122.461 ms (4/6 wins); not a per-step gain. Exact 16-step trainer results and final checkpoint. Official launch order unchanged."
+}
