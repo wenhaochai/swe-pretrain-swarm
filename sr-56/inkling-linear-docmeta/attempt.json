@@ -1,0 +1,12 @@
+{
+  "builds_on": [
+    "sr-54/inkling-docmeta@6f05c06",
+    "sr-56/inkling-tap-major@d690b577"
+  ],
+  "claim": "3935aed",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "status": "CPU only; not submitted",
+  "notes": "Single-doc wrapper vs sr-54: whole metadata+boundary stage faster at 2K and 32K. Exact two-seed optimizer replay, without consistent full-step wall gain."
+}
