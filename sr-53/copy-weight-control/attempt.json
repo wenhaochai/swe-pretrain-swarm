@@ -1,5 +1,5 @@
 {
-  "status": "prepared only; GPU slot occupied",
+  "status": "prepared, not submitted; deprioritized after fraction-matched CPU test",
   "job": null,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
@@ -74,5 +74,31 @@
       ]
     ],
     "interpretation": "Selective restoration was worse byte-weighted for both seeds. Removing damping helped slightly for both; both resampling intervals include zero. Treat the GPU experiment as a test, not a confirmed improvement."
+  },
+  "fraction_matched_cpu": {
+    "geometry": "512/32768 scaling: discount first 64 positions, context warm-up 2 for both arms. 2 seeds, same train-only tokenizer, 64 matched updates per arm; all 403605 argument bytes in same reserved 24 train sessions.",
+    "parent_bpb": [
+      3.7127986,
+      3.704965
+    ],
+    "full_weight_bpb": [
+      3.7159213,
+      3.7096666
+    ],
+    "off_minus_on": [
+      0.0031228,
+      0.0047016
+    ],
+    "paired_session_bootstrap_95pct": [
+      [
+        -0.0105779,
+        0.0192719
+      ],
+      [
+        -0.0073661,
+        0.0157514
+      ]
+    ],
+    "conclusion": "Earlier tiny no-damping gain did not replicate when the affected prefix occupied the production fraction of context. Both paired intervals cross zero. This does not show damping helps at 32K; deprioritize the GPU ablation. No inference from absolute BPB differences across warm-up settings."
   }
 }

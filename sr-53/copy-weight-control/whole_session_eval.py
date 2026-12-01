@@ -4,11 +4,12 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
-code,root=sys.argv[1:]; root=Path(root); sys.path.insert(0,code); import train as tr
+code,root=sys.argv[1:3]; root=Path(root); sys.path.insert(0,code); import train as tr
 from nanotb.score import load_model, assistant_spans,tool_call_spans,tool_args_spans, model_output_mask,span_bytes
 from nanotb.appl import decode_offsets
 src,off=tr.load_source_tokens('/data/train'); dec=tr.SourceDecoder('/data/tokenizer/tokenizer.json')
-names=[arm+str(seed) for seed in (0,1) for arm in ('parent','visible','blanket')]
+arms=('fraction_on','fraction_off') if sys.argv[3:]==['fraction'] else ('parent','visible','blanket')
+names=[arm+str(seed) for seed in (0,1) for arm in arms]
 models=[]
 for name in names:
     assert (root/name/'custom_tok.json').read_bytes()==(root/'paired_train_codec.json').read_bytes()
@@ -30,5 +31,5 @@ with torch.inference_mode():
         assert visited==len(targets); rows.append(row)
 arr=np.asarray(rows); v=arr.sum(0); print('docs/calls/targets/bytes',len(arr),v[:3].astype(int).tolist()); print('BPB',dict(zip(names,(v[3:]/v[2]).round(7))))
 rng=np.random.default_rng(5315); draws=rng.integers(len(arr),size=(3000,len(arr))); denom=arr[draws,2].sum(1)
-for a,b in ((0,1),(0,2),(3,4),(3,5)):
+for a,b in [(i,i+k) for i in (0,len(arms)) for k in range(1,len(arms))]:
     dif=arr[:,3+b]-arr[:,3+a]; dx=dif[draws].sum(1)/denom;print(names[b]+'-'+names[a],round(dif.sum()/v[2],7),'session bootstrap conditional on checkpoint',np.quantile(dx,[.025,.975]).round(7).tolist(),'sessions improved',int((dif<0).sum()))
