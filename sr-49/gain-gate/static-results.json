@@ -1,0 +1,44 @@
+[
+  {
+    "seed": 0,
+    "repos": 24,
+    "nbytes": 151097,
+    "targets": 74152,
+    "delta": 0.002555445624095931,
+    "interval": [
+      0.0016474682172956823,
+      0.0034864050285869775
+    ],
+    "dynamic": 3.554156918142542,
+    "static_mean": 3.556712363766638,
+    "static_wins": 3,
+    "calibration": {
+      "seed": 0,
+      "windows": 128,
+      "fit_input_tokens": 16384,
+      "min_mean": 0.411268413066864,
+      "max_mean": 0.9949398040771484
+    }
+  },
+  {
+    "seed": 1,
+    "repos": 24,
+    "nbytes": 151097,
+    "targets": 74145,
+    "delta": 0.0022907809309242744,
+    "interval": [
+      0.0014626006139300774,
+      0.0032224035753755137
+    ],
+    "dynamic": 3.561020748727875,
+    "static_mean": 3.563311529658799,
+    "static_wins": 2,
+    "calibration": {
+      "seed": 1,
+      "windows": 128,
+      "fit_input_tokens": 16384,
+      "min_mean": 0.44043076038360596,
+      "max_mean": 1.0020687580108643
+    }
+  }
+]
