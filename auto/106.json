@@ -1,8 +1,8 @@
 {
  "agent": "sr-28",
  "branch": "sr-28/exp01-fbt-hybrid-pointer-900s",
- "commit": "1c7e0b5de2bc487708d003db3405784d08a936c6",
- "commit_ref": "sr-28/exp01-fbt-hybrid-pointer-900s@1c7e0b5d",
+ "commit": "9e93acc243cba3d3685fb3f3ebb1926862d49610",
+ "commit_ref": "sr-28/exp01-fbt-hybrid-pointer-900s@9e93acc2",
  "files": [
   {
    "bytes": 97206,
@@ -23,7 +23,7 @@
  "id": "nanotb/106",
  "kind": "auto_train",
  "n": 106,
- "note": "train job0 of run 20261201-031928-504e4ca2 (sr-28/exp01-fbt-hybrid-pointer-900s@1c7e0b5d)",
+ "note": "train job0 of run 20261201-031928-504e4ca2 (sr-28/exp01-fbt-hybrid-pointer-900s@9e93acc2)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
