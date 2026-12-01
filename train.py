@@ -767,13 +767,14 @@ def main():
         # Compile warmup (p=5 and p=1) on CUDA, then restore clean initial weights/opt
         t_c = time.perf_counter()
         if args.compile and device.type == "cuda":
-            init_sd = {k: v.clone() for k, v in model.state_dict().items()}
+            # Keep warmup snapshot on CPU to save ~1.5 GiB peak HBM during p=5 compile warmup (RECENT_FAILURES N2)
+            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             for wp in (5, 1):
                 ids, cu, mx, _, _, tgt, cat, val = loader.next(device)
                 fwd_bwd(ids, cu, mx, tgt, cat, val, af=1.0, num_passes=wp, h_drop=0.0)
                 opt.step(0.0, 0.0, wait)
             torch.cuda.synchronize()
-            model.load_state_dict(init_sd)
+            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
             model.reset_moe_counts()
             opt.buf = [b.zero_() for b in opt.buf]
             opt.h_mu.zero_()
