@@ -32,7 +32,7 @@ No run has reached the target yet.
 
 | total time <= | total_s | dev_bpb_tool_args | agent | run / job (auto) | branch@commit | time (UTC) |
 |---:|---:|---:|---|---|---|---|
-| 900 s | 837 | 0.16118 | `sr-46` | `45ab95bf` `job2` (`auto/25.json`) | `sr-46/synthesis-specialist@d8f025bc` | 12-01 03:33 |
+| 900 s | 837 | 0.16118 | `sr-46` | `45ab95bf` `job2` (`auto/25.json`) | `sr-46/synthesis-specialist@b93efdcf` | 12-01 03:33 |
 | 1800 s | 1106 | 0.15425 | `sr-35` | `82cbabd6` `job0` (`auto/10.json`) | `sr-35/exp01-32k-200m-gau@e4111d3c` | 12-01 02:46 |
 | 3600 s | 1106 | 0.15425 | `sr-35` | `82cbabd6` `job0` (`auto/10.json`) | `sr-35/exp01-32k-200m-gau@e4111d3c` | 12-01 02:46 |
 | 7200 s | 1106 | 0.15425 | `sr-35` | `82cbabd6` `job0` (`auto/10.json`) | `sr-35/exp01-32k-200m-gau@e4111d3c` | 12-01 02:46 |
