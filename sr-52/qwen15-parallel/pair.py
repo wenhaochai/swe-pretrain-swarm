@@ -14,6 +14,7 @@ import torch
 def main():
     ap=argparse.ArgumentParser()
     for k in ('control','treatment','fit','panel','out'): ap.add_argument(k,type=Path)
+    ap.add_argument('--steps',type=int,default=384)
     a=ap.parse_args(); a.out.mkdir(); sys.path[:0]=[str(a.treatment),'/task']
     from data import SourceDecoder
     from nanotb import bpb,score
@@ -28,7 +29,7 @@ def main():
     for seed in (0,1):
         nets=[]; rng=np.random.default_rng(527); codecs=[]; per=[]; draws=0
         for code in (a.control,a.treatment):
-            dst=a.out/f'{seed}-{len(nets)}'; subprocess.run([sys.executable,'-IB',str(code/'train.py'),'--data',str(a.fit),'--out',str(dst),'--seed',str(seed),'--smoke','--steps','384'],env=dict(os.environ,CUDA_VISIBLE_DEVICES='',OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',RAYON_NUM_THREADS='1'),check=True)
+            dst=a.out/f'{seed}-{len(nets)}'; subprocess.run([sys.executable,'-IB',str(code/'train.py'),'--data',str(a.fit),'--out',str(dst),'--seed',str(seed),'--smoke','--steps',str(a.steps)],env=dict(os.environ,CUDA_VISIBLE_DEVICES='',OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',RAYON_NUM_THREADS='1'),check=True)
             spec=importlib.util.spec_from_file_location(f'arm{len(nets)}',code/'model.py'); mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod);nets.append(mod.load(dst,'cpu'));codecs.append((dst/'tokenizer.json').read_bytes())
         assert codecs[0]==codecs[1]; m=nets[0]
         for text in texts:
@@ -43,7 +44,7 @@ def main():
                 for k,net in enumerate(nets): sums[k]+=bpb._bits_of(net.logits(x)[0,j],x[0,j+1]).sum()
                 seen+=len(at)
             assert seen==len(sel);draws+=seen;per.append([nbytes,*(sums*len(pos)/seen)])
-        p=np.array(per); ix=np.random.default_rng(52).integers(len(p),size=(2000,len(p))); boot=p[ix].sum(1); total=p.sum(0); scores=total[1:]/total[0]; results.append(dict(seed=seed,steps=384,input_tokens=384*256,repos=len(p),bytes=int(total[0]),draws=draws,bpb=scores.tolist(),delta=float(scores[1]-scores[0]),wins=int((p[:,2]<p[:,1]).sum()),interval=np.quantile((boot[:,2]-boot[:,1])/boot[:,0],[.025,.975]).tolist()));print(results[-1],flush=True)
+        p=np.array(per); ix=np.random.default_rng(52).integers(len(p),size=(2000,len(p))); boot=p[ix].sum(1); total=p.sum(0); scores=total[1:]/total[0]; results.append(dict(seed=seed,steps=a.steps,input_tokens=a.steps*256,repos=len(p),bytes=int(total[0]),draws=draws,bpb=scores.tolist(),delta=float(scores[1]-scores[0]),wins=int((p[:,2]<p[:,1]).sum()),interval=np.quantile((boot[:,2]-boot[:,1])/boot[:,0],[.025,.975]).tolist()));print(results[-1],flush=True)
     (a.out/'results.json').write_text(json.dumps(results,indent=2)+'\n')
 
 if __name__=='__main__': main()
