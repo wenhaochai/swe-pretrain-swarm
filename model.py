@@ -1337,15 +1337,18 @@ class _M:
         use_dyn = bool(self.dyn_cfg.get("enabled", False)) and eta_dyn_sum > 0.0
         V = self.model.lm_head.weight.shape[0]
 
-        # Fast batched path when single-pass & no TTA/pointer/rc
+        # Fast batched path when single-pass & no TTA/pointer/rc (with zero-FLOP lm_head inverse-temp scaling)
         if (
             len(self.eval_passes) == 1
-            and abs(self.eval_temps[0] - 1.0) < 1e-5
             and not use_ttt and not use_dyn and self.pointer is None and not self._rc_ready
         ):
             cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
             h = self.model.hidden(ids.flatten(), cu, mx, num_passes=self.eval_passes[0])
-            W = self.model.lm_head.weight.to(h.dtype)
+            W = self.model.lm_head.weight
+            if abs(self.eval_temps[0] - 1.0) > 1e-5:
+                W = (W.float() * (1.0 / self.eval_temps[0])).to(h.dtype)
+            else:
+                W = W.to(h.dtype)
             # Group-D BF16 score head (sr-53/inkling-score-head@050bb12): byte-identical judge bits, half output memory
             out = torch.empty(B * T, V, dtype=h.dtype, device=self.device)
             for i in range(0, B * T, 4096):

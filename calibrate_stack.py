@@ -140,7 +140,8 @@ def calibrate_pass_plan(
 
     plist = sorted(set(int(p) for p in cand_passes))
     K = len(plist)
-    T_GRID = (1.00,) if smoke_mode else (0.95, 1.00, 1.05)
+    # Cover AdamH multi-epoch unseen-repo overconfidence regime (Guo et al. 2017; sr-24 #8895dd4: inv_tau* in [0.78, 1.00] => T in [1.00, 1.28])
+    T_GRID = (1.00,) if smoke_mode else (0.92, 0.96, 1.00, 1.04, 1.08, 1.12, 1.16, 1.20, 1.25)
     nT = len(T_GRID)
     wrapper_tok = M._M(model, ctok, device, seq_len, eval_plan=default_plan)
     W = model.lm_head.weight.to(torch.bfloat16 if device.type == "cuda" else torch.float32)
