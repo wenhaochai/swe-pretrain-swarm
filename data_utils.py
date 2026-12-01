@@ -159,7 +159,7 @@ if fast_ok:
                     rem = 1024 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    need_hdr = False
+                    need_hdr = (len(hdr_buf) < 1024)
                     break
             else:
                 nl = chunk.find(b"\n", pos)

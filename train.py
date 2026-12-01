@@ -131,7 +131,7 @@ def parse():
 
     # Optimizer & schedule (Per-Expert 3D MuonH + AdamH + Split AdamW, Straight-to-Zero 1-sqrt WSD cooldown)
     ap.add_argument("--lr_mult", type=float, default=float(os.environ.get("LR_MULT", "0.55")))
-    ap.add_argument("--embed_wd", type=float, default=0.03)
+    ap.add_argument("--embed_wd", type=float, default=0.0)
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.25)
     ap.add_argument("--wsd_mode", default="sqrt", choices=("sqrt", "linear"))
@@ -269,7 +269,7 @@ class InklingMuonH:
     AdamH (lm_head, tracking row Fisher, supporting late-cooldown beta2 elevation) +
     Split AdamW (`embed_wd` on `embed` & `surf_emb`, `0.0` WD on 1D/3D norms, scales, queries, sconv, router_w)."""
 
-    def __init__(self, model, momentum=0.95, beta1=0.9, beta2=0.98, eps=1e-12, max_grad_norm=1.0, embed_wd=0.03):
+    def __init__(self, model, momentum=0.95, beta1=0.9, beta2=0.98, eps=1e-12, max_grad_norm=1.0, embed_wd=0.0):
         self.m, self.b1, self.b2, self.eps, self.mgn = momentum, beta1, beta2, eps, max_grad_norm
         mats = [p for blk in model.layers for n, p in blk.named_parameters() if _is_muon_param(n, p)]
         self.muon = mats
