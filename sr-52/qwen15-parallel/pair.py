@@ -15,6 +15,7 @@ def main():
     ap=argparse.ArgumentParser()
     for k in ('control','treatment','fit','panel','out'): ap.add_argument(k,type=Path)
     ap.add_argument('--steps',type=int,default=384)
+    ap.add_argument('--frozen',type=Path,help='load both arms without training')
     a=ap.parse_args(); a.out.mkdir(); sys.path[:0]=[str(a.treatment),'/task']
     from data import SourceDecoder
     from nanotb import bpb,score
@@ -29,7 +30,10 @@ def main():
     for seed in (0,1):
         nets=[]; rng=np.random.default_rng(527); codecs=[]; per=[]; draws=0
         for code in (a.control,a.treatment):
-            dst=a.out/f'{seed}-{len(nets)}'; subprocess.run([sys.executable,'-IB',str(code/'train.py'),'--data',str(a.fit),'--out',str(dst),'--seed',str(seed),'--smoke','--steps',str(a.steps)],env=dict(os.environ,CUDA_VISIBLE_DEVICES='',OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',RAYON_NUM_THREADS='1'),check=True)
+            dst=(a.frozen or a.out)/f'{seed}-{len(nets)}'
+            if a.frozen:
+                stats=json.loads((dst/'train_stats.json').read_text()); assert stats['steps']==a.steps and stats['seed']==seed and stats['input_tokens']==a.steps*256
+            else: subprocess.run([sys.executable,'-IB',str(code/'train.py'),'--data',str(a.fit),'--out',str(dst),'--seed',str(seed),'--smoke','--steps',str(a.steps)],env=dict(os.environ,CUDA_VISIBLE_DEVICES='',OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',RAYON_NUM_THREADS='1'),check=True)
             spec=importlib.util.spec_from_file_location(f'arm{len(nets)}',code/'model.py'); mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod);nets.append(mod.load(dst,'cpu'));codecs.append((dst/'tokenizer.json').read_bytes())
         assert codecs[0]==codecs[1]; m=nets[0]
         for text in texts:
