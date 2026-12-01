@@ -58,13 +58,15 @@ def main():
     ap.add_argument('--bpe', action='store_true', help='fit a 2048-token BPE on train repos; score full argument tokens per UTF-8 byte')
     ap.add_argument('--equal-steps', action='store_true', help='match 240 updates rather than layer positions')
     ap.add_argument('--curve', action='store_true', help='evaluate event checkpoints against the same 240-step fixed baseline')
+    ap.add_argument('--fresh',action='store_true',help='BPE replication: evaluate on later train rows with no repo in the original pool')
     args = ap.parse_args()
+    if args.fresh and not args.bpe: ap.error('--fresh requires --bpe')
     if args.curve and not args.equal_steps: ap.error('--curve needs --equal-steps')
     sys.path.insert(0, str(args.source.resolve())); import model as M
     torch.set_num_threads(1)
     if args.bpe:
         import bpe_crops
-        train, hold, vocab = bpe_crops.samples(P)
+        train, hold, vocab = bpe_crops.samples(P, fresh=args.fresh)
     else:
         train, hold = samples(); vocab = 259
     cfg = dict(M.CONFIG, vocab=vocab, hidden=48, heads=2, kv_heads=2, head_dim=64, gate_groups=2, mlp_dim=96, layers=4, seq_len=P.T, eos_id=vocab+1, bos_id=vocab+2, eot_id=P.E, window_schedule=(64, -1))
