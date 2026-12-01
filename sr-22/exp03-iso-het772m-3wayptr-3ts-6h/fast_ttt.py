@@ -131,16 +131,27 @@ def swiglu_post_forward(
     wu: torch.Tensor,
     wd: torch.Tensor,
 ) -> torch.Tensor:
-    """Position-wise final-layer SwiGLU + post_mlp_ln + final_norm + optional engram_late."""
+    """Position-wise final-layer SwiGLU + post_mlp_ln + final_norm in pure IEEE FP32 (0 BF16/TF32 ULP drift)."""
     blk = model.layers[-1]
     dt = x_mid_c.dtype
     eps = float(blk.eps)
-    g = F.linear(h_mlp_c, wg.to(dt))
-    u = F.linear(h_mlp_c, wu.to(dt))
-    act = (F.silu(g.float()) * u.float()).to(dt)
-    o = F.linear(act, wd.to(dt))
-    x_out = x_mid_c + _rms_norm_exact(o, blk.post_mlp_layernorm, eps)
-    h_trunk = _rms_norm_exact(x_out, model.norm, float(model.c["eps"]))
+    hm_f = h_mlp_c.float()
+    is_cuda = hm_f.is_cuda
+    prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if is_cuda else False
+    if is_cuda and prev_tf32:
+        torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        g = F.linear(hm_f, wg.float())
+        u = F.linear(hm_f, wu.float())
+        act = F.silu(g) * u
+        o = F.linear(act, wd.float())
+    finally:
+        if is_cuda and prev_tf32:
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+    inv_r1 = torch.rsqrt(o.square().mean(dim=-1, keepdim=True) + eps)
+    x_out = x_mid_c.float() + (o * inv_r1) * blk.post_mlp_layernorm.float()
+    inv_r2 = torch.rsqrt(x_out.square().mean(dim=-1, keepdim=True) + float(model.c["eps"]))
+    h_trunk = ((x_out * inv_r2) * model.norm.float()).to(dt)
     if model.use_engram and e_sum_c is not None:
         return model._apply_engram_late(h_trunk, e_sum_c, dt)
     return h_trunk

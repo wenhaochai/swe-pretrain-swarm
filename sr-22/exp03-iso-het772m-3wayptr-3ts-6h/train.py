@@ -41,8 +41,12 @@ import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
-torch._dynamo.config.cache_size_limit = 64
-torch._dynamo.config.recompile_limit = 64
+torch._dynamo.config.cache_size_limit = max(64, int(getattr(torch._dynamo.config, "cache_size_limit", 8)))
+torch._dynamo.config.recompile_limit = max(64, int(getattr(torch._dynamo.config, "recompile_limit", 8)))
+if hasattr(torch._dynamo.config, "accumulated_recompile_limit"):
+    torch._dynamo.config.accumulated_recompile_limit = max(
+        256, int(getattr(torch._dynamo.config, "accumulated_recompile_limit", 64))
+    )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -2968,9 +2972,9 @@ def _run_main():
             local_rank = int(os.environ["LOCAL_RANK"])
             torch.cuda.set_device(local_rank)
             device = torch.device("cuda", local_rank)
-            dist.init_process_group("nccl", device_id=device, timeout=datetime.timedelta(seconds=120))
+            dist.init_process_group("nccl", device_id=device, timeout=datetime.timedelta(seconds=1800))
         else:
-            dist.init_process_group("gloo", timeout=datetime.timedelta(seconds=120))
+            dist.init_process_group("gloo", timeout=datetime.timedelta(seconds=1800))
             device = torch.device("cpu")
         rank, world = dist.get_rank(), dist.get_world_size()
     else:
@@ -2997,6 +3001,10 @@ def _run_main():
         n_mem_planned = 1 if int(args.num_members) <= 1 else 2
         member_stages_list = [build_member_stages(args, world, member_idx=m_i) for m_i in range(n_mem_planned)]
         preflight_stats = run_gpu_preflight(args, member_stages_list, rank, world, use_ddp, device)
+        try:
+            torch._dynamo.reset()
+        except Exception:
+            pass
         stages = member_stages_list[0]
 
         # 3. Fit lossless `BIJ_QUOTE_SUPER_PAT` BPE (`V=32,768`) strictly on `--data/train` and record BPE-used docs
@@ -3242,6 +3250,10 @@ def _run_main():
                 mk._packed_ws = None
                 mk = mk.cpu()
                 fk = fk.cpu()
+                try:
+                    torch._dynamo.reset()
+                except Exception:
+                    pass
                 gc.collect()
                 torch.cuda.empty_cache()
             models.append(mk)
