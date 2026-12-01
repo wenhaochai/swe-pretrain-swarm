@@ -2963,7 +2963,17 @@ def train_single_member(
             row_nu_final, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha
         )
 
-        # Product-Manifold Hyperball Norm-Reprojected SWA Blend Selection (`blend in (0.0, 0.5, 1.0)`) on holdout fit fold
+        # Fold lexical surface rows FIRST into [V, D] before Hyperball SWA so row-norm reprojection operates
+        # on true effective token embeddings (without dead unused surface columns) and SWA eval uses 1x F.embedding.
+        if swa_state is not None and getattr(model, "_surface_rows", None) is not None and len(swa_state["adam"]) > 0:
+            import lexical as _lex
+            _all_ids = torch.arange(int(model.embed.weight.shape[0]), dtype=torch.long, device=device)
+            swa_state["adam"][0] = _lex.embed(
+                _all_ids, swa_state["adam"][0], model._surface_rows, variant=model._surface_variant
+            )
+        model.fold_surface_rows()
+
+        # Product-Manifold Hyperball Norm-Reprojected SWA Blend Selection (`blend in (0.0, 0.5, 0.75, 1.0)`) on holdout fit fold
         swa_info = {"snaps": 0, "picked": "last"}
         if swa_state is not None and swa_state["count"] >= 2 and holdout_texts:
             t_swa0 = time.perf_counter()
@@ -3031,9 +3041,6 @@ def train_single_member(
                 print(f"[{mem_name} swa_select] {swa_info}", flush=True)
             del last_P_sh, last_head_sh, last_adam, avg_P_sh, avg_head_sh, avg_adam
         swa_state = None
-
-        # Fold lexical surface rows into standard [V, D] embed.weight before eval passes (zero inference overhead)
-        model.fold_surface_rows()
 
         best_eval_k, loop_info = select_eval_core_passes(
             model, ctok, holdout_texts,
