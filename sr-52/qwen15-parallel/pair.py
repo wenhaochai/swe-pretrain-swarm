@@ -16,6 +16,7 @@ def main():
     for k in ('control','treatment','fit','panel','out'): ap.add_argument(k,type=Path)
     ap.add_argument('--steps',type=int,default=384)
     ap.add_argument('--frozen',type=Path,help='load both arms without training')
+    ap.add_argument('--all-targets',action='store_true',help='score all argument targets instead of sampling up to 96 per session')
     a=ap.parse_args(); a.out.mkdir(); sys.path[:0]=[str(a.treatment),'/task']
     from data import SourceDecoder
     from nanotb import bpb,score
@@ -39,16 +40,16 @@ def main():
         for text in texts:
             ids=m.tokenize(text); assert m.detokenize(ids)==text
             spans=score.tool_args_spans(text,score.tool_call_spans(text,score.assistant_spans(text))); nbytes=score.span_bytes(text,spans)
-            mask=score.model_output_mask(text,decode_offsets(m,ids,text),spans); pos=np.flatnonzero(mask); sel=np.sort(rng.choice(pos,min(len(pos),96),replace=False)); sums=np.zeros(2); seen=0
+            mask=score.model_output_mask(text,decode_offsets(m,ids,text),spans); pos=np.flatnonzero(mask); sel=pos if a.all_targets else np.sort(rng.choice(pos,min(len(pos),96),replace=False)); sums=np.zeros(2); seen=0
             assert len(sel)>0 and nbytes>0
             for lo,hi,start,pre in bpb.plan(len(ids),m.context-1,m.bos_id,ids[0]):
-                at=sel[(sel>=max(start,lo+1-int(pre)))&(sel<hi)];
+                left,right=np.searchsorted(sel,[max(start,lo+1-int(pre)),hi]); at=sel[left:right];
                 if not len(at):continue
                 x=torch.tensor(([m.bos_id] if pre else [])+ids[lo:hi])[None]; j=torch.tensor(at-lo+int(pre)-1)
                 for k,net in enumerate(nets): sums[k]+=bpb._bits_of(net.logits(x)[0,j],x[0,j+1]).sum()
                 seen+=len(at)
             assert seen==len(sel);draws+=seen;per.append([nbytes,*(sums*len(pos)/seen)])
-        p=np.array(per); ix=np.random.default_rng(52).integers(len(p),size=(2000,len(p))); boot=p[ix].sum(1); total=p.sum(0); scores=total[1:]/total[0]; results.append(dict(seed=seed,steps=a.steps,input_tokens=a.steps*256,repos=len(p),bytes=int(total[0]),draws=draws,bpb=scores.tolist(),delta=float(scores[1]-scores[0]),wins=int((p[:,2]<p[:,1]).sum()),interval=np.quantile((boot[:,2]-boot[:,1])/boot[:,0],[.025,.975]).tolist()));print(results[-1],flush=True)
+        p=np.array(per); ix=np.random.default_rng(52).integers(len(p),size=(2000,len(p))); boot=p[ix].sum(1); total=p.sum(0); scores=total[1:]/total[0]; results.append(dict(all_targets=a.all_targets,seed=seed,steps=a.steps,input_tokens=a.steps*256,repos=len(p),bytes=int(total[0]),draws=draws,bpb=scores.tolist(),delta=float(scores[1]-scores[0]),wins=int((p[:,2]<p[:,1]).sum()),interval=np.quantile((boot[:,2]-boot[:,1])/boot[:,0],[.025,.975]).tolist()));print(results[-1],flush=True)
     (a.out/'results.json').write_text(json.dumps(results,indent=2)+'\n')
 
 if __name__=='__main__': main()
