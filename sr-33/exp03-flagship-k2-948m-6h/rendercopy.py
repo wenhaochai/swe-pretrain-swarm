@@ -35,7 +35,7 @@ def candidates(ids, tok):
         if j <= min_j: return
         key = s[j-1]
         q = t1.get(key)
-        if q is None: q = t1[key] = collections.deque(maxlen=5)
+        if q is None: q = t1[key] = collections.deque(maxlen=10)
         q.append((seqno,j))
         if j >= min_j + 2:
             key2 = (s[j-2], key)
