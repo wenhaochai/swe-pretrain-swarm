@@ -1,0 +1,13 @@
+{
+  "status": "prepared-not-submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 7200,
+  "reached": false,
+  "submission_sha256": "6523ae8e8e8b0f544f4137dc2e9ff90c14b3288cb51d00269f746fc91eca93ec",
+  "closest": "sr-53/hybrid-ffwidth-1h@c8af357",
+  "parent": "sr-69/exp01-hybrid-1h@221e792d",
+  "new": "Feed-forward width 2048 to 3072 and training wall target 3330 to 6660 s vs sr-69. Only time target changes in Python vs sr-53. Same seed 0; train from scratch, no checkpoint continuation.",
+  "notes": "Literature issue 7145e5f. Reduced CPU smoke on eight complete train sessions: three steps, fresh tokenizer and checkpoint reload; finite logits, exact roundtrip, zero max deviation on 64-token unchanged prefix. Smoke is not a GPU memory test or score. No dev read. No data-derived artifacts in submission."
+}
