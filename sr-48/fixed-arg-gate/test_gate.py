@@ -23,3 +23,20 @@ def test_gate():
     assert keep_pointer(10, 9, 3)
     for a, b, n in [(10, 9, 0), (10, 10, 1), (9, 10, 1), (float('nan'), 9, 1), (10, float('inf'), 1)]:
         assert not keep_pointer(a, b, n)
+
+
+def test_holdout_mapping():
+    from gate import reserve_sources, retained_holdout
+    a = reserve_sources(99, 12, 48)
+    assert len(set(a)) == 12 and a == reserve_sources(99, 12, 48)
+    kept = [i for i in reversed(range(99)) if i != a[1]]
+    hold = retained_holdout(a, kept)
+    assert tuple(kept[i] for i in hold) == a[:1] + a[2:]
+    assert not set(kept[i] for i in hold).intersection(set(range(99)) - set(a))
+    assert retained_holdout((), kept) == ()
+    try:
+        retained_holdout(a, [1, 1])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('duplicate source row accepted')
