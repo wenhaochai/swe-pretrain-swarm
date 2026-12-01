@@ -1,0 +1,58 @@
+[
+  {
+    "control": {
+      "seed": 31,
+      "weight": 1.24,
+      "steps": 512,
+      "tokens": 131072,
+      "identity_bpb": 2.1098319406565698,
+      "calibrated_bpb": 2.09990977146996,
+      "winner": "fixed_1.175",
+      "docs": 16,
+      "bytes": 4400
+    },
+    "treatment": {
+      "seed": 31,
+      "weight": 1.6,
+      "steps": 512,
+      "tokens": 131072,
+      "identity_bpb": 2.1400957611421467,
+      "calibrated_bpb": 2.1323871836415864,
+      "winner": "fixed_1.150",
+      "docs": 16,
+      "bytes": 4400
+    },
+    "exact_tokenizer_file_match": true,
+    "same_confirmation_counts": true,
+    "identity_delta": 0.030263820485576964,
+    "calibrated_delta": 0.03247741217162625
+  },
+  {
+    "control": {
+      "seed": 59,
+      "weight": 1.24,
+      "steps": 512,
+      "tokens": 131072,
+      "identity_bpb": 2.0584732901013805,
+      "calibrated_bpb": 2.0332124886985334,
+      "winner": "adaptive_1.00",
+      "docs": 16,
+      "bytes": 3763
+    },
+    "treatment": {
+      "seed": 59,
+      "weight": 1.6,
+      "steps": 512,
+      "tokens": 131072,
+      "identity_bpb": 2.077729854614173,
+      "calibrated_bpb": 2.050432559793814,
+      "winner": "adaptive_1.00",
+      "docs": 16,
+      "bytes": 3763
+    },
+    "exact_tokenizer_file_match": true,
+    "same_confirmation_counts": true,
+    "identity_delta": 0.01925656451279245,
+    "calibrated_delta": 0.017220071095280343
+  }
+]
