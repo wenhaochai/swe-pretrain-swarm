@@ -43,5 +43,7 @@
     "judge_contract_causal_diff": 0.0,
     "head_temp_fold_err": 0.0,
     "group_d_bitexact_docs": 200
-  }
+  },
+  "submission_sha256": "49c263f4381390cd7bde89469dc53961214f0705e6b40131e1f0e04ac1c00ae1",
+  "notes": "Group B [60m] 24L/420M Deep-CompleteP MHGAU pure-static + LR-Integral Contracting FBall (0.88) + SWA-annealed emb_wd + EDM2 Power-EMA (pema/sph_pema) + SubDedup + ConfPenalty(0.08) + CalHeadTemp + macro_tok=2"
 }
