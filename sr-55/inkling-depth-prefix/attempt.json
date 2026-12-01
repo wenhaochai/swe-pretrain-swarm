@@ -183,5 +183,67 @@
       14.058155591999821
     ],
     "decision": "No CPU speedup at native width with short windows. Not 32K or H100, and not evidence for mix quality."
+  },
+  "native_tile": {
+    "test": "native_tile.py",
+    "scope": "Synthetic native head only, CPU short windows, tile 128 reference; not a full scorer or GPU timing.",
+    "rows": [
+      {
+        "n": 129,
+        "tile": 128,
+        "seconds": 2.619414576000054,
+        "changed": 0,
+        "max_delta": 0.0
+      },
+      {
+        "n": 129,
+        "tile": 32,
+        "seconds": 1.7888368240001,
+        "changed": 0,
+        "max_delta": 0.0
+      },
+      {
+        "n": 129,
+        "tile": 32,
+        "seconds": 1.7738541800008534,
+        "changed": 0,
+        "max_delta": 0.0
+      },
+      {
+        "n": 129,
+        "tile": 128,
+        "seconds": 2.686619869000424,
+        "changed": 0,
+        "max_delta": 0.0
+      },
+      {
+        "n": 92,
+        "tile": 128,
+        "seconds": 1.3583439169997291,
+        "changed": 0,
+        "max_delta": 0.0
+      },
+      {
+        "n": 92,
+        "tile": 32,
+        "seconds": 1.1944312710002123,
+        "changed": 0,
+        "max_delta": 0.0
+      },
+      {
+        "n": 92,
+        "tile": 32,
+        "seconds": 1.2424188810000487,
+        "changed": 0,
+        "max_delta": 0.0
+      },
+      {
+        "n": 92,
+        "tile": 128,
+        "seconds": 1.6669947000009415,
+        "changed": 0,
+        "max_delta": 0.0
+      }
+    ]
   }
 }
