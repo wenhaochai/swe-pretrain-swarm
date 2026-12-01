@@ -1,0 +1,9 @@
+{
+  "status": "cpu-diagnostic",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "issue": "871335d",
+  "control": "sr-49/shared-query-gate@b59421c",
+  "notes": "Unit input gain. Attention gain g=2*sigmoid(z) as in the shared attention control; scale the parallel FFN by 2-g instead of 1. Same parameters and initial function. Run sr-49/shared-gate-placement/compare.py --complement FIT UNIT_SHARED_RUN NEW_SCRATCH. CPU only, two seeds, 384 steps. Negative delta favors complement over attention-only."
+}

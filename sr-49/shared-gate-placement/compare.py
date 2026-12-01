@@ -12,13 +12,17 @@ def network(folder,cfg):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for key in ('fit','unit_shared_run','scratch'): p.add_argument(key,type=Path)
-    a=p.parse_args(); prior=a.unit_shared_run.resolve(); root=a.scratch.resolve(); root.mkdir(); ck=root/'checkpoints'; ck.mkdir(); src=prior/'shared'; dst=root/'ffn'; dst.mkdir()
+    p.add_argument('--complement',action='store_true',help='keep the attention gate and scale the FFN by its complement')
+    a=p.parse_args(); arm='complement' if a.complement else 'ffn'; prior=a.unit_shared_run.resolve(); root=a.scratch.resolve(); root.mkdir(); ck=root/'checkpoints'; ck.mkdir(); src=prior/'shared'; dst=root/arm; dst.mkdir()
     repo=Path(__file__).resolve().parents[2]
     for name in ('codec.py','data.py','model.py','train.py'):
         s=(src/name).read_text()
         if name=='model.py':
             assert 'z=self.embed(x)' in s and 'torch.zeros(1,d)' in s and 'POST_FFN_RMS = False' in s
-            for old,new in [('self.o((a * gain.to(a.dtype).unsqueeze(-1)).reshape(B,T,D))','self.o(a.reshape(B,T,D))'),('return x + (norm(branch) if POST_FFN_RMS else branch)','return x + (norm(branch) if POST_FFN_RMS else branch) * gain.to(branch.dtype)')]:
+            edits=[] if a.complement else [('self.o((a * gain.to(a.dtype).unsqueeze(-1)).reshape(B,T,D))','self.o(a.reshape(B,T,D))')]
+            residual='return x + (norm(branch) if POST_FFN_RMS else branch)'
+            scale='(2-gain)' if a.complement else 'gain'
+            for old,new in edits+[(residual,residual+' * '+scale+'.to(branch.dtype)')]:
                 assert s.count(old)==1; s=s.replace(old,new)
         (dst/name).write_text(s)
     sys.path.insert(0,str(src)); torch.set_num_threads(1)
@@ -41,7 +45,7 @@ def main():
     out=json.loads((root/'raw.json').read_text()); refs=json.loads((repo/'sr-49/shared-query-gate/unit-results.json').read_text())
     for r,b in zip(out,refs,strict=True):
         for k in ('seed','repos','targets','nbytes'): assert r[k]==b[k]
-        r['attention']=r.pop('control'); r['ffn']=r.pop('gated'); r['ffn_wins']=r.pop('wins'); assert abs(r['attention']-b['shared'])<1e-7; r['ungated']=b['ungated']
+        r['attention']=r.pop('control'); r[arm]=r.pop('gated'); r[arm+'_wins']=r.pop('wins'); assert abs(r['attention']-b['shared'])<1e-7; r['ungated']=b['ungated']
     (root/'results.json').write_text(json.dumps(out,indent=2)+'\n')
 
 
