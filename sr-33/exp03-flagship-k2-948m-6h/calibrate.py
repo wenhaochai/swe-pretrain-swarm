@@ -317,7 +317,7 @@ def calibrate_upper_dyneval(
             for ci in range(1, n_cand):
                 fg = base_fit - fit_scores[ci]
                 c_doc_bpb = all_bits[ci][fit_mask] / bytes_np[fit_mask]
-                wr = float(np.mean(c_doc_bpb < base_doc_bpb - 1e-6))
+                wr = float(np.sum(bytes_np[fit_mask][c_doc_bpb < base_doc_bpb - 1e-6]) / fit_b)
                 if fg >= 0.00015 and wr >= 0.55 and fg > best_fit_gain:
                     best_idx = ci
                     best_fit_gain = fg
@@ -538,7 +538,7 @@ def calibrate_head_3ts_dyneval(
             for ci in range(1, n_cand):
                 fg = base_fit - fit_scores[ci]
                 c_doc_bpb = all_bits[ci][fit_mask] / bytes_np[fit_mask]
-                wr = float(np.mean(c_doc_bpb < base_doc_bpb - 1e-6))
+                wr = float(np.sum(bytes_np[fit_mask][c_doc_bpb < base_doc_bpb - 1e-6]) / fit_b)
                 if fg >= 0.00010 and wr >= 0.55 and fg > best_fit_gain:
                     best_idx = ci
                     best_fit_gain = fg
