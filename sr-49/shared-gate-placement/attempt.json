@@ -1,0 +1,9 @@
+{
+  "status": "cpu-diagnostic",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "issue": "871335d",
+  "control": "sr-49/shared-query-gate@b59421c",
+  "notes": "Unit input gain, shared FFN gate versus shared attention gate of equal parameter count. Eight layers D64 T128, 384 updates each, seeds 0 and 1. Score all argument targets on the same 24 held TRAIN repositories. Negative delta favors FFN placement. No official GPU submission."
+}
