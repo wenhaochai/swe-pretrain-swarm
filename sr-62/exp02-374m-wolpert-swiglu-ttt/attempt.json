@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "e602b2f7b4463094c79001dd3f43552039ce183530228f3ee7c918b0fe8758eb",
+  "job": 1,
+  "status": "queued",
+  "budget_seconds": 4200,
+  "target_train_wall": 3240.0,
+  "notes": "374M 18L-1024D-2816MLP Hybrid Copy-GAU+SwiGLU + compile-away SurfaceEmbedding + tight cooldown SWA [0.92..1.00] + Wolpert Phase-2 OOS SessionPointer-V2 + Unix-prefix RenderCopy-V2 + zero-autograd analytical last_swiglu_sph / sph_multits TTT + Deadlock-Free Stage-3 HBM Guard (<=3600s bucket)"
+}
