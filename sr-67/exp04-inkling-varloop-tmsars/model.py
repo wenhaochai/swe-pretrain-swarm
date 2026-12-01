@@ -915,9 +915,10 @@ class _M:
             cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
             h = self.model.hidden(ids.flatten(), cu, mx, num_passes=self.eval_passes[0])
             W = self.model.lm_head.weight.to(h.dtype)
-            out = torch.empty(B * T, V, dtype=torch.float32, device=self.device)
+            # Group-D BF16 score head (sr-53/inkling-score-head@050bb12): byte-identical judge bits, half output memory
+            out = torch.empty(B * T, V, dtype=h.dtype, device=self.device)
             for i in range(0, B * T, 4096):
-                out[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()
+                out[i : i + 4096] = h[i : i + 4096] @ W.t()
             return out.view(B, T, V)
 
         Wh0 = self.model.lm_head.weight.detach().float() if use_dyn else None

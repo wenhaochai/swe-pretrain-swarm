@@ -81,7 +81,8 @@ def eval_holdout_stack(
         pointer=pointer,
         rendercopy_net=rc_net,
     )
-    my_docs = holdout_texts[rank::world]
+    ordered_docs = sorted(holdout_texts, key=len, reverse=True)
+    my_docs = ordered_docs[rank::world]
     acc = torch.zeros(6, dtype=torch.float64, device=device)
     for txt in my_docs:
         na, ba, nl, bl, ms = _eval_doc_args_nll(wrapper, txt, seq_len)
@@ -144,7 +145,8 @@ def calibrate_pass_plan(
     wrapper_tok = M._M(model, ctok, device, seq_len, eval_plan=default_plan)
     W = model.lm_head.weight.to(torch.bfloat16 if device.type == "cuda" else torch.float32)
 
-    my_docs = holdout_texts[rank::world]
+    ordered_docs = sorted(holdout_texts, key=len, reverse=True)
+    my_docs = ordered_docs[rank::world]
     local_lps = []
     local_bytes = 0.0
     for txt in my_docs:
