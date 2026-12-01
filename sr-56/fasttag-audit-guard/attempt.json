@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; receipt-report correction only",
+  "notes": "Builds-on: sr-56/fasttag-judged-comparison@5f47fe15 and the official share.py audit predicate. #6e04488. Synthetic false-positive reproduction and regression checks. No change to the frozen archive or actual standings."
+}

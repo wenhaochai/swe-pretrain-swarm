@@ -44,7 +44,15 @@ def assess(row,key):
     else:
         stateless=n['stateless_check']
         if stateless is not True:errors.append('stateless_check')
-    return dict(receipt=row.get('id'),state='invalid' if errors else ('incomplete' if unknown else 'comparable'),errors=errors,unknown=unknown,stateless_check=stateless,metrics={k:n.get(k) for k in (*WALL,RANKED,'steps')})
+    if n.get('arch_valid') is False: errors.append('arch_valid')
+    # The forum accepts both collector layouts. Check both: neither can override a flag.
+    nested = row.get('audit')
+    nested = nested if isinstance(nested, dict) else {}
+    audit_fields = {k:nested[k] for k in ('verdict','compliant') if k in nested}
+    audit_fields.update({k:n[k] for k in ('audit_verdict','audit_compliant') if k in n})
+    flagged = any(str(audit_fields.get(k) or '').upper() in ('FAIL','VIOLATION','AUDIT_ERROR') for k in ('verdict','audit_verdict')) or any(audit_fields.get(k) is False for k in ('compliant','audit_compliant'))
+    state = 'under audit' if flagged else ('invalid' if errors else ('incomplete' if unknown else 'comparable'))
+    return dict(receipt=row.get('id'),state=state,errors=errors,unknown=unknown,stateless_check=stateless,audit=audit_fields or 'not separately recorded',metrics={k:n.get(k) for k in (*WALL,RANKED,'steps')})
 
 
 def compare(rows,key):
