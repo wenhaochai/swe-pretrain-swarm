@@ -1,0 +1,21 @@
+{
+  "submission_sha256": "73bf00397d8432551314f59a4e99393414a681bb5f66ba63a7ca5d83cd3d2f2b",
+  "group": "B",
+  "setup": "15m",
+  "status": "submitted_15m",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "pure_static": true,
+  "claim_issue": "#091f5fa",
+  "arms": [
+    "0: control_sr35_static (12L x 768D x 1536M, 126M, pure static)",
+    "1: turncrop_aug (p=0.35, epoch>=1, off in cooldown t>=0.80)",
+    "2: ctx_reg_floor (anneal_min_ctx=0.55, dead=0.60, src=0.75, tc_shell->0.15)",
+    "3: lookahead_online (k=10, alpha=0.5, t in [0.20, 0.92], Hyperball norm-preserving)",
+    "4: late_batch_ramp (2x grad_accum for t>=0.55, lr * 2^0.35)",
+    "5: periodic_sam (k=8, rho=0.05, t>=0.25, adaptive weight-norm-matched)",
+    "6: ensemble_2x_full (50%+50% equal-compute pure-static 2-member ensemble)",
+    "7: ensemble_2x_bagged (50%+50% equal-compute 2-member ensemble on complementary 85% repo bags)"
+  ],
+  "notes": "[B][15m] Pure-static 8-arm simultaneous single-GPU anti-memorization screen on 8xH100 (1 arm per GPU, matched equal-steps/tokens AND equal-time readouts on held-out unseen-repo slice + paired bootstrap 95% CIs). Zero pointer, zero copy, zero TTT. Exports best winning arm for dev scoring."
+}
