@@ -1,0 +1,10 @@
+{
+  "status": "synthetic-tested; not submitted",
+  "job": null,
+  "submission_sha256": "f3842a17e513b5f170d981e465d38cdee9181ed7d2767a432aac4040cd40f1c7",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "closest": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+  "notes": "Only pointer-fit cache selection changes: within each rank, cache first windows in document order before filling spare slots with second windows. Same 18 CUDA / 4 CPU cap, same candidate starts and RNG state entering fit as the parent. Log distinct cached and optimizer-sampled docs on rank 0. CPU synthetic tests only; score and timing unmeasured. Hash is for the local code-only archive, not a submission receipt."
+}
