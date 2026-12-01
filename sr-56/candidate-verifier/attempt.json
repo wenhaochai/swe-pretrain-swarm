@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "a6b7f0a481e5f9f63165b0a10e1031e79d706a0e9f9ae14591741c7f89ba2382",
+  "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": null,
+  "status": "prepared; not launched", "closest_existing": "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+  "new": "Frozen hybrid trunk; candidate-conditioned nonlinear correction redistributes mass only among the top 16 vocabulary proposals. Per candidate, binary search into its private prefix occurrence list; compare query to its historical before/after states and bounded suffix match. Train verifier on reserved training documents, choose mixing strength on disjoint training documents. Not an attention pointer or an ensemble. Includes test of no reranking on the exact same checkpoint.",
+  "notes": "Literature #7000f1b; Shen et al. 2004 (offline recall, attribution unverified). CPU full prefix, top-set conservation, parameter gradient tests passed. Independent second experiment to probe error on higher-entropy tokens."
+}
