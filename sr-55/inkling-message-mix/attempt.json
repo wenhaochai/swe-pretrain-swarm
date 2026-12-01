@@ -687,5 +687,118 @@
         "dropout_negative_control": true
       }
     ]
+  },
+  "selective_core_checkpoint": {
+    "protocol": "retention.py OWNER_MODEL --selective. Identical D64/V256/T256 synthetic two-document input, reference CE. Two CPU processes, four timed forward/backward calls per policy after instrumented correctness pass. Masks use actual block.is_sliding. Saved bytes not peak RSS.",
+    "measurements": [
+      {
+        "loss": 5.9902472496032715,
+        "grads_exact": 337,
+        "rows": [
+          {
+            "core": "none",
+            "message": false,
+            "saved_bytes": 130392044,
+            "times": [
+              0.5185072469994338,
+              0.4898493100008636,
+              0.48196456500045315,
+              0.5711899060006544
+            ],
+            "median_ms": 504.17827850014874
+          },
+          {
+            "core": "full",
+            "message": false,
+            "saved_bytes": 112660716,
+            "times": [
+              0.5512587789999088,
+              0.5269038489986997,
+              0.5146470760009834,
+              0.5094681860009587
+            ],
+            "median_ms": 520.7754624998415
+          },
+          {
+            "core": "sliding",
+            "message": false,
+            "saved_bytes": 46692076,
+            "times": [
+              0.6591134279988182,
+              0.7706920090004132,
+              0.6382233879994601,
+              0.6406386220005515
+            ],
+            "median_ms": 649.8760249996849
+          },
+          {
+            "core": "all",
+            "message": false,
+            "saved_bytes": 28960748,
+            "times": [
+              0.6869507369992789,
+              0.7324336100009532,
+              0.6853949579999608,
+              0.6805671109996183
+            ],
+            "median_ms": 686.1728474996198
+          }
+        ]
+      },
+      {
+        "loss": 5.9902472496032715,
+        "grads_exact": 337,
+        "rows": [
+          {
+            "core": "none",
+            "message": false,
+            "saved_bytes": 130392044,
+            "times": [
+              0.4787107640004251,
+              0.4935259970006882,
+              0.47980890899998485,
+              0.5785941379999713
+            ],
+            "median_ms": 486.66745300033654
+          },
+          {
+            "core": "full",
+            "message": false,
+            "saved_bytes": 112660716,
+            "times": [
+              0.5346016050007165,
+              0.5087729919996491,
+              0.5111724380003579,
+              0.5196366319996741
+            ],
+            "median_ms": 515.404535000016
+          },
+          {
+            "core": "sliding",
+            "message": false,
+            "saved_bytes": 46692076,
+            "times": [
+              0.6592913700005738,
+              0.7646017990009568,
+              0.6782561219988565,
+              0.6754465859994525
+            ],
+            "median_ms": 676.8513539991545
+          },
+          {
+            "core": "all",
+            "message": false,
+            "saved_bytes": 28960748,
+            "times": [
+              0.7012844370001403,
+              0.696403965999707,
+              0.6913617890004389,
+              0.7028897990003315
+            ],
+            "median_ms": 698.8442014999237
+          }
+        ]
+      }
+    ]
   }
 }

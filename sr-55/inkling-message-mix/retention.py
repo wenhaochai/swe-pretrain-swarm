@@ -16,7 +16,10 @@ def loss_fn():
     return F.cross_entropy(net.lm_head(net.hidden(ids[:-1],cu,181).float()),ids[1:])
 
 def setup(core,msg):
-    net.zero_grad(set_to_none=True);net.c['checkpoint_loop']=core;M.message_attn_res_all=ck if msg else ref
+    net.zero_grad(set_to_none=True);net.c['checkpoint_loop']=bool(core);M.message_attn_res_all=ck if msg else ref
+    if isinstance(core,str):
+        from selective_ckpt import core_checkpoint
+        M.grad_ckpt=core_checkpoint(core)
 
 def retained():
     refs=[]
@@ -32,6 +35,9 @@ def retained():
     loss.backward();return loss.item(),sum(live.values())
 
 arms=[(False,False),(False,True),(True,False),(True,True)];rows={};grads=None
+if sys.argv[2:]==['--selective']:
+    arms=[(policy,False) for policy in ('none','full','sliding','all')]
+else:assert len(sys.argv)==2
 for core,msg in arms:
     setup(core,msg);loss,size=retained();gs={k:p.grad for k,p in net.named_parameters()};assert all(g is not None and torch.isfinite(g).all() for g in gs.values())
     if grads is None:grads={k:g.clone() for k,g in gs.items()};gold=loss
