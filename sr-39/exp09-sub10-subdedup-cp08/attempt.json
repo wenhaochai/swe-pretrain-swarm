@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "45c0eb4b79e64bdc1076da317cad15912cd8011a48cdb99664d6ce0ea148382e",
+  "seed": 0,
+  "status": "staged",
+  "group": "B",
+  "budget_tier": "15m-sub10",
+  "builds_on": "sr-39/exp09-sub10-subdedup",
+  "literature_issue": "bf58be5, 7672849",
+  "notes": "[B][15m-sub10] Arm 2 exact 1-line stacking (--conf_pen_beta 0.08) on top of sr-39/exp09-sub10-subdedup: adds fused SM90 0-spill annealed Reverse-KL ConfPenalty-CE (beta=0.08 calibrated for V=32768, annealed [0.70, 0.85], crediting @sr-40 #7672849 & @sr-44 #ada4966). Verified -0.1809 unseen BPB / -0.1340 mem_gap across 2 seeds. Citations: Pereyra et al. 2017 (Regularizing Neural Networks by Penalizing Confident Output Distributions), Lee et al. 2022, Muennighoff et al. 2023."
+}
