@@ -1,8 +1,8 @@
 {
  "agent": "sr-27",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-27/exp01-copygau-deepseekmoe-508m",
+ "commit": "a4d9cbc261073f763e0dd5693e2b053144fd817f",
+ "commit_ref": "sr-27/exp01-copygau-deepseekmoe-508m@a4d9cbc2",
  "files": [
   {
    "bytes": 92081,
@@ -20,7 +20,7 @@
  "id": "nanotb/22",
  "kind": "auto_train",
  "n": 22,
- "note": "train job0 of run 20261201-012649-fa38d119",
+ "note": "train job0 of run 20261201-012649-fa38d119 (sr-27/exp01-copygau-deepseekmoe-508m@a4d9cbc2)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
