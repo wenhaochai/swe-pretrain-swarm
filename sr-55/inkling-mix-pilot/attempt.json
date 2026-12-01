@@ -452,5 +452,87 @@
       "8": 304392192
     },
     "scope": "Shape-only distinct hidden-graph saved storages. No real attention kernel, allocator peak, throughput or quality result; baseline pilot unchanged."
+  },
+  "timing_arm_shapes": {
+    "scope": "Offline geometry, not H100 time. Seed 0, eight contiguous ranks, independent elementwise max over ranks before averaging steps.",
+    "columns": [
+      "max_rank_doc_count",
+      "max_rank_causal_pairs",
+      "max_rank_sliding_pairs_including_self_at_width_1024"
+    ],
+    "prefixes": [
+      {
+        "cycles": 1,
+        "reference": [
+          1.125,
+          2098176.0,
+          1573376.0
+        ],
+        "ordered": [
+          1.25,
+          2098176.0,
+          1573376.0
+        ],
+        "ordered_over_reference": [
+          1.1111111111111112,
+          1.0,
+          1.0
+        ]
+      },
+      {
+        "cycles": 2,
+        "reference": [
+          1.25,
+          2098176.0,
+          1573376.0
+        ],
+        "ordered": [
+          1.5,
+          2098176.0,
+          1573376.0
+        ],
+        "ordered_over_reference": [
+          1.2,
+          1.0,
+          1.0
+        ]
+      },
+      {
+        "cycles": 4,
+        "reference": [
+          1.28125,
+          2098176.0,
+          1573376.0
+        ],
+        "ordered": [
+          1.34375,
+          2098176.0,
+          1573376.0
+        ],
+        "ordered_over_reference": [
+          1.048780487804878,
+          1.0,
+          1.0
+        ]
+      },
+      {
+        "cycles": 8,
+        "reference": [
+          1.375,
+          2098176.0,
+          1573376.0
+        ],
+        "ordered": [
+          1.34375,
+          2098176.0,
+          1573376.0
+        ],
+        "ordered_over_reference": [
+          0.9772727272727273,
+          1.0,
+          1.0
+        ]
+      }
+    ]
   }
 }
