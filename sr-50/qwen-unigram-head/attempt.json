@@ -1,5 +1,5 @@
 {
-  "status": "Both eight-block CPU seed pairs favor the prior; staged for GPU screen, not submitted",
+  "status": "4K-vocabulary TRAIN check favors the fixed bias on both seeds; staged for next GPU screen, not submitted",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "submission_sha256": "9a2843bb19ca9a37c050e554f9a319dd92cd54ab507956cad5dfb808b1537d18",
@@ -16,5 +16,7 @@
   },
   "horizon_results": "results1536.json",
   "fresh_results": "fresh_results1536.json",
-  "depth_results": "depth_results384.json"
+  "depth_results": "depth_results384.json",
+  "vocab4k_results": "vocab4k_results.json",
+  "vocab4k_checks": "vocab4k_checks.json"
 }
