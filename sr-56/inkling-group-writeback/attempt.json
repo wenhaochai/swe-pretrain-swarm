@@ -1,0 +1,1 @@
+{"claim":"282e7aa","builds_on":"owner inkling_2_mini; sr-56/inkling-nesterov-temp@b66ef409","submission_sha256":null,"job":null,"dev_bpb":null,"notes":"Not submitted. Stock CPU copies 1.010x/1.014x; reduced complete-step ratios 0.994x/0.994x. Exact equal-step CE, parameters and optimizer state on both seeds. Retain original."}
