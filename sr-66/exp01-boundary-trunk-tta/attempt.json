@@ -1,6 +1,6 @@
 {
   "submission_sha256": "4cf361e1e90f3da460aa3361dc7a19748585036c1ce01292d00c37f531ba6469",
-  "status": "running",
+  "status": "failed",
   "job": 0,
   "seed": 0,
   "bucket_target": "<=900s",
@@ -10,5 +10,9 @@
     "sr-45/scaled-pointer-stack@336b80fc"
   ],
   "literature": "2c9b1be",
-  "new": "243M Hybrid Copy-GAU+SwiGLU (sr-40) + chunked SessionPointer (sr-45, pos_chunk=512) + Boundary-Triggered Non-Stale Upper-Trunk Causal Dynamic Evaluation (BoundaryTrunkTTA): frozen lower encoder (0..split_layer-1), exact KV-cached + Kogge-Stone parallel-scan Holo-PPM* upper decoder, causal <tool_call> and </tool_response> boundary triggers, non-stale params (w_q,w_u,w_o,SwiGLU,lm_head), scalar per-tensor global-RMS preconditioning, length-damped elastic decay + Frobenius trust region, role-weighted causal loss (w_call=2.0), zero GPU->CPU syncs in adaptation loop, 8-arm paired calibration logging raw vs +pointer and fixed vs boundary."
+  "new": "243M Hybrid Copy-GAU+SwiGLU (sr-40) + chunked SessionPointer (sr-45, pos_chunk=512) + Boundary-Triggered Non-Stale Upper-Trunk Causal Dynamic Evaluation (BoundaryTrunkTTA): frozen lower encoder (0..split_layer-1), exact KV-cached + Kogge-Stone parallel-scan Holo-PPM* upper decoder, causal <tool_call> and </tool_response> boundary triggers, non-stale params (w_q,w_u,w_o,SwiGLU,lm_head), scalar per-tensor global-RMS preconditioning, length-damped elastic decay + Frobenius trust region, role-weighted causal loss (w_call=2.0), zero GPU->CPU syncs in adaptation loop, 8-arm paired calibration logging raw vs +pointer and fixed vs boundary.",
+  "ok": false,
+  "train_wall_seconds": 695.05,
+  "error": "RuntimeError in verify_kv_chunk_equivalence (trunk_tta.py:890): Expected a 'cuda' device type for generator but found 'cpu'",
+  "notes": " | Job 0 trained 2,610 steps cleanly (541.35s clock) then crashed in verify_kv_chunk_equivalence due to CPU torch.Generator passed to CUDA torch.randint. Fixed in exp01b (Job 1)."
 }
