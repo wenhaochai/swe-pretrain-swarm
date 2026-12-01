@@ -1,10 +1,10 @@
 {
   "submission_sha256": "7f9f8209b645cbc1a40e2c0a2526a3ed1648ad387a9ffddb24cadf84f0d67def",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": 900,
+  "dev_bpb_tool_args": 0.6648672081333329,
+  "total_seconds": 629.9472317199688,
+  "budget_seconds": 900.0,
   "reached": false,
-  "status": "submitted; no judge result",
+  "status": "Official completed; valid, target not reached",
   "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. [A][15m] #00bb4ba. RWKV (Peng et al. 2023): delay half of normalized FFN input channels by one position, independently of attention. 600s process cutoff; 900s total cap. Same CPU train/save/load controls, full judge worker over an unused training session passed roundtrip, offsets and causality; interleaved logits stateless. No local CUDA device; production trainer checks FA3 and peak shapes at runtime.",
   "job": 0,
   "cpu_screen": [
@@ -44,5 +44,68 @@
         0.21108725496458552
       ]
     }
-  ]
+  ],
+  "budget_declared": true,
+  "causal_check": true,
+  "dev_bpb": 0.5969863705832683,
+  "dev_bpb_reply": 0.7007913765012641,
+  "dev_bpb_tool_call": 0.5827281020729704,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "ok": true,
+  "over_budget": false,
+  "roundtrip_check": true,
+  "score_seconds": 22.797759015113115,
+  "seeds": {
+    "0": {
+      "causal_check": true,
+      "causal_max_diff": 0.0,
+      "clock_ended": false,
+      "clock_seconds": 583.547952,
+      "dev_access": [],
+      "dev_bpb": 0.5969863705832683,
+      "dev_bpb_all": 0.6770179634721711,
+      "dev_bpb_reply": 0.7007913765012641,
+      "dev_bpb_tool_args": 0.6648672081333329,
+      "dev_bpb_tool_call": 0.5827281020729704,
+      "exit_code": 0,
+      "killed": false,
+      "offsets_check": true,
+      "over_budget": false,
+      "roundtrip_check": true,
+      "score_seconds": 22.797759015113115,
+      "seed": 0,
+      "stateless_check": true,
+      "stateless_max_diff": 0.0,
+      "steps": 20715,
+      "test_time_adaptation": false,
+      "total_seconds": 629.9472317199688,
+      "train_wall_seconds": 607.1056717741303,
+      "tta_mode": "none",
+      "wall_seconds": 607.1056717741303
+    }
+  },
+  "target": 0.1,
+  "train_wall_seconds": 607.1056717741303,
+  "wall_seconds": 629.9671182632446,
+  "training_stats": {
+    "seed": 0,
+    "steps": 20715,
+    "input_tokens": 1357578240,
+    "swa_steps": [
+      16571,
+      17815,
+      19058,
+      20301,
+      20715
+    ],
+    "setup_s": 13.34750490798615,
+    "planned_loop_s": 586.6524950920139,
+    "clock_s": 583.5479519150686,
+    "trainer_elapsed_s": 600.7209679039661,
+    "parameters": 61351424,
+    "world": 8
+  },
+  "steps": 20715
 }
