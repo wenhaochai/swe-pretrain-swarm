@@ -275,7 +275,7 @@ def fit_pointer_and_render_v2(
     val_sh = val_sorted[rank::world]
 
     # Unseen-repo calibration cache (`fit_docs`)
-    n_unseen_local = max(6, min(16, (len(fit_arr) + world - 1) // max(1, world) + 2))
+    n_unseen_local = max(6, min(20, (len(fit_arr) + world - 1) // max(1, world) + 2))
     unseen_chosen = fit_arr[rank::world]
     if len(unseen_chosen) < n_unseen_local:
         extra = rng.choice(fit_arr, size=n_unseen_local - len(unseen_chosen), replace=True)
@@ -350,7 +350,7 @@ def fit_pointer_and_render_v2(
     s1_iters = int(n_iters)
     for it in range(s1_iters):
         if unseen_cache and repr_cache:
-            use_u = (rng.random() < 0.55)
+            use_u = (rng.random() < 0.80)
             pool = unseen_cache if use_u else repr_cache
         else:
             pool = stage1_cache
@@ -366,11 +366,15 @@ def fit_pointer_and_render_v2(
         pos_sel = pos_tc_t.index_select(0, sel)
         lm_sel = lm_tc.index_select(0, sel).float()
         if not rec["is_unseen"]:
-            lm_sel = lm_sel * (1.0 / 1.12)
+            lm_sel = lm_sel * (1.0 / 1.45)
         tgt_sel = tgt_tc.index_select(0, sel)
         nll, _ = head(ids_t, h_in, pos_sel, lm_sel, state, target=tgt_sel)
         loss = nll.mean()
         loss.backward()
+        if not rec["is_unseen"]:
+            for p_mix in head.mix.parameters():
+                if p_mix.grad is not None:
+                    p_mix.grad.zero_()
         _sync_grads(all_params)
         torch.nn.utils.clip_grad_norm_(all_params, 2.0)
         if it == int(0.65 * s1_iters):

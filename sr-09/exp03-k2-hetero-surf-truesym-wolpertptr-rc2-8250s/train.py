@@ -132,12 +132,12 @@ def parse():
     # Heterogeneous K=2 Architectural Ensemble (Member 0: 4-stream Birkhoff mHC, Member 1: Wide-SwiGLU Single-Stream)
     ap.add_argument("--k2_ensemble", type=int, default=1)
     ap.add_argument("--b1_budget_frac", type=float, default=0.45)
-    ap.add_argument("--b1_layers", type=int, default=14)
+    ap.add_argument("--b1_layers", type=int, default=16)
     ap.add_argument("--b1_inter", type=int, default=3072)
     ap.add_argument("--b1_hc_mult", type=int, default=1)
     ap.add_argument("--b1_unet_skips", type=int, default=0)
     ap.add_argument("--b1_swiglu_limit", type=float, default=7.0)
-    ap.add_argument("--b1_window_schedule", type=str, default="2048,4096,-1,2048,4096,4096,-1")
+    ap.add_argument("--b1_window_schedule", type=str, default="1024,2048,4096,-1,1024,2048,4096,-1,1024,2048,4096,-1,1024,2048,4096,-1")
     ap.add_argument("--b1_holo_gammas", type=str, default="0.25,0.55,0.78")
     ap.add_argument("--k2_min_gain", type=float, default=0.0005)
     # 3-Stage Critical-Batch + SDE Step/Beta2 Scaling + Progressive Context + Clock-WSD + MomCooldown + Spherical LAWA
@@ -153,7 +153,7 @@ def parse():
     ap.add_argument("--horizon_b2", type=int, default=1)
     ap.add_argument("--use_lawa", type=int, default=1)
     ap.add_argument("--lawa_gamma", type=float, default=2.0)
-    ap.add_argument("--lawa_start", type=float, default=0.82)
+    ap.add_argument("--lawa_start", type=float, default=0.86)
     ap.add_argument("--dual_basin", type=int, default=1)
     ap.add_argument("--basin1_lawa_start", type=float, default=0.58)
     ap.add_argument("--basin1_end", type=float, default=0.68)
@@ -206,7 +206,7 @@ def parse():
     ap.add_argument("--dyn_chunk", type=int, default=128)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--use_ptr_v2", type=int, default=1)
-    ap.add_argument("--ptr_fit_docs", type=int, default=96)
+    ap.add_argument("--ptr_fit_docs", type=int, default=128)
     ap.add_argument("--ptr_repr_docs", type=int, default=112)
     ap.add_argument("--ptr_iters", type=int, default=260)
     ap.add_argument("--enable_render_bonus", type=int, default=1)
@@ -2368,6 +2368,99 @@ def verify_dyn_causality(model, ctok: M.CopyTikTok, device: torch.device, seq_le
     return diff
 
 
+@torch.no_grad()
+def eval_static_holdout_bpb(
+    model: M.MHGAU,
+    ctok: M.CopyTikTok,
+    holdout_texts: list,
+    seq_len: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    smoke_mode: bool = False,
+):
+    """Fast 8-GPU window-striped static `tool_args` BPB evaluator (~0.5s on 8xH100) for gating LAWA vs raw final step."""
+    n_docs = len(holdout_texts)
+    if n_docs == 0:
+        return 0.0, 0.0
+    static_cfg = {"enabled": False, "lr_head": 0.0}
+    w_helper = M._M(model, ctok, device, seq_len, dyn_cfg=static_cfg, head_fisher=None)
+    r_dim = int(model.c.get("rope_dim", model.c["head_dim"] // 2))
+    rope_cos, rope_sin = M.rope_tables(seq_len, r_dim, model.c["rope_theta"], device)
+    eos_id = int(model.c["eos_id"])
+    eot_id_h = int(w_helper.eot_id)
+    ln2 = math.log(2.0)
+    W_head = model.lm_head.weight.detach()
+
+    stats = torch.zeros(2, dtype=torch.float64, device=device)  # [bits_sum, bytes_sum]
+    all_wins = []
+    for d_idx in range(n_docs):
+        text = holdout_texts[d_idx]
+        if not text:
+            continue
+        if smoke_mode and len(text) > seq_len * 24:
+            text = text[:seq_len * 24]
+        ids_list = w_helper.tokenize(text)
+        if len(ids_list) <= 32:
+            continue
+        offs_list = w_helper.token_offsets(text)
+        asst_sp = assistant_spans(text)
+        tc_sp = tool_call_spans(text, asst_sp)
+        a_spans = tool_args_spans(text, tc_sp)
+        a_bytes = span_bytes(text, a_spans)
+        if a_bytes <= 0 or not offs_list:
+            continue
+        offs_np = np.asarray(offs_list, dtype=np.int64)
+        a_mask = model_output_mask(text, offs_np, a_spans)
+        L_win = bpb_mod.window_len(w_helper, max_window=seq_len)
+        doc_wins = []
+        for lo, hi, s_prev, prepend in bpb_mod.plan(len(ids_list), L_win, w_helper.bos_id, int(ids_list[0])):
+            off_p = 1 if prepend else 0
+            s_eff = max(s_prev, lo + 1 - off_p)
+            if s_eff >= hi:
+                continue
+            win_mask_np = a_mask[s_eff:hi]
+            if not bool(win_mask_np.any()):
+                continue
+            win_ids_list = ([int(w_helper.bos_id)] + ids_list[lo:hi]) if prepend else ids_list[lo:hi]
+            sf = s_eff - lo + off_p
+            doc_wins.append((sf, win_ids_list, win_mask_np))
+        if doc_wins:
+            if rank == 0:
+                stats[1] += float(a_bytes)
+            all_wins.extend(doc_wins)
+
+    all_wins.sort(key=lambda w: -len(w[1]))
+    for sf, win_ids_list, win_mask_np in all_wins[rank::world]:
+        T_w = len(win_ids_list)
+        ids_2d = torch.tensor([win_ids_list], dtype=torch.long, device=device)
+        cu_r, _, pos_r, dk_r = M.doc_boundaries_and_pos(ids_2d, eos_id=eos_id)
+        cos_r = rope_cos.index_select(0, pos_r)
+        sin_r = rope_sin.index_select(0, pos_r)
+        ids_1d = ids_2d.reshape(-1)
+        lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
+        sl_r = (~dk_r) | (ids_1d == eot_id_h) if eot_id_h >= 0 else (~dk_r)
+        h_w = model.hidden(ids_1d, cos_r, sin_r, dk_r, cu_r, max(1, T_w), log_pos=lp_r, sink_local=sl_r)
+        sel_mask = torch.from_numpy(win_mask_np).to(device=device, dtype=torch.bool)
+        q_idx = torch.nonzero(sel_mask, as_tuple=False).reshape(-1) + (sf - 1)
+        tgt_sel = ids_1d.index_select(0, q_idx + 1)
+        W_dt = W_head.to(h_w.dtype)
+        for a in range(0, q_idx.numel(), 4096):
+            q_sl = q_idx[a : a + 4096]
+            t_sl = tgt_sel[a : a + 4096]
+            lp_q = torch.log_softmax((h_w.index_select(0, q_sl) @ W_dt.t()).float(), dim=-1)
+            lp_t = lp_q.gather(1, t_sl[:, None]).squeeze(1)
+            stats[0] += (-lp_t / ln2).double().sum()
+
+    if use_ddp:
+        dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+    tot_b = float(stats[1].item())
+    if tot_b <= 0.0:
+        return 0.0, 0.0
+    return float(stats[0].item()) / tot_b, tot_b
+
+
 def calibrate_dynamic_eval(
     model,
     ctok: M.CopyTikTok,
@@ -3701,13 +3794,47 @@ def _run_main():
             model_m.set_drop_prob(0.0)
             model_m.eval()
             model_m.disable_compile()
-            row_nu_m = opt_m.sync_fp32_to_model(use_lawa=bool(args.use_lawa), fold_surface=True)
+            lawa_steps_m = int(opt_m.lawa_k)
+            if bool(args.use_lawa) and lawa_steps_m > 0 and len(holdout_texts) > 0:
+                t_lg0 = time.perf_counter()
+                row_nu_m = opt_m.sync_fp32_to_model(use_lawa=False, fold_surface=False)
+                bpb_raw_m, nb_raw_m = eval_static_holdout_bpb(
+                    model_m, ctok, holdout_texts, T_final, device, rank, world, use_ddp, smoke_mode=smoke_mode
+                )
+                raw_sd_m = {k: v.detach().cpu().clone() for k, v in model_m.state_dict().items()}
+                row_nu_m = opt_m.sync_fp32_to_model(use_lawa=True, fold_surface=False)
+                bpb_lawa_m, _ = eval_static_holdout_bpb(
+                    model_m, ctok, holdout_texts, T_final, device, rank, world, use_ddp, smoke_mode=smoke_mode
+                )
+                keep_lawa_t = torch.tensor(
+                    [1 if (nb_raw_m <= 0.0 or bpb_lawa_m <= bpb_raw_m) else 0], dtype=torch.int64, device=device
+                )
+                if use_ddp:
+                    dist.broadcast(keep_lawa_t, src=0)
+                kept_lawa = bool(int(keep_lawa_t.item()) == 1)
+                if not kept_lawa:
+                    cur_sd_ref = model_m.state_dict()
+                    model_m.load_state_dict(
+                        {k: v.to(device=device, dtype=cur_sd_ref[k].dtype) for k, v in raw_sd_m.items()}
+                    )
+                    model_m._ws_dirty = True
+                    lawa_steps_m = -lawa_steps_m
+                del raw_sd_m
+                if hasattr(model_m, "fold_surface_into_embed_"):
+                    model_m.fold_surface_into_embed_()
+                if rank == 0:
+                    print(
+                        f"[m={member_idx} lawa_gate] raw={bpb_raw_m:.6f} lawa={bpb_lawa_m:.6f} "
+                        f"delta={bpb_lawa_m - bpb_raw_m:+.6f} kept_lawa={kept_lawa} ({time.perf_counter()-t_lg0:.2f}s)",
+                        flush=True,
+                    )
+            else:
+                row_nu_m = opt_m.sync_fp32_to_model(use_lawa=bool(args.use_lawa), fold_surface=True)
             for p_m in model_m.parameters():
                 p_m.requires_grad_(False)
             fisher_m = build_head_fisher_precond(
                 row_nu_m, opt_m.cum_b2_head, prior_alpha=args.fisher_prior_alpha
             )
-            lawa_steps_m = int(opt_m.lawa_k)
 
             del ce_ws_m, opt_m, epoch_cache_m
             if mtp_ws_m is not None:

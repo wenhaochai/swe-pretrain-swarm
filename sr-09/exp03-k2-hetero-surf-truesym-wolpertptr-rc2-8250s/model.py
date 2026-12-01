@@ -2218,20 +2218,35 @@ def forward_single_seq_dyn(
     w_np, reset_np = compute_causal_role_and_reset(ids_list, role_tbl, w_think_ident=w_think_ident)
     w_tgt = torch.from_numpy(w_np).to(device=ids_1d.device, dtype=torch.float32)
     eta_mlp = float(dyn_cfg.get("eta_mlp", 0.0))
+    is_cuda = ids_1d.is_cuda
     if eta_mlp > 0.0 and len(model.layers) > 0:
         h_static, h_mlp, alpha_mlp, base_skip = model.hidden(
             ids_1d, cos, sin, dk, cu, max_seqlen, log_pos=lp, sink_local=sl, return_last_mlp_inputs=True
         )
-        _, logits_out = swiglu_head_dyn_logits(
-            model, h_mlp, alpha_mlp, base_skip, ids_1d, w_tgt, w_np, reset_np,
-            head_fisher, dyn_cfg, bij_lut=bij_lut,
-        )
+        prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if is_cuda else False
+        if is_cuda:
+            torch.backends.cuda.matmul.allow_tf32 = False
+        try:
+            _, logits_out = swiglu_head_dyn_logits(
+                model, h_mlp, alpha_mlp, base_skip, ids_1d, w_tgt, w_np, reset_np,
+                head_fisher, dyn_cfg, bij_lut=bij_lut,
+            )
+        finally:
+            if is_cuda:
+                torch.backends.cuda.matmul.allow_tf32 = prev_tf32
         return h_static, logits_out
     h_static = model.hidden(ids_1d, cos, sin, dk, cu, max_seqlen, log_pos=lp, sink_local=sl)
     Wh0 = model.lm_head.weight.detach().float()
-    logits_out = dyn_logits_from_h_static(
-        Wh0, h_static, ids_1d, w_tgt, w_np, reset_np, head_fisher, dyn_cfg, bij_lut=bij_lut
-    )
+    prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if is_cuda else False
+    if is_cuda:
+        torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        logits_out = dyn_logits_from_h_static(
+            Wh0, h_static, ids_1d, w_tgt, w_np, reset_np, head_fisher, dyn_cfg, bij_lut=bij_lut
+        )
+    finally:
+        if is_cuda:
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
     return h_static, logits_out
 
 
