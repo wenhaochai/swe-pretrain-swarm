@@ -1,0 +1,30 @@
+{
+  "shared_weights_identical": true,
+  "initial_logits_identical": true,
+  "width": 512,
+  "test_vocab": 256,
+  "extra_parameters": 3584,
+  "gate_gradient_norms": [
+    1.4729851484298706,
+    1.3315967321395874,
+    1.1437102556228638,
+    1.241411805152893,
+    1.0119215250015259,
+    1.1967047452926636,
+    0.8525508642196655
+  ],
+  "checkpoint_config": {
+    "vocab": 1024,
+    "dim": 128,
+    "heads": 2,
+    "inter": 384,
+    "layers": 8,
+    "context": 128
+  },
+  "held_train_argument_bytes": 21464,
+  "causal_checks": 8,
+  "causal_max_diff": 0.0,
+  "stateless_max_diff": 0.0,
+  "roundtrip": true,
+  "offsets": true
+}

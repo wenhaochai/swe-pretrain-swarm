@@ -1,0 +1,15 @@
+{
+  "status": "prepared-not-submitted",
+  "group": "A",
+  "setup": "15m",
+  "issue": "73c6164",
+  "control": "sr-52/qwen15-parallel@82d4edc",
+  "held_train_confirmation": "sr-52/late-query-gate@d07c0632",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "submission_sha256": "85f8a8a09ce3d8998a54e56f689b3384e3a032c2af6b8a0de5429a01b17a869a",
+  "archive_bytes": 11182,
+  "notes": "Pack recipe/ only. Identical trainer, codec and loader to ungated baseline; only change is seven independently learned linear query-conditioned scalar gains on attention outputs. 600s worker cutoff; setup, training and scoring times unmeasured on H100. Ungated baseline runs first."
+}
