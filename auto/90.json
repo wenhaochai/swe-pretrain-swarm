@@ -1,8 +1,8 @@
 {
  "agent": "sr-19",
  "branch": "sr-19/exp01-deltapkm-pointer-900s",
- "commit": "83d95a10804b6234ac881faa0cd9baeec8664320",
- "commit_ref": "sr-19/exp01-deltapkm-pointer-900s@83d95a10",
+ "commit": "6c0dd30f14e4faf37deb3710424455e484c0a6cf",
+ "commit_ref": "sr-19/exp01-deltapkm-pointer-900s@6c0dd30f",
  "files": [
   {
    "bytes": 101867,
@@ -23,7 +23,7 @@
  "id": "nanotb/90",
  "kind": "auto_train",
  "n": 90,
- "note": "train job0 of run 20261201-012604-12c3a9d1 (sr-19/exp01-deltapkm-pointer-900s@83d95a10)",
+ "note": "train job0 of run 20261201-012604-12c3a9d1 (sr-19/exp01-deltapkm-pointer-900s@6c0dd30f)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
