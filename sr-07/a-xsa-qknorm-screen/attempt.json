@@ -1,0 +1,14 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "group": "A",
+  "setup": "15m-cpu-factorial-screen",
+  "claim_issue": "9ffb11f",
+  "literature_issue": "a853bdd",
+  "status": "negative_ablation_rejected",
+  "builds_on": [
+    "sr-07/exp04-a15m-ms32k-inkling2-d768@3f9f7e41"
+  ],
+  "notes": "[A][15m] Preregistered 2-seed (101, 202), strictly repo-disjoint (104 train repos vs 16 unseen eval repos per seed, 0 repo overlap) 2x2 factorial on Laplace-32K Inkling 2 Mini (12L -> 24 visits [3+3x6+3], GQA=3, 28 matched ShardedInklingMuonH steps x 2x256, exact nanotb.appl.decode_offsets + nanotb.bpb.token_bits + causal_check + stateless_probe_check). Tested Zhai et al. (2026, arXiv:2603.09078) Exclusive Self-Attention (`xsa_v`) and Henry et al. (2020, arXiv:2010.04245) / Dehghani et al. (2023, arXiv:2302.05442) Unit-RMS Global QK-Norm (`global_qknorm`). Two-seed mean AgenticBPB (`bpb_tool_args`): (0,0) Control = 2.26996 (2.23544 / 2.30448), (1,0) +xsa_v = 2.37718 (+0.10722 worse: +0.11748 / +0.09697, repo_wins 1/16 & 1/16), (0,1) +global_qknorm = 2.28928 (+0.01932 worse: -0.00800 / +0.04663 sign flip), (1,1) +both = 2.37034 (+0.10038 worse). Both hypotheses falsified and rejected prior to GPU allocation; `(0,0)` Laplace-32K control retained."
+}
