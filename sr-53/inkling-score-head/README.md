@@ -107,3 +107,9 @@ Median matched native/direct time ratio **1.038**, direct faster on 3/4 excerpts
 | >7200 / 158 | 8484.7 | 157.9 | 8642.7 | 1.83% | 31.6 |
 
 These are observed stage times for **other recipes**, not Inkling profiles. A 20% reduction of the entire scoring stage is illustrative, not a measured benefit of any head optimization. Even that would reduce the best overall run's wall time by only 0.41%, and would not change its fixed-checkpoint BPB. Keep the next GPU measurement focused on training steps; measure the pilot's own stage times before transferring these fractions.
+
+### Write compact BF16 tiles directly into their destination
+
+`out_head.out_head(h, weight, chunk=4096)` replaces only `score_head`'s multi-tile projection. `torch.mm(..., out=out[sl])` writes each BF16 result into its own fresh contiguous destination rows; a single tile uses the original matmul. Inference only; no persistent output buffer. Baseline for these ratios is **compact BF16**, not the original FP32 scoring head.
+
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_out_head.py <pilot-model-dir> <from-scratch-D32-checkpoint>` (seed 5349). Exact full logits on two uneven shapes. After two warmups, eight adjacent alternating pairs: N4099/V2048/D64/tile4096 median baseline/direct wall 1.200× (4/8 wins), process 1.268× (8/8); N257/V128256/D32/tile128 wall 1.268× (7/8), process 1.222× (7/8). Eight train-only session excerpts on the same diagnostic checkpoint returned identical per-token bits across 1,168 predictions. With T64 windows and a **forced tile of 32** to exercise multi-tile scoring, six timed pairs had wall ratio 1.178× and process ratio 1.038× (5/6 wins on both). Small CPU test, no identical-kernel timing control, not default-size CUDA windows or official dev scoring; no GPU archive change.
