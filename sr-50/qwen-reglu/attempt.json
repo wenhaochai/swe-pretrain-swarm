@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "a542428518259b0c34118905de396811f4d203167d422147108cb103fe365d9c",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "status": "CPU screen only; not submitted",
+  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. Claim/literature #2fdeef9 (Shazeer 2020). Reduced 384-step screen on 16 unseen TRAIN repositories, 96 sampled argument targets/repo, matched targets within seed; estimated ReGLU minus SwiGLU BPB -.00705 and +.01511. Neither session-bootstrap interval excludes zero. Do not prioritize this activation swap."
+}
