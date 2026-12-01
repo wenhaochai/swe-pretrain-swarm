@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "d151b0fcfebfd1f9c87ebb1ca2cea5022447c8357b858d6ad424daa421a6e28b",
+  "dev_bpb": null,
+  "notes": "[B][15m] Controlled 15m data-efficiency screen vs pure-static parent sr-30/exp01-abl-noptr-900s@e5315ca0 (0.15297 in 857.5s, 12L x 1024D x 2048M, seed=0, 0s copy/pointer/TTT overhead). Implements literature claim #ece0118: (1) Folded SurfaceEmb (0s inference cost, max_diff=0.0) + Annealed Sub-Lexical & Isotropic Rademacher Whole-Token Input Blank-Noising (Xie et al. 2017; Provilkov et al. 2020) + emb_wd=0.02 + head_drop=0.02 annealed to 0 at t=0.84; (2) Un-inverted Repo-Uniform Selection (fixing within-repo res0_rel cancellation noted in #0c937d7; tier_a_frac=0.56, repo_alpha=0.55, dup_rel=0.15, w_sys=0.02, anneal_min=0.25); (3) Dual-Window Frobenius-Sphere Hyperball SWA (7 candidates evaluated on 64 unseen-repo resolved=1 docs + matched train_seen vs val_unseen memorization-gap decomposition); (4) Group D AtomicThinkMixin (sr-56/atomic-role-tagger@fc3b50e)."
+}
