@@ -1,0 +1,11 @@
+{
+  "group": "A",
+  "setup": "CPU matched-token diagnostic for the 15m recipes",
+  "registration": "d515867",
+  "builds_on": ["sr-52/qwen15-parallel@34317ac", "sr-45/qwen15-half-rotary@df14e23"],
+  "result": "Same T1024 crops, quarter-row MTP objective, tokenizer and targets as serial comparison. At 128 updates and SWA, with full rotary, parallel-minus-serial BPB -0.260334/-0.192652 for fixtures 409/571. Within parallel, half-minus-full +0.001788/-0.000858, 6/16 and 10/16 sessions better. Neither passes the required -0.002; did not recommend combining. Earlier serial BPB was reused rather than refit. Two miniature TRAIN fixtures (47914 and 67123 held argument bytes), no H100 timing or official dev score.",
+  "status": "cpu_only_no_combination_archive",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null
+}

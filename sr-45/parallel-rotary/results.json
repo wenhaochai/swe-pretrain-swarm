@@ -1,0 +1,74 @@
+[
+  {
+    "seed": 409,
+    "step": 64,
+    "bytes": 47914,
+    "serial_full": 4.045716133455281,
+    "serial_half": 4.039007522050292,
+    "parallel_full": 3.847330500614075,
+    "parallel_half": 3.847318733962685,
+    "parallel_minus_serial_full": -0.19838563284120614,
+    "parallel_minus_serial_half": -0.1916887880876068,
+    "half_minus_full_parallel": -1.1766651389620453e-05,
+    "improved": 10,
+    "interval": [
+      -0.0008815005035252642,
+      0.0010890169249094435
+    ],
+    "interaction": 0.0066968447535989415
+  },
+  {
+    "seed": 409,
+    "step": 128,
+    "bytes": 47914,
+    "serial_full": 3.8935119900370685,
+    "serial_half": 3.8887177781905113,
+    "parallel_full": 3.633177801159948,
+    "parallel_half": 3.634965587115222,
+    "parallel_minus_serial_full": -0.26033418887712045,
+    "parallel_minus_serial_half": -0.25375219107528935,
+    "half_minus_full_parallel": 0.0017877859552739637,
+    "improved": 6,
+    "interval": [
+      0.0002710673606009381,
+      0.0033194955340569714
+    ],
+    "interaction": 0.006581997801831191
+  },
+  {
+    "seed": 571,
+    "step": 64,
+    "bytes": 67123,
+    "serial_full": 4.064876419754618,
+    "serial_half": 4.060413148336699,
+    "parallel_full": 3.914589755004747,
+    "parallel_half": 3.914392380803848,
+    "parallel_minus_serial_full": -0.15028666474987062,
+    "parallel_minus_serial_half": -0.1460207675328511,
+    "half_minus_full_parallel": -0.0001973742009000699,
+    "improved": 7,
+    "interval": [
+      -0.0010784925436767188,
+      0.0006703152796645168
+    ],
+    "interaction": 0.0042658972170189725
+  },
+  {
+    "seed": 571,
+    "step": 128,
+    "bytes": 67123,
+    "serial_full": 3.8881526984661,
+    "serial_half": 3.8883636190852284,
+    "parallel_full": 3.6955007618235527,
+    "parallel_half": 3.694642351584819,
+    "parallel_minus_serial_full": -0.1926519366425472,
+    "parallel_minus_serial_half": -0.1937212675004094,
+    "half_minus_full_parallel": -0.0008584102387337451,
+    "improved": 10,
+    "interval": [
+      -0.002458104856136908,
+      0.0009073896418455304
+    ],
+    "interaction": -0.0010693308578617225
+  }
+]
