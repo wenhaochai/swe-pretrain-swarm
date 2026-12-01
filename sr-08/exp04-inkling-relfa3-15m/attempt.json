@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "3310c2ca3ceaad93a42eef7d895e9d646160a9e390adaf347f93bc5fed4a6d96",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "budget_seconds": 900.0,
+  "status": "submitted",
+  "job": 0,
+  "claim_issue": "2797bfb",
+  "closest_branch": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "whats_new": "[A][15m] HybridRelFA3-Inkling pure trunk (129.49M phys / 79.16M non-embed / 158.31M logical non-embed; D=768, I=1792, H=12, KV=4, hd=64, 3 + 6x3 + 3 = 24 visits, ZERO pointer/copy-mixer/TTA): 20 local sliding-1024 visits with in-tile RelativePositionBias (d_rel=16, rel_extent=1024), per-token sink_proj, <eos>-isolated 4-tap K/V sconv, Q/K L2-clip & FP32 V-RMSNorm + 4 global 32K Hopper SM90 FA3 visits (Half-RoPE + KeyShift + dynamic_sconv + dual-horizon recency + Q-log-scale) + BlockAttnRes + cross-pass MessageGate + compile-away SurfaceEmbedding + IsoHomoCopyTikTok 32K + SMEM HomoConj-CE + annealed detached <tool_call> MTP + race-free single-collective HybridMuonH + (1-tau)^1.5 cooldown + Multi-Horizon Frobenius-Sphere SWA/BEMA + equal-token unseen-repo AgenticBPB curve & num_passes in {1,2,3,4} diagnostic.",
+  "notes": "Builds-on: /opt/start/arch/inkling_2_mini, sr-30/exp01-abl-noptr-900s@e5315ca0, sr-72/d-inkling-attn, sr-51/layout-surface@7269e05. Claimed in #2797bfb. Verified CPU 3-step smoke + nanotb.score --stateless (roundtrip_check=True, offsets_check=True, causal_check=True, stateless_check=True, max_diff=0.0)."
+}
