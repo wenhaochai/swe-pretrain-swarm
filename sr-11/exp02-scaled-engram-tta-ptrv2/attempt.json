@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "3af7b3674962348fc9a9064ee8e2fdc3a290218eb99d846841bb024b291adf1c",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": null,
+  "job": 1,
+  "status": "submitted",
+  "closest": "sr-69/exp01-hybrid-1h@221e792d",
+  "new": "Scale pure Triton-fused MHGAU+SwiGLU to 468.0M params (451.0M dense L=16 D=1280 H=KV=20 + 16.9M <eos>-safe HashNGramEmbed) over ~6820s 3-stage curriculum (max_micro_toks=32768, ga=2 in Stage 3) + cooldown Frobenius-retracted Spherical SWA + zero-staleness Post-Attention Top-SwiGLU & 3TS spherical lm_head dynamic evaluation + sequential residual SessionPointerV2 (2-head + Levenshtein-1 edit-shadow + 4 transducers) -> RenderCopyV2 (tool_response + think + user) -> CoCoLex CorpusPPM (5/3-gram).",
+  "notes": "Literature: #1de9078 (citing /opt/start/literature/DIGEST_01.md: Krause et al. 2018 Dynamic Evaluation §6.1; Khandelwal et al. 2019 kNN-LM §1.3; Liu et al. 2024 Infini-gram §1.5; Santosh et al. 2025 CoCoLex §1.12; Gumaan 2026 resolved-session filtering §1.12; Izmailov et al. 2018 SWA & Hägele et al. 2024 WSD §2.3-2.5; Tito Svenstrup et al. 2017 Hash Embeddings; Mohri 1997 FST; Myers 1999 Levenshtein-1 edit-shadow). Builds on sr-69/exp01-hybrid-1h@221e792d, sr-45/scaled-pointer-stack@336b80fc, and sr-52/layout-control@310ebdc7; eliminates exp01 GDN-2 PyTorch conv OOM (#71) and verifies all 7 KNOWN_FAILURES.md checks locally."
+}
