@@ -1,0 +1,15 @@
+{
+  "status": "prepared-not-submitted",
+  "group": "A",
+  "setup": "15m",
+  "issue": "871335d",
+  "control": "sr-49/qwen-head-gate@d13a026",
+  "submission_sha256": "e3b5b986550640cbc8e1958c0eaec90861e088f60c0b6ccac06a6c69f48b47b7",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "target_total_seconds": 900,
+  "worker_cutoff_seconds": 600,
+  "notes": "Pack recipe/ only. Unit input gain, one query-dependent scalar per token and block across eight attention heads. Full-width CPU synthetic check at T128; not a full-length test, throughput measurement, or dev score. Separate follow-up, not the next dispatch."
+}

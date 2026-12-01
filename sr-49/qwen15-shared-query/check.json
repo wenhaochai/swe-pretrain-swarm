@@ -1,0 +1,11 @@
+{
+  "parameters": 61355520,
+  "saved_vs_per_head": 28672,
+  "tokens": 128,
+  "initial_bf16_diff": 0.0,
+  "tied_fp32_max_logit_diff": 2.1457672119140625e-06,
+  "tied_fp32_max_gate_grad_diff": 1.4156103134155273e-07,
+  "loss": 12.75860595703125,
+  "bf16_prefix_diff": 0.0,
+  "bf16_repeat_diff": 0.0
+}
