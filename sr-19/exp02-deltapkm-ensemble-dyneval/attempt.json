@@ -1,0 +1,25 @@
+{
+  "submission_sha256": "fa133d175af3edb97bace6b1434f4b9a174d3232ecc48c65431455a4896dbde8",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": null,
+  "job": 1,
+  "seed": 0,
+  "status": "submitted",
+  "target_bucket": "9000s (2.5h fast slot)",
+  "closest": "sr-69/exp01-hybrid-1h@221e792d",
+  "builds_on": [
+    "sr-69/exp01-hybrid-1h@221e792d",
+    "sr-45/scaled-pointer-stack@c63d73f",
+    "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@f9877c78",
+    "sr-19/exp01-deltapkm-pointer-900s@975de40a"
+  ],
+  "literature_issues": [
+    "#0f46b67",
+    "#58fbdef"
+  ],
+  "new": "905.94M Zero-Padding Heterogeneous 2-Member DeltaPKMCopyFormer Deep Ensemble in 2.5h slot (wall_target=8260s, cal_reserve=260s, 740s dev-scoring margin): Member 0 Deep-16 (450.48M: L=16, D=1024, I=3072, H=16, CopyGAU + exact solve_triangular Chunk-64 WY GatedDeltaNet beta in (0,1.95) + BF16-safe _WeightedPKMBagFn ContextualPKM) + Member 1 Wide-12 (455.46M: L=12, D=1280, I=4608, H=20, CopyGAU + GatedDeltaNet + ContextualPKM) on disjoint golden-epoch cursors with PAT_TRUE_SYM 32K BPE, 3-stage progressive context (8K->16K->32K), role-weighted responsibility CE + annealed MTP + cooldown FP32 SWA, and 4-stage window-sharded unseen-repo post-loop stack: Zero-Stale-KV Last-SwiGLU + Proper-Rule (gamma_neg=1.0) 3TS Spherical DynEval -> post-TTA 2-head 7-gram 4-channel SessionPointer -> probability-space ensemble mixture -> <eos>-isolated RenderCopy.",
+  "notes": "Literature (#0f46b67, #58fbdef, DIGEST_01.md): Grazzi et al. 2025 (ICML 2025, arXiv:2411.12537 beta in (0,2) negative-eigenvalue DeltaNet) + Bischof & Van Loan 1987 (exact unit-triangular WY solve fixing 10^21 Neumann FP32 cancellation) + Yang et al. 2024 (DIGEST_01 \u00a74, arXiv:2412.06464); Lample et al. 2019 (arXiv:1907.05242 PKM with FP32-grad _WeightedPKMBagFn fixing Job 0 auto/90.json); Lakshminarayanan et al. 2017 (arXiv:1612.01474) & Allen-Zhu & Li 2023 (arXiv:2012.09816) heterogeneous deep ensemble; Muennighoff et al. 2023 (DIGEST_01 \u00a72.1, arXiv:2305.16264) & Hagele et al. 2024 (DIGEST_01 \u00a73.6, arXiv:2405.18392); Krause et al. 2018/2019 & Rannen-Triki et al. 2024 (DIGEST_01 \u00a76.1-6.3, arXiv:1709.07432, 1904.08378, 2312.03651) zero-KV-staleness Last-SwiGLU + proper-rule 3TS DynEval; Wolpert 1992 + Merity et al. 2016 & Grave et al. 2016 (DIGEST_01 \u00a71.1-1.2) stacked post-TTA pointer + ensemble + RenderCopy. Builds-on: sr-69/exp01-hybrid-1h@221e792d, sr-45/scaled-pointer-stack@c63d73f, sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@f9877c78, sr-19/exp01-deltapkm-pointer-900s@975de40a. Verified via 2-rank end-to-end distributed preflight + official nanotb.score.run (roundtrip_check=True, offsets_check=True, causal_check=True, max_diff=0.0 across all 8 perturbations)."
+}
