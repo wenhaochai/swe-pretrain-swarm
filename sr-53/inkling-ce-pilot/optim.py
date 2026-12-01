@@ -39,6 +39,10 @@ _adamh_c = _adamh
 
 
 class MuonH:
+    @staticmethod
+    def block_update(P,U,lr):
+        return norm_preserving(P,newton_schulz(U),lr)
+
     def __init__(self, model, momentum=0.95, beta1=0.9, beta2=0.98, eps=1e-20, max_grad_norm=1.0):
         self.m, self.b1, self.b2, self.eps, self.mgn = momentum, beta1, beta2, eps, max_grad_norm
         mats = [p for blk in model.layers for n, p in blk.named_parameters() if p.ndim == 2]
@@ -84,7 +88,7 @@ class MuonH:
             tr = [p.shape[0] > p.shape[1] for p in ps]
             U = torch.stack([upd[i].mT if t else upd[i] for i, t in zip(idx, tr)])
             P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
-            newP = norm_preserving(P, newton_schulz(U), lr)
+            newP = self.block_update(P, U, lr)
             for p, t, q in zip(ps, tr, newP.unbind(0)):
                 p.copy_(q.mT if t else q)
         # AdamH on lm_head
