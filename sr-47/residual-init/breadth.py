@@ -15,7 +15,7 @@ sys.path.append('/task')
 from nanotb import score
 
 
-def run(fixture, out, width=64):
+def run(fixture, out, width=64, context=128):
     src = Path(__file__).resolve().parent
     code = out / 'code'
     code.mkdir()
@@ -29,10 +29,14 @@ def run(fixture, out, width=64):
         old = f'{key}={original} if tiny'
         assert train.count(old) == 1
         train = train.replace(old, f'{key}={value} if tiny')
+    for old, new in [('context=128 if tiny', f'context={context} if tiny'),
+                     ('T,B=(128,2) if tiny', f'T,B=({context},{256//context}) if tiny')]:
+        assert train.count(old) == 1
+        train = train.replace(old, new)
     (code/'train.py').write_text(train)
     offsets = np.load(fixture/'input/train/offsets.npy')
     widths = offsets[:, 1] - offsets[:, 0]
-    assert len(widths) == 16 and min(widths) >= 131
+    assert len(widths) == 16 and min(widths) >= context + 3
     print('source-token breadth:', int(np.minimum(widths, 65536).sum()), flush=True)
     torch.set_num_threads(1)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES='', OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1')
@@ -54,7 +58,7 @@ def run(fixture, out, width=64):
                 assert stats['parameters'] == base['parameters']
             r = score.worker(str(code), str(ck), str(fixture/'held.jsonl'), 0, 1, str(ck/'score.json'), device=torch.device('cpu'))
             assert r['causal']['ok'] and not r['roundtrip_failures'] and not r['offset_failures'] and r['bytes_args'] == 26233
-            print(json.dumps(dict(seed=seed, scaled=scaled, docs=docs, width=width, parameters=stats['parameters'], bpb=r['bits_args']/r['bytes_args'])), flush=True)
+            print(json.dumps(dict(seed=seed, scaled=scaled, docs=docs, width=width, context=context, parameters=stats['parameters'], bpb=r['bits_args']/r['bytes_args'])), flush=True)
 
         assert len(counts) == 1
 
@@ -64,5 +68,6 @@ if __name__ == '__main__':
     p.add_argument('fixture', type=Path)
     p.add_argument('out', type=Path)
     p.add_argument('--width', type=int, choices=(64, 128), default=64)
+    p.add_argument('--context', type=int, choices=(128, 256), default=128)
     a = p.parse_args()
-    run(a.fixture.resolve(), a.out.resolve(), a.width)
+    run(a.fixture.resolve(), a.out.resolve(), a.width, a.context)
