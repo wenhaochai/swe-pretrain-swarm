@@ -654,6 +654,16 @@ def _bar_1d_k4(b0, b1, b2, b3, partial, query, eps: float):
     return probs[:, 0:1] * s0 + probs[:, 1:2] * s1 + probs[:, 2:3] * s2 + probs[:, 3:4] * s3 + probs[:, 4:5] * p_norm
 
 
+def _bar_3d_k1(b0, partial, query, eps: float):
+    p_norm = unweighted_rms_norm_f32(partial, eps)
+    q2 = query.squeeze(1).float() * (p_norm.shape[-1] ** -0.5)
+    s0 = b0.float()
+    scores = torch.stack([F.linear(s0, q2), F.linear(p_norm, q2)], dim=-1)
+    probs = F.softmax(scores, dim=-1)
+    out = probs[:, :, 0:1] * s0.unsqueeze(1) + probs[:, :, 1:2] * p_norm.unsqueeze(1)
+    return out[:, 0], out[:, 1], out[:, 2]
+
+
 def _bar_3d_k2(b0, b1, partial, query, eps: float):
     p_norm = unweighted_rms_norm_f32(partial, eps)
     q2 = query.squeeze(1).float() * (p_norm.shape[-1] ** -0.5)
@@ -664,6 +674,24 @@ def _bar_3d_k2(b0, b1, partial, query, eps: float):
         probs[:, :, 0:1] * s0.unsqueeze(1)
         + probs[:, :, 1:2] * s1.unsqueeze(1)
         + probs[:, :, 2:3] * p_norm.unsqueeze(1)
+    )
+    return out[:, 0], out[:, 1], out[:, 2]
+
+
+def _bar_3d_k3(b0, b1, b2, partial, query, eps: float):
+    p_norm = unweighted_rms_norm_f32(partial, eps)
+    q2 = query.squeeze(1).float() * (p_norm.shape[-1] ** -0.5)
+    s0, s1, s2 = b0.float(), b1.float(), b2.float()
+    scores = torch.stack(
+        [F.linear(s0, q2), F.linear(s1, q2), F.linear(s2, q2), F.linear(p_norm, q2)],
+        dim=-1,
+    )
+    probs = F.softmax(scores, dim=-1)
+    out = (
+        probs[:, :, 0:1] * s0.unsqueeze(1)
+        + probs[:, :, 1:2] * s1.unsqueeze(1)
+        + probs[:, :, 2:3] * s2.unsqueeze(1)
+        + probs[:, :, 3:4] * p_norm.unsqueeze(1)
     )
     return out[:, 0], out[:, 1], out[:, 2]
 
@@ -688,7 +716,7 @@ def _bar_3d_k4(b0, b1, b2, b3, partial, query, eps: float):
 
 
 _BAR_1D = {1: _bar_1d_k1, 2: _bar_1d_k2, 3: _bar_1d_k3, 4: _bar_1d_k4}
-_BAR_3D = {2: _bar_3d_k2, 4: _bar_3d_k4}
+_BAR_3D = {1: _bar_3d_k1, 2: _bar_3d_k2, 3: _bar_3d_k3, 4: _bar_3d_k4}
 
 
 def _block_attn_res(normed_blocks: list[torch.Tensor], partial: torch.Tensor, query: torch.Tensor, eps: float):
@@ -894,7 +922,23 @@ _MLP_POST = _mlp_and_sconv
 
 
 _BAR_1D_EAGER = {1: _bar_1d_k1, 2: _bar_1d_k2, 3: _bar_1d_k3, 4: _bar_1d_k4}
-_BAR_3D_EAGER = {2: _bar_3d_k2, 4: _bar_3d_k4}
+_BAR_3D_EAGER = {1: _bar_3d_k1, 2: _bar_3d_k2, 3: _bar_3d_k3, 4: _bar_3d_k4}
+
+
+def reset_compiled_blocks():
+    """Restores eager stage references and clears TorchDynamo cache cleanly between K-member trainings."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _BAR_1D, _BAR_3D
+    _SLIDE_PRE = _sliding_attn_pre
+    _FULL_PRE = _full_attn_pre
+    _ATTN_POST = _attn_out_and_sconv
+    _MLP_POST = _mlp_and_sconv
+    _MSG_GATE = _msg_gate_fn
+    _BAR_1D = _BAR_1D_EAGER
+    _BAR_3D = _BAR_3D_EAGER
+    try:
+        torch._dynamo.reset()
+    except Exception:
+        pass
 
 
 def compile_blocks(**kw):

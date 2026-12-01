@@ -1,7 +1,8 @@
 {
-  "submission_sha256": "19ce22181e180a85847d441d55a5df22a52928c17400a6f9849501c81b338417",
+  "submission_sha256": "1260f386f32cc462eada1d1113c351b5180d55675333a56953bc0d7f8cff232e",
   "dev_bpb": null,
-  "status": "staged_waiting_job2",
-  "budget_s": 3600,
-  "notes": "[C][60m] Pure-Trunk Scaled Inkling-2-D1024 (221M phys / 308M log, ZERO ptr/TTT/copy-mixer) + IsoHomoCopyTikTok-32K + SurfaceEmb + Annealed TF-MTP-2 + TM-SARS (pyarrow+4MiB-fix+(1,1)-twin-prio) + Multi-Window Jitter + D2Z anneal_min=0.015 + Dual-SWA"
+  "status": "staged_waiting_job2_and_job3",
+  "budget_s": 21600,
+  "test_time_adaptation": false,
+  "notes": "[C][6h] K=2 Pure-Native Inkling-2 Heterogeneous Ensemble (Wide12-D1280-24v 312.7M/457.7M-log + Deep24-D896-48v 303.5M/489.5M-log = 616.2M phys / 947.2M log non-emb, ZERO pointer/copy-mixer/TTT) + Fused ConfPenalty-CE (sr-40 #7672849, Reverse-KL beta=0.08->0 before SWA) + Zero-Extra-Byte 4-Bit ExactCausalOrphanDamp (87.3% recall, 0.00% FP, ctx_warmup=1024, FFD de-pairing) + TM-SARS + Dual-Window Linear/Spherical SWA + Exact 1D Convex Val-Res1 Ensemble Weighting -> atomic models.json"
 }

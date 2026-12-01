@@ -994,6 +994,16 @@ def retokenize_corpus_parallel(
     }
 
 
+# 4-bit upper-nibble lower-bound distance thresholds (tokens) packed into cats.u8 for cat == 7 (args_copy).
+# Low nibble (`val & 0x0F`) is the exact 9-class role category (0..8). High nibble (`val >> 4`) satisfies
+# `nearest_prior_dist >= ORPHAN_DIST_THRESH[val >> 4]`, so `ORPHAN_DIST_THRESH[val >> 4] > rel_pos` guarantees
+# a true causal window orphan (`nearest_prior_pos < a_lo`) with 0.00% false positives and 0 extra RAM/IO.
+ORPHAN_DIST_THRESH = np.array(
+    [0, 128, 256, 512, 1024, 2048, 4096, 6144, 8192, 10240, 12288, 16384, 20480, 24576, 28672, 32768],
+    dtype=np.int32,
+)
+
+
 class ToolArgsTokenTagger:
     """Exact byte-level + escape-aware 2-gram 9-category classifier operating on CopyTikTok uint16 slices."""
 
@@ -1162,6 +1172,24 @@ class ToolArgsTokenTagger:
 
             is_copy = first_q[inv_arg] < i_arg
             full_cat[arg_pos[is_copy]] = 7
+
+            # Pack exact nearest-prior-occurrence distance lower bound into high 4 bits of cat==7 (0 extra bytes!)
+            if len(q_c) > 0 and is_copy.any():
+                order = np.lexsort((q_c, u_c))
+                u_s = u_c[order]
+                q_s = q_c[order]
+                same_u = u_s[1:] == u_s[:-1]
+                if same_u.any():
+                    prev_q = np.full(n_ids, -1, dtype=np.int64)
+                    prev_q[q_s[1:][same_u]] = q_s[:-1][same_u]
+                    arg_copy = arg_pos[is_copy]
+                    i_copy = i_arg[is_copy]
+                    pq_copy = prev_q[i_copy]
+                    valid_pq = pq_copy >= 0
+                    if valid_pq.any():
+                        dist = i_copy[valid_pq] - pq_copy[valid_pq]
+                        bkt = (np.searchsorted(ORPHAN_DIST_THRESH, dist, side="right") - 1).clip(0, 15).astype(np.uint8)
+                        full_cat[arg_copy[valid_pq]] |= (bkt << 4)
 
             occ_u = np.bincount(u_c, minlength=U)
             rare_u = occ_u <= 24
@@ -1668,7 +1696,7 @@ def build_eval_aligned_bins(
     sess_indices=None,
     one_win_per_sess: bool = False,
     sess_hashes: np.ndarray = None,
-    ctx_warmup: int = 4096,
+    ctx_warmup: int = 1024,
     epoch: int = 0,
     jitter_windows: bool = True,
     seed: int = 0,
@@ -1752,7 +1780,11 @@ def build_eval_aligned_bins(
                     sf = 0 if lo == 0 else min(warm, lo)
                     full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
 
-    short_segs.sort()
+    if jitter_windows and len(short_segs) > 1:
+        j_keys = rng.integers(-64, 65, size=len(short_segs))
+        short_segs = [seg for _, seg in sorted(zip(j_keys, short_segs), key=lambda p: (p[1][0] + int(p[0]), p[1][1]))]
+    else:
+        short_segs.sort()
     packed_bins = []
     heap = []
     for neg_len, s_idx, a_lo, a_hi, sf in short_segs:
