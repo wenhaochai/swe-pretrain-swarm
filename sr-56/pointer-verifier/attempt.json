@@ -1,14 +1,96 @@
 {
   "submission_sha256": "3a483d9107c338e55c3f7a616b3059d52dc2bfc36776a38ed59c20b3569bf43e",
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "reached": null,
-  "status": "submitted",
+  "dev_bpb": 0.1533516514383982,
+  "dev_bpb_tool_args": 0.1505519625892173,
+  "total_seconds": 1452.5120442900807,
+  "reached": false,
+  "status": "completed",
   "seed": 0,
-  "budget_seconds": null,
+  "budget_seconds": 9000.0,
   "closest_existing": "sr-45/scaled-pointer-stack@c63d73f",
   "notes": "Builds-on: sr-45/scaled-pointer-stack@c63d73f (result @336b80fc, 0.14044 in 1917s); verifier ancestor sr-56/candidate-verifier (prepared only, never GPU-tested). Literature #22eab3c, #7000f1b; DIGEST_01 \u00a70, \u00a71.2\u20133. From scratch; 18-layer D768 trunk (220.32M at V32768 vs 201.44M parent); 1200s setup+trunk target, extra calibration/scoring time counts. Apply bounded correction within pointer+render top 16; exactly preserve tail and top-set partition. Alpha selected on training sessions distinct from both head fitting sets and paired evaluation. Alpha=0 comparison on the same frozen checkpoint is a held-train tool-argument proxy, not a matched-budget dev ablation. No long slot requested. Parent codec unchanged.",
   "job": 1,
-  "code_commit": "bec9371"
+  "code_commit": "bec9371",
+  "ok": true,
+  "error": null,
+  "dev_bpb_tool_call": 0.1354190166744914,
+  "dev_bpb_reply": 0.2839072835229079,
+  "train_wall_seconds": 1309.056893459987,
+  "score_seconds": 143.4547937021125,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "killed": false,
+  "over_budget": false,
+  "budget_declared": false,
+  "held_train_proxy": {
+    "chosen": 0.25,
+    "alphas": [
+      0.0,
+      0.25,
+      0.5,
+      1.0
+    ],
+    "fit_docs": 192,
+    "selection_docs": 64,
+    "audit_docs": 64,
+    "selection": {
+      "bytes": 957534,
+      "tokens": 261226,
+      "eligible_tokens": 261226,
+      "topk_hits": 258065,
+      "base_bpb": 0.14887481423347199,
+      "bpb": [
+        0.14887481423347199,
+        0.14865240214504064,
+        0.14884560522340273,
+        0.15051483200633073
+      ],
+      "gain_bpb": [
+        0.0,
+        0.00022241208843134765,
+        2.9209010069264166e-05,
+        -0.0016400177728587329
+      ]
+    },
+    "audit": {
+      "bytes": 1112463,
+      "tokens": 294706,
+      "eligible_tokens": 294706,
+      "topk_hits": 291527,
+      "base_bpb": 0.1341149782105116,
+      "bpb": [
+        0.133829769582087
+      ],
+      "gain_bpb": [
+        0.00028520862842460913
+      ]
+    },
+    "audit_seen": {
+      "bytes": 1061862,
+      "tokens": 283610,
+      "eligible_tokens": 283610,
+      "topk_hits": 281644,
+      "base_bpb": 0.11217724617509833,
+      "bpb": [
+        0.1119458065142201
+      ],
+      "gain_bpb": [
+        0.0002314396608782345
+      ]
+    },
+    "audit_unseen": {
+      "bytes": 50601,
+      "tokens": 11096,
+      "eligible_tokens": 11096,
+      "topk_hits": 9883,
+      "base_bpb": 0.5944782914768106,
+      "bpb": [
+        0.5930647410484863
+      ],
+      "gain_bpb": [
+        0.001413550428324383
+      ]
+    }
+  },
+  "training_log_summary": "[done] steps=3582 toks=1.158B clock=1067.67s mean_step_s=0.2981s tok/s=1.08M wall=1298.7s stages=[{'stage': 1, 'T': 8192, 'B': 32, 'steps': 924, 'end_s': 192.22, 'step_s': 0.20803, 'tokens_per_s': 1260142, 'handoff': (0, 0.8265)}, {'stage': 2, 'T': 16384, 'B': 16, 'steps': 1822, 'end_s': 619.18, 'step_s': 0.23434, 'tokens_per_s': 1118648, 'handoff': (1, 0.6537)}, {'stage': 3, 'T': 32768, 'B': 16, 'steps': 836, 'end_s': 1067.59, 'step_s': 0.53637, 'tokens_per_s': 977474}] calibration_s={'pointer': 17.93, 'render': 9.94, 'verifier': 67.23} dyn_cal={'val_docs': 16, 'val_pointer_baseline_bpb': np.float64(0.14694846059354527), 'val_gain_bpb': np.float64(1.7776528519771043e-05), 'fit_positions': 275728, 'val_positions': 79692} bonus_enabled=True"
 }
