@@ -1228,6 +1228,22 @@ class _M:
         return out.view(B, T, -1)
 
 
+@torch.no_grad()
+def _precast_eval_weights_bf16(model: Inkling2Mini):
+    """Pre-casts linear weights that are unconditionally cast `.to(bf16)` during CUDA eval (bit-identical, zero cast overhead)."""
+    if model.embed.weight is not model.lm_head.weight:
+        model.lm_head.to(dtype=torch.bfloat16)
+    for blk in model.layers:
+        for attr in (
+            "q_proj", "k_proj", "v_proj", "k_sconv_proj", "v_sconv_proj",
+            "o_gate_proj", "o_proj", "sink_proj", "rel_linear", "rel_proj",
+            "gate_proj", "up_proj", "down_proj",
+        ):
+            mod = getattr(blk, attr, None)
+            if mod is not None:
+                mod.weight.data = mod.weight.data.to(torch.bfloat16)
+
+
 def load(out_dir: str, device, num_passes: int | None = None):
     dev = torch.device(device)
     cfg = json.load(open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8"))
@@ -1235,8 +1251,8 @@ def load(out_dir: str, device, num_passes: int | None = None):
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev, weights_only=True)
     model.load_state_dict(sd)
     model.eval()
-    if dev.type == "cuda" and model.embed.weight is not model.lm_head.weight:
-        model.lm_head.to(dtype=torch.bfloat16)
+    if dev.type == "cuda":
+        _precast_eval_weights_bf16(model)
     model.lm_head.requires_grad_(False)
     ctok_path = os.path.join(out_dir, "copy_tokenizer.json")
     if os.path.isfile(ctok_path):

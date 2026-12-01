@@ -168,7 +168,7 @@ def parse():
     ap.add_argument("--budget_s", type=float, default=0.0)
     ap.add_argument("--scoring_margin_s", type=float, default=240.0)
     ap.add_argument("--swa_snaps", type=int, default=10)
-    ap.add_argument("--swa_start_frac", type=float, default=0.75)
+    ap.add_argument("--swa_start_frac", type=float, default=0.80)
     ap.add_argument("--probe_every_frac", type=float, default=0.25)
     ap.add_argument("--probe_max_wins", type=int, default=0)
     ap.add_argument("--max_steps", type=int, default=0)
@@ -557,11 +557,12 @@ def compute_lr_mult(step: int, progress: float, warmup_steps: int, cooldown_star
     return min_lr_ratio + 0.5 * (1.0 - min_lr_ratio) * (1.0 + math.cos(math.pi * u))
 
 
-def compute_drop_scale(progress: float, cooldown_start: float) -> float:
-    """1.0 on plateau, linearly annealed to 0.0 during cooldown (Group B)."""
+def compute_drop_scale(progress: float, cooldown_start: float, anneal_end: float = 1.0) -> float:
+    """1.0 on plateau, linearly annealed to 0.0 by `anneal_end` (before SWA, Group B)."""
     if progress <= cooldown_start:
         return 1.0
-    u = min(1.0, (progress - cooldown_start) / max(1e-6, 1.0 - cooldown_start))
+    end_p = max(cooldown_start + 1e-6, min(1.0, float(anneal_end)))
+    u = min(1.0, (progress - cooldown_start) / (end_p - cooldown_start))
     return max(0.0, 1.0 - u)
 
 
@@ -898,7 +899,7 @@ def main():
         win_T = stage1_T if progress < args.stage1_frac else stage2_T
         regime = "cool" if progress >= args.cooldown_start else "plat"
         lr_m = compute_lr_mult(step, progress, args.warmup_steps, args.cooldown_start, args.min_lr_ratio)
-        drop_s = compute_drop_scale(progress, args.cooldown_start)
+        drop_s = compute_drop_scale(progress, args.cooldown_start, args.swa_start_frac)
         model.set_drop_rates(
             emb_drop=args.emb_drop * drop_s,
             mlp_drop=args.mlp_drop * drop_s,
