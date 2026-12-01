@@ -570,7 +570,7 @@ class ShardedSplitMuonH:
     @torch.no_grad()
     def sync_fp32_to_model(self, use_ema: bool = False, avg_mode: str = None):
         """Gathers sharded FP32 master trunk, VE, `lm_head`, and returns gathered per-row Fisher `row_nu` (`[V]`).
-        `avg_mode`: `"raw"` | `"ema"` | `"swa"` | `"blend"` (`0.5 * EMA + 0.5 * SWA`).
+        `avg_mode`: `"raw"` | `"ema"` | `"swa"` | `"swa_half"` (`0.5 * raw + 0.5 * SWA`) | `"blend"` (`0.5 * EMA + 0.5 * SWA`).
         """
         use_dist = dist.is_initialized() and self.world > 1
         has_ema = getattr(self, "_ema_steps", 0) > 0 and getattr(self, "_ema_P_sh", None) is not None
@@ -583,8 +583,12 @@ class ShardedSplitMuonH:
             mode = "ema" if has_ema else ("swa" if has_swa else "raw")
         elif mode == "ema" and not has_ema:
             mode = "raw"
-        elif mode == "swa" and not has_swa:
+        elif mode in ("swa", "swa_half") and not has_swa:
             mode = "raw"
+
+        if getattr(self, "_raw_adam_backup", None) is None and mode != "raw":
+            self._raw_adam_backup = [p.detach().clone() for p in self.adam_params]
+        raw_adam_ref = getattr(self, "_raw_adam_backup", None) or self.adam_params
 
         if mode == "ema":
             p_src_map = self._ema_P_sh
@@ -594,6 +598,10 @@ class ShardedSplitMuonH:
             p_src_map = self._swa_P_sh
             h_src = self._swa_head_sh
             adam_src = self._swa_adam
+        elif mode == "swa_half":
+            p_src_map = {k: 0.5 * (self.P_sh[k] + self._swa_P_sh[k]) for k in self.groups}
+            h_src = (0.5 * (self.head_sh + self._swa_head_sh)).contiguous()
+            adam_src = [0.5 * (rp.float() + sp) for rp, sp in zip(raw_adam_ref, self._swa_adam)]
         elif mode == "blend":
             p_src_map = {k: 0.5 * (self._ema_P_sh[k] + self._swa_P_sh[k]) for k in self.groups}
             h_src = (0.5 * (self._ema_head_sh + self._swa_head_sh)).contiguous()
@@ -604,8 +612,6 @@ class ShardedSplitMuonH:
             adam_src = None
 
         if adam_src is not None:
-            if getattr(self, "_raw_adam_backup", None) is None:
-                self._raw_adam_backup = [p.detach().clone() for p in self.adam_params]
             for ap, p in zip(adam_src, self.adam_params):
                 p.copy_(ap.to(p.dtype))
         elif getattr(self, "_raw_adam_backup", None) is not None:

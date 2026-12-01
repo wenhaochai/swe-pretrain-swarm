@@ -1,19 +1,5 @@
 {
-  "submission_sha256": "10924e3030d6ea7de5397188b02163a25e1be94b85ddc854822497f67204b10a",
+  "submission_sha256": "f2737d929b7088e4f10055537fdfcab4b95c8a907303e307bf4f1d1cc3e3586b",
   "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "status": "staged_pending_job1",
-  "target_bucket": "7200s",
-  "literature_issue": "#8571c86",
-  "builds_on": [
-    "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
-    "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
-    "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe",
-    "sr-02/exp02-462m-surface-posterior-ptr2-rc@926d576",
-    "sr-53/hybrid-ffwidth-1h@083e6833",
-    "sr-46/pointer-unescape-fix@2b6302a8",
-    "sr-15/exp02-scaled-hybrid-ppmd-ptrv2-ttt@db86770c"
-  ],
-  "architecture": "495.11M 24L x 1024D Hybrid Copy-GAU + 3x SwiGLU (mlp_dim=3072, H=KV=16, head_dim=64, rope_dim=32, win=(1024,2048,8192,-1)*6, 12->12 U-Net skips, 0% Muon padding, 100% Triton BLOCK_D=1024 occupancy) + PAT_TRUE_SYM CopyTikTok V=32768 + Folded SurfaceEmbedding + 5-Emission Stage-2/3 Posterior-Responsibility CE (suffix_prior.py + SM90 FusedDenseBF16CE) + Non-Adjacent Even-Odd Window Rotation + Frobenius-Sphere SWA/EMA + Pure IEEE-FP32 Clean gamma_conj=0.0 Last-SwiGLU+2TS DynEval + Regularized Early-Stopped MultiScaleSessionPointer + <eos>-Isolated RenderCopyV2",
-  "notes": "Literature: #8571c86 (Shazeer 2020; Dagan et al. 2024; Bojanowski et al. 2017; Izmailov et al. 2018; Karras et al. 2024; Hagele et al. 2024; Krause et al. 2018/2019; Sun et al. 2024; Merity et al. 2017; Gu et al. 2016; Wolpert 1992; Jacobs et al. 1991; Dempster et al. 1977; Mindermann et al. 2022). Target train wall 6840s (~7000s total <= 7200s bucket on fast 9000s TTA pool). Verified 2-rank DDP smoke + exact FP32 autograd gradient match (2.33e-10) + full-stack nanotb.score BF16 preflight across p < chunk, p >= chunk, and multi-doc <eos> boundaries (roundtrip=True, offsets=True, causal_max_diff=0.0, stateless=True, TTA=True)."
+  "notes": "exp02 v3 (<=7200s speedrun, target_train_wall=6800s): 495.1M Zero-Pad Hybrid (24L x 1024D x 3072 SwiGLU, 8 KV / 16 Q GQA, SSSL, 0% Muon NS padding) + PAT_TRUE_SYM IsoHomoCopyTikTok + 4-ch Compile-Away SurfaceEmbedding + 5-Emission Posterior-Responsibility CE + Per-Visit Non-Adjacent Window Rotation + Delayed Annealed Dropout (0.025 on [0.36..0.78]) + Stage-3 32K x 8 (ga=1) + 5-Arm Hyperball SWA [0.90..1.00] (raw/ema/swa/swa_half/blend) + 11-Arm Pure-IEEE-FP32 2TS/Last-SwiGLU DynEval (incl. zero-head-alloc mlp_256_low/mid & 2ts_512_xxlow + ranked causality fallback) + 320-step 5-ckpt Early-Stopped Dual-Depth 10-Order MultiScaleSessionPointer + <eos>-isolated RenderCopyV2+user+t1=16+t2+unix (deferred int->deque + packed keys/entries + user_saw_resp + grep/diff)."
 }

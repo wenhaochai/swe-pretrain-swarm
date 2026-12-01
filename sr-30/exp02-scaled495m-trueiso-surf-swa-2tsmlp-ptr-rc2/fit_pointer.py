@@ -327,8 +327,10 @@ def fit(
     W_f32 = model.lm_head.weight.detach().float()
     q_batch = 192 if device.type == "cuda" else 32
     ckpt_steps = {
-        max(1, int(round(0.35 * n_steps))),
-        max(1, int(round(0.68 * n_steps))),
+        max(1, int(round(0.25 * n_steps))),
+        max(1, int(round(0.45 * n_steps))),
+        max(1, int(round(0.65 * n_steps))),
+        max(1, int(round(0.85 * n_steps))),
         max(1, int(n_steps)),
     }
     best_es_bpb = float("inf")

@@ -111,9 +111,10 @@ def parse():
     ap.add_argument("--rope_dim", type=int, default=32)
     ap.add_argument("--max_micro_toks", type=int, default=32768)
     ap.add_argument("--surf_emb", type=int, default=1)
-    ap.add_argument("--drop_p", type=float, default=0.04)
-    ap.add_argument("--drop_anneal_start", type=float, default=0.72)
-    ap.add_argument("--drop_anneal_end", type=float, default=0.80)
+    ap.add_argument("--drop_p", type=float, default=0.025)
+    ap.add_argument("--drop_start", type=float, default=0.36)
+    ap.add_argument("--drop_anneal_start", type=float, default=0.70)
+    ap.add_argument("--drop_anneal_end", type=float, default=0.78)
     ap.add_argument("--unet_skips", type=int, default=1)
     ap.add_argument("--global_shift_nope", type=int, default=1)
     ap.add_argument("--diag_beta_low", type=float, default=0.05)
@@ -132,6 +133,7 @@ def parse():
     ap.add_argument("--atom_init", type=float, default=0.25)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
+    ap.add_argument("--stage3_double_batch", type=int, default=-1)
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
@@ -149,10 +151,10 @@ def parse():
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--orphan_scale", type=float, default=0.42)
     ap.add_argument("--work_match_block", type=int, default=64)
-    ap.add_argument("--tier_a_frac", type=float, default=0.75)
+    ap.add_argument("--tier_a_frac", type=float, default=0.84)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.16)
-    ap.add_argument("--dup_rel", type=float, default=0.22)
+    ap.add_argument("--res0_rel", type=float, default=0.28)
+    ap.add_argument("--dup_rel", type=float, default=0.28)
     ap.add_argument("--meta_timeout_s", type=float, default=90.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
@@ -190,16 +192,16 @@ def parse():
     ap.add_argument("--ema_start", type=float, default=0.78)
     ap.add_argument("--ema_decay", type=float, default=0.985)
     ap.add_argument("--swa_enable", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.88)
-    ap.add_argument("--swa_every", type=int, default=4)
+    ap.add_argument("--swa_start", type=float, default=0.90)
+    ap.add_argument("--swa_every", type=int, default=2)
     ap.add_argument("--ptr_enable", type=int, default=1)
     ap.add_argument("--ptr_fit_docs", type=int, default=96)
     ap.add_argument("--ptr_val_docs", type=int, default=32)
-    ap.add_argument("--ptr_steps", type=int, default=200)
+    ap.add_argument("--ptr_steps", type=int, default=320)
     ap.add_argument("--ptr_force_save", type=int, default=0)
     ap.add_argument("--rc_enable", type=int, default=1)
     ap.add_argument("--rc_steps", type=int, default=280)
-    ap.add_argument("--target_train_wall", type=float, default=6840.0)
+    ap.add_argument("--target_train_wall", type=float, default=6800.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1502,6 +1504,7 @@ def build_eval_aligned_bins(
     sess_hashes: np.ndarray = None,
     ctx_warmup: int = 8192,
     epoch: int = 0,
+    visit_counts: np.ndarray = None,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`)."""
     if sess_indices is None:
@@ -1525,9 +1528,18 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            k_rot = (int(epoch) + hv) % n_win
-            n_even = (n_win + 1) // 2
-            w = (2 * k_rot) if (k_rot < n_even) else (2 * (k_rot - n_even) + 1)
+            v_cnt = int(visit_counts[s_idx]) if visit_counts is not None else int(epoch)
+            if visit_counts is not None:
+                visit_counts[s_idx] = v_cnt + 1
+            if n_win <= 2:
+                w = (hv + v_cnt) % n_win
+            elif n_win == 3:
+                w = (0, 2, 1)[(hv + v_cnt) % 3]
+            else:
+                k_ep = v_cnt % n_win
+                n_even = (n_win + 1) // 2
+                d_ep = (2 * k_ep) if (k_ep < n_even) else (2 * (k_ep - n_even) + 1)
+                w = (hv + d_ep) % n_win
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0)])
             elif w == n_win - 1:
@@ -1616,6 +1628,7 @@ def pack_epoch_sharded_bins(
     ctx_warmup: int,
     epoch: int,
     layer_windows=None,
+    visit_counts: np.ndarray = None,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1626,6 +1639,7 @@ def pack_epoch_sharded_bins(
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                visit_counts=visit_counts,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1636,6 +1650,7 @@ def pack_epoch_sharded_bins(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                        visit_counts=visit_counts,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2205,18 +2220,19 @@ def calibrate_dynamic_eval(
     mlp_chunk = eff_chunk if smoke_mode else max(eff_chunk, 512)
     candidates = [
         static_cfg,
-        {"name": "2ts_256_low", "enabled": True, "head_mode": "sph_multits", "chunk": eff_chunk, "eta_ultra": 0.0, "eta_fast": 0.26, "eta_slow": 0.10, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.26, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "2ts_256_mid", "enabled": True, "head_mode": "sph_multits", "chunk": eff_chunk, "eta_ultra": 0.0, "eta_fast": 0.38, "eta_slow": 0.15, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "2ts_512_xlow", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.22, "eta_slow": 0.09, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.24, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "mlp_256_low", "enabled": True, "head_mode": "sph_multits", "chunk": eff_chunk, "eta_ultra": 0.0, "eta_fast": 0.0, "eta_slow": 0.0, "eta_mlp": 0.08, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.24, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "mlp_256_mid", "enabled": True, "head_mode": "sph_multits", "chunk": eff_chunk, "eta_ultra": 0.0, "eta_fast": 0.0, "eta_slow": 0.0, "eta_mlp": 0.14, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.26, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_256_low", "enabled": True, "head_mode": "sph_multits", "chunk": eff_chunk, "eta_ultra": 0.0, "eta_fast": 0.24, "eta_slow": 0.09, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.25, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_xxlow", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.14, "eta_slow": 0.06, "eta_mlp": 0.035, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.20, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_xlow", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.20, "eta_slow": 0.08, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.23, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
         {"name": "2ts_512_low", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.30, "eta_slow": 0.12, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.26, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
         {"name": "2ts_512_mid", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.38, "eta_slow": 0.15, "eta_mlp": 0.0, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "2ts_512_mlp_xlow", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.22, "eta_slow": 0.09, "eta_mlp": 0.05, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.25, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "2ts_512_mlp_low", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.30, "eta_slow": 0.12, "eta_mlp": 0.09, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "2ts_512_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.38, "eta_slow": 0.15, "eta_mlp": 0.15, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.30, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "2ts_512_mlp_conj", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.34, "eta_slow": 0.14, "eta_mlp": 0.10, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.06, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_mlp_xlow", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.20, "eta_slow": 0.08, "eta_mlp": 0.05, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.24, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_mlp_low", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.28, "eta_slow": 0.11, "eta_mlp": 0.09, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.27, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+        {"name": "2ts_512_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": mlp_chunk, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "eta_mlp": 0.14, "dec_fast": 0.080, "dec_slow": 0.006, "max_rel_tan": 0.29, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
     ]
     if smoke_mode:
-        candidates = [candidates[0], candidates[2], candidates[5], candidates[8]]
+        candidates = [candidates[0], candidates[1], candidates[6], candidates[9]]
 
     n_cand = len(candidates)
     w_helper = M._M(model, ctok, device, seq_len, dyn_cfg=static_cfg, head_fisher=head_fisher)
@@ -2340,16 +2356,13 @@ def calibrate_dynamic_eval(
     per_doc_bpb = (doc_bits[:, valid_d] / doc_bytes[valid_d].unsqueeze(0)).cpu().numpy()
     base_bpb = cand_bpb[0]
 
-    best_idx = 0
-    best_gain = 0.0
-    best_win_rate = 0.0
+    eligible = []
     for c_idx in range(1, n_cand):
         gain = base_bpb - cand_bpb[c_idx]
         wins = float(np.mean(per_doc_bpb[c_idx] < per_doc_bpb[0] - 1e-6))
-        if gain >= 0.00018 and wins >= 0.56 and gain > best_gain:
-            best_idx = c_idx
-            best_gain = gain
-            best_win_rate = wins
+        if gain >= 0.00014 and wins >= 0.56:
+            eligible.append((gain, wins, c_idx))
+    eligible.sort(reverse=True)
 
     if smoke_mode:
         cau_smoke = max(
@@ -2359,22 +2372,34 @@ def calibrate_dynamic_eval(
     else:
         cau_smoke = 0.0
 
-    if best_idx > 0:
-        chosen = dict(candidates[best_idx])
+    best_idx = 0
+    best_gain = 0.0
+    best_win_rate = 0.0
+    chosen = static_cfg
+    cau_diff = cau_smoke
+    status = "kept_static"
+    for gain, wins, c_idx in eligible:
+        cand_try = dict(candidates[c_idx])
         shrink = 0.94
         for k_lr in ("eta_ultra", "eta_fast", "eta_slow", "eta_mlp", "lr_head"):
-            if k_lr in chosen and float(chosen[k_lr]) > 0.0:
-                chosen[k_lr] = round(float(chosen[k_lr]) * shrink, 6)
-        cau_diff = max(cau_smoke, verify_dyn_causality(model, ctok, device, seq_len, chosen, head_fisher))
-        if not (math.isfinite(cau_diff) and cau_diff <= 1e-4):
-            chosen = static_cfg
-            status = f"rejected_causality:{cau_diff:.3e}"
+            if k_lr in cand_try and float(cand_try[k_lr]) > 0.0:
+                cand_try[k_lr] = round(float(cand_try[k_lr]) * shrink, 6)
+        c_loc = verify_dyn_causality(model, ctok, device, seq_len, cand_try, head_fisher)
+        if use_ddp:
+            ct_m = torch.tensor([c_loc], dtype=torch.float64, device=device)
+            dist.all_reduce(ct_m, op=dist.ReduceOp.MAX)
+            c_try = float(ct_m.item())
         else:
+            c_try = float(c_loc)
+        cau_diff = max(cau_smoke, c_try)
+        if math.isfinite(cau_diff) and cau_diff <= 1e-4:
+            best_idx = c_idx
+            best_gain = gain
+            best_win_rate = wins
+            chosen = cand_try
             status = f"enabled:{chosen.get('name', best_idx)}"
-    else:
-        chosen = static_cfg
-        cau_diff = cau_smoke
-        status = "kept_static"
+            break
+        status = f"rejected_causality:{cau_diff:.3e}"
 
     info = {
         "status": status,
@@ -3094,7 +3119,7 @@ def _run_main():
 
         # Initialize CUDA + NCCL AFTER forked CPU workers have cleanly exited
         if use_ddp:
-            _pg_timeout = datetime.timedelta(seconds=300)
+            _pg_timeout = datetime.timedelta(seconds=900)
             if torch.cuda.is_available():
                 local_rank = int(os.environ["LOCAL_RANK"])
                 torch.cuda.set_device(local_rank)
@@ -3196,13 +3221,18 @@ def _run_main():
         B_final = max(world, (int(args.batch) // world) * world)
         if args.prog_3stage and T_final >= 512 and (args.max_steps == 0 or args.max_steps >= 6):
             if T_final <= 32768:
-                # Native 32K speedrun stages: 16K x 16 (262K) -> 32K x 8 (262K) -> 32K x 16 (524K)
+                # Native 32K speedrun stages: 16K x 16 (262K) -> 32K x 8 (262K) -> 32K x {8 or 16} (ga=1 for L>12 / wide SwiGLU!)
                 T1 = max(128, T_final // 2)
                 B1 = B_final * 2
                 T2 = T_final
                 B2 = B_final
                 T3 = T_final
-                B3 = B_final * 2
+                if int(args.stage3_double_batch) > 0:
+                    B3 = B_final * 2
+                elif int(args.stage3_double_batch) == 0:
+                    B3 = B_final
+                else:
+                    B3 = (B_final * 2) if (int(args.layers) <= 12 and int(args.hidden) <= 1024 and int(args.mlp_dim) <= 2048) else B_final
             else:
                 T1 = max(128, T_final // 4)
                 B1 = B_final * 2
@@ -3243,14 +3273,21 @@ def _run_main():
                 is_long = (pat[l_i % len(pat)] == "L") or (l_i == args.layers - 1)
                 layer_windows.append(-1 if is_long else int(args.short_window))
 
+        doc_visits_by_T = {}
+
         def pack_fn(T_stage: int, ep: int):
             cw = min(int(args.ctx_warmup), T_stage // 4)
+            v_arr = doc_visits_by_T.get(int(T_stage))
+            if v_arr is None:
+                v_arr = np.zeros(len(offs), dtype=np.int32)
+                doc_visits_by_T[int(T_stage)] = v_arr
             return pack_epoch_sharded_bins(
                 offs, T_stage, shard_of, eff_shards, resampler_box[0], sess_hashes,
                 one_win_per_sess=bool(args.one_win_per_sess),
                 ctx_warmup=cw,
                 epoch=ep,
                 layer_windows=layer_windows,
+                visit_counts=v_arr,
             )
 
         epoch_cache = {}
@@ -3463,7 +3500,11 @@ def _run_main():
                 ev4 = torch.cuda.Event(enable_timing=True)
                 ev0.record()
 
-            if args.drop_p > 0.0 and t_frac_cur < float(args.drop_anneal_end):
+            if (
+                args.drop_p > 0.0
+                and t_frac_cur >= float(args.drop_start)
+                and t_frac_cur < float(args.drop_anneal_end)
+            ):
                 if t_frac_cur <= float(args.drop_anneal_start):
                     cur_drop = float(args.drop_p)
                 else:
@@ -3755,9 +3796,9 @@ def _run_main():
         else:
             budget_s = raw_budget_s
         post_cal_reserve_s = (
-            (6.5 if (args.ptr_enable or args.ema_enable or args.swa_enable) else 0.0)
-            + (12.5 if args.dyn_eval else 0.0)
-            + (5.0 if args.rc_enable else 0.0)
+            (11.0 if (args.ptr_enable or args.ema_enable or args.swa_enable) else 0.0)
+            + (15.5 if args.dyn_eval else 0.0)
+            + (7.5 if args.rc_enable else 0.0)
         )
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
         if rank == 0:
@@ -3846,6 +3887,7 @@ def _run_main():
                         cand_modes.append("ema")
                     if has_swa_acc:
                         cand_modes.append("swa")
+                        cand_modes.append("swa_half")
                     if has_ema_acc and has_swa_acc:
                         cand_modes.append("blend")
                     mode_scores = {}

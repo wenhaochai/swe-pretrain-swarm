@@ -2117,14 +2117,19 @@ def dyn_logits_from_h_static(
     # Fast fused 2TS path when eta_ultra == 0 (single Triton kernel per chunk on SM90, pure FP32 state & matmuls)
     if eta_u <= 0.0:
         use_triton_step = TK._use_triton(ref_t)
+        need_head_2ts = (eta_f + eta_s) > 0.0
         Wh0_c = Wh0.float().contiguous()
-        W_cur_f32 = Wh0_c.clone()
-        r0_1d = torch.linalg.vector_norm(Wh0_c, dim=-1).clamp(min=1e-10).contiguous()
-        r0_step_1d = r0_1d if abs(r0_pow - 1.0) < 1e-6 else r0_1d.pow(r0_pow).contiguous()
-        phi_1d = (head_fisher.contiguous() if head_fisher is not None else torch.ones(V, dtype=torch.float32, device=dev))
-        delta_f = torch.zeros_like(Wh0_c)
-        delta_s = torch.zeros_like(Wh0_c)
-        acc_g2 = torch.zeros(V, dtype=torch.float32, device=dev)
+        if need_head_2ts:
+            W_cur_f32 = Wh0_c.clone()
+            r0_1d = torch.linalg.vector_norm(Wh0_c, dim=-1).clamp(min=1e-10).contiguous()
+            r0_step_1d = r0_1d if abs(r0_pow - 1.0) < 1e-6 else r0_1d.pow(r0_pow).contiguous()
+            phi_1d = (head_fisher.contiguous() if head_fisher is not None else torch.ones(V, dtype=torch.float32, device=dev))
+            delta_f = torch.zeros_like(Wh0_c)
+            delta_s = torch.zeros_like(Wh0_c)
+            acc_g2 = torch.zeros(V, dtype=torch.float32, device=dev)
+        else:
+            W_cur_f32 = Wh0_c
+            r0_1d = r0_step_1d = phi_1d = delta_f = delta_s = acc_g2 = None
 
         if use_mlp:
             W_down0_c = W_down0.float().contiguous()
@@ -2159,10 +2164,11 @@ def dyn_logits_from_h_static(
                 break
 
             if has_rst:
-                delta_f.zero_()
-                delta_s.zero_()
-                acc_g2.zero_()
-                W_cur_f32.copy_(Wh0_c)
+                if need_head_2ts:
+                    delta_f.zero_()
+                    delta_s.zero_()
+                    acc_g2.zero_()
+                    W_cur_f32.copy_(Wh0_c)
                 if use_mlp:
                     wd_delta_f.zero_()
                     wd_delta_s.zero_()
