@@ -12,7 +12,7 @@ sys.path.append('/task')
 from nanotb import score
 
 
-def run(control, full, fixture, out, later_only=False, parallel_ref=None):
+def run(control, full, fixture, out, later_only=False, parallel_ref=None, upper_ref=None):
     code = out/'code'
     shutil.copytree(control, code, ignore=shutil.ignore_patterns('__pycache__'))
     p = code/'model.py'
@@ -21,7 +21,10 @@ def run(control, full, fixture, out, later_only=False, parallel_ref=None):
     forward = other[other.index('    def forward('):]
     old = "Block(d,h,c['inter']) for _ in range(c['layers'])"
     assert base.count(old) == 1
-    if parallel_ref is not None:
+    if upper_ref is not None:
+        base = (full/'model.py').read_text()
+        assert base.count(old)==1
+    if parallel_ref is not None or upper_ref is not None:
         old_input = '        x = x + (norm(branch) if POST_FFN_RMS else branch)'
         proj = 'self.qkv(norm(x,self.n1))'
         assert forward.count(old_input)==forward.count(proj)==1
@@ -42,6 +45,17 @@ def run(control, full, fixture, out, later_only=False, parallel_ref=None):
         s,t = [json.loads((fixture/f'{seed}-{i}'/'score.json').read_text()) for i in (0,1)]
         assert r['bytes_args']==s['bytes_args']==t['bytes_args']==58298 and r['causal']['ok'] and not r['offset_failures'] and not r['roundtrip_failures']
         baseline, partial, all_blocks = [v['bits_args']/v['bytes_args'] for v in (s,r,t)]
+        if upper_ref is not None:
+            d = upper_ref/str(seed)
+            for f in ('config.json','tokenizer.json'):
+                assert (ck/f).read_bytes()==(d/f).read_bytes()
+            u = json.loads((d/'train_stats.json').read_text())
+            assert all(u[k]==a[k] for k in ('steps','input_tokens','seed','parameters','swa_steps'))
+            prev = json.loads((d/'score.json').read_text())
+            assert prev['bytes_args']==r['bytes_args']
+            parent = prev['bits_args']/prev['bytes_args']
+            print(json.dumps(dict(seed=seed,parent=parent,combined=partial,all_serial=all_blocks,vs_parent=partial-parent,vs_all_serial=partial-all_blocks)),flush=True)
+            continue
         if parallel_ref is not None:
             refdir = parallel_ref/str(seed)
             for f in ('config.json','tokenizer.json'):
@@ -61,4 +75,5 @@ if __name__ == '__main__':
     g = p.add_mutually_exclusive_group()
     g.add_argument('--later-only',action='store_true')
     g.add_argument('--parallel-ref',type=Path,help='first-block serial reference run; use parallel branches in block 1')
+    g.add_argument('--upper-ref',type=Path,help='parallel-first result directory; switch upper blocks to FFN-first')
     run(**vars(p.parse_args()))
