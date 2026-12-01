@@ -111,5 +111,32 @@
         ]
       }
     ]
+  },
+  "short_prefix": {
+    "test": "short_prefix_check.py",
+    "seed": 0,
+    "shape": [
+      65,
+      64,
+      32768
+    ],
+    "tile": 64,
+    "old_changed": 1,
+    "old_max_delta": 0.0002880096435546875,
+    "fixed_max_delta": 0,
+    "prefixes": [
+      1,
+      2,
+      3,
+      7,
+      16,
+      31,
+      63,
+      64,
+      65
+    ],
+    "judge_predictions": 219,
+    "max_bits_delta": 0,
+    "scope": "Fixed hidden states on CPU; no GPU or BPB result"
   }
 }

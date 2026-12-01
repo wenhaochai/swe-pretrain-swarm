@@ -14,7 +14,7 @@ def blend_head(shallow,deep,weight,deep_fraction,tile=128):
         def project(h):
             part=h[ix];m=len(part)
             # A single-row tail can select a different BF16 projection kernel.
-            if n>tile and m<tile:part=torch.nn.functional.pad(part,(0,0,0,tile-m))
+            if m<tile:part=torch.nn.functional.pad(part,(0,0,0,tile-m))
             return (part@w.T)[:m].float().log_softmax(-1)
         a=project(shallow).add_(math.log1p(-deep_fraction))
         b=project(deep).add_(math.log(deep_fraction))
