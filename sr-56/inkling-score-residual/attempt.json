@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Not launched. Static scorer CPU parity, reset and logits timing only. No consistent speed gain. Builds-on: sr-56/inkling-residual-casts@253eccee."}

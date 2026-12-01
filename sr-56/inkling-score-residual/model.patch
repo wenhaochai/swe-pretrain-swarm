@@ -1,0 +1,35 @@
+--- a/model.py
++++ b/model.py
+@@ -568,12 +568,19 @@
+ 
+ 
+ # ---------------------------------------------------------------------------- Block AttnRes & Cross-Pass Message Gate
++from contextvars import ContextVar
++
++_SCORE_RESIDUAL_CASTS = ContextVar("score_residual_casts", default=False)
++
++
+ def _block_attn_res_impl(normed_blocks: list[torch.Tensor], partial: torch.Tensor, query: torch.Tensor, eps: float):
+     """`Inkling2LoopBlockAttentionResidual` without materializing `[N, K, D]` FP32 stacks on every sublayer.
+     `normed_blocks` holds already unweighted-RMSNormed completed block states (in bf16/f32)."""
+     p_norm = unweighted_rms_norm_f32(partial, eps)
+     D = p_norm.shape[-1]
+     scale = D ** -0.5
++    if _SCORE_RESIDUAL_CASTS.get() and not torch.is_grad_enabled():
++        normed_blocks = [s.float() for s in normed_blocks]
+     states = [*normed_blocks, p_norm]
+     if query.ndim == 1:
+         qf = query.float() * scale
+@@ -1122,7 +1129,11 @@
+         B, T = ids.shape
+         assert T <= self.context
+         cu, mx = doc_boundaries(ids)
+-        h = self.model.hidden(ids.flatten(), cu, mx, num_passes=self.num_passes)
++        marker = _SCORE_RESIDUAL_CASTS.set(True)
++        try:
++            h = self.model.hidden(ids.flatten(), cu, mx, num_passes=self.num_passes)
++        finally:
++            _SCORE_RESIDUAL_CASTS.reset(marker)
+         W = self.model.lm_head.weight.to(torch.bfloat16)
+         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
+         for i in range(0, B * T, 4096):
