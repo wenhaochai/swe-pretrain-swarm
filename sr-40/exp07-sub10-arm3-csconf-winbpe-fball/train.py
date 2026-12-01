@@ -129,7 +129,11 @@ def build_bpe_unmerge_tables(ctok: CopyTikTok):
     split_r = np.full(V, -1, dtype=np.int32)
     can_split = np.zeros(V, dtype=bool)
     ranks = ctok.mergeable_ranks
-    special_ids = set(ctok.special_tokens.values()) | {int(ctok.bos_id), int(ctok.eos_id)}
+    special_ids = (
+        set(ctok.special_tokens.values())
+        | set(getattr(ctok, "system_bodies", {}).values())
+        | {int(ctok.bos_id), int(ctok.eos_id)}
+    )
     for b_seq, tid in ranks.items():
         if tid in special_ids or len(b_seq) < 2 or tid >= V:
             continue
@@ -932,6 +936,7 @@ DEFAULT_MUON_SW_WD = 0.0
 DEFAULT_FBALL_FINAL_SCALE = 0.85
 DEFAULT_STOCH_LOOP_P = 0.0
 DEFAULT_SAND_SCOPE = "none"
+DEFAULT_MACRO_TOK = 0
 
 
 def _default_budget_from_json() -> float:
@@ -961,6 +966,7 @@ def parse_args():
 
     # Shared tokenizer / context / curriculum settings
     p.add_argument("--vocab", type=int, default=32768)
+    p.add_argument("--macro_tok", type=int, default=DEFAULT_MACRO_TOK, choices=[0, 1, 2], help="Train-only lossless scaffold-macro tokenizer level (0=off, 1=sys_body, 2=sys_body+bracketed)")
     p.add_argument("--sliding_window", type=int, default=1024)
     p.add_argument("--rel_extent", type=int, default=1024)
     p.add_argument("--seq_len", type=int, default=32768)
@@ -1711,11 +1717,13 @@ def main():
                 pat_str=ISO_HOMO_COPY_BPE_PAT,
                 exclude_src_set=excl_tok_set,
                 max_mb=args.fit_max_mb,
+                macro_tok=args.macro_tok,
             )
             ctok.save(tok_path)
             print(
                 f"[tok] fitted IsoHomoCopyTikTok vocab={ctok.vocab_size} bos={ctok.bos_id} "
-                f"eos={ctok.eos_id} in {time.perf_counter() - t_fit0:.2f}s",
+                f"eos={ctok.eos_id} macro_tok={args.macro_tok}(sys={len(ctok.system_bodies)},spec={len(ctok.special_tokens)}) "
+                f"in {time.perf_counter() - t_fit0:.2f}s",
                 flush=True,
             )
         if use_ddp:
