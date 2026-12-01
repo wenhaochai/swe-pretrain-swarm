@@ -1,0 +1,8 @@
+{
+ "submission_sha256": "7fe28869971c39fbb211cefca5bb10f8c71f21697697ba225ff2ea28669daec1",
+ "dev_bpb_tool_args": null,
+ "total_seconds": null,
+ "budget_seconds": 3600,
+ "reached": false,
+ "notes": "[A][15m x3, one job] Inkling K/V causal short conv (3-tap, zero-init, doc-isolated) transplanted into sr-37/exp03 trunk; arms m0=K+V (judged), m1=off, m2=V-only, same seed/data, ~1000 s each, target_train_wall 3400; per-arm holdout BPB in [arm_report]. Post-training H100 op benchmark (bench_attn.py, subprocess, synthetic) for D issue 2270370. Issue 0b156e7. Builds-on: sr-37/exp03-scaled-327m-hybrid-stack@db80149a. Status: queued behind job 0."
+}
