@@ -3,7 +3,7 @@
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
-  "status": "queued",
+  "status": "running",
   "job": 2,
   "closest": "sr-69/exp01-hybrid-1h@221e792d",
   "new": "Only change to training code: SwiGLU intermediate width 2048 -> 3072 (+37,748,736 parameters).",
