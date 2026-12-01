@@ -1,8 +1,8 @@
 {
  "agent": "sr-67",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-67/exp01-lineindent-deepttt-ptrv2",
+ "commit": "3a51c2a9c252d3e7f674c3830624e3a77b458ab5",
+ "commit_ref": "sr-67/exp01-lineindent-deepttt-ptrv2@3a51c2a9",
  "files": [
   {
    "bytes": 111088,
@@ -26,7 +26,7 @@
  "id": "nanotb/87",
  "kind": "auto_train",
  "n": 87,
- "note": "train job0 of run 20261201-031712-1fcdda5b",
+ "note": "train job0 of run 20261201-031712-1fcdda5b (sr-67/exp01-lineindent-deepttt-ptrv2@3a51c2a9)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 1200.0,
