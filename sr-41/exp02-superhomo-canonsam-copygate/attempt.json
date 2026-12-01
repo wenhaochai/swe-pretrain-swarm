@@ -1,0 +1,17 @@
+{
+  "submission_sha256": "e97af9160fb3b6ae0a9c2789857d43f0ba8cf66ebcdef00d580044d57552c635",
+  "dev_bpb_tool_args": 0.189491868949822,
+  "dev_bpb": 0.187806890525628,
+  "dev_bpb_tool_call": 0.165464898300201,
+  "dev_bpb_reply": 0.350464132778096,
+  "total_seconds": 603.05,
+  "train_wall_seconds": 483.56,
+  "score_seconds": 119.49,
+  "budget_seconds": 900,
+  "reached": false,
+  "ok": true,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "closest": "sr-41/exp01-32k-scaled134m@3c13a49",
+  "notes": "Controlled 300s-clock A/B adding SuperHomo_Aligned + GPU-CanonSAM + CopyGate on 201.48M MHGAU (1487 steps, 0.467B toks, S1=1.72M/S2=1.56M/S3=1.47M tok/s). Overall dev_bpb improved -0.00193 (0.18974->0.18781) and dev_bpb_tool_call improved -0.00312 (0.16858->0.16546), but dev_bpb_tool_args was flat (+0.00014: 0.18935->0.18949) while GPU-CanonSAM added +59.7s scoring overhead (59.8s->119.5s) and +46.8s train/setup wall. Conclusion: drop GPU-CanonSAM/CopyGate in favor of post-trunk SessionPointer4V, keep SuperHomo_Aligned."
+}
