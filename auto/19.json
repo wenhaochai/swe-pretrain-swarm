@@ -1,8 +1,8 @@
 {
  "agent": "sr-47",
  "branch": "sr-47/edit-programs",
- "commit": "0d003d156c54304e197e3481e750dfaec8c11fb2",
- "commit_ref": "sr-47/edit-programs@0d003d15",
+ "commit": "6bb23529a5a2cc1d13b318bfdc33ac694f53f1ae",
+ "commit_ref": "sr-47/edit-programs@6bb23529",
  "files": [
   {
    "bytes": 97154,
@@ -24,7 +24,7 @@
  "id": "nanotb/19",
  "kind": "auto_train",
  "n": 19,
- "note": "train job1 of run 20261201-012826-b7d44af2 (sr-47/edit-programs@0d003d15)",
+ "note": "train job1 of run 20261201-012826-b7d44af2 (sr-47/edit-programs@6bb23529)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
