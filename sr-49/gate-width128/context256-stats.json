@@ -1,0 +1,82 @@
+[
+  [
+    {
+      "batch_digest": "bd56bfd8cb81e4f472de0e19b587a9795956f364eadce31960a71dc16fdfd071",
+      "seed": 0,
+      "steps": 384,
+      "input_tokens": 98304,
+      "swa_steps": [
+        308,
+        331,
+        354,
+        377,
+        384
+      ],
+      "setup_s": 18.292764040001202,
+      "planned_loop_s": 581.7072359599988,
+      "clock_s": 228.1560819600163,
+      "trainer_elapsed_s": 246.69944078200206,
+      "parameters": 2002304,
+      "world": 1
+    },
+    {
+      "batch_digest": "bd56bfd8cb81e4f472de0e19b587a9795956f364eadce31960a71dc16fdfd071",
+      "seed": 0,
+      "steps": 384,
+      "input_tokens": 98304,
+      "swa_steps": [
+        308,
+        331,
+        354,
+        377,
+        384
+      ],
+      "setup_s": 24.117324031998578,
+      "planned_loop_s": 575.8826759680014,
+      "clock_s": 263.57091373200456,
+      "trainer_elapsed_s": 288.20078998199824,
+      "parameters": 2009472,
+      "world": 1
+    }
+  ],
+  [
+    {
+      "batch_digest": "dd1d215edf167294fa9089cb8cdbfe4d003858c4fb442941ede5f4fc7c89c2c1",
+      "seed": 1,
+      "steps": 384,
+      "input_tokens": 98304,
+      "swa_steps": [
+        308,
+        331,
+        354,
+        377,
+        384
+      ],
+      "setup_s": 17.199092014001508,
+      "planned_loop_s": 582.8009079859985,
+      "clock_s": 247.22947226201723,
+      "trainer_elapsed_s": 264.9912150429991,
+      "parameters": 2002304,
+      "world": 1
+    },
+    {
+      "batch_digest": "dd1d215edf167294fa9089cb8cdbfe4d003858c4fb442941ede5f4fc7c89c2c1",
+      "seed": 1,
+      "steps": 384,
+      "input_tokens": 98304,
+      "swa_steps": [
+        308,
+        331,
+        354,
+        377,
+        384
+      ],
+      "setup_s": 22.085437572997762,
+      "planned_loop_s": 577.9145624270022,
+      "clock_s": 351.6455807550301,
+      "trainer_elapsed_s": 374.10497998699793,
+      "parameters": 2009472,
+      "world": 1
+    }
+  ]
+]
