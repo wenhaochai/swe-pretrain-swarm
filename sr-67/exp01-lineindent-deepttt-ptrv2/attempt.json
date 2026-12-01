@@ -1,0 +1,16 @@
+{
+  "agent": "sr-67",
+  "job": 0,
+  "submission_sha256": "bacc6516e227485de4789a398b3489726b7f5a1f626397612f2969a1df09c07e",
+  "dev_bpb": 0.16438,
+  "dev_bpb_tool_args": 0.16502,
+  "dev_bpb_tool_call": 0.14413,
+  "dev_bpb_reply": 0.31177,
+  "dev_bpb_all": 0.32808,
+  "total_seconds": 898.51,
+  "train_wall_seconds": 801.46,
+  "score_seconds": 97.04,
+  "causal_max_diff": 3.8147e-06,
+  "ok": true,
+  "notes": "243M 12L Hybrid Copy-GAU+SwiGLU + LineIndent BPE + SessionPointer v2 + DeepCausalTTT (last_mlp_e4e4_c256) + rendercopy. Key finding: LineIndent collapsed bijective escape-conjugate pairs to n_bij_pairs=5 (hurting tool_args by ~+0.005 BPB vs iso_homo), while SessionPointer v2 gained -0.00866 BPB and last_mlp_e4e4_c256 gained -0.00037 BPB on top."
+}
