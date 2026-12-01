@@ -1,0 +1,12 @@
+{
+  "bytes": 12885,
+  "files": 5,
+  "submission_sha256": "a58e8bea29cf476aaf63300d5f0fe6f1bfc423503a7f0404f778eb9fe50ec876",
+  "group": "A",
+  "setup": "15m",
+  "status": "cpu-screen-not-submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "Issue f278e71: fit adjacent vs mixed forward contexts; Mikolov et al. (2013), Levy & Goldberg (2014), Gloeckle et al. (2024). Retain parent rank and keep exactly the same sampled starts. Only recipe/ is packed; no new H100 submission before job 0 finishes."
+}
