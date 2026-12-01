@@ -31,7 +31,7 @@ def main():
     assert hashlib.sha256(args.control.read_bytes()).hexdigest()=='0c697f6c52172117936a1d3fa28be598a75e3aa1b12a0680bd482a7ff8a29aad'
     ctrl=load('parallel',args.control);var=load('radius',HERE/'model.py');windows=load('train_data',HALF/'data.py').Windows;prior=json.loads((HERE.parent/'parallel-rotary/results.json').read_text());out=[]
     for seed in (409,571):
-        tok,conf,sizes,batches,a,b=fixture(seed,ctrl,var,windows);x=batches[0][0];radii=initial_radii(b,x)
+        tok,conf,sizes,batches,a,b=fixture(seed,ctrl,var,windows);x=batches[0][0][:,:1024];radii=initial_radii(b,x)
         ra,rb=[fit(m,batches,tok,conf) for m in (a,b)];ix=np.random.default_rng(317).integers(len(conf),size=(10000,len(conf)))
         with torch.no_grad():
             x=x[:,:100];z=b.hidden(x);edited=x.clone();edited[:,71:]=2;assert torch.equal(b.hidden(edited)[:,:71],z[:,:71]);assert torch.equal(b.hidden(x),z)
