@@ -38,3 +38,16 @@ Save the decoded raw train stdout **from a single seed/run** as text (not the ou
 `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_parent_ce.py` compares the exact loss expression from `sr-55/inkling-mix-pilot@7d6ed37` with the two pilot arms. Synthetic D32/V2048: at 31, 256, and 257 rows the pilot's one-hot and indexed arms matched exactly in scalar, dH and dW. Parent vs explicit dH also matched at these inputs. Parent vs explicit head-gradient differences were 0, 9, and **61,450 / 65,536** entries respectively (max abs 0, 4.77e-7, 6.01e-5). The parent differentiates each chunk's projection and accumulates head gradients; the pilot projects the assembled BF16 logit-gradient matrix once. Equal mathematical objectives are not equal finite-precision update rules.
 
 Two full-V128256/D32 MuonH trajectories from identical initialization, six identical real train windows, T258, single CPU rank, no adaptation. Parent/indexed first losses 12.229933/12.229934, sixth losses 12.201519/12.226034. All 337 final model tensors differed (max abs 0.02622). This is an **equality rejection**, not an estimate of generalization or an arm-specific speed result. The frozen GPU pilot remains valid for its narrower one-hot-vs-indexed explicit-kernel comparison, not as a loss-equivalent replacement for the sr-55 parent. No change to the archive.
+
+### Decompose the parent mismatch at the actual target-row count
+
+`check_parent_reduction.py` (same CPU command as above) captures the autograd gradient at every chunk's BF16 projection output in the pinned parent loss expression. Two synthetic seeds, 2047 targets = seven 256-row chunks + 255, reduced V2048/D32. Compare original parent dW against projections of either captured parent gradients or explicit gradients. Counts are changed entries out of 65,536 head weights.
+
+| Compared to parent dW | Seed 5309 | Seed 5310 |
+|---|---:|---:|
+| Explicit buffer, one projection (pilot) | 64,262 | 64,326 |
+| Parent buffer, one projection | 64,263 | 64,327 |
+| Parent buffer, reverse chunk order, FP32 sum of widened BF16 products | 0 | 0 |
+| Explicit buffer, same reverse chunk reduction | 172 | 91 |
+
+Chunk reduction explains most of the head-gradient discrepancy but fixing it alone does **not** recover parent parity. Even before the gradient projection the BF16 logit-gradient buffers differed at 54/47 entries, and dH differed at 2/3 entries across the two seeds; the largest dH difference was 2.98e-8. One seed had identical scalar loss despite different gradients. This isolates the issue at production **row count**, not production width or device. Related distinct parent-autograd cast-edge experiment: `sr-55/inkling-mix-pilot/tests/private_cast_edge.py`. No change to the one-hot/indexed GPU pilot.
