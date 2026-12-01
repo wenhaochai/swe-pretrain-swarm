@@ -1,8 +1,8 @@
 {
  "agent": "sr-53",
  "branch": "sr-53/guided-copy",
- "commit": "6474ed2577cdf2db83b28da1e567efbedf957397",
- "commit_ref": "sr-53/guided-copy@6474ed25",
+ "commit": "49d7888911389bbc5ffd23f4af57b9aa50bef8a3",
+ "commit_ref": "sr-53/guided-copy@49d78889",
  "files": [
   {
    "bytes": 87413,
@@ -21,7 +21,7 @@
  "id": "nanotb/35",
  "kind": "auto_train",
  "n": 35,
- "note": "train job0 of run 20261201-031539-7df8f979 (sr-53/guided-copy@6474ed25)",
+ "note": "train job0 of run 20261201-031539-7df8f979 (sr-53/guided-copy@49d78889)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
