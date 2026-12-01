@@ -166,8 +166,119 @@ def eval_gap_probe(
         "gap_synth_bpb": round(v_r1_syn - s_r1_syn, 6) if (v_r1_syn < 90.0 and s_r1_syn < 90.0) else 0.0,
         "gap_copy_bpb": round(v_r1_cpy - s_r1_cpy, 6) if (v_r1_cpy < 90.0 and s_r1_cpy < 90.0) else 0.0,
         "val_bytes": int(round(val_all[1] + val_all[3])),
+        "val_res1_bytes": int(round(val_r1[1] + val_r1[3])),
         "seen_bytes": int(round(seen_r1[1] + seen_r1[3])),
         "probe_s": round(time.perf_counter() - t0, 3),
+    }
+
+
+@torch.no_grad()
+def calibrate_static_logit_scale(
+    model,
+    ctok,
+    toks,
+    cats,
+    probe_windows,
+    rank: int,
+    world: int,
+    betas=(0.90, 0.92, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 0.995, 1.0, 1.005, 1.01, 1.02, 1.03, 1.04, 1.06),
+    min_gain_bpb: float = 5e-5,
+    min_val_bytes: int = 2048,
+) -> dict:
+    """Single-pass distributed OOS `<tool_args>` static inverse-temperature calibration (`logit_scale = 1/tau`).
+    Evaluated strictly on held-out unseen-repo `/data/train` windows (`sp in {0, 1}`), zero inference overhead.
+    """
+    t0 = time.perf_counter()
+    device = model.embed.weight.device
+    T = int(model.c["seq_len"])
+    rope = M.rope_tables(T, int(model.c.get("rope_dim", model.c["head_dim"] // 2)), model.c["rope_theta"], device)
+    eot_id = ctok.token_to_id("<|eot_id|>")
+    eos_id = int(ctok.eos_id)
+    pb_lens = ctok.pb_lens
+    V = int(ctok.vocab_size)
+    W_src = model.effective_head_weight()[:V] if hasattr(model, "effective_head_weight") else model.lm_head.weight[:V]
+
+    beta_list = [float(b) for b in betas]
+    if 1.0 not in beta_list:
+        beta_list.append(1.0)
+        beta_list.sort()
+    idx_one = beta_list.index(1.0)
+    nb = len(beta_list)
+    beta_t = torch.tensor(beta_list, dtype=torch.float32, device=device)
+
+    was_train = model.training
+    model.eval()
+    val_wins = [w for w in probe_windows if int(w[4]) in (0, 1)]
+    my_wins = val_wins[rank::world]
+    # 2 splits (`0=val_other, 1=val_res1`) x `(nb NLL sums + 1 byte count)`
+    acc = np.zeros((2, nb + 1), dtype=np.float64)
+
+    for _, w_lo, w_hi, score_from, sp in my_wins:
+        ids_np = np.asarray(toks[w_lo:w_hi], dtype=np.int64)
+        cats_np = np.asarray(cats[w_lo:w_hi], dtype=np.uint8)
+        sub_c = cats_np[score_from:]
+        arg_mask = (sub_c == 6) | (sub_c == 7)
+        if not np.any(arg_mask):
+            continue
+        q_pos_np = np.flatnonzero(arg_mask) + (score_from - 1)
+        ids = torch.from_numpy(ids_np).to(device)
+        cu, _, pos, dk = M.doc_boundaries_and_pos(ids[None], eos_id)
+        sl = (~dk) | (ids == eot_id) if (eot_id is not None and eot_id >= 0) else (~dk)
+        log_p = torch.log1p(pos.float() * (1.0 / 16.0))
+        h = model.hidden(ids, rope[0][pos], rope[1][pos], dk, cu, len(ids), log_pos=log_p, sink_local=sl)
+        q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+        tgt = ids.index_select(0, q_ix + 1)
+        W_dt = W_src.to(h.dtype)
+        nll_sums = np.zeros(nb, dtype=np.float64)
+        for c0 in range(0, len(q_ix), 256):
+            qc = q_ix[c0 : c0 + 256]
+            tc = tgt[c0 : c0 + 256]
+            logits = (h.index_select(0, qc) @ W_dt.t()).float()
+            tgt_l = logits.gather(1, tc[:, None])[:, 0]
+            for b_i, b_val in enumerate(beta_list):
+                scaled = logits if b_val == 1.0 else (logits * b_val)
+                lse = torch.logsumexp(scaled, dim=-1)
+                nll_sums[b_i] += float((lse - (tgt_l * b_val)).sum().item())
+        acc[int(sp), :nb] += nll_sums
+        acc[int(sp), nb] += float(pb_lens[ids_np[q_pos_np + 1]].sum())
+
+    if was_train:
+        model.train()
+    stats = torch.from_numpy(acc.reshape(-1)).to(device=device, dtype=torch.float64)
+    if world > 1 and dist.is_initialized():
+        dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+    g = stats.cpu().numpy().reshape(2, nb + 1)
+    row = g[1] if g[1, nb] >= float(min_val_bytes) else (g[0] + g[1])
+    tot_b = float(row[nb])
+    ln2 = math.log(2.0)
+    if tot_b < float(min_val_bytes):
+        return {
+            "enabled": True,
+            "applied": False,
+            "logit_scale": 1.0,
+            "tau": 1.0,
+            "base_bpb": None,
+            "best_bpb": None,
+            "delta_bpb": 0.0,
+            "val_bytes": int(round(tot_b)),
+            "cal_s": round(time.perf_counter() - t0, 3),
+        }
+    bpbs = (row[:nb] / ln2) / tot_b
+    base_bpb = float(bpbs[idx_one])
+    best_idx = int(np.argmin(bpbs))
+    best_bpb = float(bpbs[best_idx])
+    applied = bool((base_bpb - best_bpb) >= float(min_gain_bpb) and best_idx != idx_one)
+    chosen_scale = float(beta_list[best_idx]) if applied else 1.0
+    return {
+        "enabled": True,
+        "applied": applied,
+        "logit_scale": chosen_scale,
+        "tau": round(1.0 / chosen_scale, 6),
+        "base_bpb": round(base_bpb, 6),
+        "best_bpb": round(best_bpb if applied else base_bpb, 6),
+        "delta_bpb": round((best_bpb - base_bpb) if applied else 0.0, 6),
+        "val_bytes": int(round(tot_b)),
+        "cal_s": round(time.perf_counter() - t0, 3),
     }
 
 

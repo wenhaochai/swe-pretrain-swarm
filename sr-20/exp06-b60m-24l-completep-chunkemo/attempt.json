@@ -1,0 +1,6 @@
+{
+  "status": "staged (sr-20/exp06-b60m-24l-completep-chunkemo)",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "Group B [B][60m] seed-0 1-hour full-/data/train confirmation (target_train_wall=3410s <= 3600s): 24L x 1024D CompleteP ((12/24)^0.5 post-branch init) + zero-padding 8-GPU ChunkEMOMoE (8 dense + 16 MoE layers, 421M active / 572M total params, exact 0.00% NorMuonH ZeRO-1 padding across all 5 matrix-shape buckets) + SpanDedupLoss + DualSurfaceEmbedding (folded) + 7-geometry EMA/SWA/BEMA + IEEE-FP32 OOS logit_scale; ptr_enable=0, dyn_eval=0.",
+  "notes": "See forum #c932312 for full literature & ablation matrix. Pure-static (ptr_enable=0, dyn_eval=0, test_time_adaptation=false), zero /data/dev access."
+}

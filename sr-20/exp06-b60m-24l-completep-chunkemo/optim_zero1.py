@@ -733,17 +733,47 @@ class ShardedSplitMuonH:
 
     @torch.no_grad()
     def sync_fp32_to_model(self, use_ema: bool = False, avg_mode: str = None, reproject_sphere: bool = False):
-        """Gathers sharded FP32 master trunk, VE, `lm_head`, and returns gathered per-row Fisher `row_nu` (`[V]`)."""
+        """Gathers sharded FP32 master trunk, VE, `lm_head`, and returns gathered per-row Fisher `row_nu` (`[V]`).
+        Supports `avg_mode` in `{"raw", "ema", "ema_chord", "ema_sphere", "swa", "swa_chord", "swa_sphere", "swa_ts_hc", "bema_sphere"}`.
+        """
         use_dist = dist.is_initialized() and self.world > 1
-        mode = avg_mode if avg_mode is not None else ("ema" if use_ema else "raw")
-        if mode == "ema" and getattr(self, "_ema_steps", 0) > 0 and self._ema_P_sh is not None:
+        req = avg_mode if avg_mode is not None else ("ema_chord" if use_ema else "raw")
+        if req == "ema":
+            req = "ema_sphere" if reproject_sphere else "ema_chord"
+        elif req == "swa":
+            req = "swa_sphere" if reproject_sphere else "swa_chord"
+
+        if getattr(self, "_raw_adam_backup", None) is None:
+            self._raw_adam_backup = [p.detach().float().clone() for p in self.adam_params]
+
+        has_ema = getattr(self, "_ema_steps", 0) > 0 and self._ema_P_sh is not None
+        has_swa = getattr(self, "_swa_steps", 0) > 0 and self._swa_P_sh is not None
+
+        reproj_muon = False
+        reproj_head = False
+        bema_alpha = 0.0
+        if req in ("ema_chord", "ema_sphere") and has_ema:
             p_src_map = self._ema_P_sh
             h_src = self._ema_head_sh
             adam_src = self._ema_adam
-        elif mode == "swa" and getattr(self, "_swa_steps", 0) > 0 and self._swa_P_sh is not None:
+            reproj_muon = (req == "ema_sphere")
+            reproj_head = (req == "ema_sphere")
+            mode = req
+        elif req in ("swa_chord", "swa_sphere", "swa_ts_hc") and has_swa:
             p_src_map = self._swa_P_sh
             h_src = self._swa_head_sh
             adam_src = self._swa_adam
+            reproj_muon = req in ("swa_sphere", "swa_ts_hc")
+            reproj_head = (req == "swa_sphere")
+            mode = req
+        elif req == "bema_sphere" and has_swa:
+            p_src_map = self._swa_P_sh
+            h_src = self._swa_head_sh
+            adam_src = self._swa_adam
+            reproj_muon = True
+            reproj_head = True
+            bema_alpha = 0.25
+            mode = req
         else:
             mode = "raw"
             p_src_map = self.P_sh
@@ -751,22 +781,29 @@ class ShardedSplitMuonH:
             adam_src = None
 
         if adam_src is not None:
-            if getattr(self, "_raw_adam_backup", None) is None:
-                self._raw_adam_backup = [p.detach().clone() for p in self.adam_params]
-            for ap, p in zip(adam_src, self.adam_params):
-                p.copy_(ap.to(p.dtype))
-        elif getattr(self, "_raw_adam_backup", None) is not None:
+            if bema_alpha > 0.0:
+                w_swa = 1.0 - bema_alpha
+                for ap, rp, p in zip(adam_src, self._raw_adam_backup, self.adam_params):
+                    p.copy_((w_swa * ap + bema_alpha * rp).to(p.dtype))
+            else:
+                for ap, p in zip(adam_src, self.adam_params):
+                    p.copy_(ap.to(p.dtype))
+        else:
             for rp, p in zip(self._raw_adam_backup, self.adam_params):
                 p.copy_(rp.to(p.dtype))
 
         for key, idx in self.groups.items():
             cnt = len(idx)
             src_sh = p_src_map[key]
-            if reproject_sphere and mode != "raw":
+            if bema_alpha > 0.0:
+                src_sh = (1.0 - bema_alpha) * src_sh + bema_alpha * self.P_sh[key]
+            if reproj_muon and mode != "raw":
                 raw_sh = self.P_sh[key]
                 r_norm = raw_sh.norm(dim=(-2, -1), keepdim=True)
                 s_norm = src_sh.norm(dim=(-2, -1), keepdim=True).clamp(min=1e-12)
                 src_sh = (src_sh * (r_norm / s_norm)).contiguous()
+            else:
+                src_sh = src_sh.contiguous()
             if use_dist:
                 tot = len(self.padded_idx[key])
                 d_out, d_in = key
@@ -781,10 +818,14 @@ class ShardedSplitMuonH:
 
         V, D = self.head_vocab, self.head.shape[1]
         h_sh_eff = h_src
-        if reproject_sphere and mode != "raw":
+        if bema_alpha > 0.0:
+            h_sh_eff = (1.0 - bema_alpha) * h_src + bema_alpha * self.head_sh
+        if reproj_head and mode != "raw":
             r_hn = self.head_sh.norm(dim=-1, keepdim=True)
-            s_hn = h_src.norm(dim=-1, keepdim=True).clamp(min=1e-12)
-            h_sh_eff = (h_src * (r_hn / s_hn)).contiguous()
+            s_hn = h_sh_eff.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+            h_sh_eff = (h_sh_eff * (r_hn / s_hn)).contiguous()
+        else:
+            h_sh_eff = h_sh_eff.contiguous()
         if use_dist:
             full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
             dist.all_gather_into_tensor(full_head, h_sh_eff)
@@ -816,6 +857,7 @@ class ShardedSplitMuonH:
         moe_bias_lr: float = 0.0,
     ):
         self.t += 1
+        self._raw_adam_backup = None
         stats = {}
         dev = self.dev
         use_dist = dist.is_initialized() and self.world > 1
