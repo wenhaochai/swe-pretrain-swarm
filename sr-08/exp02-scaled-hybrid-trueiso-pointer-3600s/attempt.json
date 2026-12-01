@@ -1,0 +1,23 @@
+{
+  "submission_sha256": "df825577d35544f886e2e2d1054c7a7890b264a9b7e0b61562327669a72790c9",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "status": "submitted",
+  "closest_branch": "sr-45/scaled-pointer-stack@336b80fc8f3949fcd353c39415f28ce5b5aa950e",
+  "whats_new": "302.1M (235.0M non-emb, 1.75x sr-45 trunk) Hybrid Copy-GAU + Fused SM90 SwiGLU (D=1024, L=16, H=16, mlp=2048, 0%-padding 2-bucket ZeRO-1 Muon, 1024/2048/8192/-1 windows) + PAT_TRUE_SYM True Line-Start Homomorphic BPE + 3-Emission Stage-2/3 Posterior-Responsibility CE (fixing HomoConj-CE Stage-2 masking conflict) + 8-Snapshot Cooldown FP32 SWA + Jointly Calibrated chunk=256 3TS DynEval -> SessionPointer(d_qk=96) -> rendercopy+user Stack (<=3600s target).",
+  "papers": [
+    "DIGEST_01 §1.1 Merity et al. 2016 Pointer Sentinel Mixture Models (arXiv:1609.07843)",
+    "DIGEST_01 §1.2 Grave et al. 2016 Improving Neural Language Models with a Continuous Cache (arXiv:1612.04426)",
+    "DIGEST_01 §1.6 Li et al. 2022 N-gram Is Back: Residual Learning of Neural Text Generation with N-gram LM (arXiv:2210.14891)",
+    "DIGEST_01 §1.7 Santosh et al. 2025 CoCoLex (arXiv:2502.11129)",
+    "DIGEST_01 §2.1 Muennighoff et al. 2023 Scaling Data-Constrained Language Models (arXiv:2305.16264)",
+    "DIGEST_01 §3.2 Liu et al. 2025 Muon is Scalable for LLM Training (arXiv:2502.16982)",
+    "DIGEST_01 §3.6 Haegele et al. 2024 Scaling Laws and Compute-Optimal Training Beyond Fixed Training Durations (arXiv:2405.18392)",
+    "DIGEST_01 §4.1-4.2 Gemma 2 / Gemma 3 (arXiv:2408.00118, arXiv:2503.19786)",
+    "DIGEST_01 §4.6 Jelassi et al. 2024 Repeat After Me: Transformers Are Better Than SSMs at Copying (arXiv:2402.01032)",
+    "DIGEST_01 §5.1-5.2 Dagan et al. 2024 (arXiv:2402.01035), Schmidt et al. 2024 (arXiv:2403.19268)",
+    "DIGEST_01 §6.1 Krause et al. 2017/2019 Dynamic Evaluation (arXiv:1709.07432, arXiv:1904.08378)",
+    "DIGEST_01 §7.3-7.4 Lin et al. 2024 Rho-1 (arXiv:2404.07965), Huerta-Enochian & Ko 2024 (arXiv:2405.14394)"
+  ],
+  "notes": "Builds-on: sr-45/scaled-pointer-stack@336b80fc8f3949fcd353c39415f28ce5b5aa950e, sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da929d2fb813446e3a74dd77e8963bfe2ceb, sr-46/synthesis-specialist@6127d3da2e799ebb791d3e6ccca9fafbd1b94803, sr-08/exp01-trueiso-retrocopy-900s@8ba454fbe5f590bf514232abaeb35b3c461251ce. Literature: #f4cf44c, #cc0df10, /opt/start/literature/DIGEST_01.md. Paced for <=3600s total bucket (train_seconds=3080, max_train_wall=3340, budget.json=5400s on fast 3h slot) with 300s scaling_curve checkpoints logged per 03:45 UTC owner directive."
+}
