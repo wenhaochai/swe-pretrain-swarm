@@ -293,7 +293,15 @@ class ShardedInklingMuonH:
             del send_f32, recv_f32
 
     @torch.no_grad()
-    def step(self, lr_muon: float, lr_adam: float, head_works=None, lr_head: float = None, ce_ws=None):
+    def step(
+        self,
+        lr_muon: float,
+        lr_adam: float,
+        head_works=None,
+        lr_head: float = None,
+        ce_ws=None,
+        wd_emb_scale: float = 1.0,
+    ):
         """Executes 1 owner-sharded ZeRO-1 step across MuonH + sharded lm_head AdamH + AdamW."""
         self.t += 1
         if lr_head is None:
@@ -334,6 +342,9 @@ class ShardedInklingMuonH:
         g_head_sq = self.g_head_sh[:self.head_n_local].float().square().sum().double()
         if self.use_ddp:
             dist.all_reduce(g_head_sq, op=dist.ReduceOp.SUM)
+        if not bool(torch.isfinite(g_head_sq).item()):
+            self.g_head_sh.zero_()
+            g_head_sq.zero_()
         gnorm_head = g_head_sq.clamp(min=0.0).sqrt().float()
         clip_h = torch.clamp(self.mgn / gnorm_head.clamp(min=1e-12), max=1.0)
         stats["gnorm_head"] = gnorm_head
@@ -370,6 +381,9 @@ class ShardedInklingMuonH:
         if muon_g_work is not None:
             muon_g_work.wait()
         gnorm_muon = torch.linalg.vector_norm(self._muon_flat_g)
+        if not bool(torch.isfinite(gnorm_muon).item()):
+            self._muon_flat_g.zero_()
+            gnorm_muon = torch.zeros_like(gnorm_muon)
         clip_m = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
         stats["gnorm_muon"] = gnorm_muon
         self._muon_flat_g.mul_(clip_m)
@@ -416,6 +430,9 @@ class ShardedInklingMuonH:
         if adam_g_work is not None:
             adam_g_work.wait()
         gnorm_adam = torch.linalg.vector_norm(self._adam_flat_g)
+        if not bool(torch.isfinite(gnorm_adam).item()):
+            self._adam_flat_g.zero_()
+            gnorm_adam = torch.zeros_like(gnorm_adam)
         clip_a = torch.clamp(self.mgn / gnorm_adam.clamp(min=1e-12), max=1.0)
         stats["gnorm_adam"] = gnorm_adam
         self._adam_flat_g.mul_(clip_a)
@@ -428,6 +445,7 @@ class ShardedInklingMuonH:
             else:
                 p.grad.copy_(self._adam_flat_g[off_a:off_a + n].view_as(p).to(p.dtype))
             off_a += n
+        self.adam.param_groups[0]["weight_decay"] = self.wd_emb * max(0.0, float(wd_emb_scale))
         for grp in self.adam.param_groups:
             grp["lr"] = lr_adam
         self.adam.step()

@@ -129,6 +129,15 @@ class CopyTikTok:
     def encode(self, text: str) -> list:
         return self._enc.encode(text, allowed_special="all")
 
+    def encode_native(self, text: str):
+        enc_np = getattr(self._enc, "encode_to_numpy", None)
+        if enc_np is not None:
+            try:
+                return enc_np(text, allowed_special="all")
+            except UnicodeEncodeError:
+                pass
+        return self._enc.encode(text, allowed_special="all")
+
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
         return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
 
@@ -648,6 +657,18 @@ class SourceDecoder:
         for i, b in spec_b.items():
             pb[i] = b
         self.pb = pb
+        self._packed_pa = None
+        self._packed_pc = None
+        self._packed_table = None
+        try:
+            import pyarrow as pa
+            import pyarrow.compute as pc
+
+            self._packed_pa = pa
+            self._packed_pc = pc
+            self._packed_table = pa.array(pb, type=pa.large_binary())
+        except Exception:
+            self._packed_table = None
         self.bos_id = spec_s.get("<|begin_of_text|>", BOS_FALLBACK)
         self.eos_id = spec_s.get("<|end_of_text|>", EOS_FALLBACK)
         self.eot_id = spec_s.get("<|eot_id|>", None)
@@ -660,6 +681,14 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
+        if self._packed_table is not None:
+            pa = self._packed_pa
+            idx = np.ascontiguousarray(toks[lo:hi], dtype=np.uint32)
+            keys = pa.Array.from_buffers(pa.uint32(), len(idx), [None, pa.py_buffer(idx)])
+            vals = self._packed_pc.take(self._packed_table, keys, boundscheck=True)
+            _, obuf, dbuf = vals.buffers()
+            end = int(np.frombuffer(obuf, dtype=np.int64, count=len(idx) + 1)[-1])
+            return str(memoryview(dbuf)[:end], "utf-8", "replace"), has_bos, has_eos
         pb = self.pb
         raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
@@ -897,10 +926,18 @@ def retokenize_corpus_parallel(
         else:
             cal_n = min(n_total, 24)
             cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
             tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+
+            def _cal_one(ii):
+                s_c, _, _ = src_dec.decode_body(src_toks, int(src_offs[ii, 0]), int(src_offs[ii, 1]))
+                ctok.encode_native(s_c)
+                return len(s_c.encode("utf-8"))
+
+            if threads_per_rank > 1 and cal_n > 1:
+                with ThreadPoolExecutor(max_workers=threads_per_rank) as ex_cal:
+                    cal_bytes = int(sum(ex_cal.map(_cal_one, cal_idx)))
+            else:
+                cal_bytes = int(sum(_cal_one(ii) for ii in cal_idx))
             tc = max(1e-3, time.perf_counter() - tc0)
             cal_mb_s = (cal_bytes / 1e6) / tc
             est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
@@ -931,35 +968,44 @@ def retokenize_corpus_parallel(
     shard_path = os.path.join(tmp_dir, f"shard_{rank}.u16")
     my_lens = []
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
-    bs_enc = 64
+    bs_enc = 96
+
+    def _retok_doc(idx_val):
+        idx = int(idx_val)
+        s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
+        ids = ctok.encode_native(s)
+        m_ids = len(ids)
+        n_i = m_ids + int(hb) + int(he)
+        arr = np.empty(n_i, dtype=np.uint16)
+        pos = 0
+        if hb:
+            arr[0] = bos_id
+            pos = 1
+        if m_ids > 0:
+            arr[pos:pos + m_ids] = ids
+            pos += m_ids
+        if he:
+            arr[pos] = eos_id
+        return arr
 
     with open(shard_path, "wb") as f_sh:
-        for i0 in range(0, len(my_docs), bs_enc):
-            batch_idx = my_docs[i0:i0 + bs_enc]
-            texts = []
-            flags = []
-            for idx in batch_idx:
-                s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
-                texts.append(s)
-                flags.append((hb, he))
-            enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
-            parts = []
-            for ids, (hb, he) in zip(enc_list, flags):
-                n_i = len(ids) + int(hb) + int(he)
-                arr = np.empty(n_i, dtype=np.uint16)
-                pos = 0
-                if hb:
-                    arr[0] = bos_id
-                    pos = 1
-                if ids:
-                    arr[pos:pos + len(ids)] = ids
-                    pos += len(ids)
-                if he:
-                    arr[pos] = eos_id
-                parts.append(arr)
-                my_lens.append(n_i)
-            if parts:
-                f_sh.write(np.concatenate(parts).tobytes())
+        if threads_per_rank > 1 and len(my_docs) > 1:
+            with ThreadPoolExecutor(max_workers=threads_per_rank) as ex:
+                for i0 in range(0, len(my_docs), bs_enc):
+                    batch_idx = my_docs[i0:i0 + bs_enc]
+                    parts = list(ex.map(_retok_doc, batch_idx))
+                    if parts:
+                        for arr in parts:
+                            my_lens.append(int(len(arr)))
+                        f_sh.write(np.concatenate(parts).tobytes())
+        else:
+            for i0 in range(0, len(my_docs), bs_enc):
+                batch_idx = my_docs[i0:i0 + bs_enc]
+                parts = [_retok_doc(idx) for idx in batch_idx]
+                if parts:
+                    for arr in parts:
+                        my_lens.append(int(len(arr)))
+                    f_sh.write(np.concatenate(parts).tobytes())
 
     if use_ddp:
         all_lens = [None] * world
