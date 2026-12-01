@@ -1,0 +1,67 @@
+--- a/train.py
++++ b/train.py
+@@ -57,6 +57,7 @@
+ import copy_ppm as CP
+ import pointer as PTR
+ import model as M
++from stage_waits import StageWaits
+ import optim_zero1 as OZ
+ 
+ warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
+@@ -1755,6 +1756,7 @@
+         for s_i in range(self.RING_DEPTH):
+             self.free_q.put(s_i)
+         self.q = queue.Queue(maxsize=self.RING_DEPTH)
++        self._ready_get = self.q.get
+         self._in_flight_slot = None
+         self._stop_evt = threading.Event()
+         self._started = False
+@@ -1895,7 +1897,7 @@
+                 prev_sl["evt"].synchronize()
+             self.free_q.put(prev_idx)
+ 
+-        item = self.q.get()
++        item = self._ready_get()
+         if isinstance(item, BaseException):
+             raise item
+         slot_idx, cu_len, mx = item
+@@ -4072,6 +4074,8 @@
+                     start_ep=0, start_frac=0.0, bos_align=bool(args.bos_align),
+                 )
+                 first_batch = loader_m.next(device)
++                waits = StageWaits(rank)
++                waits.start(loader_m, cur_stage_idx)
+ 
+                 if rank == 0:
+                     n_params = sum(p.numel() for p in model.parameters())
+@@ -4274,6 +4278,7 @@
+                                 "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
+                                 "handoff": (int(ep_next), round(float(frac_next), 4)),
+                             })
++                            waits.finish()
+                             loader_m.stop()
+                             cur_stage_idx += 1
+                             cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
+@@ -4285,12 +4290,14 @@
+                                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache_m, pack_fn_m,
+                                 start_ep=ep_next, start_frac=frac_next, bos_align=bool(args.bos_align),
+                             )
++                            waits.start(loader_m, cur_stage_idx)
+                             if rank == 0:
+                                 print(
+                                     f"[{tag} stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
+                                     f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
+                                     flush=True,
+                                 )
++                waits.finish()
+             finally:
+                 if loader_m is not None:
+                     loader_m.stop()
+@@ -4303,6 +4310,7 @@
+                 peak_gb = 0.0
+             t_train_done = float(time.perf_counter() - t_loop0) if rank == 0 else elapsed_s
+ 
++            print("[member-stage-ready] " + json.dumps({"member": tag, "rows": waits.rows}), flush=True)
+             del ce_ws
+             if mtp_ws is not None:
+                 del mtp_ws

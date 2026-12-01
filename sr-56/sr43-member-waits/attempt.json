@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; CPU-tested per-member instrumentation only",
+  "notes": "Builds-on: sr-43/exp04@3e6d20e3 (auto/161) and sr-56/sr26-stage-waits@9172d8a3. #534b993. No measured production wait or improvement. Frozen fasttag archive unchanged."
+}
