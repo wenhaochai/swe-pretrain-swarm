@@ -18,13 +18,14 @@ from nanotb.bpb import plan
 from nanotb.score import assistant_spans, tool_call_spans, tool_args_spans, model_output_mask, span_bytes
 
 
-def main(first,second,root,start,count):
+def main(first,second,root,start,count,picks=None):
     assert (first/'custom_tok.json').read_bytes()==(second/'custom_tok.json').read_bytes()
     torch.set_num_threads(2); a,b=[model.load(p,torch.device('cpu')) for p in (first,second)]
     assert a.bos_id is None and b.bos_id is None and a.context==b.context
     a.pointer=b.pointer=None; tagger=ToolArgsTokenTagger(a.tok); stats=np.zeros((3,3)); den=np.zeros(2)
     with gzip.open(root/'train/sessions.jsonl.gz','rt') as f:
-        for line in itertools.islice(f,start,start+count):
+        for i,line in enumerate(itertools.islice(f,max(picks)+1 if picks else start+count)):
+            if (i not in picks if picks else i<start): continue
             text=json.loads(line)['text']; ids=np.asarray(a.tokenize(text)); off=np.asarray(a.token_offsets(text))
             spans=assistant_spans(text); calls=tool_call_spans(text,spans); args=tool_args_spans(text,calls)
             judge=np.logical_and.reduce([model_output_mask(text,off,s) for s in (spans,calls,args)])
@@ -42,4 +43,4 @@ def main(first,second,root,start,count):
         v=stats[rows,1:].sum(0)/d; print(label,'raw,EMA',v.tolist(),'gain',v[0]-v[1])
 
 
-if __name__=='__main__': main(*map(Path,sys.argv[1:4]),*map(int,sys.argv[4:]))
+if __name__=='__main__': main(*map(Path,sys.argv[1:4]),*map(int,sys.argv[4:6]),set(map(int,sys.argv[6:])) or None)
