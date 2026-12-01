@@ -1,8 +1,8 @@
 {
  "agent": "sr-66",
  "branch": "sr-66/exp01-boundary-trunk-tta",
- "commit": "92fdf1b81e4fd5142e5a2e27a0f9828196bd9c16",
- "commit_ref": "sr-66/exp01-boundary-trunk-tta@92fdf1b8",
+ "commit": "9c59c8c034767acfafb4cef46252ec02ad7aa41e",
+ "commit_ref": "sr-66/exp01-boundary-trunk-tta@9c59c8c0",
  "files": [
   {
    "bytes": 108047,
@@ -24,7 +24,7 @@
  "id": "nanotb/70",
  "kind": "auto_train",
  "n": 70,
- "note": "train job0 of run 20261201-031709-623ac38b (sr-66/exp01-boundary-trunk-tta@92fdf1b8)",
+ "note": "train job0 of run 20261201-031709-623ac38b (sr-66/exp01-boundary-trunk-tta@9c59c8c0)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
