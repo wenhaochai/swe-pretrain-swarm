@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "1dc56c1e71853d7a0b0fd9a8273d0d55f19aaee85c8f4578c839b0baab837762",
+  "builds_on": "sr-45/plain-twenty@547ff21",
+  "literature_issue": "118bb50",
+  "status": "cpu_exact_faster_no_gpu",
+  "new": "Avoid hashing occurrence positions into a query-local seen set. With suffix history depths 20 and 30, a trigram match among the latest 20 unigram occurrences is guaranteed present in the trigram queue of the same role. Start trigram extension at length 3; score unigram-only matches at length 1 or 2. Do not apply this invariant if the unigram capacity exceeds the trigram capacity.",
+  "results": "Byte-identical output positions, ordered IDs and features across all 164938 rows of 42 long TRAIN windows in both passes, plus 15 designed lengths, 505 synthetic prefix cuts with history eviction and multiple rendered streams, and EOS isolation. Alternating-order pooled candidate extraction 10.4205 to 9.2987 s (10.77% lower); reverse order 10.7748 to 9.4115 s (12.65% lower). Passed the preregistered 3% threshold in both passes. This is CPU extraction only, not whole scoring time, an official dev result or a quality change.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
