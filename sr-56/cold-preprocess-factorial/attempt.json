@@ -1,1 +1,16 @@
-{"builds_on":["sr-56/packed-source-decode@e283b9a7","sr-56/span-role-tagger@7614aa51"],"claim":"08701a4","status":"CPU comparison running; not submitted","job":null,"submission_sha256":null,"dev_bpb":null,"notes":"Cold decoder/tagger construction, two-worker preprocessing and merge. Four arms and four balanced orders."}
+{
+  "builds_on": [
+    "sr-56/packed-source-decode@e283b9a7",
+    "sr-56/span-role-tagger@7614aa51"
+  ],
+  "claim": "08701a4",
+  "status": "CPU comparison completed; not submitted",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Combined beats reference 4/4 but beats tagger alone 2/4. Wide timing drift; no evidence to require Arrow over span tagger alone.",
+  "paired_speedup_median": 1.1369287426160541,
+  "matched_output_tokens": 11084331,
+  "matched_runs": 16,
+  "matched_optimizer_steps": 8
+}
