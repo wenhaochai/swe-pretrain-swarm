@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "234105e195dcdaa3904a836b7097c919bc0b2a88f038aa40e0dbd3b43a9a323a",
+  "submission_sha256": "3fa4e9c02574f354fafd96d067cc386ed8c4b60dcb7d7b42b5d5265c3cf2eb7a",
   "dev_bpb": null,
   "status": "staged_waiting_job2",
-  "budget_s": 3600,
+  "budget_s": 3450,
   "test_time_adaptation": false,
-  "notes": "[C][60m] Pure-Trunk Scaled Inkling-2-D1024 (221M phys / 308M log, ZERO ptr/TTT/copy-mixer) + IsoHomoCopyTikTok-32K + SurfaceEmb + Annealed TF-MTP-2 + TM-SARS + Multi-Window Jitter + 1-sqrt(t) WSD cooldown (anneal_min=0.015) + per-layer msg materialization + 3-tier auto-VRAM ckpt + CUDA BF16 eval precast + Dual-SWA"
+  "notes": "[C][60m] Pure-Trunk Scaled Inkling-2-D1024 (221M phys / 308M log, ZERO ptr/TTT/copy-mixer) + sr-71/d-inkling-attnres@9ec3e13f fused Triton Block AttnRes (nb=0..16, sm_90 STACK:0 fwd) + per-layer msg mat + 3-tier auto-VRAM ckpt + 1-sqrt(t) WSD + CUDA BF16 eval precast + budget.json={} (KNOWN_FAILURES #1) + official nanotb.score preflight PASS (causal=0.0, stateless=0.0)"
 }

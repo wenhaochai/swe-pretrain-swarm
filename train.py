@@ -388,7 +388,7 @@ def _default_budget_from_json() -> float:
                 return float(d["seconds"])
         except Exception:
             pass
-    return 3600.0
+    return 3450.0
 
 
 def parse_args():
