@@ -22,12 +22,39 @@ def newton_schulz(G: torch.Tensor, steps: int = 5, eps: float = 1e-5) -> torch.T
     return X
 
 
-def norm_preserving(P: torch.Tensor, U: torch.Tensor, lr: float) -> torch.Tensor:
-    """Frobenius-sphere norm-preserving update per matrix in stack P [n, r, c]."""
+def norm_preserving(P: torch.Tensor, U: torch.Tensor, lr: float, target_pn: torch.Tensor | None = None) -> torch.Tensor:
+    """Frobenius-sphere (or contracting Frobenius-ball when `target_pn` is supplied) update per matrix in stack P [n, r, c]."""
     pn = torch.linalg.matrix_norm(P, keepdim=True)
     un = torch.linalg.matrix_norm(U, keepdim=True).clamp(min=1e-10)
     newp = P - lr * U * pn / un
-    return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * pn
+    rad = pn if target_pn is None else target_pn
+    return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * rad
+
+
+def cosine_wsd_lr_integral(progress: float, cooldown_start: float = 0.72, min_lr_ratio: float = 0.05) -> float:
+    """Exact closed-form integral of plateau -> cosine-to-min LR schedule (throughput- & step-count-invariant)."""
+    p = max(0.0, min(1.0, float(progress)))
+    cs = max(1e-6, min(1.0 - 1e-6, float(cooldown_start)))
+    if p <= cs:
+        return p
+    d = 1.0 - cs
+    u = (p - cs) / d
+    m = float(min_lr_ratio)
+    return cs + d * (0.5 * (1.0 + m) * u + 0.5 * (1.0 - m) * math.sin(math.pi * u) / math.pi)
+
+
+def fball_scale_schedule(
+    progress: float,
+    final_scale: float = 1.0,
+    cooldown_start: float = 0.72,
+    min_lr_ratio: float = 0.05,
+) -> float:
+    """LR-integral contracting Frobenius-ball radius scale `final_scale ** (F(p) / F(1))` (sr-57 #1ef4f49)."""
+    if final_scale >= 1.0:
+        return 1.0
+    tot = max(1e-9, cosine_wsd_lr_integral(1.0, cooldown_start, min_lr_ratio))
+    frac = cosine_wsd_lr_integral(progress, cooldown_start, min_lr_ratio) / tot
+    return float(final_scale ** frac)
 
 
 def clip_(grads: list[torch.Tensor], max_norm: float) -> torch.Tensor:
@@ -105,6 +132,7 @@ class ShardedMuonH:
                     self.owned_mask[i] = True
 
         self.buf = [torch.zeros_like(p) if self.owned_mask[i] else None for i, p in enumerate(mats)]
+        self.init_norms = [torch.linalg.matrix_norm(p.data.float()).clamp(min=1e-10) for p in mats]
         self.owned_indices = [i for i, ok in enumerate(self.owned_mask) if ok]
         self.owned_bufs = [self.buf[i] for i in self.owned_indices]
 
@@ -132,7 +160,14 @@ class ShardedMuonH:
         )
 
     @torch.no_grad()
-    def step(self, lr: float, adam_lr: float, wd_emb: float | None = None, wait=lambda group: None):
+    def step(
+        self,
+        lr: float,
+        adam_lr: float,
+        wd_emb: float | None = None,
+        fball_scale: float = 1.0,
+        wait=lambda group: None,
+    ):
         self.t += 1
         stats = {}
 
@@ -163,7 +198,12 @@ class ShardedMuonH:
                 tr = [p.shape[0] > p.shape[1] for p in ps]
                 U = torch.stack([upd_map[i].mT if t else upd_map[i] for i, t in zip(my_idx, tr)])
                 P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
-                newP_local = norm_preserving(P, newton_schulz(U), lr)
+                tpn = (
+                    torch.stack([self.init_norms[i] for i in my_idx]).view(-1, 1, 1).to(P.dtype) * float(fball_scale)
+                    if fball_scale < 1.0
+                    else None
+                )
+                newP_local = norm_preserving(P, newton_schulz(U), lr, target_pn=tpn)
 
                 if len(my_idx) < k_max:
                     pad = torch.zeros((k_max - len(my_idx), r, c), dtype=newP_local.dtype, device=newP_local.device)
@@ -184,7 +224,12 @@ class ShardedMuonH:
                 tr = [p.shape[0] > p.shape[1] for p in ps]
                 U = torch.stack([upd_map[i].mT if t else upd_map[i] for i, t in zip(idx, tr)])
                 P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
-                newP = norm_preserving(P, newton_schulz(U), lr)
+                tpn = (
+                    torch.stack([self.init_norms[i] for i in idx]).view(-1, 1, 1).to(P.dtype) * float(fball_scale)
+                    if fball_scale < 1.0
+                    else None
+                )
+                newP = norm_preserving(P, newton_schulz(U), lr, target_pn=tpn)
                 for p, t, q in zip(ps, tr, newP.unbind(0)):
                     p.copy_(q.mT if t else q)
 

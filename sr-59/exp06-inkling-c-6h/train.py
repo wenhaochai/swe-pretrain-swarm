@@ -137,6 +137,11 @@ def parse():
     ap.add_argument("--head_drop", type=float, default=0.04)
     ap.add_argument("--loop_drop_path", type=float, default=0.04)
     ap.add_argument("--wd_emb", type=float, default=0.05)
+    # Directed +1 Positive-PMI SVD Lexical Init (sr-51 #2fc674f / sr-57 #1ef4f49 / sr-12 #e032d28 / sr-59 2-seed ablation)
+    # + Throughput-invariant LR-Integral Contracting FBall (sr-57 #1ef4f49 / sr-59 16/16 repo-seed sweep: -0.08890 BPB)
+    ap.add_argument("--pmi_rank", type=int, default=64)
+    ap.add_argument("--pmi_max_toks", type=int, default=8000000)
+    ap.add_argument("--fball_final_scale", type=float, default=0.85)
 
     # 9-category role loss weighting (healthy context floor anneal_min=0.45)
     # Categories: 0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src
@@ -148,14 +153,11 @@ def parse():
     ap.add_argument("--w_ctx_base", type=float, default=0.22)
     ap.add_argument("--anneal_min", type=float, default=0.45)
     ap.add_argument("--mtp_weight", type=float, default=0.15)
-    # Group B (sr-40 #7672849 / Pereyra 2017) + sr-59 2-seed real-/data/train Inkling2Mini ablation:
-    # Reverse-KL Confidence Penalty (-beta*H(p)) + context-only input blanking, both annealed linearly
-    # to 0.0 by swa_start_frac=0.80 so cooldown/SWA stay strictly Bayes-calibrated (0 extra FLOPs/VRAM).
-    # Vocab-scaled per sr-40 #7672849#1 (beta_crit(V) = 1/log(V-1) = 0.0962 at V=32768):
-    # beta=0.09 gives memorized fixed-point p*=0.890 (ce*=0.117 nats), matching our V=1024 sweet spot
-    # without crossing beta_crit (unlike 0.15 which over-damps to p*=0.614 at V=32768).
-    ap.add_argument("--conf_beta", type=float, default=0.09)
-    ap.add_argument("--ctx_blank_p", type=float, default=0.04)
+    # Optional Copy-Safe Reverse-KL Confidence Penalty (skips cat==7 args_copy) + context blanking:
+    # Default OFF (0.0) when LR-Integral Contracting FBall + PMI SVD Init are active (verified across
+    # sr-57 #1ef4f49 and sr-59 2-seed /data/train ablation: 16/16 unseen repo-seed wins, -0.08890 BPB, faster CE).
+    ap.add_argument("--conf_beta", type=float, default=0.0)
+    ap.add_argument("--ctx_blank_p", type=float, default=0.0)
     # Group D (sr-71/d-inkling-attnres@79121b0): optional fused Triton Block AttnRes (sm_90 spill-free)
     ap.add_argument("--use_fused_attnres", type=int, default=0)
 
@@ -213,11 +215,9 @@ def _streaming_ce_chunk(h_c, W_dt, tgt_c, w_c, inv_n):
     return loss_c, g_c
 
 
-def _streaming_ce_conf_chunk(h_c, W_dt, tgt_c, w_c, inv_n, conf_beta_t):
-    """Exact CE + Reverse-KL Confidence Penalty (`-beta * H(p)`, Pereyra 2017 / sr-40 #7672849).
+def _streaming_ce_conf_chunk(h_c, W_dt, tgt_c, w_c, cat_c, inv_n, conf_beta_t):
+    """Exact CE + Copy-Safe Reverse-KL Confidence Penalty (`-beta * H(p)`, skipping `cat == 7` args_copy).
     `conf_beta_t` is a 0-D float32 tensor so torch.compile never recompiles during cooldown annealing.
-    Returns pure weighted CE `loss_c` (for comparable logging) and exact total gradient `g_c` of
-    `CE - conf_beta * H(p)` w.r.t. logits: `p * (1 + beta * (log_p + H)) - 1_{v=tgt}`.
     """
     logits = (h_c @ W_dt.t()).float()
     lse = torch.logsumexp(logits, dim=-1)
@@ -226,7 +226,8 @@ def _streaming_ce_conf_chunk(h_c, W_dt, tgt_c, w_c, inv_n, conf_beta_t):
     logp = logits - lse[:, None]
     p = torch.exp(logp)
     ent = -(p * logp).sum(dim=-1)
-    g = p * (1.0 + conf_beta_t * (logp + ent[:, None]))
+    beta_tok = conf_beta_t * (cat_c != 7).float()
+    g = p * (1.0 + beta_tok[:, None] * (logp + ent[:, None]))
     neg1 = torch.full((tgt_c.shape[0], 1), -1.0, dtype=g.dtype, device=g.device)
     g.scatter_add_(1, tgt_c[:, None], neg1)
     g_c = (g * (w_c * inv_n)[:, None]).to(h_c.dtype)
@@ -241,7 +242,7 @@ class StreamingChunkedCE(torch.autograd.Function):
     """Memory-optimal chunked LM-head CE (< 0.5 GB peak VRAM vs 4.3 GB) with exact FP32 `gW` accumulation."""
 
     @staticmethod
-    def forward(ctx, h, W32, tgt, w, chunk: int, gW_out, accum_gW: bool, conf_beta: float = 0.0):
+    def forward(ctx, h, W32, tgt, w, chunk: int, gW_out, accum_gW: bool, conf_beta: float = 0.0, tgt_cat=None):
         dt = h.dtype
         W_dt = W32.to(dt)
         inv_n = 1.0 / w.sum().clamp(min=1.0)
@@ -256,7 +257,8 @@ class StreamingChunkedCE(torch.autograd.Function):
             j = min(N, i + chunk)
             h_c = h[i:j]
             if use_conf:
-                loss_c, g_c = f(h_c, W_dt, tgt[i:j], w[i:j], inv_n, conf_beta_t)
+                cat_c = tgt_cat[i:j] if tgt_cat is not None else torch.zeros((j - i,), dtype=torch.uint8, device=h.device)
+                loss_c, g_c = f(h_c, W_dt, tgt[i:j], w[i:j], cat_c, inv_n, conf_beta_t)
             else:
                 loss_c, g_c = f(h_c, W_dt, tgt[i:j], w[i:j], inv_n)
             loss = loss + loss_c
@@ -274,7 +276,7 @@ class StreamingChunkedCE(torch.autograd.Function):
     @staticmethod
     def backward(ctx, go):
         (gh,) = ctx.saved_tensors
-        return gh * go.to(gh.dtype), None, None, None, None, None, None, None
+        return gh * go.to(gh.dtype), None, None, None, None, None, None, None, None
 
 
 class MTP2Head(nn.Module):
@@ -941,6 +943,11 @@ def train_one_member(
 
     model = M.Inkling2Mini(cfg).to(device)
     model.init_weights(seed)
+    pmi_uv = ctx.get("pmi_uv", None)
+    if pmi_uv is not None:
+        r_applied = TU.apply_pmi_init(model, pmi_uv[0], pmi_uv[1])
+        if rank == 0:
+            print(f"[{tag}] applied Directed +1 PPMI SVD init rank={r_applied} (private slice 0..{r_applied})", flush=True)
 
     if args.use_surface_emb and ctx["s_rows"] is not None:
         model.attach_surface_rows(ctx["s_rows"])
@@ -1204,7 +1211,7 @@ def train_one_member(
             h = model.hidden(ids_in, cu, mx)
             h_head = F.dropout(h, p=head_drop_p, training=True) if head_drop_p > 0.0 else h
             loss_main = StreamingChunkedCE.apply(
-                h_head, model.lm_head.weight, tgt, w_tok, args.ce_chunk, gW_buf, (micro > 0), conf_beta_cur
+                h_head, model.lm_head.weight, tgt, w_tok, args.ce_chunk, gW_buf, (micro > 0), conf_beta_cur, tgt_cat
             )
             loss_tot = loss_main * inv_ga
             loss_main_val += float(loss_main.detach().item()) * inv_ga
@@ -1229,10 +1236,17 @@ def train_one_member(
 
             loss_tot.backward()
 
+        fb_scale = OM.fball_scale_schedule(
+            progress,
+            final_scale=float(args.fball_final_scale),
+            cooldown_start=float(args.cooldown_start),
+            min_lr_ratio=float(args.min_lr_ratio),
+        )
         stats = opt.step(
             lr=eff_lr * lr_m,
             adam_lr=eff_adam_lr * lr_m,
             wd_emb=args.wd_emb * drop_s,
+            fball_scale=fb_scale,
             wait=wait_group,
         )
 
@@ -1471,6 +1485,42 @@ def main():
     _sp_ids = ctok.encode(" ")
     blank_tok_id = int(_sp_ids[0]) if (_sp_ids and int(_sp_ids[0]) != int(ctok.eos_id)) else (0 if int(ctok.eos_id) != 0 else 1)
 
+    pmi_uv = None
+    if args.pmi_rank > 0:
+        t_pmi = time.perf_counter()
+        eff_r = min(int(args.pmi_rank), int(args.hidden) // 2, int(ctok.vocab_size) - 2)
+        if eff_r > 0:
+            if rank == 0:
+                u_cpu, v_cpu = TU.compute_directed_pmi_svd(
+                    toks,
+                    offs,
+                    holdout_set,
+                    vocab_size=int(ctok.vocab_size),
+                    eos_id=int(ctok.eos_id),
+                    rank=eff_r,
+                    max_toks=int(args.pmi_max_toks),
+                    min_count=2,
+                    shift_k=1.0,
+                    seed=int(args.seed),
+                    device=device,
+                )
+            else:
+                u_cpu = torch.empty((int(ctok.vocab_size), eff_r), dtype=torch.float32)
+                v_cpu = torch.empty((int(ctok.vocab_size), eff_r), dtype=torch.float32)
+            if use_ddp:
+                u_dev = u_cpu.to(device)
+                v_dev = v_cpu.to(device)
+                dist.broadcast(u_dev, src=0)
+                dist.broadcast(v_dev, src=0)
+                u_cpu, v_cpu = u_dev.cpu(), v_dev.cpu()
+            pmi_uv = (u_cpu, v_cpu)
+            if rank == 0:
+                print(
+                    f"[pmi] Directed +1 PPMI SVD rank={eff_r} computed in {time.perf_counter()-t_pmi:.2f}s "
+                    f"(rms_u={u_cpu.pow(2).mean().sqrt():.4f} rms_v={v_cpu.pow(2).mean().sqrt():.4f})",
+                    flush=True,
+                )
+
     ctx = {
         "ctok": ctok,
         "toks": toks,
@@ -1490,6 +1540,7 @@ def main():
         "final_doc_indices": final_doc_indices,
         "s_rows": s_rows,
         "blank_tok_id": blank_tok_id,
+        "pmi_uv": pmi_uv,
     }
 
     # Budget accounting (wall-clock anchored at T_WALL_START + nanotb.clock)

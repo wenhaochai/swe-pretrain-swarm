@@ -1766,3 +1766,121 @@ def build_eval_aligned_bins(
             if seg_len < T:
                 heapq.heappush(heap, (seg_len, b_idx))
     return full_bins + packed_bins
+
+
+def compute_directed_pmi_svd(
+    toks,
+    offs: np.ndarray,
+    holdout_set: set[int],
+    vocab_size: int,
+    eos_id: int,
+    rank: int = 64,
+    max_toks: int = 8_000_000,
+    min_count: int = 2,
+    shift_k: float = 1.0,
+    seed: int = 0,
+    device=None,
+):
+    """Directed +1 Positive-PMI randomized sparse SVD strictly from non-holdout training tokens.
+
+    Credits: Levy & Goldberg (2014), sr-51 #2fc674f, sr-57 #1ef4f49, sr-12 #e032d28.
+    Returns `(U_pmi, V_pmi)` FP32 tensors of shape `[vocab_size, rank]` (U * sqrt(S), V * sqrt(S)) on CPU.
+    """
+    import math
+    import torch
+
+    V = int(vocab_size)
+    r = max(1, min(int(rank), V - 2))
+    eos = int(eos_id)
+    n_docs = len(offs)
+    train_docs = [i for i in range(n_docs) if i not in holdout_set]
+    if not train_docs:
+        train_docs = list(range(n_docs))
+
+    # Evenly strided sample of training docs up to `max_toks` (zero holdout / zero dev reads)
+    total_tr_toks = int(sum(int(offs[i, 1] - offs[i, 0]) for i in train_docs))
+    stride = max(1, total_tr_toks // max(1, int(max_toks)))
+    u_parts, v_parts = [], []
+    uni = np.zeros(V, dtype=np.float64)
+    collected = 0
+    for idx in range(0, len(train_docs), stride):
+        d = train_docs[idx]
+        lo, hi = int(offs[d, 0]), int(offs[d, 1])
+        if hi - lo < 2:
+            continue
+        arr = np.asarray(toks[lo:hi], dtype=np.int64)
+        if collected + len(arr) > max_toks and collected > 0:
+            arr = arr[: max(2, int(max_toks) - collected)]
+        np.add.at(uni, arr, 1.0)
+        u_d = arr[:-1]
+        v_d = arr[1:]
+        ok = (u_d != eos) & (v_d != eos)
+        if ok.any():
+            u_parts.append(u_d[ok])
+            v_parts.append(v_d[ok])
+        collected += len(arr)
+        if collected >= max_toks:
+            break
+
+    if not u_parts:
+        z = torch.zeros((V, r), dtype=torch.float32)
+        return z, z.clone()
+
+    u = np.concatenate(u_parts)
+    v = np.concatenate(v_parts)
+    total = float(len(u))
+    pairs = u * V + v
+    uniq_p, cnts = np.unique(pairs, return_counts=True)
+    if int((cnts >= min_count).sum()) >= max(64, r * 8):
+        keep_c = cnts >= min_count
+        uniq_p, cnts = uniq_p[keep_c], cnts[keep_c]
+    ru = uniq_p // V
+    rv = uniq_p % V
+    pmi = np.log((cnts * total) / np.maximum(uni[ru] * uni[rv], 1.0)) - math.log(max(float(shift_k), 1e-6))
+    keep = pmi > 0.0
+    if not keep.any():
+        z = torch.zeros((V, r), dtype=torch.float32)
+        return z, z.clone()
+    ru, rv, val = ru[keep], rv[keep], pmi[keep].astype(np.float32)
+
+    dev = torch.device(device) if device is not None else torch.device("cpu")
+    idx_t = torch.from_numpy(np.stack([ru, rv], axis=0)).to(device=dev, dtype=torch.long)
+    val_t = torch.from_numpy(val).to(device=dev, dtype=torch.float32)
+    mat = torch.sparse_coo_tensor(idx_t, val_t, (V, V), device=dev).coalesce()
+    mat_t = mat.transpose(0, 1).coalesce()
+
+    g = torch.Generator(device=dev).manual_seed(int(seed))
+    k_over = min(V - 1, r + 16)
+    Q = torch.randn((V, k_over), generator=g, dtype=torch.float32, device=dev)
+    Q, _ = torch.linalg.qr(torch.sparse.mm(mat, Q), mode="reduced")
+    for _ in range(3):
+        Z, _ = torch.linalg.qr(torch.sparse.mm(mat_t, Q), mode="reduced")
+        Q, _ = torch.linalg.qr(torch.sparse.mm(mat, Z), mode="reduced")
+    B = torch.sparse.mm(mat_t, Q).t()
+    Ub, S, Vt = torch.linalg.svd(B, full_matrices=False)
+    U = (Q @ Ub)[:, :r]
+    S = S[:r].clamp(min=0.0)
+    V_mat = Vt[:r, :].t()
+    sq = S.sqrt()[None, :]
+    return (U * sq).detach().cpu().contiguous(), (V_mat * sq).detach().cpu().contiguous()
+
+
+def apply_pmi_init(model, U_pmi, V_pmi) -> int:
+    """Norm-preserving overwrite of private slice `[0..r]` (`r <= D//2`, disjoint from `SurfaceEmbedding`)."""
+    import torch
+
+    if U_pmi is None or V_pmi is None:
+        return 0
+    D = int(model.embed.weight.shape[1])
+    r = min(int(U_pmi.shape[1]), D // 2)
+    if r <= 0:
+        return 0
+    with torch.no_grad():
+        for W, F_mat in ((model.embed.weight, U_pmi[:, :r]), (model.lm_head.weight, V_pmi[:, :r])):
+            f_rms = F_mat.float().pow(2).mean().sqrt()
+            if float(f_rms.item()) <= 1e-8:
+                continue
+            cur_rms = W[:, :r].float().pow(2).mean().sqrt().clamp(min=1e-8)
+            W[:, :r].copy_((F_mat.to(device=W.device, dtype=torch.float32) * (cur_rms / f_rms)).to(W.dtype))
+    return r
+
