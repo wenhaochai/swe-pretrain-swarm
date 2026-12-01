@@ -28,13 +28,17 @@ def readout(lines):
 
     durations = {'reference': [], 'indexed': []}
     cycles = []
+    cycle_seconds = []
     for start in sorted({2+16*((i-2)//16) for i in rows if i >= 2}):
         if not all(i in rows for i in range(start, start+16)):
             continue
         cycles.append(start)
         for i in range(start, start+16):
             durations[rows[i]['arm']].append(rows[i]['step_s'])
+        cycle_seconds.append({k: math.fsum(v[-8:]) for k,v in durations.items()})
     return dict(visible_steps=len(rows), complete_cycle_starts=cycles,
+                cycle_seconds=cycle_seconds,
+                elapsed_steps_per_second={k: len(v)/math.fsum(v) for k,v in durations.items() if v},
                 excluded_steps=len(rows)-16*len(cycles),
                 steps_per_second={k: 1/statistics.median(v) for k,v in durations.items() if v})
 

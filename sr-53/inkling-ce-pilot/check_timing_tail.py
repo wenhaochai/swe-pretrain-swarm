@@ -22,4 +22,11 @@ for arm in ('mixed','control'):
         try:test(bad)
         except ValueError:pass
         else:raise AssertionError('invalid trace accepted')
+    # Two cycles with one slow reference update: median rates tie, elapsed rates do not.
+    slow=[dict(r,step_s=17 if r['step']==2 else 1) for r in extended]
+    out=test(slow);assert out['steps_per_second']==dict(reference=1,indexed=1)
+    assert out['cycle_seconds']==[dict(reference=24,indexed=8),dict(reference=8,indexed=8)]
+    assert out['elapsed_steps_per_second']==dict(reference=0.5,indexed=1)
+    assert test(slow[3:])['elapsed_steps_per_second']==dict(reference=1,indexed=1)
+    assert test(slow[:17])['elapsed_steps_per_second']=={}
     print(arm,report)
