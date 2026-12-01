@@ -218,3 +218,9 @@ The explicit release dropped current RSS by **626.0 MiB**, consistent with freei
 | 128-row CE subtiles | 1727.6 | 1614.7 |
 
 Combined peak was 1509.9 MiB through CE tiles and dH; the dW projection raised it to 1614.7 MiB. Nothing later raised it. In this run the combined variant was **92.5 MiB (5.4%) below** the instrumented baseline. This is not the sum of isolated savings: it moves the peak from one phase to another. Four separate fresh processes with matching inputs, not replicated peak estimates; subtile-only used `check_deferred_peak.py`. This is evidence to replicate, not justification for enlarging a GPU batch. No training speed, device memory or BPB result; staged archive unchanged.
+
+### Joint tiling on complete real-token updates (CPU)
+
+`JointCE` combines `subtile_ce` and `vocab_dw` without early release. Run `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_joint_updates.py`. Seed 5338, D32/V128256/T258: two trajectories switched between joint and standard indexed CE on complementary steps; a third used only standard CE. All three started from the same weights and saw the same ten train crops. Every step's loss and pre-update parameter-gradient digest matched, as did the final model digest (`ec702d316c1475e4f25fd824ef9d33a72d8cbda1ce70806021a6bd42acd84242`).
+
+After two warmups, the median matched reference/joint elapsed-time ratio was 1.021 (range 0.607–1.554), joint faster on 4/8 crops. Timed work includes zeroing, forward, backward and optimizer update; excludes crop/boundary setup and hashing. The all-reference run's two label medians were 2.494 and 2.171 s despite identical kernels. No consistent complete-step speed gain; this test did not measure peak memory, GPU throughput or dev BPB. Keep the staged pilot unchanged.
