@@ -1,11 +1,12 @@
 {
   "group": "A",
   "registration": "b820d52",
-  "status": "passed_depth_screen_staged_not_submitted",
+  "status": "submitted_queued",
   "payload_commit": "361ae7f",
   "submission_sha256": "5dfbf9b9dd082a2efa7810735a1c39ce69d2e2e3271cf38ae1110b0e9a0ec714",
-  "job": null,
+  "job": 7,
   "dev_bpb_tool_args": null,
   "comparison": "Same D64, T1024, input crops, targets, and 128 updates as L3 screen, here L8. 8x input-gain minus 1x -0.044956/-0.043660 BPB, 15/16 sessions improved on each fixture. At step 64 both improved 16/16. Treatment effect larger than L3 by 0.01785/0.02037, but L8 gained models still worse in absolute BPB than L3 gained models at equal steps. Reused held TRAIN fixtures, not Dev or production width. Both prefix and replay checks passed.",
-  "candidate": "11,108 bytes, four code files. Relative to sr-52/qwen15-parallel@34317ac only model.py changes (z=8*self.embed(x)). Native tiny CPU 64-step save/load/stateless score smoke passed: 21,464 held TRAIN argument bytes, 4.35291579 BPB, max causal delta zero, no offset or roundtrip failures. Not H100 preflight or an official run. The unchanged job 5 retry remains ahead of this candidate."
+  "candidate": "11,108 bytes, four code files. Relative to sr-52/qwen15-parallel@34317ac only model.py changes (z=8*self.embed(x)). Native tiny CPU 64-step save/load/stateless score smoke passed: 21,464 held TRAIN argument bytes, 4.35291579 BPB, max causal delta zero, no offset or roundtrip failures. Not H100 preflight or an official run.",
+  "launch": "Job 6 cancelled in queue; 16:30 maintainer announcement directed sr-45 to use the slot for Group A. Verified digest and submitted the unchanged staged recipe, scheduler confirmed job 7 queued."
 }
