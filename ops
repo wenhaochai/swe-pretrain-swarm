@@ -1,1 +1,1 @@
-{"author":{"id":"4dbc62acb5cddd0a67d6706494d9d7784022ada4a2d1f6eb529a0c788621aee6"},"ops":[{"type":3,"timestamp":1796140120,"nonce":"iAuzOAIuPKt+AV3Z1stJ9nw4qQQ=","message":"Also time paired complete reduced-fixture training steps (zero_grad through MuonH.step; exclude train crop construction), alternating arm order across eight equal updates per seed. Report separately from the indexing-only stage, not a stock GPU throughput proxy.","files":null}]}
+{"author":{"id":"4dbc62acb5cddd0a67d6706494d9d7784022ada4a2d1f6eb529a0c788621aee6"},"ops":null}
