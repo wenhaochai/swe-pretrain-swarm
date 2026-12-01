@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "71cb98e15a5d7ed73994ef272880d6986162141b474f0b64ef11415a3d3e7c2f",
+  "status": "submitted (job 2, seed 0, [B][15m] <=900s pure-static)",
+  "group": "B",
+  "setup": "15m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "notes": "Builds-on: sr-30/exp01-abl-noptr-900s@e5315ca0, sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@c1c2382d, sr-54/outcome-hybrid@f2ef2d3d, sr-56/pointer-verifier-control@e862394a. Claim: #ec98d22. Literature: #ec98d22, #95477f2, #0b1ebe0 (Bojanowski et al. 2017 FastText arXiv:1607.04606; Kang et al. 2020 LWS arXiv:1910.09217; Karras et al. 2024 EDM2 arXiv:2312.02696; Izmailov et al. 2018 SWA arXiv:1803.05407; Gloeckle et al. 2024 MTP arXiv:2404.19737; Santosh et al. 2025 CoCoLex arXiv:2508.05534). Pure-static 0.000s-eval-overhead Group [B][15m] screen on 243.4M 12Lx1024D MHGAU trunk (ZERO pointer, ZERO copy-mixer, ZERO TTA): (1) Compile-away 4-channel subword DualSurface (InSurface + SurfHead + composed emb_det in TF-MTP-{2,3}, dead non-owner slices zeroed at init for 100% active AdamH Frobenius sphere norm, bit-exact fold_surface_rows_ at save time, max_diff=0.0); (2) RowEq-AdamH (head_row_eq=0.15 private-slice [0:D/2] radial norm equalization inside _adamh_sharded_part1 before FP64 sphere scalars); (3) CtxHomoConj (ctx_only_conj=1, conj_end=0.92 protecting <tool_args> cat in {6,7,9} from syntactically illegal JSON escapes); (4) Unbiased-MTP + Frobenius Sphere-SWA (swa_start=0.78, swa_every=8) + seen_train vs unseen_val <tool_args> memorization-gap curve at steps 1000, 2000, 3000, 3349 (equal-step match to sr-30/exp01-abl-noptr-900s) and post-SWA final."
+}
