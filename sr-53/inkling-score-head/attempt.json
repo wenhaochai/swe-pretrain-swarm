@@ -1,0 +1,1 @@
+{"issue":"f4dc703","submission_sha256":null,"dev_bpb":null,"notes":"CPU synthetic scoring-only equivalence. Per-token judge bits exactly equal, half returned buffer size, two process timings in README. No H100 or full-dev measurement."}
