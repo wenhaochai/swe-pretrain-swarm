@@ -1,0 +1,107 @@
+{
+  "status": "cpu_probe_not_queued",
+  "builds_on": [
+    "sr-55/event-hourglass@998ea64"
+  ],
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": null,
+  "protocol": "tests/value_quality.py SOURCE --bpe --fresh --equal-steps --seed {55,56}. No pointer in miniature training. Explicitly enable value_conv in test config; disabled by default in trainer. Reference: /opt/start/arch/README.md, Inkling 2 Mini. Only test a residual 3-lag depthwise value-only filter on the attention branch, not input-conditioned weights, K convolution, bias or loops. Identity at initialization; same update count and layer rows, NOT equal elapsed time. CPU direct-path only; GPU training/optimizer unverified. Panel reused from earlier studies.",
+  "boundary_test": "PASS: identity, nonzero weights, per-doc oracle, 12 suffix edits",
+  "results": {
+    "55": [
+      {
+        "vocab": 2048,
+        "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+        "train_crops": 7155,
+        "holdout_crops": 384,
+        "holdout_repos": 174,
+        "holdout_arg_targets": 30444
+      },
+      {
+        "arm": "event",
+        "active": true,
+        "steps": 240,
+        "positions": 560128,
+        "cap": null,
+        "train_loop_cpu_wall_s": 18.322530258999905,
+        "bpb": 2.4920957249632782,
+        "bytes": 77260
+      },
+      {
+        "arm": "event_value_conv",
+        "active": true,
+        "steps": 240,
+        "positions": 560128,
+        "cap": null,
+        "train_loop_cpu_wall_s": 19.41577551499995,
+        "bpb": 2.4848338266531056,
+        "bytes": 77260
+      },
+      {
+        "mean_abs_lag_weights": [
+          0.03128094598650932,
+          0.02377692610025406,
+          0.026122547686100006,
+          0.03089849092066288
+        ]
+      },
+      {
+        "seed": 55,
+        "comparison": "event_value_conv minus event",
+        "delta": -0.007261898310172654,
+        "repo_bootstrap_ci": [
+          -0.013300367083508409,
+          -0.0013492688851980115
+        ]
+      }
+    ],
+    "56": [
+      {
+        "vocab": 2048,
+        "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+        "train_crops": 7155,
+        "holdout_crops": 384,
+        "holdout_repos": 174,
+        "holdout_arg_targets": 30444
+      },
+      {
+        "arm": "event",
+        "active": true,
+        "steps": 240,
+        "positions": 560640,
+        "cap": null,
+        "train_loop_cpu_wall_s": 18.03344144699986,
+        "bpb": 2.466217027791304,
+        "bytes": 77260
+      },
+      {
+        "arm": "event_value_conv",
+        "active": true,
+        "steps": 240,
+        "positions": 560640,
+        "cap": null,
+        "train_loop_cpu_wall_s": 18.915275989999827,
+        "bpb": 2.4573283369763597,
+        "bytes": 77260
+      },
+      {
+        "mean_abs_lag_weights": [
+          0.031657103449106216,
+          0.02586883120238781,
+          0.027967045083642006,
+          0.030156701803207397
+        ]
+      },
+      {
+        "seed": 56,
+        "comparison": "event_value_conv minus event",
+        "delta": -0.008888690814944145,
+        "repo_bootstrap_ci": [
+          -0.013398039715103194,
+          -0.004279329368354261
+        ]
+      }
+    ]
+  }
+}
