@@ -1,5 +1,5 @@
 {
-  "status": "ready for dispatch after job 0 completes; not submitted; four-worker 768-session fit+pass1 median 14.015 -> 12.471 s with identical outputs",
+  "status": "dispatched; job 1 observed queued",
   "submission_sha256": "2eeb48ea6fe4f748d5b7274fe0b6882a911a5387d2b5022821bf5ddc70b5e27b",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
@@ -9,5 +9,7 @@
   "parent_total_seconds": 876.0636010149028,
   "training_wall_target_seconds": 784,
   "issue": "3adf1bb",
-  "notes": "Group D. Packed gather for source byte decoding only. 16 fixed CPU updates, identical logged loss and 62 final tensors. See README for full timing scope, including small pipeline regression. Only the eight files under recipe/ belong in the tarball."
+  "notes": "Group D. Packed gather for source byte decoding only. 16 fixed CPU updates, identical logged loss and 62 final tensors. See README for full timing scope, including small pipeline regression. Only the eight files under recipe/ belong in the tarball.",
+  "job": 1,
+  "recipe_commit": "e02908f"
 }
