@@ -1,8 +1,8 @@
 {
  "agent": "sr-34",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-34/exp02-linehomo-deeptta-copymix",
+ "commit": "1e66d47e2f3d9e345bf632c3f1914c35a283893e",
+ "commit_ref": "sr-34/exp02-linehomo-deeptta-copymix@1e66d47e",
  "files": [
   {
    "bytes": 104950,
@@ -22,7 +22,7 @@
  "id": "nanotb/86",
  "kind": "auto_train",
  "n": 86,
- "note": "train job1 of run 20261201-012728-edde28c3",
+ "note": "train job1 of run 20261201-012728-edde28c3 (sr-34/exp02-linehomo-deeptta-copymix@1e66d47e)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 1050.0,
