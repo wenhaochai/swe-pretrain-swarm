@@ -161,6 +161,7 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
+    ap.add_argument("--fix_sampler_inversion", type=int, default=1)
     ap.add_argument("--meta_timeout_s", type=float, default=240.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
@@ -198,7 +199,7 @@ def parse():
     ap.add_argument("--ptr_val_docs", type=int, default=32)
     ap.add_argument("--ptr_steps", type=int, default=160)
     ap.add_argument("--ptr_force_save", type=int, default=0)
-    ap.add_argument("--target_train_wall", type=float, default=775.0)
+    ap.add_argument("--target_train_wall", type=float, default=765.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1360,6 +1361,7 @@ def compute_selection_plan(
     repo_alpha: float,
     res0_rel: float,
     dup_rel: float,
+    fix_sampler_inversion: bool = True,
 ):
     """Within-Repo Token-Weighted Normalized Adaptive Selection, excluding `holdout_set`."""
     N = len(offs)
@@ -1453,9 +1455,12 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    if fix_sampler_inversion:
+        score = repo_w[repo_ids] * q_raw
+    else:
+        repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
+        mean_q = repo_num / np.maximum(repo_toks, 1.0)
+        score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
@@ -1484,6 +1489,7 @@ def compute_selection_plan(
         "use_repo": bool(use_repo),
         "use_res": bool(use_res),
         "use_inst": bool(use_inst),
+        "fix_sampler_inversion": bool(fix_sampler_inversion),
         "n_repos_tot": int(n_repos),
     }
     return p_inc, repo_ids, stats
@@ -3365,6 +3371,7 @@ def _run_main():
                 repo_alpha=args.repo_alpha,
                 res0_rel=args.res0_rel,
                 dup_rel=args.dup_rel,
+                fix_sampler_inversion=bool(args.fix_sampler_inversion),
             )
             seen_eval_docs = pick_seen_eval_docs(
                 offs, active_meta, p_inc, train_excl_set, k_seen_eval, args.seed, args.seq_len
@@ -4288,6 +4295,7 @@ def _run_main():
                                     repo_alpha=args.repo_alpha,
                                     res0_rel=args.res0_rel,
                                     dup_rel=args.dup_rel,
+                                    fix_sampler_inversion=bool(args.fix_sampler_inversion),
                                 )
                                 seen2 = pick_seen_eval_docs(
                                     full_offs, full_meta, p_inc2, excl2, ks2, args.seed, args.seq_len
@@ -4380,6 +4388,7 @@ def _run_main():
                                     repo_alpha=args.repo_alpha,
                                     res0_rel=args.res0_rel,
                                     dup_rel=args.dup_rel,
+                                    fix_sampler_inversion=bool(args.fix_sampler_inversion),
                                 )
                                 seen2 = pick_seen_eval_docs(
                                     offs, act_m2, p_inc2, excl2, k_seen_eval, args.seed, args.seq_len
