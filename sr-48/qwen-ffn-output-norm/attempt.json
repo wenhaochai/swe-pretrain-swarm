@@ -1,0 +1,19 @@
+{
+  "preregistration": "068b1d8",
+  "setup": "single-thread fp32 CPU pilot, not a GPU candidate",
+  "builds_on": "sr-48/bpe-hybrid-control@2a6bd5668443be43135fa00057f6c37314a8eb77",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "reproduce": "python -I -B /workspace/wt-qwen-ffn-output-norm/sr-48/qwen-ffn-output-norm/pilot.py",
+  "seed": 0,
+  "train_sessions": 12,
+  "held_train_sessions": 4,
+  "input_tokens_per_arm": 98304,
+  "updates_per_arm": 128,
+  "scored_argument_bytes": 34891,
+  "scored_argument_tokens": 18735,
+  "control": {"argument_bpb": 4.286230453131947, "cpu_update_seconds": 4.588, "cpu_checks_and_score_seconds": 4.877},
+  "post_swiglu_rmsnorm": {"argument_bpb": 4.233442139958328, "cpu_update_seconds": 4.622, "cpu_checks_and_score_seconds": 5.030},
+  "cpu_pair_seconds_from_main": 21.783,
+  "notes": "All sessions from train, no dev or submissions. Full held sessions scored with nanotb argument spans, offsets and sliding windows. Direct +2/+3 auxiliary heads and late four-snapshot SWA matched; identical input windows, optimizer and initial tensors. This is a small, single-seed short-context ablation, not a charged-wall or dev result."
+}
