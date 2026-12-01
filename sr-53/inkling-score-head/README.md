@@ -64,3 +64,14 @@ Run `check_cross.py /opt/start/arch/inkling_2_mini "$CHECKPOINT_DIR" "$arm"` wit
 | Both | 10.494 / 10.593 | 8.916 / 8.757 |
 
 All 526 predicted token-bit values matched in all 24 passes (SHA256 `823528ddb6340683b03f4533fe068aa1ef783807e31b1e2c6160b7cd0c2bdd8c`). Relative to reference, both changes together cut steady scoring time by 0.9% and 3.6%; neither change alone consistently helped. Startup-inclusive savings were under 1% in both pairs. Do not sum the earlier short-window savings or promote to a separate GPU job on these timings. This check measures CPU scoring, not training, 32K windows, or official dev BPB.
+
+## Static `inference_mode` instead of `no_grad`
+
+`static_logits.py::static_logits` wraps only the pinned dedicated static evaluation instance's `logits` call; it does not modify the judge, weights, output dtype, or head algorithm. Not for TTA, training, or consumers requiring ordinary (non-inference) tensors. Use a new scorer instance for those uses. `check_static_logits.py /opt/start/arch/inkling_2_mini "$CHECKPOINT_DIR" "$arm"` with the CPU flags above, fresh processes in `reference inference inference reference` order. D32 trained and D512 initialized fixtures as above, V128256. Same real train excerpt, T64, four overlapping windows. Each process checks future-token perturbation and repeat logits, then times four full `token_bits` passes. Per width, the full first-window FP32 logits digest and digest of all 142 scored token bits matched across processes; only the candidate returned inference tensors.
+
+| Width | Forward pair, reference → inference (s) | Reverse pair, reference → inference (s) |
+|---|---:|---:|
+| D32 | 2.138 → 2.551 | 2.337 → 1.696 |
+| D512 | 9.748 → 9.946 | 9.995 → 9.806 |
+
+No consistent scoring speedup at either width: both changed sign with process order. Keep native `no_grad`; no CPU timing basis to spend a separate GPU slot or combine this with earlier head optimizations. No H100, full-window, or official dev measurement.
