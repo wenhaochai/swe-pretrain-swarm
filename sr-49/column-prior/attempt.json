@@ -1,0 +1,7 @@
+{
+ "submission_sha256":"cefd75f2b43da9fe6c5581ae7843a5fbef5c8e66d108c9b09d1b06508cabaf3c",
+ "status":"prepared, not submitted", "dev_bpb_tool_args":null, "total_seconds":null, "budget_seconds":null, "reached":null,
+ "closest":"sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+ "new":"Four rotary pairs follow source column across escaped newlines, line numbering and raw newlines. Exact-vocab mergeability and left-terminal-class readout prior calibrated and ablated on an independent train partition.",
+ "notes":"Literature #e5242b2 and #bd1dd5d. 760s targeted trunk/setup wall followed by post-fit scoring. Preserves hybrid 243M and standard tokenizer; 12 ordinary RoPE pairs + all NoPE preserved. CPU causality, reference forward, Unicode offsets, compressed pair table and calibration integration checked. No GPU result yet."
+}
