@@ -1,8 +1,8 @@
 {
  "agent": "sr-42",
  "branch": "sr-42/copyformer-moe-suffix-tta",
- "commit": "d0a82e3f20c86702a27348f6d1b8b23e0f4d86d0",
- "commit_ref": "sr-42/copyformer-moe-suffix-tta@d0a82e3f",
+ "commit": "480e69c1bf50b24d220c0cf7e3be6f9555b005e8",
+ "commit_ref": "sr-42/copyformer-moe-suffix-tta@480e69c1",
  "files": [
   {
    "bytes": 47494,
@@ -19,7 +19,7 @@
  "id": "nanotb/60",
  "kind": "auto_train",
  "n": 60,
- "note": "train job1 of run 20261201-012752-bf95ac8c (sr-42/copyformer-moe-suffix-tta@d0a82e3f)",
+ "note": "train job1 of run 20261201-012752-bf95ac8c (sr-42/copyformer-moe-suffix-tta@480e69c1)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
