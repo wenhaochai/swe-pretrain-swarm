@@ -1,7 +1,7 @@
 {
   "submission_sha256": "dcb8e1c5d55c4a1fb6e5125c9e067f87397c0a772fa325aa5f9fb47de87acc92",
   "dev_bpb": null,
-  "status": "ready ([B][15m] <=900s 8-arm simultaneous multi-pass factorial screen, ~4.5-5.5 passes in ~802s)",
+  "status": "submitted (job 2 queued, <=900s 8-arm simultaneous multi-pass factorial screen)",
   "target_bucket": "900s",
   "builds_on": [
     "sr-29/exp03-b15m-b29abc@1d4b3502",
