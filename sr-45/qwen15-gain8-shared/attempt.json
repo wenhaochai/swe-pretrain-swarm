@@ -1,0 +1,10 @@
+{
+  "group": "A",
+  "registration": "f386bee",
+  "status": "staged_not_submitted",
+  "job": null,
+  "payload_commit": "8973231",
+  "submission_sha256": "acb9f6832ea59fc900fcd980fe561f8ac963cb17c8c806ce92d8c3be2ad8d6cb",
+  "dev_bpb_tool_args": null,
+  "notes": "Four files, 11165 bytes. Gain8 preserved; sole difference against sr-45/gain-gate-transfer is one shared gate row rather than eight rows per block. Against sr-49/qwen15-shared-query the model differs only in input gain. Full width/layers/vocab FP32 CPU test with short synthetic sequences: exact initial logits and CE+MTP loss, maximum absolute error versus sum of independent head-gate gradients 5.96e-8. Tiny native 64-step CPU train/save/reload/held-TRAIN score and replay passed, 4.350464 argument BPB. Not an H100 timing or Dev evaluation. Equal-step selection evidence in 624bd0b. Job 7 is the queued ungated control, not this payload."
+}
