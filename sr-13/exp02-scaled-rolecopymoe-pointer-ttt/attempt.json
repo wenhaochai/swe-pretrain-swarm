@@ -1,0 +1,17 @@
+{
+  "submission_sha256": "e4fdf89e8154cf8bfa9bee2aae51f33722ba94f5786eb6eef918641ae76aef0b",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "status": "pending (job 1)",
+  "closest": "sr-69/exp01-hybrid-1h@221e792d",
+  "parents": [
+    "sr-69/exp01-hybrid-1h@221e792d",
+    "sr-45/scaled-pointer-stack@336b80fc",
+    "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+    "sr-13/exp01-signedbayes-rolecopymoe-900s@6cf24641"
+  ],
+  "new": "Zero-padding RoleCopyMoE-395M (16L, D=1024, H=KV=16, hd=64, g_u=2, E=8 K=2 SwiGLU MoE on 8 odd layers -> 0% padding across world=8 in ShardedSplitMuonH: 104x(1024,2048) + 136x(1024,1024); --use_ssmax 0 --use_ptr_sink 0) + SM90 NVRTC-verified Homomorphic Dual-Stream SignedBayesCopy (94,098B + 96,236B PTX, fixing exp01 CPU fallback) + SWA + SessionPointerV2 + Zero-Staleness PostAttnTTT + gated RenderCopyBonus (gain >= 0.0008) at --train_wall_stop_s 3120.0 (no budget.json -> fast 9,000s default slot, targeting <=3,600s bucket + 5-stage component_progression_bpb curve).",
+  "notes": "Grounded in DIGEST_01.md (Hua et al. 2022 GAU; Merity et al. 2016 / Grave et al. 2016 pointer mixture; Krause et al. 2017/2019 & Bansal et al. 2025 causal dynamic eval; Muennighoff et al. 2023 & Hagele et al. 2024 WSD/SWA) + DeepSeek-V3 (arXiv:2412.19437) aux-loss-free MoE. Audited against all 7 KNOWN_FAILURES.md failure modes; 2-rank DDP local preflight + official nanotb.score passed (roundtrip_check=True, offsets_check=True, causal max_diff=0.0)."
+}
