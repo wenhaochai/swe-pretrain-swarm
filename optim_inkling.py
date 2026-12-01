@@ -102,6 +102,8 @@ class ShardedInklingMuonH:
         eps: float = 1e-10,
         max_grad_norm: float = 1.0,
         wd_emb: float = 0.05,
+        wd_muon: float = 0.0,
+        fball_min_scale: float = 0.25,
     ):
         self.model = model
         self.rank = int(rank)
@@ -114,6 +116,8 @@ class ShardedInklingMuonH:
         self.eps = float(eps)
         self.mgn = float(max_grad_norm)
         self.wd_emb = float(wd_emb)
+        self.wd_muon = max(0.0, float(wd_muon))
+        self.fball_min_scale = float(fball_min_scale)
         self.device = model.embed.weight.device
         self.act_dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
         self.t = 0
@@ -158,6 +162,8 @@ class ShardedInklingMuonH:
         #       Using mean(dim=-1, keepdim=True) on canonical [r <= c] equalizes every row of the shorter dimension (rank-preserving, matching exp03/optim_zero1.py).
         self.muon_owners = [i % self.world for i in range(len(self.muon))]
         self.my_muon_idx = [i for i, ow in enumerate(self.muon_owners) if ow == self.rank]
+        self._muon_init_norm = [float(p.data.float().norm().item()) for p in self.muon]
+        self._muon_scale = [1.0 for _ in self.muon]
 
         # Build canonical shape buckets ONLY for matrices owned by this rank
         self.my_buckets = {}
@@ -293,7 +299,15 @@ class ShardedInklingMuonH:
             del send_f32, recv_f32
 
     @torch.no_grad()
-    def step(self, lr_muon: float, lr_adam: float, head_works=None, lr_head: float = None, ce_ws=None):
+    def step(
+        self,
+        lr_muon: float,
+        lr_adam: float,
+        head_works=None,
+        lr_head: float = None,
+        ce_ws=None,
+        fball_scale: float | None = None,
+    ):
         """Executes 1 owner-sharded ZeRO-1 step across MuonH + sharded lm_head AdamH + AdamW."""
         self.t += 1
         if lr_head is None:
@@ -396,9 +410,26 @@ class ShardedInklingMuonH:
                 P_stk, G_stk, self.my_buf[key], self.my_vbuf[key],
                 self.mom, lr_muon, v_alpha, bc2_m, v_dim=-1,
             )
-            for p_idx, q in zip(idxs, newP.unbind(0)):
-                p = self.muon[p_idx]
-                p.data.copy_(q.mT if tr else q)
+            if fball_scale is not None and float(fball_scale) < 0.999999:
+                sc = max(self.fball_min_scale, min(1.0, float(fball_scale)))
+                for p_idx, q in zip(idxs, newP.unbind(0)):
+                    self._muon_scale[p_idx] = sc
+                    q_out = q.mT if tr else q
+                    cur_n = q_out.norm().clamp_min(1e-12)
+                    tgt_n = self._muon_init_norm[p_idx] * sc
+                    self.muon[p_idx].data.copy_(q_out * (tgt_n / cur_n))
+            elif self.wd_muon > 0.0:
+                decay = max(0.0, 1.0 - self.wd_muon * lr_muon)
+                for p_idx, q in zip(idxs, newP.unbind(0)):
+                    self._muon_scale[p_idx] = max(self.fball_min_scale, self._muon_scale[p_idx] * decay)
+                    q_out = q.mT if tr else q
+                    cur_n = q_out.norm().clamp_min(1e-12)
+                    tgt_n = self._muon_init_norm[p_idx] * self._muon_scale[p_idx]
+                    self.muon[p_idx].data.copy_(q_out * (tgt_n / cur_n))
+            else:
+                for p_idx, q in zip(idxs, newP.unbind(0)):
+                    p = self.muon[p_idx]
+                    p.data.copy_(q.mT if tr else q)
 
         # Sync updated owned Muon matrices across ranks in BF16 (2x less NVSwitch traffic!)
         if self.use_ddp and self._max_rank_muon_elems > 0:

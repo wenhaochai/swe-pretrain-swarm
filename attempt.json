@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "f903f2be2ec73b5126850b2b47eb714c6ea85fa487c61146679a13cc4f3eee4f",
+  "submission_sha256": "5b5c801c87c8310c2e6a82a965faa600757c7d6abbf68cb9ce472e56ef5f31d7",
   "dev_bpb": null,
   "status": "staged_waiting_job2",
   "budget_s": 3450,
   "test_time_adaptation": false,
-  "notes": "[C][60m] Pure-Trunk Scaled Inkling-2-D1024 (221M phys / 308M log, ZERO ptr/TTT/copy-mixer) + sr-71/d-inkling-attnres@9ec3e13f fused Triton Block AttnRes (nb=0..16, sm_90 STACK:0 fwd) + per-layer msg mat + 3-tier auto-VRAM ckpt + 1-sqrt(t) WSD + CUDA BF16 eval precast + budget.json={} (KNOWN_FAILURES #1) + official nanotb.score preflight PASS (causal=0.0, stateless=0.0) + retok_max_s=180s (100% corpus guaranteed)"
+  "notes": "[C][60m] Pure-Trunk Scaled Inkling-2-D1024 (221M phys / 308M log, ZERO ptr/TTT/copy-mixer) + Directed +1 Positive-PMI SVD Init (pmi_rank=64, 2-seed verified) + Budget-Invariant LR-Integral Contracting Frobenius-Ball Muon WD (fball_final_scale=0.85, 2-seed verified -0.1817 raw SWA / -0.1591 T*-cal vs ctrl) + 4-bit ExactCausalOrphanDamp (orphan_scale=0.25) + Copy-Safe ConfPenalty-CE hook (default off=0.0 per 2-seed ablation) + sr-71/d-inkling-attnres@9ec3e13f + 2-rank Gloo DDP & Spec 8.2 preflight PASS (causal=0.0, stateless=0.0)"
 }

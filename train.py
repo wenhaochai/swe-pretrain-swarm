@@ -31,12 +31,14 @@ import torch.nn.functional as F
 
 import model as M
 from cuda_kernels import DenseBF16CEWorkspace, FusedDenseBF16CE, verify_dense_bf16_ce
+from lexical import compute_pmi_svd_factors, install_pmi_init, sample_directed_pairs_from_corpus
 from optim_inkling import ShardedInklingMuonH
 from tokenizer_util import (
     AsyncMetadataScanner,
     CopyTikTok,
     GoldenEpochResampler,
     ISO_HOMO_COPY_BPE_PAT,
+    ORPHAN_DIST_THRESH,
     SourceDecoder,
     ToolArgsTokenTagger,
     build_eval_aligned_bins,
@@ -77,27 +79,32 @@ def _build_batch_tensors(
     T: int,
     toks: np.ndarray,
     cats: np.ndarray,
+    offs: np.ndarray,
     eos_id: int,
     w_cat_lut: np.ndarray,
     compute_mtp2: bool,
+    orphan_scale: float = 0.25,
 ):
-    """Materializes a `[bs, T]` packed batch of token IDs and shifted target/weight/args-mask arrays."""
+    """Materializes `[bs, T]` packed batch with exact 4-bit causal-orphan damping (0.00% FP) & Copy-Safe args mask."""
     ids = np.full((bs, T), eos_id, dtype=np.int64)
     cat_arr = np.zeros((bs, T), dtype=np.uint8)
     valid_pos = np.zeros((bs, T), dtype=bool)
     score_from = np.zeros((bs, T), dtype=bool)
+    seg_rel_pos = np.full((bs, T), 1_000_000, dtype=np.int32)
 
     n_bins = len(bins)
     for b in range(bs):
         segs = bins[(bin_cursor + b) % n_bins]
         pos = 0
-        for (_s_idx, a_lo, a_hi, sf) in segs:
+        for (s_idx, a_lo, a_hi, sf) in segs:
             n = min(a_hi - a_lo, T - pos)
             if n <= 0:
                 continue
             ids[b, pos:pos + n] = toks[a_lo:a_lo + n]
             cat_arr[b, pos:pos + n] = cats[a_lo:a_lo + n]
             valid_pos[b, pos:pos + n] = True
+            if a_lo > int(offs[s_idx, 0]):
+                seg_rel_pos[b, pos:pos + n] = np.arange(n, dtype=np.int32)
             sf_clamped = min(max(0, int(sf)), n)
             if sf_clamped < n:
                 score_from[b, pos + sf_clamped:pos + n] = True
@@ -106,23 +113,39 @@ def _build_batch_tensors(
     # Main next-token targets (t -> t+1)
     tgt1 = np.full((bs, T), eos_id, dtype=np.int64)
     tgt1[:, :-1] = ids[:, 1:]
-    cat1 = np.zeros((bs, T), dtype=np.uint8)
-    cat1[:, :-1] = cat_arr[:, 1:]
+    raw1 = np.zeros((bs, T), dtype=np.uint8)
+    raw1[:, :-1] = cat_arr[:, 1:]
+    cat1 = raw1 & 0x0F
+    hi1 = raw1 >> 4
+    j1 = np.full((bs, T), 1_000_000, dtype=np.int32)
+    j1[:, :-1] = seg_rel_pos[:, 1:]
 
-    # Valid transition: current token is not EOS, next token is valid, next token is within scored region
     m1 = np.zeros((bs, T), dtype=bool)
     m1[:, :-1] = valid_pos[:, :-1] & valid_pos[:, 1:] & (ids[:, :-1] != eos_id) & score_from[:, 1:]
     w1 = np.where(m1, w_cat_lut[cat1], 0.0).astype(np.float32)
-    a1 = np.where(m1 & ((cat1 == 6) | (cat1 == 7)), 1.0, 0.0).astype(np.float32)
+
+    is_copy1 = m1 & (cat1 == 7)
+    is_orphan1 = is_copy1 & (hi1 > 0) & (ORPHAN_DIST_THRESH[hi1] >= j1)
+    if orphan_scale < 1.0 and is_orphan1.any():
+        w1 = np.where(is_orphan1, w1 * float(orphan_scale), w1)
+    a1 = np.where(m1 & (cat1 == 6), 1.0, np.where(is_copy1, -1.0, 0.0)).astype(np.float32)
+    in_cat = (cat_arr & 0x0F).astype(np.uint8)
+    n_orphan1 = int(is_orphan1.sum())
+    n_copy1 = int(is_copy1.sum())
 
     if not compute_mtp2:
-        return ids, tgt1, w1, a1, None, None, None
+        return ids, in_cat, tgt1, w1, a1, None, None, None, n_orphan1, n_copy1
 
     # Detached-head TF-MTP-2 targets (t -> t+2)
     tgt2 = np.full((bs, T), eos_id, dtype=np.int64)
     tgt2[:, :-2] = ids[:, 2:]
-    cat2 = np.zeros((bs, T), dtype=np.uint8)
-    cat2[:, :-2] = cat_arr[:, 2:]
+    raw2 = np.zeros((bs, T), dtype=np.uint8)
+    raw2[:, :-2] = cat_arr[:, 2:]
+    cat2 = raw2 & 0x0F
+    hi2 = raw2 >> 4
+    j2 = np.full((bs, T), 1_000_000, dtype=np.int32)
+    j2[:, :-2] = seg_rel_pos[:, 2:]
+
     m2 = np.zeros((bs, T), dtype=bool)
     m2[:, :-2] = (
         valid_pos[:, :-2]
@@ -133,8 +156,12 @@ def _build_batch_tensors(
         & score_from[:, 2:]
     )
     w2 = np.where(m2, w_cat_lut[cat2], 0.0).astype(np.float32)
-    a2 = np.where(m2 & ((cat2 == 6) | (cat2 == 7)), 1.0, 0.0).astype(np.float32)
-    return ids, tgt1, w1, a1, tgt2, w2, a2
+    is_copy2 = m2 & (cat2 == 7)
+    is_orphan2 = is_copy2 & (hi2 > 0) & (ORPHAN_DIST_THRESH[hi2] >= j2)
+    if orphan_scale < 1.0 and is_orphan2.any():
+        w2 = np.where(is_orphan2, w2 * float(orphan_scale), w2)
+    a2 = np.where(m2 & (cat2 == 6), 1.0, np.where(is_copy2, -1.0, 0.0)).astype(np.float32)
+    return ids, in_cat, tgt1, w1, a1, tgt2, w2, a2, n_orphan1, n_copy1
 
 
 @torch.no_grad()
@@ -185,7 +212,7 @@ def evaluate_doc_set(
                 if seg_len <= 1:
                     break
                 ids_np = np.array(toks[slo + lo:slo + hi], dtype=np.int64, copy=True)
-                cat_np = np.array(cats[slo + lo:slo + hi], dtype=np.uint8, copy=True)
+                cat_np = np.array(cats[slo + lo:slo + hi], dtype=np.uint8, copy=True) & 0x0F
                 ids_t = torch.from_numpy(ids_np).to(device=device, dtype=torch.long)
                 cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
                 h = model.hidden(ids_t, cu, mx)
@@ -384,6 +411,49 @@ def _dropout_scale(progress: float, anneal_tail: float = 0.15) -> float:
     return max(0.0, 1.0 - (progress - start) / anneal_tail)
 
 
+def _fball_scale_schedule(
+    progress: float,
+    final_scale: float,
+    warmup_frac: float,
+    cooldown_frac: float,
+    anneal_min: float,
+) -> float | None:
+    """Budget-invariant LR-integral Frobenius-Ball radius schedule: 1.0 -> `final_scale` cleanly, freezing in SWA."""
+    fs = float(final_scale)
+    if fs >= 0.999999:
+        return None
+    fs = max(0.25, fs)
+    w = max(0.0, float(warmup_frac))
+    c = max(0.0, float(cooldown_frac))
+    m = max(0.0, float(anneal_min))
+    cd = max(w, 1.0 - c)
+
+    def _F(x: float) -> float:
+        x = max(0.0, min(1.0, x))
+        if w > 0.0 and x <= w:
+            return 0.5 * x * x / w
+        base = 0.5 * w
+        if x <= cd or c <= 0.0:
+            return base + max(0.0, x - w)
+        t = min(1.0, (x - cd) / max(1e-6, 1.0 - cd))
+        return base + max(0.0, cd - w) + (1.0 - cd) * (t - (2.0 / 3.0) * (1.0 - m) * (t ** 1.5))
+
+    f_tot = max(1e-6, _F(1.0))
+    frac = _F(float(progress)) / f_tot
+    return fs ** frac
+
+
+def _conf_beta_schedule(progress: float, beta_max: float, anneal_start: float = 0.55, anneal_end: float = 0.76) -> float:
+    """Flat `beta_max` until `anneal_start`, linearly annealed to 0 before SWA."""
+    if beta_max <= 0.0:
+        return 0.0
+    if progress <= anneal_start:
+        return float(beta_max)
+    if progress >= anneal_end:
+        return 0.0
+    return float(beta_max) * (1.0 - (progress - anneal_start) / max(1e-6, anneal_end - anneal_start))
+
+
 def _probe_vram_tier(
     model: M.Inkling2Mini,
     opt: ShardedInklingMuonH,
@@ -528,6 +598,7 @@ def parse_args():
     p.add_argument("--stage1_bs", type=int, default=2)
     p.add_argument("--stage2_bs", type=int, default=1)
     p.add_argument("--stage1_frac", type=float, default=0.35)
+    p.add_argument("--ctx_warmup", type=int, default=1024)
     p.add_argument("--checkpoint_loop", type=str, default="auto", choices=["auto", "true", "false"])
 
     # Group A/B/D toggles & hyperparams
@@ -536,6 +607,15 @@ def parse_args():
     p.add_argument("--mtp2_weight", type=float, default=0.20)
     p.add_argument("--no_compile", action="store_true")
     p.add_argument("--ce_chunk", type=int, default=8192)
+
+    p.add_argument("--pmi_rank", type=int, default=64, help="Directed +1 Positive-PMI SVD init rank on embed & lm_head private slice 0..D//2 (0=off)")
+    p.add_argument("--fball_final_scale", type=float, default=0.85, help="Budget-invariant LR-integral Frobenius-Ball final Muon radius (1.0=sphere, <1.0=contracting FBall)")
+    p.add_argument("--wd_muon", type=float, default=0.0, help="Optional step-based Muon FBall WD (ignored when fball_final_scale < 1.0)")
+    p.add_argument("--ctx_blank_p", type=float, default=0.0, help="Context-only input blanking prob on non-tool-call/args/eos tokens, annealed to 0 before SWA")
+    p.add_argument("--beta_conf", type=float, default=0.0, help="Copy-Safe Reverse-KL ConfPenalty-CE coeff (skips cat==7 copy tokens, annealed to 0 before SWA)")
+    p.add_argument("--beta_conf_start", type=float, default=0.55)
+    p.add_argument("--beta_conf_end", type=float, default=0.76)
+    p.add_argument("--orphan_scale", type=float, default=0.25, help="Loss weight multiplier on guaranteed causal orphans")
 
     p.add_argument("--lr_muon", type=float, default=0.010)
     p.add_argument("--lr_adam", type=float, default=0.004)
@@ -749,6 +829,24 @@ def main():
         if cfg["use_surface_emb"]:
             model.attach_surface_rows(ctok)
 
+        sp_ids_blank = ctok.encode(" ")
+        blank_id = int(sp_ids_blank[0]) if sp_ids_blank else 0
+        pmi_n_in, pmi_n_out, pmi_r_eff = 0, 0, 0
+        if rank == 0 and int(args.pmi_rank) > 0:
+            pmi_r_eff = min(int(args.pmi_rank), cfg["hidden"] // 8)
+            if pmi_r_eff > 0:
+                pairs = sample_directed_pairs_from_corpus(
+                    toks, offs, holdout_set, ctok.vocab_size, ctok.eos_id, seed=args.seed + 8301
+                )
+                pmi_fitted, pmi_stats = compute_pmi_svd_factors(pairs, ctok.vocab_size, pmi_r_eff, seed=args.seed + 8301)
+                sp_ids = tuple(ctok.special_tokens.values()) if hasattr(ctok, "special_tokens") else (ctok.bos_id, ctok.eos_id)
+                pmi_n_in, pmi_n_out = install_pmi_init(model.embed.weight, model.lm_head.weight, pmi_fitted, special_ids=sp_ids)
+                print(
+                    f"[pmi] rank={pmi_stats['rank']} nnz={pmi_stats['nnz']} "
+                    f"active={pmi_n_in}/{pmi_n_out} elapsed={pmi_stats['elapsed_s']}s blank_id={blank_id}",
+                    flush=True,
+                )
+
         # Broadcast exact initial weights from rank 0 so all ranks start bit-identical
         if use_ddp:
             for p in model.parameters():
@@ -765,6 +863,8 @@ def main():
             eps=1e-10,
             max_grad_norm=1.0,
             wd_emb=args.wd_emb,
+            wd_muon=args.wd_muon,
+            fball_min_scale=0.25,
         )
         opt.sync_head_from_model()
 
@@ -776,14 +876,16 @@ def main():
             world=world,
             alloc_wgrad=True,
         )
-        if device.type == "cuda" and rank == 0:
-            ok_ce = verify_dense_bf16_ce(cfg["vocab"], cfg["hidden"], device)
+        if rank == 0:
+            ok_ce = verify_dense_bf16_ce(cfg["vocab"], cfg["hidden"], device) if device.type == "cuda" else True
             pc = model.param_counts()
             print(
                 f"[model] params total={pc['total_params']/1e6:.2f}M inf={pc['inference_params']/1e6:.2f}M "
                 f"non_emb={pc['non_embed_params']/1e6:.2f}M logical={pc['logical_non_embed_params']/1e6:.2f}M "
                 f"muon_mats={len(opt.muon)} (mod {world}={len(opt.muon)%world}) "
-                f"surface_emb={model.surface_rows is not None} mtp2={cfg['use_mtp2']} ce_sm90_ok={ok_ce}",
+                f"surface_emb={model.surface_rows is not None} pmi_r={pmi_r_eff}({pmi_n_in}/{pmi_n_out}) "
+                f"fball_fs={args.fball_final_scale} wd_m={args.wd_muon} blk_p={args.ctx_blank_p} beta_conf={args.beta_conf} "
+                f"orphan_scale={args.orphan_scale} mtp2={cfg['use_mtp2']} ce_sm90_ok={ok_ce}",
                 flush=True,
             )
 
@@ -815,13 +917,14 @@ def main():
             keep_idx = np.flatnonzero(keep_mask)
             if len(keep_idx) == 0:
                 keep_idx = np.array([i for i in range(len(offs)) if i not in holdout_set], dtype=np.int64)
+            warm_now = min(int(args.ctx_warmup), max(64, T_now // 16))
             bins_all = build_eval_aligned_bins(
                 offs=offs,
                 T=T_now,
                 sess_indices=keep_idx,
                 one_win_per_sess=False,
                 sess_hashes=sess_hashes,
-                ctx_warmup=min(4096, T_now // 8),
+                ctx_warmup=warm_now,
                 epoch=epoch,
                 jitter_windows=True,
                 seed=args.seed + 100 * stage + 17 * phase,
@@ -913,13 +1016,24 @@ def main():
                 mtp_end = max(cd_start + 1e-4, 0.94)
                 mtp_w_cur = float(args.mtp2_weight) * max(0.0, 1.0 - (progress - cd_start) / (mtp_end - cd_start))
 
+            beta_conf_cur = _conf_beta_schedule(progress, args.beta_conf, args.beta_conf_start, args.beta_conf_end)
+            ctx_blank_cur = _conf_beta_schedule(progress, args.ctx_blank_p, args.beta_conf_start, args.beta_conf_end)
+
             # Build batch & move to device
-            ids_np, tgt1_np, w1_np, a1_np, tgt2_np, w2_np, a2_np = _build_batch_tensors(
-                my_bins, bin_cursor, cur_bs, cur_T, toks, cats, ctok.eos_id, w_cat_lut, mtp_w_cur > 0.0
+            ids_np, in_cat_np, tgt1_np, w1_np, a1_np, tgt2_np, w2_np, a2_np, _n_orph, _n_cpy = _build_batch_tensors(
+                my_bins, bin_cursor, cur_bs, cur_T, toks, cats, offs, ctok.eos_id, w_cat_lut,
+                mtp_w_cur > 0.0, orphan_scale=args.orphan_scale,
             )
             bin_cursor += cur_bs
 
             ids_2d = torch.from_numpy(ids_np).to(device=device, dtype=torch.long, non_blocking=True)
+            if ctx_blank_cur > 0.0:
+                in_cat_2d = torch.from_numpy(in_cat_np).to(device=device, dtype=torch.uint8, non_blocking=True)
+                ctx_ok = (in_cat_2d != 5) & (in_cat_2d != 6) & (in_cat_2d != 7) & (ids_2d != ctok.eos_id)
+                flip = (torch.rand(ids_2d.shape, device=device) < ctx_blank_cur) & ctx_ok
+                ids_in_2d = torch.where(flip, blank_id, ids_2d)
+            else:
+                ids_in_2d = ids_2d
             tgt1 = torch.from_numpy(tgt1_np.reshape(-1)).to(device=device, dtype=torch.long, non_blocking=True)
             w1 = torch.from_numpy(w1_np.reshape(-1)).to(device=device, dtype=torch.float32, non_blocking=True)
             a1 = torch.from_numpy(a1_np.reshape(-1)).to(device=device, dtype=torch.float32, non_blocking=True)
@@ -942,7 +1056,7 @@ def main():
             # Forward + FusedDenseBF16CE + Detached TF-MTP-2 + Backward
             opt.zero_grad()
             cu, mx = M.doc_boundaries(ids_2d, eos_id=ctok.eos_id)
-            h_main = model.hidden(ids_2d.reshape(-1), cu, mx)
+            h_main = model.hidden(ids_in_2d.reshape(-1), cu, mx)
 
             head_works = []
             args_stats = [None, None]
@@ -950,7 +1064,7 @@ def main():
                 h_main, opt.head_bf16, tgt1, w1, a1,
                 w_mean1, w_work1, 1.0, ce_ws,
                 opt.g_head_sh, head_works, args_stats,
-                None, 0.0, True,
+                None, 0.0, True, beta_conf_cur,
             )
             if mtp_w_cur > 0.0:
                 h_mtp = model.mtp2_hidden(h_main)
@@ -958,7 +1072,7 @@ def main():
                     h_mtp, opt.head_bf16, tgt2, w2, a2,
                     w_mean2, w_work2, 1.0, ce_ws,
                     None, None, None,
-                    None, 0.0, False,
+                    None, 0.0, False, 0.0,
                 )
                 loss = loss_main + mtp_w_cur * loss_mtp
             else:
@@ -968,12 +1082,14 @@ def main():
 
             # WSD learning-rate schedule + ShardedInklingMuonH step
             lr_mult = _lr_schedule(progress, args.warmup_frac, args.cooldown_frac, args.anneal_min)
+            fb_sc = _fball_scale_schedule(progress, args.fball_final_scale, args.warmup_frac, args.cooldown_frac, args.anneal_min)
             opt.step(
                 lr_muon=args.lr_muon * lr_mult,
                 lr_adam=args.lr_adam * lr_mult,
                 head_works=head_works,
                 lr_head=args.lr_head * lr_mult,
                 ce_ws=ce_ws,
+                fball_scale=fb_sc,
             )
 
             step += 1
