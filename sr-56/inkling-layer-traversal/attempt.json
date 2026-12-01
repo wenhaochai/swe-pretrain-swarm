@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; CPU-only traversal ablation",
+  "notes": "Builds-on: owner Inkling-2 Mini and sr-56/inkling-head-clip@e7db03ad replay fixture. #1fe99d4. Avoided temporary ModuleLists; exact updated states but no consistent reduced full-step gain. Frozen fasttag archive unchanged."
+}

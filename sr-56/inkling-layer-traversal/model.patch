@@ -1,0 +1,42 @@
+--- a/model.py
++++ b/model.py
+@@ -1045,7 +1045,8 @@
+         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
+ 
+         # Prelude layers (executed once)
+-        for blk in self.layers[:loop_start]:
++        for idx in range(loop_start):
++            blk = self.layers[idx]
+             new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+             if nbr is not None:
+                 normed_blocks = [*normed_blocks, nbr]
+@@ -1057,7 +1058,8 @@
+         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
+ 
+         # First pass over looped core layers
+-        for blk in self.layers[loop_start:loop_end]:
++        for idx in range(loop_start, loop_end):
++            blk = self.layers[idx]
+             if use_ckpt:
+                 new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+             else:
+@@ -1073,7 +1075,8 @@
+             hidden_states = pre_loop_hidden
+             normed_blocks = list(pre_loop_blocks)
+             all_msgs = message_attn_res_all(prev_blocks, prev_hidden, self.message_queries, eps)   # [L_loop, 4, N, D]
+-            for li, blk in enumerate(self.layers[loop_start:loop_end]):
++            for li, idx in enumerate(range(loop_start, loop_end)):
++                blk = self.layers[idx]
+                 msgs_i = all_msgs[li].unbind(0)   # (q_msg, k_msg, v_msg, mlp_msg) each [N, D]
+                 if use_ckpt:
+                     new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, use_reentrant=False)
+@@ -1084,7 +1087,8 @@
+                 hidden_states = new_h
+ 
+         # Post-loop layers (executed once)
+-        for blk in self.layers[loop_end:]:
++        for idx in range(loop_end, len(self.layers)):
++            blk = self.layers[idx]
+             new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+             if nbr is not None:
+                 normed_blocks = [*normed_blocks, nbr]
