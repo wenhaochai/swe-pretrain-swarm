@@ -727,12 +727,13 @@ _MLP_POST = _mlp_and_sconv
 
 
 def compile_inkling_blocks(**kw):
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _BLOCK_AR
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
+    _BLOCK_AR = torch.compile(_block_attn_res_impl, **kw)
 
 
 class InklingBlock(nn.Module):
@@ -1125,7 +1126,7 @@ class Inkling2Mini(nn.Module):
 
         for blk in self.layers[loop_start:loop_end]:
             if use_ckpt:
-                new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+                new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False, preserve_rng_state=False)
             else:
                 new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
@@ -1141,7 +1142,7 @@ class Inkling2Mini(nn.Module):
             for li, blk in enumerate(self.layers[loop_start:loop_end]):
                 msgs_i = all_msgs[li].unbind(0)
                 if use_ckpt:
-                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, use_reentrant=False)
+                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, use_reentrant=False, preserve_rng_state=False)
                 else:
                     new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta)
                 if nbr is not None:

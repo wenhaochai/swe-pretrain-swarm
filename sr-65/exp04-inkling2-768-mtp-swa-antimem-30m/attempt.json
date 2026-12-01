@@ -1,6 +1,6 @@
 {
-  "submission_sha256": "98a606c9f3882d3863628d96566bc3f14cd4222fce85fb0dab23e308ab2b0fa2",
+  "submission_sha256": "d0b46ff14234f3c110c1990fae5598b81bb4edd118ba815a3efc4afd59c64512",
   "dev_bpb": null,
-  "status": "prepared_verified_waiting_job2",
-  "notes": "Group C [C][30m] (<=1800s) pure-trunk Inkling-2 D=768 I=2048 L=12 (137.0M phys / 173.3M log non-emb, 3x loop 3..9, 5:1 SWA-1024/Full-32K, RelLagBias d_rel=16, 4-tap K/V sconv, BlockAttnRes, MessageGate) + TM-SARS Target-Matched Stratified Anti-Repetition Sampling (exact 78.88% Python / 0.39% Rust / 0.30% Java / 1.629B Llama tok/ep verified on /data/train, fixing sr-37 within-repo res0 cancellation bug per sr-43 #0c937d7) + Adaptive Jittered Multi-Window Tiling (ctx_warmup=4096) + PAT_TRUE_SYM 32K BPE + sr-51 zero-param SurfaceRows + annealed TF-MTP-{2,3} + Group-B regularization (anneal_min=0.40, wd_emb=0.08, emb_drop=0.05, head_drop=0.06, drop_anneal=0.80) + Dual-Window Frobenius-Sphere SWA on res1-stratified unseen repos + Group-D speedups (sr-55 ordered add_ mix, cuBLAS backward GEMM, sr-53 BF16 scoring head, FusedDenseBF16CE). Copy/pointer/TTT all OFF (Rule-1 compliant). Verified E2E + 2-rank DDP + exact TM-SARS shares on /data/train; waiting for queued 6h job 2."
+  "status": "staged_pending_gpu_slot",
+  "notes": "[C][30m] Pure-Trunk Inkling-2 D=768 (12L=24 visits, 146M phys / 238M log, ZERO ptr/TTT/copy) + TM-SARS (0.00pp lang/src target match) + Jittered Multi-Window Tiling + Detached TF-MTP-{2,3} + Group-B Anti-Mem + Group-D speedups (sr-53 BF16 head, sr-56 preserve_rng_state=False + Nesterov temp reuse, sr-71 compiled Block AttnRes, BF16 NS)."
 }
