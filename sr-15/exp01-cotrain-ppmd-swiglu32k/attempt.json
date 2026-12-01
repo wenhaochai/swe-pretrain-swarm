@@ -1,6 +1,9 @@
 {
   "submission_sha256": "86741c5dad157f70b673eda31232c2d7b8b3505f341b138df95b9c99dc465cbe",
-  "dev_bpb": null,
+  "dev_bpb": 0.16264389282372824,
   "literature_issue": "#2de6e63",
-  "notes": "Stage 1 (<=900s total speedrun bucket): 227.0M 16L D=768 Hybrid GAU+SwiGLU (mlp_dim=2048, zero-padding 8-GPU SplitMuonH [80,64] buckets) + Co-Trained Multi-Stream PPM-D CopyLookahead & CopyGateHead (copy_drop_p=0.10->0) + Tab-Free IsoHomoCopyTikTok V=32768 (+10% <tool_call> BPE fit) + <think> 4-gram loop masking (cat=9) + Exact nanotb.bpb BOS-aligned 3-Stage progressive 8K->16K->32K + Copy-Residual 3TS Krause-RMS Spherical DynEval (cites #2de6e63)."
+  "notes": "Stage 1 (<=900s total speedrun bucket): 227.0M 16L D=768 Hybrid GAU+SwiGLU (mlp_dim=2048, zero-padding 8-GPU SplitMuonH [80,64] buckets) + Co-Trained Multi-Stream PPM-D CopyLookahead & CopyGateHead (copy_drop_p=0.10->0) + Tab-Free IsoHomoCopyTikTok V=32768 (+10% <tool_call> BPE fit) + <think> 4-gram loop masking (cat=9) + Exact nanotb.bpb BOS-aligned 3-Stage progressive 8K->16K->32K + Copy-Residual 3TS Krause-RMS Spherical DynEval (cites #2de6e63). Outcome (auto/62.json): dev_bpb_tool_args=0.16264 in 948.50s (train=772.54s, score=175.96s), roundtrip=True, offsets=True, causal_check=False due to transcopy.py uint16 generation wrap + unzeroed mixed-T buffer tail; root cause & 0.0-diff fix documented in #a301b9d.",
+  "status": "failed_causal_check",
+  "auto_record": "auto/62.json",
+  "postmortem_issue": "#a301b9d"
 }
