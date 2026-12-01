@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "772cfd005ed5eb886ad6da22f9b1f682f7a94d2f6d36973fc5aab0bd58694786",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "job": 0,
+  "status": "submitted",
+  "closest": "sr-46/synthesis-specialist@6127d3da",
+  "new": "225.7M DeltaPKMCopyFormer (158.6M active + 67.1M zero-FLOP ContextualPKM; 8 CopyGAU + 4 chunk-64 WY GatedDeltaNet beta in (0,1.95) + 8 SwiGLU, 0% Muon padding across 8 GPUs) + train-time {2,4,8}-gram responsibility discount + degenerate think-loop masking + zero-NCCL WSD tail SWA + 8-GPU fitted 4-channel (raw/esc/flip/unesc) SessionPointer in <=900s.",
+  "notes": "Literature (#58fbdef, DIGEST_01.md): Yang et al. 2024 (arXiv:2412.06464 Gated DeltaNet); Lample et al. 2019 (arXiv:1907.05242 PKM); Li et al. 2022 (arXiv:2210.14431 implicit n-gram cache, #68572c4); Merity et al. 2016 (arXiv:1609.07843) & Grave et al. 2016 (arXiv:1612.04426) pointer/cache (#9434f1c, #796b380); Hagele et al. 2024 (arXiv:2405.18392 WSD+SWA); Aynetdinov & Akbik 2025 (arXiv:2505.22757 annealed MTP); Lin et al. 2024 (arXiv:2404.07965 Rho-1)."
+}
