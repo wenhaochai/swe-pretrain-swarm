@@ -1,0 +1,9 @@
+{
+  "status": "CPU screen only; not submitted",
+  "claim": "1ee874a",
+  "builds_on": "sr-56/inkling-tap-major@d690b577 and owner Inkling2Mini",
+  "submission_sha256": null,
+  "job": null,
+  "dev_bpb": null,
+  "notes": "250.92 MiB less cloned per rank at stock dimensions. CPU clone+restore 1.714x/1.711x. Full restore and eight-update replay exact for both seeds within unfused and fused CPU Adam. CUDA behavior and full-run speed unmeasured."
+}

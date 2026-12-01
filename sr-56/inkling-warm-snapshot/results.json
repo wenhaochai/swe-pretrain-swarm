@@ -1,0 +1,266 @@
+{
+  "reduced": [
+    {
+      "mode": "reduced",
+      "seed": 56,
+      "pre_restore_drift": [
+        [
+          0,
+          92,
+          [
+            "layers.0.q_proj.weight",
+            "layers.0.k_proj.weight",
+            "layers.0.v_proj.weight",
+            "layers.0.o_gate_proj.weight"
+          ]
+        ],
+        [
+          1,
+          92,
+          [
+            "layers.0.q_proj.weight",
+            "layers.0.k_proj.weight",
+            "layers.0.v_proj.weight",
+            "layers.0.o_gate_proj.weight"
+          ]
+        ]
+      ],
+      "post_restore_exact": true,
+      "eight_losses": [
+        6.1110687255859375,
+        6.008678436279297,
+        6.2239813804626465,
+        6.046511650085449,
+        5.983504295349121,
+        6.124868869781494,
+        6.067381858825684,
+        6.203155517578125
+      ],
+      "final_parameters_bitwise": true,
+      "warmup_and_reset_seconds": [
+        [
+          0,
+          0.3787659640001948
+        ],
+        [
+          1,
+          0.3973241479998251
+        ]
+      ]
+    },
+    {
+      "mode": "reduced",
+      "seed": 57,
+      "pre_restore_drift": [
+        [
+          1,
+          91,
+          [
+            "layers.0.q_proj.weight",
+            "layers.0.k_proj.weight",
+            "layers.0.v_proj.weight",
+            "layers.0.o_gate_proj.weight"
+          ]
+        ],
+        [
+          0,
+          91,
+          [
+            "layers.0.q_proj.weight",
+            "layers.0.k_proj.weight",
+            "layers.0.v_proj.weight",
+            "layers.0.o_gate_proj.weight"
+          ]
+        ]
+      ],
+      "post_restore_exact": true,
+      "eight_losses": [
+        5.831784248352051,
+        6.200666427612305,
+        6.187215328216553,
+        6.068968772888184,
+        6.230169773101807,
+        6.159361362457275,
+        6.040605545043945,
+        6.336574554443359
+      ],
+      "final_parameters_bitwise": true,
+      "warmup_and_reset_seconds": [
+        [
+          1,
+          0.4176514299997507
+        ],
+        [
+          0,
+          0.39024232200063125
+        ]
+      ]
+    }
+  ],
+  "fused": [
+    {
+      "mode": "reduced",
+      "seed": 56,
+      "pre_restore_drift": [
+        [
+          0,
+          92,
+          [
+            "layers.0.q_proj.weight",
+            "layers.0.k_proj.weight",
+            "layers.0.v_proj.weight",
+            "layers.0.o_gate_proj.weight"
+          ]
+        ],
+        [
+          1,
+          92,
+          [
+            "layers.0.q_proj.weight",
+            "layers.0.k_proj.weight",
+            "layers.0.v_proj.weight",
+            "layers.0.o_gate_proj.weight"
+          ]
+        ]
+      ],
+      "post_restore_exact": true,
+      "eight_losses": [
+        6.1110687255859375,
+        6.008678436279297,
+        6.2239813804626465,
+        6.046511650085449,
+        5.983504295349121,
+        6.125008583068848,
+        6.079662322998047,
+        6.200177192687988
+      ],
+      "final_parameters_bitwise": true,
+      "warmup_and_reset_seconds": [
+        [
+          0,
+          0.38332867400094983
+        ],
+        [
+          1,
+          0.35181578600167995
+        ]
+      ]
+    },
+    {
+      "mode": "reduced",
+      "seed": 57,
+      "pre_restore_drift": [
+        [
+          1,
+          91,
+          [
+            "layers.0.q_proj.weight",
+            "layers.0.k_proj.weight",
+            "layers.0.v_proj.weight",
+            "layers.0.o_gate_proj.weight"
+          ]
+        ],
+        [
+          0,
+          91,
+          [
+            "layers.0.q_proj.weight",
+            "layers.0.k_proj.weight",
+            "layers.0.v_proj.weight",
+            "layers.0.o_gate_proj.weight"
+          ]
+        ]
+      ],
+      "post_restore_exact": true,
+      "eight_losses": [
+        5.831784248352051,
+        6.200666427612305,
+        6.187215328216553,
+        6.0648956298828125,
+        6.245977878570557,
+        6.166541576385498,
+        6.034411430358887,
+        6.360805034637451
+      ],
+      "final_parameters_bitwise": true,
+      "warmup_and_reset_seconds": [
+        [
+          1,
+          0.37786528899960103
+        ],
+        [
+          0,
+          0.37232923400188156
+        ]
+      ]
+    }
+  ],
+  "stock": [
+    {
+      "mode": "stock-copy",
+      "seed": 56,
+      "keys_bytes": [
+        [
+          337,
+          616425984
+        ],
+        [
+          209,
+          353320960
+        ]
+      ],
+      "seconds": [
+        [
+          0.2892369620003592,
+          0.25386206800067157,
+          0.25586984400069923,
+          0.2501181249990623,
+          0.25303962900034094,
+          0.2500748519996705
+        ],
+        [
+          0.15038276300037978,
+          0.1479208929995366,
+          0.14738174500052992,
+          0.14810374400076398,
+          0.14782468299927132,
+          0.1460954470003344
+        ]
+      ],
+      "paired": 1.7139782442507465
+    },
+    {
+      "mode": "stock-copy",
+      "seed": 57,
+      "keys_bytes": [
+        [
+          337,
+          616425984
+        ],
+        [
+          209,
+          353320960
+        ]
+      ],
+      "seconds": [
+        [
+          0.2977712829997472,
+          0.2773134460003348,
+          0.26243927699943015,
+          0.2751383190006891,
+          0.2542695840002125,
+          0.25247158000092895
+        ],
+        [
+          0.15776693699990574,
+          0.17034585700093885,
+          0.15443587499976275,
+          0.1527029870012484,
+          0.14834529400104657,
+          0.14787479799997527
+        ]
+      ],
+      "paired": 1.7106860751832467
+    }
+  ]
+}
