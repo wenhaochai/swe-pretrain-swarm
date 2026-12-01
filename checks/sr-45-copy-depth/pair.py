@@ -25,8 +25,8 @@ spec=importlib.util.spec_from_file_location('deep',ROOT/'sr-45/copy-depth/render
 
 
 @torch.no_grad()
-def collect(m,data,docs,cap=256):
-    dec=SourceDecoder(str(data/'tokenizer.json'));off=np.load(data/'train/offsets.npy');src=np.memmap(data/'train/tokens.bin',dtype=np.uint32,mode='r'); rows=[]; arrays=[[] for _ in range(5)]
+def collect(m,data,docs,cap=256,*,include_novel=False):
+    dec=SourceDecoder(str(data/'tokenizer.json'));off=np.load(data/'train/offsets.npy');src=np.memmap(data/'train/tokens.bin',dtype=np.uint32,mode='r'); rows=[]; arrays=[[] for _ in range(5+int(include_novel))]
     for i in docs:
         text=dec.decode_body(src,*map(int,off[i]))[0];ids=list(m.tokenize(text));offset=decode_offsets(m,ids,text);assert offset is not None
         spans=score.tool_args_spans(text,score.tool_call_spans(text,score.assistant_spans(text))); mask=score.model_output_mask(text,offset,spans); nats=0.;seen=nc=gained=lost=0
@@ -39,6 +39,11 @@ def collect(m,data,docs,cap=256):
             nc+=len(p); c,d,f,g=map(torch.from_numpy,(c,d,f,g));lg=z[p];target=x[p+1,None];fo,lse,_=old.enrich(lg,c,f);fn,_,_=new.enrich(lg,d,g)
             ho=(c==target)&(f[:,:,0]!=0); hn=(d==target)&(g[:,:,0]!=0)
             gained+=int((hn.any(1)&~ho.any(1)).sum());lost+=int((ho.any(1)&~hn.any(1)).sum())
+            if include_novel:
+                overlap=((d[:,:,None]==c[:,None,:])&(f[:,None,:,0]!=0)).any(2)
+                extra=(g[:,:,0]!=0)&~overlap
+                assert torch.equal((hn&extra).any(1),hn.any(1)&~ho.any(1))
+                arrays[5].append(extra)
             for a,t in zip(arrays,(fo,fn,lg.gather(1,target)-lse,ho,hn)):a.append(t)
         assert seen==mask.sum();rows.append(dict(source_id=i,targets=seen,bytes=score.span_bytes(text,spans),positions=nc,gained=gained,lost=lost,base_nats=nats))
     return rows,[torch.cat(a) for a in arrays]
