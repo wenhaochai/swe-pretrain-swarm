@@ -1,0 +1,38 @@
+--- a/train.py
++++ b/train.py
+@@ -45,6 +45,7 @@
+ import nanotb_common as NC  # noqa: E402  # nanotb: data tokenizer lookup + per-step train_curve.jsonl logging
+ 
+ import model as M  # noqa: E402
++from grad_clear import make_grad_clear
+ 
+ 
+ def parse():
+@@ -373,6 +374,7 @@
+ 
+     model = M.Inkling2Mini(dict(M.CONFIG, seq_len=T)).to(device)   # nanotb: Inkling 2 Mini dense variant
+     model.init_weights(args.seed)
++    clear_grads = make_grad_clear(model)
+     opt = MuonH(model)
+     c = model.c
+     pc = model.param_counts()
+@@ -445,8 +447,7 @@
+     opt.t = 0
+     opt.adam = torch.optim.Adam(opt.adam_params, lr=0.0, betas=(opt.b1, opt.b2), eps=opt.eps, weight_decay=0.0,
+                                 fused=True)
+-    for p in model.parameters():
+-        p.grad = None
++    clear_grads()
+     del init_model
+     compile_s = time.time() - t_c
+ 
+@@ -542,8 +543,7 @@
+         f = lr_factor(t_eff, args.steps)
+         loss = fwd_bwd(ids, cu, mx)
+         st = opt.step(peak_lr * f, peak_alr * f, wait)
+-        for p in model.parameters():
+-            p.grad = None
++        clear_grads()
+         step += 1
+         go = clock.stop()
+         ld = loss.detach()

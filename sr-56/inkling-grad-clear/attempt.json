@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; reduced CPU gradient-clear ablation",
+  "notes": "Builds-on: owner Inkling-2 Mini, reduced replay from sr-56/inkling-layer-traversal@f8ffc5d5. #3cedf56. Isolated clearing improved, no demonstrated full-step gain. Frozen fasttag archive unchanged."
+}
