@@ -40,6 +40,14 @@
       "interpretation": "For both 16-session training seeds, first arguments got worse but later arguments improved and supplied 99.47% of evaluated bytes. Compare the different first-call sign for the 64-session fit; none of these are additional independently trained pairs."
     },
     "first_later_audit": {"script": "call_position_check.py", "held_train_session_range": [336, 400], "train_sessions": 64, "seed": 0, "max_targets_per_stratum_per_session": 24, "first": {"bytes": 6587, "delta": -0.18963, "paired_session_bootstrap_95": [-0.22691, -0.15586]}, "later": {"bytes": 1234844, "delta": -0.04653, "paired_session_bootstrap_95": [-0.10549, 0.00877]}, "pooled": {"bytes": 1241431, "delta": -0.04729, "paired_session_bootstrap_95": [-0.10607, 0.00763]}, "interpretation": "First calls were only 0.53% of argument bytes. The earlier short-call result did not generalize to this slice/model pair. Pooled interval includes zero; not a dev result."},
+    "lower_rate_control": {
+      "scope": "Learning-rate transfer from #ef7d28b: repeat fresh_repository_check with --lr_mult 0.90 instead of 1.00, both crop arms, T512 B2, 128 updates, same 649869 argument bytes. Rates are compared within seed and crop order. Intervals below apply only to crop contrasts at 0.90.",
+      "seeds": [
+        {"seed": 0, "adjacent_bpb": 3.28734045, "interleaved_bpb": 3.20562507, "crop_delta": -0.08171538, "paired_session_95": [-0.09204236, -0.06630022], "rate_delta_adjacent": -0.00490750, "rate_delta_interleaved": 0.00778083},
+        {"seed": 1, "adjacent_bpb": 3.21714547, "interleaved_bpb": 3.19270037, "crop_delta": -0.02444510, "paired_session_95": [-0.04161308, -0.00761553], "rate_delta_adjacent": 0.00320708, "rate_delta_interleaved": -0.00006828}
+      ],
+      "interpretation": "Interleaving still wins on both seeds at the lower rate, but the learning-rate change itself has mixed signs within each schedule. No change to either GPU archive."
+    },
     "repository_anchor_control": {
       "scope": "Repeat fresh_repository_check at T512 B2 with the sr-35/exp05@78a12ac representative-selection change only in each arm: force the highest-probability repository session only if p>=0.999; otherwise send the full group through systematic sampling. 128 updates, same 32 held-train repositories and 649869 argument bytes. This diagnostic does not change GPU job 3.",
       "seeds": [
