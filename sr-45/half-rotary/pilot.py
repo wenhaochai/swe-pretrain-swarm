@@ -27,25 +27,32 @@ def tables(half,context=256):
     return cs,sn
 
 
-def dataset(context=256):
+def dataset(context=256,*,seed=409,crop_seed=301,exclude_seed=None,audit=None):
     src=Path('/data');off=np.load(src/'train/offsets.npy');raw=np.memmap(src/'train/tokens.bin',dtype=np.uint32,mode='r');dec=SourceDecoder(str(src/'tokenizer/tokenizer.json'))
     meta,_,err=AsyncMetadataScanner(str(src/'train'),len(off),180).join();assert err is None
-    ids,unused,held,_=select(off,meta,409);fit=sorted(set(range(len(ids)))-set(held+unused));fo=off[ids[fit]]
-    tok=fit_copy_tokenizer(raw,fo,dec,1024,32,409,slice_toks=1024);docs=[];confirm=[]
+    source=np.arange(len(off));forbidden=set()
+    if exclude_seed is not None:
+        old,_,_,_=select(off,meta,exclude_seed);forbidden={meta[1][i] for i in old}
+        source=np.array([i for i,r in enumerate(meta[1]) if r and r not in forbidden]);submeta=([meta[0][i] for i in source],[meta[1][i] for i in source],[meta[2][i] for i in source]);indices,unused,held,_=select(off[source],submeta,seed);ids=source[indices]
+    else:ids,unused,held,_=select(off,meta,seed)
+    repos={meta[1][i] for i in ids};assert not repos&forbidden
+    if audit is not None:audit.update(excluded_repositories=len(forbidden),fixture_repositories=len(repos),overlap=len(repos&forbidden),confirmation_repositories=len({meta[1][ids[i]] for i in held}))
+    fit=sorted(set(range(len(ids)))-set(held+unused));fo=off[ids[fit]]
+    tok=fit_copy_tokenizer(raw,fo,dec,1024,32,seed,slice_toks=1024);docs=[];confirm=[]
     for i in fit+held:
         text=dec.decode_body(raw,*map(int,off[ids[i]]))[0];seq=tok.encode(text);assert tok.decode(seq)==text
         if i in held:
             spans=score.tool_args_spans(text,score.tool_call_spans(text,score.assistant_spans(text)));mask=score.model_output_mask(text,np.asarray(tok.token_offsets(text)),spans);confirm.append((seq,mask,score.span_bytes(text,spans)))
         elif len(seq)>=context+3:docs.append(seq)
-    rng=np.random.default_rng(301);crops=[]
+    rng=np.random.default_rng(crop_seed);crops=[]
     for _ in range(128):
         doc=docs[rng.integers(len(docs))];a=rng.integers(len(doc)-context-2);crops.append(torch.tensor(doc[a:a+context+3]))
     return tok,crops,confirm
 
 
-def arm(tok,crops,confirm,half,*,context=256,score_caps=None):
+def arm(tok,crops,confirm,half,*,context=256,score_caps=None,seed=409):
     caps=score_caps or (context,);assert max(caps)<=context and all(len(x)==context+3 for x in crops)
-    cfg=dict(Q.CONFIG,vocab=tok.vocab_size,hidden=64,inter=192,layers=3,heads=4,kv_heads=4,head_dim=16,seq_len=context);torch.manual_seed(409);m=Q.Qwen3(cfg);m.init_weights(409);cs,sn=tables(half,context)
+    cfg=dict(Q.CONFIG,vocab=tok.vocab_size,hidden=64,inter=192,layers=3,heads=4,kv_heads=4,head_dim=16,seq_len=context);torch.manual_seed(seed);m=Q.Qwen3(cfg);m.init_weights(seed);cs,sn=tables(half,context)
     aux=torch.nn.ModuleList([torch.nn.Linear(64,64,bias=False) for _ in range(2)]);opt=torch.optim.AdamW([*m.parameters(),*aux.parameters()],lr=.0015);swa=None;trace=[];clock=0.
     def hidden(x):
         cu,mx=Q.doc_boundaries(x[None]);return m.hidden(x,cs[:len(x)],sn[:len(x)],cu,mx).float()
