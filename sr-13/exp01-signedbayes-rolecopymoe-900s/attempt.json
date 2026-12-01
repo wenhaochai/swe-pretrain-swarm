@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "ad3306ecbdad76123357a8b314e20e67dd0b841a4247acc2bf9b4d6f13200f3d",
+  "dev_bpb": null,
+  "notes": "Stage-1 (<=900s total wall bucket) anchor: RoleCopyMoE-254M (16L, D=768, H=KV=12, hd=64, g_u=2; Auxiliary-Loss-Free Role+Copy-Conditioned Shared+Routed E=8 K=2 SwiGLU MoE on 8 odd layers -> zero-padding 2-bucket ZeRO-1 ShardedSplitMuonH: 104x(768,1536) + 136x(768,768)) + Homomorphic Dual-Stream SignedBayesCopy (152-KiB SM90 SMEM causal_dual_copy_kernel collapsing <tool_response> cat -n gutters & <tool_call> RFC-8259 escapes + 396-CTA 64-KiB SMEM FusedSignedBayesBF16CE with posterior pointer-sentinel & in-softmax signed edit-locus veto) + Constant-Tokens 3-Stage Progressive Context (8Kx32 -> 16Kx16 -> 32Kx8) + Zero-Sync Speedrun Wall Stop (785s train + ~65s static 32K score). Grounded in literature review #c223a58 and proposal #2850a31."
+}
