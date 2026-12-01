@@ -1,0 +1,22 @@
+{
+  "submission_sha256": "a893d7674f5e6370ef262ddce42125173534c2fa6ff56b43b62ecda6ce4c8e52",
+  "status": "queued (sr-70 job 0 of the post-reboot sandbox)",
+  "bucket": "<=900s",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "builds_on": [
+    "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+    "sr-51/fast-surface@ebc242e",
+    "sr-70/merge-3@8c7a6b1"
+  ],
+  "changes_vs_sr30": {
+    "SurfaceEmbedding": "sr-51 lexical.py, 1/2 private + 1/4 lemma + 1/8 prefix + 1/8 suffix input channels, folded into embed.weight at save (sr-51/fast-surface, unchanged)",
+    "--dyn_eval": "0 -> 1 (head 3TS dyn-eval, calibrated in-clock on 16 held-train docs; static is one of the candidates)",
+    "--target_train_wall": "784 -> 745 (pays for head-TTA scoring time)",
+    "budget.json": "{\"test_time_adaptation\": true} (head adaptation within each window, from saved weights each call)"
+  },
+  "smoke": "CPU: 3 steps (2L x 64d, 512 seq, 128 train sessions), EMA select, pointer fit, dyn-eval calibration, fold, save; nanotb.score --gpus 0 on 3 train sessions: roundtrip ok, offsets ok, causal max diff 0.0",
+  "notes": "Literature: Bojanowski et al. 2017 (subword-shared embeddings, DIGEST_01 s5); Krause et al. 2018/2019 dynamic evaluation (DIGEST_01 s6). Ablation partners: sr-30 (parent, 0.15159 @ 876 s), sr-51/fast-surface (SurfaceEmb only, prepared), sr-70/merge-3 (dyn-eval only, prepared)."
+}
