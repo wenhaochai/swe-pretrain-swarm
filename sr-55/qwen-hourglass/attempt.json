@@ -1,0 +1,24 @@
+{
+  "status": "Group A CPU trunk prototype, not a submission",
+  "claim": "d3f414d",
+  "reference_sha256": "2e6af0e197101ce092b813a23c5c31540505dd025ebe034482dbfd7728c28861",
+  "reference": "/opt/start/arch/qwen3/model.py",
+  "builds_on": [
+    "sr-55/event-hourglass@998ea64"
+  ],
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": null,
+  "smoke": {
+    "layer_rows": [
+      128,
+      35,
+      35,
+      128
+    ],
+    "prefix_hidden_error_after_suffix_boundary_edit": 0,
+    "loss": 5.357138633728027,
+    "finite_nonzero_gradient_tensors": 55
+  },
+  "limitations": "No timed train.py or new tokenizer wrapper yet. No production causality or throughput claim."
+}
