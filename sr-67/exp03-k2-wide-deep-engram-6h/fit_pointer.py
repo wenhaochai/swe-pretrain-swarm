@@ -79,10 +79,17 @@ def _eval_holdout(head, model, ctok, toks, cats, offs, rope, et, val_docs, T, de
 def _train_stage(
     head, params, model, ctok, toks, cats, offs, rope, et, doc_pool, T, device, rank, world,
     seed_salt: int, n_iters: int, lr: float, wd: float, tag: str, lm_temp: float = 1.0,
+    val_docs=None, eval_seed: int = 0,
 ):
     optim = torch.optim.AdamW(params, lr=lr, weight_decay=wd, fused=(device.type == "cuda"))
     rng = np.random.default_rng((seed_salt, rank))
     inv_t = 1.0 / max(1e-3, float(lm_temp))
+    eval_points = set()
+    if val_docs is not None and n_iters >= 24:
+        eval_points = {max(1, int(n_iters * 0.50)) - 1, max(1, int(n_iters * 0.75)) - 1, n_iters - 1}
+    best_val = 1e9
+    best_sd = None
+    best_meta = None
     head.train()
     for it in range(n_iters):
         doc = int(rng.choice(doc_pool))
@@ -130,6 +137,19 @@ def _train_stage(
                 f"[pointer_v2 {tag}] it={it}/{n_iters} nll={float(nll.detach().mean()):.4f} base={float(base.detach().mean()):.4f}",
                 flush=True,
             )
+        if it in eval_points:
+            v_bpb, v_base, v_tok, v_byt = _eval_holdout(
+                head, model, ctok, toks, cats, offs, rope, et, val_docs, T, device, world, eval_seed
+            )
+            if v_bpb < best_val:
+                best_val = v_bpb
+                best_sd = copy.deepcopy(head.state_dict())
+                best_meta = (v_bpb, v_base, v_tok, v_byt)
+            head.train()
+    if best_sd is not None:
+        head.load_state_dict(best_sd)
+        return best_meta
+    return None
 
 
 def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, n_iters: int = 140, fit_docs=None):
@@ -168,14 +188,17 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
     bpb_pure = None
     if len(oos_docs) >= 8:
         n_pure = max(12, int(n_iters * 0.75))
-        _train_stage(
+        res_pure = _train_stage(
             head, list(head.parameters()), model, ctok, toks, cats, offs, rope, et, oos_docs, T, device, rank, world,
-            seed_salt=(seed * 29 + 1117), n_iters=n_pure, lr=0.0020, wd=0.02, tag=f"A_pure_oos({len(oos_docs)})",
-            lm_temp=1.0,
+            seed_salt=(seed * 29 + 1117), n_iters=n_pure, lr=0.0020, wd=0.04, tag=f"A_pure_oos({len(oos_docs)})",
+            lm_temp=1.0, val_docs=val_docs, eval_seed=seed,
         )
-        bpb_pure, bpb_base, s_tok, s_byt = _eval_holdout(
-            head, model, ctok, toks, cats, offs, rope, et, val_docs, T, device, world, seed
-        )
+        if res_pure is not None:
+            bpb_pure, bpb_base, s_tok, s_byt = res_pure
+        else:
+            bpb_pure, bpb_base, s_tok, s_byt = _eval_holdout(
+                head, model, ctok, toks, cats, offs, rope, et, val_docs, T, device, world, seed
+            )
         best_bpb = bpb_pure
         best_stage = "pure_oos"
         best_state = copy.deepcopy(head.state_dict())
@@ -186,20 +209,23 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
     s1_temp = 1.75 if len(oos_docs) >= 8 else 1.0
     _train_stage(
         head, list(head.parameters()), model, ctok, toks, cats, offs, rope, et, stage1_docs, T, device, rank, world,
-        seed_salt=(seed * 31 + 4321), n_iters=n_s1, lr=0.0022, wd=0.008, tag=f"B1_train_T{s1_temp:.2f}({len(stage1_docs)})",
+        seed_salt=(seed * 31 + 4321), n_iters=n_s1, lr=0.0022, wd=0.015, tag=f"B1_train_T{s1_temp:.2f}({len(stage1_docs)})",
         lm_temp=s1_temp,
     )
     if len(oos_docs) >= 8:
-        # Stage 2: refine full head (gentle LR) on unseen oos_docs at true lm_temp=1.0
-        n_s2 = max(12, min(48, n_iters // 3))
-        _train_stage(
+        # Stage 2: refine full head (gentle LR + early-stop val checkpointing) on unseen oos_docs at true lm_temp=1.0
+        n_s2 = max(12, min(56, n_iters // 3))
+        res_warm = _train_stage(
             head, list(head.parameters()), model, ctok, toks, cats, offs, rope, et, oos_docs, T, device, rank, world,
-            seed_salt=(seed * 37 + 8765), n_iters=n_s2, lr=0.0012, wd=0.015, tag=f"B2_warm_oos({len(oos_docs)})",
-            lm_temp=1.0,
+            seed_salt=(seed * 37 + 8765), n_iters=n_s2, lr=0.0012, wd=0.03, tag=f"B2_warm_oos({len(oos_docs)})",
+            lm_temp=1.0, val_docs=val_docs, eval_seed=seed,
         )
-        bpb_warm, bpb_b2, st2, sb2 = _eval_holdout(
-            head, model, ctok, toks, cats, offs, rope, et, val_docs, T, device, world, seed
-        )
+        if res_warm is not None:
+            bpb_warm, bpb_b2, st2, sb2 = res_warm
+        else:
+            bpb_warm, bpb_b2, st2, sb2 = _eval_holdout(
+                head, model, ctok, toks, cats, offs, rope, et, val_docs, T, device, world, seed
+            )
         if bpb_warm < best_bpb:
             best_bpb = bpb_warm
             best_stage = "warm_oos"

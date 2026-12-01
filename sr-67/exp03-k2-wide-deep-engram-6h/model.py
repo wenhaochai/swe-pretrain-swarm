@@ -2310,12 +2310,13 @@ class _M:
                         return_static_h=ptr_static_h, return_mid=True,
                     )
                 else:
-                    h_r, _, h_static_r = TTT.run_ttt(
+                    h_r, _ = TTT.run_ttt(
                         self.model, ids_r_1d, cos_r, sin_r, dk_r, cu_r, lp_r, sl_r,
                         w_tgt, w_np, reset_np, ids_list, self.ttt_cfg,
                         g_ref_map=self.ttt_gref, head_row_scale=self._head_row_scale, flush_ids=self._flush_ids,
-                        return_static_h=ptr_static_h,
+                        return_static_h=False,
                     )
+                    h_static_r = None
                 out_r = dyn_logits_from_h_static(
                     Wh0, h_r, ids_r_1d, w_tgt, w_np, reset_np, self.head_fisher, self.dyn_cfg,
                     bij_lut=self._bij_lut,
@@ -2334,12 +2335,13 @@ class _M:
                         return_static_h=ptr_static_h, return_mid=True,
                     )
                 else:
-                    h_r, out_r, h_static_r = TTT.run_ttt(
+                    h_r, out_r = TTT.run_ttt(
                         self.model, ids_r_1d, cos_r, sin_r, dk_r, cu_r, lp_r, sl_r,
                         w_tgt, w_np, reset_np, ids_list, self.ttt_cfg,
                         g_ref_map=self.ttt_gref, head_row_scale=self._head_row_scale, flush_ids=self._flush_ids,
-                        return_static_h=ptr_static_h,
+                        return_static_h=False,
                     )
+                    h_static_r = None
                 h_ptr = h_static_r if (ptr_static_h and h_static_r is not None) else h_r
             elif use_dyn:
                 if need_mid:

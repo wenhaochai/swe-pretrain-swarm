@@ -144,11 +144,29 @@ def calibrate_deep_ttt(
     else:
         bpb_ptr, ms_ptr = bpb_static, ms_static
 
-    # 2TS / 3TS Spherical-Conjugate Head DynEval presets (proven -0.0085 BPB, causal_diff=0.0)
+    # 2TS / 3TS Spherical-Conjugate Head DynEval presets (incl. gentle chunk=512 low/xlow for strong <0.12 trunks)
+    dyn_2ts_512_xlow = dict(
+        enabled=True, head_mode="sph_multits", chunk=512,
+        eta_ultra=0.0, eta_fast=0.12, eta_slow=0.04,
+        dec_ultra=0.28, dec_fast=0.085, dec_slow=0.006,
+        gamma_conj=0.0, gamma_neg=1.0, r0_pow=1.0,
+    )
+    dyn_2ts_512_low = dict(
+        enabled=True, head_mode="sph_multits", chunk=512,
+        eta_ultra=0.0, eta_fast=0.20, eta_slow=0.07,
+        dec_ultra=0.28, dec_fast=0.085, dec_slow=0.006,
+        gamma_conj=0.0, gamma_neg=1.0, r0_pow=1.0,
+    )
     dyn_2ts_512 = dict(
         enabled=True, head_mode="sph_multits", chunk=512,
-        eta_ultra=0.0, eta_fast=0.38, eta_slow=0.14,
+        eta_ultra=0.0, eta_fast=0.34, eta_slow=0.12,
         dec_ultra=0.28, dec_fast=0.085, dec_slow=0.006,
+        gamma_conj=0.0, gamma_neg=1.0, r0_pow=1.0,
+    )
+    dyn_2ts_256_low = dict(
+        enabled=True, head_mode="sph_multits", chunk=256,
+        eta_ultra=0.0, eta_fast=0.20, eta_slow=0.07,
+        dec_ultra=0.28, dec_fast=0.080, dec_slow=0.006,
         gamma_conj=0.0, gamma_neg=1.0, r0_pow=1.0,
     )
     dyn_2ts_256 = dict(
@@ -163,21 +181,15 @@ def calibrate_deep_ttt(
         dec_ultra=0.28, dec_fast=0.085, dec_slow=0.006,
         gamma_conj=0.0, gamma_neg=1.0, r0_pow=1.0,
     )
-    dyn_3ts_256_bal = dict(
-        enabled=True, head_mode="sph_multits", chunk=256,
-        eta_ultra=0.22, eta_fast=0.28, eta_slow=0.10,
-        dec_ultra=0.28, dec_fast=0.065, dec_slow=0.005,
-        gamma_conj=0.22, gamma_neg=1.0, r0_pow=1.0,
-    )
-    dyn_3ts_128_bal = dict(
-        enabled=True, head_mode="sph_multits", chunk=128,
-        eta_ultra=0.20, eta_fast=0.26, eta_slow=0.09,
-        dec_ultra=0.28, dec_fast=0.065, dec_slow=0.005,
-        gamma_conj=0.22, gamma_neg=1.0, r0_pow=1.0,
+    dyn_3ts_512_low = dict(
+        enabled=True, head_mode="sph_multits", chunk=512,
+        eta_ultra=0.12, eta_fast=0.18, eta_slow=0.06,
+        dec_ultra=0.28, dec_fast=0.070, dec_slow=0.005,
+        gamma_conj=0.0, gamma_neg=1.0, r0_pow=1.0,
     )
     dyn_3ts_256_nc = dict(
         enabled=True, head_mode="sph_multits", chunk=256,
-        eta_ultra=0.24, eta_fast=0.32, eta_slow=0.11,
+        eta_ultra=0.20, eta_fast=0.28, eta_slow=0.09,
         dec_ultra=0.28, dec_fast=0.070, dec_slow=0.005,
         gamma_conj=0.0, gamma_neg=1.0, r0_pow=1.0,
     )
@@ -197,52 +209,54 @@ def calibrate_deep_ttt(
             off_dyn,
         ))
     else:
-        # Family 1: Zero-Autograd 2TS/3TS Spherical Head DynEval (causal_diff=0.0)
+        # Family 1: Zero-Autograd 2TS/3TS Spherical Head DynEval (causal_diff=0.0; covers xlow/low/mid for strong trunks)
         if include_3ts_dyn:
             cands.extend([
+                ("sph_2ts_c512_xlow", off_ttt, dyn_2ts_512_xlow),
+                ("sph_2ts_c512_low", off_ttt, dyn_2ts_512_low),
                 ("sph_2ts_c512", off_ttt, dyn_2ts_512),
+                ("sph_2ts_c256_low", off_ttt, dyn_2ts_256_low),
                 ("sph_2ts_c256", off_ttt, dyn_2ts_256),
-                ("sph_2ts_c128_mid", off_ttt, dyn_2ts_128),
+                ("sph_3ts_c512_low", off_ttt, dyn_3ts_512_low),
                 ("sph_3ts_c256_nc", off_ttt, dyn_3ts_256_nc),
-                ("sph_3ts_c256_bal", off_ttt, dyn_3ts_256_bal),
             ])
         # Family 2: Pure DeepCausalTTT (`last_mlp` SwiGLU+Head, h_static preserved for Pointer)
         cands.extend([
+            ("last_mlp_e2e2_c512", dict(enabled=True, mode="last_mlp", chunk=512, eta_mlp=0.0002, eta_head=0.0002, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True), off_dyn),
             ("last_mlp_e4e4_c512", dict(enabled=True, mode="last_mlp", chunk=512, eta_mlp=0.0004, eta_head=0.0004, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True), off_dyn),
-            ("last_mlp_e4e4_c256", dict(enabled=True, mode="last_mlp", chunk=256, eta_mlp=0.0004, eta_head=0.0004, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True), off_dyn),
         ])
         # Family 3: SYNERGY COMBO (Fast `last_mlp` SwiGLU TTT [eta_head=0, ptr_use_static_h=True] -> 2TS/3TS Head)
         if include_3ts_dyn:
             cands.extend([
+                (
+                    "combo_mlp2_2ts512_xlow",
+                    dict(enabled=True, mode="last_mlp", chunk=512, eta_mlp=0.0002, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
+                    dyn_2ts_512_xlow,
+                ),
+                (
+                    "combo_mlp2_2ts512_low",
+                    dict(enabled=True, mode="last_mlp", chunk=512, eta_mlp=0.0002, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
+                    dyn_2ts_512_low,
+                ),
+                (
+                    "combo_mlp4_2ts512_low",
+                    dict(enabled=True, mode="last_mlp", chunk=512, eta_mlp=0.0004, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
+                    dyn_2ts_512_low,
+                ),
                 (
                     "combo_mlp4_2ts512",
                     dict(enabled=True, mode="last_mlp", chunk=512, eta_mlp=0.0004, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
                     dyn_2ts_512,
                 ),
                 (
-                    "combo_mlp8_2ts512",
-                    dict(enabled=True, mode="last_mlp", chunk=512, eta_mlp=0.0008, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
-                    dyn_2ts_512,
-                ),
-                (
-                    "combo_mlp4_2ts256",
+                    "combo_mlp4_2ts256_low",
                     dict(enabled=True, mode="last_mlp", chunk=256, eta_mlp=0.0004, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
-                    dyn_2ts_256,
+                    dyn_2ts_256_low,
                 ),
                 (
-                    "combo_mlp8_2ts256",
-                    dict(enabled=True, mode="last_mlp", chunk=256, eta_mlp=0.0008, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
-                    dyn_2ts_256,
-                ),
-                (
-                    "combo_mlp6_3ts256_nc",
-                    dict(enabled=True, mode="last_mlp", chunk=256, eta_mlp=0.0006, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
-                    dyn_3ts_256_nc,
-                ),
-                (
-                    "combo_mlp6_3ts256",
-                    dict(enabled=True, mode="last_mlp", chunk=256, eta_mlp=0.0006, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
-                    dyn_3ts_256_bal,
+                    "combo_mlp4_3ts512_low",
+                    dict(enabled=True, mode="last_mlp", chunk=512, eta_mlp=0.0004, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
+                    dyn_3ts_512_low,
                 ),
             ])
 
