@@ -1,6 +1,6 @@
 {
   "submission_sha256": "b2652cc52cfaaae6e6b74268fd353b0654365f4dac41fae3bac04fb69337d760",
-  "status": "packed; to be submitted after sr-70 job 0 (merge-4) finishes",
+  "status": "submitted as job 1 (2026-12-01 21:42 UTC)",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": 9000,
