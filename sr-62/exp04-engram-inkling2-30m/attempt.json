@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "4bafbe98c26f721f5f31592da900c1b61607a85a3db14a9bcdcab6012f8908b5",
+  "sha256": "4bafbe98c26f721f5f31592da900c1b61607a85a3db14a9bcdcab6012f8908b5",
+  "status": "staged",
+  "group": "C",
+  "bucket": "30m",
+  "budget_seconds": 1800,
+  "test_time_adaptation": false,
+  "claim_issue": "eccf080",
+  "notes": "[C][30m] Pure-Trunk Engram-Inkling-2 (12L [3+3x6+3=24 visits] D=1024 I=3072 H=16 KV=4 hd=64 + Dual-Site O(1) CausalEngram at L1 & L10 outside loop, ZERO pointer/copy-mixer/TTT) + 32K CopyTikTok + 4-view SurfaceEmbedding + EngramMuonH/AdamH + Group-B TM-SARS/Twin-Rotation/Jittered-FFD/1-sqrt-D2Z/Frobenius-BEMA + Group-D IndexedChunkedCE/AtomicThinkTagger/linear-docmeta/ordered-FP32-AttnRes/BF16-score-head. Exact --engram 0|1 ablation toggle. Passed official nanotb.score --stateless (causal=0.0, stateless=0.0, roundtrip=OK, offsets=OK) for K=1 and K=2."
+}
