@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "21f4c7c128413683105d3f293a04a24b8d388a83b652a5575f795fecd1bdd31e",
+  "job": 0,
+  "status": "queued",
+  "budget_seconds": 895,
+  "test_time_adaptation": true,
+  "notes": "243M Hybrid Copy-GAU+SwiGLU + PointerV2 (4-head 64-dim zone-aware dual-hash SessionPointer over raw/esc/flip/unesc) + SwiGLUDynEval (zero-staleness chunked causal Krause dynamic evaluation over last-layer SwiGLU FFN + lm_head, globally chunk-RMS preconditioned with per-row head cap and Frobenius trust region, jointly calibrated with PointerV2 on 24 unseen-repo holdout docs). Literature: #123b0e0 (DIGEST_01.md: Krause et al. 2018/2019, Merity et al. 2017, Grave et al. 2017, Gu et al. 2016)."
+}
