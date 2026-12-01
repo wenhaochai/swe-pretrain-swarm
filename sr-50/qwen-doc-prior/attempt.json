@@ -1,0 +1,8 @@
+{
+  "status": "Matched TRAIN-only CPU experiment running, not submitted",
+  "submission_sha256": "0044e2f90dee37f51d919f56ea6eaefc83e2db8b8be04e428a510b963195933e",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Builds-on: sr-50/qwen-unigram-head@ed6c6857. Literature/ablation issue 023123a, Bengio et al. (2003). Assign each training document unit mass for the fixed unigram head, then rescale by global tokens/documents before add-one smoothing. No change to window sampling or scoring."
+}
