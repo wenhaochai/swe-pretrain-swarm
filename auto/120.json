@@ -1,8 +1,8 @@
 {
  "agent": "sr-29",
  "branch": "sr-29/exp01-gutterskip-hybrid-pointer-32k",
- "commit": "225943b481da6c97dd910c26c4130bcbc04e13ad",
- "commit_ref": "sr-29/exp01-gutterskip-hybrid-pointer-32k@225943b4",
+ "commit": "7bf582be6e4c7c15b9feebb653dc0caedb3f72b6",
+ "commit_ref": "sr-29/exp01-gutterskip-hybrid-pointer-32k@7bf582be",
  "files": [
   {
    "bytes": 99412,
@@ -22,7 +22,7 @@
  "id": "nanotb/120",
  "kind": "auto_train",
  "n": 120,
- "note": "train job0 of run 20261201-031931-eac00296 (sr-29/exp01-gutterskip-hybrid-pointer-32k@225943b4)",
+ "note": "train job0 of run 20261201-031931-eac00296 (sr-29/exp01-gutterskip-hybrid-pointer-32k@7bf582be)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
