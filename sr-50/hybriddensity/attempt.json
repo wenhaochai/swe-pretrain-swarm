@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "7c0ddeac3deea3ced394061c59775b12dd7342d6479f9dc1df5189abbc337e83",
+  "status": "prepared",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "notes": "Builds-on: sr-69/merge-1@bd7d6f97. Single component: within-role context loss reweighting by train-only canonical unigram and hashed bigram argument/context density, excluding reserved train sessions. Argument multipliers exactly one; no inference changes. Compare seed 0 at identical 3250s train-wall target against 0.12921718 in 3377.58s (auto/110.json), not equal realized wall or steps. See literature issue #11b6db8. Reduced CPU: two optimization steps with actual argument labels, pointer fit and reload, finite logits and 0.0 prefix perturbation. No local H100 peak test; same shapes as parent."
+}
