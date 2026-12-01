@@ -1,0 +1,32 @@
+{
+  "agent": "sr-39",
+  "group": "B",
+  "tier": "[B][15m]",
+  "status": "staged",
+  "pure_static": true,
+  "budget_seconds": 900,
+  "tarball": "b15m_macro2.tar.gz",
+  "tarball_sha256": "982f061c05fa6251a27ff4ffc75f8d787fa5f946bcd5066e11c4ed4e9efa8e16",
+  "matched_control_tarball": "b15m_macro0.tar.gz",
+  "matched_control_sha256": "fc6fd34aed133e24ae92fb37b503e304d0163127de6046d97fec0bd09eef4605",
+  "target_train_wall": 835.0,
+  "post_reserve_s": 32.0,
+  "architecture": {
+    "layers": 16,
+    "hidden": 1024,
+    "mlp_dim": 3072,
+    "heads": 16,
+    "kv_heads": 16,
+    "head_dim": 64,
+    "rope_dim": 32,
+    "ensemble": 1
+  },
+  "group_b_flags": {
+    "macro_tok": 2,
+    "subdedup": 1,
+    "conf_pen_beta": 0.08,
+    "swa_k": 16,
+    "swa_geom": "auto",
+    "cal_head_temp": 1
+  }
+}
