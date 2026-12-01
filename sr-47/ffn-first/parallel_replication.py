@@ -15,7 +15,7 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def run(serial, parallel, baseline, full, fixture, out):
+def run(serial, parallel, baseline, full, fixture, out, upper_ref=None):
     for name in ('codec.py','data.py','train.py'):
         assert len({(p/name).read_bytes() for p in (serial,parallel,baseline/'code',full/'code')})==1
     env = dict(os.environ, CUDA_VISIBLE_DEVICES='', OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1')
@@ -28,6 +28,12 @@ def run(serial, parallel, baseline, full, fixture, out):
             assert r['bytes_args']==26233
             scores[label] = r['bits_args']/r['bytes_args']
         arms = [('serial',serial),('parallel',parallel)]
+        if upper_ref is not None:
+            ref = upper_ref/f'{seed}-parallel'
+            prev = read(ref/'score.json')
+            assert prev['bytes_args']==26233 and prev['sessions']==4
+            scores['parent'] = prev['bits_args']/prev['bytes_args']
+            arms = [('combined',parallel)]
         for label,code in (arms if seed==19 else reversed(arms)):
             ck = out/f'{seed}-{label}'
             subprocess.run([sys.executable,'-IB',str(code/'train.py'),'--smoke','--steps','320','--seed',str(seed),'--data',str(fixture/'input'),'--out',str(ck)],env=env,check=True)
@@ -39,6 +45,9 @@ def run(serial, parallel, baseline, full, fixture, out):
             r = score.worker(str(code),str(ck),str(fixture/'held.jsonl'),0,1,str(ck/'score.json'),device=torch.device('cpu'))
             assert r['bytes_args']==26233 and r['sessions']==4 and r['causal']['ok'] and not r['roundtrip_failures'] and not r['offset_failures']
             scores[label] = r['bits_args']/r['bytes_args']
+        if upper_ref is not None:
+            print(json.dumps(dict(seed=seed,**scores,vs_parent=scores['combined']-scores['parent'])),flush=True)
+            continue
         print(json.dumps(dict(seed=seed,**scores,vs_serial=scores['parallel']-scores['serial'],vs_full=scores['parallel']-scores['full'])),flush=True)
 
 
@@ -46,4 +55,5 @@ if __name__=='__main__':
     p=argparse.ArgumentParser()
     for k in ('serial','parallel','baseline','full','fixture','out'):
         p.add_argument(k,type=Path)
+    p.add_argument('--upper-ref',type=Path,help='previous parallel fits; parallel argument now supplies the combined model code')
     run(**vars(p.parse_args()))
