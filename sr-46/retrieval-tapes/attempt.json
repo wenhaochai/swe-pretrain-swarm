@@ -1,11 +1,16 @@
 {
   "submission_sha256": "38f8095c195c54e8efe348b40d5e488cee7445761906241c04b2ff4cf3e0ff72",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
+  "dev_bpb_tool_args": 0.1897308437342638,
+  "total_seconds": 405.70403166208416,
+  "budget_seconds": 21600.0,
   "reached": false,
-  "status": "submitted",
+  "status": "completed",
   "closest": "sr-46/canonical-pointer@c906167",
   "notes": "Three of four batches are independently sampled short retrieval-conditioned call tapes; the fourth is natural. At scoring mix the same trunk in full and call-local views, calibrated on reserved train documents. Prefix retrieval is fixed at the opening tag. CPU perturbation checks pass. Literature: #68572c4 (Robertson and Zaragoza 2009; Lewis et al. 2020; Merity et al. 2016).",
-  "job": 1
+  "job": 1,
+  "train_wall_seconds": 353.7609209830407,
+  "score_seconds": 51.94311067904346,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "tape_weight": 0.0
 }
