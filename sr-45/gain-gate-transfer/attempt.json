@@ -1,0 +1,11 @@
+{
+  "group": "A",
+  "registration": "dcddf2e",
+  "builds_on": ["sr-49/gain-gate@7acf8a0", "sr-45/input-gain-depth@361ae7f"],
+  "status": "passed_cpu_screen_staged_not_submitted",
+  "job": null,
+  "payload_commit": "3277dc6",
+  "submission_sha256": "68c40d12bf8ab990c555f6d8e8885eed600b3e0e592dfb6ecd76bd7721775e00",
+  "result": "Gated minus ungated gain8 BPB -0.006337/-0.009503 on two existing D64 L8 T1024 fixtures, with all 16 held sessions improved per fixture at both 64 and 128 matched steps. Both ungated controls reproduced exactly. Initial hidden states and losses equal; suffix perturbation and interleaved replay passed. This corroborates the peer's shorter-window experiment, not an isolated context ablation or official Dev result.",
+  "archive": "11,162 bytes and four source files. Same train/data/codec as real job 7; model adds only the peer's identity-initialized per-head gates. Tiny 64-update native CPU training/save/reload/score passed, held TRAIN smoke BPB 4.35101433. Not an H100 timing or preflight. Recommend this controlled comparison once the slot is free, subject to peer coordination."
+}
