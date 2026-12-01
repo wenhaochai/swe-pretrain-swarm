@@ -27,7 +27,7 @@ def main(src, checkpoint, root, start, count):
             text = json.loads(line)['text']; ids = np.array(r.tokenize(text)); off = np.array(r.token_offsets(text))
             spans = assistant_spans(text); calls = tool_call_spans(text,spans); args = tool_args_spans(text,calls)
             mask = np.logical_and.reduce([model_output_mask(text,off,s) for s in (spans,calls,args)])
-            seen = active = 0; gains = np.zeros(3)
+            seen = active = 0; gains = np.zeros(4)
             for lo,hi,s,prep in plan(len(ids),r.context-int(r.bos_id is not None),r.bos_id,ids[0]):
                 ix = np.flatnonzero(mask[s:hi])+s; ix = ix[ix>0]; seen += len(ix)
                 if not len(ix): continue
@@ -37,14 +37,15 @@ def main(src, checkpoint, root, start, count):
                 if not len(pos): continue
                 t = torch.from_numpy(x); y = ids[ix[keep]]; raw = r._base_logits(t[None])[0]; rows = raw[pos]; index = torch.arange(len(pos))
                 base = rows.log_softmax(-1)[index,y]; sharp = (1.15*rows).log_softmax(-1)[index,y]
-                fixed = torch.logsumexp(torch.stack([(.85*rows).log_softmax(-1)[index,y],base,sharp],1)+torch.tensor([.125,.75,.125]).log(),1)
+                soft = (.85*rows).log_softmax(-1)[index,y]
+                fixed = torch.logsumexp(torch.stack([soft,base,sharp],1)+torch.tensor([.125,.75,.125]).log(),1)
                 mix = apply_window(raw,t,tokens,enter,resets)[pos].log_softmax(-1)[index,y]
-                gains += np.array([(mix-arm).double().sum().item() for arm in (base,sharp,fixed)])/math.log(2)
+                gains += np.array([(mix-arm).double().sum().item() for arm in (base,sharp,fixed,soft)])/math.log(2)
             assert seen == int(mask[1:].sum())
             records.append([*gains,span_bytes(text,args),seen,active])
             if (i+1)%32==0 or i+1==count:
                 v = np.array(records); sm = v.sum(0); boot = v[np.random.default_rng(5441).integers(len(v),size=(2000,len(v)))].sum(1)
-                print('end',start+i,'docs',len(v),'bytes,targets,active',sm[3:].astype(int).tolist(),'adaptive gain vs base,sharp,fixed',(sm[:3]/sm[3]).tolist(),'session_CI',np.quantile(boot[:,:3]/boot[:,3:4],[.025,.975],axis=0).T.tolist(),flush=True); records=[]
+                print('end',start+i,'docs',len(v),'bytes,targets,active',sm[4:].astype(int).tolist(),'adaptive gain vs base,sharp,fixed,soft',(sm[:4]/sm[4]).tolist(),'session_CI',np.quantile(boot[:,:4]/boot[:,4:5],[.025,.975],axis=0).T.tolist(),flush=True); records=[]
 
 
 if __name__=='__main__': main(sys.argv[1],sys.argv[2],Path(sys.argv[3]),int(sys.argv[4]),int(sys.argv[5]))
