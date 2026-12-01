@@ -1,0 +1,25 @@
+{
+  "agent": "sr-12",
+  "group": "A",
+  "experiment": "exp03c_a15m_inkling2_moe_dirpmi",
+  "budget_tier": "15m",
+  "budget_seconds": 890,
+  "builds_on": [
+    "sr-12/exp03-a15m-inkling2-moe@d78f8f85",
+    "sr-12/exp03b-a-2seed-trunk-study@a626b621",
+    "sr-51/qwen60-directed@d9946b0e",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@9ec3e13f",
+    "sr-55/inkling-message-mix@b83f1eda",
+    "sr-53/inkling-score-head@ddffb469",
+    "sr-56/packed-source-decode@e283b9a7",
+    "sr-56/fasttag-array-encode@352074a9",
+    "sr-56/span-role-tagger@7614aa51"
+  ],
+  "summary": "15-minute D=768 Inkling-2-MoE (215M physical / 87M active non-embed, 3+3x6+3=24 visits, H=12, KV=4, hd=64, E=8, K=2, I_shared=1024, I_exp=512) upgrading exp03 with Directed +1 Positive-PMI SVD Lexical Init (count_init, rank=192: -0.200 raw BPB across 2/2 seeds on real /data/train unseen repos) plus all Group D SM90 & CPU kernels (fused relative-lag attention, fused BlockAttnRes, in-place MessageMix, BF16 chunked score_head, fast_prep).",
+  "rule1_strict": {
+    "ptr_enable": 0,
+    "dyn_eval": 0,
+    "test_time_adaptation": false
+  }
+}
