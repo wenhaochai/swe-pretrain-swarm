@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "977997bac8ffae2ffe719a2927dcce0d73f476bab564679b99e0ae1d53fa5a70",
+  "job": 3,
+  "status": "submitted_6h",
+  "budget_seconds": 21600,
+  "test_time_adaptation": true,
+  "params_total": 992270000,
+  "members": [
+    {"name": "wide497", "layers": 12, "hidden": 1536, "heads": 24, "kv_heads": 24, "mlp_inter": 3072, "train_seconds": 9000},
+    {"name": "deep495", "layers": 24, "hidden": 1024, "heads": 16, "kv_heads": 16, "mlp_inter": 3072, "train_seconds": 9000}
+  ],
+  "notes": "6h K=2 heterogeneous wide-SwiGLU dense ensemble (992.27M active params) + compile-away SurfaceEmb + adam_wd=0.04 + annealed resid_dropout 0.05->0 + late Frobenius-sphere-projected Tail-EMA (0.92/0.990) + zero-FA3-bwd only_last_mlp SwiGLU TTT & pure-FP32 2TS/3TS with Phase A fallback + convex (w,tau) probability-space ensemble + joint 12-hash 4-view MultiHeadSessionPointer + RenderCopyBonus. Literal nanotb.score preflight verified roundtrip=True, offsets=True, causal_max_diff=0.0."
+}
