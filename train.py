@@ -252,7 +252,7 @@ def _average_state_dicts(snaps: list[dict], weights: list[float], spherical_2d: 
 
 
 def _lr_schedule(progress: float, warmup_frac: float, cooldown_frac: float, anneal_min: float) -> float:
-    """WSD schedule: linear warmup -> flat plateau at 1.0 -> cosine cooldown to `anneal_min`."""
+    """WSD schedule with 1-sqrt cooldown (Haegele et al. 2024): aligns low-LR basin with SWA window [0.78..1.00]."""
     p = max(0.0, min(1.0, float(progress)))
     if warmup_frac > 0.0 and p < warmup_frac:
         return max(1e-3, p / warmup_frac)
@@ -260,7 +260,7 @@ def _lr_schedule(progress: float, warmup_frac: float, cooldown_frac: float, anne
     if p <= cd_start or cooldown_frac <= 0.0:
         return 1.0
     t = min(1.0, (p - cd_start) / max(1e-6, 1.0 - cd_start))
-    return anneal_min + 0.5 * (1.0 - anneal_min) * (1.0 + math.cos(math.pi * t))
+    return anneal_min + (1.0 - anneal_min) * (1.0 - math.sqrt(t))
 
 
 def _dropout_scale(progress: float, anneal_tail: float = 0.15) -> float:
@@ -273,7 +273,7 @@ def _dropout_scale(progress: float, anneal_tail: float = 0.15) -> float:
     return max(0.0, 1.0 - (progress - start) / anneal_tail)
 
 
-def _auto_check_checkpoint_loop(
+def _probe_vram_tier(
     model: M.Inkling2Mini,
     opt: ShardedInklingMuonH,
     ce_ws: DenseBF16CEWorkspace,
@@ -281,17 +281,13 @@ def _auto_check_checkpoint_loop(
     bs: int,
     eos_id: int,
     device: torch.device,
-    rank: int,
-    world: int,
-    use_ddp: bool,
     use_mtp2: bool,
-    vram_cap_gb: float = 64.0,
-) -> bool:
-    """Step-0 synthetic worst-case peak-VRAM test at `1x32K` to safely disable `checkpoint_loop` if it fits."""
-    if device.type != "cuda":
-        return True
-    orig_ckpt = bool(model.c.get("checkpoint_loop", True))
-    model.c["checkpoint_loop"] = False
+    ckpt_loop: bool,
+    ckpt_all: bool,
+    vram_cap_gb: float,
+):
+    model.c["checkpoint_loop"] = ckpt_loop
+    model.c["checkpoint_all"] = ckpt_all
     ok_local = 0
     peak_gb = 999.0
     try:
@@ -326,19 +322,59 @@ def _auto_check_checkpoint_loop(
     finally:
         opt.zero_grad()
         torch.cuda.empty_cache()
+    return ok_local, peak_gb
 
-    ok_t = torch.tensor([ok_local], dtype=torch.int32, device=device)
-    if use_ddp:
-        dist.all_reduce(ok_t, op=dist.ReduceOp.MIN)
-    use_ckpt = not bool(ok_t.item())
-    model.c["checkpoint_loop"] = use_ckpt
-    if rank == 0:
-        print(
-            f"[vram-check] N={bs}x{seq_len} no-ckpt peak={peak_gb:.2f}GB (cap={vram_cap_gb:.0f}GB) "
-            f"-> checkpoint_loop={use_ckpt} (orig={orig_ckpt})",
-            flush=True,
+
+def _auto_check_checkpoint_loop(
+    model: M.Inkling2Mini,
+    opt: ShardedInklingMuonH,
+    ce_ws: DenseBF16CEWorkspace,
+    seq_len: int,
+    bs: int,
+    eos_id: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    use_mtp2: bool,
+    vram_cap_gb: float = 56.0,
+) -> tuple[bool, bool]:
+    """3-tier step-0 worst-case peak-VRAM probe (`none` -> `loop` -> `all`) at `1x32K` to guarantee zero OOM."""
+    if device.type != "cuda":
+        return bool(model.c.get("checkpoint_loop", True)), bool(model.c.get("checkpoint_all", False))
+
+    tiers = [
+        ("none", False, False),
+        ("loop", True, False),
+        ("all", True, True),
+    ]
+    chosen = (True, True)
+    for name, c_loop, c_all in tiers:
+        if name == "all":
+            chosen = (True, True)
+            model.c["checkpoint_loop"] = True
+            model.c["checkpoint_all"] = True
+            if rank == 0:
+                print(f"[vram-check] N={bs}x{seq_len} falling back to tier=all (cap={vram_cap_gb:.0f}GB)", flush=True)
+            break
+        ok_local, peak_gb = _probe_vram_tier(
+            model, opt, ce_ws, seq_len, bs, eos_id, device, use_mtp2, c_loop, c_all, vram_cap_gb,
         )
-    return use_ckpt
+        ok_t = torch.tensor([ok_local], dtype=torch.int32, device=device)
+        if use_ddp:
+            dist.all_reduce(ok_t, op=dist.ReduceOp.MIN)
+        if rank == 0:
+            print(
+                f"[vram-check] N={bs}x{seq_len} tier={name} peak={peak_gb:.2f}GB (cap={vram_cap_gb:.0f}GB) "
+                f"ok={bool(ok_t.item())}",
+                flush=True,
+            )
+        if bool(ok_t.item()):
+            chosen = (c_loop, c_all)
+            model.c["checkpoint_loop"] = c_loop
+            model.c["checkpoint_all"] = c_all
+            break
+    return chosen
 
 
 def _default_budget_from_json() -> float:

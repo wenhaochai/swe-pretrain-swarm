@@ -1,7 +1,0 @@
-{
-  "submission_sha256": "e49fdd1c4495882297f53d4e85dd069905459fa7d017403eb3bdbde5effa2a85",
-  "dev_bpb": null,
-  "budget_seconds": 3600,
-  "status": "staged_awaiting_job2",
-  "notes": "Group C [C][60m] Clean Pure-Trunk Scaled Inkling-2-D1024 (221.09M inf / 307.96M logical non-emb, ZERO pointer/copy-mixer/TTT) merging Group B TM-SARS (sr-43 #0c937d7) + Adaptive Multi-Window Jitter + cooldown-annealed dropout/WD (sr-34) + Group D bit-identical 1.87x fast role tagger (sr-56/span-role-tagger) + ordered message mix (sr-55) + zero-stall ShardedInklingMuonH + eager_blocks eval."
-}

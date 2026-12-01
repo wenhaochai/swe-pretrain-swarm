@@ -719,6 +719,31 @@ def message_attn_res_all(prev_normed_blocks: list[torch.Tensor], prev_hidden: to
     return out.to(prev_hidden.dtype).permute(1, 0, 2).reshape(L_loop, Q_num, -1, D)
 
 
+def message_attn_res_probs(prev_normed_blocks: list[torch.Tensor], prev_hidden: torch.Tensor, queries: torch.Tensor, eps: float):
+    """Computes `[N, L_loop, Q_num, K]` depth probs once (~6 MB) without materializing `[N, L*4, D]`."""
+    p_norm = unweighted_rms_norm_f32(prev_hidden, eps)
+    states = [*prev_normed_blocks, p_norm]
+    D = p_norm.shape[-1]
+    L_loop, Q_num, _ = queries.shape
+    qf = queries.float().reshape(L_loop * Q_num, D) * (D ** -0.5)
+    scores = torch.stack([F.linear(s.float(), qf) for s in states], dim=-1)
+    probs = F.softmax(scores, dim=-1).view(-1, L_loop, Q_num, len(states))
+    return states, probs
+
+
+def _materialize_layer_msgs(states: list[torch.Tensor], probs_li: torch.Tensor, out_dtype: torch.dtype):
+    """Materializes the 4 cross-pass messages for one loop layer (bit-identical to `message_attn_res_all`)."""
+    out = probs_li[:, :, 0:1] * states[0].float().unsqueeze(1)
+    for k in range(1, len(states)):
+        out.add_(probs_li[:, :, k:k + 1] * states[k].float().unsqueeze(1))
+    return out.to(out_dtype).permute(1, 0, 2).unbind(0)
+
+
+def _run_loop_blk_with_msg_probs(blk, hidden_states, normed_blocks, prev_states, probs_li, meta):
+    msgs_i = _materialize_layer_msgs(prev_states, probs_li, hidden_states.dtype)
+    return blk(hidden_states, normed_blocks, msgs_i, meta)
+
+
 def _msg_gate_fn(
     h: torch.Tensor,
     m: torch.Tensor,
@@ -1265,22 +1290,13 @@ class Inkling2Mini(nn.Module):
 
         normed_blocks: list[torch.Tensor] = []
         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
+        grad_on = torch.is_grad_enabled()
+        use_ckpt_loop = grad_on and bool(self.c.get("checkpoint_loop", True))
+        use_ckpt_all = grad_on and bool(self.c.get("checkpoint_all", False))
 
         # Prelude layers
         for blk in self.layers[:loop_start]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
-            if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
-            hidden_states = new_h
-
-        pre_loop_hidden = hidden_states
-        pre_loop_blocks = list(normed_blocks)
-        num_pre_loop_blocks = len(pre_loop_blocks)
-        use_ckpt = torch.is_grad_enabled() and bool(self.c.get("checkpoint_loop", True))
-
-        # Pass 1 over looped core layers
-        for blk in self.layers[loop_start:loop_end]:
-            if use_ckpt:
+            if use_ckpt_all:
                 new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
             else:
                 new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
@@ -1288,18 +1304,36 @@ class Inkling2Mini(nn.Module):
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
 
-        # Subsequent passes over looped core with cross-pass messages
+        pre_loop_hidden = hidden_states
+        pre_loop_blocks = list(normed_blocks)
+        num_pre_loop_blocks = len(pre_loop_blocks)
+
+        # Pass 1 over looped core layers
+        for blk in self.layers[loop_start:loop_end]:
+            if use_ckpt_loop or use_ckpt_all:
+                new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+            else:
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            if nbr is not None:
+                normed_blocks = [*normed_blocks, nbr]
+            hidden_states = new_h
+
+        # Subsequent passes over looped core with per-layer cross-pass message materialization
         for _ in range(1, n_passes):
             prev_blocks = normed_blocks[num_pre_loop_blocks + 1:]
             prev_hidden = hidden_states
             hidden_states = pre_loop_hidden
             normed_blocks = list(pre_loop_blocks)
-            all_msgs = message_attn_res_all(prev_blocks, prev_hidden, self.message_queries, eps)
+            prev_states, msg_probs = message_attn_res_probs(prev_blocks, prev_hidden, self.message_queries, eps)
             for li, blk in enumerate(self.layers[loop_start:loop_end]):
-                msgs_i = all_msgs[li].unbind(0)
-                if use_ckpt:
-                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, use_reentrant=False)
+                p_li = msg_probs[:, li]
+                if use_ckpt_loop or use_ckpt_all:
+                    new_h, nbr = grad_ckpt(
+                        _run_loop_blk_with_msg_probs, blk, hidden_states, normed_blocks,
+                        prev_states, p_li, meta, use_reentrant=False,
+                    )
                 else:
+                    msgs_i = _materialize_layer_msgs(prev_states, p_li, hidden_states.dtype)
                     new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
@@ -1307,7 +1341,10 @@ class Inkling2Mini(nn.Module):
 
         # Post-loop coda layers
         for blk in self.layers[loop_end:]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            if use_ckpt_all:
+                new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+            else:
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1395,6 +1432,26 @@ class _M:
         return out.squeeze(0) if was_1d else out
 
 
+@torch.no_grad()
+def _precast_eval_weights_bf16(m: Inkling2Mini):
+    """Pre-casts weights that are unconditionally cast `.to(bf16)` during CUDA eval (bit-identical, zero cast overhead)."""
+    m.lm_head.weight.data = m.lm_head.weight.data.to(torch.bfloat16)
+    for blk in m.layers:
+        for attr in (
+            "q_proj", "k_proj", "v_proj", "k_sconv_proj", "v_sconv_proj",
+            "o_gate_proj", "o_proj", "sink_proj", "rel_linear", "rel_proj",
+            "gate_proj", "up_proj", "down_proj",
+        ):
+            mod = getattr(blk, attr, None)
+            if mod is not None:
+                mod.weight.data = mod.weight.data.to(torch.bfloat16)
+        if blk.is_loop_layer:
+            for gattr in ("q_msg_gate", "k_msg_gate", "v_msg_gate", "mlp_msg_gate"):
+                gmod = getattr(blk, gattr, None)
+                if gmod is not None:
+                    gmod.down_proj.weight.data = gmod.down_proj.weight.data.to(torch.bfloat16)
+
+
 def _load_single_member(cfg_path: str, w_path: str, device: torch.device) -> Inkling2Mini:
     with open(cfg_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
@@ -1407,6 +1464,8 @@ def _load_single_member(cfg_path: str, w_path: str, device: torch.device) -> Ink
     sd = {k: v for k, v in sd.items() if not k.startswith("mtp2_") and k != "surface_rows"}
     m.load_state_dict(sd, strict=True)
     m.to(device=device, dtype=torch.float32)
+    if device.type == "cuda":
+        _precast_eval_weights_bf16(m)
     m.eval()
     return m
 

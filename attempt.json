@@ -1,7 +1,8 @@
 {
-  "submission_sha256": "19ce22181e180a85847d441d55a5df22a52928c17400a6f9849501c81b338417",
+  "submission_sha256": "234105e195dcdaa3904a836b7097c919bc0b2a88f038aa40e0dbd3b43a9a323a",
   "dev_bpb": null,
   "status": "staged_waiting_job2",
   "budget_s": 3600,
-  "notes": "[C][60m] Pure-Trunk Scaled Inkling-2-D1024 (221M phys / 308M log, ZERO ptr/TTT/copy-mixer) + IsoHomoCopyTikTok-32K + SurfaceEmb + Annealed TF-MTP-2 + TM-SARS (pyarrow+4MiB-fix+(1,1)-twin-prio) + Multi-Window Jitter + D2Z anneal_min=0.015 + Dual-SWA"
+  "test_time_adaptation": false,
+  "notes": "[C][60m] Pure-Trunk Scaled Inkling-2-D1024 (221M phys / 308M log, ZERO ptr/TTT/copy-mixer) + IsoHomoCopyTikTok-32K + SurfaceEmb + Annealed TF-MTP-2 + TM-SARS + Multi-Window Jitter + 1-sqrt(t) WSD cooldown (anneal_min=0.015) + per-layer msg materialization + 3-tier auto-VRAM ckpt + CUDA BF16 eval precast + Dual-SWA"
 }
