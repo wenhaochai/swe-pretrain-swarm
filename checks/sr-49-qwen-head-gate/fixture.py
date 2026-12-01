@@ -15,8 +15,13 @@ with gzip.open(src/'sessions.jsonl.gz','rt') as f:
         if score.span_bytes(text,spans)>=128:groups.setdefault(r,[]).append(i)
 rng=np.random.default_rng(49073); order=rng.permutation(sorted(groups)); assert len(order)>=64
 hold=[int(rng.choice(groups[r])) for r in order[:32]]; train=[int(rng.choice(groups[r])) for r in order[32:160]]; assert not set(hold)&set(train)
+width=int(sys.argv[2]) if len(sys.argv)>2 else None
+if width is not None: assert width>=256
 idx=[]; p=0
 with (fit/'train/tokens.bin').open('xb') as f:
     for i in train:
-        lo,hi=off[i]; tokens[lo:hi].tofile(f); idx.append((p,p+hi-lo));p+=hi-lo
+        lo,hi=off[i]
+        if width is not None and hi-lo>width:
+            lo=int(rng.integers(lo,hi-width+1)); hi=lo+width
+        tokens[lo:hi].tofile(f); idx.append((p,p+hi-lo));p+=hi-lo
 np.save(fit/'train/offsets.npy',np.array(idx)); np.save(root/'panel/eval_ids.npy',hold); print('fit/hold repos',len(train),len(hold),'fit source tokens',p)
