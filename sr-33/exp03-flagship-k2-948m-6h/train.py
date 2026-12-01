@@ -3002,6 +3002,9 @@ def _run_main():
             t_loop0 = time.perf_counter()
             swa_sum = None
             swa_n = 0
+            swa_wide_sum = None
+            swa_wide_n = 0
+            swa_wide_start = min(0.80, float(args.swa_start))
 
             while True:
                 step += 1
@@ -3050,22 +3053,42 @@ def _run_main():
                     t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
                 )
 
-                take_swa = (
+                take_swa_tight = (
                     args.swa_start < 1.0
                     and (
                         (not smoke_mode and t_frac_sched >= args.swa_start and (step % max(1, args.swa_every) == 0))
                         or (smoke_mode and step >= max(2, args.max_steps - 1))
                     )
                 )
+                take_swa_wide = (
+                    args.swa_start < 1.0
+                    and (
+                        (not smoke_mode and t_frac_sched >= swa_wide_start and (step % max(1, args.swa_every * 2) == 0))
+                        or (smoke_mode and step >= 1)
+                    )
+                )
+                take_swa = take_swa_tight or take_swa_wide
                 if take_swa:
                     opt.sync_fp32_to_model()
                     if rank == 0:
-                        if swa_sum is None:
-                            swa_sum = {k: v.detach().to(device="cpu", dtype=torch.float32) for k, v in model.state_dict().items()}
-                        else:
-                            for k, v in model.state_dict().items():
-                                swa_sum[k].add_(v.detach().to(device="cpu", dtype=torch.float32))
-                    swa_n += 1
+                        sd_now = {k: v.detach().to(device="cpu", dtype=torch.float32) for k, v in model.state_dict().items()}
+                        if take_swa_tight:
+                            if swa_sum is None:
+                                swa_sum = {k: v.clone() for k, v in sd_now.items()}
+                            else:
+                                for k, v in sd_now.items():
+                                    swa_sum[k].add_(v)
+                        if take_swa_wide:
+                            if swa_wide_sum is None:
+                                swa_wide_sum = {k: v.clone() for k, v in sd_now.items()}
+                            else:
+                                for k, v in sd_now.items():
+                                    swa_wide_sum[k].add_(v)
+                        del sd_now
+                    if take_swa_tight:
+                        swa_n += 1
+                    if take_swa_wide:
+                        swa_wide_n += 1
 
                 near_boundary = (
                     step <= 4
@@ -3193,24 +3216,32 @@ def _run_main():
             # (a) Linear SurfaceEmbed Fold + Frobenius-Sphere Multi-Alpha SWA vs Final
             # -> (b) 2-Stage Wolpert OOS SessionPointer -> (c) Stage-1 Final-SwiGLU DynEval -> (d) Stage-2 Spherical 2TS/3TS
             t_post0 = time.perf_counter()
-            do_swa_flag = [bool(swa_n >= 2 and holdout_texts)]
+            do_swa_flag = [bool((swa_n >= 2 or swa_wide_n >= 2) and holdout_texts)]
             if use_ddp:
                 dist.broadcast_object_list(do_swa_flag, src=0)
             do_swa = bool(do_swa_flag[0])
 
-            swa_avg_fp32 = None
-            if do_swa and rank == 0 and swa_sum is not None:
-                for k, v in model.state_dict().items():
-                    swa_sum[k].add_(v.detach().to(device="cpu", dtype=torch.float32))
-                denom = float(swa_n + 1)
-                swa_avg_fp32 = {k: (swa_sum[k] / denom) for k in swa_sum}
-                if surf_rows_cpu is not None and "embed.weight" in swa_avg_fp32:
-                    import lexical
-                    all_ids_cpu = torch.arange(swa_avg_fp32["embed.weight"].shape[0], dtype=torch.long)
-                    swa_avg_fp32["embed.weight"] = lexical.embed(all_ids_cpu, swa_avg_fp32["embed.weight"], surf_rows_cpu)
+            swa_avgs = {}
+            if do_swa and rank == 0:
+                import lexical as _lex_fold
+                cur_sd_f32 = {k: v.detach().to(device="cpu", dtype=torch.float32) for k, v in model.state_dict().items()}
+                for tag_s, acc_s, cnt_s in (("wide", swa_wide_sum, swa_wide_n), ("tight", swa_sum, swa_n)):
+                    if cnt_s >= 2 and acc_s is not None:
+                        for k, v in cur_sd_f32.items():
+                            acc_s[k].add_(v)
+                        denom = float(cnt_s + 1)
+                        avg_d = {k: (acc_s[k] / denom) for k in acc_s}
+                        if surf_rows_cpu is not None and "embed.weight" in avg_d:
+                            all_ids_cpu = torch.arange(avg_d["embed.weight"].shape[0], dtype=torch.long)
+                            avg_d["embed.weight"] = _lex_fold.embed(all_ids_cpu, avg_d["embed.weight"], surf_rows_cpu)
+                        swa_avgs[tag_s] = avg_d
+                del cur_sd_f32
             if swa_sum is not None:
                 del swa_sum
                 swa_sum = None
+            if swa_wide_sum is not None:
+                del swa_wide_sum
+                swa_wide_sum = None
 
             # Materialize factorized surface embeddings into ordinary contiguous nn.Embedding on ALL ranks
             if model.fold_surface_rows():
@@ -3218,7 +3249,7 @@ def _run_main():
                 if rank == 0:
                     print(f"[{m_name} lexical] folded surface_rows into contiguous embed.weight", flush=True)
 
-            swa_info = {"status": "disabled", "swa_n": int(swa_n)}
+            swa_info = {"status": "disabled", "swa_n": int(swa_n), "swa_wide_n": int(swa_wide_n)}
             if do_swa:
                 t_swa0 = time.perf_counter()
                 final_all, final_val, tot_b, _, _ = CAL.eval_holdout_bpb(
@@ -3246,11 +3277,23 @@ def _run_main():
                         out_sd[k] = wb.to(dtype=vf.dtype)
                     return out_sd
 
-                swa_alphas = [0.5, 0.75, 1.0]
+                swa_cand_specs_box = [[]]
+                if rank == 0:
+                    specs_l = []
+                    if "wide" in swa_avgs:
+                        specs_l.extend([("wide", 0.5), ("wide", 1.0)])
+                    if "tight" in swa_avgs:
+                        specs_l.extend([("tight", 0.5), ("tight", 0.75), ("tight", 1.0)])
+                    swa_cand_specs_box[0] = specs_l
+                if use_ddp:
+                    dist.broadcast_object_list(swa_cand_specs_box, src=0)
+                swa_cand_specs = swa_cand_specs_box[0]
+
                 swa_scores = {}
-                for alpha in swa_alphas:
+                for tag_s, alpha in swa_cand_specs:
+                    arm_name = f"{tag_s}_a{int(round(alpha * 100))}"
                     if rank == 0:
-                        cand_sd = _make_sphere_swa_sd(final_sd_cpu, swa_avg_fp32, alpha)
+                        cand_sd = _make_sphere_swa_sd(final_sd_cpu, swa_avgs[tag_s], alpha)
                         model.load_state_dict(cand_sd)
                         del cand_sd
                     if use_ddp:
@@ -3261,51 +3304,55 @@ def _run_main():
                         model, ctok, holdout_texts, T_final, device, rank, world, use_ddp,
                         smoke_mode=smoke_mode, precomputed=precomp_hold,
                     )
-                    swa_scores[alpha] = (c_all, c_val)
+                    swa_scores[arm_name] = (tag_s, alpha, c_all, c_val)
 
-                best_alpha_box = [0.0]
+                last_arm = f"{swa_cand_specs[-1][0]}_a{int(round(swa_cand_specs[-1][1] * 100))}" if swa_cand_specs else "final"
+                best_arm_box = ["final"]
                 if rank == 0:
-                    best_alpha = 0.0
+                    best_arm = "final"
+                    best_tag, best_alpha = None, 0.0
                     best_all, best_val = final_all, final_val
-                    for alpha, (c_all, c_val) in swa_scores.items():
+                    for arm_name, (tag_s, alpha, c_all, c_val) in swa_scores.items():
                         g_all = final_all - c_all
                         g_val = final_val - c_val
                         qualifies = (tot_b > 0) and ((g_all > 1e-4 and g_val >= -2e-4) or (g_all > 5e-4))
                         if qualifies and c_all < best_all:
-                            best_alpha = alpha
+                            best_arm = arm_name
+                            best_tag, best_alpha = tag_s, alpha
                             best_all, best_val = c_all, c_val
-                    best_alpha_box[0] = float(best_alpha)
-                    if best_alpha != swa_alphas[-1]:
-                        if best_alpha == 0.0:
+                    best_arm_box[0] = best_arm
+                    if best_arm != last_arm:
+                        if best_arm == "final":
                             model.load_state_dict(final_sd_cpu)
                         else:
-                            win_sd = _make_sphere_swa_sd(final_sd_cpu, swa_avg_fp32, best_alpha)
+                            win_sd = _make_sphere_swa_sd(final_sd_cpu, swa_avgs[best_tag], best_alpha)
                             model.load_state_dict(win_sd)
                             del win_sd
                     swa_info = {
-                        "status": f"kept_sphere_swa_a{int(round(best_alpha * 100))}" if best_alpha > 0.0 else "kept_final",
+                        "status": f"kept_sphere_swa_{best_arm}" if best_arm != "final" else "kept_final",
+                        "best_arm": best_arm,
                         "best_alpha": float(best_alpha),
                         "swa_n": int(swa_n + 1),
+                        "swa_wide_n": int(swa_wide_n + 1),
                         "final_all_bpb": round(final_all, 6),
                         "final_val_bpb": round(final_val, 6),
                         "best_all_bpb": round(best_all, 6),
                         "best_val_bpb": round(best_val, 6),
                         "gain_all_bpb": round(final_all - best_all, 6),
                         "gain_val_bpb": round(final_val - best_val, 6),
-                        "arms": {f"a{int(round(a*100))}": [round(v[0], 6), round(v[1], 6)] for a, v in swa_scores.items()},
+                        "arms": {k: [round(v[2], 6), round(v[3], 6)] for k, v in swa_scores.items()},
                         "cal_s": round(time.perf_counter() - t_swa0, 2),
                     }
                     print(f"[{m_name} swa_gate]", swa_info, flush=True)
                     del final_sd_cpu
                 if use_ddp:
-                    dist.broadcast_object_list(best_alpha_box, src=0)
-                    if best_alpha_box[0] != swa_alphas[-1]:
+                    dist.broadcast_object_list(best_arm_box, src=0)
+                    if best_arm_box[0] != last_arm:
                         for t_val in model.state_dict().values():
                             dist.broadcast(t_val, src=0)
-                if best_alpha_box[0] != swa_alphas[-1]:
+                if best_arm_box[0] != last_arm:
                     model.mark_weights_dirty()
-            if swa_avg_fp32 is not None:
-                del swa_avg_fp32
+            swa_avgs.clear()
 
             pointer = None
             pointer_s = 0.0
