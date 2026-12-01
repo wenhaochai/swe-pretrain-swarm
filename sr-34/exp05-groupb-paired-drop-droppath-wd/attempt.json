@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "cf8e35be3257064dcf966bf724539137673f2159f29db479ee1742278e404cf0",
+  "dev_bpb": null,
+  "notes": "[B] Paired 3-arm multi-epoch (~3.05 epochs, 2665s/arm) regularization ablation on sr-37 327M static trunk (zero ptr/copy_mixer/TTT): Arm0=ctrl_sr37, Arm1=+B1a (emb/head/h/mlp_drop=0.06, DDP-sync SwiGLU drop_path=0.12, anneal_start=0.55), Arm2=+B1a+B1b (+Euclidean pn_init-scaled decoupled WD muon_wd=0.015, head_wd=0.015, emb_wd=0.030). Shared setup, identical seed/data stream, matched unseen-singleton-repo resolved=1 holdout gap probe + 6-candidate SWA/EMA; winner exported to model.pt. Claim #3393412."
+}
