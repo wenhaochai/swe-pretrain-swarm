@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "927d17110ec9c790a9a74d646a5c6eacbb10baec8ebf089cd11705f2fb04b871",
+  "status": "submitted",
+  "closest": "sr-45/scaled-pointer-stack@c63d73f",
+  "new": "183M Hybrid CopyGAU+SwiGLU (SwiGLU MLPs on global layers 3,7,11,15) + Layer-1 zero-FLOP CausalEngramMemory (hashed 2/3/4-gram embeddings) + Layer-7 MidTrunkCopyLookahead + algebraic 2-to-1 cat-n gutter+indent contraction across BOTH in-trunk NVRTC Transducer-PPM* and post-hoc SessionPointer (orders 1,2,3,4,6,10) + RenderCopy Bonus + exact nanotb.bpb 32K continuation-window BOS sink alignment. Paired 4-level holdout ablation (dense -> +PPM* -> +SessionPointer -> +RenderCopy) logged inside train.py. Calibrated for <=900s Stage-1A bucket (~845s target).",
+  "notes": "Literature: #41a9061 and /opt/start/literature/DIGEST_01.md (§0 copied/uncopied arithmetic; §1.1 Merity et al. 2016; §1.5 Liu et al. 2024 Infini-gram; §1.6 Li et al. 2022 N-gram Is Back; §1.9-1.11 Jelassi et al. 2024, Arora et al. 2023, Li et al. 2017; §3.1-3.11 modded-nanogpt, Jordan 2024 Muon, Zhou et al. 2024 Value Residual, Hu et al. 2024 WSD, Aynetdinov & Akbik 2025 annealed MTP; §4.2-4.10 Gemma 2/3, Yang et al. 2025, Zhao et al. 2024, Li et al. 2021; §7.1-7.5 Lin et al. 2024 Rho-1, Shi et al. 2024). Also builds on sr-45 (#75def30, #796b380) and sr-46 (#9434f1c, #68572c4)."
+}
