@@ -203,10 +203,10 @@ re_inst = re.compile(rb'"instance_id"\s*:\s*"([^"]*)"')
 def iter_chunks(file_path):
     try:
         import pyarrow as pa
-        s = pa.input_stream(file_path, compression="gzip", buffer_size=8388608)
+        s = pa.input_stream(file_path, compression="gzip", buffer_size=16777216)
         try:
             while True:
-                buf = s.read(4194304)
+                buf = s.read(16777216)
                 if not buf:
                     break
                 yield buf
@@ -1059,16 +1059,23 @@ def _fused_worker_pass1(task):
             slo, shi = int(src_offs[src_idx, 0]), int(src_offs[src_idx, 1])
             s, hb, he = src_dec.decode_body(src_toks, slo, shi)
             repo_fbs[k_loc] = _extract_repo_name_str(s) if s else ""
-            ids_body = ctok.encode(s) if s else []
-            n_i = len(ids_body) + int(hb) + int(he)
+            if s:
+                try:
+                    ids_body = ctok._enc.encode_to_numpy(s, allowed_special="all")
+                except UnicodeEncodeError:
+                    ids_body = np.asarray(ctok.encode(s), dtype=np.uint32)
+            else:
+                ids_body = ()
+            n_body = len(ids_body)
+            n_i = n_body + int(hb) + int(he)
             arr = np.empty(n_i, dtype=np.uint16)
             p_w = 0
             if hb:
                 arr[0] = bos_id
                 p_w = 1
-            if ids_body:
-                arr[p_w:p_w + len(ids_body)] = ids_body
-                p_w += len(ids_body)
+            if n_body:
+                arr[p_w:p_w + n_body] = ids_body
+                p_w += n_body
             if he:
                 arr[p_w] = eos_id
 
@@ -1217,7 +1224,10 @@ def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
                 cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
                 tc0 = time.perf_counter()
                 for s_cal in cal_texts:
-                    ctok.encode(s_cal)
+                    try:
+                        ctok._enc.encode_to_numpy(s_cal, allowed_special="all")
+                    except UnicodeEncodeError:
+                        ctok.encode(s_cal)
                 tc = max(1e-3, time.perf_counter() - tc0)
                 cal_mb_s = (cal_bytes / 1e6) / tc
                 est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
@@ -1532,9 +1542,9 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    # Do NOT divide by per-repo `mean_q`: dividing cancels `res0_rel` and `dup_rel` on `res=0`-only / singleton repos
+    # (crediting sr-39 #a9cebe1 & sr-42 #e19a02b).
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
@@ -3331,6 +3341,7 @@ def _run_main():
         p3_bpb = best_u_bpb
         p4_bpb = None
         if bool(args.probe_pass4) and unseen_eval.total_bytes > 0:
+            M.uncompile_blocks()
             p4_cand = eval_num_passes + 1
             p4_bpb = unseen_eval.evaluate(model, opt.head_act, device, num_passes=p4_cand)
             wall_for_p4 = (time.perf_counter() - t_wall0) < (float(args.train_wall_s) + 12.0)

@@ -701,7 +701,7 @@ if _HAS_TRITON:
                 valid = valid & (dist < WINDOW)
             has_rel = start_m < k_max_idx + REL_EXTENT
 
-            for g in tl.static_range(0, GQA_GROUPS):
+            for g in range(0, GQA_GROUPS):
                 h = pid_kv * GQA_GROUPS + g
                 q_ptrs = Q_ptr + offs_m[:, None].to(tl.int64) * stride_qn + h * stride_qh + offs_d[None, :]
                 do_ptrs = DO_ptr + offs_m[:, None].to(tl.int64) * stride_qn + h * stride_qh + offs_d[None, :]
@@ -819,8 +819,8 @@ class _InklingTritonAttn(torch.autograd.Function):
             sm_scale,
             GQA_GROUPS=gqa_groups, HD=HD,
             REL_EXTENT=ctx.rel_ext, WINDOW=ctx.window, IS_SLIDING=ctx.is_sliding,
-            BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N,
-            num_warps=4, num_stages=2,
+            BLOCK_M=32, BLOCK_N=BLOCK_N,
+            num_warps=8, num_stages=2,
         )
         del rel_logits
         d_rel_states = (d_rel_logits @ rel_proj_w.float()).to(rel_states.dtype)
@@ -1102,6 +1102,16 @@ def compile_blocks(**kw):
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
+
+
+def uncompile_blocks():
+    """Restore eager block functions before post-loop recurrence-depth probes (`p=4`) to avoid one-off Inductor compiles."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    _SLIDE_PRE = _sliding_attn_pre
+    _FULL_PRE = _full_attn_pre
+    _ATTN_POST = _attn_out_and_sconv
+    _MLP_POST = _mlp_and_sconv
+    _MSG_GATE = _msg_gate_fn
 
 
 class Block(nn.Module):
