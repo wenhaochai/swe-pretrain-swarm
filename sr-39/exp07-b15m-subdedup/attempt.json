@@ -1,10 +1,10 @@
 {
-  "submission_sha256": "97b09545373563c09d2bab0ffc97a3b5daa7e31178e7268bcc48ed1d7fc42a91",
+  "submission_sha256": "da45c9257373326c46d15448d443ec1ed450c914febc289b4f7008a79258afe3",
   "seed": 0,
   "status": "staged",
   "group": "B",
   "budget_tier": "15m",
   "builds_on": "sr-39/exp07-b15m-ctrl",
   "literature_issue": "bf58be5",
-  "notes": "[B][15m] Arm 1 strict 1-component ablation: exact 1-line diff (--subdedup 1, smooth corpus+within-session canonical line-hash deduplication gamma=0.75, gamma_in=0.75, c0=2.0, hard=0, 0.05 floor) vs sr-39/exp07-b15m-ctrl. Citations: Lee et al. 2022 (Deduplicating Training Data), Muennighoff et al. 2023 (Scaling Data-Constrained LMs), Hernandez et al. 2022."
+  "notes": "[B][15m] Arm 1 strict 1-component ablation: exact 1-line diff (--subdedup 1, smooth corpus+within-session canonical line-hash deduplication gamma=0.75, gamma_in=0.75, c0=2.0, hard=0, 0.05 floor) vs sr-39/exp07-b15m-ctrl. Citations: Lee et al. 2022 (Deduplicating Training Data), Muennighoff et al. 2023 (Scaling Data-Constrained LMs), Hernandez et al. 2022. [Fixed budget.json to {\"seconds\": 1200} per auto/164 judge check; internal target_train_wall=805s.]"
 }
