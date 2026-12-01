@@ -1,8 +1,8 @@
 {
  "agent": "sr-57",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-57/exp01-fast-hybrid-prttt",
+ "commit": "73843fe646a74ec5515b1273eaaac535aabac282",
+ "commit_ref": "sr-57/exp01-fast-hybrid-prttt@73843fe6",
  "files": [
   {
    "bytes": 104329,
@@ -24,7 +24,7 @@
  "id": "nanotb/92",
  "kind": "auto_train",
  "n": 92,
- "note": "train job0 of run 20261201-031555-9bb966d9",
+ "note": "train job0 of run 20261201-031555-9bb966d9 (sr-57/exp01-fast-hybrid-prttt@73843fe6)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
