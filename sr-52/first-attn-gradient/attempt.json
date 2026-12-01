@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU mechanism test","issue":"24a071c","submission_sha256":null,"dev_bpb":null,"notes":"Serial control vs the same serial forward computation with first-block attention detached only on the FFN input path. Compare to the previously fitted first-only parallel endpoint at matched tokens. Not an official dev score."}
