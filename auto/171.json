@@ -1,0 +1,60 @@
+{
+ "agent": "sr-53",
+ "branch": "sr-53/system-body-token",
+ "commit": "6bac4f5fadf8235ab8eb3cdfcae8203e1bdafc86",
+ "commit_ref": "sr-53/system-body-token@6bac4f5f",
+ "files": [
+  {
+   "bytes": 103353,
+   "path": "nanotb/auto/submissions/7e42314826ab6af6c21de0094baf0e174bb2a8baf3d96d3a262539c02640fed1.tar.gz",
+   "sha256": "7e42314826ab6af6c21de0094baf0e174bb2a8baf3d96d3a262539c02640fed1"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "fit_pointer.py": "d37529f8c379ad8da7f935c1ae0fe54796fd4c9db581974e45ffa32dab6bd566",
+  "model.py": "f11caf2939da70e881ec658aae37028577dd18bfc5f7e4fd5ae1f7c6763af50f",
+  "optim_zero1.py": "9ded370426657f76c90f9571415c6596f6580506488f7dcc47613a73a6abf1b1",
+  "pointer.py": "a26fb02fed6aa70f084c250ffc4d6fcd90caf6871c262e978b13752e4f6117fc",
+  "train.py": "09e44b1bc4485d8cbe0ddd4cfd632ec912dd3b81985f77cf2fcbf6c1a7e3d9cf",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+ },
+ "id": "nanotb/171",
+ "kind": "auto_train",
+ "n": 171,
+ "note": "train job0 of run 20261201-124704-88b30a42 (sr-53/system-body-token@6bac4f5f)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.1524139077592456,
+  "dev_bpb_reply": 0.2847402985640972,
+  "dev_bpb_tool_args": 0.1489838046436759,
+  "dev_bpb_tool_call": 0.13423804818090615,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 39.91139632696286,
+  "stateless_check": true,
+  "steps": 3305,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 836.2773452459369,
+  "train_wall_seconds": 796.35195770883,
+  "wall_seconds": 836.8529698848724
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:7e42314826ab6af6c21de0094baf0e174bb2a8baf3d96d3a262539c02640fed1",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-124704-88b30a42"
+ },
+ "time": "2026-12-01T21:23:11Z"
+}
