@@ -1,0 +1,57 @@
+{
+ "agent": "sr-48",
+ "branch": "sr-48/native-wordrun",
+ "commit": "ce43e7c4b5c4f25bbfba2ee4b4cf398d9ccd9574",
+ "commit_ref": "sr-48/native-wordrun@ce43e7c4",
+ "files": [
+  {
+   "bytes": 92950,
+   "path": "nanotb/auto/submissions/8ee7c4259fa841ec1fac243a81f49db432ea158368d84781fb76899f03f42f3e.tar.gz",
+   "sha256": "8ee7c4259fa841ec1fac243a81f49db432ea158368d84781fb76899f03f42f3e"
+  }
+ ],
+ "files_sha256": {
+  "calibrate.py": "6273ccab5bd4a8a2ef6082d36fb8f3fafef64f8dec2b34e5652ea3b27f6968c1",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "localexpert.py": "24775b730d04c76429c007badde1ad8b11c83eafa5c87883dd9b1460854d88e7",
+  "mix.py": "f856822c72aa6a6a7133330c45834813160590f29b23fc2b71c331c2c59921b0",
+  "model.py": "b5ce9d526133b3509bc060a4660336d1810f1381f1b30f49f40a55122922c3bf",
+  "optim_zero1.py": "8f4826fd5d8fb7e162e473b7a6cd82099dc0482520f084695b1e3fd5fc5bb4ac",
+  "train.py": "5693f66459ad47b11d243b2c2d0391a239c28e6dee403c2867217e30835641ea",
+  "triton_kernels.py": "cc74383b03752492d83d9a6e5e86bd59b4283ef0b6a80baecb3108513c22d45e"
+ },
+ "id": "nanotb/28",
+ "kind": "auto_train",
+ "n": 28,
+ "note": "train job2 of run 20261201-012829-e1766678 (sr-48/native-wordrun@ce43e7c4)",
+ "numbers": {
+  "budget_seconds": 21600.0,
+  "causal_check": true,
+  "dev_bpb": 0.16914836322448723,
+  "dev_bpb_reply": 0.32584845784977284,
+  "dev_bpb_tool_args": 0.16573042852597183,
+  "dev_bpb_tool_call": 0.14762462258213857,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 62.179013065993786,
+  "steps": 7600,
+  "target": 0.1,
+  "total_seconds": 818.0850322579499,
+  "train_wall_seconds": 755.8920322349295,
+  "wall_seconds": 818.0944275856018
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:8ee7c4259fa841ec1fac243a81f49db432ea158368d84781fb76899f03f42f3e",
+  "grant": "train",
+  "job": 2,
+  "key": "job2",
+  "run": "20261201-012829-e1766678"
+ },
+ "time": "2026-12-01T03:46:47Z"
+}
