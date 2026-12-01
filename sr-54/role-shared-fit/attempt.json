@@ -1,0 +1,16 @@
+{
+  "issue": "9d3be5d",
+  "parent": "sr-54/source-decode@e02908f",
+  "candidate": "sr-54/full-role-setup@721aa19",
+  "method_credit": "sr-56/span-role-tagger@7614aa51",
+  "status": "completed train-only CPU diagnostic",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "label_cpu_seconds_parent_candidate": [1.060426663, 0.598473122],
+  "matched_label_tokens": 3951216,
+  "matched_pipeline_tokens": 33377122,
+  "pipeline_wall_medians_parent_candidate_s": [45.976741, 30.442310],
+  "pipeline_median_paired_speed_ratio": 1.586983,
+  "pipeline_candidate_wins_of_four": 4,
+  "notes": "Same fresh V32768 tokenizer in both arms; full four-worker pass+merge but not full setup, model training, or scoring."
+}
