@@ -1,5 +1,5 @@
 """CPU-only diversity test: arithmetic vs geometric pooling of independently trained trunks.
-python -I seed_ensemble.py FIRST SECOND /data START COUNT [DOUBLE_STEP_SINGLE] [--no-pointer]
+python -I seed_ensemble.py FIRST SECOND /data START COUNT [DOUBLE_STEP_SINGLE] [--no-pointer] [--probe-windows]
 Same reduced tokenizer required. No lexical prior or confidence mixing on any arm.
 """
 import gzip
@@ -18,7 +18,7 @@ from nanotb.bpb import plan
 from nanotb.score import assistant_spans, tool_call_spans, tool_args_spans, model_output_mask, span_bytes
 
 
-def main(first, second, root, start, count, single=None, no_pointer=False):
+def main(first, second, root, start, count, single=None, no_pointer=False, probe_windows=False):
     assert (first/'custom_tok.json').read_bytes() == (second/'custom_tok.json').read_bytes()
     torch.set_num_threads(2); a,b = [model.load(p,torch.device('cpu')) for p in (first,second)]
     assert a.context==b.context and a.bos_id==b.bos_id
@@ -39,7 +39,8 @@ def main(first, second, root, start, count, single=None, no_pointer=False):
             spans=assistant_spans(text); calls=tool_call_spans(text,spans); args=tool_args_spans(text,calls)
             mask=np.logical_and.reduce([model_output_mask(text,off,s) for s in (spans,calls,args)])
             seen=0; bits=np.zeros(width)
-            for lo,hi,s,prep in plan(len(ids),a.context-int(a.bos_id is not None),a.bos_id,ids[0]):
+            bos = None if probe_windows else a.bos_id
+            for lo,hi,s,prep in plan(len(ids),a.context-int(bos is not None),bos,ids[0]):
                 ix=np.flatnonzero(mask[s:hi])+s; ix=ix[ix>0]; seen+=len(ix)
                 if not len(ix): continue
                 pos=ix-lo+int(prep)-1; x=torch.from_numpy(np.r_[a.bos_id,ids[lo:hi]] if prep else ids[lo:hi])[None]; index=torch.arange(len(ix)); y=ids[ix]
@@ -59,4 +60,6 @@ def main(first, second, root, start, count, single=None, no_pointer=False):
 if __name__=='__main__':
     tail = sys.argv[6:]; no_pointer = '--no-pointer' in tail
     if no_pointer: tail.remove('--no-pointer')
-    main(*map(Path,sys.argv[1:4]),*map(int,sys.argv[4:6]),*map(Path,tail),no_pointer=no_pointer)
+    probe_windows = '--probe-windows' in tail
+    if probe_windows: tail.remove('--probe-windows')
+    main(*map(Path,sys.argv[1:4]),*map(int,sys.argv[4:6]),*map(Path,tail),no_pointer=no_pointer,probe_windows=probe_windows)
