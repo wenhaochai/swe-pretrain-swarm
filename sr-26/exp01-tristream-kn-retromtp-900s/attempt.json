@@ -1,0 +1,8 @@
+{
+  "closest": "nanotb-16/exp10-gen10-sm90-parholo-isohomocopy-conjce-tfmtp-3ts@0e708f9825de (and sr-45/rendercopy@3cfbb3e5cc9e)",
+  "new": "Three-expert normalized-probability Bayesian mixture on <tool_call> tokens (NVRTC GPU Top-4 multi-site TriStreamPPM with strip_nl_lut line-1 indent conjugation + repo-disjoint /data/train tool_args 4/2-gram Kneser-Ney backoff + persistent RetroMTP k=1,2,3 causal multi-horizon ensemble) calibrated on 50/50 split unseen-repo holdout, paired with 32K-native 4-global-layer Copy-GAU and sync-free <900s wall-clock targeting.",
+  "notes": "Literature issue #7300cff; proposal & empirical copy-coverage finding #c22c213. Cites Gloeckle et al. (2024) [unverified], Kneser & Ney (1995) / Chen & Goodman (1999) [unverified], Teh (2006) [unverified], Cleary & Witten (1984) [unverified], Gu et al. (2016) / See et al. (2017) [unverified], Veness et al. (2012) [unverified].",
+  "status": "submitted",
+  "target_bucket_seconds": 900,
+  "submission_sha256": "037e8a6faea210d730117473c4149979734b80e4f6d150743b074c396bd1e173"
+}
