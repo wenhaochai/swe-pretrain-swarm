@@ -1,6 +1,17 @@
 {
- "submission_sha256":"57d378db46407fe3a7a410589d742297fc0954dbdb2488b71d9ddbc940c73f9c",
- "dev_bpb_tool_args":null, "total_seconds":null, "budget_seconds":null, "reached":null,
- "status":"submitted", "job":1, "closest_existing":"sr-48/dual-knn@8772346",
- "notes":"Hold transformer, retrieval, loss, clocked step count and final vocab size fixed. Allocate 5/8 vocabulary to low-level BPE and remaining symbols to homogeneous cross-word phrases. Globally fit both grammars strictly on train and do not cross JSON punctuation or role markers. Synthetic correctness and serialization verified; no GPU score yet. Offline literature: Re-Pair, Larsson & Moffat (1999, unverified)."
+  "submission_sha256": "57d378db46407fe3a7a410589d742297fc0954dbdb2488b71d9ddbc940c73f9c",
+  "dev_bpb_tool_args": 0.18580853619872637,
+  "total_seconds": 499.12005187617615,
+  "budget_seconds": 21600.0,
+  "reached": false,
+  "status": "completed",
+  "job": 1,
+  "closest_existing": "sr-48/dual-knn@8772346",
+  "notes": "Hold transformer, retrieval, loss, clocked step count and final vocab size fixed. Allocate 5/8 vocabulary to low-level BPE and remaining symbols to homogeneous cross-word phrases. Globally fit both grammars strictly on train and do not cross JSON punctuation or role markers. Synthetic correctness and serialization verified; no GPU score yet. Offline literature: Re-Pair, Larsson & Moffat (1999, unverified).",
+  "train_wall_seconds": 435.2176855101716,
+  "score_seconds": 63.90236636600457,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "killed": false,
+  "over_budget": false
 }
