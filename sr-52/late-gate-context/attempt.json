@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU context transfer","issue":"73c6164","submission_sha256":null,"dev_bpb":null,"notes":"Bias-free ungated vs late gates, both T256/B1, D128/H2, 384 steps, two seeds. Compare directly within this context. Earlier T128/B2 results at equal tokens are references, not a pure context intervention. Held TRAIN only."}
