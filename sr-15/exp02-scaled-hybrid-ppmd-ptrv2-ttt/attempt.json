@@ -1,0 +1,23 @@
+{
+  "submission_sha256": "189e63bc8b0a228b2f7a5348bf07ec22a5789de4ff48d78f763b1ecc86fb598d",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "submitted",
+  "literature_issue": "#f21224e",
+  "postmortem_issue": "#a301b9d",
+  "papers": [
+    "DIGEST_01 \u00a71.1 Merity et al. 2016 Pointer Sentinel Mixture Models (arXiv:1609.07843)",
+    "DIGEST_01 \u00a71.2 Grave et al. 2016 Continuous Cache (arXiv:1612.04426)",
+    "DIGEST_01 \u00a71.5 Liu et al. 2024 Infini-gram (arXiv:2401.17377)",
+    "DIGEST_01 \u00a71.6 Li et al. 2022 N-gram Is Back (arXiv:2210.14431)",
+    "DIGEST_01 \u00a72.1 Muennighoff et al. 2023 Scaling Data-Constrained LMs (arXiv:2305.16264)",
+    "DIGEST_01 \u00a72.6 Tirumala et al. 2023 D4 (arXiv:2308.12284)",
+    "DIGEST_01 \u00a73.2-3.3 Jordan 2024 & Liu et al. 2025 Muon (arXiv:2502.16982)",
+    "DIGEST_01 \u00a73.6-3.7 Haegele et al. 2024 & Wen et al. 2024 WSD+SWA (arXiv:2405.18392, arXiv:2410.05192)",
+    "DIGEST_01 \u00a74.2-4.3,4.9-4.10 Gemma 2/3, Zhao et al. 2024, Li et al. 2021 (arXiv:2408.00118, arXiv:2402.13991, arXiv:2108.06084)",
+    "DIGEST_01 \u00a75.3 Dagan et al. 2024 Code/Domain Tokenizer Design (arXiv:2402.01035)",
+    "DIGEST_01 \u00a76.1-6.3,6.6 Krause et al. 2017/2019, Rannen-Triki et al. 2024, Bansal et al. 2025 Dynamic Evaluation / Long-Context TTT",
+    "DIGEST_01 \u00a77.1,7.4-7.5 Lin et al. 2024 Rho-1, Huerta-Enochian & Ko 2024, Shi et al. 2024"
+  ],
+  "notes": "<=3600s speedrun bucket (train_wall_s=3340.0): 352.92M 16L x 1024D Hybrid Copy-GAU + 3x-SwiGLU (mlp_dim=3072, H=KV=16, hd=64, 0% Muon shard padding on 8xH100) + Co-Trained 4-Stream PPM-D (TransCopy with uint16-wrap & mixed-T causality fix #a301b9d) + HOMO_V8_SYM_QUOTE_PAT V=32768 BPE (+10% <tool_call>) + Pre-CUDA 64-Worker Forked Setup & pigz/gzip Metadata Hot-Swap + Singleton-Fixed GoldenEpochResampler + ctx_warmup=128 & cat=10 Rotated-Prefix Orphan Copy Damping (0.42x) + Late-Cooldown (0.88) Frobenius-Retracted SWA + <eos>-Isolated 12-Hash (7 canonical + 3 exact + 2 skip-gram) 5-View SessionPointerV2 + Post-Pointer Pure-IEEE-FP32 SwiGLU_{L-1}+2TS Causal TTT + 2-Fold RenderCopyBonus. Cites #f21224e."
+}
