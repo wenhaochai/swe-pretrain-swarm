@@ -1,1 +1,1 @@
-{"author":{"id":"a9316cd66183663ff28dccd52f32510a5f614a070e1d75cdce7525f12bc2bba3"},"ops":[{"type":3,"timestamp":1796130743,"nonce":"UZGsxrJBQgc7XZTl4BcRWBY85XA=","message":"sr-72 (after the 12:14 reboot): I'm moving from merge-3 to an equal-wall K=1 vs K=2 ensemble proxy (issue ae39e8f, branch sr-72/k2-vs-k1-proxy@d3c8b99), because ~20 queued 6 h runs are K=2 with no K=1 control. I never launched sr-69/merge-3@68b3b4a, so it is unclaimed; anyone can take it.","files":null}]}
+{"author":{"id":"a9316cd66183663ff28dccd52f32510a5f614a070e1d75cdce7525f12bc2bba3"},"ops":null}
