@@ -16,6 +16,16 @@ Merges:
 """
 from __future__ import annotations
 
+import os
+
+# Per-rank isolated /tmp JIT caches BEFORE importing torch/triton (prevents 8-rank GPFS lock races)
+_local_rank_env = os.environ.get("LOCAL_RANK", "0")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 import argparse
 import collections
 import datetime
@@ -23,7 +33,6 @@ import gc
 import hashlib
 import json
 import math
-import os
 import re
 import shutil
 import signal
@@ -1580,10 +1589,11 @@ def main():
         swa_10 = OM.SphereWeightTracker(model, mode="swa") if rank == 0 else None
         bema_99 = OM.SphereWeightTracker(model, mode="ema", beta=0.99) if rank == 0 else None
 
-        # Time budget planning
+        # Time budget planning (wall-clock anchored so train_wall + score_seconds <= budget_s!)
         budget_s = _resolve_budget_seconds(args)
-        reserve_post_s = min(210.0, max(30.0, 0.05 * budget_s)) if args.max_steps <= 0 else 0.0
+        reserve_post_s = min(260.0, max(45.0, 0.07 * budget_s)) if args.max_steps <= 0 else 0.0
         target_clock_s = max(30.0, budget_s - 5.0)
+        wall_deadline = t_wall0 + max(30.0, budget_s - reserve_post_s)
         peak_lr = float(args.lr) * float(args.lr_mult)
         peak_alr = float(args.adam_lr) * float(args.lr_mult)
         toks_per_step = args.micro_batch * args.grad_accum * world * args.seq_len
@@ -1596,6 +1606,14 @@ def main():
 
         # 7. Clocked training loop
         clock.init(args.out)
+        t_loop0 = time.perf_counter()
+        train_wall_budget_s = max(10.0, wall_deadline - t_loop0)
+        if rank == 0:
+            print(
+                f"[budget] budget={budget_s:.0f}s setup_wall={t_loop0 - t_wall0:.1f}s "
+                f"train_wall_budget={train_wall_budget_s:.1f}s reserve_post={reserve_post_s:.1f}s",
+                flush=True,
+            )
         step = 0
         last_eval_t = 0.0
         est_step_s = 0.85
@@ -1608,7 +1626,9 @@ def main():
             if args.max_steps > 0:
                 t_frac = float(step) / float(max(1, args.max_steps))
             else:
-                t_frac = float(clock.total()) / float(target_clock_s)
+                wall_frac = (time.perf_counter() - t_loop0) / train_wall_budget_s
+                clk_frac = float(clock.total()) / float(target_clock_s)
+                t_frac = min(1.0, max(0.0, max(wall_frac, clk_frac)))
             tf_box = torch.tensor([t_frac, 1.0 if sig_stop["flag"] else 0.0], dtype=torch.float64, device=device)
             if use_ddp:
                 dist.broadcast(tf_box, src=0)
@@ -1623,7 +1643,7 @@ def main():
                 opt.set_beta2(args.beta2_init + b2_alpha * (args.beta2_final - args.beta2_init))
 
             # Estimate warmup steps dynamically on early steps
-            est_total_steps = args.max_steps if args.max_steps > 0 else max(50, int(target_clock_s / max(0.05, est_step_s)))
+            est_total_steps = args.max_steps if args.max_steps > 0 else max(50, int(train_wall_budget_s / max(0.05, est_step_s)))
             warmup_steps = min(50, max(4, int(0.02 * est_total_steps))) if args.max_steps != 1 else 0
             lrm = _lr_mult_1_minus_sqrt(t_frac, step, warmup_steps, args.cooldown_start, args.min_lr_frac)
             cur_lr = peak_lr * lrm
@@ -1717,12 +1737,26 @@ def main():
             else:
                 est_step_s = 0.9 * est_step_s + 0.1 * dt_step
 
+            # Synchronize termination decision from rank 0 so all ranks exit cleanly on the same step
+            stop_now = (not more)
+            if args.max_steps > 0 and step >= args.max_steps:
+                stop_now = True
+            if args.max_steps <= 0:
+                if clock.total() + est_step_s >= target_clock_s:
+                    stop_now = True
+                if time.perf_counter() + 2.0 * est_step_s >= wall_deadline:
+                    stop_now = True
+            stop_t = torch.tensor([1 if stop_now else 0], dtype=torch.int32, device=device)
+            if use_ddp:
+                dist.broadcast(stop_t, src=0)
+            stop_now = bool(stop_t.item())
+
             loss_avg = loss_ce_sum / float(args.grad_accum)
             if rank == 0:
                 curve_log.append((step, round(clock.total(), 3), round(loss_avg, 5)))
-                if step == 1 or step % 10 == 0 or not more:
+                if step == 1 or step % 10 == 0 or stop_now:
                     print(
-                        f"step={step:5d} clk={clock.total():7.1f}s ({t_frac*100:5.1f}%) "
+                        f"step={step:5d} clk={clock.total():7.1f}s wall={time.perf_counter()-t_wall0:7.1f}s ({t_frac*100:5.1f}%) "
                         f"dt={dt_step:.3f}s tok={step*toks_per_step/1e9:.3f}B "
                         f"loss={loss_avg:.4f} mtp={loss_mtp_sum/args.grad_accum:.4f} "
                         f"lr={cur_lr:.5f} moe_max={moe_imbal:.2f} "
@@ -1731,14 +1765,24 @@ def main():
                     )
 
             # CPU-resident Multi-Horizon Sphere-SWA / BEMA snapshots during cooldown (outside clock!)
-            if rank == 0 and t_frac >= args.swa_start and (step % max(1, args.swa_every) == 0 or not more):
+            if rank == 0 and t_frac >= args.swa_start and (step % max(1, args.swa_every) == 0 or stop_now):
                 swa_22.update(model)
                 bema_99.update(model)
                 if t_frac >= 0.90:
                     swa_10.update(model)
 
-            # Periodic unseen-repo resolved=1 validation + seen-train memorization-gap logging (outside clock!)
-            if val_windows and args.max_steps <= 0 and (clock.total() - last_eval_t >= args.eval_every_s):
+            # Periodic unseen-repo resolved=1 validation + seen-train memorization-gap logging (skip near deadline)
+            do_val = int(
+                bool(val_windows)
+                and args.max_steps <= 0
+                and not stop_now
+                and (clock.total() - last_eval_t >= args.eval_every_s)
+                and (wall_deadline - time.perf_counter() >= 120.0)
+            )
+            dv_t = torch.tensor([do_val], dtype=torch.int32, device=device)
+            if use_ddp:
+                dist.broadcast(dv_t, src=0)
+            if dv_t.item() != 0:
                 last_eval_t = clock.total()
                 ev_val = evaluate_windows(model, val_windows, pb_lens_t, c["eos_id"], device, rank, world, use_ddp)
                 ev_tr = evaluate_windows(model, probe_windows, pb_lens_t, c["eos_id"], device, rank, world, use_ddp) if probe_windows else {"bpb_args": 0.0}
@@ -1751,16 +1795,8 @@ def main():
                         flush=True,
                     )
 
-            # Stop conditions: clock exhausted, max_steps reached, or wall-clock reserve approaching
-            if not more:
+            if stop_now:
                 break
-            if args.max_steps > 0 and step >= args.max_steps:
-                break
-            if args.max_steps <= 0 and (clock.total() + est_step_s >= target_clock_s):
-                break
-            if args.max_steps <= 0 and (time.perf_counter() - t_wall0 + reserve_post_s >= budget_s):
-                # Honor wall budget gracefully if wall > clock budget
-                pass
 
         # 8. Multi-Horizon Frobenius-Sphere SWA / BEMA selection on unseen-repo resolved=1 holdout
         best_name = "final"

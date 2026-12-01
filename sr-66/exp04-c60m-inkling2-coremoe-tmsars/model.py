@@ -1133,6 +1133,8 @@ def compile_blocks(**kw):
     try:
         import torch._dynamo as _dynamo
         _dynamo.config.cache_size_limit = max(64, int(_dynamo.config.cache_size_limit))
+        if hasattr(_dynamo.config, "accumulated_cache_size_limit"):
+            _dynamo.config.accumulated_cache_size_limit = max(256, int(_dynamo.config.accumulated_cache_size_limit))
     except Exception:
         pass
     _COMPILED_CACHE = (
