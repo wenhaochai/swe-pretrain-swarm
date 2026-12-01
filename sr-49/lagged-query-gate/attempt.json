@@ -1,0 +1,9 @@
+{
+  "status": "cpu-diagnostic",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "issue": "871335d",
+  "control": "sr-49/shared-query-gate@b59421c",
+  "notes": "Move the shared attention gate back one position without shifting the attention output. Use unit gain at the window start. Unit embedding scale, 384 matched updates, two seeds and 24 held TRAIN repos. Negative delta favors lagged gates. Not an official GPU submission."
+}
