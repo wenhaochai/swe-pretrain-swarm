@@ -164,7 +164,7 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--dyn_eval", type=int, default=0)
-    ap.add_argument("--dyn_holdout_docs", type=int, default=64)
+    ap.add_argument("--dyn_holdout_docs", type=int, default=96)
     ap.add_argument("--dyn_chunk", type=int, default=128)
     ap.add_argument("--use_swa", type=int, default=1)
     ap.add_argument("--swa_start", type=float, default=0.92)
@@ -2948,6 +2948,8 @@ def _run_main():
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     try:
         torch._dynamo.config.cache_size_limit = max(64, int(getattr(torch._dynamo.config, "cache_size_limit", 8)))
+        if hasattr(torch._dynamo.config, "recompile_limit"):
+            torch._dynamo.config.recompile_limit = max(64, int(getattr(torch._dynamo.config, "recompile_limit", 8)))
     except Exception:
         pass
 

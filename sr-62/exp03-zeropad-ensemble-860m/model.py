@@ -2133,27 +2133,35 @@ class _EnsembleM:
             return self.tok.decode(ids)
         return self.tok.decode(ids, skip_special_tokens=False)
 
+    @torch.no_grad()
     def logits(self, ids: torch.Tensor) -> torch.Tensor:
         import ensemble as ENS
         ids_cpu = ids.detach().cpu()
         ids = ids.to(self.device)
         B, T = ids.shape
         V = int(self.model_a.c["vocab"])
-        outs = []
-        for r in range(B):
-            ids_r_1d = ids[r].reshape(-1)
-            ids_r_list = ids_cpu[r].tolist()
-            _, logits_r = ENS._ensemble_window_logits(
-                self.model_a, self.model_b,
-                self.head_fisher_a, self.head_fisher_b,
-                self.ens_cfg, self.ttt_cfg_a, self.ttt_cfg_b,
-                self._bij_lut, self.pointer, self.rendercopy,
-                ids_r_1d, ids_r_list, self.tok, self._role_tbl,
-                self._rope_a, self._rope_b,
-                self.eos_id, self.eot_id, self._en_id, self._ex_id,
-            )
-            outs.append(logits_r.view(1, T, V))
-        return torch.cat(outs, dim=0)
+        prev_tf32 = torch.backends.cuda.matmul.allow_tf32
+        if self.device.type == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = False
+        try:
+            outs = []
+            for r in range(B):
+                ids_r_1d = ids[r].reshape(-1)
+                ids_r_list = ids_cpu[r].tolist()
+                _, logits_r = ENS._ensemble_window_logits(
+                    self.model_a, self.model_b,
+                    self.head_fisher_a, self.head_fisher_b,
+                    self.ens_cfg, self.ttt_cfg_a, self.ttt_cfg_b,
+                    self._bij_lut, self.pointer, self.rendercopy,
+                    ids_r_1d, ids_r_list, self.tok, self._role_tbl,
+                    self._rope_a, self._rope_b,
+                    self.eos_id, self.eot_id, self._en_id, self._ex_id,
+                )
+                outs.append(logits_r.view(1, T, V))
+            return torch.cat(outs, dim=0)
+        finally:
+            if self.device.type == "cuda":
+                torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
 
 def _load_one_mhgau(mcfg: dict, pt_path: str, device) -> MHGAU:
