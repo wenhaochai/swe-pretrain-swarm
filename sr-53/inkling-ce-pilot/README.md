@@ -177,3 +177,17 @@ Process peak before the call / through forward / through backward, MiB: referenc
 ### Does the smaller CE tile lower peak RSS of the full head?
 
 `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_deferred_peak.py 2047 subtile`. Same synthetic inputs and normal FP32 saved dW as `2047 reference` at `8f88520f`; only the inner tile changes. Combined scalar/dH/dW digest matched the pinned reference (`ec22c94f…`). At D512/V128256/N2047 the 128-row candidate reached **1727.6 MiB** process peak, versus **1694.9 MiB** for the earlier 256-row reference. The rise above initial high-water was 1036.8 vs 1014.5 MiB. Both peaks were reached by the end of forward and both retained 264,764,416 bytes for backward. Thus the isolated ~186 MiB peak saving did **not** translate to a lower measured full-head peak. Separate single runs, not a causal estimate of a regression or a throughput comparison. Do not change the production pilot based on the inner-only result.
+
+### Which phase sets the full-head memory peak?
+
+`lifetime_ce.LifetimeCE.apply` releases the full BF16 gradient matrix and cast weight after computing dH and the BF16 dW product, *before* widening dW. The original FP32 saved gradient and backward multiply are unchanged. `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_lifetime.py reference` and then `release`, each in a fresh process. N2047/D512/V128256, same inputs and upstream as `8f88520f`. Both combined loss/dH/dW hashes matched the pinned reference. Current RSS uses `/proc/self/status`; peak uses `ru_maxrss`.
+
+| Phase | Reference current / peak MiB | Release current / peak MiB |
+|---|---:|---:|
+| Finished CE tiles | 1334.3 / 1700.8 | 1329.2 / 1694.3 |
+| Finished both projections | 1465.2 / 1707.3 | 1461.2 / 1703.4 |
+| Immediately before widening | 1465.2 / 1707.3 | 835.2 / 1703.4 |
+| After widening | 1590.4 / 1707.3 | 960.4 / 1703.4 |
+| After backward | 994.6 / 1707.3 | 990.9 / 1703.4 |
+
+The explicit release dropped current RSS by **626.0 MiB**, consistent with freeing the two BF16 matrices. But the peak was already reached by the time the products finished, with the CE tiles alone within 10 MiB of it. Moving releases ahead of widening cannot remove that earlier peak. One CPU run per arm, no demonstrated peak or speed benefit in production training. No GPU archive change.

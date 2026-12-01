@@ -1,0 +1,18 @@
+"""Trace Linux current and high-water CPU RSS at full-head projection boundaries."""
+import hashlib,json,resource,sys
+from pathlib import Path
+import torch
+sys.path.insert(0,str(Path(__file__).resolve().parent));from lifetime_ce import LifetimeCE,forward
+from indexed_ce import ce_chunk
+
+arm=sys.argv[1];assert arm in ('reference','release');trace={}
+def mark(phase):
+    status=Path('/proc/self/status').read_text().splitlines();current=int(next(s for s in status if s.startswith('VmRSS:')).split()[1]);trace[phase]=[current/1024,resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024]
+class Probe(LifetimeCE):
+    @staticmethod
+    def forward(ctx,h,weight,y,fn,check):return forward(ctx,h,weight,y,fn,check,arm=='release',mark)
+
+n=2047;torch.manual_seed(5331+n);torch.set_num_threads(1);W=torch.randn(128256,512,requires_grad=True);h=torch.randn(n,512,dtype=torch.bfloat16,requires_grad=True);y=torch.randint(len(W),(n,));go=torch.tensor(-1.6543)
+mark('initial');loss=Probe.apply(h,W,y,ce_chunk,None);mark('returned');grads=torch.autograd.grad(loss,(h,W),go);mark('backward');d=hashlib.sha256()
+for t in (loss,*grads):d.update(memoryview(t.detach().reshape(-1).contiguous().view(torch.uint8).numpy()).cast('B'))
+print(json.dumps(dict(arm=arm,current_peak_MiB=trace,digest=d.hexdigest())),flush=True);assert d.hexdigest()=='ec22c94f6d9611ffcc04346a02f0ce8125656633b3da88899db641e97fc71ce1'
