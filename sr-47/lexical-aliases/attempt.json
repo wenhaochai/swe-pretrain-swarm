@@ -1,1 +1,16 @@
-{"submission_sha256":"536915dd3e4c1f29826d1aa34efddd3843f1ad1809e29bfcf35971dbbaa4abf6","dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":null,"job":2,"status":"queued","closest":"sr-47/edit-programs@e69eecbbeb509e5ea8ce67694cfdf1f82f64e211","notes":"Literature #72bac94. Train-time repo-concentrated lexical alias permutations; fixed orthographic/frequency classes, recomputed from timed train. Test is paired in steps (7,350) with job 1, which disabled its edit program before scoring. Unchanged inference architecture and suffix gate fitting. Decrease augmentation frequency in final 32K stage."}
+{
+  "submission_sha256": "536915dd3e4c1f29826d1aa34efddd3843f1ad1809e29bfcf35971dbbaa4abf6",
+  "dev_bpb_tool_args": 0.16434972577274717,
+  "total_seconds": 779.1838607431855,
+  "budget_seconds": 21600.0,
+  "reached": false,
+  "job": 2,
+  "status": "complete",
+  "closest": "sr-47/edit-programs@e69eecbbeb509e5ea8ce67694cfdf1f82f64e211",
+  "notes": "Literature #72bac94. 7350 steps, 1.300B tokens, 2.31M tokens/s. -0.000398 BPB vs job 1, one seed; negligible difference. Total time also reflects removal of unused edit rule mining/calibration; not an alias speedup.",
+  "train_wall_seconds": 728.398608988151,
+  "score_seconds": 50.77154115494341,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "ok": true
+}
