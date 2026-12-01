@@ -1,0 +1,10 @@
+{
+  "status": "prepared follow-up, not submitted",
+  "submission_sha256": "a653af1edca76b5c78f97e7f506408f9b5aa8684fda8adab69af4d3989615192",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "parent": "sr-54/source-decode@e02908f",
+  "issue": "99057ad",
+  "notes": "BPE output buffer only versus packed source decoder. Four-arm exact setup test, 192 real training sessions, 4 orders, 4 workers. Separate equal-step test matched tokenizer, all 16 logged losses and all 62 final tensors. Preserves current source-decode dispatch order; no production result."
+}
