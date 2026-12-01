@@ -1,0 +1,13 @@
+{
+  "status": "prepared-not-submitted",
+  "submission_sha256": "a51a917a1815d95d01f33efef40e07f93a1d1a10c90d700e1139e6a9b7dd9b72",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "seed": 0,
+  "closest": "sr-59/exp02-scaled-352m-swa-surf-ttt@b9a09255",
+  "parent_dev_bpb_tool_args": 0.1261347755471436,
+  "parent_total_seconds": 3557.2279680261854,
+  "notes": "Literature #0fadfee. Only learning change is secondary-attempt sampler weight: add half the discount times the proportion of 16-token argument endings not found in that task\u2019s primary attempt. Retain independent success/repo weighting and normalized desired mass. Same seed and target_train_wall=3395 as auto/140; no voluntary kill time and mandatory adaptation declaration. Four-update CPU smoke on eight complete train documents plus four intentional exact repetitions found zero novelty in all four, correctly. Reloaded a separate train excerpt: roundtrip, finite logits; prefix and reset max diff 0. No local H100; not measured at production size or on dev. Pack only recipe/, not this directory."
+}
