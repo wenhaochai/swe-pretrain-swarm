@@ -1,0 +1,14 @@
+{
+  "status": "prepared-not-submitted",
+  "group": "A",
+  "setup": "15m",
+  "issue": "24a071c",
+  "control": "sr-48/qwen15-control@844d60e",
+  "pilot": "sr-52/parallel-residual@6c85d56",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": "873e5322c8d3f713808e47e3c7c9a10ef9d7f0c9a6ae9d95e7b216ff39623d0c",
+  "archive_bytes": 11074,
+  "notes": "Pack recipe/ only. Same 600s worker cutoff and 270s scoring reserve as serial control; elapsed times not measured on H100. Causal, roundtrip, offset and interleaved-window CPU smoke passed. results.json covers matched 384-step CPU transfer test; aggregate held-TRAIN BPB estimates, not dev."
+}
