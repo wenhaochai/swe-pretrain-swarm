@@ -1,15 +1,34 @@
 {
   "submission_sha256": "8ee7c4259fa841ec1fac243a81f49db432ea158368d84781fb76899f03f42f3e",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
+  "dev_bpb_tool_args": 0.16573042852597183,
+  "total_seconds": 818.0850322579499,
+  "budget_seconds": 21600.0,
   "reached": false,
-  "status": "submitted",
+  "status": "completed",
   "closest_existing": "sr-48/phrase-dual-knn@5b05a9a",
   "builds_on": [
     "sr-48/dual-knn@066f348",
     "sr-48/phrase-dual-knn@5b05a9a"
   ],
   "notes": "Single native byte-BPE over ASCII word/space runs and numeric runs, with JSON escape and gutter priority, in place of the costly two-pass phrase codec. No corpus datastore; gate interpolates only the LM and causal session cache. Exact contiguous UTF-8 character offsets. 7600 steps to test the 900s bucket; not a tokenizer-only ablation. Literature: Sennrich, Haddow & Birch (2016); Larsson & Moffat (1999); Grave, Joulin & Usunier (2017), offline recollections, issues 2869d2e/8eacda4. Compared to sr-47/edit-programs@e69eecbb this tests joint word-run BPE + a gated contextual session cache, not a train suffix table.",
-  "job": 2
+  "job": 2,
+  "dev_bpb": 0.16914836322448723,
+  "train_wall_seconds": 755.8920322349295,
+  "score_seconds": 62.179013065993786,
+  "ok": true,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "over_budget": false,
+  "killed": false,
+  "steps": 7600,
+  "offsets_check": true,
+  "causal_max_diff": 0.0,
+  "clock_seconds": 583.757479,
+  "held_train": {
+    "base_nll": 0.373498261,
+    "blend_nll": 0.364352107,
+    "check_rows": 37361,
+    "local_mass": 0.082888506,
+    "fit_seconds": 7.42
+  }
 }
