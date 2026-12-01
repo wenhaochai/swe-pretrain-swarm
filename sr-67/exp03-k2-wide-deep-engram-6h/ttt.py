@@ -308,9 +308,11 @@ def run_last_mlp_ttt(
     head_row_scale: torch.Tensor = None,
     flush_ids=None,
     return_static_h: bool = False,
+    return_mid: bool = False,
 ):
     """Zero-KV-recompute Last-Layer SwiGLU + `lm_head` Causal Dynamic Evaluation.
-    Returns `(h_out [T, D] dt, logits [T, V] float32)` (or `(h_out, logits, h_static)` if `return_static_h=True`).
+    Returns `(h_out, logits)`, or `(h_out, logits, h_static)` if `return_static_h=True`,
+    or `(h_out, logits, h_static, h_mid)` if `return_mid=True`.
     Strictly stateless and causal (`max_diff == 0.0`), and exact for both `use_engram=False` and `use_engram=True`.
     """
     T = int(ids_1d.shape[0])
@@ -319,9 +321,15 @@ def run_last_mlp_ttt(
     dev = ids_1d.device
 
     with torch.no_grad():
-        x_mid, h_mlp, e_sum = model.hidden_pre_last_mlp(
-            ids_1d, cos, sin, dk, cu, max(1, T), log_pos=log_pos, sink_local=sink_local
-        )
+        if return_mid:
+            x_mid, h_mlp, e_sum, h_mid_trunk = model.hidden_pre_last_mlp(
+                ids_1d, cos, sin, dk, cu, max(1, T), log_pos=log_pos, sink_local=sink_local, return_mid=True,
+            )
+        else:
+            x_mid, h_mlp, e_sum = model.hidden_pre_last_mlp(
+                ids_1d, cos, sin, dk, cu, max(1, T), log_pos=log_pos, sink_local=sink_local,
+            )
+            h_mid_trunk = None
     dt = x_mid.dtype
     last_blk = model.layers[-1]
     eps = float(last_blk.eps)
@@ -432,6 +440,8 @@ def run_last_mlp_ttt(
                         cur_params, base_params, p0_norms, p0_rms, g_refs, etas,
                         lam, max_drift, eff_gate, head_row_scale=head_row_scale,
                     )
+    if return_mid:
+        return out_h, out_logits, (h_static if h_static is not None else out_h), h_mid_trunk
     if return_static_h:
         return out_h, out_logits, (h_static if h_static is not None else out_h)
     return out_h, out_logits
@@ -455,6 +465,7 @@ def run_topk_kv_ttt(
     head_row_scale: torch.Tensor = None,
     flush_ids=None,
     return_static_h: bool = False,
+    return_mid: bool = False,
 ):
     """Exact KV-Cached + Parallel-Scan Holo-PPM* Top-K Layer Causal Dynamic Evaluation.
     Freezes layers `0..L-K-1` AND keeps `w_u, w_v, w_q, w_k, w_ve` frozen inside top-K layers
@@ -693,6 +704,8 @@ def run_topk_kv_ttt(
                     lam, max_drift, eff_gate, head_row_scale=head_row_scale,
                 )
 
+    if return_mid:
+        return out_h, out_logits, None, None
     if return_static_h:
         return out_h, out_logits, None
     return out_h, out_logits
@@ -700,7 +713,7 @@ def run_topk_kv_ttt(
 
 def run_ttt(
     model, ids_1d, cos, sin, dk, cu, log_pos, sink_local, w_tgt, w_np, reset_np, ids_list, ttt_cfg,
-    g_ref_map=None, head_row_scale=None, flush_ids=None, return_static_h: bool = False,
+    g_ref_map=None, head_row_scale=None, flush_ids=None, return_static_h: bool = False, return_mid: bool = False,
 ):
     mode = str(ttt_cfg.get("mode", "last_mlp"))
     if mode == "top_k":
@@ -708,11 +721,11 @@ def run_ttt(
             model, ids_1d, cos, sin, dk, cu, log_pos, sink_local,
             w_tgt, w_np, reset_np, ids_list, ttt_cfg,
             g_ref_map=g_ref_map, head_row_scale=head_row_scale, flush_ids=flush_ids,
-            return_static_h=return_static_h,
+            return_static_h=return_static_h, return_mid=return_mid,
         )
     return run_last_mlp_ttt(
         model, ids_1d, cos, sin, dk, cu, log_pos, sink_local,
         w_tgt, w_np, reset_np, ids_list, ttt_cfg,
         g_ref_map=g_ref_map, head_row_scale=head_row_scale, flush_ids=flush_ids,
-        return_static_h=return_static_h,
+        return_static_h=return_static_h, return_mid=return_mid,
     )

@@ -144,7 +144,10 @@ def parse():
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--orphan_damp", type=int, default=1)
+    ap.add_argument("--orphan_prefix", type=int, default=4096)
+    ap.add_argument("--orphan_scale", type=float, default=0.42)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.88)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -204,7 +207,7 @@ def parse():
                 "frac": 0.50,
                 "layers": 16,
                 "hidden": 1280,
-                "mlp_dim": 2560,
+                "mlp_dim": 3584,
                 "heads": 20,
                 "kv_heads": 20,
                 "window_schedule": "1024,2048,4096,8192,2048,-1",
@@ -218,7 +221,7 @@ def parse():
                 "frac": 0.50,
                 "layers": 24,
                 "hidden": 1024,
-                "mlp_dim": 2048,
+                "mlp_dim": 3072,
                 "heads": 16,
                 "kv_heads": 16,
                 "window_schedule": "512,2048,4096,-1",
@@ -1419,10 +1422,14 @@ class GoldenEpochResampler:
         for rid in sorted(by_repo.keys()):
             grp = by_repo[rid]
             grp.sort(key=lambda idx: (-float(p_inc[idx]), idx))
-            always_list.append(grp[0])
+            if float(p_inc[grp[0]]) >= 0.999:
+                always_list.append(grp[0])
+                rest_grp = grp[1:]
+            else:
+                rest_grp = grp
             u0 = float(rng.random())
-            if len(grp) > 1:
-                r_idxs = np.asarray(grp[1:], dtype=np.int64)
+            if len(rest_grp) > 0:
+                r_idxs = np.asarray(rest_grp, dtype=np.int64)
                 ps = p_inc[r_idxs].astype(np.float64)
                 cc = np.cumsum(ps)
                 cp = np.empty_like(cc)
@@ -1665,8 +1672,11 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
             ids[pos + 2047:T:2048] = eos_id
 
 
-def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` (`100%` bit-exact to `assemble_and_tag_bin`)."""
+def assemble_and_tag_bin_fast(
+    toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int,
+    orphan_damp: bool = True, orphan_prefix: int = 4096,
+):
+    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` + orphan-copy damping in rotated prefixes."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -1676,7 +1686,13 @@ def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: 
         ids[pos:pos + L] = toks[a_lo:a_hi]
         if sf < L and s_idx >= 0:
             elig_tgt[pos + sf:pos + L] = True
-            cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+            c_seg = cats_mmap[a_lo + sf:a_hi].copy() if (orphan_damp and sf > 0 and orphan_prefix > sf) else cats_mmap[a_lo + sf:a_hi]
+            if orphan_damp and sf > 0 and orphan_prefix > sf:
+                damp_len = min(len(c_seg), int(orphan_prefix) - int(sf))
+                if damp_len > 0:
+                    pre = c_seg[:damp_len]
+                    pre[pre == 7] = 9
+            cats[pos + sf:pos + L] = c_seg
         elif sf < L:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
@@ -1717,6 +1733,8 @@ class StageLoader:
         start_ep: int = 0,
         start_frac: float = 0.0,
         autostart: bool = True,
+        orphan_damp: bool = True,
+        orphan_prefix: int = 4096,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -1730,6 +1748,8 @@ class StageLoader:
         self.work_match_block = int(work_match_block)
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
+        self.orphan_damp = bool(orphan_damp)
+        self.orphan_prefix = int(orphan_prefix)
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -1865,7 +1885,8 @@ class StageLoader:
                 for j in range(self.bl):
                     b_idx = int(self._perm[base + j])
                     ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                        self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
+                        self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                        orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
                     )
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
@@ -2741,33 +2762,34 @@ def _train_one_member(
             mtp_mod = mtp_opt = mtp_ws = mtp_zero_amask = mtp_flat_buf = mtp_flat_views = None
             mtp_params = []
 
-        # 9-Category LUTs (`0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src`)
+        # 10-Category LUTs (`0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src, 9:args_copy_orphan`)
+        orphan_w = float(args.orphan_scale) if int(args.orphan_damp) else 1.0
         w_dead_lut = torch.tensor(
-            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_ctx_lut = torch.tensor(
-            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0],
+            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_src_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0],
             dtype=torch.float32, device=device,
         )
         w_synth_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_copy_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, orphan_w],
             dtype=torch.float32, device=device,
         )
         mtp_cat_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, orphan_w],
             dtype=torch.float32, device=device,
         )
         conj_cat_lut = torch.tensor(
-            [True, False, True, True, False, False, True, True, True],
+            [True, False, True, True, False, False, True, True, True, True],
             dtype=torch.bool, device=device,
         )
         phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
@@ -2849,7 +2871,7 @@ def _train_one_member(
                 + w7_cur * w_copy_lut
             )
             w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-            a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
+            a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 9)).to(torch.float32) * vf
 
             if beta_conj_cur > 0.0:
                 raw_phi = phi_lut_gpu.index_select(0, tgt)
@@ -3047,6 +3069,7 @@ def _train_one_member(
             warm_loader = StageLoader(
                 toks, cats_mmap, T_s, B_s, rank, world, args.seed + 1000,
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
             )
             for _ in range(n_warm):
                 b_warm = warm_loader.next(device)
@@ -3074,6 +3097,7 @@ def _train_one_member(
             toks, cats_mmap, cur_T, cur_B, rank, world, args.seed + 1000,
             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
             start_ep=0, start_frac=0.0,
+            orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
         )
         first_batch = loader.next(device)
 
@@ -3329,6 +3353,7 @@ def _train_one_member(
                         toks, cats_mmap, cur_T, cur_B, rank, world, args.seed + 1000,
                         ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                         start_ep=ep_next, start_frac=frac_next,
+                        orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
                     )
                     if rank == 0:
                         print(

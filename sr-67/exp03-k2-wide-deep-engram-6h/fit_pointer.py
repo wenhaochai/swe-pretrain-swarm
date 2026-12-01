@@ -49,12 +49,15 @@ def _eval_holdout(head, model, ctok, toks, cats, offs, rope, et, val_docs, T, de
         with torch.no_grad():
             cu, _, pos, dk = M.doc_boundaries_and_pos(ids[None], ctok.eos_id)
             sink_loc = (~dk) | (ids == et) if et >= 0 else (~dk)
-            h = model.hidden(
+            h, h_mid = model.hidden(
                 ids, rope[0][pos], rope[1][pos], dk, cu, len(ids),
                 log_pos=torch.log1p(pos.float() / 16.0), sink_local=sink_loc,
-            ).detach()
+                return_mid=True,
+            )
+            h = h.detach()
+            h_mid = h_mid.detach()
             W = model.lm_head.weight.to(h.dtype)
-            state = head.prepare(ids, h)
+            state = head.prepare(ids, h, h_mid, eos_id=ctok.eos_id)
             for _ in range(5):
                 ix = torch.tensor(rng.choice(qi, size=128, replace=len(qi) < 128), device=device, dtype=torch.long)
                 lm = (h[ix] @ W.T).float()
@@ -97,17 +100,20 @@ def _train_stage(
         with torch.no_grad():
             cu, _, pos, dk = M.doc_boundaries_and_pos(ids[None], ctok.eos_id)
             sink_loc = (~dk) | (ids == et) if et >= 0 else (~dk)
-            h = model.hidden(
+            h, h_mid = model.hidden(
                 ids, rope[0][pos], rope[1][pos], dk, cu, len(ids),
                 log_pos=torch.log1p(pos.float() / 16.0), sink_local=sink_loc,
-            ).detach()
+                return_mid=True,
+            )
+            h = h.detach()
+            h_mid = h_mid.detach()
             W = model.lm_head.weight.to(h.dtype)
 
         for _ in range(3):
             ix = torch.tensor(rng.choice(qi, size=128, replace=len(qi) < 128), device=device, dtype=torch.long)
             lm = (h[ix] @ W.T).float()
             tgt = ids[ix + 1]
-            state = head.prepare(ids, h)
+            state = head.prepare(ids, h, h_mid, eos_id=ctok.eos_id)
             nll, base = head(ids, h, ix, lm, state, tgt)
             optim.zero_grad(set_to_none=True)
             nll.mean().backward()

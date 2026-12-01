@@ -1201,6 +1201,7 @@ class MHGAU(nn.Module):
         self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
         log_pos=None, sink_local=None,
         bf16_layer_views=None, w_ve_all_leaf=None,
+        return_mid: bool = False,
     ):
         use_bf16 = (
             ids_flat.is_cuda
@@ -1212,6 +1213,8 @@ class MHGAU(nn.Module):
         raw, e_sum = self._embed_with_engram(ids_flat, dk_flat, dt)
 
         L = len(self.layers)
+        mid_idx = max(0, (L // 2) - 1)
+        h_mid = None
         use_triton_fast = (
             L > 0
             and TK._use_triton(raw)
@@ -1318,6 +1321,8 @@ class MHGAU(nn.Module):
                             nxt.input_layernorm,
                             skip_is_self, direct_leaf, blk.eps,
                         )
+                        if return_mid and i == mid_idx:
+                            h_mid = x
                         if i < n_enc and not skip_is_self:
                             skips.append(x)
                     else:
@@ -1331,7 +1336,8 @@ class MHGAU(nn.Module):
                             blk.post_mlp_layernorm, self.norm,
                             direct_leaf, blk.eps,
                         )
-                        return self._finalize_hidden(h_end, e_sum, dt)
+                        out_h = self._finalize_hidden(h_end, e_sum, dt)
+                        return (out_h, h_mid if h_mid is not None else out_h) if return_mid else out_h
                 elif i < L - 1:
                     nxt = self.layers[i + 1]
                     if nxt.use_skip:
@@ -1358,6 +1364,8 @@ class MHGAU(nn.Module):
                         nxt.input_layernorm,
                         blk.H, blk.KV, blk.g_u, blk.use_ctw, skip_is_self, direct_leaf, blk.eps,
                     )
+                    if return_mid and i == mid_idx:
+                        h_mid = x
                     if i < n_enc and not skip_is_self:
                         skips.append(x)
                 else:
@@ -1368,7 +1376,8 @@ class MHGAU(nn.Module):
                         blk.post_gau_layernorm, self.norm,
                         blk.H, blk.KV, blk.g_u, blk.use_ctw, direct_leaf, blk.eps,
                     )
-                    return self._finalize_hidden(h_end, e_sum, dt)
+                    out_h = self._finalize_hidden(h_end, e_sum, dt)
+                    return (out_h, h_mid if h_mid is not None else out_h) if return_mid else out_h
 
         x0 = rms_norm(raw, self.emb_norm, self.c["eps"])
         n_enc = L // 2
@@ -1378,16 +1387,19 @@ class MHGAU(nn.Module):
             sk = skips.pop() if (blk.use_skip and skips) else None
             sk_mask = sink_global if blk.window < 0 else sink_loc
             x = blk(x, x0, sk, cos, sin, dk_flat, lp_flat, sk_mask, cu_seqlens, max_seqlen)
+            if return_mid and i == mid_idx:
+                h_mid = x
             if i < n_enc:
                 skips.append(x)
         h_end = rms_norm(x, self.norm, self.c["eps"])
-        return self._finalize_hidden(h_end, e_sum, dt)
+        out_h = self._finalize_hidden(h_end, e_sum, dt)
+        return (out_h, h_mid if h_mid is not None else out_h) if return_mid else out_h
 
     def hidden_pre_last_mlp(
         self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
-        log_pos=None, sink_local=None,
+        log_pos=None, sink_local=None, return_mid: bool = False,
     ):
-        """Run full trunk up to Layer L-1 SwiGLU input `(x_mid, h_mlp, e_sum)` using exact Triton/FA3 fast path."""
+        """Run full trunk up to Layer L-1 SwiGLU input `(x_mid, h_mlp, e_sum)` (plus `h_mid` if `return_mid`)."""
         use_bf16 = (
             ids_flat.is_cuda
             or os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1"
@@ -1397,6 +1409,8 @@ class MHGAU(nn.Module):
         dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
         raw, e_sum = self._embed_with_engram(ids_flat, dk_flat, dt)
         L = len(self.layers)
+        mid_idx = max(0, (L // 2) - 1)
+        h_mid = None
         assert L > 0 and self.layers[-1].mlp_dim > 0, "hidden_pre_last_mlp requires final layer mlp_dim > 0"
 
         use_triton_fast = (
@@ -1447,7 +1461,7 @@ class MHGAU(nn.Module):
                         blk.H, blk.KV, blk.g_u, blk.use_ctw, False, False, blk.eps,
                     )
                     if i == L - 1:
-                        return x_mid, h_mlp, e_sum
+                        return (x_mid, h_mlp, e_sum, h_mid if h_mid is not None else x_mid) if return_mid else (x_mid, h_mlp, e_sum)
                     nxt = self.layers[i + 1]
                     if nxt.use_skip:
                         if i < n_enc:
@@ -1464,6 +1478,8 @@ class MHGAU(nn.Module):
                         nxt.resid_scale, nxt.x0_scale, nxt.skip_scale if (skip_is_self or skip_next is not None) else None,
                         nxt.input_layernorm, skip_is_self, False, blk.eps,
                     )
+                    if return_mid and i == mid_idx:
+                        h_mid = x
                     if i < n_enc and not skip_is_self:
                         skips.append(x)
                 else:
@@ -1485,6 +1501,8 @@ class MHGAU(nn.Module):
                         nxt.resid_scale, nxt.x0_scale, nxt.skip_scale if (skip_is_self or skip_next is not None) else None,
                         nxt.input_layernorm, blk.H, blk.KV, blk.g_u, blk.use_ctw, skip_is_self, False, blk.eps,
                     )
+                    if return_mid and i == mid_idx:
+                        h_mid = x
                     if i < n_enc and not skip_is_self:
                         skips.append(x)
 
@@ -1497,6 +1515,8 @@ class MHGAU(nn.Module):
             sk_mask = sink_global if blk.window < 0 else sink_loc
             if i < L - 1:
                 x = blk(x, x0, sk, cos, sin, dk_flat, lp_flat, sk_mask, cu_seqlens, max_seqlen)
+                if return_mid and i == mid_idx:
+                    h_mid = x
                 if i < n_enc:
                     skips.append(x)
             else:
@@ -1517,7 +1537,7 @@ class MHGAU(nn.Module):
                     blk.w_ctw0, blk.b_ctw0, blk.w_ctw1, blk.b_ctw1, blk.s_iso,
                 )
                 h_mlp = rms_norm(x_mid, blk.mlp_layernorm, blk.eps)
-                return x_mid, h_mlp, e_sum
+                return (x_mid, h_mlp, e_sum, h_mid if h_mid is not None else x_mid) if return_mid else (x_mid, h_mlp, e_sum)
 
     def hidden_prefix(
         self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
@@ -2199,12 +2219,14 @@ class _M:
             return self.tok.decode(ids)
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
-    def _apply_pointer_and_rc(self, ids_1d: torch.Tensor, h: torch.Tensor, out_logits: torch.Tensor):
+    def _apply_pointer_and_rc(
+        self, ids_1d: torch.Tensor, h: torch.Tensor, out_logits: torch.Tensor, h_mid: torch.Tensor = None
+    ):
         if self.pointer is not None and self._call_open is not None and self._call_close is not None:
             from pointer import call_positions
             pos = call_positions(ids_1d, int(self._call_open), int(self._call_close), self.eot_id)
             if len(pos) > 0:
-                state = self.pointer.prepare(ids_1d, h)
+                state = self.pointer.prepare(ids_1d, h, h_mid, eos_id=self.eos_id)
                 for n in range(0, len(pos), 512):
                     p = pos[n : n + 512]
                     out_logits[p] = self.pointer(ids_1d, h, p, out_logits[p], state)
@@ -2269,18 +2291,28 @@ class _M:
             lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
             sl_r = (~dk_r) | (ids_r_1d == self.eot_id) if self.eot_id >= 0 else (~dk_r)
 
-            ptr_static_h = (self.pointer is not None) and bool(self.ttt_cfg.get("ptr_use_static_h", True))
+            need_mid = self.pointer is not None
+            ptr_static_h = need_mid and bool(self.ttt_cfg.get("ptr_use_static_h", True))
+            h_mid_r = None
             if use_ttt and use_dyn:
                 import ttt as TTT
                 ids_list = ids_cpu[r].tolist()
                 w_np, reset_np = compute_causal_role_and_reset(ids_list, self._role_tbl, w_think_ident=w_think_ident)
                 w_tgt = torch.from_numpy(w_np).to(device=self.device, dtype=torch.float32)
-                h_r, _, h_static_r = TTT.run_ttt(
-                    self.model, ids_r_1d, cos_r, sin_r, dk_r, cu_r, lp_r, sl_r,
-                    w_tgt, w_np, reset_np, ids_list, self.ttt_cfg,
-                    g_ref_map=self.ttt_gref, head_row_scale=self._head_row_scale, flush_ids=self._flush_ids,
-                    return_static_h=ptr_static_h,
-                )
+                if need_mid:
+                    h_r, _, h_static_r, h_mid_r = TTT.run_ttt(
+                        self.model, ids_r_1d, cos_r, sin_r, dk_r, cu_r, lp_r, sl_r,
+                        w_tgt, w_np, reset_np, ids_list, self.ttt_cfg,
+                        g_ref_map=self.ttt_gref, head_row_scale=self._head_row_scale, flush_ids=self._flush_ids,
+                        return_static_h=ptr_static_h, return_mid=True,
+                    )
+                else:
+                    h_r, _, h_static_r = TTT.run_ttt(
+                        self.model, ids_r_1d, cos_r, sin_r, dk_r, cu_r, lp_r, sl_r,
+                        w_tgt, w_np, reset_np, ids_list, self.ttt_cfg,
+                        g_ref_map=self.ttt_gref, head_row_scale=self._head_row_scale, flush_ids=self._flush_ids,
+                        return_static_h=ptr_static_h,
+                    )
                 out_r = dyn_logits_from_h_static(
                     Wh0, h_r, ids_r_1d, w_tgt, w_np, reset_np, self.head_fisher, self.dyn_cfg,
                     bij_lut=self._bij_lut,
@@ -2291,15 +2323,28 @@ class _M:
                 ids_list = ids_cpu[r].tolist()
                 w_np, reset_np = compute_causal_role_and_reset(ids_list, self._role_tbl, w_think_ident=w_think_ident)
                 w_tgt = torch.from_numpy(w_np).to(device=self.device, dtype=torch.float32)
-                h_r, out_r, h_static_r = TTT.run_ttt(
-                    self.model, ids_r_1d, cos_r, sin_r, dk_r, cu_r, lp_r, sl_r,
-                    w_tgt, w_np, reset_np, ids_list, self.ttt_cfg,
-                    g_ref_map=self.ttt_gref, head_row_scale=self._head_row_scale, flush_ids=self._flush_ids,
-                    return_static_h=ptr_static_h,
-                )
+                if need_mid:
+                    h_r, out_r, h_static_r, h_mid_r = TTT.run_ttt(
+                        self.model, ids_r_1d, cos_r, sin_r, dk_r, cu_r, lp_r, sl_r,
+                        w_tgt, w_np, reset_np, ids_list, self.ttt_cfg,
+                        g_ref_map=self.ttt_gref, head_row_scale=self._head_row_scale, flush_ids=self._flush_ids,
+                        return_static_h=ptr_static_h, return_mid=True,
+                    )
+                else:
+                    h_r, out_r, h_static_r = TTT.run_ttt(
+                        self.model, ids_r_1d, cos_r, sin_r, dk_r, cu_r, lp_r, sl_r,
+                        w_tgt, w_np, reset_np, ids_list, self.ttt_cfg,
+                        g_ref_map=self.ttt_gref, head_row_scale=self._head_row_scale, flush_ids=self._flush_ids,
+                        return_static_h=ptr_static_h,
+                    )
                 h_ptr = h_static_r if (ptr_static_h and h_static_r is not None) else h_r
             elif use_dyn:
-                h_r = self.model.hidden(ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r)
+                if need_mid:
+                    h_r, h_mid_r = self.model.hidden(
+                        ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r, return_mid=True
+                    )
+                else:
+                    h_r = self.model.hidden(ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r)
                 w_np, reset_np = compute_causal_role_and_reset(
                     ids_cpu[r].tolist(), self._role_tbl, w_think_ident=w_think_ident
                 )
@@ -2310,14 +2355,19 @@ class _M:
                 )
                 h_ptr = h_r
             else:
-                h_r = self.model.hidden(ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r)
+                if need_mid:
+                    h_r, h_mid_r = self.model.hidden(
+                        ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r, return_mid=True
+                    )
+                else:
+                    h_r = self.model.hidden(ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r)
                 W = self.model.lm_head.weight.to(h_r.dtype)
                 out_r = torch.empty(T, V, dtype=torch.float32, device=self.device)
                 for i in range(0, T, 4096):
                     out_r[i : i + 4096] = (h_r[i : i + 4096] @ W.t()).float()
                 h_ptr = h_r
 
-            out_r = self._apply_pointer_and_rc(ids_r_1d, h_ptr, out_r)
+            out_r = self._apply_pointer_and_rc(ids_r_1d, h_ptr, out_r, h_mid=h_mid_r)
             outs.append(out_r.view(1, T, V))
         return torch.cat(outs, dim=0)
 
