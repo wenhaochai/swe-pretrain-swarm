@@ -18,6 +18,16 @@ Trains ONLY on `--data` (`/data/train`).
 """
 from __future__ import annotations
 
+import os
+
+# Per-rank isolated /tmp JIT caches BEFORE importing torch/triton (prevents 8-rank GPFS lock races)
+_local_rank_env = os.environ.get("LOCAL_RANK", "0")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 import argparse
 import collections
 import datetime
@@ -25,7 +35,6 @@ import gc
 import hashlib
 import json
 import math
-import os
 import re
 import shutil
 import signal
@@ -1572,6 +1581,8 @@ def train_single_member(
     member_seed: int,
     clk_start: float,
     clk_end: float,
+    t_wall0: float,
+    wall_end: float,
     args,
     ctok: M.CopyTikTok,
     tagger: FastToolArgsTagger,
@@ -1633,6 +1644,7 @@ def train_single_member(
     # Unclocked compile warm-up for this member's exact shapes (weights reset cleanly afterwards!)
     compile_s = 0.0
     if args.compile and device.type == "cuda":
+        M.compile_blocks()
         tc0 = time.perf_counter()
         w_ids = torch.zeros((args.micro_batch, args.seq_len), dtype=torch.long, device=device)
         w_cu, w_mx = M.doc_boundaries(w_ids, c["eos_id"])
@@ -1680,13 +1692,23 @@ def train_single_member(
     gW_accum = torch.zeros_like(model.lm_head.weight, dtype=torch.float32)
     clock_exhausted = False
     is_last_member = (m_idx == n_members - 1)
+    t_loop0 = time.perf_counter()
+    member_wall_budget_s = max(10.0, wall_end - t_loop0)
+    if rank == 0:
+        print(
+            f"[M{m_idx}:{preset}] wall_start={t_loop0 - t_wall0:.1f}s "
+            f"member_wall_budget={member_wall_budget_s:.1f}s",
+            flush=True,
+        )
 
     model.train()
     while True:
         if args.max_steps > 0:
             t_frac = float(step) / float(max(1, args.max_steps))
         else:
-            t_frac = min(1.0, max(0.0, (float(clock.total()) - clk_start) / member_budget_s))
+            wall_frac = (time.perf_counter() - t_loop0) / member_wall_budget_s
+            clk_frac = (float(clock.total()) - clk_start) / member_budget_s
+            t_frac = min(1.0, max(0.0, max(wall_frac, clk_frac)))
         tf_box = torch.tensor([t_frac, 1.0 if sig_stop["flag"] else 0.0], dtype=torch.float64, device=device)
         if use_ddp:
             dist.broadcast(tf_box, src=0)
@@ -1701,7 +1723,7 @@ def train_single_member(
             b2_alpha = min(1.0, (t_frac - 0.70) / 0.25)
             opt.set_beta2(args.beta2_init + b2_alpha * (args.beta2_final - args.beta2_init))
 
-        est_total_steps = args.max_steps if args.max_steps > 0 else max(50, int(member_budget_s / max(0.05, est_step_s)))
+        est_total_steps = args.max_steps if args.max_steps > 0 else max(50, int(member_wall_budget_s / max(0.05, est_step_s)))
         warmup_steps = min(50, max(4, int(0.02 * est_total_steps))) if args.max_steps != 1 else 0
         lrm = _lr_mult_1_minus_sqrt(t_frac, step, warmup_steps, args.cooldown_start, args.min_lr_frac)
         cur_lr = peak_lr * lrm
@@ -1794,8 +1816,10 @@ def train_single_member(
         if args.max_steps > 0 and step >= args.max_steps:
             stop_now = True
         if args.max_steps <= 0:
-            margin = (2.0 * est_step_s) if not is_last_member else est_step_s
+            margin = (2.0 * est_step_s) if not is_last_member else (2.0 * est_step_s)
             if clock.total() + margin >= clk_end:
+                stop_now = True
+            if time.perf_counter() + margin >= wall_end:
                 stop_now = True
         stop_t = torch.tensor([1 if stop_now else 0], dtype=torch.int32, device=device)
         if use_ddp:
@@ -1807,7 +1831,7 @@ def train_single_member(
             curve_log.append((m_idx, step, round(clock.total(), 3), round(loss_avg, 5)))
             if step == 1 or step % 10 == 0 or stop_now:
                 print(
-                    f"[M{m_idx}] step={step:5d} clk={clock.total():7.1f}s ({t_frac*100:5.1f}%) "
+                    f"[M{m_idx}] step={step:5d} clk={clock.total():7.1f}s wall={time.perf_counter()-t_wall0:7.1f}s ({t_frac*100:5.1f}%) "
                     f"dt={dt_step:.3f}s tok={step*toks_per_step/1e9:.3f}B "
                     f"loss={loss_avg:.4f} mtp={loss_mtp_sum/args.grad_accum:.4f} "
                     f"lr={cur_lr:.5f} moe_max={moe_imbal:.2f} slugs={loader.slug_replacements} "
@@ -1821,7 +1845,17 @@ def train_single_member(
             if t_frac >= 0.90:
                 swa_10.update(model)
 
-        if val_windows and args.max_steps <= 0 and (clock.total() - last_eval_t >= args.eval_every_s):
+        do_val = int(
+            bool(val_windows)
+            and args.max_steps <= 0
+            and not stop_now
+            and (clock.total() - last_eval_t >= args.eval_every_s)
+            and (wall_end - time.perf_counter() >= 120.0)
+        )
+        dv_t = torch.tensor([do_val], dtype=torch.int32, device=device)
+        if use_ddp:
+            dist.broadcast(dv_t, src=0)
+        if dv_t.item() != 0:
             last_eval_t = clock.total()
             ev_val = evaluate_windows(model, val_windows, pb_lens_t, c["eos_id"], device, rank, world, use_ddp)
             ev_tr = evaluate_windows(model, probe_windows, pb_lens_t, c["eos_id"], device, rank, world, use_ddp) if probe_windows else {"bpb_args": 0.0}
@@ -1904,6 +1938,7 @@ def train_single_member(
     }
 
     del model, opt, mtp, gW_accum, swa_22, swa_10, bema_99, loader
+    M.reset_compiled_blocks()
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -2048,12 +2083,12 @@ def main():
         share_sum = sum(max(1e-6, s) for s in raw_shares)
         shares = [max(1e-6, s) / share_sum for s in raw_shares]
 
-        # Compile fixed-shape dense stages + BlockAttnRes ONCE (cache_size_limit=64 holds both D=1024 & D=896)
-        if args.compile and device.type == "cuda":
-            M.compile_blocks()
-
+        # Each member compiles & resets TorchDynamo cleanly inside train_single_member()
+        # Wall-clock anchored budget planning so train_wall + score_seconds <= budget_s!
         budget_s = _resolve_budget_seconds(args)
+        reserve_post_s = min(660.0, max(60.0, 0.035 * budget_s)) if args.max_steps <= 0 else 0.0
         target_clock_s = max(30.0, budget_s - 8.0)
+        wall_deadline = t_wall0 + max(60.0, budget_s - reserve_post_s)
 
         sig_stop = {"flag": False}
         def _on_sig(signum, frame):
@@ -2061,8 +2096,16 @@ def main():
         signal.signal(signal.SIGTERM, _on_sig)
         signal.signal(signal.SIGINT, _on_sig)
 
-        # 6. Train each heterogeneous CoreMoE member sequentially under the shared nanotb.clock
+        # 6. Train each heterogeneous CoreMoE member sequentially under the shared nanotb.clock + wall_deadline
         clock.init(args.out)
+        t_members_start = time.perf_counter()
+        avail_wall_s = max(30.0, wall_deadline - t_members_start)
+        if rank == 0:
+            print(
+                f"[budget] budget={budget_s:.0f}s setup_wall={t_members_start - t_wall0:.1f}s "
+                f"members_wall_budget={avail_wall_s:.1f}s reserve_post={reserve_post_s:.1f}s",
+                flush=True,
+            )
         members_meta: list[dict] = []
         all_curve_log: list[tuple] = []
         cum_share = 0.0
@@ -2093,9 +2136,21 @@ def main():
             clk_start = float(clock.total())
             cum_share += share
             clk_end = target_clock_s if (m_idx == len(member_presets) - 1) else (cum_share * target_clock_s)
-            if args.max_steps <= 0 and clk_end <= clk_start + 5.0:
+            mem_wall_end = (
+                wall_deadline
+                if (m_idx == len(member_presets) - 1)
+                else (t_members_start + cum_share * avail_wall_s - 50.0)
+            )
+            skip_m = int(
+                args.max_steps <= 0
+                and ((clk_end <= clk_start + 5.0) or (mem_wall_end <= time.perf_counter() + 20.0))
+            )
+            sk_t = torch.tensor([skip_m], dtype=torch.int32, device=device)
+            if use_ddp:
+                dist.broadcast(sk_t, src=0)
+            if sk_t.item() != 0:
                 if rank == 0:
-                    print(f"[M{m_idx}:{preset}] skipped (remaining clock too small: {clk_end - clk_start:.1f}s)", flush=True)
+                    print(f"[M{m_idx}:{preset}] skipped (remaining budget too small)", flush=True)
                 break
 
             member_seed = int(args.seed) + 1009 * m_idx
@@ -2106,6 +2161,8 @@ def main():
                 member_seed=member_seed,
                 clk_start=clk_start,
                 clk_end=clk_end,
+                t_wall0=t_wall0,
+                wall_end=mem_wall_end,
                 args=args,
                 ctok=ctok,
                 tagger=tagger,
@@ -2149,7 +2206,14 @@ def main():
 
         # 7. Single-pass 3-scalar unseen-repo probability-mixture calibration on exact saved checkpoints
         cal_info: dict = {}
-        if len(members_meta) >= 1:
+        can_cal = int(
+            len(members_meta) >= 1
+            and (args.max_steps > 0 or (time.perf_counter() < t_wall0 + budget_s - 420.0))
+        )
+        cc_t = torch.tensor([can_cal], dtype=torch.int32, device=device)
+        if use_ddp:
+            dist.broadcast(cc_t, src=0)
+        if cc_t.item() != 0:
             weights, temps, cal_info = calibrate_ensemble(
                 members_meta=members_meta,
                 out_dir=args.out,
@@ -2164,6 +2228,9 @@ def main():
             for mm, wi, ti in zip(members_meta, weights, temps):
                 mm["weight"] = float(wi)
                 mm["temp"] = float(ti)
+        elif rank == 0 and len(members_meta) >= 1:
+            cal_info = {"mode": "skipped_wall_guard"}
+            print("[cal] skipped (wall-time reserve guard); keeping equal-weight ensemble.json", flush=True)
 
         # 8. Write final ensemble.json, train_curve.jsonl, and summary.json
         if rank == 0:

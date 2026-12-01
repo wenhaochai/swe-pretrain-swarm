@@ -1180,6 +1180,8 @@ def compile_blocks(**kw):
     try:
         import torch._dynamo as _dynamo
         _dynamo.config.cache_size_limit = max(64, int(_dynamo.config.cache_size_limit))
+        if hasattr(_dynamo.config, "accumulated_cache_size_limit"):
+            _dynamo.config.accumulated_cache_size_limit = max(256, int(_dynamo.config.accumulated_cache_size_limit))
     except Exception:
         pass
     _COMPILED_CACHE = (
@@ -1218,6 +1220,18 @@ def set_compiled_blocks(enabled: bool) -> bool:
         _MOE_POST = _moe_post_sconv
         _IS_COMPILED = False
     return prev
+
+
+def reset_compiled_blocks():
+    """Clear compiled primitive wrappers and reset TorchDynamo state (clean VRAM/cache handoff between K=2 members)."""
+    global _COMPILED_CACHE
+    set_compiled_blocks(False)
+    _COMPILED_CACHE = None
+    try:
+        import torch._dynamo as _dynamo
+        _dynamo.reset()
+    except Exception:
+        pass
 
 
 if _HAS_TRITON:
