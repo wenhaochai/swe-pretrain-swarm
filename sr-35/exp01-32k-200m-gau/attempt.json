@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "6f58887963b3e9ae5372cae8fb0e86dc7699ac144a09146a067bf0539c1e51a1",
+  "dev_bpb_tool_args": 0.154252,
+  "dev_bpb": 0.155866,
+  "dev_bpb_reply": 0.287948,
+  "dev_bpb_tool_call": 0.137724,
+  "dev_bpb_all": 0.312555,
+  "train_wall_seconds": 1042.90,
+  "score_seconds": 62.82,
+  "total_seconds": 1105.72,
+  "budget_seconds": 21600,
+  "reached": false,
+  "closest_branch": "0e708f9825de",
+  "whats_new": "32K-native 201.44M MHGAU (D=768, L=16, H=24, KV=24, V=32768) with 16K->32K progressive curriculum and static 32K scoring anchor; baseline for Full-Model Causal TTT and Multi-View Copy/Edit-Cursor ablations.",
+  "notes": "job 0 (auto/10.json). 3,409 steps / 1.104B tokens in 900.3s clocked train (1.23M tok/s overall, 1.11M tok/s at 32K, 129.5s setup, 62.82s static score). Matches 84M 0e708f9825de (0.1538) on half the tokens while still steeply undertrained; clean anchor for exp02 (Full-Model Causal TTT)."
+}
