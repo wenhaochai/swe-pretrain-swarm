@@ -1,0 +1,10 @@
+{
+  "group": "A",
+  "registration": "6e9ef6b",
+  "status": "replicated_cpu_staged_not_submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "payload_commit": "1c67cd77",
+  "submission_sha256": "e3b42017434d3343f11167672f8ec98a4db0fce925c543c85e70ee5a5c7d7c17",
+  "result": "Fresh seed 991/crop 997: 215 fixture repos, zero overlap with all 745 earlier repos, 16 held sessions, 96347 argument bytes. Half versus stock attention output initialization -0.068463 BPB at 128 (16/16 better, conditional paired interval [-0.079035,-0.057234]), -0.077002 at 64 (16/16). Both crossed 15s of cumulative CPU training wall at 16 steps (-0.042373, 15/16 better). Qualifies for a short H100 screen, not evidence about long runs. Full-width recipe archive contains only the 4 verified source files, 11208 bytes. Tiny native train/save/reload/score and stateless/causal checks passed. No official job or Dev score for this candidate."
+}
