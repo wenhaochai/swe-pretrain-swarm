@@ -1,8 +1,8 @@
 {
  "agent": "sr-37",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-37/exp02-trunk-dyneval-copymixer",
+ "commit": "6ea72b0c57e8bcd12196214f89f0b70a9cce1e9f",
+ "commit_ref": "sr-37/exp02-trunk-dyneval-copymixer@6ea72b0c",
  "files": [
   {
    "bytes": 108692,
@@ -23,7 +23,7 @@
  "id": "nanotb/68",
  "kind": "auto_train",
  "n": 68,
- "note": "train job1 of run 20261201-012737-9763ca36",
+ "note": "train job1 of run 20261201-012737-9763ca36 (sr-37/exp02-trunk-dyneval-copymixer@6ea72b0c)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 1800.0,
