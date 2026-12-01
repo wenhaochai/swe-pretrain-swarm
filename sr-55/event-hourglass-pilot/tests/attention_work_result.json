@@ -1,0 +1,140 @@
+{
+  "sample_sessions": 768,
+  "fit_docs": 2800,
+  "vocab": 32768,
+  "stages": {
+    "16384": {
+      "eligible_crops": 655,
+      "rank_batches": 327,
+      "eight_rank_groups": 40,
+      "fields": [
+        "real_middle_positions",
+        "padded_layer_rows",
+        "attention_pairs_per_head"
+      ],
+      "arms": [
+        "fixed",
+        "full",
+        "half"
+      ],
+      "mean": [
+        [
+          8192.0,
+          409600.0,
+          1447354368.0
+        ],
+        [
+          11554.269113149847,
+          444508.37920489296,
+          1555058774.4801223
+        ],
+        [
+          9884.37003058104,
+          427794.006116208,
+          1498807963.4770641
+        ]
+      ],
+      "mean_ratio": [
+        [
+          1.0,
+          1.0,
+          1.0
+        ],
+        [
+          1.4104332413512997,
+          1.0852255351681956,
+          1.0744146760885875
+        ],
+        [
+          1.206588138498662,
+          1.0444189602446483,
+          1.035550102044577
+        ]
+      ],
+      "mean_rank_max_ratio": [
+        [
+          1.0,
+          1.0,
+          1.0
+        ],
+        [
+          1.6610565185546875,
+          1.13515625,
+          1.125307193428113
+        ],
+        [
+          1.330780029296875,
+          1.06921875,
+          1.058191196131451
+        ]
+      ]
+    },
+    "32768": {
+      "eligible_crops": 387,
+      "rank_batches": 387,
+      "eight_rank_groups": 48,
+      "fields": [
+        "real_middle_positions",
+        "padded_layer_rows",
+        "attention_pairs_per_head"
+      ],
+      "arms": [
+        "fixed",
+        "full",
+        "half"
+      ],
+      "mean": [
+        [
+          8192.0,
+          409600.0,
+          2141534208.0
+        ],
+        [
+          11485.524547803618,
+          443806.0981912145,
+          2289491660.0413437
+        ],
+        [
+          9830.426356589147,
+          427262.01550387597,
+          2211938023.4366927
+        ]
+      ],
+      "mean_ratio": [
+        [
+          1.0,
+          1.0,
+          1.0
+        ],
+        [
+          1.4020415707768088,
+          1.0835109819121447,
+          1.0690894646878055
+        ],
+        [
+          1.2000032173570736,
+          1.0431201550387597,
+          1.0328754101492703
+        ]
+      ],
+      "mean_rank_max_ratio": [
+        [
+          1.0,
+          1.0,
+          1.0
+        ],
+        [
+          1.6789906819661458,
+          1.1390625,
+          1.1214899845453852
+        ],
+        [
+          1.3408228556315105,
+          1.0709635416666667,
+          1.057207632928458
+        ]
+      ]
+    }
+  },
+  "limitations": "Uniform crop conditional on sufficient length, one per train session, arbitrary random groups of eight, not actual resampling/packing. Counts are per-head causal pairs and layer rows, not a kernel timing or FLOP benchmark."
+}
