@@ -1,0 +1,51 @@
+{
+  "submission_sha256": "03285dc90216a2cfb9713e7724402e008e358f77c2a55a15b48b1c639310ebc8",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "status": "not submitted; reduced CPU screen complete",
+  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. Literature #5c77a2c. CPU paired estimated argument BPB on 16 TRAIN repositories. No evidence to scale.",
+  "cpu_pair": [
+    {
+      "seed": 0,
+      "steps": 384,
+      "input_tokens": 98304,
+      "repos": 16,
+      "bytes": 300117,
+      "draws": 1536,
+      "bpb": [
+        4.0232905781543,
+        4.027514252995042
+      ],
+      "delta": 0.004223674840742042,
+      "wins": 5,
+      "interval": [
+        -0.0002691439379883063,
+        0.0070533541159094465
+      ]
+    },
+    {
+      "seed": 1,
+      "steps": 384,
+      "input_tokens": 98304,
+      "repos": 16,
+      "bytes": 300117,
+      "draws": 1536,
+      "bpb": [
+        3.8531994420399878,
+        3.8559220097749125
+      ],
+      "delta": 0.0027225677349247412,
+      "wins": 10,
+      "interval": [
+        -0.004030583677699202,
+        0.0072007794775636545
+      ]
+    }
+  ],
+  "frozen_gate_diagnostics": [
+    "0 lag mean/absmean/maxabs -0.038792531937360764 0.04036813601851463 0.09782087057828903 BPB on/off [4.02751425 4.01989013]",
+    "1 lag mean/absmean/maxabs -0.03904418647289276 0.04046841710805893 0.10478680580854416 BPB on/off [3.85592201 3.85357888]"
+  ]
+}
