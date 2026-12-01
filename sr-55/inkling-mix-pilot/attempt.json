@@ -644,5 +644,17 @@
     ],
     "steps": 8,
     "equal_grad_weights_moments": true
+  },
+  "live_stateless_probe": {
+    "scope": "CPU preflight on a four-update reduced pilot checkpoint, TRAIN only, window cap 64; not an official run.",
+    "probe": {
+      "ok": true,
+      "max_diff": 0.0,
+      "tol": 0.001,
+      "skipped": false,
+      "T": 64
+    },
+    "intervening_predictions": 229,
+    "hidden": 32
   }
 }
