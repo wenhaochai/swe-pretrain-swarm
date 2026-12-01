@@ -1,0 +1,90 @@
+{
+  "issue": "408c189",
+  "status": "completed CPU matrix phase only",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "peak_units": "KiB",
+  "time_units": "seconds",
+  "rows": [
+    {
+      "pair": 0,
+      "arm": 0,
+      "wall": 55.004983666000044,
+      "cpu": 4.267874806,
+      "before": 798984,
+      "after": 1323568,
+      "delta": 524584,
+      "digest": "fe667ffd4b628684e652d50ae284f9b1710d73d75c852c763a1fa40a0e67cb4d"
+    },
+    {
+      "pair": 0,
+      "arm": 1,
+      "wall": 53.01715958600107,
+      "cpu": 3.8055244089999993,
+      "before": 797788,
+      "after": 1236192,
+      "delta": 438404,
+      "digest": "fe667ffd4b628684e652d50ae284f9b1710d73d75c852c763a1fa40a0e67cb4d"
+    },
+    {
+      "pair": 1,
+      "arm": 1,
+      "wall": 50.77168131500002,
+      "cpu": 3.4711335770000007,
+      "before": 800556,
+      "after": 1228328,
+      "delta": 427772,
+      "digest": "c95f98e7cf66f02431b2849f5d72c78a4d212b001ffc4cb95d2fe1adec2d41c9"
+    },
+    {
+      "pair": 1,
+      "arm": 0,
+      "wall": 44.24390591699921,
+      "cpu": 3.3947822260000002,
+      "before": 797224,
+      "after": 1319776,
+      "delta": 522552,
+      "digest": "c95f98e7cf66f02431b2849f5d72c78a4d212b001ffc4cb95d2fe1adec2d41c9"
+    },
+    {
+      "pair": 2,
+      "arm": 0,
+      "wall": 38.158391779998055,
+      "cpu": 3.3956170329999997,
+      "before": 799524,
+      "after": 1322924,
+      "delta": 523400,
+      "digest": "bd7429eac9fcb216c078c99242aa0439b9875944190a1c59136d29891c1fd04f"
+    },
+    {
+      "pair": 2,
+      "arm": 1,
+      "wall": 49.18819719900057,
+      "cpu": 3.0699589259999995,
+      "before": 800036,
+      "after": 1238852,
+      "delta": 438816,
+      "digest": "bd7429eac9fcb216c078c99242aa0439b9875944190a1c59136d29891c1fd04f"
+    },
+    {
+      "pair": 3,
+      "arm": 1,
+      "wall": 33.87927081599992,
+      "cpu": 3.2103111859999998,
+      "before": 801368,
+      "after": 1240832,
+      "delta": 439464,
+      "digest": "2e3194007bcdca18f717fb59c69cd0d465f7329c45dfac31572c757949c60f77"
+    },
+    {
+      "pair": 3,
+      "arm": 0,
+      "wall": 49.90124149500116,
+      "cpu": 3.3954098819999996,
+      "before": 799192,
+      "after": 1324000,
+      "delta": 524808,
+      "digest": "2e3194007bcdca18f717fb59c69cd0d465f7329c45dfac31572c757949c60f77"
+    }
+  ]
+}
