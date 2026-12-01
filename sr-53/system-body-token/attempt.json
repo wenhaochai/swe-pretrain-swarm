@@ -154,5 +154,70 @@
     ],
     "exposure": "Ordinary and zero weights had the same full category histogram and quarterly argument counts per seed: 9236/9048 system targets and 7899/8482 argument targets. Compressed arms saw 2/2 and 6909/7904 respectively.",
     "interpretation": "Merely dropping direct CE on system-tagged targets while retaining their slots and context did not reproduce compression; it worsened both seeds. Compression changes crop composition. This does not identify the causal mechanism. Fresh compressed seed 0 trained checkpoint differs in BPB from earlier nominal-seed-0 run; compare arms within this rerun, not against old scores. No dev read or archive change."
+  },
+  "miniature_context1024": {
+    "scope": "Two seeds x macro off/on; four new CPU runs at T1024/B1, 64 updates (65536 slots), train-only BPE from prior fixture, 32 train sessions. Warmup 4, orphan prefix 128; otherwise as in previous T512/B2 macro ablation. Same two seeds and held-training panel; not new seed or session replication. Cross-geometry comparisons are confounded by crop and batch composition. No 32K or dev inference.",
+    "train_arg_targets_off": [
+      8157,
+      8791
+    ],
+    "train_arg_targets_on": [
+      10693,
+      9531
+    ],
+    "eval": "All 208098 targets, 408973 argument bytes, 1001 calls in 24 sessions, equal token histories after first EOT, half-stride with 512 or 1024 tokens. Intervals are paired session bootstraps conditional on each trained pair.",
+    "scoring512": {
+      "off": [
+        3.7569169,
+        3.8426459
+      ],
+      "on": [
+        3.7418542,
+        3.7366213
+      ],
+      "delta": [
+        -0.0150627,
+        -0.1060246
+      ],
+      "ci": [
+        [
+          -0.0533642,
+          0.0208401
+        ],
+        [
+          -0.1367528,
+          -0.0654553
+        ]
+      ]
+    },
+    "scoring1024": {
+      "off": [
+        3.7567069,
+        3.8429511
+      ],
+      "on": [
+        3.7418235,
+        3.7362717
+      ],
+      "delta": [
+        -0.0148834,
+        -0.1066795
+      ],
+      "ci": [
+        [
+          -0.0530044,
+          0.0213546
+        ],
+        [
+          -0.1374574,
+          -0.0658493
+        ]
+      ],
+      "session_wins": [
+        16,
+        23
+      ]
+    },
+    "decision": "No sign reversal, but seed 0 shrank to a small gain indistinguishable from zero by session resampling. Compression now increases the number of sampled argument targets at both seeds, unlike T512/B2. Keep waiting for the short official result; do not infer production gain from miniatures."
   }
 }
