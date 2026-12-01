@@ -35,9 +35,10 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
         print(f'[pointer] fit_mode={"2stage_wolpert_oos" if has_oos else "in_sample"} n_train_docs={len(train_docs)} n_oos_docs={len(oos_docs)} n_val_docs={len(holdout)} n_steps={n_steps}', flush=True)
 
     def _eval_val():
+        val_rng = np.random.default_rng((seed, 98765, rank))
         st = torch.zeros(4, device=device)
         for doc in val:
-            lo, hi = map(int, offs[doc]); lo += int(rng.integers(max(1, hi - lo - T + 1))); hi = min(hi, lo + T)
+            lo, hi = map(int, offs[doc]); lo += int(val_rng.integers(max(1, hi - lo - T + 1))); hi = min(hi, lo + T)
             if hi - lo < 2:
                 lo, hi = map(int, offs[0]); hi = min(hi, lo + T)
             ids = torch.from_numpy(np.array(toks[lo:hi], dtype=np.int64)).to(device)
@@ -51,7 +52,7 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
                 W = model.lm_head.weight.float()
                 state = head.prepare(ids, h, h_mid, eos_id=ctok.eos_id)
                 for _ in range(5):
-                    ix = torch.tensor(rng.choice(qi, size=128, replace=len(qi) < 128), device=device)
+                    ix = torch.tensor(val_rng.choice(qi, size=128, replace=len(qi) < 128), device=device)
                     lm = M.fp32_linear(h[ix], W)
                     tgt = ids[ix + 1]
                     nll, base = head(ids, h, ix, lm, state, tgt)
@@ -93,19 +94,20 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
         if it%32==0 and rank==0: print('[pointer] doc batch',it,'mean nll/base',float(nll.detach().mean()),float(base.detach().mean()),flush=True)
 
     stats = _eval_val()
-    # Stage 2 (Wolpert OOS Mix-Gate Calibration): freeze key/valkey/query/controls and
-    # recalibrate ONLY head.mix on unseen OOS ptr_fit_docs so (lm_top, lm_ent, lm[:,emit])
-    # matches out-of-sample LM confidence; monotonically gated on holdout val!
+    # Stage 2 (Wolpert OOS Mix + Control-Head Calibration): freeze key/valkey/query/controls[0]
+    # and recalibrate head.mix + head.controls[-1] (the 17 control gates incl. lm_emit priors)
+    # on unseen OOS ptr_fit_docs so copy gates match out-of-sample LM confidence;
+    # monotonically gated on paired holdout val!
     if has_oos:
         s1_sd = {k: v.detach().clone() for k, v in head.state_dict().items()}
         s1_nll = float(stats[0].item())
-        mix_params = list(head.mix.parameters())
+        oos_params = list(head.mix.parameters()) + list(head.controls[-1].parameters())
         for p in head.parameters():
             p.requires_grad_(False)
-        for p in mix_params:
+        for p in oos_params:
             p.requires_grad_(True)
-        opt_mix = torch.optim.AdamW(mix_params, lr=0.001, weight_decay=0.01, fused=device.type == 'cuda')
-        n_oos_steps = max(4, min(32, n_steps // 4))
+        opt_mix = torch.optim.AdamW(oos_params, lr=0.001, weight_decay=0.01, fused=device.type == 'cuda')
+        n_oos_steps = max(4, min(36, (n_steps * 3) // 10))
         for it2 in range(n_oos_steps):
             doc = int(rng.choice(oos_docs))
             lo, hi = map(int, offs[doc]); lo += int(rng.integers(max(1, hi - lo - T + 1))); hi = min(hi, lo + T)
@@ -128,9 +130,9 @@ def fit(model, ctok, toks, cats, offs, tagger, rank, world, seed, holdout, out, 
                 nll, _ = head(ids, h, ix, lm, state, tgt)
                 opt_mix.zero_grad(set_to_none=True); nll.mean().backward()
                 if world > 1:
-                    grad = torch.cat([p.grad.flatten() for p in mix_params]); dist.all_reduce(grad); grad.div_(world)
-                    for p, g in zip(mix_params, grad.split([p.numel() for p in mix_params])): p.grad.copy_(g.view_as(p))
-                torch.nn.utils.clip_grad_norm_(mix_params, 1.0)
+                    grad = torch.cat([p.grad.flatten() for p in oos_params]); dist.all_reduce(grad); grad.div_(world)
+                    for p, g in zip(oos_params, grad.split([p.numel() for p in oos_params])): p.grad.copy_(g.view_as(p))
+                torch.nn.utils.clip_grad_norm_(oos_params, 1.0)
                 if it2 == (3 * n_oos_steps) // 4:
                     opt_mix.param_groups[0]['lr'] = 0.0003
                 opt_mix.step()

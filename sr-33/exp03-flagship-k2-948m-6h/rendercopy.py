@@ -22,6 +22,9 @@ def candidates(ids, tok):
     response = starts['<tool_response>']; endresp = starts['</tool_response>']
     think = starts['<think>']; endthink = starts['</think>']
     call = starts['<tool_call>']; endcall = starts['</tool_call>']
+    shdr = starts.get('<|start_header_id|>', -1)
+    ehdr = starts.get('<|end_header_id|>', -1)
+    eot = starts.get('<|eot_id|>', -1)
     eos_id = int(getattr(tok, 'eos_id', starts.get('<|end_of_text|>', -1)))
     # Bound list lengths *per key*, not by total session length.
     tables = [[{}, {}], [{}, {}]]
@@ -57,20 +60,41 @@ def candidates(ids, tok):
     in_call = False; lo = 0; last_field = 0; tail = b''
     qpos, cands, feats = [], [], []
     span_start = None
+    hdr_start = None; user_start = None; asst_pre = None
     for i, tid in enumerate(raw):
         if tid == eos_id:
             tables = [[{}, {}], [{}, {}]]
             streams = [raw]
             closed = [-1]
             in_call = False; lo = i + 1; last_field = 0; tail = b''
-            span_start = None; doc_start = i + 1
+            span_start = None; hdr_start = None; user_start = None; asst_pre = None; doc_start = i + 1
             continue
         if i > doc_start: add(0,i)  # the continuation at i is known now; never insert i+1
+        if tid == shdr:
+            hdr_start = i + 1
+        elif tid == ehdr and hdr_start is not None:
+            role = tok.decode(raw[hdr_start:i]).strip()
+            hdr_start = None
+            if role == 'user':
+                user_start = i + 1
+            elif role == 'assistant':
+                asst_pre = i + 1
+        elif tid == eot:
+            if user_start is not None:
+                render(user_start, i)
+                user_start = None
+            asst_pre = None
         if tid == response or tid == think:
             span_start = i+1
+            if tid == think: asst_pre = None
         if tid == endresp or tid == endthink:
             render(doc_start if span_start is None else span_start,i); span_start = None
-        if tid == call: in_call = True; lo = i; last_field = 0; tail = b''
+            if tid == endthink: asst_pre = i + 1
+        if tid == call:
+            if asst_pre is not None and i > asst_pre + 4:
+                render(asst_pre, i)
+            asst_pre = None
+            in_call = True; lo = i; last_field = 0; tail = b''
         if tid == endcall: in_call = False
         if not in_call: continue
         tail = (tail + tok.pb[tid])[-48:]
