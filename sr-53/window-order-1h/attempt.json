@@ -1,0 +1,9 @@
+{
+  "status": "prepared, not submitted",
+  "submission_sha256": "d1b673db69196f4c4715108c3fe86e2a0452bce4cc75a2d18473a27744208b10",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "closest": "sr-69/exp01-hybrid-1h@221e792d",
+  "new": "Within each long session, visit every other half-stride window before filling gaps. Same epoch-zero crop and full cycle multiset. Parent model width and 3330s training target unchanged.",
+  "notes": "Literature 08cdeb8. CPU-only coverage proxy: all source train lengths, deterministic random phase, all sessions selected each epoch, unique positions after warmup. After 2/3/4 consecutive visits, gains of 10.29/10.69/9.12% at 16K or 3.91/3.09/2.15% at 32K. This omits retokenization, sampling, stage transitions and role weights; not measured GPU coverage or BPB. Three CPU steps on train-only slice; checkpoint reload, 299-token roundtrip, finite likelihood and causal max diff 0. Diagnostic coverage_check.py is not packaged."
+}
