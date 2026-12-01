@@ -202,10 +202,10 @@ def parse():
     ap.add_argument("--use_deep_ttt", type=int, default=0)
     ap.add_argument("--use_sph_dyn", type=int, default=0)
     ap.add_argument("--ttt_max_score_s", type=float, default=620.0)
-    ap.add_argument("--wd_emb", type=float, default=0.08)
+    ap.add_argument("--wd_emb", type=float, default=0.0)
     ap.add_argument("--head_dropout", type=float, default=0.06)
     ap.add_argument("--emb_dropout", type=float, default=0.05)
-    ap.add_argument("--drop_anneal_start", type=float, default=0.80)
+    ap.add_argument("--drop_anneal_start", type=float, default=0.65)
     ap.add_argument("--stage3_b_mult", type=int, default=1)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--use_swa", type=int, default=1)
@@ -240,7 +240,7 @@ def parse():
             "moe_exp_inter": 512,
             "moe_scope": "core",
             "lr_mult": 0.65,
-            "wd_emb": 0.08,
+            "wd_emb": 0.0,
             "emb_dropout": 0.05,
             "head_dropout": 0.06,
         },
@@ -259,7 +259,7 @@ def parse():
             "rope_dim": 32,
             "window_schedule": "1024,2048,4096,-1",
             "lr_mult": 0.88,
-            "wd_emb": 0.05,
+            "wd_emb": 0.0,
             "emb_dropout": 0.05,
             "head_dropout": 0.06,
         },
