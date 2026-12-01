@@ -1,6 +1,6 @@
 {
-  "status": "prepared, not submitted",
-  "submission_sha256": "4fbe91b91e6d642cf5a5369e066e818ec1fbb789376b60c5b8316726bffc0084",
+  "status": "submitted after reboot",
+  "submission_sha256": "fe3fb135fd01d198a25356393755dab620a6a56b379a1b85ec3bf2a158d4ddb5",
   "closest_branch": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@31f35179",
   "parent_dev_bpb_tool_args": 0.15159300289578084,
   "parent_total_seconds": 876.0636010149028,
@@ -9,5 +9,8 @@
   "reached": null,
   "seed": 0,
   "whats_new": "Fit a smoothed token-frequency ratio conditioned on an observed tool header on up to 128 random non-reserved training docs after optimization; add its bounded log odds to the final post-pointer distribution. No pretrained inputs, optimizer or pointer changes. Code-only archive; no run-derived tables included.",
-  "notes": "Literature and two-block correct/wrong-tool placebo: #00077a4. The 2-step CPU smoke finished in 15.1 s, with 4 keys, 787410 transitions on 87 nonreserved docs, fit time 0.050 s. Synthetic exhaustive 465 windows agreed with sequential oracle. Fresh checkpoint reload: finite active logits, roundtrip, suffix and cross-call checks passed on a 24-token synthetic call; not proof of 32K GPU quality or speed. Same 784 s target-train wall and undeclared total cap as parent."
+  "notes": "Literature and two-block correct/wrong-tool placebo: #00077a4. The 2-step CPU smoke finished in 15.1 s, with 4 keys, 787410 transitions on 87 nonreserved docs, fit time 0.050 s. Synthetic exhaustive 465 windows agreed with sequential oracle. Fresh checkpoint reload: finite active logits, roundtrip, suffix and cross-call checks passed on a 24-token synthetic call; not proof of 32K GPU quality or speed. Same 784 s target-train wall and undeclared total cap as parent.",
+  "job": 0,
+  "budget_seconds": 9000,
+  "budget_declared": false
 }
