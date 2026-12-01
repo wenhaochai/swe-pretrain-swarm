@@ -698,6 +698,7 @@ def fit_copy_tokenizer(
 
     # Compress only repeatedly observed complete system bodies, never a scored field.
     # The header/EOT stay literal, and inference uses this fixed dictionary, not a cache.
+    by_prefix = {}
     counts = collections.Counter()
     for idx in cand_idxs[:128]:
         lo, hi = map(int, src_offs[idx])
@@ -705,11 +706,15 @@ def fit_copy_tokenizer(
             continue
         ends = np.flatnonzero(src_toks[lo:min(hi, lo + 16384)] == src_dec.eot_id)
         if len(ends):
-            pref, _, _ = src_dec.decode_body(src_toks, lo, lo + int(ends[0]))
-            if pref.startswith(M.SYSTEM_HEADER):
-                body = pref[len(M.SYSTEM_HEADER):]
-                if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
-                    counts[body] += 1
+            key = src_toks[lo:lo + int(ends[0])].tobytes()
+            if key not in by_prefix:
+                pref, _, _ = src_dec.decode_body(src_toks, lo, lo + int(ends[0]))
+                body = pref[len(M.SYSTEM_HEADER):] if pref.startswith(M.SYSTEM_HEADER) else ""
+                by_prefix[key] = body if 128 <= len(body) <= 32768 and all(st not in body for st in specials) else None
+            body = by_prefix[key]
+            if body is not None:
+                counts[body] += 1
+    del by_prefix
     bodies = [body for body, n in counts.most_common(4) if n >= 4]
     n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())

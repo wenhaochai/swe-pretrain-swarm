@@ -1,0 +1,5 @@
+# Shared prefix discovery on the short-system-token trainer
+
+Parent: sr-53/system-body-token@d0609844 (auto/171); discovery implementation by sr-56/macro-fit-prefix@e42c19d1, applied unchanged. No earlier fitted artifacts or caches. This branch is unsubmitted; the inherited attempt.json describes the parent, not a score for this merge.
+
+`check_prefix_merge.py /absolute/path/to/parent/source` verified both trainer hashes and fitted V32768 separately from scratch using 512 fit docs, 4096-token slices and a 12 MiB cap on a 1024-session random train panel (seed 5364). Complete serialized tokenizers were byte-identical (SHA-256 e8bec303a69a0822ab14b96d42a5236113a921b0310440edffa546bc1a22c5cc), including one body token. Sixteen additional session prefixes disjoint from this panel round-tripped and matched in all 37,950 emitted tokens. Parent/merge wall 31.297/31.893 s, process 3.548/3.682 s, one pair parent first, single tokenizer thread. No whole-fit speedup observed. This complements sr-56's V4096 fit check, not evidence of faster official setup or changed BPB. No additional subset or GPU run requested by this integration.
