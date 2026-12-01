@@ -223,13 +223,18 @@ def compute_selection_plan(
     repo_alpha: float,
     res0_rel: float,
     dup_rel: float,
+    golden_part_tile: bool = False,
 ):
     N = len(offs)
     if N == 0:
         return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.int32), {"n_tot": 0}
 
     lens = (offs[:, 1] - offs[:, 0]).astype(np.int64)
-    eff_L = np.minimum(lens, T).astype(np.float64) if one_win_per_sess else lens.astype(np.float64)
+    eff_L = (
+        np.minimum(lens, T).astype(np.float64)
+        if (one_win_per_sess and not golden_part_tile)
+        else lens.astype(np.float64)
+    )
     eff_L = np.maximum(eff_L, 1.0)
     is_hold = np.array([i in holdout_set for i in range(N)], dtype=bool)
     eff_L_train = np.where(is_hold, 0.0, eff_L)
@@ -334,6 +339,7 @@ def compute_selection_plan(
         "use_res": bool(use_res),
         "use_inst": bool(use_inst),
         "n_repos_tot": int(n_repos),
+        "golden_part_tile": bool(golden_part_tile),
     }
     return p_inc, repo_ids, stats
 
@@ -405,11 +411,13 @@ def build_eval_aligned_bins(
     sess_hashes: np.ndarray = None,
     ctx_warmup: int = 8192,
     epoch: int = 0,
+    golden_part_tile: bool = False,
 ):
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
-    warm = min(max(0, int(ctx_warmup)), T // 4)
+    warm = min(max(0, int(ctx_warmup)), max(1, T // 4))
+    warm_tile = min(max(int(ctx_warmup), max(1, T // 8)), max(1, T // 4))
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -423,6 +431,44 @@ def build_eval_aligned_bins(
                 full_bins.append([(s_idx, slo, shi, 0)])
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
+        elif golden_part_tile:
+            full_bins.append([(s_idx, slo, slo + T, 0)])
+            cur = T
+            if epoch > 0:
+                hv_f = (
+                    ((int(sess_hashes[s_idx]) & 0x7FFFFFFF) * 4.656612875245797e-10)
+                    if sess_hashes is not None
+                    else ((s_idx * 0.38196601125) % 1.0)
+                )
+                u_ep = (hv_f + float(epoch) * 0.6180339887498949) % 1.0
+                extra_ov = int(round(u_ep * float(max(0, T // 4))))
+            else:
+                extra_ov = 0
+            first_int = True
+            while cur < n:
+                rem = n - cur
+                if rem <= T - warm_tile:
+                    if rem >= max(1, T // 2):
+                        full_bins.append([(s_idx, shi - T, shi, T - rem)])
+                    else:
+                        lo_t = max(0, cur - warm_tile)
+                        seg_t = n - lo_t
+                        sf_t = cur - lo_t
+                        if seg_t == T:
+                            full_bins.append([(s_idx, slo + lo_t, shi, sf_t)])
+                        else:
+                            short_segs.append((-seg_t, s_idx, slo + lo_t, shi, sf_t))
+                    break
+                sf_w = min(cur, warm_tile + (extra_ov if first_int else 0))
+                sf_w = min(sf_w, max(1, T // 2))
+                first_int = False
+                if rem <= T - sf_w:
+                    full_bins.append([(s_idx, shi - T, shi, T - rem)])
+                    break
+                lo_w = cur - sf_w
+                hi_w = lo_w + T
+                full_bins.append([(s_idx, slo + lo_w, slo + hi_w, sf_w)])
+                cur = hi_w
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
@@ -512,6 +558,7 @@ def pack_epoch_sharded_bins(
     ctx_warmup: int,
     epoch: int,
     layer_windows=None,
+    golden_part_tile: bool = False,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -522,6 +569,7 @@ def pack_epoch_sharded_bins(
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                golden_part_tile=golden_part_tile,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -532,6 +580,7 @@ def pack_epoch_sharded_bins(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                        golden_part_tile=golden_part_tile,
                     )
                 )
             shard_bounds.append(len(all_bins))

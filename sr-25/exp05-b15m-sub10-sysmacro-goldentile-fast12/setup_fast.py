@@ -3,6 +3,7 @@
 """
 import codecs
 import collections
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -486,8 +487,9 @@ def fit_copy_tokenizer(
     slice_toks: int = 4096,
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
+    sys_body_macros: int = 4,
 ) -> M.CopyTikTok:
-    """Fits a lossless `IsoHomoCopy` BPE tokenizer strictly on `--data/train`."""
+    """Fits a lossless `IsoHomoCopy` BPE tokenizer strictly on `--data/train` with optional frequent system-body macros."""
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
 
     n_avail = len(src_offs)
@@ -574,9 +576,37 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
+    sys_bodies = []
+    if int(sys_body_macros) > 0 and n_avail > 0:
+        sys_open = M._SYS_OPEN
+        eot_str = M._EOT_STR
+        bos_str = M._BOS_STR
+        sys_counts = collections.Counter()
+        scan_idxs = np.linspace(0, n_avail - 1, min(n_avail, 1024), dtype=np.int64)
+        for idx in scan_idxs:
+            slo, shi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            if shi - slo <= 4:
+                continue
+            head_s, _, _ = src_dec.decode_body(src_toks, slo, min(shi, slo + 4096))
+            if not head_s:
+                continue
+            pos0 = len(bos_str) if head_s.startswith(bos_str) else 0
+            if not head_s.startswith(sys_open, pos0):
+                continue
+            b0 = pos0 + len(sys_open)
+            b1 = head_s.find(eot_str, b0)
+            if b1 > b0:
+                body = head_s[b0:b1]
+                if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                    sys_counts[body] += 1
+        sys_bodies = [b for b, cnt in sys_counts.most_common(int(sys_body_macros)) if cnt >= 4]
+
     chunks = []
     for s in texts:
         sc = s
+        for sb in sys_bodies:
+            if sb in sc:
+                sc = sc.replace(sb, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -584,7 +614,7 @@ def fit_copy_tokenizer(
             chunks.append(sc[j:j + 4096])
     chunks.extend(tc_spans)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(sys_bodies))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -617,6 +647,11 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_map = {}
+    for sb in sys_bodies:
+        system_map[sb] = nxt
+        nxt += 1
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -628,6 +663,7 @@ def fit_copy_tokenizer(
         vocab_size=vocab_size,
         bos_id=special_map["<|begin_of_text|>"],
         eos_id=special_map["<|end_of_text|>"],
+        system_bodies=system_map,
     )
     for s in texts[:min(8, len(texts))]:
         ids = ctok.encode(s)
@@ -659,7 +695,9 @@ def retokenize_corpus_parallel(
     world: int,
     use_ddp: bool,
 ):
-    """Re-tokenizes `--data/train` across all DDP ranks in parallel into a shared `np.uint16` memmap."""
+    """Re-tokenizes `--data/train` across all DDP ranks in parallel into a shared `np.uint16` memmap
+    using zero-boxing `encode_to_u16` (`tiktoken._enc.encode_to_numpy`).
+    """
     t0 = time.perf_counter()
     n_total = len(src_offs)
     n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
@@ -672,10 +710,11 @@ def retokenize_corpus_parallel(
         else:
             cal_n = min(n_total, 24)
             cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+            cal_items = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1])) for i in cal_idx]
+            cal_bytes = sum(len(s.encode("utf-8")) for s, _, _ in cal_items)
             tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=threads_per_rank) as ex_cal:
+                list(ex_cal.map(lambda it: ctok.encode_to_u16(it[0], prepend_bos=it[1], append_eos=it[2]), cal_items))
             tc = max(1e-3, time.perf_counter() - tc0)
             cal_mb_s = (cal_bytes / 1e6) / tc
             est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
@@ -704,33 +743,21 @@ def retokenize_corpus_parallel(
     my_docs = doc_indices[bounds[rank]:bounds[rank + 1]]
     shard_path = os.path.join(tmp_dir, f"shard_{rank}.u16")
     my_lens = []
-    bos_id, eos_id = ctok.bos_id, ctok.eos_id
-    bs_enc = 64
+    bs_enc = 96
 
-    with open(shard_path, "wb") as f_sh:
+    def _enc_item(it):
+        return ctok.encode_to_u16(it[0], prepend_bos=it[1], append_eos=it[2])
+
+    with open(shard_path, "wb") as f_sh, concurrent.futures.ThreadPoolExecutor(max_workers=threads_per_rank) as ex:
         for i0 in range(0, len(my_docs), bs_enc):
             batch_idx = my_docs[i0:i0 + bs_enc]
-            texts, flags = [], []
-            for idx in batch_idx:
-                s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
-                texts.append(s)
-                flags.append((hb, he))
-            enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
-            parts = []
-            for ids, (hb, he) in zip(enc_list, flags):
-                n_i = len(ids) + int(hb) + int(he)
-                arr = np.empty(n_i, dtype=np.uint16)
-                pos = 0
-                if hb:
-                    arr[0] = bos_id
-                    pos = 1
-                if ids:
-                    arr[pos:pos + len(ids)] = ids
-                    pos += len(ids)
-                if he:
-                    arr[pos] = eos_id
-                parts.append(arr)
-                my_lens.append(n_i)
+            items = [
+                src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
+                for idx in batch_idx
+            ]
+            parts = list(ex.map(_enc_item, items))
+            for arr in parts:
+                my_lens.append(int(len(arr)))
             if parts:
                 f_sh.write(np.concatenate(parts).tobytes())
 

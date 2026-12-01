@@ -78,8 +78,15 @@ CONFIG = dict(
 _FA3_CAPS = {}
 
 
+_SYS_OPEN = "<|start_header_id|>system<|end_header_id|>"
+_BOS_STR = "<|begin_of_text|>"
+_EOT_STR = "<|eot_id|>"
+
+
 class CopyTikTok:
-    """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets."""
+    """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets
+    and optional zero-overhead frequent system-body macro compression (`@sr-53/system-body-token`).
+    """
 
     def __init__(
         self,
@@ -89,17 +96,20 @@ class CopyTikTok:
         vocab_size: int,
         bos_id: int,
         eos_id: int,
+        system_bodies: dict = None,
     ):
         import tiktoken
 
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
         self.special_tokens = dict(special_tokens)
+        self.system_bodies = {str(k): int(v) for k, v in (system_bodies or {}).items()}
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
         max_id = max(
             max(mergeable_ranks.values()) if mergeable_ranks else 0,
-            max(special_tokens.values()) if special_tokens else 0,
+            max(self.special_tokens.values()) if self.special_tokens else 0,
+            max(self.system_bodies.values()) if self.system_bodies else 0,
             self.bos_id,
             self.eos_id,
         )
@@ -115,29 +125,132 @@ class CopyTikTok:
             pb[idx] = b_seq
         for s, idx in self.special_tokens.items():
             pb[idx] = s.encode("utf-8")
+        for s, idx in self.system_bodies.items():
+            pb[idx] = s.encode("utf-8")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
+        ps = [None] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
-                char_len[idx] = len(b.decode("utf-8"))
+                s_dec = b.decode("utf-8")
+                char_len[idx] = len(s_dec)
+                ps[idx] = s_dec
             except UnicodeDecodeError:
                 char_len[idx] = -1
         self.char_len = char_len
+        self.ps = tuple(ps)
+
+        self._sys_hdr_ids = (
+            self._enc.encode(_SYS_OPEN, allowed_special="all") if self.system_bodies else []
+        )
+        self._eot_id = self.special_tokens.get(_EOT_STR)
+        self._sys_prefix_u16 = {}
+        if self.system_bodies and self._eot_id is not None:
+            for _, tid in self.system_bodies.items():
+                no_bos = np.asarray(self._sys_hdr_ids + [int(tid), int(self._eot_id)], dtype=np.uint16)
+                with_bos = np.asarray([self.bos_id] + self._sys_hdr_ids + [int(tid), int(self._eot_id)], dtype=np.uint16)
+                self._sys_prefix_u16[(False, int(tid))] = no_bos
+                self._sys_prefix_u16[(True, int(tid))] = with_bos
+
+    def _split_system_tid(self, text: str):
+        if not self.system_bodies or self._eot_id is None:
+            return False, -1, text
+        has_lead_bos = text.startswith(_BOS_STR)
+        pos = len(_BOS_STR) if has_lead_bos else 0
+        if not text.startswith(_SYS_OPEN, pos):
+            return False, -1, text
+        s = pos + len(_SYS_OPEN)
+        e = text.find(_EOT_STR, s, s + 36864)
+        if e < 0:
+            return False, -1, text
+        tid = self.system_bodies.get(text[s:e], -1)
+        if tid < 0:
+            return False, -1, text
+        return has_lead_bos, int(tid), text[e + len(_EOT_STR):]
 
     def encode(self, text: str) -> list:
-        return self._enc.encode(text, allowed_special="all")
+        has_lead_bos, tid, rest = self._split_system_tid(text)
+        if tid < 0:
+            return self._enc.encode(text, allowed_special="all")
+        pref = ([self.bos_id] if has_lead_bos else []) + self._sys_hdr_ids + [tid, int(self._eot_id)]
+        return pref + self._enc.encode(rest, allowed_special="all") if rest else pref
+
+    def encode_to_u16(self, text: str, prepend_bos: bool = False, append_eos: bool = False) -> np.ndarray:
+        """Zero-boxing Rust `encode_to_numpy` path (`@sr-56/sr42-batch-buffer`) with `system_bodies` support."""
+        has_lead_bos, tid, rest = self._split_system_tid(text)
+        rest_u32 = self._enc.encode_to_numpy(rest, allowed_special="all") if rest else np.empty(0, dtype=np.uint32)
+        if tid >= 0:
+            pref = self._sys_prefix_u16[(has_lead_bos, tid)]
+            n_pre = len(pref) + (1 if (prepend_bos and not has_lead_bos) else 0)
+            n_tot = n_pre + len(rest_u32) + int(append_eos)
+            out = np.empty(n_tot, dtype=np.uint16)
+            p = 0
+            if prepend_bos and not has_lead_bos:
+                out[0] = self.bos_id
+                p = 1
+            out[p:p + len(pref)] = pref
+            p += len(pref)
+            if len(rest_u32):
+                out[p:p + len(rest_u32)] = rest_u32
+                p += len(rest_u32)
+            if append_eos:
+                out[p] = self.eos_id
+            return out
+        n_tot = int(prepend_bos) + len(rest_u32) + int(append_eos)
+        out = np.empty(n_tot, dtype=np.uint16)
+        p = 0
+        if prepend_bos:
+            out[0] = self.bos_id
+            p = 1
+        if len(rest_u32):
+            out[p:p + len(rest_u32)] = rest_u32
+            p += len(rest_u32)
+        if append_eos:
+            out[p] = self.eos_id
+        return out
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
-        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        if not self.system_bodies:
+            return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        prefs = []
+        rests = []
+        for t in texts:
+            has_lead_bos, tid, rest = self._split_system_tid(t)
+            if tid >= 0:
+                prefs.append(([self.bos_id] if has_lead_bos else []) + self._sys_hdr_ids + [tid, int(self._eot_id)])
+                rests.append(rest)
+            else:
+                prefs.append(None)
+                rests.append(t)
+        enc_rests = self._enc.encode_batch(rests, num_threads=max(1, int(num_threads)), allowed_special="all")
+        return [(p + r if p is not None else r) for p, r in zip(prefs, enc_rests)]
 
     def decode(self, ids) -> str:
+        if isinstance(ids, (list, tuple)):
+            n = len(ids)
+            if n == 1:
+                a = int(ids[0])
+                s = self.ps[a]
+                return s if s is not None else self.pb[a].decode("utf-8", errors="replace")
+            if n == 2:
+                a, b = int(ids[0]), int(ids[1])
+                s0 = self.ps[a]
+                if s0 is not None:
+                    s1 = self.ps[b]
+                    if s1 is not None:
+                        return s0 + s1
+                return (self.pb[a] + self.pb[b]).decode("utf-8", errors="replace")
+            if n == 0:
+                return ""
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
             return self.special_tokens[s]
+        if s in self.system_bodies:
+            return self.system_bodies[s]
         b = s.encode("utf-8")
         return self.mergeable_ranks.get(b)
 
@@ -167,8 +280,9 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            for j in range(read, i):
+                out[j] = (pos, pos)
+            out[i] = (pos, end)
             pos = end
             buf = b""
             read = i + 1
@@ -182,7 +296,7 @@ class CopyTikTok:
         ordered = [None] * n_merge
         for b_seq, idx in self.mergeable_ranks.items():
             ordered[idx] = base64.b64encode(b_seq).decode("ascii")
-        return {
+        d = {
             "type": "copy_tiktok",
             "pat_str": self.pat_str,
             "vocab_size": self.vocab_size,
@@ -191,6 +305,9 @@ class CopyTikTok:
             "special_tokens": self.special_tokens,
             "tokens_b64": ordered,
         }
+        if self.system_bodies:
+            d["system_bodies"] = self.system_bodies
+        return d
 
     @classmethod
     def from_config_dict(cls, d: dict):
@@ -205,6 +322,7 @@ class CopyTikTok:
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
+            system_bodies={k: int(v) for k, v in d.get("system_bodies", {}).items()},
         )
 
     def save(self, path: str):
@@ -257,7 +375,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     if not isinstance(tok, CopyTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
-    specials_set = set(tok.special_tokens.values())
+    specials_set = set(tok.special_tokens.values()) | set(getattr(tok, "system_bodies", {}).values())
     mr = tok.mergeable_ranks
 
     fwd_edges = {}

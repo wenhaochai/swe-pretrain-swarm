@@ -243,6 +243,69 @@ def eval_windows_wrapper_bpb(
 
 
 @torch.no_grad()
+def calibrate_folded_head_temp(
+    model: M.MHGAU,
+    ctok: M.CopyTikTok,
+    windows: list,
+    total_bytes: float,
+    seq_len: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    min_gain_bpb: float = 1e-4,
+):
+    """Single-pass zero-inference-cost `lm_head` temperature calibration (`Guo et al. 2017` / `@sr-39 #a9cebe1`).
+
+    Evaluates a 25-point `tau` grid on `unseen_wins` `tool_args` logits in one forward pass and folds `1 / tau*`
+    directly into `model.lm_head.weight` when holdout BPB improves by at least `min_gain_bpb`.
+    """
+    if not windows or total_bytes <= 0.0:
+        return 1.0, float("nan"), float("nan"), False
+    taus = (
+        0.90, 0.92, 0.94, 0.96, 0.98, 1.00, 1.02, 1.04, 1.06, 1.08,
+        1.10, 1.12, 1.14, 1.16, 1.18, 1.20, 1.22, 1.24, 1.26, 1.28,
+        1.30, 1.33, 1.36, 1.40, 1.45,
+    )
+    inv_taus = [1.0 / t for t in taus]
+    idx_100 = taus.index(1.00)
+    was_training = model.training
+    model.eval()
+    ln2 = math.log(2.0)
+    tot_bits = torch.zeros(len(taus), dtype=torch.float64, device=device)
+    try:
+        w_wrap = M._M(model, ctok, device, seq_len)
+        for w_i in range(rank, len(windows), world):
+            win_ids_np, sf, sel_rel_np = windows[w_i]
+            ids_2d = torch.from_numpy(win_ids_np).unsqueeze(0).to(device=device, dtype=torch.long)
+            logits = w_wrap.logits(ids_2d)[0]
+            sel_rel = torch.from_numpy(sel_rel_np).to(device=device, dtype=torch.long)
+            logits_sel = logits.index_select(0, sel_rel + (sf - 1)).float()
+            tgt_sel = ids_2d[0].index_select(0, sel_rel + sf)
+            for k_t, inv_t in enumerate(inv_taus):
+                l_scaled = logits_sel if k_t == idx_100 else (logits_sel * inv_t)
+                nll_b = F.cross_entropy(l_scaled, tgt_sel, reduction="sum") / ln2
+                tot_bits[k_t] += float(nll_b.double().item())
+        if use_ddp and world > 1:
+            dist.all_reduce(tot_bits, op=dist.ReduceOp.SUM)
+    finally:
+        if was_training:
+            model.train()
+
+    bpbs = (tot_bits.cpu().numpy() / float(total_bytes)).tolist()
+    base_bpb = float(bpbs[idx_100])
+    best_i = int(np.argmin(bpbs))
+    best_tau = float(taus[best_i])
+    best_bpb = float(bpbs[best_i])
+    applied = bool((base_bpb - best_bpb) >= float(min_gain_bpb) and abs(best_tau - 1.0) >= 0.015)
+    if applied:
+        model.lm_head.weight.mul_(1.0 / best_tau)
+        model.mark_weights_dirty()
+        return best_tau, base_bpb, best_bpb, True
+    return 1.0, base_bpb, base_bpb, False
+
+
+@torch.no_grad()
 def verify_static_causality_and_stateless(
     model: M.MHGAU, ctok: M.CopyTikTok, device: torch.device, seq_len: int
 ):

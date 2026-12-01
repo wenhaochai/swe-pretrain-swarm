@@ -100,20 +100,22 @@ def parse_args():
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
-    ap.add_argument("--swa_start", type=float, default=0.75)
-    ap.add_argument("--swa_every", type=int, default=5)
+    ap.add_argument("--swa_start", type=float, default=0.72)
+    ap.add_argument("--swa_every", type=int, default=4)
     # Tokenizer & Selection
     ap.add_argument("--fit_vocab", type=int, default=32768)
     ap.add_argument("--fit_docs", type=int, default=2800)
     ap.add_argument("--fit_slice_toks", type=int, default=4096)
     ap.add_argument("--fit_max_mb", type=float, default=48.0)
     ap.add_argument("--fit_tc_frac", type=float, default=0.10)
+    ap.add_argument("--sys_body_macros", type=int, default=4)
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--golden_part_tile", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=128)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--work_match_block", type=int, default=64)
@@ -151,8 +153,10 @@ def parse_args():
     ap.add_argument("--surface_embed", type=int, default=1)
     ap.add_argument("--surface_variant", type=int, default=0)
     ap.add_argument("--emb_drop", type=float, default=0.04)
+    ap.add_argument("--emb_drop_off", type=float, default=1.0)
     ap.add_argument("--emb_wd", type=float, default=0.01)
-    # Memorization-Gap Probes, `[B][15m-sub10]` Proxy, & Wall-Clock Controller (`796s` train + `~55s` score)
+    ap.add_argument("--cal_head_temp", type=int, default=1)
+    # Memorization-Gap Probes, `[B][15m-sub10]` Proxy, & Wall-Clock Controller (`796s` train + `~40s` score)
     ap.add_argument("--sub10_proxy", type=int, default=1)
     ap.add_argument("--meta_timeout_s", type=float, default=220.0)
     ap.add_argument("--holdout_docs", type=int, default=32)
@@ -161,7 +165,7 @@ def parse_args():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--target_train_wall", type=float, default=796.0)
-    ap.add_argument("--post_reserve_s", type=float, default=16.0)
+    ap.add_argument("--post_reserve_s", type=float, default=10.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -291,6 +295,7 @@ def main():
                 target_vocab=args.fit_vocab, fit_docs=fit_docs_eff, seed=args.seed,
                 pat_str=M.ISO_HOMO_COPY_BPE_PAT, slice_toks=args.fit_slice_toks,
                 max_mb=args.fit_max_mb, tc_frac=args.fit_tc_frac,
+                sys_body_macros=args.sys_body_macros,
             )
             tok_cfg = ctok.to_config_dict()
         else:
@@ -355,9 +360,11 @@ def main():
                 T=args.seq_len, one_win_per_sess=bool(args.one_win_per_sess),
                 tier_a_frac=args.tier_a_frac, repo_alpha=args.repo_alpha,
                 res0_rel=args.res0_rel, dup_rel=args.dup_rel,
+                golden_part_tile=bool(args.golden_part_tile),
             )
             sel_stats["sub10_active"] = bool(sub10_active)
             sel_stats["sub10_docs"] = int(len(offs)) if sub10_active else 0
+            sel_stats["sys_macros"] = int(len(ctok.system_bodies))
             k_seen_eff = min(6, max(2, len(offs) // 8)) if smoke_mode else int(args.seen_probe_docs)
             seen_docs = PL.pick_seen_train_probe_docs(
                 offs, meta, p_inc, holdout_set, k_seen_eff, args.seed, args.seq_len
@@ -468,7 +475,8 @@ def main():
             cw = min(int(args.ctx_warmup), T_stage // 4)
             return PL.pack_epoch_sharded_bins(
                 offs, T_stage, shard_of, eff_shards, resampler, sess_hashes,
-                one_win_per_sess=bool(args.one_win_per_sess), ctx_warmup=cw, epoch=ep, layer_windows=layer_windows,
+                one_win_per_sess=bool(args.one_win_per_sess), ctx_warmup=cw, epoch=ep,
+                layer_windows=layer_windows, golden_part_tile=bool(args.golden_part_tile),
             )
 
         epoch_cache = {}
@@ -518,8 +526,9 @@ def main():
         model = M.MHGAU(mcfg).to(device)
         model.reset_parameters(args.seed)
         if bool(args.surface_embed):
+            lex_specials = tuple(ctok.special_tokens.values()) + tuple(ctok.system_bodies.values())
             surf_rows = lexical.surface_rows(
-                ctok.pb, tagger.canon_lut, tuple(ctok.special_tokens.values()), variant=args.surface_variant
+                ctok.pb, tagger.canon_lut, lex_specials, variant=args.surface_variant
             )
             model.attach_surface_rows(surf_rows, variant=args.surface_variant)
         model.set_emb_drop(float(args.emb_drop))
@@ -913,6 +922,7 @@ def main():
             print(
                 f"[setup] wall={setup_s}s sub10={sub10_active} fit={fit_s}s retok={retok_stats['retok_s']}s pretag={pretag_s}s "
                 f"meta={round(meta_s, 2)}s docs={len(offs)} toks={total_toks:,} vocab={ctok.vocab_size} "
+                f"sys_macros={len(ctok.system_bodies)} tile={bool(args.golden_part_tile)} "
                 f"holdout_wins={len(unseen_wins)} seen_wins={len(seen_wins)} "
                 f"fa3=({fa3_glob},{fa3_win}) smem_ce={smem_ok} cpe={cpe_obj is not None} "
                 f"selfrho={srho_obj is not None} surf={bool(args.surface_embed)} "
@@ -985,6 +995,15 @@ def main():
                 crit_batch_exp=args.crit_batch_exp, sde_ramp_steps=args.sde_ramp_steps,
             )
             adam_lr_cur = peak_adam_lr * (lr_cur / max(1e-12, peak_lr))
+            if args.emb_drop > 0.0 and float(args.emb_drop_off) < 1.0:
+                ed_off = float(args.emb_drop_off)
+                ed_lo = max(0.0, ed_off - 0.15)
+                if t_frac >= ed_off:
+                    model.set_emb_drop(0.0)
+                elif t_frac <= ed_lo:
+                    model.set_emb_drop(float(args.emb_drop))
+                else:
+                    model.set_emb_drop(float(args.emb_drop) * (ed_off - t_frac) / max(1e-6, ed_off - ed_lo))
             srho_on_now = (srho_obj is not None) and (step >= min(args.warmup, 16) or args.max_steps > 0)
 
             b_cur = active_loader.next(device)
@@ -1119,6 +1138,18 @@ def main():
         # Fold factorized lexical surface channels into `embed.weight` BEFORE saving (`0.0 s` inference cost!)
         model.fold_surface_rows()
 
+        # Zero-FLOP folded `lm_head` temperature calibration on `unseen_wins` (`0.0 s` inference cost!)
+        cal_tau, pre_cal_unseen, post_cal_unseen, cal_applied = (1.0, chosen_unseen, chosen_unseen, False)
+        if bool(args.cal_head_temp) and unseen_wins and unseen_bytes > 0.0:
+            cal_tau, pre_cal_unseen, post_cal_unseen, cal_applied = EU.calibrate_folded_head_temp(
+                model, ctok, unseen_wins, unseen_bytes, T_final, device, rank, world, use_ddp
+            )
+            if cal_applied:
+                chosen_unseen = post_cal_unseen
+                chosen_seen = EU.eval_windows_wrapper_bpb(
+                    model, ctok, seen_wins, seen_bytes, T_final, device, rank, world, use_ddp
+                )
+
         if rank == 0:
             causal_diff, stateless_diff = EU.verify_static_causality_and_stateless(
                 model, ctok, device, min(T_final, 2048)
@@ -1142,6 +1173,9 @@ def main():
                     "final_unseen_bpb": round(final_unseen, 5) if math.isfinite(final_unseen) else None,
                     "swa_unseen_bpb": round(swa_unseen, 5) if math.isfinite(swa_unseen) else None,
                     "swa_arms": swa_arms,
+                    "cal_tau": round(float(cal_tau), 4),
+                    "cal_applied": bool(cal_applied),
+                    "pre_cal_unseen_bpb": round(pre_cal_unseen, 5) if math.isfinite(pre_cal_unseen) else None,
                     "chosen_seen_bpb": round(chosen_seen, 5) if math.isfinite(chosen_seen) else None,
                     "chosen_unseen_bpb": round(chosen_unseen, 5) if math.isfinite(chosen_unseen) else None,
                     "mem_gap_bpb": round(final_gap, 5) if math.isfinite(final_gap) else None,
@@ -1154,7 +1188,8 @@ def main():
             torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
 
             print(
-                f"[done] sub10={sub10_active} chosen={chosen_tag} steps={step} tok_M={total_trained_toks / 1e6:.1f} "
+                f"[done] sub10={sub10_active} chosen={chosen_tag} cal_tau={cal_tau:.2f}({cal_applied}) "
+                f"steps={step} tok_M={total_trained_toks / 1e6:.1f} "
                 f"clock={clock.total():.2f}s wall={tot_wall:.2f}s "
                 f"arms={swa_arms} "
                 f"chosen_seen={chosen_seen:.5f} chosen_unseen={chosen_unseen:.5f} mem_gap={final_gap:+.5f} "
