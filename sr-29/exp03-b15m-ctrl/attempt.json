@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "bcc30ce1f97414fad83d40715edf40af94688efb283598f4a2316b08cc134b50",
+  "dev_bpb": null,
+  "status": "ready ([B][15m] <=900s pure-static screen, train_wall~808s + score~52s)",
+  "target_bucket": "900s",
+  "builds_on": [
+    "sr-30/exp01-abl-noptr-900s@e5315ca0",
+    "sr-35/exp05-k2-hetero-surf-swa-wolpert-ptrv2-swigluttt-rc2@0f0273b"
+  ],
+  "architecture": "Pure-Static Zero-Pad 12L Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2048, L=12, H=16, KV=16, hd=64, rope_dim=32, 3 global 32K copy layers) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0)",
+  "new": "Matched 12Lx1024D (mlp=2048) pure-static [B][15m] control (use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0, budget.json={\"test_time_adaptation\": false}, 800s from process start) with baseline orphan/window/PPS settings (exact_orphan_damp=0, ctx_warmup=8192, orphan_scale=0.42, args_win_select=0, win_offset_jitter=0, short_pack_jitter=0, tier_a_frac=0.91, res0_rel=0.30, dup_rel=0.34, global_q_blend=0.50, args_density_gamma=0.0) and shared 32-doc resolved==1 repo-disjoint cal_eval_docs + 16-doc tr_probe_docs milestone probes.",
+  "notes": "Verified 2-rank DDP smoke + milestone probes + 5-arm Hyperball SWA + official nanotb.score --stateless (roundtrip=true, offsets=true, causal_max_diff=0.0, stateless_max_diff=0.0, eval_static_pack_bpb parity=2e-9)."
+}
