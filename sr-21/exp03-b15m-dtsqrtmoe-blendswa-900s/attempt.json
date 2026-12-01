@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "8d00043c9cf734079a36b7fc434ffa988f605bbfb0fcf77b6f7e4883274c83b1",
+  "status": "queued ([B][15m] <=900s screen)",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "closest": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+  "notes": "[B][15m] Coding-Trajectory Selective-Compute DT-SqrtMoE + Cooldown Blend-SWA on sr-30/exp01 (0.15159 in 876.06s; pointer.py & fit_pointer.py 100% untouched, dyn_eval=0). Upper 6 layers add E=4 Specialist SwiGLU experts (d_exp=1024, +75.5M zero-padding 2-bucket NorMuonH params: 48+72=120=8*15 [1024,1024] shards) alongside Shared SwiGLU (d_ff=2048), gated via rationalized C^inf-smooth SqrtGate + HyperP RMS-invariant router normalization + auxiliary-loss-free dynamic threshold beta (tau_target=0.25, moe_drop 0.08->0.0 over [0.70,0.80], router_wd=0.01, frozen at t_frac>=0.80) + 8-snapshot Cooldown Blend-SWA (t_frac in [0.80,0.99], evaluating raw, euc_0.5, euc_0.8, sph_0.5, sph_0.8, sph_1.0 with Frobenius-sphere retraction on unseen-repo /data/train holdout before FP.fit) + Group D zero-drift speedups (PackedDecodeMixin, encode_u16, AtomicThinkMixin) + [mem_curve] seen-vs-unseen memorization gap tracking. Literature (#41682ec): Dai et al. (2024, DeepSeekMoE, arXiv:2401.06066); Wang et al. (2024, Aux-Loss-Free Load Balancing, arXiv:2408.15664); Zhou et al. (2022, Expert-Choice Routing, NeurIPS); Raposo et al. (2024, MoD, arXiv:2404.02258); Krajewski et al. (2024, Fine-Grained MoE Scaling Laws, ICML); Hägele et al. (2024, WSD); Karras et al. (2024, Post-Hoc EMA / Frobenius-Sphere); Vegesna et al. (2026, NanoGPT Slowrun); Muennighoff et al. (2023, Data-Constrained LMs)."
+}
