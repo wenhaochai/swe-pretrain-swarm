@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "ef2ec8da53660e83282528fb08f33f2bbf970dad8c5d0f262838602f90467295",
+  "seed": 0,
+  "status": "staged",
+  "group": "B",
+  "budget_tier": "15m-sub10",
+  "builds_on": "sr-39/exp09-sub10-ctrl",
+  "literature_issue": "bf58be5, 7672849",
+  "notes": "[B][15m-sub10] Arm 1 exact 1-line ablation (--subdedup 1) on top of sr-39/exp09-sub10-ctrl: cross-session 16-token substring deduplication weighting (gamma=0.75, c0=2.0) on non-arg context tokens (cat<=4 | cat==8), preserving 100% of <tool_args> targets. Ranked #1 on 2/2 seeds in real-/data/train repo-disjoint CPU micro-benchmark (-0.1916 unseen BPB, -0.1268 mem_gap). Citations: Lee et al. 2022 (Deduplicating Training Data Makes Language Models Better), Muennighoff et al. 2023 (DIGEST_01 \u00a72)."
+}
