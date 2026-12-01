@@ -3,7 +3,7 @@ from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
 sys.path.insert(0, "/workspace/dattn")
 import inkling_attn_fused as F
-tgt = GPUTarget("cuda", 90, 128)
+tgt = GPUTarget("cuda", 90, 32)
 ptr = lambda t: "*" + t
 def run(fn, sig, const, nw, ns):
     src = ASTSource(fn=fn, signature=sig, constexprs=const)
