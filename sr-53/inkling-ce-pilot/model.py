@@ -714,11 +714,15 @@ def _full_attn_pre(
     qk_clip: float,
     rel_clip: float,
     eps: float,
+    *, unit_scale_floor: int = 0,
 ):
     N = q_in.shape[0]
-    ls = log_scale[:, None, None]
+    # Opt in only with stock metadata and its matching finite scale configuration.
+    unit = 0 < N <= unit_scale_floor and not log_scale.requires_grad
+    ls = None if unit else log_scale[:, None, None]
     q_raw = F.linear(q_in, wq.to(torch.bfloat16)).view(N, H, hd)
-    q = (scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip).float() * ls).to(q_in.dtype)
+    q = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
+    if not unit:q = (q.float() * ls).to(q_in.dtype)
 
     k_raw = F.linear(k_in, wk.to(torch.bfloat16))
     k_conv = dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
@@ -730,7 +734,8 @@ def _full_attn_pre(
 
     sinks = F.linear(q_in, wsink.to(torch.bfloat16)).float()
     rel_raw = F.linear(q_in, wrel.to(torch.bfloat16)).view(N, H, d_rel)
-    rel_states = (scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip).float() * ls).to(q_in.dtype)
+    rel_states = scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip)
+    if not unit:rel_states = (rel_states.float() * ls).to(q_in.dtype)
     return q, k, v, rel_states, sinks
 
 
