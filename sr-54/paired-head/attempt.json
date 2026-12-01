@@ -1,0 +1,14 @@
+{
+  "status": "CPU screening; not submitted",
+  "submission_sha256": "7914240a627c124a158759ca0fe658beb13dce7b60f58b9a1445864174fc9d52",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "budget_declared": false,
+  "reached": null,
+  "seed": 0,
+  "closest_branch": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@31f35179",
+  "parent_dev_bpb_tool_args": 0.15159300289578084,
+  "parent_total_seconds": 876.0636010149028,
+  "notes": "Literature #a1a0461; Horvitz & Thompson (1952), Katharopoulos & Fleuret (2018), DIGEST_01 §7; parent literature #8571c86. Sample half the main head positions, one proportional draw per extreme-weight pair plus odd singleton, exact full-vocabulary CE on selected rows and original dense weight normalization. MTP, inference and train wall target unchanged. Not vocabulary subsampling. Exact finite-expectation synthetic test passed; paired CPU checkpoint comparison pending. Candidate only, not an official dev result."
+}
