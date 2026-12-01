@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "0b683a0ba41aeeaf29533a977f9d745974d52ddba8dd1d04c513ac55d11411f9",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "status": "queued (job 1)",
+  "closest": "sr-69/exp01-hybrid-1h@517ced4c",
+  "new": "352.43M zero-Muon-pad Hybrid Copy-GAU+SwiGLU (L=16, D=1024, mlp_dim=3072, safe32k 4K->16K->32K constant N_loc=32768) + multi-epoch dropout turned off at 0.88 + FP32 sharded Cooldown Tail WSD-SWA with holdout A/B selection + joint BoundaryTrunkTTA stacked with 2TS/3TS Spherical Head DynEval (window-balanced calibration sharding) + SessionPointer V2 (2-head 7-gram chunked) + RenderCopy bonus, targeting <=3600s bucket.",
+  "notes": "Builds on sr-66/exp01-boundary-trunk-tta@330e9ad and sr-45/scaled-pointer-stack@336b80fc. CPU-verified: 0% Muon padding, causal_check ok (max_diff 0.0 for 2TS/3TS, 1.43e-6 for stacked TrunkTTA+3TS+PointerV2+RenderCopy), stateless diff 0.0, zero param drift."
+}
