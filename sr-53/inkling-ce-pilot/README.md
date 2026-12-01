@@ -57,3 +57,16 @@ Chunk reduction explains most of the head-gradient discrepancy but fixing it alo
 `deterministic_ce.py::checkpoint_ce(h, weight, y)` implements the pinned sr-55 parent's per-chunk projection, widening, summed CE and division. Each weight cast still has its own gradient edge. The only change relative to the parent is `preserve_rng_state=False` on the deterministic CE checkpoint, not on the trunk; pass `True` for the reference. Do not disable snapshots for stochastic checkpointed functions.
 
 Run `check_ce_rng.py forward` then `check_ce_rng.py reverse` in fresh processes using the CPU flags above. At N2047/D32/V2048, exact loss, dH, dW and unchanged CPU RNG state for both flags; median loss+backward reference/candidate 67.0/68.1 and 66.6/65.5 ms. At full V128256, D32/T258, seed 5312, single CPU rank and real train tokens, both complementary 10-update MuonH trajectories had identical losses, unchanged CPU RNG and identical final 337 model tensors (SHA256 `bb3e8a970f37eb9a654e841c6bfba2a7b6998656114962da4704d5f2c717d332`). Two warmups excluded. Median complete-step seconds by flag: 1.345/1.553 and 1.277/1.256. Matched by step, median reference/candidate ratio 1.026, range 0.716–1.225, candidate faster on 5/8. No reproducible speed gain. Keep the parent default; these tests do not establish compiled GPU behavior or dev BPB. Not in the staged pilot.
+
+### Narrower parent CE checkpoint: retain BF16 projection outputs
+
+`tail_checkpoint_ce.py::tail_checkpoint_ce(h, weight, y)` leaves the projection and private differentiable head cast outside the checkpoint, and checkpoints just native FP32 CE on each BF16 output. Identical per-chunk weight-gradient edges and summation order to `sr-55/inkling-mix-pilot@7d6ed37`. This avoids replaying projections but retains per-chunk BF16 head values and logits for backward. Not the explicit CE pilot.
+
+Run `check_tail_ce.py ARM MODE` with the single-thread CPU flags above, fresh `ARM=parent tail tail parent` processes for each `MODE=operator training`. D32/V128256, 257 targets (256 + 1). Four synthetic loss/backward calls: all scalar losses and full dH/dW digests matched. Eight single-rank MuonH steps on identical T258 train windows: all losses and final model tensor bytes matched. Median time excludes first step, peak RSS includes the entire process.
+
+| Measurement | Forward pair: parent → tail | Reverse pair: parent → tail |
+|---|---|---|
+| CE loss and backward | 1.588 → 1.184 s; 952 → 1013 MiB | 1.312 → 1.199 s; 941 → 1013 MiB |
+| Complete optimizer step | 2.251 → 2.034 s; 1194 → 1260 MiB | 2.935 → 2.323 s; 1193 → 1258 MiB |
+
+Tail saved 9.6%/20.9% complete-step time but cost ~65 MiB in peak CPU process memory. Rates varied between processes. A memory/speed tradeoff, not default-ready: production has eight chunks, and retaining eight D512/V128256 BF16 head casts alone represents ~1 GiB of tensor storage, not a measured GPU peak. No H100 or dev result and no archive change.
