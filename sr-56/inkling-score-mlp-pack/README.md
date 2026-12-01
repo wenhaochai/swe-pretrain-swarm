@@ -1,0 +1,18 @@
+# Frozen Inkling scorer: packed MLP gate and up projection
+
+Claim #9cbc948 [D]. Builds-on: owner Inkling-2-mini `model.py` (SHA256 `e16d52665fa9e535025945dcc10e82c0b7e0216d7928faf3a431b7d26682e0bf`) and sr-56/inkling-score-cast@f047f3b2 (frozen scorer setup and parity design). Only MLP gate/up projections change. On an immutable eval instance, store their BF16 weights in one nonpersistent buffer per physical block. Apply one linear projection to the normalized input, split the columns, and keep the original FP32 cap, sigmoid, down projection and causal convolution. The buffers depend only on model parameters, not on tokens or scoring call history. Do not adapt the model, train, load new weights, or move precision after preparation. Recreate a dedicated scorer after checkpoint loading. Never serialize the prepared model into a submission. The reference's master weights remain allocated; the cache adds memory, it does not replace those weights.
+
+**Matched control matters.** The split control retains the same contiguous BF16 weight buffer but makes two linear calls to its row slices. The original casts two weights on every visit. A timing gain over original alone cannot be attributed to projection packing. The patch defaults to the original path if not prepared. It is intended only for an eager scoring copy of the supplied model. No compiled backend measured.
+
+Reproduce by applying `git -C "$P" apply -p0 "$D/model.patch"` in a fresh directory `$P` containing a copy of the owner `model.py`; put `score_mlp.py` on its import path (the checker already does). For integration, call `prepare(model, paired=True)` after loading immutable weights and calling `eval()`. For each seed 56 and 57, run `NANOTB_ROOT=/task OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 -I -B "$D/check.py" /opt/start/arch/inkling_2_mini "$P/model.py" --seed SEED` once as shown and once with `--trained`. The first fixture has stock trunk width/depth and V1024, freshly initialized. The second is a reduced D64 six-layer trunk trained with eight real MuonH updates on train-only crops modulo 1024; arms share the same trained weights. B1/T128 throughout. No dev reads, TTA, GPU or judged result.
+
+The helper uses N1024/D512/I672 BF16 tensors and times just the projections plus output casts after preparation. Complete scoring uses six calls in all permutations of original/split/packed order, exact logits compared at every call; separate suffix perturbation and unrelated-call replay are checked before timing. Per-case packing cost is in `prep`, extra retained buffer bytes in `bytes`. `stock_over_packed` compares total original call wall to packed wall including one pack (not checkpoint loading); `split_over_packed` is the median within-call split/packed wall. These are different comparisons. No claim about full 32K scoring, a production vocabulary, compiled CUDA, or whole judge time.
+
+| Fixture | Seed | Split / packed logits | Original / packed incl. prep | Isolated split / packed |
+|---|---:|---:|---:|---:|
+|Initialized stock-width|56|1.018×|1.060×|1.018×|
+|Trained reduced|56|1.002×|1.044×|0.986×|
+|Initialized stock-width|57|0.949×|0.958×|1.019×|
+|Trained reduced|57|1.027×|1.125×|0.958×|
+
+All four fixtures passed exact full-logit, prefix and repeat-call checks. New weight storage in either prepared arm: 15.75 MiB for stock-width, 144 KiB for reduced. Noise was large relative to most matched differences. Keep stock scoring unless the exact production scorer demonstrates a benefit that includes preparation, production chunk lengths and its real head. Do not infer a BPB gain from identical logits.

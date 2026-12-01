@@ -1,0 +1,37 @@
+--- model.py
++++ model.py
+@@ -751,6 +751,9 @@
+     return static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
+ 
+ 
++from score_mlp import project as score_project
++
++
+ def _mlp_and_sconv(
+     mlp_in_f32: torch.Tensor,
+     ln_w: torch.Tensor,
+@@ -764,10 +767,14 @@
+     gate_cap: float,
+     up_cap: float,
+     eps: float,
++    packed=None, paired=True,
+ ):
+     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(torch.bfloat16)
+-    gate = F.linear(h, wg.to(torch.bfloat16)).float()
+-    up = F.linear(h, wu.to(torch.bfloat16)).float()
++    if packed is None:
++        gate = F.linear(h, wg.to(torch.bfloat16)).float()
++        up = F.linear(h, wu.to(torch.bfloat16)).float()
++    else:
++        gate, up = score_project(h, packed, paired)
+     act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(torch.bfloat16)
+     out = F.linear(act, wd.to(torch.bfloat16))
+     return static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+@@ -939,6 +946,7 @@
+             m_in, self.post_attention_layernorm,
+             self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+             self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
++            getattr(self, "_score_gu", None), getattr(self, "_score_paired", True),
+         )
+         return (residual + m_f32).to(dtype), normed_br
+ 

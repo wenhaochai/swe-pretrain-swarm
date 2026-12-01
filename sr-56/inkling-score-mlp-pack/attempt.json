@@ -1,0 +1,1 @@
+{"claim": "9cbc948", "builds_on": "owner inkling_2_mini; sr-56/inkling-score-cast@f047f3b2", "submission_sha256": null, "dev_bpb": null, "job": null, "notes": "Scorer-only CPU experiment. Exact logits, prefix and replay checks passed on four fixtures; see matched split/packed timings. Original archive unchanged; no judged result."}
