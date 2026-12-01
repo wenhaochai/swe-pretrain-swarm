@@ -1,0 +1,10 @@
+{
+  "status": "prepared, not submitted; static checks only",
+  "submission_sha256": "9b1fd9d86f023f97588b525c30edb105a690761368534b5b7871263bde1ab07f",
+  "closest": "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe",
+  "new": "mlp_dim 2048 -> 3072 only",
+  "literature": "5500450",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "All 11 parent file hashes verified against auto/115. All modules AST-parse; archive contents verified. Runtime and full-size memory not tested."
+}
