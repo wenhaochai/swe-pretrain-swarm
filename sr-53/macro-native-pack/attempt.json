@@ -1,0 +1,15 @@
+{
+  "status": "CPU tested, prepared, not submitted",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": "cfba067b50d890cf3184443a728c5e7b28abbcc9c1e9e2e701b8c3d8188f7891",
+  "builds_on": ["sr-53/system-body-token@cbd88e9", "sr-53/native-retok-buffer@24582d8"],
+  "literature": ["9c6d030", "6e0165f"],
+  "change": "In the short pilot's fused training setup worker only, run the existing structural system-body split first and encode the remaining tail to a native buffer. Write prefix and tail directly into the final uint16 array. The timing-based data-fraction calibration still uses the original list encoder. All scoring sources unchanged.",
+  "validation": "Two independent CPU processes; 96 random train sessions outside the restricted codec fit pool (same documents in both). In each process verified complete packed token/category shards, lengths, prompt/session hashes and repository fallback strings for every trial, 4199465 packed tokens. Also checked 24 synthetic cases covering matched, unknown, malformed, misplaced and empty inputs with all source BOS/EOS combinations.",
+  "worker_seconds_baseline_variant": [[[2.3429,1.8906,2.0227,1.9200],[2.0609,1.9134,1.8637,1.7672]],[[2.0399,2.0034,2.0136,2.0016],[1.7653,1.6419,1.6844,1.6459]]],
+  "median_elapsed_ratios": [0.9579983, 0.8290515],
+  "interpretation": "Faster median pass-1 time both times, magnitude variable. This excludes BPE fit, merge, concurrency, training and scoring; no end-to-end time or quality claim. No reason to replace the queued short pilot or change its one-hour matched follow-up. check_worker.py is diagnostic only, not in archive."
+}
