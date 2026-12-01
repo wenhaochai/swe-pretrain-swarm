@@ -58,7 +58,7 @@ def candidates(ids, tok, eos_id: int = -1):
         key = s[j - 1]
         q = t1.get(key)
         if q is None:
-            q = t1[key] = collections.deque(maxlen=5)
+            q = t1[key] = collections.deque(maxlen=10)
         q.append((seqno, j))
         min_j2 = (seg_start + 2) if seqno == 0 else 2
         if j >= min_j2:

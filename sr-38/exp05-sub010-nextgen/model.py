@@ -1972,6 +1972,21 @@ def compute_causal_target_weights(ids_list, role_tbl: dict, w_ctx_ident: float =
     return w
 
 
+def _fp32_linear_ieee(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    """Exact IEEE-754 FP32 linear (TF32 disabled on CUDA) to guarantee batch/chunk-shape invariant causality."""
+    xf = x.float()
+    wf = w.float()
+    if xf.is_cuda:
+        prev = torch.backends.cuda.matmul.allow_tf32
+        if prev:
+            torch.backends.cuda.matmul.allow_tf32 = False
+            try:
+                return F.linear(xf, wf)
+            finally:
+                torch.backends.cuda.matmul.allow_tf32 = True
+    return F.linear(xf, wf)
+
+
 def _damped_hyperball_step(W_cur, W0, pn_ref, g, lr: float, decay: float, gn_floor: float = 0.04):
     """Contractive Hyperball geodesic step anchored to prior `W0` with soft-damped gradient norm."""
     W_base = W0 + (1.0 - decay) * (W_cur - W0)
@@ -2046,10 +2061,13 @@ def dyn_logits_from_h_static(
     active_sph = (head_mode == "sph_multits") and ((eta_u + eta_f + eta_s) > 0.0)
     active_frob = (head_mode == "frob") and (lr_head > 0.0)
 
-    if (not active_sph and not active_frob) or T <= chunk:
+    if not active_sph and not active_frob:
         W_dt = Wh0.to(dt)
         for i in range(0, T, 4096):
             out[i:i + 4096] = (h_static[i:i + 4096] @ W_dt.t()).float()
+        return out
+    if T <= chunk:
+        out[:] = _fp32_linear_ieee(h_static, Wh0)
         return out
 
     sched = _precompute_chunk_sched(w_np, reset_np, T, chunk)
@@ -2064,7 +2082,7 @@ def dyn_logits_from_h_static(
         for a, b, has_rst, rst_pos, _, do_upd in sched:
             m = b - a
             h_c = h_static[a:b]
-            logits_c = F.linear(h_c.float(), Wh)
+            logits_c = _fp32_linear_ieee(h_c, Wh)
             out[a:b] = logits_c
             if b < T:
                 if has_rst:
@@ -2111,7 +2129,7 @@ def dyn_logits_from_h_static(
     for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
         m = b - a
         h_c = h_static[a:b]
-        logits_c = F.linear(h_c.float(), W_cur)
+        logits_c = _fp32_linear_ieee(h_c, W_cur)
         out[a:b] = logits_c
         if b >= T:
             break
@@ -2405,22 +2423,22 @@ def last_swiglu_tta_logits_row(
             w_leaf = {}
             for key, w0 in W0.items():
                 if not is_adapt_key[key]:
-                    w_leaf[key] = W_static_dt[key]
+                    w_leaf[key] = w0
                 else:
-                    w_eff = (w0 + delta[key]).to(dt)
+                    w_eff = w0 + delta[key]
                     if need_grad:
                         w_eff = w_eff.detach().requires_grad_(True)
                     w_leaf[key] = w_eff
 
-            xm_c = x_mid_all[a:b]
-            hm_c = h_mlp_all[a:b]
-            g_c = F.linear(hm_c, w_leaf[k_gate])
-            up_c = F.linear(hm_c, w_leaf[k_up])
-            act_c = (F.silu(g_c.float()) * up_c.float()).to(dt)
-            o_mlp_c = F.linear(act_c, w_leaf[k_down])
-            x_c = xm_c + F.rms_norm(o_mlp_c.float(), (D,), weight=blk.post_mlp_layernorm, eps=blk.eps).to(dt)
-            h_c = F.rms_norm(x_c.float(), (D,), weight=model.norm, eps=eps)
-            logits_c = F.linear(h_c, w_leaf["lm_head"].float())
+            xm_c = x_mid_all[a:b].float()
+            hm_c = h_mlp_all[a:b].float()
+            g_c = _fp32_linear_ieee(hm_c, w_leaf[k_gate])
+            up_c = _fp32_linear_ieee(hm_c, w_leaf[k_up])
+            act_c = F.silu(g_c) * up_c
+            o_mlp_c = _fp32_linear_ieee(act_c, w_leaf[k_down])
+            x_c = xm_c + F.rms_norm(o_mlp_c, (D,), weight=blk.post_mlp_layernorm.float(), eps=blk.eps)
+            h_c = F.rms_norm(x_c, (D,), weight=model.norm.float(), eps=eps)
+            logits_c = _fp32_linear_ieee(h_c, w_leaf["lm_head"])
             out[a:b] = logits_c.detach()
 
             if not is_last:
@@ -2715,7 +2733,6 @@ class _M:
         use_dyn = (
             bool(cfg.get("enabled", False))
             and (eta_sum > 0.0 or bool(cfg.get("force_chunk_eval", False)))
-            and (mode in ("deep_tta", "last_swiglu") or T > int(cfg.get("chunk", 128)))
         )
         if not use_dyn:
             if return_mid:
