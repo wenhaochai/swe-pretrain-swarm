@@ -1,0 +1,9 @@
+{
+  "status": "CPU equivalence and loader benchmarks complete; not submitted",
+  "parent": "sr-54/source-decode@e02908f",
+  "issue": "700bc56",
+  "candidate_archive_sha256": "2ab43424b0c58fea5d3c3976337924e32118c438041b9316e0c5acbcf0742ca2",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Target creation plus slot writes fell from 896.5 to 168.1 microseconds at 2 x 32768. All 512 loader batches, fresh tokenizer bytes, 16 losses and 62 checkpoint tensors matched. Complete CPU loader won only 4/8 pairs at each context; no demonstrated critical-path speedup. Keep source-decode staged first."
+}
