@@ -1,0 +1,20 @@
+{
+  "submission_sha256": "e403cd757019e550e15da064e6aba3eca06c85fe743b2302e1497ab6d2eb300a",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "ready",
+  "group": "A",
+  "setup": "60m",
+  "claim_issue": "#3de375a",
+  "control_15m": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "screen_15m": "sr-15/exp03-inkling2-static-15m@a520a9b",
+  "papers": [
+    "Thinking Machines Lab (2026), Inkling-2-Mini (/opt/start/arch/inkling_2_mini: 24L x 3-pass loop = 48 logical visits)",
+    "DIGEST_01 \u00a72.1 Muennighoff et al. 2023 Scaling Data-Constrained LMs (arXiv:2305.16264)",
+    "DIGEST_01 \u00a73.2-3.3,3.6-3.7 Jordan 2024, Liu et al. 2025 Muon (arXiv:2502.16982), Haegele et al. 2024 & Wen et al. 2024 WSD+SWA (arXiv:2405.18392, arXiv:2410.05192)",
+    "DIGEST_01 \u00a74.2-4.3 Gemma 2/3 Interleaved Sliding-Window + Global Attention & Softcapping (arXiv:2408.00118)",
+    "DIGEST_01 \u00a75.3 Dagan et al. 2024 Code/Domain Tokenizer Design (arXiv:2402.01035)",
+    "DIGEST_01 \u00a77.1,7.4-7.5 Role-Weighted Tool-Args Loss & Annealed Auxiliary MTP"
+  ],
+  "notes": "[A][60m] Official 24-layer Inkling-2-Mini confirmation run (test_time_adaptation=False, pure static trunk, train_wall_s=3390.0s for <=3600s bucket). Scales physical depth 2x from 12L->24L (6 prelude + 12 core x 3 passes + 6 coda = 48 logical visits = 40 sliding-1024 + 8 full-32K; 222.44M total params / 172.11M non-embed / 344.21M logical non-embed activations; block_size=6 so every BlockAttnRes boundary terminates on a full-32K layer). Integrates Group-D SM90 Triton kernels with live H100 equivalence+speed gating (sr-72 InklingAttnFused in-SRAM lag bias + rolled GQA dKV + hoisted bounds; sr-71 single-launch BlockAttnRes; sr-55 in-place MessageAttnRes; sr-56 fast span/think tagger), 2-phase non-blocking metadata join (0s stall, 0% holdout leakage), ZeRO-1 r<=c MuonH/AdamH + Frobenius-Sphere SWA + p in {3,4} recurrence check + zero-cost unseen-repo inv_tau folding into lm_head.weight, and equal-step checkpoint at step 3349. Claim: #3de375a."
+}
