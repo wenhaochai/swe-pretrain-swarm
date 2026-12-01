@@ -289,7 +289,7 @@ class ShardedSplitMuonH:
         self.lex_peer = (rank + self.half_w) % world if dist_even else 0
         self.cr_snr_active = bool(self.cr_snr and dist_even and world == 8 and not is_gloo_init)
         self.lex_dmsnr_active = bool(self.lex_dmsnr and dist_even)
-        self.sharded_emb_active = bool(self.lex_dmsnr_active and self.lex_dmsnr_emb)
+        self.sharded_emb_active = bool(dist_even and self.lex_dmsnr_emb)
         self.cr_sub_pg = None
         self.lex_sub_pg = None
         self.cr_peer = self.lex_peer
@@ -899,22 +899,34 @@ class ShardedSplitMuonH:
             if self.head_has_pad:
                 self.emb_g_pad.zero_()
             self.emb_g_pad[:V].copy_(self._adam_clip_slices[0].view(V, D))
-            if not is_gloo:
-                half_v = self.head_vocab_pad // 2
-                emb_rs_works.append(
-                    dist.reduce_scatter_tensor(
-                        self.emb_cr_lo, self.emb_g_pad[:half_v], op=dist.ReduceOp.AVG, group=self.lex_sub_pg, async_op=True
+            if use_lex_step:
+                if not is_gloo:
+                    half_v = self.head_vocab_pad // 2
+                    emb_rs_works.append(
+                        dist.reduce_scatter_tensor(
+                            self.emb_cr_lo, self.emb_g_pad[:half_v], op=dist.ReduceOp.AVG, group=self.lex_sub_pg, async_op=True
+                        )
                     )
-                )
-                emb_rs_works.append(
-                    dist.reduce_scatter_tensor(
-                        self.emb_cr_hi, self.emb_g_pad[half_v:], op=dist.ReduceOp.AVG, group=self.lex_sub_pg, async_op=True
+                    emb_rs_works.append(
+                        dist.reduce_scatter_tensor(
+                            self.emb_cr_hi, self.emb_g_pad[half_v:], op=dist.ReduceOp.AVG, group=self.lex_sub_pg, async_op=True
+                        )
                     )
-                )
+                else:
+                    emb_rs_works.append(
+                        dist.all_reduce(self.emb_g_pad, op=dist.ReduceOp.AVG, group=self.lex_sub_pg, async_op=True)
+                    )
             else:
-                emb_rs_works.append(
-                    dist.all_reduce(self.emb_g_pad, op=dist.ReduceOp.AVG, group=self.lex_sub_pg, async_op=True)
-                )
+                if not is_gloo:
+                    emb_rs_works.append(
+                        dist.reduce_scatter_tensor(
+                            self.emb_cr_lo, self.emb_g_pad, op=dist.ReduceOp.AVG, async_op=True
+                        )
+                    )
+                else:
+                    emb_rs_works.append(
+                        dist.all_reduce(self.emb_g_pad, op=dist.ReduceOp.AVG, async_op=True)
+                    )
             adam_work = dist.all_reduce(self._adam_clip_slices[1], op=dist.ReduceOp.AVG, async_op=True)
         elif use_dist:
             adam_work = dist.all_reduce(self.adam_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
@@ -1136,26 +1148,35 @@ class ShardedSplitMuonH:
 
         if use_sh_emb:
             V, D = self.head_vocab, self.head.shape[1]
-            if is_gloo:
-                sub_r = self.rank % self.half_w
-                per_h = self.head_per_rank
-                half_v = self.head_vocab_pad // 2
-                lo0 = sub_r * per_h
-                hi0 = half_v + sub_r * per_h
-                self.emb_cr_lo.copy_(self.emb_g_pad[lo0:lo0 + per_h])
-                self.emb_cr_hi.copy_(self.emb_g_pad[hi0:hi0 + per_h])
-            send_e = self.emb_cr_hi if self.rank < self.half_w else self.emb_cr_lo
-            self._swap_peer(send_e, self.emb_cr_peer, self.lex_peer, is_gloo)
-            if self.rank < self.half_w:
-                g_eA, g_eB = self.emb_cr_lo, self.emb_cr_peer
+            if use_lex_step:
+                if is_gloo:
+                    sub_r = self.rank % self.half_w
+                    per_h = self.head_per_rank
+                    half_v = self.head_vocab_pad // 2
+                    lo0 = sub_r * per_h
+                    hi0 = half_v + sub_r * per_h
+                    self.emb_cr_lo.copy_(self.emb_g_pad[lo0:lo0 + per_h])
+                    self.emb_cr_hi.copy_(self.emb_g_pad[hi0:hi0 + per_h])
+                send_e = self.emb_cr_hi if self.rank < self.half_w else self.emb_cr_lo
+                self._swap_peer(send_e, self.emb_cr_peer, self.lex_peer, is_gloo)
+                if self.rank < self.half_w:
+                    g_eA, g_eB = self.emb_cr_lo, self.emb_cr_peer
+                else:
+                    g_eA, g_eB = self.emb_cr_peer, self.emb_cr_hi
+                g_emb_sh = 0.5 * (g_eA + g_eB)
+                if self.head_has_pad and self.head_valid_rows < self.head_per_rank:
+                    g_emb_sh[self.head_valid_rows:].zero_()
+                lex_a = 1.0 - self.lex_beta
+                self.e_mA_sh.lerp_(g_eA, lex_a)
+                self.e_mB_sh.lerp_(g_eB, lex_a)
             else:
-                g_eA, g_eB = self.emb_cr_peer, self.emb_cr_hi
-            g_emb_sh = 0.5 * (g_eA + g_eB)
-            if self.head_has_pad and self.head_valid_rows < self.head_per_rank:
-                g_emb_sh[self.head_valid_rows:].zero_()
-            lex_a = 1.0 - self.lex_beta
-            self.e_mA_sh.lerp_(g_eA, lex_a)
-            self.e_mB_sh.lerp_(g_eB, lex_a)
+                if is_gloo:
+                    per_h = self.head_per_rank
+                    r0 = self.rank * per_h
+                    self.emb_cr_lo.copy_(self.emb_g_pad[r0:r0 + per_h])
+                g_emb_sh = self.emb_cr_lo
+                if self.head_has_pad and self.head_valid_rows < self.head_per_rank:
+                    g_emb_sh[self.head_valid_rows:].zero_()
 
             sq_emb = g_emb_sh.float().square().sum()
             dist.all_reduce(sq_emb, op=dist.ReduceOp.SUM)
@@ -1166,7 +1187,7 @@ class ShardedSplitMuonH:
             self.e_nu_sh.lerp_(ge * ge, 1.0 - b2_head_eff)
             u_emb = (self.e_mu_sh / bc1_h) / ((self.e_nu_sh / bc2_h).sqrt() + 1e-8)
 
-            if self.t > self.lex_warm and lex_fade_f > 0.0:
+            if use_lex_step and self.t > self.lex_warm and lex_fade_f > 0.0:
                 if getattr(self.model, "surface_rows", None) is not None and (D % 2 == 0):
                     mA_v = self.e_mA_sh.view(self.head_per_rank, 2, D // 2)
                     mB_v = self.e_mB_sh.view(self.head_per_rank, 2, D // 2)
