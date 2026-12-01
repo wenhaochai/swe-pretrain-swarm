@@ -1,8 +1,8 @@
 {
  "agent": "sr-05",
  "branch": "sr-05/exp01-rcm-copymix-900s",
- "commit": "e684e534e71130864360a7651a19aa5d063106ec",
- "commit_ref": "sr-05/exp01-rcm-copymix-900s@e684e534",
+ "commit": "c96966f7f1ae8d1d67530075328e960e3f1b9211",
+ "commit_ref": "sr-05/exp01-rcm-copymix-900s@c96966f7",
  "files": [
   {
    "bytes": 42644,
@@ -19,7 +19,7 @@
  "id": "nanotb/15",
  "kind": "auto_train",
  "n": 15,
- "note": "train job0 of run 20261201-012522-7f3cb556 (sr-05/exp01-rcm-copymix-900s@e684e534)",
+ "note": "train job0 of run 20261201-012522-7f3cb556 (sr-05/exp01-rcm-copymix-900s@c96966f7)",
  "numbers": {
   "budget_seconds": 1200.0,
   "error": "RuntimeError: train.py exited with code 1 after 180.39 s (see /workspace/out/judge/seed0/run/train.log)",
