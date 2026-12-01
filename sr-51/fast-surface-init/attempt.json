@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "75a2bfe5adeeb8e7fd3e6d625cfd1d29231161c62e8df5ba6880cfab3221c358",
+  "status": "prepared-not-submitted",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": false,
+  "control": "sr-51/fast-surface@7734f8e (not yet run); same seed 0 and 784 s training target",
+  "notes": "Literature #c6042bf; horizon check 6f6e2f7. Only move the existing fold from export to immediately after run-time row construction, before optimizer/EMA creation. Train and score with private input rows; output and pointer unchanged. Both arms completed three reduced CPU updates on 16 train sessions with pointer fitting disabled for this smoke. Rounded first loss matched, independently updated row-channel pairs at reload 568 vs 0. Finite logits, exact tokenizer roundtrip, prefix max differences 6.68e-6 vs 4.50e-6, not bitwise prefix equality. No claim of dev benefit, H100 speed or full-size memory. Do not substitute for pending matched continuous-sharing run."
+}
