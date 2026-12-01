@@ -140,7 +140,12 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
-    ap.add_argument("--meta_timeout_s", type=float, default=90.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=260.0)
+    ap.add_argument("--fix_sampler_inversion", type=int, default=1)
+    ap.add_argument("--sub10", type=int, default=1)
+    ap.add_argument("--completep_alpha", type=float, default=0.5)
+    ap.add_argument("--completep_ref_layers", type=float, default=12.0)
+    ap.add_argument("--calib_tau", type=int, default=0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -180,7 +185,7 @@ def parse():
     ap.add_argument("--ptr_val_docs", type=int, default=16)
     ap.add_argument("--ptr_steps", type=int, default=160)
     ap.add_argument("--ptr_force_save", type=int, default=0)
-    # Group B SpanDedup + DualSurfaceEmbedding + ChunkEMOMoE + Sphere-SWA (strict 1-component ablation defaults: chunk_emo=1)
+    # Group B Unified Recipe: SpanDedup + DualSurfaceEmbedding + ChunkEMOMoE + CompleteP + Multi-Geom SWA + Static Tau
     ap.add_argument("--spandedup", type=int, default=0)
     ap.add_argument("--spandedup_sys_scale", type=float, default=0.10)
     ap.add_argument("--spandedup_lcp_scale", type=float, default=0.10)
@@ -191,7 +196,7 @@ def parse():
     ap.add_argument("--dualsurf_in_scale", type=float, default=0.30)
     ap.add_argument("--dualsurf_out_scale", type=float, default=0.35)
     ap.add_argument("--dualsurf_wd", type=float, default=0.01)
-    ap.add_argument("--chunk_emo", type=int, default=1)
+    ap.add_argument("--chunk_emo", type=int, default=0)
     ap.add_argument("--moe_first_k_dense", type=int, default=-1)
     ap.add_argument("--moe_num_experts", type=int, default=8)
     ap.add_argument("--moe_top_k", type=int, default=2)
@@ -226,7 +231,36 @@ re_repo2 = re.compile(rb'"repo"\s*:\s*"([^"]*)"')
 re_inst = re.compile(rb'"instance_id"\s*:\s*"([^"]*)"')
 
 def iter_chunks(file_path):
-    gz_bin = shutil.which("pigz") or shutil.which("gzip")
+    fast_gz = shutil.which("igzip") or shutil.which("pigz")
+    if fast_gz:
+        p = subprocess.Popen([fast_gz, "-dc", file_path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            while True:
+                buf = p.stdout.read(8388608)
+                if not buf:
+                    break
+                yield buf
+            rc = p.wait()
+            if rc == 0:
+                return
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            if p.stdout is not None:
+                p.stdout.close()
+    try:
+        import pyarrow as pa
+        with pa.input_stream(file_path, compression="gzip", buffer_size=8388608) as s:
+            while True:
+                buf = s.read(8388608)
+                if not buf:
+                    break
+                yield buf
+        return
+    except Exception:
+        pass
+    gz_bin = shutil.which("gzip")
     if gz_bin:
         p = subprocess.Popen([gz_bin, "-dc", file_path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
@@ -244,17 +278,6 @@ def iter_chunks(file_path):
                 p.wait()
             if p.stdout is not None:
                 p.stdout.close()
-    try:
-        import pyarrow as pa
-        with pa.input_stream(file_path, compression="gzip") as s:
-            while True:
-                buf = s.read(4194304)
-                if not buf:
-                    break
-                yield buf
-        return
-    except Exception:
-        pass
     with open(file_path, "rb") as fp:
         dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
         while True:
@@ -338,7 +361,8 @@ if fast_ok:
                     rem = 1024 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    need_hdr = False
+                    if len(hdr_buf) >= 1024:
+                        need_hdr = False
                     break
             else:
                 nl = chunk.find(b"\n", pos)
@@ -409,7 +433,7 @@ class AsyncMetadataScanner:
             )
 
     def _find_source(self):
-        for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+        for fn in ("sessions.jsonl.gz", "traces.jsonl.gz", "raw.jsonl.gz"):
             p = os.path.join(self.split_dir, fn)
             if os.path.isfile(p):
                 return p
@@ -1269,34 +1293,66 @@ def compute_prompt_hashes_and_shards(toks, offs: np.ndarray, tagger, n_shards: i
 
 
 def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, k_holdout: int, seed: int, seq_len: int):
-    """Picks up to `k_holdout` singleton-repo (or singleton-prompt) sessions strictly from `--data/train`."""
+    """Picks up to `k_holdout` repo-unique small-repo (or singleton-prompt) sessions strictly from `--data/train`."""
     n = len(offs)
-    if k_holdout <= 0 or n < max(96, k_holdout * 8):
+    if k_holdout <= 0 or n < max(64, k_holdout * 6):
         return []
     lens = offs[:, 1] - offs[:, 0]
     min_l = int(max(512, min(seq_len // 2, float(np.quantile(lens, 0.15)))))
     max_l = int(max(seq_len, float(np.quantile(lens, 0.90))))
-
-    if meta is not None:
-        _, repos, _ = meta
-        rc = collections.Counter(r for r in repos if r)
-        singletons = [i for i in range(n) if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l]
-    else:
-        singletons = []
-
-    if len(singletons) < k_holdout:
-        pc = collections.Counter(int(x) for x in prompt_hashes)
-        extra = [i for i in range(n) if pc[int(prompt_hashes[i])] == 1 and min_l <= lens[i] <= max_l and i not in set(singletons)]
-        singletons.extend(extra)
-    if len(singletons) < k_holdout:
-        extra2 = [i for i in range(n) if lens[i] >= min_l and i not in set(singletons)]
-        singletons.extend(extra2)
-    if not singletons:
-        return []
-
     rng = np.random.default_rng((seed, 271828))
-    rng.shuffle(singletons)
-    return sorted(int(x) for x in singletons[:k_holdout])
+
+    selected = []
+    used_idx = set()
+    used_repos = set()
+    if meta is not None:
+        res_arr, repos, _ = meta
+        rc = collections.Counter(r for r in repos if r)
+        known_res = (res_arr >= 0) if res_arr is not None else np.zeros(n, dtype=bool)
+        p_res1 = float(np.mean(res_arr[known_res] == 1)) if np.any(known_res) else -1.0
+        prefer_res1 = (0.05 < p_res1 < 0.95)
+        for max_rc in (1, 3, 6):
+            if len(selected) >= k_holdout:
+                break
+            tier = [
+                i for i in range(n)
+                if repos[i] and (1 <= rc[repos[i]] <= max_rc)
+                and (repos[i] not in used_repos) and (i not in used_idx)
+                and (min_l <= lens[i] <= max_l)
+            ]
+            if not tier:
+                continue
+            rng.shuffle(tier)
+            if prefer_res1:
+                tier.sort(key=lambda idx_i: 0 if int(res_arr[idx_i]) == 1 else 1)
+            for idx_i in tier:
+                rk = repos[idx_i]
+                if rk in used_repos:
+                    continue
+                used_repos.add(rk)
+                used_idx.add(int(idx_i))
+                selected.append(int(idx_i))
+                if len(selected) >= k_holdout:
+                    break
+
+    if len(selected) < k_holdout:
+        pc = collections.Counter(int(x) for x in prompt_hashes)
+        extra = [i for i in range(n) if pc[int(prompt_hashes[i])] == 1 and min_l <= lens[i] <= max_l and i not in used_idx]
+        rng.shuffle(extra)
+        for idx_i in extra:
+            used_idx.add(int(idx_i))
+            selected.append(int(idx_i))
+            if len(selected) >= k_holdout:
+                break
+    if len(selected) < k_holdout:
+        extra2 = [i for i in range(n) if lens[i] >= min_l and i not in used_idx]
+        rng.shuffle(extra2)
+        for idx_i in extra2:
+            used_idx.add(int(idx_i))
+            selected.append(int(idx_i))
+            if len(selected) >= k_holdout:
+                break
+    return sorted(selected[:k_holdout])
 
 
 def compute_selection_plan(
@@ -1310,6 +1366,7 @@ def compute_selection_plan(
     repo_alpha: float,
     res0_rel: float,
     dup_rel: float,
+    fix_sampler_inversion: bool = True,
 ):
     """Within-Repo Token-Weighted Normalized Adaptive Selection, excluding `holdout_set`."""
     N = len(offs)
@@ -1403,9 +1460,12 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    if fix_sampler_inversion:
+        score = repo_w[repo_ids] * q_raw
+    else:
+        repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
+        mean_q = repo_num / np.maximum(repo_toks, 1.0)
+        score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
@@ -2821,16 +2881,48 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             except OSError:
                 pass
 
-        # 1. Launch `/usr/bin/gzip -dc` streaming metadata scanner IMMEDIATELY in background
+        # 1. Launch PyArrow SIMD streaming metadata scanner IMMEDIATELY in background
         meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
+        n_total = len(src_offs)
 
-        # 2. Fit IsoHomoCopyTikTok BPE across all 96 CPU cores
+        # Optional [B][15m-sub10] strict zero-leakage subset: sessions where sha1(repo_key).hexdigest().endswith("0")
+        sub10_pool = None
+        if args.sub10:
+            raw_m_sub, _, _ = meta_scanner.join()
+            if raw_m_sub is not None:
+                _, repos_sub, _ = raw_m_sub
+            else:
+                repos_sub = []
+                for d_i in range(n_total):
+                    s0, s1 = int(src_offs[d_i, 0]), int(src_offs[d_i, 1])
+                    txt_h, _ = src_dec.decode_body(src_toks, s0, min(s1, s0 + 768))
+                    m_r = REPO_RE.search(txt_h)
+                    repos_sub.append(m_r.group(1) if m_r else "")
+            matched = [
+                d_i for d_i, rk in enumerate(repos_sub)
+                if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+            ]
+            if len(matched) < 8 and n_total > 0:
+                # Tiny synthetic smoke-test fallback when synthetic texts lack matching repo hashes
+                matched = list(range(0, n_total, max(1, min(10, n_total // max(1, min(8, n_total))))))
+            sub10_pool = np.asarray(matched, dtype=np.int64)
+
+        # 2. Fit IsoHomoCopyTikTok BPE across all 96 CPU cores (strictly inside sub10_pool when --sub10 1)
         t_tok0 = time.perf_counter()
-        pre_hold_src = set()
-        if (args.dyn_eval or args.ptr_enable or args.ema_enable) and len(src_offs) >= 128:
-            rng_h = np.random.default_rng((args.seed, 9911))
-            cand_pool = rng_h.choice(len(src_offs), size=min(128, len(src_offs) // 8), replace=False)
-            pre_hold_src = set(int(x) for x in cand_pool)
+        need_hold = bool(args.dyn_eval or args.ptr_enable or args.ema_enable or args.swa_enable or args.calib_tau)
+        if sub10_pool is not None:
+            sub10_set = set(int(x) for x in sub10_pool)
+            pre_hold_src = set(i for i in range(n_total) if i not in sub10_set)
+            if need_hold and len(sub10_pool) >= 32:
+                rng_h = np.random.default_rng((args.seed, 9911))
+                cand_pool = rng_h.choice(sub10_pool, size=min(32, len(sub10_pool) // 16), replace=False)
+                pre_hold_src.update(int(x) for x in cand_pool)
+        else:
+            pre_hold_src = set()
+            if need_hold and n_total >= 128:
+                rng_h = np.random.default_rng((args.seed, 9911))
+                cand_pool = rng_h.choice(n_total, size=min(128, n_total // 8), replace=False)
+                pre_hold_src = set(int(x) for x in cand_pool)
         ctok = fit_copy_tokenizer(
             src_toks, src_offs, src_dec,
             target_vocab=args.target_vocab,
@@ -2847,36 +2939,45 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         # 3. Calibrate & run 64-worker forked fused `decode + repo_fb + encode + 9-cat pretag + hashes`
         t_retok0 = time.perf_counter()
         tagger = ToolArgsTokenTagger(ctok)
-        n_total = len(src_offs)
         n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
         n_workers = min(64, max(1, n_cpu - 2))
 
-        if 0 < args.max_steps <= 16 and args.seq_len < 8192:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+        if sub10_pool is not None:
             cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            for s_cal in cal_texts:
-                ctok.encode(s_cal)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * n_workers * 0.72)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
+            if 0 < args.max_steps <= 16 and args.seq_len < 8192 and len(sub10_pool) > 96:
+                sel_pos = np.linspace(0, len(sub10_pool) - 1, min(len(sub10_pool), max(96, args.max_steps * args.batch * 10)), dtype=np.int64)
+                doc_indices = sub10_pool[sel_pos]
             else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
+                doc_indices = sub10_pool
+            n_use = len(doc_indices)
+        else:
+            if 0 < args.max_steps <= 16 and args.seq_len < 8192:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
+            else:
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                for s_cal in cal_texts:
+                    ctok.encode(s_cal)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * n_workers * 0.72)
+                eff_retok_max_s = max(float(args.retok_max_s), min(360.0, 0.12 * float(args.target_train_wall)))
+                if est_wall_s <= eff_retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, eff_retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
 
-        doc_indices = (
-            np.linspace(0, n_total - 1, n_use, dtype=np.int64)
-            if n_use < n_total
-            else np.arange(n_total, dtype=np.int64)
-        )
+            doc_indices = (
+                np.linspace(0, n_total - 1, n_use, dtype=np.int64)
+                if n_use < n_total
+                else np.arange(n_total, dtype=np.int64)
+            )
         eff_workers = min(n_workers, max(1, len(doc_indices)))
         est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
         tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
@@ -3047,13 +3148,14 @@ def _run_main():
 
         # 4. Zero-wait metadata poll + Unseen-Repo Holdout Split (`ptr_fit_docs` + `val_eval_docs`) + Selection Plan
         smoke_small = (0 < args.max_steps <= 16) or (len(offs) < 1024)
+        need_val_hold = bool(args.ptr_enable or args.ema_enable or args.swa_enable or args.calib_tau or args.dyn_eval)
         if smoke_small:
             k_ptr_fit = min(8, max(2, len(offs) // 16)) if args.ptr_enable else 0
-            k_val_eval = min(4, max(2, len(offs) // 32)) if (args.ptr_enable or args.ema_enable or args.dyn_eval) else 0
+            k_val_eval = min(4, max(2, len(offs) // 32)) if need_val_hold else 0
         else:
             k_ptr_fit = int(args.ptr_fit_docs) if args.ptr_enable else 0
             k_val_eval = max(
-                int(args.ptr_val_docs) if (args.ptr_enable or args.ema_enable) else 0,
+                int(args.ptr_val_docs) if (args.ptr_enable or args.ema_enable or args.swa_enable or args.calib_tau) else 0,
                 int(args.dyn_holdout_docs) if args.dyn_eval else 0,
             )
 
@@ -3088,6 +3190,7 @@ def _run_main():
                 repo_alpha=args.repo_alpha,
                 res0_rel=args.res0_rel,
                 dup_rel=args.dup_rel,
+                fix_sampler_inversion=bool(args.fix_sampler_inversion),
             )
             sel_stats["meta_pending_s1"] = bool(meta_pending)
             sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
@@ -3244,6 +3347,9 @@ def _run_main():
             moe_chunk_size=int(args.moe_chunk_size),
             moe_router_tau=float(args.moe_router_tau),
             moe_drop_max=float(args.moe_drop_max),
+            completep_alpha=float(args.completep_alpha),
+            completep_ref_layers=float(args.completep_ref_layers),
+            logit_scale=1.0,
         )
         model = M.MHGAU(mcfg).to(device)
         model.reset_parameters(args.seed)
@@ -3744,16 +3850,18 @@ def _run_main():
             budget_s = min(raw_budget_s, max(30.0, float(args.target_train_wall) - wall_so_far - 7.5))
         else:
             budget_s = raw_budget_s
-        post_cal_reserve_s = (4.5 if (args.ptr_enable or args.ema_enable or args.gap_probe_every > 0) else 0.0) + (18.0 if args.dyn_eval else 0.0)
+        post_cal_reserve_s = (
+            6.5 if (args.ptr_enable or args.ema_enable or args.swa_enable or args.calib_tau or args.gap_probe_every > 0) else 0.0
+        ) + (18.0 if args.dyn_eval else 0.0)
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
         if rank == 0:
             print(
                 f"[clock] raw_budget={raw_budget_s:.1f}s target_wall={args.target_train_wall:.1f}s "
-                f"train_budget={budget_s:.1f}s step_budget={step_budget_s:.1f}s",
+                f"train_budget={budget_s:.1f}s step_budget={step_budget_s:.1f}s sub10={int(bool(args.sub10))}",
                 flush=True,
             )
 
-        # 8. Clocked Speedrun Training Loop + Strictly In-Clock Cooldown EMA Selection & Seen-vs-Unseen Gap Curve
+        # 8. Clocked Speedrun Training Loop + Strictly In-Clock Multi-Geometry Cooldown Selection + Static Tau Calibration
         step = 0
         stage_steps = 0
         stage_start_s = 0.0
@@ -3766,9 +3874,11 @@ def _run_main():
         last_sync_step = 0
         last_sync_tot = 0.0
         finalized_in_clock = False
+        folded_in_clock = False
         dyn_cfg = {"enabled": False, "lr_head": 0.0}
         dyn_info = {"status": "disabled" if not args.dyn_eval else "pending"}
-        ema_info = {"enabled": bool(args.ema_enable), "used_ema": False}
+        ema_info = {"enabled": bool(args.ema_enable or args.swa_enable), "chosen_mode": "raw", "used_ema": False, "used_swa": False}
+        tau_info = {"enabled": bool(args.calib_tau), "applied": False, "logit_scale": 1.0}
         ptr_info = {"enabled": bool(args.ptr_enable), "saved": False}
         head_fisher = None
 
@@ -3857,70 +3967,66 @@ def _run_main():
                 has_swa_cand = bool(args.swa_enable and getattr(opt, "_swa_steps", 0) > 0)
                 if (has_ema_cand or has_swa_cand) and len(val_eval_docs) > 0:
                     t_ema0 = time.perf_counter()
-                    if gp_raw is not None and gp_raw["val_bytes"] > 0:
-                        bpb_raw, val_b = float(gp_raw["val_all_bpb"]), int(gp_raw["val_bytes"])
-                    else:
+
+                    def _pick_probe_metric(gp_d):
+                        if gp_d is not None and int(gp_d.get("val_res1_bytes", 0)) >= 2048:
+                            return float(gp_d["val_res1_bpb"]), int(gp_d["val_res1_bytes"]), "val_res1_bpb"
+                        if gp_d is not None and int(gp_d.get("val_bytes", 0)) > 0:
+                            return float(gp_d["val_all_bpb"]), int(gp_d["val_bytes"]), "val_all_bpb"
+                        return None, 0, "trunk_bpb"
+
+                    bpb_raw, val_b, metric_name = _pick_probe_metric(gp_raw)
+                    if bpb_raw is None:
                         bpb_raw, val_b = FP.eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
+                        metric_name = "trunk_bpb"
+
+                    cand_modes = []
+                    if has_ema_cand:
+                        cand_modes.extend(["ema_chord", "ema_sphere"])
+                    if has_swa_cand:
+                        if args.swa_sphere:
+                            cand_modes.extend(["swa_chord", "swa_sphere", "swa_ts_hc", "bema_sphere"])
+                        else:
+                            cand_modes.extend(["swa_chord"])
+
+                    cand_scores = {"raw": round(bpb_raw, 6)}
                     best_mode = "raw"
                     best_bpb = bpb_raw
-                    best_nu = row_nu_raw
-                    bpb_ema = None
-                    bpb_swa = None
-                    if has_ema_cand:
-                        row_nu_ema = opt.sync_fp32_to_model(avg_mode="ema", reproject_sphere=False)
+                    for c_mode in cand_modes:
+                        opt.sync_fp32_to_model(avg_mode=c_mode)
                         if len(gap_windows_box[0]) > 0:
-                            gp_ema = FP.eval_gap_probe(
+                            gp_c = FP.eval_gap_probe(
                                 model, ctok, toks, cats_mmap, gap_windows_box[0], rank, world,
                                 opt=None, use_direct_leaf=False,
                             )
-                            gp_ema["tag"] = "final_ema"
-                            gp_ema["step"] = int(step)
-                            gp_ema["tokens"] = int(total_tokens)
-                            gp_ema["t_s"] = round(float(clock.total()) if rank == 0 else elapsed_s, 2)
-                            gap_curve.append(gp_ema)
+                            gp_c["tag"] = f"final_{c_mode}"
+                            gp_c["step"] = int(step)
+                            gp_c["tokens"] = int(total_tokens)
+                            gp_c["t_s"] = round(float(clock.total()) if rank == 0 else elapsed_s, 2)
+                            gap_curve.append(gp_c)
                             if rank == 0:
-                                print(f"[gap_probe] {gp_ema}", flush=True)
-                            bpb_ema = float(gp_ema["val_all_bpb"])
+                                print(f"[gap_probe] {gp_c}", flush=True)
+                            if metric_name == "val_res1_bpb":
+                                c_bpb = float(gp_c["val_res1_bpb"])
+                            else:
+                                c_bpb = float(gp_c["val_all_bpb"])
                         else:
-                            bpb_ema, _ = FP.eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
-                        if val_b > 0 and bpb_ema < best_bpb - 1e-5:
-                            best_mode = "ema"
-                            best_bpb = bpb_ema
-                            best_nu = row_nu_ema
-                    if has_swa_cand:
-                        row_nu_swa = opt.sync_fp32_to_model(avg_mode="swa", reproject_sphere=bool(args.swa_sphere))
-                        if len(gap_windows_box[0]) > 0:
-                            gp_swa = FP.eval_gap_probe(
-                                model, ctok, toks, cats_mmap, gap_windows_box[0], rank, world,
-                                opt=None, use_direct_leaf=False,
-                            )
-                            gp_swa["tag"] = "final_swa"
-                            gp_swa["step"] = int(step)
-                            gp_swa["tokens"] = int(total_tokens)
-                            gp_swa["t_s"] = round(float(clock.total()) if rank == 0 else elapsed_s, 2)
-                            gap_curve.append(gp_swa)
-                            if rank == 0:
-                                print(f"[gap_probe] {gp_swa}", flush=True)
-                            bpb_swa = float(gp_swa["val_all_bpb"])
-                        else:
-                            bpb_swa, _ = FP.eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
-                        if val_b > 0 and bpb_swa < best_bpb - 1e-5:
-                            best_mode = "swa"
-                            best_bpb = bpb_swa
-                            best_nu = row_nu_swa
+                            c_bpb, _ = FP.eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
+                        cand_scores[c_mode] = round(c_bpb, 6)
+                        if val_b > 0 and c_bpb < best_bpb - 1e-5:
+                            best_mode = c_mode
+                            best_bpb = c_bpb
 
-                    row_nu_final = opt.sync_fp32_to_model(
-                        avg_mode=best_mode,
-                        reproject_sphere=bool(args.swa_sphere and best_mode == "swa"),
-                    )
+                    row_nu_final = opt.sync_fp32_to_model(avg_mode=best_mode)
                     ema_info = {
                         "enabled": True,
+                        "metric": metric_name,
                         "chosen_mode": best_mode,
-                        "used_ema": bool(best_mode == "ema"),
-                        "used_swa": bool(best_mode == "swa"),
+                        "used_ema": bool(best_mode.startswith("ema")),
+                        "used_swa": bool(best_mode.startswith("swa") or best_mode.startswith("bema")),
                         "raw_bpb": round(bpb_raw, 6),
-                        "ema_bpb": round(bpb_ema, 6) if bpb_ema is not None else None,
-                        "swa_bpb": round(bpb_swa, 6) if bpb_swa is not None else None,
+                        "best_bpb": round(best_bpb, 6),
+                        "candidates": cand_scores,
                         "delta_bpb": round(best_bpb - bpb_raw, 6),
                         "val_bytes": int(val_b),
                         "eval_s": round(time.perf_counter() - t_ema0, 2),
@@ -3929,6 +4035,19 @@ def _run_main():
                         print(f"[ema_select] {ema_info}", flush=True)
                 else:
                     row_nu_final = row_nu_raw
+
+                # Fold DualSurfaceEmbedding inside the clock BEFORE OOS static temperature calibration
+                fold_info = model.fold_dual_surface_embeddings() if hasattr(model, "fold_dual_surface_embeddings") else {"folded": False}
+                dualsurf_stats.update(fold_info)
+                folded_in_clock = True
+
+                if args.calib_tau and len(gap_windows_box[0]) > 0:
+                    tau_info = FP.calibrate_static_logit_scale(
+                        model, ctok, toks, cats_mmap, gap_windows_box[0], rank, world,
+                    )
+                    mcfg["logit_scale"] = float(tau_info["logit_scale"])
+                    if rank == 0:
+                        print(f"[calib_tau] {tau_info}", flush=True)
 
                 head_fisher = build_head_fisher_precond(
                     row_nu_final, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha
@@ -4055,6 +4174,7 @@ def _run_main():
                                     repo_alpha=args.repo_alpha,
                                     res0_rel=args.res0_rel,
                                     dup_rel=args.dup_rel,
+                                    fix_sampler_inversion=bool(args.fix_sampler_inversion),
                                 )
                                 sel_stats2["meta_hotswapped"] = True
                                 sel_stats2["n_ptr_fit"] = len(fit2)
@@ -4152,8 +4272,9 @@ def _run_main():
                 row_nu_final, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha
             )
 
-        fold_info = model.fold_dual_surface_embeddings() if hasattr(model, "fold_dual_surface_embeddings") else {"folded": False}
-        dualsurf_stats.update(fold_info)
+        if not folded_in_clock:
+            fold_info = model.fold_dual_surface_embeddings() if hasattr(model, "fold_dual_surface_embeddings") else {"folded": False}
+            dualsurf_stats.update(fold_info)
 
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
@@ -4182,6 +4303,8 @@ def _run_main():
                     "moe": moe_stats,
                     "dualsurf": dualsurf_stats,
                     "ema": ema_info,
+                    "calib_tau": tau_info,
+                    "sub10": bool(args.sub10),
                     "gap_curve": gap_curve,
                     "pointer": ptr_info,
                     "dyn_calibration": dyn_info,

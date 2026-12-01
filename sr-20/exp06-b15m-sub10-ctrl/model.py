@@ -96,6 +96,9 @@ CONFIG = dict(
     moe_chunk_size=256,
     moe_router_tau=8.0,
     moe_drop_max=0.05,
+    completep_alpha=0.5,
+    completep_ref_layers=12.0,
+    logit_scale=1.0,
 )
 
 _FA3_CAPS = {}
@@ -848,7 +851,8 @@ class MHGAULayer(nn.Module):
         self.post_gau_layernorm = nn.Parameter(torch.ones(D))
         base_mlp_dim = int(c.get("mlp_dim", 0))
         fk_cfg = int(c.get("moe_first_k_dense", -1))
-        first_k_dense = (int(c["layers"]) // 2) if fk_cfg < 0 else fk_cfg
+        n_lay_cfg = int(c["layers"])
+        first_k_dense = ((n_lay_cfg // 3) if n_lay_cfg >= 18 else (n_lay_cfg // 2)) if fk_cfg < 0 else fk_cfg
         self.use_moe = bool(c.get("chunk_emo", False)) and (base_mlp_dim > 0) and (layer_idx >= first_k_dense)
         if self.use_moe:
             self.moe_E = int(c.get("moe_num_experts", 8))
@@ -1575,13 +1579,20 @@ class MHGAU(nn.Module):
                 blk.w_ctw1.zero_()
                 blk.b_ctw1.zero_()
                 blk.s_iso.fill_(blk.s_iso_init)
+            cp_alpha = float(self.c.get("completep_alpha", 0.5))
+            cp_ref = float(self.c.get("completep_ref_layers", 12.0))
+            post_ln_init = (
+                (cp_ref / max(1.0, float(len(self.layers)))) ** cp_alpha
+                if cp_alpha > 0.0
+                else 1.0
+            )
             blk.input_layernorm.fill_(1.0)
-            blk.post_gau_layernorm.fill_(1.0)
+            blk.post_gau_layernorm.fill_(post_ln_init)
             if blk.mlp_dim > 0:
                 for lin in (blk.w_gate, blk.w_up, blk.w_down):
                     lin.weight.copy_(tn(lin.weight.shape) / math.sqrt(lin.weight.shape[1]))
                 blk.mlp_layernorm.fill_(1.0)
-                blk.post_mlp_layernorm.fill_(1.0)
+                blk.post_mlp_layernorm.fill_(post_ln_init)
             if blk.use_moe:
                 zr = F.normalize(tn(blk.moe_router.weight.shape), p=2.0, dim=-1, eps=1e-6)
                 blk.moe_router.weight.copy_(zr)
@@ -2335,6 +2346,7 @@ class _M:
         else:
             self._bij_lut = None
         self.pointer = None
+        self.logit_scale = float(model.c.get("logit_scale", 1.0))
         self._tc_enter_id = tok.token_to_id("<tool_call>") if hasattr(tok, "token_to_id") else None
         self._tc_leave_id = tok.token_to_id("</tool_call>") if hasattr(tok, "token_to_id") else None
 
@@ -2407,9 +2419,13 @@ class _M:
                 )
                 h_mid = None
             W = self.model.effective_head_weight(h.dtype)
+            l_scale = float(self.logit_scale)
             out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
-                out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
+                chunk_l = (h[i:i + 4096] @ W.t()).float()
+                if l_scale != 1.0:
+                    chunk_l.mul_(l_scale)
+                out[i:i + 4096] = chunk_l
             if need_mid and T > 0:
                 for r in range(B):
                     s0, s1 = r * T, (r + 1) * T

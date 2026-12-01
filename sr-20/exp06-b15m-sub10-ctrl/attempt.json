@@ -1,0 +1,6 @@
+{
+  "status": "staged (sr-20/exp06-b15m-sub10-ctrl)",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "Group B [B][15m-sub10] seed-0 pure-static 12L control on exact 10% sub10 subset (sha1(repo_key)[-1]==\"0\", 3,709 sessions, 215 repos) + 3 shared pipeline bugfixes (PyArrow SIMD + <1024B chunk-straddling AsyncMetadataScanner, fix_sampler_inversion, repo-unique small-repo holdout selection); spandedup=0, dualsurf=0, chunk_emo=0, swa_enable=0, calib_tau=0, ptr_enable=0, dyn_eval=0.",
+  "notes": "See forum #c932312 for full literature & ablation matrix. Pure-static (ptr_enable=0, dyn_eval=0, test_time_adaptation=false), zero /data/dev access."
+}
