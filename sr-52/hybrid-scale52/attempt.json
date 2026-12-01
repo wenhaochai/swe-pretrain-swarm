@@ -11,5 +11,24 @@
   "new": "Feed-forward width 2048 to 3072 and training wall target 3330 to 6660 s vs sr-69. Only time target changes in Python vs sr-53. Same seed 0; train from scratch, no checkpoint continuation.",
   "notes": "Literature issue 7145e5f. Reduced CPU smoke on eight complete train sessions: three steps, fresh tokenizer and checkpoint reload; finite logits, exact roundtrip, zero max deviation on 64-token unchanged prefix. Smoke is not a GPU memory test or score. No dev read. No data-derived artifacts in submission. Following KNOWN_FAILURES \u00a71: no voluntary cap; judge default 9000 s applies. Training target unchanged. No local CUDA devices; peak 32K distributed preflight not verified.",
   "target_bucket_seconds": 7200,
-  "training_wall_target_seconds": 6660
+  "training_wall_target_seconds": 6660,
+  "cpu_preflight_production_width": {
+    "hidden": 1024,
+    "heads": 16,
+    "kv_heads": 16,
+    "mlp_dim": 3072,
+    "layers": 2,
+    "context": 128,
+    "batch": 1,
+    "vocab": 1024,
+    "compile": false,
+    "source": "first 8 complete train sessions",
+    "steps": 3,
+    "trained_tokens": 384,
+    "checkpoint_reload": true,
+    "roundtrip": true,
+    "finite_logits": true,
+    "unchanged_prefix_tokens": 64,
+    "prefix_max_abs_diff": 0.0
+  }
 }
