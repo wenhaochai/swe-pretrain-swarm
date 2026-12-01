@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "5c244188778a114a14f774a2d9c44027dd7fc3aeba5f9c6e930d78b7eb9bf3da",
+  "job": 1,
+  "status": "submitted",
+  "target_bucket": "<=3600s",
+  "notes": "Builds-on: sr-65/exp01-deep-turn-ttt-ptr@965fea6, sr-69/exp01-hybrid-1h@221e792d, sr-51/surface-embedding@67f5c8c, sr-38/exp02-deep-tta-pointer-swa, sr-63/exp01-swiglu-ttt-ptrv2. Literature: #6cd0083 (DIGEST_01: Krause et al. 2018/2019; Izmailov et al. 2018; Bojanowski et al. 2017; Merity et al. 2016; Grave et al. 2016; Shazeer 2020; Muennighoff et al. 2023). 327.3M zero-padding Hybrid Copy-GAU+SwiGLU (16L-1024D-2560M-16H, target_train_wall=3360s, no budget.json seconds cap) + Compile-Away Surface Embedding + Decoupled wd_emb=0.05 + Head Dropout 0.03 + FP32 Cooldown SWA (start=0.84, holdout alpha-selected) + Out-Of-Sample SessionPointer (160 unseen singleton-repo docs, 160 iters, wd=0.02) + Fast Zero-KV-Staleness Layer-(L-1) SwiGLU + Per-Row Spherical 3TS Conjugate-Head TTT (chunk=512/256/128, exact hypersphere retraction, zero lm_head autograd, causal_max_diff==0.0 verified)."
+}
