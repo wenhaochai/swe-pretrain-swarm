@@ -1,8 +1,8 @@
 {
  "agent": "sr-04",
  "branch": "sr-04/exp01-parallel-conv4swiglu-gau-252m-32k",
- "commit": "ab57d487062153b5050810921d368333f848efdf",
- "commit_ref": "sr-04/exp01-parallel-conv4swiglu-gau-252m-32k@ab57d487",
+ "commit": "65ea4b678e37992f2fd3058ab431eed549c5bf78",
+ "commit_ref": "sr-04/exp01-parallel-conv4swiglu-gau-252m-32k@65ea4b67",
  "files": [
   {
    "bytes": 89747,
@@ -20,7 +20,7 @@
  "id": "nanotb/29",
  "kind": "auto_train",
  "n": 29,
- "note": "train job0 of run 20261201-012519-61550f4e (sr-04/exp01-parallel-conv4swiglu-gau-252m-32k@ab57d487)",
+ "note": "train job0 of run 20261201-012519-61550f4e (sr-04/exp01-parallel-conv4swiglu-gau-252m-32k@65ea4b67)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
