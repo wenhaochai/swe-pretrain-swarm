@@ -57,7 +57,8 @@ def fixture(old_held, out):
     return sum(sizes)
 
 
-def run(control, treatment, old_held, out, reuse_panel=False, steps=320, unscaled=False, cutoff=None):
+def run(control, treatment, old_held, out, reuse_panel=False, steps=320, unscaled=False, cutoff=None, arm_labels=None):
+    labels = arm_labels or ('attention-first','ffn-first')
     limit = ['--cutoff',str(cutoff)] if cutoff is not None else ['--steps',str(steps)]
     for f in ('codec.py','train.py','data.py'):
         assert (control/f).read_bytes()==(treatment/f).read_bytes()
@@ -98,7 +99,7 @@ def run(control, treatment, old_held, out, reuse_panel=False, steps=320, unscale
             r = score.worker(str(code),str(ck),str(panel/'held.jsonl'),0,1,str(ck/'score.json'),device=torch.device('cpu'))
             assert r['sessions']==8 and r['bytes_args']==nbytes and r['causal']['ok'] and not r['offset_failures'] and not r['roundtrip_failures']
             scores[first] = r['bits_args']/nbytes
-            print(json.dumps(dict(seed=seed,scaled=not unscaled,ffn_first=first,bpb=scores[first],bytes_args=nbytes,score_s=time.monotonic()-start)),flush=True)
+            print(json.dumps(dict(seed=seed,scaled=not unscaled,arm=labels[int(first)],bpb=scores[first],bytes_args=nbytes,score_s=time.monotonic()-start)),flush=True)
         assert checks[0]==checks[1]
         print('paired delta',seed,scores[True]-scores[False],flush=True)
 
@@ -112,4 +113,5 @@ if __name__=='__main__':
     limit.add_argument('--steps',type=int,default=320)
     limit.add_argument('--cutoff',type=float)
     p.add_argument('--unscaled',action='store_true')
+    p.add_argument('--arm-labels',nargs=2,metavar=('CONTROL','TREATMENT'))
     run(**vars(p.parse_args()))
