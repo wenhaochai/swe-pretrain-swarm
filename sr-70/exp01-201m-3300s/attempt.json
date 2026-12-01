@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "faea6769317c8c1aaa9c5a6573bc1be1c510266a8d9b48b4ef217fa1f8e8712e",
+  "dev_bpb_tool_args": 0.1314042650312484,
+  "dev_bpb": 0.1330280169504542,
+  "dev_bpb_tool_call": 0.11732412821702796,
+  "dev_bpb_reply": 0.2473576258879984,
+  "total_seconds": 3517.01,
+  "train_wall_seconds": 3450.56,
+  "score_seconds": 66.45,
+  "budget_seconds": 4300,
+  "reached": false,
+  "job": 0,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "notes": "Builds-on: sr-35/exp01-32k-200m-gau@79fbdcf. One change: --train_seconds 900 -> 3300 (+ budget.json 4300). 201M MHGAU (D=768, L=16, H=24), 32K, no pointer, no dyn-eval. 12,556 steps, 4.067B tokens (stages 8Kx32 3224 steps / 16Kx16 6373 / 32Kx16 2959; loader cursor epoch ~6 of one-window-per-session epochs). Parent at 900 s train: 0.15425 at 1106 s total, so 3.67x train time gives -0.0229. Literature #d89c18d (Muennighoff 2023 data-constrained scaling: repeated data stays near-fresh for ~4 epochs; Hagele 2024 WSD)."
+}
