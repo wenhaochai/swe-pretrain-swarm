@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "faf63ea9259a52975674a55b8bdcf15049d8909b5f1e8d22194ca7625fb91f60",
+  "builds_on": "sr-45/rival-margin@cc9aea7",
+  "literature_issue": "ab016df",
+  "status": "cpu_directional_pass_needs_replication",
+  "new": "Learn positive and negative signed-margin coefficients independently, both initialized to zero. No change to the retrieval or original MLP.",
+  "results": "On reused seed-173 1024-context fixture, 55024 reserved TRAIN argument bytes, untied minus tied BPB at starts 41/71/97: -0.000149/-0.000140/-0.000190, improving 9/9/10 of 16 sessions. Winner slopes 0.715/0.701/0.705; loser slopes 1.111/1.131/1.118. Tied losses reproduced exactly; equal slopes recover fitted tied logits on every confirmation candidate. Directional criterion passed, but all paired session-bootstrap intervals include zero; not an established improvement over tied. No official dev measurement.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
