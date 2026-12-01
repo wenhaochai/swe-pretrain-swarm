@@ -1,0 +1,62 @@
+[
+  {
+    "seed": 0,
+    "order": "2-small,8-small,2-broad,8-broad",
+    "parallel_minus_serial": [
+      -0.09241466064172066,
+      -0.07091443539073072,
+      -0.16068402911653523,
+      -0.2271613852035732
+    ],
+    "depth_x_coverage_change_in_layout_effect": -0.08797758133802791,
+    "new_cell": {
+      "all_targets": false,
+      "seed": 0,
+      "steps": 384,
+      "input_tokens": 98304,
+      "repos": 48,
+      "bytes": 704688,
+      "draws": 4608,
+      "bpb": [
+        3.9544948272373626,
+        3.7273334420337894
+      ],
+      "delta": -0.2271613852035732,
+      "wins": 48,
+      "interval": [
+        -0.2572511704291105,
+        -0.19483446013689323
+      ]
+    }
+  },
+  {
+    "seed": 1,
+    "order": "2-small,8-small,2-broad,8-broad",
+    "parallel_minus_serial": [
+      -0.064004900050457,
+      -0.04556251185944138,
+      -0.17365365955044254,
+      -0.20178936744133757
+    ],
+    "depth_x_coverage_change_in_layout_effect": -0.04657809608191066,
+    "new_cell": {
+      "all_targets": false,
+      "seed": 1,
+      "steps": 384,
+      "input_tokens": 98304,
+      "repos": 48,
+      "bytes": 704688,
+      "draws": 4608,
+      "bpb": [
+        4.042428150500102,
+        3.8406387830587647
+      ],
+      "delta": -0.20178936744133757,
+      "wins": 48,
+      "interval": [
+        -0.22365774194764185,
+        -0.17956553926865015
+      ]
+    }
+  }
+]
