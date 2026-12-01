@@ -1,0 +1,103 @@
+"""Paired train-only ablation with a fixed layer-position budget (not equal H100 time).
+Run: python -I -B matched_work.py /workspace/event-hourglass --seed 55
+Reuses the paired_quality sampling and splits. Each arm uses a prefix of the same batch stream.
+"""
+import argparse
+import gzip
+import hashlib
+import json
+import math
+import random
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import paired_quality as P
+import numpy as np
+import torch
+from torch.nn import functional as F
+
+
+def samples():
+    rng = random.Random(3901)
+    train, hold = [], []
+    with gzip.open('/data/train/sessions.jsonl.gz', 'rt') as f:
+        for i, line in enumerate(f):
+            if i == 768:
+                break
+            r = json.loads(line)
+            repo = r['repo_key']
+            test = int.from_bytes(hashlib.sha256(repo.encode()).digest()[:2], 'little') % 5 == 0
+            (hold if test else train).extend((repo, *s) for s in P.sample(r, rng))
+    assert {r[0] for r in train}.isdisjoint(r[0] for r in hold)
+    return train, rng.sample(hold, min(384, len(hold)))
+
+
+def layer_work(ids, active):
+    n = ids[:, :-1].numel()
+    pos = torch.arange(P.T).expand(len(ids), -1)
+    emit = pos % 4 == 0
+    if active:
+        x = ids[:, :-1]
+        latest = lambda cond: torch.where(cond, pos, -1).cummax(1).values
+        emit = emit | (latest(x == P.O) > latest((x == P.C) | (x == P.E)))
+    slow = min(n, (int(emit.sum()) + 255) // 256 * 256)
+    return 2 * n + 2 * slow
+
+
+def batch(rows):
+    ids = torch.tensor([r[1] for r in rows]); mask = torch.from_numpy(np.stack([r[2] for r in rows]))
+    valid = torch.arange(P.T) < torch.tensor([r[3] for r in rows])[:, None]
+    return ids, mask, valid
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('source', type=Path); ap.add_argument('--seed', type=int, default=55)
+    args = ap.parse_args()
+    sys.path.insert(0, str(args.source.resolve())); import model as M
+    torch.set_num_threads(1)
+    train, hold = samples()
+    cfg = dict(M.CONFIG, vocab=259, hidden=48, heads=2, kv_heads=2, head_dim=64, gate_groups=2, mlp_dim=96, layers=4, seq_len=P.T, eos_id=999, bos_id=998, eot_id=P.E, window_schedule=(64, -1))
+    rope = M.rope_tables(P.T, 32, cfg['rope_theta'], 'cpu')
+    def losses(net, ids):
+        cu,mx,pos,keep = M.doc_boundaries_and_pos(ids[:,:-1],999)
+        h = net.hidden(ids[:,:-1].reshape(-1), *(x[pos] for x in rope), keep, cu, mx)
+        return F.cross_entropy(net.lm_head(h).float(), ids[:,1:].reshape(-1), reduction='none').view(-1,P.T)
+    # Two full-rate and two tile-padded middle layers; fixed routing does 240 steps.
+    cap = 240 * (2 * 640 + 2 * 256)
+    records, results = [], []
+    for active in (False, True):
+        torch.manual_seed(args.seed); order = random.Random(args.seed)
+        net = M.MHGAU(cfg)
+        if active: net.c.update(call_open_id=P.O, call_close_id=P.C)
+        opt = torch.optim.AdamW(net.parameters(), lr=.002)
+        seen = []
+        hooks = [b.register_forward_pre_hook(lambda _, a: seen.append(len(a[0]))) for b in net.layers]
+        work = steps = 0
+        start = time.monotonic()
+        while True:
+            ids,mask,valid = batch(order.choices(train,k=4)); cost = layer_work(ids,active)
+            if work + cost > cap: break
+            seen.clear(); weight = valid * (.2 + .8 * mask)
+            opt.zero_grad(); loss = (losses(net,ids) * weight).sum() / weight.sum()
+            assert len(seen)==4 and sum(seen)==cost, (seen,cost)
+            loss.backward(); torch.nn.utils.clip_grad_norm_(net.parameters(),1.); opt.step()
+            work += cost; steps += 1
+        secs = time.monotonic()-start
+        for h in hooks: h.remove()
+        net.eval(); acc = {}
+        with torch.no_grad():
+            for j in range(0,len(hold),4):
+                rows = hold[j:j+4]; ids,mask,_ = batch(rows)
+                bits = (losses(net,ids)*mask).sum(1).double().numpy()/math.log(2)
+                for q,r in enumerate(rows): acc.setdefault(r[0],np.zeros(2))[:] += (bits[q],int(mask[q].sum()))
+        arr = np.stack([acc[k] for k in sorted(acc)]); total = arr.sum(0); results.append(arr)
+        records.append(dict(active=active,steps=steps,positions=work,cap=cap,train_loop_cpu_wall_s=secs,bpb=total[0]/total[1],bytes=int(total[1])))
+        print(json.dumps(records[-1]),flush=True)
+    a,b = results; assert np.array_equal(a[:,1],b[:,1]); draws = np.random.default_rng(99).integers(len(a),size=(2000,len(a)))
+    diff = (b[:,0]-a[:,0])[draws].sum(1)/a[:,1][draws].sum(1)
+    print(json.dumps(dict(seed=args.seed,delta=records[1]['bpb']-records[0]['bpb'],repo_bootstrap_ci=np.quantile(diff,[.025,.975]).tolist())),flush=True)
+
+if __name__ == '__main__': main()
