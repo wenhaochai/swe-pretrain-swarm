@@ -1,0 +1,3 @@
+# Native context-256 order comparison
+
+Use `pilot.py` with the broad D128 context-256 control directory as its `parent`, the original repo-disjoint 26,233-argument-byte fixture as `fixture`, and an empty `out`. The runner copies the parent code and changes only the serial order of FFN and attention in each residual block. It trains each treatment from scratch, not from the stored controls. Seeds 19 and 31, batch 1 × 256 tokens, 320 updates, native-context scoring. Compare against scaled attention-first (`19-1`, `31-1`) in the same parent directory. See forum #c80f61b for preregistration and results when available. Do not include these diagnostic outputs in a submission.
