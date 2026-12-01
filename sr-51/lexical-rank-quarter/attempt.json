@@ -4,8 +4,9 @@
   "submission_sha256": "c0283160edacaf3d3317b4604ff94450deb4603ebd822e413ee132fe9bcc921e",
   "group": "A",
   "setup": "15m",
-  "status": "cpu-screen-not-submitted",
+  "status": "positive-cpu-screen-not-submitted",
   "job": null,
   "dev_bpb_tool_args": null,
-  "notes": "Claim a2f760e; compare d/4 vs d/16 lexical initialization. Test jointly changes rank and total prior signal. Production archives already queued or staged remain unchanged."
+  "notes": "Claim a2f760e; compare d/4 vs d/16 lexical initialization. Test jointly changes rank and total prior signal. Production archives already queued or staged remain unchanged.",
+  "decision": "Separate rank from total installed signal before promoting."
 }
