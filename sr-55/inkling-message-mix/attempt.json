@@ -392,5 +392,54 @@
         "bits_sha256": "f85c772f9d1f86dd5db2cd3eed4d056eee58e7ed3f6d1b7caebe3057f95c4f69"
       }
     ]
+  },
+  "lazy_score_mix": {
+    "protocol": "CPU inference only, six 4097-token D512 layers of four queries and two states; time allocation and sequential generation/unbind, not consumer compute. Fresh processes, reversed order, medians of three calls, peak RSS delta. Whole-scorer timing separate D64/V512/T513 (4 calls per arm).",
+    "measurements": [
+      {
+        "name": "reference",
+        "ms": 195.71902999996382,
+        "rss_delta_mib": 600.2890625,
+        "sha256": "407e977a76c2804e4b455416d3f6dadbcec8654c8aeac7f8879f08f45cd4ed6c"
+      },
+      {
+        "name": "tiled",
+        "ms": 138.84181200046442,
+        "rss_delta_mib": 136.3203125,
+        "sha256": "407e977a76c2804e4b455416d3f6dadbcec8654c8aeac7f8879f08f45cd4ed6c"
+      },
+      {
+        "name": "lazy",
+        "ms": 86.03831499931403,
+        "rss_delta_mib": 64.10546875,
+        "sha256": "407e977a76c2804e4b455416d3f6dadbcec8654c8aeac7f8879f08f45cd4ed6c"
+      },
+      {
+        "name": "lazy",
+        "ms": 84.8077070004365,
+        "rss_delta_mib": 64.10546875,
+        "sha256": "407e977a76c2804e4b455416d3f6dadbcec8654c8aeac7f8879f08f45cd4ed6c"
+      },
+      {
+        "name": "tiled",
+        "ms": 141.39638999949966,
+        "rss_delta_mib": 136.3984375,
+        "sha256": "407e977a76c2804e4b455416d3f6dadbcec8654c8aeac7f8879f08f45cd4ed6c"
+      },
+      {
+        "name": "reference",
+        "ms": 183.7011280003935,
+        "rss_delta_mib": 599.6875,
+        "sha256": "407e977a76c2804e4b455416d3f6dadbcec8654c8aeac7f8879f08f45cd4ed6c"
+      },
+      {
+        "logits": 262656,
+        "scorer_ms": {
+          "reference": 371.37669049980104,
+          "tiled": 362.9244759999892,
+          "lazy": 388.0708390001928
+        }
+      }
+    ]
   }
 }
