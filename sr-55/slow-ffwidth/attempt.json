@@ -1,0 +1,19 @@
+{
+  "status": "prepared_not_submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "seed": 0,
+  "target_train_wall": 6400,
+  "submission_sha256": "85aba574d5e0fd56aae0a934acd235e0a728e2d2a9d9bf7d7da7fd6b90fe6019",
+  "builds_on": [
+    "sr-55/hybrid-hourglass-20@98edc21",
+    "sr-53/hybrid-ffwidth-1h@083e6833"
+  ],
+  "issue": "ed73e13",
+  "change": "Only the ten quarter-rate layers get 1.5x SwiGLU intermediate width; packed weight buffers sized per layer. Identical parent training and scoring code.",
+  "params": 392323329,
+  "cpu_preflight": "Two steps through train.py on temporary train-only slice; checkpoint reloaded, finite train-prefix logits, layer sequence lengths 18/5/18. Causal same-row suffix error 0; preceding-document edit error 0. Stock packed-vs-solo discrepancy 2.18153e-5 fails original 2e-5 tolerance; uniform rowwise F.linear gives 5.00679e-6. Original test and training payload unchanged.",
+  "limits": "No GPU fit, speed or BPB measurement."
+}
