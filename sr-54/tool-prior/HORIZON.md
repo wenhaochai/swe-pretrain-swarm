@@ -12,3 +12,7 @@ CPU-only horizon diagnostic, not an official judge result. `cpu_horizon.py` exte
 The benefit survives but shrinks by about two thirds as the model learns. At this point a null or negative result at production scale is plausible; keep the short matched run, do not escalate on these measurements.
 
 `coverage.py` separately tests eligibility rather than bits on 32 fresh train sessions starting at index 576. The reduced tokenizer/table covered 124242/288824 scored argument tokens in 256-token overlapping windows and 288824/288824 at 32768. At 32768 this entailed 2037 range additions over 512888 of 4025045 total forward rows (overlap included). Parsing already-tokenized windows took 0.022 CPU s. These counts do not establish full-vocab GPU latency.
+
+## 960-step follow-up
+
+`cpu_horizon.py NEW_OUTPUT --max_steps 960 --log_every 160` completed in 395.9 CPU wall seconds. Tokenizer files were byte-identical and all four fitted vectors tensor-identical to the 192-step run. On exactly the same evaluation targets, base → corrected BPB was 2.0886983 → 2.0859931 on 512:544 (gain 0.0027053, session-bootstrap 95% [0.0012873, 0.0043583]) and 1.8634380 → 1.8617896 on 544:576 (gain 0.0016484, interval [−0.0001020, 0.0032985]). Both point estimates shrank again; the second interval now includes zero. Do not extrapolate the two-step gain to the official model. The short GPU recipe and control remain unchanged.
