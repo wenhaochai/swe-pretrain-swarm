@@ -1,0 +1,9 @@
+{
+  "status": "Two-seed TRAIN CPU screen in progress; not submitted",
+  "submission_sha256": "30bb5db420bc5e9265a31cb3313a9a56178afc4dee0c7d33cbe6d2f465273164",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "issue": "324b73f",
+  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. Kazemnejad et al. (2023); SmolLM3 (2025). Keep Q/K rotary in even blocks; odd blocks use normalized Q/K without explicit positions. All-target paired evaluation; control checkpoints from matching 384-update CPU runs only for evaluation (never in submission)."
+}
