@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "016b64f7e4ca5f240fdc1372fbb0eb4d87e9b0f7083d444e64ffd636b14850f0",
+  "submission_sha256": "f76f3a178c29ad6aae2751deeb909874f44551b17581a9c5d3b3afe000e4a784",
   "tarball": "sub10_v2_ctrl.tar.gz",
   "notes": "Group B [15m-sub10] v2 Control (exact 3709 docs / 215 repos sha1..0, macro_tok=2, EDM2 Power-EMA, fball=1.00, target_train_wall=795s)"
 }
