@@ -1,0 +1,74 @@
+[
+  {
+    "seed": 409,
+    "step": 64,
+    "bytes": 47914,
+    "permanent": 3.8135975426676754,
+    "folded": 3.874515507903516,
+    "folded_minus_permanent": 0.060917965235840095,
+    "permanent_wins": 16,
+    "interval": [
+      0.057089546210837665,
+      0.0646328784074103
+    ],
+    "folded_minus_ordinary": 0.027185007289440843,
+    "endpoint_effective_embedding_rms_change": [
+      0.07594944536685944,
+      0.011105473153293133
+    ]
+  },
+  {
+    "seed": 409,
+    "step": 128,
+    "bytes": 47914,
+    "permanent": 3.6060692349371317,
+    "folded": 3.677008220984548,
+    "folded_minus_permanent": 0.07093898604741619,
+    "permanent_wins": 16,
+    "interval": [
+      0.06110152798796353,
+      0.08106451657851077
+    ],
+    "folded_minus_ordinary": 0.04383041982459979,
+    "endpoint_effective_embedding_rms_change": [
+      0.07594944536685944,
+      0.011105473153293133
+    ]
+  },
+  {
+    "seed": 571,
+    "step": 64,
+    "bytes": 67123,
+    "permanent": 3.8991561574078233,
+    "folded": 3.952824412857242,
+    "folded_minus_permanent": 0.053668255449417994,
+    "permanent_wins": 16,
+    "interval": [
+      0.046184723446812945,
+      0.061355788428853184
+    ],
+    "folded_minus_ordinary": 0.0382346578524948,
+    "endpoint_effective_embedding_rms_change": [
+      0.07522833347320557,
+      0.010893234051764011
+    ]
+  },
+  {
+    "seed": 571,
+    "step": 128,
+    "bytes": 67123,
+    "permanent": 3.6722113334635793,
+    "folded": 3.7314911930681003,
+    "folded_minus_permanent": 0.05927985960452088,
+    "permanent_wins": 16,
+    "interval": [
+      0.049921483652488975,
+      0.0695774797056204
+    ],
+    "folded_minus_ordinary": 0.035990431244547594,
+    "endpoint_effective_embedding_rms_change": [
+      0.07522833347320557,
+      0.010893234051764011
+    ]
+  }
+]

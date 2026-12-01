@@ -1,0 +1,8 @@
+{
+  "group": "A",
+  "registration": "36e635b",
+  "status": "cpu_only_keep_existing_gain8_archive",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "result": "Folded initialization and permanent 8x input gain had bit-identical initial hidden states and loss; first gradients matched except for the expected exact factor of 8 on embedding parameters. At 128 matched updates, permanent gain beat folded initialization by 0.070939/0.059280 held TRAIN argument BPB; all 16 sessions improved on both fixtures at both 64 and 128. Folding was worse than the earlier ordinary 1x initialization by 0.043830/0.035990. Effective embedding RMS displacement at SWA endpoint was about .075 versus .011. Under this AdamW/clipping recipe, the starting residual scale alone does not account for the gain. Not a matched-effective-learning-rate test or proof that embedding updates alone explain the effect. Both permanent runs reproduced exactly. No new GPU archive; staged payload 5dfbf9b9dd082a2efa7810735a1c39ce69d2e2e3271cf38ae1110b0e9a0ec714 unchanged."
+}
