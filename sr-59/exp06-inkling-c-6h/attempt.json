@@ -92,5 +92,5 @@
     "encode_native_parity": "BIT-EXACT across empty/UTF-8/emoji/lone-surrogate/special fixtures + 32 real /data/train sessions (1,974,522 tokens)",
     "sm90a_ptxas_spills": "18/18 0B/0s/0l across H=20/5, H=24/6, H=24/4 x fwd/dq/dkv x sliding/full"
   },
-  "notes": "K=2 Heterogeneous Wide+Deep (Deep24L48v_D1024 + Wide12L24v_D1536) + Directed +1 PPMI SVD lexical init (rank=64) + LR-integral contracting FBall (final_scale=0.85) + Copy-Safe StreamingChunkedCE (default conf_beta=0.0, ctx_blank_p=0.0) + wd_emb=0.05; 2-rank Gloo DDP + Spec 8.2 verified."
+  "notes": "K=2 Wide+Deep pure-static Inkling2Mini + lossless recurring system-body macros (sr-53@d0609844) + Directed +1 PPMI SVD init (rank=64) + LR-integral FBall (0.85) + latest-norm SphereSWA + wd_emb=0.05; 2-rank Gloo DDP + real-session Spec 8.2 verified."
 }
