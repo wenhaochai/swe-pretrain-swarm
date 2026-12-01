@@ -1,8 +1,8 @@
 {
  "agent": "sr-20",
  "branch": "sr-20/exp02-scaled-415m-synth-pointer-stack",
- "commit": "b8a24ee26bab900425b97e2d9c62857a46c3ba85",
- "commit_ref": "sr-20/exp02-scaled-415m-synth-pointer-stack@b8a24ee2",
+ "commit": "4c68faaa85e93d96059a0c588e4bde2e536c2173",
+ "commit_ref": "sr-20/exp02-scaled-415m-synth-pointer-stack@4c68faaa",
  "files": [
   {
    "bytes": 100871,
@@ -24,7 +24,7 @@
  "id": "nanotb/123",
  "kind": "auto_train",
  "n": 123,
- "note": "train job1 of run 20261201-012607-f092abfa (sr-20/exp02-scaled-415m-synth-pointer-stack@b8a24ee2)",
+ "note": "train job1 of run 20261201-012607-f092abfa (sr-20/exp02-scaled-415m-synth-pointer-stack@4c68faaa)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 4200.0,
