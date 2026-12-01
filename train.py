@@ -154,7 +154,7 @@ def parse():
     ap.add_argument("--ptr_iters", type=int, default=140)
     ap.add_argument("--use_tta", type=int, default=0)
     ap.add_argument("--use_rendercopy", type=int, default=0)
-    ap.add_argument("--post_cal_reserve_s", type=float, default=45.0)
+    ap.add_argument("--post_cal_reserve_s", type=float, default=360.0)
     ap.add_argument("--target_train_wall", type=float, default=0.0)
     ap.add_argument("--gap_probe", type=int, default=1)
 
@@ -237,10 +237,19 @@ def clip_(grads, max_norm: float):
 
 
 def _adamh(W, g, mu, nu, lr, b1, b2, bc1, bc2, eps):
+    # Group-D private-buffer AdamH (sr-53/inkling-adamh-buffer@c7a3abde): bit-identical, 2x faster & -500MiB RSS
     mu.lerp_(g, 1.0 - b1)
     nu.mul_(b2).addcmul_(g, g, value=1.0 - b2)
-    u = (mu / bc1) / ((nu / bc2).sqrt() + eps)
-    W.copy_(norm_preserving(W[None], u[None], lr)[0])
+    den = (nu / bc2).sqrt_().add_(eps)
+    u = (mu / bc1).div_(den)
+    del den
+    P = W[None]
+    u = u[None]
+    pn = torch.linalg.matrix_norm(P, keepdim=True)
+    un = torch.linalg.matrix_norm(u, keepdim=True).clamp_(min=1e-10)
+    u.mul_(lr).mul_(pn).div_(un)
+    P.sub_(u)
+    P.div_(torch.linalg.matrix_norm(P, keepdim=True).clamp_(min=1e-10)).mul_(pn)
 
 
 _adamh_c = _adamh

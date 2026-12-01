@@ -372,10 +372,64 @@ def compile_blocks(**kw):
     _BLOCK_AR = torch.compile(_block_attn_res_impl, **kw)
 
 
+class _ContigGradFn(torch.autograd.Function):
+    """Guarantees contiguous `grad_output` for Hopper SM90 `F.grouped_mm` C++ autograd backward."""
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor):
+        return x
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        return grad_out.contiguous()
+
+
+class _GatherSortedFn(torch.autograd.Function):
+    """Zero-atomic bijective token gather for top-K MoE dispatch (coalesced `index_select` fwd & bwd)."""
+
+    @staticmethod
+    def forward(ctx, h: torch.Tensor, src_tok: torch.Tensor, inv_perm: torch.Tensor, k_top: int):
+        ctx.save_for_backward(inv_perm)
+        ctx.n_tok = h.shape[0]
+        ctx.k_top = int(k_top)
+        ctx.h_dtype = h.dtype
+        return h.index_select(0, src_tok).contiguous()
+
+    @staticmethod
+    def backward(ctx, dx_sorted: torch.Tensor):
+        (inv_perm,) = ctx.saved_tensors
+        D = dx_sorted.shape[-1]
+        dh = dx_sorted.contiguous().index_select(0, inv_perm).view(ctx.n_tok, ctx.k_top, D).float().sum(dim=1)
+        return dh.to(ctx.h_dtype), None, None, None
+
+
+class _UnpermuteCombineFn(torch.autograd.Function):
+    """Zero-atomic bijective MoE unpermute + FP32 weighted combine with contiguous `dy_sorted` for SM90 `F.grouped_mm`."""
+
+    @staticmethod
+    def forward(ctx, y_sorted: torch.Tensor, topk_weights: torch.Tensor, perm: torch.Tensor, inv_perm: torch.Tensor):
+        N, K_top = topk_weights.shape
+        D = y_sorted.shape[-1]
+        y_unsorted = y_sorted.index_select(0, inv_perm).view(N, K_top, D)
+        out = (y_unsorted.float() * topk_weights.unsqueeze(-1)).sum(dim=1)
+        ctx.save_for_backward(y_unsorted, topk_weights, perm)
+        return out
+
+    @staticmethod
+    def backward(ctx, dout: torch.Tensor):
+        y_unsorted, topk_weights, perm = ctx.saved_tensors
+        N, K_top, D = y_unsorted.shape
+        dout_f = dout.float().unsqueeze(1)
+        dy_unsorted = (dout_f * topk_weights.unsqueeze(-1)).to(y_unsorted.dtype).reshape(N * K_top, D)
+        dy_sorted = dy_unsorted.index_select(0, perm).contiguous()
+        dw = (dout_f * y_unsorted.float()).sum(dim=-1)
+        return dy_sorted, dw, None, None
+
+
 class PassConditionedCoreMoE(nn.Module):
     """Pass-Conditioned Shared + Top-K Bounded Cosine-Sigmoid SqrtGate Softcapped-SwiGLU MoE.
-    - Training: zero-sync 16-row-aligned Hopper SM90 F.grouped_mm (2 grouped GEMMs per layer).
-    - Eval: exact token-wise per-expert F.linear (causal_diff ~ 0.0, stateless == 0.0).
+    - Training: zero-sync zero-atomic bijective dispatch + Hopper SM90 BF16 `F.grouped_mm` (2 grouped GEMMs/layer).
+    - Eval: exact token-wise per-expert F.linear (causal_diff == 0.0, stateless == 0.0).
     - Separate [E, I_r, D] gate/up and [E, D, I_r] down tensors for exact per-expert MuonH orthogonalization.
     """
 
@@ -437,48 +491,48 @@ class PassConditionedCoreMoE(nn.Module):
         w_top = (self._sqrt_k * s_top) / torch.sqrt(s_top.pow(2).sum(dim=-1, keepdim=True) + 1e-6)
 
         if self.training:
+            # Zero-sync zero-atomic bijective dispatch (proven on H100 PyTorch 2.10 SM90 `F.grouped_mm`)
+            M = N * self.K
+            flat_e = top_idx.reshape(M)
+            counts = torch.bincount(flat_e, minlength=self.E)
             with torch.no_grad():
                 if self._pass_counts is None or self._pass_counts.device != h.device:
                     self._pass_counts = torch.zeros((self.max_passes, self.E), dtype=torch.int64, device=h.device)
                 # Overwrite slot `pi` so activation-checkpoint recompute never double-counts!
-                self._pass_counts[pi] = torch.bincount(top_idx.reshape(-1), minlength=self.E)
+                self._pass_counts[pi] = counts.to(torch.int64)
 
-            # Zero-sync 16-row-aligned Hopper SM90 F.grouped_mm (2 grouped GEMMs per layer)
-            M = N * self.K
-            flat_e = top_idx.reshape(M)
-            tok_ids = torch.arange(N, device=h.device, dtype=torch.long).unsqueeze(1).expand(N, self.K).reshape(M)
-            flat_w = w_top.reshape(M)
+            offs_i32 = counts.cumsum(0, dtype=torch.int32)
+            perm = torch.argsort(flat_e, stable=True)
+            inv_perm = torch.empty_like(perm)
+            inv_perm.scatter_(0, perm, torch.arange(M, device=perm.device, dtype=perm.dtype))
+            src_tok = (perm >> 1) if self.K == 2 else torch.div(perm, self.K, rounding_mode="floor")
+            x_sorted = _GatherSortedFn.apply(h, src_tok, inv_perm, self.K)
 
-            counts = torch.bincount(flat_e, minlength=self.E).to(torch.int32)
-            pad_counts = ((counts + 15) // 16) * 16
-            pad_offs = torch.cumsum(pad_counts, dim=0, dtype=torch.int32)
-            pad_starts = pad_offs - pad_counts
-            raw_offs = torch.cumsum(counts, dim=0, dtype=torch.int32)
-            raw_starts = raw_offs - counts
+            if x_sorted.is_cuda and dt == torch.bfloat16:
+                w_gu = torch.cat([self.expert_gate, self.expert_up], dim=1).to(dt)
+                gu_sorted = _ContigGradFn.apply(F.grouped_mm(x_sorted, w_gu.transpose(-2, -1), offs=offs_i32))
+                g_s, u_s = gu_sorted.float().chunk(2, dim=-1)
+                a_sorted = (softcap(g_s, self.gate_cap) * torch.sigmoid(g_s) * softcap(u_s, self.up_cap)).to(dt).contiguous()
+                o_sorted = _ContigGradFn.apply(F.grouped_mm(a_sorted, self.expert_down.to(dt).transpose(-2, -1), offs=offs_i32))
+            else:
+                offs_list = offs_i32.tolist()
+                wg_e = self.expert_gate.to(dt)
+                wu_e = self.expert_up.to(dt)
+                wd_e = self.expert_down.to(dt)
+                chunks = []
+                s0 = 0
+                for e in range(self.E):
+                    s1 = int(offs_list[e])
+                    if s1 > s0:
+                        xe = x_sorted[s0:s1]
+                        ge = F.linear(xe, wg_e[e]).float()
+                        ue = F.linear(xe, wu_e[e]).float()
+                        ae = (softcap(ge, self.gate_cap) * torch.sigmoid(ge) * softcap(ue, self.up_cap)).to(dt)
+                        chunks.append(F.linear(ae, wd_e[e]))
+                    s0 = s1
+                o_sorted = torch.cat(chunks, dim=0) if chunks else torch.zeros((0, D), dtype=dt, device=h.device)
 
-            perm = torch.argsort(flat_e)
-            sorted_e = flat_e[perm]
-            sorted_tok = tok_ids[perm]
-            sorted_w = flat_w[perm]
-            in_grp = torch.arange(M, device=h.device, dtype=torch.int32) - raw_starts[sorted_e]
-            dst_pos = (pad_starts[sorted_e] + in_grp).to(torch.long)
-
-            M_buf = M + 16 * self.E + 16
-            x_pad = torch.zeros((M_buf, D), dtype=dt, device=h.device)
-            x_pad.index_copy_(0, dst_pos, h[sorted_tok])
-
-            w_gu = torch.cat([self.expert_gate, self.expert_up], dim=1).to(dt)
-            gu_pad = F.grouped_mm(x_pad, w_gu.transpose(1, 2), offs=pad_offs)
-            # Zero rows >= pad_offs[-1] so uninitialized CUDA buffer memory never propagates NaNs
-            valid_mask = (torch.arange(M_buf, device=h.device, dtype=torch.int32) < pad_offs[-1]).unsqueeze(1)
-            gu_pad = torch.where(valid_mask, gu_pad, torch.zeros_like(gu_pad))
-            g_pad, u_pad = gu_pad.float().chunk(2, dim=-1)
-            a_pad = (softcap(g_pad, self.gate_cap) * torch.sigmoid(g_pad) * softcap(u_pad, self.up_cap)).to(dt)
-            o_pad = F.grouped_mm(a_pad, self.expert_down.to(dt).transpose(1, 2), offs=pad_offs)
-
-            o_valid = o_pad[dst_pos].float() * sorted_w.unsqueeze(-1)
-            y_routed = torch.zeros((N, D), dtype=torch.float32, device=h.device)
-            y_routed.index_add_(0, sorted_tok, o_valid)
+            y_routed = _UnpermuteCombineFn.apply(o_sorted, w_top, perm, inv_perm)
         else:
             # Eval path: exact token-wise per-expert F.linear (strict bit-exact causality & statelessness!)
             y_routed = torch.zeros((N, D), dtype=torch.float32, device=h.device)
@@ -1152,9 +1206,10 @@ class _M:
             cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
             h = self.model.hidden(ids.flatten(), cu, mx, num_passes=self.eval_passes[0])
             W = self.model.lm_head.weight.to(h.dtype)
-            out = torch.empty(B * T, V, dtype=torch.float32, device=self.device)
+            # Group-D BF16 score head (sr-53/inkling-score-head@050bb12): byte-identical judge bits, half output memory
+            out = torch.empty(B * T, V, dtype=h.dtype, device=self.device)
             for i in range(0, B * T, 4096):
-                out[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()
+                out[i : i + 4096] = h[i : i + 4096] @ W.t()
             return out.view(B, T, V)
 
         Wh0 = self.model.lm_head.weight.detach().float() if use_dyn else None

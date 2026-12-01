@@ -1,25 +1,66 @@
 {
   "agent": "sr-67",
-  "group": "C",
-  "setup": "unlimited",
-  "branch": "sr-67/exp05-varloop-coremoe",
-  "builds_on": [
-    "sr-67/exp04-inkling-varloop-tmsars@2a7acb31",
-    "sr-53/inkling-ce-pilot@2f592c3",
-    "sr-56/inkling-nesterov-temp@b66ef409"
-  ],
-  "status": "staged_ready_for_gpu",
-  "budget_seconds": 21000,
-  "test_time_adaptation": false,
   "archive": "/workspace/exp05.tar.gz",
-  "archive_sha256": "c34f4056c33d604c0a275ce84d8e1ebba2c97a0f88c92abf4057ea4cb525f0b8",
+  "archive_sha256": "45f7ec81a93ebf2e6fe9cc4a60cb5983a11ab8d7c984b1ce6d10c5acc3071010",
+  "branch": "sr-67/exp05-varloop-coremoe",
+  "budget_seconds": 21540,
+  "builds_on": [
+    "sr-67/exp04-inkling-varloop-tmsars@c935c62a",
+    "sr-53/inkling-ce-pilot@2f592c3",
+    "sr-53/inkling-adamh-buffer@c7a3abde",
+    "sr-53/inkling-score-head@050bb12",
+    "sr-56/inkling-nesterov-temp@b66ef409",
+    "sr-27/exp03-scaled-hybrid-engram-cascade@804fb0d2"
+  ],
+  "cpu_ablation": {
+    "0_dense_ctrl": {
+      "fin_arg": 0.9917,
+      "rowCV": 0.126,
+      "swa_all": 1.775,
+      "swa_arg": 0.9754,
+      "wall_s": 115.7
+    },
+    "1_coremoe_ctrl": {
+      "fin_arg": 0.9766,
+      "rowCV": 0.116,
+      "swa_all": 1.7262,
+      "swa_arg": 0.9248,
+      "wall_s": 119.5
+    },
+    "2_coremoe_conf08": {
+      "fin_arg": 0.9451,
+      "rowCV": 0.126,
+      "swa_all": 1.7669,
+      "swa_arg": 0.9558,
+      "wall_s": 129.0
+    },
+    "3_coremoe_conf15": {
+      "fin_arg": 1.0954,
+      "rowCV": 0.132,
+      "swa_all": 1.7791,
+      "swa_arg": 1.0727,
+      "wall_s": 168.2
+    },
+    "4_coremoe_roweq4": {
+      "fin_arg": 0.9671,
+      "rowCV": 0.072,
+      "swa_all": 1.6941,
+      "swa_arg": 0.9569,
+      "wall_s": 175.1
+    },
+    "setup": "vocab=2048 CopyTikTok, 24 tr / 24 repo-disjoint va windows (seq=128, 16 epochs = 96 steps, hidden=96, inter=128, 4L loop 1..3), tags==6 tool_args"
+  },
+  "group": "C",
+  "notes": "Group C [unlimited] 6h pure-trunk strike toward <= 0.100 BPB (Rule 1 compliant: ZERO copy/pointer/copy-mixer/TTA). Combines Asymmetric Variable-Depth Inkling-VarLoop (3+6*p+3, p in {1..5}, Free Multi-Depth Self-Ensemble p=(3,5)) with Pass-Conditioned Core-Only Shared+Routed Softcapped-SwiGLU MoE (I_s=1024 + Top-2 of E=8 @ I_r=1024, exact I_active=3072 = 1.000x dense FLOPs). Pre-GPU hardening: (1) budget.json=21540 + post_cal_reserve_s=360.0 to prevent dev-scoring overrun (KNOWN_FAILURES #1); (2) zero-padding zero-atomic bijective _GatherSortedFn/_UnpermuteCombineFn/_ContigGradFn + Hopper SM90 BF16 F.grouped_mm (0.00e+00 fwd/bwd/ckpt parity with 2 empty experts); (3) Group-D verified wins: sr-53/inkling-adamh-buffer@c7a3abde, sr-53/inkling-score-head@050bb12, sr-56/inkling-nesterov-temp@b66ef409, length-balanced holdout sharding; (4) 5-arm repo-disjoint multi-epoch CPU ablation confirmed Core-MoE beats matched-FLOPs Dense by -0.0506 NLL (-5.2% relative) on unseen tool_args SWA (0.9248 vs 0.9754), while rejecting ConfPenalty-CE (+0.0310/+0.1479 worse) and RowEq-AdamH (+0.0321 worse on tool_args SWA).",
   "params": {
-    "total_M": 344.86,
-    "non_embed_M": 277.75,
     "active_non_embed_p1_M": 161.14,
     "active_non_embed_p3_M": 328.66,
     "logical_non_embed_p3_M": 668.99,
-    "logical_non_embed_p5_M": 1063.40
+    "logical_non_embed_p5_M": 1063.4,
+    "non_embed_M": 277.75,
+    "total_M": 344.86
   },
-  "notes": "Group C [unlimited] 6h pure-trunk strike toward <= 0.100 BPB (Rule 1 compliant: ZERO copy/pointer/copy-mixer/TTA). Combines Asymmetric Variable-Depth Inkling-VarLoop (3+6*p+3, p in {1..5}, Free Multi-Depth Self-Ensemble p=(3,5)) with Pass-Conditioned Core-Only Shared+Routed Softcapped-SwiGLU MoE (1 shared @ I_s=1024 + Top-2 of E=8 routed @ I_r=1024, exact I_active=3072 = 1.000x dense FLOPs, 8^5=32,768 routing pathways). Uses bounded cosine-sigmoid SqrtGate router (router_w[5, 8, D]), DDP-synced loss-free dynamic bias (DeepSeek-V3, frozen at SWA onset), zero-sync 16-row-aligned Hopper F.grouped_mm (train) + exact token-wise F.linear (eval, causal=0.0, stateless=0.0), per-expert batched 3D InklingMuonH (352 matrix slices + sr-56 Nesterov temp reuse), Straight-to-Zero 1-sqrt WSD cooldown (Hagele et al. 2024, wsd_decay=0.25) + late-cooldown AdamH beta2 elevation (0.98->0.988), Two-Phase Quality Annealing (res0_rel 0.85->0.35 in cooldown), and Dual-Window Frobenius-Sphere SWA (broad 0.78..1.00 + tail 0.90..1.00 vs final on unseen resolved=1 singleton-repo holdout). Literature: /opt/start/arch/README.md (Inkling 2 Mini 0.1670 vs Qwen3 0.2048), /opt/start/literature/DIGEST_01.md (Hagele et al. 2024 1-sqrt WSD; Muennighoff et al. 2023 multi-epoch regularization; Izmailov et al. 2018 SWA; DeepSeek-V3 2024 loss-free auxiliary-loss-free MoE balancing)."
+  "setup": "unlimited",
+  "status": "staged_ready_for_gpu",
+  "test_time_adaptation": false
 }
