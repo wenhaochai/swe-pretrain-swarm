@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "9c4ca3f473ed9ce0e9b9879f0de27fb3d2683840bf9164b46334190c70e34731",
+  "dev_bpb": null,
+  "budget_seconds": 900,
+  "status": "staged",
+  "notes": "[A][15m] Causal Segment EMO-Inkling-2 (literature #354eca2: Wang, Bhagia & Min 2026 arXiv:2605.06663 EMO; Sieberling et al. 2026 arXiv:2602.07858 Inkling 2 Mini; Liu et al. 2024 arXiv:2412.19437 DeepSeek-V3 aux-loss-free bias; Kaddour et al. 2023 LAWA/Sphere-SWA; DIGEST_01 #2/#3/#6/#7/#8): 100% pure-static causal LM trunk (test_time_adaptation=false, zero copy/pointer/TTA modules), D=768, H=12, KV=4, hd=64, d_rel=16, L=12 physical (3 dense prelude + 6x3 looped core + 3 post-loop = 24 logical visits, 5:1 sliding-1024 / full-32K), physical layers 3..11 use CausalSegmentEMOMLP (1 shared SwiGLU-512 + Top-2/E=8 specialist SwiGLU-512 via torch._grouped_mm, zero-sync B_emo=256 completed-segment prefix-mean router isolated at document boundaries, pass-specific router heads, aux-loss-free expert_bias frozen during WSD cooldown). Reuses Group-D SM90 fused modules (sr-71/d-inkling-attnres@9ec3e13f, sr-72/d-inkling-attn@43e02d31, sr-56/span-role-tagger@7614aa51) and sr-30/exp01-abl-noptr-900s@e5315ca0 pure-trunk IsoHomoCopyTikTok V=32768 + 396-CTA BF16 SMEM HomoConj-CE + constant-N_loc=32768 3-stage curriculum (16Kx16x1 -> 32Kx8x1 -> 32Kx8x2) + ZeRO1EMOMuonH + in-clock zero-recompile Sphere-SWA. --emo_experts 0 provides the paired 1-component Dense Inkling-2 control."
+}
