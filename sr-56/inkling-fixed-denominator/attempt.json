@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; negative CPU full-update screen",
+  "notes": "Builds-on: owner Inkling-2 Mini; reduced configuration and state comparison from sr-56/inkling-layer-traversal@f8ffc5d5. #d412690. Hoist immutable CE mask reciprocal, preserve per-step losses and updates. Frozen GPU archive unchanged."
+}

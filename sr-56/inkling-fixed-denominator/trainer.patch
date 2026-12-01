@@ -1,0 +1,36 @@
+--- a/train.py
++++ b/train.py
+@@ -141,9 +141,8 @@
+     the rest of the backward pass), the hidden-state gradient through autograd."""
+ 
+     @staticmethod
+-    def forward(ctx, h, W32, tgt, w, chunk, gW_out):
++    def forward(ctx, h, W32, tgt, w, inv_n, chunk, gW_out):
+         W = W32.to(torch.bfloat16)
+-        inv_n = 1.0 / w.sum().clamp(min=1.0)
+         f = _ce_chunk_c or _ce_chunk
+         g = torch.empty(h.shape[0], W.shape[0], dtype=torch.bfloat16, device=h.device)
+         loss = torch.zeros((), device=h.device, dtype=torch.float32)
+@@ -158,7 +157,7 @@
+     @staticmethod
+     def backward(ctx, go):
+         (gh,) = ctx.saved_tensors
+-        return gh * go.to(gh.dtype), None, None, None, None, None
++        return gh * go.to(gh.dtype), None, None, None, None, None, None
+ 
+ 
+ # ------------------------------------------------------------------------------------------------------ optimizer
+@@ -421,11 +420,12 @@
+     w_mask = torch.ones(bl, T, device=device)
+     w_mask[:, -1] = 0
+     w_mask = w_mask.flatten()
++    inv_n = 1.0 / w_mask.sum().clamp(min=1.0)
+ 
+     def fwd_bwd(ids, cu, mx):
+         h = model.hidden(ids, cu, T)
+         tgt = torch.roll(ids, -1)   # the last position of each window is masked, so the roll's wrap is unused
+-        loss = ChunkedCE.apply(h, model.lm_head.weight, tgt, w_mask, args.ce_chunk, gW)
++        loss = ChunkedCE.apply(h, model.lm_head.weight, tgt, w_mask, inv_n, args.ce_chunk, gW)
+         works["head"].append(dist.all_reduce(gW, op=dist.ReduceOp.AVG, async_op=True))
+         loss.backward()
+         model.lm_head.weight.grad = gW
