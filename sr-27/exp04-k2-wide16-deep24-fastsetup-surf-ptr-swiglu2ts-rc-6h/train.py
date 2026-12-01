@@ -2428,12 +2428,18 @@ def calibrate_dynamic_eval(
     per_doc_bpb = (doc_bits_ptr[:, valid_d] / doc_bytes[valid_d].unsqueeze(0)).cpu().numpy()
     base_bpb = cand_bpb[0]
 
+    doc_w_np = (doc_bytes[valid_d] / total_bytes).cpu().numpy()
     passing = []
     for c_idx in range(1, n_cand):
         gain = base_bpb - cand_bpb[c_idx]
-        wins = float(np.mean(per_doc_bpb[c_idx] < per_doc_bpb[0] - 1e-6))
-        if gain >= 0.00018 and wins >= 0.55:
-            passing.append((gain, wins, c_idx))
+        diff_d = per_doc_bpb[c_idx] - per_doc_bpb[0]
+        act_m = np.abs(diff_d) > 1e-7
+        act_w = float(doc_w_np[act_m].sum())
+        wins_byte = float(doc_w_np[diff_d < -1e-6].sum()) / act_w if act_w > 1e-9 else 0.0
+        n_win_docs = int(np.sum(diff_d < -1e-6))
+        min_win_docs = 1 if smoke_mode else min(2, int(np.sum(act_m)))
+        if gain >= 0.00018 and wins_byte >= 0.55 and n_win_docs >= min_win_docs:
+            passing.append((gain, wins_byte, c_idx))
     passing.sort(key=lambda x: x[0], reverse=True)
 
     best_idx = 0
