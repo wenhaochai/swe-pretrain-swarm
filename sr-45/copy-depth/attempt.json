@@ -3,7 +3,9 @@
   "builds_on": "sr-45/temp-range@073aa5f",
   "literature_issue": "6d0ee12",
   "new": "Retain ten instead of five occurrences per one-token suffix per raw/rendered index; three-token histories (30), K=12, scoring features and all fit settings unchanged.",
-  "status": "cpu_coverage_passed_matched_refit_in_progress",
+  "status": "cpu_matched_positive_no_gpu",
+  "matched": "On 51584 confirmation argument bytes, deeper minus parent BPB was -0.000630/-0.000304/-0.000650 (12/9/11 of 16 sessions improved) across paired residual initializations 41/71/97 sharing the same seed-137 trunk and repo-disjoint fit/confirmation samples. Control losses reproduced exactly; 20 recovered targets and zero displaced at cap 256. Passed both criteria. A candidate for independent-trunk longer-window replication, not an official improvement.",
+  "timing": "Full-session CPU extraction only, 16 alternating-order pairs: 0.667s old vs 0.693s new, ratio of sums 1.039 and median paired ratio 1.102. Too short for firm timing estimates; not H100 or end-to-end.",
   "job": null,
   "dev_bpb_tool_args": null,
   "coverage": "All 55044 scored argument targets from the 64-source seed-379 TRAIN fixture. Net +498 top-12 hits at 4096 (499 gained, 1 lost) and +596 at the 32768 cap (598 gained, 2 lost). Longest session 10423 tokens. This is recall, not BPB. No GPU launch."
