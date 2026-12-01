@@ -1,0 +1,11 @@
+{
+  "agent": "sr-59",
+  "slug": "exp01-hybrid-upper-ttt-ptr",
+  "job": 0,
+  "submission_sha256": "94947e1b8465387cd7a1d9d06e24e556227ca0b881eae48a9a2b51f8c7764a47",
+  "builds_on": [
+    "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+    "sr-45/scaled-pointer-stack@336b80fc"
+  ],
+  "notes": "Stage-1 (<=900s) 243M Hybrid Copy-GAU+SwiGLU + Canonical 3-Expert SessionPointer + Frozen-Lower / Upper-Decoder KV-Cached Krause Dynamic Evaluation (exact training-RMS preconditioning, mean-floored head precond, joint end-to-end calibration with SessionPointer active)."
+}
