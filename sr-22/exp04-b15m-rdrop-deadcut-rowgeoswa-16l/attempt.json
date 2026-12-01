@@ -1,0 +1,14 @@
+{
+  "submission_sha256": "f673bd7aa9fdcf0c476ca4d12d430a900c12260b246187e17c00aa69c730f29c",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "target_total_seconds": 900.0,
+  "reached": false,
+  "status": "submitting",
+  "literature_issue": "4b507b2",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "[B][15m] Pure-static Zero-Pad 16L (302M) Hybrid trunk (ptr_enable=0, dyn_eval=0, test_time_adaptation=false) with (B22-1) Sub-Chunked Analytical MSD-RDrop on <tool_args> (cat=6 synth > cat=7 copy, p=0.12, alpha_kl=0.60, annealed to 0 at swa_start=0.60), (B22-2) DeadSpanCutout on pure think_dead (cat=3, 32-tok spans, p=0.25, copy_src cat=8 preserved), (B22-3) Early Linear Cooldown (wsd_decay=0.56) + 4-way RowGeo-LAWA / Sphere / Chord SWA selection, (B22-4) CompleteP (alpha=0.5) + compile-away SurfaceEmbedding, and 5-point mid-training seen-vs-unseen memorization-gap curve logging.",
+  "notes": "Group B [15m] screening run (target_train_wall=776.0s -> ~850s total <= 900s) starting from sr-30/exp01-abl-noptr-900s (0.152969 in 857.54s) with Group D infrastructure (sr-56 atomic_tagger, sr-53 encode_to_numpy, sr-28 pyarrow fast metadata scanner). Local CPU preflight passed roundtrip_check, offsets_check, causal_check (max_diff=0.0), and stateless_check (max_diff=0.0)."
+}
