@@ -348,10 +348,10 @@ class InklingMuonH:
                 U = torch.cat(U_list, dim=0)
                 P = torch.cat(P_list, dim=0)
                 newP = norm_preserving(P, newton_schulz(U), lr)
-                for p, t, q in zip(ps, tr, newP.split(splits, dim=0)):
-                    if p.ndim == 2:
-                        q = q[0]
-                    p.copy_(q.mT if t else q)
+                # Group-D batched parameter writeback (sr-56/inkling-group-writeback@cd6bb785)
+                dsts = [p.mT if t else p for p, t in zip(ps, tr)]
+                srcs = [q[0] if p.ndim == 2 else q for p, q in zip(ps, newP.split(splits, dim=0))]
+                torch._foreach_copy_(dsts, srcs)
 
         wait("head")
         gh = self.head.grad
@@ -687,6 +687,15 @@ def main():
             _ce_chunk_c = torch.compile(_ce_chunk)
             _adamh_c = torch.compile(_adamh)
 
+        # Step-0 live H100 equivalence + speed autotune: zero-spill stock Triton vs sr-72/d-inkling-attn@46e506c8
+        if device.type == "cuda":
+            import inkling_triton as IT
+            IT.autotune_inkling_attn(
+                N=int(stages[-1][0]), H=int(args.heads), KV=int(args.kv_heads), HD=int(args.head_dim),
+                DR=int(args.d_rel), REL=int(args.rel_extent), WINDOW=int(args.sliding_window),
+                device=device, is_ddp=use_ddp, rank=rank, log_fn=lambda msg: print(msg, flush=True),
+            )
+
         opt = InklingMuonH(
             model, momentum=0.95, beta1=0.9, beta2=0.98, eps=1e-12,
             max_grad_norm=args.max_grad_norm, embed_wd=args.embed_wd,
@@ -937,6 +946,7 @@ def main():
                 swa_tail_i += 1
 
             if gap_next_i < len(gap_grid) and t_frac >= gap_grid[gap_next_i]:
+                M.set_compiled_blocks(False)
                 model.eval()
                 eval_p3 = {"passes": [int(args.loop_num_passes)], "weights": [1.0], "temps": [1.0]}
                 tr_bpb, _, _, _ = CS.eval_holdout_stack(
@@ -946,6 +956,7 @@ def main():
                     model, ctok, holdout_texts[:8], T_final, device, rank, world, use_ddp, eval_plan=eval_p3
                 )
                 model.train()
+                M.set_compiled_blocks(True)
                 gap_rec = {
                     "t_frac": round(t_frac, 3), "step": step, "toks_M": round(tokens_seen / 1e6, 2),
                     "train_res1_bpb": round(tr_bpb, 5), "val_res1_bpb": round(va_bpb, 5),
@@ -1013,6 +1024,7 @@ def main():
             dist.broadcast_object_list(n_swa_sync, src=0)
         n_broad, n_tail = n_swa_sync
 
+        M.uncompile_blocks()
         model.eval()
         head_fisher = opt.build_head_fisher_precond(prior_alpha=4.0)
 

@@ -234,9 +234,10 @@ def message_attn_res_all(prev_normed_blocks: list, prev_hidden: torch.Tensor, qu
     qf = queries.float().reshape(L_loop * Q_num, D) * (D ** -0.5)
     scores = torch.stack([F.linear(s.float(), qf) for s in states], dim=-1)
     probs = F.softmax(scores, dim=-1)
+    # Group-D ordered in-place FP32 accumulation (sr-55/inkling-message-mix@b83f1eda)
     out = probs[:, :, 0:1] * states[0].float().unsqueeze(1)
     for k in range(1, len(states)):
-        out = out + probs[:, :, k : k + 1] * states[k].float().unsqueeze(1)
+        out.add_(probs[:, :, k : k + 1] * states[k].float().unsqueeze(1))
     return out.to(prev_hidden.dtype).permute(1, 0, 2).reshape(L_loop, Q_num, -1, D)
 
 
@@ -258,7 +259,14 @@ def _msg_gate_fn(
     return (1.0 - fg) * hf + mg * mf
 
 
-_BLOCK_AR = _block_attn_res_impl
+try:
+    from inkling_attnres import block_attn_res as _triton_block_attn_res
+    _HAS_TRITON_AR = True
+except Exception:
+    _triton_block_attn_res = None
+    _HAS_TRITON_AR = False
+
+_BLOCK_AR = _triton_block_attn_res if _HAS_TRITON_AR else _block_attn_res_impl
 _MSG_GATE = _msg_gate_fn
 
 
@@ -360,16 +368,116 @@ _MLP_POST = _mlp_and_sconv
 _SHARED_MLP = _shared_swiglu
 
 
+_COMPILED_CACHE = None
+
+
 def compile_blocks(**kw):
-    """Compile fixed-shape per-sublayer primitives + Block AttnRes (sr-71); outer loops, MoE grouped_mm & Triton attn stay eager."""
+    """Compile fixed-shape per-sublayer primitives; Triton Block AttnRes (sr-71), MoE grouped_mm & Triton attn stay eager."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _SHARED_MLP, _MSG_GATE, _BLOCK_AR, _COMPILED_CACHE
+    _COMPILED_CACHE = (
+        torch.compile(_sliding_attn_pre, **kw),
+        torch.compile(_full_attn_pre, **kw),
+        torch.compile(_attn_out_and_sconv, **kw),
+        torch.compile(_mlp_and_sconv, **kw),
+        torch.compile(_shared_swiglu, **kw),
+        torch.compile(_msg_gate_fn, **kw),
+        _triton_block_attn_res if _HAS_TRITON_AR else torch.compile(_block_attn_res_impl, **kw),
+    )
+    set_compiled_blocks(True)
+
+
+def set_compiled_blocks(enabled: bool):
+    """Zero-cost toggle between cached compiled primitives (fixed-shape train) and eager primitives (variable-len eval)."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _SHARED_MLP, _MSG_GATE, _BLOCK_AR
-    _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
-    _FULL_PRE = torch.compile(_full_attn_pre, **kw)
-    _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
-    _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
-    _SHARED_MLP = torch.compile(_shared_swiglu, **kw)
-    _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
-    _BLOCK_AR = torch.compile(_block_attn_res_impl, **kw)
+    if enabled and _COMPILED_CACHE is not None:
+        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _SHARED_MLP, _MSG_GATE, _BLOCK_AR = _COMPILED_CACHE
+    else:
+        _SLIDE_PRE = _sliding_attn_pre
+        _FULL_PRE = _full_attn_pre
+        _ATTN_POST = _attn_out_and_sconv
+        _MLP_POST = _mlp_and_sconv
+        _SHARED_MLP = _shared_swiglu
+        _MSG_GATE = _msg_gate_fn
+        _BLOCK_AR = _triton_block_attn_res if _HAS_TRITON_AR else _block_attn_res_impl
+
+
+def uncompile_blocks():
+    """Restore eager sublayer primitives before variable-length holdout SWA eval (avoids Dynamo recompiles)."""
+    set_compiled_blocks(False)
+
+
+try:
+    import triton
+    import triton.language as tl
+    _HAS_CAUSAL_TRITON = True
+except Exception:
+    _HAS_CAUSAL_TRITON = False
+
+if _HAS_CAUSAL_TRITON:
+    @triton.jit
+    def _causal_linear_bf16_kernel(
+        X_ptr, W_ptr, Y_ptr,
+        M, N,
+        stride_xm, stride_xk,
+        stride_wn, stride_wk,
+        stride_ym, stride_yn,
+        K: tl.constexpr,
+        BLOCK_M: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        BLOCK_K: tl.constexpr,
+    ):
+        """Fixed-tile zero-split-K BF16 matmul Y[M,N] = X[M,K] @ W[N,K]^T (0.00e+00 bitwise prefix invariance)."""
+        pid_m = tl.program_id(0)
+        pid_n = tl.program_id(1)
+        offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        mask_m = offs_m < M
+        mask_n = offs_n < N
+        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+        for k0 in range(0, K, BLOCK_K):
+            offs_k = k0 + tl.arange(0, BLOCK_K)
+            mask_k = offs_k < K
+            x = tl.load(
+                X_ptr + offs_m[:, None].to(tl.int64) * stride_xm + offs_k[None, :].to(tl.int64) * stride_xk,
+                mask=mask_m[:, None] & mask_k[None, :],
+                other=0.0,
+            )
+            w = tl.load(
+                W_ptr + offs_n[:, None].to(tl.int64) * stride_wn + offs_k[None, :].to(tl.int64) * stride_wk,
+                mask=mask_n[:, None] & mask_k[None, :],
+                other=0.0,
+            )
+            acc = tl.dot(x, tl.trans(w), acc)
+        tl.store(
+            Y_ptr + offs_m[:, None].to(tl.int64) * stride_ym + offs_n[None, :].to(tl.int64) * stride_yn,
+            acc.to(tl.bfloat16),
+            mask=mask_m[:, None] & mask_n[None, :],
+        )
+
+
+def _causal_linear_bf16(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    """Prefix-invariant fixed-tile BF16 linear on CUDA (credit sr-65); exact F.linear fallback on CPU/FP32."""
+    M, K = x.shape
+    N = w.shape[0]
+    if M == 0:
+        return x.new_empty((0, N), dtype=x.dtype)
+    if _HAS_CAUSAL_TRITON and x.is_cuda and x.dtype == torch.bfloat16:
+        xc = x.contiguous()
+        wc = w.to(torch.bfloat16).contiguous()
+        y = torch.empty((M, N), device=xc.device, dtype=torch.bfloat16)
+        BM, BN, BK = 32, 64, 64
+        grid = (triton.cdiv(M, BM), triton.cdiv(N, BN))
+        _causal_linear_bf16_kernel[grid](
+            xc, wc, y,
+            M, N,
+            xc.stride(0), xc.stride(1),
+            wc.stride(0), wc.stride(1),
+            y.stride(0), y.stride(1),
+            K=K, BLOCK_M=BM, BLOCK_N=BN, BLOCK_K=BK,
+            num_warps=4, num_stages=3,
+        )
+        return y
+    return F.linear(x, w.to(x.dtype))
 
 
 class _ContigGradFn(torch.autograd.Function):
@@ -534,7 +642,7 @@ class PassConditionedCoreMoE(nn.Module):
 
             y_routed = _UnpermuteCombineFn.apply(o_sorted, w_top, perm, inv_perm)
         else:
-            # Eval path: exact token-wise per-expert F.linear (strict bit-exact causality & statelessness!)
+            # Eval path: prefix-invariant fixed-tile Triton BF16 linear on CUDA (0.00e+00 bitwise causal_check!)
             y_routed = torch.zeros((N, D), dtype=torch.float32, device=h.device)
             wg_e = self.expert_gate.to(dt)
             wu_e = self.expert_up.to(dt)
@@ -545,10 +653,10 @@ class PassConditionedCoreMoE(nn.Module):
                 if tok_i.numel() == 0:
                     continue
                 xe = h[tok_i]
-                ge = F.linear(xe, wg_e[e]).float()
-                ue = F.linear(xe, wu_e[e]).float()
+                ge = _causal_linear_bf16(xe, wg_e[e]).float()
+                ue = _causal_linear_bf16(xe, wu_e[e]).float()
                 ae = (softcap(ge, self.gate_cap) * torch.sigmoid(ge) * softcap(ue, self.up_cap)).to(dt)
-                oe = F.linear(ae, wd_e[e]).float() * w_top[tok_i, slot_i].unsqueeze(-1)
+                oe = _causal_linear_bf16(ae, wd_e[e]).float() * w_top[tok_i, slot_i].unsqueeze(-1)
                 y_routed.index_add_(0, tok_i, oe)
 
         return (y_shared + y_routed).to(dt)

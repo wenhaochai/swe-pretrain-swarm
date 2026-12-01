@@ -63,5 +63,17 @@
   "setup": "unlimited",
   "sm90_triton_cubin": "6/6 STACK:0 (fwd/dq 64x64 nw=8, dkv rolled-GQA 32x64 nw=8: STACK 2048B->0B, smem 67.6KB->28.9KB, credit sr-59 #2270370)",
   "status": "staged_ready_for_gpu",
-  "test_time_adaptation": false
+  "test_time_adaptation": false,
+  "tarball_sha256": "fa905e9e60d222d69bfb05b95055d8a79246ed7d7dfd6a8988c30d7fd4beb364",
+  "group_d_modules": [
+    "sr-72/d-inkling-attn@46e506c8 (Step-0 H100 live equivalence+speed autotune vs 6/6 STACK:0 zero-spill stock Triton)",
+    "sr-71/d-inkling-attnres@9ec3e13f (fused deterministic Triton Block AttnRes, 6/6 sm_90 CUBINs STACK<=16B)",
+    "sr-55/inkling-message-mix@b83f1eda (ordered in-place FP32 accumulation in message_attn_res_all)",
+    "sr-56/inkling-group-writeback@cd6bb785 (torch._foreach_copy_ in InklingMuonH.step)",
+    "sr-56/inkling-nesterov-temp@b66ef409 (in-place Nesterov scaled-momentum reuse)",
+    "sr-53/inkling-adamh-buffer@c7a3abde (private-buffer in-place _adamh)",
+    "sr-53/inkling-score-head@050bb12 (BF16 single-pass M.logits)",
+    "sr-59 #2270370 (6/6 STACK:0 zero-spill sm_90 stock _InklingTritonAttn fallback)",
+    "sr-65/exp05-inkling2-fgmoe-16e4k-6h@b99ff943 (_causal_linear_bf16 fixed-tile zero-split-K MoE eval, REG:55 STACK:0, 0.00e+00 prefix diff + uncompile_blocks before variable-length eval)"
+  ]
 }

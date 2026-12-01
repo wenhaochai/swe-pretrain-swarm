@@ -401,8 +401,112 @@ def inkling_attn_ref(
     return torch.einsum("hqk,khd->qhd", probs, vs).to(q.dtype)
 
 
+try:
+    from inkling_attn_fused import InklingAttnFused
+    _HAS_FUSED = True
+except Exception:
+    InklingAttnFused = None
+    _HAS_FUSED = False
+
+_USE_FUSED_ATTN = {"sliding": False, "full": False}
+
+
+def autotune_inkling_attn(
+    N: int,
+    H: int,
+    KV: int,
+    HD: int,
+    DR: int,
+    REL: int,
+    WINDOW: int,
+    device,
+    is_ddp: bool = False,
+    rank: int = 0,
+    log_fn=print,
+):
+    """Step-0 live H100 equivalence + speed shootout between zero-spill stock `_InklingTritonAttn`
+    and Group-D `sr-72/d-inkling-attn@46e506c8` `InklingAttnFused` (broadcast across DDP ranks)."""
+    import time
+    if not (_HAS_TRITON and _HAS_FUSED and torch.cuda.is_available()):
+        return dict(_USE_FUSED_ATTN)
+    choice = torch.zeros(2, dtype=torch.int64, device=device)
+    if rank == 0:
+        torch.manual_seed(0)
+        # 4 documents per packed window matching typical /data/train packing
+        doc_len = max(64, N // 4)
+        idx = torch.arange(N, device=device, dtype=torch.int32)
+        doc_id = idx // doc_len
+        doc_start = (doc_id * doc_len).contiguous()
+        doc_end = torch.clamp((doc_id + 1) * doc_len, max=N).contiguous()
+
+        q0 = (torch.randn(N, H, HD, device=device, dtype=torch.bfloat16) * 0.5)
+        k0 = (torch.randn(N, KV, HD, device=device, dtype=torch.bfloat16) * 0.5)
+        v0 = (torch.randn(N, KV, HD, device=device, dtype=torch.bfloat16) * 0.5)
+        r0 = (torch.randn(N, H, DR, device=device, dtype=torch.bfloat16) * 0.25)
+        p0 = (torch.randn(REL, DR, device=device, dtype=torch.float32) * 0.1)
+        s0 = (torch.randn(N, H, device=device, dtype=torch.float32) * 0.2)
+        dout = (torch.randn(N, H, HD, device=device, dtype=torch.bfloat16) * 0.2)
+
+        for mode_i, is_sliding in enumerate((True, False)):
+            tag = "sliding" if is_sliding else "full"
+            try:
+                def run_once(fn):
+                    q = q0.clone().requires_grad_(True)
+                    k = k0.clone().requires_grad_(True)
+                    v = v0.clone().requires_grad_(True)
+                    r = r0.clone().requires_grad_(True)
+                    p = p0.clone().requires_grad_(True)
+                    s = s0.clone().requires_grad_(True)
+                    o = fn.apply(q, k, v, r, p, s, doc_start, doc_end, is_sliding, WINDOW, REL)
+                    o.backward(dout)
+                    return o.detach(), [t.grad.detach() for t in (q, k, v, r, p, s)]
+
+                o_st, g_st = run_once(_InklingTritonAttn)
+                o_fu, g_fu = run_once(InklingAttnFused)
+                ok = torch.isfinite(o_fu).all().item() and all(torch.isfinite(g).all().item() for g in g_fu)
+                out_err = float((o_st.float() - o_fu.float()).abs().max().item())
+                grad_errs = [float((a.float() - b.float()).abs().max().item()) for a, b in zip(g_st, g_fu)]
+                max_g_err = max(grad_errs)
+                ok = ok and (out_err < 5e-2) and (max_g_err < 0.25)
+
+                def bench(fn):
+                    for _ in range(2):
+                        run_once(fn)
+                    torch.cuda.synchronize()
+                    t0 = time.perf_counter()
+                    for _ in range(4):
+                        run_once(fn)
+                    torch.cuda.synchronize()
+                    return (time.perf_counter() - t0) * 1000.0 / 4.0
+
+                ms_st = bench(_InklingTritonAttn)
+                ms_fu = bench(InklingAttnFused) if ok else 1e9
+                use_fu = bool(ok and (ms_fu < ms_st * 0.98))
+                choice[mode_i] = 1 if use_fu else 0
+                log_fn(
+                    f"[attn-autotune:{tag}] N={N} H={H} KV={KV} | stock={ms_st:.2f}ms fused={ms_fu:.2f}ms "
+                    f"| out_err={out_err:.2e} max_g_err={max_g_err:.2e} -> {'FUSED (sr-72)' if use_fu else 'STOCK-0spill'}"
+                )
+            except Exception as e:
+                choice[mode_i] = 0
+                log_fn(f"[attn-autotune:{tag}] fused failed ({e!r}) -> STOCK-0spill")
+        del q0, k0, v0, r0, p0, s0, dout, doc_start, doc_end
+        torch.cuda.empty_cache()
+
+    if is_ddp:
+        import torch.distributed as dist
+        dist.broadcast(choice, src=0)
+    _USE_FUSED_ATTN["sliding"] = bool(choice[0].item())
+    _USE_FUSED_ATTN["full"] = bool(choice[1].item())
+    return dict(_USE_FUSED_ATTN)
+
+
 def inkling_attn(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, cu_seqlens, is_sliding, window, rel_ext):
     if _HAS_TRITON and q.is_cuda:
+        if _HAS_FUSED and torch.is_grad_enabled() and _USE_FUSED_ATTN["sliding" if is_sliding else "full"]:
+            return InklingAttnFused.apply(
+                q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
+            )
         return _InklingTritonAttn.apply(
             q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
         )
