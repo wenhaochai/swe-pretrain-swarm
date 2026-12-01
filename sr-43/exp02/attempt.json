@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "c778f80c1f4535cb87deff39cce2588f6d502221b755e7c88b035c5b0f67e828",
+  "dev_bpb": 0.165109611978457,
+  "dev_bpb_all_scored": 0.166412981354394,
+  "dev_bpb_tool_call": 0.147528331076056,
+  "dev_bpb_reply": 0.303899607622256,
+  "total_seconds": 864.12,
+  "train_wall_seconds": 764.58,
+  "score_seconds": 99.54,
+  "notes": "Job 1 (seed 0): 226.60M Hybrid Copy-GAU+SwiGLU (same 600s trunk as sr-43/exp01) + Full-Trunk Chunked TTA sweep + Pair-HMM Copy-PPM*. Pair-HMM Copy-PPM* alone improved dev_bpb_tool_args by -0.00118 (0.16629 -> 0.16511, +19.6s score, causal_max_diff=4.77e-7, roundtrip=True). All 5 Full-Trunk TTA candidates with rel_lr in [0.003, 0.016] overshot and auto-safeguarded to static; quadratic fit L(eta)=0.18439 - 0.74*eta + 599*eta^2 shows downhill gradient with eta*~0.0006 (5x smaller than tested). Literature: #091ac20 (Krause 2017/2019, Grave 2016, Merity 2016, DIGEST_01 §1, §6)."
+}
