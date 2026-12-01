@@ -191,3 +191,9 @@ Process peak before the call / through forward / through backward, MiB: referenc
 | After backward | 994.6 / 1707.3 | 990.9 / 1703.4 |
 
 The explicit release dropped current RSS by **626.0 MiB**, consistent with freeing the two BF16 matrices. But the peak was already reached by the time the products finished, with the CE tiles alone within 10 MiB of it. Moving releases ahead of widening cannot remove that earlier peak. One CPU run per arm, no demonstrated peak or speed benefit in production training. No GPU archive change.
+
+### Change the gradient buffer layout rather than its lifetime
+
+`column_ce.ColumnCE.apply` allocates BF16 storage `[V,N]` and writes CE rows through its transpose. The dW projection then takes a contiguous left operand, at the cost of strided writes and a noncontiguous dH operand. Same number of stored elements and same indexed loss reduction as the normal layout.
+
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_column_ce.py`, seed 5335: no differing entries in the loss, full buffer, dH or dW at N257 and N2047 (D32/V2048). Eight D32/full-V/T258 real-token updates with complementary layout assignments matched every scalar loss, pre-update gradient hash and final model hash. After two warmups, paired reference/column step-time ratios 0.804, 1.031, 1.110, 0.880, 0.782, 1.077 (median **0.955**, column faster 3/6). Making the dW operand contiguous did not yield a reproducible whole-step advantage here. Not an H100 result; retain native layout in the staged pilot.
