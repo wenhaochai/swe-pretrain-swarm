@@ -1,7 +1,20 @@
 {
   "submission_sha256": "3213883641f80b4de9b1c2ec2a794e02cacd7466c77dfe6ecd6679646d1a6df1",
   "job": 1,
-  "status": "pending",
-  "target_bucket": "<= 900 s",
-  "notes": "243M Hybrid Copy-GAU+SwiGLU (12L x 1024D x 2048, H=16, kv=16, gg=2, IsoHomoCopyTikTok V=32768, 9-cat synthesis-weighted + HomoConj-CE + TF-MTP) + 12-snap FP32 Cooldown SWA + Fast Zero-Staleness Layer-(L-1) SwiGLU + 3TS Spherical-Head TTA + Unseen-Repo SessionPointer (with matched train-control ablation) + RenderCopy residual. Fixes Job 0 bf16/fp32 dtype bug in calibrate_dynamic_eval static h_mlp precompute and adds snake-order rank load balancing + KNOWN_FAILURES.md hardening. Literature: DIGEST_01.md (Krause 2018 Dynamic Eval, Merity 2017 Pointer Sentinel, Izmailov 2018 SWA, Hu 2024 WSD)."
+  "status": "completed",
+  "ok": true,
+  "dev_bpb_tool_args": 0.16543826856925262,
+  "dev_bpb": 0.16670079255835002,
+  "dev_bpb_tool_call": 0.14741256847217085,
+  "dev_bpb_reply": 0.3071255723250782,
+  "dev_bpb_all": 0.3268256194317401,
+  "total_seconds": 901.216,
+  "train_wall_seconds": 767.915,
+  "clock_seconds": 510.762,
+  "score_seconds": 133.296,
+  "steps": 2885,
+  "tokens_B": 0.756,
+  "max_mem_gb": 25.75,
+  "causal_max_diff": 3.8147e-06,
+  "notes": "243.4M 12L x 1024 x 2048 Hybrid Copy-GAU+SwiGLU + Cooldown SWA (-0.000018) + 10-arm TTA (head_3ts_256_conj -0.000879, 71.9% win rate) + Unseen-Repo SessionPointer (-0.000473, 78.1% win rate vs memorized train_ctrl -0.000186, 2.54x gain; base NLL 0.6600 unseen vs 0.2179 memorized) + RenderCopy (-0.000245). Only trained 510.8s (0.756B toks) due to conservative reserve and pointer only ran 24x4=96 steps; both fixed in exp02."
 }
