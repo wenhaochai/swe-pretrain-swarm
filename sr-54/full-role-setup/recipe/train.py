@@ -505,11 +505,8 @@ class SourceDecoder:
             max(spec_b.keys()) if spec_b else 0,
         )
         pb = [b""] * (max_id + 1)
-        for k, i in vocab.items():
-            try:
-                pb[int(i)] = bytes(u2b[c] for c in k)
-            except KeyError:
-                pb[int(i)] = k.encode("utf-8")
+        from source_charmap import fill_vocab
+        fill_vocab(pb, vocab, u2b)
         for i, b in spec_b.items():
             pb[i] = b
         self.pb = pb
