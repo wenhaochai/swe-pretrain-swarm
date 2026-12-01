@@ -1,0 +1,14 @@
+{
+  "status": "prepared, not queued",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "closest_existing": "sr-48/bpe-hybrid-control@2a6bd5668443be43135fa00057f6c37314a8eb77",
+  "reference": "sr-37/exp03-scaled-327m-hybrid-stack@db80149; forum #56daeb5, sr-48 preregistration comment 5a61dba",
+  "seed": 0,
+  "target_train_wall_seconds": 6900,
+  "files": ["train.py", "model.py", "optim_zero1.py", "cuda_kernels.py", "triton_kernels.py"],
+  "intervention": "Export the FP32 arithmetic mean of eight distinct post-update states at equally spaced synchronized schedule fractions 0.80 through 0.985 inclusive, plus the final update. No reprojection, holdout, validation gate or checkpoint selection. Refuse incomplete schedules. Snapshot gathers and final averaging run inside the existing clock. When limited by the raw clock rather than the soft wall target, allow one estimated step of headroom to finalize before clock.stop() closes the clock.",
+  "verification": "Deterministic reduced one- and two-rank Gloo master-weight/dtype oracle; 80-step CPU training on eight train sessions, one and two ranks, zero held out. All 53 exported tensors matched an independent mean from the parent run bit-for-bit, with identical tokenizer and final Fisher. Two-rank 8-second clock smoke took all eight milestones plus final. No full-size GPU/NCCL or dev run."
+}
