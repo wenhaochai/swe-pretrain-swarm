@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "7206d775fa181a05e9a7b4d932983f981719fe7a897350044e9024a7c7ee122a",
+  "dev_bpb": null,
+  "notes": "[B][60m] Single-axis Token-Balanced Per-Epoch Jittered Windowing (one_win_per_sess=0, window_jitter=1, jitter_overlap=4096, tier_a_frac=1.0, res0_rel=1.0, dup_rel=1.0, repo_alpha=0.20, phase2_frac=1.0) on sr-37/exp03@db80149a 327M static trunk (zero TTA/pointer/copy_mixer, 3600s budget, SWA k=8, matched seen_short/seen_long/unseen_val gap curve). Claim #ada4966."
+}
