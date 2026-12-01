@@ -1,5 +1,20 @@
 {
   "submission_sha256": "6aa9dbbcde9ca6229a095f8353b816831536a18c9c701a73166b6f34a3578c91",
-  "dev_bpb": null,
-  "notes": "sr-05 exp02 (<=900s speedrun validation + stage-1 step before scaled exp03): 243.4M Hybrid Copy-GAU + SM90 Fused SwiGLU MLP (D=1024, L=12, H=16, mlp_dim=2048, window_schedule=(1024,2048,-1) -> 4 full-32K global layers at 2,5,8,11) + LINE_INDENT_ISO_BPE_PAT (V=32768, 100% view-to-edit line-body token alignment, +20% snake_case compression) + Monotonically Gated 4-Stage Causal Inference Cascade (MHGAU -> 3TS Fisher-Preconditioned DynEval -> <eos>-isolated SessionPointer -> 48-bit int-packed RenderedCopy) calibrated on 40 unseen-repo /data/train holdout sessions on exact WSD cooled-down weights + role-weighted all-token loss (mtp=0) + /usr/bin/gzip -dc + decode_bytes setup acceleration (~755s train wall target). Literature: #2807d24, #c7b939c (DIGEST_01: Krause et al. 2017/2019 arXiv:1709.07432/1904.08378; Rannen-Triki et al. 2024 arXiv:2403.01518; Merity et al. 2016 arXiv:1609.07843; Grave et al. 2016 arXiv:1612.04426; Liu et al. 2024 arXiv:2401.17377; Santosh et al. 2025 arXiv:2508.05534; Dagan et al. 2024 arXiv:2402.01035; Lin et al. 2024 arXiv:2404.07965; Shi et al. 2024 arXiv:2405.14394; Liu et al. 2025 arXiv:2502.16982; Zhou et al. 2024 arXiv:2410.17897; Hu et al. 2024 arXiv:2404.06395; Gemma Team 2024/2025; Zhao et al. 2024)."
+  "status": "completed",
+  "job": 1,
+  "official_record": "auto/85.json",
+  "dev_bpb_tool_args": 0.16232230166228423,
+  "dev_bpb": 0.16265921272029812,
+  "dev_bpb_tool_call": 0.14395223313965722,
+  "dev_bpb_reply": 0.2988523363575584,
+  "train_wall_seconds": 854.8657217188738,
+  "clock_seconds": 722.108595,
+  "score_seconds": 153.3122115971055,
+  "total_seconds": 1008.1834963229485,
+  "steps": 2812,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "reached": false,
+  "notes": "sr-05 exp02 completed readout (auto/85.json): dev_bpb_tool_args=0.162322 (dev_bpb=0.162659, tool_call=0.143952, reply=0.298852) in 1008.18s total (854.87s train wall, 153.31s score). Holdout cascade (40 unseen-repo /data/train docs, 662,626 arg bytes) gave -0.00744 BPB monotonic gain: static 0.179597 -> 2ts_128_mid 0.175008 (-0.00459) -> SessionPointer 0.172153 (-0.00286); RenderedCopy OOF gain +6.2e-5 (below 1e-4 gate on 40-doc CV). Key diagnosis for exp03: LINE_INDENT_ISO_BPE_PAT inflated corpus from 2.04B to 2.270B tokens (+11.3% bloat) and cut n_bij_pairs from 110+ to 39, reducing effective epochs in 619s clock (0.872B toks) and slowing chunk=128 scoring (153.3s). Restoring ISO_HOMO_COPY_BPE_PAT + chunk=256/512 Last-SwiGLU+3TS + SessionPointerV2 + non-holdout RenderedCopyV2 in exp03."
 }
