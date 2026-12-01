@@ -1,0 +1,60 @@
+--- a/train.py
++++ b/train.py
+@@ -109,13 +109,17 @@
+             uniq = torch.from_numpy(np.unique(np.concatenate(allw)))   # rows of the embedding with a gradient this step
+             t = torch.from_numpy(ids)
+             cu, mx = M.doc_boundaries(t)
+-            self.q.put((t.flatten().pin_memory(), cu.pin_memory(), mx, uniq.pin_memory()))
++            payload = torch.empty(t.numel() + 1, dtype=t.dtype, pin_memory=True)
++            payload[:-1].copy_(t.flatten())
++            payload[-1:].copy_(payload[:1])
++            self.q.put((payload, cu.pin_memory(), mx, uniq.pin_memory()))
+             s += 1
+ 
+     def next(self, device):
+         ids, cu, mx, uniq = self.q.get()
+         self.uniq = uniq.to(device, non_blocking=True)
+-        return ids.to(device, non_blocking=True), cu.to(device, non_blocking=True), mx
++        payload = ids.to(device, non_blocking=True)
++        return payload[:-1], payload[1:], cu.to(device, non_blocking=True), mx
+ 
+ 
+ # --------------------------------------------------------------------------------------------- loss (chunked CE)
+@@ -422,9 +426,8 @@
+     w_mask[:, -1] = 0
+     w_mask = w_mask.flatten()
+ 
+-    def fwd_bwd(ids, cu, mx):
++    def fwd_bwd(ids, tgt, cu, mx):
+         h = model.hidden(ids, cu, T)
+-        tgt = torch.roll(ids, -1)   # the last position of each window is masked, so the roll's wrap is unused
+         loss = ChunkedCE.apply(h, model.lm_head.weight, tgt, w_mask, args.ce_chunk, gW)
+         works["head"].append(dist.all_reduce(gW, op=dist.ReduceOp.AVG, async_op=True))
+         loss.backward()
+@@ -435,8 +438,8 @@
+     t_c = time.time()
+     init_model = {k: v.clone() for k, v in model.state_dict().items()}
+     for _ in range(2):
+-        ids, cu, mx = loader.next(device)
+-        fwd_bwd(ids, cu, mx)
++        ids, tgt, cu, mx = loader.next(device)
++        fwd_bwd(ids, tgt, cu, mx)
+         opt.step(0.0, 0.0, wait)
+     torch.cuda.synchronize()
+     model.load_state_dict(init_model)
+@@ -534,13 +537,13 @@
+                 print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=45, max_name_column_width=90), flush=True)
+                 prof.export_chrome_trace(os.path.join(args.out, "trace.json"))
+             break
+-        ids, cu, mx = loader.next(device)
++        ids, tgt, cu, mx = loader.next(device)
+         clock.start()
+         t_eff = step
+         if args.time_schedule:
+             t_eff = max(step, args.steps * clock.total() / budget)
+         f = lr_factor(t_eff, args.steps)
+-        loss = fwd_bwd(ids, cu, mx)
++        loss = fwd_bwd(ids, tgt, cu, mx)
+         st = opt.step(peak_lr * f, peak_alr * f, wait)
+         for p in model.parameters():
+             p.grad = None
