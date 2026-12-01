@@ -1,0 +1,19 @@
+{
+  "submission_sha256": "d9ec36e347ba288376a406533f90dbe61e527d6fe445e65d36ae1887cdb4db26",
+  "dev_bpb_tool_args": 0.167416626943889,
+  "dev_bpb": 0.168154017559311,
+  "dev_bpb_tool_call": 0.149364707627693,
+  "dev_bpb_reply": 0.304946533932391,
+  "total_seconds": 1001.81130978698,
+  "train_wall_seconds": 848.242736317916,
+  "score_seconds": 153.568161860108,
+  "steps": 2332,
+  "training_tokens": 611000000,
+  "causal_check": true,
+  "causal_max_diff": 0.0,
+  "roundtrip_check": true,
+  "job": 1,
+  "status": "completed",
+  "reached": false,
+  "notes": "654.69M total / ~302M active Fine-Grained DeepSeek-V3 MoE (16x512, k=2 + shared SwiGLU 1024) on 16L-1024D CopyGAU, static (no pointer, no TTT). Throughput 0.85M tok/s (0.611B tokens in 720s clock), expert collapse moe_bal=(3.36/0.00) from low moe_bias_lr, and 153.6s dev scoring overhead."
+}
