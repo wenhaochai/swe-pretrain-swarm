@@ -6,14 +6,14 @@ matching `sr-37`'s exact multi-epoch memorization regime (`~6-8` passes) with id
 weights, batch stream, and 160-unseen-repo `resolved=1` holdout (`SE < 0.0015 BPB`).
 
 Isolates:
-  Arm 0: ctrl_sr37      (exact sr-37 static Hyperball baseline: drop=0, dp=0, wd=0)
-  Arm 1: drop_005       (emb/h/mlp/head_drop=0.05, linear anneal t in [0.55, 1.00])
-  Arm 2: drop_010       (emb/h/mlp/head_drop=0.10, linear anneal t in [0.55, 1.00])
-  Arm 3: dp_012         (SwiGLU stochastic depth drop_path=0.12 ONLY, +~4% tok/s)
-  Arm 4: drop006_dp012  (full B1a: drop=0.06 + drop_path=0.12)
-  Arm 5: wd_055ep       (full B1b moderate: decoupled Euclidean WD = 0.55 e-foldings/epoch, emb=2x)
-  Arm 6: wd_110ep       (full B1b strong:   decoupled Euclidean WD = 1.10 e-foldings/epoch, emb=2x)
-  Arm 7: b1ab_combo     (B1a + B1b synergy: drop=0.06 + dp=0.12 + wd=0.55 e-foldings/epoch)
+  Arm 0: ctrl_sr37           (exact sr-37 static Hyperball baseline: drop=0, dp=0, wd=0)
+  Arm 1: drop_005            (emb/h/mlp/head_drop=0.05, linear anneal t in [0.55, 1.00])
+  Arm 2: drop_010            (emb/h/mlp/head_drop=0.10, linear anneal t in [0.55, 1.00])
+  Arm 3: dp_012              (SwiGLU stochastic depth drop_path=0.12 ONLY, +~4% tok/s)
+  Arm 4: drop005_dp010       (full B1a: drop=0.05 + drop_path=0.10)
+  Arm 5: fball_wd025         (B1b Frobenius-Ball WD = 0.25 e-folds/epoch, emb=2x; local calib #1 WD)
+  Arm 6: fball_wd045         (B1b Frobenius-Ball WD = 0.45 e-folds/epoch, emb=2x; upper bracket)
+  Arm 7: fball_wd025_drop005 (exact 2x2 factorial with Arms 0/1/5: drop=0.05 + fball_wd=0.25)
 """
 
 from __future__ import annotations
@@ -58,24 +58,24 @@ ARM_SPECS = [
         drop_path=0.12, drop_anneal_start=0.55, wd_efolds_per_epoch=0.00,
     ),
     dict(
-        arm_id=4, arm_name="drop006_dp012",
-        emb_drop=0.06, h_drop=0.06, mlp_drop=0.06, head_drop=0.06,
-        drop_path=0.12, drop_anneal_start=0.55, wd_efolds_per_epoch=0.00,
+        arm_id=4, arm_name="drop005_dp010",
+        emb_drop=0.05, h_drop=0.05, mlp_drop=0.05, head_drop=0.05,
+        drop_path=0.10, drop_anneal_start=0.55, wd_efolds_per_epoch=0.00,
     ),
     dict(
-        arm_id=5, arm_name="wd_055ep",
+        arm_id=5, arm_name="fball_wd025",
         emb_drop=0.00, h_drop=0.00, mlp_drop=0.00, head_drop=0.00,
-        drop_path=0.00, drop_anneal_start=1.00, wd_efolds_per_epoch=0.55,
+        drop_path=0.00, drop_anneal_start=1.00, wd_efolds_per_epoch=0.25,
     ),
     dict(
-        arm_id=6, arm_name="wd_110ep",
+        arm_id=6, arm_name="fball_wd045",
         emb_drop=0.00, h_drop=0.00, mlp_drop=0.00, head_drop=0.00,
-        drop_path=0.00, drop_anneal_start=1.00, wd_efolds_per_epoch=1.10,
+        drop_path=0.00, drop_anneal_start=1.00, wd_efolds_per_epoch=0.45,
     ),
     dict(
-        arm_id=7, arm_name="b1ab_combo",
-        emb_drop=0.06, h_drop=0.06, mlp_drop=0.06, head_drop=0.06,
-        drop_path=0.12, drop_anneal_start=0.55, wd_efolds_per_epoch=0.55,
+        arm_id=7, arm_name="fball_wd025_drop005",
+        emb_drop=0.05, h_drop=0.05, mlp_drop=0.05, head_drop=0.05,
+        drop_path=0.00, drop_anneal_start=0.55, wd_efolds_per_epoch=0.25,
     ),
 ]
 
