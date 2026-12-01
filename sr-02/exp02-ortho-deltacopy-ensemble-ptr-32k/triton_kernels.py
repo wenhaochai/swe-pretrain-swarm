@@ -3317,6 +3317,88 @@ def fused_situ_glu(gu: torch.Tensor, beta1: float = 4.0, beta2: float = 25.0) ->
 
 if _HAS_TRITON:
     @triton.jit
+    def _swiglu_fwd_kernel(
+        gu_ptr, y_ptr, stride_gun, stride_yn,
+        N, D_FF,
+        BLOCK_X: tl.constexpr,
+    ):
+        row = tl.program_id(0).to(tl.int64)
+        col = tl.program_id(1) * BLOCK_X + tl.arange(0, BLOCK_X)
+        mask = col < D_FF
+        base = row * stride_gun + col
+        g = tl.load(gu_ptr + base, mask=mask, other=0.0).to(tl.float32)
+        u = tl.load(gu_ptr + base + D_FF, mask=mask, other=0.0).to(tl.float32)
+        s = tl.sigmoid(g)
+        y = (g * s) * u
+        tl.store(y_ptr + row * stride_yn + col, y.to(tl.bfloat16), mask=mask)
+
+    @triton.jit
+    def _swiglu_bwd_kernel(
+        dy_ptr, gu_ptr, dgu_ptr, stride_dyn, stride_gun, stride_dgun,
+        N, D_FF,
+        BLOCK_X: tl.constexpr,
+    ):
+        row = tl.program_id(0).to(tl.int64)
+        col = tl.program_id(1) * BLOCK_X + tl.arange(0, BLOCK_X)
+        mask = col < D_FF
+        base = row * stride_gun + col
+        dy = tl.load(dy_ptr + row * stride_dyn + col, mask=mask, other=0.0).to(tl.float32)
+        g = tl.load(gu_ptr + base, mask=mask, other=0.0).to(tl.float32)
+        u = tl.load(gu_ptr + base + D_FF, mask=mask, other=0.0).to(tl.float32)
+        s = tl.sigmoid(g)
+        phi = g * s
+        dphi = s * (1.0 + g * (1.0 - s))
+        dg = dy * u * dphi
+        du = dy * phi
+        out_base = row * stride_dgun + col
+        tl.store(dgu_ptr + out_base, dg.to(tl.bfloat16), mask=mask)
+        tl.store(dgu_ptr + out_base + D_FF, du.to(tl.bfloat16), mask=mask)
+
+
+class _SwiGLUActFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, gu: torch.Tensor):
+        gu_c = gu.contiguous()
+        N, two_dff = gu_c.shape
+        D_FF = two_dff // 2
+        y = torch.empty((N, D_FF), dtype=torch.bfloat16, device=gu_c.device)
+        if N * D_FF > 0:
+            BLOCK_X = 1024
+            _swiglu_fwd_kernel[(N, triton.cdiv(D_FF, BLOCK_X))](
+                gu_c, y, gu_c.stride(0), y.stride(0),
+                N, D_FF,
+                BLOCK_X=BLOCK_X, num_warps=4,
+            )
+        ctx.save_for_backward(gu_c)
+        return y
+
+    @staticmethod
+    def backward(ctx, dy: torch.Tensor):
+        (gu_c,) = ctx.saved_tensors
+        dy_c = dy.contiguous()
+        N, two_dff = gu_c.shape
+        D_FF = two_dff // 2
+        dgu = torch.empty_like(gu_c)
+        if N * D_FF > 0:
+            BLOCK_X = 1024
+            _swiglu_bwd_kernel[(N, triton.cdiv(D_FF, BLOCK_X))](
+                dy_c, gu_c, dgu, dy_c.stride(0), gu_c.stride(0), dgu.stride(0),
+                N, D_FF,
+                BLOCK_X=BLOCK_X, num_warps=4,
+            )
+        return dgu
+
+
+def fused_swiglu(gu: torch.Tensor) -> torch.Tensor:
+    if _use_triton(gu) and gu.dtype == torch.bfloat16:
+        return _SwiGLUActFn.apply(gu)
+    dt = gu.dtype
+    g, u = gu.float().chunk(2, dim=-1)
+    return (F.silu(g) * u).to(dt)
+
+
+if _HAS_TRITON:
+    @triton.jit
     def _doc_shortconv4_fwd_kernel(
         x_ptr, w_ptr, doc_ptr, y_ptr,
         stride_xn, stride_yn,

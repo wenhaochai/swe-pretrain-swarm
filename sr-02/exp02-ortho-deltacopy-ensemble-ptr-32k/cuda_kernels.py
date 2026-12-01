@@ -287,7 +287,11 @@ class DenseBF16CEWorkspace:
         self.world = max(1, int(world))
         self.head_per_rank = (self.vocab + self.world - 1) // self.world
         self.vocab_pad = self.head_per_rank * self.world
-        act_dt = torch.bfloat16 if device.type == "cuda" else torch.float32
+        act_dt = (
+            torch.bfloat16
+            if (device.type == "cuda" or os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1")
+            else torch.float32
+        )
         self.buf_bf16 = torch.empty((chunk, vocab), dtype=act_dt, device=device)
         self.w_losses = torch.empty((chunk,), dtype=torch.float32, device=device)
         self.ta_losses = torch.empty((chunk,), dtype=torch.float32, device=device)

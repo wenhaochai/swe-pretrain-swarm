@@ -98,20 +98,22 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,-1,-1")
-    ap.add_argument("--m1_window_schedule", type=str, default="1024,2048,4096,-1")
+    ap.add_argument("--window_schedule", type=str, default="512,1536,4096,-1")
+    ap.add_argument("--m1_window_schedule", type=str, default="1024,2048,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--m1_rope_theta", type=float, default=500000.0)
     ap.add_argument("--layers", type=int, default=16)
+    ap.add_argument("--m1_layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--d_ff", type=int, default=3072)
+    ap.add_argument("--m1_d_ff", type=int, default=2048)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--rope_dim", type=int, default=32)
     ap.add_argument("--res_block", type=int, default=2)
-    ap.add_argument("--use_attn_res", type=int, default=1)
+    ap.add_argument("--use_attn_res", type=int, default=0)
     ap.add_argument("--bos_align", type=int, default=1)
     ap.add_argument("--unet_skips", type=int, default=1)
     ap.add_argument("--global_shift_nope", type=int, default=1)
@@ -129,9 +131,9 @@ def parse():
     ap.add_argument("--ctw0_bias_init", type=float, default=-2.0)
     ap.add_argument("--holo_gammas", type=str, default="0.35,0.65,0.82")
     ap.add_argument("--atom_init", type=float, default=0.25)
-    # 3-Stage Constant-32K-Tok/GPU Progressive Context + Clock-WSD + MomCooldown
+    # 3-Stage Critical-Batch Progressive Context + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
-    ap.add_argument("--stage1_end", type=float, default=0.25)
+    ap.add_argument("--stage1_end", type=float, default=0.18)
     ap.add_argument("--stage2_end", type=float, default=0.58)
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.78)
@@ -178,7 +180,7 @@ def parse():
     ap.add_argument("--ensemble_mode", type=int, default=2)
     ap.add_argument("--synth_prior", type=int, default=1)
     ap.add_argument("--use_surface_emb", type=int, default=1)
-    ap.add_argument("--ffn_dropout", type=float, default=0.03)
+    ap.add_argument("--ffn_dropout", type=float, default=0.0)
     ap.add_argument("--use_swa", type=int, default=1)
     ap.add_argument("--swa_start", type=float, default=0.92)
     ap.add_argument("--swa_every", type=int, default=8)
@@ -191,13 +193,17 @@ def parse():
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--dyn_eval", type=int, default=1)
     ap.add_argument("--dyn_holdout_docs", type=int, default=40)
-    ap.add_argument("--dyn_chunk", type=int, default=128)
+    ap.add_argument("--dyn_chunk", type=int, default=256)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
-    ap.add_argument("--target_train_wall", type=float, default=8220.0)
+    ap.add_argument("--target_train_wall", type=float, default=8380.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()
+    if args.layers < 16 and args.m1_layers == 24:
+        args.m1_layers = args.layers
+    if args.d_ff < 1024 and args.m1_d_ff == 2048:
+        args.m1_d_ff = args.d_ff
     args.seed = int(args.seed) + int(args.seed_offset)
     return args
 
@@ -2607,17 +2613,17 @@ def calibrate_ensemble_and_dyneval(
                 "cal_s": round(time.perf_counter() - t0, 2),
             }
 
-        # Step 2: Post-Pointer + Post-RenderCopy Per-Trunk 3TS DynEval Calibration (clean gentle/mid grid, zero dead-end tilt)
+        # Step 2: Post-Pointer + Post-RenderCopy Per-Trunk 2TS/3TS DynEval Calibration (`chunk=256/512`, zero dead-end tilt)
         candidates = [
             static_cfg,
-            {"name": "2ts_128_gentle", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.0, "eta_fast": 0.18, "eta_slow": 0.06, "dec_fast": 0.075, "dec_slow": 0.005, "max_rel_tan": 0.25, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-            {"name": "3ts_128_gentle_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.14, "eta_fast": 0.18, "eta_slow": 0.07, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.26, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
-            {"name": "3ts_128_conserv_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.22, "eta_fast": 0.24, "eta_slow": 0.10, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.28, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-            {"name": "3ts_128_mid_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.32, "eta_fast": 0.32, "eta_slow": 0.13, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-            {"name": "3ts_256_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.24, "eta_fast": 0.32, "eta_slow": 0.13, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
+            {"name": "2ts_256_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.34, "eta_slow": 0.12, "dec_fast": 0.13, "dec_slow": 0.010, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+            {"name": "2ts_512_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.38, "eta_slow": 0.14, "dec_fast": 0.24, "dec_slow": 0.020, "max_rel_tan": 0.30, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
+            {"name": "3ts_256_conserv_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.20, "eta_fast": 0.26, "eta_slow": 0.10, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.28, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0},
+            {"name": "3ts_256_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.26, "eta_fast": 0.34, "eta_slow": 0.13, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
+            {"name": "3ts_512_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.28, "eta_fast": 0.38, "eta_slow": 0.15, "dec_ultra": 0.60, "dec_fast": 0.22, "dec_slow": 0.020, "max_rel_tan": 0.32, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
         ]
         if smoke_mode:
-            candidates = [candidates[0], candidates[2], candidates[4]]
+            candidates = [candidates[0], candidates[1], candidates[4]]
 
         n_cand = len(candidates)
         log_bw = [math.log(max(1e-8, w)) for w in best_weights]
@@ -2724,36 +2730,54 @@ def calibrate_ensemble_and_dyneval(
     return best_weights, chosen, info
 
 
-def make_member_model_config(args, member_idx: int, vocab_size: int, bos_id: int, eos_id: int, eot_id: int):
-    """Builds architecturally orthogonal `MHGAU` configs with 0% `world=8` Muon shard padding:
-      - Member 0 (`member_idx == 0`): `AttnRes-DeltaCopy-16L` (`NegEig-GDN + SiTU-GLU`, `1024,2048,-1,-1`, `rope_theta=1e6`)
-      - Member 1 (`member_idx == 1`): `AttnRes-MultiScale-Hybrid-16L` (`Medium-4K & Global-32K Copy-GAU + SwiGLU`, `1024,2048,4096,-1`, `rope_theta=5e5`)
+def _stage3_batch_for_layers(B_final: int, world: int, T_final: int, m_layers: int) -> int:
+    """Member 0 (`<=16L`, `352.4M`) runs full `B_final=16` (`524K` tok/step, `55GB` VRAM, `1.4M tok/s`);
+    Member 1 (`24L`, `419.6M`) halves Stage-3 batch to `8` (`262K` tok/step, `36.5GB` VRAM) for >43GB HBM safety.
     """
-    holo_gammas = tuple(float(x.strip()) for x in args.holo_gammas.split(",") if x.strip())
+    if T_final >= 16384 and m_layers > 16 and B_final >= 2 * world:
+        return max(world, B_final // 2)
+    return B_final
+
+
+def make_member_model_config(args, member_idx: int, vocab_size: int, bos_id: int, eos_id: int, eot_id: int):
+    """Builds architecturally orthogonal SM90 `MHGAU` configs (`772.0M` total) with 0% `world=8` Muon shard padding:
+      - Member 0 (`member_idx == 0`): `Wide-MultiScale-16L` (`352.4M`, `L=16`, `d_ff=3072` on all 16 layers,
+        `512,1536,4096,-1`, `rope_theta=1e6`, `holo=(0.25,0.55,0.80)`, `u_offset=0.0`)
+      - Member 1 (`member_idx == 1`): `Deep-Compositional-24L` (`419.6M`, `L=24`, `d_ff=2048` on all 24 layers,
+        `1024,2048,8192,-1`, `rope_theta=5e5`, `holo=(0.35,0.65,0.85)`, `SSMax+PtrSink`, `u_offset=0.5`)
+    """
     if member_idx == 0:
+        m_layers = int(args.layers)
+        m_dff = int(args.d_ff)
         w_str = args.window_schedule
-        layer_types = [("gdn" if (l_i % 4) == 2 else "gau") for l_i in range(args.layers)]
-        ffn_act = "situ"
         r_theta = float(args.rope_theta)
-        arch_name = "AttnRes-DeltaCopy-16L"
+        holo_gammas = (0.25, 0.55, 0.80)
+        use_ssmax = False
+        use_ptr_sink = False
+        arch_name = f"Wide-MultiScale-{m_layers}L"
     else:
+        m_layers = int(args.m1_layers) if int(args.m1_layers) > 0 else int(args.layers)
+        m_dff = int(args.m1_d_ff) if int(args.m1_d_ff) > 0 else int(args.d_ff)
         w_str = args.m1_window_schedule
-        layer_types = ["gau" for _ in range(args.layers)]
-        ffn_act = "silu"
         r_theta = float(args.m1_rope_theta)
-        arch_name = "AttnRes-MultiScale-Hybrid-16L"
+        holo_gammas = (0.35, 0.65, 0.85)
+        use_ssmax = bool(args.use_ssmax)
+        use_ptr_sink = bool(args.use_ptr_sink)
+        arch_name = f"Deep-Compositional-{m_layers}L"
+
+    layer_types = ["gau" for _ in range(m_layers)]
+    ffn_layers = list(range(m_layers))
+    ffn_act = "silu"
 
     win_sched = [int(x.strip()) for x in w_str.split(",") if x.strip()] if w_str else None
     layer_windows = []
-    for l_i in range(args.layers):
-        if layer_types[l_i] == "gdn":
-            layer_windows.append(64)
-        elif win_sched:
+    for l_i in range(m_layers):
+        if win_sched:
             w_raw = int(win_sched[l_i % len(win_sched)])
-            layer_windows.append(-1 if (w_raw < 0 or l_i == args.layers - 1) else w_raw)
+            layer_windows.append(-1 if (w_raw < 0 or l_i == m_layers - 1) else w_raw)
         else:
             pat = args.window_pattern.upper()
-            is_long = (pat[l_i % len(pat)] == "L") or (l_i == args.layers - 1)
+            is_long = (pat[l_i % len(pat)] == "L") or (l_i == m_layers - 1)
             layer_windows.append(-1 if is_long else int(args.short_window))
 
     mcfg = dict(
@@ -2763,9 +2787,10 @@ def make_member_model_config(args, member_idx: int, vocab_size: int, bos_id: int
         bos_id=int(bos_id),
         eos_id=int(eos_id),
         eot_id=int(eot_id),
-        layers=int(args.layers),
+        layers=m_layers,
         hidden=int(args.hidden),
-        d_ff=int(args.d_ff),
+        d_ff=m_dff,
+        ffn_layers=ffn_layers,
         ffn_act=ffn_act,
         heads=int(args.heads),
         kv_heads=int(args.kv_heads),
@@ -2788,8 +2813,8 @@ def make_member_model_config(args, member_idx: int, vocab_size: int, bos_id: int
         use_ctw_isocopy=bool(args.use_ctw_isocopy),
         use_holo=bool(args.use_holo),
         use_lexmix_v=bool(args.use_lexmix_v),
-        use_ssmax=bool(args.use_ssmax),
-        use_ptr_sink=bool(args.use_ptr_sink),
+        use_ssmax=use_ssmax,
+        use_ptr_sink=use_ptr_sink,
         use_recency=bool(args.use_recency),
         use_lexsym_init=bool(args.use_lexsym_init),
         s_iso_init=float(args.s_iso_init),
@@ -2810,16 +2835,17 @@ def run_peak_preflight(args, device: torch.device, rank: int, world: int, use_dd
     t0 = time.perf_counter()
     T_max = int(args.seq_len)
     B_final = max(world, (int(args.batch) // world) * world)
-    B3 = max(world, B_final // 2) if (args.prog_3stage and T_max >= 16384 and B_final >= 2 * world) else B_final
-    B_loc = max(1, B3 // world)
-    N_loc = B_loc * T_max
     V = int(args.target_vocab)
 
-    # Check both Member 0 (GDN+GAU) and Member 1 (all-GAU) peak shapes if ensemble_mode >= 2
     n_chk = 2 if int(args.ensemble_mode) >= 2 else 1
     torch.cuda.reset_peak_memory_stats(device)
+    b_locs = []
     for m_idx in range(n_chk):
         mcfg, _ = make_member_model_config(args, m_idx, V, M.BOS_ID, M.EOS_ID, -1)
+        B3_m = _stage3_batch_for_layers(B_final, world, T_max, int(mcfg["layers"])) if args.prog_3stage else B_final
+        B_loc = max(1, B3_m // world)
+        N_loc = B_loc * T_max
+        b_locs.append((int(mcfg["layers"]), B_loc, N_loc))
         m_tmp = M.MHGAU(mcfg).to(device)
         _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
         if not fa3_glob:
@@ -2861,7 +2887,7 @@ def run_peak_preflight(args, device: torch.device, rank: int, world: int, use_dd
     if rank == 0:
         peak_gb = torch.cuda.max_memory_allocated(device) / (1024.0 ** 3)
         print(
-            f"[preflight] OK T={T_max} B_loc={B_loc} N_loc={N_loc} members_checked={n_chk} "
+            f"[preflight] OK T={T_max} shapes={b_locs} members_checked={n_chk} "
             f"peak_vram={peak_gb:.2f}GB dt={time.perf_counter()-t0:.2f}s",
             flush=True,
         )
@@ -2905,6 +2931,10 @@ def train_single_trunk(
     ep_off = 101 * int(member_idx)
     resampler = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777, u_offset=u_off)
 
+    eot_id_tok = ctok.token_to_id("<|eot_id|>")
+    eot_id = -1 if eot_id_tok is None else int(eot_id_tok)
+    mcfg, layer_windows = make_member_model_config(args, member_idx, ctok.vocab_size, ctok.bos_id, ctok.eos_id, eot_id)
+
     T_final = int(args.seq_len)
     B_final = max(world, (int(args.batch) // world) * world)
     if args.prog_3stage and T_final >= 512 and (args.max_steps == 0 or args.max_steps >= 6):
@@ -2913,8 +2943,7 @@ def train_single_trunk(
         T2 = max(256, T_final // 2)
         B2 = B_final
         T3 = T_final
-        # Halve B3 when T3 >= 16384 and B_final >= 2*world so tokens/GPU stays constant across all 3 stages!
-        B3 = max(world, B_final // 2) if (T_final >= 16384 and B_final >= 2 * world) else B_final
+        B3 = _stage3_batch_for_layers(B_final, world, T_final, int(mcfg["layers"]))
         stages = [
             (T1, B1, float(args.stage1_end)),
             (T2, B2, float(args.stage2_end)),
@@ -2924,10 +2953,6 @@ def train_single_trunk(
         stages = [(T_final, B_final, 2.0)]
 
     max_local_toks = max((B_s // world) * T_s for (T_s, B_s, _) in stages)
-    eot_id_tok = ctok.token_to_id("<|eot_id|>")
-    eot_id = -1 if eot_id_tok is None else int(eot_id_tok)
-
-    mcfg, layer_windows = make_member_model_config(args, member_idx, ctok.vocab_size, ctok.bos_id, ctok.eos_id, eot_id)
 
     def pack_fn(T_stage: int, ep: int):
         cw = min(int(args.ctx_warmup), T_stage // 4)
@@ -3024,7 +3049,8 @@ def train_single_trunk(
         torch.zeros((), dtype=torch.float32, device=device),
     ]
 
-    base_scale = (512.0 / args.hidden) ** 0.5 * args.lr_mult
+    depth_lr_scale = (16.0 / max(16.0, float(mcfg["layers"]))) ** 0.25
+    base_scale = (512.0 / args.hidden) ** 0.5 * args.lr_mult * depth_lr_scale
     peak_lr = 0.02 * base_scale
     peak_adam_lr = 0.008 * base_scale
     peak_mtp_lr = 0.003 * base_scale
@@ -3737,7 +3763,10 @@ def _run_main():
             if rank == 0:
                 used_trunks_s = time.perf_counter() - t_trunks0
                 rem_s = max(6.0, trunks_total_budget_s - used_trunks_s)
-                ctrl_b[0] = float(rem_s / float(n_members - m_idx))
+                if n_members == 2 and m_idx == 0:
+                    ctrl_b[0] = float(rem_s * 0.47)
+                else:
+                    ctrl_b[0] = float(rem_s / float(n_members - m_idx))
             if use_ddp:
                 dist.broadcast(ctrl_b, src=0)
             m_budget_s = float(ctrl_b.item())

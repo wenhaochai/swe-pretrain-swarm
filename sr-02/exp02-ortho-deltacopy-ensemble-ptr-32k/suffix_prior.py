@@ -39,9 +39,9 @@ def target_odds(
         src_next = ids[j]
         right = (
             (target == src_next).float() * 0.78
-            + (target == emissions[1, src_next]).float() * 0.14
+            + (target == emissions[1, src_next]).float() * 0.13
             + (target == emissions[2, src_next]).float() * 0.03
-            + (target == emissions[3, src_next]).float() * 0.02
+            + (target == emissions[3, src_next]).float() * 0.03
             + (target == emissions[4, src_next]).float() * 0.03
         )
         odds = torch.where(legal, right * order_weights[k], odds)

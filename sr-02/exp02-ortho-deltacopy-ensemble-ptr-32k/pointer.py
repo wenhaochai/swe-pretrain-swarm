@@ -3,11 +3,12 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-CANON_LENS = (1, 2, 3, 4, 6, 12)
-EXACT_LENS = (2, 5)
-N_HASH = len(CANON_LENS) + len(EXACT_LENS)  # 8
-N_VIEWS = 5  # raw, esc1, unesc, esc2, flip
+CANON_LENS = (1, 2, 3, 4, 6, 10, 16)
+EXACT_LENS = (1, 2, 5)
+N_HASH = len(CANON_LENS) + len(EXACT_LENS)  # 10
+N_VIEWS = 5  # raw, esc_exact, unesc, esc_canon, flip
 N_ZONES = 5  # 0:other/sys, 1:user, 2:think, 3:tool_call, 4:tool_response
+D_QK = 96
 
 
 def _json_esc_bytes(b: bytes) -> bytes:
@@ -36,27 +37,42 @@ def _json_unesc_bytes(b: bytes) -> bytes:
 
 
 def tables(tok, canon):
+    """Builds `(keys, emissions)` for 5 complementary deterministic copy views:
+      0: `raw`       — verbatim token `b`
+      1: `esc_exact` — JSON-escaped exact token `b` (`\n -> \\n`, AND already-escaped `\\n -> \\\\n`)
+      2: `unesc`     — JSON-unescaped token `b` (`\\n -> \n`, `\\" -> "`)
+      3: `esc_canon` — gutter-stripped canonical `src_c` then JSON-escaped (`\n  42\t -> \n -> \\n`)
+      4: `flip`      — leading-space toggle (`" foo"` <-> `"foo"`)
+    """
     V = tok.vocab_size
     raw = torch.arange(V, dtype=torch.long)
-    esc1 = raw.clone()
+    esc_exact = raw.clone()
     unesc = raw.clone()
-    esc2 = raw.clone()
+    esc_canon = raw.clone()
     flip = raw.clone()
     keys = torch.as_tensor(canon, dtype=torch.long).clone()
     mr = tok.mergeable_ranks
+    pb = tok.pb
     for b, i in mr.items():
-        src = tok.pb[int(keys[i])]
-        e1 = _json_esc_bytes(src)
-        e2 = _json_esc_bytes(e1)
+        e_raw = _json_esc_bytes(b)
+        esc_exact[i] = mr.get(e_raw, i)
+
+        c_id = int(keys[i]) if i < len(keys) else i
+        src_c = pb[c_id] if 0 <= c_id < len(pb) else b
+        e_can = _json_esc_bytes(src_c)
+        if e_can == e_raw:
+            e_can = _json_esc_bytes(e_raw)
+        esc_canon[i] = mr.get(e_can, int(esc_exact[i]))
+
         u1 = _json_unesc_bytes(b)
-        fl = b[1:] if b.startswith(b" ") else (b" " + b)
-        esc1[i] = mr.get(e1, i)
         unesc[i] = mr.get(u1, i)
-        esc2[i] = mr.get(e2, int(esc1[i]))
+
+        fl = b[1:] if b.startswith(b" ") else (b" " + b)
         flip[i] = mr.get(fl, i)
-        if src.strip():
-            keys[i] = mr.get(src.strip().lower(), int(keys[i]))
-    emissions = torch.stack((raw, esc1, unesc, esc2, flip), dim=0)
+
+        if src_c.strip():
+            keys[i] = mr.get(src_c.strip().lower(), c_id)
+    emissions = torch.stack((raw, esc_exact, unesc, esc_canon, flip), dim=0)
     return keys, emissions
 
 
@@ -158,22 +174,23 @@ class DualSessionPointer5V(nn.Module):
         self.zone_ids = dict(zone_ids)
         self.register_buffer("canon", canon)
         self.register_buffer("emissions", emissions)
-        self.key = nn.Linear(self.d, 64, bias=False)
-        self.valkey = nn.Linear(self.d, 64, bias=False)
-        self.query = nn.Linear(self.d, 64, bias=False)
-        # 20 controls: 8 hash weights + 1 recency + 1 temp + 5 view LM weights + 5 source-zone biases
-        self.controls = nn.Sequential(nn.Linear(self.d, 64), nn.SiLU(), nn.Linear(64, 20))
+        self.key = nn.Linear(self.d, D_QK, bias=False)
+        self.valkey = nn.Linear(self.d, D_QK, bias=False)
+        self.query = nn.Linear(self.d, D_QK, bias=False)
+        # 22 controls: 10 hash weights + 1 recency + 1 temp + 5 view LM weights + 5 source-zone biases
+        n_ctrl = N_HASH + 2 + N_VIEWS + N_ZONES  # 22
+        self.controls = nn.Sequential(nn.Linear(self.d, 64), nn.SiLU(), nn.Linear(64, n_ctrl))
         # Mix features: 64 silu(u) + lm_top(1) + lm_ent(1) + 5*(peak-lse) + raw_peak(1) + raw_lm_agree(1) = 73
         self.mix = nn.Sequential(nn.Linear(64 + 9, 40), nn.SiLU(), nn.Linear(40, 1 + N_VIEWS))
         nn.init.zeros_(self.controls[-1].weight)
         self.controls[-1].bias.data.copy_(
             torch.tensor([
-                2.0, 1.5, 1.1, 1.0, 1.0, 1.0,  # 6 canonical prefix hashes (1,2,3,4,6,12)
-                0.8, 1.1,                      # 2 exact prefix hashes (2,5)
-                0.2,                           # recency decay
-                0.0,                           # attention temperature
-                0.0, 0.0, 0.0, 0.0, 0.0,       # 5 view LM-prior sigmoid logits
-                0.0, 0.15, 0.05, -0.15, 0.35,  # 5 zone biases (other, user, think, tool_call, tool_response)
+                2.0, 1.5, 1.1, 1.0, 1.0, 1.0, 0.9,  # 7 canonical prefix hashes (1,2,3,4,6,10,16)
+                0.5, 0.8, 1.1,                       # 3 exact prefix hashes (1,2,5)
+                0.2,                                 # recency decay (idx 10)
+                0.0,                                 # attention temperature (idx 11)
+                0.0, 0.0, 0.0, 0.0, 0.0,             # 5 view LM-prior sigmoid logits (idx 12..16)
+                0.0, 0.15, 0.05, -0.15, 0.35,        # 5 zone biases (idx 17..21)
             ])
         )
         nn.init.zeros_(self.mix[-1].weight)
@@ -222,7 +239,7 @@ class DualSessionPointer5V(nn.Module):
             hashes.append((n, u))
 
         src_zones = compute_source_zones(ids, self.zone_ids)
-        return F.normalize(z, dim=-1).to(h.dtype), hashes, self.emissions[:, ids], doc_id, doc_pos, src_zones
+        return F.normalize(z, dim=-1), hashes, self.emissions[:, ids], doc_id, doc_pos, src_zones
 
     def forward(self, ids: torch.Tensor, h: torch.Tensor, pos: torch.Tensor, lm: torch.Tensor, state, target=None):
         keys, hashes, emissions, doc_id, doc_pos, src_zones = state
@@ -231,7 +248,11 @@ class DualSessionPointer5V(nn.Module):
         u_act = F.silu(u)
         f = self.controls[-1](u_act)
         qp = F.normalize(self.query(hq), dim=-1)
-        s = (qp @ keys.float().T) * (12.0 + 8.0 * f[:, 9:10].tanh())
+        i_rec = N_HASH
+        i_tmp = N_HASH + 1
+        i_v0 = N_HASH + 2
+        i_z0 = N_HASH + 2 + N_VIEWS
+        s = (qp @ keys.float().T) * (12.0 + 8.0 * f[:, i_tmp:i_tmp + 1].tanh())
 
         j = torch.arange(len(ids), device=ids.device)
         lag = pos[:, None] - j[None, :]
@@ -244,8 +265,8 @@ class DualSessionPointer5V(nn.Module):
             same = (hx[pos, None] == prev_hx[None, :]) & same_doc & (j_dpos >= n) & (q_dpos >= n - 1)
             s = s + f[:, i:i + 1] * same
 
-        s = s - F.softplus(f[:, 8:9]) * 0.4 * torch.log1p(lag.clamp_min(0).float())
-        zone_b = f[:, 15:20].gather(1, src_zones[None, :].expand(len(pos), -1))
+        s = s - F.softplus(f[:, i_rec:i_rec + 1]) * 0.4 * torch.log1p(lag.clamp_min(0).float())
+        zone_b = f[:, i_z0:i_z0 + N_ZONES].gather(1, src_zones[None, :].expand(len(pos), -1))
         s = s + zone_b
 
         valid_src = (lag >= 0) & same_doc
@@ -256,7 +277,7 @@ class DualSessionPointer5V(nn.Module):
         experts = []
         for i in range(N_VIEWS):
             emit = emissions[i]
-            sim = s + torch.sigmoid(f[:, 10 + i:11 + i]) * lm[:, emit]
+            sim = s + torch.sigmoid(f[:, i_v0 + i:i_v0 + i + 1]) * lm[:, emit]
             sim = sim.masked_fill(~valid_src, -1e5)
             w = sim.softmax(-1) * valid_src.float()
             peak = sim.amax(1, keepdim=True)

@@ -825,8 +825,7 @@ class SiTUGLU(nn.Module):
 
     def _act(self, gu: torch.Tensor) -> torch.Tensor:
         if self.act_type == "silu":
-            g, u = gu.split(self.d_ff, dim=-1)
-            out = (F.silu(g.float()) * u.float()).to(gu.dtype)
+            out = TK.fused_swiglu(gu)
         else:
             out = TK.fused_situ_glu(gu, self.beta1, self.beta2)
         if self.training and self.cur_dropout > 0.0:
