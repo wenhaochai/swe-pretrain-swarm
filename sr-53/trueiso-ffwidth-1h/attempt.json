@@ -4,6 +4,12 @@
   "closest": "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe",
   "new": "mlp_dim 2048 -> 3072 only",
   "literature": "5500450",
+  "width_pointer_fit_budget": {
+    "scope": "Repeat width_common_pointer_init at seed 2 with only --pointer_fit_docs 8 -> 32. Both fits sample with replacement, four optimizer updates per window, same common initialization (53002) and fit sampler seed. The longer fit also stretches cosine LR decay. All 57 trunk tensors per arm and both tokenizer files matched their eight-window controls; both fitted pointers changed. Same 686697 held-out train argument bytes.",
+    "columns": ["fit_windows", "narrow_bpb", "wide_bpb", "wide_minus_narrow"],
+    "rows": [[8,2.28669252,2.29101655,0.00432403],[32,2.21813149,2.23197144,0.01383995]],
+    "interpretation": "The longer fit improved narrow by 0.06856103 BPB and wide by 0.05904511, increasing the width gap by 0.00951592 in favor of narrow. The repeated-trigram contribution to wide-minus-narrow switched from -0.00849531 to +0.00593210. One seed and one pointer initialization, not a production fit-budget recommendation."
+  },
   "width_common_pointer_init": {
     "scope": "Seed 2 replay of reproduce_width_pair.sh (512 updates); insert torch.manual_seed(53002) immediately before SessionPointer construction in fit_pointer.fit for both FF128 and FF192. Leave NumPy fit sampler, fit docs and queries unchanged. All 57 exported trunk tensors per arm exactly matched their corresponding original; tokenizer files matched. Evaluate the same 32 held-out train repositories and 686697 argument bytes with width_repeat_check.py.",
     "wide_minus_narrow": {"pointer_off": 0.01949635, "original_init": -0.00990036, "common_init": 0.00432403},
