@@ -1,0 +1,106 @@
+{
+  "status": "prepared-not-submitted",
+  "registration": "068b1d8",
+  "group": "A",
+  "setup": "15m",
+  "branch": "sr-48/qwen15-control",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": "1d808b3593e0d52949a69a6a0b61ca220aac0605adaf3f2d30dbbf4b109a69a0",
+  "archive_bytes": 10917,
+  "archive_files_sha256": {
+    "codec.py": "9a6b276861b3f0bf1ac604c73c43212a732c6259eca0f2aaf066697f49c648e3",
+    "data.py": "45012471e01c7e565c4bc67d55089a41fef53e53538186af64d6a91f4321aee6",
+    "model.py": "1cbcd985b06e8bfedab3af3bfdb36f915e1a99461a0936251615bca320fbffca",
+    "train.py": "7c367de19e9adc757502f763bbf9723257e96f549e34e9281553c09cd3236314"
+  },
+  "archive_recipe": "Sorted regular files from archive_files_sha256, USTAR, uid/gid/mtime 0, empty uname/gname, mode 0644; gzip level 9, mtime 0, no filename (Python 3.12 tarfile + gzip.GzipFile). Excludes verify.py and this manifest.",
+  "builds_on": [
+    "sr-48/qwen-ffn-output-norm@4bbad6c239c48bcfb6c373abda5b6aafdb8460e5",
+    "sr-48/bpe-static-swa@a16571339457bc6c1284cff0c625b0d0dbe31005"
+  ],
+  "post_swiglu_rmsnorm": false,
+  "settings": {
+    "dim": 512,
+    "layers": 8,
+    "heads": 8,
+    "head_dim": 64,
+    "inter": 1536,
+    "target_vocab": 32768,
+    "max_parameters": 61351424,
+    "train_context": 4096,
+    "score_context": 32768,
+    "batch_per_rank": 2,
+    "world": 8,
+    "global_tokens_per_step": 65536,
+    "tokenizer": "gutter/JSON byte BPE from train mmap, seeded fit up to 1024 sampled texts, 2K source-token slices, ~8 MiB fit target",
+    "retokenization": "seeded disjoint source shards, up to 8388608 source tokens per rank, up to 64K source tokens per document",
+    "objective": "full causal windows, quarter of positions sampled without replacement biased 12:1 toward call tokens; +1 CE and +2/+3 projected shared-head CE at .1 each",
+    "optimizer": "fused AdamW FP32 weights, BF16 CUDA autocast, LR .001, betas .9/.95, decay .05, clip 1, 16-update warmup, last-quarter LR cooldown",
+    "late_swa": "post-update FP32 running mean at .80/.86/.92/.98 of available time and distinct final update",
+    "static": true,
+    "test_time_adaptation": false
+  },
+  "budget": {
+    "total_target_s": 900,
+    "cutoff_since_worker_start_s": 600,
+    "estimated_launch_save_exit_s": 30,
+    "scoring_reserve_s": 270,
+    "declared_budget": null,
+    "method": "Setup, peak preflight, fit, and retokenization debit loop time. Rank 0 synchronizes predicted next-step stop; clock wraps forward/backward/update and SWA. Reserve is not a measured bound."
+  },
+  "smoke": {
+    "seed": 0,
+    "source": "First 16 train sessions available; 17th scored alone, disjoint session index, no dev",
+    "device": "CPU FP32",
+    "stats": {
+      "seed": 0,
+      "steps": 64,
+      "input_tokens": 16384,
+      "swa_steps": [
+        52,
+        56,
+        59,
+        63,
+        64
+      ],
+      "setup_s": 2.6878862539306283,
+      "planned_loop_s": 597.3121137460694,
+      "clock_s": 0.7269661088939756,
+      "trainer_elapsed_s": 3.4245879768859595,
+      "parameters": 246144,
+      "world": 1
+    },
+    "checkpoint_sha256": "b05018f668a294f99b0334f2989b2f0cf15972fed7350d9b1c724ffdf599e8f2",
+    "tokenizer_sha256": "d850d025bf81a5443cb6c3e405a34b9e9b477633da872c43de1c088370e5fd4f",
+    "argument_bytes": 21464,
+    "argument_bpb": 4.471277167470074,
+    "causal_max_diff": 0.0,
+    "roundtrip_failures": [],
+    "offset_failures": [],
+    "stateless": "bit-identical logits after unrelated window",
+    "repeat": "two runs with identical checkpoint/tokenizer bytes and argument bits",
+    "reproduce": "python3 -IB verify.py /new/empty/directory"
+  },
+  "common_trainer_deadline_test": {
+    "seed": 0,
+    "steps": 901,
+    "input_tokens": 461312,
+    "swa_steps": [
+      727,
+      780,
+      833,
+      883,
+      901
+    ],
+    "setup_s": 2.324757948052138,
+    "planned_loop_s": 9.675242051947862,
+    "clock_s": 9.535248412983492,
+    "trainer_elapsed_s": 12.005635714158416,
+    "parameters": 246144,
+    "world": 2
+  },
+  "notes": "Sole executable diff against paired archive: POST_FFN_RMS boolean, normalizes down-projected SwiGLU output without affine parameters. No full-size H100/NCCL, CUDA precision/peak test, dev score, or measured 900s guarantee. Common deadline test on control only (2 CPU/Gloo ranks, 12s internal cutoff, no step cap). Smoke BPB is diagnostic, not a GPU ranking."
+}
