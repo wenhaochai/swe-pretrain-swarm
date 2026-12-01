@@ -240,7 +240,7 @@ def clip_(grads, max_norm: float):
 def _adamh(W, g, mu, nu, lr, b1, b2, bc1, bc2, eps):
     # Group-D private-buffer AdamH (sr-53/inkling-adamh-buffer@c7a3abde): bit-identical, 2x faster & -500MiB RSS
     mu.lerp_(g, 1.0 - b1)
-    nu.mul_(b2).addcmul_(g, g, value=1.0 - b2)
+    nu.lerp_(g * g, 1.0 - b2)
     den = (nu / bc2).sqrt_().add_(eps)
     u = (mu / bc1).div_(den)
     del den
@@ -361,7 +361,7 @@ class InklingMuonH:
             f_ah = _adamh_c if gh.is_cuda else _adamh
             f_ah(
                 self.head, gh, self.h_mu, self.h_nu,
-                torch.tensor(lr, device=gh.device), self.b1, b2,
+                torch.tensor(lr, device=gh.device), self.b1, torch.tensor(b2, device=gh.device),
                 torch.tensor(1.0 - self.b1 ** self.t, device=gh.device),
                 torch.tensor(1.0 - b2 ** self.t, device=gh.device),
                 self.eps,
@@ -685,6 +685,7 @@ def main():
         if args.compile and device.type == "cuda":
             try:
                 torch._dynamo.config.recompile_limit = max(64, int(torch._dynamo.config.recompile_limit))
+                torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
             except Exception:
                 pass
             M.compile_blocks()
