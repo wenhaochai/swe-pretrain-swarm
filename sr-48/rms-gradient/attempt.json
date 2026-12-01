@@ -1,0 +1,141 @@
+{
+  "status": "completed-cpu-only",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "notes": "Builds-on: sr-48/ffnnorm-depth@14a4b2a8. Literature/claim #c15beda (Zhang & Sennrich 2019; Xu et al. 2019). Detached denominator preserves most, not all, of standard normalized branch improvement vs plain in independent reduced panel/seed pairs. Standard postnorm still preferred; no new GPU candidate. First diagnostic run stopped on the scorer context assertion before any arm produced a score. Corrected CPU-only window planner to reserve BOS per harness and reran all arms. Production submission unaffected.",
+  "panels": [
+    {
+      "panel": 0,
+      "seed": 0,
+      "updates": 128,
+      "tokens": 32768,
+      "held_arg_bytes": [
+        6500,
+        5201,
+        24237,
+        5949,
+        60407,
+        52731,
+        14254,
+        15733
+      ],
+      "first_batch_losses": {
+        "plain": 8.474701881408691,
+        "normal": 8.560235023498535,
+        "detached": 8.560235023498535
+      },
+      "arms": {
+        "plain": {
+          "bits": [
+            26565.767931461334,
+            20612.426839351654,
+            100578.5221195221,
+            27273.167991161346,
+            255000.24954795837,
+            203038.82979750633,
+            63306.282932281494,
+            62524.17208361626
+          ],
+          "bpb": 4.101892954202208,
+          "hash": "0587f24e2207e1e0ef07db846f8a17eebd383071f0c18bdfd8364b7cb2d25ae3"
+        },
+        "normal": {
+          "bits": [
+            26158.13966548443,
+            20391.460111379623,
+            99302.76572728157,
+            27168.43025970459,
+            252387.17155456543,
+            201634.82223033905,
+            62582.255638599396,
+            62015.91929745674
+          ],
+          "bpb": 4.062660608418972,
+          "hash": "5eff9b4505fbfc9b8052b60109b919c9dc752a20c576bb2225c24dd4da3381f4"
+        },
+        "detached": {
+          "bits": [
+            26024.5435359478,
+            20378.209757208824,
+            99555.16031241417,
+            27338.665543437004,
+            252975.62767994404,
+            201488.0061402321,
+            62604.59583008289,
+            62153.59458088875
+          ],
+          "bpb": 4.067403213738328,
+          "hash": "84ecccaeddf78c47fee0a9773f9d81820e3f3de528fff032b2d7e024b0378ddf"
+        }
+      }
+    },
+    {
+      "panel": 1,
+      "seed": 1,
+      "updates": 128,
+      "tokens": 32768,
+      "held_arg_bytes": [
+        71818,
+        5672,
+        15707,
+        18997,
+        7226,
+        2882,
+        3882,
+        6142
+      ],
+      "first_batch_losses": {
+        "plain": 8.544480323791504,
+        "normal": 8.455945014953613,
+        "detached": 8.455945014953613
+      },
+      "arms": {
+        "plain": {
+          "bits": [
+            291358.4012134075,
+            23191.737564325333,
+            73879.08609390259,
+            74440.43057966232,
+            30775.025319814682,
+            11855.831240653992,
+            14611.938624382019,
+            24945.110709905624
+          ],
+          "bpb": 4.119051141469205,
+          "hash": "240578ef78c4e72d573ddabacaa4853fe817b2c3f4f6baec0a8a66a2475a685d"
+        },
+        "normal": {
+          "bits": [
+            288658.7720168829,
+            22773.69840490818,
+            72687.56670308113,
+            74362.64692151546,
+            29899.99316573143,
+            11546.065222024918,
+            14286.547515392303,
+            24502.589613080025
+          ],
+          "bpb": 4.071141571290724,
+          "hash": "9395bc3f042f8903c5d203a4788ce0c8d8b5518d8c4e7f25155de8669f3f558a"
+        },
+        "detached": {
+          "bits": [
+            288897.0589739084,
+            22835.629088163376,
+            72846.8199557066,
+            74419.79314124584,
+            30075.283303022385,
+            11611.682837486267,
+            14194.145478010178,
+            24651.744461655617
+          ],
+          "bpb": 4.077295144107724,
+          "hash": "06efb5027666bb2e3c7e8802a423dbd3e9ffaf7015bfa03abb88e80645d1139a"
+        }
+      }
+    }
+  ]
+}
