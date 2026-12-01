@@ -1,0 +1,19 @@
+{
+  "status": "train-only CPU screen negative; not queued",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "submission_sha256": null,
+  "builds_on": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+  "literature": ["a335bbc", "5bec348", "So et al. (2021), Primer: Searching for Efficient Transformers for Language Modeling; /opt/start/arch/README.md (bundled comparison, not an isolated ablation)"],
+  "change": "Only the value sent to attention in layer zero becomes v[t] + tap[head] * v[t-1], with no previous value at a packed-document or batch boundary. Diagonal GAU retains original v. One 1D zero-init base-Adam vector; same edit in CPU and fused trunk paths, GPU path not tested.",
+  "training": "Two independent seeds, matched arms trained from random initialization for 64 steps of 2x512 slots on first 32 TRAIN sessions, width 64, layers 2, head_dim 32, pointer/EMA/progressive schedule disabled. Shared train-only fitted BPE (1024); no shared trained tensors. Use paired_train.py with parent source and candidate respectively, same run root and paired_train_codec.json. Evaluation loads both with candidate source: control checkpoints do not contain first_value_tap in config and remain tap-free.",
+  "evaluation": "Every scored argument target in 24 reserved random TRAIN sessions, 842 calls, 201406 tokens, 403605 bytes. Same targets, 256 stride/512 context. Conditional paired 3000-draw session bootstrap, not training-seed uncertainty.",
+  "parent_bpb": [3.7490729,3.7936216],
+  "tap_bpb": [3.7526619,3.8018512],
+  "delta": [0.0035890,0.0082297],
+  "paired_session_95pct": [[-0.0008180,0.0084894],[0.0039796,0.0122399]],
+  "sessions_improved_of_24": [12,3],
+  "tap_coefficients": [[-0.118316,-0.178859],[-0.146869,-0.111046]],
+  "checks": "Final checkpoints reloaded; masked tap matches direct temporal oracle; 96-token perturbation check for future dependence, document boundary isolation and repeat-call stability all max abs diff zero at both seeds.",
+  "decision": "Do not allocate a GPU slot to this V-only first-layer tap. Both pooled deltas are losses; this does not rule out jointly learned K/V convolutions, longer training, or looping. No official dev evidence."
+}
