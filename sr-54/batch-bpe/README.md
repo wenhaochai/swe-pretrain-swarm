@@ -8,3 +8,7 @@ python3 -I equal_steps.py ../source-decode/recipe /tmp/new-batch-bpe-ab
 ```
 
 The CPU benchmark fits V4096 on train data, checks every tail length including empty input, NULs, special tokens, Unicode and an unpaired surrogate, and times 32 predecoded training sessions alone in six alternating pairs. Four alternating whole-phase pairs on 256 regularly spaced complete train sessions cover worker creation, pass 1, merged file allocation, merge, and pool teardown on tmpfs. Both arms have the same six available cores, four workers, data and order. Compares all token/category bytes, lengths, prompt/session hashes and ordered fallback repository fields. Fit, metadata scan, checksums, training and scoring are outside the worker-phase timer. Equal-step trainers independently fit their own tokenizer and train from scratch. No development data or checkpoint in payload.
+
+## CPU worker results
+
+All 14,900,803 token/category pairs and worker metadata matched. Pool pass 1 plus merge (serial / batched seconds): 16.38/28.78, 53.92/46.61, 36.31/29.08, 25.79/21.51. Arm medians **31.05 / 28.93 s**, batched faster in **3/4** pairs; median within-pair serial/batched ratio **1.178×**. Encoding alone on 32 texts: 2.360 / 2.055 s medians but faster only **2/6** pairs. Shared-host variation is substantial. This justifies a larger production-like CPU check, not a claim about eight-rank startup or H100 steps. Do not replace the staged one-change decoder run.
