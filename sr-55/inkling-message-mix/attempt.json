@@ -1017,5 +1017,22 @@
       }
     ],
     "scope": "Isolated forward and fixed-cotangent backward; no allocator peak or timing."
+  },
+  "alias_check": {
+    "scope": "CPU eager, strided overlapping states with a repeated reference. Outputs/base and query gradients exactly equal to owner, input untouched. Not a timing test.",
+    "cases": [
+      {
+        "seed": 55,
+        "output_elements": 99840,
+        "nonzero_base_grad": 4220,
+        "max_query_grad": 11.311059951782227
+      },
+      {
+        "seed": 71,
+        "output_elements": 99840,
+        "nonzero_base_grad": 4217,
+        "max_query_grad": 11.922318458557129
+      }
+    ]
   }
 }
