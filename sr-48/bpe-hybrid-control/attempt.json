@@ -1,0 +1,10 @@
+{
+  "status": "prepared, not queued",
+  "submission_sha256": "d8661bc00020ebe7fb9142ec1f002cb7c9d0895e2f125158df0d7f8115ae33e6",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "closest_existing": "sr-48/phrase-hybrid-scale@6c26900",
+  "notes": "Seed 0 control: revert only two-stage vocabulary to sr-69 stock single-stage tokenizer. Keep hybrid size, optimizer, stages and nominal 6900s train-wall target. Learned vocabulary and downstream training data arrays are computed anew inside timed training. Literature and rationale: 2869d2e, ca58f83. Reduced CPU preflight succeeded: two optimizer steps on 8 train sessions, reload with CopyTikTok, score train excerpt, eight future perturbations max diff 0.0. No full-size GPU preflight. Run conditional on the paired job 4 result or bucket-ablation requirement; not submitted while job 4 outstanding."
+}
