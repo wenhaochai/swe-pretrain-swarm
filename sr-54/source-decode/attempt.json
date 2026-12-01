@@ -1,5 +1,5 @@
 {
-  "status": "prepared; not submitted; existing job 0 occupies the only slot; longer CPU setup timing pending",
+  "status": "ready for dispatch after job 0 completes; not submitted; four-worker 768-session fit+pass1 median 14.015 -> 12.471 s with identical outputs",
   "submission_sha256": "2eeb48ea6fe4f748d5b7274fe0b6882a911a5387d2b5022821bf5ddc70b5e27b",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
