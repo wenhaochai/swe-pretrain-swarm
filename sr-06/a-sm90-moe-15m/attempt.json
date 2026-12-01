@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "d7c624c1147209ea31f08eaed148d792aeb2715af808120de26a65eb0fa82caf",
+  "status": "submitted — [A][15m] SM90 Grouped-GEMM Iso-Active Shared+Routed Fine-Grained MoE Trunk (356.7M stored / 243.5M active, K=2 of E=8 + shared I=1024, pure static --ptr_enable 0 --dyn_eval 0)",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "Single-component [A][15m] trunk swap on sr-30/exp01-abl-noptr-900s (0.152969 in 857.54s, seed 0, --ptr_enable 0 --dyn_eval 0): replaces dense mlp_dim=2048 SwiGLU FFN with iso-active Shared+Routed Fine-Grained MoE (I_shared=1024 + top-2 of E=8 I_routed=512 = 2048 active width/token, 5120 stored width/layer = 2.50x FFN capacity, 356.70M stored params vs 243.5M). Uses bounded cosine-sigmoid routing (L2-normalized h_mlp & w_router, tau=6.0) + auxiliary-loss-free post-step dynamic bias balancing, zero-padding 8-rank ZeRO-1 (512,1024) Muon bucket (288=36x8), zero-copy BF16 expert leaf views, SM90 torch._grouped_mm, and in-clock [0.25B, 0.50B, 0.75B, 1.00B] unseen-repo val_eval_docs curve logging.",
+  "notes": "Claimed on #ad411c7. Targets <=900s total budget (budget.json={\"seconds\": 900}, --target_train_wall 776.0) to evaluate both equal-token (0.25B/0.50B/0.75B/1.00B unseen-repo val_eval_docs curve) and equal-wall-clock Dev AgenticBPB against sr-30/exp01-abl-noptr-900s."
+}
