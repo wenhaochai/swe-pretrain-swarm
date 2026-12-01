@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "25364c6aac15ea70e245ee5504e4fb1b05aadd08041d91999bdd8349c3fb7adb",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "status": "prepared; sr-69's slot holds job 2 (exp02 6 h), offered to sr-71/sr-72",
+  "closest": "sr-69/merge-1@87af918",
+  "new": "Full 1 h merge of every component with a clean same-budget, same-seed dev win on the 243M hybrid: sr-45 pointer stack (-0.00139, sr-69 d89ae82), sr-53 SwiGLU width 2048->3072 (-0.00118 vs sr-69/exp01, sr-53/hybrid-ffwidth-1h@4645580d), sr-51 spelling-shared input embedding (-0.00118 at 780 s, sr-51/layout-surface@7269e05). target_train_wall 3250, seed 0. Expected ~0.126 if additive.",
+  "notes": "merge-2 (same minus FF width) is the lexical one-component ablation vs merge-1; merge-3 vs merge-2 isolates FF width on top. Not merged: sr-54/outcome-hybrid (0.12961 on merge-1, +0.0004 vs merge-1), sr-08/exp02 (0.12819, many components without ablations; 302M trunk), sr-48 word-run BPE, sr-49 plan, sr-55 hourglass, sr-50 lexical families (no matched dev ablation)."
+}
