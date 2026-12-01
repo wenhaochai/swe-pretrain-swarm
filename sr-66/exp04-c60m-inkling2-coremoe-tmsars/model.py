@@ -1,7 +1,8 @@
-"""Group C Pure-Trunk Core-Only Inkling-2-CoreMoE (`D=1024`, 347M phys / 668M log / 233M active)
+"""Group C Pure-Trunk Core-Only Inkling-2-CoreMoE (`D=1024`, 343M phys / 733M log / 230M active)
 with Pass-Conditioned Sigmoid-SqrtGate Softcapped-SwiGLU MoE (`1s@1024 + top2/8@1024`),
-`IsoHomoCopyTikTok` (`V=32,768`), compile-away `SurfaceEmbedding`, and Group-D safe ops
-(`sr-54/inkling-docmeta`, `sr-53/inkling-score-head`, compiled `_BLOCK_AR`).
+`IsoHomoCopyTikTok` (`V=32,768`), compile-away `SurfaceEmbedding`, and Group-D SM90 ops
+(`sr-72/d-inkling-attn` fused 0-spill attention, `sr-71/d-inkling-attnres` fused BlockAttnRes,
+`sr-54/inkling-docmeta`, `sr-53/inkling-score-head`).
 
 100% Rule 1 compliant: pure static causal LM trunk — ZERO copy / pointer / copy-mixer / TTA modules.
 Spec 8.2 interface: `load(out_dir, device) -> _M` with `tokenize / detokenize / token_offsets / bos_id / context / logits`.
@@ -39,9 +40,7 @@ ISO_HOMO_COPY_BPE_PAT = (
 DEFAULT_TOKENIZER_PATHS = (
     "/data/tokenizer/tokenizer.json",
     "/task/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb_public/dev/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/synth_analysis/<private>/tokenizer/tokenizer.json",
+    "/data/train/tokenizer.json",
 )
 
 CONFIG = dict(
@@ -405,76 +404,61 @@ def dynamic_sconv(
     return ((y + xf) * (1.0 / 3.0)).to(x.dtype)
 
 
-# ----------------------------------------------------------------------- Triton attention (rel-pos bias + sinks + GQA)
+# ------------------------------------------------------------------ Group-D SM90 Fused Inkling Triton Attention (sr-72)
 if _HAS_TRITON:
     @triton.jit
+    def _tile_bias(
+        r, P_ptr, m0, n0,
+        REL: tl.constexpr, DR: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
+    ):
+        # lag of (row mi, col ni) = m0 - n0 + mi - ni = base + (mi - ni + BN - 1)
+        base = m0 - n0 - (BN - 1)
+        lag = base + tl.arange(0, LAGW)
+        pm = (lag >= 0) & (lag < REL)
+        offs_c = tl.arange(0, DR)
+        pseg = tl.load(P_ptr + lag[None, :] * DR + offs_c[:, None], mask=pm[None, :], other=0.0)   # [DR, LAGW]
+        t = tl.dot(r, pseg.to(r.dtype))                                                            # [BM, LAGW] fp32
+        idx = tl.arange(0, BM)[:, None] - tl.arange(0, BN)[None, :] + (BN - 1)                    # [BM, BN]
+        return tl.gather(t, idx, axis=1), pseg, pm
+
+    @triton.jit
     def _inkling_attn_fwd_kernel(
-        Q_ptr, K_ptr, V_ptr, REL_ptr, SINKS_ptr,
-        DOC_START_ptr,
-        OUT_ptr, LSE_ptr,
-        stride_qn, stride_qh,
-        stride_kn, stride_kh,
-        stride_rn, stride_rh,
-        stride_sn,
-        N,
-        sm_scale,
-        H: tl.constexpr,
-        GQA_GROUPS: tl.constexpr,
-        HD: tl.constexpr,
-        REL_EXTENT: tl.constexpr,
-        WINDOW: tl.constexpr,
-        IS_SLIDING: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
+        Q, K, V, R, P, SINK, DS, KVLO, OUT, LSE,
+        sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
+        GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
+        IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
     ):
         pid_m = tl.program_id(0)
         pid_h = tl.program_id(1)
-        kv_h = pid_h // GQA_GROUPS
-
-        offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+        kvh = pid_h // GQA
+        m0 = pid_m * BM
+        offs_m = m0 + tl.arange(0, BM)
         offs_d = tl.arange(0, HD)
         mask_m = offs_m < N
-
-        ds_m = tl.load(DOC_START_ptr + offs_m, mask=mask_m, other=N)
-        if IS_SLIDING:
-            row_min = tl.where(mask_m, tl.maximum(ds_m, offs_m - (WINDOW - 1)), N)
-            kv_start_tok = tl.min(row_min, axis=0)
-        else:
-            kv_start_tok = tl.min(ds_m, axis=0)
-        kv_end_tok = tl.minimum(N, (pid_m + 1) * BLOCK_M)
-        n_block_start = (kv_start_tok // BLOCK_N) * BLOCK_N
-
-        q_ptrs = Q_ptr + offs_m[:, None].to(tl.int64) * stride_qn + pid_h * stride_qh + offs_d[None, :]
-        q = tl.load(q_ptrs, mask=mask_m[:, None], other=0.0)
-
-        s_ptrs = SINKS_ptr + offs_m.to(tl.int64) * stride_sn + pid_h
-        m_i = tl.load(s_ptrs, mask=mask_m, other=0.0).to(tl.float32)
-        l_i = tl.full([BLOCK_M], 1.0, dtype=tl.float32)
-        acc = tl.zeros([BLOCK_M, HD], dtype=tl.float32)
-
-        q_min_idx = pid_m * BLOCK_M
-        for start_n in range(n_block_start, kv_end_tok, BLOCK_N):
-            offs_n = start_n + tl.arange(0, BLOCK_N)
-            mask_n = offs_n < kv_end_tok
-
-            k_ptrs = K_ptr + offs_n[:, None].to(tl.int64) * stride_kn + kv_h * stride_kh + offs_d[None, :]
-            v_ptrs = V_ptr + offs_n[:, None].to(tl.int64) * stride_kn + kv_h * stride_kh + offs_d[None, :]
-            k = tl.load(k_ptrs, mask=mask_n[:, None], other=0.0)
-            v = tl.load(v_ptrs, mask=mask_n[:, None], other=0.0)
-
+        ds_m = tl.load(DS + offs_m, mask=mask_m, other=N)
+        q = tl.load(Q + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
+        r = tl.load(
+            R + offs_m[:, None].to(tl.int64) * srn + pid_h * srh + tl.arange(0, DR)[None, :],
+            mask=mask_m[:, None], other=0.0,
+        )
+        m_i = tl.load(SINK + offs_m.to(tl.int64) * ssn + pid_h, mask=mask_m, other=0.0).to(tl.float32)
+        l_i = tl.full([BM], 1.0, dtype=tl.float32)
+        acc = tl.zeros([BM, HD], dtype=tl.float32)
+        lo = tl.load(KVLO + pid_m)
+        hi = tl.minimum(N, m0 + BM)
+        for n0 in range(lo, hi, BN):
+            offs_n = n0 + tl.arange(0, BN)
+            mask_n = offs_n < hi
+            k = tl.load(K + offs_n[:, None].to(tl.int64) * skn + kvh * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
+            v = tl.load(V + offs_n[:, None].to(tl.int64) * skn + kvh * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
             qk = tl.dot(q, tl.trans(k)) * sm_scale
             dist = offs_m[:, None] - offs_n[None, :]
             valid = mask_m[:, None] & mask_n[None, :] & (offs_n[None, :] >= ds_m[:, None]) & (dist >= 0)
             if IS_SLIDING:
                 valid = valid & (dist < WINDOW)
-
-            if start_n + BLOCK_N > q_min_idx - REL_EXTENT + 1:
-                in_rel = valid & (dist < REL_EXTENT)
-                d_clamp = tl.minimum(tl.maximum(dist, 0), REL_EXTENT - 1)
-                r_ptrs = REL_ptr + offs_m[:, None].to(tl.int64) * stride_rn + pid_h * stride_rh + d_clamp
-                rel_b = tl.load(r_ptrs, mask=in_rel, other=0.0).to(tl.float32)
-                qk = qk + rel_b
-
+            if n0 + BN > m0 - REL + 1:
+                bias, _, _ = _tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
+                qk = qk + tl.where(dist < REL, bias, 0.0)
             qk = tl.where(valid, qk, -float("inf"))
             m_ij = tl.maximum(m_i, tl.max(qk, 1))
             alpha = tl.exp(m_i - m_ij)
@@ -482,281 +466,224 @@ if _HAS_TRITON:
             l_i = l_i * alpha + tl.sum(p, 1)
             acc = acc * alpha[:, None] + tl.dot(p.to(v.dtype), v)
             m_i = m_ij
-
-        lse = m_i + tl.log(l_i)
-        out = acc / l_i[:, None]
-
-        out_ptrs = OUT_ptr + offs_m[:, None].to(tl.int64) * stride_qn + pid_h * stride_qh + offs_d[None, :]
-        lse_ptrs = LSE_ptr + offs_m.to(tl.int64) * stride_sn + pid_h
-        tl.store(out_ptrs, out.to(q.dtype), mask=mask_m[:, None])
-        tl.store(lse_ptrs, lse, mask=mask_m)
+        tl.store(
+            OUT + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :],
+            (acc / l_i[:, None]).to(q.dtype),
+            mask=mask_m[:, None],
+        )
+        tl.store(LSE + offs_m.to(tl.int64) * ssn + pid_h, m_i + tl.log(l_i), mask=mask_m)
 
     @triton.jit
-    def _inkling_attn_bwd_dq_drel_kernel(
-        Q_ptr, K_ptr, V_ptr, REL_ptr, DO_ptr, LSE_ptr, DELTA_ptr,
-        DOC_START_ptr,
-        DQ_ptr, DREL_ptr,
-        stride_qn, stride_qh,
-        stride_kn, stride_kh,
-        stride_rn, stride_rh,
-        stride_sn,
-        N,
-        sm_scale,
-        GQA_GROUPS: tl.constexpr,
-        HD: tl.constexpr,
-        REL_EXTENT: tl.constexpr,
-        WINDOW: tl.constexpr,
-        IS_SLIDING: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
+    def _inkling_attn_bwd_dq_kernel(
+        Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
+        sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale, n_slots,
+        GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
+        IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
     ):
         pid_m = tl.program_id(0)
         pid_h = tl.program_id(1)
-        kv_h = pid_h // GQA_GROUPS
-
-        offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+        kvh = pid_h // GQA
+        m0 = pid_m * BM
+        offs_m = m0 + tl.arange(0, BM)
         offs_d = tl.arange(0, HD)
+        offs_c = tl.arange(0, DR)
         mask_m = offs_m < N
-
-        ds_m = tl.load(DOC_START_ptr + offs_m, mask=mask_m, other=N)
-        if IS_SLIDING:
-            row_min = tl.where(mask_m, tl.maximum(ds_m, offs_m - (WINDOW - 1)), N)
-            kv_start_tok = tl.min(row_min, axis=0)
-        else:
-            kv_start_tok = tl.min(ds_m, axis=0)
-        kv_end_tok = tl.minimum(N, (pid_m + 1) * BLOCK_M)
-        n_block_start = (kv_start_tok // BLOCK_N) * BLOCK_N
-
-        q_ptrs = Q_ptr + offs_m[:, None].to(tl.int64) * stride_qn + pid_h * stride_qh + offs_d[None, :]
-        do_ptrs = DO_ptr + offs_m[:, None].to(tl.int64) * stride_qn + pid_h * stride_qh + offs_d[None, :]
-        q = tl.load(q_ptrs, mask=mask_m[:, None], other=0.0)
-        do = tl.load(do_ptrs, mask=mask_m[:, None], other=0.0)
-
-        lse_m = tl.load(LSE_ptr + offs_m.to(tl.int64) * stride_sn + pid_h, mask=mask_m, other=0.0)
-        delta_m = tl.load(DELTA_ptr + offs_m.to(tl.int64) * stride_sn + pid_h, mask=mask_m, other=0.0)
-        dq_acc = tl.zeros([BLOCK_M, HD], dtype=tl.float32)
-
-        q_min_idx = pid_m * BLOCK_M
-        for start_n in range(n_block_start, kv_end_tok, BLOCK_N):
-            offs_n = start_n + tl.arange(0, BLOCK_N)
-            mask_n = offs_n < kv_end_tok
-
-            k_ptrs = K_ptr + offs_n[:, None].to(tl.int64) * stride_kn + kv_h * stride_kh + offs_d[None, :]
-            v_ptrs = V_ptr + offs_n[:, None].to(tl.int64) * stride_kn + kv_h * stride_kh + offs_d[None, :]
-            k = tl.load(k_ptrs, mask=mask_n[:, None], other=0.0)
-            v = tl.load(v_ptrs, mask=mask_n[:, None], other=0.0)
-
+        ds_m = tl.load(DS + offs_m, mask=mask_m, other=N)
+        q = tl.load(Q + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
+        do = tl.load(DO + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
+        r = tl.load(R + offs_m[:, None].to(tl.int64) * srn + pid_h * srh + offs_c[None, :], mask=mask_m[:, None], other=0.0)
+        lse = tl.load(LSE + offs_m.to(tl.int64) * ssn + pid_h, mask=mask_m, other=0.0)
+        delta = tl.load(DELTA + offs_m.to(tl.int64) * ssn + pid_h, mask=mask_m, other=0.0)
+        dq = tl.zeros([BM, HD], dtype=tl.float32)
+        dr = tl.zeros([BM, DR], dtype=tl.float32)
+        inv = tl.arange(0, BM)[:, None] + (BN - 1) - tl.arange(0, LAGW)[None, :]                 # [BM, LAGW]
+        inv_ok = (inv >= 0) & (inv < BN)
+        inv_c = tl.minimum(tl.maximum(inv, 0), BN - 1)
+        slot = (pid_m * tl.num_programs(1) + pid_h) % n_slots
+        lo = tl.load(KVLO + pid_m)
+        hi = tl.minimum(N, m0 + BM)
+        for n0 in range(lo, hi, BN):
+            offs_n = n0 + tl.arange(0, BN)
+            mask_n = offs_n < hi
+            k = tl.load(K + offs_n[:, None].to(tl.int64) * skn + kvh * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
+            v = tl.load(V + offs_n[:, None].to(tl.int64) * skn + kvh * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
             qk = tl.dot(q, tl.trans(k)) * sm_scale
             dist = offs_m[:, None] - offs_n[None, :]
             valid = mask_m[:, None] & mask_n[None, :] & (offs_n[None, :] >= ds_m[:, None]) & (dist >= 0)
             if IS_SLIDING:
                 valid = valid & (dist < WINDOW)
-
-            has_rel = start_n + BLOCK_N > q_min_idx - REL_EXTENT + 1
-            if has_rel:
-                in_rel = valid & (dist < REL_EXTENT)
-                d_clamp = tl.minimum(tl.maximum(dist, 0), REL_EXTENT - 1)
-                r_ptrs = REL_ptr + offs_m[:, None].to(tl.int64) * stride_rn + pid_h * stride_rh + d_clamp
-                rel_b = tl.load(r_ptrs, mask=in_rel, other=0.0).to(tl.float32)
-                qk = qk + rel_b
-
-            p = tl.where(valid, tl.exp(qk - lse_m[:, None]), 0.0)
             dp = tl.dot(do, tl.trans(v))
-            ds = p * (dp - delta_m[:, None])
-
-            if has_rel:
-                in_rel = valid & (dist < REL_EXTENT)
-                d_clamp = tl.minimum(tl.maximum(dist, 0), REL_EXTENT - 1)
-                dr_ptrs = DREL_ptr + offs_m[:, None].to(tl.int64) * stride_rn + pid_h * stride_rh + d_clamp
-                tl.store(dr_ptrs, ds, mask=in_rel)
-
-            dq_acc += tl.dot(ds.to(k.dtype), k)
-
-        dq_ptrs = DQ_ptr + offs_m[:, None].to(tl.int64) * stride_qn + pid_h * stride_qh + offs_d[None, :]
-        tl.store(dq_ptrs, (dq_acc * sm_scale).to(q.dtype), mask=mask_m[:, None])
+            # Single branch: preserves SSA dominance on real CUDA sm_90 (sr-68 / sr-72)
+            if n0 + BN > m0 - REL + 1:
+                bias, pseg, pm = _tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
+                qk = qk + tl.where(dist < REL, bias, 0.0)
+                p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
+                ds = p * (dp - delta[:, None])
+                dq += tl.dot(ds.to(k.dtype), k)
+                dsb = tl.where(dist < REL, ds, 0.0)
+                dt = tl.where(inv_ok & pm[None, :], tl.gather(dsb, inv_c, axis=1), 0.0)           # [BM, LAGW]
+                dtc = dt.to(r.dtype)
+                dr += tl.dot(dtc, tl.trans(pseg.to(r.dtype)))                                     # [BM, DR]
+                dpseg = tl.dot(tl.trans(r), dtc)                                                  # [DR, LAGW] fp32
+                lag = m0 - n0 - (BN - 1) + tl.arange(0, LAGW)
+                tl.atomic_add(DPS + slot * (REL * DR) + lag[None, :] * DR + offs_c[:, None], dpseg, mask=pm[None, :])
+            else:
+                p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
+                ds = p * (dp - delta[:, None])
+                dq += tl.dot(ds.to(k.dtype), k)
+        tl.store(
+            DQ + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :],
+            (dq * sm_scale).to(q.dtype),
+            mask=mask_m[:, None],
+        )
+        tl.store(
+            DR_OUT + offs_m[:, None].to(tl.int64) * srn + pid_h * srh + offs_c[None, :],
+            dr.to(r.dtype),
+            mask=mask_m[:, None],
+        )
 
     @triton.jit
     def _inkling_attn_bwd_dkv_kernel(
-        Q_ptr, K_ptr, V_ptr, REL_ptr, DO_ptr, LSE_ptr, DELTA_ptr,
-        DOC_END_ptr,
-        DK_ptr, DV_ptr,
-        stride_qn, stride_qh,
-        stride_kn, stride_kh,
-        stride_rn, stride_rh,
-        stride_sn,
-        N,
-        sm_scale,
-        GQA_GROUPS: tl.constexpr,
-        HD: tl.constexpr,
-        REL_EXTENT: tl.constexpr,
-        WINDOW: tl.constexpr,
-        IS_SLIDING: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
+        Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV,
+        sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
+        GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
+        IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
     ):
         pid_n = tl.program_id(0)
         pid_kv = tl.program_id(1)
-
-        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        n0 = pid_n * BN
+        offs_n = n0 + tl.arange(0, BN)
         offs_d = tl.arange(0, HD)
+        offs_c = tl.arange(0, DR)
         mask_n = offs_n < N
-
-        de_n = tl.load(DOC_END_ptr + offs_n, mask=mask_n, other=0)
-        if IS_SLIDING:
-            row_max = tl.where(mask_n, tl.minimum(de_n, offs_n + WINDOW), 0)
-            q_end_tok = tl.max(row_max, axis=0)
-        else:
-            q_end_tok = tl.max(de_n, axis=0)
-        q_end_tok = tl.minimum(N, q_end_tok)
-        m_block_start = pid_n * BLOCK_N
-
-        k_ptrs = K_ptr + offs_n[:, None].to(tl.int64) * stride_kn + pid_kv * stride_kh + offs_d[None, :]
-        v_ptrs = V_ptr + offs_n[:, None].to(tl.int64) * stride_kn + pid_kv * stride_kh + offs_d[None, :]
-        k = tl.load(k_ptrs, mask=mask_n[:, None], other=0.0)
-        v = tl.load(v_ptrs, mask=mask_n[:, None], other=0.0)
-
-        dk_acc = tl.zeros([BLOCK_N, HD], dtype=tl.float32)
-        dv_acc = tl.zeros([BLOCK_N, HD], dtype=tl.float32)
-
-        k_max_idx = (pid_n + 1) * BLOCK_N - 1
-        for start_m in range(m_block_start, q_end_tok, BLOCK_M):
-            offs_m = start_m + tl.arange(0, BLOCK_M)
-            mask_m = offs_m < q_end_tok
+        de_n = tl.load(DE + offs_n, mask=mask_n, other=0)
+        k = tl.load(K + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
+        v = tl.load(V + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
+        dk = tl.zeros([BN, HD], dtype=tl.float32)
+        dv = tl.zeros([BN, HD], dtype=tl.float32)
+        lo = (n0 // BM) * BM
+        hi = tl.load(QHI + pid_n)
+        for m0 in range(lo, hi, BM):
+            offs_m = m0 + tl.arange(0, BM)
+            mask_m = offs_m < hi
             dist = offs_m[:, None] - offs_n[None, :]
             valid = mask_m[:, None] & mask_n[None, :] & (offs_m[:, None] < de_n[None, :]) & (dist >= 0)
             if IS_SLIDING:
                 valid = valid & (dist < WINDOW)
-            has_rel = start_m < k_max_idx + REL_EXTENT
-
-            for g in tl.static_range(0, GQA_GROUPS):
-                h = pid_kv * GQA_GROUPS + g
-                q_ptrs = Q_ptr + offs_m[:, None].to(tl.int64) * stride_qn + h * stride_qh + offs_d[None, :]
-                do_ptrs = DO_ptr + offs_m[:, None].to(tl.int64) * stride_qn + h * stride_qh + offs_d[None, :]
-                q = tl.load(q_ptrs, mask=mask_m[:, None], other=0.0)
-                do = tl.load(do_ptrs, mask=mask_m[:, None], other=0.0)
-                lse_m = tl.load(LSE_ptr + offs_m.to(tl.int64) * stride_sn + h, mask=mask_m, other=0.0)
-                delta_m = tl.load(DELTA_ptr + offs_m.to(tl.int64) * stride_sn + h, mask=mask_m, other=0.0)
-
+            band = n0 + BN > m0 - REL + 1
+            for g in range(0, GQA):   # rolled GQA eliminates 2048-3248B sm_90 register spill (sr-59 / sr-72)
+                h = pid_kv * GQA + g
+                q = tl.load(Q + offs_m[:, None].to(tl.int64) * sqn + h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
+                do = tl.load(DO + offs_m[:, None].to(tl.int64) * sqn + h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
+                lse = tl.load(LSE + offs_m.to(tl.int64) * ssn + h, mask=mask_m, other=0.0)
+                delta = tl.load(DELTA + offs_m.to(tl.int64) * ssn + h, mask=mask_m, other=0.0)
                 qk = tl.dot(q, tl.trans(k)) * sm_scale
-                if has_rel:
-                    in_rel = valid & (dist < REL_EXTENT)
-                    d_clamp = tl.minimum(tl.maximum(dist, 0), REL_EXTENT - 1)
-                    r_ptrs = REL_ptr + offs_m[:, None].to(tl.int64) * stride_rn + h * stride_rh + d_clamp
-                    rel_b = tl.load(r_ptrs, mask=in_rel, other=0.0).to(tl.float32)
-                    qk = qk + rel_b
-
-                p = tl.where(valid, tl.exp(qk - lse_m[:, None]), 0.0)
+                if band:
+                    r = tl.load(R + offs_m[:, None].to(tl.int64) * srn + h * srh + offs_c[None, :], mask=mask_m[:, None], other=0.0)
+                    bias, _, _ = _tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
+                    qk = qk + tl.where(dist < REL, bias, 0.0)
+                p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
                 dp = tl.dot(do, tl.trans(v))
-                ds = p * (dp - delta_m[:, None])
+                ds = p * (dp - delta[:, None])
+                dv += tl.dot(tl.trans(p.to(do.dtype)), do)
+                dk += tl.dot(tl.trans(ds.to(q.dtype)), q)
+        tl.store(
+            DK + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :],
+            (dk * sm_scale).to(k.dtype),
+            mask=mask_n[:, None],
+        )
+        tl.store(
+            DV + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :],
+            dv.to(v.dtype),
+            mask=mask_n[:, None],
+        )
 
-                dv_acc += tl.dot(tl.trans(p.to(do.dtype)), do)
-                dk_acc += tl.dot(tl.trans(ds.to(q.dtype)), q)
 
-        dk_ptrs = DK_ptr + offs_n[:, None].to(tl.int64) * stride_kn + pid_kv * stride_kh + offs_d[None, :]
-        dv_ptrs = DV_ptr + offs_n[:, None].to(tl.int64) * stride_kn + pid_kv * stride_kh + offs_d[None, :]
-        tl.store(dk_ptrs, (dk_acc * sm_scale).to(k.dtype), mask=mask_n[:, None])
-        tl.store(dv_ptrs, dv_acc.to(v.dtype), mask=mask_n[:, None])
+def _attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
+    """Precompute per-block kv_lo (floored to BN) and q_hi (one past last query)."""
+    nb_m, nb_n = triton.cdiv(N, BM), triton.cdiv(N, BN)
+    idx = torch.arange(N, device=doc_start.device, dtype=torch.int64)
+    lo_tok = doc_start.long()
+    if is_sliding:
+        lo_tok = torch.maximum(lo_tok, idx - (window - 1))
+    lo_tok = F.pad(lo_tok, (0, nb_m * BM - N), value=N)
+    kv_lo = (lo_tok.view(nb_m, BM).amin(1) // BN * BN).to(torch.int32).contiguous()
+    hi_tok = doc_end.long()
+    if is_sliding:
+        hi_tok = torch.minimum(hi_tok, idx + window)
+    hi_tok = F.pad(hi_tok, (0, nb_n * BN - N), value=0)
+    q_hi = hi_tok.view(nb_n, BN).amax(1).clamp(max=N).to(torch.int32).contiguous()
+    return kv_lo, q_hi
 
 
 class _InklingTritonAttn(torch.autograd.Function):
-    """Battle-tested owner Inkling Triton attention with cuBLAS SGEMM `d_rel_proj_w` in backward."""
+    """Group-D fused in-kernel rel-bias Inkling attention (sr-72): 0B rel_logits HBM, 0B fwd / <=24B bwd sm_90 spill."""
+    FWD_TILE = (64, 64, 8, 2)
+    BWD_TILE = (32, 64, 8, 2)
+    N_SLOTS = 64
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int, rel_ext: int):
-        q = q.contiguous()
-        k = k.contiguous()
-        v = v.contiguous()
-        sinks_f = sinks.float().contiguous()
-        rel_logits = F.linear(rel_states.to(q.dtype), rel_proj_w.to(q.dtype)).contiguous()
-
+        q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
         N, H, HD = q.shape
-        KV = k.shape[1]
-        gqa_groups = H // KV
-        sm_scale = HD ** -0.5
-
+        if N == 0:
+            ctx.is_empty = True
+            return torch.empty_like(q)
+        ctx.is_empty = False
+        r = rel_states.to(q.dtype).contiguous()
+        P = rel_proj_w.float().contiguous()                     # [REL, DR]
+        sinks_f = sinks.float().contiguous()
+        KV, DR = k.shape[1], r.shape[-1]
+        BM, BN, NW, NST = _InklingTritonAttn.FWD_TILE
+        kv_lo, _ = _attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
         out = torch.empty_like(q)
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
-        BLOCK_M, BLOCK_N = 64, 64
-        grid = (triton.cdiv(N, BLOCK_M), H)
-        _inkling_attn_fwd_kernel[grid](
-            q, k, v, rel_logits, sinks_f,
-            doc_start,
-            out, lse,
-            q.stride(0), q.stride(1),
-            k.stride(0), k.stride(1),
-            rel_logits.stride(0), rel_logits.stride(1),
-            sinks_f.stride(0),
-            N,
-            sm_scale,
-            H=H, GQA_GROUPS=gqa_groups, HD=HD,
-            REL_EXTENT=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
-            BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N,
-            num_warps=4, num_stages=2,
+        _inkling_attn_fwd_kernel[(triton.cdiv(N, BM), H)](
+            q, k, v, r, P, sinks_f, doc_start, kv_lo, out, lse,
+            q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+            N, HD ** -0.5,
+            GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
+            LAGW=triton.next_power_of_2(BM + BN), num_warps=NW, num_stages=NST,
         )
-        del rel_logits
-        ctx.save_for_backward(q, k, v, rel_states, rel_proj_w, sinks_f, out, lse, doc_start, doc_end)
-        ctx.is_sliding = is_sliding
-        ctx.window = window
-        ctx.rel_ext = rel_ext
+        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end)
+        ctx.cfg = (is_sliding, window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype)
+        ctx.tile = _InklingTritonAttn.BWD_TILE
         return out
 
     @staticmethod
     def backward(ctx, dout):
-        q, k, v, rel_states, rel_proj_w, sinks_f, out, lse, doc_start, doc_end = ctx.saved_tensors
+        if ctx.is_empty:
+            return dout, None, None, None, None, None, None, None, None, None, None
+        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end = ctx.saved_tensors
+        is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
         N, H, HD = q.shape
-        KV = k.shape[1]
-        gqa_groups = H // KV
-        sm_scale = HD ** -0.5
+        KV, DR = k.shape[1], r.shape[-1]
+        BM, BN, NW, NST = ctx.tile
+        kv_lo, q_hi = _attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+        NS = _InklingTritonAttn.N_SLOTS
+        LAGW = triton.next_power_of_2(BM + BN)
         do = dout.to(q.dtype).contiguous()
-
-        delta = (do.float() * out.float()).sum(dim=-1).contiguous()
-        dsinks = (-torch.exp(sinks_f - lse) * delta).to(sinks_f.dtype)
-
-        rel_logits = F.linear(rel_states.to(q.dtype), rel_proj_w.to(q.dtype)).contiguous()
-        d_rel_logits = torch.zeros((N, H, ctx.rel_ext), dtype=torch.float32, device=q.device)
-        dq = torch.empty_like(q)
-        dk = torch.empty_like(k)
-        dv = torch.empty_like(v)
-
-        BLOCK_M, BLOCK_N = 64, 64
-        _inkling_attn_bwd_dq_drel_kernel[(triton.cdiv(N, BLOCK_M), H)](
-            q, k, v, rel_logits, do, lse, delta,
-            doc_start,
-            dq, d_rel_logits,
-            q.stride(0), q.stride(1),
-            k.stride(0), k.stride(1),
-            rel_logits.stride(0), rel_logits.stride(1),
-            lse.stride(0),
-            N,
-            sm_scale,
-            GQA_GROUPS=gqa_groups, HD=HD,
-            REL_EXTENT=ctx.rel_ext, WINDOW=ctx.window, IS_SLIDING=ctx.is_sliding,
-            BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N,
-            num_warps=4, num_stages=2,
+        delta = (do.float() * out.float()).sum(-1).contiguous()
+        dsinks = -torch.exp(sinks_f - lse) * delta
+        dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
+        dr = torch.empty_like(r)
+        dps = torch.zeros((NS, rel_ext, DR), dtype=torch.float32, device=q.device)
+        common = dict(
+            GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
+            BM=BM, BN=BN, LAGW=LAGW, num_warps=NW, num_stages=NST,
         )
-        _inkling_attn_bwd_dkv_kernel[(triton.cdiv(N, BLOCK_N), KV)](
-            q, k, v, rel_logits, do, lse, delta,
-            doc_end,
-            dk, dv,
-            q.stride(0), q.stride(1),
-            k.stride(0), k.stride(1),
-            rel_logits.stride(0), rel_logits.stride(1),
-            lse.stride(0),
-            N,
-            sm_scale,
-            GQA_GROUPS=gqa_groups, HD=HD,
-            REL_EXTENT=ctx.rel_ext, WINDOW=ctx.window, IS_SLIDING=ctx.is_sliding,
-            BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N,
-            num_warps=4, num_stages=2,
+        _inkling_attn_bwd_dq_kernel[(triton.cdiv(N, BM), H)](
+            q, k, v, r, P, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+            q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+            N, HD ** -0.5, NS, **common,
         )
-        del rel_logits
-        d_rel_states = (d_rel_logits @ rel_proj_w.float()).to(rel_states.dtype)
-        # Pure cuBLAS SGEMM equivalent to torch.einsum("nhd,nhr->dr", d_rel_logits, rel_states.float())
-        d_rel_proj_w = (
-            d_rel_logits.reshape(-1, ctx.rel_ext).t() @ rel_states.reshape(-1, rel_states.shape[-1]).float()
-        ).to(rel_proj_w.dtype)
-        del d_rel_logits
-        return dq, dk, dv, d_rel_states, d_rel_proj_w, dsinks, None, None, None, None, None
+        _inkling_attn_bwd_dkv_kernel[(triton.cdiv(N, BN), KV)](
+            q, k, v, r, P, do, lse, delta, doc_end, q_hi, dk, dv,
+            q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+            N, HD ** -0.5, **common,
+        )
+        dP = dps.sum(0).to(p_dtype)
+        return dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None
 
 
 def inkling_attn_ref(
@@ -799,7 +726,247 @@ def inkling_attn_ref(
     return torch.einsum("hqk,khd->qhd", probs, vs).to(q.dtype)
 
 
-# ---------------------------------------------------------------------------- Block AttnRes & Cross-Pass Message Gate
+# -------------------------------------------------------- Group-D SM90 Fused Block AttnRes (sr-71) & Message Gate
+if _HAS_TRITON:
+    @triton.jit
+    def _ar_col(m, cols, j):
+        return tl.sum(tl.where(cols[None, :] == j, m, 0.0), axis=1)
+
+    @triton.jit
+    def _ar_pick(T, k):
+        base = T[0]
+        for j in tl.static_range(1, len(T)):
+            base = tl.where(k == j, T[j], base)
+        return base
+
+    @triton.jit
+    def _ar_fwd_kernel(
+        S, P, Qw, Out, Rstd, Probs,
+        N, eps, scale,
+        D: tl.constexpr, NB: tl.constexpr, NQ: tl.constexpr, KP: tl.constexpr, W: tl.constexpr,
+        BLOCK_N: tl.constexpr, BLOCK_D: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        rows = pid * BLOCK_N + tl.arange(0, BLOCK_N)
+        rmask = rows < N
+        rbase = rows.to(tl.int64) * D
+        cw = tl.arange(0, W)
+
+        sc = tl.zeros([BLOCK_N, W], tl.float32)
+        ss = tl.zeros([BLOCK_N], tl.float32)
+        for d0 in range(0, D, BLOCK_D):
+            cols = d0 + tl.arange(0, BLOCK_D)
+            cmask = cols < D
+            x = tl.load(P + rbase[:, None] + cols[None, :], mask=rmask[:, None] & cmask[None, :], other=0.0).to(tl.float32)
+            ss += tl.sum(x * x, axis=1)
+            for q in tl.static_range(NQ):
+                qv = tl.load(Qw + q * D + cols, mask=cmask, other=0.0).to(tl.float32)
+                sc += tl.where(cw[None, :] == q * KP + NB, tl.sum(x * qv[None, :], axis=1)[:, None], 0.0)
+        r = tl.rsqrt(ss / D + eps)
+        sc = sc * r[:, None]
+        for k in range(NB):
+            sk = _ar_pick(S, k)
+            for d0 in range(0, D, BLOCK_D):
+                cols = d0 + tl.arange(0, BLOCK_D)
+                cmask = cols < D
+                x = tl.load(sk + rbase[:, None] + cols[None, :], mask=rmask[:, None] & cmask[None, :], other=0.0).to(tl.float32)
+                for q in tl.static_range(NQ):
+                    qv = tl.load(Qw + q * D + cols, mask=cmask, other=0.0).to(tl.float32)
+                    sc += tl.where(cw[None, :] == q * KP + k, tl.sum(x * qv[None, :], axis=1)[:, None], 0.0)
+        kcol = cw % KP
+        valid = (kcol <= NB) & (cw < NQ * KP)
+        sc = tl.where(valid[None, :], sc * scale, float("-inf"))
+        pr = tl.zeros([BLOCK_N, W], tl.float32)
+        for q in tl.static_range(NQ):
+            seg = (cw >= q * KP) & (cw < q * KP + KP)
+            mx = tl.max(tl.where(seg[None, :], sc, float("-inf")), axis=1)
+            e = tl.where(seg[None, :], tl.exp(sc - mx[:, None]), 0.0)
+            pr += e / tl.sum(e, axis=1)[:, None]
+        tl.store(Rstd + rows, r, mask=rmask)
+        tl.store(Probs + rows.to(tl.int64)[:, None] * W + cw[None, :], pr, mask=rmask[:, None])
+
+        for d0 in range(0, D, BLOCK_D):
+            cols = d0 + tl.arange(0, BLOCK_D)
+            cmask = cols < D
+            m2 = rmask[:, None] & cmask[None, :]
+            x = tl.load(P + rbase[:, None] + cols[None, :], mask=m2, other=0.0).to(tl.float32) * r[:, None]
+            acc0 = _ar_col(pr, cw, NB)[:, None] * x
+            if NQ > 1:
+                acc1 = _ar_col(pr, cw, KP + NB)[:, None] * x
+                acc2 = _ar_col(pr, cw, 2 * KP + NB)[:, None] * x
+            for k in range(NB):
+                x = tl.load(_ar_pick(S, k) + rbase[:, None] + cols[None, :], mask=m2, other=0.0).to(tl.float32)
+                acc0 += _ar_col(pr, cw, k)[:, None] * x
+                if NQ > 1:
+                    acc1 += _ar_col(pr, cw, KP + k)[:, None] * x
+                    acc2 += _ar_col(pr, cw, 2 * KP + k)[:, None] * x
+            optr = Out + rbase[:, None] + cols[None, :]
+            tl.store(optr, acc0, mask=m2)
+            if NQ > 1:
+                tl.store(optr + N * D, acc1, mask=m2)
+                tl.store(optr + 2 * N * D, acc2, mask=m2)
+
+    @triton.jit
+    def _ar_bwd_kernel(
+        S, P, Qw, G, Rstd, Probs, dS, dP, dQpart,
+        N, scale,
+        D: tl.constexpr, NB: tl.constexpr, NQ: tl.constexpr, KP: tl.constexpr, W: tl.constexpr,
+        BLOCK_N: tl.constexpr, BLOCK_D: tl.constexpr, TILES: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        cw = tl.arange(0, W)
+        kcol = cw % KP
+        for tile in range(TILES):
+            rows = (pid * TILES + tile) * BLOCK_N + tl.arange(0, BLOCK_N)
+            rmask = rows < N
+            rbase = rows.to(tl.int64) * D
+            r = tl.load(Rstd + rows, mask=rmask, other=0.0)
+            pr = tl.load(Probs + rows.to(tl.int64)[:, None] * W + cw[None, :], mask=rmask[:, None], other=0.0)
+
+            dp = tl.zeros([BLOCK_N, W], tl.float32)
+            sp = tl.zeros([BLOCK_N, W], tl.float32)
+            for d0 in range(0, D, BLOCK_D):
+                cols = d0 + tl.arange(0, BLOCK_D)
+                cmask = cols < D
+                m2 = rmask[:, None] & cmask[None, :]
+                gptr = G + rbase[:, None] + cols[None, :]
+                g0 = tl.load(gptr, mask=m2, other=0.0).to(tl.float32)
+                if NQ > 1:
+                    g1 = tl.load(gptr + N * D, mask=m2, other=0.0).to(tl.float32)
+                    g2 = tl.load(gptr + 2 * N * D, mask=m2, other=0.0).to(tl.float32)
+                x = tl.load(P + rbase[:, None] + cols[None, :], mask=m2, other=0.0).to(tl.float32) * r[:, None]
+                for q in tl.static_range(NQ):
+                    qv = tl.load(Qw + q * D + cols, mask=cmask, other=0.0).to(tl.float32)
+                    sp += tl.where(cw[None, :] == q * KP + NB, tl.sum(x * qv[None, :], axis=1)[:, None], 0.0)
+                dp += tl.where(cw[None, :] == NB, tl.sum(g0 * x, axis=1)[:, None], 0.0)
+                if NQ > 1:
+                    dp += tl.where(cw[None, :] == KP + NB, tl.sum(g1 * x, axis=1)[:, None], 0.0)
+                    dp += tl.where(cw[None, :] == 2 * KP + NB, tl.sum(g2 * x, axis=1)[:, None], 0.0)
+                for k in range(NB):
+                    x = tl.load(_ar_pick(S, k) + rbase[:, None] + cols[None, :], mask=m2, other=0.0).to(tl.float32)
+                    dp += tl.where(cw[None, :] == k, tl.sum(g0 * x, axis=1)[:, None], 0.0)
+                    if NQ > 1:
+                        dp += tl.where(cw[None, :] == KP + k, tl.sum(g1 * x, axis=1)[:, None], 0.0)
+                        dp += tl.where(cw[None, :] == 2 * KP + k, tl.sum(g2 * x, axis=1)[:, None], 0.0)
+
+            t = tl.zeros([BLOCK_N, W], tl.float32)
+            for q in tl.static_range(NQ):
+                seg = (cw >= q * KP) & (cw < q * KP + KP)
+                tq = tl.sum(tl.where(seg[None, :], pr * dp, 0.0), axis=1)
+                t += tl.where(seg[None, :], tq[:, None], 0.0)
+            ds = pr * (dp - t)
+            c = tl.sum(tl.where(kcol[None, :] == NB, pr * dp + ds * sp * scale, 0.0), axis=1) / D
+
+            for d0 in range(0, D, BLOCK_D):
+                cols = d0 + tl.arange(0, BLOCK_D)
+                cmask = cols < D
+                m2 = rmask[:, None] & cmask[None, :]
+                gptr = G + rbase[:, None] + cols[None, :]
+                g0 = tl.load(gptr, mask=m2, other=0.0).to(tl.float32)
+                q0 = tl.load(Qw + cols, mask=cmask, other=0.0).to(tl.float32) * scale
+                if NQ > 1:
+                    g1 = tl.load(gptr + N * D, mask=m2, other=0.0).to(tl.float32)
+                    g2 = tl.load(gptr + 2 * N * D, mask=m2, other=0.0).to(tl.float32)
+                    q1 = tl.load(Qw + D + cols, mask=cmask, other=0.0).to(tl.float32) * scale
+                    q2 = tl.load(Qw + 2 * D + cols, mask=cmask, other=0.0).to(tl.float32) * scale
+                x = tl.load(P + rbase[:, None] + cols[None, :], mask=m2, other=0.0).to(tl.float32) * r[:, None]
+                ds0 = _ar_col(ds, cw, NB)
+                dx = _ar_col(pr, cw, NB)[:, None] * g0 + ds0[:, None] * q0[None, :]
+                dq0 = tl.sum(ds0[:, None] * x, axis=0)
+                if NQ > 1:
+                    ds1 = _ar_col(ds, cw, KP + NB)
+                    ds2 = _ar_col(ds, cw, 2 * KP + NB)
+                    dx += _ar_col(pr, cw, KP + NB)[:, None] * g1 + ds1[:, None] * q1[None, :]
+                    dx += _ar_col(pr, cw, 2 * KP + NB)[:, None] * g2 + ds2[:, None] * q2[None, :]
+                    dq1 = tl.sum(ds1[:, None] * x, axis=0)
+                    dq2 = tl.sum(ds2[:, None] * x, axis=0)
+                dx = r[:, None] * (dx - x * c[:, None])
+                tl.store(dP + rbase[:, None] + cols[None, :], dx.to(dP.dtype.element_ty), mask=m2)
+                for k in range(NB):
+                    x = tl.load(_ar_pick(S, k) + rbase[:, None] + cols[None, :], mask=m2, other=0.0).to(tl.float32)
+                    ds0 = _ar_col(ds, cw, k)
+                    dx = _ar_col(pr, cw, k)[:, None] * g0 + ds0[:, None] * q0[None, :]
+                    dq0 += tl.sum(ds0[:, None] * x, axis=0)
+                    if NQ > 1:
+                        ds1 = _ar_col(ds, cw, KP + k)
+                        ds2 = _ar_col(ds, cw, 2 * KP + k)
+                        dx += _ar_col(pr, cw, KP + k)[:, None] * g1 + ds1[:, None] * q1[None, :]
+                        dx += _ar_col(pr, cw, 2 * KP + k)[:, None] * g2 + ds2[:, None] * q2[None, :]
+                        dq1 += tl.sum(ds1[:, None] * x, axis=0)
+                        dq2 += tl.sum(ds2[:, None] * x, axis=0)
+                    dsk = _ar_pick(dS, k)
+                    tl.store(dsk + rbase[:, None] + cols[None, :], dx.to(dsk.dtype.element_ty), mask=m2)
+                dqptr = dQpart + pid * NQ * D + cols
+                dq0 += tl.load(dqptr, mask=cmask & (tile > 0), other=0.0)
+                tl.store(dqptr, dq0, mask=cmask)
+                if NQ > 1:
+                    dq1 += tl.load(dqptr + D, mask=cmask & (tile > 0), other=0.0)
+                    dq2 += tl.load(dqptr + 2 * D, mask=cmask & (tile > 0), other=0.0)
+                    tl.store(dqptr + D, dq1, mask=cmask)
+                    tl.store(dqptr + 2 * D, dq2, mask=cmask)
+
+    class _BlockAttnRes(torch.autograd.Function):
+        FWD_CFG = (8, 64, 4)
+        BWD_CFG = (8, 64, 4)
+        BWD_TILES = 16
+
+        @staticmethod
+        def forward(ctx, query, partial, eps, *blocks):
+            nq = 1 if query.ndim == 1 else query.shape[0]
+            D = partial.shape[-1]
+            N = partial.numel() // D
+            if N == 0:
+                ctx.is_empty = True
+                ctx.meta = (nq, D, query.shape, query.dtype, partial.dtype, tuple(b.dtype for b in blocks))
+                return torch.empty((nq, 0, D), device=partial.device, dtype=torch.float32)
+            ctx.is_empty = False
+            partial_c = partial.contiguous()
+            blocks_c = tuple(b.contiguous() for b in blocks)
+            qw = query.reshape(nq, D).contiguous()
+            nb = len(blocks_c)
+            kp = max(2, triton.next_power_of_2(nb + 1))
+            w = triton.next_power_of_2(nq * kp)
+            out = torch.empty((nq, N, D), device=partial.device, dtype=torch.float32)
+            rstd = torch.empty((N,), device=partial.device, dtype=torch.float32)
+            probs = torch.empty((N, w), device=partial.device, dtype=torch.float32)
+            bn, bd, nw = _BlockAttnRes.FWD_CFG
+            scale = D ** -0.5
+            _ar_fwd_kernel[(triton.cdiv(N, bn),)](
+                blocks_c or (partial_c,), partial_c, qw, out, rstd, probs, N, eps, scale,
+                D=D, NB=nb, NQ=nq, KP=kp, W=w, BLOCK_N=bn, BLOCK_D=bd, num_warps=nw,
+            )
+            ctx.save_for_backward(qw, partial_c, rstd, probs, *blocks_c)
+            ctx.meta = (nq, kp, w, N, D, scale, query.shape)
+            return out
+
+        @staticmethod
+        def backward(ctx, gout):
+            if ctx.is_empty:
+                nq, D, qshape, qdt, pdt, bdts = ctx.meta
+                return (
+                    torch.zeros(qshape, device=gout.device, dtype=qdt),
+                    torch.empty((0, D), device=gout.device, dtype=pdt),
+                    None,
+                    *(torch.empty((0, D), device=gout.device, dtype=dt) for dt in bdts),
+                )
+            qw, partial, rstd, probs, *blocks = ctx.saved_tensors
+            nq, kp, w, N, D, scale, qshape = ctx.meta
+            g = gout.contiguous()
+            bn, bd, nw = _BlockAttnRes.BWD_CFG
+            grid = triton.cdiv(N, bn * _BlockAttnRes.BWD_TILES)
+            d_blocks = tuple(torch.empty_like(b) for b in blocks)
+            d_partial = torch.empty_like(partial)
+            dq_part = torch.empty((grid, nq, D), device=partial.device, dtype=torch.float32)
+            _ar_bwd_kernel[(grid,)](
+                tuple(blocks) or (partial,), partial, qw, g, rstd, probs,
+                d_blocks or (d_partial,), d_partial, dq_part,
+                N, scale, D=D, NB=len(blocks), NQ=nq, KP=kp, W=w,
+                BLOCK_N=bn, BLOCK_D=bd, TILES=_BlockAttnRes.BWD_TILES, num_warps=nw,
+            )
+            dq = (dq_part.sum(0) * scale).reshape(qshape).to(qw.dtype)
+            return (dq, d_partial, None, *d_blocks)
+
+
 def _block_attn_res_impl(normed_blocks: list[torch.Tensor], partial: torch.Tensor, query: torch.Tensor, eps: float):
     p_norm = unweighted_rms_norm_f32(partial, eps)
     D = p_norm.shape[-1]
@@ -820,6 +987,19 @@ def _block_attn_res_impl(normed_blocks: list[torch.Tensor], partial: torch.Tenso
     for k in range(1, len(states)):
         out = out + probs[:, :, k:k + 1] * states[k].float().unsqueeze(1)
     return out.unbind(1)
+
+
+def _block_attn_res_dispatch(normed_blocks: list[torch.Tensor], partial: torch.Tensor, query: torch.Tensor, eps: float):
+    if (
+        _HAS_TRITON
+        and partial.is_cuda
+        and partial.shape[-1] >= 16
+        and (query.ndim == 1 or query.shape[0] in (1, 3))
+        and len({b.dtype for b in normed_blocks}) <= 1
+    ):
+        out = _BlockAttnRes.apply(query, partial, eps, *normed_blocks)
+        return out[0] if query.ndim == 1 else out.unbind(0)
+    return _block_attn_res_impl(normed_blocks, partial, query, eps)
 
 
 def message_attn_res_all(prev_normed_blocks: list[torch.Tensor], prev_hidden: torch.Tensor, queries: torch.Tensor, eps: float):
@@ -846,7 +1026,7 @@ def _msg_gate_fn(h: torch.Tensor, m: torch.Tensor, w_down: torch.Tensor, w_forge
     return (1.0 - fg) * hf + mg * mf
 
 
-_BLOCK_AR = _block_attn_res_impl
+_BLOCK_AR = _block_attn_res_dispatch
 _MSG_GATE = _msg_gate_fn
 
 
@@ -937,7 +1117,7 @@ _MOE_POST = _moe_post_sconv
 
 
 def compile_blocks(**kw):
-    """Compile fixed-shape dense stages + BlockAttnRes (sr-71, cache_size_limit=64). Triton attn & grouped_mm run directly."""
+    """Compile fixed-shape dense stages; Triton attention, fused BlockAttnRes, & grouped_mm run directly."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _BLOCK_AR, _MOE_ACT, _MOE_SHARED, _MOE_POST
     try:
         import torch._dynamo as _dynamo
@@ -949,7 +1129,8 @@ def compile_blocks(**kw):
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
-    _BLOCK_AR = torch.compile(_block_attn_res_impl, **kw)
+    if not _HAS_TRITON:
+        _BLOCK_AR = torch.compile(_block_attn_res_impl, **kw)
     _MOE_ACT = torch.compile(_softcap_swiglu_act, **kw)
     _MOE_SHARED = torch.compile(_moe_shared_fn, **kw)
     _MOE_POST = torch.compile(_moe_post_sconv, **kw)
@@ -1193,7 +1374,7 @@ class Block(nn.Module):
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
             )
 
-        if _HAS_TRITON and q.is_cuda:
+        if _HAS_TRITON and q.is_cuda and self.hd >= 16 and self.d_rel >= 16:
             attn_out = _InklingTritonAttn.apply(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
