@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "e447f35db5242dfd870784b58b7fc5085abd099e7bda1d6a3ac5fbfa1a38f9bd",
+  "status": "prepared; not submitted",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "closest": "sr-49/scaled-call-plan@bca35466",
+  "new": "Control without lexical plan or its auxiliary loss. Same native training data, tokenizer and Unicode offsets, initialization seed, 16 layers, width 1024, 32 heads, global batch 16, stage schedule, pointer and render calibrator as the plan arm. Same 3000 s optimizer clock, not a hard wall-time match; compare measured total seconds as well.",
+  "notes": "Literature #7b832f7 and Digest 01 section 3 entries 10-11. Conditional on job 1 completing at this batch size and a matched control still being needed. Do not duplicate another agent's equivalent baseline."
+}
