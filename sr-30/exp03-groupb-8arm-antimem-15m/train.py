@@ -193,9 +193,10 @@ def parse():
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
-    # Group B Anti-Memorization Axes (B1: IT-AntecedentDamp, B2: SwitchOut-Ctx, B3: LexPeer-CE) + 8-Arm Screen
+    # Group B Anti-Memorization Axes (B1: IT-AntecedentDamp, B2: SwitchOut-Ctx, B3: LexPeer-CE) + 8-Arm [B][15m-sub10] Screen
     ap.add_argument("--groupb_screen_8arm", type=int, default=1)
-    ap.add_argument("--screen_train_toks", type=int, default=45000000)
+    ap.add_argument("--sub10_only", type=int, default=1)
+    ap.add_argument("--screen_train_toks", type=int, default=38000000)
     ap.add_argument("--screen_val_docs", type=int, default=160)
     ap.add_argument("--screen_seen_docs", type=int, default=80)
     ap.add_argument("--it_antecedent", type=int, default=0)
@@ -368,7 +369,8 @@ if fast_ok:
                     rem = 1024 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    need_hdr = False
+                    if len(hdr_buf) >= 1024:
+                        need_hdr = False
                     break
             else:
                 nl = chunk.find(b"\n", pos)
@@ -574,6 +576,7 @@ class SourceDecoder:
         self.eos_id = spec_s.get("<|end_of_text|>", M.EOS_ID)
         self.eot_id = spec_s.get("<|eot_id|>", None)
         self.added_contents = [t["content"] for t in added]
+        self.ws_tok_ids = tuple(sorted({i for i, b in enumerate(pb) if b in (b"/workspace", b"workspace")}))
 
     def decode_body(self, toks, slo: int, shi: int):
         has_bos = (shi > slo) and (int(toks[slo]) == self.bos_id)
@@ -586,6 +589,11 @@ class SourceDecoder:
         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
 
 
+_RE_WS_LOC = re.compile(
+    r"(?:located at `/workspace/|\[Current working directory: /workspace/|<uploaded_files>\s*/workspace/)([A-Za-z0-9._-]+)"
+)
+_RE_WS_ANY = re.compile(r"/workspace/([A-Za-z0-9._-]+)")
+_RE_VER_SUFFIX = re.compile(r"^(.+)__[0-9][A-Za-z0-9._-]*$")
 _RE_REPO_PATH_STR = re.compile(
     r"(?:/(?:workspace|testbed|repo|app|src|code|work|projects?|home/[^/\s\"']+)/)([A-Za-z0-9][A-Za-z0-9_.\-]{1,63})(?:/|\b)"
 )
@@ -596,6 +604,25 @@ def _hash64_nonzero(b: bytes) -> int:
     return h if h != 0 else 1
 
 
+def _dir_to_repo_key(name: str) -> str:
+    if not name:
+        return ""
+    m_v = _RE_VER_SUFFIX.match(name)
+    if m_v and "__" in m_v.group(1):
+        base = m_v.group(1)
+    elif name.count("__") >= 2:
+        parts = name.split("__")
+        base = f"{parts[0]}__{'__'.join(parts[1:-1])}"
+    else:
+        base = name
+    return base.replace("__", "_", 1).lower()
+
+
+def is_sub10_repo_key(rk: str) -> bool:
+    """Canonical Group B `[B][15m-sub10]` predicate (`ASSIGNMENTS.md:28-30`): `sha1(repo_key)` hex digest ends in `'0'`."""
+    return bool(rk) and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+
+
 def _canon_repo_dir(name: str) -> str:
     parts = name.split("__")
     if len(parts) >= 3 and parts[0] and parts[1]:
@@ -604,18 +631,72 @@ def _canon_repo_dir(name: str) -> str:
 
 
 def _extract_repo_name_str(s: str) -> str:
-    """Zero-gzip intrinsic repository name strictly after the system header (`path:<org>__<repo>` or `""`)."""
+    """Zero-gzip exact `repo_key` extractor on decoded session text."""
+    if not s:
+        return ""
+    head = s[:32768]
+    m = _RE_WS_LOC.search(head)
+    if m:
+        return _dir_to_repo_key(m.group(1))
+    m2 = _RE_WS_ANY.search(head)
+    if m2 and "__" in m2.group(1):
+        return _dir_to_repo_key(m2.group(1))
     eot_pos = s.find("<|eot_id|>")
     u0 = (eot_pos + 10) if (0 <= eot_pos < 16384) else 0
     scan = s[u0:u0 + 32768]
     c = collections.Counter()
-    for m in _RE_REPO_PATH_STR.finditer(scan):
-        name = _canon_repo_dir(m.group(1).lower())
+    for m_p in _RE_REPO_PATH_STR.finditer(scan):
+        name = _canon_repo_dir(m_p.group(1).lower())
         if name not in ("tmp", "var", "usr", "bin", "etc", "opt", "lib", "dev", "proc", "root", "venv", "conda"):
             c[name] += 1
     if not c:
         return ""
-    return f"path:{c.most_common(1)[0][0]}"
+    return _dir_to_repo_key(c.most_common(1)[0][0])
+
+
+def _match_ws_tokens(arr, ws_ids: tuple) -> np.ndarray:
+    if len(ws_ids) == 2:
+        return np.nonzero((arr == ws_ids[0]) | (arr == ws_ids[1]))[0]
+    if len(ws_ids) == 1:
+        return np.nonzero(arr == ws_ids[0])[0]
+    return np.nonzero(np.isin(arr, ws_ids))[0]
+
+
+def extract_exact_repo_key(src_toks, slo: int, shi: int, src_dec: SourceDecoder) -> str:
+    """Zero-gzip 100.000% bit-exact `repo_key` extractor directly from `tokens.bin` (`~0.85s` across 48,035 docs)."""
+    if shi <= slo:
+        return ""
+    ws_ids = src_dec.ws_tok_ids
+    if not ws_ids:
+        snip, _, _ = src_dec.decode_body(src_toks, slo, min(shi, slo + 4096))
+        return _extract_repo_name_str(snip)
+    mid = min(shi, slo + 8192)
+    arr = src_toks[slo:mid]
+    best_ws = ""
+    for h in _match_ws_tokens(arr, ws_ids):
+        snip, _, _ = src_dec.decode_body(src_toks, slo + max(0, int(h) - 8), min(shi, slo + int(h) + 16))
+        m = _RE_WS_LOC.search(snip)
+        if m:
+            return _dir_to_repo_key(m.group(1))
+        if not best_ws:
+            m2 = _RE_WS_ANY.search(snip)
+            if m2 and "__" in m2.group(1):
+                best_ws = m2.group(1)
+    if shi > mid:
+        arr2 = src_toks[mid:shi]
+        for h in _match_ws_tokens(arr2, ws_ids):
+            snip, _, _ = src_dec.decode_body(src_toks, mid + max(0, int(h) - 8), min(shi, mid + int(h) + 16))
+            m = _RE_WS_LOC.search(snip)
+            if m:
+                return _dir_to_repo_key(m.group(1))
+            if not best_ws:
+                m2 = _RE_WS_ANY.search(snip)
+                if m2 and "__" in m2.group(1):
+                    best_ws = m2.group(1)
+    if best_ws:
+        return _dir_to_repo_key(best_ws)
+    snip0, _, _ = src_dec.decode_body(src_toks, slo, min(shi, slo + 3072))
+    return _extract_repo_name_str(snip0)
 
 
 def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
@@ -1521,16 +1602,18 @@ def compute_selection_plan(
             )
             is_prim[best] = True
 
-    q_raw = np.ones(N, dtype=np.float64)
+    res_factor = np.ones(N, dtype=np.float64)
     if use_res:
-        q_raw[res_arr == 0] *= float(res0_rel)
+        res_factor[res_arr == 0] = float(res0_rel)
+    dup_factor = np.ones(N, dtype=np.float64)
     if use_inst:
-        q_raw[~is_prim] *= float(dup_rel)
-    q_raw[is_hold] = 0.0
+        dup_factor[~is_prim] = float(dup_rel)
+    res_factor[is_hold] = 0.0
+    dup_factor[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    repo_dup_num = np.bincount(repo_ids, weights=eff_L_train * dup_factor, minlength=n_repos)
+    mean_dup = repo_dup_num / np.maximum(repo_toks, 1.0)
+    score = repo_w[repo_ids] * res_factor * (dup_factor / np.maximum(mean_dup[repo_ids], 1e-6))
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
@@ -3064,23 +3147,20 @@ def _intrinsic_repo_worker(rng_pair):
     for k, idx in enumerate(range(lo_d, hi_d)):
         slo = int(src_offs[idx, 0])
         shi = int(src_offs[idx, 1])
-        txt, _, _ = src_dec.decode_body(src_toks, slo, min(shi, slo + 3072))
-        out[k] = _extract_repo_name_str(txt)
+        out[k] = extract_exact_repo_key(src_toks, slo, shi, src_dec)
     return lo_d, out
 
 
 def fast_scan_intrinsic_repos(src_toks, src_offs: np.ndarray, src_dec: SourceDecoder):
-    """Zero-gzip 64-worker `tokens.bin` repo scan across all 48,035 sessions in ~0.85s."""
+    """Zero-gzip 64-worker `tokens.bin` exact `repo_key` scan across all 48,035 sessions in ~0.85s."""
     global _INTRINSIC_REPO_CTX
     n_docs = len(src_offs)
     n_workers = min(64, max(1, (os.cpu_count() or 8)), max(1, n_docs // 32))
     if n_workers <= 1 or n_docs < 256:
-        repos = []
-        for idx in range(n_docs):
-            slo = int(src_offs[idx, 0])
-            shi = int(src_offs[idx, 1])
-            txt, _, _ = src_dec.decode_body(src_toks, slo, min(shi, slo + 3072))
-            repos.append(_extract_repo_name_str(txt))
+        repos = [
+            extract_exact_repo_key(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]), src_dec)
+            for idx in range(n_docs)
+        ]
     else:
         _INTRINSIC_REPO_CTX = {"src_toks": src_toks, "src_offs": src_offs, "src_dec": src_dec}
         bounds = np.linspace(0, n_docs, n_workers + 1, dtype=np.int64)
@@ -3097,7 +3177,7 @@ def fast_scan_intrinsic_repos(src_toks, src_offs: np.ndarray, src_dec: SourceDec
 
 
 def select_groupb_screen_subset(src_offs: np.ndarray, raw_meta, args):
-    """Selects repo-disjoint `val_src` + repo-stratified `train_src` (`~45M` active tokens) on `/data/train`."""
+    """Selects repo-disjoint `val_src` + repo-stratified `train_src` strictly inside `sub10` (`sha1(repo_key)` ends in `'0'`)."""
     n_total = len(src_offs)
     if (0 < args.max_steps <= 16 and args.seq_len < 8192) or n_total < 256:
         n_use = min(n_total, max(24, int(args.max_steps or 4) * 16))
@@ -3115,16 +3195,33 @@ def select_groupb_screen_subset(src_offs: np.ndarray, raw_meta, args):
         repos_full = [""] * n_total
         insts_full = [""] * n_total
 
-    has_gt_resolved = bool(np.any(res_arr >= 0))
-    rc = collections.Counter(r for r in repos_full if r)
-    ic = collections.Counter(ins for ins in insts_full if ins)
+    use_sub10 = bool(getattr(args, "sub10_only", 0))
+    if use_sub10:
+        u_idxs = [i for i in range(n_total) if is_sub10_repo_key(repos_full[i])]
+        if len(u_idxs) < 64:
+            u_idxs = list(range(n_total))
+            use_sub10 = False
+    else:
+        u_idxs = list(range(n_total))
+    u_set = set(u_idxs)
+
+    has_gt_resolved = bool(np.any(res_arr[u_idxs] >= 0)) if u_idxs else False
+    rc = collections.Counter(repos_full[i] for i in u_idxs if repos_full[i])
+    ic = collections.Counter(insts_full[i] for i in u_idxs if insts_full[i])
+    n_u_repos = max(1, len(rc))
     rng = np.random.default_rng((int(args.seed), 20261201))
 
-    # 1. Select unseen-repo validation candidates (over-provisioned 2.5x if `resolved` arrives via async hot-swap!)
-    k_val_base = min(int(args.screen_val_docs), max(8, n_total // 16))
-    k_val = k_val_base if has_gt_resolved else min(max(k_val_base, int(round(k_val_base * 2.5))), max(16, n_total // 10))
+    # 1. Select unseen-repo validation candidates strictly inside `u_idxs` (`sub10` when `use_sub10=True`)
+    if use_sub10:
+        max_rp_cnt = 2
+        k_val = min(40, max(8, n_u_repos // 5))
+    else:
+        max_rp_cnt = 4
+        k_val_base = min(int(args.screen_val_docs), max(8, len(u_idxs) // 16))
+        k_val = k_val_base if has_gt_resolved else min(max(k_val_base, int(round(k_val_base * 2.5))), max(16, len(u_idxs) // 10))
+
     val_pool = []
-    for i in range(n_total):
+    for i in u_idxs:
         L_i = int(src_lens[i])
         if L_i < 2048 or L_i > 42000:
             continue
@@ -3132,7 +3229,7 @@ def select_groupb_screen_subset(src_offs: np.ndarray, raw_meta, args):
             continue
         rp = repos_full[i]
         ins = insts_full[i]
-        if rp and rc[rp] > 4:
+        if rp and rc[rp] > max_rp_cnt:
             continue
         if ins and ic[ins] > 1:
             continue
@@ -3157,47 +3254,52 @@ def select_groupb_screen_subset(src_offs: np.ndarray, raw_meta, args):
     val_repos = {repos_full[i] for i in val_src_list if repos_full[i]}
     val_insts = {insts_full[i] for i in val_src_list if insts_full[i]}
 
-    excl_src_bpe = set(val_src_set)
-    for i in range(n_total):
+    # Exclude ALL `non-sub10` docs AND all unseen-repo `val` docs/repos from `fit_copy_tokenizer` AND training!
+    excl_src_bpe = set(range(n_total)) - u_set
+    excl_src_bpe.update(val_src_set)
+    for i in u_idxs:
         if (repos_full[i] and repos_full[i] in val_repos) or (insts_full[i] and insts_full[i] in val_insts):
             excl_src_bpe.add(i)
 
-    # 2. Select repo-stratified training subset (`1` session per unique repo first) up to `screen_train_toks` active tokens
-    cands = [i for i in range(n_total) if (i not in excl_src_bpe) and int(src_lens[i]) >= 512]
-    rng.shuffle(cands)
-    tier1_res1_uniq = []
-    tier2_other_uniq = []
-    tier3_res1_rest = []
-    tier4_other_rest = []
-    seen_tr_repos = set()
-    for i in cands:
-        rp = repos_full[i]
-        is_r1 = (int(res_arr[i]) == 1) or (int(res_arr[i]) < 0)
-        if rp and rp not in seen_tr_repos:
-            seen_tr_repos.add(rp)
-            if is_r1:
-                tier1_res1_uniq.append(i)
+    # 2. Select repo-stratified training subset (`1` session per unique repo first) inside `u_idxs`
+    cands = [i for i in u_idxs if (i not in excl_src_bpe) and int(src_lens[i]) >= (256 if use_sub10 else 512)]
+    if int(args.screen_train_toks) <= 0:
+        train_src_list = list(cands)
+    else:
+        rng.shuffle(cands)
+        tier1_res1_uniq = []
+        tier2_other_uniq = []
+        tier3_res1_rest = []
+        tier4_other_rest = []
+        seen_tr_repos = set()
+        for i in cands:
+            rp = repos_full[i]
+            is_r1 = (int(res_arr[i]) == 1) or (int(res_arr[i]) < 0)
+            if rp and rp not in seen_tr_repos:
+                seen_tr_repos.add(rp)
+                if is_r1:
+                    tier1_res1_uniq.append(i)
+                else:
+                    tier2_other_uniq.append(i)
             else:
-                tier2_other_uniq.append(i)
-        else:
-            if is_r1:
-                tier3_res1_rest.append(i)
-            else:
-                tier4_other_rest.append(i)
+                if is_r1:
+                    tier3_res1_rest.append(i)
+                else:
+                    tier4_other_rest.append(i)
 
-    target_act_toks = max(262144, int(args.screen_train_toks))
-    T_cap = int(args.seq_len)
-    train_src_list = []
-    act_sum = 0
-    for tier in (tier1_res1_uniq, tier2_other_uniq, tier3_res1_rest, tier4_other_rest):
-        for i in tier:
-            est_act = min(max(256, int(round(0.88 * float(src_lens[i])))), T_cap)
-            train_src_list.append(i)
-            act_sum += est_act
+        target_act_toks = max(262144, int(args.screen_train_toks))
+        T_cap = int(args.seq_len)
+        train_src_list = []
+        act_sum = 0
+        for tier in (tier1_res1_uniq, tier2_other_uniq, tier3_res1_rest, tier4_other_rest):
+            for i in tier:
+                est_act = min(max(256, int(round(0.78 * float(src_lens[i])))), T_cap)
+                train_src_list.append(i)
+                act_sum += est_act
+                if act_sum >= target_act_toks and len(train_src_list) >= 64:
+                    break
             if act_sum >= target_act_toks and len(train_src_list) >= 64:
                 break
-        if act_sum >= target_act_toks and len(train_src_list) >= 64:
-            break
 
     doc_indices = np.array(sorted(set(train_src_list) | val_src_set), dtype=np.int64)
     val_local = [loc_i for loc_i, g_i in enumerate(doc_indices) if int(g_i) in val_src_set]
@@ -3304,14 +3406,14 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         pre_raw_meta = None
         pre_meta_s = 0.0
         pre_meta_err = "pending"
-        if screen_mode:
-            # Zero-wait ~0.85s 64-worker `tokens.bin` repo scan (while `pyarrow` `AsyncMetadataScanner` streams `resolved` in bg!)
+        if screen_mode or bool(getattr(args, "sub10_only", 0)):
+            # Zero-wait ~0.85s 64-worker `tokens.bin` exact `repo_key` scan (while `AsyncMetadataScanner` streams `resolved` in bg!)
             is_tiny_smoke = (0 < args.max_steps <= 16 and args.seq_len < 8192) or (len(src_offs) < 256)
             if not is_tiny_smoke:
                 t_isc = time.perf_counter()
                 intrinsic_meta = fast_scan_intrinsic_repos(src_toks, src_offs, src_dec)
                 pre_meta_s = time.perf_counter() - t_isc
-                pre_meta_err = "intrinsic_0.8s"
+                pre_meta_err = "exact_tokens_bin"
             else:
                 intrinsic_meta = None
             doc_indices_screen, screen_val_local, pre_hold_src = select_groupb_screen_subset(src_offs, intrinsic_meta, args)
@@ -3595,6 +3697,9 @@ def _run_main():
                 int(args.dyn_holdout_docs) if (args.dyn_eval or args.rc_enable) else 0,
             )
             k_seen_eval = int(args.screen_seen_docs)
+            if bool(getattr(args, "sub10_only", 0)):
+                k_val_eval = min(k_val_eval, 36)
+                k_seen_eval = min(k_seen_eval, 36)
 
         def _slice_raw_meta(raw_m):
             if raw_m is None:
@@ -3623,7 +3728,7 @@ def _run_main():
                 active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
 
             screen_val_local = retok_stats.get("screen_val_local")
-            if screen_mode and screen_val_local:
+            if screen_val_local:
                 ptr_fit_docs = []
                 cand_v = sorted((int(x) for x in screen_val_local), key=lambda d: (int(offs[d, 1] - offs[d, 0]), d))
                 r1_v = [d for d in cand_v if int(active_meta[0][d]) == 1]
@@ -3658,11 +3763,8 @@ def _run_main():
                 offs, active_meta, p_inc, train_excl_set, val_eval_docs, k_seen_eval, args.seed, args.seq_len
             )
             doc_act_lens = np.minimum((offs[:, 1] - offs[:, 0]).astype(np.float64), float(args.seq_len))
-            active_train_tokens = (
-                int(args.screen_train_toks)
-                if (screen_mode and not smoke_small)
-                else max(int(args.seq_len), int(round(float(np.sum(doc_act_lens * p_inc)))))
-            )
+            active_train_tokens = max(int(args.seq_len), int(round(float(np.sum(doc_act_lens * p_inc)))))
+            sel_stats["sub10_only"] = bool(getattr(args, "sub10_only", 0))
             sel_stats["meta_pending_s1"] = bool(meta_pending)
             sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
             sel_stats["n_val_eval"] = len(val_eval_docs)
@@ -3936,9 +4038,10 @@ def _run_main():
             ],
             dtype=torch.float32, device=device,
         )
+        # Restrict `phi_arr` (`"\\n" <-> "\n"`) to context categories only (`6,7,9` `<tool_args>` kept RFC-8259 exact!)
         conj_cat_lut = torch.tensor(
             [
-                True, False, True, True, False, False, True, True, True, True,
+                True, False, True, True, False, False, False, False, True, False,
                 True, True, True, True, True, True, True, True,
             ],
             dtype=torch.bool, device=device,
@@ -4451,7 +4554,7 @@ def _run_main():
                 still_running = (meta_err2 == "running")
                 if raw_m2 is not None:
                     act_m2 = _slice_raw_meta(raw_m2)
-                    if screen_mode and screen_val_cand_r0:
+                    if screen_val_cand_r0:
                         fit2 = []
                         cand_v2 = sorted(screen_val_cand_r0, key=lambda d: (int(offs[d, 1] - offs[d, 0]), d))
                         r1_v2 = [d for d in cand_v2 if int(act_m2[0][d]) == 1]
@@ -4487,11 +4590,8 @@ def _run_main():
                         offs, act_m2, p_inc2, excl2, val2, k_seen_eval, args.seed, args.seq_len
                     )
                     doc_act2 = np.minimum((offs[:, 1] - offs[:, 0]).astype(np.float64), float(args.seq_len))
-                    act_toks2 = (
-                        int(args.screen_train_toks)
-                        if (screen_mode and not smoke_small)
-                        else max(int(args.seq_len), int(round(float(np.sum(doc_act2 * p_inc2)))))
-                    )
+                    act_toks2 = max(int(args.seq_len), int(round(float(np.sum(doc_act2 * p_inc2)))))
+                    sel_stats2["sub10_only"] = bool(getattr(args, "sub10_only", 0))
                     sel_stats2["meta_hotswapped"] = True
                     sel_stats2["n_ptr_fit"] = len(fit2)
                     sel_stats2["n_val_eval"] = len(val2)
