@@ -8,7 +8,10 @@ import numpy as np
 import torch
 
 K, NF = 12, 14
-GUTTER = re.compile(r'(?m)^ {0,8}[0-9]{1,7}\t')
+GUTTER_CAT = re.compile(r'(?m)^ {0,8}[0-9]{1,7}\t')
+GUTTER_GREP = re.compile(r'(?m)^ {0,8}[0-9]{1,7}[:|] ?')
+GUTTER_DIFF = re.compile(r'(?m)^[+-](?![+-]{2})')
+GUTTER = GUTTER_CAT
 
 
 def candidates(ids, tok):
@@ -23,23 +26,32 @@ def candidates(ids, tok):
     shdr = starts.get('<|start_header_id|>', -1)
     ehdr = starts.get('<|end_header_id|>', -1)
     eot = starts.get('<|eot_id|>', -1)
+    eos = getattr(tok, 'eos_id', starts.get('<|end_of_text|>', -1))
     # Bound list lengths *per key*, not by total session length.
     tables = [[{}, {}], [{}, {}]]
+    seg_start = 0
     def add(seqno, j):
         s = streams[seqno]; t1, t3 = tables[int(seqno != 0)]
         key = s[j-1]
         q = t1.get(key)
         if q is None: q = t1[key] = collections.deque(maxlen=5)
         q.append((seqno,j))
-        if j >= 3:
+        if j >= (seg_start + 3 if seqno == 0 else 3):
             key3 = (s[j-3], s[j-2], key)
             q = t3.get(key3)
             if q is None: q = t3[key3] = collections.deque(maxlen=30)
             q.append((seqno,j))
     def render(lo, hi):
         if hi <= lo: return
-        text = tok.decode(raw[lo:hi]); stripped = GUTTER.sub('', text)
-        for s in ([text, stripped] if stripped != text else [text]):
+        text = tok.decode(raw[lo:hi])
+        variants = [text]
+        seen_v = {text}
+        for pat in (GUTTER_CAT, GUTTER_GREP, GUTTER_DIFF):
+            st = pat.sub('', text)
+            if st and st not in seen_v:
+                seen_v.add(st)
+                variants.append(st)
+        for s in variants:
             z = json.dumps(s, ensure_ascii=False)[1:-1]
             if z == text: continue
             src = tok.encode(z); no = len(streams); streams.append(src); closed.append(hi)
@@ -50,7 +62,15 @@ def candidates(ids, tok):
     hdr_start = None
     user_start = None
     for i, tid in enumerate(raw):
-        if i: add(0,i)  # the continuation at i is known now; never insert i+1
+        if tid == eos and eos >= 0:
+            tables = [[{}, {}], [{}, {}]]
+            streams = [raw]
+            closed = [-1]
+            seg_start = i + 1
+            in_call = False; lo = i + 1; last_field = 0; tail = b''
+            span_start = None; hdr_start = None; user_start = None
+            continue
+        if i > seg_start: add(0,i)  # the continuation at i is known now; never insert i+1
         if tid == shdr:
             hdr_start = i + 1
         elif tid == ehdr and hdr_start is not None:
@@ -62,7 +82,7 @@ def candidates(ids, tok):
         if tid == response or tid == think:
             span_start = i+1
         if tid == endresp or tid == endthink:
-            render(0 if span_start is None else span_start,i); span_start = None
+            render(seg_start if span_start is None else span_start,i); span_start = None
         if tid == call: in_call = True; lo = i; last_field = 0; tail = b''
         if tid == endcall: in_call = False
         if not in_call: continue
@@ -72,11 +92,11 @@ def candidates(ids, tok):
         best = {}
         for role, (t1,t3) in enumerate(tables):
             seen = set()
-            for q in (t3.get(tuple(raw[i-2:i+1]), ()) if i>=2 else (),t1.get(tid, ())):
+            for q in (t3.get(tuple(raw[i-2:i+1]), ()) if (i - seg_start) >= 2 else (), t1.get(tid, ())):
                 for no,j in reversed(q):
                     if (no,j) in seen: continue
                     seen.add((no,j)); s=streams[no]; n=1
-                    limit=min(120,i+1,j)
+                    limit=min(120, i - seg_start + 1, j - (seg_start if no == 0 else 0))
                     while n < limit and s[j-1-n] == raw[i-n]: n+=1
                     age = i - (closed[no] if no else j)
                     nxt=s[j]; score=math.log1p(n) - .025*math.log1p(age)

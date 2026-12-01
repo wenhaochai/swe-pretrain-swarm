@@ -1,11 +1,11 @@
 {
-  "submission_sha256": "fd0a4ef64fda03f84df131a143a5c914796435d87915430656f7bbc0c656016d",
+  "submission_sha256": "c3e6d116a0c2d6e80630ff14ad3414418b2a5ef48274b0f390e449460c8d083f",
   "status": "staged_ready_for_job2",
   "budget_seconds": 21600,
   "target_train_wall": 20700,
   "test_time_adaptation": true,
   "closest": "sr-67/exp02-451m-isohomo-surf-combo3ts-1h@1ef66bf",
   "literature_issue": "0d96e34",
-  "new": "Orthogonal K=2 heterogeneous ensemble (6h long-run slot, 20700s train + 900s scoring margin): m0_wide_dense (451.04M 16L D=1280 H=20 mlp=2560, seed_offset=0) + m1_deep_engram (419.61M 24L D=1024 H=16 mlp=2048 + 536.87M Dual-Site Canonical LazyEngram 524288x4x256 with SparseLazyEngramOptimizer + Tail-EMA, seed_offset=1337), both with FullRankSurfaceEmb(add) folded post-train, multi-epoch regularization (drop_p=0.04 annealed to 0, embed_wd=0.01, tier_a=0.88, res0=0.35, dup=0.30), 10-snap Tail-SWA, Wolpert 2-Stage OOS SessionPointer v2 (64 unseen docs), pure-FP32 lm_head hardened 2TS/3TS+last_mlp TTA (eta_mlp 4e-4..8e-4, h_static preserved), rendercopy v2, and joint (weights, temps) calibration on 24 unseen-repo docs.",
+  "new": "Orthogonal K=2 heterogeneous ensemble (6h long-run slot, 20700s train + 900s scoring margin): m0_wide_dense (451.04M 16L D=1280 H=20 mlp=2560, seed_offset=0) + m1_deep_engram (419.61M 24L D=1024 H=16 mlp=2048 + 536.87M Dual-Site Canonical LazyEngram 524288x4x256 with SparseLazyEngramOptimizer + Tail-EMA, seed_offset=1337), both with FullRankSurfaceEmb(add) folded post-train, multi-epoch regularization (drop_p=0.04 annealed to 0, embed_wd=0.01, tier_a=0.88, res0=0.35, dup=0.30), 10-snap Tail-SWA, Wolpert 2-Stage OOS SessionPointer v2 (64 unseen docs), pure-FP32 lm_head hardened 2TS/3TS+last_mlp TTA (eta_mlp 4e-4..8e-4, h_static preserved), rendercopy v2, and joint (weights, temps) calibration on 24 unseen-repo docs. Plus diversified m1 attention schedule (512,2048,4096,-1 -> 6 global layers) & holo_gammas (0.28,0.58,0.86) and multi-gutter (cat/grep/diff) EOS-isolated RenderCopyV2.",
   "notes": "Literature: 0d96e34 (DIGEST_01.md: Muennighoff 2023, Xue 2023, Izmailov 2018, Svenstrup 2017, Cheng 2026 / sr-23, Wolpert 1992, Guo 2017, Bojanowski 2017 / sr-54, Merity 2017, Grave 2017, Krause 2018/2019; H100 findings sr-34 #5b6ef1a, sr-38 #d12b73b, sr-64 #39508ad, sr-68 #c2848ad, sr-69 #49)."
 }
