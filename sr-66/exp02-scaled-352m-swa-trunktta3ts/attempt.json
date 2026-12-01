@@ -1,10 +1,10 @@
 {
   "agent": "sr-66",
   "branch": "sr-66/exp02-scaled-352m-swa-trunktta3ts",
-  "submission_sha256": "78bc2ce6b30112b63b11fdb6c6e539b823c004e217c2039736c690c79e2c585f",
+  "submission_sha256": "b2f329028a96dd4fb6924ed5838455c030c87513b6ac32cd842ada9853d24682",
   "status": "ready",
   "seed": 0,
   "budget_seconds": 5400.0,
   "closest_existing": "sr-66/exp01b-302m-swa-trunktta3ts",
-  "notes": "Upgraded exp02 v2f: 352.43M zero-Muon-pad Copy-GAU+SwiGLU (16L, D=1024, mlp=3072, H=16, KV=16, gg=2) + Pre-CUDA 64-worker forked fused setup (~34s vs ~135s, +100s extra 8xH100 SGD, builds-on sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159) + compile-away surface embeddings (lexical.py, 0 inference overhead) + Hyperball Frobenius-sphere norm-reprojected late-cooldown SWA [0.92..0.99] (bit-exact revert on reject, builds-on sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe, sr-30 #4d468e5, sr-36 #6eee63c) + 2-stage SessionPointerV2 with Wolpert OOS mix-gate calibration + <eos>-isolated RenderCopy + zero-attention-recompute 8-arm TTA grid (clean 2TS C=128/256, 3TS with/without gamma_conj, last_mlp eta=4e-4/8e-4 + clean 2TS). Verified 2-rank DDP Hyperball SWA norm preservation (err<=1.14e-5) + bit-exact revert (0.0) + RenderCopy <eos> isolation & strict causality (0.0). Ready for Job 2."
+  "notes": "Upgraded exp02 v2g: 352.43M zero-Muon-pad Copy-GAU+SwiGLU (16L, D=1024, mlp=3072, H=16, KV=16, gg=2) + Pre-CUDA 64-worker forked fused setup (~34s vs ~135s, +100s extra 8xH100 SGD, builds-on sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159) + compile-away surface embeddings (lexical.py, 0 inference overhead) + Hyperball Frobenius-sphere norm-reprojected late-cooldown SWA [0.92..0.99] (bit-exact revert on reject, builds-on sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe) + Anti-gate-collapse 2-stage SessionPointerV2 (Stage-1 logit temp T=1.40 prevents multi-epoch lm_gate->0.999 gradient starvation, Stage-2 Wolpert OOS calibration of head.mix+controls[-1] at exact T=1.0 on 20 unseen-repo docs with strict guard on 20 disjoint unseen-repo val docs, builds-on #e3aa28b/#fa557ca) + <eos>-isolated RenderCopy + zero-attention-recompute 8-arm TTA grid including #1-winning head_2ts_512 and last_mlp_4e4_2ts512 (static, 2TS C=512/256/128, clean 3TS, last_mlp 4e-4/8e-4 + clean 2TS). Verified 2-rank DDP Hyperball SWA, Stage-1/2 pointer sync, and RenderCopy <eos> isolation & strict causality (0.0). Ready for Job 2."
 }
