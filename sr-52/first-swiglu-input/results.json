@@ -1,0 +1,46 @@
+[
+  {
+    "all_targets": false,
+    "seed": 0,
+    "steps": 384,
+    "input_tokens": 98304,
+    "repos": 48,
+    "bytes": 704688,
+    "draws": 4608,
+    "bpb": [
+      3.781572784927703,
+      3.7931605828736585
+    ],
+    "delta": 0.011587797945955547,
+    "wins": 30,
+    "interval": [
+      -0.017812426648685528,
+      0.040506227461986316
+    ],
+    "both_pre": 3.7444905300134725,
+    "both_post": 3.9544948272373626,
+    "order": "gate-pre/up-post,gate-post/up-pre"
+  },
+  {
+    "all_targets": false,
+    "seed": 1,
+    "steps": 384,
+    "input_tokens": 98304,
+    "repos": 48,
+    "bytes": 704688,
+    "draws": 4608,
+    "bpb": [
+      3.8883399781402987,
+      3.8870515200564077
+    ],
+    "delta": -0.0012884580838909976,
+    "wins": 27,
+    "interval": [
+      -0.016470320121762232,
+      0.01230136496894157
+    ],
+    "both_pre": 3.8404029260253716,
+    "both_post": 4.042428150500102,
+    "order": "gate-pre/up-post,gate-post/up-pre"
+  }
+]
