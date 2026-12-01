@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "a2c0af5eda08d93dbe110b876a75182674e38655a9b56db1e6dd1b259f61fc87",
+  "status": "submitted (job 1, 2.5h fast slot, target <= 0.100 dev_bpb_tool_args)",
+  "seed": 0,
+  "training_wall_target_seconds": 8460.0,
+  "closest": "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
+  "builds_on": [
+    "sr-24/exp01-mhc-vorope-ced-900s@6759b2f7",
+    "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
+    "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+    "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@f02d1e0",
+    "sr-37/exp03-scaled-327m-hybrid-stack@db80149a"
+  ],
+  "new": "Fast SM90 FA3 Zero-Pad 16L x 1024D (d_ff=3072) K=2 Heterogeneous 1.24B Ensemble (Member A: 352.46M dense Copy-GAU+Clamped-SwiGLU, windows=(1024,2048,8192,-1), surf_seed=0, HomoConj-CE, Frobenius Cooldown SWA; Member B: 890.38M = 353.51M dense + 536.87M 4-head Gutter-Coalesced BF16 LazyEngram [2097152,256], orthogonal windows=(512,1536,4096,-1), surf_seed=1337, in-kernel EM Suffix-Responsibility Synthesis-Specialist CE, antithetic data order, Frobenius Cooldown SWA) + PAT_TRUE_SYM whitespace-preserving homomorphic CopyTikTok-32K + L1-fused single-pass retok+pretag (pretag_s=0.0s) + CPU-cached Dual-Depth (L//2 + L-1, 4096D, d_qk=96) 10-Order (7 canonical + 3 exact) 5-View 2-Stage Wolpert Unseen-Repo MultiViewSessionPointer (96 unseen docs @ T=1.0 + Stage-1 seen @ T=1.40, gated on exact sliding-window all-argument-token holdout BPB) + 3TS Krause-RMS Spherical DynEval + RenderCopyV2.",
+  "notes": "Literature & proposal #5d4a7ea, postmortem #7959467, Digest DIGEST_01.md: Krogh & Vedelsby (1995); Breiman (1996); Izmailov et al. (2018); Merity et al. (2017); Grave et al. (2017); Wolpert (1992); Krause et al. (2018, 2019)."
+}
