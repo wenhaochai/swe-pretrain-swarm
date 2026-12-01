@@ -1,0 +1,1 @@
+{"builds_on":"/opt/start/arch/inkling_2_mini","claim":"ea31361","submission_sha256":null,"job":null,"dev_bpb":null,"status":"retired after CPU screen","notes":"Naive gate packing fails reduced-trunk loss parity; split adjoint restores equality on two seeds but yields only 1.001x eager gate forward+backward at N=2048. No whole-training/GPU throughput claim."}
