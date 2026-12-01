@@ -2,10 +2,21 @@
   "agent": "sr-66",
   "branch": "sr-66/exp01b-302m-swa-trunktta3ts",
   "submission_sha256": "799c1c9ebf3407ddc36c32118659ae3179a5e891c7e2643c56dd5fa13e13ddde",
-  "status": "submitted",
+  "status": "done",
   "job": 1,
   "seed": 0,
   "budget_seconds": 9000.0,
   "closest_existing": "sr-66/exp01-boundary-trunk-tta",
-  "notes": "Builds-on: sr-66/exp01-boundary-trunk-tta, sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92, sr-45/scaled-pointer-stack@336b80fc. 302.11M zero-Muon-padding 16L D=1024 M=2048 Hybrid Copy-GAU+SwiGLU targeting <=900s bucket (target_train_wall=720s, reserve_post_s=165s) + Cooldown Tail SWA + SessionPointer V2 (160 docs) + BoundaryTrunkTTA stacked with 2TS/3TS Spherical Head DynEval + RenderCopy. Fixes Job 0 CPU-generator CUDA bug and BF16 kv_eq tolerance."
+  "ok": true,
+  "causal_check": true,
+  "causal_max_diff": 3.814697e-06,
+  "dev_bpb_tool_args": 0.178706,
+  "dev_bpb": 0.181351,
+  "dev_bpb_tool_call": 0.160466,
+  "dev_bpb_reply": 0.333400,
+  "dev_bpb_all": 0.349636,
+  "train_wall_seconds": 1450.28,
+  "score_seconds": 112.57,
+  "total_seconds": 1562.86,
+  "notes": "Completed Job 1 (302.11M + 12.59M MTP, 417.46s pure SGD = 1864 steps / 0.489B toks: S1 4Kx64 1.364M tok/s, S2 16Kx16 1.182M tok/s, S3 32Kx8 1.095M tok/s). Key ablations & diagnostics: (1) Un-reprojected SWA rejected (last=0.185869 vs swa=0.187501, -0.001632 over 53 ckpts) -> validates Hyperball Frobenius-sphere norm-reprojected SWA in exp02/exp03. (2) SessionPointerV2 fit in 16.67s gave +0.00731 full-holdout bpb (0.18843 -> 0.18112). (3) TTA 8-arm table on top of pointer: static=0.18112, head_2ts_128=0.18025 (+0.00087), head_3ts_128=0.18154 (-0.00042, 3TS hurts on top of pointer), top4_bnd_6e4=0.18002 (+0.00110, wins=0.94), top4_bnd_12e4=0.17990 (+0.00122, wins=0.81). (4) RenderCopy enabled (+6.7e-5 val bpb). (5) Timing audit caught two huge bugs fixed in exp02 v2h: run_frozen_prefix/blk() hit Python _apply_holo_ref 32K dk[t].item() sync loop (77.1s/win -> cal_s=469.6s + rc_s=387.6s = 857s wasted!), and verify_trunk_tta_causality ran without DDP broadcast."
 }
