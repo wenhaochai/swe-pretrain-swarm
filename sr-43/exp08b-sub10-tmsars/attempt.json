@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "7fb3f1d817bddc2af67ad331c215f2e5f5451385d53b66adbf2b2c0f321a95d9",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "seed": 0,
+  "budget_seconds": 900,
+  "notes": "[B][15m-sub10] Arm B (+TM-SARS, 1-line diff vs exp08a): SAMPLER_MODE=tmsars, WIN_MODE=sr37. Isolates Target-Matched Stratified Anti-Repetition Sampler (py 56.1%->77.0%, rust+java 13.5%->2.2%, scale-swe 46.7%->67.6%, fixes res0_rel inversion + singleton res=0 leak) on canonical Rule-4 sub10 proxy at matched MAX_STEPS=2500. Builds-on: sr-43/exp08a-sub10-sr37. Claim: #0c937d7."
+}
