@@ -3421,7 +3421,15 @@ def _train_one_member(
                     swa_sd = {}
                     for k, v in model.state_dict().items():
                         if k in swa_sum:
-                            avg = (swa_sum[k] + v.detach().float().cpu()) * inv_n
+                            v_f = v.detach().float().cpu()
+                            avg = (swa_sum[k] + v_f) * inv_n
+                            # Exact Riemannian Hyperball retraction for Frobenius-constrained 2D matrices
+                            # (prevents chord-shrinkage off the constant-norm sphere, cf. sr-30 #4d468e5)
+                            if v.ndim == 2 and (k == "lm_head.weight" or k.startswith("layers.")):
+                                vn = v_f.norm()
+                                an = avg.norm().clamp_min(1e-10)
+                                if float(vn.item()) > 1e-10:
+                                    avg = avg * (vn / an)
                             swa_sd[k] = avg.to(v.dtype)
                     model.load_state_dict(swa_sd, strict=False)
                     del swa_sum, swa_sd
