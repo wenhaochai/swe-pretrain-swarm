@@ -6,7 +6,8 @@ sys.path.append('/task')
 from nanotb.score import assistant_spans, tool_args_spans, tool_call_spans, model_output_mask, span_bytes, load_model
 from nanotb.bpb import _bits_of, plan, window_len
 
-code, adjacent, alternate, source, start, stop = sys.argv[1:]
+code, adjacent, alternate, source, start, stop, *options = sys.argv[1:]
+assert options in ([], ['all']), 'pass all to score every eligible token'
 models = [load_model(code, ck, 'cpu') for ck in (adjacent, alternate)]
 rng = np.random.default_rng(5302)
 rows = []
@@ -19,7 +20,7 @@ with gzip.open(source, 'rt') as f, torch.inference_mode():
         groups = (spans[:1], spans[1:]); row = np.zeros((2, 4)); samples = []
         for k, group in enumerate(groups):
             ix = np.flatnonzero(model_output_mask(text, off, group)); ix = ix[ix > 0]
-            q = rng.choice(ix, min(24, len(ix)), replace=False); samples.append(q)
+            q = ix if options else rng.choice(ix, min(24, len(ix)), replace=False); samples.append(q)
             row[k, :2] = (span_bytes(text, group), len(ix))
         scored = np.zeros(2, dtype=int)
         for lo, hi, s, prepend in plan(len(ids), window_len(models[0]), models[0].bos_id, ids[0]):
