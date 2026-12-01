@@ -14,6 +14,7 @@ def main():
     for arm in ('parent', 'density', 'placebo'):
         p.add_argument('--' + arm, type=Path, required=True)
     p.add_argument('--sessions', nargs=2, type=int, default=(640, 672), metavar=('START', 'STOP'))
+    p.add_argument('--fresh-repos', type=int, metavar='N', help='select first N distinct nonempty repo keys in range not seen before START')
     args = p.parse_args()
     sys.path.insert(0, str(args.code.resolve()))
     import train as tr
@@ -31,8 +32,32 @@ def main():
     bits = np.zeros(3, dtype=np.float64)
     sessions = nbytes = targets = 0
     rows = []
+    indices = range(first, stop)
+    if args.fresh_repos is not None:
+        import gzip
+        import json
+        if args.fresh_repos < 1:
+            p.error('--fresh-repos must be positive')
+        indices = []
+        seen = set()
+        with gzip.open('/data/train/sessions.jsonl.gz', 'rt') as f:
+            for i, line in enumerate(f):
+                if i >= stop:
+                    break
+                key = json.loads(line).get('repo_key')
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                if i >= first:
+                    indices.append(i)
+                    if len(indices) == args.fresh_repos:
+                        break
+        if len(indices) != args.fresh_repos:
+            p.error('not enough distinct fresh repositories in range')
+        print('selected by repository before reading masks:', indices, flush=True)
     with torch.inference_mode():
-        for lo, hi in offsets[first:stop]:
+        for i in indices:
+            lo, hi = offsets[i]
             text = decoder.decode_body(data, max(lo, hi - 2048), hi)[0]
             a = assistant_spans(text)
             c = tool_call_spans(text, a)
