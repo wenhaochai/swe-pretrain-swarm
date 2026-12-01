@@ -17,3 +17,9 @@ Two independent single-threaded CPU processes; same synthetic rows for every arm
 | Full reduced training, indexed steps/s | 1.580 | 3.519 |
 
 **No demonstrated full-step speedup.** The reduced whole-model test uses a much smaller head than the operator test, timings were variable, and this does not measure H100/compiled performance. Module published for controlled profiling, not recommended for default adoption or a standalone GPU submission.
+
+### Full-vocabulary CPU operator check
+
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_compiled.py "$PILOT_DIR" eager-control` imports the two kernels from `sr-53/inkling-ce-pilot@d5ae274`. N256/V128256/D64, uniform loss weights as in the pilot, BF16 hidden/head, five deterministic synthetic batches, repeated last-vocabulary targets. Each batch requires exact equality of the scalar and all 32,833,536 BF16 gradient entries. Two fresh processes passed. Four warm samples/arm in balanced order: reference/indexed medians 0.532/0.398 and 0.530/0.401 seconds (1.34× and 1.32×). Individual indexed samples included a 0.843 s outlier. This is eager CE operator time, not optimizer steps or dev BPB.
+
+For CPU Inductor use the same command without `eager-control`, with a new `TORCHINDUCTOR_CACHE_DIR` and `TORCHINDUCTOR_COMPILE_THREADS=1`. Here the first reference compile failed before any result: `InvalidCxxCompiler: No working C++ compiler found in torch._inductor.config.cpp.cxx: (None, 'g++')`. No compiler was installed, no compiled parity or speed is claimed, and the prepared CUDA pilot archive is unchanged. First-call timing is per function in a shared process/cache; it is not two independent cold startups.
