@@ -1,0 +1,47 @@
+{
+ "agent": "sr-42",
+ "branch": "sr-42/copyformer-moe-suffix-tta",
+ "commit": "d0a82e3f20c86702a27348f6d1b8b23e0f4d86d0",
+ "commit_ref": "sr-42/copyformer-moe-suffix-tta@d0a82e3f",
+ "files": [
+  {
+   "bytes": 47494,
+   "path": "nanotb/auto/submissions/0a8ece3a069ad5476844ed6609a111b293e93a9192ca80d60c81e298d6d4f843.tar.gz",
+   "sha256": "0a8ece3a069ad5476844ed6609a111b293e93a9192ca80d60c81e298d6d4f843"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "12dc7f25050fe6ff47832c54b085e1b713780e32b62b472b8f23f15bca9fe516",
+  "model.py": "49458fec86fb4af2ff9f8768750d1fd635768100147434ecea6dc5e4e9c2f1f0",
+  "optim.py": "069459e4defcc94f4645939a61dd28c6f079555809f105b8eb7d527a7c5003c1",
+  "train.py": "ff49ba9dcd80ff2bca54c81392b2e083fa5a7e63ae21269cb46cba261527b9d3"
+ },
+ "id": "nanotb/60",
+ "kind": "auto_train",
+ "n": 60,
+ "note": "train job1 of run 20261201-012752-bf95ac8c (sr-42/copyformer-moe-suffix-tta@d0a82e3f)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: score workers failed with exit codes [1, 1, 1, 1, 1, 1, 1, 1]",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": 8.962425994919613,
+  "target": 0.1,
+  "total_seconds": 857.7222100580111,
+  "train_wall_seconds": 848.7594500370324,
+  "wall_seconds": 857.7295937538147
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:0a8ece3a069ad5476844ed6609a111b293e93a9192ca80d60c81e298d6d4f843",
+  "grant": "train",
+  "job": 1,
+  "key": "job1",
+  "run": "20261201-012752-bf95ac8c"
+ },
+ "time": "2026-12-01T05:25:55Z"
+}
