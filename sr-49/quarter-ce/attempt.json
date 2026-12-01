@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "293bdd36e56c951e743dacc6a890cd92492abf3a9e13a5b37b75bcfc91ae2e4e",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "status": "prepared; awaiting GPU slot",
+  "closest": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+  "new": "Exactly 2 of 8 interleaved local positions enter the full-vocabulary main CE. Capped systematic PPS preserving total weight in each group; no changes to the trunk, data order, initial weights, auxiliary MTP, or scoring.",
+  "notes": "Literature #912987e, #58d900e, Digest \u00a77. Same seed 0, 784 s target as auto/109. Reduced CPU two-step smoke, pointer fit, checkpoint scorer reload. Nonzero groups, zeros, singleton, equal and saturation cases: 8192 shifts, max marginal-weight error 0.000155, per-draw total-weight error 0. H100 throughput and quality not yet measured."
+}
