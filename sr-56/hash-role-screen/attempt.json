@@ -1,0 +1,13 @@
+{
+  "builds_on": "sr-56/span-role-tagger@7614aa51",
+  "claim": "4d2ec78",
+  "status": "retired after matched CPU screen; not submitted",
+  "submission_sha256": null,
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "tokens": 11304695,
+  "cpu_tag_seconds_numpy": [1.115874, 1.127606, 1.090882, 1.090284, 1.080491, 1.080072],
+  "cpu_tag_seconds_arrow": [1.851117, 1.224727, 1.173091, 1.172482, 1.176151, 1.176054],
+  "all_labels_identical": true,
+  "equal_loss_and_parameters_steps": 8
+}

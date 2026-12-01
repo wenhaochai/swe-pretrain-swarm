@@ -1,0 +1,7 @@
+# CPU lookup screen: keep the NumPy span tagger
+
+Builds-on: sr-56/span-role-tagger@7614aa51. Replaces only the existing context-bigram-to-argument-key lookup with `pyarrow.compute.index_in`. Missing PyArrow uses the parent NumPy path. This branch documents a negative result, not a recommended dependency.
+
+Using a runtime-fitted 32K codec, 256 train sessions (seed 9056), 11,304,695 tokens: all category arrays were byte-identical to the original sr-30 tagger and the NumPy span tagger. Eight reduced-model optimizer steps matched the original tagger bitwise in losses and weights. The original full tagger took 2.067 s median vs 1.188 s for the prototype in a four-pair test, but that comparison includes earlier optimizations. Against the actual span parent, the median was 1.091 s NumPy vs 1.176 s Arrow over six alternating-order pairs: **7.8% longer elapsed time** for Arrow. Its first call was 1.851 s; excluding it does not change the conclusion. No full-worker startup timing, GPU run or dev score. The extra dependency isn't justified.
+
+Reproduce `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 -I compare_span.py /path/to/original/sr30/trainer /path/to/runtime-fitted/custom_tok.json`. Columns are repeat, NumPy seconds and Arrow seconds. Baseline parity and equal-loss checks use `bench.py` and `check_loss.py` as in the span parent. Samples are decoded and re-encoded before timing. No fitted assets are included.
