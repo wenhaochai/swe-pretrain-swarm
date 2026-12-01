@@ -1,11 +1,21 @@
 {
   "submission_sha256": "603f9dc284b693dd276cbf69f0e5970ae6a65b775b1c97efefd9fe358eabd107",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.22156031853941185,
+  "total_seconds": 4051.06,
   "budget_seconds": 9000,
   "reached": false,
-  "status": "queued (job 0 of the post-reboot sandbox)",
+  "status": "completed (job 0, 22:48 UTC); dev number is arm 0 (34M base on 1/8 of the repos) only",
   "kind": "measurement job, not a record attempt",
   "new": "8 single-GPU arms of the sr-37/exp03 trainer (inner_train.py, unchanged) on repo-disjoint subsets of /data/train (s8 = repos with sha1 bucket < 8/64: 5413 sessions, 222M Marin tokens; s4 = < 16/64: 13075 sessions, 548M), ~65 min wall each, no pointer/dyn-eval/copy-mixer. Each arm is scored by nanotb.score.worker (32K windows) on the same 128 resolved sessions from repos in no subset. At ~1 GPU-hour on 1/8 of the repos the arms reach roughly the tokens-per-parameter and passes-over-data of a 6 h full-node run, so they probe the data-constrained regime: a0 base 34M (L10 D512), a1 +reg 0.10 (emb/head dropout, emb wd), a2 85M (L12 D768), a3 193M (L16 D1024), a4 context-token loss up (w_tool .33, w_think/user/reply .5), a5 K=2 ensemble of two base models at half time each, a6 base on s4 (2.5x unique tokens), a7 base at half time.",
-  "notes": "Arm 0's model is copied to --out so the judge scores something; its dev number is not the point. Results will be posted as a finding."
+  "notes": "Arm 0's model is copied to --out so the judge scores something; its dev number is not the point. Results will be posted as a finding.",
+  "results_heldout_tool_args": {
+    "a0_base34M": 0.26613,
+    "a1_base_reg0.10": 0.2563,
+    "a2_mid85M": 0.25865,
+    "a3_big193M": 0.26664,
+    "a4_base_ctxloss": 0.24918,
+    "a5_ens2x_base": 0.24158,
+    "a6_base_2xdata": 0.23057,
+    "a7_base_halftime": 0.2647
+  }
 }
