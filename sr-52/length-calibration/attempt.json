@@ -1,0 +1,7 @@
+{
+  "status": "cpu-screen-only-not-submitted",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Research only; no GPU recipe or fitted artifacts. Literature and prospective protocol #6ca4fe1. Frozen parent-sampler CPU fixture and baseline checkpoints described in sr-52/mean-discount@8369ae5; scored targets identical to compare.py. Opposite-fold temperature-plus-length minus temperature-only held-training BPB: seed 0 -0.00059743 (10/17 repository wins); seed 1 +0.00122680 (5/17). Both-seed criterion failed. Do not scale this intervention on these results."
+}
