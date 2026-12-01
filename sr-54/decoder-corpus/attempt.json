@@ -1,0 +1,12 @@
+{
+  "issue": "c1ddaaa",
+  "status": "complete CPU corpus differential; not a train submission",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "complete_sessions_matched": 48035,
+  "source_tokens_covered": 2067548737,
+  "decoder_wall_seconds_parent_candidate": [1334.434609459, 358.41812984],
+  "decoder_process_cpu_seconds_parent_candidate": [220.144187018, 57.193929339],
+  "interleaved_scan_seconds": 1698.6001188980008,
+  "notes": "Every decoded string and both boundary flags matched; offsets contiguous over entire train mapping and packed path verified. No scorer or model updates."
+}
