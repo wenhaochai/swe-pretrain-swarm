@@ -1,0 +1,6 @@
+{
+ "submission_sha256":"5620cf8807394951f9ea7a57c2993f5cdd276a2e07600caa315f39c9043218c6", "dev_bpb_tool_args":null, "total_seconds":null, "budget_seconds":null, "reached":null,
+ "job":2,"status":"submitted", "closest":"sr-35/exp01-32k-200m-gau@79fbdcfc",
+ "new":"Stack sr-46's learned semantic pointer with a residual fitted on its already-normalized probabilities and close-transduced memory. Paired pointer-only vs pointer+residual on 16 sessions inside run. 201M backbone at 1650 training seconds. Removed expensive affine cursor following same-checkpoint ablation.",
+ "notes":"Literature: 75def30 (Wolpert 1992; Jacobs et al. 1991); 796b380 (Ziv & Lempel; Mohri; Merity et al.); 9434f1c for semantic pointer. Data pipeline remains the sr-35 one with an 80-doc holdout for two-level stacking. Uses no earlier checkpoint."
+}
