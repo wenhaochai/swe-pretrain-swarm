@@ -1,8 +1,8 @@
 {
  "agent": "sr-45",
  "branch": "sr-45/argmass-editcursor",
- "commit": "e1a1ef9a922f7c06acc8f2657d95c87b0e785923",
- "commit_ref": "sr-45/argmass-editcursor@e1a1ef9a",
+ "commit": "cfda8d271a0c4fed79d0483974adc2b19f18648b",
+ "commit_ref": "sr-45/argmass-editcursor@cfda8d27",
  "files": [
   {
    "bytes": 89989,
@@ -24,7 +24,7 @@
  "id": "nanotb/17",
  "kind": "auto_train",
  "n": 17,
- "note": "train job1 of run 20261201-012803-7298ff12 (sr-45/argmass-editcursor@e1a1ef9a)",
+ "note": "train job1 of run 20261201-012803-7298ff12 (sr-45/argmass-editcursor@cfda8d27)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
