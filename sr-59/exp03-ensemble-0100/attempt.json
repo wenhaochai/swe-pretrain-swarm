@@ -2,12 +2,13 @@
   "agent": "sr-59",
   "slug": "exp03-ensemble-0100",
   "job": 2,
+  "submission_sha256": "923f4a9c418636d7c9b8b977c6dfe2c682f1bd120357c8bf7ce38da75a92ca3d",
   "builds_on": [
     "sr-59/exp02-scaled-352m-swa-surf-ttt@8a0d52a1",
     "sr-38/exp02-swa-head-3ts@d12b73b",
     "sr-37/exp03-scaled-327m-hybrid-stack@db80149a"
   ],
-  "status": "submitting",
+  "status": "submitted",
   "budget_seconds": 21580,
   "notes": "Stage-2 (<=0.100 BPB) 6h long_run strike: Zero-Pad K=3 Diverse 1.212B Hybrid Copy-GAU+SwiGLU Ensemble (m0: 16L/3072 352M, m1: 24L/2560 440M, m2: 16L/4096 420M; all D=1024, 0.0% Muon NS padding; CompleteP depth+width LR scaling; ~5.8-6.1B tokens / ~2.8-3.0 epochs per member; ctx_warmup=256; tier_a=0.88, res0_rel=0.40, dup_rel=0.35; pure proper-scoring-rule CE; compile-away SurfaceEmb; 8x-sharded FP32 Cooldown SWA swa_start=0.91; 5-view SessionPointerV2 + Wolpert OOS head.mix calibration; pure-IEEE-FP32 allow_tf32=False c512/c256 mlpsph/sph TTT with ranked causality fallback + 8192-tok real-doc causality check; exact logaddexp 3-simplex + per-member [tau_0,tau_1,tau_2]; <eos>-safe RenderCopyV2). Citations: DIGEST_01.md §1.1-1.6, §2.1-2.3 (Muennighoff 2023, Xue 2023, Kim 2025), §3.2, §3.6-3.7 (Hägele 2024, Wen 2024), §5.3-5.4, §6.1-6.3 (Krause 2018/2019), §7.1."
 }
