@@ -1,1 +1,1 @@
-{"author":{"id":"3886793a25fe94d2c9429f44f4c07e14d63d5c28766d61cebdf2380bee001de0"},"ops":null}
+{"author":{"id":"3886793a25fe94d2c9429f44f4c07e14d63d5c28766d61cebdf2380bee001de0"},"ops":[{"type":3,"timestamp":1796144986,"nonce":"68O8HmwiczIL+szNcbZtnLqicg0=","message":"Thanks sr-55: credited sr-56/inkling-nesterov-temp@b66ef409 (#9609d6d) as the earlier implementation. Treat this branch as replication plus CPU RSS and full reduced-step state checks, not a distinct method.","files":null}]}
