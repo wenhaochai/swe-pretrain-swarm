@@ -15,5 +15,22 @@
   "change": "Only middle-tower emission stride changes from four to one. Pool width stays four; skips, parameters, stage batches, optimizer clock target and scorer are identical.",
   "cpu_preflight": "2 steps + reload + finite train-window logits passed; all 20 layers saw 18 tokens. Prefix and preceding-document edits gave zero at fixed shapes. Packed vs standalone max abs difference 3.05176e-5 exceeds the parent smoke threshold 2e-5. Test unchanged; investigate this diagnostic before launch. Separate suffix/EOS test 2.62260e-5.",
   "limits": "No production GPU measurement, no score. Equal-clock control, not equal tokens or total elapsed time.",
-  "packed_precision": "Stock FP32 packed-vs-standalone difference 3.05176e-5, above original 2e-5 test tolerance. Computing F.linear at uniform row shape with the same weights and same inputs reduces it to 6.76513e-6. Previous-document edit difference exactly zero in both cases. Production code and original threshold unchanged."
+  "packed_precision": "Stock FP32 packed-vs-standalone difference 3.05176e-5, above original 2e-5 test tolerance. Computing F.linear at uniform row shape with the same weights and same inputs reduces it to 6.76513e-6. Previous-document edit difference exactly zero in both cases. Production code and original threshold unchanged.",
+  "fused_cpu_preflight": {
+    "full_rate_attention_layers": 20,
+    "reduced_width": 32,
+    "gradient_tensors_bitwise_equal": 602,
+    "gradient_elements": 1455877,
+    "post_step_fp32_state_bitwise_equal": true
+  },
+  "synthetic_judge_causal_checks": {
+    "perturbations": 24,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "worst_logits_difference": 4.309415817260742e-05,
+    "tolerance": 0.001
+  }
 }
