@@ -117,6 +117,8 @@ _adamh_sh2_c = _adamh_sharded_part2
 
 def compile_optim_helpers(**kw):
     global _muon_shard_c_row, _muon_shard_c_col, _adamh_sh1_c, _adamh_sh2_c
+    if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "config"):
+        torch._dynamo.config.recompile_limit = max(getattr(torch._dynamo.config, "recompile_limit", 8), 64)
     _muon_shard_c_row = torch.compile(_muon_shard_step_row, **kw)
     _muon_shard_c_col = torch.compile(_muon_shard_step_col, **kw)
     _adamh_sh1_c = torch.compile(_adamh_sharded_part1, **kw)
