@@ -13,6 +13,7 @@ Upgrades over exp04 `SessionPointer`:
      redundant `4 GiB` `(32K, 32K)` FP32 tensor copies during dev scoring.
 """
 import re
+import numpy as np
 import torch
 from torch import nn
 import torch.nn.functional as F
@@ -297,3 +298,98 @@ def call_positions(ids, enter, leave, eot, eos_id: int = -1):
         end_mask = end_mask | (ids == int(eos_id))
     end = torch.where(end_mask, idx, 0).cummax(0).values
     return torch.nonzero(start > end).flatten()
+
+
+@torch.no_grad()
+def apply_causal_temp_mix(
+    ids: torch.Tensor,
+    logits: torch.Tensor,
+    enter_id: int,
+    leave_id: int,
+    eot_id: int,
+    eos_id: int,
+    cfg: dict | None,
+    q_chunk: int = 512,
+    inplace: bool = True,
+) -> torch.Tensor:
+    """Strictly causal, `<eos>`-isolated post-stack temperature / Bayesian fixed-share confidence mixer
+    (Herbster & Warmuth 1998; `sr-45` `#0632df6`; `sr-54` `#3f06546`). Operates only on `<tool_call>`
+    positions with zero extra trunk forward passes and exact `0.0` causality & `<eos>` bleed.
+    """
+    if not cfg:
+        return logits
+    mode = str(cfg.get("mode", "none"))
+    if mode == "none" or enter_id < 0 or ids.numel() < 2:
+        return logits
+    pos = call_positions(ids, enter_id, leave_id, eot_id, eos_id=eos_id)
+    Q = int(pos.numel())
+    if Q == 0:
+        return logits
+    out = logits if inplace else logits.clone()
+    if mode == "fixed":
+        beta = float(cfg.get("beta", 1.0))
+        if abs(beta - 1.0) <= 1e-5:
+            return out
+        for c0 in range(0, Q, q_chunk):
+            pc = pos[c0 : c0 + q_chunk]
+            out[pc] = F.log_softmax(out.index_select(0, pc).float() * beta, dim=-1)
+        return out
+
+    betas = [float(b) for b in cfg.get("betas", (0.90, 1.00, 1.12))]
+    prior = np.asarray(cfg.get("prior", (0.20, 0.60, 0.20)), dtype=np.float64)
+    prior = prior / max(1e-12, float(prior.sum()))
+    alpha_fs = float(cfg.get("alpha_fs", 0.015))
+    E = len(betas)
+    T = int(ids.numel())
+    dev = ids.device
+
+    doc_start = torch.zeros(T, dtype=torch.bool, device=dev)
+    doc_start[0] = True
+    if T > 1 and eos_id >= 0:
+        doc_start[1:] = ids[:-1] == int(eos_id)
+    seg_pos = (torch.cumsum(doc_start.to(torch.long), dim=0) - 1).index_select(0, pos).cpu().numpy()
+
+    pos_cpu = pos.cpu().numpy()
+    valid_next = (pos_cpu + 1) < T
+    next_ids = ids.index_select(0, (pos + 1).clamp_max(T - 1))
+
+    # Pass 1: gather scalar log-likelihoods ll[Q, E] for observed next tokens
+    ll = torch.zeros((Q, E), dtype=torch.float32, device=dev)
+    for c0 in range(0, Q, q_chunk):
+        c1 = min(Q, c0 + q_chunk)
+        pc = pos[c0:c1]
+        nc = next_ids[c0:c1]
+        lp_c = out.index_select(0, pc).float()
+        for e, b_e in enumerate(betas):
+            lpe = F.log_softmax(lp_c * b_e, dim=-1)
+            ll[c0:c1, e] = lpe.gather(1, nc[:, None])[:, 0]
+    ll_np = ll.cpu().numpy().astype(np.float64)
+
+    # Strictly causal sequential Bayesian fixed-share posterior (updated strictly AFTER scoring q)
+    w = prior.copy()
+    log_w_np = np.empty((Q, E), dtype=np.float32)
+    for q in range(Q):
+        if q > 0 and seg_pos[q] != seg_pos[q - 1]:
+            w = prior.copy()
+        log_w_np[q] = np.log(np.maximum(w, 1e-30)).astype(np.float32)
+        if valid_next[q]:
+            lw = np.log(np.maximum(w, 1e-30)) + ll_np[q]
+            lw -= lw.max()
+            p = np.exp(lw)
+            p /= p.sum()
+            w = (1.0 - alpha_fs) * p + alpha_fs * prior
+    log_w = torch.from_numpy(log_w_np).to(device=dev, dtype=torch.float32)
+
+    # Pass 2: chunked exact log-space mixture written back in-place
+    for c0 in range(0, Q, q_chunk):
+        c1 = min(Q, c0 + q_chunk)
+        pc = pos[c0:c1]
+        lp_c = out.index_select(0, pc).float()
+        lw_c = log_w[c0:c1]
+        acc = None
+        for e, b_e in enumerate(betas):
+            term = F.log_softmax(lp_c * b_e, dim=-1) + lw_c[:, e : e + 1]
+            acc = term if acc is None else torch.logaddexp(acc, term)
+        out[pc] = acc
+    return out
+

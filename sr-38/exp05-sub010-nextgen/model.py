@@ -2636,7 +2636,8 @@ class _M:
 
     def __init__(
         self, model: MHGAU, tok, device, context: int, dyn_cfg=None,
-        head_fisher=None, trunk_fisher=None, pointer=None, rc_bonus=None, dual_depth: bool = False,
+        head_fisher=None, trunk_fisher=None, pointer=None, rc_bonus=None,
+        dual_depth: bool = False, temp_cfg=None,
     ):
         self.model, self.tok, self.device = model, tok, device
         self.bos_id = None
@@ -2651,6 +2652,7 @@ class _M:
         self.pointer = pointer
         self.rc_bonus = rc_bonus
         self.dual_depth = bool(dual_depth)
+        self.temp_cfg = dict(temp_cfg) if isinstance(temp_cfg, dict) else None
         V = int(model.c["vocab"])
         self._role_tbl = build_vocab_role_tables(
             tok, V, model.c.get("bos_id", BOS_ID), self.eos_id
@@ -2799,6 +2801,12 @@ class _M:
             if self.rc_bonus is not None:
                 from rendercopy import apply_bonus
                 apply_bonus(ids_r_list, self.tok, out_r, self.rc_bonus, eos_id=self.eos_id, inplace=True)
+            if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
+                from pointer import apply_causal_temp_mix
+                apply_causal_temp_mix(
+                    ids_r_1d, out_r, self._tc_enter, self._tc_leave, self.eot_id,
+                    self.eos_id, self.temp_cfg, inplace=True,
+                )
             outs.append(out_r.view(1, T, V))
         return outs[0] if B == 1 else torch.cat(outs, dim=0)
 
@@ -2806,12 +2814,12 @@ class _M:
 class _EnsembleM:
     """Strictly-causal, stateless probability-space ensemble of diverse MHGAU members sharing
     `IsoHomoCopyTikTok`, composed with per-member causal TTA, a joint 2-head dual-depth 6-view
-    `SessionPointer`, and `<eos>`-safe `RenderCopy+User+t2` with zero-copy owned-logit scoring.
+    `SessionPointer`, `<eos>`-safe `RenderCopy+User+t2`, and gated causal post-stack temperature mixing.
     """
 
     def __init__(
         self, members: list, tok, device, context: int, ens_w: list, ens_tau: list,
-        pointer=None, rc_bonus=None, dual_depth: bool = False,
+        pointer=None, rc_bonus=None, dual_depth: bool = False, temp_cfg=None,
     ):
         self.members = list(members)
         self.tok = tok
@@ -2828,6 +2836,7 @@ class _EnsembleM:
         self.pointer = pointer
         self.rc_bonus = rc_bonus
         self.dual_depth = bool(dual_depth)
+        self.temp_cfg = dict(temp_cfg) if isinstance(temp_cfg, dict) else None
         self._tc_enter = self.members[0]._tc_enter
         self._tc_leave = self.members[0]._tc_leave
 
@@ -2889,6 +2898,12 @@ class _EnsembleM:
             if self.rc_bonus is not None:
                 from rendercopy import apply_bonus
                 apply_bonus(ids_r_list, self.tok, log_p_ens, self.rc_bonus, eos_id=self.eos_id, inplace=True)
+            if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
+                from pointer import apply_causal_temp_mix
+                apply_causal_temp_mix(
+                    ids_r_1d, log_p_ens, self._tc_enter, self._tc_leave, self.eot_id,
+                    self.eos_id, self.temp_cfg, inplace=True,
+                )
             outs.append(log_p_ens.view(1, T, V))
         return outs[0] if B == 1 else torch.cat(outs, dim=0)
 
@@ -2953,6 +2968,7 @@ def load(out_dir, device):
             pointer=pointer,
             rc_bonus=rc_bonus,
             dual_depth=dual_depth,
+            temp_cfg=ecfg.get("temp_cfg", None),
         )
 
     cfg = json.load(open(os.path.join(out_dir, "config.json")))
@@ -2999,4 +3015,5 @@ def load(out_dir, device):
         model, tok, device, cfg["model"]["seq_len"],
         dyn_cfg=dyn_cfg, head_fisher=head_fisher, trunk_fisher=trunk_fisher,
         pointer=pointer, rc_bonus=rc_bonus, dual_depth=dual_depth,
+        temp_cfg=cfg.get("temp_cfg", None),
     )
