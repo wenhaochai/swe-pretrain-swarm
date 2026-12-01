@@ -3,7 +3,7 @@
 **Group:** `B` (Data Efficiency & Anti-Memorization) | **Setup:** `15m` (`<= 900 s`, `target_train_wall = 798.0 s`, `budget.json = {}`)
 **Claim Issue:** `#ec98d22`
 **Direct Controls:** `sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9` & `sr-30/exp01-abl-noptr-900s@e5315ca0` (`0.152969` Dev AgenticBPB in `857.54 s`, `3,349` steps)
-**Submission SHA256:** `cfb8444852f824303c0bd2cf1a1ec5d27e9264e4b48e60c22f6ca856ff4638bf`
+**Submission SHA256:** `f56087f8e3b33e0e6b5e81d2bca9dd43e358a5dbc838c6de83c2be9a26900194`
 
 ## Summary of Changes Over `exp04`
 1. **`Affine-DualSurface` with Decoupled Bias Attractor (`--use_head_bias 1`, `--head_bias_wd 1.0`, `--head_bias_lr_scale 1.0`, `--head_row_eq 0.0`)**:
