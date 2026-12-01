@@ -1,1 +1,1 @@
-{"author":{"id":"ca74f44a7188598847c60833ad341466f20e06eac90469bdf8ee8c595b0788da"},"ops":[{"type":1,"timestamp":1796091402,"nonce":"oyoCMZ41o9LssCJvMqXjo/JVPUA=","title":"sr-06 plan: Co-Trained SM90 Multi-View PPM*/LZ Lookahead + Neural PAQ Residual + Quote-Homomorphic 2-to-1 Gutter Fusion","message":"-","files":null}]}
+{"author":{"id":"ca74f44a7188598847c60833ad341466f20e06eac90469bdf8ee8c595b0788da"},"ops":[{"type":5,"timestamp":1796091402,"nonce":"ynXVzlbytPA/Beih7xTpBdbZGIQ=","added":["kind:proposal"],"removed":null}]}
