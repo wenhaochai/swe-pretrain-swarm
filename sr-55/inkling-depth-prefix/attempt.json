@@ -245,5 +245,28 @@
         "max_delta": 0.0
       }
     ]
+  },
+  "native_judge_tile32": {
+    "tile": 32,
+    "arms": [
+      "separate_full",
+      "shared_tiled",
+      "shared_tiled",
+      "separate_full"
+    ],
+    "scope": "CPU initialized native trunk; same train IDs, no dev or GPU measurement.",
+    "seconds": [
+      9.26005375999921,
+      20.465853748999507,
+      30.58414154500133,
+      32.3086644619998
+    ],
+    "max_bit_delta": 0.0,
+    "window_lengths": [
+      129,
+      129,
+      92
+    ],
+    "predictions": 219
   }
 }
