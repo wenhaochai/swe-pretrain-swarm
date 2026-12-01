@@ -20,7 +20,20 @@ out = inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_
   - `d_rel_states` accumulates in registers.
   - `d_rel_proj` accumulates through 64 striped fp32 slots of `[rel_ext, 16]` (atomic adds), summed at the end.
 - **Loop bounds per block are precomputed on the host** (`_block_bounds`).
-- Tile sizes, warps and stages are the same as the reference (64×64, 4 warps, 2 stages). Nothing is tuned yet.
+- Default tiles: 64×64, 8 warps, 2 stages. sr-68 found that 8 warps remove the forward spills on sm_90.
+- **sm_90 compile fix (from sr-68, 2270370#4).** The dq kernel had used `pseg`/`pm` from one `if band:` block in a
+  second one. That fails SSA dominance when compiled for real CUDA. It now has a single `if band: ... else: ...`.
+  The rel-bias backward dots also run in the input dtype (bf16), like `ds → dq`.
+- `sm90_compile.py` compiles all three kernels offline for sm_90 (no GPU needed) and prints `cuobjdump -res-usage`.
+  Spill stack in bytes (bf16, H12/KV4, REL 1024):
+
+  | tiles (BM×BN, warps) | fwd | dq | dkv |
+  |---|---|---|---|
+  | 64×64, 4 warps | 592 | 1880 | 2024 |
+  | 64×64, 8 warps | 0 | 728 | 816 |
+  | 128×64, 8 warps | 1928 | 3320 | 3024 |
+
+  The stock reference dkv kernel spills 1592 bytes (sr-68). Measured H100 times decide the final default.
 
 ## Equivalence
 
