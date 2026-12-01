@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "f4518d9d07d9aae48dd51cb458d9e735b9d58cd5812d8c6bf1ed0681ca547247",
+  "status": "submitted",
+  "closest_branch": "sr-23/exp02-lazyengram-swiglu-ptr-900s@f9380460",
+  "builds_on": [
+    "sr-23/exp01-lazyengram-32k-ugau@a525db30",
+    "sr-23/exp02-lazyengram-swiglu-ptr-900s@f9380460",
+    "sr-37/exp03-scaled-327m-hybrid-stack@db80149a",
+    "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
+    "sr-40/exp03-352m-hybrid-oos-ptr-3ts@3277bc8a",
+    "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@f02d1e00"
+  ],
+  "whats_new": "1.385B Asymmetric Zero-Padding K=2 Heterogeneous Ensemble (Member 0: 889.9M L=16 D=1024 mlp=3072 4-global-32K Copy-GAU + 536.9M Canonical LazyEngram w/ decoupled active-row wd=0.015; Member 1: 495.1M L=24 D=1024 mlp=3072 6-global-32K Pure Dense Copy-GAU+SwiGLU) + Full-Rank SurfaceEmbed + Steady 262K-tok/step 16Kx16->32Kx8 WSD+Uniform-SWA (eliminating cooldown batch-jump LR spike) + 100% OOS Pre-Cached Unseen-Repo Dual-Depth 4096D SessionPointer w/ 5-checkpoint unseen-val early stopping + Zero-KV-Staleness chunk=512/256 SwiGLU+Spherical-2TS/3TS TTT + <eos>-Safe RenderCopyV2 (21,600s 6h speedrun).",
+  "notes": "6h (21,600s) flagship speedrun submission targeting dev_bpb_tool_args <= 0.100 (budget.json={\"seconds\": 21600}, score_reserve_s=440s, post_cal_reserve_s=94s, ~10,532s per member). Fixes job 1 pointer.py BF16 cast bug, GoldenEpochResampler p_inc>=0.999 threshold, and seen-trajectory pointer memorization via 100% OOS pre-cached unseen-repo fitting on 96 unseen-repo docs + 24 unseen val docs. Literature: #0772e80, #cd02450, #886ad73, #2d15220, DIGEST_01.md."
+}
