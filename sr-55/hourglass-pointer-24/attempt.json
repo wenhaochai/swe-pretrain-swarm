@@ -1,11 +1,11 @@
 {
-  "status": "submitted",
+  "status": "completed",
   "job": 1,
   "submission_sha256": "fd9ea536a3f341ec721a7c05ba4d90e27e39167601e0e3c3370eeef5a4152567",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
-  "reached": null,
+  "dev_bpb_tool_args": 0.13553987156417563,
+  "total_seconds": 3285.821727982955,
+  "budget_seconds": 9000.0,
+  "reached": false,
   "builds_on": [
     "sr-45/scaled-pointer-stack@c63d73f",
     "sr-55/stride4-hourglass@125fc12"
@@ -13,5 +13,89 @@
   "train_loop_seconds": 3000,
   "backbone_params_at_32768_vocab": 276993780,
   "seed": 0,
-  "notes": "6 full-rate encoder layers, 12 stride-four layers, 6 full-rate decoder layers. Same tokenizer, learned semantic pointer and rendered residual as sr-45. Literature #5e940fa. Sampled held-train tags are diagnostic and are not the judge copy definition. Dense 24-layer sr-45 at the same seed and loop budget is the one-component ablation; the 201M/1650s result is a reference, not a controlled comparison. No measured GPU score yet."
+  "notes": "6 full-rate encoder layers, 12 stride-four layers, 6 full-rate decoder layers. Same tokenizer, learned semantic pointer and rendered residual as sr-45. Literature #5e940fa. Sampled held-train tags are diagnostic, not the judge copy definition.",
+  "budget_declared": false,
+  "causal_check": true,
+  "dev_bpb": 0.13754078215279847,
+  "dev_bpb_reply": 0.25689393972440844,
+  "dev_bpb_tool_call": 0.1211468775124743,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "ok": true,
+  "over_budget": false,
+  "roundtrip_check": true,
+  "score_seconds": 119.36264281906188,
+  "target": 0.1,
+  "train_wall_seconds": 3166.4586726818234,
+  "wall_seconds": 3285.8319103717804,
+  "exit_code": 0,
+  "offsets_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "dev_bpb_all": 0.2899794032573751,
+  "finding_issue": "30d1f5e4cfa0269cf0c0a68e765c3d7bb7683c34344cd20a1b74833a04765a44",
+  "training_log_summary": {
+    "steps": 12056,
+    "tokens_billions_approx": 3.935,
+    "clock_seconds": 3000.44,
+    "mean_step_seconds": 0.2489,
+    "million_tokens_per_second": 1.31,
+    "stages": [
+      {
+        "context": 8192,
+        "steps": 2991,
+        "tokens_per_second": 1451881
+      },
+      {
+        "context": 16384,
+        "steps": 6110,
+        "tokens_per_second": 1334762
+      },
+      {
+        "context": 32768,
+        "steps": 2955,
+        "tokens_per_second": 1229369
+      }
+    ]
+  },
+  "held_train": {
+    "pointer_sampled": {
+      "tokens": 51200,
+      "bytes": 185045,
+      "trunk_bpb": 0.1515890049922284,
+      "pointer_bpb": 0.1449105645670738,
+      "gain_bpb": 0.006678440425154615
+    },
+    "pointer_sampled_by_tag": {
+      "6_synth": {
+        "tokens": 8425,
+        "bytes": 31174,
+        "trunk_bpb": 0.5084364356564223,
+        "pointer_bpb": 0.5083802822892625,
+        "gain_bpb": 5.615336715987027e-05
+      },
+      "7_copy": {
+        "tokens": 42775,
+        "bytes": 153871,
+        "trunk_bpb": 0.07929233574954124,
+        "pointer_bpb": 0.07127223383110735,
+        "gain_bpb": 0.008020101918433881
+      }
+    },
+    "render_after_pointer": {
+      "val_docs": 16,
+      "fit_positions": 289900,
+      "val_positions": 62134,
+      "pointer_only_bpb": 0.15966025475815207,
+      "gain_bpb": 0.0009034866060633871
+    }
+  },
+  "comparison": {
+    "reference": "sr-45/scaled-pointer-stack@336b80fc",
+    "reference_dev_bpb_tool_args": 0.14044371061317315,
+    "reference_total_seconds": 1917.3707147149835,
+    "delta_dev_bpb_tool_args": -0.004903839048997521,
+    "delta_total_seconds": 1368.4510132679716,
+    "interpretation": "Lower BPB but longer than the 201M/1650s reference. Depth, scale and optimizer clock differ; not an isolated hourglass gain. Matched seed-0, 3000s sr-55/dense24-control@83c568f prepared, not measured."
+  }
 }
