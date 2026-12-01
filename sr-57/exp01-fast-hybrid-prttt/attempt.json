@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "ea6dfa39aee5839c1172b7dacc59df4b1379d4098f8d6b510e088259a9f49739",
+  "dev_bpb": 0.16270,
+  "dev_bpb_tool_args": 0.16270,
+  "total_seconds": 900.03,
+  "train_wall_seconds": 810.43,
+  "score_seconds": 89.60,
+  "notes": "Job 0 (seed 0): 178M 12L Hybrid Copy-GAU+SwiGLU + Role-Aware 2-Head SessionPointerV2 (-0.00128 BPB) + Zero-Staleness Layer-(L-1) SwiGLU + lm_head PR-TTT (-0.001072 BPB joint both_slowdec vs -0.000523 SwiGLU-only and -0.000845 head-only; pr_alpha=0.0 strictly beat 0.5/0.75). 2992 steps / 0.927B toks at 1.50M tok/s. Raw unprojected 100% SWA rejected by holdout gate (+0.00055). Validated causal_max_diff=5.72e-6."
+}
