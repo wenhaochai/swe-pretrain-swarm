@@ -1329,9 +1329,17 @@ class _M:
         self.weights = [float(w) / w_sum for w in weights]
         self.tok = tok
         self.device = torch.device(device)
-        self.bos_id = int(tok.bos_id)
+        # Training windows start anywhere in a session without a prepended BOS (window 0 begins with
+        # the text's natural <|begin_of_text|>). Matching Inkling-2-Mini & starter references avoids
+        # injecting an out-of-distribution BOS into mid-session windows k >= 1.
+        self.bos_id = None
         self.eos_id = int(tok.eos_id)
         self.context = int(context)
+
+    def eval(self):
+        for m in self.models:
+            m.eval()
+        return self
 
     def tokenize(self, text: str) -> list[int]:
         return self.tok.encode(text)
@@ -1345,29 +1353,46 @@ class _M:
     @torch.no_grad()
     def logits(self, tokens) -> torch.Tensor:
         ids = torch.as_tensor(tokens, dtype=torch.long, device=self.device)
-        if ids.ndim == 2:
-            ids = ids.reshape(-1)
-        T = int(ids.numel())
-        if T == 0:
-            V = self.models[0].c["vocab"]
-            return torch.empty((0, V), dtype=torch.float32, device=self.device)
-        cu, mx = doc_boundaries(ids.unsqueeze(0), eos_id=self.eos_id)
+        was_1d = ids.ndim == 1
+        if was_1d:
+            ids = ids.unsqueeze(0)
+        assert ids.ndim == 2, f"Expected 1D or 2D token tensor, got shape {tuple(ids.shape)}"
+        B, T = int(ids.shape[0]), int(ids.shape[1])
+        assert T <= self.context, f"Sequence length {T} exceeds context {self.context}"
+        V = int(self.models[0].c["vocab"])
+        if B == 0 or T == 0:
+            out = torch.empty((B, T, V), dtype=torch.float32, device=self.device)
+            return out.squeeze(0) if was_1d else out
+
+        cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
+        flat_ids = ids.reshape(-1)
+        N = B * T
+        chunk = 4096
 
         if len(self.models) == 1:
             m = self.models[0]
-            h = m.hidden(ids, cu, mx)
-            with _strict_fp32_mm(self.device):
-                return F.linear(h.float(), m.lm_head.weight.float())
+            h = m.hidden(flat_ids, cu, mx)
+            W = m.lm_head.weight.to(h.dtype)
+            out = torch.empty((N, V), dtype=torch.float32, device=self.device)
+            for i in range(0, N, chunk):
+                out[i:i + chunk] = F.linear(h[i:i + chunk], W).float()
+            out = out.view(B, T, V)
+            return out.squeeze(0) if was_1d else out
 
-        # K-member log-probability mixture in exact FP32 (strictly causal, strictly stateless)
-        log_mix = None
-        for m, w in zip(self.models, self.weights):
-            h = m.hidden(ids, cu, mx)
-            with _strict_fp32_mm(self.device):
-                lp = F.log_softmax(F.linear(h.float(), m.lm_head.weight.float()), dim=-1)
-            term = lp + math.log(max(w, 1e-12))
-            log_mix = term if log_mix is None else torch.logaddexp(log_mix, term)
-        return log_mix
+        # K-member log-probability mixture in chunked FP32 (strictly causal, strictly stateless)
+        hs = [m.hidden(flat_ids, cu, mx) for m in self.models]
+        ws = [m.lm_head.weight.to(hs[idx].dtype) for idx, m in enumerate(self.models)]
+        log_ws = [math.log(max(w, 1e-12)) for w in self.weights]
+        out = torch.empty((N, V), dtype=torch.float32, device=self.device)
+        for i in range(0, N, chunk):
+            j = min(N, i + chunk)
+            acc = None
+            for idx in range(len(self.models)):
+                lp = F.log_softmax(F.linear(hs[idx][i:j], ws[idx]).float(), dim=-1) + log_ws[idx]
+                acc = lp if acc is None else torch.logaddexp(acc, lp)
+            out[i:j] = acc
+        out = out.view(B, T, V)
+        return out.squeeze(0) if was_1d else out
 
 
 def _load_single_member(cfg_path: str, w_path: str, device: torch.device) -> Inkling2Mini:
