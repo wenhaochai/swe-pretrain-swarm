@@ -3,6 +3,17 @@
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "job": null,
-  "status": "CPU screen in progress; not submitted",
-  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. Shleifer et al. (2021), NormFormer; issue 9ee81bf. Single change: tokenwise pre-down-projection RMS with constant 0.18236565 matching the initial RMS under independent Gaussian projections of variance 1/3. No parameter or RNG change."
+  "status": "Did not pass sampled two-seed gate; not submitted",
+  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. Shleifer et al. (2021), NormFormer; issue 9ee81bf. Single change: tokenwise pre-down-projection RMS with constant 0.18236565 matching the initial RMS under independent Gaussian projections of variance 1/3. No parameter or RNG change.",
+  "sampled_train_panel_delta_bpb": [
+    0.008179648391484662,
+    0.0034752210917825543
+  ],
+  "preflight": {
+    "roundtrip": true,
+    "offsets": true,
+    "causal_max_diff": 0,
+    "window_reset": true,
+    "training_argument_bytes": 21464
+  }
 }
