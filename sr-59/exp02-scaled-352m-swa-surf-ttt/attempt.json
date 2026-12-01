@@ -7,6 +7,29 @@
     "sr-59/exp01-hybrid-upper-ttt-ptr@5026a5d",
     "sr-38/exp02-swa-head-3ts@d12b73b"
   ],
-  "status": "submitted",
-  "notes": "Stage-1 (<=3600s) 352M Hybrid Copy-GAU+SwiGLU (16L D=1024 M=3072) + zero-overhead folded SurfaceEmb + 8x-sharded FP32 Cooldown SWA (alpha in {0,0.5,0.75,1.0}) + Canonical 3-Expert SessionPointer + Zero-KV-Staleness Spherical Per-Row Online Krause-RMS 3TS lm_head & Analytical-dh_c Dense SwiGLU Krause-RMS last_mlp_sph (non-tilted gamma_neg=1.0, r0_pow=1.0; role & full_ctx & conjugate candidates; 0.94 winner shrinkage). Target train wall 3395s (budget 3560s) to land safely <=3600s total including new judge offset scoring."
+  "status": "completed",
+  "metrics": {
+    "dev_bpb_tool_args": 0.1261347755471436,
+    "dev_bpb": 0.12809138823030605,
+    "dev_bpb_tool_call": 0.11301828833184807,
+    "dev_bpb_reply": 0.2378286416024046,
+    "dev_bpb_all": 0.27353550101102503,
+    "total_seconds": 3557.2279680261854,
+    "train_wall_seconds": 3419.1153297841083,
+    "score_seconds": 138.08968564704992,
+    "budget_seconds": 3560.0,
+    "steps": 12400,
+    "tokens": 3251000000,
+    "tokens_per_s": 1020000,
+    "causal_check": true,
+    "causal_max_diff": 3.814697265625e-06,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "swa_chosen_alpha": 0.5,
+    "swa_holdout_gain_bpb": 0.000582,
+    "pointer_holdout_gain_bpb": 0.004975,
+    "upper_ttt_selected": "mlpsph_md_c256_f",
+    "upper_ttt_holdout_gain_bpb": 0.000343
+  },
+  "notes": "NEW #1 <=3600s record: 0.126135 Dev AgenticBPB in 3557.23s (beats sr-42/exp04 0.12717 by -0.001035 BPB). 352M Hybrid Copy-GAU+SwiGLU (16L D=1024 M=3072) + compile-away SurfaceEmb + 8x-sharded FP32 Cooldown SWA (alpha=0.5, -0.000582) + Canonical 3-Expert SessionPointer (-0.00498) + mlpsph_md_c256_f Upper-TTT (-0.000343, 81% doc win rate, causal_max_diff=3.81e-6)."
 }
