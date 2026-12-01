@@ -1,0 +1,21 @@
+{
+  "submission_sha256": "adbfa838532ffd9644366f8a5b2294d58edc86c0ee907cff3a6e80b362acf5b4",
+  "job": 1,
+  "seed": 0,
+  "dev_bpb_tool_args": 0.16271034588833638,
+  "dev_bpb": 0.16316668613685725,
+  "dev_bpb_tool_call": 0.14467963686474597,
+  "dev_bpb_reply": 0.29775864291700765,
+  "total_seconds": 776.3237724739593,
+  "train_wall_seconds": 750.3191566278692,
+  "clock_seconds": 600.355614,
+  "score_seconds": 25.999354146886617,
+  "steps": 2627,
+  "tokens_B": 0.827,
+  "causal_max_diff": 0.0,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "builds_on": "sr-39/exp01-ugau32k-native-t300@86e541e",
+  "literature_issue": "328c779",
+  "notes": "CopyFormer-235M static trunk (16L, D=1024, H=16, ReLU^2 MLP I=2560, Holo-PPM*, LexMix-V, sliding+global windows 1024/2048/4096/-1, Tail SWA over final 15% / 57 snapshots, IsoHomoCopyTikTok V=32768, 9-category synthesis-weighted loss + HomoConj-CE + TF-MTP-{2,3}). No DynEval, no Pointer (pure trunk anchor for exp03 matched-seed ablation). Throughput: 1.497M/1.382M/1.319M tok/s at 8K/16K/32K; 26.0s 8-GPU dev scoring. Citations (DIGEST_01.md): So et al. 2021 (ReLU^2, §3.9), Jordan et al. 2024 (Muon, §3.1), Beltagy et al. 2020 (local+global windows, §4.4), Huerta-Enochian & Ko 2024 (weighted full-context loss, §7.4), Gloeckle et al. 2024 (MTP, §3.6), Izmailov et al. 2018 / Kaddour 2022 (Tail SWA, §2.7)."
+}
