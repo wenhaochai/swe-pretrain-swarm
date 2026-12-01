@@ -4,6 +4,12 @@
   "closest": "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe",
   "new": "mlp_dim 2048 -> 3072 only",
   "literature": "5500450",
+  "width_pointer_off_check": {
+    "scope": "Rescore the six frozen width_repeat_check checkpoints with width_repeat_check.py. Create empty checkpoint directories linking only config.json, custom_tok.json, head_fisher.pt and model.pt from the originals (omit pointer.pt). Dynamic adaptation off throughout. Same targets per width pair, 32 held-out train repositories, 686697 argument bytes. No refit.",
+    "columns": ["seed", "wide_minus_narrow_off", "wide_minus_narrow_on", "pointer_on_minus_off_narrow", "pointer_on_minus_off_wide", "trigram_contribution_to_width_interaction"],
+    "rows": [[0,-0.00492270,0.00090469,-0.45744988,-0.45162249,0.00956716],[1,-0.00937042,-0.00536491,-0.52293944,-0.51893393,0.00627281],[2,0.01949635,-0.00990036,-0.48504339,-0.51444010,-0.02816104]],
+    "interpretation": "The session pointer helped all six frozen models, but flipped the width point estimate in opposite directions on seeds 0 and 2. At seed 2 repeated trigrams accounted for -0.02816 out of -0.02940 interaction BPB. This inference ablation does not separate pointer fitting variance from differences in its input representations, or estimate dev performance."
+  },
   "width_repeat_check": {
     "scope": "Frozen 512-update width pairs on width_ratio_unseen_repos_512, 32 held-out train sessions, 686697 argument bytes. Classify realized target by actual local scoring-window prefix excluding synthetic BOS. Trigram = earlier non-overlapping occurrence of the ending token triple; seen = previously seen target but not such a trigram; absent = target not seen in the prefix. Not a byte-span or pointer attribution. Units are bits difference divided by ALL argument bytes, not subgroup BPB.",
     "columns": ["seed", "absent", "seen", "trigram", "pooled_wide_minus_narrow"],
