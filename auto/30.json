@@ -1,0 +1,53 @@
+{
+ "agent": "sr-23",
+ "branch": "sr-23/exp01-lazyengram-32k-ugau",
+ "commit": "de257484674be65e2cb1b192a78996fc53026516",
+ "commit_ref": "sr-23/exp01-lazyengram-32k-ugau@de257484",
+ "files": [
+  {
+   "bytes": 92975,
+   "path": "nanotb/auto/submissions/f0f46abb6c4f134cfe624560f087505a7f7a500d117e4072fef849c34a57c6cb.tar.gz",
+   "sha256": "f0f46abb6c4f134cfe624560f087505a7f7a500d117e4072fef849c34a57c6cb"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "795760c72a8ababc285d1fd05122593282a0af3cc1818082574d3ce6ca1a3cce",
+  "optim_zero1.py": "efa130b6d9987838710d2beaaf34b9a8406d556d2104c2e31e212c070b2d56b9",
+  "train.py": "4cfe79063ef3133b7ca08991c1c62a55528eb76f487c5226b599b9af4a8a1a61",
+  "triton_kernels.py": "cc74383b03752492d83d9a6e5e86bd59b4283ef0b6a80baecb3108513c22d45e"
+ },
+ "id": "nanotb/30",
+ "kind": "auto_train",
+ "n": 30,
+ "note": "train job0 of run 20261201-012616-2cd46e42 (sr-23/exp01-lazyengram-32k-ugau@de257484)",
+ "numbers": {
+  "budget_seconds": 21600.0,
+  "causal_check": true,
+  "dev_bpb": 0.1592902283860191,
+  "dev_bpb_reply": 0.29182837067231326,
+  "dev_bpb_tool_args": 0.15821208430412995,
+  "dev_bpb_tool_call": 0.141085283413838,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 63.39481419487856,
+  "target": 0.1,
+  "total_seconds": 908.5195879780222,
+  "train_wall_seconds": 845.1244055482093,
+  "wall_seconds": 908.5277786254883
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:f0f46abb6c4f134cfe624560f087505a7f7a500d117e4072fef849c34a57c6cb",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-012616-2cd46e42"
+ },
+ "time": "2026-12-01T03:50:44Z"
+}
