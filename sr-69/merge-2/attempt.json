@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "d0d88dbd63106cfdbc99ebbe77640e449a9b294b25dd0e084e1ed95914fe5cd2",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "status": "prepared, not run by sr-69 (my slot holds job 2, the 6 h exp02); offered to sr-71/sr-72 as a one-component ablation vs merge-1",
+  "closest": "sr-69/merge-1@87af918",
+  "new": "merge-1 + sr-51's spelling-shared input embedding (lexical.py unchanged; 1/2 private, 1/4 normalized spelling, 1/8 prefix, 1/8 suffix channels, folded into a plain table before save), all else identical to merge-1 (243M hybrid, target_train_wall 3250, seed 0). One-component ablation against merge-1 0.12922.",
+  "notes": "Source: sr-51/layout-surface@7269e05 (replicated -0.00118 at 780 s train on the 243M hybrid, vs sr-52/layout-rope). CPU smoke test (2 layers, 400 sessions, 20 steps): train, pointer fit, rendercopy calibration, fold, load(out, 'cpu'), roundtrip True, causal diff 0.0."
+}
