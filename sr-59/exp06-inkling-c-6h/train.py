@@ -108,7 +108,7 @@ def parse():
     ap.add_argument("--tok_fit_max_mb", type=float, default=76.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--pre_cuda_workers", type=int, default=64)
-    ap.add_argument("--retok_max_s", type=float, default=45.0)
+    ap.add_argument("--retok_max_s", type=float, default=600.0)
     ap.add_argument("--retok_max_docs", type=int, default=0)
     ap.add_argument("--meta_timeout_s", type=float, default=240.0)
     ap.add_argument("--holdout_docs", type=int, default=32)
@@ -147,9 +147,11 @@ def parse():
     ap.add_argument("--w_ctx_base", type=float, default=0.22)
     ap.add_argument("--anneal_min", type=float, default=0.45)
     ap.add_argument("--mtp_weight", type=float, default=0.15)
-    # Group B (sr-40 #7672849 / Pereyra 2017): optional Reverse-KL Confidence Penalty (-beta*H(p)),
-    # annealed linearly to 0 during cooldown before SWA so final weights stay strictly Bayes-calibrated.
-    ap.add_argument("--conf_beta", type=float, default=0.0)
+    # Group B (sr-40 #7672849 / Pereyra 2017) + sr-59 2-seed real-/data/train Inkling2Mini ablation:
+    # Reverse-KL Confidence Penalty (-beta*H(p)) + context-only input blanking, both annealed linearly
+    # to 0.0 by swa_start_frac=0.80 so cooldown/SWA stay strictly Bayes-calibrated (0 extra FLOPs/VRAM).
+    ap.add_argument("--conf_beta", type=float, default=0.15)
+    ap.add_argument("--ctx_blank_p", type=float, default=0.04)
     # Group D (sr-71/d-inkling-attnres@79121b0): optional fused Triton Block AttnRes (sm_90 spill-free)
     ap.add_argument("--use_fused_attnres", type=int, default=0)
 
@@ -166,7 +168,7 @@ def parse():
 
     # Budget, SWA, diagnostics, compile
     ap.add_argument("--budget_s", type=float, default=0.0)
-    ap.add_argument("--scoring_margin_s", type=float, default=240.0)
+    ap.add_argument("--scoring_margin_s", type=float, default=360.0)
     ap.add_argument("--swa_snaps", type=int, default=10)
     ap.add_argument("--swa_start_frac", type=float, default=0.80)
     ap.add_argument("--probe_every_frac", type=float, default=0.25)
@@ -426,6 +428,7 @@ class DualRegimeLoader:
             x_2d.flatten().to(device, non_blocking=nb),
             tgt_2d.flatten().to(device, non_blocking=nb),
             tgt_cat_2d.flatten().to(device, non_blocking=nb),
+            c_2d.flatten().to(device, non_blocking=nb),
             m_2d.flatten().to(device, non_blocking=nb),
             tgt2_2d.flatten().to(device, non_blocking=nb),
             m2_2d.flatten().to(device, non_blocking=nb),
@@ -634,9 +637,9 @@ def main():
     # Auto-scale scoring margin cleanly when not overridden
     margin_s = float(args.scoring_margin_s)
     if total_budget_s <= 950.0:
-        margin_s = min(margin_s, max(95.0, 0.14 * total_budget_s))
+        margin_s = max(margin_s, 130.0)
     elif total_budget_s >= 10000.0:
-        margin_s = max(margin_s, 220.0)
+        margin_s = max(margin_s, 360.0)
     train_wall_cap_s = max(30.0, total_budget_s - margin_s)
 
     # 3. Build Inkling2Mini model + optional compile-away SurfaceEmbedding + detached MTP-2 head
@@ -776,6 +779,10 @@ def main():
         window_jitter=bool(args.window_jitter),
     )
 
+    # Safe non-EOS token ID for optional context-only input blanking (never perturbs doc_boundaries/cu_seqlens)
+    _sp_ids = ctok.encode(" ")
+    blank_tok_id = int(_sp_ids[0]) if (_sp_ids and int(_sp_ids[0]) != int(ctok.eos_id)) else (0 if int(ctok.eos_id) != 0 else 1)
+
     swa_tracker = OM.SphereSWATracker(max_snaps=args.swa_snaps) if rank == 0 else None
     next_swa_idx = 0
     swa_marks = (
@@ -908,6 +915,7 @@ def main():
         head_drop_p = args.head_drop * drop_s
         mtp_w = args.mtp_weight * drop_s if mtp_head is not None else 0.0
         conf_beta_cur = args.conf_beta * drop_s
+        ctx_blank_cur = args.ctx_blank_p * drop_s
         cat_lut = build_cat_weight_lut(args, progress, device)
 
         if _HAS_CLOCK:
@@ -927,10 +935,17 @@ def main():
 
         for micro in range(args.grad_accum):
             sync_grads[0] = (micro == args.grad_accum - 1)
-            ids, tgt, tgt_cat, mask, tgt2, mask2, cu, mx = loader.next_batch(win_T, regime, device)
+            ids, tgt, tgt_cat, in_cat, mask, tgt2, mask2, cu, mx = loader.next_batch(win_T, regime, device)
             w_tok = mask * cat_lut[tgt_cat.long()]
 
-            h = model.hidden(ids, cu, mx)
+            if ctx_blank_cur > 0.0:
+                ctx_ok = (in_cat != 5) & (in_cat != 6) & (in_cat != 7) & (ids != ctok.eos_id)
+                flip = (torch.rand(ids.shape, device=device) < ctx_blank_cur) & ctx_ok
+                ids_in = torch.where(flip, blank_tok_id, ids)
+            else:
+                ids_in = ids
+
+            h = model.hidden(ids_in, cu, mx)
             h_head = F.dropout(h, p=head_drop_p, training=True) if head_drop_p > 0.0 else h
             loss_main = StreamingChunkedCE.apply(
                 h_head, model.lm_head.weight, tgt, w_tok, args.ce_chunk, gW_buf, (micro > 0), conf_beta_cur
