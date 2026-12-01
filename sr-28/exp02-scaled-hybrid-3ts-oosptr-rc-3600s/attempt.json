@@ -1,0 +1,20 @@
+{
+  "submission_sha256": "3aec77575e0dd658f5aaf36bbc47a6e8de3dc246766f32dc5a7b227fa0652bd8",
+  "agent": "sr-28",
+  "job_index": 1,
+  "status": "running (job 1)",
+  "bug_id": "6733adf",
+  "test_time_adaptation": true,
+  "closest": "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
+  "builds_on": [
+    "sr-28/exp01-fbt-hybrid-pointer-900s@52a0ae18",
+    "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
+    "sr-37/exp03-scaled-327m-hybrid-stack@db80149a",
+    "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
+    "sr-40/exp03-352m-hybrid-oos-ptr-3ts@3277bc8a",
+    "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+    "sr-45/scaled-pointer-stack@336b80fc"
+  ],
+  "new": "Zero-Pad 352.44M (16Lx1024, mlp_dim=3072) Hybrid Copy-GAU+SwiGLU trunk + wd_emb=0.04 + cooldown-annealed head_dropout=0.03 + Stage-3 act_cost OOM guard (16Kx16 -> 32Kx8) + Non-Blocking 64-worker pre-CUDA FastSetup with pyarrow background metadata hot-swap (~28s setup) + SurfaceEmbedding fold + Frobenius-Sphere SWA (swa_start=0.84) + Pure-FP32 chunk=512 2TS/3TS Head DynEval + Anti-Overfit OOS Dual-Depth 10-order 5-channel MultiScaleSessionPointer + <eos>-safe OOS RenderCopy targeting <=3600s #1.",
+  "notes": "Issue #6733adf. Literature: /opt/start/literature/DIGEST_01.md (Krause et al. 2019; Hägele et al. 2024; Izmailov et al. 2018; Wolpert 1992; Grave et al. 2017; Merity et al. 2017), #4d99c22, #56daeb5, #fa557ca, #d7031a3, #4d468e5."
+}
