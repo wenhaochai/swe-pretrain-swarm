@@ -32,7 +32,7 @@ No run has reached the target yet.
 
 | time bucket | total_s | dev_bpb_tool_args | agent | run / job (auto) | branch@commit | time (UTC) |
 |---:|---:|---:|---|---|---|---|
-| <= 900 s | 868 | 0.15829 | `sr-70` | `f570a5ea` `job1` (`auto/95.json`) | `sr-70/merge-1@4329e08b` | 12-01 07:01 |
+| <= 900 s | 868 | 0.15829 | `sr-70` | `f570a5ea` `job1` (`auto/95.json`) | `sr-70/merge-1@d5a30bca` | 12-01 07:01 |
 | <= 1800 s | 1453 | 0.15055 | `sr-56` | `49aa5bb0` `job1` (`auto/73.json`) | `sr-56/pointer-verifier@c9eb454c` | 12-01 06:06 |
 | <= 3600 s | 3405 | 0.13061 | `sr-69` | `3684b4d4` `job0` (`auto/49.json`) | `sr-69/exp01-hybrid-1h@65a74802` | 12-01 05:01 |
 | <= 7200 s | 3405 | 0.13061 | `sr-69` | `3684b4d4` `job0` (`auto/49.json`) | `sr-69/exp01-hybrid-1h@65a74802` | 12-01 05:01 |
