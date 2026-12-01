@@ -83,8 +83,8 @@ def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
 def _muon_shard_step_row_wd(
     P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, wd: float, v_alpha, bc2, act_dtype: torch.dtype
 ):
-    """Euclidean `pn_init`-scaled Decoupled-WD PE-NorMuon (`v_dim = -1`).
-    Genuine weight decay without Hyperball sphere retraction (which cancels uniform scalar decay).
+    """Frobenius-Ball `pn_init`-capped Decoupled-WD PE-NorMuon (`v_dim = -1`).
+    Allows genuine radial contraction `[0.25, 1.0] * pn_init` while strictly blocking outward norm blowup at any `S_ep`.
     """
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
@@ -96,6 +96,9 @@ def _muon_shard_step_row_wd(
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
     un = torch.linalg.matrix_norm(O_eq, keepdim=True).clamp(min=1e-10)
     newP = P_sh * (1.0 - lr * wd) - lr * O_eq * (pn_init / un)
+    new_n = torch.linalg.matrix_norm(newP, keepdim=True).clamp(min=1e-10)
+    scale = torch.clamp(pn_init / new_n, max=1.0) * torch.clamp((0.25 * pn_init) / new_n, min=1.0)
+    newP = newP * scale
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
@@ -103,7 +106,7 @@ def _muon_shard_step_row_wd(
 def _muon_shard_step_col_wd(
     P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, wd: float, v_alpha, bc2, act_dtype: torch.dtype
 ):
-    """Euclidean `pn_init`-scaled Decoupled-WD PE-NorMuon (`v_dim = -2`)."""
+    """Frobenius-Ball `pn_init`-capped Decoupled-WD PE-NorMuon (`v_dim = -2`)."""
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -114,6 +117,9 @@ def _muon_shard_step_col_wd(
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
     un = torch.linalg.matrix_norm(O_eq, keepdim=True).clamp(min=1e-10)
     newP = P_sh * (1.0 - lr * wd) - lr * O_eq * (pn_init / un)
+    new_n = torch.linalg.matrix_norm(newP, keepdim=True).clamp(min=1e-10)
+    scale = torch.clamp(pn_init / new_n, max=1.0) * torch.clamp((0.25 * pn_init) / new_n, min=1.0)
+    newP = newP * scale
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
@@ -147,12 +153,22 @@ def _adamh_sharded_part2(W_sh, u_sh, scalars_tot, lr, act_dtype: torch.dtype):
 
 
 def _adamh_sharded_part2_wd(W_sh, u_sh, scalars_tot, lr, head_pn_init: float, head_wd: float, act_dtype: torch.dtype):
-    """Euclidean `head_pn_init`-scaled Decoupled-WD Sharded AdamW on `lm_head` (allows rare-token norm contraction)."""
+    """Frobenius-Ball `head_pn_init`-capped Decoupled-WD Sharded AdamW on `lm_head` (zero extra comm).
+    Allows genuine rare-token norm contraction `[0.25, 1.0] * head_pn_init` while strictly blocking outward CE blowup.
+    """
     u_sq = scalars_tot[0]
+    wu_dot = scalars_tot[1]
+    w_sq = scalars_tot[2]
     un = u_sq.clamp(min=1e-20).sqrt()
-    alpha_f = (lr.double() * float(head_pn_init) / un).float()
-    decay_f = 1.0 - lr * float(head_wd)
-    newW = W_sh * decay_f - alpha_f * u_sh
+    lr_d = lr.double()
+    decay = 1.0 - lr_d * float(head_wd)
+    alpha = lr_d * float(head_pn_init) / un
+    new_sq = (decay * decay * w_sq - 2.0 * decay * alpha * wu_dot + alpha * alpha * u_sq).clamp(min=1e-24)
+    new_n = new_sq.sqrt()
+    cap_sc = torch.clamp(float(head_pn_init) / new_n, max=1.0)
+    flr_sc = torch.clamp((0.25 * float(head_pn_init)) / new_n, min=1.0)
+    scale_f = (cap_sc * flr_sc).float()
+    newW = (W_sh * decay.float() - alpha.float() * u_sh) * scale_f
     W_sh.copy_(newW)
     return newW.to(act_dtype)
 
