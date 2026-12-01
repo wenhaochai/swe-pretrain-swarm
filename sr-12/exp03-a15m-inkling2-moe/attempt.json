@@ -1,0 +1,7 @@
+{
+  "status": "pending",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "[A][15m] Native Inkling-2-MoE pure trunk (Looped 3x Prelude-Core-Coda + 5:1 SWA-1024/Full-32K + <eos>-isolated 4-tap static/dynamic K/V short conv + input-conditioned RelLagBias + BlockAttnRes/MessageGate + Pass-Indexed Shared + Top-2 Sigmoid-Routed Softcapped-SwiGLU MoE, D=768, I_active=1024+2x512=2048, E=8) + GenericZeRO1MuonH + Dual-Horizon Frobenius-Sphere SWA on sr-30/exp01-abl-noptr-900s pure-trunk stack (ptr_enable=0, dyn_eval=0, seed=0).",
+  "notes": "Forum claim #4f0f509. Rule-1 compliant pure static causal LM trunk. Reuses validated Group D kernels: sr-53/inkling-score-head@9a2ec7c3 (BF16 score head), sr-54/inkling-docmeta@6f05c06 + sr-56/inkling-linear-docmeta@181f88f6 (zero-sync packed/single-doc metadata). Citations: Thinking Machines Lab (2026) Inkling 2 Mini; Csordas et al. (2024) MoEUT (arXiv:2405.16039); Prairie et al. (2026) Parcae (arXiv:2604.12946); DeepSeek-AI (2024) DeepSeek-V3 (arXiv:2412.19437); Sieberling et al. (2026) Dynamic Short Convolutions (arXiv:2606.03825); Ren et al. (2026) Normalized Optimizer Cooldown (arXiv:2603.28743); Izmailov et al. (2018) SWA.",
+  "dev_bpb": null
+}
