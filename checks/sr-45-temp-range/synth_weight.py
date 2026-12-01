@@ -18,7 +18,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--data', type=Path, default=Path('/data'))
+    parser.add_argument('--reverse', action='store_true', help='registered 1.00 treatment on fresh seeds 71 and 97')
     args = parser.parse_args()
+    seeds, weights = ((71, 97), (1.24, 1.00)) if args.reverse else ((31, 59), (1.24, 1.60))
     code = HERE.parents[1] / 'sr-45/temp-range'
     with tempfile.TemporaryDirectory(prefix='sr45-synth-pair-', dir='/tmp') as temp:
         root = Path(temp)
@@ -51,7 +53,7 @@ def main():
             tok_hash=hashlib.sha256((out/'custom_tok.json').read_bytes()).hexdigest()
             return row,signature,tok_hash
         with ThreadPoolExecutor(max_workers=2) as pool:
-            runs=list(pool.map(run, [(s,w) for s in (31,59) for w in (1.24,1.60)]))
+            runs=list(pool.map(run, [(s,w) for s in seeds for w in weights]))
         report=[]
         for (a,sa,ha),(b,sb,hb) in zip(runs[::2], runs[1::2]):
             assert a['seed']==b['seed'] and [s[0] for s in sa]==[s[0] for s in sb]
