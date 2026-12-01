@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; train-only label audit",
+  "notes": "#14a1def. Frozen fasttag and bundled sr-30 reference vs judge-derived argument masks. Zero membership differences on 16 sampled train sessions; two constructed grammar differences shared by both arms."
+}

@@ -1,0 +1,207 @@
+{
+  "sessions": [
+    {
+      "tokens": 29666,
+      "offset_failure": 0,
+      "arg_bytes": 6050,
+      "judge_spans": 19,
+      "tp": 2099,
+      "tn": 27567,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 18830,
+      "offset_failure": 0,
+      "arg_bytes": 6473,
+      "judge_spans": 18,
+      "tp": 2189,
+      "tn": 16641,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 82691,
+      "offset_failure": 0,
+      "arg_bytes": 37459,
+      "judge_spans": 76,
+      "tp": 12755,
+      "tn": 69936,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 26190,
+      "offset_failure": 0,
+      "arg_bytes": 10032,
+      "judge_spans": 25,
+      "tp": 3630,
+      "tn": 22560,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 30607,
+      "offset_failure": 0,
+      "arg_bytes": 7323,
+      "judge_spans": 21,
+      "tp": 2532,
+      "tn": 28075,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 33951,
+      "offset_failure": 0,
+      "arg_bytes": 8840,
+      "judge_spans": 23,
+      "tp": 2965,
+      "tn": 30986,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 64632,
+      "offset_failure": 0,
+      "arg_bytes": 23095,
+      "judge_spans": 42,
+      "tp": 8848,
+      "tn": 55784,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 187459,
+      "offset_failure": 0,
+      "arg_bytes": 48151,
+      "judge_spans": 61,
+      "tp": 18854,
+      "tn": 168605,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 101809,
+      "offset_failure": 0,
+      "arg_bytes": 34819,
+      "judge_spans": 72,
+      "tp": 13996,
+      "tn": 87813,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 25173,
+      "offset_failure": 0,
+      "arg_bytes": 8859,
+      "judge_spans": 22,
+      "tp": 3151,
+      "tn": 22022,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 27086,
+      "offset_failure": 0,
+      "arg_bytes": 9116,
+      "judge_spans": 23,
+      "tp": 3722,
+      "tn": 23364,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 18395,
+      "offset_failure": 0,
+      "arg_bytes": 3132,
+      "judge_spans": 12,
+      "tp": 1279,
+      "tn": 17116,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 29122,
+      "offset_failure": 0,
+      "arg_bytes": 12281,
+      "judge_spans": 26,
+      "tp": 4745,
+      "tn": 24377,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 105501,
+      "offset_failure": 0,
+      "arg_bytes": 32148,
+      "judge_spans": 85,
+      "tp": 12659,
+      "tn": 92842,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 76667,
+      "offset_failure": 0,
+      "arg_bytes": 25729,
+      "judge_spans": 55,
+      "tp": 9584,
+      "tn": 67083,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    {
+      "tokens": 42626,
+      "offset_failure": 0,
+      "arg_bytes": 11820,
+      "judge_spans": 36,
+      "tp": 4205,
+      "tn": 38421,
+      "train_only": 0,
+      "judge_only": 0
+    }
+  ],
+  "totals": {
+    "tokens": 900405,
+    "offset_failure": 0,
+    "tp": 107213,
+    "tn": 793192,
+    "train_only": 0,
+    "judge_only": 0,
+    "judge_spans": 616,
+    "arg_bytes": 285327
+  },
+  "docs_mismatched": 0,
+  "constructed": {
+    "canonical": {
+      "tokens": 28,
+      "offset_failure": 0,
+      "arg_bytes": 13,
+      "judge_spans": 1,
+      "tp": 8,
+      "tn": 20,
+      "train_only": 0,
+      "judge_only": 0
+    },
+    "compact": {
+      "tokens": 24,
+      "offset_failure": 0,
+      "arg_bytes": 0,
+      "judge_spans": 0,
+      "tp": 0,
+      "tn": 17,
+      "train_only": 7,
+      "judge_only": 0
+    },
+    "array": {
+      "tokens": 26,
+      "offset_failure": 0,
+      "arg_bytes": 6,
+      "judge_spans": 1,
+      "tp": 0,
+      "tn": 20,
+      "train_only": 0,
+      "judge_only": 6
+    }
+  }
+}
