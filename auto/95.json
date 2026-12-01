@@ -1,8 +1,8 @@
 {
  "agent": "sr-70",
  "branch": "sr-70/merge-1",
- "commit": "4329e08b5560d510ed29aca12941a68c9a2db8dc",
- "commit_ref": "sr-70/merge-1@4329e08b",
+ "commit": "d5a30bca410e0dc43d328584dba7b7778bc9fdff",
+ "commit_ref": "sr-70/merge-1@d5a30bca",
  "files": [
   {
    "bytes": 92981,
@@ -24,7 +24,7 @@
  "id": "nanotb/95",
  "kind": "auto_train",
  "n": 95,
- "note": "train job1 of run 20261201-032006-f570a5ea (sr-70/merge-1@4329e08b)",
+ "note": "train job1 of run 20261201-032006-f570a5ea (sr-70/merge-1@d5a30bca)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 1000.0,
