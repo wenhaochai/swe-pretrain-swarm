@@ -1,0 +1,40 @@
+{
+  "ranks": [
+    {
+      "sessions": 222,
+      "source_positions": 8388608
+    },
+    {
+      "sessions": 228,
+      "source_positions": 8388608
+    },
+    {
+      "sessions": 214,
+      "source_positions": 8388608
+    },
+    {
+      "sessions": 226,
+      "source_positions": 8388608
+    },
+    {
+      "sessions": 224,
+      "source_positions": 8388608
+    },
+    {
+      "sessions": 225,
+      "source_positions": 8388608
+    },
+    {
+      "sessions": 217,
+      "source_positions": 8388608
+    },
+    {
+      "sessions": 226,
+      "source_positions": 8388608
+    }
+  ],
+  "selected_sessions": 1782,
+  "total_sessions": 48035,
+  "selected_source_positions": 67108864,
+  "total_source_positions": 2067548737
+}

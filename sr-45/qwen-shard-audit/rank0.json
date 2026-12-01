@@ -1,0 +1,15 @@
+
+
+
+{
+  "rank": 0,
+  "batches": 512,
+  "eligible_docs": 222,
+  "eligible_positions": 8271098,
+  "docs_with_call_end": 222,
+  "sampled_docs": 218,
+  "input_presentations": 4194304,
+  "unique_inputs": 3037524,
+  "main_ce_presentations": 1048576,
+  "unique_main_ce_targets": 905640
+}
