@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU placement and order diagnostic","issue":"24a071c","submission_sha256":null,"dev_bpb":null,"notes":"Eight layers. First block parallel vs first block FFN-then-attention; later seven unchanged serial. Held TRAIN only."}
