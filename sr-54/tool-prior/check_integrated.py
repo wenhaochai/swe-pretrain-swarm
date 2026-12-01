@@ -27,11 +27,12 @@ def main(checkpoint,root,start,confidence_dir=None):
     n = len(np.load(root/'train/offsets.npy',mmap_mode='r'))
     skip = set(np.linspace(0,n-1,96,dtype=np.int64)); pre = set(np.random.default_rng((0,9911)).choice(n,128,replace=False))
     avail = np.array([i for i in range(n) if i not in pre]); skip.update(avail[np.random.default_rng(1337).choice(len(avail),40,replace=False)])
-    rng = np.random.default_rng(5425); records = []
+    rng = np.random.default_rng(5425); records = []; languages = []
+    chosen = set(map(int,np.random.default_rng(5430).choice(np.array([i for i in range(672,n) if i not in skip]),64,replace=False))) if start<0 else set(range(start,start+32))-skip
     with gzip.open(root/'train/sessions.jsonl.gz','rt') as f:
-        for i,line in enumerate(itertools.islice(f,start+32)):
-            if i<start or i in skip: continue
-            text = json.loads(line)['text']; ids = r.tokenize(text); off = np.array(r.token_offsets(text))
+        for i,line in enumerate(itertools.islice(f,max(chosen)+1)):
+            if i not in chosen: continue
+            doc = json.loads(line); text = doc['text']; ids = r.tokenize(text); off = np.array(r.token_offsets(text))
             spans = assistant_spans(text); calls = tool_call_spans(text,spans); args = tool_args_spans(text,calls)
             idx = np.flatnonzero(model_output_mask(text,off,spans) & model_output_mask(text,off,calls) & model_output_mask(text,off,args)); idx = idx[idx>0]
             if not len(idx): continue
@@ -53,8 +54,14 @@ def main(checkpoint,root,start,confidence_dir=None):
                     q = loss(r.logits(x)); arms = (p,q)
                 bits -= np.array([arm.sum().item() for arm in arms])/math.log(2); changed += int(((q-p).abs()>1e-6).sum()); targets += len(y)
             assert targets==len(sample)
+            languages.append(doc.get('language','unknown'))
             records.append([*(bits*len(idx)/len(sample)),span_bytes(text,args),len(sample),changed])
     rows = np.array(records); sums = rows.sum(0); a,b = sums[:2]; n,s,c = sums[-3:]; rep = rows[np.random.default_rng(5426).integers(len(rows),size=(2000,len(rows)))].sum(1); ci = np.quantile((rep[:,0]-rep[:,1])/rep[:,-3],[.025,.975])
+    if start<0:
+        print('languages',{k:languages.count(k) for k in sorted(set(languages))})
+        for name,ix in [('python',np.array(languages)=='python'),('other',np.array(languages)!='python')]:
+            g = rows[ix]; sm = g.sum(0); boot = g[np.random.default_rng(5431).integers(len(g),size=(2000,len(g)))].sum(1)
+            print(name,'docs',len(g),'gain',(sm[0]-sm[1])/sm[-3],'CI',np.quantile((boot[:,0]-boot[:,1])/boot[:,-3],[.025,.975]).tolist())
     if confidence_dir:
         print('bpb [base,prior,mix,prior_then_mix]',(sums[:4]/n).tolist())
         for i,j in [(0,2),(1,3),(2,3)]:
