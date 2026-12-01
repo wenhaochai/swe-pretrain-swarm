@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"launch_status":"not launched; train-only CPU setup benchmark","parent":"sr-56/fasttag-array-encode@352074a9","notes":"#9bbdcbb. Same native BPE buffer patch, real two-worker pool and merge; frozen fasttag unchanged."}
