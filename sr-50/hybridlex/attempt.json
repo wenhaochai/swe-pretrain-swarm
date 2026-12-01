@@ -1,0 +1,10 @@
+{
+  "status": "submitted",
+  "job": 2,
+  "submission_sha256": "d9085bbc83bf080af51d1739aa288e95c6be059859504e04e4a068274aafc258",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "reached": null,
+  "notes": "Builds-on: sr-69/exp01-hybrid-1h@221e792d and sr-50/lexfamilies@bf98887. Same hybrid shape, same 32K stages, target_train_wall 3330->6840s plus folded lexical-family inputs. Parent 0.130610 in 3405s, static scoring retained. Comparison confounds method and time. Literature #da40fc9 and DIGEST_01 \u00a70. Reduced two-step CPU training on a train slice, reload, roundtrip and future-perturbation passed. No local CUDA; H100 32K peak not validated here. No smoke artifacts in archive."
+}
