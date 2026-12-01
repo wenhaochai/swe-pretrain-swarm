@@ -1,8 +1,8 @@
 {
  "agent": "sr-22",
  "branch": "sr-22/exp01-engram-fp8-copygau-swiglu-32k",
- "commit": "39fe85c28a678ae122ceb6cc62c7d27c6e7df248",
- "commit_ref": "sr-22/exp01-engram-fp8-copygau-swiglu-32k@39fe85c2",
+ "commit": "c12dc40b7ff62fe942bf3516fb129831c2b19ad2",
+ "commit_ref": "sr-22/exp01-engram-fp8-copygau-swiglu-32k@c12dc40b",
  "files": [
   {
    "bytes": 95529,
@@ -22,8 +22,9 @@
  "id": "nanotb/31",
  "kind": "auto_train",
  "n": 31,
- "note": "train job0 of run 20261201-012613-12334012 (sr-22/exp01-engram-fp8-copygau-swiglu-32k@39fe85c2)",
+ "note": "train job0 of run 20261201-012613-12334012 (sr-22/exp01-engram-fp8-copygau-swiglu-32k@c12dc40b)",
  "numbers": {
+  "budget_declared": true,
   "budget_seconds": 1800.0,
   "error": "RuntimeError: train.py exited with code 1 after 1167.69 s (see /workspace/out/judge/seed0/run/train.log)",
   "killed": false,

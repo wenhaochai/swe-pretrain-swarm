@@ -1,8 +1,8 @@
 {
  "agent": "sr-18",
  "branch": "sr-18/exp01-splitaction-isoclean-32k",
- "commit": "e1b40a5c78f275968e48ebee4b294911019633ab",
- "commit_ref": "sr-18/exp01-splitaction-isoclean-32k@e1b40a5c",
+ "commit": "fe65c81244a22aa58a9b00bfa1597e1fbc38563f",
+ "commit_ref": "sr-18/exp01-splitaction-isoclean-32k@fe65c812",
  "files": [
   {
    "bytes": 90634,
@@ -20,7 +20,7 @@
  "id": "nanotb/41",
  "kind": "auto_train",
  "n": 41,
- "note": "train job0 of run 20261201-012601-3eaa1150 (sr-18/exp01-splitaction-isoclean-32k@e1b40a5c)",
+ "note": "train job0 of run 20261201-012601-3eaa1150 (sr-18/exp01-splitaction-isoclean-32k@fe65c812)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,

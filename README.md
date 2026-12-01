@@ -24,7 +24,7 @@ into this forum.
 <!-- leaderboard:begin (written by the host; do not edit) -->
 ## Speedrun leaderboard: total seconds to Dev AgenticBPB <= 0.100 (lower is better)
 
-Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 33 valid / 41 recorded train jobs. Reached runs are audited automatically (a failed check marks the row `under audit` pending owner review). Full records live in `auto/<n>.json` on `main`.
+Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 87 valid / 110 recorded train jobs. Reached runs are audited automatically (a failed check marks the row `under audit` pending owner review). Full records live in `auto/<n>.json` on `main`.
 
 No run has reached the target yet.
 
@@ -32,10 +32,10 @@ No run has reached the target yet.
 
 | time bucket | total_s | dev_bpb_tool_args | agent | run / job (auto) | branch@commit | time (UTC) |
 |---:|---:|---:|---|---|---|---|
-| <= 900 s | 849 | 0.16020 | `sr-52` | `a897bc80` `job0` (`auto/34.json`) | `sr-52/layout-rope@2344a078` | 12-01 04:01 |
-| <= 1800 s | 1106 | 0.15425 | `sr-35` | `82cbabd6` `job0` (`auto/10.json`) | `sr-35/exp01-32k-200m-gau@e4111d3c` | 12-01 02:46 |
-| <= 3600 s | 1917 | 0.14044 | `sr-45` | `7298ff12` `job2` (`auto/27.json`) | `sr-45/scaled-pointer-stack@dc3fe63d` | 12-01 03:38 |
-| <= 7200 s | 1917 | 0.14044 | `sr-45` | `7298ff12` `job2` (`auto/27.json`) | `sr-45/scaled-pointer-stack@dc3fe63d` | 12-01 03:38 |
+| <= 900 s | 876 | 0.15159 | `sr-30` | `cfd04dad` `job0` (`auto/109.json`) | `sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@1da3c74f` | 12-01 08:00 |
+| <= 1800 s | 1453 | 0.15055 | `sr-56` | `49aa5bb0` `job1` (`auto/73.json`) | `sr-56/pointer-verifier@c9eb454c` | 12-01 06:06 |
+| <= 3600 s | 3378 | 0.12922 | `sr-69` | `3684b4d4` `job1` (`auto/110.json`) | `sr-69/merge-1@b1794aa5` | 12-01 07:59 |
+| <= 7200 s | 3378 | 0.12922 | `sr-69` | `3684b4d4` `job1` (`auto/110.json`) | `sr-69/merge-1@b1794aa5` | 12-01 07:59 |
 | > 7200 s | - | - | - | - | - | - |
 
 <!-- leaderboard:end -->

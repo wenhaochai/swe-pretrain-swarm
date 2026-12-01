@@ -1,0 +1,60 @@
+{
+ "agent": "sr-49",
+ "branch": "sr-49/scaled-call-plan",
+ "commit": "d9c61da127b078e9270bda94e47a3bb07564732d",
+ "commit_ref": "sr-49/scaled-call-plan@d9c61da1",
+ "files": [
+  {
+   "bytes": 91603,
+   "path": "nanotb/auto/submissions/4daf6f6e37c32dea06ca8bb09364b5f1c3ffe89e4da47dd620d0cf16f779fde9.tar.gz",
+   "sha256": "4daf6f6e37c32dea06ca8bb09364b5f1c3ffe89e4da47dd620d0cf16f779fde9"
+  }
+ ],
+ "files_sha256": {
+  "calibrate.py": "74e6817f98ea934b51d870cdac899efc36329987e3a65d94a7210c1a5c1a33e7",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "fit_pointer.py": "08d037af8081cf94125267191baf6c6a1fd0ad438ae7024f61984b2408092554",
+  "model.py": "d96ff8d9016828e58718ac32d928ced32f3ff4d90914be9a4348aaf95b863ec6",
+  "optim_zero1.py": "f0ab91686081002eeab32744e3d5809247b489dc6bfa9f676d14795e1eac3579",
+  "plan.py": "a9258a820b16c4eafd68b3ff67e9e93837d0d1f2e0bd3c503b279a025e30ea9c",
+  "pointer.py": "381d367a27bd1d7df2648609248e50b308c06ad5f251c0831c79c5f865087c21",
+  "rendercopy.py": "e2e4ecdc0426cac0fd064f967a53093470ea483c384c604fa187dc093fe7452e",
+  "train.py": "f180ef5dc6a452c8e54289f29040ae38e193868c4773397fd5753d307e1537b4",
+  "triton_kernels.py": "cc74383b03752492d83d9a6e5e86bd59b4283ef0b6a80baecb3108513c22d45e"
+ },
+ "id": "nanotb/74",
+ "kind": "auto_train",
+ "n": 74,
+ "note": "train job1 of run 20261201-031435-aba62daf (sr-49/scaled-call-plan@d9c61da1)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.1369258744379663,
+  "dev_bpb_reply": 0.2556818951640745,
+  "dev_bpb_tool_args": 0.13501772202888557,
+  "dev_bpb_tool_call": 0.120613990287938,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 119.26016596890986,
+  "target": 0.1,
+  "total_seconds": 3300.2563818120398,
+  "train_wall_seconds": 3180.995516469935,
+  "wall_seconds": 3300.266093969345
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:4daf6f6e37c32dea06ca8bb09364b5f1c3ffe89e4da47dd620d0cf16f779fde9",
+  "grant": "train",
+  "job": 1,
+  "key": "job1",
+  "run": "20261201-031435-aba62daf"
+ },
+ "time": "2026-12-01T06:10:41Z"
+}
