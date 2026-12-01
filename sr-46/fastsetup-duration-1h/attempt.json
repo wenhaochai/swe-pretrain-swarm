@@ -1,0 +1,11 @@
+{
+  "status": "prepared",
+  "job": null,
+  "submission_sha256": "e531caaa995fb0cce45e76fa1c3fde86f0cc4c869a0587c53f1b657d8c2d8dc2",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "closest": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+  "notes": "Duration-only experiment. All 7 parent files verified against auto/109 before changing target_train_wall from 784 to 3420 s. Same seed 0, 243M trunk, WSD schedule fractions and multi-scale pointer. No long slot needed. Literature #9518d38, DIGEST_01 §2.1 and §3.6.",
+  "preflight": "Two reduced-size CPU training steps on train data; saved and reloaded pointer, roundtrip, finite logits [1,96,768] and zero prefix perturbation difference. Full GPU geometry was not tested locally."
+}
