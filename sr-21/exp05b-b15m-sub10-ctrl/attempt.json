@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "82d9b14f506fd3b9cc29bd7c1412280a72205704fbd5c8130cd727bf4d55d45c",
+  "status": "staged",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "closest": "sr-21/exp03-b15m-dtsqrtmoe-blendswa-900s@ecfebd65",
+  "notes": "[B][15m-sub10] Pure-static Rule-1 compliant 10% subset proxy control (sha1(repo_key).hexdigest().endswith(\"0\"): 3,709/48,035 sessions, 215/3,447 repos, ~114M CopyBPE-32K tokens, ~6-8 epochs in <=900s; ptr_enable=0, dyn_eval=0, test_time_adaptation=false, target_train_wall=795s, budget=1050s). Includes 12L x 1024D DT-SqrtMoE (317.8M total / ~242M active, zero-padding 2-bucket ShardedSplitMuonH), Compile-Away SurfaceEmbedding (wd_emb=0.0), _META_WORKER_CODE chunk-boundary header fix + pyarrow streaming, anneal_min=0.35, CtxHomoConj, Unbiased-MTP, Two-Window BEMA/Sphere-SWA (swa_start=0.72, 16 snaps), Folded Unseen-Repo Static Temperature Calibration (static_temp_cal=1), and equal-token [mem_curve] (120,240,360,480,720,960M) seen-vs-unseen memorization tracking. Exact same-seed 1-component control (conf_beta_max=0.0, z_loss_c=0.0) paired with sr-21/exp05-b15m-sub10-antimem-dtsqrtmoe."
+}
