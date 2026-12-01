@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "073f0da9b2010be5f030961c5eeb34846506d406f3927ba5fbd5555ccd24e167",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 21600,
+  "literature_issue": "d41efa5",
+  "notes": "6h long-run (budget=21600s, target_train_wall=20950s): Pre-CUDA 64-worker forked fused setup (PAT_QUOTE_SYM CopyTikTok V=32768 + fused retok/pretag/hash + AsyncMetadataScanner reaped pre-CUDA) + Repo/Prompt-Disjoint Holdout Guard (64 holdout + 96 ptr_cal) + Zero-Pad K=3 1,275.49M untied Hybrid Copy-GAU + SwiGLU ensemble (member_a deep24 495.11M + member_b wide16 402.77M + member_c glob16 377.61M, 0% Muon NS padding on world=8) with Fold-Before-SWA SurfaceEmb + 4-arm Hyperball SWA + 4-Stage OOS Stacked Inference: IEEE-FP32 Last-SwiGLU+3TS TTA -> K=3 (weights, inv_temps) mixture -> 6D 2-Head Multi-Token-Gutter SessionPointer-V3 -> <eos>-isolated RenderCopy-V3 (user+grep+diff_hunk+margin_weight)."
+}
