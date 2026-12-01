@@ -133,12 +133,16 @@ class CopyTikTok:
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
+        ps = [None] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
-                char_len[idx] = len(b.decode("utf-8"))
+                ds = b.decode("utf-8")
+                ps[idx] = ds
+                char_len[idx] = len(ds)
             except UnicodeDecodeError:
                 char_len[idx] = -1
         self.char_len = char_len
+        self.ps = tuple(ps)
 
     def encode(self, text: str) -> list:
         return self._enc.encode(text, allowed_special="all")
@@ -147,6 +151,19 @@ class CopyTikTok:
         return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
 
     def decode(self, ids) -> str:
+        if isinstance(ids, (list, tuple)):
+            n = len(ids)
+            if n == 1:
+                s0 = self.ps[int(ids[0])]
+                if s0 is not None:
+                    return s0
+            elif n == 2:
+                ps = self.ps
+                s0 = ps[int(ids[0])]
+                if s0 is not None:
+                    s1 = ps[int(ids[1])]
+                    if s1 is not None:
+                        return s0 + s1
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
@@ -182,8 +199,9 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            for j in range(read, i):
+                out[j] = (pos, pos)
+            out[i] = (pos, end)
             pos = end
             buf = b""
             read = i + 1
