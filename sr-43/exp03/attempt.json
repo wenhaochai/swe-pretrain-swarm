@@ -1,6 +1,17 @@
 {
   "submission_sha256": "9d06673745f03f63be6b3ea60c56a1f34fd666ce4bc11f0cb45e85cc6a1364bd",
-  "dev_bpb": null,
+  "dev_bpb": 0.13901984829987818,
+  "dev_bpb_tool_args": 0.1368430807663449,
+  "dev_bpb_tool_call": 0.12260969341205812,
+  "dev_bpb_reply": 0.25849131315657425,
+  "train_wall_seconds": 2893.11,
+  "score_seconds": 86.11,
+  "total_seconds": 2979.22,
   "job": 2,
-  "notes": "Job 2 (seed 0, <=3600s bucket): 340M zero-pad Hybrid Copy-GAU+SwiGLU (16Lx1024D, H=16, KV=16, ffn=2816, 2700s train loop, Tail-EMA) + unified 4-layer causal stack: Stage 1A gentle cached-mid Trunk TTA (lr_trunk in [0.00025, 0.0012] grounded in Job 1 quadratic fit eta*~0.00062) + Stage 1B stacked chunk=128 3TS Spherical Conjugate Head DynEval (competed head-to-head vs tophalf_dual) + Stage 2 4-view unseen SessionPointer-v2 + Stage 3 residual Pair-HMM Copy-PPM* + Stage 4 multi-split causality check. Literature: #091ac20, #3b0d9d2 (DIGEST_01)."
+  "seed": 0,
+  "causal_check": true,
+  "causal_max_diff": 0.0,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "notes": "Job 2 (seed 0, <=3600s bucket): 340M zero-pad Hybrid Copy-GAU+SwiGLU (16Lx1024D, H=16, KV=16, ffn=2816, 10879 steps, 2.852B toks in 2700.3s = 1.06M tok/s, peak_vram=34.67GB). Scored 0.136843 Dev AgenticBPB in 2979.22s as PURE STATIC TRUNK because Stage 4 safety gate caught Hopper FA3-backward non-determinism (cau=0.389, rep=0.463) in top4/tophalf Trunk TTA and cleanly disabled the 4-layer post-trunk stack (which gained -0.01029 BPB on 16 unseen-repo holdout docs: static 0.147054 -> trunk_tta 0.142873 -> 3ts_256_bal_conj 0.140569 [-0.00495 vs static 0.145522] -> SessionPointer-v2 0.137717 [-0.00352] -> Pair-HMM Copy-PPM* 0.136761 [-0.00096], total cal_s=49.5s). Tail-EMA at start=0.82 was +3.4e-5 vs raw (auto-gated off). Builds-on: sr-43/exp02@f620749. Literature: #091ac20, #3b0d9d2 (DIGEST_01)."
 }
