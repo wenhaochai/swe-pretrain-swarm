@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "19342430915fbebdd9919f5365a290ea30e785b661191fd9553ead2494a3f1d4",
+  "job_id": 2,
+  "dev_bpb_tool_args": 0.15967080796727745,
+  "dev_bpb": 0.15950576855172266,
+  "dev_bpb_tool_call": 0.13967916745101475,
+  "dev_bpb_reply": 0.30385011464860584,
+  "train_wall_seconds": 822.6346416429151,
+  "score_seconds": 69.6300026171375,
+  "total_seconds": 892.2704169850331,
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-6,
+  "roundtrip_check": true,
+  "notes": "243.36M 12L Hybrid Copy-GAU+SwiGLU (1.49M tok/s, 2988 steps / 0.923B toks in 618.45s) + 4-View SessionPointer4V (gain=+0.00187 holdout). Tail-EMA starting at 0.78 degraded (+0.00092 -> auto-reverted to raw). Top-K=4 DeepCausalTTA with scalar lm_head RMS overshot across all grid points (h_max_diff=0.50, ms/doc=1335-2548ms -> auto-disabled). Directly motivated zero-KV-staleness last_mlp + per-row spherical 2TS/3TS + tight Tail-EMA 0.90 + 2-stage OOS Pointer4V in exp04."
+}
