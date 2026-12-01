@@ -112,6 +112,7 @@ def parse():
     ap.add_argument("--use_ptr_sink", type=int, default=0)
     ap.add_argument("--use_recency", type=int, default=1)
     ap.add_argument("--use_lexsym_init", type=int, default=1)
+    ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--s_iso_init", type=float, default=0.25)
     ap.add_argument("--ctw0_diag_init", type=float, default=0.5)
     ap.add_argument("--ctw0_bias_init", type=float, default=-2.0)
@@ -3559,6 +3560,17 @@ def _run_main():
             )
             model = M.MHGAU(mcfg).to(device)
             model.reset_parameters(m_seed)
+            if bool(args.use_surface_emb):
+                from lexical import surface_rows as _build_surface_rows
+                sp_ids = set(ctok.special_tokens.values()) | set(getattr(ctok, "system_bodies", {}).values())
+                s_rows = _build_surface_rows(ctok.pb, tagger.canon_lut, sp_ids)
+                model.surface_rows = s_rows.to(device)
+                if rank == 0:
+                    print(
+                        f"[lexical m{m_idx}] grouped row cardinalities "
+                        f"{[int(torch.unique(s_rows[:, i]).numel()) for i in range(3)]}",
+                        flush=True,
+                    )
             _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
             smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, m_hidden, device) if args.smem_ce else False
 
@@ -4276,13 +4288,14 @@ def _run_main():
                         cands_sd["sphere"] = sph_sd
                     if "rowgeo" in cand_names:
                         rg_sd = {}
+                        has_surf = getattr(model, "surface_rows", None) is not None
                         for k, v_avg in chord_sd.items():
                             vf = final_sd_backup[k].float()
-                            if k in ("lm_head.weight", "embed.weight") and v_avg.ndim == 2:
+                            if (k == "lm_head.weight" or (k == "embed.weight" and not has_surf)) and v_avg.ndim == 2:
                                 rn_f = vf.norm(dim=-1, keepdim=True)
                                 rn_a = v_avg.norm(dim=-1, keepdim=True).clamp(min=1e-12)
                                 rg_sd[k] = v_avg * (rn_f / rn_a)
-                            elif v_avg.ndim == 2:
+                            elif v_avg.ndim == 2 and k != "embed.weight":
                                 fn_f = float(vf.norm())
                                 fn_a = float(v_avg.norm())
                                 rg_sd[k] = v_avg * (fn_f / max(fn_a, 1e-12)) if fn_a > 1e-12 else v_avg
@@ -4333,6 +4346,11 @@ def _run_main():
                         flush=True,
                     )
                 del swa_acc, cands_sd, final_sd_backup
+
+            # Compile-away SurfaceEmbedding: fold shared spelling/prefix/suffix channels into embed.weight (0 eval FLOPs)
+            if getattr(model, "surface_rows", None) is not None:
+                model.fold_surface_rows()
+                model.mark_weights_dirty()
 
             # Zero-FLOP static lm_head temperature folding on unseen-repo holdout (single-model pure-static; Guo et al. 2017)
             temp_info = {"enabled": False, "tau": 1.0, "bpb_before": 0.0, "bpb_after": 0.0, "gain": 0.0}

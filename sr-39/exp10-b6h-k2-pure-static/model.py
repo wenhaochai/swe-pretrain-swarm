@@ -140,12 +140,17 @@ class CopyTikTok:
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
+        single_str = [""] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
-                char_len[idx] = len(b.decode("utf-8"))
+                s = b.decode("utf-8")
+                char_len[idx] = len(s)
+                single_str[idx] = s
             except UnicodeDecodeError:
                 char_len[idx] = -1
+                single_str[idx] = b.decode("utf-8", errors="replace")
         self.char_len = char_len
+        self.single_str = single_str
 
     def _split_system(self, text: str):
         bos = "<|begin_of_text|>"
@@ -172,6 +177,12 @@ class CopyTikTok:
         return [p + t for p, t in zip(pref, tails)]
 
     def decode(self, ids) -> str:
+        if isinstance(ids, (list, tuple)):
+            n = len(ids)
+            if n == 0:
+                return ""
+            if n == 1:
+                return self.single_str[int(ids[0])]
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
@@ -1087,6 +1098,21 @@ class MHGAU(nn.Module):
             log_pos = log_pos.reshape(-1)
         return dk_flat, log_pos, sink_global, sink_local
 
+    def embed_tokens(self, ids):
+        rows = getattr(self, "surface_rows", None)
+        if rows is None:
+            return self.embed(ids)
+        from lexical import embed as _surface_embed
+        return _surface_embed(ids, self.embed.weight, rows)
+
+    @torch.no_grad()
+    def fold_surface_rows(self):
+        if getattr(self, "surface_rows", None) is None:
+            return
+        ids = torch.arange(self.embed.weight.shape[0], device=self.embed.weight.device)
+        self.embed.weight.copy_(self.embed_tokens(ids))
+        self.surface_rows = None
+
     def hidden(
         self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
         log_pos=None, sink_local=None,
@@ -1100,7 +1126,7 @@ class MHGAU(nn.Module):
             or (TK._TRITON_CPU and TK._HAS_TRITON)
         )
         dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw = self.embed(ids_flat).to(dt)
+        raw = self.embed_tokens(ids_flat).to(dt)
         if self.training and self.emb_drop > 0.0:
             raw = F.dropout(raw, p=self.emb_drop, training=True)
         dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
@@ -1300,7 +1326,7 @@ class MHGAU(nn.Module):
         """Run the first `n_frozen` layers and return `(x, x0, skips)` for KV-cached upper-trunk TTA."""
         use_bf16 = ids_flat.is_cuda or os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1"
         dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw = self.embed(ids_flat).to(dt)
+        raw = self.embed_tokens(ids_flat).to(dt)
         dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
         x0 = rms_norm(raw, self.emb_norm, self.c["eps"])
         L = len(self.layers)
