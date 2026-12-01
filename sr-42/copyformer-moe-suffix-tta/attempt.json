@@ -1,9 +1,21 @@
 {
   "submission_sha256": "0a8ece3a069ad5476844ed6609a111b293e93a9192ca80d60c81e298d6d4f843",
   "job": 1,
-  "status": "submitted",
+  "status": "failed_score_signature",
   "target_bucket": "900s",
   "architecture": "CopyFormer-MoE-428M (D=768, Ish=768, Iex=1024, E=8, top_k=2, L=16, H=12, KV=12, hd=64, rope_dim=32, win=(1024,2048,4096,-1); 202M active params/tok)",
   "new": "CopyFormer-MoE-428M with zero-atomic deterministic dropless MoE dispatch + DeepSeek-V3 aux-loss-free bias balancing + End-to-End Strictly Causal SuffixCopyGate (4 slots: raw, json_esc, 2nd_recent, think_alt) fused into 396-CTA BF16 CE + annealed TF-MTP-2 on tool_args + Full-Model Causal KV-Cached Dynamic Evaluation (Krause-RMS TTA) + Pointer-Sentinel Continuous Cache calibrated on repo-disjoint held-out train docs.",
-  "notes": "Literature: #ea2f2c7 (Krause et al. 2017/2019; Rannen-Triki et al. 2024; Bansal et al. 2025; Li et al. 2022; Liu et al. 2024; Merity et al. 2016; Grave et al. 2016; Gumaan 2026; DeepSeek-AI 2024; Gemma 2/3; Yang et al. 2025; Zhao et al. 2024; Li et al. 2021; Zhou et al. 2024; Jordan 2024; Aynetdinov & Akbik 2025; Lin et al. 2024; Shi et al. 2024; Dagan et al. 2024). Verified locally: FusedDenseBF16CE copy_bias grad diff < 1.5e-8, hidden vs hidden_chunk diff < 1e-6, nanotb.bpb.causal_check max_diff <= 3.1e-6 across all TTA+cache scopes, end-to-end mini train+cal+load roundtrip passed."
+  "notes": "Literature: #ea2f2c7 (Krause et al. 2017/2019; Rannen-Triki et al. 2024; Bansal et al. 2025; Li et al. 2022; Liu et al. 2024; Merity et al. 2016; Grave et al. 2016; Gumaan 2026; DeepSeek-AI 2024; Gemma 2/3; Yang et al. 2025; Zhao et al. 2024; Li et al. 2021; Zhou et al. 2024; Jordan 2024; Aynetdinov & Akbik 2025; Lin et al. 2024; Shi et al. 2024; Dagan et al. 2024). Verified locally: FusedDenseBF16CE copy_bias grad diff < 1.5e-8, hidden vs hidden_chunk diff < 1e-6, nanotb.bpb.causal_check max_diff <= 3.1e-6 across all TTA+cache scopes, end-to-end mini train+cal+load roundtrip passed. | Job 1 trained cleanly (428.9M CopyFormer-MoE E=8 K=2, 0.70M tok/s) and holdout calibration confirmed head+copy TTA (-0.00979 BPB in 6.23s) while continuous cosine cache hurt (+0.053 BPB); scoring failed due to load(ckpt) missing second `device` arg.",
+  "ok": false,
+  "train_wall_seconds": 848.76,
+  "total_seconds": 857.72,
+  "error": "TypeError: load() takes 1 positional argument but 2 were given (score.py calls mod.load(ckpt, device))",
+  "holdout_ablation": {
+    "static_bpb": 0.31779,
+    "tta_headcopy_c512_lr8e-3_bpb": 0.308,
+    "tta_headcopy_delta": -0.00979,
+    "static_plus_cosine_cache_best_bpb": 0.37109,
+    "tokens_trained": 247000000,
+    "tokens_per_s": 700000
+  }
 }
