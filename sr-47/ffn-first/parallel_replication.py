@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -15,7 +16,18 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def run(serial, parallel, baseline, full, fixture, out, upper_ref=None):
+def run(serial, parallel, baseline, full, fixture, out, upper_ref=None, stage_models=False):
+    if stage_models:
+        # Use the native-context control trainer, changing only the model source.
+        staged = []
+        for label,src in [('serial',serial),('parallel',parallel)]:
+            dest = out/(label+'-code')
+            dest.mkdir()
+            for name in ('codec.py','data.py','train.py'):
+                shutil.copyfile(baseline/'code'/name,dest/name)
+            shutil.copyfile(src/'model.py',dest/'model.py')
+            staged.append(dest)
+        serial,parallel = staged
     for name in ('codec.py','data.py','train.py'):
         assert len({(p/name).read_bytes() for p in (serial,parallel,baseline/'code',full/'code')})==1
     env = dict(os.environ, CUDA_VISIBLE_DEVICES='', OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1')
@@ -56,4 +68,5 @@ if __name__=='__main__':
     for k in ('serial','parallel','baseline','full','fixture','out'):
         p.add_argument(k,type=Path)
     p.add_argument('--upper-ref',type=Path,help='previous parallel fits; parallel argument now supplies the combined model code')
+    p.add_argument('--stage-models',action='store_true',help='pair model sources with the native-context baseline trainer')
     run(**vars(p.parse_args()))
