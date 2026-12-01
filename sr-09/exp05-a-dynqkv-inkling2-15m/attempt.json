@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "25fd37908128f4891a1da10e05b9ae4259d401e4b9792ee185cc4591937a6943",
+  "dev_bpb": null,
+  "budget_seconds": 900,
+  "status": "submitted_running",
+  "notes": "[A][15m] DynQKV-Inkling 2 Mini (issue #e0d2c15, pure static causal LM trunk, zero copy/pointer/TTA): single-component Group-A upgrade (--use_dyn_qkv 1, +0.72M/+0.52% params, 240=8x30 Muon matrices) replacing stock Inkling 2 Mini asymmetric static sliding K/V short convolutions and zero-conv Q with symmetric <eos>-isolated 4-tap Input-Conditioned Dynamic Short Convolutions across Q, K, and V on all 12 physical layers / 24 logical loop visits via tap-major broadcast (Sieberling et al. 2026 Inkling; So et al. 2021 Primer; Gu & Dao 2023 Mamba; Poli et al. 2023 Hyena; Arora et al. 2023 Zoology; sr-56/inkling-tap-major@d690b577). Trained at D=768, I=2048, L=12 (3+6x3+3=24 visits), H=12, KV=4 on Group-B Two-Phase TM-SARS + IsoHomoCopyTikTok V=32768 + folded SurfaceEmbedding + cooldown-annealed detached TF-MTP-2 + Group-D FusedDenseBF16CE + ShardedInklingMuonH + post-SWA loop_num_passes in {2,3,4} probe within <=900s total."
+}
