@@ -1,0 +1,14 @@
+{
+  "submission_sha256": "a2b8c6072022d12083b23486dbf05a1293ce96b2459818738b1d0536c9b2386b",
+  "dev_bpb": null,
+  "status": "staged_verified",
+  "group": "B",
+  "setup": "15m-sub10",
+  "seed": 0,
+  "literature_issue": "#30a4279",
+  "builds_on": [
+    "sr-19/exp06a-b15m-sub10-ctrl@61a931c2",
+    "sr-19/exp04-b-60m-420m-bema-3stage@2f1257f4"
+  ],
+  "notes": "[B][15m-sub10] Arm 2 Strict 1-Component Ablation (--golden_part_tile 1 vs exp06a@61a931c2): Exact 1-line diff enabling Golden-Phase Exact Partition Tiling (golden_partition_windows_v2: 85.9% supervised efficiency, 0.0% unseen >64K tokens, uniform 2.77x vs 2.78x exposure across session lengths vs 8.86x short-doc over-repetition & 21.0% >64K starvation under one_win_per_sess=1). Citations: Hernandez et al. 2022 (arXiv:2205.10487), Muennighoff et al. 2023 (arXiv:2305.16264) (#30a4279)."
+}
