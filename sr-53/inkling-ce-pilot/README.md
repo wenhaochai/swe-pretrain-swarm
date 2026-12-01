@@ -228,3 +228,9 @@ After two warmups, the median matched reference/joint elapsed-time ratio was 1.0
 ### Order-balanced peak replication
 
 `python -I -B check_paired_peak.py` runs the same pinned synthetic D512/V128256/N2047 probe four times, in separate single-thread CPU processes. In reference-then-combined order, process peak RSS was 1701.0 versus 1608.8 MiB (92.2 MiB saved); in combined-then-reference order it was 1616.5 versus 1704.0 MiB (87.5 MiB saved). Peak through dH was 1694.4/1695.1 MiB for reference and 1509.7/1510.3 MiB for combined. The combined dW product established the final peak in both cases. Values are `ru_maxrss`, not the current RSS snapshots. All four processes matched the pinned full scalar/dH/dW digest. This replicates the direction and approximate size of the prior 92.5 MiB observation at identical inputs, not a measurement across workloads, complete training, or CUDA allocators.
+
+### Release the BF16 weight copy before sliced dW
+
+`ReleaseJointCE.apply(h,weight,y,subtile_ce,check)` drops both the final CE argument tuple and the BF16 weight reference after computing dH. Unlike the older `release` variant, it does not wait until after dW. `JointCE` retains its prior behavior. A D32/N257/V8201 check with both wrappers, the indexed parity callback and upstream -1.6543 matched loss/dH/dW exactly.
+
+Run `check_lifetime.py combined` then `check_lifetime.py combined_release` in separate one-thread CPU processes using `python -I -B`. At D512/V128256/N2047 both matched the pinned full loss/dH/dW digest. Releasing the cast dropped candidate current RSS from 1360.1 to 1234.9 MiB; dW no longer raised the high-water mark established during CE. Full-head peak RSS was 1604.0 vs 1502.8 MiB (101.2 MiB lower, 6.3%, relative to joint tiling without early release). One fixed-order pair; elapsed head forward + backward was 361.5 vs 381.2 s, not evidence of faster training. No GPU memory, full-model peak or dev measurement. Archive unchanged.

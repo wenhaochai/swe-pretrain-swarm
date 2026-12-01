@@ -2,7 +2,8 @@
 import torch
 
 
-def forward(ctx,h,weight,y,fn,check,release,mark,project_dw=None):
+def forward(ctx,h,weight,y,fn,check,release,mark,project_dw=None,*,release_weight=False):
+    if release and release_weight:raise ValueError('select only one release point')
     W=weight.to(torch.bfloat16);w=torch.ones_like(y,dtype=torch.float32);inv_n=1/w.sum().clamp(min=1)
     g=h.new_empty((len(y),len(W)));loss=w.new_zeros(())
     for i in range(0,len(y),256):
@@ -14,6 +15,9 @@ def forward(ctx,h,weight,y,fn,check,release,mark,project_dw=None):
     if mark:mark('tiles')
     gh=g @ W
     if mark:mark('hidden_grad')
+    if release_weight:
+        del args,W
+        if mark:mark('weight_released')
     gw=g.t() @ h if project_dw is None else project_dw(g,h)
     if mark:mark('products')
     if release:del args,g,W

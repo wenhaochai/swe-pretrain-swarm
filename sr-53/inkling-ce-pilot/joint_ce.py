@@ -6,7 +6,13 @@ from vocab_dw import vocab_dw
 
 
 class JointCE(ExplicitCE):
-    @staticmethod
-    def forward(ctx,h,weight,y,fn,check):
+    release_weight=False
+
+    @classmethod
+    def forward(cls,ctx,h,weight,y,fn,check):
         if fn is not subtile_ce:raise ValueError('JointCE requires subtile_ce')
-        return head_forward(ctx,h,weight,y,fn,check,False,None,vocab_dw)
+        return head_forward(ctx,h,weight,y,fn,check,False,None,vocab_dw,release_weight=cls.release_weight)
+
+
+class ReleaseJointCE(JointCE):
+    release_weight=True
