@@ -30,6 +30,7 @@ def main():
     decoder = tr.SourceDecoder('/data/tokenizer/tokenizer.json')
     bits = np.zeros(3, dtype=np.float64)
     sessions = nbytes = targets = 0
+    rows = []
     with torch.inference_mode():
         for lo, hi in offsets[first:stop]:
             text = decoder.decode_body(data, max(lo, hi - 2048), hi)[0]
@@ -44,7 +45,9 @@ def main():
             mask = model_output_mask(text, off, a) & model_output_mask(text, off, c) & model_output_mask(text, off, g)
             assert not mask[0]
             sessions += 1
-            nbytes += span_bytes(text, g)
+            size = span_bytes(text, g)
+            before = bits.copy()
+            nbytes += size
             targets += int(mask.sum())
             for j in range(1, len(ids), 128):
                 end = min(j + 128, len(ids))
@@ -55,9 +58,16 @@ def main():
                 x = torch.tensor(ids[start:end]); pos = torch.tensor(ix - start - 1)
                 for k, model in enumerate(models):
                     bits[k] += torch.nn.functional.cross_entropy(model.logits(x[None])[0, pos], x[pos + 1], reduction='sum').item() / math.log(2)
+            rows.append([size, *(bits - before)])
     assert nbytes and targets
     print(f'{sessions} sessions; {nbytes} argument bytes; {targets} targets; columns: parent, density, placebo')
     print(bits / nbytes)
+    rows = np.asarray(rows)
+    rng = np.random.default_rng(0)
+    totals = rows[rng.integers(len(rows), size=(10000, len(rows)))].sum(axis=1)
+    for k, label in ((1, 'parent'), (3, 'placebo')):
+        gain = (totals[:, k] - totals[:, 2]) / totals[:, 0]
+        print(f'{label} minus density, paired session bootstrap 95%:', np.quantile(gain, [.025, .975]))
 
 
 if __name__ == '__main__':
