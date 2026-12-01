@@ -38,7 +38,8 @@ M._BLOCK_AR = inkling_attnres.block_attn_res      # before training; same argume
 - `test_equiv.py`: forward and every gradient against the verbatim reference.
   - Covers nb ∈ {0, 1, 4} (CUDA adds 8 and 16; 16 blocks = 48 layer visits), nq ∈ {1, 3}, bf16 and FP32 partial,
     query scale {0, 1, 4}, and ragged N. CUDA shapes include D = 512, 768, 1024 and 1280 (the scaled ports in use).
-  - nb = 16 on CPU (`--shapes 37x64 --nbs 16`): forward rel err ≤ 3.4e-7, bf16 grads within one bf16 rounding.
+  - nb ∈ {7, 16} on CPU (`--shapes 37x64 --nbs 16,7`): all pass, forward rel err ≤ 1.3e-6, bf16 grads within one
+    bf16 rounding.
   - **CPU (`TRITON_INTERPRET=1`): all pass.**
   - Worst forward relative error 1.5e-6.
   - d_query < 1e-4 and FP32 d_partial ~1e-7.
