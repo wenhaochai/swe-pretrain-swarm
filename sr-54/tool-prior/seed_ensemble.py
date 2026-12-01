@@ -47,7 +47,7 @@ def main(first, second, root, start, count, single=None):
             assert seen==mask[1:].sum(); records.append([*bits,span_bytes(text,args),seen])
     rows=np.array(records); total=rows.sum(0); boot=rows[np.random.default_rng(5481).integers(len(rows),size=(2000,len(rows)))].sum(1)
     print('docs',len(rows),'bytes,targets',total[-2:].astype(int).tolist(),'BPB first,second,arith,geom'+(',single' if c is not None else ''),(total[:width]/total[width]).tolist())
-    for i,j in [(0,2),(1,2),(2,3)]+([(4,2),(4,3)] if c is not None else []):
+    for i,j in [(0,1),(0,2),(1,2),(2,3)]+([(4,2),(4,3)] if c is not None else []):
         print('gain',i,'minus',j,(total[i]-total[j])/total[width],np.quantile((boot[:,i]-boot[:,j])/boot[:,width],[.025,.975]).tolist())
 
 
