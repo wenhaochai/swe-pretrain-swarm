@@ -594,5 +594,30 @@
         }
       }
     ]
+  },
+  "embedding_row_coverage": {
+    "scope": "Offline input coverage only, not measured collective bytes or time. Staged pilot uses dense DDP, not the owner sparse gradient hook.",
+    "steps": 128,
+    "columns": [
+      "global_union",
+      "max_local"
+    ],
+    "p0_p50_p100": [
+      [
+        963.0,
+        460.0
+      ],
+      [
+        1917.5,
+        666.0
+      ],
+      [
+        2725.0,
+        810.0
+      ]
+    ],
+    "dense_rows": 128256,
+    "width": 512,
+    "gradient_bytes_per_entry": 4
   }
 }
