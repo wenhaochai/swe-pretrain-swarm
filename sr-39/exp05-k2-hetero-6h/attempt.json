@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "71e1a40819ec2c16b70943b1e8dcba5190007fa60c7ea8866036da7fd226f0d4",
+  "job": 3,
+  "seed": 0,
+  "status": "running",
+  "builds_on": "sr-39/exp03-copyformer235m-dyneval-ptrv2",
+  "notes": "Pre-reassignment 6h K=2 heterogeneous ensemble (job 3, submitted before Group B reassignment). Keeps /shared/long_run/sr-39 untouched until completion."
+}
