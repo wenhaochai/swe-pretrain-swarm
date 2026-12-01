@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "6e8d4790e0e980e33705be6e805d9c5d07576d0dee28f5710e91e27eb1c6198e",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "status": "prepared",
+  "closest": "sr-35/exp01-32k-200m-gau@79fbdcfc9b4481c560e758e93952448088a89732",
+  "notes": "Literature #e7df40e (Du et al. 2018, Yu et al. 2020, Ren et al. 2018). Same 201M recipe and 900 optimizer seconds as auto/10; one detached ordinary-CE head-gradient probe every eight real steps, 512 stratified positions/rank, 32x16 Gaussian sketch, globally summed before cosine against earlier argument gradients. The baseline distinguishes seven auxiliary categories (six context roles plus copy-source), not six. Adjust supported auxiliaries with positive, EMA-frequency mass-normalized multipliers; argument weights and static scoring unchanged. No warmup observations. Test file is branch-only, not packed."
+}
