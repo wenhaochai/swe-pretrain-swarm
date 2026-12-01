@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; negative CPU screen",
+  "notes": "Builds-on: owner Inkling-2 Mini and reduced replay from sr-56/inkling-nesterov-temp@b66ef409. #8ad2209. Exact singleton head clipping, no repeatable full-update gain. Keep parent; no change to frozen GPU archive."
+}
