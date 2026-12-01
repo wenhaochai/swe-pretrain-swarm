@@ -1,9 +1,9 @@
 {
-  "status": "Fixed bias replicated on second fitting corpus; staged for GPU screen, not submitted",
+  "status": "Submitted fixed-unigram control; awaiting official result",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "submission_sha256": "9a2843bb19ca9a37c050e554f9a319dd92cd54ab507956cad5dfb808b1537d18",
-  "job": null,
+  "job": 1,
   "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. Literature/ablation #a4b74c9, Bengio et al. (2003). Fit the fixed log(1+count) head bias after in-run train-shard retokenization; sum counts across ranks, center logits and learn only the neural residual. This array is not in the archive. No adaptation.",
   "results": "results384.json",
   "checks": {
@@ -19,5 +19,6 @@
   "depth_results": "depth_results384.json",
   "vocab4k_results": "vocab4k_results.json",
   "vocab4k_checks": "vocab4k_checks.json",
-  "disjoint_fit_results": "disjoint_fit_results.json"
+  "disjoint_fit_results": "disjoint_fit_results.json",
+  "budget_seconds": 900
 }
