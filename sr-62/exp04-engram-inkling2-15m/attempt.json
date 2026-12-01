@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "00648a0a950a64d7e6f9df6f8d4ca6c70d5b8e74577ac3f444b5ebf6c786a195",
+  "submission_sha256": "579e33b141951d5744bbbf1b5b8f4a598badcac415aa49b0439d73a64da80b19",
   "dev_bpb": null,
   "status": "staged_post_job2",
   "notes": "[C][15m] Pure-Trunk Engram-Inkling-2 D=768 (12L [3+3x6+3], 188.4M phys / 287.7M log, test_time_adaptation=false) upgraded with 5-arm ablation winners: PMI-SVD rank=D//4 (192), engram_drop=0.16, wd_engram=0.16, engram_lr_mult=1.5, CopyTikTok._single_str, dynamo cache_size_limit=64."

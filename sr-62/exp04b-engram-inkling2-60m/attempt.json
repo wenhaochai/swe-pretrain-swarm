@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "7da93ad90df531161bf6652af7760cb4dcd68fd9d3648b737665bc0ba1fa5c22",
+  "submission_sha256": "2b14fb68ff91f2f7953e736179d3e93e9ac724540291424aba053fa6ad13e469",
   "dev_bpb": null,
   "status": "staged_post_job2",
   "notes": "[C][60m] Pure-Trunk Engram-Inkling-2 D=1024 I=3072 (300.6M phys / 468.0M log, test_time_adaptation=false) with PMI-SVD rank=D//4 (256), engram_drop=0.16, wd_engram=0.16, meta_timeout_s=240.0, CopyTikTok._single_str."

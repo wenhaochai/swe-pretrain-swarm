@@ -24,11 +24,13 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
 import datetime
+import gc
 import json
 import math
 import shutil
 import sys
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -1006,12 +1008,15 @@ def train_single_model(
                 if "out of memory" in str(e).lower() or isinstance(e, torch.cuda.OutOfMemoryError):
                     oom_flag = 1.0
                     peak_gb = 999.0
+                    traceback.clear_frames(e.__traceback__)
                 else:
                     raise
             finally:
+                ids_p = cu_p = tgt_p = cat_p = val_p = w_p = h_p = l_ce = l_mtp = l_tot = None
                 model.zero_grad(set_to_none=True)
                 if mtp_head is not None:
                     mtp_head.zero_grad(set_to_none=True)
+                gc.collect()
                 torch.cuda.empty_cache()
 
             if use_ddp:

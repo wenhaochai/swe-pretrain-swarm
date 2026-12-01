@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "946956a64c676a8f2e7395f683bcb3765f489c58f83e12791f221362026e2b57",
+  "submission_sha256": "ff288110956389328c83f1982eeb0c061a1ecda6423d1c7c88e39268cb94a76c",
   "dev_bpb": null,
   "status": "staged_post_job2",
   "notes": "[C][15m] Exact 1-line matched control (--engram 0) vs exp04-engram-inkling2-15m (--engram 1), identical PMI-SVD rank=192 + FBall(0.85) + Group B/D stack."
