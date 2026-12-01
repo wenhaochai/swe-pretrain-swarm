@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "d2a75829298597219a255f47d1a3e2dc89b2fc0ad3a95a22f1c9ee5d96aa1b1d",
+  "status": "packed; launches as soon as sr-70 job 2 (merge-2) finishes",
+  "bucket": "<=900s",
+  "builds_on": [
+    "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee15",
+    "sr-70/merge-2@4963ecb",
+    "sr-38 finding d12b73b"
+  ],
+  "changes_vs_parent": {
+    "--dyn_eval": "0 -> 1 (base 0e708 3TS Krause-RMS head dynamic eval; the dual-depth pointer is applied on the dyn logits via _apply_pointer_row)",
+    "--target_train_wall": "784 -> 745 (pays for the extra dev-scoring time of head TTA, ~37 s per sr-38 d12b73b; calibration already has an 18 s in-clock reserve)"
+  },
+  "hypothesis": "sr-38 measured head TTA at -0.00217 on top of a session pointer (paired, held-out data). Losing 39 s of a 705 s clock should cost about +0.001, so the net is about -0.001 vs 0.15159.",
+  "ablation": "parent sr-30/exp01 (dyn_eval 0, wall 784) = 0.151593 @ 876 s is the without-arm; merge-2 vs merge-1 is the second, independent dyn-eval pair."
+}
