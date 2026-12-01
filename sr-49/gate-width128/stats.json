@@ -1,0 +1,78 @@
+[
+  [
+    {
+      "seed": 0,
+      "steps": 384,
+      "input_tokens": 98304,
+      "swa_steps": [
+        308,
+        331,
+        354,
+        377,
+        384
+      ],
+      "setup_s": 5.83860372199706,
+      "planned_loop_s": 594.1613962780029,
+      "clock_s": 64.08667208096813,
+      "trainer_elapsed_s": 73.89885891599988,
+      "parameters": 2001280,
+      "world": 1
+    },
+    {
+      "seed": 0,
+      "steps": 384,
+      "input_tokens": 98304,
+      "swa_steps": [
+        308,
+        331,
+        354,
+        377,
+        384
+      ],
+      "setup_s": 5.992473098998744,
+      "planned_loop_s": 594.0075269010013,
+      "clock_s": 84.4399194790094,
+      "trainer_elapsed_s": 90.47746501199799,
+      "parameters": 2002304,
+      "world": 1
+    }
+  ],
+  [
+    {
+      "seed": 1,
+      "steps": 384,
+      "input_tokens": 98304,
+      "swa_steps": [
+        308,
+        331,
+        354,
+        377,
+        384
+      ],
+      "setup_s": 6.597901049997745,
+      "planned_loop_s": 593.4020989500023,
+      "clock_s": 99.43007537498852,
+      "trainer_elapsed_s": 106.07464441499906,
+      "parameters": 2001280,
+      "world": 1
+    },
+    {
+      "seed": 1,
+      "steps": 384,
+      "input_tokens": 98304,
+      "swa_steps": [
+        308,
+        331,
+        354,
+        377,
+        384
+      ],
+      "setup_s": 10.280900088997441,
+      "planned_loop_s": 589.7190999110026,
+      "clock_s": 115.83688950188298,
+      "trainer_elapsed_s": 127.87630550299946,
+      "parameters": 2002304,
+      "world": 1
+    }
+  ]
+]
