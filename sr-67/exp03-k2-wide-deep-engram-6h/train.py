@@ -123,7 +123,7 @@ def parse():
     ap.add_argument("--engram_lr", type=float, default=0.025)
     ap.add_argument("--engram_ema_decay", type=float, default=0.90)
     ap.add_argument("--drop_p", type=float, default=0.04)
-    ap.add_argument("--embed_wd", type=float, default=0.01)
+    ap.add_argument("--embed_wd", type=float, default=0.03)
     ap.add_argument("--s_iso_init", type=float, default=0.25)
     ap.add_argument("--ctw0_diag_init", type=float, default=0.5)
     ap.add_argument("--ctw0_bias_init", type=float, default=-2.0)
@@ -192,7 +192,7 @@ def parse():
     ap.add_argument("--use_rendercopy", type=int, default=1)
     ap.add_argument("--dyn_eval", type=int, default=0)
     ap.add_argument("--dyn_holdout_docs", type=int, default=32)
-    ap.add_argument("--ptr_fit_holdout_docs", type=int, default=96)
+    ap.add_argument("--ptr_fit_holdout_docs", type=int, default=160)
     ap.add_argument("--dyn_chunk", type=int, default=128)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--target_train_wall", type=float, default=20700.0)
@@ -3478,8 +3478,9 @@ def _train_one_member(
         # Fold surface-shared embedding channels into standard embed.weight (exact linear gather, zero inference cost)
         model.fold_surface_rows()
 
-        # Post-step 2: Fit SessionPointer v2 on 8 GPUs (~20s)
+        # Post-step 2: Fit SessionPointer v3 on 8 GPUs (~25s) + STRICT pooled byte-weighted holdout gate
         pointer_mod = None
+        ptr_gate_info = {"enabled": False}
         if args.use_pointer and isinstance(ctok, M.CopyTikTok):
             import fit_pointer as FP
             if rank == 0:
@@ -3492,6 +3493,39 @@ def _train_one_member(
                 rank, world, args.seed, holdout_docs, member_out, n_iters=n_ptr_it,
                 fit_docs=ptr_fit_docs,
             )
+            if holdout_texts and pointer_mod is not None:
+                bpb_pre_ptr, _, _, _ = CS.eval_holdout_stack(
+                    model, ctok, holdout_texts, T_final, device, rank, world, use_ddp,
+                    pointer=None,
+                )
+                bpb_with_ptr, _, _, _ = CS.eval_holdout_stack(
+                    model, ctok, holdout_texts, T_final, device, rank, world, use_ddp,
+                    pointer=pointer_mod,
+                )
+                keep_ptr = (bpb_with_ptr < bpb_pre_ptr - 0.00015) or smoke_mode
+                ptr_gate_info = {
+                    "enabled": bool(keep_ptr),
+                    "bpb_static": round(bpb_pre_ptr, 6),
+                    "bpb_ptr": round(bpb_with_ptr, 6),
+                    "delta": round(bpb_with_ptr - bpb_pre_ptr, 6),
+                }
+                if rank == 0:
+                    print(
+                        f"[pointer_gate] keep={keep_ptr} static={bpb_pre_ptr:.5f} ptr={bpb_with_ptr:.5f} "
+                        f"delta={bpb_with_ptr - bpb_pre_ptr:+.5f}",
+                        flush=True,
+                    )
+                if not keep_ptr:
+                    pointer_mod = None
+                    if rank == 0:
+                        ptr_pt = os.path.join(member_out, "pointer.pt")
+                        if os.path.isfile(ptr_pt):
+                            try:
+                                os.remove(ptr_pt)
+                            except OSError:
+                                pass
+                    if use_ddp and world > 1:
+                        dist.barrier()
 
         # Post-step 3: Calibrate Unified TTA (3TS Spherical-Conjugate Head, DeepCausalTTT, and COMBO) jointly with Pointer v2
         deep_ttt_cfg = {"enabled": False}
@@ -3540,6 +3574,7 @@ def _train_one_member(
                 "conj_stats": conj_stats,
                 "selection": sel_stats,
                 "swa": swa_info,
+                "pointer_gate": ptr_gate_info,
                 "deep_ttt": deep_ttt_info,
                 "rendercopy": rc_info,
                 "dyn_calibration": dyn_info,

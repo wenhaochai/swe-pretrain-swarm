@@ -2181,7 +2181,7 @@ class _M:
         )
         cfg_eot = int(model.c.get("eot_id", -1))
         self.eot_id = cfg_eot if cfg_eot >= 0 else int(self._role_tbl.get("eot_id", -1))
-        canon_np, bij_np, _, _ = build_transducer_conjugate_tables(tok, V)
+        _, bij_np, canon_np, _ = build_transducer_conjugate_tables(tok, V)
         self._canon_np = canon_np
         if bool((bij_np >= 0).any()):
             self._bij_lut = torch.from_numpy(bij_np).to(device=device, dtype=torch.long)
@@ -2441,7 +2441,7 @@ def _load_single(out_dir, device, shared_tok=None):
     ptr_path = os.path.join(out_dir, "pointer.pt")
     if os.path.isfile(ptr_path) and bool(cfg.get("use_pointer", True)) and isinstance(tok, CopyTikTok):
         from pointer import SessionPointer, tables
-        canon_np, _, _, _ = build_transducer_conjugate_tables(tok, int(cfg["model"]["vocab"]))
+        _, _, canon_np, _ = build_transducer_conjugate_tables(tok, int(cfg["model"]["vocab"]))
         pointer = SessionPointer(int(cfg["model"]["hidden"]), *tables(tok, canon_np)).to(device)
         pointer.load_state_dict(torch.load(ptr_path, map_location=device))
         pointer.eval()

@@ -86,7 +86,12 @@ def _train_stage(
     inv_t = 1.0 / max(1e-3, float(lm_temp))
     eval_points = set()
     if val_docs is not None and n_iters >= 24:
-        eval_points = {max(1, int(n_iters * 0.50)) - 1, max(1, int(n_iters * 0.75)) - 1, n_iters - 1}
+        eval_points = {
+            max(1, int(n_iters * 0.25)) - 1,
+            max(1, int(n_iters * 0.50)) - 1,
+            max(1, int(n_iters * 0.75)) - 1,
+            n_iters - 1,
+        }
     best_val = 1e9
     best_sd = None
     best_meta = None

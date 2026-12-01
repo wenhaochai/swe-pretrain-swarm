@@ -144,7 +144,13 @@ def calibrate_deep_ttt(
     else:
         bpb_ptr, ms_ptr = bpb_static, ms_static
 
-    # 2TS / 3TS Spherical-Conjugate Head DynEval presets (incl. gentle chunk=512 low/xlow for strong <0.12 trunks)
+    # 2TS / 3TS Spherical-Conjugate Head DynEval presets (incl. gentle chunk=512 xxlow/xlow/low for strong <0.115 trunks)
+    dyn_2ts_512_xxlow = dict(
+        enabled=True, head_mode="sph_multits", chunk=512,
+        eta_ultra=0.0, eta_fast=0.06, eta_slow=0.02,
+        dec_ultra=0.28, dec_fast=0.085, dec_slow=0.006,
+        gamma_conj=0.0, gamma_neg=1.0, r0_pow=1.0,
+    )
     dyn_2ts_512_xlow = dict(
         enabled=True, head_mode="sph_multits", chunk=512,
         eta_ultra=0.0, eta_fast=0.12, eta_slow=0.04,
@@ -212,6 +218,7 @@ def calibrate_deep_ttt(
         # Family 1: Zero-Autograd 2TS/3TS Spherical Head DynEval (causal_diff=0.0; covers xlow/low/mid for strong trunks)
         if include_3ts_dyn:
             cands.extend([
+                ("sph_2ts_c512_xxlow", off_ttt, dyn_2ts_512_xxlow),
                 ("sph_2ts_c512_xlow", off_ttt, dyn_2ts_512_xlow),
                 ("sph_2ts_c512_low", off_ttt, dyn_2ts_512_low),
                 ("sph_2ts_c512", off_ttt, dyn_2ts_512),
@@ -228,6 +235,11 @@ def calibrate_deep_ttt(
         # Family 3: SYNERGY COMBO (Fast `last_mlp` SwiGLU TTT [eta_head=0, ptr_use_static_h=True] -> 2TS/3TS Head)
         if include_3ts_dyn:
             cands.extend([
+                (
+                    "combo_mlp2_2ts512_xxlow",
+                    dict(enabled=True, mode="last_mlp", chunk=512, eta_mlp=0.0002, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
+                    dyn_2ts_512_xxlow,
+                ),
                 (
                     "combo_mlp2_2ts512_xlow",
                     dict(enabled=True, mode="last_mlp", chunk=512, eta_mlp=0.0002, eta_head=0.0, decay=0.04, max_drift=0.04, flush_calls=True, ptr_use_static_h=True),
