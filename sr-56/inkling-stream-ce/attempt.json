@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Not launched. Reduced CPU row-streamed CE diverges at first MuonH update. Not an equivalent acceleration. Builds-on: owner Inkling-2-mini and sr-56/inkling-ce-scratch@90d85647."}

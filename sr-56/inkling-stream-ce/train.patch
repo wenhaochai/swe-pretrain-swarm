@@ -1,0 +1,26 @@
+--- a/train.py
++++ b/train.py
+@@ -145,13 +145,18 @@
+         W = W32.to(torch.bfloat16)
+         inv_n = 1.0 / w.sum().clamp(min=1.0)
+         f = _ce_chunk_c or _ce_chunk
+-        g = torch.empty(h.shape[0], W.shape[0], dtype=torch.bfloat16, device=h.device)
++        tile = torch.empty(min(chunk, h.shape[0]), W.shape[0], dtype=torch.bfloat16, device=h.device)
++        gh = torch.empty_like(h)
+         loss = torch.zeros((), device=h.device, dtype=torch.float32)
++        gW_out.zero_()
+         for i in range(0, h.shape[0], chunk):
+-            loss += f(h[i:i + chunk], W, tgt[i:i + chunk], w[i:i + chunk], inv_n, g[i:i + chunk])
+-        gW_out.copy_(g.t() @ h)
+-        gh = g @ W
+-        del g
++            rows = h[i:i + chunk]
++            g = tile[:len(rows)]
++            loss += f(rows, W, tgt[i:i + chunk], w[i:i + chunk], inv_n, g)
++            gW_out.add_(g.t() @ rows)
++            torch.mm(g, W, out=gh[i:i + chunk])
++        # Owner writes a BF16 matrix product into the FP32 communication buffer.
++        gW_out.copy_(gW_out.bfloat16())
+         ctx.save_for_backward(gh)
+         return loss * inv_n
+ 

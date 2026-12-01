@@ -1,0 +1,224 @@
+{
+  "seed": 56,
+  "fixtures": [
+    {
+      "n": 32,
+      "v": 256,
+      "chunk": 32,
+      "empty": false,
+      "loss": {
+        "count": 0,
+        "maximum": 0.0
+      },
+      "hidden": {
+        "count": 0,
+        "maximum": 0.0
+      },
+      "head": {
+        "count": 0,
+        "maximum": 0.0
+      }
+    },
+    {
+      "n": 65,
+      "v": 256,
+      "chunk": 17,
+      "empty": true,
+      "loss": {
+        "count": 0,
+        "maximum": 0.0
+      },
+      "hidden": {
+        "count": 0,
+        "maximum": 0.0
+      },
+      "head": {
+        "count": 0,
+        "maximum": 0.0
+      }
+    },
+    {
+      "n": 65,
+      "v": 256,
+      "chunk": 17,
+      "empty": false,
+      "loss": {
+        "count": 0,
+        "maximum": 0.0
+      },
+      "hidden": {
+        "count": 0,
+        "maximum": 0.0
+      },
+      "head": {
+        "count": 4437,
+        "maximum": 0.00048828125
+      }
+    },
+    {
+      "n": 257,
+      "v": 4096,
+      "chunk": 64,
+      "empty": false,
+      "loss": {
+        "count": 0,
+        "maximum": 0.0
+      },
+      "hidden": {
+        "count": 0,
+        "maximum": 0.0
+      },
+      "head": {
+        "count": 72741,
+        "maximum": 0.0001220703125
+      }
+    }
+  ],
+  "steps": [
+    {
+      "step": 1,
+      "losses": [
+        6.165622234344482,
+        6.165622234344482
+      ],
+      "head_before_clip": {
+        "count": 5040,
+        "maximum": 0.00048828125
+      },
+      "param_tensors_differ": 1,
+      "max_param_delta": 0.0024588853120803833,
+      "optimizer_equal": false,
+      "walls": [
+        0.7884292879971326,
+        0.6074804929958191
+      ]
+    },
+    {
+      "step": 2,
+      "losses": [
+        6.1902079582214355,
+        6.190208911895752
+      ],
+      "head_before_clip": {
+        "count": 5042,
+        "maximum": 0.00048828125
+      },
+      "param_tensors_differ": 158,
+      "max_param_delta": 0.005924736149609089,
+      "optimizer_equal": false,
+      "walls": [
+        0.7953019140040851,
+        0.785426971000561
+      ]
+    },
+    {
+      "step": 3,
+      "losses": [
+        6.228983402252197,
+        6.229020595550537
+      ],
+      "head_before_clip": {
+        "count": 15695,
+        "maximum": 0.009693145751953125
+      },
+      "param_tensors_differ": 158,
+      "max_param_delta": 0.011097236536443233,
+      "optimizer_equal": false,
+      "walls": [
+        0.5150131929985946,
+        0.6014948939991882
+      ]
+    },
+    {
+      "step": 4,
+      "losses": [
+        5.801568031311035,
+        5.821056842803955
+      ],
+      "head_before_clip": {
+        "count": 16157,
+        "maximum": 0.0260009765625
+      },
+      "param_tensors_differ": 158,
+      "max_param_delta": 0.01629626378417015,
+      "optimizer_equal": false,
+      "walls": [
+        0.7847153170005186,
+        0.6290889020019677
+      ]
+    },
+    {
+      "step": 5,
+      "losses": [
+        5.933876037597656,
+        5.95660400390625
+      ],
+      "head_before_clip": {
+        "count": 16252,
+        "maximum": 0.0341033935546875
+      },
+      "param_tensors_differ": 158,
+      "max_param_delta": 0.02071210741996765,
+      "optimizer_equal": false,
+      "walls": [
+        0.5039590000014869,
+        0.5918210710005951
+      ]
+    },
+    {
+      "step": 6,
+      "losses": [
+        6.079355716705322,
+        6.174149990081787
+      ],
+      "head_before_clip": {
+        "count": 16337,
+        "maximum": 0.0772705078125
+      },
+      "param_tensors_differ": 158,
+      "max_param_delta": 0.026485148817300797,
+      "optimizer_equal": false,
+      "walls": [
+        0.8018199529979029,
+        0.7882060870033456
+      ]
+    },
+    {
+      "step": 7,
+      "losses": [
+        5.900840759277344,
+        5.914774417877197
+      ],
+      "head_before_clip": {
+        "count": 16327,
+        "maximum": 0.059814453125
+      },
+      "param_tensors_differ": 158,
+      "max_param_delta": 0.02848999761044979,
+      "optimizer_equal": false,
+      "walls": [
+        0.5961390910015325,
+        0.500706243001332
+      ]
+    },
+    {
+      "step": 8,
+      "losses": [
+        5.77359676361084,
+        5.895897388458252
+      ],
+      "head_before_clip": {
+        "count": 16326,
+        "maximum": 0.07794189453125
+      },
+      "param_tensors_differ": 158,
+      "max_param_delta": 0.043441563844680786,
+      "optimizer_equal": false,
+      "walls": [
+        0.9037519079938647,
+        0.9939861389939324
+      ]
+    }
+  ],
+  "paired_wall_ratio": 1.0149223346511609
+}
