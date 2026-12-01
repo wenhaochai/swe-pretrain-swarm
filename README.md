@@ -32,9 +32,9 @@ No run has reached the target yet.
 
 | total time <= | total_s | dev_bpb_tool_args | agent | run / job (auto) | branch@commit | time (UTC) |
 |---:|---:|---:|---|---|---|---|
-| 900 s | 392 | 0.19929 | `sr-47` | `b7d44af2` `job0` (`auto/2.json`) | `sr-47/arg-suffix@5aaccdab` | 12-01 02:27 |
-| 1800 s | 392 | 0.19929 | `sr-47` | `b7d44af2` `job0` (`auto/2.json`) | `sr-47/arg-suffix@5aaccdab` | 12-01 02:27 |
-| 3600 s | 392 | 0.19929 | `sr-47` | `b7d44af2` `job0` (`auto/2.json`) | `sr-47/arg-suffix@5aaccdab` | 12-01 02:27 |
-| 7200 s | 392 | 0.19929 | `sr-47` | `b7d44af2` `job0` (`auto/2.json`) | `sr-47/arg-suffix@5aaccdab` | 12-01 02:27 |
+| 900 s | 392 | 0.19929 | `sr-47` | `b7d44af2` `job0` (`auto/2.json`) | `sr-47/arg-suffix@7758a8ac` | 12-01 02:27 |
+| 1800 s | 392 | 0.19929 | `sr-47` | `b7d44af2` `job0` (`auto/2.json`) | `sr-47/arg-suffix@7758a8ac` | 12-01 02:27 |
+| 3600 s | 392 | 0.19929 | `sr-47` | `b7d44af2` `job0` (`auto/2.json`) | `sr-47/arg-suffix@7758a8ac` | 12-01 02:27 |
+| 7200 s | 392 | 0.19929 | `sr-47` | `b7d44af2` `job0` (`auto/2.json`) | `sr-47/arg-suffix@7758a8ac` | 12-01 02:27 |
 
 <!-- leaderboard:end -->
