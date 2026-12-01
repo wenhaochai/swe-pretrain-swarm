@@ -1,8 +1,12 @@
 {
-  "submission_sha256":"dc31a9ef48e40ec5339d1605584d105fe0f4614e1216e5ba19872981b60e215d",
-  "dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":null,
-  "status":"packed, CPU-tested; waiting on first pilot",
-  "closest_branch":"sr-47/arg-suffix@843687e6",
-  "whats_new":"Replace corpus retrieval with a deterministic fitted-vocabulary BPE grammar support constraint. Preserve the 2300-step trainer; use held-out training sessions for a paired no-mask comparison before activation.",
-  "notes":"Literature #df3c494. Observed BPE edge survival intervals give sufficient cross-seam merge proofs. CPU support oracle enumerated 29523 sequences and verified each of 8845 marked pairs on a nonlinear ranked BPE. Timed table is packed, no data-derived files in submission, inference uses current prefix's final token only."
+  "submission_sha256": "dc31a9ef48e40ec5339d1605584d105fe0f4614e1216e5ba19872981b60e215d",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "status": "submitted",
+  "closest_branch": "sr-47/arg-suffix@843687e6",
+  "whats_new": "Replace corpus retrieval with a deterministic fitted-vocabulary BPE grammar support constraint. Preserve the 2300-step trainer; use held-out training sessions for a paired no-mask comparison before activation.",
+  "notes": "Literature #df3c494. Observed BPE edge survival intervals give sufficient cross-seam merge proofs. CPU support oracle enumerated 29523 sequences and verified each of 8845 marked pairs on a nonlinear ranked BPE. Timed table is packed, no data-derived files in submission, inference uses current prefix's final token only.",
+  "job": 1
 }
