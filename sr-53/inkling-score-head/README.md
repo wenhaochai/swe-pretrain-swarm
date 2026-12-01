@@ -75,3 +75,9 @@ All 526 predicted token-bit values matched in all 24 passes (SHA256 `823528ddb63
 | D512 | 9.748 → 9.946 | 9.995 → 9.806 |
 
 No consistent scoring speedup at either width: both changed sign with process order. Keep native `no_grad`; no CPU timing basis to spend a separate GPU slot or combine this with earlier head optimizations. No H100, full-window, or official dev measurement.
+
+## Interleaved replay with judge stateless probe (train only)
+
+Run `check_stateless.py /opt/start/arch/inkling_2_mini "$CHECKPOINT_DIR"` with the single-thread CPU flags above and the D32 trained pilot fixture. Each arm loads the same checkpoint afresh. Three different train sessions supply excerpts of 73, 109 and 151 tokens. Call the real `bpb.stateless_probe_init` and `stateless_probe_check` on the first excerpt, with 64 sampled positions and all vocabulary columns. In between, compute full logits on A and B, score C/B/A with `token_bits` at cap 96, and replay B and A. Compare all logit values after widening, all 330 predicted token-bit values, and the before/after digest of every model state-dict tensor (after any setup, within each arm).
+
+Native, compact, and prepared+compact each returned `ok=true, skipped=false, max_diff=0.0` for the probe. Full logits and token bits had identical digests across arms and the model state did not change in any arm. This is a trained CPU fixture using the judge helpers, **not** the official speedrun judge, a dev score, or a 32K-window guarantee. No timing claim, adaptation, cached window data, or modification to the staged GPU run.
