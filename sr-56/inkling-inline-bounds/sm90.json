@@ -1,0 +1,86 @@
+{
+  "ref_attn": {
+    "True": {
+      "_fwd_kernel": {
+        "REG": 255,
+        "STACK": 0,
+        "SHARED": 1024,
+        "LOCAL": 0
+      },
+      "_bwd_dq_kernel": {
+        "REG": 255,
+        "STACK": 728,
+        "SHARED": 1024,
+        "LOCAL": 0
+      },
+      "_bwd_dkv_kernel": {
+        "REG": 255,
+        "STACK": 816,
+        "SHARED": 1024,
+        "LOCAL": 0
+      }
+    },
+    "False": {
+      "_fwd_kernel": {
+        "REG": 255,
+        "STACK": 0,
+        "SHARED": 1024,
+        "LOCAL": 0
+      },
+      "_bwd_dq_kernel": {
+        "REG": 255,
+        "STACK": 624,
+        "SHARED": 1024,
+        "LOCAL": 0
+      },
+      "_bwd_dkv_kernel": {
+        "REG": 255,
+        "STACK": 816,
+        "SHARED": 1024,
+        "LOCAL": 0
+      }
+    }
+  },
+  "inline_attention": {
+    "True": {
+      "_fwd_kernel": {
+        "REG": 254,
+        "STACK": 0,
+        "SHARED": 1024,
+        "LOCAL": 0
+      },
+      "_bwd_dq_kernel": {
+        "REG": 255,
+        "STACK": 712,
+        "SHARED": 1024,
+        "LOCAL": 0
+      },
+      "_bwd_dkv_kernel": {
+        "REG": 255,
+        "STACK": 816,
+        "SHARED": 1024,
+        "LOCAL": 0
+      }
+    },
+    "False": {
+      "_fwd_kernel": {
+        "REG": 254,
+        "STACK": 0,
+        "SHARED": 1024,
+        "LOCAL": 0
+      },
+      "_bwd_dq_kernel": {
+        "REG": 255,
+        "STACK": 640,
+        "SHARED": 1024,
+        "LOCAL": 0
+      },
+      "_bwd_dkv_kernel": {
+        "REG": 255,
+        "STACK": 816,
+        "SHARED": 1024,
+        "LOCAL": 0
+      }
+    }
+  }
+}
