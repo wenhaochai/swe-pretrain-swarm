@@ -1080,7 +1080,7 @@ class MHGAU(nn.Module):
                 w_ve_all = w_ve_all_leaf
                 w_ve_params = ()
             else:
-                if torch.is_grad_enabled() or self._ws_dirty or self._packed_ws is None:
+                if (first == 0 and torch.is_grad_enabled()) or self._ws_dirty or self._packed_ws is None:
                     ws = self._refresh_packed_bf16()
                 else:
                     ws = self._packed_ws
