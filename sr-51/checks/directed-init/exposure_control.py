@@ -106,8 +106,8 @@ for s in seeds:
                     b=par[:,:16]; h=factor[k]; mask=(torch.from_numpy(count)[k]>0) & (h.norm(dim=1)>1e-8) & ~torch.from_numpy(sp); old=b.norm(dim=1,keepdim=True); b[mask]=F.normalize(h[mask],dim=1)*old[mask]; torch.testing.assert_close(b.norm(dim=1,keepdim=True),old)
         opt=torch.optim.AdamW(net.parameters(),lr=.002,weight_decay=.01,foreach=False)
         for step,w in enumerate(batches,1):
-            opt.zero_grad(set_to_none=True); F.cross_entropy(net(w[:,:64]).flatten(0,1),w[:,1:].reshape(-1)).backward(); opt.step()
             if arm=='seen250' and step>250: break
+            opt.zero_grad(set_to_none=True); F.cross_entropy(net(w[:,:64]).flatten(0,1),w[:,1:].reshape(-1)).backward(); opt.step()
             if step not in (250,1500) or arm=='seen1500' and step==250: continue
             net.eval(); sums=[]
             with torch.inference_mode():

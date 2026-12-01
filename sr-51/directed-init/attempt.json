@@ -26,5 +26,18 @@
     ],
     "pointer": false,
     "ema": false
-  }
+  },
+  "train_only_rank_fraction": {
+    "rank_fraction": 0.0625,
+    "rank": 8,
+    "saved_bits_per_byte": 0.029833748061767595,
+    "saving_ci95_conditional_on_seed": [
+      0.00918632,
+      0.05069074
+    ],
+    "session_wins": 13,
+    "same_windows_as_rank32": true,
+    "comment": "Production dimension fraction tested at 8/128 on miniature, not V32K or d1024."
+  },
+  "distributed_smoke": "2xCPU Gloo static loopback: 3 updates, clean save, exact roundtrip and 0 prefix/repeat differences after load. First --standalone attempt stopped before training on unresolved local hostname. No H100/CUDA validation."
 }
