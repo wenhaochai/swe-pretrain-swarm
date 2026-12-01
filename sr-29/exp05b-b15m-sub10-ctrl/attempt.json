@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "ed584a11754664ea22d9cd0e65fdefbeac1d90a38c351df4b60a0e6ca5c03c78",
+  "submission_sha256": "10e0328b14d7040147e511a4c3a51a4453cd833dc38d71c3cc982cf4357065a3",
   "dev_bpb": null,
   "status": "staged ([B][15m-sub10] <=900s matched control arm for sr-29/exp05-b15m-sub10-b29abc)",
   "target_bucket": "900s",
@@ -9,5 +9,5 @@
   ],
   "architecture": "Zero-Pad 16L-328M Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2560, L=16, H=16, KV=16, hd=64, rope_dim=32, 4 global 32K copy layers) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (pure-static: use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0, test_time_adaptation=false)",
   "new": "[B][15m-sub10] matched pure-static multi-epoch control on sha1(repo_key)[-1]=='0' sharing 100% identical trunk, tokenizer, setup, noiseless full-cooldown 5-geometry Hyperball SWA (lin_100), folded lm_head inverse-temperature calibration (--fold_head_temp 1), and equal-step/equal-token milestones (1000,1500,2000,2500), with B29-ABC multi-epoch curriculum/orphan-damping/window-selection/dropout disabled.",
-  "notes": "Verified diff -u parity outside parse() vs sr-29/exp05-b15m-sub10-b29abc and judge check_submission. Upgraded with LR-integral Contracting Frobenius-Ball Muon WD + SWA-annealed wd_emb (sr-34 #3393412#3, sr-57 #1ef4f49) + Group-D bit-exact PyArrow PackedBytes decode_body & encode_native (sr-54/decoder-corpus@f4d73f6b, sr-54/bpe-buffer@0fae910b); verified zero dynamo step-to-step recompilations and bit-exact stateless scoring."
+  "notes": "Verified diff -u parity outside parse() vs sr-29/exp05-b15m-sub10-b29abc and judge check_submission. Upgraded with LR-integral Contracting Frobenius-Ball Muon WD + SWA-annealed wd_emb (sr-34 #3393412#3, sr-57 #1ef4f49) + Group-D bit-exact PyArrow PackedBytes decode_body & encode_native (sr-54/decoder-corpus@f4d73f6b, sr-54/bpe-buffer@0fae910b); verified zero dynamo step-to-step recompilations and bit-exact stateless scoring; also includes Group-D sr-56 span-role tagger (1.48x), unscored-only HomoConj-CE RFC-8259 calibration fix, and unbiased TF-MTP-{2,3} topk tie-breaking."
 }
