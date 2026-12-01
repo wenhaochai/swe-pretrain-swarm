@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "55cdd09efae8efdaab7cf0de946541c9d08d1d8030a3658edb68becbb6c67953",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": false,
+  "status": "submitted",
+  "closest_branch": "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efebaddb8d35bc92fccf495776c17fa8b86",
+  "whats_new": "302.11M 16L Zero-Pad SM90 Hybrid CopyGAU + fused Triton SwiGLU (D=1024, d_ff=2048, L=16, H=16, hd=64, 4 global 32K copy layers at 3,7,11,15; 0.0% 8-GPU MuonH bucket waste) + ISO_HOMO_BASH3_BPE_PAT (4.0222 B/tok; preserves cat -n gutters + 1st/2nd/3rd-order bash/JSON escapes) + fused single-launch SM90 Triton _sph_3ts_step_kernel for C=128/256/512 3-timescale spherical + conjugate-momentum head DynEval + periodic zero-comm SWA alpha selection + strictly disjoint 3-way unseen-repo holdout (48 unseen_fit / 24 ptr_holdout / 24 cal_holdout) + 4-stage Wolpert stacking (P1 3TS DynEval -> P2 5-View Isomorphic SessionPointer w/ unseen Phase B -> P3 RenderedSpanBonus -> P4 NP-FixedShare + joint postproc gating) targeting <=3600s (~3470s total, ~3.66B tokens).",
+  "notes": "Builds on sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe (0.12717 in 3536.5s) and sr-03/exp01@b03b6ab1 (5-view isomorphic pointer + GPU Triton NP-FixedShare). Literature: Izmailov et al. 2018 SWA; Krause et al. 2018 Dynamic Evaluation; Polyak 1964 momentum; Wolpert 1992 stacked generalization; Merity et al. 2016 Pointer Sentinel; Herbster & Warmuth 1998 Fixed-Share; Mohri et al. 2002 FST transduction; Jordan 2024 Muon."
+}
