@@ -1323,7 +1323,8 @@ class Inkling2Mini(nn.Module):
             self.surface_rows = None
             return
         _, _, canon_lut, _ = build_transducer_conjugate_tables(tok, self.c["vocab"])
-        rows = LEX.surface_rows(tok.pb[:self.c["vocab"]], canon_lut, specials=tok.special_tokens.values())
+        specials_all = set(tok.special_tokens.values()) | set(getattr(tok, "system_bodies", {}).values())
+        rows = LEX.surface_rows(tok.pb[:self.c["vocab"]], canon_lut, specials=specials_all)
         self.surface_rows = rows.to(self.embed.weight.device)
 
     @torch.no_grad()
