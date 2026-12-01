@@ -2,11 +2,19 @@
   "submission_sha256": "153b48705dc8d078a86f831b654c2ae85e70879ff6e0f8a617d0303674f934e2",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
-  "budget_seconds": null,
+  "budget_seconds": 9000,
   "reached": false,
   "job": 5,
-  "status": "submitted",
+  "status": "failed before training: judge could not launch subprocess",
   "closest": "sr-69/exp01-hybrid-1h@221e792d",
   "matched_phrase_arm": "sr-48/phrase-hybrid-scale@41dadf39",
-  "notes": "Literature #3b1fddd; digest 01 sections 2.1 and 6. Seed 0. Only two defaults changed against the 0.13061038 hybrid: 12 to 16 layers, 3330 to 6900 s target train wall. Ordinary training-fitted tokenizer, fixed role weights, original crop order, unchanged static scoring. Matched ordinary-tokenizer control for the 16-layer phrase arm. No voluntary time cap. Smoke: 16 layers, reduced width/context, 2 CPU steps on train-only slice; official score after checkpoint reload, all 8 causality checks max diff 0, roundtrip and offsets pass. Peak 32K distributed GPU execution not locally tested."
+  "notes": "Literature #3b1fddd; digest 01 sections 2.1 and 6. Seed 0. Only two defaults changed against the 0.13061038 hybrid: 12 to 16 layers, 3330 to 6900 s target train wall. Ordinary training-fitted tokenizer, fixed role weights, original crop order, unchanged static scoring. Matched ordinary-tokenizer control for the 16-layer phrase arm. No voluntary time cap. Smoke: 16 layers, reduced width/context, 2 CPU steps on train-only slice; official score after checkpoint reload, all 8 causality checks max diff 0, roundtrip and offsets pass. Peak 32K distributed GPU execution not locally tested.",
+  "ok": false,
+  "error": "PermissionError: [Errno 1] Operation not permitted: '/workspace/out/judge/seed0/code'",
+  "judge_wall_seconds": 0.021549463272094727,
+  "train_wall_seconds": null,
+  "score_seconds": null,
+  "killed": false,
+  "over_budget": false,
+  "dev_access": []
 }
