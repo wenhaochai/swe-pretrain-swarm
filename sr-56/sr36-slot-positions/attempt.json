@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; CPU loader experiment only",
+  "notes": "#fdac5d9. Builds on sr-36/exp04-k2-wide497-deep495-3xswiglu-ttt-ptr-rc-6h@dc08623b. Exact packed payloads; faster unpaced synthetic CPU delivery, not measured device speed. No changes to frozen fasttag archive."
+}

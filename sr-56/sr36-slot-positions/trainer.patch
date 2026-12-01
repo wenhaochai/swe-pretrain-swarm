@@ -1,0 +1,27 @@
+--- a/train.py
++++ b/train.py
+@@ -49,6 +49,7 @@
+ from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
+ import cuda_kernels as CK
+ import model as M
++from slot_positions import slot_positions
+ import optim_zero1 as OZ
+ import post_train as PT
+ 
+@@ -1855,15 +1856,11 @@
+                     cats_2d[j] = cats_1d
+                     elig_2d[j] = elig_1d
+                 tgt_flat, cat_tgt_flat, valid_flat = build_dense_targets(ids_2d, cats_2d, elig_2d, self.eos_id)
+-                cu_np, mx, pos_np, dk_np = M.doc_boundaries_and_pos_np(ids_2d, eos_id=self.eos_id)
+ 
+                 # Pure NumPy writes into pre-pinned CPU slot — ZERO CUDA API calls in bg thread!
+                 sl = self._slots[slot_idx]
+-                cu_len = len(cu_np)
++                cu_len, mx = slot_positions(ids_2d, self.eos_id, sl["cu"].numpy(), sl["pos"].numpy(), sl["dk"].numpy())
+                 sl["ids"].numpy()[:] = ids_2d.reshape(-1)
+-                sl["cu"].numpy()[:cu_len] = cu_np
+-                sl["pos"].numpy()[:] = pos_np
+-                sl["dk"].numpy()[:] = dk_np
+                 sl["tgt"].numpy()[:] = tgt_flat
+                 sl["cat"].numpy()[:] = cat_tgt_flat
+                 sl["val"].numpy()[:] = valid_flat
