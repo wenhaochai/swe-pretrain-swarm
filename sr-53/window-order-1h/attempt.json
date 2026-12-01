@@ -40,6 +40,14 @@
       "interpretation": "For both 16-session training seeds, first arguments got worse but later arguments improved and supplied 99.47% of evaluated bytes. Compare the different first-call sign for the 64-session fit; none of these are additional independently trained pairs."
     },
     "first_later_audit": {"script": "call_position_check.py", "held_train_session_range": [336, 400], "train_sessions": 64, "seed": 0, "max_targets_per_stratum_per_session": 24, "first": {"bytes": 6587, "delta": -0.18963, "paired_session_bootstrap_95": [-0.22691, -0.15586]}, "later": {"bytes": 1234844, "delta": -0.04653, "paired_session_bootstrap_95": [-0.10549, 0.00877]}, "pooled": {"bytes": 1241431, "delta": -0.04729, "paired_session_bootstrap_95": [-0.10607, 0.00763]}, "interpretation": "First calls were only 0.53% of argument bytes. The earlier short-call result did not generalize to this slice/model pair. Pooled interval includes zero; not a dev result."},
+    "context_batch_factorial": {
+      "scope": "Complete the two missing training geometries at 128 updates; 64 train sessions, identical within-seed paired tokenizers, same 32 held-train repositories and 649869 argument bytes as fresh_repository_check. All four geometries use scoring cap 512. Negative pooled delta favors interleaving; intervals are conditional on fixed checkpoints.",
+      "additional_cells": [
+        {"context": 512, "batch": 1, "tokens_per_arm": 84992, "delta_by_seed": [0.00721728, 0.04300117], "paired_session_95_by_seed": [[-0.00308750, 0.02161579], [0.03145425, 0.05231150]]},
+        {"context": 1024, "batch": 2, "tokens_per_arm": 339968, "delta_by_seed": [-0.06302847, -0.01797947], "paired_session_95_by_seed": [[-0.08225504, -0.04320269], [-0.03227635, -0.00681153]]}
+      ],
+      "interpretation": "At each context and for each seed, batch 2 favored interleaving more than batch 1. At 512/batch 1 interleaving lost on both point estimates. Doubling batch also doubles training exposure and advances the crop schedule; this comparison does not isolate gradient batch size or establish a 32K effect."
+    },
     "scoring_window_control": {
       "scope": "Frozen 1024-context models from context_batch_sensitivity, same 32 repositories and 649869 argument bytes. Only change to scoring: NANOTB_MAX_WINDOW=512. No new training.",
       "seeds": [
