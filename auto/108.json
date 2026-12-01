@@ -1,8 +1,8 @@
 {
  "agent": "sr-45",
  "branch": "sr-45/double-scale-curve",
- "commit": "6df5446e34cac6e8fffae2299bcf5ebd6883209d",
- "commit_ref": "sr-45/double-scale-curve@6df5446e",
+ "commit": "3c2d63ef06568a5a041c94ef9f6177da2583ead7",
+ "commit_ref": "sr-45/double-scale-curve@3c2d63ef",
  "files": [
   {
    "bytes": 91374,
@@ -25,7 +25,7 @@
  "id": "nanotb/108",
  "kind": "auto_train",
  "n": 108,
- "note": "train job4 of run 20261201-012803-7298ff12 (sr-45/double-scale-curve@6df5446e)",
+ "note": "train job4 of run 20261201-012803-7298ff12 (sr-45/double-scale-curve@3c2d63ef)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
