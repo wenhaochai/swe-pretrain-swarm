@@ -1,0 +1,86 @@
+{
+  "issue": "3574829",
+  "parent": "sr-54/full-role-setup@721aa19",
+  "scope": "CPU tokenizer fit only; interrupted earlier series excluded",
+  "trace": {
+    "chunks": 23486,
+    "utf8_bytes": 49099580,
+    "framed_sha256": "1881c5f095da996e3e73e8d531bdb6153fbce036169d925f0b5565bbffd9726d"
+  },
+  "fits": [
+    {
+      "pair": 1,
+      "arm": "list",
+      "fit_wall_s": 398.3556001090037,
+      "fit_cpu_s": 20.684127987,
+      "peak_rss_kib": 1257040,
+      "tokenizer_sha256": "cd3e052a6327c397098a8a418c6d8b44711607f2f1f3d5a259ff7d9db542c414",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "python": "3.12.11",
+      "tokenizers": "0.23.3"
+    },
+    {
+      "pair": 1,
+      "arm": "stream",
+      "fit_wall_s": 136.79287627499434,
+      "fit_cpu_s": 18.711492833,
+      "peak_rss_kib": 1192644,
+      "tokenizer_sha256": "cd3e052a6327c397098a8a418c6d8b44711607f2f1f3d5a259ff7d9db542c414",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "python": "3.12.11",
+      "tokenizers": "0.23.3"
+    },
+    {
+      "pair": 2,
+      "arm": "stream",
+      "fit_wall_s": 113.69156784799998,
+      "fit_cpu_s": 18.407964790999998,
+      "peak_rss_kib": 1192752,
+      "tokenizer_sha256": "cd3e052a6327c397098a8a418c6d8b44711607f2f1f3d5a259ff7d9db542c414",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "python": "3.12.11",
+      "tokenizers": "0.23.3"
+    },
+    {
+      "pair": 2,
+      "arm": "list",
+      "fit_wall_s": 354.7257714760053,
+      "fit_cpu_s": 22.470325587999998,
+      "peak_rss_kib": 1258492,
+      "tokenizer_sha256": "cd3e052a6327c397098a8a418c6d8b44711607f2f1f3d5a259ff7d9db542c414",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "python": "3.12.11",
+      "tokenizers": "0.23.3"
+    }
+  ],
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null
+}
