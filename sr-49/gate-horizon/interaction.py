@@ -10,13 +10,14 @@ from compare import load_script
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for k in ('early','late','output'): p.add_argument(k,type=Path)
+    p.add_argument('--seed',type=int,choices=(0,1),help='score only this seed in a separate output file')
     a=p.parse_args(); here=Path(__file__).resolve().parent; repo=here.parents[1]
     sys.path[:0]=[str(a.early/'1'),'/task']; torch.set_num_threads(1)
     from nanotb import bpb, score
     from nanotb.appl import decode_offsets
     panel=load_script('confirm',repo/'sr-49/static-head-scale/confirm.py').select(score)
     ref=json.loads((here/'results.json').read_text()); out=[]
-    for seed in (0,1):
+    for seed in ((0,1) if a.seed is None else (a.seed,)):
         nets=[]; codecs=[]; rows=[]; targets=0
         for run in (a.early,a.late):
             for arm in (0,1):
