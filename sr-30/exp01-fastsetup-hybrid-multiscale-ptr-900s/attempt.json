@@ -1,4 +1,23 @@
 {
   "submission_sha256": "057064183a9ea726a9b594fc8fbce27fc40379dcab52a70e49aa00f5d9d41b3f",
-  "notes": "Builds-on: sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92, sr-45/scaled-pointer-stack@336b80fc. Targets <=900s speedrun bucket (~855s total: ~780s train + ~76s score): (1) Pre-CUDA 64-worker forked fused setup + zero-wait gzip metadata hot-swap (~131s -> ~19s setup, freeing +42s extra 8xH100 GPU steps over sr-40); (2) 243.36M D=1024 zero-padding Hybrid Copy-GAU+SwiGLU + 3-stage 16Kx16->32Kx8->32Kx16; (3) Unseen-repo Dual-Depth [h_final, h_mid] 10-order (7 canon + 3 exact) 5-channel MultiScaleSessionPointer fitted strictly in-clock on 96 unseen-repo docs and gated on 16 disjoint unseen-repo docs with L2-resident split(128) inference; (4) Zero-comm Sharded FP32 Cooldown EMA (t>=0.80, decay=0.985) gated vs raw_last on unseen repos; (5) Fixed GoldenEpochResampler res=0 singleton oversampling + ctx_warmup=128 with cat==9 rotated-prefix orphan copy damping (0.42x)."
+  "status": "completed (job 0, auto/109.json) \u2014 NEW <=900s #1",
+  "dev_bpb_tool_args": 0.15159300289578084,
+  "dev_bpb": 0.15492511906872236,
+  "dev_bpb_tool_call": 0.13657758799326183,
+  "dev_bpb_reply": 0.2885013362996743,
+  "dev_bpb_all": 0.31033609112507843,
+  "total_seconds": 876.0636010149028,
+  "train_wall_seconds": 795.0654412258882,
+  "score_seconds": 80.99164046603255,
+  "clock_seconds": 704.652757,
+  "steps": 3354,
+  "tokens_trained": 1040000000,
+  "ok": true,
+  "causal_check": true,
+  "causal_max_diff": 3.814697265625e-06,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "over_budget": false,
+  "closest": "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+  "notes": "NEW <=900s #1 (0.151593 in 876.06s, beating 0.15829 by -0.00670 BPB). Pre-CUDA 64w BPE+retok setup (tok_fit=13.4s, retok=20.4s, pretag=0.0s -> 704.65s pure GPU clock, 1.040B toks @ 1.48M tok/s) + Dual-Depth (h_final + h_mid) MultiScaleSessionPointer ({2,4,8}-gram exact match + context-gated controller: -0.001673 on held-train val, -0.00540 on Dev vs matched 1.04B-token sr-40/exp01 trunk). Holdout gate cleanly rejected unprojected chord EMA (+0.000259). Literature: #8571c86."
 }
