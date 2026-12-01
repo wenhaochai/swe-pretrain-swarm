@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "150b8ea8999d49d6c0ce551f1595db6ee1f767810956ea7a760a33e9e7c1d8cf",
+  "builds_on": "sr-45/rival-margin@cc9aea7",
+  "literature_issue": "dd7f84a",
+  "status": "negative_train_control_keep_strongest_rival",
+  "new": "Replace strongest competitor log-length by 0.5 logsumexp(2*length) across the other valid IDs. Same one learned scalar; keep singleton margin zero. Diagnostic fits count-only control as well.",
+  "results": "On 55024 held TRAIN bytes of the reused seed-173 1024-context trunk, pooled minus strongest BPB +0.001879/+0.002081/+0.001720 at starts 41/71/97 (only 0/0/2 of 16 sessions better). Pooled minus count +0.001625/+0.001547/+0.001676. Count minus strongest +0.000254/+0.000534/+0.000044. Fail criterion at every start. Exact prior strongest per-doc scores, candidates and target hits; explicit numerical oracle passed on 768 slots including padded/tied/singleton and empty rows. Conditional session intervals, not independent seeds. No GPU job or official Dev score.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
