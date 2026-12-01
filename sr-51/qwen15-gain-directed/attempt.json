@@ -1,0 +1,11 @@
+{
+  "bytes": 12832,
+  "files": 5,
+  "submission_sha256": "426b684830bebbe9be5681e5a15369699f06ac2f059736aeec27d8ea41fc3bb1",
+  "group": "A",
+  "setup": "15m",
+  "status": "cpu-screen-not-submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Claim #94c4ca7. Conditional comparison of directed vs ordinary init under sr-45 8x gain. Vaswani et al. 2017; Levy & Goldberg 2014."
+}
