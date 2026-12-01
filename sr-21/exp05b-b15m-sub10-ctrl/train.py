@@ -147,6 +147,8 @@ def parse():
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
+    ap.add_argument("--fball_final_scale", type=float, default=1.0)
+    ap.add_argument("--emb_fball_scale", type=float, default=1.0)
     # TM-SARS + Adaptive Jittered Multi-Window FFD + Rotated-Prefix Orphan Copy Damping
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=0)
@@ -183,6 +185,7 @@ def parse():
     ap.add_argument("--anneal_min", type=float, default=0.35)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--conf_beta_max", type=float, default=0.0)
+    ap.add_argument("--conf_copy_safe", type=int, default=0)
     ap.add_argument("--z_loss_c", type=float, default=0.0)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
@@ -223,6 +226,7 @@ _META_WORKER_CODE = r"""
 import json, re, shutil, subprocess, sys, time, zlib
 
 path, out_path, timeout_s = sys.argv[1], sys.argv[2], float(sys.argv[3])
+max_lines = int(sys.argv[4]) if len(sys.argv) > 4 else 0
 t0 = time.perf_counter()
 re_res = re.compile(rb'"resolved"\s*:\s*(true|false|1|0|null)')
 re_repo = re.compile(rb'"repo_key"\s*:\s*"([^"]*)"')
@@ -345,9 +349,15 @@ if fast_ok:
     for chunk in iter_chunks(path):
         if time.perf_counter() - t0 > timeout_s:
             sys.exit(3)
+        if max_lines > 0 and len(rows) >= max_lines:
+            hdr_buf.clear()
+            break
         pos = 0
         clen = len(chunk)
         while pos < clen:
+            if max_lines > 0 and len(rows) >= max_lines:
+                hdr_buf.clear()
+                break
             if need_hdr:
                 nl = chunk.find(b"\n", pos)
                 if nl >= 0:
@@ -383,8 +393,14 @@ else:
     for chunk in iter_chunks(path):
         if time.perf_counter() - t0 > timeout_s:
             sys.exit(3)
+        if max_lines > 0 and len(rows) >= max_lines:
+            line_buf.clear()
+            break
         pos = 0
         while True:
+            if max_lines > 0 and len(rows) >= max_lines:
+                line_buf.clear()
+                break
             nl = chunk.find(b"\n", pos)
             if nl < 0:
                 line_buf.extend(chunk[pos:])
@@ -418,9 +434,10 @@ with open(out_path, "w", encoding="utf-8") as out:
 class AsyncMetadataScanner:
     """Rank-0 child-process streaming metadata scanner overlapped with BPE fit & parallel retokenization."""
 
-    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 110.0):
+    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 110.0, max_lines: int = 0):
         self.split_dir = split_dir
         self.expected_n = int(expected_n)
+        self.max_lines = int(max_lines)
         self.timeout_s = float(timeout_s)
         self.result = None
         self.elapsed_s = 0.0
@@ -433,7 +450,7 @@ class AsyncMetadataScanner:
             fd, self._tmp_path = tempfile.mkstemp(prefix="nanotb_meta_", suffix=".tsv")
             os.close(fd)
             self._proc = subprocess.Popen(
-                [sys.executable, "-I", "-c", _META_WORKER_CODE, path, self._tmp_path, str(self.timeout_s)],
+                [sys.executable, "-I", "-c", _META_WORKER_CODE, path, self._tmp_path, str(self.timeout_s), str(self.max_lines)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
@@ -493,8 +510,9 @@ class AsyncMetadataScanner:
                             langs[n_read] = parts[3]
                             srcs[n_read] = parts[4]
                     n_read += 1
-            if n_read != self.expected_n:
-                self.error = f"count_mismatch:{n_read}!={self.expected_n}"
+            req_n = min(self.expected_n, self.max_lines) if self.max_lines > 0 else self.expected_n
+            if n_read != req_n:
+                self.error = f"count_mismatch:{n_read}!={req_n}"
                 self.cleanup_tmp()
                 return None, time.perf_counter() - self._t0, self.error
             self.result = (res_arr, repos, insts, langs, srcs)
@@ -581,7 +599,7 @@ class SourceDecoder:
             import pyarrow.compute as pc
             self._pa_array = pa.array
             self._pc_take = pc.take
-            self._pa_pieces = pa.array(pb, type=pa.binary())
+            self._pa_pieces = pa.array(pb, type=pa.large_binary())
         except Exception:
             self._pa_array = None
             self._pc_take = None
@@ -832,7 +850,8 @@ def fit_copy_tokenizer(
 
 
 def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
-    need = int(est_bytes * 2.6) + (4 << 30)  # room for merged.u16 + merged_cats.u8 + temporary shards
+    headroom = min(4 << 30, max(256 << 20, int(est_bytes)))
+    need = int(est_bytes * 2.6) + headroom  # room for merged.u16 + merged_cats.u8 + temporary shards
     for base in ("/dev/shm", tempfile.gettempdir(), fallback_parent):
         try:
             if os.path.isdir(base) and os.access(base, os.W_OK):
@@ -879,7 +898,9 @@ def retokenize_corpus_parallel(
             else:
                 frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
                 n_use = min(n_total, max(1, int(round(n_total * frac))))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+        sel_idx0 = np.linspace(0, n_total - 1, n_use, dtype=np.int64) if n_use < n_total else np.arange(n_total, dtype=np.int64)
+        sel_toks0 = int(np.sum(src_offs[sel_idx0, 1] - src_offs[sel_idx0, 0])) if len(sel_idx0) else 0
+        est_u16_bytes = max(1 << 20, int(sel_toks0 * 2.3))
         tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
         meta = [tmp_dir, int(n_use), float(cal_mb_s)]
     else:
@@ -2233,6 +2254,34 @@ def clock_wsd_schedule(
     return lr, af, mom_cd_frac
 
 
+def wsd_lr_integral_frac(
+    t_frac: float,
+    wsd_decay: float = 0.45,
+    min_lr_frac: float = 0.015,
+    cooldown_shape: str = "1_sqrt",
+) -> float:
+    """Exact normalized cumulative WSD LR integral `F(t) in [0, 1]` for LR-integral Frobenius ball contraction."""
+    u = min(1.0, max(0.0, float(t_frac)))
+    s0 = max(0.0, 1.0 - float(wsd_decay))
+    d = max(1e-6, float(wsd_decay))
+    m = float(min_lr_frac)
+
+    def _raw_int(x: float) -> float:
+        if x <= s0:
+            return x
+        p = min(1.0, max(0.0, (x - s0) / d))
+        if cooldown_shape == "1_sqrt":
+            dec_int = p - (2.0 / 3.0) * (p ** 1.5)
+        elif cooldown_shape == "cosine":
+            dec_int = 0.5 * (p + math.sin(math.pi * p) / math.pi)
+        else:
+            dec_int = p - 0.5 * p * p
+        return s0 + d * (m * p + (1.0 - m) * dec_int)
+
+    tot = max(1e-8, _raw_int(1.0))
+    return min(1.0, max(0.0, _raw_int(u) / tot))
+
+
 @torch.no_grad()
 @torch.no_grad()
 def build_head_fisher_precond(row_nu: torch.Tensor, cum_b2_head: float, prior_alpha: float = 4.0) -> torch.Tensor:
@@ -2711,7 +2760,9 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
                 pass
 
         # 1. Launch `/usr/bin/gzip -dc` / `pyarrow` streaming metadata scanner IMMEDIATELY in background
-        meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
+        is_smoke_meta = (0 < args.max_steps <= 16 and args.seq_len < 8192)
+        meta_max_l = min(len(src_offs), max(1600, args.max_steps * args.batch * 160)) if is_smoke_meta else 0
+        meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s, max_lines=meta_max_l)
         sub10_indices = None
         if args.sub10_proxy:
             raw_meta_sub, meta_s_sub, meta_err_sub = meta_scanner.join()
@@ -2811,7 +2862,8 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
                 else np.arange(n_total, dtype=np.int64)
             )
         eff_workers = min(n_workers, max(1, len(doc_indices)))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+        sel_src_toks = int(np.sum(src_offs[doc_indices, 1] - src_offs[doc_indices, 0])) if len(doc_indices) else 0
+        est_u16_bytes = max(1 << 20, int(sel_src_toks * 2.3))
         tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
 
         bounds = np.linspace(0, len(doc_indices), eff_workers + 1, dtype=np.int64)
@@ -3084,8 +3136,8 @@ def _run_main():
             args.ptr_enable or args.ema_enable or args.swa_enable or args.dyn_eval or args.mem_eval_enable or args.static_temp_cal
         )
         if smoke_small:
-            k_ptr_fit = min(8, max(2, len(offs) // 16)) if args.ptr_enable else 0
-            k_val_eval = min(4, max(2, len(offs) // 32)) if need_val_docs else 0
+            k_ptr_fit = min(int(args.ptr_fit_docs), 8, max(2, len(offs) // 16)) if args.ptr_enable else 0
+            k_val_eval = min(int(args.ptr_val_docs), 4, max(2, len(offs) // 32)) if need_val_docs else 0
         elif args.sub10_proxy:
             k_ptr_fit = min(int(args.ptr_fit_docs), max(16, len(offs) // 32)) if args.ptr_enable else 0
             k_val_eval = min(int(args.ptr_val_docs), max(24, len(offs) // 150)) if need_val_docs else 0
@@ -3455,6 +3507,7 @@ def _run_main():
         def run_step(
             batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
             t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None, capture_moe_k: bool = False,
+            fball_mult_cur: float = 1.0, emb_scale_cur: float = 0.0,
         ):
             ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
             do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
@@ -3562,10 +3615,11 @@ def _run_main():
                 ev1.record()
 
             h_ce = F.dropout(h, p=p_head_cur, training=True) if p_head_cur > 0.0 else h
+            conf_mask_cur = ((cat_tgt != 7).to(torch.float32) * vf) if (args.conf_copy_safe and conf_beta_cur > 0.0) else None
             loss_main = CK.FusedDenseBF16CE.apply(
                 h_ce, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                conj_tgt, beta_conj_cur, True, conf_beta_cur, z_loss_cur,
+                conj_tgt, beta_conj_cur, True, conf_beta_cur, z_loss_cur, conf_mask_cur,
             )
 
             total_loss = loss_main
@@ -3645,6 +3699,7 @@ def _run_main():
             st = opt.step(
                 lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
                 mom_cd_frac=mom_cd_cur, batch_mult=batch_mult,
+                fball_mult=fball_mult_cur, emb_target_scale=emb_scale_cur,
             )
             if args.moe_n_experts > 0:
                 beta_freeze = max(float(args.stage2_end) + 0.06, float(args.swa_start))
@@ -3777,6 +3832,7 @@ def _run_main():
         avg_dt = 0.08
         last_sync_step = 0
         last_sync_tot = 0.0
+        fball_F_prev = 0.0
         finalized_in_clock = False
         dyn_cfg = {"enabled": False, "lr_head": 0.0}
         dyn_info = {"status": "disabled" if not args.dyn_eval else "pending"}
@@ -3930,6 +3986,23 @@ def _run_main():
             )
             ratio = lr_cur / max(1e-12, peak_lr)
             adam_lr_cur = peak_adam_lr * ratio
+            fball_F_cur = max(
+                fball_F_prev,
+                wsd_lr_integral_frac(t_frac_sched, args.wsd_decay, args.min_lr_frac, args.cooldown_shape),
+            )
+            dF_step = fball_F_cur - fball_F_prev
+            if lr_cur > 0.0:
+                fball_F_prev = fball_F_cur
+            fball_mult_cur = (
+                (float(args.fball_final_scale) ** dF_step)
+                if (lr_cur > 0.0 and 0.0 < float(args.fball_final_scale) < 0.999999)
+                else 1.0
+            )
+            emb_scale_cur = (
+                (float(args.emb_fball_scale) ** fball_F_cur)
+                if (lr_cur > 0.0 and 0.0 < float(args.emb_fball_scale) < 0.999999)
+                else 0.0
+            )
 
             prof_tag = f"stage=S{cur_stage_idx+1} T={cur_T} B={cur_B}" if stage_steps == 25 else None
             do_log_step = (step == 1) or (step % args.log_every == 0)
@@ -3937,6 +4010,7 @@ def _run_main():
                 batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
                 t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
                 capture_moe_k=do_log_step,
+                fball_mult_cur=fball_mult_cur, emb_scale_cur=emb_scale_cur,
             )
             if args.swa_enable and lr_cur > 0.0 and next_swa_idx < len(swa_targets) and t_frac_sched >= swa_targets[next_swa_idx]:
                 is_late_snap = next_swa_idx >= max(1, len(swa_targets) // 2)
@@ -4300,6 +4374,13 @@ def _run_main():
                     "conj_stats": conj_stats,
                     "selection": sel_stats,
                     "sub10_proxy": bool(args.sub10_proxy),
+                    "anti_mem": {
+                        "conf_beta_max": float(args.conf_beta_max),
+                        "conf_copy_safe": bool(args.conf_copy_safe),
+                        "z_loss_c": float(args.z_loss_c),
+                        "fball_final_scale": float(args.fball_final_scale),
+                        "emb_fball_scale": float(args.emb_fball_scale),
+                    },
                     "ema": ema_info,
                     "static_temp_cal": temp_cal_info,
                     "mem_curve": mem_curve,
