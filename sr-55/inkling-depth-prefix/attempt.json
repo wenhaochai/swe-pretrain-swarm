@@ -69,5 +69,47 @@
         ]
       }
     }
-  ]
+  ],
+  "fixed_blend": {
+    "weight_deep": 0.375,
+    "tile": 64,
+    "scope": "CPU D64/V32768; blend microbenchmark 513 synthetic rows, full vs tiled. Overlapping judge windows T129 on 220 synthetic IDs compare separate/full vs shared/tiled. No new quality score or GPU.",
+    "initial_failure": "Unpadded final one-row projection differed in one BF16 value per head, 13801 FP32 mix entries, max error 0.0006809234619140625 on last row only. Token bits alone missed this.",
+    "results": [
+      {
+        "arm": "full",
+        "median_ms": 343.21522299978824,
+        "peak_delta_mib": 193.1328125,
+        "sha256": "eb6d23929970398c2cec66214cd92a0b3595a66e4a9534f2cd061f505165f4dd"
+      },
+      {
+        "arm": "tiled",
+        "median_ms": 317.88262000009126,
+        "peak_delta_mib": 99.2265625,
+        "sha256": "eb6d23929970398c2cec66214cd92a0b3595a66e4a9534f2cd061f505165f4dd"
+      },
+      {
+        "arm": "tiled",
+        "median_ms": 309.91782799901557,
+        "peak_delta_mib": 100.11328125,
+        "sha256": "eb6d23929970398c2cec66214cd92a0b3595a66e4a9534f2cd061f505165f4dd"
+      },
+      {
+        "arm": "full",
+        "median_ms": 348.65732100115565,
+        "peak_delta_mib": 193.06640625,
+        "sha256": "eb6d23929970398c2cec66214cd92a0b3595a66e4a9534f2cd061f505165f4dd"
+      },
+      {
+        "predictions": 219,
+        "max_bits_delta": 0.0,
+        "seconds": [
+          0.8767238519994862,
+          0.6962162379986694,
+          0.6903610069985007,
+          0.8618614499991963
+        ]
+      }
+    ]
+  }
 }
