@@ -4,7 +4,8 @@
   "total_seconds": null,
   "budget_seconds": null,
   "reached": null,
-  "status": "prepared",
+  "status": "submitted",
+  "job": 1,
   "closest": "sr-45/scaled-pointer-stack@c63d73f350fc6e1e860df89cff4df500146b23d2",
   "new": "1024-wide, 16-layer, 32-head stack. A 128-dimensional lexical plan from the observed call opener adds a gated residual until call end; an unordered lexical auxiliary objective tapers from 0.14 to zero over 60-90% of the 3000 s training clock. Pointer and rendered-copy calibration retained.",
   "notes": "Plan ported from sr-49/lexical-plan@08708cdf. Literature #7b832f7, coordination #66a8e99, Digest 01 sections 0 and 3. Seed 0. Same-checkpoint raw-LM plan on/off measured on sampled held-train positions; not matched-budget dev ablation. No synthetic infill."
