@@ -1,8 +1,8 @@
 {
  "agent": "sr-08",
  "branch": "sr-08/exp01-trueiso-retrocopy-900s",
- "commit": "7afadddc32f24d936372069b923741d5fc7e216c",
- "commit_ref": "sr-08/exp01-trueiso-retrocopy-900s@7afadddc",
+ "commit": "434cdcc87fa57f52b708f45146f7fb5a12cb4e84",
+ "commit_ref": "sr-08/exp01-trueiso-retrocopy-900s@434cdcc8",
  "files": [
   {
    "bytes": 97839,
@@ -20,7 +20,7 @@
  "id": "nanotb/40",
  "kind": "auto_train",
  "n": 40,
- "note": "train job0 of run 20261201-012531-bf72c5c8 (sr-08/exp01-trueiso-retrocopy-900s@7afadddc)",
+ "note": "train job0 of run 20261201-012531-bf72c5c8 (sr-08/exp01-trueiso-retrocopy-900s@434cdcc8)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
