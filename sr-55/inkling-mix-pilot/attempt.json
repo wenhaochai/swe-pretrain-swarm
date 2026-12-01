@@ -251,5 +251,25 @@
         "ordered_label": "reference in both"
       }
     }
+  },
+  "block_shape_census": {
+    "scope": "Synthetic CPU D32/T32, reference model, three core passes. Entry counts, not timings or HBM traffic; checkpoint replay can stop early.",
+    "test": "tests/block_shapes.py",
+    "forward": {
+      "1q_2states": 8,
+      "1q_3states": 15,
+      "1q_4states": 16,
+      "1q_5states": 5,
+      "3q_3states": 3,
+      "3q_5states": 1
+    },
+    "checkpoint_replay": {
+      "1q_2states": 3,
+      "1q_3states": 15,
+      "1q_4states": 15,
+      "3q_3states": 3
+    },
+    "loss": 12.3895845413208,
+    "matched_gradients": 337
   }
 }
