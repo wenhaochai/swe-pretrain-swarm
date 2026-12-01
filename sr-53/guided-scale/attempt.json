@@ -1,0 +1,6 @@
+{
+ "submission_sha256":"3d8faf523fd2b2ced6ea8eb52a6d177b705c4e629166dee921f29d62fbc61134", "dev_bpb_tool_args":null, "total_seconds":null, "budget_seconds":null, "reached":null,
+ "status":"prepared, conditional on short pilot evidence; not submitted", "closest":"sr-45/scaled-pointer-stack@c63d73f",
+ "new":"Scale D=768->1024, L=16->20, 1650->3000 optimizer seconds, one 32K sequence per device for activation headroom, and supervise one upper attention head on privileged donor alignment. Keep semantic pointer and rendered-source stacking stages.",
+ "notes":"New owner scaling request. Literature #86cf09b, #75def30, #796b380. Orthogonal to pointer marginalization because no token probabilities are changed by the guide at inference. Wait for job 0 evidence before taking a longer GPU allocation. Any best will require fixed-budget seed-0 no-guide ablation; a scale delta alone does not isolate guide loss."
+}
