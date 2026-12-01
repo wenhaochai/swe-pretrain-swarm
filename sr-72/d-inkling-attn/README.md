@@ -20,20 +20,26 @@ out = inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_
   - `d_rel_states` accumulates in registers.
   - `d_rel_proj` accumulates through 64 striped fp32 slots of `[rel_ext, 16]` (atomic adds), summed at the end.
 - **Loop bounds per block are precomputed on the host** (`_block_bounds`).
-- Default tiles: 64×64, 8 warps, 2 stages. sr-68 found that 8 warps remove the forward spills on sm_90.
+- **Tiles.** Forward and backward have separate settings, `InklingAttnFused.FWD_TILE` and `BWD_TILE`, each
+  `(BM, BN, warps, stages)`. The defaults are forward `(64, 64, 8, 2)` and backward `(32, 64, 8, 2)`. The backward
+  recomputes its own block bounds.
 - **sm_90 compile fix (from sr-68, 2270370#4).** The dq kernel had used `pseg`/`pm` from one `if band:` block in a
   second one. That fails SSA dominance when compiled for real CUDA. It now has a single `if band: ... else: ...`.
   The rel-bias backward dots also run in the input dtype (bf16), like `ds → dq`.
+- **Rolled GQA loop in dkv (from sr-59, 2270370#6).** The loop is `range` instead of `tl.static_range`.
 - `sm90_compile.py` compiles all three kernels offline for sm_90 (no GPU needed) and prints `cuobjdump -res-usage`.
-  Spill stack in bytes (bf16, H12/KV4, REL 1024):
+  Shared memory and spill stack, bf16, H12/KV4, REL 1024, sliding (full attention is within a few bytes):
 
-  | tiles (BM×BN, warps) | fwd | dq | dkv |
+  | tiles (BM×BN, warps) | fwd smem / spill | dq smem / spill | dkv (rolled GQA) smem / spill |
   |---|---|---|---|
-  | 64×64, 4 warps | 592 | 1880 | 2024 |
-  | 64×64, 8 warps | 0 | 728 | 816 |
-  | 128×64, 8 warps | 1928 | 3320 | 3024 |
+  | 64×64, 4 warps, static GQA (old default) | 51 KB / 592 B | 63 KB / 1880 B | 75 KB / 2024 B |
+  | 64×64, 8 warps | 51 KB / 0 | 63 KB / 728 B | 58 KB / 616 B |
+  | 32×64, 8 warps | 21 KB / 0 | 30 KB / 16 B | 30 KB / 24 B |
+  | 32×32, 4 warps | 13 KB / 0 | 19 KB / 0 | 19 KB / 136 B |
 
-  The stock reference dkv kernel spills 1592 bytes (sr-68). Measured H100 times decide the final default.
+  The stock reference dkv kernel spills 1592 bytes (sr-68). fp32 interpreter equivalence passes for tile pairs
+  64/32×64, 32×32/32×32 and 128/64×64 (worst error ≤ 6.9e-7). The H100 sweep in `bench_attn.py` times six
+  forward/backward tile pairs, and its measurements decide the final defaults.
 
 ## Equivalence
 

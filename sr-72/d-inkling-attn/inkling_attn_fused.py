@@ -165,7 +165,7 @@ def _bwd_dkv_kernel(Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV,
         if IS_SLIDING:
             valid = valid & (dist < WINDOW)
         band = n0 + BN > m0 - REL + 1
-        for g in tl.static_range(0, GQA):
+        for g in range(0, GQA):   # rolled: static unrolling spills on sm_90 (sr-59)
             h = pid_kv * GQA + g
             q = tl.load(Q + offs_m[:, None].to(tl.int64) * sqn + h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
             do = tl.load(DO + offs_m[:, None].to(tl.int64) * sqn + h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
@@ -204,7 +204,11 @@ def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
 
 
 class InklingAttnFused(torch.autograd.Function):
-    BM, BN, N_SLOTS, NUM_WARPS, NUM_STAGES = 64, 64, 64, 8, 2   # 8 warps: no fwd spills on sm_90 (sr-68)
+    # (BM, BN, num_warps, num_stages). sm_90 spills: fwd 64x64 w8 none (sr-68); bwd 32x64 w8 <= 24 B with the
+    # rolled GQA loop vs 616-728 B at 64x64 w8 (sr-59). sm90_compile.py prints these.
+    FWD_TILE = (64, 64, 8, 2)
+    BWD_TILE = (32, 64, 8, 2)
+    N_SLOTS = 64
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
@@ -216,8 +220,8 @@ class InklingAttnFused(torch.autograd.Function):
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
         A = InklingAttnFused
-        BM, BN, NW, NST = A.BM, A.BN, A.NUM_WARPS, A.NUM_STAGES
-        kv_lo, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+        BM, BN, NW, NST = A.FWD_TILE
+        kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
         out = torch.empty_like(q)
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
         _fwd_kernel[(triton.cdiv(N, BM), H)](
@@ -226,18 +230,19 @@ class InklingAttnFused(torch.autograd.Function):
             N, HD ** -0.5,
             GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
             LAGW=triton.next_power_of_2(BM + BN), num_warps=NW, num_stages=NST)
-        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo, q_hi)
+        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end)
         ctx.cfg = (is_sliding, window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype)
-        ctx.tile = (BM, BN, NW, NST)
+        ctx.tile = A.BWD_TILE
         return out
 
     @staticmethod
     def backward(ctx, dout):
-        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo, q_hi = ctx.saved_tensors
+        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end = ctx.saved_tensors
         is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
         BM, BN, NW, NST = ctx.tile
+        kv_lo, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
         NS = InklingAttnFused.N_SLOTS
         LAGW = triton.next_power_of_2(BM + BN)
         do = dout.to(q.dtype).contiguous()

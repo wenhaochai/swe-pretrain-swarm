@@ -85,7 +85,7 @@ def _flex_cases(q, k, v, rs, rp, sk, do, seg, T, N, H, KV):
             "flex_slide_bias_sink": fl(1024, True, True), "flex_full_bias_sink": fl(-1, True, True)}
 
 
-def run(time_cap: float = 240.0):
+def run(time_cap: float = 400.0):
     import inkling_attn_fused as IAF
     import inkling_ref as IR
     import model as M
@@ -173,6 +173,12 @@ def run(time_cap: float = 240.0):
                     q.grad = k.grad = v.grad = rs.grad = rp.grad = sk.grad = None
                 return f
 
+            def fused_fwd(sl):
+                def f():
+                    with torch.no_grad():
+                        IAF.inkling_attn_fused(q, k, v, rs, rp, sk, doc_start, doc_end, sl, 1024, 1024)
+                return f
+
             # bf16 equivalence on H100: fused (in-kernel bias) vs reference Triton kernel, fwd + all grads
             for sl in (True, False):
                 try:
@@ -190,7 +196,8 @@ def run(time_cap: float = 240.0):
 
             cases = {"ink_slide": ink(True), "ink_full": ink(False),
                      "fused_slide": fused(True), "fused_full": fused(False),
-                     "ink_slide_fwd": ink_fwd(True), "ink_full_fwd": ink_fwd(False)}
+                     "ink_slide_fwd": ink_fwd(True), "ink_full_fwd": ink_fwd(False),
+                     "fused_slide_fwd": fused_fwd(True), "fused_full_fwd": fused_fwd(False)}
             if fa3 is not None:
                 cases["fa3_full"] = fa(-1)
                 cases["fa3_full_fwd"] = fa_fwd(-1)
@@ -204,25 +211,25 @@ def run(time_cap: float = 240.0):
                 except Exception as e:  # noqa: BLE001
                     out[f"{tag}/flex"] = f"ERR {type(e).__name__}: {str(e)[:120]}"
             if H == 12:
-                for cfg in ((64, 64, 4, 2), (64, 64, 8, 3), (128, 64, 8, 2), (128, 64, 4, 2)):
-                    cases[f"fused_full_{'x'.join(map(str, cfg))}"] = ("cfg", cfg, fused(False))
-                    cases[f"fused_slide_{'x'.join(map(str, cfg))}"] = ("cfg", cfg, fused(True))
+                for cfg in (((64, 64, 8, 2), (64, 64, 8, 2)), ((64, 64, 4, 2), (64, 64, 4, 2)),
+                            ((32, 64, 8, 2), (32, 64, 8, 2)), ((32, 32, 4, 2), (32, 32, 4, 2)),
+                            ((128, 64, 8, 2), (32, 64, 8, 2)), ((64, 64, 8, 3), (32, 64, 8, 3))):
+                    nm = "_".join("x".join(map(str, t)) for t in cfg)
+                    cases[f"fused_full_{nm}"] = ("cfg", cfg, fused(False))
+                    cases[f"fused_slide_{nm}"] = ("cfg", cfg, fused(True))
             for name, fn in cases.items():
                 if time.perf_counter() - t_start > time_cap:
                     break
-                saved = (IAF.InklingAttnFused.BM, IAF.InklingAttnFused.BN, IAF.InklingAttnFused.NUM_WARPS,
-                         IAF.InklingAttnFused.NUM_STAGES)
+                saved = (IAF.InklingAttnFused.FWD_TILE, IAF.InklingAttnFused.BWD_TILE)
                 try:
                     if isinstance(fn, tuple):
-                        (IAF.InklingAttnFused.BM, IAF.InklingAttnFused.BN, IAF.InklingAttnFused.NUM_WARPS,
-                         IAF.InklingAttnFused.NUM_STAGES) = fn[1]
+                        IAF.InklingAttnFused.FWD_TILE, IAF.InklingAttnFused.BWD_TILE = fn[1]
                         fn = fn[2]
                     out[f"{tag}/{name}"] = _time(fn)
                 except Exception as e:  # noqa: BLE001
                     out[f"{tag}/{name}"] = f"ERR {type(e).__name__}: {str(e)[:120]}"
                 finally:
-                    (IAF.InklingAttnFused.BM, IAF.InklingAttnFused.BN, IAF.InklingAttnFused.NUM_WARPS,
-                     IAF.InklingAttnFused.NUM_STAGES) = saved
+                    IAF.InklingAttnFused.FWD_TILE, IAF.InklingAttnFused.BWD_TILE = saved
             print("[bench] " + json.dumps({k2: v2 for k2, v2 in out.items() if k2.startswith(tag)}), flush=True)
             del q, k, v, rs, rp, sk, do
             torch.cuda.empty_cache()

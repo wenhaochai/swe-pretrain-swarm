@@ -13,7 +13,7 @@ def run(fn, sig, const, nw, ns):
     return k
 dt = sys.argv[1] if len(sys.argv) > 1 else "bf16"
 for sl in (True, False):
-  for (BM, BN, nw, ns) in [(64, 64, 4, 2), (64, 64, 8, 2), (128, 64, 8, 2)]:
+  for (BM, BN, nw, ns) in [(64, 64, 8, 2), (32, 64, 8, 2), (32, 64, 4, 2), (32, 32, 4, 2)]:
     common = dict(GQA=3, HD=64, DR=16, REL=1024, WINDOW=1024, IS_SLIDING=sl, BM=BM, BN=BN,
                   LAGW=triton.next_power_of_2(BM + BN))
     names = F._fwd_kernel.arg_names
