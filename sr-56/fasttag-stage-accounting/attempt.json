@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; read-only historical stage accounting",
+  "notes": "Builds-on: sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159; sr-56/fasttag-stage-replay@59c300c7; sr-56/fasttag-judged-comparison@5f47fe15. #ef81433. Reconstruct parent exposure from reported stages, separate from collector metrics. Frozen candidate unchanged."
+}

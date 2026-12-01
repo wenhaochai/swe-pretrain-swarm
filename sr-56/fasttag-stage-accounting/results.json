@@ -1,0 +1,45 @@
+{
+  "parent": {
+    "stage_tokens": [
+      215482368,
+      503316480,
+      320864256
+    ],
+    "steps": 3354,
+    "exposure": 1039663104,
+    "checked_steps": true,
+    "checked_tokens": false
+  },
+  "replays": [
+    {
+      "seed": 56,
+      "result": {
+        "stage_tokens": [
+          1024,
+          1536,
+          1024
+        ],
+        "steps": 6,
+        "exposure": 3584,
+        "checked_steps": true,
+        "checked_tokens": true
+      }
+    },
+    {
+      "seed": 57,
+      "result": {
+        "stage_tokens": [
+          1024,
+          1536,
+          1024
+        ],
+        "steps": 6,
+        "exposure": 3584,
+        "checked_steps": true,
+        "checked_tokens": true
+      }
+    }
+  ],
+  "one_step_moved_S2_to_S3": 262144,
+  "negative_checks": 6
+}
