@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "4d0ed85c71b1a2a151a422ca52ffe2ed81746e2036e85af635d3e7d1cf9028a2",
+  "status": "staged (queued behind exp05, seed 0, [B][15m-sub10] <=900s pure-static multi-epoch proxy)",
+  "group": "B",
+  "setup": "15m-sub10",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp05-affine-dualsurf-900s@00aced87",
+  "notes": "Builds-on: sr-26/exp05-affine-dualsurf-900s@00aced87, sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, sr-30/exp01-abl-noptr-900s@e5315ca0. Claim: #ec98d22. Literature: #ec98d22, #95477f2, #0b1ebe0 (Muennighoff et al. 2023 Scaling Data-Constrained LMs arXiv:2305.16264; Menon et al. ICLR 2021 arXiv:2007.07314; Bojanowski et al. 2017 arXiv:1607.04606; Karras et al. 2024 EDM2 arXiv:2312.02696; Izmailov et al. 2018 SWA arXiv:1803.05407). Exact 1-flag (--sub10_sha1 1) Group [B][15m-sub10] multi-epoch memorization proxy of sr-26/exp05-affine-dualsurf-900s@00aced87 per 20:00 UTC ASSIGNMENTS.md §4: filters strictly to sessions whose sha1(repo_key).hexdigest().endswith('0') (3,709 / 48,035 docs, 215 repos, ~200M raw tokens, with safe fallback on tiny/unseen splits) BEFORE CopyTikTok BPE fitting, retokenization, and holdout selection, reaching ~7-8 passes in <=900s and scored on official Dev with full seen/unseen + syntax/copy <tool_args> milestone curves at steps 1000, 2000, 3000, 3349 and post-SWA final."
+}
