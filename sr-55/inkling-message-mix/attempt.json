@@ -526,6 +526,63 @@
           "checkpoint": 2.156424480788988
         }
       }
-    ]
+    ],
+    "graph_retention": {
+      "scope": "Synthetic D64/V256/N256, two packed documents, all 12 physical layers and three core passes. Weak-reference saved-tensor hooks; sum live distinct storage at end of forward except parameters, buffers, input IDs and cu. Excludes peak/recompute workspace. Time measured separately without hooks; 4 forward/backward calls per arm.",
+      "result": {
+        "loss": 5.9902472496032715,
+        "grads_exact": 337,
+        "rows": [
+          {
+            "core": false,
+            "message": false,
+            "saved_bytes": 130392044,
+            "times": [
+              0.5031871840001259,
+              0.48754233599902363,
+              0.5830547119985567,
+              0.49423080000087793
+            ],
+            "median_ms": 498.7089920005019
+          },
+          {
+            "core": false,
+            "message": true,
+            "saved_bytes": 129820652,
+            "times": [
+              0.5255748079998739,
+              0.48484071600069,
+              0.4904568839992862,
+              0.5008962869997049
+            ],
+            "median_ms": 495.67658549949556
+          },
+          {
+            "core": true,
+            "message": false,
+            "saved_bytes": 28960748,
+            "times": [
+              0.7439411979994475,
+              0.7144981450001069,
+              0.7426664750000782,
+              0.8288964280000073
+            ],
+            "median_ms": 743.3038364997628
+          },
+          {
+            "core": true,
+            "message": true,
+            "saved_bytes": 28389356,
+            "times": [
+              0.7246184659998107,
+              0.7258291880007164,
+              0.7360240730013174,
+              0.7328272209997522
+            ],
+            "median_ms": 729.3282045002343
+          }
+        ]
+      }
+    }
   }
 }
