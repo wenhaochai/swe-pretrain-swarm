@@ -267,6 +267,76 @@
         "rss_delta_mib": 595.25390625,
         "sha256": "cb6a15af3250703aa6e81444afd9f4b270e4d382d97ec94dfeedabf18c66e841"
       }
-    ]
+    ],
+    "scorer_transfer": {
+      "scope": "Reduced CPU scorer, random weights and synthetic inputs; 12 physical layers, 3 core passes. No dev or H100 data.",
+      "test": "scorer_check.py; all logits, suffix/prefix, isolated document and interleaved replay exact. Zeroing messages changes logits (nonvacuous). Two fresh processes with 3 ABBA cycles each.",
+      "runs": [
+        {
+          "shape": [
+            1,
+            513,
+            512
+          ],
+          "prefix": 257,
+          "second_doc_start": 248,
+          "max_zero_message_delta": 5.171875,
+          "seconds": {
+            "reference": [
+              0.33886951000022236,
+              0.3544349310004691,
+              0.3710075470007723,
+              0.34928781100006745,
+              0.357587563999914,
+              0.35218449200056057
+            ],
+            "tiled": [
+              0.3485865239999839,
+              0.3465728149994902,
+              0.354386940999575,
+              0.3557540940000763,
+              0.359753685999749,
+              0.3669269929996517
+            ]
+          },
+          "median_ms": {
+            "reference": 353.3097115005148,
+            "tiled": 355.07051749982566
+          }
+        },
+        {
+          "shape": [
+            1,
+            513,
+            512
+          ],
+          "prefix": 257,
+          "second_doc_start": 248,
+          "max_zero_message_delta": 5.171875,
+          "seconds": {
+            "reference": [
+              0.33927015100016433,
+              0.3591358029998446,
+              0.35882463500001904,
+              0.3672587579994797,
+              0.3568154240001604,
+              0.3574945520003894
+            ],
+            "tiled": [
+              0.3575415459999931,
+              0.3628190219997123,
+              0.3567636230000062,
+              0.3656533590001345,
+              0.3669528790005643,
+              0.3648700759995336
+            ]
+          },
+          "median_ms": {
+            "reference": 358.1595935002042,
+            "tiled": 363.84454899962293
+          }
+        }
+      ]
+    }
   }
 }
