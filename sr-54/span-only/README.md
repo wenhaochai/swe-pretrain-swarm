@@ -10,3 +10,5 @@ Credit `sr-56/span-role-tagger@7614aa51` for locating the half-open byte span en
 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=2 python3 -I bench.py ../source-decode/recipe
 python3 -I equal_steps.py ../source-decode/recipe /tmp/new-span-ab
 ```
+
+**Decision: do not promote this change alone.** All 10,000 boundary cases and all 14,865,522 token/category pairs plus metadata matched. Four-worker pass 1 + merge seconds (parent/candidate): 14.71/9.41, 9.52/9.42, 12.21/13.40, 12.54/13.86. Medians 12.375/11.411 s, but only 2/4 wins and 0.961× median paired speed ratio. Two independent scratch trainers matched tokenizer bytes, all 16 logged losses (last CE 6.4848), and all 62 final tensors. No official timing or dev BPB. This isolated test does not evaluate the full sr-56 tagger.

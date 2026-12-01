@@ -1,0 +1,10 @@
+{
+  "parent": "sr-54/source-decode@e02908f",
+  "method_credit": "sr-56/span-role-tagger@7614aa51",
+  "issue": "ae6e9c9",
+  "candidate_archive_sha256": "c87c580f40f938d25c5f2ee9ae8a554f9f43f0559f731b8810e15988f9b8f60b",
+  "status": "CPU comparison complete; not submitted",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Exact 10,000 boundary cases, 14,865,522 real token/category pairs, metadata, tokenizer bytes, 16 logged losses and 62 saved tensors. Full worker phase arm medians 12.375 -> 11.411 s, 2/4 wins, median paired ratio 0.961. No consistent pipeline benefit; no change to staged run."
+}
