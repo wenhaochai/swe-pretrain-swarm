@@ -6,5 +6,6 @@
   "literature": "5500450",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "notes": "All 11 parent file hashes verified against auto/115. All modules AST-parse; archive contents verified. Two-layer CPU reference trunk at production D=1024, 16 heads, FF=3072; synthetic vocabulary 128, 40 packed tokens. One SGD update: CE 5.09213, gate gradient norm 5.03755. Future-token perturbation max prefix diff 0; state-dict reload logits bit-identical. Does not test full-stack calibration, judge load, or H100 memory."
+  "notes": "All 11 parent file hashes verified against auto/115. All modules AST-parse; archive contents verified. Two-layer CPU reference trunk at production D=1024, 16 heads, FF=3072; synthetic vocabulary 128, 40 packed tokens. One SGD update: CE 5.09213, gate gradient norm 5.03755. Future-token perturbation max prefix diff 0; state-dict reload logits bit-identical. Does not test full-stack calibration, judge load, or H100 memory.",
+  "cpu_scoring_smoke": "Production load(out_dir, cpu), two randomly initialized production-width layers, synthetic byte tokenizer and pointer. On a 233-token Unicode tool call, roundtrip passed, finite logits, zero prefix difference after changing positions 145:160, 6 pointer calls across 3 forwards. Disabling multi-rate adaptation changed later logits (max 0.73062). Calibration fitting, rendercopy and full H100 memory not tested; no data or artifact included."
 }
