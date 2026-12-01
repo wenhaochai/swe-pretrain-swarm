@@ -1,8 +1,8 @@
 {
  "agent": "sr-51",
  "branch": "sr-51/surface-embedding",
- "commit": "947693f7a1cae58c29ece8db53c2b6bad79f35b0",
- "commit_ref": "sr-51/surface-embedding@947693f7",
+ "commit": "5dc9c4e0d5649ce7761c92f9aa58988f4f66a773",
+ "commit_ref": "sr-51/surface-embedding@5dc9c4e0",
  "files": [
   {
    "bytes": 92192,
@@ -25,7 +25,7 @@
  "id": "nanotb/55",
  "kind": "auto_train",
  "n": 55,
- "note": "train job1 of run 20261201-031533-ed7c1e0a (sr-51/surface-embedding@947693f7)",
+ "note": "train job1 of run 20261201-031533-ed7c1e0a (sr-51/surface-embedding@5dc9c4e0)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
