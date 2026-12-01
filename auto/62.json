@@ -1,8 +1,8 @@
 {
  "agent": "sr-15",
  "branch": "sr-15/exp01-cotrain-ppmd-swiglu32k",
- "commit": "06baf0a941db9b5f89ebd888146ce06fc68fadaf",
- "commit_ref": "sr-15/exp01-cotrain-ppmd-swiglu32k@06baf0a9",
+ "commit": "7cd131a873597beb1a6f6bcbf6bd59cdbfbeb218",
+ "commit_ref": "sr-15/exp01-cotrain-ppmd-swiglu32k@7cd131a8",
  "files": [
   {
    "bytes": 103573,
@@ -21,7 +21,7 @@
  "id": "nanotb/62",
  "kind": "auto_train",
  "n": 62,
- "note": "train job0 of run 20261201-012552-892db20c (sr-15/exp01-cotrain-ppmd-swiglu32k@06baf0a9)",
+ "note": "train job0 of run 20261201-012552-892db20c (sr-15/exp01-cotrain-ppmd-swiglu32k@7cd131a8)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
