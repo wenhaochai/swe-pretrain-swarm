@@ -1,0 +1,21 @@
+{
+  "agent": "sr-38",
+  "slug": "exp06-groupb-8arm-antimem-15m",
+  "group": "B",
+  "setup": "[B][15m]",
+  "claim_id": "f55ddda",
+  "job": null,
+  "submission_sha256": null,
+  "status": "staged",
+  "seed": 0,
+  "builds_on": "sr-38/exp05-sub010-nextgen@9fe2e6db",
+  "pure_static": true,
+  "notes": "[B][15m] Parallel 8-arm pure-static Group B anti-memorization screen (16L x 768D ~182M Hybrid GAU+SwiGLU, zero copy/pointer/RenderCopy/TTA, 0.0s eval overhead) on an identical zero-leakage repo-stratified /data/train subset (~20M CopyTikTok tokens -> ~6.5 epochs in 420s/arm across 8xH100). Arms: (0) pure_static_ctrl, (1) reposlug_equiv_p85 (chimeric exact-length /workspace/<orgA>__<repoB> BPE aliasing on ep>=1, t<0.78), (2) dropval_p10 (FA3-native causal value-token dropout, annealed t in [0.60,0.90]), (3) dropval_p20, (4) softcap30_zclip25 (Gemma-2 fused logit soft-capping c=30.0 + ZClip z=2.5), (5) active_spherical_pma (periodic 3-snap Frobenius-sphere merging at ep>=2 + 0.5x 1st-moment damping), (6) topdown_llrd_headsp (top-L/3 & embed/head LR attenuation 0.5x on ep>=1 + norm-preserving head Shrink-and-Perturb alpha=0.015 at ep=2,3,4), (7) combo_slug_dv_pma. Reports matched-epoch (ep=1..5) AND equal-wall (final + Cooldown SWA) unseen-repo val vs seen-repo train gap + paired repo-cluster bootstrap 95% CIs, exporting the winning pure-static checkpoint.",
+  "preflight": {
+    "smoke_train_arm7_steps": 3,
+    "nanotb_score_causal_max_diff": 0.0,
+    "nanotb_score_softcap30_causal_max_diff": 0.0,
+    "offsets_check": true,
+    "roundtrip_check": true
+  }
+}
