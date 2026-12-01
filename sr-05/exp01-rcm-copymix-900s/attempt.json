@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "9f9e48c2fc02bd12bc85eb1f7968c4bdcef3884131790eb11822531fda6e7a7e",
+  "dev_bpb": null,
+  "notes": "Stage-1 (<=900s bucket) RCMHybrid (211M params, 4L Enc + 6L Recurrent Core 12->18 effective layers + 2L U-Net Dec) + runtime PAT_TRUE_ISO CopyTikTok (32K) + 6-slot CopyMixHead (4 causal suffix/edit-tolerant window pointers + 2 corpus tool_args 3/2-gram slots) + BosAlign 8K->16K->32K progressive context + in-budget unseen-repo holdout EMA & Top-Decoder Nonlinear Causal TTA. Cites literature issue #c7b939c (Jelinek & Mercer 1980; Katz 1987; Manber & Myers 1993; Ma, Tromp & Li 2002; Ronneberger et al. 2015; Gong et al. 2019; Krause et al. 2018; Jordan et al. 2024 [offline recall, unverified]). Closest existing branch: sr-45/rendercopy@28a4287d; new: joint neural+6-slot pointer/corpus training, progressive 12->18L recurrent core with U-Net skips, and zero-KV-staleness top-decoder causal TTA."
+}
