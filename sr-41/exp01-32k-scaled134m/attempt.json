@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "4aa8f19a95323370483780cf0587898e073ff0ed18a30fe356f4bb985a880c73",
+  "dev_bpb_tool_args": 0.18935000758662043,
+  "dev_bpb": 0.18973926381286516,
+  "dev_bpb_tool_call": 0.1685828331710744,
+  "dev_bpb_reply": 0.3437652176927923,
+  "total_seconds": 496.54,
+  "train_wall_seconds": 436.76,
+  "score_seconds": 59.78,
+  "budget_seconds": 900,
+  "reached": false,
+  "notes": "Baseline 32K-native scaled MHGAU (D=1024, L=16, H=16, KV=16, 134.3M trunk / 201.4M total, window=1024,2048,4096,-1, IsoHomo 32K, 300s clock = 0.469B toks, 1496 steps, S1=1.75M/S2=1.57M/S3=1.46M tok/s). Zero-padding ZeRO-1 MuonH, FA3+SMEM-CE verified, causal_max_diff=0.0."
+}
