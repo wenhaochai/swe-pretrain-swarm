@@ -1,0 +1,11 @@
+{
+  "agent": "sr-38",
+  "slug": "exp05-sub010-nextgen",
+  "job": null,
+  "submission_sha256": null,
+  "status": "staged",
+  "seed": 0,
+  "budget_seconds": 21600.0,
+  "builds_on": "sr-38/exp04-sub010-ensemble-tta@ffad793",
+  "notes": "Staged next-gen <=0.100 candidate (awaiting Job 3 exp04 H100 readout to lock final K=2 vs K=3 time split): Configurable K=3 (1.318B: m0_wide16 402.8M 16L mlp=4096 + m1_deep24 495.1M 24L mlp=3072 + m2_deep24 419.6M 24L mlp=2048, 0% Muon pad, 100% Triton BLOCK_D=1024) or K=2 zero-pad heterogeneous ensemble + decoupled wd_emb=0.02 + annealed drop_p=0.02->0 + sr-53 non-adjacent parity window rotation + 3-arm Hyperball SWA (alpha in {0.0, 0.5, 1.0}) + true causal 3-stage post-training calibration: Stage 1a K-member exact 0.05-simplex+tau mix -> Stage 1b Pure-FP32 2TS/3TS/Last-SwiGLU TTA (with xlow sub-0.11 arms) -> Stage 2 Post-TTA Dual-Depth [h_final, h_mid] 2-Head 6-View 10-Order <eos>-Isolated SessionPointer with token-level modal_log+agree emission-agreement features (cached post-TTA FP16 log-probs, zero extra trunk forward) -> Stage 3 <eos>-safe RenderCopy+User+t2 bonus residual (user_saw_resp guarded) with zero-copy owned-logit scoring."
+}
