@@ -1,0 +1,171 @@
+{
+  "rank": 0,
+  "training": [
+    {
+      "seed": 56,
+      "steps": [
+        {
+          "step": 1,
+          "naive_head_diff": 11220,
+          "naive_param_tensors": 1,
+          "naive_optimizer_equal": false
+        },
+        {
+          "step": 2,
+          "naive_head_diff": 10672,
+          "naive_param_tensors": 1,
+          "naive_optimizer_equal": false
+        },
+        {
+          "step": 3,
+          "naive_head_diff": 10786,
+          "naive_param_tensors": 158,
+          "naive_optimizer_equal": false
+        },
+        {
+          "step": 4,
+          "naive_head_diff": 16114,
+          "naive_param_tensors": 158,
+          "naive_optimizer_equal": false
+        },
+        {
+          "step": 5,
+          "naive_head_diff": 16219,
+          "naive_param_tensors": 158,
+          "naive_optimizer_equal": false
+        },
+        {
+          "step": 6,
+          "naive_head_diff": 16335,
+          "naive_param_tensors": 158,
+          "naive_optimizer_equal": false
+        }
+      ]
+    },
+    {
+      "seed": 57,
+      "steps": [
+        {
+          "step": 1,
+          "naive_head_diff": 10824,
+          "naive_param_tensors": 1,
+          "naive_optimizer_equal": false
+        },
+        {
+          "step": 2,
+          "naive_head_diff": 11048,
+          "naive_param_tensors": 1,
+          "naive_optimizer_equal": false
+        },
+        {
+          "step": 3,
+          "naive_head_diff": 11102,
+          "naive_param_tensors": 158,
+          "naive_optimizer_equal": false
+        },
+        {
+          "step": 4,
+          "naive_head_diff": 16251,
+          "naive_param_tensors": 158,
+          "naive_optimizer_equal": false
+        },
+        {
+          "step": 5,
+          "naive_head_diff": 16285,
+          "naive_param_tensors": 158,
+          "naive_optimizer_equal": false
+        },
+        {
+          "step": 6,
+          "naive_head_diff": 16340,
+          "naive_param_tensors": 158,
+          "naive_optimizer_equal": false
+        }
+      ]
+    }
+  ],
+  "timing": [
+    {
+      "shape": [
+        4096,
+        128
+      ],
+      "pairs": [
+        [
+          0.0023359970000456087,
+          0.0018323159965802915
+        ],
+        [
+          0.001738745006150566,
+          0.07891444000415504
+        ],
+        [
+          0.0025695919975987636,
+          0.0030204240028979257
+        ],
+        [
+          0.0019324329987284727,
+          0.0025094279990298674
+        ],
+        [
+          0.0042343340028310195,
+          0.0019363019964657724
+        ],
+        [
+          0.005199525003263261,
+          0.0021064649990876205
+        ],
+        [
+          0.004357751997304149,
+          0.08019423599762376
+        ],
+        [
+          0.001392536003550049,
+          0.006606843002373353
+        ]
+      ],
+      "ratio": 0.8104039750992967
+    },
+    {
+      "shape": [
+        32768,
+        128
+      ],
+      "pairs": [
+        [
+          0.0970067590023973,
+          0.39781057499931194
+        ],
+        [
+          0.22109611899941228,
+          0.406383884997922
+        ],
+        [
+          0.18777333199977875,
+          0.29639019499882124
+        ],
+        [
+          0.10836876199755352,
+          0.18660536900279112
+        ],
+        [
+          0.1943119409988867,
+          0.20150679699872853
+        ],
+        [
+          0.20171454500086838,
+          0.20779629200114869
+        ],
+        [
+          0.18653735899715684,
+          0.19165897999482695
+        ],
+        [
+          0.11459165099950042,
+          0.21901940099633066
+        ]
+      ],
+      "ratio": 0.6071359327285843
+    }
+  ]
+}
