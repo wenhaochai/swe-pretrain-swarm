@@ -15,7 +15,7 @@ CAPS = (256, 1024, 4096, 32768)
 LABELS = ('inactive', 'no_candidate', 'miss', 'hit_first_six', 'hit_last_six')
 
 
-def classify(ids, mask, tok, cap):
+def classify(ids, mask, tok, cap, retriever=old):
     state = np.full(len(ids), -1, dtype=np.int8)
     pruned = 0
     keys = tok.special_tokens
@@ -30,7 +30,7 @@ def classify(ids, mask, tok, cap):
         opened = np.maximum.accumulate(np.where(x == keys['<tool_call>'], pos, 0))
         closed = np.maximum.accumulate(np.where(np.isin(x, [keys['</tool_call>'], keys['<|eot_id|>'], tok.eos_id]), pos, 0))
         state[j] = opened[q] > closed[q]
-        p, c, f = old.candidates(x, tok)
+        p, c, f = retriever.candidates(x, tok)
         target = p+lo+1-int(pre)
         sel = np.isin(target, j)
         t = target[sel]

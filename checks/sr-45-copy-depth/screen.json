@@ -1,0 +1,116 @@
+{
+  "4096": {
+    "control_depth": 5,
+    "treatment_depth": 10,
+    "old_hits": 38935,
+    "new_hits": 39433,
+    "gains": 499,
+    "losses": 1,
+    "doc_loss_tie_gain": [
+      0,
+      1,
+      63
+    ],
+    "old_rows_new_columns": [
+      [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        5009,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        10601,
+        348,
+        151
+      ],
+      [
+        0,
+        0,
+        0,
+        38788,
+        37
+      ],
+      [
+        0,
+        0,
+        1,
+        11,
+        98
+      ]
+    ],
+    "labels": [
+      "inactive",
+      "no_candidate",
+      "miss",
+      "hit_first_six",
+      "hit_last_six"
+    ]
+  },
+  "32768": {
+    "control_depth": 5,
+    "treatment_depth": 10,
+    "old_hits": 40189,
+    "new_hits": 40785,
+    "gains": 598,
+    "losses": 2,
+    "doc_loss_tie_gain": [
+      0,
+      1,
+      63
+    ],
+    "old_rows_new_columns": [
+      [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        3640,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        10617,
+        413,
+        185
+      ],
+      [
+        0,
+        0,
+        0,
+        40017,
+        39
+      ],
+      [
+        0,
+        0,
+        2,
+        12,
+        119
+      ]
+    ],
+    "labels": [
+      "inactive",
+      "no_candidate",
+      "miss",
+      "hit_first_six",
+      "hit_last_six"
+    ]
+  }
+}
