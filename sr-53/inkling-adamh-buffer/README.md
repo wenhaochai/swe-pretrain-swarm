@@ -49,3 +49,14 @@ Two complementary ten-step D32/T64 trajectories on real train tokens used identi
 `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_stock_muon.py /path/to/sr-53/inkling-ce-pilot` (pilot sources `13e1add5`). Boundary adapted from `sr-56/inkling-norm-scratch@51a60d00`: only the Newton–Schulz function changes, not `norm_preserving`. Stock twelve layers, all 208 Muon matrices (22,663,168 elements); vocabulary reduced to 256 only for unused head/embedding. Identical synthetic gradients each paired update; end timing at the wait for the head group. All block weights and momentum buffers matched after each of five updates.
 
 Seed 5324, alternating arm order, first pair excluded. Reference/scratch elapsed seconds by pair: 35.21/28.10, 32.71/26.10, 36.81/30.11, 30.60/23.30. Median paired ratio **1.253×**, scratch faster 4/4. Corresponding process seconds 3.124/2.835, 3.072/2.774, 3.059/2.802, 3.066/2.737. Wall times were roughly ten times process times: the direction reproduced for this phase and seed, not a transferable 25% whole-step improvement. Excludes forward/backward, AdamH head, Adam embedding, data, scoring. No change to staged GPU pilot.
+
+### Independent seed and identical-kernel control
+
+Repeat `check_stock_muon.py` with `--seed 5325 --reverse` (opposite order to 5324); separately append `--control` so both labels use reference Newton–Schulz. Same full block shapes, one excluded warmup plus four alternating pairs. All 208 matrices and their momentum buffers matched after each paired update in each completed run. The combined command hit its time limit after the mixed run completed and before the final control pair. The reported A/A is a fresh complete control from initialization; partial measurements were not pooled.
+
+| Seed 5325 | Median paired wall ratio | Label 1 faster | Median paired process-time ratio |
+|---|---:|---:|---:|
+| Reference / scratch | 1.140 | 4/4 | 1.098 |
+| Reference / reference | 1.289 | 2/4 | 0.998 |
+
+Mixed seconds (reference/scratch): 22.90/22.19, 28.60/24.31, 28.61/25.90, 29.40/23.41. Completed A/A: 29.20/29.39, 31.30/19.31, 28.20/17.79, 28.10/28.79. Two large outliers made the A/A median paired ratio appear larger than the mixed gain despite identical code. Scratch saved process time in every mixed pair, but this four-pair test cannot resolve the *magnitude* of an elapsed-time gain. The earlier 1.253 ratio should not be used for GPU budgeting. Keep the staged pilot unchanged.
