@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "b59793cbed5ee3eae84704594e0395a088722638e7503bc462318f6f677156f2",
+  "status": "submitted",
+  "job": 2,
+  "budget_seconds": 21600,
+  "notes": "Job 2 (6h long run, target_train_wall=20500s): Zero-Pad K=2 897.88M heterogeneous Hybrid Copy-GAU+SwiGLU ensemble (m0_wide403: 402.77M 16L/1024D/4096M rope=1e6 win=1024,2048,4096,-1 seed=0 frac=0.47; m1_deep495: 495.11M 24L/1024D/3072M rope=5e5 win=512,2048,8192,-1 seed=1337 frac=0.53) targeting ~9.0B + ~7.6B tokens (~4.0x Muennighoff sweet spot). Fixes all 5 exp02 regressions: ISO_HOMO_COPY_BPE_PAT 48MB/2800 docs, stage3_batch_mult=1, disjoint unseen-repo OOS SessionPointerV2 (128 docs, wd=0.025) + TTT-refit, pure-FP32 c256/c512 PR-TTT (3ts_tilt_both + head-only low/xlow arms), resid_drop=0.03 + head_drop=0.03 + wd_emb=0.04, unprojected SWA-alpha sweep, K=2 log-prob temperature+weight calibration, and RenderCopy with zero-init signed nearest-rival suffix margin (sr-45 #87fe7bd)."
+}
