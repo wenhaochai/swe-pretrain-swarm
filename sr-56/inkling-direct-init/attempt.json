@@ -1,0 +1,9 @@
+{
+  "claim": "2f0701e",
+  "builds_on": "sr-56/inkling-warm-snapshot@10a485d0; owner Inkling2Mini",
+  "status": "CPU tested; not submitted",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Two-seed same-state/same-loss initialization; repeated stock CPU init_weights 1.305x/1.332x; see RSS results. No cold-start speed, GPU training or BPB claim."
+}
