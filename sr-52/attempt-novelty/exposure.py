@@ -47,13 +47,16 @@ def run(data, divisor, seed):
             if arm=='constant' and (~is_prim).any(): w[~is_prim] = np.mean(w[~is_prim])
             return w,s
         with patch.object(train,'secondary_weights',calc):
-            plans[arm],_,_ = train.compute_selection_plan(**opts, **({} if arm=='baseline' else dict(toks=toks,cats=cats)))
+            plans[arm],repo_ids,_ = train.compute_selection_plan(**opts, **({} if arm=='baseline' else dict(toks=toks,cats=cats)))
     sec = captured['secondary']; eff = np.minimum(lens,opts['T']); print('repos docs secondary',len(set(r)),len(keep),sum(sec))
     for arm,p in plans.items():
         mass = p*eff
         print(arm,'expected_mass', mass.sum(),'secondary_share', mass[sec].sum()/mass.sum(), 'resolved_share', mass[res==1].sum()/mass.sum())
     for a,b in [('actual','baseline'),('actual','constant'),('actual','exact')]:
         print(a,b,'redistributed_mass_fraction', (eff*np.abs(plans[a]-plans[b])).sum()/(2*np.dot(eff,plans[a])))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from coupling import audit
+    audit(plans,repo_ids,eff)
     # Recover fractions from the linear secondary-weight formula.
     err = (captured['actual']-captured['exact'])[sec]/(.5*(1.-opts['dup_rel']))
     print('sketch_abs_err_mean_p95_max',np.abs(err).mean(),*np.quantile(np.abs(err),[.95,1.]))
