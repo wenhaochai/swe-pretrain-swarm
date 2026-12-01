@@ -5,5 +5,7 @@
   "budget_seconds": null,
   "reached": false,
   "status": "prepared-not-submitted",
+  "control": {"result": "auto/109.json", "commit": "73dee159", "seed": 0, "train_target_seconds": 784, "steps": 3354, "dev_bpb_tool_args": 0.15159300289578084, "total_seconds": 876.0636010149028},
+  "smoke_validation": "No dedicated fit or validation documents in the 16-document CPU smoke (n_ptr_fit=0, n_val_eval=0). The pointer fit used the train fallback pool, and its evaluation reused that pool; the smoke BPB delta is not held-out evidence. Check both counts in the full run before interpreting pointer metrics.",
   "notes": "Literature #c6042bf, #8571c86, DIGEST_01 \u00a70 and \u00a71.11. Matched one-component test against sr-30 at 0.151593 / 876.064s, same seed 0 and 784s target train wall. Folding occurs only at checkpoint export, after EMA comparison and pointer fit. Train-only 3-step reduced CPU smoke, pointer fitting, folded reload, finite logits, roundtrip, prefix invariance passed. No full-size GPU preflight."
 }
