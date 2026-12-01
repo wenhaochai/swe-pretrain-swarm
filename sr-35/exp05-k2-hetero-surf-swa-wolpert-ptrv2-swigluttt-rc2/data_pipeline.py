@@ -1219,10 +1219,16 @@ class GoldenEpochResampler:
         for rid in sorted(by_repo.keys()):
             grp = by_repo[rid]
             grp.sort(key=lambda idx: (-float(p_inc[idx]), idx))
-            always_list.append(grp[0])
             u0 = float(rng.random())
-            if len(grp) > 1:
-                r_idxs = np.asarray(grp[1:], dtype=np.int64)
+            # Only force grp[0] into always_list when p_inc >= 0.999; otherwise keep all of grp in PPS
+            # so singleton / all-unresolved repos (p_inc < 1.0) are NOT oversampled at p=1.0!
+            if float(p_inc[grp[0]]) >= 0.999:
+                always_list.append(grp[0])
+                rem = grp[1:]
+            else:
+                rem = grp
+            if rem:
+                r_idxs = np.asarray(rem, dtype=np.int64)
                 ps = p_inc[r_idxs].astype(np.float64)
                 cc = np.cumsum(ps)
                 cp = np.empty_like(cc)
@@ -1264,7 +1270,7 @@ def build_eval_aligned_bins(
     sess_indices=None,
     one_win_per_sess: bool = True,
     sess_hashes: np.ndarray = None,
-    ctx_warmup: int = 8192,
+    ctx_warmup: int = 128,
     epoch: int = 0,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`)."""
@@ -1469,7 +1475,7 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
 
 
 def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` (`100%` bit-exact to `assemble_and_tag_bin`)."""
+    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` + rotated-prefix orphan-copy damping."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -1480,6 +1486,13 @@ def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: 
         if sf < L and s_idx >= 0:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+            if sf > 0:
+                # Rotated-window prefix: damp orphan copy targets (cat=7 -> 9) in first 4096 toks
+                # whose copy source may have been clipped off the left edge of the rotated window.
+                orp_end = min(L, 4096)
+                if orp_end > sf:
+                    sub = cats[pos + sf:pos + orp_end]
+                    sub[sub == 7] = 9
         elif sf < L:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
