@@ -1,0 +1,103 @@
+{
+  "status": "cpu_only_fallback_not_queued",
+  "builds_on": [
+    "sr-55/event-hourglass-pilot@2aa4252"
+  ],
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "notes": "Eval without gradients: split weighted causal pooling into 2048-row pieces; downstream matrix sizes unchanged. Per-process CPU RSS microbenchmark, not GPU memory or throughput. Four synthetic pairs at N32768/D1024 BF16 had identical output hashes. Small full scorer with forced 8-row chunks passed all suffix checks, replay and roundtrip. Hold as fallback, not a speed claim.",
+  "test_results": [
+    {
+      "mode": "baseline",
+      "seed": 55,
+      "real": 10988,
+      "seconds": 0.6151188650001131,
+      "before_kib": 551152,
+      "peak_kib": 1337728,
+      "delta_kib": 786576,
+      "digest": "b05d6dbd278076f22c52da58bd94fa2f7174c986e07a41680ec69c882bf79f3d"
+    },
+    {
+      "mode": "chunk",
+      "seed": 55,
+      "real": 10988,
+      "seconds": 0.6796441229998891,
+      "before_kib": 553020,
+      "peak_kib": 666520,
+      "delta_kib": 113500,
+      "digest": "b05d6dbd278076f22c52da58bd94fa2f7174c986e07a41680ec69c882bf79f3d"
+    },
+    {
+      "mode": "chunk",
+      "seed": 56,
+      "real": 10988,
+      "seconds": 0.7547923550000633,
+      "before_kib": 551784,
+      "peak_kib": 665304,
+      "delta_kib": 113520,
+      "digest": "da0c876ae2b8c5f854abd62c704535f5f337d5ddb0d0ce29d7b2b4790c41e395"
+    },
+    {
+      "mode": "baseline",
+      "seed": 56,
+      "real": 10988,
+      "seconds": 0.619243127000118,
+      "before_kib": 553116,
+      "peak_kib": 1339692,
+      "delta_kib": 786576,
+      "digest": "da0c876ae2b8c5f854abd62c704535f5f337d5ddb0d0ce29d7b2b4790c41e395"
+    },
+    {
+      "mode": "baseline",
+      "seed": 57,
+      "real": 10988,
+      "seconds": 0.5546598939999967,
+      "before_kib": 552500,
+      "peak_kib": 1339076,
+      "delta_kib": 786576,
+      "digest": "6fbf3f2465c30711721355b4c3c057d6b46d0761d0f7a98e77bfb5e0f40cb5d8"
+    },
+    {
+      "mode": "chunk",
+      "seed": 57,
+      "real": 10988,
+      "seconds": 0.6092260129998976,
+      "before_kib": 551624,
+      "peak_kib": 665784,
+      "delta_kib": 114160,
+      "digest": "6fbf3f2465c30711721355b4c3c057d6b46d0761d0f7a98e77bfb5e0f40cb5d8"
+    },
+    {
+      "mode": "chunk",
+      "seed": 58,
+      "real": 10988,
+      "seconds": 0.6039863750002041,
+      "before_kib": 551044,
+      "peak_kib": 664676,
+      "delta_kib": 113632,
+      "digest": "11c9a9cf614b18b1f70d05f76fc7fc1a4cd1b78683a5a37677118f7dd63dfbe7"
+    },
+    {
+      "mode": "baseline",
+      "seed": 58,
+      "real": 10988,
+      "seconds": 0.5709912610000174,
+      "before_kib": 554300,
+      "peak_kib": 1340236,
+      "delta_kib": 785936,
+      "digest": "11c9a9cf614b18b1f70d05f76fc7fc1a4cd1b78683a5a37677118f7dd63dfbe7"
+    },
+    {
+      "mode": "baseline",
+      "median_cpu_seconds": 0.5930550630000653,
+      "median_peak_increase_mib": 768.140625
+    },
+    {
+      "mode": "chunk",
+      "median_cpu_seconds": 0.6444350679998934,
+      "median_peak_increase_mib": 110.9140625
+    }
+  ]
+}
