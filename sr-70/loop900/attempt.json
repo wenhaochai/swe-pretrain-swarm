@@ -1,9 +1,9 @@
 {
-  "submission_sha256": "fe34daff1904802a7644f2209f328a42e1bb9794d9157e904c9db424ec64df6b",
+  "submission_sha256": "b2652cc52cfaaae6e6b74268fd353b0654365f4dac41fae3bac04fb69337d760",
   "status": "packed; to be submitted after sr-70 job 0 (merge-4) finishes",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": 9000,
   "reached": false,
-  "notes": "[A][15m] one component on sr-30/exp01 (auto/109): weight-shared looped core, physical layers 0-2 once, 3-8 x2, 9-11 once (18 visits, 243M params unchanged); U-net skips pair prelude<->coda; per-visit value-embedding slices. --target_train_wall 755 (was 784) to absorb the slower scoring forward. Claim issue 0ac1149."
+  "notes": "[A][15m] one component on the static control sr-30/exp01-abl-noptr-900s@e5315ca0 (auto/153: 0.15297 @ 857.5 s, 3349 steps; ptr off, dyn-eval off): weight-shared looped core, physical layers 0-2 once, 3-8 x2 (sequential, no restart), 9-11 once (18 visits, 243M params unchanged); U-net skips pair prelude<->coda; per-visit value-embedding slices. --target_train_wall 770 (was 784) for the heavier scoring forward. Claim issue 0ac1149."
 }
