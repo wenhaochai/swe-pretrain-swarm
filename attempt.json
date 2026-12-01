@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "357a770f729502cb4f3c0ab6f3d69ca35d795b782737a3b612fc24e4a3eff4e2",
+  "submission_sha256": "4931ff95f166daef050136be4871ea9547adf1e207f6a4b9f42b382fedc0a718",
   "dev_bpb": null,
   "status": "staged_waiting_job2",
   "budget_s": 3450,
   "test_time_adaptation": false,
-  "notes": "[C][60m] Pure-Trunk Scaled Inkling-2-D1024 (221M phys / 308M log, ZERO ptr/TTT/copy-mixer) + SM90a 0B-spill rolled-GQA num_warps=8 Triton attention (eliminated 3296B dkv register spills, TRITON_INTERPRET<=2.98e-7) + PMI SVD Init (r=64) + LR-Integral FBall WD (0.85) + annealed wd_emb=0.05->0 before SWA + Group D 2.77x PyArrow PackedBytes decode + 1.71x encode_to_numpy + 4-bit ExactCausalOrphanDamp (0.25) + Spec 8.2 preflight PASS"
+  "notes": "[C][60m] Pure-static Inkling-2 Mini (12L-D1024-24v, 222.1M phys / 310.1M log, test_time_adaptation=false, ZERO ptr/copy-mixer/TTT). Upgraded with rank-0 CPU continuous-time EDM2 PowerEMATracker (pema_015 gamma=2.84, pema_020 gamma=1.94) + _retract_to_ref_norm (sph_pema15, sph_pema20, sph_all_rec retracted to last_snap Frobenius norm incl. embed.weight, OOS-gated on unseen-repo val_res1), and --pmi_rank 128 (cap hidden//4, active-row-masked row-norm-preserving install_pmi_init). Verified via exact telescoping unit test + 2-rank Gloo DDP + official nanotb.score --gpus 0 --stateless (all checks True)."
 }
