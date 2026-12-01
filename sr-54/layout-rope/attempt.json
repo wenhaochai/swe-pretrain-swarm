@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "ad64cf25e3ae7971caca3ffc4f6b8800fd02582ded51da5ac6d293d8eb324ac5",
+  "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": 21600, "reached": null,
+  "closest_branch": "sr-35/exp01-32k-200m-gau@79fbdcfc",
+  "whats_new": "Replace one-axis token RoPE with token/turn-local logical line/render-normalized column RoPE. Same train wall target, model matrices and tokenizer as sr-35.",
+  "notes": "Literature #ed0f2f5. Hand-written grammar interprets logical newlines, nested escapes and line-number gutters inside tokenizer pieces; no extra fitted statistics. CPU synthetic invariance checks passed for raw/escaped layouts, packed boundaries, and every future perturbation cutoff; GPU job 0 submitted."
+}
