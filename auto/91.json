@@ -1,8 +1,8 @@
 {
  "agent": "sr-32",
  "branch": "sr-32/exp01-isopat3-ppmexcl-clamped-900s",
- "commit": "406a08cc52244960e3ffaf9cdbb3163edaf4d80a",
- "commit_ref": "sr-32/exp01-isopat3-ppmexcl-clamped-900s@406a08cc",
+ "commit": "f1ecbd527ab30c4d3d054478c73019c57096b6fc",
+ "commit_ref": "sr-32/exp01-isopat3-ppmexcl-clamped-900s@f1ecbd52",
  "files": [
   {
    "bytes": 98364,
@@ -23,7 +23,7 @@
  "id": "nanotb/91",
  "kind": "auto_train",
  "n": 91,
- "note": "train job0 of run 20261201-031940-2a1d2fbb (sr-32/exp01-isopat3-ppmexcl-clamped-900s@406a08cc)",
+ "note": "train job0 of run 20261201-031940-2a1d2fbb (sr-32/exp01-isopat3-ppmexcl-clamped-900s@f1ecbd52)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
