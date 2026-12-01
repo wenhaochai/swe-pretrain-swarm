@@ -1,0 +1,400 @@
+{
+  "seed": 379,
+  "cap": 4096,
+  "totals": {
+    "targets": 55044,
+    "candidate_queries": 50035,
+    "changed": 550
+  },
+  "affected_docs": 64,
+  "transitions": {
+    "4->3": 550
+  },
+  "synthetic_changed": 11,
+  "docs": [
+    {
+      "source_id": 11960,
+      "targets": 1222,
+      "candidate_queries": 1107,
+      "changed": 4
+    },
+    {
+      "source_id": 23533,
+      "targets": 1135,
+      "candidate_queries": 1012,
+      "changed": 19
+    },
+    {
+      "source_id": 13799,
+      "targets": 851,
+      "candidate_queries": 787,
+      "changed": 9
+    },
+    {
+      "source_id": 11055,
+      "targets": 719,
+      "candidate_queries": 655,
+      "changed": 12
+    },
+    {
+      "source_id": 12429,
+      "targets": 849,
+      "candidate_queries": 739,
+      "changed": 14
+    },
+    {
+      "source_id": 7892,
+      "targets": 877,
+      "candidate_queries": 768,
+      "changed": 2
+    },
+    {
+      "source_id": 4274,
+      "targets": 525,
+      "candidate_queries": 473,
+      "changed": 5
+    },
+    {
+      "source_id": 14739,
+      "targets": 858,
+      "candidate_queries": 795,
+      "changed": 9
+    },
+    {
+      "source_id": 11161,
+      "targets": 909,
+      "candidate_queries": 809,
+      "changed": 12
+    },
+    {
+      "source_id": 9772,
+      "targets": 642,
+      "candidate_queries": 588,
+      "changed": 3
+    },
+    {
+      "source_id": 586,
+      "targets": 760,
+      "candidate_queries": 705,
+      "changed": 7
+    },
+    {
+      "source_id": 23302,
+      "targets": 1066,
+      "candidate_queries": 978,
+      "changed": 33
+    },
+    {
+      "source_id": 20027,
+      "targets": 417,
+      "candidate_queries": 367,
+      "changed": 9
+    },
+    {
+      "source_id": 25225,
+      "targets": 857,
+      "candidate_queries": 768,
+      "changed": 2
+    },
+    {
+      "source_id": 8271,
+      "targets": 916,
+      "candidate_queries": 861,
+      "changed": 20
+    },
+    {
+      "source_id": 34151,
+      "targets": 1033,
+      "candidate_queries": 909,
+      "changed": 4
+    },
+    {
+      "source_id": 36966,
+      "targets": 731,
+      "candidate_queries": 677,
+      "changed": 3
+    },
+    {
+      "source_id": 18401,
+      "targets": 406,
+      "candidate_queries": 361,
+      "changed": 4
+    },
+    {
+      "source_id": 11544,
+      "targets": 853,
+      "candidate_queries": 789,
+      "changed": 11
+    },
+    {
+      "source_id": 16123,
+      "targets": 676,
+      "candidate_queries": 609,
+      "changed": 3
+    },
+    {
+      "source_id": 3423,
+      "targets": 736,
+      "candidate_queries": 669,
+      "changed": 18
+    },
+    {
+      "source_id": 16859,
+      "targets": 721,
+      "candidate_queries": 671,
+      "changed": 3
+    },
+    {
+      "source_id": 17365,
+      "targets": 1272,
+      "candidate_queries": 1166,
+      "changed": 40
+    },
+    {
+      "source_id": 24689,
+      "targets": 965,
+      "candidate_queries": 888,
+      "changed": 3
+    },
+    {
+      "source_id": 1283,
+      "targets": 888,
+      "candidate_queries": 786,
+      "changed": 2
+    },
+    {
+      "source_id": 8734,
+      "targets": 1157,
+      "candidate_queries": 1029,
+      "changed": 3
+    },
+    {
+      "source_id": 23568,
+      "targets": 835,
+      "candidate_queries": 777,
+      "changed": 4
+    },
+    {
+      "source_id": 13609,
+      "targets": 979,
+      "candidate_queries": 867,
+      "changed": 5
+    },
+    {
+      "source_id": 17184,
+      "targets": 519,
+      "candidate_queries": 434,
+      "changed": 3
+    },
+    {
+      "source_id": 8476,
+      "targets": 617,
+      "candidate_queries": 558,
+      "changed": 2
+    },
+    {
+      "source_id": 23398,
+      "targets": 621,
+      "candidate_queries": 541,
+      "changed": 17
+    },
+    {
+      "source_id": 19358,
+      "targets": 558,
+      "candidate_queries": 504,
+      "changed": 15
+    },
+    {
+      "source_id": 13942,
+      "targets": 1020,
+      "candidate_queries": 953,
+      "changed": 6
+    },
+    {
+      "source_id": 20835,
+      "targets": 871,
+      "candidate_queries": 790,
+      "changed": 11
+    },
+    {
+      "source_id": 8723,
+      "targets": 449,
+      "candidate_queries": 397,
+      "changed": 3
+    },
+    {
+      "source_id": 16277,
+      "targets": 430,
+      "candidate_queries": 398,
+      "changed": 5
+    },
+    {
+      "source_id": 9564,
+      "targets": 880,
+      "candidate_queries": 787,
+      "changed": 9
+    },
+    {
+      "source_id": 2465,
+      "targets": 725,
+      "candidate_queries": 654,
+      "changed": 3
+    },
+    {
+      "source_id": 18178,
+      "targets": 1172,
+      "candidate_queries": 1052,
+      "changed": 4
+    },
+    {
+      "source_id": 4409,
+      "targets": 852,
+      "candidate_queries": 771,
+      "changed": 17
+    },
+    {
+      "source_id": 18677,
+      "targets": 803,
+      "candidate_queries": 751,
+      "changed": 4
+    },
+    {
+      "source_id": 10446,
+      "targets": 823,
+      "candidate_queries": 765,
+      "changed": 27
+    },
+    {
+      "source_id": 12841,
+      "targets": 839,
+      "candidate_queries": 735,
+      "changed": 4
+    },
+    {
+      "source_id": 3849,
+      "targets": 1128,
+      "candidate_queries": 1044,
+      "changed": 5
+    },
+    {
+      "source_id": 28437,
+      "targets": 1083,
+      "candidate_queries": 1007,
+      "changed": 3
+    },
+    {
+      "source_id": 4286,
+      "targets": 660,
+      "candidate_queries": 611,
+      "changed": 11
+    },
+    {
+      "source_id": 36409,
+      "targets": 1670,
+      "candidate_queries": 1552,
+      "changed": 7
+    },
+    {
+      "source_id": 13407,
+      "targets": 816,
+      "candidate_queries": 754,
+      "changed": 5
+    },
+    {
+      "source_id": 9991,
+      "targets": 642,
+      "candidate_queries": 583,
+      "changed": 14
+    },
+    {
+      "source_id": 25049,
+      "targets": 1215,
+      "candidate_queries": 1119,
+      "changed": 4
+    },
+    {
+      "source_id": 1056,
+      "targets": 901,
+      "candidate_queries": 857,
+      "changed": 3
+    },
+    {
+      "source_id": 9818,
+      "targets": 591,
+      "candidate_queries": 529,
+      "changed": 13
+    },
+    {
+      "source_id": 13642,
+      "targets": 747,
+      "candidate_queries": 672,
+      "changed": 4
+    },
+    {
+      "source_id": 4978,
+      "targets": 625,
+      "candidate_queries": 576,
+      "changed": 3
+    },
+    {
+      "source_id": 22670,
+      "targets": 1254,
+      "candidate_queries": 1168,
+      "changed": 31
+    },
+    {
+      "source_id": 29310,
+      "targets": 1135,
+      "candidate_queries": 1049,
+      "changed": 5
+    },
+    {
+      "source_id": 21927,
+      "targets": 952,
+      "candidate_queries": 859,
+      "changed": 9
+    },
+    {
+      "source_id": 17073,
+      "targets": 1108,
+      "candidate_queries": 1021,
+      "changed": 9
+    },
+    {
+      "source_id": 17590,
+      "targets": 1173,
+      "candidate_queries": 1041,
+      "changed": 3
+    },
+    {
+      "source_id": 3605,
+      "targets": 892,
+      "candidate_queries": 818,
+      "changed": 2
+    },
+    {
+      "source_id": 9596,
+      "targets": 500,
+      "candidate_queries": 446,
+      "changed": 3
+    },
+    {
+      "source_id": 6255,
+      "targets": 921,
+      "candidate_queries": 845,
+      "changed": 4
+    },
+    {
+      "source_id": 13441,
+      "targets": 791,
+      "candidate_queries": 704,
+      "changed": 17
+    },
+    {
+      "source_id": 27981,
+      "targets": 1206,
+      "candidate_queries": 1080,
+      "changed": 2
+    }
+  ]
+}

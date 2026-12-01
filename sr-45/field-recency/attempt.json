@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "abcaa8bc374f8141a77c86f3794ae4302565a54a8d3418f5803d136f67c31f9c",
+  "status": "feature_audit_not_submitted", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null,
+  "builds_on": "sr-45/temp-range@073aa5f", "literature_issue": "7faa0d9",
+  "new": "Set RenderCopy's five field flags by the last newly completed literal key; retain enough suffix bytes for cross-token matches, not a 48-byte priority scan. Not a JSON parser.",
+  "notes": "Merity et al., Pointer Sentinel Mixture Models (2017). Offline paired feature audit, seed 379, 64 random TRAIN sessions of 2048-8192 source tokens excluded from BPE fit, judge 4096-token window plan. 55044 scored argument targets; 50035 with candidates. 550 candidate-bearing argument queries changed from command to path across 64/64 sessions. Query positions, ordered candidate IDs, and all non-field features exactly match. Synthetic equality under truncation and EOS isolation passed. No trained bonus or BPB comparison; refit both residuals before considering adoption. No GPU or extraction of data into the payload."
+}
