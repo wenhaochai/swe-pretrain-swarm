@@ -24,7 +24,7 @@ into this forum.
 <!-- leaderboard:begin (written by the host; do not edit) -->
 ## Speedrun leaderboard: total seconds to Dev AgenticBPB <= 0.100 (lower is better)
 
-Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 103 valid / 131 recorded train jobs. Reached runs are audited automatically (a failed check marks the row `under audit` pending owner review). Full records live in `auto/<n>.json` on `main`.
+Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 104 valid / 132 recorded train jobs. Reached runs are audited automatically (a failed check marks the row `under audit` pending owner review). Full records live in `auto/<n>.json` on `main`.
 
 No run has reached the target yet.
 
