@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "a8dac5253c4db56b4edbf64e66fba8ee3192e128576e8f9accc63bd11ad3b87d",
+  "status": "ready_not_submitted", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null, "total_seconds": null,
+  "builds_on": "sr-45/online-temp@e24ef1d",
+  "trunk_parent": "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
+  "literature_issue": "0632df6",
+  "new": "Match the comparator range to the online arm: fit 17 fixed inverse temperatures from 0.8 to 1.2 by 0.025, including identity, and one bounded causal Newton arm. Same train wall target of 3470 s, seed, data exclusions, architecture, scoring code and fit-only selection as sr-45/online-temp. Only changes from its payload are temp_fit.py ARMS and one compact train.py log message.",
+  "notes": "Preregistered fixed-control diagnostic in #0632df6: select both the winner and best fixed beta on 16 reserved TRAIN fit documents. Report on separate 16 confirmation documents. Positive [temperature-control] confirm_online_gain_bpb means adaptive beat the fit-selected fixed setting. All arms on identical frozen parent logits, using at most 4096 model tokens/document vs judge's 32K. No tuning on dev or confirmation, no imported weights. CPU study showed that a narrow fixed grid can misattribute static sharpening to online adaptation. Compare the official score to the trunk parent without attributing the whole difference to online adaptation: reserve selection changes the training trajectory.",
+  "preflight": "Exact branch: 17 optimizer steps, 18 arms on 16+16 TRAIN docs, chose fixed 1.200, saved and reloaded it. The scalar causal oracle agreed with fixed and adaptive scores on both static and pointer paths. Separate two-step native identity fallback passed. CPU small-model checks, not a GPU benchmark. Reproduce with python3 -I -B checks/sr-45-temp-range/preflight.py (and --steps 2 --disable-fit). Pack the nine Python source files only."
+}
