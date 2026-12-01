@@ -1,0 +1,22 @@
+--- a/model.py
++++ b/model.py
+@@ -137,6 +137,7 @@
+         for body, idx in self.system_bodies.items():
+             pb[idx] = body.encode("utf-8")
+         self._header_ids = self._enc.encode(SYSTEM_HEADER, allowed_special="all")
++        self.single_text = tuple(b.decode("utf-8", errors="replace") for b in pb)
+         self.pb = pb
+         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
+         char_len = [-1] * self.vocab_size
+@@ -172,6 +173,11 @@
+         return [p + t for p, t in zip(pref, tails)]
+ 
+     def decode(self, ids) -> str:
++        if isinstance(ids, (list, tuple)):
++            if not ids:
++                return ""
++            if len(ids) == 1:
++                return self.single_text[int(ids[0])]
+         pb = self.pb
+         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
+ 
