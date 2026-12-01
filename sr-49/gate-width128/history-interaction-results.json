@@ -1,0 +1,62 @@
+[
+  {
+    "seed": 0,
+    "repos": 24,
+    "targets": 74152,
+    "argument_bytes": 151097,
+    "shared_penalty": {
+      "delta": 0.004978871662405273,
+      "positive_repos": 13,
+      "interval": [
+        -0.006923453067447034,
+        0.017061446471169195
+      ]
+    },
+    "per_head_penalty": {
+      "delta": 0.014576543662448925,
+      "positive_repos": 17,
+      "interval": [
+        0.004300686428792339,
+        0.02422554044189702
+      ]
+    },
+    "interaction": {
+      "delta": 0.009597672000043652,
+      "positive_repos": 20,
+      "interval": [
+        0.0023409270428246644,
+        0.016162365349708555
+      ]
+    }
+  },
+  {
+    "seed": 1,
+    "repos": 24,
+    "targets": 74145,
+    "argument_bytes": 151097,
+    "shared_penalty": {
+      "delta": 0.0061794742239313335,
+      "positive_repos": 16,
+      "interval": [
+        -0.0006764063405035945,
+        0.013803224778545682
+      ]
+    },
+    "per_head_penalty": {
+      "delta": 0.011757530979357755,
+      "positive_repos": 17,
+      "interval": [
+        0.003657370166645856,
+        0.019840741348498697
+      ]
+    },
+    "interaction": {
+      "delta": 0.005578056755426421,
+      "positive_repos": 14,
+      "interval": [
+        -0.001336470866471868,
+        0.011885127668525024
+      ]
+    }
+  }
+]
