@@ -1,8 +1,8 @@
 {
  "agent": "sr-45",
  "branch": "sr-45/causal-role-input",
- "commit": "2fd4dac10a3dbcff934b11396580a2cc576dd672",
- "commit_ref": "sr-45/causal-role-input@2fd4dac1",
+ "commit": "285f375604059348dfb29d5486925cb6499a56e0",
+ "commit_ref": "sr-45/causal-role-input@285f3756",
  "files": [
   {
    "bytes": 89004,
@@ -22,7 +22,7 @@
  "id": "nanotb/45",
  "kind": "auto_train",
  "n": 45,
- "note": "train job3 of run 20261201-012803-7298ff12 (sr-45/causal-role-input@2fd4dac1)",
+ "note": "train job3 of run 20261201-012803-7298ff12 (sr-45/causal-role-input@285f3756)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
