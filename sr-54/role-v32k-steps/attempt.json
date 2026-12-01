@@ -1,0 +1,56 @@
+{
+  "issue": "505d39a",
+  "parent": "sr-54/source-decode@e02908f",
+  "candidate": "sr-54/full-role-setup@721aa19",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "result": {
+    "seed": 1,
+    "vocab": 32768,
+    "docs": 160,
+    "logged_step_loss_args_nll": [
+      [
+        "1",
+        "10.8869",
+        "0.0000"
+      ],
+      [
+        "2",
+        "10.7907",
+        "10.8112"
+      ],
+      [
+        "3",
+        "10.6833",
+        "0.0000"
+      ],
+      [
+        "4",
+        "10.6781",
+        "10.6954"
+      ],
+      [
+        "5",
+        "10.6101",
+        "0.0000"
+      ],
+      [
+        "6",
+        "10.7328",
+        "0.0000"
+      ],
+      [
+        "7",
+        "10.6400",
+        "10.6746"
+      ],
+      [
+        "8",
+        "10.6900",
+        "10.7033"
+      ]
+    ],
+    "checkpoint_tensor_count": 62,
+    "tokenizer_sha256": "189378d715c17ac73b71fc89d60a1413ff430a8cf2e52babe736bf8ebd4808e2"
+  }
+}
