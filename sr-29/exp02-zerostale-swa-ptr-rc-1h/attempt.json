@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "b8eb876148a837033516397e34eda93d32299a5490e9069fadc921cb9e815c59",
+  "dev_bpb": null,
+  "status": "submitting (job 1, <=3600s target_train_wall=3340s, reserve_post=85s)",
+  "target_bucket": "3600s",
+  "builds_on": [
+    "sr-69/exp01-hybrid-1h@221e792d",
+    "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
+    "sr-51/surface-embedding@08b17b36",
+    "sr-35/exp05-k2-hetero-surf-swa-wolpert-ptrv2-swigluttt-rc2@0f0273b",
+    "sr-29/exp01-gutterskip-hybrid-pointer-32k@a67b8ef"
+  ],
+  "architecture": "Zero-Pad 16L-328M Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2560, L=16, H=16, KV=16, hd=64, rope_dim=32, 4 global 32K copy layers) + Compile-Away SurfaceEmbedding + Gutter-Collapsed CanonicalNGramBank(32K, 256) + IsoHomoCopyTikTok 32K + Pre-CUDA fork(64) setup + ShardedSplitMuonH",
+  "new": "Unifies: (1) Zero-Pad 16L D=1024 mlp=2560 Hybrid trunk with Pre-CUDA fork(64) ~15s setup and HBM-clean stage transitions, (2) Compile-away SurfaceEmbedding folded into embed.weight post-training + fixed Gutter-Collapsed CanonicalNGramBank (c0[p1_safe], c0[p2_safe]), (3) Hyperball norm-preserving Cooldown Sphere-SWA with strict unseen-holdout monotonic gate, and (4) 4-stage Wolpert OOS causal inference stack: Zero-Staleness W_down + 3TS Spherical Krause-RMS DynEval + Dual-Depth ([h_final, h_mid]) 10-Order 6-Emission Gutter-Skipping SessionPointer + <eos>-isolated UnixRenderCopy-V2 (cat -n/grep -n/git diff + user_saw_resp guard + t2 2-gram index).",
+  "notes": "Verified Stage-3 N_loc=65536 > 32768 > vocab stress test, SM90 NVRTC PTX compilation (79606B), 2-rank 3-stage DDP smoke, full-stack causal_check (max_diff=5.25e-6), and official nanotb.score --gpus 0 --stateless (roundtrip/offsets/causal/stateless=true, max_diff=0.0)."
+}
