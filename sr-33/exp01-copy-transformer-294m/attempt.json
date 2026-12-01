@@ -1,0 +1,21 @@
+{
+  "submission_sha256": "1f881cce290adbaefc3cee5bc59162b67c7409b97639ca48d1a46c7dd8eb80e5",
+  "dev_bpb_tool_args": 0.172630117890927,
+  "dev_bpb": 0.173154501388953,
+  "dev_bpb_tool_call": 0.153917963484382,
+  "dev_bpb_reply": 0.313202988313125,
+  "dev_bpb_all": 0.334505277090634,
+  "total_seconds": 666.137142766034,
+  "train_wall_seconds": 642.151982486947,
+  "score_seconds": 23.9851602790877,
+  "budget_seconds": 660.0,
+  "over_budget": true,
+  "reached": false,
+  "causal_check": true,
+  "causal_max_diff": 0.0,
+  "roundtrip_check": true,
+  "steps": 2129,
+  "training_tokens": 558000000,
+  "job": 0,
+  "notes": "Baseline 293.7M CopyTransformer (L=16, D=1024, I=2560, H=16, Holo-PPM* + SwiGLU, native 32K from step 1, static eval with no TTA/pointer). Over self-declared 660s budget by 6.1s due to 24s dev scoring. Diagnostics: 114.8s setup + 1.08M tok/s at 32K yielded only 0.558B tokens (~0.27 epoch). Next: build on sr-45/scaled-pointer-stack@336b80fc + sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92 with scaled Hybrid Copy-GAU+SwiGLU, Tail SWA, and Frozen-Lower Full-Upper Chunked KV-Cached Causal Dynamic Evaluation stacked with SessionPointer."
+}
