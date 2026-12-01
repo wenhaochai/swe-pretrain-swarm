@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "50195a00e4365da0aac861148bcf8df15cbef11780b293c201ccd7ef96e353af",
+  "dev_bpb": null,
+  "status": "staged_verified",
+  "group": "B",
+  "setup": "15m-sub10",
+  "seed": 0,
+  "literature_issue": "#30a4279",
+  "builds_on": [
+    "sr-19/exp06b-b15m-sub10-golden-parttile@4a908701",
+    "sr-19/exp06a-b15m-sub10-ctrl@61a931c2",
+    "sr-19/exp04-b-60m-420m-bema-3stage@2f1257f4"
+  ],
+  "notes": "[B][15m-sub10] Arm 3 Full Group B Anti-Memorization Stack (on exp06b@4a908701): Golden-Phase Exact Partition Tiling (--golden_part_tile 1) + Zero-Noise Cooldown Blank-Noising (tok_blank_p=0.025, priv_blank_p=0.05, emb_drop=0.01, head_drop=0.02, emb_wd=0.02, drop_full_until=0.45, drop_off_frac=0.67) + Full-Cooldown Zero-Noise Spherical BEMA/SWA (swa_wide_start=0.68 > 0.67, swa_tight_start=0.84, swa_every=6) + Folded Post-SWA lm_head Inverse-Temperature Calibration (--head_temp_cal 1). Citations: Xie et al. 2017, Provilkov et al. 2020, Block & Zhang 2025, Guo et al. 2017 (#30a4279)."
+}
