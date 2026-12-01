@@ -4,7 +4,7 @@
   "total_seconds": null,
   "budget_seconds": null,
   "reached": null,
-  "status": "prepared",
+  "status": "submitted (post-reboot job 0)",
   "closest": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
   "new": "Tie first quarter of output classifiers for ASCII alphabetic stems with case/leading-space variants; sum their shared gradient after vocabulary reduce-scatter. The scorer and tokenizer are unchanged.",
   "notes": "Literature #dfec08a, #c6042bf, DIGEST_01 \u00a70. One-component seed-0 comparison to auto/109.json, same 784 s target training wall, no explicit budget. Reduced CPU preflight: 2 updates and pointer fit, checkpoint reload verifies exact equality for 71 families. Train-only excerpt: roundtrip passed, stateless and causal max differences both zero. Two-rank Gloo emulated sharded CE gradient vs full reference: max error 7.45e-9. No full-shape H100 preflight in CPU sandbox."
