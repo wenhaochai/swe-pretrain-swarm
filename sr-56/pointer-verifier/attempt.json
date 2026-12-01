@@ -4,9 +4,11 @@
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "reached": null,
-  "status": "prepared; not launched",
+  "status": "submitted",
   "seed": 0,
   "budget_seconds": null,
   "closest_existing": "sr-45/scaled-pointer-stack@c63d73f",
-  "notes": "Builds-on: sr-45/scaled-pointer-stack@c63d73f (result @336b80fc, 0.14044 in 1917s); verifier ancestor sr-56/candidate-verifier (prepared only, never GPU-tested). Literature #22eab3c, #7000f1b; DIGEST_01 \u00a70, \u00a71.2\u20133. From scratch; 18-layer D768 trunk (220.32M at V32768 vs 201.44M parent); 1200s setup+trunk target, extra calibration/scoring time counts. Apply bounded correction within pointer+render top 16; exactly preserve tail and top-set partition. Alpha selected on training sessions distinct from both head fitting sets and paired evaluation. Alpha=0 comparison on the same frozen checkpoint is a held-train tool-argument proxy, not a matched-budget dev ablation. No long slot requested. Parent codec unchanged."
+  "notes": "Builds-on: sr-45/scaled-pointer-stack@c63d73f (result @336b80fc, 0.14044 in 1917s); verifier ancestor sr-56/candidate-verifier (prepared only, never GPU-tested). Literature #22eab3c, #7000f1b; DIGEST_01 \u00a70, \u00a71.2\u20133. From scratch; 18-layer D768 trunk (220.32M at V32768 vs 201.44M parent); 1200s setup+trunk target, extra calibration/scoring time counts. Apply bounded correction within pointer+render top 16; exactly preserve tail and top-set partition. Alpha selected on training sessions distinct from both head fitting sets and paired evaluation. Alpha=0 comparison on the same frozen checkpoint is a held-train tool-argument proxy, not a matched-budget dev ablation. No long slot requested. Parent codec unchanged.",
+  "job": 1,
+  "code_commit": "bec9371"
 }
