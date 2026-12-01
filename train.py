@@ -331,6 +331,100 @@ def evaluate_doc_set(
 
 
 @torch.no_grad()
+def calibrate_temperature(
+    model: M.Inkling2Mini,
+    head_w: torch.Tensor,
+    doc_indices: list[int],
+    offs: np.ndarray,
+    toks: np.ndarray,
+    cats: np.ndarray,
+    pb_lens: np.ndarray,
+    eos_id: int,
+    seq_len: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    ce_chunk: int = 1024,
+    max_windows_per_doc: int = 0,
+    taus: tuple[float, ...] = (0.94, 0.97, 1.00, 1.015, 1.03, 1.045, 1.06, 1.08, 1.10, 1.12, 1.15, 1.18, 1.22),
+    min_gain_bpb: float = 5e-5,
+):
+    """Single-pass static temperature calibration on unseen-repo `val_res1` `<tool_args>` (folded into `lm_head.weight`)."""
+    was_training = model.training
+    model.eval()
+    n_t = len(taus)
+    nll_sums = torch.zeros((n_t,), dtype=torch.float64, device=device)
+    args_bytes = 0.0
+    my_docs = doc_indices[rank::world]
+    W_eval = head_w.to(device=device, dtype=torch.float32)
+    pb_lens_t = torch.as_tensor(pb_lens, dtype=torch.float32, device=device)
+
+    with M.eager_blocks():
+        for s_idx in my_docs:
+            slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
+            L = shi - slo
+            if L <= 2:
+                continue
+            stride = max(1, seq_len // 2)
+            lo = 0
+            prev_end = 0
+            n_win_done = 0
+            while True:
+                hi = min(L, lo + seq_len)
+                seg_len = hi - lo
+                if seg_len <= 1:
+                    break
+                ids_np = np.array(toks[slo + lo:slo + hi], dtype=np.int64, copy=True)
+                cat_np = np.array(cats[slo + lo:slo + hi], dtype=np.uint8, copy=True) & 0x0F
+                ids_t = torch.from_numpy(ids_np).to(device=device, dtype=torch.long)
+                cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
+                h = model.hidden(ids_t, cu, mx)
+
+                sf = max(1, prev_end - lo)
+                pred_h = h[sf - 1:seg_len - 1]
+                tgt = ids_t[sf:seg_len]
+                cat_tgt = torch.from_numpy(cat_np[sf:seg_len]).to(device=device)
+                is_args = (ids_t[sf - 1:seg_len - 1] != eos_id) & ((cat_tgt == 6) | (cat_tgt == 7))
+                if is_args.any():
+                    idx_a = torch.nonzero(is_args, as_tuple=False).squeeze(-1)
+                    h_a = pred_h[idx_a]
+                    tgt_a = tgt[idx_a]
+                    args_bytes += float(pb_lens_t[tgt_a].sum().item())
+                    n_a = int(h_a.shape[0])
+                    for i in range(0, n_a, ce_chunk):
+                        j = min(n_a, i + ce_chunk)
+                        logits = F.linear(h_a[i:j].float(), W_eval)
+                        tb = tgt_a[i:j]
+                        for ti, tau in enumerate(taus):
+                            nll_sums[ti] += F.cross_entropy(logits * (1.0 / tau), tb, reduction="sum").double()
+
+                n_win_done += 1
+                if hi >= L or (max_windows_per_doc > 0 and n_win_done >= max_windows_per_doc):
+                    break
+                prev_end = hi
+                lo += stride
+
+    stats = torch.cat([nll_sums, torch.tensor([args_bytes], dtype=torch.float64, device=device)])
+    if use_ddp:
+        dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+    if was_training:
+        model.train()
+
+    tot_bytes = float(stats[-1].item())
+    if tot_bytes < 5000.0:
+        return 1.0, float("nan"), float("nan")
+    ln2_b = math.log(2.0) * tot_bytes
+    bpbs = [float(stats[i].item()) / ln2_b for i in range(n_t)]
+    idx_1 = taus.index(1.00)
+    bpb_1 = bpbs[idx_1]
+    best_i = int(np.argmin(bpbs))
+    if math.isfinite(bpbs[best_i]) and (bpb_1 - bpbs[best_i]) >= min_gain_bpb:
+        return float(taus[best_i]), bpb_1, bpbs[best_i]
+    return 1.0, bpb_1, bpb_1
+
+
+@torch.no_grad()
 def collect_member_val_logprobs(
     cfg_path: str,
     w_path: str,
@@ -1109,6 +1203,7 @@ def train_single_member(
     best_sd = candidates[0][1] if rank == 0 else None
     best_bpb = float("inf")
     swa_results = {}
+    best_tau = 1.0
 
     if val_docs:
         n_cands = len(candidates) if rank == 0 else 0
@@ -1148,6 +1243,29 @@ def train_single_member(
                         best_bpb = score_c
                         best_name = cname
                         best_sd = candidates[ci][1]
+
+            # Single-pass static temperature calibration on unseen-repo val_res1 (folded into lm_head.weight)
+            if rank == 0 and best_sd is not None:
+                eval_m.load_state_dict(best_sd, strict=True)
+            if use_ddp:
+                for p in eval_m.parameters():
+                    dist.broadcast(p.data, src=0)
+            best_tau, bpb_t1, bpb_tbest = calibrate_temperature(
+                eval_m, eval_m.lm_head.weight, val_docs, offs, toks, cats, ctok.pb_lens,
+                ctok.eos_id, args.seq_len, device, rank, world, use_ddp, ce_chunk, args.val_max_windows,
+            )
+            if rank == 0 and best_sd is not None:
+                if best_tau != 1.0:
+                    best_sd = dict(best_sd)
+                    best_sd["lm_head.weight"] = best_sd["lm_head.weight"].float() / best_tau
+                    if math.isfinite(bpb_tbest):
+                        best_bpb = bpb_tbest
+                print(
+                    f"[m{mi}:temp-calib] best_tau={best_tau:.3f} val_args: {bpb_t1:.5f} -> {bpb_tbest:.5f} "
+                    f"(delta={bpb_tbest - bpb_t1:+.5f})",
+                    flush=True,
+                )
+
             del eval_m
             if device.type == "cuda":
                 torch.cuda.empty_cache()
@@ -1182,6 +1300,7 @@ def train_single_member(
         "toks_seen": int(toks_seen),
         "train_wall_s": round(time.perf_counter() - t_train_start, 2),
         "best_swa": best_name,
+        "best_tau": round(float(best_tau), 4),
         "best_val_res1_args_bpb": round(best_bpb, 6) if math.isfinite(best_bpb) else None,
         "swa_results": swa_results,
         "swa_steps": swa_steps,
