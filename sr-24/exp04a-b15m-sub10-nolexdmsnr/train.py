@@ -140,11 +140,13 @@ def parse():
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--orphan_p1_scale", type=float, default=0.45)
     ap.add_argument("--orphan_scale", type=float, default=0.12)
+    ap.add_argument("--pass_ctx_ramp", type=int, default=1)
     # Group B (`sr-24`, #8895dd4): Switchable anti-memorization, B24-2L-PostAdamH, SurfaceEmbedding & Dual-Window SWA
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--exact_win_hygiene", type=int, default=1)
     ap.add_argument("--lex_dmsnr", type=int, default=0)
     ap.add_argument("--lex_dmsnr_emb", type=int, default=1)
+    ap.add_argument("--repo_disjoint_halves", type=int, default=1)
     ap.add_argument("--lex_beta", type=float, default=0.92)
     ap.add_argument("--lex_w_min", type=float, default=0.05)
     ap.add_argument("--lex_warm", type=int, default=64)
@@ -163,6 +165,7 @@ def parse():
     ap.add_argument("--swa_tight_start", type=float, default=0.88)
     ap.add_argument("--swa_tight_snaps", type=int, default=12)
     ap.add_argument("--swa_val_docs", type=int, default=48)
+    ap.add_argument("--head_temp_cal", type=int, default=1)
     ap.add_argument("--mem_log_tokens_m", type=int, default=250)
     ap.add_argument("--mem_seen_docs", type=int, default=24)
     ap.add_argument("--work_match_block", type=int, default=64)
@@ -208,8 +211,13 @@ def parse():
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()
     args.seed = int(args.seed) + int(args.seed_offset)
-    if args.sub10 and args.mem_log_tokens_m == 250:
-        args.mem_log_tokens_m = 125
+    if args.sub10:
+        if args.mem_log_tokens_m == 250:
+            args.mem_log_tokens_m = 125
+        if args.swa_val_docs == 48:
+            args.swa_val_docs = 16
+        if args.mem_seen_docs == 24:
+            args.mem_seen_docs = 16
     return args
 
 
@@ -308,10 +316,10 @@ if not first_line:
 t_idx = first_line.find(b'"text":')
 if t_idx < 0:
     t_idx = first_line.find(b'"messages":')
-hdr1 = bytes(first_line[:t_idx] if (0 < t_idx <= 1024) else first_line[:1024])
+hdr1 = bytes(first_line[:t_idx] if (0 < t_idx <= 2048) else first_line[:2048])
 fast_ok = (
     (re_res.search(hdr1) is not None or re_repo.search(hdr1) is not None or re_repo2.search(hdr1) is not None)
-    and (t_idx < 0 or t_idx <= 1024)
+    and (t_idx < 0 or t_idx <= 2048)
 )
 
 rows = []
@@ -343,7 +351,7 @@ if fast_ok:
             if need_hdr:
                 nl = chunk.find(b"\n", pos)
                 if nl >= 0:
-                    rem = 1024 - len(hdr_buf)
+                    rem = 2048 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(nl, pos + rem)])
                     if hdr_buf:
@@ -352,10 +360,10 @@ if fast_ok:
                     pos = nl + 1
                     need_hdr = True
                 else:
-                    rem = 1024 - len(hdr_buf)
+                    rem = 2048 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    if len(hdr_buf) >= 1024:
+                    if len(hdr_buf) >= 2048:
                         need_hdr = False
                     break
             else:
@@ -577,9 +585,11 @@ class SourceDecoder(PackedDecodeMixin, _BaseSourceDecoder):
     pass
 
 
+_RE_EXACT_REPO_SLUG = re.compile(r"/(?:workspace|testbed|repo|app)/([A-Za-z0-9_.\-]{3,128})")
 _RE_REPO_PATH_STR = re.compile(
     r"(?:/(?:workspace|testbed|repo|app|src|code|work|projects?|home/[^/\s\"']+)/)([A-Za-z0-9][A-Za-z0-9_.\-]{1,63})(?:/|\b)"
 )
+_SUB10_SCAN_CTX = None
 
 
 def _hash64_nonzero(b: bytes) -> int:
@@ -587,8 +597,66 @@ def _hash64_nonzero(b: bytes) -> int:
     return h if h != 0 else 1
 
 
+def _extract_exact_repo_key_str(s: str) -> str:
+    """Extracts exact `<owner>_<repo>` repo_key from `/workspace/<owner>__<repo>[__<ver>]` (`@sr-31` #254b04b)."""
+    for m in _RE_EXACT_REPO_SLUG.finditer(s):
+        slug = m.group(1)
+        if "__" in slug:
+            parts = slug.split("__")
+            if len(parts) >= 2 and parts[0] and parts[1]:
+                return f"{parts[0]}_{parts[1]}"
+    return ""
+
+
+def _sub10_scan_worker(bounds_pair):
+    i0, i1 = bounds_pair
+    src_toks, src_offs, src_dec = _SUB10_SCAN_CTX
+    hits = []
+    for i in range(i0, i1):
+        slo, shi = int(src_offs[i, 0]), int(src_offs[i, 1])
+        s, _, _ = src_dec.decode_body(src_toks, slo, min(shi, slo + 2048))
+        rk = _extract_exact_repo_key_str(s) if s else ""
+        if (not rk) and (shi - slo > 2048):
+            s2, _, _ = src_dec.decode_body(src_toks, slo + 2048, min(shi, slo + 6144))
+            rk = _extract_exact_repo_key_str(s2) if s2 else ""
+        if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0"):
+            hits.append(i)
+    return hits
+
+
+def _fast_sub10_prefilter(src_toks, src_offs: np.ndarray, src_dec: SourceDecoder, max_docs: int = 0) -> list[int]:
+    """~3.5s random-access parallel `tokens.bin` `sub10` pre-filter (`@sr-31` #254b04b, `@sr-22` #7e48d0d)."""
+    global _SUB10_SCAN_CTX
+    n_scan = min(len(src_offs), int(max_docs)) if int(max_docs) > 0 else len(src_offs)
+    if n_scan <= 0:
+        return []
+    n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
+    n_w = min(64, max(1, n_cpu - 2), max(1, n_scan // 64))
+    _SUB10_SCAN_CTX = (src_toks, src_offs, src_dec)
+    try:
+        if n_w <= 1:
+            return _sub10_scan_worker((0, n_scan))
+        bounds = np.linspace(0, n_scan, n_w + 1, dtype=np.int64)
+        tasks = [(int(bounds[k]), int(bounds[k + 1])) for k in range(n_w)]
+        pool = multiprocessing.get_context("fork").Pool(processes=n_w)
+        try:
+            parts = pool.map(_sub10_scan_worker, tasks)
+        finally:
+            pool.close()
+            pool.join()
+        out = []
+        for p in parts:
+            out.extend(p)
+        return out
+    finally:
+        _SUB10_SCAN_CTX = None
+
+
 def _extract_repo_name_str(s: str) -> str:
-    """Zero-gzip intrinsic repository name strictly after the system header (`path:<repo>` or `""`)."""
+    """Zero-gzip intrinsic repository name (`<owner>_<repo>` exact match or `path:<repo>` fallback)."""
+    rk_exact = _extract_exact_repo_key_str(s[:49152])
+    if rk_exact:
+        return rk_exact
     eot_pos = s.find("<|eot_id|>")
     u0 = (eot_pos + 10) if (0 <= eot_pos < 16384) else 0
     scan = s[u0:u0 + 32768]
@@ -1467,9 +1535,8 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    # Preserve exact quality hierarchy across pure-res=0 vs mixed/res=1 repos (avoid `/ mean_q` inversion!)
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
@@ -2492,6 +2559,138 @@ def eval_trunk_bpb_decomposed(
     return bpb_tot, bpb_syn, bpb_cpy, b_tot
 
 
+@torch.no_grad()
+def calibrate_head_temperature(
+    model: M.MHGAU,
+    ctok: M.CopyTikTok,
+    toks,
+    cats,
+    offs: np.ndarray,
+    val_docs: list[int],
+    rank: int,
+    world: int,
+    max_wins: int = 0,
+) -> tuple[float, float, float, float]:
+    """Single-pass post-SWA unseen-repo `lm_head` inverse-temperature folding (`Guo et al. 2017`).
+
+    Compensates `AdamH`'s frozen `||W_head||_F` logit-scale drift over multi-epoch training at 0 inference FLOPs.
+    """
+    grid = [round(0.76 + 0.02 * k, 2) for k in range(17)]  # [0.76, 0.78, ..., 1.00, ..., 1.08]
+    idx_one = grid.index(1.0)
+    device = model.embed.weight.device
+    T = int(model.c["seq_len"])
+    S = max(1, T // 2)
+    rope = M.rope_tables(T, int(model.c.get("rope_dim", model.c["head_dim"] // 2)), model.c["rope_theta"], device)
+    eot_id = ctok.token_to_id("<|eot_id|>")
+    eos_id = int(ctok.eos_id)
+    pb_lens = ctok.pb_lens
+    W_dt = model.lm_head.weight
+
+    my_docs = list(val_docs)[rank::world]
+    nll_sums = [0.0] * len(grid)
+    syn_sums = [0.0] * len(grid)
+    cpy_sums = [0.0] * len(grid)
+    tot_bytes = 0
+    syn_bytes = 0
+    cpy_bytes = 0
+    n_wins_eval = 0
+    for doc in my_docs:
+        if max_wins > 0 and n_wins_eval >= max_wins:
+            break
+        slo, shi = int(offs[doc, 0]), int(offs[doc, 1])
+        has_eos = (shi > slo) and (int(toks[shi - 1]) == eos_id)
+        shi_ne = shi - int(has_eos)
+        n = shi_ne - slo
+        if n < 2:
+            continue
+        lo, prev_hi = 0, 0
+        while True:
+            hi = min(n, lo + T)
+            ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
+            cats_np = np.asarray(cats[slo + lo : slo + hi], dtype=np.uint8)
+            score_from = max(1, prev_hi - lo)
+            c_tail = cats_np[score_from:]
+            arg_mask = (c_tail == 6) | (c_tail == 7)
+            if np.any(arg_mask):
+                rel_pos = np.flatnonzero(arg_mask)
+                q_pos_np = rel_pos + (score_from - 1)
+                is_syn_t = torch.from_numpy((c_tail[rel_pos] == 6)).to(device=device)
+                has_syn = bool(is_syn_t.any().item())
+                has_cpy = bool((~is_syn_t).any().item())
+                ids = torch.from_numpy(ids_np).to(device)
+                cu, _, pos, dk = M.doc_boundaries_and_pos(ids[None], eos_id)
+                sl = (~dk) | (ids == eot_id) if (eot_id is not None and eot_id >= 0) else (~dk)
+                h = model.hidden(
+                    ids, rope[0][pos], rope[1][pos], dk, cu, len(ids),
+                    log_pos=torch.log1p(pos.float() * (1.0 / 16.0)),
+                    sink_local=sl,
+                )
+                q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                tgt = ids.index_select(0, q_ix + 1)
+                w_cur = W_dt.to(h.dtype)
+                for c0 in range(0, len(q_ix), 512):
+                    qc = q_ix[c0 : c0 + 512]
+                    tc = tgt[c0 : c0 + 512]
+                    sc = is_syn_t[c0 : c0 + 512]
+                    logits = (h.index_select(0, qc) @ w_cur.t()).float()
+                    t_log = logits.gather(1, tc[:, None])[:, 0]
+                    for g_i, it in enumerate(grid):
+                        nll_g = torch.logsumexp(logits * it, dim=-1) - t_log * it
+                        nll_sums[g_i] += float(nll_g.sum().item())
+                        if has_syn:
+                            syn_sums[g_i] += float(nll_g[sc].sum().item())
+                        if has_cpy:
+                            cpy_sums[g_i] += float(nll_g[~sc].sum().item())
+                b_arr = pb_lens[ids_np[q_pos_np + 1]]
+                is_syn_np = (c_tail[rel_pos] == 6)
+                tot_bytes += int(b_arr.sum())
+                if np.any(is_syn_np):
+                    syn_bytes += int(b_arr[is_syn_np].sum())
+                if np.any(~is_syn_np):
+                    cpy_bytes += int(b_arr[~is_syn_np].sum())
+                n_wins_eval += 1
+                if max_wins > 0 and n_wins_eval >= max_wins:
+                    break
+            if hi >= n:
+                break
+            prev_hi = hi
+            lo += S
+
+    G = len(grid)
+    stats = torch.tensor(
+        nll_sums + syn_sums + cpy_sums + [float(tot_bytes), float(syn_bytes), float(cpy_bytes)],
+        dtype=torch.float64, device=device,
+    )
+    if world > 1 and dist.is_initialized():
+        dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+    s_cpu = stats.cpu().tolist()
+    ln2 = math.log(2.0)
+    b_tot = int(round(s_cpu[3 * G]))
+    b_syn = int(round(s_cpu[3 * G + 1]))
+    b_cpy = int(round(s_cpu[3 * G + 2]))
+    if b_tot < 256:
+        bpb_1 = (s_cpu[idx_one] / ln2) / float(b_tot) if b_tot > 0 else 99.0
+        syn_1 = (s_cpu[G + idx_one] / ln2) / float(b_syn) if b_syn > 0 else 99.0
+        cpy_1 = (s_cpu[2 * G + idx_one] / ln2) / float(b_cpy) if b_cpy > 0 else 99.0
+        return 1.0, bpb_1, syn_1, cpy_1
+
+    bpb_1 = (s_cpu[idx_one] / ln2) / float(b_tot)
+    best_gi = idx_one
+    best_bpb = bpb_1
+    for g_i in range(G):
+        bpb_g = (s_cpu[g_i] / ln2) / float(b_tot)
+        if bpb_g < best_bpb - 2e-5:
+            best_bpb = bpb_g
+            best_gi = g_i
+    best_it = float(grid[best_gi])
+    best_syn = (s_cpu[G + best_gi] / ln2) / float(b_syn) if b_syn > 0 else 99.0
+    best_cpy = (s_cpu[2 * G + best_gi] / ln2) / float(b_cpy) if b_cpy > 0 else 99.0
+    if best_gi != idx_one:
+        model.lm_head.weight.data.mul_(best_it)
+        model._ws_dirty = True
+    return best_it, best_bpb, best_syn, best_cpy
+
+
 _FUSED_SETUP_CTX = None
 
 
@@ -2727,34 +2926,44 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         sub10_src_pool = None
         if args.sub10:
             smoke_sub10 = (0 < args.max_steps <= 16) and (args.seq_len < 8192)
-            raw_meta_all, prejoined_meta_s, prejoined_meta_err = meta_scanner.try_join(
-                max_wait_s=(25.0 if smoke_sub10 else float(args.meta_timeout_s)),
-                force_kill=smoke_sub10,
+            t_s10 = time.perf_counter()
+            fast_cands = _fast_sub10_prefilter(
+                src_toks, src_offs, src_dec, max_docs=(1024 if smoke_sub10 else 0)
             )
-            print(
-                f"[meta/sub10] ok={raw_meta_all is not None} elapsed={prejoined_meta_s:.1f}s err={prejoined_meta_err}",
-                flush=True,
-            )
-            if raw_meta_all is not None:
-                prejoined_meta = raw_meta_all
-                _, repos_all, _ = raw_meta_all
-                sub_cands = [
-                    i for i, rk in enumerate(repos_all)
-                    if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
-                ]
-                if len(sub_cands) < 8 and len(src_offs) >= 512:
-                    raise RuntimeError(f"--sub10 1 matched too few sessions ({len(sub_cands)}/{len(src_offs)})")
-                sub10_src_pool = np.asarray(sub_cands if len(sub_cands) >= 8 else list(range(len(src_offs))), dtype=np.int64)
-            elif smoke_sub10:
-                fb_cands = []
-                for idx_fb in range(min(len(src_offs), 1024)):
-                    s_fb, _, _ = src_dec.decode_body(src_toks, int(src_offs[idx_fb, 0]), min(int(src_offs[idx_fb, 1]), int(src_offs[idx_fb, 0]) + 1536))
-                    rk_fb = _extract_repo_name_str(s_fb) if s_fb else ""
-                    if rk_fb and hashlib.sha1(rk_fb.encode("utf-8")).hexdigest().endswith("0"):
-                        fb_cands.append(idx_fb)
-                sub10_src_pool = np.asarray(fb_cands if len(fb_cands) >= 16 else list(range(min(len(src_offs), 128))), dtype=np.int64)
+            dt_s10 = time.perf_counter() - t_s10
+            min_need = 4 if (smoke_sub10 or len(src_offs) < 512) else 16
+            if len(fast_cands) >= min_need:
+                if smoke_sub10:
+                    meta_scanner.close()
+                sub10_src_pool = np.asarray(fast_cands, dtype=np.int64)
+                print(
+                    f"[meta/sub10_fast] matched={len(fast_cands)}/{len(src_offs)} in {dt_s10:.2f}s "
+                    f"(bg_gzip_hotswap={not smoke_sub10})",
+                    flush=True,
+                )
             else:
-                raise RuntimeError(f"--sub10 1 requires repo_key metadata from sessions.jsonl.gz (err={prejoined_meta_err})")
+                raw_meta_all, prejoined_meta_s, prejoined_meta_err = meta_scanner.try_join(
+                    max_wait_s=(25.0 if smoke_sub10 else float(args.meta_timeout_s)),
+                    force_kill=smoke_sub10,
+                )
+                print(
+                    f"[meta/sub10_gzip_fb] ok={raw_meta_all is not None} elapsed={prejoined_meta_s:.1f}s err={prejoined_meta_err}",
+                    flush=True,
+                )
+                if raw_meta_all is not None:
+                    prejoined_meta = raw_meta_all
+                    _, repos_all, _ = raw_meta_all
+                    sub_cands = [
+                        i for i, rk in enumerate(repos_all)
+                        if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+                    ]
+                    if len(sub_cands) < 8 and len(src_offs) >= 512:
+                        raise RuntimeError(f"--sub10 1 matched too few sessions ({len(sub_cands)}/{len(src_offs)})")
+                    sub10_src_pool = np.asarray(sub_cands if len(sub_cands) >= 8 else list(range(len(src_offs))), dtype=np.int64)
+                elif smoke_sub10:
+                    sub10_src_pool = np.asarray(list(range(min(len(src_offs), 128))), dtype=np.int64)
+                else:
+                    raise RuntimeError(f"--sub10 1 requires repo_key metadata (err={prejoined_meta_err})")
 
         # 2. Fit IsoHomoCopyTikTok BPE across all CPU cores (strictly within `sub10_src_pool` when `--sub10 1`)
         t_tok0 = time.perf_counter()
@@ -3142,7 +3351,7 @@ def _run_main():
                 epoch=ep,
                 layer_windows=layer_windows,
                 repo_ids=repo_ids_box[0],
-                repo_disjoint_halves=bool(args.cr_snr or args.lex_dmsnr),
+                repo_disjoint_halves=bool(args.repo_disjoint_halves or args.cr_snr or args.lex_dmsnr),
                 seed=args.seed,
             )
 
@@ -3269,6 +3478,17 @@ def _run_main():
             [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
+        # Pass-2+ multi-epoch context-loss regularization (`sr-69/exp03-proxy-arms@559edb76` arm a4: -0.0170 BPB;
+        # Caruana 1997 Multitask Learning): preserves <1-epoch tool_args focus in Pass 1 while smoothly ramping
+        # context supervision across Pass 2+ (`pass_frac: 0.85 -> 2.25`) so the trunk cannot memorize the 2% tool_args tokens.
+        w_dead_p2_lut = torch.tensor(
+            [max(args.w_tool, 0.33), 0.0, 0.0, max(args.w_think, 0.50), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            dtype=torch.float32, device=device,
+        )
+        w_ctx_p2_lut = torch.tensor(
+            [0.0, args.w_sys, max(args.w_user, 0.50), 0.0, max(w_reply, 0.50), max(w_tc_shell, 0.55), 0.0, 0.0, 0.0, 0.0],
+            dtype=torch.float32, device=device,
+        )
         w_src_lut = torch.tensor(
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0],
             dtype=torch.float32, device=device,
@@ -3371,6 +3591,11 @@ def _run_main():
             af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur = compute_aux_schedules(t_frac_cur, af_cur)
             p2_prog = min(1.0, max(0.0, (pass_frac_cur - 0.75) / 0.40))
             orphan_cur = (1.0 - p2_prog) * orphan_p1_w + p2_prog * orphan_p2_w
+            ctx_p = min(1.0, max(0.0, (pass_frac_cur - 0.85) / 1.40)) if args.pass_ctx_ramp else 0.0
+            eff_dead_lut = ((1.0 - ctx_p) * w_dead_lut + ctx_p * w_dead_p2_lut) if ctx_p > 0.0 else w_dead_lut
+            eff_ctx_lut = ((1.0 - ctx_p) * w_ctx_lut + ctx_p * w_ctx_p2_lut) if ctx_p > 0.0 else w_ctx_lut
+            eff_af_dead = max(af_dead, 0.55 * ctx_p) if ctx_p > 0.0 else af_dead
+            eff_af_ctx = max(af_cur, 0.50 * ctx_p) if ctx_p > 0.0 else af_cur
             if t_frac_cur <= float(args.lex_fade_start):
                 lex_fade_cur = 1.0
             else:
@@ -3378,8 +3603,8 @@ def _run_main():
                 lex_fade_cur = 1.0 - (1.0 - float(args.lex_end_fade)) * lf_p
 
             w_lut_cur = (
-                af_dead * w_dead_lut
-                + af_cur * w_ctx_lut
+                eff_af_dead * eff_dead_lut
+                + eff_af_ctx * eff_ctx_lut
                 + af_src * w_src_lut
                 + w6_cur * w_synth_lut
                 + w7_cur * w_copy7_lut
@@ -3649,11 +3874,12 @@ def _run_main():
         swa_tight_span = max(0.015, 0.994 - float(args.swa_tight_start))
         next_swa_tight_frac = float(args.swa_tight_start)
         swa_tight_step_frac = swa_tight_span / float(n_swa_tight_target)
-        ctrl_t = torch.zeros(1, dtype=torch.float32, device=device)
+        ctrl_t = torch.zeros(2, dtype=torch.float32, device=device)
         elapsed_s = 0.0
         avg_dt = 0.08
         last_sync_step = 0
         last_sync_tot = 0.0
+        mem_eval_since_sync = 0.0
         finalized_in_clock = False
         ema_info = {"enabled": bool(args.ema_enable or args.swa_enable), "used_mode": "raw"}
 
@@ -3731,6 +3957,8 @@ def _run_main():
                     w_ve_all_leaf=(opt.w_ve_all_leaf if use_direct_leaf else None),
                     head_weight=(opt.head_act if use_direct_leaf else None),
                 )
+                mem_dt_cur = time.perf_counter() - tm0
+                mem_eval_since_sync += mem_dt_cur
                 m_rec = {
                     "tokens_b": round(total_tokens / 1e9, 4),
                     "passes": round(pass_frac_cur, 3),
@@ -3743,7 +3971,7 @@ def _run_main():
                     "unseen_copy": round(bv_cpy, 5),
                     "seen_synth": round(bs_syn, 5),
                     "seen_copy": round(bs_cpy, 5),
-                    "eval_s": round(time.perf_counter() - tm0, 2),
+                    "eval_s": round(mem_dt_cur, 2),
                 }
                 mem_curve.append(m_rec)
                 if rank == 0:
@@ -3794,6 +4022,12 @@ def _run_main():
                             best_syn, best_cpy = b_syn_c, b_cpy_c
 
                     opt.sync_fp32_to_model(mode=best_mode)
+                    pre_cal_bpb = best_bpb
+                    head_inv_tau = 1.0
+                    if args.head_temp_cal and val_b >= 256:
+                        head_inv_tau, best_bpb, best_syn, best_cpy = calibrate_head_temperature(
+                            model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world, max_wins=eval_mw
+                        )
                     seen_fin = None
                     if len(seen_eval_docs) > 0:
                         s_tot, s_syn, s_cpy, _ = eval_trunk_bpb_decomposed(
@@ -3812,6 +4046,8 @@ def _run_main():
                         "swa_tight_snaps": int(getattr(opt, "_swa_tight_count", 0)),
                         "ema_steps": int(getattr(opt, "_ema_steps", 0)),
                         "candidates": cand_scores,
+                        "pre_cal_bpb": round(pre_cal_bpb, 6),
+                        "head_inv_tau": round(head_inv_tau, 4),
                         "best_bpb": round(best_bpb, 6),
                         "delta_vs_raw": round(best_bpb - bpb_raw, 6),
                         "unseen_synth": round(best_syn, 5),
@@ -3837,11 +4073,15 @@ def _run_main():
             if near_boundary:
                 if rank == 0:
                     ctrl_t[0] = float(clock.total())
+                    ctrl_t[1] = float(mem_eval_since_sync)
                 if use_ddp:
                     dist.broadcast(ctrl_t, src=0)
-                new_tot = float(ctrl_t.item())
+                new_tot = float(ctrl_t[0].item())
+                sync_mem_dt = float(ctrl_t[1].item())
                 if step > last_sync_step and not should_finalize_now:
-                    avg_dt = max(1e-4, (new_tot - last_sync_tot) / float(step - last_sync_step))
+                    pure_step_dt = max(0.0, (new_tot - last_sync_tot) - sync_mem_dt)
+                    avg_dt = max(1e-4, pure_step_dt / float(step - last_sync_step))
+                mem_eval_since_sync = 0.0
                 last_sync_tot = new_tot
                 last_sync_step = step
                 elapsed_s = new_tot
@@ -3884,9 +4124,11 @@ def _run_main():
                 if args.max_steps == 0 and not near_boundary:
                     if rank == 0:
                         ctrl_t[0] = float(clock.total())
+                        ctrl_t[1] = float(mem_eval_since_sync)
                     if use_ddp:
                         dist.broadcast(ctrl_t, src=0)
-                    elapsed_s = float(ctrl_t.item())
+                    elapsed_s = float(ctrl_t[0].item())
+                    mem_eval_since_sync = 0.0
                     last_sync_tot = elapsed_s
                     last_sync_step = step
                     t_frac_next = elapsed_s / max(1.0, step_budget_s)
@@ -4052,6 +4294,9 @@ def _run_main():
                         "lex_fade_start": float(args.lex_fade_start),
                         "lex_end_fade": float(args.lex_end_fade),
                         "use_surface_emb": bool(args.use_surface_emb),
+                        "head_temp_cal": bool(args.head_temp_cal),
+                        "repo_disjoint_halves": bool(args.repo_disjoint_halves),
+                        "pass_ctx_ramp": bool(args.pass_ctx_ramp),
                         "orphan_p1_scale": float(args.orphan_p1_scale),
                         "orphan_scale": float(args.orphan_scale),
                         "stage3_b_mult": int(args.stage3_b_mult),

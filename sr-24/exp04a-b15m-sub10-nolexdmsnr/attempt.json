@@ -1,12 +1,12 @@
 {
-  "submission_sha256": "56f4cf8308b9a3f5d0536587b58b6759626076086520911e827bbac5b5f52835",
+  "submission_sha256": "eff59d10419940a846252a1471d8d94d493e7be62cf7d8c7cf313c6cf17744fe",
   "seed": 0,
   "status": "staged",
   "group": "B",
   "budget_tier": "15m-sub10",
   "closest": "sr-24/exp04-b15m-sub10-postadamh-surf",
-  "builds_on": "sr-24/exp04-b15m-sub10-postadamh-surf, sr-24/exp03-b15m-static-winhyg-crsnr-tfmtp@9474517c",
+  "builds_on": "sr-24/exp04-b15m-sub10-postadamh-surf, sr-69/exp03-proxy-arms@559edb76, sr-24/exp03-b15m-static-winhyg-crsnr-tfmtp@9474517c",
   "literature_issue": "8895dd4, 7672849",
-  "new": "[B][15m-sub10][ablation] Exact 1-component seed=0 knockout ablation (--lex_dmsnr 0) against sr-24/exp04-b15m-sub10-postadamh-surf on fixed 10% subset (sha1(repo_key)[-1]==\"0\", 3,709 sessions, target_train_wall=784.0s): disables ONLY B24-2L-PostAdamH cross-repo lexical concordance while holding @sr-51 SurfaceEmbedding, B24-1 exact window hygiene + Pass-2+ orphan ramp, @sr-19 HomoConj-CE fix, and Dual-Window Sphere-SWA 100% fixed.",
-  "notes": "Verified on 2-seed real-/data/train sparse-Zipf multi-pass CPU benchmark (V=3072, 67% inactive rows/step): Post-AdamH B24-2L + SurfaceEmbedding achieves -0.0477 BPB unseen gain (95% CI [-0.0800, -0.0158], 26/40 docs) and slashes mem_gap from +2.0856 -> +1.5995 (-0.4861 BPB) by stabilizing inactive-row global Frobenius AdamH step drift while damping cross-half contradictory repo memorization. Citations: Parascandolo et al. 2020 (AND-Mask/ILC, arXiv:2009.00329); Kosson et al. 2023 (Rotational Equilibrium / AdamH, arXiv:2305.17212); Shi et al. 2024 (In-Context Pretraining, arXiv:2310.10638); Muennighoff et al. 2023 (Data-Constrained Scaling, arXiv:2305.16264)."
+  "new": "[B][15m-sub10][ablation] Confounding-free 1-component seed=0 knockout ablation (--lex_dmsnr 0; 1-character diff) against sr-24/exp04-b15m-sub10-postadamh-surf on fixed 10% subset (sha1(repo_key)[-1]==\"0\", target_train_wall=784.0s): disables ONLY the B24-2L-PostAdamH cross-repo lexical concordance gate while holding sharded FP32 emb_sh, persistent repo_disjoint_halves batch order, post-SWA lm_head TempCal, Pass-2+ context-loss ramp, @sr-51 SurfaceEmbedding, B24-1 window hygiene + orphan ramp, and Dual-Window Sphere-SWA 100% identical.",
+  "notes": "Verified bit-identical to exp04 (--lex_dmsnr 1) across 2-rank Gloo BF16 warmup steps (step 1-4 loss, probe_counts, and SWA candidates identical to 6 decimals) and passes causal/stateless checks with max_diff=0.0. Citations: Parascandolo et al. 2020 (arXiv:2009.00329); Kosson et al. 2023 (arXiv:2305.17212); Guo et al. 2017 (arXiv:1706.04599); Caruana 1997 (MLJ 28:41-75); Shi et al. 2024 (arXiv:2310.10638); Muennighoff et al. 2023 (arXiv:2305.16264)."
 }
