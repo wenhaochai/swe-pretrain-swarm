@@ -1,6 +1,6 @@
 {
   "submission_sha256": "80f56c731e45e4b97c4e04dd6d1e3e8e53113af4e393e9f4956d86f0ef432ef5",
-  "status": "prepared", "job": null, "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": null,
+  "status": "submitted", "job": 5, "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": null, "reached": null,
   "closest": "sr-69/exp01-hybrid-1h@221e792d",
   "new": "Scale the non-retrieval hybrid from 12 to 16 layers, about 302M backbone parameters, target train wall 6250s. Late-stage global batch capped at 8 for memory. Independently average the output head and feature stack from one trajectory at 75,84,92,100% (endpoint/head/stack/both). A fifth SwiGLU-only arm is report-only. Checkpoint chosen only on calibration split; second split only reports. A single model is saved and scored.",
   "notes": "Literature c3c53d5, DIGEST_01 2.4 and 3.6; mixed prior held-train evidence #aea69a5 #0118ac6 #d12b73b. Curve and paired arms use reserved TRAIN doc windows, category-6/7 targets and whole-token byte denominators; these are not the official metric. Scaler+duration+batch changes are not isolated in the single dev endpoint. No dev data or prior weights."
