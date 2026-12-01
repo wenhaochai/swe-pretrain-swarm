@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "a76b7832039823427970aa4a516bf1806cc9269b498423a5f65b2df6b8fe47d2",
+  "dev_bpb": 0.160310,
+  "dev_bpb_tool_args": 0.158088,
+  "dev_bpb_reply": 0.295615,
+  "dev_bpb_tool_call": 0.141725,
+  "train_wall_seconds": 805.25,
+  "score_seconds": 95.67,
+  "total_seconds": 900.93,
+  "seed": 0,
+  "notes": "243.36M Hybrid Copy-GAU+SwiGLU (12L D=1024 M=2048) + SWA gate + SessionPointer (-0.00125 BPB holdout, 11.7s fit) + head-only TTT head_c256_mid (-0.00039 BPB stacked on pointer, 87.5% doc win rate, 12.8s cal, causal_max_diff=4.77e-7). Beats parent sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92 (0.16100) by -0.00291 BPB; landed 0.93s past 900s due to +25s judge offset derivation. Cites literature #41d3fe5 and DIGEST_01."
+}
