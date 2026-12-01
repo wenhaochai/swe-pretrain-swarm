@@ -44,6 +44,6 @@
     "head_temp_fold_err": 0.0,
     "group_d_bitexact_docs": 200
   },
-  "submission_sha256": "546300d800aa4572746edd8637f51d0c7108323bfb0279043739542572e74747",
+  "submission_sha256": "7689844e33d6b3db6d18f2be056209441788c1643576084754414a507f483885",
   "notes": "Group B [60m] 24L/420M Deep-CompleteP MHGAU pure-static + EDM2 Power-EMA (pema/sph_pema) + SubDedup + ConfPenalty(0.08) + CalHeadTemp + macro_tok=2 (fball=1.00 reverted after unconfounded MHGAU falsification; target_train_wall=3450s)"
 }
