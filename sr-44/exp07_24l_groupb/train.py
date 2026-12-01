@@ -219,6 +219,12 @@ def parse():
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
     ap.add_argument("--target_train_wall", type=float, default=0.0)
     ap.add_argument("--max_steps", type=int, default=0)
+    ap.add_argument(
+        "--curve_steps",
+        type=str,
+        default="",
+        help="Optional comma-separated exact step milestones for equal-step [curve] probes (e.g. '350,700,1050,1400').",
+    )
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()
@@ -739,6 +745,17 @@ def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
     return tempfile.mkdtemp(prefix="nanotb_retok_")
 
 
+def _encode_one_native(tok, text: str):
+    """Bit-exact native-buffer BPE encode (Group D sr-56/sr42-batch-buffer@618f5710 & sr-54/bpe-buffer@0fae910b)."""
+    enc = getattr(getattr(tok, "_enc", None), "encode_to_numpy", None)
+    if enc is not None:
+        try:
+            return enc(text, allowed_special="all")
+        except UnicodeEncodeError:
+            pass
+    return tok.encode(text)
+
+
 def retokenize_corpus_parallel(
     src_toks,
     src_offs: np.ndarray,
@@ -750,6 +767,8 @@ def retokenize_corpus_parallel(
     use_ddp: bool,
 ):
     """Re-tokenizes `--data/train` across all DDP ranks in parallel into a shared `np.uint16` memmap."""
+    from concurrent.futures import ThreadPoolExecutor
+    from functools import partial
     t0 = time.perf_counter()
     n_total = len(src_offs)
     n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
@@ -765,7 +784,8 @@ def retokenize_corpus_parallel(
             cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
             cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
             tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+            with ThreadPoolExecutor(max_workers=threads_per_rank) as cal_pool:
+                list(cal_pool.map(partial(_encode_one_native, ctok), cal_texts))
             tc = max(1e-3, time.perf_counter() - tc0)
             cal_mb_s = (cal_bytes / 1e6) / tc
             est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
@@ -798,7 +818,8 @@ def retokenize_corpus_parallel(
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
     bs_enc = 64
 
-    with open(shard_path, "wb") as f_sh:
+    enc_fn = partial(_encode_one_native, ctok)
+    with open(shard_path, "wb") as f_sh, ThreadPoolExecutor(max_workers=threads_per_rank) as pool:
         for i0 in range(0, len(my_docs), bs_enc):
             batch_idx = my_docs[i0:i0 + bs_enc]
             texts = []
@@ -807,18 +828,19 @@ def retokenize_corpus_parallel(
                 s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
                 texts.append(s)
                 flags.append((hb, he))
-            enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
+            enc_list = list(pool.map(enc_fn, texts))
             parts = []
             for ids, (hb, he) in zip(enc_list, flags):
-                n_i = len(ids) + int(hb) + int(he)
+                n_ids = len(ids)
+                n_i = n_ids + int(hb) + int(he)
                 arr = np.empty(n_i, dtype=np.uint16)
                 pos = 0
                 if hb:
                     arr[0] = bos_id
                     pos = 1
-                if ids:
-                    arr[pos:pos + len(ids)] = ids
-                    pos += len(ids)
+                if n_ids:
+                    arr[pos:pos + n_ids] = ids
+                    pos += n_ids
                 if he:
                     arr[pos] = eos_id
                 parts.append(arr)
@@ -2715,9 +2737,9 @@ def _run_main():
             )
 
         @torch.no_grad()
-        def _eval_static_val_bpb(mdl, rope_cos, rope_sin, doc_ids_eval):
+        def _eval_static_val_bpb_split(mdl, rope_cos, rope_sin, doc_ids_eval):
             if not doc_ids_eval:
-                return 0.0
+                return 0.0, 0.0, 0.0
             pb_lens = np.array([len(b) for b in ctok.pb], dtype=np.int64)
             T_w = int(mdl.c["seq_len"])
             stride = max(1, T_w // 2)
@@ -2737,20 +2759,36 @@ def _run_main():
                         out[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()
                     return out, h
 
-            tot_nll, tot_b = 0.0, 0
+            tot_nll = syn_nll = cop_nll = 0.0
+            tot_b = syn_b = cop_b = 0
             for d in local_docs:
                 lo, hi = int(offs[d, 0]), int(offs[d, 1])
-                nll, nb = PS._eval_doc_sliding(
+                nll, nb, snll, sb, cnll, cb = PS._eval_doc_sliding(
                     _run_st, toks, cats_mmap, lo, hi, T_w, stride, pb_lens, device,
                     max_windows=1 if smoke_mode else 2,
+                    return_split=True,
                 )
-                tot_nll += nll
-                tot_b += nb
-            t_vec = torch.tensor([tot_nll, float(tot_b)], dtype=torch.float64, device=device)
+                tot_nll += nll; tot_b += nb
+                syn_nll += snll; syn_b += sb
+                cop_nll += cnll; cop_b += cb
+            t_vec = torch.tensor(
+                [tot_nll, float(tot_b), syn_nll, float(syn_b), cop_nll, float(cop_b)],
+                dtype=torch.float64, device=device,
+            )
             if use_ddp and world > 1:
                 dist.all_reduce(t_vec, op=dist.ReduceOp.SUM)
+            inv_ln2 = 1.0 / math.log(2.0)
             b_all = float(t_vec[1].item())
-            return float(t_vec[0].item()) / (b_all * math.log(2.0)) if b_all > 0 else 99.0
+            b_syn = float(t_vec[3].item())
+            b_cop = float(t_vec[5].item())
+            tot_bpb = float(t_vec[0].item()) * inv_ln2 / b_all if b_all > 0 else 99.0
+            syn_bpb = float(t_vec[2].item()) * inv_ln2 / b_syn if b_syn > 0 else 0.0
+            cop_bpb = float(t_vec[4].item()) * inv_ln2 / b_cop if b_cop > 0 else 0.0
+            return tot_bpb, syn_bpb, cop_bpb
+
+        @torch.no_grad()
+        def _eval_static_val_bpb(mdl, rope_cos, rope_sin, doc_ids_eval):
+            return _eval_static_val_bpb_split(mdl, rope_cos, rope_sin, doc_ids_eval)[0]
 
         def _calibrate_head_temp_static(mdl, rope_cos, rope_sin, doc_ids_eval):
             """Zero-inference-cost unseen-repo temperature calibration folded directly into lm_head.weight."""
@@ -3304,6 +3342,10 @@ def _run_main():
             k_probe = 4 if smoke_mode else max(4, int(args.gap_probe_docs))
             curve_milestones = [0.25, 0.50, 0.75] if bool(val_doc_ids) else []
             curve_next_i = 0
+            curve_step_targets = sorted(
+                {int(tok.strip()) for tok in str(getattr(args, "curve_steps", "")).split(",") if tok.strip() and int(tok.strip()) > 0}
+            ) if bool(val_doc_ids) else []
+            curve_step_i = 0
             val_curve = []
             val_curve_docs = (
                 PS._filter_docs_with_args(
@@ -3311,7 +3353,7 @@ def _run_main():
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
                     max_windows=1 if smoke_mode else 2,
                 )[:k_probe]
-                if curve_milestones else []
+                if (curve_milestones or curve_step_targets) else []
             )
             seen_short_docs = (
                 PS._filter_docs_with_args(
@@ -3319,7 +3361,7 @@ def _run_main():
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
                     max_windows=1 if smoke_mode else 2,
                 )[:k_probe]
-                if (curve_milestones and seen_short_cand) else []
+                if ((curve_milestones or curve_step_targets) and seen_short_cand) else []
             )
             seen_long_docs = (
                 PS._filter_docs_with_args(
@@ -3327,13 +3369,13 @@ def _run_main():
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
                     max_windows=1 if smoke_mode else 2,
                 )[:k_probe]
-                if (curve_milestones and seen_long_cand) else []
+                if ((curve_milestones or curve_step_targets) and seen_long_cand) else []
             )
 
             def _record_gap_point(tag: str, frac_val: float, ep_cur_val, ep_frac_val):
                 if not val_curve_docs:
                     return None
-                vbpb_c = _eval_static_val_bpb(model, rope_cos, rope_sin, val_curve_docs)
+                vbpb_c, vsyn_c, vcop_c = _eval_static_val_bpb_split(model, rope_cos, rope_sin, val_curve_docs)
                 ss_c = _eval_static_val_bpb(model, rope_cos, rope_sin, seen_short_docs) if seen_short_docs else 0.0
                 sl_c = _eval_static_val_bpb(model, rope_cos, rope_sin, seen_long_docs) if seen_long_docs else 0.0
                 pt = {
@@ -3345,6 +3387,8 @@ def _run_main():
                     "phase": 2 if in_phase2 else 1,
                     "loader_ep": round(float(ep_cur_val) + float(ep_frac_val), 3),
                     "val_bpb": round(vbpb_c, 6),
+                    "val_synth_bpb": round(vsyn_c, 6),
+                    "val_copy_bpb": round(vcop_c, 6),
                     "seen_short_bpb": round(ss_c, 6),
                     "seen_long_bpb": round(sl_c, 6),
                     "gap_short": round(vbpb_c - ss_c, 6) if seen_short_docs else 0.0,
@@ -3430,6 +3474,7 @@ def _run_main():
                     or should_cal_now
                     or (cur_stage_idx + 1 < len(stages) and abs(t_frac_sched - cur_end_frac) < 0.025)
                     or (swa_next_i < len(swa_milestones) and t_frac_sched >= next_swa_frac - 0.015)
+                    or (curve_step_i < len(curve_step_targets) and step >= curve_step_targets[curve_step_i])
                     or (m_max_steps == 0 and elapsed_s >= max(0.0, m_budget_s - 24.0))
                 )
                 if near_boundary:
@@ -3466,6 +3511,15 @@ def _run_main():
                         model.train()
                         while curve_next_i < len(curve_milestones) and t_sync_frac >= curve_milestones[curve_next_i]:
                             curve_next_i += 1
+                    if curve_step_i < len(curve_step_targets) and step >= curve_step_targets[curve_step_i] and val_curve_docs:
+                        opt.sync_fp32_to_model()
+                        model.mark_weights_dirty()
+                        model.eval()
+                        ep_c, ef_c = loader.cursor_state(loader_steps)
+                        _record_gap_point(f"s{int(curve_step_targets[curve_step_i])}", t_sync_frac, ep_c, ef_c)
+                        model.train()
+                        while curve_step_i < len(curve_step_targets) and step >= curve_step_targets[curve_step_i]:
+                            curve_step_i += 1
                     # DDP-synchronized Phase-2 curriculum transition (if 0 < phase2_frac < 1)
                     if (
                         (not in_phase2)

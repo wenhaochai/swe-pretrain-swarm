@@ -68,10 +68,15 @@ def _eval_doc_sliding(
     pb_lens: np.ndarray,
     device,
     max_windows: int = 2,
+    return_split: bool = False,
 ):
     """Score up to `max_windows` sliding windows of a holdout doc with exact tool_args BPB."""
     tot_nll = 0.0
     tot_bytes = 0
+    syn_nll = 0.0
+    syn_bytes = 0
+    cop_nll = 0.0
+    cop_bytes = 0
     n_w = 0
     for w_lo, w_hi, sc_start in _iter_doc_windows(lo, hi, T_win, stride):
         if n_w >= max_windows:
@@ -87,12 +92,27 @@ def _eval_doc_sliding(
         if sc_start > 0:
             mask_np[: max(0, sc_start - 1)] = False
         if bool(mask_np.any()):
-            pos = torch.from_numpy(np.flatnonzero(mask_np)).to(device=device, dtype=torch.long)
+            pos_np = np.flatnonzero(mask_np)
+            pos = torch.from_numpy(pos_np).to(device=device, dtype=torch.long)
             tgt = ids_1d[pos + 1]
             lp = F.log_softmax(logits_w.index_select(0, pos), dim=-1)
-            tot_nll += float((-lp.gather(1, tgt.unsqueeze(1)).squeeze(1)).sum().item())
-            tot_bytes += int(pb_lens[tgt.detach().cpu().numpy()].sum())
+            nll_v = (-lp.gather(1, tgt.unsqueeze(1)).squeeze(1)).detach().cpu().numpy()
+            b_v = pb_lens[tgt.detach().cpu().numpy()]
+            tot_nll += float(nll_v.sum())
+            tot_bytes += int(b_v.sum())
+            if return_split:
+                c_pos = tgt_cats[pos_np]
+                ms = (c_pos == 6)
+                mc = (c_pos == 7)
+                if bool(ms.any()):
+                    syn_nll += float(nll_v[ms].sum())
+                    syn_bytes += int(b_v[ms].sum())
+                if bool(mc.any()):
+                    cop_nll += float(nll_v[mc].sum())
+                    cop_bytes += int(b_v[mc].sum())
         n_w += 1
+    if return_split:
+        return tot_nll, tot_bytes, syn_nll, syn_bytes, cop_nll, cop_bytes
     return tot_nll, tot_bytes
 
 
