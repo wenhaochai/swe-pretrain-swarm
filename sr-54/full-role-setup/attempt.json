@@ -1,0 +1,86 @@
+{
+  "status": "CPU comparison complete; not submitted",
+  "issue": "1eeecd7",
+  "task": "b87xe5ps7",
+  "exit_code": 0,
+  "parent": "sr-54/source-decode@e02908f",
+  "method_credit": "sr-56/span-role-tagger@7614aa51 (complete unchanged AtomicThinkMixin)",
+  "candidate_archive_sha256": "6790a13481941450f51581303cf1ee28f0b00f48afe09d457dcf30e6f1efed46",
+  "setup": {
+    "endpoint": "Slowest of eight CPU ranks returning from pre-CUDA setup",
+    "available_cores": 6,
+    "workers": 4,
+    "training_sessions": 800,
+    "target_vocab": 4096,
+    "pairs": [
+      {
+        "pair": 0,
+        "order": [
+          "parent",
+          "candidate"
+        ],
+        "parent_wall_s": 89.50919806200181,
+        "candidate_wall_s": 73.1154761910002
+      },
+      {
+        "pair": 1,
+        "order": [
+          "candidate",
+          "parent"
+        ],
+        "parent_wall_s": 74.54380906999722,
+        "candidate_wall_s": 52.78533740199782
+      },
+      {
+        "pair": 2,
+        "order": [
+          "parent",
+          "candidate"
+        ],
+        "parent_wall_s": 59.091301043001295,
+        "candidate_wall_s": 50.21650068300005
+      },
+      {
+        "pair": 3,
+        "order": [
+          "candidate",
+          "parent"
+        ],
+        "parent_wall_s": 47.6225949619984,
+        "candidate_wall_s": 41.98847018699962
+      }
+    ],
+    "parent_median_wall_s": 66.81755505649926,
+    "candidate_median_wall_s": 51.500919042498936,
+    "median_paired_parent_over_candidate": 1.2004738060704145,
+    "candidate_pair_wins": 4
+  },
+  "products": {
+    "tokens_each_run": 45692151,
+    "all_match": true,
+    "across_all_ranks_and_runs": [
+      "token IDs",
+      "categories",
+      "offsets",
+      "selected indices",
+      "prompt hashes",
+      "session hashes"
+    ],
+    "leader_across_runs": [
+      "tokenizer bytes",
+      "ordered repository metadata"
+    ]
+  },
+  "fixed_steps": {
+    "scope": "Separate reduced CPU scratch runs, seed 0, fitted V1024",
+    "steps_per_arm": 16,
+    "identical_tokenizer_bytes": true,
+    "identical_logged_losses": 16,
+    "final_logged_ce_both": 6.4848,
+    "identical_final_checkpoint_tensors": 62
+  },
+  "scope_limits": "Excludes process startup/imports, scanner completion, GPU training and scoring. Four pairs on one host; does not establish an official end-to-end speedup or a quality change. Staged archive and queue unchanged.",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}

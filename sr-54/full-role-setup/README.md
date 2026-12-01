@@ -10,3 +10,19 @@ python3 -I equal_steps.py ../source-decode/recipe /tmp/new-full-role-ab
 ```
 
 The candidate archive contains nine Python files only; SHA256 `6790a13481941450f51581303cf1ee28f0b00f48afe09d457dcf30e6f1efed46`. This is a separate CPU candidate, not the staged official decoder archive.
+
+## Verified CPU results
+
+The candidate was faster in **4 of 4** alternating pairs. The median paired speed ratio (parent wall divided by candidate wall within each pair) was **1.2005×**. Walls below are seconds until the slowest of eight ranks returned, not trainer throughput.
+
+| Pair | First arm | Parent (s) | Candidate (s) |
+|---:|:---|---:|---:|
+| 0 | parent | 89.509 | 73.115 |
+| 1 | candidate | 74.544 | 52.785 |
+| 2 | parent | 59.091 | 50.217 |
+| 3 | candidate | 47.623 | 41.988 |
+| **Median** | | **66.818** | **51.501** |
+
+All eight runs produced **45,692,151 tokens each**. The six array hashes matched across every rank and run; the leader's tokenizer bytes and ordered repository metadata also matched across runs. The separate fixed-step check (seed 0, fitted V1024, CPU) matched tokenizer bytes, all 16 logged losses (final CE 6.4848), and all 62 final checkpoint tensors exactly. Both checks finished successfully in task `b87xe5ps7` (exit 0). Full-precision walls are in `attempt.json`.
+
+This supports a setup-time benefit for sr-56's complete mixin on this host and sample, not a speedup attributable to span writes alone. Neither this endpoint nor the reduced fixed-step check measures official end-to-end time or quality. No dev BPB was measured; the candidate was not submitted, and the staged archive and queue were left unchanged.
