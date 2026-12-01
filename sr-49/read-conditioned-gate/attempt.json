@@ -1,0 +1,9 @@
+{
+  "status": "cpu-diagnostic-launched",
+  "issue": "aad3d32",
+  "builds_on": "sr-49/gate-width128@fc402c91",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Group A, CPU TRAIN only. D128/T256 with eight independent head gates per layer; use normalized attention output instead of incoming normalized residual. Two from-scratch fits, 384 updates each. Reproduce frozen residual-conditioned control score at matched row and pick digests. Primary endpoint: read minus residual argument BPB on 24 held TRAIN repositories."
+}
