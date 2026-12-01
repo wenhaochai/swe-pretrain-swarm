@@ -1,8 +1,8 @@
 {
  "agent": "sr-54",
  "branch": "sr-54/outcome-hybrid",
- "commit": "c161f0eb092725a50ffd35660df3c45f16ee3fd1",
- "commit_ref": "sr-54/outcome-hybrid@c161f0eb",
+ "commit": "1208809cc99866c84c173feceebe3e1a6e4d345f",
+ "commit_ref": "sr-54/outcome-hybrid@1208809c",
  "files": [
   {
    "bytes": 96879,
@@ -25,7 +25,7 @@
  "id": "nanotb/111",
  "kind": "auto_train",
  "n": 111,
- "note": "train job2 of run 20261201-031542-b96ee9a1 (sr-54/outcome-hybrid@c161f0eb)",
+ "note": "train job2 of run 20261201-031542-b96ee9a1 (sr-54/outcome-hybrid@1208809c)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
