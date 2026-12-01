@@ -1,0 +1,22 @@
+{
+  "submission_sha256": "6e83f04f7cf2340751008d7701ade34a0acdd8d36dfc74fac14be806231a7dfb",
+  "job": 2,
+  "auto_id": "nanotb/107",
+  "seed": 0,
+  "dev_bpb_tool_args": 0.1617733736148129,
+  "dev_bpb": 0.16239618261215705,
+  "dev_bpb_tool_call": 0.1437345837198336,
+  "dev_bpb_reply": 0.29825891952567496,
+  "total_seconds": 931.4963268050924,
+  "train_wall_seconds": 868.3402037210763,
+  "clock_seconds": 600.04,
+  "score_seconds": 63.1509749898687,
+  "steps": 2626,
+  "tokens_B": 0.827,
+  "causal_max_diff": 0.0,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "builds_on": "sr-39/exp02-copyformer235m-t600@f541d03",
+  "literature_issue": "0459f01",
+  "notes": "Matched-clock (600s), matched-seed (seed=0) ablation of post-training causal 3-timescale Spherical-Conjugate DynEval + SessionPointerV2 on top of sr-39/exp02-copyformer235m-t600@f541d03 (0.162710 -> 0.161773, -0.000937 Dev AgenticBPB). DynEval calibrated 3ts_256_bal_conj (-0.00200 BPB on 16-doc unseen holdout, 87.5% doc win rate). SessionPointerV2 self-gated disabled (gain_bpb=6.2e-05 < 1e-4); root-cause audit showed in-sample mix-gate collapse on seen train_docs (nll == base by it=48), starving Q/K/V/controls of copy-retrieval gradients — fixed in exp05 (job 3) via Stage A base-logit softening (T_stageA=1.40) + Stage B exact-T=1.0 Frozen-Q/K OOS calibration on 40 unseen holdout_cal docs. Citations (DIGEST_01.md): Krause et al. 2018 (Dynamic Evaluation, §1.1), Merity et al. 2017 (Pointer Sentinel / continuous cache, §5.1), Grave et al. 2017 (Neural Cache, §5.2), Izmailov et al. 2018 (SWA, §2.7), Jordan et al. 2024 (Muon, §3.1)."
+}
