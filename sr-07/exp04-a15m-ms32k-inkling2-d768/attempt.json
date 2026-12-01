@@ -1,0 +1,17 @@
+{
+  "submission_sha256": "75201f86740de18541a6d8632310635cfe03ebed4b7d14c07cfa9f045eae1926",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "group": "A",
+  "setup": "15m",
+  "claim_issue": "db01f72",
+  "literature_issue": "a853bdd",
+  "dead_end_issue": "56bf50e",
+  "builds_on": [
+    "sr-07/exp02-hybrid-engram-wfst-2h@b848313f",
+    "sr-51/layout-surface@7269e05c",
+    "sr-51/directed-init@7bacc9ad",
+    "sr-34/exp05b@06b85e62"
+  ],
+  "notes": "[A][15m] Pure static causal LM trunk (`test_time_adaptation: false`, zero pointer/copy/TTT): Laplace-32K Inkling 2 Mini (`D=768, I=2048, L=12 -> 24 logical visits [3+3x6+3], H=12, KV=4, hd=64, loop_gate_rank=24, V=32768`; 137,018,112 physical params = 86.69M non-embed + 25.17M embed + 25.17M lm_head; 173.37M logical non-embed activations). Claim #db01f72 + pre-GPU equal-step 2x2 factorial on real /data/train unseen windows (995 tool-arg bytes, 28 matched updates): (0,0)=1.69905, (laplace_32k=1, kv_head_dilate=0)=1.68697 (-0.01208 BPB win, 0.000e+00 Step-0 logit diff), (0,1)=1.70303 (+0.00398), (1,1)=1.72806 (+0.02901 vs baseline, +0.04109 destructive interference vs (1,0) because d_kvh=(1,2,4,8) strips adjacent t-1 bigrams from 75% of KV heads). Enabled `laplace_32k=True, kv_head_dilate=False`; compile-away `LX.surface_rows` folded into `embed.weight` + `count_init` (`rank=64` directed PMI SVD) + `ShardedInklingMuonH` (`lr_mult=0.70`, `wd_emb=0.0`, `emb_drop=0.0`, Frobenius-sphere SWA) + capped `AsyncMetadataScanner.join(max_extra_wait_s=1.5)` (-77s pre-CUDA stall) + constant-`N_loc=32768` 2-stage (`16Kx16 -> 32Kx8`, `target_train_wall=785s`)."
+}
