@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "ef53a31d5cc1555407fd0ee9fa5bf130400e186de926476e7eda2df263600546",
+  "submission_sha256": "f4b140353d058bf1b307528adc674fa5fd93797e31c5c998ed20a507fcb2db9c",
   "tarball": "sub10_v2_fball88.tar.gz",
-  "notes": "Group B [15m-sub10] v2 1-component ablation: exact 1-line diff vs ctrl (--fball_final_scale 0.88 + SWA-annealed emb_wd)"
+  "notes": "Group B [15m-sub10] v2 1-component ablation: exact 1-line diff vs ctrl (--fball_final_scale 0.88, target_train_wall=795s)"
 }
