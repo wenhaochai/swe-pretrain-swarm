@@ -31,10 +31,13 @@ def evaluate(net,tok,confirm):
     return np.array(bits)
 
 
-def fit(net,batches,tok,confirm):
-    opt=torch.optim.AdamW(net.parameters(),lr=.001,betas=(.9,.95),weight_decay=.05);avg=None;snaps=[];results={}
+def fit(net,batches,tok,confirm,*,embedding_lr=1.):
+    params=net.parameters() if embedding_lr==1. else [dict(params=[p for p in net.parameters() if p is not net.embed.weight]),dict(params=[net.embed.weight],weight_decay=.05/embedding_lr)]
+    opt=torch.optim.AdamW(params,lr=.001,betas=(.9,.95),weight_decay=.05);avg=None;snaps=[];results={}
     for step,(x,picks) in enumerate(batches,1):
-        opt.param_groups[0]['lr']=.001*min(step/16,1)*max(.1,min(1.,(1-(step-1)/128)/.25));opt.zero_grad(set_to_none=True)
+        lr=.001*min(step/16,1)*max(.1,min(1.,(1-(step-1)/128)/.25));opt.param_groups[0]['lr']=lr
+        if embedding_lr!=1.:opt.param_groups[1]['lr']=lr*embedding_lr
+        opt.zero_grad(set_to_none=True)
         net(x,picks).backward();torch.nn.utils.clip_grad_norm_(net.parameters(),1.,error_if_nonfinite=True);opt.step()
         if step in (103,111,118,126,128):
             sd=net.state_dict();snaps.append(step)
