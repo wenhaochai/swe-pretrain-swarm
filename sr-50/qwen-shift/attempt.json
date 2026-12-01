@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "7f9f8209b645cbc1a40e2c0a2526a3ed1648ad387a9ffddb24cadf84f0d67def",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 900,
+  "reached": false,
+  "status": "prepared",
+  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. [A][15m] #00bb4ba. RWKV (Peng et al. 2023): delay half of normalized FFN input channels by one position, independently of attention. 600s process cutoff; 900s total cap. Same CPU train/save/load controls, full judge worker over an unused training session passed roundtrip, offsets and causality; interleaved logits stateless. No local CUDA device; production trainer checks FA3 and peak shapes at runtime."
+}
