@@ -369,7 +369,7 @@ class DualRegimeLoader:
             sess_indices=idxs,
             one_win_per_sess=one_win,
             sess_hashes=self.sess_hashes,
-            ctx_warmup=min(8192, win_T // 4),
+            ctx_warmup=min(4096, max(1, win_T // 8)),
             epoch=epoch,
             window_jitter=self.window_jitter,
         )
