@@ -1,0 +1,66 @@
+[
+  {
+    "seed": 0,
+    "steps": 1536,
+    "input_tokens": 393216,
+    "repos": 48,
+    "bytes": 704688,
+    "draws": 4608,
+    "bpb": [
+      3.512343955525974,
+      3.388618803518611
+    ],
+    "delta": -0.123725152007363,
+    "wins": 46,
+    "interval": [
+      -0.15174327705552257,
+      -0.09787095491825142
+    ],
+    "source_tokens": 524288,
+    "segments": 13,
+    "retokenized_ids": 985761,
+    "reference": "coverage-transfer/results.json",
+    "reference_steps": 384,
+    "effect_minus_reference": 0.03695887710917223,
+    "arm_changes": [
+      -0.3547204888492672,
+      -0.317761611740095
+    ],
+    "dense_serial_parallel_clock_s": [
+      21.08849893598199,
+      20.624109934988155
+    ]
+  },
+  {
+    "seed": 1,
+    "steps": 1536,
+    "input_tokens": 393216,
+    "repos": 48,
+    "bytes": 704688,
+    "draws": 4608,
+    "bpb": [
+      3.573073640081991,
+      3.4685048323980183
+    ],
+    "delta": -0.10456880768397259,
+    "wins": 45,
+    "interval": [
+      -0.13575219051710147,
+      -0.07334120887188167
+    ],
+    "source_tokens": 524288,
+    "segments": 14,
+    "retokenized_ids": 987380,
+    "reference": "coverage-transfer/results.json",
+    "reference_steps": 384,
+    "effect_minus_reference": 0.06908485186646995,
+    "arm_changes": [
+      -0.404301297487736,
+      -0.33521644562126607
+    ],
+    "dense_serial_parallel_clock_s": [
+      20.95479841600536,
+      21.189795533002325
+    ]
+  }
+]

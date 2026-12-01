@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-def run(fit,panel,out):
+def run(fit,panel,out,steps):
     here=Path(__file__).resolve().parent; parent=here.parent/'qwen15-parallel'
     with tempfile.TemporaryDirectory(dir='/tmp',prefix='sr52-coverage-') as t:
         arms=[]
@@ -21,14 +21,15 @@ def run(fit,panel,out):
                 if name=='data.py':
                     anchor='    return docs\n'; assert s.count(anchor)==1; s=s.replace(anchor,"    print('[shard]', seed,n,len(docs),sum(map(len,docs)),flush=True)\n"+anchor)
                 (arm/name).write_text(s)
-        log=subprocess.check_output([sys.executable,'-IB',str(parent/'pair.py'),*arms,fit,panel,out],text=True); (out/'train.log').write_text(log)
+        log=subprocess.check_output([sys.executable,'-IB',str(parent/'pair.py'),*arms,fit,panel,out,'--steps',str(steps)],text=True); (out/'train.log').write_text(log)
     shards=[list(map(int,m)) for m in re.findall(r'^\[shard\] (\d+) (\d+) (\d+) (\d+)$',log,re.M)]; assert len(shards)==4
-    rows=json.loads((out/'results.json').read_text()); small=json.loads((parent/'results.json').read_text())
-    for row,ref in zip(rows,small):
-        i=row['seed']; assert shards[2*i]==shards[2*i+1] and shards[2*i][0]==i; _,source,docs,ids=shards[2*i];row.update(source_tokens=source,segments=docs,retokenized_ids=ids,delta_at_small_cap=ref['delta'],large_minus_small_effect=row['delta']-ref['delta']); print(row,flush=True)
+    rows=json.loads((out/'results.json').read_text()); ref_path=parent/'results.json' if steps==384 else here/'results.json'; refs=json.loads(ref_path.read_text())
+    for row,ref in zip(rows,refs):
+        i=row['seed']; assert shards[2*i]==shards[2*i+1] and shards[2*i][0]==i; _,source,docs,ids=shards[2*i];row.update(source_tokens=source,segments=docs,retokenized_ids=ids,reference=str(ref_path.parent.name+'/'+ref_path.name),reference_steps=ref['steps'],effect_minus_reference=row['delta']-ref['delta'],arm_changes=[b-a for a,b in zip(ref['bpb'],row['bpb'])]); print(row,flush=True)
     (out/'coverage.json').write_text(json.dumps(rows,indent=2)+'\n')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
     for k in ('fit','panel','out'):p.add_argument(k,type=Path)
+    p.add_argument('--steps',type=int,choices=(384,1536),default=384)
     run(**vars(p.parse_args()))
