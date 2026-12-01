@@ -32,6 +32,35 @@ out = inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_
   a 16×16 product). The bf16 check against the reference Triton kernel runs on H100 inside the benchmark (next item).
 - The test patches `int` inside the interpreter so that runtime loop bounds work under numpy ≥ 2.5.
 
+### Equal steps (`test_train_equiv.py`)
+
+The test trains a tiny Inkling 2 Mini three times from the same init on the same batches, using Adam at lr 3e-3:
+
+- **ref**: the reference attention.
+- **fused**: attention swapped for `inkling_attn_fused`, monkeypatched in place of the reference.
+- **jitter**: a noise-floor control, the reference with a 1e-6 relative perturbation of its fp32 output before the
+  bf16 cast.
+
+The tiny model has 6 layers (2 loop passes), D = 64, H4/KV2, hd 16, window 96, rel 64, 2×256 tokens and 5 docs.
+Its bf16 activations amplify rounding noise, so fused is compared with the jitter control rather than with zero.
+
+CPU (`TRITON_INTERPRET=1`, fp32 kernels, bf16 model), 6 steps:
+
+| step | ref | fused | jitter |
+|---|---|---|---|
+| 0 | 6.874503 | 6.874611 | 6.874569 |
+| 1 | 6.801787 | 6.799135 | 6.802487 |
+| 3 | 6.768521 | 6.745161 | 6.769206 |
+| 5 | 6.859553 | 6.809741 | 6.783781 |
+
+| vs ref | max relative loss gap | step-0 grad cosine | step-0 grad relative error |
+|---|---|---|---|
+| fused | 7.3e-3 | 0.999738 | 2.77e-2 |
+| jitter (noise floor) | 1.1e-2 | 0.999734 | 2.79e-2 |
+
+The fused kernel stays within the bf16 rounding noise floor. The GPU version (bf16 fused vs the reference Triton
+kernel, 20 steps) runs in the same job as the benchmark.
+
 ## Speed
 
 Pending. `bench_attn.py` (also on branch sr-72/a-kvsconv-transplant) runs after training in my next job. It covers
