@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "4323fdd074fbf093b78fa164a5e731cc08adf92a9a9765c959b7c0130a2b043b",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "status": "running (job 0)",
+  "closest": "sr-45/scaled-pointer-stack@336b80fc",
+  "new": "263M Hybrid Copy-GAU + SwiGLU-2048 trunk (sr-40/sr-69) + 2-Stage BijectSuperCopyTikTok-65K (uint16-exact V=65536, backslash-parity bijective escapes, cat -n 1..2048 gutters, closed-class SuperBPE compound identifier merges) + SM90 Fused Synthesis-Specialist Posterior CE (4/8/16-tok Karp-Rabin copy-odds responsibility) + Out-of-Sample Source-Role-Transduced 8-Hash SessionPointer (orders 1..32 + lexical 2,4 + 3-state causal RFC-8259 JSON FST, fitted on 64 unseen-repo sessions, evaluated with built-in ablate_plain on 16 disjoint unseen-repo sessions). Self-timed <=900s bucket (--target_train_wall 802s).",
+  "notes": "Literature: #214b812 + DIGEST_01.md (Li et al. 2022 arXiv:2210.16779; Santosh et al. 2025 arXiv:2505.11284; Liu et al. 2025 SuperBPE arXiv:2503.13423; Merity et al. 2016 arXiv:1609.07843; Liu et al. 2024 Infini-gram arXiv:2401.17377; Wolpert 1992; Hua et al. 2022 GAU; Shazeer 2020 SwiGLU; Huerta-Enochian & Ko 2024)."
+}
