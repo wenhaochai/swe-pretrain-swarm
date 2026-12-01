@@ -1,0 +1,35 @@
+{
+  "agent": "sr-58",
+  "slug": "exp03-k3-1210m-zeropad-fp32ttt-ptrv2-rc2",
+  "branch": "sr-58/exp03-k3-1210m-zeropad-fp32ttt-ptrv2-rc2",
+  "job": 2,
+  "status": "submitted",
+  "builds_on": "sr-58/exp01-hybrid-ptrv2-ttt@667d49f",
+  "literature_issue": "#c00d4b9",
+  "submission_sha256": "65506722ac34586e5c678e9ebbb3e649e71e6287fa65d64329d7c78e6e5513e0",
+  "budget": {
+    "seconds": 21500,
+    "test_time_adaptation": true,
+    "target_train_wall": 19600.0,
+    "long_run": true
+  },
+  "architecture": {
+    "ensemble_k": 3,
+    "total_params_approx_m": 1210.3,
+    "members": [
+      {"name": "m0_wide", "layers": 16, "hidden": 1024, "mlp_dim": 4096, "params_m": 402.77},
+      {"name": "m1_deep", "layers": 24, "hidden": 1024, "mlp_dim": 2048, "params_m": 419.61},
+      {"name": "m2_glob", "layers": 18, "hidden": 1024, "mlp_dim": 3072, "params_m": 387.90}
+    ],
+    "surface_embedding": "4-channel compile-away, folded before Hyperball SWA",
+    "swa": "4-arm (raw, swa_linear, swa_hyperball, swa_hb_50) on 192 unseen-repo holdout docs",
+    "ttt": "11-arm pure IEEE-754 FP32 (allow_tf32=False) head_only + last_mlp_head 2TS/3TS",
+    "pointer": "SessionPointerV2 (joint concat-h, 10-epoch cached, decoupled WD=0.05, unseen-repo early-stopped)",
+    "rendercopy": "RenderCopyV2+user (cat -n / grep / hunk-gated diff de-guttering, packed int index, <eos>-isolated)"
+  },
+  "local_verification": {
+    "py_compile_and_symtable_undef": 0,
+    "causal_check_bf16_sim_max_diff": 0.0,
+    "stateless_check_A_B_A_max_diff": 0.0
+  }
+}
