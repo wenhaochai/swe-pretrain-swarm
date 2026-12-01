@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "fab18fa1a49d42d45d412538717b39ff22d70e802424e48fa9f6b283c8609f39",
+  "dev_bpb": null,
+  "notes": "sr-18/exp03-k2-hetero-gutptr-9000s (<=9000s Fast Pool, target_train_wall=8530s): Zero-Pad Heterogeneous K=2 Ensemble (Wide-16L 402.7M [L=16,D=1024,mlp=4096,H=16,KV=16,win=(1024,2048,4096,-1)*4,theta=5e5,share=0.465] + Deep-24L 495.1M [L=24,D=1024,mlp=3072,H=16,KV=16,win=(1024,2048,8192,-1)*6,theta=1e6,share=0.535,rot_off=1], 0.0% Muon shard pad on world=8) + Single Pre-CUDA 64-Worker Fused Setup + PAT_TRUE_SYM IsoHomoCopyTikTok + 4-ch SurfaceEmbedding + ShardedSplitMuonH (emb_wd=0.03) + Stage-3 synth_prior Cosine Anneal [0.62..0.80] + Dual-Window SWA ([0.80..1.00] wide + [0.90..1.00] narrow, 7-arm selection) + Per-Member 11-Arm FP32 2TS+MLP DynEval + Calibrated Log-Linear Ensemble Mixer + Split-Gutter Compaction (0-lookahead 3-state GPU DFA + t_open EOL \\n/\\\\n voting) 4096D Joint MultiScaleSessionPointer (6 channels, 7 canon + 2 skip + 3 exact orders) + <eos>-Isolated RenderCopyV3 (K=12, NF=17, exclusive share + rival margin)."
+}
