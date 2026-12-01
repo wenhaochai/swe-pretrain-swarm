@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "54d81c7e27d48099b5bff12ccbe5f0cee462b1378696b205462a01f164338bb7",
+  "dev_bpb": null,
+  "notes": "Prepared 6h K=2 zero-pad heterogeneous Hybrid Copy-GAU+SwiGLU ensemble (419.61M Deep24 + 402.77M Wide16, both D=1024, L%8==0) + compile-away SurfaceEmbedding (MTP embed_tokens fix) + annealed embed dropout & decoupled embed_wd + Tight Cooldown SWA with sphere reprojection + Pure-FP32 lm_head 14-arm SwiGLU+2TS/3TS DynEval (h_static preserved) + Wolpert 2-stage OOS SessionPointerV2 + disjoint 3-way holdout ensemble calibration + <eos>-safe RenderCopy-V2. Passed 2-rank DDP smoke + official nanotb.score BF16 preflight (causal_max_diff=0.0). Awaiting job 3 (exp04) slot completion before submitting as job 4."
+}
