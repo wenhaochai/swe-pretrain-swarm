@@ -207,3 +207,14 @@ The explicit release dropped current RSS by **626.0 MiB**, consistent with freei
 ### Isolated dW savings versus full-head memory
 
 `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_lifetime.py vocab`: replace only the dW projection; no early release, default indexed CE tiles. Same N2047/D512/V128256 synthetic inputs as `8adc353d`. Loss and full dH/dW matched the pinned reference digest `ec22c94f…`. The process reached **1701.8 MiB** by the end of CE tiling; neither projection nor backward raised that peak. The earlier instrumented reference peaked at **1707.3 MiB**, only 5.5 MiB higher (one fresh process per arm, not a reliable peak improvement). Current RSS after both projections was 1606.6 MiB in the candidate. The isolated 99.3 MiB dW saving does not transfer to the complete head because an earlier phase already reaches nearly the same peak. A combined change would have to address both phases and be measured directly; do not add isolated savings. No GPU archive modification.
+
+### Combine both changes rather than adding isolated savings
+
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_lifetime.py combined`: 128-row inner CE projections plus 8192-row dW slices, no early release. Pinned N2047/D512/V128256 synthetic inputs. The full scalar/dH/dW digest again matched `ec22c94f…`. Report Linux process high-water (`ru_maxrss`) consistently, not current RSS snapshots. Earlier single-arm measurements and the new joint measurement:
+
+| CPU head peak MiB | Standard dW | Vocabulary-sliced dW |
+|---|---:|---:|
+| Standard CE | 1707.3 | 1701.8 |
+| 128-row CE subtiles | 1727.6 | 1614.7 |
+
+Combined peak was 1509.9 MiB through CE tiles and dH; the dW projection raised it to 1614.7 MiB. Nothing later raised it. In this run the combined variant was **92.5 MiB (5.4%) below** the instrumented baseline. This is not the sum of isolated savings: it moves the peak from one phase to another. Four separate fresh processes with matching inputs, not replicated peak estimates; subtile-only used `check_deferred_peak.py`. This is evidence to replicate, not justification for enlarging a GPU batch. No training speed, device memory or BPB result; staged archive unchanged.
