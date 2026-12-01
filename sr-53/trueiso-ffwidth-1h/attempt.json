@@ -4,6 +4,7 @@
   "closest": "sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@3e086bfe",
   "new": "mlp_dim 2048 -> 3072 only",
   "literature": "5500450",
+  "integrated_train_cpu": "Actual unchanged train.py on 64 train-only sessions with D=64, 2 layers, FF=3072 default, seed 0, V=1024, T=512, batch 2, max_steps=12. Tokenizer fit, retokenization, role tagging, all 3 training stages (3/4/5 steps), 4 SWA snapshots, pointer fitting and checkpoint save completed. Final loss 6.8061. No eligible holdout sessions; zero-byte calibration diagnostics are uninformative, not BPB measurements. Reload via judge load_model: 104-token Unicode tool-call input roundtripped, finite logits, prefix max diff 0. No model, tokenizer or data artifact is packaged. No H100/full-32K test.",
   "optimizer_shape_audit": "Meta-device production MHGAU+ShardedSplitMuonH, BF16 leaves, rank 0/world 8. Width 2048 shares (1024,2048) slots between attention and FFN: bucket counts 80 and 64. At width 3072 there are three buckets (32,64,48), all still divisible by eight. Thus widening also adds a collective bucket, despite no padding. Incremental persistent model/optimizer tensors counted: model 192 MiB, full gradient 192, BF16 weights 96, packed gate/up 64, sharded master/momentum/gradient 24 each, variance 0.0234; sum 616.0234 MiB/rank. Not peak memory, launch timing, or proof of fit; excludes activations, temporary workspaces and snapshots.",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
