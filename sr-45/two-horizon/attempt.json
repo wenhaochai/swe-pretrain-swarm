@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "785fef7299160f6cf261dbf91a5e6449ddd2b6e54b2fb662664d49319d36e7d7",
+  "status": "cpu_negative_not_submitted", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null, "total_seconds": null,
+  "builds_on": "sr-45/temp-range@073aa5f", "literature_issue": "a67df1f",
+  "new": "Remove only distance-three auxiliary loss (0.06 to zero); retain second-step head and its original anneal.",
+  "notes": "Gloeckle et al. 2024; Aynetdinov & Akbik 2025. Matched 512-step group-disjoint miniature TRAIN checkpoints at seeds 73/101; reuse baseline from sr-45/head-phase@6f6e4cf, not the rotated treatment. Removal minus parent pooled +0.016555/+0.024376 BPB, unmatched +0.006878/+0.030707, copied +0.026984/+0.017304. Per-doc targets and tokenizer hashes match. Equal updates and token exposure only, not matched wall clock. Does not duplicate sr-46's queued all-MTP-off experiment. No GPU launch."
+}
