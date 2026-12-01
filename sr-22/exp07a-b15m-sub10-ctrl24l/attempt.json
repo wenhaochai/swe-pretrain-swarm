@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "3fdd6ec306f86dbfb1e2de00325de519d52993f6b97e8e28d8ae58a95ca39ec9",
+  "dev_bpb": null,
+  "notes": "[B][15m-sub10] Paired 24L/420M CompleteP control without B22 regularizers (wsd_decay=0.35, rdrop_p=0.0, rdrop_kl_alpha=0.0, dead_cutout_p=0.0, swa_mode=chord_unif) on identical sub10 subset (~3.6 passes in <=900s)."
+}
