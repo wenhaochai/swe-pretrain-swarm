@@ -258,5 +258,57 @@
       10943
     ],
     "interpretation": "Direction replicated on a different train fixture, tokenizer, seeds and held-out repos. Magnitude varied substantially; seed 2 interval crosses zero. Intervals condition on fitted checkpoints and are not uncertainty across training seeds. Keep the short pilot pending, no quantitative extrapolation to 32K."
+  },
+  "miniature_native_windows": {
+    "scope": "Same four T1024 checkpoints and same 24 held-training repos from miniature_disjoint_refit. Cross training codec with scoring codec. Unmodified full session, including system header/body. nanotb.bpb.plan(1024, bos_id=None), full input per target-bearing window, every target exactly once. Verified token ID and judge-derived offsets equal across codecs for every target. Random-checkpoint comparison is not intended: off-trained macro row had no positive macro targets. No additional training.",
+    "docs_calls_targets_bytes": [
+      24,
+      968,
+      263539,
+      517224
+    ],
+    "token_window_counts_off_on": [
+      [
+        2034995,
+        3963
+      ],
+      [
+        1951307,
+        3801
+      ]
+    ],
+    "bpb_rows_eval_off_on_cols_train_off2_on2_off3_on3": [
+      [
+        3.8158025,
+        3.805184,
+        3.8420969,
+        3.7795034
+      ],
+      [
+        3.8158569,
+        3.8051431,
+        3.8421342,
+        3.7795726
+      ]
+    ],
+    "native_delta": [
+      -0.0106594,
+      -0.0625243
+    ],
+    "paired_repo_ci95": [
+      [
+        -0.0418924,
+        0.0151418
+      ],
+      [
+        -0.0827233,
+        -0.0490571
+      ]
+    ],
+    "wins": [
+      14,
+      23
+    ],
+    "interpretation": "Changing scoring codec alone moves any fixed checkpoint less than 0.00007 BPB here. Native matched train+score differences mirror suffix-aligned results (-0.0106869/-0.0625759). In these small static models the window placement change explains essentially none of the pooled loss gain. Not proof about 32K, pointer retrieval, H100 speed, or dev."
   }
 }
