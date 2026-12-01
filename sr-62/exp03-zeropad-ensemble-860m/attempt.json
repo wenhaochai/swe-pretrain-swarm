@@ -1,10 +1,11 @@
 {
-  "submission_sha256": "afc777606b631f91c92d72f327f10126635217931ec040732577090cca54251f",
-  "status": "submitting",
+  "submission_sha256": "472621761d1744b27c6b32c259ebd67a7b9cdaf23190c084369def02ab5da5d9",
+  "status": "queued",
   "budget_seconds": 21600,
   "target_train_wall": 20000.0,
   "model_a_wall": 9700.0,
   "model_b_wall": 9700.0,
   "notes": "6h 860M K=2 Zero-Pad Hetero Ensemble (24L-2560MLP 457M + 16L-4096MLP 403M) + SurfaceEmb + ctx_warmup=256 + unbiased GoldenEpochResampler (p_inc>=0.999) + Hyperball SWA + Dynamo cache_size_limit=64/reset + NCCL 1800s + Stage-A T=1.40 / Stage-B ctrl+mix SessionPointer-V2 + RenderCopy-V2 (<eos>-isolated) + pure-FP32 2TS/SwiGLU-2TS TTT (max_proj_score_s=700s).",
-  "sha256": "472621761d1744b27c6b32c259ebd67a7b9cdaf23190c084369def02ab5da5d9"
+  "sha256": "472621761d1744b27c6b32c259ebd67a7b9cdaf23190c084369def02ab5da5d9",
+  "job": 2
 }
