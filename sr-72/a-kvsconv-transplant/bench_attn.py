@@ -99,6 +99,22 @@ def run(time_cap: float = 240.0):
     shapes = [(12, 4, 64), (16, 16, 64)]   # sr-21/sr-60 style D768 Inkling heads; sr-37 GAU heads
     for (H, KV, hd) in shapes:
         fa3, glob_ok, win_ok = M.get_fa3_caps(H, KV, hd)
+        if fa3 is not None and H == 12:   # API probe for the far-field split (needs a bwd taking global out/lse)
+            try:
+                import inspect
+                pr = {"attrs": [a for a in dir(fa3) if not a.startswith("__")]}
+                for a in ("flash_attn_varlen_func", "_flash_attn_backward", "_flash_attn_forward"):
+                    if hasattr(fa3, a):
+                        try:
+                            pr[a] = str(inspect.signature(getattr(fa3, a)))
+                        except Exception as e:  # noqa: BLE001
+                            pr[a] = repr(e)
+                ops = getattr(fa3, "ops", None)
+                if ops is not None:
+                    pr["ops"] = [a for a in dir(ops) if not a.startswith("__")]
+                print("[bench] " + json.dumps({"fa3_api": pr}), flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[bench] fa3_api probe failed: {e!r}", flush=True)
         for lname, lens in layouts.items():
             if time.perf_counter() - t_start > time_cap:
                 break
