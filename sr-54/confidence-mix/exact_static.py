@@ -13,7 +13,23 @@ import numpy as np
 import torch
 
 
-def main(src, checkpoint, root, start, count):
+def reduced_arms(raw, t, pos, ranges):
+    # Compute only the observed-token marginal. Earlier tokens in a call, including
+    # unscored header tokens, update weights; the current observation never does.
+    values = [torch.empty(len(pos),dtype=torch.float64) for _ in range(3)]
+    for a,b in ranges:
+        use = (pos>=a)&(pos<b); b = min(b,len(t)-1)
+        if not use.any(): continue
+        rows = raw[a:b]; y = t[a+1:b+1,None]
+        lp = torch.stack([(rows*s).log_softmax(-1).gather(1,y)[:,0] for s in (.85,1.,1.15)],1).double()
+        past = torch.cat([torch.zeros_like(lp[:1]),lp.cumsum(0)[:-1]])
+        for out,cols,prior in zip(values,([0,1,2],[1,2],[0,1]),([.125,.75,.125],[.75,.125],[.125,.75])):
+            logw = (past[:,cols]+torch.tensor(prior,dtype=torch.float64).log()).log_softmax(1)
+            out[use] = (logw+lp[:,cols]).logsumexp(1)[pos[use]-a]
+    return values
+
+
+def main(src, checkpoint, root, start, count, ablate=False):
     sys.path[:0] = [src, str(Path(__file__).resolve().parent/'recipe'), '/task']
     import model
     from confidence import call_ranges, apply_window
@@ -21,13 +37,14 @@ def main(src, checkpoint, root, start, count):
     from nanotb.score import assistant_spans, tool_call_spans, tool_args_spans, model_output_mask, span_bytes
     torch.set_num_threads(2); r = model.load(checkpoint,torch.device('cpu'))
     enter = r.tok.token_to_id('<tool_call>'); resets = {r.tok.token_to_id('</tool_call>'),r.eot_id,r.eos_id}
+    width = 2 if ablate else 4
     records = []
     with gzip.open(root/'train/sessions.jsonl.gz','rt') as f:
         for i,line in enumerate(itertools.islice(f,start,start+count)):
             text = json.loads(line)['text']; ids = np.array(r.tokenize(text)); off = np.array(r.token_offsets(text))
             spans = assistant_spans(text); calls = tool_call_spans(text,spans); args = tool_args_spans(text,calls)
             mask = np.logical_and.reduce([model_output_mask(text,off,s) for s in (spans,calls,args)])
-            seen = active = 0; gains = np.zeros(4)
+            seen = active = 0; gains = np.zeros(width)
             for lo,hi,s,prep in plan(len(ids),r.context-int(r.bos_id is not None),r.bos_id,ids[0]):
                 ix = np.flatnonzero(mask[s:hi])+s; ix = ix[ix>0]; seen += len(ix)
                 if not len(ix): continue
@@ -39,13 +56,16 @@ def main(src, checkpoint, root, start, count):
                 base = rows.log_softmax(-1)[index,y]; sharp = (1.15*rows).log_softmax(-1)[index,y]
                 soft = (.85*rows).log_softmax(-1)[index,y]
                 fixed = torch.logsumexp(torch.stack([soft,base,sharp],1)+torch.tensor([.125,.75,.125]).log(),1)
+                if ablate: full,no_soft,no_sharp = reduced_arms(raw,t,pos,call_ranges(tokens,enter,resets))
                 mix = apply_window(raw,t,tokens,enter,resets)[pos].log_softmax(-1)[index,y]
-                gains += np.array([(mix-arm).double().sum().item() for arm in (base,sharp,fixed,soft)])/math.log(2)
+                if ablate: torch.testing.assert_close(full,mix.double(),rtol=0,atol=2e-5)
+                arms = (no_soft,no_sharp) if ablate else (base,sharp,fixed,soft)
+                gains += np.array([(mix-arm).double().sum().item() for arm in arms])/math.log(2)
             assert seen == int(mask[1:].sum())
             records.append([*gains,span_bytes(text,args),seen,active])
             if (i+1)%32==0 or i+1==count:
                 v = np.array(records); sm = v.sum(0); boot = v[np.random.default_rng(5441).integers(len(v),size=(2000,len(v)))].sum(1)
-                print('end',start+i,'docs',len(v),'bytes,targets,active',sm[4:].astype(int).tolist(),'adaptive gain vs base,sharp,fixed,soft',(sm[:4]/sm[4]).tolist(),'session_CI',np.quantile(boot[:,:4]/boot[:,4:5],[.025,.975],axis=0).T.tolist(),flush=True); records=[]
+                print('end',start+i,'docs',len(v),'bytes,targets,active',sm[width:].astype(int).tolist(),('full gain vs no_soft,no_sharp' if ablate else 'adaptive gain vs base,sharp,fixed,soft'),(sm[:width]/sm[width]).tolist(),'session_CI',np.quantile(boot[:,:width]/boot[:,width:width+1],[.025,.975],axis=0).T.tolist(),flush=True); records=[]
 
 
-if __name__=='__main__': main(sys.argv[1],sys.argv[2],Path(sys.argv[3]),int(sys.argv[4]),int(sys.argv[5]))
+if __name__=='__main__': main(sys.argv[1],sys.argv[2],Path(sys.argv[3]),int(sys.argv[4]),int(sys.argv[5]),'--ablate' in sys.argv[6:])
