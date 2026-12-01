@@ -426,6 +426,7 @@ def calibrate_dynamic_eval(
         {"name": f"2ts_{c_hi}_mlp_soft", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.005, "dec_mlp": 0.04, "mlp_mode": "full"},
         {"name": f"2ts_{c_hi}_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.010, "dec_mlp": 0.05, "mlp_mode": "full"},
         {"name": f"2ts_{c_hi}_mlp_strong", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.14, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.016, "dec_mlp": 0.06, "mlp_mode": "full"},
+        {"name": f"2ts_{c_mid}_mlp_xlow", "enabled": True, "head_mode": "sph_multits", "chunk": c_mid, "eta_ultra": 0.0, "eta_fast": 0.20, "eta_slow": 0.07, "dec_fast": 0.11, "dec_slow": 0.008, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0025, "dec_mlp": 0.04, "mlp_mode": "full"},
         {"name": f"2ts_{c_mid}_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": c_mid, "eta_ultra": 0.0, "eta_fast": 0.30, "eta_slow": 0.11, "dec_fast": 0.11, "dec_slow": 0.008, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.006, "dec_mlp": 0.04, "mlp_mode": "full"},
         # Joint Final-SwiGLU + 3TS+conj head
         {"name": f"3ts_{c_hi}_conj_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": c_hi, "eta_ultra": 0.22, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.50, "dec_fast": 0.15, "dec_slow": 0.012, "max_rel_tan": 0.30, "gamma_conj": 0.12, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.008, "dec_mlp": 0.05, "mlp_mode": "full"},
@@ -531,19 +532,25 @@ def calibrate_dynamic_eval(
         return static_cfg, {"status": "zero_arg_bytes", "cal_s": round(time.perf_counter() - t0, 2)}
 
     cand_bpb = (doc_bits[:, valid_d].sum(dim=1) / total_bytes).cpu().tolist()
+    valid_bytes_np = doc_bytes[valid_d].cpu().numpy()
     per_doc_bpb = (doc_bits[:, valid_d] / doc_bytes[valid_d].unsqueeze(0)).cpu().numpy()
     base_bpb = cand_bpb[0]
 
     best_idx = 0
     best_gain = 0.0
     best_win_rate = 0.0
+    best_doc_wins = 0.0
     for c_idx in range(1, n_cand):
         gain = base_bpb - cand_bpb[c_idx]
-        wins = float(np.mean(per_doc_bpb[c_idx] < per_doc_bpb[0] - 1e-6))
-        if (gain >= 0.00015 and wins >= 0.56 and gain > best_gain) or (smoke_mode and c_idx == 2 and best_idx == 0):
+        won_mask = per_doc_bpb[c_idx] < (per_doc_bpb[0] - 1e-6)
+        doc_wins = float(np.mean(won_mask))
+        # Byte-weighted win rate matches Dev AgenticBPB and prevents <chunk-length short docs (0-diff ties) from vetoing real gains
+        byte_wins = float(valid_bytes_np[won_mask].sum() / max(1.0, total_bytes))
+        if (gain >= 0.00015 and byte_wins >= 0.55 and gain > best_gain) or (smoke_mode and c_idx == 2 and best_idx == 0):
             best_idx = c_idx
             best_gain = gain
-            best_win_rate = wins
+            best_win_rate = byte_wins
+            best_doc_wins = doc_wins
 
     cau_diff = 0.0
     if best_idx > 0:
@@ -584,7 +591,8 @@ def calibrate_dynamic_eval(
         "base_bpb": round(base_bpb, 6),
         "best_cand_name": str(candidates[best_idx].get("name", best_idx)),
         "best_gain_bpb": round(best_gain, 6),
-        "best_win_rate": round(best_win_rate, 3),
+        "best_byte_win_rate": round(best_win_rate, 3),
+        "best_doc_win_rate": round(best_doc_wins, 3),
         "cand_scores": {str(c.get("name", i)): round(cand_bpb[i], 6) for i, c in enumerate(candidates)},
         "causal_max_diff": float(cau_diff),
         "cal_s": round(time.perf_counter() - t0, 2),
