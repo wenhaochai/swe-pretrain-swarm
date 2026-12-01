@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "0fa99d2",
+  "status": "passed_one_fixture_pending_replication",
+  "job": null,
+  "result": "Halving only initial attention output weights at gain8 reduced held TRAIN argument BPB from 3.831956 to 3.775259 at 128 updates (-0.056697; 16/16 better, conditional session interval [-0.064940,-0.048638]); also -0.061460 at 64, 16/16. Reused seed 877, 94,832 held bytes. At the 15s CPU update-wall checkpoint half had completed eight steps vs six stock, so its -0.055864 is not an equal-step or GPU throughput comparison. Initial first attention residual update exactly halved; first FFN output unchanged. Merits disjoint replication, no official payload change."
+}
