@@ -1,5 +1,5 @@
 """CPU-only diversity test: arithmetic vs geometric pooling of independently trained trunks.
-python -I seed_ensemble.py FIRST SECOND /data START COUNT [DOUBLE_STEP_SINGLE]
+python -I seed_ensemble.py FIRST SECOND /data START COUNT [DOUBLE_STEP_SINGLE] [--no-pointer]
 Same reduced tokenizer required. No lexical prior or confidence mixing on any arm.
 """
 import gzip
@@ -18,7 +18,7 @@ from nanotb.bpb import plan
 from nanotb.score import assistant_spans, tool_call_spans, tool_args_spans, model_output_mask, span_bytes
 
 
-def main(first, second, root, start, count, single=None):
+def main(first, second, root, start, count, single=None, no_pointer=False):
     assert (first/'custom_tok.json').read_bytes() == (second/'custom_tok.json').read_bytes()
     torch.set_num_threads(2); a,b = [model.load(p,torch.device('cpu')) for p in (first,second)]
     assert a.context==b.context and a.bos_id==b.bos_id
@@ -26,6 +26,11 @@ def main(first, second, root, start, count, single=None):
     if single is not None:
         assert (single/'custom_tok.json').read_bytes() == (first/'custom_tok.json').read_bytes()
         c = model.load(single,torch.device('cpu')); assert c.context==a.context and c.bos_id==a.bos_id
+    if no_pointer:
+        for r in (a,b,c):
+            if r is not None:
+                assert r.pointer is not None
+                r.pointer = None
     width = 5 if c is not None else 4
     records=[]
     with gzip.open(root/'train/sessions.jsonl.gz','rt') as f:
@@ -51,4 +56,7 @@ def main(first, second, root, start, count, single=None):
         print('gain',i,'minus',j,(total[i]-total[j])/total[width],np.quantile((boot[:,i]-boot[:,j])/boot[:,width],[.025,.975]).tolist())
 
 
-if __name__=='__main__': main(*map(Path,sys.argv[1:4]),*map(int,sys.argv[4:6]),*map(Path,sys.argv[6:]))
+if __name__=='__main__':
+    tail = sys.argv[6:]; no_pointer = '--no-pointer' in tail
+    if no_pointer: tail.remove('--no-pointer')
+    main(*map(Path,sys.argv[1:4]),*map(int,sys.argv[4:6]),*map(Path,tail),no_pointer=no_pointer)
