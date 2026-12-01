@@ -146,3 +146,14 @@ This confirms the frontend can capture the side-effecting functions as single gr
 `deferred_dw.DeferredDW.apply` has the explicit pilot CE signature; it is not the checkpointed parent loss. The product `g.T @ h` is already BF16 in both arms. Rather than widen it before saving, save the original tensor and widen a fresh copy on each backward before scaling by the FP32 upstream gradient. Never scale the saved tensor in place. This saves retained bytes without further quantization.
 
 `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_deferred_dw.py`: D32/V128256, N257. Saved head-gradient storage **16,416,768 → 8,208,384 bytes**; saved hidden gradient unchanged at 16,448 bytes. Every dH/dW entry matched for repeated backward through one loss at scales 1, 0.1273, -1.6543, 0, 1. Two complementary six-update trajectories on real train tokens matched all losses and the final model hash. Four matched non-warmup CPU step time ratios reference/deferred: 0.958, 1.091, 1.054, 1.052 (median 1.053). Too few pairs for a throughput claim. At D512/V128256 the head-gradient storage difference would be 125.25 MiB by shape, **not a measured reduction in peak VRAM**. No change to the staged GPU archive.
+
+### Does deferring dW lower peak process memory at full head width?
+
+`python -I -B check_deferred_peak.py` launches each arm in a fresh single-thread CPU process. D512/V128256, N255 and N256 tested independently, identical synthetic inputs per pair; nonunit upstream gradient. SHA-256 over the scalar loss, full dH and full FP32 dW matched within each pair. Both shapes saved **131,334,144 fewer bytes (125.25 MiB)** in autograd tensors from forward to backward. Linux process high-water RSS in MiB, sampled before hashing, was:
+
+| Target rows | Reference peak through backward | Deferred peak through backward |
+|---:|---:|---:|
+| 255 | 1257.0 | 1259.3 |
+| 256 | 1260.3 | 1258.4 |
+
+Each process had already reached its reported peak by the end of forward. Thus a large, verified saving in retained tensor bytes **did not produce a consistent peak RSS saving** here. Separate processes started between 687 and 692 MiB; one run per arm/shape, opposite launch orders. Single CE tile, no trunk, DDP, optimizer or H100; the production eight-tile peak remains unmeasured. Do not use 125.25 MiB as extra batch-size headroom.
