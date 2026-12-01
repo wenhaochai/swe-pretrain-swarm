@@ -34,17 +34,27 @@ def candidates(ids, tok):
     eot = starts.get('<|eot_id|>', -1)
     eos_id = getattr(tok, 'eos_id', starts.get('<|end_of_text|>', -1))
 
-    tables = [[{}, {}], [{}, {}]]
+    tables = [[{}, {}, {}], [{}, {}, {}]]
+    doc_start = 0
 
     def add(seqno, j):
         s = streams[seqno]
-        t1, t3 = tables[int(seqno != 0)]
+        t1, t2, t3 = tables[int(seqno != 0)]
+        min_j = doc_start if seqno == 0 else 0
+        if j <= min_j:
+            return
         key = s[j - 1]
         q = t1.get(key)
         if q is None:
             q = t1[key] = collections.deque(maxlen=5)
         q.append((seqno, j))
-        if j >= 3:
+        if j >= min_j + 2:
+            key2 = (s[j - 2], key)
+            q = t2.get(key2)
+            if q is None:
+                q = t2[key2] = collections.deque(maxlen=12)
+            q.append((seqno, j))
+        if j >= min_j + 3:
             key3 = (s[j - 3], s[j - 2], key)
             q = t3.get(key3)
             if q is None:
@@ -82,35 +92,51 @@ def candidates(ids, tok):
     in_hdr = False
     hdr_bytes = b''
     user_start = None
+    user_saw_resp = False
 
     for i, tid in enumerate(raw):
         if tid == eos_id:
-            tables = [[{}, {}], [{}, {}]]
+            tables = [[{}, {}, {}], [{}, {}, {}]]
+            streams = [raw]
+            closed = [-1]
             in_call = False
+            lo = i + 1
+            last_field = 0
             span_start = None
             user_start = None
+            user_saw_resp = False
             in_hdr = False
             hdr_bytes = b''
             tail = b''
+            doc_start = i + 1
             continue
-        if i and raw[i - 1] != eos_id:
+        if i > doc_start:
             add(0, i)
         if tid == start_hdr:
             in_hdr = True
             hdr_bytes = b''
         elif tid == end_hdr and in_hdr:
             in_hdr = False
-            user_start = (i + 1) if hdr_bytes.strip() == b'user' else None
+            if hdr_bytes.strip() == b'user':
+                user_start = i + 1
+                user_saw_resp = False
+            else:
+                user_start = None
+                user_saw_resp = False
         elif in_hdr and 0 <= tid < len(tok.pb):
             hdr_bytes += tok.pb[tid]
         elif tid == eot and user_start is not None:
-            render(user_start, i)
+            if not user_saw_resp:
+                render(user_start, i)
             user_start = None
+            user_saw_resp = False
 
         if tid == response or tid == think:
             span_start = i + 1
+            if tid == response:
+                user_saw_resp = True
         if tid == endresp or tid == endthink:
-            render(0 if span_start is None else span_start, i)
+            render(doc_start if span_start is None else span_start, i)
             span_start = None
         if tid == call:
             in_call = True
@@ -127,16 +153,21 @@ def candidates(ids, tok):
             if key in tail:
                 last_field = f
         best = {}
-        for role, (t1, t3) in enumerate(tables):
+        for role, (t1, t2, t3) in enumerate(tables):
             seen = set()
-            for q in (t3.get(tuple(raw[i - 2:i + 1]), ()) if i >= 2 else (), t1.get(tid, ())):
+            for q in (
+                t3.get(tuple(raw[i - 2:i + 1]), ()) if i >= doc_start + 2 else (),
+                t2.get((raw[i - 1], tid), ()) if i >= doc_start + 1 else (),
+                t1.get(tid, ()),
+            ):
                 for no, j in reversed(q):
                     if (no, j) in seen:
                         continue
                     seen.add((no, j))
                     s = streams[no]
                     n = 1
-                    limit = min(120, i + 1, j)
+                    min_j = doc_start if no == 0 else 0
+                    limit = min(120, i - doc_start + 1, j - min_j)
                     while n < limit and s[j - 1 - n] == raw[i - n]:
                         n += 1
                     age = i - (closed[no] if no else j)
