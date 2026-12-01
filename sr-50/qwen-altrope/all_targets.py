@@ -12,6 +12,7 @@ def main():
     p = argparse.ArgumentParser()
     for key in ('parent', 'recipe', 'checkpoints', 'panel', 'output'):
         p.add_argument(key, type=Path)
+    p.add_argument('--context', type=int, default=0, help='rebuild only the deterministic positional buffers for a longer window')
     a = p.parse_args()
     sys.path[:0] = [str(a.recipe), '/task']
     from data import SourceDecoder
@@ -28,7 +29,16 @@ def main():
             ck = a.checkpoints / f'{seed}-{arm}'
             spec = importlib.util.spec_from_file_location(f'arm{arm}', code/'model.py')
             mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-            nets.append(mod.load(ck, 'cpu'))
+            model = mod.load(ck, 'cpu')
+            if a.context:
+                assert a.context >= model.context
+                cfg = json.loads((ck/'config.json').read_text())
+                net = mod.Net(dict(cfg, context=a.context)).eval()
+                net.load_state_dict(model.net.state_dict(), strict=True)
+                for name in ('cos', 'sin'):
+                    assert torch.equal(getattr(net, name)[:model.context], getattr(model.net, name))
+                model.net, model.context = net, a.context
+            nets.append(model)
         assert (a.checkpoints/f'{seed}-0/tokenizer.json').read_bytes() == (a.checkpoints/f'{seed}-1/tokenizer.json').read_bytes()
         m = nets[0]; per = []
         for i in np.load(a.panel/'eval_ids.npy'):
