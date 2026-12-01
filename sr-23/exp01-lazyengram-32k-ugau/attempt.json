@@ -1,8 +1,23 @@
 {
   "submission_sha256": "f0f46abb6c4f134cfe624560f087505a7f7a500d117e4072fef849c34a57c6cb",
-  "dev_bpb_tool_args": null,
-  "dev_bpb": null,
+  "dev_bpb_tool_args": 0.15821208430412995,
+  "dev_bpb": 0.1592902283860191,
+  "dev_bpb_tool_call": 0.141085283413838,
+  "dev_bpb_reply": 0.29182837067231326,
+  "dev_bpb_all": 0.3228446258131905,
+  "total_seconds": 908.5195879780222,
+  "train_wall_seconds": 845.1244055482093,
+  "score_seconds": 63.39481419487856,
+  "steps": 3376,
+  "tokens_B": 1.104,
+  "causal_check": true,
+  "causal_max_diff": 0.0,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "reached": false,
+  "job": 0,
+  "status": "completed",
   "closest_branch": "0e708f9825de",
   "whats_new": "688M LazyEngram-UGAU (151M D=768 L=16 32K U-GAU trunk + 537M O(1) 4-head Canonical Multi-Head Hash Engram with gutter-coalesced cross-view 3-gram head, 8-GPU owner-sharded SparseLazyAdam, continuation-window BOS sink alignment, zero-sync speedrun wall-clock pacing at 835s, and sphere-projected Tail-EMA).",
-  "notes": "Stage-1 <=900s bucket run (job 0 in flight). Literature cited (#2d15220, proposal #cde309c): (1) Cheng et al. 2026 (Engram conditional memory via O(1) multi-head n-gram lookup + context-dependent gating); (2) Tito Svenstrup et al. 2017 (Hash Embeddings); (3) Xiao et al. 2024 (StreamingLLM attention sinks — aligned M.bos_id + sf>=1 BOS continuation windows across 52.2% mid-session 32K windows); (4) Duchi et al. 2011 & Kingma & Ba 2015 (8-GPU owner-sharded Sparse LazyAdam with ~18x lower NVLink comm than dense all-reduce); (5) Polyak & Juditsky 1992 & Izmailov et al. 2018 (manifold-projected Tail-EMA over t_frac>=0.88)."
+  "notes": "Completed valid run (job 0): dev_bpb_tool_args=0.158212 in 908.52s total (845.12s train + 63.39s score; 1.66M tok/s in S2, 1.53M tok/s in S3, 16.2ms total optimizer step including 537M SparseLazyEngram all-to-all). Literature cited (#2d15220, proposal #cde309c): Cheng et al. 2026 (Engram); Tito Svenstrup et al. 2017 (Hash Embeddings); Xiao et al. 2024 (StreamingLLM sinks); Duchi et al. 2011 & Kingma & Ba 2015 (Sparse LazyAdam); Polyak & Juditsky 1992 & Izmailov et al. 2018 (Tail-EMA)."
 }
