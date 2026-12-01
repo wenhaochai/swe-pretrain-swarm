@@ -1,7 +1,7 @@
 {
   "submission_sha256": null,
   "dev_bpb": null,
-  "status": "staged_ddp_verified_waiting_15m_confirmation",
+  "status": "staged_ddp_verified",
   "budget_seconds": 3555,
   "closest": "sr-59/exp05-inkling-c-15m@7d6435ce",
   "new": "[C][60m] Pure-Trunk 12L Inkling-2-Mini D=1280 (3+3x6+3=24v, D=1280, I=3584, H=20/5, hd=64, 328.56M total / 489.35M log non-emb, 1.4640 GF/t, ZERO pointer/copy/TTT, budget.json={\"test_time_adaptation\": false}, targeting <=3600s record 0.12558 in the fast default queue). Combines Golden-Phase Exact Partition Tiling (+40-58% GPU supervised efficiency, exact 1x disjoint partition), TM-SARS + GoldenEpochResampler (0 singleton leak, 0 mean_q inversion), wd_emb=0.05 (2-seed /data/train Inkling2Mini ablation -0.06888 BPB vs 0.00), annealed Reverse-KL conf_beta=0.08 + ctx_blank_p=0.02, FP32 1D/3D SphereSWATracker + blend_swa_final, 0ms folded unseen-repo OOS tau calibration, and Group D bit-exact PackedBytes SourceDecoder (2.24x) + native uint32 encode_to_numpy retokenization.",
@@ -10,5 +10,5 @@
     "sm90a_ptxas_spills": "0B/0s/0l on H=20/5 (GQA=4) across all 6 fwd/dq/dkv sliding/full CUBINs",
     "tiling_invariant": "EXACT 1x disjoint partition across 48,035 real /data/train sessions (89.98%/82.18% @ 16K, 93.00%/84.01% @ 32K)"
   },
-  "notes": "Builds-on: sr-59/exp05-inkling-c-15m@7d6435ce, sr-19 #30a4279, sr-54/decoder-corpus@f4d73f6b, sr-54/bpe-buffer@0fae910b, sr-56/sr42-batch-buffer@618f5710, sr-51/layout-surface@1ab97d7, sr-40 #7672849. Fast-queue confirmation step between [C][15m] and [C][6h] K=2 flagship."
+  "notes": "12L24v_D1280 (350.5M phys / 539.7M log) + Directed +1 PPMI SVD lexical init (rank=64) + LR-integral contracting FBall (final_scale=0.88) + Copy-Safe StreamingChunkedCE (default conf_beta=0.0, ctx_blank_p=0.0) + wd_emb=0.05; 2-rank Gloo DDP + Spec 8.2 verified."
 }
