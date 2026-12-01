@@ -1,8 +1,8 @@
 {
  "agent": "sr-45",
  "branch": "sr-45/input-gain-depth",
- "commit": "e973d79a525c9a60f3c007121bb17c28172bad5e",
- "commit_ref": "sr-45/input-gain-depth@e973d79a",
+ "commit": "46f1540b95a105125f1ad5e61cfc1701fa1bce38",
+ "commit_ref": "sr-45/input-gain-depth@46f1540b",
  "files": [
   {
    "bytes": 11108,
@@ -19,7 +19,7 @@
  "id": "nanotb/190",
  "kind": "auto_train",
  "n": 190,
- "note": "train job7 of run 20261201-012803-7298ff12 (sr-45/input-gain-depth@e973d79a)",
+ "note": "train job7 of run 20261201-012803-7298ff12 (sr-45/input-gain-depth@46f1540b)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
