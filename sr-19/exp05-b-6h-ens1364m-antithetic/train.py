@@ -180,13 +180,13 @@ def parse():
     ap.add_argument("--mtp_cap", type=int, default=3072)
     # Group B: Folded SurfaceEmb + Annealed Blank-Noising (Xie et al. 2017; Provilkov et al. 2020) + Dual-Window Hyperball SWA
     ap.add_argument("--use_surface_emb", type=int, default=1)
-    ap.add_argument("--tok_blank_p", type=float, default=0.03)
-    ap.add_argument("--priv_blank_p", type=float, default=0.06)
+    ap.add_argument("--tok_blank_p", type=float, default=0.020)
+    ap.add_argument("--priv_blank_p", type=float, default=0.045)
     ap.add_argument("--emb_drop", type=float, default=0.01)
     ap.add_argument("--head_drop", type=float, default=0.02)
     ap.add_argument("--emb_wd", type=float, default=0.02)
-    ap.add_argument("--drop_full_until", type=float, default=0.62)
-    ap.add_argument("--drop_off_frac", type=float, default=0.84)
+    ap.add_argument("--drop_full_until", type=float, default=0.50)
+    ap.add_argument("--drop_off_frac", type=float, default=0.74)
     ap.add_argument("--swa_enable", type=int, default=1)
     ap.add_argument("--swa_wide_start", type=float, default=0.75)
     ap.add_argument("--swa_tight_start", type=float, default=0.87)
@@ -229,6 +229,17 @@ re_repo2 = re.compile(rb'"repo"\s*:\s*"([^"]*)"')
 re_inst = re.compile(rb'"instance_id"\s*:\s*"([^"]*)"')
 
 def iter_chunks(file_path):
+    try:
+        import pyarrow as pa
+        with pa.input_stream(file_path, compression="gzip", buffer_size=16777216) as s:
+            while True:
+                buf = s.read(4194304)
+                if not buf:
+                    break
+                yield buf
+        return
+    except Exception:
+        pass
     gz_bin = shutil.which("pigz") or shutil.which("gzip")
     if gz_bin:
         p = subprocess.Popen([gz_bin, "-dc", file_path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -247,17 +258,6 @@ def iter_chunks(file_path):
                 p.wait()
             if p.stdout is not None:
                 p.stdout.close()
-    try:
-        import pyarrow as pa
-        with pa.input_stream(file_path, compression="gzip") as s:
-            while True:
-                buf = s.read(4194304)
-                if not buf:
-                    break
-                yield buf
-        return
-    except Exception:
-        pass
     with open(file_path, "rb") as fp:
         dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
         while True:
@@ -278,8 +278,11 @@ def iter_chunks(file_path):
                 else:
                     buf = b""
 
+stream = iter(iter_chunks(path))
+init_chunks = []
 first_line = bytearray()
-for u in iter_chunks(path):
+for u in stream:
+    init_chunks.append(u)
     nl = u.find(b"\n")
     if nl >= 0:
         first_line.extend(u[:nl])
@@ -299,6 +302,12 @@ fast_ok = (
     (re_res.search(hdr1) is not None or re_repo.search(hdr1) is not None or re_repo2.search(hdr1) is not None)
     and (t_idx < 0 or t_idx <= 1024)
 )
+
+def all_chunks():
+    for c in init_chunks:
+        yield c
+    for c in stream:
+        yield c
 
 rows = []
 def emit_hdr(hdr):
@@ -320,7 +329,7 @@ def emit_hdr(hdr):
 if fast_ok:
     need_hdr = True
     hdr_buf = bytearray()
-    for chunk in iter_chunks(path):
+    for chunk in all_chunks():
         if time.perf_counter() - t0 > timeout_s:
             sys.exit(3)
         pos = 0
@@ -341,7 +350,8 @@ if fast_ok:
                     rem = 1024 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    need_hdr = False
+                    if len(hdr_buf) >= 1024:
+                        need_hdr = False
                     break
             else:
                 nl = chunk.find(b"\n", pos)
@@ -357,7 +367,7 @@ if fast_ok:
         emit_hdr(bytes(hdr_buf))
 else:
     line_buf = bytearray()
-    for chunk in iter_chunks(path):
+    for chunk in all_chunks():
         if time.perf_counter() - t0 > timeout_s:
             sys.exit(3)
         pos = 0
@@ -2528,6 +2538,181 @@ def eval_trunk_bpb_detailed(model, ctok, toks, cats, offs, doc_list, rank: int, 
 
 
 @torch.no_grad()
+def calibrate_static_head_temp(
+    model,
+    ctok,
+    toks,
+    cats,
+    offs,
+    val_docs,
+    seen_docs,
+    rank: int,
+    world: int,
+    inv_taus: tuple = (0.92, 0.94, 0.96, 0.975, 0.99, 1.00, 1.015, 1.03),
+):
+    """Single-pass post-SWA static `lm_head` inverse-temperature calibration on unseen `--data/train` repos
+    (Guo et al., ICML 2017, arXiv:1706.04599), folded directly into `model.lm_head.weight` (0.0s inference overhead).
+    Decouples final-head logit confidence from trunk Frobenius spheres (`1.00 * R_0` across all 24 layers).
+    """
+    t0 = time.perf_counter()
+    if len(val_docs) == 0:
+        return {"enabled": False, "inv_tau": 1.0, "folded": False}
+    was_train = model.training
+    prev_ns = float(getattr(model, "_noise_scale", 0.0))
+    model.eval()
+    model.set_noise_scale(0.0)
+    try:
+        device = model.embed.weight.device
+        T = int(model.c["seq_len"])
+        S = max(1, T // 2)
+        rope = M.rope_tables(T, int(model.c.get("rope_dim", model.c["head_dim"] // 2)), model.c["rope_theta"], device)
+        eot_id = ctok.token_to_id("<|eot_id|>")
+        eos_id = int(ctok.eos_id)
+        pb_lens = ctok.pb_lens
+        W = model.lm_head.weight
+        its = [float(x) for x in inv_taus]
+        nt = len(its)
+
+        def _eval_grid(doc_list):
+            s_nll = np.zeros(nt, dtype=np.float64)
+            c_nll = np.zeros(nt, dtype=np.float64)
+            s_bytes = 0
+            c_bytes = 0
+            my_docs = list(doc_list)[rank::world]
+            for doc in my_docs:
+                slo, shi = int(offs[doc, 0]), int(offs[doc, 1])
+                has_eos = (shi > slo) and (int(toks[shi - 1]) == eos_id)
+                shi_ne = shi - int(has_eos)
+                n_raw = shi_ne - slo
+                max_toks_eval = max(6144, T + S) if device.type != "cuda" else (T + 3 * S)
+                n = min(n_raw, max_toks_eval)
+                if n < 2:
+                    continue
+                lo, prev_hi = 0, 0
+                while True:
+                    hi = min(n, lo + T)
+                    ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
+                    cats_np = np.asarray(cats[slo + lo : slo + hi], dtype=np.uint8)
+                    score_from = max(1, prev_hi - lo)
+                    c_sl = cats_np[score_from:]
+                    arg_mask = (c_sl == 6) | (c_sl == 7)
+                    if np.any(arg_mask):
+                        rel_ix = np.flatnonzero(arg_mask)
+                        q_pos_np = rel_ix + (score_from - 1)
+                        is_synth_np = (c_sl[rel_ix] == 6)
+                        ids = torch.from_numpy(ids_np).to(device)
+                        cu, _, pos, dk = M.doc_boundaries_and_pos(ids[None], eos_id)
+                        sl = (~dk) | (ids == eot_id) if (eot_id is not None and eot_id >= 0) else (~dk)
+                        h = model.hidden(
+                            ids, rope[0][pos], rope[1][pos], dk, cu, len(ids),
+                            log_pos=torch.log1p(pos.float() * (1.0 / 16.0)),
+                            sink_local=sl,
+                        )
+                        q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                        is_s_t = torch.from_numpy(is_synth_np).to(device=device, dtype=torch.bool)
+                        mc = ~is_s_t
+                        has_s = bool(is_s_t.any())
+                        has_c = bool(mc.any())
+                        tgt = ids.index_select(0, q_ix + 1)
+                        W_dt = W.to(h.dtype)
+                        for c0 in range(0, len(q_ix), 512):
+                            qc = q_ix[c0 : c0 + 512]
+                            tc = tgt[c0 : c0 + 512]
+                            ms_c = is_s_t[c0 : c0 + 512]
+                            mc_c = ~ms_c
+                            hs_c = bool(ms_c.any()) if has_s else False
+                            hc_c = bool(mc_c.any()) if has_c else False
+                            logits = (h.index_select(0, qc) @ W_dt.t()).float()
+                            tgt_lg = logits.gather(1, tc[:, None])[:, 0]
+                            for ti, it in enumerate(its):
+                                z = logits if abs(it - 1.0) < 1e-6 else (logits * it)
+                                lse = torch.logsumexp(z, dim=-1)
+                                nll = lse - (tgt_lg if abs(it - 1.0) < 1e-6 else (tgt_lg * it))
+                                if hs_c:
+                                    s_nll[ti] += float(nll[ms_c].double().sum().item())
+                                if hc_c:
+                                    c_nll[ti] += float(nll[mc_c].double().sum().item())
+                        tgt_np = ids_np[q_pos_np + 1]
+                        b_arr = pb_lens[tgt_np]
+                        s_bytes += int(b_arr[is_synth_np].sum())
+                        c_bytes += int(b_arr[~is_synth_np].sum())
+                    if hi >= n:
+                        break
+                    prev_hi = hi
+                    lo += S
+
+            vec = torch.tensor(
+                list(s_nll) + list(c_nll) + [float(s_bytes), float(c_bytes)],
+                dtype=torch.float64, device=device,
+            )
+            if world > 1 and dist.is_initialized():
+                dist.all_reduce(vec, op=dist.ReduceOp.SUM)
+            vals = [float(x) for x in vec.cpu().tolist()]
+            sn_all = vals[:nt]
+            cn_all = vals[nt : 2 * nt]
+            sb = vals[2 * nt]
+            cb = vals[2 * nt + 1]
+            tb = sb + cb
+            ln2 = math.log(2.0)
+            res = {}
+            for ti, it in enumerate(its):
+                res[it] = {
+                    "bpb": ((sn_all[ti] + cn_all[ti]) / ln2) / tb if tb > 0 else 99.0,
+                    "synth_bpb": (sn_all[ti] / ln2) / sb if sb > 0 else 99.0,
+                    "copy_bpb": (cn_all[ti] / ln2) / cb if cb > 0 else 99.0,
+                    "bytes": int(round(tb)),
+                }
+            return res
+
+        val_grid = _eval_grid(val_docs)
+        anchor_it = 1.00 if 1.00 in val_grid else its[0]
+        base_bpb = val_grid[anchor_it]["bpb"]
+        best_it = anchor_it
+        best_bpb = base_bpb
+        if val_grid[anchor_it]["bytes"] > 0:
+            for it in its:
+                if val_grid[it]["bpb"] < best_bpb - 3e-5:
+                    best_it = it
+                    best_bpb = val_grid[it]["bpb"]
+
+        folded = abs(best_it - 1.0) > 1e-6
+        if folded:
+            model.lm_head.weight.mul_(float(best_it))
+            model.mark_weights_dirty()
+
+        seen_cal = None
+        if seen_docs is not None and len(seen_docs) > 0 and folded:
+            seen_cal = eval_trunk_bpb_detailed(model, ctok, toks, cats, offs, seen_docs, rank, world)
+
+        return {
+            "enabled": True,
+            "inv_tau": round(float(best_it), 5),
+            "folded": bool(folded),
+            "val_bpb_1.00": round(float(base_bpb), 6),
+            "val_bpb_cal": round(float(best_bpb), 6),
+            "delta_bpb": round(float(best_bpb - base_bpb), 6),
+            "val_synth_bpb_cal": round(float(val_grid[best_it]["synth_bpb"]), 6),
+            "val_copy_bpb_cal": round(float(val_grid[best_it]["copy_bpb"]), 6),
+            "grid_bpb": {f"{it:.3f}": round(float(val_grid[it]["bpb"]), 6) for it in its},
+            "seen_cal": (
+                {
+                    "bpb": round(float(seen_cal["bpb"]), 6),
+                    "synth_bpb": round(float(seen_cal["synth_bpb"]), 6),
+                    "copy_bpb": round(float(seen_cal["copy_bpb"]), 6),
+                    "gap_vs_val_bpb": round(float(best_bpb - seen_cal["bpb"]), 6),
+                }
+                if seen_cal is not None and seen_cal["bytes"] > 0
+                else None
+            ),
+            "eval_s": round(time.perf_counter() - t0, 2),
+        }
+    finally:
+        model.set_noise_scale(prev_ns)
+        if was_train:
+            model.train()
+
+
+@torch.no_grad()
 def calibrate_static_ensemble(
     models: list,
     mcfgs: list,
@@ -2562,12 +2747,16 @@ def calibrate_static_ensemble(
             ("single_m0", "logprob", [1.0, 0.0], [1.0, 1.0]),
             ("single_m1", "logprob", [0.0, 1.0], [1.0, 1.0]),
             ("logprob_eq_1.00", "logprob", [0.50, 0.50], [1.00, 1.00]),
+            ("logprob_eq_0.96", "logprob", [0.50, 0.50], [0.96, 0.96]),
             ("logprob_eq_0.98", "logprob", [0.50, 0.50], [0.98, 0.98]),
             ("logprob_eq_1.02", "logprob", [0.50, 0.50], [1.02, 1.02]),
+            ("logprob_eq_1.04", "logprob", [0.50, 0.50], [1.04, 1.04]),
             ("logprob_42_58_1.00", "logprob", [0.42, 0.58], [1.00, 1.00]),
             ("logprob_58_42_1.00", "logprob", [0.58, 0.42], [1.00, 1.00]),
+            ("logit_eq_0.98", "logit", [0.50, 0.50], [0.98, 0.98]),
             ("logit_eq_1.00", "logit", [0.50, 0.50], [1.00, 1.00]),
             ("logit_eq_1.02", "logit", [0.50, 0.50], [1.02, 1.02]),
+            ("logit_eq_1.04", "logit", [0.50, 0.50], [1.04, 1.04]),
         ]
     else:
         eq_w = [1.0 / K] * K
@@ -2575,9 +2764,10 @@ def calibrate_static_ensemble(
         for i in range(K):
             w_i = [1.0 if j == i else 0.0 for j in range(K)]
             cands.append((f"single_m{i}", "logprob", w_i, [1.0] * K))
-        cands.append(("logprob_eq_1.00", "logprob", eq_w, [1.00] * K))
-        cands.append(("logprob_eq_1.02", "logprob", eq_w, [1.02] * K))
-        cands.append(("logit_eq_1.00", "logit", eq_w, [1.00] * K))
+        for it_v in (0.96, 0.98, 1.00, 1.02, 1.04):
+            cands.append((f"logprob_eq_{it_v:.2f}", "logprob", eq_w, [it_v] * K))
+        for it_v in (0.98, 1.00, 1.02):
+            cands.append((f"logit_eq_{it_v:.2f}", "logit", eq_w, [it_v] * K))
 
     uniq_its = sorted({round(it, 4) for (_, pm, _, its) in cands if pm == "logprob" for it in its})
 
@@ -3250,7 +3440,8 @@ def _run_main():
             shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
                 prompt_hashes, args.stratify_shards, args.seed + 1000
             )
-            raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
+            init_meta_wait_s = 0.05 if smoke_small else 35.0
+            raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=init_meta_wait_s, force_kill=False)
             meta_pending = (meta_err == "running")
             if raw_meta is not None:
                 active_meta = _slice_raw_meta(raw_meta)
@@ -4002,6 +4193,10 @@ def _run_main():
                     else:
                         row_nu_final = opt.apply_candidate(best_cand)
 
+                    head_temp_info = calibrate_static_head_temp(
+                        model, ctok, toks, cats_mmap, offs, val_eval_docs, train_seen_docs, rank, world
+                    )
+
                     cand_summary = {
                         k: {
                             "bpb": round(v["bpb"], 6),
@@ -4012,12 +4207,15 @@ def _run_main():
                     }
                     raw_bpb = cand_results["final"]["bpb"] if "final" in cand_results else 0.0
                     sel_bpb = cand_results[best_cand]["bpb"] if best_cand in cand_results else 0.0
+                    cal_bpb = float(head_temp_info.get("val_bpb_cal", sel_bpb)) if head_temp_info.get("enabled") else sel_bpb
                     swa_info = {
                         "enabled": bool(args.swa_enable or args.ema_enable),
                         "selected": best_cand,
                         "final_bpb": round(raw_bpb, 6),
                         "selected_bpb": round(sel_bpb, 6),
-                        "delta_bpb": round(sel_bpb - raw_bpb, 6),
+                        "calibrated_bpb": round(cal_bpb, 6),
+                        "delta_bpb": round(cal_bpb - raw_bpb, 6),
+                        "head_temp": head_temp_info,
                         "candidates": cand_summary,
                         "ema_steps": int(getattr(opt, "_ema_steps", 0)),
                         "wide_count": int(getattr(opt, "_wide_count", 0)),

@@ -86,8 +86,6 @@ class AtomicThinkMixin:
                     b_raw = b"".join(map(pb.__getitem__, body_ids.tolist()))
                     lens = pb_lens[body_ids]
                     ends = np.cumsum(lens, dtype=np.int64)
-                    last_b = ends - 1
-                    valid_tok = lens > 0
 
                     pos = 0
                     if not skip and b_raw.startswith(b"\n"):
@@ -97,24 +95,14 @@ class AtomicThinkMixin:
                         pos = mt.end() if mt else len(b_raw)
 
                     body_cat = loc_cat[skip:skip + len(body_ids)]
-                    is_think = valid_tok & (last_b < pos)
-                    body_cat[is_think] = 3
-
-                    tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
-                    is_sc = valid_tok & (last_b >= pos)
-                    if tc_spans:
-                        ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
-                        te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
-                        jt = np.searchsorted(ts_arr, last_b, side="right") - 1
-                        is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
-                        body_cat[is_tc] = 5
-                    if arg_spans:
-                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
-                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                        j = np.searchsorted(s_arr, last_b, side="right") - 1
-                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
-                        body_cat[is_arg] = 6
+                    if pos:
+                        body_cat[:ends.searchsorted(pos, side="right")] = 3
+                    for pattern, group, cat in ((TOOL_B, 0, 5), (ARGS_B, 1, 6)):
+                        for match in pattern.finditer(b_raw, pos):
+                            a, b = match.span(group)
+                            i, j = ends.searchsorted((a, b), side="right")
+                            body_cat[i:j] = cat
+                    body_cat[lens == 0] = 4
 
                 full_cat[c_start:q + 1] = loc_cat
 
