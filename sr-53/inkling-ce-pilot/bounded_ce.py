@@ -5,15 +5,18 @@ from deterministic_ce import checkpoint_ce
 from tail_checkpoint_ce import CastEdge
 
 
-def bounded_ce(h, weight, y, keep):
+def bounded_ce(h, weight, y, keep, *, share_cast=None):
     if type(keep) is not int or keep < 0:
         raise ValueError('keep must be a nonnegative chunk count')
-    if keep == 0:
+    if share_cast is None:
+        share_cast = keep > 0
+    if keep == 0 and not share_cast:
         return checkpoint_ce(h, weight, y, preserve_rng_state=True)
-    shared = weight.detach().bfloat16()
+    shared = weight.detach().bfloat16() if share_cast else None
 
     def project(x):
-        return F.linear(x, CastEdge.apply(weight, shared))
+        head = weight.bfloat16() if shared is None else CastEdge.apply(weight, shared)
+        return F.linear(x, head)
 
     def ce(z, target):
         return F.cross_entropy(z.float(), target, reduction='sum')

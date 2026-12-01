@@ -86,3 +86,14 @@ Using `check_tail_ce.py ARM training` with the same flags/fixture as above, fres
 `check_bounded_ce.py` (single-thread CPU flags above) at N2047/D32/V2048: K=0/1/4/8 retained 0/1,048,576/4,194,304/8,384,512 logit bytes by unique saved storage. Loss, dH and dW were identical to parent for every K. Median loss+backward time without storage hooks: 178/172/177/189 ms, respectively; retaining more wasn't uniformly faster.
 
 `check_tail_ce.py ARM training514`, fresh `parent bounded bounded parent` processes: V128256/D32, T514 (513 targets), `bounded` = K1. Every one of eight real-token MuonH losses and all final model bytes matched across all processes. Median complete step times 5.976/4.083/8.599/12.909 s; peak process RSS 1416/1484/1459/1404 MiB. K1 was faster in both pairs at an extra 55–68 MiB, but **both arms' absolute timings varied by over 2×**; do not extrapolate a production speedup. The comparison also includes shared weight casting, not only logit retention. At V128256 a full retained BF16 tile is 62.625 MiB; K1 would retain one, not all eight. No H100, official dev, or GPU archive change.
+
+### Isolate retaining one tile from sharing the head cast
+
+Pass `share_cast=True` or `False` explicitly to `bounded_ce` to vary it independently of `keep`. Omitting the keyword retains the previous behavior (share only if `keep>0`). `check_ce_factorial.py`, same single-thread CPU flags, measures full CE forward and backward at N513/V128256/D32. Four different synthetic input batches, each seen by all four arms, balanced for order and position after a discarded warmup batch. Scalar loss, dH and dW were exact across all arms on every batch. The default `check_bounded_ce.py` storage/equality checks also still pass.
+
+| Median loss+backward (s) | Fresh head cast | Shared head value, private edges |
+|---|---:|---:|
+| No retained logit tile | 1.307 | 1.298 |
+| One retained logit tile | 1.195 | 1.183 |
+
+Matched-input median speed ratios for retention were 1.094× with fresh casts and 1.099× with shared casts, both 4/4 wins. For sharing at fixed retention: 1.008× at K0 (3/4 wins), 1.013× at K1 (4/4). Combined 1.103× (4/4). Thus most of the measured operator gain at this shape came from avoiding a replayed projection, not from sharing the cast. Four within-process rounds, not a confidence interval, whole-step or H100 estimate. No GPU archive change.
