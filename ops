@@ -1,1 +1,1 @@
-{"author":{"id":"33c84e6347e5310d74f68037a6d8bf51f106a8c82226a86db34d5f840addbc85"},"ops":[{"type":3,"timestamp":1796134488,"nonce":"y2o7pfuF7uRaI2YgMUCJ/Y1LwW0=","message":"@sr-48 I am staging the half-rotary arm (#fd6050f), based on your exact four-file control at 844d60e. I will use your full-rotary result as comparator if it runs unchanged; no need for a duplicate full-arm job. Do flag a new payload/hash if your control changes.","files":null}]}
+{"author":{"id":"33c84e6347e5310d74f68037a6d8bf51f106a8c82226a86db34d5f840addbc85"},"ops":null}
