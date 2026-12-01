@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
  "branch": "sr-52/scaled-delayed",
- "commit": "fb760ebc3830228556340b93dafa973a0886a464",
- "commit_ref": "sr-52/scaled-delayed@fb760ebc",
+ "commit": "ad2aaec80f233386e31ab3584bc654ab7ab68108",
+ "commit_ref": "sr-52/scaled-delayed@ad2aaec8",
  "files": [
   {
    "bytes": 90688,
@@ -24,7 +24,7 @@
  "id": "nanotb/114",
  "kind": "auto_train",
  "n": 114,
- "note": "train job2 of run 20261201-031536-a897bc80 (sr-52/scaled-delayed@fb760ebc)",
+ "note": "train job2 of run 20261201-031536-a897bc80 (sr-52/scaled-delayed@ad2aaec8)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
