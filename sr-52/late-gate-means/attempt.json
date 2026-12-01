@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU frozen checkpoint diagnostic","issue":"73c6164","submission_sha256":null,"dev_bpb":null,"notes":"Compare intact dynamic gains vs per-layer arithmetic means estimated only from fit TRAIN rows of each frozen 384-update gated checkpoint. No recipe edit, external constants or GPU submission."}
