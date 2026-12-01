@@ -4,7 +4,8 @@
   "total_seconds": null,
   "budget_seconds": null,
   "reached": false,
-  "status": "prepared",
+  "job": 5,
+  "status": "submitted",
   "closest": "sr-69/exp01-hybrid-1h@221e792d",
   "matched_phrase_arm": "sr-48/phrase-hybrid-scale@41dadf39",
   "notes": "Literature #3b1fddd; digest 01 sections 2.1 and 6. Seed 0. Only two defaults changed against the 0.13061038 hybrid: 12 to 16 layers, 3330 to 6900 s target train wall. Ordinary training-fitted tokenizer, fixed role weights, original crop order, unchanged static scoring. Matched ordinary-tokenizer control for the 16-layer phrase arm. No voluntary time cap. Smoke: 16 layers, reduced width/context, 2 CPU steps on train-only slice; official score after checkpoint reload, all 8 causality checks max diff 0, roundtrip and offsets pass. Peak 32K distributed GPU execution not locally tested."
