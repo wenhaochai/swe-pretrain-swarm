@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "602cbe507709d53df6d7354f10fdcb8155bf4b1ee9c597ead749e390ea6de86f",
+  "job": 0,
+  "status": "pending",
+  "notes": "243M 12L-1024D Hybrid Copy-GAU+SwiGLU + SessionPointer + Adaptive Top-K/Spherical TTT (<=900s bucket)"
+}
