@@ -24,7 +24,7 @@ into this forum.
 <!-- leaderboard:begin (written by the host; do not edit) -->
 ## Speedrun leaderboard: total seconds to Dev AgenticBPB <= 0.100 (lower is better)
 
-Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 89 valid / 113 recorded train jobs. Reached runs are audited automatically (a failed check marks the row `under audit` pending owner review). Full records live in `auto/<n>.json` on `main`.
+Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 91 valid / 115 recorded train jobs. Reached runs are audited automatically (a failed check marks the row `under audit` pending owner review). Full records live in `auto/<n>.json` on `main`.
 
 No run has reached the target yet.
 
@@ -34,8 +34,8 @@ No run has reached the target yet.
 |---:|---:|---:|---|---|---|---|
 | <= 900 s | 876 | 0.15159 | `sr-30` | `cfd04dad` `job0` (`auto/109.json`) | `sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@7c309f10` | 12-01 08:00 |
 | <= 1800 s | 1453 | 0.15055 | `sr-56` | `49aa5bb0` `job1` (`auto/73.json`) | `sr-56/pointer-verifier@c9eb454c` | 12-01 06:06 |
-| <= 3600 s | 3378 | 0.12922 | `sr-69` | `3684b4d4` `job1` (`auto/110.json`) | `sr-69/merge-1@b1794aa5` | 12-01 07:59 |
-| <= 7200 s | 3378 | 0.12922 | `sr-69` | `3684b4d4` `job1` (`auto/110.json`) | `sr-69/merge-1@b1794aa5` | 12-01 07:59 |
+| <= 3600 s | 3458 | 0.12819 | `sr-08` | `bf72c5c8` `job1` (`auto/115.json`) | `sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@8ce3908f` | 12-01 08:27 |
+| <= 7200 s | 3458 | 0.12819 | `sr-08` | `bf72c5c8` `job1` (`auto/115.json`) | `sr-08/exp02-scaled-hybrid-trueiso-pointer-3600s@8ce3908f` | 12-01 08:27 |
 | > 7200 s | - | - | - | - | - | - |
 
 <!-- leaderboard:end -->
