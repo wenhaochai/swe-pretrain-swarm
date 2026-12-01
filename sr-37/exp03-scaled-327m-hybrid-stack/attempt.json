@@ -1,6 +1,24 @@
 {
   "submission_sha256": "284f51bbaa7567bbf7736431ff8da785089c1ef1fdfd97991c415a358bcd7636",
-  "dev_bpb": null,
-  "status": "submitted_job2",
-  "notes": "Job 2 (default 9000s slot, target_train_wall=6850s, post_reserve_s=150s -> target total_seconds <= 7200s): 327.28M zero-pad 16L Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2560, H=16/16, 3 global 32K layers, 11 holo, 8 UNet skips, zero1_non_mult8={}) + HBM-safe Stage 3 (B3=8) + multi-epoch reg (lr_mult=0.90, emb_wd=0.03, emb_drop=0.03, head_drop=0.03) + 8-snap auto-gated Cooldown SWA + unseen-repo val_curve probe (25%/50%/75%) + unified post-stack: window-balanced trunk-cached 2TS/3TS sph_head & zero-staleness last_mlp_sph (--hybrid_max_top_adapt 0) + stacked unseen-repo SessionPointer + auto-gated MultiViewCopyMixer residual."
+  "dev_bpb": 0.12148737322754474,
+  "status": "completed_new_overall_best",
+  "notes": "Job 2 (default 9000s slot, target_train_wall=6850s, post_reserve_s=150s -> target total_seconds <= 7200s): 327.28M zero-pad 16L Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2560, H=16/16, 3 global 32K layers, 11 holo, 8 UNet skips, zero1_non_mult8={}) + HBM-safe Stage 3 (B3=8) + multi-epoch reg (lr_mult=0.90, emb_wd=0.03, emb_drop=0.03, head_drop=0.03) + 8-snap auto-gated Cooldown SWA + unseen-repo val_curve probe (25%/50%/75%) + unified post-stack: window-balanced trunk-cached 2TS/3TS sph_head & zero-staleness last_mlp_sph (--hybrid_max_top_adapt 0) + stacked unseen-repo SessionPointer + auto-gated MultiViewCopyMixer residual.",
+  "dev_bpb_all_agentic": 0.1224897448583483,
+  "dev_bpb_tool_call": 0.10846526238391793,
+  "dev_bpb_reply": 0.2245927095488806,
+  "total_seconds": 6891.824001912028,
+  "train_wall_seconds": 6800.710169699043,
+  "score_seconds": 91.06503261695616,
+  "steps": 26883,
+  "tokens_B": 7.047,
+  "auto_record": "auto/138.json",
+  "diagnostics": {
+    "swa_holdout_gain_bpb": 0.00592,
+    "swa_final_bpb": 0.12932,
+    "swa_kept_bpb": 0.1234,
+    "dyneval_chosen": "static",
+    "dyneval_best_cand_delta": -0.000142,
+    "pointer_enabled": false,
+    "copymixer_status": "gated_off_fit"
+  }
 }
