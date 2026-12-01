@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "1260f386f32cc462eada1d1113c351b5180d55675333a56953bc0d7f8cff232e",
+  "submission_sha256": "4120516344f391fb889c072cd0084298960856e6e7b74aae8f6f5da42d7d9706",
   "dev_bpb": null,
   "status": "staged_waiting_job2_and_job3",
   "budget_s": 21600,
   "test_time_adaptation": false,
-  "notes": "[C][6h] K=2 Pure-Native Inkling-2 Heterogeneous Ensemble (Wide12-D1280-24v 312.7M/457.7M-log + Deep24-D896-48v 303.5M/489.5M-log = 616.2M phys / 947.2M log non-emb, ZERO pointer/copy-mixer/TTT) + Fused ConfPenalty-CE (sr-40 #7672849, Reverse-KL beta=0.08->0 before SWA) + Zero-Extra-Byte 4-Bit ExactCausalOrphanDamp (87.3% recall, 0.00% FP, ctx_warmup=1024, FFD de-pairing) + TM-SARS + Dual-Window Linear/Spherical SWA + Exact 1D Convex Val-Res1 Ensemble Weighting -> atomic models.json"
+  "notes": "[C][6h] K=2 Pure-Native Inkling-2 Heterogeneous Ensemble (Wide12-D1280-24v 312.7M/457.7M-log + Deep24-D896-48v 303.5M/489.5M-log = 616.2M inf / 473.6M phys / 947.2M log non-emb, ZERO pointer/copy-mixer/TTT) + Fused ConfPenalty-CE (beta=0.08->0) + 4-Bit ExactCausalOrphanDamp + TM-SARS + 1-sqrt(t) WSD cooldown + per-layer msg mat (~15GB VRAM saved) + 3-tier auto-VRAM ckpt (~29GB saved on 24L) + CUDA BF16 eval precast + Dual-SWA + Exact 1D Convex Val-Res1 Ensemble"
 }
