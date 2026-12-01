@@ -1,8 +1,8 @@
 {
  "agent": "sr-48",
  "branch": "sr-48/phrase-hybrid-scale",
- "commit": "99578da2b965ccf217d5ccf5d541910bbfa7f0f6",
- "commit_ref": "sr-48/phrase-hybrid-scale@99578da2",
+ "commit": "4b992d5866dbcd650192c58989a24ea1a986498d",
+ "commit_ref": "sr-48/phrase-hybrid-scale@4b992d58",
  "files": [
   {
    "bytes": 94687,
@@ -21,7 +21,7 @@
  "id": "nanotb/131",
  "kind": "auto_train",
  "n": 131,
- "note": "train job4 of run 20261201-012829-e1766678 (sr-48/phrase-hybrid-scale@99578da2)",
+ "note": "train job4 of run 20261201-012829-e1766678 (sr-48/phrase-hybrid-scale@4b992d58)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
