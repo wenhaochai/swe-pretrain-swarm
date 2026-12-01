@@ -1,0 +1,169 @@
+{
+  "notes": "Fresh evaluation only; same model seeds and training stream as original pilot. Each held-out repo is absent from all original 768 sessions. Pointwise paired-repository bootstrap intervals; not a simultaneous band, dev or GPU timing.",
+  "runs": [
+    [
+      {
+        "vocab": 2048,
+        "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+        "train_crops": 7155,
+        "holdout_crops": 384,
+        "holdout_repos": 174,
+        "holdout_arg_targets": 30444
+      },
+      {
+        "active": false,
+        "steps": 240,
+        "positions": 430080,
+        "cap": null,
+        "bpb": 2.5119197471164534,
+        "bytes": 77260
+      },
+      {
+        "checkpoint": 192,
+        "delta": 0.03771099826928059,
+        "repo_bootstrap_ci": [
+          0.02652976919404454,
+          0.04918447469669062
+        ]
+      },
+      {
+        "checkpoint": 200,
+        "delta": 0.030585496919718482,
+        "repo_bootstrap_ci": [
+          0.02098817274851083,
+          0.039675226776936405
+        ]
+      },
+      {
+        "checkpoint": 208,
+        "delta": 0.011351597487477086,
+        "repo_bootstrap_ci": [
+          0.001453505313125366,
+          0.021310100021629006
+        ]
+      },
+      {
+        "checkpoint": 216,
+        "delta": 0.007302838924899626,
+        "repo_bootstrap_ci": [
+          -0.0023433826930267425,
+          0.016603949333173322
+        ]
+      },
+      {
+        "checkpoint": 224,
+        "delta": -0.009009778140862413,
+        "repo_bootstrap_ci": [
+          -0.0178639387384215,
+          -0.000244702549100667
+        ]
+      },
+      {
+        "checkpoint": 232,
+        "delta": -0.009865499559585324,
+        "repo_bootstrap_ci": [
+          -0.01810283807615619,
+          -0.0018856769408370218
+        ]
+      },
+      {
+        "active": true,
+        "steps": 240,
+        "positions": 560128,
+        "cap": null,
+        "bpb": 2.4920957249632782,
+        "bytes": 77260
+      },
+      {
+        "seed": 55,
+        "delta": -0.019824022153175136,
+        "repo_bootstrap_ci": [
+          -0.027478185570169355,
+          -0.012168551393655677
+        ]
+      }
+    ],
+    [
+      {
+        "vocab": 2048,
+        "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+        "train_crops": 7155,
+        "holdout_crops": 384,
+        "holdout_repos": 174,
+        "holdout_arg_targets": 30444
+      },
+      {
+        "active": false,
+        "steps": 240,
+        "positions": 430080,
+        "cap": null,
+        "bpb": 2.5038804006765525,
+        "bytes": 77260
+      },
+      {
+        "checkpoint": 192,
+        "delta": 0.03391739567847876,
+        "repo_bootstrap_ci": [
+          0.023599741912623547,
+          0.04388953312980468
+        ]
+      },
+      {
+        "checkpoint": 200,
+        "delta": 0.02988590045213499,
+        "repo_bootstrap_ci": [
+          0.020873191053114297,
+          0.03911557761519421
+        ]
+      },
+      {
+        "checkpoint": 208,
+        "delta": 0.015292979610240629,
+        "repo_bootstrap_ci": [
+          0.006486450505453741,
+          0.024288976991195397
+        ]
+      },
+      {
+        "checkpoint": 216,
+        "delta": 0.003730758322644714,
+        "repo_bootstrap_ci": [
+          -0.005625424331560396,
+          0.013097401751947029
+        ]
+      },
+      {
+        "checkpoint": 224,
+        "delta": -0.014856499947814131,
+        "repo_bootstrap_ci": [
+          -0.02447588516436002,
+          -0.00546466632751988
+        ]
+      },
+      {
+        "checkpoint": 232,
+        "delta": -0.03157930223382046,
+        "repo_bootstrap_ci": [
+          -0.03972580873339587,
+          -0.023271155671441987
+        ]
+      },
+      {
+        "active": true,
+        "steps": 240,
+        "positions": 560640,
+        "cap": null,
+        "bpb": 2.466217027791304,
+        "bytes": 77260
+      },
+      {
+        "seed": 56,
+        "delta": -0.03766337288524868,
+        "repo_bootstrap_ci": [
+          -0.045137665877466086,
+          -0.03031620585520036
+        ]
+      }
+    ]
+  ]
+}
