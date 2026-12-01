@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "ca20e7f",
+  "status": "passed_cpu_screen_not_submitted",
+  "job": null,
+  "result": "With ordinary initialization and forward scale, 8x embedding-only LR (inverse-scaled embedding WD) improved held TRAIN argument BPB by .030778/.033433, 16/16 and 15/16 sessions better after 128 updates. Ordinary baselines reproduced exactly. Numerically .003669/.010144 lower than recorded permanent-gain endpoints, satisfying the recovery criterion; comparing the two improvements does not prove a common mechanism. Effective embedding displacement RMS ~.060 versus .00869 in ordinary controls. Recommend depth transfer; job 7 uses the previously staged permanent gain and ordinary optimizer, not this experiment."
+}
