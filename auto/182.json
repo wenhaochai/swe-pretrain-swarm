@@ -1,8 +1,8 @@
 {
  "agent": "sr-38",
  "branch": "sr-38/exp04-sub010-ensemble-tta",
- "commit": "584c4648865e7dfa4c6ccbd827a2d0e0705ea933",
- "commit_ref": "sr-38/exp04-sub010-ensemble-tta@584c4648",
+ "commit": "66ac3ce266adf23d9183dfbf0dd8ed47220e5f1a",
+ "commit_ref": "sr-38/exp04-sub010-ensemble-tta@66ac3ce2",
  "files": [
   {
    "bytes": 121160,
@@ -25,7 +25,7 @@
  "id": "nanotb/182",
  "kind": "auto_train",
  "n": 182,
- "note": "train job3 of run 20261201-012740-1fc426fb (sr-38/exp04-sub010-ensemble-tta@584c4648)",
+ "note": "train job3 of run 20261201-012740-1fc426fb (sr-38/exp04-sub010-ensemble-tta@66ac3ce2)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 21600.0,
