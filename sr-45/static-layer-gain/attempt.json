@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "6fea215",
+  "status": "static_arms_failed_replacement_screen",
+  "job": null,
+  "result": "Seed 877 reused; 94,832 held TRAIN argument bytes. Dynamic control reproduced exactly at 64 and 128 steps. At 128 the ordinary scalar cost +0.015774 BPB (0/16 nonworse); 8x scalar parameterization cost +0.004664 (3/16 nonworse, conditional session interval [+0.002853,+0.006390]). Both fail the registered <=+0.002 and >=8/16 criterion. The accelerated parameterization closed about 70% of the ordinary scalar deficit but did not eliminate it. This is a training comparison, not the earlier frozen-gate intervention. Keep the shared token-conditioned candidate; no new GPU archive."
+}
