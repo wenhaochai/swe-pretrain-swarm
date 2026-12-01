@@ -1,0 +1,20 @@
+[
+  {
+    "seed": 73,
+    "unmatched_bytes": 19611,
+    "copied_bytes": 23954,
+    "unmatched_delta": 0.06880250652741053,
+    "copied_delta": 0.0519336156005371,
+    "pooled_delta": 0.0595272301986529,
+    "docs_worse_unmatched": 16
+  },
+  {
+    "seed": 101,
+    "unmatched_bytes": 19569,
+    "copied_bytes": 20726,
+    "unmatched_delta": 0.036025624115695785,
+    "copied_delta": 0.04083902855652609,
+    "pooled_delta": 0.03850143055422783,
+    "docs_worse_unmatched": 13
+  }
+]

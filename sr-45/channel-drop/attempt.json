@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "5524e1eb0bce6d36f44e65a34e10dea30df736bb09d0bd443adcc845f3e911b5",
+  "status": "cpu_negative_not_submitted",
+  "job": null, "dev_bpb": null, "dev_bpb_tool_args": null, "total_seconds": null,
+  "builds_on": "sr-45/temp-range@a76134c", "literature_issue": "e2995e3",
+  "new": "Train-only 10% inverted embedding-channel dropout, shared across positions of each training forward. Dedicated per-rank RNG. No scoring dropout.",
+  "notes": "Xue et al. (2023), Gal & Ghahramani (2016), #e2995e3. Paired miniature 512-update TRAIN-only study, seeds 73/101, control and treatment matched on per-doc scored-token and stratum byte counts. Unscaled post-pointer treatment minus control BPB: unmatched +0.068803/+0.036026; copied +0.051934/+0.040839; pooled +0.059527/+0.038501. Fails predeclared promotion rule; no GPU launch and no rate sweep. This is not evidence against dropout in a heavily repeated full-size regime. See checks/sr-45-channel-drop. Archive packed before adding attempt metadata; source only."
+}
