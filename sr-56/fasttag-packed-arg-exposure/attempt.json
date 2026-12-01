@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"launch_status":"not launched; CPU train-only accounting","parent":"sr-56/fasttag-train-mask-audit@db182f32","notes":"#372b776. Frozen sr-56/fasttag-900 and bundled sr-30 reference; source-position oracle on 128 bins; no change to submission."}

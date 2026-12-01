@@ -1,0 +1,102 @@
+{
+  "sessions": 16,
+  "all_args": 107213,
+  "rows": [
+    {
+      "T": 16384,
+      "epoch": 0,
+      "bins": 16,
+      "selected": 35019,
+      "warm_suppressed": 128,
+      "boundary_suppressed": 0,
+      "valid_arg": 34891,
+      "valid_cat9": 5206,
+      "new_unique": 34891,
+      "cumulative_unique": 34891
+    },
+    {
+      "T": 16384,
+      "epoch": 1,
+      "bins": 16,
+      "selected": 32033,
+      "warm_suppressed": 85,
+      "boundary_suppressed": 0,
+      "valid_arg": 31948,
+      "valid_cat9": 4138,
+      "new_unique": 14136,
+      "cumulative_unique": 49027
+    },
+    {
+      "T": 16384,
+      "epoch": 2,
+      "bins": 16,
+      "selected": 35311,
+      "warm_suppressed": 174,
+      "boundary_suppressed": 0,
+      "valid_arg": 35137,
+      "valid_cat9": 6709,
+      "new_unique": 9522,
+      "cumulative_unique": 58549
+    },
+    {
+      "T": 16384,
+      "epoch": 3,
+      "bins": 16,
+      "selected": 22162,
+      "warm_suppressed": 128,
+      "boundary_suppressed": 0,
+      "valid_arg": 22034,
+      "valid_cat9": 2580,
+      "new_unique": 3983,
+      "cumulative_unique": 62532
+    },
+    {
+      "T": 32768,
+      "epoch": 0,
+      "bins": 16,
+      "selected": 58760,
+      "warm_suppressed": 128,
+      "boundary_suppressed": 0,
+      "valid_arg": 58632,
+      "valid_cat9": 2070,
+      "new_unique": 58632,
+      "cumulative_unique": 58632
+    },
+    {
+      "T": 32768,
+      "epoch": 1,
+      "bins": 16,
+      "selected": 63455,
+      "warm_suppressed": 128,
+      "boundary_suppressed": 0,
+      "valid_arg": 63327,
+      "valid_cat9": 2435,
+      "new_unique": 14575,
+      "cumulative_unique": 73207
+    },
+    {
+      "T": 32768,
+      "epoch": 2,
+      "bins": 16,
+      "selected": 52556,
+      "warm_suppressed": 208,
+      "boundary_suppressed": 0,
+      "valid_arg": 52348,
+      "valid_cat9": 3472,
+      "new_unique": 8034,
+      "cumulative_unique": 81241
+    },
+    {
+      "T": 32768,
+      "epoch": 3,
+      "bins": 16,
+      "selected": 46950,
+      "warm_suppressed": 122,
+      "boundary_suppressed": 0,
+      "valid_arg": 46828,
+      "valid_cat9": 2191,
+      "new_unique": 5208,
+      "cumulative_unique": 86449
+    }
+  ]
+}
