@@ -1010,6 +1010,10 @@ class ToolArgsTokenTagger:
         self.asst_ids = tok.encode("assistant")
         self.user_ids = tok.encode("user")
         self.sys_ids = tok.encode("system")
+        self.think_open = tok.token_to_id("<think>")
+        self.think_close = tok.token_to_id("</think>")
+        self.lf_id = tok.token_to_id("\n")
+        self.slow_think = np.array([not p or b"<" in p for p in tok.pb], dtype=bool)
         phi_train, bij_lut, canon_lut, conj_stats = M.build_transducer_conjugate_tables(tok, tok.vocab_size)
         self.phi_arr = phi_train
         self.bij_lut = bij_lut
@@ -1034,6 +1038,18 @@ class ToolArgsTokenTagger:
                 if ids[p + 1 + k] != role_ids[k]:
                     return False
         return True
+
+    def think_prefix(self, body: np.ndarray) -> int:
+        if self.think_open is None or self.think_close is None or len(body) == 0:
+            return 0
+        i = 1 if (self.lf_id is not None and body[0] == self.lf_id) else 0
+        if len(body) <= i or body[i] != self.think_open:
+            return 0
+        close = np.flatnonzero(body[i + 1 :] == self.think_close)
+        end = i + 1 + int(close[0]) if len(close) else len(body)
+        if self.slow_think[body[i + 1 : end]].any():
+            return 0
+        return end + int(end < len(body))
 
     def tag_session_slice(
         self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int, return_prev_d128: bool = False
@@ -1084,38 +1100,32 @@ class ToolArgsTokenTagger:
 
                 if body_end > c_start:
                     body_ids = ids_no_eos[c_start:body_end]
-                    b_raw = b"".join(pb[int(t)] for t in body_ids)
-                    lens = pb_lens[body_ids]
-                    ends = np.cumsum(lens, dtype=np.int64)
-                    last_b = ends - 1
-                    valid_tok = lens > 0
+                    skip = self.think_prefix(body_ids)
+                    if skip:
+                        loc_cat[:skip] = 3
+                        body_ids = body_ids[skip:]
+                    if len(body_ids) > 0:
+                        b_raw = b"".join(map(pb.__getitem__, body_ids.tolist()))
+                        lens = pb_lens[body_ids]
+                        ends = np.cumsum(lens, dtype=np.int64)
 
-                    pos = 0
-                    if b_raw.startswith(b"\n"):
-                        pos = 1
-                    if b_raw.startswith(b"<think>", pos):
-                        mt = THINK_B.match(b_raw, pos)
-                        pos = mt.end() if mt else len(b_raw)
+                        pos = 0
+                        if not skip:
+                            if b_raw.startswith(b"\n"):
+                                pos = 1
+                            if b_raw.startswith(b"<think>", pos):
+                                mt = THINK_B.match(b_raw, pos)
+                                pos = mt.end() if mt else len(b_raw)
 
-                    body_cat = loc_cat[:len(body_ids)]
-                    is_think = valid_tok & (last_b < pos)
-                    body_cat[is_think] = 3
-
-                    tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
-                    is_sc = valid_tok & (last_b >= pos)
-                    if tc_spans:
-                        ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
-                        te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
-                        jt = np.searchsorted(ts_arr, last_b, side="right") - 1
-                        is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
-                        body_cat[is_tc] = 5
-                    if arg_spans:
-                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
-                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                        j = np.searchsorted(s_arr, last_b, side="right") - 1
-                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
-                        body_cat[is_arg] = 6
+                        body_cat = loc_cat[skip : skip + len(body_ids)]
+                        if pos:
+                            body_cat[: ends.searchsorted(pos, side="right")] = 3
+                        for pattern, group, cat in ((TOOL_B, 0, 5), (ARGS_B, 1, 6)):
+                            for match in pattern.finditer(b_raw, pos):
+                                a, b = match.span(group)
+                                i_s, j_s = ends.searchsorted((a, b), side="right")
+                                body_cat[i_s:j_s] = cat
+                        body_cat[lens == 0] = 4
 
                 full_cat[c_start:q + 1] = loc_cat
 
