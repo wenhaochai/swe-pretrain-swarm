@@ -1,0 +1,16 @@
+"""Local CPU horizon study only: keep the 2-step smoke corpus at 96 documents.
+Run with python -I cpu_horizon.py NEW_EMPTY_OUTPUT_DIR [--seed ...].
+The packaged trainer is not modified. No checkpoint from here is submitted.
+"""
+import sys
+from pathlib import Path
+
+recipe = Path(__file__).resolve().parent/'recipe'
+source = (recipe/'train.py').read_text()
+old = 'if 0 < args.max_steps <= 16 and args.seq_len < 8192:\n            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))'
+assert source.count(old)==2
+source = source.replace(old,'if args.seq_len == 256:\n            n_use = min(n_total, 96)')
+out = Path(sys.argv[1]); assert not out.exists() or not any(out.iterdir())
+sys.argv = [str(recipe/'train.py'),'--data','/data','--out',str(out),'--seed','0','--max_steps','192','--seq_len','256','--batch','2','--layers','2','--hidden','64','--heads','4','--kv_heads','4','--mlp_dim','128','--target_vocab','1024','--tok_fit_docs','20','--tok_fit_slice_toks','512','--tok_fit_max_mb','1','--prog_3stage','0','--compile','0','--ctx_warmup','64','--window_schedule','128,-1','--ptr_steps','20','--log_every','32',*sys.argv[2:]]
+__file__ = str(recipe/'train.py')
+exec(compile(source,__file__,'exec'),globals())
