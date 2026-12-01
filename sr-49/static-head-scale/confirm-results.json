@@ -1,0 +1,60 @@
+[
+  {
+    "seed": 0,
+    "repos": 32,
+    "targets": 85941,
+    "argument_bytes": 174503,
+    "bpb": {
+      "ungated": 3.5705658411337255,
+      "static": 3.569463271509549,
+      "dynamic": 3.5598409493530636
+    },
+    "contrasts": {
+      "static_minus_dynamic": {
+        "delta": 0.009622322156485286,
+        "dynamic_wins": 28,
+        "interval": [
+          0.007748660755986148,
+          0.011284065384843622
+        ]
+      },
+      "ungated_minus_dynamic": {
+        "delta": 0.010724891780661938,
+        "dynamic_wins": 30,
+        "interval": [
+          0.00880908603819357,
+          0.012418103193701641
+        ]
+      }
+    }
+  },
+  {
+    "seed": 1,
+    "repos": 32,
+    "targets": 85508,
+    "argument_bytes": 174503,
+    "bpb": {
+      "ungated": 3.563654529284317,
+      "static": 3.5616400559969477,
+      "dynamic": 3.5438673556089055
+    },
+    "contrasts": {
+      "static_minus_dynamic": {
+        "delta": 0.01777270038804213,
+        "dynamic_wins": 31,
+        "interval": [
+          0.015723222336883003,
+          0.020020490023385584
+        ]
+      },
+      "ungated_minus_dynamic": {
+        "delta": 0.019787173675411385,
+        "dynamic_wins": 31,
+        "interval": [
+          0.0175786673481772,
+          0.02213025225191557
+        ]
+      }
+    }
+  }
+]
