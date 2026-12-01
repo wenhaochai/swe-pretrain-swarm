@@ -1,0 +1,16 @@
+[
+  {
+    "seed": 0,
+    "rows": 4096,
+    "tokenizers_identical": true,
+    "updates": 384,
+    "input_tokens": 98304
+  },
+  {
+    "seed": 1,
+    "rows": 4096,
+    "tokenizers_identical": true,
+    "updates": 384,
+    "input_tokens": 98304
+  }
+]
