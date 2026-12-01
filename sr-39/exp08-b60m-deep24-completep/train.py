@@ -213,6 +213,8 @@ def parse():
     ap.add_argument("--train_repo_frac", type=float, default=1.0)
     ap.add_argument("--sub10_proxy", type=int, default=0)
     ap.add_argument("--cal_head_temp", type=int, default=1)
+    # Lossless train-only macro tokens: 0=off, 1=system_bodies (sr-53), 2=+frequent bracketed scaffold specials
+    ap.add_argument("--macro_tok", type=int, default=2)
     ap.add_argument("--mem_gap_probe", type=int, default=1)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
@@ -592,6 +594,7 @@ def fit_copy_tokenizer(
     slice_toks: int = 4096,
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
+    macro_tok: int = 2,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -694,9 +697,90 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
+    # Train-only lossless macro discovery:
+    #   macro_tok >= 1: recurring exact system prompt bodies (sr-53/system-body-token@d0609844)
+    #   macro_tok >= 2: recurring non-argument bracketed scaffold status lines/prefixes (0 hits in <tool_args>)
+    bodies = []
+    scaf_macros = []
+    scan_idxs = cand_idxs[:min(128, len(cand_idxs))]
+    if int(macro_tok) >= 1 and src_dec.eot_id is not None and scan_idxs:
+        sys_counts = collections.Counter()
+        for idx in scan_idxs:
+            lo, hi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            ends = np.flatnonzero(src_toks[lo:min(hi, lo + 16384)] == src_dec.eot_id)
+            if len(ends):
+                pref, _, _ = src_dec.decode_body(src_toks, lo, lo + int(ends[0]))
+                if pref.startswith(M.SYSTEM_HEADER):
+                    body = pref[len(M.SYSTEM_HEADER):]
+                    if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                        sys_counts[body] += 1
+        bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
+
+    if int(macro_tok) >= 2 and len(scan_idxs) >= 16:
+        pat_br = re.compile(r"\[[^\n\[\]]{20,80}\]")
+        pat_pr = re.compile(r"\[[A-Za-z][A-Za-z0-9 _-]{12,50}: ")
+        br_occ, br_docs = collections.Counter(), collections.Counter()
+        pr_occ, pr_docs = collections.Counter(), collections.Counter()
+        tc_arg_spans = []
+        n_scan = len(scan_idxs)
+        for idx in scan_idxs:
+            lo, hi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            s_full, _, _ = src_dec.decode_body(src_toks, lo, hi)
+            e0 = s_full.find("<|eot_id|>")
+            rest = s_full[e0 + len("<|eot_id|>"):] if e0 >= 0 else s_full
+            non_tc_parts = []
+            pos_tc = 0
+            while True:
+                a_tc = rest.find("<tool_call>", pos_tc)
+                if a_tc < 0:
+                    non_tc_parts.append(rest[pos_tc:])
+                    break
+                non_tc_parts.append(rest[pos_tc:a_tc])
+                b_tc = rest.find("</tool_call>", a_tc + 11)
+                if b_tc < 0:
+                    tc_arg_spans.append(rest[a_tc:])
+                    break
+                tc_arg_spans.append(rest[a_tc:b_tc + 12])
+                pos_tc = b_tc + 12
+            clean = "".join(non_tc_parts)
+            seen_b, seen_p = set(), set()
+            for m in pat_br.finditer(clean):
+                st = m.group(0)
+                if not any(ch in st for ch in '<>"{}') and all(sp not in st for sp in specials):
+                    br_occ[st] += 1
+                    if st not in seen_b:
+                        seen_b.add(st)
+                        br_docs[st] += 1
+            for m in pat_pr.finditer(clean):
+                st = m.group(0)
+                if not any(ch in st for ch in '<>"{}') and all(sp not in st for sp in specials):
+                    pr_occ[st] += 1
+                    if st not in seen_p:
+                        seen_p.add(st)
+                        pr_docs[st] += 1
+        min_docs = max(6, int(0.40 * n_scan))
+        min_occ = max(32, int(1.15 * n_scan))
+        cands_br = [
+            st for st, occ in sorted(br_occ.items(), key=lambda kv: -kv[1] * len(kv[0]))
+            if br_docs[st] >= min_docs and occ >= min_occ
+        ][:6]
+        cands_pr = [
+            st for st, occ in sorted(pr_occ.items(), key=lambda kv: -kv[1] * len(kv[0]))
+            if pr_docs[st] >= min_docs and occ >= min_occ and not any(st in b for b in cands_br)
+        ][:2]
+        tc_joined = "\n".join(tc_arg_spans)
+        for st in cands_br + cands_pr:
+            if st not in special_set and st not in tc_joined:
+                specials.append(st)
+                special_set.add(st)
+                scaf_macros.append(st)
+
     chunks = []
     for s in texts:
         sc = s
+        for b_sys in bodies:
+            if b_sys in sc:
+                sc = sc.replace(b_sys, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -705,7 +789,7 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -738,6 +822,9 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_bodies = {body: nxt + j for j, body in enumerate(bodies)}
+    nxt += len(bodies)
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -748,12 +835,17 @@ def fit_copy_tokenizer(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
+        system_bodies=system_bodies,
         vocab_size=vocab_size,
         bos_id=bos_id,
         eos_id=eos_id,
     )
 
-    for s in texts[:min(8, len(texts))]:
+    verify_texts = list(texts[:min(8, len(texts))])
+    if bodies:
+        verify_texts.append("<|begin_of_text|>" + M.SYSTEM_HEADER + bodies[0] + "<|eot_id|>\nuser")
+        verify_texts.append(M.SYSTEM_HEADER + bodies[0] + "<|eot_id|>\nuser")
+    for s in verify_texts:
         ids = ctok.encode(s)
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
         offs = ctok.token_offsets(s)
@@ -836,13 +928,14 @@ def retokenize_corpus_parallel(
     bs_enc = 64
     _enc_np = getattr(getattr(ctok, "_enc", None), "encode_to_numpy", None)
 
-    def _encode_one_arr(text: str):
+    def _encode_one_parts(text: str):
         if _enc_np is not None:
             try:
-                return _enc_np(text, allowed_special="all")
+                prefix, rest = ctok._split_system(text)
+                return prefix, _enc_np(rest, allowed_special="all")
             except UnicodeEncodeError:
                 pass
-        return ctok.encode(text)
+        return (), ctok.encode(text)
 
     from concurrent.futures import ThreadPoolExecutor
 
@@ -855,19 +948,23 @@ def retokenize_corpus_parallel(
                 s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
                 texts.append(s)
                 flags.append((hb, he))
-            enc_list = list(_enc_pool.map(_encode_one_arr, texts))
+            enc_list = list(_enc_pool.map(_encode_one_parts, texts))
             parts = []
-            for ids, (hb, he) in zip(enc_list, flags):
-                n_tok = len(ids)
-                n_i = n_tok + int(hb) + int(he)
+            for (prefix, tail), (hb, he) in zip(enc_list, flags):
+                n_p = len(prefix)
+                n_t = len(tail)
+                n_i = n_p + n_t + int(hb) + int(he)
                 arr = np.empty(n_i, dtype=np.uint16)
                 pos = 0
                 if hb:
                     arr[0] = bos_id
                     pos = 1
-                if n_tok:
-                    arr[pos:pos + n_tok] = ids
-                    pos += n_tok
+                if n_p:
+                    arr[pos:pos + n_p] = prefix
+                    pos += n_p
+                if n_t:
+                    arr[pos:pos + n_t] = tail
+                    pos += n_t
                 if he:
                     arr[pos] = eos_id
                 parts.append(arr)
@@ -2845,6 +2942,7 @@ def _run_main():
                 slice_toks=args.tok_fit_slice_toks,
                 max_mb=args.tok_fit_max_mb,
                 tc_frac=args.tok_fit_tc_frac,
+                macro_tok=args.macro_tok,
             )
             ctok.save(tok_out_tmp)
         if use_ddp:
