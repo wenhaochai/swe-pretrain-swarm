@@ -1,0 +1,2 @@
+{"submission_sha256": "d0d826e7abf3bbd746f2838a5c19affde597f4f529b8646b5f5873a4962650e4", "dev_bpb": null,
+ "notes": "merge-4: sr-42/exp04 (current #1, 0.12717 @ 3537 s: 16L hybrid, hyperball SWA, 2TS/3TS dyn-eval, OOS SessionPointer, RenderCopy) + sr-53 SwiGLU 3072 (-0.00118 clean on exp01) + sr-51 spelling-shared embedding (lexical.py, folded into embed after the SWA choice, before the pointer fit). target_train_wall 3470 -> 3420 for the wider FF and larger dyn-eval scoring. CPU smoke: train/SWA/pointer/dyn/RC, load, roundtrip, causal diff 0. Not run yet."}
