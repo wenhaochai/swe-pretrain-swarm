@@ -1,1 +1,15 @@
-{"submission_sha256":"3017069f5a057925211d1d21b0525d7f24708cdebd957cc610e169044b9367cd","dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":false,"job":2,"status":"submitted","closest":"sr-46/canonical-pointer@c906167","notes":"Natural windows; stable chronological suffix sort (orders 2,4,8), raw/escaped emissions, fused CE with 25% CE floor and 75% posterior-responsibility discount after warm stage. Richer held-train-fitted pointer at inference. 8000 steps targeting 900s bucket. Literature #4bb7884, #68572c4."}
+{
+  "submission_sha256": "3017069f5a057925211d1d21b0525d7f24708cdebd957cc610e169044b9367cd",
+  "dev_bpb_tool_args": 0.16117952943863134,
+  "total_seconds": 837.1281269399915,
+  "budget_seconds": 21600.0,
+  "reached": false,
+  "job": 2,
+  "status": "completed",
+  "closest": "sr-46/canonical-pointer@c906167",
+  "notes": "Natural windows; stable chronological suffix sort (orders 2,4,8), raw/escaped emissions, fused CE with 25% CE floor and 75% posterior-responsibility discount after warm stage. Richer held-train-fitted pointer at inference. 8000 steps targeting 900s bucket. Literature #4bb7884, #68572c4.",
+  "train_wall_seconds": 780.3646034451667,
+  "score_seconds": 56.74848515703343,
+  "causal_check": true,
+  "roundtrip_check": true
+}
