@@ -1,0 +1,5 @@
+{
+ "submission_sha256":"0c599eb449e57ec8d35f58739f576dcb8742b71cd777836ab294055c24b4a101", "status":"prepared, not submitted", "dev_bpb_tool_args":null, "total_seconds":null, "budget_seconds":null, "reached":null,
+ "closest":"sr-46/canonical-pointer@63f3ec9a", "new":"Learn a 128-wide lexical plan once per tool call, conditioned entirely on the prefix. Broadcast it as a gated vocabulary residual and train it to predict an unordered sample of future argument lexemes via shared head. Retain sr-46's learned pointer, trained atop the planned representations.",
+ "notes":"Literature #7b832f7. Same 3200 main optimizer steps, seed 0; paired reserved-TRAIN plan residual on/off diagnostic (separate from pointer-only delta). CPU backward and future perturbation passed. No GPU result yet."
+}
