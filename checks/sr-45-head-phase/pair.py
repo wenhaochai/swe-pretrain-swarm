@@ -27,13 +27,18 @@ def run(arm,seed,data,w,fit,confirm,*,extra_flags=()):
         p=subprocess.run(cmd,cwd=w,env=dict(os.environ,TMPDIR=str(w)),stdout=log,stderr=subprocess.STDOUT,timeout=600)
     if p.returncode: raise RuntimeError((w/'train.log').read_text()[-2500:])
     import torch
-    from train import SourceDecoder
-    from nanotb import bpb,score
-    from nanotb.appl import decode_offsets
+    from nanotb import score
     cfg=json.loads((out/'config.json').read_text());s=cfg['train_summary'];tc=s['temperature_calibration']
     assert s['steps']==512 and s['total_tokens']==131072 and tc['fit']['source_ids']==fit and tc['confirmation']['source_ids']==confirm
     # Both score implementations are identical after load; initialization is overwritten by the checkpoint.
     m=score.load_model(str(ROOT/'sr-45/temp-range'),str(variant(out,w,'raw',cfg,None,False)),torch.device('cpu'));assert m.pointer is not None
+    return score_docs(m,data,out,confirm)
+
+
+def score_docs(m,data,out,confirm):
+    from train import SourceDecoder
+    from nanotb import bpb,score
+    from nanotb.appl import decode_offsets
     dec=SourceDecoder(str(data/'tokenizer.json'));off=np.load(data/'train/offsets.npy',allow_pickle=False);src=np.memmap(data/'train/tokens.bin',mode='r',dtype=np.uint32); rows=[]
     for i in confirm:
         text=dec.decode_body(src,*map(int,off[i]))[0]; ids=list(m.tokenize(text)); o=decode_offsets(m,ids,text);assert o is not None
