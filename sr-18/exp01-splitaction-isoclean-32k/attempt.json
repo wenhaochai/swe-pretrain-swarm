@@ -1,5 +1,18 @@
 {
   "submission_sha256": "ac9ebf90ce0141b8034969c6959887301e68f8f905cf14e9542729bdaf7e3c93",
-  "dev_bpb": null,
-  "notes": "Stage-1 (<=900s total wall bucket, target_wall_s=745s) SplitActionFormer 120.67M (+0.20M MTP) at native 32,768 context. Architecture & algorithms (citing offline-recalled unverified literature review #352e986 and proposal #c68d8a4): (1) Stage-A 12-layer D=512 SM90 Inter-Layer Fused ParHolo-PPM* + AtomBridge + LexMix-V + IsoCTW + U-Net Copy-GAU context encoder (Hua et al. 2022 GAU; Sun et al. 2024 YOCO; Cleary & Witten 1984 PPM*; Willems et al. 1995 CTW); (2) Shared ContextKVGroup bank (4 groups, 4KV hd=64) feeding 8 Stage-B SplitActionBlocks (16Q:4KV GQA + SSMax Nakanishi 2025 + QK-Norm Henry et al. 2020 + SwiGLU inter=2048) gated by pure-GPU 1D causal turn-tag state machine (18.2% active assistant/tool_args tokens, 0 host syncs, tile-padded deterministic eval max_diff=0.0; Raposo et al. 2024 MoD); (3) IsoCleanCopyBPE V=32768 collapsing indented cat -n gutters 1-to-1 with JSON/bash/raw newline+indent tokens + HomoConj-CE transducer; (4) Exact 0-padding 3-bucket 8-GPU ZeRO-1 ShardedSplitMuonH (Jordan et al. 2024 Muon) + role-weighted CE (arg=5.0, assist=2.0, ctx=0.25) + 3TS/bijective-conjugate Dynamic Evaluation (Krause et al. 2018)."
+  "dev_bpb": 0.1801548700266202,
+  "dev_bpb_tool_args": 0.1823896947230339,
+  "dev_bpb_tool_call": 0.1592126259071259,
+  "dev_bpb_reply": 0.33262147375133855,
+  "dev_bpb_all": 0.3511336698424167,
+  "train_wall_seconds": 756.6482215858996,
+  "score_seconds": 115.95870964997448,
+  "total_seconds": 872.6073193449993,
+  "causal_check": true,
+  "causal_max_diff": 0.0,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "status": "completed",
+  "job": 0,
+  "notes": "Completed Stage-1 job 0 (<=900s bucket, 872.61s total = 756.65s train + 115.96s score, causal_max_diff=0.0): dev_bpb_tool_args=0.18239 (dev_bpb=0.18015). Key positive finding: zero-sync 2TS/3TS Krause-RMS Spherical Head Dynamic Evaluation (2ts_128_mid: chunk=128, eta_fast=0.3384, eta_slow=0.1128, dec_fast=0.085, dec_slow=0.006, max_rel_tan=0.28; Krause et al. 2018/2019, DIGEST_01 #6.1) achieved -0.008491 BPB on holdout (0.198667 -> 0.190176) with 100.0% (16/16 docs) win rate and causal_max_diff=0.0 (chunk=256 3ts_256_bal_conj nearly tied at -0.008338 BPB). Key negative/dead-end finding: SplitActionFormer (D=512 12L Stage-A + active-only 18.2% 8L Stage-B, B_final=8, 0.751B toks, no SessionPointer) starved unscored context tokens of width/SwiGLU capacity (static base_bpb=0.1987 vs ~0.157 in unified D=1024 full-stream Hybrid Copy-GAU+SwiGLU sr-40) and slowed step/eval throughput via Stage-B gather/scatter + tile-padded linear overhead (200.3ms/262K toks, 115.96s score). Pivoting exp02 to unified full-stream D=1024 Hybrid Copy-GAU+SwiGLU + SessionPointer + 2TS/3TS Dynamic Evaluation."
 }
