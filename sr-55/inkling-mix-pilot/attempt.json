@@ -99,5 +99,68 @@
         "profiled_fraction": 0.0038555880965493116
       }
     ]
+  },
+  "peer_adamh_distributed": {
+    "source": "sr-53/inkling-adamh-buffer@c7a3abd",
+    "scope": "Alternate private-buffer/reference AdamH only; message function fixed at reference. Two rank Gloo CPU full vocab D32/T32 on real train IDs. One 16-step ABBA cycle after warmup; control same labels but reference optimizer. No GPU or production changes.",
+    "result": {
+      "weights": [
+        337,
+        "35b183a5aa9c4c0d26ab1964b4d840f513c3df0cc005360ff21a05b6ef771d7d"
+      ],
+      "moments": [
+        2,
+        "ab930a880269b7398b01d574b0003d6fb791e61bebd261d59dc3cda2453151c2"
+      ],
+      "losses": [
+        12.321186065673828,
+        12.463835716247559,
+        12.302165031433105,
+        12.31087875366211,
+        12.02972412109375,
+        12.102023124694824,
+        12.351036071777344,
+        12.467498779296875,
+        12.015641212463379,
+        12.148283004760742,
+        12.049063682556152,
+        12.078968048095703,
+        12.035503387451172,
+        12.105780601501465,
+        11.923076629638672,
+        12.097744941711426,
+        11.85253620147705,
+        11.76220417022705
+      ],
+      "mixed": {
+        "complete_cycles": 1,
+        "excluded_warmup": 2,
+        "excluded_tail": 0,
+        "trainer_steps_s": {
+          "reference": 2.1974046076197156,
+          "ordered": 2.358754999719148
+        },
+        "cycle_speed_ratios": [
+          1.0591249320253782
+        ],
+        "ordered_faster_cycles": 1,
+        "geometric_speed_ratio": 1.0591249320253782
+      },
+      "control": {
+        "complete_cycles": 1,
+        "excluded_warmup": 2,
+        "excluded_tail": 0,
+        "trainer_steps_s": {
+          "reference": 2.1956715181614794,
+          "ordered": 2.1789164300646013
+        },
+        "cycle_speed_ratios": [
+          0.995139549983695
+        ],
+        "ordered_faster_cycles": 0,
+        "geometric_speed_ratio": 0.995139549983695
+      },
+      "ordered_label": "buffer in mixed; reference in control"
+    }
   }
 }
