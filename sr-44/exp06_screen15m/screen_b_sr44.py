@@ -272,8 +272,78 @@ def _scan_prefix_metadata(train_dir: str, n_src_docs: int, max_lines: int = 8000
 
     proc = None
     f_in = None
+    pa_stream = None
     try:
         if os.path.exists(gz_path):
+            try:
+                import pyarrow as pa
+                pa_stream = pa.input_stream(gz_path, compression="gzip", buffer_size=16 << 20)
+                buf = b""
+                while len(res_list) < limit:
+                    chunk = pa_stream.read(4 << 20)
+                    if not chunk:
+                        break
+                    pos = 0
+                    if buf:
+                        nl = chunk.find(b"\n")
+                        if nl < 0:
+                            if len(buf) < 1024:
+                                buf += chunk[:1024 - len(buf)]
+                            continue
+                        hdr = buf[:1024] if len(buf) >= 1024 else (buf + chunk[:nl])[:1024]
+                        t_idx = hdr.find(b'"text":')
+                        if t_idx > 0:
+                            hdr = hdr[:t_idx]
+                        mr = re_res.search(hdr)
+                        mk = re_repo.search(hdr) or re_repo2.search(hdr)
+                        mi = re_inst.search(hdr)
+                        rv = (1 if mr.group(1) in (b"1", b"true") else (0 if mr.group(1) in (b"0", b"false") else -1)) if mr else -1
+                        res_list.append(rv)
+                        repos.append(mk.group(1).decode("utf-8", "ignore") if mk else "")
+                        insts.append(mi.group(1).decode("utf-8", "ignore") if mi else "")
+                        buf = b""
+                        pos = nl + 1
+                    clen = len(chunk)
+                    while pos < clen and len(res_list) < limit:
+                        nl = chunk.find(b"\n", pos)
+                        if nl < 0:
+                            buf = chunk[pos:pos + 1024]
+                            break
+                        hdr = chunk[pos:min(nl, pos + 1024)]
+                        t_idx = hdr.find(b'"text":')
+                        if t_idx > 0:
+                            hdr = hdr[:t_idx]
+                        mr = re_res.search(hdr)
+                        mk = re_repo.search(hdr) or re_repo2.search(hdr)
+                        mi = re_inst.search(hdr)
+                        rv = (1 if mr.group(1) in (b"1", b"true") else (0 if mr.group(1) in (b"0", b"false") else -1)) if mr else -1
+                        res_list.append(rv)
+                        repos.append(mk.group(1).decode("utf-8", "ignore") if mk else "")
+                        insts.append(mi.group(1).decode("utf-8", "ignore") if mi else "")
+                        pos = nl + 1
+                    if (time.perf_counter() - t0) >= max_s and len(res_list) >= 2500:
+                        break
+                if buf and len(res_list) < limit:
+                    hdr = buf[:1024]
+                    t_idx = hdr.find(b'"text":')
+                    if t_idx > 0:
+                        hdr = hdr[:t_idx]
+                    mr = re_res.search(hdr)
+                    mk = re_repo.search(hdr) or re_repo2.search(hdr)
+                    mi = re_inst.search(hdr)
+                    rv = (1 if mr.group(1) in (b"1", b"true") else (0 if mr.group(1) in (b"0", b"false") else -1)) if mr else -1
+                    res_list.append(rv)
+                    repos.append(mk.group(1).decode("utf-8", "ignore") if mk else "")
+                    insts.append(mi.group(1).decode("utf-8", "ignore") if mi else "")
+                if len(res_list) >= 32:
+                    return (np.asarray(res_list, dtype=np.int8), repos, insts), time.perf_counter() - t0, None
+                res_list.clear()
+                repos.clear()
+                insts.clear()
+            except Exception:
+                res_list.clear()
+                repos.clear()
+                insts.clear()
             try:
                 proc = subprocess.Popen(["gzip", "-dc", gz_path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=4 << 20)
                 stream = proc.stdout
@@ -307,6 +377,11 @@ def _scan_prefix_metadata(train_dir: str, n_src_docs: int, max_lines: int = 8000
     except Exception as exc:
         return None, time.perf_counter() - t0, str(exc)
     finally:
+        if pa_stream is not None:
+            try:
+                pa_stream.close()
+            except Exception:
+                pass
         if f_in is not None:
             try:
                 f_in.close()
