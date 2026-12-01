@@ -3279,8 +3279,8 @@ def _run_main():
             n_ema_bins = len(ema_edges) - 1
             bin_accs = [None] * n_ema_bins
             bin_counts = [0] * n_ema_bins
-            # EDM2 Power-EMA tracks: sigma_rel=0.10 (gamma=6.94) and sigma_rel=0.15 (gamma=3.69)
-            pema_gammas = {"pema_005": 16.97, "pema_010": 6.94, "pema_015": 3.69}
+            # EDM2 Power-EMA tracks: sigma_rel=0.05/0.10/0.15/0.20 (gamma=16.97/6.94/3.69/1.94)
+            pema_gammas = {"pema_005": 16.97, "pema_010": 6.94, "pema_015": 3.69, "pema_020": 1.94}
             pema_accs = {k_pe: None for k_pe in pema_gammas}
             pema_updates = 0
 
@@ -3728,8 +3728,8 @@ def _run_main():
                                 best_name = "dense_swa"
                                 best_sd_cpu = ds_sd
 
-                        # 3. EDM2 Power-EMA tracks (`pema_005`, `pema_010`, `pema_015`, plus post-hoc 50/50 interpolation)
-                        for k_pe in ("pema_005", "pema_010", "pema_015"):
+                        # 3. EDM2 Power-EMA tracks (`pema_005`, `pema_010`, `pema_015`, `pema_020`, plus post-hoc 50/50 blends)
+                        for k_pe in ("pema_005", "pema_010", "pema_015", "pema_020"):
                             if pema_accs.get(k_pe) is not None and _has_post_budget():
                                 b_pe = _eval_cand_cal_r0(pema_accs[k_pe])
                                 cand_scores[k_pe] = round(b_pe, 6)
@@ -3737,22 +3737,19 @@ def _run_main():
                                     best_cal = b_pe
                                     best_name = k_pe
                                     best_sd_cpu = pema_accs[k_pe]
-                        if pema_accs.get("pema_005") is not None and pema_accs.get("pema_010") is not None and _has_post_budget():
-                            pmix05_sd = _combine_sds([pema_accs["pema_005"], pema_accs["pema_010"]], [0.5, 0.5])
-                            b_pm05 = _eval_cand_cal_r0(pmix05_sd)
-                            cand_scores["pema_0510"] = round(b_pm05, 6)
-                            if b_pm05 < best_cal - 1e-4:
-                                best_cal = b_pm05
-                                best_name = "pema_0510"
-                                best_sd_cpu = pmix05_sd
-                        if pema_accs.get("pema_010") is not None and pema_accs.get("pema_015") is not None and _has_post_budget():
-                            pmix_sd = _combine_sds([pema_accs["pema_010"], pema_accs["pema_015"]], [0.5, 0.5])
-                            b_pm = _eval_cand_cal_r0(pmix_sd)
-                            cand_scores["pema_mix"] = round(b_pm, 6)
-                            if b_pm < best_cal - 1e-4:
-                                best_cal = b_pm
-                                best_name = "pema_mix"
-                                best_sd_cpu = pmix_sd
+                        for k_mix, ka, kb in (
+                            ("pema_0510", "pema_005", "pema_010"),
+                            ("pema_mix", "pema_010", "pema_015"),
+                            ("pema_1520", "pema_015", "pema_020"),
+                        ):
+                            if pema_accs.get(ka) is not None and pema_accs.get(kb) is not None and _has_post_budget():
+                                pmix_sd = _combine_sds([pema_accs[ka], pema_accs[kb]], [0.5, 0.5])
+                                b_pm = _eval_cand_cal_r0(pmix_sd)
+                                cand_scores[k_mix] = round(b_pm, 6)
+                                if b_pm < best_cal - 1e-4:
+                                    best_cal = b_pm
+                                    best_name = k_mix
+                                    best_sd_cpu = pmix_sd
 
                         # 4. Multi-Bin Convex Trajectory Soup (`[B0, B1, ..., final]`, simplex coordinate descent)
                         verts = [bm for bm in bin_means if bm is not None] + [final_sd_fp32]
