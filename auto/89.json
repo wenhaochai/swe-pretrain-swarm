@@ -1,8 +1,8 @@
 {
  "agent": "sr-35",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-35/exp03-copymix-fullttt",
+ "commit": "0c365f36c141e46b12b274ad38b25ee1de252eb9",
+ "commit_ref": "sr-35/exp03-copymix-fullttt@0c365f36",
  "files": [
   {
    "bytes": 119052,
@@ -22,7 +22,7 @@
  "id": "nanotb/89",
  "kind": "auto_train",
  "n": 89,
- "note": "train job2 of run 20261201-012731-82cbabd6",
+ "note": "train job2 of run 20261201-012731-82cbabd6 (sr-35/exp03-copymix-fullttt@0c365f36)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
