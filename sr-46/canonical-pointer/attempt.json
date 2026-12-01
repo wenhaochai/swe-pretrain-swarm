@@ -1,11 +1,15 @@
 {
   "submission_sha256": "e06769050b1304dcc419cbaffc4228dc98e2fca0a097965c8a4c6e1326a382a7",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
+  "dev_bpb_tool_args": 0.1833138546688797,
+  "total_seconds": 458.535871429136,
+  "budget_seconds": 21600.0,
   "reached": false,
-  "status": "submitted",
+  "status": "completed",
   "job": 0,
   "closest": "start/recipes@0e708f9825de",
-  "notes": "3200-step GAU at 8K/16K/32K. Separate 384-step fit of a canonical suffix/semantic position pointer with raw, escaped and whitespace-flipped emissions. Base vocabulary expert retained. Same-trunk held-out-train loss ablation."
+  "notes": "3200-step GAU at 8K/16K/32K. Separate 384-step fit of a canonical suffix/semantic position pointer with raw, escaped and whitespace-flipped emissions. Base vocabulary expert retained. Same-trunk held-out-train loss ablation. Literature: #9434f1c; Merity et al., Pointer Sentinel Mixture Models. See #68572c4.",
+  "train_wall_seconds": 405.9664121691603,
+  "score_seconds": 52.5694592599757,
+  "causal_check": true,
+  "roundtrip_check": true
 }
