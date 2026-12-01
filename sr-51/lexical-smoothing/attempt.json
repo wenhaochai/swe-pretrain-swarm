@@ -1,0 +1,11 @@
+{
+  "bytes": 12857,
+  "files": 5,
+  "submission_sha256": "cce98d885a448b1499177b51f94407c675839b65ef3a53e9470cc7e8740331a8",
+  "status": "cpu-screen-not-submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "group": "A",
+  "setup": "15m",
+  "notes": "Claim 6d13279; Levy, Goldberg & Dagan (2015). Compare right marginal exponent 0.75 vs 1, same pairs and rank. Pack recipe/ only."
+}
