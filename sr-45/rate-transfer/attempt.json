@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "0f6596426ed6ed71121940393a870b7209df6c57dec0b826de2750032c514bd2",
+  "status": "cpu_positive_pending_replication", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null,
+  "builds_on": "sr-45/temp-range@073aa5f", "literature_issue": "ef7d28b",
+  "new": "Only lr_mult changed from 1.00 to 0.90, transferring one constant from sr-37/exp03-scaled-327m-hybrid-stack@a4f554dc. Scales Muon, Adam, and the active MTP optimizer rates, not pointer fitting or scoring settings.",
+  "notes": "Smith (2017), Cyclical Learning Rates for Training Neural Networks. At 512 matched updates / 131072 tokens, lr=.90 minus lr=1.00 unscaled post-pointer repo-disjoint TRAIN argument BPB was -0.013201 and -0.003893, seeds 73/101. Unmatched -0.013847/-0.004115, copied -0.012505/-0.003645. Same tokenizers and target signatures, 256-token scoring window. Session bootstrap intervals conditional on checkpoints both include zero. Qualifies for independent replication, not evidence of a GPU gain; reserved next job unchanged. Controls from sr-45/head-phase@6f6e4cf."
+}
