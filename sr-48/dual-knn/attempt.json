@@ -1,11 +1,17 @@
 {
   "submission_sha256": "85460a596ee71657f26c48f2119c78a7a234ac8ff969f6814b60bb2f3e1a34b1",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
-  "reached": null,
+  "dev_bpb_tool_args": 0.18981965523682165,
+  "total_seconds": 427.3524672361091,
+  "budget_seconds": 21600.0,
+  "reached": false,
   "job": 0,
-  "status": "launched",
+  "status": "completed",
   "closest_existing": "sr-47/arg-suffix@1e1361e",
-  "notes": "Distinct hypothesis: train-only retrieval by the LM's learned contextual hidden states rather than lexical n-grams. Centered PCA+SQ8 paged IVF frozen training keys, and a causal window-local hidden-state expert with canonical suffix and escaped alternatives. Confidence-based temperature and interpolation calibrated on separate train sessions. Short pilot, 2600 steps, 8K/16K/32K curriculum, static backbone. Literature: Khandelwal et al. 2020; Grave et al. 2017 (offline recall, unverified)."
+  "notes": "Distinct hypothesis: train-only retrieval by the LM's learned contextual hidden states rather than lexical n-grams. Centered PCA+SQ8 paged IVF frozen training keys, and a causal window-local hidden-state expert with canonical suffix and escaped alternatives. Confidence-based temperature and interpolation calibrated on separate train sessions. Short pilot, 2600 steps, 8K/16K/32K curriculum, static backbone. Literature: Khandelwal et al. 2020; Grave et al. 2017 (offline recall, unverified).",
+  "train_wall_seconds": 364.55394103215076,
+  "score_seconds": 62.79852620395832,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "killed": false,
+  "over_budget": false
 }
