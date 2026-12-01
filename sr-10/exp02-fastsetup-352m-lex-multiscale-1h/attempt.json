@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "bc224b694a7cc4a86dcbfb5b486f545ce206083c9f84e83f30103ff5eeac345d",
+  "job": 1,
+  "status": "running",
+  "target_bucket": "3600s",
+  "builds_on": "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe",
+  "literature_issue": "#a74b0a4",
+  "architecture": "Zero-Pad 16L-352.4M Dense Hybrid Copy-GAU + Fused SM90 SwiGLU (D=1024, mlp=3072, L=16, H=16, KV=16, hd=64, rope_dim=32, win=(1024,2048,8192,-1)) + Compile-Away 4-Channel Lexical Surface Embedding + PAT_TRUE_SYM CopyTikTok 32K + ShardedSplitMuonH",
+  "new": "Pre-CUDA 64-worker single-pass fused setup (~34s vs ~140s, freeing 3300s pure GPU loop inside <=3600s) + 352.4M Zero-Pad Hybrid (mlp=3072) + compile-away lexical surface embedding (folded post-SWA, 0 inference FLOPs) + 5-channel Bayesian posterior copy-responsibility SMEM CE + unbiased GoldenEpochResampler + non-adjacent even-then-odd window rotation + ctx_warmup=512 + Hyperball cooldown SWA + Wolpert (1992) unseen-hold_fit early-stopped dual-depth 5-view/6-order MultiScaleSessionPointer + pure-FP32 2TS/3TS Spherical Krause-RMS Head DynEval (incl. 2ts_512_mid) + doc-isolated RenderCopy.Bonus.",
+  "notes": "Literature: #a74b0a4, #214b812 (/opt/start/literature/DIGEST_01.md; Merity et al. 2016; Grave et al. 2016; Bojanowski et al. 2017; McCandlish et al. 2018; Krause et al. 2018/2019; Muennighoff et al. 2023; Hagele et al. 2024; Gumaan 2026; Wolpert 1992). Verified symtable clean, TRITON_INTERPRET pure-FP32 head diff 1.31e-6, official nanotb.score (offsets=True, roundtrip=True, causal=True, max_diff=0.0), and multi-doc <eos> full-stack causality max_diff=0.0."
+}
