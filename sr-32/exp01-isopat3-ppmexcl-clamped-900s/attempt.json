@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "a86bdc47de9e0486f1b40d8389a588848f51a2d4c78fa8592f5ac3eaaef21360",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": null,
+  "job": 0,
+  "status": "submitted",
+  "closest": "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+  "new": "PAT_V3 3x-faster isomorphic line/quote BPE + asymmetric clamped SwiGLU Triton kernel + 4-order causal suffix-prior posterior-responsibility CE + 4-view SessionPointer with Smooth PPM Support Exclusion + true wall-clock loop regulator (target_train_wall=818s for <=900s bucket).",
+  "notes": "Literature: 73df242 (Dagan et al. 2024; Li et al. 2022; Merity et al. 2016; Liu et al. 2024; Fishman et al. 2024). Strict left-padded rolling hashes and doc_pos>0 prev_key isolation verified on CPU (doc_iso_err=0.0, causal_max_diff=0.0, stateless_max_diff=0.0, roundtrip=True, offsets=True)."
+}
