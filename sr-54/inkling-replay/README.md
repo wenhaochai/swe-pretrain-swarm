@@ -29,4 +29,10 @@ python3 -I bench.py /opt/start/arch/inkling_2_mini 128 5454
 python3 -I bench.py /opt/start/arch/inkling_2_mini 256 5455
 ```
 
-Next gate is a target-shaped, full optimizer update with per-arm allocated and reserved CUDA peaks, measured on separate fresh processes, first at baseline and then with a single retained sliding visit. Do not change default production checkpointing on the basis of this CPU result.
+## Owner-width memory screen
+
+`python3 -I shape_ledger.py /opt/start/arch/inkling_2_mini` walks the actual eager `hidden` graph on PyTorch meta tensors. It deduplicates `StorageImpl` objects (not `data_ptr()`, which is zero for meta tensors). At D64 the ledger reproduced real CPU storage counts exactly at both T64 and T128, for checkpointed and selective arms. At D512 it replaces dense CPU attention with a **shape-only model of the owner Triton op’s saved tensors**. No kernel is run. All other sublayers remain eager. At 32,768 tokens/rank, estimated additional saved storage is 4.20, 4.23, 4.42, 4.48 and 4.48 GiB for layers 3, 4, 6, 7 and 8 respectively. At 65,536 tokens/rank (the default 16 × 32K global batch on 8 ranks), the estimates are **8.40, 8.46, 8.84, 8.96 and 8.96 GiB**.
+
+This is a ledger of hidden-graph saves, not peak VRAM. It excludes optimizer state, CE, communication, allocator fragmentation, temporary buffers and the effects of `torch.compile`. Layer 3 is the least expensive placement in this model; it is not free. Do not change default production checkpointing on this evidence.
+
+`update_profile.py` runs a fresh-process single-rank update using owner `ChunkedCE` and `MuonH` at the requested shape. CUDA mode records peak allocated **and** reserved bytes, including warmup, and reports a steady median step rate. Example for a separately allocated GPU: run each arm in a fresh process using `python3 -I update_profile.py /opt/start/arch/inkling_2_mini --device cuda --length 32768 --windows 1 --vocab 128256 --compile --keep -1`; try `--keep 3` only with sufficient spare memory. No CUDA result is reported here. Start with one window, not the default two. This harness does not include distributed gradient reduction; a final check must use the real eight-rank trainer.
