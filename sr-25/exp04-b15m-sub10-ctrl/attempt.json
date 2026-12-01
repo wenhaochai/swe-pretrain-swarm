@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "422a10622da6302356e145e9b18f5b09a17bfa8676fa6ffae568060270a3566a",
+  "status": "staged ([B][15m-sub10] pure-static control, <= 900s, target_train_wall=796s)",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0, sr-25/exp02-dual-arch-swa-ttt-ptr-ensemble@acdd5a43, sr-39/exp09-sub10-ctrl@29835d67",
+  "new": "Paired [B][15m-sub10] pure-static control (use_repocpe=0, use_selfrho=0, beta_cp=0.0; zero copy/pointer/RenderCopy/TTA) on strict sha1(repo_key)[-1]==\"0\" subset (3,709 docs, 215 repos, ~114M custom-BPE tokens -> ~8-9.5 passes in <=900s), sharing 100% identical 327M 16x1024 MHGAU trunk, pre-NCCL PyArrow C++ streaming AsyncMetadataScanner (<1024B chunk-boundary header fix), compute_selection_plan /mean_q + singleton res=0 resampler fix, folded 5-channel lexical surface rows (0.0s eval cost), 4-arm Global Frobenius Sphere-SWA gate (final, chord_1.00, sph_all_0.75, sph_all_1.00), and lockstep [mem_gap] milestones (120M..3500M tokens) on 32 disjoint non-sub10 resolved=1 unseen repos vs 32 seen sub10 sessions.",
+  "notes": "Literature (/opt/start/literature/DIGEST_01.md): Muennighoff et al. 2023 (Scaling Data-Constrained LMs, 4-epoch multi-pass degradation); Hernandez et al. 2022 (Scaling Laws of Learning from Repeated Data); Izmailov et al. 2018 & Block and Zhang 2025 & Ren et al. 2026 (Global Frobenius Hypersphere SWA); Xue et al. 2023 (multi-epoch dropout); Lin et al. 2024 & Shi et al. 2024 (role-weighted loss)."
+}
