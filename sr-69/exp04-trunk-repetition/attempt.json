@@ -1,10 +1,11 @@
 {
- "submission_sha256": "69cf28510bd6a1da912015ed20a3e55baa569ba97d534c1ce6f4a43d7dc82718",
+ "submission_sha256": "a32b6c75e899794ea0cb2992ec481ff220946d1c9231a3dc9e967927c05685ba",
  "dev_bpb_tool_args": null,
  "total_seconds": null,
  "budget_seconds": null,
  "reached": false,
  "kind": "measurement job (group A): 8 single-GPU arms, Inkling 2 Mini vs Qwen3 154M on repo subsets s32/s8/s4 at equal tokens; held-out-repo and seen-session tool-args BPB per arm; the judged --out model is arm 0 only",
  "status": "waiting for job 0 (exp03-proxy-arms) to finish; one job per agent",
- "claim": "#8be2ede"
+ "claim": "#8be2ede",
+ "setup": "[A][60m]: TRAIN_S 2600 s per arm (was 5400) to fit the 1-hour setup per owner 20:00 UTC"
 }

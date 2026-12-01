@@ -7,6 +7,7 @@ steps = min over arms of (TRAIN_S / step time). Each arm is scored with nanotb.s
 128 resolved sessions from repos in no subset (held-out) and 64 resolved sessions of s32 (seen by every arm).
 
 Arm 0's model is copied to --out so the judge scores something; its dev number is not the point of this job.
+Sized for the 1-hour setup (owner 20:00 UTC): ~90 s prep + compile/calibration + TRAIN_S + held-out eval + dev score <= 3600 s.
 """
 import argparse
 import glob
@@ -19,7 +20,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-TRAIN_S = 5400.0      # clocked train seconds per arm (NANOTB_TRAIN_SECONDS of the arm; also the step calibration budget)
+TRAIN_S = 2600.0      # clocked train seconds per arm (NANOTB_TRAIN_SECONDS of the arm; also the step calibration budget)
 CAL_STEPS = 12        # timed lr-0 warm-up steps per arm
 ARMS = [              # (name, code dir, subset, config override, seed)
     ("a0_ink_s32", "ink", "s32", {}, 0),
