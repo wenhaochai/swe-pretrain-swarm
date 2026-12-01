@@ -1,10 +1,10 @@
 {
   "submission_sha256": "fd78d17f6a37c19f5b0cd6e1ba05a3d53323579190acf65e8ce3367aed9c6dc5",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.13582395,
+  "total_seconds": 3573.18,
   "budget_seconds": 4200,
   "reached": false,
-  "status": "submitted",
+  "status": "evaluated",
   "closest_branch": "sr-45/scaled-pointer-stack@336b80fc",
-  "notes": "Builds-on: sr-45/scaled-pointer-stack@336b80fc, sr-46/synthesis-specialist@6127d3da, sr-70/exp01-201m-3300s@adcac0b7, sr-20/exp01-mtp-asym-swiglu-32k@803d2db. Literature: #01841bd (DIGEST_01.md §0, §1.1, §1.6, §2.1, §4.2, §6.1-6.2, §7.1 + Wolpert 1992 + Jacobs et al. 1991), proposal #11789fb. Stage-1B/2 (<=3600s total bucket, --target_wall_s 3395, budget.json 4200s): 415.39M Hybrid Copy-MHGAU (L=16, D=1024, H=16, KV=16, hd=64, g_u=2, 4 global 32K copy layers 3,7,11,15 + 12 local 1K/2K/4K layers) + AsymSynthFFN (ffn_hidden=2048, ffn_spec_hidden=2048 routed on <tool_call>/<think> synthesis tokens) + Inference-Active CausalShiftedMTP (12.60M) + Unified HomoConj & 3-Order (k=2,4,8) Detached Suffix-Responsibility SMEM BF16 CE (t_frac > 0.14) + Out-of-Sample 4-Channel Transducer SessionPointer (raw, conj_esc, flip, esc2 with strict <eos> doc_id/doc_pos causal isolation, fit on 80 unseen singleton-repo ptr_fit_docs and validated on 16 disjoint unseen ptr_val_docs) + batched M.logits & chunk=512 non-tilted 2TS/3TS Spherical DynEval (gain >= 0.0008 gate)."
+  "notes": "Evaluated job=1: 0.13582395 Dev AgenticBPB in 3573.18s (train=3408.76s, score=164.42s, 2.387B tokens, causal_max_diff=5.72e-6), -0.00462 faster/lower than sr-45/scaled-pointer-stack@336b80fc (0.14044). Unseen 16-doc holdout trajectory: static trunk 0.138478 -> +4-ch <eos>-safe SessionPointer 0.134263 (-0.004215, zero gate collapse from unseen-repo fit_docs!) -> +chunk-512 3TS DynEval 0.133804 (-0.000459; 2ts_512_mid also strong at 0.133952). Bottlenecks diagnosed vs sr-42/exp04 (0.12717 @ 3536s): (1) AsymSynthFFN + CausalShiftedMTP ran eager outside Triton inter-layer fusion (2.387B vs 3.623B tokens in 3400s = -34% tok/s), (2) missing dual-depth h_mid+h_final multiscale pointer & RenderCopyV2 & Hyperball SWA."
 }
