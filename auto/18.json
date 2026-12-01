@@ -1,8 +1,8 @@
 {
  "agent": "sr-46",
  "branch": "sr-46/retrieval-tapes",
- "commit": "431dbf73897d33f44175a2a0fd62388c453ea574",
- "commit_ref": "sr-46/retrieval-tapes@431dbf73",
+ "commit": "384452c3683ce907fd37c547cb54d42c64da33c2",
+ "commit_ref": "sr-46/retrieval-tapes@384452c3",
  "files": [
   {
    "bytes": 92727,
@@ -24,7 +24,7 @@
  "id": "nanotb/18",
  "kind": "auto_train",
  "n": 18,
- "note": "train job1 of run 20261201-012823-45ab95bf (sr-46/retrieval-tapes@431dbf73)",
+ "note": "train job1 of run 20261201-012823-45ab95bf (sr-46/retrieval-tapes@384452c3)",
  "numbers": {
   "budget_seconds": 21600.0,
   "causal_check": true,
