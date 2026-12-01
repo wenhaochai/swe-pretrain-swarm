@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "6f03fd0",
+  "status": "source_gate_failed_promotion_screen",
+  "job": null,
+  "result": "Reused seed 733 (81,747 held TRAIN argument bytes). Source minus receiver gate at 64 updates -0.001984 BPB (14/16 better); at 128 -0.000222 (8/16 better, paired session interval [-0.001777,+0.001353]). Failed both preregistered endpoint thresholds. Both crossed 15 s cumulative CPU update-wall on step 14 (receiver 16.341 s, source 15.544 s), source +0.000261. Receiver control exactly reproduced. No H100 throughput or Dev claim; leave staged receiver gate unchanged."
+}
