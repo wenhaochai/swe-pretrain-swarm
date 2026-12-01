@@ -1,0 +1,63 @@
+--- a/train.py
++++ b/train.py
+@@ -1978,6 +1978,17 @@
+ 
+ 
+ # --------------------- Clock-Fraction WSD Schedule + Multi-Rate 2TS/3TS Krause-RMS DynEval Calibration
++def normalized_teachers(embed, tgt, idx2, idx3, dtype, eps):
++    indices = []
++    if idx2 is not None:
++        indices.append(tgt.index_select(0, idx2))
++    if idx3 is not None:
++        indices.extend((tgt.index_select(0, idx3), tgt.index_select(0, idx3 + 1)))
++    unique, inverse = torch.unique(torch.cat(indices), return_inverse=True)
++    normed = F.rms_norm(embed.index_select(0, unique).float(), (embed.shape[-1],), eps=eps).to(dtype)
++    return normed.index_select(0, inverse).split([i.numel() for i in indices])
++
++
+ class _MTPHorizonHead(torch.nn.Module):
+     """Lightweight Teacher-Forced Gated Bilinear Horizon Head (`k=2` or `k=3`, training-only, zero inference cost)."""
+ 
+@@ -2007,12 +2018,12 @@
+         torch.nn.init.trunc_normal_(zp, mean=0.0, std=std_out, a=-3 * std_out, b=3 * std_out, generator=gen)
+         self.w_proj.weight.copy_(zp.to(self.w_proj.weight.device))
+ 
+-    def forward(self, h_sel: torch.Tensor, *e_toks: torch.Tensor) -> torch.Tensor:
++    def forward(self, h_sel: torch.Tensor, *e_toks: torch.Tensor, pre_normalized=False) -> torch.Tensor:
+         dt = h_sel.dtype
+         D = self.d
+         parts = [F.rms_norm(h_sel.float(), (D,), weight=self.ln_h.float(), eps=self.eps).to(dt)]
+         for e in e_toks:
+-            parts.append(F.rms_norm(e.float(), (D,), eps=self.eps).to(dt))
++            parts.append(e if pre_normalized else F.rms_norm(e.float(), (D,), eps=self.eps).to(dt))
+         cat_in = torch.cat(parts, dim=-1)
+         gated = F.silu(F.linear(cat_in, self.w_gate.weight.to(dt))) * F.linear(cat_in, self.w_cand.weight.to(dt))
+         out = h_sel + F.linear(gated, self.w_proj.weight.to(dt))
+@@ -3155,11 +3166,12 @@
+             if mtp_active:
+                 W_det = opt.head_act.detach()
+                 emb_det = model.embed.weight.detach()
++                teachers = iter(normalized_teachers(emb_det, tgt, idx2, idx3, h.dtype, mtp_mod.head2.eps)) if idx2 is not None or idx3 is not None else iter(())
+                 if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
+                     m2 = idx2.numel()
+                     h2_in = h.index_select(0, idx2)
+-                    e1_2 = emb_det.index_select(0, tgt.index_select(0, idx2))
+-                    z2 = mtp_mod.head2(h2_in, e1_2)
++                    e1_2 = next(teachers)
++                    z2 = mtp_mod.head2(h2_in, e1_2, pre_normalized=True)
+                     tgt2 = tgt.index_select(0, idx2 + 1)
+                     loss2 = CK.FusedDenseBF16CE.apply(
+                         z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
+@@ -3170,9 +3182,9 @@
+                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
+                     m3 = idx3.numel()
+                     h3_in = h.index_select(0, idx3)
+-                    e1_3 = emb_det.index_select(0, tgt.index_select(0, idx3))
+-                    e2_3 = emb_det.index_select(0, tgt.index_select(0, idx3 + 1))
+-                    z3 = mtp_mod.head3(h3_in, e1_3, e2_3)
++                    e1_3 = next(teachers)
++                    e2_3 = next(teachers)
++                    z3 = mtp_mod.head3(h3_in, e1_3, e2_3, pre_normalized=True)
+                     tgt3 = tgt.index_select(0, idx3 + 2)
+                     loss3 = CK.FusedDenseBF16CE.apply(
+                         z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
