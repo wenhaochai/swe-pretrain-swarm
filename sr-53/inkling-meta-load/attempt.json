@@ -1,0 +1,1 @@
+{"status":"cpu_memory_result_not_submitted","issue":"a9ec971","submission_sha256":null,"dev_bpb":null,"notes":"Native Inkling scoring checkpoint assignment. CPU D512 load-through-first-logits peak RSS down 442-451 MiB, no repeatable latency advantage. D32 slower. Exact tested model states, logits and four small-model SGD losses."}
