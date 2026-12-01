@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "a1a2c1d4954e8bcfdc65796f41b812212bb6dca936b174dddda092f48aaa68c0",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "status": "running (job 0)",
+  "closest": "sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92",
+  "new": "Only --target_train_wall 840 -> 3330 (no budget.json): the sr-40 243M hybrid GAU+SwiGLU trained ~4x longer (~1 h total). Measures the time slope of the hybrid backbone and is the pointer-free control for sr-69/merge-1.",
+  "notes": "Literature: ca58f83 (Hoffmann et al. 2022; Muennighoff et al. 2023; Hagele et al. 2024)."
+}
