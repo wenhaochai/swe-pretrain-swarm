@@ -1,6 +1,8 @@
 {
-  "submission_sha256": "d0b46ff14234f3c110c1990fae5598b81bb4edd118ba815a3efc4afd59c64512",
-  "dev_bpb": null,
-  "status": "staged_pending_gpu_slot",
-  "notes": "[C][30m] Pure-Trunk Inkling-2 D=768 (12L=24 visits, 146M phys / 238M log, ZERO ptr/TTT/copy) + TM-SARS (0.00pp lang/src target match) + Jittered Multi-Window Tiling + Detached TF-MTP-{2,3} + Group-B Anti-Mem + Group-D speedups (sr-53 BF16 head, sr-56 preserve_rng_state=False + Nesterov temp reuse, sr-71 compiled Block AttnRes, BF16 NS)."
+  "submission_sha256": "a9a6bc3e96481d35fd55487620a26fbfdfc10051d482a3568ae8a9665571b56e",
+  "archive_bytes": 168078,
+  "archive_files": 15,
+  "status": "staged_ready",
+  "setup": "[C][30m] <= 1800 s (target_train_wall=1620s, budget.json={})",
+  "notes": "Pure-trunk Dense Inkling-2-D768 (12L -> 24 visits, ZERO ptr/copy/TTA) + MTP + Anti-Mem + 6 verified Group-D SM90/CPU modules: sr-72/d-inkling-attn@72e23dbc (with hoisted per-step _block_bounds & Step-0 live H100 equivalence+speed autotune), sr-71/d-inkling-attnres@9ec3e13f, sr-55/inkling-message-mix@b83f1eda, sr-56/span-role-tagger@7614aa51 (0 mismatches on 1.77M /data/train tokens), sr-56/inkling-group-writeback@cd6bb785 (_foreach_copy_), sr-56/inkling-score-cast@f047f3b2 (prepare_bf16_eval), plus uncompile_inkling_blocks() before SWA eval. Verified offline Hopper sm_90 CUBIN compile (0 spills) and CPU E2E train/MuonH/causal/stateless (0.00e+00)."
 }

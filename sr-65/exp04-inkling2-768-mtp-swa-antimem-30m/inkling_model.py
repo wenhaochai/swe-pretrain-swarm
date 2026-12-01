@@ -19,6 +19,23 @@ try:
 except ImportError:
     _HAS_TRITON = False
 
+try:
+    import inkling_attnres as _FUSED_ATTNRES_MOD
+except Exception:
+    _FUSED_ATTNRES_MOD = None
+
+try:
+    from inkling_attn_fused import (
+        inkling_attn_fused as _FUSED_ATTN_FN,
+        precompute_block_bounds as _PRECOMPUTE_BOUNDS,
+    )
+except Exception:
+    _FUSED_ATTN_FN = None
+    _PRECOMPUTE_BOUNDS = None
+
+_USE_FUSED_ATTNRES = True
+_USE_FUSED_ATTN = True
+
 
 DEFAULT_INKLING_CONFIG = dict(
     arch="inkling2",
@@ -633,7 +650,19 @@ def _msg_gate_fn(
     return (1.0 - fg) * hf + mg * mf
 
 
-_BLOCK_AR = _block_attn_res_impl
+def _block_attn_res_dispatch(normed_blocks: list[torch.Tensor], partial: torch.Tensor, query: torch.Tensor, eps: float):
+    if (
+        _HAS_TRITON
+        and _FUSED_ATTNRES_MOD is not None
+        and _USE_FUSED_ATTNRES
+        and partial.is_cuda
+        and partial.shape[0] > 0
+    ):
+        return _FUSED_ATTNRES_MOD.block_attn_res(normed_blocks, partial, query, eps)
+    return _block_attn_res_impl(normed_blocks, partial, query, eps)
+
+
+_BLOCK_AR = _block_attn_res_dispatch
 _MSG_GATE = _msg_gate_fn
 
 
@@ -733,7 +762,114 @@ def compile_inkling_blocks(**kw):
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
-    _BLOCK_AR = torch.compile(_block_attn_res_impl, **kw)
+    if _HAS_TRITON and _FUSED_ATTNRES_MOD is not None and _USE_FUSED_ATTNRES:
+        _BLOCK_AR = _block_attn_res_dispatch
+    else:
+        _BLOCK_AR = torch.compile(_block_attn_res_impl, **kw)
+
+
+def uncompile_inkling_blocks():
+    """Restore eager block functions before variable-length holdout/SWA eval (avoids Inductor recompiles)."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _BLOCK_AR
+    _SLIDE_PRE = _sliding_attn_pre
+    _FULL_PRE = _full_attn_pre
+    _ATTN_POST = _attn_out_and_sconv
+    _MLP_POST = _mlp_and_sconv
+    _MSG_GATE = _msg_gate_fn
+    _BLOCK_AR = _block_attn_res_dispatch
+
+
+def autotune_inkling_attn(
+    device,
+    H: int,
+    KV: int,
+    hd: int,
+    d_rel: int,
+    rel_ext: int,
+    window: int,
+    use_ddp: bool = False,
+    rank: int = 0,
+) -> dict:
+    """Step-0 live CUDA equivalence & speed check: sr-72 fused Inkling attn vs stock Triton attn."""
+    global _USE_FUSED_ATTN
+    dev = torch.device(device)
+    if not (_HAS_TRITON and _FUSED_ATTN_FN is not None and dev.type == "cuda"):
+        _USE_FUSED_ATTN = False
+        return {"mode": "ref_or_stock", "fused": False}
+
+    info = {"mode": "stock", "fused": False}
+    decision = 0
+    if rank == 0:
+        try:
+            N = 2048
+            g = torch.Generator(device=dev).manual_seed(1234)
+            q0 = torch.randn((N, H, hd), device=dev, dtype=torch.bfloat16, generator=g) * 0.5
+            k0 = torch.randn((N, KV, hd), device=dev, dtype=torch.bfloat16, generator=g) * 0.5
+            v0 = torch.randn((N, KV, hd), device=dev, dtype=torch.bfloat16, generator=g) * 0.5
+            r0 = torch.randn((N, H, d_rel), device=dev, dtype=torch.bfloat16, generator=g) * 0.5
+            p0 = torch.randn((rel_ext, d_rel), device=dev, dtype=torch.float32, generator=g) * 0.2
+            s0 = torch.randn((N, H), device=dev, dtype=torch.float32, generator=g) * 0.1
+            do = torch.randn((N, H, hd), device=dev, dtype=torch.bfloat16, generator=g) * 0.5
+            ds = torch.zeros(N, device=dev, dtype=torch.int32)
+            de = torch.full((N,), N, device=dev, dtype=torch.int32)
+
+            def _run(fn, is_sl):
+                q = q0.clone().requires_grad_(True)
+                k = k0.clone().requires_grad_(True)
+                v = v0.clone().requires_grad_(True)
+                r = r0.clone().requires_grad_(True)
+                p = p0.clone().requires_grad_(True)
+                s = s0.clone().requires_grad_(True)
+                out = fn(q, k, v, r, p, s, ds, de, is_sl, window, rel_ext)
+                out.backward(do)
+                return out.detach(), [x.grad.detach() for x in (q, k, v, r, p, s)]
+
+            max_out_err = 0.0
+            max_grad_err = 0.0
+            for is_sl in (True, False):
+                o_ref, g_ref = _run(_InklingTritonAttn.apply, is_sl)
+                o_fus, g_fus = _run(_FUSED_ATTN_FN, is_sl)
+                max_out_err = max(max_out_err, float((o_ref.float() - o_fus.float()).abs().max().item()))
+                for a, b in zip(g_ref, g_fus):
+                    max_grad_err = max(max_grad_err, float((a.float() - b.float()).abs().max().item()))
+
+            ok = (max_out_err < 0.05) and (max_grad_err < 0.25)
+            def _time(fn):
+                torch.cuda.synchronize(dev)
+                e0 = torch.cuda.Event(enable_timing=True)
+                e1 = torch.cuda.Event(enable_timing=True)
+                e0.record()
+                for _ in range(3):
+                    _run(fn, True)
+                    _run(fn, False)
+                e1.record()
+                torch.cuda.synchronize(dev)
+                return float(e0.elapsed_time(e1)) / 3.0
+
+            stock_ms = _time(_InklingTritonAttn.apply)
+            fused_ms = _time(_FUSED_ATTN_FN)
+            use_f = bool(ok and fused_ms <= stock_ms * 1.05)
+            decision = 1 if use_f else 0
+            info = {
+                "mode": "fused_sr72" if use_f else "stock",
+                "fused": use_f,
+                "stock_ms": round(stock_ms, 2),
+                "fused_ms": round(fused_ms, 2),
+                "speedup": round(stock_ms / max(1e-6, fused_ms), 3),
+                "max_out_err": round(max_out_err, 5),
+                "max_grad_err": round(max_grad_err, 5),
+            }
+        except Exception as e:
+            decision = 0
+            info = {"mode": "stock", "fused": False, "err": repr(e)}
+
+    if use_ddp:
+        import torch.distributed as dist
+        t_dec = torch.tensor([decision], dtype=torch.int32, device=dev)
+        dist.broadcast(t_dec, src=0)
+        decision = int(t_dec.item())
+    _USE_FUSED_ATTN = bool(decision == 1)
+    return info
 
 
 class InklingBlock(nn.Module):
@@ -805,7 +941,7 @@ class InklingBlock(nn.Module):
             self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
 
     def forward_pre_mlp(self, hidden_states: torch.Tensor, normed_blocks: list[torch.Tensor], messages, meta):
-        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, kv_lo_sl, q_hi_sl, kv_lo_full, q_hi_full = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
 
@@ -853,10 +989,19 @@ class InklingBlock(nn.Module):
             )
 
         if _HAS_TRITON and q.is_cuda:
-            attn_out = _InklingTritonAttn.apply(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
-            )
+            if _USE_FUSED_ATTN and _FUSED_ATTN_FN is not None:
+                kv_lo = kv_lo_sl if self.is_sliding else kv_lo_full
+                q_hi = q_hi_sl if self.is_sliding else q_hi_full
+                attn_out = _FUSED_ATTN_FN(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    kv_lo, q_hi,
+                )
+            else:
+                attn_out = _InklingTritonAttn.apply(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                )
         else:
             attn_out = inkling_attn_ref(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
@@ -882,7 +1027,7 @@ class InklingBlock(nn.Module):
         return residual, m_in, mlp_blocks, normed_br
 
     def forward(self, hidden_states: torch.Tensor, normed_blocks: list[torch.Tensor], messages, meta):
-        _, _, _, same1, same2, same3, _ = meta
+        same1, same2, same3 = meta[3], meta[4], meta[5]
         dtype = hidden_states.dtype
         residual, m_in, _, normed_br = self.forward_pre_mlp(hidden_states, normed_blocks, messages, meta)
         m_f32 = _MLP_POST(
@@ -1042,6 +1187,21 @@ class Inkling2Mini(nn.Module):
             blk.post_attn_sconv.copy_(tn(blk.post_attn_sconv.shape) * sconv_std)
             blk.post_mlp_sconv.copy_(tn(blk.post_mlp_sconv.shape) * sconv_std)
 
+    @torch.no_grad()
+    def prepare_bf16_eval(self):
+        """Pre-cast CUDA-BF16 projection weights once at eval load (sr-56/inkling-score-cast).
+        Preserves exact FP32 precision on norms, scales, sconv, queries, MessageGate, embed, and lm_head."""
+        for blk in self.layers:
+            for attr in (
+                "q_proj", "k_proj", "v_proj", "o_proj", "o_gate_proj",
+                "sink_proj", "rel_linear",
+                "k_sconv_proj", "v_sconv_proj",
+                "gate_proj", "up_proj", "down_proj",
+            ):
+                m = getattr(blk, attr, None)
+                if m is not None and isinstance(m, nn.Linear):
+                    m.weight.data = m.weight.data.to(torch.bfloat16).contiguous()
+
     def param_counts(self):
         total = sum(p.numel() for p in self.parameters())
         emb = self.embed.weight.numel()
@@ -1103,7 +1263,13 @@ class Inkling2Mini(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
             cu_seqlens, ids.numel(), self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
-        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens)
+        if _HAS_TRITON and ids.is_cuda and _USE_FUSED_ATTN and _PRECOMPUTE_BOUNDS is not None:
+            kv_lo_sl, q_hi_sl, kv_lo_full, q_hi_full = _PRECOMPUTE_BOUNDS(
+                doc_start, doc_end, ids.numel(), int(self.c["sliding_window"])
+            )
+        else:
+            kv_lo_sl = q_hi_sl = kv_lo_full = q_hi_full = None
+        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, kv_lo_sl, q_hi_sl, kv_lo_full, q_hi_full)
 
         x_emb = self.embed_tokens(ids)
         if self.emb_dropout > 0.0 and self.training:

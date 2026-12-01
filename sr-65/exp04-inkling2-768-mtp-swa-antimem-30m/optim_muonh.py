@@ -304,8 +304,7 @@ class MuonH:
                 U = torch.stack([upd[i].mT if t else upd[i] for i, t in zip(idx, tr)])
                 P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
                 newP = norm_preserving(P, newton_schulz(U), lr)
-                for p, t, q in zip(ps, tr, newP.unbind(0)):
-                    p.copy_(q.mT if t else q)
+                torch._foreach_copy_([p.mT if t else p for p, t in zip(ps, tr)], newP.unbind(0))
 
         # 2) AdamH on lm_head (accepts FusedDenseBF16CE `g_head_fp32_pad` OR standard `.grad`)
         wait("head")
