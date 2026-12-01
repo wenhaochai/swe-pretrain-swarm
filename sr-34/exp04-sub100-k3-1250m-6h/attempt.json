@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "6a0df1aed3b4ce32064cd042834832aa764353884e7b4199dd1aa44c9ea1d02b",
+  "budget_seconds": 21600,
+  "target_train_wall": 20400,
+  "status": "submitted_job3",
+  "notes": "K=3 1,250.32M Zero-Pad Heterogeneous Hybrid Ensemble (deep24 495.11M + wide16 402.77M + med16 352.44M, 0% Muon padding, drop_p=0.0, ctx_warmup=256, PAT_QUOTE_SYM V=32768, folded AdditiveSurfaceTables, 4-pt Hyperball SWA alpha in {0,0.5,0.75,1.0}, direct-OOS SessionPointerV2 wd=0.03 w/ disjoint early-stop, 14-arm pure-FP32 SwiGLU+2TS/3TS TTT, FP32 logaddexp K=3 cal, <eos>-safe RenderCopyV2, budget_frac=0.40/0.32/0.28)"
+}
