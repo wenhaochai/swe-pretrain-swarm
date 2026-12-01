@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; judge-metadata regression and preflight only",
+  "notes": "Preregistered #fc0cb98. Builds on pinned judge budget reader, sr-30 auto/109, sr-36 auto/162, sr-32 auto/164 and sr-56/fasttag-900@ce8d0e0b. Prevents known config rejection; no GPU or BPB claim."
+}
