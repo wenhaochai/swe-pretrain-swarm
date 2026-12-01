@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "54a29381b1dfa60cd35495293b81e5368aa30dbe087094d741e2aa37ed2214a3",
+  "dev_bpb": null,
+  "status": "ready ([B][15m] <=900s pure-static screen, train_wall~808s + score~52s)",
+  "target_bucket": "900s",
+  "builds_on": [
+    "sr-30/exp01-abl-noptr-900s@e5315ca0",
+    "sr-35/exp05-k2-hetero-surf-swa-wolpert-ptrv2-swigluttt-rc2@0f0273b"
+  ],
+  "architecture": "Pure-Static Zero-Pad 12L Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2048, L=12, H=16, KV=16, hd=64, rope_dim=32, 3 global 32K copy layers) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0)",
+  "new": "Full B29-ABC anti-memorization treatment on matched 12Lx1024D pure-static [B][15m] trunk: (B29-C) vectorized 64-bit searchsorted prev_d128.u8 exact zero-FP window-local causal-orphan damping (TP=3244, FP=0, precision=1.0000) + cosine pass-annealing (0.55->0.12) + cross-epoch short_pack_jitter=64; (B29-A) O(1) b256_args_psum <tool_args>-yield window filtering + interior cut-offset jitter=2048 + ctx_warmup=768 (+29.9% supervised tokens/window); (B29-B) <tool_args>-density prior (gamma=0.35) + corpus-blended PPS (global_q_blend=0.70, tier_a_frac=0.82).",
+  "notes": "Verified 2-rank DDP smoke + milestone probes + 5-arm Hyperball SWA + official nanotb.score --stateless (roundtrip=true, offsets=true, causal_max_diff=0.0, stateless_max_diff=0.0, eval_static_pack_bpb parity=2e-9)."
+}
