@@ -637,6 +637,21 @@ class SourceDecoder:
         self.eos_id = spec_s.get("<|end_of_text|>", EOS_FALLBACK)
         self.eot_id = spec_s.get("<|eot_id|>", None)
         self.added_contents = [t["content"] for t in added]
+        # Group D (sr-54/decoder-corpus@f4d73f6b): 3.72x exact PyArrow PackedBytes gather for decode_body
+        self._packed_table = None
+        try:
+            import itertools
+            import pyarrow as pa
+            import pyarrow.compute as pc
+
+            offs_b = np.fromiter(itertools.accumulate(map(len, pb), initial=0), dtype=np.int64)
+            self._packed_pa = pa
+            self._packed_pc = pc
+            self._packed_table = pa.Array.from_buffers(
+                pa.large_binary(), len(pb), [None, pa.py_buffer(offs_b), pa.py_buffer(b"".join(pb))]
+            )
+        except Exception:
+            self._packed_table = None
 
     def decode_body(self, toks, slo: int, shi: int):
         has_bos = (shi > slo) and (int(toks[slo]) == self.bos_id)
@@ -645,6 +660,14 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
+        if self._packed_table is not None:
+            idx = np.ascontiguousarray(toks[lo:hi], dtype=np.uint32)
+            pa = self._packed_pa
+            keys = pa.Array.from_buffers(pa.uint32(), len(idx), [None, pa.py_buffer(idx)])
+            values = self._packed_pc.take(self._packed_table, keys, boundscheck=True)
+            _, offsets, data = values.buffers()
+            end = int(np.frombuffer(offsets, dtype=np.int64, count=len(idx) + 1)[-1])
+            return str(memoryview(data)[:end], "utf-8", "replace"), has_bos, has_eos
         pb = self.pb
         raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos

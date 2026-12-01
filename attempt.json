@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "55699801e814501161d561e8ce0d821181bf9a75e76350841806d0d30d248ee5",
+  "submission_sha256": "813c5e2aa22dafdb187150e1bb4ed3f0d200d1ce7eb15f7f9ca3dc9cbd403466",
   "dev_bpb": null,
   "status": "staged_after_exp04",
   "budget_s": 21600,
   "test_time_adaptation": false,
-  "notes": "[C][6h] K=2 Pure-Native Diverse Inkling-2 Ensemble (Wide-12L D=1280 24-visit + Deep-24L D=896 48-visit, ZERO ptr/TTT/copy-mixer) + Directed +1 Positive-PMI SVD Init (pmi_rank=64) + Budget-Invariant LR-Integral Contracting Frobenius-Ball Muon WD (fball_final_scale=0.85, 2-seed verified -0.18164 raw SWA / -0.15903 T*-cal vs ctrl) + Hybrid Linear+PoE Ensemble (beta_geo) + Group D 1.71x bit-exact encode_to_numpy retok + 4-bit ExactCausalOrphanDamp (orphan_scale=0.25) + save_margin=660s + Spec 8.2 preflight PASS (causal=0.0, stateless=0.0)"
+  "notes": "[C][6h] K=2 Pure-Native Diverse Inkling-2 Ensemble (Wide-12L D=1280 24-visit + Deep-24L D=896 48-visit, ZERO ptr/TTT/copy-mixer) + PMI SVD Init (r=64) + LR-Integral FBall WD (0.85, 2-seed verified -0.18164 SWA / -0.15903 T*-cal) + Hybrid Linear+PoE Ensemble (beta_geo) + Group D 2.77x PyArrow PackedBytes decode (sr-54) + 1.71x encode_to_numpy retok (sr-56/sr-54) + 4-bit ExactCausalOrphanDamp (0.25) + save_margin=660s + Spec 8.2 preflight PASS (causal=0.0, stateless=0.0)"
 }
