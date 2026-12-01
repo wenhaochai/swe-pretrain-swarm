@@ -57,16 +57,21 @@ def main(src,checkpoint,root,start):
             spans = assistant_spans(text); calls = tool_call_spans(text,spans); args = tool_args_spans(text,calls); off = np.array(r.token_offsets(text))
             idx = np.flatnonzero(model_output_mask(text,off,spans) & model_output_mask(text,off,calls) & model_output_mask(text,off,args)); idx = idx[idx>0]
             if not len(idx): continue
-            sample = rng.choice(idx,min(16,len(idx)),replace=False); bits = np.zeros(2); active = 0
+            sample = rng.choice(idx,min(16,len(idx)),replace=False); bits = np.zeros(3); active = 0
             for k in sample:
                 x = ids[max(0,k-255):k]; key = list(keys(x,tok))[-1]; row = r.logits(torch.tensor([x]))[0,-1]
-                shifted = row
+                shifted = row; row0 = -row.log_softmax(-1)[ids[k]].item(); placebo = row0
                 if key in odds:
                     shifted = row+odds[key]; active += 1
-                bits -= np.array([z.log_softmax(-1)[ids[k]].item() for z in (row,shifted)])/math.log(2)
+                    # Expected loss of choosing a uniformly random incorrect known tool.
+                    wrong = [-(row+bias).log_softmax(-1)[ids[k]].item() for name,bias in odds.items() if name!=key]
+                    placebo = np.mean(wrong) if wrong else row0
+                bits += np.array([row0,-shifted.log_softmax(-1)[ids[k]].item(),placebo])/math.log(2)
             records.append([*(bits*len(idx)/len(sample)),span_bytes(text,args),len(sample),active])
-    g = np.array(records); a,b,n,s,act = g.sum(0); rep = g[np.random.default_rng(5424).integers(len(g),size=(2000,len(g)))].sum(1)
-    ci = np.quantile((rep[:,0]-rep[:,1])/rep[:,2],[.025,.975]);print(f'train_keys={len(counts)} docs={len(g)} samples={s:.0f} active={act:.0f} bytes={n:.0f} base={a/n:.7f} odds={b/n:.7f} gain={(a-b)/n:.7f} CI={ci.tolist()}')
+    g = np.array(records); a,b,w,n,s,act = g.sum(0); rep = g[np.random.default_rng(5424).integers(len(g),size=(2000,len(g)))].sum(1)
+    ci = np.quantile((rep[:,0]-rep[:,1])/rep[:,3],[.025,.975])
+    pair = np.quantile((rep[:,2]-rep[:,1])/rep[:,3],[.025,.975])
+    print(f'train_keys={len(counts)} docs={len(g)} samples={s:.0f} active={act:.0f} bytes={n:.0f} base={a/n:.7f} odds={b/n:.7f} wrong={w/n:.7f} gain={(a-b)/n:.7f} CI={ci.tolist()} wrong_minus_right_CI={pair.tolist()}')
 
 
 if __name__ == '__main__':
