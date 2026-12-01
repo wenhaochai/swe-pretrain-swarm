@@ -1,0 +1,12 @@
+{
+  "issue": "87c50dd",
+  "status": "preflight passed; staged, not submitted",
+  "recipe": "sr-54/full-role-setup@721aa19",
+  "submission_sha256": "6790a13481941450f51581303cf1ee28f0b00f48afe09d457dcf30e6f1efed46",
+  "parent": "sr-54/source-decode@e02908f",
+  "parent_job": 1,
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
