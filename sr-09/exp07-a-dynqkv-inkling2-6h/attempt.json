@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "96567702dd82f97a7fdc160b99a0414df7c87fc6b47f8f755aa7a84caaf51bca",
+  "dev_bpb": null,
+  "budget_seconds": 21600,
+  "status": "staged",
+  "notes": "[A][unlimited] 6h K=2 Heterogeneous DynQKV-Inkling-2 Pure-Trunk Ensemble (issue #e0d2c15, pure static causal LM trunk, budget.json={\"seconds\": 21600, \"test_time_adaptation\": false}, 650s scoring reserve >=600s): Member 0 Wide-24v (D=1280, I=3584, L=12, loop=3..9x3=24v, H=20/5, hd=64) + Member 1 Deep-48v (D=1024, I=3072, L=15, loop=3..12x4=48v, H=16/4, hd=64) with antithetic data seeds, Group-D fused lag-bias attention + hoisted block bounds (sr-72), fused Triton Block AttnRes (sr-71), tap-major broadcast (sr-56), PyArrow PackedBytes (4.76x, sr-54), native encode_to_numpy (2.02x, sr-56), SWA-annealed wd_emb_scale (sr-57), per-member OOS inv_temp folding, and deadline-guarded window-sharded Hybrid Linear+PoE ensemble calibration (sr-59)."
+}
