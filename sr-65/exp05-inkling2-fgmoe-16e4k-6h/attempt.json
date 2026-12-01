@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "543e78b54327d354b40d1e2b85317391ffb2588c4dc67d0e52042b4d87426e32",
+  "dev_bpb": null,
+  "status": "staged_pending_gpu_slot",
+  "notes": "[C][unlimited] 6h Pure-Trunk Pass-Conditioned Looped-Core Fine-Grained Inkling-2-MoE (D=1024, 12L=24 visits, Core E=16 Top-4 I_s=1024 I_e=512 -> C(16,4)=1820 combos, 344.9M phys / 669.1M log @ 164.4M active, 1.000x dense FLOPs, ZERO ptr/TTT/copy). 16-row-aligned zero-sync Hopper F.grouped_mm (train) + fixed-tile Triton causal eval GEMM + DDP-sharded BF16-NS per-expert Frobenius-Sphere MuonH + per-expert Frobenius-Sphere Dual-Window SWA + TM-SARS + Detached TF-MTP-{2,3}. Literature: Dai et al. 2024 (DeepSeekMoE), DeepSeek-AI 2024 (DeepSeek-V3), Jordan et al. 2024 (Muon), Izmailov et al. 2018 (SWA), Muennighoff et al. 2023."
+}
