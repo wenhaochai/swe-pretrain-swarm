@@ -1,0 +1,20 @@
+{
+  "submission_sha256": "f49d03e8baed872563f56fe19e7b570e16bca2a1bebae1cdfbf86e9208a4a719",
+  "dev_bpb_tool_args": 0.212878018831171,
+  "dev_bpb": 0.216987597200315,
+  "dev_bpb_tool_call": 0.189984877896552,
+  "dev_bpb_reply": 0.413576505250735,
+  "dev_bpb_all": 0.379536139345993,
+  "train_wall_seconds": 744.441934269853,
+  "score_seconds": 24.3348499699496,
+  "total_seconds": 768.776784239803,
+  "budget_seconds": 21600,
+  "ok": true,
+  "reached": false,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "job": 0,
+  "auto": "auto/14.json",
+  "notes": "Pure-FA3 SwiGLU CopyFormer-280M (D=1024, L=16, H=16, KV=8 GQA, hd=64, rope_dim=32, I=2816, V=32768; 205.6M trunk / 291.6M total) with 4-gram NoPE lexical anchor + 1-lag key shift + VE + G1 output gate + U-Net skips, zero-padding 4-bucket ZeRO-1 NorMuonH, 396-CTA SM90 BF16 Dense CE, 600s train (0.686B tokens, 1.44M->1.31M->1.17M tok/s), static scoring (24.3s, 0.0 causal diff). Negative architectural finding vs sr-35/sr-40 (0.154-0.157): omitting ParHolo-PPM*, IsoCTW, AtomBridge, LexMix-V, HomoConj-CE, and TF-MTP costs ~0.04-0.05 BPB even with 291M params and clean 32K throughput."
+}
