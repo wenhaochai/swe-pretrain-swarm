@@ -655,7 +655,55 @@
       "T": 64
     },
     "intervening_predictions": 229,
-    "hidden": 32
+    "hidden": 32,
+    "causal": {
+      "ok": true,
+      "max_diff": 0.0,
+      "tol": 0.001,
+      "seed": 0,
+      "checks": [
+        {
+          "T": 64,
+          "p": 45,
+          "max_diff": 0.0
+        },
+        {
+          "T": 64,
+          "p": 62,
+          "max_diff": 0.0
+        },
+        {
+          "T": 64,
+          "p": 53,
+          "max_diff": 0.0
+        },
+        {
+          "T": 64,
+          "p": 33,
+          "max_diff": 0.0
+        },
+        {
+          "T": 33,
+          "p": 28,
+          "max_diff": 0.0
+        },
+        {
+          "T": 33,
+          "p": 21,
+          "max_diff": 0.0
+        },
+        {
+          "T": 33,
+          "p": 24,
+          "max_diff": 0.0
+        },
+        {
+          "T": 33,
+          "p": 11,
+          "max_diff": 0.0
+        }
+      ]
+    }
   },
   "tail_cast": {
     "scope": "Synthetic CPU CE-only, N2047/D64/V8192. Unique forward saved storage excluding inputs; not total memory or full-step speed. Loss, dH and dW exact.",
