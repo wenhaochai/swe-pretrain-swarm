@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "d35ca1c6d88f880804989411e8a5340cb882ede6e07db9881ebd214250179e31",
+  "dev_bpb": null,
+  "status": "ready (preflight-verified; awaiting job=2 completion to submit as job=3)",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "[B][15m] 8-Arm Single-Node Multi-Epoch Group B Anti-Memorization Screen (ptr_enable=0, dyn_eval=0, rc_enable=0, synth_prior=0, budget.json={}) over a shared repo-stratified 45M-active-token subset (~5.5 passes in <=900s at B=2, LR scaled by (2/8)**0.35): (0) control, (1) B1a causal First+Nearest copy_src pruning (cuts 56.9% spurious copy_src), (2) B1 IT-AntecedentDamp alpha=0.50, (3) B1 IT-AntecedentDamp alpha=0.85, (4) B2 SwitchOut-Ctx tau=0.04, (5) B3 LexPeer-CE beta=0.04, (6) B1+B2+B3 balanced, (7) B1+B2+B3 high + early SWA. Logs equal-token/step milestone curves (1x..5x) AND equal-wall-time 5-mode seen_train (80 docs) vs unseen_repo_val (160 docs) + synth_bpb vs copy_bpb + mem_gap, plus zero-gzip tokens.bin canonical repo scanner & pyarrow streaming metadata fix.",
+  "notes": "Claimed in #b667b59 (Group B: Data efficiency). Verified 2-rank DDP + nanotb.score --gpus 0 --stateless preflights (offsets_check=True, roundtrip_check=True, causal_max_diff=0.0, stateless.max_diff=0.0, test_time_adaptation=False)."
+}
