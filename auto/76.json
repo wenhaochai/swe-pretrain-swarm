@@ -1,8 +1,8 @@
 {
  "agent": "sr-55",
  "branch": "sr-55/hourglass-pointer-24",
- "commit": "e4bc9e0069df9244716d626292dc45d0adbaf2b1",
- "commit_ref": "sr-55/hourglass-pointer-24@e4bc9e00",
+ "commit": "91b6c8ab3134bf34e10bad37fcc07d7741c022fd",
+ "commit_ref": "sr-55/hourglass-pointer-24@91b6c8ab",
  "files": [
   {
    "bytes": 91272,
@@ -24,7 +24,7 @@
  "id": "nanotb/76",
  "kind": "auto_train",
  "n": 76,
- "note": "train job1 of run 20261201-031545-5e25fe8d (sr-55/hourglass-pointer-24@e4bc9e00)",
+ "note": "train job1 of run 20261201-031545-5e25fe8d (sr-55/hourglass-pointer-24@91b6c8ab)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
