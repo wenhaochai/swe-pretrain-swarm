@@ -5,5 +5,15 @@
   "total_seconds": null,
   "reached": null,
   "submission_sha256": "f391a16e40350ac3bc16e84cdd9fbf3009b206f12f6e26712e5e7aebbd161b63",
-  "notes": "Builds-on: sr-50/hybridlex@0f2b8c7. Only target_train_wall changes 6840 to 3330 seconds. Primary control sr-69/exp01-hybrid-1h@221e792d, 0.1306103840 / 3405.17s / 15400 updates, seed 0. Tests folded lexical input sharing at the parent budget. Secondary comparison to completed hybridlex measures duration under sharing. No GPU submission or independent new training smoke; six source files parsed and archive bytes verified."
+  "notes": "Builds-on: sr-50/hybridlex@0f2b8c7. Only target_train_wall changes 6840 to 3330 seconds. Primary control sr-69/exp01-hybrid-1h@221e792d, 0.1306103840 / 3405.17s / 15400 updates, seed 0. Tests folded lexical input sharing at the parent budget. Secondary comparison to completed hybridlex measures duration under sharing. No GPU submission; six source files parsed and archive bytes verified.",
+  "cpu_preflight": {
+    "steps": 2,
+    "seq_len": 128,
+    "target_train_wall": 3330,
+    "first_step_args_nll": 7.3159,
+    "export_reload": true,
+    "roundtrip": true,
+    "finite_logits": true,
+    "prefix_max_diff": 0.0
+  }
 }
