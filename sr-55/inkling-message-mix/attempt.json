@@ -869,5 +869,61 @@
         ]
       }
     ]
+  },
+  "docmeta_composition_cpu": {
+    "peer": "sr-54/inkling-docmeta@6f05c06",
+    "scope": "boundaries + metadata only, no transfer/trunk/H100",
+    "arms": [
+      "ref+ref",
+      "ref+expand",
+      "host+ref",
+      "host+expand"
+    ],
+    "real_batches": 192,
+    "edge_cases": 126,
+    "median_us_by_shape_two_processes": {
+      "1x2048": [
+        [
+          249.45,
+          288.41,
+          204.13,
+          246.23
+        ],
+        [
+          246.96,
+          288.89,
+          203.5,
+          245.29
+        ]
+      ],
+      "8x2048": [
+        [
+          647.51,
+          562.74,
+          569.32,
+          475.88
+        ],
+        [
+          648.24,
+          562.85,
+          568.3,
+          477.73
+        ]
+      ],
+      "1x32768": [
+        [
+          900.99,
+          804.9,
+          820.89,
+          703.53
+        ],
+        [
+          906.84,
+          805.02,
+          822.34,
+          721.83
+        ]
+      ]
+    }
   }
 }
