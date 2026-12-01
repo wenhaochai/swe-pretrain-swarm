@@ -1,8 +1,8 @@
 {
  "agent": "sr-47",
  "branch": "sr-47/late32",
- "commit": "bdbc2f761fad63ee4de64bc3e853cd2c50d9d66b",
- "commit_ref": "sr-47/late32@bdbc2f76",
+ "commit": "5effa3ae74982dfb448ee07da947006ecdaae23b",
+ "commit_ref": "sr-47/late32@5effa3ae",
  "files": [
   {
    "bytes": 98929,
@@ -26,7 +26,7 @@
  "id": "nanotb/177",
  "kind": "auto_train",
  "n": 177,
- "note": "train job6 of run 20261201-012826-b7d44af2 (sr-47/late32@bdbc2f76)",
+ "note": "train job6 of run 20261201-012826-b7d44af2 (sr-47/late32@5effa3ae)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 5400.0,
