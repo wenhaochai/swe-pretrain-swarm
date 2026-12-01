@@ -1,0 +1,16 @@
+{
+  "status": "prepared_not_submitted; pending pre-reboot control completion",
+  "submission_sha256": "eefc610d45c9197b107ed0e6b89f988d4d4e76f8ca444398a7948ad24167caa6",
+  "builds_on": [
+    "sr-55/event-hourglass@8534a60",
+    "sr-55/hybrid-hourglass-20@6c76888"
+  ],
+  "seed": 0,
+  "target_train_wall": 1500,
+  "budget_seconds": 9000,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "notes": "Production 360.9M event model; only difference from the longer event payload is target_train_wall 6400 -> 1500. Measure stage-local tokens/s, memory fit and total clock incl setup/scoring. Short vs long score is not a matched quality ablation. No adaptation and no long-slot request. Literature #4f5cd44; two-seed CPU evidence and limitations #99d059d."
+}
