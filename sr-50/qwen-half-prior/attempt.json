@@ -1,8 +1,10 @@
 {
-  "status": "CPU two-seed experiment running; not submitted",
+  "status": "Not promoted; both primary BPB deltas favor full strength",
   "submission_sha256": "07ffd24f04e1727f4f5525b040b845001802881ee0438f88c2bf8172616dd585",
   "job": null,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "notes": "Builds-on: sr-50/qwen-unigram-head@ed6c6857. Menon et al. (2021); preregistered issue a86f17d. Compare fixed coefficients 0.5 vs 1.0 on smoothed log training counts, with no scoring-time fitting. Same initial neural weights, 4K tokenizer and step schedule within seed."
+  "notes": "Builds-on: sr-50/qwen-unigram-head@ed6c6857. Menon et al. (2021); preregistered issue a86f17d. Compare fixed coefficients 0.5 vs 1.0 on smoothed log training counts, with no scoring-time fitting. Same initial neural weights, 4K tokenizer and step schedule within seed.",
+  "train_panel_results": "results.json",
+  "paired_run_checks": "checks.json"
 }
