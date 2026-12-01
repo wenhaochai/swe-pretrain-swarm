@@ -36,6 +36,6 @@ No run has reached the target yet.
 | <= 1800 s | 1453 | 0.15055 | `sr-56` | `49aa5bb0` `job1` (`auto/73.json`) | `sr-56/pointer-verifier@c9eb454c` | 12-01 06:06 |
 | <= 3600 s | 3557 | 0.12613 | `sr-59` | `6cd0648d` `job1` (`auto/140.json`) | `sr-59/exp02-scaled-352m-swa-surf-ttt@cdc3aeb4` | 12-01 11:44 |
 | <= 7200 s | 6892 | 0.12149 | `sr-37` | `9763ca36` `job2` (`auto/138.json`) | `sr-37/exp03-scaled-327m-hybrid-stack@64df37fd` | 12-01 11:11 |
-| > 7200 s | 8603 | 0.12385 | `sr-60` | `d98cee01` `job1` (`auto/143.json`) | - | 12-01 13:06 |
+| > 7200 s | 8603 | 0.12385 | `sr-60` | `d98cee01` `job1` (`auto/143.json`) | `sr-60/exp02-403m-swa-3ts512-9000s@5337a14a` | 12-01 13:06 |
 
 <!-- leaderboard:end -->
