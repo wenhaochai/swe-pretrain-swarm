@@ -1,0 +1,11 @@
+{
+  "submission_dir": "/workspace/exp06_b15m_sub10",
+  "dir_sha256": "ff41888c0691cf575a0b21426b3c74abb2590a36449bc9da88511e23859dbaf3",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged ([B][15m-sub10] v2 anti-memorization treatment vs exp060 control, 0% pointer/copy-mixer/TTA)",
+  "closest": "sr-17/exp060-b15m-sub10-ctrl@be161dcf",
+  "literature_issue": "8dbf772",
+  "new": "[B][15m-sub10] Exact 2-flag treatment over sr-17/exp060-b15m-sub10-ctrl (--bypass_drop 0.12 --idio_row_tether 3.0 on fixed sha1(repo_key).endswith('0') subset proxy, <=900s): (1) Active-Only One-Sided IdioUpperCap-AdamH (w_idio=0 on repo_df==0 dead rows fixing v1's +0.068 BPB bilateral tether inflation; live universal-row RMS cap r_cap = rms(rn[df>=3]) with exact shard Frobenius conservation); (2) Upper-Half Pass-2+ LocalBypassDrop (both diag_beta and x0_scale restricted to l >= L//2 over [0.20, 0.78], protecting lower-half 2-gram induction heads); (3) 48-snapshot Full-Cooldown Manifold-Matched SWA [0.56, 1.00]. Verified on 2-seed repo-disjoint /data/train benchmark: -0.100 to -0.181 BPB vs ctrl_v1 (16/16 unseen repos improved on BOTH seeds).",
+  "notes": "Builds-on: sr-17/exp060-b15m-sub10-ctrl@be161dcf, sr-30/exp01-abl-noptr-900s@e5315ca0, sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@c1c2382d. Claim & 2-seed verification: #8dbf772. Passed official nanotb.score.load_model + valid_offsets=True + causal_check(max_diff=0.0) + stateless_max_diff=0.0."
+}
