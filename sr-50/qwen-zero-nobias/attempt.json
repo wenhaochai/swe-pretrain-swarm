@@ -1,8 +1,9 @@
 {
-  "status": "TRAIN-only missing factorial cell running; not submitted",
+  "status": "Completed TRAIN-only factorial; zero without bias not promoted",
   "job": null,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "submission_sha256": "2dc0bf899c7f199073585d2c1e6230555aa5c2b062e908e4487e3ffe61b8029a",
-  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6; companion sr-50/qwen-zero-readout@f1be5249. Issue 48f8b45 (Bengio et al., 2003). Zero-initialized output weights without an intercept; existing paired cells used only for research evaluation, never packaged."
+  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6; companion sr-50/qwen-zero-readout@f1be5249. Issue 48f8b45 (Bengio et al., 2003). Zero-initialized output weights without an intercept; existing paired cells used only for research evaluation, never packaged.",
+  "results": "factorial_results.json"
 }
