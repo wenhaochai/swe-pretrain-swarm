@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "launch_status": "not launched; CPU-only infrastructure screen",
+  "notes": "Builds-on: sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@c1c2382d. #a46ab01. Exact multi-row rank ordering; isolated wins did not consistently transfer to complete uncached schedule preparation. No archive or judged result."
+}
