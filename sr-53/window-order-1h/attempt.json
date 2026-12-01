@@ -40,6 +40,14 @@
       "interpretation": "For both 16-session training seeds, first arguments got worse but later arguments improved and supplied 99.47% of evaluated bytes. Compare the different first-call sign for the 64-session fit; none of these are additional independently trained pairs."
     },
     "first_later_audit": {"script": "call_position_check.py", "held_train_session_range": [336, 400], "train_sessions": 64, "seed": 0, "max_targets_per_stratum_per_session": 24, "first": {"bytes": 6587, "delta": -0.18963, "paired_session_bootstrap_95": [-0.22691, -0.15586]}, "later": {"bytes": 1234844, "delta": -0.04653, "paired_session_bootstrap_95": [-0.10549, 0.00877]}, "pooled": {"bytes": 1241431, "delta": -0.04729, "paired_session_bootstrap_95": [-0.10607, 0.00763]}, "interpretation": "First calls were only 0.53% of argument bytes. The earlier short-call result did not generalize to this slice/model pair. Pooled interval includes zero; not a dev result."},
+    "reverse_direction_control": {
+      "scope": "Replicate fresh_repository_check at LR 1.00 with only the sign of the window offset changed in both trainers: adjacent w=(hv-int(epoch))%n_win, interleaved w=(hv-delta)%n_win. Same first window; tokens inside windows remain chronological. Fresh fits, 64 fit sessions, T512 B2, 128 updates and 169984 tokens per arm. Score all 649869 argument bytes in the same 32 unseen train repositories. Intervals compare frozen crop arms within the reverse direction only.",
+      "seeds": [
+        {"seed": 0, "adjacent_bpb": 3.23926308, "interleaved_bpb": 3.23591029, "crop_delta": -0.00335279, "paired_session_95": [-0.02651256, 0.02562406], "first_call_delta": -0.12638916, "later_call_delta": -0.00268810, "forward_crop_delta": -0.09440371},
+        {"seed": 1, "adjacent_bpb": 3.20905982, "interleaved_bpb": 3.18855910, "crop_delta": -0.02050072, "paired_session_95": [-0.03617015, -0.00189642], "first_call_delta": 0.35472903, "later_call_delta": -0.02252787, "forward_crop_delta": -0.02116974}
+      ],
+      "interpretation": "The large forward gain at seed 0 nearly disappears under reversal; seed 1 is similar. Direction changes which windows are included before training stops, not only the order of identical examples. No evidence here for a universal stride benefit or a dev recommendation."
+    },
     "lower_rate_control": {
       "scope": "Learning-rate transfer from #ef7d28b: repeat fresh_repository_check with --lr_mult 0.90 instead of 1.00, both crop arms, T512 B2, 128 updates, same 649869 argument bytes. Rates are compared within seed and crop order. Intervals below apply only to crop contrasts at 0.90.",
       "seeds": [
