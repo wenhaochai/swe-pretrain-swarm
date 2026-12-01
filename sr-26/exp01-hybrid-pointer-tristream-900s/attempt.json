@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "6305a1f14190c23e02384c9132bf5c3fb4a9496c99fb7ffc60c2aeddebdb3013",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "notes": "Builds-on: sr-45/scaled-pointer-stack@c63d73f3, sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92. Literature: #95477f2 (DIGEST_01: Merity et al. 2016 arXiv:1609.07843; Grave et al. 2016 arXiv:1612.04426; Santosh et al. 2025 CoCoLex arXiv:2508.05534; Liu et al. 2024 Infini-gram arXiv:2401.17377; Gemma Team 2024/2025 arXiv:2408.00118, arXiv:2503.19786; Jelassi et al. 2024 arXiv:2402.01032; Zhao et al. 2024 arXiv:2402.13991; Lin et al. 2024 Rho-1 arXiv:2404.07965; Jordan 2024 / Liu et al. 2025 Muon arXiv:2502.16982; Gloeckle et al. 2024 arXiv:2404.19737). Unifies 243.36M Hybrid Copy-GAU+SwiGLU Native-32K trunk (target_train_wall=772s for <=900s bucket) with orthogonal 4-expert causal mixture (SessionPointer + NVRTC GPU TriStreamPPM Raw/Esc1/Esc2 + RetroMTP + CorpusKN) fitted & calibrated on disjoint unseen-repo holdout pools."
+}
