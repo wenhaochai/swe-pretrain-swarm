@@ -42,8 +42,10 @@ def fit_toy_bonus(tok, wrap):
 def main():
     # Force multi-block pooling on these short toy sequences; keep training path unchanged.
     original_pool = M._pool_rows
-    def small_blocks(*args, chunk=0):
-        return original_pool(*args, chunk=min(chunk, 8))
+    def small_blocks(*args, chunk=0, real=None):
+        got = original_pool(*args, chunk=min(chunk, 8), real=real)
+        assert torch.equal(got, original_pool(*args))
+        return got
     M._pool_rows = small_blocks
     torch.set_num_threads(1)
     torch.manual_seed(45)

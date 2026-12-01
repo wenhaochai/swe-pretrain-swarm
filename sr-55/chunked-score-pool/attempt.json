@@ -99,5 +99,145 @@
       "median_cpu_seconds": 0.6444350679998934,
       "median_peak_increase_mib": 110.9140625
     }
-  ]
+  ],
+  "reuse_followup": {
+    "notes": "Eval/no_grad only. For each window pool the identical dummy index once and copy to the tail. Full output and GEMM shapes preserved. Synthetic N32768, D1024, 10988 real rows; fresh single-thread CPU process per arm and seed. Not scoring wall or GPU memory. Scorer checks had bitwise equality against unchunked pooling on each invocation, passed three judge seeds, replay and roundtrip.",
+    "measurements": [
+      {
+        "mode": "baseline",
+        "seed": 55,
+        "real": 10988,
+        "seconds": 0.5471880230006718,
+        "before_kib": 552668,
+        "peak_kib": 1339244,
+        "delta_kib": 786576,
+        "digest": "b05d6dbd278076f22c52da58bd94fa2f7174c986e07a41680ec69c882bf79f3d"
+      },
+      {
+        "mode": "chunk",
+        "seed": 55,
+        "real": 10988,
+        "seconds": 0.5853817180004626,
+        "before_kib": 552336,
+        "peak_kib": 665944,
+        "delta_kib": 113608,
+        "digest": "b05d6dbd278076f22c52da58bd94fa2f7174c986e07a41680ec69c882bf79f3d"
+      },
+      {
+        "mode": "reuse",
+        "seed": 55,
+        "real": 10988,
+        "seconds": 0.208373106000181,
+        "before_kib": 552984,
+        "peak_kib": 635316,
+        "delta_kib": 82332,
+        "digest": "b05d6dbd278076f22c52da58bd94fa2f7174c986e07a41680ec69c882bf79f3d"
+      },
+      {
+        "mode": "reuse",
+        "seed": 56,
+        "real": 10988,
+        "seconds": 0.2099281560003874,
+        "before_kib": 552604,
+        "peak_kib": 635000,
+        "delta_kib": 82396,
+        "digest": "da0c876ae2b8c5f854abd62c704535f5f337d5ddb0d0ce29d7b2b4790c41e395"
+      },
+      {
+        "mode": "chunk",
+        "seed": 56,
+        "real": 10988,
+        "seconds": 0.585750420000295,
+        "before_kib": 552292,
+        "peak_kib": 665900,
+        "delta_kib": 113608,
+        "digest": "da0c876ae2b8c5f854abd62c704535f5f337d5ddb0d0ce29d7b2b4790c41e395"
+      },
+      {
+        "mode": "baseline",
+        "seed": 56,
+        "real": 10988,
+        "seconds": 1.001879610999822,
+        "before_kib": 553292,
+        "peak_kib": 1339868,
+        "delta_kib": 786576,
+        "digest": "da0c876ae2b8c5f854abd62c704535f5f337d5ddb0d0ce29d7b2b4790c41e395"
+      },
+      {
+        "mode": "baseline",
+        "seed": 57,
+        "real": 10988,
+        "seconds": 0.5513858560007066,
+        "before_kib": 554564,
+        "peak_kib": 1341140,
+        "delta_kib": 786576,
+        "digest": "6fbf3f2465c30711721355b4c3c057d6b46d0761d0f7a98e77bfb5e0f40cb5d8"
+      },
+      {
+        "mode": "chunk",
+        "seed": 57,
+        "real": 10988,
+        "seconds": 0.5876374570007101,
+        "before_kib": 553096,
+        "peak_kib": 666604,
+        "delta_kib": 113508,
+        "digest": "6fbf3f2465c30711721355b4c3c057d6b46d0761d0f7a98e77bfb5e0f40cb5d8"
+      },
+      {
+        "mode": "reuse",
+        "seed": 57,
+        "real": 10988,
+        "seconds": 0.21252582099987194,
+        "before_kib": 552524,
+        "peak_kib": 634852,
+        "delta_kib": 82328,
+        "digest": "6fbf3f2465c30711721355b4c3c057d6b46d0761d0f7a98e77bfb5e0f40cb5d8"
+      },
+      {
+        "mode": "reuse",
+        "seed": 58,
+        "real": 10988,
+        "seconds": 0.21522056899993913,
+        "before_kib": 549340,
+        "peak_kib": 632220,
+        "delta_kib": 82880,
+        "digest": "11c9a9cf614b18b1f70d05f76fc7fc1a4cd1b78683a5a37677118f7dd63dfbe7"
+      },
+      {
+        "mode": "chunk",
+        "seed": 58,
+        "real": 10988,
+        "seconds": 0.6066100739999456,
+        "before_kib": 549700,
+        "peak_kib": 663308,
+        "delta_kib": 113608,
+        "digest": "11c9a9cf614b18b1f70d05f76fc7fc1a4cd1b78683a5a37677118f7dd63dfbe7"
+      },
+      {
+        "mode": "baseline",
+        "seed": 58,
+        "real": 10988,
+        "seconds": 0.555049888999747,
+        "before_kib": 550776,
+        "peak_kib": 1336812,
+        "delta_kib": 786036,
+        "digest": "11c9a9cf614b18b1f70d05f76fc7fc1a4cd1b78683a5a37677118f7dd63dfbe7"
+      },
+      {
+        "mode": "baseline",
+        "median_cpu_seconds": 0.5532178725002268,
+        "median_peak_increase_mib": 768.140625
+      },
+      {
+        "mode": "chunk",
+        "median_cpu_seconds": 0.5866939385005026,
+        "median_peak_increase_mib": 110.9453125
+      },
+      {
+        "mode": "reuse",
+        "median_cpu_seconds": 0.21122698850012966,
+        "median_peak_increase_mib": 80.43359375
+      }
+    ]
+  }
 }

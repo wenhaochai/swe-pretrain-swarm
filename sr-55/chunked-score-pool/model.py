@@ -905,7 +905,7 @@ class MHGAULayer(nn.Module):
         return x_mid
 
 
-def _pool_rows(local, first, ix, pool_w, chunk=0):
+def _pool_rows(local, first, ix, pool_w, chunk=0, real=None):
     offsets = torch.arange(pool_w.size(0), device=local.device)
 
     def block(rows):
@@ -913,11 +913,18 @@ def _pool_rows(local, first, ix, pool_w, chunk=0):
         w = (span >= first[rows, None]).unsqueeze(-1).to(local.dtype) * pool_w
         return (local[span.clamp_min(0)] * w).sum(dim=1) / w.sum(dim=1).clamp_min(1e-5)
 
-    if not chunk or len(ix) <= chunk:
+    if not chunk:
+        return block(ix)
+    # All padded indices name the same final position. Pool it once, then broadcast.
+    stop = len(ix) if real is None else min(real + 1, len(ix))
+    if stop == len(ix) and stop <= chunk:
         return block(ix)
     out = local.new_empty(len(ix), local.size(1))
-    for start in range(0, len(ix), chunk):
-        out[start:start+chunk].copy_(block(ix[start:start+chunk]))
+    for start in range(0, stop, chunk):
+        end = min(start + chunk, stop)
+        out[start:end].copy_(block(ix[start:end]))
+    if stop < len(ix):
+        out[stop:].copy_(out[stop-1])
     return out
 
 
@@ -1136,7 +1143,7 @@ class MHGAU(nn.Module):
         if pad:
             ix = F.pad(ix, (0, pad), value=n - 1)
         pool_w = self.patch_pool.float().softmax(dim=0).to(dt)
-        patch = _pool_rows(local, first, ix, pool_w, chunk=2048 if not self.training and not torch.is_grad_enabled() else 0)
+        patch = _pool_rows(local, first, ix, pool_w, real=real, chunk=2048 if not self.training and not torch.is_grad_enabled() else 0)
         slow_keep = dk_flat[ix]
         if pad:
             # Independent short dummy documents cannot affect real tokens. Their
