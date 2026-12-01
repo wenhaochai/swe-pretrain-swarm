@@ -1,0 +1,1 @@
+{"claim":"e2a88ec","builds_on":"owner inkling_2_mini train.py cbc8e498","submission_sha256":null,"job":null,"dev_bpb":null,"notes":"Not submitted. CPU loopback two-rank decision overhead 1.189x/1.490x; exact control bits and reduced eight-step training replay. Cannot attribute noisy enclosing step differences to this microsecond operation. No NCCL measurement."}
