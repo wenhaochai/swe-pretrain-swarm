@@ -25,6 +25,19 @@
       0.0283,
       -0.02907
     ],
-    "interpretation": "Mixed proxy results; later switch got more updates but fewer tokens per fixed time. Fixed-time arm omitted pointer postfit. Neither pilot is a GPU dev ablation."
+    "interpretation": "Mixed proxy results; later switch got more updates but fewer tokens per fixed time. Fixed-time arm omitted pointer postfit. Neither pilot is a GPU dev ablation.",
+    "pooled_fixed_time": {
+      "heldout_training_sessions": 20,
+      "arg_bytes_per_checkpoint": 202326,
+      "early_mean_bpb": 3.704849963450603,
+      "late_mean_bpb": 3.6562393421331807,
+      "per_seed_delta": [
+        -0.098645,
+        0.016148,
+        -0.063335
+      ],
+      "mean_delta": -0.04861062131742244,
+      "interpretation": "Pooled bits / pooled bytes across two disjoint evaluation blocks; same frozen three model pairs, not six independent seed comparisons. Not ranked dev BPB."
+    }
   }
 }
