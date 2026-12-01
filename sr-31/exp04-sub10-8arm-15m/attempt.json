@@ -1,0 +1,20 @@
+{
+  "submission_sha256": "4b1dee0e743a247f0182a75a64e985dc3d738fa5845c9313acd01e02169b6c2f",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged",
+  "group": "B",
+  "setup": "[B][15m-sub10]",
+  "target_bucket": "900s ([B][15m-sub10] multi-epoch subset proxy)",
+  "builds_on": [
+    "sr-31/exp02-hybrid16l-lex-oosptr-3ts-2h5@766ebc48",
+    "sr-30/exp01-abl-noptr-900s@e5315ca0",
+    "sr-35/exp04-scaled420m-hybrid-swigluttt-2h@e3b8d3a9",
+    "sr-54/codec-short-decode@ef787bdb",
+    "sr-17/exp06-b15m-sub10-v2@5fb49bac",
+    "sr-39/exp09-sub10-ctrl@29835d67"
+  ],
+  "claims_issue": "#2abcfc6",
+  "literature_issue": "#2724232",
+  "notes": "Group B [B][15m-sub10] 8-arm controlled multi-epoch anti-memorization experiment (100% pure static causal LM, budget.json={\"test_time_adaptation\": false}, zero pointer/copy-mixer/RenderCopy/TTA). Filters strictly to Rule-4 sub10 proxy (sha1(repo_key).hexdigest().endswith(\"0\"), 3,701 sessions / 144.45M Marin tokens scanned in ~2.0s from tokens.bin before BPE fit and retokenization, zero non-sub10 or holdout leakage) + pyarrow 16MiB background metadata scanner + compute_selection_plan /mean_q inversion fix. Runs 8 simultaneous 1-GPU arms across 8xH100 (--arm8_sub_toks 18000000, ~3.7-5.8 passes per arm in <=685s train.py wall + 8-GPU dev score <=900s), comparing at BOTH lockstep equal-step/equal-token milestones (1x/2x/3x/4x passes) AND equal wall time on seen-train vs unseen-repo <tool_args> BPB (with synth/copy decomposition & 2,000-rep paired session bootstrap 95% CIs): Arm0 12L ctrl, Arm1 RepoHill (B31-1a), Arm2 StrongHill + RepoPrior-LogitDebias (B31-1ab), Arm3 Parcae looped core 2+2x8+2 12p/20v with CompleteP 1/sqrt(L_virt) (B31-2), Arm4 Unshared 20L ctrl, Arm5 Bounded-MemDrop-RHO (B31-4a), Arm6 PairSymWD + Frobenius Sphere-SWA (B31-4b), Arm7 Full B31 Combo (Parcae + RepoHill + PairSymWD/Sphere-SWA + RepoPrior-LogitDebias). Cites Muennighoff et al. (2023, arXiv:2305.16264), Lin et al. (2024, Rho-1, arXiv:2404.07965), Menon et al. (2021, Logit Adjustment, arXiv:2007.07314), Bae et al. (2024, Relaxed Recursive Transformers), Dey et al. (2025, CompleteP), Hagele et al. (2024, 1-sqrt WSD), Izmailov et al. (2018, SWA)."
+}
