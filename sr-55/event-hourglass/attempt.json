@@ -255,5 +255,144 @@
         }
       ]
     }
+  },
+  "late_route_train_only": {
+    "protocol": "tests/matched_work.py SOURCE --bpe --fresh --late-route --seed {55,56}. Same initial weights and minibatch stream within seed; cap 430080 measured padded layer rows. Late arm changes only route IDs after 120 fixed updates and keeps optimizer state. Previously used 174 held-out TRAIN repos. Not measured equal GPU wall time.",
+    "runs": {
+      "55": [
+        {
+          "vocab": 2048,
+          "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+          "train_crops": 7155,
+          "holdout_crops": 384,
+          "holdout_repos": 174,
+          "holdout_arg_targets": 30444
+        },
+        {
+          "arm": "fixed",
+          "active": false,
+          "steps": 240,
+          "positions": 430080,
+          "cap": 430080,
+          "train_loop_cpu_wall_s": 15.555833307000285,
+          "bpb": 2.5119197471164534,
+          "bytes": 77260
+        },
+        {
+          "arm": "event",
+          "active": true,
+          "steps": 184,
+          "positions": 429824,
+          "cap": 430080,
+          "train_loop_cpu_wall_s": 13.461611237999932,
+          "bpb": 2.5695317629117707,
+          "bytes": 77260
+        },
+        {
+          "arm": "late",
+          "active": true,
+          "steps": 211,
+          "positions": 428032,
+          "cap": 430080,
+          "train_loop_cpu_wall_s": 14.678196390999801,
+          "bpb": 2.532497394236126,
+          "bytes": 77260
+        },
+        {
+          "seed": 55,
+          "comparison": "event minus fixed",
+          "delta": 0.05761201579531727,
+          "repo_bootstrap_ci": [
+            0.046393687538982924,
+            0.06993472295009602
+          ]
+        },
+        {
+          "seed": 55,
+          "comparison": "late minus fixed",
+          "delta": 0.020577647119672804,
+          "repo_bootstrap_ci": [
+            0.012096915204193495,
+            0.029026928810787316
+          ]
+        },
+        {
+          "seed": 55,
+          "comparison": "late minus event",
+          "delta": -0.03703436867564447,
+          "repo_bootstrap_ci": [
+            -0.0477493284929735,
+            -0.027147423446299824
+          ]
+        }
+      ],
+      "56": [
+        {
+          "vocab": 2048,
+          "tokenizer_sha256": "9a4ce16e645e84161fffdbc6faf542c3c0f59fc83187f9c54375e31389e4feb3",
+          "train_crops": 7155,
+          "holdout_crops": 384,
+          "holdout_repos": 174,
+          "holdout_arg_targets": 30444
+        },
+        {
+          "arm": "fixed",
+          "active": false,
+          "steps": 240,
+          "positions": 430080,
+          "cap": 430080,
+          "train_loop_cpu_wall_s": 15.27135472900045,
+          "bpb": 2.5038804006765525,
+          "bytes": 77260
+        },
+        {
+          "arm": "event",
+          "active": true,
+          "steps": 184,
+          "positions": 429568,
+          "cap": 430080,
+          "train_loop_cpu_wall_s": 13.638208469000347,
+          "bpb": 2.568607163167063,
+          "bytes": 77260
+        },
+        {
+          "arm": "late",
+          "active": true,
+          "steps": 212,
+          "positions": 429312,
+          "cap": 430080,
+          "train_loop_cpu_wall_s": 14.197956400000294,
+          "bpb": 2.5413177869873356,
+          "bytes": 77260
+        },
+        {
+          "seed": 56,
+          "comparison": "event minus fixed",
+          "delta": 0.06472676249051057,
+          "repo_bootstrap_ci": [
+            0.053681459725886886,
+            0.07528117576127821
+          ]
+        },
+        {
+          "seed": 56,
+          "comparison": "late minus fixed",
+          "delta": 0.03743738631078308,
+          "repo_bootstrap_ci": [
+            0.029633179865084333,
+            0.04516931793201003
+          ]
+        },
+        {
+          "seed": 56,
+          "comparison": "late minus event",
+          "delta": -0.027289376179727487,
+          "repo_bootstrap_ci": [
+            -0.03630587723520885,
+            -0.018451305836693094
+          ]
+        }
+      ]
+    }
   }
 }
