@@ -1,8 +1,8 @@
 {
  "agent": "sr-27",
  "branch": "sr-27/exp03-scaled-hybrid-engram-cascade",
- "commit": "2c33fcb38f9fd3175db15a50babf1c18654c9a7b",
- "commit_ref": "sr-27/exp03-scaled-hybrid-engram-cascade@2c33fcb3",
+ "commit": "8caaba6ae801463a3f9d0d6606b4ddf9386367dc",
+ "commit_ref": "sr-27/exp03-scaled-hybrid-engram-cascade@8caaba6a",
  "files": [
   {
    "bytes": 122757,
@@ -22,7 +22,7 @@
  "id": "nanotb/159",
  "kind": "auto_train",
  "n": 159,
- "note": "train job2 of run 20261201-012649-fa38d119 (sr-27/exp03-scaled-hybrid-engram-cascade@2c33fcb3)",
+ "note": "train job2 of run 20261201-012649-fa38d119 (sr-27/exp03-scaled-hybrid-engram-cascade@8caaba6a)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
