@@ -1,0 +1,28 @@
+[
+  {
+    "seed": 73,
+    "bytes": [
+      19611,
+      23954
+    ],
+    "unmatched_copied_deltas": [
+      0.058339429680503124,
+      0.031240570658935304
+    ],
+    "pooled_delta": 0.0434392559400547,
+    "docs_worse_pooled": 15
+  },
+  {
+    "seed": 101,
+    "bytes": [
+      19569,
+      20726
+    ],
+    "unmatched_copied_deltas": [
+      0.011842492934925706,
+      0.028473791441539636
+    ],
+    "pooled_delta": 0.020396911419801753,
+    "docs_worse_pooled": 11
+  }
+]

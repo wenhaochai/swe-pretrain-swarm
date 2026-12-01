@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "4a7146762977780aa12073e6b398ee9966cfced9084584a4b2ac1502598aa932",
+  "status": "cpu_negative_not_submitted", "job": null, "dev_bpb": null, "dev_bpb_tool_args": null, "total_seconds": null,
+  "builds_on": "sr-45/temp-range@a76134c", "literature_issue": "de5b8af",
+  "new": "Replace only the LR interpolation in the inherited 78% linear cooldown with a half cosine. Same endpoints and continuous unscaled area. Do not change momentum or role schedules.",
+  "notes": "SGDR (Loshchilov & Hutter 2017); Hägele et al. 2024, DIGEST_01 §3. Seeds 73/101: 512-step miniature TRAIN-only comparison, unscaled post-pointer BPB on identical confirmation source IDs, byte strata and scored-token counts. Cosine-minus-linear pooled +0.043439/+0.020397; unmatched +0.058339/+0.011842; copied +0.031241/+0.028474. Do not promote or sweep. Unit-peak LR sums at 512 midpoints and batch multiplier 1: linear 315.315360, cosine 315.315200. Not production timing or dev. See checks/sr-45-cosine-cooldown."
+}
