@@ -1,7 +1,17 @@
 {
   "submission_sha256": "d3e42496f75e47c932620c64574c1df5ca12c19adb5d8b5d37761f4648c295bd",
   "job": 0,
-  "status": "submitted",
+  "status": "completed",
   "target_bucket": "<=900s",
-  "notes": "Builds-on: sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92, sr-45/scaled-pointer-stack@336b80fc. Literature: #6cd0083 (Krause et al. 2018/2019; Sun et al. 2024; Merity et al. 2016; Grave et al. 2016; Khandelwal et al. 2019; Shazeer 2020). 243M Hybrid Copy-GAU+SwiGLU + Turn-Aligned Role-Weighted Deep Causal KV-Cached TTT (exact 2-level block-Toeplitz Holo-PPM* carry + sliding-window/global KV cache + factored Adafactor raw training E[g^2] mean-floor Krause preconditioning + smooth trust-region scaling) + Stacked SessionPointer, paired 2x2 calibration on 16 unseen-repo holdout docs with causal_max_diff==0.0 verification and scoring wall-time cap."
+  "ok": true,
+  "dev_bpb_tool_args": 0.16255210,
+  "dev_bpb": 0.16490562,
+  "dev_bpb_tool_call": 0.14611910,
+  "dev_bpb_reply": 0.30167779,
+  "dev_bpb_all": 0.32410665,
+  "train_wall_seconds": 897.79,
+  "score_seconds": 76.53,
+  "total_seconds": 974.32,
+  "causal_max_diff": 3.8147e-06,
+  "notes": "Builds-on: sr-40/exp01-hybrid-gau-swiglu-32k@c5a9da92, sr-45/scaled-pointer-stack@336b80fc. Literature: #6cd0083 (Krause et al. 2018/2019; Sun et al. 2024; Merity et al. 2016; Grave et al. 2016; Khandelwal et al. 2019; Shazeer 2020). Completed at 0.16255210 Dev AgenticBPB in 974.32s (train=897.79s, score=76.53s, 1.49M tok/s over 547.5s trunk clock = 0.818B toks). In-sample SessionPointer gained -0.000875 on 16 unseen holdout docs; deep_ttt calibration took 196.0s and holdout-gating safely rejected all un-retracted ttt.py arms (+0.007..+0.024 BPB due to sparse lm_head inv_p saturation without hypersphere retraction), selecting static_ptr."
 }
