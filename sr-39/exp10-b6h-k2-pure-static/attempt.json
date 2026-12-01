@@ -1,0 +1,61 @@
+{
+  "agent": "sr-39",
+  "group": "B",
+  "tier": "[B][unlimited]",
+  "status": "staged_pending_15m_60m_gate",
+  "pure_static": true,
+  "budget_seconds": 21600,
+  "tarball": "b6h_k2_pure_static.tar.gz",
+  "tarball_sha256": "75914f590ef201dffc965860770f8dc177b992bd85c80dd4075c375af0a08348",
+  "target_train_wall": 21200.0,
+  "post_reserve_s": 110.0,
+  "architecture": {
+    "ensemble": 2,
+    "m0": {
+      "layers": 24,
+      "hidden": 1024,
+      "mlp_dim": 2048,
+      "heads": 16,
+      "kv_heads": 16,
+      "head_dim": 64,
+      "rope_dim": 32,
+      "window_schedule": "1024,4096,-1,2048,8192,-1",
+      "completep_depth_scale": 1
+    },
+    "m1": {
+      "layers": 20,
+      "hidden": 1024,
+      "mlp_dim": 2816,
+      "heads": 16,
+      "kv_heads": 16,
+      "head_dim": 64,
+      "rope_dim": 32,
+      "window_schedule": "2048,8192,-1,1024,4096,-1",
+      "m1_frac": 0.50,
+      "m1_seed_delta": 1337,
+      "completep_depth_scale": 1
+    }
+  },
+  "group_b_flags": {
+    "macro_tok": 2,
+    "subdedup": 1,
+    "conf_pen_beta": 0.08,
+    "ctx_blank_p": 0.0,
+    "swa_k": 16,
+    "swa_geom": "auto",
+    "cal_head_temp": 1,
+    "t_grid": [0.94, 0.98, 1.00, 1.03, 1.06, 1.10, 1.14, 1.18, 1.24]
+  },
+  "group_d_synergies": [
+    "sr-53 train-only lossless system-body macro extended with 6 non-argument bracketed tool-response status macros (--macro_tok 2: -4.77% total tokens, +84% more >32K tail savings vs sr-53, 0.784x native encode time, 0/500 <tool_args> collisions)",
+    "sr-54 PackedBytes PyArrow SourceDecoder (4.18x faster bit-exact decode, 0/200 doc mismatches)",
+    "sr-56 encode_to_numpy persistent ThreadPool zero-copy slice-pack retokenization (24/24 bit-exact vs encode_batch)",
+    "pyarrow 16MB buffered async metadata scan (49.0s full corpus)"
+  ],
+  "local_verifications": {
+    "k2_judge_contract_stateless_diff": 0.0,
+    "k2_judge_contract_causal_diff": 0.0,
+    "k2_judge_contract_finite": true,
+    "zero_dev_reads": true
+  }
+}
