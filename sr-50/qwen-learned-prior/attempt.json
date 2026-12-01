@@ -1,0 +1,8 @@
+{
+  "status": "Two-seed TRAIN screen running, not submitted",
+  "submission_sha256": "168e90aab9b391fd180b528625ab284ff6c050e35b79016905835cd76dd6c9f9",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "notes": "Builds-on: sr-50/qwen-unigram-head@1c79435c. Bengio et al. (2003), issue 337265e. Compare trainable vs frozen unigram intercept from identical smoothed log counts. Primary panel: preregistered 24 TRAIN repositories; 16-repo fit-selection panel is descriptive only. No scoring-time adaptation."
+}
