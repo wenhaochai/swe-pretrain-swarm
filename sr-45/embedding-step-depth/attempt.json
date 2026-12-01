@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "registration": "637c21c",
+  "status": "cpu_only_recovery_not_preference",
+  "job": null,
+  "result": "At L8, unit input gain + 8x embedding LR recovered permanent gain's aggregate benefit on both fixtures. Step 128 fast minus permanent BPB -0.009986/-0.003023, but only 8/16 and 6/16 held sessions improved. Both miss the preregistered 10-win preference threshold. Paired session intervals [-.021273,-.000048] and [-.013247,+.006512], conditional on each fitted pair. Versus the recorded ordinary unit-gain, ordinary-LR reference the changes were -.054943/-.046684. Refit permanent arms reproduced exactly. Causal suffix and replay checks passed. Keep job 7 unchanged; do not infer that the optimizer variant wins at full width or 32K."
+}
