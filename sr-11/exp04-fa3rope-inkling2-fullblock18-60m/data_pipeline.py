@@ -386,6 +386,20 @@ class SourceDecoder:
         self.eos_id = spec_s.get("<|end_of_text|>", M.EOS_ID)
         self.eot_id = spec_s.get("<|eot_id|>", None)
         self.added_contents = [t["content"] for t in added]
+        self._packed_table = None
+        try:
+            import itertools
+            import pyarrow as pa
+            import pyarrow.compute as pc
+
+            offs_b = np.fromiter(itertools.accumulate(map(len, pb), initial=0), dtype=np.int64)
+            self._packed_pa = pa
+            self._packed_pc = pc
+            self._packed_table = pa.Array.from_buffers(
+                pa.large_binary(), len(pb), [None, pa.py_buffer(offs_b), pa.py_buffer(b"".join(pb))]
+            )
+        except Exception:
+            self._packed_table = None
 
     def decode_body(self, toks, slo: int, shi: int):
         has_bos = (shi > slo) and (int(toks[slo]) == self.bos_id)
@@ -394,6 +408,14 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
+        if self._packed_table is not None:
+            idx = np.ascontiguousarray(toks[lo:hi], dtype=np.uint32)
+            pa = self._packed_pa
+            keys = pa.Array.from_buffers(pa.uint32(), len(idx), [None, pa.py_buffer(idx)])
+            values = self._packed_pc.take(self._packed_table, keys, boundscheck=True)
+            _, offsets, data = values.buffers()
+            end = int(np.frombuffer(offsets, dtype=np.int64, count=len(idx) + 1)[-1])
+            return str(memoryview(data)[:end], "utf-8", "replace"), has_bos, has_eos
         pb = self.pb
         raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
@@ -1717,16 +1739,17 @@ def _fused_worker_pass1(task):
             slo, shi = int(src_offs[src_idx, 0]), int(src_offs[src_idx, 1])
             s, hb, he = src_dec.decode_body(src_toks, slo, shi)
             repo_fbs[k_loc] = _extract_repo_name_str(s) if s else ""
-            ids_body = ctok.encode(s) if s else []
-            n_i = len(ids_body) + int(hb) + int(he)
+            ids_body = ctok.encode_native(s) if s else ()
+            n_body = len(ids_body)
+            n_i = n_body + int(hb) + int(he)
             arr = np.empty(n_i, dtype=np.uint16)
             p_w = 0
             if hb:
                 arr[0] = bos_id
                 p_w = 1
-            if ids_body:
-                arr[p_w:p_w + len(ids_body)] = ids_body
-                p_w += len(ids_body)
+            if n_body:
+                arr[p_w:p_w + n_body] = ids_body
+                p_w += n_body
             if he:
                 arr[p_w] = eos_id
 
@@ -1920,7 +1943,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
             tc0 = time.perf_counter()
             for s_cal in cal_texts:
-                ctok.encode(s_cal)
+                ctok.encode_native(s_cal)
             tc = max(1e-3, time.perf_counter() - tc0)
             cal_mb_s = (cal_bytes / 1e6) / tc
             est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
