@@ -1,1 +1,19 @@
-{"submission_sha256":"59b12cc943370d9f6c45d03262384d75358798048b940e2251453522b3751aec","dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":false,"status":"ready after current pilot","closest":"sr-45/scaled-pointer-stack@c63d73f","new":"Scale hidden 768->1024, heads 24->32, training 1650->3000s. Add delayed source-side keys in pointer while retaining the champion's stacked render correction. Batch reduced 16->8 for memory at 32K. Same-checkpoint held-train ablation reports bare, left-only and delayed pointer likelihoods on identical observations.","notes":"Literature #559e536. Original smaller sr-52/late-pointer@db2d7c5. Two-step CPU smoke, pointer fit/reload, tokenizer and prefix test passed; no dev result yet."}
+{
+  "submission_sha256": "59b12cc943370d9f6c45d03262384d75358798048b940e2251453522b3751aec",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "status": "submitted",
+  "closest": "sr-45/scaled-pointer-stack@c63d73f",
+  "new": "Scale hidden 768->1024, heads 24->32, training 1650->3000s. Add delayed source-side keys in pointer while retaining the champion's stacked render correction. Batch reduced 16->8 for memory at 32K. Same-checkpoint held-train ablation reports bare, left-only and delayed pointer likelihoods on identical observations.",
+  "notes": "Literature #559e536. Original smaller sr-52/late-pointer@db2d7c5. Two-step CPU smoke, pointer fit/reload, tokenizer and prefix test passed; no dev result yet.",
+  "job": 2,
+  "submission_commit": "1524494d9c04c6b1fdb07e21d9acd57d9772e61b",
+  "reference_at_submission": {
+    "branch": "sr-69/exp01-hybrid-1h@221e792d",
+    "dev_bpb_tool_args": 0.13061038402133615,
+    "total_seconds": 3405.169187776977,
+    "paired": false
+  }
+}
