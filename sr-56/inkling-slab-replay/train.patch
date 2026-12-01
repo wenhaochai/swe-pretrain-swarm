@@ -1,0 +1,38 @@
+--- a/train.py
++++ b/train.py
+@@ -144,14 +144,28 @@
+     def forward(ctx, h, W32, tgt, w, chunk, gW_out):
+         W = W32.to(torch.bfloat16)
+         inv_n = 1.0 / w.sum().clamp(min=1.0)
+-        f = _ce_chunk_c or _ce_chunk
+-        g = torch.empty(h.shape[0], W.shape[0], dtype=torch.bfloat16, device=h.device)
++        # Eager diagnostic. Preserve the reduction axes of both backward products.
++        n, v = h.shape[0], W.shape[0]
++        gh = torch.empty_like(h)
++        norm = torch.empty(n, dtype=torch.float32, device=h.device)
++        scale = w * inv_n
+         loss = torch.zeros((), device=h.device, dtype=torch.float32)
+-        for i in range(0, h.shape[0], chunk):
+-            loss += f(h[i:i + chunk], W, tgt[i:i + chunk], w[i:i + chunk], inv_n, g[i:i + chunk])
+-        gW_out.copy_(g.t() @ h)
+-        gh = g @ W
+-        del g
++        for i in range(0, n, chunk):
++            sl = slice(i, i + chunk)
++            z = (h[sl] @ W.t()).float()
++            lse = torch.logsumexp(z, -1)
++            norm[sl] = lse
++            loss += ((lse - z.gather(1, tgt[sl, None]).squeeze(1)) * w[sl]).sum()
++            g = ((torch.exp(z - lse[:, None]) - torch.nn.functional.one_hot(tgt[sl], v).float()) * scale[sl, None]).bfloat16()
++            torch.mm(g, W, out=gh[sl]); del z, g
++        # Limit the replay tile to approximately one forward chunk of elements.
++        width = max(1, min(v, chunk * v // n))
++        for j in range(0, v, width):
++            cols = slice(j, j + width)
++            z = (h @ W[cols].t()).float()
++            labels = torch.arange(j, min(v, j + width), device=h.device)
++            g = ((torch.exp(z - norm[:, None]) - (tgt[:, None] == labels).float()) * scale[:, None]).bfloat16()
++            gW_out[cols].copy_(g.t() @ h); del z, g
+         ctx.save_for_backward(gh)
+         return loss * inv_n
+ 
