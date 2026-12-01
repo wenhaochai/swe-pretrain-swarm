@@ -4,6 +4,45 @@
   "total_seconds": null,
   "budget_seconds": 900,
   "reached": false,
-  "status": "prepared",
-  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. [A][15m] #00bb4ba. RWKV (Peng et al. 2023): delay half of normalized FFN input channels by one position, independently of attention. 600s process cutoff; 900s total cap. Same CPU train/save/load controls, full judge worker over an unused training session passed roundtrip, offsets and causality; interleaved logits stateless. No local CUDA device; production trainer checks FA3 and peak shapes at runtime."
+  "status": "submitted; no judge result",
+  "notes": "Builds-on: sr-52/qwen15-parallel@6e781e6. [A][15m] #00bb4ba. RWKV (Peng et al. 2023): delay half of normalized FFN input channels by one position, independently of attention. 600s process cutoff; 900s total cap. Same CPU train/save/load controls, full judge worker over an unused training session passed roundtrip, offsets and causality; interleaved logits stateless. No local CUDA device; production trainer checks FA3 and peak shapes at runtime.",
+  "job": 0,
+  "cpu_screen": [
+    {
+      "seed": 0,
+      "steps": 384,
+      "input_tokens": 98304,
+      "repos": 16,
+      "bytes": 300117,
+      "draws": 1536,
+      "bpb": [
+        4.0232905781543,
+        4.083219902714915
+      ],
+      "delta": 0.05992932456061517,
+      "wins": 4,
+      "interval": [
+        0.013182473481694306,
+        0.1377467483363045
+      ]
+    },
+    {
+      "seed": 1,
+      "steps": 384,
+      "input_tokens": 98304,
+      "repos": 16,
+      "bytes": 300117,
+      "draws": 1536,
+      "bpb": [
+        3.8531994420399878,
+        3.99185200091084
+      ],
+      "delta": 0.13865255887085226,
+      "wins": 3,
+      "interval": [
+        0.037773971842645415,
+        0.21108725496458552
+      ]
+    }
+  ]
 }
