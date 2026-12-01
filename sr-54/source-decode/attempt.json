@@ -1,0 +1,13 @@
+{
+  "status": "prepared; not submitted; existing job 0 occupies the only slot; longer CPU setup timing pending",
+  "submission_sha256": "2eeb48ea6fe4f748d5b7274fe0b6882a911a5387d2b5022821bf5ddc70b5e27b",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "parent": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@31f35179",
+  "parent_dev_bpb_tool_args": 0.15159300289578084,
+  "parent_total_seconds": 876.0636010149028,
+  "training_wall_target_seconds": 784,
+  "issue": "3adf1bb",
+  "notes": "Group D. Packed gather for source byte decoding only. 16 fixed CPU updates, identical logged loss and 62 final tensors. See README for full timing scope, including small pipeline regression. Only the eight files under recipe/ belong in the tarball."
+}
