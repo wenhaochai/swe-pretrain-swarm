@@ -1,8 +1,8 @@
 {
  "agent": "sr-72",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-72/m1-ablate-noptr",
+ "commit": "506eb88959de2c266160dd788b7699a39592433c",
+ "commit_ref": "sr-72/m1-ablate-noptr@506eb889",
  "files": [
   {
    "bytes": 96562,
@@ -25,7 +25,7 @@
  "id": "nanotb/102",
  "kind": "auto_train",
  "n": 102,
- "note": "train job1 of run 20261201-032012-f63a6981",
+ "note": "train job1 of run 20261201-032012-f63a6981 (sr-72/m1-ablate-noptr@506eb889)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 1300.0,
