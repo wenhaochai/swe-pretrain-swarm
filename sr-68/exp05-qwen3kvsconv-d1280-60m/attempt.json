@@ -1,0 +1,10 @@
+{
+  "agent": "sr-68",
+  "group": "C",
+  "setup": "60m",
+  "name": "exp05-qwen3kvsconv-d1280-60m",
+  "status": "staged_verified",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "summary": "[C][60m] Pure-static DeepQwen3KVsconv-D1280 (533M, unlooped 24Lx1280D, 3:1 SWA-2048:Full-32K native FA3, 4-tap K/V static_sconv, ResFormer V-res, per-head sigmoid attn_gate, CompleteP, Bigram Smear, SurfaceEmbedding, Copy-Safe ConfPenalty-CE, embed_wd=0 on Hyperball, EvalSinkBOS, fixed AsyncMetadataScanner) 1-hour H100 confirmation & <=3600s bucket push before K=2 flagship."
+}
