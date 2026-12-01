@@ -1,6 +1,6 @@
 {
-  "status": "prepared-not-submitted",
-  "job": null,
+  "status": "submitted",
+  "job": 3,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": null,
@@ -30,5 +30,6 @@
     "finite_logits": true,
     "unchanged_prefix_tokens": 64,
     "prefix_max_abs_diff": 0.0
-  }
+  },
+  "submission_commit": "7f2c855"
 }
