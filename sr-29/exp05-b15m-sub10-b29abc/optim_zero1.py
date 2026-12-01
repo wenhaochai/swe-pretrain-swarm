@@ -43,15 +43,17 @@ def polar_express_fp32(G, eps: float = 1e-6):
     return X.mT if tr else X
 
 
-def norm_preserving(P, U, lr):
+def norm_preserving(P, U, lr, pn_target):
     pn = torch.linalg.matrix_norm(P, keepdim=True)
     un = torch.linalg.matrix_norm(U, keepdim=True).clamp(min=1e-10)
     newp = P - lr * U * pn / un
-    return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * pn
+    return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * pn_target
 
 
-def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
-    """True-Axis NorMuonH shard step for d_out >= d_in (`v_dim = -1`) with horizon-invariant `v_alpha`."""
+def _muon_shard_step_row(
+    P_sh, g_raw_sh, buf_sh, v_buf_sh, pn_init_sh, clip_coef, mom, lr, v_alpha, bc2, fball_scale, act_dtype: torch.dtype
+):
+    """True-Axis NorMuonH shard step for d_out >= d_in (`v_dim = -1`) with horizon-invariant `v_alpha` + FBall target."""
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -60,13 +62,15 @@ def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
     v_buf_sh.lerp_(v_mean, v_alpha)
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
-    newP = norm_preserving(P_sh, O_eq, lr)
+    newP = norm_preserving(P_sh, O_eq, lr, pn_init_sh * fball_scale)
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
 
-def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
-    """True-Axis NorMuonH shard step for d_out < d_in (`v_dim = -2`) with horizon-invariant `v_alpha`."""
+def _muon_shard_step_col(
+    P_sh, g_raw_sh, buf_sh, v_buf_sh, pn_init_sh, clip_coef, mom, lr, v_alpha, bc2, fball_scale, act_dtype: torch.dtype
+):
+    """True-Axis NorMuonH shard step for d_out < d_in (`v_dim = -2`) with horizon-invariant `v_alpha` + FBall target."""
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -75,7 +79,7 @@ def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
     v_buf_sh.lerp_(v_mean, v_alpha)
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
-    newP = norm_preserving(P_sh, O_eq, lr)
+    newP = norm_preserving(P_sh, O_eq, lr, pn_init_sh * fball_scale)
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
@@ -227,6 +231,7 @@ class ShardedSplitMuonH:
             self.ve_slot = None
 
         self.P_sh = {}
+        self.pn_init_sh = {}
         self.buf_sh = {}
         self.v_bufs = {}
         self.valid_mask_sh = {}
@@ -254,6 +259,7 @@ class ShardedSplitMuonH:
             self.P_sh[key] = torch.stack(
                 [_canon(p_idx[k]).detach().float().clone() for k in range(s0, s1)]
             ).contiguous()
+            self.pn_init_sh[key] = torch.linalg.matrix_norm(self.P_sh[key], keepdim=True).contiguous()
             self.buf_sh[key] = torch.zeros_like(self.P_sh[key])
             self.v_bufs[key] = torch.zeros((per,) + v_shape_2d, dtype=torch.float32, device=dev)
             vm = [1.0 if (s0 + k) < cnt else 0.0 for k in range(per)]
@@ -301,11 +307,11 @@ class ShardedSplitMuonH:
         self.cum_b2_head = 1.0
         self.cum_b2_muon = 1.0
 
-        # Preallocated single 32-byte non-blocking H2D schedule buffer:
-        # [lr, mom, v_alpha_muon, bc2_muon, one_m_b2_head, bc1_h, bc2_h, adam_lr]
+        # Preallocated single 36-byte non-blocking H2D schedule buffer:
+        # [lr, mom, v_alpha_muon, bc2_muon, one_m_b2_head, bc1_h, bc2_h, adam_lr, fball_scale]
         pin_sched = (dev.type == "cuda")
-        self._sched_cpu = torch.zeros(8, dtype=torch.float32, pin_memory=pin_sched)
-        self._sched_gpu = torch.zeros(8, dtype=torch.float32, device=dev)
+        self._sched_cpu = torch.zeros(9, dtype=torch.float32, pin_memory=pin_sched)
+        self._sched_gpu = torch.zeros(9, dtype=torch.float32, device=dev)
 
         # Exact 3-Subgroup Adam matching `#2 nanotb-13/exp09` (`base=1.0x`, `fast=3.0x`, `slow=0.25x`)
         # and exact 2-group clip (`emb` vs `oned`)!
@@ -476,7 +482,7 @@ class ShardedSplitMuonH:
             g_tmp = torch.zeros_like(self.g_sh_buf[key])
             b_tmp = torch.zeros_like(self.buf_sh[key])
             v_tmp = torch.zeros_like(self.v_bufs[key])
-            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, one, mom, zero, va, one, self.act_dtype)
+            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, self.pn_init_sh[key], one, mom, zero, va, one, one, self.act_dtype)
         h_tmp = self.head_sh.clone()
         gh_tmp = torch.zeros_like(self.g_head_sh)
         hm_tmp = torch.zeros_like(self.h_mu_sh)
@@ -494,6 +500,7 @@ class ShardedSplitMuonH:
                 oi = p_idx[s0 + k]
                 src = self.muon_params[oi].t() if self.is_transposed[oi] else self.muon_params[oi]
                 self.P_sh[key][k].copy_(src.float())
+            self.pn_init_sh[key].copy_(torch.linalg.matrix_norm(self.P_sh[key], keepdim=True))
             for k, m_i in enumerate(p_idx):
                 src = self.muon_params[m_i].t() if self.is_transposed[m_i] else self.muon_params[m_i]
                 self.w_act_tot[key][k].copy_(src.to(self.act_dtype))
@@ -568,6 +575,8 @@ class ShardedSplitMuonH:
         head_works_list,
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
+        fball_scale: float = 1.0,
+        wd_emb_scale: float = 1.0,
     ):
         self.t += 1
         stats = {}
@@ -595,6 +604,7 @@ class ShardedSplitMuonH:
         self._sched_cpu[5] = float(max(1e-8, 1.0 - self.cum_b1))
         self._sched_cpu[6] = float(max(1e-8, 1.0 - self.cum_b2_head))
         self._sched_cpu[7] = float(adam_lr)
+        self._sched_cpu[8] = float(fball_scale)
         self._sched_gpu.copy_(self._sched_cpu, non_blocking=True)
         lr_t = self._sched_gpu[0]
         mom_t = self._sched_gpu[1]
@@ -603,6 +613,7 @@ class ShardedSplitMuonH:
         one_m_b2_h = self._sched_gpu[4]
         bc1_h = self._sched_gpu[5]
         bc2_h = self._sched_gpu[6]
+        fball_t = self._sched_gpu[8]
 
         # 1. Zero-copy flat Adam async all_reduce! (Autograd wrote directly into `adam_flat_buf` views!)
         adam_work = None
@@ -716,8 +727,8 @@ class ShardedSplitMuonH:
             d_out, d_in = key
             fn = _muon_shard_c_col if d_out < d_in else _muon_shard_c_row
             newP_bf16_sh = fn(
-                self.P_sh[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
-                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, self.act_dtype,
+                self.P_sh[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key], self.pn_init_sh[key],
+                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_t, self.act_dtype,
             ).contiguous()
             if use_dist:
                 ag_srcs.append(newP_bf16_sh)
@@ -734,9 +745,12 @@ class ShardedSplitMuonH:
         stats["gnorm_emb"] = clip_norms[0]
         stats["gnorm_adam"] = clip_norms[1]
 
-        for grp in self.adam.param_groups:
+        wd_scale_clamped = max(0.0, float(wd_emb_scale))
+        for grp_i, grp in enumerate(self.adam.param_groups):
             grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
             grp["betas"] = (self.b1, b2_head_eff)
+            if grp_i == 0:
+                grp["weight_decay"] = self.wd_emb * wd_scale_clamped
         self.adam.step()
 
         for wk in ag_works:
