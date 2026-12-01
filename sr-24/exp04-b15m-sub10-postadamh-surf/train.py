@@ -604,7 +604,7 @@ def _extract_exact_repo_key_str(s: str) -> str:
         if "__" in slug:
             parts = slug.split("__")
             if len(parts) >= 2 and parts[0] and parts[1]:
-                return f"{parts[0]}_{parts[1]}"
+                return f"{parts[0]}_{parts[1]}".lower()
     return ""
 
 
@@ -3594,8 +3594,6 @@ def _run_main():
             ctx_p = min(1.0, max(0.0, (pass_frac_cur - 0.85) / 1.40)) if args.pass_ctx_ramp else 0.0
             eff_dead_lut = ((1.0 - ctx_p) * w_dead_lut + ctx_p * w_dead_p2_lut) if ctx_p > 0.0 else w_dead_lut
             eff_ctx_lut = ((1.0 - ctx_p) * w_ctx_lut + ctx_p * w_ctx_p2_lut) if ctx_p > 0.0 else w_ctx_lut
-            eff_af_dead = max(af_dead, 0.55 * ctx_p) if ctx_p > 0.0 else af_dead
-            eff_af_ctx = max(af_cur, 0.50 * ctx_p) if ctx_p > 0.0 else af_cur
             if t_frac_cur <= float(args.lex_fade_start):
                 lex_fade_cur = 1.0
             else:
@@ -3603,8 +3601,8 @@ def _run_main():
                 lex_fade_cur = 1.0 - (1.0 - float(args.lex_end_fade)) * lf_p
 
             w_lut_cur = (
-                eff_af_dead * eff_dead_lut
-                + eff_af_ctx * eff_ctx_lut
+                af_dead * eff_dead_lut
+                + af_cur * eff_ctx_lut
                 + af_src * w_src_lut
                 + w6_cur * w_synth_lut
                 + w7_cur * w_copy7_lut
