@@ -1,0 +1,18 @@
+{
+  "status": "prepared only; GPU slot occupied",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": "ed2cc633b364c0ec2b6dd2a3dcefefea21a1d548dd88c98a84fb2dd38d00e26c",
+  "builds_on": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
+  "control": "auto/109.json, 0.151593 in 876.06s. Same 784s internal training-wall target, seed 0, pointer and model; only --orphan_damp changes from 1 to 0.",
+  "issue": "15565f4",
+  "cpu_experiment": "Same 64-update reduced trunks and shared train-only tokenizer as visible-copy-prefix, two matched seeds. Blanket arm uses parent with --orphan_damp 0. All runs train from random initial weights. 512-token context is entirely inside the nominal 4096-token prefix for a rotated segment; results cannot be extrapolated quantitatively to 32K.",
+  "sampled_train_only": {
+    "groups": ["original 256 short calls / 41780 bytes", "fresh 256 short calls / 38981 bytes", "fresh 64 long calls / 87468 bytes"],
+    "parent0": [3.4681987,3.4193390,3.7924105], "visible0": [3.4648433,3.4000461,3.8047905], "blanket0": [3.3877864,3.3296811,3.8062090],
+    "parent1": [3.5374400,3.4763456,3.8364836], "visible1": [3.5284426,3.4662523,3.8317587], "blanket1": [3.4660812,3.3988062,3.8374755]
+  },
+  "notes": "Scores are diagnostic, not dev. Full-weight baseline beats selective weighting on short calls for both seeds, but does not beat parent on long calls. Sampling quotas are not population weights. Long calls scored in successive blocks of up to 256 targets plus 256 preceding tokens. No CPU checkpoint, fitted tokenizer, data or diagnostics shipped in archive."
+}
