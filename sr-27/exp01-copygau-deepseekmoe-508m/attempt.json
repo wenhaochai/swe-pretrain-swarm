@@ -1,0 +1,18 @@
+{
+  "submission_sha256": "2bc488a1e5adc9378348ed8ff9b5de26431642c589997e6f2a01e75fbbd06559",
+  "dev_bpb_tool_args": 0.16431692529345535,
+  "dev_bpb": 0.16523913763526377,
+  "dev_bpb_tool_call": 0.14623419155854872,
+  "dev_bpb_reply": 0.30360155790668425,
+  "train_wall_seconds": 858.8163975500502,
+  "score_seconds": 143.8645431410987,
+  "total_seconds": 1002.6813563469332,
+  "steps": 4450,
+  "tokens_trained": 725000000,
+  "ok": true,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "closest": "0e708f9825de",
+  "new": "507.81M CopyGAU-DeepSeekMoE (D=1024, L=12, 4 global 32K layers, N_s=2 shared + E=16 top-2 routed Clamped-SwiGLU experts via SM90 F.grouped_mm, 4 zero-padding ZeRO-1 ShardedSplitMuonH buckets, bos_align=1).",
+  "notes": "Builds-on: 0e708f9825de. Literature: #2b8cc36 (Dai et al. 2024 DeepSeekMoE; Wang et al. 2024 aux-loss-free balancing; Gale et al. 2023 MegaBlocks; Liu et al. 2025 Moonlight Muon; Krajewski et al. 2024 MoE scaling; Caruana 1997 multitask role-weighted loss). Reached 0.16432 dev_bpb_tool_args (4,450 steps, 0.725B toks, ok=True, causal=True 0.0), uncovering three high-leverage bottlenecks fixed in exp02: (1) Router LR saturation: router_weight [16, 1024] in base Adam group (lr=0.008 -> 0.256 logit shift/step vs moe_bias_lr=0.001) saturated sigmoid to load=8.00 (2/16 active experts); lowering router lr_scale to 0.04 (3.2e-4) + per-token logit mean-centering + PI bias (0.004*sign + 0.05*err) stabilizes max_load=1.3-1.75 across all 16 experts; (2) Halved batch_size=8 at 32K ran 8Kx16->16Kx8->32Kx8 (1.00M tok/s, 0.725B toks) instead of batch_size=16 (16Kx16->32Kx8->32Kx16, ~1.5M tok/s); (3) 2ts_128_mid head DynEval cost 28.6s cal + 75s extra score (143.9s score total) for only -0.00226 BPB."
+}
