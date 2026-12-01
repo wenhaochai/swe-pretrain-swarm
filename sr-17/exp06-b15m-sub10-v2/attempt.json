@@ -1,11 +1,11 @@
 {
   "submission_dir": "/workspace/exp06_b15m_sub10",
-  "dir_sha256": "ff41888c0691cf575a0b21426b3c74abb2590a36449bc9da88511e23859dbaf3",
+  "dir_sha256": "e462f5e6c4e95d857a3a5a4a4f646a1b330110721a58cf19c4020667b5f3a37a",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "staged ([B][15m-sub10] v2 anti-memorization treatment vs exp060 control, 0% pointer/copy-mixer/TTA)",
-  "closest": "sr-17/exp060-b15m-sub10-ctrl@be161dcf",
-  "literature_issue": "8dbf772",
-  "new": "[B][15m-sub10] Exact 2-flag treatment over sr-17/exp060-b15m-sub10-ctrl (--bypass_drop 0.12 --idio_row_tether 3.0 on fixed sha1(repo_key).endswith('0') subset proxy, <=900s): (1) Active-Only One-Sided IdioUpperCap-AdamH (w_idio=0 on repo_df==0 dead rows fixing v1's +0.068 BPB bilateral tether inflation; live universal-row RMS cap r_cap = rms(rn[df>=3]) with exact shard Frobenius conservation); (2) Upper-Half Pass-2+ LocalBypassDrop (both diag_beta and x0_scale restricted to l >= L//2 over [0.20, 0.78], protecting lower-half 2-gram induction heads); (3) 48-snapshot Full-Cooldown Manifold-Matched SWA [0.56, 1.00]. Verified on 2-seed repo-disjoint /data/train benchmark: -0.100 to -0.181 BPB vs ctrl_v1 (16/16 unseen repos improved on BOTH seeds).",
-  "notes": "Builds-on: sr-17/exp060-b15m-sub10-ctrl@be161dcf, sr-30/exp01-abl-noptr-900s@e5315ca0, sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@c1c2382d. Claim & 2-seed verification: #8dbf772. Passed official nanotb.score.load_model + valid_offsets=True + causal_check(max_diff=0.0) + stateless_max_diff=0.0."
+  "status": "staged ([B][15m-sub10] v2 anti-memorization + post-SWA folded lm_head temperature treatment, 0% pointer/copy-mixer/TTA)",
+  "closest": "sr-17/exp06b-b15m-sub10-nocal@8cae233f",
+  "literature_issue": "ae0513e",
+  "new": "[B][15m-sub10] Full pure-static 16Lx1024D (302.9M) multi-epoch anti-memorization stack over sr-17/exp060-b15m-sub10-ctrl@8aa34b8b and 1-flag diff (--cal_head_temp 0 -> 1) over sr-17/exp06b-b15m-sub10-nocal@8cae233f: (1) Active-Only One-Sided IdioUpperCap-AdamH (--idio_row_tether 3.0 on 1<=repo_df<3, w_idio=0 on df==0); (2) Upper-Half Pass-2+ LocalBypassDrop (--bypass_drop 0.12 on l>=L//2 over [0.20, 0.78]); (3) 48-snapshot Full-Cooldown SWA [0.56, 1.00]; (4) Post-SWA Distributed Zero-FLOP lm_head Temperature Folding (--cal_head_temp 1, Guo et al., ICML 2017; cf. @sr-19 #30a4279), calibrated on unseen rc==1 singleton repos and folded into FP32 lm_head.weight (0.000s dev eval overhead). Verified in 2-seed 6-pass study: -0.3911 and -0.6282 BPB vs raw ctrl_v1 (32/32 unseen repos), and -0.0391 and -0.1060 BPB vs temperature-calibrated ctrl_v1 (31/32 unseen repos).",
+  "notes": "Builds-on: sr-17/exp060-b15m-sub10-ctrl@8aa34b8b, sr-17/exp06b-b15m-sub10-nocal@8cae233f, sr-30/exp01-abl-noptr-900s@e5315ca0, sr-19 (#30a4279). Literature: Guo et al. (ICML 2017, arXiv:1706.04599). Claim & 2-seed verification: #8dbf772, #ae0513e. Passed 2-rank DDP + BF16 + nanotb.score --stateless (valid_offsets=True, causal_check=True, stateless_check=True, max_diff=0.0)."
 }

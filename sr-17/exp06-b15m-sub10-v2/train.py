@@ -140,7 +140,7 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
-    ap.add_argument("--meta_timeout_s", type=float, default=210.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=260.0)
     ap.add_argument("--sub10_proxy", type=int, default=1)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
@@ -186,9 +186,10 @@ def parse():
     ap.add_argument("--swa_enable", type=int, default=1)
     ap.add_argument("--swa_start_frac", type=float, default=0.56)
     ap.add_argument("--swa_snaps", type=int, default=48)
+    ap.add_argument("--cal_head_temp", type=int, default=1)
     ap.add_argument("--val_holdout_docs", type=int, default=64)
     ap.add_argument("--curve_docs", type=int, default=24)
-    ap.add_argument("--curve_steps", type=str, default="650,1300,1950,2600,3250")
+    ap.add_argument("--curve_steps", type=str, default="650,1300,1950,2600,3250,3900")
     ap.add_argument("--target_train_wall", type=float, default=790.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -555,6 +556,15 @@ def _hash64_nonzero(b: bytes) -> int:
     return h if h != 0 else 1
 
 
+def _canon_ws_repo_slug(raw_name: str) -> str:
+    name = raw_name.lower()
+    if "__" in name:
+        parts = name.split("__")
+        if len(parts) >= 2 and parts[0] and parts[1]:
+            return f"{parts[0]}_{parts[1]}"
+    return name
+
+
 def _extract_repo_name_str(s: str) -> str:
     """Zero-gzip intrinsic repository name strictly after the system header (`path:<repo>` or `""`)."""
     eot_pos = s.find("<|eot_id|>")
@@ -562,7 +572,7 @@ def _extract_repo_name_str(s: str) -> str:
     scan = s[u0:u0 + 32768]
     c = collections.Counter()
     for m in _RE_REPO_PATH_STR.finditer(scan):
-        name = m.group(1).lower()
+        name = _canon_ws_repo_slug(m.group(1))
         if name not in ("tmp", "var", "usr", "bin", "etc", "opt", "lib", "dev", "proc", "root", "venv", "conda"):
             c[name] += 1
     if not c:
@@ -579,7 +589,7 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     scan = s[user_start:user_start + 32768] if user_start > 0 else s[:32768]
     c = collections.Counter()
     for m in _RE_REPO_PATH_STR.finditer(scan):
-        name = m.group(1).lower()
+        name = _canon_ws_repo_slug(m.group(1))
         if name not in ("tmp", "var", "usr", "bin", "etc", "opt", "lib", "dev", "proc", "root", "venv", "conda"):
             c[name] += 1
     if not c:
@@ -1267,33 +1277,50 @@ def compute_prompt_hashes_and_shards(toks, offs: np.ndarray, tagger, n_shards: i
 
 
 def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, k_holdout: int, seed: int, seq_len: int):
-    """Picks up to `k_holdout` singleton-repo (or singleton-prompt) sessions strictly from `--data/train`."""
+    """Picks up to `k_holdout` strictly repo-disjoint singleton/pair-repo sessions from `--data/train`."""
     n = len(offs)
     if k_holdout <= 0 or n < max(96, k_holdout * 8):
         return []
     lens = offs[:, 1] - offs[:, 0]
     min_l = int(max(512, min(seq_len // 2, float(np.quantile(lens, 0.15)))))
     max_l = int(max(seq_len, float(np.quantile(lens, 0.90))))
+    rng = np.random.default_rng((seed, 271828))
 
     if meta is not None:
         _, repos, _ = meta
         rc = collections.Counter(r for r in repos if r)
-        singletons = [i for i in range(n) if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l]
+        has_repo_meta = len(rc) >= 4
+        s1 = [i for i in range(n) if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l]
+        rng.shuffle(s1)
+        picked = list(s1[:k_holdout])
+        if len(picked) < k_holdout and has_repo_meta:
+            seen_r2 = set()
+            s2 = []
+            for i in range(n):
+                r = repos[i]
+                if r and rc[r] == 2 and (r not in seen_r2) and (min_l <= lens[i] <= max_l):
+                    seen_r2.add(r)
+                    s2.append(i)
+            rng.shuffle(s2)
+            picked.extend(s2[: max(0, k_holdout - len(picked))])
+        if has_repo_meta and len(picked) >= max(4, k_holdout // 2):
+            return sorted(int(x) for x in picked[:k_holdout])
+        singletons = picked
     else:
         singletons = []
 
     if len(singletons) < k_holdout:
         pc = collections.Counter(int(x) for x in prompt_hashes)
         extra = [i for i in range(n) if pc[int(prompt_hashes[i])] == 1 and min_l <= lens[i] <= max_l and i not in set(singletons)]
+        rng.shuffle(extra)
         singletons.extend(extra)
     if len(singletons) < k_holdout:
         extra2 = [i for i in range(n) if lens[i] >= min_l and i not in set(singletons)]
+        rng.shuffle(extra2)
         singletons.extend(extra2)
     if not singletons:
         return []
 
-    rng = np.random.default_rng((seed, 271828))
-    rng.shuffle(singletons)
     return sorted(int(x) for x in singletons[:k_holdout])
 
 
@@ -2354,6 +2381,149 @@ def eval_memmap_docs_bpb(
     }
 
 
+_HEAD_TEMP_GRID = tuple(round(0.80 + 0.025 * k, 4) for k in range(45))  # 0.800 .. 1.900 (1.000 at idx 8)
+
+
+@torch.no_grad()
+def fit_head_temp_memmap(
+    model: M.MHGAU,
+    ctok: M.CopyTikTok,
+    toks: np.ndarray,
+    cats_mmap: np.ndarray,
+    offs: np.ndarray,
+    doc_ids: list,
+    rope_cos: torch.Tensor,
+    rope_sin: torch.Tensor,
+    pb_lens_gpu: torch.Tensor,
+    seq_len: int,
+    eot_id: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    min_gain_bpb: float = 2e-4,
+):
+    """Single-pass post-SWA zero-FLOP `lm_head` temperature calibration (Guo et al., ICML 2017) strictly on `/data/train` `swa_sel_docs`."""
+    t_cal0 = time.perf_counter()
+    tau_grid = _HEAD_TEMP_GRID
+    inv_taus = [1.0 / t for t in tau_grid]
+    n_t = len(tau_grid)
+    stats = torch.zeros(n_t + 1, dtype=torch.float64, device=device)
+    L_win = max(2, int(seq_len))
+    S_win = max(1, L_win // 2)
+    eos_id = int(ctok.eos_id)
+    ln2 = math.log(2.0)
+
+    was_training = model.training
+    prev_emb_drop = float(getattr(model, "emb_drop_p", 0.0))
+    prev_sw_drop = float(getattr(M.TK, "_SWIGLU_DROP_P", 0.0))
+    model.eval()
+    model.emb_drop_p = 0.0
+    M.TK.set_swiglu_dropout(0.0)
+    try:
+        all_windows = []
+        for d_i in doc_ids:
+            slo, shi = int(offs[d_i, 0]), int(offs[d_i, 1])
+            if shi - slo <= 2:
+                continue
+            has_eos = (int(toks[shi - 1]) == eos_id)
+            hi_doc = shi - (1 if has_eos else 0)
+            n = hi_doc - slo
+            if n <= 1:
+                continue
+            lo, prev = 0, 0
+            while True:
+                hi = min(n, lo + L_win)
+                s_eff = max(prev, lo + 1)
+                if s_eff < hi:
+                    c_seg = cats_mmap[slo + s_eff : slo + hi]
+                    if np.any((c_seg == 6) | (c_seg == 7)):
+                        all_windows.append((hi - lo, slo, lo, hi, s_eff))
+                if hi >= n:
+                    break
+                prev = hi
+                lo += S_win
+
+        all_windows.sort(key=lambda w: (-w[0], w[1], w[2]))
+        if len(all_windows) > 64:
+            step_idx = np.linspace(0, len(all_windows) - 1, 64, dtype=np.int64)
+            all_windows = [all_windows[int(i)] for i in step_idx]
+        my_windows = all_windows[rank::world] if world > 1 else all_windows
+        W_raw = model.lm_head.weight.detach()
+        for w_len, slo, lo, hi, s_eff in my_windows:
+            ids_win = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
+            cats_seg = np.asarray(cats_mmap[slo + s_eff : slo + hi], dtype=np.uint8)
+            rel_arg = np.flatnonzero((cats_seg == 6) | (cats_seg == 7))
+            if len(rel_arg) == 0:
+                continue
+            ids_2d = torch.from_numpy(ids_win).to(device=device, dtype=torch.long).unsqueeze(0)
+            cu, _, pos_ids, doc_keep = M.doc_boundaries_and_pos(ids_2d, eos_id=eos_id)
+            cos = rope_cos.index_select(0, pos_ids)
+            sin = rope_sin.index_select(0, pos_ids)
+            ids_flat = ids_2d.reshape(-1)
+            log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+            sink_local = (~doc_keep) | (ids_flat == eot_id) if eot_id >= 0 else (~doc_keep)
+            h = model.hidden(
+                ids_flat, cos, sin, doc_keep, cu, max(1, w_len),
+                log_pos=log_pos, sink_local=sink_local,
+                bypass_drop_p=0.0,
+            )
+            tgt_win_pos = (s_eff - lo) + rel_arg
+            pred_pos = torch.from_numpy(tgt_win_pos - 1).to(device=device, dtype=torch.long)
+            tgt_ids = torch.from_numpy(ids_win[tgt_win_pos]).to(device=device, dtype=torch.long)
+            h_sel = h.index_select(0, pred_pos)
+            W_use = W_raw if W_raw.dtype == h_sel.dtype else W_raw.to(h_sel.dtype)
+            stats[n_t] += pb_lens_gpu.index_select(0, tgt_ids).sum()
+            for a in range(0, tgt_ids.numel(), 4096):
+                b = min(tgt_ids.numel(), a + 4096)
+                lg = F.linear(h_sel[a:b], W_use).float()
+                t_sub = tgt_ids[a:b]
+                for t_idx, inv_tau in enumerate(inv_taus):
+                    nll = F.cross_entropy(lg * inv_tau, t_sub, reduction="sum")
+                    stats[t_idx] += nll.double() / ln2
+    finally:
+        model.emb_drop_p = prev_emb_drop
+        M.TK.set_swiglu_dropout(prev_sw_drop)
+        if was_training:
+            model.train()
+
+    if use_ddp and world > 1:
+        dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+    s_cpu = stats.cpu().tolist()
+    tot_bytes = float(s_cpu[n_t])
+    if tot_bytes < 64.0:
+        return {
+            "enabled": True,
+            "tau": 1.0,
+            "applied": False,
+            "bytes": int(round(tot_bytes)),
+            "eval_s": round(time.perf_counter() - t_cal0, 3),
+        }
+    bpb_grid = [float(s_cpu[i]) / tot_bytes for i in range(n_t)]
+    idx_1 = tau_grid.index(1.0)
+    bpb_raw = bpb_grid[idx_1]
+    best_i = int(np.argmin(bpb_grid))
+    best_bpb = bpb_grid[best_i]
+    best_tau = float(tau_grid[best_i]) if (bpb_raw - best_bpb) >= float(min_gain_bpb) else 1.0
+    tau_sync = torch.tensor([best_tau], dtype=torch.float64, device=device)
+    if use_ddp and world > 1:
+        dist.broadcast(tau_sync, src=0)
+    best_tau = float(tau_sync.item())
+    applied = abs(best_tau - 1.0) > 1e-6
+    if applied:
+        model.lm_head.weight.mul_(float(1.0 / best_tau))
+    return {
+        "enabled": True,
+        "tau": round(best_tau, 4),
+        "applied": bool(applied),
+        "sel_bpb_raw": round(bpb_raw, 6),
+        "sel_bpb_cal": round(best_bpb if applied else bpb_raw, 6),
+        "gain_bpb": round((bpb_raw - best_bpb) if applied else 0.0, 6),
+        "bytes": int(round(tot_bytes)),
+        "eval_s": round(time.perf_counter() - t_cal0, 3),
+    }
+
+
 def _compute_doc_hashes_arr(arr_u16: np.ndarray, tagger):
     n_t = len(arr_u16)
     if n_t == 0:
@@ -2594,7 +2764,7 @@ def _extract_exact_repo_key_marin(src_toks, src_offs, src_dec, doc_idx: int) -> 
             if "__" in slug:
                 parts = slug.split("__")
                 if len(parts) >= 2 and parts[0] and parts[1]:
-                    return f"{parts[0]}_{parts[1]}"
+                    return f"{parts[0]}_{parts[1]}".lower()
     return ""
 
 
@@ -2893,8 +3063,9 @@ def _run_main():
             k_val_eval = min(6, max(2, len(offs) // 16))
             k_curve_eff = min(2, max(1, k_val_eval // 2))
         else:
-            k_val_eval = max(int(args.val_holdout_docs), int(args.curve_docs) + 16)
-            k_curve_eff = int(args.curve_docs)
+            raw_k_val = max(int(args.val_holdout_docs), int(args.curve_docs) + 16)
+            k_val_eval = min(raw_k_val, max(16, len(offs) // 150))
+            k_curve_eff = min(int(args.curve_docs), max(8, k_val_eval // 2))
 
         def _slice_raw_meta(raw_m):
             if raw_m is None:
@@ -3480,7 +3651,7 @@ def _run_main():
             budget_s = min(raw_budget_s, max(30.0, float(args.target_train_wall) - wall_so_far - 7.5))
         else:
             budget_s = raw_budget_s
-        post_cal_reserve_s = 2.5 if args.swa_enable else 0.5
+        post_cal_reserve_s = 4.0 if (args.swa_enable or args.cal_head_temp) else 0.5
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
         curve_step_set = {
             int(x.strip()) for x in str(args.curve_steps).split(",") if x.strip() and int(x.strip()) > 0
@@ -3595,6 +3766,7 @@ def _run_main():
         last_sync_tot = 0.0
         finalized_in_clock = False
         swa_info = {"enabled": bool(args.swa_enable), "snaps": 0, "picked": "last"}
+        cal_info = {"enabled": bool(args.cal_head_temp), "tau": 1.0, "applied": False}
 
         while True:
             step += 1
@@ -3799,6 +3971,16 @@ def _run_main():
                         print(f"[swa_select] {swa_info}", flush=True)
 
                 _eval_curve_milestone("post_swa", step, use_leaf_views=False)
+                if bool(args.cal_head_temp) and swa_sel_docs:
+                    cal_info = fit_head_temp_memmap(
+                        model, ctok, toks, cats_mmap, offs, swa_sel_docs,
+                        rope_cos, rope_sin, pb_lens_gpu,
+                        T_final, eot_id, device, rank, world, use_ddp,
+                    )
+                    if rank == 0:
+                        print(f"[head_temp_cal] {cal_info}", flush=True)
+                    if cal_info.get("applied", False):
+                        _eval_curve_milestone("post_cal", step, use_leaf_views=False)
                 finalized_in_clock = True
 
             go = clock.stop()
@@ -4016,6 +4198,7 @@ def _run_main():
                     "idio_tether": idio_info,
                     "selection": sel_stats,
                     "swa": swa_info,
+                    "head_temp_cal": cal_info,
                     "curve_log": curve_log,
                     "probe_counts": [int(x) for x in probe_counts.tolist()],
                 },
