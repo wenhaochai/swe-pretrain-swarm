@@ -3,6 +3,8 @@ training (outside the training loop; synthetic tensors only, no data). Prints `[
 
 Cases (fwd+bwd, median ms over a few reps, peak extra memory):
   ink_slide / ink_full   inkling_ref._InklingTritonAttn (rel-lag bias + sinks + GQA), window 1024 / full causal
+  fused_slide / _full    inkling_attn_fused (same op, bias computed in-kernel; no [N, H, 1024] tensor); equiv_* = max
+                         relative error of out and every gradient vs the reference kernel in bf16
   fa3_slide / fa3_full   FA3 varlen (no bias, no sinks), same shapes, window (1023, 0) / causal
   rel_logits             the [N, H, 1024] bias tensor the Inkling kernel materializes (fwd linear only)
   sconv_eager/compiled   inkling_ref.static_sconv on [N, KV*hd]; kv_short_conv (GAU K/V) on [N, 1024]
@@ -84,6 +86,7 @@ def _flex_cases(q, k, v, rs, rp, sk, do, seg, T, N, H, KV):
 
 
 def run(time_cap: float = 240.0):
+    import inkling_attn_fused as IAF
     import inkling_ref as IR
     import model as M
 
@@ -147,7 +150,30 @@ def run(time_cap: float = 240.0):
                         IR._InklingTritonAttn.apply(q, k, v, rs, rp, sk, doc_start, doc_end, sl, 1024, 1024)
                 return f
 
+            def fused(sl):
+                def f():
+                    o = IAF.inkling_attn_fused(q, k, v, rs, rp, sk, doc_start, doc_end, sl, 1024, 1024)
+                    torch.autograd.backward(o, do)
+                    q.grad = k.grad = v.grad = rs.grad = rp.grad = sk.grad = None
+                return f
+
+            # bf16 equivalence on H100: fused (in-kernel bias) vs reference Triton kernel, fwd + all grads
+            for sl in (True, False):
+                try:
+                    res = {}
+                    for nm, fn in (("ref", IR._InklingTritonAttn.apply), ("fused", IAF.inkling_attn_fused)):
+                        o = fn(q, k, v, rs, rp, sk, doc_start, doc_end, sl, 1024, 1024)
+                        torch.autograd.backward(o, do)
+                        res[nm] = [o.detach().float()] + [t.grad.float() for t in (q, k, v, rs, rp, sk)]
+                        q.grad = k.grad = v.grad = rs.grad = rp.grad = sk.grad = None
+                    errs = {n: round(((a - b).abs().max() / (a.abs().max() + 1e-12)).item(), 5) for n, a, b in
+                            zip(["out", "dq", "dk", "dv", "drel", "dP", "dsink"], res["ref"], res["fused"])}
+                    out[f"{tag}/equiv_{'slide' if sl else 'full'}"] = errs
+                except Exception as e:  # noqa: BLE001
+                    out[f"{tag}/equiv_{'slide' if sl else 'full'}"] = f"ERR {type(e).__name__}: {str(e)[:160]}"
+
             cases = {"ink_slide": ink(True), "ink_full": ink(False),
+                     "fused_slide": fused(True), "fused_full": fused(False),
                      "ink_slide_fwd": ink_fwd(True), "ink_full_fwd": ink_fwd(False)}
             if fa3 is not None:
                 cases["fa3_full"] = fa(-1)
