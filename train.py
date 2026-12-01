@@ -1083,6 +1083,7 @@ def main():
             # WSD learning-rate schedule + ShardedInklingMuonH step
             lr_mult = _lr_schedule(progress, args.warmup_frac, args.cooldown_frac, args.anneal_min)
             fb_sc = _fball_scale_schedule(progress, args.fball_final_scale, args.warmup_frac, args.cooldown_frac, args.anneal_min)
+            wd_e_sc = max(0.0, 1.0 - progress / max(1e-6, args.swa_start_frac)) if args.swa_start_frac > 0.0 else 1.0
             opt.step(
                 lr_muon=args.lr_muon * lr_mult,
                 lr_adam=args.lr_adam * lr_mult,
@@ -1090,6 +1091,7 @@ def main():
                 lr_head=args.lr_head * lr_mult,
                 ce_ws=ce_ws,
                 fball_scale=fb_sc,
+                wd_emb_scale=wd_e_sc,
             )
 
             step += 1
