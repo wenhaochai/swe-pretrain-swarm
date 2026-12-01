@@ -1,0 +1,15 @@
+{
+  "parent": "sr-30/exp01-abl-noptr-900s",
+  "sources": [
+    "sr-30/exp01-abl-noptr-900s",
+    "sr-37/exp03-scaled-327m-hybrid-stack@284f51b",
+    "/opt/start/arch/inkling_2_mini",
+    "/opt/start/literature/DIGEST_01.md",
+    "forum_issue:3985d8f"
+  ],
+  "group": "A",
+  "setup": "[A][15m]",
+  "status": "pending_gpu_eval",
+  "notes": "[A][15m] Clean 1-component Group A trunk swap (forum issue #3985d8f): replaces the 12L D=1024 MHGAU+SwiGLU trunk of sr-30/exp01-abl-noptr-900s (0.15297 Dev AgenticBPB in 857.5s, 243M physical params, seed=0, lr_mult=1.0, emb_drop=0.0, head_drop=0.0, emb_wd=0.0) with full-width scaled Inkling 2 Mini (D=1024, inter=3072, H=16/KV=4, hd=64 -> H*hd=1024, 12 physical layers = 3 prelude + 3x6 looped core + 3 coda = 24 logical visits, 5:1 SWA-1024 : full-32K, <eos>-isolated 4-tap causal short conv on K/V, input-conditioned d_rel=16 lag bias, Block AttnRes, rank-32 cross-pass message gates, softcapped SwiGLU; 231.37M physical / 328.52M logical non-emb params), keeping IsoHomoCopyTikTok (V=32,768), 9-category role+copy-weighted FusedDenseBF16CE, training-only ToolCallMTPAdapter (k=2,3), Within-Repo PPS + Golden-Ratio FFD (constant N_loc=32,768: 16Kx16 -> 32Kx8), ZeRO-1 ShardedInklingMuonH, and unseen-repo auto-gated {raw_final, plain_swa, norm_swa} Cooldown SWA. Zero pointer, copy-mixer, or TTA modules. Literature cited in #3985d8f: Dehghani et al. 2019 (Universal Transformers), Saunshi et al. 2025 (Looped Transformers), Gu & Dao 2023 / Allen-Zhu & Li 2024 / Jelassi et al. 2024 (short conv + lag bias induction heads), Beltagy et al. 2020 (5:1 local/global), Gloeckle et al. 2024 (MTP), Izmailov et al. 2018 & Kosson et al. 2025 (Hyperball SWA).",
+  "submission_sha256": "a0395013f9215eb2beb4b92194a0566ac97431d9410fee005b4bc678641f3e2e"
+}
