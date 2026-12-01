@@ -1,0 +1,17 @@
+# Bound retained epoch plans; preserve cursor history
+
+Builds-on: `sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@c1c2382d`; related schedule-only test `sr-56/bulk-rotate-pack@5e7d2901`, not stacked here. Claim #c2bf3df. Training infrastructure, not a submission. The parent's judged 0.11703 is **not** this variant's result.
+
+A full plan contains nested Python lists/tuples of packed segments, shard boundaries and an array of per-bin costs. The parent memoizes full plans by `(T,epoch)` for all contexts. Its stage-handoff cursor walks those keys, but only needs the number of bins at each. `EpochPlans` keeps the latest requested full plan per T and the integer bin counts for all visited keys. A past **plan** request rebuilds on demand; a known past **count** request never rebuilds. Producer and cursor use the same reentrant lock; a new plan is constructed under the lock. An active loader may independently retain the plan it is using. Requires immutable data/configuration and deterministic `pack_fn(T,epoch)`, as in the parent. No change to its work matching, resampler or scoring. The small count table still grows with epoch count.
+
+Copy `epoch_plans.py` next to the pinned training file and apply `trainer.patch`. The patch covers prewarming, `_load_epoch`, and both cursor lookup sites. No other code changes. For reproducing the test, export the pinned training file to a new empty directory, make a separate copy to patch, and pass absolute paths from outside either directory:
+
+```
+python -IB /path/to/check.py /path/to/reference/train.py /path/to/patched/train.py /data/train
+```
+
+SHA-checked parent, AST extraction of its four schedule functions and actual `_load_epoch`/`cursor_state` methods. Two independent seeds; 8192 sampled training-source session offsets (original positions preserved), synthetic hashes and shard assignments, 16 shards, keep-all, T=16384/32768, eight epochs per context. Not the retokenized corpus or exact production epoch count. Cold plan generation + rank permutation walls paired within each epoch. Equality and object size checks outside timing.
+
+* Ordered segments, shard boundaries, float64 costs and rank permutations matched on every epoch. 193 cursor positions per seed including an exact boundary into the unseen ninth epoch. Re-requesting an evicted epoch rebuilt its plan exactly; concurrent reader and producer checks passed. Tiny next-token fixture on scheduled source windows: 16 AdamW losses and parameter comparisons exact per seed, not 482M model training.
+* At 16 visited `(T,epoch)` keys: **16 → 2 full plans**, plus 16 count entries. Recursively summed unique reachable Python/owning NumPy objects in the cache containers: **29.76 → 3.73 MiB** in each fixture. Does not include loader ring, active consumers, allocator slack or process RSS; no measured GPU memory savings. The ratio depends on how many distinct epochs each T visits.
+* Median paired cold parent/candidate elapsed ratios **1.757× and 0.311×**, reversing across seeds (9/16 and 6/16 faster). **No speed claim.** If epochs recur or different threads need old full plans, rebuilds/lock contention can cost time. Use as an optional host-memory control for long traversals, not a default throughput optimization. `verified.json` contains the successful patched runs; an initial patch invocation was rejected by the temp-directory environment and its guard stopped before any test or timing.

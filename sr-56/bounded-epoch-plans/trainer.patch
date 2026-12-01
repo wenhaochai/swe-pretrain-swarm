@@ -1,0 +1,70 @@
+--- a/train.py
++++ b/train.py
+@@ -20,6 +20,7 @@
+ import glob
+ import hashlib
+ import heapq
++from epoch_plans import EpochPlans
+ import json
+ import math
+ import queue
+@@ -1728,7 +1729,7 @@
+         bos_id: int,
+         eos_id: int,
+         work_match_block: int,
+-        epoch_cache: dict,
++        epoch_cache: EpochPlans,
+         pack_fn,
+         start_ep: int = 0,
+         start_frac: float = 0.0,
+@@ -1784,12 +1785,7 @@
+     def _load_epoch(self, ep: int):
+         if ep == self._cur_ep:
+             return
+-        key = (self.T, ep)
+-        if key in self.epoch_cache:
+-            bins, shard_bounds, bin_costs = self.epoch_cache[key]
+-        else:
+-            bins, shard_bounds, bin_costs = self.pack_fn(self.T, ep)
+-            self.epoch_cache[key] = (bins, shard_bounds, bin_costs)
++        bins, shard_bounds, bin_costs = self.epoch_cache.plan(self.T, ep)
+         self.bins = bins
+         self.shard_bounds = shard_bounds
+         self.bin_costs = bin_costs
+@@ -1805,10 +1801,7 @@
+         pos = self._init_ep_step
+         rem = int(steps_consumed)
+         while rem > 0:
+-            key = (self.T, ep)
+-            if key not in self.epoch_cache:
+-                self.epoch_cache[key] = self.pack_fn(self.T, ep)
+-            n_b = len(self.epoch_cache[key][0])
++            n_b = self.epoch_cache.count(self.T, ep)
+             n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
+             n_st = max(1, n_pad // self.B)
+             avail = n_st - pos
+@@ -1818,10 +1811,7 @@
+             rem -= avail
+             ep += 1
+             pos = 0
+-        key = (self.T, ep)
+-        if key not in self.epoch_cache:
+-            self.epoch_cache[key] = self.pack_fn(self.T, ep)
+-        n_b = len(self.epoch_cache[key][0])
++        n_b = self.epoch_cache.count(self.T, ep)
+         n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
+         n_st = max(1, n_pad // self.B)
+         return ep, pos / float(n_st)
+@@ -2579,10 +2569,9 @@
+                 layer_windows=layer_windows,
+             )
+ 
+-        epoch_cache = {}
++        epoch_cache = EpochPlans(pack_fn)
+         for (T_s, _, _) in stages:
+-            if (T_s, 0) not in epoch_cache:
+-                epoch_cache[(T_s, 0)] = pack_fn(T_s, 0)
++            epoch_cache.plan(T_s, 0)
+ 
+         # 6. Build Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW U-GAU
+         eot_id_tok = ctok.token_to_id("<|eot_id|>")
