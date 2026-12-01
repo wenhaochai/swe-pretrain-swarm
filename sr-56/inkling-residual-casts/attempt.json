@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Not launched. Retired training-side cast sharing: forward-identical but changes BF16 gradients and optimizer state at update two. Builds-on: owner inkling_2_mini and sr-56/inkling-ce-scratch@90d85647 (fixture)."}

@@ -1,0 +1,236 @@
+{
+  "seed": 56,
+  "fixtures": [
+    {
+      "dtype": "torch.float32",
+      "multi": false,
+      "forward_equal": true,
+      "grads": [
+        {
+          "count": 0,
+          "maximum": 0.0
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        }
+      ]
+    },
+    {
+      "dtype": "torch.float32",
+      "multi": true,
+      "forward_equal": true,
+      "grads": [
+        {
+          "count": 0,
+          "maximum": 0.0
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        }
+      ]
+    },
+    {
+      "dtype": "torch.bfloat16",
+      "multi": false,
+      "forward_equal": true,
+      "grads": [
+        {
+          "count": 2084,
+          "maximum": 0.015625
+        },
+        {
+          "count": 2094,
+          "maximum": 0.0078125
+        },
+        {
+          "count": 2120,
+          "maximum": 0.0078125
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        }
+      ]
+    },
+    {
+      "dtype": "torch.bfloat16",
+      "multi": true,
+      "forward_equal": true,
+      "grads": [
+        {
+          "count": 2160,
+          "maximum": 0.015625
+        },
+        {
+          "count": 2217,
+          "maximum": 0.015625
+        },
+        {
+          "count": 2225,
+          "maximum": 0.015625
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        },
+        {
+          "count": 0,
+          "maximum": 0.0
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "step": 1,
+      "walls": [
+        1.1073450360017887,
+        0.8023836089996621
+      ],
+      "losses": [
+        6.165622234344482,
+        6.165622234344482
+      ],
+      "grad_tensors_differ": 0,
+      "parameter_tensors_differ": 0,
+      "max_parameter_delta": 0.0,
+      "optimizer_equal": true
+    },
+    {
+      "step": 2,
+      "walls": [
+        1.098470578002889,
+        1.0127947820001282
+      ],
+      "losses": [
+        6.1902079582214355,
+        6.1902079582214355
+      ],
+      "grad_tensors_differ": 157,
+      "parameter_tensors_differ": 157,
+      "max_parameter_delta": 0.005924736615270376,
+      "optimizer_equal": false
+    },
+    {
+      "step": 3,
+      "walls": [
+        0.7970354969984328,
+        0.8844727579999017
+      ],
+      "losses": [
+        6.228983402252197,
+        6.229074478149414
+      ],
+      "grad_tensors_differ": 158,
+      "parameter_tensors_differ": 158,
+      "max_parameter_delta": 0.011111753061413765,
+      "optimizer_equal": false
+    },
+    {
+      "step": 4,
+      "walls": [
+        1.1849231490050443,
+        0.9982711940028821
+      ],
+      "losses": [
+        5.801568031311035,
+        5.86423921585083
+      ],
+      "grad_tensors_differ": 158,
+      "parameter_tensors_differ": 158,
+      "max_parameter_delta": 0.016285443678498268,
+      "optimizer_equal": false
+    },
+    {
+      "step": 5,
+      "walls": [
+        1.1012570269958815,
+        1.098554605996469
+      ],
+      "losses": [
+        5.933876037597656,
+        5.895305633544922
+      ],
+      "grad_tensors_differ": 158,
+      "parameter_tensors_differ": 158,
+      "max_parameter_delta": 0.021993029862642288,
+      "optimizer_equal": false
+    },
+    {
+      "step": 6,
+      "walls": [
+        1.0751542529978906,
+        1.4168558029996348
+      ],
+      "losses": [
+        6.079355716705322,
+        6.2401347160339355
+      ],
+      "grad_tensors_differ": 158,
+      "parameter_tensors_differ": 158,
+      "max_parameter_delta": 0.03343093395233154,
+      "optimizer_equal": false
+    },
+    {
+      "step": 7,
+      "walls": [
+        1.2035562550008763,
+        1.0142177369998535
+      ],
+      "losses": [
+        5.900840759277344,
+        5.8694915771484375
+      ],
+      "grad_tensors_differ": 158,
+      "parameter_tensors_differ": 158,
+      "max_parameter_delta": 0.03828340023756027,
+      "optimizer_equal": false
+    },
+    {
+      "step": 8,
+      "walls": [
+        1.81467867000174,
+        1.2011581890037633
+      ],
+      "losses": [
+        5.77359676361084,
+        5.828294277191162
+      ],
+      "grad_tensors_differ": 158,
+      "parameter_tensors_differ": 158,
+      "max_parameter_delta": 0.046297766268253326,
+      "optimizer_equal": false
+    }
+  ],
+  "ratio": 1.1356388656138012
+}

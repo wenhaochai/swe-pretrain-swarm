@@ -1,0 +1,31 @@
+--- a/model.py
++++ b/model.py
+@@ -574,21 +574,21 @@
+     p_norm = unweighted_rms_norm_f32(partial, eps)
+     D = p_norm.shape[-1]
+     scale = D ** -0.5
+-    states = [*normed_blocks, p_norm]
++    states = [s.float() for s in normed_blocks] + [p_norm]
+     if query.ndim == 1:
+         qf = query.float() * scale
+-        scores = torch.stack([(s.float() * qf).sum(dim=-1) for s in states], dim=-1)   # [N, K]
++        scores = torch.stack([(s * qf).sum(dim=-1) for s in states], dim=-1)   # [N, K]
+         probs = F.softmax(scores, dim=-1)
+-        out = probs[:, 0:1] * states[0].float()
++        out = probs[:, 0:1] * states[0]
+         for k in range(1, len(states)):
+-            out = out + probs[:, k:k + 1] * states[k].float()
++            out = out + probs[:, k:k + 1] * states[k]
+         return out
+     q2 = query.squeeze(1).float() * scale   # [Q, D]
+-    scores = torch.stack([F.linear(s.float(), q2) for s in states], dim=-1)            # [N, Q, K]
++    scores = torch.stack([F.linear(s, q2) for s in states], dim=-1)            # [N, Q, K]
+     probs = F.softmax(scores, dim=-1)
+-    out = probs[:, :, 0:1] * states[0].float().unsqueeze(1)
++    out = probs[:, :, 0:1] * states[0].unsqueeze(1)
+     for k in range(1, len(states)):
+-        out = out + probs[:, :, k:k + 1] * states[k].float().unsqueeze(1)
++        out = out + probs[:, :, k:k + 1] * states[k].unsqueeze(1)
+     return out.unbind(1)
+ 
+ 
