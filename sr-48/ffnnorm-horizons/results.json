@@ -1,0 +1,265 @@
+
+
+
+{
+  "issue": "068b1d8#3",
+  "model_sha256": "02b23ed35f97b7e90a65d37c0800c848fdd1cf757d1db9c1f7cb64ab2a45287e",
+  "configuration": {
+    "dim": 64,
+    "heads": 4,
+    "inter": 192,
+    "layers": 2,
+    "context": 128,
+    "vocab": 1024
+  },
+  "fit_sessions": 16,
+  "held_sessions": 8,
+  "held_argument_bytes": 90985,
+  "bytes_by_session": [
+    15836,
+    10018,
+    5814,
+    10286,
+    14858,
+    17669,
+    9942,
+    6562
+  ],
+  "argument_tokens_by_session": [
+    7050,
+    5216,
+    2839,
+    5334,
+    7104,
+    7432,
+    5203,
+    3067
+  ],
+  "reproduce": "python -IB /workspace/wt-ffnnorm-horizons/sr-48/ffnnorm-horizons/investigate.py",
+  "versions": {
+    "python": "3.12.11",
+    "torch": "2.10.0+cu128",
+    "numpy": "2.5.5",
+    "tokenizers": "0.23.3",
+    "tiktoken": "0.14.0"
+  },
+  "fixture_rule": "First 24 eligible distinct train repositories among rows 0..255 in file order; every third held. No selection on score, length, or argument bytes.",
+  "exclusions": "Union of rows 0..63 (includes Qwen15 smoke rows 0..16), Qwen pilot first 16 distinct sessions/tasks/texts, and both phrase-buffer seeded source-index samples. Reject matching repo_key, repo, instance_id, id or text digest. Does not certify fixtures with unknown provenance.",
+  "schedule": "Separate from-scratch endpoint runs. Same 128 precomputed batches and target picks (64 uses prefix), initial tensors cloned per seed. Candidate LR warmup/cooldown in horizon-relative update units; mean post-update weights at first steps reaching 80/86/92/98 percent plus final. Thus 64 and 128 are not two measurements of one LR trajectory.",
+  "metric": "Full held TRAIN sessions; sliding 128-token CPU windows, harness-derived offsets and tool argument spans. Delta = postnorm minus control; pooled by argument bytes, not mean of session BPBs.",
+  "limitations": "One fixture, two seeds, short context, reduced FP32 CPU training, no dev or charged-wall/GPU evidence. No production changes.",
+  "rows_and_picks_sha256": "f651f88c47b9237c76ca340fc622e803f9a85cbf472c7a0bfd8c9aa5d5dafdce",
+  "previous_distinct_repo_keys": 340,
+  "previous_sessions": 462,
+  "split_sha256": "175e0cf2734b931cc98eb3b35bee0365b52775a42aa962a8c4799f1921d3f789",
+  "pairs": [
+    {
+      "seed": 0,
+      "updates": 64,
+      "input_tokens": 16384,
+      "initial_tensors_sha256": "bfd55d0be85889a6857a968f0fa7195a074a2c27d524b82db631453e3715c541",
+      "control": {
+        "bits_by_session": [
+          61903.81085252762,
+          46004.60671377182,
+          24767.477808475494,
+          46476.31643772125,
+          61018.23914766312,
+          66132.29810523987,
+          45320.07145023346,
+          26724.08788204193
+        ],
+        "bpb": 4.1583437753220265,
+        "swa_sha256": "2beffaee34cb96c16794332dfa38eeba8ec220df4469ddb48b9ff97a16090818"
+      },
+      "postnorm": {
+        "bits_by_session": [
+          62730.58962583542,
+          46849.141790390015,
+          24952.6775970459,
+          47374.945392131805,
+          61793.982296943665,
+          66559.78733968735,
+          45827.62167263031,
+          27088.46245241165
+        ],
+        "bpb": 4.211432743497017,
+        "swa_sha256": "78f10492ebc00524afa69764206bee9b8a4f640967d1338abd9c965d3749ec52"
+      },
+      "swa_updates": [
+        52,
+        56,
+        59,
+        63,
+        64
+      ],
+      "delta_bpb": 0.05308896817499065,
+      "delta_bpb_by_session": [
+        0.05220881367187423,
+        0.08430176448574511,
+        0.03185410880123909,
+        0.08736427711555055,
+        0.052210469059129634,
+        0.024194308361960452,
+        0.05105111872830925,
+        0.05552797475917715
+      ]
+    },
+    {
+      "seed": 0,
+      "updates": 128,
+      "input_tokens": 32768,
+      "initial_tensors_sha256": "bfd55d0be85889a6857a968f0fa7195a074a2c27d524b82db631453e3715c541",
+      "control": {
+        "bits_by_session": [
+          58391.86768102646,
+          43474.17459690571,
+          23577.969835281372,
+          44155.24486327171,
+          56188.48337984085,
+          63470.81217896938,
+          42317.61954283714,
+          25229.915948987007
+        ],
+        "bpb": 3.921592438612075,
+        "swa_sha256": "0aa89c252acbb301b1ea17103345493dd28044b914b499c50f09d4e20050eb8f"
+      },
+      "postnorm": {
+        "bits_by_session": [
+          58317.5285602808,
+          43518.33255696297,
+          23407.541134238243,
+          43809.403581261635,
+          56124.88274407387,
+          62901.25348734856,
+          42124.9909696579,
+          25021.938905239105
+        ],
+        "bpb": 3.904224563818905,
+        "swa_sha256": "ed6e8b8ab5b900279cb5002200aed53b8dbeca5f5cf3027a7b62a17c4d0203f3"
+      },
+      "swa_updates": [
+        103,
+        111,
+        118,
+        126,
+        128
+      ],
+      "delta_bpb": -0.017367874793170035,
+      "delta_bpb_by_session": [
+        -0.004694311741958757,
+        0.004407861854387962,
+        -0.029313502071401612,
+        -0.033622524014201675,
+        -0.004280565067100756,
+        -0.032234913782377424,
+        -0.019375233673229228,
+        -0.031694154792426384
+      ]
+    },
+    {
+      "seed": 1,
+      "updates": 64,
+      "input_tokens": 16384,
+      "initial_tensors_sha256": "3cc56bfebf6d97d6fd74ff8fecc4cc0cdc202a630dbcba9241c27df1b617220b",
+      "control": {
+        "bits_by_session": [
+          61620.59844112396,
+          45890.84254837036,
+          24712.32277727127,
+          46616.51273679733,
+          61238.41675186157,
+          66251.97143507004,
+          45332.95936012268,
+          26672.829981327057
+        ],
+        "bpb": 4.15822887324223,
+        "swa_sha256": "90895bbffac02c8eed709d95ebe5c09f9d8acf028b3d3c604d0002df2bbada1c"
+      },
+      "postnorm": {
+        "bits_by_session": [
+          61777.80548286438,
+          45689.47612476349,
+          24689.466642856598,
+          46695.75346851349,
+          60967.78461265564,
+          66034.73466491699,
+          45202.04061746597,
+          26690.022765636444
+        ],
+        "bpb": 4.151751215911117,
+        "swa_sha256": "55b789cff136ef0f370ced53d2717ea47a1c06bc31202303c37da6fe738d7a51"
+      },
+      "swa_updates": [
+        52,
+        56,
+        59,
+        63,
+        64
+      ],
+      "delta_bpb": -0.006477657331112496,
+      "delta_bpb_by_session": [
+        0.009927193845694461,
+        -0.020100461529933375,
+        -0.003931223669534374,
+        0.007703746035014195,
+        -0.018214573913442767,
+        -0.01229479711093133,
+        -0.01316825011634558,
+        0.002620052470190065
+      ]
+    },
+    {
+      "seed": 1,
+      "updates": 128,
+      "input_tokens": 32768,
+      "initial_tensors_sha256": "3cc56bfebf6d97d6fd74ff8fecc4cc0cdc202a630dbcba9241c27df1b617220b",
+      "control": {
+        "bits_by_session": [
+          58609.84794604778,
+          43661.85689544678,
+          23463.67429459095,
+          44226.88520467281,
+          56468.71162092686,
+          63371.77009046078,
+          42316.65839934349,
+          25213.55150079727
+        ],
+        "bpb": 3.927383150544449,
+        "swa_sha256": "59fc1215a279629041db25bd7dc9849b0252b21fb527c8ef13c058a06285f8c4"
+      },
+      "postnorm": {
+        "bits_by_session": [
+          58294.47842562199,
+          43306.85169291496,
+          23272.621641874313,
+          44126.26361525059,
+          56032.46590387821,
+          63238.54663300514,
+          41973.38294887543,
+          25122.614653348923
+        ],
+        "bpb": 3.905778155902287,
+        "swa_sha256": "16d7c9e5f6ed51a8f5d843fae1418988310d18e4ecd1b98e11ed2cdda9ff8c2d"
+      },
+      "swa_updates": [
+        103,
+        111,
+        118,
+        126,
+        128
+      ],
+      "delta_bpb": -0.021604994642162367,
+      "delta_bpb_by_session": [
+        -0.019914720916001296,
+        -0.035436734131744314,
+        -0.03286079338091446,
+        -0.00978238279430546,
+        -0.029360998589893997,
+        -0.007539954578959481,
+        -0.034527806323482534,
+        -0.013858099275883724
+      ]
+    }
+  ]
+}
