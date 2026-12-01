@@ -219,5 +219,44 @@
       ]
     },
     "decision": "No sign reversal, but seed 0 shrank to a small gain indistinguishable from zero by session resampling. Compression now increases the number of sampled argument targets at both seeds, unlike T512/B2. Keep waiting for the short official result; do not infer production gain from miniatures."
+  },
+  "miniature_disjoint_refit": {
+    "scope": "Fresh fit fixture and BPE, shared across 4 new from-scratch miniature trunks. Shuffled train sessions between indices 576 and 1599, excluding first 32 fit repos and earlier macro panel session indices; selected 56 distinct nonempty metadata repo_keys. First 32 for fit, remaining 24 for evaluation. New seeds 2,3; T1024/B1, 64 steps, 65536 slots per model. No pointer. Evaluation at identical post-EOT suffix histories, half-stride 1024; all 968 calls, 263539 targets over 517224 argument bytes. Not dev, not a production-time comparison.",
+    "reproduction": "With a new empty root: disjoint_fixture.py ROOT, then context1024_train.py CODE ROOT/fixture ROOT {on,off} {2,3} (run on2 first to fit tokenizer), and disjoint_eval.py CODE ROOT 1024. OMP/BLAS threads=1. No generated files packaged.",
+    "off": [
+      3.8158558,
+      3.8421374
+    ],
+    "on": [
+      3.8051689,
+      3.7795615
+    ],
+    "delta": [
+      -0.0106869,
+      -0.0625759
+    ],
+    "paired_repo_bootstrap_95pct": [
+      [
+        -0.04159,
+        0.0148604
+      ],
+      [
+        -0.0815805,
+        -0.0481465
+      ]
+    ],
+    "repo_wins_of_24": [
+      14,
+      23
+    ],
+    "arg_targets_off": [
+      7506,
+      6418
+    ],
+    "arg_targets_on": [
+      10643,
+      10943
+    ],
+    "interpretation": "Direction replicated on a different train fixture, tokenizer, seeds and held-out repos. Magnitude varied substantially; seed 2 interval crosses zero. Intervals condition on fitted checkpoints and are not uncertainty across training seeds. Keep the short pilot pending, no quantitative extrapolation to 32K."
   }
 }
