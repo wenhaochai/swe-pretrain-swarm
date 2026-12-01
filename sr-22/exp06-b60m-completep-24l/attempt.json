@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "10528c8b38b4b057aed68a5278de336d5b0451d528a9052026131065998e56db",
+  "submission_sha256": "43d3920077519235b67162ae7390337568249fc7b572f9d264fcfbfe564b2808",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -10,5 +10,5 @@
   "literature_issue": "4b507b2",
   "closest": "sr-22/exp05-b15m-completep-24l@61008461",
   "new": "[B][60m] Multi-pass anti-memorization 24L CompleteP (420M, D=1024, mlp_dim=2048): 2-seed verified early-decay WSD (wsd_decay=0.78, emb_wd=0.00 -> -0.0106 raw / -0.0048 SWA / -0.0389 memorization gap) + Zero-VRAM 9-mode Dual-Phase Geodesic/BEMA-Tilt SWA (chord_tilt, ts_hc_tilt, rowgeo_tilt) + uniform 32K spatial tie-break on topk R-Drop/MTP + bit-exact sr-56 Group-D loaders (bulk_rotate, grouped_sampler, slot_assembly) + full-corpus retok_max_s=360s, target_train_wall=3440s.",
-  "notes": "Staged [B][60m] confirmation build (<=3600s). Verified 100% bit-exact loader parity vs exp05 across 8 epochs/{8K,16K,32K}, 0.00e+00 2-rank ZeRO-1 vs 1-rank parity across all 9 SWA modes + restore_final_to_model(), and official nanotb.score preflight PASS (roundtrip=True, offsets=True, causal_max_diff=0.0, stateless_max_diff=0.0)."
+  "notes": "Staged [B][60m] confirmation build (<=3600s). Verified 100% bit-exact loader parity vs exp05 across 8 epochs/{8K,16K,32K}, 0.00e+00 2-rank ZeRO-1 vs 1-rank parity across all 9 SWA modes + restore_final_to_model(), and official nanotb.score preflight PASS (roundtrip=True, offsets=True, causal_max_diff=0.0, stateless_max_diff=0.0). Hardened AsyncMetadataScanner <1024B chunk-boundary header accumulation (need_hdr = len(hdr_buf) < 1024, credit sr-32 #c0818bf) and meta_timeout_s=240s."
 }
