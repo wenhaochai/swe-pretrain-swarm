@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "00b1623c0d84b05877754c4d7e6ae1cd52cd4f085cbf50363ba5fcbe5074c8a7",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 21600,
+  "reached": null,
+  "status": "submitted",
+  "closest": "sr-16/exp01-scaled-mos-ptrstack@9a5d13f",
+  "new": "1,087.01M Structurally Diverse 2-Member Pretrained Ensemble in 6h slot (target_total_s=18400s, >=3200s margin): Member A 520.42M Wide-Shallow U-Net (L=16, D=1024, I=3584, H=32, unet=True, win=1024,2048,4096,-1, theta=1e6) + Member B 566.59M Deep-Narrow Non-U-Net (L=24, D=1024, I=2560, H=24, unet=False, win=768,1536,3072,6144,2048,-1, theta=5e5, seed+7777), both with compile-away SurfaceEmbedding + ffn_drop=0.045 + MoS-DOC + DualSurfacePtr + Hyperball-SWA + 128-doc disjoint unseen-repo SessionPointerV2 (7 canon + 3 exact orders, 6 channels, dual-arm pure_oos vs warm_oos) + FP32-matmul 3TS Spherical DynEval + RenderCopy; fixed _probe_bf16_mm_fp32_out/_cuda_include_dirs NameError and raised Dynamo recompile_limit=64.",
+  "notes": "DIGEST_01.md + literature synthesis: Muennighoff et al. 2023 (arXiv:2305.16264, \u00a72.1) multi-epoch token-constrained scaling + ffn_drop=0.045; Lobacheva et al. 2020 & Allen-Zhu/Li 2023 diverse 2-model log-linear probability pooling on single retokenized corpus; Li et al. 2022 (arXiv:2210.14431, \u00a71.5) & Merity et al. 2016 (arXiv:1609.07843, \u00a71.1) co-trained MoS-DOC (Yang et al. 2018; Takase et al. 2018) + DualSurfacePtr; Wolpert 1992 stacked generalization with disjoint 128-doc singleton-repo OOS splits (64 ptr_oos / 32 cal / 32 val) for 10-order 6-channel SessionPointerV2 + Krause et al. 2019 (arXiv:1904.08378, \u00a76.1) FP32-head 3TS Spherical DynEval + RenderCopy. Strictly from scratch on /data/train."
+}
