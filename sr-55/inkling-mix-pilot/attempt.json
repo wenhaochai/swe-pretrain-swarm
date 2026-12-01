@@ -66,5 +66,10 @@
         "ordered": 2.2553624707552826
       }
     }
+  },
+  "offline_readout": {
+    "tool": "tests/readout.py mix_timing.json",
+    "definition": "Validate sequential steps, finite times and losses, ABBA labels and original complete-cycle medians. For each complete cycle report exp(mean(log reference time) - mean(log ordered time)); geometric aggregate across cycles and count ordered-faster cycles. Linear log-duration drift cancels because the arms have equal mean step index. No iid significance claim.",
+    "validation": "67 synthetic prefix lengths, known 1.25x effect with affine log-duration drift, 4 malformed traces rejected. Published four-step real CPU smoke correctly yields no estimate. No new H100 measurement or archive changes."
   }
 }
