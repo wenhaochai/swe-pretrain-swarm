@@ -56,7 +56,7 @@ def fixture(old_held, out):
     return sum(sizes)
 
 
-def run(control, treatment, old_held, out, reuse_panel=False, steps=320):
+def run(control, treatment, old_held, out, reuse_panel=False, steps=320, unscaled=False):
     for f in ('codec.py','train.py','data.py'):
         assert (control/f).read_bytes()==(treatment/f).read_bytes()
     panel = old_held if reuse_panel else out
@@ -73,17 +73,24 @@ def run(control, treatment, old_held, out, reuse_panel=False, steps=320):
         for first in ((False,True) if seed==53 else (True,False)):
             code = treatment if first else control
             ck = out/f'{seed}-{int(first)}'
-            subprocess.run([sys.executable,'-IB',str(code/'train.py'),'--smoke','--steps',str(steps),'--seed',str(seed),'--data',str(panel/'input'),'--out',str(ck)],env=env,check=True)
+            subprocess.run([sys.executable,'-IB',str(code/'train.py'),'--smoke','--steps',str(steps),'--seed',str(seed),'--data',str(panel/'input'),'--out',str(ck)]+(['--control'] if unscaled else []),env=env,check=True)
             s = json.loads((ck/'train_stats.json').read_text())
             assert s['steps']==steps and s['input_tokens']==256*steps
             if reuse_panel:
-                for f in ('tokenizer.json','config.json'):
-                    assert (ck/f).read_bytes()==(panel/ck.name/f).read_bytes()
+                ref = panel/ck.name
+                assert (ck/'tokenizer.json').read_bytes()==(ref/'tokenizer.json').read_bytes()
+                cfg = json.loads((ref/'config.json').read_text())
+                assert cfg['scale_residual_init'] is True
+                cfg['scale_residual_init'] = not unscaled
+                assert json.loads((ck/'config.json').read_text())==cfg
+                if steps==320:
+                    prev = json.loads((ref/'train_stats.json').read_text())
+                    assert all(prev[k]==s[k] for k in ('parameters','steps','input_tokens','seed','swa_steps'))
             checks.append(((ck/'tokenizer.json').read_bytes(),(ck/'config.json').read_bytes(),s['parameters'],s['swa_steps']))
             r = score.worker(str(code),str(ck),str(panel/'held.jsonl'),0,1,str(ck/'score.json'),device=torch.device('cpu'))
             assert r['sessions']==8 and r['bytes_args']==nbytes and r['causal']['ok'] and not r['offset_failures'] and not r['roundtrip_failures']
             scores[first] = r['bits_args']/nbytes
-            print(json.dumps(dict(seed=seed,ffn_first=first,bpb=scores[first],bytes_args=nbytes)),flush=True)
+            print(json.dumps(dict(seed=seed,scaled=not unscaled,ffn_first=first,bpb=scores[first],bytes_args=nbytes)),flush=True)
         assert checks[0]==checks[1]
         print('paired delta',seed,scores[True]-scores[False],flush=True)
 
@@ -94,4 +101,5 @@ if __name__=='__main__':
         p.add_argument(k,type=Path)
     p.add_argument('--reuse-panel',action='store_true',help='old_held is an existing replication panel directory')
     p.add_argument('--steps',type=int,default=320)
+    p.add_argument('--unscaled',action='store_true')
     run(**vars(p.parse_args()))
