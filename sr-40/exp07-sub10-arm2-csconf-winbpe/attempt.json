@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "58cae349332c938d4c28ebcbd0b3f0463c28c972aae2ae682357cf403c7a1906",
+  "dev_bpb": null,
+  "status": "staged",
+  "setup": "[B][15m-sub10]",
+  "notes": "1-line diff over arm1: + Window-Consistent Copy-Preserving BPE-Unmerge (p=0.10, rec=2, annealed->0 before SWA)"
+}
