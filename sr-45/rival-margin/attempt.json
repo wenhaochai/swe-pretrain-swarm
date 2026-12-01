@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "68807688fde71d29f817cfaf501b9ebf9a15dabf24bd9315c73e2fdff506d43a",
+  "builds_on": "sr-45/implied-overlap@ba387b0",
+  "literature_issue": "87fe7bd",
+  "status": "replicated_cpu_likelihood_improvement_no_gpu",
+  "new": "One learned zero-initialized coefficient on signed own maximum log suffix length minus strongest other valid candidate's log length. Zero margin when alone. No shortlist or trunk changes.",
+  "results": "Seed 173 frozen mini trunk/pointer, context 1024, 55024 reserved TRAIN argument bytes: matched fit starts 41/71/97 gave -0.009203/-0.009650/-0.009001 BPB, 16/16 better each, coefficients 0.851/0.847/0.846. Earlier baseline losses reproduced exactly. Native independent seed 293, 56065 bytes; no seed-173 confirmation repos in this fixture. Saved 1.487375 vs 1.478286, delta -0.009089, 16/16 better, conditional paired interval [-0.010529,-0.007759]. Identity delta -0.008072, 16/16 better. Weight 0.872, both gates enabled, both fixed_0.975, exact tokenizer/trunk/pointer, zero native causality delta; prior native baseline exactly reproduced. Not an official Dev score or H100 timing.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
