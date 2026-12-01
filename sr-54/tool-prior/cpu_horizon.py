@@ -19,6 +19,11 @@ if '--trunk-seed' in sys.argv:
     i = sys.argv.index('--trunk-seed'); trunk_seed = int(sys.argv[i+1]); del sys.argv[i:i+2]
     assert source.count('model.reset_parameters(args.seed)') == 1
     source = source.replace('model.reset_parameters(args.seed)',f'model.reset_parameters({trunk_seed})')
+if '--force-ema' in sys.argv:
+    sys.argv.remove('--force-ema')
+    old_choice = 'use_ema_win = bool(val_b > 0 and bpb_ema < bpb_raw - 1e-5)'
+    assert source.count(old_choice)==1
+    source = source.replace(old_choice,'use_ema_win = True')
 out = Path(sys.argv[1]); assert not out.exists() or not any(out.iterdir())
 sys.argv = [str(recipe/'train.py'),'--data','/data','--out',str(out),'--seed','0','--max_steps','192','--seq_len','256','--batch','2','--layers','2','--hidden','64','--heads','4','--kv_heads','4','--mlp_dim','128','--target_vocab','1024','--tok_fit_docs','20','--tok_fit_slice_toks','512','--tok_fit_max_mb','1','--prog_3stage','0','--compile','0','--ctx_warmup','64','--window_schedule','128,-1','--ptr_steps','20','--log_every','32',*sys.argv[2:]]
 __file__ = str(recipe/'train.py')
