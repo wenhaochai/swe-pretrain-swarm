@@ -1,0 +1,9 @@
+{
+  "status": "cpu-diagnostic",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "issue": "871335d",
+  "control": "sr-52/qwen15-parallel@6e781e6",
+  "notes": "Eight layers, width 128, eight heads, FFN 384, context 128. Unit embedding gain. Train plain and shared attention gate separately from scratch for 384 updates each on seeds 0 and 1; score all argument targets on 24 held TRAIN repos. Negative delta favors gate. CPU only, no GPU submission."
+}
