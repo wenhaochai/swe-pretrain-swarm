@@ -1,0 +1,1 @@
+{"claim":"eebdf99","builds_on":"owner inkling_2_mini; sr-56/inkling-linear-docmeta@181f88f6","job":null,"submission_sha256":null,"dev_bpb":null,"notes":"Not submitted. Skipping RNG snapshots in deterministic non-reentrant checkpoints matched CPU block gradients and two eight-update replays; reduced complete-step reference/candidate ratios 0.951x and 0.902x. Retain parent."}
