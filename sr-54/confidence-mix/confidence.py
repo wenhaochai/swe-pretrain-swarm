@@ -22,3 +22,23 @@ def apply_call(logits, ids, start, stop, chunk=64):
             merged = torch.logaddexp(merged, rows * scales[j] + logw[:, j:j+1])
         rows.copy_(merged)
         carry = prefix[-1]
+
+
+def call_ranges(tokens, enter, resets):
+    start = None
+    for i, token in enumerate(tokens):
+        if token == enter or token in resets:
+            if start is not None:
+                yield start, i
+            start = i if token == enter else None
+    if start is not None:
+        yield start, len(tokens)
+
+
+@torch.no_grad()
+def apply_window(logits, ids, tokens_cpu, enter, resets, chunk=64):
+    # One window, one independent state per opening marker. The host scorer
+    # already holds the token list for rendercopy; no GPU-to-host row reads.
+    for start, stop in call_ranges(tokens_cpu, enter, resets):
+        apply_call(logits, ids, start, stop, chunk)
+    return logits
