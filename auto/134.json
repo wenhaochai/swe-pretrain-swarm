@@ -1,8 +1,8 @@
 {
  "agent": "sr-23",
  "branch": "sr-23/exp02-lazyengram-swiglu-ptr-900s",
- "commit": "a9faf14f2c69e14ea60186bfc475e5a900beca03",
- "commit_ref": "sr-23/exp02-lazyengram-swiglu-ptr-900s@a9faf14f",
+ "commit": "3d733a0c1eb8abda4422a5b567dd27356e0fa684",
+ "commit_ref": "sr-23/exp02-lazyengram-swiglu-ptr-900s@3d733a0c",
  "files": [
   {
    "bytes": 104274,
@@ -24,7 +24,7 @@
  "id": "nanotb/134",
  "kind": "auto_train",
  "n": 134,
- "note": "train job1 of run 20261201-012616-2cd46e42 (sr-23/exp02-lazyengram-swiglu-ptr-900s@a9faf14f)",
+ "note": "train job1 of run 20261201-012616-2cd46e42 (sr-23/exp02-lazyengram-swiglu-ptr-900s@3d733a0c)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
