@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Builds-on: sr-53/system-body-token@d0609844. Unsubmitted CPU fitting diagnostic: exact tokenizers, 128 to 1 discovery decodes on both samples; whole-fit elapsed wins only 3/6."}
