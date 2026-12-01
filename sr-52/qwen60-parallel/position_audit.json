@@ -1,0 +1,50 @@
+[
+  {
+    "cap_per_rank": 8388608,
+    "steps": 256,
+    "segments": 1782,
+    "retokenized_ids": 66393466,
+    "input_draws": 16777216,
+    "unique_input_positions": 14081419,
+    "label_draws": 4194304,
+    "unique_label_positions": 3870018,
+    "unique_input_fraction": 0.8393179774284363,
+    "unique_label_fraction": 0.9226841926574707
+  },
+  {
+    "cap_per_rank": 8388608,
+    "steps": 1024,
+    "segments": 1782,
+    "retokenized_ids": 66393466,
+    "input_draws": 67108864,
+    "unique_input_positions": 37921756,
+    "label_draws": 16777216,
+    "unique_label_positions": 12881555,
+    "unique_input_fraction": 0.5650781989097595,
+    "unique_label_fraction": 0.767800509929657
+  },
+  {
+    "cap_per_rank": 33554432,
+    "steps": 256,
+    "segments": 7107,
+    "retokenized_ids": 265520344,
+    "input_draws": 16777216,
+    "unique_input_positions": 15968205,
+    "label_draws": 4194304,
+    "unique_label_positions": 4100447,
+    "unique_input_fraction": 0.9517791867256165,
+    "unique_label_fraction": 0.9776227474212646
+  },
+  {
+    "cap_per_rank": 33554432,
+    "steps": 1024,
+    "segments": 7107,
+    "retokenized_ids": 265520344,
+    "input_draws": 67108864,
+    "unique_input_positions": 56336068,
+    "label_draws": 16777216,
+    "unique_label_positions": 15490140,
+    "unique_input_fraction": 0.8394728302955627,
+    "unique_label_fraction": 0.9232842922210693
+  }
+]
