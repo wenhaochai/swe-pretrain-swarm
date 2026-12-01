@@ -800,5 +800,74 @@
         ]
       }
     ]
+  },
+  "host_boundaries": {
+    "scope": "Input is a NumPy host batch; timing boundary construction only, no sampling/casting to int64, transfer or training included. Two independent processes, 128 train windows per shape, 4 ABBA block estimates per arm.",
+    "measurements": [
+      {
+        "edge_cases": 922,
+        "real_batches": 384,
+        "exact_grads": 337,
+        "loss": 6.0991291999816895,
+        "timings": [
+          {
+            "b": 1,
+            "t": 2048,
+            "us": {
+              "ref": 74.13664452826652,
+              "host": 16.08553125720391
+            }
+          },
+          {
+            "b": 1,
+            "t": 32768,
+            "us": {
+              "ref": 191.0425859392717,
+              "host": 41.15837499796271
+            }
+          },
+          {
+            "b": 8,
+            "t": 2048,
+            "us": {
+              "ref": 133.60620312852234,
+              "host": 32.27159375995825
+            }
+          }
+        ]
+      },
+      {
+        "edge_cases": 922,
+        "real_batches": 384,
+        "exact_grads": 337,
+        "loss": 6.0991291999816895,
+        "timings": [
+          {
+            "b": 1,
+            "t": 2048,
+            "us": {
+              "ref": 64.73743750490257,
+              "host": 15.227480460566767
+            }
+          },
+          {
+            "b": 1,
+            "t": 32768,
+            "us": {
+              "ref": 175.4733789027796,
+              "host": 40.106960938146585
+            }
+          },
+          {
+            "b": 8,
+            "t": 2048,
+            "us": {
+              "ref": 125.0901992193576,
+              "host": 32.47973047137975
+            }
+          }
+        ]
+      }
+    ]
   }
 }
