@@ -72,5 +72,32 @@
     "definition": "Validate sequential steps, finite times and losses, ABBA labels and original complete-cycle medians. For each complete cycle report exp(mean(log reference time) - mean(log ordered time)); geometric aggregate across cycles and count ordered-faster cycles. Linear log-duration drift cancels because the arms have equal mean step index. No iid significance claim.",
     "validation": "67 synthetic prefix lengths, known 1.25x effect with affine log-duration drift, 4 malformed traces rejected. Published four-step real CPU smoke correctly yields no estimate. No new H100 measurement or archive changes.",
     "log_tail_fallback": "tests/tail_readout.py accepts decoded plain-text rank-0 log tail from one job; requires absolute step alignment and all 16 rows per included cycle. Never extrapolates whole-run rates. 1596 interval fixtures, 48 missing rows, 4 malformed streams, and real four-step CPU smoke tested."
+  },
+  "message_profile_cpu": {
+    "scope": "One CPU rank D32/T32/V128256, five unprofiled train updates (first dropped from median) then one profiled step on train, per fresh process. 2 tagged calls; backward engine nodes matched by forward autograd sequence numbers. Includes complete MuonH step. Profile overhead material; do not extrapolate to D512/T2048 H100. Profiler printed gpuGetDeviceCount code 35 but CPU profiles completed.",
+    "runs": [
+      {
+        "loss": 12.120038032531738,
+        "mix_calls": 2,
+        "associated_sequences": 52,
+        "backward_nodes": 52,
+        "forward_ms": 0.9342620000000025,
+        "backward_ms": 0.9393010000001523,
+        "profiled_step_ms": 506.551273,
+        "baseline_step_ms": 410.7038239999383,
+        "profiled_fraction": 0.003698664083705017
+      },
+      {
+        "loss": 12.120038032531738,
+        "mix_calls": 2,
+        "associated_sequences": 52,
+        "backward_nodes": 52,
+        "forward_ms": 0.9284100000000035,
+        "backward_ms": 0.9313929999998655,
+        "profiled_step_ms": 482.36558299999996,
+        "baseline_step_ms": 405.8009515001686,
+        "profiled_fraction": 0.0038555880965493116
+      }
+    ]
   }
 }
