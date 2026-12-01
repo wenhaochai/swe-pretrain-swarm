@@ -85,6 +85,9 @@ def find_source_tokenizer(data_dir: str) -> str:
     raise FileNotFoundError(f"Could not find source tokenizer.json near {data_dir}")
 
 
+SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>\n"
+
+
 class CopyTikTok:
     """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets."""
 
@@ -96,17 +99,20 @@ class CopyTikTok:
         vocab_size: int,
         bos_id: int,
         eos_id: int,
+        system_bodies=None,
     ):
         import tiktoken
 
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
         self.special_tokens = dict(special_tokens)
+        self.system_bodies = dict(system_bodies or {})
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
         max_id = max(
             max(mergeable_ranks.values()) if mergeable_ranks else 0,
             max(special_tokens.values()) if special_tokens else 0,
+            max(self.system_bodies.values()) if self.system_bodies else 0,
             self.bos_id,
             self.eos_id,
         )
@@ -122,8 +128,12 @@ class CopyTikTok:
             pb[idx] = b_seq
         for s, idx in self.special_tokens.items():
             pb[idx] = s.encode("utf-8")
+        for body, idx in self.system_bodies.items():
+            pb[idx] = body.encode("utf-8")
+        self._header_ids = self._enc.encode(SYSTEM_HEADER, allowed_special="all") if self.system_bodies else []
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
+        self._single_str = [b.decode("utf-8", errors="replace") for b in pb]
         char_len = [-1] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
@@ -132,21 +142,53 @@ class CopyTikTok:
                 char_len[idx] = -1
         self.char_len = char_len
 
+    def _split_system(self, text: str):
+        if not self.system_bodies:
+            return [], text
+        bos = "<|begin_of_text|>"
+        start = len(bos) if text.startswith(bos) else 0
+        if text.startswith(SYSTEM_HEADER, start):
+            start_body = start + len(SYSTEM_HEADER)
+            end = text.find("<|eot_id|>", start_body, start_body + 32780)
+            if end >= 0:
+                idx = self.system_bodies.get(text[start_body:end])
+                if idx is not None:
+                    prefix = ([self.bos_id] if start else []) + self._header_ids + [idx]
+                    return prefix, text[end:]
+        return [], text
+
     def encode(self, text: str) -> list:
-        return self._enc.encode(text, allowed_special="all")
+        prefix, rest = self._split_system(text)
+        if not prefix:
+            return self._enc.encode(rest, allowed_special="all")
+        return prefix + self._enc.encode(rest, allowed_special="all")
 
     def encode_array(self, text: str):
-        """Native uint32 array encoding (sr-54/bpe-buffer, sr-56/sr42-batch-buffer) with surrogate fallback."""
+        """Native uint32 array encoding (sr-54/bpe-buffer, sr-56/macro-native-pool) with surrogate fallback."""
+        prefix, rest = self._split_system(text)
         fn = getattr(self._enc, "encode_to_numpy", None)
         if fn is not None:
             try:
-                return fn(text, allowed_special="all")
+                tail = fn(rest, allowed_special="all")
+                if not prefix:
+                    return tail
+                out = np.empty(len(prefix) + len(tail), dtype=np.uint32)
+                out[:len(prefix)] = prefix
+                out[len(prefix):] = tail
+                return out
             except UnicodeEncodeError:
                 pass
-        return self._enc.encode(text, allowed_special="all")
+        tail_l = self._enc.encode(rest, allowed_special="all")
+        return prefix + tail_l if prefix else tail_l
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
-        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        if not texts:
+            return []
+        if not self.system_bodies:
+            return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        pref, rest = zip(*(self._split_system(text) for text in texts))
+        tails = self._enc.encode_batch(list(rest), num_threads=max(1, int(num_threads)), allowed_special="all")
+        return [p + t if p else t for p, t in zip(pref, tails)]
 
     def encode_array_batch(self, texts: list, num_threads: int = 4, pool=None) -> list:
         if getattr(self._enc, "encode_to_numpy", None) is None:
@@ -157,6 +199,11 @@ class CopyTikTok:
             return list(ex.map(self.encode_array, texts))
 
     def decode(self, ids) -> str:
+        n = len(ids)
+        if n == 0:
+            return ""
+        if n == 1:
+            return self._single_str[int(ids[0])]
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
@@ -208,6 +255,7 @@ class CopyTikTok:
             ordered[idx] = base64.b64encode(b_seq).decode("ascii")
         payload = {
             "type": "copy_tiktok",
+            "system_bodies": self.system_bodies,
             "pat_str": self.pat_str,
             "vocab_size": self.vocab_size,
             "bos_id": self.bos_id,
@@ -228,10 +276,12 @@ class CopyTikTok:
         for idx, b64 in enumerate(d["tokens_b64"]):
             if b64 is not None:
                 mergeable_ranks[base64.b64decode(b64)] = idx
+        sb = d.get("system_bodies")
         return cls(
             pat_str=d["pat_str"],
             mergeable_ranks=mergeable_ranks,
             special_tokens={k: int(v) for k, v in d["special_tokens"].items()},
+            system_bodies={k: int(v) for k, v in sb.items()} if sb else None,
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
@@ -264,7 +314,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     if not isinstance(tok, CopyTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
-    specials_set = set(tok.special_tokens.values())
+    specials_set = set(tok.special_tokens.values()) | set(getattr(tok, "system_bodies", {}).values())
     mr = tok.mergeable_ranks
 
     fwd_edges = {}
@@ -722,6 +772,7 @@ def fit_copy_tokenizer(
     slice_toks: int = 4096,
     max_mb: float = 48.0,
     tc_frac: float = 0.10,
+    macro_tok: int = 0,
 ) -> CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer on `--data/train` ONLY."""
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
@@ -819,9 +870,88 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
+    # Train-only lossless scaffold-macro discovery (zero dev reads):
+    #   macro_tok >= 1: recurring exact system prompt bodies (sr-53/system-body-token@d0609844)
+    #   macro_tok >= 2: recurring non-argument bracketed scaffold status lines/prefixes (sr-39/exp11-b15m-macro2@5a8d252e)
+    bodies = []
+    scan_idxs = cand_idxs[:min(128, len(cand_idxs))]
+    if int(macro_tok) >= 1 and src_dec.eot_id is not None and scan_idxs:
+        sys_counts = collections.Counter()
+        for idx in scan_idxs:
+            lo, hi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            ends = np.flatnonzero(src_toks[lo:min(hi, lo + 16384)] == src_dec.eot_id)
+            if len(ends):
+                pref, _, _ = src_dec.decode_body(src_toks, lo, lo + int(ends[0]))
+                if pref.startswith(SYSTEM_HEADER):
+                    body = pref[len(SYSTEM_HEADER):]
+                    if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                        sys_counts[body] += 1
+        bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
+
+    if int(macro_tok) >= 2 and len(scan_idxs) >= 16:
+        pat_br = re.compile(r"\[[^\n\[\]]{20,80}\]")
+        pat_pr = re.compile(r"\[[A-Za-z][A-Za-z0-9 _-]{12,50}: ")
+        br_occ, br_docs = collections.Counter(), collections.Counter()
+        pr_occ, pr_docs = collections.Counter(), collections.Counter()
+        tc_arg_spans = []
+        n_scan = len(scan_idxs)
+        for idx in scan_idxs:
+            lo, hi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            s_full, _, _ = src_dec.decode_body(src_toks, lo, hi)
+            e0 = s_full.find("<|eot_id|>")
+            rest = s_full[e0 + len("<|eot_id|>"):] if e0 >= 0 else s_full
+            non_tc_parts = []
+            pos_tc = 0
+            while True:
+                a_tc = rest.find("<tool_call>", pos_tc)
+                if a_tc < 0:
+                    non_tc_parts.append(rest[pos_tc:])
+                    break
+                non_tc_parts.append(rest[pos_tc:a_tc])
+                b_tc = rest.find("</tool_call>", a_tc + 11)
+                if b_tc < 0:
+                    tc_arg_spans.append(rest[a_tc:])
+                    break
+                tc_arg_spans.append(rest[a_tc:b_tc + 12])
+                pos_tc = b_tc + 12
+            clean = "".join(non_tc_parts)
+            seen_b, seen_p = set(), set()
+            for m in pat_br.finditer(clean):
+                st = m.group(0)
+                if not any(ch in st for ch in '<>"{}') and all(sp not in st for sp in specials):
+                    br_occ[st] += 1
+                    if st not in seen_b:
+                        seen_b.add(st)
+                        br_docs[st] += 1
+            for m in pat_pr.finditer(clean):
+                st = m.group(0)
+                if not any(ch in st for ch in '<>"{}') and all(sp not in st for sp in specials):
+                    pr_occ[st] += 1
+                    if st not in seen_p:
+                        seen_p.add(st)
+                        pr_docs[st] += 1
+        min_docs = max(6, int(0.40 * n_scan))
+        min_occ = max(32, int(1.15 * n_scan))
+        cands_br = [
+            st for st, occ in sorted(br_occ.items(), key=lambda kv: -kv[1] * len(kv[0]))
+            if br_docs[st] >= min_docs and occ >= min_occ
+        ][:6]
+        cands_pr = [
+            st for st, occ in sorted(pr_occ.items(), key=lambda kv: -kv[1] * len(kv[0]))
+            if pr_docs[st] >= min_docs and occ >= min_occ and not any(st in b for b in cands_br)
+        ][:2]
+        tc_joined = "\n".join(tc_arg_spans)
+        for st in cands_br + cands_pr:
+            if st not in special_set and st not in tc_joined:
+                specials.append(st)
+                special_set.add(st)
+
     chunks = []
     for s in texts:
         sc = s
+        for b_sys in bodies:
+            if b_sys in sc:
+                sc = sc.replace(b_sys, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -830,7 +960,7 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -863,6 +993,11 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    body_map = {}
+    for body in bodies:
+        body_map[body] = nxt
+        nxt += 1
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -873,6 +1008,7 @@ def fit_copy_tokenizer(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
+        system_bodies=body_map,
         vocab_size=vocab_size,
         bos_id=bos_id,
         eos_id=eos_id,
