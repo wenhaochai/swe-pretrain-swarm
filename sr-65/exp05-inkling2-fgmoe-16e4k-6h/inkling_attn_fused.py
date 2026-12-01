@@ -165,7 +165,7 @@ def _bwd_dkv_kernel(Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV,
         if IS_SLIDING:
             valid = valid & (dist < WINDOW)
         band = n0 + BN > m0 - REL + 1
-        for g in tl.static_range(0, GQA):
+        for g in range(0, GQA):   # rolled: static unrolling spills on sm_90 (sr-72@43e02d31 / sr-59)
             h = pid_kv * GQA + g
             q = tl.load(Q + offs_m[:, None].to(tl.int64) * sqn + h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
             do = tl.load(DO + offs_m[:, None].to(tl.int64) * sqn + h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
@@ -235,19 +235,25 @@ def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
 
 
 def precompute_block_bounds(doc_start, doc_end, N, window):
-    """Precompute sliding and full (kv_lo, q_hi) once per forward pass instead of 24x."""
-    BM, BN = InklingAttnFused.BM, InklingAttnFused.BN
-    kv_lo_sl, q_hi_sl = _block_bounds(doc_start, doc_end, N, True, window, BM, BN)
-    kv_lo_full, q_hi_full = _block_bounds(doc_start, doc_end, N, False, window, BM, BN)
-    return kv_lo_sl, q_hi_sl, kv_lo_full, q_hi_full
+    """Precompute sliding and full (kv_lo_fwd, kv_lo_bwd, q_hi_bwd) once per forward pass instead of 24x."""
+    BM_f, BN_f = InklingAttnFused.FWD_TILE[0], InklingAttnFused.FWD_TILE[1]
+    BM_b, BN_b = InklingAttnFused.BWD_TILE[0], InklingAttnFused.BWD_TILE[1]
+    kv_lo_sl_f, _ = _block_bounds(doc_start, doc_end, N, True, window, BM_f, BN_f)
+    kv_lo_sl_b, q_hi_sl_b = _block_bounds(doc_start, doc_end, N, True, window, BM_b, BN_b)
+    kv_lo_fu_f, _ = _block_bounds(doc_start, doc_end, N, False, window, BM_f, BN_f)
+    kv_lo_fu_b, q_hi_fu_b = _block_bounds(doc_start, doc_end, N, False, window, BM_b, BN_b)
+    return (kv_lo_sl_f, kv_lo_sl_b), q_hi_sl_b, (kv_lo_fu_f, kv_lo_fu_b), q_hi_fu_b
 
 
 class InklingAttnFused(torch.autograd.Function):
-    BM, BN, N_SLOTS, NUM_WARPS, NUM_STAGES = 64, 64, 64, 8, 2   # 8 warps: no fwd spills on sm_90 (sr-68)
+    # sr-72/d-inkling-attn@43e02d31: fwd 64x64 w8 (0 B spill); bwd 32x64 w8 + rolled GQA (<= 24 B spill vs 616-2048 B).
+    FWD_TILE = (64, 64, 8, 2)
+    BWD_TILE = (32, 64, 8, 2)
+    N_SLOTS = 64
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
-                rel_ext: int, kv_lo=None, q_hi=None):
+                rel_ext: int, kv_lo_fwd=None, kv_lo_bwd=None, q_hi_bwd=None):
         q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
         r = rel_states.to(q.dtype).contiguous()
         P = rel_proj_w.float().contiguous()                     # [REL, DR]
@@ -255,29 +261,31 @@ class InklingAttnFused(torch.autograd.Function):
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
         A = InklingAttnFused
-        BM, BN, NW, NST = A.BM, A.BN, A.NUM_WARPS, A.NUM_STAGES
-        if kv_lo is None or q_hi is None:
-            kv_lo, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+        BM, BN, NW, NST = A.FWD_TILE
+        if kv_lo_fwd is None:
+            kv_lo_fwd, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
         out = torch.empty_like(q)
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
         _fwd_kernel[(triton.cdiv(N, BM), H)](
-            q, k, v, r, P, sinks_f, doc_start, kv_lo, out, lse,
+            q, k, v, r, P, sinks_f, doc_start, kv_lo_fwd, out, lse,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
             N, HD ** -0.5,
             GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
             LAGW=triton.next_power_of_2(BM + BN), num_warps=NW, num_stages=NST)
-        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo, q_hi)
+        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo_bwd, q_hi_bwd)
         ctx.cfg = (is_sliding, window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype)
-        ctx.tile = (BM, BN, NW, NST)
+        ctx.tile = A.BWD_TILE
         return out
 
     @staticmethod
     def backward(ctx, dout):
-        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo, q_hi = ctx.saved_tensors
+        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo_bwd, q_hi_bwd = ctx.saved_tensors
         is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
         BM, BN, NW, NST = ctx.tile
+        if kv_lo_bwd is None or q_hi_bwd is None:
+            kv_lo_bwd, q_hi_bwd = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
         NS = InklingAttnFused.N_SLOTS
         LAGW = triton.next_power_of_2(BM + BN)
         do = dout.to(q.dtype).contiguous()
@@ -288,18 +296,22 @@ class InklingAttnFused(torch.autograd.Function):
         common = dict(GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
                       LAGW=LAGW, num_warps=NW, num_stages=NST)
         _bwd_dq_kernel[(triton.cdiv(N, BM), H)](
-            q, k, v, r, P, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+            q, k, v, r, P, do, lse, delta, doc_start, kv_lo_bwd, dq, dr, dps,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
             N, HD ** -0.5, NS, **common)
         _bwd_dkv_kernel[(triton.cdiv(N, BN), KV)](
-            q, k, v, r, P, do, lse, delta, doc_end, q_hi, dk, dv,
+            q, k, v, r, P, do, lse, delta, doc_end, q_hi_bwd, dk, dv,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
             N, HD ** -0.5, **common)
         dP = dps.sum(0).to(p_dtype)
-        return dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None, None, None
+        return dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None, None, None, None
 
 
 def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
                        kv_lo=None, q_hi=None):
+    if isinstance(kv_lo, tuple):
+        kv_lo_fwd, kv_lo_bwd = kv_lo
+    else:
+        kv_lo_fwd = kv_lo_bwd = None
     return InklingAttnFused.apply(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window,
-                                  rel_ext, kv_lo, q_hi)
+                                  rel_ext, kv_lo_fwd, kv_lo_bwd, q_hi)
