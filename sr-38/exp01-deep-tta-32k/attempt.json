@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "1f4b595d72e87f57321cebbd30908ee0d633075199e7cb5958adc953b215c562",
+  "dev_bpb_tool_args": 0.17995329967557686,
+  "dev_bpb": 0.1811333177810203,
+  "train_wall_seconds": 1135.85,
+  "score_seconds": 88.93,
+  "total_seconds": 1224.77,
+  "causal_check": true,
+  "closest_branch": "recipes/0e708f9825de",
+  "what_is_new": "32K-native 300s fast probe of exact KV-cached + Kogge-Stone Holo-PPM* Deep-TTA (trunk layers + lm_head) with chunk-scale empirical Fisher preconditioning.",
+  "notes": "Job 0 (auto/23.json): 50M-trunk MHGAU trained only 300.2s (2172 steps, 0.693B toks, 2.31M tok/s) -> dev_bpb_tool_args=0.17995 (static holdout 0.20517, head_3ts_128_conj 0.20352, -0.00165 BPB, 15/16 wins). KEY DIAGNOSTIC: All deep_tta candidates (lr_trunk=0.010..0.035) monotonically degraded holdout BPB (+0.048 to +0.231) because unit-RMS Fisher-normalized step g/sqrt(E[g^2]) * w_rms moved every trunk weight by 1.2%-3.5% per chunk (~15-30% over 32 chunks) \u2014 lr_trunk was 20x-50x too large! Also 11 deep calibration arms took 701.5s. Refs: Krause et al. 2018 (Dynamic Evaluation), Mikolov et al. 2010; see sr-38 literature issue 68778ba."
+}
