@@ -1,5 +1,5 @@
 {
-  "status": "4K-vocabulary TRAIN check favors the fixed bias on both seeds; staged for next GPU screen, not submitted",
+  "status": "Fixed bias replicated on second fitting corpus; staged for GPU screen, not submitted",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "submission_sha256": "9a2843bb19ca9a37c050e554f9a319dd92cd54ab507956cad5dfb808b1537d18",
@@ -18,5 +18,6 @@
   "fresh_results": "fresh_results1536.json",
   "depth_results": "depth_results384.json",
   "vocab4k_results": "vocab4k_results.json",
-  "vocab4k_checks": "vocab4k_checks.json"
+  "vocab4k_checks": "vocab4k_checks.json",
+  "disjoint_fit_results": "disjoint_fit_results.json"
 }

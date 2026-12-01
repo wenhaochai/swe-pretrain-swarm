@@ -1,0 +1,59 @@
+{
+  "fit": {
+    "sessions": 192,
+    "distinct_fit_repos": 146,
+    "source_tokens": 786432,
+    "overlap_with_old_fit": 0,
+    "overlap_with_panel": 0
+  },
+  "checks": [
+    {
+      "seed": 0,
+      "rows": 4096,
+      "tokenizers_identical": true,
+      "updates": 384,
+      "input_tokens": 98304
+    },
+    {
+      "seed": 1,
+      "rows": 4096,
+      "tokenizers_identical": true,
+      "updates": 384,
+      "input_tokens": 98304
+    }
+  ],
+  "scores": [
+    {
+      "seed": 0,
+      "bytes": 365847,
+      "targets": 129709,
+      "bpb": [
+        3.618053528374971,
+        3.575358799692662
+      ],
+      "delta": -0.04269472868230917,
+      "wins": 22,
+      "repos": 24,
+      "interval": [
+        -0.05389719928215977,
+        -0.02814639111813789
+      ]
+    },
+    {
+      "seed": 1,
+      "bytes": 365847,
+      "targets": 129469,
+      "bpb": [
+        3.6189171942679916,
+        3.574525935774778
+      ],
+      "delta": -0.04439125849321357,
+      "wins": 24,
+      "repos": 24,
+      "interval": [
+        -0.055657912338098164,
+        -0.03496432384657023
+      ]
+    }
+  ]
+}
