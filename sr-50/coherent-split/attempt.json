@@ -1,9 +1,9 @@
 {
-  "status": "reduced CPU screen only; not queued",
+  "status": "completed reduced CPU screen; not submitted",
   "submission_sha256": "7290f30172ff35ffbe3ab273830dfab094fc57b44761b1093300c9af85a9270e",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": null,
   "reached": false,
-  "notes": "Builds-on: sr-69/merge-1@87af918d. Literature #cf21709: Kudo (2018) and Provilkov et al. (2020). Single change: training-only type-consistent BPE split augmentation. Seed-0/640-step reduced CPU parent 2.02918090 vs split 2.03016938 bits per argument byte on 32 unseen TRAIN repositories, 59,320 bytes. Parent-minus-split paired session bootstrap interval [-.00943,.00754]; 13/32 sessions lower. No GPU promotion. Tiny model and short-window diagnostic, not a judge score."
+  "notes": "Builds-on: sr-69/merge-1@87af918d. Literature #cf21709: Kudo (2018) and Provilkov et al. (2020). Single change: training-only type-consistent BPE split augmentation. Seed-0/640-step reduced CPU parent 2.02918090 vs split 2.03016938 bits per argument byte on 32 unseen TRAIN repositories, 59,320 bytes. Parent-minus-split paired session bootstrap interval [-.00943,.00754]; 13/32 sessions lower. No GPU promotion. Tiny model and short-window diagnostic, not a judge score. Seed-1 replication, on the same bytes with a seed-specific tokenizer: parent 2.03774682, split 2.04710670; parent-minus-split paired session bootstrap 95% [-.0190662,-.0000220], 13/32 sessions lower. Both point estimates worse; no GPU test."
 }
