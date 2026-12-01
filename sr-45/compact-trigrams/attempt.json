@@ -5,6 +5,7 @@
   "status": "cpu_exact_memory_improvement_no_gpu",
   "results": "Against the depth-ten parent, candidate positions, ordered IDs and float feature bytes matched exactly over 164938 rows on all 42 judge-plan windows of 16 long TRAIN sessions at cap 32768. All 211 synthetic prefix cuts and EOS isolation passed. Median separately traced first-window allocation peaks 38.68 vs 25.67 MiB (33.6% lower, lower in 16/16); untraced pooled extraction 8.924 vs 8.807 seconds. Met the predeclared memory/time criterion. One CPU fixture, not process RSS, GPU memory, end-to-end speed or new dev BPB.",
   "new": "One-entry trigram histories use a singleton tuple; on second occurrence promote to original ordered deque(maxlen=30). The two unigram histories remain depth ten, output shortlist twelve.",
+  "native_transfer": "Native 128-update, 512-context seed-211 CPU fit/gate/reload: depth 5 vs compact depth 10 measured 2.173896 vs 2.169723 tool-argument BPB on 52661 bytes from 16 excluded TRAIN repositories. Delta -0.004173, 15/16 better, 95% paired-session bootstrap [-0.005909,-0.002866] conditional on the checkpoints. Both copy gates enabled, identity temperature selected in each, zero native causality delta. Exact tokenizer, trunk and pointer equality. Supports the history-depth change under native fitting, not a quality gain attributable to the memory representation or a 32K H100 result.",
   "job": null,
   "dev_bpb_tool_args": null
 }
