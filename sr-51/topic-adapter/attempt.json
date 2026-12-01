@@ -1,1 +1,16 @@
-{"submission_sha256":"09b9e2390d6b2c76af3ac68e47923dd4c47edcfb325ffd587c15ca18be75dcab","dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":false,"status":"submitted","notes":"Literature #c5430a0. Compare prefix-only timescale topic and count residual vs calibrated pointer on a frozen 3200-step sr-46 canonical-pointer trunk. Runtime selection on reserved training sessions only."}
+{
+  "submission_sha256": "09b9e2390d6b2c76af3ac68e47923dd4c47edcfb325ffd587c15ca18be75dcab",
+  "dev_bpb_tool_args": 0.18251731675336108,
+  "total_seconds": 470.2486581010744,
+  "budget_seconds": 21600.0,
+  "reached": false,
+  "status": "complete",
+  "notes": "Literature #c5430a0. Compare prefix-only timescale topic and count residual vs calibrated pointer on a frozen 3200-step sr-46 canonical-pointer trunk. Runtime selection on reserved training sessions only.",
+  "train_wall_seconds": 414.23458894412033,
+  "score_seconds": 56.008029490942135,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "job": 0,
+  "paired_gain_bpb": 0.0003048207622341879,
+  "holdout_bytes": 147930
+}
