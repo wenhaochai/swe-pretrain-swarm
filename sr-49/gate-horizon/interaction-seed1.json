@@ -1,0 +1,14 @@
+[
+  {
+    "seed": 1,
+    "repos": 32,
+    "argument_bytes": 174503,
+    "targets": 85508,
+    "interaction": 0.005380921345370096,
+    "positive_repos": 23,
+    "interval": [
+      0.0026081123987447222,
+      0.008798755098171199
+    ]
+  }
+]
