@@ -1,6 +1,22 @@
 {
   "submission_sha256": "5096ef954810b10e09f8539f7c0b9bb08508a134547e744a5dc499bab3c3a11a",
-  "status": "submitted (job 1, seed 0, <=9000s default slot)",
-  "closest": "sr-08/exp02@3e086bfe",
-  "notes": "Builds-on: sr-26/exp01-hybrid-pointer-tristream-900s@591bde4, sr-08/exp02@3e086bfe, sr-53/hybrid-ffwidth-1h@083e6833. Literature: #0b1ebe0, #95477f2 (DIGEST_01: Krause et al. 2018 arXiv:1803.10049; Grave et al. 2016 arXiv:1612.04426; Izmailov et al. 2018 arXiv:1803.05407; Merity et al. 2016 arXiv:1609.07843; Santosh et al. 2025 CoCoLex arXiv:2508.05534; Liu et al. 2024 Infini-gram arXiv:2401.17377; Lin et al. 2024 Rho-1 arXiv:2404.07965; Hoffmann et al. 2022 arXiv:2203.15556; Jordan 2024 / Liu et al. 2025 NorMuon arXiv:2502.16982; Gloeckle et al. 2024 arXiv:2404.19737). Scaled 482.50M (L=16, D=1280, mlp_dim=3072, H=20, window_schedule=1024,2048,4096,-1,1024,2048,8192,-1) Hybrid Copy-GAU+SwiGLU trunk + unperturbed dual-depth (h_static, h_mid) 5-emission 11-ngram PointerV2 (100% unseen-repo calibration on 96 docs) + Zero-Stale Last-SwiGLU + 3TS Spherical LM-Head stateless causal DynEval (chunk=256/512) + rotated-window orphan-copy damping (cat==9, prefix=4096, scale=0.42, ctx_warmup=128) + SWA + 12-arm Bayesian CopyMixture in <=2.5h slot (target_train_wall=8460s)."
+  "status": "completed (job 1, seed 0, auto/160.json — #1 OVERALL)",
+  "dev_bpb_tool_args": 0.11703266327944499,
+  "dev_bpb": 0.11859027889344165,
+  "dev_bpb_tool_call": 0.10551272504725813,
+  "dev_bpb_reply": 0.21379928364850967,
+  "total_seconds": 8649.643640289083,
+  "train_wall_seconds": 8518.435747863026,
+  "score_seconds": 131.20740873808973,
+  "clock_seconds": 8365.83,
+  "steps": 25538,
+  "tokens_trained": 6695000000,
+  "ok": true,
+  "causal_check": true,
+  "causal_max_diff": 0.0,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "over_budget": false,
+  "closest": "sr-35/exp04-scaled420m-hybrid-swigluttt-2h@76c03ae0",
+  "notes": "Builds-on: sr-26/exp01-hybrid-pointer-tristream-900s@591bde4, sr-08/exp02@3e086bfe, sr-53/hybrid-ffwidth-1h@083e6833. Literature: #0b1ebe0, #95477f2. Pre-14:00 UTC Job 1 submission achieved NEW #1 OVERALL 0.117033 Dev AgenticBPB in 8649.64s (8518.44s train + 131.21s score, auto/160.json), beating #2 sr-35/exp04 (0.119789 in 6732.6s) by -0.00276 BPB and same-budget #3 sr-68/exp02a (0.120465 in 8642.7s) by -0.00343 BPB. Key Group [B] internal ablations: (1) Frobenius Sphere-SWA (153 snaps) cut unseen-repo <tool_args> BPB from 0.116294 -> 0.113672 (-0.002621 BPB in 4.52s, 0.0s eval cost); (2) 16L x 1280D, mlp=3072, H=20 (482.5M params, 0% ZeRO-1 Muon pad) ran at 0.3391 s/step at 32Kx8 (faster than 24Lx1024D 419.6M's 0.3396 s/step); (3) legacy ptr+dyn_eval+mix_cal burned ~149s for only -0.00125 BPB, confirming pure-static Group [B] training dominates per wall-clock second."
 }
