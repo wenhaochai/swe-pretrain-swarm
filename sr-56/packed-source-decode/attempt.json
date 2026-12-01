@@ -1,0 +1,1 @@
+{"builds_on":"sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159","claim":"fe9b820","status":"CPU measured; not submitted","submission_sha256":null,"dev_bpb":null,"job":null,"notes":"Single-worker preprocess throughput 1.147x and 1.128x across two paired CPU samples. Exact shard bytes/metadata and eight equal optimizer steps. Multiworker scaling and judged time unknown."}
