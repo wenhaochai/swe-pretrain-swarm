@@ -117,3 +117,16 @@ For the archived two-rank D32/T32 CPU replay (one complete cycle), the mixed ref
 `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_host_boundaries.py`: matched against native `doc_boundaries` for singleton, all/no EOS, strided mixed-EOS, and 80 real train batches. Alternating order across 40 batches per shape, 32 calls per timed block: median CPU operator time native/host 65.8/15.1 µs (B1/T2048) and 91.5/22.8 µs (B4/T2048); median paired ratios 4.48× and 4.23×. Six B2/T33 single-rank D32/full-vocabulary MuonH steps from identical initialization produced identical losses and final model-state digests, including an intentionally inserted adjacent EOS pair. Measurements exclude transfers and do not establish whole-step or CUDA gains. Pilot `step_s` excludes boundary preparation, so use an outer wall clock for any future device comparison. Staged GPU archive unchanged.
 
 Prior implementation: `sr-55/inkling-message-mix@b4c241f` already provides the same host algorithm and boundary fixtures. Prefer reusing that module; the incremental evidence here is the equal-step MuonH replay, not a new algorithm.
+
+### How much training time actually runs the switchable CE chunk?
+
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' python -I -B check_chunk_share.py` (seed 5327). Single-rank D32/full V, same train offsets at both lengths. Sum synchronous CPU timings over the last four of six updates. Only the inner chunk function changes between pilot arms. The enclosing explicit CE forward also does both gradient projections and setup. The step additionally includes trunk, backward and MuonH; no data preparation, first-batch parity gate or scoring is timed. Both profiled trajectories matched **all six losses and final model-state bytes by digest** against the original uninstrumented reference trajectory at each T.
+
+| T / arm | Inner seconds | Enclosing CE seconds | Whole-step seconds | Inner share of step (wall / process) |
+|---|---:|---:|---:|---:|
+| 64 reference | 1.764 | 2.316 | 7.984 | 22.1% / 21.1% |
+| 64 indexed | 0.844 | 1.670 | 6.904 | 12.2% / 14.4% |
+| 258 reference | 8.758 | 11.175 | 18.715 | 46.8% / 45.2% |
+| 258 indexed | 5.096 | 7.592 | 14.546 | 35.0% / 35.5% |
+
+Columns are nested, not additive. T258 has 257 targets, not 258; its tail chunk has one row. A smaller fraction remains switchable after the change. These fractions describe this CPU geometry, not D512/T2048 compiled GPU behavior. Separate sequential trajectories are useful for attribution, not a controlled whole-step timing comparison or separate dev scores. Archive unchanged.
