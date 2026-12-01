@@ -1,0 +1,1 @@
+{"group":"A","setup":"15m candidate CPU frozen checkpoint diagnostic","issue":"73c6164","submission_sha256":null,"dev_bpb":null,"notes":"Use identical 384-step late-gated weights in both scoring arms. Compare intact vs bypassing all seven multiplicative gates; require exact prior intact score. Held TRAIN only."}
