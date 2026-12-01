@@ -71,6 +71,6 @@
     "k2_judge_contract_finite": true,
     "zero_dev_reads": true
   },
-  "submission_sha256": "9d94ffe70148635e364a608bbdfa5f7b6ed5e60975c38042c1abcab53d47b2de",
-  "notes": "Group B [6h] K=2 Hetero (24L 420M + 20L 408M) pure-static MHGAU + LR-Integral Contracting FBall (0.88) + SWA-annealed emb_wd + EDM2 Power-EMA + SubDedup + ConfPenalty(0.08) + CalHeadTemp + macro_tok=2"
+  "submission_sha256": "1dd7e3b22f42f730d6384714f4c382a1da3d4d8e692107902d9e78b074a9c191",
+  "notes": "Group B [6h] K=2 Hetero (24L 420M + 20L 408M) pure-static MHGAU + EDM2 Power-EMA + SubDedup + ConfPenalty(0.08) + CalHeadTemp + macro_tok=2 (fball=1.00 reverted after MHGAU falsification; target_train_wall=21000s)"
 }
