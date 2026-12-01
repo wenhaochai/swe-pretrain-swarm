@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Not launched. Calibrated two-rank pre-CUDA function with fresh fit, scanner and follower load. No consistent speedup. Builds-on: sr-53/macro-native-pack@055e57dd and sr-56/macro-native-pool@cbc608ca."}
