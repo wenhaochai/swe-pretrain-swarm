@@ -11,11 +11,13 @@ def module(path,name):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for key in ('fit','gain_run','scratch'): p.add_argument(key,type=Path)
+    p.add_argument('--unit-gain',action='store_true',help='use the original unit-gain depth comparison as reference')
     a=p.parse_args(); prior=a.gain_run.resolve(); root=a.scratch.resolve(); root.mkdir(); code=root/'shared'; code.mkdir(); ck=root/'checkpoints'; ck.mkdir()
     source=prior/'1'; repo=Path(__file__).resolve().parents[2]
     for name in ('codec.py','data.py','model.py','train.py'):
         s=(source/name).read_text()
         if name=='model.py':
+            assert ('z=self.embed(x)' if a.unit_gain else 'z=8*self.embed(x)') in s
             assert s.count('torch.zeros(h,d)')==1
             s=s.replace('torch.zeros(h,d)','torch.zeros(1,d)')
         (code/name).write_text(s)
@@ -41,7 +43,8 @@ def main():
         assert ref['parameters']-st['parameters']==cfg['layers']*cfg['dim']*(cfg['heads']-1)
         assert (dst/'tokenizer.json').read_bytes()==(old/'tokenizer.json').read_bytes()
     subprocess.run([sys.executable,'-IB',str(repo/'checks/sr-49-qwen-head-gate/fresh_panel.py'),str(source),str(code),str(ck),str(root/'raw.json')],check=True,env=env)
-    out=json.loads((root/'raw.json').read_text()); refs=json.loads((prior/'gain8.json').read_text())
+    reference='results.json' if a.unit_gain else 'gain8.json'
+    out=json.loads((root/'raw.json').read_text()); refs=json.loads((prior/reference).read_text())
     for r,ref in zip(out,refs,strict=True):
         assert r['targets']==ref['targets'] and abs(r['control']-ref['gated'])<1e-7
         r['per_head']=r.pop('control'); r['shared']=r.pop('gated'); r['shared_wins']=r.pop('wins'); r['ungated']=ref['control']; r['shared_minus_ungated']=r['shared']-r['ungated']
