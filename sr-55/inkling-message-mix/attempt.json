@@ -979,5 +979,12 @@
       }
     ],
     "scope": "Ordered eager versus captured operator, no CUDA/Inductor, speed, or model quality result."
+  },
+  "inductor_capture": {
+    "test": "compile_check.py inductor",
+    "device": "cpu",
+    "status": "blocked_before_first_compiled_output",
+    "error": "InvalidCxxCompiler: No working C++ compiler found in torch._inductor.config.cpp.cxx: (None, 'g++')",
+    "scope": "No Inductor equivalence or speed measurement. Default aot_eager strict check still passes."
   }
 }
