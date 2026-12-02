@@ -1,0 +1,42 @@
+{
+  "rows_scanned": 2048,
+  "valid_rows": 2048,
+  "fit_docs": 768,
+  "eval_docs": 192,
+  "fit_repos": 325,
+  "eval_repos": 88,
+  "repo_overlap": 0,
+  "fit_parsed": 768,
+  "fit_unique": 1,
+  "eval_parsed": 192,
+  "eval_unique": 1,
+  "selected_macros": [
+    {
+      "chars": 8050,
+      "bytes": 8050,
+      "fit_n": 768,
+      "eval_n": 192,
+      "job4_refit_body_tokens": 1579,
+      "source_body_tokens": 1634
+    }
+  ],
+  "eval_hits": 192,
+  "eval_repos_hit": 88,
+  "eval_text_bytes": 33164056,
+  "eval_matched_bytes": 1545600,
+  "job4_refit_vocab": 32768,
+  "job4_refit_fit_chars": 12661497,
+  "job4_refit_tc_chars": 1303532,
+  "job4_refit_total": 8135002,
+  "job4_refit_saved": 302976,
+  "job4_refit_post_macro": 7832026,
+  "job4_refit_pooled_pct": 3.7243506516654823,
+  "per_doc_pct_reduction_p10_p50_p90": [
+    1.8342259952702364,
+    4.948151206913211,
+    11.198646741670778
+  ],
+  "source_total": 8211646,
+  "source_saved": 313536,
+  "elapsed_seconds": 95.50971160386689
+}

@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "90b8cc535eefa0595e1bece19d7c65835f1ea0f1331b57912419b990b921f8b5",
+  "dev_bpb": null,
+  "notes": "Only intervention versus job 4: train-fitted exact initial system bodies as contextual tokenizer pieces. Unknown or misplaced bodies use ordinary BPE. Fixed 3600s budget; no TTA. Diagnostic on 192 held-out train sessions (88 repos): 3.72% pooled token reduction holding ordinary BPE fixed; not BPB or runtime. No official result."
+}
