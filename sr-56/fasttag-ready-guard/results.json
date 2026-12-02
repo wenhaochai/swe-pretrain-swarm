@@ -1,0 +1,119 @@
+{
+  "train_sha256": "606b6270a36ca6135139e2a2fca1a0f92abc1f8c038391286316abf69fb73709",
+  "cases": [
+    {
+      "case": "startup",
+      "exits": [
+        1,
+        1
+      ],
+      "stale_rejected": "restart_count",
+      "reclaimed": {
+        "tsv": 0,
+        "retok": 0,
+        "scanner pid": 0
+      },
+      "follower_exit_s_from_producer_launch": 8.83,
+      "error": "rank-0 pre-CUDA setup failed: OSError: injected startup",
+      "before_device_setup": true,
+      "traceback_before_publish": true
+    },
+    {
+      "case": "scanner",
+      "exits": [
+        1,
+        1
+      ],
+      "stale_rejected": "run_id",
+      "reclaimed": {
+        "tsv": 1,
+        "retok": 0,
+        "scanner pid": 0
+      },
+      "follower_exit_s_from_producer_launch": 10.477,
+      "error": "rank-0 pre-CUDA setup failed: OSError: injected scanner",
+      "before_device_setup": true,
+      "traceback_before_publish": true
+    },
+    {
+      "case": "mapping",
+      "exits": [
+        1,
+        1
+      ],
+      "stale_rejected": "restart_count",
+      "reclaimed": {
+        "tsv": 1,
+        "retok": 1,
+        "scanner pid": 1
+      },
+      "follower_exit_s_from_producer_launch": 10.275,
+      "error": "rank-0 pre-CUDA setup failed: OSError: injected mapping",
+      "before_device_setup": true,
+      "traceback_before_publish": true
+    },
+    {
+      "case": "publish",
+      "exits": [
+        1,
+        1
+      ],
+      "stale_rejected": "restart_count",
+      "reclaimed": {
+        "tsv": 1,
+        "retok": 1,
+        "scanner pid": 1
+      },
+      "follower_exit_s_from_producer_launch": 10.288,
+      "error": "rank-0 pre-CUDA setup failed: OSError: injected publish",
+      "before_device_setup": true,
+      "traceback_before_publish": true
+    },
+    {
+      "case": "clean",
+      "exits": [
+        0,
+        0
+      ],
+      "stale_rejected": "run_id",
+      "reclaimed": {
+        "tsv": 1,
+        "retok": 1,
+        "scanner pid": 1
+      },
+      "follower_exit_s_from_producer_launch": 24.93,
+      "stage_steps": [
+        2,
+        3,
+        1
+      ],
+      "padded_positions": 7168,
+      "finite_model_tensors": 110,
+      "pointer_saved": true
+    },
+    {
+      "case": "unlink",
+      "exits": [
+        0,
+        0
+      ],
+      "stale_rejected": "run_id",
+      "reclaimed": {
+        "tsv": 1,
+        "retok": 1,
+        "scanner pid": 1
+      },
+      "follower_exit_s_from_producer_launch": 26.606,
+      "optional_unlink_traceback": true,
+      "ready_retained": true,
+      "stage_steps": [
+        2,
+        3,
+        1
+      ],
+      "padded_positions": 7168,
+      "finite_model_tensors": 110,
+      "pointer_saved": true
+    }
+  ]
+}

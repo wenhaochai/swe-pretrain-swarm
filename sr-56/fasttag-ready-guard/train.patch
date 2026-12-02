@@ -1,0 +1,188 @@
+--- a/train.py
++++ b/train.py
+@@ -30,6 +30,8 @@
+ import threading
+ import time
+ import warnings
++import traceback
++from contextlib import ExitStack
+ from concurrent.futures import ThreadPoolExecutor
+ 
+ import numpy as np
+@@ -376,12 +378,16 @@
+         path = self._find_source()
+         if path is not None and self.expected_n > 0:
+             fd, self._tmp_path = tempfile.mkstemp(prefix="nanotb_meta_", suffix=".tsv")
+-            os.close(fd)
+-            self._proc = subprocess.Popen(
+-                [sys.executable, "-I", "-c", _META_WORKER_CODE, path, self._tmp_path, str(self.timeout_s)],
+-                stdout=subprocess.DEVNULL,
+-                stderr=subprocess.PIPE,
+-            )
++            try:
++                os.close(fd)
++                self._proc = subprocess.Popen(
++                    [sys.executable, "-I", "-c", _META_WORKER_CODE, path, self._tmp_path, str(self.timeout_s)],
++                    stdout=subprocess.DEVNULL,
++                    stderr=subprocess.PIPE,
++                )
++            except Exception:
++                self.cleanup_tmp()
++                raise
+ 
+     def _find_source(self):
+         for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+@@ -2517,25 +2523,78 @@
+     return fit_docs, val_docs, train_excl
+ 
+ 
++def _publish_setup_packet(path, packet):
++    tmp = None
++    try:
++        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(path),
++                                         prefix=".setup-ready-", delete=False) as f:
++            tmp = f.name
++            json.dump(packet, f)
++        os.replace(tmp, path)
++        tmp = None
++    finally:
++        if tmp is not None:
++            os.unlink(tmp)
++
++
++def _wait_setup_packet(path, token, t_start_epoch):
++    deadline = time.monotonic() + 420.0
++    while time.monotonic() < deadline:
++        try:
++            with open(path, encoding="utf-8") as f:
++                packet = json.load(f)
++        except FileNotFoundError:
++            pass
++        else:
++            if packet.get("token") == token and (
++                token[0] not in (None, "", "none") or packet["ts"] >= t_start_epoch - 5.0
++            ):
++                if packet["status"] == "failed":
++                    raise RuntimeError(packet["error"])
++                if packet["status"] != "ready":
++                    raise ValueError("unknown rank-0 setup packet status")
++                return packet
++        time.sleep(0.04)
++    raise RuntimeError("Timed out waiting for rank-0 pre-CUDA setup (_setup_ready.json)")
++
++
+ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
+-    """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
++    path = os.path.join(args.out, "_setup_ready.json")
++    token = [os.environ.get("TORCHELASTIC_RUN_ID"), os.environ.get("TORCHELASTIC_RESTART_COUNT")]
++    if rank != 0:
++        ready = _wait_setup_packet(path, token, t_start_epoch)
++        return _pre_cuda_setup(args, rank, ready, None)
++
++    # Keep ownership until rank zero has mapped both outputs AND committed success.
++    with ExitStack() as resources:
++        try:
++            os.makedirs(args.out, exist_ok=True)
++            result = _pre_cuda_setup(args, rank, None, resources)
++            ready = result[-1]
++            ready.update(status="ready", token=token, ts=time.time())
++            _publish_setup_packet(path, ready)
++        except Exception as exc:
++            tb = traceback.format_exc()
++            print(tb, file=sys.stderr, flush=True)
++            error = f"rank-0 pre-CUDA setup failed: {type(exc).__name__}: {exc}"
++            _publish_setup_packet(path, dict(status="failed", token=token, ts=time.time(),
++                                             error=error, traceback=tb))
++            raise RuntimeError(error) from exc
++        resources.pop_all()  # the normal trainer finally now owns scanner and retok directory
++        return result
++
++
++def _pre_cuda_setup(args, rank, ready_info, resources):
+     global _FUSED_SETUP_CTX
+     train_dir = os.path.join(args.data, "train")
+     tok_src_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"), args.data)
+     src_toks, src_offs = load_source_tokens(train_dir)
+     src_dec = SourceDecoder(tok_src_path)
+-    ready_flag = os.path.join(args.out, "_setup_ready.json")
+ 
+     if rank == 0:
+-        os.makedirs(args.out, exist_ok=True)
+-        if os.path.exists(ready_flag):
+-            try:
+-                os.unlink(ready_flag)
+-            except OSError:
+-                pass
+-
+         # 1. Launch `/usr/bin/gzip -dc` streaming metadata scanner IMMEDIATELY in background
+         meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
++        resources.callback(meta_scanner.close)
+ 
+         # 2. Fit IsoHomoCopyTikTok BPE across all 96 CPU cores
+         t_tok0 = time.perf_counter()
+@@ -2593,6 +2652,7 @@
+         eff_workers = min(n_workers, max(1, len(doc_indices)))
+         est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+         tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
++        resources.callback(_cleanup_retok_dir, tmp_dir, rank)
+ 
+         bounds = np.linspace(0, len(doc_indices), eff_workers + 1, dtype=np.int64)
+         tasks_p1 = [(w_i, int(bounds[w_i]), int(bounds[w_i + 1])) for w_i in range(eff_workers)]
+@@ -2648,7 +2708,6 @@
+ 
+         retok_s = round(time.perf_counter() - t_retok0, 2)
+         ready_info = {
+-            "ts": time.time(),
+             "tmp_dir": tmp_dir,
+             "total_toks": int(total_toks),
+             "n_docs": int(len(offs)),
+@@ -2658,28 +2717,9 @@
+             "workers": int(eff_workers),
+             "cal_mb_s_1c": round(cal_mb_s, 2),
+         }
+-        tmp_flag = ready_flag + f".tmp.{os.getpid()}"
+-        with open(tmp_flag, "w", encoding="utf-8") as f_rf:
+-            json.dump(ready_info, f_rf)
+-        os.replace(tmp_flag, ready_flag)
+     else:
+         meta_scanner = None
+         repo_fb_list = None
+-        t_wait0 = time.perf_counter()
+-        ready_info = None
+-        while time.perf_counter() - t_wait0 < 420.0:
+-            if os.path.isfile(ready_flag):
+-                try:
+-                    with open(ready_flag, "r", encoding="utf-8") as f_rf:
+-                        cand_info = json.load(f_rf)
+-                    if float(cand_info.get("ts", 0.0)) >= t_start_epoch - 5.0:
+-                        ready_info = cand_info
+-                        break
+-                except Exception:
+-                    pass
+-            time.sleep(0.04)
+-        if ready_info is None:
+-            raise RuntimeError("Timed out waiting for rank-0 pre-CUDA setup (_setup_ready.json)")
+         tmp_dir = str(ready_info["tmp_dir"])
+         total_toks = int(ready_info["total_toks"])
+         t_tok_fit = float(ready_info["tok_fit_s"])
+@@ -2762,12 +2802,14 @@
+             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+ 
+         if rank == 0:
+-            ready_flag = os.path.join(args.out, "_setup_ready.json")
+-            if os.path.exists(ready_flag):
+-                try:
+-                    os.unlink(ready_flag)
+-                except OSError:
+-                    pass
++            try:
++                os.unlink(os.path.join(args.out, "_setup_ready.json"))
++            except FileNotFoundError:
++                pass
++            except Exception:
++                # Optional after rendezvous: report but do not split the ranks.
++                import traceback
++                traceback.print_exc(file=sys.stderr)
+ 
+         torch.manual_seed(args.seed)
+         if device.type == "cuda":
