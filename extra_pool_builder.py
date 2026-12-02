@@ -22,6 +22,15 @@ import pyarrow as pa
 _RE_REPO = re.compile(rb'"repo_key"\s*:\s*"([^"]+)"')
 _RE_RES = re.compile(rb'"resolved"\s*:\s*([0-9-]+|null|true|false)')
 _RE_LANG = re.compile(rb'"language"\s*:\s*"([^"]+)"')
+_RE_SYS_BLOCK = re.compile(r"<\|start_header_id\|>system<\|end_header_id\|>.*?<\|eot_id\|>", re.DOTALL)
+
+
+def extract_sys_block(text: str) -> str:
+    """Extract canonical `<|start_header_id|>system...<|eot_id|>` header from a `/data/train` session."""
+    if not text:
+        return ""
+    m = _RE_SYS_BLOCK.search(text[:20000])
+    return m.group(0) if m else ""
 
 
 def _parse_res_fast(raw_hdr: bytes) -> int:
@@ -36,11 +45,26 @@ def _parse_res_fast(raw_hdr: bytes) -> int:
     return -1
 
 
-def normalize_c_schema_text(txt: str) -> str:
-    """Align c11/c12/c8 `bash` tool name to `/data/train`'s `execute_bash` (same `{"command": ...}` args)."""
+def normalize_c_schema_text(txt: str, repo_key: str = "", target_sys_block: str = "") -> str:
+    """Lossless 4-rule deterministic OpenHandsNorm for c11/c12/c8:
+      1. `bash` -> `execute_bash` (identical `{"command": ...}` arguments)
+      2. `<tool_response>OBSERVATION:\\n` -> `<tool_response>`
+      3. `/testbed` -> `/workspace/<org>__<repo>__1.0` (derived from `repo_key`)
+      4. System prompt block -> `/data/train`'s exact OpenHands system prompt header (extracted at runtime).
+    Note: leaves `submit` untouched because `submit` takes `{}` while OpenHands `finish` takes `{"message": ...}`.
+    """
+    if target_sys_block and txt.startswith("<|start_header_id|>system<|end_header_id|>"):
+        end_i = txt.find("<|eot_id|>")
+        if 0 < end_i < 16384:
+            txt = target_sys_block + txt[end_i + 10:]
     if '"name": "bash"' in txt:
         txt = txt.replace('<tool_call>\n{"name": "bash",', '<tool_call>\n{"name": "execute_bash",')
         txt = txt.replace('<tool_call>{"name": "bash",', '<tool_call>{"name": "execute_bash",')
+    if "<tool_response>OBSERVATION:\n" in txt:
+        txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
+    if "/testbed" in txt:
+        ws_name = (repo_key.replace("_", "__", 1) + "__1.0") if repo_key else "repo__1.0"
+        txt = txt.replace("/testbed", f"/workspace/{ws_name}")
     return txt
 
 
@@ -117,6 +141,7 @@ def build_single_pool(
     out_dir: str,
     num_threads: int = 4,
     max_wall_s: float = 45.0,
+    target_sys_block: str = "",
 ) -> dict:
     """Stream-filter, optionally schema-normalize, encode, and tag one /data/train/extra pool."""
     t0 = time.perf_counter()
@@ -213,7 +238,8 @@ def build_single_pool(
                             continue
                         txt = strip_bos_eos(txt)
                         if norm_c:
-                            txt = normalize_c_schema_text(txt)
+                            rk_obj = obj.get("repo_key") or rk
+                            txt = normalize_c_schema_text(txt, repo_key=rk_obj, target_sys_block=target_sys_block)
                         if res_v == 1:
                             n_res1 += 1
                         if has_thk:

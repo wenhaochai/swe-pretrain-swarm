@@ -1436,14 +1436,22 @@ def run_screen15m(args):
                         rk = rep_f[int(selected_src[li])]
                         if rk:
                             val_repo_keys.add(rk)
+                target_sys_block = ""
+                for _si in range(min(8, len(src_offs))):
+                    _slo, _shi = int(src_offs[_si, 0]), int(src_offs[_si, 1])
+                    _head_txt, _, _ = src_dec.decode_body(src_toks, _slo, min(_shi, _slo + 4096))
+                    _blk = EP.extract_sys_block(_head_txt)
+                    if len(_blk) >= 512:
+                        target_sys_block = _blk
+                        break
                 with open(os.path.join(shared_dir, "sel_src.pkl"), "wb") as f:
                     pickle.dump(
-                        (selected_src, train_loc, val_sel_loc, val_indep_loc, raw_meta, sub_stats, meta_s, meta_err, val_repo_keys),
+                        (selected_src, train_loc, val_sel_loc, val_indep_loc, raw_meta, sub_stats, meta_s, meta_err, val_repo_keys, target_sys_block),
                         f,
                     )
                 print(
                     f"[extra15m setup] BPE+split done in {time.perf_counter()-t_setup0:.1f}s "
-                    f"stats={sub_stats} val_repo_keys={len(val_repo_keys)} shared_dir={shared_dir}",
+                    f"stats={sub_stats} val_repo_keys={len(val_repo_keys)} sys_b={len(target_sys_block)} shared_dir={shared_dir}",
                     flush=True,
                 )
             except Exception:
@@ -1458,7 +1466,7 @@ def run_screen15m(args):
 
         ctok = M.CopyTikTok.load(os.path.join(shared_dir, "custom_tok.json"))
         with open(os.path.join(shared_dir, "sel_src.pkl"), "rb") as f:
-            selected_src, train_loc, val_sel_loc, val_indep_loc, raw_meta, sub_stats, meta_s, meta_err, val_repo_keys = pickle.load(f)
+            selected_src, train_loc, val_sel_loc, val_indep_loc, raw_meta, sub_stats, meta_s, meta_err, val_repo_keys, target_sys_block = pickle.load(f)
 
         # Parallel retokenization + pre-tagging of ONLY the ~1,600 selected docs (< 4s!)
         tagger = TR.ToolArgsTokenTagger(ctok)
@@ -1516,6 +1524,7 @@ def run_screen15m(args):
                         out_dir=shared_dir,
                         num_threads=n_thr,
                         max_wall_s=15.0 if smoke_mode else 45.0,
+                        target_sys_block=target_sys_block,
                     )
                     extra_pool_stats_local.append(st_p)
                     print(f"[extra_pool r{rank}] {st_p}", flush=True)
