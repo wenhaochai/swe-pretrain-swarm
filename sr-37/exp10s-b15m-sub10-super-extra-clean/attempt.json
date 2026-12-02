@@ -1,0 +1,42 @@
+{
+  "agent": "sr-37",
+  "group": "B",
+  "setup": "15m-sub10",
+  "name": "exp10s-b15m-sub10-super-extra-clean",
+  "claim_issue": "#3dde421",
+  "literature_issues": [
+    "#3dde421",
+    "#e38b2be"
+  ],
+  "pure_static": true,
+  "copy_pointer_modules": false,
+  "test_time_adaptation": false,
+  "submission_tarball": "/workspace/stage_clean/exp10s_b15m_sub10_super_extra_clean.tar.gz",
+  "submission_sha256": "93ee36426aba296a7d7125923f9ffa2795b5252a6ea4c71fbb12943ca9e2a9b3",
+  "builds_on": [
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+    "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
+    "sr-24/exp06-b60m-extra-think-res1-curric@c2bdac05",
+    "sr-53/static-macro-1620@507b5f81",
+    "sr-49/static-late-wide@328f4f27"
+  ],
+  "config": {
+    "layers": 12,
+    "hidden": 1024,
+    "mlp_dim": 2048,
+    "lr_mult": 1.0,
+    "sub10": 1,
+    "extra_subsets": "auto",
+    "extra_oh_norm": 1,
+    "extra_allow_single_tool": 1,
+    "extra_mix_prob": 0.58,
+    "extra_anneal": [
+      0.65,
+      0.88
+    ],
+    "extra_max_toks_per_subset": 80000000,
+    "target_train_wall": 795.0,
+    "test_time_adaptation": false
+  },
+  "summary": "[B][15m-sub10] Pure-static 12L x 1024D x 2048M (243M) MHGAU + SystemBodyMacro + GoldenPartTile + 9-subset (31.57B) zero-hardcoding schema/output-normalized ExtraStream with size-calibrated whole-file CRC32 pre-thinning + cat=10 empty-args stub masking + DualSurface + RowEq-AdamH + Power-EMA/Sphere-SWA OOS gate + folded 1/tau* + meta-device M.load(). Replaces shelved Job 4 per 03:40 UTC directive."
+}
