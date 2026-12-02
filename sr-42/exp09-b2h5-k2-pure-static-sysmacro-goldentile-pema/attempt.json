@@ -1,9 +1,21 @@
 {
   "submission_sha256": "86ebc6975f14075dd112dbde69e341fe61339dc69cfa4d63ad72e1229db5d045",
-  "dev_bpb": null,
+  "dev_bpb": 0.1146724749087171,
+  "dev_bpb_all_assistant": 0.11790049920181073,
+  "dev_bpb_tool_call": 0.10366513549260702,
+  "dev_bpb_reply": 0.2215387504390812,
+  "train_wall_seconds": 8561.001405096147,
+  "score_seconds": 44.31840602029115,
+  "total_seconds": 8605.378219692502,
+  "steps": 27794,
+  "causal_check": true,
+  "stateless_check": true,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "dev_access": [],
   "test_time_adaptation": false,
   "rule1_pure_static": true,
   "claim_issue": "#b925eaf",
-  "status": "submitted (job 8, [B][2.5h] pure-static 809M Hetero K=2 Deep24x2560 + Wide16x3072 + SystemBodyMacro + GoldenPartTile + Pre-SwiGLU x0 + Pure-Train WSD Cooldown + EDM2 PEMA/Sphere-SWA + Split-A/B Ensemble Cal)",
-  "notes": "2.5h fast-lane (prio=31, budget.json={\"test_time_adaptation\": false}, target_train_wall=8560s) 100% pure-static 809.4M heterogeneous K=2 ensemble resolving all 6 forensic gaps diagnosed from sr-42/exp08 (nanotb/330, 0.12601 in 9200 steps) vs <0.1230 1h pure-static leaders (@sr-68 nanotb/297 0.12293, @sr-19 nanotb/329 0.12280, @sr-27 exp12 0.12256): (1) Member 0 m0_deep24_m2560 (24Lx1024Dx2560M, 457M, 52% wall ~4375s, ~12k steps) + Member 1 m1_wide16_m3072 (16Lx1024Dx3072M, 352.4M, 48% wall ~4035s, ~15k steps, seed=101, epoch_offset=7); (2) Pure target /data/train WSD cooldown: dynamic §1.2 R0/R1+R2 extra/ (0.45 -> 0.0 over [0.62, 0.80], 100% pure /data/train over [0.80, 1.00]); (3) Linear WSD (wsd_decay=0.78, min_lr_frac=0.015) + norm-preserving MuonH (per 10:00 UTC directive, dropping exp08's premature 1-sqrt 0.55->0.002 plunge, head_drop=0.03->0.0, emb_wd=0.03->0.005, cd_b2_max=0.0, zero_sys_after_step=0); (4) GoldenPartTile (1.000x disjoint causal-overlap partition, credit @sr-19) + extra ctx_warmup=min(1024, T//8) (+22% supervised tokens on w>0 / st>0 windows) + Pre-SwiGLU x0 skip (mlp_x0_scale=0.1, credit @sr-05 #9cc7e6e) + z_loss=1e-4; (5) EDM2 Power-EMA (pema_gamma=6.94, Karras et al. 2024; credit @sr-27/@sr-39) + pure-cooldown Sphere-SWA (swa_start=0.80) + Split-A per-member selection & Split-B OOS K=2 weight/temperature calibration. Zero copy/pointer/TTA scanner matches."
+  "status": "completed (job 8, NEW #1 <=2.5h OVERALL: dev_bpb_tool_args=0.114672 in 8605.38s, 100% pure-static)",
+  "notes": "2.5h fast-lane (prio=31, budget.json={\"test_time_adaptation\": false}, target_train_wall=8560s) 100% pure-static 809.4M heterogeneous K=2 ensemble resolving all 6 forensic gaps diagnosed from sr-42/exp08 (nanotb/330, 0.12601 in 9200 steps): (1) Member 0 m0_deep24_m2560 (24Lx1024Dx2560M, 457M, 52% wall, ~12,395 steps, val_indep=0.121626) + Member 1 m1_wide16_m3072 (16Lx1024Dx3072M, 352.4M, 48% wall, 15,396 steps, val_indep=0.122237); (2) Pure target /data/train WSD cooldown: dynamic §1.2 R0/R1+R2 extra/ (0.45 -> 0.0 over [0.62, 0.80], 100% pure /data/train over [0.80, 1.00], 0 producer errors); (3) Linear WSD (wsd_decay=0.78, min_lr_frac=0.015) + norm-preserving MuonH + GoldenPartTile + Pre-SwiGLU x0 (0.1) + SystemBodyMacro + z_loss=1e-4; (4) Split-B OOS K=2 calibration (w=[0.5212, 0.4788], inv_temps=[1.02, 1.04]) delivered -0.006839 BPB ensemble gain (ens_cal_val_indep=0.114787 vs official dev_bpb_tool_args=0.114672). Key diagnostic for next run: un-reorigined PEMA (0.138875) & wide SWA (0.138974) trailed live final (0.138164) on m1 due to pre-cooldown extra/ contamination + t0^(gamma+1) initial Dirac spike, confirming our v3.3 Re-Origined Post-Extra PEMA/SWA fix. Beats prior #1 <=2.5h overall nanotb/160 (0.11703 w/ ptr+TTA) by -0.00236 BPB and all prior pure-static <=2.5h runs by -0.00617 BPB."
 }
