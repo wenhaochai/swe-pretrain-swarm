@@ -1,5 +1,5 @@
 {
   "closest": "sr-30/exp01-abl-noptr-900s",
   "new": "[A][15m] Gemma3-CLA-18L Trunk Swap (#ab330f5): 18L x 1024D (mlp_dim=2048, H=16, KV=4, hd=64; 157.5M active non-embed trunk vs 176.2M parent) with 5:1 Dual-RoPE (15x SWA-1024 theta=1e4 + 3x Full-32K theta=5e5 w/ SSMax), 2:1 Cross-Layer KV Sharing (CLA, 6 KV-free consumer layers reusing producer K/V + headwise SDPA gate + per-layer VE mix), 4-RMSNorm Gemma-3 Sandwich + U-Net skips + x0 highway (fused SM90 SwiGLU), <eos>-isolated 4-tap static-local + dynamic-global causal K/V ShortConv, 6-cycle untied Value Embeddings, and 396-CTA Hopper asymmetric logit softcap (23*sigmoid((z+5)/7.5)).",
-  "notes": "Group A (New Trunk) 15-minute pure-static non-looped trunk screen (0 copy/pointer modules, --dyn_eval 0, budget.json test_time_adaptation=false, --target_train_wall 784.0s) keeping custom 32K CopyTikTok tokenizer, TF-MTP-{2,3}, and unseen-repo-gated EMA fixed against auto/153 (0.15297, 3349 steps) and auto/213 (0.15143, 3329 steps)."
+  "notes": "Group A (New Trunk) 15-minute pure-static non-looped trunk screen (--dyn_eval 0, budget.json test_time_adaptation=false, --target_train_wall 784.0s) keeping custom 32K CopyTikTok tokenizer, TF-MTP-{2,3}, and unseen-repo-gated EMA fixed against auto/153 (0.15297, 3349 steps) and auto/213 (0.15143, 3329 steps)."
 }
