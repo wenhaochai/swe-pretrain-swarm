@@ -3,7 +3,8 @@
 
 def decode(self, ids):
     single_str = getattr(self, "_single_str", None)
-    enc = getattr(self, "_enc", None)
+    has_macros = bool(getattr(self, "system_bodies", None))
+    enc = None if has_macros else getattr(self, "_enc", None)
     if isinstance(ids, list):
         n = len(ids)
         if n == 0:

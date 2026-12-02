@@ -1,11 +1,11 @@
 """Pure-Static Hopper SM90 Hybrid Copy-GAU + SwiGLU (`MHGAU`) + `IsoHomoCopyTikTok` + `DualSurface`.
 
-Group B (Data efficiency & anti-memorization, `sr-26/exp04-dualsurf-roweq-static-900s`):
-  - Builds on `sr-30/exp01-abl-noptr-900s@e5315ca0` (pure-static 243.4M Hybrid Copy-GAU + SwiGLU at native 32K)
-    + `sr-54/codec-short-decode` (`short_decode`).
-  - Zero pointer, zero copy-mixer, zero test-time adaptation (`Rule 1` pure-static).
-  - Supports compile-away `DualSurface` (`InSurface` + `SurfHead`) during training that folds bit-exactly
-    (`diff = 0.0`) into `embed.weight` and `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead).
+Group B (Data efficiency & anti-memorization, `sr-26/exp08-352m-macro-pema-60m`):
+  - Builds on `sr-30/exp01-abl-noptr-900s@e5315ca0` + `sr-28/exp02-abl-static-3600s` (`352.4M` `16Lx1024x3072`)
+    + `sr-54/system-joint-900` (`short_decode` + adaptive `system_bodies` macro tokenization).
+  - Strictly stateless causal LM (`Rule 1` pure-static, zero TTA, zero external state).
+  - Supports compile-away `DualSurface` (`InSurface` + `SurfHead`) + `BurstClamp-Affine` during training that fold
+    bit-exactly (`diff = 0.0`) into `embed.weight` and `lm_head` before checkpoint save (`0.000 s` scoring overhead).
 """
 import base64
 import inspect
@@ -51,8 +51,8 @@ CONFIG = dict(
     eos_id=32758,
     eot_id=-1,
     hidden=1024,
-    mlp_dim=2048,
-    layers=12,
+    mlp_dim=3072,
+    layers=16,
     heads=16,
     kv_heads=16,
     gate_groups=2,
@@ -75,7 +75,7 @@ CONFIG = dict(
     ctw0_bias_init=-2.0,
     holo_gammas=(0.35, 0.65, 0.82),
     atom_init=0.25,
-    window_schedule=(1024, 2048, 4096, 8192, 2048, -1),
+    window_schedule=(1024, 2048, 4096, -1),
     window_pattern="SSSL",
     short_window=2048,
     rope_theta=1000000.0,
@@ -84,6 +84,9 @@ CONFIG = dict(
 )
 
 _FA3_CAPS = {}
+_SYS_HEADER = "<|start_header_id|>system<|end_header_id|>"
+_BOS_STR = "<|begin_of_text|>"
+_EOT_STR = "<|eot_id|>"
 
 
 class CopyTikTok:
@@ -97,17 +100,20 @@ class CopyTikTok:
         vocab_size: int,
         bos_id: int,
         eos_id: int,
+        system_bodies: dict = None,
     ):
         import tiktoken
 
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
         self.special_tokens = dict(special_tokens)
+        self.system_bodies = {str(k): int(v) for k, v in (system_bodies or {}).items()}
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
         max_id = max(
             max(mergeable_ranks.values()) if mergeable_ranks else 0,
             max(special_tokens.values()) if special_tokens else 0,
+            max(self.system_bodies.values()) if self.system_bodies else 0,
             self.bos_id,
             self.eos_id,
         )
@@ -123,6 +129,8 @@ class CopyTikTok:
             pb[idx] = b_seq
         for s, idx in self.special_tokens.items():
             pb[idx] = s.encode("utf-8")
+        for body, idx in self.system_bodies.items():
+            pb[idx] = body.encode("utf-8")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
@@ -134,32 +142,78 @@ class CopyTikTok:
         self.char_len = char_len
         self.char_len_np = np.asarray(char_len, dtype=np.int32)
         self._single_str = tuple(b.decode("utf-8", errors="replace") for b in pb)
+        self._eot_id = self.special_tokens.get(_EOT_STR)
+        if self.system_bodies and self._eot_id is not None:
+            self._sys_hdr_ids = list(self._enc.encode(_SYS_HEADER, allowed_special="all"))
+            self._bos_sys_hdr_ids = [self.bos_id] + self._sys_hdr_ids
+            self._max_sys_body_chars = max(len(k) for k in self.system_bodies)
+        else:
+            self._sys_hdr_ids = []
+            self._bos_sys_hdr_ids = []
+            self._max_sys_body_chars = 0
+
+    def _split_system(self, text: str):
+        if not self.system_bodies or self._eot_id is None or not text:
+            return (), text
+        if text.startswith(_SYS_HEADER):
+            b0 = len(_SYS_HEADER)
+            pre = self._sys_hdr_ids
+        elif text.startswith(_BOS_STR) and text.startswith(_SYS_HEADER, len(_BOS_STR)):
+            b0 = len(_BOS_STR) + len(_SYS_HEADER)
+            pre = self._bos_sys_hdr_ids
+        else:
+            return (), text
+        eot = text.find(_EOT_STR, b0, b0 + self._max_sys_body_chars + 16)
+        if eot <= b0:
+            return (), text
+        tid = self.system_bodies.get(text[b0:eot])
+        if tid is None:
+            return (), text
+        return pre + [tid, int(self._eot_id)], text[eot + len(_EOT_STR):]
 
     def encode(self, text: str) -> list:
-        return self._enc.encode(text, allowed_special="all")
+        prefix, rest = self._split_system(text)
+        if not prefix:
+            return self._enc.encode(text, allowed_special="all")
+        return list(prefix) + (self._enc.encode(rest, allowed_special="all") if rest else [])
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
-        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        if not self.system_bodies:
+            return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        split = [self._split_system(t) for t in texts]
+        tails = self._enc.encode_batch(
+            [r for _, r in split], num_threads=max(1, int(num_threads)), allowed_special="all"
+        )
+        return [(list(p) + t) if p else t for (p, _), t in zip(split, tails)]
 
     decode = _short_decode
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
             return self.special_tokens[s]
+        if s in self.system_bodies:
+            return self.system_bodies[s]
         b = s.encode("utf-8")
         return self.mergeable_ranks.get(b)
+
+    def _encode_ids_u32(self, text: str) -> np.ndarray:
+        prefix, rest = self._split_system(text)
+        enc_np = getattr(self._enc, "encode_to_numpy", None)
+        if enc_np is not None:
+            try:
+                tail = enc_np(rest, allowed_special="all") if rest else np.empty(0, dtype=np.uint32)
+                if not prefix:
+                    return tail
+                p_arr = np.asarray(prefix, dtype=np.uint32)
+                return np.concatenate((p_arr, tail)) if tail.shape[0] > 0 else p_arr
+            except UnicodeEncodeError:
+                pass
+        return np.asarray(self.encode(text), dtype=np.uint32)
 
     def token_offsets(self, text: str):
         if not text:
             return np.zeros((0, 2), dtype=np.int64)
-        enc_np = getattr(self._enc, "encode_to_numpy", None)
-        if enc_np is not None:
-            try:
-                ids_arr = enc_np(text, allowed_special="all")
-            except UnicodeEncodeError:
-                ids_arr = np.asarray(self.encode(text), dtype=np.uint32)
-        else:
-            ids_arr = np.asarray(self.encode(text), dtype=np.uint32)
+        ids_arr = self._encode_ids_u32(text)
         n = int(ids_arr.shape[0])
         if n == 0:
             return np.zeros((0, 2), dtype=np.int64)
@@ -213,6 +267,7 @@ class CopyTikTok:
             "bos_id": self.bos_id,
             "eos_id": self.eos_id,
             "special_tokens": self.special_tokens,
+            "system_bodies": self.system_bodies,
             "tokens_b64": ordered,
         }
         tmp = path + f".tmp.{os.getpid()}"
@@ -235,6 +290,7 @@ class CopyTikTok:
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
+            system_bodies={k: int(v) for k, v in d.get("system_bodies", {}).items()},
         )
 
 
@@ -1353,7 +1409,7 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
 
 
 class _M:
-    """Stateless pure-static causal scorer wrapper (`Rule 1`: zero pointer / copy-mixer / TTA)."""
+    """Stateless pure-static causal scorer wrapper (`Rule 1`: zero TTA, zero external state)."""
 
     def __init__(self, model: MHGAU, tok, device, context: int):
         self.model, self.tok, self.device = model, tok, device

@@ -1,0 +1,11 @@
+# `[B][60m]` `sr-26/exp08-352m-macro-pema-60m`
+
+- **Group:** `B` (Data Efficiency & Anti-Memorization) | **Setup:** `60m` (`<= 3,600 s`, `--sub10_sha1 0`, `target_train_wall = 3410.0 s`, `budget.json = {}`, 100% pure-static, `0` copy/pointer files)
+- **Primary `[B][60m]` Pure-Static Baseline:** `nanotb/257` (`sr-28/exp02-abl-static-3600s@d589025e`, **`0.12494`** Dev AgenticBPB in `3,413.1 s`)
+- **Submission SHA256 (`/workspace/exp08.tar.gz`):** `4cd801d3b50f7a79218ff590da15794ec3e2283cc99474a850e243aea8d24c2f`
+
+## Pure-Static Upgrades Over `nanotb/257` (`0.12494`)
+1. **Adaptive `SystemBodyMacro` + `pyarrow` `PackedBytes` (`nanotb/171` `0.14898` & `nanotb/278` `0.14940`)**: discovers verbatim `<|start_header_id|>system<|end_header_id|>...<|eot_id|>` bodies appearing in `>= 8%` of `fit_docs` (`len >= 200` chars) at runtime (`0` hardcoded strings, exact `token_offsets` & UTF-8 roundtrip), freeing `~8.4%` (`~167M`) repeated boilerplate tokens per epoch for `<tool_args>` supervision and saving `~35 s` setup wall clock.
+2. **Zero-Eval-Cost `DualSurface` (`InSurface` + `SurfHead`) + `RowEq-AdamH` (`head_row_eq = 0.15`) + `Unbiased-MTP` (`nanotb/213` `0.15143`)**: ties raw/escaped/gutter surface token representations on both `embed` and `lm_head` during training and folds bit-exactly (`diff = 0.0`) into `embed.weight` and `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead).
+3. **Anti-Memorization Head Regularization + Regime-Gated Multi-Pass Coverage (`nanotb/257` + `EXTRA_DATA.md` §1.1)**: `wd_emb = 0.04` + `head_dropout = 0.03`, preserving `Rotating 1-Win` (`tier_a_frac = 0.80`) with `0%` `/data/train/extra/` domain dilution below `r_pass <= 3.20` passes (`[B][60m]`), while automatically activating full-session tiling + 2-tier `Trajectory-DSIR` above `r_pass > 3.20` passes.
+4. **Sharded EDM2 `Power-EMA` (`gamma = 1.94`, `pema_start = 0.15`, `nanotb/248`) + `swa_wide` (`0.72`, `nanotb/268`) + Split-Half OOS `1/tau*` Export Folding**: evaluates `final`, `sph_swa`, and `sph_pema` (`alpha in {1.0, 0.75, 0.50}`) on Rank-0 unseen-repo `val_eval_docs`, fits `1/tau*` via split-half cross-validation (`>= 0.0002` OOS guard), and folds `1/tau*` directly into `lm_head` (`stateless_check = True`).

@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "4cd801d3b50f7a79218ff590da15794ec3e2283cc99474a850e243aea8d24c2f",
+  "status": "ready (Job 5 staged for [B][60m] <=3600s pure-static flagship promotion immediately after Job 4 completes)",
+  "group": "B",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-28/exp02-abl-static-3600s@d589025e",
+  "notes": "Builds-on: sr-28/exp02-abl-static-3600s@d589025e (nanotb/257, 0.124937 @ 3413.1s, #1 pure-static <=3600s), sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9 (nanotb/213, 0.151432 @ 834.9s, #1 no-macro pure-static <=900s), sr-54/system-joint-900@6b118b39 (nanotb/278, 0.14940 @ 836.4s, SystemBodyMacro + PackedBytes), sr-39/exp12-sub10-v2-ctrl@4e059a02 (nanotb/248, 0.25267, EDM2 Power-EMA), sr-35/exp09a-b15m-sub10-ctrl@8af6c7d4 (nanotb/268, swa_wide + folded 1/tau*). Pure-static [B][60m] flagship (0% copy/pointer/TTT, budget.json = {}, target_train_wall = 3410.0s): 352.47M (16Lx1024x3072) MHGAU + adaptive SystemBodyMacro (freq>=8%, len>=200) + PackedBytes + DualSurface (InSurface + SurfHead) + RowEq-AdamH (head_row_eq=0.15) + wd_emb=0.04 + head_dropout=0.03 + Unbiased-MTP + Rotating 1-Win (tier_a_frac=0.80 below r_pass=3.20; runtime-adaptive Trajectory-DSIR above r_pass=3.20) + Sharded EDM2 Power-EMA (gamma=1.94) + swa_wide (0.72) + Split-Half OOS 1/tau* folded into lm_head (0.000s eval overhead, stateless_check=True)."
+}

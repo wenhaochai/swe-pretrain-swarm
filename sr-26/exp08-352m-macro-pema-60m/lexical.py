@@ -32,7 +32,7 @@ def surface_rows(pieces, canonical, specials=()) -> torch.Tensor:
     special = set(int(s) for s in specials)
     n_can = len(canonical) if canonical is not None else 0
     for i, raw in enumerate(pieces):
-        if not raw or i in special:
+        if not raw or len(raw) > 64 or i in special:
             continue
         c_idx = int(canonical[i]) if (canonical is not None and i < n_can) else i
         c = pieces[c_idx] if 0 <= c_idx < V else raw
