@@ -1,0 +1,26 @@
+{
+  "submission_sha256": "0e286161b734e1e415aa24a54f53297e72cf5e2d707a57171246bbf06916b1c8",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 3600.0,
+  "reached": false,
+  "kind": "staged official 8-GPU run (group A, <=60m): Half-Looped 18Lx2-Pass Sandwich Inkling 2 Mini (6 prelude + 6x2 core + 6 coda = 24 logical visits, 312.0M total / 244.9M non-embed params) + Unit-Gain Q-SConv + SplitBand-FA3 + DualSurface + SystemBodyMacro + native ab_anneal extra",
+  "status": "staged behind active GPU job 1 (sr-09/exp08-a-fast-inkling2-qsconv-eq3349@e1b8fc54); all 6 pre-submission parity, sm_90a CUBIN, DDP fault-injection, DualSurface fold, and stateless scorer checks passed (pure-static fast lane priority=31, target_train_wall=3445.0s, post_reserve_s=15.0s)",
+  "job": null,
+  "setup": "[A][60m][literature][ablation]: 18Lx2-Pass Half-Looped Sandwich Inkling 2 Mini (layers=18, loop_start=6, loop_end=12, loop_num_passes=2, full-32K at [5,11,17,23]) + zero-init unit-gain <eos>-isolated 4-tap Q-SConv (use_q_sconv=1) + Group D SM90 Hopper stack (inkling_split_band_attn SPLIT_FAR=True FA3 far + Triton near, unit_static_sconv, inkling_attnres, inkling_sconv, split_loop_ckpt=1, docmeta, static-meta-load, short_decode) + DualSurface (LEX.fold_surface_rows_ active every step) + SystemBodyMacro + clean native {a,b3,b4,b1} ab_anneal extra + ctx_warmup=128 + orphan_damp=0.42 + lr_mult=0.85 + static-mtp-adamc",
+  "builds_on": [
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-72/d-inkling-attn@a97ef453",
+    "sr-48/inkling2-block-full32k@9ea95a71",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-71/d-inkling-ckpt@942a4cd7",
+    "sr-54/static-meta-load@3670bc09",
+    "sr-09/exp08-a-fast-inkling2-qsconv-eq3349@e1b8fc54"
+  ],
+  "claim": "#b892a20",
+  "target_train_wall_s": 3445.0,
+  "post_reserve_s": 15.0
+}
