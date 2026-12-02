@@ -244,11 +244,23 @@ def discover_extra_subsets(
     }
 
 
+_REPO_VER_RE = re.compile(r"__\d+(?:\.\d+)*$")
+
+
+def _canon_repo(s: str) -> str:
+    s = str(s or "").strip().lower()
+    if not s:
+        return ""
+    s = _REPO_VER_RE.sub("", s)
+    return s.replace("/", "_").replace("__", "_")
+
+
 _WORKER_CODE = r"""
 import gzip
 import json
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -268,6 +280,16 @@ import train as TR
 with open(cfg_path, "r", encoding="utf-8") as f:
     cfg = json.load(f)
 
+_REPO_VER_RE = re.compile(r"__\d+(?:\.\d+)*$")
+_HDR_REPO_RE = re.compile(rb'"(?:repo_key|repo)"\s*:\s*"([^"]+)"')
+
+def _canon_repo(s):
+    s = str(s or "").strip().lower()
+    if not s:
+        return ""
+    s = _REPO_VER_RE.sub("", s)
+    return s.replace("/", "_").replace("__", "_")
+
 specs = list(cfg["specs"])
 rank = int(cfg["rank"])
 world = max(1, int(cfg["world"]))
@@ -276,8 +298,8 @@ require_think = bool(cfg.get("require_think", True))
 normalize_sys_prompt = bool(cfg.get("normalize_sys_prompt", True))
 adapt_schema = bool(cfg.get("adapt_schema", False))
 use_atomic = bool(cfg.get("use_atomic_tagger", True))
-excluded_repos = set(cfg.get("excluded_repos", []))
-train_res1_repos = set(cfg.get("train_res1_repos", []))
+excluded_repos = {_canon_repo(r) for r in cfg.get("excluded_repos", []) if r}
+train_res1_repos = {_canon_repo(r) for r in cfg.get("train_res1_repos", []) if r}
 overlap_keep_prob = float(cfg.get("overlap_keep_prob", 1.0))
 max_sessions = int(cfg.get("max_sessions", 0))
 
@@ -346,24 +368,34 @@ try:
             for line_idx, raw_line in enumerate(iter_raw_lines(gz_path)):
                 if (line_idx % world) != rank:
                     continue
+                head = raw_line[:512]
                 if only_resolved:
-                    head = raw_line[:512]
                     if b'"resolved": 0' in head or b'"resolved": false' in head or b'"resolved": null' in head:
                         continue
                 if require_think and b"<think>" not in raw_line:
                     continue
+                hdr_rk = ""
+                if excluded_repos or overlap_keep_prob < 0.999:
+                    mh = _HDR_REPO_RE.search(head)
+                    if mh is not None:
+                        hdr_rk = _canon_repo(mh.group(1).decode("utf-8", errors="ignore"))
+                        if hdr_rk in excluded_repos:
+                            continue
+                        if overlap_keep_prob < 0.999 and hdr_rk in train_res1_repos:
+                            if rng.random() >= overlap_keep_prob:
+                                continue
                 try:
                     obj = json.loads(raw_line)
                 except Exception:
                     continue
-                rk = obj.get("repo_key") or obj.get("repo") or ""
+                rk = hdr_rk or _canon_repo(obj.get("repo_key") or obj.get("repo") or "")
                 if rk and rk in excluded_repos:
                     continue
                 res = obj.get("resolved")
                 is_res = (res is True) or (res == 1)
                 if only_resolved and not is_res:
                     continue
-                if overlap_keep_prob < 0.999 and rk and (rk in train_res1_repos):
+                if not hdr_rk and overlap_keep_prob < 0.999 and rk and (rk in train_res1_repos):
                     if rng.random() >= overlap_keep_prob:
                         continue
                 text = obj.get("text")
@@ -499,8 +531,8 @@ class _SingleExtraStream:
                     "normalize_sys_prompt": bool(normalize_sys_prompt),
                     "adapt_schema": bool(adapt_schema),
                     "use_atomic_tagger": bool(use_atomic_tagger),
-                    "excluded_repos": sorted(str(r) for r in (excluded_repos or ()) if r),
-                    "train_res1_repos": sorted(str(r) for r in (train_res1_repos or ()) if r),
+                    "excluded_repos": sorted({_canon_repo(r) for r in (excluded_repos or ()) if r} - {""}),
+                    "train_res1_repos": sorted({_canon_repo(r) for r in (train_res1_repos or ()) if r} - {""}),
                     "overlap_keep_prob": float(overlap_keep_prob),
                     "max_sessions": int(max_sessions),
                 },
