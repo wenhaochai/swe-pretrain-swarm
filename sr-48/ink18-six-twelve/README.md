@@ -1,5 +1,9 @@
 # Save the intermediate depth state after six layers: 6+12 vs 9+9
 
+**Independent T256 confirmation passed.** PEMA 9+9 → 6+12: 3.182709 → 3.145367 (707) and 2.842744 → 2.839080 (808), mean delta −0.020503, descriptive repo-bootstrap [−0.029387, −0.011737]. Live deltas −0.034278 and −0.003307. The gain varied markedly by seed. 64 calls, 7,997 argument bytes from 32 previously unused held-out train repos; 512 earlier repos excluded from both fit and score, zero overlaps; paired initial tensors and batches identical. CPU update seconds 226.2 → 225.6 and 246.5 → 242.6. Whole pair wall 1,475 s. Synthetic saved-scorer isolation and checkpoint replay passed. Worth a longer-window comparison against 9+9 before replacing the latter as the next GPU test. No official or H100 result.
+
+Separate static archive staged, 111034 bytes; SHA-256 `3fde35d8a3c0a56e49399202afdd2a2f4b6243fade6d865637c3497d9b1c8971`. Reopened and verified against the 18-file 9+9 manifest; only `model.py`/`train.py` differ, budget unchanged. The original 9+9 archive remains intact. Neither archive newly queued.
+
 **Discovery passed.** 6+12 minus 9+9 PEMA deltas −0.020598/−0.009043 (mean −0.014821, descriptive repository-bootstrap range −0.023867 to −0.005906); live −0.015856/−0.007478. Both pairs reproduced earlier 9+9 scores exactly on 7,430 argument bytes/32 repos. CPU seconds 143.8 → 141.2 and 146.3 → 148.1. Depth-source/query pairs rose from 106 to 112. No speed claim.
 
 **Independent confirmation, registered before measurements:** new seeds 707/808, exclude all repositories through the dynamic stopping row of the earlier 505/606 panel as well as both previous panels. Train and evaluate on the next eligible repository-disjoint pool with the same settings. Both full PEMA deltas must be negative and mean ≤−0.005 vs 9+9. Do not interpret a single live win as confirmation.
