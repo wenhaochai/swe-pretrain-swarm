@@ -1,0 +1,5 @@
+# Group eligible sessions without Python per-document sorting
+
+Claim `8a000b9`; baseline `sr-54/system-worker-factorial@985e99e5`. Both trainers use the preexisting selection probabilities, holdouts, per-repo order, RNG and within-repo cumulative sums. The new constructor yields sorted group members using a lexicographic sort on repository ID, descending probability and document index. No change to sample_mask, trainer budget, preparation pipeline or scorer. Not part of official job 3.
+
+`python3 -IB check.py`: synthetic edge cases plus arrays sized from the train offsets with **synthetic** inclusion probabilities and repo IDs, six alternating pairs for each repo-count regime. Compare all constructor state bytes and five epoch masks, time constructor only, no claims about actual repo distribution. `python3 -IB steps.py`: independently fit and train both reduced trainers for eight seed-1 CPU updates, compare tokenizer bytes, logged losses and checkpoint bytes; adapted from sr-54/system-role-steps. No judged score or end-to-end timing in this diagnostic.

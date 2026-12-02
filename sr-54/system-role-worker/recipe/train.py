@@ -1450,23 +1450,18 @@ class GoldenEpochResampler:
 
     def __init__(self, p_inc: np.ndarray, repo_ids: np.ndarray, holdout_set: set, seed: int):
         self.N = len(p_inc)
-        by_repo = collections.defaultdict(list)
-        for i in range(self.N):
-            if i not in holdout_set and p_inc[i] > 0.0:
-                by_repo[int(repo_ids[i])].append(i)
+        from resampler_order import groups
 
         rng = np.random.default_rng((int(seed), 424242))
         always_list = []
         rest_idx_parts, rest_cp_parts, rest_cc_parts, rest_u0_parts = [], [], [], []
-        for rid in sorted(by_repo.keys()):
-            grp = by_repo[rid]
-            grp.sort(key=lambda idx: (-float(p_inc[idx]), idx))
+        for grp in groups(p_inc, repo_ids, holdout_set):
             if float(p_inc[grp[0]]) >= 0.999:
                 always_list.append(grp[0])
                 rest_grp = grp[1:]
             else:
                 rest_grp = grp
-            if rest_grp:
+            if len(rest_grp):
                 u0 = float(rng.random())
                 r_idxs = np.asarray(rest_grp, dtype=np.int64)
                 ps = p_inc[r_idxs].astype(np.float64)
