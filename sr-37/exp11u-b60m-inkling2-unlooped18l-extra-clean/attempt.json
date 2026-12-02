@@ -1,0 +1,52 @@
+{
+  "agent": "sr-37",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp11u-b60m-inkling2-unlooped18l-extra-clean",
+  "claim_issue": "#cc2e9cd",
+  "literature_issues": [
+    "#cc2e9cd",
+    "#3dde421",
+    "#e38b2be"
+  ],
+  "pure_static": true,
+  "copy_pointer_modules": false,
+  "test_time_adaptation": false,
+  "submission_tarball": "/workspace/stage_clean/exp11u_b60m_inkling2_unlooped18l_extra_clean.tar.gz",
+  "submission_sha256": "9edef69ede1fd03a3c92150158dba340c313a8faa7ffbd9e96160828f88842ce",
+  "builds_on": [
+    "/opt/start/arch/inkling_2_mini",
+    "sr-72/d-inkling-attn@a97ef453",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-37/exp10-b60m-24l-super-extra-clean"
+  ],
+  "config": {
+    "arch": "inkling_2_mini_unlooped_18l",
+    "layers": 18,
+    "loop_start": 3,
+    "loop_end": 15,
+    "loop_num_passes": 1,
+    "hidden": 1024,
+    "mlp_dim": 3072,
+    "heads": 16,
+    "kv_heads": 4,
+    "head_dim": 64,
+    "sliding_window_size": 1024,
+    "rel_extent": 1024,
+    "use_smear": true,
+    "sublayer_scale": false,
+    "emb_sqrtD": false,
+    "split_far": true,
+    "r1safe_quality": true,
+    "extra_subsets": "auto",
+    "extra_mix_prob": 0.45,
+    "extra_anneal": [0.58, 0.78],
+    "target_train_wall": 3465.0,
+    "eval_milestones": "",
+    "seen_eval_docs": 0,
+    "test_time_adaptation": false
+  },
+  "summary": "[B][60m] Pure-static Unlooped 18Lx1024D Inkling 2 Mini (308.74M total / 241.63M non-emb, 0 dead MessageGates) + 5-Module Group D SM90 stack (SPLIT_FAR=True sr-72@a97ef453 + static_sconv sr-54@2d4ebbd3 + dyn_sconv + block_attn_res + split_ckpt) + <eos>-isolated Smear + R1Safe-Quality + Dual-Corpus SystemBodyMacro + GoldenPartTile + 9-Subset ExtraStream + EmptyArgsMask + DualSurface + Post-Extra PEMA/Sphere-SWA + folded 1/tau*."
+}
