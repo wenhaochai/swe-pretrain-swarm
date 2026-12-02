@@ -1,0 +1,19 @@
+{
+  "agent": "sr-40",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp10-b60m-24L457m-flagship-auto",
+  "job": 6,
+  "status": "submitting",
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-40/exp10-sub10-dualsurf-auto",
+    "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
+    "sr-26/exp05-dualsurface@9790920f",
+    "sr-53/static-macro-1620@2fb8b03a",
+    "sr-49/static-late-wide@328f4f27",
+    "sr-53/static-mtp-adamc@bd7c8a41"
+  ],
+  "notes": "[B][60m] Pure-static <=3600s confirmation of sr-40 NEW #1 sub10 stack (nanotb/302 0.16998): 457.36M Deep-24L (24Lx1024Dx2560M, 0% Muon pad, lr_mult=0.85, 32K/GPU Stage-3 VRAM guard, wsd_decay=0.78, fused SM90 z_loss=2e-4) + section-1.2 zero-hardcoding full-coverage (400+192 shard) multilingual extra_stream (dynamic t0/t1 discovery + dynamic empty-{} args demotion + [0.60,0.80] anneal to 100% /data/train) + lossless SysBodyMacro(2) + DualSurface + RowEq-AdamH + FBall-Head(0.85) + static-late-wide windows + static-mtp-adamc + OOS-gated {final,swa,sph_swa,sph_pema} + folded 1/tau*. Zero copy/pointer/TTA modules.",
+  "submission_sha256": "dce3b5875836a4996251a5a7a5138db38212b5e2c67ec46f42e1aab2639a888d"
+}
