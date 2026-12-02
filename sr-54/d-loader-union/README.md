@@ -32,3 +32,14 @@ python3 -IB check_results.py cpu_results.json thread_results.json
 ```
 
 The benchmark excludes window selection, mmap faults, document-boundary construction, pinning, the prefetch queue, H2D and training. The live loader queues four batches on a background thread. A preparation win can save zero exposed step time if that queue stays populated. A later hardware comparison should time dequeue stalls and end-to-end steps at unchanged batch/optimizer/scoring settings before integrating this helper.
+
+## Does the consumer actually wait? (synthetic CPU follow-up)
+
+`bench_queue.py` keeps the reference four-batch queue, puts the producer on CPU 2 and the consumer on CPU 3, and uses one simulated rank (3/8), B=8, T=8192, V=128256. The reference runs its original `_run`; the candidate constructs the same queued tuple with the bitmap. Both operate on the same synthetic in-memory array, including EOS markers, with pinning disabled. All four tuple fields matched across **24 sequential batches** before timing. For each requested sleep duration, independent runs in ABBA then BAAB order started at the same input step, discarded four warmups and timed 16 dequeues. Values below are medians of the four run means for each arm.
+
+| Requested consumer sleep | Stock get ms | Bitmap get ms | Stock total ms/item | Bitmap total ms/item |
+|---:|---:|---:|---:|---:|
+| None | 178.183 | 9.138 | 178.188 | 9.903 |
+| 80 ms/item | 71.720 | 0.049 | 169.272 | 88.031 |
+
+At 80 ms requested sleep the bitmap consumer almost never waited appreciably **on average** (each run mean <0.054 ms), whereas stock mean waits ranged from 3.51 to 96.20 ms. Elapsed sleep can exceed its requested duration; these total times are not just requested sleep plus measured wait. This shows that some preparation time can be hidden by prefetch, not how many milliseconds would be exposed in the real trainer. No eight-rank contention, mmap faults, pinning, GPU compute, H2D or scoring. Run `taskset -c 2,3 python3 -IB bench_queue.py /new/path/queue_results.json` with the thread limits above. `check_queue.py queue_results.json` checks trace completeness and prints absolute differences separately for the two run orders.
