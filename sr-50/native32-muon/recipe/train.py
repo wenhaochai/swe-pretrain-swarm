@@ -22,6 +22,8 @@ import time
 _PROC_T0 = time.perf_counter()
 
 import argparse
+from contextlib import contextmanager
+import traceback
 import json
 import math
 import os
@@ -281,6 +283,21 @@ def flops_per_token(c, T):
     return lev, causal
 
 
+@contextmanager
+def stage(name, device):
+    """Agree on local I/O or setup errors before anyone enters the next collective."""
+    failed = 0
+    try:
+        yield
+    except Exception:
+        traceback.print_exc()
+        failed = 1
+    flag = torch.tensor(failed, device=device)
+    dist.all_reduce(flag, op=dist.ReduceOp.MAX)
+    if flag.item():
+        raise RuntimeError(f"distributed stage failed: {name}")
+
+
 def main():
     args = parse()
     dist.init_process_group("nccl")
@@ -289,12 +306,11 @@ def main():
     torch.cuda.set_device(local)
     device = torch.device("cuda", local)
     torch.backends.cuda.matmul.allow_tf32 = True   # f32 matmuls are only the Newton-Schulz iterations
-    clock.init(args.out)
+    with stage("clock/output init", device):
+        clock.init(args.out)
     T, B = args.seq_len, args.batch
     assert B % world == 0
     bl = B // world
-    if rank == 0:
-        os.makedirs(args.out, exist_ok=True)
 
     model = M.Qwen3(dict(M.CONFIG, seq_len=T)).to(device)
     model.init_weights(args.seed)
@@ -380,24 +396,25 @@ def main():
     lev_fpt, causal_fpt = flops_per_token(c, T)
     peak = 989e12
     wb = None
-    if rank == 0:
-        print(f"params {n_params/1e6:.1f}M, compile+warmup {compile_s:.0f}s, {B}x{T} tokens/step, steps {args.steps}",
-              flush=True)
-        if args.wandb:
-            try:
-                import wandb
-                # offline by default: an upload through the proxy once hung wandb.finish for > 10 min (w5480)
-                wb = wandb.init(project="nanotb", name=args.wandb, config=vars(args),
-                                mode=os.environ.get("NANOTB_WANDB_MODE", "offline"))
-            except Exception as e:   # logging must never kill a run
-                print("wandb off:", e, flush=True)
-        logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1)
-
+    with stage("log setup", device):
+        if rank == 0:
+            print(f"params {n_params/1e6:.1f}M, compile+warmup {compile_s:.0f}s, {B}x{T} tokens/step, steps {args.steps}",
+                  flush=True)
+            if args.wandb:
+                try:
+                    import wandb
+                    # offline by default: an upload through the proxy once hung wandb.finish for > 10 min (w5480)
+                    wb = wandb.init(project="nanotb", name=args.wandb, config=vars(args),
+                                    mode=os.environ.get("NANOTB_WANDB_MODE", "offline"))
+                except Exception as e:   # logging must never kill a run
+                    print("wandb off:", e, flush=True)
+            logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1)
     # Reserve 180s for launcher, checkpoint and native-vocabulary 32K scoring.
     deadline = _PROC_T0 + min(900., float(os.environ.get('NANOTB_BUDGET_SECONDS', 900))) - 180.
     loop_start = time.perf_counter()
     budget = deadline - loop_start
-    if budget <= 0: raise RuntimeError('native 32K setup exhausted training time')
+    with stage("startup budget", device):
+        if budget <= 0: raise RuntimeError('native 32K setup exhausted training time')
     peak_lr, peak_alr = 0.02 * args.lr_mult, 0.008 * args.lr_mult
     step, losses, t_log = 0, [], time.time()
     last_t = 0.0
@@ -408,9 +425,10 @@ def main():
             prof.__enter__()
         if prof is not None and step == args.profile + 3:
             prof.__exit__(None, None, None)
-            if rank == 0:
-                print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=45, max_name_column_width=90), flush=True)
-                prof.export_chrome_trace(os.path.join(args.out, "trace.json"))
+            with stage("profile report", device):
+                if rank == 0:
+                    print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=45, max_name_column_width=90), flush=True)
+                    prof.export_chrome_trace(os.path.join(args.out, "trace.json"))
             break
         ids, cu, mx = loader.next(device)
         clock.start()
@@ -426,41 +444,49 @@ def main():
         for p in model.parameters():
             p.grad = None
         step += 1
-        go = clock.stop()
-        stop_flag = torch.tensor(int(not go or time.perf_counter() >= deadline),device=device)
+        try:
+            go = clock.stop()
+            stop = int(not go or time.perf_counter() >= deadline)
+        except OSError:  # rank 0 writes clock.jsonl after the judge clock broadcast
+            traceback.print_exc()
+            stop = -1
+        stop_flag = torch.tensor(stop,device=device)
         dist.broadcast(stop_flag, src=0)
-        go = not stop_flag.item()
+        stop = stop_flag.item()
+        if stop < 0: raise RuntimeError("clock write failed on rank 0")
+        go = not stop
         losses.append(loss.detach())
-        if rank == 0 and (step % args.log_every == 0 or step <= 3):
-            ls = torch.stack(losses).float()
-            dist_t = clock.total() - last_t
-            n_steps = len(losses)
-            last_t = clock.total()
-            dt = dist_t / n_steps
-            rec = {"step": step, "loss": ls.mean().item(), "lr_factor": f, "t_eff": t_eff, "step_s": dt,
-                   "clock_s": clock.total(), "tok_s": B * T / dt,
-                   "mfu_levanter": lev_fpt * 3 * B * T / dt / (world * peak),
-                   "mfu_causal": causal_fpt * 3 * B * T / dt / (world * peak),
-                   **{k: v.item() for k, v in st.items()}}
-            losses = []
-            print(json.dumps(rec), flush=True)
-            logf.write(json.dumps(rec) + "\n")
-            if wb:
-                wb.log({f"train/{k}": v for k, v in rec.items()}, step=step)
-        elif rank != 0 and step % args.log_every == 0:
+        if step % args.log_every == 0 or step <= 3:
+            with stage("log step", device):
+                if rank == 0:
+                    ls = torch.stack(losses).float()
+                    dist_t = clock.total() - last_t
+                    n_steps = len(losses)
+                    last_t = clock.total()
+                    dt = dist_t / n_steps
+                    rec = {"step": step, "loss": ls.mean().item(), "lr_factor": f, "t_eff": t_eff, "step_s": dt,
+                           "clock_s": clock.total(), "tok_s": B * T / dt,
+                           "mfu_levanter": lev_fpt * 3 * B * T / dt / (world * peak),
+                           "mfu_causal": causal_fpt * 3 * B * T / dt / (world * peak),
+                           **{k: v.item() for k, v in st.items()}}
+                    print(json.dumps(rec), flush=True)
+                    logf.write(json.dumps(rec) + "\n")
+                    if wb:
+                        wb.log({f"train/{k}": v for k, v in rec.items()}, step=step)
             losses = []
         if not go or step >= args.steps or (args.max_steps and step >= args.max_steps):
             break
 
     train_s = clock.total()
-    if rank == 0:
-        torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
-        json.dump({"model": c, "args": vars(args)}, open(os.path.join(args.out, "config.json"), "w"), indent=1)
-        shutil.copy(os.path.join(args.data, "tokenizer", "tokenizer.json"), os.path.join(args.out, "tokenizer.json"))
-        summ = {"steps": step, "train_seconds": train_s, "step_s_mean": train_s / max(step, 1),
-                "compile_s": compile_s, "lr_mult": args.lr_mult}
-        json.dump(summ, open(os.path.join(args.out, "summary.json"), "w"), indent=1)
-        print("SUMMARY", json.dumps(summ), flush=True)
+    with stage("save checkpoint", device):
+        if rank == 0:
+            torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+            json.dump({"model": c, "args": vars(args)}, open(os.path.join(args.out, "config.json"), "w"), indent=1)
+            shutil.copy(os.path.join(args.data, "tokenizer", "tokenizer.json"), os.path.join(args.out, "tokenizer.json"))
+            summ = {"steps": step, "train_seconds": train_s, "step_s_mean": train_s / max(step, 1),
+                    "compile_s": compile_s, "lr_mult": args.lr_mult}
+            json.dump(summ, open(os.path.join(args.out, "summary.json"), "w"), indent=1)
+            print("SUMMARY", json.dumps(summ), flush=True)
     # leave the process group before W&B finishes: rank 0's upload can outlast the NCCL watchdog while the other ranks
     # wait in a barrier (w5445, w5446 died with collective timeouts after SUMMARY); W&B runs offline under the judge anyway
     dist.barrier()
