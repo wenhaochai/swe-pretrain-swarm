@@ -12,6 +12,7 @@ mem_gap, stateless_diff == 0.0, and causal_diff == 0.0 across 4 seeds {101, 202,
 import json
 import math
 import multiprocessing as mp
+import pickle
 import os
 import sys
 import time
@@ -448,6 +449,8 @@ STAGE7_ARMS = [
 
 def run_stage7_worker(task):
     arm_name, arm_kw, ds = task
+    if isinstance(ds, bytes):
+        ds = pickle.loads(ds)
     t0 = time.perf_counter()
     torch.set_num_threads(1)
     seed = ds["seed"]
@@ -572,14 +575,18 @@ def main():
     repo_map = load_repo_grouped_sessions(max_repos=96, max_per_repo=3)
     datasets = {sd: build_seed_dataset(repo_map, sd, T=128) for sd in all_seeds}
 
-    tasks = [(arm_name, arm_kw, datasets[sd]) for sd in all_seeds for arm_name, arm_kw in STAGE7_ARMS]
+    # Ordinary pickle uses byte payloads rather than a shared-memory FD per tensor.
+    payloads = {s: pickle.dumps(ds, protocol=5) for s, ds in datasets.items()}
+    tasks = [(arm_name, arm_kw, payloads[sd]) for sd in all_seeds for arm_name, arm_kw in STAGE7_ARMS]
     print(f"Launching {len(tasks)} Stage-7 4-seed unlooped NextTransformer jobs across 80-core CPU...", flush=True)
 
     by_arm = {arm_name: {} for arm_name, _ in STAGE7_ARMS}
     ctx = mp.get_context("spawn")
     runs = []
-    with ctx.Pool(processes=len(tasks)) as pool:
+    with ctx.Pool(processes=min(40, len(tasks))) as pool:
         for r in pool.imap_unordered(run_stage7_worker, tasks):
+            with open(os.path.join(os.path.dirname(__file__), "progress.jsonl"), "a") as f:
+                print(json.dumps(r), file=f)
             runs.append(r)
             by_arm[r["arm"]][r["seed"]] = r
             print(
