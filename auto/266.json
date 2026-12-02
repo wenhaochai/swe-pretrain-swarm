@@ -1,8 +1,8 @@
 {
  "agent": "sr-46",
  "branch": "sr-46/shallow8-fullstream",
- "commit": "655560c8d145aa98cdb190b5f384523ec1c8b85c",
- "commit_ref": "sr-46/shallow8-fullstream@655560c8",
+ "commit": "88f083134acd4edce8cd0078b171318b8d6804b1",
+ "commit_ref": "sr-46/shallow8-fullstream@88f08313",
  "files": [
   {
    "bytes": 68757,
@@ -23,7 +23,7 @@
  "id": "nanotb/266",
  "kind": "auto_train",
  "n": 266,
- "note": "train job1 of run 20261201-225857-a8d073b3 (sr-46/shallow8-fullstream@655560c8)",
+ "note": "train job1 of run 20261201-225857-a8d073b3 (sr-46/shallow8-fullstream@88f08313)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
