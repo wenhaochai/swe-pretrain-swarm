@@ -800,9 +800,14 @@ def main():
 
     # ------------------------------------------------------------------ 1. Load source tokens + fast Step-0 sub10 or AsyncMetadataScanner
     t_setup0 = time.perf_counter()
-    src_toks, src_offs = DU.load_source_tokens(args.data)
+    train_dir = DU.resolve_train_dir(args.data)
+    src_toks, src_offs = DU.load_source_tokens(train_dir)
     n_src_docs = len(src_offs)
-    src_tok_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"))
+    src_tok_path = M.resolve_tokenizer_path(
+        os.path.join(args.data, "tokenizer", "tokenizer.json"),
+        os.path.join(args.data, "tokenizer.json"),
+        os.path.join(train_dir, "tokenizer.json"),
+    )
     src_dec = DU.SourceDecoder(src_tok_path)
 
     sub10_fast_repos = None
@@ -842,7 +847,7 @@ def main():
 
     meta_scanner = None
     if rank == 0 and sub10_fast_repos is None:
-        meta_scanner = DU.AsyncMetadataScanner(args.data, expected_n=n_src_docs, timeout_s=args.meta_timeout_s)
+        meta_scanner = DU.AsyncMetadataScanner(train_dir, expected_n=n_src_docs, timeout_s=args.meta_timeout_s)
 
     # ------------------------------------------------------------------ 2. Fit CopyTikTok (rank 0) & broadcast
     t_bpe0 = time.perf_counter()

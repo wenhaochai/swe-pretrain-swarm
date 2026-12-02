@@ -284,7 +284,7 @@ class AsyncMetadataScanner:
     """Rank-0 child-process streaming metadata scanner overlapped with BPE fit & parallel retokenization."""
 
     def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 240.0):
-        self.split_dir = split_dir
+        self.split_dir = resolve_train_dir(split_dir)
         self.expected_n = int(expected_n)
         self.timeout_s = float(timeout_s)
         self.result = None
@@ -1219,7 +1219,18 @@ def pretag_corpus_parallel(
     return cats_mmap, round(time.perf_counter() - t0, 2)
 
 
+def resolve_train_dir(data_dir: str) -> str:
+    """Resolve either `<root>/train` (judge layout) or direct split directory containing `tokens.bin`."""
+    if os.path.isfile(os.path.join(data_dir, "tokens.bin")):
+        return data_dir
+    cand = os.path.join(data_dir, "train")
+    if os.path.isfile(os.path.join(cand, "tokens.bin")):
+        return cand
+    return data_dir
+
+
 def load_source_tokens(split_dir: str):
+    split_dir = resolve_train_dir(split_dir)
     toks = np.memmap(os.path.join(split_dir, "tokens.bin"), dtype=np.uint32, mode="r")
     off = np.load(os.path.join(split_dir, "offsets.npy"))
     return toks, off
