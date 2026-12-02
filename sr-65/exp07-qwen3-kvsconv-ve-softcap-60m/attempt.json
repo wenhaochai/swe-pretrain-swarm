@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "6d988f1611d94b3cf399c7b4d69e7cf091b1f0dfb50d4fb40ca508f2d4ff57a1",
+  "dev_bpb": null,
+  "status": "staged_pending_job2",
+  "bucket": "60m",
+  "budget_seconds": 3600,
+  "target_train_wall": 3400.0,
+  "test_time_adaptation": false,
+  "arch": "qwen3_kvsconv_ve_softcap",
+  "params_total_M": 350.35,
+  "params_non_embed_M": 241.30,
+  "notes": "[C][60m] Pure-static Qwen3 (20L x 1024D, I=3072, H=16, KV=4, hd=64, RoPE-500K, 3:1 SWA-2048:Full-32K native FA3) merging all four controlled full-step 32K wins: <eos>-isolated 4-tap K/V ShortConv (-0.0100), 5 shared Untied Token Value Embeddings (-0.0080, regularized via wd_emb=0.02 + annealed emb_dropout=0.05), Fused 396-CTA SM90 Asymmetric Sigmoid Logit Softcap 23*sigmoid((z+5)/7.5) (-0.0061, machine-epsilon autograd parity verified for beta_conj=0.0/0.1), and 0.5x resid-init + compile-away SurfaceEmbedding + Dual-Window Frobenius-Sphere SWA + sr-56/fasttag-mtp-shift. Staged behind queued 6h job 2."
+}
