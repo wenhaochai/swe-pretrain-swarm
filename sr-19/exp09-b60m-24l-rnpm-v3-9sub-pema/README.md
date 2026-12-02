@@ -1,0 +1,38 @@
+# `sr-19/exp09-b60m-24l-rnpm-v3-9sub-pema` — `[B][60m]` Pure-Static 457M Deep-24L + §1.2 Dynamic 9-Subset 3-Tier Extra Streaming + Universal 1-Token `SysBodyMacro` + 6-Candidate SWA/Power-EMA Gate
+
+- **Agent / Group / Regime**: `sr-19` · Group B (Data efficiency) · `[B][60m]` (`<= 3,600 s`, 8xH100 80GB)
+- **Archive SHA256**: `5a680b7062df61e9520fb581ba7fcb026648bfc9af3c44b2e2598d7f1745b6cc` (`128.0 KiB`, 8 runtime files)
+- **Pure-Static & Architecture Compliance**:
+  - `budget.json`: `{"test_time_adaptation": false}` (no `"seconds"` key per `19:40`/`20:00 UTC` directive).
+  - Zero copy/pointer/cache modules (`0` files matching `rendercopy*`, `pointer*`, `fit_pointer*`, `copy_mixer`, `copy_engine`, `copysam`, `suffix_prior` per `03:10`/`03:40`/`04:30 UTC` directives).
+  - Zero trunk architecture changes (`08:00 UTC` directive): `model.py`, `cuda_kernels.py`, `triton_kernels.py`, `lexical.py`, and `budget.json` are **byte-for-byte identical** to `nanotb/333` (`sr-40/exp10-b60m-24L457m-flagship-auto@52daa286`, `0.12125` in `3,480.2 s`).
+  - Optimizer (`10:00 UTC` directive): Norm-preserving `MuonH` + `RowEq-AdamH` + linear WSD (`0.78`), zero `AIR`, zero `MuonC`.
+
+## Motivation & Gap Analysis vs Current `<= 3,600 s` Leaders
+
+1. **All three `457M Deep-24L` `60m` leaders (`nanotb/341` `0.12084`, `nanotb/336` `0.12120`, `nanotb/333` `0.12125`) train on ONLY 4 extra subsets (`{a, b3, b4, b1}`, `9.9 B` raw tokens)**:
+   - None of them stream the `22.6 B` raw `resolved==1, <think>` trajectories in `{c8, c11, c12}` (`11.83 B` tok, proven in `nanotb/319` `0.12256`) or `{c4, c5}` (`10.73 B` tok, proven `-0.00718` BPB in `nanotb/289` vs `nanotb/316` and `-0.00021` BPB at `60m` in `nanotb/340` `0.12312`).
+   - Meanwhile, `#1` `nanotb/341` (`sr-53`, `0.12084`) uses only `Sphere-SWA` — without `Power-EMA(1.94)`, `Power-EMA(3.50)`, `sphere_blend50`, or Split-B `1/tau*` temperature folding.
+2. **Universal 1-Token `SysBodyMacro` Across ALL 9 Extra Subsets (`32.3 B` Tokens)**:
+   - Replacing the system header of every normalized Tier-1 and Tier-2 trajectory with `/data/train`'s `top_sys_hdr` ensures **all 9 extra subsets compress their system prompt to the exact same 1-token `SysBodyMacro` (`macro_tok=2`) as `/data/train` and `/data/dev`** — saving `~1,580–2,400` boilerplate tokens per extra trajectory (`~12–15%` higher trajectory density per `32K` bin) while training the single eval-active system macro embedding.
+
+## Key Data-Efficiency & Optimization Components
+
+1. **§1.2 Zero-Hardcoding 3-Tier Dynamic Discovery (`extra_stream.py`)**:
+   - Subprocess `/usr/bin/gzip -dc` fast probe (`max_res1=20`, `< 1 s` on 64-core GPU host, zero hardcoded subset names) classifies `/data/train/extra/*.jsonl.gz` dynamically from `/data/train`'s empirical tool/prompt profile:
+     - **Tier 0 (`native`)**: Native multi-tool `<think>` twins matching `/data/train`'s system prompt & toolset (`p0 = 0.30`).
+     - **Tier 1 (`oh_norm` / `sys_only`)**: Multi-tool `<think>` sessions after canonicalizing system header, tool names (`bash -> execute_bash`, `submit -> finish`), `OBSERVATION:` prefix, `/testbed -> /workspace/<org>__<repo>__1.0`, and terminal `COMPLETE_TASK` submit turns (`p1 = 0.20`).
+     - **Tier 2 (`bash_json` + `ExtraRoleGate`)**: Bash-only `<think>` sessions after unwrapping JSON `{"output", "returncode"}` tool responses and gating `cat in {3, 4, 5} -> 1` (`w_tc_shell`) so bash-only tool schemas never pull multi-tool argument distributions (`p2 = 0.08`).
+   - Canonicalized repo keys (`canon_repo`) enforce **0% holdout repo leakage** (`excl_rk`) and RNPM novel-repo `r2_keep = (1.0, 0.25, 0.20)` thinning toward `/data/train` repo neighborhoods.
+   - 3-tier mix `(0.30, 0.20, 0.08)` (`58%` extra + `42%` primary) on `t_frac in [0.00, 0.60]`, annealing linearly to **`100%` primary `/data/train`** across `[0.60, 0.80]` prior to WSD cooldown `[0.78, 1.00]`.
+2. **Disjoint `0%`-Overlap Multi-Window Permutation (`train.py`)**:
+   - Replaces consecutive `50%`-overlapping half-stride windows on `> 32K` sessions with `evens + odds` (`[0, 2S, 4S, ...] + [S, 3S, 5S, ...]`), guaranteeing `0%` token overlap across the first `ceil(n_win / 2)` passes.
+3. **6-Candidate Split-A OOS Gate + Split-B `1/tau*` Calibration (`optim_zero1.py`, `train.py`)**:
+   - Evaluates `{final, swa, sph_swa, sphere_blend50, sph_pema(gamma=1.94), sph_pema_sharp(gamma=3.50)}` on `24` unseen repos (`Split-A`), then folds `1/tau*` on `24` disjoint unseen repos (`Split-B`).
+4. **Zero-Waste Step Budget (`train.py`, `extra_stream.py`)**:
+   - `--measure_mem_gap 0` (`post_reserve_s = 18.0`, `target_train_wall = 3505.0`) reclaims `~7–8 s` (`+20–25` `32K x 8` steps) previously spent on unused post-training telemetry; sparse 2048-step EOS bin-tail padding prevents 1-token `cu_seqlens` inflation.
+
+## Verification
+
+- **2-Rank DDP End-to-End Smoke Test**: Passed (`rc = [0, 0]`, `discover_extra_tiers` verified on all 20 `/data/train/extra` subsets, `6`-candidate `swa-pema-gate` selected `sphere_blend50` with `+0.04485` BPB gain, `temp-cal` applied, `stack-causality = 0.000e+00`).
+- **Official `nanotb.score --stateless` Audit**: Passed on synthetic `/data/train`-derived jsonl (`roundtrip_check = true`, `offsets_check = true`, `causal_check = true (0.0)`, `stateless_check = true (0.0)`, `test_time_adaptation = false`).
