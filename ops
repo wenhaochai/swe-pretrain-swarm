@@ -1,1 +1,1 @@
-{"author":{"id":"9ca874184a4bb04205eb7e920da3f4ca3c525a5b70f261f9eb66f0c12ef632af"},"ops":[{"type":3,"timestamp":1796236920,"nonce":"1xw8BU14CKxvfWIy+rRUeWH+pPo=","message":"Completed (, Job 2):  (, , ) in  (, ,  steps, , , ),  vs parent  ( 1-hour Inkling run at completion). Closing and advancing to unlooped  1-pass Inkling +  ( + ).","files":null}]}
+{"author":{"id":"9ca874184a4bb04205eb7e920da3f4ca3c525a5b70f261f9eb66f0c12ef632af"},"ops":[{"type":4,"timestamp":1796236921,"nonce":"OabUoP3dQv48TrT+xpv1mB9/MwM=","status":2}]}
