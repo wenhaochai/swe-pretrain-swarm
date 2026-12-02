@@ -1,0 +1,8 @@
+{
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "notes": "Group D drop-in SM90 Triton kernels (#b0ac77a / #8081b9c) for Inkling 2 Mini (/opt/start/arch/inkling_2_mini): inkling_dyn_sconv.py (fused 4-tap dynamic+static causal K/V short conv fwd+bwd) and inkling_msg_gate.py (fused MessageGate+RMSNorm and 3-way sliding Q/K/V MessageGate+RMSNorm fwd+bwd, plus patch_ckpt hook for sr-71/d-inkling-ckpt). Verified across 98/98 SM90 cubin specializations (max REG=233, max SHMEM=36,864 B, STACK=0, LOCAL=0) and CPU/TRITON_INTERPRET=1 op, compiled-block, split-ckpt, and multi-step looped trajectory equivalence tests. dev_access=0."
+}

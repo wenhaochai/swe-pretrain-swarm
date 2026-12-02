@@ -1,0 +1,2576 @@
+{
+  "target": "sm_90 (GPUTarget('cuda', 90, 32))",
+  "total_specializations": 98,
+  "max_reg_cuobjdump": 233,
+  "max_stack_bytes": 0,
+  "max_local_bytes": 0,
+  "max_shared_bytes": 36864,
+  "records": [
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 32,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 32
+      },
+      "dtypes": {
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*bf16"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 55,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 32,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 32
+      },
+      "dtypes": {
+        "GY": "*bf16",
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*bf16",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 64,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 32,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 32
+      },
+      "dtypes": {
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*bf16"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 64,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 32,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 32
+      },
+      "dtypes": {
+        "GY": "*bf16",
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*bf16",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 64,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 64,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*bf16"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 106,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 64,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "GY": "*bf16",
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*bf16",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 128,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 64,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*bf16"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 113,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 64,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "GY": "*bf16",
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*bf16",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 172,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 128,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*bf16"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 106,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 128,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "GY": "*bf16",
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*bf16",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 128,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 128,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*bf16"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 113,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 128,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "GY": "*bf16",
+        "X": "*bf16",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*bf16",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 172,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 32,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 32
+      },
+      "dtypes": {
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 62,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 32,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 32
+      },
+      "dtypes": {
+        "GY": "*fp32",
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*fp32",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 64,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 32,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 32
+      },
+      "dtypes": {
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 71,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 32,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 32
+      },
+      "dtypes": {
+        "GY": "*fp32",
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*fp32",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 64,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 64,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 116,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 64,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "GY": "*fp32",
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*fp32",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 155,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 64,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 118,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 64,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "GY": "*fp32",
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*fp32",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 170,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 128,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 116,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 128,
+        "HAS_DOC_START": false,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "GY": "*fp32",
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*fp32",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 155,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_dyn_sconv_fwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 128,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "OUT": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 118,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 0
+    },
+    {
+      "kernel": "_dyn_sconv_bwd_kernel",
+      "constexprs": {
+        "KV": 4,
+        "HD": 128,
+        "HAS_DOC_START": true,
+        "BLOCK_N": 32,
+        "BLOCK_HD": 64
+      },
+      "dtypes": {
+        "GY": "*fp32",
+        "X": "*fp32",
+        "DYN_W": "*fp32",
+        "ST_W": "*fp32",
+        "SAME1": "*fp32",
+        "SAME2": "*fp32",
+        "SAME3": "*fp32",
+        "DOC_START": "*i32",
+        "DX": "*fp32",
+        "D_DYN_PART": "*fp32",
+        "D_ST_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 170,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 1024
+    },
+    {
+      "kernel": "_single_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 64,
+        "BLOCK_D": 64
+      },
+      "dtypes": {
+        "X": "*bf16",
+        "Y_BF16": "*bf16",
+        "RSTD": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 17,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 64,
+        "BLOCK_D": 64,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 23,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 64,
+        "BLOCK_D": 64,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*bf16",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 28,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 64,
+        "BLOCK_D": 64,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 22,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 64,
+        "BLOCK_D": 64,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*bf16",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 26,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8
+    },
+    {
+      "kernel": "_single_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 512,
+        "BLOCK_D": 512
+      },
+      "dtypes": {
+        "X": "*bf16",
+        "Y_BF16": "*bf16",
+        "RSTD": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 20,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 512,
+        "BLOCK_D": 512,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 30,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 512,
+        "BLOCK_D": 512,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*bf16",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 40,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 512,
+        "BLOCK_D": 512,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 27,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 512,
+        "BLOCK_D": 512,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*bf16",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 40,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_single_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 768,
+        "BLOCK_D": 1024
+      },
+      "dtypes": {
+        "X": "*bf16",
+        "Y_BF16": "*bf16",
+        "RSTD": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 22,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 768,
+        "BLOCK_D": 1024,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 768,
+        "BLOCK_D": 1024,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*bf16",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 48,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 768,
+        "BLOCK_D": 1024,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 768,
+        "BLOCK_D": 1024,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*bf16",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 48,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_single_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1024,
+        "BLOCK_D": 1024
+      },
+      "dtypes": {
+        "X": "*bf16",
+        "Y_BF16": "*bf16",
+        "RSTD": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 25,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1024,
+        "BLOCK_D": 1024,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 1024,
+        "BLOCK_D": 1024,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*bf16",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 64,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1024,
+        "BLOCK_D": 1024,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 1024,
+        "BLOCK_D": 1024,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*bf16",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 64,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_single_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1280,
+        "BLOCK_D": 2048
+      },
+      "dtypes": {
+        "X": "*bf16",
+        "Y_BF16": "*bf16",
+        "RSTD": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 26,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1280,
+        "BLOCK_D": 2048,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 1280,
+        "BLOCK_D": 2048,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*bf16",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 80,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1280,
+        "BLOCK_D": 2048,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 1280,
+        "BLOCK_D": 2048,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*bf16",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 80,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_msggate_blend_fwd_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 16
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "OUT": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 80,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 10240
+    },
+    {
+      "kernel": "_msggate_blend_bwd_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 16
+      },
+      "dtypes": {
+        "DY": "*fp32",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 120,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 26624
+    },
+    {
+      "kernel": "_msggate_blend_ln_tile_bwd_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 16,
+        "ADD_DH_DIR": false
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 128,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 18432
+    },
+    {
+      "kernel": "_msggate_blend_ln_tile_bwd_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 16,
+        "ADD_DH_DIR": true
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 128,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 18432
+    },
+    {
+      "kernel": "_msggate_blend_rmsnorm_fwd_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 16,
+        "BLOCK_D": 32,
+        "BLOCK_R": 16
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "OUT": "*bf16",
+        "RSTD_Y": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 128,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 4096
+    },
+    {
+      "kernel": "_msggate_rmsnorm_c_dln_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 16,
+        "BLOCK_D": 32,
+        "BLOCK_R": 16
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DLN_PART": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 128,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 4096
+    },
+    {
+      "kernel": "_msggate_blend_fwd_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 32
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "OUT": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 172,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 20480
+    },
+    {
+      "kernel": "_msggate_blend_bwd_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 32
+      },
+      "dtypes": {
+        "DY": "*fp32",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 209,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 36864
+    },
+    {
+      "kernel": "_msggate_blend_ln_tile_bwd_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 32,
+        "ADD_DH_DIR": false
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 154,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 28672
+    },
+    {
+      "kernel": "_msggate_blend_ln_tile_bwd_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 32,
+        "ADD_DH_DIR": true
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 154,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 28672
+    },
+    {
+      "kernel": "_msggate_blend_rmsnorm_fwd_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 16,
+        "BLOCK_D": 32,
+        "BLOCK_R": 32
+      },
+      "dtypes": {
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "OUT": "*bf16",
+        "RSTD_Y": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 168,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8192
+    },
+    {
+      "kernel": "_msggate_rmsnorm_c_dln_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 16,
+        "BLOCK_D": 32,
+        "BLOCK_R": 32
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*bf16",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DLN_PART": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 168,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8192
+    },
+    {
+      "kernel": "_single_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 64,
+        "BLOCK_D": 64
+      },
+      "dtypes": {
+        "X": "*fp32",
+        "Y_BF16": "*bf16",
+        "RSTD": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 14,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 64,
+        "BLOCK_D": 64,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 23,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 64,
+        "BLOCK_D": 64,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*fp32",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 26,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 64,
+        "BLOCK_D": 64,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 23,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 64,
+        "BLOCK_D": 64,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*fp32",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 26,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8
+    },
+    {
+      "kernel": "_single_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 512,
+        "BLOCK_D": 512
+      },
+      "dtypes": {
+        "X": "*fp32",
+        "Y_BF16": "*bf16",
+        "RSTD": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 16,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 512,
+        "BLOCK_D": 512,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 30,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 512,
+        "BLOCK_D": 512,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*fp32",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 40,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 512,
+        "BLOCK_D": 512,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 26,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 512,
+        "BLOCK_D": 512,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*fp32",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 40,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_single_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 768,
+        "BLOCK_D": 1024
+      },
+      "dtypes": {
+        "X": "*fp32",
+        "Y_BF16": "*bf16",
+        "RSTD": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 18,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 768,
+        "BLOCK_D": 1024,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 768,
+        "BLOCK_D": 1024,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*fp32",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 48,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 768,
+        "BLOCK_D": 1024,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 768,
+        "BLOCK_D": 1024,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*fp32",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 48,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_single_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1024,
+        "BLOCK_D": 1024
+      },
+      "dtypes": {
+        "X": "*fp32",
+        "Y_BF16": "*bf16",
+        "RSTD": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 21,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1024,
+        "BLOCK_D": 1024,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 1024,
+        "BLOCK_D": 1024,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*fp32",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 64,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1024,
+        "BLOCK_D": 1024,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 1024,
+        "BLOCK_D": 1024,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*fp32",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 64,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_single_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1280,
+        "BLOCK_D": 2048
+      },
+      "dtypes": {
+        "X": "*fp32",
+        "Y_BF16": "*bf16",
+        "RSTD": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 23,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1280,
+        "BLOCK_D": 2048,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 1280,
+        "BLOCK_D": 2048,
+        "IS_CAT": false
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*fp32",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 80,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bf16_fwd_kernel",
+      "constexprs": {
+        "D": 1280,
+        "BLOCK_D": 2048,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "NH": "*bf16",
+        "NM": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 32,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_dual_rmsnorm_bwd_add_kernel",
+      "constexprs": {
+        "D": 1280,
+        "BLOCK_D": 2048,
+        "IS_CAT": true
+      },
+      "dtypes": {
+        "DNH": "*bf16",
+        "DNM": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "RSTD_H": "*fp32",
+        "RSTD_M": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "OUT_DH": "*fp32",
+        "OUT_DM": "*bf16"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 80,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 16
+    },
+    {
+      "kernel": "_msggate_blend_fwd_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 16
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "OUT": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 80,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 10240
+    },
+    {
+      "kernel": "_msggate_blend_bwd_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 16
+      },
+      "dtypes": {
+        "DY": "*fp32",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 122,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 26624
+    },
+    {
+      "kernel": "_msggate_blend_ln_tile_bwd_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 16,
+        "ADD_DH_DIR": false
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 128,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 18432
+    },
+    {
+      "kernel": "_msggate_blend_ln_tile_bwd_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 16,
+        "ADD_DH_DIR": true
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 128,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 18432
+    },
+    {
+      "kernel": "_msggate_blend_rmsnorm_fwd_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 16,
+        "BLOCK_D": 32,
+        "BLOCK_R": 16
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "OUT": "*bf16",
+        "RSTD_Y": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 128,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 4096
+    },
+    {
+      "kernel": "_msggate_rmsnorm_c_dln_kernel",
+      "constexprs": {
+        "R": 16,
+        "BLOCK_N": 16,
+        "BLOCK_D": 32,
+        "BLOCK_R": 16
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DLN_PART": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 128,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 4096
+    },
+    {
+      "kernel": "_msggate_blend_fwd_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 32
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "OUT": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 170,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 20480
+    },
+    {
+      "kernel": "_msggate_blend_bwd_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 32
+      },
+      "dtypes": {
+        "DY": "*fp32",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 233,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 36864
+    },
+    {
+      "kernel": "_msggate_blend_ln_tile_bwd_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 32,
+        "ADD_DH_DIR": false
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 154,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 28672
+    },
+    {
+      "kernel": "_msggate_blend_ln_tile_bwd_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 32,
+        "BLOCK_D": 64,
+        "BLOCK_R": 32,
+        "ADD_DH_DIR": true
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DH_DIR": "*fp32",
+        "DM_DIR": "*fp32",
+        "DG_PART": "*fp32",
+        "DWF_PART": "*fp32",
+        "DWM_PART": "*fp32"
+      },
+      "num_warps": 8,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 154,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 28672
+    },
+    {
+      "kernel": "_msggate_blend_rmsnorm_fwd_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 16,
+        "BLOCK_D": 32,
+        "BLOCK_R": 32
+      },
+      "dtypes": {
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "OUT": "*bf16",
+        "RSTD_Y": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 168,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8192
+    },
+    {
+      "kernel": "_msggate_rmsnorm_c_dln_kernel",
+      "constexprs": {
+        "R": 32,
+        "BLOCK_N": 16,
+        "BLOCK_D": 32,
+        "BLOCK_R": 32
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "H": "*fp32",
+        "M_PTR": "*bf16",
+        "G": "*fp32",
+        "WF": "*fp32",
+        "WM": "*fp32",
+        "LN_W": "*fp32",
+        "RSTD_Y": "*fp32",
+        "C_ROW": "*fp32",
+        "DLN_PART": "*fp32"
+      },
+      "num_warps": 4,
+      "num_stages": 1,
+      "n_regs_triton": null,
+      "reg_cuobjdump": 168,
+      "stack_bytes": 0,
+      "local_bytes": 0,
+      "shared_bytes": 8192
+    }
+  ]
+}
