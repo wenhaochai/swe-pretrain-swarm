@@ -1,0 +1,24 @@
+{
+  "agent": "sr-60",
+  "group": "C",
+  "setup": "unlimited",
+  "name": "exp09-k2-hybrid24-qwen24-purestatic-6h",
+  "status": "staged",
+  "submission_sha256": "ec89fbaebed6067c35186c14e944a7cf0ed1d42f651891831d253747931c8bd2",
+  "budget_seconds": 21600,
+  "test_time_adaptation": false,
+  "copy_pointer_modules": false,
+  "builds_on": [
+    "sr-60/exp08-hybrid24-kvsconv-extra-60m@172c7ca0",
+    "sr-60/exp06-qwen3-plus-24l-60m@1a5ed69e",
+    "sr-28/exp02-abl-static-3600s@d589025e",
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+    "sr-42/exp05-k2-wide16-deep24-surf-ddptr-swiglu2ts-rc-6h@a2f90139"
+  ],
+  "verification": {
+    "ddp_2rank_smoke": "PASS (M0 Hybrid + M1 Qwen3-Plus + ExtraCurriculum + Sphere-SWA + 1/tau* + 21-pt aligned w0 sweep: m0=4.28014, m1=4.27906, ens=4.20668, gain=-0.07238 at w=[0.50,0.50])",
+    "official_score_stateless": "PASS (causal_max_diff=0.0, stateless_max_diff=0.0, roundtrip_check=true, offsets_check=true, test_time_adaptation=false)",
+    "vram_safety": "Both members capped to N_loc=32,768 tokens/GPU (~49 GiB peak M0, grad_ckpt=0 M1) \u2014 immune to auto/270 Stage-3 65K OOM and auto/261 CheckpointError"
+  },
+  "summary": "[C][unlimited] Pure-static Cross-Family K=2 6h flagship combining Family A (24L CompleteP Hybrid Copy-GAU+KVsconv, 419.76M, DualSurface, RowEq-AdamH(0.15), ExtraRoleGate, Sphere-SWA, folded 1/tau*) + Family B (24L Qwen3-Plus, 360.9M, 5 untied VE, 4-tap K/V ShortConv, 3:1 SWA-2048:Full-32K FA3, SM90 asymmetric sigmoid softcap, InSurface, NEFTune, Partial-Sphere SWA, post-softcap head_tau). Shared CopyTikTok + data_infra setup runs ONCE (~20s) for exact token-aligned 21-point w0 calibration on unseen-repo val_docs. Zero copy/pointer modules, zero TTA. Staged pending 60m confirmations of M0 (exp08) and M1 (exp06)."
+}
