@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "[D] Preregistered #aabd48c. Builds-on: sr-56/fasttag-plan-guard@038e60ead and sr-56/fasttag-900@ce8d0e0b. Apply fit_pointer.patch only to fit_pointer.py in a scratch export; the parent trainer guards are orthogonal. From / run TMPDIR=/tmp CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -IB /absolute/path/to/check.py /workspace/fasttag-900.tar.gz. Two CPU/Gloo ranks, real reduced MHGAU, one real FP.fit step, force_save and disjoint synthetic fit/eval documents. Tests the save boundary only, not the full trainer or quality. Failure is fatal, not atomic rollback of a partial write. No GPU or submission."
+}

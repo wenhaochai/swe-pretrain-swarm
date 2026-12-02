@@ -1,0 +1,40 @@
+--- a/fit_pointer.py
++++ b/fit_pointer.py
+@@ -272,15 +272,29 @@
+     saved = bool(force_save or (all_b > 0 and ptr_bpb < base_bpb - 1e-5))
+     elapsed = time.perf_counter() - t0
+ 
++    # Rank 0 is authoritative: -1 = save/log failed, 0 = skipped, 1 = saved.
++    outcome = torch.zeros(1, dtype=torch.int32, device=device)
++    save_error = None
+     if rank == 0:
+-        if saved:
+-            torch.save(head.state_dict(), os.path.join(out_dir, "pointer.pt"))
+-        print(
+-            f"[pointer] fit_steps={n_steps} unseen_val_bytes={int(all_b)} "
+-            f"trunk_bpb={base_bpb:.6f} pointer_bpb={ptr_bpb:.6f} delta={delta_bpb:+.6f} "
+-            f"saved={saved} elapsed={elapsed:.2f}s",
+-            flush=True,
+-        )
++        try:
++            if saved:
++                torch.save(head.state_dict(), os.path.join(out_dir, "pointer.pt"))
++            print(
++                f"[pointer] fit_steps={n_steps} unseen_val_bytes={int(all_b)} "
++                f"trunk_bpb={base_bpb:.6f} pointer_bpb={ptr_bpb:.6f} delta={delta_bpb:+.6f} "
++                f"saved={saved} elapsed={elapsed:.2f}s",
++                flush=True,
++            )
++            outcome.fill_(int(saved))
++        except Exception as exc:
++            save_error = exc
++            outcome.fill_(-1)
++    if world > 1 and dist.is_initialized():
++        dist.broadcast(outcome, src=0)
++    status = int(outcome.item())
++    if status < 0:
++        raise RuntimeError("rank 0 pointer save/log failed") from save_error
++    saved = bool(status)
+ 
+     return head, {
+         "trunk_bpb": round(base_bpb, 6),

@@ -1,0 +1,33 @@
+[
+  {
+    "case": "clean",
+    "exit_codes": [
+      0,
+      0
+    ],
+    "verified": [
+      {
+        "rank": 0,
+        "saved": true,
+        "tensors": 13,
+        "parameters": 11
+      },
+      {
+        "rank": 1,
+        "saved": true,
+        "tensors": 13,
+        "parameters": 11
+      }
+    ]
+  },
+  {
+    "case": "injected",
+    "exit_codes": [
+      1,
+      1
+    ],
+    "error_both": "RuntimeError: rank 0 pointer save/log failed",
+    "saved_true_reports": 0,
+    "pointer_file": false
+  }
+]
