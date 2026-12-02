@@ -100,12 +100,31 @@ def main():
     if out.exists():
         raise FileExistsError(out)
     start = time.monotonic()
+    # Keep aggregate rows, never model state. A stopped worker pool shouldn't erase completed trials.
+    progress = HERE / 'aggregate_rows'
+    progress.mkdir(exist_ok=True)
     rows = []
     try:
         with mp.get_context('spawn').Pool(2, maxtasksperchild=1) as pool:
             # No treatment is submitted until every raw replay has passed.
             for group in ([4], [2,6]):
-                for row in pool.imap_unordered(run, [(s,k) for k in group for s in seeds], chunksize=1):
+                todo = []
+                for k in group:
+                    for s in seeds:
+                        path = progress / f'{s}-{k}.json'
+                        if not path.exists():
+                            todo.append((s,k))
+                            continue
+                        row = load(path)
+                        assert (row['seed'], row['rich_draws'], row['updates']) == (s,k,110)
+                        if k == 4:
+                            assert row['raw_abs_errors'] and max(row['raw_abs_errors'].values()) <= 1e-6
+                        rows.append(row)
+                for row in pool.imap_unordered(run, todo, chunksize=1):
+                    path = progress / f"{row['seed']}-{row['rich_draws']}.json"
+                    tmp = path.with_suffix('.tmp')
+                    tmp.write_text(json.dumps(row, allow_nan=False) + '\n')
+                    tmp.replace(path)
                     rows.append(row)
         summary = summarize(rows)
         status = 'complete'
