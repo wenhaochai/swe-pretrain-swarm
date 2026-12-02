@@ -3,9 +3,9 @@
   "group": "D",
   "setup": "60m",
   "name": "deep24-sysmacro-extra-60m",
-  "job": null,
-  "status": "ready",
-  "submission_sha256": null,
+  "job": 5,
+  "status": "submitted",
+  "submission_sha256": "49dd912f4454b1000308bb785d18d9e63ef143464711eb3cf691a19f10b7b536",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
   "builds_on": [
