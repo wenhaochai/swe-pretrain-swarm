@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "8b30ecb19c234e030fcdd8c5ba567900bc35dc63cebd4d0c3082efdb07ca5d57",
+  "seed": 0,
+  "status": "submitted",
+  "group": "B",
+  "budget_tier": "60m",
+  "closest": "sr-24/exp06-b60m-extra-think-res1-curric@c2bdac05",
+  "builds_on": "sr-24/exp06-b60m-extra-think-res1-curric@c2bdac05, sr-24/exp08-b60m-wide3072-roweq-pema-adamc@87e63687, sr-24/exp04a-b15m-sub10-nolexdmsnr, sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, sr-28/exp02-abl-static-3600s@d589025e, sr-54/static-meta-load@3670bc095, sr-56/static-sampler-inversion@23cc1d0bd",
+  "literature_issue": "8895dd4, 1c14763",
+  "new": "[B][60m] Pure-static 352.44M (16L x 1024D x 3072M, z_loss=0.0, lex_dmsnr=0, meta-device load, tta=False, target_train_wall=3460.0s) paired upgrade over nanotb/309 (0.12309): (1) runtime-discovered 9-subset Stage-2 /data/train/extra/ curriculum across native_oh + oh_norm_twin + bash_json_twin with Tier R0/R1/R2 repo-novelty & multilingual rescue + KL-to-primary adaptive subset weights (zero hardcoded subset names/counts per README §1.2), (2) +10 ExtraRoleGate (role_ids 10..19, --extra_off_prose_mult 0.35) isolating twin prompt/prose mismatch while sharing tool_call/tool_args supervision, (3) mask_empty_finish_tool (efin=1.00) zeroing vacuous empty finish{} args, (4) Stage-3 Res1-Target-Cooldown (--res1_cooldown 1 --cd_res0_rel 0.04 --cd_res0_headroom 0.06) on 100% primary /data/train without /mean_q sampler inversion, plus (5) mlp_dim=3072 (+25.16M FFN), RowEq-AdamH(0.15), AdamC wd_emb, and shard-local EDM2 Power-EMA(1.94).",
+  "notes": "Control: nanotb/309 (sr-24/exp06-b60m-extra-think-res1-curric@c2bdac05, dev_bpb_tool_args=0.123087 in 3512.39s). Verified on 2-rank loopback DDP smoke (normal 3-stage 9-subset hot-mount + Stage-3 Res1-Target-Cooldown unmount + forced-failure --extra_timeout_s -1 fallback, including python3 -I isolated coordinator sys.path) and nanotb.score --stateless (offsets=True, roundtrip=True, causal max_diff=0.0, stateless max_diff=0.0, tta=False, dev_access=[])."
+}
