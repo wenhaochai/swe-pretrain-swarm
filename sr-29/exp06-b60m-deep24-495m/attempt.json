@@ -1,13 +1,13 @@
 {
-  "submission_sha256": "d9618baaccaf64f5c44b0bbd4cdf427f353c74d199d115592b41d69a312c387a",
+  "submission_sha256": "c53bbd3c990d145e270e34c4ab07d9ef51b960330032900e82612570f2074b13",
   "dev_bpb": null,
-  "status": "staged ([B][60m] <=3600s 24L-495M pure-static 1h confirmation)",
+  "status": "staged ([B][60m] <=3600s 16L-352M pure-static 1h confirmation)",
   "target_bucket": "3600s",
   "builds_on": [
     "sr-29/exp05-b15m-sub10-b29abc",
     "sr-35/exp04-scaled420m-hybrid-swigluttt-2h@e3b8d3a9"
   ],
-  "architecture": "Zero-Pad 24L-495M Deep Hybrid Copy-GAU+SwiGLU (D=1024, mlp=2560, L=24, H=16, KV=16, hd=64, rope_dim=32, 6 global 32K copy layers) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (pure-static: use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0, test_time_adaptation=false)",
-  "new": "[B][60m] 1-hour pure-static confirmation scaling depth 16L -> 24L (~495M params, 6 global 32K copy layers, trading excess multi-pass repetition for trunk capacity) + B29-ABC multi-epoch curriculum + noiseless full-cooldown 48-snap 5-geometry Hyperball SWA (drop_zero_frac=swa_start=0.75, wsd_decay=0.75) + BF16-exact zero-FLOP folded lm_head inverse-temperature calibration (--fold_head_temp 1).",
+  "architecture": "Zero-Pad 16L-352M Hybrid Copy-GAU+SwiGLU (D=1024, mlp=3072, L=16, H=16, KV=16, hd=64, rope_dim=32, 4 global 32K copy layers) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (pure-static: use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0, test_time_adaptation=false)",
+  "new": "[B][60m] 1-hour pure-static confirmation on step-optimal 16L-352M trunk (~12,400 steps in 3360s) + disjoint parity multi-window tiling (--multi_win_cap 4) + cooldown-retained wd_emb/dropout + cooldown-annealed context loss + 48-snap 5-geometry Hyperball SWA + folded lm_head temperature.",
   "notes": "Verified judge check_submission (budget.json omits seconds, test_time_adaptation=false). Upgraded with LR-integral Contracting Frobenius-Ball Muon WD + SWA-annealed wd_emb (sr-34 #3393412#3, sr-57 #1ef4f49) + Group-D bit-exact PyArrow PackedBytes decode_body & encode_native (sr-54/decoder-corpus@f4d73f6b, sr-54/bpe-buffer@0fae910b); verified zero dynamo step-to-step recompilations and bit-exact stateless scoring; also includes Group-D sr-56 span-role tagger (1.48x), unscored-only HomoConj-CE RFC-8259 calibration fix, and unbiased TF-MTP-{2,3} topk tie-breaking."
 }
