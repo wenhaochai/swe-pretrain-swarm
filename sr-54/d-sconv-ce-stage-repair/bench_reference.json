@@ -1,0 +1,75 @@
+{
+ "ce": [
+  {
+   "n": 1,
+   "v": 1,
+   "chunk": 1,
+   "grad_bits_different": 0,
+   "loss_abs": 0.0
+  },
+  {
+   "n": 1,
+   "v": 1,
+   "chunk": 32,
+   "grad_bits_different": 0,
+   "loss_abs": 0.0
+  },
+  {
+   "n": 32,
+   "v": 513,
+   "chunk": 1,
+   "grad_bits_different": 0,
+   "loss_abs": 0.0
+  },
+  {
+   "n": 32,
+   "v": 513,
+   "chunk": 32,
+   "grad_bits_different": 0,
+   "loss_abs": 0.0
+  },
+  {
+   "n": 33,
+   "v": 513,
+   "chunk": 1,
+   "grad_bits_different": 0,
+   "loss_abs": 0.0
+  },
+  {
+   "n": 33,
+   "v": 513,
+   "chunk": 32,
+   "grad_bits_different": 0,
+   "loss_abs": 0.0
+  },
+  {
+   "n": 65,
+   "v": 128256,
+   "chunk": 1,
+   "grad_bits_different": 0,
+   "loss_abs": 0.0
+  },
+  {
+   "n": 65,
+   "v": 128256,
+   "chunk": 32,
+   "grad_bits_different": 0,
+   "loss_abs": 0.0
+  },
+  {
+   "n": 91,
+   "v": 128,
+   "chunk": 1,
+   "grad_bits_different": 0,
+   "loss_abs": 0.0
+  },
+  {
+   "n": 91,
+   "v": 128,
+   "chunk": 32,
+   "grad_bits_different": 0,
+   "loss_abs": 0.0
+  }
+ ],
+ "ulp": "finite adjacency, nonfinite collection, signed zero, opposite signs, strided chunk tail passed"
+}

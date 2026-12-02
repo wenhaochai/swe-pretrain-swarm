@@ -98,13 +98,46 @@ def cos_sim(a: torch.Tensor, b: torch.Tensor) -> float:
     return float((torch.dot(af, bf) / (na * nb).clamp(min=1e-30)).item())
 
 
+# Larger than every finite bf16 distance; never passes a finite-ULP threshold.
+NONFINITE_ULP = 65536
+
+
 def bf16_max_ulp(a: torch.Tensor, b: torch.Tensor) -> int:
-    assert a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16
-    ia = a.detach().view(torch.int16).to(torch.int32)
-    ib = b.detach().view(torch.int16).to(torch.int32)
-    ia = torch.where(ia < 0, 0x8000 - ia, ia)
-    ib = torch.where(ib < 0, 0x8000 - ib, ib)
-    return int((ia - ib).abs().amax().item())
+    assert a.dtype == b.dtype == torch.bfloat16 and a.shape == b.shape and a.device == b.device
+    if not a.numel():
+        return 0
+    # All callers compare matrices. Slice before flattening so strided inputs do
+    # not require a full contiguous copy. Treat the two encodings of zero alike.
+    assert a.ndim == 2
+    def ordinal(x):
+        i = x.contiguous().view(torch.int16).int()
+        return torch.where(i < 0, -32768 - i, i)
+    worst = torch.zeros((), device=a.device, dtype=torch.int32)
+    cols = min(a.size(1), 1 << 20)
+    rows = max(1, (1 << 20) // cols)
+    for r in range(0, a.size(0), rows):
+        for c in range(0, a.size(1), cols):
+            x = ordinal(a[r:r+rows, c:c+cols])
+            y = ordinal(b[r:r+rows, c:c+cols])
+            bad = (x.abs() >= 0x7f80) | (y.abs() >= 0x7f80)
+            worst = torch.maximum(worst, torch.where(bad, NONFINITE_ULP, (x-y).abs()).amax())
+    return int(worst.item())
+
+
+def ce_reference(logits, tgt, w, inv_n, rows=32):
+    # Diagnostic reference only. Keep the final loss reduction over all rows.
+    grad = torch.empty_like(logits)
+    losses = torch.empty_like(w)
+    for start in range(0, len(w), rows):
+        s = slice(start, start + rows)
+        lf = logits[s].float()
+        lse = torch.logsumexp(lf, -1)
+        target = tgt[s, None]
+        prob = torch.exp(lf - lse[:, None])
+        prob.scatter_(1, target, prob.gather(1, target) - 1.)
+        grad[s] = prob * (w[s] * inv_n)[:, None]
+        losses[s] = (lse - lf.gather(1, target).squeeze(1)) * w[s]
+    return grad, losses.sum()
 
 
 def make_cu_seqlens(N: int, n_docs: int, seed: int = 0) -> torch.Tensor:
@@ -366,16 +399,12 @@ def section_equiv_ce():
     tgt_u = torch.randint(0, V_u, (N_u,), device=DEV, generator=g, dtype=torch.int64)
     w_u = torch.ones((N_u,), device=DEV, dtype=torch.float32)
     inv_u = 1.0 / float(N_u)
-    lf = logits0.float()
-    lse_r = torch.logsumexp(lf, -1)
-    p_r = torch.exp(lf - lse_r[:, None]) - F.one_hot(tgt_u, V_u).float()
-    g_ref_u = (p_r * (w_u * inv_u)[:, None]).to(torch.bfloat16)
+    g_ref_u, loss_ref_u = ce_reference(logits0, tgt_u, w_u, inv_u)
     g_inp_u = logits0.clone()
     loss_u = inkling_inplace_ce.inplace_softmax_ce_(g_inp_u, tgt_u, w_u, inv_u)
-    loss_ref_u = ((lse_r - lf.gather(1, tgt_u[:, None]).squeeze(1)) * w_u).sum()
     chunk_ulp = bf16_max_ulp(g_inp_u, g_ref_u)
     chunk_loss_rel = max_rel(loss_u, loss_ref_u)
-    del logits0, lf, p_r, g_ref_u, g_inp_u
+    del logits0, g_ref_u, g_inp_u
     clean_mem()
     summary.append(
         f"[equiv ce kernel] {N_u}x{V_u}: loss_rel={chunk_loss_rel:.2e}, grad_logits max_ulp={chunk_ulp} -> "

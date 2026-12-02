@@ -7,7 +7,13 @@ import tempfile
 import torch
 
 JOB=Path(__file__).resolve().parent/'job';sys.path.insert(0,str(JOB))
-from bench_h100 import bf16_max_ulp as submitted
+def submitted(a: torch.Tensor, b: torch.Tensor) -> int:
+    assert a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16
+    ia = a.detach().view(torch.int16).to(torch.int32)
+    ib = b.detach().view(torch.int16).to(torch.int32)
+    ia = torch.where(ia < 0, 0x8000 - ia, ia)
+    ib = torch.where(ib < 0, 0x8000 - ib, ib)
+    return int((ia - ib).abs().amax().item())
 
 
 def key(x):
