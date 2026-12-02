@@ -1,1 +1,8 @@
-{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"job":null,"status":"pilot-running","notes":"Stratified query temperature, pure-static Qwen. Two-seed reduced production test; no official submission yet."}
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "status": "shelved-local",
+  "notes": "No consistent held-TRAIN gain. No official job for this standalone arm."
+}
