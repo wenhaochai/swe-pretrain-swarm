@@ -1,0 +1,1 @@
+{"issue":"9b45185","group":"A","submission_sha256":null,"dev_bpb":null,"notes":"CPU matched four-tap K/V versus query-only gated control. Fixed current tap; trainable zero-init per-channel lags 1..3. No GPU submission yet."}
