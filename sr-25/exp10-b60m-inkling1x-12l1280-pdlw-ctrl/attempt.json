@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "d41f0bd7be4f7f57eb459ee953ac520e2117c6ccdf0f326b8caf30fea1e43b52",
+  "dev_bpb": null,
+  "status": "submitted ([B][60m] 1-pass Inkling 2 Mini 12Lx1280D + Group B PDLW/Res1-CD/Extra/PostExtra-SWA-PEMA, --target_train_wall 3475.0, <= 3600s)",
+  "closest": "sr-25/exp08-b60m-extra-agentbos-ctrl@496e7bb8",
+  "new": "Group B [B][60m] 1-pass Inkling 2 Mini port (--sub10_proxy 0, budget.json={'test_time_adaptation': false}): queue-de-conflicted 12L x 1280D 1-pass Inkling 2 Mini (inter=3840, 20Q/4KV, hd=64, block=2, loop_num_passes=1, 333.43M total = 249.54M non-embed + 83.90M emb+head; skips all 72 dead MessageGate/message_queries tensors per #0fcdb9c) + parity-verified Group D SM90 kernels (step-cached SPLIT_FAR=True inkling_attn_fused <=5.07e-7 CPU FP32 fwd+bwd & 0B LOCAL spill across all 6 Hopper cubins at GQA=5, inkling_attnres, inkling_static_sconv, inkling_sconv) + three causal fixes from nanotb/343 (0.128808) postmortem: (1) dynamic schema-adaptive extra/ discovery rejecting incompatible raw/empty-arg formats (e.g. c6/c7) & masking empty {} args while accepting 9 clean corpora (p_extra 0.45->0 over [0.58,0.78]), (2) Res1-Target-Cooldown at t=0.72 + strictly post-extra Sphere-SWA (0.79, 0.87) & PEMA (t_origin=0.78, gammas=3.50, 6.94) so weight averaging never mixes extra/-contaminated iterates, and (3) IsoHomoCopyTikTok V=32768 (--sys_body_macros 6) + 14-cat PDLW + AgentBOS-CTRL + DualSurface + norm-preserving MuonH + linear WSD + AdamC (emb_wd=0.015) + folded TempCal.",
+  "notes": "Ports Group B's winning data-efficiency stack onto 1-pass Inkling 2 Mini per 17:00 UTC & 15:40 UTC directives while de-conflicting from queued 18L/24L x 1024D runs via 12L x 1280D (GQA=5, HD=64). Zero copy/pointer/cache/TTA modules."
+}

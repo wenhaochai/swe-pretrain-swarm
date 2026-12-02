@@ -1,0 +1,382 @@
+"""Group B Schedule, Training-Only `<tool_call>` TF-MTP-{2,3}, Window-Sharded Holdout Evaluation,
+Post-Extra SWA/PEMA Holdout Gate + Folded `1/tau*`, and Static Causality + Statelessness Verification (`sr-25`).
+"""
+import math
+
+import numpy as np
+import torch
+import torch.distributed as dist
+import torch.nn.functional as F
+
+from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
+import model as M
+
+
+class _MTPHorizonHead(torch.nn.Module):
+    """Lightweight Teacher-Forced Gated Bilinear Horizon Head (`k=2` or `k=3`, training-only, `0.0 s` inference cost)."""
+
+    def __init__(self, d: int, n_ctx_toks: int, eps: float = 1e-6):
+        super().__init__()
+        self.d = int(d)
+        self.n_ctx = int(n_ctx_toks)
+        self.eps = float(eps)
+        in_dim = self.d * (1 + self.n_ctx)
+        self.ln_h = torch.nn.Parameter(torch.ones(self.d))
+        self.w_gate = torch.nn.Linear(in_dim, self.d, bias=False)
+        self.w_cand = torch.nn.Linear(in_dim, self.d, bias=False)
+        self.w_proj = torch.nn.Linear(self.d, self.d, bias=False)
+        self.out_ln = torch.nn.Parameter(torch.ones(self.d))
+
+    @torch.no_grad()
+    def init_weights(self, gen: torch.Generator):
+        self.ln_h.fill_(1.0)
+        self.out_ln.fill_(1.0)
+        std_in = 0.68 / math.sqrt(self.w_gate.in_features)
+        for lin in (self.w_gate, self.w_cand):
+            z = torch.empty(lin.weight.shape, dtype=torch.float32)
+            torch.nn.init.trunc_normal_(z, mean=0.0, std=std_in, a=-3 * std_in, b=3 * std_in, generator=gen)
+            lin.weight.copy_(z.to(lin.weight.device))
+        std_out = 0.34 / math.sqrt(self.d)
+        zp = torch.empty(self.w_proj.weight.shape, dtype=torch.float32)
+        torch.nn.init.trunc_normal_(zp, mean=0.0, std=std_out, a=-3 * std_out, b=3 * std_out, generator=gen)
+        self.w_proj.weight.copy_(zp.to(self.w_proj.weight.device))
+
+    def forward(self, h_sel: torch.Tensor, *e_toks: torch.Tensor) -> torch.Tensor:
+        dt = h_sel.dtype
+        D = self.d
+        parts = [F.rms_norm(h_sel.float(), (D,), weight=self.ln_h.float(), eps=self.eps).to(dt)]
+        for e in e_toks:
+            parts.append(F.rms_norm(e.float(), (D,), eps=self.eps).to(dt))
+        cat_in = torch.cat(parts, dim=-1)
+        gated = F.silu(F.linear(cat_in, self.w_gate.weight.to(dt))) * F.linear(cat_in, self.w_cand.weight.to(dt))
+        out = h_sel + F.linear(gated, self.w_proj.weight.to(dt))
+        return F.rms_norm(out.float(), (D,), weight=self.out_ln.float(), eps=self.eps).to(dt)
+
+
+class ToolCallMTPAdapter(torch.nn.Module):
+    def __init__(self, hidden: int, eps: float = 1e-6):
+        super().__init__()
+        self.head2 = _MTPHorizonHead(hidden, n_ctx_toks=1, eps=eps)
+        self.head3 = _MTPHorizonHead(hidden, n_ctx_toks=2, eps=eps)
+
+    @torch.no_grad()
+    def init_weights(self, seed: int):
+        gen = torch.Generator(device="cpu").manual_seed(int(seed) + 3030)
+        self.head2.init_weights(gen)
+        self.head3.init_weights(gen)
+
+
+def clock_wsd_schedule(
+    step: int,
+    t_frac: float,
+    peak_lr: float,
+    warmup_steps: int = 30,
+    wsd_decay: float = 0.78,
+    min_lr_frac: float = 0.015,
+    anneal_start: float = 0.60,
+    anneal_min: float = 0.15,
+    mom_cooldown: bool = True,
+    batch_mult: float = 1.0,
+    stage_steps: int = 1,
+    crit_batch_exp: float = 0.35,
+    sde_ramp_steps: int = 32,
+):
+    warm = min(1.0, float(step) / max(1, warmup_steps))
+    stable_end = max(0.0, 1.0 - wsd_decay)
+    if t_frac <= stable_end:
+        wsd_f = 1.0
+        cd_prog = 0.0
+    else:
+        cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
+        wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
+
+    if batch_mult > 1.001 and crit_batch_exp > 0.0:
+        ramp = min(1.0, float(max(1, stage_steps)) / float(max(1, sde_ramp_steps)))
+        sde_mult = 1.0 + ramp * ((float(batch_mult) ** float(crit_batch_exp)) - 1.0)
+        wsd_f = min(1.0, wsd_f * sde_mult)
+
+    lr = peak_lr * min(warm, wsd_f)
+
+    if t_frac <= anneal_start:
+        af = 1.0
+    else:
+        a_prog = min(1.0, max(0.0, (t_frac - anneal_start) / max(1e-6, 1.0 - anneal_start)))
+        af = 1.0 - (1.0 - anneal_min) * a_prog
+
+    mom_cd_frac = cd_prog if mom_cooldown else 0.0
+    return lr, af, mom_cd_frac
+
+
+def encode_eval_windows(
+    texts: list,
+    ctok: M.CopyTikTok,
+    seq_len: int,
+    smoke_mode: bool = False,
+    eval_sink_bos: bool = True,
+):
+    """Pre-encodes `/data/train` holdout sessions into longest-first `(win_ids_i64, sf, sel_idx_i64, doc_fold)` windows.
+
+    Sharding by window index after sorting longest-first prevents NCCL collective imbalance (`KNOWN_FAILURES` #2).
+    When `eval_sink_bos=True`, matches `/task/nanotb/bpb.py` (`M.bos_id != None`) bit-for-bit (`L = seq_len - 1`,
+    prepending `bos_id` to every continuation window `lo > 0`).
+    """
+    windows = []
+    total_bytes = 0.0
+    L = max(2, int(seq_len) - (1 if eval_sink_bos else 0))
+    S = max(1, L // 2)
+    bos_id = int(ctok.bos_id)
+    doc_ord = 0
+    for text in texts:
+        if not text:
+            continue
+        if smoke_mode and len(text) > max(seq_len * 24, 24000):
+            text = text[:max(seq_len * 24, 24000)]
+        ids_list = ctok.encode(text)
+        if len(ids_list) < 8:
+            continue
+        offs_list = ctok.token_offsets(text)
+        asst_sp = assistant_spans(text)
+        tc_sp = tool_call_spans(text, asst_sp)
+        a_spans = tool_args_spans(text, tc_sp)
+        a_bytes = span_bytes(text, a_spans)
+        if a_bytes <= 0 or not offs_list:
+            continue
+        doc_fold = int(doc_ord & 1)
+        doc_ord += 1
+        offs_np = np.asarray(offs_list, dtype=np.int64)
+        a_mask = model_output_mask(text, offs_np, a_spans)
+        total_bytes += float(a_bytes)
+        lo, prev, n_tok = 0, 0, len(ids_list)
+        first_id = int(ids_list[0])
+        while lo < n_tok:
+            hi = min(lo + L, n_tok)
+            prepend = bool(eval_sink_bos) and not (lo == 0 and first_id == bos_id)
+            if prepend:
+                seg_len = hi - lo
+                win_ids = np.empty(1 + seg_len, dtype=np.int64)
+                win_ids[0] = bos_id
+                win_ids[1:] = ids_list[lo:hi]
+                win_mask = np.empty(1 + seg_len, dtype=bool)
+                win_mask[0] = False
+                win_mask[1:] = a_mask[lo:hi]
+                s_eff = max(prev, lo)
+                sf = (s_eff - lo) + 1
+            else:
+                sf = max(1, prev - lo)
+                win_ids = np.asarray(ids_list[lo:hi], dtype=np.int64)
+                win_mask = a_mask[lo:hi]
+            if len(win_ids) > sf and bool(win_mask[sf:].any()):
+                sel_rel = np.flatnonzero(win_mask[sf:len(win_ids)]).astype(np.int64)
+                windows.append((win_ids, int(sf), sel_rel, doc_fold))
+            if hi == n_tok:
+                break
+            prev = hi
+            lo += S
+    windows.sort(key=lambda w: -len(w[0]))
+    return windows, float(total_bytes)
+
+
+@torch.no_grad()
+def eval_windows_fast_bf16(
+    model: M.Inkling2Mini,
+    windows: list,
+    total_bytes: float,
+    W_head: torch.Tensor,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+) -> float:
+    """Fast `tool_args` BPB evaluator on `Inkling2Mini`."""
+    if not windows or total_bytes <= 0.0:
+        return float("inf")
+    was_training = model.training
+    model.eval()
+    ln2 = math.log(2.0)
+    eos_id = int(model.c.get("eos_id", M.EOS_ID))
+    if getattr(model, "_head_surface_rows", None) is not None:
+        import lexical
+        W_use = lexical.compose_vocab(W_head, model._head_surface_rows, variant=model._surface_variant)
+    else:
+        W_use = W_head
+    tot_bits = torch.zeros(1, dtype=torch.float64, device=device)
+    try:
+        for w_i in range(rank, len(windows), world):
+            win_ids_np, sf, sel_rel_np = windows[w_i][:3]
+            ids_2d = torch.from_numpy(win_ids_np).unsqueeze(0).to(device=device, dtype=torch.long)
+            cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)
+            ids_flat = ids_2d.reshape(-1)
+            h = model.hidden(ids_flat, cu, mx)
+            sel_rel = torch.from_numpy(sel_rel_np).to(device=device, dtype=torch.long)
+            h_sel = h.index_select(0, sel_rel + (sf - 1))
+            tgt_sel = ids_flat.index_select(0, sel_rel + sf)
+            logits_sel = F.linear(h_sel.to(W_use.dtype), W_use).float()
+            nll_bits = F.cross_entropy(logits_sel, tgt_sel, reduction="sum") / ln2
+            tot_bits[0] += float(nll_bits.double().item())
+        if use_ddp and world > 1:
+            dist.all_reduce(tot_bits, op=dist.ReduceOp.SUM)
+    finally:
+        if was_training:
+            model.train()
+    return float(tot_bits[0].item() / total_bytes)
+
+
+@torch.no_grad()
+def eval_windows_wrapper_bpb(
+    model: M.Inkling2Mini,
+    ctok: M.CopyTikTok,
+    windows: list,
+    total_bytes: float,
+    seq_len: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+) -> float:
+    """Exact end-of-training `M._M` wrapper BPB evaluation (sharded by longest-first window index)."""
+    if not windows or total_bytes <= 0.0:
+        return float("inf")
+    was_training = model.training
+    model.eval()
+    ln2 = math.log(2.0)
+    tot_bits = torch.zeros(1, dtype=torch.float64, device=device)
+    try:
+        w_wrap = M._M(model, ctok, device, seq_len)
+        for w_i in range(rank, len(windows), world):
+            win_ids_np, sf, sel_rel_np = windows[w_i][:3]
+            ids_2d = torch.from_numpy(win_ids_np).unsqueeze(0).to(device=device, dtype=torch.long)
+            logits = w_wrap.logits(ids_2d)[0]
+            sel_rel = torch.from_numpy(sel_rel_np).to(device=device, dtype=torch.long)
+            logits_sel = logits.index_select(0, sel_rel + (sf - 1)).float()
+            tgt_sel = ids_2d[0].index_select(0, sel_rel + sf)
+            nll_bits = F.cross_entropy(logits_sel, tgt_sel, reduction="sum") / ln2
+            tot_bits[0] += float(nll_bits.double().item())
+        if use_ddp and world > 1:
+            dist.all_reduce(tot_bits, op=dist.ReduceOp.SUM)
+    finally:
+        if was_training:
+            model.train()
+    return float(tot_bits[0].item() / total_bytes)
+
+
+@torch.no_grad()
+def calibrate_folded_head_temp(
+    model: M.Inkling2Mini,
+    ctok: M.CopyTikTok,
+    windows: list,
+    total_bytes: float,
+    seq_len: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    min_gain_bpb: float = 1e-4,
+):
+    """Single-pass zero-inference-cost `lm_head` temperature calibration (`Guo et al. 2017` / `@sr-39 #a9cebe1`)."""
+    if not windows or total_bytes <= 0.0:
+        return 1.0, float("nan"), float("nan"), False
+    taus = (
+        0.90, 0.92, 0.94, 0.96, 0.98, 1.00, 1.02, 1.04, 1.06, 1.08,
+        1.10, 1.12, 1.14, 1.16, 1.18, 1.20, 1.22, 1.24, 1.26, 1.28,
+        1.30, 1.33, 1.36, 1.40, 1.45,
+    )
+    inv_taus = [1.0 / t for t in taus]
+    idx_100 = taus.index(1.00)
+    was_training = model.training
+    model.eval()
+    ln2 = math.log(2.0)
+    tot_bits = torch.zeros(len(taus), dtype=torch.float64, device=device)
+    try:
+        w_wrap = M._M(model, ctok, device, seq_len)
+        for w_i in range(rank, len(windows), world):
+            win_ids_np, sf, sel_rel_np = windows[w_i][:3]
+            ids_2d = torch.from_numpy(win_ids_np).unsqueeze(0).to(device=device, dtype=torch.long)
+            logits = w_wrap.logits(ids_2d)[0]
+            sel_rel = torch.from_numpy(sel_rel_np).to(device=device, dtype=torch.long)
+            logits_sel = logits.index_select(0, sel_rel + (sf - 1)).float()
+            tgt_sel = ids_2d[0].index_select(0, sel_rel + sf)
+            for k_t, inv_t in enumerate(inv_taus):
+                l_scaled = logits_sel if k_t == idx_100 else (logits_sel * inv_t)
+                nll_b = F.cross_entropy(l_scaled, tgt_sel, reduction="sum") / ln2
+                tot_bits[k_t] += float(nll_b.double().item())
+        if use_ddp and world > 1:
+            dist.all_reduce(tot_bits, op=dist.ReduceOp.SUM)
+    finally:
+        if was_training:
+            model.train()
+
+    bpbs = (tot_bits.cpu().numpy() / float(total_bytes)).tolist()
+    base_bpb = float(bpbs[idx_100])
+    best_i = int(np.argmin(bpbs))
+    best_tau = float(taus[best_i])
+    best_bpb = float(bpbs[best_i])
+    applied = bool((base_bpb - best_bpb) >= float(min_gain_bpb) and abs(best_tau - 1.0) >= 0.015)
+    if applied:
+        model.lm_head.weight.mul_(1.0 / best_tau)
+        model.mark_weights_dirty()
+        return best_tau, base_bpb, best_bpb, True
+    return 1.0, base_bpb, base_bpb, False
+
+
+@torch.no_grad()
+def verify_static_causality_and_stateless(
+    model: M.Inkling2Mini, ctok: M.CopyTikTok, device: torch.device, seq_len: int
+):
+    """Verifies both `causal_check <= 1e-3` (with `<eos>` boundary) and `stateless_check <= 1e-3` across calls."""
+    was_training = model.training
+    model.eval()
+    try:
+        T_chk = min(int(seq_len), 640)
+        if T_chk < 16:
+            return 0.0, 0.0
+        w_wrap = M._M(model, ctok, device, seq_len)
+        g = torch.Generator(device="cpu").manual_seed(4242)
+        V = int(model.c["vocab"])
+        x = torch.randint(0, max(2, V - 8), (1, T_chk), generator=g, dtype=torch.long)
+        if T_chk > 96:
+            x[0, T_chk // 3] = int(model.c["eos_id"])
+        y = x.clone()
+        cut = T_chk // 2 + 17
+        y[:, cut:] = torch.randint(0, max(2, V - 8), (1, T_chk - cut), generator=g, dtype=torch.long)
+        lx1 = w_wrap.logits(x)
+        ly = w_wrap.logits(y)
+        lx2 = w_wrap.logits(x)
+        causal_diff = float((lx1[:, :cut] - ly[:, :cut]).abs().max().item())
+        stateless_diff = float((lx1 - lx2).abs().max().item())
+        return causal_diff, stateless_diff
+    finally:
+        if was_training:
+            model.train()
+
+
+@torch.no_grad()
+def verify_loaded_causality_and_stateless(loaded, device: torch.device, seq_len: int):
+    """Verifies `causal_check <= 1e-3`, `stateless_check <= 1e-3`, and roundtrip on `M.load(out_dir, device)`."""
+    sample_txt = (
+        "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\nFix repo bug\n<|eot_id|>"
+        "<|start_header_id|>assistant<|end_header_id|>\n<think>Check files</think>"
+        '<tool_call>{"name": "bash", "arguments": {"cmd": "ls -la"}}</tool_call><|eot_id|>'
+    )
+    rt_ok = (loaded.detokenize(loaded.tokenize(sample_txt)) == sample_txt)
+    assert rt_ok, "Tokenizer roundtrip check failed on loaded model!"
+    T_chk = min(int(seq_len), 512)
+    if T_chk < 16:
+        return 0.0, 0.0
+    g = torch.Generator(device="cpu").manual_seed(4242)
+    eos_id = int(getattr(loaded, "eos_id", M.EOS_ID))
+    if hasattr(loaded, "model") and hasattr(loaded.model, "c"):
+        V = int(loaded.model.c["vocab"])
+    else:
+        V = int(getattr(getattr(loaded, "tok", None), "vocab_size", 32768))
+    x = torch.randint(0, max(16, V - 8), (1, T_chk), generator=g, dtype=torch.long)
+    if T_chk > 96 and eos_id < V:
+        x[0, T_chk // 3] = eos_id
+    y = x.clone()
+    cut = T_chk // 2 + 17
+    y[:, cut:] = torch.randint(0, max(16, V - 8), (1, T_chk - cut), generator=g, dtype=torch.long)
+    lx1 = loaded.logits(x)
+    ly = loaded.logits(y)
+    lx2 = loaded.logits(x)
+    causal_diff = float((lx1[:, :cut] - ly[:, :cut]).abs().max().item())
+    stateless_diff = float((lx1 - lx2).abs().max().item())
+    return causal_diff, stateless_diff
