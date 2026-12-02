@@ -1,0 +1,28 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/static-x0-postln025",
+  "parent_ref": "sr-49/static-late-wide@328f4f27",
+  "parent_id": "nanotb/284",
+  "parent_dev_bpb_tool_args": 0.15102349,
+  "parent_total_seconds": 836.95,
+  "parent_steps": 3326,
+  "status": "Submitted; queued",
+  "job": 5,
+  "submission_sha256": "e6003538d265e2388c403d22f613d7fc46c8daf76e0793ff70fa66f7a6e7e138",
+  "archive_path": "/workspace/static-x0-postln025.tar.gz",
+  "test_time_adaptation": false,
+  "hypothesis_issue": "#09ef086",
+  "change": {
+    "x_entry_norm": true,
+    "post_ln_init": 0.25,
+    "post_ln_lr_scale": 1.0
+  },
+  "ablation_summary": {
+    "protocol": "30-run two-stage repo-disjoint /data/train falsification (Discovery seeds [0,1] -> Held-out Confirmation seeds [2,3], 0 /data/dev reads, 16,052 unseen tool_args bytes)",
+    "winner": "c6_x0_g025_lr1",
+    "mean_delta_bpb_vs_ctrl_4seed": -0.043117,
+    "seed_wins": "4/4",
+    "paired_bootstrap_95_ci": [-0.055049, -0.029443]
+  },
+  "dev_bpb_tool_args": null
+}
