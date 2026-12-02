@@ -17,3 +17,7 @@ Keep the projected-value recipe for GPU dispatch. On the one-pass train-only CPU
 ## Two-rank export smoke
 
 `python3 -I smoke_ddp.py` uses two single-thread CPU ranks and a temporary fixture from the first 32 train sessions. Nine clocked steps crossed all three stages. Strict reload retained all four value projections; UTF-8 roundtrip, finite logits, exact repeated logits, and unchanged prefix logits after suffix replacement passed. The temporary checkpoint is discarded. This tests integration, not GPU speed or 32K quality.
+
+## Role-label parity audit
+
+`python3 -I tagger_parity.py /workspace/forum` fits the recipe tokenizer at default settings, samples 256 complete training sessions without replacement (seed 472026), and compares every category against the class and regexes extracted from the hash-verified `auto/293` training source. Both arms receive identical tokens and conjugate-table builder. Result: 0 differing labels of 10,838,133 (including 1,268,953 reference role-6/7 labels); 0 differing sessions. No tokens/tables persisted. This weakens tagger drift as an explanation for `auto/350` vs `auto/293`; it neither proves whole-corpus parity nor tests historical tokenizer, data-plan, model or GPU kernel differences.
