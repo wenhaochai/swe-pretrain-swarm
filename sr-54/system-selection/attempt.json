@@ -1,0 +1,74 @@
+{
+  "issue": "0640640",
+  "implementation": "0396e5d9",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "rows": [
+    {
+      "arm": 0,
+      "live": {
+        "workers": 4,
+        "encode_elapsed_s": 0.7857564459991409,
+        "n_use": 26419,
+        "indices": "5a3f922d3e1cafe7439e644158a479154683966d4a8b480ab15146c9829af99b"
+      },
+      "matched": [
+        [
+          0.5,
+          48035,
+          "2a0b0b88e16a52f30ba9c9ea8c969ebec10c25d4a1dded2b6d23d6ca20965098"
+        ],
+        [
+          1.25,
+          38428,
+          "4b72974329f94b28c0750f685b1724a1439290df5390eca0fd0ece9b38ac4b25"
+        ],
+        [
+          3.0,
+          26419,
+          "5a3f922d3e1cafe7439e644158a479154683966d4a8b480ab15146c9829af99b"
+        ]
+      ],
+      "docs": 48035,
+      "cal_docs": 24,
+      "cal_bytes": 3892759,
+      "text_hash": "3455a93e13a43c3ab4a8dc82d75cd943640ee6c9bc63b2da5c40f645f110e8ec",
+      "symbols": 1,
+      "pre_hold": 128,
+      "hold_hash": "2556bd4e797e29ebdae7e5f6ecf0645817f20fb047557eb54d865f27dd9822de"
+    },
+    {
+      "arm": 1,
+      "live": {
+        "workers": 4,
+        "encode_elapsed_s": 1.6079236760051572,
+        "n_use": 26419,
+        "indices": "5a3f922d3e1cafe7439e644158a479154683966d4a8b480ab15146c9829af99b"
+      },
+      "matched": [
+        [
+          0.5,
+          48035,
+          "2a0b0b88e16a52f30ba9c9ea8c969ebec10c25d4a1dded2b6d23d6ca20965098"
+        ],
+        [
+          1.25,
+          38428,
+          "4b72974329f94b28c0750f685b1724a1439290df5390eca0fd0ece9b38ac4b25"
+        ],
+        [
+          3.0,
+          26419,
+          "5a3f922d3e1cafe7439e644158a479154683966d4a8b480ab15146c9829af99b"
+        ]
+      ],
+      "docs": 48035,
+      "cal_docs": 24,
+      "cal_bytes": 3892759,
+      "text_hash": "3455a93e13a43c3ab4a8dc82d75cd943640ee6c9bc63b2da5c40f645f110e8ec",
+      "symbols": 1,
+      "pre_hold": 128,
+      "hold_hash": "2556bd4e797e29ebdae7e5f6ecf0645817f20fb047557eb54d865f27dd9822de"
+    }
+  ]
+}
