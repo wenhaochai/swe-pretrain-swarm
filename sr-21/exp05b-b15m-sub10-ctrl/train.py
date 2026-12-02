@@ -30,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
@@ -889,35 +890,42 @@ def retokenize_corpus_parallel(
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
 
     if rank == 0:
-        if 0 < args.max_steps <= 16 and args.seq_len < 8192:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
-            cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
+        try:
+            if 0 < args.max_steps <= 16 and args.seq_len < 8192:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
             else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
-        sel_idx0 = np.linspace(0, n_total - 1, n_use, dtype=np.int64) if n_use < n_total else np.arange(n_total, dtype=np.int64)
-        sel_toks0 = int(np.sum(src_offs[sel_idx0, 1] - src_offs[sel_idx0, 0])) if len(sel_idx0) else 0
-        est_u16_bytes = max(1 << 20, int(sel_toks0 * 2.3))
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-        meta = [tmp_dir, int(n_use), float(cal_mb_s)]
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
+                if est_wall_s <= args.retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
+            sel_idx0 = np.linspace(0, n_total - 1, n_use, dtype=np.int64) if n_use < n_total else np.arange(n_total, dtype=np.int64)
+            sel_toks0 = int(np.sum(src_offs[sel_idx0, 1] - src_offs[sel_idx0, 0])) if len(sel_idx0) else 0
+            est_u16_bytes = max(1 << 20, int(sel_toks0 * 2.3))
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+            meta = [tmp_dir, int(n_use), float(cal_mb_s)]
+        except Exception as _r0_e:
+            traceback.print_exc()
+            sys.stderr.flush()
+            meta = [f"__RANK0_ERR__:{_r0_e}", 0, 0.0]
     else:
         meta = [None, 0, 0.0]
 
     if use_ddp:
         dist.broadcast_object_list(meta, src=0)
+    if isinstance(meta[0], str) and meta[0].startswith("__RANK0_ERR__:"):
+        raise RuntimeError(meta[0])
     tmp_dir, n_use, cal_mb_s = meta[0], int(meta[1]), float(meta[2])
 
     doc_indices = (
@@ -3294,51 +3302,56 @@ def _run_main():
             return raw_m
 
         if rank == 0:
-            shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
-                prompt_hashes, args.stratify_shards, args.seed + 1000
-            )
-            raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
-            meta_pending = (meta_err == "running")
-            if raw_meta is not None:
-                active_meta = _slice_raw_meta(raw_meta)
-            else:
-                active_meta = (
-                    np.full(len(offs), -1, dtype=np.int8),
-                    repo_fb_list,
-                    [""] * len(offs),
-                    [""] * len(offs),
-                    [""] * len(offs),
+            try:
+                shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
+                    prompt_hashes, args.stratify_shards, args.seed + 1000
                 )
+                raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
+                meta_pending = (meta_err == "running")
+                if raw_meta is not None:
+                    active_meta = _slice_raw_meta(raw_meta)
+                else:
+                    active_meta = (
+                        np.full(len(offs), -1, dtype=np.int8),
+                        repo_fb_list,
+                        [""] * len(offs),
+                        [""] * len(offs),
+                        [""] * len(offs),
+                    )
 
-            # Reserve 1.8x initial unseen holdout pool when `meta_pending` so `meta_hotswap` can filter strictly to `resolved==1`!
-            k_fit_init = int(round(k_ptr_fit * 1.8)) if (meta_pending and not smoke_small and k_ptr_fit > 0) else k_ptr_fit
-            k_val_init = int(round(k_val_eval * 1.8)) if (meta_pending and not smoke_small and k_val_eval > 0) else k_val_eval
-            fit_pool_init, val_pool_init, train_excl_set = split_and_guard_holdout_docs(
-                offs, active_meta, prompt_hashes, k_fit_init, k_val_init, args.seed, args.seq_len
-            )
-            ptr_fit_docs = fit_pool_init[:k_ptr_fit]
-            val_eval_docs = val_pool_init[:k_val_eval]
-            p_inc, repo_ids, sel_stats = compute_selection_plan(
-                offs, active_meta, prompt_hashes, train_excl_set,
-                T=args.seq_len,
-                one_win_per_sess=bool(args.one_win_per_sess),
-                tier_a_frac=args.tier_a_frac,
-                repo_alpha=args.repo_alpha,
-                res0_rel=args.res0_rel,
-                dup_rel=args.dup_rel,
-            )
-            sel_stats["meta_pending_s1"] = bool(meta_pending)
-            sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
-            sel_stats["n_val_eval"] = len(val_eval_docs)
-            train_seen_docs = _pick_train_seen_docs(
-                offs, active_meta, p_inc, train_excl_set, len(val_eval_docs), args.seed, args.seq_len
-            )
-            sel_stats["n_train_seen"] = len(train_seen_docs)
-            plan_pkg = (
-                shard_of, n_prompts, eff_shards, fit_pool_init, val_pool_init, ptr_fit_docs, val_eval_docs,
-                train_seen_docs, sorted(train_excl_set),
-                p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
-            )
+                # Reserve 1.8x initial unseen holdout pool when `meta_pending` so `meta_hotswap` can filter strictly to `resolved==1`!
+                k_fit_init = int(round(k_ptr_fit * 1.8)) if (meta_pending and not smoke_small and k_ptr_fit > 0) else k_ptr_fit
+                k_val_init = int(round(k_val_eval * 1.8)) if (meta_pending and not smoke_small and k_val_eval > 0) else k_val_eval
+                fit_pool_init, val_pool_init, train_excl_set = split_and_guard_holdout_docs(
+                    offs, active_meta, prompt_hashes, k_fit_init, k_val_init, args.seed, args.seq_len
+                )
+                ptr_fit_docs = fit_pool_init[:k_ptr_fit]
+                val_eval_docs = val_pool_init[:k_val_eval]
+                p_inc, repo_ids, sel_stats = compute_selection_plan(
+                    offs, active_meta, prompt_hashes, train_excl_set,
+                    T=args.seq_len,
+                    one_win_per_sess=bool(args.one_win_per_sess),
+                    tier_a_frac=args.tier_a_frac,
+                    repo_alpha=args.repo_alpha,
+                    res0_rel=args.res0_rel,
+                    dup_rel=args.dup_rel,
+                )
+                sel_stats["meta_pending_s1"] = bool(meta_pending)
+                sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
+                sel_stats["n_val_eval"] = len(val_eval_docs)
+                train_seen_docs = _pick_train_seen_docs(
+                    offs, active_meta, p_inc, train_excl_set, len(val_eval_docs), args.seed, args.seq_len
+                )
+                sel_stats["n_train_seen"] = len(train_seen_docs)
+                plan_pkg = (
+                    shard_of, n_prompts, eff_shards, fit_pool_init, val_pool_init, ptr_fit_docs, val_eval_docs,
+                    train_seen_docs, sorted(train_excl_set),
+                    p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
+                )
+            except Exception as _plan_e:
+                traceback.print_exc()
+                sys.stderr.flush()
+                plan_pkg = ("__RANK0_PLAN_ERR__", str(_plan_e))
         else:
             plan_pkg = None
 
@@ -3346,6 +3359,8 @@ def _run_main():
             obj_list = [plan_pkg]
             dist.broadcast_object_list(obj_list, src=0)
             plan_pkg = obj_list[0]
+        if isinstance(plan_pkg, tuple) and len(plan_pkg) == 2 and plan_pkg[0] == "__RANK0_PLAN_ERR__":
+            raise RuntimeError(f"Rank-0 selection plan error: {plan_pkg[1]}")
         (
             shard_of, n_prompts, eff_shards, hold_fit_pool, hold_val_pool, ptr_fit_docs, val_eval_docs,
             train_seen_docs, train_excl_list,
@@ -3980,12 +3995,18 @@ def _run_main():
             meta_s2 = 0.0
             meta_err2 = None
             if rank == 0:
-                raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=wait_s, force_kill=False)
-                if raw_m2 is not None:
-                    hs_status_t[0] = 1
-                elif meta_err2 == "running":
-                    hs_status_t[0] = 0
-                else:
+                try:
+                    raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=wait_s, force_kill=False)
+                    if raw_m2 is not None:
+                        hs_status_t[0] = 1
+                    elif meta_err2 == "running":
+                        hs_status_t[0] = 0
+                    else:
+                        hs_status_t[0] = 2
+                except Exception as _hs_e1:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+                    meta_err2 = f"hotswap_join_exc:{_hs_e1}"
                     hs_status_t[0] = 2
             if use_ddp:
                 dist.broadcast(hs_status_t, src=0)
@@ -4000,35 +4021,46 @@ def _run_main():
                 return False
 
             if rank == 0:
-                act_m2 = _slice_raw_meta(raw_m2)
-                fit2, val2, excl2 = split_and_guard_holdout_docs(
-                    offs, act_m2, prompt_hashes, k_ptr_fit, k_val_eval,
-                    args.seed, args.seq_len, prev_fit=hold_fit_pool, prev_val=hold_val_pool,
-                )
-                p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
-                    offs, act_m2, prompt_hashes, excl2,
-                    T=args.seq_len,
-                    one_win_per_sess=bool(args.one_win_per_sess),
-                    tier_a_frac=args.tier_a_frac,
-                    repo_alpha=args.repo_alpha,
-                    res0_rel=args.res0_rel,
-                    dup_rel=args.dup_rel,
-                )
-                sel_stats2["meta_hotswapped"] = True
-                sel_stats2["hotswap_step"] = int(step)
-                sel_stats2["n_ptr_fit"] = len(fit2)
-                sel_stats2["n_val_eval"] = len(val2)
-                seen2 = _pick_train_seen_docs(
-                    offs, act_m2, p_inc2, excl2, len(val2), args.seed, args.seq_len
-                )
-                sel_stats2["n_train_seen"] = len(seen2)
-                hs_pkg = (fit2, val2, seen2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
+                try:
+                    act_m2 = _slice_raw_meta(raw_m2)
+                    fit2, val2, excl2 = split_and_guard_holdout_docs(
+                        offs, act_m2, prompt_hashes, k_ptr_fit, k_val_eval,
+                        args.seed, args.seq_len, prev_fit=hold_fit_pool, prev_val=hold_val_pool,
+                    )
+                    p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
+                        offs, act_m2, prompt_hashes, excl2,
+                        T=args.seq_len,
+                        one_win_per_sess=bool(args.one_win_per_sess),
+                        tier_a_frac=args.tier_a_frac,
+                        repo_alpha=args.repo_alpha,
+                        res0_rel=args.res0_rel,
+                        dup_rel=args.dup_rel,
+                    )
+                    sel_stats2["meta_hotswapped"] = True
+                    sel_stats2["hotswap_step"] = int(step)
+                    sel_stats2["n_ptr_fit"] = len(fit2)
+                    sel_stats2["n_val_eval"] = len(val2)
+                    seen2 = _pick_train_seen_docs(
+                        offs, act_m2, p_inc2, excl2, len(val2), args.seed, args.seq_len
+                    )
+                    sel_stats2["n_train_seen"] = len(seen2)
+                    hs_pkg = (fit2, val2, seen2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
+                except Exception as _hs_e2:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+                    hs_pkg = ("__HOTSWAP_FALLBACK__", str(_hs_e2))
             else:
                 hs_pkg = None
             if use_ddp:
                 hs_list = [hs_pkg]
                 dist.broadcast_object_list(hs_list, src=0)
                 hs_pkg = hs_list[0]
+            if hs_pkg is None or (isinstance(hs_pkg, tuple) and len(hs_pkg) == 2 and hs_pkg[0] == "__HOTSWAP_FALLBACK__"):
+                meta_pending = False
+                if rank == 0:
+                    meta_err = str(hs_pkg[1]) if isinstance(hs_pkg, tuple) else "none_pkg"
+                    print(f"[meta_hotswap] fallback_kept_intrinsic err={meta_err}", flush=True)
+                return False
             ptr_fit_docs, val_eval_docs, train_seen_docs, excl2_l, p_inc, repo_ids, sel_stats, meta_s, meta_err = hs_pkg
             meta_pending = False
             train_excl_set = set(excl2_l)
@@ -4335,7 +4367,12 @@ def _run_main():
             )
             if near_boundary:
                 if rank == 0:
-                    ctrl_t[0] = float(clock.total())
+                    try:
+                        ctrl_t[0] = float(clock.total())
+                    except Exception:
+                        traceback.print_exc()
+                        sys.stderr.flush()
+                        ctrl_t[0] = float(last_sync_tot + max(1, step - last_sync_step) * avg_dt)
                 if use_ddp:
                     dist.broadcast(ctrl_t, src=0)
                 new_tot = float(ctrl_t.item())
@@ -4390,7 +4427,12 @@ def _run_main():
             if cur_stage_idx + 1 < len(stages) and t_frac_next >= cur_end_frac:
                 if args.max_steps == 0 and not near_boundary:
                     if rank == 0:
-                        ctrl_t[0] = float(clock.total())
+                        try:
+                            ctrl_t[0] = float(clock.total())
+                        except Exception:
+                            traceback.print_exc()
+                            sys.stderr.flush()
+                            ctrl_t[0] = float(last_sync_tot + max(1, step - last_sync_step) * avg_dt)
                     if use_ddp:
                         dist.broadcast(ctrl_t, src=0)
                     elapsed_s = float(ctrl_t.item())
