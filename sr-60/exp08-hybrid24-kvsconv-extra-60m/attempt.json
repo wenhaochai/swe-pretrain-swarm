@@ -3,11 +3,11 @@
   "group": "C",
   "setup": "60m",
   "status": "ready_to_submit_copy_free",
-  "archive_sha256": "b4b4678118b3a1df815afd0d908097193998b5dceec0543ff826d5a992603159",
+  "archive_sha256": "1f42e1733429bafa4d9e8d75048438d29ff09ad4e9b2d2f092ce084a10a968ca",
   "test_time_adaptation": false,
   "copy_pointer_modules": false,
   "target_train_wall_s": 3400.0,
-  "model": "24Lx1024D CompleteP (alpha=0.5, ref=16, lr_mult=0.88, post_ln_init=0.8165) Hybrid Copy-GAU+SwiGLU (mlp_dim=2048, 419.76M) + 4-tap <eos>-Isolated Pre-Attn K/V ShortConv + Bilateral DualSurface + RowEq-AdamH(0.15) + CtxHomoConj + Unbiased-MTP + RMS NEFTune(0.06->0) + emb_drop(0.05) + wd_emb(0.04) + Folded 1/tau* lm_head",
+  "model": "24Lx1024Dx2560M CompleteP (457.50M) Hybrid Copy-GAU+SwiGLU + 4-tap <eos>-Isolated Pre-Attn K/V ShortConv + GoldenPartTile + SystemBodyMacro + Uncapped DualSurface + RowEq-AdamH(0.15) + Z-Loss(2e-4) + /mean_q Sampler Fix + 9-Subset Curated Extra + AdamC + Unbiased TF-MTP-{2,3} + Sphere-SWA + 1/tau* + meta-device assign=True load",
   "stages": [
     [
       16384,
@@ -69,6 +69,6 @@
     "sr-60/exp06-qwen3-plus-24l-60m@1a5ed69e"
   ],
   "branch": "sr-60/exp08-hybrid24-kvsconv-extra-60m",
-  "tarball_sha256": "30b5a095c150a33608c706576f84bbe91b4ced1a7794685b3e9ac8df7ba429ca",
-  "note": "system_bodies + CPU init_sd + 0 copy/pointer docstrings; verified 2-rank DDP + nanotb.score --stateless"
+  "tarball_sha256": "1f42e1733429bafa4d9e8d75048438d29ff09ad4e9b2d2f092ce084a10a968ca",
+  "note": "Added /mean_q sampler-inversion fix (#6b534f6), Stage-3 32K tok/GPU VRAM guard (--stage3_double_batch 0), GoldenPartTile, AdamC, 9-subset ExtraANorm/OpenHandsBashNorm, meta-device assign=True load; verified 2-rank DDP + nanotb.score --stateless (0.0 diff)"
 }

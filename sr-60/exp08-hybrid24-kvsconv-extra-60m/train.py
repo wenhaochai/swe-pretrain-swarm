@@ -92,7 +92,7 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    ap.add_argument("--lr_mult", type=float, default=0.88)
+    ap.add_argument("--lr_mult", type=float, default=0.86)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
@@ -101,7 +101,7 @@ def parse():
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2048)
+    ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -129,7 +129,7 @@ def parse():
     ap.add_argument("--completep_alpha", type=float, default=0.5)
     ap.add_argument("--completep_ref_layers", type=float, default=16.0)
     ap.add_argument("--emb_drop", type=float, default=0.05)
-    ap.add_argument("--wd_emb", type=float, default=0.04)
+    ap.add_argument("--wd_emb", type=float, default=0.03)
     ap.add_argument("--neftune_noise", type=float, default=0.06)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
@@ -143,10 +143,11 @@ def parse():
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
-    # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD + Rotated-Prefix Orphan Copy Damping
+    # Within-Repo PPS + Exact Disjoint Golden-Phase Partition Tiling (`nanotb/296`) + Rotated-Prefix Orphan Damping
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--golden_part_tile", type=int, default=1)
+    ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--orphan_scale", type=float, default=0.42)
@@ -158,12 +159,13 @@ def parse():
     ap.add_argument("--meta_timeout_s", type=float, default=180.0)
     # Auto-Curated Dynamic Zero-Stall `/data/train/extra/` Curriculum + 20-Cat ExtraRoleGate
     ap.add_argument("--extra_enable", type=int, default=1)
-    ap.add_argument("--extra_p_t0", type=float, default=0.38)
-    ap.add_argument("--extra_p_t1", type=float, default=0.16)
-    ap.add_argument("--extra_mid_start", type=float, default=0.65)
-    ap.add_argument("--extra_cool_start", type=float, default=0.78)
-    ap.add_argument("--extra_r2_keep", type=float, default=0.25)
-    ap.add_argument("--extra_role_w", type=float, default=0.55)
+    ap.add_argument("--extra_p_t0", type=float, default=0.22)
+    ap.add_argument("--extra_p_t1", type=float, default=0.14)
+    ap.add_argument("--extra_mid_start", type=float, default=0.58)
+    ap.add_argument("--extra_cool_start", type=float, default=0.76)
+    ap.add_argument("--extra_r2_keep", type=float, default=0.20)
+    ap.add_argument("--extra_role_w", type=float, default=0.50)
+    ap.add_argument("--extra_norm_twins", type=int, default=1)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -205,7 +207,7 @@ def parse():
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--seen_eval_docs", type=int, default=16)
     ap.add_argument("--eval_milestones", type=str, default="2000,5000,8000")
-    ap.add_argument("--target_train_wall", type=float, default=3400.0)
+    ap.add_argument("--target_train_wall", type=float, default=3430.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=100)
@@ -1534,12 +1536,16 @@ def build_eval_aligned_bins(
     sess_hashes: np.ndarray = None,
     ctx_warmup: int = 8192,
     epoch: int = 0,
+    golden_part_tile: bool = False,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`)."""
+    """Packs `<=T` sessions intact and `>T` sessions via Golden-Phase Disjoint Partition Tiling or 1-Win FFD."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    warm_p = min(max(128, int(ctx_warmup), T // 8), max(1, T // 4))
+    step_p = max(1, T - warm_p)
+    PHI = 0.6180339887498949
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1554,6 +1560,44 @@ def build_eval_aligned_bins(
                 full_bins.append([(s_idx, slo, shi, 0)])
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
+        elif golden_part_tile:
+            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+            u_ph = (((hv * 2654435761) & 0xFFFFFFFF) / 4294967296.0 + float(epoch) * PHI) % 1.0
+            if n <= T + step_p:
+                split1 = int(
+                    round((n - warm_p) * 0.5 + warm_p * 0.5 + (u_ph - 0.5) * min(warm_p, max(0, 2 * T - n)))
+                )
+                split1 = max(warm_p + 1, n - step_p, min(T, split1))
+                split1 = min(T, split1)
+                if split1 == T:
+                    full_bins.append([(s_idx, slo, slo + T, 0)])
+                else:
+                    short_segs.append((-split1, s_idx, slo, slo + split1, 0))
+                lo1 = max(0, split1 - warm_p)
+                sf1 = split1 - lo1
+                seg1 = n - lo1
+                if seg1 == T:
+                    full_bins.append([(s_idx, slo + lo1, slo + n, sf1)])
+                else:
+                    short_segs.append((-seg1, s_idx, slo + lo1, slo + n, sf1))
+            else:
+                first_sup = max(warm_p + 1, T - int(u_ph * min(warm_p, n - T)))
+                first_sup = min(T, first_sup)
+                if first_sup == T:
+                    full_bins.append([(s_idx, slo, slo + T, 0)])
+                else:
+                    short_segs.append((-first_sup, s_idx, slo, slo + first_sup, 0))
+                cur_sup = first_sup
+                while cur_sup < n:
+                    lo_k = max(0, cur_sup - warm_p)
+                    sf_k = cur_sup - lo_k
+                    hi_k = min(n, lo_k + T)
+                    seg_k = hi_k - lo_k
+                    if seg_k == T:
+                        full_bins.append([(s_idx, slo + lo_k, slo + hi_k, sf_k)])
+                    else:
+                        short_segs.append((-seg_k, s_idx, slo + lo_k, slo + hi_k, sf_k))
+                    cur_sup = hi_k
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
@@ -1646,6 +1690,7 @@ def pack_epoch_sharded_bins(
     ctx_warmup: int,
     epoch: int,
     layer_windows=None,
+    golden_part_tile: bool = False,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1656,6 +1701,7 @@ def pack_epoch_sharded_bins(
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                golden_part_tile=golden_part_tile,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1666,6 +1712,7 @@ def pack_epoch_sharded_bins(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                        golden_part_tile=golden_part_tile,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2869,7 +2916,7 @@ def _run_main():
             for i_doc, rk_raw in enumerate(r_list):
                 if not rk_raw:
                     continue
-                rk = str(rk_raw).strip().lower().replace("/", "_")
+                rk = ES.canon_repo_key(rk_raw)
                 if not rk:
                     continue
                 if i_doc in excl_set:
@@ -2896,7 +2943,7 @@ def _run_main():
                 p_inc, repo_ids, sel_stats = compute_selection_plan(
                     offs, active_meta, prompt_hashes, train_excl_set,
                     T=args.seq_len,
-                    one_win_per_sess=bool(args.one_win_per_sess),
+                    one_win_per_sess=bool(args.one_win_per_sess) and (not bool(args.golden_part_tile)),
                     tier_a_frac=args.tier_a_frac,
                     repo_alpha=args.repo_alpha,
                     res0_rel=args.res0_rel,
@@ -2953,6 +3000,7 @@ def _run_main():
                 cool_start=float(args.extra_cool_start),
                 t0_r2_keep=float(args.extra_r2_keep),
                 t1_r2_keep=float(args.extra_r2_keep) * 0.8,
+                include_norm_twins=bool(args.extra_norm_twins),
             )
             if extra_mgr.has_candidates:
                 extra_mgr.start()
@@ -3008,6 +3056,7 @@ def _run_main():
                 ctx_warmup=cw,
                 epoch=ep,
                 layer_windows=layer_windows,
+                golden_part_tile=bool(args.golden_part_tile),
             )
 
         epoch_cache = {}
@@ -3060,7 +3109,7 @@ def _run_main():
             emb_drop=float(args.emb_drop),
             neftune_noise=float(args.neftune_noise),
         )
-        model = M.MHGAU(mcfg).to(device)
+        model = M.MHGAU(mcfg, init_weights=False).to(device)
         model.reset_parameters(args.seed)
         surf_rows_all = None
         if args.use_in_surface or args.use_surf_head:
@@ -3375,9 +3424,10 @@ def _run_main():
                 for p in opt.muon_params:
                     p.grad = None
 
+            lr_ratio_cur = lr_cur / max(1e-12, peak_lr)
             st = opt.step(
                 lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
-                mom_cd_frac=mom_cd_cur, batch_mult=batch_mult,
+                mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, wd_mult=lr_ratio_cur,
             )
             if args.swa_enable and do_swa_snap and lr_cur > 0.0 and t_frac_cur >= float(args.swa_start):
                 opt.swa_update()
@@ -3388,9 +3438,10 @@ def _run_main():
                 if lr_cur > 0.0:
                     mtp_norm = mtp_flat_buf.norm()
                     mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
-                    mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
+                    mtp_lr = peak_mtp_lr * lr_ratio_cur
                     for grp in mtp_opt.param_groups:
                         grp["lr"] = mtp_lr
+                        grp["weight_decay"] = 0.01 * lr_ratio_cur
                     mtp_opt.step()
 
             if do_prof:
@@ -3532,12 +3583,14 @@ def _run_main():
 
             if extra_mgr is not None:
                 extra_mgr.set_t_frac(t_frac_sched)
-            if args.neftune_noise > 0.0:
+            if args.neftune_noise > 0.0 or args.emb_drop > 0.0:
                 if t_frac_sched <= args.wsd_decay:
                     model.neftune_noise = float(args.neftune_noise)
+                    model.emb_drop = float(args.emb_drop)
                 else:
                     n_prog = min(1.0, max(0.0, (t_frac_sched - args.wsd_decay) / max(1e-6, 1.0 - args.wsd_decay)))
                     model.neftune_noise = float(args.neftune_noise) * (1.0 - n_prog)
+                    model.emb_drop = float(args.emb_drop) * (1.0 - n_prog)
 
             lr_cur, af_cur, mom_cd_cur = clock_wsd_schedule(
                 step=step,
@@ -3755,7 +3808,7 @@ def _run_main():
                                     p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
                                         offs, act_m2, prompt_hashes, excl2,
                                         T=args.seq_len,
-                                        one_win_per_sess=bool(args.one_win_per_sess),
+                                        one_win_per_sess=bool(args.one_win_per_sess) and (not bool(args.golden_part_tile)),
                                         tier_a_frac=args.tier_a_frac,
                                         repo_alpha=args.repo_alpha,
                                         res0_rel=args.res0_rel,
@@ -3848,6 +3901,7 @@ def _run_main():
             LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
             model.head_surface_rows = None
         model.neftune_noise = 0.0
+        model.emb_drop = 0.0
 
         # Zero-FLOP Folded `1/tau*` `lm_head` Temperature Calibration on unseen-repo holdout (`nanotb/241`)
         temp_cal_info = {"applied": False, "tau": 1.0}
