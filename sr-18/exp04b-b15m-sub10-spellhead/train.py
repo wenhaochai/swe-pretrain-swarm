@@ -866,14 +866,15 @@ def fit_copy_tokenizer(
 
 def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
     need = int(est_bytes * 2.6) + (4 << 30)  # room for merged.u16 + merged_cats.u8 + temporary shards
-    for base in ("/dev/shm", tempfile.gettempdir(), fallback_parent):
+    cands = ("/dev/shm", tempfile.gettempdir(), fallback_parent) if est_bytes <= (512 << 20) else (tempfile.gettempdir(), fallback_parent)
+    for base in cands:
         try:
             if os.path.isdir(base) and os.access(base, os.W_OK):
                 if shutil.disk_usage(base).free > need:
                     return tempfile.mkdtemp(prefix="nanotb_retok_", dir=base)
         except OSError:
             continue
-    return tempfile.mkdtemp(prefix="nanotb_retok_")
+    return tempfile.mkdtemp(prefix="nanotb_retok_", dir=fallback_parent if os.path.isdir(fallback_parent) else None)
 
 
 def retokenize_corpus_parallel(
@@ -3184,6 +3185,10 @@ def _run_main():
                 slo, shi = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
                 s_txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
                 seen_probe_texts.append(s_txt)
+        src_toks = None
+        src_offs = None
+        src_dec = None
+        gc.collect()
 
         # 5. Build 3-Stage Native-32K Critical-Batch + Progressive Context schedule + Member Specs
         T_final = int(args.seq_len)

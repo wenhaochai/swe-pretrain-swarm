@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "2c100b7ad26f9eec1b4f0e6f7866ef0a72810c829d1506eb5418349922815fc1",
+  "submission_sha256": "51edb32ec9597998d5a3b5d11c0e786a375454c2df5f9582329998ee93811c72",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "staged",
-  "builds_on": "sr-18/exp04a-b15m-sub10-ctrl@30ca1bf6",
-  "notes": "Exact 1-line diff vs sr-18/exp04a-b15m-sub10-ctrl: enables --spelling_head 1 (BiMorph 256-dim stem-shared input+output subword family tying, #a74fb8b, GROUP_B.md \u00a75.2b), folded into dense lm_head.weight before save for 0.0s eval overhead."
+  "builds_on": "sr-18/exp04a-b15m-sub10-ctrl@cdff0ad1",
+  "notes": "Exact 1-line diff vs exp04a: --spelling_head 1 (BiMorph 256-dim stem-shared input+output tying)."
 }
