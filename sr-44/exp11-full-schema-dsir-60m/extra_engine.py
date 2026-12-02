@@ -89,11 +89,15 @@ def canon_repo_key(s: str) -> str:
 
 
 def _extract_rk_bytes_fast(head: bytes) -> Optional[str]:
-    """Zero-parse fast extraction of canonicalized `repo_key` from JSONL line header."""
+    """Zero-parse fast extraction of canonicalized `repo_key` (or `repo` fallback) from JSONL line header."""
     p = head.find(b'"repo_key"')
+    off = 10
     if p < 0:
-        return None
-    c = head.find(b":", p + 10)
+        p = head.find(b'"repo"')
+        off = 6
+        if p < 0:
+            return None
+    c = head.find(b":", p + off)
     if c < 0:
         return None
     q1 = head.find(b'"', c + 1)
@@ -103,6 +107,296 @@ def _extract_rk_bytes_fast(head: bytes) -> Optional[str]:
     if q2 < 0:
         return None
     return canon_repo_key(head[q1 + 1:q2].decode("utf-8", "ignore"))
+
+
+_RE_TC_FULL = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+_RE_RESP_LBL = re.compile(r"<tool_response>([A-Z_]{4,20}:\r?\n)")
+_SYS_IGNORE_DIRS = frozenset(("tmp", "etc", "usr", "var", "proc", "dev", "opt", "bin", "lib", "root", "home"))
+_PATH_BOUND_TAIL = r'(?=[/"\'`\s<>:;,\)\]\}]|\.(?=\s|$)|$)'
+
+
+def _analyze_schema_sample(docs_txt_rk: list, turn_end_tok: Optional[str] = None) -> dict:
+    """Purely structural, zero-hardcoding profile of chat framing, tool signatures, and path roots."""
+    n_docs = len(docs_txt_rk)
+    if turn_end_tok is None and n_docs > 0:
+        for cand in ("<|eot_id|>", "<|im_end|>"):
+            if sum(1 for t, _ in docs_txt_rk if cand in t[:16384]) >= 0.85 * n_docs:
+                turn_end_tok = cand
+                break
+
+    sys_ctr: collections.Counter = collections.Counter()
+    tools: dict = collections.defaultdict(collections.Counter)
+    term_ctr: collections.Counter = collections.Counter()
+    ends_term = 0
+    n_tc_docs = 0
+    resp_tot = 0
+    resp_lbl_ctr: collections.Counter = collections.Counter()
+    path_samples = []
+
+    for txt, rk in docs_txt_rk:
+        if turn_end_tok:
+            p = txt.find(turn_end_tok)
+            if p >= 0:
+                sys_ctr[txt[:p + len(turn_end_tok)]] += 1
+        last_nm = None
+        for raw_tc in _RE_TC_FULL.findall(txt):
+            try:
+                obj = json.loads(raw_tc)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            nm = obj.get("name")
+            args = obj.get("arguments")
+            if isinstance(nm, str) and nm and isinstance(args, dict):
+                ks = tuple(sorted(str(k) for k in args.keys()))
+                tools[nm][ks] += 1
+                last_nm = nm
+                for v in args.values():
+                    if isinstance(v, str) and v.startswith("/") and len(v) > 2:
+                        path_samples.append((rk, v))
+        if last_nm:
+            n_tc_docs += 1
+            term_ctr[last_nm] += 1
+            if turn_end_tok and txt.rstrip().endswith("</tool_call>" + turn_end_tok):
+                ends_term += 1
+        resp_tot += txt.count("<tool_response>")
+        for m in _RE_RESP_LBL.finditer(txt):
+            resp_lbl_ctr[m.group(1)] += 1
+
+    top_sys, top_sys_n = sys_ctr.most_common(1)[0] if sys_ctr else (None, 0)
+    sys_turn = top_sys if (n_docs >= 8 and top_sys_n >= 0.85 * n_docs) else None
+    top_term, top_term_n = term_ctr.most_common(1)[0] if term_ctr else (None, 0)
+    term_tool = top_term if (n_tc_docs >= 8 and top_term_n >= 0.80 * n_tc_docs) else None
+
+    return {
+        "turn_end": turn_end_tok,
+        "sys_turn": sys_turn,
+        "tools": {k: dict(v) for k, v in tools.items() if sum(v.values()) >= 3},
+        "term_tool": term_tool,
+        "ends_on_term": bool(n_tc_docs >= 8 and ends_term >= 0.85 * n_tc_docs),
+        "resp_tot": int(resp_tot),
+        "resp_lbl_ctr": dict(resp_lbl_ctr),
+        "path_samples": path_samples,
+    }
+
+
+def build_target_schema_profile(docs_txt_rk: list) -> dict:
+    """Learn target dataset's structural schema directly from `/data/train` at runtime (zero hardcoding)."""
+    prof = _analyze_schema_sample(docs_txt_rk, turn_end_tok=None)
+    fmt_ctr: collections.Counter = collections.Counter()
+    n_rk_paths = 0
+    for rk, val in prof["path_samples"]:
+        if rk and "_" in rk:
+            org, repo = rk.split("_", 1)
+            sp = val.split("/")
+            if len(sp) >= 3 and sp[1] and sp[1] not in _SYS_IGNORE_DIRS:
+                n_rk_paths += 1
+                pref = f"{org}__{repo}"
+                if sp[2].startswith(pref):
+                    fmt_ctr[(sp[1], sp[2][len(pref):])] += 1
+    top_fmt, top_fmt_n = fmt_ctr.most_common(1)[0] if fmt_ctr else (None, 0)
+    root_fmt = top_fmt if (n_rk_paths >= 20 and top_fmt_n >= 0.75 * n_rk_paths) else None
+    has_resp_lbl = (sum(prof["resp_lbl_ctr"].values()) >= 0.05 * max(1, prof["resp_tot"]))
+    return {
+        "turn_end": prof["turn_end"],
+        "sys_turn": prof["sys_turn"],
+        "tools": prof["tools"],
+        "term_tool": prof["term_tool"],
+        "ends_on_term": prof["ends_on_term"],
+        "root_fmt": root_fmt,
+        "has_resp_lbl": bool(has_resp_lbl),
+    }
+
+
+def fit_subset_alignment_spec(target_prof: Optional[dict], sub_docs_txt_rk: list) -> Optional[dict]:
+    """Test 1-to-1 structural tool isomorphism between an extra subset and `/data/train`.
+
+    Returns a serializable alignment spec dict ONLY when the candidate subset is a verified
+    structural twin of `/data/train`; returns `None` for incompatible schemas (leaving them untouched).
+    """
+    if not target_prof or not target_prof.get("sys_turn") or not target_prof.get("turn_end"):
+        return None
+    turn_end = target_prof["turn_end"]
+    sp = _analyze_schema_sample(sub_docs_txt_rk, turn_end_tok=turn_end)
+    if not sp["sys_turn"] or len(sp["tools"]) < 2:
+        return None
+
+    t_tools = target_prof["tools"]
+    s_tools = sp["tools"]
+    tmap = {}
+    used_t = set()
+
+    # 1. Exact tool-name + overlapping argument-signature matches
+    for u, u_ctr in s_tools.items():
+        if u in t_tools:
+            u_ks = {k for k in u_ctr.keys() if k}
+            t_ks = {k for k in t_tools[u].keys() if k}
+            if (not u_ks and () in t_tools[u]) or (u_ks & t_ks) or (u == target_prof["term_tool"]):
+                tmap[u] = u
+                used_t.add(u)
+
+    # 2. Unique session-final terminal tool bijection
+    u_rem = [u for u in s_tools if u not in tmap]
+    if sp["term_tool"] in u_rem and target_prof["term_tool"] and (target_prof["term_tool"] not in used_t):
+        tmap[sp["term_tool"]] = target_prof["term_tool"]
+        used_t.add(target_prof["term_tool"])
+        u_rem.remove(sp["term_tool"])
+
+    # 3. Unique non-terminal argument-key signature inclusion bijection
+    for u in list(u_rem):
+        u_tot = sum(s_tools[u].values())
+        u_freq_ks = {k for k, c in s_tools[u].items() if k and c >= 0.10 * u_tot}
+        if not u_freq_ks:
+            return None
+        cands = [
+            v for v in t_tools
+            if (v not in used_t)
+            and (v != target_prof["term_tool"])
+            and u_freq_ks.issubset({k for k in t_tools[v].keys() if k})
+        ]
+        if len(cands) != 1:
+            return None
+        tmap[u] = cands[0]
+        used_t.add(cands[0])
+        u_rem.remove(u)
+
+    if u_rem:
+        return None
+
+    path_mode = None
+    sub_root_dir = None
+    root_fmt = target_prof.get("root_fmt")
+    if root_fmt and sp["path_samples"]:
+        t_dir, t_suf = root_fmt
+        n_p = 0
+        n_exact = 0
+        n_short = 0
+        dir_ctr: collections.Counter = collections.Counter()
+        for rk, val in sp["path_samples"]:
+            sp_v = val.split("/")
+            if len(sp_v) < 2 or not sp_v[1] or sp_v[1] in _SYS_IGNORE_DIRS:
+                continue
+            n_p += 1
+            dir_ctr[sp_v[1]] += 1
+            if rk and "_" in rk and len(sp_v) >= 3:
+                org, repo = rk.split("_", 1)
+                if sp_v[1] == t_dir and sp_v[2] == f"{org}__{repo}{t_suf}":
+                    n_exact += 1
+                elif sp_v[1] == t_dir and sp_v[2] == repo:
+                    n_short += 1
+        if n_p >= 10:
+            if n_short >= 0.50 * n_p:
+                path_mode = "short_repo"
+            elif n_exact < 0.70 * n_p:
+                top_d, top_dn = dir_ctr.most_common(1)[0]
+                if top_d != t_dir and len(top_d) >= 4 and top_dn >= 0.70 * n_p:
+                    path_mode = "const_root"
+                    sub_root_dir = top_d
+                elif n_short > 0:
+                    path_mode = "short_repo"
+            elif n_short > 0:
+                # Opportunistic canonicalization for mixed-root target-identical subsets (`tgt_root not in body` guarded)
+                path_mode = "short_repo"
+
+    resp_lbl = None
+    if (not target_prof.get("has_resp_lbl")) and sp["resp_lbl_ctr"]:
+        lbl, ln_c = max(sp["resp_lbl_ctr"].items(), key=lambda kv: kv[1])
+        if ln_c >= 0.50 * max(1, sp["resp_tot"]):
+            resp_lbl = lbl
+
+    swap_sys = bool(sp["sys_turn"] != target_prof["sys_turn"])
+    renames = {u: v for u, v in tmap.items() if u != v}
+    strip_post_term = bool(target_prof.get("ends_on_term") and (not sp["ends_on_term"]) and sp["term_tool"])
+
+    if not (swap_sys or renames or path_mode or resp_lbl or strip_post_term):
+        return None
+
+    return {
+        "turn_end": turn_end,
+        "target_sys_turn": target_prof["sys_turn"] if swap_sys else None,
+        "swap_sys": swap_sys,
+        "renames": renames,
+        "target_root_fmt": list(root_fmt) if (root_fmt and path_mode) else None,
+        "path_mode": path_mode,
+        "sub_root_dir": sub_root_dir,
+        "resp_lbl": resp_lbl,
+        "strip_post_term": strip_post_term,
+    }
+
+
+def compile_align_runtime(spec: Optional[dict]) -> Optional[dict]:
+    """Precompile regexes once per cursor/probe for <0.1ms/doc C-speed normalization."""
+    if not spec:
+        return None
+    rt = dict(spec)
+    rt["_rename_rxs"] = [
+        (re.compile(r'(<tool_call>\s*\{\s*"name"\s*:\s*")' + re.escape(u) + r'(")'), v)
+        for u, v in (spec.get("renames") or {}).items()
+    ]
+    if spec.get("path_mode") == "const_root" and spec.get("sub_root_dir"):
+        sub_pref = "/" + str(spec["sub_root_dir"])
+        rt["_const_root_pref"] = sub_pref
+        rt["_const_root_rx"] = re.compile(re.escape(sub_pref) + _PATH_BOUND_TAIL)
+    else:
+        rt["_const_root_pref"] = None
+        rt["_const_root_rx"] = None
+    rt["_short_rx_cache"] = {}
+    return rt
+
+
+def align_extra_session(text: str, rk: str, rt_spec: Optional[dict]) -> str:
+    """Deterministic zero-hardcoding target-schema normalization (<0.1ms/session)."""
+    if not rt_spec:
+        return text
+    turn_end = rt_spec["turn_end"]
+    p = text.find(turn_end, 0, 24576) if turn_end else -1
+    if p >= 0:
+        sys_part = rt_spec["target_sys_turn"] if rt_spec.get("swap_sys") else text[:p + len(turn_end)]
+        body = text[p + len(turn_end):]
+    else:
+        sys_part = ""
+        body = text
+
+    if rt_spec.get("strip_post_term") and turn_end:
+        tc_end_mk = "</tool_call>" + turn_end
+        last_tc = body.rfind(tc_end_mk)
+        if last_tc >= 0:
+            after_tc = body[last_tc + len(tc_end_mk):]
+            if after_tc and len(after_tc) < 600 and ("<tool_response>" in after_tc) and ("<tool_call>" not in after_tc):
+                body = body[:last_tc + len(tc_end_mk)]
+
+    resp_lbl = rt_spec.get("resp_lbl")
+    if resp_lbl:
+        body = body.replace("<tool_response>" + resp_lbl, "<tool_response>")
+
+    for rx_u, tgt_v in rt_spec.get("_rename_rxs", ()):
+        body = rx_u.sub(lambda m, _v=tgt_v: m.group(1) + _v + m.group(2), body)
+
+    rfmt = rt_spec.get("target_root_fmt")
+    if rfmt and rk and "_" in rk:
+        t_dir, t_suf = rfmt[0], rfmt[1]
+        org, repo = rk.split("_", 1)
+        tgt_root = f"/{t_dir}/{org}__{repo}{t_suf}"
+        pmode = rt_spec.get("path_mode")
+        if pmode == "const_root":
+            cpref = rt_spec.get("_const_root_pref")
+            crx = rt_spec.get("_const_root_rx")
+            if cpref and crx and (cpref in body) and (tgt_root not in body):
+                body = crx.sub(lambda _: tgt_root, body)
+        elif pmode == "short_repo" and len(repo) >= 2 and (repo not in _SYS_IGNORE_DIRS) and repo != t_dir:
+            src_short = f"/{t_dir}/{repo}"
+            if (src_short in body) and (tgt_root not in body):
+                cache = rt_spec["_short_rx_cache"]
+                srx = cache.get(src_short)
+                if srx is None:
+                    if len(cache) > 512:
+                        cache.clear()
+                    srx = re.compile(re.escape(src_short) + _PATH_BOUND_TAIL)
+                    cache[src_short] = srx
+                body = srx.sub(lambda _: tgt_root, body)
+
+    return sys_part + body
 
 
 def _extract_arg_spans_fast(text: str, max_spans: int = 12):
@@ -200,11 +494,18 @@ def _iter_gz_lines(path: str, chunk_mb: int = 4):
                     yield ln
 
 
-def _probe_one_subset(sub_name: str, gz_path: str, max_docs: int = 48, stride: int = 12) -> dict:
-    """Fast parallel probe (~0.4 s) of one discovered extra subset."""
+def _probe_one_subset(
+    sub_name: str,
+    gz_path: str,
+    max_docs: int = 48,
+    stride: int = 12,
+    target_schema: Optional[dict] = None,
+) -> dict:
+    """Fast parallel probe (~0.4 s) of one discovered extra subset, including structural schema alignment."""
     t0 = time.perf_counter()
     feat_sum = np.zeros(FEAT_DIM, dtype=np.float64)
     sample_feats = []
+    raw_docs = []
     n_seen = 0
     n_ok = 0
     n_res1 = 0
@@ -239,27 +540,35 @@ def _probe_one_subset(sub_name: str, gz_path: str, max_docs: int = 48, stride: i
             txt = strip_bos_eos_text(rec.get("text") or "")
             if len(txt) < 256:
                 continue
+            rk = canon_repo_key(rec.get("repo_key") or rec.get("repo") or "")
             rv = rec.get("resolved", None)
             res = 1 if rv in (1, True) else (0 if rv in (0, False) else None)
-            if res == 1:
-                n_res1 += 1
-            elif res == 0:
-                n_res0 += 1
-            else:
-                n_res_none += 1
-            if "<think>" in txt:
-                n_think += 1
-            n_args_tot += txt.count('"arguments"')
-            n_empty_args += len(_RE_EMPTY_ARGS.findall(txt))
-            tot_chars += len(txt)
-            f = extract_dsir_features(txt, resolved=res)
-            feat_sum += f
-            sample_feats.append((f.astype(np.float32), res))
-            n_ok += 1
-            if n_ok >= max_docs:
+            raw_docs.append((txt, res, rk))
+            if len(raw_docs) >= max_docs:
                 break
     except Exception as exc:
         return {"name": sub_name, "path": gz_path, "n_ok": 0, "err": repr(exc), "dt": time.perf_counter() - t0}
+
+    align_spec = fit_subset_alignment_spec(target_schema, [(t, r_k) for (t, _, r_k) in raw_docs])
+    align_rt = compile_align_runtime(align_spec)
+
+    for txt_raw, res, rk in raw_docs:
+        txt = align_extra_session(txt_raw, rk, align_rt) if align_rt is not None else txt_raw
+        if res == 1:
+            n_res1 += 1
+        elif res == 0:
+            n_res0 += 1
+        else:
+            n_res_none += 1
+        if "<think>" in txt:
+            n_think += 1
+        n_args_tot += txt.count('"arguments"')
+        n_empty_args += len(_RE_EMPTY_ARGS.findall(txt))
+        tot_chars += len(txt)
+        f = extract_dsir_features(txt, resolved=res)
+        feat_sum += f
+        sample_feats.append((f.astype(np.float32), res))
+        n_ok += 1
 
     return {
         "name": sub_name,
@@ -273,6 +582,7 @@ def _probe_one_subset(sub_name: str, gz_path: str, max_docs: int = 48, stride: i
         "avg_chars": tot_chars / max(1, n_ok),
         "feat_sum": feat_sum,
         "sample_feats": sample_feats,
+        "align_spec": align_spec,
         "stats_toks": stats_toks,
         "stats_docs": stats_docs,
         "dt": time.perf_counter() - t0,
@@ -306,7 +616,7 @@ def calibrate_extra_corpus(
     t0 = time.perf_counter()
     extra_root = os.path.join(data_dir, "extra")
 
-    # 1. Discover subsets & fit target DSIR model p_tgt on rank 0
+    # 1. Discover subsets & fit target DSIR model p_tgt + structural schema profile on rank 0
     if rank == 0:
         try:
             subs = []
@@ -316,11 +626,12 @@ def calibrate_extra_corpus(
                     if os.path.isfile(gzp):
                         subs.append((entry, gzp))
             if not subs:
-                init_pkg = ("empty", [], None)
+                init_pkg = ("empty", [], None, 0.0, None)
             else:
                 rng = np.random.default_rng((seed, 515151))
                 n_docs_tr = len(doc_indices)
                 res_arr = meta[0] if (meta is not None) else None
+                repos_arr = meta[1] if (meta is not None and len(meta) >= 2) else None
                 cand_r1 = [
                     i for i in range(n_docs_tr)
                     if (i not in holdout_set) and (res_arr is None or int(res_arr[i]) == 1)
@@ -332,7 +643,8 @@ def calibrate_extra_corpus(
                 p_tgt = np.ones(FEAT_DIM, dtype=np.float64)
                 prim_args_tot = 0
                 prim_empty_args = 0
-                for d_i in pick:
+                tgt_samples = []
+                for idx_p, d_i in enumerate(pick):
                     s_i = int(doc_indices[d_i])
                     slo, shi = int(src_offs[s_i, 0]), int(src_offs[s_i, 1])
                     txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
@@ -340,12 +652,16 @@ def calibrate_extra_corpus(
                     p_tgt += extract_dsir_features(txt, resolved=rv)
                     prim_args_tot += txt.count('"arguments"')
                     prim_empty_args += len(_RE_EMPTY_ARGS.findall(txt))
+                    if idx_p < 96:
+                        rk_i = canon_repo_key(repos_arr[d_i]) if repos_arr is not None else ""
+                        tgt_samples.append((txt, rk_i))
                 p_tgt /= p_tgt.sum()
                 prim_empty_rate = prim_empty_args / max(1, prim_args_tot)
-                init_pkg = ("ok", subs, p_tgt.astype(np.float64), float(prim_empty_rate))
+                target_schema = build_target_schema_profile(tgt_samples)
+                init_pkg = ("ok", subs, p_tgt.astype(np.float64), float(prim_empty_rate), target_schema)
         except Exception as exc:
             traceback.print_exc()
-            init_pkg = ("err", repr(exc), None, 0.0)
+            init_pkg = ("err", repr(exc), None, 0.0, None)
     else:
         init_pkg = None
 
@@ -354,7 +670,7 @@ def calibrate_extra_corpus(
         dist.broadcast_object_list(obj, src=0)
         init_pkg = obj[0]
 
-    status, subs_or_err, p_tgt, prim_empty_rate = init_pkg
+    status, subs_or_err, p_tgt, prim_empty_rate, target_schema = init_pkg
     if status != "ok":
         if rank == 0 and status == "err":
             print(f"[extra_engine] calibration init failed (fallback disabled): {subs_or_err}", flush=True)
@@ -365,7 +681,9 @@ def calibrate_extra_corpus(
     local_probes = []
     for idx, (sub_name, gz_path) in enumerate(subs):
         if idx % world == rank:
-            local_probes.append(_probe_one_subset(sub_name, gz_path, max_docs=probe_docs, stride=12))
+            local_probes.append(
+                _probe_one_subset(sub_name, gz_path, max_docs=probe_docs, stride=12, target_schema=target_schema)
+            )
 
     local_hold_fps = []
     local_train_fps = []
@@ -449,6 +767,7 @@ def calibrate_extra_corpus(
                         "res1_frac": res1_frac,
                         "think_frac": pr["think_frac"],
                         "empty_args_rate": float(pr.get("empty_args_rate", 0.0)),
+                        "align_spec": pr.get("align_spec"),
                         "n_ok": pr["n_ok"],
                         "stats_toks": pr["stats_toks"],
                         "stats_docs": pr["stats_docs"],
@@ -495,6 +814,7 @@ def calibrate_extra_corpus(
                         "empty_args_rate": round(r["empty_args_rate"], 4),
                         "mask_empty_args": bool(prim_empty_rate < 0.005 and r["empty_args_rate"] > 0.01),
                         "use_res1_filter": bool(extra_res1_only and r["res1_frac"] >= 0.08),
+                        "align_spec": r.get("align_spec"),
                     })
 
                 plan = {
@@ -510,6 +830,7 @@ def calibrate_extra_corpus(
                             "mean_dsir": round(r["mean_dsir"], 4),
                             "res1_frac": round(r["res1_frac"], 3),
                             "think_frac": round(r["think_frac"], 3),
+                            "aligned": bool(r.get("align_spec") is not None),
                         }
                         for r in sub_rows
                     ],
@@ -535,7 +856,8 @@ def calibrate_extra_corpus(
 
     if rank == 0:
         act_str = ", ".join(
-            f"{s['name']}(w={s['weight']:.2f},dsir={s['mean_dsir']:+.3f},r1={s['res1_frac']:.2f},thk={s['think_frac']:.2f}{',mEA' if s.get('mask_empty_args') else ''})"
+            f"{s['name']}(w={s['weight']:.2f},dsir={s['mean_dsir']:+.3f},r1={s['res1_frac']:.2f},thk={s['think_frac']:.2f}"
+            f"{',aln' if s.get('align_spec') is not None else ''}{',mEA' if s.get('mask_empty_args') else ''})"
             for s in pl["active_subsets"]
         )
         rej = [r["name"] for r in pl["all_ranked"] if r["name"] not in {s["name"] for s in pl["active_subsets"]}]
@@ -565,6 +887,7 @@ class _SubsetStridedCursor:
         self.weight = float(spec["weight"])
         self.use_res1 = bool(spec["use_res1_filter"])
         self.mask_empty_args = bool(spec.get("mask_empty_args", False))
+        self.align_rt = compile_align_runtime(spec.get("align_spec"))
         self.rank = int(rank)
         self.world = max(1, int(world))
         self.stride = max(1, int(stride))
@@ -628,7 +951,7 @@ class _SubsetStridedCursor:
             except Exception:
                 continue
 
-            rk = canon_repo_key(rec.get("repo_key") or "")
+            rk = canon_repo_key(rec.get("repo_key") or rec.get("repo") or "")
             if excl_repos and rk and (rk in excl_repos):
                 return ("__VAL_FILTERED__", None, rk)
             if self.sub10_match and rk:
@@ -643,6 +966,8 @@ class _SubsetStridedCursor:
             txt = strip_bos_eos_text(rec.get("text") or "")
             if len(txt) < 256:
                 continue
+            if self.align_rt is not None:
+                txt = align_extra_session(txt, rk, self.align_rt)
             return (txt, res, rk)
         return None
 

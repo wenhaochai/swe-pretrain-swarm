@@ -88,16 +88,16 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    ap.add_argument("--lr_mult", type=float, default=0.92)
+    ap.add_argument("--lr_mult", type=float, default=0.88)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
     ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    ap.add_argument("--layers", type=int, default=16)
+    ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=3072)
+    ap.add_argument("--mlp_dim", type=int, default=2048)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -121,11 +121,11 @@ def parse():
     ap.add_argument("--atom_init", type=float, default=0.25)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
-    ap.add_argument("--stage3_double_batch", type=int, default=-1)
+    ap.add_argument("--stage3_double_batch", type=int, default=0)
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.6)
+    ap.add_argument("--wsd_decay", type=float, default=0.60)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -148,7 +148,7 @@ def parse():
     ap.add_argument("--p2_tier_a_frac", type=float, default=0.62)
     ap.add_argument("--p2_repo_alpha", type=float, default=0.30)
     ap.add_argument("--p2_res0_rel", type=float, default=0.15)
-    ap.add_argument("--p2_dup_rel", type=float, default=0.4)
+    ap.add_argument("--p2_dup_rel", type=float, default=0.40)
     ap.add_argument("--gap_probe_docs", type=int, default=16)
     ap.add_argument("--meta_timeout_s", type=float, default=240.0)
     ap.add_argument("--sub10_proxy", type=int, default=0)
@@ -180,30 +180,30 @@ def parse():
     ap.add_argument("--ls_anneal_start", type=float, default=0.72)
     ap.add_argument("--ls_anneal_end", type=float, default=0.80)
     ap.add_argument("--ls_all_tokens", type=int, default=1)
-    ap.add_argument("--conf_beta_max", type=float, default=0.08)
+    ap.add_argument("--conf_beta_max", type=float, default=0.12)
     ap.add_argument("--conf_anneal_start", type=float, default=0.72)
     ap.add_argument("--conf_anneal_end", type=float, default=0.80)
     ap.add_argument("--conf_copy_safe", type=int, default=1)
     ap.add_argument("--z_loss_c", type=float, default=2.0e-4)
-    ap.add_argument("--neftune_eta", type=float, default=0.05)
+    ap.add_argument("--neftune_eta", type=float, default=0.06)
     ap.add_argument("--neftune_anneal_start", type=float, default=0.68)
     ap.add_argument("--neftune_anneal_end", type=float, default=0.78)
     # Group B Exp08/09: Zero-Stall Async Multi-Rank Pass-Gated Online-DSIR /data/train/extra/ + Pure-Target Cooldown
     ap.add_argument("--use_extra", type=int, default=1)
-    ap.add_argument("--extra_p_floor", type=float, default=0.18)
+    ap.add_argument("--extra_p_floor", type=float, default=0.22)
     ap.add_argument("--extra_p_max", type=float, default=0.68)
-    ap.add_argument("--extra_pass_start", type=float, default=0.85)
-    ap.add_argument("--extra_pass_full", type=float, default=2.0)
+    ap.add_argument("--extra_pass_start", type=float, default=0.75)
+    ap.add_argument("--extra_pass_full", type=float, default=1.80)
     ap.add_argument("--extra_dup_rel", type=float, default=0.15)
     ap.add_argument("--extra_anneal_start", type=float, default=0.72)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.90)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.88)
     ap.add_argument("--extra_res1_only", type=int, default=1)
     ap.add_argument("--extra_dsir_sub_margin", type=float, default=0.35)
     ap.add_argument("--extra_dsir_sub_tau", type=float, default=0.14)
-    ap.add_argument("--extra_max_sub_weight", type=float, default=0.40)
+    ap.add_argument("--extra_max_sub_weight", type=float, default=0.25)
     ap.add_argument("--extra_dsir_doc_tau", type=float, default=0.12)
     ap.add_argument("--extra_stride", type=int, default=8)
-    ap.add_argument("--extra_init_skip_step", type=int, default=0)
+    ap.add_argument("--extra_init_skip_step", type=int, default=2500)
     ap.add_argument("--extra_sub10_match", type=int, default=0)
     ap.add_argument("--extra_probe_docs", type=int, default=48)
     ap.add_argument("--extra_min_accept", type=float, default=0.12)
@@ -216,14 +216,15 @@ def parse():
     # Compile-Away Bilateral DualSurface + RowEq-AdamH + CtxOnlyConj + Unbiased-MTP (0.000s eval cost)
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
+    ap.add_argument("--use_sys_macro", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--ctx_only_conj", type=int, default=1)
     ap.add_argument("--conj_end", type=float, default=0.92)
     ap.add_argument("--unbiased_mtp", type=int, default=1)
     # Pure-Static Multi-Epoch Regularization + Cooldown Sphere-SWA + Rank-0 EDM2 Power-EMA + Shared-Tok Ensemble
-    ap.add_argument("--emb_drop", type=float, default=0.02)
-    ap.add_argument("--head_drop", type=float, default=0.03)
-    ap.add_argument("--emb_wd", type=float, default=0.04)
+    ap.add_argument("--emb_drop", type=float, default=0.0)
+    ap.add_argument("--head_drop", type=float, default=0.0)
+    ap.add_argument("--emb_wd", type=float, default=0.0)
     ap.add_argument("--swa_k", type=int, default=64)
     ap.add_argument("--swa_start", type=float, default=0.68)
     ap.add_argument("--pema_every", type=int, default=16)
@@ -232,7 +233,7 @@ def parse():
     ap.add_argument("--pema_gamma_wide", type=float, default=6.94)
     ap.add_argument("--cal_head_temp", type=int, default=1)
     ap.add_argument("--holdout_docs", type=int, default=96)
-    ap.add_argument("--post_reserve_s", type=float, default=55.0)
+    ap.add_argument("--post_reserve_s", type=float, default=45.0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -244,7 +245,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=3510.0)
+    ap.add_argument("--target_train_wall", type=float, default=3465.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument(
         "--curve_steps",
@@ -694,6 +695,7 @@ def fit_copy_tokenizer(
     slice_toks: int = 4096,
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
+    use_sys_macro: bool = True,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -796,9 +798,54 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
+    # Zero-hardcoding discovery of recurring leading turn bodies (`SystemBodyMacro`) on `--data/train`
+    sys_bodies_list = []
+    sys_header_str = ""
+    sys_end_str = ""
+    hdr_samples = []
+    if use_sys_macro and len(cand_idxs) > 0:
+        re_lead_turn = re.compile(
+            r"^(?:<\|begin_of_text\|>|<\|bos\|>|<s>)?(<\|[A-Za-z0-9_]+\|>[A-Za-z0-9_-]+(?:<\|[A-Za-z0-9_]+\|>|\n))([\s\S]{256,32768}?)(<\|[A-Za-z0-9_]+\|>)"
+        )
+        pair_counts = collections.Counter()
+        body_by_pair = collections.defaultdict(collections.Counter)
+        n_probed_hdr = 0
+        for h_idx in cand_idxs[:min(192, len(cand_idxs))]:
+            slo_h, shi_h = int(src_offs[h_idx, 0]), int(src_offs[h_idx, 1])
+            if shi_h - slo_h <= 16:
+                continue
+            s_hdr, _, _ = src_dec.decode_body(src_toks, slo_h, min(shi_h, slo_h + 4096))
+            if not s_hdr:
+                continue
+            n_probed_hdr += 1
+            m_lt = re_lead_turn.match(s_hdr)
+            if m_lt is not None:
+                h_open, h_body, h_close = m_lt.group(1), m_lt.group(2), m_lt.group(3)
+                if (h_open in special_set or any(sp in h_open for sp in special_set)) and h_close in special_set:
+                    pair_counts[(h_open, h_close)] += 1
+                    body_by_pair[(h_open, h_close)][h_body] += 1
+                    if len(hdr_samples) < 6:
+                        hdr_samples.append(s_hdr)
+            if n_probed_hdr >= 128:
+                break
+        if pair_counts:
+            (best_open, best_close), best_pair_cnt = pair_counts.most_common(1)[0]
+            if best_pair_cnt >= max(4, n_probed_hdr // 2):
+                b_counts = body_by_pair[(best_open, best_close)]
+                min_sys_cnt = max(3, min(6, best_pair_cnt // 16))
+                for sb, cnt in b_counts.most_common(8):
+                    if cnt >= min_sys_cnt:
+                        sys_bodies_list.append(sb)
+                if sys_bodies_list:
+                    sys_header_str = best_open
+                    sys_end_str = best_close
+
     chunks = []
     for s in texts:
         sc = s
+        for sb in sys_bodies_list:
+            if sb in sc:
+                sc = sc.replace(sb, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -807,7 +854,7 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(sys_bodies_list))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -840,6 +887,11 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_bodies_map = {}
+    for sb in sys_bodies_list:
+        system_bodies_map[sb] = nxt
+        nxt += 1
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -853,11 +905,21 @@ def fit_copy_tokenizer(
         vocab_size=vocab_size,
         bos_id=bos_id,
         eos_id=eos_id,
+        system_bodies=system_bodies_map,
+        sys_header_str=sys_header_str,
+        sys_end_str=sys_end_str,
     )
 
-    for s in texts[:min(8, len(texts))]:
+    verify_list = list(texts[:min(8, len(texts))])
+    for hs in hdr_samples[:4]:
+        verify_list.append(hs)
+        if ctok.bos_str and not hs.startswith(ctok.bos_str):
+            verify_list.append(ctok.bos_str + hs)
+    for s in verify_list:
         ids = ctok.encode(s)
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
+        ids_np = ctok.encode_to_numpy(s)
+        assert list(int(x) for x in ids_np) == ids, "CopyTikTok encode_to_numpy mismatch!"
         offs = ctok.token_offsets(s)
         assert len(offs) == len(ids), "CopyTikTok token_offsets length mismatch!"
         if offs:
@@ -878,7 +940,10 @@ def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
 
 
 def _encode_one_native(tok, text: str):
-    """Bit-exact native-buffer BPE encode (Group D sr-56/sr42-batch-buffer@618f5710 & sr-54/bpe-buffer@0fae910b)."""
+    """Bit-exact native-buffer BPE encode respecting CopyTikTok system_bodies macros."""
+    enc_tok = getattr(tok, "encode_to_numpy", None)
+    if enc_tok is not None:
+        return enc_tok(text)
     enc = getattr(getattr(tok, "_enc", None), "encode_to_numpy", None)
     if enc is not None:
         try:
@@ -1517,12 +1582,7 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    if within_repo_norm:
-        repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-        mean_q = repo_num / np.maximum(repo_toks, 1.0)
-        score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
-    else:
-        score = repo_w[repo_ids] * q_raw
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
@@ -2383,22 +2443,32 @@ def _run_main():
 
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`, `4200 x 4K` + `10% <tool_call>`) strictly on `--data/train`
         t_tok0 = time.perf_counter()
+        tok_pkg = ("ok", "")
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            tok_out_tmp = os.path.join(args.out, "custom_tok.json")
-            ctok = fit_copy_tokenizer(
-                src_toks, src_offs, src_dec,
-                target_vocab=args.target_vocab,
-                fit_docs=args.tok_fit_docs,
-                seed=args.seed,
-                exclude_src_set=pre_hold_src,
-                slice_toks=args.tok_fit_slice_toks,
-                max_mb=args.tok_fit_max_mb,
-                tc_frac=args.tok_fit_tc_frac,
-            )
-            ctok.save(tok_out_tmp)
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                tok_out_tmp = os.path.join(args.out, "custom_tok.json")
+                ctok = fit_copy_tokenizer(
+                    src_toks, src_offs, src_dec,
+                    target_vocab=args.target_vocab,
+                    fit_docs=args.tok_fit_docs,
+                    seed=args.seed,
+                    exclude_src_set=pre_hold_src,
+                    slice_toks=args.tok_fit_slice_toks,
+                    max_mb=args.tok_fit_max_mb,
+                    tc_frac=args.tok_fit_tc_frac,
+                    use_sys_macro=bool(args.use_sys_macro),
+                )
+                ctok.save(tok_out_tmp)
+            except Exception as exc:
+                traceback.print_exc()
+                tok_pkg = ("err", repr(exc))
         if use_ddp:
-            dist.barrier()
+            obj_tok = [tok_pkg]
+            dist.broadcast_object_list(obj_tok, src=0)
+            tok_pkg = obj_tok[0]
+        if tok_pkg[0] != "ok":
+            raise RuntimeError(f"fit_copy_tokenizer failed: {tok_pkg[1]}")
         if rank != 0:
             ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0
@@ -2965,7 +3035,7 @@ def _run_main():
                 surf_rows_all = LEX.surface_rows(
                     ctok.pb,
                     tagger.canon_lut,
-                    specials=(*ctok.special_tokens.values(), ctok.bos_id, ctok.eos_id),
+                    specials=ctok.all_special_ids,
                 ).to(device=device, dtype=torch.long)
             if args.use_in_surface:
                 model.surface_rows = surf_rows_all.clone()
