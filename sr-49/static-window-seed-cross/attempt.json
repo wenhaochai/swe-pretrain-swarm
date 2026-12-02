@@ -1,1 +1,9 @@
-{"status":"cpu-diagnostic","builds_on":"sr-49/static-window-replication@a7d02ab3","issue":"aad3d32","dev_bpb_tool_args":null,"submission_sha256":null,"notes":"Two crossed initialization/training-stream combinations, matched early and late ordering. Primary: pooled 48-repo held-TRAIN sampled argument BPB difference per missing cell. Prior diagonal scores reused, panel-specific contrasts secondary. No change to official payload."}
+{
+  "status": "cpu-diagnostic-complete",
+  "builds_on": "sr-49/static-window-replication@a7d02ab3",
+  "issue": "aad3d32",
+  "dev_bpb_tool_args": null,
+  "submission_sha256": null,
+  "notes": "Two crossed initialization/training-stream combinations, matched early and late ordering. Primary: pooled 48-repo held-TRAIN sampled argument BPB difference per missing cell. Prior diagonal scores reused, panel-specific contrasts secondary. No change to official payload.",
+  "decision": "Both crossed cells reverse the original late-wide benefit. No robust direction across init and data pairings. Keep official job 3 running; do not promote on CPU evidence."
+}
