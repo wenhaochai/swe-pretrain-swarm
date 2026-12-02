@@ -12,3 +12,5 @@ TMPDIR=/tmp python -IB "$d/../static-span-pair/build.py" control "$r/base"
 mkdir "$r/lean"; cp "$r/base/model.py" "$r/lean/model.py"; git -C "$r/lean" apply "$d/model.patch"
 TMPDIR=/tmp OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false python -IB "$d/check.py" "$r/base" "$r/lean"
 ```
+
+Both samples passed the advancement criterion. Median baseline/patched full worker times: 4.264/3.649 s and 3.698/3.148 s, median within-pair ratios 1.137× and 1.175×. Patched was faster in 8/8 measured worker pairs. Isolated load ratios: 1.351× and 1.551×. Direct logits were exactly equal; all 20 worker runs matched the accounting of their sample, with zero causal and stateless maximum differences. Aggregate argument bits were unchanged at 1898.6598043441772/373 bytes and 2177.4198236465454/466 bytes. Treat this as evidence for a separate static-scorer integration check, not a change to the already frozen tokenizer experiment. Small CPU checkpoints and short excerpts overrepresent startup relative to full production inference.
