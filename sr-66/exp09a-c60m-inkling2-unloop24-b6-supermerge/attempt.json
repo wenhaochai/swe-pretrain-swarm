@@ -7,6 +7,6 @@
   "status": "staged_verified",
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
-  "notes": "Pure-static 389.33M (322.22M non-emb) unlooped 24L x 1024D (b=6) Inkling 2 Mini + SublayerScale(2.0,0.5) + fixed ArgsOnly-LSE0 head_bias (-0.02620 cal BPB 2/2 seeds) + cross-extra runtime SystemBodyMacro(12) + tail-only Bug#5 extra_stream fix (453/1000 trailing stubs stripped, 0/2349 real calls lost) + window-scoped [c_lo,c_hi) 24-bit atomic_tagger + deadlock-free local VRAM probe (none->split->full) + SplitBandInklingAttn (0B SM90 spills, sliding far-pack skip) + sr-52 AttnRes (0B spills) + DualSurface + tmsars + EDM2 Power-EMA + Sphere-SWA + 1/tau* fold.",
-  "submission_sha256": "2ab92a92ddaf8091d91499c75a16ff52c4892278135f4c9f4c68c6717da870c0"
+  "notes": "Pure-static 389.33M (322.22M non-emb) unlooped 24L x 1024D (b=6) Inkling 2 Mini + SublayerScale(2.0,0.5) + fixed ArgsOnly-LSE0 head_bias (-0.02620 cal BPB 2/2 seeds) + cross-extra runtime SystemBodyMacro(12) + tail-only Bug#5 extra_stream fix (453/1000 trailing stubs stripped, 0/2349 real calls lost) + window-scoped [c_lo,c_hi) 24-bit atomic_tagger + deadlock-free local VRAM probe (none->split->full) + SplitBandInklingAttn (0B SM90 spills, sliding far-pack skip) + sr-52 AttnRes (0B spills) + DualSurface + tmsars + EDM2 Power-EMA + Sphere-SWA + 1/tau* fold. + _THIS_DIR sys.path guard & bit-exact CUDA bf16 trunk linear precast in load() (verified via nanotb.score --stateless).",
+  "submission_sha256": "fbf8756c515882a2ea695b03d9261641a3b810b2ac7e87c20057939505598168"
 }
