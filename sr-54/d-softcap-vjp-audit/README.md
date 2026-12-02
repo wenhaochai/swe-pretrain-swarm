@@ -26,3 +26,14 @@ taskset -c 2 env OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 pyth
 ```
 
 `ablation.json` and `odd_lengths.json` retain per-case element counts, maximum errors and a counterexample for each nonexact comparison. The JSON output path must be new. Exit code 0 means the stock-primitives oracle matched; inspect the per-arm counts to assess other variants.
+
+## Saved-state derivative test
+
+`saved_state_vjp.py` feeds identical FP32 tanh/sigmoid states and upstream gradients into three Triton backward variants. PyTorch narrows the FP32 outputs to bf16 afterward, so neither the forward transcendental approximations nor the interpreter's bf16 conversion can explain differences here. On seed 54 (200,736 triples) the separate-multiply/subtract arm and the explicit `tl.fma(-y,y,1)` arm each differed from stock in 24 gate and 2 up gradients. The installed interpreter evaluates `create_fma` with a NumPy multiply followed by an add. A diagnostic that evaluated just `1-y*y` in FP64 before rounding to FP32 had **zero unequal bf16 gradients**. This is not a proposal to train in FP64.
+
+With implicit contraction disabled, `check_saved_sm90.py` produced both SM90 cubins offline: zero FP32 FMA instructions in the separate arm's PTX and eight `fma.rn.f32` instructions in the explicit arm's PTX (unrolled tile). The interpreter result is therefore not a device verdict. Neither compiled arm was run on H100; the probe does not exercise the full activation forward or the trainer. For a device check, run `saved_state_vjp.py --device cuda` without `TRITON_INTERPRET`; inspect **each arm's** mismatch counts, not just the process status.
+
+```
+taskset -c 2 env TRITON_INTERPRET=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python3 -IB saved_state_vjp.py
+taskset -c 3 env OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python3 -IB check_saved_sm90.py
+```

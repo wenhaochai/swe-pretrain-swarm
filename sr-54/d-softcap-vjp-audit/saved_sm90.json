@@ -1,0 +1,27 @@
+[
+ {
+  "arm": "separate",
+  "target": "sm90",
+  "block": 512,
+  "num_warps": 4,
+  "cubin_bytes": 13616,
+  "fp32_fma_ptx": []
+ },
+ {
+  "arm": "fma",
+  "target": "sm90",
+  "block": 512,
+  "num_warps": 4,
+  "cubin_bytes": 13616,
+  "fp32_fma_ptx": [
+   "fma.rn.f32",
+   "fma.rn.f32",
+   "fma.rn.f32",
+   "fma.rn.f32",
+   "fma.rn.f32",
+   "fma.rn.f32",
+   "fma.rn.f32",
+   "fma.rn.f32"
+  ]
+ }
+]

@@ -1,0 +1,93 @@
+{
+ "scope": "saved-state VJP, torch bf16 narrowing",
+ "device": "cpu",
+ "seed": 54,
+ "torch": "2.10.0+cu128",
+ "triton": "3.6.0",
+ "records": [
+  {
+   "case": "unit_normal",
+   "n": 65536,
+   "mode": "separate",
+   "dg_unequal": 1,
+   "du_unequal": 0
+  },
+  {
+   "case": "unit_normal",
+   "n": 65536,
+   "mode": "fma",
+   "dg_unequal": 1,
+   "du_unequal": 0
+  },
+  {
+   "case": "unit_normal",
+   "n": 65536,
+   "mode": "wide_diagnostic",
+   "dg_unequal": 0,
+   "du_unequal": 0
+  },
+  {
+   "case": "cap_tails",
+   "n": 65536,
+   "mode": "separate",
+   "dg_unequal": 12,
+   "du_unequal": 1
+  },
+  {
+   "case": "cap_tails",
+   "n": 65536,
+   "mode": "fma",
+   "dg_unequal": 12,
+   "du_unequal": 1
+  },
+  {
+   "case": "cap_tails",
+   "n": 65536,
+   "mode": "wide_diagnostic",
+   "dg_unequal": 0,
+   "du_unequal": 0
+  },
+  {
+   "case": "bf16_grid_up_gain_1",
+   "n": 34832,
+   "mode": "separate",
+   "dg_unequal": 3,
+   "du_unequal": 0
+  },
+  {
+   "case": "bf16_grid_up_gain_1",
+   "n": 34832,
+   "mode": "fma",
+   "dg_unequal": 3,
+   "du_unequal": 0
+  },
+  {
+   "case": "bf16_grid_up_gain_1",
+   "n": 34832,
+   "mode": "wide_diagnostic",
+   "dg_unequal": 0,
+   "du_unequal": 0
+  },
+  {
+   "case": "bf16_grid_up_gain_16",
+   "n": 34832,
+   "mode": "separate",
+   "dg_unequal": 8,
+   "du_unequal": 1
+  },
+  {
+   "case": "bf16_grid_up_gain_16",
+   "n": 34832,
+   "mode": "fma",
+   "dg_unequal": 8,
+   "du_unequal": 1
+  },
+  {
+   "case": "bf16_grid_up_gain_16",
+   "n": 34832,
+   "mode": "wide_diagnostic",
+   "dg_unequal": 0,
+   "du_unequal": 0
+  }
+ ]
+}
