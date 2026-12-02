@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "922d5f967cf16d535673fb509698633c58c88b89afe3994dd384075cdd446db4",
+  "status": "staged_ready_after_job2",
+  "group": "B",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed236ac9f54488bc849e13d55af6552193",
+  "notes": "Builds-on: sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed236ac9f54488bc849e13d55af6552193 (nanotb/336, 0.12120 @ 3551.2s — #1 <=3600s pure-static), sr-35/exp10b-b15m-sub10-bashnorm@ae210b7c (nanotb/289, -0.007175 BPB 1-flag OpenHandsBashNorm + JSON tool_response unwrap), sr-27/exp12-b60m-dualsurf-pema-extra-curated@4647b2f3 (nanotb/319, 0.12256, dual-gamma Power-EMA gamma=6.94), sr-49/static-late-wide@328f4f27 & sr-40/exp10-b60m-24L457m-flagship-auto@52daa286 (nanotb/333, 0.12125, 1024,2048,4096,2048,8192,-1 windows), sr-53/static-mtp-adamc@bd7c8a41, sr-54/static-meta-load@3670bc09. Pure-static 457.4M Deep-24L (budget={'seconds':3600,'test_time_adaptation':false}, target_train_wall=3478.0s) adding: (1) 100% runtime-inferred Post-Normalization 2-Tier Trajectory-DSIR (OpenHandsBashNorm + OpenHandsNorm + SystemBodyMacro header alignment, rescuing c12/c11/c8/c5/c4 alongside b4/b1/b3/a = 9 subsets across R0+R1 while compressing off-header extra system prompts to 1 macro token = 5 tokens and rejecting all 11 incompatible/0%-think/unlabeled subsets); (2) static-late-wide 6-layer window cycle 1024,2048,4096,2048,8192,-1 + schedule-scaled MTP AdamC WD; (3) Dual-Gamma Sharded EDM2 Power-EMA (gamma=1.94 & gamma=6.94, pema_every=8) + zero mid-training eval overhead (eval_milestones='', seen_eval_docs=0); (4) 0.0-diff meta-device MHGAU.load(assign=True)."
+}
