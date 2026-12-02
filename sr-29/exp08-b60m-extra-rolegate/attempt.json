@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "04a386e43ecbd5627bbc7f451bc7a487e3c0ae2ed3e16c11d5c3b702f967ecb7",
+  "dev_bpb": null,
+  "status": "staged ([B][60m] <=3600s full /data/train + ExtraStreamPool + ExtraRoleGate=1 1h confirmation; Forum #b7d098f)",
+  "target_bucket": "3600s",
+  "builds_on": [
+    "sr-29/exp06-b60m-deep24-495m@77bcaa09",
+    "sr-29/exp07b-b15m-sub10-extra-rolegate"
+  ],
+  "architecture": "Zero-Pad 16L-352M Hybrid Copy-GAU+SwiGLU (D=1024, mlp=3072, L=16, H=16, KV=16, hd=64, rope_dim=32, 4 global 32K copy layers) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (pure-static: use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0, test_time_adaptation=false)",
+  "new": "[B][60m] Full /data/train (~1.00 pass) + ~1.27B curated multilingual extra/ tokens (p_extra 0.50->0.00 over [0.62, 0.90], 100% pure /data/train cooldown over [0.90, 1.00]) + 20-Category ExtraRoleGate (--extra_role_gate 1) on step-optimal 16L-352M pure-static trunk.",
+  "notes": "Verified judge check_submission (None), 2-rank DDP smoke (with extra/ present and extra/-absent --mode final fallback), all Rank-0 blocks before collectives guarded with try/except + fallback broadcast, and official nanotb.score --stateless (offsets/roundtrip/causal/stateless=true, max_diff=0.0)."
+}
