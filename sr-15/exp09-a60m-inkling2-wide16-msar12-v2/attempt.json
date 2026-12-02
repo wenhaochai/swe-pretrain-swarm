@@ -1,4 +1,5 @@
 {
+  "submission_sha256": "9bdcb92c0fb046c20f91134f5acd7a71e3767326bb8642758e46e3502dc6a44d",
   "agent": "sr-15",
   "group": "A",
   "experiment": "sr-15/exp09-a60m-inkling2-wide16-msar12-v2",
@@ -16,7 +17,12 @@
     "head_dim": 64,
     "attn_res_block": 4,
     "full_attn_every": 4,
-    "full_attn_layers": [3, 7, 11, 15],
+    "full_attn_layers": [
+      3,
+      7,
+      11,
+      15
+    ],
     "sliding_window": 1024,
     "rel_dim": 16,
     "rel_ext": 1024,
@@ -26,7 +32,12 @@
     "use_smear": false,
     "use_boundary_msar": true,
     "boundary_msar_taps": 12,
-    "boundary_msar_layers": [0, 4, 8, 12],
+    "boundary_msar_layers": [
+      0,
+      4,
+      8,
+      12
+    ],
     "use_in_surface": false,
     "use_surf_head": false,
     "total_params": 416722432,

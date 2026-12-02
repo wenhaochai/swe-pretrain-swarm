@@ -1218,6 +1218,26 @@ _BLOCK_AR_LN3 = _block_ar_ln3_fallback
 _RMS_NORM_ACT = _rms_norm_act_fallback
 _UNWEIGHTED_RMS_ACT = _unweighted_rms_act_fallback
 
+class _ModuleGlobalsProxy:
+    """Attribute proxy over `globals()` so kernel `patch(M)` helpers work under scorer
+    `importlib.util.spec_from_file_location` without touching `sys.modules`.
+    """
+
+    def __init__(self, g: dict):
+        object.__setattr__(self, "_g", g)
+
+    def __getattr__(self, name: str):
+        g = object.__getattribute__(self, "_g")
+        if name in g:
+            return g[name]
+        raise AttributeError(name)
+
+    def __setattr__(self, name: str, val):
+        object.__getattribute__(self, "_g")[name] = val
+
+
+_SELF_MOD = _ModuleGlobalsProxy(globals())
+
 # Apply all Group D/A H100 exact-equivalence SM90 kernel patches before `compile_blocks()`
 if _HAS_TRITON:
     import inkling_attnres_v2 as _inkling_attnres_v2
@@ -1232,10 +1252,10 @@ if _HAS_TRITON:
     _RMS_NORM_ACT = _inkling_attnres_v2.rms_norm_bf16
     _UNWEIGHTED_RMS_ACT = _inkling_attnres_v2.unweighted_rms_norm_bf16
     message_attn_res_all = _inkling_attnres_v2.message_attn_res_all
-    _inkling_dyn_sconv.patch(sys.modules[__name__])
-    _inkling_static_sconv.patch(sys.modules[__name__])
-    _inkling_split_band_attn.patch(sys.modules[__name__])
-    _inkling_ckpt.patch(sys.modules[__name__])
+    _inkling_dyn_sconv.patch(_SELF_MOD)
+    _inkling_static_sconv.patch(_SELF_MOD)
+    _inkling_split_band_attn.patch(_SELF_MOD)
+    _inkling_ckpt.patch(_SELF_MOD)
 else:
     _inkling_ckpt = None
 
@@ -1243,7 +1263,7 @@ else:
 def unpatch_split_ckpt():
     """Restores standard full-block loop checkpointing if `run_peak_gpu_preflight` needs extra VRAM margin."""
     if _inkling_ckpt is not None:
-        _inkling_ckpt.unpatch(sys.modules[__name__])
+        _inkling_ckpt.unpatch(_SELF_MOD)
 
 
 def compile_blocks(**kw):
