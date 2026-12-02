@@ -1,0 +1,9 @@
+{
+  "status": "cpu-diagnostic",
+  "issue": "aad3d32",
+  "builds_on": "sr-49/native32-parallel@b726cbcb",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "submission_sha256": null,
+  "notes": "Fixed +0.5 offset on the SwiGLU gate; same matrices, initialization and parameter count. Primary endpoint: shifted minus control held-TRAIN argument BPB by seed on the matched native transfer panel. No dev use or GPU submission."
+}
