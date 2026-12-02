@@ -3016,6 +3016,7 @@ def _train_one_member(
                 checkpoint_loop=bool(int(getattr(margs, "ink_ckpt_loop", 1))),
                 split_ckpt_loop=bool(int(getattr(margs, "ink_ckpt_loop", 1))),
                 num_ve_tables=int(getattr(margs, "num_ve_tables", 0)),
+                use_boundary_lexmix=bool(int(getattr(margs, "ink_boundary_lexmix", 1))),
                 emb_dropout=float(margs.emb_dropout),
                 neftune_eta=float(getattr(margs, "neftune_eta", 0.0)),
             )

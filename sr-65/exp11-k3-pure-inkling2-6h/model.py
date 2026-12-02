@@ -1616,6 +1616,12 @@ def _load_single(member_dir: str, device, shared_tok=None):
         with torch.device("meta"):
             model = IM.Inkling2Mini(cfg["model"])
         model.load_state_dict(sd, assign=True)
+        if torch.device(device).type == "cuda":
+            for m_name, mod in model.named_modules():
+                if isinstance(mod, nn.Linear) and not m_name.endswith("rel_proj"):
+                    mod.to(torch.bfloat16)
+            if getattr(model, "smear_proj", None) is not None:
+                model.smear_proj.data = model.smear_proj.data.to(torch.bfloat16)
     elif arch == "qwen3_kvsconv_ve_softcap":
         import qwen3_model as QM
         with torch.device("meta"):

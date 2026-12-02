@@ -64,6 +64,9 @@ DEFAULT_INKLING_CONFIG = dict(
     post_mlp_scale_init=0.5,
     num_ve_tables=0,
     use_smear=True,
+    use_boundary_lexmix=True,
+    lexmix_gate_dim=32,
+    lexmix_gate_bias=-1.5,
     checkpoint_loop=True,
     split_ckpt_loop=True,
     emb_dropout=0.0,
@@ -290,6 +293,11 @@ def _sliding_attn_pre(
     ve: torch.Tensor | None,
     ve_gw: torch.Tensor | None,
     ve_gb: torch.Tensor | None,
+    x0: torch.Tensor | None,
+    lex_w: torch.Tensor | None,
+    lex_g1d: torch.Tensor | None,
+    lex_b1d: torch.Tensor | None,
+    lex_gd: int,
     wsink: torch.Tensor,
     wrel: torch.Tensor,
     rel_scale: torch.Tensor,
@@ -317,6 +325,13 @@ def _sliding_attn_pre(
     if ve is not None and ve_gw is not None and ve_gb is not None:
         g = 2.0 * torch.sigmoid(F.linear(v_in[:, :32], ve_gw.to(dt), ve_gb.to(dt)))
         v_raw = (v_raw.view(N, KV, hd) + g.unsqueeze(-1).to(dt) * ve.to(dt).view(N, KV, hd)).view(N, KV * hd)
+    if lex_w is not None and x0 is not None:
+        ve_x = F.linear(x0, lex_w.to(dt)).view(N, KV, hd)
+        sig = torch.sigmoid(F.linear(v_in[:, :lex_gd].float(), lex_g1d.view(KV, lex_gd).float(), lex_b1d.float()))
+        v_raw = (
+            (2.0 * (1.0 - sig)).to(dt).unsqueeze(-1) * v_raw.view(N, KV, hd)
+            + (2.0 * sig).to(dt).unsqueeze(-1) * ve_x
+        ).reshape(N, KV * hd)
     v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
     v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
 
@@ -341,6 +356,11 @@ def _full_attn_pre(
     ve: torch.Tensor | None,
     ve_gw: torch.Tensor | None,
     ve_gb: torch.Tensor | None,
+    x0: torch.Tensor | None,
+    lex_w: torch.Tensor | None,
+    lex_g1d: torch.Tensor | None,
+    lex_b1d: torch.Tensor | None,
+    lex_gd: int,
     wsink: torch.Tensor,
     wrel: torch.Tensor,
     rel_scale: torch.Tensor,
@@ -370,6 +390,13 @@ def _full_attn_pre(
     if ve is not None and ve_gw is not None and ve_gb is not None:
         g = 2.0 * torch.sigmoid(F.linear(v_in[:, :32], ve_gw.to(dt), ve_gb.to(dt)))
         v_raw = (v_raw.view(N, KV, hd) + g.unsqueeze(-1).to(dt) * ve.to(dt).view(N, KV, hd)).view(N, KV * hd)
+    if lex_w is not None and x0 is not None:
+        ve_x = F.linear(x0, lex_w.to(dt)).view(N, KV, hd)
+        sig = torch.sigmoid(F.linear(v_in[:, :lex_gd].float(), lex_g1d.view(KV, lex_gd).float(), lex_b1d.float()))
+        v_raw = (
+            (2.0 * (1.0 - sig)).to(dt).unsqueeze(-1) * v_raw.view(N, KV, hd)
+            + (2.0 * sig).to(dt).unsqueeze(-1) * ve_x
+        ).reshape(N, KV * hd)
     v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
     v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
 
@@ -513,6 +540,19 @@ class Block(nn.Module):
         else:
             self.ve_gate = None
 
+        self.lexmix_gd = int(c.get("lexmix_gate_dim", 32))
+        self.lexmix_gate_bias = float(c.get("lexmix_gate_bias", -1.5))
+        if bool(c.get("use_boundary_lexmix", True)) and ((layer_idx + 1) % 3 == 0):
+            # BoundaryLexMixV (sr-46, nanotb/351): 2D `lexmix_v_proj` routes to sphere-retracted MuonH;
+            # 1D `lexmix_gate_1d` and `lexmix_bias_1d` route to AdamW nodecay_params.
+            self.lexmix_v_proj = nn.Linear(D, KV * hd, bias=False)
+            self.lexmix_gate_1d = nn.Parameter(torch.zeros(KV * self.lexmix_gd))
+            self.lexmix_bias_1d = nn.Parameter(torch.full((KV,), self.lexmix_gate_bias))
+        else:
+            self.lexmix_v_proj = None
+            self.register_parameter("lexmix_gate_1d", None)
+            self.register_parameter("lexmix_bias_1d", None)
+
         self.o_gate_proj = nn.Linear(D, H * hd, bias=False)
         self.o_proj = nn.Linear(H * hd, D, bias=False)
         self.sink_proj = nn.Linear(D, H, bias=False)
@@ -540,10 +580,13 @@ class Block(nn.Module):
             self.mlp_msg_gate = MessageGate(D, int(c["loop_gate_rank"]), self.eps)
 
     def _pre(self, hidden_states: torch.Tensor, normed_blocks: list[torch.Tensor], messages, ve, meta):
-        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_slide, bounds_full = meta
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_slide, bounds_full, x0 = meta
         dtype = hidden_states.dtype
         ve_gw = self.ve_gate.weight if (ve is not None and self.ve_gate is not None) else None
         ve_gb = self.ve_gate.bias if (ve is not None and self.ve_gate is not None) else None
+        lex_w = self.lexmix_v_proj.weight if self.lexmix_v_proj is not None else None
+        lex_g1d = self.lexmix_gate_1d
+        lex_b1d = self.lexmix_bias_1d
 
         if self.is_sliding:
             h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
@@ -562,6 +605,7 @@ class Block(nn.Module):
                 self.k_proj.weight, self.k_sconv,
                 self.v_proj.weight, self.v_sconv,
                 ve, ve_gw, ve_gb,
+                x0, lex_w, lex_g1d, lex_b1d, self.lexmix_gd,
                 self.sink_proj.weight, self.rel_linear.weight, self.rel_scale,
                 same1, same2, same3,
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
@@ -585,6 +629,7 @@ class Block(nn.Module):
                 self.k_proj.weight, self.k_sconv_static, self.k_sconv_proj.weight,
                 self.v_proj.weight, self.v_sconv_static, self.v_sconv_proj.weight,
                 ve, ve_gw, ve_gb,
+                x0, lex_w, lex_g1d, lex_b1d, self.lexmix_gd,
                 self.sink_proj.weight, self.rel_linear.weight, self.rel_scale,
                 log_scale, same1, same2, same3,
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
@@ -592,7 +637,7 @@ class Block(nn.Module):
         return q, k, v, rel_states, sinks, q_in
 
     def _attn(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, rel_states: torch.Tensor, sinks: torch.Tensor, meta):
-        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_slide, bounds_full = meta
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_slide, bounds_full, _x0 = meta
         visit_bounds = bounds_slide if self.is_sliding else bounds_full
         if IAF._HAS_TRITON and q.is_cuda:
             return IAF.inkling_attn_fused(
@@ -613,7 +658,7 @@ class Block(nn.Module):
         messages,
         meta,
     ):
-        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_slide, bounds_full = meta
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_slide, bounds_full, _x0 = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
         a_f32 = _ATTN_POST(
@@ -769,6 +814,9 @@ class Inkling2Mini(nn.Module):
             if blk.ve_gate is not None:
                 blk.ve_gate.weight.zero_()
                 blk.ve_gate.bias.fill_(-2.2)
+            if blk.lexmix_gate_1d is not None:
+                blk.lexmix_gate_1d.zero_()
+                blk.lexmix_bias_1d.fill_(blk.lexmix_gate_bias)
             if blk.attn_res_query is not None:
                 blk.attn_res_query.zero_()
             blk.mlp_res_query.zero_()
@@ -812,7 +860,6 @@ class Inkling2Mini(nn.Module):
             )
         else:
             bounds_slide = bounds_full = None
-        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_slide, bounds_full)
 
         act_dt = torch.bfloat16 if ids.is_cuda else torch.float32
         raw_emb = self.embed_tokens(ids)
@@ -832,6 +879,9 @@ class Inkling2Mini(nn.Module):
             )
             prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0)) if N > 1 else hidden_states.float()
             hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(act_dt)
+
+        x0 = hidden_states
+        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_slide, bounds_full, x0)
 
         ve_cache = None
         if self.ve_embeds is not None:
