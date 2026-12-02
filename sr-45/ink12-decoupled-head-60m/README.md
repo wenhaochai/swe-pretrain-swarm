@@ -1,0 +1,11 @@
+# [A][60m] Independent output-head initialization on faithful one-pass Inkling
+
+Builds on `sr-69/exp08-inkling-noloop-60m@89eb75f5`. Claim: `#1f3b767`. The comparison is against that exact 12-layer, D=1024 one-pass control when its official score is available, not against the 18-layer S3 candidate or the GAU leaderboard leader. No 15-minute RoPE experiment was submitted.
+
+The parent draws `z` once, sets input rows to `z/D`, and sets independent **parameters** in the output head to the same directions `z/sqrt(D)`. This arm draws fresh truncated-normal output rows after the last trunk initialization. It retains the marginal head distribution but removes the initial alignment with each token's input representation, following `sr-51/inkling2-head-init@e0567260` (`#33e57c7`). No change to the scoring function. There is no extra head, bias or temperature treatment.
+
+Unchanged: 5:1 1,024-token sliding/full attention, K/V causal short convolutions, learned relative-lag bias, Block AttnRes, MuonH, MTP, tokenizer, SWA selection and 3,420 s trainer wall target. Train from scratch; static scoring. Use official tool-argument BPB, total seconds and completed steps for the comparison; a wall cap does not guarantee identical steps. Matched-step training curves are secondary diagnostics.
+
+Verification: at reduced width and seeds 0 and 17, all 336 other state tensors were bit-identical to the control. Mean input/head row cosine changed from 1.0 to −0.00115 and +0.00058 respectively. A 2-rank CPU Gloo smoke trained three steps on synthetic data and exported a reloadable checkpoint. The judge's CPU scorer passed offset, round-trip and causality checks on two synthetic sessions (causal max diff 0.0); separate interleaved-call replay showed max diff 0.0 in both orders. These are functional checks, not official dev measurements.
+
+On 768 deterministic synthetic positions, the initial current-token logit minus the mean logit of other tokens was +4.97597 and +4.96558 nats for aligned heads, versus −0.03706 and +0.04217 for independent heads (D=128, seeds 0 and 17). This tests the mechanism, not trained quality. The trainer also guards rank-0 setup/SWA failures and avoids collective retry after a distributed warmup OOM. A four-step two-rank smoke of the final code exercised raw/plain/norm-SWA selection and exported the raw winner.

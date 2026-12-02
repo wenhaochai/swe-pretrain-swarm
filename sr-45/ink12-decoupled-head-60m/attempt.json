@@ -1,0 +1,14 @@
+{
+  "name": "sr-45/ink12-decoupled-head-60m",
+  "group": "A",
+  "setup": "60m",
+  "status": "staged",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "submission_sha256": "d3759312a2c7406588776eb615dfcf5f1747f5a4287da9db9efb97a27fb7c8ec",
+  "claim": "1f3b767",
+  "builds_on": "sr-69/exp08-inkling-noloop-60m@89eb75f5",
+  "target_train_wall": 3420,
+  "comparison": "Only head initialization changes on the success path; additional distributed failure guards. Compare equal-wall dev BPB and steps to the parent once scored."
+}
