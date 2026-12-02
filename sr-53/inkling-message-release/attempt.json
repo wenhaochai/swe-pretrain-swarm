@@ -1,0 +1,13 @@
+{
+  "branch": "sr-53/inkling-message-release",
+  "builds_on": "sr-53/inkling-score-docscan@d529bb88a",
+  "status": "cpu-preflight-not-submitted",
+  "seed": 5393,
+  "claim": "53b289c",
+  "previous_message_storage_at_boundaries_bytes": {"parent": [0, 98304, 98304], "candidate": [0, 0, 0]},
+  "cpu_token_bits_B_over_A": 1.009227269120835,
+  "cpu_token_bits_A2_over_A": 0.9651032064298916,
+  "matched_gradient_tensors": 337,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}

@@ -1105,9 +1105,11 @@ class Inkling2Mini(nn.Module):
                     new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, use_reentrant=False)
                 else:
                     new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta)
+                del msgs_i
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
+            del all_msgs
 
         # Post-loop layers (executed once)
         for blk in self.layers[loop_end:]:
