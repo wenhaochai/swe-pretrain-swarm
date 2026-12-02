@@ -140,12 +140,16 @@ class CopyTikTok:
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
+        ps = [None] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
-                char_len[idx] = len(b.decode("utf-8"))
+                s = b.decode("utf-8")
+                ps[idx] = s
+                char_len[idx] = len(s)
             except UnicodeDecodeError:
                 char_len[idx] = -1
         self.char_len = char_len
+        self.ps = ps
 
     def _split_system(self, text):
         bos = "<|begin_of_text|>"
@@ -172,6 +176,27 @@ class CopyTikTok:
         return [p + t for p, t in zip(pref, tails)]
 
     def decode(self, ids) -> str:
+        if type(ids) is list or type(ids) is tuple:
+            n = len(ids)
+            if n == 0:
+                return ""
+            if n == 1:
+                i0 = int(ids[0])
+                if 0 <= i0 < self.vocab_size:
+                    s0 = self.ps[i0]
+                    if s0 is not None:
+                        return s0
+                return self.pb[i0].decode("utf-8", errors="replace")
+            if n == 2:
+                i0 = int(ids[0])
+                i1 = int(ids[1])
+                if 0 <= i0 < self.vocab_size and 0 <= i1 < self.vocab_size:
+                    s0 = self.ps[i0]
+                    if s0 is not None:
+                        s1 = self.ps[i1]
+                        if s1 is not None:
+                            return s0 + s1
+                return (self.pb[i0] + self.pb[i1]).decode("utf-8", errors="replace")
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
