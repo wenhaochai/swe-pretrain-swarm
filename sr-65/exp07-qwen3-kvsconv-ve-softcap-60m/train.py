@@ -48,6 +48,10 @@ from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
 try:
+    import extra_stream as ES
+except ImportError:
+    ES = None
+try:
     import inkling_model as IM
 except ImportError:
     IM = None
@@ -205,6 +209,11 @@ def parse():
     ap.add_argument("--emb_dropout", type=float, default=0.05)
     ap.add_argument("--neftune_eta", type=float, default=0.06)
     ap.add_argument("--drop_anneal_start", type=float, default=0.65)
+    ap.add_argument("--extra_mix", type=float, default=0.35)
+    ap.add_argument("--extra_subsets", type=str, default="b4,a,b1,b3")
+    ap.add_argument("--extra_resolved_only", type=int, default=1)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.50)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
     ap.add_argument("--stage3_b_mult", type=int, default=1)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--use_swa", type=int, default=1)
@@ -1888,6 +1897,8 @@ class StageLoader:
         start_ep: int = 0,
         start_frac: float = 0.0,
         autostart: bool = True,
+        extra_stream=None,
+        extra_prob_ref=None,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -1901,6 +1912,9 @@ class StageLoader:
         self.work_match_block = int(work_match_block)
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
+        self.extra_stream = extra_stream
+        self.extra_prob_ref = extra_prob_ref
+        self._extra_rng = np.random.RandomState((int(data_seed) + 7919 * (int(rank) + 1)) & 0x7FFFFFFF)
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -2005,6 +2019,7 @@ class StageLoader:
     def _run(self):
         ep = self._cur_ep
         pos = self.ep_step
+        sub = 0
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -2022,13 +2037,23 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
+                p_ex = float(self.extra_prob_ref[0]) if (self.extra_stream is not None and self.extra_prob_ref is not None) else 0.0
                 for j in range(self.bl):
-                    b_idx = int(self._perm[base + j])
+                    if p_ex > 0.0 and self._extra_rng.random() < p_ex:
+                        ex = self.extra_stream.try_pop(T)
+                        if ex is not None:
+                            ids_2d[j], cats_2d[j], elig_2d[j] = ex
+                            continue
+                    if pos >= self.n_ep_steps:
+                        ep += 1
+                        pos = 0
+                        sub = 0
+                        self._load_epoch(ep)
+                    b_idx = int(self._perm[pos * self.B + self.lo + sub])
+                    sub += 1
+                    if sub >= self.bl:
+                        sub = 0
+                        pos += 1
                     ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                         self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
                     )
@@ -2056,7 +2081,6 @@ class StageLoader:
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -3653,6 +3677,8 @@ def _train_one_member(
     n_tot_wins = shared["n_tot_wins"]
 
     loader = None
+    extra_stream = None
+    extra_prob_ref = [0.0]
     try:
         torch.manual_seed(margs.seed)
         resampler = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=margs.seed + 777)
@@ -4243,6 +4269,31 @@ def _train_one_member(
             return loss_main, st
 
         # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes (weights undone after)
+        # Overlap background `/data/train/extra/` streaming producer spawn with warmup (0.00s setup overhead!)
+        extra_mix_cfg = float(getattr(margs, "extra_mix", 0.0))
+        if extra_mix_cfg > 0.0 and ES is not None:
+            ex_dir = os.path.join(margs.data, "train", "extra")
+            if not os.path.isdir(ex_dir):
+                ex_dir = os.path.join(margs.data, "extra")
+            ex_subs = tuple(s.strip() for s in str(getattr(margs, "extra_subsets", "b4,a,b1,b3")).split(",") if s.strip())
+            extra_stream = ES.ExtraStreamProducer(
+                ctok,
+                extra_dir=ex_dir,
+                subsets=ex_subs,
+                rank=rank,
+                world=world,
+                chunk_T=T_final,
+                resolved_only=bool(getattr(margs, "extra_resolved_only", 1)),
+            )
+            extra_prob_ref[0] = extra_mix_cfg if extra_stream.active else 0.0
+            if rank == 0:
+                print(
+                    f"[{member_name}] extra_stream active={extra_stream.active} dir={ex_dir} "
+                    f"subsets={ex_subs} res_only={bool(getattr(margs, 'extra_resolved_only', 1))} "
+                    f"p={extra_mix_cfg:.2f} anneal=[{getattr(margs, 'extra_anneal_start', 0.50):.2f}->{getattr(margs, 'extra_anneal_end', 0.78):.2f}]",
+                    flush=True,
+                )
+
         init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         for s_i, (T_s, B_s, _) in enumerate(stages):
@@ -4277,6 +4328,7 @@ def _train_one_member(
             toks, cats_mmap, cur_T, cur_B, rank, world, margs.seed + 1000,
             ctok.bos_id, ctok.eos_id, margs.work_match_block, epoch_cache, pack_fn,
             start_ep=0, start_frac=0.0,
+            extra_stream=extra_stream, extra_prob_ref=extra_prob_ref,
         )
         first_batch = loader.next(device)
 
@@ -4361,6 +4413,19 @@ def _train_one_member(
             ratio = lr_cur / max(1e-12, peak_lr)
             adam_lr_cur = peak_adam_lr * ratio
 
+            # Two-Phase Pretrain -> In-Domain Anneal curriculum for `/data/train/extra/`
+            if extra_stream is not None and extra_mix_cfg > 0.0:
+                ex_s = float(getattr(margs, "extra_anneal_start", 0.50))
+                ex_e = float(getattr(margs, "extra_anneal_end", 0.78))
+                if t_frac_sched <= ex_s:
+                    extra_prob_ref[0] = extra_mix_cfg
+                elif t_frac_sched < ex_e:
+                    extra_prob_ref[0] = extra_mix_cfg * ((ex_e - t_frac_sched) / max(1e-6, ex_e - ex_s))
+                else:
+                    extra_prob_ref[0] = 0.0
+                    if extra_stream.active:
+                        extra_stream.stop()
+
             prof_tag = f"stage=S{cur_stage_idx+1} T={cur_T} B={cur_B}" if stage_steps == 25 else None
             loss, st = run_step(
                 batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
@@ -4444,12 +4509,13 @@ def _train_one_member(
                 stg_dt = max(1e-6, tot_r0 - stage_start_s)
                 stg_step_s = stg_dt / max(1, stage_steps)
                 stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
+                ex_str = f" ex=({extra_prob_ref[0]:.2f},{extra_stream.popped_seqs})" if extra_stream is not None else ""
                 print(
                     f"[{member_name}] step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}x{cur_B}) "
                     f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
                     f"loss={float(loss.item()):.4f} args_nll={args_nll:.4f} "
                     f"lr={lr_cur:.5f} bm={cur_batch_mult:.1f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} "
-                    f"swa={swa_updates} gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f})",
+                    f"swa={swa_updates}{ex_str} gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f})",
                     flush=True,
                 )
 
@@ -4501,6 +4567,7 @@ def _train_one_member(
                         toks, cats_mmap, cur_T, cur_B, rank, world, margs.seed + 1000,
                         ctok.bos_id, ctok.eos_id, margs.work_match_block, epoch_cache, pack_fn,
                         start_ep=ep_next, start_frac=frac_next,
+                        extra_stream=extra_stream, extra_prob_ref=extra_prob_ref,
                     )
                     if rank == 0:
                         print(
@@ -4511,6 +4578,9 @@ def _train_one_member(
 
         loader.stop()
         loader = None
+        if extra_stream is not None:
+            extra_stream.stop()
+            extra_stream = None
         if device.type == "cuda":
             torch.cuda.synchronize()
         t_train_done = max(0.0, float(clock.total()) - mem_clock_start) if rank == 0 else elapsed_s
@@ -4672,6 +4742,8 @@ def _train_one_member(
     finally:
         if loader is not None:
             loader.stop()
+        if extra_stream is not None:
+            extra_stream.stop()
 
 
 def _run_main():

@@ -5,10 +5,23 @@
   "track": "60m",
   "status": "staged_waiting_job2",
   "budget_seconds": 3600,
-  "submission_sha256": "295220ab7feaff5d27c6b2796ec01715271d9a70e5c54745a99187609c3b1bd7",
+  "submission_sha256": "489fc245811e6e02eb5e88a21e1b5250ac5008e7c06a3c557534fa4029e94385",
   "builds_on": "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
   "architecture": "Qwen3-KVsconv-VE-Softcap + NEFTune (20L x 1024D, I=3072, H=16, KV=4, hd=64, 3:1 SWA-2048:Full-32K, 5 VE, pure-static)",
   "params_total": 350353408,
   "params_non_embed": 241301504,
-  "target_train_wall": 3460.0
+  "target_train_wall": 3460.0,
+  "extra_stream": {
+    "subsets": [
+      "b4",
+      "a",
+      "b1",
+      "b3"
+    ],
+    "resolved_only": true,
+    "p_extra": 0.35,
+    "anneal_start": 0.5,
+    "anneal_end": 0.78,
+    "throughput_tok_s_per_rank": 2400000
+  }
 }
