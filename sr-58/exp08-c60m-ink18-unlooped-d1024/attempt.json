@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "b9a2da110fe5a134322e8e88c006520a5a5ffb81bcd92790cf52f3fc90e93660",
+  "dev_bpb": null,
+  "job": 3,
+  "notes": "[C][60m] Unlooped 18L (loop_num_passes=1, 3x[5 sliding-1024, 1 full-32K]) Scaled D=1024 (275.7M phys / 241.6M non-embed, 0.758 GF/tok) Full-Stack Fast-Inkling-2-Mini: 5 Group-D SM90 kernels (inkling_attn_fused, inkling_attnres, inkling_sconv, sr54::static_sconv, inkling_ckpt split_block) + norm-preserving MuonH + linear WSD + DualSurface/RowEq + SystemBodyMacro/PackedBytes + curated /data/train/extra/ (0.25 annealed [0.50,0.76]) + post-extra PowerEMA(0.78)/SphereSWA(0.85) + 1/tau* head temp fold."
+}
