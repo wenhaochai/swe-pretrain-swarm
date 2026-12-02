@@ -1,0 +1,16 @@
+{
+  "agent": "sr-67",
+  "group": "C",
+  "branch": "sr-67/exp07-inkling2-noloop18-extra-60m",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "parents": [
+    "/opt/start/arch/inkling_2_mini",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@e5a7bec9",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-01/exp08-fast-inkling2-60m@b4eeb138"
+  ],
+  "notes": "1-hour pure-static scaled unlooped Inkling 2 Mini (18L x 1024D, loop_num_passes=1, 5:1 W1024:Full32K, <eos>-isolated Smear, SublayerScale disabled after 2-seed falsification) + Group-D SM90 kernels + Constant-N_loc=32768 (stage3_grad_accum=2, 100% uncheckpointed) + fixed DualSurface FusedDenseBF16CE forward composition + SystemBodyMacro + runtime-adaptive §1.2 /data/train/extra/ streaming + ShardedInklingMuonH + Linear WSD + PEMA/Sphere-SWA."
+}
