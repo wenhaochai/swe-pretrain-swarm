@@ -11,7 +11,7 @@ from extra_replication import M,T,rows,Tokenizer,score,decode_offsets
 
 
 def main(out):
-    n=64; seed=4; updates=512; torch.set_num_threads(1); torch.manual_seed(seed)
+    extended=sys.argv[3:]==['--extend-budget']; n=64; seed=4; updates=579 if extended else 512; torch.set_num_threads(1); torch.manual_seed(seed)
     ds=Path('/data/train'); src=T.load_tokens(ds); bounds=np.load(ds/'offsets.npy')
     model=M.Qwen3(dict(M.CONFIG,hidden=32,inter=64,layers=2,heads=4,kv_heads=4,head_dim=8)); model.init_weights(seed)
     cap_fit='--cap-fit' in sys.argv[3:]; assert cap_fit==hasattr(M,'softcap_unit') and T.M is M
@@ -61,7 +61,7 @@ def main(out):
     opt=T.MuonH(model); gw=torch.empty_like(head); w=torch.ones(n); w[-1]=0; checkpoints={0:evaluate()}
     for step,x in enumerate(fit):
         model.zero_grad(set_to_none=True); cu,mx=M.doc_boundaries(x[None]); h=model.hidden(x,co,si,cu,mx); loss=T.ChunkedCE.apply(h,head,x.roll(-1),w,16,gw); assert loss.isfinite(); loss.backward(); head.grad=gw; f=T.lr_factor(step,updates); opt.step(.01*f,.004*f)
-        if step+1 in (128,updates): checkpoints[step+1]=evaluate()
+        if step+1 in (128,512,updates): checkpoints[step+1]=evaluate()
         if swa and step+1 in take:
             members[step+1]=(checkpoints[step+1] if step+1 in checkpoints else evaluate())['raw']
             for name,tensor in model.state_dict().items():
@@ -100,6 +100,9 @@ def main(out):
         bits=by_history[n]; report={k:report[k] for k in ('seed','context','updates','panel_digest','fit_digest')}; report.update(arm=arm,whole_digest=sha.hexdigest(),bits=bits,bytes=lengths,tokens=tokens,pooled=sum(bits)/sum(lengths))
         if history:
             ref=json.loads((Path(__file__).parent/'whole_plain.json').read_text()); assert report==ref; report.update(history_bits=by_history)
+    if extended:
+        ref=json.loads((Path(__file__).parent/'slope_confirmation.json').read_text()); prefix=digest(fit[:512]); assert prefix==ref['fit_digest'] and report['panel_digest']==ref['panel_digest'] and checkpoints[0]==ref['checkpoints']['0']
+        baseline=ref['checkpoints']['512']['raw']; raw={s:v['raw'] for s,v in checkpoints.items()}; d=np.subtract(raw[updates],baseline); interval=np.quantile(np.random.default_rng(914).choice(d,(10000,len(d))).mean(1),[.025,.975]); report={k:report[k] for k in ('seed','context','updates','targets_per_repo','panel_digest','fit_digest')}; report.update(prefix_digest=prefix,baseline=baseline,raw=raw,delta=float(d.mean()),wins=int((d<0).sum()),interval=interval.tolist(),gate=bool(interval[1]<0))
     with out.open('x') as fp: json.dump(report,fp,indent=2); fp.write('\n')
     print('endpoint',report['pooled'] if whole else (report['delta'],report['wins'],report['interval'],report['gate']),flush=True)
 
