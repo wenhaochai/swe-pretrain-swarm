@@ -1,0 +1,16 @@
+{
+  "numpy": "2.5.5",
+  "batches": 32,
+  "tokens_per_batch": 524288,
+  "rows_range": [
+    13927,
+    16947
+  ],
+  "median_ms_unique_hist": [
+    81.7554895,
+    2.1302595
+  ],
+  "median_paired_hist_over_unique": 0.028619780730144543,
+  "hist_faster_batches": 29,
+  "all_ids_equal": true
+}
