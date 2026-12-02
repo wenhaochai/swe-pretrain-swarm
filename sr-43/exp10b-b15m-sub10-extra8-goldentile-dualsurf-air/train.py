@@ -803,35 +803,42 @@ def retokenize_corpus_parallel(
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
 
     if rank == 0:
-        if 0 < args.max_steps <= 16 and args.seq_len < 8192:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
-            cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
+        try:
+            if 0 < args.max_steps <= 16 and args.seq_len < 8192:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
             else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
-        total_src_toks = int(np.sum(src_offs[:, 1] - src_offs[:, 0])) if n_total else 0
-        est_u16_bytes = int(total_src_toks * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-        meta = [tmp_dir, int(n_use), float(cal_mb_s)]
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
+                if est_wall_s <= args.retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
+            total_src_toks = int(np.sum(src_offs[:, 1] - src_offs[:, 0])) if n_total else 0
+            est_u16_bytes = int(total_src_toks * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+            meta = ["ok", tmp_dir, int(n_use), float(cal_mb_s)]
+        except BaseException as exc_rt:
+            import traceback as _tb_rt
+            _tb_rt.print_exc()
+            meta = [f"failed:{exc_rt!r}", None, 0, 0.0]
     else:
-        meta = [None, 0, 0.0]
+        meta = ["ok", None, 0, 0.0]
 
     if use_ddp:
         dist.broadcast_object_list(meta, src=0)
-    tmp_dir, n_use, cal_mb_s = meta[0], int(meta[1]), float(meta[2])
+    if meta[0] != "ok":
+        raise RuntimeError(f"Rank-0 retokenize calibration failed: {meta[0]}")
+    tmp_dir, n_use, cal_mb_s = meta[1], int(meta[2]), float(meta[3])
 
     doc_indices = (
         np.linspace(0, n_total - 1, n_use, dtype=np.int64)
@@ -2536,23 +2543,33 @@ def _run_main():
 
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`, `4200 x 4K` + `10% <tool_call>`) strictly on `--data/train`
         t_tok0 = time.perf_counter()
+        tok_status = "ok"
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            tok_out_tmp = os.path.join(args.out, "custom_tok.json")
-            ctok = fit_copy_tokenizer(
-                src_toks, src_offs, src_dec,
-                target_vocab=args.target_vocab,
-                fit_docs=args.tok_fit_docs,
-                seed=args.seed,
-                exclude_src_set=pre_hold_src,
-                slice_toks=args.tok_fit_slice_toks,
-                max_mb=args.tok_fit_max_mb,
-                tc_frac=args.tok_fit_tc_frac,
-                sys_macro_k=args.sys_macro_k,
-            )
-            ctok.save(tok_out_tmp)
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                tok_out_tmp = os.path.join(args.out, "custom_tok.json")
+                ctok = fit_copy_tokenizer(
+                    src_toks, src_offs, src_dec,
+                    target_vocab=args.target_vocab,
+                    fit_docs=args.tok_fit_docs,
+                    seed=args.seed,
+                    exclude_src_set=pre_hold_src,
+                    slice_toks=args.tok_fit_slice_toks,
+                    max_mb=args.tok_fit_max_mb,
+                    tc_frac=args.tok_fit_tc_frac,
+                    sys_macro_k=args.sys_macro_k,
+                )
+                ctok.save(tok_out_tmp)
+            except BaseException as exc_tk:
+                import traceback as _tb_tk
+                _tb_tk.print_exc()
+                tok_status = f"failed:{exc_tk!r}"
         if use_ddp:
-            dist.barrier()
+            tk_box = [tok_status]
+            dist.broadcast_object_list(tk_box, src=0)
+            tok_status = tk_box[0]
+        if tok_status != "ok":
+            raise RuntimeError(f"Rank-0 tokenizer fit failed: {tok_status}")
         if rank != 0:
             ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0
