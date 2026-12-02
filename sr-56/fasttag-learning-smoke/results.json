@@ -1,0 +1,52 @@
+{
+  "fit_source_tokens": 540672,
+  "probe_turns": 16,
+  "rows": [
+    {
+      "seed": 56,
+      "scores": [
+        {
+          "tokens": 1370,
+          "scored_tokens": 1354,
+          "bytes_args": 1765,
+          "bits_args": 7771.8476305007935,
+          "bpb_args": 4.4033131050996
+        },
+        {
+          "tokens": 1370,
+          "scored_tokens": 1354,
+          "bytes_args": 1765,
+          "bits_args": 7291.718211650848,
+          "bpb_args": 4.131285105751189
+        }
+      ],
+      "delta": -0.2720279993484107,
+      "exposure": 3584,
+      "steps": 6,
+      "trainer_process_s": 117.0516270090011
+    },
+    {
+      "seed": 57,
+      "scores": [
+        {
+          "tokens": 1306,
+          "scored_tokens": 1290,
+          "bytes_args": 1765,
+          "bits_args": 7512.997247695923,
+          "bpb_args": 4.256655664416954
+        },
+        {
+          "tokens": 1306,
+          "scored_tokens": 1290,
+          "bytes_args": 1765,
+          "bits_args": 7155.50914144516,
+          "bpb_args": 4.054112828014255
+        }
+      ],
+      "delta": -0.20254283640269843,
+      "exposure": 3584,
+      "steps": 6,
+      "trainer_process_s": 183.46908137700666
+    }
+  ]
+}
