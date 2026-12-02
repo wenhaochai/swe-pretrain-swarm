@@ -1,0 +1,103 @@
+{
+  "torch": "2.10.0+cu128",
+  "cu": [
+    0,
+    20,
+    45,
+    64
+  ],
+  "checks": {
+    "eager": {
+      "live_params": 404,
+      "logits_max_abs": 0.0,
+      "params_max_abs": 0.0,
+      "boundary_max_abs": 0.0
+    },
+    "recompute": {
+      "live_params": 404,
+      "logits_max_abs": 0.0,
+      "params_max_abs": 5.662441253662109e-07,
+      "boundary_max_abs": 1.1350493878126144e-08
+    },
+    "checkpoint": {
+      "live_params": 404,
+      "logits_max_abs": 0.0,
+      "params_max_abs": 5.662441253662109e-07,
+      "boundary_max_abs": 1.1350493878126144e-08
+    },
+    "key_replay": {
+      "live_params": 404,
+      "logits_max_abs": 0.0,
+      "params_max_abs": 5.364418029785156e-07,
+      "boundary_max_abs": 1.30385160446167e-08
+    }
+  },
+  "saved": {
+    "eager": {
+      "pack_calls": 3733,
+      "nonempty_storages": 2427,
+      "bytes": {
+        "input": 1280,
+        "other": 18690608,
+        "parameter": 1816028,
+        "stream_shaped": 2310144
+      },
+      "total": 22818060
+    },
+    "recompute": {
+      "pack_calls": 2197,
+      "nonempty_storages": 1420,
+      "bytes": {
+        "input": 1280,
+        "other": 12378544,
+        "parameter": 1816028,
+        "stream_shaped": 2310144
+      },
+      "total": 16505996
+    },
+    "checkpoint": {
+      "pack_calls": 81,
+      "nonempty_storages": 33,
+      "bytes": {
+        "input": 1296,
+        "other": 118000,
+        "parameter": 53952,
+        "stream_shaped": 393216
+      },
+      "total": 566464
+    },
+    "key_replay": {
+      "pack_calls": 67,
+      "nonempty_storages": 28,
+      "bytes": {
+        "input": 1296,
+        "other": 116976,
+        "parameter": 53952,
+        "stream_shaped": 196608
+      },
+      "total": 368832
+    }
+  },
+  "median_ms": {
+    "eager": {
+      "forward": 200.53517,
+      "backward": 297.942957,
+      "total": 501.083081
+    },
+    "recompute": {
+      "forward": 190.743395,
+      "backward": 293.297521,
+      "total": 408.147338
+    },
+    "checkpoint": {
+      "forward": 288.195362,
+      "backward": 592.454249,
+      "total": 810.946794
+    },
+    "key_replay": {
+      "forward": 287.860448,
+      "backward": 592.678991,
+      "total": 800.625093
+    }
+  }
+}
