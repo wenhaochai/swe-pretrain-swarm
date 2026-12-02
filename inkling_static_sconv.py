@@ -230,7 +230,14 @@ def _safe_mask_ptr(m: torch.Tensor, fallback: torch.Tensor) -> tuple[torch.Tenso
     return m, m.stride(0)
 
 
-def _cpu_fwd_same(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor) -> torch.Tensor:
+def _cpu_fwd_same(
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: float = _INV_SQRT5,
+) -> torch.Tensor:
     N, _ = x.shape
     xf = x.float()
     wf = w3.squeeze(1).float()
@@ -241,17 +248,19 @@ def _cpu_fwd_same(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2:
         y[2:] = y[2:] + (xf[:-2] * same2) * wf[2]
     if N > 3:
         y[3:] = y[3:] + (xf[:-3] * same3) * wf[3]
-    return ((y + xf) * _INV_SQRT5).to(x.dtype)
+    out = (y + xf) if scale == 1.0 else ((y + xf) * scale)
+    return out.to(x.dtype)
 
 
 def _cpu_bwd_same(
     gy: torch.Tensor, x: torch.Tensor, w3: torch.Tensor,
     same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor,
+    scale: float = _INV_SQRT5,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     N, C = x.shape
     xf = x.float()
     wf = w3.squeeze(1).float()
-    g = gy.float() * _INV_SQRT5
+    g = gy.float() if scale == 1.0 else (gy.float() * scale)
     dx = g + g * wf[0]
     dw = torch.empty((4, C), dtype=torch.float32, device=x.device)
     dw[0] = (g * xf).sum(dim=0)
@@ -448,9 +457,98 @@ def static_sconv(
     return static_sconv_fwd_op(x, w3, same1, same2, same3)
 
 
+@torch.library.custom_op("sr54::canon_sconv_ds", mutates_args=())
+def canon_sconv_ds_fwd_op(x: torch.Tensor, w3: torch.Tensor, doc_start: torch.Tensor) -> torch.Tensor:
+    """Unit-gain (`scale = 1.0`) `<eos>`-isolated 4-tap Canon residual conv `y = x + conv4(x)`."""
+    N, C = x.shape
+    if N == 0 or C == 0:
+        return x.clone()
+    ds = doc_start.contiguous() if doc_start.dtype == torch.int32 else doc_start.to(torch.int32).contiguous()
+    if not _use_triton(x):
+        idx = torch.arange(N, device=x.device, dtype=torch.int32)
+        s1 = (idx[:-1] >= ds[1:]).float().unsqueeze(-1) if N > 1 else x.new_zeros((0, 1), dtype=torch.float32)
+        s2 = (idx[:-2] >= ds[2:]).float().unsqueeze(-1) if N > 2 else x.new_zeros((0, 1), dtype=torch.float32)
+        s3 = (idx[:-3] >= ds[3:]).float().unsqueeze(-1) if N > 3 else x.new_zeros((0, 1), dtype=torch.float32)
+        return _cpu_fwd_same(x, w3, s1, s2, s3, scale=1.0)
+    x2 = _prep_2d(x)
+    w_c = w3.reshape(4, C).contiguous()
+    out = torch.empty_like(x2)
+    bn, bc, nw, ns = FWD_CFG
+    grid = (triton.cdiv(N, bn), triton.cdiv(C, bc))
+    _static_sconv_fwd_kernel[grid](
+        x2, w_c, x2, x2, x2, ds, out,
+        x2.stride(0), 0, 0, 0, out.stride(0),
+        N, C, 1.0,
+        USE_DOC_START=True, BLOCK_N=bn, BLOCK_C=bc, num_warps=nw, num_stages=ns,
+    )
+    return out
+
+
+@canon_sconv_ds_fwd_op.register_fake
+def _(x, w3, doc_start):
+    return torch.empty_like(x)
+
+
+@torch.library.custom_op("sr54::canon_sconv_ds_bwd", mutates_args=())
+def canon_sconv_ds_bwd_op(
+    gy: torch.Tensor, x: torch.Tensor, w3: torch.Tensor, doc_start: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    N, C = x.shape
+    if N == 0 or C == 0:
+        return torch.zeros_like(x), torch.zeros_like(w3).contiguous()
+    ds = doc_start.contiguous() if doc_start.dtype == torch.int32 else doc_start.to(torch.int32).contiguous()
+    if not _use_triton(x):
+        idx = torch.arange(N, device=x.device, dtype=torch.int32)
+        s1 = (idx[:-1] >= ds[1:]).float().unsqueeze(-1) if N > 1 else x.new_zeros((0, 1), dtype=torch.float32)
+        s2 = (idx[:-2] >= ds[2:]).float().unsqueeze(-1) if N > 2 else x.new_zeros((0, 1), dtype=torch.float32)
+        s3 = (idx[:-3] >= ds[3:]).float().unsqueeze(-1) if N > 3 else x.new_zeros((0, 1), dtype=torch.float32)
+        return _cpu_bwd_same(gy, x, w3, s1, s2, s3, scale=1.0)
+    x2 = _prep_2d(x)
+    g2 = _prep_2d(gy)
+    w_c = w3.reshape(4, C).contiguous()
+    dx = torch.empty((N, C), dtype=x.dtype, device=x.device)
+    bn, bc, nw, ns = BWD_CFG
+    tiles_eff = 2 if (not x.is_cuda) else BWD_TILES
+    grid_n = triton.cdiv(N, bn * tiles_eff)
+    dw_part = torch.empty((grid_n, 4, C), dtype=torch.float32, device=x.device)
+    _static_sconv_bwd_kernel[(grid_n, triton.cdiv(C, bc))](
+        g2, x2, w_c, x2, x2, x2, ds,
+        dx, dw_part,
+        g2.stride(0), x2.stride(0), 0, 0, 0, dx.stride(0),
+        N, C, 1.0,
+        USE_DOC_START=True, BLOCK_N=bn, BLOCK_C=bc, TILES=tiles_eff, num_warps=nw, num_stages=ns,
+    )
+    dw = dw_part.sum(dim=0).reshape(w3.shape).to(w3.dtype).contiguous()
+    return dx, dw
+
+
+@canon_sconv_ds_bwd_op.register_fake
+def _(gy, x, w3, doc_start):
+    return torch.empty_like(x), torch.empty_like(w3).contiguous()
+
+
+def _setup_canon_ds(ctx, inputs, output):
+    x, w3, doc_start = inputs
+    ctx.save_for_backward(x, w3, doc_start)
+
+
+def _backward_canon_ds(ctx, gy):
+    x, w3, doc_start = ctx.saved_tensors
+    dx, dw = canon_sconv_ds_bwd_op(gy, x, w3, doc_start)
+    return dx, dw, None
+
+
+canon_sconv_ds_fwd_op.register_autograd(_backward_canon_ds, setup_context=_setup_canon_ds)
+
+
 def static_sconv_triton(x: torch.Tensor, w3: torch.Tensor, doc_start: torch.Tensor) -> torch.Tensor:
     """Direct `doc_start: int32[N]` causal 4-tap short conv (no `same1..3` buffers required)."""
     return static_sconv_ds_fwd_op(x, w3, doc_start)
+
+
+def canon_sconv_triton(x: torch.Tensor, w3: torch.Tensor, doc_start: torch.Tensor) -> torch.Tensor:
+    """Unit-gain (`scale = 1.0`) `doc_start`-isolated 4-tap Canon residual conv `y = x + conv4(x)`."""
+    return canon_sconv_ds_fwd_op(x, w3, doc_start)
 
 
 def static_sconv_ref(

@@ -1,8 +1,8 @@
 {
  "agent": "sr-32",
  "branch": "sr-32/exp06b-b15m-sub10-dsir-uniform",
- "commit": "e335b5b6307805857fad5d9c087b855cf8f8ff09",
- "commit_ref": "sr-32/exp06b-b15m-sub10-dsir-uniform@e335b5b6",
+ "commit": "1826eebc7379a32e615a3012919099ee259be227",
+ "commit_ref": "sr-32/exp06b-b15m-sub10-dsir-uniform@1826eebc",
  "files": [
   {
    "bytes": 117135,
@@ -27,7 +27,7 @@
  "id": "nanotb/347",
  "kind": "auto_train",
  "n": 347,
- "note": "train job4 of run 20261201-031940-2a1d2fbb (sr-32/exp06b-b15m-sub10-dsir-uniform@e335b5b6)",
+ "note": "train job4 of run 20261201-031940-2a1d2fbb (sr-32/exp06b-b15m-sub10-dsir-uniform@1826eebc)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,

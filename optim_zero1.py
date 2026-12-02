@@ -1051,12 +1051,28 @@ class ShardedInklingMuonH:
         self._sched_cpu = torch.zeros(8, dtype=torch.float32, pin_memory=pin_sched)
         self._sched_gpu = torch.zeros(8, dtype=torch.float32, device=dev)
 
-        # Vocabulary embeddings (`embed.weight` + 5 untied `ve_embeds`) under AdamW + AdamC (`wd_mult`),
-        # and all non-2D trunk params + 2D `ve_gates` under Adam (`base_wd = 0.0`).
+        # Vocabulary & Hydra n-gram tables (`embed.weight` + optional `ve_embeds` + optional `hydra.table`)
+        # under AdamW + AdamC (`wd_mult`), and all non-2D trunk params + 2D `ve_gates` + `hydra.proj`
+        # under Adam (`base_wd = 0.0`), preserving 100% zero-padding `mod 8 == 0` Muon buckets.
         ve_embeds_list = [e.weight for e in getattr(model, "ve_embeds", ())]
         ve_gates_list = list(getattr(model, "ve_gates", ()))
-        self.emb_params = [model.embed.weight] + ve_embeds_list
-        self.non_2d = [p for p in model.parameters() if p.ndim != 2] + ve_gates_list
+        hydra_mod = getattr(model, "hydra", None)
+        hydra_emb_list = [hydra_mod.table.weight] if hydra_mod is not None else []
+        hydra_proj_list = [hydra_mod.proj.weight] if hydra_mod is not None else []
+        self.emb_params = [model.embed.weight] + ve_embeds_list + hydra_emb_list
+        self.non_2d = [p for p in model.parameters() if p.ndim != 2] + ve_gates_list + hydra_proj_list
+
+        # Guard: ensure every trainable model parameter belongs to exactly one optimizer partition
+        _covered = (
+            [id(p) for p in self.muon_params]
+            + [id(self.head)]
+            + [id(p) for p in self.emb_params]
+            + [id(p) for p in self.non_2d]
+        )
+        _all_ids = [id(p) for p in model.parameters()]
+        assert len(_covered) == len(set(_covered)) == len(_all_ids), (
+            f"Optimizer partition mismatch: covered={len(_covered)}, unique={len(set(_covered))}, total={len(_all_ids)}"
+        )
 
         if self.emb_wd > 0.0:
             self._adam_groups_spec = [

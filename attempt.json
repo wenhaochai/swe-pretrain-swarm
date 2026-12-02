@@ -1,15 +1,15 @@
 {
-  "submission_sha256": "a23fc4de3a0e7306d9b42b4c9ef021a345ea01cd2dff9b6cb38e15e5f53157be",
-  "job_id": 3,
+  "submission_sha256": "bef7638bdbf7025015cc28ba94ca2068eaacdd583e34da0558bad68dc8261c80",
+  "job_id": null,
   "budget_seconds": 3600,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "submitted_60m_job3",
+  "status": "staged_verified_60m_awaiting_job3_slot",
   "builds_on": [
-    "sr-52/inkling2-unloop24-60m@71b4122f",
-    "sr-60/exp11b-inkling2-noloop18-flagship-60m@f288f594",
+    "sr-57/exp09-inkling2-unloop24-supermerge-60m@2890bec1",
     "sr-53/static-dualsurf-head-marginal@7fc43c33",
-    "sr-57/exp08-k3-1353m-hybrid-attnres-bimorph-extra-wsd-6h@1fa631a5"
+    "sr-54/d-inkling-sublayers@2cc1b429",
+    "sr-56/d-inkling-attnres-v2"
   ],
-  "notes": "Group C [C][60m] exp09 Unlooped 24L D=1024 Inkling 2 Mini Supermerge (job=3, 100% pure-trunk, 0 scanner/pointer/TTA/hardcoded-subset strings, budget.json omitted for normal priority): layers=24, hidden=1024, inter=2560, H=16/KV=4/hd=64, block=6 (5:1 SWA-1024:Full-32K at block exits L5/L11/L17/L23, NB<=4), loop_num_passes=1 (0 dead MessageGate params), 353.63M total / 286.53M non-emb with 4 exact mod-8==0 Muon buckets ((1024,1024):72, (256,1024):80, (16,1024):56, (1024,2560):72). Integrates: (1) full 5-kernel Group D SM90 stack (inkling_split_band_attn, inkling_static_sconv, inkling_dyn_sconv, inkling_attnres, inkling_ckpt with >68GiB/OOM split_block warmup guard), (2) Group A verified Inkling fixes: SublayerScale(2.0, 0.5), pre-v_sconv complementary BoundaryLexMixV on 8 layers (2,5,8,11,14,17,20,23), <eos>-isolated entry Smear, indep_head=True, emb_sqrtD=False, (3) zero-spill SM90a fused asym23 + runtime train-only marginal_bias ChunkedCE (#pragma unroll 4 -> 0 bytes stack/spill at 80 regs on sm_90a) + logit_scale=1/tau* calibration, (4) \u00a71.2 runtime multi-system-body CopyTikTok (V=32768, up to 8 system_bodies across /data/train and <train_dir>/extra/*/sessions.jsonl.gz stripped before BPE), DualSurface compile-away embeddings, ExtraRoleGate + 2-stage extra/ curriculum, and post-extra online Sphere-SWA + Sphere-PEMA selection."
+  "notes": "Group C [C][60m] exp10: Empirical 2-Seed Paired Gating of NextTransformer (Q-Canon / Canon-D / Canonical-Surface Hydra) + ArgsOnly-LSE0 Readout + Empty-Args Demotion + Single-Pass BlockAttnRes-v2 + Forward-Only Packed MLP on Unlooped 24L D=1024 Inkling 2 Mini (353.73M total / 286.62M non-emb, 4 exact mod-8==0 Muon buckets, 0 dead MessageGate params, 0 banned/dev-leak hits, budget.json omitted). Every retained change won 2/2 paired seeds on strictly unseen /data/train repos (11,070 tool-args bytes, 0 /data/dev reads): (1) KEPT SublayerScale(2.0, 0.5) (--inkling_subscale 1: falsified disabling it, which hurt +0.04869 BPB 2/2 on A0->A1 and +0.04275 BPB 2/2 on B0->A2 under ShardedInklingMuonH+asym23+indep_head+DualSurface), (2) ENABLED --head_marginal args_only --head_marginal_center lse0 --head_marginal_mass 8.0 + --demote_empty_args 1 (-0.08027 BPB 2/2 vs exp09 A0, -0.02864 lower mem_gap), (3) ENABLED unit-gain <eos>-isolated Q-Canon (--inkling_q_canon 1 via 0-spill SM90 canon_sconv_triton, +98,304 params, -0.00173 BPB 2/2 on top of B0 -> -0.08200 BPB total vs exp09, -0.02791 lower mem_gap), (4) DISABLED Canon-D (--inkling_canon_d 0: +0.00305 BPB worse vs Q-Canon alone, 0/2 seeds) and Hydra (--inkling_hydra 0: +0.01439 memorization full / 1/2 noisy compact / +0.04235 zero-init proj), keeping both clean CLI flags for reproducibility, (5) ENABLED single-pass inkling_attnres_v2 + forward-only packed [wg; wu] _GateUp (--inkling_pack_mlp 1, bitwise 0.0 parity, -24 fwd GEMMs/step). Verified: official nanotb.score --stateless (causal_max_diff=0.0, stateless.max_diff=0.0, offsets_check=true, roundtrip_check=true, test_time_adaptation=false), _load_meta_model round-trip (logits max_diff=0.0), TorchDynamo+AOTAutograd (fwd/bwd max_diff=0.0), and 8/8 SM90 Triton cubins with 0 register spills."
 }

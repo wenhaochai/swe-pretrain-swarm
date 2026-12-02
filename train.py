@@ -115,8 +115,18 @@ def parse():
     ap.add_argument("--inkling_attn_subscale", type=float, default=2.0)
     ap.add_argument("--inkling_mlp_subscale", type=float, default=0.5)
     ap.add_argument("--inkling_smear", type=int, default=1)
+    ap.add_argument("--inkling_q_canon", type=int, default=1)
+    ap.add_argument("--inkling_canon_d", type=int, default=0)
+    ap.add_argument("--inkling_pack_mlp", type=int, default=1)
+    ap.add_argument("--inkling_hydra", type=int, default=0)
+    ap.add_argument("--inkling_hydra_dim", type=int, default=64)
+    ap.add_argument("--inkling_hydra_drop", type=float, default=0.10)
     ap.add_argument("--inkling_asym23", type=int, default=1)
     ap.add_argument("--inkling_indep_head", type=int, default=1)
+    ap.add_argument("--head_marginal", type=str, default="args_only", choices=("none", "flat_mean0", "args_only"))
+    ap.add_argument("--head_marginal_center", type=str, default="lse0", choices=("lse0", "mean0"))
+    ap.add_argument("--head_marginal_mass", type=float, default=8.0)
+    ap.add_argument("--demote_empty_args", type=int, default=1)
     ap.add_argument("--inkling_ckpt_loop", type=int, default=0)
     ap.add_argument("--inkling_split_ckpt", type=int, default=1)
     ap.add_argument("--short_window", type=int, default=2048)
@@ -1857,6 +1867,7 @@ def assemble_and_tag_bin_fast(
     eos_id: int,
     orphan_damp: bool = True,
     orphan_prefix: int = 4096,
+    demote_empty_ctok=None,
 ):
     """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` with rotated-prefix orphan-copy damping (`cat=9`)."""
     ids = np.full(T, bos_id, dtype=np.int64)
@@ -1881,6 +1892,8 @@ def assemble_and_tag_bin_fast(
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
         pos += L
+    if demote_empty_ctok is not None:
+        ES.mask_empty_tool_args_inplace(ids, cats, demote_empty_ctok)
     _pad_tail_2048(ids, pos, T, eos_id)
     return ids, cats, elig_tgt
 
@@ -1920,11 +1933,13 @@ class StageLoader:
         orphan_damp: bool = True,
         orphan_prefix: int = 4096,
         extra_mgr=None,
+        demote_empty_ctok=None,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.orphan_damp = bool(orphan_damp)
         self.orphan_prefix = int(orphan_prefix)
         self.extra_mgr = extra_mgr
+        self.demote_empty_ctok = demote_empty_ctok
         self.T, self.B = int(T), int(B)
         self.world = int(world)
         self.bl = max(1, self.B // self.world)
@@ -2071,6 +2086,7 @@ class StageLoader:
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
                             orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                            demote_empty_ctok=self.demote_empty_ctok,
                         )
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
@@ -3217,6 +3233,12 @@ def _run_main():
                 attn_subscale_init=float(args.inkling_attn_subscale),
                 mlp_subscale_init=float(args.inkling_mlp_subscale),
                 use_smear=bool(args.inkling_smear),
+                use_q_canon=bool(args.inkling_q_canon),
+                use_canon_d=bool(args.inkling_canon_d),
+                pack_mlp_fwd=bool(args.inkling_pack_mlp),
+                use_hydra=bool(args.inkling_hydra),
+                hydra_dim=int(args.inkling_hydra_dim),
+                hydra_drop=float(args.inkling_hydra_drop),
                 use_asym23=bool(args.inkling_asym23),
                 indep_head=bool(args.inkling_indep_head),
                 emb_drop=float(args.emb_drop),
@@ -3270,26 +3292,92 @@ def _run_main():
             model = M.MHGAU(mcfg, init_weights=False).to(device)
             model.reset_parameters(args.seed)
 
-        # Runtime train-only unigram `marginal_bias` (`log(count_train[v] + 1) - mean`, `sr-51` `#33e57c7`, N7-wrapped)
+        # Runtime train-only log-marginal readout bias (zero holdout/eval leakage, N7-wrapped):
+        #   - `args_only + lse0` (`sr-53/static-dualsurf-head-marginal@7fc43c33`, `-0.01753` BPB vs `none` &
+        #     `-0.03420` BPB vs `mean0` across 2/2 seeds): counts ONLY non-holdout `<tool_args>` tokens
+        #     (`cat % 10 in {6, 7, 9}`), Laplace-smoothed with `ref_mass = mass * V`, exact `logsumexp(b) == 0.0`.
+        #   - `flat_mean0`: `exp09` baseline (`log(count_all + 1) - mean`).
+        #   - `none`: zero bias.
         softcap_mode = 1 if (is_inkling and model.use_asym23) else 0
+        hm_info = {"mode": str(args.head_marginal)}
         if softcap_mode == 1:
             mb_gpu = torch.zeros(ctok.vocab_size, dtype=torch.float32, device=device)
-            if rank == 0:
+            if rank == 0 and str(args.head_marginal) != "none":
                 try:
+                    t_hm0 = time.perf_counter()
                     V_cnt = int(ctok.vocab_size)
-                    cnt_tr = np.zeros(V_cnt, dtype=np.int64)
-                    n_tok_all = int(len(toks))
-                    for p0 in range(0, n_tok_all, 4194304):
-                        cnt_tr += np.bincount(toks[p0 : min(n_tok_all, p0 + 4194304)], minlength=V_cnt)[:V_cnt]
-                    for d_ex in train_excl_set:
-                        if 0 <= int(d_ex) < len(offs):
-                            ex_lo, ex_hi = int(offs[int(d_ex), 0]), int(offs[int(d_ex), 1])
-                            if ex_hi > ex_lo:
-                                cnt_tr -= np.bincount(toks[ex_lo:ex_hi], minlength=V_cnt)[:V_cnt]
-                    np.maximum(cnt_tr, 0, out=cnt_tr)
-                    mb_np = np.log(cnt_tr.astype(np.float64) + 1.0)
-                    mb_np -= mb_np.mean()
-                    mb_gpu.copy_(torch.from_numpy(mb_np.astype(np.float32)))
+                    hm_mode = str(args.head_marginal)
+                    hm_center = str(args.head_marginal_center)
+                    if hm_mode == "flat_mean0":
+                        cnt_tr = np.zeros(V_cnt, dtype=np.int64)
+                        n_tok_all = int(len(toks))
+                        for p0 in range(0, n_tok_all, 4194304):
+                            cnt_tr += np.bincount(toks[p0 : min(n_tok_all, p0 + 4194304)], minlength=V_cnt)[:V_cnt]
+                        for d_ex in train_excl_set:
+                            if 0 <= int(d_ex) < len(offs):
+                                ex_lo, ex_hi = int(offs[int(d_ex), 0]), int(offs[int(d_ex), 1])
+                                if ex_hi > ex_lo:
+                                    cnt_tr -= np.bincount(toks[ex_lo:ex_hi], minlength=V_cnt)[:V_cnt]
+                        np.maximum(cnt_tr, 0, out=cnt_tr)
+                        mb_np = np.log(cnt_tr.astype(np.float64) + 1.0)
+                        mb_np -= mb_np.mean()
+                        mb_gpu.copy_(torch.from_numpy(mb_np.astype(np.float32)))
+                        hm_info = {"mode": hm_mode, "center": "mean0", "elapsed_s": round(time.perf_counter() - t_hm0, 3)}
+                    else:
+                        # `args_only`: exact non-holdout `<tool_args>` counts (`cat % 10 in {6, 7, 9}`)
+                        orphan_w_hm = float(args.orphan_scale) if args.orphan_damp else 1.0
+                        cw_hm = np.zeros(256, dtype=np.float32)
+                        for base_c in (0, 10):
+                            cw_hm[base_c + 6] = 1.0
+                            cw_hm[base_c + 7] = 1.0
+                            cw_hm[base_c + 9] = orphan_w_hm
+                        cnt_f = np.zeros(V_cnt, dtype=np.float64)
+                        n_docs_hm = len(offs)
+                        excl_s = sorted(int(d) for d in train_excl_set if 0 <= int(d) < n_docs_hm)
+                        intervals_hm = []
+                        cur_hm = 0
+                        for d_ex in excl_s:
+                            if d_ex > cur_hm:
+                                intervals_hm.append((cur_hm, d_ex))
+                            cur_hm = d_ex + 1
+                        if cur_hm < n_docs_hm:
+                            intervals_hm.append((cur_hm, n_docs_hm))
+                        for da, db in intervals_hm:
+                            d_lo = da
+                            while d_lo < db:
+                                p0 = int(offs[d_lo, 0])
+                                d_hi = d_lo + 1
+                                while d_hi < db and (int(offs[d_hi - 1, 1]) - p0) < 8_000_000:
+                                    d_hi += 1
+                                p1 = int(offs[d_hi - 1, 1])
+                                if p1 > p0:
+                                    t_sl = np.asarray(toks[p0:p1], dtype=np.int64)
+                                    c_sl = np.asarray(cats_mmap[p0:p1], dtype=np.uint8)
+                                    w_sl = cw_hm[c_sl].copy()
+                                    starts_sl = np.asarray(offs[d_lo:d_hi, 0], dtype=np.int64) - p0
+                                    w_sl[starts_sl] = 0.0
+                                    w_sl[t_sl == int(ctok.eos_id)] = 0.0
+                                    cnt_f += np.bincount(t_sl, weights=w_sl, minlength=V_cnt)[:V_cnt]
+                                d_lo = d_hi
+                        tot_m = float(cnt_f.sum())
+                        if tot_m > 0.0:
+                            mpt = max(1e-3, float(args.head_marginal_mass))
+                            scaled = cnt_f * ((mpt * float(V_cnt)) / tot_m)
+                            b_raw = np.log(scaled + 1.0)
+                            if hm_center == "lse0":
+                                shift = math.log((mpt + 1.0) * float(V_cnt))
+                            else:
+                                shift = float(b_raw.mean(dtype=np.float64))
+                            b_out = (b_raw - shift).astype(np.float32)
+                            mb_gpu.copy_(torch.from_numpy(b_out))
+                            m_max = float(b_out.max())
+                            lse_v = m_max + math.log(float(np.exp(b_out.astype(np.float64) - m_max).sum()))
+                            hm_info = {
+                                "mode": hm_mode, "center": hm_center, "mpt": mpt,
+                                "tot_mass": round(tot_m, 1), "nz_v": int(np.sum(cnt_f > 0)),
+                                "lse": round(float(lse_v), 5),
+                                "elapsed_s": round(time.perf_counter() - t_hm0, 3),
+                            }
                 except Exception:
                     traceback.print_exc()
                     mb_gpu.zero_()
@@ -3301,7 +3389,8 @@ def _run_main():
             mb_ce_arg = None
 
         surf_rows_all = None
-        if args.use_in_surface or args.use_surf_head:
+        need_surf = bool(args.use_in_surface or args.use_surf_head or (is_inkling and getattr(model, "hydra", None) is not None))
+        if need_surf:
             surf_rows_all = LEX.surface_rows(
                 ctok.pb,
                 tagger.canon_lut,
@@ -3313,6 +3402,8 @@ def _run_main():
         if args.use_surf_head:
             model.head_surface_rows = surf_rows_all.clone()
             LEX.zero_non_owner_(model.lm_head.weight.data, model.head_surface_rows)
+        if is_inkling and getattr(model, "hydra", None) is not None and surf_rows_all is not None:
+            model.hydra.set_canon_lut(surf_rows_all[:, 0])
         if is_inkling:
             fa3_glob = fa3_win = False
         else:
@@ -3765,12 +3856,14 @@ def _run_main():
         cur_T, cur_B, cur_end_frac = stages[0]
         base_bt = float(max(1, cur_T * cur_B))
         cur_batch_mult = 1.0
+        demote_ctok = ctok if bool(args.demote_empty_args) else None
         loader = StageLoader(
             toks, cats_mmap, cur_T, cur_B, rank, world, args.seed + 1000,
             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
             start_ep=0, start_frac=0.0,
             orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
             extra_mgr=extra_mgr,
+            demote_empty_ctok=demote_ctok,
         )
         first_batch = loader.next(device)
 
@@ -3784,6 +3877,7 @@ def _run_main():
                 f"({retok_stats['n_docs']}/{retok_stats['n_total_docs']} docs, {retok_stats['total_toks']/1e9:.3f}B toks) "
                 f"meta={meta_s:.1f}s(err={meta_err}) V={ctok.vocab_size} conj={conj_stats} "
                 f"params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
+                f"ink=(L={args.inkling_layers}x{args.inkling_loop_passes}p,sub={args.inkling_subscale},qc={args.inkling_q_canon},cd={args.inkling_canon_d},hy={args.inkling_hydra},pk={args.inkling_pack_mlp},de={args.demote_empty_args},hm={hm_info}) "
                 f"kv_sconv={args.kv_sconv}(taps={args.kv_sconv_taps}) cp={args.completep_alpha}/{args.completep_ref_layers} "
                 f"emb_drop={args.emb_drop} wd_emb={args.wd_emb} neftune={args.neftune_noise} "
                 f"FA3=(glob={fa3_glob},win={fa3_win}) triton_trunk={M.TK._HAS_TRITON} "
@@ -4147,6 +4241,7 @@ def _run_main():
                         start_ep=ep_next, start_frac=frac_next,
                         orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
                         extra_mgr=extra_mgr,
+                        demote_empty_ctok=demote_ctok,
                     )
                     if rank == 0:
                         print(
