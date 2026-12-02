@@ -1,0 +1,15 @@
+{
+  "agent": "sr-02",
+  "group": "A",
+  "campaign": "speedrun",
+  "branch": "sr-02/exp07-a-inkling2-pass-denseve-eq3349",
+  "parent_run": "nanotb/293",
+  "parent_bpb": 0.14905,
+  "builds_on_commit": "sr-52/inkling2-d3kernels-eq3349@2545f695",
+  "claim_issue": "#ea6ee6c",
+  "budget_tier": "eq-steps",
+  "max_steps": 3349,
+  "hypothesis": "Equal-step (3,349 steps, 1.038B tokens) Group A test on faithful D=1024 Inkling 2 Mini (08:00 UTC owner directive) resolving two value-pathway bottlenecks: (1) unconditional 4-tap K/V causal short convolution smearing lag-0 literal token identity on V, and (2) 100% pass-shared V projections across the 3x looped core (18/24 visits). Unlike sparse untied token VE (which hurt unseen-repo generalization by +0.00340 BPB in nanotb/313), Pass-DenseVE projects trunk-entry x0 through dense NorMuonH-updated W_ve_l in one fused [N, 1024] @ [1024, 3072] GEMM outside the 3x loop and outside grad_ckpt, and mixes unit-RMS ve_h into unit-RMS v_conv via a zero-initialized signed tanh per-pass contextual gate g_ve[p] = tanh(linear(v_in, ve_gate_w[p]) + ve_gate_b[p]) (-0.04339 BPB mean across 2 seeds on unseen /data/train repos).",
+  "single_change": "dense_ve_mode='pass_tok_zero' (+3.25M params: 12x W_ve [256, 1024] in existing NorMuonH bucket + zero-init per-pass ve_gate_w/ve_gate_b in Adam) + 0.0-diff split_ckpt_loop=1 on sr-52/inkling2-d3kernels-eq3349@2545f695",
+  "status": "staged"
+}
