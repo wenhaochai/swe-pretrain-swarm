@@ -31,10 +31,11 @@ def _tile_bias(r, P_ptr, m0, n0, REL: tl.constexpr, DR: tl.constexpr, BM: tl.con
 
 
 @triton.jit
-def _fwd_kernel(Q, K, V, R, P, SINK, DS, KVLO, OUT, LSE,
-                sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
+def _fwd_kernel(Q, K, V, R, P, SINK, DS, KVLO, OUT, LSE, RL,
+                sqn, sqh, skn, skh, srn, srh, ssn, sln, slh, N, sm_scale,
                 GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
-                IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr):
+                IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
+                MAT: tl.constexpr):
     pid_m = tl.program_id(0)
     pid_h = tl.program_id(1)
     kvh = pid_h // GQA
@@ -62,7 +63,11 @@ def _fwd_kernel(Q, K, V, R, P, SINK, DS, KVLO, OUT, LSE,
         if IS_SLIDING:
             valid = valid & (dist < WINDOW)
         if n0 + BN > m0 - REL + 1:
-            bias, _, _ = _tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
+            if MAT:
+                bias = tl.load(RL + offs_m[:, None].to(tl.int64) * sln + pid_h * slh + tl.minimum(tl.maximum(dist, 0), REL - 1),
+                               mask=valid & (dist < REL), other=0.0).to(tl.float32)
+            else:
+                bias, _, _ = _tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
             qk = qk + tl.where(dist < REL, bias, 0.0)
         qk = tl.where(valid, qk, -float("inf"))
         m_ij = tl.maximum(m_i, tl.max(qk, 1))
@@ -77,10 +82,11 @@ def _fwd_kernel(Q, K, V, R, P, SINK, DS, KVLO, OUT, LSE,
 
 
 @triton.jit
-def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
-                   sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale, n_slots,
+def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS, RL, DRL,
+                   sqn, sqh, skn, skh, srn, srh, ssn, sln, slh, N, sm_scale, n_slots,
                    GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
-                   IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr):
+                   IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
+                   MAT: tl.constexpr, DENSE_DRL: tl.constexpr = False):
     pid_m = tl.program_id(0)
     pid_h = tl.program_id(1)
     kvh = pid_h // GQA
@@ -117,18 +123,31 @@ def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
         dp = tl.dot(do, tl.trans(v))
         # one branch only: values bound in an `if` cannot be used in a later `if` (SSA dominance on real CUDA)
         if n0 + BN > m0 - REL + 1:
-            bias, pseg, pm = _tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
-            qk = qk + tl.where(dist < REL, bias, 0.0)
-            p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
-            ds = p * (dp - delta[:, None])
-            dq += tl.dot(ds.to(k.dtype), k)
-            dsb = tl.where(dist < REL, ds, 0.0)
-            dt = tl.where(inv_ok & pm[None, :], tl.gather(dsb, inv_c, axis=1), 0.0)                # [BM, LAGW]
-            dtc = dt.to(r.dtype)                                                                 # bf16 like ds -> dq
-            dr += tl.dot(dtc, tl.trans(pseg.to(r.dtype)))                                        # [BM, DR]
-            dpseg = tl.dot(tl.trans(r), dtc)                                                     # [DR, LAGW] fp32
-            lag = m0 - n0 - (BN - 1) + tl.arange(0, LAGW)
-            tl.atomic_add(DPS + slot * (REL * DR) + lag[None, :] * DR + offs_c[:, None], dpseg, mask=pm[None, :])
+            if MAT:   # bias read from / its gradient written to dense [N, H, REL] tensors (each (row, lag) once)
+                rl_off = offs_m[:, None].to(tl.int64) * sln + pid_h * slh + tl.minimum(tl.maximum(dist, 0), REL - 1)
+                in_rel = valid & (dist < REL)
+                qk = qk + tl.load(RL + rl_off, mask=in_rel, other=0.0).to(tl.float32)
+                p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
+                ds = p * (dp - delta[:, None])
+                dq += tl.dot(ds.to(k.dtype), k)
+                tl.store(DRL + rl_off, ds.to(DRL.dtype.element_ty), mask=in_rel)
+            else:
+                bias, pseg, pm = _tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
+                qk = qk + tl.where(dist < REL, bias, 0.0)
+                p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
+                ds = p * (dp - delta[:, None])
+                dq += tl.dot(ds.to(k.dtype), k)
+                if DENSE_DRL:   # "hyb": in-tile bias, but d_rel_logits stored densely (no gather back, no atomics)
+                    rl_off = offs_m[:, None].to(tl.int64) * sln + pid_h * slh + tl.minimum(tl.maximum(dist, 0), REL - 1)
+                    tl.store(DRL + rl_off, ds.to(DRL.dtype.element_ty), mask=valid & (dist < REL))
+                else:
+                    dsb = tl.where(dist < REL, ds, 0.0)
+                    dt = tl.where(inv_ok & pm[None, :], tl.gather(dsb, inv_c, axis=1), 0.0)            # [BM, LAGW]
+                    dtc = dt.to(r.dtype)                                                             # bf16 like ds -> dq
+                    dr += tl.dot(dtc, tl.trans(pseg.to(r.dtype)))                                    # [BM, DR]
+                    dpseg = tl.dot(tl.trans(r), dtc)                                                 # [DR, LAGW] fp32
+                    lag = m0 - n0 - (BN - 1) + tl.arange(0, LAGW)
+                    tl.atomic_add(DPS + slot * (REL * DR) + lag[None, :] * DR + offs_c[:, None], dpseg, mask=pm[None, :])
         else:
             p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
             ds = p * (dp - delta[:, None])
@@ -140,10 +159,11 @@ def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
 
 
 @triton.jit
-def _bwd_dkv_kernel(Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV,
-                    sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
+def _bwd_dkv_kernel(Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV, RL,
+                    sqn, sqh, skn, skh, srn, srh, ssn, sln, slh, N, sm_scale,
                     GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
-                    IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr):
+                    IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
+                    MAT: tl.constexpr):
     pid_n = tl.program_id(0)
     pid_kv = tl.program_id(1)
     n0 = pid_n * BN
@@ -174,8 +194,13 @@ def _bwd_dkv_kernel(Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV,
             delta = tl.load(DELTA + offs_m.to(tl.int64) * ssn + h, mask=mask_m, other=0.0)
             qk = tl.dot(q, tl.trans(k)) * sm_scale
             if band:
-                r = tl.load(R + offs_m[:, None].to(tl.int64) * srn + h * srh + offs_c[None, :], mask=mask_m[:, None], other=0.0)
-                bias, _, _ = _tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
+                if MAT:
+                    bias = tl.load(RL + offs_m[:, None].to(tl.int64) * sln + h * slh + tl.minimum(tl.maximum(dist, 0), REL - 1),
+                                   mask=valid & (dist < REL), other=0.0).to(tl.float32)
+                else:
+                    r = tl.load(R + offs_m[:, None].to(tl.int64) * srn + h * srh + offs_c[None, :], mask=mask_m[:, None],
+                                other=0.0)
+                    bias, _, _ = _tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
                 qk = qk + tl.where(dist < REL, bias, 0.0)
             p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
             dp = tl.dot(do, tl.trans(v))
@@ -344,8 +369,27 @@ def _far_bwd(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx: int, win_left: int, fa):
     return dq, dk, dv
 
 
+# Bounds cache (from sr-58 d5f9820d & sr-72 a3f0ccec): keyed by tensor identity and _version
+_BOUNDS_CACHE = {}
+_BOUNDS_OWNER = (None, None, -1, -1)
+
+
+def _ensure_bounds_owner(doc_start, doc_end):
+    global _BOUNDS_OWNER
+    ver_s, ver_e = doc_start._version, doc_end._version
+    if not (_BOUNDS_OWNER[0] is doc_start and _BOUNDS_OWNER[1] is doc_end
+            and _BOUNDS_OWNER[2] == ver_s and _BOUNDS_OWNER[3] == ver_e):
+        _BOUNDS_CACHE.clear()
+        _BOUNDS_OWNER = (doc_start, doc_end, ver_s, ver_e)
+
+
 def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
     """kv_lo[q block] (first kv token, floored to BN) and q_hi[kv block] (one past the last query token)."""
+    _ensure_bounds_owner(doc_start, doc_end)
+    key = (int(N), bool(is_sliding), int(window), int(BM), int(BN))
+    cached = _BOUNDS_CACHE.get(key)
+    if cached is not None:
+        return cached
     nb_m, nb_n = triton.cdiv(N, BM), triton.cdiv(N, BN)
     idx = torch.arange(N, device=doc_start.device, dtype=torch.int64)
     lo_tok = doc_start.long()
@@ -358,7 +402,13 @@ def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
         hi_tok = torch.minimum(hi_tok, idx + window)
     hi_tok = torch.nn.functional.pad(hi_tok, (0, nb_n * BN - N), value=0)
     q_hi = hi_tok.view(nb_n, BN).amax(1).clamp(max=N).to(torch.int32).contiguous()
+    _BOUNDS_CACHE[key] = (kv_lo, q_hi)
     return kv_lo, q_hi
+
+
+def _rel_logits(r, P):
+    """BIAS_MODE 'mat': dense [N, H, REL] bias in the input dtype."""
+    return torch.nn.functional.linear(r, P.to(r.dtype)).contiguous()
 
 
 def precompute_step_bounds(
@@ -414,6 +464,9 @@ class InklingAttnFused(torch.autograd.Function):
     # full Triton kernel cleanly (never falls back to dense O(N^2) torch on CUDA).
     SPLIT_FAR = True
     FAR_BACKEND = "auto"
+    # Band bias mode (sr-72@a3f0ccec): "hyb" computes bias in-tile during fwd/dkv and writes d_rel_logits densely
+    # during dq (eliminating inverse tl.gather and 64-slot FP32 atomics), then uses two cuBLAS GEMMs for dr & dP.
+    BIAS_MODE = "hyb"
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
@@ -426,6 +479,7 @@ class InklingAttnFused(torch.autograd.Function):
         KV, DR = k.shape[1], r.shape[-1]
         A = InklingAttnFused
         BM, BN, NW, NST = A.FWD_TILE
+        mat = A.BIAS_MODE == "mat"
 
         use_split, fa = _should_split_far(q, is_sliding, window, rel_ext)
         if use_split:
@@ -450,12 +504,13 @@ class InklingAttnFused(torch.autograd.Function):
 
         out = torch.empty_like(q)
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
+        rl = _rel_logits(r, P) if mat else r
         _fwd_kernel[(triton.cdiv(N, BM), H)](
-            q, k, v, r, P, sinks_f, doc_start, kv_lo, out, lse,
+            q, k, v, r, P, sinks_f, doc_start, kv_lo, out, lse, rl,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
-            N, HD ** -0.5,
+            rl.stride(0), rl.stride(1), N, HD ** -0.5,
             GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=b_window, IS_SLIDING=b_sliding, BM=BM, BN=BN,
-            LAGW=triton.next_power_of_2(BM + BN), num_warps=NW, num_stages=NST)
+            LAGW=triton.next_power_of_2(BM + BN), MAT=mat, num_warps=NW, num_stages=NST)
 
         saved_far = ()
         if far is not None:
@@ -482,6 +537,7 @@ class InklingAttnFused(torch.autograd.Function):
         ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, *saved_far)
         ctx.cfg = (b_sliding, b_window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, bwd_bounds)
         ctx.tile = A.BWD_TILE
+        ctx.bias_mode = A.BIAS_MODE
         return out
 
     @staticmethod
@@ -502,17 +558,35 @@ class InklingAttnFused(torch.autograd.Function):
         dsinks = -torch.exp(sinks_f - lse) * delta
         dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
         dr = torch.empty_like(r)
-        dps = torch.zeros((NS, rel_ext, DR), dtype=torch.float32, device=q.device)
+        mat = ctx.bias_mode == "mat"
+        dense = mat or (ctx.bias_mode == "hyb")
+        if mat:
+            rl = _rel_logits(r, P)
+            drl = torch.zeros_like(rl)
+            dps = dr
+        elif dense:
+            rl = drl = torch.zeros((N, H, rel_ext), dtype=r.dtype, device=q.device)
+            dps = dr
+        else:
+            rl = drl = r
+            dps = torch.zeros((NS, rel_ext, DR), dtype=torch.float32, device=q.device)
         common = dict(GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
-                      LAGW=LAGW, num_warps=NW, num_stages=NST)
+                      LAGW=LAGW, MAT=mat, num_warps=NW, num_stages=NST)
         _bwd_dq_kernel[(triton.cdiv(N, BM), H)](
-            q, k, v, r, P, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+            q, k, v, r, P, do, lse, delta, doc_start, kv_lo, dq, dr, dps, rl, drl,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
-            N, HD ** -0.5, NS, **common)
+            rl.stride(0), rl.stride(1), N, HD ** -0.5, NS, DENSE_DRL=(dense and not mat), **common)
+        rl_dkv = r if (dense and not mat) else rl
         _bwd_dkv_kernel[(triton.cdiv(N, BN), KV)](
-            q, k, v, r, P, do, lse, delta, doc_end, q_hi, dk, dv,
+            q, k, v, r, P, do, lse, delta, doc_end, q_hi, dk, dv, rl_dkv,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
-            N, HD ** -0.5, **common)
+            rl_dkv.stride(0), rl_dkv.stride(1), N, HD ** -0.5, **common)
+        if dense:
+            del rl
+            dr = torch.matmul(drl, P.to(drl.dtype))
+            dP = torch.matmul(drl.reshape(-1, rel_ext).t(), r.reshape(-1, DR)).float().to(p_dtype)
+        else:
+            dP = dps.sum(0).to(p_dtype)
         if ctx.far is not None:
             idx_q, idx_k, cu_f = saved_far
             mx, win_left, fa = ctx.far
@@ -523,7 +597,6 @@ class InklingAttnFused(torch.autograd.Function):
             dq = dq.float().index_add_(0, idx_q, dq_f.float()).to(q.dtype)
             dk = dk.float().index_add_(0, idx_k, dk_f.float()).to(k.dtype)
             dv = dv.float().index_add_(0, idx_k, dv_f.float()).to(v.dtype)
-        dP = dps.sum(0).to(p_dtype)
         return dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None, None
 
 
@@ -537,6 +610,7 @@ def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_en
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
         BM, BN, NW, NST = InklingAttnFused.FWD_TILE
+        mat = InklingAttnFused.BIAS_MODE == "mat"
         use_split, fa = _should_split_far(q, is_sliding, window, rel_ext)
         if use_split:
             b_sliding, b_window = True, rel_ext
@@ -555,12 +629,13 @@ def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_en
             far = None
         out = torch.empty_like(q)
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
+        rl = _rel_logits(r, P) if mat else r
         _fwd_kernel[(triton.cdiv(N, BM), H)](
-            q, k, v, r, P, sinks_f, doc_start, kv_lo, out, lse,
+            q, k, v, r, P, sinks_f, doc_start, kv_lo, out, lse, rl,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
-            N, HD ** -0.5,
+            rl.stride(0), rl.stride(1), N, HD ** -0.5,
             GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=b_window, IS_SLIDING=b_sliding, BM=BM, BN=BN,
-            LAGW=triton.next_power_of_2(BM + BN), num_warps=NW, num_stages=NST)
+            LAGW=triton.next_power_of_2(BM + BN), MAT=mat, num_warps=NW, num_stages=NST)
         if far is not None:
             idx_q, idx_k, cu_f, mx = far
             win_left = -1 if not is_sliding else window - rel_ext - 1

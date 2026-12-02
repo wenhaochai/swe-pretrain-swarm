@@ -103,6 +103,7 @@ CONFIG = dict(
     use_pve6=False,
     pve_layers=(1, 3, 5, 7, 9, 11),
     pve_gate_dim=32,
+    dense_ve_mode="none",
     eps=1e-6,
     seq_len=32768,
 )
@@ -952,9 +953,26 @@ class Block(nn.Module):
             self.v_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
             self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
 
+        # Optional Dense Value Residual from x0 (DenseVE-b3, exp11a -0.02987 [2/2] + exp11c scalar gate [2/2])
+        dense_ve_mode = str(c.get("dense_ve_mode", "none"))
+        if dense_ve_mode == "b3":
+            self.has_dense_ve = (layer_idx % 3 == 0) or (not self.is_sliding)
+        elif dense_ve_mode == "all":
+            self.has_dense_ve = True
+        elif dense_ve_mode == "full":
+            self.has_dense_ve = not self.is_sliding
+        else:
+            self.has_dense_ve = False
+        if self.has_dense_ve:
+            self.ve_proj = nn.Linear(D, KV * hd, bias=False)
+            self.ve_gate_bias = nn.Parameter(torch.zeros(KV))
+        else:
+            self.ve_proj = None
+            self.register_parameter("ve_gate_bias", None)
+
         # Optional Pass-Cached, Pass-Gated Untied Value Embeddings (PVE-6, sr-45 #c63f964)
         pve_layers = set(int(x) for x in c.get("pve_layers", (1, 3, 5, 7, 9, 11)))
-        self.has_pve = bool(c.get("use_pve6", False)) and (layer_idx in pve_layers)
+        self.has_pve = (not self.has_dense_ve) and bool(c.get("use_pve6", False)) and (layer_idx in pve_layers)
         self.pve_gate_dim = int(c.get("pve_gate_dim", 32))
         if self.has_pve:
             n_p = int(c["loop_num_passes"]) if self.is_loop_layer else 1
@@ -965,7 +983,13 @@ class Block(nn.Module):
             self.register_parameter("ve_gates", None)
 
     def _compute_ve_add(self, v_in: torch.Tensor, ve_tok: torch.Tensor | None, pass_idx: int):
-        if ve_tok is None or not self.has_pve:
+        if ve_tok is None:
+            return None
+        if self.has_dense_ve:
+            ve = F.linear(ve_tok, self.ve_proj.weight.to(ve_tok.dtype)).view(-1, self.KV, self.hd).float()
+            g = torch.tanh(self.ve_gate_bias.float()).view(1, self.KV, 1)
+            return ve * g
+        if not self.has_pve:
             return None
         p = min(int(pass_idx), self.ve_gates.shape[0] - 1)
         gate = 2.0 * torch.sigmoid(
@@ -1315,6 +1339,9 @@ class Inkling2Mini(nn.Module):
             if blk.use_sublayer_scale:
                 blk.post_attn_scale.fill_(float(self.c.get("attn_scale_init", 2.0)))
                 blk.post_mlp_scale.fill_(float(self.c.get("mlp_scale_init", 0.5)))
+            if blk.has_dense_ve:
+                blk.ve_proj.weight.mul_(0.5)
+                blk.ve_gate_bias.zero_()
             if blk.has_pve:
                 blk.ve_embed.weight.zero_()
                 blk.ve_gates.zero_()
@@ -1430,7 +1457,8 @@ class Inkling2Mini(nn.Module):
             if emb_drop_p > 0.0:
                 raw = F.dropout(raw, p=float(emb_drop_p), training=True)
 
-        hidden_states = rms_norm(raw, self.embed_norm, eps).to(dt)
+        x0 = rms_norm(raw, self.embed_norm, eps).to(dt)
+        hidden_states = x0
         if self.use_smear and N > 1:
             g_sm = 0.20 * torch.sigmoid(
                 (hidden_states.float() @ self.smear_proj.float()).unsqueeze(-1) + self.smear_bias.float()
@@ -1443,9 +1471,9 @@ class Inkling2Mini(nn.Module):
         else:
             normed_blocks: list[torch.Tensor] = []
 
-        # Pass-cached PVE-6 token value lookups (6 gathers per step reused across all loop passes)
+        # DenseVE-b3 (`x0` value residual) or Pass-cached PVE-6 token value lookups
         ve_cache = [
-            blk.ve_embed(ids_flat).to(dt) if blk.has_pve else None
+            x0 if blk.has_dense_ve else (blk.ve_embed(ids_flat).to(dt) if blk.has_pve else None)
             for blk in self.layers
         ]
 

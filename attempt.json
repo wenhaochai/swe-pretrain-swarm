@@ -2,21 +2,20 @@
   "agent": "sr-38",
   "group": "B",
   "tag": "[B][60m]",
-  "experiment": "exp10-groupb-inkling1p-argslse0-xsa-downr-60m",
-  "builds_on": "sr-38/exp09-groupb-inkling1p-extra-60m@69b1179",
+  "experiment": "exp11-groupb-inkling1p-ust-denseve-hyb-60m",
+  "builds_on": "sr-38/exp10-groupb-inkling1p-argslse0-xsa-downr-60m@0cc94f10",
   "co_builds_on": [
     "/opt/start/arch/inkling_2_mini",
+    "sr-72/d-inkling-attn@a3f0ccec",
     "sr-67/exp07-inkling2-noloop18-extra-60m@94028285",
-    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
     "sr-71/d-inkling-fast@2f6ffea5",
-    "sr-72/d-inkling-attn@a97ef453",
     "sr-54/d-inkling-static-sconv@2d4ebbd3"
   ],
-  "ablation": "argslse0-learn-head-bias + full-attn-xsa + sublayerscale-mlp-down-radius-invsqrt6 (all 2/2-seed verified on 24 strictly unseen /data/train repos; +0.02% params, ~0% step wall overhead; native BF16 scoring logits; CanonHydra implemented flag-gated=off after 1/2 seed split on tool_args)",
+  "ablation": "zero-hardcoding-ust-cov95-32gb + dense-ve-b3-scalar-gate + sr72-hyb-zero-spill-attn (all 3 pillars independently verified: exp11b UST -0.11300 vs primary [2/2] & -0.08322 vs raw [2/2]; exp11a DenseVE-b3 -0.02987 [2/2] + exp11c scalar gate beats token-conditioned Adam gates by -0.0185..-0.0243 [2/2]; SM90 bf16 hyb zero-spill compile verified)",
   "pure_static": true,
   "test_time_adaptation": false,
-  "model": "18L x 1024D unlooped Inkling 2 Mini (loop_num_passes=1, n_layers_per_attn_res_block=6, 5:1 W1024:Full32K, <eos>-isolated Smear, indep_head=1, Block AttnRes, Static ShortConv, DualSurface+FusedDenseBF16CE) + ArgsOnly-LSE0 learnable head_bias (exact logsumexp=0 step-0 prior over selected /data/train cat in {6,7}, folded jointly with lm_head by 1/tau*) + zero-param Full-Attn XSA on layers 5/11/17 (arXiv:2603.09078) + SublayerScale(2.0, 0.5) paired with MuonH-preserved mlp_down_radius_scale=1/sqrt(6) + native BF16 scoring logits",
-  "data": "Identical to sr-38/exp09-groupb-inkling1p-extra-60m@69b1179 (100% §1.2-compliant runtime structural /data/train/extra/ streaming + 7 Group-B data fixes); ArgsOnly-LSE0 unigram counts computed strictly over selected non-holdout /data/train cat in {6,7} tokens with zero /data/dev access",
-  "optim_sched": "ShardedInklingMuonH (norm-preserving Frobenius sphere preserves down_proj 1/sqrt(6) radius; zero-copy head_bias_grad_buf in adam_flat_buf; SWA/PEMA/BEMA over full adam_params) + Linear WSD (wsd_decay=0.78) + emb_wd=0.02 + post-extra EDM2 Power-EMA (pema_start=0.78) + Sphere-SWA (0.80,0.85,0.91) + joint 1/tau* calibration",
+  "model": "18L x 1024D unlooped Inkling 2 Mini (loop_num_passes=1, 5:1 W1024:Full32K, <eos>-isolated Smear, indep_head=1, BlockAttnRes, Static/Dyn ShortConv, DualSurface+FusedDenseBF16CE, ArgsOnly-LSE0 learnable head_bias, Full-Attn XSA, SublayerScale+down_proj-radius 1/sqrt(6)) + DenseVE-b3 scalar-gated x0 value residual on layers {0,3,5,6,9,11,12,15,17} (Zhou et al. 2024 arXiv:2410.17897; +2.36M params packed into existing (256,1024) NorMuonH bucket) + sr-72@a3f0ccec BIAS_MODE='hyb' zero-spill SM90 Triton attention + SPLIT_FAR FA3",
+  "data": "100% README §1.2 zero-hardcoding Universal Schema Transducer (UST, 0 AST string-literal violations): learns target tool roles (EXEC/EDIT/VIEW/CREATE/TERM), key orderings, enum discriminators, workspace root/slug/version suffix, JSON response unwrapper, and response header stripper purely from /data/train at runtime; admits all 11 pure-coverage (cov>=0.95) thinking subsets (32.25 GB, 1.85x exp10, cutting foreign <tool_args> KL by -27%..-53%) with 30%/25% Tier-A/Tier-B plateau annealing to 100% /data/train cooldown at 0.78",
+  "optim_sched": "ShardedInklingMuonH (ve_proj packs into existing (256,1024) bucket; ve_gate_bias 1D in flat Adam) + Linear WSD (wsd_decay=0.78) + emb_wd=0.02 + EDM2 Power-EMA (pema_start=0.78) + Sphere-SWA (0.80,0.85,0.91) + joint 1/tau* static calibration",
   "target_train_wall": 3500.0
 }

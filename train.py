@@ -108,6 +108,7 @@ def parse():
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=0)
+    ap.add_argument("--dense_ve_mode", type=str, default="b3", choices=["none", "b3", "all", "full"])
     # Optimizer & Linear WSD schedule (matching 10:00 UTC owner confirmation & sr-69 equal-steps winner)
     ap.add_argument("--lr_mult", type=float, default=1.00)
     ap.add_argument("--adam_lr_ratio", type=float, default=0.40)
@@ -146,7 +147,7 @@ def parse():
     ap.add_argument("--extra_a_subsets", type=str, default="auto")
     ap.add_argument("--extra_b_subsets", type=str, default="auto")
     ap.add_argument("--extra_p_a", type=float, default=0.30)
-    ap.add_argument("--extra_p_b", type=float, default=0.22)
+    ap.add_argument("--extra_p_b", type=float, default=0.25)
     ap.add_argument("--extra_mid_start", type=float, default=0.56)
     ap.add_argument("--extra_cool_start", type=float, default=0.78)
     ap.add_argument("--extra_cool_p_a", type=float, default=0.0)
@@ -897,6 +898,7 @@ def main():
         "indep_head": bool(args.indep_head),
         "emb_sqrtD": bool(args.emb_sqrtD),
         "use_pve6": bool(args.use_pve6),
+        "dense_ve_mode": str(args.dense_ve_mode),
         "eps": 1e-6,
         "seq_len": int(args.seq_len),
     }
@@ -991,6 +993,7 @@ def main():
             f"x {args.hidden}D (inter={args.inter}) V={V} total={n_params / 1e6:.2f}M "
             f"non_emb={pcounts['non_embed_params'] / 1e6:.2f}M logical={pcounts['logical_non_embed_activations'] / 1e6:.2f}M "
             f"indep_head={bool(args.indep_head)} emb_sqrtD={bool(args.emb_sqrtD)} pve6={bool(args.use_pve6)} "
+            f"dense_ve={args.dense_ve_mode} attn_bias={getattr(M._attn_fused_mod.InklingAttnFused, 'BIAS_MODE', '?')} "
             f"split_far_fa3={M._attn_fused_mod.split_far_available()}",
             flush=True,
         )
@@ -1462,7 +1465,7 @@ def main():
                 if device.type == "cuda":
                     torch.cuda.synchronize()
                     peak_gib = float(torch.cuda.max_memory_allocated(device)) / (1024.0 ** 3)
-                    if peak_gib > 62.0:
+                    if peak_gib > 70.0:
                         probe_ok = 0
             except RuntimeError as exc:
                 if "out of memory" in str(exc).lower() and device.type == "cuda":

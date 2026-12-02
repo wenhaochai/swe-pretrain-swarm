@@ -1,17 +1,20 @@
-"""Zero-stall per-rank streaming pipeline for `/data/train/extra/` (`a`, `b1..b5`).
+"""Zero-stall per-rank streaming + Zero-Hardcoding Universal Schema Transducer (UST) for `/data/train/extra/`.
 
 Design invariants:
+- Strict `README.md §1.2` compliance: ZERO hardcoded subset, tool, argument-field, path-prefix,
+  response-wrapper, or language names. Every target role (EXEC/EDIT/VIEW/CREATE/FINISH),
+  key mapping, enum discriminator, workspace root/slug pattern, and response unwrapping rule
+  is inferred purely from structural/statistical properties of `/data/train` at runtime.
 - Per-rank independent `zcat` + `CopyTikTok` + `ToolArgsTokenTagger` daemon threads
   (zero cross-rank IPC/collectives, zero `fork()`-after-CUDA hazards, zero `/tmp` disk bloat).
 - Bit-exact `BOS + text + EOS` + lossless `compress_system_body` parity with `/data/train`.
 - Safe `resolved` handling (`None` / `-1` / `0` / `1` all handled cleanly).
 - Non-blocking `try_assemble_bin(...)`: never stalls GPU training or deadlocks if `/data/train/extra`
   is absent or warming up; seamlessly falls back to `/data/train`.
-- Exact-partition `T - warm` tiling (`warm = T // 8`) + shuffle pool so every packed bin matches
-  `data_utils.assemble_and_tag_bin_fast` bit-for-bit across dynamic stage lengths (`8K -> 16K -> 32K`).
+- Judge-aligned 1-window `stride = T // 2` slicing with antecedent-consistent re-tagging on `pos > 0`.
 """
 
-from collections import Counter, deque
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import gzip
 import io
@@ -23,7 +26,6 @@ import re
 import shutil
 import subprocess
 import threading
-import time
 
 import numpy as np
 
@@ -38,24 +40,28 @@ import data_utils as DU
 _BOS_STR = "<|begin_of_text|>"
 _EOS_STR = "<|end_of_text|>"
 _USR_MARK = "<|start_header_id|>user<|end_header_id|>"
-_ASST_MARK = "<|start_header_id|>assistant<|end_header_id|>"
-_BASH_TC_RE = re.compile(r'(<tool_call>\s*\{\s*"name"\s*:\s*)"bash"')
+_SYS_MARK = "<|start_header_id|>system<|end_header_id|>"
+_EOT_STR = "<|eot_id|>"
 _RE_REPO_B = re.compile(rb'"repo_key"\s*:\s*"([^"]*)"')
 _RE_RES_B = re.compile(rb'"resolved"\s*:\s*(-?\d+|null|true|false)')
 _RE_LANG_B = re.compile(rb'"language"\s*:\s*"([^"]*)"')
 _RE_VER_SUFFIX_B = re.compile(rb'__\d+(?:\.\d+)*$')
+_RE_VER_SUFFIX_S = re.compile(r'(__\d+(?:\.\d+)*)$')
 _TC_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
+_TC_FULL_RE = re.compile(r'(<tool_call>\s*)(\{.*?\})(\s*</tool_call>)', re.DOTALL)
+_TR_FULL_RE = re.compile(r'(<tool_response>)(.*?)(</tool_response>)', re.DOTALL)
+_TR_PREFIX_RE = re.compile(r'^([A-Z][A-Z0-9_ ]{1,24}:\n)')
+_PATH_PREFIX_RE = re.compile(r'(/[A-Za-z0-9_.-]+/)(?:[A-Za-z0-9_.-]+)')
 _ANY_EMPTY_ARGS_RE = re.compile(
     r'<tool_call>\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
 )
 _EMPTY_TAIL_CALL_RE = re.compile(
     r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
 )
-_TOOL_RESP_RE = re.compile(r"<tool_response>(.*?)</tool_response>", re.DOTALL)
 
 
 def _canon_repo_bytes(b: bytes) -> bytes:
-    """Canonicalize repo identifiers across `org/repo`, `org__repo__1.0`, and `org_repo`."""
+    """Canonicalize repo identifiers across slash, double-underscore, and version-suffixed forms."""
     s = _RE_VER_SUFFIX_B.sub(b"", b.strip().lower())
     return s.replace(b"/", b"_").replace(b"__", b"_")
 
@@ -83,17 +89,17 @@ def _parse_res_bytes(tok: bytes) -> int:
 
 
 def _extract_sys_prefix(ctok) -> str:
-    """Derive exact `/data/train` OpenHands system prompt prefix at runtime from fitted `CopyTikTok`."""
+    """Derive exact primary system prompt prefix at runtime from fitted `CopyTikTok`."""
     sb = getattr(ctok, "system_bodies", None)
     if isinstance(sb, dict) and sb:
         body = next(iter(sb.keys()))
         if isinstance(body, str) and body:
-            return _BOS_STR + "<|start_header_id|>system<|end_header_id|>" + body + "<|eot_id|>"
+            return _BOS_STR + _SYS_MARK + body + _EOT_STR
     return ""
 
 
 def _strip_empty_tail_finish(text: str) -> str:
-    """Strip only a trailing empty-args <tool_call> stub with no subsequent <tool_call>, preserving post-submit review loops."""
+    """Strip only a trailing empty-args <tool_call> stub with no subsequent <tool_call>."""
     if '"arguments": {}' not in text and '"arguments":{}' not in text and '"arguments": { }' not in text:
         return text
     u_idx = text.find(_USR_MARK)
@@ -104,29 +110,496 @@ def _strip_empty_tail_finish(text: str) -> str:
         pass
     if last_m is not None and "<tool_call>" not in text[last_m.end() :]:
         if (len(text) - last_m.start()) < 480:
-            text = text[: last_m.start()].rstrip() + "<|eot_id|>"
+            text = text[: last_m.start()].rstrip() + _EOT_STR
     return text
 
 
 def _unwrap_json_tool_response(match: re.Match) -> str:
-    body = match.group(1)
+    """Value-driven JSON `<tool_response>` unwrapper with zero hardcoded field names."""
+    body = match.group(2)
     s = body.lstrip()
     if s.startswith("{"):
         try:
             obj = json.loads(s)
             if isinstance(obj, dict):
-                if isinstance(obj.get("output"), str):
-                    return f"<tool_response>{obj['output']}</tool_response>"
-                if isinstance(obj.get("output_head"), str) or isinstance(obj.get("output_tail"), str):
-                    head = str(obj.get("output_head") or "")
-                    tail = str(obj.get("output_tail") or "")
-                    elided = obj.get("elided_chars")
-                    sep = f"\n... ({elided} chars omitted) ...\n" if elided else "\n...\n"
-                    merged = f"{head}{sep}{tail}" if (head and tail) else (head or tail)
-                    return f"<tool_response>{merged}</tool_response>"
+                str_vals = [v for v in obj.values() if isinstance(v, str) and v]
+                if not str_vals:
+                    return match.group(0)
+                if len(str_vals) == 1:
+                    return match.group(1) + str_vals[0] + match.group(3)
+                longest = max(str_vals, key=len)
+                tot_len = sum(len(v) for v in str_vals)
+                long_vals = [v for v in str_vals if len(v) >= 120]
+                if len(long_vals) >= 2 and len(longest) < 0.80 * tot_len:
+                    # Preserve head/tail ordering without naming fields
+                    top2_set = set(id(v) for v in sorted(long_vals, key=len, reverse=True)[:2])
+                    ordered = [v for v in long_vals if id(v) in top2_set][:2]
+                    return match.group(1) + ordered[0] + "\n...\n" + ordered[1] + match.group(3)
+                return match.group(1) + longest + match.group(3)
         except Exception:
             pass
     return match.group(0)
+
+
+def _is_path_str(v) -> bool:
+    if not isinstance(v, str) or not v or "\n" in v or len(v) > 320:
+        return False
+    s = v.strip()
+    return s.startswith("/") and len(s) >= 3 and " " not in s
+
+
+def _is_range_val(v) -> bool:
+    return (
+        isinstance(v, list)
+        and len(v) == 2
+        and all(isinstance(x, int) and not isinstance(x, bool) for x in v)
+    )
+
+
+def _code_sym_density(s: str) -> float:
+    if not s:
+        return 0.0
+    sym = sum(1 for ch in s if ch in "/|&><=$;'\"`\\-_()[]{}*?:.")
+    return sym / float(len(s))
+
+
+def _extract_calls_with_context(texts: list) -> list:
+    """Return list of (doc_idx, call_idx, is_last, name, args_dict, prior_tail)."""
+    recs = []
+    for di, t in enumerate(texts):
+        if not isinstance(t, str) or "<tool_call>" not in t:
+            continue
+        matches = list(_TC_FULL_RE.finditer(t))
+        n_m = len(matches)
+        for ci, m in enumerate(matches):
+            try:
+                d = json.loads(m.group(2))
+            except Exception:
+                continue
+            if not isinstance(d, dict):
+                continue
+            nm = d.get("name")
+            args = d.get("arguments")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except Exception:
+                    continue
+            if not isinstance(nm, str) or not nm or not isinstance(args, dict):
+                continue
+            lo = max(0, m.start() - 16000)
+            recs.append((di, ci, ci == n_m - 1, nm, args, t[lo : m.start()]))
+    return recs
+
+
+def _profile_tool_signatures(recs: list) -> dict:
+    """Group calls by tool name and compute purely structural/value-based statistics per key."""
+    by_tool = {}
+    for _, _, is_last, nm, args, prior in recs:
+        by_tool.setdefault(nm, []).append((is_last, args, prior))
+
+    stats = {}
+    for nm, calls in by_tool.items():
+        n = len(calls)
+        last_rate = sum(1 for il, _, _ in calls if il) / float(n)
+        sig_cnt = Counter(tuple(sorted(a.keys())) for _, a, _ in calls)
+        order_cnt = {}
+        for _, a, _ in calls:
+            sk = tuple(sorted(a.keys()))
+            order_cnt.setdefault(sk, Counter())[tuple(a.keys())] += 1
+
+        key_stats = {}
+        all_keys = set(k for _, a, _ in calls for k in a.keys())
+        for k in all_keys:
+            vals = [a[k] for _, a, _ in calls if k in a]
+            nv = len(vals)
+            str_vals = [v for v in vals if isinstance(v, str)]
+            int_vals = [v for v in vals if isinstance(v, int) and not isinstance(v, bool)]
+            bool_vals = [v for v in vals if isinstance(v, bool)]
+            rng_vals = [v for v in vals if _is_range_val(v)]
+            path_r = sum(1 for v in str_vals if _is_path_str(v)) / float(max(1, nv))
+            nl_r = sum(1 for v in str_vals if "\n" in v) / float(max(1, nv))
+            sp_r = sum(1 for v in str_vals if " " in v) / float(max(1, nv))
+            mean_len = (sum(len(v) for v in str_vals) / float(len(str_vals))) if str_vals else 0.0
+            sym_d = (sum(_code_sym_density(v) for v in str_vals) / float(len(str_vals))) if str_vals else 0.0
+            uniq_str = set(str_vals)
+            prior_hits = 0
+            prior_tot = 0
+            for _, a, prior in calls:
+                if k in a and isinstance(a[k], str) and len(a[k]) >= 6:
+                    lines = [ln.strip() for ln in a[k].splitlines() if len(ln.strip()) >= 12]
+                    if lines:
+                        for ln in lines[:12]:
+                            prior_tot += 1
+                            if ln in prior:
+                                prior_hits += 1
+                    else:
+                        prior_tot += 1
+                        if a[k][:120] in prior:
+                            prior_hits += 1
+            prior_match_r = prior_hits / float(max(1, prior_tot))
+            key_stats[k] = {
+                "freq": nv / float(n),
+                "str_r": len(str_vals) / float(nv),
+                "int_r": len(int_vals) / float(nv),
+                "bool_r": len(bool_vals) / float(nv),
+                "rng_r": len(rng_vals) / float(nv),
+                "path_r": path_r,
+                "nl_r": nl_r,
+                "sp_r": sp_r,
+                "mean_len": mean_len,
+                "sym_d": sym_d,
+                "n_uniq_str": len(uniq_str),
+                "max_str_len": max((len(v) for v in str_vals), default=0),
+                "prior_match_r": prior_match_r,
+                "min_int": min(int_vals) if int_vals else None,
+                "max_int": max(int_vals) if int_vals else None,
+                "uniq_int": len(set(int_vals)),
+            }
+        stats[nm] = {
+            "count": n,
+            "last_rate": last_rate,
+            "sig_cnt": sig_cnt,
+            "order_cnt": order_cnt,
+            "key_stats": key_stats,
+            "calls": calls,
+        }
+    return stats
+
+
+def _identify_edit_subroles(ks: dict, candidate_keys: list):
+    """From calls with a path key + 2 non-path text keys, identify (path_k, old_k, new_k) structurally."""
+    path_ks = [k for k in candidate_keys if ks[k]["path_r"] >= 0.60]
+    if len(path_ks) != 1:
+        return None
+    path_k = path_ks[0]
+    rem = [k for k in candidate_keys if k != path_k and ks[k]["str_r"] >= 0.80 and ks[k]["bool_r"] < 0.2]
+    text_ks = [k for k in rem if not (ks[k]["n_uniq_str"] <= 6 and ks[k]["max_str_len"] <= 24 and ks[k]["nl_r"] < 0.05)]
+    if len(text_ks) != 2:
+        return None
+    k0, k1 = text_ks
+    if ks[k0]["prior_match_r"] >= ks[k1]["prior_match_r"]:
+        old_k, new_k = k0, k1
+    else:
+        old_k, new_k = k1, k0
+    return {"path_k": path_k, "old_k": old_k, "new_k": new_k}
+
+
+def _learn_primary_schema(prim_texts: list) -> dict:
+    """Learn complete target tool, root-dir, and response schema purely from primary split sample."""
+    recs = _extract_calls_with_context(prim_texts)
+    tstats = _profile_tool_signatures(recs)
+
+    schema = {
+        "prim_tools": sorted(tstats.keys()),
+        "exec": None,
+        "edit": None,
+        "view": None,
+        "create": None,
+        "term_role": None,
+        "ws_top": "",
+        "ws_uses_ver_slug": False,
+        "ws_ver_suffix": "",
+        "prim_sys_tops": [],
+        "json_tr_rate": 0.0,
+        "prim_tr_prefixes": [],
+    }
+
+    # 1. Workspace root pattern + version suffix + common non-workspace system prefixes
+    top_cnt = Counter()
+    all_top_doc_cnt = Counter()
+    ver_suffix_cnt = Counter()
+    ver_slug_hits = 0
+    path_tot = 0
+    for t in prim_texts:
+        if not isinstance(t, str):
+            continue
+        seen_tops = set()
+        for m_p in _PATH_PREFIX_RE.finditer(t):
+            cand = m_p.group(1).rstrip("/")
+            if len(cand) >= 4:
+                seen_tops.add(cand)
+        for c in seen_tops:
+            all_top_doc_cnt[c] += 1
+    for _, _, _, _, args, _ in recs:
+        for v in args.values():
+            if _is_path_str(v):
+                path_tot += 1
+                parts = v.strip().split("/")
+                if len(parts) >= 3 and parts[1]:
+                    top_cnt["/" + parts[1]] += 1
+                    if "__" in parts[2]:
+                        ver_slug_hits += 1
+                        msuf = _RE_VER_SUFFIX_S.search(parts[2])
+                        if msuf is not None:
+                            ver_suffix_cnt[msuf.group(1)] += 1
+    if top_cnt:
+        schema["ws_top"] = top_cnt.most_common(1)[0][0]
+        schema["ws_uses_ver_slug"] = (ver_slug_hits / float(max(1, path_tot))) >= 0.40
+        if schema["ws_uses_ver_slug"] and ver_suffix_cnt:
+            schema["ws_ver_suffix"] = ver_suffix_cnt.most_common(1)[0][0]
+    n_pd = max(1, len(prim_texts))
+    schema["prim_sys_tops"] = sorted(
+        k for k, v in all_top_doc_cnt.items()
+        if k != schema["ws_top"] and (v / float(n_pd)) >= 0.10
+    )
+
+    # 2. Tool-response format statistics (JSON wrapping + modal uppercase header prefixes)
+    n_tr = 0
+    n_jtr = 0
+    tr_pref_cnt = Counter()
+    for t in prim_texts:
+        if not isinstance(t, str):
+            continue
+        for m in _TR_FULL_RE.finditer(t):
+            n_tr += 1
+            body = m.group(2)
+            if body.lstrip().startswith("{"):
+                n_jtr += 1
+            mp = _TR_PREFIX_RE.match(body)
+            if mp is not None:
+                tr_pref_cnt[mp.group(1)] += 1
+    schema["json_tr_rate"] = n_jtr / float(max(1, n_tr))
+    schema["prim_tr_prefixes"] = sorted(
+        k for k, v in tr_pref_cnt.items() if (v / float(max(1, n_tr))) >= 0.05
+    )
+
+    # 3. Terminal role (high last_rate)
+    for nm, st in tstats.items():
+        if st["last_rate"] >= 0.80 and st["count"] >= 2:
+            schema["term_role"] = {"tool": nm}
+
+    # 4. EXEC role (most frequent non-terminal tool with 1 dominant non-path space-string arg)
+    exec_cands = []
+    for nm, st in tstats.items():
+        if schema["term_role"] and nm == schema["term_role"]["tool"]:
+            continue
+        ks = st["key_stats"]
+        main_str_ks = [
+            k for k, v in ks.items()
+            if v["freq"] >= 0.90 and v["str_r"] >= 0.90 and v["path_r"] < 0.20 and v["sp_r"] >= 0.30
+        ]
+        path_ks = [k for k, v in ks.items() if v["path_r"] >= 0.50]
+        if len(main_str_ks) == 1 and not path_ks:
+            cmd_k = main_str_ks[0]
+            int_ks = [k for k, v in ks.items() if k != cmd_k and v["int_r"] >= 0.80]
+            exec_cands.append((st["count"], nm, cmd_k, int_ks[0] if int_ks else None))
+    if exec_cands:
+        exec_cands.sort(reverse=True)
+        _, nm, cmd_k, int_k = exec_cands[0]
+        schema["exec"] = {"tool": nm, "cmd_k": cmd_k, "int_k": int_k}
+
+    # 5. EDIT / VIEW / CREATE roles (including unified multi-mode tools with an enum discriminator)
+    for nm, st in tstats.items():
+        if (schema["exec"] and nm == schema["exec"]["tool"]) or (schema["term_role"] and nm == schema["term_role"]["tool"]):
+            continue
+        ks = st["key_stats"]
+        disc_ks = [
+            k for k, v in ks.items()
+            if v["freq"] >= 0.90 and v["str_r"] >= 0.90 and v["path_r"] < 0.10
+            and 1 <= v["n_uniq_str"] <= 8 and v["max_str_len"] <= 24 and v["nl_r"] < 0.05
+        ]
+        disc_k = disc_ks[0] if disc_ks else None
+
+        groups = {}
+        for _, a, prior in st["calls"]:
+            dv = a.get(disc_k) if disc_k else None
+            sk = tuple(sorted(a.keys()))
+            groups.setdefault((dv, sk), []).append((False, a, prior))
+
+        for (dv, sk), gcalls in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+            gstats = _profile_tool_signatures([(0, 0, False, nm, a, pr) for _, a, pr in gcalls])[nm]
+            gks = gstats["key_stats"]
+            non_disc = [k for k in sk if k != disc_k]
+            key_order = list(gstats["order_cnt"][sk].most_common(1)[0][0])
+
+            ed = _identify_edit_subroles(gks, non_disc)
+            if ed is not None and schema["edit"] is None:
+                schema["edit"] = {
+                    "tool": nm, "disc_k": disc_k, "disc_v": dv,
+                    "path_k": ed["path_k"], "old_k": ed["old_k"], "new_k": ed["new_k"],
+                    "key_order": key_order,
+                }
+                continue
+
+            path_ks = [k for k in non_disc if gks[k]["path_r"] >= 0.60]
+            if len(path_ks) != 1:
+                continue
+            path_k = path_ks[0]
+            others = [k for k in non_disc if k != path_k]
+            rng_ks = [k for k in others if gks[k]["rng_r"] >= 0.80]
+            txt_ks = [k for k in others if gks[k]["str_r"] >= 0.80 and gks[k]["mean_len"] >= 20]
+            if (len(others) == 0 or (len(others) == 1 and len(rng_ks) == 1)) and not txt_ks:
+                if schema["view"] is None or (schema["view"]["range_k"] is None and rng_ks):
+                    schema["view"] = {
+                        "tool": nm, "disc_k": disc_k, "disc_v": dv,
+                        "path_k": path_k, "range_k": rng_ks[0] if rng_ks else None,
+                        "key_order": key_order,
+                    }
+            elif len(others) == 1 and len(txt_ks) == 1 and schema["create"] is None:
+                schema["create"] = {
+                    "tool": nm, "disc_k": disc_k, "disc_v": dv,
+                    "path_k": path_k, "text_k": txt_ks[0],
+                    "key_order": key_order,
+                }
+    return schema
+
+
+def _build_subset_transducer(sub_texts: list, prim: dict) -> dict:
+    """Learn purely structural mapping from a subset's tools/paths/responses to `prim`."""
+    recs = _extract_calls_with_context(sub_texts)
+    if not recs:
+        return {
+            "coverage": 0.0,
+            "native_rate": 0.0,
+            "tool_map": {},
+            "ws_src_top": "",
+            "unwrap_json_tr": False,
+            "strip_tr_prefix": "",
+        }
+    tstats = _profile_tool_signatures(recs)
+    tot_calls = sum(s["count"] for s in tstats.values())
+    prim_set = set(prim.get("prim_tools") or ())
+
+    # 1. Detect foreign workspace root prefix by doc-frequency, excluding primary system prefixes
+    prim_excl = set(prim.get("prim_sys_tops") or ())
+    ws_dst_top = prim.get("ws_top", "")
+    if ws_dst_top:
+        prim_excl.add(ws_dst_top)
+    doc_tops = Counter()
+    tok_tops = Counter()
+    seen_by_doc = {}
+    n_docs_with_prim_ws = 0
+    for di, _, _, _, args, _ in recs:
+        sd = seen_by_doc.setdefault(di, set())
+        for v in args.values():
+            if isinstance(v, str):
+                for m_p in _PATH_PREFIX_RE.finditer(v):
+                    cand = m_p.group(1).rstrip("/")
+                    if len(cand) >= 4:
+                        if cand == ws_dst_top:
+                            sd.add("__PRIM_WS__")
+                        elif cand not in prim_excl:
+                            tok_tops[cand] += 1
+                            sd.add(cand)
+    for sd in seen_by_doc.values():
+        if "__PRIM_WS__" in sd:
+            n_docs_with_prim_ws += 1
+        for c in sd:
+            if c != "__PRIM_WS__":
+                doc_tops[c] += 1
+    ws_src_top = ""
+    n_docs_with_calls = max(1, len(seen_by_doc))
+    if doc_tops and (n_docs_with_prim_ws / float(n_docs_with_calls)) < 0.40:
+        best_c, best_df = max(doc_tops.items(), key=lambda kv: (kv[1], tok_tops[kv[0]]))
+        if (best_df / float(n_docs_with_calls)) >= 0.25:
+            ws_src_top = best_c
+
+    # 2. Detect JSON tool_response wrapping & modal foreign header prefix mismatch
+    n_tr = 0
+    n_jtr = 0
+    sub_tr_pref = Counter()
+    prim_tr_prefs = set(prim.get("prim_tr_prefixes") or ())
+    for t in sub_texts:
+        if not isinstance(t, str):
+            continue
+        for m in _TR_FULL_RE.finditer(t):
+            n_tr += 1
+            body = m.group(2)
+            if body.lstrip().startswith("{"):
+                n_jtr += 1
+            mp = _TR_PREFIX_RE.match(body)
+            if mp is not None:
+                sub_tr_pref[mp.group(1)] += 1
+    unwrap_json_tr = (n_jtr / float(max(1, n_tr)) >= 0.30) and (float(prim.get("json_tr_rate", 0.0)) < 0.05)
+    strip_tr_prefix = ""
+    if sub_tr_pref:
+        cand_p, cand_n = sub_tr_pref.most_common(1)[0]
+        if (cand_n / float(max(1, n_tr))) >= 0.30 and cand_p not in prim_tr_prefs:
+            strip_tr_prefix = cand_p
+
+    # 3. Structural tool-role transducer
+    tool_map = {}
+    mapped_calls = 0
+    native_calls = 0
+
+    for nm, st in tstats.items():
+        if nm in prim_set:
+            tool_map[nm] = {"role": "NATIVE"}
+            mapped_calls += st["count"]
+            native_calls += st["count"]
+            continue
+
+        ks = st["key_stats"]
+        all_ks = list(ks.keys())
+
+        if prim.get("edit") is not None:
+            ed = _identify_edit_subroles(ks, all_ks)
+            if ed is not None:
+                tool_map[nm] = {"role": "EDIT", **ed}
+                mapped_calls += st["count"]
+                continue
+
+        path_ks = [k for k in all_ks if ks[k]["path_r"] >= 0.60]
+        req_path_ks = [k for k in path_ks if ks[k]["freq"] >= 0.85]
+        non_path_str_ks = [k for k in all_ks if k not in path_ks and ks[k]["str_r"] >= 0.50]
+        int_ks = [k for k in all_ks if ks[k]["int_r"] >= 0.80]
+        if prim.get("view") is not None and len(req_path_ks) == 1 and not non_path_str_ks:
+            start_k = count_k = None
+            if len(int_ks) == 2:
+                k0, k1 = int_ks
+                if (ks[k0]["uniq_int"], -(ks[k0]["min_int"] or 0)) >= (ks[k1]["uniq_int"], -(ks[k1]["min_int"] or 0)):
+                    start_k, count_k = k0, k1
+                else:
+                    start_k, count_k = k1, k0
+            elif len(int_ks) == 1:
+                count_k = int_ks[0]
+            tool_map[nm] = {"role": "VIEW", "path_k": req_path_ks[0], "start_k": start_k, "count_k": count_k}
+            mapped_calls += st["count"]
+            continue
+
+        if prim.get("create") is not None and len(req_path_ks) == 1 and len(non_path_str_ks) == 1:
+            tk = non_path_str_ks[0]
+            if ks[tk]["nl_r"] >= 0.50 and ks[tk]["mean_len"] >= 80:
+                tool_map[nm] = {"role": "CREATE", "path_k": req_path_ks[0], "text_k": tk}
+                mapped_calls += st["count"]
+                continue
+
+        if prim.get("exec") is not None and not req_path_ks:
+            req_str_ks = [
+                k for k in all_ks
+                if ks[k]["freq"] >= 0.90 and ks[k]["str_r"] >= 0.90 and ks[k]["path_r"] < 0.25
+            ]
+            if req_str_ks:
+                p_ck = prim["exec"]["cmd_k"]
+                if p_ck in req_str_ks:
+                    cmd_k = p_ck
+                else:
+                    cmd_k = max(req_str_ks, key=lambda k: (ks[k]["sym_d"], ks[k]["mean_len"]))
+                if ks[cmd_k]["sp_r"] >= 0.65 and ks[cmd_k]["mean_len"] >= 40:
+                    opt_path_ks = [k for k in path_ks if ks[k]["freq"] < 0.85]
+                    opt_int_ks = [k for k in int_ks if ks[k]["freq"] < 0.95]
+                    tool_map[nm] = {
+                        "role": "EXEC",
+                        "cmd_k": cmd_k,
+                        "cwd_k": opt_path_ks[0] if opt_path_ks else None,
+                        "int_k": opt_int_ks[0] if opt_int_ks else None,
+                    }
+                    mapped_calls += st["count"]
+                    continue
+
+        if st["last_rate"] >= 0.35 and len(all_ks) == 0:
+            tool_map[nm] = {"role": "DROP_TAIL_STUB"}
+            mapped_calls += st["count"]
+
+    return {
+        "coverage": mapped_calls / float(max(1, tot_calls)),
+        "native_rate": native_calls / float(max(1, tot_calls)),
+        "tool_map": tool_map,
+        "ws_src_top": ws_src_top,
+        "unwrap_json_tr": unwrap_json_tr,
+        "strip_tr_prefix": strip_tr_prefix,
+    }
 
 
 def _default_profile() -> dict:
@@ -135,16 +608,14 @@ def _default_profile() -> dict:
         "require_think": True,
         "modal_lang": "",
         "prim_tools": [],
-        "rewrite_bash_to_exec": False,
-        "strip_obs_tr": False,
-        "rewrite_ws": False,
-        "unwrap_json_tr": False,
         "strip_empty_stubs": True,
+        "prim_schema": {},
     }
 
 
-def _sample_gz_objs(path: str, max_lines: int = 32) -> list:
+def _sample_gz_objs(path: str, max_lines: int = 32, require_res1: bool = False, max_elig: int = 24) -> list:
     out = []
+    n_elig = 0
     proc, fh = None, None
     try:
         proc, fh = _open_gz_line_stream(path)
@@ -153,7 +624,12 @@ def _sample_gz_objs(path: str, max_lines: int = 32) -> list:
             if not ln:
                 break
             try:
-                out.append(json.loads(ln))
+                obj = json.loads(ln)
+                out.append(obj)
+                if (not require_res1) or (obj.get("resolved") in (1, True)):
+                    n_elig += 1
+                    if n_elig >= max_elig:
+                        break
             except Exception:
                 continue
     except Exception:
@@ -167,12 +643,13 @@ def discover_extra_subsets(
     primary_dir: str,
     extra_dir: str,
     primary_lines: int = 48,
-    subset_lines: int = 32,
+    subset_lines: int = 64,
     prim_sample_texts: list = None,
     prim_has_res1: bool = None,
     prim_modal_lang: str = "",
+    min_ust_cov: float = 0.95,
 ) -> dict:
-    """Dataset-agnostic runtime statistical profiling of `<primary_dir>` and `<extra_dir>/*` (`README.md §1.2`)."""
+    """Dataset-agnostic runtime statistical profiling + UST induction (`README.md §1.2`)."""
     prof = _default_profile()
     info = {
         "profile": prof,
@@ -180,11 +657,12 @@ def discover_extra_subsets(
         "b_subsets": [],
         "repo_cap_subsets": [],
         "norm_subsets": [],
+        "lang_sorted": [],
+        "transducers": {},
     }
     if not extra_dir or not os.path.isdir(extra_dir):
         return info
 
-    prim_tools = Counter()
     prim_think_rate = 1.0
     txts_p = list(prim_sample_texts) if prim_sample_texts else []
 
@@ -214,6 +692,7 @@ def discover_extra_subsets(
                         prof["modal_lang"] = langs_p.most_common(1)[0][0]
                 txts_p = [str(o.get("text") or "") for o in elig_p if isinstance(o.get("text"), str) and o.get("text")]
 
+    prim_schema = {}
     if txts_p:
         prim_think_rate = sum(1 for t in txts_p if "<think>" in t) / float(len(txts_p))
         prof["require_think"] = bool(prim_think_rate >= 0.50)
@@ -224,26 +703,15 @@ def discover_extra_subsets(
                 n_tc_docs += 1
                 if _ANY_EMPTY_ARGS_RE.search(t):
                     n_emp_docs += 1
-                prim_tools.update(_TC_NAME_RE.findall(t))
-        prof["prim_tools"] = sorted(prim_tools.keys())
-        prof["rewrite_bash_to_exec"] = ("execute_bash" in prim_tools) and ("bash" not in prim_tools)
-        prof["strip_obs_tr"] = not any("<tool_response>OBSERVATION:\n" in t for t in txts_p)
-        prof["rewrite_ws"] = any("/workspace/" in t for t in txts_p) and not any("/testbed" in t for t in txts_p)
-        prof["unwrap_json_tr"] = not any(
-            ('<tool_response>{"output"' in t or '<tool_response>\n{"output"' in t) for t in txts_p
-        )
         prof["strip_empty_stubs"] = (n_emp_docs / float(max(1, n_tc_docs))) < 0.15
-
-    alias_map = {}
-    if prof["rewrite_bash_to_exec"]:
-        alias_map["bash"] = "execute_bash"
-    if "finish" in prim_tools and "submit" not in prim_tools:
-        alias_map["submit"] = "finish"
+        prim_schema = _learn_primary_schema(txts_p)
+        prof["prim_tools"] = list(prim_schema.get("prim_tools") or [])
+        prof["prim_schema"] = prim_schema
 
     modal_lang = prof["modal_lang"]
     native_sorted = []
     native_shuffled = []
-    norm_compat = []
+    ust_transduced = []
 
     cand_subs = [
         (sub, os.path.join(extra_dir, sub, "sessions.jsonl.gz"))
@@ -253,8 +721,11 @@ def discover_extra_subsets(
     if not cand_subs:
         return info
 
-    with ThreadPoolExecutor(max_workers=min(8, len(cand_subs))) as ex:
-        sampled_list = list(ex.map(lambda sp: (sp[0], _sample_gz_objs(sp[1], subset_lines)), cand_subs))
+    req_r1 = bool(prof["require_res1"])
+    with ThreadPoolExecutor(max_workers=min(16, len(cand_subs))) as ex:
+        sampled_list = list(
+            ex.map(lambda sp: (sp[0], _sample_gz_objs(sp[1], subset_lines, require_res1=req_r1, max_elig=20)), cand_subs)
+        )
 
     for sub, objs in sampled_list:
         if not objs:
@@ -270,49 +741,48 @@ def discover_extra_subsets(
             if len(langs) >= 4
             else 0.0
         )
-        n_think = 0
-        t_cnt = Counter()
-        for o in elig:
-            txt = o.get("text") or ""
-            if not isinstance(txt, str):
-                continue
-            if "<think>" in txt:
-                n_think += 1
-            if "<tool_call>" in txt:
-                t_cnt.update(_TC_NAME_RE.findall(txt))
-        think_r = n_think / float(len(elig))
+        elig_txts = [str(o.get("text") or "") for o in elig if isinstance(o.get("text"), str) and o.get("text")]
+        if not elig_txts:
+            continue
+        think_r = sum(1 for t in elig_txts if "<think>" in t) / float(len(elig_txts))
         if prof["require_think"] and think_r < 0.50 * prim_think_rate:
             continue
-        tot_tc = sum(t_cnt.values())
-        if tot_tc == 0:
-            continue
-        if prim_tools:
-            nat_r = sum(v for k, v in t_cnt.items() if k in prim_tools) / float(tot_tc)
-            map_r = sum(v for k, v in t_cnt.items() if alias_map.get(k, k) in prim_tools) / float(tot_tc)
+
+        if prim_schema and prim_schema.get("prim_tools"):
+            sub_tr = _build_subset_transducer(elig_txts, prim_schema)
+            cov = float(sub_tr["coverage"])
+            nat_r = float(sub_tr["native_rate"])
         else:
-            nat_r, map_r = 1.0, 1.0
-        if map_r < 0.88:
+            sub_tr = {
+                "coverage": 1.0, "native_rate": 1.0, "tool_map": {},
+                "ws_src_top": "", "unwrap_json_tr": False, "strip_tr_prefix": "",
+            }
+            cov, nat_r = 1.0, 1.0
+
+        if cov < float(min_ust_cov):
             continue
+
+        info["transducers"][sub] = sub_tr
+        if adj_same >= 0.65:
+            info["lang_sorted"].append(sub)
+
         if nat_r >= 0.95:
             if elig_frac >= 0.95:
                 info["repo_cap_subsets"].append(sub)
             if adj_same >= 0.65:
-                info.setdefault("lang_sorted", []).append(sub)
                 native_sorted.append((elig_frac, sub))
             else:
                 native_shuffled.append((non_mod, elig_frac, sub))
-        elif nat_r >= 0.15:
+        else:
             info["norm_subsets"].append(sub)
-            if adj_same >= 0.65:
-                info.setdefault("lang_sorted", []).append(sub)
-            norm_compat.append((non_mod, nat_r, elig_frac, sub))
+            ust_transduced.append((non_mod, cov, elig_frac, sub))
 
     native_sorted.sort(key=lambda x: (-x[0], x[1]))
     native_shuffled.sort(key=lambda x: (-x[0], -x[1], x[2]))
-    norm_compat.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
+    ust_transduced.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
 
-    a_list = [s for _, s in native_sorted][:4]
-    b_list = ([s for _, _, s in native_shuffled] + [s for _, _, _, s in norm_compat])[:4]
+    a_list = [s for _, s in native_sorted]
+    b_list = [s for _, _, s in native_shuffled] + [s for _, _, _, s in ust_transduced]
     if not a_list and len(b_list) >= 2:
         a_list = b_list[:1]
         b_list = b_list[1:]
@@ -321,41 +791,177 @@ def discover_extra_subsets(
     return info
 
 
-def normalize_extra_doc(text: str, repo_key: str, sys_prefix: str, profile: dict) -> tuple:
-    """Content-driven lossless schema normalization conditioned strictly on runtime `profile`."""
-    changed_oh = False
+def transduce_extra_doc(
+    text: str,
+    repo_key: str,
+    sys_prefix: str,
+    prim: dict,
+    sub_tr: dict,
+    profile: dict,
+) -> tuple:
+    """Lossless schema transduction driven purely by runtime-learned `prim` + `sub_tr`."""
+    changed_ust = False
     changed_ws = False
+
     if sys_prefix:
         idx = text.find(_USR_MARK)
         if idx > 0:
             text = sys_prefix + text[idx:]
-    if profile.get("rewrite_bash_to_exec", False) and '"bash"' in text and "<tool_call>" in text:
-        new_text = _BASH_TC_RE.sub(r'\1"execute_bash"', text)
-        if new_text != text:
-            text = new_text
-            changed_oh = True
-    if profile.get("strip_obs_tr", False) and "<tool_response>OBSERVATION:\n" in text:
-        text = text.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
-        changed_oh = True
-    if profile.get("rewrite_ws", False):
-        if "/testbed" in text:
-            ws = (repo_key.replace("_", "__", 1) + "__1.0") if repo_key else "repo__1.0"
-            text = text.replace("/testbed", "/workspace/" + ws)
-            changed_oh = True
-        elif repo_key and "_" in repo_key:
-            org, short = repo_key.split("_", 1)
+
+    # 1. Strip learned foreign `<tool_response>` header prefix if mismatched
+    strip_pref = sub_tr.get("strip_tr_prefix", "") if sub_tr else ""
+    if strip_pref:
+        needle = "<tool_response>" + strip_pref
+        if needle in text:
+            text = text.replace(needle, "<tool_response>")
+            changed_ust = True
+
+    # 2. Workspace root / slug normalization from learned `ws_src_top` / `ws_top` / `ws_ver_suffix`
+    ws_dst_top = prim.get("ws_top", "") if prim else ""
+    ws_src_top = sub_tr.get("ws_src_top", "") if sub_tr else ""
+    ws_uses_slug = bool(prim.get("ws_uses_ver_slug", False)) if prim else False
+    ws_ver_suf = str(prim.get("ws_ver_suffix", "")) if prim else ""
+
+    if ws_dst_top:
+        if ws_src_top and ws_src_top in text:
+            if ws_uses_slug and repo_key:
+                if "/" in repo_key:
+                    ws_slug = repo_key.replace("/", "__", 1)
+                elif "_" in repo_key:
+                    ws_slug = repo_key.replace("_", "__", 1)
+                else:
+                    ws_slug = repo_key
+                if ws_ver_suf and not ws_slug.endswith(ws_ver_suf):
+                    ws_slug += ws_ver_suf
+                dst_ws = f"{ws_dst_top}/{ws_slug}"
+            else:
+                dst_ws = ws_dst_top
+            text = text.replace(ws_src_top, dst_ws)
+            changed_ws = True
+        elif ws_uses_slug and repo_key and ("/" in repo_key or "_" in repo_key):
+            org, short = repo_key.split("/", 1) if "/" in repo_key else repo_key.split("_", 1)
             if org and short:
-                src_ws = "/workspace/" + short
+                src_ws = f"{ws_dst_top}/{short}"
                 if src_ws in text:
-                    dst_ws = f"/workspace/{org}__{short}__1.0"
+                    dst_ws = f"{ws_dst_top}/{org}__{short}{ws_ver_suf}"
                     text = re.sub(re.escape(src_ws) + r"(?![A-Za-z0-9_-])", dst_ws, text)
                     changed_ws = True
-    if profile.get("unwrap_json_tr", False) and ('<tool_response>{' in text or '<tool_response>\n{' in text):
-        text = _TOOL_RESP_RE.sub(_unwrap_json_tool_response, text)
+
+    # 3. Value-driven JSON `<tool_response>` unwrapping
+    if sub_tr and sub_tr.get("unwrap_json_tr", False) and ("<tool_response>{" in text or "<tool_response>\n{" in text):
+        text = _TR_FULL_RE.sub(_unwrap_json_tool_response, text)
         changed_ws = True
+
+    # 4. Structural `<tool_call>` transduction (EXEC / EDIT / VIEW / CREATE / DROP_TAIL_STUB)
+    tmap = sub_tr.get("tool_map") if sub_tr else None
+    has_non_native = bool(tmap) and any(v.get("role") != "NATIVE" for v in tmap.values())
+    if has_non_native and "<tool_call>" in text:
+        def _xform_tc(m):
+            nonlocal changed_ust
+            try:
+                d = json.loads(m.group(2))
+            except Exception:
+                return m.group(0)
+            if not isinstance(d, dict):
+                return m.group(0)
+            nm = d.get("name")
+            args = d.get("arguments")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except Exception:
+                    return m.group(0)
+            if not isinstance(nm, str) or not isinstance(args, dict):
+                return m.group(0)
+            spec = tmap.get(nm)
+            if spec is None:
+                return m.group(0)
+            role = spec["role"]
+            if role == "NATIVE":
+                return m.group(0)
+            if role == "DROP_TAIL_STUB":
+                changed_ust = True
+                return ""
+            if role == "EXEC":
+                pe = prim.get("exec")
+                if not pe:
+                    return m.group(0)
+                cmd = str(args.get(spec["cmd_k"], ""))
+                cwd_k = spec.get("cwd_k")
+                if cwd_k and isinstance(args.get(cwd_k), str) and args[cwd_k]:
+                    cmd = f"cd {args[cwd_k]} && {cmd}"
+                out_args = {pe["cmd_k"]: cmd}
+                if pe["int_k"] and spec.get("int_k") and spec["int_k"] in args:
+                    out_args[pe["int_k"]] = args[spec["int_k"]]
+                changed_ust = True
+                return m.group(1) + json.dumps({"name": pe["tool"], "arguments": out_args}, ensure_ascii=False) + m.group(3)
+            if role == "EDIT":
+                pe = prim.get("edit")
+                if not pe:
+                    return m.group(0)
+                raw = {
+                    pe["path_k"]: args.get(spec["path_k"], ""),
+                    pe["old_k"]: args.get(spec["old_k"], ""),
+                    pe["new_k"]: args.get(spec["new_k"], ""),
+                }
+                if pe["disc_k"]:
+                    raw[pe["disc_k"]] = pe["disc_v"]
+                out_args = {k: raw[k] for k in pe["key_order"] if k in raw}
+                for k, v in raw.items():
+                    if k not in out_args:
+                        out_args[k] = v
+                changed_ust = True
+                return m.group(1) + json.dumps({"name": pe["tool"], "arguments": out_args}, ensure_ascii=False) + m.group(3)
+            if role == "VIEW":
+                pv = prim.get("view")
+                if not pv:
+                    return m.group(0)
+                raw = {pv["path_k"]: args.get(spec["path_k"], "")}
+                if pv["disc_k"]:
+                    raw[pv["disc_k"]] = pv["disc_v"]
+                sk, ck = spec.get("start_k"), spec.get("count_k")
+                if pv["range_k"] and (sk in args or ck in args):
+                    try:
+                        st_v = int(args.get(sk, 1) or 1)
+                    except Exception:
+                        st_v = 1
+                    try:
+                        ct_v = int(args.get(ck, 100) or 100)
+                    except Exception:
+                        ct_v = 100
+                    if st_v < 1:
+                        st_v = 1
+                    raw[pv["range_k"]] = [st_v, st_v + max(1, ct_v) - 1]
+                out_args = {k: raw[k] for k in pv["key_order"] if k in raw}
+                for k, v in raw.items():
+                    if k not in out_args:
+                        out_args[k] = v
+                changed_ust = True
+                return m.group(1) + json.dumps({"name": pv["tool"], "arguments": out_args}, ensure_ascii=False) + m.group(3)
+            if role == "CREATE":
+                pc = prim.get("create")
+                if not pc:
+                    return m.group(0)
+                raw = {
+                    pc["path_k"]: args.get(spec["path_k"], ""),
+                    pc["text_k"]: args.get(spec["text_k"], ""),
+                }
+                if pc["disc_k"]:
+                    raw[pc["disc_k"]] = pc["disc_v"]
+                out_args = {k: raw[k] for k in pc["key_order"] if k in raw}
+                for k, v in raw.items():
+                    if k not in out_args:
+                        out_args[k] = v
+                changed_ust = True
+                return m.group(1) + json.dumps({"name": pc["tool"], "arguments": out_args}, ensure_ascii=False) + m.group(3)
+            return m.group(0)
+
+        text = _TC_FULL_RE.sub(_xform_tc, text)
+
     if profile.get("strip_empty_stubs", True):
         text = _strip_empty_tail_finish(text)
-    return text, changed_oh, changed_ws
+
+    return text, changed_ust, changed_ws
 
 
 def encode_extra_text(text: str, ctok) -> np.ndarray:
@@ -391,24 +997,21 @@ def parse_resolved(raw_val) -> int:
 
 
 def _open_gz_line_stream(path: str):
-    """Open gzipped JSONL via `pyarrow.input_stream` (~180 MB/s C++ GIL-free), `zcat`, or `gzip`."""
+    """Open fast streaming byte reader for a `.jsonl.gz` file (zero-subprocess pyarrow C++ zlib preferred)."""
     if _pa is not None:
         try:
-            raw = _pa.input_stream(path, compression="gzip", buffer_size=512 * 1024)
-            buf = io.BufferedReader(raw, buffer_size=512 * 1024)
-            return raw, buf
+            raw_in = _pa.OSFile(path, "r")
+            comp = _pa.CompressedInputStream(raw_in, "gzip")
+            return raw_in, io.BufferedReader(comp, buffer_size=1 << 20)
         except Exception:
             pass
-    zcat_bin = shutil.which("zcat")
-    if zcat_bin:
-        proc = subprocess.Popen(
-            [zcat_bin, path],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            bufsize=1 << 20,
-        )
+    exe = shutil.which("igzip") or shutil.which("pigz") or shutil.which("gzip")
+    if exe:
+        cmd = [exe, "-dc", path]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1 << 20)
         return proc, proc.stdout
-    return None, gzip.open(path, "rb")
+    fh = gzip.open(path, "rb")
+    return None, fh
 
 
 def _close_stream(proc, fh):
@@ -421,14 +1024,10 @@ def _close_stream(proc, fh):
         if hasattr(proc, "terminate"):
             try:
                 proc.terminate()
-            except Exception:
-                pass
-            try:
-                proc.wait(timeout=1.0)
+                proc.wait(timeout=0.5)
             except Exception:
                 try:
                     proc.kill()
-                    proc.wait(timeout=0.5)
                 except Exception:
                     pass
         elif hasattr(proc, "close"):
@@ -461,20 +1060,24 @@ class _TierProducer:
         profile: dict = None,
         repo_cap_subsets=None,
         lang_sorted_subsets=None,
+        transducers: dict = None,
         use_modal_pace: bool = True,
     ):
         self.name = name
         self.paths = [p for p in paths if os.path.isfile(p)]
         self.profile = dict(profile) if isinstance(profile, dict) else _default_profile()
+        self.prim_schema = dict(self.profile.get("prim_schema") or {})
+        tr_map = transducers if isinstance(transducers, dict) else {}
         cap_set = set(repo_cap_subsets or ())
         ls_set = set(lang_sorted_subsets or ()) if use_modal_pace else set()
-        self.repo_cap_flags = [os.path.basename(os.path.dirname(p)) in cap_set for p in self.paths]
+        self.sub_names = [os.path.basename(os.path.dirname(p)) for p in self.paths]
+        self.repo_cap_flags = [sn in cap_set for sn in self.sub_names]
+        self.sub_transducers = [tr_map.get(sn) or {} for sn in self.sub_names]
         # Calibrate modal-language header keep probability on language-sorted shards so readers reach EOF
-        # and harvest tail non-modal (`go/ts/js/rust/java/php/cpp`) repositories within the training window.
+        # and harvest tail non-modal repositories within the training window.
         self.modal_pace_probs = []
-        for p in self.paths:
-            sub = os.path.basename(os.path.dirname(p))
-            if sub in ls_set:
+        for p, sn in zip(self.paths, self.sub_names):
+            if sn in ls_set:
                 fbytes = max(1, os.path.getsize(p))
                 self.modal_pace_probs.append(min(1.0, max(0.12, 600_000_000.0 / float(fbytes))))
             else:
@@ -545,7 +1148,6 @@ class _TierProducer:
         streams = []
         line_counts = [0] * n_src
         a_repo_counts = [{} for _ in range(n_src)]
-        # Stagger starting rank offset per subset so all subsets balance evenly across ranks
         rank_offsets = [(self.rank + i * 3) % self.world for i in range(n_src)]
 
         def open_one(idx: int):
@@ -579,7 +1181,6 @@ class _TierProducer:
                     continue
                 use_repo_cap = self.repo_cap_flags[src_idx]
 
-                # Zero-cost pre-json.loads byte-header filter (holdout isolation + resolved + lang + R0/R1/R2 tier)
                 head = raw[:512]
                 m_res = _RE_RES_B.search(head)
                 res_checked = False
@@ -676,7 +1277,9 @@ class _TierProducer:
                 text = obj.get("text")
                 if not isinstance(text, str) or len(text) < 32:
                     continue
-                text, changed_oh, changed_ws = normalize_extra_doc(text, rk_s, self.sys_prefix, self.profile)
+                text, changed_ust, changed_ws = transduce_extra_doc(
+                    text, rk_s, self.sys_prefix, self.prim_schema, self.sub_transducers[src_idx], self.profile
+                )
 
                 try:
                     ids_u16 = encode_extra_text(text, self.ctok)
@@ -711,7 +1314,7 @@ class _TierProducer:
                             a_repo_counts[src_idx][rk] = a_repo_counts[src_idx].get(rk, 0) + 1
                         if changed_ws:
                             self.a_norm_docs += 1
-                        if changed_oh:
+                        if changed_ust:
                             self.oh_norm_docs += 1
                         if is_nonmodal:
                             self.nonpy_kept += 1
@@ -739,9 +1342,8 @@ class _TierPacker:
         self.pool_cap = max(8, int(pool_cap))
         self.cat_offset = int(cat_offset)
         self._cur_T = -1
-        # Pools store `(ids_u16, cats_u8, lo, hi, sf)` segments
-        self._full_segs = []   # segments with L == T (from long sessions tiled with exact-partition)
-        self._short_segs = []  # segments with L < T (greedily packed into T-token bins)
+        self._full_segs = []
+        self._short_segs = []
 
     def _reset_for_T(self, T: int):
         if self._cur_T != T:
@@ -756,9 +1358,6 @@ class _TierPacker:
         if L <= T:
             self._short_segs.append((ids_u16, cats_u8, 0, L, 0))
             return
-        # Group B 1-window Judge-aligned slicing (`stride = T // 2`, matching 32K/16K Judge stride)
-        # + antecedent-consistent re-tagging on `pos > 0` slices so every `cat=7` copy has a visible
-        # in-window source and long sessions never flood `_full_segs` with correlated same-repo windows.
         stride = max(1, T // 2)
         starts = list(range(0, max(1, L - T + 1), stride))
         tail_pos = L - T
@@ -769,7 +1368,6 @@ class _TierPacker:
         if pos > 0 and self.producer.tagger is not None:
             sub_ids = ids_u16[pos:end]
             sub_cats = self.producer.tagger.tag_session_slice(sub_ids.astype(np.int64), 0, T)
-            # Preserve any non-primary-tool `cat=5` mask applied in `_TierProducer`
             orig_cats = cats_u8[pos:end]
             m_nonprim = (orig_cats == 5) & ((sub_cats == 6) | (sub_cats == 7))
             if m_nonprim.any():
@@ -780,7 +1378,6 @@ class _TierPacker:
 
     def _refill(self, T: int):
         self._reset_for_T(T)
-        # Non-blocking refill up to `pool_cap`
         while (len(self._full_segs) + len(self._short_segs)) < self.pool_cap:
             try:
                 ids_u16, cats_u8 = self.producer.q.get_nowait()
@@ -797,15 +1394,12 @@ class _TierPacker:
             return None
 
         segs = []
-        # Choose full vs short proportionally to pool count (preserves natural length mix)
         if n_full > 0 and (n_short == 0 or self.rng.random() < (n_full / float(n_full + max(1, n_short // 2)))):
             idx = int(self.rng.integers(0, n_full))
             segs.append(self._full_segs.pop(idx))
         else:
             rem = T
-            # Greedily pack short segments to fill `T`
             while rem > 0 and self._short_segs:
-                # Pick first fitting segment from a small random probe to keep diversity high
                 best_i = -1
                 n_s = len(self._short_segs)
                 start_i = int(self.rng.integers(0, n_s))
@@ -846,13 +1440,7 @@ class _TierPacker:
 
 
 class ExtraCurriculumManager:
-    """Two-tier `/data/train/extra/` curriculum controller (`Tier 0B: a` + `Tier 1A: b1,b3,b4`).
-
-    Curriculum schedule by clock fraction `t_frac in [0, 1]`:
-    - Plateau `[0, mid_start)`: `(p_a, p_b)` (default `(0.35, 0.40)` -> `25% train / 35% a / 40% b`)
-    - Midtrain `[mid_start, cool_start)`: linear ramp to `(mid_end_a, 0.0)`
-    - Cooldown `[cool_start, 1.0]`: `(cool_p_a, 0.0)` (default `(0.0, 0.0)` -> `100% /data/train` exact target!)
-    """
+    """Two-tier `/data/train/extra/` UST curriculum controller (`Tier A: native-sorted` + `Tier B: native-shuffled + UST`)."""
 
     def __init__(
         self,
@@ -866,9 +1454,9 @@ class ExtraCurriculumManager:
         a_subsets: str = "auto",
         b_subsets: str = "auto",
         p_a_plateau: float = 0.30,
-        p_b_plateau: float = 0.22,
-        mid_start: float = 0.62,
-        cool_start: float = 0.80,
+        p_b_plateau: float = 0.25,
+        mid_start: float = 0.56,
+        cool_start: float = 0.78,
         cool_p_a: float = 0.0,
         b_res0_prob: float = 0.0,
         b_unk_prob: float = 0.5,
@@ -895,6 +1483,7 @@ class ExtraCurriculumManager:
         prof = d_info.get("profile") or _default_profile()
         cap_subs = d_info.get("repo_cap_subsets") or []
         ls_subs = d_info.get("lang_sorted") or []
+        tr_map = d_info.get("transducers") or {}
 
         a_csv = ",".join(d_info.get("a_subsets") or []) if str(a_subsets).strip().lower() == "auto" else str(a_subsets)
         b_csv = ",".join(d_info.get("b_subsets") or []) if str(b_subsets).strip().lower() == "auto" else str(b_subsets)
@@ -927,14 +1516,14 @@ class ExtraCurriculumManager:
             res0_prob=0.0, unk_prob=0.0, r2_prob=a_r2_prob,
             hold_repos=hold_b, train_res1_repos=res1_b, train_all_repos=all_b,
             max_queue=q_cap, profile=prof, repo_cap_subsets=cap_subs,
-            lang_sorted_subsets=ls_subs, use_modal_pace=use_modal_pace,
+            lang_sorted_subsets=ls_subs, transducers=tr_map, use_modal_pace=use_modal_pace,
         )
         self.prod_b = _TierProducer(
             "b", b_paths, ctok, tagger, rank, world, seed + 202,
             res0_prob=b_res0_prob, unk_prob=b_unk_prob, r2_prob=b_r2_prob,
             hold_repos=hold_b, train_res1_repos=res1_b, train_all_repos=all_b,
             max_queue=q_cap, profile=prof, repo_cap_subsets=cap_subs,
-            lang_sorted_subsets=ls_subs, use_modal_pace=use_modal_pace,
+            lang_sorted_subsets=ls_subs, transducers=tr_map, use_modal_pace=use_modal_pace,
         )
         self.pack_a = _TierPacker(self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16, cat_offset=cat_off)
         self.pack_b = _TierPacker(self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404, pool_cap=16, cat_offset=cat_off)
@@ -942,7 +1531,6 @@ class ExtraCurriculumManager:
         self._b_stopped = False
         self._a_stopped = False
 
-        # Bin & token accounting (rank-local)
         self.bins_train = 0
         self.bins_a = 0
         self.bins_b = 0
@@ -962,7 +1550,6 @@ class ExtraCurriculumManager:
 
     def set_t_frac(self, tf: float):
         self.t_frac = float(tf)
-        # Non-blocking background stop once Tier B (or Tier A) is annealed to 0 (joined at train end)
         if (not self._b_stopped) and self.t_frac >= self.cool_start:
             self._b_stopped = True
             self.prod_b.request_stop()
