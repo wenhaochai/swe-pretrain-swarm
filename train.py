@@ -112,7 +112,7 @@ def parse():
     ap.add_argument("--stage2_end", type=float, default=0.55)
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.62)
-    ap.add_argument("--decay_shape", type=str, default="1-sqrt", choices=["1-sqrt", "linear", "cosine"])
+    ap.add_argument("--decay_shape", type=str, default="1-sqrt", choices=["1-sqrt", "air", "linear", "cosine"])
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)

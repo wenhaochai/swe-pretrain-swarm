@@ -2307,8 +2307,9 @@ def clock_wsd_schedule(
     decay_shape: str = "1-sqrt",
 ):
     """Continuous clock-fraction WSD (`stable_end = 1 - wsd_decay`) with configurable
-    `1-sqrt` (Hagele et al., NeurIPS 2024), `linear`, or `cosine` decay + smooth SDE
-    critical-batch compensation + target annealing + MomCooldown + cd_prog for beta2 ramp.
+    `1-sqrt` (Hagele et al., NeurIPS 2024), `air` (Affine Inverse-square-Root, arXiv 2610.40362,
+    alpha = K/8), `linear`, or `cosine` decay + smooth SDE critical-batch compensation +
+    target annealing + MomCooldown + cd_prog for beta2 ramp.
     """
     warm = min(1.0, float(step) / max(1, warmup_steps))
     stable_end = max(0.0, 1.0 - wsd_decay)
@@ -2319,6 +2320,11 @@ def clock_wsd_schedule(
         cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
         if decay_shape == "1-sqrt":
             dec_mult = 1.0 - math.sqrt(cd_prog)
+        elif decay_shape == "air":
+            # q(u) = (1 + u / (1/8))^(-1/2) = (1 + 8*u)^(-1/2), q(1) = 1/3
+            q_u = (1.0 + 8.0 * cd_prog) ** -0.5
+            q_1 = 1.0 / 3.0
+            dec_mult = (q_u - q_1) / (1.0 - q_1)
         elif decay_shape == "cosine":
             dec_mult = 0.5 * (1.0 + math.cos(math.pi * cd_prog))
         else:
