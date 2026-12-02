@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "2232b9d1da455b60cfd1ef892c99cc908093ee2d606b074f69634d3af6f38fb2",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged_b60m_candidate ([B][60m] K=1 352.44M 16Lx1024Dx3072FFN + GoldenPartTile(ctx_warmup=8192) + 7-Pool Curated extra/ (2.4B) + AIR-Aligned [0.68,1.00] S3 Cooldown + Area-Matched AIR (wsd_decay=0.52) + Closed-Form LR-FBall(0.88) + AdamC + Bilateral DualSurface + Cached _get_head_t + EDM2 Power-EMA, <= 3600s)",
+  "closest": "sr-27/exp12-b60m-dualsurf-pema-extra-curated@f13d65c9 + sr-68/exp06b-deep24-extra-60m@9d4a99c6 (nanotb/297, 0.122926)",
+  "new": "[B][60m] Full-data 60-minute synthesis (target_train_wall=3455s) porting exp13 GoldenPartTile (ctx_warmup=8192), 7-pool curated /data/train/extra/ (extra_curated=2, extra_max_toks=2.4B, s2=(0.45,0.33,0.22) -> s3=(1.0,0.0,0.0) at stage2_end=0.68), area-matched AIR LR decay (wsd_decay=0.52), closed-form AIR LR-FBall (0.88), AdamC, Bilateral DualSurface + RowEq-AdamH(0.15), cached contiguous _get_head_t eval, and EDM2 Power-EMA(gamma=6.94) + T* fold.",
+  "notes": "Builds-on: sr-27/exp12-b60m-dualsurf-pema-extra-curated@f13d65c9, sr-27/exp13-b15m-sub10-k1-dualsurf-air-extra7, sr-68/exp06b-deep24-extra-60m@9d4a99c6, sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05. 100% pure-static causal LM (test_time_adaptation=false, 0 copy/pointer regex matches, 0 __pycache__, 0 dev refs)."
+}
