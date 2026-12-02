@@ -1,0 +1,48 @@
+{
+  "counts": {
+    "fit": {
+      "original_gate": {
+        "ok": 1024
+      },
+      "structure": {
+        "ok / issue:OC": 1024
+      }
+    },
+    "held": {
+      "exclusion_only": {
+        "bounded_pair_then_three_inline_openers": 44
+      },
+      "original_gate": {
+        "ambiguous first-user issue boundary": 44,
+        "ok": 4
+      },
+      "structure": {
+        "ambiguous first-user issue boundary / issue_xml:OCOOO": 44,
+        "ok / issue:OC": 4
+      }
+    }
+  },
+  "distinct_repos": {
+    "fit": 416,
+    "held": 48
+  },
+  "fit_rows_colliding_with_held_deny_prototype": {
+    "any_key": 0,
+    "repo": 0
+  },
+  "fixture_sha256": "f866c0aea13de0a685887c71492cbe1501aa45e76dff0b2e88adbd6cf9e57bf6",
+  "held_unique_deny_keys": {
+    "id": 96,
+    "issue": 48,
+    "prompt": 48,
+    "span32": 13664,
+    "text": 48
+  },
+  "historical_quality_claim": false,
+  "original_first_failure": {
+    "shape": "issue_xml:OCOOO",
+    "split": "held",
+    "status": "ambiguous first-user issue boundary"
+  },
+  "panel_sha256": "aa7c4cb94e186ad412da7df423f50ef55c1555bb07dd5746444707316f54ff7e"
+}
