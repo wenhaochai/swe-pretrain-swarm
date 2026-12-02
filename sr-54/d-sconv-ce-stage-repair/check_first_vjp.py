@@ -1,4 +1,5 @@
 """Split candidate ShortConv input/weight VJPs on the first real synthetic update."""
+import hashlib
 import inspect
 import json
 import os
@@ -21,7 +22,8 @@ def worker(smoke,root,mode,rank):
     sys.path.insert(0,str(JOB));import train as tr
     tr.M.CONFIG.update(smoke.CFG);tr.M.BOS_ID=smoke.BOS;tr.M.EOS_ID=smoke.EOS
     tr.CYCLE=('d4_sconv',)*8
-    calls=[]; model=[]; states=[]; batches=[]
+    steps=int(os.environ.get("SR54_TRAJECTORY_STEPS","1"));assert steps in (1,8)
+    calls=[]; model=[]; states=[]; batches=[]; totals=[]
     sc=tr.inkling_static_sconv
     class Split(torch.autograd.Function):
         @staticmethod
@@ -50,6 +52,8 @@ def worker(smoke,root,mode,rank):
     init,step,get=tr.MuonH.__init__,tr.MuonH.step,tr.Loader.next
     def observe_init(self,net,*a,**kw):model.append(net);init(self,net,*a,**kw)
     def observe_step(self,lr,alr,*a):
+        if steps>1:
+            totals.append(dict(forwards=len(calls),backwards=sum("dx" in c for c in calls),**{k:sum(c.get(k,0) for c in calls) for k in ("forward","dx","dw","padded_dw")}));calls.clear()
         res=step(self,lr,alr,*a);states.append(dict(lr=lr,model=digest(model[0].state_dict()),optimizer=digest(self.state_dict())));return res
     def observe_batch(self,*a):
         ids,cu,mx=get(self,*a);batches.append(digest((ids,cu,mx,self.uniq)));return ids,cu,mx
@@ -57,8 +61,12 @@ def worker(smoke,root,mode,rank):
     old='for arm_name in ("d4_base", "d4_sconv", "d4_ce", "d4_both"):';src=inspect.getsource(tr.train_main);assert src.count(old)==1
     env={};exec(src.replace(old,'for arm_name in ():'),vars(tr),env)
     out=root/mode
-    sys.argv=['train.py','--data',str(root/'data'),'--out',str(out),'--seq_len','32','--batch','2','--steps','8','--max_steps','1','--train_seconds','600','--ar_ab','1','--ce_chunk','17','--bench','0','--log_every','1','--seed','54']
-    env['train_main']();assert len(states)==len(batches)==1 and len(calls)>0
+    sys.argv=['train.py','--data',str(root/'data'),'--out',str(out),'--seq_len','32','--batch','2','--steps','8','--max_steps',str(steps),'--train_seconds','600','--ar_ab','1','--ce_chunk','17','--bench','0','--log_every','1','--seed','54']
+    env['train_main']();assert len(states)==len(batches)==steps
+    if steps>1:
+        with (out/f'probe{rank}.json').open('x') as f:json.dump(dict(totals=totals,states=states,batches=batches),f)
+        return
+    assert calls
     with (out/f'probe{rank}.json').open('x') as f:json.dump(dict(calls=calls,state=states[0],batch=batches[0]),f)
 
 
@@ -74,11 +82,19 @@ def parent(smoke,smoke_dir,out):
             with (root/f'{mode}-{rank}.log').open('x') as f:ps.append(subprocess.Popen(cmd,env=env,stdout=f,stderr=subprocess.STDOUT))
         codes=[p.wait(timeout=450) for p in ps];assert codes==[0,0],(root,codes)
         ranks=[json.loads((root/mode/f'probe{i}.json').read_text()) for i in range(2)]
+        if os.environ.get('SR54_TRAJECTORY_STEPS')=='8':
+            assert mode=='padded_dw';base=fixed[0];states=ranks[0]['states'];assert states==ranks[1]['states']
+            assert all(r['batches']==reset['rank_batches'][i] for i,r in enumerate(ranks))
+            logs=[json.loads(v) for v in (root/mode/'train_log.jsonl').read_text().splitlines()];assert [r['step'] for r in logs]==list(range(1,9)) and all(r['arm']=='d4_sconv' for r in logs)
+            differences={k:[i for i,(a,b) in enumerate(zip(states,base['states'],strict=True),1) if a[k]!=b[k]] for k in ('model','optimizer','lr')}
+            differences['loss']=[r['step'] for r,l in zip(logs,base['losses'],strict=True) if r['loss']!=l]
+            ck=hashlib.sha256((root/mode/'model.pt').read_bytes()).hexdigest()
+            rows.append(dict(mode=mode,ranks=ranks,differences=differences,losses=[r['loss'] for r in logs],checkpoint=ck,stock_checkpoint_equal=ck==base['checkpoint']));print(differences,flush=True);continue
         state=ranks[0]['state'];assert state==ranks[1]['state'];assert all(r['batch']==reset['rank_batches'][i][0] for i,r in enumerate(ranks))
         if mode=='custom':assert state==fixed[1]['states'][0]
         counts=[{k:sum(c.get(k,0) for c in r['calls']) for k in ('forward','dx','dw')} for r in ranks]
         rows.append(dict(mode=mode,counts=counts,matches_stock=state==fixed[0]['states'][0],ranks=ranks));print(mode,counts,rows[-1]['matches_stock'],flush=True)
-    with out.open('x') as f:json.dump(dict(scope='first CPU/Gloo update only, seed 54',rows=rows),f,indent=1)
+    with out.open('x') as f:json.dump(dict(scope='CPU/Gloo, seed 54',steps=int(os.environ.get('SR54_TRAJECTORY_STEPS','1')),rows=rows),f,indent=1)
 
 
 if __name__=='__main__':
