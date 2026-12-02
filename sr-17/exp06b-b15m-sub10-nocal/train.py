@@ -131,6 +131,7 @@ def parse():
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD + Rotated-Prefix Orphan Copy Damping
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--golden_part_tile", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=128)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
@@ -276,10 +277,10 @@ if not first_line:
 t_idx = first_line.find(b'"text":')
 if t_idx < 0:
     t_idx = first_line.find(b'"messages":')
-hdr1 = bytes(first_line[:t_idx] if (0 < t_idx <= 1024) else first_line[:1024])
+hdr1 = bytes(first_line[:t_idx] if (0 < t_idx <= 2048) else first_line[:2048])
 fast_ok = (
     (re_res.search(hdr1) is not None or re_repo.search(hdr1) is not None or re_repo2.search(hdr1) is not None)
-    and (t_idx < 0 or t_idx <= 1024)
+    and (t_idx < 0 or t_idx <= 2048)
 )
 
 rows = []
@@ -311,7 +312,7 @@ if fast_ok:
             if need_hdr:
                 nl = chunk.find(b"\n", pos)
                 if nl >= 0:
-                    rem = 1024 - len(hdr_buf)
+                    rem = 2048 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(nl, pos + rem)])
                     if hdr_buf:
@@ -320,16 +321,16 @@ if fast_ok:
                     pos = nl + 1
                     need_hdr = True
                 else:
-                    rem = 1024 - len(hdr_buf)
+                    rem = 2048 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    if len(hdr_buf) >= 1024:
+                    if len(hdr_buf) >= 2048:
                         need_hdr = False
                     break
             else:
                 nl = chunk.find(b"\n", pos)
                 if nl >= 0:
-                    rem = 1024 - len(hdr_buf)
+                    rem = 2048 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(nl, pos + rem)])
                     if hdr_buf:
@@ -338,7 +339,7 @@ if fast_ok:
                     pos = nl + 1
                     need_hdr = True
                 else:
-                    rem = 1024 - len(hdr_buf)
+                    rem = 2048 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
                     break
@@ -1335,14 +1336,19 @@ def compute_selection_plan(
     repo_alpha: float,
     res0_rel: float,
     dup_rel: float,
+    golden_part_tile: bool = False,
 ):
-    """Within-Repo Token-Weighted Normalized Adaptive Selection, excluding `holdout_set`."""
+    """Repo-Mass PPS + Un-Inverted Resolved/Primary Quality Selection, excluding `holdout_set`."""
     N = len(offs)
     if N == 0:
         return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.int32), {"n_tot": 0}
 
     lens = (offs[:, 1] - offs[:, 0]).astype(np.int64)
-    eff_L = np.minimum(lens, T).astype(np.float64) if one_win_per_sess else lens.astype(np.float64)
+    eff_L = (
+        np.minimum(lens, T).astype(np.float64)
+        if (one_win_per_sess and not golden_part_tile)
+        else lens.astype(np.float64)
+    )
     eff_L = np.maximum(eff_L, 1.0)
     is_hold = np.array([i in holdout_set for i in range(N)], dtype=bool)
     eff_L_train = np.where(is_hold, 0.0, eff_L)
@@ -1428,9 +1434,7 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
@@ -1441,8 +1445,8 @@ def compute_selection_plan(
         if target_t >= 0.995 * tot_eff:
             p_inc = np.where(is_hold, 0.0, 1.0).astype(np.float32)
         else:
-            lo, hi = 0.0, 200.0
-            for _ in range(45):
+            lo, hi = 0.0, 2000.0
+            for _ in range(52):
                 mid = 0.5 * (lo + hi)
                 if float(np.sum(np.minimum(1.0, mid * score) * eff_L_train)) < target_t:
                     lo = mid
@@ -1533,12 +1537,14 @@ def build_eval_aligned_bins(
     sess_hashes: np.ndarray = None,
     ctx_warmup: int = 8192,
     epoch: int = 0,
+    golden_part_tile: bool = False,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`)."""
+    """Packs `<=T` sessions intact and `>T` sessions via Golden-Phase Exact Partition Tiling (or 1-Win Rotating FFD)."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    warm_p = min(max(128, int(ctx_warmup), T // 8), T // 4)
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1553,6 +1559,32 @@ def build_eval_aligned_bins(
                 full_bins.append([(s_idx, slo, shi, 0)])
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
+        elif golden_part_tile:
+            full_bins.append([(s_idx, slo, slo + T, 0)])
+            cur = T
+            hv = (int(sess_hashes[s_idx]) & 0xFFFFFFFF) if sess_hashes is not None else ((s_idx * 2654435761) & 0xFFFFFFFF)
+            max_shift = min(max(0, S - warm_p), max(0, n - T - warm_p))
+            if int(epoch) >= 1 and max_shift > 0:
+                phi_frac = ((int(epoch) * 0.6180339887498949) + (hv / 4294967296.0)) % 1.0
+                shift = min(max_shift, int(phi_frac * (max_shift + 1)))
+            else:
+                shift = 0
+            first_cont = True
+            while cur < n:
+                if first_cont:
+                    lo = T - warm_p - shift
+                    sf = T - lo
+                    first_cont = False
+                else:
+                    lo = cur - warm_p
+                    sf = warm_p
+                hi = min(n, lo + T)
+                seg_len = hi - lo
+                if seg_len == T:
+                    full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
+                else:
+                    short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, sf))
+                cur = hi
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
@@ -1645,6 +1677,7 @@ def pack_epoch_sharded_bins(
     ctx_warmup: int,
     epoch: int,
     layer_windows=None,
+    golden_part_tile: bool = False,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1655,6 +1688,7 @@ def pack_epoch_sharded_bins(
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                golden_part_tile=golden_part_tile,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1665,6 +1699,7 @@ def pack_epoch_sharded_bins(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                        golden_part_tile=golden_part_tile,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -3067,10 +3102,12 @@ def _run_main():
             k_val_eval = min(raw_k_val, max(16, len(offs) // 150))
             k_curve_eff = min(int(args.curve_docs), max(8, k_val_eval // 2))
 
+        n_src_docs = int(len(src_offs))
+
         def _slice_raw_meta(raw_m):
             if raw_m is None:
                 return None
-            if len(doc_indices) != len(src_offs):
+            if len(doc_indices) != n_src_docs:
                 res_full, repos_full, insts_full = raw_m
                 idx_np = np.asarray(doc_indices, dtype=np.int64)
                 return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
@@ -3109,6 +3146,7 @@ def _run_main():
                 repo_alpha=args.repo_alpha,
                 res0_rel=args.res0_rel,
                 dup_rel=args.dup_rel,
+                golden_part_tile=bool(args.golden_part_tile),
             )
             swa_sel_docs, seen_curve_docs, unseen_curve_docs = select_curve_doc_sets(
                 offs, cats_mmap, val_eval_docs, train_excl_set, p_inc,
@@ -3193,6 +3231,7 @@ def _run_main():
                 ctx_warmup=cw,
                 epoch=ep,
                 layer_windows=layer_windows,
+                golden_part_tile=bool(args.golden_part_tile),
             )
 
         epoch_cache = {}
@@ -4068,45 +4107,49 @@ def _run_main():
                     # Hot-swap completed background `AsyncMetadataScanner` plan + `repo_df` weights at stage boundary!
                     if meta_pending:
                         if rank == 0:
-                            raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.25, force_kill=False)
-                            still_running = (meta_err2 == "running")
-                            if raw_m2 is not None:
-                                act_m2 = _slice_raw_meta(raw_m2)
-                                _, val2, excl2 = split_and_guard_holdout_docs(
-                                    offs, act_m2, prompt_hashes, 0, k_val_eval,
-                                    args.seed, args.seq_len, prev_fit=[], prev_val=val_eval_docs,
-                                )
-                                excl2 = _guard_sub10_gt(excl2, act_m2, True)
-                                p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
-                                    offs, act_m2, prompt_hashes, excl2,
-                                    T=args.seq_len,
-                                    one_win_per_sess=bool(args.one_win_per_sess),
-                                    tier_a_frac=args.tier_a_frac,
-                                    repo_alpha=args.repo_alpha,
-                                    res0_rel=args.res0_rel,
-                                    dup_rel=args.dup_rel,
-                                )
-                                swa_s2, seen_c2, unseen_c2 = select_curve_doc_sets(
-                                    offs, cats_mmap, val2, excl2, p_inc2,
-                                    k_curve=k_curve_eff, seed=args.seed, smoke_small=smoke_small,
-                                )
-                                idio_w2, idio_i2 = compute_vocab_repo_df(
-                                    toks, offs, repo_ids2, excl2, ctok,
-                                    max_repos=int(args.idio_max_repos), lambda_rad=float(args.idio_row_tether),
-                                )
-                                sel_stats2["meta_hotswapped"] = True
-                                sel_stats2["n_val_eval"] = len(val2)
-                                sel_stats2["n_swa_sel"] = len(swa_s2)
-                                sel_stats2["n_seen_curve"] = len(seen_c2)
-                                sel_stats2["n_unseen_curve"] = len(unseen_c2)
-                                hs_pkg = (
-                                    "swapped", val2, swa_s2, seen_c2, unseen_c2, sorted(excl2),
-                                    p_inc2, repo_ids2, idio_w2, idio_i2, sel_stats2, round(meta_s2, 2), meta_err2,
-                                )
-                            elif still_running:
-                                hs_pkg = ("running", None, None, None, None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
-                            else:
-                                hs_pkg = ("failed", None, None, None, None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                            try:
+                                raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.25, force_kill=False)
+                                still_running = (meta_err2 == "running")
+                                if raw_m2 is not None:
+                                    act_m2 = _slice_raw_meta(raw_m2)
+                                    _, val2, excl2 = split_and_guard_holdout_docs(
+                                        offs, act_m2, prompt_hashes, 0, k_val_eval,
+                                        args.seed, args.seq_len, prev_fit=[], prev_val=val_eval_docs,
+                                    )
+                                    excl2 = _guard_sub10_gt(excl2, act_m2, True)
+                                    p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
+                                        offs, act_m2, prompt_hashes, excl2,
+                                        T=args.seq_len,
+                                        one_win_per_sess=bool(args.one_win_per_sess),
+                                        tier_a_frac=args.tier_a_frac,
+                                        repo_alpha=args.repo_alpha,
+                                        res0_rel=args.res0_rel,
+                                        dup_rel=args.dup_rel,
+                                        golden_part_tile=bool(args.golden_part_tile),
+                                    )
+                                    swa_s2, seen_c2, unseen_c2 = select_curve_doc_sets(
+                                        offs, cats_mmap, val2, excl2, p_inc2,
+                                        k_curve=k_curve_eff, seed=args.seed, smoke_small=smoke_small,
+                                    )
+                                    idio_w2, idio_i2 = compute_vocab_repo_df(
+                                        toks, offs, repo_ids2, excl2, ctok,
+                                        max_repos=int(args.idio_max_repos), lambda_rad=float(args.idio_row_tether),
+                                    )
+                                    sel_stats2["meta_hotswapped"] = True
+                                    sel_stats2["n_val_eval"] = len(val2)
+                                    sel_stats2["n_swa_sel"] = len(swa_s2)
+                                    sel_stats2["n_seen_curve"] = len(seen_c2)
+                                    sel_stats2["n_unseen_curve"] = len(unseen_c2)
+                                    hs_pkg = (
+                                        "swapped", val2, swa_s2, seen_c2, unseen_c2, sorted(excl2),
+                                        p_inc2, repo_ids2, idio_w2, idio_i2, sel_stats2, round(meta_s2, 2), meta_err2,
+                                    )
+                                elif still_running:
+                                    hs_pkg = ("running", None, None, None, None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                                else:
+                                    hs_pkg = ("failed", None, None, None, None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                            except Exception as hs_exc:
+                                hs_pkg = ("failed", None, None, None, None, None, None, None, None, None, None, 0.0, f"exc:{type(hs_exc).__name__}")
                         else:
                             hs_pkg = None
                         if use_ddp:
