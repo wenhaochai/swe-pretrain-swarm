@@ -2292,7 +2292,6 @@ def _run_main():
                 )
                 ctok.save(tok_out_tmp)
             except Exception as exc:
-                import traceback
                 traceback.print_exc()
                 tok_fit_err = repr(exc)
         if use_ddp:
@@ -2348,7 +2347,6 @@ def _run_main():
                     holdout_docs, val_doc_ids, p_inc, repo_ids, sel_stats, meta_s, meta_err,
                 )
             except Exception as exc:
-                import traceback
                 traceback.print_exc()
                 n_d = len(offs)
                 sess_hashes = np.arange(1, n_d + 1, dtype=np.int64)
