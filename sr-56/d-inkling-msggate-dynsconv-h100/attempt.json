@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "2a1c60889f7c38ecee4515260b45fbe0e52fd5bb10437a19e31ec2265c7d8b22",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "notes": "Pending 8xH100 Group D verification & 4-arm factorial ABBA of fused SM90 Triton MessageGate + single-kernel Triton dynamic_sconv on Inkling 2 Mini (D=512 & D=1024, d4 & d6->d8 stacks)."
+}
