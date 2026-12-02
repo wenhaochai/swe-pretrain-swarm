@@ -1,0 +1,117 @@
+{
+ "torch": "2.10.0+cu128",
+ "model_sha": "e16d52665fa9e535025945dcc10e82c0b7e0216d7928faf3a431b7d26682e0bf",
+ "scorer_sha": "fc3cce670ef2a5a1115d01c00797f7c8495f975a2393ddbbbc5c5c96921f6ea3",
+ "full_model_lengths": [
+  0,
+  1,
+  2,
+  31,
+  32,
+  33,
+  83
+ ],
+ "probes": [
+  {
+   "ok": true,
+   "max_diff": 0.0,
+   "tol": 0.001,
+   "skipped": false,
+   "T": 32
+  },
+  {
+   "ok": true,
+   "max_diff": 0.0,
+   "tol": 0.001,
+   "seed": 0,
+   "checks": [
+    {
+     "T": 32,
+     "p": 30,
+     "max_diff": 0.0
+    },
+    {
+     "T": 32,
+     "p": 14,
+     "max_diff": 0.0
+    },
+    {
+     "T": 32,
+     "p": 9,
+     "max_diff": 0.0
+    },
+    {
+     "T": 32,
+     "p": 17,
+     "max_diff": 0.0
+    },
+    {
+     "T": 17,
+     "p": 3,
+     "max_diff": 0.0
+    },
+    {
+     "T": 17,
+     "p": 4,
+     "max_diff": 0.0
+    },
+    {
+     "T": 17,
+     "p": 9,
+     "max_diff": 0.0
+    },
+    {
+     "T": 17,
+     "p": 0,
+     "max_diff": 0.0
+    }
+   ]
+  }
+ ],
+ "synthetic_projection": {
+  "n": 8193,
+  "v": 2048,
+  "d": 64,
+  "tokens": 8450,
+  "plan": [
+   [
+    0,
+    8193,
+    0,
+    false
+   ],
+   [
+    4096,
+    8450,
+    8193,
+    false
+   ]
+  ],
+  "allocator": [
+   {
+    "arm": "A",
+    "sha": "e4bb3da8e19878cc94b05f7f05a49e956060264541b0699f296e9570a2893057",
+    "peak": 163784720,
+    "retained": 0
+   },
+   {
+    "arm": "B",
+    "sha": "e4bb3da8e19878cc94b05f7f05a49e956060264541b0699f296e9570a2893057",
+    "peak": 113448976,
+    "retained": 0
+   },
+   {
+    "arm": "B",
+    "sha": "e4bb3da8e19878cc94b05f7f05a49e956060264541b0699f296e9570a2893057",
+    "peak": 113448976,
+    "retained": 0
+   },
+   {
+    "arm": "A",
+    "sha": "e4bb3da8e19878cc94b05f7f05a49e956060264541b0699f296e9570a2893057",
+    "peak": 163784720,
+    "retained": 0
+   }
+  ]
+ }
+}
