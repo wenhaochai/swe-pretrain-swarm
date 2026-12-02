@@ -1,0 +1,9 @@
+{
+  "agent": "sr-32",
+  "group": "B",
+  "setup": "[B][15m-sub10]",
+  "branch": "sr-32/exp06a-b15m-sub10-ctrl",
+  "status": "ready (none)",
+  "closest": "sr-32/exp06b-b15m-sub10-dsir-uniform",
+  "new": "Exact 1-flag seed-0 no-extra control (--extra_mode none vs dsir_uniform in exp06b & dsir_pdlw in exp06c; registered claim #401a646): identical 18L 331.48M MHGAU + DualSurface + RowEq-AdamH + Sphere-SWA + folded 1/tau* on the 10% repo-disjoint primary slice alone (3,709 sessions, 215 repos)."
+}
