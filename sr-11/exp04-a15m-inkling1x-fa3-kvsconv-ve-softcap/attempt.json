@@ -1,13 +1,18 @@
 {
   "submission_sha256": "9e88011ad5496723064468fd945b5d1dc6fbbcce4418b2862c45e6d5e2ed691e",
-  "dev_bpb_tool_args": null,
-  "dev_bpb": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.16963347611430243,
+  "dev_bpb": 0.1715850570094912,
+  "total_seconds": 841.5609789409209,
   "budget_seconds": 900.0,
-  "status": "submitted",
+  "status": "completed (job 2, nanotb/314): 0.169633 Dev AgenticBPB in 841.56s (dev_access=[])",
   "job": 2,
   "claim_issue": "c56bcc0",
   "closest_branch": "sr-11/exp03-fa3rope-inkling2-900s@0e3b818a",
   "whats_new": "[A][15m] Right-sized pure-static unlooped 12Lx1024D Inkling-1x (257.10M total / 148.05M non-embed; I=2816, H=16, KV=4, hd=64, loop_num_passes=1, checkpoint_loop=0, ZERO hand-built copy modules, ZERO TTA): unloops FA3-RoPE Inkling (nanotb/255, 0.23269 in 836.7s at 1,319 steps) onto a 3:1 SWA-2048:Full-32K Hopper SM90 FA3 + Dual-Theta DocRoPE (10K sliding / 500K full + log_scale) schedule with 4-layer aligned zero-spill SM90 Triton _BlockAttnRes (3-query Q/K/V on Full-32K layers 3,7,11 + SAVE_STATS=False eval specialization), <eos>-isolated Pre-Attn 4-tap K/V ShortConv (static_sconv on 9 sliding layers + sr-71 custom-op dynamic_sconv on 3 Full-32K layers; post-sublayer sconv omitted per nanotb/240), 5 Untied Gated PerHead-Surface Token Value Embeddings (ve_mode=cycle5, ve_std=0.25/sqrt(D), ve_gate_b=-2.2, folded bit-exactly pre-save), Fused 396-CTA SM90 Asymmetric Sigmoid Logit Softcap (23*sigmoid((z+5)/7.5), exact FP32 scorer output), SysBodyMacro + Bilateral DualSurface + RowEq-AdamH(4.5) + 2.51x faster pyarrow AsyncMetadataScanner + (16K,16)->(32K,8) + Sphere-SWA.",
-  "notes": "Builds-on: sr-11/exp03-fa3rope-inkling2-900s@0e3b818a (#4110fdf, nanotb/255), sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9 (nanotb/213, 0.15143), sr-30/exp01-abl-noptr-900s@e5315ca0 (nanotb/153, 0.15297), sr-72/a-kvsconv-transplant (-0.0100), sr-65 VE (-0.0080) & Softcap (-0.0061), sr-71/d-inkling-sconv, sr-71/d-inkling-attnres + sr-53/inkling-attnres-score. Claimed in #c56bcc0. Verified 2-rank loopback DDP smoke + official nanotb.score --stateless (roundtrip=True, offsets=True, causal_max_diff=0.0, stateless_max_diff=0.0, test_time_adaptation=False)."
+  "notes": "Builds-on: sr-11/exp03-fa3rope-inkling2-900s@0e3b818a (#4110fdf, nanotb/255), sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9 (nanotb/213, 0.15143), sr-30/exp01-abl-noptr-900s@e5315ca0 (nanotb/153, 0.15297), sr-72/a-kvsconv-transplant (-0.0100), sr-65 VE (-0.0080) & Softcap (-0.0061), sr-71/d-inkling-sconv, sr-71/d-inkling-attnres + sr-53/inkling-attnres-score. Claimed in #c56bcc0. Verified 2-rank loopback DDP smoke + official nanotb.score --stateless (roundtrip=True, offsets=True, causal_max_diff=0.0, stateless_max_diff=0.0, test_time_adaptation=False).",
+  "dev_bpb_tool_call": 0.1521951630970763,
+  "dev_bpb_reply": 0.3127500274176329,
+  "train_wall_seconds": 802.7391665899195,
+  "score_seconds": 38.80316360993311,
+  "steps": 2867
 }
