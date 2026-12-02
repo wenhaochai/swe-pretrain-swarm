@@ -1,0 +1,26 @@
+{
+  "status": "pilot integration only; not promoted, packaged, or submitted",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "builds_on": [
+    "sr-51/inkling2-unloop24-xsa-mhar-60m@cfa9542af225fb3c725be92de1740109d5b28d3a",
+    "sr-51/inkling2-unloop-nextt-ablation@9097bcd1c734de5f9e97073488bc47f8b7c23f76"
+  ],
+  "selection": {
+    "control": "Use recipe/train.py with no additional flags. Both factors are off and add zero parameters.",
+    "U5_canon_emb": "--canon_embed: one 4 x 1 x D tap tensor on normalized bf16 embeddings before the first layer/source (+4,096 weights at D=1024).",
+    "U6_canon_write": "--canon_write: seven distinct 4 x 1 x D tap tensors on completed block sources immediately before RMS normalization/storage at zero-based layers 3,6,9,12,15,18,21 (+28,672 weights). Neither the embedding source nor the final partial is filtered by U6.",
+    "combination": "Both flags compose; neither implies the other. Not a recommendation to combine. Selection is persisted in config.json."
+  },
+  "semantics": "Each new filter adds the same-document depthwise weighted sum of lags 0..3 to its input, in FP32 with gain 1 then cast back. All new weights start at zero without RNG draws. Only new taps use 3x the scheduled non-matrix Adam LR, zero decay, with production gradient reduction and clipping unchanged. No changes to data, tokenizer, CE/prior/head, MTP, SWA, schedule, budget or existing conv gains.",
+  "test_command_from_pilot_directory": "nice -n 19 env CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false python -IB test_source_canon.py",
+  "tests": [
+    "4 unittest methods passed in 29.491s, synthetic CPU only. At production dimensions on meta, all four flag selections have the exact expected tap names and parameter counts.",
+    "At 24 layers, D=16, all shared tensors and scoring logits at initialization are bit-exact against the unchanged staged sibling. For each active selection, split-checkpoint backward gives finite loss/gradients and nonzero gradients for each tap lag.",
+    "Nonzero taps alter hidden states but changing the preceding document leaves the packed suffix bit-exact. Individual documents, including a singleton, match separate forwards within tolerance.",
+    "Actual world-size-one production optimizer updates: 3x tap delta vs ordinary Adam, two scheduled rates, both embedding decay modes, no duplicate parameters, and groups survive the trainer's warmup reset.",
+    "Strict production load with synthetic tokenizer restores exact scoring logits after nonzero tap save/load, including combined flags and the legacy no-flag control checkpoint."
+  ],
+  "limitations": "No dataset or dev reads, training run, seed comparison, GPU submission, multi-rank execution, CUDA compilation, or full-width allocation/timing. No claim about quality, GPU backward parity, peak memory, throughput, or wall budget with taps enabled. Await the separate two-seed gate; passing these tests does not promote an arm. Original handoff and archive are unchanged."
+}
