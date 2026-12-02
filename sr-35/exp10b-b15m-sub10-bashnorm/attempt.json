@@ -1,0 +1,13 @@
+{
+  "agent": "sr-35",
+  "group": "B",
+  "issue": "04556b5",
+  "builds_on": "sr-35/exp09a-b15m-sub10-ctrl",
+  "status": "submitted",
+  "job": 7,
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "submission_sha256": "47a9aa9b39df202f79511cb4d9b02903c2767c4f98b0cece798eb7580c5370aa",
+  "paired_control": "sr-35/exp10a-b15m-sub10-native",
+  "notes": "Pure-static 24L x 768D (248.64M) [B][15m-sub10] treatment: zero-hardcoding runtime extra discovery (native+bash = a,b1,b3,b4 + OpenHandsBashNorm c5+c4 + JSON <tool_response> unwrap) + ExtraANorm + 20-cat ExtraRoleGate + SysBodyMacro + RowEq-AdamH(0.03) + Res1-Target-Cooldown (cool_res0_rel=0.05) + overlapped sub10 AsyncMetadataScanner + SWA/BEMA + folded 1/tau*."
+}
