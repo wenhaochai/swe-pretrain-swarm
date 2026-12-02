@@ -1054,6 +1054,10 @@ class Inkling2Mini(nn.Module):
         self.final_input_query = nn.Parameter(torch.zeros(D))
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
+        if bool(self.c.get("use_head_bias", False)):
+            self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32))
+        else:
+            self.register_buffer("head_bias", None)
 
         self._emb_surf_owners = None
         self._head_surf_owners = None
@@ -1264,7 +1268,9 @@ class Inkling2Mini(nn.Module):
         )
         if ids_flat.is_cuda:
             sl_bounds, fl_bounds = _attn_fused_mod.precompute_step_bounds(
-                doc_start, doc_end, N, int(self.c["sliding_window_size"]), need_bwd=torch.is_grad_enabled()
+                doc_start, doc_end, N, int(self.c["sliding_window_size"]),
+                rel_ext=int(self.c.get("rel_extent", self.c["sliding_window_size"])),
+                need_bwd=torch.is_grad_enabled(),
             )
         else:
             sl_bounds = fl_bounds = None
@@ -1361,7 +1367,10 @@ class Inkling2Mini(nn.Module):
         cu, mx = doc_boundaries(ids_2d, eos_id=int(self.c.get("eos_id", EOS_ID)))
         h = self.hidden(ids_2d.reshape(-1), cu, mx, num_passes=num_passes)
         W = self.effective_lm_head_weight(h.dtype)
-        return (h @ W.t()).float().view(B, T, -1)
+        out = (h @ W.t()).float()
+        if self.head_bias is not None:
+            out.add_(self.head_bias.float())
+        return out.view(B, T, -1)
 
 
 # Alias for external harnesses expecting `MHGAU` or `Inkling2Mini`
@@ -1412,9 +1421,13 @@ class _M:
             self._W_cache = self.model.effective_lm_head_weight(h.dtype).contiguous()
             self._W_cache_dt = h.dtype
         W = self._W_cache
+        hb = self.model.head_bias.float() if self.model.head_bias is not None else None
         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
-            out[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()
+            sl = (h[i : i + 4096] @ W.t()).float()
+            if hb is not None:
+                sl.add_(hb)
+            out[i : i + 4096] = sl
         return out.view(B, T, -1)
 
 

@@ -97,7 +97,7 @@ def parse():
     ap.add_argument("--sublayer_scale", type=int, default=0)
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
-    ap.add_argument("--indep_head", type=int, default=0)
+    ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=0)
     # Optimizer & Linear WSD schedule (`10:00 UTC` owner confirmation + `FBall-Head(0.85)` + LR-annealed `emb_wd`)
@@ -155,10 +155,14 @@ def parse():
     ap.add_argument("--extra_b_r2_prob", type=float, default=0.05)
     ap.add_argument("--extra_role_gate", type=int, default=1)
     ap.add_argument("--extra_args_scale", type=float, default=1.25)
+    ap.add_argument("--extra_args_synth_scale", type=float, default=-1.0)
+    ap.add_argument("--extra_args_copy_scale", type=float, default=-1.0)
     ap.add_argument("--extra_src_scale", type=float, default=1.15)
     ap.add_argument("--extra_style_scale", type=float, default=0.20)
     ap.add_argument("--extra_ctx_scale", type=float, default=0.30)
     ap.add_argument("--extra_sys_scale", type=float, default=0.00)
+    ap.add_argument("--head_marginal", type=str, default="args_only", choices=["none", "args_only", "loss_weighted"])
+    ap.add_argument("--head_marginal_mass", type=float, default=8.0)
     # Two-Phase Anti-Memorization Data Curriculum (`R1Safe-Quality`) + IBD-Mask
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--ctx_warmup", type=int, default=-1)
@@ -317,6 +321,7 @@ def eval_static_docs_bpb(
     model.eval()
     model.mark_weights_dirty()
     W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
+    hb = model.head_bias.float() if model.head_bias is not None else None
     S = max(1, seq_len // 2)
     acc = torch.zeros(8, dtype=torch.float64, device=device)
 
@@ -349,6 +354,8 @@ def eval_static_docs_bpb(
                     for c0 in range(0, tgt.shape[0], 4096):
                         c1 = min(tgt.shape[0], c0 + 4096)
                         logits_c = (h_pred[c0:c1] @ W.t()).float()
+                        if hb is not None:
+                            logits_c.add_(hb)
                         nll[c0:c1] = F.cross_entropy(logits_c, tgt[c0:c1], reduction="none")
                     b_lens = pb_lens_gpu.index_select(0, tgt).to(torch.float64)
                     nll64 = nll.to(torch.float64)
@@ -413,15 +420,22 @@ def calibrate_static_temp_val_sel(
     was_train = model.training
     model.eval()
     W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
+    hb = model.head_bias.float() if model.head_bias is not None else None
     S = max(1, seq_len // 2)
-    nll_grid = torch.zeros(n_t, dtype=torch.float64, device=device)
-    tot_bytes = torch.zeros(1, dtype=torch.float64, device=device)
+    # Split-half (`even` vs `odd` doc index) non-regression guard prevents overfitting tau* on small val_sel sets
+    nll_even = torch.zeros(n_t, dtype=torch.float64, device=device)
+    nll_odd = torch.zeros(n_t, dtype=torch.float64, device=device)
+    tot_even = torch.zeros(1, dtype=torch.float64, device=device)
+    tot_odd = torch.zeros(1, dtype=torch.float64, device=device)
 
     for j in range(rank, len(doc_slices), max(1, world)):
         d_toks, d_cats = doc_slices[j]
         L_doc = len(d_toks)
         if L_doc < 2:
             continue
+        is_odd = (j & 1) == 1
+        nll_dst = nll_odd if is_odd else nll_even
+        tot_dst = tot_odd if is_odd else tot_even
         prev = 0
         start = 0
         while True:
@@ -444,34 +458,48 @@ def calibrate_static_temp_val_sel(
                     if idx_a.numel() > 0:
                         h_a = h[lo_pos - 1 : T_w - 1].index_select(0, idx_a)
                         tgt_a = tgt_all.index_select(0, idx_a)
-                        tot_bytes[0] += pb_lens_gpu.index_select(0, tgt_a).to(torch.float64).sum()
+                        tot_dst[0] += pb_lens_gpu.index_select(0, tgt_a).to(torch.float64).sum()
                         na = tgt_a.numel()
                         for c0 in range(0, na, 4096):
                             c1 = min(na, c0 + 4096)
                             lg = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
+                            if hb is not None:
+                                lg.add_(hb)
                             tc = tgt_a[c0:c1]
                             for ti, tau in enumerate(tau_grid):
-                                nll_grid[ti] += F.cross_entropy(lg * (1.0 / tau), tc, reduction="sum").to(torch.float64)
+                                nll_dst[ti] += F.cross_entropy(lg * (1.0 / tau), tc, reduction="sum").to(torch.float64)
             prev = end
             if end >= L_doc:
                 break
             start += S
 
     if use_ddp and world > 1:
-        dist.all_reduce(nll_grid, op=dist.ReduceOp.SUM)
-        dist.all_reduce(tot_bytes, op=dist.ReduceOp.SUM)
+        dist.all_reduce(nll_even, op=dist.ReduceOp.SUM)
+        dist.all_reduce(nll_odd, op=dist.ReduceOp.SUM)
+        dist.all_reduce(tot_even, op=dist.ReduceOp.SUM)
+        dist.all_reduce(tot_odd, op=dist.ReduceOp.SUM)
     if was_train:
         model.train()
 
-    tb = float(tot_bytes[0].item())
+    tb_e = float(tot_even[0].item())
+    tb_o = float(tot_odd[0].item())
+    tb = tb_e + tb_o
     if tb <= 0.0:
         return 1.0, float("nan"), float("nan")
     inv_ln2 = 1.0 / math.log(2.0)
-    bpbs = [float(x) * inv_ln2 / tb for x in nll_grid.cpu().tolist()]
-    bpb_1 = bpbs[tau_grid.index(1.00)]
+    ne = nll_even.cpu().tolist()
+    no = nll_odd.cpu().tolist()
+    bpbs = [(ne[i] + no[i]) * inv_ln2 / tb for i in range(n_t)]
+    idx_1 = tau_grid.index(1.00)
+    bpb_1 = bpbs[idx_1]
     best_i = int(np.argmin(bpbs))
+    # Require improvement on full set AND non-regression on both halves when both halves have data
     if bpbs[best_i] < bpb_1 - 1e-5:
-        return float(tau_grid[best_i]), float(bpbs[best_i]), float(bpb_1)
+        if tb_e > 0.0 and tb_o > 0.0:
+            if (ne[best_i] <= ne[idx_1]) and (no[best_i] <= no[idx_1]):
+                return float(tau_grid[best_i]), float(bpbs[best_i]), float(bpb_1)
+        else:
+            return float(tau_grid[best_i]), float(bpbs[best_i]), float(bpb_1)
     return 1.0, float(bpb_1), float(bpb_1)
 
 
@@ -926,6 +954,7 @@ def main():
         "indep_head": bool(args.indep_head),
         "emb_sqrtD": bool(args.emb_sqrtD),
         "use_pve6": bool(args.use_pve6),
+        "use_head_bias": (str(args.head_marginal) != "none"),
         "eps": 1e-6,
         "seq_len": int(args.seq_len),
     }
@@ -941,6 +970,59 @@ def main():
     if use_ddp and world > 1:
         for p in model.parameters():
             dist.broadcast(p.data, src=0)
+
+    # Fixed Logit-Adjustment HeadMarginal prior (Menon et al. ICLR 2021) strictly from non-holdout /data/train tokens
+    if model.head_bias is not None:
+        hm_mode = str(args.head_marginal)
+        hm_mass = max(1e-3, float(args.head_marginal_mass))
+
+        def _compute_head_marginal():
+            counts = np.zeros(V, dtype=np.float64)
+            n_docs_used = 0
+            w_cat_lw = np.array(
+                [args.w_tool, args.w_sys, args.w_user, args.w_think, args.w_reply,
+                 args.w_tc_shell, args.w_args_synth, args.w_args_copy, args.w_copy_src,
+                 args.w_tool * args.w_dup_resp_mult],
+                dtype=np.float64,
+            )
+            for s_i in range(len(offs)):
+                if s_i in holdout_set:
+                    continue
+                slo, shi = int(offs[s_i, 0]), int(offs[s_i, 1])
+                if shi - slo < 2:
+                    continue
+                n_docs_used += 1
+                t_sl = np.asarray(toks[slo + 1 : shi], dtype=np.int64)
+                c_sl = np.asarray(cats_mmap[slo + 1 : shi], dtype=np.uint8)
+                valid = (t_sl >= 0) & (t_sl < V) & (t_sl != eos_id)
+                if hm_mode == "args_only":
+                    m_sel = valid & ((c_sl == 6) | (c_sl == 7))
+                    if np.any(m_sel):
+                        counts += np.bincount(t_sl[m_sel], minlength=V).astype(np.float64)
+                else:
+                    m_sel = valid & (c_sl < 10)
+                    if np.any(m_sel):
+                        counts += np.bincount(t_sl[m_sel], weights=w_cat_lw[c_sl[m_sel]], minlength=V)
+            tot_c = float(counts.sum())
+            if tot_c <= 0.0:
+                return np.zeros(V, dtype=np.float32), 0.0, n_docs_used
+            alpha = hm_mass / float(V)
+            probs = (counts + alpha) / (tot_c + hm_mass)
+            bias = np.log(probs)
+            bias -= float(bias.mean())
+            return bias.astype(np.float32), tot_c, n_docs_used
+
+        hb_np, hm_tot, hm_docs = _rank0_call_and_bcast(
+            _compute_head_marginal, rank, use_ddp, label="head_marginal"
+        )
+        with torch.no_grad():
+            model.head_bias.copy_(torch.from_numpy(hb_np).to(device=device, dtype=torch.float32))
+        if rank == 0:
+            print(
+                f"[head_marginal] mode={hm_mode} mass={hm_mass:.1f} docs={hm_docs} count={hm_tot:.0f} "
+                f"bias=[{float(hb_np.min()):.3f}, {float(hb_np.max()):.3f}] std={float(hb_np.std()):.3f}",
+                flush=True,
+            )
 
     use_in_surf = bool(args.use_dual_surface) and bool(args.use_in_surface)
     use_head_surf = bool(args.use_dual_surface) and bool(args.use_head_surface)
@@ -1035,9 +1117,19 @@ def main():
     )
     mtp_zero_amask = torch.zeros(max(1, mtp_cap), dtype=torch.float32, device=device)
 
-    # 21-category loss weight LUTs (`0..9` = primary, `10..19` = ExtraRoleGate, `20` = masked empty `{}` arguments)
+    # 21-category loss weight LUTs (`0..9` = primary, `10..19` = ExtraRoleGate/PDLW, `20` = masked empty `{}` arguments)
     eg_on = bool(args.extra_role_gate)
     eg_args = float(args.extra_args_scale) if eg_on else 1.0
+    eg_args_synth = (
+        float(args.extra_args_synth_scale)
+        if (eg_on and float(args.extra_args_synth_scale) >= 0.0)
+        else eg_args
+    )
+    eg_args_copy = (
+        float(args.extra_args_copy_scale)
+        if (eg_on and float(args.extra_args_copy_scale) >= 0.0)
+        else eg_args
+    )
     eg_src = float(args.extra_src_scale) if eg_on else 1.0
     eg_sty = float(args.extra_style_scale) if eg_on else 1.0
     eg_ctx = float(args.extra_ctx_scale) if eg_on else 1.0
@@ -1078,7 +1170,7 @@ def main():
     w_synth_lut = torch.tensor(
         [
             0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, eg_args, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, eg_args_synth, 0.0, 0.0, 0.0,
             0.0,
         ],
         dtype=torch.float32, device=device,
@@ -1086,7 +1178,7 @@ def main():
     w_copy_lut = torch.tensor(
         [
             0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, eg_args, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, eg_args_copy, 0.0, 0.0,
             0.0,
         ],
         dtype=torch.float32, device=device,
@@ -1094,7 +1186,7 @@ def main():
     mtp_cat_lut = torch.tensor(
         [
             0.0, 0.0, 0.0, 0.0, 0.0, 0.45, 1.0, 1.0, 0.30, 0.0,
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.45 * eg_sty, 1.0, 1.0, 0.30, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.45 * eg_sty, eg_args_synth, eg_args_copy, 0.30 * eg_src, 0.0,
             0.0,
         ],
         dtype=torch.float32, device=device,
@@ -1344,7 +1436,7 @@ def main():
                 ce_ws, opt.g_head_sh, head_works, args_stats_out,
                 conj_tgt, beta_conj_cur, True, float(args.z_loss_coeff), None, head_surf_owners,
                 inv_micro, (m_i > 0), (m_i == n_micro - 1),
-                tau_rows, float(args.floor_temp),
+                tau_rows, float(args.floor_temp), model.head_bias,
             )
             loss_main_sum = loss_main_sum + loss_main_m.detach()
             anll_sum = anll_sum + args_stats_out[0]
@@ -1368,7 +1460,7 @@ def main():
                         w_stats[1], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                         None, 0.0, False, 0.0, None, None,
                         inv_micro, False, False,
-                        None, 0.05,
+                        None, 0.05, model.head_bias,
                     )
                     total_loss_m = total_loss_m + lam2_cur * loss2
                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -1383,7 +1475,7 @@ def main():
                         w_stats[2], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                         None, 0.0, False, 0.0, None, None,
                         inv_micro, False, False,
-                        None, 0.05,
+                        None, 0.05, model.head_bias,
                     )
                     total_loss_m = total_loss_m + lam3_cur * loss3
 
@@ -1938,9 +2030,12 @@ def main():
         if best_tau != 1.0:
             with torch.no_grad():
                 model.lm_head.weight.mul_(1.0 / best_tau)
+                if model.head_bias is not None:
+                    model.head_bias.mul_(1.0 / best_tau)
         if rank == 0:
             print(
-                f"[temp_cal] tau*={best_tau:.3f} folded into lm_head.weight | "
+                f"[temp_cal] tau*={best_tau:.3f} folded into lm_head.weight"
+                f"{'+head_bias' if model.head_bias is not None else ''} | "
                 f"val_sel={temp_cal_base_bpb:.5f} -> {temp_cal_val_bpb:.5f} "
                 f"(delta={temp_cal_val_bpb - temp_cal_base_bpb:+.5f})",
                 flush=True,
