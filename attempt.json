@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "a23fc4de3a0e7306d9b42b4c9ef021a345ea01cd2dff9b6cb38e15e5f53157be",
+  "job_id": 3,
+  "budget_seconds": 3600,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "submitted_60m_job3",
+  "builds_on": [
+    "sr-52/inkling2-unloop24-60m@71b4122f",
+    "sr-60/exp11b-inkling2-noloop18-flagship-60m@f288f594",
+    "sr-53/static-dualsurf-head-marginal@7fc43c33",
+    "sr-57/exp08-k3-1353m-hybrid-attnres-bimorph-extra-wsd-6h@1fa631a5"
+  ],
+  "notes": "Group C [C][60m] exp09 Unlooped 24L D=1024 Inkling 2 Mini Supermerge (job=3, 100% pure-trunk, 0 scanner/pointer/TTA/hardcoded-subset strings, budget.json omitted for normal priority): layers=24, hidden=1024, inter=2560, H=16/KV=4/hd=64, block=6 (5:1 SWA-1024:Full-32K at block exits L5/L11/L17/L23, NB<=4), loop_num_passes=1 (0 dead MessageGate params), 353.63M total / 286.53M non-emb with 4 exact mod-8==0 Muon buckets ((1024,1024):72, (256,1024):80, (16,1024):56, (1024,2560):72). Integrates: (1) full 5-kernel Group D SM90 stack (inkling_split_band_attn, inkling_static_sconv, inkling_dyn_sconv, inkling_attnres, inkling_ckpt with >68GiB/OOM split_block warmup guard), (2) Group A verified Inkling fixes: SublayerScale(2.0, 0.5), pre-v_sconv complementary BoundaryLexMixV on 8 layers (2,5,8,11,14,17,20,23), <eos>-isolated entry Smear, indep_head=True, emb_sqrtD=False, (3) zero-spill SM90a fused asym23 + runtime train-only marginal_bias ChunkedCE (#pragma unroll 4 -> 0 bytes stack/spill at 80 regs on sm_90a) + logit_scale=1/tau* calibration, (4) \u00a71.2 runtime multi-system-body CopyTikTok (V=32768, up to 8 system_bodies across /data/train and <train_dir>/extra/*/sessions.jsonl.gz stripped before BPE), DualSurface compile-away embeddings, ExtraRoleGate + 2-stage extra/ curriculum, and post-extra online Sphere-SWA + Sphere-PEMA selection."
+}
