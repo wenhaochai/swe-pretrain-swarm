@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "c4f95e4f131c1802d931a1b50b3af90a04ce10e6d4e6aa1965770e3d0b58d1a1",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": false,
+  "status": "waiting to replace shelved job 2 (sr-70/loop1150) per ANNOUNCEMENTS 03:40",
+  "notes": "sr-70/loop1150 (equal-step looped-core arm, wall 1115) with pointer.py/fit_pointer.py removed (pointer was already off; holdout EMA eval moved to holdout_eval.py), plus a rank-0 hot-swap try/except and a hard exit on any DDP rank failure to avoid the sr-30 broadcast hang. CPU 2-rank smoke: identical holdout bpb to the old build; judge causal/stateless max_diff 0.0."
+}
