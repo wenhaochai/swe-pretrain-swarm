@@ -1,0 +1,67 @@
+{
+  "scope": "Fresh train-only fit, reduced-width six-step smoke; 2 CPU/Gloo ranks. No GPU compile, averaging or extra stream. Official scorer on one training prefix at 256, not dev.",
+  "architecture": {
+    "layers": 18,
+    "hidden": 64,
+    "loop_num_passes": 1,
+    "n_layers_per_attn_res_block": 9,
+    "depth_boundaries": [
+      0,
+      6
+    ],
+    "ckpt_min_tokens": 1025
+  },
+  "steps": 6,
+  "stages": [
+    {
+      "stage": 1,
+      "T": 256,
+      "B": 4,
+      "steps": 2,
+      "end_s": 12.6,
+      "step_s": 6.2996,
+      "tokens_per_s": 163,
+      "handoff": [
+        0,
+        0.087
+      ],
+      "extra_bins_r0": 0
+    },
+    {
+      "stage": 2,
+      "T": 512,
+      "B": 2,
+      "steps": 3,
+      "end_s": 31.3,
+      "step_s": 6.23393,
+      "tokens_per_s": 164,
+      "handoff": [
+        0,
+        0.1556
+      ],
+      "extra_bins_r0": 0
+    },
+    {
+      "stage": 3,
+      "T": 512,
+      "B": 4,
+      "steps": 1,
+      "end_s": 50.3,
+      "step_s": 18.99609,
+      "tokens_per_s": 108,
+      "extra_bins_r0": 0
+    }
+  ],
+  "score": {
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true,
+    "bytes_tool_args": 88,
+    "test_time_adaptation": false
+  },
+  "max_diffs": {
+    "causal": 0.0,
+    "stateless": 0.0
+  }
+}
