@@ -1,1 +1,1 @@
-{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"total_seconds":null,"run":null,"job":null,"notes":"Train-only 48-step paired repository confirmation; no production submission. Results pending."}
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"total_seconds":null,"run":null,"job":null,"notes":"Train-only 48-step paired repository confirmation; no production submission. Completed: half weight worsened the primary metric at both seeds. Keep 0.11."}

@@ -1,0 +1,50 @@
+{
+  "fixture": {
+    "digest": "a9105d6105ce697cbc597b56c4df048acf5a9444f413d873926abb124f6ae151",
+    "arg_bytes": 5343,
+    "held": 48,
+    "fit": [
+      87,
+      87
+    ],
+    "scanned": 646
+  },
+  "pairs": [
+    {
+      "seed": 56,
+      "control": 2.653069529951528,
+      "half": 2.7335613483460923,
+      "delta": 0.08049181839456443,
+      "repo_wins": 14,
+      "repos": 48,
+      "stage": [
+        10,
+        24,
+        14
+      ],
+      "padded": 63488,
+      "causal_checks": [
+        8,
+        8
+      ]
+    },
+    {
+      "seed": 57,
+      "control": 2.590380648081666,
+      "half": 2.6239573035612995,
+      "delta": 0.03357665547963373,
+      "repo_wins": 16,
+      "repos": 48,
+      "stage": [
+        10,
+        24,
+        14
+      ],
+      "padded": 63488,
+      "causal_checks": [
+        8,
+        8
+      ]
+    }
+  ]
+}
