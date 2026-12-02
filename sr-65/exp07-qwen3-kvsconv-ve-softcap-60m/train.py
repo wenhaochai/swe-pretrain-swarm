@@ -203,6 +203,7 @@ def parse():
     ap.add_argument("--wd_emb", type=float, default=0.02)
     ap.add_argument("--head_dropout", type=float, default=0.05)
     ap.add_argument("--emb_dropout", type=float, default=0.05)
+    ap.add_argument("--neftune_eta", type=float, default=0.06)
     ap.add_argument("--drop_anneal_start", type=float, default=0.65)
     ap.add_argument("--stage3_b_mult", type=int, default=1)
     ap.add_argument("--use_surface_emb", type=int, default=1)
@@ -212,7 +213,7 @@ def parse():
     ap.add_argument("--swa_every", type=int, default=4)
     ap.add_argument("--synth_prior", type=int, default=0)
     ap.add_argument("--ensemble_specs", type=str, default="")
-    ap.add_argument("--target_train_wall", type=float, default=3400.0)
+    ap.add_argument("--target_train_wall", type=float, default=3460.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -4115,6 +4116,12 @@ def _train_one_member(
                 if (model.training and lr_cur > 0.0)
                 else 0.0
             )
+            if hasattr(model, "neftune_eta"):
+                model.neftune_eta = (
+                    float(getattr(margs, "neftune_eta", 0.0)) * drop_scale
+                    if (model.training and lr_cur > 0.0)
+                    else 0.0
+                )
             if is_qwen3:
                 cos = rope_cos.index_select(0, pos_ids)
                 sin = rope_sin.index_select(0, pos_ids)
@@ -4520,6 +4527,8 @@ def _train_one_member(
         if is_inkling and hasattr(IM, "uncompile_inkling_blocks"):
             IM.uncompile_inkling_blocks()
         model.emb_dropout = 0.0
+        if hasattr(model, "neftune_eta"):
+            model.neftune_eta = 0.0
         model.eval()
         if margs.use_swa and (opt.swa_count(0) >= 1 or opt.swa_count(1) >= 1) and float(doc_bytes_np.sum()) > 0.0:
             if opt.swa_count(0) >= 1:

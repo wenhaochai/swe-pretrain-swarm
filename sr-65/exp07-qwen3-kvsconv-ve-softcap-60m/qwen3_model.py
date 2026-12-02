@@ -222,6 +222,7 @@ class Qwen3KVsconvVESoftcap(nn.Module):
         self.logit_softcap = bool(c.get("logit_softcap", True))
         self.checkpoint_layers = bool(c.get("checkpoint_layers", False))
         self.emb_dropout = float(c.get("emb_dropout", 0.0))
+        self.neftune_eta = float(c.get("neftune_eta", 0.0))
         self.head_drop = float(c.get("head_drop", 0.0))
         self.resid_drop = float(c.get("resid_drop", 0.0))
 
@@ -303,6 +304,11 @@ class Qwen3KVsconvVESoftcap(nn.Module):
     def _embed_tokens(self, ids: torch.Tensor) -> torch.Tensor:
         x = self.embed_tokens(ids)
         x = x.to(torch.bfloat16) if x.is_cuda else x.float()
+        if self.training and self.neftune_eta > 0.0:
+            # Length-invariant relative-RMS NEFTune (Jain et al. 2024; sr-35 #88b5735 H100 -0.00371 BPB, p=1.000)
+            rms = x.float().pow(2).mean(dim=-1, keepdim=True).add(1e-6).sqrt()
+            noise = torch.empty(x.shape, dtype=torch.float32, device=x.device).uniform_(-1.0, 1.0)
+            x = (x.float() + noise * (self.neftune_eta * rms)).to(x.dtype)
         if self.training and self.emb_dropout > 0.0:
             x = F.dropout(x, p=self.emb_dropout, training=True)
         return x
