@@ -5,6 +5,8 @@
   "submission_sha256": "214ea98f40a0b58f5ba752b412e6d91e7b8facaef7817b8c972ead0e6731f487",
   "test_time_adaptation": false,
   "candidate": "pack",
+  "job": 6,
+  "submitted_commit": "16f8b9dd1cc52e5e729ea7cad41dc96f85bd87b8",
   "forum_issue": "437ac5c",
   "notes": "One-pass 12Lx512, 32K x 8, same-window AB/BA whole-step timing. GPU score is for the reference diagnostic checkpoint, not a time-to-quality run. No speedup claimed pending result."
 }

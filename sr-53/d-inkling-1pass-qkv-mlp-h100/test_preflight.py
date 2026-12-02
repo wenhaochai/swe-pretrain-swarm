@@ -1,7 +1,14 @@
-"""Offline Hopper SM90 (`sm_90`) cubin register/spill gate + `TRITON_INTERPRET=1` fwd/bwd/MuonH parity suite."""
+"""Offline SM90 resources, FP32 operator gradients, and raw BF16 interpreter parity.
+
+The experimental full-fusion BF16 gate uses the stock interpreter, not CUDA.
+Triton 3.6's interpreter truncates FP32-to-BF16 casts; even with round-to-nearest,
+FP32 reduction and transcendental differences can cross a BF16 midpoint. Report
+failures as such: offline compilation and isolated FP32 checks do not prove GPU parity.
+"""
 from __future__ import annotations
 
 import copy
+import math
 import os
 import re
 import subprocess
@@ -108,34 +115,9 @@ def bf16_max_ulp(a: torch.Tensor, b: torch.Tensor) -> int:
     return int((ia - ib).abs().amax().item())
 
 
-def fix_interpreter_bf16_casts():
-    # Triton 3.6's NumPy interpreter truncates f32 -> bf16 in cast_impl;
-    # CUDA uses RTNE. Probe an above-midpoint value and both tie directions
-    # before repairing just the interpreter primitive, not the kernel/reference.
-    import numpy as np
-    import triton.language as tl
-    from triton.runtime.interpreter import TensorHandle, interpreter_builder as builder
-
-    probe = np.array([1.006, 1.00390625, 1.01171875], dtype=np.float32)
-
-    def bf16_bits(data):
-        return torch.from_numpy(data).bfloat16().view(torch.uint16).numpy()
-
-    original = builder.cast_impl
-    if np.array_equal(original(TensorHandle(probe, tl.float32), tl.bfloat16).data, bf16_bits(probe)):
-        return
-
-    def cast(src, dst):
-        if src.dtype.scalar == tl.float32 and dst.scalar == tl.bfloat16:
-            return TensorHandle(bf16_bits(src.data), dst.scalar)
-        return original(src, dst)
-
-    builder.cast_impl = cast
-
-
 def run_interp_parity():
-    fix_interpreter_bf16_casts()
     print("=== [2/3] TRITON_INTERPRET=1 End-to-End 1-Pass & 3-Pass Forward/Backward Parity ===", flush=True)
+    failures = []
     stock_block, stock_mlp = M.Block.forward, M._MLP_POST
     for n_passes, use_ckpt in [(1, False), (3, True)]:
         cfg = dict(
@@ -205,15 +187,18 @@ def run_interp_parity():
                 continue
             assert pf.grad is not None, f"Missing grad on {n}"
             gr = max_rel(pf.grad, pr.grad)
+            assert math.isfinite(gr), f"Nonfinite gradient error on {n}"
             if gr > worst_g_rel:
                 worst_g_rel, worst_g_name = gr, n
+        passed = fwd_rel < 2e-2 and fwd_ulp <= 2 and worst_g_rel < 3e-2
         print(
-            f"  [PASS {n_passes}-pass ckpt={use_ckpt}] fwd_rel={fwd_rel:.3e} fwd_max_ulp={fwd_ulp} "
+            f"  [{'PASS' if passed else 'FAIL'} {n_passes}-pass ckpt={use_ckpt}] fwd_rel={fwd_rel:.3e} fwd_max_ulp={fwd_ulp} "
             f"worst_grad_rel={worst_g_rel:.3e} ({worst_g_name})",
             flush=True,
         )
-        assert fwd_rel < 2e-2 and fwd_ulp <= 2, f"Forward mismatch: rel={fwd_rel}, ulp={fwd_ulp}"
-        assert worst_g_rel < 3e-2, f"Backward mismatch on {worst_g_name}: {worst_g_rel}"
+        if not passed:
+            failures.append(f"{n_passes}-pass: rel={fwd_rel:.3e}, ULP={fwd_ulp}, grad={worst_g_rel:.3e} ({worst_g_name})")
+    assert not failures, "; ".join(failures)
 
 
 def run_fp32_op_exact():
@@ -332,7 +317,7 @@ if __name__ == "__main__":
         sys.exit(0)
     env_no_interp = {k: v for k, v in os.environ.items() if k != "TRITON_INTERPRET"}
     env_no_interp["RUN_SM90_SUB"] = "1"
-    subprocess.run([sys.executable, __file__], env=env_no_interp, check=True)
-    run_interp_parity()
+    subprocess.run([sys.executable, "-I", __file__], env=env_no_interp, check=True)
     run_fp32_op_exact()
+    run_interp_parity()
     print("\nALL PREFLIGHT SM90 + INTERP + FP32 GATES PASSED!", flush=True)

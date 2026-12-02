@@ -42,7 +42,7 @@ def _use_triton(x: torch.Tensor) -> bool:
 if _HAS_TRITON:
     @triton.jit
     def _fast_exact_tanh(x):
-        """High-accuracy float32 tanh (<1e-6 rel error everywhere, 0 overflow, works on SM90 & TRITON_INTERPRET=1)."""
+        """FP32 approximation supported by both SM90 and the Triton interpreter."""
         ax = tl.abs(x)
         x2 = x * x
         poly = x * (1.0 - x2 * (0.3333333333333333 - 0.13333333333333333 * x2))
