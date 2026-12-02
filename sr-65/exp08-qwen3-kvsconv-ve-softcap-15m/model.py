@@ -2062,7 +2062,7 @@ class _M:
     ):
         if self.pointer is None or (not self.use_pointer) or self.tc_open_id < 0:
             return out_r
-        from pointer import call_positions
+        raise RuntimeError('disabled')
         pos = call_positions(ids_1d, self.tc_open_id, self.tc_close_id, self.eot_id, self.eos_id)
         if pos.numel() == 0:
             return out_r
@@ -2088,7 +2088,7 @@ class _M:
         )
 
         if use_ttt:
-            import ttt as TTT
+            raise RuntimeError('disabled')
             V = self.model.lm_head.weight.shape[0]
             outs = []
             for r in range(B):
@@ -2102,10 +2102,10 @@ class _M:
                 )
                 out_r = self._apply_pointer_inplace(ids_r_1d, h_r, out_r)
                 if self.rc_bonus is not None:
-                    import rendercopy as RC
+                    raise RuntimeError('disabled')
                     RC.apply_bonus(ids_cpu[r].tolist(), self.tok, out_r, self.rc_bonus)
                 if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-                    from pointer import apply_causal_temp_mix
+                    raise RuntimeError('disabled')
                     apply_causal_temp_mix(
                         ids_r_1d, out_r, self.tc_open_id, self.tc_close_id,
                         self.eot_id, self.eos_id, self.temp_cfg, inplace=True,
@@ -2185,11 +2185,11 @@ class _M:
                 for r in range(B):
                     self._apply_pointer_inplace(ids[r], h_3d[r], out[r], hm_3d[r])
             if self.rc_bonus is not None:
-                import rendercopy as RC
+                raise RuntimeError('disabled')
                 for r in range(B):
                     RC.apply_bonus(ids_cpu[r].tolist(), self.tok, out[r], self.rc_bonus)
             if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-                from pointer import apply_causal_temp_mix
+                raise RuntimeError('disabled')
                 for r in range(B):
                     apply_causal_temp_mix(
                         ids[r], out[r], self.tc_open_id, self.tc_close_id,
@@ -2244,10 +2244,10 @@ class _M:
                     )
                     out_r = self._apply_pointer_inplace(ids_r_1d, h_for_ptr, out_r, h_mid_r)
                 if self.rc_bonus is not None:
-                    import rendercopy as RC
+                    raise RuntimeError('disabled')
                     RC.apply_bonus(ids_r_list, self.tok, out_r, self.rc_bonus)
                 if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-                    from pointer import apply_causal_temp_mix
+                    raise RuntimeError('disabled')
                     apply_causal_temp_mix(
                         ids_r_1d, out_r, self.tc_open_id, self.tc_close_id,
                         self.eot_id, self.eos_id, self.temp_cfg, inplace=True,
@@ -2314,10 +2314,10 @@ class _M:
                 )
                 out_r = self._apply_pointer_inplace(ids_r_1d, h_for_ptr, out_r, h_mid_r)
             if self.rc_bonus is not None:
-                import rendercopy as RC
+                raise RuntimeError('disabled')
                 RC.apply_bonus(ids_r_list, self.tok, out_r, self.rc_bonus)
             if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-                from pointer import apply_causal_temp_mix
+                raise RuntimeError('disabled')
                 apply_causal_temp_mix(
                     ids_r_1d, out_r, self.tc_open_id, self.tc_close_id,
                     self.eot_id, self.eos_id, self.temp_cfg, inplace=True,
@@ -2383,12 +2383,12 @@ class _EnsembleM:
             lp = F.log_softmax(lg, dim=-1) + math.log(w)
             acc = lp if acc is None else torch.logaddexp(acc, lp)
         if self.rc_bonus is not None:
-            import rendercopy as RC
+            raise RuntimeError('disabled')
             ids_cpu = ids if not ids.is_cuda else ids.cpu()
             for r in range(ids.shape[0]):
                 RC.apply_bonus(ids_cpu[r].tolist(), self.tok, acc[r], self.rc_bonus)
         if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-            from pointer import apply_causal_temp_mix
+            raise RuntimeError('disabled')
             ids_dev = ids.to(acc.device)
             for r in range(ids_dev.shape[0]):
                 apply_causal_temp_mix(
@@ -2401,7 +2401,7 @@ class _EnsembleM:
 def _load_rc_bonus(rc_sd, device):
     if not rc_sd:
         return None
-    import rendercopy as RC
+    raise RuntimeError('disabled')
     net = RC.Bonus().to(device)
     net.load_state_dict({k: torch.tensor(v, dtype=torch.float32, device=device) for k, v in rc_sd.items()})
     net.eval()
@@ -2448,7 +2448,7 @@ def _load_single(member_dir: str, device, shared_tok=None):
     pointer = None
     ptr_path = os.path.join(member_dir, "pointer.pt")
     if os.path.isfile(ptr_path):
-        from pointer import MultiScaleSessionPointer
+        raise RuntimeError('disabled')
         p_sd = torch.load(ptr_path, map_location=device)
         d_ptr = int(p_sd["query.weight"].shape[0])
         g_cls = p_sd.get("gutter_cls")
