@@ -6,7 +6,7 @@
   "status": "staged",
   "budget_seconds": 900,
   "test_time_adaptation": false,
-  "submission_sha256": "0415a32db3e3bd785853a8b585d3337a07fa5ddeaa165538cab14c44cc71342a",
+  "submission_sha256": "a61c587109f1577770b8d92f4a3728dd819b8c219b23608b14f0137998a0742a",
   "builds_on": [
     "sr-35/exp10b-b15m-sub10-bashnorm@7cd73059",
     "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
