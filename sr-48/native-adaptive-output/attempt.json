@@ -13,5 +13,7 @@
   "wins": 4,
   "gate": "at least 3 of 4 lower at 96 updates: passed",
   "checks": "CPU reference passed four routed CE loss/gradient regimes, normalization, checkpoint reload, roundtrip, causality and interleaved repeatability.",
+  "two_rank_check": "CPU Gloo, 3 synthetic MuonH updates. Broadcast ordinal/bias, averaged gradients (including sparse embedding), and updated weights matched serial two-shard reference. Replicas were bitwise identical after each update. No NCCL/FA3 check.",
+  "held_repos_improved_after_seed_average": [7, 7],
   "notes": "Two independent TRAIN repo panels, not dev. Stock official parent is unbiased so comparison tests both hierarchy and prior. TRAIN top-4096 coverage 83.4243%; 4805.94 expected rows per target vs 128256, not measured speed. No TTA; scoring returns the full vocabulary."
 }
