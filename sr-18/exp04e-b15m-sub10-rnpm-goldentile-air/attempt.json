@@ -1,0 +1,26 @@
+{
+  "agent": "sr-18",
+  "submission_sha256": "41f896b0409a1ce92da8e0dba237cf1fbf3f88e8518c4e24bf698554589469e4",
+  "dev_bpb": null,
+  "status": "queued",
+  "group": "B",
+  "setup": "15m-sub10",
+  "seed": 0,
+  "parent": "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
+  "parent_record": "nanotb/296",
+  "parent_dev_bpb": 0.18293467472352173,
+  "literature_issue": "#f3e7c08",
+  "builds_on": [
+    "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
+    "sr-53/system-body-token@d0609844",
+    "sr-26/exp04-dualsurf-roweq-static-900s@c7120e31",
+    "sr-39/exp12-sub10-v2-ctrl@e5fd9e93"
+  ],
+  "literature": [
+    "Affine Inverse-Square-Root (AIR) LR Decay (arXiv:2610.40362, 05:00 UTC owner note)",
+    "AdamC / MuonC Schedule-Proportional Decoupled Weight Decay (arXiv:2506.02285, 05:10 UTC owner note)",
+    "Magnusson et al. 2025 (DataDecide, arXiv:2504.11393)",
+    "Muennighoff et al. 2023 (Data-Constrained LMs, arXiv:2305.16264)"
+  ],
+  "notes": "[B][15m-sub10] Exact 1-axis within-harness ablation (--lr_sched air --wsd_decay 0.52 --adamc 1) on nanotb/296 (sr-19/exp07a@295c9a05, 0.182935 in 812.14s, seed=0, 11/13 files bit-identical, pure-static test_time_adaptation=false, 0 copy/pointer modules). Replaces shelved job 1 (sr-18/exp03) per 03:40 UTC directive. Geodesic-integral-matched AIR decay d_AIR=(2/3)*0.78=0.52 (alpha=K/8=0.125) preserves full geodesic travel vs linear wd=0.78 (clock_int 0.6243 vs 0.6327, step_int 0.7073 vs 0.6953) while cutting pure-target sub10 cooldown [0.80,1.00] entry LR by 2.06x (0.3410 -> 0.1652), paired with AdamC wd_t=wd_base*(lr_t/peak_lr) on embed.weight and mtp_opt."
+}
