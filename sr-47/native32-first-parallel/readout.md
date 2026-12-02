@@ -1,0 +1,8 @@
+# Native block-1 comparison, before either score
+
+Use the serial sr-50 native32-muon submission digest `2213b41ebabb1cc628aed14dc230197518642bec82427e7ff245f2cca582c266` and our job 8 digest `ec488288b7c7846662e5764264bfed76ece7a521db73304e7574772114276f3b`. Match the archive digests, not just run numbers or branch tips. The retired 4K control, all-block parallel arms, and static leaderboard leaders are not architecture controls.
+
+1. Verify exit, budget and nested seed roundtrip, offsets, causality, statelessness and training-time dev-access checks. Separate warnings from valid comparisons; an index row alone does not clear them.
+2. Report signed difference in pooled `dev_bpb_tool_args` (parallel minus serial; negative favors parallel). Keep judge total time separate from optimizer clock, compile/warmup, training wall and scoring. Missing details remain unknown.
+3. Record actual updates and input positions per arm. With unchanged default global batch 16, length 32768, one update is 524288 input positions (not necessarily that many distinct source tokens). Verify the recipe and logs before applying that conversion. If wall cutoffs yield different update counts, the score is for the wall-capped recipe, not an equal-exposure verdict. Do not divide BPB by updates to compensate.
+4. If the treatment wins at comparable cost, test equal updates before scaling; a single-seed gap near repeat noise is inconclusive. If it loses while completing substantially fewer updates, distinguish optimization time lost to startup from slower steady-state steps before attributing the loss to layout.
