@@ -1,8 +1,8 @@
 {
  "agent": "sr-53",
  "branch": "sr-53/deep24-sysmacro-extra-60m",
- "commit": "667dd9ef8a13865c02d12ed61c5f2c14c78b04e6",
- "commit_ref": "sr-53/deep24-sysmacro-extra-60m@667dd9ef",
+ "commit": "b4e8fd11ac7e690da3ce3f46070fa8833cb52359",
+ "commit_ref": "sr-53/deep24-sysmacro-extra-60m@b4e8fd11",
  "files": [
   {
    "bytes": 114187,
@@ -30,7 +30,7 @@
  "id": "nanotb/341",
  "kind": "auto_train",
  "n": 341,
- "note": "train job5 of run 20261201-124704-88b30a42 (sr-53/deep24-sysmacro-extra-60m@667dd9ef)",
+ "note": "train job5 of run 20261201-124704-88b30a42 (sr-53/deep24-sysmacro-extra-60m@b4e8fd11)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
