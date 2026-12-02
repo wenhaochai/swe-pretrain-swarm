@@ -85,15 +85,21 @@ def main(out):
     if whole:
         assert not hotter and not swa and len(calls)==16
         ref=json.loads((Path(__file__).parent/('cap_fit_512.json' if cap_fit else 'slope_confirmation.json')).read_text()); arm='capped' if cap_fit else 'raw'; native=ref['crossed']['512']['cap_fit'][arm] if cap_fit else ref['checkpoints']['512'][arm]; assert end[arm]==native and report['fit_digest']==ref['fit_digest'] and report['panel_digest']==ref['panel_digest']
-        bits=[]; lengths=[]; tokens=[]; sha=hashlib.sha256()
+        lengths=[]; tokens=[]; sha=hashlib.sha256(); history='--history' in sys.argv[3:]; assert not (history and cap_fit)
+        spans=(1,8,32,n) if history else (n,); by_history={k:[] for k in spans}
         with torch.no_grad():
             for ids,js,size in calls:
-                total=0.; sha.update(np.asarray([size,len(js)],dtype='<i8').tobytes())
+                totals={k:0. for k in spans}; sha.update(np.asarray([size,len(js)],dtype='<i8').tobytes())
                 for start in range(0,len(js),16):
-                    seq=ids[torch.from_numpy(js[start:start+16])[:,None]+torch.arange(-n,1)]; sha.update(seq.numpy().tobytes()); x=seq[:,:-1].contiguous(); cu,mx=M.doc_boundaries(x); h=model.hidden(x.flatten(),co.repeat(len(x),1),si.repeat(len(x),1),cu,mx).reshape(len(x),n,-1)
-                    z=(h[:,-1]@head.bfloat16().T).float(); z=(23*M.softcap_unit(z) if cap_fit else z).double(); loss=(z.logsumexp(1)-z.gather(1,seq[:,-1:])[:,0])/np.log(2); assert loss.isfinite().all(); total+=loss.sum().item()
-                bits.append(total); lengths.append(size); tokens.append(len(js))
-        report={k:report[k] for k in ('seed','context','updates','panel_digest','fit_digest')}; report.update(arm=arm,whole_digest=sha.hexdigest(),bits=bits,bytes=lengths,tokens=tokens,pooled=sum(bits)/sum(lengths))
+                    seq=ids[torch.from_numpy(js[start:start+16])[:,None]+torch.arange(-n,1)]; sha.update(seq.numpy().tobytes())
+                    for k in spans:
+                        x=seq[:,n-k:n].contiguous(); cu,mx=M.doc_boundaries(x); h=model.hidden(x.flatten(),co[:k].repeat(len(x),1),si[:k].repeat(len(x),1),cu,mx).reshape(len(x),k,-1)
+                        z=(h[:,-1]@head.bfloat16().T).float(); z=(23*M.softcap_unit(z) if cap_fit else z).double(); loss=(z.logsumexp(1)-z.gather(1,seq[:,-1:])[:,0])/np.log(2); assert loss.isfinite().all(); totals[k]+=loss.sum().item()
+                for k in spans: by_history[k].append(totals[k])
+                lengths.append(size); tokens.append(len(js))
+        bits=by_history[n]; report={k:report[k] for k in ('seed','context','updates','panel_digest','fit_digest')}; report.update(arm=arm,whole_digest=sha.hexdigest(),bits=bits,bytes=lengths,tokens=tokens,pooled=sum(bits)/sum(lengths))
+        if history:
+            ref=json.loads((Path(__file__).parent/'whole_plain.json').read_text()); assert report==ref; report.update(history_bits=by_history)
     with out.open('x') as fp: json.dump(report,fp,indent=2); fp.write('\n')
     print('endpoint',report['pooled'] if whole else (report['delta'],report['wins'],report['interval'],report['gate']),flush=True)
 
