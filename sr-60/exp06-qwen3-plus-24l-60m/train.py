@@ -91,7 +91,7 @@ def parse():
     ap.add_argument("--sliding_window", type=int, default=2048)
     ap.add_argument("--global_every", type=int, default=4)
     ap.add_argument("--use_kv_sconv", type=int, default=1)
-    ap.add_argument("--sconv_init_std", type=float, default=0.25)
+    ap.add_argument("--sconv_init_std", type=float, default=0.02)
     ap.add_argument("--use_value_embeds", type=int, default=1)
     ap.add_argument("--num_ve_tables", type=int, default=5)
     ap.add_argument("--ve_gate_dim", type=int, default=32)
@@ -125,6 +125,7 @@ def parse():
     ap.add_argument("--beta2_base", type=float, default=0.98)
     ap.add_argument("--beta2_cool", type=float, default=0.99)
     ap.add_argument("--max_grad_norm", type=float, default=1.0)
+    ap.add_argument("--head_row_eq", type=float, default=0.15)  # RowEq-AdamH (sr-26/exp04 auto/213 #1 pure-static 0.15143)
     # Group B anti-memorization
     ap.add_argument("--p1_tier_a", type=float, default=0.85)
     ap.add_argument("--p1_res0_rel", type=float, default=0.55)
@@ -305,10 +306,18 @@ def clip_(grads: list, max_norm: float):
     return norm
 
 
-def _adamh(W, g, mu, nu, lr, b1: float, b2, bc1, bc2, eps: float):
+def _adamh(
+    W, g, mu, nu, lr, b1: float, b2, bc1, bc2, eps: float,
+    row_eq_scale: float = 0.0, r0_priv: float = 1.0, s_eq: int = 0,
+):
     mu.lerp_(g, 1.0 - b1)
     nu.lerp_(g * g, 1.0 - b2)
     u = (mu / bc1) / ((nu / bc2).sqrt() + eps)
+    if row_eq_scale > 0.0 and s_eq > 0:
+        # RowEq-AdamH (sr-26/exp04 auto/213): radial restoring term on private lm_head slice before Frobenius retraction
+        w_priv = W[:, :s_eq]
+        r_row = w_priv.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+        u[:, :s_eq].add_(w_priv * (row_eq_scale * (1.0 - (r0_priv / r_row))))
     W.copy_(norm_preserving(W[None], u[None], lr)[0])
 
 
@@ -316,7 +325,7 @@ _adamh_c = _adamh
 
 
 class Qwen3MuonH:
-    """Frobenius-sphere MuonH (dense attn/MLP projections) + AdamH (lm_head) + AdamW (embed/ve/sconv/gates/norms)."""
+    """Frobenius-sphere MuonH (dense attn/MLP projections) + RowEq-AdamH (lm_head) + AdamW (embed/ve/sconv/gates/norms)."""
 
     def __init__(
         self,
@@ -329,11 +338,13 @@ class Qwen3MuonH:
         beta2: float = 0.98,
         eps: float = 1e-20,
         max_grad_norm: float = 1.0,
+        head_row_eq: float = 0.15,
     ):
         self.m, self.b1, self.b2, self.eps, self.mgn = momentum, beta1, beta2, eps, max_grad_norm
         self.wd_emb = float(wd_emb)
         self.wd_ve = float(wd_ve)
         self.lr_ve_scale = float(lr_ve_scale)
+        self.head_row_eq = max(0.0, float(head_row_eq))
 
         self.muon = []
         for blk in model.layers:
@@ -350,6 +361,17 @@ class Qwen3MuonH:
         self.head = model.lm_head.weight
         self.h_mu = torch.zeros_like(self.head)
         self.h_nu = torch.zeros_like(self.head)
+        V, D = self.head.shape
+        self.head_priv_dim = (D // 2) if (getattr(model, "head_surface_rows", None) is not None) else D
+        self.head_r0_priv = max(
+            1e-8,
+            float(self.head.detach()[:, :self.head_priv_dim].float().norm().item()) / math.sqrt(max(1, V)),
+        )
+        self.head_row_eq_scale = (
+            self.head_row_eq * math.sqrt(float(max(1, self.head_priv_dim))) / self.head_r0_priv
+            if self.head_row_eq > 0.0
+            else 0.0
+        )
         self.t = 0
         self.b2_prod = 1.0
 
@@ -414,6 +436,9 @@ class Qwen3MuonH:
             torch.tensor(1.0 - self.b1 ** self.t, device=dev, dtype=torch.float32),
             torch.tensor(max(1e-6, 1.0 - self.b2_prod), device=dev, dtype=torch.float32),
             self.eps,
+            self.head_row_eq_scale,
+            self.head_r0_priv,
+            self.head_priv_dim,
         )
 
         wait("adam")
@@ -901,6 +926,7 @@ def train_one_member(
     opt = Qwen3MuonH(
         model, wd_emb=args.wd_emb, wd_ve=args.wd_ve, lr_ve_scale=args.lr_ve_scale,
         beta2=args.beta2_base, max_grad_norm=args.max_grad_norm,
+        head_row_eq=args.head_row_eq,
     )
     global _adamh_c
     if do_compile and use_cuda:
