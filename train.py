@@ -1,7 +1,7 @@
-"""Group B Pure-Static Anti-Memorization Flagship Trainer (`sr-35/exp07`).
+"""Group C Pure-Static Extra-Curriculum Flagship Trainer (`sr-67/exp06_60m`).
 
-Zero pointer / zero copy-mixer / zero test-time-adaptation (`test_time_adaptation=false`).
-Strictly from scratch on `--data` (`/data/train`), strictly causal & stateless.
+Pure static neural causal LM (`test_time_adaptation=false`).
+Strictly from scratch on `--data` (`/data/train` + `/data/train/extra`), strictly causal & stateless.
 
 Core Group B stack:
   1. Fast non-blocking setup: `pyarrow` 16MB AsyncMetadataScanner + `sr-56/span-role-tagger` (`AtomicThinkMixin`).
@@ -96,7 +96,6 @@ def parse():
     ap.add_argument("--use_holo", type=int, default=1)
     ap.add_argument("--use_lexmix_v", type=int, default=1)
     ap.add_argument("--use_ssmax", type=int, default=0)
-    ap.add_argument("--use_ptr_sink", type=int, default=0)
     ap.add_argument("--use_recency", type=int, default=1)
     ap.add_argument("--use_lexsym_init", type=int, default=1)
     ap.add_argument("--s_iso_init", type=float, default=0.25)
@@ -953,7 +952,6 @@ def main():
         "use_holo": bool(args.use_holo),
         "use_lexmix_v": bool(args.use_lexmix_v),
         "use_ssmax": bool(args.use_ssmax),
-        "use_ptr_sink": bool(args.use_ptr_sink),
         "use_recency": bool(args.use_recency),
         "use_lexsym_init": bool(args.use_lexsym_init),
         "s_iso_init": float(args.s_iso_init),
@@ -1806,7 +1804,6 @@ def main():
         cfg_out = {
             "model": model_cfg,
             "test_time_adaptation": False,
-            "pointer_enabled": False,
             "pure_static": True,
             "dual_surface_folded": bool(use_in_surf or use_head_surf),
             "winner_swa": best_name,
