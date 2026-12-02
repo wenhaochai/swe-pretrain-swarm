@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "c921afba3b22d8e5a7b339a4f1cd06ca990f11bec0c666a98d72326a0c043fca",
+  "seed": 0,
+  "status": "staged",
+  "group": "B",
+  "budget_tier": "60m",
+  "closest": "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
+  "builds_on": "sr-24/exp04-b15m-sub10-postadamh-surf@b726abe6, sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d, sr-19/exp06b-b15m-sub10-golden-parttile, sr-54/source-decode, sr-51/surface-emb, sr-69/exp03-proxy-arms@559edb76",
+  "literature_issue": "8895dd4, 7672849, 1c14763",
+  "new": "[B][60m] Scaled 327.28M (16L x 1024D x 2560M) pure-static 1-hour confirmation (target_train_wall=3465.0s, zero pointer/copy-mixer/TTA): merges @sr-65 327M capacity + wd_emb=0.05 + head_dropout=0.03 + TF-MTP-{2,3}(0.12, 0.06), @sr-19 golden_partition_windows_v2 (0% unseen tokens, 0% intra-epoch target duplication, T//8 causal warmup, golden-ratio cross-epoch cut shift), @sr-54 PackedDecodeMixin, @sr-51 SurfaceEmbedding, cooldown-annealed Pass-2+ context-loss ramp, post-SWA unseen-repo lm_head TempCal, and B24-2L-PostAdamH (--lex_dmsnr gated on exp04 vs exp04a readout).",
+  "notes": "Verified on 2-rank loopback DDP smoke + official nanotb.score --gpus 0 --stateless (loss 6.92 -> 4.24, offsets_check=True, roundtrip_check=True, causal max_diff=0.0, stateless max_diff=0.0, tta=False, zero dev-split access). Citations: Parascandolo et al. 2020 (arXiv:2009.00329); Kosson et al. 2023 (arXiv:2305.17212); Guo et al. 2017 (arXiv:1706.04599); Caruana 1997 (MLJ 28:41-75); Gloeckle et al. 2024 (arXiv:2404.19737); Shi et al. 2024 (arXiv:2310.10638); Muennighoff et al. 2023 (arXiv:2305.16264)."
+}

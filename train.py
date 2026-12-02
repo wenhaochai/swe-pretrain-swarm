@@ -96,9 +96,9 @@ def parse():
     ap.add_argument("--window_pattern", type=str, default="SSSL")
     ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    ap.add_argument("--layers", type=int, default=12)
+    ap.add_argument("--layers", type=int, default=16)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2048)
+    ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -132,9 +132,10 @@ def parse():
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
-    # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD + Pass-2+ Causal-Orphan Ramp
+    # Within-Repo PPS + Golden-Phase Exact Partition Tiling (`--golden_part_tile 1`) + Pass-2+ Causal-Orphan Ramp
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--golden_part_tile", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=128)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
@@ -152,12 +153,13 @@ def parse():
     ap.add_argument("--lex_warm", type=int, default=64)
     ap.add_argument("--lex_fade_start", type=float, default=0.88)
     ap.add_argument("--lex_end_fade", type=float, default=0.35)
-    ap.add_argument("--wd_emb", type=float, default=0.0)
+    ap.add_argument("--wd_emb", type=float, default=0.05)
+    ap.add_argument("--head_dropout", type=float, default=0.03)
     ap.add_argument("--cr_snr", type=int, default=0)
     ap.add_argument("--cr_snr_beta", type=float, default=0.92)
     ap.add_argument("--cr_snr_min", type=float, default=0.25)
     ap.add_argument("--cr_snr_warm", type=int, default=64)
-    ap.add_argument("--mtp_tf_drop", type=float, default=0.50)
+    ap.add_argument("--mtp_tf_drop", type=float, default=0.0)
     ap.add_argument("--mtp_end_frac", type=float, default=0.90)
     ap.add_argument("--swa_enable", type=int, default=1)
     ap.add_argument("--swa_start", type=float, default=0.72)
@@ -196,8 +198,8 @@ def parse():
     ap.add_argument("--anneal_start", type=float, default=0.68)
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
-    ap.add_argument("--mtp2_weight", type=float, default=0.0)
-    ap.add_argument("--mtp3_weight", type=float, default=0.0)
+    ap.add_argument("--mtp2_weight", type=float, default=0.12)
+    ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
     # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Speedrun Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
@@ -1442,6 +1444,7 @@ def compute_selection_plan(
     repo_alpha: float,
     res0_rel: float,
     dup_rel: float,
+    golden_part_tile: bool = False,
 ):
     """Within-Repo Token-Weighted Normalized Adaptive Selection, excluding `holdout_set`."""
     N = len(offs)
@@ -1449,7 +1452,11 @@ def compute_selection_plan(
         return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.int32), {"n_tot": 0}
 
     lens = (offs[:, 1] - offs[:, 0]).astype(np.int64)
-    eff_L = np.minimum(lens, T).astype(np.float64) if one_win_per_sess else lens.astype(np.float64)
+    eff_L = (
+        np.minimum(lens, T).astype(np.float64)
+        if (one_win_per_sess and not golden_part_tile)
+        else lens.astype(np.float64)
+    )
     eff_L = np.maximum(eff_L, 1.0)
     is_hold = np.array([i in holdout_set for i in range(N)], dtype=bool)
     eff_L_train = np.where(is_hold, 0.0, eff_L)
@@ -1631,6 +1638,36 @@ class GoldenEpochResampler:
         return keep
 
 
+def golden_partition_windows_v2(L: int, T: int, warm: int, epoch: int, hv: int):
+    """Golden-Phase Exact Partition Tiling (`@sr-19` `sr-19/exp06b-b15m-sub10-golden-parttile`):
+    partitions every token `[0, L)` as a supervised target once per epoch (`0.00%` unseen tokens,
+    `0.00%` intra-epoch target duplication), with `warm` causal context prefix and golden-ratio
+    cross-epoch cut jitter while keeping non-tail segments exact length `T`.
+    """
+    if L <= T:
+        return [(0, L, 0)]
+    warm = min(max(32, int(warm)), max(32, T // 3))
+    S = max(1, T - warm)
+    segs = [(0, T, 0)]
+    sup_cursor = T
+    if int(epoch) > 0 and sup_cursor < L:
+        max_shift = min(S // 2, T - warm)
+        u = ((int(epoch) * GoldenEpochResampler.PHI) + ((int(hv) & 0xFFFFFFFF) / 4294967296.0)) % 1.0
+        shift = int(round(u * max_shift))
+        lo1 = max(0, T - warm - shift)
+        hi1 = min(L, lo1 + T)
+        sf1 = T - lo1
+        if hi1 > T:
+            segs.append((lo1, hi1, sf1))
+            sup_cursor = hi1
+    while sup_cursor < L:
+        lo = max(0, sup_cursor - warm)
+        hi = min(L, lo + T)
+        segs.append((lo, hi, sup_cursor - lo))
+        sup_cursor = hi
+    return segs
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -1639,12 +1676,14 @@ def build_eval_aligned_bins(
     sess_hashes: np.ndarray = None,
     ctx_warmup: int = 8192,
     epoch: int = 0,
+    golden_part_tile: bool = False,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`)."""
+    """Packs `<=T` sessions intact and `>T` sessions via Golden-Phase Exact Partition Tiling or 1-Window Rotating FFD."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    part_warm = min(max(128, T // 8), max(128, T // 3)) if T >= 512 else max(16, T // 8)
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1659,6 +1698,14 @@ def build_eval_aligned_bins(
                 full_bins.append([(s_idx, slo, shi, 0)])
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
+        elif golden_part_tile:
+            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+            for r_lo, r_hi, sf in golden_partition_windows_v2(n, T, part_warm, epoch, hv):
+                seg_len = r_hi - r_lo
+                if seg_len == T:
+                    full_bins.append([(s_idx, slo + r_lo, slo + r_hi, sf)])
+                else:
+                    short_segs.append((-seg_len, s_idx, slo + r_lo, slo + r_hi, sf))
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
@@ -1754,6 +1801,7 @@ def pack_epoch_sharded_bins(
     repo_ids: np.ndarray = None,
     repo_disjoint_halves: bool = False,
     seed: int = 0,
+    golden_part_tile: bool = False,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1781,6 +1829,7 @@ def pack_epoch_sharded_bins(
                     sub_b = build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                        golden_part_tile=golden_part_tile,
                     )
                     all_bins.extend(sub_b)
                     bin_groups.extend([g_val] * len(sub_b))
@@ -1790,6 +1839,7 @@ def pack_epoch_sharded_bins(
                 all_bins = build_eval_aligned_bins(
                     offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                     sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                    golden_part_tile=golden_part_tile,
                 )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1801,6 +1851,7 @@ def pack_epoch_sharded_bins(
                         sub_b = build_eval_aligned_bins(
                             offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                             sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                            golden_part_tile=golden_part_tile,
                         )
                         all_bins.extend(sub_b)
                         bin_groups.extend([g_val] * len(sub_b))
@@ -1811,6 +1862,7 @@ def pack_epoch_sharded_bins(
                         build_eval_aligned_bins(
                             offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                             sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                            golden_part_tile=golden_part_tile,
                         )
                     )
             shard_bounds.append(len(all_bins))
@@ -3253,7 +3305,9 @@ def _run_main():
                 repo_alpha=args.repo_alpha,
                 res0_rel=args.res0_rel,
                 dup_rel=args.dup_rel,
+                golden_part_tile=bool(args.golden_part_tile),
             )
+            sel_stats["golden_part_tile"] = bool(args.golden_part_tile)
             sel_stats["meta_pending_s1"] = bool(meta_pending)
             sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
             sel_stats["n_val_eval"] = len(val_eval_docs)
@@ -3353,6 +3407,7 @@ def _run_main():
                 repo_ids=repo_ids_box[0],
                 repo_disjoint_halves=bool(args.repo_disjoint_halves or args.cr_snr or args.lex_dmsnr),
                 seed=args.seed,
+                golden_part_tile=bool(args.golden_part_tile),
             )
 
         epoch_cache = {}
@@ -3668,8 +3723,10 @@ def _run_main():
             if do_prof:
                 ev1.record()
 
+            head_drop = float(getattr(args, "head_dropout", 0.0))
+            h_ce = F.dropout(h, p=head_drop, training=True) if (head_drop > 0.0 and model.training and lr_cur > 0.0) else h
             loss_main = CK.FusedDenseBF16CE.apply(
-                h, opt.head_act, tgt, w_tot, a_mask,
+                h_ce, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.head_ce_target, head_works, args_stats_out,
                 conj_tgt, beta_conj_cur, True,
             )
@@ -4167,7 +4224,9 @@ def _run_main():
                                     repo_alpha=args.repo_alpha,
                                     res0_rel=args.res0_rel,
                                     dup_rel=args.dup_rel,
+                                    golden_part_tile=bool(args.golden_part_tile),
                                 )
+                                sel_stats2["golden_part_tile"] = bool(args.golden_part_tile)
                                 sel_stats2["meta_hotswapped"] = True
                                 sel_stats2["n_ptr_fit"] = len(fit2)
                                 sel_stats2["n_val_eval"] = len(val2)
@@ -4275,6 +4334,9 @@ def _run_main():
                     "mean_step_s": round(mean_step_s, 5),
                     "tokens_per_s": int(round(overall_tok_s)),
                     "wall_s": round(time.perf_counter() - t_wall0, 2),
+                    "golden_part_tile": bool(args.golden_part_tile),
+                    "head_dropout": float(args.head_dropout),
+                    "wd_emb": float(args.wd_emb),
                     "stages": stage_log,
                     "smem_ce": bool(smem_ok),
                     "ce_chunk": int(ce_chunk_eff),
