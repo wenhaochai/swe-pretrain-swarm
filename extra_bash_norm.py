@@ -67,6 +67,45 @@ _SUBMIT_SENTINEL = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
 _TRUNC_LINE_RE = re.compile(r"(?:^|\n)([ \t]*\[[^\n]{8,96}\][ \t]*)(?:\n|$)")
 _EMPTY_TERM_CACHE: Dict[str, re.Pattern] = {}
 
+_USER_HDR_BYTES = b"<|start_header_id|>user<|end_header_id|>"
+_USER_HDR_STR = "<|start_header_id|>user<|end_header_id|>"
+_EOT_BYTES = b"<|eot_id|>"
+_JSON_ESC_MAP = {
+    b"n": b" ", b"r": b" ", b"t": b" ",
+    b'"': b'"', b"/": b"/", b"\\": b"\\", b"b": b"\x08", b"f": b" ",
+}
+_JSON_ESC_RE = re.compile(rb'\\(["\\/bfnrt])')
+
+
+def extract_raw_user_crc(raw: bytes) -> int:
+    """Fast pre-`json.loads` CRC32 of the first 320 whitespace-normalized user-prompt bytes.
+    Returns 0 if the user header is absent, too short, or contains `\\u` escapes (triggering exact fallback)."""
+    idx = raw.find(_USER_HDR_BYTES)
+    if idx < 0:
+        return 0
+    s = raw[idx + len(_USER_HDR_BYTES) : idx + len(_USER_HDR_BYTES) + 2048]
+    eot = s.find(_EOT_BYTES)
+    if eot >= 0:
+        s = s[:eot]
+    if b"\\u" in s[:900]:
+        return 0
+    s = _JSON_ESC_RE.sub(lambda m: _JSON_ESC_MAP[m.group(1)], s)
+    norm = b" ".join(s.split())[:320]
+    return (zlib.crc32(norm) & 0xFFFFFFFF) if len(norm) >= 16 else 0
+
+
+def extract_text_user_crc(text: str) -> int:
+    """Exact CRC32 of the first 320 whitespace-normalized user-prompt bytes from decoded session text."""
+    idx = text.find(_USER_HDR_STR)
+    if idx < 0:
+        return 0
+    s = text[idx + len(_USER_HDR_STR) : idx + len(_USER_HDR_STR) + 2048]
+    eot = s.find(EOT)
+    if eot >= 0:
+        s = s[:eot]
+    norm = b" ".join(s.encode("utf-8", "replace").split())[:320]
+    return (zlib.crc32(norm) & 0xFFFFFFFF) if len(norm) >= 16 else 0
+
 
 def _hdr_bytes(raw: bytes) -> bytes:
     """Head+tail byte slice invariant to JSONL key ordering (e.g. 'text' preceding 'resolved'/'repo')."""
@@ -871,6 +910,8 @@ class ExtraShardStreamer:
         role_gate: bool = True,
         ctx_warmup: int = -1,
         trunc_first_empty_term: bool = True,
+        skip_user_crcs: Optional[Iterable[int]] = None,
+        dedup_extra_prompts: bool = True,
     ):
         self.subsets = list(subsets)
         self.prof = prof
@@ -879,6 +920,12 @@ class ExtraShardStreamer:
         self.hold_repos_canon = set(hold_repos_canon)
         self.train_all_repos_canon = set(train_all_repos_canon)
         self.train_res0_only_canon = set(train_res0_only_canon)
+        self.dedup_extra_prompts = bool(dedup_extra_prompts)
+        self._skip_user_crcs: Set[int] = (
+            {int(c) for c in skip_user_crcs if int(c) != 0}
+            if (self.dedup_extra_prompts and skip_user_crcs is not None)
+            else set()
+        )
         self.slab_dir = str(slab_dir)
         self.rank = int(rank)
         self.world = max(1, int(world))
@@ -907,6 +954,7 @@ class ExtraShardStreamer:
         self.total_local_r1 = 0
         self.total_local_r2 = 0
         self.total_local_holdout_blocked = 0
+        self.total_local_dup_skipped = 0
         self._assign_subsets()
 
     def _assign_subsets(self):
@@ -952,6 +1000,7 @@ class ExtraShardStreamer:
         tok_chunks: List[np.ndarray],
         cat_chunks: List[np.ndarray],
         n_r01: int,
+        slab_crcs: Optional[List[int]] = None,
     ):
         if not tok_chunks:
             return
@@ -977,6 +1026,7 @@ class ExtraShardStreamer:
             "n_docs": int(len(tok_chunks)),
             "n_toks": int(cur),
             "r01_frac": float(n_r01 / max(1, len(tok_chunks))),
+            "crcs": [int(c) for c in slab_crcs] if slab_crcs else [],
         }
         tmp_meta = base + ".meta.tmp"
         fin_meta = base + ".meta.json"
@@ -1076,6 +1126,7 @@ class ExtraShardStreamer:
                     tok_chunks: List[np.ndarray] = []
                     cat_chunks: List[np.ndarray] = []
                     pending: List[Tuple[str, int]] = []
+                    slab_crcs: List[int] = []
                     slab_toks = 0
                     slab_r01 = 0
 
@@ -1100,6 +1151,11 @@ class ExtraShardStreamer:
                         cr = canon_repo(raw_r)
                         if cr and cr in self.hold_repos_canon:
                             self.total_local_holdout_blocked += 1
+                            continue
+
+                        ucrc = extract_raw_user_crc(raw) if self.dedup_extra_prompts else 0
+                        if ucrc != 0 and ucrc in self._skip_user_crcs:
+                            self.total_local_dup_skipped += 1
                             continue
 
                         if cr and cr not in self.train_all_repos_canon:
@@ -1132,6 +1188,12 @@ class ExtraShardStreamer:
                         text = rec.get("text") or ""
                         if not text:
                             continue
+                        if self.dedup_extra_prompts:
+                            if ucrc == 0:
+                                ucrc = extract_text_user_crc(text)
+                            if ucrc != 0 and ucrc in self._skip_user_crcs:
+                                self.total_local_dup_skipped += 1
+                                continue
                         if self.prof.has_think and "<think>" not in text:
                             continue
 
@@ -1142,6 +1204,10 @@ class ExtraShardStreamer:
                         )
                         if "<tool_call>" not in norm_text:
                             continue
+
+                        if self.dedup_extra_prompts and ucrc != 0:
+                            self._skip_user_crcs.add(ucrc)
+                            slab_crcs.append(ucrc)
 
                         if tier == 0:
                             self.total_local_r0 += 1
@@ -1166,7 +1232,7 @@ class ExtraShardStreamer:
                         self.total_local_toks += at
                     if tok_chunks:
                         self.total_local_docs += len(tok_chunks)
-                        self._write_slab(seq_id, info, tok_chunks, cat_chunks, slab_r01)
+                        self._write_slab(seq_id, info, tok_chunks, cat_chunks, slab_r01, slab_crcs=slab_crcs)
                         seq_id += 1
                 if not any_alive:
                     break
@@ -1202,6 +1268,10 @@ class ExtraShardStreamer:
                 sid = m["slab_id"]
                 if sid in self._slab_ids:
                     continue
+                if self.dedup_extra_prompts:
+                    mcrcs = m.get("crcs")
+                    if mcrcs:
+                        self._skip_user_crcs.update(int(c) for c in mcrcs if int(c) != 0)
                 base = os.path.join(self.slab_dir, sid)
                 try:
                     toks = np.load(base + ".tok.npy", mmap_mode="r")

@@ -126,6 +126,7 @@ def parse():
     ap.add_argument("--extra_major_tool_min_p", type=float, default=0.10)
     ap.add_argument("--extra_major_tool_min_sup", type=float, default=0.05)
     ap.add_argument("--extra_trunc_first_term", type=int, default=1)
+    ap.add_argument("--extra_dedup_train_res1", type=int, default=1)
     # Group B: DualSurface + Anti-Memorization Regularizers
     ap.add_argument("--use_dual_surface", type=int, default=1)
     ap.add_argument("--use_in_surface", type=int, default=1)
@@ -815,6 +816,17 @@ def main():
             train_all_repos_canon = all_c
             train_res0_only_canon = all_c - res1_c
 
+        t_uc0 = time.perf_counter()
+        if bool(args.extra_dedup_train_res1) and args.extra_families != "none" and args.extra_p_max > 0.0:
+            res_for_crc = meta[0] if (meta is not None and np.any(meta[0] == 1)) else None
+            train_res1_user_crcs = DU.compute_train_user_crcs(toks, offs, tagger, res_arr=res_for_crc)
+            print(
+                f"[extra] train_res1_user_crcs={len(train_res1_user_crcs):,} in {time.perf_counter() - t_uc0:.2f}s",
+                flush=True,
+            )
+        else:
+            train_res1_user_crcs = np.zeros(0, dtype=np.uint32)
+
         split_pkg = (
             sess_hashes, shard_of, eff_shards,
             val_sel_idx, unseen_val_idx, seen_train_idx, train_exclude_set,
@@ -822,6 +834,7 @@ def main():
             p_inc_cool, repo_ids_cool, plan_cool_stats,
             repo_overlap,
             sorted(hold_repos_canon), sorted(train_all_repos_canon), sorted(train_res0_only_canon),
+            train_res1_user_crcs,
         )
         print(
             f"[plan] val_sel={len(val_sel_idx)} unseen_val={len(unseen_val_idx)} seen_train={len(seen_train_idx)} "
@@ -844,6 +857,7 @@ def main():
         p_inc_cool, repo_ids_cool, plan_cool_stats,
         repo_overlap,
         hold_repos_canon_list, train_all_repos_canon_list, train_res0_only_canon_list,
+        train_res1_user_crcs,
     ) = _bcast_obj(split_pkg, rank, use_ddp)
     hold_repos_canon = set(hold_repos_canon_list)
     train_all_repos_canon = set(train_all_repos_canon_list)
@@ -1177,6 +1191,8 @@ def main():
                 r2_py_stride=int(args.extra_r2_py_stride), role_gate=bool(args.extra_role_gate),
                 ctx_warmup=int(args.ctx_warmup),
                 trunc_first_empty_term=bool(args.extra_trunc_first_term),
+                skip_user_crcs=train_res1_user_crcs,
+                dedup_extra_prompts=bool(args.extra_dedup_train_res1),
             )
             extra_streamer.start()
             extra_subsets_meta = [
@@ -1560,6 +1576,7 @@ def main():
                     print(
                         f"[extra] step={step} tf={t_frac_now:.3f} p_extra={p_ex_cur:.3f} "
                         f"slabs={ns} docs={nd:,} toks={nt/1e6:.1f}M "
+                        f"dup_skip_r0={extra_streamer.total_local_dup_skipped} "
                         f"bins_drawn(ex/tr)={loader.extra_bins_drawn}/{loader.train_bins_drawn}",
                         flush=True,
                     )

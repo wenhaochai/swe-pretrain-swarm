@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import warnings
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -1322,6 +1323,56 @@ def compute_prompt_hashes_and_shards(toks, offs: np.ndarray, tagger, n_shards: i
         for m, s_idx in enumerate(grp):
             shard_of[s_idx] = int(eff_shards * ((u + m / k) % 1.0)) % eff_shards
     return prompt_hashes, sess_hashes, shard_of, len(by_prompt), eff_shards
+
+
+def compute_train_user_crcs(toks, offs: np.ndarray, tagger, res_arr=None) -> np.ndarray:
+    """Extracts unique CRC32 fingerprints of the first 320 whitespace-normalized bytes of the user prompt
+    for `resolved==1` `/data/train` sessions (or all sessions if `res_arr is None`).
+    Byte-identical to `extra_bash_norm.extract_raw_user_crc` so `ExtraShardStreamer` can skip already-solved
+    `/data/train` prompts BEFORE `json.loads` while preserving 100% of `resolved==0` rescues and novel tasks."""
+    n = len(offs)
+    if n == 0 or tagger is None or not getattr(tagger, "enabled", False):
+        return np.zeros(0, dtype=np.uint32)
+    sh_id = tagger.sh_id
+    eh_id = tagger.eh_id
+    eot_id = tagger.eot_id
+    user_ids = tagger.user_ids
+    pb = tagger.pb
+    u_len = len(user_ids)
+    crcs = []
+    for s in range(n):
+        if res_arr is not None and int(res_arr[s]) != 1:
+            continue
+        slo, shi = int(offs[s, 0]), int(offs[s, 1])
+        head = np.asarray(toks[slo:min(shi, slo + 4096)])
+        sh_pos = np.flatnonzero(head == sh_id)
+        u_start = -1
+        for p_i in sh_pos:
+            p_i = int(p_i)
+            if tagger._match_role(head, p_i, user_ids, eh_id):
+                u_start = p_i + 2 + u_len
+                break
+        if u_start < 0:
+            continue
+        parts = []
+        nb = 0
+        for t in head[u_start : min(len(head), u_start + 640)]:
+            ti = int(t)
+            if ti == eot_id:
+                break
+            b = pb[ti]
+            parts.append(b)
+            nb += len(b)
+            if nb >= 2048:
+                break
+        if nb < 16:
+            continue
+        norm = b" ".join(b"".join(parts)[:2048].split())[:320]
+        if len(norm) >= 16:
+            crcs.append(zlib.crc32(norm) & 0xFFFFFFFF)
+    if not crcs:
+        return np.zeros(0, dtype=np.uint32)
+    return np.unique(np.asarray(crcs, dtype=np.uint32))
 
 
 def pick_unseen_holdout_docs(
