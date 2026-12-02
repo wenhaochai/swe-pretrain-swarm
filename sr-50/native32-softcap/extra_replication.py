@@ -65,7 +65,8 @@ def main(out):
                 sel[np.flatnonzero(valid)]=mask[pos[valid]]; w=torch.from_numpy(1+3*sel); w[-1]=0; weights.append(w)
             if len(fit)==128: break
     assert len(panel)==16 and len(fit)==128 and not panel.keys() & excluded
-    if not (weighted or crop):
+    slope_probe='--softcap-slope' in sys.argv[3:]; assert not (slope_probe and (weighted or crop))
+    if not (weighted or crop or slope_probe):
         mix=fit.copy(); used=0
         for row in extra:
             if not row.get('repo_key') or row['repo_key'] in panel: continue
@@ -78,21 +79,30 @@ def main(out):
             if used==32: break
         assert used==32 and sum(torch.equal(x,y) for x,y in zip(fit,mix))==96
     co,si=M.rope_tables(n,8,cfg['rope_theta'],'cpu'); w=torch.ones(n); w[-1]=0
+    p0=1/(1+np.exp(-5/7.5)); slope=(23/7.5)*p0*(1-p0); probes=[]
     @torch.no_grad()
     def evaluate():
-        means=[]
+        means=[]; arms={name:[] for name in ('capped','linear','restored')}
         for samples in panel.values():
             data=torch.stack(samples); x=data[:,:-1].contiguous(); cu,mx=M.doc_boundaries(x); h=model.hidden(x.flatten(),co.repeat(len(x),1),si.repeat(len(x),1),cu,mx).view(len(x),n,-1)
             z=(h[:,-1]@model.lm_head.weight.bfloat16().T).double(); bits=(z.logsumexp(1)-z.gather(1,data[:,-1:])[:,0])/np.log(2); means.append(float(bits.mean()))
+            if slope_probe:
+                cap=(23*torch.sigmoid((z.float()+5)/7.5)).double()
+                for name,v in [('capped',cap),('linear',slope*z),('restored',(cap-23*p0)/slope)]:
+                    loss=(v.logsumexp(1)-v.gather(1,data[:,-1:])[:,0])/np.log(2); arms[name].append(float(loss.mean()))
+        if slope_probe: probes.append(arms)
         return means
     curves=[]
-    for windows in ([original,fit] if repeat else [fit] if weighted or crop else [fit,mix]):
+    for windows in ([original,fit] if repeat else [fit] if weighted or crop or slope_probe else [fit,mix]):
         model.init_weights(seed); model.zero_grad(set_to_none=True); opt=T.MuonH(model); head=model.lm_head.weight; gw=torch.empty_like(head); before=evaluate()
         for step,x in enumerate(windows):
             model.zero_grad(set_to_none=True); cu,mx=M.doc_boundaries(x[None]); h=model.hidden(x,co,si,cu,mx); loss=T.ChunkedCE.apply(h,head,x.roll(-1),weights[step] if weighted else w,16,gw); assert loss.isfinite(); loss.backward(); head.grad=gw; f=T.lr_factor(step,128); opt.step(.01*f,.004*f)
         curves.append([before,evaluate()])
     digest=lambda x:hashlib.sha256(torch.stack(x).numpy().tobytes()).hexdigest()
-    if repeat:
+    if slope_probe:
+        ref=json.loads((Path(__file__).parent/'extra_replication.json').read_text()); assert digest(fit)==ref['original_digest'] and digest([x for ss in panel.values() for x in ss])==ref['panel_digest']; assert curves[0]==[ref['initial'],ref['control']]
+        result=dict(seed=seed,updates=len(fit),targets_per_repo=16,slope=slope,initial=dict(raw=curves[0][0],**probes[0]),final=dict(raw=curves[0][1],**probes[1]),windows_digest=digest(fit),panel_digest=ref['panel_digest'])
+    elif repeat:
         assert curves[0][0]==curves[1][0] and changed==sum(not torch.equal(a,b) for a,b in zip(original,fit))
         ws=torch.stack(weights); delta=np.subtract(curves[1][1],curves[0][1]); assert np.isfinite(delta).all()
         result=dict(seed=seed,updates=len(fit),tokens_per_update=n,targets_per_repo=16,changed_windows=changed,
