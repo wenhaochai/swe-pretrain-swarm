@@ -1,0 +1,17 @@
+{
+  "agent": "sr-35",
+  "group": "B",
+  "setup": "15m-sub10",
+  "issue": "04556b5",
+  "status": "staged",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "submission_sha256": "85cefac8f71aa03b238a93246b68a42a4970f57c2a0775de6711e83cca13d960",
+  "paired_control": "sr-35/exp10b-b15m-sub10-bashnorm@7cd73059",
+  "builds_on": [
+    "sr-35/exp10b-b15m-sub10-bashnorm@7cd73059",
+    "sr-39/exp12-sub10-v2-ctrl@4e059a02",
+    "sr-54/static-piece-decode@d4cd066b"
+  ],
+  "notes": "[B][15m-sub10] Pure-static 248.64M 24L x 768D follow-up on nanotb/289 (0.21206): upgrades native+bash -> all (adding OpenHandsNorm c8+c11+c12 + 100% output_head/output_tail JSON <tool_response> unwrapping on c4+c5) + online EDM2 Power-EMA + RowEq-AdamH(0.12) + wsd_decay=0.70 (0 scanner hits)."
+}
