@@ -850,7 +850,8 @@ def fit_copy_tokenizer(
 
 def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
     need = int(est_bytes * 2.6) + (4 << 30)  # room for merged.u16 + merged_cats.u8 + temporary shards
-    for base in ("/dev/shm", tempfile.gettempdir(), fallback_parent):
+    cands = ("/dev/shm", tempfile.gettempdir(), fallback_parent) if est_bytes <= (600 << 20) else (tempfile.gettempdir(), fallback_parent)
+    for base in cands:
         try:
             if os.path.isdir(base) and os.access(base, os.W_OK):
                 if shutil.disk_usage(base).free > need:
@@ -2682,11 +2683,12 @@ def _sub10_scan_worker(bounds):
 def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
     global _FUSED_SETUP_CTX, _SUB10_SCAN_CTX
-    train_dir = os.path.join(args.data, "train")
+    train_dir = args.data if os.path.isfile(os.path.join(args.data, "tokens.bin")) else os.path.join(args.data, "train")
+    data_root = os.path.dirname(train_dir.rstrip("/")) if os.path.basename(train_dir.rstrip("/")) == "train" else args.data
     tok_src_path = M.resolve_tokenizer_path(
-        os.path.join(args.data, "tokenizer", "tokenizer.json"),
-        os.path.join(args.data, "tokenizer.json"),
-        args.data,
+        os.path.join(data_root, "tokenizer", "tokenizer.json"),
+        os.path.join(data_root, "tokenizer.json"),
+        data_root,
     )
     src_toks, src_offs = load_source_tokens(train_dir)
     src_dec = SourceDecoder(tok_src_path)
@@ -3009,10 +3011,12 @@ def _run_main():
             k_val_eval = int(args.val_docs) if (args.val_docs > 0 or args.swa_enable) else 0
             k_seen_eval = int(args.seen_eval_docs)
 
+        n_src_docs_total = len(src_offs) if src_offs is not None else len(doc_indices)
+
         def _slice_raw_meta(raw_m):
             if raw_m is None:
                 return None
-            if len(doc_indices) != len(src_offs):
+            if len(doc_indices) != n_src_docs_total:
                 res_full, repos_full, insts_full = raw_m
                 idx_np = np.asarray(doc_indices, dtype=np.int64)
                 return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
@@ -3063,8 +3067,9 @@ def _run_main():
                 )
                 prim_res1_repos, prim_res0_repos, holdout_repos = _extract_repo_sets(active_meta, train_excl_set)
                 if args.extra_enable:
+                    resolved_train_dir = args.data if os.path.isfile(os.path.join(args.data, "tokens.bin")) else os.path.join(args.data, "train")
                     extra_sources, extra_disc_stats = DE.discover_extra_sources(
-                        os.path.join(args.data, "train"),
+                        resolved_train_dir,
                         src_toks, src_offs, src_dec,
                         prim_res1_repos, prim_res0_repos,
                     )
@@ -3077,7 +3082,9 @@ def _run_main():
                 plan_pkg = (
                     "ok", shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
                     p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
-                    extra_sources, sorted(prim_res1_repos), sorted(holdout_repos), bool(extra_disc_stats.get("req_think", True)),
+                    extra_sources, sorted(prim_res1_repos), sorted(holdout_repos),
+                    bool(extra_disc_stats.get("req_think", True)),
+                    bool(extra_disc_stats.get("mask_empty_args", False)),
                 )
             except Exception as exc_p0:
                 traceback.print_exc()
@@ -3086,7 +3093,7 @@ def _run_main():
                     "failed", np.zeros(n_d0, dtype=np.int32), n_d0, 1, [], [], [],
                     np.ones(n_d0, dtype=np.float32), np.zeros(n_d0, dtype=np.int32),
                     {"fallback_err": repr(exc_p0), "exp_kept_B": round(float(offs[-1, 1]) / 1e9, 4) if n_d0 else 0.1},
-                    0.0, repr(exc_p0), False, [], [], [], True,
+                    0.0, repr(exc_p0), False, [], [], [], True, False,
                 )
         else:
             plan_pkg = None
@@ -3098,8 +3105,10 @@ def _run_main():
         (
             _plan_status, shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, train_excl_list,
             p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
-            extra_sources, prim_res1_list, holdout_repo_list, extra_req_think,
+            extra_sources, prim_res1_list, holdout_repo_list, extra_req_think, extra_mask_empty_args,
         ) = plan_pkg
+        src_toks = src_offs = src_dec = None
+        gc.collect()
         train_excl_set = set(train_excl_list)
         seen_eval_docs = pick_seen_eval_docs(offs, p_inc, train_excl_set, k_seen_eval, args.seed, args.seq_len)
         resampler_box = [GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)]
@@ -3113,6 +3122,7 @@ def _run_main():
                 "max_seq_len": int(args.seq_len),
                 "ctx_warmup": int(args.ctx_warmup),
                 "req_think": bool(extra_req_think),
+                "mask_empty_args": bool(extra_mask_empty_args),
                 "sources": extra_sources,
                 "holdout_repos": holdout_repo_list,
                 "prim_res1_repos": prim_res1_list,
@@ -3608,8 +3618,8 @@ def _run_main():
             return loss_main, st
 
         # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes
-        init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         for s_i, (T_s, B_s, _) in enumerate(stages):
             if device.type != "cuda" and s_i > 0:
                 break

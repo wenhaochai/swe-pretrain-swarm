@@ -43,6 +43,10 @@ _ARGS_B = re.compile(
     rb'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
     re.DOTALL,
 )
+_ARGS_STR = re.compile(
+    r'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
+    re.DOTALL,
+)
 
 
 def canon_repo_key(s: str) -> str:
@@ -190,6 +194,8 @@ def discover_extra_sources(
     n_prim = len(src_offs)
     sample_k = min(24, n_prim)
     n_th = 0
+    n_prim_args = 0
+    n_prim_empty_args = 0
     target_tools = set()
     if sample_k > 0:
         idxs = np.linspace(0, n_prim - 1, sample_k, dtype=np.int64)
@@ -197,11 +203,16 @@ def discover_extra_sources(
             slo, shi = int(src_offs[int(i), 0]), int(src_offs[int(i), 1])
             if shi <= slo:
                 continue
-            txt = src_dec.decode_body(src_toks, slo, min(shi, slo + 16384))[0]
+            txt = src_dec.decode_body(src_toks, slo, min(shi, slo + 65536))[0]
             if "<think>" in txt and "</think>" in txt:
                 n_th += 1
             target_tools.update(extract_tools_from_text(txt))
+            for m_arg in _ARGS_STR.finditer(txt):
+                n_prim_args += 1
+                if m_arg.group(1).strip() == "{}":
+                    n_prim_empty_args += 1
     req_think = (sample_k > 0) and ((n_th / float(max(1, sample_k))) >= 0.50)
+    mask_empty_args = (n_prim_args >= 4) and ((n_prim_empty_args / float(max(1, n_prim_args))) < 0.05)
 
     cand_tasks = []
     for entry in sorted(os.listdir(extra_root)):
@@ -228,6 +239,7 @@ def discover_extra_sources(
         "n_probed": len(cand_tasks),
         "n_compatible": len(sources),
         "req_think": bool(req_think),
+        "mask_empty_args": bool(mask_empty_args),
         "n_target_tools": len(target_tools),
         "sources": [
             {"name": s["name"], "w": s["weight"], "nov": s["novel_rate"], "res1": s["res1_rate"]}
@@ -240,7 +252,7 @@ def discover_extra_sources(
 
 def compute_p_extra(t_frac: float, prim_passes: float, est_raw_passes: float, args) -> float:
     """Unified Pass-Adaptive WSD mixture law across `sub10`, `15m`, `60m`, and `6h` budgets."""
-    if not getattr(args, "extra_enable", 0) or t_frac >= float(args.extra_cool_end):
+    if not getattr(args, "extra_enable", 0) or t_frac >= float(args.extra_cool_end) or est_raw_passes < 1.30:
         return 0.0
     cool_start = float(args.extra_cool_start)
     cool_end = float(args.extra_cool_end)
@@ -319,10 +331,11 @@ class _LiteCopyTikTok:
 class _LiteTagger:
     """Zero-PyTorch exact port of `AtomicThinkMixin + _BaseToolArgsTokenTagger`."""
 
-    def __init__(self, tok: _LiteCopyTikTok, canon_lut: np.ndarray):
+    def __init__(self, tok: _LiteCopyTikTok, canon_lut: np.ndarray, mask_empty_args: bool = False):
         self.pb = tok.pb
         self.pb_lens = tok.pb_lens
         self.canon_lut = np.asarray(canon_lut, dtype=np.int64)
+        self.mask_empty_args = bool(mask_empty_args)
         self.sh_id = tok.token_to_id("<|start_header_id|>")
         self.eh_id = tok.token_to_id("<|end_header_id|>")
         self.eot_id = tok.token_to_id("<|eot_id|>")
@@ -429,6 +442,9 @@ class _LiteTagger:
                         for match in pattern.finditer(b_raw, pos):
                             a, b = match.span(group)
                             i, j = ends.searchsorted((a, b), side="right")
+                            if cat == 6 and self.mask_empty_args and b_raw[a:b].strip() == b"{}":
+                                body_cat[i:j] = 0
+                                continue
                             body_cat[i:j] = cat
                     body_cat[lens == 0] = 4
 
@@ -508,11 +524,14 @@ def encode_and_tag_extra_text(txt: str, tok: _LiteCopyTikTok, tagger: _LiteTagge
     return arr, cats
 
 
-def _iter_rank_gz_lines(gz_path: str, rank: int, world: int):
+def _iter_rank_gz_lines(gz_path: str, rank: int, world: int, start_skip: int = 0):
     line_idx = 0
     with gzip.open(gz_path, "rb") as gz_raw:
         reader = io.BufferedReader(gz_raw, buffer_size=4 << 20)
         for raw_line in reader:
+            if line_idx < start_skip:
+                line_idx += 1
+                continue
             my_turn = (line_idx % world) == rank
             line_idx += 1
             if my_turn and raw_line:
@@ -528,6 +547,7 @@ def _worker_entry(cfg_path: str):
     max_seq_len = int(cfg["max_seq_len"])
     ctx_warmup = int(cfg.get("ctx_warmup", 128))
     req_think = bool(cfg.get("req_think", True))
+    mask_empty_args = bool(cfg.get("mask_empty_args", False))
     sources = cfg["sources"]
     holdout_repos = set(cfg.get("holdout_repos", []))
     prim_res1_repos = set(cfg.get("prim_res1_repos", []))
@@ -538,13 +558,13 @@ def _worker_entry(cfg_path: str):
 
     tok = _LiteCopyTikTok(cfg["tok_path"])
     canon_lut = np.load(cfg["canon_lut_path"])
-    tagger = _LiteTagger(tok, canon_lut)
+    tagger = _LiteTagger(tok, canon_lut, mask_empty_args=mask_empty_args)
     rng = np.random.default_rng((seed, 71717, rank))
 
-    # Permute source startup order per rank slightly while respecting source weights
+    # Stagger initial rank offset by `rank * 200` lines so language-sorted files mix across ranks immediately
     weights = np.array([max(0.05, float(s.get("weight", 1.0))) for s in sources], dtype=np.float64)
     probs = weights / weights.sum()
-    iters = [_iter_rank_gz_lines(s["path"], rank, world) for s in sources]
+    iters = [_iter_rank_gz_lines(s["path"], rank, world, start_skip=rank * 200) for s in sources]
     sweeps = [0] * len(sources)
     repo_counts = {}
     large_prim = len(prim_res1_repos) >= 500
