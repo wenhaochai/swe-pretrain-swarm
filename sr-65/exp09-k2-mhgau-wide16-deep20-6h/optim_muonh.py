@@ -74,6 +74,7 @@ class MuonH:
         max_grad_norm: float = 1.0,
         wd_emb: float = 0.04,
         mom_warm_steps: int = 200,
+        adamc: bool = True,
     ):
         self.model = model
         self.rank = int(rank)
@@ -85,6 +86,7 @@ class MuonH:
         self.eps = float(eps)
         self.mgn = float(max_grad_norm)
         self.wd_emb = float(wd_emb)
+        self.adamc = bool(adamc)
 
         mats = [
             p for blk in model.layers
@@ -288,6 +290,7 @@ class MuonH:
         head_works=None,
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
+        lr_ratio: float = 1.0,
         wait=lambda group: None,
     ):
         self.t += 1
@@ -357,8 +360,11 @@ class MuonH:
         adam_grads = [p.grad for p in self.adam_params if p.grad is not None]
         stats["gnorm_adam"] = clip_(adam_grads, self.mgn)
         if adam_lr > 0.0:
-            for grp in self.adam.param_groups:
+            wd_eff = self.wd_emb * max(0.0, min(1.0, float(lr_ratio))) if self.adamc else self.wd_emb
+            for gi, grp in enumerate(self.adam.param_groups):
                 grp["lr"] = adam_lr
+                if gi == 0:
+                    grp["weight_decay"] = wd_eff
             self.adam.step()
 
         return stats
