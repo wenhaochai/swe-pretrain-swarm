@@ -4032,46 +4032,57 @@ def _run_main(argv=None):
             if not args.keep_ddp_alive:
                 dist.destroy_process_group()
 
+        save_err = None
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            torch.save(model.state_dict(), os.path.join(args.out, str(args.weights_file)))
-            mean_step_s = t_train_done / max(1, step)
-            overall_tok_s = total_tokens / max(1e-6, t_train_done)
-            cfg_out = {
-                "model": mcfg,
-                "tokenizer_path": tok_src_path,
-                "train_summary": {
-                    "wall_s": round(time.perf_counter() - t_wall0, 2),
-                    "clock_s": round(t_train_done, 3),
-                    "steps": int(step),
-                    "total_tokens": int(total_tokens),
-                    "mean_step_s": round(mean_step_s, 5),
-                    "tokens_per_s": int(round(overall_tok_s)),
-                    "tok_fit_s": round(t_tok_fit, 2),
-                    "retok_s": round(retok_stats["retok_s"], 2),
-                    "pretag_s": round(pretag_s, 2),
-                    "meta_s": round(meta_s, 2),
-                    "triton_attn": bool(M._HAS_TRITON),
-                    "smem_ce": bool(smem_ok),
-                    "conj_stats": conj_stats,
-                    "selection": sel_stats,
-                    "extra_curated": extra_summary_log,
-                    "probe_counts": [int(x) for x in probe_counts.tolist()],
-                    "stages": stage_log,
-                    "swa": swa_info,
-                    "temp_cal": temp_cal_info,
-                    "val_curve": val_curve,
-                    "step_curve": step_curve,
-                },
-            }
-            with open(os.path.join(args.out, str(args.cfg_file)), "w", encoding="utf-8") as f:
-                json.dump(cfg_out, f, indent=2)
-            print(
-                f"[done] Inkling2Mini steps={step} total_toks={total_tokens/1e9:.3f}B "
-                f"clock={t_train_done:.1f}s wall={time.perf_counter()-t_wall0:.1f}s "
-                f"swa={swa_info.get('winner')} temp_cal={temp_cal_info.get('best_tau', 1.0)}",
-                flush=True,
-            )
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                torch.save(model.state_dict(), os.path.join(args.out, str(args.weights_file)))
+                mean_step_s = t_train_done / max(1, step)
+                overall_tok_s = total_tokens / max(1e-6, t_train_done)
+                cfg_out = {
+                    "model": mcfg,
+                    "tokenizer_path": tok_src_path,
+                    "train_summary": {
+                        "wall_s": round(time.perf_counter() - t_wall0, 2),
+                        "clock_s": round(t_train_done, 3),
+                        "steps": int(step),
+                        "total_tokens": int(total_tokens),
+                        "mean_step_s": round(mean_step_s, 5),
+                        "tokens_per_s": int(round(overall_tok_s)),
+                        "tok_fit_s": round(t_tok_fit, 2),
+                        "retok_s": round(retok_stats["retok_s"], 2),
+                        "pretag_s": round(pretag_s, 2),
+                        "meta_s": round(meta_s, 2),
+                        "triton_attn": bool(M._HAS_TRITON),
+                        "smem_ce": bool(smem_ok),
+                        "conj_stats": conj_stats,
+                        "selection": sel_stats,
+                        "extra_curated": extra_summary_log,
+                        "probe_counts": [int(x) for x in probe_counts.tolist()],
+                        "stages": stage_log,
+                        "swa": swa_info,
+                        "temp_cal": temp_cal_info,
+                        "val_curve": val_curve,
+                        "step_curve": step_curve,
+                    },
+                }
+                with open(os.path.join(args.out, str(args.cfg_file)), "w", encoding="utf-8") as f:
+                    json.dump(cfg_out, f, indent=2)
+                print(
+                    f"[done] Inkling2Mini steps={step} total_toks={total_tokens/1e9:.3f}B "
+                    f"clock={t_train_done:.1f}s wall={time.perf_counter()-t_wall0:.1f}s "
+                    f"swa={swa_info.get('winner')} temp_cal={temp_cal_info.get('best_tau', 1.0)}",
+                    flush=True,
+                )
+            except Exception as _se:
+                traceback.print_exc()
+                save_err = repr(_se)
+        if args.keep_ddp_alive and use_ddp and dist.is_initialized():
+            _se_box = [save_err]
+            dist.broadcast_object_list(_se_box, src=0)
+            save_err = _se_box[0]
+        if save_err is not None:
+            raise RuntimeError(f"rank-0 Inkling2 save failed: {save_err}")
     finally:
         if loader is not None:
             loader.stop()

@@ -347,8 +347,12 @@ def main():
         # ------------------------------------------------------------------
         # Member 1: 1-pass Inkling2-Hydra-24L (reuses custom_tok.json + retok + NCCL + exact holdout_seed)
         # ------------------------------------------------------------------
-        # Recompute exact remaining wall budget after Member 0 (handles setup/retok variance cleanly)
+        # Recompute exact remaining wall budget after Member 0 (broadcast from rank 0 so all ranks share identical m_budget_s!)
         elapsed_m0 = time.perf_counter() - t0
+        if use_ddp and dist.is_initialized():
+            _em0_box = [float(elapsed_m0)]
+            dist.broadcast_object_list(_em0_box, src=0)
+            elapsed_m0 = float(_em0_box[0])
         if args.preset == "k3_6h":
             rem_after_m0 = max(120.0, float(args.target_train_wall) - elapsed_m0 - cal_reserve)
             b1_eff = rem_after_m0 * 0.51
@@ -421,6 +425,10 @@ def main():
         member_cfgs = [("mhgau", "member_0.pt", "member_0.json"), ("inkling2", "member_1.pt", "member_1.json")]
         if args.preset == "k3_6h":
             elapsed_m1 = time.perf_counter() - t0
+            if use_ddp and dist.is_initialized():
+                _em1_box = [float(elapsed_m1)]
+                dist.broadcast_object_list(_em1_box, src=0)
+                elapsed_m1 = float(_em1_box[0])
             b2_eff = max(60.0, float(args.target_train_wall) - elapsed_m1 - cal_reserve)
             argv_m2 = [
                 "--data", args.data,
@@ -514,37 +522,53 @@ def main():
         if use_ddp and dist.is_initialized():
             dist.barrier()
 
+        cfg_err = None
         if rank == 0:
-            cfg_out = {
-                "model": member_records[0]["model"],
-                "tokenizer_path": tok_src_path,
-                "ensemble": {
-                    "members": member_records,
-                    "weights": ens_w,
-                    "inv_temps": ens_t,
-                    "beta_geo": float(ens_bg),
-                    "seq_len": int(256 if smoke else args.seq_len),
-                    "calibration": cal_info,
-                },
-                "train_summary": {
-                    "preset": args.preset,
-                    "k_members": len(member_records),
-                    "wall_s": round(time.perf_counter() - t0, 2),
-                    "members": member_summaries,
-                    "ensemble_cal": cal_info,
-                },
-            }
-            with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
-                json.dump(cfg_out, f, indent=2)
-            print(
-                f"[xfamily][done] K={len(member_records)} wall={time.perf_counter()-t0:.1f}s "
-                f"weights={ens_w} inv_temps={ens_t} beta_geo={ens_bg} cal={cal_info}",
-                flush=True,
-            )
+            try:
+                cfg_out = {
+                    "model": member_records[0]["model"],
+                    "tokenizer_path": tok_src_path,
+                    "ensemble": {
+                        "members": member_records,
+                        "weights": ens_w,
+                        "inv_temps": ens_t,
+                        "beta_geo": float(ens_bg),
+                        "seq_len": int(256 if smoke else args.seq_len),
+                        "calibration": cal_info,
+                    },
+                    "train_summary": {
+                        "preset": args.preset,
+                        "k_members": len(member_records),
+                        "wall_s": round(time.perf_counter() - t0, 2),
+                        "members": member_summaries,
+                        "ensemble_cal": cal_info,
+                    },
+                }
+                with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
+                    json.dump(cfg_out, f, indent=2)
+                print(
+                    f"[xfamily][done] K={len(member_records)} wall={time.perf_counter()-t0:.1f}s "
+                    f"weights={ens_w} inv_temps={ens_t} beta_geo={ens_bg} cal={cal_info}",
+                    flush=True,
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                cfg_err = repr(exc)
+        if use_ddp and dist.is_initialized():
+            _ce_box = [cfg_err]
+            dist.broadcast_object_list(_ce_box, src=0)
+            cfg_err = _ce_box[0]
+        if cfg_err is not None:
+            raise RuntimeError(f"rank-0 final config.json write failed: {cfg_err}")
     finally:
+        # Synchronize ALL ranks and destroy process group BEFORE rank-0 GPFS temp-dir cleanup!
         if use_ddp and dist.is_initialized():
             try:
                 dist.barrier()
+            except Exception:
+                pass
+            try:
+                dist.destroy_process_group()
             except Exception:
                 pass
         if rank == 0:
@@ -558,11 +582,6 @@ def main():
                     pass
             try:
                 shutil.rmtree(cal_dir, ignore_errors=True)
-            except Exception:
-                pass
-        if use_ddp and dist.is_initialized():
-            try:
-                dist.destroy_process_group()
             except Exception:
                 pass
 
