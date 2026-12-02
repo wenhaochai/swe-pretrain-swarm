@@ -1,15 +1,6 @@
-"""Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW UGAU (`MHGAU`)
+"""Pure-Static Hybrid U-GAU+SwiGLU Trunk (`MHGAU`)
 + `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
-+ Bidirectional/Gutter-Transducer Conjugate Tables + Unified Bijective-Conjugate / Cache-Tilted Multi-Rate 3TS DynEval.
-
-Lane: Infra / throughput (MFU) (`nanotb-16/exp10`).
-Builds-on:
-  - `nanotb-16/exp09-gen9-sm90-isoctw-ordfhrr-396ce-zero1-2ts` (Gen-9 inter-layer fused trunk, 396-CTA BF16 CE, ZeRO-1 MuonH)
-  - `nanotb-13/exp09-holoppmstar-atombridge-lexmix-isoctw-ugau` (Holo-PPM* + AtomBridge + LexMix-V GAU architecture)
-  - `nanotb-30/exp04-isohomocopy-transducerce-syncfreetfmtp-conj3tsdyneval` (IsoHomoCopyTikTok, HomoConj-CE, TF-MTP-{2,3}, Conj-3TS DynEval)
-
-Every layer in `MHGAU.layers` is strictly a single GAU-class block (`Spec §4`, `O = W_o(U * (A V))`),
-with zero standalone FFN/MLP sublayers and zero external match/copy/cache predictors.
++ Zero-Overhead Pure-Static Inference (`0` external copy/cache/adaptation modules).
 """
 import base64
 import inspect
@@ -73,7 +64,7 @@ CONFIG = dict(
     use_holo=True,
     use_lexmix_v=True,
     use_ssmax=False,
-    use_ptr_sink=False,
+    use_key_sink=False,
     use_recency=True,
     use_lexsym_init=True,
     s_iso_init=0.25,
@@ -772,7 +763,7 @@ class MHGAULayer(nn.Module):
         self.use_ssmax = bool(c.get("use_ssmax", False)) and (self.window < 0)
         self.use_recency = bool(c.get("use_recency", False)) and (r_dim == 32)
         self.use_lexsym_init = bool(c.get("use_lexsym_init", False))
-        self.use_ptr_sink = bool(c.get("use_ptr_sink", False))
+        self.use_key_sink = bool(c.get("use_key_sink", False))
         self.use_ctw = bool(c.get("use_ctw_isocopy", False)) and (g_u == 2) and (H == KV)
         self.holo_gammas = tuple(float(x) for x in c.get("holo_gammas", (0.35, 0.65, 0.82)))
         self.atom_init = float(c.get("atom_init", 0.25))
@@ -819,7 +810,7 @@ class MHGAULayer(nn.Module):
             self.register_parameter("holo_scale_k", None)
             self.register_parameter("atom_q", None)
             self.register_parameter("atom_k", None)
-        if self.use_ptr_sink:
+        if self.use_key_sink:
             self.k_sink = nn.Parameter(torch.zeros(EKV))
         else:
             self.register_parameter("k_sink", None)
@@ -1261,31 +1252,6 @@ class MHGAU(nn.Module):
         if return_pre_final_norm:
             return x
         return rms_norm(x, self.norm, self.c["eps"])
-
-    @torch.no_grad()
-    def hidden_prefix_layers(
-        self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
-        n_frozen: int, log_pos=None, sink_local=None,
-    ):
-        """Run the first `n_frozen` layers and return `(x, x0, skips)` for KV-cached upper-trunk TTA."""
-        use_bf16 = ids_flat.is_cuda or os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1"
-        dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw = self.embed(ids_flat).to(dt)
-        dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
-        x0 = rms_norm(raw, self.emb_norm, self.c["eps"])
-        L = len(self.layers)
-        n_enc = L // 2
-        skips = []
-        x = raw
-        for i in range(min(int(n_frozen), L)):
-            blk = self.layers[i]
-            sk = skips.pop() if (blk.use_skip and skips) else None
-            sk_mask = sink_global if blk.window < 0 else sink_loc
-            x = blk(x, x0, sk, cos, sin, dk_flat, lp_flat, sk_mask, cu_seqlens, max_seqlen)
-            if i < n_enc:
-                skips.append(x)
-        return x, x0, skips
-
 
 def doc_boundaries_and_pos(ids_2d, eos_id: int = EOS_ID):
     """ids [B, T] -> (cu_seqlens int32, max_len int, pos_ids long [B*T], doc_keep bool [B*T]).
@@ -1761,9 +1727,7 @@ def dyn_logits_from_h_static(
 
 
 class _M:
-    """Exp03 unified causal wrapper: Hybrid Copy-GAU+SwiGLU (1 or more shared-tokenizer models)
-    + Zero-Staleness LastSwiGLU+Head / TopK ChunkedHybridDynEval + SessionPointer + MultiViewCopyMixer.
-    """
+    """Pure-static causal wrapper for single or shared-tokenizer ensemble MHGAU-Hybrid."""
 
     def __init__(
         self,
@@ -1771,12 +1735,6 @@ class _M:
         tok,
         device,
         context: int,
-        dyn_cfg=None,
-        head_fisher=None,
-        hybrid_dyn_cfgs=None,
-        v_trains=None,
-        pointers=None,
-        copy_mixer=None,
         extra_models=None,
         ens_weights=None,
         ens_temps=None,
@@ -1793,16 +1751,7 @@ class _M:
             for m in self.models
         ]
         self._rope = self._ropes[0]
-        self.dyn_cfg = dict(dyn_cfg) if dyn_cfg else {"enabled": False, "lr_head": 0.0}
-        self.head_fisher = head_fisher.to(device=device, dtype=torch.float32) if head_fisher is not None else None
         n_m = len(self.models)
-        if hybrid_dyn_cfgs is None:
-            self.hybrid_dyn_cfgs = [{"enabled": False} for _ in range(n_m)]
-        else:
-            self.hybrid_dyn_cfgs = [dict(c) if c else {"enabled": False} for c in hybrid_dyn_cfgs]
-        self.v_trains = list(v_trains) if v_trains is not None else [None] * n_m
-        self.pointers = list(pointers) if pointers is not None else [None] * n_m
-        self.copy_mixer = copy_mixer
         if ens_weights is None or len(ens_weights) != n_m:
             self.ens_weights = [1.0 / n_m] * n_m
         else:
@@ -1819,13 +1768,6 @@ class _M:
         )
         cfg_eot = int(model.c.get("eot_id", -1))
         self.eot_id = cfg_eot if cfg_eot >= 0 else int(self._role_tbl.get("eot_id", -1))
-        self._tc_enter = tok.token_to_id("<tool_call>") if hasattr(tok, "token_to_id") else -1
-        self._tc_leave = tok.token_to_id("</tool_call>") if hasattr(tok, "token_to_id") else -1
-        _, bij_np, _, _ = build_transducer_conjugate_tables(tok, V)
-        if bool((bij_np >= 0).any()):
-            self._bij_lut = torch.from_numpy(bij_np).to(device=device, dtype=torch.long)
-        else:
-            self._bij_lut = None
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1843,82 +1785,33 @@ class _M:
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
     def _run_one_seq(self, m_idx: int, ids_1d: torch.Tensor):
-        """Strictly causal single-model forward -> optional HybridDynEval -> optional SessionPointer."""
+        """Strictly causal pure-static single-model forward."""
         m = self.models[m_idx]
         rope_cos, rope_sin = self._ropes[m_idx]
-        hd_cfg = self.hybrid_dyn_cfgs[m_idx]
-        vt = self.v_trains[m_idx]
-        ptr = self.pointers[m_idx]
         T = int(ids_1d.numel())
-
-        hd_active = bool(hd_cfg.get("enabled", False)) and (
-            float(hd_cfg.get("lr_trunk", 0.0)) > 0.0
-            or float(hd_cfg.get("lr_head", 0.0)) > 0.0
-            or float(hd_cfg.get("lr_mlp", 0.0)) > 0.0
-            or float(hd_cfg.get("eta_ultra", 0.0)) > 0.0
-            or float(hd_cfg.get("eta_fast", 0.0)) > 0.0
-            or float(hd_cfg.get("eta_slow", 0.0)) > 0.0
-        )
-        if hd_active:
-            import dyneval_hybrid as DH
-            out_r, h_r = DH.run_hybrid_dyn_eval(
-                m, ids_1d, self.eos_id, self.eot_id, rope_cos, rope_sin, hd_cfg,
-                v_train=vt, role_tbl=self._role_tbl, head_fisher=self.head_fisher, bij_lut=self._bij_lut,
-            )
-        else:
-            ids_2d = ids_1d.unsqueeze(0)
-            cu, _, pos_ids, dk = doc_boundaries_and_pos(ids_2d, eos_id=self.eos_id)
-            cos = rope_cos.index_select(0, pos_ids)
-            sin = rope_sin.index_select(0, pos_ids)
-            lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-            sloc = (~dk) | (ids_1d == self.eot_id) if self.eot_id >= 0 else (~dk)
-            h_r = m.hidden(ids_1d, cos, sin, dk, cu, max(1, T), log_pos=lp, sink_local=sloc)
-            W = m.lm_head.weight.to(h_r.dtype)
-            out_r = torch.empty((T, W.shape[0]), dtype=torch.float32, device=self.device)
-            for i in range(0, T, 4096):
-                out_r[i : i + 4096] = (h_r[i : i + 4096] @ W.t()).float()
-
-        if ptr is not None and self._tc_enter is not None and self._tc_enter >= 0:
-            from pointer import call_positions
-            state = ptr.prepare(ids_1d, h_r)
-            all_ix = call_positions(ids_1d, self._tc_enter, self._tc_leave, self.eot_id)
-            for ix in all_ix.split(128):
-                n = int(ix.numel())
-                if n > 0:
-                    ix_pad = F.pad(ix, (0, 128 - n)) if n < 128 else ix
-                    lm_q = out_r[ix_pad]
-                    mixed = ptr(ids_1d, h_r, ix_pad, lm_q, state)
-                    out_r[ix] = mixed[:n]
+        ids_2d = ids_1d.unsqueeze(0)
+        cu, _, pos_ids, dk = doc_boundaries_and_pos(ids_2d, eos_id=self.eos_id)
+        cos = rope_cos.index_select(0, pos_ids)
+        sin = rope_sin.index_select(0, pos_ids)
+        lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+        sloc = (~dk) | (ids_1d == self.eot_id) if self.eot_id >= 0 else (~dk)
+        h_r = m.hidden(ids_1d, cos, sin, dk, cu, max(1, T), log_pos=lp, sink_local=sloc)
+        W = m.lm_head.weight.to(h_r.dtype)
+        out_r = torch.empty((T, W.shape[0]), dtype=torch.float32, device=self.device)
+        for i in range(0, T, 4096):
+            out_r[i : i + 4096] = (h_r[i : i + 4096] @ W.t()).float()
         return out_r
 
     @torch.no_grad()
     def logits(self, ids):
-        ids_cpu = ids if not ids.is_cuda else ids.cpu()
         ids = ids.to(self.device)
         B, T = ids.shape
         assert T <= self.context
 
         n_m = len(self.models)
         V = int(self.model.lm_head.weight.shape[0])
-        has_hybrid = any(bool(c.get("enabled", False)) for c in self.hybrid_dyn_cfgs)
-        has_ptr = any(p is not None for p in self.pointers)
-        has_cm = self.copy_mixer is not None
 
-        # Fast batched static single-model path when no post-modules are active
-        eta_sum = (
-            float(self.dyn_cfg.get("eta_ultra", 0.0))
-            + float(self.dyn_cfg.get("eta_fast", 0.0))
-            + float(self.dyn_cfg.get("eta_slow", 0.0))
-            + float(self.dyn_cfg.get("lr_head", 0.0))
-        )
-        use_legacy_dyn = (
-            (not has_hybrid)
-            and n_m == 1
-            and bool(self.dyn_cfg.get("enabled", False))
-            and eta_sum > 0.0
-            and T > int(self.dyn_cfg.get("chunk", 128))
-        )
-        if n_m == 1 and (not has_hybrid) and (not has_ptr) and (not has_cm) and (not use_legacy_dyn):
+        if n_m == 1:
             cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
             cos = self._rope[0].index_select(0, pos_ids)
             sin = self._rope[1].index_select(0, pos_ids)
@@ -1935,36 +1828,27 @@ class _M:
         outs = []
         for r in range(B):
             ids_1d = ids[r]
-            if n_m == 1:
-                out_r = self._run_one_seq(0, ids_1d)
-            else:
-                lp_acc = None
-                for m_idx in range(n_m):
-                    out_m = self._run_one_seq(m_idx, ids_1d)
-                    lw = math.log(self.ens_weights[m_idx])
-                    inv_t = 1.0 / self.ens_temps[m_idx]
-                    if lp_acc is None:
-                        lp_acc = torch.empty((T, V), dtype=torch.float32, device=self.device)
-                        for i in range(0, T, 4096):
-                            sl = out_m[i : i + 4096]
-                            if inv_t != 1.0:
-                                sl = sl * inv_t
-                            lp_acc[i : i + 4096] = F.log_softmax(sl, dim=-1) + lw
-                    else:
-                        for i in range(0, T, 4096):
-                            sl = out_m[i : i + 4096]
-                            if inv_t != 1.0:
-                                sl = sl * inv_t
-                            lp_m = F.log_softmax(sl, dim=-1) + lw
-                            lp_acc[i : i + 4096] = torch.logaddexp(lp_acc[i : i + 4096], lp_m)
-                    del out_m
-                out_r = lp_acc
-
-            if self.copy_mixer is not None:
-                out_r = self.copy_mixer.apply_to_logits(
-                    out_r, ids_1d, self.tok, out_dtype=torch.float32
-                )
-            outs.append(out_r.view(1, T, V))
+            lp_acc = None
+            for m_idx in range(n_m):
+                out_m = self._run_one_seq(m_idx, ids_1d)
+                lw = math.log(self.ens_weights[m_idx])
+                inv_t = 1.0 / self.ens_temps[m_idx]
+                if lp_acc is None:
+                    lp_acc = torch.empty((T, V), dtype=torch.float32, device=self.device)
+                    for i in range(0, T, 4096):
+                        sl = out_m[i : i + 4096]
+                        if inv_t != 1.0:
+                            sl = sl * inv_t
+                        lp_acc[i : i + 4096] = F.log_softmax(sl, dim=-1) + lw
+                else:
+                    for i in range(0, T, 4096):
+                        sl = out_m[i : i + 4096]
+                        if inv_t != 1.0:
+                            sl = sl * inv_t
+                        lp_m = F.log_softmax(sl, dim=-1) + lw
+                        lp_acc[i : i + 4096] = torch.logaddexp(lp_acc[i : i + 4096], lp_m)
+                del out_m
+            outs.append(lp_acc.view(1, T, V))
         return torch.cat(outs, dim=0)
 
 
@@ -1981,31 +1865,12 @@ def load(out_dir, device):
     ens_cfg = cfg.get("ensemble", None)
     if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
         models = []
-        hd_cfgs = []
-        v_trains = []
-        pointers = []
-        for idx, mem in enumerate(ens_cfg["members"]):
+        for mem in ens_cfg["members"]:
             m_i = MHGAU(mem["model"]).to(device)
             sd_i = torch.load(os.path.join(out_dir, mem["weights_file"]), map_location=device)
             m_i.load_state_dict(sd_i)
             m_i.eval()
             models.append(m_i)
-            hd_cfgs.append(mem.get("hybrid_dyn_eval", {"enabled": False}))
-            vt_f = mem.get("v_train_file")
-            if vt_f and os.path.isfile(os.path.join(out_dir, vt_f)):
-                v_trains.append(torch.load(os.path.join(out_dir, vt_f), map_location=device))
-            else:
-                v_trains.append(None)
-            ptr_f = mem.get("pointer_file")
-            if ptr_f and os.path.isfile(os.path.join(out_dir, ptr_f)):
-                from pointer import SessionPointer
-                psd = torch.load(os.path.join(out_dir, ptr_f), map_location=device)
-                p_i = SessionPointer(m_i.c["hidden"], psd["canon"], psd["emissions"]).to(device)
-                p_i.load_state_dict(psd)
-                p_i.eval()
-                pointers.append(p_i)
-            else:
-                pointers.append(None)
         model = models[0]
         extra_models = models[1:]
         ens_weights = ens_cfg.get("weights", None)
@@ -2016,44 +1881,14 @@ def load(out_dir, device):
         model.load_state_dict(sd)
         model.eval()
         extra_models = None
-        hd_cfgs = [cfg.get("hybrid_dyn_eval", {"enabled": False})]
-        vt_path = os.path.join(out_dir, "v_train.pt")
-        v_trains = [torch.load(vt_path, map_location=device) if os.path.isfile(vt_path) else None]
-        ptr_path = os.path.join(out_dir, "pointer.pt")
-        if os.path.isfile(ptr_path):
-            from pointer import SessionPointer
-            psd = torch.load(ptr_path, map_location=device)
-            ptr = SessionPointer(model.c["hidden"], psd["canon"], psd["emissions"]).to(device)
-            ptr.load_state_dict(psd)
-            ptr.eval()
-            pointers = [ptr]
-        else:
-            pointers = [None]
         ens_weights = None
         ens_temps = None
 
-    cm_cfg = cfg.get("copy_mixer", {"enabled": False})
-    cm_path = os.path.join(out_dir, "copy_mixer.pt")
-    copy_mixer = None
-    if bool(cm_cfg.get("enabled", False)) and os.path.isfile(cm_path):
-        import copy_mixer as CM
-        cm_state = torch.load(cm_path, map_location=device)
-        copy_mixer = CM.MultiViewCopyMixer.from_state(cm_state, device)
-
-    dyn_cfg = cfg.get("dyn_eval", {"enabled": False, "lr_head": 0.0})
-    fisher_path = os.path.join(out_dir, "head_fisher.pt")
-    head_fisher = torch.load(fisher_path, map_location=device) if os.path.isfile(fisher_path) else None
     return _M(
         model,
         tok,
         device,
         cfg["model"]["seq_len"],
-        dyn_cfg=dyn_cfg,
-        head_fisher=head_fisher,
-        hybrid_dyn_cfgs=hd_cfgs,
-        v_trains=v_trains,
-        pointers=pointers,
-        copy_mixer=copy_mixer,
         extra_models=extra_models,
         ens_weights=ens_weights,
         ens_temps=ens_temps,
