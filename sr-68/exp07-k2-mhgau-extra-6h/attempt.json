@@ -5,7 +5,7 @@
   "name": "exp07-k2-mhgau-extra-6h",
   "job": null,
   "status": "staged_pending_job5_readout",
-  "submission_sha256": "cc1da8a662faeaf98c6d58f4a6874160467139d69af371d5306e51c8cc18cd72",
+  "submission_sha256": "1abb19c6a0ae0760b44df70bf871d2ecfc2adc702c53e5997461a2e241155a78",
   "budget_seconds": 21600,
   "test_time_adaptation": false,
   "builds_on": [
@@ -13,8 +13,9 @@
     "sr-52/mhgau24-dualsurf-roweq-zloss",
     "sr-42/exp05-1msqrt-wsd",
     "sr-39/exp12-edm2-power-ema",
+    "sr-27/exp10c-hybrid-beta-geo",
     "sr-39/mean-q-fix",
     "sr-44/extra-a-pool"
   ],
-  "summary": "[C][6h] Staged K=2 pure-static MHGAU flagship targeting Dev AgenticBPB <= 0.100 (held until fast-lane Job 5 exp06b-deep24-extra-60m completes on 8xH100; /shared/long_run/sr-68 intentionally absent). Two complementary 450M architectures trained sequentially on a shared 32K BPE tokenizer (~10.5ks each inside target_train_wall=21100s): m0 Wide-16L (L=16, D=1280, M=2560, H=20, KV=20, seed=101, lr_mult=0.80) + m1 Deep-24L (L=24, D=1024, M=2560, H=16, KV=16, seed=202, lr_mult=0.85), combined in FP32 probability space (_EnsembleM) with widened 9-point OOS temperature calibration (CAL_INV_TEMPS=[0.86..1.08]). Merges verified Group A/B/D winners: 1-sqrt WSD decay straight-to-0.002 (wsd_shape=1msqrt, wsd_decay=0.55, min_lr_frac=0.002), EDM2 Power-EMA (gamma=6.94, 1.94) + tail SWA with joint Euclidean & Spherical OOS selection on 32 unseen-repo holdout docs, exact norm-preserving updates (FBall=1.00; FBall<1.0 falsified on MHGAU), curated 12-shard /data/train/extra/ (a+b3+b4+b1, canonicalized holdout_repos leak guard, smooth [0.60, 0.80] cooldown), per-member H100 Stage-3 32K/GPU VRAM guard, /mean_q fix, cached DualSurface head matrix, and full rank-0 collective safety. Verified via 2-rank loopback DDP K=2 smoke + judge-contract audit (stateless_diff=0.00e+00, causal_diff=0.00e+00, zero shelve-scanner hits)."
+  "summary": "[C][6h] Staged K=2 pure-static MHGAU flagship targeting Dev AgenticBPB <= 0.100 (held until fast-lane Job 5 exp06b-deep24-extra-60m completes on 8xH100; /shared/long_run/sr-68 intentionally absent). Two complementary 450M architectures trained sequentially on a shared 32K BPE tokenizer (~10.5ks each inside target_train_wall=21100s): m0 Wide-16L (L=16, D=1280, M=2560, H=20, KV=20, seed=101, lr_mult=0.80) + m1 Deep-24L (L=24, D=1024, M=2560, H=16, KV=16, seed=202, lr_mult=0.85), combined in FP32 probability space (_EnsembleM) with 2-fold OOS-gated hybrid linear/log-linear mixture (beta_geo in [0..1]) and widened 9-point temperature calibration (CAL_INV_TEMPS=[0.86..1.08]). Merges verified Group A/B/D winners: 1-sqrt WSD decay straight-to-0.002 (wsd_shape=1msqrt, wsd_decay=0.55, min_lr_frac=0.002), EDM2 Power-EMA (gamma=6.94, 1.94) + tail SWA with joint Euclidean & Spherical OOS selection on 32 unseen-repo holdout docs, exact norm-preserving updates (FBall=1.00; FBall<1.0 falsified on MHGAU), curated 12-shard /data/train/extra/ (a+b3+b4+b1, canonicalized holdout_repos leak guard, smooth [0.60, 0.80] cooldown), per-member H100 Stage-3 32K/GPU VRAM guard, /mean_q fix, cached DualSurface head matrix, and full rank-0 collective safety. Verified via 2-rank loopback DDP K=2 smoke + judge-contract audit across beta_geo={0.0,0.6,1.0} (stateless_diff=0.00e+00, causal_diff=0.00e+00, exact_math_diff<=1.91e-6, zero shelve-scanner hits)."
 }
