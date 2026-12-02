@@ -1,0 +1,734 @@
+{
+ "torch": "2.10.0+cu128",
+ "scope": "CPU synthetic, not GPU parity",
+ "records": [
+  {
+   "case": "unit_normal",
+   "arm": "parent",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 83,
+     "max_abs": 9.5367431640625e-07,
+     "example": [
+      -1.21875,
+      -1.90625,
+      -1.0546875,
+      2.771615982055664e-06,
+      2.7865171432495117e-06
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "unit_normal",
+   "arm": "division_only",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 83,
+     "max_abs": 9.5367431640625e-07,
+     "example": [
+      -1.21875,
+      -1.90625,
+      -1.0546875,
+      2.771615982055664e-06,
+      2.7865171432495117e-06
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "unit_normal",
+   "arm": "ordered",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 28,
+     "max_abs": 5.960464477539063e-08,
+     "example": [
+      -1.21875,
+      0.056884765625,
+      -0.8515625,
+      -6.612390279769897e-08,
+      -6.705522537231445e-08
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "unit_normal",
+   "arm": "ordered_tanh",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 28,
+     "max_abs": 5.960464477539063e-08,
+     "example": [
+      -1.21875,
+      0.056884765625,
+      -0.8515625,
+      -6.612390279769897e-08,
+      -6.705522537231445e-08
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "unit_normal",
+   "arm": "ordered_sigmoid",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 1,
+     "max_abs": 0.0009765625,
+     "example": [
+      -0.4140625,
+      1.5078125,
+      -0.41015625,
+      -0.1826171875,
+      -0.181640625
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "unit_normal",
+   "arm": "ordered_reconstruct",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "unit_normal",
+   "arm": "ordered_both",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "cap_tails",
+   "arm": "parent",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 35,
+     "max_abs": 0.00390625,
+     "example": [
+      19.125,
+      -16.25,
+      -0.3046875,
+      0.001220703125,
+      0.00122833251953125
+     ]
+    },
+    "du": {
+     "unequal": 1,
+     "max_abs": 3.0517578125e-05,
+     "example": [
+      -2.046875,
+      -51.5,
+      -0.392578125,
+      0.00531005859375,
+      0.005340576171875
+     ]
+    }
+   }
+  },
+  {
+   "case": "cap_tails",
+   "arm": "division_only",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 35,
+     "max_abs": 0.00390625,
+     "example": [
+      19.125,
+      -16.25,
+      -0.3046875,
+      0.001220703125,
+      0.00122833251953125
+     ]
+    },
+    "du": {
+     "unequal": 1,
+     "max_abs": 3.0517578125e-05,
+     "example": [
+      -2.046875,
+      -51.5,
+      -0.392578125,
+      0.00531005859375,
+      0.005340576171875
+     ]
+    }
+   }
+  },
+  {
+   "case": "cap_tails",
+   "arm": "ordered",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 18,
+     "max_abs": 0.0009765625,
+     "example": [
+      19.125,
+      -16.25,
+      -0.3046875,
+      0.001220703125,
+      0.00122833251953125
+     ]
+    },
+    "du": {
+     "unequal": 1,
+     "max_abs": 3.0517578125e-05,
+     "example": [
+      -2.046875,
+      -51.5,
+      -0.392578125,
+      0.00531005859375,
+      0.005340576171875
+     ]
+    }
+   }
+  },
+  {
+   "case": "cap_tails",
+   "arm": "ordered_tanh",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 6,
+     "max_abs": 9.5367431640625e-07,
+     "example": [
+      -1.21875,
+      -0.55078125,
+      0.12890625,
+      -9.96515154838562e-08,
+      -9.872019290924072e-08
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "cap_tails",
+   "arm": "ordered_sigmoid",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 12,
+     "max_abs": 0.0009765625,
+     "example": [
+      19.125,
+      -16.25,
+      -0.3046875,
+      0.001220703125,
+      0.00122833251953125
+     ]
+    },
+    "du": {
+     "unequal": 1,
+     "max_abs": 3.0517578125e-05,
+     "example": [
+      -2.046875,
+      -51.5,
+      -0.392578125,
+      0.00531005859375,
+      0.005340576171875
+     ]
+    }
+   }
+  },
+  {
+   "case": "cap_tails",
+   "arm": "ordered_reconstruct",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "cap_tails",
+   "arm": "ordered_both",
+   "elements": 65536,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_1",
+   "arm": "parent",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 10,
+     "max_abs": 0.00390625,
+     "example": [
+      -1.21875,
+      -1.2578125,
+      -0.255859375,
+      4.3958425521850586e-07,
+      4.4517219066619873e-07
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_1",
+   "arm": "division_only",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 10,
+     "max_abs": 0.00390625,
+     "example": [
+      -1.21875,
+      -1.2578125,
+      -0.255859375,
+      4.3958425521850586e-07,
+      4.4517219066619873e-07
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_1",
+   "arm": "ordered",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 6,
+     "max_abs": 0.00390625,
+     "example": [
+      -1.21875,
+      -0.06396484375,
+      -0.140625,
+      1.234002411365509e-08,
+      1.2456439435482025e-08
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_1",
+   "arm": "ordered_tanh",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 3,
+     "max_abs": 1.4901161193847656e-08,
+     "example": [
+      -1.21875,
+      -0.06396484375,
+      -0.140625,
+      1.234002411365509e-08,
+      1.2456439435482025e-08
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_1",
+   "arm": "ordered_sigmoid",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 3,
+     "max_abs": 0.00390625,
+     "example": [
+      20.25,
+      -2.34375,
+      -1.046875,
+      0.0003910064697265625,
+      0.000392913818359375
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_1",
+   "arm": "ordered_reconstruct",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_1",
+   "arm": "ordered_both",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_16",
+   "arm": "parent",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 16,
+     "max_abs": 0.0078125,
+     "example": [
+      -1.21875,
+      -6.59375,
+      -0.95703125,
+      8.463859558105469e-06,
+      8.58306884765625e-06
+     ]
+    },
+    "du": {
+     "unequal": 1,
+     "max_abs": 4.76837158203125e-07,
+     "example": [
+      0.01336669921875,
+      45.0,
+      -0.126953125,
+      -8.869171142578125e-05,
+      -8.821487426757812e-05
+     ]
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_16",
+   "arm": "division_only",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 16,
+     "max_abs": 0.0078125,
+     "example": [
+      -1.21875,
+      -6.59375,
+      -0.95703125,
+      8.463859558105469e-06,
+      8.58306884765625e-06
+     ]
+    },
+    "du": {
+     "unequal": 1,
+     "max_abs": 4.76837158203125e-07,
+     "example": [
+      0.01336669921875,
+      45.0,
+      -0.126953125,
+      -8.869171142578125e-05,
+      -8.821487426757812e-05
+     ]
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_16",
+   "arm": "ordered",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 11,
+     "max_abs": 0.0001220703125,
+     "example": [
+      21.75,
+      -2.875,
+      -0.546875,
+      0.000118255615234375,
+      0.00011873245239257812
+     ]
+    },
+    "du": {
+     "unequal": 1,
+     "max_abs": 4.76837158203125e-07,
+     "example": [
+      0.01336669921875,
+      45.0,
+      -0.126953125,
+      -8.869171142578125e-05,
+      -8.821487426757812e-05
+     ]
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_16",
+   "arm": "ordered_tanh",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 3,
+     "max_abs": 2.384185791015625e-07,
+     "example": [
+      -1.21875,
+      22.125,
+      -0.5078125,
+      -1.2516975402832031e-05,
+      -1.239776611328125e-05
+     ]
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_16",
+   "arm": "ordered_sigmoid",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 8,
+     "max_abs": 0.0001220703125,
+     "example": [
+      21.75,
+      -2.875,
+      -0.546875,
+      0.000118255615234375,
+      0.00011873245239257812
+     ]
+    },
+    "du": {
+     "unequal": 1,
+     "max_abs": 4.76837158203125e-07,
+     "example": [
+      0.01336669921875,
+      45.0,
+      -0.126953125,
+      -8.869171142578125e-05,
+      -8.821487426757812e-05
+     ]
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_16",
+   "arm": "ordered_reconstruct",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  },
+  {
+   "case": "bf16_grid_up_gain_16",
+   "arm": "ordered_both",
+   "elements": 34832,
+   "tensors": {
+    "act": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "dg": {
+     "unequal": 0,
+     "max_abs": 0.0
+    },
+    "du": {
+     "unequal": 0,
+     "max_abs": 0.0
+    }
+   }
+  }
+ ]
+}
