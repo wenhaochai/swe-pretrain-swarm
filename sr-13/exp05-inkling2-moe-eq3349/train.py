@@ -84,6 +84,7 @@ def parse():
     ap.add_argument("--loop_num_passes", type=int, default=3)
     ap.add_argument("--loop_gate_rank", type=int, default=16)
     ap.add_argument("--checkpoint_loop", type=int, default=1)
+    ap.add_argument("--split_ckpt_loop", type=int, default=1)
     ap.add_argument("--prelude_exit_full_attn", type=int, default=0)
 
     ap.add_argument("--first_k_dense", type=int, default=3)
@@ -567,6 +568,7 @@ def _run_main():
             loop_num_passes=int(args.loop_num_passes),
             loop_gate_rank=int(args.loop_gate_rank),
             checkpoint_loop=bool(args.checkpoint_loop),
+            split_ckpt_loop=bool(args.split_ckpt_loop),
             prelude_exit_full_attn=bool(args.prelude_exit_full_attn),
             moe_enable=bool(args.moe_enable),
             first_k_dense=int(args.first_k_dense),

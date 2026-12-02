@@ -88,6 +88,7 @@ DEFAULT_CFG = dict(
     moe_top_k=2,
     moe_shared_inter=1536,
     moe_routed_inter=768,
+    split_ckpt_loop=True,
     eps=1e-6,
     seq_len=32768,
 )
@@ -1260,10 +1261,9 @@ class Block(nn.Module):
             self.v_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
             self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
 
-    def forward(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, pass_idx: int = 0):
+    def _pre_attn(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, kv_lo_s, q_hi_s, kv_lo_f, q_hi_f = meta
         dtype = hidden_states.dtype
-        block_residual = hidden_states
 
         if self.is_sliding:
             h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
@@ -1307,20 +1307,30 @@ class Block(nn.Module):
                 log_scale, same1, same2, same3,
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
             )
+        return q, k, v, rel_states, sinks, q_in
 
+    def _attn_only(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, rel_states: torch.Tensor, sinks: torch.Tensor, meta):
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, kv_lo_s, q_hi_s, kv_lo_f, q_hi_f = meta
         if _HAS_FUSED_ATTN and q.is_cuda and q.dtype == torch.bfloat16:
             kv_lo = kv_lo_s if self.is_sliding else kv_lo_f
             q_hi = q_hi_s if self.is_sliding else q_hi_f
-            attn_out = inkling_attn_fused(
+            return inkling_attn_fused(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
                 kv_lo, q_hi,
             )
-        else:
-            attn_out = inkling_attn_ref(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                cu_seqlens, self.is_sliding, self.window, self.rel_ext,
-            )
+        return inkling_attn_ref(
+            q, k, v, rel_states, self.rel_proj.weight, sinks,
+            cu_seqlens, self.is_sliding, self.window, self.rel_ext,
+        )
+
+    def _post_attn_mlp(
+        self, attn_out: torch.Tensor, q_in: torch.Tensor, hidden_states: torch.Tensor,
+        normed_blocks: list, messages, meta, pass_idx: int = 0,
+    ):
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, kv_lo_s, q_hi_s, kv_lo_f, q_hi_f = meta
+        dtype = hidden_states.dtype
+        block_residual = hidden_states
 
         a_f32 = _ATTN_POST(
             attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
@@ -1362,6 +1372,21 @@ class Block(nn.Module):
                 self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype,
             )
         return (residual + m_f32).to(dtype), normed_br
+
+    def forward(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, pass_idx: int = 0):
+        q, k, v, rel_states, sinks, q_in = self._pre_attn(hidden_states, normed_blocks, messages, meta)
+        attn_out = self._attn_only(q, k, v, rel_states, sinks, meta)
+        return self._post_attn_mlp(attn_out, q_in, hidden_states, normed_blocks, messages, meta, pass_idx)
+
+    def forward_split_ckpt(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, pass_idx: int = 0):
+        """Split-attention loop checkpointing (`sr-71/d-inkling-ckpt@73b740c7`): keeps attention saved tensors so backward never replays attention (42 -> 24 fwd calls/step, bitwise-equal losses & grads)."""
+        q, k, v, rel_states, sinks, q_in = grad_ckpt(
+            self._pre_attn, hidden_states, normed_blocks, messages, meta, use_reentrant=False
+        )
+        attn_out = self._attn_only(q, k, v, rel_states, sinks, meta)
+        return grad_ckpt(
+            self._post_attn_mlp, attn_out, q_in, hidden_states, normed_blocks, messages, meta, pass_idx, use_reentrant=False
+        )
 
 
 class Inkling2MoE(nn.Module):
@@ -1615,10 +1640,13 @@ class Inkling2MoE(nn.Module):
         pre_loop_blocks = list(normed_blocks)
         num_pre_loop_blocks = len(pre_loop_blocks)
         use_ckpt = torch.is_grad_enabled() and bool(self.c.get("checkpoint_loop", True))
+        use_split_ckpt = use_ckpt and bool(self.c.get("split_ckpt_loop", True))
 
         # Pass 0 over looped core layers
         for blk in self.layers[loop_start:loop_end]:
-            if use_ckpt:
+            if use_split_ckpt:
+                new_h, nbr = blk.forward_split_ckpt(hidden_states, normed_blocks, None, meta, 0)
+            elif use_ckpt:
                 new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, 0, use_reentrant=False)
             else:
                 new_h, nbr = blk(hidden_states, normed_blocks, None, meta, 0)
@@ -1635,7 +1663,9 @@ class Inkling2MoE(nn.Module):
             all_msgs = message_attn_res_all(prev_blocks, prev_hidden, self.message_queries, eps, out_dt=dt)
             for li, blk in enumerate(self.layers[loop_start:loop_end]):
                 msgs_i = all_msgs[li].unbind(0)
-                if use_ckpt:
+                if use_split_ckpt:
+                    new_h, nbr = blk.forward_split_ckpt(hidden_states, normed_blocks, msgs_i, meta, p_idx)
+                elif use_ckpt:
                     new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, p_idx, use_reentrant=False)
                 else:
                     new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta, p_idx)
