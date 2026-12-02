@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "73bf00397d8432551314f59a4e99393414a681bb5f66ba63a7ca5d83cd3d2f2b",
+  "submission_sha256": "8e821b0cc93664a5a329808089dd2a1ac1613ceb224ab6e8669b6f3d4504ef41",
   "group": "B",
   "setup": "15m",
-  "status": "submitted_15m",
+  "status": "ok",
   "budget_seconds": 900,
   "test_time_adaptation": false,
   "pure_static": true,
@@ -17,5 +17,13 @@
     "6: ensemble_2x_full (50%+50% equal-compute pure-static 2-member ensemble)",
     "7: ensemble_2x_bagged (50%+50% equal-compute 2-member ensemble on complementary 85% repo bags)"
   ],
-  "notes": "[B][15m] Pure-static 8-arm simultaneous single-GPU anti-memorization screen on 8xH100 (1 arm per GPU, matched equal-steps/tokens AND equal-time readouts on held-out unseen-repo slice + paired bootstrap 95% CIs). Zero pointer, zero copy, zero TTT. Exports best winning arm for dev scoring."
+  "notes": "[B][15m] Pure-static 8-arm simultaneous single-GPU anti-memorization screen on 8xH100 (1 arm per GPU, matched equal-steps/tokens AND equal-time readouts on held-out unseen-repo slice + paired bootstrap 95% CIs). Zero pointer, zero copy, zero TTT. Exports best winning arm for dev scoring.",
+  "dev_bpb_tool_args": 0.198589,
+  "dev_bpb": 0.197325,
+  "dev_bpb_reply": 0.342855,
+  "dev_bpb_tool_call": 0.177336,
+  "dev_bpb_all": 0.35895,
+  "train_wall_seconds": 787.77,
+  "score_seconds": 42.62,
+  "total_seconds": 830.4
 }
