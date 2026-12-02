@@ -1,0 +1,55 @@
+"""Confirm the fixed unit-slope scoring rule after 512 ordinary CE updates."""
+import hashlib
+import json
+import sys
+from itertools import islice
+from pathlib import Path
+import numpy as np
+import torch
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from extra_replication import M,T,rows,Tokenizer,score,decode_offsets
+
+
+def main(out):
+    n=64; seed=4; updates=512; torch.set_num_threads(1); torch.manual_seed(seed)
+    ds=Path('/data/train'); src=T.load_tokens(ds); bounds=np.load(ds/'offsets.npy')
+    model=M.Qwen3(dict(M.CONFIG,hidden=32,inter=64,layers=2,heads=4,kv_heads=4,head_dim=8)); model.init_weights(seed)
+    tok=Tokenizer.from_file('/data/tokenizer/tokenizer.json'); scorer=M._M(model,tok,torch.device('cpu'),n)
+    data=enumerate(rows(ds/'sessions.jsonl.gz')); excluded={r.get('repo_key') for _,r in islice(data,8192)}
+    panel={}; fit=[]; rng=np.random.default_rng(904); fit_rng=np.random.default_rng(905)
+    for i,r in data:
+        key=r.get('repo_key')
+        if not key or key in panel: continue
+        if len(panel)<16:
+            if key in excluded: continue
+            text=r['text']; ids=scorer.tokenize(text); off=decode_offsets(scorer,ids,text); a=score.assistant_spans(text); c=score.tool_call_spans(text,a); s=score.tool_args_spans(text,c)
+            valid=np.flatnonzero(np.logical_and.reduce([score.model_output_mask(text,off,v) for v in (a,c,s)])); valid=valid[valid>=n]
+            if len(valid)<16: continue
+            panel[key]=torch.tensor([ids[j-n:j+1] for j in rng.choice(valid,16,replace=False)])
+        else:
+            lo,hi=map(int,bounds[i]);
+            if hi-lo<n: continue
+            j=int(fit_rng.integers(lo,hi-n+1)); fit.append(torch.tensor(src[j:j+n].astype(np.int64)))
+            if len(fit)==updates: break
+    assert len(panel)==16 and not panel.keys() & excluded and len(fit)==updates
+    co,si=M.rope_tables(n,8,model.c['rope_theta'],'cpu'); head=model.lm_head.weight; p0=1/(1+np.exp(-5/7.5)); slope=23/7.5*p0*(1-p0)
+    @torch.no_grad()
+    def evaluate():
+        arms={k:[] for k in ('raw','capped','linear','restored')}
+        for seq in panel.values():
+            x=seq[:,:-1].contiguous(); cu,mx=M.doc_boundaries(x); h=model.hidden(x.flatten(),co.repeat(len(x),1),si.repeat(len(x),1),cu,mx).reshape(len(x),n,-1)
+            z=(h[:,-1]@head.bfloat16().T).double(); cap=(23*torch.sigmoid((z.float()+5)/7.5)).double()
+            for name,v in [('raw',z),('capped',cap),('linear',slope*z),('restored',(cap-23*p0)/slope)]:
+                bits=(v.logsumexp(1)-v.gather(1,seq[:,-1:])[:,0])/np.log(2); assert bits.isfinite().all(); arms[name].append(float(bits.mean()))
+        return arms
+    opt=T.MuonH(model); gw=torch.empty_like(head); w=torch.ones(n); w[-1]=0; checkpoints={0:evaluate()}
+    for step,x in enumerate(fit):
+        model.zero_grad(set_to_none=True); cu,mx=M.doc_boundaries(x[None]); h=model.hidden(x,co,si,cu,mx); loss=T.ChunkedCE.apply(h,head,x.roll(-1),w,16,gw); assert loss.isfinite(); loss.backward(); head.grad=gw; f=T.lr_factor(step,updates); opt.step(.01*f,.004*f)
+        if step+1 in (128,updates): checkpoints[step+1]=evaluate()
+    end=checkpoints[updates]; d=np.subtract(end['restored'],end['raw']); interval=np.quantile(np.random.default_rng(906).choice(d,(10000,len(d))).mean(1),[.025,.975]); digest=lambda x:hashlib.sha256(torch.stack(x).numpy().tobytes()).hexdigest()
+    report=dict(seed=seed,context=n,updates=updates,targets_per_repo=16,slope=slope,panel_digest=digest(list(panel.values())),fit_digest=digest(fit),excluded_prefix=8192,checkpoints=checkpoints,delta=float(d.mean()),wins=int((d<0).sum()),interval=interval.tolist(),gate=bool(interval[1]<0))
+    with out.open('x') as fp: json.dump(report,fp,indent=2); fp.write('\n')
+    print('endpoint',report['delta'],report['wins'],report['interval'],report['gate'],flush=True)
+
+
+if __name__=='__main__': main(Path(sys.argv[2]))
