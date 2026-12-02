@@ -1359,15 +1359,18 @@ class _M:
         else:
             self.eot_id = -1
         self._w_t_cache = None
+        self._w_t_key = None
         self._mm_fp32_out = None
 
     def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
         W = self.model.lm_head.weight
-        if self.model.head_surface_rows is not None and self.model.head_surface_rows.numel() > 0:
-            W = LEX.compose_vocab(W, self.model.head_surface_rows)
-            return W.to(dtype).t().contiguous()
-        if self._w_t_cache is None or self._w_t_cache.dtype != dtype or self._w_t_cache.device != W.device:
-            self._w_t_cache = W.detach().to(dtype).t().contiguous()
+        sr = self.model.head_surface_rows
+        has_sr = sr is not None and sr.numel() > 0
+        key = (W._version, W.data_ptr(), W.device, dtype, sr.data_ptr() if has_sr else 0)
+        if self._w_t_cache is None or self._w_t_key != key:
+            W_eff = LEX.compose_vocab(W.detach(), sr) if has_sr else W.detach()
+            self._w_t_cache = W_eff.to(dtype).t().contiguous()
+            self._w_t_key = key
         return self._w_t_cache
 
     def tokenize(self, text: str):
@@ -1428,95 +1431,14 @@ class _M:
             else:
                 out[i:j] = (h[i:j] @ W_t).float()
             if use_softcap:
-                out[i:j] = 23.0 * torch.sigmoid((out[i:j] + 5.0) * (1.0 / 7.5))
+                out[i:j].add_(5.0).mul_(1.0 / 7.5).sigmoid_().mul_(23.0)
             if logit_scale != 1.0:
                 out[i:j].mul_(logit_scale)
         return out.view(B, T, -1)
 
 
-class _Qwen3M:
-    """Stateless pure-static causal scorer wrapper for `Qwen3KVsconvVESoftcap` (Member B)."""
-
-    def __init__(self, model, tok, device, context: int):
-        self.model, self.tok, self.device = model, tok, device
-        self.bos_id = None
-        self.eos_id = int(model.c.get("eos_id", EOS_ID))
-        self.context = int(context)
-        self._is_custom = isinstance(tok, CopyTikTok)
-        r_dim = int(model.c.get("rope_dim", model.c["head_dim"]))
-        self._rope = rope_tables(self.context, r_dim, float(model.c.get("rope_theta", 500000.0)), device)
-        self._w_t_cache = None
-        self._mm_fp32_out = None
-
-    def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
-        W = self.model.lm_head.weight
-        if getattr(self.model, "head_surface_rows", None) is not None and self.model.head_surface_rows.numel() > 0:
-            W = LEX.compose_vocab(W, self.model.head_surface_rows)
-            return W.to(dtype).t().contiguous()
-        if self._w_t_cache is None or self._w_t_cache.dtype != dtype or self._w_t_cache.device != W.device:
-            self._w_t_cache = W.detach().to(dtype).t().contiguous()
-        return self._w_t_cache
-
-    def tokenize(self, text: str):
-        if self._is_custom:
-            return self.tok.encode(text)
-        return self.tok.encode(text, add_special_tokens=False).ids
-
-    def token_offsets(self, text: str):
-        if self._is_custom:
-            return self.tok.token_offsets(text)
-        return self.tok.encode(text, add_special_tokens=False).offsets
-
-    def detokenize(self, ids):
-        if self._is_custom:
-            return self.tok.decode(ids)
-        return self.tok.decode(list(ids), skip_special_tokens=False)
-
-    @torch.no_grad()
-    def _hidden_for_logits(self, ids: torch.Tensor):
-        B, T = ids.shape
-        cu, mx, pos_ids, _ = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
-        cos = self._rope[0].index_select(0, pos_ids)
-        sin = self._rope[1].index_select(0, pos_ids)
-        h = self.model.hidden(ids.reshape(-1), cos, sin, cu, max(1, mx))
-        W_t = self._get_head_t(h.dtype)
-        use_softcap = bool(self.model.c.get("logit_softcap", False))
-        logit_scale = float(self.model.c.get("logit_scale", 1.0))
-        return h, W_t, use_softcap, logit_scale
-
-    @torch.no_grad()
-    def logits(self, ids: torch.Tensor) -> torch.Tensor:
-        ids = ids.to(self.device)
-        B, T = ids.shape
-        assert T <= self.context
-        if B * T == 0:
-            return torch.empty((B, T, int(self.model.c["vocab"])), dtype=torch.float32, device=self.device)
-        h, W_t, use_softcap, logit_scale = self._hidden_for_logits(ids)
-        out = torch.empty((B * T, W_t.shape[1]), dtype=torch.float32, device=self.device)
-        if self._mm_fp32_out is None:
-            if h.is_cuda and h.dtype == torch.bfloat16:
-                try:
-                    torch.mm(h[:1], W_t, out=out[:1], out_dtype=torch.float32)
-                    self._mm_fp32_out = True
-                except Exception:
-                    self._mm_fp32_out = False
-            else:
-                self._mm_fp32_out = False
-        for i in range(0, B * T, 4096):
-            j = min(B * T, i + 4096)
-            if self._mm_fp32_out:
-                torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
-            else:
-                out[i:j] = (h[i:j] @ W_t).float()
-            if use_softcap:
-                out[i:j] = 23.0 * torch.sigmoid((out[i:j] + 5.0) * (1.0 / 7.5))
-            if logit_scale != 1.0:
-                out[i:j].mul_(logit_scale)
-        return out.view(B, T, -1)
-
-
-class _CrossFamilyK2M:
-    """Stateless pure-static Cross-Family K-member probability-mixture scorer.
+class _HeteroK2M:
+    """Stateless pure-static Heterogeneous K-member probability-mixture scorer.
 
     Computes exact calibrated log-probability mixture in FP32 chunks:
       log P_mix(y | x) = logsumexp_m( log(w_m) + log_softmax(softcap(z_m) * scale_m) )
@@ -1541,6 +1463,7 @@ class _CrossFamilyK2M:
         self.context = int(context)
         self._is_custom = isinstance(tok, CopyTikTok)
         self._vocab = int(runners[0].model.c["vocab"])
+        self._mm_fp32_out = None
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1567,37 +1490,47 @@ class _CrossFamilyK2M:
         if B * T == 0:
             return torch.empty((B, T, self._vocab), dtype=torch.float32, device=self.device)
         N = B * T
-        # Compute compact hidden states ([N, D] bf16) for each active member first
         member_states = []
         for runner, log_w, _ in self.active:
             h, W_t, use_softcap, logit_scale = runner._hidden_for_logits(ids)
             member_states.append((h, W_t, use_softcap, logit_scale, log_w))
         out = torch.empty((N, self._vocab), dtype=torch.float32, device=self.device)
-        chunk = 4096
+        chunk = min(4096, N)
+        z_buf = torch.empty((chunk, self._vocab), dtype=torch.float32, device=self.device)
+        if self._mm_fp32_out is None:
+            h0, W0 = member_states[0][0], member_states[0][1]
+            if h0.is_cuda and h0.dtype == torch.bfloat16:
+                try:
+                    torch.mm(h0[:1], W0, out=z_buf[:1], out_dtype=torch.float32)
+                    self._mm_fp32_out = True
+                except Exception:
+                    self._mm_fp32_out = False
+            else:
+                self._mm_fp32_out = False
         for i in range(0, N, chunk):
             j = min(N, i + chunk)
+            zb = z_buf[: j - i]
             acc = None
             for h, W_t, use_softcap, logit_scale, log_w in member_states:
-                z = (h[i:j] @ W_t).float()
+                if self._mm_fp32_out and h.is_cuda and h.dtype == torch.bfloat16:
+                    torch.mm(h[i:j], W_t, out=zb, out_dtype=torch.float32)
+                else:
+                    zb.copy_((h[i:j] @ W_t).float())
                 if use_softcap:
-                    z = 23.0 * torch.sigmoid((z + 5.0) * (1.0 / 7.5))
+                    zb.add_(5.0).mul_(1.0 / 7.5).sigmoid_().mul_(23.0)
                 if logit_scale != 1.0:
-                    z.mul_(logit_scale)
-                lp = F.log_softmax(z, dim=-1).add_(log_w)
-                acc = lp if acc is None else torch.logaddexp(acc, lp)
+                    zb.mul_(logit_scale)
+                lp = F.log_softmax(zb, dim=-1).add_(log_w)
+                acc = lp if acc is None else torch.logaddexp(acc, lp, out=acc)
             out[i:j] = acc
         return out.view(B, T, -1)
 
 
+_CrossFamilyK2M = _HeteroK2M
+
+
 def _load_member_runner(mcfg: dict, weights_path: str, tok, device):
-    arch = str(mcfg.get("arch", "mhgau"))
     sd = torch.load(weights_path, map_location=device, weights_only=True)
-    if arch == "qwen3_kvsconv_ve_softcap":
-        import qwen3_model as QM
-        model = QM.Qwen3KVsconvVESoftcap(mcfg).to(device)
-        model.load_state_dict(sd, strict=True)
-        model.eval()
-        return _Qwen3M(model, tok, device, int(mcfg["seq_len"]))
     model = MHGAU(mcfg).to(device)
     model.load_state_dict(sd, strict=True)
     model.eval()
@@ -1615,7 +1548,7 @@ def load(out_dir, device):
         tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
         tok = Tokenizer.from_file(tok_path)
 
-    if cfg.get("arch") == "crossfamily_k2" or isinstance(cfg.get("members"), list):
+    if cfg.get("arch") in ("hetero_k2", "crossfamily_k2") or isinstance(cfg.get("members"), list):
         runners = []
         weights = []
         ctx = int(cfg.get("seq_len", 32768))
@@ -1628,7 +1561,7 @@ def load(out_dir, device):
             runners.append(r)
             weights.append(float(m_info.get("weight", 1.0)))
             ctx = min(ctx, int(mcfg.get("seq_len", 32768)))
-        return _CrossFamilyK2M(runners, weights, tok, device, ctx)
+        return _HeteroK2M(runners, weights, tok, device, ctx)
 
     mcfg = cfg["model"]
     return _load_member_runner(mcfg, os.path.join(out_dir, "model.pt"), tok, device)

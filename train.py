@@ -52,9 +52,7 @@ import cuda_kernels as CK
 import extra_stream as ES
 import lexical as LEX
 import model as M
-import optim_muonh as OMH
 import optim_zero1 as OZ
-import qwen3_model as QM
 from source_bytes import PackedBytes
 from work_split import token_bounds
 
@@ -98,11 +96,11 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1")
+    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,2048,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2048)
+    ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -131,6 +129,7 @@ def parse():
     ap.add_argument("--stage2_end", type=float, default=0.55)
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.65)
+    ap.add_argument("--lr_sched", type=str, default="wsd")
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -173,6 +172,7 @@ def parse():
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
+    ap.add_argument("--mtp_adamc", type=int, default=1)
     # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Fused SM90 Asymmetric Sigmoid Softcap + Speedrun Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
@@ -186,29 +186,25 @@ def parse():
     ap.add_argument("--conj_end", type=float, default=0.92)
     ap.add_argument("--unbiased_mtp", type=int, default=1)
     ap.add_argument("--swa_enable", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.82)
+    ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--swa_every", type=int, default=8)
     ap.add_argument("--temp_cal", type=int, default=1)
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--seen_eval_docs", type=int, default=16)
-    ap.add_argument("--eval_milestones", type=str, default="1500,3000,6000,9000")
+    ap.add_argument("--eval_milestones", type=str, default="2500,5000,9000,13000")
     ap.add_argument("--target_train_wall", type=float, default=20850.0)
-    # Cross-Family K=2 Ensemble (Member A: 24L MHGAU 420M + Member B: 24L Qwen3-Plus K/V ShortConv + 5 VE ~415M)
+    # Heterogeneous K=2 MHGAU Ensemble (Member A: Deep-24L 457M + Member B: Wide-16L 490M)
     ap.add_argument("--k_members", type=int, default=2)
     ap.add_argument("--member_a_wall", type=float, default=10350.0)
-    ap.add_argument("--qwen3_layers", type=int, default=24)
-    ap.add_argument("--qwen3_inter", type=int, default=2560)
-    ap.add_argument("--qwen3_kv_heads", type=int, default=8)
-    ap.add_argument("--qwen3_rope_theta", type=float, default=500000.0)
-    ap.add_argument("--qwen3_full_attn_every", type=int, default=4)
-    ap.add_argument("--qwen3_num_ve_tables", type=int, default=5)
-    ap.add_argument("--qwen3_use_sconv", type=int, default=1)
-    ap.add_argument("--qwen3_checkpoint_layers", type=int, default=0)
-    ap.add_argument("--qwen3_wd_emb", type=float, default=0.008)
-    ap.add_argument("--qwen3_emb_dropout", type=float, default=0.03)
-    ap.add_argument("--qwen3_lr_mult", type=float, default=0.85)
-    ap.add_argument("--qwen3_seed_offset", type=int, default=1295)
-    ap.add_argument("--qwen3_extra_seed_offset", type=int, default=6289)
+    ap.add_argument("--b_layers", type=int, default=16)
+    ap.add_argument("--b_hidden", type=int, default=1280)
+    ap.add_argument("--b_mlp_dim", type=int, default=3200)
+    ap.add_argument("--b_heads", type=int, default=20)
+    ap.add_argument("--b_kv_heads", type=int, default=20)
+    ap.add_argument("--b_window_schedule", type=str, default="2048,4096,8192,-1")
+    ap.add_argument("--b_lr_mult", type=float, default=0.85)
+    ap.add_argument("--b_seed_offset", type=int, default=1295)
+    ap.add_argument("--b_extra_seed_offset", type=int, default=6289)
     # Zero-Stall Curated `/data/train/extra/{a,b1,b4,b3}` -> `100% /data/train` WSD Cooldown Curriculum
     ap.add_argument("--extra_enable", type=int, default=1)
     ap.add_argument("--extra_dir", type=str, default="")
@@ -216,8 +212,8 @@ def parse():
     ap.add_argument("--extra_b_subsets", type=str, default="b1,b4,b3")
     ap.add_argument("--extra_p_a", type=float, default=0.35)
     ap.add_argument("--extra_p_b", type=float, default=0.40)
-    ap.add_argument("--extra_mid_start", type=float, default=0.70)
-    ap.add_argument("--extra_cool_start", type=float, default=0.82)
+    ap.add_argument("--extra_mid_start", type=float, default=0.62)
+    ap.add_argument("--extra_cool_start", type=float, default=0.78)
     ap.add_argument("--extra_cool_p_a", type=float, default=0.0)
     ap.add_argument("--extra_b_res0_prob", type=float, default=0.0)
     ap.add_argument("--extra_b_unk_prob", type=float, default=0.5)
@@ -1443,9 +1439,7 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
@@ -2118,9 +2112,10 @@ def clock_wsd_schedule(
     stage_steps: int = 1,
     crit_batch_exp: float = 0.35,
     sde_ramp_steps: int = 32,
+    lr_sched: str = "wsd",
 ):
-    """Continuous clock-fraction WSD (`stable_end = 1 - wsd_decay`) + smooth SDE critical-batch compensation
-    (`R_B ** crit_batch_exp` across the `262K -> 524K` Stage-3 batch-token doubling) + target annealing + MomCooldown.
+    """Continuous clock-fraction WSD (`stable_end = 1 - wsd_decay`) or optional AIR inverse-sqrt decay
+    + smooth SDE critical-batch compensation (`R_B ** crit_batch_exp`) + target annealing + MomCooldown.
     """
     warm = min(1.0, float(step) / max(1, warmup_steps))
     stable_end = max(0.0, 1.0 - wsd_decay)
@@ -2129,7 +2124,11 @@ def clock_wsd_schedule(
         cd_prog = 0.0
     else:
         cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
-        wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
+        if lr_sched == "air":
+            inv_sq_end = (1.0 / max(min_lr_frac, 1e-4)) ** 2 - 1.0
+            wsd_f = max(min_lr_frac, 1.0 / math.sqrt(1.0 + inv_sq_end * cd_prog))
+        else:
+            wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
 
     if batch_mult > 1.001 and crit_batch_exp > 0.0:
         ramp = min(1.0, float(max(1, stage_steps)) / float(max(1, sde_ramp_steps)))
@@ -2192,14 +2191,6 @@ def _model_hidden_for_eval(
     bf16_layer_views=None,
     w_ve_all_leaf=None,
 ):
-    if str(model.c.get("arch", "mhgau")) == "qwen3_kvsconv_ve_softcap":
-        cu, mx, pos, _ = M.doc_boundaries_and_pos(ids[None], eos_id)
-        prev_pre, prev_post = QM._QWEN3_PRE, QM._QWEN3_POST
-        QM._QWEN3_PRE, QM._QWEN3_POST = QM._qwen3_pre, QM._qwen3_post
-        try:
-            return model.hidden(ids, rope[0][pos], rope[1][pos], cu, max(1, mx))
-        finally:
-            QM._QWEN3_PRE, QM._QWEN3_POST = prev_pre, prev_post
     cu, _, pos, dk = M.doc_boundaries_and_pos(ids[None], eos_id)
     sl = (~dk) | (ids == eot_id) if (eot_id is not None and eot_id >= 0) else (~dk)
     return model.hidden(
@@ -2235,8 +2226,7 @@ def eval_docs_tool_args_bpb(
     try:
         T = int(model.c["seq_len"])
         S = max(1, T // 2)
-        is_qwen3 = (str(model.c.get("arch", "mhgau")) == "qwen3_kvsconv_ve_softcap")
-        r_dim = int(model.c.get("rope_dim", model.c["head_dim"] if is_qwen3 else model.c["head_dim"] // 2))
+        r_dim = int(model.c.get("rope_dim", model.c["head_dim"] // 2))
         rope = M.rope_tables(T, r_dim, float(model.c["rope_theta"]), device)
         eot_id = ctok.token_to_id("<|eot_id|>")
         eos_id = int(ctok.eos_id)
@@ -2346,8 +2336,7 @@ def collect_val_target_logprobs(
     try:
         T = int(model.c["seq_len"])
         S = max(1, T // 2)
-        is_qwen3 = (str(model.c.get("arch", "mhgau")) == "qwen3_kvsconv_ve_softcap")
-        r_dim = int(model.c.get("rope_dim", model.c["head_dim"] if is_qwen3 else model.c["head_dim"] // 2))
+        r_dim = int(model.c.get("rope_dim", model.c["head_dim"] // 2))
         rope = M.rope_tables(T, r_dim, float(model.c["rope_theta"]), device)
         eot_id = ctok.token_to_id("<|eot_id|>")
         eos_id = int(ctok.eos_id)
@@ -3147,11 +3136,14 @@ def _run_main():
 
         if not args.smem_ce and device.type == "cuda":
             CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size, int(use_logit_softcap))] = None
-        smem_ok = (
-            CK.verify_dense_bf16_ce(ctok.vocab_size, args.hidden, device, logit_softcap=use_logit_softcap)
-            if args.smem_ce
-            else False
-        )
+        if args.smem_ce:
+            smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, args.hidden, device, logit_softcap=use_logit_softcap)
+            if int(args.k_members) >= 2 and int(args.b_hidden) != int(args.hidden):
+                smem_ok = bool(smem_ok) and bool(
+                    CK.verify_dense_bf16_ce(ctok.vocab_size, int(args.b_hidden), device, logit_softcap=use_logit_softcap)
+                )
+        else:
+            smem_ok = False
 
         # Shared 10-Category LUTs (`0..8` + `9:args_copy_orphan` in rotated window prefixes `sf > 0`)
         orphan_w = float(args.orphan_scale) if args.orphan_damp else 1.0
@@ -3196,6 +3188,11 @@ def _run_main():
         anneal_min_dead = 1.0 if anneal_min >= 0.999 else 0.25
         anneal_min_src = 1.0 if anneal_min >= 0.999 else 0.50
 
+        b_win_sched = (
+            [int(x.strip()) for x in args.b_window_schedule.split(",") if x.strip()]
+            if args.b_window_schedule
+            else win_sched
+        )
         k_members = max(1, min(2, int(args.k_members)))
         if k_members == 1:
             member_specs = [
@@ -3203,6 +3200,13 @@ def _run_main():
                     "name": "member_a",
                     "arch": "mhgau",
                     "weights_file": "model.pt",
+                    "layers": int(args.layers),
+                    "hidden": int(args.hidden),
+                    "mlp_dim": int(args.mlp_dim),
+                    "heads": int(args.heads),
+                    "kv_heads": int(args.kv_heads),
+                    "win_sched": win_sched,
+                    "lr_mult": float(args.lr_mult),
                     "seed": int(args.seed),
                     "extra_seed": int(args.seed),
                 }
@@ -3213,15 +3217,29 @@ def _run_main():
                     "name": "member_a",
                     "arch": "mhgau",
                     "weights_file": "member_a.pt",
+                    "layers": int(args.layers),
+                    "hidden": int(args.hidden),
+                    "mlp_dim": int(args.mlp_dim),
+                    "heads": int(args.heads),
+                    "kv_heads": int(args.kv_heads),
+                    "win_sched": win_sched,
+                    "lr_mult": float(args.lr_mult),
                     "seed": int(args.seed),
                     "extra_seed": int(args.seed),
                 },
                 {
                     "name": "member_b",
-                    "arch": "qwen3_kvsconv_ve_softcap",
+                    "arch": "mhgau",
                     "weights_file": "member_b.pt",
-                    "seed": int(args.seed) + int(args.qwen3_seed_offset),
-                    "extra_seed": int(args.seed) + int(args.qwen3_extra_seed_offset),
+                    "layers": int(args.b_layers),
+                    "hidden": int(args.b_hidden),
+                    "mlp_dim": int(args.b_mlp_dim),
+                    "heads": int(args.b_heads),
+                    "kv_heads": int(args.b_kv_heads),
+                    "win_sched": b_win_sched,
+                    "lr_mult": float(args.b_lr_mult),
+                    "seed": int(args.seed) + int(args.b_seed_offset),
+                    "extra_seed": int(args.seed) + int(args.b_extra_seed_offset),
                 },
             ]
 
@@ -3257,39 +3275,35 @@ def _run_main():
 
         member_records = []
         ctrl_t = torch.zeros(1, dtype=torch.float32, device=device)
+        optim_compiled = False
 
         for member_idx, mspec in enumerate(member_specs):
             m_name = mspec["name"]
             m_arch = mspec["arch"]
-            is_qwen3 = (m_arch == "qwen3_kvsconv_ve_softcap")
+            m_layers = int(mspec["layers"])
+            m_hidden = int(mspec["hidden"])
+            m_mlp_dim = int(mspec["mlp_dim"])
+            m_heads = int(mspec["heads"])
+            m_kv_heads = int(mspec["kv_heads"])
+            m_win_sched = mspec["win_sched"]
+            m_lr_mult = float(mspec["lr_mult"])
             m_seed = int(mspec["seed"])
             m_extra_seed = int(mspec["extra_seed"])
             m_weights_file = mspec["weights_file"]
 
             if member_idx > 0 and device.type == "cuda":
-                try:
-                    torch._dynamo.reset()
-                except Exception:
-                    pass
                 torch.cuda.empty_cache()
 
             # Per-member layer windows for bin packing cost estimator
             layer_windows = []
-            if is_qwen3:
-                q_layers = int(args.qwen3_layers)
-                q_every = int(args.qwen3_full_attn_every)
-                for l_i in range(q_layers):
-                    is_full = (int(args.short_window) <= 0) or ((l_i + 1) % q_every == 0) or (l_i == q_layers - 1)
-                    layer_windows.append(-1 if is_full else int(args.short_window))
-            else:
-                for l_i in range(args.layers):
-                    if win_sched:
-                        w_raw = int(win_sched[l_i % len(win_sched)])
-                        layer_windows.append(-1 if (w_raw < 0 or l_i == args.layers - 1) else w_raw)
-                    else:
-                        pat = args.window_pattern.upper()
-                        is_long = (pat[l_i % len(pat)] == "L") or (l_i == args.layers - 1)
-                        layer_windows.append(-1 if is_long else int(args.short_window))
+            for l_i in range(m_layers):
+                if m_win_sched:
+                    w_raw = int(m_win_sched[l_i % len(m_win_sched)])
+                    layer_windows.append(-1 if (w_raw < 0 or l_i == m_layers - 1) else w_raw)
+                else:
+                    pat = args.window_pattern.upper()
+                    is_long = (pat[l_i % len(pat)] == "L") or (l_i == m_layers - 1)
+                    layer_windows.append(-1 if is_long else int(args.short_window))
 
             resampler_box = [GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=m_seed + 777)]
 
@@ -3342,80 +3356,49 @@ def _run_main():
                 else:
                     extra_mgr = None
 
-            # 6. Build member model (`MHGAU` or `Qwen3KVsconvVESoftcap`) + DualSurface + Optimizer
-            if is_qwen3:
-                mcfg = dict(
-                    arch="qwen3_kvsconv_ve_softcap",
-                    vocab=ctok.vocab_size,
-                    bos_id=ctok.bos_id,
-                    eos_id=ctok.eos_id,
-                    eot_id=eot_id,
-                    hidden=args.hidden,
-                    inter=int(args.qwen3_inter),
-                    layers=int(args.qwen3_layers),
-                    heads=int(args.heads),
-                    kv_heads=int(args.qwen3_kv_heads),
-                    head_dim=int(args.head_dim),
-                    rope_dim=int(args.head_dim),
-                    rope_theta=float(args.qwen3_rope_theta),
-                    seq_len=T_final,
-                    swa_window=int(args.short_window),
-                    full_attn_every=int(args.qwen3_full_attn_every),
-                    num_ve_tables=int(args.qwen3_num_ve_tables),
-                    use_sconv=bool(args.qwen3_use_sconv),
-                    checkpoint_layers=bool(args.qwen3_checkpoint_layers),
-                    logit_softcap=use_logit_softcap,
-                    logit_scale=1.0,
-                    o_init_scale=0.5,
-                    eps=1e-5,
-                    emb_dropout=float(args.qwen3_emb_dropout),
-                )
-                model = QM.Qwen3KVsconvVESoftcap(mcfg).to(device)
-                model.reset_parameters(m_seed)
-                _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
-            else:
-                mcfg = dict(
-                    M.CONFIG,
-                    arch="mhgau",
-                    vocab=ctok.vocab_size,
-                    bos_id=ctok.bos_id,
-                    eos_id=ctok.eos_id,
-                    eot_id=eot_id,
-                    layers=args.layers,
-                    hidden=args.hidden,
-                    mlp_dim=args.mlp_dim,
-                    heads=args.heads,
-                    kv_heads=args.kv_heads,
-                    gate_groups=args.gate_groups,
-                    head_dim=args.head_dim,
-                    rope_dim=args.rope_dim,
-                    seq_len=T_final,
-                    short_window=args.short_window,
-                    window_pattern=args.window_pattern,
-                    window_schedule=win_sched,
-                    rope_theta=args.rope_theta,
-                    unet_skips=bool(args.unet_skips),
-                    global_shift_nope=bool(args.global_shift_nope),
-                    diag_beta_low=args.diag_beta_low,
-                    diag_beta_high=args.diag_beta_high,
-                    use_ctw_isocopy=bool(args.use_ctw_isocopy),
-                    use_holo=bool(args.use_holo),
-                    use_lexmix_v=bool(args.use_lexmix_v),
-                    use_ssmax=bool(args.use_ssmax),
-                    use_ptr_sink=bool(args.use_ptr_sink),
-                    use_recency=bool(args.use_recency),
-                    use_lexsym_init=bool(args.use_lexsym_init),
-                    s_iso_init=float(args.s_iso_init),
-                    ctw0_diag_init=float(args.ctw0_diag_init),
-                    ctw0_bias_init=float(args.ctw0_bias_init),
-                    holo_gammas=holo_gammas,
-                    atom_init=float(args.atom_init),
-                    logit_softcap=use_logit_softcap,
-                    logit_scale=1.0,
-                )
-                model = M.MHGAU(mcfg).to(device)
-                model.reset_parameters(m_seed)
-                _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
+            # 6. Build member MHGAU model (`Deep-24L` or `Wide-16L`) + DualSurface + ShardedSplitMuonH
+            mcfg = dict(
+                M.CONFIG,
+                arch="mhgau",
+                vocab=ctok.vocab_size,
+                bos_id=ctok.bos_id,
+                eos_id=ctok.eos_id,
+                eot_id=eot_id,
+                layers=m_layers,
+                hidden=m_hidden,
+                mlp_dim=m_mlp_dim,
+                heads=m_heads,
+                kv_heads=m_kv_heads,
+                gate_groups=args.gate_groups,
+                head_dim=args.head_dim,
+                rope_dim=args.rope_dim,
+                seq_len=T_final,
+                short_window=args.short_window,
+                window_pattern=args.window_pattern,
+                window_schedule=m_win_sched,
+                rope_theta=args.rope_theta,
+                unet_skips=bool(args.unet_skips),
+                global_shift_nope=bool(args.global_shift_nope),
+                diag_beta_low=args.diag_beta_low,
+                diag_beta_high=args.diag_beta_high,
+                use_ctw_isocopy=bool(args.use_ctw_isocopy),
+                use_holo=bool(args.use_holo),
+                use_lexmix_v=bool(args.use_lexmix_v),
+                use_ssmax=bool(args.use_ssmax),
+                use_ptr_sink=bool(args.use_ptr_sink),
+                use_recency=bool(args.use_recency),
+                use_lexsym_init=bool(args.use_lexsym_init),
+                s_iso_init=float(args.s_iso_init),
+                ctw0_diag_init=float(args.ctw0_diag_init),
+                ctw0_bias_init=float(args.ctw0_bias_init),
+                holo_gammas=holo_gammas,
+                atom_init=float(args.atom_init),
+                logit_softcap=use_logit_softcap,
+                logit_scale=1.0,
+            )
+            model = M.MHGAU(mcfg).to(device)
+            model.reset_parameters(m_seed)
+            _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
 
             if args.use_in_surface and surf_rows_all is not None:
                 model.surface_rows = surf_rows_all.clone()
@@ -3424,7 +3407,7 @@ def _run_main():
                 model.head_surface_rows = surf_rows_all.clone()
                 LEX.zero_non_owner_(model.lm_head.weight.data, model.head_surface_rows)
 
-            if args.compile and device.type == "cuda":
+            if args.compile and device.type == "cuda" and not optim_compiled:
                 try:
                     torch._dynamo.config.recompile_limit = max(64, int(torch._dynamo.config.recompile_limit))
                     if hasattr(torch._dynamo.config, "accumulated_recompile_limit"):
@@ -3433,29 +3416,18 @@ def _run_main():
                         )
                 except Exception:
                     pass
-                if is_qwen3:
-                    QM.compile_qwen3_blocks()
-                    OMH.compile_muonh()
-                else:
-                    OZ.compile_optim_helpers()
+                OZ.compile_optim_helpers()
+                optim_compiled = True
 
-            if is_qwen3:
-                opt = OMH.MuonH(
-                    model, rank=rank, world=world,
-                    mom_warm_steps=200,
-                    wd_emb=float(args.qwen3_wd_emb),
-                )
-                use_direct_leaf = False
-            else:
-                opt = OZ.ShardedSplitMuonH(
-                    model, rank=rank, world=world,
-                    horizon_b2=bool(args.horizon_b2),
-                    mom_warm_steps=200,
-                    head_row_eq=float(args.head_row_eq),
-                )
-                if args.compile and device.type == "cuda":
-                    opt.warmup_compiled_helpers()
-                use_direct_leaf = (device.type == "cuda") or (M.TK._TRITON_CPU and M.TK._HAS_TRITON)
+            opt = OZ.ShardedSplitMuonH(
+                model, rank=rank, world=world,
+                horizon_b2=bool(args.horizon_b2),
+                mom_warm_steps=200,
+                head_row_eq=float(args.head_row_eq),
+            )
+            if args.compile and device.type == "cuda":
+                opt.warmup_compiled_helpers()
+            use_direct_leaf = (device.type == "cuda") or (M.TK._TRITON_CPU and M.TK._HAS_TRITON)
 
             rope_cos, rope_sin = M.rope_tables(T_final, int(mcfg["rope_dim"]), float(mcfg["rope_theta"]), device)
 
@@ -3463,7 +3435,7 @@ def _run_main():
             use_mtp = (args.mtp2_weight > 0.0 or args.mtp3_weight > 0.0) and int(args.mtp_cap) > 0
             mtp_cap = min(int(args.mtp_cap), max_local_toks)
             if use_mtp:
-                mtp_mod = ToolCallMTPAdapter(args.hidden, eps=mcfg["eps"]).to(device)
+                mtp_mod = ToolCallMTPAdapter(m_hidden, eps=mcfg["eps"]).to(device)
                 mtp_mod.init_weights(m_seed)
                 mtp_params = list(mtp_mod.parameters())
                 mtp_flat_numel = sum(p.numel() for p in mtp_params)
@@ -3485,7 +3457,7 @@ def _run_main():
 
                 mtp_opt = _make_mtp_opt()
                 mtp_ws = CK.DenseBF16CEWorkspace(
-                    chunk=mtp_cap, vocab=ctok.vocab_size, hidden=args.hidden, device=device, world=1, alloc_wgrad=False
+                    chunk=mtp_cap, vocab=ctok.vocab_size, hidden=m_hidden, device=device, world=1, alloc_wgrad=False
                 )
                 mtp_zero_amask = torch.zeros(mtp_cap, dtype=torch.float32, device=device)
             else:
@@ -3494,7 +3466,7 @@ def _run_main():
 
             ce_chunk_eff = min(int(args.ce_chunk), max_local_toks)
             ce_ws = CK.DenseBF16CEWorkspace(
-                chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=args.hidden, device=device, world=world,
+                chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=m_hidden, device=device, world=world,
                 surf_rows=(model.head_surface_rows if args.use_surf_head else None),
             )
             args_stats_out = [
@@ -3502,8 +3474,7 @@ def _run_main():
                 torch.zeros((), dtype=torch.float32, device=device),
             ]
 
-            m_lr_mult = float(args.qwen3_lr_mult) if is_qwen3 else float(args.lr_mult)
-            base_scale = (512.0 / args.hidden) ** 0.5 * m_lr_mult
+            base_scale = (512.0 / m_hidden) ** 0.5 * m_lr_mult
             peak_lr = 0.02 * base_scale
             peak_adam_lr = 0.008 * base_scale
             peak_mtp_lr = 0.003 * base_scale
@@ -3623,23 +3594,17 @@ def _run_main():
                             p.grad = fv
                 head_works.clear()
 
-                if is_qwen3:
-                    # Anneal embedding dropout smoothly to 0 during WSD cooldown `[0.70 -> 0.85]`
-                    drop_scale = max(0.0, min(1.0, (0.85 - t_frac_cur) / 0.15)) if (model.training and lr_cur > 0.0) else 0.0
-                    model.emb_dropout = float(args.qwen3_emb_dropout) * drop_scale
-                    h = model.hidden(ids, cos, sin, cu, max(1, mx))
+                log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+                sink_local = (~doc_keep) | (ids == eot_id) if eot_id >= 0 else (~doc_keep)
+                if use_direct_leaf:
+                    h = model.hidden(
+                        ids, cos, sin, doc_keep, cu, mx,
+                        log_pos=log_pos, sink_local=sink_local,
+                        bf16_layer_views=opt.bf16_layer_views,
+                        w_ve_all_leaf=opt.w_ve_all_leaf,
+                    )
                 else:
-                    log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-                    sink_local = (~doc_keep) | (ids == eot_id) if eot_id >= 0 else (~doc_keep)
-                    if use_direct_leaf:
-                        h = model.hidden(
-                            ids, cos, sin, doc_keep, cu, mx,
-                            log_pos=log_pos, sink_local=sink_local,
-                            bf16_layer_views=opt.bf16_layer_views,
-                            w_ve_all_leaf=opt.w_ve_all_leaf,
-                        )
-                    else:
-                        h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
+                    h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
                 if do_prof:
                     ev1.record()
 
@@ -3699,7 +3664,7 @@ def _run_main():
                             p.grad = fv
                     mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
 
-                if (not is_qwen3) and (not use_direct_leaf):
+                if not use_direct_leaf:
                     for l_idx, blk in enumerate(model.layers):
                         w_uvqk_leaf, wo_leaf, w_gu_leaf, w_down_leaf = opt.bf16_layer_views[l_idx]
                         g_uvqk = torch.cat(
@@ -3731,6 +3696,10 @@ def _run_main():
                         mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
                         for grp in mtp_opt.param_groups:
                             grp["lr"] = mtp_lr
+                            if args.mtp_adamc:
+                                grp["weight_decay"] = mtp_opt.defaults["weight_decay"] * (
+                                    mtp_lr / max(1e-12, peak_mtp_lr)
+                                )
                         mtp_opt.step()
 
                 if do_prof:
@@ -3742,13 +3711,13 @@ def _run_main():
                         f"opt={ev3.elapsed_time(ev4):.2f}ms total={ev0.elapsed_time(ev4):.2f}ms",
                         flush=True,
                     )
-                if (not is_qwen3) and (not use_direct_leaf):
+                if not use_direct_leaf:
                     opt.sync_fp32_to_model()
                 return loss_main, st
 
             # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes
-            init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
             for s_i, (T_s, B_s, _) in enumerate(stages):
                 if device.type != "cuda" and s_i > 0:
                     break
@@ -3773,8 +3742,7 @@ def _run_main():
                 mtp_flat_buf.zero_()
             opt.reset_from_model()
             opt.swa_free()
-            if not is_qwen3:
-                opt.swa_count = 0
+            opt.swa_count = 0
             opt.zero_grads()
 
             cur_stage_idx = 0
@@ -3827,7 +3795,8 @@ def _run_main():
                 n_params = sum(p.numel() for p in model.parameters())
                 n_mtp_p = sum(p.numel() for p in mtp_params)
                 print(
-                    f"[{m_name} init] arch={m_arch} seed={m_seed} params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
+                    f"[{m_name} init] arch={m_arch} L={m_layers} D={m_hidden} M={m_mlp_dim} H={m_heads} "
+                    f"seed={m_seed} params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
                     f"FA3=(glob={fa3_glob},win={fa3_win}) lr_mult={m_lr_mult:.3f} "
                     f"member_clock0={member_clock0:.1f}s member_budget={member_budget_s:.1f}s step_budget={step_budget_s:.1f}s "
                     f"wall={time.perf_counter()-t_wall0:.1f}s",
@@ -3885,6 +3854,7 @@ def _run_main():
                     stage_steps=stage_steps,
                     crit_batch_exp=args.crit_batch_exp,
                     sde_ramp_steps=args.sde_ramp_steps,
+                    lr_sched=args.lr_sched,
                 )
                 ratio = lr_cur / max(1e-12, peak_lr)
                 adam_lr_cur = peak_adam_lr * ratio
@@ -3906,8 +3876,8 @@ def _run_main():
                 )
                 if (step in milestone_steps) and (not should_finalize_now) and (len(val_eval_docs) > 0 or len(seen_eval_docs) > 0):
                     t_ms0 = time.perf_counter()
-                    lv_arg = opt.bf16_layer_views if ((not is_qwen3) and use_direct_leaf) else None
-                    ve_arg = opt.w_ve_all_leaf if ((not is_qwen3) and use_direct_leaf) else None
+                    lv_arg = opt.bf16_layer_views if use_direct_leaf else None
+                    ve_arg = opt.w_ve_all_leaf if use_direct_leaf else None
                     seen_bpb, seen_b = eval_docs_tool_args_bpb(
                         model, ctok, toks, cats_mmap, offs, seen_eval_docs, rank, world,
                         bf16_layer_views=lv_arg, w_ve_all_leaf=ve_arg, head_weight=opt.head_act,
@@ -3934,10 +3904,10 @@ def _run_main():
 
                 if should_finalize_now:
                     model.eval()
-                    cur_swa_cnt = opt.swa_count(0) if is_qwen3 else int(opt.swa_count)
+                    cur_swa_cnt = int(opt.swa_count)
                     if args.swa_enable and cur_swa_cnt == 0 and lr_cur > 0.0:
                         opt.swa_update()
-                        cur_swa_cnt = opt.swa_count(0) if is_qwen3 else int(opt.swa_count)
+                        cur_swa_cnt = int(opt.swa_count)
                     opt.sync_fp32_to_model()
                     t_swa0 = time.perf_counter()
                     bpb_live, val_b = eval_docs_tool_args_bpb(
@@ -3948,34 +3918,21 @@ def _run_main():
                     best_bpb = bpb_live
                     if args.swa_enable and cur_swa_cnt >= 1 and len(val_eval_docs) > 0 and val_b > 0:
                         alphas_try = (0.5, 1.0) if smoke_small else (0.5, 0.75, 1.0)
-                        if is_qwen3:
-                            opt.swa_save_final()
-                            for a_try in alphas_try:
-                                opt.swa_blend(a_try, slot=0)
-                                bpb_a, _ = eval_docs_tool_args_bpb(
-                                    model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
-                                )
-                                cand_scores[str(a_try)] = round(bpb_a, 6)
-                                if bpb_a < best_bpb - 1e-5:
-                                    best_bpb = bpb_a
-                                    best_alpha = float(a_try)
-                            opt.swa_blend(best_alpha, slot=0)
+                        live_bak = None
+                        for a_try in alphas_try:
+                            live_bak = opt.sync_swa_to_model(alpha=a_try, live_adam_backup=live_bak)
+                            bpb_a, _ = eval_docs_tool_args_bpb(
+                                model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+                            )
+                            cand_scores[str(a_try)] = round(bpb_a, 6)
+                            if bpb_a < best_bpb - 1e-5:
+                                best_bpb = bpb_a
+                                best_alpha = float(a_try)
+                        if best_alpha > 0.0:
+                            opt.sync_swa_to_model(alpha=best_alpha, live_adam_backup=live_bak)
                         else:
-                            live_bak = None
-                            for a_try in alphas_try:
-                                live_bak = opt.sync_swa_to_model(alpha=a_try, live_adam_backup=live_bak)
-                                bpb_a, _ = eval_docs_tool_args_bpb(
-                                    model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
-                                )
-                                cand_scores[str(a_try)] = round(bpb_a, 6)
-                                if bpb_a < best_bpb - 1e-5:
-                                    best_bpb = bpb_a
-                                    best_alpha = float(a_try)
-                            if best_alpha > 0.0:
-                                opt.sync_swa_to_model(alpha=best_alpha, live_adam_backup=live_bak)
-                            else:
-                                opt.restore_live_model(live_bak)
-                            del live_bak
+                            opt.restore_live_model(live_bak)
+                        del live_bak
                     if (args.temp_cal or k_members >= 2) and len(val_eval_docs) > 0 and val_b > 0:
                         t_tc0 = time.perf_counter()
                         best_tau, tc_best_bpb, tc_base_bpb, tc_bytes, lp_arr = calibrate_static_temp_val(
@@ -4299,9 +4256,6 @@ def _run_main():
                     flush=True,
                 )
 
-            if is_qwen3:
-                QM.uncompile_qwen3_blocks()
-                OMH.uncompile_muonh()
             del model, opt, rope_cos, rope_sin
             if mtp_mod is not None:
                 del mtp_mod, mtp_opt, mtp_flat_buf, mtp_flat_views, mtp_zero_amask
@@ -4310,7 +4264,7 @@ def _run_main():
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
 
-        # 9. Joint K=2 Cross-Family Static Probability-Mixture Calibration & Final Manifest Save
+        # 9. Joint K=2 Heterogeneous MHGAU Static Probability-Mixture Calibration & Final Manifest Save
         t_total_clock = float(clock.total()) if rank == 0 else 0.0
         save_err = None
         if rank == 0:
@@ -4326,7 +4280,7 @@ def _run_main():
                     member_records[0]["model"]["logit_scale"] = float(ens_cal["logit_scale_a"])
                     member_records[1]["model"]["logit_scale"] = float(ens_cal["logit_scale_b"])
                     cfg_out = {
-                        "arch": "crossfamily_k2",
+                        "arch": "hetero_k2",
                         "seq_len": T_final,
                         "tokenizer_path": tok_src_path,
                         "dyn_eval": dyn_cfg,
@@ -4356,6 +4310,8 @@ def _run_main():
                             "ctx_only_conj": bool(args.ctx_only_conj),
                             "conj_end": float(args.conj_end),
                             "unbiased_mtp": bool(args.unbiased_mtp),
+                            "mtp_adamc": bool(args.mtp_adamc),
+                            "lr_sched": str(args.lr_sched),
                             "swa_start": float(args.swa_start),
                             "swa_every": int(args.swa_every),
                             "system_body_macros": bool(args.system_body_macros),
