@@ -1,0 +1,7 @@
+{
+  "status": "positive-cpu-factorial-not-submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "inputs_per_fit": 16384,
+  "decision": "Prioritize a longer matched training confirmation. Both main effects survive combination; interaction sign differs across seeds. This is not a production dev or equal-wall result."
+}
