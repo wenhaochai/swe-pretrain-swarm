@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "b6d3fa8027376c9d7c45cf908824f9b48177ba1441d82dcaf8f3c3bc3805902b",
+  "dev_bpb": null,
+  "status": "submitted ([B][15m-sub10] pure-static 352M MHGAU + Semantic 8-Slot AgentBOS-CTRL + Dynamic ExtraStream, <= 900s)",
+  "closest": "sr-25/exp05-b15m-sub10-sysmacro-goldentile-fast12@04c44888, sr-25/exp04-b15m-sub10-repocpe-selfrho@0321ee03",
+  "new": "Group B [B][15m-sub10] pure-static 352.44M (16Lx1024x3072) MHGAU + Semantic 8-Slot AgentBOS-CTRL (V..V+7) + InteriorSinkBOS + EvalSinkBOS + parallel dynamic extra/ discovery (16 sources across resolved={0,1}, think={0%,100%}, tool-schema tiers 1..3) + automatic JSON <tool_response> unwrapping on c4/c5 + adaptive p_extra_peak (~0.44, capping sub10 to ~2.8 passes) -> extra anneal to 0 over [0.72, 0.92] -> strip_ctrl_embed_rows() (0 extra params, 0.000s eval cost).",
+  "notes": "Literature: Keskar et al. 2019 (CTRL conditional control codes); Xiao et al. 2024 (StreamingLLM attention sinks); Korbak et al. 2023 (Pretraining LMs with Human Preferences / conditional training); Muennighoff et al. 2023 & Hernandez et al. 2022 (multi-epoch repetition knee & fresh-data mixing); Guo et al. 2017 (temperature calibration); Izmailov et al. 2018 (Sphere/Chord SWA)."
+}
