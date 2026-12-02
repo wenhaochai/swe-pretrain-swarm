@@ -317,6 +317,17 @@ if _HAS_TRITON:
         delta_m = tl.load(DELTA_ptr + offs_m.to(tl.int64) * stride_sn + pid_h, mask=mask_m, other=0.0)
         dq_acc = tl.zeros([BLOCK_M, HD], dtype=tl.float32)
 
+        # The score loop writes each valid distance exactly once. Only clear the suffix.
+        used = tl.minimum(offs_m - ds_m + 1, REL_EXTENT)
+        if IS_SLIDING:
+            used = tl.minimum(used, WINDOW)
+        first_tail = tl.min(tl.where(mask_m, used, REL_EXTENT), axis=0)
+        dr_row = DREL_ptr + offs_m.to(tl.int64) * stride_rn + pid_h * stride_rh
+        for start_r in range((first_tail // BLOCK_N) * BLOCK_N, REL_EXTENT, BLOCK_N):
+            offs_r = start_r + tl.arange(0, BLOCK_N)
+            clear = mask_m[:, None] & (offs_r[None, :] >= used[:, None]) & (offs_r[None, :] < REL_EXTENT)
+            tl.store(dr_row[:, None] + offs_r[None, :], 0.0, mask=clear)
+
         q_min_idx = pid_m * BLOCK_M
         for start_n in range(n_block_start, kv_end_tok, BLOCK_N):
             offs_n = start_n + tl.arange(0, BLOCK_N)
@@ -498,7 +509,7 @@ class _InklingTritonAttn(torch.autograd.Function):
         dsinks = (-torch.exp(sinks_f - lse) * delta).to(sinks_f.dtype)
 
         rel_logits = F.linear(rel_states.to(q.dtype), rel_proj_w.to(q.dtype)).contiguous()
-        d_rel_logits = torch.zeros((N, H, ctx.rel_ext), dtype=torch.float32, device=q.device)
+        d_rel_logits = torch.empty((N, H, ctx.rel_ext), dtype=torch.float32, device=q.device)
         dq = torch.empty_like(q)
         dk = torch.empty_like(k)
         dv = torch.empty_like(v)
