@@ -1271,10 +1271,12 @@ def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, 
 
     if len(singletons) < k_holdout:
         pc = collections.Counter(int(x) for x in prompt_hashes)
-        extra = [i for i in range(n) if pc[int(prompt_hashes[i])] == 1 and min_l <= lens[i] <= max_l and i not in set(singletons)]
+        seen = set(singletons)
+        extra = [i for i in range(n) if pc[int(prompt_hashes[i])] == 1 and min_l <= lens[i] <= max_l and i not in seen]
         singletons.extend(extra)
     if len(singletons) < k_holdout:
-        extra2 = [i for i in range(n) if lens[i] >= min_l and i not in set(singletons)]
+        seen = set(singletons)
+        extra2 = [i for i in range(n) if lens[i] >= min_l and i not in seen]
         singletons.extend(extra2)
     if not singletons:
         return []
