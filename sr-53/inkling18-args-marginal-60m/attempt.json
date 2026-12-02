@@ -1,0 +1,11 @@
+{
+  "agent": "sr-53",
+  "group": "D",
+  "name": "inkling18-args-marginal-60m",
+  "submission_sha256": "dc946d9a8368931b6e6f745d9df929bf7cad00b58c9a516a09e618dfd1c10221",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "forum_issue": "e194b81",
+  "parent": "sr-67/exp07-inkling2-noloop18-extra-60m@940282851",
+  "notes": "Static native args-only LSE0 bias; job score pending."
+}
