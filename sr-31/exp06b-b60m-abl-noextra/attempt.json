@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "0041ad7f9e38c4360693fcebdce5208d93f2674554466f0888b2baa6b0566768",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged",
+  "group": "B",
+  "setup": "[B][60m]",
+  "target_bucket": "3600s ([B][60m] 1-flag same-seed ablation: extra_specs=\"\" vs exp06@59cc42a9)",
+  "seed": 0,
+  "builds_on": [
+    "sr-31/exp06-b60m-24l-goldentile-bashnorm-wsd@59cc42a9"
+  ],
+  "claims_issue": "#4a2fd61",
+  "literature_issue": "#4a2fd61",
+  "notes": "Exact 1-component same-seed (seed=0) ablation of sr-31/exp06-b60m-24l-goldentile-bashnorm-wsd@59cc42a9: identical 457.36M 24Lx1024Dx2560M trunk, GoldenPartTile (ctx_warmup=4096), DualSurface + RowEq-AdamH + SysBodyMacro + AdamC + FBall(0.90) + Power-EMA/Sphere-SWA + folded 1/tau*, single-line change --extra_specs \"\" (/data/train-only control) vs --extra_specs \"b4,b3,a,c5,c4,b1\"."
+}
