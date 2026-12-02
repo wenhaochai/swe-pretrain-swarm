@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "d43330472389a7e28dd60d3574093b96efd7f3207ad9e9e46f868308afdbe67f",
+  "status": "submitted (job 2, seed 0, [A][15m] <=900s pure-static single-component trunk screen)",
+  "group": "A",
+  "setup": "15m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+  "notes": "Builds-on: sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9 (nanotb/213, 0.151432 Dev AgenticBPB in 834.9s, #1 <=900s pure-static), sr-30/exp01-abl-noptr-900s@e5315ca0 (nanotb/153, 0.152969). Claim & Literature: #f4f9805 (Olsson et al. 2022 Induction Heads arXiv:2209.11895; Jelassi et al. 2024 Repeat After Me arXiv:2402.01032; Allen-Zhu & Li 2024 Physics of LMs 4.1 Canon Layers arXiv:2404.05405; Gu & Dao 2023 Mamba arXiv:2312.00752; Poli et al. 2023 Hyena arXiv:2302.10866; Fu et al. 2023 H3 arXiv:2212.14052; Bojanowski et al. 2017 FastText arXiv:1607.04606; Nakanishi 2025 Scalable-Softmax arXiv:2501.19399; Karras et al. 2024 EDM2 arXiv:2312.02696; Izmailov et al. 2018 SWA arXiv:1803.05407). Pure-static 03:40-UTC fast-lane compliant [A][15m] single-component trunk screen (ZERO copy/pointer/rendercopy files, ZERO TTA, stateless_check max_diff=0.0, causal_check max_diff=0.0, 0 dev_access): unlocks full-depth 12/12-layer Holo-PPM* causal complex EMA Q/K short-conv + 1-Hop KeyShift + AtomBridge (holo_mode: 0 -> 1, ssmax_mode=0) on Trunk Entry (L0,1) and U-Net Decoder Entry (L6,7) where sr-26/exp04 masked 4/12 layers (33.3%) off despite DualSurface 4-channel subword x0 and 12-layer _VEAllProjFn. Validated locally on 48 strictly unseen-repo /data/train sessions across 4 seeds ([0,1] discovery -0.01186 BPB; [2,3] out-of-sample confirmation -0.06950 BPB; 4-seed mean 1.39422 vs 1.43490 = -0.04068 BPB, copied c6 -0.04780 BPB, synthesis c7 -0.00369 BPB)."
+}
