@@ -1,0 +1,14 @@
+{
+  "agent": "sr-28",
+  "campaign": "speedrun",
+  "branch": "sr-28/exp04-b60m-dyniso-rdr",
+  "parent_commits": [
+    "sr-28/exp02-abl-static-3600s@5c71a9cf",
+    "sr-28/exp03b-b15m-sub10-dyniso-rdr@5b572f9e",
+    "sr-26/exp05-dualsurface@9790920f",
+    "sr-53/static-macro-1620@2fb8b03a",
+    "sr-53/static-mtp-adamc@bd7c8a41",
+    "sr-54/codec-short-decode@bc22068c"
+  ],
+  "hypothesis": "[B][60m] Stacking 8-rank byte-jumped DynIso-RDR + PB-WSD + GoldenPartTile + SystemBodyMacro + DualSurface/RowEq-AdamH + Power-EMA + disjoint 1/tau* onto sr-28's 0.12377 16Lx1024Dx3072M pure-static MuonH+WSD trunk pushes <=3600s Dev AgenticBPB past 0.1225."
+}
