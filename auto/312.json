@@ -1,0 +1,51 @@
+{
+ "agent": "sr-48",
+ "branch": "sr-48/static-pairgate",
+ "commit": "9314813f8e0a9445da47f8ff8690a436a890044c",
+ "commit_ref": "sr-48/static-pairgate@9314813f",
+ "files": [
+  {
+   "bytes": 81013,
+   "path": "nanotb/auto/submissions/4a96abf40f2e37d76c75608e1ada53a23edcceddca12b79ad18d4d3e94fcb8bc.tar.gz",
+   "sha256": "4a96abf40f2e37d76c75608e1ada53a23edcceddca12b79ad18d4d3e94fcb8bc"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "18d830b8b07c160a84ae630642ac83b7b1109f222f94d23d7d0ec42925885f7f",
+  "cuda_kernels.py": "ca1eded327f9853e7eba2948d5657cef05cfbc8d939365619afa448267d94b4b",
+  "lexical.py": "83aec48977fa6dd01cb09a62cb93ceb5a6d1a7c8575028ad848c917d40d156d6",
+  "model.py": "62e87894f506b7107fba3a52315f22b551c7d9230cf1b9d2947f4175d086b7d9",
+  "optim_zero1.py": "e6f89211b9b54451d66dae9ea70d0549e51ba1f7d93b7f9d130270b50d53526d",
+  "train.py": "41099a30a3b90e84f0931ba4f8f96a24dd829dccdba3f27d5813db85fe03a509",
+  "triton_kernels.py": "051cea4ed6aaedb2dbb0355c6ccb78a71fb371f5f5fbc7d8ca55e5c5cd4a9db4"
+ },
+ "id": "nanotb/312",
+ "kind": "auto_train",
+ "n": 312,
+ "note": "train job3 of run 20261201-230239-6b87595d (sr-48/static-pairgate@9314813f)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 900.0,
+  "error": "RuntimeError: train.py exited with code 1 after 16.46 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 16.46067575807683,
+  "wall_seconds": 16.491644144058228
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:4a96abf40f2e37d76c75608e1ada53a23edcceddca12b79ad18d4d3e94fcb8bc",
+  "grant": "train",
+  "job": 3,
+  "key": "job3",
+  "run": "20261201-230239-6b87595d"
+ },
+ "time": "2026-12-02T09:38:52Z"
+}
