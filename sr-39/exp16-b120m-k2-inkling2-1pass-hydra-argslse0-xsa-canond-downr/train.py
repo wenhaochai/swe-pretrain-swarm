@@ -29,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
@@ -2395,8 +2396,18 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
             ids[pos + 2047:T:2048] = eos_id
 
 
-def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` (`100%` bit-exact to `assemble_and_tag_bin`)."""
+def assemble_and_tag_bin_fast(
+    toks: np.ndarray,
+    cats_mmap: np.ndarray,
+    segs,
+    T: int,
+    bos_id: int,
+    eos_id: int,
+    canon_lut: np.ndarray | None = None,
+):
+    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap`, with window-scoped `cat=7 -> cat=6`
+    antecedent-consistent re-tagging on continuation segments (`sf > 0`; preserves upper 4-bit `q_dedup` nibble).
+    """
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -2407,6 +2418,26 @@ def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: 
         if sf < L and s_idx >= 0:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+            if sf > 0 and canon_lut is not None and L >= 2:
+                seg_cats = cats[pos:pos + L]
+                copy_rel = np.flatnonzero((seg_cats[sf:] & 0x0F) == 7) + sf
+                copy_rel = copy_rel[copy_rel >= 1]
+                if len(copy_rel) > 0:
+                    c_ids = canon_lut[ids[pos:pos + L]]
+                    bg = (c_ids[:-1] << 24) | c_ids[1:]
+                    i_c = copy_rel - 1
+                    uniq_k, inv_c = np.unique(bg[i_c], return_inverse=True)
+                    U = len(uniq_k)
+                    idx_w = np.searchsorted(uniq_k, bg)
+                    hit_w = (idx_w < U) & (uniq_k[np.minimum(idx_w, U - 1)] == bg)
+                    q_w = np.flatnonzero(hit_w)
+                    first_q = np.full(U, L + 1, dtype=np.int64)
+                    if len(q_w) > 0:
+                        np.minimum.at(first_q, idx_w[q_w], q_w)
+                    no_ant = first_q[inv_c] >= i_c
+                    if no_ant.any():
+                        retag = copy_rel[no_ant]
+                        seg_cats[retag] = (seg_cats[retag] & 0xF0) | 6
         elif sf < L:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
@@ -2451,8 +2482,10 @@ class StageLoader:
         extra_ctx_warmup: int = 8192,
         init_n_extra: int = 0,
         init_p_extra: float = 0.0,
+        canon_lut: np.ndarray | None = None,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
+        self.canon_lut = canon_lut
         self.T, self.B = int(T), int(B)
         self.rank = int(rank)
         self.world = int(world)
@@ -2638,7 +2671,7 @@ class StageLoader:
                     if ex_pick is not None:
                         ex_toks, ex_cats, ex_segs = ex_pick
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                            ex_toks, ex_cats, ex_segs, T, self.bos_id, self.eos_id
+                            ex_toks, ex_cats, ex_segs, T, self.bos_id, self.eos_id, canon_lut=self.canon_lut
                         )
                         n_extra_step += 1
                     else:
@@ -2654,7 +2687,7 @@ class StageLoader:
                             sub = 0
                             pos += 1
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
+                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id, canon_lut=self.canon_lut
                         )
                         n_prim_step += 1
                     ids_2d[j] = ids_1d
@@ -3142,11 +3175,12 @@ def _run_main():
             tr_shuf = list(active_tr_cands)
             rng_tp.shuffle(tr_shuf)
             train_probe_pool = sorted(int(x) for x in tr_shuf[:48])
-            # Prepare shared `/dev/shm` extra shard directory, holdout repo blocklist, and RNPM primary-repo sets on Rank 0
+            # Prepare shared `/dev/shm` extra shard directory, holdout repo blocklist, RNPM primary-repo sets, and DSIR discovery on Rank 0
             extra_dir = ""
             h_repos_list = []
             prim_all_repos_list = []
             prim_solved_repos_list = []
+            extra_discovered = None
             if bool(args.extra_data) and float(args.extra_p_max) > 0.0:
                 try:
                     extra_root = os.path.join(train_dir, "extra")
@@ -3171,20 +3205,34 @@ def _run_main():
                         prim_solved_repos_list = sorted(p_solved_norm)
                         max_toks_ex = 12_000_000 if smoke_mode else int(round(float(args.extra_max_toks_b) * 1e9))
                         extra_dir = ES.create_extra_dir(max_toks_ex, retok_tmp_dir or args.out)
+                        if not ES.parse_extra_sources(str(args.extra_sources)):
+                            t_dsir0 = time.perf_counter()
+                            dsir_avail, dsir_tw, dsir_diag = ES.discover_extra_sources_dsir(
+                                extra_root,
+                                train_dir,
+                                res0_extra_rel=float(args.extra_res0_rel),
+                                admit_thinkwrap_same_harness=True,
+                            )
+                            extra_discovered = (dsir_avail, sorted(dsir_tw))
+                            print(
+                                f"[extra] DSIR auto-discovery ({time.perf_counter() - t_dsir0:.2f}s): "
+                                f"kept={dsir_avail} thinkwrap={sorted(dsir_tw)}",
+                                flush=True,
+                            )
                     else:
                         print(f"[extra] {extra_root} not found; continuing primary-only", flush=True)
                 except BaseException:
-                    import traceback
                     traceback.print_exc()
                     extra_dir = ""
                     h_repos_list = []
                     prim_all_repos_list = []
                     prim_solved_repos_list = []
+                    extra_discovered = None
             plan_pkg = (
                 sess_hashes, shard_of, n_prompts, eff_shards,
                 holdout_docs, fit_doc_ids, val_doc_ids, train_doc_ids, train_probe_pool,
                 p_inc, repo_ids, sel_stats, meta_s, meta_err, extra_dir, h_repos_list,
-                prim_all_repos_list, prim_solved_repos_list,
+                prim_all_repos_list, prim_solved_repos_list, extra_discovered,
             )
         else:
             plan_pkg = None
@@ -3197,7 +3245,7 @@ def _run_main():
             sess_hashes, shard_of, n_prompts, eff_shards,
             holdout_docs, fit_doc_ids, val_doc_ids, train_doc_ids, train_probe_pool,
             p_inc, repo_ids, sel_stats, meta_s, meta_err, extra_dir, h_repos_list,
-            prim_all_repos_list, prim_solved_repos_list,
+            prim_all_repos_list, prim_solved_repos_list, extra_discovered,
         ) = plan_pkg
         holdout_set = set(holdout_docs)
         smoke_mode = 0 < args.max_steps <= 16
@@ -3221,6 +3269,7 @@ def _run_main():
                     res0_extra_rel=float(args.extra_res0_rel),
                     primary_all_repos_norm=prim_all_repos_list,
                     primary_solved_repos_norm=prim_solved_repos_list,
+                    pre_discovered=extra_discovered,
                 )
                 extra_streamer.start()
                 if rank == 0:
@@ -3237,7 +3286,6 @@ def _run_main():
                         flush=True,
                     )
             except BaseException:
-                import traceback
                 traceback.print_exc()
                 extra_streamer = None
 
@@ -3591,7 +3639,6 @@ def _run_main():
                         if hb is not None and hb.numel() > 0:
                             hb.data.mul_(1.0 / tau_best)
                     except BaseException:
-                        import traceback
                         traceback.print_exc()
                 if use_ddp and world > 1:
                     dist.broadcast(mdl.lm_head.weight.data, src=0)
@@ -4255,6 +4302,7 @@ def _run_main():
                 warm_loader = StageLoader(
                     toks, cats_mmap, T_s, B_s, rank, world, m_seed + 1000,
                     ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                    canon_lut=tagger.canon_lut,
                 )
                 for _ in range(n_warm):
                     b_warm = warm_loader.next(device)
@@ -4288,7 +4336,6 @@ def _run_main():
                     ctrl_t[1] = float(n_ex0)
                     ctrl_t[2] = float(p_ex0)
                 except BaseException:
-                    import traceback
                     traceback.print_exc()
                     ctrl_t[0] = float(clock.total())
                     ctrl_t[1] = 0.0
@@ -4303,6 +4350,7 @@ def _run_main():
                 start_ep=0, start_frac=0.0,
                 extra_dir=extra_dir, extra_ctx_warmup=int(args.ctx_warmup),
                 init_n_extra=last_n_extra, init_p_extra=last_p_extra,
+                canon_lut=tagger.canon_lut,
             )
             first_batch = loader.next(device)
 
@@ -4336,7 +4384,6 @@ def _run_main():
                 try:
                     ctrl_t[0] = float(clock.total())
                 except BaseException:
-                    import traceback
                     traceback.print_exc()
                     ctrl_t[0] = 0.0
             if use_ddp:
@@ -4471,7 +4518,6 @@ def _run_main():
                             ctrl_t[1] = float(n_ex_r0)
                             ctrl_t[2] = float(p_ex_r0)
                         except BaseException:
-                            import traceback
                             traceback.print_exc()
                             ctrl_t[0] = float(last_sync_tot)
                             ctrl_t[1] = float(last_n_extra)
@@ -4508,7 +4554,9 @@ def _run_main():
                                         if v.is_floating_point() and k != "head_bias":
                                             swa_acc[k].add_(v)
                             if hit_pema:
-                                t_cur = max(1e-4, float(t_sync_frac))
+                                # Re-origin Power-EMA time to [0.04, 1.0] over the post-extra cooldown window
+                                # (eliminates the pema_start^(gamma+1) = 32.7% Dirac weight frozen on snapshot 0; #d71f0f5)
+                                t_cur = max(0.04, (float(t_sync_frac) - pema_start) / max(1e-6, 1.0 - pema_start))
                                 if pema_acc is None:
                                     pema_acc = {k: v.clone() for k, v in sd_cpu.items()}
                                     pema6_acc = {k: v.clone() for k, v in sd_cpu.items()}
@@ -4615,7 +4663,6 @@ def _run_main():
                             try:
                                 ctrl_t[0] = float(clock.total()) - member_clock0
                             except BaseException:
-                                import traceback
                                 traceback.print_exc()
                                 ctrl_t[0] = float(last_sync_tot)
                         if use_ddp:
@@ -4657,6 +4704,7 @@ def _run_main():
                             start_ep=ep_next, start_frac=frac_next,
                             extra_dir=extra_dir, extra_ctx_warmup=int(args.ctx_warmup),
                             init_n_extra=last_n_extra, init_p_extra=last_p_extra,
+                            canon_lut=tagger.canon_lut,
                         )
                         if rank == 0:
                             print(
@@ -4781,7 +4829,6 @@ def _run_main():
                                     rg_sd[k] = v_avg
                             cands_sd["rowgeo"] = rg_sd
                     except BaseException:
-                        import traceback
                         traceback.print_exc()
                 if rank == 0 and pema_acc is not None and any(nm in cand_names for nm in ("pema", "sph_pema", "pema6", "sph_pema6")):
                     try:
@@ -4815,7 +4862,6 @@ def _run_main():
                                         sp_sd[k] = v_avg
                                 cands_sd[sp_nm] = sp_sd
                     except BaseException:
-                        import traceback
                         traceback.print_exc()
 
                 cand_scores = {"final": bpb_final}
@@ -4827,7 +4873,6 @@ def _run_main():
                             csd = cands_sd.get(cname, final_sd_backup)
                             model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in csd.items()})
                         except BaseException:
-                            import traceback
                             traceback.print_exc()
                     if use_ddp and world > 1:
                         for p in model.parameters():
@@ -4846,7 +4891,6 @@ def _run_main():
                             tgt_sd = final_sd_backup if best_name == "final" else cands_sd.get(best_name, final_sd_backup)
                             model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in tgt_sd.items()})
                         except BaseException:
-                            import traceback
                             traceback.print_exc()
                     if use_ddp and world > 1:
                         for p in model.parameters():
@@ -4927,7 +4971,6 @@ def _run_main():
                 try:
                     torch.save(model.state_dict(), os.path.join(args.out, w_file))
                 except BaseException:
-                    import traceback
                     traceback.print_exc()
 
             del model, rope_cos, rope_sin
@@ -5044,7 +5087,6 @@ def _run_main():
                     flush=True,
                 )
             except BaseException:
-                import traceback
                 traceback.print_exc()
         _run_ok = True
     finally:

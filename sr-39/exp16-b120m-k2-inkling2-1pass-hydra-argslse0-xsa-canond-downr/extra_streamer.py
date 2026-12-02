@@ -18,6 +18,7 @@ Safety invariants:
 
 import collections
 import gzip
+import hashlib
 import json
 import math
 import os
@@ -40,6 +41,18 @@ _RE_ARGS_PROBE = re.compile(
     r'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
     re.DOTALL,
 )
+_RE_TC_SPAN = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
+_RE_ARGS_FULL = re.compile(r'"arguments"\s*:\s*(\{.*\})', re.DOTALL)
+_RE_TOK_DSIR = re.compile(r"[A-Za-z_][A-Za-z0-9_]{1,31}|[0-9]+|[^\sA-Za-z0-9_]")
+_RE_THINK_TC = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"think"\s*,\s*"arguments"\s*:\s*\{\s*"thought"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}\s*\}\s*</tool_call>',
+    re.DOTALL,
+)
+_RE_ASST_TURN = re.compile(
+    r"(<\|start_header_id\|>assistant<\|end_header_id\|>\s*)(.*?)(<\|eot_id\|>)",
+    re.DOTALL,
+)
+_DSIR_HASH_B = 16384
 _RE_TC_NAME = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
 _RE_BASH_CALL = re.compile(r'(<tool_call>\s*\{\s*"name"\s*:\s*)"bash"(\s*,)')
 _RE_SUBMIT_NONEMPTY = re.compile(
@@ -70,114 +83,335 @@ def _norm_tool_name(name: str) -> str:
     return name
 
 
+def _hash_dsir_ngrams(text: str, max_toks: int = 1000):
+    toks = _RE_TOK_DSIR.findall(text)[:max_toks]
+    n = len(toks)
+    if n < 2:
+        return []
+    out = []
+    for i in range(n - 1):
+        h = int.from_bytes(
+            hashlib.blake2b((toks[i] + "\x01" + toks[i + 1]).encode("utf-8", "ignore"), digest_size=4).digest(),
+            "little",
+        ) % _DSIR_HASH_B
+        out.append(h)
+    return out
+
+
+def _sample_jsonl_gz_strided(path: str, max_docs: int = 24, stride: int = 5):
+    docs = []
+    try:
+        with gzip.open(path, "rb") as f:
+            for idx, raw in enumerate(f):
+                if idx % stride != 0:
+                    continue
+                if not raw:
+                    continue
+                try:
+                    docs.append(json.loads(raw))
+                except Exception:
+                    continue
+                if len(docs) >= max_docs:
+                    break
+    except Exception:
+        pass
+    return docs
+
+
+def normalize_think_wrap(text: str) -> str:
+    """Losslessly aligns same-harness non-`<think>` agent sessions to `<think>\\n...\\n</think>` format."""
+    if "<think>" in text:
+        return text
+
+    def _repl_think_tc(m):
+        raw_s = m.group(1)
+        try:
+            thought = json.loads('"' + raw_s + '"')
+        except Exception:
+            thought = raw_s
+        return f"<think>\n{thought.strip()}\n</think>"
+
+    text = _RE_THINK_TC.sub(_repl_think_tc, text)
+    text = re.sub(
+        r"</think>\s*<\|eot_id\|>\s*<\|start_header_id\|>tool<\|end_header_id\|>.*?<\|eot_id\|>\s*<\|start_header_id\|>assistant<\|end_header_id\|>\s*",
+        "</think>\n\n",
+        text,
+        flags=re.DOTALL,
+    )
+
+    def _wrap_asst(m):
+        hdr, body, eot = m.group(1), m.group(2), m.group(3)
+        if "<think>" in body or "<tool_call>" not in body:
+            return m.group(0)
+        tc_pos = body.find("<tool_call>")
+        pre = body[:tc_pos].strip()
+        post = body[tc_pos:]
+        if pre:
+            return f"{hdr}<think>\n{pre}\n</think>\n\n{post}{eot}"
+        return f"{hdr}<think>\n\n</think>\n\n{post}{eot}"
+
+    return _RE_ASST_TURN.sub(_wrap_asst, text)
+
+
+def antiloop_truncate_and_filter(
+    text: str,
+    max_dup_frac: float = 0.10,
+    max_repeats: int = 3,
+    min_chars_after_trunc: int = 1200,
+):
+    """Truncates a session cleanly BEFORE the assistant turn triggering a 2nd consecutive or
+    `max_repeats`-th overall verbatim repeat of an earlier `<tool_call>`, then filters residual
+    high-loop sessions (`dup_tc_frac > max_dup_frac`). Returns `(clean_text_or_None, was_trunc, was_drop)`.
+    """
+    u_pos = text.find(_USER_HDR)
+    s_from = u_pos if u_pos >= 0 else 0
+    seen_counts = collections.Counter()
+    prev_tc = None
+    cut_pos = -1
+
+    for m in _RE_TC_SPAN.finditer(text, s_from):
+        tc_norm = re.sub(r"\s+", " ", m.group(1).strip())
+        seen_counts[tc_norm] += 1
+        if (prev_tc is not None and tc_norm == prev_tc) or seen_counts[tc_norm] >= max_repeats:
+            asst_start = text.rfind(_ASST_HDR, s_from, m.start())
+            if asst_start > s_from:
+                cut_pos = asst_start
+                break
+        prev_tc = tc_norm
+
+    was_trunc = False
+    if cut_pos > 0:
+        text = text[:cut_pos].rstrip()
+        was_trunc = True
+        if len(text) < min_chars_after_trunc:
+            return None, was_trunc, True
+
+    tcs = [re.sub(r"\s+", " ", m.group(1).strip()) for m in _RE_TC_SPAN.finditer(text, s_from)]
+    if len(tcs) >= 4:
+        dup_n = len(tcs) - len(set(tcs))
+        if (dup_n / len(tcs)) > max_dup_frac:
+            return None, was_trunc, True
+    return text, was_trunc, False
+
+
+def discover_extra_sources_dsir(
+    extra_root: str,
+    primary_dir: str,
+    max_probe_docs: int = 24,
+    probe_stride: int = 5,
+    res0_extra_rel: float = 0.16,
+    dsir_temp: float = 0.18,
+    dsir_drop_margin: float = 0.35,
+    max_subset_dup_tc: float = 0.10,
+    admit_thinkwrap_same_harness: bool = True,
+):
+    """Zero-hardcoding runtime discovery & Tool-Args 2-gram DSIR ranking of `<extra_root>/<sub>/sessions.jsonl.gz`.
+    Returns `(chosen_sources, thinkwrap_subs_list, diagnostics_by_sub)`.
+    """
+    if not extra_root or not os.path.isdir(extra_root):
+        return [], [], {}
+
+    prim_gz = os.path.join(str(primary_dir), "sessions.jsonl.gz")
+    prim_docs = _sample_jsonl_gz_strided(prim_gz, max_docs=max(48, max_probe_docs), stride=max(5, probe_stride))
+    prim_tools = set()
+    prim_sys_prefixes = set()
+    prim_ref_counts = np.zeros(_DSIR_HASH_B, dtype=np.float64)
+    prim_think_n = 0
+
+    for d in prim_docs:
+        txt = d.get("text") or ""
+        if "<think>" in txt:
+            prim_think_n += 1
+        p = txt.find(_SYS_HDR)
+        if p >= 0:
+            prim_sys_prefixes.add(txt[p + len(_SYS_HDR) : p + len(_SYS_HDR) + 120])
+        args_buf = []
+        for m in _RE_TC_SPAN.finditer(txt):
+            tc = m.group(1)
+            mn = re.search(r'"name"\s*:\s*"([^"]+)"', tc)
+            if mn:
+                prim_tools.add(_norm_tool_name(mn.group(1)))
+            ma = _RE_ARGS_FULL.search(tc)
+            if ma:
+                args_buf.append(ma.group(1))
+        if args_buf:
+            gs = _hash_dsir_ngrams("\n".join(args_buf))
+            if gs:
+                np.add.at(prim_ref_counts, gs, 1.0)
+
+    prim_uses_think = (prim_think_n / max(1, len(prim_docs))) >= 0.50
+    action_tools = {t for t in prim_tools if t not in ("think", "finish", "submit")}
+    min_action_tools = min(2, max(1, len(action_tools))) if action_tools else 1
+    use_res3 = float(res0_extra_rel) > 0.0
+
+    try:
+        subdirs = sorted(os.listdir(extra_root))
+    except OSError:
+        return [], [], {}
+
+    def _profile_one(sub: str):
+        gz_p = os.path.join(extra_root, sub, "sessions.jsonl.gz")
+        if not os.path.isfile(gz_p):
+            return sub, None, None
+        docs = _sample_jsonl_gz_strided(gz_p, max_docs=max_probe_docs, stride=probe_stride)
+        if not docs:
+            return sub, None, None
+        n_docs = len(docs)
+        n_think = 0
+        n_res1 = 0
+        sys_match = 0
+        tc_tot = 0
+        tc_in_prim = 0
+        tc_dup = 0
+        act_counts = collections.Counter()
+        doc_grams = []
+        local_bg = np.zeros(_DSIR_HASH_B, dtype=np.float64)
+        tot_chars = 0
+        tot_args_chars = 0
+
+        for d in docs:
+            txt = d.get("text") or ""
+            tot_chars += len(txt)
+            if d.get("resolved") in (1, True):
+                n_res1 += 1
+            if "<think>" in txt:
+                n_think += 1
+            p = txt.find(_SYS_HDR)
+            if p >= 0 and prim_sys_prefixes and (txt[p + len(_SYS_HDR) : p + len(_SYS_HDR) + 120] in prim_sys_prefixes):
+                sys_match += 1
+            seen_tc = set()
+            args_buf = []
+            for m in _RE_TC_SPAN.finditer(txt):
+                tc = m.group(1).strip()
+                tc_tot += 1
+                tc_k = re.sub(r"\s+", " ", tc)
+                if tc_k in seen_tc:
+                    tc_dup += 1
+                else:
+                    seen_tc.add(tc_k)
+                mn = re.search(r'"name"\s*:\s*"([^"]+)"', tc)
+                if mn:
+                    tn = _norm_tool_name(mn.group(1))
+                    if (not prim_tools) or (tn in prim_tools) or tn == "think":
+                        tc_in_prim += 1
+                    if tn in action_tools:
+                        act_counts[tn] += 1
+                ma = _RE_ARGS_FULL.search(tc)
+                if ma:
+                    a = ma.group(1)
+                    tot_args_chars += len(a)
+                    args_buf.append(a)
+            if args_buf:
+                gs = _hash_dsir_ngrams("\n".join(args_buf))
+                if gs:
+                    doc_grams.append(gs)
+                    np.add.at(local_bg, gs, 1.0)
+
+        if tc_tot == 0:
+            return sub, None, None
+        prof = {
+            "n_docs": n_docs,
+            "think_rate": n_think / n_docs,
+            "res1_rate": n_res1 / n_docs,
+            "sys_match": sys_match / n_docs,
+            "tc_ov": tc_in_prim / tc_tot,
+            "dup_tc_rate": tc_dup / tc_tot,
+            "args_frac": tot_args_chars / max(1, tot_chars),
+            "n_act_div": sum(1 for _, c in act_counts.items() if float(c) >= 0.04 * float(tc_tot)),
+            "doc_grams": doc_grams,
+        }
+        return sub, prof, local_bg
+
+    sub_profiles = {}
+    bg_counts = np.zeros(_DSIR_HASH_B, dtype=np.float64)
+    n_workers = max(1, min(8, os.cpu_count() or 1, len(subdirs)))
+    if n_workers > 1:
+        with ThreadPoolExecutor(max_workers=n_workers) as ex:
+            for sub, prof, lbg in ex.map(_profile_one, subdirs):
+                if prof is not None:
+                    sub_profiles[sub] = prof
+                    bg_counts += lbg
+    else:
+        for sub in subdirs:
+            _, prof, lbg = _profile_one(sub)
+            if prof is not None:
+                sub_profiles[sub] = prof
+                bg_counts += lbg
+
+    ref_lp = np.log((prim_ref_counts + 1.0) / (prim_ref_counts.sum() + _DSIR_HASH_B))
+    bg_lp = np.log((bg_counts + 1.0) / (bg_counts.sum() + _DSIR_HASH_B))
+
+    admitted = []
+    diagnostics = {}
+    for sub, p in sub_profiles.items():
+        llrs = [float((ref_lp[gs] - bg_lp[gs]).mean()) for gs in p["doc_grams"] if gs]
+        dsir_llr = float(np.mean(llrs)) if llrs else -2.0
+        think_ok = (not prim_uses_think) or (p["think_rate"] >= 0.50)
+        thinkwrap_candidate = (
+            admit_thinkwrap_same_harness
+            and prim_uses_think
+            and p["think_rate"] < 0.20
+            and p["tc_ov"] >= 0.90
+            and p["n_act_div"] >= min_action_tools
+        )
+        tool_ok = (p["tc_ov"] >= 0.80 and (not action_tools or p["n_act_div"] >= min_action_tools)) or (
+            p["tc_ov"] >= 0.95 and p["n_act_div"] >= 1
+        )
+        res_mode = (3 if use_res3 else 1) if p["res1_rate"] > 0.0 else 2
+        info = {
+            "dsir_llr": round(dsir_llr, 4),
+            "dup_tc_rate": round(p["dup_tc_rate"], 4),
+            "think_rate": round(p["think_rate"], 3),
+            "tc_ov": round(p["tc_ov"], 3),
+            "args_frac": round(p["args_frac"], 4),
+            "n_act_div": int(p["n_act_div"]),
+            "needs_thinkwrap": bool(thinkwrap_candidate),
+            "res_mode": int(res_mode),
+            "admitted": False,
+            "weight": 0.0,
+        }
+        diagnostics[sub] = info
+        if tool_ok and (think_ok or thinkwrap_candidate):
+            admitted.append((sub, info))
+
+    if not admitted:
+        return [], [], diagnostics
+
+    native_llrs = [info["dsir_llr"] for _, info in admitted if not info["needs_thinkwrap"]]
+    best_llr = max(native_llrs) if native_llrs else max(info["dsir_llr"] for _, info in admitted)
+    kept = [
+        (sub, info)
+        for sub, info in admitted
+        if info["dsir_llr"] >= (best_llr - float(dsir_drop_margin))
+        and info["dup_tc_rate"] <= float(max_subset_dup_tc)
+    ]
+    if not kept:
+        kept = sorted(admitted, key=lambda kv: -kv[1]["dsir_llr"])[:5]
+
+    chosen = []
+    thinkwrap_subs = []
+    for sub, info in kept:
+        w = round(max(0.20, 2.0 * math.exp((info["dsir_llr"] - best_llr) / max(0.05, float(dsir_temp)))), 2)
+        info["admitted"] = True
+        info["weight"] = w
+        chosen.append((sub, info["res_mode"], w))
+        if info["needs_thinkwrap"]:
+            thinkwrap_subs.append(sub)
+
+    chosen.sort(key=lambda x: (-x[2], x[0]))
+    return chosen, sorted(thinkwrap_subs), diagnostics
+
+
 def discover_extra_sources_auto(
     extra_root: str,
     primary_dir: str,
     max_probe_docs: int = 24,
     res0_extra_rel: float = 0.16,
 ):
-    """Zero-hardcoding runtime discovery & quality ranking of `<extra_root>/<sub_dir>/sessions.jsonl.gz`."""
-    if not extra_root or not os.path.isdir(extra_root):
-        return []
-    prim_tools = set()
-    prim_sys_prefixes = set()
-    prim_gz = os.path.join(str(primary_dir), "sessions.jsonl.gz")
-    if os.path.isfile(prim_gz):
-        try:
-            with gzip.open(prim_gz, "rb") as f:
-                for i, raw in enumerate(f):
-                    if i >= 24:
-                        break
-                    if not raw:
-                        continue
-                    txt = json.loads(raw).get("text") or ""
-                    p = txt.find(_SYS_HDR)
-                    if p >= 0:
-                        prim_sys_prefixes.add(txt[p + len(_SYS_HDR) : p + len(_SYS_HDR) + 120])
-                    for m in _RE_TC_NAME.finditer(txt):
-                        prim_tools.add(m.group(1))
-        except Exception:
-            pass
-    action_tools = {t for t in prim_tools if t not in ("think", "finish", "submit")}
-    min_action_tools = min(2, max(1, len(action_tools))) if action_tools else 1
-
-    strict_hits = []
-    bash_json_hits = []
-    fallback_hits = []
-    try:
-        subdirs = sorted(os.listdir(extra_root))
-    except OSError:
-        return []
-
-    use_res3 = float(res0_extra_rel) > 0.0
-    for sub in subdirs:
-        gz_p = os.path.join(extra_root, sub, "sessions.jsonl.gz")
-        if not os.path.isfile(gz_p):
-            continue
-        n_docs = 0
-        n_think = 0
-        n_res1 = 0
-        tc_tot = 0
-        tc_in_prim = 0
-        arg_tot = 0
-        tc_nonempty = 0
-        sys_match = 0
-        act_counts = collections.Counter()
-        langs = set()
-        try:
-            with gzip.open(gz_p, "rb") as f:
-                for raw in f:
-                    if not raw:
-                        continue
-                    try:
-                        d = json.loads(raw)
-                    except Exception:
-                        continue
-                    n_docs += 1
-                    if d.get("resolved") in (1, True):
-                        n_res1 += 1
-                    langs.add(str(d.get("language") or "unk").lower())
-                    txt = d.get("text") or ""
-                    if "<think>" in txt:
-                        n_think += 1
-                    p = txt.find(_SYS_HDR)
-                    if p >= 0 and prim_sys_prefixes and (txt[p + len(_SYS_HDR) : p + len(_SYS_HDR) + 120] in prim_sys_prefixes):
-                        sys_match += 1
-                    for m in _RE_TC_NAME.finditer(txt):
-                        tn = _norm_tool_name(m.group(1))
-                        tc_tot += 1
-                        if (not prim_tools) or (tn in prim_tools):
-                            tc_in_prim += 1
-                        if tn in action_tools:
-                            act_counts[tn] += 1
-                    if tc_in_prim > 0:
-                        for ma in _RE_ARGS_PROBE.finditer(txt):
-                            arg_tot += 1
-                            if ma.group(1).strip() != "{}":
-                                tc_nonempty += 1
-                    if n_docs >= max_probe_docs:
-                        break
-        except Exception:
-            continue
-        if n_docs == 0 or tc_tot == 0:
-            continue
-        think_rate = float(n_think) / float(n_docs)
-        tc_ov = float(tc_in_prim) / float(tc_tot)
-        res1_rate = float(n_res1) / float(n_docs)
-        ne_rate = (float(tc_nonempty) / float(arg_tot)) if arg_tot > 0 else 1.0
-        sm_rate = float(sys_match) / float(n_docs)
-        n_act_div = sum(1 for _, c in act_counts.items() if float(c) >= 0.04 * float(tc_tot))
-        res_mode = (3 if use_res3 else 1) if res1_rate > 0.0 else 2
-        w = round((0.55 + 0.70 * ne_rate + 0.65 * sm_rate) * (1.15 if len(langs) >= 3 else 1.0), 2)
-        if think_rate >= 0.50 and tc_ov >= 0.80 and (not action_tools or n_act_div >= min_action_tools):
-            strict_hits.append((sub, res_mode, max(0.20, w)))
-        elif think_rate >= 0.50 and tc_ov >= 0.95 and n_act_div >= 1:
-            bash_json_hits.append((sub, res_mode, max(0.20, round(0.55 * w, 2))))
-        elif think_rate >= 0.25 and tc_ov >= 0.50:
-            fallback_hits.append((sub, res_mode, max(0.20, round(0.6 * w, 2))))
-
-    chosen = (strict_hits + bash_json_hits) if (strict_hits or bash_json_hits) else fallback_hits
-    chosen.sort(key=lambda x: (-x[2], x[0]))
+    """Backward-compatible wrapper returning runtime DSIR-ranked sources."""
+    chosen, _, _ = discover_extra_sources_dsir(
+        extra_root, primary_dir, max_probe_docs=max_probe_docs, res0_extra_rel=res0_extra_rel
+    )
     return chosen
 
 
@@ -539,6 +773,7 @@ class ExtraShardStreamer:
         res0_extra_rel: float = 0.16,
         primary_all_repos_norm=None,
         primary_solved_repos_norm=None,
+        pre_discovered=None,
     ):
         self.extra_root = str(extra_root)
         self.shard_dir = str(shard_dir)
@@ -570,12 +805,18 @@ class ExtraShardStreamer:
         self.mask_empty_args = bool(self.primary_empty_args_rate < 0.05)
         self.primary_trunc_marker = probe_primary_trunc_marker(primary_dir)
         parsed_sources = parse_extra_sources(sources_spec)
+        self.thinkwrap_subs = frozenset()
         if os.path.isdir(self.extra_root):
             avail = [s for s in parsed_sources if os.path.isfile(os.path.join(self.extra_root, s[0], "sessions.jsonl.gz"))]
+            if not avail and pre_discovered is not None:
+                pd_avail, pd_tw = pre_discovered
+                avail = [s for s in (pd_avail or []) if os.path.isfile(os.path.join(self.extra_root, s[0], "sessions.jsonl.gz"))]
+                self.thinkwrap_subs = frozenset(pd_tw or ())
             if not avail:
-                avail = discover_extra_sources_auto(
+                avail, tw_subs, _ = discover_extra_sources_dsir(
                     self.extra_root, primary_dir, res0_extra_rel=self.res0_extra_rel
                 )
+                self.thinkwrap_subs = frozenset(tw_subs)
             if not avail:
                 avail = [
                     (fn, 3 if self.res0_extra_rel > 0.0 else 1, 1.0)
@@ -779,6 +1020,7 @@ class ExtraShardStreamer:
                         continue
 
                     src_tag = f"{sub}:r{res_mode}"
+                    needs_tw = sub in self.thinkwrap_subs
                     t_s0 = time.perf_counter()
                     acc_ids, acc_cats, acc_lens = [], [], []
                     acc_toks = 0
@@ -790,6 +1032,8 @@ class ExtraShardStreamer:
                     src_skip_noargs = 0
                     src_skip_rnpm = 0
                     src_skip_repcap = 0
+                    src_trunc_antiloop = 0
+                    src_skip_antiloop = 0
                     src_langs_all = collections.Counter()
                     src_repo_cnt = collections.Counter()
                     match_idx = 0
@@ -856,7 +1100,7 @@ class ExtraShardStreamer:
                             elif res_mode == 3:
                                 if (not has_r1) and (zlib.crc32(hdr[:160]) >= self._res0_crc_thresh):
                                     continue
-                            if b"<think>" not in raw_line:
+                            if (not needs_tw) and (b"<think>" not in raw_line):
                                 src_skip_nothink += 1
                                 continue
                             cur_m = match_idx
@@ -902,9 +1146,11 @@ class ExtraShardStreamer:
                                         continue
                                 src_repo_cnt[rk] = prev_cnt + 1
                             txt = d.get("text")
-                            if not txt or "<think>" not in txt:
+                            if not txt or ((not needs_tw) and ("<think>" not in txt)):
                                 src_skip_nothink += 1
                                 continue
+                            if needs_tw:
+                                txt = normalize_think_wrap(txt)
                             txt = normalize_extra_text(
                                 txt,
                                 sub,
@@ -913,6 +1159,12 @@ class ExtraShardStreamer:
                                 repo_raw=repo_raw,
                                 trunc_marker=self.primary_trunc_marker,
                             )
+                            txt, was_tr, was_dr = antiloop_truncate_and_filter(txt, max_dup_frac=0.10)
+                            if was_tr:
+                                src_trunc_antiloop += 1
+                            if was_dr or not txt:
+                                src_skip_antiloop += 1
+                                continue
                             lg = str(d.get("language") or "unk").lower()
                             pending_texts.append(txt)
                             pending_langs.append(lg)
@@ -939,7 +1191,7 @@ class ExtraShardStreamer:
                             or (res_mode == 0 and not has_r1)
                             or (res_mode == 3 and (has_r1 or zlib.crc32(hdr[:160]) < self._res0_crc_thresh))
                         )
-                        if ok_hdr and (b"<think>" in buf):
+                        if ok_hdr and (needs_tw or (b"<think>" in buf)):
                             cur_m = match_idx
                             match_idx += 1
                             if (cur_m % sub_w) == sub_r:
@@ -958,21 +1210,28 @@ class ExtraShardStreamer:
                                     )
                                     if (
                                         txt
-                                        and "<think>" in txt
+                                        and (needs_tw or ("<think>" in txt))
                                         and ok_res
                                         and (not rk or rk not in self.holdout_repos_norm)
                                     ):
-                                        pending_texts.append(
-                                            normalize_extra_text(
-                                                txt,
-                                                sub,
-                                                self.modal_sys_body,
-                                                self.mask_empty_args,
-                                                repo_raw=repo_raw,
-                                                trunc_marker=self.primary_trunc_marker,
-                                            )
+                                        if needs_tw:
+                                            txt = normalize_think_wrap(txt)
+                                        txt = normalize_extra_text(
+                                            txt,
+                                            sub,
+                                            self.modal_sys_body,
+                                            self.mask_empty_args,
+                                            repo_raw=repo_raw,
+                                            trunc_marker=self.primary_trunc_marker,
                                         )
-                                        pending_langs.append(str(d.get("language") or "unk").lower())
+                                        txt, was_tr, was_dr = antiloop_truncate_and_filter(txt, max_dup_frac=0.10)
+                                        if was_tr:
+                                            src_trunc_antiloop += 1
+                                        if (not was_dr) and txt:
+                                            pending_texts.append(txt)
+                                            pending_langs.append(str(d.get("language") or "unk").lower())
+                                        else:
+                                            src_skip_antiloop += 1
                                 except Exception:
                                     pass
 
@@ -992,6 +1251,9 @@ class ExtraShardStreamer:
                         "skip_noargs": int(src_skip_noargs),
                         "skip_rnpm": int(src_skip_rnpm),
                         "skip_repcap": int(src_skip_repcap),
+                        "trunc_antiloop": int(src_trunc_antiloop),
+                        "skip_antiloop": int(src_skip_antiloop),
+                        "thinkwrap": bool(needs_tw),
                         "uniq_repos": len(src_repo_cnt),
                         "langs": dict(src_langs_all),
                         "s": round(time.perf_counter() - t_s0, 1),
