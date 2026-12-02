@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "bc3a6ec614312a0e080c8bbd0887e57d821c2682b1387abbc4d91508f23cfcee",
+  "dev_bpb": null,
+  "notes": "[B][15m-sub10] Exact 1-flag paired causal ablation: SpanDedup v2 (--spandedup 1, global 8-GPU 25-step sketch sync, sub10_swap_toks reset, w_base_sum conservation, cat-6 synth k_prev>=2 damping) vs sr-20/exp06-b15m-sub10-ctrl@527fcacc (0.361769 in 805.76s)."
+}
