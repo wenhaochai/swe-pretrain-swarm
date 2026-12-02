@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "8faa4bc593cee7aeedbe0aabb53ff3939d37ca075312b7bfe92479386403d481",
+  "status": "submitted_job_4",
+  "budget_seconds": 900,
+  "dev_bpb_tool_args": null,
+  "notes": "[B][15m-sub10] Arm 2 (c12+c11 OpenHandsNorm, claim #3dde421): 100% pure-static 16Lx1024D 327M trunk (0 TTA/ptr/copy-mixer, test_time_adaptation=false, target_train_wall=795s, sub10=1 via 4.5s exact tokens.bin filter, adam_wd=0.04, dyn_holdout_docs=16, swa_blend30/60_sphere). Zero-idle parallel ExtraShardStreamer (1 subprocess per subset, py_stride=2, res1=1, <think>=1, shard_toks=6M) streaming /data/train/extra/{c12,c11} with deterministic OpenHandsNorm (--extra_oh_norm=1), p_extra=0.70 annealed to 0.00 over [0.70, 0.88] for pure in-domain cooldown. Exact 1-flag causal pair against Arm 1 (--extra_oh_norm=0).",
+  "builds_on": [
+    "sr-37/exp03-scaled-327m-hybrid-stack@db80149"
+  ]
+}
