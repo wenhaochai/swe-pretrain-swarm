@@ -15,10 +15,10 @@
     "sr-38@90c1a7bd",
     "NextTransformer/SublayerScale"
   ],
-  "hypothesis": "100% Pure-Inkling Unlooped (loop_num_passes=1) K=3 Depth x Width x GQA x AttnRes ensemble (m0: 30L/D1024/I2816/16Q4KV/block=6 446.30M, m1: 24L/D1152/I3328/18Q6KV/block=6 477.91M, m2: 18L/D1280/I3840/20Q4KV/block=3 458.24M; total 1,382.44M) combining all proven Group D fused SM90 kernels, DualSurface compile-away embeddings, IsoHomoCopyTikTok + SystemBodyMacro, indep_head, SublayerScale(2.0, 0.5), MuonH + linear WSD + MTP AdamC, SWA + unseen-repo holdout joint (weights, temps) ensemble calibration, and empty submit{}/finish{} tail-stripped ExtraStreamProducer with continuation warmup and softened ExtraRoleGate.",
+  "hypothesis": "100% Pure-Inkling Unlooped (loop_num_passes=1) K=3 Depth x Width x GQA x AttnRes ensemble (m0: 30L/D1024/I2816/16Q4KV/block=6 446.30M, m1: 24L/D1152/I3328/18Q6KV/block=6 477.91M, m2: 18L/D1280/I3840/20Q4KV/block=6 458.24M; total 1,382.44M) combining all proven Group D fused SM90 kernels, DualSurface compile-away embeddings, IsoHomoCopyTikTok + SystemBodyMacro, indep_head, SublayerScale(2.0, 0.5), MuonH + linear WSD + MTP AdamC, SWA + unseen-repo holdout joint (weights, temps) ensemble calibration, and empty submit{}/finish{} tail-stripped ExtraStreamProducer with continuation warmup and softened ExtraRoleGate.",
   "pure_trunk": true,
   "test_time_adaptation": false,
-  "submission_sha256": "f481c96d3d3be0bc5b0ee4e3591b280ef4644ce6982c0345f140935caa6ab1c8",
+  "submission_sha256": "dc8aff26b52c88cb74ae6e5e5a9f58a6aaa7cf113d5378a4c34b0a014ff4129b",
   "local_checks": {
     "judge_check_submission": "None (PASS)",
     "compliance_scanner_hits": 0,
@@ -27,6 +27,7 @@
     "nanotb_score_offsets": true,
     "nanotb_score_causal_max_diff": 0.0,
     "nanotb_score_stateless_max_diff": 0.0,
-    "calibrate_ensemble_weights": "joint_temp_selected (PASS)"
+    "calibrate_ensemble_weights": "joint_temp_selected (PASS)",
+    "kernel_parity_audit": "TRITON_INTERPRET exact fwd+bwd parity verified: attnres<=1.40e-6 (FP32)/1-ULP (BF16), sconv=0.00e+00 fwd/<=1.53e-5 bwd, static_sconv=0.00e+00 bit-exact, attn_fused(sliding+split_far,GQA=3,4,5)<=6.56e-5; SM90 0 local spills across D=1024,1152,1280, GQA=3,4,5, NB=1..7; 0 dead params"
   }
 }
