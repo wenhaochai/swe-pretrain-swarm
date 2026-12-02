@@ -4,7 +4,7 @@
   "setup": "60m",
   "name": "exp10-b60m-24L457m-flagship-auto",
   "job": 6,
-  "status": "submitting",
+  "status": "completed",
   "test_time_adaptation": false,
   "builds_on": [
     "sr-40/exp10-sub10-dualsurf-auto",
@@ -15,5 +15,54 @@
     "sr-53/static-mtp-adamc@bd7c8a41"
   ],
   "notes": "[B][60m] Pure-static <=3600s confirmation of sr-40 NEW #1 sub10 stack (nanotb/302 0.16998): 457.36M Deep-24L (24Lx1024Dx2560M, 0% Muon pad, lr_mult=0.85, 32K/GPU Stage-3 VRAM guard, wsd_decay=0.78, fused SM90 z_loss=2e-4) + section-1.2 zero-hardcoding full-coverage (400+192 shard) multilingual extra_stream (dynamic t0/t1 discovery + dynamic empty-{} args demotion + [0.60,0.80] anneal to 100% /data/train) + lossless SysBodyMacro(2) + DualSurface + RowEq-AdamH + FBall-Head(0.85) + static-late-wide windows + static-mtp-adamc + OOS-gated {final,swa,sph_swa,sph_pema} + folded 1/tau*. Zero copy/pointer/TTA modules.",
-  "submission_sha256": "dce3b5875836a4996251a5a7a5138db38212b5e2c67ec46f42e1aab2639a888d"
+  "submission_sha256": "dce3b5875836a4996251a5a7a5138db38212b5e2c67ec46f42e1aab2639a888d",
+  "auto_id": "nanotb/333",
+  "dev_bpb_tool_args": 0.12125047795184939,
+  "dev_bpb": 0.12464558784979336,
+  "dev_bpb_tool_call": 0.10974108554521417,
+  "dev_bpb_reply": 0.23315539384862163,
+  "dev_bpb_all": 0.2682584518500266,
+  "total_seconds": 3480.1969138658606,
+  "train_wall_seconds": 3438.120635533007,
+  "score_seconds": 42.052541146753356,
+  "steps": 9209,
+  "tokens_b": 2.414,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "causal_check": true,
+  "stateless_check": true,
+  "telemetry": {
+    "swa_pema_gate": {
+      "chosen": "final",
+      "bpb_final": 0.136524,
+      "bpb_swa": 0.138269,
+      "bpb_sph_swa": 0.138337,
+      "bpb_pema": 0.140065,
+      "swa_n": 205,
+      "pema_n": 594
+    },
+    "temp_cal": {
+      "applied": false,
+      "best_t": 1.02,
+      "bpb_t1": 0.137479,
+      "bpb_best": 0.137441,
+      "gain_bpb": 3.8e-05
+    },
+    "mem_gap": {
+      "seen_bpb": 0.08065,
+      "unseen_bpb": 0.136997,
+      "mem_gap": 0.056347
+    },
+    "extra_discover": {
+      "t0": [
+        "b4",
+        "b1",
+        "b3"
+      ],
+      "t1": [
+        "a"
+      ],
+      "dt_s": 2.81
+    }
+  }
 }
