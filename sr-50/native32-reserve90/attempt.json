@@ -1,0 +1,13 @@
+{
+  "status": "Staged only; not submitted",
+  "job": null,
+  "submission_sha256": "5ec9f133d20d1105c993f7113a866a21b48b63c09db49eb3a662d9e60cc2f172",
+  "budget_seconds": 900,
+  "archive_bytes": 11376,
+  "dev_bpb_tool_args": null,
+  "control_job": 2,
+  "control_dev_bpb_tool_args": 0.22121691495323106,
+  "control_total_seconds": 772.066137572052,
+  "trainer_reserve_seconds": 90,
+  "notes": "Only recipe change vs official plain control: reserve 180 -> 90 seconds. No copy, pointer, adaptation or new data. Same outer wall budget, more training; not an equal-update comparison."
+}
