@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "7e68b1b2187957ca8ed59150f32a7ecf5c68c078bafbec4f9fba79c7caafc25a",
+  "status": "ready ([A][15m] <=900s pure-static single-factor trunk screen)",
+  "group": "A",
+  "setup": "15m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+  "notes": "Builds-on: sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9 (nanotb/213, 0.151432 in 834.9s, 3329 steps). Claim: #6215b24. Literature: #6215b24 (SenseNova-Loop Qwen3_5RMSNormGated; Kimi-K3 GQA; Zhang & Sennrich 2019 RMSNorm arXiv:1910.07467; Xu et al. 2019 LayerNorm Gradients arXiv:1911.07013). Single-factor Group [A][15m] trunk mechanism screen on pure-static 243.4M 12Lx1024D MHGAU trunk (0 added params, 0 HBM overhead, 0 TTA): fuses headwise pre-gate 64-D output RMSNorm (use_head_out_norm=True) in FP32 registers inside _gg_gau_gate_{ctw_,}{fwd,bwd}_kernel while preserving raw unnormalized av inside _gg_av_evid_fwd_kernel for IsoCTW concentration evidence e. Validated on paired 2-seed repo-disjoint /data/train screen (-0.03446 BPB, 32/48 unseen repo-seed wins), bit-exact use_head_out_norm=False regression (0.0 diff), >0.99999 Triton fwd/bwd cosine similarity, and 2-rank DDP + hotswap + Sphere-SWA + stateless (0.0) + causal (0.0) checks."
+}
