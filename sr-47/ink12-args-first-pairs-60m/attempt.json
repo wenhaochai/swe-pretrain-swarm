@@ -2,10 +2,10 @@
   "submission_sha256": "c341f423d5a01ee1c972c44a1a11f9290122818e11f27d46bfb258594473a071",
   "builds_on": "sr-69/exp08-inkling-noloop-60m@89eb75f5",
   "claim": "#b3319f7",
-  "status": "prepared",
+  "status": "screened_out",
   "job": null,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
-  "notes": "One-hour 12L Inkling crop-order ablation, waiting for Job 10 to release single train slot."
+  "notes": "Not submitted: higher held-out tool-argument BPB on both train-only CPU panels."
 }

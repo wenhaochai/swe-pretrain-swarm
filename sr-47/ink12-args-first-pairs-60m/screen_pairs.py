@@ -327,6 +327,8 @@ def main():
     _GLOBAL_DATA = (base_cfg, train_seqs, disc_batches, conf_batches, pb_lens, ctok.eos_id)
 
     arms = [("U12_ctrl", 12, 1, 3, 144, False), ("U12_rich_first", 12, 1, 3, 144, True)]
+    if "--treatment-only" in sys.argv:
+        arms = [arm for arm in arms if arm[-1]]
     seeds = [0, 1, 2, 3]
     print("train/discovery/confirmation repos:", *(len({repo_hashes[i] for i in ds}) for ds in (train_docs,val_disc_docs,val_conf_docs)), flush=True)
     results = {}
@@ -345,6 +347,8 @@ def main():
         all4_panel_mean = float(np.mean([0.5 * (arm_res[s][0] + arm_res[s][1]) for s in seeds]))
 
         ref_name = "U18_ctrl" if layers == 18 else "U12_ctrl"
+        if ref_name not in results:
+            continue
         ref = results[ref_name]
         d_disc = disc_s01 - 0.5 * (ref[0][0] + ref[1][0])
         d_conf = conf_s23 - 0.5 * (ref[2][1] + ref[3][1])
