@@ -1,0 +1,63 @@
+{
+  "scope": "Two CPU/Gloo ranks with the production block-nine trainer. Fresh train-only fit, reduced width. Official scorer on a train prefix, not dev. No CUDA compilation, extra, averaging, or temperature selection in this smoke.",
+  "architecture": {
+    "layers": 18,
+    "hidden": 64,
+    "loop_num_passes": 1,
+    "n_layers_per_attn_res_block": 9,
+    "ckpt_min_tokens": 1025
+  },
+  "steps": 6,
+  "stages": [
+    {
+      "stage": 1,
+      "T": 256,
+      "B": 4,
+      "steps": 2,
+      "end_s": 7.69,
+      "step_s": 3.84509,
+      "tokens_per_s": 266,
+      "handoff": [
+        0,
+        0.087
+      ],
+      "extra_bins_r0": 0
+    },
+    {
+      "stage": 2,
+      "T": 512,
+      "B": 2,
+      "steps": 3,
+      "end_s": 18.46,
+      "step_s": 3.58945,
+      "tokens_per_s": 285,
+      "handoff": [
+        0,
+        0.1556
+      ],
+      "extra_bins_r0": 0
+    },
+    {
+      "stage": 3,
+      "T": 512,
+      "B": 4,
+      "steps": 1,
+      "end_s": 27.01,
+      "step_s": 8.54727,
+      "tokens_per_s": 240,
+      "extra_bins_r0": 0
+    }
+  ],
+  "score": {
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true,
+    "bytes_tool_args": 88,
+    "test_time_adaptation": false
+  },
+  "max_diffs": {
+    "causal": 0.0,
+    "stateless": 0.0
+  }
+}
