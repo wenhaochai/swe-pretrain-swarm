@@ -1975,9 +1975,11 @@ def clock_wsd_schedule(
     stage_steps: int = 1,
     crit_batch_exp: float = 0.35,
     sde_ramp_steps: int = 32,
+    lr_shape: str = "linear",
 ):
     """Continuous clock-fraction WSD (`stable_end = 1 - wsd_decay`) + smooth SDE critical-batch compensation
     (`R_B ** crit_batch_exp` across the `262K -> 524K` Stage-3 batch-token doubling) + target annealing + MomCooldown.
+    Supports cooldown shapes: `linear`, `1m_sqrt` (Hägele et al. 2024 D2Z), `pow15`, `cosine`.
     """
     warm = min(1.0, float(step) / max(1, warmup_steps))
     stable_end = max(0.0, 1.0 - wsd_decay)
@@ -1986,7 +1988,15 @@ def clock_wsd_schedule(
         cd_prog = 0.0
     else:
         cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
-        wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
+        if lr_shape == "1m_sqrt":
+            decay_m = 1.0 - math.sqrt(cd_prog)
+        elif lr_shape == "pow15":
+            decay_m = (1.0 - cd_prog) ** 1.5
+        elif lr_shape == "cosine":
+            decay_m = 0.5 * (1.0 + math.cos(math.pi * cd_prog))
+        else:
+            decay_m = 1.0 - cd_prog
+        wsd_f = max(min_lr_frac, min_lr_frac + (1.0 - min_lr_frac) * decay_m)
 
     if batch_mult > 1.001 and crit_batch_exp > 0.0:
         ramp = min(1.0, float(max(1, stage_steps)) / float(max(1, sde_ramp_steps)))

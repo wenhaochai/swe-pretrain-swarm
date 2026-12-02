@@ -83,22 +83,95 @@ def _load_openhands_sys_prefix(data_root: str, extra_root: str) -> str:
     return ""
 
 
+_REPO_VER_TAIL_RE = re.compile(r"__[vV]?\d+(?:\.\d+)*$")
+
+
+def _canon_repo_key(rk: str) -> str:
+    """Canonicalize repo keys across `/data/train`, `extra/a`, `extra/b*`, and `extra/c*`
+    (`org__repo__1.0`, `org/repo`, `org_repo` -> `org_repo`, lowercase; credit @sr-33 #fc57b4c)."""
+    if not rk:
+        return ""
+    s = str(rk).strip()
+    s = _REPO_VER_TAIL_RE.sub("", s)
+    s = s.replace("__", "_").replace("/", "_")
+    return s.lower()
+
+
+def _unwrap_json_tool_responses(txt: str) -> str:
+    """Unwrap `c4`/`c5` JSON `<tool_response>{"returncode": ..., "output": "..."}</tool_response>`
+    into raw OpenHands `<tool_response>...</tool_response>` text."""
+    if '"returncode"' not in txt:
+        return txt
+    out = []
+    pos = 0
+    open_tag = "<tool_response>"
+    close_tag = "</tool_response>"
+    olen = len(open_tag)
+    clen = len(close_tag)
+    while True:
+        i = txt.find(open_tag, pos)
+        if i < 0:
+            out.append(txt[pos:])
+            break
+        j = txt.find(close_tag, i + olen)
+        if j < 0:
+            out.append(txt[pos:])
+            break
+        inner = txt[i + olen:j]
+        out.append(txt[pos:i + olen])
+        s = inner.strip()
+        replaced = False
+        if s.startswith("{") and s.endswith("}") and ('"output"' in s or '"output_head"' in s):
+            try:
+                obj = json.loads(s)
+                if isinstance(obj, dict):
+                    if isinstance(obj.get("output"), str):
+                        out.append(obj["output"])
+                        replaced = True
+                    elif isinstance(obj.get("output_head"), str):
+                        tail = obj.get("output_tail")
+                        if isinstance(tail, str) and tail:
+                            out.append(obj["output_head"] + "\n... [truncated] ...\n" + tail)
+                        else:
+                            out.append(obj["output_head"])
+                        replaced = True
+            except Exception:
+                pass
+        if not replaced:
+            out.append(inner)
+        out.append(close_tag)
+        pos = j + clen
+    return "".join(out)
+
+
 def _apply_openhands_norm(txt: str, repo_key: str, oh_sys_prefix: str) -> str:
-    """Deterministic 5-rule OpenHandsNorm for `c8/c10/c11/c12` (`str_replace_editor` + `<think>` twins).
+    """Deterministic OpenHandsNorm for `c4/c5/c8/c11/c12` and Tier-`a` (`extra/a`) trajectories.
     Assumes leading `<|begin_of_text|>` has already been stripped."""
     if oh_sys_prefix:
         eot = txt.find(_EOT_STR)
-        if 0 < eot < 6000:
+        if 0 < eot < 16000:
             txt = oh_sys_prefix + txt[eot + len(_EOT_STR):]
-    if repo_key:
-        ws_repo = repo_key.replace("_", "__", 1) if "_" in repo_key else repo_key
+    canon = _canon_repo_key(repo_key)
+    if canon:
+        ws_repo = canon.replace("_", "__", 1) if "_" in canon else canon
         ws_path = f"/workspace/{ws_repo}__1.0"
+        short_repo = canon.split("_", 1)[1] if "_" in canon else ""
     else:
         ws_path = "/workspace/repo__1.0"
+        short_repo = ""
     txt = txt.replace('{"name": "bash", ', '{"name": "execute_bash", ')
     txt = txt.replace('{"name": "submit", ', '{"name": "finish", ')
     txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
-    txt = txt.replace("/testbed", ws_path)
+    if '"returncode"' in txt:
+        txt = _unwrap_json_tool_responses(txt)
+    if "/testbed" in txt:
+        txt = txt.replace("/testbed", ws_path)
+    if short_repo and f"/workspace/{short_repo}" in txt:
+        txt = re.sub(
+            rf"/workspace/{re.escape(short_repo)}(?=[/\"'\s\\,;:\)]|$)",
+            ws_path,
+            txt,
+        )
     return txt
 
 
@@ -193,7 +266,9 @@ def _load_train_res1_repos(data_root: str) -> set:
             if ms and ms.group(1) == b"1":
                 mr = _REPO_KEY_BYTES_RE.search(head)
                 if mr:
-                    out.add(mr.group(1).decode("utf-8", "ignore").lower())
+                    ck = _canon_repo_key(mr.group(1).decode("utf-8", "ignore"))
+                    if ck:
+                        out.add(ck)
     except Exception:
         pass
     return out
@@ -338,7 +413,7 @@ def _run_tier_stream(
                     continue
                 if excl_repos:
                     mr = _REPO_KEY_BYTES_RE.search(raw_ln[:4096])
-                    if mr and mr.group(1).decode("utf-8", "ignore").lower() in excl_repos:
+                    if mr and _canon_repo_key(mr.group(1).decode("utf-8", "ignore")) in excl_repos:
                         continue
                 if require_think and (b"<think>" not in raw_ln[:24576]):
                     continue
@@ -354,13 +429,14 @@ def _run_tier_stream(
                 if require_think and ("<think>" not in txt[:16384]):
                     continue
                 rk = str(rec.get("repo_key") or "")
-                if excl_repos and rk and rk.lower() in excl_repos:
+                rk_c = _canon_repo_key(rk)
+                if excl_repos and rk_c and rk_c in excl_repos:
                     continue
-                if rk and max_per_repo > 0:
+                if rk_c and max_per_repo > 0:
                     with shared_lock:
-                        if shared_state["repo_counts"][rk] >= max_per_repo:
+                        if shared_state["repo_counts"][rk_c] >= max_per_repo:
                             continue
-                        shared_state["repo_counts"][rk] += 1
+                        shared_state["repo_counts"][rk_c] += 1
                 # Strip leading BOS / trailing EOS so encode_batch matches `/data/train` bit-for-bit
                 if txt.startswith(_BOS_STR):
                     txt = txt[bos_len:]
@@ -663,7 +739,7 @@ class _ExtraTierPool:
         self.ctx_warmup = int(ctx_warmup)
         self.layer_windows = layer_windows
         self.seed = int(seed)
-        self.holdout_repos = set(r.lower() for r in holdout_repos if r)
+        self.holdout_repos = set(_canon_repo_key(r) for r in holdout_repos if r)
 
         self.shards = collections.OrderedDict()  # sid -> {toks, cats, offs, n_toks, dir, bins_by_T, pass_num}
         self._dir_to_sid = {}
@@ -681,7 +757,7 @@ class _ExtraTierPool:
 
     def update_holdout_repos(self, new_repos: set):
         if new_repos:
-            self.holdout_repos.update(r.lower() for r in new_repos if r)
+            self.holdout_repos.update(_canon_repo_key(r) for r in new_repos if r)
 
     def _get_slot(self, T: int, bl: int):
         key = (T, bl)
@@ -764,9 +840,9 @@ class _ExtraTierPool:
             with open(repos_p, "r", encoding="utf-8") as f:
                 repos = json.load(f)
 
-        # Leak-free holdout repo filter (case-insensitive)
+        # Leak-free holdout repo filter (canonicalized across org__repo__1.0 / org_repo / org/repo)
         if self.holdout_repos and len(repos) == len(offs):
-            keep = [i for i, r in enumerate(repos) if (not r) or (r.lower() not in self.holdout_repos)]
+            keep = [i for i, r in enumerate(repos) if (not r) or (_canon_repo_key(r) not in self.holdout_repos)]
             dropped = len(offs) - len(keep)
             if dropped > 0:
                 self.dropped_holdout += dropped

@@ -406,6 +406,7 @@ class ShardedSplitMuonH:
         self.swa_head_sh = None
         self.swa_head_r2_sh = None
         self.swa_adam = None
+        self.pema_states = {}
         self._final_adam_backup = None
 
     def _init_adam(self):
@@ -698,6 +699,91 @@ class ShardedSplitMuonH:
         return True
 
     @torch.no_grad()
+    def update_pema(self, t_frac: float, gammas=(1.94, 6.94)):
+        """Zero-communication ZeRO-1 shard-local continuous-time EDM2 Power-EMA (Karras et al. 2024)
+        with per-matrix Frobenius radius tracking for Hyperball sphere retraction."""
+        t_cur = max(1e-4, float(t_frac))
+        head_r2 = float(self.head_sh[:self.head_valid_rows].double().pow(2).sum().item()) if self.head_valid_rows > 0 else 0.0
+        cur_R = {k: v.detach().flatten(1).norm(dim=1, keepdim=True) for k, v in self.P_sh.items()}
+        for g in gammas:
+            g_f = float(g)
+            st = self.pema_states.get(g_f)
+            if st is None:
+                self.pema_states[g_f] = {
+                    "n": 1,
+                    "last_t": t_cur,
+                    "P_sh": {k: v.detach().clone() for k, v in self.P_sh.items()},
+                    "R_sh": {k: r.clone() for k, r in cur_R.items()},
+                    "head_sh": self.head_sh.detach().clone(),
+                    "head_r2_sh": head_r2,
+                    "adam": [p.detach().float().clone() for p in self.adam_params],
+                }
+                continue
+            prev_t = float(st["last_t"])
+            if t_cur <= prev_t:
+                beta = 1.0 - 1.0 / float(st["n"] + 1)
+            else:
+                beta = (prev_t / t_cur) ** (g_f + 1.0)
+            w_new = max(0.0, min(1.0, 1.0 - beta))
+            for k, acc in st["P_sh"].items():
+                acc.lerp_(self.P_sh[k], w_new)
+                st["R_sh"][k].lerp_(cur_R[k], w_new)
+            st["head_sh"].lerp_(self.head_sh, w_new)
+            st["head_r2_sh"] = (1.0 - w_new) * float(st["head_r2_sh"]) + w_new * head_r2
+            for acc, p in zip(st["adam"], self.adam_params):
+                acc.lerp_(p.detach().float(), w_new)
+            st["n"] += 1
+            st["last_t"] = max(prev_t, t_cur)
+
+    @torch.no_grad()
+    def sync_pema_to_model(self, gamma: float, sphere_project: bool = False):
+        """Gathers shard-local FP32 EDM2 Power-EMA state (optionally Frobenius-sphere retracted) into `model`."""
+        st = self.pema_states.get(float(gamma))
+        if st is None or st["n"] <= 0:
+            return False
+        if self._final_adam_backup is None:
+            self._final_adam_backup = [p.detach().clone() for p in self.adam_params]
+        use_dist = dist.is_initialized() and self.world > 1
+        for key, idx in self.groups.items():
+            cnt = len(idx)
+            loc = st["P_sh"][key].clone() if sphere_project else st["P_sh"][key]
+            if sphere_project:
+                r_tgt = st["R_sh"][key]
+                r_cur = loc.flatten(1).norm(dim=1, keepdim=True).clamp_min(1e-12)
+                loc.mul_((r_tgt / r_cur).view(-1, 1, 1))
+            if use_dist:
+                tot = len(self.padded_idx[key])
+                d_out, d_in = key
+                full_fp32 = torch.empty((tot, d_out, d_in), dtype=torch.float32, device=self.dev)
+                dist.all_gather_into_tensor(full_fp32, loc.contiguous())
+                src = full_fp32[:cnt]
+            else:
+                src = loc[:cnt]
+            for pos_in_grp, orig_i in enumerate(idx):
+                mat = src[pos_in_grp].t() if self.is_transposed[orig_i] else src[pos_in_grp]
+                self.muon_params[orig_i].copy_(mat)
+        V, D = self.head_vocab, self.head.shape[1]
+        loc_h = st["head_sh"]
+        if use_dist:
+            full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
+            dist.all_gather_into_tensor(full_head, loc_h.contiguous())
+            head_v = full_head[:V]
+        else:
+            head_v = loc_h[:V].clone()
+        if sphere_project:
+            r2_vec = torch.tensor([float(st["head_r2_sh"] or 0.0)], dtype=torch.float64, device=self.dev)
+            if use_dist:
+                dist.all_reduce(r2_vec, op=dist.ReduceOp.SUM)
+            r_tgt_h = math.sqrt(max(1e-24, float(r2_vec[0].item())))
+            r_cur_h = max(1e-12, float(head_v.double().norm().item()))
+            head_v.mul_(r_tgt_h / r_cur_h)
+        self.head.copy_(head_v)
+        for p, acc in zip(self.adam_params, st["adam"]):
+            p.copy_(acc.to(p.dtype))
+        self.model._ws_dirty = True
+        return True
+
+    @torch.no_grad()
     def restore_final_to_model(self):
         """Restores exact final FP32 weights (including backed-up Adam params) into `model`."""
         if self._final_adam_backup is not None:
@@ -713,6 +799,7 @@ class ShardedSplitMuonH:
         self.swa_head_sh = None
         self.swa_head_r2_sh = None
         self.swa_adam = None
+        self.pema_states.clear()
         self._final_adam_backup = None
 
     @torch.no_grad()
@@ -724,6 +811,7 @@ class ShardedSplitMuonH:
         head_works_list,
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
+        b2_override: float = 0.0,
     ):
         self.t += 1
         stats = {}
@@ -733,11 +821,15 @@ class ShardedSplitMuonH:
 
         # 0. Exact momentum schedule + token-horizon-invariant `beta2_eff = beta2 ** batch_mult`
         eff_pow = max(0.25, float(batch_mult)) if self.horizon_b2 else 1.0
-        b2_head_eff = self.b2 ** eff_pow
+        b2_cur = float(b2_override) if (b2_override is not None and float(b2_override) > 0.0) else self.b2
+        b2_head_eff = b2_cur ** eff_pow
         b2_muon_eff = self.muon_b2 ** eff_pow
         self.cum_b1 *= self.b1
         self.cum_b2_head *= b2_head_eff
         self.cum_b2_muon *= b2_muon_eff
+        if b2_cur != self.b2:
+            for pg in self.adam.param_groups:
+                pg["betas"] = (self.b1, b2_cur)
 
         cool_m = self.m_target - (self.m_target - 0.85) * max(0.0, min(1.0, float(mom_cd_frac)))
         w_t = min(1.0, float(self.t) / max(1.0, float(self.mom_warm_steps)))
