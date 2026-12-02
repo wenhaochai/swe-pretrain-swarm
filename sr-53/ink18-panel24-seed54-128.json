@@ -1,0 +1,162 @@
+{
+  "summary": {
+    "repos": 24,
+    "arg_bytes": 101679,
+    "control": 2.8889591458087107,
+    "prior": 2.873409111752936,
+    "delta": -0.015550034055775118,
+    "wins": 19,
+    "median_repo_delta": -0.020347999178665956,
+    "leave_one_out_range": [
+      -0.018854454612846287,
+      -0.01281345725158166
+    ],
+    "tokenizer_sha256": "9157796b892b36411e57a1db0c85238cfad0a761f994953d796e1878cbf6b55c"
+  },
+  "rows": [
+    {
+      "arg_bytes": 6477,
+      "control_bits": 19426.549886811525,
+      "prior_bits": 19396.54694636911,
+      "resolved": 0
+    },
+    {
+      "arg_bytes": 3235,
+      "control_bits": 8801.745310988277,
+      "prior_bits": 8734.87169995904,
+      "resolved": 0
+    },
+    {
+      "arg_bytes": 4055,
+      "control_bits": 10967.666754290462,
+      "prior_bits": 10966.813911609352,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 4920,
+      "control_bits": 14759.08087733388,
+      "prior_bits": 14631.584763757885,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 5676,
+      "control_bits": 17640.30803962052,
+      "prior_bits": 17585.700220949948,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 1941,
+      "control_bits": 5741.618347410113,
+      "prior_bits": 5827.2754971161485,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 4711,
+      "control_bits": 14066.450688362122,
+      "prior_bits": 13727.834098376334,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 4275,
+      "control_bits": 11851.45707963407,
+      "prior_bits": 11806.334610521793,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 6791,
+      "control_bits": 18545.99001511559,
+      "prior_bits": 18295.225448429585,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 5119,
+      "control_bits": 14300.902901366353,
+      "prior_bits": 14157.534078724682,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 5537,
+      "control_bits": 14292.787444733083,
+      "prior_bits": 14181.914036996663,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 4178,
+      "control_bits": 13309.530715420842,
+      "prior_bits": 13377.811289265752,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 5067,
+      "control_bits": 18640.65178508684,
+      "prior_bits": 18816.372493967414,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 4328,
+      "control_bits": 11375.68367703259,
+      "prior_bits": 11321.985317580402,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 2100,
+      "control_bits": 5794.518986340612,
+      "prior_bits": 5719.065547645092,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 2598,
+      "control_bits": 6757.241142567247,
+      "prior_bits": 6622.464051350951,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 4886,
+      "control_bits": 14731.691554162651,
+      "prior_bits": 14975.558866746724,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 3697,
+      "control_bits": 10121.79899763316,
+      "prior_bits": 10153.66421969235,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 3108,
+      "control_bits": 9133.951383829117,
+      "prior_bits": 8988.194860361516,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 3146,
+      "control_bits": 8241.20378035307,
+      "prior_bits": 8035.7468143031,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 2102,
+      "control_bits": 6574.635434575379,
+      "prior_bits": 6480.834965415299,
+      "resolved": 0
+    },
+    {
+      "arg_bytes": 5469,
+      "control_bits": 14901.314193155617,
+      "prior_bits": 14718.407119475305,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 4430,
+      "control_bits": 12391.824716620147,
+      "prior_bits": 12374.66597161442,
+      "resolved": 1
+    },
+    {
+      "arg_bytes": 3833,
+      "control_bits": 11377.873274240643,
+      "prior_bits": 11268.958243697882,
+      "resolved": 0
+    }
+  ]
+}
