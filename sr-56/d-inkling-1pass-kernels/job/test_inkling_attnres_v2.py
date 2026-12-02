@@ -29,6 +29,16 @@ def stock():
     ('no_q', 0), ('no_q_three', 0),
 ])
 def test_equivalence(stock, monkeypatch, op, nb):
+    check_equivalence(stock, monkeypatch, op, nb, 67)
+
+
+@pytest.mark.parametrize('d', [1536, 2048])
+@pytest.mark.parametrize('op', ['single_ln','three_ln'])
+def test_wide_equivalence(stock, monkeypatch, op, d):
+    check_equivalence(stock, monkeypatch, op, 12, d)
+
+
+def check_equivalence(stock, monkeypatch, op, nb, d):
     interpret = os.environ.get('TRITON_INTERPRET') == '1'
     device = 'cuda' if torch.cuda.is_available() and not interpret else 'cpu'
     if interpret:
@@ -38,12 +48,12 @@ def test_equivalence(stock, monkeypatch, op, nb):
         monkeypatch.setattr(ar, '_rows_per_cta', lambda *args: 4)
         # Exercise a full four-row tile followed by a one-row tail, including
         # the nonzero starting offsets of every query and parameter-gradient CTA.
-        monkeypatch.setattr(ar, '_NQ_SCRATCH_BYTES', 4 * 3 * 67 * (nb + 1) * 4)
+        monkeypatch.setattr(ar, '_NQ_SCRATCH_BYTES', 4 * 3 * d * (nb + 1) * 4)
     torch.manual_seed(2026)
-    n, d, eps = 5, 67, 1e-5  # multiple CTAs, partial last CTA and masked D lanes
+    n, eps = 5, 1e-5  # multiple CTAs and a partial last CTA
     def rand(*shape, dtype=torch.float32):
         return torch.randn(*shape, device=device).to(dtype).requires_grad_()
-    p = rand(d, n, dtype=torch.bfloat16 if op in ('rms', 'three', 'message') else torch.float32).T.detach().requires_grad_()
+    p = rand(d, n, dtype=torch.bfloat16 if op in ('rms', 'three', 'message') or (op == 'three_ln' and d >= 1536) else torch.float32).T.detach().requires_grad_()
     blocks = [rand(n, d, dtype=torch.bfloat16) for _ in range(nb)]
     inputs = [p, *blocks]
     if op in ('rms', 'unweighted', 'no_q', 'no_q_three'):
