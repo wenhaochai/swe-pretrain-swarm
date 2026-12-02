@@ -53,7 +53,32 @@ def analyze(report):
                 paired_B_over_A=ratios,direction_agreement=direction,max_matched_loss_gap=gap)
 
 
+def crosscheck_clock(rows, events):
+    require(len(rows)==32 and len(events)==33, 'expected one clock header and 32 complete updates')
+    require(events[0].get('event')=='init' and events[0].get('world_size')==8, 'wrong clock header')
+    previous_total=previous_end=0.
+    for i,(r,e) in enumerate(zip(rows,events[1:]),1):
+        require('event' not in e and e.get('step')==i, 'wrong clock step')
+        require(all(finite(e.get(k)) for k in ('dt','t0','total')) and finite(r.get('clock_s')), 'invalid clock data')
+        dt,t0=e['dt'],e['t0']; total=r['clock_s']
+        # Judge rounds seconds to six decimals; the ABBA row keeps the rank-0 total unrounded.
+        tol=0.5001e-6
+        require(dt>0 and total>previous_total and abs(total-e['total'])<=tol and
+                abs(total-previous_total-dt)<=tol, f'clock duration/total mismatch at step {i}')
+        require(t0>=0 and t0+3*tol>=previous_end, f'overlapping rank-0 steps at step {i}')
+        require(total-previous_total<=r['step_ms']/1000+1e-10, f'rank-0 duration exceeds rank maximum at step {i}')
+        previous_total,previous_end=total,t0+dt
+    span=previous_end-events[1]['t0']
+    return dict(rank0_clocked_s=previous_total,rank0_first_start_to_last_stop_s=span,
+                rank0_between_steps_s=max(0.,span-previous_total))
+
+
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('report',type=Path)
-    print(json.dumps(analyze(json.loads(p.parse_args().report.read_text())),indent=2))
+    p.add_argument('--clock',type=Path,help='cross-check with rank-0 clock.jsonl from the same run')
+    args=p.parse_args(); report=json.loads(args.report.read_text()); result=analyze(report)
+    if args.clock:
+        events=[json.loads(line) for line in args.clock.read_text().splitlines() if line.strip()]
+        result['clock']=crosscheck_clock(report['steps'],events)
+    print(json.dumps(result,indent=2))
