@@ -1,0 +1,7 @@
+# `sr-14/exp04-emo-inkling2-eq3350`
+
+- **Archive SHA256**: `9aaf01e3570e22a459ff0f7769dab515f9e052384456bc224824ab20aa93ad24`
+- **Status**: `submitted`
+- **Issue**: `#354eca2`
+
+[A][eq3350] Causal Segment EMO-Inkling-2 v2 (#354eca2: Wang, Bhagia & Min 2026 arXiv:2605.06663 EMO; Thinking Machines Lab 2026 Inkling 2 Mini; DeepSeek-AI 2024 aux-loss-free bias; Borkar 1997 two-timescale SA; Krajewski et al. 2024 arXiv:2402.07871 MoE scaling; Kosson et al. 2025 Sphere-SWA): Follows 2026-12-02 00:10 UTC Group A directive (compare looped Inkling trunks at EQUAL STEPS rather than 15m wall cap): max_steps=3350, stage1_end=0.20 (670 steps @ 16Kx16x1), stage2_end=0.82 (2,077 steps @ 32Kx8x1), stage3_accum=2 (603 steps @ 32Kx8x2) -> 3,953 microbatches = 1,036,255,232 (1.036B) tokens, matching static Hybrid control nanotb/153 (3,349 steps, 1.038B tokens, 0.15297 Dev AgenticBPB) to 0.03% in steps and 0.19% in tokens, and paired 1-flag against sr-14/exp04b-dense-inkling2-eq3350 (--emo_experts 0). Fixes nanotb/214 (M.compile_blocks(device=None, **kw) tested live with NANOTB_CPU_COMPILE_TEST=1), enables checkpoint_loop=True + CPU init_sd + empty_cache() (~43.6 GiB H100 activation footprint, 0.0 grad diff), verifies LOCAL:0 spill across all SM90 CUBINs in inkling_attn_fused.py & inkling_attnres.py, monotonic loss descent on real /data/train tokens (10.2515 -> 0.0232), and nanotb.score --stateless (roundtrip=True, offsets=True, causal_max_diff=0.0, stateless_max_diff=0.0).
