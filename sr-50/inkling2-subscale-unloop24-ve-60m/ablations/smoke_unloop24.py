@@ -46,7 +46,15 @@ cfg = json.loads((root / 'out/config.json').read_text())
 assert [cfg['model'][k] for k in ('layers','n_layers_per_attn_res_block','loop_num_passes')] == [24,6,1]
 assert all(cfg['model'][k] for k in ('checkpoint_loop','sublayer_scale','k_rms_norm','dense_ve','use_smear','use_split_band_fa'))
 assert len(cfg['train_summary']['stages']) == 3
-res = score.run(str(recipe), str(root / 'out'), sessions, str(root / 'score.json'), gpus=0, max_window=128, causal=True, stateless=True, tta=False)
+fixture = root / 'score_sessions.jsonl'
+with fixture.open('x') as f:
+    for s in sessions:
+        # Bound CPU scorer runtime, retaining one complete assistant tool call.
+        end = s['text'].index('<|eot_id|>', s['text'].index('</tool_call>')) + len('<|eot_id|>')
+        start = s['text'].rindex('<|start_header_id|>assistant', 0, end)
+        print(json.dumps({'id': s['id'], 'text': s['text'][max(0, start - 256):end]}), file=f)
+res = score.run(str(recipe), str(root / 'out'), str(fixture), str(root / 'score.json'), gpus=0, max_window=128, causal=True, stateless=True, tta=False)
+assert res['bytes_tool_args'] > 0 and not res['stateless']['skipped']
 for k in ('offsets_check','roundtrip_check','causal_check','stateless_check'):
     assert res[k], (k,res[k])
 print({k:res[k] for k in ('causal','stateless','scored_tokens','offsets_check','roundtrip_check')}, flush=True)
