@@ -277,9 +277,15 @@ def load_member(out_dir: str, mem: dict, tok, device: torch.device):
             IM.prepare_bf16_eval(mdl)
         return _InklingMember(mdl, tok, dev, int(mcfg["seq_len"]))
     if family == "mhgau":
-        mdl = MM.MHGAU(mcfg).to(dev)
+        with torch.device("meta"):
+            mdl = MM.MHGAU(mcfg, init_weights=False)
         sd = torch.load(wpath, map_location=dev, weights_only=True)
-        mdl.load_state_dict(sd, strict=True)
+        for k, v in list(sd.items()):
+            if torch.is_tensor(v) and (v.device != dev or not v.is_contiguous()):
+                sd[k] = v.to(device=dev).contiguous()
+        mdl.load_state_dict(sd, strict=True, assign=True)
+        mdl._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+        mdl._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
         mdl.eval()
         return _MHGAUMember(mdl, tok, dev, int(mcfg["seq_len"]))
     raise ValueError(f"Unknown member family: {family!r}")

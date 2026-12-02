@@ -2575,6 +2575,8 @@ def _run_main(argv=None):
                 except torch.cuda.OutOfMemoryError:
                     traceback.print_exc()
                     _oom = 1
+                    gc.collect()
+                    torch.cuda.empty_cache()
                 if use_ddp:
                     _t = torch.tensor([float(_oom), float(_peak)], device=device, dtype=torch.float32)
                     dist.all_reduce(_t, op=dist.ReduceOp.MAX)

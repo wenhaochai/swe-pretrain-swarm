@@ -5,12 +5,15 @@
   "name": "exp09-c-xfamily-mhgau-inkling-hydra",
   "job": null,
   "status": "staged_preflight_passed",
-  "submission_sha256": "3bcdf07852e85ddd41af9b30836c0e368ac6544750b12c199af66dbfe281aa12",
+  "submission_sha256": "37ad8a8bf61482a60ebed559673f62f47ed5515456829efd847914446f1fccde",
   "budget_seconds": 8800,
   "test_time_adaptation": false,
   "builds_on": [
-    "sr-68/exp07-k3-mhgau-extra-6h@4a5cbcd9",
-    "sr-68/exp08-c60m-inkling2-hydra-subscale"
+    "sr-68/exp07-k3-mhgau-extra-6h@69ac8875",
+    "sr-68/exp08-c60m-inkling2-hydra-subscale@dce10453",
+    "sr-46/inkling2-blexmixv-eq3349@83ffa107",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-54/static-meta-load@3670bc09"
   ],
-  "notes": "[C][2.4h-fast] Unique fast-lane (<=8800s, no long_run lock) K=2 Cross-Family Pure-Static Speedrun Ensemble: Member 0 = MHGAU-24L (24L x 1024D x 2560I, DualSurface + ExtraDSIR + PEMA/Sphere-SWA, 47% wall) + Member 1 = 1-pass Inkling2-Hydra-24L (24L x 1024D x 2560I, block=6, Hydra(2,3,source,init_std=0.01) + Smear + SublayerScale(2.0,0.5) + DualSurface + ExtraCurated, remaining wall) sharing one CopyTikTok tokenizer (V=32768 + SystemBodyMacro) and exact unseen-repo holdout_seed=0 parity, calibrated via 2-stage Hybrid Linear/PoE (weights, inv_temps, beta_geo) directly through _CrossFamilyEnsembleM.logits (0.00e+00 parity). 2-rank DDP + nanotb.score --stateless PASS (causal=0.0, stateless=0.0, hybrid beta_geo=0.35 causal=0.0, 0 banned strings). Supports --preset k3_6h if 6h scale needed."
+  "notes": "[C][2.4h-fast / 6h-k3] Cross-Family Pure-Static Speedrun Ensemble: Member 0 = MHGAU-24L (DualSurface + ExtraDSIR + PEMA/Sphere-SWA, --eval_milestones '' --seen_eval_docs 0, meta-device load 0.00e+00 parity) + Member 1 = 1-pass Inkling2-Hydra-24L + BoundaryLexMixV(boundary8, 80=(256,1024) 0%-pad MuonH, 0.00e+00 split_ckpt parity) + Smear + SublayerScale + DualSurface + ExtraCurated + Re-Origined PEMA (+ optional Member 2 Wide-18L x 1280D in --preset k3_6h), sharing one dual train+extra SystemBodyMacro CopyTikTok tokenizer (3/3 recurring prompts 8050/3244/9505 chars compressed to 1 token, stripped before BPE) and exact unseen-repo holdout_seed=0 parity, calibrated via 2-stage Hybrid Linear/PoE directly through _CrossFamilyEnsembleM.logits. Both k2_fast and k3_6h 2-rank DDP smokes PASS (k3_6h: member_val=[4.1873, 4.3382, 4.1895] -> ens_cal=4.0448, gain=-0.1424; causal=0.0, stateless=0.0 at beta_geo=0.0 & 0.45; check_submission=None; 0 banned strings; 0 /data/dev refs)."
 }
