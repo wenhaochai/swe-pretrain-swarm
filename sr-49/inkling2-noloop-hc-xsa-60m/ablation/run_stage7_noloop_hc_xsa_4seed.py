@@ -578,12 +578,13 @@ def main():
     # Ordinary pickle uses byte payloads rather than a shared-memory FD per tensor.
     payloads = {s: pickle.dumps(ds, protocol=5) for s, ds in datasets.items()}
     tasks = [(arm_name, arm_kw, payloads[sd]) for sd in all_seeds for arm_name, arm_kw in STAGE7_ARMS]
-    print(f"Launching {len(tasks)} Stage-7 4-seed unlooped NextTransformer jobs across 80-core CPU...", flush=True)
+    workers = min(len(tasks), max(1, int(os.environ.get('STAGE7_WORKERS', '4'))))
+    print(f"Launching {len(tasks)} Stage-7 trials with {workers} CPU workers...", flush=True)
 
     by_arm = {arm_name: {} for arm_name, _ in STAGE7_ARMS}
     ctx = mp.get_context("spawn")
     runs = []
-    with ctx.Pool(processes=min(40, len(tasks))) as pool:
+    with ctx.Pool(processes=workers) as pool:
         for r in pool.imap_unordered(run_stage7_worker, tasks):
             with open(os.path.join(os.path.dirname(__file__), "progress.jsonl"), "a") as f:
                 print(json.dumps(r), file=f)

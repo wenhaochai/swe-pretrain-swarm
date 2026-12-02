@@ -1,0 +1,76 @@
+{
+  "coverage": [
+    {
+      "seed": 101,
+      "held_out": 24,
+      "original_active": 3,
+      "original_windows": 48,
+      "original_windows_by_active_repo": [
+        9,
+        36,
+        3
+      ],
+      "original_arg_bytes": 6857,
+      "balanced_active": 21,
+      "balanced_windows": 84,
+      "windows_per_balanced_repo": 4,
+      "balanced_arg_bytes": 11033,
+      "within_seed_repo_overlap": 0,
+      "panel_sha256": "e2095b18643e1f8c3bb6b83e1d34793a95ad8dd3bdcf37cfbda3c727100d6865"
+    },
+    {
+      "seed": 202,
+      "held_out": 24,
+      "original_active": 2,
+      "original_windows": 48,
+      "original_windows_by_active_repo": [
+        37,
+        11
+      ],
+      "original_arg_bytes": 4762,
+      "balanced_active": 22,
+      "balanced_windows": 88,
+      "windows_per_balanced_repo": 4,
+      "balanced_arg_bytes": 11752,
+      "within_seed_repo_overlap": 0,
+      "panel_sha256": "0bd98b9a5ffd7443419ccda2301287211f5485f4e46858253df6cf8756e1c9b8"
+    },
+    {
+      "seed": 303,
+      "held_out": 24,
+      "original_active": 2,
+      "original_windows": 48,
+      "original_windows_by_active_repo": [
+        18,
+        30
+      ],
+      "original_arg_bytes": 5859,
+      "balanced_active": 22,
+      "balanced_windows": 88,
+      "windows_per_balanced_repo": 4,
+      "balanced_arg_bytes": 10426,
+      "within_seed_repo_overlap": 0,
+      "panel_sha256": "fb3be7b23471f762b722590d6a5d82b97a9c23202133bffcdcf2236645bb8741"
+    },
+    {
+      "seed": 404,
+      "held_out": 24,
+      "original_active": 1,
+      "original_windows": 48,
+      "original_windows_by_active_repo": [
+        48
+      ],
+      "original_arg_bytes": 8686,
+      "balanced_active": 23,
+      "balanced_windows": 92,
+      "windows_per_balanced_repo": 4,
+      "balanced_arg_bytes": 12166,
+      "within_seed_repo_overlap": 0,
+      "panel_sha256": "2d43ba4d385f3c4ad638296b9456c614ac69afb057c8c41b7776617c7f826815"
+    }
+  ],
+  "paired": [],
+  "runs": [],
+  "distinct_original": 8,
+  "distinct_balanced": 63
+}
