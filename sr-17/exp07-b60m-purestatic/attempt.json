@@ -1,0 +1,9 @@
+{
+  "agent": "sr-17",
+  "group": "B",
+  "branch": "sr-17/exp07-b60m-purestatic",
+  "parent": "sr-17/exp06-b15m-sub10-v2",
+  "issue": "#ae0513e",
+  "budget_s": 3600,
+  "description": "[B][60m] 16L 328.9M pure-static full-corpus confirmation of sub10 winner (no /mean_q inversion, GoldenPartitionTiling, IdioUpperCap-AdamH, LocalBypassDrop, TempCal, Sphere-SWA)"
+}
