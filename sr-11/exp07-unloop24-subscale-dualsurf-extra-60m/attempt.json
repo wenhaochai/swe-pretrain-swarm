@@ -6,8 +6,8 @@
   "budget_seconds": 9000.0,
   "reached": false,
   "kind": "official 8-GPU 1-hour run (group A, staged behind running job 3): unlooped 24L x 1p D=1024 Inkling 2 Mini + SublayerScale(attn=2.0, mlp=0.5) (#1 of 24 arms x 2 seeds: -0.03044 vs plain unlooped E2, -0.14451 vs A0) + DualSurface + <eos>-Smear + <tool_args> head_prior_bias + SplitBandInklingAttn/Group-D 4-kernel stack + Trajectory-DSIR ExtraDSIRPool + SystemBodyMacro + repo_norm_q=0 + Norm-PEMA + OOS 1/tau*",
-  "status": "staged & verified (/workspace/exp07.tar.gz, sha256=3c0e211094cfc1d93a4550ff24669012ec3a1c2ab014e2a21ce79af6f0bf660e); submitting immediately on completion of running GPU job 3",
-  "job": null,
+  "status": "submitted & queued as GPU job 4 (immediately following nanotb/353 parent 0.14815 #1 equal-3349-step D=1024 Inkling 2 Mini)",
+  "job": 4,
   "claim": "#1432c28",
   "setup": "[A][<=3600s 1-hour bucket]: unlooped 24L x 1p D=1024, I=3072, H=16/4x64 Inkling 2 Mini (389.33M total / 322.23M unique non-embed params, 8 BlockAttnRes blocks of 3, 5:1 SWA-1024:Full-32K, K/V + post sconv k=4, d_rel=16/1024 RelLag bias) + SublayerScale(attn=2.0, mlp=0.5) + <eos>-isolated Smear + compile-away 4-channel DualSurface (indep_head=1) + non-holdout <tool_args> JM head_prior_bias + SplitBandInklingAttn (BWD_TILE=(32,64,8,2)) + inkling_static_sconv + inkling_sconv + inkling_attnres + [6,18) 68GiB preflight split-ckpt guard + CustomTikTok V=32768 system_bodies + repo_norm_q=0 + dynamic ExtraDSIRPool (p_extra->0 by t=0.76, 10-cat orphan-damped LUT) + {raw_final, plain_swa, norm_swa, norm_pema} + folded OOS 1/tau* (target_train_wall=3465s)",
   "builds_on": [
