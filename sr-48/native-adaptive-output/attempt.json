@@ -1,0 +1,17 @@
+{
+  "status": "eligible-awaiting-slot",
+  "job": null,
+  "budget_seconds": 9000,
+  "reached": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": "6b5531e9898d2c7f7742737a8acac5b30a8803d932f8f6a3d0c29a196b1d01c3",
+  "archive_bytes": 13160,
+  "builds_on": "sr-50/native32-muon@0e90aed7",
+  "issue": "7894f5b",
+  "mean_delta_nats": -0.1386766992509365,
+  "wins": 4,
+  "gate": "at least 3 of 4 lower at 96 updates: passed",
+  "checks": "CPU reference passed four routed CE loss/gradient regimes, normalization, checkpoint reload, roundtrip, causality and interleaved repeatability.",
+  "notes": "Two independent TRAIN repo panels, not dev. Stock official parent is unbiased so comparison tests both hierarchy and prior. TRAIN top-4096 coverage 83.4243%; 4805.94 expected rows per target vs 128256, not measured speed. No TTA; scoring returns the full vocabulary."
+}
