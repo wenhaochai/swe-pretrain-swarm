@@ -5,10 +5,13 @@ in background `spawn` CPU workers (100% safe after CUDA/NCCL init; zero `fork()`
 writing atomic immutable shards (`uint16` tokens, `uint8` 9-cat tags, `int64` offsets)
 into `extra_dir` for zero-idle hot-mounting across all DDP ranks.
 
-Curation (empirically verified on `/data/train/extra/`):
+Curation (empirically verified on `/data/train/extra/`, incorporating sr-42 #b925eaf audit):
   - Tier `"a"` (`extra/a`): 100% resolved, 100% `<think>`, exact same agent & harness as `/data/train`.
-  - Tier `"b"` (`extra/b1`, `extra/b4`, `extra/b3`): 100% `<think>`, exact same OpenHands harness,
-    strictly filtered to `resolved == 1` and `"<think>" in text` (hard-excludes non-thinking `b2`/`b5` trap!).
+  - Tier `"b"` (`extra/b3`, `extra/b4`, `extra/b1`, plus OpenHands schema twins `extra/c8`, `extra/c12`, `extra/c11`
+    with 1-line lossless normalizer `<tool_call>\n{"name": "bash",` -> `<tool_call>\n{"name": "execute_bash",`):
+    100% `<think>`, strictly filtered to `resolved == 1` and `"<think>" in text` (hard-excludes non-thinking
+    `b2/b5/c3/c9/c10` traps). `b3` and `c8` are shuffled multilingual (~75% non-Python) from byte 0, eliminating
+    byte-0 Python skew in sequential streaming.
   - Strict `val_res1` repo-disjoint hygiene: skips any session whose `repo_key` is in `exclude_repos`.
   - Exact `SourceDecoder.decode_body` parity: strips `<|begin_of_text|>` / `<|end_of_text|>`,
     wraps with `[bos_id] + encode_native(txt) + [eos_id]`, and runs `ToolArgsTokenTagger`.
@@ -25,6 +28,8 @@ import numpy as np
 
 _BOS_MARK = "<|begin_of_text|>"
 _EOS_MARK = "<|end_of_text|>"
+_BASH_OLD = '<tool_call>\n{"name": "bash",'
+_BASH_NEW = '<tool_call>\n{"name": "execute_bash",'
 
 
 def _open_gz_stream(path: str):
@@ -81,7 +86,7 @@ def _flush_shard(
 def _extra_worker_main(
     worker_id: int,
     tier: str,
-    gz_paths: list[str],
+    gz_specs: list[tuple[str, bool]],
     tok_path: str,
     extra_dir: str,
     exclude_repos: list[str],
@@ -92,7 +97,7 @@ def _extra_worker_main(
     stop_event,
     here_dir: str,
 ):
-    """Background `spawn` worker: stream-decompress, filter, tokenize, tag, and atomically flush shards."""
+    """Background `spawn` worker: stream-decompress, filter, normalize, tokenize, tag, and atomically flush shards."""
     try:
         if here_dir and here_dir not in sys.path:
             sys.path.insert(0, here_dir)
@@ -111,7 +116,7 @@ def _extra_worker_main(
         total_toks = 0
         shard_idx = 0
 
-        for gz_path in gz_paths:
+        for gz_path, norm_bash in gz_specs:
             if stop_event.is_set() or (max_toks > 0 and total_toks >= max_toks):
                 break
             if not os.path.isfile(gz_path):
@@ -135,7 +140,7 @@ def _extra_worker_main(
                             obj = json.loads(ln)
                         except Exception:
                             continue
-                        if require_resolved and obj.get("resolved") != 1:
+                        if require_resolved and obj.get("resolved") not in (1, True):
                             continue
                         rk = obj.get("repo_key")
                         if rk and rk in excl:
@@ -149,6 +154,8 @@ def _extra_worker_main(
                             txt = txt[len(_BOS_MARK):]
                         if txt.endswith(_EOS_MARK):
                             txt = txt[:-len(_EOS_MARK)]
+                        if norm_bash:
+                            txt = txt.replace(_BASH_OLD, _BASH_NEW)
                         ids = ctok.encode_native(txt)
                         n_ids = len(ids)
                         if n_ids < 16:
@@ -175,7 +182,7 @@ def _extra_worker_main(
                 if buf and not stop_event.is_set() and (max_toks <= 0 or total_toks < max_toks):
                     try:
                         obj = json.loads(buf)
-                        ok = (not require_resolved or obj.get("resolved") == 1)
+                        ok = (not require_resolved or obj.get("resolved") in (1, True))
                         rk = obj.get("repo_key")
                         txt = obj.get("text") if (ok and (not rk or rk not in excl)) else None
                         if txt and len(txt) >= 64 and (not require_think or "<think>" in txt):
@@ -183,6 +190,8 @@ def _extra_worker_main(
                                 txt = txt[len(_BOS_MARK):]
                             if txt.endswith(_EOS_MARK):
                                 txt = txt[:-len(_EOS_MARK)]
+                            if norm_bash:
+                                txt = txt.replace(_BASH_OLD, _BASH_NEW)
                             ids = ctok.encode_native(txt)
                             if len(ids) >= 16:
                                 n_i = len(ids) + 2
@@ -223,6 +232,7 @@ class AsyncExtraStreamer:
         max_toks_a: int = 1_200_000_000,
         max_toks_b_each: int = 950_000_000,
         enable_b: bool = True,
+        enable_c: bool = True,
         max_workers: int = 4,
     ):
         self.extra_dir = extra_dir
@@ -239,34 +249,48 @@ class AsyncExtraStreamer:
         excl_list = sorted(str(r) for r in exclude_repos if r)
         here_dir = os.path.dirname(os.path.abspath(__file__))
 
-        # Build worker assignments: Tier-A (`a`) always first; Tier-B (`b1, b4, b3`, 100% <think>, res=1)
+        def _p(sub: str):
+            p = os.path.join(extra_root, sub, "sessions.jsonl.gz")
+            return p if os.path.isfile(p) else None
+
+        # Build worker assignments:
+        #   w0 (tier="a"): extra/a (exact same agent, 100% res=1, 100% <think>)
+        #   w1 (tier="b"): extra/b3 (shuffled multilingual ~75% non-Python from byte 0, exact /data/train system prompt)
+        #   w2 (tier="b"): extra/b4 -> extra/b1 (OpenHands 100% <think>, res=1)
+        #   w3 (tier="b"): extra/c8 (shuffled multilingual ~76% non-Python from byte 0) -> c12 -> c11 (OpenHands schema twins, bash->execute_bash)
         specs = []
-        pa = os.path.join(extra_root, "a", "sessions.jsonl.gz")
-        if os.path.isfile(pa):
-            specs.append(("a", [pa], True, True, int(max_toks_a)))
+        pa = _p("a")
+        if pa:
+            specs.append(("a", [(pa, False)], True, True, int(max_toks_a)))
         if enable_b:
-            b_paths = [
-                os.path.join(extra_root, sub, "sessions.jsonl.gz")
-                for sub in ("b1", "b4", "b3")
-                if os.path.isfile(os.path.join(extra_root, sub, "sessions.jsonl.gz"))
-            ]
+            b_groups = []
+            p_b3 = _p("b3")
+            if p_b3:
+                b_groups.append([(p_b3, False)])
+            b41 = [(p, False) for s in ("b4", "b1") if (p := _p(s))]
+            if b41:
+                b_groups.append(b41)
+            if enable_c:
+                c_twins = [(p, True) for s in ("c8", "c12", "c11") if (p := _p(s))]
+                if c_twins:
+                    b_groups.append(c_twins)
+
             max_b_workers = max(1, int(max_workers) - len(specs))
-            if len(b_paths) <= max_b_workers:
-                for bp in b_paths:
-                    specs.append(("b", [bp], True, True, int(max_toks_b_each)))
-            elif b_paths:
-                # Pack into `max_b_workers` workers round-robin
+            if len(b_groups) <= max_b_workers:
+                for grp in b_groups:
+                    specs.append(("b", grp, True, True, int(max_toks_b_each * len(grp))))
+            elif b_groups:
                 buckets = [[] for _ in range(max_b_workers)]
-                for i, bp in enumerate(b_paths):
-                    buckets[i % max_b_workers].append(bp)
+                for i, grp in enumerate(b_groups):
+                    buckets[i % max_b_workers].extend(grp)
                 for bkt in buckets:
                     specs.append(("b", bkt, True, True, int(max_toks_b_each * len(bkt))))
 
-        for wid, (tier, paths, req_res, req_thk, mtoks) in enumerate(specs):
+        for wid, (tier, gz_specs, req_res, req_thk, mtoks) in enumerate(specs):
             p = self.ctx.Process(
                 target=_extra_worker_main,
                 args=(
-                    wid, tier, paths, tok_path, extra_dir, excl_list,
+                    wid, tier, gz_specs, tok_path, extra_dir, excl_list,
                     req_res, req_thk, int(shard_toks), int(mtoks),
                     self.stop_event, here_dir,
                 ),

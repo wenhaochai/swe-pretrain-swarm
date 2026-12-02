@@ -887,14 +887,16 @@ def fit_copy_tokenizer(
 
 def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
     need = int(est_bytes * 2.6) + (4 << 30)
-    for base in ("/dev/shm", tempfile.gettempdir(), fallback_parent):
+    # Cap /dev/shm at <=512 MiB so multi-GB retok + extra shards never consume Linux cgroup RAM (N8 fix)
+    cands = ("/dev/shm", tempfile.gettempdir(), fallback_parent) if est_bytes <= (512 << 20) else (tempfile.gettempdir(), fallback_parent)
+    for base in cands:
         try:
             if os.path.isdir(base) and os.access(base, os.W_OK):
                 if shutil.disk_usage(base).free > need:
                     return tempfile.mkdtemp(prefix="nanotb_retok_", dir=base)
         except OSError:
             continue
-    return tempfile.mkdtemp(prefix="nanotb_retok_")
+    return tempfile.mkdtemp(prefix="nanotb_retok_", dir=fallback_parent if os.path.isdir(fallback_parent) else None)
 
 
 class ToolArgsTokenTagger:
