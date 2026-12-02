@@ -2502,9 +2502,17 @@ def select_swa_alpha(
     total_bytes = float(doc_bytes_np.sum())
     c_wide = opt.swa_count(0)
     c_tight = opt.swa_count(1)
-    if total_bytes <= 0.0 or (c_wide <= 0 and c_tight <= 0):
+    c_pema_b = opt.swa_count(2)
+    c_pema_s = opt.swa_count(3)
+    if total_bytes <= 0.0 or (c_wide <= 0 and c_tight <= 0 and c_pema_b <= 0 and c_pema_s <= 0):
         row_nu = opt.sync_fp32_to_model()
-        return 0.0, row_nu, {"status": "skipped", "swa_wide_count": c_wide, "swa_tight_count": c_tight}
+        return 0.0, row_nu, {
+            "status": "skipped",
+            "swa_wide_count": c_wide,
+            "swa_tight_count": c_tight,
+            "pema_broad_count": c_pema_b,
+            "pema_sharp_count": c_pema_s,
+        }
 
     t0 = time.perf_counter()
     opt.swa_save_final()
@@ -2517,6 +2525,12 @@ def select_swa_alpha(
     if c_tight > 0:
         for a in alphas:
             candidates.append((f"tight:{a}", 1, float(a)))
+    if c_pema_b > 0:
+        for a in alphas:
+            candidates.append((f"pema_broad:{a}", 2, float(a)))
+    if c_pema_s > 0:
+        for a in alphas:
+            candidates.append((f"pema_sharp:{a}", 3, float(a)))
 
     scores = {}
     best_name = "final"
@@ -2550,6 +2564,8 @@ def select_swa_alpha(
         "status": "selected",
         "swa_wide_count": c_wide,
         "swa_tight_count": c_tight,
+        "pema_broad_count": c_pema_b,
+        "pema_sharp_count": c_pema_s,
         "best_arm": best_name,
         "best_alpha": best_a,
         "bpb_final": base_bpb,
@@ -3522,6 +3538,7 @@ def _train_one_member(
 
         swa_active = False
         swa_updates = 0
+        pema_last_t = 0.0
         smoke_mode = 0 < margs.max_steps <= 16
         swa_every_eff = 1 if smoke_mode else max(1, int(margs.swa_every))
 
@@ -3578,13 +3595,27 @@ def _train_one_member(
                 t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
             )
 
-            # Dual-Window Sharded FP32 Hyperball Cooldown SWA accumulation (wide [0.80..1.00] + tight [0.90..1.00])
+            # Multi-Slot Sharded FP32 Hyperball SWA + EDM2 Continuous-Time Power-EMA
+            # (slot 0=wide [0.78..1.0], slot 1=tight [0.90..1.0], slot 2=pema_broad gamma=1.94, slot 3=pema_sharp gamma=6.94)
             if margs.use_swa:
                 t_frac_swa = (
                     (step / float(max(1, margs.max_steps)))
                     if margs.max_steps > 0
                     else min(1.0, (last_sync_tot + (step - last_sync_step) * avg_dt) / max(1.0, mem_budget_s))
                 )
+                if t_frac_swa >= 0.25:
+                    if opt.swa_count(2) == 0:
+                        opt.swa_init(slot=2)
+                        opt.swa_init(slot=3)
+                        opt.swa_update(slot=2, weight=1.0)
+                        opt.swa_update(slot=3, weight=1.0)
+                        pema_last_t = max(1e-4, float(t_frac_swa))
+                    elif step % swa_every_eff == 0:
+                        t_cur = max(pema_last_t + 1e-6, float(t_frac_swa))
+                        ratio = min(1.0, pema_last_t / t_cur)
+                        opt.swa_update(slot=2, weight=1.0 - (ratio ** (1.94 + 1.0)))
+                        opt.swa_update(slot=3, weight=1.0 - (ratio ** (6.94 + 1.0)))
+                        pema_last_t = t_cur
                 if t_frac_swa >= float(margs.swa_wide_start_frac):
                     if not swa_active:
                         opt.swa_init(slot=0)

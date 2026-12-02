@@ -823,19 +823,24 @@ class ShardedSplitMuonH:
         return int(s["count"]) if s is not None else 0
 
     @torch.no_grad()
-    def swa_update(self, slot: int = 0):
-        """Accumulate current sharded FP32 weights into SWA mean for `slot`."""
+    def swa_update(self, slot: int = 0, weight: float = None):
+        """Accumulate current sharded FP32 weights into SWA/Power-EMA mean for `slot`."""
         slot = int(slot)
         if slot not in self._swa_slots:
             self.swa_init(slot=slot)
         s = self._swa_slots[slot]
         s["count"] += 1
-        inv_n = 1.0 / float(s["count"])
+        if s["count"] == 1:
+            w = 1.0
+        elif weight is not None:
+            w = max(1e-6, min(1.0, float(weight)))
+        else:
+            w = 1.0 / float(s["count"])
         for key, t in self.P_sh.items():
-            s["P_sh"][key].lerp_(t, inv_n)
-        s["head_sh"].lerp_(self.head_sh, inv_n)
+            s["P_sh"][key].lerp_(t, w)
+        s["head_sh"].lerp_(self.head_sh, w)
         for acc, p in zip(s["adam"], self.adam_params):
-            acc.lerp_(p.data.float(), inv_n)
+            acc.lerp_(p.data.float(), w)
         if slot == 0:
             self._swa_count = s["count"]
 
