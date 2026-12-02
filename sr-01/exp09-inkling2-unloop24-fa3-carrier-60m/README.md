@@ -6,7 +6,8 @@
   - `sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m@d2ac95d6` (`auto/338`: `0.14104` `dev_bpb_tool_args`, best Inkling `<= 3600 s`, validating SM90 FA3 + partial NoPE + 4-Ch LEX DualSurface)
   - `sr-53/deep24-sysmacro-extra-60m@570f91b9` (`auto/341`: `0.12084` `dev_bpb_tool_args` in `3,536 s`, current `<= 3600 s` overall record: top-8 `system_bodies` macros, `/data/train/extra` pool annealed `[0.60, 0.78]`, `RowEq-AdamH(0.15)`, `z_loss=2e-4`, `ctx_only_conj=1`, `unbiased_mtp=1`)
   - `sr-50/inkling2-subscale-unloop24-ve-60m@445fbd7a` (`SublayerScale(2.0, 0.5)` + `24L` unlooped `Block AttnRes(6)` + `lr_mult=0.85`)
-  - `sr-51/inkling2-head-init@e0567260` (`#33e57c7`) & `sr-02/exp08-a-inkling2-unloop-60m@9043ba91` (`nanotb/360`): decoupled `indep_head=True` `lm_head` sphere draw eliminating the `+14.07`-nat `O(sqrt(D))` `Block 0 -> final_h` clone self-echo (`-0.01545` / `-0.04876` BPB across paired seeds), and `use_smear=0` under `4-Ch LEX DualSurface`.
+  - `sr-51/inkling2-head-init@e0567260` (`#33e57c7`) & `sr-02/exp08-a-inkling2-unloop-60m@fdea4091` (`nanotb/360`): decoupled `indep_head=True` `lm_head` sphere draw eliminating the `+14.07`-nat `O(sqrt(D))` `Block 0 -> final_h` clone self-echo (`-0.01545` / `-0.04876` BPB across paired seeds), `use_smear=0` under `4-Ch LEX DualSurface`, and `0.0`-diff CUDA BF16 projection precast + cached `[wg; wu]` / `ve_projs` in `model.load()`.
+  - `sr-31/exp07-b2h5-k2-curric-eof-marginal@dca5feb1` (`nanotb/354`): post-`extra/` cooldown `pema_start=0.78` (`0%` `extra/` PEMA contamination) + `target_train_wall=3475s` for safe `<= 3600s` total wall headroom.
 
 ## Summary of Architectural & Recipe Innovations
 

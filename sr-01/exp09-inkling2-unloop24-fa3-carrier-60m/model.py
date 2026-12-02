@@ -1199,9 +1199,22 @@ def _mlp_and_sconv(
     up_cap: float,
     eps: float,
     work_dt: torch.dtype = torch.bfloat16,
+    wgu_eval=None,
 ):
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(work_dt)
-    act = _PackedSoftcapSwiGLU.apply(h, wg.to(work_dt), wu.to(work_dt), gate_cap, up_cap)
+    if (not torch.is_grad_enabled()) and (wgu_eval is not None):
+        h_c = h.contiguous()
+        I_dim = wg.shape[0]
+        gu = F.linear(h_c, wgu_eval if wgu_eval.dtype == work_dt else wgu_eval.to(work_dt))
+        gf = gu[:, :I_dim].float()
+        uf = gu[:, I_dim:].float()
+        gc, uc = float(gate_cap), float(up_cap)
+        tg = (gf / gc).tanh()
+        tu = (uf / uc).tanh()
+        s = gf.sigmoid()
+        act = ((tg * gc * s) * (tu * uc)).to(h_c.dtype)
+    else:
+        act = _PackedSoftcapSwiGLU.apply(h, wg.to(work_dt), wu.to(work_dt), gate_cap, up_cap)
     out = F.linear(act, wd.to(work_dt))
     return static_sconv(out, pm_sconv_w, same1, same2, same3).float()
 
@@ -1423,10 +1436,11 @@ class Block(nn.Module):
         m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
         if messages is not None:
             m_in = self.mlp_msg_gate(m_in, messages[3])
+        wgu_ev = getattr(self, "_eval_wgu", None) if (not torch.is_grad_enabled()) else None
         m_f32 = _MLP_POST(
             m_in, self.post_attention_layernorm,
             self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype,
+            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype, wgu_ev,
         )
         if self.post_mlp_scale is not None:
             m_f32 = m_f32 * self.post_mlp_scale.float()
@@ -1655,7 +1669,9 @@ class Inkling2Mini(nn.Module):
             hidden_states = (hidden_states.float() + gate * prev_h).to(work_dt)
 
         if self.ve_projs is not None:
-            w_cat = torch.cat([vp.weight for vp in self.ve_projs], dim=0).to(work_dt)
+            w_cat = getattr(self, "_eval_ve_w_cat", None) if (not torch.is_grad_enabled()) else None
+            if w_cat is None or w_cat.dtype != work_dt or w_cat.device != x0.device:
+                w_cat = torch.cat([vp.weight for vp in self.ve_projs], dim=0).to(work_dt)
             ve_all = F.linear(x0, w_cat).view(N_tok, L, KV, hd)
         else:
             ve_all = None
@@ -1797,8 +1813,25 @@ class _M:
         return out.to(raw.dtype).view(B, T, -1)
 
 
+_BF16_PRECAST_SUFFIXES = (
+    ".q_proj.weight",
+    ".k_proj.weight",
+    ".v_proj.weight",
+    ".k_sconv_proj.weight",
+    ".v_sconv_proj.weight",
+    ".sink_proj.weight",
+    ".rel_linear.weight",
+    ".o_gate_proj.weight",
+    ".o_proj.weight",
+    ".gate_proj.weight",
+    ".up_proj.weight",
+    ".down_proj.weight",
+)
+
+
 def load(out_dir: str, device, num_passes=None):
     dev = torch.device(device)
+    precast_bf16 = (dev.type == "cuda") or (os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1")
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
         cfg = json.load(f)
     custom_path = os.path.join(out_dir, "custom_tok.json")
@@ -1812,6 +1845,25 @@ def load(out_dir: str, device, num_passes=None):
     with torch.device("meta"):
         model = Inkling2Mini(cfg["model"])
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev, weights_only=True)
+    for k, v in list(sd.items()):
+        if torch.is_tensor(v):
+            if v.is_floating_point():
+                is_bf16_proj = k.endswith(_BF16_PRECAST_SUFFIXES) or (k.startswith("ve_projs.") and k.endswith(".weight"))
+                tgt_dt = torch.bfloat16 if (precast_bf16 and is_bf16_proj) else torch.float32
+                if v.device != dev or v.dtype != tgt_dt or not v.is_contiguous():
+                    sd[k] = v.to(device=dev, dtype=tgt_dt).contiguous()
+            elif v.device != dev or not v.is_contiguous():
+                sd[k] = v.to(device=dev).contiguous()
     model.load_state_dict(sd, strict=True, assign=True)
+    eval_dt = torch.bfloat16 if (dev.type == "cuda") else torch.float32
+    with torch.no_grad():
+        for blk in model.layers:
+            blk._eval_wgu = torch.cat(
+                (blk.gate_proj.weight.to(eval_dt), blk.up_proj.weight.to(eval_dt)), dim=0
+            ).contiguous()
+        if model.ve_projs is not None:
+            model._eval_ve_w_cat = torch.cat(
+                [vp.weight.to(eval_dt) for vp in model.ve_projs], dim=0
+            ).contiguous()
     model.eval()
     return _M(model, tok, dev, int(cfg["model"]["seq_len"]), num_passes=num_passes)

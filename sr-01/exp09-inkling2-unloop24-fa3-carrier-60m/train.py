@@ -204,13 +204,13 @@ def parse():
     ap.add_argument("--swa_k", type=int, default=8)
     ap.add_argument("--swa_start", type=float, default=0.78)
     ap.add_argument("--pema_enable", type=int, default=1)
-    ap.add_argument("--pema_start", type=float, default=0.15)
+    ap.add_argument("--pema_start", type=float, default=0.78)
     ap.add_argument("--pema_gamma", type=float, default=6.94)
     ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--holdout_docs", type=int, default=48)
     ap.add_argument("--curve_equal_step", type=int, default=0)
     ap.add_argument("--post_reserve_s", type=float, default=16.0)
-    ap.add_argument("--target_train_wall", type=float, default=3490.0)
+    ap.add_argument("--target_train_wall", type=float, default=3475.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--step_wall_cap", type=float, default=8400.0)
     ap.add_argument("--compile", type=int, default=1)
@@ -3448,7 +3448,10 @@ def _run_main():
                 and t_frac_sched >= float(args.pema_start)
                 and (step % max(1, int(args.pema_every)) == 0)
             ):
-                opt.pema_update(t_frac_sched, gamma=float(args.pema_gamma))
+                opt.pema_update(
+                    max(1e-4, t_frac_sched - float(args.pema_start) + 0.03),
+                    gamma=float(args.pema_gamma),
+                )
 
             go = clock.stop()
 
@@ -3646,7 +3649,10 @@ def _run_main():
         if swa_k > 0 and opt.swa_count > 0:
             opt.swa_update()
         if args.pema_enable and opt.pema_count > 0:
-            opt.pema_update(1.0, gamma=float(args.pema_gamma))
+            opt.pema_update(
+                max(1e-4, 1.0 - float(args.pema_start) + 0.03),
+                gamma=float(args.pema_gamma),
+            )
         opt.sync_fp32_to_model()
 
         swa_info = {
