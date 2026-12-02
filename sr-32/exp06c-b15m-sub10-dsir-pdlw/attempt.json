@@ -3,7 +3,12 @@
   "group": "B",
   "setup": "[B][15m-sub10]",
   "branch": "sr-32/exp06c-b15m-sub10-dsir-pdlw",
-  "status": "ready (dsir_pdlw)",
+  "status": "completed (nanotb/322: dev_bpb_tool_args=0.17268 in 848.96s, #2 [B][15m-sub10])",
   "closest": "sr-32/exp06b-b15m-sub10-dsir-uniform (1-flag PDLW ablation) & sr-32/exp06a-b15m-sub10-ctrl (no-extra control)",
-  "new": "[B][15m-sub10] Pure-static 18L 331.48M MHGAU (3x6 super-blocks, DualSurface InSurface+SurfHead + RowEq-AdamH + 4-arm Cooldown Sphere-SWA + in-clock folded 1/tau* TempCal) + \u00a71.2-compliant dynamic DSIR-Extra importance resampling (Xie et al., NeurIPS 2023; Thrush et al., 2024; 24-worker zero-IPC SplittableGzip multi-member range reservoir + canonical repo_key exclusion, 360M target tokens, p_extra=0.75->0.0 cosine cooldown [0.68,0.92]) + Policy-Decoupled Action/World Loss Weighting (PDLW; Levine et al., 2020: masks off-policy extra system prompts 0.0x, damps off-policy extra tool_call/synth 0.30x/0.72x near & 0.35x far while keeping grounded state-copying cat=7 at full 1.0x)."
+  "new": "[B][15m-sub10] Pure-static 18L 331.48M MHGAU (3x6 super-blocks, DualSurface InSurface+SurfHead + RowEq-AdamH + 4-arm Cooldown Sphere-SWA + in-clock folded 1/tau* TempCal) + \u00a71.2-compliant dynamic DSIR-Extra importance resampling (Xie et al., NeurIPS 2023; Thrush et al., 2024; 24-worker zero-IPC SplittableGzip multi-member range reservoir + canonical repo_key exclusion, 360M target tokens, p_extra=0.75->0.0 cosine cooldown [0.68,0.92]) + Policy-Decoupled Action/World Loss Weighting (PDLW; Levine et al., 2020: masks off-policy extra system prompts 0.0x, damps off-policy extra tool_call/synth 0.30x/0.72x near & 0.35x far while keeping grounded state-copying cat=7 at full 1.0x).",
+  "nanotb_id": "nanotb/322",
+  "submission_sha256": "ff23d80c8473a072f126af89ab376dcb8f638899156a0a424c1e865b29c98368",
+  "dev_bpb_tool_args": 0.17267983011012333,
+  "dev_bpb": 0.17302887945138407,
+  "total_seconds": 848.9552016661037
 }
