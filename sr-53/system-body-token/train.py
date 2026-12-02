@@ -2369,18 +2369,19 @@ def _fused_worker_pass1(task):
             slo, shi = int(src_offs[src_idx, 0]), int(src_offs[src_idx, 1])
             s, hb, he = src_dec.decode_body(src_toks, slo, shi)
             repo_fbs[k_loc] = _extract_repo_name_str(s) if s else ""
-            ids_body = ctok.encode(s) if s else []
-            n_i = len(ids_body) + int(hb) + int(he)
+            prefix, rest = ctok._split_system(s)
+            tail = ctok._enc.encode_to_numpy(rest, allowed_special="all") if rest else ()
+            start = int(hb)
+            mid = start + len(prefix)
+            end = mid + len(tail)
+            n_i = end + int(he)
             arr = np.empty(n_i, dtype=np.uint16)
-            p_w = 0
             if hb:
                 arr[0] = bos_id
-                p_w = 1
-            if ids_body:
-                arr[p_w:p_w + len(ids_body)] = ids_body
-                p_w += len(ids_body)
+            arr[start:mid] = prefix
+            arr[mid:end] = tail
             if he:
-                arr[p_w] = eos_id
+                arr[end] = eos_id
 
             ids_no_eos = np.asarray(arr[:n_i - int(he)], dtype=np.int64)
             c_arr = tagger.tag_session_slice(ids_no_eos, 0, n_i)
