@@ -1,0 +1,73 @@
+{
+  "submission_sha256": "94ac722a46dad7d31bc851e824126cfbc524d9b73f81cf934af3743d65350d0f",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 1800,
+  "reached": null,
+  "status": "prepared",
+  "builds_on": "sr-69/exp08-inkling-noloop-60m@d098e66c",
+  "notes": "Literature #63ba67e: Chen et al. 2016; Jain et al. 2020. 320-step throughput pilot, matched ABBA slots within S1/S2. S3 checkpointed under the parent memory policy. No claim from unmeasured CUDA performance.",
+  "cpu_parity": [
+    {
+      "step": 0,
+      "shape": [
+        2,
+        32
+      ],
+      "loss": 6.462451934814453,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    },
+    {
+      "step": 1,
+      "shape": [
+        1,
+        64
+      ],
+      "loss": 6.153618812561035,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    },
+    {
+      "step": 2,
+      "shape": [
+        2,
+        64
+      ],
+      "loss": 6.24601936340332,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    },
+    {
+      "step": 3,
+      "shape": [
+        2,
+        32
+      ],
+      "loss": 6.267500400543213,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    },
+    {
+      "step": 4,
+      "shape": [
+        1,
+        64
+      ],
+      "loss": 6.125834941864014,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    },
+    {
+      "step": 5,
+      "shape": [
+        2,
+        64
+      ],
+      "loss": 6.133396148681641,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    }
+  ],
+  "smoke": "8 Gloo loopback ranks, trainer on train only, D32 T64 2 steps. All exited 0 after checkpoint save. Initial standalone launch stopped before training due to unresolved hostname; used 127.0.0.1."
+}
