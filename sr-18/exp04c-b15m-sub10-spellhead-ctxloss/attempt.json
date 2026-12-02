@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "e6a8d4555a7af9729665af11974ffd251408a68ead3d3a71b6a9e6ae83435eae",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged",
+  "builds_on": "sr-18/exp04b-b15m-sub10-spellhead@bab0b3f3",
+  "notes": "Exact 1-line diff vs sr-18/exp04b-b15m-sub10-spellhead: enables --ctx_loss_boost 1 (w_tool=0.33, w_think/user/reply=0.50, w_copy_src=0.55 up to t=0.60, annealed 1.00->0.15 over [0.60, 1.00]; #df2935f, #8b49e46, GROUP_B.md \u00a75.2a)."
+}
