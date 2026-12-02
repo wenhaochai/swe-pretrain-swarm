@@ -5,18 +5,18 @@
   "seed": 0,
   "status": "staged_ready",
   "literature_issue": "#20e6990",
-  "submission_sha256": "1919c96f48486bd3cb4463aa5263b47d589ad3d5500c3ed999c6ee13b8f411df",
-  "archive_bytes": 117418,
+  "submission_sha256": "f2128d406c14112fa41d31d66b257ed84c8ce6eaad5243577d6ac1b46df06e3b",
+  "archive_bytes": 117555,
   "test_time_adaptation": false,
   "parent_commits": [
+    "sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed",
+    "sr-40/exp10-b60m-24L457m-flagship-auto@52daa286",
     "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
-    "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
-    "sr-26/exp07-dsir-burstclamp-sub10@eeb6c0e6",
+    "sr-19/exp07b-b60m-16l-rnpm-goldentile@78202d2c",
     "sr-53/static-macro-1620@2fb8b03a",
-    "sr-49/static-late-wide@328f4f27",
     "sr-54/static-meta-load@3670bc09"
   ],
-  "hypothesis": "[B][60m] Pure-static 457M Deep-24L MHGAU (24Lx1024Dx2560M, lr_mult=0.85, linear WSD 0.78, adamc=0 per 10:00 UTC directive, monotonic ascending windows 1024,2048,2048,4096,8192,-1, uncapped RowEq-AdamH 0.15 + Bilateral DualSurface + cached _get_head_t + zero-copy meta-device load) combining: (1) zero-hardcoding runtime Trajectory-DSIR probe over /data/train/extra/ admitting target-compatible subsets ['b4','b1','b3','a'] + dynamic Category-10 zero-weight loss mask on empty arguments:{}; (2) leak-free canon_repo_key RNPM streaming (100% Tier R0+R1 novel/rescued multilingual repos in Epoch 0 -> 100% primary /data/train in [0.78, 1.00] WSD cooldown); (3) SystemBodyMacro + GoldenPartTile (ctx_warmup=8192) + /mean_q PPS fix; and (4) OOS-gated Sphere-SWA (0.68) vs Spherical Power-EMA (0.35, gamma=1.94) + folded static 1/tau*.",
+  "hypothesis": "[B][60m] Pure-static 457M Deep-24L MHGAU (24Lx1024Dx2560M, lr_mult=0.85, linear WSD 0.78, adamc=0, monotonic ascending windows 1024,2048,2048,4096,8192,-1, uncapped RowEq-AdamH 0.15 + wd_emb=0.04 + head_dropout=0.03 + Bilateral DualSurface + zero-copy meta-device load, target_train_wall=3495s) combining: (1) zero-hardcoding runtime Trajectory-DSIR probe over /data/train/extra/ admitting target-compatible subsets [\"b4\",\"b1\",\"b3\",\"a\"] + dynamic Category-10 zero-weight loss mask on empty arguments:{}; (2) leak-free canon_repo_key RNPM streaming (100% Tier R0+R1 novel/rescued multilingual repos in Epoch 0 -> 100% primary /data/train in [0.78, 1.00] WSD cooldown); (3) SystemBodyMacro + GoldenPartTile (ctx_warmup=8192) + /mean_q PPS fix; and (4) post-extra cooldown-anchored OOS-gated Sphere-SWA (0.85) vs Spherical Power-EMA (0.785, gamma=2.50, every=4 \u2014 0% pre-cooldown extra contamination per nanotb/321 & nanotb/336 telemetry) + folded static 1/tau*.",
   "literature": [
     "Xie et al., 2023 \u2014 Data Selection for Language Models via Importance Resampling (DSIR), NeurIPS 2023 (arXiv:2302.03169)",
     "Muennighoff et al., 2023 \u2014 Scaling Data-Constrained Language Models, NeurIPS 2023 (arXiv:2305.16264)",
@@ -25,5 +25,5 @@
     "Zouhar et al., 2023 \u2014 Tokenization and the Noiseless Channel, ACL 2023 (arXiv:2306.16842); Schmidt et al., 2024 \u2014 SuperBPE",
     "Guo et al., 2017 \u2014 On Calibration of Modern Neural Networks, ICML 2017 (arXiv:1706.04599)"
   ],
-  "notes": "100% pure-static causal LM (budget.json={'test_time_adaptation': false}, target_train_wall=3440s, 0 copy/pointer/TTA scanner matches across filenames and source, 0 __pycache__, 0 /data/dev reads). Verified locally via 2-rank DDP 3-stage smoke (DSIR+RNPM mount+cooldown+SWA+Power-EMA+collective-safe save) and M.load parity_diff=0.0, stateless_diff=0.0, causal_diff=0.0."
+  "notes": "100% pure-static causal LM (budget.json={\"test_time_adaptation\": false}, target_train_wall=3495s, 0 copy/pointer/TTA scanner matches, 0 __pycache__, 0 /data/dev reads). Verified locally via 2-rank DDP 3-stage smoke (DSIR+RNPM mount+cooldown+post-extra SWA/Power-EMA+1/tau*) and M.load stateless_diff=0.0, causal_diff=0.0."
 }

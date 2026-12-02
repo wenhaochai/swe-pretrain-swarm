@@ -160,6 +160,7 @@ class ShardedSplitMuonH:
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
         head_row_eq: float = 0.0,
+        wd_emb: float = 0.04,
     ):
         self.model = model
         self.rank, self.world = rank, world
@@ -168,6 +169,7 @@ class ShardedSplitMuonH:
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
         self.head_row_eq = max(0.0, float(head_row_eq))
+        self.wd_emb = max(0.0, float(wd_emb))
         dev = model.embed.weight.device
         self.dev = dev
         self.act_dtype = (
@@ -367,7 +369,7 @@ class ShardedSplitMuonH:
 
         self.oned = fast_p + slow_p + base_1d
         self._adam_groups_spec = [
-            {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.01, "wd_base": 0.01},
+            {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.wd_emb, "wd_base": self.wd_emb},
             {"params": base_1d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0, "wd_base": 0.0},
             {"params": fast_p, "lr": 0.0, "lr_scale": 3.0, "weight_decay": 0.0, "wd_base": 0.0},
             {"params": slow_p, "lr": 0.0, "lr_scale": 0.25, "weight_decay": 0.0, "wd_base": 0.0},

@@ -190,21 +190,23 @@ def parse():
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
+    ap.add_argument("--wd_emb", type=float, default=0.04)
+    ap.add_argument("--head_dropout", type=float, default=0.03)
     ap.add_argument("--ctx_only_conj", type=int, default=1)
     ap.add_argument("--conj_end", type=float, default=0.92)
     ap.add_argument("--unbiased_mtp", type=int, default=1)
     ap.add_argument("--swa_enable", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.68)
+    ap.add_argument("--swa_start", type=float, default=0.85)
     ap.add_argument("--swa_every", type=int, default=8)
     ap.add_argument("--pema_enable", type=int, default=1)
-    ap.add_argument("--pema_start", type=float, default=0.35)
-    ap.add_argument("--pema_gamma", type=float, default=1.94)
-    ap.add_argument("--pema_every", type=int, default=10)
+    ap.add_argument("--pema_start", type=float, default=0.785)
+    ap.add_argument("--pema_gamma", type=float, default=2.50)
+    ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--head_temp_cal", type=int, default=1)
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--seen_eval_docs", type=int, default=16)
     ap.add_argument("--eval_milestones", type=str, default="2500,5000,7500")
-    ap.add_argument("--target_train_wall", type=float, default=3440.0)
+    ap.add_argument("--target_train_wall", type=float, default=3495.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -3368,6 +3370,7 @@ def _run_main():
             horizon_b2=bool(args.horizon_b2),
             mom_warm_steps=200,
             head_row_eq=float(args.head_row_eq),
+            wd_emb=float(args.wd_emb),
         )
         if args.compile and device.type == "cuda":
             opt.warmup_compiled_helpers()
@@ -3596,8 +3599,13 @@ def _run_main():
             if do_prof:
                 ev1.record()
 
+            h_ce = (
+                F.dropout(h, p=float(args.head_dropout), training=True)
+                if (args.head_dropout > 0.0 and lr_cur > 0.0 and t_frac_cur < 0.90)
+                else h
+            )
             loss_main = CK.FusedDenseBF16CE.apply(
-                h, opt.head_act, tgt, w_tot, a_mask,
+                h_ce, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
                 conj_tgt, beta_conj_cur, True,
             )
@@ -3950,7 +3958,7 @@ def _run_main():
                                 best_mode = "swa"
                                 best_alpha = float(a_try)
                     if args.pema_enable and opt.pema_count >= 1:
-                        pema_alphas = (1.0,) if smoke_small else (0.7, 1.0)
+                        pema_alphas = (1.0,) if smoke_small else (0.5, 0.75, 1.0)
                         for a_try in pema_alphas:
                             live_bak = opt.sync_pema_to_model(alpha=a_try, live_adam_backup=live_bak)
                             bpb_p, _ = eval_docs_tool_args_bpb(
@@ -4284,6 +4292,8 @@ def _run_main():
                         "use_in_surface": bool(args.use_in_surface),
                         "use_surf_head": bool(args.use_surf_head),
                         "head_row_eq": float(args.head_row_eq),
+                        "wd_emb": float(args.wd_emb),
+                        "head_dropout": float(args.head_dropout),
                         "ctx_only_conj": bool(args.ctx_only_conj),
                         "conj_end": float(args.conj_end),
                         "unbiased_mtp": bool(args.unbiased_mtp),
