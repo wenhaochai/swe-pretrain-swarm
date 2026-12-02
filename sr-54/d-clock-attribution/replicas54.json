@@ -1,0 +1,339 @@
+{
+ "scope": "single-process optimizer replica test; imposed clocks and shared synthetic gradients",
+ "seed": 54,
+ "torch": "2.10.0+cu128",
+ "train_sha256": "6187eace7666dcd684761f2a819f473b4ad81d50e69459fef635be54ccc2c8ca",
+ "parameters": 159,
+ "rows": [
+  {
+   "method": "local",
+   "delta_seconds": 0.0,
+   "updates": [
+    {
+     "step": 100,
+     "local_clocks": [
+      20.0,
+      20.0
+     ],
+     "used_factors": [
+      1.0,
+      1.0
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 101,
+     "local_clocks": [
+      160.0,
+      160.0
+     ],
+     "used_factors": [
+      0.6250315099571464,
+      0.6250315099571464
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 102,
+     "local_clocks": [
+      161.0,
+      161.0
+     ],
+     "used_factors": [
+      0.6211250630199143,
+      0.6211250630199143
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 103,
+     "local_clocks": [
+      162.0,
+      162.0
+     ],
+     "used_factors": [
+      0.617218616082682,
+      0.617218616082682
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    }
+   ]
+  },
+  {
+   "method": "local",
+   "delta_seconds": 0.001,
+   "updates": [
+    {
+     "step": 100,
+     "local_clocks": [
+      20.0,
+      20.001
+     ],
+     "used_factors": [
+      1.0,
+      1.0
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 101,
+     "local_clocks": [
+      160.0,
+      160.001
+     ],
+     "used_factors": [
+      0.6250315099571464,
+      0.6250276035102091
+     ],
+     "changed_tensors": 159,
+     "changed_elements": 182596,
+     "max_abs": 1.7881393432617188e-07,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 102,
+     "local_clocks": [
+      161.0,
+      161.001
+     ],
+     "used_factors": [
+      0.6211250630199143,
+      0.6211211565729771
+     ],
+     "changed_tensors": 159,
+     "changed_elements": 229337,
+     "max_abs": 2.384185791015625e-07,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 103,
+     "local_clocks": [
+      162.0,
+      162.001
+     ],
+     "used_factors": [
+      0.617218616082682,
+      0.617214709635745
+     ],
+     "changed_tensors": 159,
+     "changed_elements": 253448,
+     "max_abs": 3.5762786865234375e-07,
+     "different_clipped_gradients": 0
+    }
+   ]
+  },
+  {
+   "method": "local",
+   "delta_seconds": 1.0,
+   "updates": [
+    {
+     "step": 100,
+     "local_clocks": [
+      20.0,
+      21.0
+     ],
+     "used_factors": [
+      1.0,
+      1.0
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 101,
+     "local_clocks": [
+      160.0,
+      161.0
+     ],
+     "used_factors": [
+      0.6250315099571464,
+      0.6211250630199143
+     ],
+     "changed_tensors": 159,
+     "changed_elements": 313991,
+     "max_abs": 4.8704445362091064e-05,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 102,
+     "local_clocks": [
+      161.0,
+      162.0
+     ],
+     "used_factors": [
+      0.6211250630199143,
+      0.617218616082682
+     ],
+     "changed_tensors": 159,
+     "changed_elements": 314069,
+     "max_abs": 9.012222290039062e-05,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 103,
+     "local_clocks": [
+      162.0,
+      163.0
+     ],
+     "used_factors": [
+      0.617218616082682,
+      0.61331216914545
+     ],
+     "changed_tensors": 159,
+     "changed_elements": 314109,
+     "max_abs": 0.0001354515552520752,
+     "different_clipped_gradients": 0
+    }
+   ]
+  },
+  {
+   "method": "shared_time",
+   "delta_seconds": 1.0,
+   "updates": [
+    {
+     "step": 100,
+     "local_clocks": [
+      20.0,
+      21.0
+     ],
+     "used_factors": [
+      1.0,
+      1.0
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 101,
+     "local_clocks": [
+      160.0,
+      161.0
+     ],
+     "used_factors": [
+      0.6250315099571464,
+      0.6250315099571464
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 102,
+     "local_clocks": [
+      161.0,
+      162.0
+     ],
+     "used_factors": [
+      0.6211250630199143,
+      0.6211250630199143
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 103,
+     "local_clocks": [
+      162.0,
+      163.0
+     ],
+     "used_factors": [
+      0.617218616082682,
+      0.617218616082682
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    }
+   ]
+  },
+  {
+   "method": "step_only",
+   "delta_seconds": 1.0,
+   "updates": [
+    {
+     "step": 100,
+     "local_clocks": [
+      20.0,
+      21.0
+     ],
+     "used_factors": [
+      1.0,
+      1.0
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 101,
+     "local_clocks": [
+      160.0,
+      161.0
+     ],
+     "used_factors": [
+      1.0,
+      1.0
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 102,
+     "local_clocks": [
+      161.0,
+      162.0
+     ],
+     "used_factors": [
+      1.0,
+      1.0
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    },
+    {
+     "step": 103,
+     "local_clocks": [
+      162.0,
+      163.0
+     ],
+     "used_factors": [
+      1.0,
+      1.0
+     ],
+     "changed_tensors": 0,
+     "changed_elements": 0,
+     "max_abs": 0.0,
+     "different_clipped_gradients": 0
+    }
+   ]
+  }
+ ]
+}
