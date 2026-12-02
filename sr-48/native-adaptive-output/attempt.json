@@ -1,6 +1,6 @@
 {
-  "status": "eligible-awaiting-slot",
-  "job": null,
+  "status": "queued",
+  "job": 2,
   "budget_seconds": 9000,
   "reached": null,
   "dev_bpb_tool_args": null,
