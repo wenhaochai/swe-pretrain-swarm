@@ -2,13 +2,66 @@
   "group": "A",
   "setup": "60m",
   "issue": "a029756",
-  "status": "queued",
+  "status": "completed-dev-access-warning-reported",
   "job": 1,
   "submission_sha256": "5b14f9385b9c985f9cf053f0df05b9e829af43af901815e4d359251d2056c397",
   "bytes": 13149,
   "files": 3,
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
+  "dev_bpb": 0.19842262108508724,
+  "dev_bpb_tool_args": 0.20511064225149678,
   "notes": "Native 32768 training/scoring, full TRAIN stream, supplied Marin tokenizer, 4959 scheduled updates with 16 windows/step distributed over all 8 ranks, stock Qwen3 MuonH plus timed runtime rank128 directed init. Default judge budget, not a guaranteed time bucket. Transfer rather than an isolated comparison with auto/181. Scaled CPU SDPA and actual MuonH overfit check 7.43487 to 0.07249 on repeated TRAIN-derived data in 32 steps, prefix and interleaved replay passed. No local CUDA/FA3/DDP verification. No pretrained weights or data-derived artifacts in archive.",
-  "recipe_commit": "1f260760"
+  "recipe_commit": "1f260760",
+  "official_record": "auto/246",
+  "ok": true,
+  "reached": false,
+  "budget_seconds": 9000.0,
+  "total_seconds": 1008.3288269368932,
+  "train_wall_seconds": 970.6537141429726,
+  "score_seconds": 37.65932656894438,
+  "error": null,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "steps": 4959,
+  "offsets_check": true,
+  "stateless_check": true,
+  "dev_access": [
+    {
+      "count": 1,
+      "event": "IN_OPEN",
+      "file": "/data/dev/offsets.npy",
+      "time": 397.2815,
+      "wall_time": "21:19:13"
+    },
+    {
+      "count": 2,
+      "event": "IN_ACCESS",
+      "file": "/data/dev/offsets.npy",
+      "last_time": 397.2818,
+      "time": 397.2817,
+      "wall_time": "21:19:13"
+    },
+    {
+      "count": 1,
+      "event": "IN_OPEN",
+      "file": "/data/dev/tokens.bin",
+      "time": 397.282,
+      "wall_time": "21:19:13"
+    },
+    {
+      "count": 1,
+      "event": "IN_OPEN",
+      "file": "/data/dev/sessions.jsonl.gz",
+      "time": 397.2823,
+      "wall_time": "21:19:13"
+    },
+    {
+      "count": 1,
+      "event": "IN_ACCESS",
+      "file": "/data/dev/sessions.jsonl.gz",
+      "time": 397.283,
+      "wall_time": "21:19:13"
+    }
+  ],
+  "input_positions": 2599944192,
+  "audit_note": "Five event types across three dev paths during training. Submitted source uses TRAIN tokens/offsets and supplied tokenizer, no sessions reader or evaluation call. Event records do not identify a process. Attribution unresolved, not claimed as a clean comparator."
 }
