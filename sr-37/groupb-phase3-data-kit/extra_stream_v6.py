@@ -1938,6 +1938,7 @@ class ExtraShardStreamer:
         sub10_match: bool = False,
         holdout_repos: Optional[Sequence[str]] = None,
         train_res1_repos: Optional[Sequence[str]] = None,
+        primary_sessions_gz: Optional[str] = None,
         enc_threads: int = 0,
         seed: int = 0,
     ):
@@ -1961,15 +1962,23 @@ class ExtraShardStreamer:
         eff_enc_threads = int(enc_threads) if int(enc_threads) > 0 else (1 if n_cpus <= 12 else max(2, min(4, n_cpus // 24)))
 
         hold_list = sorted({canon_repo_key(r) for r in (holdout_repos or []) if r})
-        res1_list = sorted({canon_repo_key(r) for r in (train_res1_repos or []) if r})
-        oh_sys_block = str(target_sig.get("sys_block", ""))
+        res1_list_init = sorted({canon_repo_key(r) for r in (train_res1_repos or []) if r})
 
         def _bg_discover_and_spawn():
             try:
                 t_d0 = time.perf_counter()
+                eff_sig = dict(target_sig) if target_sig else {}
+                res1_list = list(res1_list_init)
+                if primary_sessions_gz and os.path.isfile(primary_sessions_gz) and (not res1_list or not eff_sig):
+                    gz_sig, gz_res1 = extract_primary_signature_from_gz(primary_sessions_gz, max_docs=120)
+                    if gz_sig:
+                        eff_sig = gz_sig
+                    if not res1_list and gz_res1:
+                        res1_list = sorted({canon_repo_key(r) for r in gz_res1 if r})
+                oh_sys_block = str(eff_sig.get("sys_block", ""))
                 specs = discover_extra_subsets(
                     extra_root=extra_root,
-                    target_sig=target_sig,
+                    target_sig=eff_sig,
                     explicit_subsets=explicit_subsets,
                     train_res1_repos=res1_list,
                     base_py_stride=base_py_stride,
@@ -2503,11 +2512,223 @@ def extra_mix_prob_at(
     return p * 0.5 * (1.0 + math.cos(math.pi * u))
 
 
+# --------------------------------------------------------------------- primary R1Safe-Quality worker (CPU-only)
+def compute_r1safe_probs(
+    lengths: np.ndarray,
+    res_arr: np.ndarray,
+    repo_ids: np.ndarray,
+    is_prim: np.ndarray,
+    tier_a_frac: float = 0.75,
+    repo_alpha: float = 0.50,
+    r1_res0_rel: float = 0.65,
+    r2_res0_rel: float = 0.16,
+    dup_rel: float = 0.22,
+    len_exp: float = 0.25,
+) -> Tuple[np.ndarray, np.ndarray, dict]:
+    """Compute exact zero-`/mean_q` R1Safe-Quality session sampling distributions `(p_body, p_cool)`.
+
+    - Tier-R1 (repos with 0 resolved sessions): keep at `r1_res0_rel` (0.65) to preserve repo diversity.
+    - Tier-R2 (repos with >=1 resolved session): `res=1` -> 1.0, `res=0` -> `r2_res0_rel` (0.16).
+    - Duplicate `instance_id`: multiplied by `dup_rel` (0.22).
+    - Repo balancing: `repo_w[r] = repo_toks[r] ** (-repo_alpha)` WITHOUT dividing by per-repo `mean_q`
+      (fixes the `/mean_q` sampler inversion bug that inflated Tier-R1 `res=0` above `res=1`).
+    - `p_body`: bisected inclusion probabilities `p_inc` (`sum(p_inc * L) / sum(L) == tier_a_frac`),
+      combined with gentle length tempering `L ** len_exp` (1-win-per-session bias against giant failed loops).
+    - `p_cool`: clean `resolved=1` repo-balanced cooldown distribution (matches Eval's `resolved=1` target).
+    """
+    N = len(lengths)
+    L = np.maximum(1.0, lengths.astype(np.float64))
+    res = (res_arr > 0)
+    prim = (is_prim > 0)
+    rids = repo_ids.astype(np.int64)
+    n_repos = int(rids.max()) + 1 if N > 0 else 1
+
+    repo_toks = np.bincount(rids, weights=L, minlength=n_repos).astype(np.float64)
+    repo_toks = np.maximum(repo_toks, 1.0)
+    repo_w = np.power(repo_toks, -float(repo_alpha))
+    repo_w /= max(1e-12, float(np.median(repo_w[repo_toks > 1.0])) if np.any(repo_toks > 1.0) else 1.0)
+
+    repo_has_res1 = np.bincount(rids, weights=res.astype(np.float64), minlength=n_repos) > 0.0
+    is_r1_res0 = (~res) & (~repo_has_res1[rids])
+    is_r2_res0 = (~res) & repo_has_res1[rids]
+
+    q_raw = np.ones(N, dtype=np.float64)
+    q_raw[is_r1_res0] *= max(float(r2_res0_rel), float(r1_res0_rel))
+    q_raw[is_r2_res0] *= float(r2_res0_rel)
+    q_raw[~prim] *= float(dup_rel)
+
+    # Zero `/mean_q` inversion: direct `repo_w[r] * q_raw`
+    score = repo_w[rids] * q_raw
+    tot_L = float(L.sum())
+    target_L = float(tier_a_frac) * tot_L
+    lo, hi = 0.0, 1.0
+    while float((np.minimum(1.0, hi * score) * L).sum()) < target_L and hi < 1e12:
+        hi *= 2.0
+    for _ in range(48):
+        mid = 0.5 * (lo + hi)
+        if float((np.minimum(1.0, mid * score) * L).sum()) < target_L:
+            lo = mid
+        else:
+            hi = mid
+    p_inc = np.minimum(1.0, 0.5 * (lo + hi) * score)
+
+    # Session draw weights for 1-win-per-session sampling (`len_exp=0.25` prevents 200K loops dominating)
+    w_body = p_inc * np.power(L, float(len_exp))
+    s_body = float(w_body.sum())
+    p_body = (w_body / s_body) if s_body > 0.0 else np.full(N, 1.0 / max(1, N), dtype=np.float64)
+
+    # Clean `res=1` repo-balanced cooldown distribution (fallback to p_body if no res=1 present)
+    q_cool = np.where(res, 1.0, 0.0) * np.where(prim, 1.0, float(dup_rel))
+    w_cool = repo_w[rids] * q_cool * np.power(L, float(len_exp))
+    s_cool = float(w_cool.sum())
+    p_cool = (w_cool / s_cool) if s_cool > 0.0 else p_body.copy()
+
+    stats = {
+        "n_sessions": int(N),
+        "n_res1": int(res.sum()),
+        "n_r1_res0": int(is_r1_res0.sum()),
+        "n_r2_res0": int(is_r2_res0.sum()),
+        "n_repos": int(n_repos),
+        "mean_p_res1": float(p_inc[res].mean()) if np.any(res) else 0.0,
+        "mean_p_r1_res0": float(p_inc[is_r1_res0].mean()) if np.any(is_r1_res0) else 0.0,
+        "mean_p_r2_res0": float(p_inc[is_r2_res0].mean()) if np.any(is_r2_res0) else 0.0,
+        "kept_res1_tok_share": float((p_inc[res] * L[res]).sum() / max(1.0, (p_inc * L).sum())),
+    }
+    return p_body.astype(np.float64), p_cool.astype(np.float64), stats
+
+
+def _primary_meta_worker_main(cfg: dict) -> None:
+    """Zero-torch background worker scanning `/data/train/sessions.jsonl.gz` to build `primary_meta.npz`."""
+    try:
+        os.nice(12)
+    except Exception:
+        pass
+    sessions_gz = str(cfg["sessions_gz"])
+    offsets_npy = str(cfg["offsets_npy"])
+    out_npz = str(cfg["out_npz"])
+    stop_flag = str(cfg.get("stop_flag", ""))
+    parent_pid = int(cfg.get("parent_pid", 0))
+    if not (os.path.isfile(sessions_gz) and os.path.isfile(offsets_npy)):
+        return
+    offs = np.load(offsets_npy)
+    if offs.ndim != 2 or offs.shape[1] != 2 or len(offs) == 0:
+        return
+    n_exp = int(offs.shape[0])
+    lengths = np.maximum(1, (offs[:, 1] - offs[:, 0]).astype(np.int64))
+
+    res_arr = np.zeros(n_exp, dtype=np.uint8)
+    repo_ids = np.zeros(n_exp, dtype=np.int32)
+    iid_ids = np.full(n_exp, -1, dtype=np.int32)
+    repo_map: Dict[bytes, int] = {}
+    iid_map: Dict[bytes, int] = {}
+
+    re_res = re.compile(rb'"resolved"\s*:\s*(1|0|true|false|null)\b')
+    re_repo = re.compile(rb'"repo(?:_key)?"\s*:\s*"([^"]+)"')
+    re_iid = re.compile(rb'"instance_id"\s*:\s*"([^"]+)"')
+
+    cmd = ["pigz", "-dc", sessions_gz] if shutil.which("pigz") else ["gzip", "-dc", sessions_gz]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1 << 22)
+    n_seen = 0
+    try:
+        assert proc.stdout is not None
+        for i, ln in enumerate(proc.stdout):
+            if (i & 1023) == 0:
+                if stop_flag and os.path.exists(stop_flag):
+                    proc.terminate()
+                    return
+                if parent_pid > 0:
+                    try:
+                        os.kill(parent_pid, 0)
+                    except OSError:
+                        proc.terminate()
+                        return
+            if i >= n_exp:
+                n_seen = i + 1
+                break
+            p_txt = ln.find(b'"text"')
+            head = ln[: min(p_txt if p_txt >= 0 else 1024, 1024)]
+            tail = ln[-1024:]
+            mr = re_res.search(head) or re_res.search(tail)
+            if mr and mr.group(1) in (b"1", b"true"):
+                res_arr[i] = 1
+            mp_r = re_repo.search(head) or re_repo.search(tail)
+            rk = mp_r.group(1).lower() if mp_r else b"__unknown__"
+            rid = repo_map.get(rk)
+            if rid is None:
+                rid = len(repo_map)
+                repo_map[rk] = rid
+            repo_ids[i] = rid
+            mi = re_iid.search(head) or re_iid.search(tail)
+            if mi:
+                ik = mi.group(1)
+                iid = iid_map.get(ik)
+                if iid is None:
+                    iid = len(iid_map)
+                    iid_map[ik] = iid
+                iid_ids[i] = iid
+            n_seen = i + 1
+    finally:
+        try:
+            proc.stdout.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+    if n_seen != n_exp:
+        return
+    # Prefer the first resolved=1 session as the primary copy for any duplicate instance_id
+    is_prim = np.ones(n_exp, dtype=np.uint8)
+    best_for_iid: Dict[int, int] = {}
+    for i in range(n_exp):
+        iid = int(iid_ids[i])
+        if iid < 0:
+            continue
+        prev = best_for_iid.get(iid)
+        if prev is None:
+            best_for_iid[iid] = i
+        elif res_arr[i] == 1 and res_arr[prev] == 0:
+            is_prim[prev] = 0
+            best_for_iid[iid] = i
+        else:
+            is_prim[i] = 0
+    p_body, p_cool, stats = compute_r1safe_probs(
+        lengths=lengths,
+        res_arr=res_arr,
+        repo_ids=repo_ids,
+        is_prim=is_prim,
+        tier_a_frac=float(cfg.get("tier_a_frac", 0.75)),
+        repo_alpha=float(cfg.get("repo_alpha", 0.50)),
+        r1_res0_rel=float(cfg.get("r1_res0_rel", 0.65)),
+        r2_res0_rel=float(cfg.get("r2_res0_rel", 0.16)),
+        dup_rel=float(cfg.get("dup_rel", 0.22)),
+        len_exp=float(cfg.get("len_exp", 0.25)),
+    )
+    tmp_npz = out_npz + ".tmp.npz"
+    np.savez(
+        tmp_npz,
+        p_body=p_body,
+        p_cool=p_cool,
+        res_arr=res_arr,
+        stats_json=np.frombuffer(json.dumps(stats).encode("utf-8"), dtype=np.uint8),
+    )
+    os.replace(tmp_npz, out_npz)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--worker":
         try:
             with open(sys.argv[2], "r", encoding="utf-8") as _f:
                 _cfg = json.load(_f)
             _extra_worker_main(_cfg)
+        except Exception:
+            traceback.print_exc()
+    elif len(sys.argv) == 3 and sys.argv[1] == "--primary-meta-worker":
+        try:
+            with open(sys.argv[2], "r", encoding="utf-8") as _f:
+                _cfg = json.load(_f)
+            _primary_meta_worker_main(_cfg)
         except Exception:
             traceback.print_exc()

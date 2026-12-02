@@ -1,19 +1,41 @@
 # Group B Phase-3 Portable Data Kit & Controlled 3-Seed Ablation Findings (`sr-37`)
 
-**Scope**: Trunk-agnostic, zero-hardcoding (`README.md §1.2` compliant), Pure-Static (`budget.json = {"test_time_adaptation": false}`) data-only improvements validated on **1-pass `Inkling 2 Mini`** (`loop_num_passes=1`, 5:1 window:full, K/V short conv, rel-lag bias, Block AttnRes, `indep_head=1`, `sublayer_scale=0`) and ready to drop onto frozen `/opt/start/inkling_ref/` (`MarinTok 128,256`, `/data/train/tokens.bin` + `/data/train/extra/`).
+**Scope**: Trunk-agnostic, zero-hardcoding (`README.md §1.2` compliant), Pure-Static (`budget.json = {"test_time_adaptation": false}`) data-only improvements validated on **1-pass `Inkling 2 Mini`** (`loop_num_passes=1`, 5:1 window:full, K/V short conv, rel-lag bias, Block AttnRes, `indep_head=1`, `sublayer_scale=0`) and ready to drop onto frozen `/opt/start/inkling_ref/` (`MarinTok 128,256`, `/data/train/tokens.bin` + `/data/train/offsets.npy` + `/data/train/extra/`).
 
 **Zero `/data/dev` access**: All offline experiments train and evaluate strictly on `/data/train` with **disjoint unseen-repo holdout splits** (`unseen_args`, `unseen_synth`, `unseen_copy`, `unseen_all`, and `mem_gap = unseen_args - seen_args`).
 
 ---
 
-## 1. Headline Verified Findings (60 Controlled 1-Pass Inkling Runs Across 3 Seeds `[101, 202, 303]`)
+## 1. Headline Verified Findings (96 Controlled 1-Pass Inkling Runs Across 3 Seeds `[101, 202, 303]`)
 
-### A. `Gold-7` (`allow_split_tool=False`) Beats `All-13 v5` (`allow_split_tool=True`) **6/6 Seeds** Across Two Independent Rounds
+### A. Exact CRN-Paired `w67_share` Inverted-U Curve (`14% -> 76%`) & Context->Args Curriculum (Rounds 4, 4b, 5 — 36 CRN-Paired `T=512` Runs)
+
+Every arm below shares the exact same `T=512` (`B=1`, 180 steps), `Gold-7` (`pe=0.50 -> 0.0` over `0.70..0.85`), `best-of-3` body / `k=1` uniform cooldown (`>= 0.70`), and identical per-seed RNG stream (`seed + 30000`, 3 seeds `[101, 202, 303]`), differing **only** in the loss-weighting / sampling mechanism under test:
+
+| Arm | `w67_share` | Unseen `args_bpb` | `Δ vs U0` (wins) | `Δ vs U4 (unweighted)` | `synth` (`Δ vs U0`) | `copy` (`Δ vs U0`) | `all_bpb` | `mem_gap` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `U4_uniform_loss` (stock unweighted CE) | `14.3%` | `3.26619` | `+0.18024` (`0/3`) | `0.00000` | `3.2541 (+0.3734)` | `3.2725 (+0.0788)` | `3.1421` | `+0.69` |
+| `U3_obs_ctrl` (`w0=w2=0.85`) | `19.5%` | `3.18006` | `+0.09411` (`0/3`) | `-0.08613` | `3.0581 (+0.1773)` | `3.2442 (+0.0505)` | `3.1333` | `+0.82` |
+| `U0_crn_base` (`0.35,...,1.35,1.00`) | `33.4%` | `3.08595` | `0.00000` | `-0.18024` | `2.8808 (+0.0000)` | `3.1937 (+0.0000)` | `3.1633` | `+0.982` |
+| `U5_copy_best3` (`U0` + rank by `cat=7`) | `33.1%` | `3.07895` | `-0.00700` (`2/3`) | `-0.18724` | `2.8904 (+0.0096)` | `3.1780 (-0.0157, 3/3)` | `3.1613` | `+0.967` |
+| **`V1_ctx2args_curr`** (**#1 OVERALL**) | **`47.8%`** (`33->58%`) | **`3.05817`** | **`-0.02777` (`3/3`)** | **`-0.20802` (`3/3`)** | **`2.8105 (-0.0702, 3/3)`** | **`3.1882 (-0.0055, 2/3)`** | `3.2251` | `+1.040` |
+| **`V2_sweet_w48`** (**#1 STATIC DEFAULT**) | **`51.5%`** | **`3.05956`** | **`-0.02639` (`3/3`)** | **`-0.20663` (`3/3`)** | **`2.8115 (-0.0692, 3/3)`** | **`3.1898 (-0.0039, 3/3)`** | `3.2216` | `+1.052` |
+| `U8_sweet_w50` (`0.20,0.20,0.35,0.45x3,2.25x2`) | `58.5%` | `3.06033` | `-0.02562` (`3/3`) | `-0.20586` (`3/3`) | `2.7890 (-0.0918, 3/3)` | `3.2028 (+0.0091, 1/3)` | `3.2636` | `+1.073` |
+| `U9_sweet_w50_cpy3` (`U8` + `copy_best3`) | `58.4%` | `3.06339` | `-0.02256` (`3/3`) | `-0.20280` (`3/3`) | `2.8058 (-0.0750, 3/3)` | `3.1987 (+0.0050, 1/3)` | `3.2656` | `+1.071` |
+| `U7_bridge_w3` (old `0.05,0.05,0.25,0.5x3,3.0x2`) | `75.5%` | `3.08090` | `-0.00504` (`1/3`) | `-0.18529` | `2.7700 (-0.1107, 3/3)` | `3.2442 (+0.0505, 0/3)` | `3.4681` | `+1.107` |
+
+**Key Mechanisms Proved**:
+1. **Runtime `TokenStreamTagger` + weighted `ChunkedCE(w)` is a massive `-0.207 BPB` (`3/3`) lever over stock unweighted `inkling_2_mini` CE (`U4`)**.
+2. **Classic Inverted-U Peak at `w67_share ≈ 48%–52%`**: Pushing `w67_share` too high (`U7`, `75.5%`, old `DEFAULT_CAT_WEIGHTS`) starves observation/context representations and **destroys in-context `copy_bpb` (`+0.0505`, `0/3` wins)** and `all_bpb` (`+0.3048`).
+3. **`V2_sweet_w48 = (0.25, 0.25, 0.35, 0.40, 0.40, 0.40, 1.85, 1.85)` is the optimal static default**: hits **`w67_share = 50.70%`** on real `/data/train/tokens.bin` at `T=32,768`, beats `U0` by **`-0.02639` (`3/3`)**, beats stock uniform CE `U4` by **`-0.20663` (`3/3`)**, improves **BOTH `synth_bpb` (`-0.0692`, `3/3`) AND `copy_bpb` (`-0.0039`, `3/3`) simultaneously**, and has `cat6 == cat7 == 1.85` (skipping the 24-bit bigram copy split makes CPU batch prep **3.3x faster**: `25 ms/batch` at `T=32,768`!).
+4. **`V1_ctx2args_curr` (Context->Args Two-Phase Curriculum)** (`BASE_CAT_W` for `t_frac < 0.40` so induction/copy heads form cleanly, then `SWEET_W50` for `t_frac >= 0.40`) is **#1 overall (`-0.02777` vs `U0` `3/3`, `-0.20802` vs `U4` `3/3`)** with the lowest `mem_gap` (`+1.040`) among top arms. Exposed as an optional 1-line switch in `InklingRefDataBridge` (`early_cat_weights=EARLY_CTX_CAT_WEIGHTS, cat_weights=LATE_ARGS_CAT_WEIGHTS, early_cat_end_frac=0.40`).
+
+### B. `Gold-7` (`allow_single_tool=False, allow_split_tool=False`) Beats `All-13 v5` **6/6 Seeds** Across Two Independent Rounds
 - **Round-2** (`R3` vs `R0`, `T=256`): **`-0.02418` BPB (`3/3` wins)**; splitting/rewriting single-action tools (`c1/c2/c6/c7`) hurts unseen-repo `tool_args` BPB even with causal key-order synthesis.
 - **Round-3** (`S0_gold7_ctrl` vs `S5_all13_v5_ctrl`, `T=256`): **`-0.02999` BPB (`3/3` wins: `-0.0257, -0.0379, -0.0263`)**, driven almost entirely by **`copy_bpb`: `3.24014` vs `3.29154` (`-0.05140`!)**.
-- **Action**: Default `allow_split_tool=False` in `extra_stream_v6.py`, `inkling_ref_data_bridge.py`, and `exp11u` v6 (`job=6`).
+- **Action**: Default `allow_single_tool=False, allow_split_tool=False` in `InklingRefDataBridge`, auto-discovering exact **Gold-7**: `['a', 'b1', 'b3', 'b4', 'c11', 'c12', 'c8']`.
 
-### B. Continuous Threshold-Free `Best-of-K` (`ArgDense`) Window Selection + Uniform Cooldown Beats BOTH Uniform Sampling AND Iso-Gradient `w6/w7` Loss Upweighting
+### C. Continuous Threshold-Free `Best-of-K` (`ArgDense`) Window Selection + Uniform Cooldown Beats BOTH Uniform Sampling AND Iso-Gradient `w6/w7` Loss Upweighting
 
 #### Part 1: `T=256` (`B=2`, `512` tok/step, 180 steps, 3 seeds `[101, 202, 303]`)
 | Arm | `args_bpb` | `std` | `all_bpb` | `synth` | `copy` | `arg%` | `w67%` | `mem_gap` |
@@ -26,8 +48,8 @@
 | **`S4_gold7_best3_body_cool`** (`k=3` body, `k=1` cool `>=0.70`) | **`2.88386`** | **`0.0295`** | `2.95772` | **`2.47249`** | **`3.20388`** | `14.7%` | `34.1%` | `+1.0510` |
 | `S6_all13_v5_best3_extra` | `2.97469` | `0.0190` | `2.93274` | `2.58543` | `3.27751` | `11.5%` | `28.1%` | `+1.0487` |
 
-- **`S4` vs `S0_ctrl`**: **`-0.12189` `args_bpb` (`3/3` wins: `-0.1539, -0.0408, -0.1709`)**, `copy_bpb` **`-0.03626` (`3/3` wins)**, `3.0x` lower seed std (`0.0295` vs `0.0872`).
-- **`S4` vs `S1_iso_w67`**: **`-0.05239` `args_bpb`** despite **lower `w67%` gradient share (`34.1%` vs `42.9%`)**, **`-0.03127` better `copy_bpb` (`3/3` wins)**, and **`-0.03881` better `all_bpb` (`3/3` wins)**! Uniform cooldown (`frac >= 0.70`) completely eliminates Round-2 unbounded `ArgDense`'s `+1.356` `mem_gap` spike (`+1.0510`, lower than `S1`'s `+1.0531`).
+- **`S4` vs `S0_ctrl`**: **`-0.12189` `args_bpb` (`3/3` wins)**, `copy_bpb` **`-0.03626` (`3/3` wins)**, `3.0x` lower seed std (`0.0295` vs `0.0872`).
+- **`S4` vs `S1_iso_w67`**: **`-0.05239` `args_bpb`** despite **lower `w67%` gradient share (`34.1%` vs `42.9%`)**, **`-0.03127` better `copy_bpb` (`3/3` wins)**, and **`-0.03881` better `all_bpb` (`3/3` wins)**!
 
 #### Part 2: Longer-Window `T=512` Translation (`B=1`, `512` tok/step, 180 steps, 3 seeds `[101, 202, 303]`)
 | Arm | `args_bpb` | `std` | `all_bpb` | `synth` | `copy` | `arg%` | `w67%` | `mem_gap` |
@@ -38,43 +60,49 @@
 | **`T3_T512_gold7_best3_body_cool`** (`k=3` body, `k=1` cool) | **`3.07511`** | **`0.0043`** | `3.16546` | `2.84360` | `3.19670` | `15.2%` | `34.9%` | `+0.9865` |
 | `T4_T512_gold7_best2_body_cool` (`k=2` body, `k=1` cool) | `3.09393` | `0.0400` | `3.16850` | `2.85951` | `3.21705` | `11.1%` | `27.2%` | `+0.9508` |
 
-- **Mechanism Proof**: Loss upweighting (`T1_iso_w67`) degrades `all_bpb` by `+0.06618` and widens `mem_gap` by `+0.0566`, whereas **`best-of-3` window selection** improves **BOTH `args_bpb` AND `all_bpb`**:
-  - **`T3_best3_body_cool`** is `#1` overall (`3.07511`, `std=0.0043` — **21.7x tighter variance** than `T0`), beating `T0` by **`-0.10394` `args` / `-0.02929` `all` / `-0.06218` `copy`**, beating `T1_iso_w67` by **`-0.00730` `args` / `-0.09547` `all`**, and beating `T2` **`3/3` seeds** (`-0.02733`).
-  - **`T2_best3_ex`** (extra-only `k=3`, leaving primary untouched) achieves the **best `copy_bpb` (`3.17071`, `-0.08816` vs `T0`, `3/3` wins)**, **best `all_bpb` (`3.15581`, `-0.03894`)**, and **lowest `mem_gap` (`+0.8512`, `-0.0372` less memorization than `T0`)**!
-
-### C. Falsified Hypotheses (Do Not Spend GPU Slots)
-1. **Post-submit review-loop truncation** (Round-1, 3 seeds): **hurt `+0.01630` (`0/3` wins)**; keeping review loops intact preserves `8.77%` vs `7.35%` `tool_args` density (`c81112_keep_rev` > `c81112_strip_rev`).
-2. **`NoThink` extra inclusion** (Round-2, 3 seeds): **hurt (`0/3` wins)**.
-3. **Unbounded `ArgDense` without uniform cooldown** (Round-2 `R4`): caused `mem_gap = +1.356`; fixed cleanly by reverting to `k=1` uniform cooldown at `frac >= 0.70`.
+### D. Cleanly Falsified Hypotheses (`0/3` Wins — Do Not Spend GPU Slots)
+1. **Post-submit review-loop truncation** (Round-1, 3 seeds): **hurt `+0.01630` (`0/3`)**.
+2. **`NoThink` extra inclusion** (Round-2, 3 seeds): **hurt (`0/3`)**.
+3. **Unbounded `ArgDense` without uniform cooldown** (Round-2 `R4`): caused `mem_gap = +1.356` (fixed by `k=1` uniform cooldown at `frac >= 0.70`).
+4. **Copy-tilted `w7 > w6` (`U1_copy_tilt`, `w6=0.90, w7=1.55`)** (Round-4 CRN): **`+0.04007` (`0/3`)**, `synth = +0.1071 (0/3)`.
+5. **Window-scoped bigram antecedent source boost (`U2_src_cat8`, `w_src=1.00`)** (Round-4 CRN): **`+0.01177` (`0/3`)** — extra source gradient steals from `tool_args`.
+6. **Heavy observation control (`U3_obs_ctrl`, `w0=w2=0.85`)** (Round-4 CRN): **`+0.09411` (`0/3`)**.
+7. **2-Tier early `c8/c11/c12` turn-off (`U6_2tier_ab4`, `0.55->0.70`)** (Round-4 CRN): **`+0.02857` (`0/3`)**, `copy = +0.0436 (0/3)` — dropping `c8/c11/c12` early shrinks repo breadth and hurts copy!
+8. **Over-weighted `w67 >= 75%` (`U7_bridge_w3`, old `DEFAULT_CAT_WEIGHTS`)** (Round-4 CRN): **`copy = +0.0505 (0/3)`**, `all = +0.3048`, loses to `V2_sweet_w48` by `+0.02134`.
 
 ---
 
-## 2. Real-Scale `16K` / `32K` Window Density Verification (`/data/train` & `/data/train/extra/`)
+## 2. Real-Scale `/data/train` Verification (`MarinTok 128,256`, `T=32,768`, 48,035 Sessions)
 
-Measured directly on `/data/train/tokens.bin` (`uint32` `MarinTok 128,256`) and raw `/data/train/extra/` sessions at true production window lengths:
-- `94.7%` of `PRIMARY` `tool_args` bytes come from calls `>= 120B` (multi-line edits/scripts).
-- Even at full `T=32,768` on `/data/train/tokens.bin` (`64 x 32K` windows via `TokenStreamTagger`): `mean=11.48%, min=1.26%, p10=5.60%, p50=10.86%, p90=17.26%, max=29.90%` (`24x` min-to-max spread).
-- Continuous `best-of-2` / `best-of-3` lifts `tool_args` token yield with zero hardcoding or thresholds:
-  - `PRIMARY`: `16K` `11.32% -> 16.33% (+44.2%) / 18.96% (+67.5%)`; `32K` `11.24% -> 14.88% (+32.4%) / 17.06% (+51.7%)`.
-  - `a`: `16K` `+50.9% / +82.6%`; `32K` `+37.5% / +61.7%`.
-  - `b4`: `16K` `14.09% -> 19.37% (+37.4%) / 22.43% (+59.1%)`; `32K` `14.58% -> 18.81% (+29.1%) / 20.86% (+43.1%)`.
-  - `c8`: `16K` `11.01% -> 16.00% (+45.4%) / 18.94% (+72.1%)`; `32K` `11.28% -> 15.33% (+35.9%) / 17.56% (+55.6%)`.
+1. **Real `T=32,768` `w67_share` & Throughput on `/data/train/tokens.bin`**:
+   - `U0_base` (`split=True`): `arg%=16.88%`, `w67_share=38.02%`, `12x32K = 1.003 s` (`83.6 ms/batch`).
+   - **`V2_sweet_w48` (NEW DEFAULT, `split=False`)**: `init=4.59 s`, `arg%=16.88%`, **`w67_share=50.70%`**, `12x32K = 0.302 s` (**`25.2 ms/batch` — 3.3x faster CPU prefetch!**).
+   - `U8_sweet_w50` (`split=False`): `arg%=16.88%`, `w67_share=54.48%`, `12x32K = 0.406 s`.
+2. **Real 48,035-Session `/data/train/sessions.jsonl.gz` E2E `--primary-meta-worker` (`R1Safe-Quality`) Verification**:
+   - `n_sessions = 48,035`, `n_repos = 3,447`, `n_res1 = 22,057`, `n_r1_res0 = 8,672`, `n_r2_res0 = 17,306`.
+   - `mean_p_res1 = 0.9298`, `mean_p_r1_res0 = 0.9475` (rare Tier-R1 repos preserved!), `mean_p_r2_res0 = 0.5107` (redundant Tier-R2 failures down-weighted ~2x!), `kept_res1_tok_share = 47.15%`, `p_cool` = `100.0%` repo-balanced `resolved=1`, `sum(p_body) == sum(p_cool) == 1.000000000`.
+   - Duplicate `instance_id` selection prefers `resolved=1` over `resolved=0` for `is_prim=1`.
+3. **Real `16K` / `32K` Window Density Lift (`best-of-2` / `best-of-3`)**:
+   - `PRIMARY`: `16K` `11.32% -> 16.33% (+44.2%) / 18.96% (+67.5%)`; `32K` `11.24% -> 14.88% (+32.4%) / 17.06% (+51.7%)`.
+   - `a`: `32K` `+37.5% / +61.7%`; `b4`: `32K` `14.58% -> 18.81% / 20.86%`; `c8`: `32K` `11.28% -> 15.33% / 17.56%`.
 
 ---
 
 ## 3. Ready-to-Drop Phase-3 Toolkit for Frozen `/opt/start/inkling_ref/`
 
-All three standalone modules are unit-tested end-to-end on real `/data/tokenizer/tokenizer.json` (`MarinTok 128,256`), `/data/train/tokens.bin` (`uint32`), and `/data/train/extra/`:
+All three standalone modules are unit-tested end-to-end on real `/data/tokenizer/tokenizer.json`, `/data/train/tokens.bin`, `/data/train/offsets.npy`, `/data/train/sessions.jsonl.gz`, and `/data/train/extra/`:
 
 1. **`token_stream_tagger.py` (`TokenStreamTagger`)**:
-   - Pure-NumPy zero-hardcoding runtime token-ID tagger (`cat=0..7`, 24-bit bigram copy promotion, mid-block start handling) that operates directly on `/data/train/tokens.bin` (`0.000s` startup!).
-   - Handles BPE context merges (`>\n`, `]</`, `><`) by deriving invariant tag cores (`tc=[14506, 13735]`, `tr=[14506, 9852]`, `th=[14023, 771]/[27963]`) and boundary LUTs from `tok.encode`/`tok.decode` at runtime.
-   - Verified on `32 x 32K` `tokens.bin` windows: `1.52M tok/s` (`21.6 ms/win`), `TOTAL args = 11.93%` (`copy=78.9%`), matching character-offset ground truth (`11.46%`) within `0.47%`.
-2. **`extra_stream_v6.py` (`ExtraShardStreamer` + `ExtraShardPool`)**:
-   - **Dual-Tokenizer Zero-Dependency Workers**: auto-detects HF `tokenizers.Tokenizer` JSON (`MarinTok 128K`, writes `.toks.u32` + exact offset-based `tag_hf_encoding` with zero `model.py`/`train.py` imports) OR `CopyTikTok` (`.toks.u16`).
-   - **Head+Tail Byte Prefilter**: checks both `ln[:min(p_txt, 1024)]` AND `ln[-1024:]` for `"resolved": 1`, `"repo"`/`"repo_key"`, and `"language"`/`"lang"` (invariant to hidden-eval JSON key ordering).
-   - **O(1) `arg_cs` Block Prefix-Sum (`B=64`) + `argdense_k`**: continuous `best-of-K` window selection in `< 2 us` per candidate; `set_argdense_k(1)` smoothly reverts to uniform cooldown.
-   - **Antecedent-consistent `cat=7 -> cat=6` retagging** on `sf > 0` continuation windows for both `CopyTikTok` (`canon_lut`) and `MarinTok` (identity IDs).
+   - Pure-NumPy zero-hardcoding runtime token-ID tagger (`cat=0..7`, optional 24-bit bigram copy promotion, mid-block start handling) directly on `/data/train/tokens.bin` (`0.000s` startup).
+   - Automatically skips 24-bit copy split when `cat6 == cat7` (e.g. `V2_sweet_w48`), yielding `3.3x` faster `32K` batch prep (`25 ms/batch`).
+2. **`extra_stream_v6.py` (`ExtraShardStreamer` + `ExtraShardPool` + `--primary-meta-worker`)**:
+   - **Dual-Tokenizer Zero-Dependency Workers**: auto-detects HF `tokenizers.Tokenizer` JSON (`MarinTok 128K`, `.toks.u32`) OR `CopyTikTok` (`.toks.u16`).
+   - **Zero-Blocking Background Primary Scan**: `ExtraShardStreamer(..., primary_sessions_gz=...)` scans `res1` repos in its background thread (`InklingRefDataBridge.__init__` takes **`4.5 s`**, down from `~100 s`).
+   - **Zero-Torch `--primary-meta-worker`**: computes exact zero-`/mean_q` `R1Safe-Quality` `(p_body, p_cool)` in a nice-12 subprocess and atomically hot-swaps via `/dev/shm/primary_meta.npz` (`0.000 s` GPU wait).
+   - **O(1) `arg_cs` Block Prefix-Sum (`B=64`) + `argdense_k`** + head+tail byte prefilter + antecedent-consistent `cat=7 -> cat=6` retagging.
 3. **`inkling_ref_data_bridge.py` (`InklingRefDataBridge` + `compute_global_uniq_bitmap`)**:
-   - Drop-in background-prefetched replacement for stock `inkling_2_mini` `Loader` combining random-phase `tokens.bin` + `TokenStreamTagger` + `extra_stream_v6` + `best-of-3` body / `k=1` uniform cooldown (`frac >= 0.70`) + `128 KiB` `uint8` `global_uniq_bitmap` (`dist.all_reduce(MAX)`) for deadlock-free `sparse_embed_reduce=1`.
-   - Verified end-to-end serving `32K` tagged `MarinTok` batches at `75 ms/batch` with zero `/dev/shm` leaks.
+   - Exact drop-in replacement for stock `inkling_2_mini` `Loader` with **zero foreground CPU stalls**:
+     - Precomputes exact `(cu, mx)` bit-for-bit identical to `inkling_2_mini/model.py:doc_boundaries` in NumPy (`~0.08 ms`, eliminating `70 ms` CPU stall & GPU-CPU sync) + pinned memory on the background prefetch thread.
+     - Instant `0.002 s` `offsets.npy` `1-win-per-session` packing (`len_exp=0.25`) + automatic atomic upgrade to `R1Safe-Quality` `(p_body, p_cool)`.
+     - Defaults to `V2_sweet_w48 = (0.25, 0.25, 0.35, 0.40, 0.40, 0.40, 1.85, 1.85)` (`w67=50.70%` on real `32K`) + optional `V1_ctx2args_curr` curriculum (`early_cat_weights`, `early_cat_end_frac`).
+     - Defaults to exact **Gold-7** (`allow_single_tool=False, allow_split_tool=False`) + cosine WSD cooldown to `0.0` + `128 KiB` `uint8` `compute_global_uniq_bitmap` (`dist.all_reduce(MAX)`) for deadlock-free `sparse_embed_reduce=1`.
