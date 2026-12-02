@@ -1,0 +1,22 @@
+{
+  "window": 32768,
+  "setup_seconds": 2.9007785089997924,
+  "prefix": {
+    "windows": 256,
+    "all_counts_exact": true,
+    "total_hits": 7609,
+    "median_ms_scan_decode": [
+      0.6614035009988584,
+      10.653364999598125
+    ]
+  },
+  "disjoint_random": {
+    "windows": 256,
+    "all_counts_exact": true,
+    "total_hits": 7780,
+    "median_ms_scan_decode": [
+      0.6998499993642326,
+      11.89389649880468
+    ]
+  }
+}
