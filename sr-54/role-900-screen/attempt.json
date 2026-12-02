@@ -1,14 +1,65 @@
 {
   "issue": "87c50dd",
-  "status": "dispatched; observed queued",
+  "status": "completed; valid",
   "recipe": "sr-54/full-role-setup@721aa19",
   "submission_sha256": "6790a13481941450f51581303cf1ee28f0b00f48afe09d457dcf30e6f1efed46",
   "parent": "sr-54/source-decode@e02908f",
   "parent_job": 1,
   "job": 2,
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb": 0.15547828082191525,
+  "dev_bpb_tool_args": 0.15235239522749733,
+  "total_seconds": 837.2566240949091,
   "parent_dev_bpb_tool_args": 0.15151558867869966,
-  "parent_total_seconds": 836.5909175041597
+  "parent_total_seconds": 836.5909175041597,
+  "seed": 0,
+  "steps": 3329,
+  "reached": false,
+  "dev_bpb_reply": 0.28899750639873,
+  "dev_bpb_tool_call": 0.1371385779075376,
+  "train_wall_seconds": 796.1325556118973,
+  "score_seconds": 41.110597629100084,
+  "exposure": {
+    "job": 2,
+    "seed": 0,
+    "stages": [
+      {
+        "stage": 1,
+        "steps": 814,
+        "B": 16,
+        "T": 16384,
+        "nominal_slots": 213385216
+      },
+      {
+        "stage": 2,
+        "steps": 1907,
+        "B": 8,
+        "T": 32768,
+        "nominal_slots": 499908608
+      },
+      {
+        "stage": 3,
+        "steps": 608,
+        "B": 16,
+        "T": 32768,
+        "nominal_slots": 318767104
+      }
+    ],
+    "nominal_slots": 1032060928,
+    "steps": 3329,
+    "successful_metadata_swaps_observed": 1,
+    "scanner_elapsed_s_at_swaps": [
+      220.4
+    ]
+  },
+  "setup_wall_s": 82.0,
+  "fit_s": 12.8,
+  "retok_s": 18.7,
+  "selected_docs": 48035,
+  "available_docs": 48035,
+  "dev_access": [],
+  "test_time_adaptation": false,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "causal_check": true,
+  "stateless_check": true
 }
