@@ -117,7 +117,7 @@ def parse():
     ap.add_argument("--use_holo", type=int, default=1)
     ap.add_argument("--use_lexmix_v", type=int, default=1)
     ap.add_argument("--use_ssmax", type=int, default=0)
-    ap.add_argument("--use_ptr_sink", type=int, default=0)
+    ap.add_argument("--use_attn_sink", type=int, default=0)
     ap.add_argument("--use_recency", type=int, default=1)
     ap.add_argument("--use_lexsym_init", type=int, default=1)
     ap.add_argument("--s_iso_init", type=float, default=0.25)
@@ -205,9 +205,9 @@ def parse():
     ap.add_argument("--fball_mode", type=str, default="none")
     ap.add_argument("--fball_final", type=float, default=1.0)
     ap.add_argument("--fold_temp_cal", type=int, default=1)
-    ap.add_argument("--ensemble_mode", type=int, default=2)
-    ap.add_argument("--target_train_wall", type=float, default=21100.0)
-    ap.add_argument("--post_reserve_s", type=float, default=120.0)
+    ap.add_argument("--ensemble_mode", type=int, default=3)
+    ap.add_argument("--target_train_wall", type=float, default=20800.0)
+    ap.add_argument("--post_reserve_s", type=float, default=105.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--smoke_max_docs", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -2468,18 +2468,17 @@ def optimize_ensemble_weights(
     unif_w = [1.0 / K_m] * K_m
     grid = [unif_w]
     if K_m == 2:
-        for i in range(1, 20):
-            if i == 10:
+        for i in range(0, 51):
+            if i == 25:
                 continue
-            w0 = i / 20.0
+            w0 = max(1e-6, min(1.0 - 1e-6, i / 50.0))
             grid.append([w0, 1.0 - w0])
-        grid.extend([[1.0, 0.0], [0.0, 1.0]])
     else:
         sub_grid = []
-        for i in range(0, 11):
-            for j in range(0, 11 - i):
-                k = 10 - i - j
-                sub_grid.append([max(1e-6, i / 10.0), max(1e-6, j / 10.0), max(1e-6, k / 10.0)])
+        for i in range(0, 41):
+            for j in range(0, 41 - i):
+                k = 40 - i - j
+                sub_grid.append([max(1e-6, i / 40.0), max(1e-6, j / 40.0), max(1e-6, k / 40.0)])
         grid = [unif_w] + [[x / sum(g) for x in g] for g in sub_grid]
 
     n_g = len(grid)
@@ -2528,8 +2527,10 @@ def optimize_ensemble_weights(
                     mem_bits[m_i] += float((-lp_t).double().sum().item()) / ln2
                     del lg, lp
                 # Exact mixture log-prob on targets: logsumexp_m (log_w[g, m] + lp_tgt[m, n])
-                mix_lp = torch.logsumexp(log_w_mat[:, :, None] + lp_tgt[None, :, :], dim=1)
-                grid_bits += (-mix_lp).double().sum(dim=1) / ln2
+                for g0 in range(0, n_g, 128):
+                    g1 = min(n_g, g0 + 128)
+                    mix_lp = torch.logsumexp(log_w_mat[g0:g1, :, None] + lp_tgt[None, :, :], dim=1)
+                    grid_bits[g0:g1] += (-mix_lp).double().sum(dim=1) / ln2
             if hi == n_tok:
                 break
             prev = hi
@@ -2919,18 +2920,38 @@ def _run_main():
         smoke_mode = 0 < args.max_steps <= 16
 
         if args.ensemble_mode >= 3:
-            if args.layers >= 8:
+            if args.layers >= 24:
+                # Heterogeneous K=3 1.365B Pure-Static Ensemble:
+                #   m0: Deep-24L (3072M, 6 AttnRes blocks, 0% Muon pad, 6-step late-wide windows, 1.0M RoPE)
+                #   m1: Wide-16L (4096M, 4 AttnRes blocks, 0% Muon pad, 4-step 25%-global windows, 0.5M RoPE)
+                #   m2: Deep-20L (3584M, 5 AttnRes blocks, 5-step staggered windows, 2.0M RoPE)
+                m1_mlp = ((max(2048, int(round(args.mlp_dim * 4 / 3))) + 255) // 256) * 256
+                m2_mlp = ((max(2048, int(round(args.mlp_dim * 7 / 6))) + 255) // 256) * 256
                 member_specs = [
                     {"name": "member_0", "layers": args.layers, "hidden": args.hidden, "mlp_dim": args.mlp_dim,
                      "window_schedule": args.window_schedule, "rope_theta": args.rope_theta,
                      "holo_gammas": holo_gammas, "seed": args.seed},
-                    {"name": "member_1", "layers": args.layers + 8, "hidden": args.hidden,
-                     "mlp_dim": max(1536, args.mlp_dim // 2),
-                     "window_schedule": "512,1024,2048,4096,8192,-1", "rope_theta": args.rope_theta * 0.5,
+                    {"name": "member_1", "layers": args.layers - 8, "hidden": args.hidden,
+                     "mlp_dim": m1_mlp,
+                     "window_schedule": "1024,2048,8192,-1", "rope_theta": args.rope_theta * 0.5,
                      "holo_gammas": (0.30, 0.60, 0.80), "seed": args.seed + 101},
-                    {"name": "member_2", "layers": args.layers, "hidden": args.hidden,
-                     "mlp_dim": max(1024, (args.mlp_dim * 2) // 3),
-                     "window_schedule": "1024,4096,-1,-1", "rope_theta": args.rope_theta * 2.0,
+                    {"name": "member_2", "layers": args.layers - 4, "hidden": args.hidden,
+                     "mlp_dim": m2_mlp,
+                     "window_schedule": "1024,2048,4096,8192,-1", "rope_theta": args.rope_theta * 2.0,
+                     "holo_gammas": (0.25, 0.55, 0.85), "seed": args.seed + 202},
+                ]
+            elif args.layers >= 8:
+                member_specs = [
+                    {"name": "member_0", "layers": args.layers, "hidden": args.hidden, "mlp_dim": args.mlp_dim,
+                     "window_schedule": args.window_schedule, "rope_theta": args.rope_theta,
+                     "holo_gammas": holo_gammas, "seed": args.seed},
+                    {"name": "member_1", "layers": args.layers + 4, "hidden": args.hidden,
+                     "mlp_dim": max(256, (args.mlp_dim * 3) // 2),
+                     "window_schedule": "1024,2048,8192,-1", "rope_theta": args.rope_theta * 0.5,
+                     "holo_gammas": (0.30, 0.60, 0.80), "seed": args.seed + 101},
+                    {"name": "member_2", "layers": args.layers + 8, "hidden": args.hidden,
+                     "mlp_dim": max(256, args.mlp_dim),
+                     "window_schedule": "1024,2048,4096,8192,-1", "rope_theta": args.rope_theta * 2.0,
                      "holo_gammas": (0.25, 0.55, 0.85), "seed": args.seed + 202},
                 ]
             else:
@@ -3083,7 +3104,7 @@ def _run_main():
                 use_holo=bool(args.use_holo),
                 use_lexmix_v=bool(args.use_lexmix_v),
                 use_ssmax=bool(args.use_ssmax),
-                use_ptr_sink=bool(args.use_ptr_sink),
+                use_attn_sink=bool(args.use_attn_sink),
                 use_recency=bool(args.use_recency),
                 use_lexsym_init=bool(args.use_lexsym_init),
                 s_iso_init=float(args.s_iso_init),
@@ -3476,7 +3497,7 @@ def _run_main():
             wall_so_far = float(tw_t.item())
             n_rem = n_members - m_idx
             eff_target = min(raw_budget_s, float(args.target_train_wall)) if args.target_train_wall > 0.0 else raw_budget_s
-            ens_res = 105.0 if n_members > 1 else 0.0
+            ens_res = 125.0 if n_members >= 3 else (105.0 if n_members > 1 else 0.0)
             rem_train = max(30.0 * n_rem, eff_target - wall_so_far - float(args.post_reserve_s) * n_rem - ens_res)
             budget_s = rem_train / float(n_rem)
             clock_base_s = float(clock.total()) if rank == 0 else 0.0

@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "a8f254b0110cc460756d85714425c1b35ced54dacf70e363a12e4d73c1cb8412",
+  "submission_sha256": "6e8b9a82ac1c42b0d3d4c2fa1b0ffd42f06223f3ec5e928694d12cdc9e77f1f4",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "staged_after_exp06",
-  "builds_on": "sr-57/exp06-24l-hybrid-attnres-bimorph-extra-wsd-2h30@436bb5a2",
-  "notes": "Group C [C][6h] K=2 Heterogeneous Pure-Static Flagship exp07v4 (Deep-24L 3072M + Deep-20L 3584M, ~955M total, budget=21600s, target_train_wall=21100s, test_time_adaptation=false, 0 scanner hits): full 24-doc unseen-repo log-mixture ensemble calibration + Stage-3 32K/GPU VRAM guard + CPU init_sd clones + BlockAttnRes(bs=4) + static-late-wide + BiMorph + SysBodyMacro(8) + CtxHomoConj + Unbiased-MTP + MTP-AdamC + Dual-Window/EDM2-PowerEMA Partial-Sphere SWA + OOS TempCal + PyArrow _PackedBytes + PieceDecode + HeadCast + \u00a71.2-compliant 3-tier async /data/train/extra/ WSD cooldown."
+  "status": "submitting_6h_k3",
+  "builds_on": "sr-57/exp07-k2-deep24-deep20-attnres-bimorph-extra-wsd-6h@939c56bb6",
+  "notes": "Group C [C][6h] K=3 1.3532B Heterogeneous Pure-Static Ensemble (member_0 Deep-24L/3072M 495.2M + member_1 Wide-16L/4096M 402.8M + member_2 Deep-20L/3584M 455.3M, budget={\"seconds\":21600}, target_train_wall=20800s, 0 scanner/pointer/TTA strings): disjoint global windows ({5,11,17,23}/{3,7,11,15}/{4,9,14,19}), staggered RoPE (1M/0.5M/2M) & holo_gammas, 861-pt 1/40 3-simplex log-mixture OOS optimizer, DualSurface(in+head), BlockAttnRes(bs=4), BiMorph V-diag, SysBodyMacro(8), /mean_q sampler-inversion fix, 7-pool /data/train/extra/ + smooth WSD cooldown, Dual-Window SWA + PowerEMA, MTP-AdamC."
 }

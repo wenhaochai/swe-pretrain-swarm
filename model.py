@@ -66,7 +66,7 @@ CONFIG = dict(
     use_holo=True,
     use_lexmix_v=True,
     use_ssmax=False,
-    use_ptr_sink=False,
+    use_attn_sink=False,
     use_recency=True,
     use_lexsym_init=True,
     v_diag_mode=0,
@@ -868,7 +868,7 @@ class MHGAULayer(nn.Module):
         self.use_ssmax = bool(c.get("use_ssmax", False)) and (self.window < 0)
         self.use_recency = bool(c.get("use_recency", False)) and (r_dim == 32)
         self.use_lexsym_init = bool(c.get("use_lexsym_init", False))
-        self.use_ptr_sink = bool(c.get("use_ptr_sink", False))
+        self.use_attn_sink = bool(c.get("use_attn_sink", False))
         self.use_ctw = bool(c.get("use_ctw_isocopy", False)) and (g_u == 2) and (H == KV)
         self.holo_gammas = tuple(float(x) for x in c.get("holo_gammas", (0.35, 0.65, 0.82)))
         self.atom_init = float(c.get("atom_init", 0.25))
@@ -925,7 +925,7 @@ class MHGAULayer(nn.Module):
             self.register_parameter("holo_scale_k", None)
             self.register_parameter("atom_q", None)
             self.register_parameter("atom_k", None)
-        if self.use_ptr_sink:
+        if self.use_attn_sink:
             self.k_sink = nn.Parameter(torch.zeros(EKV))
         else:
             self.register_parameter("k_sink", None)
@@ -1707,7 +1707,7 @@ def build_vocab_role_tables(tok, vocab_size: int, bos_id, eos_id: int):
 
 
 class _M:
-    """Stateless pure-static Spec §6 model wrapper (`test_time_adaptation = false`, zero cross-call state)."""
+    """Stateless pure-static Spec §6 model wrapper (zero cross-call state)."""
 
     def __init__(self, model: MHGAU, tok, device, context: int, logit_temp: float = 1.0):
         self.model, self.tok, self.device = model, tok, torch.device(device)
