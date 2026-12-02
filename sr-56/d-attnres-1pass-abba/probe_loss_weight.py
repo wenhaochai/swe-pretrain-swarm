@@ -42,7 +42,7 @@ def split_samples():
 
 
 def fit_model(data, seed, weight, shift=False, vocab=256, midpoint=None, reset=False, target_masks=None,
-              accumulate=1, window_scales=None):
+              accumulate=1, window_scales=None, after_update=None):
     assert accumulate >= 1 and len(data) % accumulate == 0
     cfg = dict(t.M.CONFIG, loop_num_passes=1, checkpoint_loop=False, vocab=vocab, hidden=32, inter=48,
                layers=7, loop_start=3, loop_end=6, heads=2, kv_heads=1, head_dim=16, d_rel=4,
@@ -74,6 +74,8 @@ def fit_model(data, seed, weight, shift=False, vocab=256, midpoint=None, reset=F
         # Linear decay over the final half of optimizer updates.
         factor = min(1., (len(data)-i-1+accumulate) / (len(data)/2))
         opt.step(.01*factor, .004*factor); model.zero_grad(set_to_none=True)
+        if after_update is not None:
+            after_update((i+1)//accumulate, model)
     return model
 
 
