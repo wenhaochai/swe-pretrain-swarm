@@ -1,0 +1,71 @@
+"""Nonempty EMA decision: build a local train-only diagnostic, then replay both trainers."""
+import gzip
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+
+import numpy as np
+from tokenizers import Tokenizer
+
+HERE = Path(__file__).resolve().parent
+parent = HERE.parent/'static-scan-replay/recipe'
+arch = HERE.parent/'static-slot-input/recipe'
+root = Path(sys.argv[1]).resolve(); root.mkdir()
+fixture = root/'fixture'; split = fixture/'train'; split.mkdir(parents=True)
+(fixture/'tokenizer.json').symlink_to('/data/tokenizer/tokenizer.json')
+tok = Tokenizer.from_file(str(fixture/'tokenizer.json')); edges=[]; end=0
+with gzip.open('/data/train/sessions.jsonl.gz','rt') as src, gzip.open(split/'sessions.jsonl.gz','wt') as meta, (split/'tokens.bin').open('wb') as fp:
+    for line in src:
+        rec=json.loads(line); text=rec['text']; i=text.find('<tool_call>'); a=text.rfind('<|start_header_id|>assistant',0,i)
+        if a<0 or i<0 or i-a>3000: continue
+        part=text[a:a+8000]; ids=tok.encode(part,add_special_tokens=False).ids
+        if len(ids)<600: continue
+        np.array(ids,np.uint32).tofile(fp); edges.append((end,end+len(ids)));end+=len(ids)
+        rec['text']=part; meta.write(json.dumps(rec)+'\n')
+        if len(edges)==104: break
+assert len(edges)==104; np.save(split/'offsets.npy',np.array(edges,np.int64))
+flags='--seed 5397 --max_steps 6 --batch 2 --seq_len 512 --hidden 64 --layers 2 --mlp_dim 128 --heads 2 --kv_heads 2 --head_dim 32 --target_vocab 1024 --tok_fit_docs 12 --tok_fit_slice_toks 256 --tok_fit_max_mb 4 --compile 0 --ce_chunk 256 --log_every 1 --ema_enable 1 --ema_start 0 --ctx_warmup 2 --orphan_prefix 64'.split()
+env=dict(os.environ, MKL_NUM_THREADS='1', NANOTB_MODE='speedrun', CUDA_VISIBLE_DEVICES='', TMPDIR='/tmp', OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',RAYON_NUM_THREADS='1',TOKENIZERS_PARALLELISM='false',GLOO_SOCKET_IFNAME='lo')
+env.pop('NANOTB_TRAIN_SECONDS',None)
+for name, recipe, extra in [('parent',parent,[]),('static',arch,[])]:
+    trace=root/(name+'-trace'); trace.mkdir()
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1',0)); port=str(sock.getsockname()[1])
+    with (root/f'{name}.log').open('w') as log:
+        subprocess.run([sys.executable,'-IB','-m','torch.distributed.run','--nproc-per-node=2','--rdzv-backend=static','--master-addr=127.0.0.1',f'--master-port={port}',str(HERE/'rank_probe.py'),str(recipe),str(trace),'--data',str(fixture),'--out',str(root/name),*flags,*extra],env=env,stdout=log,stderr=subprocess.STDOUT,timeout=600,check=True)
+    summary=json.loads((root/name/'config.json').read_text())['train_summary']; ema=summary['ema']; assert summary['selection']['n_val_eval']>0 and ema['val_bytes']>0 and ema['raw_bpb']!=ema['ema_bpb']; print(name,ema,flush=True)
+import re
+import hashlib
+import torch
+outs = [root/n for n in ('parent','static')]
+configs = [json.loads((o/'config.json').read_text()) for o in outs]
+x,y = [c['train_summary'] for c in configs]
+assert configs[0]['model']==configs[1]['model']
+for key in ('steps','total_tokens','probe_counts','conj_stats'):
+    assert x[key]==y[key], key
+assert x['steps']==6 and [s['steps'] for s in x['stages']]==[s['steps'] for s in y['stages']]==[2,3,1]
+for key in x['ema'].keys()-{'eval_s'}: assert x['ema'][key]==y['ema'][key],key
+assert x['selection']['n_val_eval']==y['selection']['n_val_eval']>0
+logs = [re.findall(r'^step=\s*(\d+).*? loss=([0-9.]+) args_nll=([0-9.]+)',(root/(o.name+'.log')).read_text(),re.M) for o in outs]
+assert logs[0]==logs[1] and [int(r[0]) for r in logs[0]]==list(range(1,7)),logs
+z = [(o/'custom_tok.json').read_bytes() for o in outs]; assert z[0]==z[1]
+a,b = [torch.load(o/'model.pt',map_location='cpu',weights_only=True) for o in outs]
+assert a.keys()==b.keys()
+for k,v in a.items():
+    other=b[k]; assert (v.shape,v.dtype)==(other.shape,other.dtype)
+    assert torch.equal(v.contiguous().reshape(-1).view(torch.uint8),other.contiguous().reshape(-1).view(torch.uint8)),k
+rank_rows={}
+for arm in ('parent','static'):
+    rank_rows[arm]=[]
+    for rank in (0,1):
+        rr=json.loads((root/(arm+'-trace')/f'rank-{rank}.json').read_text())
+        # index 0 is the unclocked CPU warmup, 1/2/3 are real training stages.
+        assert [r[:4] for r in rr]==[[0,256,4,1]]+[[1,256,4,1]]*2+[[2,512,2,1]]*3+[[3,512,4,1]]
+        assert all(0<=r[4]<=r[5] for r in rr)
+        rank_rows[arm].append(rr)
+print(json.dumps(dict(rank_rows=rank_rows,tensors=len(a),tokenizer_sha256=hashlib.sha256(z[0]).hexdigest(),
+    steps=x['steps'],stages=[s['steps'] for s in x['stages']],logged=logs[0],tokens=x['total_tokens'],
+    n_val_eval=x['selection']['n_val_eval'],ema={k:v for k,v in x['ema'].items() if k!='eval_s'})),flush=True)
