@@ -52,5 +52,13 @@
   "over_budget": false,
   "steps": 3081,
   "audit": "Judge log warns of five dev-access events across three paths during the training interval. Attribution unresolved. Submitted trainer explicitly loads tokens from train only; no dev path in the recipe. Request runner-side attribution; do not use as a clean comparative result pending clarification.",
-  "decision": "No scale-up. No matched official parent result identified yet."
+  "decision": "Do not scale up group-RMS.",
+  "parent_comparison": {
+    "source": "sr-50/native32-muon@187d1b275",
+    "dev_bpb_tool_args": 0.22121691495323106,
+    "total_seconds": 772.066137572052,
+    "steps": 3094,
+    "grouped_minus_parent": 0.00018190019874819718,
+    "note": "Same seed, 720s training deadline; not equal updates; group-RMS audit unresolved. Arithmetic only, not evidence of improvement."
+  }
 }
