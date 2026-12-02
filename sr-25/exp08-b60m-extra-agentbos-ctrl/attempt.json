@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "8001a79a64433ca8d8fadd49cb691b421099ca0af02e4d82074d74da1b9d2c59",
+  "submission_sha256": "60e5f2ccb451dedb69d9ad9b4c76d6d2c7ce9201fe1e104887e5dd9380bb9de6",
   "dev_bpb": null,
-  "status": "staged ([B][60m] full-corpus confirmation --sub10_proxy 0 --target_train_wall 3440.0, <= 3600s)",
+  "status": "submitted ([B][60m] full-corpus confirmation --sub10_proxy 0 --target_train_wall 3440.0, <= 3600s)",
   "closest": "sr-25/exp07-b15m-sub10-extra-agentbos-ctrl@77525ffe",
-  "new": "Group B [B][60m] full-corpus confirmation (--sub10_proxy 0, budget.json seconds=3600, TTA=false): pure-static Deep-24L 457.37M (L=24, D=1024, M=2560 zero-pad SM90 sharding) MHGAU + Semantic 8-Slot AgentBOS-CTRL + Dynamic 1-pass ExtraStream + Bilateral DualSurface (InSurface + SurfHead + zero_non_owner_ + RowEq-AdamH=0.15) + AdamC emb_wd=0.015 + z_loss=2e-4 + ctx_only_conj=1 + Unbiased-MTP + 11-arm SphereSWA/Power-EMA(1.94,6.94) + TempCal.",
-  "notes": "Full-corpus [B][60m] confirmation rung of the Group B [B][15m-sub10] -> [B][60m] ladder (zero copy/pointer/TTA add-ons)."
+  "new": "Group B [B][60m] full-corpus confirmation (--sub10_proxy 0, budget.json={'test_time_adaptation': false}): pure-static Deep-24L 457.37M (L=24, D=1024, M=2560, window_schedule='1024,2048,4096,2048,8192,-1', ctx_warmup=8192, z_loss=0.0, 32K/GPU 2-stage VRAM-safe) MHGAU + causally verified Semantic 8-Slot AgentBOS-CTRL (-0.001244 Dev AgenticBPB on paired 1-flag [B][15m-sub10] job 3=0.192950 vs job 4=0.194194) + Dynamic 1-pass <think>-gated ExtraStream (p_extra_peak=0.4117 annealed [0.58,0.78]->0, multi-tool bijection + SysMacro swap + multi-part JSON tool_response unwrap + EmptyArgsMask + ExtraRoleGate cat=10) + Bilateral DualSurface (InSurface + SurfHead + RowEq-AdamH=0.15) + norm-preserving MuonH + linear WSD + AdamC emb_wd=0.015 (arXiv:2506.02285) + 11-arm SphereSWA/Power-EMA(1.94,6.94) (arXiv:2312.02696) + folded TempCal.",
+  "notes": "Full-corpus [B][60m] confirmation rung following paired 1-flag [B][15m-sub10] causal win of AgentBOS-CTRL (nanotb/295 0.192950 vs job 4 0.194194, delta=-0.001244 at 2556 vs 2560 steps). Zero copy/pointer/TTA add-ons."
 }

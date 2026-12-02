@@ -32,16 +32,97 @@ import numpy as np
 import packing_loader as PL
 
 _TC_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"\\]{1,64})"\s*,\s*"arguments"\s*:\s*(\{.{0,24})', re.DOTALL)
+_TC_BLOCK_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+_ASST_THINK_RE = re.compile(r"<\|start_header_id\|>assistant<\|end_header_id\|>\s*<think>")
+_TR_PREFIX_RE = re.compile(r"^([A-Z][A-Z0-9_ ]{2,20}:\r?\n)")
+_EMPTY_ARGS_BYTES_RE = re.compile(rb'"arguments"\s*:\s*\{\s*\}')
 _REPO_BYTES_RE = re.compile(rb'"repo_key"\s*:\s*"([^"\\]{1,160})"')
 _LANG_BYTES_RE = re.compile(rb'"language"\s*:\s*"([^"\\]{1,48})"')
 _RES1_PATTERNS = (b'"resolved": 1', b'"resolved":1', b'"resolved": true', b'"resolved":true')
 _RES_ANY_PATTERNS = _RES1_PATTERNS + (b'"resolved": 0', b'"resolved":0', b'"resolved": false', b'"resolved":false')
+_SYS_OPEN_STR = "<|start_header_id|>system<|end_header_id|>"
+_EOT_TAG_STR = "<|eot_id|>"
+_BOS_TAG_STR = "<|begin_of_text|>"
+_JSON_TR_META_KEYS = frozenset({"status", "type", "tool", "name", "id", "tool_call_id", "call_id"})
+
+
+def canon_repo_key(rk: str) -> str:
+    """Dataset-agnostic canonical repository key (`owner__repo` / URL / `path:...` -> `owner/repo`)."""
+    if not rk:
+        return ""
+    s = str(rk).strip().lower()
+    if s.startswith("path:"):
+        s = s[5:]
+    for pref in ("https://github.com/", "http://github.com/", "github.com/"):
+        if s.startswith(pref):
+            s = s[len(pref):]
+            break
+    if s.endswith(".git"):
+        s = s[:-4]
+    s = s.strip("/").replace("__", "/")
+    if "/" in s:
+        parts = [p for p in s.split("/") if p]
+        if len(parts) >= 2:
+            return f"{parts[-2]}/{parts[-1]}"
+    return s
+
+
+def _extract_sys_body(text: str) -> str:
+    pos = len(_BOS_TAG_STR) if text.startswith(_BOS_TAG_STR) else 0
+    if not text.startswith(_SYS_OPEN_STR, pos):
+        return ""
+    b0 = pos + len(_SYS_OPEN_STR)
+    b1 = text.find(_EOT_TAG_STR, b0, b0 + 36864)
+    if b1 <= b0:
+        return ""
+    return text[b0:b1]
+
+
+def _probe_tool_call_stats(text: str, max_calls: int = 32):
+    """Extracts `(tool_counts, cmd_tool_counts, sig_counts, empty_args_by_tool, total_parsed)` dynamically."""
+    tool_counts = collections.Counter()
+    cmd_tool_counts = collections.Counter()
+    sig_counts = collections.Counter()
+    empty_by_tool = collections.Counter()
+    n_parsed = 0
+    for m in _TC_BLOCK_RE.finditer(text):
+        if n_parsed >= max_calls:
+            break
+        raw_j = m.group(1)
+        try:
+            obj = json.loads(raw_j)
+        except Exception:
+            m_fb = _TC_NAME_RE.search(m.group(0))
+            if m_fb:
+                tn = m_fb.group(1)
+                tool_counts[tn] += 1
+                if m_fb.group(2).lstrip().startswith('{"command"'):
+                    cmd_tool_counts[tn] += 1
+                n_parsed += 1
+            continue
+        if not isinstance(obj, dict):
+            continue
+        tn = obj.get("name")
+        args_d = obj.get("arguments")
+        if not isinstance(tn, str) or not tn or not isinstance(args_d, dict):
+            continue
+        n_parsed += 1
+        tool_counts[tn] += 1
+        if len(args_d) == 0:
+            empty_by_tool[tn] += 1
+        else:
+            sig = tuple(sorted(str(k) for k in args_d.keys()))
+            sig_counts[(tn, sig)] += 1
+            if sig == ("command",):
+                cmd_tool_counts[tn] += 1
+    return tool_counts, cmd_tool_counts, sig_counts, empty_by_tool, n_parsed
 
 
 def _probe_json_tr_stats(text: str, max_blocks: int = 8) -> tuple:
-    """Dataset-agnostic check for whether `<tool_response>...` blocks wrap raw text inside a JSON object."""
+    """Dataset-agnostic check for JSON-wrapped `<tool_response>` envelopes and constant uppercase prefixes."""
     n_tr = 0
     n_json_obj = 0
+    prefix_counts = collections.Counter()
     pos = 0
     open_tag = "<tool_response>"
     close_tag = "</tool_response>"
@@ -54,7 +135,11 @@ def _probe_json_tr_stats(text: str, max_blocks: int = 8) -> tuple:
         if i1 < 0:
             break
         n_tr += 1
-        body = text[b0:i1].strip()
+        raw_body = text[b0:i1]
+        mp = _TR_PREFIX_RE.match(raw_body.lstrip("\r\n"))
+        if mp:
+            prefix_counts[mp.group(1)] += 1
+        body = raw_body.strip()
         if body.startswith("{") and body.endswith("}"):
             try:
                 obj = json.loads(body)
@@ -63,12 +148,12 @@ def _probe_json_tr_stats(text: str, max_blocks: int = 8) -> tuple:
             except Exception:
                 pass
         pos = i1 + len(close_tag)
-    return n_tr, n_json_obj
+    return n_tr, n_json_obj, prefix_counts
 
 
 def _unwrap_json_tool_responses(text: str) -> str:
-    """Unwraps `<tool_response>{...}</tool_response>` JSON envelopes to their longest string payload,
-    restoring 1-to-1 `CopyTikTok` token isomorphism with `<tool_args>` when primary `<tool_response>` is raw text."""
+    """Unwraps `<tool_response>{...}</tool_response>` JSON envelopes (both single-string payloads and
+    multi-part truncated `head`+`tail` payloads), restoring 1-to-1 `CopyTikTok` token isomorphism."""
     open_tag = "<tool_response>"
     close_tag = "</tool_response>"
     if open_tag not in text:
@@ -94,10 +179,22 @@ def _unwrap_json_tool_responses(text: str) -> str:
             try:
                 obj = json.loads(bs)
                 if isinstance(obj, dict):
-                    str_vals = [v for v in obj.values() if isinstance(v, str)]
-                    if str_vals:
-                        best_s = max(str_vals, key=len)
-                        out.append(best_s)
+                    str_items = [
+                        (str(k), v)
+                        for k, v in obj.items()
+                        if isinstance(v, str) and str(k).lower() not in _JSON_TR_META_KEYS
+                    ]
+                    if str_items:
+                        non_empty = [v for _, v in str_items if v]
+                        if len(non_empty) >= 2:
+                            keys_l = "|".join(str(k).lower() for k in obj.keys())
+                            sep = "\n...\n" if ("elid" in keys_l or "trunc" in keys_l or "omit" in keys_l) else "\n"
+                            payload = sep.join(non_empty)
+                        elif len(non_empty) == 1:
+                            payload = non_empty[0]
+                        else:
+                            payload = ""
+                        out.append(payload)
                         replaced = True
                         changed = True
             except Exception:
@@ -190,6 +287,7 @@ def discover_extra_corpora(
     seed: int = 1337,
     probe_lines: int = 40,
     min_compat: float = 0.34,
+    pri_modal_sys: str = "",
 ) -> dict:
     """Dynamically probes `os.path.join(train_dir, 'extra')` on Rank 0 (`< 0.5 s`, zero hardcoded subset names)."""
     t0 = time.perf_counter()
@@ -204,7 +302,7 @@ def discover_extra_corpora(
             "discover_s": round(time.perf_counter() - t0, 3),
         }
 
-    # 1. Measure primary `/data/train` tool schema, `<think>` rate, and structural framing shingles dynamically
+    # 1. Measure primary `/data/train` tool schema, `<think>` rate, argument key tuples, and framing shingles dynamically
     n_pri = len(src_offs)
     rng = np.random.default_rng(seed + 31415)
     sample_n = min(64, n_pri)
@@ -212,7 +310,12 @@ def discover_extra_corpora(
 
     pri_tools = collections.Counter()
     pri_cmd_tools = collections.Counter()
+    pri_sig_counts = collections.Counter()
+    pri_empty_args = 0
+    pri_total_tc = 0
     pri_shingle_counts = collections.Counter()
+    pri_tr_prefixes = collections.Counter()
+    pri_sys_counts = collections.Counter()
     pri_think_hits = 0
     pri_valid_docs = 0
     pri_tr_tot = 0
@@ -222,28 +325,50 @@ def discover_extra_corpora(
         slo, shi = int(src_offs[int(idx), 0]), int(src_offs[int(idx), 1])
         if shi - slo <= 8:
             continue
-        txt = src_dec.decode_body(src_toks, slo, min(shi, slo + 6144))[0]
+        txt = src_dec.decode_body(src_toks, slo, min(shi, slo + 8192))[0]
         if not txt:
             continue
         pri_valid_docs += 1
-        if "<think>" in txt:
+        if _ASST_THINK_RE.search(txt) is not None:
             pri_think_hits += 1
-        ntr, njs = _probe_json_tr_stats(txt)
+        sb = _extract_sys_body(txt)
+        if len(sb) >= 256:
+            pri_sys_counts[sb] += 1
+        ntr, njs, pref_c = _probe_json_tr_stats(txt)
         pri_tr_tot += ntr
         pri_tr_json += njs
+        pri_tr_prefixes.update(pref_c)
         for sh in _extract_framing_shingles(txt):
             pri_shingle_counts[sh] += 1
-        for m in _TC_NAME_RE.finditer(txt):
-            tname, arg_pre = m.group(1), m.group(2)
-            pri_tools[tname] += 1
-            if arg_pre.lstrip().startswith('{"command"'):
-                pri_cmd_tools[tname] += 1
+        tc_c, cmd_c, sig_c, emp_c, n_tc = _probe_tool_call_stats(txt)
+        pri_tools.update(tc_c)
+        pri_cmd_tools.update(cmd_c)
+        pri_sig_counts.update(sig_c)
+        pri_empty_args += sum(emp_c.values())
+        pri_total_tc += n_tc
 
     pri_think_rate = float(pri_think_hits) / float(max(1, pri_valid_docs))
     pri_json_tr_rate = float(pri_tr_json) / float(max(1, pri_tr_tot)) if pri_tr_tot > 0 else 0.0
+    pri_empty_args_rate = float(pri_empty_args) / float(max(1, pri_total_tc))
     target_tool_set = {t for t, c in pri_tools.items() if c >= 2} or set(pri_tools.keys())
     dominant_cmd_tool = pri_cmd_tools.most_common(1)[0][0] if pri_cmd_tools else ""
     primary_shingles = {sh for sh, c in pri_shingle_counts.most_common(64) if c >= 2}
+    if not pri_modal_sys and pri_sys_counts:
+        top_sb, top_sb_cnt = pri_sys_counts.most_common(1)[0]
+        if top_sb_cnt >= max(4, pri_valid_docs // 3):
+            pri_modal_sys = top_sb
+
+    # Build injective argument-signature -> primary tool name map for schema-isomorphic multi-tool harnesses
+    sig_by_key = collections.defaultdict(collections.Counter)
+    for (tn, sig), cnt in pri_sig_counts.items():
+        if tn in target_tool_set and len(sig) >= 1:
+            sig_by_key[sig][tn] += cnt
+    pri_sig_to_tool = {}
+    for sig, tc_map in sig_by_key.items():
+        tot_s = sum(tc_map.values())
+        top_tn, top_c = tc_map.most_common(1)[0]
+        if top_c >= 2 and float(top_c) / float(max(1, tot_s)) >= 0.75:
+            pri_sig_to_tool[sig] = top_tn
 
     # 2. Scan candidate subdirectories under `extra/`
     try:
@@ -263,8 +388,12 @@ def discover_extra_corpora(
         res1_hits = 0
         tr_tot = 0
         tr_json = 0
+        tr_prefixes = collections.Counter()
+        sys_counts = collections.Counter()
         tool_counts = collections.Counter()
         cmd_tool_counts = collections.Counter()
+        sig_counts = collections.Counter()
+        empty_by_tool = collections.Counter()
         lang_counts = collections.Counter()
         sub_shingles = collections.Counter()
         try:
@@ -293,19 +422,23 @@ def discover_extra_corpora(
                         res_field_hits = max(res_field_hits, 1)
                     if "<|start_header_id|>" in txt and "<tool_call>" in txt and '"arguments"' in txt:
                         valid_hits += 1
-                    if "<think>" in txt:
+                    if _ASST_THINK_RE.search(txt) is not None:
                         think_hits += 1
-                    if tr_tot < 24:
-                        ntr, njs = _probe_json_tr_stats(txt[:24576], max_blocks=4)
+                    sb = _extract_sys_body(txt)
+                    if len(sb) >= 512:
+                        sys_counts[sb] += 1
+                    if tr_tot < 32:
+                        ntr, njs, pref_c = _probe_json_tr_stats(txt[:32768], max_blocks=6)
                         tr_tot += ntr
                         tr_json += njs
+                        tr_prefixes.update(pref_c)
                     for sh in _extract_framing_shingles(txt[:16384]):
                         sub_shingles[sh] += 1
-                    for m in _TC_NAME_RE.finditer(txt[:24576]):
-                        tname, arg_pre = m.group(1), m.group(2)
-                        tool_counts[tname] += 1
-                        if arg_pre.lstrip().startswith('{"command"'):
-                            cmd_tool_counts[tname] += 1
+                    tc_c, cmd_c, sig_c, emp_c, _ = _probe_tool_call_stats(txt[:32768])
+                    tool_counts.update(tc_c)
+                    cmd_tool_counts.update(cmd_c)
+                    sig_counts.update(sig_c)
+                    empty_by_tool.update(emp_c)
         except Exception:
             return None
         if lines_read < 4:
@@ -315,13 +448,19 @@ def discover_extra_corpora(
             "name": name,
             "gz_path": gz_path,
             "lines_read": lines_read,
+            "valid_hits": valid_hits,
             "valid_rate": float(valid_hits) / float(lines_read),
-            "think_rate": float(think_hits) / float(lines_read),
+            "think_rate": float(think_hits) / float(max(1, valid_hits if valid_hits > 0 else lines_read)),
             "json_tr_rate": float(tr_json) / float(max(1, tr_tot)) if tr_tot > 0 else 0.0,
+            "tr_tot": tr_tot,
+            "tr_prefixes": tr_prefixes,
+            "sys_counts": sys_counts,
             "has_res_frac": float(res_field_hits) / float(lines_read),
             "res1_rate": float(res1_hits) / float(lines_read),
             "tool_counts": tool_counts,
             "cmd_tool_counts": cmd_tool_counts,
+            "sig_counts": sig_counts,
+            "empty_by_tool": empty_by_tool,
             "lang_counts": lang_counts,
             "sub_shingles": {sh for sh, c in sub_shingles.items() if c >= 2},
             "member_offsets": member_offsets,
@@ -349,21 +488,56 @@ def discover_extra_corpora(
         if any_res_tracked and cand["has_res_frac"] < 0.50:
             rejected.append((cand["name"], "missing_outcome_label", round(cand["has_res_frac"], 3)))
             continue
+        if cand["has_res_frac"] >= 0.50 and cand["res1_rate"] <= 0.0:
+            rejected.append((cand["name"], "zero_res1_in_probe", 0.0))
+            continue
 
+        think_match = abs(cand["think_rate"] - pri_think_rate) <= 0.25
+        # When primary `/data/train` is `<think>`-reasoning (`>= 75%`), reject non-`<think>` subsets cleanly
+        if pri_think_rate >= 0.75 and not think_match:
+            rejected.append((cand["name"], "think_mismatch", round(cand["think_rate"], 3)))
+            continue
+
+        cand_empty_tc = sum(cand["empty_by_tool"].values())
+        cand_empty_rate = float(cand_empty_tc) / float(max(1, tot_tc))
+        mask_empty_args = bool(pri_empty_args_rate < 0.02 and cand_empty_rate >= 0.02)
+
+        # Count exact tool matches + dynamic argument-key-tuple bijection matches
         exact_tc = sum(cnt for tn, cnt in cand["tool_counts"].items() if tn in target_tool_set)
         tool_overlap = float(exact_tc) / float(max(1, tot_tc))
 
+        cand_sig_by_tool = collections.defaultdict(collections.Counter)
+        for (tn, sig), cnt in cand["sig_counts"].items():
+            cand_sig_by_tool[tn][sig] += cnt
+
         alias_map = {}
         alias_tc = 0
-        if dominant_cmd_tool:
-            for tn, cmd_cnt in cand["cmd_tool_counts"].items():
-                tot_tn = cand["tool_counts"][tn]
-                if tn not in target_tool_set and tot_tn >= 2 and float(cmd_cnt) / float(tot_tn) >= 0.80:
-                    alias_map[tn] = dominant_cmd_tool
-                    alias_tc += cmd_cnt
+        empty_stub_tc = 0
+        for tn, tot_tn in cand["tool_counts"].items():
+            if tn in target_tool_set:
+                continue
+            emp_tn = cand["empty_by_tool"].get(tn, 0)
+            non_emp_tn = max(0, tot_tn - emp_tn)
+            if mask_empty_args and tot_tn >= 1 and float(emp_tn) / float(max(1, tot_tn)) >= 0.80:
+                empty_stub_tc += emp_tn
+                continue
+            mapped_target = ""
+            if non_emp_tn >= 2 and cand_sig_by_tool[tn]:
+                dom_sig, dom_cnt = cand_sig_by_tool[tn].most_common(1)[0]
+                if float(dom_cnt) / float(max(1, non_emp_tn)) >= 0.75 and dom_sig in pri_sig_to_tool:
+                    mapped_target = pri_sig_to_tool[dom_sig]
+            if not mapped_target and dominant_cmd_tool and tot_tn >= 2:
+                cmd_cnt = cand["cmd_tool_counts"].get(tn, 0)
+                if float(cmd_cnt) / float(max(1, tot_tn)) >= 0.80:
+                    mapped_target = dominant_cmd_tool
+            if mapped_target:
+                alias_map[tn] = mapped_target
+                alias_tc += non_emp_tn
 
-        alias_cov = float(alias_tc) / float(max(1, tot_tc))
-        if tool_overlap < 0.05 and alias_cov < 0.25:
+        eff_denom = max(1, tot_tc - empty_stub_tc)
+        eff_exact_overlap = float(exact_tc) / float(eff_denom)
+        alias_cov = float(alias_tc) / float(eff_denom)
+        if eff_exact_overlap < 0.05 and alias_cov < 0.25:
             rejected.append((cand["name"], "incompatible_tools", round(tool_overlap, 3)))
             continue
 
@@ -383,7 +557,7 @@ def discover_extra_corpora(
         else:
             framing_jac = 0.5
 
-        eff_tool_match = min(1.0, tool_overlap + 0.65 * alias_cov)
+        eff_tool_match = min(1.0, eff_exact_overlap + 0.75 * alias_cov)
         think_sim = 1.0 - abs(cand["think_rate"] - pri_think_rate)
         compat = (
             0.72 * eff_tool_match
@@ -395,37 +569,42 @@ def discover_extra_corpora(
             continue
 
         member_offsets = cand.get("member_offsets") or [0]
-
-        # Semantic `(tool_overlap, think_match)` factorization into control-sink slots `V + 1 .. V + K - 1`
         name_crc = zlib.crc32(cand["name"].encode("utf-8")) & 0xFFFFFFFF
-        think_match = abs(cand["think_rate"] - pri_think_rate) <= 0.25
         unwrap_json_tr = bool(pri_json_tr_rate < 0.15 and cand["json_tr_rate"] > 0.50)
 
-        if tool_overlap >= 0.95 and not alias_map:
-            if think_match:
-                tier = 1
-                weight = 1.00
-                slot_rel = 1 + (name_crc % min(2, max_ctrl_slots))
-            else:
-                tier = 1
-                weight = 0.28
-                slot_rel = min(3, max_ctrl_slots)
-        elif tool_overlap >= 0.40:
+        # Detect constant uppercase `<tool_response>` prefix banner absent from primary `/data/train`
+        strip_tr_prefix = ""
+        if cand["tr_tot"] >= 4 and cand["tr_prefixes"]:
+            top_pref, top_pcnt = cand["tr_prefixes"].most_common(1)[0]
+            pri_pfrac = float(pri_tr_prefixes.get(top_pref, 0)) / float(max(1, pri_tr_tot))
+            if float(top_pcnt) / float(cand["tr_tot"]) >= 0.75 and pri_pfrac < 0.05:
+                strip_tr_prefix = top_pref
+
+        n_distinct_tools = len([tn for tn, c in cand["tool_counts"].items() if c >= 2])
+        if eff_exact_overlap >= 0.95 and not alias_map:
+            tier = 1
+            weight = 1.00
+            slot_rel = 1 + (name_crc % min(2, max_ctrl_slots))
+        elif eff_exact_overlap >= 0.40 or n_distinct_tools >= 2:
             tier = 2
-            if think_match:
-                weight = 0.34
-                slot_rel = min(4, max_ctrl_slots)
-            else:
-                weight = 0.08
-                slot_rel = min(5, max_ctrl_slots)
+            weight = 0.50
+            slot_rel = min(3 + (name_crc & 1), max_ctrl_slots)
         else:
             tier = 3
-            if think_match:
-                weight = 0.22
-                slot_rel = min(6, max_ctrl_slots)
-            else:
-                weight = 0.05
-                slot_rel = min(7, max_ctrl_slots)
+            weight = 0.35
+            slot_rel = min(5 + (name_crc & 1), max_ctrl_slots)
+
+        # Modal static `<system>` body alignment for `tier == 1` same-schema subsets (`SystemBodyMacro` hit)
+        sys_swap_from = ""
+        sys_swap_to = ""
+        if tier == 1 and pri_modal_sys and cand["sys_counts"]:
+            cand_sb, cand_sb_cnt = cand["sys_counts"].most_common(1)[0]
+            if (
+                cand_sb != pri_modal_sys
+                and cand_sb_cnt >= max(4, int(0.80 * max(1, cand["valid_hits"])))
+            ):
+                sys_swap_from = cand_sb
+                sys_swap_to = pri_modal_sys
 
         slot_rel = max(1, min(max_ctrl_slots, int(slot_rel)))
         ctrl_id = int(base_vocab + slot_rel) if (agent_bos_ctrl and n_ctrl_bos > 0) else int(bos_id)
@@ -440,6 +619,10 @@ def discover_extra_corpora(
             "think_rate": round(float(cand["think_rate"]), 3),
             "think_match": bool(think_match),
             "unwrap_json_tr": bool(unwrap_json_tr),
+            "strip_tr_prefix": strip_tr_prefix,
+            "mask_empty_args": bool(mask_empty_args),
+            "sys_swap_from": sys_swap_from,
+            "sys_swap_to": sys_swap_to,
             "framing_jac": round(float(framing_jac), 3),
             "lang_ent": round(float(lang_ent), 3),
             "require_res1": bool(cand["has_res_frac"] >= 0.50),
@@ -457,6 +640,7 @@ def discover_extra_corpora(
         "rejected": rejected,
         "dominant_cmd_tool": dominant_cmd_tool,
         "primary_think_rate": round(pri_think_rate, 3),
+        "primary_empty_args_rate": round(pri_empty_args_rate, 4),
         "discover_s": round(time.perf_counter() - t0, 3),
     }
 
@@ -464,8 +648,8 @@ def discover_extra_corpora(
 def compute_extra_p_schedule(
     t_frac: float,
     p_peak: float,
-    anneal_start: float = 0.72,
-    anneal_end: float = 0.92,
+    anneal_start: float = 0.58,
+    anneal_end: float = 0.78,
 ) -> float:
     """Cosine anneals `p_extra` from `p_peak` down to `0.0` over `[anneal_start, anneal_end]`."""
     if p_peak <= 0.0 or t_frac >= anneal_end:
@@ -482,17 +666,18 @@ def choose_adaptive_p_extra_peak(
     explicit_p_max: float = -1.0,
     est_tok_per_s: float = 1.38e6,
 ) -> float:
-    """Dataset-adaptive `p_extra` peak (`README.md §1.2`): caps primary corpus around ~3 passes on small corpora
-    while avoiding Pass-1 starvation on large corpora (`00:40 UTC` `0.2629->0.1763` vs `0.1198->0.1232`)."""
+    """Dataset-adaptive `p_extra` peak (`README.md §1.2`): caps multi-epoch repetition on small corpora (`sub10`),
+    injects ~28% 1-pass novel-repo trajectories during `[0, 0.78]` on ~1-2x `60m` runs (`nanotb/297`), and scales
+    down smoothly if total budget is <0.9x of primary `resolved=1` tokens."""
     if explicit_p_max >= 0.0:
         return min(0.85, float(explicit_p_max))
     est_tot = max(1.0, float(eff_target_wall) * float(est_tok_per_s))
     est_passes = est_tot / float(max(1, primary_res1_toks))
-    if est_passes >= 4.2:
-        return min(0.68, max(0.30, 1.0 - 2.85 / est_passes))
-    if est_passes >= 1.6:
-        return min(0.28, max(0.22, 1.0 - 1.58 / est_passes))
-    return 0.12
+    if est_passes >= 4.0:
+        return min(0.66, max(0.42, 1.0 - 2.40 / est_passes))
+    if est_passes >= 0.90:
+        return min(0.45, max(0.38, 0.36 + 0.04 * est_passes))
+    return max(0.15, 0.40 * (est_passes / 0.90))
 
 
 def _iter_gzip_lines_from_offset(gz_path: str, start_offset: int, stop_evt: threading.Event, proc_holder: list):
@@ -595,8 +780,16 @@ class RankExtraPool:
         self.sources = list(sources)
         self.ctok = ctok
         self.tagger = tagger
-        self.holdout_repo_keys = set(str(r) for r in holdout_repo_keys if r)
-        self.primary_res1_repos = set(str(r) for r in primary_res1_repos if r)
+        self.holdout_repo_keys = (
+            {str(r) for r in holdout_repo_keys if r}
+            | {canon_repo_key(r) for r in holdout_repo_keys if r}
+        )
+        self.holdout_repo_keys.discard("")
+        self.primary_res1_repos = (
+            {str(r) for r in primary_res1_repos if r}
+            | {canon_repo_key(r) for r in primary_res1_repos if r}
+        )
+        self.primary_res1_repos.discard("")
         self.rank = int(rank)
         self.world = max(1, int(world))
         self.seed = int(seed)
@@ -605,14 +798,14 @@ class RankExtraPool:
         self.bos_id = int(ctok.bos_id)
         self.eos_id = int(ctok.eos_id)
 
-        # Precompile fast string replacements for dynamic single-command tool aliases per source
+        # Precompile fast string replacements for dynamic tool-name aliases per source (multi-tool & single-cmd)
         self._alias_pairs = {}
         for src in self.sources:
             amap = src.get("alias_map") or {}
             pairs = []
             for old_t, new_t in amap.items():
-                pairs.append((f'"name": "{old_t}", "arguments": {{"command":', f'"name": "{new_t}", "arguments": {{"command":'))
-                pairs.append((f'"name":"{old_t}","arguments":{{"command":', f'"name": "{new_t}", "arguments": {{"command":'))
+                pairs.append((f'"name": "{old_t}", "arguments": {{', f'"name": "{new_t}", "arguments": {{'))
+                pairs.append((f'"name":"{old_t}","arguments":{{', f'"name": "{new_t}", "arguments": {{'))
             self._alias_pairs[src["name"]] = pairs
 
         # Build weighted, rank-disjoint `(source, member_offset)` stream playlist
@@ -698,6 +891,11 @@ class RankExtraPool:
             sorted_single = (float(src.get("lang_ent", 1.0)) < 0.55 and len(src.get("member_offsets") or [0]) <= 1)
             alias_pairs = self._alias_pairs.get(src["name"], ())
             unwrap_tr = bool(src.get("unwrap_json_tr", False))
+            strip_tr_prefix = str(src.get("strip_tr_prefix") or "")
+            mask_empty = bool(src.get("mask_empty_args", False))
+            sys_from = str(src.get("sys_swap_from") or "")
+            sys_to = str(src.get("sys_swap_to") or "")
+            tier = int(src.get("tier", 1))
             ctrl_id = int(src["ctrl_id"])
             lines_from_shard = 0
             accepted_from_shard = 0
@@ -728,9 +926,10 @@ class RankExtraPool:
                         rk_fast = m_rk.group(1).decode("utf-8", errors="replace")
                     except Exception:
                         rk_fast = ""
-                    if rk_fast and rk_fast in self.holdout_repo_keys:
+                    rk_c = canon_repo_key(rk_fast)
+                    if (rk_fast and rk_fast in self.holdout_repo_keys) or (rk_c and rk_c in self.holdout_repo_keys):
                         continue
-                    if rk_fast and rk_fast in self.primary_res1_repos:
+                    if (rk_fast and rk_fast in self.primary_res1_repos) or (rk_c and rk_c in self.primary_res1_repos):
                         is_novel = False
                         if (zlib.crc32(head_b[:96]) & 0xFF) >= self.overlap_keep_u8:
                             continue
@@ -741,11 +940,12 @@ class RankExtraPool:
                     continue
 
                 rk = str(obj.get("repo_key") or rk_fast or "")
-                if rk and rk in self.holdout_repo_keys:
+                rk_c = canon_repo_key(rk)
+                if (rk and rk in self.holdout_repo_keys) or (rk_c and rk_c in self.holdout_repo_keys):
                     continue
                 if req_res1 and obj.get("resolved") not in (1, True):
                     continue
-                if not m_rk and rk and rk in self.primary_res1_repos:
+                if not m_rk and ((rk and rk in self.primary_res1_repos) or (rk_c and rk_c in self.primary_res1_repos)):
                     is_novel = False
                     if (zlib.crc32(rk.encode("utf-8") + head_b[:48]) & 0xFF) >= self.overlap_keep_u8:
                         continue
@@ -753,21 +953,63 @@ class RankExtraPool:
                 txt = obj.get("text")
                 if not isinstance(txt, str) or len(txt) < 128:
                     continue
+                if sys_from and sys_to:
+                    txt = txt.replace(sys_from, sys_to, 1)
                 if alias_pairs and "<tool_call>" in txt:
                     for old_s, new_s in alias_pairs:
                         if old_s in txt:
                             txt = txt.replace(old_s, new_s)
                 if unwrap_tr:
                     txt = _unwrap_json_tool_responses(txt)
+                if strip_tr_prefix and "<tool_response>" in txt:
+                    txt = txt.replace(f"<tool_response>\n{strip_tr_prefix}", "<tool_response>\n")
+                    txt = txt.replace(f"<tool_response>{strip_tr_prefix}", "<tool_response>")
 
-                ids_list = self.ctok.encode(txt)
-                if len(ids_list) < 32:
+                body_u16 = self.ctok.encode_to_u16(txt)
+                n_body = len(body_u16)
+                if n_body < 32:
                     continue
-                ids_u16 = np.empty(len(ids_list) + 1, dtype=np.uint16)
-                ids_u16[:-1] = np.asarray(ids_list, dtype=np.uint16)
+                ids_u16 = np.empty(n_body + 1, dtype=np.uint16)
+                ids_u16[:-1] = body_u16
                 ids_u16[-1] = np.uint16(self.eos_id)
-                cats_u8 = np.zeros(len(ids_u16), dtype=np.uint8)
-                cats_u8[:-1] = self.tagger.tag_session_slice(ids_u16[:-1], 0, len(ids_list))
+                cats_u8 = np.zeros(n_body + 1, dtype=np.uint8)
+                c_body = self.tagger.tag_session_slice(body_u16, 0, n_body)
+
+                # `EmptyArgsMask` (`cat = 10` -> `0.0` weight): mask zero-arg `<tool_call>` stubs absent in `/data/train`
+                eot_id = self.tagger.eot_id
+                if mask_empty:
+                    tc_m = (c_body == 5) | (c_body == 6) | (c_body == 7)
+                    if tc_m.any():
+                        padded = np.empty(n_body + 2, dtype=bool)
+                        padded[0] = False
+                        padded[1:-1] = tc_m
+                        padded[-1] = False
+                        edges = np.flatnonzero(padded[1:] != padded[:-1])
+                        pb = self.tagger.pb
+                        for r_i in range(0, len(edges), 2):
+                            r_lo = int(edges[r_i])
+                            r_hi = int(edges[r_i + 1])
+                            if r_hi - r_lo <= 96:
+                                raw_tc = b"".join(pb[int(t)] for t in body_u16[r_lo:r_hi])
+                                if _EMPTY_ARGS_BYTES_RE.search(raw_tc) is not None:
+                                    c_body[r_lo:r_hi] = 10
+                                    if eot_id is not None:
+                                        tail_hi = min(n_body, r_hi + 4)
+                                        for k_t in range(r_hi, tail_hi):
+                                            if int(body_u16[k_t]) == int(eot_id):
+                                                c_body[r_hi:k_t + 1] = 10
+                                                break
+
+                # `ExtraRoleGate` (`cat = 10` -> `0.0` weight): keep `<system>` in causal context (`0.0` loss on all
+                # extra tiers), and mask off-policy conversational prose (`cat == 4`, preserving `<|eot_id|>`) on `tier >= 2`.
+                c_body[c_body == 1] = 10
+                if tier >= 2:
+                    if eot_id is not None:
+                        c_body[(c_body == 4) & (body_u16 != int(eot_id))] = 10
+                    else:
+                        c_body[c_body == 4] = 10
+
+                cats_u8[:-1] = c_body
 
                 if not self._accept_or_park([ids_u16, cats_u8, ctrl_id, 0]):
                     return

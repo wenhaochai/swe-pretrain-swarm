@@ -70,7 +70,7 @@ def parse_args():
     ap.add_argument("--rope_dim", type=int, default=32)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", default="SSSL")
-    ap.add_argument("--window_schedule", default="1024,2048,4096,8192,2048,-1")
+    ap.add_argument("--window_schedule", default="1024,2048,4096,2048,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--unet_skips", type=int, default=1)
     ap.add_argument("--global_shift_nope", type=int, default=1)
@@ -122,7 +122,7 @@ def parse_args():
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--one_win_per_sess", type=int, default=0)
     ap.add_argument("--golden_part_tile", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--work_match_block", type=int, default=64)
     # Base Category Weights + HomoConj + TF-MTP
@@ -140,7 +140,7 @@ def parse_args():
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--ctx_only_conj", type=int, default=1)
-    ap.add_argument("--z_loss", type=float, default=2e-4)
+    ap.add_argument("--z_loss", type=float, default=0.0)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
@@ -148,8 +148,8 @@ def parse_args():
     # Group B Anti-Memorization + `AgentBOS-CTRL` + Dynamic `ExtraStream` Stack
     ap.add_argument("--extra_stream", type=int, default=1)
     ap.add_argument("--extra_p_max", type=float, default=-1.0)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.72)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.92)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.58)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
     ap.add_argument("--extra_reservoir", type=int, default=512)
     ap.add_argument("--agent_bos_ctrl", type=int, default=1)
     ap.add_argument("--n_ctrl_bos", type=int, default=8)
@@ -435,18 +435,27 @@ def main():
                     primary_res1_toks = int(len(toks))
 
                 if bool(args.extra_stream):
+                    pri_modal_sys = next(iter(ctok.system_bodies.keys()), "") if ctok.system_bodies else ""
                     extra_cfg = ES.discover_extra_corpora(
                         train_dir, src_toks, src_offs_work, src_dec,
                         bos_id=ctok.bos_id, base_vocab=ctok.vocab_size,
                         n_ctrl_bos=int(args.n_ctrl_bos), agent_bos_ctrl=bool(args.agent_bos_ctrl),
                         seed=args.seed, probe_lines=(12 if smoke_mode else 40),
+                        pri_modal_sys=pri_modal_sys,
                     )
                 else:
                     extra_cfg = {"enabled": False, "reason": "flag_disabled", "sources": [], "rejected": [], "discover_s": 0.0}
 
                 sel_stats["extra_enabled"] = bool(extra_cfg.get("enabled", False))
                 sel_stats["extra_sources"] = [
-                    {k: src[k] for k in ("name", "tier", "weight", "compat", "ctrl_slot") if k in src}
+                    {
+                        k: src[k]
+                        for k in (
+                            "name", "tier", "weight", "compat", "ctrl_slot",
+                            "unwrap_json_tr", "mask_empty_args", "alias_map",
+                        )
+                        if k in src
+                    }
                     for src in extra_cfg.get("sources", [])
                 ]
                 sel_stats["extra_rejected"] = list(extra_cfg.get("rejected", []))
@@ -675,7 +684,7 @@ def main():
             adamc=bool(args.adamc), pema_gammas=pema_gammas,
             head_row_eq=float(args.head_row_eq),
         )
-        if args.compile and device.type == "cuda":
+        if (args.compile and device.type == "cuda") or smoke_mode:
             opt.warmup_compiled_helpers()
         rope_cos, rope_sin = M.rope_tables(T_final, args.rope_dim, args.rope_theta, device)
 
@@ -708,36 +717,36 @@ def main():
             mtp_mod = mtp_opt = mtp_ws = mtp_zero_amask = mtp_flat_buf = mtp_flat_views = None
             mtp_params = []
 
-        # 10-Category LUTs (`0..8` + `9: orphan_copy` in rotated mid-session prefixes)
+        # 11-Category LUTs (`0..8`, `9: orphan_copy`, `10: zero-weight masked extra/stub tokens`)
         orphan_sc = float(args.orphan_scale)
         w_dead_lut = torch.tensor(
-            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_ctx_lut = torch.tensor(
-            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0],
+            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_src_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_synth_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_copy_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, orphan_sc],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, orphan_sc, 0.0],
             dtype=torch.float32, device=device,
         )
         mtp_cat_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, 1.00],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, 1.00, 0.0],
             dtype=torch.float32, device=device,
         )
         conj_cat_lut = torch.tensor(
-            [True, False, True, True, False, False, False, False, True, False]
+            [True, False, True, True, False, False, False, False, True, False, False]
             if bool(args.ctx_only_conj)
-            else [True, False, True, True, False, False, True, True, True, True],
+            else [True, False, True, True, False, False, True, True, True, True, False],
             dtype=torch.bool, device=device,
         )
         phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
@@ -1018,9 +1027,9 @@ def main():
                 opt.sync_fp32_to_model()
             return loss_main, st, cpe_mult, valid
 
-        # 8. Unclocked kernel/allocator warmup across distinct stage shapes (`cpe=None, srho=None`)
-        init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+        # 8. Unclocked kernel/allocator warmup across distinct stage shapes (`cpe=None, srho=None`; CPU `init_sd` saves 1.8 GiB VRAM)
+        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         for s_i, (T_s, B_s, _) in enumerate(stages):
             if device.type != "cuda" and s_i > 0:
                 break
