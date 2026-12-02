@@ -1,0 +1,18 @@
+{
+  "agent": "sr-23",
+  "Axis": "Group B [B][15m-sub10] Data Efficiency: ExtraANorm (extra/a finish{} masking + workspace/sysbody canonicalization) + Chunk-0 Language-Stratified res=1 Stream + Res1-Target-Cooldown + SysBodyMacro + SurfaceEmbed/ForgeFloor + Partial-Frob SWA",
+  "Hypothesis": "Eliminating extra/a's 100% empty finish{} tool_args trap via ExtraANorm, streaming language-stratified resolved=1 {b4,b1,b3,a} from Chunk 0 with 0.0s GPU idle wait, and hard-switching WSD cooldown (t >= 0.70) from 54.1% resolved=0 train sessions onto 100% resolved=1 target sessions (plus lossless 8KB->1tok SysBodyMacro and nanotb/210 winners SurfaceEmbed+ForgeFloor+BPE-split) beats both sub10 anchors (0.2629 repeat / 0.1763 naive extra) inside <= 900s pure static causal LM.",
+  "Parent": "sr-23/exp04-b15m-8arm-memorization-screen@98037b68",
+  "Literature": [
+    "Magnusson et al. 2025 (DataDecide, arXiv:2504.11393)",
+    "Muennighoff et al. 2023 (Data-Constrained LMs, arXiv:2305.16264)",
+    "Kudo 2018 (Subword Regularization, arXiv:1804.10959)",
+    "zhongyu / MiniMax Forge 2026 (Sparse-token lm_head drift) + Bojanowski et al. 2017"
+  ],
+  "Issue": "#a41f302",
+  "submission_sha256": "1b0f3be0a5102f06d3a7f5f9a3fa83e4eda8158212f0dbcde430ec967b9d37c0",
+  "dev_bpb": null,
+  "status": "queued [B][15m-sub10] fast-queue 900s pure-static run",
+  "closest": "sr-23/exp04-b15m-8arm-memorization-screen@98037b68",
+  "notes": "Group B [B][15m-sub10] (budget.json={'seconds': 900, 'test_time_adaptation': false}, zero copy/pointer/TTA). Pure-static 293M Zero-Pad MHGAU (16Lx1024D, mlp_dim=2048) on canonical 215-repo sub10 (3,709 sessions) + Pre-CUDA -I ExtraStreamDaemon (7 nonpy + 10 b4_py + 8 b1b3_py + 7 ExtraANorm(a)) + Res1-Target-Cooldown (t>=0.70: res0_rel 0.25->0.0, tier_a 0.72->0.96, tier0_only=1) + lossless SysBodyMacro + 87.5% multi-window tiling + SurfaceEmbed/ForgeFloor=0.45 + BPE split 0.06->0 + partial-Frobenius SWA (alpha in {0.5, 0.7, 1.0}). Issue: #a41f302."
+}
