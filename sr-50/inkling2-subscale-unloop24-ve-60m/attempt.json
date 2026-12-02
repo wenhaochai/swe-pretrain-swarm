@@ -1,9 +1,11 @@
 {
-  "submission_sha256": null,
+  "submission_sha256": "d46b084f26ad45c1c4965099c80c9f1ca3c19a993c82f376341b39404e010538",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "job": null,
-  "budget_seconds": 3600,
-  "notes": "Staged, not submitted: 24-layer single pass, block 6, SublayerScale only. Four-seed CPU results in CPU_RESULTS.md. Awaiting the single GPU slot occupied by job 6; no official metrics.",
-  "claim": "#8883518"
+  "job": 0,
+  "budget_seconds": 9000,
+  "notes": "Post-reboot job 0 submitted. Internal train wall target 3465s, no seconds key in budget.json (judge default 9000s). Scorer spec import passed. No official score yet.",
+  "claim": "#8883518",
+  "total_seconds": null,
+  "reached": null
 }
