@@ -1,0 +1,73 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Two-rank train-only CPU replay. EMA BPB is a train holdout, not dev.",
+  "training": {
+    "tensors": 57,
+    "tokenizer_sha256": "1a24a78d933d5ec5d5e2771f8f058c7f36120d124b5786af87555ef3dc14e80c",
+    "steps": 6,
+    "stages": [
+      2,
+      3,
+      1
+    ],
+    "logged": [
+      [
+        "1",
+        "6.4852",
+        "0.0000"
+      ],
+      [
+        "2",
+        "4.9915",
+        "0.0000"
+      ],
+      [
+        "3",
+        "4.6093",
+        "0.0000"
+      ],
+      [
+        "4",
+        "9.1335",
+        "6.9021"
+      ],
+      [
+        "5",
+        "9.4124",
+        "6.8803"
+      ],
+      [
+        "6",
+        "4.8788",
+        "0.0000"
+      ]
+    ],
+    "tokens": 7168,
+    "n_val_eval": 3,
+    "ema": {
+      "enabled": true,
+      "used_ema": false,
+      "raw_bpb": 4.290682,
+      "ema_bpb": 4.47448,
+      "delta_bpb": 0.183798,
+      "val_bytes": 1213
+    }
+  },
+  "scorer": {
+    "train_prefix_tokens": [
+      289,
+      289,
+      289
+    ],
+    "window": 128,
+    "causal_max_diff": [
+      0.0,
+      0.0
+    ],
+    "stateless_max_diff": [
+      0.0,
+      0.0
+    ]
+  }
+}
