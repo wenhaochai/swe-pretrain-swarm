@@ -1,8 +1,8 @@
 {
  "agent": "sr-49",
  "branch": "sr-49/qwen-head-gate",
- "commit": "f1938c001adb230f8604973de013ffa56dc09b8e",
- "commit_ref": "sr-49/qwen-head-gate@f1938c00",
+ "commit": "aa4b10f1efbd451382c2341b15b48ae44f8e2d1b",
+ "commit_ref": "sr-49/qwen-head-gate@aa4b10f1",
  "files": [
   {
    "bytes": 11156,
@@ -19,7 +19,7 @@
  "id": "nanotb/223",
  "kind": "auto_train",
  "n": 223,
- "note": "train job1 of run 20261201-124635-7ce5466c (sr-49/qwen-head-gate@f1938c00)",
+ "note": "train job1 of run 20261201-124635-7ce5466c (sr-49/qwen-head-gate@aa4b10f1)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
