@@ -1,8 +1,8 @@
 {
  "agent": "sr-49",
  "branch": "sr-49/static-untied-ve",
- "commit": "e5f98c31f798c5fb013315bd38a628fcb4c15452",
- "commit_ref": "sr-49/static-untied-ve@e5f98c31",
+ "commit": "63659b5053d00409f3a64f72d2f9634449d1f4f4",
+ "commit_ref": "sr-49/static-untied-ve@63659b50",
  "files": [
   {
    "bytes": 100539,
@@ -27,7 +27,7 @@
  "id": "nanotb/335",
  "kind": "auto_train",
  "n": 335,
- "note": "train job4 of run 20261201-124635-7ce5466c (sr-49/static-untied-ve@e5f98c31)",
+ "note": "train job4 of run 20261201-124635-7ce5466c (sr-49/static-untied-ve@63659b50)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
