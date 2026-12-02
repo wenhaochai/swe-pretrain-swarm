@@ -82,8 +82,12 @@ per GPU, alternated arms ABBA, and report medians.
   - The op adds about 41 ms of small FP32 elementwise kernels. The trunk saves 109 ms per step.
 - **Equal steps:** the H100 run passes (`train` section, compiled, D=512, N=8192, 20 steps). The max relative loss gap
   vs the owner is 2.81e-3; the 1e-6 jitter control gives 3.79e-3.
-- **Not visible in job 3:** the ABBA training-step line and the CUDA op-level `equiv` line fell outside the judge's log
-  tail. Job 4 (archive 9b7729c4) prints the compact summary last.
+- **8×H100 training (job 4, archive 9b7729c4):** owner trainer, D=512, fused AttnRes in both arms, arms alternated in
+  ABBA blocks. The owner conv took 1665.9 ms/step (median, 140 steps) and the op 1559.4 ms/step (143 steps): the op is
+  **1.068× faster**.
+- **CUDA op-level equivalence (job 4):** all pass. The worst relative error over non-dx grads is 2.8e-7.
+- **Replication:** job 4 reproduces every job 3 number to within 0.3%: trunk 1.074× (D512, on 2 GPUs) and 1.031×
+  (D1024); compiled stage 6.43× and 6.41× (D512, 2 GPUs) and 3.67× (D1024).
 - **Combined with fused AttnRes** (sr-71/d-inkling-attnres, 1.163× trunk), the owner D=512 trunk step goes from 1859 ms
   to 1488 ms, **1.25×**. The two numbers come from jobs 1 and 3 respectively.
 
