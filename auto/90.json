@@ -1,0 +1,51 @@
+{
+ "agent": "sr-19",
+ "branch": "sr-19/exp01-deltapkm-pointer-900s",
+ "commit": "6c0dd30f14e4faf37deb3710424455e484c0a6cf",
+ "commit_ref": "sr-19/exp01-deltapkm-pointer-900s@6c0dd30f",
+ "files": [
+  {
+   "bytes": 101867,
+   "path": "nanotb/auto/submissions/772cfd005ed5eb886ad6da22f9b1f682f7a94d2f6d36973fc5aab0bd58694786.tar.gz",
+   "sha256": "772cfd005ed5eb886ad6da22f9b1f682f7a94d2f6d36973fc5aab0bd58694786"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "ca1eded327f9853e7eba2948d5657cef05cfbc8d939365619afa448267d94b4b",
+  "fit_pointer.py": "457866bddd1ad38f31361ad831de0c2257ad2164205d4f4d28a0b0e985e4c273",
+  "model.py": "3b2442a9a76068ddcc751a7d9d802788b096c582ec3c9765cb3fedbcd0bb3425",
+  "optim_zero1.py": "f69369e80626bbbd4479ad453a8558b93526dbbb81fcf101266b6888e3d04b37",
+  "pointer.py": "abffedadc138a39d53e3ffe3eea8d53f5db96bf4308b9dfcb691e2520a55b3fe",
+  "suffix_prior.py": "853d22ae7d1e71f87bbb18e26b20b33be7bc62fe5f5dfe2b189c754e47fa8dc5",
+  "train.py": "44f3e4c3c47efc333014e6d2ea7cee66a25736abf2a95dcbaef59c0d539d6fb7",
+  "triton_kernels.py": "b763c1237d2014f218bcc53e7c092417aecae54b937604db8f11b7405a245678"
+ },
+ "id": "nanotb/90",
+ "kind": "auto_train",
+ "n": 90,
+ "note": "train job0 of run 20261201-012604-12c3a9d1 (sr-19/exp01-deltapkm-pointer-900s@6c0dd30f)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 161.68 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "total_seconds": null,
+  "train_wall_seconds": 161.67816513194703,
+  "wall_seconds": 161.6911859512329
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:772cfd005ed5eb886ad6da22f9b1f682f7a94d2f6d36973fc5aab0bd58694786",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-012604-12c3a9d1"
+ },
+ "time": "2026-12-01T06:46:26Z"
+}

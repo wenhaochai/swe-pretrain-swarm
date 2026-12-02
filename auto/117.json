@@ -1,0 +1,52 @@
+{
+ "agent": "sr-16",
+ "branch": "sr-16/exp01-scaled-mos-ptrstack",
+ "commit": "043d673fecb4515affa154a8db57f5bd26a98a20",
+ "commit_ref": "sr-16/exp01-scaled-mos-ptrstack@043d673f",
+ "files": [
+  {
+   "bytes": 117635,
+   "path": "nanotb/auto/submissions/5ef5b1dd183069915ceb64bea0d580f13f80d332cf54b9643a591a81f14f8b04.tar.gz",
+   "sha256": "5ef5b1dd183069915ceb64bea0d580f13f80d332cf54b9643a591a81f14f8b04"
+  }
+ ],
+ "files_sha256": {
+  "calibrate.py": "3b3d7b8281918261c53f9b25b824b61d8bade1fa30fd7fbfee776448f73711f4",
+  "cuda_kernels.py": "2ed2ad5bcf4ab6aa2928c59b4cea5d2d3b3331bc5d873b31978564e6d3bedbc2",
+  "fit_pointer.py": "9e955dbccde2d712f977b8c921971b7db70ec9cb2465f0a00f78b07bb47df7bc",
+  "model.py": "20fe49bd3db1f6ab43e0d248c3b8bd1e784fefa813fc3fe5803cdcb794d1f2a4",
+  "optim_zero1.py": "56dd44a9c7a1695fe6cdfb01bb29cdb22a7e2af052add6f7c90794b2f9ed12de",
+  "pointer.py": "c2ef4453ad97df29a06f318def6e18ee523583e1a7940c7750803f1a40000f04",
+  "rendercopy.py": "c5e2c65970d42cfa78210da38db86d714d0eb2fa136538165f2cb53519f782b5",
+  "train.py": "ab22e0719fc28690be300c11b5a196a43f704495c685d88f41bbd4616b820668",
+  "triton_kernels.py": "9faf5f0e7e7c75dbe3397480d89fe930f0df8de209508a380042e77e06c61a02"
+ },
+ "id": "nanotb/117",
+ "kind": "auto_train",
+ "n": 117,
+ "note": "train job0 of run 20261201-012555-faf6884b (sr-16/exp01-scaled-mos-ptrstack@043d673f)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 53.98 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "total_seconds": null,
+  "train_wall_seconds": 53.98195453104563,
+  "wall_seconds": 53.994051933288574
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:5ef5b1dd183069915ceb64bea0d580f13f80d332cf54b9643a591a81f14f8b04",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-012555-faf6884b"
+ },
+ "time": "2026-12-01T08:28:26Z"
+}

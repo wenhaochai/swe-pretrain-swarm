@@ -1,0 +1,51 @@
+{
+ "agent": "sr-45",
+ "branch": "sr-45/hybrid-tail-groups",
+ "commit": "53ff9815e193d840573517b1bc78eef1937c8a62",
+ "commit_ref": "sr-45/hybrid-tail-groups@53ff9815",
+ "files": [
+  {
+   "bytes": 90480,
+   "path": "nanotb/auto/submissions/80f56c731e45e4b97c4e04dd6d1e3e8e53113af4e393e9f4956d86f0ef432ef5.tar.gz",
+   "sha256": "80f56c731e45e4b97c4e04dd6d1e3e8e53113af4e393e9f4956d86f0ef432ef5"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "curve.py": "0fecf9bc2a379e66205b1385b23762ef73be0a3f27a8d38597e8644e4fa2d20e",
+  "model.py": "5500949e08c6732a6175d8f3bb1f35982d0429e07340f5c8dcb46e0747f6b19c",
+  "optim_zero1.py": "c93c3bb4b9fbf75c52ebe6e04b661499ab6860a6591152228f8ecb04b061e8aa",
+  "tailmean.py": "de982b327509d00e0e307e04464ede2e593f8d5e2d4b29a7d0084da25859b62f",
+  "train.py": "089361519a52fb3e14ad625413396206638a2996c5518cd7b380ee5a806fb213",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+ },
+ "id": "nanotb/151",
+ "kind": "auto_train",
+ "n": 151,
+ "note": "train job5 of run 20261201-012803-7298ff12 (sr-45/hybrid-tail-groups@53ff9815)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "PermissionError: [Errno 1] Operation not permitted: '/workspace/out/judge/seed0/code'",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": null,
+  "wall_seconds": 0.0237276554107666
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:80f56c731e45e4b97c4e04dd6d1e3e8e53113af4e393e9f4956d86f0ef432ef5",
+  "grant": "train",
+  "job": 5,
+  "key": "job5",
+  "run": "20261201-012803-7298ff12"
+ },
+ "time": "2026-12-01T13:21:00Z"
+}
