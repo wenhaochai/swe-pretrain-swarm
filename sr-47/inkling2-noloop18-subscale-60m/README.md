@@ -49,3 +49,9 @@ Following the **`13:30 / 14:30 / 15:10 / 15:40 UTC`** owner directives (`loop_nu
    - Priority-`31` scanner gate: `0` case-insensitive hits across all `.py` files; `budget.json = {"test_time_adaptation": false}`.
    - Autograd & checkpoint parity: `NONE_GRADS = []`, `0.00e+00` grad diff across `no_ckpt == split_ckpt == full_ckpt`, bitwise identical 2D `init_weights` (`0` extra PRNG draws).
    - 2-rank DDP `train.py` (`S1 -> S2 -> S3 -> SWA`) -> `nanotb.score --stateless`: `roundtrip_check=True`, `offsets_check=True`, `causal_max_diff=0.0`, `stateless_max_diff=0.0`, `dev_access=[]`.
+
+### Job 10 archive: private scorer check and preflight caveat
+
+The submitted archive (`127c669f…`) was tested without modification in two isolated single-threaded CPU processes. The first wrote a synthetic D64 checkpoint (18 layers, one pass) and a byte-only `CopyTikTok` fixture. The second, without prior imports of the model or convolution siblings, used `/task/nanotb/score.py:100` to privately import and strictly reload it. All 18 attention/MLP gain pairs reloaded at 2.0/0.5. A fixture containing accented Latin, Japanese, an emoji, and an EOS marker round-tripped; its 22 token offsets reached the text end, logits were finite, changing the last three tokens preserved the prefix, and a repeat call reproduced the original logits exactly. This is a CPU scorer check only, not an H100 training result.
+
+The intended 3-tier fallback above is conditional: on an early CUDA OOM, `_synced_preflight` calls `traceback.print_exc()` before the enclosing `_run_main` has executed its local `import traceback`. That exception handler can raise `NameError` before the OOM reduction. A successful probe above the memory threshold is a different path. The submitted archive remains unchanged; no GPU failure has been observed for this job.
