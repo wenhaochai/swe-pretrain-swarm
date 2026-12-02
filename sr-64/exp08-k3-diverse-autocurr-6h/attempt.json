@@ -29,5 +29,7 @@
       "extra_family": "all"
     }
   ],
-  "notes": "Pure-static 6h sequential heterogeneous K=3 MHGAU ensemble (1.429B total, V=32768 SystemBodyMacro + live DualSurface + RowEq-AdamH(0.15) + norm-preserving MuonH + linear WSD 0.78 + z_loss=0.0 + runtime schema auto-discovery with 0 hardcoded subset names + disjoint per-member extra-domain specialization + OOS 232-simplex x 729-temp x beta_geo hybrid Linear/PoE calibration)."
+  "notes": "Pure-static 6h sequential heterogeneous K=3 MHGAU ensemble (1.429B total, V=32768 SystemBodyMacro + live DualSurface + RowEq-AdamH(0.15) + norm-preserving MuonH + linear WSD 0.78 + z_loss=0.0 + runtime schema auto-discovery with 0 hardcoded subset names + disjoint per-member extra-domain specialization + OOS 232-simplex x 729-temp x beta_geo hybrid Linear/PoE calibration).",
+  "job": 6,
+  "issue": "9f52109"
 }
