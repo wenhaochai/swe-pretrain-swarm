@@ -95,11 +95,11 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,2048,8192,-1")
+    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2560)
+    ap.add_argument("--mlp_dim", type=int, default=2048)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -123,8 +123,8 @@ def parse():
     ap.add_argument("--atom_init", type=float, default=0.25)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
-    ap.add_argument("--stage1_end", type=float, default=0.14)
-    ap.add_argument("--stage2_end", type=float, default=0.64)
+    ap.add_argument("--stage1_end", type=float, default=0.16)
+    ap.add_argument("--stage2_end", type=float, default=0.66)
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
@@ -151,7 +151,7 @@ def parse():
     ap.add_argument("--meta_timeout_s", type=float, default=300.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`) + Optional System-Body Macro (`sr-53`)
     ap.add_argument("--sub10", type=int, default=0)
-    ap.add_argument("--sys_macro", type=int, default=2)
+    ap.add_argument("--sys_macro", type=int, default=1)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
@@ -185,38 +185,38 @@ def parse():
     ap.add_argument("--dyn_chunk", type=int, default=128)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--ema_enable", type=int, default=1)
-    ap.add_argument("--ema_start", type=float, default=0.78)
+    ap.add_argument("--ema_start", type=float, default=0.8)
     ap.add_argument("--ema_decay", type=float, default=0.985)
     ap.add_argument("--ema_swa", type=int, default=1)
     ap.add_argument("--ema_sphere", type=int, default=1)
     ap.add_argument("--ema_force_save", type=int, default=0)
     ap.add_argument("--pema_enable", type=int, default=1)
-    ap.add_argument("--pema_start", type=float, default=0.35)
-    ap.add_argument("--pema_gamma", type=float, default=1.94)
-    ap.add_argument("--pema_every", type=int, default=8)
+    ap.add_argument("--pema_start", type=float, default=0.45)
+    ap.add_argument("--pema_gamma", type=float, default=2.94)
+    ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--zero_non_owner", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
-    ap.add_argument("--wd_emb", type=float, default=0.04)
+    ap.add_argument("--wd_emb", type=float, default=0.005)
     ap.add_argument("--stage3_double", type=int, default=0)
-    ap.add_argument("--mem_curve_toks", type=int, default=1000000000)
+    ap.add_argument("--mem_curve_toks", type=int, default=0)
     ap.add_argument("--synth_mtp", type=int, default=1)
     ap.add_argument("--mtp_flat_end", type=float, default=0.68)
     ap.add_argument("--mtp_end", type=float, default=0.94)
     ap.add_argument("--repo_disp_order", type=int, default=1)
     ap.add_argument("--word_drop", type=float, default=0.0)
     ap.add_argument("--var_drop", type=float, default=0.0)
-    ap.add_argument("--drop_head", type=float, default=0.03)
+    ap.add_argument("--drop_head", type=float, default=0.0)
     ap.add_argument("--drop_end", type=float, default=0.96)
     ap.add_argument("--z_loss", type=float, default=0.0002)
     ap.add_argument("--conf_pen_beta", type=float, default=0.0)
     ap.add_argument("--conf_pen_start", type=float, default=0.65)
     ap.add_argument("--conf_pen_end", type=float, default=0.88)
     ap.add_argument("--conf_pen_copy_safe", type=int, default=1)
-    ap.add_argument("--fball_final_scale", type=float, default=0.85)
+    ap.add_argument("--fball_final_scale", type=float, default=0.88)
     ap.add_argument("--fball_lr_weighted", type=int, default=1)
-    ap.add_argument("--wd_emb_anneal", type=int, default=0)
+    ap.add_argument("--wd_emb_anneal", type=int, default=2)
     ap.add_argument("--cal_head_temp", type=int, default=1)
     ap.add_argument("--completep_alpha", type=float, default=0.5)
     ap.add_argument("--completep_ref_layers", type=float, default=24.0)
@@ -228,7 +228,7 @@ def parse():
     ap.add_argument("--k2_ensemble", type=int, default=0)
     ap.add_argument("--ensemble_preset", type=str, default="b6h_k2_1344m")
     ap.add_argument("--extra_curated", type=int, default=2)
-    ap.add_argument("--extra_max_toks", type=int, default=2000000000)
+    ap.add_argument("--extra_max_toks", type=int, default=2200000000)
     ap.add_argument("--extra_mid_end", type=float, default=0.8)
     ap.add_argument("--extra_s2_f_base", type=float, default=0.42)
     ap.add_argument("--extra_s2_f_t0", type=float, default=0.35)
@@ -239,7 +239,7 @@ def parse():
     ap.add_argument("--extra_s3_f_base", type=float, default=1.0)
     ap.add_argument("--extra_s3_f_t0", type=float, default=0.0)
     ap.add_argument("--extra_s3_f_t1", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=3435.0)
+    ap.add_argument("--target_train_wall", type=float, default=3490.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1376,6 +1376,7 @@ def fit_copy_tokenizer(
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     sys_macro: int = 0,
+    extra_root: str = "",
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -1538,20 +1539,9 @@ def fit_copy_tokenizer(
                 specials.append(st)
                 special_set.add(st)
 
-    chunks = []
-    for s in texts:
-        sc = s
-        for st in specials:
-            if st in sc:
-                sc = sc.replace(st, "\n")
-        for j in range(0, len(sc), 4096):
-            chunks.append(sc[j:j + 4096])
-    for span in tc_spans:
-        chunks.append(span)
-
     bodies = []
     if int(sys_macro) >= 1 and src_dec.eot_id is not None:
-        # Lossless recurring `<system>` body macro symbols (`sr-53/system-body-token@d0609844`, `#9c6d030`)
+        # Lossless recurring `<system>` body macro symbols across primary + active extra pools (`sr-53/system-body-token`)
         counts = collections.Counter()
         for idx in scan_idxs:
             lo_s, hi_s = int(src_offs[idx, 0]), int(src_offs[idx, 1])
@@ -1562,7 +1552,53 @@ def fit_copy_tokenizer(
                     body = pref[len(M.SYSTEM_HEADER):]
                     if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
                         counts[body] += 1
+        if extra_root and os.path.isdir(extra_root):
+            import gzip
+            bos_lit = "<|begin_of_text|>"
+            eot_lit = "<|eot_id|>"
+            hdr_len = len(M.SYSTEM_HEADER)
+            try:
+                ext_subs = sorted(os.listdir(extra_root))
+            except OSError:
+                ext_subs = []
+            for sub in ext_subs:
+                gz_path = os.path.join(extra_root, str(sub), "sessions.jsonl.gz")
+                if not os.path.isfile(gz_path):
+                    continue
+                try:
+                    with gzip.open(gz_path, "rt", encoding="utf-8", errors="replace") as f_gz:
+                        for l_i, line in enumerate(f_gz):
+                            if l_i >= 24:
+                                break
+                            try:
+                                tx = json.loads(line).get("text") or ""
+                            except Exception:
+                                continue
+                            st_off = len(bos_lit) if tx.startswith(bos_lit) else 0
+                            if tx.startswith(M.SYSTEM_HEADER, st_off):
+                                b0 = st_off + hdr_len
+                                b1 = tx.find(eot_lit, b0, b0 + 32780)
+                                if b1 >= 0:
+                                    body = tx[b0:b1]
+                                    if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                                        counts[body] += 1
+                except Exception:
+                    pass
         bodies = [body for body, n in counts.most_common(4) if n >= 4]
+
+    chunks = []
+    for s in texts:
+        sc = s
+        for body in bodies:
+            if body in sc:
+                sc = sc.replace(body, "\n")
+        for st in specials:
+            if st in sc:
+                sc = sc.replace(st, "\n")
+        for j in range(0, len(sc), 4096):
+            chunks.append(sc[j:j + 4096])
+    for span in tc_spans:
+        chunks.append(span)
 
     n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
@@ -3631,6 +3667,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             max_mb=args.tok_fit_max_mb,
             tc_frac=args.tok_fit_tc_frac,
             sys_macro=int(args.sys_macro),
+            extra_root=(EC.resolve_extra_root(args.data) if int(args.extra_curated) > 0 else ""),
         )
         ctok.save(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0
@@ -4202,7 +4239,7 @@ def _run_main():
             model.reset_parameters(m_args.seed)
             if m_args.use_surface_emb or m_args.use_surf_head:
                 import lexical
-                spec_ids = list(ctok.special_tokens.values())
+                spec_ids = [*ctok.special_tokens.values(), *ctok.system_bodies.values(), ctok.bos_id, ctok.eos_id]
                 s_rows = lexical.surface_rows(ctok.pb, tagger.canon_lut, spec_ids).to(device)
                 if m_args.use_surface_emb:
                     model.surface_rows = s_rows
@@ -5471,7 +5508,8 @@ def _run_main():
                 rec0 = member_records[0]
                 s0 = rec0["summary"]
                 torch.save(single_model_live.state_dict(), os.path.join(args.out, "model.pt"))
-                torch.save(single_hf_live.cpu(), os.path.join(args.out, "head_fisher.pt"))
+                if args.dyn_eval:
+                    torch.save(single_hf_live.cpu(), os.path.join(args.out, "head_fisher.pt"))
                 cfg_out = {
                     "model": rec0["mcfg"],
                     "tokenizer_path": tok_src_path,

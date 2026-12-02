@@ -350,7 +350,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     if not isinstance(tok, CopyTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
-    specials_set = set(tok.special_tokens.values())
+    specials_set = set(tok.special_tokens.values()) | set(tok.system_bodies.values())
     mr = tok.mergeable_ranks
 
     # Pass 1: find all single-token RFC-8259 escape edges `u -> esc(u)`
@@ -1441,7 +1441,7 @@ def build_vocab_role_tables(tok, vocab_size: int, bos_id, eos_id: int):
     specials_set = set()
     if isinstance(tok, CopyTikTok):
         pb = list(tok.pb[:vocab_size])
-        specials_set = set(tok.special_tokens.values())
+        specials_set = set(tok.special_tokens.values()) | set(tok.system_bodies.values())
         eh_id = tok.token_to_id("<|end_header_id|>")
         eot_id = tok.token_to_id("<|eot_id|>")
     else:
