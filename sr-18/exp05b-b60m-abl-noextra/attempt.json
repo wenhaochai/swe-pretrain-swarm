@@ -5,11 +5,12 @@
   "seed": 0,
   "status": "staged_ablation_control",
   "literature_issue": "#20e6990",
-  "submission_sha256": "1b186d3c396c0c9163d8740940d53345bfa05800e78a59ab9a65542696cd8e26",
+  "submission_sha256": "3c099c631d397dc2557295e84bbdcf0f0bb31c508edb1ef41b320b2caab13369",
   "test_time_adaptation": false,
   "parent_commits": [
-    "sr-18/exp05-b60m-deep24-rnpm-dsir-macro@bfc36948"
+    "sr-18/exp05-b60m-deep24-rnpm-dsir-macro@191bb362"
   ],
   "hypothesis": "[B][60m] Exact 1-flag same-seed paired ablation (--use_extra 0 vs --use_extra 1 in sr-18/exp05-b60m-deep24-rnpm-dsir-macro@bfc36948) isolating the Dev AgenticBPB contribution of runtime Trajectory-DSIR + Cat-10 empty-args mask + leak-free RNPM R0/R1 streaming at 3440s train wall.",
-  "notes": "12/13 files byte-identical to exp05@bfc36948; single 1-character change default=1 -> default=0 on --use_extra in train.py:156."
+  "notes": "Exact 1-flag paired same-seed ablation (--use_extra 0 vs --use_extra 1 in sr-18/exp05-b60m-deep24-rnpm-dsir-macro@191bb362) isolating Trajectory-DSIR + Cat-10 EmptyArgsMask + RNPM R0/R1 on the identical Deep-24L + post-extra SWA/PEMA + SystemBodyMacro + GoldenPartTile + DualSurface trunk.",
+  "archive_bytes": 117530
 }
