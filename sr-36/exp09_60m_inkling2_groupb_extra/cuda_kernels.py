@@ -341,7 +341,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ctx, h, W_bf16, tgt, w, a_mask, w_mean, w_work, min_denom: float,
         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
-        z_loss_coef: float = 0.0,
+        z_loss_coef: float = 0.0, bias_bf16=None, gb_fp32=None, bias_scale: float = 1.0,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -355,6 +355,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ws.beta_conj_buf.fill_(b_conj_val)
         z_coef_val = max(0.0, float(z_loss_coef))
         ws.z_loss_buf.fill_(z_coef_val)
+        b_scale_val = float(bias_scale)
 
         chunk = ws.chunk
         gh = torch.empty_like(h)
@@ -372,7 +373,10 @@ class FusedDenseBF16CE(torch.autograd.Function):
             tl_c = ws.ta_losses[:m]
             ct_c = conj_tgt[i:i + m] if (b_conj_val > 0.0 and conj_tgt is not None) else ws.dummy_conj[:m]
 
-            torch.mm(hc, W_t, out=buf_c)
+            if bias_bf16 is not None:
+                torch.addmm(bias_bf16, hc, W_t, out=buf_c)
+            else:
+                torch.mm(hc, W_t, out=buf_c)
             if kern_info is not None:
                 kern, smem_elems = kern_info
                 kern(
@@ -424,6 +428,9 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 g_f.mul_((wc * inv_w)[:, None])
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
+            if gb_fp32 is not None and b_scale_val != 0.0:
+                gb_fp32.add_(buf_c.sum(dim=0, dtype=torch.float32), alpha=b_scale_val)
+
             torch.mm(buf_c, W_bf16, out=gh[i:i + m])
 
             if compute_wgrad:
@@ -469,6 +476,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None, None,
+            None, None, None,
         )
 
 
@@ -480,6 +488,9 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
     N = 1024
     h = torch.randn((N, hidden), generator=gen, device=device, dtype=torch.bfloat16) * 0.5
     W = torch.randn((vocab, hidden), generator=gen, device=device, dtype=torch.bfloat16) * 0.05
+    b = (torch.randn((vocab,), generator=gen, device=device, dtype=torch.float32) * 1.5 - 8.0)
+    b = b - torch.logsumexp(b, dim=0)
+    b_bf16 = b.to(torch.bfloat16)
     tgt = torch.randint(0, vocab, (N,), generator=gen, device=device, dtype=torch.long)
     conj = torch.randint(0, vocab, (N,), generator=gen, device=device, dtype=torch.long)
     conj[::3] = -1
@@ -491,18 +502,23 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
     w_mean = w.sum()
     ws = DenseBF16CEWorkspace(512, vocab, hidden, device, world=1)
 
-    for beta_conj, z_coef in ((0.0, 0.0), (0.10, 0.0), (0.0, 2e-4), (0.10, 2e-4)):
+    for beta_conj, z_coef, use_bias in (
+        (0.0, 0.0, False), (0.10, 0.0, False), (0.0, 2e-4, True), (0.10, 2e-4, True),
+    ):
         h1 = h.detach().clone().requires_grad_(True)
+        gb1 = torch.zeros((vocab,), device=device, dtype=torch.float32) if use_bias else None
         stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
         loss1 = FusedDenseBF16CE.apply(
             h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
             conj if beta_conj > 0.0 else None, beta_conj, True, z_coef,
+            b_bf16 if use_bias else None, gb1, 1.0,
         )
         loss1.backward()
 
         h2 = h.detach().float().clone().requires_grad_(True)
         W2 = W.detach().float().clone().requires_grad_(True)
-        logits2 = h2 @ W2.t()
+        b2 = b_bf16.detach().float().clone().requires_grad_(True) if use_bias else None
+        logits2 = h2 @ W2.t() + (b2 if use_bias else 0.0)
         lse2 = torch.logsumexp(logits2, dim=-1)
         logp2 = logits2 - lse2[:, None]
         nll_t2 = F.nll_loss(logp2, tgt, reduction="none")
@@ -521,6 +537,11 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
         a_err = abs(float(stats[0].item()) - float((nll_t2 * a_mask).sum().item()))
         gh_rel = float((h1.grad.float() - h2.grad).norm() / h2.grad.norm().clamp(min=1e-8))
         gw_rel = float((ws.gW_fp32 - W2.grad).norm() / W2.grad.norm().clamp(min=1e-8))
-        if not (l_err < 1e-2 and a_err < 2e-1 and gh_rel < 2e-2 and gw_rel < 2e-2):
+        gb_rel = (
+            float((gb1 - b2.grad).norm() / b2.grad.norm().clamp(min=1e-8))
+            if use_bias
+            else 0.0
+        )
+        if not (l_err < 1e-2 and a_err < 2e-1 and gh_rel < 2e-2 and gw_rel < 2e-2 and gb_rel < 2e-2):
             return False
     return True

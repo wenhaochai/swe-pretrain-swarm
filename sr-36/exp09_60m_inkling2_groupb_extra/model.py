@@ -95,6 +95,7 @@ CONFIG = dict(
     smear_bias_init=-2.0,
     quiet_msg_gate=True,
     indep_head=True,
+    head_bias_mode="none",
     emb_sqrtD=False,
     init_seed=1337,
     checkpoint_loop=True,
@@ -1042,6 +1043,13 @@ class Inkling2Mini(nn.Module):
         self.final_input_query = nn.Parameter(torch.zeros(D))
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
+        self.head_bias_mode = str(self.c.get("head_bias_mode", "none"))
+        if self.head_bias_mode == "learn_lse0":
+            self.head_bias = nn.Parameter(torch.zeros(V, dtype=torch.float32))
+        elif self.head_bias_mode == "fixed_lse0":
+            self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32))
+        else:
+            self.register_parameter("head_bias", None)
 
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
@@ -1054,6 +1062,12 @@ class Inkling2Mini(nn.Module):
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
+
+    @torch.no_grad()
+    def set_head_bias_(self, b: torch.Tensor):
+        if getattr(self, "head_bias", None) is not None:
+            self.head_bias.copy_(b.to(device=self.head_bias.device, dtype=self.head_bias.dtype))
+            self._ws_dirty = True
 
     @torch.no_grad()
     def reset_parameters(self, seed: int = None):
@@ -1081,6 +1095,8 @@ class Inkling2Mini(nn.Module):
         self.embed_norm.fill_(1.0)
         self.norm.fill_(1.0)
         self.final_input_query.zero_()
+        if getattr(self, "head_bias", None) is not None:
+            self.head_bias.zero_()
         if self.message_queries is not None:
             self.message_queries.zero_()
         if self.use_smear:
@@ -1306,7 +1322,10 @@ class _M:
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
     @torch.no_grad()
-    def _proj_chunk(self, h_slice: torch.Tensor, W_t: torch.Tensor, dst: torch.Tensor, cap: float = 0.0):
+    def _proj_chunk(
+        self, h_slice: torch.Tensor, W_t: torch.Tensor, dst: torch.Tensor,
+        cap: float = 0.0, bias_f32: torch.Tensor = None,
+    ):
         if self._mm_fp32_out is None:
             if h_slice.is_cuda and h_slice.dtype == torch.bfloat16:
                 try:
@@ -1320,6 +1339,8 @@ class _M:
             torch.mm(h_slice, W_t, out=dst, out_dtype=torch.float32)
         else:
             dst.copy_((h_slice @ W_t).float())
+        if bias_f32 is not None:
+            dst.add_(bias_f32)
         if cap > 0.0:
             dst.div_(cap).tanh_().mul_(cap)
 
@@ -1341,19 +1362,22 @@ class _M:
             h = self.model.hidden(ids_flat, cu, max(1, max_len))
             W_t = self._get_head_t(0, h.dtype)
             cap = float(self.model.c.get("logit_softcap", 0.0))
+            hb0 = self.model.head_bias.detach().float() if getattr(self.model, "head_bias", None) is not None else None
             for i in range(0, N, chunk):
                 j = min(N, i + chunk)
-                self._proj_chunk(h[i:j], W_t, out[i:j], cap=cap)
+                self._proj_chunk(h[i:j], W_t, out[i:j], cap=cap, bias_f32=hb0)
             return out.view(B, T, V)
 
         hs = []
         W_ts = []
         caps = []
+        hbs = []
         for k, m in enumerate(self.models):
             hk = m.hidden(ids_flat, cu, max(1, max_len))
             hs.append(hk)
             W_ts.append(self._get_head_t(k, hk.dtype))
             caps.append(float(m.c.get("logit_softcap", 0.0)))
+            hbs.append(m.head_bias.detach().float() if getattr(m, "head_bias", None) is not None else None)
 
         bg = self.beta_geo
         buf = torch.empty((min(chunk, N), V), dtype=torch.float32, device=self.device)
@@ -1370,19 +1394,19 @@ class _M:
             sz = j - i
             acc = out[i:j]
             sc = buf[:sz]
-            self._proj_chunk(hs[0][i:j], W_ts[0], acc, cap=caps[0])
+            self._proj_chunk(hs[0][i:j], W_ts[0], acc, cap=caps[0], bias_f32=hbs[0])
             acc.copy_(F.log_softmax(acc, dim=-1))
             if bg <= 1e-7:
                 acc.add_(self.log_weights[0])
                 for k in range(1, len(self.models)):
-                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k])
+                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k], bias_f32=hbs[k])
                     sc.copy_(F.log_softmax(sc, dim=-1))
                     sc.add_(self.log_weights[k])
                     torch.logaddexp(acc, sc, out=acc)
             elif bg >= 1.0 - 1e-7:
                 acc.mul_(self.poe_weights[0])
                 for k in range(1, len(self.models)):
-                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k])
+                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k], bias_f32=hbs[k])
                     sc.copy_(F.log_softmax(sc, dim=-1))
                     acc.add_(sc, alpha=self.poe_weights[k])
                 acc.copy_(F.log_softmax(acc, dim=-1))
@@ -1391,7 +1415,7 @@ class _M:
                 gb.copy_(acc).mul_(self.poe_weights[0])
                 acc.add_(self.log_weights[0])
                 for k in range(1, len(self.models)):
-                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k])
+                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k], bias_f32=hbs[k])
                     sc.copy_(F.log_softmax(sc, dim=-1))
                     gb.add_(sc, alpha=self.poe_weights[k])
                     sc.add_(self.log_weights[k])

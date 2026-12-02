@@ -149,12 +149,14 @@ class ShardedInklingMuonH:
         mom_warm_steps: int = 200,
         emb_wd: float = 0.0,
         head_row_eq: float = 0.0,
+        head_bias_lr_scale: float = 0.35,
     ):
         self.model = model
         self.rank, self.world = int(rank), int(world)
         self.m_target = float(momentum)
         self.b1, self.b2, self.eps, self.mgn = float(beta1), float(beta2), float(eps), float(max_grad_norm)
         self.head_row_eq = max(0.0, float(head_row_eq))
+        self.head_bias_lr_scale = max(0.0, float(head_bias_lr_scale))
         self.muon_b2 = float(muon_beta2)
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
@@ -313,14 +315,18 @@ class ShardedInklingMuonH:
         self._sched_cpu = torch.zeros(9, dtype=torch.float32, pin_memory=pin_sched)
         self._sched_gpu = torch.zeros(9, dtype=torch.float32, device=dev)
 
-        # Embed tables + all remaining non-Muon parameters (1D norms/scales, sconv taps, AttnRes queries, QuietAdam gates)
+        # Embed tables + all remaining non-Muon parameters (1D norms/scales, sconv taps, AttnRes queries, QuietAdam gates, head_bias)
         self.emb = model.embed.weight
+        hb_param = getattr(model, "head_bias", None)
+        hb_params = [hb_param] if isinstance(hb_param, torch.nn.Parameter) else []
+        hb_id_set = {id(p) for p in hb_params}
         self.non_2d = [
             p for p in model.parameters()
             if id(p) not in seen_muon
             and id(p) != head_id
             and id(p) not in emb_id_set
             and id(p) not in quiet_msg_ids
+            and id(p) not in hb_id_set
         ]
         self._adam_groups_spec = [
             {"params": list(self.emb_tables), "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.emb_wd},
@@ -330,8 +336,12 @@ class ShardedInklingMuonH:
             self._adam_groups_spec.append(
                 {"params": quiet_msg_params, "lr": 0.0, "lr_scale": quiet_msg_lr_scale, "weight_decay": 0.0}
             )
+        if hb_params:
+            self._adam_groups_spec.append(
+                {"params": hb_params, "lr": 0.0, "lr_scale": self.head_bias_lr_scale, "weight_decay": 0.0}
+            )
 
-        self.adam_params = list(self.emb_tables) + self.non_2d + quiet_msg_params
+        self.adam_params = list(self.emb_tables) + self.non_2d + quiet_msg_params + hb_params
         self.adam_flat_numel = sum(p.numel() for p in self.adam_params)
         self.adam_flat_buf = torch.zeros(self.adam_flat_numel, dtype=torch.float32, device=dev)
         self._adam_flat_views = []
@@ -343,7 +353,16 @@ class ShardedInklingMuonH:
             p.grad = fv
             off += n
         emb_tot_n = sum(p.numel() for p in self.emb_tables)
-        self._adam_clip_slices = [self.adam_flat_buf[:emb_tot_n], self.adam_flat_buf[emb_tot_n:]]
+        hb_tot_n = sum(p.numel() for p in hb_params)
+        if hb_tot_n > 0:
+            self._adam_clip_slices = [
+                self.adam_flat_buf[:emb_tot_n],
+                self.adam_flat_buf[emb_tot_n:self.adam_flat_numel - hb_tot_n],
+                self.adam_flat_buf[self.adam_flat_numel - hb_tot_n:],
+            ]
+        else:
+            self._adam_clip_slices = [self.adam_flat_buf[:emb_tot_n], self.adam_flat_buf[emb_tot_n:]]
+        self.head_bias_grad_buf = hb_params[0].grad if hb_params else None
 
         n_all = sum(p.numel() for p in model.parameters())
         assert sum(p.numel() for p in self.muon_params + [self.head] + self.adam_params) == n_all, (
@@ -626,6 +645,8 @@ class ShardedInklingMuonH:
             if st is None:
                 self.pema_states[g_f] = {
                     "n": 1,
+                    "t_first": t_cur,
+                    "t_origin": None,
                     "last_t": t_cur,
                     "P_sh": {k: v.detach().clone() for k, v in self.P_sh.items()},
                     "R_sh": {k: r.clone() for k, r in cur_R.items()},
@@ -636,9 +657,15 @@ class ShardedInklingMuonH:
                 continue
             prev_t = float(st["last_t"])
             if t_cur <= prev_t:
-                beta = 1.0 - 1.0 / float(st["n"] + 1)
+                beta = (float(st["n"]) / float(st["n"] + 1)) ** (g_f + 1.0)
             else:
-                beta = (prev_t / t_cur) ** (g_f + 1.0)
+                if st["t_origin"] is None:
+                    dt = max(1e-5, t_cur - float(st["t_first"]))
+                    st["t_origin"] = float(st["t_first"]) - dt
+                t0 = float(st["t_origin"])
+                prev_s = max(1e-6, prev_t - t0)
+                cur_s = max(prev_s, t_cur - t0)
+                beta = (prev_s / cur_s) ** (g_f + 1.0)
             w_new = max(0.0, min(1.0, 1.0 - beta))
             for k, acc in st["P_sh"].items():
                 acc.lerp_(self.P_sh[k], w_new)

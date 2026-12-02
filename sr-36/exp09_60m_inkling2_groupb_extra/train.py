@@ -137,6 +137,9 @@ def parse():
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
+    ap.add_argument("--head_bias_mode", type=str, default="learn_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
+    ap.add_argument("--head_bias_mass", type=float, default=8.0)
+    ap.add_argument("--head_bias_lr_scale", type=float, default=0.35)
     ap.add_argument("--emb_drop", type=float, default=0.0)
     ap.add_argument("--head_drop", type=float, default=0.0)
     ap.add_argument("--drop_anneal_start", type=float, default=0.45)
@@ -269,6 +272,7 @@ def _build_model_cfg(args, ctok: M.CopyTikTok, eot_id: int, spec: dict = None, m
         use_smear=bool(int(args.use_smear)),
         quiet_msg_gate=bool(int(args.quiet_msg_gate)),
         indep_head=bool(int(args.indep_head)),
+        head_bias_mode=str(args.head_bias_mode),
         emb_sqrtD=bool(int(args.emb_sqrtD)),
         logit_softcap=float(args.logit_softcap),
         checkpoint_loop=bool(int(args.checkpoint_loop)),
@@ -525,6 +529,57 @@ def _extract_turn_offsets(toks_mmap, offs: np.ndarray, hdr_id: int):
     return out
 
 
+def _compute_args_lse0_bias(
+    toks_mmap, cats_mmap, offs: np.ndarray, holdout_set: set,
+    vocab_size: int, mass: float = 8.0, max_docs: int = 16000, seed: int = 0,
+    repo_ids=None,
+):
+    """Runtime non-holdout sqrt-repo-balanced `<tool_args>` (`cats in {6,7,9}`) uniform-smoothed log-prior (`lse == 0.0`)."""
+    V = int(vocab_size)
+    m = max(1e-6, float(mass))
+    idxs = [i for i in range(len(offs)) if i not in holdout_set]
+    if len(idxs) > max_docs:
+        rng = np.random.default_rng(int(seed) + 777)
+        idxs = rng.choice(np.asarray(idxs, dtype=np.int64), size=max_docs, replace=False).tolist()
+    grp_mass = {}
+    for i in idxs:
+        lo, hi = int(offs[i, 0]), int(offs[i, 1])
+        if hi <= lo:
+            continue
+        c = cats_mmap[lo:hi]
+        cnt_i = int(((c == 6) | (c == 7) | (c == 9)).sum())
+        if cnt_i > 0:
+            g = int(repo_ids[i]) if (repo_ids is not None and i < len(repo_ids)) else int(i)
+            grp_mass[g] = grp_mass.get(g, 0) + cnt_i
+    counts = np.zeros(V, dtype=np.float64)
+    total_cnt = 0
+    for i in idxs:
+        lo, hi = int(offs[i, 0]), int(offs[i, 1])
+        if hi <= lo:
+            continue
+        c = cats_mmap[lo:hi]
+        mask = (c == 6) | (c == 7) | (c == 9)
+        if mask.any():
+            t = np.asarray(toks_mmap[lo:hi][mask], dtype=np.int64)
+            valid_t = t[(t >= 0) & (t < V)]
+            if valid_t.size > 0:
+                g = int(repo_ids[i]) if (repo_ids is not None and i < len(repo_ids)) else int(i)
+                w_g = 1.0 / math.sqrt(float(max(1, grp_mass.get(g, valid_t.size))))
+                counts += np.bincount(valid_t, minlength=V) * w_g
+                total_cnt += int(valid_t.size)
+    w_sum = float(counts.sum())
+    if total_cnt > 0 and w_sum > 0.0:
+        q = counts / w_sum
+        p = (1.0 + m * float(V) * q) / ((1.0 + m) * float(V))
+    else:
+        p = np.full(V, 1.0 / float(V), dtype=np.float64)
+    lp64 = np.log(np.maximum(p, 1e-30))
+    mx = float(lp64.max())
+    lse64 = mx + math.log(float(np.exp(lp64 - mx).sum()))
+    lp32 = (lp64 - lse64).astype(np.float32)
+    return lp32, int(total_cnt), int(len(idxs))
+
+
 def train_member(
     args, member_idx: int, member_spec: dict, seed: int, member_budget_s: float,
     ctok: M.CopyTikTok, toks_mmap, cats_mmap, offs: np.ndarray, turn_offs,
@@ -584,12 +639,39 @@ def train_member(
             model.head_surface_rows = surf_rows_t
             LEX.zero_non_owner_(model.lm_head.weight, surf_rows_t)
 
+    if getattr(model, "head_bias", None) is not None:
+        hb_box = [None]
+        if rank == 0:
+            try:
+                hb_box[0] = _compute_args_lse0_bias(
+                    toks_mmap, cats_mmap, offs, holdout_set, ctok.vocab_size,
+                    mass=float(args.head_bias_mass), max_docs=16000, seed=seed,
+                    repo_ids=repo_ids,
+                )
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
+                V_fb = int(ctok.vocab_size)
+                hb_box[0] = (np.full(V_fb, -math.log(float(max(1, V_fb))), dtype=np.float32), 0, 0)
+        if use_ddp:
+            dist.broadcast_object_list(hb_box, src=0)
+        hb_np, n_hb_toks, n_hb_docs = hb_box[0]
+        model.set_head_bias_(torch.from_numpy(hb_np))
+        if rank == 0:
+            lse_hb = float(torch.logsumexp(model.head_bias.detach().float(), dim=0).item())
+            print(
+                f"[m{member_idx} head_bias] mode={args.head_bias_mode} mass={float(args.head_bias_mass):.1f} "
+                f"lr_scale={float(args.head_bias_lr_scale):.2f} args_toks={n_hb_toks} docs={n_hb_docs} "
+                f"lse={lse_hb:+.2e} min={float(hb_np.min()):.2f} max={float(hb_np.max()):.2f}",
+                flush=True,
+            )
+
     opt = OZ.ShardedInklingMuonH(
         model, rank=rank, world=world, momentum=0.95, beta1=0.9, beta2=0.98,
         muon_beta2=0.95, horizon_b2=True, max_grad_norm=1.0,
         mom_warm_steps=(4 if args.smoke else 200),
         emb_wd=float(args.emb_wd),
         head_row_eq=float(args.head_row_eq),
+        head_bias_lr_scale=float(args.head_bias_lr_scale),
     )
     if device.type == "cuda":
         opt.warmup_compiled_helpers()
@@ -812,10 +894,16 @@ def train_member(
         head_drop_p = float(args.head_drop) * drop_scale
         h_ce = F.dropout(h, p=head_drop_p, training=True) if (model.training and head_drop_p > 0.0) else h
 
+        bias_bf16 = (
+            model.head_bias.detach().to(opt.head_act.dtype).contiguous()
+            if getattr(model, "head_bias", None) is not None
+            else None
+        )
         loss_main = CK.FusedDenseBF16CE.apply(
             h_ce, opt.head_act, tgt, w_tot, a_mask,
             w_stats[0], None, float(world), ce_ws, opt.g_head_sh, head_works_list, args_stats_out,
             conj_tgt, beta_conj_cur, True, float(args.logit_zloss),
+            bias_bf16, opt.head_bias_grad_buf, float(loss_scale),
         )
         total_loss = loss_main
         if mtp_active:
@@ -830,6 +918,7 @@ def train_member(
                 loss2 = CK.FusedDenseBF16CE.apply(
                     z2, W_det, tgt.index_select(0, idx2 + 1), w2_sel, mtp_zero_amask[:m2],
                     w_stats[1], None, float(world) * 8.0, mtp_ws, None, None, None, None, 0.0, False,
+                    0.0, bias_bf16, None, 0.0,
                 )
                 total_loss = total_loss + lam2_cur * loss2
             if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -842,6 +931,7 @@ def train_member(
                 loss3 = CK.FusedDenseBF16CE.apply(
                     z3, W_det, tgt.index_select(0, idx3 + 2), w3_sel, mtp_zero_amask[:m3],
                     w_stats[2], None, float(world) * 8.0, mtp_ws, None, None, None, None, 0.0, False,
+                    0.0, bias_bf16, None, 0.0,
                 )
                 total_loss = total_loss + lam3_cur * loss3
 
@@ -1227,6 +1317,8 @@ def train_member(
         if do_fold:
             with torch.no_grad():
                 model.lm_head.weight.copy_((model.lm_head.weight.float() * (1.0 / tau_best)).to(model.lm_head.weight.dtype))
+                if getattr(model, "head_bias", None) is not None:
+                    model.head_bias.copy_((model.head_bias.float() * (1.0 / tau_best)).to(model.head_bias.dtype))
                 model.mark_weights_dirty()
             cal_tau, cal_bpb = float(tau_best), float(bpb_tau)
 
