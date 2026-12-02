@@ -1,0 +1,83 @@
+--- a/train.py
++++ b/train.py
+@@ -2780,35 +2780,41 @@
+             return raw_m
+ 
+         if rank == 0:
+-            shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
+-                prompt_hashes, args.stratify_shards, args.seed + 1000
+-            )
+-            raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
+-            meta_pending = (meta_err == "running")
+-            if raw_meta is not None:
+-                active_meta = _slice_raw_meta(raw_meta)
+-            else:
+-                active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
+-
+-            ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
+-                offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
+-            )
+-            p_inc, repo_ids, sel_stats = compute_selection_plan(
+-                offs, active_meta, prompt_hashes, train_excl_set,
+-                T=args.seq_len,
+-                one_win_per_sess=bool(args.one_win_per_sess),
+-                tier_a_frac=args.tier_a_frac,
+-                repo_alpha=args.repo_alpha,
+-                res0_rel=args.res0_rel,
+-                dup_rel=args.dup_rel,
+-            )
+-            sel_stats["meta_pending_s1"] = bool(meta_pending)
+-            sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
+-            sel_stats["n_val_eval"] = len(val_eval_docs)
+-            plan_pkg = (
+-                shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
+-                p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
+-            )
++            try:
++                shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
++                    prompt_hashes, args.stratify_shards, args.seed + 1000
++                )
++                raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
++                meta_pending = (meta_err == "running")
++                if raw_meta is not None:
++                    active_meta = _slice_raw_meta(raw_meta)
++                else:
++                    active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
++
++                ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
++                    offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
++                )
++                p_inc, repo_ids, sel_stats = compute_selection_plan(
++                    offs, active_meta, prompt_hashes, train_excl_set,
++                    T=args.seq_len,
++                    one_win_per_sess=bool(args.one_win_per_sess),
++                    tier_a_frac=args.tier_a_frac,
++                    repo_alpha=args.repo_alpha,
++                    res0_rel=args.res0_rel,
++                    dup_rel=args.dup_rel,
++                )
++                sel_stats["meta_pending_s1"] = bool(meta_pending)
++                sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
++                sel_stats["n_val_eval"] = len(val_eval_docs)
++                plan_pkg = (
++                    shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
++                    p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
++                )
++                plan_pkg = ("ok", plan_pkg)
++            except Exception as exc:
++                import traceback
++                traceback.print_exc(file=sys.stderr)
++                plan_pkg = ("failed", type(exc).__name__)
+         else:
+             plan_pkg = None
+ 
+@@ -2816,6 +2822,9 @@
+             obj_list = [plan_pkg]
+             dist.broadcast_object_list(obj_list, src=0)
+             plan_pkg = obj_list[0]
++        plan_status, plan_pkg = plan_pkg
++        if plan_status != "ok":
++            raise RuntimeError(f"initial sampling plan failed: {plan_pkg}")
+         (
+             shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, train_excl_list,
+             p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,

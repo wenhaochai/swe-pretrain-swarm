@@ -1,0 +1,31 @@
+[
+  {
+    "case": "injected",
+    "received": [
+      "failed",
+      "failed"
+    ],
+    "exit_codes": [
+      1,
+      1
+    ]
+  },
+  {
+    "case": "valid",
+    "received": [
+      "ok",
+      "ok"
+    ],
+    "exit_codes": [
+      0,
+      0
+    ],
+    "stages": [
+      2,
+      3,
+      1
+    ],
+    "exposure": 7168,
+    "finite_model_tensors": 110
+  }
+]

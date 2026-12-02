@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Local two-rank CPU/Gloo required-plan failure and valid-plan replay. Diagnostic patch atop stage guard; no launch."}
