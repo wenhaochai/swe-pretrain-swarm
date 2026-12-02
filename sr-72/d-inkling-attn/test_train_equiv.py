@@ -3,7 +3,10 @@
 Same init, same batches, Adam, a few steps; prints the loss trace of both runs and the max relative gap.
 CPU: run with TRITON_INTERPRET=1 (fused kernels get fp32 q/k/v/rel_states, since the interpreter's bf16 tl.dot is
 broken; the reference also computes in fp32). GPU: the fused path runs in bf16 against the reference Triton kernel.
-"jitter" is the noise-floor control: the reference with a 1e-6 relative perturbation of its output.
+"jitter" is the CPU noise-floor control: the reference with a 1e-6 relative perturbation of its output.
+On GPU that perturbation vanishes under bf16 rounding, so the GPU test instead measures every kernel against "exact"
+(the fp32 PyTorch reference): fused passes if it is no farther from exact than the stock Triton kernel.
+Batches are a copy task (each doc is a random half followed by its repeat), so the loss can only fall through attention.
 """
 import sys, os, builtins, copy, torch, torch.nn.functional as F
 if os.environ.get("TRITON_INTERPRET") == "1":
@@ -49,6 +52,25 @@ class _FusedGPU:
     apply = staticmethod(inkling_attn_fused)
 
 
+class _FusedB32GPU:
+    @staticmethod
+    def apply(*a):
+        A = sys.modules["inkling_attn_fused"].InklingAttnFused
+        saved, A.BWD_TILE = A.BWD_TILE, (32, 32, 4, 2)
+        try:
+            return inkling_attn_fused(*a)
+        finally:
+            A.BWD_TILE = saved
+
+
+class _ExactGPU:
+    @staticmethod
+    def apply(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext):
+        cu = torch.unique(torch.cat([doc_start, doc_end])).to(torch.int32)
+        o = _REF(q.float(), k.float(), v.float(), rel_states.float(), rel_proj_w, sinks, cu, is_sliding, window, rel_ext)
+        return o.to(q.dtype)
+
+
 class _JitterGPU:
     @staticmethod
     def apply(*a):
@@ -62,7 +84,8 @@ def run(mode, steps, dev, seed=0):
     if dev == "cpu":
         IR.inkling_attn_ref = {"ref": _REF, "fused": _fused_cpu, "jitter": _ref_jitter}[mode]
     else:
-        IR._InklingTritonAttn = {"ref": _TRITON_REF, "fused": _FusedGPU, "jitter": _JitterGPU}[mode]
+        IR._InklingTritonAttn = {"ref": _TRITON_REF, "stock": _TRITON_REF, "stock_rerun": _TRITON_REF, "fused": _FusedGPU,
+                                 "fused_b32": _FusedB32GPU, "jitter": _JitterGPU, "exact": _ExactGPU}[mode]
     torch.manual_seed(seed)
     model = IR.Inkling2Mini(c).to(dev)
     model.init_weights(seed)
@@ -71,9 +94,13 @@ def run(mode, steps, dev, seed=0):
     B, T = 2, c["seq_len"]
     losses, grads0 = [], None
     for step in range(steps):
-        ids = torch.randint(0, c["vocab"], (B * T,), generator=g).to(dev)
-        cuts = sorted(set([0, T] + torch.randint(1, B * T, (3,), generator=g).tolist()))
-        cu = torch.tensor(cuts + [B * T], dtype=torch.int32, device=dev)
+        cuts = sorted(set([0, T] + torch.randint(1, B * T, (3,), generator=g).tolist())) + [B * T]
+        parts = []
+        for a, b in zip(cuts[:-1], cuts[1:]):   # copy task: random first half, then its repeat
+            half = torch.randint(0, c["vocab"], ((b - a + 1) // 2,), generator=g)
+            parts.append(torch.cat([half, half])[: b - a])
+        ids = torch.cat(parts).to(dev)
+        cu = torch.tensor(cuts, dtype=torch.int32, device=dev)
         h = model.hidden(ids, cu)
         lg = h.float() @ model.lm_head.weight.float().t()
         loss = F.cross_entropy(lg[:-1], ids[1:])
@@ -91,17 +118,24 @@ if __name__ == "__main__":
     interp = os.environ.get("TRITON_INTERPRET") == "1"
     dev = "cpu" if interp or not torch.cuda.is_available() else "cuda"
     steps = int(os.environ.get("STEPS", "6"))
-    modes = ("ref", "fused", "jitter")
+    modes = ("ref", "fused", "jitter") if dev == "cpu" else ("exact", "stock", "stock_rerun", "fused", "fused_b32")
     res = {m: run(m, steps, dev) for m in modes}
-    a, ga = res["ref"]
+    base = modes[0]
+    a, ga = res[base]
     for i in range(steps):
         print(f"step {i}: " + " ".join(f"{m} {res[m][0][i]:.6f}" for m in modes))
-    ok = True
+    stat = {}
     for m in modes[1:]:
         b, gb = res[m]
         gap = max(abs(x - y) / abs(x) for x, y in zip(a, b))
         cos = F.cosine_similarity(ga, gb, dim=0).item()
         grel = ((ga - gb).norm() / ga.norm()).item()
-        print(f"[train_equiv] dev={dev} {m} vs ref: max_rel_loss_gap={gap:.2e} step0_grad_cos={cos:.6f} step0_grad_rel_err={grel:.2e}")
-        ok &= cos > 0.999
+        stat[m] = (gap, cos, grel)
+        print(f"[train_equiv] dev={dev} {m} vs {base}: max_rel_loss_gap={gap:.2e} step0_grad_cos={cos:.6f} "
+              f"step0_grad_rel_err={grel:.2e} loss_first_last={a[0]:.4f}->{a[-1]:.4f}/{b[0]:.4f}->{b[-1]:.4f}")
+    if dev == "cpu":
+        ok = all(v[1] > 0.999 for v in stat.values())
+    else:   # fused must be no farther from exact fp32 than the stock bf16 Triton kernel (1.5x slack on the loss gap)
+        ok = all(stat[m][2] <= 1.5 * stat["stock"][2] + 1e-6 and stat[m][0] <= 1.5 * stat["stock"][0] + 1e-6
+                 for m in ("fused", "fused_b32"))
     print("PASS" if ok else "FAIL")

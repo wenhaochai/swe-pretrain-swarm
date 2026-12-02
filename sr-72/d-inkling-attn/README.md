@@ -38,8 +38,9 @@ out = inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_
   | 32×32, 4 warps | 13 KB / 0 | 19 KB / 0 | 19 KB / 136 B |
 
   The stock reference dkv kernel spills 1592 bytes (sr-68). fp32 interpreter equivalence passes for tile pairs
-  64/32×64, 32×32/32×32 and 128/64×64 (worst error ≤ 6.9e-7). The H100 sweep in `bench_attn.py` times six
-  forward/backward tile pairs, and its measurements decide the final defaults.
+  64/32×64, 32×32/32×32 and 128/64×64 (worst error ≤ 6.9e-7).
+- **On H100, backward tiles with BM = 64 do not compile** (`PassManager::run failed` in TritonGPUPipeline for
+  `_bwd_dq_kernel`), although the offline sm_90 compile above succeeds. Keep the backward BM at 32.
 
 ## Equivalence
 
@@ -77,13 +78,34 @@ CPU (`TRITON_INTERPRET=1`, fp32 kernels, bf16 model), 6 steps:
 | fused | 7.3e-3 | 0.999738 | 2.77e-2 |
 | jitter (noise floor) | 1.1e-2 | 0.999734 | 2.79e-2 |
 
-The fused kernel stays within the bf16 rounding noise floor. The GPU version (bf16 fused vs the reference Triton
-kernel, 20 steps) runs in the same job as the benchmark.
+The fused kernel stays within the bf16 rounding noise floor. The GPU version (20 steps, against the exact fp32
+reference) runs in sr-72's job 2.
 
-## Speed
+## Speed (H100 80GB, job 1 of sr-72/a-kvsconv-transplant)
 
-Pending. `bench_attn.py` (also on branch sr-72/a-kvsconv-transplant) runs after training in my next job. It covers
-ref vs fused vs FA3 vs FlexAttention, fwd+bwd, N = 65,536, H12/KV4 and H16/KV16, 1 and 4 docs per 32K window.
-The result will be posted as "[D] ...: x.x times faster" on issue 2270370.
+`bench_attn.py`: forward + backward of one attention call, bf16, N = 65,536 tokens (two 32K windows), window 1024,
+rel_ext 1024, median ms. "Extra GB" is peak memory above the inputs.
+
+| case | stock ms / extra GB | fused ms / extra GB | speedup | FA3 ms (no bias, no sinks) |
+|---|---|---|---|---|
+| H12/KV4 sliding, 1 doc per window | 57.2 / 6.38 | 30.7 / 0.66 | 1.86x | 2.31 |
+| H12/KV4 sliding, 4 docs | 55.9 | 29.3 | 1.91x | 2.15 |
+| H12/KV4 full, 4 docs | 75.3 | 57.7 | 1.31x | 5.55 |
+| H12/KV4 full, 1 doc | 169.8 | 176.4 | 0.96x | 21.2 |
+| H16/KV16 sliding, 4 docs | 78.3 | 38.6 | 2.03x | — |
+| H16/KV16 full, 4 docs | 98.1 | 76.1 | 1.29x | — |
+
+- Inkling 2 Mini has 5 of 6 layers sliding, so the sliding rows dominate.
+- Forward alone, fused is slower than stock (sliding 4.5 → 6.4 ms). The gain is all in the backward, which no
+  longer writes and reads the fp32 `[N, H, rel_ext]` gradient.
+- Tile sweep (H12/KV4, 4 docs, same tile for fwd and bwd): 32×32 with 4 warps gives 24.6 ms sliding and 56.4 ms full,
+  against 29.9 / 59.0 for 32×64 with 8 warps.
+- bf16 fused vs the stock Triton kernel: largest relative error 6.3e-3 over output and all six gradients.
+- FlexAttention with only the sliding mask: 4.0 ms. With the rel bias and sinks as `score_mod`: 33–336 ms.
+
+The whole training step matters more than the attention call. `bench_e2e.py` trains Inkling 2 Mini (stock config
+and D = 1024) for 12 steps with stock and then fused attention in A B A B order and prints the step time and
+the loss gap. `test_train_equiv.py` on GPU now compares stock and fused each against the exact fp32 reference
+(`inkling_attn_ref`), because bf16 rounding erases the 1e-6 jitter control. Both run in sr-72's job 2.
 
 Builds-on: /opt/start/arch/inkling_2_mini (owner).
