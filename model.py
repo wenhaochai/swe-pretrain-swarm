@@ -35,9 +35,6 @@ COPY_BPE_PAT = ISO_HOMO_COPY_BPE_PAT
 DEFAULT_TOKENIZER_PATHS = (
     "/data/tokenizer/tokenizer.json",
     "/task/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb_public/dev/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/synth_analysis/<private>/tokenizer/tokenizer.json",
 )
 
 CONFIG = dict(
@@ -70,7 +67,7 @@ CONFIG = dict(
     ctw0_bias_init=-2.0,
     holo_gammas=(0.35, 0.65, 0.82),
     atom_init=0.25,
-    window_schedule=(1024, 2048, 4096, 8192, 2048, -1),
+    window_schedule=(1024, 2048, 4096, 2048, 8192, -1),
     window_pattern="SSSL",
     short_window=2048,
     rope_theta=1000000.0,
@@ -290,7 +287,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
           * secondary double-escaped -> single-escaped (`\\\\n -> \\n`, `\\" -> \"`),
           * asymmetric many-to-one `cat -n` gutter transducer (`\n    43\t -> \\n`).
       - `bij_lut[V]` (`int64`): strictly 1-to-1 bijective `raw <-> single-escaped` lookup (excluding many-to-one
-        `cat -n` gutters so `w_{\\n}` never receives multi-row drift) for causal Dynamic Evaluation.
+        `cat -n` gutters).
       - `canon_lut[V]` (`int64`): canonical surface collapse (`escaped -> raw` AND `cat -n` gutter `-> \n`)
         for `ToolArgsTokenTagger` prequential `args_copy` & IDF-gated hindsight `copy_src`.
       - `stats` (`dict`): diagnostic counts (`n_bij_pairs`, `n_sec_escape`, `n_gutter_trans`).
@@ -1478,193 +1475,6 @@ def build_vocab_role_tables(tok, vocab_size: int, bos_id, eos_id: int):
         "bos_id": -1 if bos_id is None else int(bos_id),
         "eos_id": int(eos_id),
     }
-
-
-
-def compute_causal_role_and_reset(
-    ids_list,
-    role_tbl: dict,
-    w_think_ident: float = 0.12,
-    w_tool_ident: float = 0.90,
-    w_tool_other: float = 0.50,
-):
-    """Pure left-to-right causal finite-state scanner (`0` lookahead).
-    Returns `(w, reset_on_tgt)`:
-      - `w[i]` (`float32`): adaptation weight when `ids_list[i]` is predicted as target; depends ONLY on `ids_list[:i+1]`.
-      - `reset_on_tgt[i]` (`bool`): True when `ids_list[i]` is `<eos>` / `<bos>`, resetting fast-weight traces across
-        packed document boundaries (`causal_max_diff == 0.0` across multi-doc inputs).
-    Separates `system` (`0.0`, freezing boilerplate drift) from `tool` / `<tool_response>` (`0.90`/`0.50`, capturing
-    verbatim `str_replace` `old_str` copy sources) and freezes `<think>` (`0.12`/`0.0`), while remaining template-agnostic
-    if `--mode final` uses ChatML or raw XML tags without `<|start_header_id|>`.
-    """
-    n = len(ids_list)
-    w = np.zeros(n, dtype=np.float32)
-    reset_on_tgt = np.zeros(n, dtype=np.bool_)
-    if n <= 1:
-        return w, reset_on_tgt
-    pb = role_tbl["pb"]
-    is_ident = role_tbl["is_ident"]
-    has_lt_gt = role_tbl["has_lt_gt"]
-    eh_id = role_tbl["eh_id"]
-    eot_id = role_tbl["eot_id"]
-    bos_id = role_tbl["bos_id"]
-    eos_id = role_tbl["eos_id"]
-    V = len(pb)
-
-    role = 0
-    sub = 0
-    in_hdr = False
-    tag_win = 0
-    tail = b""
-    prev_id = int(ids_list[0])
-    if prev_id == eos_id or prev_id == bos_id:
-        reset_on_tgt[0] = True
-    elif 0 <= prev_id < V and has_lt_gt[prev_id]:
-        b0 = pb[prev_id]
-        tag_win = 10
-        tail = b0[-64:]
-        if tail.endswith(b"<|start_header_id|>"):
-            in_hdr = True
-
-    for i in range(1, n):
-        tid = int(ids_list[i])
-        if tid < 0 or tid >= V or tid == eos_id or tid == bos_id:
-            if tid == eos_id or tid == bos_id:
-                reset_on_tgt[i] = True
-                role = 0
-                sub = 0
-                in_hdr = False
-                tag_win = 0
-                tail = b""
-            prev_id = tid
-            continue
-
-        is_ctrl = False
-        if has_lt_gt[tid] or in_hdr:
-            if has_lt_gt[tid]:
-                tag_win = 10
-            else:
-                tag_win = max(tag_win, 4)
-        if tag_win > 0:
-            b_tok = pb[tid]
-            tail = (tail + b_tok)[-64:]
-            tag_win -= 1
-            if tail.endswith(b"<|start_header_id|>"):
-                in_hdr = True
-                is_ctrl = True
-            elif tid == eot_id or tail.endswith(b"<|im_end|>"):
-                role = 0
-                sub = 0
-                in_hdr = False
-                is_ctrl = True
-            elif tid == eh_id:
-                in_hdr = False
-                is_ctrl = True
-                if tail.endswith(b"<|start_header_id|>assistant<|end_header_id|>") or tail.endswith(b"assistant<|end_header_id|>"):
-                    role = 1
-                    sub = 0
-                elif tail.endswith(b"<|start_header_id|>user<|end_header_id|>") or tail.endswith(b"user<|end_header_id|>"):
-                    role = 2
-                    sub = 0
-                elif tail.endswith(b"<|start_header_id|>system<|end_header_id|>") or tail.endswith(b"system<|end_header_id|>"):
-                    role = 3
-                    sub = 0
-                else:
-                    role = 4
-                    sub = 0
-            elif not in_hdr:
-                chk_len = len(b_tok) + 16
-                recent = tail[-chk_len:]
-                if b"<|im_start|>system" in recent:
-                    role = 3
-                    sub = 0
-                elif b"<|im_start|>assistant" in recent:
-                    role = 1
-                    sub = 0
-                elif b"<|im_start|>user" in recent:
-                    role = 2
-                    sub = 0
-                elif b"<|im_start|>tool" in recent:
-                    role = 4
-                    sub = 0
-                elif b"<think>" in recent:
-                    sub = 1
-                elif sub == 1 and b"</think>" in recent:
-                    sub = 0
-                    is_ctrl = True
-                elif b"<tool_call>" in recent:
-                    sub = 2
-                elif sub == 2 and b"</tool_call>" in recent:
-                    sub = 0
-                    is_ctrl = True
-                elif b"<tool_response>" in recent:
-                    sub = 3
-                elif sub == 3 and b"</tool_response>" in recent:
-                    sub = 0
-                    is_ctrl = True
-
-        if prev_id == eos_id or in_hdr or is_ctrl:
-            w[i] = 0.0
-            prev_id = tid
-            continue
-
-        ident = bool(is_ident[tid])
-        if sub == 2:
-            w[i] = 1.0
-        elif sub == 1:
-            w[i] = w_think_ident if ident else 0.0
-        elif sub == 3 or role == 4:
-            w[i] = w_tool_ident if ident else w_tool_other
-        elif role == 3:
-            w[i] = 0.0
-        elif role == 1:
-            w[i] = 0.65 if ident else 0.20
-        elif role == 2:
-            w[i] = 0.75 if ident else 0.30
-        else:
-            w[i] = 0.65 if ident else 0.25
-        prev_id = tid
-    return w, reset_on_tgt
-
-
-def compute_causal_target_weights(ids_list, role_tbl: dict, w_ctx_ident: float = 0.25) -> np.ndarray:
-    w, _ = compute_causal_role_and_reset(ids_list, role_tbl)
-    return w
-
-
-def _damped_hyperball_step(W_cur, W0, pn_ref, g, lr: float, decay: float, gn_floor: float = 0.04):
-    """Contractive Hyperball geodesic step anchored to prior `W0` with soft-damped gradient norm."""
-    W_base = W0 + (1.0 - decay) * (W_cur - W0)
-    gn = torch.linalg.matrix_norm(g, keepdim=True)
-    step_dir = g / (gn + gn_floor)
-    W_new = W_base - (lr * pn_ref) * step_dir
-    return W_new * (pn_ref / torch.linalg.matrix_norm(W_new, keepdim=True).clamp(min=1e-8))
-
-
-def _precompute_chunk_sched(w_np: np.ndarray, reset_np: np.ndarray, T: int, chunk: int):
-    """Pure-CPU O(T/chunk) precomputation of per-chunk `<eos>` reset offsets and `<think>`/`system` activity gates.
-    Eliminates ALL GPU->CPU `.item()` syncs inside the dynamic-eval chunk loop while preserving exact causality:
-    chunk `[a, b)` (`b < T`) inspects ONLY `w_np[a+1 : b+1]` and `reset_np[a+1 : b+1]` (`max_idx == b`).
-    """
-    sched = []
-    for a in range(0, T, chunk):
-        b = min(a + chunk, T)
-        if b >= T:
-            sched.append((a, b, False, 0, 0.0, False))
-            continue
-        r_sl = reset_np[a + 1:b + 1]
-        has_rst = bool(r_sl.any())
-        if has_rst:
-            rst_pos = int(np.flatnonzero(r_sl)[-1]) + 1
-        else:
-            rst_pos = 0
-        w_sl = w_np[a + 1 + rst_pos:b + 1]
-        m = b - a
-        w_sum = float(w_sl.sum()) if len(w_sl) > 0 else 0.0
-        eff_gate = w_sum / float(max(1, m))
-        do_upd = w_sum > 1e-6
-        sched.append((a, b, has_rst, rst_pos, eff_gate, do_upd))
-    return sched
 
 
 class _M:

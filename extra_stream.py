@@ -90,7 +90,7 @@ class ExtraWindowStream:
         rank: int,
         world: int,
         seed: int = 0,
-        subsets: str = "b4:3,b1:3,b3:2,a:2",
+        subsets: str = "b4:4,b3:3,b1:2,a:2",
         exclude_repos_canon=None,
         max_queue: int = 40,
         target_T: int = 32768,

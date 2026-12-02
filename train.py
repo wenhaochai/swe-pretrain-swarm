@@ -96,7 +96,7 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1")
+    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,2048,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
@@ -159,7 +159,7 @@ def parse():
     # Zero-stall async /data/train/extra/ streaming with pass-gated start & WSD cooldown back to 100% /data/train
     ap.add_argument("--extra_enable", type=int, default=1,
                     help="1=enable zero-stall async /data/train/extra/ streaming with WSD anneal to 0.0 before cooldown/SWA")
-    ap.add_argument("--extra_subsets", type=str, default="b4:4,b1:4,b3:2")
+    ap.add_argument("--extra_subsets", type=str, default="b4:4,b3:3,b1:2,a:2")
     ap.add_argument("--extra_start_frac", type=float, default=0.25)
     ap.add_argument("--extra_ramp_frac", type=float, default=0.05)
     ap.add_argument("--extra_p_max", type=float, default=0.30)
@@ -267,7 +267,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=3420.0)
+    ap.add_argument("--target_train_wall", type=float, default=3380.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -3615,8 +3615,8 @@ def _run_main():
                 return loss_main, st
 
             # Unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes
-            init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
             for s_i, (T_s, B_s, _) in enumerate(stages):
                 if device.type != "cuda" and s_i > 0:
                     break
