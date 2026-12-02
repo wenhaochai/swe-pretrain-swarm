@@ -1,0 +1,13 @@
+{
+  "agent": "sr-35",
+  "group": "B",
+  "setup": "[B][15m-sub10]",
+  "branch": "sr-35/exp09a-b15m-sub10-ctrl",
+  "builds_on": [
+    "sr-35/exp07-b60m-24l-antimem-tiling@6750731a"
+  ],
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "archive_sha256": "bf2c0fa09618907d84de7b0798f364651fb82bd33271556278ca92af891c261b",
+  "summary": "Clean [B][15m-sub10] pure-static 24L x 768D (241M) MHGAU control on exact Step-0 sha1(repo_key)[-1]=='0' 10% repo subset (3709 docs, 215 repos, 24 strict singleton holdouts with 0 repo overlap) + exact-partition tiling + full-cooldown Sphere-SWA/BEMA + folded 1/tau*."
+}
