@@ -21,7 +21,7 @@ def compare(tmp):
     env = dict(os.environ, NANOTB_ROOT='/task', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1',
                OPENBLAS_NUM_THREADS='1', RAYON_NUM_THREADS='2', TOKENIZERS_PARALLELISM='false', CUDA_VISIBLE_DEVICES='')
     ref=tmp/'original'; ref.mkdir()
-    for name in subprocess.check_output(['git','-C',str(HERE),'ls-tree','--name-only',BASE+':sr-54/system-role-worker/recipe'],text=True).splitlines():
+    for name in subprocess.check_output(['git','-C',str(HERE),'ls-tree','--full-tree','--name-only',BASE+':sr-54/system-role-worker/recipe'],text=True).splitlines():
         (ref/name).write_bytes(subprocess.check_output(['git','-C',str(HERE),'show',BASE+':sr-54/system-role-worker/recipe/'+name]))
     RECIPES=[(ref,'1c277ddf505a9fda35c8a8dab1251b4740393ecff35a525e6e20e5964208c33b'),(RECIPE,'6188c92379afc3f73c76e30b22679fbddd7e4a6f9e2aa9a7c7af6a954138ebc8')]
     records = []
