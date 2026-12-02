@@ -1,0 +1,17 @@
+{
+  "agent": "sr-40",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp10-b60m-24L457m-flagship-ctrl",
+  "status": "staged_1flag_control",
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-40/exp10-sub10-dualsurf-auto",
+    "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
+    "sr-53/static-macro-1620@2fb8b03a",
+    "sr-49/static-late-wide@328f4f27",
+    "sr-53/static-mtp-adamc@bd7c8a41"
+  ],
+  "notes": "[B][60m] Exact 1-flag paired control (DEFAULT_EXTRA_MODE=none, pure /data/train) for sr-40/exp10-b60m-24L457m-flagship-auto: 457.36M 24Lx1024Dx2560M pure-static MHGAU (lr_mult=0.85, stage3_double=0 VRAM guard, wsd_decay=0.78, z_loss=2e-4, SysBodyMacro=2, DualSurface + RowEq-AdamH + FBall-Head=0.85, static-late-wide windows, static-mtp-adamc, OOS-gated {final,swa,sph_swa,sph_pema} + folded 1/tau*).",
+  "submission_sha256": "327e01a5a49de3370c34dbdf31db7766d9470e8e4c45726d6bfed65c6b49ecfa"
+}
