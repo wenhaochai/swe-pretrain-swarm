@@ -93,7 +93,8 @@ _FA3_CAPS = {}
 
 
 class CopyTikTok:
-    """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets."""
+    """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets,
+    fast UTF-8 piece cache decode, and optional lossless system-body macro tokens."""
 
     def __init__(
         self,
@@ -103,17 +104,20 @@ class CopyTikTok:
         vocab_size: int,
         bos_id: int,
         eos_id: int,
+        system_bodies: dict = None,
     ):
         import tiktoken
 
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
         self.special_tokens = dict(special_tokens)
+        self.system_bodies = {str(k): int(v) for k, v in (system_bodies or {}).items()}
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
         max_id = max(
             max(mergeable_ranks.values()) if mergeable_ranks else 0,
             max(special_tokens.values()) if special_tokens else 0,
+            max(self.system_bodies.values()) if self.system_bodies else 0,
             self.bos_id,
             self.eos_id,
         )
@@ -129,29 +133,128 @@ class CopyTikTok:
             pb[idx] = b_seq
         for s, idx in self.special_tokens.items():
             pb[idx] = s.encode("utf-8")
+        for s_body, idx in self.system_bodies.items():
+            pb[idx] = s_body.encode("utf-8")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
+        ps = [None] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
-                char_len[idx] = len(b.decode("utf-8"))
+                dec_s = b.decode("utf-8")
+                char_len[idx] = len(dec_s)
+                ps[idx] = dec_s
             except UnicodeDecodeError:
                 char_len[idx] = -1
         self.char_len = char_len
+        self.ps = ps
+
+        self._sys_anchors = []
+        if self.system_bodies:
+            sh = "<|start_header_id|>"
+            eh = "<|end_header_id|>"
+            eot = "<|eot_id|>"
+            if sh in self.special_tokens and eh in self.special_tokens and eot in self.special_tokens:
+                self._sys_anchors.append((f"{sh}system{eh}", eot))
+            im_s = "<|im_start|>"
+            im_e = "<|im_end|>"
+            if im_s in self.special_tokens and im_e in self.special_tokens:
+                self._sys_anchors.append((f"{im_s}system", im_e))
+
+    def _split_sys_body(self, text: str):
+        if not self._sys_anchors or not text:
+            return None, None, None
+        for hdr, end_tok in self._sys_anchors:
+            i = text.find(hdr, 0, 512)
+            if i < 0:
+                continue
+            b0 = i + len(hdr)
+            b1 = text.find(end_tok, b0)
+            if b1 <= b0:
+                continue
+            mid = self.system_bodies.get(text[b0:b1])
+            if mid is not None:
+                return text[:b0], mid, text[b1:]
+        return None, None, None
 
     def encode(self, text: str) -> list:
-        return self._enc.encode(text, allowed_special="all")
+        pre, mid, post = self._split_sys_body(text)
+        if mid is None:
+            return self._enc.encode(text, allowed_special="all")
+        return (
+            self._enc.encode(pre, allowed_special="all")
+            + [mid]
+            + self._enc.encode(post, allowed_special="all")
+        )
+
+    def encode_to_numpy(self, text: str) -> np.ndarray:
+        pre, mid, post = self._split_sys_body(text)
+        if mid is None:
+            return self._enc.encode_to_numpy(text, allowed_special="all")
+        a = self._enc.encode_to_numpy(pre, allowed_special="all")
+        b = self._enc.encode_to_numpy(post, allowed_special="all")
+        out = np.empty(len(a) + 1 + len(b), dtype=a.dtype)
+        out[:len(a)] = a
+        out[len(a)] = mid
+        out[len(a) + 1:] = b
+        return out
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
-        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        nt = max(1, int(num_threads))
+        if not self._sys_anchors:
+            return self._enc.encode_batch(texts, num_threads=nt, allowed_special="all")
+        n = len(texts)
+        plain_idx = []
+        plain_txt = []
+        macro_jobs = []
+        sub_txts = []
+        for idx, t in enumerate(texts):
+            pre, mid, post = self._split_sys_body(t)
+            if mid is None:
+                plain_idx.append(idx)
+                plain_txt.append(t)
+            else:
+                p_i = len(sub_txts)
+                sub_txts.append(pre)
+                sub_txts.append(post)
+                macro_jobs.append((idx, mid, p_i))
+        out = [None] * n
+        if plain_txt:
+            enc_p = self._enc.encode_batch(plain_txt, num_threads=nt, allowed_special="all")
+            for idx, ids in zip(plain_idx, enc_p):
+                out[idx] = ids
+        if sub_txts:
+            enc_s = self._enc.encode_batch(sub_txts, num_threads=nt, allowed_special="all")
+            for idx, mid, p_i in macro_jobs:
+                out[idx] = enc_s[p_i] + [mid] + enc_s[p_i + 1]
+        return out
 
     def decode(self, ids) -> str:
+        if isinstance(ids, (list, tuple)):
+            n = len(ids)
+            if n == 0:
+                return ""
+            if n == 1:
+                t0 = int(ids[0])
+                if 0 <= t0 < self.vocab_size:
+                    s0 = self.ps[t0]
+                    if s0 is not None:
+                        return s0
+                    return self.pb[t0].decode("utf-8", errors="replace")
+            elif n == 2:
+                t0, t1 = int(ids[0]), int(ids[1])
+                if 0 <= t0 < self.vocab_size and 0 <= t1 < self.vocab_size:
+                    s0, s1 = self.ps[t0], self.ps[t1]
+                    if s0 is not None and s1 is not None:
+                        return s0 + s1
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
             return self.special_tokens[s]
+        if s in self.system_bodies:
+            return self.system_bodies[s]
         b = s.encode("utf-8")
         return self.mergeable_ranks.get(b)
 
@@ -205,6 +308,11 @@ class CopyTikTok:
             "special_tokens": self.special_tokens,
             "tokens_b64": ordered,
         }
+        if self.system_bodies:
+            payload["system_bodies_b64"] = {
+                base64.b64encode(k.encode("utf-8")).decode("ascii"): int(v)
+                for k, v in self.system_bodies.items()
+            }
         tmp = path + f".tmp.{os.getpid()}"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(payload, f, separators=(",", ":"))
@@ -218,6 +326,9 @@ class CopyTikTok:
         for idx, b64 in enumerate(d["tokens_b64"]):
             if b64 is not None:
                 mergeable_ranks[base64.b64decode(b64)] = idx
+        sys_bodies = {}
+        for k_b64, v in d.get("system_bodies_b64", {}).items():
+            sys_bodies[base64.b64decode(k_b64.encode("ascii")).decode("utf-8")] = int(v)
         return cls(
             pat_str=d["pat_str"],
             mergeable_ranks=mergeable_ranks,
@@ -225,6 +336,7 @@ class CopyTikTok:
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
+            system_bodies=sys_bodies,
         )
 
 
@@ -259,7 +371,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
           * secondary double-escaped -> single-escaped (`\\\\n -> \\n`, `\\" -> \"`),
           * asymmetric many-to-one `cat -n` gutter transducer (`\n    43\t -> \\n`).
       - `bij_lut[V]` (`int64`): strictly 1-to-1 bijective `raw <-> single-escaped` lookup (excluding many-to-one
-        `cat -n` gutters so `w_{\\n}` never receives multi-row drift) for causal Dynamic Evaluation.
+        `cat -n` gutters so `w_{\\n}` never receives multi-row drift).
       - `canon_lut[V]` (`int64`): canonical surface collapse (`escaped -> raw` AND `cat -n` gutter `-> \n`)
         for `ToolArgsTokenTagger` prequential `args_copy` & IDF-gated hindsight `copy_src`.
       - `stats` (`dict`): diagnostic counts (`n_bij_pairs`, `n_sec_escape`, `n_gutter_trans`).
@@ -271,7 +383,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     if not isinstance(tok, CopyTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
-    specials_set = set(tok.special_tokens.values())
+    specials_set = set(tok.special_tokens.values()) | set(getattr(tok, "system_bodies", {}).values())
     mr = tok.mergeable_ranks
 
     # Pass 1: find all single-token RFC-8259 escape edges `u -> esc(u)`
@@ -986,7 +1098,7 @@ def scatter_surface_grad_(gW: torch.Tensor, rows: torch.Tensor, tmp: torch.Tenso
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -1003,7 +1115,8 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self.reset_parameters()
+        if init_weights:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1367,30 +1480,6 @@ class MHGAU(nn.Module):
             return x
         return rms_norm(x, self.norm, self.c["eps"])
 
-    @torch.no_grad()
-    def hidden_prefix_layers(
-        self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
-        n_frozen: int, log_pos=None, sink_local=None,
-    ):
-        """Run the first `n_frozen` layers and return `(x, x0, skips)` for KV-cached upper-trunk TTA."""
-        use_bf16 = ids_flat.is_cuda or os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1"
-        dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw = self.embed_tokens(ids_flat).to(dt)
-        dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
-        x0 = rms_norm(raw, self.emb_norm, self.c["eps"])
-        L = len(self.layers)
-        n_enc = L // 2
-        skips = []
-        x = raw
-        for i in range(min(int(n_frozen), L)):
-            blk = self.layers[i]
-            sk = skips.pop() if (blk.use_skip and skips) else None
-            sk_mask = sink_global if blk.window < 0 else sink_loc
-            x = blk(x, x0, sk, cos, sin, dk_flat, lp_flat, sk_mask, cu_seqlens, max_seqlen)
-            if i < n_enc:
-                skips.append(x)
-        return x, x0, skips
-
 
 def doc_boundaries_and_pos(ids_2d, eos_id: int = EOS_ID):
     """ids [B, T] -> (cu_seqlens int32, max_len int, pos_ids long [B*T], doc_keep bool [B*T]).
@@ -1447,209 +1536,6 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
     return cu, max_len, pos_ids, doc_keep
 
 
-def build_vocab_role_tables(tok, vocab_size: int, bos_id, eos_id: int):
-    """Precomputes token-byte metadata for the strictly causal left-to-right prefix turn scanner."""
-    is_ident = np.zeros(vocab_size, dtype=bool)
-    has_lt_gt = np.zeros(vocab_size, dtype=bool)
-    pb = [b""] * vocab_size
-    specials_set = set()
-    if isinstance(tok, CopyTikTok):
-        pb = list(tok.pb[:vocab_size])
-        specials_set = set(tok.special_tokens.values())
-        eh_id = tok.token_to_id("<|end_header_id|>")
-        eot_id = tok.token_to_id("<|eot_id|>")
-    else:
-        eh_id = tok.token_to_id("<|end_header_id|>")
-        eot_id = tok.token_to_id("<|eot_id|>")
-        for tid in range(vocab_size):
-            s = tok.id_to_token(tid)
-            if s is not None:
-                pb[tid] = s.encode("utf-8", errors="ignore")
-    if bos_id is not None and 0 <= int(bos_id) < vocab_size:
-        specials_set.add(int(bos_id))
-    if eos_id is not None and 0 <= int(eos_id) < vocab_size:
-        specials_set.add(int(eos_id))
-    if eh_id is not None:
-        specials_set.add(int(eh_id))
-    if eot_id is not None:
-        specials_set.add(int(eot_id))
-
-    for tid in range(vocab_size):
-        if tid in specials_set:
-            has_lt_gt[tid] = True
-            continue
-        b = pb[tid]
-        if not b:
-            continue
-        if b"<" in b or b">" in b:
-            has_lt_gt[tid] = True
-        for ch in b:
-            if (65 <= ch <= 90) or (97 <= ch <= 122) or ch == 95:
-                is_ident[tid] = True
-                break
-    return {
-        "pb": pb,
-        "is_ident": is_ident,
-        "has_lt_gt": has_lt_gt,
-        "eh_id": -1 if eh_id is None else int(eh_id),
-        "eot_id": -1 if eot_id is None else int(eot_id),
-        "bos_id": -1 if bos_id is None else int(bos_id),
-        "eos_id": int(eos_id),
-    }
-
-
-
-def compute_causal_role_and_reset(
-    ids_list,
-    role_tbl: dict,
-    w_think_ident: float = 0.12,
-    w_tool_ident: float = 0.90,
-    w_tool_other: float = 0.50,
-):
-    """Pure left-to-right causal finite-state scanner (`0` lookahead).
-    Returns `(w, reset_on_tgt)`:
-      - `w[i]` (`float32`): adaptation weight when `ids_list[i]` is predicted as target; depends ONLY on `ids_list[:i+1]`.
-      - `reset_on_tgt[i]` (`bool`): True when `ids_list[i]` is `<eos>` / `<bos>`, resetting fast-weight traces across
-        packed document boundaries (`causal_max_diff == 0.0` across multi-doc inputs).
-    Separates `system` (`0.0`, freezing boilerplate drift) from `tool` / `<tool_response>` (`0.90`/`0.50`, capturing
-    verbatim `str_replace` `old_str` copy sources) and freezes `<think>` (`0.12`/`0.0`), while remaining template-agnostic
-    if `--mode final` uses ChatML or raw XML tags without `<|start_header_id|>`.
-    """
-    n = len(ids_list)
-    w = np.zeros(n, dtype=np.float32)
-    reset_on_tgt = np.zeros(n, dtype=np.bool_)
-    if n <= 1:
-        return w, reset_on_tgt
-    pb = role_tbl["pb"]
-    is_ident = role_tbl["is_ident"]
-    has_lt_gt = role_tbl["has_lt_gt"]
-    eh_id = role_tbl["eh_id"]
-    eot_id = role_tbl["eot_id"]
-    bos_id = role_tbl["bos_id"]
-    eos_id = role_tbl["eos_id"]
-    V = len(pb)
-
-    role = 0
-    sub = 0
-    in_hdr = False
-    tag_win = 0
-    tail = b""
-    prev_id = int(ids_list[0])
-    if prev_id == eos_id or prev_id == bos_id:
-        reset_on_tgt[0] = True
-    elif 0 <= prev_id < V and has_lt_gt[prev_id]:
-        b0 = pb[prev_id]
-        tag_win = 10
-        tail = b0[-64:]
-        if tail.endswith(b"<|start_header_id|>"):
-            in_hdr = True
-
-    for i in range(1, n):
-        tid = int(ids_list[i])
-        if tid < 0 or tid >= V or tid == eos_id or tid == bos_id:
-            if tid == eos_id or tid == bos_id:
-                reset_on_tgt[i] = True
-                role = 0
-                sub = 0
-                in_hdr = False
-                tag_win = 0
-                tail = b""
-            prev_id = tid
-            continue
-
-        is_ctrl = False
-        if has_lt_gt[tid] or in_hdr:
-            if has_lt_gt[tid]:
-                tag_win = 10
-            else:
-                tag_win = max(tag_win, 4)
-        if tag_win > 0:
-            b_tok = pb[tid]
-            tail = (tail + b_tok)[-64:]
-            tag_win -= 1
-            if tail.endswith(b"<|start_header_id|>"):
-                in_hdr = True
-                is_ctrl = True
-            elif tid == eot_id or tail.endswith(b"<|im_end|>"):
-                role = 0
-                sub = 0
-                in_hdr = False
-                is_ctrl = True
-            elif tid == eh_id:
-                in_hdr = False
-                is_ctrl = True
-                if tail.endswith(b"<|start_header_id|>assistant<|end_header_id|>") or tail.endswith(b"assistant<|end_header_id|>"):
-                    role = 1
-                    sub = 0
-                elif tail.endswith(b"<|start_header_id|>user<|end_header_id|>") or tail.endswith(b"user<|end_header_id|>"):
-                    role = 2
-                    sub = 0
-                elif tail.endswith(b"<|start_header_id|>system<|end_header_id|>") or tail.endswith(b"system<|end_header_id|>"):
-                    role = 3
-                    sub = 0
-                else:
-                    role = 4
-                    sub = 0
-            elif not in_hdr:
-                chk_len = len(b_tok) + 16
-                recent = tail[-chk_len:]
-                if b"<|im_start|>system" in recent:
-                    role = 3
-                    sub = 0
-                elif b"<|im_start|>assistant" in recent:
-                    role = 1
-                    sub = 0
-                elif b"<|im_start|>user" in recent:
-                    role = 2
-                    sub = 0
-                elif b"<|im_start|>tool" in recent:
-                    role = 4
-                    sub = 0
-                elif b"<think>" in recent:
-                    sub = 1
-                elif sub == 1 and b"</think>" in recent:
-                    sub = 0
-                    is_ctrl = True
-                elif b"<tool_call>" in recent:
-                    sub = 2
-                elif sub == 2 and b"</tool_call>" in recent:
-                    sub = 0
-                    is_ctrl = True
-                elif b"<tool_response>" in recent:
-                    sub = 3
-                elif sub == 3 and b"</tool_response>" in recent:
-                    sub = 0
-                    is_ctrl = True
-
-        if prev_id == eos_id or in_hdr or is_ctrl:
-            w[i] = 0.0
-            prev_id = tid
-            continue
-
-        ident = bool(is_ident[tid])
-        if sub == 2:
-            w[i] = 1.0
-        elif sub == 1:
-            w[i] = w_think_ident if ident else 0.0
-        elif sub == 3 or role == 4:
-            w[i] = w_tool_ident if ident else w_tool_other
-        elif role == 3:
-            w[i] = 0.0
-        elif role == 1:
-            w[i] = 0.65 if ident else 0.20
-        elif role == 2:
-            w[i] = 0.75 if ident else 0.30
-        else:
-            w[i] = 0.65 if ident else 0.25
-        prev_id = tid
-    return w, reset_on_tgt
-
-
-def compute_causal_target_weights(ids_list, role_tbl: dict, w_ctx_ident: float = 0.25) -> np.ndarray:
-    w, _ = compute_causal_role_and_reset(ids_list, role_tbl)
-    return w
-
-
 class _M:
     """Pure-static causal inference wrapper for single or multi-model shared-tokenizer `MHGAU`."""
 
@@ -1686,12 +1572,14 @@ class _M:
         else:
             self.ens_temps = [max(0.05, float(t)) for t in ens_temps]
 
-        V = int(model.c["vocab"])
-        self._role_tbl = build_vocab_role_tables(
-            tok, V, model.c.get("bos_id", BOS_ID), self.eos_id
-        )
         cfg_eot = int(model.c.get("eot_id", -1))
-        self.eot_id = cfg_eot if cfg_eot >= 0 else int(self._role_tbl.get("eot_id", -1))
+        if cfg_eot >= 0:
+            self.eot_id = cfg_eot
+        else:
+            tid_eot = tok.token_to_id("<|eot_id|>") if hasattr(tok, "token_to_id") else None
+            self.eot_id = -1 if tid_eot is None else int(tid_eot)
+        self._head_cast = None
+        self._head_cast_key = None
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1743,7 +1631,15 @@ class _M:
             log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
             sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
             h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
-            W = self.model.lm_head.weight.to(h.dtype)
+            w_src = self.model.lm_head.weight
+            if w_src.dtype == h.dtype:
+                W = w_src
+            else:
+                w_key = (w_src._version, w_src.data_ptr(), w_src.device, h.dtype)
+                if self._head_cast is None or self._head_cast_key != w_key:
+                    self._head_cast = w_src.detach().to(h.dtype)
+                    self._head_cast_key = w_key
+                W = self._head_cast
             out = torch.empty(B * T, V, dtype=torch.float32, device=self.device)
             inv_t0 = 1.0 / self.ens_temps[0]
             for i in range(0, B * T, 4096):
@@ -1780,8 +1676,25 @@ class _M:
         return torch.cat(outs, dim=0)
 
 
+def _fast_load_mhgau(mcfg: dict, weights_path: str, dev: torch.device) -> MHGAU:
+    with torch.device("meta"):
+        m = MHGAU(mcfg, init_weights=False)
+    sd = torch.load(weights_path, map_location=dev)
+    for k, v in list(sd.items()):
+        if torch.is_tensor(v) and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
+            sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+    m.load_state_dict(sd, assign=True)
+    m._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+    m._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
+    m.mark_weights_dirty()
+    m.eval()
+    return m
+
+
 def load(out_dir, device):
-    cfg = json.load(open(os.path.join(out_dir, "config.json")))
+    dev = torch.device(device)
+    with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f_cfg:
+        cfg = json.load(f_cfg)
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
         tok = CopyTikTok.load(custom_path)
@@ -1792,22 +1705,16 @@ def load(out_dir, device):
 
     ens_cfg = cfg.get("ensemble", None)
     if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
-        models = []
-        for mem in ens_cfg["members"]:
-            m_i = MHGAU(mem["model"]).to(device)
-            sd_i = torch.load(os.path.join(out_dir, mem["weights_file"]), map_location=device)
-            m_i.load_state_dict(sd_i)
-            m_i.eval()
-            models.append(m_i)
+        models = [
+            _fast_load_mhgau(mem["model"], os.path.join(out_dir, mem["weights_file"]), dev)
+            for mem in ens_cfg["members"]
+        ]
         model = models[0]
         extra_models = models[1:]
         ens_weights = ens_cfg.get("weights", None)
         ens_temps = ens_cfg.get("temps", None)
     else:
-        model = MHGAU(cfg["model"]).to(device)
-        sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
-        model.load_state_dict(sd)
-        model.eval()
+        model = _fast_load_mhgau(cfg["model"], os.path.join(out_dir, "model.pt"), dev)
         extra_models = None
         ens_weights = None
         t0_cfg = cfg.get("temp", None)

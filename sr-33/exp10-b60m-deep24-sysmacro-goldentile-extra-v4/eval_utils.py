@@ -112,7 +112,17 @@ def calibrate_ensemble_weights(
     stride = max(1, T_win // 2)
     filt_val = _filter_docs_with_args(val_doc_ids, cats_np, offs, T_win, stride, max_windows=2)
     eval_docs = list(filt_val)[: (4 if smoke_mode else 24)]
-    my_docs = eval_docs[rank::world]
+    all_wins = []
+    for doc in eval_docs:
+        lo, hi = int(offs[doc, 0]), int(offs[doc, 1])
+        nw = 0
+        for w_lo, w_hi, sc_start in _iter_doc_windows(lo, hi, T_win, stride):
+            if nw >= 2:
+                break
+            if w_hi - w_lo >= 4:
+                all_wins.append((w_lo, w_hi, sc_start))
+            nw += 1
+    my_wins = all_wins[rank::world]
 
     t_grid = [0.92, 0.96, 1.00, 1.03, 1.06, 1.09, 1.12, 1.16, 1.20, 1.25, 1.32] if cal_temp else [1.00]
     t1_idx = t_grid.index(1.00)
@@ -121,36 +131,27 @@ def calibrate_ensemble_weights(
     per_m_lps = [[[] for _ in range(n_t)] for _ in range(n_m)]
     tot_bytes = 0
     with torch.no_grad():
-        for doc in my_docs:
-            lo, hi = int(offs[doc, 0]), int(offs[doc, 1])
-            nw = 0
-            for w_lo, w_hi, sc_start in _iter_doc_windows(lo, hi, T_win, stride):
-                if nw >= 2:
-                    break
-                if w_hi - w_lo < 4:
-                    continue
-                tags = np.asarray(cats_np[w_lo + 1 : w_hi], dtype=np.uint8)
-                mask_np = (tags == 6) | (tags == 7)
-                if sc_start > 0:
-                    mask_np[: max(0, sc_start - 1)] = False
-                qi = np.flatnonzero(mask_np)
-                if len(qi) == 0:
-                    nw += 1
-                    continue
-                ids = torch.from_numpy(np.asarray(toks_np[w_lo:w_hi], dtype=np.int64)).to(device)
-                pos = torch.from_numpy(qi).to(device=device, dtype=torch.long)
-                tgt = ids[pos + 1]
-                tot_bytes += int(ctok.pb_lens[tgt.detach().cpu().numpy()].sum())
-                for m_idx in range(n_m):
-                    out_m = runner._run_one_seq(m_idx, ids)
-                    q_logits = out_m.index_select(0, pos).float()
-                    del out_m
-                    for ti, tau in enumerate(t_grid):
-                        lp_m = F.log_softmax(q_logits * (1.0 / tau), dim=-1)
-                        tgt_lp = lp_m.gather(1, tgt.unsqueeze(1)).squeeze(1)
-                        per_m_lps[m_idx][ti].append(tgt_lp)
-                    del q_logits
-                nw += 1
+        for w_lo, w_hi, sc_start in my_wins:
+            tags = np.asarray(cats_np[w_lo + 1 : w_hi], dtype=np.uint8)
+            mask_np = (tags == 6) | (tags == 7)
+            if sc_start > 0:
+                mask_np[: max(0, sc_start - 1)] = False
+            qi = np.flatnonzero(mask_np)
+            if len(qi) == 0:
+                continue
+            ids = torch.from_numpy(np.asarray(toks_np[w_lo:w_hi], dtype=np.int64)).to(device)
+            pos = torch.from_numpy(qi).to(device=device, dtype=torch.long)
+            tgt = ids[pos + 1]
+            tot_bytes += int(ctok.pb_lens[tgt.detach().cpu().numpy()].sum())
+            for m_idx in range(n_m):
+                out_m = runner._run_one_seq(m_idx, ids)
+                q_logits = out_m.index_select(0, pos).float()
+                del out_m
+                for ti, tau in enumerate(t_grid):
+                    lp_m = F.log_softmax(q_logits * (1.0 / tau), dim=-1)
+                    tgt_lp = lp_m.gather(1, tgt.unsqueeze(1)).squeeze(1)
+                    per_m_lps[m_idx][ti].append(tgt_lp)
+                del q_logits
 
     inv_ln2 = 1.0 / math.log(2.0)
     b_tot = torch.tensor([float(tot_bytes)], dtype=torch.float64, device=device)

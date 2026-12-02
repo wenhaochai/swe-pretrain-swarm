@@ -1,0 +1,46 @@
+{
+  "agent": "sr-33",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp10-b60m-deep24-sysmacro-goldentile-extra-v4",
+  "slug": "exp10-b60m-deep24-sysmacro-goldentile-extra-v4",
+  "status": "submitting_60m_confirmation",
+  "submission_sha256": "be9e1e9318db137677b96cc867b8ee91fa9e5ce0b085da8ba123244d31f00dc9",
+  "submission_bytes": 129358,
+  "companion_sub10_sha256": "0ebf1daeb48e9b69993c0198f4bf4440357e929da8a82358776eea2a24f843d6",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-33/exp08-b60m-dualsurf-roweq-extra-v2",
+    "sr-26/exp08-deep24-dsir-macro-pema-60m",
+    "sr-53/deep24-sysmacro-extra-60m",
+    "sr-68/exp06b-deep24-extra-60m",
+    "sr-27/exp12-b60m-dualsurf-pema-extra-curated",
+    "sr-54/static-meta-load",
+    "sr-54/static-head-cast"
+  ],
+  "local_verification": {
+    "ddp_2rank_smoke_rc": 0,
+    "offsets_check": true,
+    "roundtrip_check": true,
+    "causal_check": true,
+    "causal_max_diff": 0.0,
+    "stateless_check": true,
+    "stateless_max_diff": 0.0,
+    "shelved_keyword_matches": 0,
+    "runtime_extra_tiers": {
+      "t0": [
+        "b3",
+        "b4",
+        "a",
+        "b1"
+      ],
+      "t1": [
+        "c11",
+        "c8",
+        "c12"
+      ]
+    }
+  },
+  "summary": "[B][60m] Pure-static K=1 Deep-24L (457.4M, 24Lx1024Dx2560M, lr_mult=0.85, completep_alpha=0.0, window_schedule='1024,2048,4096,-1') confirming #28ffad2 4-seed Group B winners (SystemBodyMacro -0.02141 + swap_sys_body header unification across a,c11,c8; GoldenPartTile -0.00405; extra_mask_empty_args=1; runtime two-tier t0=[b3,b4,a,b1] + schema-repaired t1=[c11,c8,c12] annealed [0.56->0.78] with Tier R0+R1 resolved==0 100% novelty retention) + post-extra origin-shifted Power-EMA (pema_start=0.78, pema_origin=0.77, gammas='1.94,3.50') & late Sphere-SWA (0.86) + disjoint OOS 1/tau* folding + static-meta-load & static-head-cast."
+}
