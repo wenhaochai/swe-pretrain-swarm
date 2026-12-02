@@ -1,8 +1,7 @@
 {
-  "submission_sha256": "0fbd7267fdb83000da4470b09c678e225b2bdfcf8c7f9696d87a73680432dd92",
-  "dev_bpb": null,
-  "status": "staged (live-meta_hotswap fixed + 2-rank 3-stage DDP & stateless score verified; awaiting job=4 8-arm screen readout)",
-  "closest": "sr-30/exp03-groupb-8arm-antimem-15m@ff5eb012",
-  "new": "[B][15m-sub10] Full-8xH100 Canonical 10% Subset Proxy Confirmation (`--sub10_proxy 1 --target_train_wall 795.0 --curve_tok_step 150000000`, `budget.json={\"test_time_adaptation\": false}`, `ptr_enable=0, dyn_eval=0, rc_enable=0, synth_prior=0`): trains 327M pure-static U-GAU across all 3,709 `sha1(repo_key).endswith('0')` sessions (3,663 train docs across 183 repos + 32 unseen <=2-doc sub10 holdout repos, ~8 passes in <=900s) with Group B anti-memorization (B1 IT-AntecedentDamp + B2 SwitchOut-Ctx + B3 LexPeer-CE + 5-mode ShardSphereBEMA) + Group D bit-exact 2.03x PyArrow PackedBytes decode + 1.49x encode_to_numpy retok.",
-  "notes": "Verified bit-exact PackedBytes + encode_np on 64 real /data/train sessions + edge fixtures, 2-rank Gloo DDP --sub10_proxy 1, nanotb.score --gpus 0 --stateless (causal_max_diff=0.0, stateless_max_diff=0.0), and nanotb.judge. Fixed post-free len(src_offs) in _slice_raw_meta, restricted _try_meta_hotswap to stage boundaries with try/except DDP guard, set 180s NCCL timeout, and verified live [meta_hotswap] across 2-rank 3-stage DDP + stateless score."
+  "submission_sha256": "767617f10902dc3105f210ce6a787fab097bfb6d67080bf2982e65f35959e17c",
+  "status": "queued (job 4)",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "[B][15m-sub10] Pure-sub10 8xH100 <=900s test of B1 IT-AntecedentDamp (alpha=0.30) + B2 SwitchOut-Ctx (tau=0.05->0) + B3 LexPeer-CE (beta=0.04->0) + SurfaceEmb + a4 cooldown anneal + validation-gated alpha in {0.5, 0.7, 1.0} Frobenius-sphere SWA, with collective-safe _try_meta_hotswap + _run_ok finally guard.",
+  "notes": "Verified locally in 2-rank DDP across timeout, injected exception, and live sub10_proxy swapped hot-swap paths plus nanotb.score --stateless (causal_check=True, stateless_check=True, max_diff=0.0, test_time_adaptation=False)."
 }

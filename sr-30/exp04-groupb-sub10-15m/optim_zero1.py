@@ -592,7 +592,7 @@ class ShardedSplitMuonH:
     @torch.no_grad()
     def sync_fp32_to_model(self, use_ema: bool = False, avg_mode: str = None):
         """Gathers sharded FP32 master trunk, VE, `lm_head`, and returns gathered per-row Fisher `row_nu` (`[V]`).
-        `avg_mode`: `"raw"` | `"ema"` | `"swa"` | `"swa_tight"` | `"swa_half"` | `"blend"`.
+        `avg_mode`: `"raw"` | `"ema"` | `"swa"` | `"swa_tight"` | `"swa_07"` | `"swa_half"` | `"blend"`.
         """
         use_dist = dist.is_initialized() and self.world > 1
         has_ema = getattr(self, "_ema_steps", 0) > 0 and getattr(self, "_ema_P_sh", None) is not None
@@ -608,7 +608,7 @@ class ShardedSplitMuonH:
             mode = "raw"
         elif mode == "swa_tight" and not has_swa_tight:
             mode = "swa" if has_swa else "raw"
-        elif mode in ("swa", "swa_half") and not has_swa:
+        elif mode in ("swa", "swa_07", "swa_half") and not has_swa:
             mode = "raw"
 
         if getattr(self, "_raw_adam_backup", None) is None and mode != "raw":
@@ -627,6 +627,10 @@ class ShardedSplitMuonH:
             p_src_map = self._swa_tight_P_sh
             h_src = self._swa_tight_head_sh
             adam_src = self._swa_tight_adam
+        elif mode == "swa_07":
+            p_src_map = {k: 0.3 * self.P_sh[k] + 0.7 * self._swa_P_sh[k] for k in self.groups}
+            h_src = (0.3 * self.head_sh + 0.7 * self._swa_head_sh).contiguous()
+            adam_src = [0.3 * rp.float() + 0.7 * sp for rp, sp in zip(raw_adam_ref, self._swa_adam)]
         elif mode == "swa_half":
             p_src_map = {k: 0.5 * (self.P_sh[k] + self._swa_P_sh[k]) for k in self.groups}
             h_src = (0.5 * (self.head_sh + self._swa_head_sh)).contiguous()

@@ -30,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
@@ -168,7 +169,7 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.25)
     ap.add_argument("--dup_rel", type=float, default=0.28)
-    ap.add_argument("--meta_timeout_s", type=float, default=220.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=270.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -231,7 +232,7 @@ def parse():
     ap.add_argument("--ptr_force_save", type=int, default=0)
     ap.add_argument("--rc_enable", type=int, default=0)
     ap.add_argument("--rc_steps", type=int, default=384)
-    ap.add_argument("--target_train_wall", type=float, default=795.0)
+    ap.add_argument("--target_train_wall", type=float, default=785.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -956,37 +957,43 @@ def retokenize_corpus_parallel(
     use_native_np = getattr(ctok._enc, "encode_to_numpy", None) is not None
 
     if rank == 0:
-        if 0 < args.max_steps <= 16 and args.seq_len < 8192:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
-            cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            if use_native_np:
-                with ThreadPoolExecutor(max_workers=threads_per_rank) as cal_pool:
-                    list(cal_pool.map(ctok.encode_np, cal_texts))
+        try:
+            if 0 < args.max_steps <= 16 and args.seq_len < 8192:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
             else:
-                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
-            else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-        meta = [tmp_dir, int(n_use), float(cal_mb_s)]
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                if use_native_np:
+                    with ThreadPoolExecutor(max_workers=threads_per_rank) as cal_pool:
+                        list(cal_pool.map(ctok.encode_np, cal_texts))
+                else:
+                    ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
+                if est_wall_s <= args.retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
+            est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+            meta = [tmp_dir, int(n_use), float(cal_mb_s)]
+        except Exception as exc:
+            traceback.print_exc()
+            meta = ["__ERR__", repr(exc), 0.0]
     else:
         meta = [None, 0, 0.0]
 
     if use_ddp:
         dist.broadcast_object_list(meta, src=0)
+    if meta[0] == "__ERR__":
+        raise RuntimeError(f"Rank-0 retokenize setup failed: {meta[1]}")
     tmp_dir, n_use, cal_mb_s = meta[0], int(meta[1]), float(meta[2])
 
     doc_indices = (
@@ -3713,6 +3720,8 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             time.sleep(0.04)
         if ready_info is None:
             raise RuntimeError("Timed out waiting for rank-0 pre-CUDA setup (_setup_ready.json)")
+        if ready_info.get("error"):
+            raise RuntimeError(f"Rank-0 pre-CUDA setup failed: {ready_info['error']}")
         tmp_dir = str(ready_info["tmp_dir"])
         total_toks = int(ready_info["total_toks"])
         t_tok_fit = float(ready_info["tok_fit_s"])
@@ -3754,11 +3763,24 @@ def _run_main():
     _run_ok = False
     try:
         # 1-3. Pre-CUDA 64-worker forked fused setup BEFORE touching CUDA or NCCL!
-        (
-            tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
-            toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
-            repo_fb_list, pre_raw_meta, meta_scanner, retok_tmp_dir, retok_stats,
-        ) = run_pre_cuda_fused_setup(args, rank, world, t_start_epoch)
+        try:
+            (
+                tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
+                toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
+                repo_fb_list, pre_raw_meta, meta_scanner, retok_tmp_dir, retok_stats,
+            ) = run_pre_cuda_fused_setup(args, rank, world, t_start_epoch)
+        except Exception as exc:
+            if rank == 0:
+                traceback.print_exc()
+                try:
+                    os.makedirs(args.out, exist_ok=True)
+                    err_flag = os.path.join(args.out, "_setup_ready.json")
+                    with open(err_flag + f".err.{os.getpid()}", "w", encoding="utf-8") as f_ef:
+                        json.dump({"ts": time.time(), "error": repr(exc)}, f_ef)
+                    os.replace(err_flag + f".err.{os.getpid()}", err_flag)
+                except Exception:
+                    pass
+            raise
         t_tok_fit = float(retok_stats["tok_fit_s"])
         pretag_s = 0.0
 
@@ -3832,70 +3854,74 @@ def _run_main():
             return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
 
         if rank == 0:
-            shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
-                prompt_hashes, args.stratify_shards, args.seed + 1000
-            )
-            if pre_raw_meta is not None:
-                raw_meta = pre_raw_meta
-                meta_s = float(retok_stats.get("pre_meta_s", 0.0))
-                meta_err = str(retok_stats.get("pre_meta_err", "ok"))
-                meta_pending = False
-            else:
-                raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
-                meta_pending = (meta_err == "running")
-            if raw_meta is not None:
-                active_meta = _slice_raw_meta(raw_meta)
-            else:
-                active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
-
-            screen_val_local = retok_stats.get("screen_val_local")
-            if screen_val_local:
-                ptr_fit_docs = []
-                cand_v = sorted((int(x) for x in screen_val_local), key=lambda d: (int(offs[d, 1] - offs[d, 0]), d))
-                r1_v = [d for d in cand_v if int(active_meta[0][d]) == 1]
-                src_v = r1_v if len(r1_v) >= max(4, k_val_eval // 2) else [d for d in cand_v if int(active_meta[0][d]) != 0]
-                if len(src_v) > k_val_eval and k_val_eval > 0:
-                    q_v = np.linspace(0, len(src_v) - 1, k_val_eval, dtype=np.int64)
-                    val_eval_docs = sorted(src_v[int(p)] for p in q_v)
-                else:
-                    val_eval_docs = sorted(src_v)
-                val_phs = {int(prompt_hashes[d]) for d in cand_v}
-                val_rps = {active_meta[1][d] for d in cand_v if active_meta[1][d]}
-                train_excl_set = set(cand_v)
-                for d_i in range(len(offs)):
-                    if d_i in train_excl_set:
-                        continue
-                    if (active_meta[1][d_i] and active_meta[1][d_i] in val_rps) or (int(prompt_hashes[d_i]) in val_phs):
-                        train_excl_set.add(d_i)
-            else:
-                ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
-                    offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
+            try:
+                shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
+                    prompt_hashes, args.stratify_shards, args.seed + 1000
                 )
-            p_inc, repo_ids, sel_stats = compute_selection_plan(
-                offs, active_meta, prompt_hashes, train_excl_set,
-                T=args.seq_len,
-                one_win_per_sess=bool(args.one_win_per_sess),
-                tier_a_frac=args.tier_a_frac,
-                repo_alpha=args.repo_alpha,
-                res0_rel=args.res0_rel,
-                dup_rel=args.dup_rel,
-            )
-            seen_train_docs = pick_seen_train_eval_docs(
-                offs, active_meta, p_inc, train_excl_set, val_eval_docs, k_seen_eval, args.seed, args.seq_len
-            )
-            doc_act_lens = np.minimum((offs[:, 1] - offs[:, 0]).astype(np.float64), float(args.seq_len))
-            active_train_tokens = max(int(args.seq_len), int(round(float(np.sum(doc_act_lens * p_inc)))))
-            sel_stats["sub10_proxy"] = bool(getattr(args, "sub10_proxy", 0))
-            sel_stats["meta_pending_s1"] = bool(meta_pending)
-            sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
-            sel_stats["n_val_eval"] = len(val_eval_docs)
-            sel_stats["n_seen_eval"] = len(seen_train_docs)
-            sel_stats["active_train_tokens"] = int(active_train_tokens)
-            plan_pkg = (
-                shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, seen_train_docs,
-                sorted(train_excl_set), int(active_train_tokens),
-                p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
-            )
+                if pre_raw_meta is not None:
+                    raw_meta = pre_raw_meta
+                    meta_s = float(retok_stats.get("pre_meta_s", 0.0))
+                    meta_err = str(retok_stats.get("pre_meta_err", "ok"))
+                    meta_pending = False
+                else:
+                    raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
+                    meta_pending = (meta_err == "running")
+                if raw_meta is not None:
+                    active_meta = _slice_raw_meta(raw_meta)
+                else:
+                    active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
+
+                screen_val_local = retok_stats.get("screen_val_local")
+                if screen_val_local:
+                    ptr_fit_docs = []
+                    cand_v = sorted((int(x) for x in screen_val_local), key=lambda d: (int(offs[d, 1] - offs[d, 0]), d))
+                    r1_v = [d for d in cand_v if int(active_meta[0][d]) == 1]
+                    src_v = r1_v if len(r1_v) >= max(4, k_val_eval // 2) else [d for d in cand_v if int(active_meta[0][d]) != 0]
+                    if len(src_v) > k_val_eval and k_val_eval > 0:
+                        q_v = np.linspace(0, len(src_v) - 1, k_val_eval, dtype=np.int64)
+                        val_eval_docs = sorted(src_v[int(p)] for p in q_v)
+                    else:
+                        val_eval_docs = sorted(src_v)
+                    val_phs = {int(prompt_hashes[d]) for d in cand_v}
+                    val_rps = {active_meta[1][d] for d in cand_v if active_meta[1][d]}
+                    train_excl_set = set(cand_v)
+                    for d_i in range(len(offs)):
+                        if d_i in train_excl_set:
+                            continue
+                        if (active_meta[1][d_i] and active_meta[1][d_i] in val_rps) or (int(prompt_hashes[d_i]) in val_phs):
+                            train_excl_set.add(d_i)
+                else:
+                    ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
+                        offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
+                    )
+                p_inc, repo_ids, sel_stats = compute_selection_plan(
+                    offs, active_meta, prompt_hashes, train_excl_set,
+                    T=args.seq_len,
+                    one_win_per_sess=bool(args.one_win_per_sess),
+                    tier_a_frac=args.tier_a_frac,
+                    repo_alpha=args.repo_alpha,
+                    res0_rel=args.res0_rel,
+                    dup_rel=args.dup_rel,
+                )
+                seen_train_docs = pick_seen_train_eval_docs(
+                    offs, active_meta, p_inc, train_excl_set, val_eval_docs, k_seen_eval, args.seed, args.seq_len
+                )
+                doc_act_lens = np.minimum((offs[:, 1] - offs[:, 0]).astype(np.float64), float(args.seq_len))
+                active_train_tokens = max(int(args.seq_len), int(round(float(np.sum(doc_act_lens * p_inc)))))
+                sel_stats["sub10_proxy"] = bool(getattr(args, "sub10_proxy", 0))
+                sel_stats["meta_pending_s1"] = bool(meta_pending)
+                sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
+                sel_stats["n_val_eval"] = len(val_eval_docs)
+                sel_stats["n_seen_eval"] = len(seen_train_docs)
+                sel_stats["active_train_tokens"] = int(active_train_tokens)
+                plan_pkg = (
+                    shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, seen_train_docs,
+                    sorted(train_excl_set), int(active_train_tokens),
+                    p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                plan_pkg = ("__ERR__", repr(exc))
         else:
             plan_pkg = None
 
@@ -3903,6 +3929,8 @@ def _run_main():
             obj_list = [plan_pkg]
             dist.broadcast_object_list(obj_list, src=0)
             plan_pkg = obj_list[0]
+        if isinstance(plan_pkg, tuple) and len(plan_pkg) == 2 and plan_pkg[0] == "__ERR__":
+            raise RuntimeError(f"Rank-0 selection plan failed: {plan_pkg[1]}")
         (
             shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, seen_train_docs,
             train_excl_list, active_train_tokens,
@@ -4675,6 +4703,8 @@ def _run_main():
                 return False
             if rank == 0:
                 try:
+                    if os.environ.get("_NANOTB_FORCE_HOTSWAP_EXC") == "1":
+                        raise RuntimeError("injected_hotswap_exception_test")
                     raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=wait_s, force_kill=False)
                     still_running = (meta_err2 == "running")
                     if raw_m2 is not None:
@@ -4731,6 +4761,7 @@ def _run_main():
                     else:
                         hs_pkg = ("failed", None, None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
                 except Exception as exc:
+                    traceback.print_exc()
                     hs_pkg = ("failed", None, None, None, None, None, None, None, None, 0.0, f"exc:{exc!r}")
             else:
                 hs_pkg = None
@@ -4829,16 +4860,20 @@ def _run_main():
                 if screen_mode
                 else max(1, int(args.curve_tok_step) if int(args.curve_tok_step) > 0 else int(active_train_tokens))
             )
+            hit_tok_milestone = (curve_unit_toks > 0 and total_tokens >= next_pass_milestone * curve_unit_toks)
+            hit_ref_step = (not screen_mode and bool(getattr(args, "sub10_proxy", 0)) and step in (2880, 3820))
             if (
                 not should_finalize_now
                 and not smoke_small
-                and curve_unit_toks > 0
-                and total_tokens >= next_pass_milestone * curve_unit_toks
+                and (hit_tok_milestone or hit_ref_step)
                 and len(val_curve_docs) > 0
             ):
                 did_curve_eval = True
-                m_pass = int(total_tokens // curve_unit_toks)
-                next_pass_milestone = m_pass + 1
+                if hit_tok_milestone:
+                    m_pass = int(total_tokens // curve_unit_toks)
+                    next_pass_milestone = m_pass + 1
+                else:
+                    m_pass = f"step{step}"
                 pass_equiv = round(float(total_tokens) / float(max(1, active_train_tokens)), 3)
                 t_cv0 = time.perf_counter()
                 model.set_dropout(0.0)
@@ -4898,6 +4933,7 @@ def _run_main():
                 if has_swa_tight_acc:
                     cand_modes.append("swa_tight")
                 if has_swa_acc:
+                    cand_modes.append("swa_07")
                     cand_modes.append("swa_half")
                 if has_ema_acc and has_swa_acc:
                     cand_modes.append("blend")
@@ -5287,7 +5323,7 @@ def _run_main():
             except Exception:
                 pass
         _cleanup_retok_dir(retok_tmp_dir, rank)
-        if use_ddp and dist.is_initialized():
+        if _run_ok and use_ddp and dist.is_initialized():
             try:
                 dist.destroy_process_group()
             except Exception:
