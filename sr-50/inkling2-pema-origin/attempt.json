@@ -1,0 +1,9 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "budget_seconds": 3600,
+  "notes": "CPU-only same-trajectory PEMA clock comparison. No archive, official job, or metric for this branch; staged parent unchanged.",
+  "claim": "#8883518"
+}

@@ -57,7 +57,7 @@ def pack(tok, text, call, span, n=96):
     return (arr, 1+len(ids)-keep, pos), score.span_bytes(snip, [(a, b)])
 
 
-def prepare():
+def prepare(skip_panels=0):
     saved = []
     fit = R.fit_tiktok_from_texts
     def capture(*args, **kw):
@@ -65,31 +65,36 @@ def prepare():
     with patch.object(R, 'fit_tiktok_from_texts', capture):
         spec, lens, train, _, _ = R.build_repo_disjoint_dataset()
     tok, = saved
-    panels = [[], []]; counts = [Counter(), Counter()]; byte_counts = [0, 0]
     with gzip.open('/data/train/sessions.jsonl.gz', 'rt') as stream:
         old = old_pool(stream)
-        for line in stream:
-            obj = json.loads(line)
-            repo = str(obj.get('repo_key') or obj.get('repo') or 'unknown')
-            if not obj.get('resolved') or repo == 'unknown' or repo in old:
-                continue
-            i = zlib.crc32(repo.encode()) % 2
-            if len(panels[i]) >= 60 or counts[i][repo] >= 3:
-                continue
-            text = obj['text']
-            for call in score.tool_call_spans(text, score.assistant_spans(text)):
-                spans = score.tool_args_spans(text, [call])
-                if not spans:
+        for round_idx in range(skip_panels + 1):
+            panels = [[], []]; counts = [Counter(), Counter()]; byte_counts = [0, 0]
+            for line in stream:
+                obj = json.loads(line)
+                repo = str(obj.get('repo_key') or obj.get('repo') or 'unknown')
+                if not obj.get('resolved') or repo == 'unknown' or repo in old:
                     continue
-                rec = pack(tok, text, call, spans[0])
-                if rec is None:
-                    continue
-                w, nb = rec; panels[i].append(w); counts[i][repo] += 1; byte_counts[i] += nb
+                i = zlib.crc32(repo.encode()) % 2
                 if len(panels[i]) >= 60 or counts[i][repo] >= 3:
+                    continue
+                text = obj['text']
+                for call in score.tool_call_spans(text, score.assistant_spans(text)):
+                    spans = score.tool_args_spans(text, [call])
+                    if not spans:
+                        continue
+                    rec = pack(tok, text, call, spans[0])
+                    if rec is None:
+                        continue
+                    w, nb = rec; panels[i].append(w); counts[i][repo] += 1; byte_counts[i] += nb
+                    if len(panels[i]) >= 60 or counts[i][repo] >= 3:
+                        break
+                if min(map(len, panels)) >= 60:
                     break
-            if min(map(len, panels)) >= 60:
-                break
-    assert min(map(len, panels)) == 60 and not (counts[0].keys() & counts[1].keys())
+            repos = counts[0].keys() | counts[1].keys()
+            assert min(map(len, panels)) == 60 and not (counts[0].keys() & counts[1].keys())
+            assert repos.isdisjoint(old)
+            if round_idx < skip_panels:
+                old.update(repos)
     scales = [sum(int(lens[arr[pos]].sum()) for arr, _, pos in panel) / nb for panel, nb in zip(panels, byte_counts)]
     audit = dict(excluded_repositories=len(old), panel_repositories=list(map(len,counts)), argument_bytes=byte_counts,
                  denominator_correction=scales, panel_tokens=[sum(len(pos) for _,_,pos in panel) for panel in panels])

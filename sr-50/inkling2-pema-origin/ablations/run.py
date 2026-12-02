@@ -288,7 +288,7 @@ def eval_tool_args_bpb(m: M.Inkling2Mini, windows, pb_lens: np.ndarray, prior, c
     return arg_bpb, all_bpb
 
 
-def run_arm_seed(arm_name: str, cfg_extra: dict, seed: int, ctok, pb_lens, w_train, w_eval, steps: int):
+def run_arm_seed(arm_name: str, cfg_extra: dict, seed: int, ctok, pb_lens, w_train, w_eval, steps: int, checkpoint_study=None):
     t0 = time.perf_counter()
     torch.manual_seed(1337 + seed)
     V = ctok.vocab_size
@@ -385,7 +385,9 @@ def run_arm_seed(arm_name: str, cfg_extra: dict, seed: int, ctok, pb_lens, w_tra
 
         if s in (1, 25, 50, 75, steps):
             print(f"[step] {arm_name} seed={seed} {s}/{steps} train_s={time.perf_counter()-train0:.3f}", flush=True)
-        if s >= swa_start and (s - swa_start) % 4 == 0:
+        if checkpoint_study is not None:
+            checkpoint_study.snapshot(s, opt)
+        elif s >= swa_start and (s - swa_start) % 4 == 0:
             opt.sync_fp32_to_model()
             cur_sd = {k: v.detach().clone() for k, v in m.state_dict().items()}
             if swa_sum is None:
@@ -396,6 +398,8 @@ def run_arm_seed(arm_name: str, cfg_extra: dict, seed: int, ctok, pb_lens, w_tra
             swa_n += 1
 
     train_s = time.perf_counter() - train0
+    if checkpoint_study is not None:
+        return checkpoint_study.evaluate(seed, train_s, m, opt, pb_lens)
     eval0 = time.perf_counter()
     opt.sync_fp32_to_model()
     raw_sd = {k: v.detach().clone() for k, v in m.state_dict().items()}

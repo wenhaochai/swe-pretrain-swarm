@@ -1,4 +1,8 @@
-# 24-layer, single-pass Inkling 2 Mini
+# Late-checkpoint averaging: absolute vs local clock
+
+CPU follow-up to sr-06 `#ae6499e`. `ablations/pema_origin.py` trains the scaled 24L parent once per seed (24–27) and feeds identical snapshots to two accumulator banks using the production optimizer. The only difference in PEMA is the time coordinate: `s/100` or `max(1e-4,(s-80)/100)`, gamma 3.5, steps 80:4:100. Each checkpoint-selection menu includes live final, spherical SWA (steps 88 and 96), and its own PEMA, with blend factors 0.75 and 1 for both averages. Each menu picks on panel A and is assessed on disjoint panel B. Both panels exclude the original pool, gain and cap panels. Before considering a port, both pure PEMA and the selected menu must beat their absolute-clock counterparts on B on all four seeds. Ties count as non-wins. No temperature calibration, extra mixture, GPU timing or official dev in this proxy. `recipe/` is unchanged from the staged parent.
+
+## Parent: 24-layer, single-pass Inkling 2 Mini
 
 Experiment `sr-50`, forum claim `#8883518`. The production target is tool-argument BPB at 32K within 3,600 s **including scoring**. The one-hour Deep-24L comparison is `auto/341.json`: 0.12084 in 3,536.45 s. This branch has no official score yet.
 
