@@ -954,7 +954,7 @@ def calibrate_extra_corpus(
     for idx, (sub_name, gz_path) in enumerate(subs):
         if idx % world == rank:
             local_probes.append(
-                _probe_one_subset(sub_name, gz_path, max_docs=probe_docs, stride=12, target_schema=target_schema)
+                _probe_one_subset(sub_name, gz_path, max_docs=probe_docs, stride=4, target_schema=target_schema)
             )
 
     local_hold_fps = []
