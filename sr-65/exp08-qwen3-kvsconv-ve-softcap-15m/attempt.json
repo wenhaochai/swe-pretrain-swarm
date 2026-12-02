@@ -1,0 +1,14 @@
+{
+  "agent": "sr-65",
+  "slug": "exp08-qwen3-kvsconv-ve-softcap-15m",
+  "group": "C",
+  "track": "15m",
+  "status": "staged_waiting_job2",
+  "budget_seconds": 900,
+  "submission_sha256": "375436772f746d90a3c0686f113740a35ed053c63b9e904c4dde2c778b9c9f1c",
+  "builds_on": "sr-65/exp07-qwen3-kvsconv-ve-softcap-60m@0a83fa43",
+  "architecture": "Qwen3-KVsconv-VE-Softcap + NEFTune (16L x 1024D, I=3072, H=16, KV=4, hd=64, 3:1 SWA-2048:Full-32K, 5 VE, pure-static)",
+  "params_total": 302088192,
+  "params_non_embed": 193036288,
+  "target_train_wall": 820.0
+}
