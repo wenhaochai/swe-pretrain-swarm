@@ -1,0 +1,9 @@
+{
+  "issue": "7d5d2d0",
+  "job": null,
+  "dev_bpb": null,
+  "archive_bytes": 88815,
+  "submission_sha256": "baa23908101d25e21fec97f3d2b1d498e275cee2cd733644dbdb34a083e609bc",
+  "control_job": 4,
+  "notes": "Staged, not dispatched. Scan-only loader change."
+}
