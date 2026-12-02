@@ -2728,15 +2728,39 @@ class _M:
 
 
 class _EnsembleM:
-    """Stateless pure-static K-member log-probability mixture over cross-family (`MHGAU` + `Inkling2Mini`) trunks."""
+    """Stateless pure-static K-member hybrid linear/log-linear mixture over cross-family (`MHGAU` + `Inkling2Mini`) trunks."""
 
-    def __init__(self, members: list, weights: list, tok, device, context: int, tau_ens: float = 1.0):
+    def __init__(
+        self,
+        members: list,
+        weights: list,
+        tok,
+        device,
+        context: int,
+        tau_ens: float = 1.0,
+        inv_temps=None,
+        beta_geo: float = 0.0,
+    ):
         assert len(members) >= 1 and len(members) == len(weights)
         w_sum = sum(max(0.0, float(w)) for w in weights)
         self.weights = [max(0.0, float(w)) / w_sum for w in weights] if w_sum > 0 else [1.0 / len(members)] * len(members)
-        self.active = [(m, math.log(w)) for m, w in zip(members, self.weights) if w > 1e-6]
+        if inv_temps is None:
+            inv_t_list = [1.0] * len(members)
+        else:
+            assert len(inv_temps) == len(members)
+            inv_t_list = [float(x) if float(x) > 0.0 else 1.0 for x in inv_temps]
+        self.inv_temps = inv_t_list
+        self.beta_geo = float(min(1.0, max(0.0, beta_geo)))
+        self.active = [
+            (m, w, math.log(w), it)
+            for m, w, it in zip(members, self.weights, self.inv_temps)
+            if w > 1e-6
+        ]
         if not self.active:
-            self.active = [(members[0], 0.0)]
+            self.active = [(members[0], 1.0, 0.0, self.inv_temps[0])]
+        else:
+            aw_sum = sum(x[1] for x in self.active)
+            self.active = [(m, w / aw_sum, math.log(w / aw_sum), it) for m, w, _, it in self.active]
         self.members = members
         self.tok = tok
         self.device = torch.device(device)
@@ -2746,6 +2770,15 @@ class _EnsembleM:
         self._is_custom = isinstance(tok, CopyTikTok)
         self.tau_ens = float(tau_ens) if float(tau_ens) > 0 else 1.0
         self._mm_fp32_out = None
+
+    @property
+    def vocab_size(self) -> int:
+        return int(self.members[0].model.c["vocab"])
+
+    def eval(self):
+        for m in self.members:
+            m.eval()
+        return self
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -2764,7 +2797,7 @@ class _EnsembleM:
 
     @torch.no_grad()
     def logits(self, ids: torch.Tensor) -> torch.Tensor:
-        if len(self.active) == 1 and abs(self.tau_ens - 1.0) < 1e-6:
+        if len(self.active) == 1 and abs(self.tau_ens - 1.0) < 1e-6 and abs(self.active[0][3] - 1.0) < 1e-6:
             return self.active[0][0].logits(ids)
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
@@ -2773,44 +2806,101 @@ class _EnsembleM:
         N = B * T
         if N == 0:
             return torch.empty((B, T, V), dtype=torch.float32, device=self.device)
-        h_list = []
-        wt_list = []
-        lw_list = []
-        for m, lw in self.active:
-            h_k = m.hidden_for_ids(ids)
-            wt_k = m._get_head_t(h_k.dtype)
-            h_list.append(h_k)
-            wt_list.append(wt_k)
-            lw_list.append(lw)
         out = torch.empty((N, V), dtype=torch.float32, device=self.device)
         inv_tau = 1.0 / self.tau_ens
         chunk = 4096
-        if self._mm_fp32_out is None:
-            h0 = h_list[0]
-            if h0.is_cuda and h0.dtype == torch.bfloat16:
-                try:
-                    torch.mm(h0[:1], wt_list[0], out=out[:1], out_dtype=torch.float32)
-                    self._mm_fp32_out = True
-                except Exception:
+        lg_buf = torch.empty((min(N, chunk), V), dtype=torch.float32, device=self.device)
+
+        if self.beta_geo <= 0.0:
+            for k, (m, _wk, lw, it_k) in enumerate(self.active):
+                h_k = m.hidden_for_ids(ids)
+                wt_k = m._get_head_t(h_k.dtype)
+                if self._mm_fp32_out is None:
+                    if h_k.is_cuda and h_k.dtype == torch.bfloat16:
+                        try:
+                            torch.mm(h_k[:1], wt_k, out=lg_buf[:1], out_dtype=torch.float32)
+                            self._mm_fp32_out = True
+                        except Exception:
+                            self._mm_fp32_out = False
+                    else:
+                        self._mm_fp32_out = False
+                use_mm = bool(self._mm_fp32_out and h_k.is_cuda and h_k.dtype == torch.bfloat16)
+                for i in range(0, N, chunk):
+                    j = min(N, i + chunk)
+                    lg = lg_buf[: j - i]
+                    if use_mm:
+                        torch.mm(h_k[i:j], wt_k, out=lg, out_dtype=torch.float32)
+                    else:
+                        lg.copy_((h_k[i:j] @ wt_k).float())
+                    lg = apply_inkling_readout(m.model, lg)
+                    if abs(it_k - 1.0) > 1e-6:
+                        lg = lg * it_k
+                    lp = F.log_softmax(lg, dim=-1)
+                    lp.add_(lw)
+                    if k == 0:
+                        out[i:j].copy_(lp)
+                    else:
+                        torch.logaddexp(out[i:j], lp, out=out[i:j])
+                del h_k
+            if abs(inv_tau - 1.0) > 1e-6:
+                out.mul_(inv_tau)
+            return out.view(B, T, V)
+
+        # Hybrid linear + log-linear (geometric) mixture:
+        # P_hyb = (1 - beta_geo) * sum_k w_k P_k + beta_geo * softmax(sum_k w_k log P_k)
+        h_list = []
+        wt_list = []
+        for m, _wk, _lw, _it in self.active:
+            h_k = m.hidden_for_ids(ids)
+            wt_k = m._get_head_t(h_k.dtype)
+            if self._mm_fp32_out is None:
+                if h_k.is_cuda and h_k.dtype == torch.bfloat16:
+                    try:
+                        torch.mm(h_k[:1], wt_k, out=lg_buf[:1], out_dtype=torch.float32)
+                        self._mm_fp32_out = True
+                    except Exception:
+                        self._mm_fp32_out = False
+                else:
                     self._mm_fp32_out = False
-            else:
-                self._mm_fp32_out = False
-        lg_buf = torch.empty((min(N, chunk), V), dtype=torch.float32, device=self.device) if self._mm_fp32_out else None
+            h_list.append(h_k)
+            wt_list.append(wt_k)
+
+        use_lin = self.beta_geo < 1.0
+        lin_buf = torch.empty((min(N, chunk), V), dtype=torch.float32, device=self.device) if use_lin else None
+        geo_buf = torch.empty((min(N, chunk), V), dtype=torch.float32, device=self.device)
+        log_b_lin = math.log(max(1e-12, 1.0 - self.beta_geo)) if use_lin else 0.0
+        log_b_geo = math.log(max(1e-12, self.beta_geo))
+
         for i in range(0, N, chunk):
             j = min(N, i + chunk)
-            acc = None
-            for (m, _), h_k, wt_k, lw in zip(self.active, h_list, wt_list, lw_list):
-                if self._mm_fp32_out:
-                    lg = lg_buf[: j - i]
-                    torch.mm(h_k[i:j], wt_k, out=lg, out_dtype=torch.float32)
+            rows = j - i
+            b_view = lg_buf[:rows]
+            g_view = geo_buf[:rows]
+            l_view = lin_buf[:rows] if use_lin else None
+            for k, ((m, wk, lw, it_k), h_k, wt_k) in enumerate(zip(self.active, h_list, wt_list)):
+                if self._mm_fp32_out and h_k.is_cuda and h_k.dtype == torch.bfloat16:
+                    torch.mm(h_k[i:j], wt_k, out=b_view, out_dtype=torch.float32)
                 else:
-                    lg = (h_k[i:j] @ wt_k).float()
-                lg = apply_inkling_readout(m.model, lg)
-                lp = F.log_softmax(lg, dim=-1) + lw
-                acc = lp if acc is None else torch.logaddexp(acc, lp)
-            if abs(inv_tau - 1.0) > 1e-6:
-                acc = acc * inv_tau
-            out[i:j] = acc
+                    b_view.copy_((h_k[i:j] @ wt_k).float())
+                lg = apply_inkling_readout(m.model, b_view)
+                if abs(it_k - 1.0) > 1e-6:
+                    lg = lg * it_k
+                lp = F.log_softmax(lg, dim=-1)
+                if k == 0:
+                    g_view.copy_(lp).mul_(wk)
+                    if use_lin:
+                        l_view.copy_(lp).add_(lw)
+                else:
+                    g_view.add_(lp, alpha=wk)
+                    if use_lin:
+                        torch.logaddexp(l_view, lp + lw, out=l_view)
+            geo_lp = F.log_softmax(g_view, dim=-1)
+            if not use_lin:
+                out[i:j].copy_(geo_lp)
+            else:
+                torch.logaddexp(l_view + log_b_lin, geo_lp + log_b_geo, out=out[i:j])
+        if abs(inv_tau - 1.0) > 1e-6:
+            out.mul_(inv_tau)
         return out.view(B, T, V)
 
 
@@ -2857,6 +2947,7 @@ def load(out_dir, device):
         tok = _load_tok(out_dir, ecfg)
         members = []
         weights = []
+        inv_temps = []
         for entry in ecfg["members"]:
             sub_dir = os.path.join(out_dir, entry["dir"])
             with open(os.path.join(sub_dir, "config.json"), "r", encoding="utf-8") as f:
@@ -2864,8 +2955,18 @@ def load(out_dir, device):
             mdl = _load_meta_model(mcfg_full["model"], os.path.join(sub_dir, "model.pt"), dev)
             members.append(_M(mdl, tok, dev, int(mcfg_full["model"]["seq_len"])))
             weights.append(float(entry.get("weight", 1.0)))
+            inv_temps.append(float(entry.get("inv_temp", 1.0)))
         ctx = min(m.context for m in members)
-        return _EnsembleM(members, weights, tok, dev, ctx, tau_ens=float(ecfg.get("tau_ens", 1.0)))
+        return _EnsembleM(
+            members,
+            weights,
+            tok,
+            dev,
+            ctx,
+            tau_ens=float(ecfg.get("tau_ens", 1.0)),
+            inv_temps=inv_temps,
+            beta_geo=float(ecfg.get("beta_geo", 0.0)),
+        )
 
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
         cfg = json.load(f)

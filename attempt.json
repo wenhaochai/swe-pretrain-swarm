@@ -1,16 +1,16 @@
 {
-  "submission_sha256": "bddc9331a2946c5c45c51505bf434d378983a4bb3873544672828ba112b50539",
+  "submission_sha256": "b3a30f21f3a29a491d99d32018474e356de753137e72b81c665e3a83ae74e81e",
   "job_id": null,
-  "budget_seconds": 3600,
+  "budget_seconds": 9000,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "staged_verified_60m_awaiting_job3_slot",
+  "status": "staged_verified_fastqueue_k2_crossfamily_awaiting_slot",
   "builds_on": [
-    "sr-57/exp10-inkling2-unloop24-nextt-60m@8cfe4a1d",
+    "sr-57/exp10-inkling2-unloop24-nextt-60m@59d11768",
     "sr-57/exp09-inkling2-unloop24-supermerge-60m@2890bec1",
     "sr-53/static-dualsurf-head-marginal@7fc43c33",
     "sr-54/d-inkling-sublayers@2cc1b429",
     "sr-56/d-inkling-attnres-v2"
   ],
-  "notes": "Group C [C][60m] exp10 (v2 — tanh30 fused SM90 readout upgrade): Empirical 2-Seed Paired Gating on strictly unseen /data/train repos (11,070 tool-args bytes, 0 /data/dev reads) across Screens A, B, and C2 on Unlooped 24L D=1024 Inkling 2 Mini (353.73M total / 286.62M non-emb, 4 exact mod-8==0 Muon buckets, 0 banned/dev-leak hits, budget.json omitted). Every retained change won 2/2 paired seeds: (1) KEPT SublayerScale(2.0, 0.5) (--inkling_subscale 1: disabling hurt +0.04869 BPB 2/2), (2) ENABLED --head_marginal args_only --head_marginal_center lse0 --head_marginal_mass 8.0 + --demote_empty_args 1 (-0.08027 BPB 2/2 vs exp09 A0), (3) ENABLED unit-gain <eos>-isolated Q-Canon (--inkling_q_canon 1, 0-spill SM90 canon_sconv_triton, -0.00173 BPB 2/2 -> B1 mean 3.26256), (4) UPGRADED readout from asym23 to symmetric --inkling_readout tanh30 (30*tanh(raw/30) + mb_args, fused SM90 SOFTCAP_MODE==2 using Hopper native tanh.approx.f32, 0 extra SMEM bytes preserving 396 resident CTAs): C2_tanh30_lse0 = 3.24223 (s0=3.25654, s1=3.22791), beating B1_asym23 by -0.02034 BPB (2/2), beating C1_linear_lse0 (3.24488) on 2/2 seeds (-0.00252 s0, -0.00279 s1), and totaling -0.10234 BPB vs exp09 control (3.34457), (5) FALSIFIED & REJECTED Canon-D (+0.00305), Hydra (+0.01439), Full XSA (+0.01505), Canon-Emb (+0.00056), x0_mlp (+0.00207), and off=3/4 (+0.01120/+0.00331 vs off=5), (6) ENABLED single-pass inkling_attnres_v2 + forward-only packed [wg; wu] _GateUp (--inkling_pack_mlp 1). Verified: isolated importlib.util.spec_from_file_location scorer import PASS, stateless=0.0, causal=0.0, all 4 SOFTCAP_MODE CUDA/PyTorch numerical parity (dl<=4.77e-7, dgh<=1.40e-9, dgw<=1.86e-8), and 0 banned/dev hits."
+  "notes": "Group C [C][2h23m fast-queue <=9000s, NO budget.json] exp11: Pure-Static Cross-Family K=2 Ensemble combining orthogonal trunk families under a single shared V=32,768 CopyTikTok + DualSurface + extra_stream.py pipeline (setup paid once): (m0, 50% wall ~70.7m) Unlooped 24L 1-pass Inkling 2 Mini (353.73M, Block AttnRes-v2, SplitBand-FA3, Q-Canon, Smear, SublayerScale, Packed-MLP, fused SM90 SOFTCAP_MODE==2 tanh30 + ArgsOnly-LSE0 + DemoteEmpty) + (m1, 50% wall ~70.7m) Deep-24L MH-GAU (457.4M, U-Net skips, CTW-IsoCopy, HoloDepth, LexMixV, kv_sconv=kv(3), CompleteP). Also supports --ensemble_mode 3 for 6h flagship K=3 (Inkling-24L + MHGAU-24Lx1024D + MHGAU-16Lx1280D) targeting <=0.100 Dev AgenticBPB. Includes distributed @torch.no_grad() 2-fold size-balanced OOS CV calibration (optimize_cross_family_ensemble) of per-member weights, post-readout inv_temps, and hybrid linear/log-linear pooling beta_geo, N7-guarded rank-0 checkpoint + ensemble.json writes, clean inter-member GPU teardown (gc.collect + empty_cache + reset_inkling_compiled without invalidating Inductor optimizer cache), and upgraded _EnsembleM in model.py. Verified end-to-end: K=2 smoke training + optimize_cross_family_ensemble (accepted_oos=True, gain_vs_best_member=-0.25459), isolated importlib.util.spec_from_file_location scorer import PASS, stateless=0.0, causal=0.0, beta_geo={0.00, 0.35} lse_err<=4.77e-7, 18/18 py_compile OK, 0 banned/dev hits."
 }
