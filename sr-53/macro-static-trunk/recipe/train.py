@@ -1680,8 +1680,7 @@ def build_serpentine_workmatched_perm(
                 steps_arr = bundles.reshape(-1, B)
             else:
                 steps_arr = sc.reshape(-1, B)
-                for r in range(len(steps_arr)):
-                    rng.shuffle(steps_arr[r])
+                rng.permuted(steps_arr, axis=1, out=steps_arr)
             perm[off_b:off_b + blk_sz] = steps_arr[rng.permutation(len(steps_arr))].reshape(-1)
     return perm
 
