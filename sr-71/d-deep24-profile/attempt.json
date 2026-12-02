@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "0249a14d99d9487ada02565b31e58bbf2cb6d16bf23f001c4bb429ed6e5e6f04",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 1800,
+  "reached": false,
+  "notes": "Job 7 pending: kernel profile of the nanotb/336 recipe (1000 s train wall)."
+}
