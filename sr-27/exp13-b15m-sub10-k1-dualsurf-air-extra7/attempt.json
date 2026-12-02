@@ -1,9 +1,16 @@
 {
   "submission_sha256": "88a15ac5d31ce3635b66bba00ae0af1607fd17709b5971d4bf08bb0abf6f2e44",
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "status": "staged_next_after_job6 ([B][15m-sub10] K=1 352.44M 16Lx1024Dx3072FFN + GoldenPartTile(ctx_warmup=8192) + 7-Pool Curated extra/ + AIR-Aligned [0.68,1.00] S3 Cooldown + Area-Matched AIR (wsd_decay=0.52) + Closed-Form LR-FBall(0.88) + AdamC + Bilateral DualSurface + Cached _get_head_t + EDM2 Power-EMA, <= 900s)",
-  "closest": "sr-27/exp11-b15m-sub10-extra-curated@283a4132 (nanotb/288, 0.198360) + sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05 (nanotb/296, 0.182935)",
-  "new": "[B][15m-sub10] Single-trunk 352.44M (16Lx1024Dx3072FFN, K=1, lr_mult=0.95, target_train_wall=806s) combining: (1) Exact Disjoint Golden-Phase Partition Tiling (golden_part_tile=1, ctx_warmup=8192); (2) 7-pool curated /data/train/extra/ (extra_curated=2: Tier-0 b4,b3,b1 + Tier-1 ExtraANorm(a) & submit-safe OpenHandsNorm(c8,c12,c11), up to 600M tokens) mounted at stage1_end=0.14 (s2=(0.22,0.48,0.30)) and switched at stage2_end=0.68 to (1.0,0.0,0.0) pure primary sub10 (95.3% of Power-EMA weight inside pure primary /data/train, 2.26x more pure-primary AIR geodesic adaptation travel); (3) Area-matched AIR LR decay (arXiv:2610.40362, air_decay=1, c=8, wsd_decay=0.52) + closed-form AIR LR-FBall (0.88) + AdamC (wd_emb=0.005, wd_emb_anneal=2, arXiv:2506.02285) + Bilateral DualSurface + RowEq-AdamH(0.15) + cached contiguous _get_head_t eval + EDM2 Power-EMA(gamma=6.94) + T* fold.",
-  "notes": "Staged [B][15m-sub10] pure-static 12L 251M: WSD(0.78), 4-stage extra7, GoldenPartTile, fix_sampler_q, SystemBodyMacro, DualSurface, Head-Only FBall(0.88), Emb+MTP AdamC, SWA(0.80)+WidePEMA(0.30,2.50)+1/tau*, \u00a71.2-strict extra discovery, target_train_wall=820s."
+  "auto_record": "nanotb/342",
+  "job": 7,
+  "dev_bpb": 0.17293329128918544,
+  "dev_bpb_tool_args": 0.17298907682078812,
+  "dev_bpb_tool_call": 0.15357189052637868,
+  "dev_bpb_reply": 0.3138908219537454,
+  "train_wall_seconds": 828.6648608520627,
+  "score_seconds": 26.042435568990186,
+  "total_seconds": 854.7239835949149,
+  "steps": 4035,
+  "status": "completed_ok (nanotb/342: 0.17299 Dev AgenticBPB in 854.72s = 828.66s train + 26.04s score; -0.02537 vs sr-27/exp11 nanotb/288 0.19836)",
+  "closest": "sr-27/exp11-b15m-sub10-extra-curated@283a4132 (nanotb/288, 0.198360) + sr-26/exp07 (nanotb/304, 0.17695)",
+  "notes": "Completed [B][15m-sub10] pure-static 12L 251M (4035 steps, 1.058B tokens, 1.42M tok/s): 0.17299 Dev AgenticBPB in 854.72s (26.04s score). 7-pool runtime-curated extra/ (15,577 docs across 2,129 repos: b3,b4,b1 + harmonized c11,c8,c12,a) + 3-phase bridge->pure-primary cooldown + GoldenPartTile(ctx_warmup=8192) + DualSurface + RowEq-AdamH(0.15) + Head-Only FBall(0.88) + PEMA/SWA holdout selection (-0.02269 val BPB vs raw) + 1/tau* (tau=1.09, -0.00256 val BPB)."
 }
