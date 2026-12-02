@@ -1,7 +1,7 @@
 """Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW U-GAU
 + `IsoHomoCopyTikTok` + 396-CTA Branchless BF16 SMEM `HomoConj-CE` + Sync-Free `TF-MTP-{2,3}`
 + Zero-Padding 2-Bucket ZeRO-1 `ShardedSplitMuonH` + Horizon-b2 SDE Critical-Batch
-+ Strictly In-Clock Unified Bijective-Conjugate / Cache-Tilted 3TS Krause-RMS DynEval (`nanotb-16/exp10`).
++ Pure-Static Multi-Geometry SWA / Power-EMA + Unseen-Repo Calibration.
 """
 import os
 
@@ -46,11 +46,10 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
-import dyneval_hybrid as DH
 import extra_streamer as ES
 import model as M
 import optim_zero1 as OZ
-import post_stack as PS
+import eval_utils as EU
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -170,11 +169,7 @@ def parse():
     # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Speedrun Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--dyn_eval", type=int, default=0)
-    ap.add_argument("--dyn_holdout_docs", type=int, default=16)
-    ap.add_argument("--dyn_chunk", type=int, default=128)
-    ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
-    # Exp03 Multi-Epoch Regularization + Hybrid DynEval + Stacked Pointer + CopyMixer + Shared-Tok Ensemble
+    # Multi-Epoch Regularization + Pure-Static SWA / Power-EMA + Shared-Tok Ensemble
     ap.add_argument("--emb_drop", type=float, default=0.03)
     ap.add_argument("--head_drop", type=float, default=0.03)
     ap.add_argument("--emb_wd", type=float, default=0.0)
@@ -189,10 +184,6 @@ def parse():
     ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--swa_geom", type=str, default="auto", choices=["auto", "chord", "sphere", "sph07", "sph05", "rowgeo"])
     ap.add_argument("--completep_depth_scale", type=int, default=1)
-    ap.add_argument("--hybrid_dyn_eval", type=int, default=0)
-    ap.add_argument("--hybrid_max_top_adapt", type=int, default=0)
-    ap.add_argument("--use_pointer", type=int, default=0)
-    ap.add_argument("--use_copy_mixer", type=int, default=0)
     ap.add_argument("--holdout_docs", type=int, default=32)
     ap.add_argument("--post_reserve_s", type=float, default=55.0)
     # Group B (Data Efficiency — pure static, zero scoring cost, bit-identical control when disabled)
@@ -2708,7 +2699,7 @@ class StageLoader:
 
 
 
-# --------------------- Clock-Fraction WSD Schedule + Multi-Rate 2TS/3TS Krause-RMS DynEval Calibration
+# --------------------- Clock-Fraction WSD Schedule + Training-Only MTP
 class _MTPHorizonHead(torch.nn.Module):
     """Lightweight Teacher-Forced Gated Bilinear Horizon Head (`k=2` or `k=3`, training-only, zero inference cost)."""
 
@@ -2765,7 +2756,7 @@ class ToolCallMTPAdapter(torch.nn.Module):
         self.head3.init_weights(gen)
 
 
-# --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling + Post-Clock Multi-Rate 3TS Conjugate DynEval
+# --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling
 def clock_wsd_schedule(
     step: int,
     t_frac: float,
@@ -2830,233 +2821,6 @@ def wsd_fball_scale(t_frac: float, wsd_decay: float, min_lr_frac: float, final_s
         f_p = s + dp - 0.5 * (1.0 - m) * (dp * dp) / d
     return float(fs ** (f_p / max(1e-9, f_tot)))
 
-
-@torch.no_grad()
-@torch.no_grad()
-def build_head_fisher_precond(row_nu: torch.Tensor, cum_b2_head: float, prior_alpha: float = 4.0) -> torch.Tensor:
-    """Computes empirical-Bayes inverse-RMS Fisher prior `rsqrt(1 + alpha * (nu / med))` from gathered `row_nu` (`[V]`)."""
-    bc2 = max(1e-6, 1.0 - float(cum_b2_head))
-    row_v = row_nu.detach().float() / bc2
-    pos = row_v[row_v > 0]
-    if pos.numel() >= 16 and prior_alpha > 0.0:
-        med_v = max(float(pos.median().item()), 1e-30)
-        rel = (row_v / med_v).clamp(min=0.0, max=256.0)
-        phi_prior = torch.rsqrt(1.0 + float(prior_alpha) * rel)
-    else:
-        phi_prior = torch.ones_like(row_v)
-    return phi_prior.contiguous()
-
-
-def verify_dyn_causality(model, ctok: M.CopyTikTok, device: torch.device, seq_len: int, dyn_cfg: dict, head_fisher) -> float:
-    """Runs exact prefix-perturbation causality check (`nanotb.bpb.causal_check` logic, including `<eos>` multi-doc boundary
-    and non-chunk-aligned `cut`) with `dyn_eval` active.
-    """
-    c_sz = max(64, int(dyn_cfg.get("chunk", 128)))
-    T_chk = min(int(seq_len), max(c_sz * 4 + 73, 640))
-    if T_chk < 16:
-        return 0.0
-    w_wrap = M._M(model, ctok, device, seq_len, dyn_cfg=dyn_cfg, head_fisher=head_fisher)
-    g = torch.Generator().manual_seed(4242)
-    V = int(model.c["vocab"])
-    x = torch.randint(0, max(2, V - 8), (1, T_chk), generator=g, dtype=torch.long)
-    if T_chk > 96:
-        x[0, T_chk // 3] = int(model.c["eos_id"])
-    y = x.clone()
-    cut = T_chk // 2 + 17
-    y[:, cut:] = torch.randint(0, max(2, V - 8), (1, T_chk - cut), generator=g, dtype=torch.long)
-    lx = w_wrap.logits(x)[:, :cut]
-    ly = w_wrap.logits(y)[:, :cut]
-    diff = float((lx - ly).abs().max().item())
-    return diff
-
-
-def calibrate_dynamic_eval(
-    model,
-    ctok: M.CopyTikTok,
-    head_fisher: torch.Tensor,
-    holdout_texts: list,
-    seq_len: int,
-    dyn_chunk: int,
-    device: torch.device,
-    rank: int,
-    world: int,
-    use_ddp: bool,
-    smoke_mode: bool = False,
-):
-    """Strictly IN-CLOCK 8-GPU parallel calibration of Multi-Rate (`C=128 / 256`) Unified Bijective Escape-Conjugate
-    & Cache-Tilted (`gamma_neg, r0_pow`) 3TS Krause-RMS Spherical DynEval on unseen `--data/train` singleton repos.
-    Caches `h_static` once per window -> 0 trunk recompute, 0 autograd, <2.2s wall across 8xH100.
-    """
-    t0 = time.perf_counter()
-    static_cfg = {
-        "name": "static",
-        "enabled": False,
-        "head_mode": "sph_multits",
-        "chunk": int(dyn_chunk),
-        "eta_ultra": 0.0,
-        "eta_fast": 0.0,
-        "eta_slow": 0.0,
-        "gamma_conj": 0.0,
-        "gamma_neg": 1.0,
-        "r0_pow": 1.0,
-        "lr_head": 0.0,
-    }
-    n_docs = len(holdout_texts)
-    if n_docs == 0:
-        return static_cfg, {"status": "no_holdout_docs", "cal_s": 0.0}
-
-    candidates = [
-        static_cfg,
-        {"name": "2ts_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.12, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_256_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.26, "eta_fast": 0.36, "eta_slow": 0.15, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_conserv_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.22, "eta_fast": 0.24, "eta_slow": 0.10, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.28, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_128_mid_tilt", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.0, "gamma_neg": 0.72, "r0_pow": 0.90},
-        {"name": "3ts_128_mid_tilt_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 0.72, "r0_pow": 0.90},
-    ]
-    if smoke_mode:
-        candidates = [candidates[0], candidates[4], candidates[5], candidates[7]]
-
-    n_cand = len(candidates)
-    w_helper = M._M(model, ctok, device, seq_len, dyn_cfg=static_cfg, head_fisher=head_fisher)
-    r_dim = int(model.c.get("rope_dim", model.c["head_dim"] // 2))
-    rope_cos, rope_sin = M.rope_tables(seq_len, r_dim, model.c["rope_theta"], device)
-    eos_id = int(model.c["eos_id"])
-    eot_id_h = int(w_helper.eot_id)
-    ln2 = math.log(2.0)
-    Wh0 = model.lm_head.weight.detach().float()
-    min_doc_toks = max(64, int(dyn_chunk))
-
-    doc_bits = torch.zeros((n_cand, n_docs), dtype=torch.float64, device=device)
-    doc_bytes = torch.zeros((n_docs,), dtype=torch.float64, device=device)
-
-    my_docs = list(range(rank, n_docs, world))
-    cached_windows = []
-    with torch.no_grad():
-        for d_idx in my_docs:
-            text = holdout_texts[d_idx]
-            if not text:
-                continue
-            if smoke_mode and len(text) > seq_len * 24:
-                text = text[:seq_len * 24]
-            ids_list = w_helper.tokenize(text)
-            if len(ids_list) <= min_doc_toks:
-                continue
-            offs_list = w_helper.token_offsets(text)
-            asst_sp = assistant_spans(text)
-            tc_sp = tool_call_spans(text, asst_sp)
-            a_spans = tool_args_spans(text, tc_sp)
-            a_bytes = span_bytes(text, a_spans)
-            if a_bytes <= 0 or not offs_list:
-                continue
-            offs_np = np.asarray(offs_list, dtype=np.int64)
-            a_mask = model_output_mask(text, offs_np, a_spans)
-            doc_bytes[d_idx] = float(a_bytes)
-            S = max(1, seq_len // 2)
-            lo, prev = 0, 0
-            n_tok = len(ids_list)
-            while lo < n_tok:
-                hi = min(lo + seq_len, n_tok)
-                sf = max(1, prev - lo)
-                win_ids_list = ids_list[lo:hi]
-                win_mask_np = a_mask[lo:hi]
-                if len(win_ids_list) > sf and bool(win_mask_np[sf:].any()):
-                    ids_2d = torch.tensor([win_ids_list], dtype=torch.long, device=device)
-                    cu_r, _, pos_r, dk_r = M.doc_boundaries_and_pos(ids_2d, eos_id=eos_id)
-                    cos_r = rope_cos.index_select(0, pos_r)
-                    sin_r = rope_sin.index_select(0, pos_r)
-                    ids_1d = ids_2d.reshape(-1)
-                    log_pos_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
-                    sink_r = (~dk_r) | (ids_1d == eot_id_h) if eot_id_h >= 0 else (~dk_r)
-                    h_static = model.hidden(
-                        ids_1d, cos_r, sin_r, dk_r, cu_r, max(1, len(win_ids_list)),
-                        log_pos=log_pos_r, sink_local=sink_r,
-                    )
-                    w_np, reset_np = M.compute_causal_role_and_reset(win_ids_list, w_helper._role_tbl)
-                    w_tgt = torch.from_numpy(w_np).to(device=device, dtype=torch.float32)
-                    sel_mask = torch.from_numpy(win_mask_np[sf:len(win_ids_list)]).to(device=device, dtype=torch.bool)
-                    cached_windows.append((d_idx, sf, ids_1d, sel_mask, h_static, w_tgt, w_np, reset_np))
-                if hi == n_tok:
-                    break
-                prev = hi
-                lo += S
-
-        for c_idx, c_cfg in enumerate(candidates):
-            for (d_idx, sf, ids_1d, sel_mask, h_static, w_tgt, w_np, reset_np) in cached_windows:
-                logits = M.dyn_logits_from_h_static(
-                    Wh0, h_static, ids_1d, w_tgt, w_np, reset_np, head_fisher, c_cfg,
-                    bij_lut=w_helper._bij_lut,
-                )
-                T_w = ids_1d.shape[0]
-                nll_bits = F.cross_entropy(logits[sf - 1:T_w - 1], ids_1d[sf:T_w], reduction="none") / ln2
-                doc_bits[c_idx, d_idx] += float(nll_bits[sel_mask].double().sum().item())
-
-    del cached_windows
-    if use_ddp:
-        dist.all_reduce(doc_bits, op=dist.ReduceOp.SUM)
-        dist.all_reduce(doc_bytes, op=dist.ReduceOp.SUM)
-
-    valid_d = doc_bytes > 0
-    n_valid = int(valid_d.sum().item())
-    total_bytes = float(doc_bytes[valid_d].sum().item())
-    if n_valid == 0 or total_bytes <= 0:
-        return static_cfg, {"status": "zero_arg_bytes", "cal_s": round(time.perf_counter() - t0, 2)}
-
-    cand_bpb = (doc_bits[:, valid_d].sum(dim=1) / total_bytes).cpu().tolist()
-    per_doc_bpb = (doc_bits[:, valid_d] / doc_bytes[valid_d].unsqueeze(0)).cpu().numpy()
-    base_bpb = cand_bpb[0]
-
-    best_idx = 0
-    best_gain = 0.0
-    best_win_rate = 0.0
-    for c_idx in range(1, n_cand):
-        gain = base_bpb - cand_bpb[c_idx]
-        wins = float(np.mean(per_doc_bpb[c_idx] < per_doc_bpb[0] - 1e-6))
-        if gain >= 0.00018 and wins >= 0.58 and gain > best_gain:
-            best_idx = c_idx
-            best_gain = gain
-            best_win_rate = wins
-
-    if smoke_mode:
-        cau_smoke = max(
-            verify_dyn_causality(model, ctok, device, seq_len, cand_s, head_fisher)
-            for cand_s in candidates[1:]
-        )
-    else:
-        cau_smoke = 0.0
-
-    if best_idx > 0:
-        chosen = dict(candidates[best_idx])
-        shrink = 0.94
-        for k_lr in ("eta_ultra", "eta_fast", "eta_slow", "lr_head"):
-            if k_lr in chosen and float(chosen[k_lr]) > 0.0:
-                chosen[k_lr] = round(float(chosen[k_lr]) * shrink, 6)
-        cau_diff = max(cau_smoke, verify_dyn_causality(model, ctok, device, seq_len, chosen, head_fisher))
-        if not (math.isfinite(cau_diff) and cau_diff <= 1e-4):
-            chosen = static_cfg
-            status = f"rejected_causality:{cau_diff:.3e}"
-        else:
-            status = f"enabled:{chosen.get('name', best_idx)}"
-    else:
-        chosen = static_cfg
-        cau_diff = cau_smoke
-        status = "kept_static"
-
-    info = {
-        "status": status,
-        "n_valid_docs": n_valid,
-        "total_arg_bytes": int(round(total_bytes)),
-        "base_bpb": round(base_bpb, 6),
-        "best_cand_idx": int(best_idx),
-        "best_cand_name": str(candidates[best_idx].get("name", best_idx)),
-        "best_gain_bpb": round(best_gain, 6),
-        "best_win_rate": round(best_win_rate, 3),
-        "cand_scores": {str(c.get("name", i)): round(cand_bpb[i], 6) for i, c in enumerate(candidates)},
-        "causal_max_diff": float(cau_diff),
-        "cal_s": round(time.perf_counter() - t0, 2),
-    }
-    return chosen, info
 
 
 def _cleanup_retok_dir(path: str, rank: int):
@@ -3177,10 +2941,6 @@ def _run_main():
             src_offs = src_offs[np.asarray(sub10_bcast[0], dtype=np.int64)]
 
         pre_hold_src = set()
-        if args.dyn_eval and args.dyn_holdout_docs > 0 and len(src_offs) >= 128:
-            rng_h = np.random.default_rng((args.seed, 9911))
-            cand_pool = rng_h.choice(len(src_offs), size=min(64, len(src_offs) // 8), replace=False)
-            pre_hold_src = set(int(x) for x in cand_pool)
 
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`, `4200 x 4K` + `10% <tool_call>`) strictly on `--data/train`
         t_tok0 = time.perf_counter()
@@ -3249,18 +3009,12 @@ def _run_main():
             )
             smoke_mode = 0 < args.max_steps <= 16
             need_holdout = bool(
-                args.dyn_eval
-                or args.hybrid_dyn_eval
-                or args.use_pointer
-                or args.use_copy_mixer
-                or args.swa_k > 0
+                args.swa_k > 0
                 or args.ensemble > 1
                 or args.mem_gap_probe
             )
             if need_holdout:
-                k_hold = int(args.holdout_docs) if (
-                    args.hybrid_dyn_eval or args.use_pointer or args.use_copy_mixer or args.swa_k > 0 or args.ensemble > 1 or args.mem_gap_probe
-                ) else int(args.dyn_holdout_docs)
+                k_hold = int(args.holdout_docs)
                 if bool(args.sub10_proxy) and not smoke_mode:
                     k_hold = min(k_hold, 24)
                 if smoke_mode:
@@ -3326,7 +3080,7 @@ def _run_main():
             sel_stats["train_repo_frac"] = float(args.train_repo_frac)
             # Split holdout_docs into disjoint fit_doc_ids (~67%) and val_doc_ids (~33%) ONLY when post-fitting / ensemble needs it;
             # for pure-static single-model runs, use ALL holdout_docs as val_doc_ids (low-variance SWA + mem_gap without wasting train docs!)
-            need_fit_split = bool(args.dyn_eval or args.hybrid_dyn_eval or args.use_pointer or args.use_copy_mixer or args.ensemble > 1)
+            need_fit_split = bool(args.ensemble > 1)
             if need_fit_split and len(holdout_docs) >= 2:
                 rng_h = np.random.default_rng((args.seed, 99123))
                 h_shuf = list(holdout_docs)
@@ -3444,13 +3198,6 @@ def _run_main():
 
         resampler = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777, force_one_per_repo=not bool(args.fix_sampler_inversion))
 
-        holdout_texts = []
-        if args.dyn_eval:
-            for d_i in holdout_docs:
-                src_i = int(doc_indices[d_i])
-                slo, shi = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
-                s_txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
-                holdout_texts.append(s_txt)
 
         # 5. Build 3-Stage Native-32K Critical-Batch + Progressive Context schedule
         T_final = int(args.seq_len)
@@ -3673,7 +3420,7 @@ def _run_main():
             tot_nll, tot_b = 0.0, 0
             for d in local_docs:
                 lo, hi = int(offs[d, 0]), int(offs[d, 1])
-                nll, nb = PS._eval_doc_sliding(
+                nll, nb = EU._eval_doc_sliding(
                     _run_st, toks, cats_mmap, lo, hi, T_w, stride, pb_lens, device,
                     max_windows=1 if smoke_mode else 2,
                 )
@@ -3707,7 +3454,7 @@ def _run_main():
             for d in local_docs:
                 lo, hi = int(offs[d, 0]), int(offs[d, 1])
                 n_w = 0
-                for w_lo, w_hi, sc_start in PS._iter_doc_windows(lo, hi, T_w, stride):
+                for w_lo, w_hi, sc_start in EU._iter_doc_windows(lo, hi, T_w, stride):
                     if n_w >= max_w:
                         break
                     ids_1d = torch.from_numpy(np.asarray(toks[w_lo:w_hi], dtype=np.int64)).to(device)
@@ -3801,7 +3548,7 @@ def _run_main():
             acc = [0.0] * 8
             for d in local_docs:
                 lo, hi = int(offs[d, 0]), int(offs[d, 1])
-                r = PS._eval_doc_sliding_decomposed(
+                r = EU._eval_doc_sliding_decomposed(
                     _run_st, toks, cats_mmap, lo, hi, T_w, stride, pb_lens, device,
                     is_rare_tok_np=is_rare_tok_np,
                     max_windows=1 if smoke_mode else 2,
@@ -4419,10 +4166,6 @@ def _run_main():
             avg_dt = 0.08
             last_sync_step = 0
             last_sync_tot = 0.0
-            dyn_calibrated = False
-            dyn_cfg = {"enabled": False, "lr_head": 0.0}
-            dyn_info = {"status": "disabled" if not args.dyn_eval else "pending"}
-            head_fisher = None
 
             # Cooldown SWA + continuous EDM2 Power-EMA milestones (triggered strictly inside `if near_boundary:` for bit-identical DDP sync!)
             swa_k = max(0, int(args.swa_k))
@@ -4457,14 +4200,14 @@ def _run_main():
             tok_next_i = 0
             val_curve = []
             val_curve_docs = (
-                PS._filter_docs_with_args(
+                EU._filter_docs_with_args(
                     val_doc_ids, cats_mmap, offs,
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2), max_windows=2,
                 )[:16]
                 if (curve_milestones or tok_milestones) else []
             )
             train_curve_docs = (
-                PS._filter_docs_with_args(
+                EU._filter_docs_with_args(
                     train_probe_pool, cats_mmap, offs,
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2), max_windows=2,
                 )[:16]
@@ -4511,29 +4254,6 @@ def _run_main():
                     t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
                 )
 
-                should_cal_now = (
-                    bool(args.dyn_eval)
-                    and (not args.hybrid_dyn_eval)
-                    and (not dyn_calibrated)
-                    and (
-                        (m_max_steps > 0 and step == m_max_steps)
-                        or (m_max_steps == 0 and elapsed_s >= max(0.0, m_budget_s - 18.0))
-                    )
-                )
-                if should_cal_now:
-                    model.eval()
-                    row_nu = opt.sync_fp32_to_model()
-                    head_fisher = build_head_fisher_precond(
-                        row_nu, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha
-                    )
-                    dyn_cfg, dyn_info = calibrate_dynamic_eval(
-                        model, ctok, head_fisher, holdout_texts,
-                        seq_len=T_final, dyn_chunk=args.dyn_chunk,
-                        device=device, rank=rank, world=world, use_ddp=use_ddp,
-                        smoke_mode=smoke_mode,
-                    )
-                    model.train()
-                    dyn_calibrated = True
 
                 go = clock.stop()
 
@@ -4542,7 +4262,6 @@ def _run_main():
                     step <= 4
                     or (step % 8 == 0)
                     or (not go)
-                    or should_cal_now
                     or (cur_stage_idx + 1 < len(stages) and abs(t_frac_sched - cur_end_frac) < 0.025)
                     or (swa_next_i < len(swa_milestones) and t_frac_sched >= next_swa_frac - 0.015)
                     or (tok_next_i < len(tok_milestones) and total_tokens >= tok_milestones[tok_next_i])
@@ -4574,7 +4293,7 @@ def _run_main():
                     last_p_extra = float(ctrl_t[2].item())
                     if extra_dir:
                         loader.set_extra_state(last_n_extra, last_p_extra)
-                    if step > last_sync_step and not should_cal_now:
+                    if step > last_sync_step:
                         avg_dt = max(1e-4, (new_tot - last_sync_tot) / float(step - last_sync_step))
                     last_sync_tot = new_tot
                     last_sync_step = step
@@ -4760,11 +4479,8 @@ def _run_main():
                 torch.cuda.empty_cache()
 
             model.eval()
-            row_nu_final = opt.sync_fp32_to_model()
+            opt.sync_fp32_to_model()
             model.mark_weights_dirty()
-            head_fisher = build_head_fisher_precond(
-                row_nu_final, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha
-            )
 
             # Free ZeRO-1 optimizer buffers before post-stack calibration to maximize HBM headroom
             del opt
@@ -4777,7 +4493,7 @@ def _run_main():
             # Compares final vs chord / sphere / rowgeo / pema / sph_pema (all zero eval FLOPs, strictly OOS-gated)
             swa_info = {"enabled": False, "n_snaps": int(swa_n), "pema_snaps": int(pema_n), "geom": "final"}
             if (swa_n >= 1 or pema_n >= 1) and val_doc_ids:
-                val_sub = PS._filter_docs_with_args(
+                val_sub = EU._filter_docs_with_args(
                     val_doc_ids, cats_mmap, offs,
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
                     max_windows=1 if smoke_mode else 2,
@@ -4936,7 +4652,7 @@ def _run_main():
             # Zero-FLOP static lm_head temperature folding on unseen-repo holdout (single-model pure-static; Guo et al. 2017)
             temp_info = {"enabled": False, "tau": 1.0, "bpb_before": 0.0, "bpb_after": 0.0, "gain": 0.0}
             if bool(args.cal_head_temp) and int(args.ensemble) == 1 and val_doc_ids:
-                val_sub_t = PS._filter_docs_with_args(
+                val_sub_t = EU._filter_docs_with_args(
                     val_doc_ids, cats_mmap, offs,
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
                     max_windows=1 if smoke_mode else 2,
@@ -4953,12 +4669,12 @@ def _run_main():
             # Post-SWA final train-vs-val memorization-gap probe (decomposed: overall, rare-in-args, lo/hi causal match)
             final_mem_gap = {}
             if bool(args.mem_gap_probe) and val_doc_ids:
-                val_sub_g = PS._filter_docs_with_args(
+                val_sub_g = EU._filter_docs_with_args(
                     val_doc_ids, cats_mmap, offs,
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
                     max_windows=1 if smoke_mode else 2,
                 )[: (4 if smoke_mode else 16)]
-                tr_sub_g = PS._filter_docs_with_args(
+                tr_sub_g = EU._filter_docs_with_args(
                     train_probe_pool, cats_mmap, offs,
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
                     max_windows=1 if smoke_mode else 2,
@@ -4978,52 +4694,10 @@ def _run_main():
                 if rank == 0:
                     print(f"[mem_gap m{m_idx}] {final_mem_gap}", flush=True)
 
-            # Post-stack Stage A: Hybrid Chunked DynEval (`sph_head`, `last_mlp_sph`, optional `topK_ns`)
-            hd_cfg = {"enabled": False}
-            v_train_cpu = None
-            hd_info = {"enabled": False}
-            if args.hybrid_dyn_eval and val_doc_ids:
-                if rank == 0:
-                    print(f"[post m{m_idx}] starting Hybrid DynEval calibration (wall={time.perf_counter()-t_wall0:.1f}s)...", flush=True)
-                hd_cfg, v_train_cpu, hd_info = PS.calibrate_hybrid_dyneval(
-                    model, ctok, toks, cats_mmap, offs,
-                    train_doc_ids, val_doc_ids,
-                    eos_id=ctok.eos_id, eot_id=eot_id,
-                    rank=rank, world=world, seed=m_seed,
-                    max_top_adapt=int(args.hybrid_max_top_adapt),
-                    head_fisher=head_fisher,
-                    smoke_mode=smoke_mode,
-                )
-
-            # Post-stack Stage B: Unseen-Repo-Fitted SessionPointer stacked directly on top of DynEval
-            ptr_state_cpu = None
-            ptr_info = {"enabled": False}
-            if args.use_pointer and val_doc_ids:
-                if rank == 0:
-                    print(f"[post m{m_idx}] starting stacked SessionPointer fit (wall={time.perf_counter()-t_wall0:.1f}s)...", flush=True)
-                ptr_state_cpu, ptr_info = PS.fit_session_pointer_stacked(
-                    model, ctok, toks, cats_mmap, offs,
-                    tagger.canon_lut,
-                    train_doc_ids, fit_doc_ids, val_doc_ids,
-                    eos_id=ctok.eos_id, eot_id=eot_id,
-                    dyn_cfg=hd_cfg, v_train_cpu=v_train_cpu,
-                    rank=rank, world=world, seed=m_seed,
-                    head_fisher=head_fisher,
-                    smoke_mode=smoke_mode,
-                )
-
             # Save member artifacts cleanly on rank 0
             w_file = "model.pt" if n_ens == 1 else f"model_{m_idx}.pt"
-            vt_file = ("v_train.pt" if n_ens == 1 else f"v_train_{m_idx}.pt") if v_train_cpu is not None else None
-            ptr_file = ("pointer.pt" if n_ens == 1 else f"pointer_{m_idx}.pt") if ptr_state_cpu is not None else None
             if rank == 0:
                 torch.save(model.state_dict(), os.path.join(args.out, w_file))
-                if vt_file is not None:
-                    torch.save(v_train_cpu, os.path.join(args.out, vt_file))
-                if ptr_file is not None:
-                    torch.save(ptr_state_cpu, os.path.join(args.out, ptr_file))
-                if m_idx == 0 and head_fisher is not None:
-                    torch.save(head_fisher.cpu(), os.path.join(args.out, "head_fisher.pt"))
 
             del model, rope_cos, rope_sin
             if device.type == "cuda":
@@ -5037,10 +4711,6 @@ def _run_main():
                 "idx": m_idx,
                 "model": mcfg,
                 "weights_file": w_file,
-                "v_train_file": vt_file,
-                "pointer_file": ptr_file,
-                "hybrid_dyn_eval": hd_cfg,
-                "dyn_eval": dyn_cfg,
                 "summary": {
                     "steps": int(step),
                     "total_tokens": int(total_tokens),
@@ -5054,9 +4724,6 @@ def _run_main():
                     "head_temp": temp_info,
                     "val_curve": val_curve,
                     "final_mem_gap": final_mem_gap,
-                    "hybrid_dyn_cal": hd_info,
-                    "pointer_cal": ptr_info,
-                    "legacy_dyn_cal": dyn_info,
                 },
             }
 
@@ -5065,76 +4732,32 @@ def _run_main():
         for spec in member_specs:
             member_results.append(train_one_member(spec))
 
-        # Post-stack Stage C (Ensemble Calibration) + Stage D (MultiViewCopyMixer Residual)
+        # Pure-static ensemble calibration on unseen-repo val_doc_ids (if ensemble >= 2)
         ens_weights = [1.0 / n_ens] * n_ens
         ens_temps = [1.0] * n_ens
         ens_info = {"enabled": False}
-        cm_cfg = {"enabled": False}
-        cm_info = {"enabled": False}
 
-        need_runner = (n_ens >= 2 and bool(val_doc_ids)) or (rank == 0 and bool(args.use_copy_mixer) and bool(val_doc_ids))
-        if need_runner:
+        if n_ens >= 2 and bool(val_doc_ids):
             if rank == 0:
-                print(f"[post] loading runner for ens={n_ens} / CopyMixer (wall={time.perf_counter()-t_wall0:.1f}s)...", flush=True)
+                print(f"[post] calibrating pure-static ensemble (K={n_ens}, wall={time.perf_counter()-t_wall0:.1f}s)...", flush=True)
             models_inf = []
-            hd_cfgs_inf = []
-            vts_inf = []
-            ptrs_inf = []
             for mr in member_results:
                 m_i = M.MHGAU(mr["model"]).to(device)
                 m_i.load_state_dict(torch.load(os.path.join(args.out, mr["weights_file"]), map_location=device))
                 m_i.eval()
                 models_inf.append(m_i)
-                hd_cfgs_inf.append(mr["hybrid_dyn_eval"])
-                vts_inf.append(
-                    torch.load(os.path.join(args.out, mr["v_train_file"]), map_location=device)
-                    if mr["v_train_file"] else None
-                )
-                if mr["pointer_file"]:
-                    from pointer import SessionPointer
-                    psd = torch.load(os.path.join(args.out, mr["pointer_file"]), map_location=device)
-                    p_i = SessionPointer(m_i.c["hidden"], psd["canon"], psd["emissions"]).to(device)
-                    p_i.load_state_dict(psd)
-                    p_i.eval()
-                    ptrs_inf.append(p_i)
-                else:
-                    ptrs_inf.append(None)
 
-            hf_path_inf = os.path.join(args.out, "head_fisher.pt")
-            hf_inf = torch.load(hf_path_inf, map_location=device) if os.path.isfile(hf_path_inf) else None
             runner = M._M(
                 models_inf[0], ctok, device, T_final,
-                head_fisher=hf_inf,
-                hybrid_dyn_cfgs=hd_cfgs_inf,
-                v_trains=vts_inf,
-                pointers=ptrs_inf,
-                extra_models=models_inf[1:] if len(models_inf) > 1 else None,
+                extra_models=models_inf[1:],
                 ens_weights=ens_weights,
                 ens_temps=ens_temps,
             )
-
-            if n_ens >= 2 and val_doc_ids:
-                ens_weights, ens_temps, ens_info = PS.calibrate_ensemble_weights(
-                    runner, ctok, toks, cats_mmap, offs, val_doc_ids,
-                    rank=rank, world=world, smoke_mode=smoke_mode,
-                )
-                runner.ens_weights = list(ens_weights)
-                runner.ens_temps = list(ens_temps)
-
-            if args.use_copy_mixer and val_doc_ids:
-                cm_state, cm_info = PS.fit_copymixer_residual(
-                    runner, ctok, toks, cats_mmap, offs,
-                    fit_doc_ids, val_doc_ids,
-                    rank=rank, world=world, seed=args.seed,
-                    smoke_mode=smoke_mode,
-                )
-                if cm_state is not None:
-                    cm_cfg = {"enabled": True}
-                    if rank == 0:
-                        cm_payload = cm_state.export_state() if hasattr(cm_state, "export_state") else cm_state
-                        torch.save(cm_payload, os.path.join(args.out, "copy_mixer.pt"))
-
-            del runner, models_inf, vts_inf, ptrs_inf
+            ens_weights, ens_temps, ens_info = EU.calibrate_ensemble_weights(
+                runner, ctok, toks, cats_mmap, offs, val_doc_ids,
+                rank=rank, world=world, smoke_mode=smoke_mode,
+            )
+            del runner, models_inf
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
@@ -5143,9 +4766,6 @@ def _run_main():
             cfg_out = {
                 "model": m0["model"],
                 "tokenizer_path": tok_src_path,
-                "dyn_eval": m0["dyn_eval"],
-                "hybrid_dyn_eval": m0["hybrid_dyn_eval"],
-                "copy_mixer": cm_cfg,
                 "train_summary": {
                     "wall_s": round(time.perf_counter() - t_wall0, 2),
                     "tok_fit_s": round(t_tok_fit, 2),
@@ -5167,7 +4787,6 @@ def _run_main():
                     "probe_counts": [int(x) for x in probe_counts.tolist()],
                     "members": [mr["summary"] for mr in member_results],
                     "ensemble_cal": ens_info,
-                    "copy_mixer_cal": cm_info,
                 },
             }
             if n_ens >= 2:
@@ -5178,9 +4797,6 @@ def _run_main():
                         {
                             "model": mr["model"],
                             "weights_file": mr["weights_file"],
-                            "v_train_file": mr["v_train_file"],
-                            "pointer_file": mr["pointer_file"],
-                            "hybrid_dyn_eval": mr["hybrid_dyn_eval"],
                         }
                         for mr in member_results
                     ],
@@ -5191,7 +4807,7 @@ def _run_main():
             tot_toks = sum(mr["summary"]["total_tokens"] for mr in member_results)
             print(
                 f"[done] ensemble={n_ens} total_steps={tot_steps} total_toks={tot_toks/1e9:.3f}B "
-                f"wall={time.perf_counter()-t_wall0:.1f}s ens={ens_info} cm={cm_info}",
+                f"wall={time.perf_counter()-t_wall0:.1f}s ens={ens_info}",
                 flush=True,
             )
         _run_ok = True
