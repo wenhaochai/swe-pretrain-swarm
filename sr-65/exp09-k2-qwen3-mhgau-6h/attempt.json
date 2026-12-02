@@ -5,7 +5,7 @@
   "track": "6h",
   "status": "staged_after_exp07_60m_confirm",
   "budget_seconds": 21600,
-  "submission_sha256": "51556ecc93f594230ee832809555a8814ceff90c5a784af1c676fd51e98fbd81",
+  "submission_sha256": "d0a337cfd55be9f3020d1d08c489cb3d1ca69d554158fb47493c7ffcbf31cb9b",
   "builds_on": "sr-65/exp07-qwen3-kvsconv-ve-softcap-60m",
   "also_integrates": [
     "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
@@ -40,8 +40,9 @@
     "anneal_start": 0.55,
     "anneal_end": 0.8
   },
-  "archive_bytes": 165344,
+  "archive_bytes": 137541,
   "use_sys_macro": true,
   "extra_subsets": "b4,b3,c8,a,c12,c11",
-  "wd_emb": 0.006
+  "wd_emb": 0.006,
+  "pure_trunk_pointer_free": true
 }

@@ -2868,7 +2868,7 @@ def calibrate_deep_ttt(
       - Turn-Aligned 1TS & 2TS DeepTurnTTT (`head_only`, `last_swiglu`, `top4_synth`, `top4_full`, `half6_synth`) + Pointer
     Returns `(chosen_ttt_cfg, chosen_dyn_cfg, info)` with strict causality (`<= 1e-3`) & score-time cap.
     """
-    import ttt as TTT
+    raise RuntimeError('disabled')
 
     t0 = time.perf_counter()
     L = len(model.layers)
@@ -3476,7 +3476,7 @@ def fit_rendercopy_bonus(
     """Out-of-sample 8-GPU parallel fitting & strict unseen-holdout gating of `<eos>`-safe
     Multi-Transducer RFC-8259 `rendercopy.Bonus` on top of the final (single or K-member) model.
     """
-    import rendercopy as RC
+    raise RuntimeError('disabled')
 
     t0 = time.perf_counter()
     wrap = M.load(out_dir, device)
@@ -3625,7 +3625,7 @@ def calibrate_post_stack_temp(
     (Herbster & Warmuth 1998; Guo et al. 2017; `sr-45` `#0632df6`, `sr-38` `6e02f47`) on top of the
     final post-RenderCopy ensemble/single model, zero 4 GiB clones, strictly unseen-repo gated.
     """
-    from pointer import apply_causal_temp_mix, call_positions
+    raise RuntimeError('disabled')
 
     t0 = time.perf_counter()
     total_bytes = float(doc_bytes_np.sum())
@@ -4192,8 +4192,8 @@ def _train_one_member(
         )
         use_synth_prior = bool(int(getattr(margs, "synth_prior", 1)))
         if use_synth_prior:
-            from pointer import tables as _ptr_tables
-            from suffix_prior import target_odds as _target_odds
+            raise RuntimeError('disabled')
+            raise RuntimeError('disabled')
             _can_cpu, _em_cpu, _, _ = _ptr_tables(ctok, tagger.canon_lut)
             can_gpu = _can_cpu.to(device=device, dtype=torch.long)
             esc_ex_gpu = _em_cpu[1].to(device=device, dtype=torch.long)
@@ -4869,7 +4869,7 @@ def _train_one_member(
             if use_ddp:
                 dist.barrier()
             t_ptr0 = time.perf_counter()
-            import fit_pointer as FP
+            raise RuntimeError('disabled')
             ptr_iters = min(int(margs.pointer_iters), 8) if smoke_mode else int(margs.pointer_iters)
             pointer_head = FP.fit(
                 model, ctok, toks, cats_mmap, offs, tagger,
