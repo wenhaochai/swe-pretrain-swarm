@@ -1,0 +1,7 @@
+# Eight-layer full-stream Qwen speed screen (Group A, #1915314)
+
+Builds-on: sr-12/exp04-a15m-qwen3-winner@3667f62b. Change plain Qwen depth from 24 to 8; retain width 1024, intermediate 3072, 16 query / 4 KV heads, local-1024 except every sixth full attention layer. Thus one full layer instead of four; this is a wall-time capacity/throughput trade, not a FLOP-matched depth claim. No differential attention, per-head temperature, intermediate FFN normalization, pointer or scoring adaptation. Native 16K→32K training with the same tokenization, MTP and SWA recipe. 785s train-wall target, all setup/save/score time counts.
+
+Job 0 demonstrated a distinct 24-layer differential trunk got only 2126 updates in 835.62s total; it is NOT a clean same-trunk depth control. The comparison of interest is to the plain sr-12 parent when available, as well as the absolute 900s leaderboard. A short-screen result does not establish the long-run scaling curve.
+
+Preflight: width 64 but actual eight layers, two progressive context stages at 256 and 512, 64 updates from scratch with TRAIN only. Loss 7.3679 at update 1 to 4.0567 at update 64. Saved eight-layer checkpoint passed live judge incremental decode offsets and roundtrip, full/short causality, and different-length state reset probes on CPU (max differences 0). No H100 speed claim from preflight. `check_judge46.py recipe CHECKPOINT HELD_TRAIN_JSONL` reproduces judge probes.
