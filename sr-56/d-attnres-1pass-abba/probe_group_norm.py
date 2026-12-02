@@ -23,11 +23,14 @@ def main():
     arms = {'uniform':(1.,False),'window':(1.5,False),'group':(1.5,True)}
     p = argparse.ArgumentParser()
     p.add_argument('--seeds',nargs='+',type=int,default=[5605,5606,5607]); p.add_argument('--arms',nargs='+',choices=arms,default=list(arms))
+    p.add_argument('--fresh',action='store_true',help='exclude all 40 repos from the original fit and probe panel')
     args=p.parse_args(); torch.set_num_threads(1)
     codec=Codec(); masks,session=[],[]
-    fit,probe,nbytes,_=samples(codec,width=128,natural_probe=session,natural_masks=masks)
+    excluded=samples(codec,width=128)[3] if args.fresh else set()
+    fit,probe,nbytes,seen=samples(codec,width=128,natural_probe=session,natural_masks=masks,exclude=excluded)
+    assert seen.isdisjoint(excluded) and len(seen)==40
     ntok=sum(len(x)-s for x,s in probe)
-    print(json.dumps(dict(fit_windows=len(fit),updates=len(fit)//4,probe_repos=len(session),arg_bytes=nbytes)),flush=True)
+    print(json.dumps(dict(excluded_repos=len(excluded),fit_windows=len(fit),updates=len(fit)//4,probe_repos=len(session),arg_bytes=nbytes)),flush=True)
     for seed in args.seeds:
         order=torch.randperm(len(fit),generator=torch.Generator().manual_seed(seed)).tolist()
         data=[fit[i][0] for i in order]; ordered=[masks[i] for i in order]

@@ -25,7 +25,7 @@ class Codec:
         return self.tok.decode(ids, skip_special_tokens=False)
 
 
-def samples(codec, width=64, natural_probe=None, byte_range=(256,768), natural_masks=None):
+def samples(codec, width=64, natural_probe=None, byte_range=(256,768), natural_masks=None, exclude=frozenset()):
     assert width >= 2 and width % 2 == 0
     half = width // 2
     fit, probe, seen = [], [], set()
@@ -34,7 +34,7 @@ def samples(codec, width=64, natural_probe=None, byte_range=(256,768), natural_m
         for line in f:
             row = json.loads(line)
             repo = row.get('repo_key') or row.get('repo')
-            if not repo or repo in seen:
+            if not repo or repo in seen or repo in exclude:
                 continue
             h = hashlib.sha256(repo.encode()).digest()
             test = h[0] % 4 == 0
