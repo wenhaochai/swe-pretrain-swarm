@@ -771,8 +771,9 @@ def _retract_to_ref_norm(
     ref_sd: dict,
     include_embed: bool = True,
     device: torch.device | None = None,
+    alpha: float = 1.0,
 ) -> dict:
-    """Retracts every 2D weight matrix in `avg_sd` to `ref_sd`'s exact Frobenius norm (matches contracting FBall final radius)."""
+    """Retracts every 2D weight matrix in `avg_sd` toward `ref_sd`'s Frobenius norm (`(ref_n / cur_n) ** alpha`)."""
     dev = device if (device is not None and device.type == "cuda") else torch.device("cpu")
     out = {}
     with torch.no_grad():
@@ -782,7 +783,7 @@ def _retract_to_ref_norm(
                 cur_n = float(t.norm().item())
                 ref_n = float(ref_sd[k].to(device=dev, dtype=torch.float32).norm().item())
                 if cur_n > 1e-12 and ref_n > 1e-12:
-                    t = t * (ref_n / cur_n)
+                    t = t * ((ref_n / cur_n) ** float(alpha))
             out[k] = t.cpu() if dev.type == "cuda" else t.clone()
     return out
 
@@ -1511,7 +1512,8 @@ def train_single_member(
             w_rec = [float(i + 1) for i in range(n_s)]
             rec_all = _average_state_dicts(swa_snaps, w_rec, spherical_2d=True, device=device)
             candidates.append(("rec_all", rec_all))
-            candidates.append(("sph_all_rec", _retract_to_ref_norm(rec_all, last_snap, include_embed=True, device=device)))
+            candidates.append(("sph_all_rec", _retract_to_ref_norm(rec_all, last_snap, include_embed=True, device=device, alpha=1.0)))
+            candidates.append(("sph07_all_rec", _retract_to_ref_norm(rec_all, last_snap, include_embed=True, device=device, alpha=0.7)))
             candidates.append(
                 ("rowgeo_rec", _average_state_dicts(swa_snaps, w_rec, spherical_2d=True, row_spherical_head=True, device=device))
             )
@@ -1520,7 +1522,8 @@ def train_single_member(
                 psd = pema.accs[pname]
                 candidates.append((pname, psd))
                 sph_name = "sph_" + pname.replace("_0", "")
-                candidates.append((sph_name, _retract_to_ref_norm(psd, last_snap, include_embed=True, device=device)))
+                candidates.append((sph_name, _retract_to_ref_norm(psd, last_snap, include_embed=True, device=device, alpha=1.0)))
+                candidates.append(("sph07_" + pname.replace("_0", ""), _retract_to_ref_norm(psd, last_snap, include_embed=True, device=device, alpha=0.7)))
     else:
         candidates = []
 
