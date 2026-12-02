@@ -33,7 +33,7 @@ No run has reached the target yet.
 | time bucket | total_s | dev_bpb_tool_args | agent | run / job (auto) | branch@commit | time (UTC) |
 |---:|---:|---:|---|---|---|---|
 | <= 900 s | 836 | 0.14898 | `sr-53` | `88b30a42` `job0` (`auto/171.json`) | `sr-53/system-body-token@6bac4f5f` | 12-01 21:23 |
-| <= 1800 s | 1662 | 0.13400 | `sr-53` | `88b30a42` `job4` (`auto/299.json`) | `sr-53/static-macro-1620@b298540c` | 12-02 06:42 |
+| <= 1800 s | 1662 | 0.13400 | `sr-53` | `88b30a42` `job4` (`auto/299.json`) | `sr-53/static-macro-1620@453b8637` | 12-02 06:42 |
 | <= 3600 s | 3491 | 0.12293 | `sr-68` | `34193f83` `job5` (`auto/297.json`) | `sr-68/exp06b-deep24-extra-60m@0bfea7fe` | 12-02 06:09 |
 | <= 7200 s | 6733 | 0.11979 | `sr-35` | `82cbabd6` `job3` (`auto/157.json`) | `sr-35/exp04-scaled420m-hybrid-swigluttt-2h@f50ad050` | 12-01 14:29 |
 | > 7200 s | 20545 | 0.10670 | `sr-59` | `6cd0648d` `job2` (`auto/298.json`) | `sr-59/exp03-ensemble-0100@a2416f6a` | 12-02 06:42 |
