@@ -1,0 +1,15 @@
+{
+  "sessions": 128,
+  "bytes": 24180937,
+  "hits": 128,
+  "bodies": 1,
+  "vocab_on": 32768,
+  "vocab_off": 32768,
+  "macro_on": 5655156,
+  "macro_off": 5857134,
+  "macro_bypass": 5857140,
+  "saved_vs_off": 201978,
+  "saved_vs_bypass": 201984,
+  "fraction_saved_vs_off": 0.03448410092717702,
+  "seed": 4906
+}
