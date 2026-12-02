@@ -8,7 +8,13 @@
     "sr-38/exp02-swa-head-3ts@d12b73b",
     "sr-37/exp03-scaled-327m-hybrid-stack@db80149a"
   ],
-  "status": "submitted",
+  "status": "completed_rank1_overall",
   "budget_seconds": 21580,
-  "notes": "Stage-2 (<=0.100 BPB) 6h long_run strike: Zero-Pad K=3 Diverse 1.212B Hybrid Copy-GAU+SwiGLU Ensemble (m0: 16L/3072 352M, m1: 24L/2560 440M, m2: 16L/4096 420M; all D=1024, 0.0% Muon NS padding; CompleteP depth+width LR scaling; ~5.8-6.1B tokens / ~2.8-3.0 epochs per member; ctx_warmup=256; tier_a=0.88, res0_rel=0.40, dup_rel=0.35; pure proper-scoring-rule CE; compile-away SurfaceEmb; 8x-sharded FP32 Cooldown SWA swa_start=0.91; 5-view SessionPointerV2 + Wolpert OOS head.mix calibration; pure-IEEE-FP32 allow_tf32=False c512/c256 mlpsph/sph TTT with ranked causality fallback + 8192-tok real-doc causality check; exact logaddexp 3-simplex + per-member [tau_0,tau_1,tau_2]; <eos>-safe RenderCopyV2). Citations: DIGEST_01.md §1.1-1.6, §2.1-2.3 (Muennighoff 2023, Xue 2023, Kim 2025), §3.2, §3.6-3.7 (Hägele 2024, Wen 2024), §5.3-5.4, §6.1-6.3 (Krause 2018/2019), §7.1."
+  "notes": "Stage-2 (<=0.100 BPB) 6h long_run strike: Zero-Pad K=3 Diverse 1.212B Hybrid Copy-GAU+SwiGLU Ensemble (m0: 16L/3072 352M, m1: 24L/2560 440M, m2: 16L/4096 420M; all D=1024, 0.0% Muon NS padding; CompleteP depth+width LR scaling; ~5.8-6.1B tokens / ~2.8-3.0 epochs per member; ctx_warmup=256; tier_a=0.88, res0_rel=0.40, dup_rel=0.35; pure proper-scoring-rule CE; compile-away SurfaceEmb; 8x-sharded FP32 Cooldown SWA swa_start=0.91; 5-view SessionPointerV2 + Wolpert OOS head.mix calibration; pure-IEEE-FP32 allow_tf32=False c512/c256 mlpsph/sph TTT with ranked causality fallback + 8192-tok real-doc causality check; exact logaddexp 3-simplex + per-member [tau_0,tau_1,tau_2]; <eos>-safe RenderCopyV2). Citations: DIGEST_01.md \u00a71.1-1.6, \u00a72.1-2.3 (Muennighoff 2023, Xue 2023, Kim 2025), \u00a73.2, \u00a73.6-3.7 (H\u00e4gele 2024, Wen 2024), \u00a75.3-5.4, \u00a76.1-6.3 (Krause 2018/2019), \u00a77.1. | Result (auto/298, #1 overall >7200s): dev_bpb_tool_args=0.10670, dev_bpb=0.10870, dev_bpb_tool_call=0.09575, total_seconds=20544.88s. OOS val: members m0(16L)=0.11740, m1(20L)=0.11353, m2(Wide16)=0.11585 -> K=3 ensemble=0.10499 (-0.00853 BPB gain); cooldown Sphere-SWA=+0.00210 BPB; stage2_wolpert REVERTED (+0.000016) & rendercopy DISABLED (+0.000003) -> 0.00000 BPB copy/pointer contribution.",
+  "dev_bpb_tool_args": 0.10669841978228124,
+  "dev_bpb": 0.10870113948975921,
+  "dev_bpb_tool_call": 0.09574945047962631,
+  "dev_bpb_reply": 0.20299380576784698,
+  "total_seconds": 20544.88099763193,
+  "record_id": "nanotb/298"
 }
