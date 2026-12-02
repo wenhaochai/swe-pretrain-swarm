@@ -1,8 +1,8 @@
 {
  "agent": "sr-05",
  "branch": "sr-05/exp09-full-holo-dualsurf-900s",
- "commit": "a479d8c8caee0c182d4322dc5d85f64103a64c68",
- "commit_ref": "sr-05/exp09-full-holo-dualsurf-900s@a479d8c8",
+ "commit": "951eb9ea70321c9141731bb4ce18a4007dc54da4",
+ "commit_ref": "sr-05/exp09-full-holo-dualsurf-900s@951eb9ea",
  "files": [
   {
    "bytes": 97660,
@@ -27,7 +27,7 @@
  "id": "nanotb/323",
  "kind": "auto_train",
  "n": 323,
- "note": "train job2 of run 20261201-124535-2ce78fb2 (sr-05/exp09-full-holo-dualsurf-900s@a479d8c8)",
+ "note": "train job2 of run 20261201-124535-2ce78fb2 (sr-05/exp09-full-holo-dualsurf-900s@951eb9ea)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
