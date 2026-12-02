@@ -144,6 +144,7 @@ INKLING_CONFIG = dict(
     use_smear=True,
     use_q_sconv=True,
     use_canon_d=True,
+    use_x0_mlp_anchor=False,
     indep_head=True,
     emb_sqrtD=False,
     hydra_hash_mode="none",  # none | source | embed
@@ -1874,7 +1875,11 @@ def _mlp_and_sconv(
     pm_scale: torch.Tensor = None,
     canon_d_gate_w: torch.Tensor = None,
     canon_d_up_w: torch.Tensor = None,
+    x0_in: torch.Tensor = None,
+    x0_mlp_gate: torch.Tensor = None,
 ):
+    if x0_mlp_gate is not None and x0_in is not None:
+        mlp_in_f32 = mlp_in_f32 + x0_mlp_gate.float() * x0_in.float()
     h = ink_rms_norm_f32(mlp_in_f32, ln_w, eps).to(torch.bfloat16)
     gate_raw = F.linear(h, wg.to(torch.bfloat16))
     up_raw = F.linear(h, wu.to(torch.bfloat16))
@@ -2028,6 +2033,10 @@ class InklingBlock(nn.Module):
         else:
             self.register_parameter("canon_d_gate", None)
             self.register_parameter("canon_d_up", None)
+        if bool(c.get("use_x0_mlp_anchor", False)):
+            self.x0_mlp_gate = nn.Parameter(torch.zeros(1))
+        else:
+            self.register_parameter("x0_mlp_gate", None)
 
         if self.use_x0_ve:
             self.ve_proj = nn.Linear(D, KV * hd, bias=False)
@@ -2128,15 +2137,25 @@ class InklingBlock(nn.Module):
             residual = block_residual.float() + a_f32
 
         if messages is None:
-            m_bf16 = _INK_BLOCK_AR_LN(
-                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, torch.bfloat16
-            )
-            m_f32 = _INK_MLP_POST_NORMED(
-                m_bf16,
-                self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap,
-                self.post_mlp_scale, self.canon_d_gate, self.canon_d_up,
-            )
+            if self.x0_mlp_gate is None:
+                m_bf16 = _INK_BLOCK_AR_LN(
+                    mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, torch.bfloat16
+                )
+                m_f32 = _INK_MLP_POST_NORMED(
+                    m_bf16,
+                    self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                    self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap,
+                    self.post_mlp_scale, self.canon_d_gate, self.canon_d_up,
+                )
+            else:
+                m_in = _INK_BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
+                m_f32 = _INK_MLP_POST(
+                    m_in, self.post_attention_layernorm,
+                    self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                    self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
+                    self.post_mlp_scale, self.canon_d_gate, self.canon_d_up,
+                    x0_in, self.x0_mlp_gate,
+                )
         else:
             m_in = _INK_BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
             m_in = self.mlp_msg_gate(m_in, messages[3])
@@ -2145,6 +2164,7 @@ class InklingBlock(nn.Module):
                 self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
                 self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
                 self.post_mlp_scale, self.canon_d_gate, self.canon_d_up,
+                x0_in, self.x0_mlp_gate,
             )
         return (residual + m_f32).to(dtype), normed_br
 
@@ -2256,6 +2276,8 @@ class Inkling2Mini(nn.Module):
                 blk.canon_d_gate.zero_()
             if blk.canon_d_up is not None:
                 blk.canon_d_up.zero_()
+            if blk.x0_mlp_gate is not None:
+                blk.x0_mlp_gate.zero_()
             blk.rel_scale.fill_(1.0)
             blk.post_attn_sconv.copy_(tn(blk.post_attn_sconv.shape) * sconv_std)
             blk.post_mlp_sconv.copy_(tn(blk.post_mlp_sconv.shape) * sconv_std)

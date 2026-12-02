@@ -86,7 +86,7 @@ def _attn(M, blk, q, k, v, rel_states, sinks, meta):
 
 
 def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
-    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl, _x0_in = meta
+    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl, x0_in = meta
     dtype = hidden_states.dtype
     block_residual = hidden_states
     a_f32 = M._INK_ATTN_POST(
@@ -102,15 +102,25 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
         mlp_blocks = normed_blocks
         residual = block_residual.float() + a_f32
     if messages is None:
-        m_bf16 = M._INK_BLOCK_AR_LN(
-            mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, torch.bfloat16
-        )
-        m_f32 = M._INK_MLP_POST_NORMED(
-            m_bf16,
-            blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
-            blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap,
-            blk.post_mlp_scale, blk.canon_d_gate, blk.canon_d_up,
-        )
+        if blk.x0_mlp_gate is None:
+            m_bf16 = M._INK_BLOCK_AR_LN(
+                mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, torch.bfloat16
+            )
+            m_f32 = M._INK_MLP_POST_NORMED(
+                m_bf16,
+                blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap,
+                blk.post_mlp_scale, blk.canon_d_gate, blk.canon_d_up,
+            )
+        else:
+            m_in = M._INK_BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
+            m_f32 = M._INK_MLP_POST(
+                m_in, blk.post_attention_layernorm,
+                blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
+                blk.post_mlp_scale, blk.canon_d_gate, blk.canon_d_up,
+                x0_in, blk.x0_mlp_gate,
+            )
     else:
         m_in = M._INK_BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
         m_in = blk.mlp_msg_gate(m_in, messages[3])
@@ -119,6 +129,7 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
             blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
             blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
             blk.post_mlp_scale, blk.canon_d_gate, blk.canon_d_up,
+            x0_in, blk.x0_mlp_gate,
         )
     return (residual + m_f32).to(dtype), normed_br
 

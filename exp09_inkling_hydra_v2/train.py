@@ -191,10 +191,11 @@ def parse():
     ap.add_argument("--checkpoint_loop", type=int, default=1)
     ap.add_argument("--split_ckpt", type=int, default=1)
     ap.add_argument("--use_x0_ve", type=int, default=1)
+    ap.add_argument("--use_x0_mlp_anchor", type=int, default=1)
     ap.add_argument("--use_smear", type=int, default=1)
     ap.add_argument("--use_q_sconv", type=int, default=1)
     ap.add_argument("--use_canon_d", type=int, default=1)
-    ap.add_argument("--hydra_hash_mode", type=str, default="source")
+    ap.add_argument("--hydra_hash_mode", type=str, default="none")
     ap.add_argument("--hydra_rows", type=int, default=65536)
     ap.add_argument("--hydra_dim", type=int, default=160)
     ap.add_argument("--hydra_prime_offset", type=int, default=0)
@@ -262,10 +263,11 @@ DEFAULT_K2_MEMBERS = [
         "checkpoint_loop": 1,
         "split_ckpt": 1,
         "use_x0_ve": 1,
+        "use_x0_mlp_anchor": 1,
         "use_smear": 1,
         "use_q_sconv": 1,
         "use_canon_d": 1,
-        "hydra_hash_mode": "source",
+        "hydra_hash_mode": "none",
         "hydra_rows": 65536,
         "hydra_dim": 160,
         "hydra_prime_offset": 0,
@@ -297,10 +299,11 @@ DEFAULT_K2_MEMBERS = [
         "checkpoint_loop": 1,
         "split_ckpt": 1,
         "use_x0_ve": 1,
+        "use_x0_mlp_anchor": 1,
         "use_smear": 1,
         "use_q_sconv": 1,
         "use_canon_d": 1,
-        "hydra_hash_mode": "source",
+        "hydra_hash_mode": "none",
         "hydra_rows": 65536,
         "hydra_dim": 160,
         "hydra_prime_offset": 4,
@@ -3525,6 +3528,7 @@ def _run_main():
                 "checkpoint_loop": int(args.checkpoint_loop),
                 "split_ckpt": int(args.split_ckpt),
                 "use_x0_ve": int(args.use_x0_ve),
+                "use_x0_mlp_anchor": int(args.use_x0_mlp_anchor),
                 "use_smear": int(args.use_smear),
                 "use_q_sconv": int(args.use_q_sconv),
                 "use_canon_d": int(args.use_canon_d),
@@ -3678,6 +3682,7 @@ def _run_main():
                     checkpoint_loop=bool(int(m_spec.get("checkpoint_loop", args.checkpoint_loop))),
                     split_ckpt=bool(int(m_spec.get("split_ckpt", args.split_ckpt))),
                     use_x0_ve=bool(int(m_spec.get("use_x0_ve", args.use_x0_ve))),
+                    use_x0_mlp_anchor=bool(int(m_spec.get("use_x0_mlp_anchor", args.use_x0_mlp_anchor))),
                     use_smear=bool(int(m_spec.get("use_smear", args.use_smear))),
                     use_q_sconv=bool(int(m_spec.get("use_q_sconv", args.use_q_sconv))),
                     use_canon_d=bool(int(m_spec.get("use_canon_d", args.use_canon_d))),
