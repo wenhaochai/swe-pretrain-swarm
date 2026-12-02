@@ -1,0 +1,37 @@
+{
+  "agent": "sr-14",
+  "group": "A",
+  "setup": "60m",
+  "name": "exp08-wide12-hydra-inkling2-60m",
+  "status": "queued (job 3)",
+  "budget_seconds": 9000,
+  "target_total_seconds": 3520,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-14/exp04-emo-inkling2-eq3350@1b7ddf92",
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-34/exp08c-b60m-inkling2-noloop18l-sm90@36dfb1aa",
+    "sr-72/d-inkling-attn@a97ef453",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9"
+  ],
+  "literature": [
+    "Physics of Language Models Part 4.1: Architecture Design and the Magic of Canon Layers (Allen-Zhu, 2025, arXiv:2512.17351) — pre-SwiGLU 4-tap depthwise causal convolution (Canon-D) synthesizes local token n-gram interactions prior to bilinear gating",
+    "Attention Residuals / Block AttnRes (Kimi Team, 2025) — depthwise softmax query-key routing across block boundary states",
+    "NextTransformer Benchmark (2026, /opt/start/refs/NextTransformer_DIGEST.md) — Hydra (#1 CORE 0.3704) + MSAR (#2 CORE 0.3675) + AttnRes-Canon (#3 CORE 0.3599)"
+  ],
+  "ablation_summary": {
+    "protocol": "17-arm 2-seed (1337, 2027) strictly repo-disjoint /data/train tool_args BPB (991 seen repos, 192 unseen repos, 0 /data/dev reads)",
+    "A0_loop3_12L_1xW_32st": 2.54354,
+    "A2_unloop_18L_125xW_iso48st": 1.98513,
+    "A3w_wide12_150xW_iso56st": 1.83989,
+    "B0_wide12_ctrl_44st": 1.93255,
+    "B6b_hydra_msar_delta": -0.02709,
+    "B4_canon_d_delta": -0.01749,
+    "B_stack_eq44_delta": -0.02982,
+    "B_stack_iso56_vs_A3w_delta": -0.03397,
+    "B_stack_iso56_vs_18L_A2_delta": -0.17920
+  },
+  "summary": "[A][60m] Wide-12L x 1536D Unlooped Inkling 2 Mini + Compositional Hydra-MSAR Depth Source + Canon-D (loop_num_passes=1, L=12, D=1536, I=4608, H=24, KV=4 [6:1 GQA], hd=64, d_rel=16, rel_extent=1024, block=3, V=32768, 467.82M total / 367.16M non-embed params; preserving 5:1 SWA-1024:Full-32K, K/V 4-tap short conv, 1024-tap relative-lag bias, Block AttnRes, untied indep_head) + Compositional Hydra-MSAR (K=1,2,4,8 <eos>-isolated multi-scale depth source into Block AttnRes, -0.02709 BPB 2/2 seeds p_win=1.0 vs +0.000 memorization) + Zero-Init Pre-SwiGLU Canon-D (<eos>-isolated 4-tap unit_sconv on gate & up, -0.01749 BPB 2/2 seeds p_win=0.9995; stacked -0.03397 vs Wide-12L and -0.17920 vs 18L) + SPLIT_FAR=True band<1024 + FA3 varlen far-field LSE merge + 7/7 SM90 cubins verified 0 B local spill + full GAU-recipe data/extra/32K-BPE/DualSurface/SWA/Power-EMA stack calibrated to target_train_wall=3380s (~3515s <= 3600s total, priority=31)."
+}
