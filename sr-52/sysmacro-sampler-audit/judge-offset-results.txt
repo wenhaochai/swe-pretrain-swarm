@@ -1,0 +1,3 @@
+sessions 96 compressed 96 fewer_windows 8 equal_windows 88
+tokens windows forwarded_positions [3861713, 201, 5582033] [3680561, 193, 5269809]
+arg_targets 467255 more_same_less_source_context [33777, 235741, 197737] mean_byte_delta 1159.02 median_delta 0.0
