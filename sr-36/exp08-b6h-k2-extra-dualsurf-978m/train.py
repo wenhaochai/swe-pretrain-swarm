@@ -527,7 +527,8 @@ def train_member(
     surf_rows_t = None
     if use_in_surf or use_surf_head:
         surf_rows_t = LEX.surface_rows(
-            ctok.pb, tagger.phi_arr, specials=ctok.special_tokens.values()
+            ctok.pb, tagger.phi_arr,
+            specials=list(ctok.special_tokens.values()) + list(getattr(ctok, "system_bodies", {}).values()),
         ).to(device=device)
         if use_in_surf:
             model.surface_rows = surf_rows_t
