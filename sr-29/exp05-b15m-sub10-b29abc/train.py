@@ -41,6 +41,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
@@ -846,33 +847,39 @@ def retokenize_corpus_parallel(
     is_smoke_short = (0 < args.max_steps <= 16 and args.seq_len < 8192)
 
     if rank == 0:
-        if is_smoke_short:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
-            cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
+        try:
+            if is_smoke_short:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
             else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-        meta = [tmp_dir, int(n_use), float(cal_mb_s)]
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
+                if est_wall_s <= args.retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
+            est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+            meta = [tmp_dir, int(n_use), float(cal_mb_s), None]
+        except Exception as e:
+            traceback.print_exc()
+            meta = [None, 0, 0.0, repr(e)]
     else:
-        meta = [None, 0, 0.0]
+        meta = [None, 0, 0.0, None]
 
     if use_ddp:
         dist.broadcast_object_list(meta, src=0)
+    if meta[3] is not None:
+        raise RuntimeError(f"rank-0 retok calibration failed: {meta[3]}")
     tmp_dir, n_use, cal_mb_s = meta[0], int(meta[1]), float(meta[2])
 
     if is_smoke_short:
@@ -939,11 +946,18 @@ def retokenize_corpus_parallel(
     total_toks = sum(shard_toks)
     merged_path = os.path.join(tmp_dir, "merged.u16")
 
+    _trunc_err = [None]
     if rank == 0:
-        with open(merged_path, "wb") as f_m:
-            f_m.truncate(total_toks * 2)
+        try:
+            with open(merged_path, "wb") as f_m:
+                f_m.truncate(total_toks * 2)
+        except Exception as e:
+            traceback.print_exc()
+            _trunc_err[0] = repr(e)
     if use_ddp:
-        dist.barrier()
+        dist.broadcast_object_list(_trunc_err, src=0)
+    if _trunc_err[0] is not None:
+        raise RuntimeError(f"rank-0 merged_path truncate failed: {_trunc_err[0]}")
 
     byte_off = sum(shard_toks[:rank]) * 2
     if shard_toks[rank] > 0:
@@ -4453,22 +4467,29 @@ def _run_main():
 
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`, `4200 x 4K` + `10% <tool_call>`) strictly on `--data/train`
         t_tok0 = time.perf_counter()
+        _tok_err = [None]
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            tok_out_tmp = os.path.join(args.out, "custom_tok.json")
-            ctok = fit_copy_tokenizer(
-                src_toks, src_offs, src_dec,
-                target_vocab=args.target_vocab,
-                fit_docs=args.tok_fit_docs,
-                seed=args.seed,
-                exclude_src_set=pre_hold_src,
-                slice_toks=args.tok_fit_slice_toks,
-                max_mb=args.tok_fit_max_mb,
-                tc_frac=args.tok_fit_tc_frac,
-            )
-            ctok.save(tok_out_tmp)
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                tok_out_tmp = os.path.join(args.out, "custom_tok.json")
+                ctok = fit_copy_tokenizer(
+                    src_toks, src_offs, src_dec,
+                    target_vocab=args.target_vocab,
+                    fit_docs=args.tok_fit_docs,
+                    seed=args.seed,
+                    exclude_src_set=pre_hold_src,
+                    slice_toks=args.tok_fit_slice_toks,
+                    max_mb=args.tok_fit_max_mb,
+                    tc_frac=args.tok_fit_tc_frac,
+                )
+                ctok.save(tok_out_tmp)
+            except Exception as e:
+                traceback.print_exc()
+                _tok_err[0] = repr(e)
         if use_ddp:
-            dist.barrier()
+            dist.broadcast_object_list(_tok_err, src=0)
+        if _tok_err[0] is not None:
+            raise RuntimeError(f"rank-0 fit_copy_tokenizer failed: {_tok_err[0]}")
         if rank != 0:
             ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0
@@ -4496,135 +4517,140 @@ def _run_main():
         )
         screen_arms = build_screen_8arm_specs(args) if screen_mode else []
         if rank == 0:
-            raw_meta, meta_s, meta_err = meta_scanner.join()
-            if raw_meta is not None and len(doc_indices) != len(raw_meta[0]):
-                res_full, repos_full, insts_full = raw_meta
-                idx_np = np.asarray(doc_indices, dtype=np.int64)
-                if int(idx_np.max()) < len(res_full):
-                    meta = (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
+            try:
+                raw_meta, meta_s, meta_err = meta_scanner.join()
+                if raw_meta is not None and len(doc_indices) != len(raw_meta[0]):
+                    res_full, repos_full, insts_full = raw_meta
+                    idx_np = np.asarray(doc_indices, dtype=np.int64)
+                    if int(idx_np.max()) < len(res_full):
+                        meta = (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
+                    else:
+                        meta = None
                 else:
-                    meta = None
-            else:
-                meta = raw_meta
-            prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = compute_prompt_hashes_and_shards(
-                toks, offs, tagger, args.stratify_shards, args.seed + 1000
-            )
-            k_ptr = int(args.ptr_fit_docs) if args.use_pointer else 0
-            k_cal = int(args.dyn_holdout_docs) if (need_eval_probe or args.use_pointer) else 0
-            if smoke_mode:
-                k_ptr = min(4, max(2, len(offs) // 16)) if args.use_pointer else 0
-                k_cal = min(4, max(2, len(offs) // 16)) if (need_eval_probe or args.use_pointer) else 0
-            use_sub10 = bool(args.sub10_proxy) and (
-                meta is not None
-                and len(meta[1]) == len(offs)
-                and sum(1 for r in meta[1] if _is_sub10_repo(r)) >= 32
-            )
-            holdout_docs = pick_unseen_holdout_docs(
-                offs, meta, prompt_hashes, k_ptr + k_cal, args.seed, args.seq_len,
-                prefer_res1=bool(args.prefer_res1_holdout), excl_sub10=use_sub10,
-            )
-            ptr_fit_docs, cal_eval_docs = split_holdout_ptr_cal(
-                holdout_docs, meta, k_cal, args.seed, need_ptr=bool(args.use_pointer)
-            )
-            holdout_set = set(holdout_docs)
-
-            if screen_mode:
-                screen_train_docs, sub_eff_toks = select_screen_subcorpus(
-                    offs, meta, holdout_set, args.seq_len,
-                    bool(args.one_win_per_sess), int(args.screen_sub_toks), args.seed,
-                    prefer_sub10=use_sub10, multi_win_cap=int(args.multi_win_cap),
+                    meta = raw_meta
+                prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = compute_prompt_hashes_and_shards(
+                    toks, offs, tagger, args.stratify_shards, args.seed + 1000
                 )
-                screen_train_set = set(screen_train_docs)
-                train_excl_set = set(range(len(offs))) - screen_train_set
-                train_excl_list = sorted(train_excl_set)
-            elif use_sub10:
-                screen_train_docs, sub_eff_toks = select_screen_subcorpus(
-                    offs, meta, holdout_set, args.seq_len,
-                    bool(args.one_win_per_sess), 0, args.seed,
-                    prefer_sub10=True, multi_win_cap=int(args.multi_win_cap),
+                k_ptr = int(args.ptr_fit_docs) if args.use_pointer else 0
+                k_cal = int(args.dyn_holdout_docs) if (need_eval_probe or args.use_pointer) else 0
+                if smoke_mode:
+                    k_ptr = min(4, max(2, len(offs) // 16)) if args.use_pointer else 0
+                    k_cal = min(4, max(2, len(offs) // 16)) if (need_eval_probe or args.use_pointer) else 0
+                use_sub10 = bool(args.sub10_proxy) and (
+                    meta is not None
+                    and len(meta[1]) == len(offs)
+                    and sum(1 for r in meta[1] if _is_sub10_repo(r)) >= 32
                 )
-                screen_train_set = set(screen_train_docs)
-                train_excl_set = set(range(len(offs))) - screen_train_set
-                train_excl_list = sorted(train_excl_set)
-            else:
-                screen_train_set = None
-                sub_eff_toks = 0.0
-                train_excl_set = holdout_set
-                train_excl_list = sorted(holdout_set)
+                holdout_docs = pick_unseen_holdout_docs(
+                    offs, meta, prompt_hashes, k_ptr + k_cal, args.seed, args.seq_len,
+                    prefer_res1=bool(args.prefer_res1_holdout), excl_sub10=use_sub10,
+                )
+                ptr_fit_docs, cal_eval_docs = split_holdout_ptr_cal(
+                    holdout_docs, meta, k_cal, args.seed, need_ptr=bool(args.use_pointer)
+                )
+                holdout_set = set(holdout_docs)
 
-            tr_probe_docs = []
-            if k_cal > 0:
-                min_tr_l = min(4096, int(args.seq_len) // 2)
-                res_arr_m = meta[0] if meta is not None else None
-                has_r1_tr = bool(args.prefer_res1_holdout) and (res_arr_m is not None) and bool(np.any(res_arr_m == 1))
-                seen_cands = [
-                    d_i for d_i in range(len(offs))
-                    if (d_i not in train_excl_set)
-                    and (int(offs[d_i, 1] - offs[d_i, 0]) >= min_tr_l)
-                    and ((not has_r1_tr) or int(res_arr_m[d_i]) == 1)
-                ]
-                if not seen_cands:
+                if screen_mode:
+                    screen_train_docs, sub_eff_toks = select_screen_subcorpus(
+                        offs, meta, holdout_set, args.seq_len,
+                        bool(args.one_win_per_sess), int(args.screen_sub_toks), args.seed,
+                        prefer_sub10=use_sub10, multi_win_cap=int(args.multi_win_cap),
+                    )
+                    screen_train_set = set(screen_train_docs)
+                    train_excl_set = set(range(len(offs))) - screen_train_set
+                    train_excl_list = sorted(train_excl_set)
+                elif use_sub10:
+                    screen_train_docs, sub_eff_toks = select_screen_subcorpus(
+                        offs, meta, holdout_set, args.seq_len,
+                        bool(args.one_win_per_sess), 0, args.seed,
+                        prefer_sub10=True, multi_win_cap=int(args.multi_win_cap),
+                    )
+                    screen_train_set = set(screen_train_docs)
+                    train_excl_set = set(range(len(offs))) - screen_train_set
+                    train_excl_list = sorted(train_excl_set)
+                else:
+                    screen_train_set = None
+                    sub_eff_toks = 0.0
+                    train_excl_set = holdout_set
+                    train_excl_list = sorted(holdout_set)
+
+                tr_probe_docs = []
+                if k_cal > 0:
+                    min_tr_l = min(4096, int(args.seq_len) // 2)
+                    res_arr_m = meta[0] if meta is not None else None
+                    has_r1_tr = bool(args.prefer_res1_holdout) and (res_arr_m is not None) and bool(np.any(res_arr_m == 1))
                     seen_cands = [
                         d_i for d_i in range(len(offs))
-                        if (d_i not in train_excl_set) and (int(offs[d_i, 1] - offs[d_i, 0]) >= min_tr_l)
+                        if (d_i not in train_excl_set)
+                        and (int(offs[d_i, 1] - offs[d_i, 0]) >= min_tr_l)
+                        and ((not has_r1_tr) or int(res_arr_m[d_i]) == 1)
                     ]
-                if not seen_cands:
-                    seen_cands = [d_i for d_i in range(len(offs)) if d_i not in train_excl_set]
-                if seen_cands:
-                    n_tr_probe = min(len(seen_cands), 2 if smoke_mode else 16)
-                    rng_trp = np.random.default_rng((int(args.seed), 7723))
-                    tr_probe_docs = sorted(int(x) for x in rng_trp.choice(seen_cands, size=n_tr_probe, replace=False))
+                    if not seen_cands:
+                        seen_cands = [
+                            d_i for d_i in range(len(offs))
+                            if (d_i not in train_excl_set) and (int(offs[d_i, 1] - offs[d_i, 0]) >= min_tr_l)
+                        ]
+                    if not seen_cands:
+                        seen_cands = [d_i for d_i in range(len(offs)) if d_i not in train_excl_set]
+                    if seen_cands:
+                        n_tr_probe = min(len(seen_cands), 2 if smoke_mode else 16)
+                        rng_trp = np.random.default_rng((int(args.seed), 7723))
+                        tr_probe_docs = sorted(int(x) for x in rng_trp.choice(seen_cands, size=n_tr_probe, replace=False))
 
-            if screen_mode:
-                arm_plans = []
-                for arm_d in screen_arms:
-                    pa_i, rids_i, st_i = compute_selection_plan(
+                if screen_mode:
+                    arm_plans = []
+                    for arm_d in screen_arms:
+                        pa_i, rids_i, st_i = compute_selection_plan(
+                            offs, meta, prompt_hashes, train_excl_set,
+                            T=args.seq_len,
+                            one_win_per_sess=bool(args.one_win_per_sess),
+                            tier_a_frac=float(arm_d["tier_a_frac"]),
+                            repo_alpha=args.repo_alpha,
+                            res0_rel=float(arm_d["res0_rel"]),
+                            dup_rel=float(arm_d["dup_rel"]),
+                            global_q_blend=float(arm_d["global_q_blend"]),
+                            sess_args_cnt=sess_args_cnt,
+                            args_density_gamma=float(arm_d["args_density_gamma"]),
+                            multi_win_cap=int(arm_d.get("multi_win_cap", args.multi_win_cap)),
+                        )
+                        st_i["n_ptr_fit"] = len(ptr_fit_docs)
+                        st_i["n_cal_eval"] = len(cal_eval_docs)
+                        st_i["n_tr_probe"] = len(tr_probe_docs)
+                        st_i["n_sub_train_docs"] = len(screen_train_docs)
+                        st_i["sub_eff_M"] = round(sub_eff_toks / 1e6, 3)
+                        arm_plans.append((pa_i, rids_i, st_i))
+                    p_inc, repo_ids, sel_stats = arm_plans[0]
+                else:
+                    arm_plans = None
+                    p_inc, repo_ids, sel_stats = compute_selection_plan(
                         offs, meta, prompt_hashes, train_excl_set,
                         T=args.seq_len,
                         one_win_per_sess=bool(args.one_win_per_sess),
-                        tier_a_frac=float(arm_d["tier_a_frac"]),
+                        tier_a_frac=args.tier_a_frac,
                         repo_alpha=args.repo_alpha,
-                        res0_rel=float(arm_d["res0_rel"]),
-                        dup_rel=float(arm_d["dup_rel"]),
-                        global_q_blend=float(arm_d["global_q_blend"]),
+                        res0_rel=args.res0_rel,
+                        dup_rel=args.dup_rel,
+                        global_q_blend=args.global_q_blend,
                         sess_args_cnt=sess_args_cnt,
-                        args_density_gamma=float(arm_d["args_density_gamma"]),
-                        multi_win_cap=int(arm_d.get("multi_win_cap", args.multi_win_cap)),
+                        args_density_gamma=float(args.args_density_gamma),
+                        multi_win_cap=int(args.multi_win_cap),
                     )
-                    st_i["n_ptr_fit"] = len(ptr_fit_docs)
-                    st_i["n_cal_eval"] = len(cal_eval_docs)
-                    st_i["n_tr_probe"] = len(tr_probe_docs)
-                    st_i["n_sub_train_docs"] = len(screen_train_docs)
-                    st_i["sub_eff_M"] = round(sub_eff_toks / 1e6, 3)
-                    arm_plans.append((pa_i, rids_i, st_i))
-                p_inc, repo_ids, sel_stats = arm_plans[0]
-            else:
-                arm_plans = None
-                p_inc, repo_ids, sel_stats = compute_selection_plan(
-                    offs, meta, prompt_hashes, train_excl_set,
-                    T=args.seq_len,
-                    one_win_per_sess=bool(args.one_win_per_sess),
-                    tier_a_frac=args.tier_a_frac,
-                    repo_alpha=args.repo_alpha,
-                    res0_rel=args.res0_rel,
-                    dup_rel=args.dup_rel,
-                    global_q_blend=args.global_q_blend,
-                    sess_args_cnt=sess_args_cnt,
-                    args_density_gamma=float(args.args_density_gamma),
-                    multi_win_cap=int(args.multi_win_cap),
+                    sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
+                    sel_stats["n_cal_eval"] = len(cal_eval_docs)
+                    sel_stats["n_tr_probe"] = len(tr_probe_docs)
+                    if screen_train_set is not None:
+                        sel_stats["n_sub_train_docs"] = len(screen_train_set)
+                        sel_stats["sub_eff_M"] = round(sub_eff_toks / 1e6, 3)
+                plan_pkg = (
+                    "ok",
+                    sess_hashes, shard_of, n_prompts, eff_shards,
+                    holdout_docs, ptr_fit_docs, cal_eval_docs, tr_probe_docs,
+                    p_inc, repo_ids, sel_stats, meta_s, meta_err,
+                    arm_plans, sub_eff_toks, train_excl_list,
                 )
-                sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
-                sel_stats["n_cal_eval"] = len(cal_eval_docs)
-                sel_stats["n_tr_probe"] = len(tr_probe_docs)
-                if screen_train_set is not None:
-                    sel_stats["n_sub_train_docs"] = len(screen_train_set)
-                    sel_stats["sub_eff_M"] = round(sub_eff_toks / 1e6, 3)
-            plan_pkg = (
-                sess_hashes, shard_of, n_prompts, eff_shards,
-                holdout_docs, ptr_fit_docs, cal_eval_docs, tr_probe_docs,
-                p_inc, repo_ids, sel_stats, meta_s, meta_err,
-                arm_plans, sub_eff_toks, train_excl_list,
-            )
+            except Exception as e:
+                traceback.print_exc()
+                plan_pkg = ("failed", repr(e))
         else:
             plan_pkg = None
 
@@ -4632,7 +4658,10 @@ def _run_main():
             obj_list = [plan_pkg]
             dist.broadcast_object_list(obj_list, src=0)
             plan_pkg = obj_list[0]
+        if not plan_pkg or plan_pkg[0] == "failed":
+            raise RuntimeError(f"rank-0 selection plan failed: {plan_pkg}")
         (
+            _,
             sess_hashes, shard_of, n_prompts, eff_shards,
             holdout_docs, ptr_fit_docs, cal_eval_docs, tr_probe_docs,
             p_inc, repo_ids, sel_stats, meta_s, meta_err,
@@ -5923,14 +5952,21 @@ def _run_main():
                 saved_cpu_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
                 saved_hf_cpu = head_fisher.detach().cpu().clone()
             else:
+                _save_err = [None]
                 if rank == 0:
-                    os.makedirs(args.out, exist_ok=True)
-                    torch.save(model.state_dict(), os.path.join(args.out, w_file))
-                    torch.save(head_fisher.cpu(), os.path.join(args.out, hf_file))
-                    if trunk_fisher is not None:
-                        torch.save(trunk_fisher, os.path.join(args.out, tf_file))
+                    try:
+                        os.makedirs(args.out, exist_ok=True)
+                        torch.save(model.state_dict(), os.path.join(args.out, w_file))
+                        torch.save(head_fisher.cpu(), os.path.join(args.out, hf_file))
+                        if trunk_fisher is not None:
+                            torch.save(trunk_fisher, os.path.join(args.out, tf_file))
+                    except Exception as e:
+                        traceback.print_exc()
+                        _save_err[0] = repr(e)
                 if use_ddp:
-                    dist.barrier()
+                    dist.broadcast_object_list(_save_err, src=0)
+                if _save_err[0] is not None:
+                    raise RuntimeError(f"rank-0 checkpoint save failed: {_save_err[0]}")
 
             mean_step_s = t_train_done / max(1, step)
             overall_tok_s = total_tokens / max(1e-6, t_train_done)
