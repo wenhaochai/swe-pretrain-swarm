@@ -15,6 +15,11 @@ import json
 import math
 import os
 import re
+import sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 import numpy as np
 import torch
@@ -831,10 +836,14 @@ def _mlp_and_sconv(
     act_dt: torch.dtype = torch.bfloat16,
     pm_scale: torch.Tensor | None = None,
     mlp_in_canon_w: torch.Tensor | None = None,
+    w_gu_packed: torch.Tensor | None = None,
 ):
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(act_dt)
     if mlp_in_canon_w is not None:
-        gu_raw = F.linear(h, torch.cat((wg.to(act_dt), wu.to(act_dt)), dim=0))
+        if w_gu_packed is not None and w_gu_packed.dtype == act_dt:
+            gu_raw = F.linear(h, w_gu_packed)
+        else:
+            gu_raw = F.linear(h, torch.cat((wg.to(act_dt), wu.to(act_dt)), dim=0))
         gu_conv = canon_sconv(gu_raw, mlp_in_canon_w, same1, same2, same3)
         gate_t, up_t = gu_conv.chunk(2, dim=-1)
         gate = gate_t.float()
@@ -944,6 +953,7 @@ class Block(nn.Module):
             self.mlp_in_canon_sconv = nn.Parameter(torch.zeros(sconv, 1, 2 * I))
         else:
             self.register_parameter("mlp_in_canon_sconv", None)
+        self._w_gu_bf16 = None
 
         if self.is_loop_layer:
             self.q_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
@@ -1112,7 +1122,7 @@ class Block(nn.Module):
             m_in, self.post_attention_layernorm,
             self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
             self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype, pm_sc,
-            self.mlp_in_canon_sconv,
+            self.mlp_in_canon_sconv, self._w_gu_bf16,
         )
         return (residual + m_f32).to(dtype), normed_br, normed_br_msar
 
@@ -1497,10 +1507,16 @@ class Inkling2Mini(nn.Module):
             cu_seqlens, N, int(self.c["log_scaling_n_floor"]), float(self.c["log_scaling_alpha"])
         )
         if ids_flat.is_cuda:
-            if bool(self.c.get("use_split_band_attn", True)):
+            use_sb = bool(self.c.get("use_split_band_attn", True))
+            if use_sb:
                 doc_start._sr48_pack = {}
             sl_bounds, fl_bounds = _attn_fused_mod.precompute_step_bounds(
-                doc_start, doc_end, N, int(self.c["sliding_window_size"]), need_bwd=torch.is_grad_enabled()
+                doc_start,
+                doc_end,
+                N,
+                int(self.c["sliding_window_size"]),
+                need_bwd=torch.is_grad_enabled(),
+                need_full=(not use_sb),
             )
         else:
             sl_bounds = fl_bounds = None
@@ -1608,6 +1624,30 @@ class Inkling2Mini(nn.Module):
         return logits.view(B, T, -1)
 
 
+    @torch.no_grad()
+    def precast_eval_bf16_(self):
+        """Eval-only bit-exact CUDA BF16 precast for projection weights cast to bf16 on every forward pass (`0.0` logit diff)."""
+        self.embed.weight.data = self.embed.weight.data.to(torch.bfloat16).contiguous()
+        self.lm_head.weight.data = self.lm_head.weight.data.to(torch.bfloat16).contiguous()
+        for blk in self.layers:
+            for attr in (
+                "q_proj", "k_proj", "v_proj", "sink_proj", "rel_linear",
+                "o_gate_proj", "o_proj", "gate_proj", "up_proj", "down_proj",
+                "k_sconv_proj", "v_sconv_proj", "lexmix_proj", "ve_embed",
+            ):
+                mod = getattr(blk, attr, None)
+                if mod is not None and hasattr(mod, "weight") and mod.weight is not None:
+                    mod.weight.data = mod.weight.data.to(torch.bfloat16).contiguous()
+            if blk.is_loop_layer:
+                for gattr in ("q_msg_gate", "k_msg_gate", "v_msg_gate", "mlp_msg_gate"):
+                    gm = getattr(blk, gattr, None)
+                    if gm is not None and hasattr(gm, "w_down"):
+                        gm.w_down.weight.data = gm.w_down.weight.data.to(torch.bfloat16).contiguous()
+            if blk.mlp_in_canon_sconv is not None:
+                blk._w_gu_bf16 = torch.cat((blk.gate_proj.weight.data, blk.up_proj.weight.data), dim=0).contiguous()
+        return self
+
+
 # Alias for external harnesses expecting `MHGAU` or `Inkling2Mini`
 MHGAU = Inkling2Mini
 
@@ -1684,6 +1724,8 @@ def load(out_dir: str, device, num_passes: int | None = None):
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device, weights_only=True)
     model.load_state_dict(sd, assign=True)
     model.eval()
+    if device.type == "cuda":
+        model.precast_eval_bf16_()
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
         tok = CopyTikTok.load(custom_path)

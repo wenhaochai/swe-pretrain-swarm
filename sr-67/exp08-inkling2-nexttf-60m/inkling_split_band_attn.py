@@ -336,21 +336,39 @@ class SplitBandInklingAttn(torch.autograd.Function):
     N_SLOTS = 64
 
     @staticmethod
-    def _get_step_meta(doc_start, doc_end, N: int, is_sliding: bool, window: int, rel_ext: int):
+    def _get_step_meta(
+        doc_start, doc_end, N: int, is_sliding: bool, window: int, rel_ext: int, need_bwd: bool = True
+    ):
         near_win = window if is_sliding else rel_ext
         pack = getattr(doc_start, "_sr48_pack", None)
-        key = (near_win, rel_ext, SplitBandInklingAttn.FWD_TILE[:2], SplitBandInklingAttn.BWD_TILE[:2])
-        if isinstance(pack, dict) and key in pack:
-            kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack = pack[key]
-            return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, (None if is_sliding else far_pack)
-        BM_f, BN_f = SplitBandInklingAttn.FWD_TILE[:2]
-        BM_b, BN_b = SplitBandInklingAttn.BWD_TILE[:2]
-        kv_lo_fwd, _ = _block_bounds(doc_start, doc_end, N, True, near_win, BM_f, BN_f)
-        kv_lo_bwd, q_hi_bwd = _block_bounds(doc_start, doc_end, N, True, near_win, BM_b, BN_b)
-        far_pack = _build_far_pack(doc_start, doc_end, N, rel_ext)
-        if isinstance(pack, dict):
-            pack[key] = (kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack)
-        return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, (None if is_sliding else far_pack)
+        if not isinstance(pack, dict):
+            pack = {}
+            try:
+                doc_start._sr48_pack = pack
+            except Exception:
+                pass
+        bkey = ("bounds", near_win, SplitBandInklingAttn.FWD_TILE[:2], SplitBandInklingAttn.BWD_TILE[:2], bool(need_bwd))
+        if bkey in pack:
+            kv_lo_fwd, kv_lo_bwd, q_hi_bwd = pack[bkey]
+        else:
+            BM_f, BN_f = SplitBandInklingAttn.FWD_TILE[:2]
+            BM_b, BN_b = SplitBandInklingAttn.BWD_TILE[:2]
+            kv_lo_fwd, _ = _block_bounds(doc_start, doc_end, N, True, near_win, BM_f, BN_f)
+            if need_bwd:
+                kv_lo_bwd, q_hi_bwd = _block_bounds(doc_start, doc_end, N, True, near_win, BM_b, BN_b)
+            else:
+                kv_lo_bwd = q_hi_bwd = None
+            pack[bkey] = (kv_lo_fwd, kv_lo_bwd, q_hi_bwd)
+        if is_sliding:
+            far_pack = None
+        else:
+            fkey = ("far", rel_ext)
+            if fkey in pack:
+                far_pack = pack[fkey]
+            else:
+                far_pack = _build_far_pack(doc_start, doc_end, N, rel_ext)
+                pack[fkey] = far_pack
+        return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
@@ -364,8 +382,12 @@ class SplitBandInklingAttn(torch.autograd.Function):
         sm_scale = HD ** -0.5
         near_win = window if is_sliding else rel_ext
 
+        need_bwd = bool(
+            q.requires_grad or k.requires_grad or v.requires_grad
+            or rel_states.requires_grad or rel_proj_w.requires_grad or sinks.requires_grad
+        )
         kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack = SplitBandInklingAttn._get_step_meta(
-            doc_start, doc_end, N, is_sliding, window, rel_ext
+            doc_start, doc_end, N, is_sliding, window, rel_ext, need_bwd=need_bwd
         )
 
         BM, BN, NW, NST = SplitBandInklingAttn.FWD_TILE

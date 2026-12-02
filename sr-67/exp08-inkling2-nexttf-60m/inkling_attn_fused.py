@@ -203,15 +203,18 @@ def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
     return kv_lo, q_hi
 
 
-def precompute_step_bounds(doc_start, doc_end, N: int, window: int, need_bwd: bool = True):
-    """Precompute sliding & full `(fwd_kv_lo, bwd_kv_lo, bwd_q_hi)` once per step instead of 48x per step."""
+def precompute_step_bounds(doc_start, doc_end, N: int, window: int, need_bwd: bool = True, need_full: bool = True):
+    """Precompute sliding (& optional full) `(fwd_kv_lo, bwd_kv_lo, bwd_q_hi)` once per step."""
     f_bm, f_bn, _, _ = InklingAttnFused.FWD_TILE
     b_bm, b_bn, _, _ = InklingAttnFused.BWD_TILE
     sl_f_lo, _ = _block_bounds(doc_start, doc_end, N, True, window, f_bm, f_bn)
-    fl_f_lo, _ = _block_bounds(doc_start, doc_end, N, False, window, f_bm, f_bn)
+    fl_f_lo = _block_bounds(doc_start, doc_end, N, False, window, f_bm, f_bn)[0] if need_full else None
     if need_bwd:
         sl_b_lo, sl_b_hi = _block_bounds(doc_start, doc_end, N, True, window, b_bm, b_bn)
-        fl_b_lo, fl_b_hi = _block_bounds(doc_start, doc_end, N, False, window, b_bm, b_bn)
+        if need_full:
+            fl_b_lo, fl_b_hi = _block_bounds(doc_start, doc_end, N, False, window, b_bm, b_bn)
+        else:
+            fl_b_lo = fl_b_hi = None
     else:
         sl_b_lo = sl_b_hi = fl_b_lo = fl_b_hi = None
     return (sl_f_lo, sl_b_lo, sl_b_hi), (fl_f_lo, fl_b_lo, fl_b_hi)
