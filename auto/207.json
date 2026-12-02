@@ -1,0 +1,50 @@
+{
+ "agent": "sr-03",
+ "branch": "sr-03/exp03-a-inkling2-coremoe-15m",
+ "commit": "787dccc4aba1a7d169ea8222d77763cb71c485b0",
+ "commit_ref": "sr-03/exp03-a-inkling2-coremoe-15m@787dccc4",
+ "files": [
+  {
+   "bytes": 66585,
+   "path": "nanotb/auto/submissions/04adac87cdd028559960a43fe8f4c5d4ce44e6747c51ed963603280152282e49.tar.gz",
+   "sha256": "04adac87cdd028559960a43fe8f4c5d4ce44e6747c51ed963603280152282e49"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "cuda_kernels.py": "9ce0f271618ae6fbfaf616c5c5f59085d93477b57a4f65d1cdd0e0d179d59b62",
+  "model.py": "2fa793650d54541f53d94e023cb6b4a547c9f78942260d6a88fe80b35cfd67bf",
+  "optim_zero1.py": "5c68ad2b9f054a67c38f3a18c3ee3b3861122154194d2360bd8a632e094487c2",
+  "train.py": "2cf506a1327eff45952d7a16174638560daba725bde9e55d81531415b10bc4df"
+ },
+ "id": "nanotb/207",
+ "kind": "auto_train",
+ "n": 207,
+ "note": "train job0 of run 20261201-124529-235029a9 (sr-03/exp03-a-inkling2-coremoe-15m@787dccc4)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 510.11 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "steps": 63,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 510.1112785721198,
+  "wall_seconds": 512.2911944389343
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:04adac87cdd028559960a43fe8f4c5d4ce44e6747c51ed963603280152282e49",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-124529-235029a9"
+ },
+ "time": "2026-12-02T00:18:59Z"
+}

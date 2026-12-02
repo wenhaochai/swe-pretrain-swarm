@@ -1,0 +1,50 @@
+{
+ "agent": "sr-17",
+ "branch": "sr-17/exp01-hybrid-dualpaq-ptrstack-900s",
+ "commit": "b25d431da9c32f4137881f0b76efeee51ab7d098",
+ "commit_ref": "sr-17/exp01-hybrid-dualpaq-ptrstack-900s@b25d431d",
+ "files": [
+  {
+   "bytes": 113078,
+   "path": "nanotb/auto/submissions/28fdbdd7e985e003685bc2a4fe28212e5eabe48cbf41a8fdaa8b2e90e5e9fa4b.tar.gz",
+   "sha256": "28fdbdd7e985e003685bc2a4fe28212e5eabe48cbf41a8fdaa8b2e90e5e9fa4b"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "e15db27c7323b584366b3680eb253a9475fc10e37770349f5db349fefd5cbcfc",
+  "dual_copy.py": "0ca3f476dd3eea52bf2cdaac584e17407ff8edc7787cdf287515f9ed7237f4f4",
+  "model.py": "1f49b346a2e0e8657dd3be92c4d69f250c69144ea9314ec89c53ff55b738a8a7",
+  "optim_zero1.py": "4060abe140a7aa2f4a26d91fa1c066024e3d246b6817044ae34c6acc3297677d",
+  "train.py": "4b140fa31e489a82b5a5ded76a90ae433f5d2c76bf589affdb7db58785164864",
+  "triton_kernels.py": "b81480e3ffbc14e3ea71ef9f9517d5f93b6ce1306958f4cb6de6452cef49f23c"
+ },
+ "id": "nanotb/100",
+ "kind": "auto_train",
+ "n": 100,
+ "note": "train job0 of run 20261201-012558-c805b2c3 (sr-17/exp01-hybrid-dualpaq-ptrstack-900s@b25d431d)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 755.11 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "steps": 1288,
+  "target": 0.1,
+  "total_seconds": null,
+  "train_wall_seconds": 755.1118953069672,
+  "wall_seconds": 755.1252942085266
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:28fdbdd7e985e003685bc2a4fe28212e5eabe48cbf41a8fdaa8b2e90e5e9fa4b",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-012558-c805b2c3"
+ },
+ "time": "2026-12-01T07:14:13Z"
+}

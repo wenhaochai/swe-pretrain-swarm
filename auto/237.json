@@ -1,0 +1,70 @@
+{
+ "agent": "sr-61",
+ "branch": "sr-61/exp03-60m-coremoe-inkling",
+ "commit": "ee96f3527d554833160d71f35f38abcd4929297e",
+ "commit_ref": "sr-61/exp03-60m-coremoe-inkling@ee96f352",
+ "files": [
+  {
+   "bytes": 154420,
+   "path": "nanotb/auto/submissions/603072171aab1ca398f05b5af9ff2b3ac67d0b1ddeead236f7bdc762a8692ed2.tar.gz",
+   "sha256": "603072171aab1ca398f05b5af9ff2b3ac67d0b1ddeead236f7bdc762a8692ed2"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "146a74ff610807a268ded8286a1df4cba2be8dd0a4cb1377f8044af600e455cc",
+  "cuda_kernels.py": "2ddfd3a073e28e4c4f898bcb88b52a5e39a00e101ddc0ba77b4fa09d4d5442a7",
+  "fit_pointer.py": "7e5f547de665ba9c6e9039f2b9a2b541e7daf95dc5d876c7ac4474da6570f009",
+  "inkling2.py": "88248c1168eae0c64bad7934ba434fcdfb83d5f06d14e7744ec8bfe9027322d0",
+  "inkling_attn_fused.py": "2e0926c1a7dd166318fc144635f0e3e30965820a8e935a83236ef43b7fdf8c8b",
+  "inkling_attnres.py": "37a465da6c0bc1cdfc3ebc5b0ac5db6ce343df0f9f9253501e9ad52aaf49014a",
+  "layout.py": "e8aeca3299ca1d6d99470ed6d9808cdfafae5810cdcc47746b4b15c80293ce57",
+  "lexical.py": "06e4d3bb4261c00331061961544029cb72e81d87133d06c21d341e1e2ab937f0",
+  "model.py": "7a8a98946dbe1a98ef5bcc1a1fa5b2f1c5ee8c20e466476255d07097042714fd",
+  "moe_ffn.py": "f4e1437002981cb86b7677edba57c38ae023c224afdbbeb9600b0939e8a8f430",
+  "optim_zero1.py": "4d832c0b19fbc995a9084d093ccfbf9315e0be603c829588d5d1257a65cd3e06",
+  "pointer.py": "a95aa63f1ecbd30c1d5235ab806754eb6404aee19b604bd67c0ced5588b9f3a7",
+  "rendercopy.py": "942776f91a58b34392bfd1f2eb44c864d4fddba01dd1bb6f4373044249f4b1ca",
+  "suffix_prior.py": "853d22ae7d1e71f87bbb18e26b20b33be7bc62fe5f5dfe2b189c754e47fa8dc5",
+  "train.py": "839565a77ecf8a0d974f1a4a8823ea07d6e3fa037e83fcfcb597f0e813378693",
+  "train_member.py": "680f3d35bdd00fa3d8fc20440bd26e46cdc33e8e878124368b0f3dad92d0b9a6",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+ },
+ "id": "nanotb/237",
+ "kind": "auto_train",
+ "n": 237,
+ "note": "train job3 of run 20261201-031654-bc708d16 (sr-61/exp03-60m-coremoe-inkling@ee96f352)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 3600.0,
+  "causal_check": true,
+  "dev_bpb": 0.2136258613576133,
+  "dev_bpb_reply": 0.3679875554692764,
+  "dev_bpb_tool_args": 0.21709060097253713,
+  "dev_bpb_tool_call": 0.192423314689611,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 90.06910041486844,
+  "stateless_check": true,
+  "steps": 1460,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 3528.4867735859007,
+  "train_wall_seconds": 3438.405193096027,
+  "wall_seconds": 3529.624346971512
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:603072171aab1ca398f05b5af9ff2b3ac67d0b1ddeead236f7bdc762a8692ed2",
+  "grant": "train",
+  "job": 3,
+  "key": "job3",
+  "run": "20261201-031654-bc708d16"
+ },
+ "time": "2026-12-02T01:53:24Z"
+}

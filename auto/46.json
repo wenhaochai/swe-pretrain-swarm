@@ -1,0 +1,48 @@
+{
+ "agent": "sr-09",
+ "branch": "sr-09/exp01-mhc-copyformer-lawa-32k",
+ "commit": "35b5d657a4c3545486ad4a24b1bdf6469d325d25",
+ "commit_ref": "sr-09/exp01-mhc-copyformer-lawa-32k@35b5d657",
+ "files": [
+  {
+   "bytes": 91978,
+   "path": "nanotb/auto/submissions/1cdc9675bc7e7675bd8c834f8548446295af832ff5ea89daa0aa2be6497de01b.tar.gz",
+   "sha256": "1cdc9675bc7e7675bd8c834f8548446295af832ff5ea89daa0aa2be6497de01b"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "8028a1c9241b10361a1b52ad20d46290e95f7f71563f1f76595f942701593e98",
+  "optim_zero1.py": "5a1b48ace5b4ef0ea87319fd12d4adc17245a831aae919ba7d6f9365fa071542",
+  "train.py": "e5d8e4a9baec8c83e7585d99aa4f6b4ba7072e71c0390655d370a414e7f3a97c",
+  "triton_kernels.py": "90b29670d74ff92e0390d93385446a93e6b361efad6fcc6d39c99b35cae8ad98"
+ },
+ "id": "nanotb/46",
+ "kind": "auto_train",
+ "n": 46,
+ "note": "train job0 of run 20261201-012534-b77671e8 (sr-09/exp01-mhc-copyformer-lawa-32k@35b5d657)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 544.83 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "total_seconds": null,
+  "train_wall_seconds": 544.8328367150389,
+  "wall_seconds": 544.8437068462372
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:1cdc9675bc7e7675bd8c834f8548446295af832ff5ea89daa0aa2be6497de01b",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-012534-b77671e8"
+ },
+ "time": "2026-12-01T04:58:41Z"
+}

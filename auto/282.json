@@ -1,0 +1,60 @@
+{
+ "agent": "sr-36",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
+ "files": [
+  {
+   "bytes": 105083,
+   "path": "nanotb/auto/submissions/8e821b0cc93664a5a329808089dd2a1ac1613ceb224ab6e8669b6f3d4504ef41.tar.gz",
+   "sha256": "8e821b0cc93664a5a329808089dd2a1ac1613ceb224ab6e8669b6f3d4504ef41"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+  "cuda_kernels.py": "ff0d490198404ae995903493a4602292d9453e3728f9054175b0c946838a7a88",
+  "extra_streamer.py": "49d5634ba2ff2b002875210141895ff5f1cc5ceb52fa74db7ff2321e771715e9",
+  "model.py": "00aa23c304545d865afd46d211adf12b41f733e2039c78475c2e2109bb1be6e6",
+  "optim_zero1.py": "078134c09496f87dfd6ab2f5c2acb9bc56456de28f7711db7118634f8b8deef8",
+  "prep_utils.py": "fdf4450413a78327939c9a4529e75294c94641535ce02edd4e12d6839579fe95",
+  "train.py": "848f21d62072af98652f157dab5045683dfd38544846a0d9fd4ed9493219f3e1",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+ },
+ "id": "nanotb/282",
+ "kind": "auto_train",
+ "n": 282,
+ "note": "train job6 of run 20261201-012734-144a7df4",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.19732505958318405,
+  "dev_bpb_reply": 0.3428546677467836,
+  "dev_bpb_tool_args": 0.19858937377748742,
+  "dev_bpb_tool_call": 0.17733565530499099,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 42.62145705358125,
+  "stateless_check": true,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 830.399972312618,
+  "train_wall_seconds": 787.7706900408957,
+  "wall_seconds": 910.0394616127014
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:8e821b0cc93664a5a329808089dd2a1ac1613ceb224ab6e8669b6f3d4504ef41",
+  "grant": "train",
+  "job": 6,
+  "key": "job6",
+  "run": "20261201-012734-144a7df4"
+ },
+ "time": "2026-12-02T05:10:21Z"
+}

@@ -1,0 +1,56 @@
+{
+ "agent": "sr-50",
+ "branch": "sr-50/native32-muon",
+ "commit": "a9bf80f85f9de66c43b30ac2aa2e306af8a7e290",
+ "commit_ref": "sr-50/native32-muon@a9bf80f8",
+ "files": [
+  {
+   "bytes": 11525,
+   "path": "nanotb/auto/submissions/2213b41ebabb1cc628aed14dc230197518642bec82427e7ff245f2cca582c266.tar.gz",
+   "sha256": "2213b41ebabb1cc628aed14dc230197518642bec82427e7ff245f2cca582c266"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "2944d3399b1f3ff182260068e74fb33eb22d734df6ed3e6d146ae8c5ea9cd15c",
+  "model.py": "b1936656128622f30e3c5f39b85a7e19b2a0904073d94b484fa15a9417b998f2",
+  "train.py": "09d6385fe87054caa94f3db6c2413c0d130ca11987a1c7b34b36e499d3e7cb40"
+ },
+ "id": "nanotb/263",
+ "kind": "auto_train",
+ "n": 263,
+ "note": "train job2 of run 20261201-124655-9388eee8 (sr-50/native32-muon@a9bf80f8)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 900.0,
+  "causal_check": true,
+  "dev_bpb": 0.2136573503082928,
+  "dev_bpb_reply": 0.35517617905827525,
+  "dev_bpb_tool_args": 0.22121691495323106,
+  "dev_bpb_tool_call": 0.1942188517336272,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 39.39113504998386,
+  "stateless_check": true,
+  "steps": 3094,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 772.066137572052,
+  "train_wall_seconds": 732.6621096481103,
+  "wall_seconds": 772.4408946037292
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:2213b41ebabb1cc628aed14dc230197518642bec82427e7ff245f2cca582c266",
+  "grant": "train",
+  "job": 2,
+  "key": "job2",
+  "run": "20261201-124655-9388eee8"
+ },
+ "time": "2026-12-02T03:22:35Z"
+}

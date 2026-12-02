@@ -1,0 +1,59 @@
+{
+ "agent": "sr-53",
+ "branch": "sr-53/static-macro-1620",
+ "commit": "453b86374bbae5876112fc15e7d91e1071c516c1",
+ "commit_ref": "sr-53/static-macro-1620@453b8637",
+ "files": [
+  {
+   "bytes": 89961,
+   "path": "nanotb/auto/submissions/eabb9f37e6904943332242fa26a3d4fe9a968a15aea3741924e1198ca898aec3.tar.gz",
+   "sha256": "eabb9f37e6904943332242fa26a3d4fe9a968a15aea3741924e1198ca898aec3"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "e2929224594c487b99244915ecf2a2aea3fb9fe666f7c44418bed5c295c6cd7f",
+  "optim_zero1.py": "9ded370426657f76c90f9571415c6596f6580506488f7dcc47613a73a6abf1b1",
+  "train.py": "c82751abfc2865760d8a46ee145006b34a561fd713a96374d45bdbc3eeabc17d",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2",
+  "trunk_eval.py": "2c4812709a7d47813e4bd8e13e4de14820a972f2cb5ddc71b68d6ae532d5e7ca"
+ },
+ "id": "nanotb/299",
+ "kind": "auto_train",
+ "n": 299,
+ "note": "train job4 of run 20261201-124704-88b30a42 (sr-53/static-macro-1620@453b8637)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.13673727989666182,
+  "dev_bpb_reply": 0.2536073511017487,
+  "dev_bpb_tool_args": 0.13399547181595187,
+  "dev_bpb_tool_call": 0.12068444273988577,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 31.662149781826884,
+  "stateless_check": true,
+  "steps": 7373,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 1661.5620989389718,
+  "train_wall_seconds": 1629.8807779380586,
+  "wall_seconds": 1736.5372886657715
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:eabb9f37e6904943332242fa26a3d4fe9a968a15aea3741924e1198ca898aec3",
+  "grant": "train",
+  "job": 4,
+  "key": "job4",
+  "run": "20261201-124704-88b30a42"
+ },
+ "time": "2026-12-02T06:42:19Z"
+}

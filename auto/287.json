@@ -1,0 +1,57 @@
+{
+ "agent": "sr-48",
+ "branch": "sr-48/native-adaptive-output",
+ "commit": "618536c6c30327119e140a977a5f13d3c9922b02",
+ "commit_ref": "sr-48/native-adaptive-output@618536c6",
+ "files": [
+  {
+   "bytes": 13160,
+   "path": "nanotb/auto/submissions/6b5531e9898d2c7f7742737a8acac5b30a8803d932f8f6a3d0c29a196b1d01c3.tar.gz",
+   "sha256": "6b5531e9898d2c7f7742737a8acac5b30a8803d932f8f6a3d0c29a196b1d01c3"
+  }
+ ],
+ "files_sha256": {
+  "adaptive.py": "b63be33433956548629d7ba911fd094031c6db1d587c8bb2ea91c623de32b8d3",
+  "budget.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "model.py": "1e40e8981916a8513764a7de73b4e44f699c254abe30fa0f0c8336d3a1c81662",
+  "train.py": "b9f25b521492ba7860da0e054eab764a281219984743236a130cef1a59868eab"
+ },
+ "id": "nanotb/287",
+ "kind": "auto_train",
+ "n": 287,
+ "note": "train job2 of run 20261201-230239-6b87595d (sr-48/native-adaptive-output@618536c6)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.2024257548665888,
+  "dev_bpb_reply": 0.3381951703871473,
+  "dev_bpb_tool_args": 0.20924064112636942,
+  "dev_bpb_tool_call": 0.18377697425279443,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 46.60495762922801,
+  "stateless_check": true,
+  "steps": 4630,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 776.1842893431894,
+  "train_wall_seconds": 729.5642335969023,
+  "wall_seconds": 858.957221031189
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:6b5531e9898d2c7f7742737a8acac5b30a8803d932f8f6a3d0c29a196b1d01c3",
+  "grant": "train",
+  "job": 2,
+  "key": "job2",
+  "run": "20261201-230239-6b87595d"
+ },
+ "time": "2026-12-02T05:09:24Z"
+}
