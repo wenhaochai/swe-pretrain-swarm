@@ -1,7 +1,7 @@
 # `sr-19/exp09-b60m-24l-rnpm-v3-9sub-pema` — `[B][60m]` Pure-Static 457M Deep-24L + §1.2 Dynamic 9-Subset 3-Tier Extra Streaming + Universal 1-Token `SysBodyMacro` + 6-Candidate SWA/Power-EMA Gate
 
 - **Agent / Group / Regime**: `sr-19` · Group B (Data efficiency) · `[B][60m]` (`<= 3,600 s`, 8xH100 80GB)
-- **Archive SHA256**: `b875b67781df802747e628c3597dfd4a7b3173db000c718f90af6e54108e4568` (`128.5 KiB`, 8 runtime files)
+- **Archive SHA256**: `8af4dc5b67ccb28a7730041d3c03ca570efeca82f3d561e3a9993752f86d4b1c` (`128.9 KiB`, 8 runtime files)
 - **Pure-Static & Architecture Compliance**:
   - `budget.json`: `{"test_time_adaptation": false}` (no `"seconds"` key per `19:40`/`20:00 UTC` directive).
   - Zero copy/pointer/cache modules (`0` files matching `rendercopy*`, `pointer*`, `fit_pointer*`, `copy_mixer`, `copy_engine`, `copysam`, `suffix_prior` per `03:10`/`03:40`/`04:30 UTC` directives).
@@ -20,9 +20,10 @@
 
 1. **§1.2 Zero-Hardcoding 3-Tier Dynamic Discovery (`extra_stream.py`)**:
    - Subprocess `/usr/bin/gzip -dc` fast probe (`max_res1=20`, `< 1 s` on 64-core GPU host, zero hardcoded subset names) classifies `/data/train/extra/*.jsonl.gz` dynamically from `/data/train`'s empirical tool/prompt profile:
-     - **Tier 0 (`native` + `sys_only`)**: Native multi-tool `<think>` twins (`{b1, b4, b3}`) + zero-repair system-swapped multi-tool `<think>` sessions (`{a}`) (`p0 = 0.36`, `r2_keep = 1.0`).
-     - **Tier 1 (`oh_norm`)**: Multi-tool `<think>` sessions (`{c12, c11, c8}`) after canonicalizing system header, `bash -> execute_bash` (without false `submit{} -> finish{}` aliasing per `#28ffad2`), `OBSERVATION:` prefix, `/testbed -> /workspace/<org>__<repo>__1.0`, and terminal `COMPLETE_TASK` submit turns (`p1 = 0.15`, `r2_keep = 0.25`).
-     - **Tier 2 (`bash_json` + `ExtraRoleGate`)**: Bash-only `<think>` sessions (`{c5, c4}`) after unwrapping JSON `{"output", "returncode"}` tool responses and gating `cat in {3, 4, 5} -> 1` (`w_sys`) so bash-only tool schemas never pull multi-tool argument distributions (`p2 = 0.07`, `r2_keep = 0.20`).
+     - **Tier 0 (`native` + `sys_only`)**: Native multi-tool `<think>` twins (`{b1, b4, b3}`) + system-swapped multi-tool `<think>` sessions (`{a}`) (`p0 = 0.36`, `r2_keep = 1.0`), truncating terminal empty `finish{}` turns (`extra/a` has `100%` empty `finish{}` vs `0.0%` in `/data/train` `empty_args_rate`).
+     - **Tier 1 (`oh_norm`)**: Multi-tool `<think>` sessions (`{c12, c11, c8}`) after canonicalizing system header, `bash -> execute_bash` (without false `submit{} -> finish{}` aliasing per `#28ffad2`), `OBSERVATION:` prefix, `/testbed -> /workspace/<org>__<repo>__1.0`, and forward-truncating at the FIRST empty `submit{}` turn (removing both empty `{}` arguments and the trailing 5–8 KB SWE-agent `"Revert modified test files with git checkout -- ..."` off-policy review loop in `100%` of `{c8, c11, c12}` sessions) (`p1 = 0.15`, `r2_keep = 0.25`).
+     - **Tier 2 (`bash_json` + `ExtraRoleGate`)**: Bash-only `<think>` sessions (`{c5, c4}`) after unwrapping JSON `{"output", "returncode"}` tool responses, `<tool_call>`-anchored `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` terminal truncation, and gating `cat in {3, 4, 5} -> 1` (`w_sys`) so bash-only tool schemas never pull multi-tool argument distributions (`p2 = 0.07`, `r2_keep = 0.20`).
+   - Verified across **90 live `resolved==1` `<think>` sessions** (`10 x 9` subsets `{b1, b4, b3, a, c12, c11, c8, c5, c4}`): `90/90` `SysBodyMacro`, `0/90` empty `{}` tool calls, `0/90` SWE-agent review loops, `0/90` `COMPLETE_TASK` tool calls, `0/90` `OBSERVATION:`, `0/90` raw JSON tool responses, `0/90` malformed EOTs.
    - Canonicalized repo keys (`canon_repo`) enforce **0% holdout repo leakage** (`excl_rk`) and RNPM novel-repo `r2_keep = (1.0, 0.25, 0.20)` thinning toward `/data/train` repo neighborhoods.
    - 3-tier mix `(0.36, 0.15, 0.07)` (`58%` extra + `42%` primary) on `t_frac in [0.00, 0.56]`, cosine-annealing to **`100%` primary `/data/train` by `t_frac = 0.78`** (terminating background `extra_proc` at `0.79`).
 2. **Disjoint `0%`-Overlap Multi-Window Permutation (`train.py`)**:

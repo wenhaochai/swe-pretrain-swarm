@@ -50,7 +50,11 @@ _RE_ARGS_OBJ = re.compile(r'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\
 _RE_BASH_TOOL = re.compile(r'(<tool_call>\s*\{\s*"name"\s*:\s*)"bash"')
 _RE_SUBMIT_TOOL = re.compile(r'(<tool_call>\s*\{\s*"name"\s*:\s*)"submit"')
 _RE_TOOL_RESP = re.compile(r"<tool_response>\n?(.*?)\n?</tool_response>", re.S)
-_RE_OBS_RESP = re.compile(r"<tool_response>\s*OBSERVATION:\r?\n")
+_RE_OBS_RESP = re.compile(r"<tool_response>\s*OBSERVATION:\s*")
+_RE_EMPTY_TERM_TC = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"(?:submit|finish)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
+)
+_RE_SUBMIT_MARKER_TC = re.compile(r"<tool_call>[^<]*COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")
 _RE_TESTBED = re.compile(r"/testbed(?![a-zA-Z0-9_-])")
 _RE_VER_TAIL = re.compile(r"__\d[^/]*$")
 _RE_MULTI_UNDER = re.compile(r"_+")
@@ -172,33 +176,46 @@ def _unwrap_json_tool_response(m: re.Match) -> str:
     return f"<tool_response>\n{text}\n</tool_response>"
 
 
-def _strip_terminal_submit_turn(text: str) -> str:
-    idx = text.rfind(_SUBMIT_MARKER)
-    if idx < 0:
+def _search_start_after_sys(text: str) -> int:
+    i0 = text.find(_SYS_START)
+    if 0 <= i0 < 64:
+        i1 = text.find(_EOT, i0)
+        if i1 > i0:
+            return i1 + len(_EOT)
+    return 0
+
+
+def _truncate_at_turn_or_pos(text: str, search_lo: int, match_pos: int) -> str:
+    turn_start = text.rfind(_ASST_START, search_lo, match_pos)
+    if turn_start >= search_lo and "<tool_call>" not in text[turn_start:match_pos]:
+        cut = turn_start
+    else:
+        cut = match_pos
+    if "<tool_call>" not in text[search_lo:cut]:
         return text
-    turn_start = text.rfind(_ASST_START, 0, idx)
-    if turn_start < 0 or (len(text) - turn_start) > 16384:
-        return text
-    tr_start = text.find("<tool_response>", idx)
-    if tr_start < 0:
-        eot_asst = text.find(_EOT, idx)
-        if eot_asst < 0:
-            return text
-        tail = text[eot_asst + len(_EOT):]
-        if "<tool_call>" in tail:
-            return text
-        return text[:turn_start] + tail
-    tr_end = text.find("</tool_response>", tr_start)
-    if tr_end < 0:
-        return text
-    after_tr = tr_end + len("</tool_response>")
-    eot_tr = text.find(_EOT, after_tr)
-    if eot_tr < 0:
-        return text
-    tail = text[eot_tr + len(_EOT):]
-    if "<tool_call>" in tail:
-        return text
-    return text[:turn_start] + tail
+    out = text[:cut].rstrip()
+    if out and not out.endswith(_EOT):
+        out += _EOT
+    return out
+
+
+def _strip_empty_or_submit_turns(text: str, strip_empty_term: bool = True) -> str:
+    """Forward-scan after system header for first empty `submit{}`/`finish{}` or `COMPLETE_TASK` turn.
+
+    Removes off-schema empty `finish{}` terminal calls (`extra/a`) and the entire off-policy
+    SWE-agent double-`submit{}` review/test-revert loop (`c8/c11/c12`) while preserving
+    non-empty `finish({"message": ...})` summaries matching `/data/train`.
+    """
+    search_lo = _search_start_after_sys(text)
+    if strip_empty_term and ('"submit"' in text or '"finish"' in text) and "{}" in text:
+        m_ef = _RE_EMPTY_TERM_TC.search(text, search_lo)
+        if m_ef is not None:
+            text = _truncate_at_turn_or_pos(text, search_lo, m_ef.start())
+    if _SUBMIT_MARKER in text:
+        m_sm = _RE_SUBMIT_MARKER_TC.search(text, search_lo)
+        if m_sm is not None:
+            text = _truncate_at_turn_or_pos(text, search_lo, m_sm.start())
+    return text
 
 
 def normalize_extra_session(
@@ -208,12 +225,17 @@ def normalize_extra_session(
     target_sys_hdr: str,
     alias_map: dict,
     rewrite_workspace: bool,
+    strip_empty_term: bool = True,
 ) -> str:
     """§1.2-compliant runtime schema alignment to `/data/train`'s measured conventions."""
     if mode == "native":
+        if strip_empty_term and ('"submit"' in txt or '"finish"' in txt) and "{}" in txt:
+            txt = _strip_empty_or_submit_turns(txt, strip_empty_term=True)
         return txt
     if target_sys_hdr:
         txt = _replace_sys_header(txt, target_sys_hdr)
+    if strip_empty_term or (_SUBMIT_MARKER in txt):
+        txt = _strip_empty_or_submit_turns(txt, strip_empty_term=strip_empty_term)
     if mode == "sys_only":
         return txt
 
@@ -225,11 +247,7 @@ def normalize_extra_session(
     if mode == "oh_norm":
         if "OBSERVATION:" in txt:
             txt = _RE_OBS_RESP.sub("<tool_response>\n", txt)
-        if _SUBMIT_MARKER in txt:
-            txt = _strip_terminal_submit_turn(txt)
     elif mode == "bash_json":
-        if _SUBMIT_MARKER in txt:
-            txt = _strip_terminal_submit_turn(txt)
         if "<tool_response>" in txt:
             txt = _RE_TOOL_RESP.sub(_unwrap_json_tool_response, txt)
 
@@ -453,14 +471,14 @@ def _probe_extra_file(
             n_lines += 1
             if n_lines > max_scan_lines or n_res1 >= max_res1:
                 break
-            head = ln[:512]
-            if (b'"resolved": 1' not in head) and (b'"resolved":1' not in head):
+            meta = ln if len(ln) <= 2048 else (ln[:1024] + b" " + ln[-1024:])
+            if (b'"resolved": 1' not in meta) and (b'"resolved":1' not in meta):
                 continue
             try:
                 row = json.loads(ln)
             except Exception:
                 continue
-            if row.get("resolved", 0) != 1:
+            if row.get("resolved") != 1:
                 continue
             txt = row.get("text", "")
             if not txt or len(txt) < 256:
@@ -757,8 +775,8 @@ def _file_worker(
         if (n_seen & 63) == 0 and parent_pid > 1 and os.getppid() != parent_pid:
             stop_ev.set()
             break
-        head = ln[:512]
-        if res_only and (b'"resolved": 1' not in head) and (b'"resolved":1' not in head):
+        meta = ln if len(ln) <= 2048 else (ln[:1024] + b" " + ln[-1024:])
+        if res_only and (b'"resolved": 1' not in meta) and (b'"resolved":1' not in meta):
             continue
         if think_only and (b"<think>" not in ln):
             continue
@@ -773,7 +791,7 @@ def _file_worker(
         if sub10_match and raw_rk:
             if not hashlib.sha1(raw_rk.encode("utf-8")).hexdigest().endswith("0"):
                 continue
-        if res_only and row.get("resolved", 0) != 1:
+        if res_only and row.get("resolved") != 1:
             continue
         if r2_keep_prob < 0.999 and rk and (rk in res1_train_repos):
             if float(rng.random()) >= r2_keep_prob:
@@ -788,7 +806,10 @@ def _file_worker(
         if think_only and "<think>" not in txt:
             continue
         txt = _strip_bos_eos(txt)
-        txt = normalize_extra_session(txt, row, norm_mode, target_sys_hdr, alias_map, rewrite_workspace)
+        txt = normalize_extra_session(
+            txt, row, norm_mode, target_sys_hdr, alias_map, rewrite_workspace,
+            strip_empty_term=demote_empty_args,
+        )
         buf_texts.append(txt)
         if len(buf_texts) >= docs_per_shard:
             try:
