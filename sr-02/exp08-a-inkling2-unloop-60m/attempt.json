@@ -15,8 +15,8 @@
   "claim_issue": "#d00d0d9",
   "budget_tier": "60m",
   "wall_budget_s": 3475.0,
-  "submission_bytes": 91692,
-  "submission_sha256": "4743629a9a8967a4a0b9290af8a3fca4fd59306a3a8d3ef0c9f0da1a806343ea",
+  "submission_bytes": 91087,
+  "submission_sha256": "15f37f5955b7de9db838ec1599d86b36f495b41951ad7c1e90d03e3a3bc1198d",
   "test_time_adaptation": false,
   "hypothesis": "Unlooped 16L x 1024D (3:1 SWA-1024:Full-32K at L3, L7, L11, L15; BlockAttnRes block=4 boundaries (0, 4, 8, 12) + final_input_query; loop_num_passes=1; 0 dead MessageGate params; 281.94M total / 214.83M non-embed) preserves all 4 global Full-32K retrieval layers of 12L->24v and 24Lx1p while running 1.125x faster than 18Lx1p (which drops to 3 Full-32K layers) and 1.50x faster than 24Lx1p, with exact 0.0000% ZeRO-1 ShardedInklingMuonH shard padding on WS=8 ({40, 48, 48, 48} = 184 2D matrices = 23/rank). Validated across 46 multi-seed (1337, 2026) repo-disjoint unseen /data/train <tool_args> BPB runs: U16_4full_blk4_f3 = 2.65078 beats L12_p3 (-0.15964, 2/2), U24_p1_blk3 (-0.26874, 2/2), and U18_p1_blk3 (-0.07711, 95% CI [-0.11134, -0.04230], p=1.0000).",
   "preflight": {

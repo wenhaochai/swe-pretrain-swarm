@@ -1657,8 +1657,23 @@ class _M:
         return F.linear(h.float(), W_f32).view(B, T, -1)
 
 
+_BF16_PRECAST_SUFFIXES = (
+    ".q_proj.weight",
+    ".k_proj.weight",
+    ".v_proj.weight",
+    ".sink_proj.weight",
+    ".rel_linear.weight",
+    ".o_gate_proj.weight",
+    ".o_proj.weight",
+    ".gate_proj.weight",
+    ".up_proj.weight",
+    ".down_proj.weight",
+)
+
+
 def load(out_dir: str, device, num_passes=None):
     dev = torch.device(device)
+    precast_bf16 = (dev.type == "cuda") or (os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1")
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
         cfg = json.load(f)
     custom_path = os.path.join(out_dir, "custom_tok.json")
@@ -1673,8 +1688,13 @@ def load(out_dir: str, device, num_passes=None):
         model = Inkling2Mini(cfg["model"])
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev, weights_only=True)
     for k, v in list(sd.items()):
-        if torch.is_tensor(v) and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
-            sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+        if torch.is_tensor(v):
+            if v.is_floating_point():
+                tgt_dt = torch.bfloat16 if (precast_bf16 and k.endswith(_BF16_PRECAST_SUFFIXES)) else torch.float32
+                if v.device != dev or v.dtype != tgt_dt or not v.is_contiguous():
+                    sd[k] = v.to(device=dev, dtype=tgt_dt).contiguous()
+            elif v.device != dev or not v.is_contiguous():
+                sd[k] = v.to(device=dev).contiguous()
     model.load_state_dict(sd, strict=True, assign=True)
     model.eval()
     return _M(model, tok, dev, int(cfg["model"]["seq_len"]), num_passes=num_passes)
