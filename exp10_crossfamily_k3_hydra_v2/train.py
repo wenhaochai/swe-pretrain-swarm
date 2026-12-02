@@ -213,7 +213,7 @@ def parse():
     ap.add_argument("--extra_s1", type=str, default="0.38,0.20,0.20,0.22")
     ap.add_argument("--extra_s2", type=str, default="1.00,0.00,0.00,0.00")
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.76)
     ap.add_argument("--extra_max_docs_per_shard", type=int, default=0)
     ap.add_argument("--extra_max_toks_per_shard", type=int, default=260000000)
     ap.add_argument("--use_system_bodies", type=int, default=1)
@@ -243,25 +243,25 @@ def parse():
 
 DEFAULT_K2_MEMBERS = [
     {
-        "name": "m0_inkling2_wide18_d1280_m3584",
+        "name": "m0_inkling2_wide12_d1536_m4096",
         "arch": "inkling_2_mini",
-        "layers": 18,
-        "hidden": 1280,
-        "mlp_dim": 3584,
-        "heads": 20,
-        "kv_heads": 4,
+        "layers": 12,
+        "hidden": 1536,
+        "mlp_dim": 4096,
+        "heads": 24,
+        "kv_heads": 6,
         "head_dim": 64,
         "sliding_window": 1024,
         "d_rel": 16,
         "rel_extent": 1024,
         "sconv_kernel": 4,
         "loop_passes": 1,
-        "loop_start": 3,
-        "loop_end": 15,
+        "loop_start": 0,
+        "loop_end": 12,
         "attn_res_block": 6,
         "loop_gate_rank": 32,
-        "checkpoint_loop": 1,
-        "split_ckpt": 1,
+        "checkpoint_loop": 0,
+        "split_ckpt": 0,
         "use_x0_ve": 1,
         "use_x0_mlp_anchor": 1,
         "use_smear": 1,
@@ -275,8 +275,8 @@ DEFAULT_K2_MEMBERS = [
         "sublayer_scale": 1,
         "emb_wd": 0.01,
         "seed": 101,
-        "lr_mult": 0.90,
-        "budget_frac": 0.36,
+        "lr_mult": 0.85,
+        "budget_frac": 0.35,
     },
     {
         "name": "m1_inkling2_24L_d1024_m2560",
@@ -292,8 +292,8 @@ DEFAULT_K2_MEMBERS = [
         "rel_extent": 1024,
         "sconv_kernel": 4,
         "loop_passes": 1,
-        "loop_start": 3,
-        "loop_end": 21,
+        "loop_start": 0,
+        "loop_end": 24,
         "attn_res_block": 6,
         "loop_gate_rank": 32,
         "checkpoint_loop": 1,
@@ -312,7 +312,7 @@ DEFAULT_K2_MEMBERS = [
         "emb_wd": 0.01,
         "seed": 202,
         "lr_mult": 0.95,
-        "budget_frac": 0.36,
+        "budget_frac": 0.37,
     },
     {
         "name": "m2_mhgau_deep24_d1024_m2560",
@@ -3456,7 +3456,8 @@ def _run_main():
         else:
             base_stages = [(T_final, B_final, 2.0, 1)]
 
-        # Compute scale-invariant loss-weighted `lm_head` log-marginal prior (`M_ref = mass * V`, non-holdout only).
+        # Compute corpus-size-invariant ArgsOnly-LSE0 `lm_head` log-marginal prior (`cat in {6,7}`, `M_ref = mass * V`,
+        # uniform pseudocount +1, exact logsumexp==0, non-holdout train docs only).
         # 00:45/01:20 UTC Distributed Safety Rule: rank 0 wrapped in try/except, always reaches broadcast!
         head_bias_init = torch.zeros(ctok.vocab_size, dtype=torch.float32, device=device)
         if float(args.head_marginal_mass) > 0.0:
@@ -3464,40 +3465,37 @@ def _run_main():
                 try:
                     t_hb0 = time.perf_counter()
                     V_hb = int(ctok.vocab_size)
-                    orphan_w_hb = float(args.orphan_scale) if args.orphan_damp else 1.0
-                    cat_w_np = np.array(
-                        [
-                            args.w_tool, args.w_sys, args.w_user, args.w_think,
-                            args.w_reply, args.w_tc_shell, args.w_args, args.w_args,
-                            args.w_copy_src, args.w_args * orphan_w_hb,
-                        ],
-                        dtype=np.float64,
-                    )
                     cand_hb = [d for d in range(len(offs)) if d not in train_excl_set and float(p_inc[d]) > 0.0]
                     if not cand_hb:
                         cand_hb = [d for d in range(len(offs)) if d not in train_excl_set]
-                    if len(cand_hb) > 4096:
-                        sel_idx = np.linspace(0, len(cand_hb) - 1, 4096, dtype=np.int64)
+                    if len(cand_hb) > 8192:
+                        sel_idx = np.linspace(0, len(cand_hb) - 1, 8192, dtype=np.int64)
                         cand_hb = [cand_hb[int(j)] for j in sel_idx]
                     cnt_hb = np.zeros(V_hb, dtype=np.float64)
+                    n_arg_toks_hb = 0
                     for d_hb in cand_hb:
                         slo_h, shi_h = int(offs[d_hb, 0]), int(offs[d_hb, 1])
                         if shi_h - slo_h < 2:
                             continue
                         w_doc = max(1e-4, float(p_inc[d_hb]))
-                        t_sl = np.asarray(toks[slo_h + 1 : shi_h], dtype=np.int64)
-                        c_sl = np.minimum(np.asarray(cats_mmap[slo_h + 1 : shi_h], dtype=np.int64), 9)
-                        cnt_hb += w_doc * np.bincount(t_sl, weights=cat_w_np[c_sl], minlength=V_hb)[:V_hb]
+                        c_sl = np.asarray(cats_mmap[slo_h + 1 : shi_h], dtype=np.uint8)
+                        a_sl = (c_sl == 6) | (c_sl == 7)
+                        if not a_sl.any():
+                            continue
+                        t_sl = np.asarray(toks[slo_h + 1 : shi_h], dtype=np.int64)[a_sl]
+                        n_arg_toks_hb += int(t_sl.size)
+                        cnt_hb += w_doc * np.bincount(t_sl, minlength=V_hb)[:V_hb]
                     tot_hb = float(cnt_hb.sum())
                     if tot_hb > 0.0:
                         m_ref = float(args.head_marginal_mass) * float(V_hb)
                         scaled_hb = cnt_hb * (m_ref / tot_hb)
                         log_hb = np.log(scaled_hb + 1.0)
-                        log_hb = (log_hb - float(log_hb.mean())).astype(np.float32)
+                        log_hb = (log_hb - float(np.logaddexp.reduce(log_hb))).astype(np.float32)
                         head_bias_init.copy_(torch.from_numpy(log_hb).to(device=device))
                     print(
-                        f"[head_marginal] mass={args.head_marginal_mass:.1f} docs={len(cand_hb)} "
-                        f"range=({float(head_bias_init.min().item()):.2f},{float(head_bias_init.max().item()):.2f}) "
+                        f"[head_marginal] mode=argsonly_lse0 mass={args.head_marginal_mass:.1f} docs={len(cand_hb)} "
+                        f"arg_toks={n_arg_toks_hb} range=({float(head_bias_init.min().item()):.2f},{float(head_bias_init.max().item()):.2f}) "
+                        f"lse={float(torch.logsumexp(head_bias_init, dim=0).item()):.6f} "
                         f"dt={time.perf_counter()-t_hb0:.3f}s",
                         flush=True,
                     )
@@ -4812,17 +4810,29 @@ def _run_main():
         _run_ok = True
     finally:
         if loader is not None:
-            loader.stop()
+            try:
+                loader.stop()
+            except Exception:
+                pass
         if extra_pool is not None:
-            extra_pool.stop_and_cleanup()
+            try:
+                extra_pool.stop_and_cleanup()
+            except Exception:
+                pass
         if meta_scanner is not None:
-            meta_scanner.close()
+            try:
+                meta_scanner.close()
+            except Exception:
+                pass
         if _run_ok and use_ddp and dist.is_initialized():
             try:
                 dist.barrier()
             except Exception:
                 pass
-        _cleanup_retok_dir(retok_tmp_dir, rank)
+        try:
+            _cleanup_retok_dir(retok_tmp_dir, rank)
+        except Exception:
+            pass
         if use_ddp and dist.is_initialized():
             try:
                 dist.destroy_process_group()
