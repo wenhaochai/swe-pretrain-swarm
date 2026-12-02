@@ -22,8 +22,14 @@ def norm_preserving(P, U, lr):
     return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * pn
 
 
-def clip_(grads, max_norm):
-    norm = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads)))
+def clip_(grads, max_norm, slots=None):
+    norms = torch._foreach_norm(grads)
+    if slots is not None:
+        # Keep the baseline reduction shape/order, without allocating zero gradients.
+        zero = norms[0].new_zeros(())
+        active = iter(norms)
+        norms = [next(active) if used else zero for used in slots]
+    norm = torch.linalg.vector_norm(torch.stack(norms))
     torch._foreach_mul_(grads, torch.clamp(max_norm / norm, max=1.0))
     return norm
 
@@ -38,6 +44,15 @@ def _adamh(W, g, mu, nu, lr, b1, b2, bc1, bc2, eps):
 _adamh_c = _adamh
 
 
+def freeze_unused_cross_pass(model):
+    """Fixed one-pass training only. Call before DDP and optimizer construction."""
+    if model.c["loop_num_passes"] == 1:
+        model.message_queries.requires_grad_(False)
+        for blk in model.layers[model.c["loop_start"]:model.c["loop_end"]]:
+            for gate in (blk.q_msg_gate, blk.k_msg_gate, blk.v_msg_gate, blk.mlp_msg_gate):
+                gate.requires_grad_(False)
+
+
 class MuonH:
     @staticmethod
     def block_update(P,U,lr):
@@ -45,7 +60,9 @@ class MuonH:
 
     def __init__(self, model, momentum=0.95, beta1=0.9, beta2=0.98, eps=1e-20, max_grad_norm=1.0):
         self.m, self.b1, self.b2, self.eps, self.mgn = momentum, beta1, beta2, eps, max_grad_norm
-        mats = [p for blk in model.layers for n, p in blk.named_parameters() if p.ndim == 2]
+        all_mats = [p for blk in model.layers for p in blk.parameters() if p.ndim == 2]
+        self.mat_slots = None if all(p.requires_grad for p in all_mats) else [p.requires_grad for p in all_mats]
+        mats = [p for p in all_mats if p.requires_grad]
         self.muon = mats
         self.buf = [torch.zeros_like(p) for p in mats]
         # batch matrices by orientation-normalized shape [r <= c]
@@ -56,8 +73,10 @@ class MuonH:
         self.head = model.lm_head.weight
         self.h_mu, self.h_nu, self.t = torch.zeros_like(self.head), torch.zeros_like(self.head), 0
         # nanotb: route embed + 1-D norms/scales/queries + 3-D AttnRes/message queries and short-conv taps to Adam
-        self.adam_params = [model.embed.weight] + [p for p in model.parameters() if p.ndim != 2]
-        n_all = sum(p.numel() for p in model.parameters())
+        all_adam = [model.embed.weight] + [p for p in model.parameters() if p.ndim != 2]
+        self.adam_slots = None if all(p.requires_grad for p in all_adam) else [p.requires_grad for p in all_adam]
+        self.adam_params = [p for p in all_adam if p.requires_grad]
+        n_all = sum(p.numel() for p in model.parameters() if p.requires_grad)
         assert sum(p.numel() for p in self.muon + [self.head] + self.adam_params) == n_all
         self.adam = torch.optim.Adam(self.adam_params, lr=0.0, betas=(beta1, beta2), eps=eps, weight_decay=0.0,
                                      fused=model.embed.weight.is_cuda)
@@ -79,7 +98,7 @@ class MuonH:
         # MuonH
         wait("muon")
         g = [p.grad for p in self.muon]
-        stats["gnorm_muon"] = clip_(g, self.mgn)
+        stats["gnorm_muon"] = clip_(g, self.mgn, self.mat_slots)
         torch._foreach_mul_(self.buf, self.m)
         torch._foreach_add_(self.buf, g)
         upd = torch._foreach_add(g, torch._foreach_mul(self.buf, self.m))   # nesterov: m * buf + g
@@ -100,7 +119,7 @@ class MuonH:
                  self.eps)
         # Adam on embedding + norms + scales + queries + short-conv taps
         wait("adam")
-        stats["gnorm_adam"] = clip_([p.grad for p in self.adam_params], self.mgn)
+        stats["gnorm_adam"] = clip_([p.grad for p in self.adam_params], self.mgn, self.adam_slots)
         for grp in self.adam.param_groups:
             grp["lr"] = adam_lr
         self.adam.step()

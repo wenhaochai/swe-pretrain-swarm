@@ -9,7 +9,7 @@ sys.path.append(os.environ.get('NANOTB_ROOT','/task'))
 from nanotb import clock
 import model as M
 from rank_guard import root_status
-from optim import MuonH
+from optim import MuonH,freeze_unused_cross_pass
 from paired_ce import ExplicitCE,reference
 
 
@@ -40,7 +40,7 @@ def main():
         gate()
     T=32 if a.cpu_smoke else 2048
     c=dict(M.CONFIG);c.update(dict(hidden=32,inter=64,heads=2,kv_heads=1,head_dim=32,d_rel=8,rel_extent=16,sliding_window_size=32,checkpoint_loop=False) if a.cpu_smoke else {})
-    wrap=TrainNet(c).to(device);wrap.net.init_weights(a.seed);opt=MuonH(wrap.net)
+    wrap=TrainNet(c).to(device);wrap.net.init_weights(a.seed);freeze_unused_cross_pass(wrap.net);opt=MuonH(wrap.net)
     run=torch.nn.parallel.DistributedDataParallel(wrap,device_ids=None if a.cpu_smoke else [local],gradient_as_bucket_view=True) if world>1 else wrap
     tokens=np.memmap(a.data/'train'/'tokens.bin',dtype=np.uint32,mode='r');rng=np.random.default_rng(a.seed)
     wrap.fn=reference if a.cpu_smoke else torch.compile(reference,fullgraph=True,dynamic=False);wrap.check=None;rows=[];step=0
