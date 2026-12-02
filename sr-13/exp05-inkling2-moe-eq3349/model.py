@@ -813,6 +813,8 @@ class InklingLoopMoE(nn.Module):
         self.router_weight = nn.Parameter(torch.empty(self.n_router_passes, self.E, self.D))
         self.register_buffer("router_bias", torch.zeros(self.n_router_passes, self.E, dtype=torch.float32))
         self.register_buffer("_last_counts", torch.zeros(self.n_router_passes, self.E, dtype=torch.float32), persistent=False)
+        self.register_buffer("_accum_counts", torch.zeros(self.n_router_passes, self.E, dtype=torch.float32), persistent=False)
+        self._accum_n = 0
         self._eval_cache = None
 
     def clear_eval_cache(self):
@@ -1437,6 +1439,8 @@ class Inkling2MoE(nn.Module):
                 moe.router_weight.copy_(tn(moe.router_weight.shape) * (0.01 / math.sqrt(float(moe.D))))
                 moe.router_bias.zero_()
                 moe._last_counts.zero_()
+                moe._accum_counts.zero_()
+                moe._accum_n = 0
 
             if blk.attn_res_query is not None:
                 blk.attn_res_query.zero_()
@@ -1458,12 +1462,31 @@ class Inkling2MoE(nn.Module):
             blk.post_mlp_sconv.copy_(tn(blk.post_mlp_sconv.shape) * sconv_std)
 
     @torch.no_grad()
+    def reset_router_counts(self):
+        for blk in self.layers:
+            if blk.use_moe and blk.moe is not None:
+                blk.moe._accum_counts.zero_()
+                blk.moe._accum_n = 0
+
+    @torch.no_grad()
+    def accum_router_counts(self):
+        for blk in self.layers:
+            if blk.use_moe and blk.moe is not None:
+                blk.moe._accum_counts.add_(blk.moe._last_counts)
+                blk.moe._accum_n += 1
+
+    @torch.no_grad()
     def update_router_biases(self, bias_lr: float, use_ddp: bool = False):
         """Loss-free DeepSeek-V3 per-pass load-balancing update (`1` fused all-reduce across all MoE layers & passes)."""
         moe_mods = [blk.moe for blk in self.layers if blk.use_moe and blk.moe is not None]
         if not moe_mods:
             return 1.0, 0.0
-        stacked = torch.cat([m._last_counts for m in moe_mods], dim=0).clone()   # [sum_P, E]
+        stacked = torch.cat(
+            [(m._accum_counts if m._accum_n > 0 else m._last_counts) for m in moe_mods], dim=0
+        ).clone()   # [sum_P, E]
+        for m in moe_mods:
+            m._accum_counts.zero_()
+            m._accum_n = 0
         if use_ddp and dist.is_initialized():
             dist.all_reduce(stacked, op=dist.ReduceOp.SUM)
         row_tot = stacked.sum(dim=-1, keepdim=True).clamp(min=1.0)

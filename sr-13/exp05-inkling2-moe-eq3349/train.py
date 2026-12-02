@@ -97,27 +97,31 @@ def parse():
     ap.add_argument("--pmi_rank", type=int, default=0)
     ap.add_argument("--pmi_pairs", type=int, default=4194304)
 
-    # Batch, 2-Stage Context (constant N_loc = 32768/GPU!), Optimizer & WSD + Cooldown SWA
+    # Batch, 3-Stage Equal-Token Context (constant N_loc = 32768/GPU; Stage-3 accum=2 -> 1.038B tok @ 3349 steps!)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--prog_2stage", type=int, default=1)
+    ap.add_argument("--prog_3stage", type=int, default=1)
+    ap.add_argument("--stage3_accum", type=int, default=2)
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
-    ap.add_argument("--lr_mult", type=float, default=float(os.environ.get("LR_MULT", "0.80")))
+    ap.add_argument("--lr_mult", type=float, default=float(os.environ.get("LR_MULT", "1.00")))
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.55)
-    ap.add_argument("--cd_power", type=float, default=1.50)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--cd_power", type=float, default=1.00)
+    ap.add_argument("--crit_batch_exp", type=float, default=0.35)
+    ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--cd_beta2", type=int, default=1)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--horizon_b2", type=int, default=1)
     ap.add_argument("--embed_wd", type=float, default=0.0)
-    ap.add_argument("--embed_drop_p", type=float, default=0.020)
-    ap.add_argument("--head_drop_p", type=float, default=0.020)
+    ap.add_argument("--embed_drop_p", type=float, default=0.0)
+    ap.add_argument("--head_drop_p", type=float, default=0.0)
     ap.add_argument("--use_swa", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.78)
-    ap.add_argument("--swa_late_start", type=float, default=0.89)
-    ap.add_argument("--bema_gamma", type=float, default=0.22)
+    ap.add_argument("--swa_start", type=float, default=0.80)
+    ap.add_argument("--swa_late_start", type=float, default=0.90)
+    ap.add_argument("--bema_gamma", type=float, default=0.0)
     ap.add_argument("--swa_every", type=int, default=15)
 
     # Data pipeline / CopyTikTok BPE (full 48,035-session primary corpus, PyArrow PackedBytes fast decode)
@@ -149,19 +153,19 @@ def parse():
     ap.add_argument("--w_user", type=float, default=0.28)
     ap.add_argument("--w_sys", type=float, default=0.04)
     ap.add_argument("--w_tool", type=float, default=0.11)
-    ap.add_argument("--anneal_start", type=float, default=0.72)
-    ap.add_argument("--anneal_min", type=float, default=0.18)
+    ap.add_argument("--anneal_start", type=float, default=0.68)
+    ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
 
-    # CE Workspace, Eval Milestones & Fixed Equal-Step (`3349` steps == `nanotb/153` static GAU control)
+    # CE Workspace, Eval Milestones & Fixed Equal-Step (`3349` steps == `nanotb/153` & `nanotb/293` controls)
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--target_train_wall", type=float, default=float(os.environ.get("NANOTB_TARGET_TRAIN_WALL", "0.0")))
     ap.add_argument("--undeclared_wall_cap", type=float, default=8550.0)
-    ap.add_argument("--post_reserve_s", type=float, default=65.0)
+    ap.add_argument("--post_reserve_s", type=float, default=80.0)
     ap.add_argument("--max_steps", type=int, default=int(os.environ.get("MAX_STEPS", "3349")))
     ap.add_argument("--eval_every_steps", type=int, default=730)
     ap.add_argument("--compile", type=int, default=1)
@@ -231,18 +235,36 @@ class ToolCallMTPAdapter(torch.nn.Module):
         self.head3.init_weights(gen)
 
 
+# Exact step-to-clock-fraction knots matching GAU control `nanotb/153` (`sr-30/exp01-abl-noptr-900s@e5315ca0`, 0.15297)
+# and dense Inkling-2 Mini `nanotb/293` (`sr-69/exp05-inkling-equal-steps@e8e07e48`, 0.14905):
+# S1 = 821 steps (16Kx16x1), S2 = 1917 steps (32Kx8x1), S3 = 611 steps (32Kx8x2) -> 3349 steps, 1.0381B tokens.
+CONTROL_STEP_KNOTS = ((0.0, 0.0), (822.0 / 3354.0, 0.20), (2742.0 / 3354.0, 0.70), (1.0, 1.0))
+
+
+def step_clock_frac(s_frac: float) -> float:
+    s_frac = min(1.0, max(0.0, float(s_frac)))
+    for (s0, c0), (s1, c1) in zip(CONTROL_STEP_KNOTS, CONTROL_STEP_KNOTS[1:]):
+        if s_frac <= s1:
+            return c0 + (c1 - c0) * (s_frac - s0) / max(1e-12, s1 - s0)
+    return 1.0
+
+
 def clock_wsd_schedule(
     step: int,
     t_frac: float,
     peak_lr: float,
     warmup_steps: int = 30,
-    wsd_decay: float = 0.55,
-    cd_power: float = 1.50,
+    wsd_decay: float = 0.78,
+    cd_power: float = 1.00,
     min_lr_frac: float = 0.015,
-    anneal_start: float = 0.72,
-    anneal_min: float = 0.18,
+    anneal_start: float = 0.68,
+    anneal_min: float = 0.15,
     mom_cooldown: bool = True,
     cd_beta2: bool = True,
+    batch_mult: float = 1.0,
+    stage_steps: int = 1,
+    crit_batch_exp: float = 0.35,
+    sde_ramp_steps: int = 32,
 ):
     warm = min(1.0, float(step) / max(1, warmup_steps))
     stable_end = max(0.0, 1.0 - wsd_decay)
@@ -253,6 +275,11 @@ def clock_wsd_schedule(
         cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
         decay_curve = (1.0 - cd_prog) ** float(cd_power)
         wsd_f = max(min_lr_frac, min_lr_frac + (1.0 - min_lr_frac) * decay_curve)
+
+    if batch_mult > 1.001 and crit_batch_exp > 0.0:
+        ramp = min(1.0, float(max(1, stage_steps)) / float(max(1, sde_ramp_steps)))
+        sde_mult = 1.0 + ramp * ((float(batch_mult) ** float(crit_batch_exp)) - 1.0)
+        wsd_f = min(1.0, wsd_f * sde_mult)
 
     lr = peak_lr * min(warm, wsd_f)
     if t_frac <= anneal_start:
@@ -502,13 +529,21 @@ def _run_main():
         #    BEFORE CPU retokenization (`KNOWN_FAILURES.draft.md` #7), overlapped with `AsyncMetadataScanner`!
         T_final = int(args.seq_len)
         B_final = max(world, (int(args.batch) // world) * world)
-        if args.prog_2stage and T_final >= 512 and (args.max_steps == 0 or args.max_steps >= 6):
+        s3_accum = max(1, int(args.stage3_accum))
+        if (args.prog_3stage or args.prog_2stage) and T_final >= 512 and (args.max_steps == 0 or args.max_steps >= 6):
             T1 = max(128, T_final // 2)
             B1 = B_final * 2
-            stages = [(T1, B1, float(args.stage1_end)), (T_final, B_final, 2.0)]
+            if bool(args.prog_3stage) and s3_accum > 1:
+                stages = [
+                    (T1, B1, 1, float(args.stage1_end)),
+                    (T_final, B_final, 1, float(args.stage2_end)),
+                    (T_final, B_final, s3_accum, 2.0),
+                ]
+            else:
+                stages = [(T1, B1, 1, float(args.stage1_end)), (T_final, B_final, 1, 2.0)]
         else:
-            stages = [(T_final, B_final, 2.0)]
-        max_local_toks = max((B_s // world) * T_s for (T_s, B_s, _) in stages)
+            stages = [(T_final, B_final, 1, 2.0)]
+        max_local_toks = max((B_s // world) * T_s for (T_s, B_s, _, _) in stages)
 
         mcfg = dict(
             M.DEFAULT_CFG,
@@ -829,7 +864,7 @@ def _run_main():
             )
 
         epoch_cache = {}
-        for (T_s, _, _) in stages:
+        for (T_s, _, _, _) in stages:
             if (T_s, 0) not in epoch_cache:
                 epoch_cache[(T_s, 0)] = pack_fn(T_s, 0)
 
@@ -861,7 +896,7 @@ def _run_main():
                 a_prog = min(1.0, max(0.0, (t_frac - args.anneal_start) / max(1e-6, 1.0 - args.anneal_start)))
                 af_dead = 1.0 - (1.0 - anneal_min_dead) * a_prog
                 af_src = 1.0 - (1.0 - anneal_min_src) * a_prog
-            p_cal = min(1.0, max(0.0, (t_frac - args.stage2_end) / max(1e-6, 1.0 - args.stage2_end)))
+            p_cal = min(1.0, max(0.0, (t_frac - args.stage2_end) / 0.20))
             w6_cur = (1.0 - p_cal) * args.w_args_synth + p_cal * args.w_args
             w7_cur = (1.0 - p_cal) * args.w_args_copy + p_cal * args.w_args
             if t_frac >= args.stage2_end:
@@ -876,15 +911,19 @@ def _run_main():
             return af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur
 
         def run_step(
-            batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
+            batches_or_single, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
             b2_cd_cur: float = 0.0, t_frac_cur: float = 0.0, batch_mult: float = 1.0,
             head_drop_p: float = 0.0, router_bias_lr_cur: float = 0.0,
         ):
-            ids, cu, mx, _pos_ids, _doc_keep, tgt, cat_tgt, valid = batch_tuple
-            vf = valid.to(torch.float32)
-            cat_idx = cat_tgt.long()
-            af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur = compute_aux_schedules(t_frac_cur)
+            if isinstance(batches_or_single[0], torch.Tensor):
+                batches_list = [batches_or_single]
+            else:
+                batches_list = list(batches_or_single)
+            n_mb = max(1, len(batches_list))
+            grad_scale = 1.0 / float(n_mb)
 
+            af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur = compute_aux_schedules(t_frac_cur)
+            mtp_active = use_mtp and (lam2_cur > 0.0 or lam3_cur > 0.0)
             w_lut_cur = (
                 af_dead * w_dead_lut
                 + af_cur * w_ctx_lut
@@ -892,37 +931,6 @@ def _run_main():
                 + w6_cur * w_synth_lut
                 + w7_cur * w_copy_lut
             )
-            w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-            a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
-
-            if beta_conj_cur > 0.0:
-                raw_phi = phi_lut_gpu.index_select(0, tgt)
-                use_conj = conj_cat_lut.index_select(0, cat_idx) & valid
-                conj_tgt = torch.where(use_conj, raw_phi, -1)
-            else:
-                conj_tgt = None
-
-            mtp_active = use_mtp and (lam2_cur > 0.0 or lam3_cur > 0.0)
-            idx2 = idx3 = w2_sel = w3_sel = None
-            w2_sum = torch.zeros((), dtype=torch.float32, device=device)
-            w3_sum = torch.zeros((), dtype=torch.float32, device=device)
-            if mtp_active:
-                N_loc = valid.shape[0]
-                if lam2_cur > 0.0 and N_loc >= 2:
-                    valid2 = valid[:-1] & valid[1:]
-                    w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
-                    k2 = min(mtp_cap, N_loc - 1)
-                    w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
-                    w2_sum = w2_sel.sum()
-                if lam3_cur > 0.0 and N_loc >= 3:
-                    valid3 = valid[:-2] & valid[1:-1] & valid[2:]
-                    w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
-                    k3 = min(mtp_cap, N_loc - 2)
-                    w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
-                    w3_sum = w3_sel.sum()
-
-            w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum])
-            w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if (use_ddp and world > 1) else None
 
             opt.zero_grads()
             if mtp_flat_buf is not None:
@@ -931,49 +939,94 @@ def _run_main():
                     if p.grad is not fv:
                         p.grad = fv
             head_works.clear()
+            if bool(mcfg["moe_enable"]):
+                model.reset_router_counts()
 
-            h = model.hidden(ids, cu, mx)
-            if head_drop_p > 0.0 and model.training:
-                h = F.dropout(h, p=head_drop_p, training=True)
+            loss_main_acc = None
+            for mb_i, batch_tuple in enumerate(batches_list):
+                is_last_mb = (mb_i == n_mb - 1)
+                ids, cu, mx, _pos_ids, _doc_keep, tgt, cat_tgt, valid = batch_tuple
+                vf = valid.to(torch.float32)
+                cat_idx = cat_tgt.long()
+                w_tot = w_lut_cur.index_select(0, cat_idx) * vf
+                a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
 
-            loss_main = CK.FusedDenseBF16CE.apply(
-                h, opt.head_act, tgt, w_tot, a_mask,
-                w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                conj_tgt, beta_conj_cur, True,
-            )
+                if beta_conj_cur > 0.0:
+                    raw_phi = phi_lut_gpu.index_select(0, tgt)
+                    use_conj = conj_cat_lut.index_select(0, cat_idx) & valid
+                    conj_tgt = torch.where(use_conj, raw_phi, -1)
+                else:
+                    conj_tgt = None
 
-            total_loss = loss_main
-            if mtp_active:
-                W_det = opt.head_act.detach()
-                if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
-                    m2 = idx2.numel()
-                    h2_in = h.index_select(0, idx2)
-                    with torch.no_grad():
-                        e1_2 = model.embed_tokens(tgt.index_select(0, idx2)).detach()
-                    z2 = mtp_mod.head2(h2_in, e1_2)
-                    tgt2 = tgt.index_select(0, idx2 + 1)
-                    loss2 = CK.FusedDenseBF16CE.apply(
-                        z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
-                        w_stats[1], None, 8.0, mtp_ws, None, None, None,
-                        None, 0.0, False,
-                    )
-                    total_loss = total_loss + lam2_cur * loss2
-                if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
-                    m3 = idx3.numel()
-                    h3_in = h.index_select(0, idx3)
-                    with torch.no_grad():
-                        e1_3 = model.embed_tokens(tgt.index_select(0, idx3)).detach()
-                        e2_3 = model.embed_tokens(tgt.index_select(0, idx3 + 1)).detach()
-                    z3 = mtp_mod.head3(h3_in, e1_3, e2_3)
-                    tgt3 = tgt.index_select(0, idx3 + 2)
-                    loss3 = CK.FusedDenseBF16CE.apply(
-                        z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
-                        w_stats[2], None, 8.0, mtp_ws, None, None, None,
-                        None, 0.0, False,
-                    )
-                    total_loss = total_loss + lam3_cur * loss3
+                idx2 = idx3 = w2_sel = w3_sel = None
+                w2_sum = torch.zeros((), dtype=torch.float32, device=device)
+                w3_sum = torch.zeros((), dtype=torch.float32, device=device)
+                if mtp_active:
+                    N_loc = valid.shape[0]
+                    if lam2_cur > 0.0 and N_loc >= 2:
+                        valid2 = valid[:-1] & valid[1:]
+                        w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
+                        k2 = min(mtp_cap, N_loc - 1)
+                        w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
+                        w2_sum = w2_sel.sum()
+                    if lam3_cur > 0.0 and N_loc >= 3:
+                        valid3 = valid[:-2] & valid[1:-1] & valid[2:]
+                        w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
+                        k3 = min(mtp_cap, N_loc - 2)
+                        w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
+                        w3_sum = w3_sel.sum()
 
-            total_loss.backward()
+                w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum])
+                w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if (use_ddp and world > 1) else None
+
+                h = model.hidden(ids, cu, mx)
+                if head_drop_p > 0.0 and model.training:
+                    h = F.dropout(h, p=head_drop_p, training=True)
+
+                loss_mb = CK.FusedDenseBF16CE.apply(
+                    h, opt.head_act, tgt, w_tot, a_mask,
+                    w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
+                    conj_tgt, beta_conj_cur, True,
+                    grad_scale, (mb_i > 0), is_last_mb,
+                )
+                loss_main_acc = loss_mb.detach() if loss_main_acc is None else (loss_main_acc + loss_mb.detach())
+
+                total_loss = loss_mb
+                if mtp_active:
+                    W_det = opt.head_act.detach()
+                    if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
+                        m2 = idx2.numel()
+                        h2_in = h.index_select(0, idx2)
+                        with torch.no_grad():
+                            e1_2 = model.embed_tokens(tgt.index_select(0, idx2)).detach()
+                        z2 = mtp_mod.head2(h2_in, e1_2)
+                        tgt2 = tgt.index_select(0, idx2 + 1)
+                        loss2 = CK.FusedDenseBF16CE.apply(
+                            z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
+                            w_stats[1], None, 8.0, mtp_ws, None, None, None,
+                            None, 0.0, False,
+                            grad_scale, False, False,
+                        )
+                        total_loss = total_loss + lam2_cur * loss2
+                    if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
+                        m3 = idx3.numel()
+                        h3_in = h.index_select(0, idx3)
+                        with torch.no_grad():
+                            e1_3 = model.embed_tokens(tgt.index_select(0, idx3)).detach()
+                            e2_3 = model.embed_tokens(tgt.index_select(0, idx3 + 1)).detach()
+                        z3 = mtp_mod.head3(h3_in, e1_3, e2_3)
+                        tgt3 = tgt.index_select(0, idx3 + 2)
+                        loss3 = CK.FusedDenseBF16CE.apply(
+                            z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
+                            w_stats[2], None, 8.0, mtp_ws, None, None, None,
+                            None, 0.0, False,
+                            grad_scale, False, False,
+                        )
+                        total_loss = total_loss + lam3_cur * loss3
+
+                total_loss.backward()
+                if bool(mcfg["moe_enable"]):
+                    model.accum_router_counts()
 
             mtp_work = None
             if mtp_active and use_ddp and world > 1:
@@ -1004,7 +1057,7 @@ def _run_main():
                 max_imbal, r_ent = model.update_router_biases(router_bias_lr_cur, use_ddp=(use_ddp and world > 1))
             else:
                 max_imbal, r_ent = 1.0, 1.0
-            return loss_main, st, max_imbal, r_ent
+            return loss_main_acc, st, max_imbal, r_ent
 
         # 7. Compute trunk training wall budget from `t_wall0` (leaving `post_reserve_s` for SWA gate + save)
         raw_budget_s = float(clock.budget_seconds())
@@ -1028,8 +1081,8 @@ def _run_main():
         trunk_budget_s = max(0.05 if smoke_mode else 15.0, hard_stop_wall - wall_so_far - post_res)
 
         cur_stage_idx = 0
-        cur_T, cur_B, cur_end_frac = stages[0]
-        base_bt = float(max(1, cur_T * cur_B))
+        cur_T, cur_B, cur_accum, cur_end_frac = stages[0]
+        base_bt = float(max(1, cur_T * cur_B * cur_accum))
         cur_batch_mult = 1.0
         loader = DP.StageLoader(
             toks, cats_mmap, cur_T, cur_B, rank, world, args.seed + 1000,
@@ -1060,6 +1113,7 @@ def _run_main():
         t_loop0 = time.perf_counter()
         step = 0
         stage_steps = 0
+        stage_tokens = 0
         loader_steps = 0
         stage_start_s = 0.0
         total_tokens = 0
@@ -1150,18 +1204,23 @@ def _run_main():
             while True:
                 step += 1
                 stage_steps += 1
-                loader_steps += 1
-                total_tokens += cur_B * cur_T
-                batch_cur = first_batch if step == 1 else loader.next(device)
-                if step == 1:
-                    first_batch = None
+                loader_steps += cur_accum
+                step_toks = cur_B * cur_T * cur_accum
+                total_tokens += step_toks
+                stage_tokens += step_toks
+                batches_cur = []
+                for mb_i in range(cur_accum):
+                    if step == 1 and mb_i == 0:
+                        batches_cur.append(first_batch)
+                        first_batch = None
+                    else:
+                        batches_cur.append(loader.next(device))
 
                 clock.start()
                 est_s = last_sync_s + (step - 1 - last_sync_step) * avg_dt
                 wall_frac_sched = min(1.0, est_s / max(1.0, trunk_budget_s))
                 if args.max_steps > 0:
-                    step_frac_sched = (step - 0.5) / float(max(1, args.max_steps))
-                    t_frac_sched = min(1.0, max(step_frac_sched, wall_frac_sched))
+                    t_frac_sched = step_clock_frac((step - 0.5) / float(max(1, args.max_steps)))
                 else:
                     t_frac_sched = wall_frac_sched
 
@@ -1177,16 +1236,20 @@ def _run_main():
                     anneal_min=anneal_min,
                     mom_cooldown=bool(args.mom_cooldown),
                     cd_beta2=bool(args.cd_beta2),
+                    batch_mult=cur_batch_mult,
+                    stage_steps=stage_steps,
+                    crit_batch_exp=args.crit_batch_exp,
+                    sde_ramp_steps=args.sde_ramp_steps,
                 )
                 drop_scale = max(0.0, 1.0 - cd_prog)
                 model.drop_p = drop_init * drop_scale
                 head_drop_cur = head_drop_init * drop_scale
                 adam_lr_cur = peak_adam_lr * (lr_cur / max(1e-12, peak_lr))
-                # Freeze router load-balancing bias once WSD cooldown begins so expert routing stays stationary for SWA!
-                rb_lr_cur = float(args.router_bias_lr) if cd_prog <= 0.0 else 0.0
+                # Keep DeepSeek-V3 loss-free load balancing active across Stages 1-2 & Stage-3 ramp, freezing at SWA start!
+                rb_lr_cur = float(args.router_bias_lr) if t_frac_sched < float(args.swa_start) else 0.0
 
                 loss, st, max_imbal, r_ent = run_step(
-                    batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
+                    batches_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
                     b2_cd_cur=b2_cd_cur, t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult,
                     head_drop_p=head_drop_cur, router_bias_lr_cur=rb_lr_cur,
                 )
@@ -1252,7 +1315,7 @@ def _run_main():
                     args_nll = float((anll / acnt.clamp(min=1.0)).item())
                     stg_dt = max(1e-6, elapsed_loop - stage_start_s)
                     stg_step_s = stg_dt / max(1, stage_steps)
-                    stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
+                    stg_tok_s = stage_tokens / stg_dt
                     tot_wall_now = wall_so_far + elapsed_loop
                     rec = {
                         "step": step,
@@ -1271,8 +1334,9 @@ def _run_main():
                     if curve_fp is not None:
                         curve_fp.write(json.dumps(rec) + "\n")
                         curve_fp.flush()
+                    b_eff_str = f"{cur_B}x{cur_accum}" if cur_accum > 1 else f"{cur_B}"
                     print(
-                        f"[{arch_tag}] step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}Kx{cur_B}) "
+                        f"[{arch_tag}] step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}Kx{b_eff_str}) "
                         f"wall={tot_wall_now:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
                         f"toks={total_tokens/1e6:6.1f}M loss={rec['loss']:.4f} args_nll={args_nll:.4f} "
                         f"lr={lr_cur:.5f} swa={opt.swa_n} imbal={max_imbal:.2f} ent={r_ent:.3f} "
@@ -1313,16 +1377,19 @@ def _run_main():
                         "stage": cur_stage_idx + 1,
                         "T": cur_T,
                         "B": cur_B,
+                        "accum": cur_accum,
+                        "B_eff": cur_B * cur_accum,
                         "steps": stage_steps,
+                        "tokens": int(stage_tokens),
                         "end_loop_s": round(elapsed_loop, 2),
                         "step_s": round(stg_dt / max(1, stage_steps), 5),
-                        "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
+                        "tokens_per_s": int(round(stage_tokens / stg_dt)),
                     })
                     break
 
                 wall_frac_next = elapsed_loop / max(1.0, trunk_budget_s)
                 t_frac_next = (
-                    max(step / float(max(1, args.max_steps)), wall_frac_next)
+                    step_clock_frac(step / float(max(1, args.max_steps)))
                     if args.max_steps > 0
                     else wall_frac_next
                 )
@@ -1345,26 +1412,38 @@ def _run_main():
                             "stage": cur_stage_idx + 1,
                             "T": cur_T,
                             "B": cur_B,
+                            "accum": cur_accum,
+                            "B_eff": cur_B * cur_accum,
                             "steps": stage_steps,
+                            "tokens": int(stage_tokens),
                             "end_loop_s": round(elapsed_loop, 2),
                             "step_s": round(stg_dt / max(1, stage_steps), 5),
-                            "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
+                            "tokens_per_s": int(round(stage_tokens / stg_dt)),
                             "handoff": (int(ep_next), round(float(frac_next), 4)),
                         })
-                        loader.stop()
+                        next_T, next_B, next_accum, next_end_frac = stages[cur_stage_idx + 1]
+                        same_loader_shape = (next_T == cur_T) and (next_B == cur_B)
+                        if not same_loader_shape:
+                            loader.stop()
                         cur_stage_idx += 1
-                        cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
-                        cur_batch_mult = float(cur_T * cur_B) / base_bt
+                        cur_T, cur_B, cur_accum, cur_end_frac = next_T, next_B, next_accum, next_end_frac
+                        cur_batch_mult = float(cur_T * cur_B * cur_accum) / base_bt
                         stage_steps = 0
-                        loader_steps = 0
+                        stage_tokens = 0
                         stage_start_s = elapsed_loop
-                        loader = DP.StageLoader(
-                            toks, cats_mmap, cur_T, cur_B, rank, world, args.seed + 1000,
-                            ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                            start_ep=ep_next, start_frac=frac_next,
-                        )
+                        if not same_loader_shape:
+                            loader_steps = 0
+                            loader = DP.StageLoader(
+                                toks, cats_mmap, cur_T, cur_B, rank, world, args.seed + 1000,
+                                ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                                start_ep=ep_next, start_frac=frac_next,
+                            )
                         if rank == 0:
-                            print(f"[{arch_tag} stage->{cur_stage_idx+1}] loop_s={elapsed_loop:.1f}s T={cur_T} B={cur_B}", flush=True)
+                            print(
+                                f"[{arch_tag} stage->{cur_stage_idx+1}] loop_s={elapsed_loop:.1f}s "
+                                f"T={cur_T} B={cur_B} accum={cur_accum} B_eff={cur_B * cur_accum}",
+                                flush=True,
+                            )
         finally:
             if curve_fp is not None:
                 curve_fp.close()

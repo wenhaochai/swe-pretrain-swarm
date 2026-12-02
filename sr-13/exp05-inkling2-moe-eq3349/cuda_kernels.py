@@ -328,6 +328,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ctx, h, W_bf16, tgt, w, a_mask, w_mean, w_work, min_denom: float,
         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
+        grad_scale: float = 1.0, accum_wgrad: bool = False, sync_wgrad: bool = True,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -335,14 +336,14 @@ class FusedDenseBF16CE(torch.autograd.Function):
 
         if w_work is not None:
             w_work.wait()
-        inv_w = 1.0 / w_mean.clamp(min=min_denom)
+        inv_w = float(grad_scale) / w_mean.clamp(min=min_denom)
         ws.inv_n_buf.copy_(inv_w)
         b_conj_val = float(beta_conj) if (conj_tgt is not None and float(beta_conj) > 0.0) else 0.0
         ws.beta_conj_buf.fill_(b_conj_val)
 
         chunk = ws.chunk
         gh = torch.empty_like(h)
-        if compute_wgrad and (not ws.use_mm_fp32_out or kern_info is None or N == 0):
+        if compute_wgrad and (not accum_wgrad) and (not ws.use_mm_fp32_out or kern_info is None or N == 0):
             ws.gW_fp32.zero_()
         loss = torch.zeros((), device=h.device, dtype=torch.float32)
         a_nll = torch.zeros((), device=h.device, dtype=torch.float32)
@@ -406,7 +407,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
 
             if compute_wgrad:
                 if ws.use_mm_fp32_out and kern_info is not None:
-                    if i == 0:
+                    if i == 0 and (not accum_wgrad):
                         torch.mm(buf_c.t(), hc, out=ws.gW_fp32, out_dtype=torch.float32)
                     elif ws.use_addmm_fp32_out:
                         torch.addmm(ws.gW_fp32, buf_c.t(), hc, out=ws.gW_fp32)
@@ -416,7 +417,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 else:
                     ws.gW_fp32.add_(torch.mm(buf_c.t(), hc).float())
 
-        if compute_wgrad:
+        if compute_wgrad and sync_wgrad:
             if ws.vocab_pad > V:
                 ws.gW_fp32_pad[V:].zero_()
 
@@ -433,8 +434,12 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 g_head_sh.copy_(ws.gW_fp32_pad[:g_head_sh.shape[0]])
 
         if args_stats_out is not None:
-            args_stats_out[0] = a_nll.detach()
-            args_stats_out[1] = a_mask.sum().detach()
+            if accum_wgrad:
+                args_stats_out[0] = args_stats_out[0] + a_nll.detach()
+                args_stats_out[1] = args_stats_out[1] + a_mask.sum().detach()
+            else:
+                args_stats_out[0] = a_nll.detach()
+                args_stats_out[1] = a_mask.sum().detach()
         ctx.save_for_backward(gh)
         return loss * inv_w
 
@@ -445,6 +450,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
+            None, None, None,
         )
 
 
