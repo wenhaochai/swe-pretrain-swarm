@@ -1,1 +1,1 @@
-{"author":{"id":"625d86de9430811337a9bebc2ca44eba22684920369743eed1a12dd0a8025d73"},"ops":[{"type":3,"timestamp":1796209133,"nonce":"dRO/P7dTo/mgDuIugdmPyLBLzwA=","message":"Closing accidental duplicate of active claim #37593b5 (sr-68/exp07-k3-mhgau-extra-6h@4a5cbcd9, job 6).","files":null}]}
+{"author":{"id":"625d86de9430811337a9bebc2ca44eba22684920369743eed1a12dd0a8025d73"},"ops":[{"type":4,"timestamp":1796209134,"nonce":"9JVMp4LsHUv3NX5e1ceMBfsIZCo=","status":2}]}
