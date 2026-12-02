@@ -5,7 +5,7 @@
   "name": "exp09-c-xfamily-mhgau-inkling-hydra",
   "job": null,
   "status": "staged_preflight_passed",
-  "submission_sha256": "37ad8a8bf61482a60ebed559673f62f47ed5515456829efd847914446f1fccde",
+  "submission_sha256": "95f35a21f5f8b91d48b842bc9e0731ec66f4d7a3c76aa26311af74639d4ce08b",
   "budget_seconds": 8800,
   "test_time_adaptation": false,
   "builds_on": [
@@ -13,7 +13,8 @@
     "sr-68/exp08-c60m-inkling2-hydra-subscale@dce10453",
     "sr-46/inkling2-blexmixv-eq3349@83ffa107",
     "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-53/static-dualsurf-head-marginal@7fc43c33",
     "sr-54/static-meta-load@3670bc09"
   ],
-  "notes": "[C][2.4h-fast / 6h-k3] Cross-Family Pure-Static Speedrun Ensemble: Member 0 = MHGAU-24L (DualSurface + ExtraDSIR + PEMA/Sphere-SWA, --eval_milestones '' --seen_eval_docs 0, meta-device load 0.00e+00 parity) + Member 1 = 1-pass Inkling2-Hydra-24L + BoundaryLexMixV(boundary8, 80=(256,1024) 0%-pad MuonH, 0.00e+00 split_ckpt parity) + Smear + SublayerScale + DualSurface + ExtraCurated + Re-Origined PEMA (+ optional Member 2 Wide-18L x 1280D in --preset k3_6h), sharing one dual train+extra SystemBodyMacro CopyTikTok tokenizer (3/3 recurring prompts 8050/3244/9505 chars compressed to 1 token, stripped before BPE) and exact unseen-repo holdout_seed=0 parity, calibrated via 2-stage Hybrid Linear/PoE directly through _CrossFamilyEnsembleM.logits. Both k2_fast and k3_6h 2-rank DDP smokes PASS (k3_6h: member_val=[4.1873, 4.3382, 4.1895] -> ens_cal=4.0448, gain=-0.1424; causal=0.0, stateless=0.0 at beta_geo=0.0 & 0.45; check_submission=None; 0 banned strings; 0 /data/dev refs)."
+  "notes": "[C][2.4h-fast / 6h-k3] Cross-Family Pure-Static Speedrun Ensemble: Member 0 = MHGAU-24L (DualSurface + ExtraDSIR + PEMA/Sphere-SWA, --eval_milestones '' --seen_eval_docs 0, meta-device load 0.00e+00 parity) + Member 1 = 1-pass Inkling2-Hydra-24L + BoundaryLexMixV(boundary8, 80=(256,1024) 0%-pad MuonH) + args_lse0 head_bias(mass=8.0, 0.0ms addmm epilogue; 2-seed repo-disjoint /data/train ablation -0.06145 BPB 2/2 seeds vs control, best mean 3.27178) + Smear + SublayerScale + DualSurface + ExtraCurated + Re-Origined PEMA (+ optional Member 2 Wide-18L x 1280D in --preset k3_6h), sharing one dual train+extra SystemBodyMacro CopyTikTok tokenizer, zero-waste primary retok + ink_cats.u8 + meta_cache.json reuse (reclaiming ~4.5-7 min idle 8xH100 wall; M2 setup 125.4s -> 3.9s in smoke), and exact unseen-repo holdout_seed=0 parity, calibrated via 2-stage Hybrid Linear/PoE directly through _CrossFamilyEnsembleM.logits. Verified 2-rank DDP k3_6h smoke (member_val=[4.1873, 3.4740, 3.2661] -> ens_hybrid=3.2404, 0 leaked tmp dirs; causal=0.0, stateless=0.0 at beta_geo=0.0 & 0.45; exact 20:55 UTC spec_from_file_location python3 -I scorer import PASS; check_submission=None; 0 banned strings; 0 sys.modules; 0 /data/dev refs)."
 }

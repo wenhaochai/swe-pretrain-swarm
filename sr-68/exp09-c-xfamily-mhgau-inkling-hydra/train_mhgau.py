@@ -208,6 +208,7 @@ def parse(argv=None):
     ap.add_argument("--weights_file", type=str, default="model.pt")
     ap.add_argument("--cfg_file", type=str, default="config.json")
     ap.add_argument("--save_holdout_path", type=str, default="")
+    ap.add_argument("--save_retok_manifest", type=str, default="")
     args = ap.parse_args(argv)
     args.seed = int(args.seed) + int(args.seed_offset)
     return args
@@ -3260,10 +3261,31 @@ def _run_main(argv=None):
     world = int(os.environ.get("WORLD_SIZE", "1")) if use_ddp else 1
 
     retok_tmp_dir = None
+    retok_manifest_saved = False
+    saved_raw_meta = None
     meta_scanner = None
     loader = None
     extra_pool = None
     _run_ok = False
+
+    def _maybe_write_meta_cache(rdir, raw_m):
+        if rank != 0 or not retok_manifest_saved or not rdir or raw_m is None:
+            return
+        try:
+            _mc_path = os.path.join(rdir, "meta_cache.json")
+            if os.path.isfile(_mc_path):
+                return
+            _mc_tmp = _mc_path + f".tmp.{os.getpid()}"
+            with open(_mc_tmp, "w", encoding="utf-8") as _mcf:
+                json.dump({
+                    "res": [int(v) for v in raw_m[0].tolist()],
+                    "repos": list(raw_m[1]),
+                    "insts": list(raw_m[2]),
+                }, _mcf)
+            os.replace(_mc_tmp, _mc_path)
+            print(f"[meta_cache] saved {_mc_path} ({len(raw_m[1])} docs)", flush=True)
+        except Exception:
+            traceback.print_exc()
     try:
         # 1-3. Pre-CUDA 64-worker forked fused setup BEFORE touching CUDA or NCCL!
         (
@@ -3273,6 +3295,24 @@ def _run_main(argv=None):
         ) = run_pre_cuda_fused_setup(args, rank, world, t_start_epoch)
         t_tok_fit = float(retok_stats["tok_fit_s"])
         pretag_s = 0.0
+        if args.save_retok_manifest and retok_tmp_dir:
+            if rank == 0:
+                try:
+                    os.makedirs(os.path.dirname(os.path.abspath(args.save_retok_manifest)), exist_ok=True)
+                    _rm_tmp = args.save_retok_manifest + ".tmp"
+                    with open(_rm_tmp, "w", encoding="utf-8") as _rmf:
+                        json.dump({
+                            "retok_tmp_dir": retok_tmp_dir,
+                            "total_toks": int(len(toks)),
+                            "n_docs": int(len(offs)),
+                            "retok_stats": retok_stats,
+                        }, _rmf)
+                    os.replace(_rm_tmp, args.save_retok_manifest)
+                    retok_manifest_saved = True
+                except Exception:
+                    traceback.print_exc()
+            else:
+                retok_manifest_saved = True
 
         # Initialize CUDA + NCCL AFTER forked CPU workers have cleanly exited
         if use_ddp:
@@ -3335,6 +3375,8 @@ def _run_main(argv=None):
                 raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
                 meta_pending = (meta_err == "running")
                 if raw_meta is not None:
+                    saved_raw_meta = raw_meta
+                    _maybe_write_meta_cache(retok_tmp_dir, saved_raw_meta)
                     active_meta = _slice_raw_meta(raw_meta)
                 else:
                     active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
@@ -4316,6 +4358,8 @@ def _run_main(argv=None):
                                     raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.25, force_kill=False)
                                     still_running = (meta_err2 == "running")
                                     if raw_m2 is not None:
+                                        saved_raw_meta = raw_m2
+                                        _maybe_write_meta_cache(retok_tmp_dir, saved_raw_meta)
                                         act_m2 = _slice_raw_meta(raw_m2)
                                         fit2, val2, excl2 = split_and_guard_holdout_docs(
                                             offs, act_m2, prompt_hashes, k_aux_fit, k_val_eval,
@@ -4641,13 +4685,22 @@ def _run_main(argv=None):
         if extra_pool is not None:
             extra_pool.stop_and_cleanup()
         if meta_scanner is not None:
+            if rank == 0 and retok_manifest_saved and retok_tmp_dir and saved_raw_meta is None:
+                try:
+                    _rm_fin, _, _ = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
+                    if _rm_fin is not None:
+                        saved_raw_meta = _rm_fin
+                        _maybe_write_meta_cache(retok_tmp_dir, saved_raw_meta)
+                except Exception:
+                    pass
             meta_scanner.close()
         if _run_ok and use_ddp and dist.is_initialized():
             try:
                 dist.barrier()
             except Exception:
                 pass
-        _cleanup_retok_dir(retok_tmp_dir, rank)
+        if not retok_manifest_saved:
+            _cleanup_retok_dir(retok_tmp_dir, rank)
         if (not args.keep_ddp_alive) and use_ddp and dist.is_initialized():
             try:
                 dist.destroy_process_group()

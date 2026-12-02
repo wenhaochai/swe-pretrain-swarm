@@ -42,6 +42,7 @@ def parse_args():
     ap.add_argument("--ink_hidden", type=int, default=1024)
     ap.add_argument("--ink_mlp_dim", type=int, default=2560)
     ap.add_argument("--ink_attn_res_block", type=int, default=6)
+    ap.add_argument("--ink_ngram_mem", type=int, default=1)
     ap.add_argument("--ink_ngram_init_std", type=float, default=0.01)
     ap.add_argument("--ink_use_smear", type=int, default=1)
     ap.add_argument("--ink_use_sublayer_scale", type=int, default=1)
@@ -51,6 +52,8 @@ def parse_args():
     ap.add_argument("--ink_lexmix_mode", type=str, default="boundary8", choices=("none", "boundary8", "full", "all"))
     ap.add_argument("--ink_lexmix_gate_dim", type=int, default=32)
     ap.add_argument("--ink_lexmix_gate_bias", type=float, default=-1.5)
+    ap.add_argument("--ink_use_head_bias", type=int, default=1)
+    ap.add_argument("--ink_head_bias_mass", type=float, default=8.0)
     # Smoke / local override args
     ap.add_argument("--smoke", type=int, default=0)
     ap.add_argument("--max_steps", type=int, default=0)
@@ -301,135 +304,74 @@ def main():
         }]
 
     shared_holdout_path = os.path.join(cal_dir, "shared_holdout.json")
-    argv_m0 = [
-        "--data", args.data,
-        "--out", args.out,
-        "--seed", str(args.seed),
-        "--seq_len", str(256 if smoke else args.seq_len),
-        "--batch", str(2 if smoke else args.batch),
-        "--members_json", json.dumps(m0_spec),
-        "--target_train_wall", str(round(b0, 1)),
-        "--val_docs", str(8 if smoke else args.holdout_docs),
-        "--use_extra", str(0 if smoke else 1),
-        "--compile", str(0 if smoke else args.compile),
-        "--keep_ddp_alive", "1",
-        "--weights_file", "member_0.pt",
-        "--cfg_file", "member_0.json",
-        "--eval_milestones", "",
-        "--seen_eval_docs", "0",
-        "--save_holdout_path", shared_holdout_path,
-    ]
-    if smoke:
-        argv_m0 += [
-            "--max_steps", str(args.max_steps or 6),
-            "--target_vocab", "2048",
-            "--tok_fit_docs", "64",
-            "--log_every", "3",
-        ]
-    elif args.max_steps > 0:
-        argv_m0 += ["--max_steps", str(args.max_steps)]
-
-    if rank == 0:
-        print(f"[xfamily] === Member 0: MHGAU (budget={b0:.1f}s) ===", flush=True)
-    TM._run_main(argv_m0)
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-    if use_ddp and dist.is_initialized():
-        dist.barrier()
-
-    # ------------------------------------------------------------------
-    # Member 1: 1-pass Inkling2-Hydra-24L (reuses custom_tok.json + NCCL + exact holdout_seed)
-    # ------------------------------------------------------------------
-    # Recompute exact remaining wall budget after Member 0 (handles setup/retok variance cleanly)
-    elapsed_m0 = time.perf_counter() - t0
-    if args.preset == "k3_6h":
-        rem_after_m0 = max(120.0, float(args.target_train_wall) - elapsed_m0 - cal_reserve)
-        b1_eff = rem_after_m0 * 0.51
-    else:
-        b1_eff = max(60.0, float(args.target_train_wall) - elapsed_m0 - cal_reserve)
-
-    argv_m1 = [
-        "--data", args.data,
-        "--out", args.out,
-        "--seed", str(int(args.seed) + 202),
-        "--holdout_seed", str(int(args.seed)),
-        "--holdout_docs", str(args.holdout_docs),
-        "--seq_len", str(256 if smoke else args.seq_len),
-        "--batch", str(2 if smoke else args.batch),
-        "--layers", str(6 if smoke else args.ink_layers),
-        "--hidden", str(128 if smoke else args.ink_hidden),
-        "--mlp_dim", str(256 if smoke else args.ink_mlp_dim),
-        "--heads", str(4 if smoke else 16),
-        "--kv_heads", str(2 if smoke else 4),
-        "--head_dim", str(32 if smoke else 64),
-        "--attn_res_block", str(3 if smoke else args.ink_attn_res_block),
-        "--loop_passes", "1",
-        "--ngram_mem", "1",
-        "--ngram_orders", "2,3",
-        "--ngram_heads", "2",
-        "--ngram_rows", str(1024 if smoke else 32768),
-        "--ngram_dim", str(32 if smoke else 128),
-        "--ngram_inject", "source",
-        "--ngram_init_std", str(args.ink_ngram_init_std),
-        "--lexmix_mode", str(args.ink_lexmix_mode),
-        "--lexmix_gate_dim", str(args.ink_lexmix_gate_dim),
-        "--lexmix_gate_bias", str(args.ink_lexmix_gate_bias),
-        "--use_smear", str(args.ink_use_smear),
-        "--use_sublayer_scale", str(args.ink_use_sublayer_scale),
-        "--attn_out_scale_init", str(args.ink_attn_scale_init),
-        "--mlp_out_scale_init", str(args.ink_mlp_scale_init),
-        "--mlp_down_radius", str(args.ink_mlp_down_radius),
-        "--use_canon_q", "0",
-        "--use_canon_mlp", "0",
-        "--cal_head_temp", "0",
-        "--extra_curated", str(0 if smoke else 1),
-        "--target_train_wall", str(round(b1_eff, 1)),
-        "--compile", str(0 if smoke else args.compile),
-        "--preflight", str(0 if smoke else 1),
-        "--keep_ddp_alive", "1",
-        "--load_tok_path", tok_path,
-        "--weights_file", "member_1.pt",
-        "--cfg_file", "member_1.json",
-        "--save_cal_dir", cal_dir,
-        "--load_holdout_path", shared_holdout_path,
-    ]
-    if smoke:
-        argv_m1 += ["--max_steps", str(args.max_steps or 6), "--target_vocab", "2048", "--tok_fit_docs", "64", "--log_every", "3"]
-    elif args.max_steps > 0:
-        argv_m1 += ["--max_steps", str(args.max_steps)]
-
-    if rank == 0:
-        print(f"[xfamily] === Member 1: Inkling2-Hydra (budget={b1_eff:.1f}s, elapsed_m0={elapsed_m0:.1f}s) ===", flush=True)
-    TI._run_main(argv_m1)
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-    if use_ddp and dist.is_initialized():
-        dist.barrier()
-
-    # Optional Member 2 for K=3 6h preset (Wide 18L Inkling2-Hydra D=1280)
-    member_cfgs = [("mhgau", "member_0.pt", "member_0.json"), ("inkling2", "member_1.pt", "member_1.json")]
-    if args.preset == "k3_6h":
-        elapsed_m1 = time.perf_counter() - t0
-        b2_eff = max(60.0, float(args.target_train_wall) - elapsed_m1 - cal_reserve)
-        argv_m2 = [
+    retok_manifest_path = os.path.join(cal_dir, "retok_manifest.json")
+    try:
+        argv_m0 = [
             "--data", args.data,
             "--out", args.out,
-            "--seed", str(int(args.seed) + 303),
+            "--seed", str(args.seed),
+            "--seq_len", str(256 if smoke else args.seq_len),
+            "--batch", str(2 if smoke else args.batch),
+            "--members_json", json.dumps(m0_spec),
+            "--target_train_wall", str(round(b0, 1)),
+            "--val_docs", str(8 if smoke else args.holdout_docs),
+            "--use_extra", str(0 if smoke else 1),
+            "--compile", str(0 if smoke else args.compile),
+            "--keep_ddp_alive", "1",
+            "--weights_file", "member_0.pt",
+            "--cfg_file", "member_0.json",
+            "--eval_milestones", "",
+            "--seen_eval_docs", "0",
+            "--save_holdout_path", shared_holdout_path,
+            "--save_retok_manifest", retok_manifest_path,
+        ]
+        if smoke:
+            argv_m0 += [
+                "--max_steps", str(args.max_steps or 6),
+                "--target_vocab", "2048",
+                "--tok_fit_docs", "64",
+                "--log_every", "3",
+            ]
+        elif args.max_steps > 0:
+            argv_m0 += ["--max_steps", str(args.max_steps)]
+
+        if rank == 0:
+            print(f"[xfamily] === Member 0: MHGAU (budget={b0:.1f}s) ===", flush=True)
+        TM._run_main(argv_m0)
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+
+        # ------------------------------------------------------------------
+        # Member 1: 1-pass Inkling2-Hydra-24L (reuses custom_tok.json + retok + NCCL + exact holdout_seed)
+        # ------------------------------------------------------------------
+        # Recompute exact remaining wall budget after Member 0 (handles setup/retok variance cleanly)
+        elapsed_m0 = time.perf_counter() - t0
+        if args.preset == "k3_6h":
+            rem_after_m0 = max(120.0, float(args.target_train_wall) - elapsed_m0 - cal_reserve)
+            b1_eff = rem_after_m0 * 0.51
+        else:
+            b1_eff = max(60.0, float(args.target_train_wall) - elapsed_m0 - cal_reserve)
+
+        argv_m1 = [
+            "--data", args.data,
+            "--out", args.out,
+            "--seed", str(int(args.seed) + 202),
             "--holdout_seed", str(int(args.seed)),
             "--holdout_docs", str(args.holdout_docs),
             "--seq_len", str(256 if smoke else args.seq_len),
             "--batch", str(2 if smoke else args.batch),
-            "--layers", str(6 if smoke else 18),
-            "--hidden", str(128 if smoke else 1280),
-            "--mlp_dim", str(256 if smoke else 3072),
-            "--heads", str(4 if smoke else 20),
+            "--layers", str(6 if smoke else args.ink_layers),
+            "--hidden", str(128 if smoke else args.ink_hidden),
+            "--mlp_dim", str(256 if smoke else args.ink_mlp_dim),
+            "--heads", str(4 if smoke else 16),
             "--kv_heads", str(2 if smoke else 4),
             "--head_dim", str(32 if smoke else 64),
-            "--attn_res_block", str(3 if smoke else 6),
+            "--attn_res_block", str(3 if smoke else args.ink_attn_res_block),
             "--loop_passes", "1",
-            "--ngram_mem", "1",
+            "--ngram_mem", str(int(args.ink_ngram_mem)),
             "--ngram_orders", "2,3",
             "--ngram_heads", "2",
             "--ngram_rows", str(1024 if smoke else 32768),
@@ -446,94 +388,183 @@ def main():
             "--mlp_down_radius", str(args.ink_mlp_down_radius),
             "--use_canon_q", "0",
             "--use_canon_mlp", "0",
+            "--use_head_bias", str(int(args.ink_use_head_bias)),
+            "--head_bias_mass", str(float(args.ink_head_bias_mass)),
             "--cal_head_temp", "0",
             "--extra_curated", str(0 if smoke else 1),
-            "--target_train_wall", str(round(b2_eff, 1)),
+            "--target_train_wall", str(round(b1_eff, 1)),
             "--compile", str(0 if smoke else args.compile),
             "--preflight", str(0 if smoke else 1),
             "--keep_ddp_alive", "1",
             "--load_tok_path", tok_path,
-            "--weights_file", "member_2.pt",
-            "--cfg_file", "member_2.json",
+            "--weights_file", "member_1.pt",
+            "--cfg_file", "member_1.json",
+            "--save_cal_dir", cal_dir,
             "--load_holdout_path", shared_holdout_path,
+            "--load_retok_manifest", retok_manifest_path,
         ]
         if smoke:
-            argv_m2 += ["--max_steps", str(args.max_steps or 6), "--target_vocab", "2048", "--tok_fit_docs", "64", "--log_every", "3"]
+            argv_m1 += ["--max_steps", str(args.max_steps or 6), "--target_vocab", "2048", "--tok_fit_docs", "64", "--log_every", "3"]
         elif args.max_steps > 0:
-            argv_m2 += ["--max_steps", str(args.max_steps)]
+            argv_m1 += ["--max_steps", str(args.max_steps)]
+
         if rank == 0:
-            print(f"[xfamily] === Member 2: Inkling2-Hydra-Wide18 (budget={b2_eff:.1f}s) ===", flush=True)
-        TI._run_main(argv_m2)
-        member_cfgs.append(("inkling2", "member_2.pt", "member_2.json"))
+            print(f"[xfamily] === Member 1: Inkling2-Hydra (budget={b1_eff:.1f}s, elapsed_m0={elapsed_m0:.1f}s) ===", flush=True)
+        TI._run_main(argv_m1)
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         if use_ddp and dist.is_initialized():
             dist.barrier()
 
-    # ------------------------------------------------------------------
-    # Joint Cross-Family OOS Calibration + Final config.json Export
-    # ------------------------------------------------------------------
-    device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", "0"))) if torch.cuda.is_available() else torch.device("cpu")
-    member_records = []
-    member_summaries = []
-    tok_src_path = ""
-    for fam, wfile, cfile in member_cfgs:
-        with open(os.path.join(args.out, cfile), "r", encoding="utf-8") as f:
-            mc = json.load(f)
-        if not tok_src_path:
-            tok_src_path = mc.get("tokenizer_path", "")
-        member_records.append({
-            "family": fam,
-            "weights_file": wfile,
-            "model": mc["model"],
-        })
-        member_summaries.append({
-            "family": fam,
-            "weights_file": wfile,
-            "train_summary": mc.get("train_summary", {}),
-        })
+        # Optional Member 2 for K=3 6h preset (Wide 18L Inkling2-Hydra D=1280)
+        member_cfgs = [("mhgau", "member_0.pt", "member_0.json"), ("inkling2", "member_1.pt", "member_1.json")]
+        if args.preset == "k3_6h":
+            elapsed_m1 = time.perf_counter() - t0
+            b2_eff = max(60.0, float(args.target_train_wall) - elapsed_m1 - cal_reserve)
+            argv_m2 = [
+                "--data", args.data,
+                "--out", args.out,
+                "--seed", str(int(args.seed) + 303),
+                "--holdout_seed", str(int(args.seed)),
+                "--holdout_docs", str(args.holdout_docs),
+                "--seq_len", str(256 if smoke else args.seq_len),
+                "--batch", str(2 if smoke else args.batch),
+                "--layers", str(6 if smoke else 18),
+                "--hidden", str(128 if smoke else 1280),
+                "--mlp_dim", str(256 if smoke else 3072),
+                "--heads", str(4 if smoke else 20),
+                "--kv_heads", str(2 if smoke else 4),
+                "--head_dim", str(32 if smoke else 64),
+                "--attn_res_block", str(3 if smoke else 6),
+                "--loop_passes", "1",
+                "--ngram_mem", str(int(args.ink_ngram_mem)),
+                "--ngram_orders", "2,3",
+                "--ngram_heads", "2",
+                "--ngram_rows", str(1024 if smoke else 32768),
+                "--ngram_dim", str(32 if smoke else 128),
+                "--ngram_inject", "source",
+                "--ngram_init_std", str(args.ink_ngram_init_std),
+                "--lexmix_mode", str(args.ink_lexmix_mode),
+                "--lexmix_gate_dim", str(args.ink_lexmix_gate_dim),
+                "--lexmix_gate_bias", str(args.ink_lexmix_gate_bias),
+                "--use_smear", str(args.ink_use_smear),
+                "--use_sublayer_scale", str(args.ink_use_sublayer_scale),
+                "--attn_out_scale_init", str(args.ink_attn_scale_init),
+                "--mlp_out_scale_init", str(args.ink_mlp_scale_init),
+                "--mlp_down_radius", str(args.ink_mlp_down_radius),
+                "--use_canon_q", "0",
+                "--use_canon_mlp", "0",
+                "--use_head_bias", str(int(args.ink_use_head_bias)),
+                "--head_bias_mass", str(float(args.ink_head_bias_mass)),
+                "--cal_head_temp", "0",
+                "--extra_curated", str(0 if smoke else 1),
+                "--target_train_wall", str(round(b2_eff, 1)),
+                "--compile", str(0 if smoke else args.compile),
+                "--preflight", str(0 if smoke else 1),
+                "--keep_ddp_alive", "1",
+                "--load_tok_path", tok_path,
+                "--weights_file", "member_2.pt",
+                "--cfg_file", "member_2.json",
+                "--load_holdout_path", shared_holdout_path,
+                "--load_retok_manifest", retok_manifest_path,
+            ]
+            if smoke:
+                argv_m2 += ["--max_steps", str(args.max_steps or 6), "--target_vocab", "2048", "--tok_fit_docs", "64", "--log_every", "3"]
+            elif args.max_steps > 0:
+                argv_m2 += ["--max_steps", str(args.max_steps)]
+            if rank == 0:
+                print(f"[xfamily] === Member 2: Inkling2-Hydra-Wide18 (budget={b2_eff:.1f}s) ===", flush=True)
+            TI._run_main(argv_m2)
+            member_cfgs.append(("inkling2", "member_2.pt", "member_2.json"))
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            if use_ddp and dist.is_initialized():
+                dist.barrier()
 
-    cal_path = os.path.join(cal_dir, "cal_holdout.pt")
-    ens_w, ens_t, ens_bg, cal_info = calibrate_cross_family_ensemble(
-        args.out, member_records, cal_path, device, rank, world, use_ddp, smoke=smoke,
-    )
+        # ------------------------------------------------------------------
+        # Joint Cross-Family OOS Calibration + Final config.json Export
+        # ------------------------------------------------------------------
+        device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", "0"))) if torch.cuda.is_available() else torch.device("cpu")
+        member_records = []
+        member_summaries = []
+        tok_src_path = ""
+        for fam, wfile, cfile in member_cfgs:
+            with open(os.path.join(args.out, cfile), "r", encoding="utf-8") as f:
+                mc = json.load(f)
+            if not tok_src_path:
+                tok_src_path = mc.get("tokenizer_path", "")
+            member_records.append({
+                "family": fam,
+                "weights_file": wfile,
+                "model": mc["model"],
+            })
+            member_summaries.append({
+                "family": fam,
+                "weights_file": wfile,
+                "train_summary": mc.get("train_summary", {}),
+            })
 
-    if use_ddp and dist.is_initialized():
-        dist.barrier()
-        dist.destroy_process_group()
-
-    if rank == 0:
-        cfg_out = {
-            "model": member_records[0]["model"],
-            "tokenizer_path": tok_src_path,
-            "ensemble": {
-                "members": member_records,
-                "weights": ens_w,
-                "inv_temps": ens_t,
-                "beta_geo": float(ens_bg),
-                "seq_len": int(256 if smoke else args.seq_len),
-                "calibration": cal_info,
-            },
-            "train_summary": {
-                "preset": args.preset,
-                "k_members": len(member_records),
-                "wall_s": round(time.perf_counter() - t0, 2),
-                "members": member_summaries,
-                "ensemble_cal": cal_info,
-            },
-        }
-        with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
-            json.dump(cfg_out, f, indent=2)
-        try:
-            shutil.rmtree(cal_dir, ignore_errors=True)
-        except Exception:
-            pass
-        print(
-            f"[xfamily][done] K={len(member_records)} wall={time.perf_counter()-t0:.1f}s "
-            f"weights={ens_w} inv_temps={ens_t} beta_geo={ens_bg} cal={cal_info}",
-            flush=True,
+        cal_path = os.path.join(cal_dir, "cal_holdout.pt")
+        ens_w, ens_t, ens_bg, cal_info = calibrate_cross_family_ensemble(
+            args.out, member_records, cal_path, device, rank, world, use_ddp, smoke=smoke,
         )
+
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+
+        if rank == 0:
+            cfg_out = {
+                "model": member_records[0]["model"],
+                "tokenizer_path": tok_src_path,
+                "ensemble": {
+                    "members": member_records,
+                    "weights": ens_w,
+                    "inv_temps": ens_t,
+                    "beta_geo": float(ens_bg),
+                    "seq_len": int(256 if smoke else args.seq_len),
+                    "calibration": cal_info,
+                },
+                "train_summary": {
+                    "preset": args.preset,
+                    "k_members": len(member_records),
+                    "wall_s": round(time.perf_counter() - t0, 2),
+                    "members": member_summaries,
+                    "ensemble_cal": cal_info,
+                },
+            }
+            with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
+                json.dump(cfg_out, f, indent=2)
+            print(
+                f"[xfamily][done] K={len(member_records)} wall={time.perf_counter()-t0:.1f}s "
+                f"weights={ens_w} inv_temps={ens_t} beta_geo={ens_bg} cal={cal_info}",
+                flush=True,
+            )
+    finally:
+        if use_ddp and dist.is_initialized():
+            try:
+                dist.barrier()
+            except Exception:
+                pass
+        if rank == 0:
+            if os.path.isfile(retok_manifest_path):
+                try:
+                    with open(retok_manifest_path, "r", encoding="utf-8") as _rmf:
+                        _rdir = str(json.load(_rmf).get("retok_tmp_dir") or "")
+                    if _rdir and os.path.isdir(_rdir):
+                        shutil.rmtree(_rdir, ignore_errors=True)
+                except Exception:
+                    pass
+            try:
+                shutil.rmtree(cal_dir, ignore_errors=True)
+            except Exception:
+                pass
+        if use_ddp and dist.is_initialized():
+            try:
+                dist.destroy_process_group()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

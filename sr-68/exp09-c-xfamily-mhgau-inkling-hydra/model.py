@@ -8,6 +8,11 @@ heterogeneous architectures sharing a single `CopyTikTok` tokenizer.
 import json
 import math
 import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 import torch
 import torch.nn.functional as F
@@ -72,7 +77,7 @@ class _InklingMember:
             z_f32 = 23.0 * torch.sigmoid((z_f32 + 5.0) * (1.0 / 7.5))
         hb = self.get_head_bias()
         if hb is not None:
-            z_f32 = z_f32 + hb.float()
+            z_f32.add_(hb.float())
         return z_f32
 
 
@@ -269,8 +274,11 @@ def load_member(out_dir: str, mem: dict, tok, device: torch.device):
             mdl = IM.Inkling2Mini(mcfg)
         sd = torch.load(wpath, map_location=dev, weights_only=True)
         for k, v in list(sd.items()):
-            if torch.is_tensor(v) and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
-                sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+            if torch.is_tensor(v):
+                if v.is_floating_point() and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
+                    sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+                elif (not v.is_floating_point()) and (v.device != dev or not v.is_contiguous()):
+                    sd[k] = v.to(device=dev).contiguous()
         mdl.load_state_dict(sd, strict=True, assign=True)
         mdl.eval()
         if dev.type == "cuda":

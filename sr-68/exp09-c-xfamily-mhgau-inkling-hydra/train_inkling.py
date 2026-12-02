@@ -197,6 +197,7 @@ def parse(argv=None):
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--use_head_bias", type=int, default=0)
+    ap.add_argument("--head_bias_mass", type=float, default=8.0)
     ap.add_argument("--z_loss", type=float, default=0.0)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
@@ -240,6 +241,7 @@ def parse(argv=None):
     ap.add_argument("--cfg_file", type=str, default="config.json")
     ap.add_argument("--save_cal_dir", type=str, default="")
     ap.add_argument("--load_holdout_path", type=str, default="")
+    ap.add_argument("--load_retok_manifest", type=str, default="")
     args = ap.parse_args(argv)
     args.seed = int(args.seed) + int(args.seed_offset)
     return args
@@ -1142,11 +1144,12 @@ def pretag_corpus_parallel(
     rank: int,
     world: int,
     use_ddp: bool,
+    cats_name: str = "merged_cats.u8",
 ):
     t0 = time.perf_counter()
     total_toks = int(len(toks))
     n_docs = len(offs)
-    cats_path = os.path.join(tmp_dir, "merged_cats.u8")
+    cats_path = os.path.join(tmp_dir, cats_name)
     if rank == 0:
         with open(cats_path, "wb") as f_c:
             f_c.truncate(total_toks)
@@ -2443,6 +2446,65 @@ def _build_norm_swa_state_dict(plain_swa_sd: dict, raw_final_sd: dict) -> dict:
     return out
 
 
+def _fit_args_lse0_head_bias(
+    toks: np.ndarray,
+    cats_mmap: np.ndarray,
+    offs: np.ndarray,
+    holdout_set: set,
+    vocab_size: int,
+    eos_id: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    mass_per_tok: float = 8.0,
+):
+    """Fit non-holdout `<tool_args>` (`cat in {6, 7}`) log-marginal prior (`logsumexp(b) == 0`) strictly on `/data/train`."""
+    t0 = time.perf_counter()
+    n_docs = len(offs)
+    bounds = np.linspace(0, n_docs, world + 1, dtype=np.int64)
+    d0, d1 = int(bounds[rank]), int(bounds[rank + 1])
+    local_counts = np.zeros(vocab_size, dtype=np.int64)
+    n_fit_docs = 0
+    for di in range(d0, d1):
+        if di in holdout_set:
+            continue
+        slo, shi = int(offs[di, 0]), int(offs[di, 1])
+        if shi - slo < 2:
+            continue
+        tgt = np.asarray(toks[slo + 1 : shi], dtype=np.int64)
+        c = np.asarray(cats_mmap[slo + 1 : shi], dtype=np.uint8)
+        m = ((c == 6) | (c == 7)) & (tgt != eos_id) & (tgt < vocab_size)
+        if np.any(m):
+            local_counts += np.bincount(tgt[m], minlength=vocab_size)
+        n_fit_docs += 1
+    cnt_t = torch.from_numpy(local_counts).to(device=device, dtype=torch.float64)
+    doc_t = torch.tensor([float(n_fit_docs)], device=device, dtype=torch.float64)
+    if use_ddp and world > 1:
+        dist.all_reduce(cnt_t, op=dist.ReduceOp.SUM)
+        dist.all_reduce(doc_t, op=dist.ReduceOp.SUM)
+    tot = float(cnt_t.sum().item())
+    V = float(vocab_size)
+    if tot > 0.0:
+        q = cnt_t / tot
+        p = (1.0 + float(mass_per_tok) * V * q) / ((1.0 + float(mass_per_tok)) * V)
+        b = torch.log(p.clamp(min=1e-30))
+        b = b - torch.logsumexp(b, dim=0)
+        b_f32 = b.to(dtype=torch.float32)
+    else:
+        b_f32 = torch.full((vocab_size,), -math.log(max(1.0, V)), dtype=torch.float32, device=device)
+    info = {
+        "tot_arg_toks": int(tot),
+        "fit_docs": int(doc_t.item()),
+        "mass": float(mass_per_tok),
+        "min": round(float(b_f32.min().item()), 4),
+        "max": round(float(b_f32.max().item()), 4),
+        "lse": round(float(torch.logsumexp(b_f32, dim=0).item()), 6),
+        "s": round(time.perf_counter() - t0, 3),
+    }
+    return b_f32, info
+
+
 def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torch.device, rank: int, world: int, use_ddp: bool):
     """KNOWN_FAILURES.md #6: runs a peak-shape `(N_loc = max_local_toks)` fwd+CE+bwd BEFORE CPU BPE/retok setup,
     both verifying HBM headroom in `<10s` and pre-compiling Inductor/Triton graphs outside `clock`.
@@ -2475,7 +2537,7 @@ def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torc
     sc_mode_pf = _softcap_mode_id(args.logit_softcap)
     loss_pf = CK.FusedDenseBF16CE.apply(
         h_pf, W_pf, tgt_pf, w_pf, am_pf, w_sum_pf, None, 1.0, ce_ws_pf, None, None, None, None, 0.0, True,
-        None, float(args.z_loss), 1.0, False, True, sc_mode_pf,
+        pf_model.head_bias, float(args.z_loss), 1.0, False, True, sc_mode_pf,
     )
     loss_pf.backward()
     torch.cuda.synchronize(device)
@@ -2519,6 +2581,7 @@ def _run_main(argv=None):
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     retok_tmp_dir = None
+    reused_retok_dir = False
     loader = None
     extra_builder = None
     meta_scanner = None
@@ -2655,8 +2718,41 @@ def _run_main(argv=None):
         src_toks, src_offs = load_source_tokens(train_dir)
         src_dec = SourceDecoder(tok_src_path)
 
-        # 1. Start async streaming metadata scan on rank 0 BEFORE BPE fit + parallel retok
-        meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 else None
+        # 1. Reuse cached session metadata if available from Member 0/1; else start async streaming metadata scan on rank 0
+        cached_raw_meta = None
+        t_meta_cache_s = 0.0
+        if rank == 0 and args.load_retok_manifest:
+            try:
+                if os.path.isfile(args.load_retok_manifest):
+                    with open(args.load_retok_manifest, "r", encoding="utf-8") as _mf0:
+                        _rdir0 = str(json.load(_mf0).get("retok_tmp_dir") or "")
+                    _mc_p = os.path.join(_rdir0, "meta_cache.json") if _rdir0 else ""
+                    if _mc_p and os.path.isfile(_mc_p):
+                        _tmc0 = time.perf_counter()
+                        with open(_mc_p, "r", encoding="utf-8") as _mcf:
+                            _mc = json.load(_mcf)
+                        if (
+                            isinstance(_mc, dict)
+                            and len(_mc.get("res", ())) == len(src_offs)
+                            and len(_mc.get("repos", ())) == len(src_offs)
+                            and len(_mc.get("insts", ())) == len(src_offs)
+                        ):
+                            cached_raw_meta = (
+                                np.asarray(_mc["res"], dtype=np.int8),
+                                list(_mc["repos"]),
+                                list(_mc["insts"]),
+                            )
+                            t_meta_cache_s = time.perf_counter() - _tmc0
+                            print(f"[meta_cache] reused {_mc_p} ({len(src_offs)} docs, {t_meta_cache_s:.2f}s)", flush=True)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                cached_raw_meta = None
+        meta_scanner = (
+            AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
+            if (rank == 0 and cached_raw_meta is None)
+            else None
+        )
 
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`) strictly on `--data/train`
         t_tok0 = time.perf_counter()
@@ -2697,19 +2793,112 @@ def _run_main(argv=None):
         t_tok_fit = time.perf_counter() - t_tok0
 
         # 3. Multi-rank parallel corpus re-tokenization + 9-category transducer-canonicalized pre-tagging
-        toks, offs, doc_indices, retok_tmp_dir, retok_stats = retokenize_corpus_parallel(
-            src_toks, src_offs, src_dec, ctok, args, rank, world, use_ddp
-        )
+        reused_retok_dir = False
+        _manifest_info = None
+        if args.load_retok_manifest:
+            if rank == 0:
+                try:
+                    if os.path.isfile(args.load_retok_manifest):
+                        with open(args.load_retok_manifest, "r", encoding="utf-8") as _mf:
+                            _cand = json.load(_mf)
+                        _rdir = str(_cand.get("retok_tmp_dir") or "")
+                        _rtoks = int(_cand.get("total_toks", -1))
+                        _u16 = os.path.join(_rdir, "merged.u16")
+                        _offs_p = os.path.join(_rdir, "offs.npy")
+                        _didx_p = os.path.join(_rdir, "doc_indices.npy")
+                        if (
+                            _rdir
+                            and _rtoks > 0
+                            and os.path.isfile(_u16)
+                            and os.path.getsize(_u16) == 2 * _rtoks
+                            and os.path.isfile(_offs_p)
+                            and os.path.isfile(_didx_p)
+                        ):
+                            _ink_cats = os.path.join(_rdir, "ink_cats.u8")
+                            _ink_ready = os.path.join(_rdir, "ink_cats.ready")
+                            _has_ink_cats = (
+                                os.path.isfile(_ink_ready)
+                                and os.path.isfile(_ink_cats)
+                                and os.path.getsize(_ink_cats) == _rtoks
+                            )
+                            _manifest_info = {
+                                "retok_tmp_dir": _rdir,
+                                "total_toks": _rtoks,
+                                "retok_stats": dict(_cand.get("retok_stats") or {}),
+                                "has_ink_cats": bool(_has_ink_cats),
+                            }
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                    _manifest_info = None
+            if use_ddp:
+                _mbox = [_manifest_info]
+                dist.broadcast_object_list(_mbox, src=0)
+                _manifest_info = _mbox[0]
+
         tagger = ToolArgsTokenTagger(ctok)
-        cats_mmap, pretag_s = pretag_corpus_parallel(
-            toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp
-        )
+        if _manifest_info is not None:
+            reused_retok_dir = True
+            retok_tmp_dir = _manifest_info["retok_tmp_dir"]
+            _rtoks = int(_manifest_info["total_toks"])
+            toks = np.memmap(os.path.join(retok_tmp_dir, "merged.u16"), dtype=np.uint16, mode="r", shape=(_rtoks,))
+            offs = np.load(os.path.join(retok_tmp_dir, "offs.npy"))
+            doc_indices = np.load(os.path.join(retok_tmp_dir, "doc_indices.npy"))
+            retok_stats = dict(_manifest_info["retok_stats"])
+            retok_stats["reused"] = True
+            if _manifest_info["has_ink_cats"]:
+                cats_mmap = np.memmap(os.path.join(retok_tmp_dir, "ink_cats.u8"), dtype=np.uint8, mode="r", shape=(_rtoks,))
+                pretag_s = 0.0
+            else:
+                cats_mmap, pretag_s = pretag_corpus_parallel(
+                    toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp, cats_name="ink_cats.u8"
+                )
+                if rank == 0:
+                    try:
+                        with open(os.path.join(retok_tmp_dir, "ink_cats.ready"), "w", encoding="utf-8") as _rf:
+                            _rf.write(str(_rtoks))
+                    except Exception:
+                        pass
+                if use_ddp:
+                    dist.barrier()
+            if rank == 0:
+                print(
+                    f"[retok_reuse] reused {retok_tmp_dir} ({len(offs)} docs, {_rtoks/1e9:.4f}B toks) "
+                    f"ink_cats_reused={_manifest_info['has_ink_cats']} pretag={pretag_s:.2f}s",
+                    flush=True,
+                )
+        else:
+            toks, offs, doc_indices, retok_tmp_dir, retok_stats = retokenize_corpus_parallel(
+                src_toks, src_offs, src_dec, ctok, args, rank, world, use_ddp
+            )
+            cats_mmap, pretag_s = pretag_corpus_parallel(
+                toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp
+            )
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Join overlapped metadata scan + Within-Repo PPS + Unseen-Repo Holdout Split + Launch AsyncExtraCuratedBuilder
         if rank == 0:
             try:
-                raw_meta, meta_s, meta_err = meta_scanner.join()
+                if cached_raw_meta is not None:
+                    raw_meta, meta_s, meta_err = cached_raw_meta, t_meta_cache_s, None
+                else:
+                    raw_meta, meta_s, meta_err = meta_scanner.join()
+                    if raw_meta is not None and reused_retok_dir and retok_tmp_dir:
+                        try:
+                            _mc_w = os.path.join(retok_tmp_dir, "meta_cache.json")
+                            if not os.path.isfile(_mc_w):
+                                _mc_wt = _mc_w + f".tmp.{os.getpid()}"
+                                with open(_mc_wt, "w", encoding="utf-8") as _mcfw:
+                                    json.dump({
+                                        "res": [int(v) for v in raw_meta[0].tolist()],
+                                        "repos": list(raw_meta[1]),
+                                        "insts": list(raw_meta[2]),
+                                    }, _mcfw)
+                                os.replace(_mc_wt, _mc_w)
+                                print(f"[meta_cache] saved {_mc_w} ({len(raw_meta[1])} docs)", flush=True)
+                        except Exception:
+                            import traceback
+                            traceback.print_exc()
                 if raw_meta is not None and len(doc_indices) != len(src_offs):
                     res_full, repos_full, insts_full = raw_meta
                     idx_np = np.asarray(doc_indices, dtype=np.int64)
@@ -2967,8 +3156,18 @@ def _run_main(argv=None):
             emb_surf = surf_rows_gpu if args.use_surface_emb else None
             head_surf = surf_rows_gpu.clone() if args.use_surf_head else None
             model.set_surface_rows(emb_surf, zero_non_owner=bool(args.zero_non_owner), head_rows=head_surf)
+        head_bias_info = {"enabled": False}
         if args.use_head_bias:
             model.enable_head_bias()
+            hb_vec, head_bias_info = _fit_args_lse0_head_bias(
+                base_toks, base_cats, base_offs, holdout_set,
+                ctok.vocab_size, ctok.eos_id, device, rank, world, use_ddp,
+                mass_per_tok=float(args.head_bias_mass),
+            )
+            head_bias_info["enabled"] = True
+            model.head_bias.copy_(hb_vec)
+            if rank == 0:
+                print(f"[head_bias] args_lse0 fitted: {head_bias_info}", flush=True)
 
         smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, int(args.hidden), device) if args.smem_ce else False
 
@@ -3886,7 +4085,8 @@ def _run_main(argv=None):
                 meta_scanner.close()
             except Exception:
                 pass
-        _cleanup_retok_dir(retok_tmp_dir, rank)
+        if not reused_retok_dir:
+            _cleanup_retok_dir(retok_tmp_dir, rank)
         if (not args.keep_ddp_alive) and use_ddp and dist.is_initialized():
             try:
                 dist.destroy_process_group()
