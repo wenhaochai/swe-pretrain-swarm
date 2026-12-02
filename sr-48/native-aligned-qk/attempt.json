@@ -1,0 +1,17 @@
+{
+  "status": "cpu-gate-failed-do-not-submit",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": null,
+  "submission_sha256": "13846b5f341d194c57d2dcce2affcdfd98a17c725ae003d319f2826a299c6178",
+  "job": null,
+  "deltas": [
+    0.012705559842288494,
+    0.002362196333706379,
+    0.013896480202674866,
+    -0.03245541825890541
+  ],
+  "mean": -0.000872795470058918,
+  "notes": "Builds-on: sr-50/native32-muon@0e90aed7; sr-48/native-group-rms@a37c1463d. Literature issue #a47ce15: Primer and In-context Learning and Induction Heads. Equal-step native MuonH paired causal Q/K channel delay versus original global parent. Only 1 of 4 deltas negative vs required >=3 of 4. Do not send this archive. CPU preflight: step/gradient/reset/reload/offsets; exact packed-document isolation with scalar Q/K reference. No dev or throughput claim."
+}
