@@ -84,7 +84,7 @@ def parse():
 
     # `[B][60m]` (default) vs `[B][15m-sub10]` switch
     ap.add_argument("--sub10_mode", type=int, default=0)
-    ap.add_argument("--target_total_train_s", type=float, default=3410.0)
+    ap.add_argument("--target_total_train_s", type=float, default=3420.0)
     ap.add_argument("--post_eval_reserve_s", type=float, default=25.0)
     ap.add_argument("--k_holdout", type=int, default=0)  # 0 = auto (24 on sub10, 64 on full)
     ap.add_argument("--mem_curve_eps", type=str, default="1,2,3")
@@ -97,7 +97,7 @@ def parse():
     ap.add_argument(
         "--window_schedule",
         type=str,
-        default="1024,2048,4096,8192,2048,-1",
+        default="1024,2048,2048,4096,8192,-1",
     )
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=24)
@@ -152,23 +152,26 @@ def parse():
     ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--use_system_macros", type=int, default=1)
 
-    # Gen-10 H100-verified pure-static wins (DualSurface + RowEq-AdamH + SMEM Z-Loss + CtxHomoConj)
+    # Gen-10 H100-verified pure-static wins (DualSurface + RowEq-AdamH + SMEM Z-Loss + CtxHomoConj + Pre-SwiGLU x0 + FBallHead)
     ap.add_argument("--use_dual_surface", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
-    ap.add_argument("--z_loss", type=float, default=1e-4)
+    ap.add_argument("--z_loss", type=float, default=2e-4)
     ap.add_argument("--ctx_only_conj", type=int, default=1)
     ap.add_argument("--conj_end", type=float, default=0.92)
+    ap.add_argument("--use_mlp_x0", type=int, default=1)
+    ap.add_argument("--mlp_x0_init", type=float, default=0.1)
+    ap.add_argument("--fball_head_final", type=float, default=0.88)
 
-    # Zero-stall `/data/train/extra/*` streaming + Two-Phase WSD Curriculum (`extra -> core`)
+    # Zero-stall `/data/train/extra/*` streaming + §1.2 Dynamic Discovery + Smooth Cosine WSD Curriculum (`extra -> core`)
     ap.add_argument("--extra_dir", type=str, default="")  # empty -> `<train_dir>/extra`
-    ap.add_argument("--extra_subsets", type=str, default="b4:3,b1:3,b3:2,a:2,c11:2,c12:2,c8:1")
+    ap.add_argument("--extra_subsets", type=str, default="auto")
     ap.add_argument("--extra_excl_nonsub10", type=int, default=1)
     ap.add_argument("--extra_res_mode", type=str, default="res1_only")  # res1_only | curated | all
     ap.add_argument("--extra_res0_keep", type=float, default=0.16)
-    ap.add_argument("--extra_frac_start", type=float, default=0.55)
+    ap.add_argument("--extra_frac_start", type=float, default=0.58)
     ap.add_argument("--extra_frac_end", type=float, default=0.0)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.58)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.60)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.85)
 
     # Sharded FP32 Validation-Gated Partial Frobenius Sphere-SWA + EDM2 Power-EMA + Post-SWA Zero-FLOP lm_head Temp Folding
     ap.add_argument("--swa_start", type=float, default=0.72)
@@ -183,9 +186,9 @@ def parse():
 
     # Schedule, tokenizer, curation, and loss weighting flags
     ap.add_argument("--warmup_steps", type=int, default=40)
-    ap.add_argument("--lr_sched", type=str, default="air")  # air (arXiv:2610.40362, area-matched) | wsd
+    ap.add_argument("--lr_sched", type=str, default="wsd")  # linear WSD per 10:00 UTC controlled ablation
     ap.add_argument("--air_c", type=float, default=8.0)
-    ap.add_argument("--wsd_decay", type=float, default=0.72)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--horizon_b2", type=int, default=1)
@@ -197,7 +200,7 @@ def parse():
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--tier_a_frac", type=float, default=0.88)
+    ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
@@ -253,6 +256,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             "ctw0_diag_init": float(args.ctw0_diag_init), "ctw0_bias_init": float(args.ctw0_bias_init),
             "holo_gammas": [float(x) for x in args.holo_gammas.split(",") if x.strip()],
             "atom_init": float(args.atom_init), "dropval_p": float(args.dropval_p),
+            "use_mlp_x0": bool(args.use_mlp_x0), "mlp_x0_init": float(args.mlp_x0_init),
             "logit_softcap": float(args.logit_softcap), "logit_temp": 1.0,
         }
         sm = M.MHGAU(smoke_cfg).to(device)
@@ -347,8 +351,15 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
         src_offs = src_offs[sub10_idx]
 
     tok_status = "ok"
+    resolved_extra_spec = ""
+    train_sys_prefix = ""
     if rank == 0:
         try:
+            extra_disc_info = "none"
+            if str(args.extra_subsets).strip():
+                resolved_extra_spec, train_sys_prefix, extra_disc_info = ES.resolve_extra_subsets_spec(
+                    extra_root_resolved, str(args.extra_subsets), src_toks, src_offs, src_dec
+                )
             ctok = DU.fit_copy_tokenizer(
                 src_toks, src_offs, src_dec,
                 target_vocab=int(args.target_vocab),
@@ -358,23 +369,24 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                 max_mb=float(args.tok_fit_max_mb),
                 tc_frac=float(args.tok_fit_tc_frac),
                 use_system_macros=bool(args.use_system_macros),
-                extra_root=extra_root_resolved if str(args.extra_subsets).strip() else None,
-                extra_subsets=str(args.extra_subsets),
+                extra_root=extra_root_resolved if resolved_extra_spec else None,
+                extra_subsets=resolved_extra_spec,
             )
             os.makedirs(args.out, exist_ok=True)
             ctok.save(os.path.join(args.out, "custom_tok.json"))
             print(
                 f"[tok] fitted CopyTikTok vocab={ctok.vocab_size} specials={len(ctok.special_tokens)} "
-                f"sys_macros={len(ctok.system_bodies)} lens={[len(k) for k in ctok.system_bodies]}",
+                f"sys_macros={len(ctok.system_bodies)} lens={[len(k) for k in ctok.system_bodies]} "
+                f"extra={extra_disc_info} -> {resolved_extra_spec!r}",
                 flush=True,
             )
         except BaseException as exc:
             traceback.print_exc()
             tok_status = repr(exc)
     if use_ddp:
-        tbox = [tok_status]
+        tbox = [(tok_status, resolved_extra_spec, train_sys_prefix)]
         dist.broadcast_object_list(tbox, src=0)
-        tok_status = tbox[0]
+        tok_status, resolved_extra_spec, train_sys_prefix = tbox[0]
     if tok_status != "ok":
         raise RuntimeError(f"rank-0 tokenizer fit failed: {tok_status}")
     ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
@@ -507,7 +519,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
         )
 
         extra_loader = None
-        if str(args.extra_subsets).strip():
+        if resolved_extra_spec:
             extra_root = extra_root_resolved
             if extra_root and os.path.isdir(extra_root):
                 excl_repo_keys = set()
@@ -520,7 +532,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                     excl_repo_keys |= set(nonsub10_repo_keys)
                 extra_loader = ES.ExtraStreamLoader(
                     extra_root=extra_root,
-                    subset_spec=str(args.extra_subsets),
+                    subset_spec=resolved_extra_spec,
                     ctok=ctok,
                     T=T,
                     B=B,
@@ -534,6 +546,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                     orphan_damp=bool(args.orphan_damp),
                     orphan_prefix=int(args.orphan_prefix),
                     exclude_repos=excl_repo_keys,
+                    train_sys_prefix=train_sys_prefix,
                     autostart=True,
                 )
                 if rank == 0:
@@ -566,6 +579,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             "ctw0_diag_init": float(args.ctw0_diag_init), "ctw0_bias_init": float(args.ctw0_bias_init),
             "holo_gammas": [float(x) for x in args.holo_gammas.split(",") if x.strip()],
             "atom_init": float(args.atom_init), "dropval_p": 0.0,
+            "use_mlp_x0": bool(args.use_mlp_x0), "mlp_x0_init": float(args.mlp_x0_init),
             "logit_softcap": float(args.logit_softcap), "logit_temp": 1.0,
         }
         model = M.MHGAU(model_cfg).to(device)
@@ -798,6 +812,24 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                 lr_frac_cur = lr_cur / max(1e-12, peak_lr)
                 adam_lr_cur = peak_adam_lr * lr_frac_cur
 
+                fbh_final = float(args.fball_head_final)
+                if fbh_final < 0.9999:
+                    d_w = max(1e-6, float(args.wsd_decay))
+                    t0_w = max(0.0, 1.0 - d_w)
+                    f_min_w = float(args.min_lr_frac)
+                    a_tot_w = t0_w + 0.5 * d_w * (1.0 + f_min_w)
+                    tf_c = max(0.0, min(1.0, float(t_frac)))
+                    if tf_c <= t0_w:
+                        a_cur_w = tf_c
+                    else:
+                        u_d = (tf_c - t0_w) / d_w
+                        lr_rel_w = 1.0 - (1.0 - f_min_w) * u_d
+                        a_cur_w = t0_w + (tf_c - t0_w) * 0.5 * (1.0 + lr_rel_w)
+                    u_lr_int = max(0.0, min(1.0, a_cur_w / max(1e-9, a_tot_w)))
+                    fbh_scale_cur = 1.0 - (1.0 - fbh_final) * u_lr_int
+                else:
+                    fbh_scale_cur = 1.0
+
                 if float(args.dropval_p) > 0.0:
                     a0, a1 = float(args.dropval_anneal_start), float(args.dropval_anneal_end)
                     model.dropval_p = (
@@ -835,11 +867,12 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                     ap = min(1.0, (t_frac - args.anneal_start) / max(1e-6, 1.0 - args.anneal_start))
                     af_dead = 1.0 - (1.0 - float(args.anneal_min)) * ap
                     af_src = 1.0 - 0.50 * ap
-                p_cal = min(1.0, max(0.0, (t_frac - args.wsd_decay) / max(1e-6, 1.0 - args.wsd_decay)))
+                cal_start = float(args.swa_start)
+                p_cal = min(1.0, max(0.0, (t_frac - cal_start) / max(1e-6, 1.0 - cal_start)))
                 w6_cur = (1.0 - p_cal) * args.w_args_synth + p_cal * args.w_args
                 w7_cur = (1.0 - p_cal) * args.w_args_copy + p_cal * args.w_args
-                conj_end = max(float(args.wsd_decay) + 1e-4, float(args.conj_end))
-                p_conj = min(1.0, max(0.0, (t_frac - args.wsd_decay) / max(1e-6, conj_end - args.wsd_decay)))
+                conj_end = max(cal_start + 1e-4, float(args.conj_end))
+                p_conj = min(1.0, max(0.0, (t_frac - cal_start) / max(1e-6, conj_end - cal_start)))
                 beta_conj_cur = float(args.beta_conj_max) * (1.0 - p_conj) if (has_conj and t_frac < conj_end) else 0.0
 
                 c_idx = cat_tgt.long()
@@ -892,7 +925,10 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                         opt.w_ve_all_leaf.grad = torch.cat([blk.w_ve.weight.grad for blk in model.layers], dim=0)
                     for p in opt.muon_params:
                         p.grad = None
-                opt.step(lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works, mom_cd_frac=mom_cd_cur, batch_mult=1.0, lr_frac=lr_frac_cur)
+                opt.step(
+                    lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
+                    mom_cd_frac=mom_cd_cur, batch_mult=1.0, lr_frac=lr_frac_cur, fball_head_scale=fbh_scale_cur,
+                )
                 step += 1
 
                 if t_frac >= swa_start_t and (last_swa_t < 0.0 or (t_frac - last_swa_t) >= swa_interval):

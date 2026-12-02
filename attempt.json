@@ -3,19 +3,21 @@
   "group": "B",
   "tag": "[B][60m]",
   "experiment": "exp08-groupb-dualsurf-extra-60m",
-  "builds_on": "sr-38/exp08-groupb-dualsurf-extra-60m@039240bf",
+  "builds_on": "sr-38/exp08-groupb-dualsurf-extra-60m@d8ef0745",
   "co_builds_on": [
+    "sr-27/exp12-b60m-dualsurf-pema-extra-curated@4647b2f3",
+    "sr-40/exp10-b15m-sub10-dualsurf-auto@3071fbb6",
+    "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
     "sr-53/system-body-token@d0609844",
-    "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
-    "sr-68/exp06b-deep24-extra-60m@9d4a99c6"
+    "sr-54/static-meta-load@3670bc09"
   ],
-  "ablation": "deep24l-2560m-457m + 3family-system-body-macro + golden-part-tile-ctx8192 + zero-legacy-tta-purge",
+  "ablation": "linear-wsd078 + auto-structural-extra-sys-swap-pathnorm + pre-swiglu-x0 + fball-head-088 + static-meta-load",
   "pure_static": true,
-  "model": "24L x 1024D x 2560 mlp (~457.4M, 32K tok/GPU VRAM-safe ~49 GiB peak), window_schedule=1024,2048,4096,8192,2048,-1, lr_mult=0.85, DualSurface+RowEq-AdamH(0.15)+ZLoss(1e-4)+CtxHomoConj, cached-W_t batched B x T logits",
-  "data": "3-Family Lossless SystemBodyMacro (collapses 8050/9505/3244-char system prompts across /data/train, extra/a, extra/c11,c12,c8 to 1 token) + Exact Disjoint Golden-Phase Partition Tiling (ctx_warmup=8192, 0 loss overlap) + full /data/train (res0_rel=0.16, repo_alpha=0.25) + 7-subset normalized /data/train/extra (b4:3,b1:3,b3:2,a:2,c11:2,c12:2,c8:1 res1_only) 0.55->0.0 over t=0.58..0.78",
-  "optim_sched": "ZeRO-1 ShardedSplitMuonH + area-matched AIR LR decay (arXiv:2610.40362, c=8, d_air=2/3*d=0.48) + const wd_emb=0.02 (adamc=0; arXiv:2506.02285)",
-  "post": "Unified OOS-gated Sharded GPU Sphere-SWA + Dual-Profile EDM2 Power-EMA (g=1.94,6.94 chord+sphere) + DualSurface fold + lm_head temp fold",
-  "target_total_train_s": 3410.0,
+  "model": "24L x 1024D x 2560 mlp (~457.4M pure-static Hybrid GAU+SwiGLU), monotonic window_schedule=1024,2048,2048,4096,8192,-1, lr_mult=0.85, Pre-SwiGLU x0 mix (mlp_x0_init=0.1), DualSurface+RowEq-AdamH(0.15)+ZLoss(2e-4)+CtxHomoConj, meta-device assign=True load()",
+  "data": "100% \u00a71.2-compliant runtime structural /data/train/extra auto-discovery (b1:3,b3:3,b4:3,a:3,c11:1,c12:1,c8:1, zero hardcoded subset names) + canonical /data/train SystemBodyMacro unification + /testbed & /workspace/<short> -> /workspace/<org>__<repo>__1.0 path normalization + terminal empty finish/submit stripping + smooth cosine extra->core curriculum (0.58->0.0 over t=0.60..0.85) + Tier-A 0.75, repo_alpha=0.50",
+  "optim_sched": "ZeRO-1 ShardedSplitMuonH + linear WSD (wsd_decay=0.78, Hu et al. 2024 arXiv:2404.06395; AIR/MuonC disabled per 10:00 UTC controlled ablation) + analytical WSD LR-integral lm_head Frobenius contraction (fball_head_final=0.88) + const wd_emb=0.02 (Defazio 2025 arXiv:2506.02285)",
+  "post": "Unified OOS-gated Sharded GPU Sphere-SWA (swa_start=0.72) + Dual-Profile EDM2 Power-EMA (g=1.94,6.94 chord+sphere, Karras et al. 2024 arXiv:2312.02696) + DualSurface fold + zero-FLOP lm_head 1/tau* fold",
+  "target_total_train_s": 3420.0,
   "status": "ready_to_submit",
-  "submission_sha256": "05ee20c9b72583132ff4f569d6ba753e626f4325469922273b098ddb44cd5d1b"
+  "submission_sha256": "b32a5746e51242e113555e206dbd603625d095a6689d90d79a839a7a59b09dbe"
 }

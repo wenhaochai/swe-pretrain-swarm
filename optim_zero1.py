@@ -106,8 +106,8 @@ def _adamh_sharded_part1(
     return u_sh, scalars
 
 
-def _adamh_sharded_part2(W_sh, u_sh, scalars_tot, lr, act_dtype: torch.dtype):
-    """Fused sharded AdamH part 2: exact global Frobenius sphere retraction + BF16 shard cast."""
+def _adamh_sharded_part2(W_sh, u_sh, scalars_tot, lr, tgt_norm, act_dtype: torch.dtype):
+    """Fused sharded AdamH part 2: exact global Frobenius sphere retraction (with optional target radius) + BF16 shard cast."""
     u_sq = scalars_tot[0]
     wu_dot = scalars_tot[1]
     w_sq = scalars_tot[2]
@@ -115,7 +115,8 @@ def _adamh_sharded_part2(W_sh, u_sh, scalars_tot, lr, act_dtype: torch.dtype):
     un = u_sq.clamp(min=1e-20).sqrt()
     alpha = lr.double() * pn / un
     new_sq = (w_sq - 2.0 * alpha * wu_dot + alpha * alpha * u_sq).clamp(min=1e-24)
-    scale = (pn / new_sq.sqrt()).float()
+    r_tgt = torch.where(tgt_norm > 0.0, tgt_norm.double(), pn)
+    scale = (r_tgt / new_sq.sqrt()).float()
     alpha_f = alpha.float()
     newW = (W_sh - alpha_f * u_sh) * scale
     W_sh.copy_(newW)
@@ -324,6 +325,7 @@ class ShardedSplitMuonH:
         if self.head_surface_rows is not None:
             LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
         self.head_priv_dim = (D // 2) if (self.head_surface_rows is not None) else D
+        self.head_r0_norm = max(1e-8, float(self.head.detach().float().norm().item()))
         self.head_r0_priv = max(
             1e-8,
             float(self.head.detach()[:, :self.head_priv_dim].float().norm().item()) / math.sqrt(max(1, V)),
@@ -348,11 +350,11 @@ class ShardedSplitMuonH:
         self.cum_b2_head = 1.0
         self.cum_b2_muon = 1.0
 
-        # Preallocated single 36-byte non-blocking H2D schedule buffer:
-        # [lr, mom, v_alpha_muon, bc2_muon, one_m_b2_head, bc1_h, bc2_h, adam_lr, head_lr]
+        # Preallocated single 40-byte non-blocking H2D schedule buffer:
+        # [lr, mom, v_alpha_muon, bc2_muon, one_m_b2_head, bc1_h, bc2_h, adam_lr, head_lr, head_tgt_r]
         pin_sched = (dev.type == "cuda")
-        self._sched_cpu = torch.zeros(9, dtype=torch.float32, pin_memory=pin_sched)
-        self._sched_gpu = torch.zeros(9, dtype=torch.float32, device=dev)
+        self._sched_cpu = torch.zeros(10, dtype=torch.float32, pin_memory=pin_sched)
+        self._sched_gpu = torch.zeros(10, dtype=torch.float32, device=dev)
         self._head_lr_mul = 1.0
         self._embed_lr_mul = 1.0
         # ZClip (Kumar et al. 2025, arXiv:2504.02507) per-group running EMA stats (0=head, 1=muon, 2=emb, 3=adam)
@@ -374,9 +376,13 @@ class ShardedSplitMuonH:
                 fast_p.extend([blk.holo_logit, blk.atom_q, blk.atom_k])
             if blk.s_iso is not None:
                 fast_p.append(blk.s_iso)
+            if getattr(blk, "mlp_x0_scale", None) is not None:
+                fast_p.append(blk.mlp_x0_scale)
             slow_p.append(blk.resid_scale)
             if blk.skip_scale is not None:
                 slow_p.append(blk.skip_scale)
+            if getattr(blk, "mlp_resid_scale", None) is not None:
+                slow_p.append(blk.mlp_resid_scale)
             base_1d.extend([
                 blk.diag_beta, blk.q_norm, blk.k_norm, blk.input_layernorm, blk.post_gau_layernorm
             ])
@@ -539,7 +545,7 @@ class ShardedSplitMuonH:
             h_tmp, gh_tmp, hm_tmp, hn_tmp, one, self.b1, omb2, one, one, self.eps,
             self.head_row_eq_scale, self.head_r0_priv, self.head_priv_dim, self.head_valid_mask,
         )
-        _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
+        _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, zero, self.act_dtype)
 
     @torch.no_grad()
     def set_layer_lr_scales(self, layer_muls=None, head_lr_mul: float = 1.0, embed_lr_mul: float = 1.0):
@@ -941,6 +947,7 @@ class ShardedSplitMuonH:
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
         lr_frac: float = 1.0,
+        fball_head_scale: float = 1.0,
     ):
         self.t += 1
         self._zc_steps += 1
@@ -968,8 +975,11 @@ class ShardedSplitMuonH:
         self._sched_cpu[4] = float(1.0 - b2_head_eff)
         self._sched_cpu[5] = float(max(1e-8, 1.0 - self.cum_b1))
         self._sched_cpu[6] = float(max(1e-8, 1.0 - self.cum_b2_head))
+        fbh_s = float(fball_head_scale)
+        head_tgt_r_val = (self.head_r0_norm * fbh_s) if (0.0 < fbh_s < 0.99995) else 0.0
         self._sched_cpu[7] = float(adam_lr)
         self._sched_cpu[8] = float(lr) * self._head_lr_mul
+        self._sched_cpu[9] = float(head_tgt_r_val)
         self._sched_gpu.copy_(self._sched_cpu, non_blocking=True)
         lr_t = self._sched_gpu[0]
         mom_t = self._sched_gpu[1]
@@ -979,6 +989,7 @@ class ShardedSplitMuonH:
         bc1_h = self._sched_gpu[5]
         bc2_h = self._sched_gpu[6]
         head_lr_t = self._sched_gpu[8]
+        head_tgt_r_t = self._sched_gpu[9]
 
         # 1. Zero-copy flat Adam async all_reduce! (Autograd wrote directly into `adam_flat_buf` views!)
         adam_work = None
@@ -1081,7 +1092,7 @@ class ShardedSplitMuonH:
         ag_srcs = []
         if head_sc_work is not None:
             head_sc_work.wait()
-        head_bf16_sh = _adamh_sh2_c(self.head_sh, u_head_sh, head_scalars, head_lr_t, self.act_dtype).contiguous()
+        head_bf16_sh = _adamh_sh2_c(self.head_sh, u_head_sh, head_scalars, head_lr_t, head_tgt_r_t, self.act_dtype).contiguous()
         if use_dist:
             ag_srcs.append(head_bf16_sh)
             ag_works.append(dist.all_gather_into_tensor(self.head_act_pad, head_bf16_sh, async_op=True))
