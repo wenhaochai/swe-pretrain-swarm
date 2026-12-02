@@ -261,7 +261,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
           * secondary double-escaped -> single-escaped (`\\\\n -> \\n`, `\\" -> \"`),
           * asymmetric many-to-one `cat -n` gutter transducer (`\n    43\t -> \\n`).
       - `bij_lut[V]` (`int64`): strictly 1-to-1 bijective `raw <-> single-escaped` lookup (excluding many-to-one
-        `cat -n` gutters so `w_{\\n}` never receives multi-row drift) for causal Dynamic Evaluation.
+        `cat -n` gutters so `w_{\\n}` never receives multi-row drift).
       - `canon_lut[V]` (`int64`): canonical surface collapse (`escaped -> raw` AND `cat -n` gutter `-> \n`)
         for `ToolArgsTokenTagger` prequential `args_grounded` & IDF-gated hindsight `antecedent_src`.
       - `stats` (`dict`): diagnostic counts (`n_bij_pairs`, `n_sec_escape`, `n_gutter_trans`).

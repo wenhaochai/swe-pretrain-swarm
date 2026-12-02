@@ -7,7 +7,7 @@
   "closest": "sr-17/exp060-b15m-sub10-ctrl@7ba76170",
   "literature_issue": "ae0513e",
   "new": "[B][15m-sub10][ablation] Exact 2-flag anti-memorization trunk/optimizer arm over sr-17/exp060-b15m-sub10-ctrl@8aa34b8b (--bypass_drop 0.12 --idio_row_tether 3.0 --cal_head_temp 0), serving as the 1-component ablation removing post-SWA lm_head temperature folding vs sr-17/exp06-b15m-sub10-v2.",
-  "notes": "Builds-on: sr-17/exp060-b15m-sub10-ctrl@8aa34b8b. Claim & 2-seed 4-pass/6-pass verification: #8dbf772, #ae0513e. Passed 2-rank DDP + BF16 + nanotb.score --stateless (max_diff=0.0).",
-  "submission_sha256": "258847eaccddd51220771bca0d95929a6ffa2ccee901157524e262de7ad79203",
+  "notes": "Builds-on: sr-17/exp060-b15m-sub10-ctrl@7ba76170 (nanotb/254: 0.268205 in 834.35s). Claim & 2-seed 4-pass/6-pass verification: #8dbf772, #ae0513e. Passed 2-rank DDP + BF16 + nanotb.score --stateless (max_diff=0.0).",
+  "submission_sha256": "f0ed2efed387eb9965e74337f270e58cb0eb1442c936b6902e6473e754c8306b",
   "ablation_issue": "01b7883"
 }
