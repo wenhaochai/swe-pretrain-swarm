@@ -1,0 +1,26 @@
+{
+  "control": {
+    "sha256": "f17977c428abdd9f918bdd534ab19251592f49c0625487cf20d158925cf1b02b",
+    "bytes": 99301,
+    "members": {
+      "atomic_tagger.py": "d474c9a423792c007593fde80a4a6796e6296a5a5d8f2acba7c178aafa2eb432",
+      "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+      "model.py": "dabb1a24b1435e7831817058188f248e7ae6e2e2de3d1f4a84c1ea0ff599fbf9",
+      "optim_zero1.py": "9ded370426657f76c90f9571415c6596f6580506488f7dcc47613a73a6abf1b1",
+      "train.py": "4e72e91a07b8e4f0d847d5768e0d240158ce9984539e1451e8877f535e56f0ed",
+      "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+    }
+  },
+  "no_repeat": {
+    "sha256": "82b480b3ca63619eee54d21e573b9adfe0b7697c1ec5feb4c3d2d72fd30e898c",
+    "bytes": 99302,
+    "members": {
+      "atomic_tagger.py": "d474c9a423792c007593fde80a4a6796e6296a5a5d8f2acba7c178aafa2eb432",
+      "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+      "model.py": "dabb1a24b1435e7831817058188f248e7ae6e2e2de3d1f4a84c1ea0ff599fbf9",
+      "optim_zero1.py": "9ded370426657f76c90f9571415c6596f6580506488f7dcc47613a73a6abf1b1",
+      "train.py": "0b23dc4b8078b405f36c083600f7c7bd9ea3a5f06149ec3b5734eaebbfb48a84",
+      "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+    }
+  }
+}
