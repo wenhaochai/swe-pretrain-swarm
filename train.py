@@ -155,17 +155,21 @@ def parse():
     ap.add_argument("--meta_timeout_s", type=float, default=260.0)
     ap.add_argument("--sub10_proxy", type=int, default=1,
                     help="1=train strictly on canonical [B][15m-sub10] subset: sha1(repo_key).hexdigest().endswith('0')")
-    # Zero-stall async /data/train/extra/ streaming with WSD cooldown back to 100% /data/train
+    # Zero-stall async /data/train/extra/ streaming with pass-gated start & WSD cooldown back to 100% /data/train
     ap.add_argument("--extra_enable", type=int, default=1,
                     help="1=enable zero-stall async /data/train/extra/ streaming with WSD anneal to 0.0 before cooldown/SWA")
-    ap.add_argument("--extra_subsets", type=str, default="b4:3,b1:3,b3:2,a:2")
-    ap.add_argument("--extra_p_max", type=float, default=0.72)
+    ap.add_argument("--extra_subsets", type=str, default="b4:4,b1:4,b3:2")
+    ap.add_argument("--extra_start_frac", type=float, default=0.0)
+    ap.add_argument("--extra_ramp_frac", type=float, default=0.0)
+    ap.add_argument("--extra_p_max", type=float, default=0.65)
     ap.add_argument("--extra_anneal_start", type=float, default=0.56)
     ap.add_argument("--extra_anneal_end", type=float, default=0.78)
     ap.add_argument("--extra_workers", type=int, default=2)
     ap.add_argument("--extra_stride", type=int, default=2)
     ap.add_argument("--extra_require_res1", type=int, default=1)
     ap.add_argument("--extra_require_think", type=int, default=1)
+    ap.add_argument("--fball_final_scale", type=float, default=0.86,
+                    help="Exact closed-form WSD LR-integral Contracting Frobenius-Ball Muon final radius (<1.0 contracts trunk sphere)")
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -2335,6 +2339,41 @@ def clock_wsd_schedule(
     return lr, af, mom_cd_frac
 
 
+def fball_lr_integral_scale(
+    t_frac: float,
+    wsd_shape: str,
+    wsd_decay: float,
+    min_lr_frac: float,
+    final_scale: float,
+) -> float:
+    """Exact closed-form WSD LR-integral Frobenius-ball radius schedule `S(t) = final_scale ** (F(t) / F(1))`.
+    Matches integrated decoupled weight decay along the WSD LR curve: contracts smoothly with LR integral,
+    reaching `final_scale` with near-zero slope during late cooldown/SWA/Power-EMA.
+    """
+    fs = float(final_scale)
+    if fs >= 1.0 - 1e-9 or fs <= 0.0:
+        return 1.0
+    t = min(1.0, max(0.0, float(t_frac)))
+    d = min(1.0, max(0.0, float(wsd_decay)))
+    s = max(0.0, 1.0 - d)
+    m = min(1.0, max(0.0, float(min_lr_frac)))
+
+    def _decay_int(u: float) -> float:
+        if wsd_shape == "1msqrt":
+            return m * u + (1.0 - m) * (u - (2.0 / 3.0) * (u ** 1.5))
+        return m * u + (1.0 - m) * (u - 0.5 * u * u)
+
+    f1 = s + d * _decay_int(1.0)
+    if f1 <= 1e-12:
+        return fs
+    if t <= s or d <= 1e-12:
+        ft = t
+    else:
+        u = min(1.0, max(0.0, (t - s) / d))
+        ft = s + d * _decay_int(u)
+    return float(fs ** (ft / f1))
+
+
 @torch.no_grad()
 def build_head_fisher_precond(row_nu: torch.Tensor, cum_b2_head: float, prior_alpha: float = 4.0) -> torch.Tensor:
     """Computes empirical-Bayes inverse-RMS Fisher prior `rsqrt(1 + alpha * (nu / med))` from gathered `row_nu` (`[V]`)."""
@@ -3305,6 +3344,7 @@ def _run_main():
             def run_step(
                 batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
                 t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None, step_idx: int = -1,
+                fball_radius_scale: float = 1.0,
             ):
                 ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
                 do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
@@ -3491,6 +3531,7 @@ def _run_main():
                 st = opt.step(
                     lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
                     mom_cd_frac=mom_cd_cur, batch_mult=batch_mult,
+                    fball_radius_scale=fball_radius_scale,
                 )
 
                 if mtp_active:
@@ -3568,11 +3609,13 @@ def _run_main():
                     n_workers=int(args.extra_workers),
                 )
                 if _es.start():
-                    _es.set_prob(float(args.extra_p_max))
+                    ex_p0 = 0.0 if float(args.extra_start_frac) > 0.0 else float(args.extra_p_max)
+                    _es.set_prob(ex_p0)
                     extra_stream = _es
                     if rank == 0:
                         print(
-                            f"[extra {arm_name}] started subsets={args.extra_subsets} p_max={args.extra_p_max} "
+                            f"[extra {arm_name}] started subsets={args.extra_subsets} start={args.extra_start_frac} "
+                            f"ramp={args.extra_ramp_frac} p_max={args.extra_p_max} "
                             f"anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
                             f"workers={args.extra_workers} excl_repos={len(exclude_repos_canon)}",
                             flush=True,
@@ -3657,6 +3700,8 @@ def _run_main():
             curve_milestones = [0.25, 0.50, 0.75] if (not smoke_mode and bool(val_probe_docs)) else []
             curve_next_i = 0
             val_curve = []
+            fball_final = float(args.fball_final_scale)
+            fball_s_prev = 1.0
 
             while True:
                 step += 1
@@ -3692,12 +3737,20 @@ def _run_main():
                 )
                 ratio = lr_cur / max(1e-12, peak_lr)
                 adam_lr_cur = peak_adam_lr * ratio
+                fball_s_cur = min(
+                    fball_s_prev,
+                    fball_lr_integral_scale(
+                        t_frac_sched, str(args.wsd_shape), float(args.wsd_decay),
+                        float(args.min_lr_frac), fball_final,
+                    ),
+                )
+                fball_s_prev = fball_s_cur
 
                 prof_tag = f"stage=S{cur_stage_idx+1} T={cur_T} B={cur_B}" if stage_steps == 25 else None
                 loss, st = run_step(
                     batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
                     t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
-                    step_idx=step,
+                    step_idx=step, fball_radius_scale=fball_s_cur,
                 )
 
                 go = clock.stop()
@@ -3727,6 +3780,8 @@ def _run_main():
                     # Zero-comm shard-local Dense Cooldown SWA + Dual-Horizon EMA + Extra WSD Anneal + Gap Probe
                     t_sync_frac = (step / float(max(1, m_max_steps))) if m_max_steps > 0 else (elapsed_s / max(1.0, m_budget_s))
                     if extra_stream is not None and not extra_stopped:
+                        ex_s0 = float(args.extra_start_frac)
+                        ex_sr = max(0.0, float(args.extra_ramp_frac))
                         ex_a0 = float(args.extra_anneal_start)
                         ex_a1 = max(ex_a0 + 1e-4, float(args.extra_anneal_end))
                         if t_sync_frac >= ex_a1:
@@ -3739,6 +3794,11 @@ def _run_main():
                                     f"100% /data/train ({extra_stream.stats_str()})",
                                     flush=True,
                                 )
+                        elif t_sync_frac < ex_s0:
+                            extra_stream.set_prob(0.0)
+                        elif ex_sr > 1e-6 and t_sync_frac < ex_s0 + ex_sr:
+                            u_r = min(1.0, max(0.0, (t_sync_frac - ex_s0) / ex_sr))
+                            extra_stream.set_prob(float(args.extra_p_max) * u_r)
                         elif t_sync_frac > ex_a0:
                             u_ex = min(1.0, max(0.0, (t_sync_frac - ex_a0) / (ex_a1 - ex_a0)))
                             p_ex = float(args.extra_p_max) * 0.5 * (1.0 + math.cos(math.pi * u_ex))

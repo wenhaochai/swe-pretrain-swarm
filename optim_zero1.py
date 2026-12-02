@@ -42,15 +42,18 @@ def polar_express_fp32(G, eps: float = 1e-6):
     return X.mT if tr else X
 
 
-def norm_preserving(P, U, lr):
+def norm_preserving(P, U, lr, pn_target=None):
     pn = torch.linalg.matrix_norm(P, keepdim=True)
     un = torch.linalg.matrix_norm(U, keepdim=True).clamp(min=1e-10)
     newp = P - lr * U * pn / un
-    return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * pn
+    tgt = pn if pn_target is None else pn_target
+    return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * tgt
 
 
-def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
-    """True-Axis NorMuonH shard step for d_out >= d_in (`v_dim = -1`) with horizon-invariant `v_alpha`."""
+def _muon_shard_step_row(
+    P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, fball_scale, act_dtype: torch.dtype
+):
+    """True-Axis NorMuonH shard step for d_out >= d_in (`v_dim = -1`) with Contracting Frobenius-Ball radius `pn_init * fball_scale`."""
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -59,13 +62,15 @@ def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
     v_buf_sh.lerp_(v_mean, v_alpha)
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
-    newP = norm_preserving(P_sh, O_eq, lr)
+    newP = norm_preserving(P_sh, O_eq, lr, pn_target=pn_init * fball_scale)
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
 
-def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
-    """True-Axis NorMuonH shard step for d_out < d_in (`v_dim = -2`) with horizon-invariant `v_alpha`."""
+def _muon_shard_step_col(
+    P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, fball_scale, act_dtype: torch.dtype
+):
+    """True-Axis NorMuonH shard step for d_out < d_in (`v_dim = -2`) with Contracting Frobenius-Ball radius `pn_init * fball_scale`."""
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -74,16 +79,16 @@ def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
     v_buf_sh.lerp_(v_mean, v_alpha)
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
-    newP = norm_preserving(P_sh, O_eq, lr)
+    newP = norm_preserving(P_sh, O_eq, lr, pn_target=pn_init * fball_scale)
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
 
 def _muon_shard_step_row_wd(
-    P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, wd: float, v_alpha, bc2, act_dtype: torch.dtype
+    P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, wd: float, v_alpha, bc2, fball_scale, act_dtype: torch.dtype
 ):
-    """Frobenius-Ball `pn_init`-capped Decoupled-WD PE-NorMuon (`v_dim = -1`).
-    Allows genuine radial contraction `[0.25, 1.0] * pn_init` while strictly blocking outward norm blowup at any `S_ep`.
+    """Frobenius-Ball `pn_init * fball_scale`-capped Decoupled-WD PE-NorMuon (`v_dim = -1`).
+    Allows genuine radial contraction `[0.25, fball_scale] * pn_init` while strictly blocking outward norm blowup.
     """
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
@@ -94,18 +99,19 @@ def _muon_shard_step_row_wd(
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
     un = torch.linalg.matrix_norm(O_eq, keepdim=True).clamp(min=1e-10)
-    newP = P_sh * (1.0 - lr * wd) - lr * O_eq * (pn_init / un)
+    cap_n = pn_init * fball_scale
+    newP = P_sh * (1.0 - lr * wd) - lr * O_eq * (cap_n / un)
     new_n = torch.linalg.matrix_norm(newP, keepdim=True).clamp(min=1e-10)
-    scale = torch.clamp(pn_init / new_n, max=1.0) * torch.clamp((0.25 * pn_init) / new_n, min=1.0)
+    scale = torch.clamp(cap_n / new_n, max=1.0) * torch.clamp((0.25 * pn_init) / new_n, min=1.0)
     newP = newP * scale
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
 
 def _muon_shard_step_col_wd(
-    P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, wd: float, v_alpha, bc2, act_dtype: torch.dtype
+    P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, wd: float, v_alpha, bc2, fball_scale, act_dtype: torch.dtype
 ):
-    """Frobenius-Ball `pn_init`-capped Decoupled-WD PE-NorMuon (`v_dim = -2`)."""
+    """Frobenius-Ball `pn_init * fball_scale`-capped Decoupled-WD PE-NorMuon (`v_dim = -2`)."""
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -115,9 +121,10 @@ def _muon_shard_step_col_wd(
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
     un = torch.linalg.matrix_norm(O_eq, keepdim=True).clamp(min=1e-10)
-    newP = P_sh * (1.0 - lr * wd) - lr * O_eq * (pn_init / un)
+    cap_n = pn_init * fball_scale
+    newP = P_sh * (1.0 - lr * wd) - lr * O_eq * (cap_n / un)
     new_n = torch.linalg.matrix_norm(newP, keepdim=True).clamp(min=1e-10)
-    scale = torch.clamp(pn_init / new_n, max=1.0) * torch.clamp((0.25 * pn_init) / new_n, min=1.0)
+    scale = torch.clamp(cap_n / new_n, max=1.0) * torch.clamp((0.25 * pn_init) / new_n, min=1.0)
     newP = newP * scale
     P_sh.copy_(newP)
     return newP.to(act_dtype)
@@ -852,6 +859,7 @@ class ShardedSplitMuonH:
         head_works_list,
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
+        fball_radius_scale: float = 1.0,
     ):
         self.t += 1
         stats = {}
@@ -878,7 +886,7 @@ class ShardedSplitMuonH:
         self._sched_cpu[4] = float(1.0 - b2_head_eff)
         self._sched_cpu[5] = float(max(1e-8, 1.0 - self.cum_b1))
         self._sched_cpu[6] = float(max(1e-8, 1.0 - self.cum_b2_head))
-        self._sched_cpu[7] = float(adam_lr)
+        self._sched_cpu[7] = float(max(0.25, min(1.0, float(fball_radius_scale))))
         self._sched_gpu.copy_(self._sched_cpu, non_blocking=True)
         lr_t = self._sched_gpu[0]
         mom_t = self._sched_gpu[1]
@@ -887,6 +895,7 @@ class ShardedSplitMuonH:
         one_m_b2_h = self._sched_gpu[4]
         bc1_h = self._sched_gpu[5]
         bc2_h = self._sched_gpu[6]
+        fball_scale_t = self._sched_gpu[7]
 
         # 1. Zero-copy flat Adam async all_reduce! (Autograd wrote directly into `adam_flat_buf` views!)
         adam_work = None
@@ -1007,13 +1016,13 @@ class ShardedSplitMuonH:
                 fn = _muon_shard_c_col_wd if d_out < d_in else _muon_shard_c_row_wd
                 newP_bf16_sh = fn(
                     self.P_sh[key], self.pn_init[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
-                    clip_muon, mom_t, lr_t, self.muon_wd, v_alpha_muon, bc2_muon, self.act_dtype,
+                    clip_muon, mom_t, lr_t, self.muon_wd, v_alpha_muon, bc2_muon, fball_scale_t, self.act_dtype,
                 ).contiguous()
             else:
                 fn = _muon_shard_c_col if d_out < d_in else _muon_shard_c_row
                 newP_bf16_sh = fn(
-                    self.P_sh[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
-                    clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, self.act_dtype,
+                    self.P_sh[key], self.pn_init[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
+                    clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t, self.act_dtype,
                 ).contiguous()
             if use_dist:
                 ag_srcs.append(newP_bf16_sh)
