@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
@@ -901,33 +902,39 @@ def retokenize_corpus_parallel(
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
 
     if rank == 0:
-        if 0 < args.max_steps <= 16 and args.seq_len < 8192:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
-            cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
+        try:
+            if 0 < args.max_steps <= 16 and args.seq_len < 8192:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
             else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-        meta = [tmp_dir, int(n_use), float(cal_mb_s)]
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
+                if est_wall_s <= args.retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
+            est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+            meta = [tmp_dir, int(n_use), float(cal_mb_s), None]
+        except Exception as _retok_exc:
+            traceback.print_exc()
+            meta = [None, 0, 0.0, repr(_retok_exc)]
     else:
-        meta = [None, 0, 0.0]
+        meta = [None, 0, 0.0, None]
 
     if use_ddp:
         dist.broadcast_object_list(meta, src=0)
+    if meta[3] is not None:
+        raise RuntimeError(f"rank-0 retok calibration failed: {meta[3]}")
     tmp_dir, n_use, cal_mb_s = meta[0], int(meta[1]), float(meta[2])
 
     doc_indices = (
@@ -3277,44 +3284,48 @@ def _run_main():
             return raw_m
 
         if rank == 0:
-            shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
-                prompt_hashes, args.stratify_shards, args.seed + 1000
-            )
-            if prejoined_meta_pkg[0] is not None:
-                raw_meta, meta_s, meta_err = prejoined_meta_pkg
-                meta_pending = False
-            else:
-                raw_meta, meta_s, meta_err = meta_scanner.try_join(
-                    max_wait_s=(3.5 if (args.max_steps == 0 and device.type == "cuda") else 0.05),
-                    force_kill=False,
+            try:
+                shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
+                    prompt_hashes, args.stratify_shards, args.seed + 1000
                 )
-                meta_pending = (meta_err == "running")
-            if raw_meta is not None:
-                active_meta = _slice_raw_meta(raw_meta)
-            else:
-                active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
+                if prejoined_meta_pkg[0] is not None:
+                    raw_meta, meta_s, meta_err = prejoined_meta_pkg
+                    meta_pending = False
+                else:
+                    raw_meta, meta_s, meta_err = meta_scanner.try_join(
+                        max_wait_s=(3.5 if (args.max_steps == 0 and device.type == "cuda") else 0.05),
+                        force_kill=False,
+                    )
+                    meta_pending = (meta_err == "running")
+                if raw_meta is not None:
+                    active_meta = _slice_raw_meta(raw_meta)
+                else:
+                    active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
 
-            ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
-                offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
-            )
-            p_inc, repo_ids, sel_stats = compute_selection_plan(
-                offs, active_meta, prompt_hashes, train_excl_set,
-                T=args.seq_len,
-                one_win_per_sess=bool(args.one_win_per_sess),
-                tier_a_frac=args.tier_a_frac,
-                repo_alpha=args.repo_alpha,
-                res0_rel=args.res0_rel,
-                dup_rel=args.dup_rel,
-                golden_part_tile=bool(args.golden_part_tile),
-            )
-            sel_stats["golden_part_tile"] = bool(args.golden_part_tile)
-            sel_stats["meta_pending_s1"] = bool(meta_pending)
-            sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
-            sel_stats["n_val_eval"] = len(val_eval_docs)
-            plan_pkg = (
-                shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
-                p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
-            )
+                ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
+                    offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
+                )
+                p_inc, repo_ids, sel_stats = compute_selection_plan(
+                    offs, active_meta, prompt_hashes, train_excl_set,
+                    T=args.seq_len,
+                    one_win_per_sess=bool(args.one_win_per_sess),
+                    tier_a_frac=args.tier_a_frac,
+                    repo_alpha=args.repo_alpha,
+                    res0_rel=args.res0_rel,
+                    dup_rel=args.dup_rel,
+                    golden_part_tile=bool(args.golden_part_tile),
+                )
+                sel_stats["golden_part_tile"] = bool(args.golden_part_tile)
+                sel_stats["meta_pending_s1"] = bool(meta_pending)
+                sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
+                sel_stats["n_val_eval"] = len(val_eval_docs)
+                plan_pkg = (
+                    shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
+                    p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending), None,
+                )
+            except Exception as _plan_exc:
+                traceback.print_exc()
+                plan_pkg = (None, 0, 1, [], [], [], None, None, {}, 0.0, repr(_plan_exc), False, repr(_plan_exc))
         else:
             plan_pkg = None
 
@@ -3322,9 +3333,11 @@ def _run_main():
             obj_list = [plan_pkg]
             dist.broadcast_object_list(obj_list, src=0)
             plan_pkg = obj_list[0]
+        if plan_pkg[12] is not None:
+            raise RuntimeError(f"rank-0 selection plan failed: {plan_pkg[12]}")
         (
             shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, train_excl_list,
-            p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
+            p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending, _,
         ) = plan_pkg
         train_excl_set = set(train_excl_list)
 
@@ -3724,7 +3737,11 @@ def _run_main():
                 ev1.record()
 
             head_drop = float(getattr(args, "head_dropout", 0.0))
-            h_ce = F.dropout(h, p=head_drop, training=True) if (head_drop > 0.0 and model.training and lr_cur > 0.0) else h
+            h_ce = (
+                F.dropout(h, p=head_drop, training=True)
+                if (head_drop > 0.0 and model.training and lr_cur > 0.0 and t_frac_cur < 0.90)
+                else h
+            )
             loss_main = CK.FusedDenseBF16CE.apply(
                 h_ce, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.head_ce_target, head_works, args_stats_out,
@@ -4061,7 +4078,7 @@ def _run_main():
                     if args.ema_enable and getattr(opt, "_ema_steps", 0) > 0:
                         cand_modes.append("ema")
                     if args.swa_enable and getattr(opt, "_swa_count", 0) >= 2:
-                        cand_modes.extend(["sphere_wide", "sphere_blend75_wide"])
+                        cand_modes.extend(["swa_sph07_wide", "sphere_wide", "sphere_blend75_wide"])
                     if args.swa_enable and getattr(opt, "_swa_tight_count", 0) >= 2:
                         cand_modes.extend(["sphere_tight", "sphere_blend50_tight"])
 
@@ -4208,33 +4225,37 @@ def _run_main():
                     # Hot-swap completed background `AsyncMetadataScanner` plan at stage boundary (`~2ms`)!
                     if meta_pending:
                         if rank == 0:
-                            raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.25, force_kill=False)
-                            still_running = (meta_err2 == "running")
-                            if raw_m2 is not None:
-                                act_m2 = _slice_raw_meta(raw_m2)
-                                fit2, val2, excl2 = split_and_guard_holdout_docs(
-                                    offs, act_m2, prompt_hashes, k_ptr_fit, k_val_eval,
-                                    args.seed, args.seq_len, prev_fit=ptr_fit_docs, prev_val=val_eval_docs,
-                                )
-                                p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
-                                    offs, act_m2, prompt_hashes, excl2,
-                                    T=args.seq_len,
-                                    one_win_per_sess=bool(args.one_win_per_sess),
-                                    tier_a_frac=args.tier_a_frac,
-                                    repo_alpha=args.repo_alpha,
-                                    res0_rel=args.res0_rel,
-                                    dup_rel=args.dup_rel,
-                                    golden_part_tile=bool(args.golden_part_tile),
-                                )
-                                sel_stats2["golden_part_tile"] = bool(args.golden_part_tile)
-                                sel_stats2["meta_hotswapped"] = True
-                                sel_stats2["n_ptr_fit"] = len(fit2)
-                                sel_stats2["n_val_eval"] = len(val2)
-                                hs_pkg = ("swapped", fit2, val2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
-                            elif still_running:
-                                hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
-                            else:
-                                hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                            try:
+                                raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.25, force_kill=False)
+                                still_running = (meta_err2 == "running")
+                                if raw_m2 is not None:
+                                    act_m2 = _slice_raw_meta(raw_m2)
+                                    fit2, val2, excl2 = split_and_guard_holdout_docs(
+                                        offs, act_m2, prompt_hashes, k_ptr_fit, k_val_eval,
+                                        args.seed, args.seq_len, prev_fit=ptr_fit_docs, prev_val=val_eval_docs,
+                                    )
+                                    p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
+                                        offs, act_m2, prompt_hashes, excl2,
+                                        T=args.seq_len,
+                                        one_win_per_sess=bool(args.one_win_per_sess),
+                                        tier_a_frac=args.tier_a_frac,
+                                        repo_alpha=args.repo_alpha,
+                                        res0_rel=args.res0_rel,
+                                        dup_rel=args.dup_rel,
+                                        golden_part_tile=bool(args.golden_part_tile),
+                                    )
+                                    sel_stats2["golden_part_tile"] = bool(args.golden_part_tile)
+                                    sel_stats2["meta_hotswapped"] = True
+                                    sel_stats2["n_ptr_fit"] = len(fit2)
+                                    sel_stats2["n_val_eval"] = len(val2)
+                                    hs_pkg = ("swapped", fit2, val2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
+                                elif still_running:
+                                    hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                                else:
+                                    hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                            except Exception as _hs_exc:
+                                traceback.print_exc()
+                                hs_pkg = ("failed", None, None, None, None, None, None, 0.0, repr(_hs_exc))
                         else:
                             hs_pkg = None
                         if use_ddp:

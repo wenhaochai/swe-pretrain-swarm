@@ -730,7 +730,7 @@ class ShardedSplitMuonH:
         has_tight = getattr(self, "_swa_tight_count", 0) > 0 and self._swa_tight_P_sh is not None
         if eff_mode == "ema" and not has_ema:
             eff_mode = "raw"
-        if eff_mode in ("chord_swa", "sphere_swa", "sphere_wide", "sphere_blend85", "sphere_blend75_wide") and not has_swa:
+        if eff_mode in ("chord_swa", "sphere_swa", "sphere_wide", "swa_sph07_wide", "sphere_blend85", "sphere_blend75_wide") and not has_swa:
             eff_mode = "raw"
         if eff_mode in ("sphere_tight", "sphere_blend50_tight") and not has_tight:
             eff_mode = "sphere_wide" if has_swa else "raw"
@@ -768,6 +768,7 @@ class ShardedSplitMuonH:
                 w_swa, w_raw = 0.50, 0.50
             else:
                 w_swa, w_raw = 1.0, 0.0
+            norm_alpha = 0.70 if eff_mode == "swa_sph07_wide" else 1.0
             is_blend = (w_raw > 0.0)
             for sp, rp, p in zip(swa_a_src, self._raw_adam_backup, self.adam_params):
                 cand_a = sp if not is_blend else (w_swa * sp + w_raw * rp.float())
@@ -779,7 +780,8 @@ class ShardedSplitMuonH:
                 cand_p = swa_p if not is_blend else (w_swa * swa_p + w_raw * raw_p)
                 r_norm = torch.linalg.matrix_norm(raw_p, keepdim=True)
                 c_norm = torch.linalg.matrix_norm(cand_p, keepdim=True).clamp(min=1e-12)
-                p_src_map[key] = (cand_p * (r_norm / c_norm)).contiguous()
+                ratio_p = (r_norm / c_norm) if norm_alpha >= 1.0 else (1.0 + norm_alpha * (r_norm / c_norm - 1.0))
+                p_src_map[key] = (cand_p * ratio_p).contiguous()
             cand_h = swa_h_src if not is_blend else (w_swa * swa_h_src + w_raw * self.head_sh)
             if self.head_valid_rows > 0:
                 r_sq = self.head_sh[:self.head_valid_rows].double().square().sum()
@@ -790,7 +792,8 @@ class ShardedSplitMuonH:
             sq_pair = torch.stack([r_sq, c_sq])
             if use_dist:
                 dist.all_reduce(sq_pair, op=dist.ReduceOp.SUM)
-            h_scale = (sq_pair[0].clamp(min=1e-24).sqrt() / sq_pair[1].clamp(min=1e-24).sqrt()).float()
+            full_h_scale = (sq_pair[0].clamp(min=1e-24).sqrt() / sq_pair[1].clamp(min=1e-24).sqrt()).float()
+            h_scale = full_h_scale if norm_alpha >= 1.0 else (1.0 + norm_alpha * (full_h_scale - 1.0))
             h_src = (cand_h * h_scale).contiguous()
 
         for key, idx in self.groups.items():
