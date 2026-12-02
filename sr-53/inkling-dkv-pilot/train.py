@@ -9,6 +9,7 @@ sys.path.append(os.environ.get('NANOTB_ROOT','/task'))
 from nanotb import clock
 import model as M
 from rank_guard import root_status
+from host_boundaries import host_boundaries
 from optim import MuonH
 from paired_ce import ExplicitCE,reference
 
@@ -21,6 +22,12 @@ class TrainNet(torch.nn.Module):
         h=self.net.hidden(ids.flatten(),cu,mx).view(*ids.shape,-1)
         x=h[:,:-1].reshape(-1,h.size(-1));y=ids[:,1:].flatten()
         return ExplicitCE.apply(x,self.net.lm_head.weight,y,self.fn,self.check)
+
+
+def deliver(tokens,off,T,device):
+    ids=tokens[off:off+T].astype(np.int64).reshape(1,T)
+    cu,mx=host_boundaries(ids,M.EOS_ID)
+    return torch.from_numpy(ids).to(device),cu.to(device),mx
 
 
 def main():
@@ -46,7 +53,7 @@ def main():
     wrap.fn=reference if a.cpu_smoke else torch.compile(reference,fullgraph=True,dynamic=False);wrap.check=None;rows=[];step=0
     while True:
         off=int(rng.integers(len(tokens)-T*world+1))+rank*T
-        ids=torch.from_numpy(tokens[off:off+T].astype(np.int64)).view(1,T).to(device);cu,mx=M.doc_boundaries(ids)
+        ids,cu,mx=deliver(tokens,off,T,device)
         # Warm up both paths, then ABBA blocks of four steps. Exclude partial cycles in analysis.
         arm=('four','eight')[step%2] if step<2 else ('four','eight','eight','four')[((step-2)//4)%4]
         M.DKV_WARPS=8 if arm=='eight' and not a.reference_only else 4
