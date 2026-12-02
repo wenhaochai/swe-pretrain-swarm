@@ -1,11 +1,29 @@
 {
   "issue": "7d5d2d0",
   "job": 5,
-  "status": "queued",
-  "dev_bpb": null,
+  "auto_id": "nanotb/328",
+  "status": "completed",
+  "dev_bpb": 0.15182824834377512,
+  "dev_bpb_tool_args": 0.15182824834377512,
+  "dev_bpb_overall": 0.15440989113603343,
+  "dev_bpb_reply": 0.2845410411604682,
+  "dev_bpb_tool_call": 0.1365355616449488,
+  "total_seconds": 823.1090925806202,
+  "train_wall_seconds": 792.0100692349952,
+  "score_seconds": 31.08553653373383,
+  "steps": 3307,
+  "stages": [
+    {"stage": 1, "steps": 815, "B": 16, "T": 16384, "step_s": 0.16829, "nominal_slots": 213647360},
+    {"stage": 2, "steps": 1891, "B": 8, "T": 32768, "step_s": 0.18115, "nominal_slots": 495714304},
+    {"stage": 3, "steps": 601, "B": 16, "T": 32768, "step_s": 0.34924, "nominal_slots": 315097088}
+  ],
+  "nominal_slots": 1024458752,
   "archive_bytes": 88815,
   "submission_sha256": "baa23908101d25e21fec97f3d2b1d498e275cee2cd733644dbdb34a083e609bc",
   "control_job": 4,
   "control_auto_id": "nanotb/305",
-  "notes": "Dispatched unchanged preregistered scan-only loader screen as official job 5 after job 4 (auto/305.json: 0.15272037438734848 in 824.183531 s, 3207 steps) completed and was recorded; initial status queued, no dev score yet."
+  "control_dev_bpb_tool_args": 0.15272037438734848,
+  "control_total_seconds": 824.1835309842136,
+  "control_steps": 3207,
+  "notes": "Completed as auto/328.json: 0.15182824834377512 dev_bpb_tool_args in 823.109093 s (792.010069 s train + 31.085537 s score; 3,307 steps, 1,024,458,752 nominal slots; raw chosen over EMA 0.123226 vs 0.123349; dev_access=[], max_diff=0.0). vs Job 4 control (auto/305.json: 0.15272037438734848 in 824.183531 s, 3,207 steps): -0.000892 BPB and +100 steps, decomposed into +18.4 s step_budget from faster GPFS [setup] (87.2 s vs 105.7 s, ~90 steps; non-loader host/FS variance) plus modest GPU-paced loader gains in Stage 1 (0.16829 vs 0.16956 s/step, -1.27 ms/step) and Stage 2 (0.18115 vs 0.18167 s/step, -0.52 ms/step; ~2.0 s / ~10 steps combined), with Stage 3 GPU-bound (0.34924 vs 0.34875 s/step)."
 }
