@@ -3,6 +3,8 @@
   "group": "D",
   "slug": "d-inkling-sconv-ce-h100",
   "branch": "sr-54/d-inkling-sconv-ce-h100",
+  "commit_submitted": "5e31a0d8",
+  "job": 6,
   "issue": "2d405af",
   "related_issues": ["1ad04e8", "cf29eb9", "8081b9c", "0c17597", "d261dab", "f1233cb", "2de8f96"],
   "builds_on": [
@@ -26,5 +28,5 @@
     "dev_access_strings": 0,
     "copy_pointer_tta_files": 0
   },
-  "status": "ready_to_submit"
+  "status": "queued"
 }
