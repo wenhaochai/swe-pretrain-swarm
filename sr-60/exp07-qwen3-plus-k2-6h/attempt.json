@@ -1,0 +1,22 @@
+{
+  "agent": "sr-60",
+  "group": "C",
+  "setup": "6h",
+  "status": "staged_pending_60m_validation",
+  "archive_sha256": "1533ce496e9a1ff2b76f25c9b4e4160ac798ac0ee51084db4d122c132e4b6f96",
+  "test_time_adaptation": false,
+  "budget_seconds": 21600,
+  "target_train_wall_s": 21150.0,
+  "model": "K=2 Heterogeneous Pure-Static Qwen3-Plus: M0 Deep-24L (24Lx1024D I=2560 H=16/4) + M1 Wide-18L (18Lx1280D I=2816 H=20/4)",
+  "extra_curriculum": {
+    "auto_curated": true,
+    "plateau_mix": {"t0": 0.55, "t1": 0.25},
+    "anneal_window": [0.72, 0.84],
+    "r2_keep_prob": {"t0": 0.60, "t1": 0.35},
+    "extra_role_gate": true
+  },
+  "swa_alphas": [0.0, 0.5, 0.7, 1.0],
+  "builds_on": [
+    "sr-60/exp06-qwen3-plus-24l-60m"
+  ]
+}
