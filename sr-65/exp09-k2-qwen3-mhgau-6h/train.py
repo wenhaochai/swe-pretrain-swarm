@@ -204,7 +204,7 @@ def parse():
     ap.add_argument("--use_deep_ttt", type=int, default=0)
     ap.add_argument("--use_sph_dyn", type=int, default=0)
     ap.add_argument("--ttt_max_score_s", type=float, default=620.0)
-    ap.add_argument("--wd_emb", type=float, default=0.02)
+    ap.add_argument("--wd_emb", type=float, default=0.006)
     ap.add_argument("--head_dropout", type=float, default=0.0)
     ap.add_argument("--emb_dropout", type=float, default=0.0)
     ap.add_argument("--neftune_eta", type=float, default=0.06)

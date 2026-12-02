@@ -5,7 +5,7 @@
   "track": "6h",
   "status": "staged_after_exp07_60m_confirm",
   "budget_seconds": 21600,
-  "submission_sha256": "71a5169b9a1b9b3cee34660430d0ad7907a0e8cd751b2e370605586809b55999",
+  "submission_sha256": "5fa61d630ca5e1a4f6a81e0180574bc10b74213745d543b49a1fe1490e65046b",
   "builds_on": "sr-65/exp07-qwen3-kvsconv-ve-softcap-60m",
   "also_integrates": [
     "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
