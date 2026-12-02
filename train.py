@@ -111,7 +111,7 @@ def parse():
     ap.add_argument("--stage2_end", type=float, default=0.55)
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.60)
-    ap.add_argument("--decay_shape", type=str, default="1-sqrt", choices=["1-sqrt", "linear", "cosine"])
+    ap.add_argument("--decay_shape", type=str, default="1-sqrt", choices=["1-sqrt", "air", "linear", "cosine"])
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -259,6 +259,21 @@ def _bcast_obj(obj, rank: int, use_ddp: bool):
     box = [obj if rank == 0 else None]
     dist.broadcast_object_list(box, src=0)
     return box[0]
+
+
+def _rank0_call_and_bcast(fn, rank: int, use_ddp: bool, label: str = "rank0_op"):
+    """Collective-safe rank-0 wrapper: always reaches broadcast with ("ok", val) or ("failed", msg)."""
+    res = ("ok", None)
+    if rank == 0:
+        try:
+            res = ("ok", fn())
+        except Exception as exc:
+            traceback.print_exc()
+            res = ("failed", f"{type(exc).__name__}: {exc}")
+    res = _bcast_obj(res, rank, use_ddp)
+    if res[0] != "ok":
+        raise RuntimeError(f"Rank-0 {label} failed: {res[1]}")
+    return res[1]
 
 
 def build_eval_doc_slices(toks: np.ndarray, cats_mmap: np.ndarray, offs: np.ndarray, doc_indices):
@@ -1799,7 +1814,7 @@ def main():
     if use_ddp:
         dist.barrier()
 
-    if rank == 0:
+    def _save_final_ckpt():
         t_tot = float(clock.total())
         cfg_out = {
             "model": model_cfg,
@@ -1838,9 +1853,10 @@ def main():
             f"toks={total_tokens:,} clock={t_tot:.1f}s wall={time.perf_counter() - t_wall0:.1f}s",
             flush=True,
         )
+        return True
 
-    if use_ddp:
-        dist.barrier()
+    _rank0_call_and_bcast(_save_final_ckpt, rank, use_ddp, label="save_final_ckpt")
+
     # Clean up temporary retok/pretag mmap dir on rank 0
     if rank == 0 and tmp_dir and os.path.isdir(tmp_dir) and tmp_dir.startswith("/tmp"):
         shutil.rmtree(tmp_dir, ignore_errors=True)
