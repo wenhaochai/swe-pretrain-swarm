@@ -82,14 +82,14 @@ def parse():
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
 
-    # `[B][15m-sub10]` clean resubmission (100% pure-static causal LM)
-    ap.add_argument("--sub10_mode", type=int, default=1)
-    ap.add_argument("--target_total_train_s", type=float, default=755.0)
+    # `[B][60m]` (default) vs `[B][15m-sub10]` switch
+    ap.add_argument("--sub10_mode", type=int, default=0)
+    ap.add_argument("--target_total_train_s", type=float, default=3380.0)
     ap.add_argument("--post_eval_reserve_s", type=float, default=25.0)
     ap.add_argument("--k_holdout", type=int, default=0)  # 0 = auto (24 on sub10, 64 on full)
     ap.add_argument("--mem_curve_eps", type=str, default="1,2,3")
 
-    # Architecture (default: 16L x 1024D ~303M pure-static Hybrid GAU+SwiGLU for [B][15m-sub10])
+    # Architecture (default: 20L x 1024D ~360.7M pure-static Hybrid GAU+SwiGLU for [B][60m])
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
@@ -97,10 +97,10 @@ def parse():
     ap.add_argument(
         "--window_schedule",
         type=str,
-        default="1024,2048,4096,-1,1024,2048,4096,-1,1024,2048,4096,-1,1024,2048,4096,-1",
+        default="1024,2048,4096,-1,1024,2048,4096,-1,1024,2048,4096,-1,1024,2048,4096,-1,2048,4096,8192,-1",
     )
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    ap.add_argument("--layers", type=int, default=16)
+    ap.add_argument("--layers", type=int, default=20)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=2048)
     ap.add_argument("--heads", type=int, default=16)
@@ -162,10 +162,10 @@ def parse():
     ap.add_argument("--extra_subsets", type=str, default="b4:3,b1:3,a:1,b3:2")
     ap.add_argument("--extra_res_mode", type=str, default="res1_only")  # res1_only | curated | all
     ap.add_argument("--extra_res0_keep", type=float, default=0.16)
-    ap.add_argument("--extra_frac_start", type=float, default=0.80)
+    ap.add_argument("--extra_frac_start", type=float, default=0.50)
     ap.add_argument("--extra_frac_end", type=float, default=0.0)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.62)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.80)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.55)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.72)
 
     # Sharded FP32 Validation-Gated Partial Frobenius Sphere-SWA + Post-SWA Zero-FLOP lm_head Temp Folding
     ap.add_argument("--swa_start", type=float, default=0.72)
