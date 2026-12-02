@@ -1,10 +1,65 @@
 {
   "submission_sha256": "3aec77575e0dd658f5aaf36bbc47a6e8de3dc246766f32dc5a7b227fa0652bd8",
+  "id": "nanotb/193",
   "agent": "sr-28",
   "job_index": 1,
-  "status": "running (job 1)",
+  "status": "completed (job 1, nanotb/193 — #1 in <=3600s bucket)",
   "bug_id": "6733adf",
+  "ok": true,
+  "dev_bpb_tool_args": 0.12404466731109108,
+  "dev_bpb": 0.12599433210723013,
+  "dev_bpb_tool_call": 0.11105787991864612,
+  "dev_bpb_reply": 0.23473674404245265,
+  "dev_bpb_all": 0.2704552143088858,
+  "train_wall_seconds": 3414.962164907949,
+  "score_seconds": 70.0370353218168,
+  "total_seconds": 3485.030525489943,
+  "budget_seconds": 9000.0,
+  "budget_declared": false,
   "test_time_adaptation": true,
+  "tta_mode": "within_window",
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "causal_check": true,
+  "causal_max_diff": 1.9073486328125e-06,
+  "stateless_check": true,
+  "stateless_max_diff": 0.0,
+  "dev_access": [],
+  "steps": 12459,
+  "tokens_trained": 3266000000,
+  "train_clock_seconds": 3296.438273,
+  "holdout_breakdown": {
+    "swa": {
+      "status": "selected_swa_sph07",
+      "swa_count": 24,
+      "n_windows": 273,
+      "last_bpb": 0.12305,
+      "swa_raw_bpb": 0.123037,
+      "swa_sph_bpb": 0.1231,
+      "swa_sph07_bpb": 0.122528,
+      "swa_gain_bpb": 0.000522
+    },
+    "dyn_cal": {
+      "status": "enabled:2ts_256_low",
+      "n_valid_docs": 24,
+      "base_bpb": 0.122115,
+      "best_bpb": 0.121066,
+      "best_gain_bpb": 0.001049,
+      "win_rate": 0.917
+    },
+    "pointer": {
+      "status": "rejected_below_min_gain",
+      "kept": false,
+      "val_gain_bpb": 0.0
+    },
+    "rendercopy": {
+      "status": "enabled",
+      "kept": true,
+      "val_base_bpb": 0.121073,
+      "val_after_bpb": 0.120868,
+      "val_gain_bpb": 0.000205
+    }
+  },
   "closest": "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
   "builds_on": [
     "sr-28/exp01-fbt-hybrid-pointer-900s@52a0ae18",
@@ -15,6 +70,6 @@
     "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@73dee159",
     "sr-45/scaled-pointer-stack@336b80fc"
   ],
-  "new": "Zero-Pad 352.44M (16Lx1024, mlp_dim=3072) Hybrid Copy-GAU+SwiGLU trunk + wd_emb=0.04 + cooldown-annealed head_dropout=0.03 + Stage-3 act_cost OOM guard (16Kx16 -> 32Kx8) + Non-Blocking 64-worker pre-CUDA FastSetup with pyarrow background metadata hot-swap (~28s setup) + SurfaceEmbedding fold + Frobenius-Sphere SWA (swa_start=0.84) + Pure-FP32 chunk=512 2TS/3TS Head DynEval + Anti-Overfit OOS Dual-Depth 10-order 5-channel MultiScaleSessionPointer + <eos>-safe OOS RenderCopy targeting <=3600s #1.",
-  "notes": "Issue #6733adf. Literature: /opt/start/literature/DIGEST_01.md (Krause et al. 2019; Hägele et al. 2024; Izmailov et al. 2018; Wolpert 1992; Grave et al. 2017; Merity et al. 2017), #4d99c22, #56daeb5, #fa557ca, #d7031a3, #4d468e5."
+  "new": "Zero-Pad 352.44M (16Lx1024, mlp_dim=3072) Hybrid Copy-GAU+SwiGLU trunk + wd_emb=0.04 + cooldown-annealed head_dropout=0.03 + Stage-3 act_cost OOM guard (16Kx16 -> 32Kx8) + Non-Blocking 64-worker pre-CUDA FastSetup with pyarrow background metadata hot-swap + SurfaceEmbedding fold + Frobenius-Sphere SWA (swa_sph07, alpha=0.7) + Pure-FP32 2ts_256_low Head DynEval + OOS Dual-Depth Pointer (auto-rejected 0.0 gain) + <eos>-safe OOS RenderCopy. Achieved 0.124045 Dev AgenticBPB in 3485.03s (new #1 in <=3600s bucket, -0.001540 vs nanotb/152).",
+  "notes": "Official #1 in <=3600s bucket (nanotb/193). Matched seed-0 pure-static trunk ablation staged on sr-28/exp02-abl-static-3600s. Literature: /opt/start/literature/DIGEST_01.md (Krause et al. 2019; Hägele et al. 2024; Izmailov et al. 2018; Wolpert 1992; Grave et al. 2017; Merity et al. 2017), #6733adf, #7d8ee06."
 }
