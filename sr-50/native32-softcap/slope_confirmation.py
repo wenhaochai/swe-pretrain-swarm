@@ -11,7 +11,9 @@ from extra_replication import M,T,rows,Tokenizer,score,decode_offsets
 
 
 def main(out):
-    extended=sys.argv[3:]==['--extend-budget']; n=64; seed=4; updates=579 if extended else 512; torch.set_num_threads(1); torch.manual_seed(seed)
+    replicate='--budget-replication' in sys.argv[3:]; extended='--extend-budget' in sys.argv[3:]; n=64; seed=5 if replicate else 4; updates=579 if extended else 512; torch.set_num_threads(1); torch.manual_seed(seed)
+    if replicate: assert set(sys.argv[3:]) <= {'--budget-replication','--extend-budget'}
+    excluded_count=12288 if replicate else 8192
     ds=Path('/data/train'); src=T.load_tokens(ds); bounds=np.load(ds/'offsets.npy')
     model=M.Qwen3(dict(M.CONFIG,hidden=32,inter=64,layers=2,heads=4,kv_heads=4,head_dim=8)); model.init_weights(seed)
     cap_fit='--cap-fit' in sys.argv[3:]; assert cap_fit==hasattr(M,'softcap_unit') and T.M is M
@@ -24,8 +26,8 @@ def main(out):
             for block in model.layers: block.q_norm.fill_(2**.5)
         changed=[k for k,v in model.state_dict().items() if not torch.equal(v,initial[k])]; assert changed==[f'layers.{i}.q_norm' for i in range(len(model.layers))]; del initial
     tok=Tokenizer.from_file('/data/tokenizer/tokenizer.json'); scorer=M._M(model,tok,torch.device('cpu'),n)
-    data=enumerate(rows(ds/'sessions.jsonl.gz')); excluded={r.get('repo_key') for _,r in islice(data,8192)}
-    panel={}; fit=[]; rng=np.random.default_rng(904); fit_rng=np.random.default_rng(905)
+    data=enumerate(rows(ds/'sessions.jsonl.gz')); excluded={r.get('repo_key') for _,r in islice(data,excluded_count)}
+    panel={}; fit=[]; rng=np.random.default_rng(1004 if replicate else 904); fit_rng=np.random.default_rng(1005 if replicate else 905)
     for i,r in data:
         key=r.get('repo_key')
         if not key or key in panel: continue
@@ -100,11 +102,13 @@ def main(out):
         bits=by_history[n]; report={k:report[k] for k in ('seed','context','updates','panel_digest','fit_digest')}; report.update(arm=arm,whole_digest=sha.hexdigest(),bits=bits,bytes=lengths,tokens=tokens,pooled=sum(bits)/sum(lengths))
         if history:
             ref=json.loads((Path(__file__).parent/'whole_plain.json').read_text()); assert report==ref; report.update(history_bits=by_history)
-    if extended:
+    if replicate:
+        report={k:report[k] for k in ('seed','context','updates','targets_per_repo','panel_digest','fit_digest')}; report.update(prefix_digest=digest(fit[:512]),excluded_prefix=excluded_count,raw={s:v['raw'] for s,v in checkpoints.items()})
+    elif extended:
         ref=json.loads((Path(__file__).parent/'slope_confirmation.json').read_text()); prefix=digest(fit[:512]); assert prefix==ref['fit_digest'] and report['panel_digest']==ref['panel_digest'] and checkpoints[0]==ref['checkpoints']['0']
         baseline=ref['checkpoints']['512']['raw']; raw={s:v['raw'] for s,v in checkpoints.items()}; d=np.subtract(raw[updates],baseline); interval=np.quantile(np.random.default_rng(914).choice(d,(10000,len(d))).mean(1),[.025,.975]); report={k:report[k] for k in ('seed','context','updates','targets_per_repo','panel_digest','fit_digest')}; report.update(prefix_digest=prefix,baseline=baseline,raw=raw,delta=float(d.mean()),wins=int((d<0).sum()),interval=interval.tolist(),gate=bool(interval[1]<0))
     with out.open('x') as fp: json.dump(report,fp,indent=2); fp.write('\n')
-    print('endpoint',report['pooled'] if whole else (report['delta'],report['wins'],report['interval'],report['gate']),flush=True)
+    print('endpoint',np.mean(report['raw'][updates]) if replicate else report['pooled'] if whole else (report['delta'],report['wins'],report['interval'],report['gate']),flush=True)
 
 
 if __name__=='__main__': main(Path(sys.argv[2]))
