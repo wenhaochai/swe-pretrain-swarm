@@ -79,10 +79,16 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.10)
     ap.add_argument("--stage2_end", type=float, default=0.60)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.50)
-    ap.add_argument("--min_lr_frac", type=float, default=0.015)
+    ap.add_argument("--wsd_decay", type=float, default=0.55)
+    ap.add_argument("--min_lr_frac", type=float, default=0.002)
+    ap.add_argument("--lr_shape", type=str, default="1m_sqrt")  # Hägele et al. 1-sqrt D2Z (validated -0.0155 in nanotb/256)
+    ap.add_argument("--cd_b2_max", type=float, default=0.992)  # Cooldown AdamH beta2 ramp (validated -0.0063 in nanotb/256)
+    ap.add_argument("--cd_b2_start", type=float, default=0.75)
     ap.add_argument("--swa_start", type=float, default=0.68)
     ap.add_argument("--swa_every", type=int, default=12)
+    ap.add_argument("--pema_enable", type=int, default=1)  # ZeRO-1 shard-local EDM2 Power-EMA (validated -0.035 vs SWA in nanotb/248)
+    ap.add_argument("--pema_start", type=float, default=0.15)
+    ap.add_argument("--pema_every", type=int, default=12)
     ap.add_argument("--stratify_shards", type=int, default=8)
     ap.add_argument("--one_win_per_sess", type=int, default=0)
     ap.add_argument("--ctx_warmup", type=int, default=8192)
@@ -125,9 +131,10 @@ def parse():
     ap.add_argument("--use_in_surface", type=int, default=1)  # Compile-away 4-channel subword input surface (credit @sr-26)
     ap.add_argument("--use_surf_head", type=int, default=1)  # Compile-away 4-channel subword output head surface (credit @sr-26)
     ap.add_argument("--head_row_eq", type=float, default=0.15)  # RowEq-AdamH radial restoring force on private slice :D//2
-    ap.add_argument("--emb_drop", type=float, default=0.05)  # Light embedding dropout annealed to 0 over [0.65, 0.92]
-    ap.add_argument("--head_drop", type=float, default=0.05)  # Light pre-lm_head dropout annealed to 0 over [0.65, 0.92]
-    ap.add_argument("--drop_anneal_start", type=float, default=0.65)  # Linearly anneal emb/head dropout to 0.0 by t=0.92
+    ap.add_argument("--emb_drop", type=float, default=0.03)  # Light embedding dropout annealed to 0 over [0.45, 0.67] (< swa_start=0.68)
+    ap.add_argument("--head_drop", type=float, default=0.03)  # Light pre-lm_head dropout annealed to 0 over [0.45, 0.67] (< swa_start=0.68)
+    ap.add_argument("--drop_anneal_start", type=float, default=0.45)  # Start linear dropout anneal -> 0.0 before SWA begins
+    ap.add_argument("--drop_anneal_end", type=float, default=0.67)  # Exact 0.0 dropout before swa_start=0.68 (noiseless SWA manifold)
     ap.add_argument("--emb_wd", type=float, default=0.0)  # 0.0 on Hyperball sphere trunks (avoids tok_emb-only e-folding collapse; credit @sr-34 #3393412)
     ap.add_argument("--logit_zloss", type=float, default=2e-4)  # Mild logit z-loss preventing late logit norm explosion
     ap.add_argument("--neftune_rel", type=float, default=0.0)
@@ -136,14 +143,14 @@ def parse():
     ap.add_argument("--extra_a_subsets", type=str, default="a")
     ap.add_argument("--extra_a_r0_only", type=int, default=1)  # Filter extra/a to repo_key NOT in train_res1_repos!
     ap.add_argument("--extra_b_subsets", type=str, default="b3,b4,b1")
-    ap.add_argument("--extra_c_subsets", type=str, default="c8,c12,c11,c10")
+    ap.add_argument("--extra_c_subsets", type=str, default="c8,c12,c11,c5,c4")
     ap.add_argument("--extra_oh_norm", type=int, default=1)
-    ap.add_argument("--extra_prob_main", type=float, default=0.45)
+    ap.add_argument("--extra_prob_main", type=float, default=0.35)
     ap.add_argument("--extra_prob_end", type=float, default=0.00)
     ap.add_argument("--extra_a_share", type=float, default=0.25)
     ap.add_argument("--extra_c_share", type=float, default=0.30)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.55)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.50)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.75)
     ap.add_argument("--extra_shard_tokens", type=int, default=12000000)
     ap.add_argument("--extra_max_tokens_a", type=int, default=300000000)
     ap.add_argument("--extra_max_tokens_b", type=int, default=450000000)
@@ -712,13 +719,14 @@ def train_member(
         log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
         sink_local = (~doc_keep) | (ids == eot_id) if eot_id >= 0 else (~doc_keep)
 
-        drop_st = float(getattr(args, "drop_anneal_start", 0.65))
+        drop_st = float(getattr(args, "drop_anneal_start", 0.45))
+        drop_en = float(getattr(args, "drop_anneal_end", 0.67))
         if t_frac_cur <= drop_st:
             drop_scale = 1.0
-        elif t_frac_cur >= 0.92:
+        elif t_frac_cur >= drop_en:
             drop_scale = 0.0
         else:
-            drop_scale = 1.0 - (t_frac_cur - drop_st) / max(1e-6, 0.92 - drop_st)
+            drop_scale = 1.0 - (t_frac_cur - drop_st) / max(1e-6, drop_en - drop_st)
         model.c["emb_drop"] = float(getattr(args, "emb_drop", 0.0)) * drop_scale
 
         if use_direct_leaf:
@@ -785,12 +793,22 @@ def train_member(
             for p in opt.muon_params:
                 p.grad = None
 
-    def _bcast_elapsed(val: float) -> float:
-        if not use_ddp:
-            return val
-        t_el = torch.tensor([val], dtype=torch.float64, device=device)
-        dist.broadcast(t_el, src=0)
-        return float(t_el.item())
+    def _bcast_clock(raw_elapsed: float, cur_opt_steps: int):
+        # Compute ALL loop-control & schedule-branching scalars solely on Rank 0 and broadcast
+        # in one 3-float collective so ranks can NEVER diverge at stage2_end/swa_start/eval_gap/exit.
+        if rank == 0:
+            stop = (raw_elapsed >= member_budget_s) or (args.max_steps > 0 and cur_opt_steps >= int(args.max_steps))
+            tf = min(1.0, max(0.0, raw_elapsed / max(1.0, member_budget_s)))
+            if args.max_steps > 0:
+                tf = max(tf, cur_opt_steps / float(max(1, int(args.max_steps))))
+            vals = [float(raw_elapsed), float(tf), 1.0 if stop else 0.0]
+        else:
+            vals = [0.0, 0.0, 0.0]
+        if use_ddp:
+            t_clk = torch.tensor(vals, dtype=torch.float64, device=device)
+            dist.broadcast(t_clk, src=0)
+            return float(t_clk[0].item()), float(t_clk[1].item()), (float(t_clk[2].item()) > 0.5)
+        return vals[0], vals[1], (vals[2] > 0.5)
 
     eval_fracs = [] if (args.smoke or not args.eval_gap or not eval_unseen_docs) else [0.25, 0.50, 0.75]
     gap_logs = []
@@ -821,14 +839,9 @@ def train_member(
 
     try:
         while True:
-            train_elapsed = _bcast_elapsed(time.perf_counter() - t_start)
-            if train_elapsed >= member_budget_s:
+            train_elapsed, t_frac, should_stop = _bcast_clock(time.perf_counter() - t_start, opt_steps)
+            if should_stop:
                 break
-            if args.max_steps > 0 and opt_steps >= int(args.max_steps):
-                break
-            t_frac = min(1.0, max(0.0, train_elapsed / max(1.0, member_budget_s)))
-            if args.max_steps > 0:
-                t_frac = max(t_frac, opt_steps / float(max(1, int(args.max_steps))))
 
             if extra_mixer is not None:
                 T_cur = T3 if in_stage3 else T12
@@ -960,9 +973,14 @@ def train_member(
                 batch_mult=b_mult,
                 stage_steps=max(1, accum2_steps),
                 crit_batch_exp=0.35,
+                lr_shape=str(args.lr_shape),
             )
             lr_ratio = lr_cur / max(1e-12, peak_lr)
             adam_lr_cur = peak_adam_lr * lr_ratio
+            b2_override = 0.0
+            if float(args.cd_b2_max) > float(opt.b2) and t_frac >= float(args.cd_b2_start):
+                b2_prog = min(1.0, (t_frac - float(args.cd_b2_start)) / max(1e-6, 1.0 - float(args.cd_b2_start)))
+                b2_override = float(opt.b2) + (float(args.cd_b2_max) - float(opt.b2)) * b2_prog
 
             do_sam = (int(args.sam_every) > 0) and (t_frac >= 0.25) and ((opt_steps + 1) % int(args.sam_every) == 0)
 
@@ -1013,7 +1031,10 @@ def train_member(
                 tokens_seen += toks_per_micro_rank * world
 
             _copy_non_direct_grads()
-            opt.step(lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works, mom_cd_frac=mom_cd_cur, batch_mult=b_mult)
+            opt.step(
+                lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
+                mom_cd_frac=mom_cd_cur, batch_mult=b_mult, b2_override=b2_override,
+            )
             if mtp_active:
                 if use_ddp:
                     for p in mtp_params:
@@ -1038,6 +1059,8 @@ def train_member(
 
             if t_frac >= float(args.swa_start) and (opt_steps % max(1, int(args.swa_every)) == 0):
                 opt.update_swa()
+            if int(args.pema_enable) and t_frac >= float(args.pema_start) and (opt_steps % max(1, int(args.pema_every)) == 0):
+                opt.update_pema(t_frac, gammas=(1.94, 6.94))
 
             if eval_fracs and t_frac >= eval_fracs[0]:
                 ef = eval_fracs.pop(0)
@@ -1083,7 +1106,15 @@ def train_member(
         ("swa_sphere_b30", True, 0.30),
         ("swa_sphere_b50", True, 0.50),
     )
+    pema_specs = (
+        ("pema_w", 1.94, False),
+        ("pema_w_sph", 1.94, True),
+        ("pema_t", 6.94, False),
+        ("pema_t_sph", 6.94, True),
+    )
+    evaluated_any = False
     if opt.swa_n > 0:
+        evaluated_any = True
         for cname, sph, bf in swa_specs:
             opt.sync_swa_to_model(sphere_project=sph, blend_final=bf)
             cu = eval_premasked_docs_ddp(model, [1.0], eval_unseen_docs, ctok, T3, device, rank, world, use_ddp) if eval_unseen_docs else pre_u
@@ -1091,13 +1122,32 @@ def train_member(
             if (not eval_unseen_docs and cname == "swa_sphere") or (eval_unseen_docs and cu["bpb"] < best_u["bpb"]):
                 best_name = cname
                 best_u = cu
-        if best_name != "final":
-            sph_b, bf_b = next((sph, bf) for cname, sph, bf in swa_specs if cname == best_name)
+    if opt.pema_states:
+        evaluated_any = True
+        for cname, g_val, sph in pema_specs:
+            if opt.sync_pema_to_model(g_val, sphere_project=sph):
+                cu = eval_premasked_docs_ddp(model, [1.0], eval_unseen_docs, ctok, T3, device, rank, world, use_ddp) if eval_unseen_docs else pre_u
+                swa_cands[cname] = round(float(cu["bpb"]), 5)
+                if eval_unseen_docs and cu["bpb"] < best_u["bpb"]:
+                    best_name = cname
+                    best_u = cu
+    if evaluated_any:
+        if use_ddp:
+            bn_box = [best_name if rank == 0 else None]
+            dist.broadcast_object_list(bn_box, src=0)
+            best_name = bn_box[0]
+        swa_map = {c: (s, b) for c, s, b in swa_specs}
+        pema_map = {c: (g, s) for c, g, s in pema_specs}
+        if best_name in swa_map:
+            sph_b, bf_b = swa_map[best_name]
             opt.sync_swa_to_model(sphere_project=sph_b, blend_final=bf_b)
-            if eval_seen_docs:
-                best_s = eval_premasked_docs_ddp(model, [1.0], eval_seen_docs, ctok, T3, device, rank, world, use_ddp)
+        elif best_name in pema_map:
+            g_b, sph_b = pema_map[best_name]
+            opt.sync_pema_to_model(g_b, sphere_project=sph_b)
         else:
-            opt.sync_fp32_to_model()
+            opt.restore_final_to_model()
+        if best_name != "final" and eval_seen_docs:
+            best_s = eval_premasked_docs_ddp(model, [1.0], eval_seen_docs, ctok, T3, device, rank, world, use_ddp)
 
     # Compile away Bilateral DualSurface (InSurface + SurfHead) bit-exactly into embed.weight & lm_head.weight (0.000s eval cost)
     if model.surface_rows is not None or model.head_surface_rows is not None:
@@ -1115,7 +1165,14 @@ def train_member(
     cal_bpb = float(best_u["bpb"])
     if int(args.eval_temp_cal) and eval_unseen_docs:
         tau_best, bpb_tau, bpb_t1 = eval_temp_grid_ddp(model, eval_unseen_docs, ctok, T3, device, rank, world, use_ddp)
-        if abs(tau_best - 1.0) > 1e-6 and (bpb_tau < bpb_t1 - 1e-5):
+        cal_box = [
+            (bool(abs(tau_best - 1.0) > 1e-6 and (bpb_tau < bpb_t1 - 1e-5)), float(tau_best), float(bpb_tau))
+            if rank == 0 else None
+        ]
+        if use_ddp:
+            dist.broadcast_object_list(cal_box, src=0)
+        do_fold, tau_best, bpb_tau = cal_box[0]
+        if do_fold:
             with torch.no_grad():
                 model.lm_head.weight.copy_((model.lm_head.weight.float() * (1.0 / tau_best)).to(model.lm_head.weight.dtype))
                 model.mark_weights_dirty()
@@ -1255,7 +1312,7 @@ def main():
                             "shard_tokens": sh_toks,
                             "max_tokens": (400_000 if smoke else int(args.extra_max_tokens_a)),
                             "max_per_repo": int(args.extra_max_per_repo), "enc_threads": 2,
-                            "oh_norm": False, "parallel_streams": 1,
+                            "oh_norm": bool(int(args.extra_oh_norm)), "parallel_streams": 1,
                             "exclude_train_res1": bool(int(getattr(args, "extra_a_r0_only", 1))),
                         })
                     if b_subs:
@@ -1455,6 +1512,10 @@ def main():
     rem_budget = max(30.0, float(args.train_budget_s) - prep_elapsed - post_reserve_s)
     member_specs = _parse_member_specs(args, k_mem)
     per_mem_budget = rem_budget / float(k_mem)
+    if use_ddp:
+        t_bud = torch.tensor([per_mem_budget], dtype=torch.float64, device=device)
+        dist.broadcast(t_bud, src=0)
+        per_mem_budget = float(t_bud.item())
 
     member_results = []
     try:

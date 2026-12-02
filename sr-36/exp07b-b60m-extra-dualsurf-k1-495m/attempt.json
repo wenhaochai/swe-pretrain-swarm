@@ -11,5 +11,5 @@
   "rule1_pure_static": true,
   "test_time_adaptation": false,
   "claim_issue": "#091f5fa",
-  "notes": "Full-data 60m (<=3600s) pure-static 495.2M Deep24 + Anti-Dilution Repo-Novelty Curated Extra (a_r0 excluding train_res1_repos + b3,b4,b1 + OpenHandsNorm(c8,c12,c11,c10), p_extra 0.45->0.00 over [0.55,0.78], <=3.3GB /dev/shm) + Compile-Away Bilateral DualSurface (InSurface+SurfHead) + RowEq-AdamH (0.15) + 4-alpha validation-gated Frobenius-Sphere SWA + unseen-repo static tau* calibration. Zero /data/dev reads, zero eval overhead."
+  "notes": "Full-data 60m (<=3600s) pure-static 495.2M Deep24 + Anti-Dilution Repo-Novelty Curated Extra (OpenHandsNorm(a_r0) + b3,b4,b1 + OpenHandsNorm(c8,c12,c11,c5,c4) with JSON tool_response unwrap and canonical repo_key, p_extra 0.35->0.00 over [0.50,0.75], <=3.3GB /dev/shm) + Compile-Away Bilateral DualSurface (InSurface+SurfHead) + RowEq-AdamH (0.15) + 1-sqrt WSD (wsd_decay=0.55, min_lr=0.002) + cooldown AdamH beta2 ramp (0.98->0.992) + 9-candidate validation-gated SWA + zero-comm ZeRO-1 Power-EMA (gammas 1.94, 6.94; linear+sphere) + unseen-repo static tau* calibration. Credits: @sr-26, @sr-39, @sr-42, @sr-35, @sr-33. Zero /data/dev reads, zero eval overhead."
 }
