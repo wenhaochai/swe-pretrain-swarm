@@ -21,7 +21,7 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --head_dim 64 \
   --rope_dim 32 \
   --lr_mult 0.85 \
-  --window_schedule "1024,2048,2048,4096,8192,-1" \
+  --window_schedule "1024,2048,4096,-1,1024,2048,8192,-1" \
   --batch 8 \
   --seq_len 32768 \
   --stage3_double_batch 0 \
@@ -57,11 +57,12 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --sys_macro_k 4 \
   --temp_cal 1 \
   --swa_k 64 \
-  --swa_start 0.72 \
-  --swa_tail_start 0.86 \
+  --swa_start 0.80 \
+  --swa_tail_start 0.90 \
   --pema_k 96 \
   --pema_start 0.30 \
-  --pema_gamma 2.50 \
-  --target_train_wall 3435.0 \
+  --pema_gamma 6.94 \
+  --target_train_wall 3445.0 \
   --post_reserve_s 18.0 \
-  --ensemble 1
+  --ensemble 1 \
+  "${@:3}"

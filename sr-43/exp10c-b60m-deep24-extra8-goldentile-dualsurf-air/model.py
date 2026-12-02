@@ -941,7 +941,7 @@ class MHGAULayer(nn.Module):
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -958,7 +958,8 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self.reset_parameters()
+        if init_weights:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1578,22 +1579,27 @@ def load(out_dir: str, device=None) -> _M:
         resolved_tok = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
         tok = Tokenizer.from_file(resolved_tok)
 
+    def _fast_load_mhgau(mcfg, wf_path):
+        sd = torch.load(wf_path, map_location=device)
+        with torch.device("meta"):
+            m = MHGAU(mcfg, init_weights=False)
+        m.load_state_dict(sd, assign=True)
+        m._const_one = torch.ones(1, dtype=torch.float32, device=device)
+        m._const_zero = torch.zeros(1, dtype=torch.float32, device=device)
+        m.eval()
+        return m
+
     ens_cfg = cfg.get("ensemble")
     if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
         models = []
         for idx, mem in enumerate(ens_cfg["members"]):
-            m_i = MHGAU(mem["model"]).to(device)
             wf = mem.get("weights_file", f"model_{idx}.pt")
-            m_i.load_state_dict(torch.load(os.path.join(out_dir, wf), map_location=device))
-            m_i.eval()
-            models.append(m_i)
+            models.append(_fast_load_mhgau(mem["model"], os.path.join(out_dir, wf)))
         ens_weights = ens_cfg.get("weights", [1.0 / len(models)] * len(models))
         ens_temps = ens_cfg.get("temps", [1.0] * len(models))
         context = max(int(m.c["seq_len"]) for m in models)
     else:
-        model = MHGAU(cfg["model"]).to(device)
-        model.load_state_dict(torch.load(os.path.join(out_dir, "model.pt"), map_location=device))
-        model.eval()
+        model = _fast_load_mhgau(cfg["model"], os.path.join(out_dir, "model.pt"))
         models = [model]
         ens_weights = [1.0]
         ens_temps = [1.0]
