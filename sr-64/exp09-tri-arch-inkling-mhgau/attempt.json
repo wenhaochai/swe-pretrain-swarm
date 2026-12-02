@@ -1,0 +1,49 @@
+{
+  "submission_sha256": "61b813f1ab731c7a45909bb05b6f7b18a32030be7ba2c30349f6efcc224998ab",
+  "submission_sha256_60m": "d90fb7a8730a94e6265d6e82483d7841596ee3031ce32c92ce1b1948c0260706",
+  "status": "staged_pending_job6",
+  "budget_seconds": 21600.0,
+  "test_time_adaptation": false,
+  "ensemble_mode": "auto (tri_k3 @ 6h / single_inkling_unloop @ 60m)",
+  "total_params_B": 1.0922,
+  "members": [
+    {
+      "tag": "m0_mhgau24L",
+      "arch": "mhgau",
+      "params_M": 276.96,
+      "shape": "24L x 768D x 2048M, 12Q/12KV, RoPE th=5e5",
+      "frac": 0.31,
+      "extra_family": "bash_plus_native"
+    },
+    {
+      "tag": "m1_inkling18L_p1",
+      "arch": "inkling2",
+      "params_M": 444.14,
+      "shape": "18L x 1280D x 3584M, 20Q/5KV, block=3 (NB=6), p=1, SublayerScale(2.0,0.5) + Canon-QD, Smear-free",
+      "frac": 0.35,
+      "extra_family": "editor_plus_native"
+    },
+    {
+      "tag": "m2_inkling24L_p1",
+      "arch": "inkling2",
+      "params_M": 371.10,
+      "shape": "24L x 1024D x 2816M, 16Q/4KV, block=3 (NB=8), p=1, SublayerScale(2.0,0.5) + Canon-QD, Smear-free",
+      "frac": 0.34,
+      "extra_family": "all"
+    }
+  ],
+  "ablations_repo_disjoint_train": {
+    "sublayer_scale_2_0.5": {"wins": "2/2", "seed1_delta_bpb": -0.00278, "seed2_delta_bpb": -0.00890, "mean_delta_bpb": -0.00584},
+    "canon_qd_over_subscale": {"wins": "2/2", "seed1_delta_bpb": -0.00778, "seed2_delta_bpb": -0.00183, "mean_delta_bpb": -0.00480}
+  },
+  "audits": {
+    "bitwise_fwd_bwd_equiv_max_diff": 0.0,
+    "ddp_2rank_60m_causal_max_diff": 0.0,
+    "ddp_2rank_60m_stateless_max_diff": 0.0,
+    "ddp_2rank_6h_tri_k3_causal_max_diff": 0.0,
+    "ddp_2rank_6h_tri_k3_stateless_max_diff": 0.0,
+    "banned_substring_hits": 0,
+    "dev_access_hits": 0
+  },
+  "notes": "Pure-1-pass cross-family K=3 ensemble (1.092B phys) uniting 24L MHGAU + Wide 18Lx1280D Inkling + Deep 24Lx1024D Inkling with SublayerScale(2.0,0.5), unit-gain <eos>-isolated Canon-QD (q_sconv, mlp_gate_sconv, mlp_up_sconv via zero-spill static_sconv), QuietAdamMessageGate, selective split_block 80GB OOM guard, 6-module SM90 kernel stack, DualSurface + SystemBodyMacro + Auto-Extra + post-extra Sphere-PEMA/SWA + OOS hybrid Linear/PoE calibration. Staged ready to queue once job 6 completes."
+}
