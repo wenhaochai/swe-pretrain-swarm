@@ -47,9 +47,73 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
-import fit_pointer as FP
 import model as M
 import optim_zero1 as OZ
+
+
+@torch.no_grad()
+def eval_trunk_bpb(model, ctok, toks, cats, offs, val_docs, rank: int, world: int) -> tuple[float, int]:
+    """Exact distributed unseen-repo `tool_args` BPB (`cats in {6, 7}`) in ~0.35s on 8xH100."""
+    device = model.embed.weight.device
+    T = int(model.c["seq_len"])
+    S = max(1, T // 2)
+    rope = M.rope_tables(T, int(model.c.get("rope_dim", model.c["head_dim"] // 2)), model.c["rope_theta"], device)
+    eot_id = ctok.token_to_id("<|eot_id|>")
+    eos_id = int(ctok.eos_id)
+    pb_lens = ctok.pb_lens
+    W = model.lm_head.weight
+
+    my_docs = list(val_docs)[rank::world]
+    tot_nll = 0.0
+    tot_bytes = 0
+    for doc in my_docs:
+        slo, shi = int(offs[doc, 0]), int(offs[doc, 1])
+        has_eos = (shi > slo) and (int(toks[shi - 1]) == eos_id)
+        shi_ne = shi - int(has_eos)
+        n = shi_ne - slo
+        if n < 2:
+            continue
+        lo, prev_hi = 0, 0
+        while True:
+            hi = min(n, lo + T)
+            ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
+            cats_np = np.asarray(cats[slo + lo : slo + hi], dtype=np.uint8)
+            score_from = max(1, prev_hi - lo)
+            arg_mask = (cats_np[score_from:] == 6) | (cats_np[score_from:] == 7)
+            if np.any(arg_mask):
+                q_pos_np = np.flatnonzero(arg_mask) + (score_from - 1)
+                ids = torch.from_numpy(ids_np).to(device)
+                cu, _, pos, dk = M.doc_boundaries_and_pos(ids[None], eos_id)
+                sl = (~dk) | (ids == eot_id) if (eot_id is not None and eot_id >= 0) else (~dk)
+                h = model.hidden(
+                    ids, rope[0][pos], rope[1][pos], dk, cu, len(ids),
+                    log_pos=torch.log1p(pos.float() * (1.0 / 16.0)),
+                    sink_local=sl,
+                )
+                q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                tgt = ids.index_select(0, q_ix + 1)
+                W_dt = W.to(h.dtype)
+                for c0 in range(0, len(q_ix), 512):
+                    qc = q_ix[c0 : c0 + 512]
+                    tc = tgt[c0 : c0 + 512]
+                    logits = (h.index_select(0, qc) @ W_dt.t()).float()
+                    lse = torch.logsumexp(logits, dim=-1)
+                    nll = lse - logits.gather(1, tc[:, None])[:, 0]
+                    tot_nll += float(nll.sum().item())
+                tot_bytes += int(pb_lens[ids_np[q_pos_np + 1]].sum())
+            if hi >= n:
+                break
+            prev_hi = hi
+            lo += S
+
+    stats = torch.tensor([tot_nll, float(tot_bytes)], dtype=torch.float64, device=device)
+    if world > 1 and dist.is_initialized():
+        dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+    all_nll = float(stats[0].item())
+    all_bytes = int(round(float(stats[1].item())))
+    if all_bytes <= 0:
+        return 99.0, 0
+    return (all_nll / math.log(2.0)) / float(all_bytes), all_bytes
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -3395,9 +3459,9 @@ def _run_main():
                 row_nu_raw = opt.sync_fp32_to_model(use_ema=False)
                 if args.ema_enable and getattr(opt, "_ema_steps", 0) > 0 and len(val_eval_docs) > 0:
                     t_ema0 = time.perf_counter()
-                    bpb_raw, val_b = FP.eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
+                    bpb_raw, val_b = eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
                     row_nu_ema = opt.sync_fp32_to_model(use_ema=True)
-                    bpb_ema, _ = FP.eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
+                    bpb_ema, _ = eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
                     use_ema_win = bool(val_b > 0 and bpb_ema < bpb_raw - 1e-5)
                     if use_ema_win:
                         row_nu_final = row_nu_ema
@@ -3427,13 +3491,6 @@ def _run_main():
                         seq_len=T_final, dyn_chunk=args.dyn_chunk,
                         device=device, rank=rank, world=world, use_ddp=use_ddp,
                         smoke_mode=smoke_mode,
-                    )
-                if args.ptr_enable:
-                    eff_ptr_steps = min(int(args.ptr_steps), 20) if (0 < args.max_steps <= 16 and device.type != "cuda") else int(args.ptr_steps)
-                    _, ptr_info = FP.fit(
-                        model, ctok, toks, cats_mmap, offs, tagger,
-                        rank, world, args.seed, ptr_fit_docs, val_eval_docs,
-                        args.out, n_steps=eff_ptr_steps, force_save=bool(args.ptr_force_save),
                     )
                 finalized_in_clock = True
 
@@ -3659,7 +3716,6 @@ def _run_main():
                     "conj_stats": conj_stats,
                     "selection": sel_stats,
                     "ema": ema_info,
-                    "pointer": ptr_info,
                     "dyn_calibration": dyn_info,
                     "probe_counts": [int(x) for x in probe_counts.tolist()],
                 },

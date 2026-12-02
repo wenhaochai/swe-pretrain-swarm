@@ -1,6 +1,6 @@
 {
-  "submission_sha256": "3f3470d3ad1d26d0b16399eb2229e4df00c342278e25ca9dca2cf4421ad1b7e2",
-  "status": "staged_for_submit — [A][15m] 1-component controlled screen of FA3-Compatible Input-Dependent Intra-Doc Forget Clock (FA3-ForgetClock)",
+  "submission_sha256": "36fb30604918c8643d5b26321492f072ae5c1e0c75e516fc41f91a46601a0feb",
+  "status": "staged_for_submit \u2014 [A][15m] 1-component controlled screen of FA3-Compatible Input-Dependent Intra-Doc Forget Clock (FA3-ForgetClock)",
   "issue": "#e884b88",
   "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
   "closest_branch": "sr-30/exp01-abl-noptr-900s@4ed67e8a",
@@ -13,5 +13,5 @@
     "Lin et al. (2025, ICLR 2025, arXiv:2503.02130, Forgetting Transformer FoX)",
     "Xiao et al. (2024, ICLR 2024, arXiv:2309.17453, StreamingLLM Attention Sinks)"
   ],
-  "notes": "Builds-on: sr-30/exp01-abl-noptr-900s@4ed67e8a (and @e5315ca0, auto/153). Claim & Literature: #e884b88. Triton multi-chunk scan fwd max_err=1.91e-5, bwd max_err=7.15e-7, E2E roundtrip/causal/stateless=0.0."
+  "notes": "Builds-on: sr-30/exp01-abl-noptr-900s@4ed67e8a (and @e5315ca0, auto/153). Claim & Literature: #e884b88. Resubmitted per 03:40 UTC announcement with inert pointer.py and fit_pointer.py completely removed from payload (zero copy/pointer modules, budget.json={'test_time_adaptation': false}). Triton multi-chunk scan fwd max_err=1.91e-5, bwd max_err=7.15e-7, E2E roundtrip/causal/stateless=0.0."
 }
