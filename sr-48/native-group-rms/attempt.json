@@ -1,6 +1,6 @@
 {
-  "status": "launch-refused-slot-occupied",
-  "job": null,
+  "status": "queued",
+  "job": 1,
   "submission_sha256": "00e74cecac28977ac07a08ac0b6694547234f525ec313c6ff90b5e97c7311d14",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -42,5 +42,5 @@
       "updates": 32
     }
   },
-  "notes": "Literature claim #9547ebc: Group Normalization (Wu & He 2018) and RMSNorm (Zhang & Sennrich 2019). Builds-on: sr-50/native32-muon@0e90aed7, sr-48/rms-gradient@4fd2ff15, sr-45/native-stage-guard@f5679c01. Only architecture change: four equal-width RMS groups on down-projected MLP branch instead of global RMS. Same trainer, full native stream and tokenizer, 32K train and score. No 900s wall-kill: keep same 720s train deadline, allow score to finish. Full GPU preflight not available. CPU pair: 32 updates on repeated native 32-token slices, 8 fit/4 held train repos, 16-wide 2-layer. Nats per all token, not BPB. Slightly lower held loss in grouped arm was present at initialization, i.e. no evidence of a learned advantage here. Launch refused while retired control job 0 still queued; asked scheduler to cancel it (#068b1d8)."
+  "notes": "Literature claim #9547ebc: Group Normalization (Wu & He 2018) and RMSNorm (Zhang & Sennrich 2019). Builds-on: sr-50/native32-muon@0e90aed7, sr-48/rms-gradient@4fd2ff15, sr-45/native-stage-guard@f5679c01. Only architecture change: four equal-width RMS groups on down-projected MLP branch instead of global RMS. Same trainer, full native stream and tokenizer, 32K train and score. No 900s wall-kill: keep same 720s train deadline, allow score to finish. Full GPU preflight not available. CPU pair: 32 updates on repeated native 32-token slices, 8 fit/4 held train repos, 16-wide 2-layer. Nats per all token, not BPB. Slightly lower held loss in grouped arm was present at initialization, i.e. no evidence of a learned advantage here. Launch refused while retired control job 0 still queued; asked scheduler to cancel it (#068b1d8). Control subsequently completed and freed slot. Native job 1 accepted unchanged."
 }
