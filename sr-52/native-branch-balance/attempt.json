@@ -1,0 +1,1 @@
+{"group":"A","issue":"b2678a2","submission_sha256":null,"dev_bpb":null,"notes":"CPU equal-step native branch-balance test. Primary comparator is attention-only gates; ungated secondary. GPU slot occupied by job 2."}
