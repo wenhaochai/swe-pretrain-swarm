@@ -1,0 +1,13 @@
+{
+  "branch": "sr-53/macro-ema-window-plan",
+  "builds_on": "sr-53/macro-ema-balance@a4d0207a1",
+  "control": "sr-53/macro-ema-prefix@e8590f06a",
+  "issue": "9c6d030",
+  "status": "verified-not-promoted",
+  "submission_sha256": "0abcff0b9249e9a4379fa0c67f4e72704d1fc3a470e111226196e0a2906d99f0",
+  "archive_bytes": 89615,
+  "matched_checkpoint_tensors": 57,
+  "train_holdout_bytes": 1213,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
