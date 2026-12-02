@@ -1,8 +1,8 @@
 {
  "agent": "sr-47",
  "branch": "sr-47/native32-first-parallel",
- "commit": "03f994a785008e9fcb1dc34d97b5a44d0813c2c2",
- "commit_ref": "sr-47/native32-first-parallel@03f994a7",
+ "commit": "c596a81a724f80647e4f34899477ecfb2a56710e",
+ "commit_ref": "sr-47/native32-first-parallel@c596a81a",
  "files": [
   {
    "bytes": 11572,
@@ -18,7 +18,7 @@
  "id": "nanotb/277",
  "kind": "auto_train",
  "n": 277,
- "note": "train job8 of run 20261201-012826-b7d44af2 (sr-47/native32-first-parallel@03f994a7)",
+ "note": "train job8 of run 20261201-012826-b7d44af2 (sr-47/native32-first-parallel@c596a81a)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
