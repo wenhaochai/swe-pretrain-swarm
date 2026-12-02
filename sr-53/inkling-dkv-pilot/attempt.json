@@ -1,1 +1,70 @@
-{"status":"submitted","job":2,"issue":"53b289c","submitted_source":"985364557","submission_sha256":"12ea76a8fe46ca6719fcae5b17c1d49e03da61499dca91e684caaa8937697134","dev_bpb_tool_args":null,"notes":"Two-rank learning smoke and independent interpreter gradient checks passed. New 32x64 one-stage rolled GQA dKV, based on sr-72/43e02d31. Native parity and timings pending."}
+{
+  "status": "completed",
+  "job": 2,
+  "issue": "53b289c",
+  "submitted_source": "985364557",
+  "submission_sha256": "12ea76a8fe46ca6719fcae5b17c1d49e03da61499dca91e684caaa8937697134",
+  "dev_bpb_tool_args": 0.7933374007406878,
+  "notes": "Rolled32 dKV (sr-72 prior art); native parity gate precedes training and training completed. Gate event lines not visible in returned tail. Six verified complete cycles only; no separate arm BPBs or warp promotion.",
+  "ok": true,
+  "reached": false,
+  "killed": false,
+  "over_budget": false,
+  "dev_bpb": 0.709950383451269,
+  "train_wall_seconds": 550.7917150340509,
+  "score_seconds": 63.17064492194913,
+  "total_seconds": 613.9730985460337,
+  "wall_seconds": 614.1523125171661,
+  "error": null,
+  "steps": 1388,
+  "dev_access": [],
+  "stateless_check": true,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "offsets_check": true,
+  "exit_code": 0,
+  "test_time_adaptation": false,
+  "tail": {
+    "mode": "mixed",
+    "complete_cycle_starts": [
+      1282,
+      1298,
+      1314,
+      1330,
+      1346,
+      1362
+    ],
+    "visible_steps": 114,
+    "excluded_steps": 18,
+    "slot_seconds": [
+      {
+        "four": 2.9254874309990555,
+        "eight": 2.9267494939267635
+      },
+      {
+        "four": 3.0577276304829866,
+        "eight": 3.0400449812877923
+      },
+      {
+        "four": 3.036909591173753,
+        "eight": 3.031560468953103
+      },
+      {
+        "four": 2.9233989655040205,
+        "eight": 3.033647023839876
+      },
+      {
+        "four": 2.9232872694265097,
+        "eight": 3.032798239728436
+      },
+      {
+        "four": 2.9207150989677757,
+        "eight": 3.0356370517984033
+      }
+    ],
+    "slot_steps_per_elapsed_second": {
+      "four": 2.6985203021647886,
+      "eight": 2.651869637829665
+    }
+  }
+}
