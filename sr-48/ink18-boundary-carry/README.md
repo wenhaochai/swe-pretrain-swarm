@@ -1,0 +1,5 @@
+# Partial residual carry across the interior 6+12 boundary
+
+The matched control retains the normalized incoming state as a depth-attention source, but resets the running residual to the new attention output. At layer index 6 only, add 0.25 times that same normalized state to the output before the MLP reads the new partial. This preserves a direct gradient path over the reset while bounding the scale of the added signal. It also changes relative source weighting, so a score difference would not uniquely identify a gradient mechanism. Layer 0, all read counts, full-attention locations, parameter shapes and outside-window state are unchanged. The gain is saved in model config; absent means zero.
+
+Registered before training: D96/T256, two seeds 303/404, 64 matched MuonH updates per arm, fresh paired tokenizer, same train-only discovery panel. Primary full-PEMA argument BPB, candidate minus exact 6+12. Require both deltas negative and mean ≤ −0.005 for independent confirmation, else shelve. Report live endpoints and CPU timing. No promotion to GPU on discovery alone.
