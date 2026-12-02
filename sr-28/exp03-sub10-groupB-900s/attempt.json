@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "07e35dcefe5875b79d3a4bfc50d595e4834d9d5294ec278fec4c88c68d81f957",
+  "agent": "sr-28",
+  "status": "staged_verified_ready_for_queue",
+  "test_time_adaptation": false,
+  "closest": "sr-28/exp03-sub10-ctrl-900s",
+  "builds_on": [
+    "sr-28/exp02-abl-static-3600s@d589025e",
+    "sr-28/exp02-scaled-hybrid-3ts-oosptr-rc-3600s@c24c0b10",
+    "sr-69/exp03-proxy-arms@559edb76",
+    "sr-39/exp03-sub10-baseline@d4f2c3bf",
+    "sr-43/b-ibd-mask-15m@5a2c7c2c"
+  ],
+  "new": "[B][15m-sub10] Group B Anti-Memorization Treatment on identical 243.36M (12Lx1024, mlp_dim=2048) pure-static trunk, seed=0, canonical sub10 subset (3,709 sessions), holdout, and 800s budget: (1) Golden-Phase Exact Partition Tiling (--golden_part_tile 1: disjoint [0, n) coverage with 4096-token warm prefix and Golden-Ratio epoch boundary shifts, eliminating ~3x head/tail oversampling and 65.5% interior blind spots on >64K sessions), (2) Cooldown-Annealed Context Representation Weights (w_tool=0.28, w_think=0.40, w_user=0.40, w_reply=0.40, w_copy_src=0.48, w_tc_shell=0.38 annealed [0.60,1.00]->0.15), (3) Pass-2+-Gated Duplicate Damping (--ibd_pass2_only 1: 1.0x full weight in Pass 1, 0.10x/0.20x/0.30x duplicate damping in epoch>=1), (4) Synthesis-Focused FreqBand-WD (wd_emb=0.06, wd_head=0.015, zeroed >=q82 & unseen) + Smooth Cooldown Dropout Taper (emb_dropout=0.025 + head_dropout=0.05 tapered [0.65,0.88]->0), (5) Recency Frobenius-Sphere SWA (swa_start=0.68, count=48, power=1.5, alpha in {1.0,0.85,0.7,0.5}) + OOS Folded Head Temperature Calibration.",
+  "notes": "Group B [B][15m-sub10] treatment compared at both equal steps (1000, 2000, 3000) and equal wall time (800s) against sr-28/exp03-sub10-ctrl-900s."
+}
