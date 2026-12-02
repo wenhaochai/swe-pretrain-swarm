@@ -134,17 +134,21 @@ _JSON_TOOL_RESP_RE = re.compile(
 
 
 def _truncate_empty_term_turn(txt: str) -> str:
-    """Truncates before the FIRST post-system assistant turn containing an empty-dict submit{}/finish{} call (`sr-38@90c1a7bd`)."""
-    if ('"submit"' not in txt and '"finish"' not in txt) or "{}" not in txt:
+    """Truncates ONLY trailing post-system empty-dict submit{}/finish{} assistant turns (no subsequent `<tool_call>`), preserving c8..c12 post-submit review-and-fix loops while Cat-10 masks mid-trajectory empty `{}` args."""
+    if '"submit"' not in txt and '"finish"' not in txt:
         return txt
     sys_end = txt.find("<|eot_id|>", 0, 24576)
     search_lo = (sys_end + 10) if sys_end > 0 else 0
-    m_term = _EMPTY_TERM_TC_RE.search(txt, search_lo)
-    if m_term is not None:
-        first_asst = txt.rfind(_ASST_HDR, search_lo, m_term.start())
-        if first_asst >= search_lo:
-            return txt[:first_asst]
-        return _EMPTY_FINISH_RE.sub("<|eot_id|>", txt)
+    while True:
+        last_m = None
+        for m in _EMPTY_TERM_TC_RE.finditer(txt, search_lo):
+            last_m = m
+        if last_m is None or "<tool_call>" in txt[last_m.end():]:
+            break
+        asst_start = txt.rfind(_ASST_HDR, search_lo, last_m.start())
+        if asst_start < search_lo:
+            break
+        txt = txt[:asst_start]
     return txt
 
 
@@ -463,8 +467,8 @@ class AsyncExtraCorpusBuilder:
                                                 doc_tier = 1  # Tier R1: rescued res0-only repo!
                                             else:
                                                 doc_tier = 2  # Tier R2: already res=1 repo
-                            # Stride Tier R2 (and Tier R0 when sub10_repo_filter narrows train_all_repos < 1000) so language-sorted b4/b1 sweep 0..100%; ALWAYS keep 100% of Tier R1 rescued repos!
-                            if stride > 1 and (doc_tier == 2 or (stride_tier0 and doc_tier == 0)):
+                            # Stride Tier R2 and R0 so language-sorted subsets (b4/b1/c11/c12) sweep 0..100% of languages; ALWAYS keep 100% of Tier R1 rescued repos!
+                            if stride > 1 and doc_tier != 1:
                                 n_r2_pass += 1
                                 if (n_r2_pass - 1) % stride != 0:
                                     continue
