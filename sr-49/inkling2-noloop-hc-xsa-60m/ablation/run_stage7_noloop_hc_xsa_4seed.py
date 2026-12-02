@@ -447,7 +447,7 @@ STAGE7_ARMS = [
 ]
 
 
-def run_stage7_worker(task):
+def run_stage7_worker(task, *, after_update=None):
     arm_name, arm_kw, ds = task
     if isinstance(ds, bytes):
         ds = pickle.loads(ds)
@@ -535,6 +535,8 @@ def run_stage7_worker(task):
         warm = min(1.0, (step + 1) / 10.0)
         fac = warm * lr_factor(step, steps, decay=0.75)
         opt.step(lr=0.016 * fac, adam_lr=0.007 * fac)
+        if after_update is not None:
+            after_update(step + 1, model)
 
     seen_bpb = eval_tool_args_bpb(model, ds["seen_windows"], ds["bos_id"], ds["eos_id"])
     unseen_bpb = eval_tool_args_bpb(model, ds["unseen_windows"], ds["bos_id"], ds["eos_id"])

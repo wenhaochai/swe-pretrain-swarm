@@ -1,0 +1,17 @@
+{
+  "base": "31d05e67",
+  "purpose": "Test the existing checkpoint-averaging mechanism, not a new architecture or official dev performance.",
+  "arm": "U0_ctrl_ink1p",
+  "seeds": [101, 202, 303, 404],
+  "updates": 110,
+  "snapshot_steps_after_update": [88, 91, 94, 97, 100, 103, 106, 109, 110],
+  "schedule": "Round the eight recipe milestones (0.80 to 0.985 inclusive, linearly spaced) up to completed steps, then include raw final once. Nine equal FP32 weights; one training trajectory per seed.",
+  "states": ["raw_final", "plain_swa", "norm_swa"],
+  "norm_rule": "Apply recipe/train.py::_build_norm_swa_state_dict to plain_swa and raw_final. Restore final Frobenius norm for 2D tensors except embed.weight when helper's nonzero conditions hold.",
+  "data": "Unchanged train-only stage7 repo split, tokenizer fit only on seen training trajectories. No holdout-based fitting, selection, stopping, or tuning.",
+  "panel": "Unchanged verify_stage7_balanced.dataset_and_panel, four windows per supplemental repository. Require exact match to stage7_balanced_coverage.json before training.",
+  "primary": "For each state, average tool_args proxy BPB equally over supplemental repositories within seed, then equally over seeds. Report plain minus raw, norm minus raw and norm minus plain; negative favors first. Descriptive; no winner selection.",
+  "secondary": "Per-seed paired equal-repo and pooled-byte BPB deltas, equal-seed mean pooled deltas, and number of improving seeds. Seed folds overlap; not independent replications.",
+  "comparability": "Require exact 110 updates and scheduled captures; original raw U0 seen/unseen BPB and step0 loss within 1e-6 absolute of parent; identical parameter count and zero causal/stateless differences. Mark incomplete or noncomparable rather than changing metrics/schedule.",
+  "resources": "CPU only; at most two single-thread seed workers. All states and tokenizers in memory only. Only aggregate metrics are written."
+}
