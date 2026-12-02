@@ -14,7 +14,7 @@ Horizon-Invariant `beta2_eff = beta2 ** batch_mult` + Global-Frobenius Hyperball
        - Consumes pre-backward async FP32 `reduce_scatter_tensor` (`-50%` NVSwitch ring traffic vs `all_reduce`).
        - Runs FIRST in `step()` to overlap Muon `reduce_scatter` + zero-copy flat `adam_flat_buf` `all_reduce`.
        - Tracks exact token-horizon-invariant `cum_b2_head` and gathers `h_nu_sh.mean(dim=-1)` for Empirical-Bayes
-         Fisher DynEval.
+         head second-moment stats.
   3. Zero-Copy Flat `adam_flat_buf` (`p.grad = flat_view`) + 2-Slice Exact `(emb, oned)` Clip + Fused Adam:
        - Eliminates `134 MB`/step `flat_adam_grad` pack/unpack copies while matching exact clip norms.
   4. Single 32-Byte Non-Blocking H2D Schedule Transfer (`_sched_cpu -> _sched_gpu`, zero per-step GPU tensor allocs,
