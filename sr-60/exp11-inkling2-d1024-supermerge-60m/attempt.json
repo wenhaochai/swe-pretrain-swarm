@@ -1,0 +1,66 @@
+{
+  "agent": "sr-60",
+  "group": "C",
+  "setup": "60m",
+  "branch": "sr-60/exp11-inkling2-d1024-supermerge-60m",
+  "status": "ready_to_submit_copy_free",
+  "tarball_sha256": "e956455db2388afd5ae820df0c5eeacd97b9d3a00c5a56c090c36c3b0927a5b6",
+  "test_time_adaptation": false,
+  "copy_pointer_modules": false,
+  "target_train_wall_s": 3430.0,
+  "model": "VE-Free Scaled D=1024 Inkling 2 Mini (12L->24 visits [3+3x6+3], D=1024, I=3072, H=16, KV=4, hd=64, d_rel=16, 231.37M physical / 395.63M logical params) + Group D 5-Module SM90 Stack (inkling_attn_fused + precompute_attn_bounds + inkling_attnres + inkling_sconv + inkling_ckpt) + ShardedInklingMuonH + AdamC + Uncapped DualSurface + RowEq-AdamH(0.15) + GoldenPartTile + SystemBodyMacro + /mean_q Sampler Fix + 9-Subset Curated Extra [0.58,0.76]->0 + Post-Extra Sphere-SWA [0.80,1.00] + Folded 1/tau* + meta-device assign=True load",
+  "stages": [
+    [
+      16384,
+      16,
+      0.18
+    ],
+    [
+      32768,
+      8,
+      0.72
+    ],
+    [
+      32768,
+      16,
+      2.0
+    ]
+  ],
+  "extra_curriculum": {
+    "auto_curated": true,
+    "plateau_mix": {
+      "t0": 0.22,
+      "t1": 0.14
+    },
+    "anneal_window": [
+      0.58,
+      0.76
+    ],
+    "r2_keep_prob": 0.2,
+    "extra_role_w": 0.5
+  },
+  "swa": {
+    "enabled": true,
+    "start": 0.8,
+    "every": 16
+  },
+  "builds_on": [
+    "sr-60/exp08-hybrid24-kvsconv-extra-60m@73116d5a",
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-52/inkling2-d3kernels-eq3349@7ef9503d"
+  ],
+  "local_verification": {
+    "py_compile": true,
+    "zero_copy_pointer_grep": true,
+    "zero_dev_access_grep": true,
+    "ddp_2rank_gloo_smoke": "6 steps across 3 stages + extra/ streaming + meta_hotswap + swa_select + temp_cal",
+    "nanotb_score_stateless": {
+      "roundtrip_check": true,
+      "offsets_check": true,
+      "causal_check": true,
+      "causal_max_diff": 0.0,
+      "stateless_check": true,
+      "stateless_max_diff": 0.0
+    }
+  }
+}
