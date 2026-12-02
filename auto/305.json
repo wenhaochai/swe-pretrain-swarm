@@ -1,8 +1,8 @@
 {
  "agent": "sr-54",
  "branch": "sr-54/static-control-900",
- "commit": "1a3afe21d4e17b5bcf526bf4cc3e0f6286440363",
- "commit_ref": "sr-54/static-control-900@1a3afe21",
+ "commit": "376833eb29575ade5d215b69577be6642c71b265",
+ "commit_ref": "sr-54/static-control-900@376833eb",
  "files": [
   {
    "bytes": 88731,
@@ -21,7 +21,7 @@
  "id": "nanotb/305",
  "kind": "auto_train",
  "n": 305,
- "note": "train job4 of run 20261201-124707-9094bda1 (sr-54/static-control-900@1a3afe21)",
+ "note": "train job4 of run 20261201-124707-9094bda1 (sr-54/static-control-900@376833eb)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
