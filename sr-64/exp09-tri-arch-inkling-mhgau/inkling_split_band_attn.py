@@ -339,18 +339,26 @@ class SplitBandInklingAttn(torch.autograd.Function):
     def _get_step_meta(doc_start, doc_end, N: int, is_sliding: bool, window: int, rel_ext: int):
         near_win = window if is_sliding else rel_ext
         pack = getattr(doc_start, "_sr48_pack", None)
-        key = (near_win, rel_ext, SplitBandInklingAttn.FWD_TILE[:2], SplitBandInklingAttn.BWD_TILE[:2])
-        if isinstance(pack, dict) and key in pack:
-            kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack = pack[key]
-            return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, (None if is_sliding else far_pack)
-        BM_f, BN_f = SplitBandInklingAttn.FWD_TILE[:2]
-        BM_b, BN_b = SplitBandInklingAttn.BWD_TILE[:2]
-        kv_lo_fwd, _ = _block_bounds(doc_start, doc_end, N, True, near_win, BM_f, BN_f)
-        kv_lo_bwd, q_hi_bwd = _block_bounds(doc_start, doc_end, N, True, near_win, BM_b, BN_b)
-        far_pack = _build_far_pack(doc_start, doc_end, N, rel_ext)
-        if isinstance(pack, dict):
-            pack[key] = (kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack)
-        return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, (None if is_sliding else far_pack)
+        b_key = ("bounds", near_win, SplitBandInklingAttn.FWD_TILE[:2], SplitBandInklingAttn.BWD_TILE[:2])
+        if isinstance(pack, dict) and b_key in pack:
+            kv_lo_fwd, kv_lo_bwd, q_hi_bwd = pack[b_key]
+        else:
+            BM_f, BN_f = SplitBandInklingAttn.FWD_TILE[:2]
+            BM_b, BN_b = SplitBandInklingAttn.BWD_TILE[:2]
+            kv_lo_fwd, _ = _block_bounds(doc_start, doc_end, N, True, near_win, BM_f, BN_f)
+            kv_lo_bwd, q_hi_bwd = _block_bounds(doc_start, doc_end, N, True, near_win, BM_b, BN_b)
+            if isinstance(pack, dict):
+                pack[b_key] = (kv_lo_fwd, kv_lo_bwd, q_hi_bwd)
+        if is_sliding:
+            return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, None
+        f_key = ("far", rel_ext)
+        if isinstance(pack, dict) and f_key in pack:
+            far_pack = pack[f_key]
+        else:
+            far_pack = _build_far_pack(doc_start, doc_end, N, rel_ext)
+            if isinstance(pack, dict):
+                pack[f_key] = far_pack
+        return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,

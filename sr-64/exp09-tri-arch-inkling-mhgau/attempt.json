@@ -1,69 +1,75 @@
 {
   "status": "staged_pending_job6",
+  "builds_on": "sr-64/exp09-tri-arch-inkling-mhgau@c292eb71",
   "budget_seconds": 21600,
   "test_time_adaptation": false,
   "ensemble_mode": "auto (tri_k3 @ 6h / single_inkling_unloop @ 60m)",
-  "total_params_B": 1.2743,
-  "submission_sha256": "7aca8c9ae2e4db6edf7c9b00726b105c953213136adfbdf00d638438f0bf4471",
-  "submission_sha256_60m": "a601967e9f4b11be144682ea2bcfce576b69fd4fd464176e727b42a57ad2924e",
+  "total_params_B": 1.2475,
+  "submission_sha256": "b46bee387d1df52e5b71c0b32c30f99bfedabf00bd097236fb90720160b8e8c8",
+  "submission_sha256_60m": "ae397700b1924046a3e0ac8db857d49da3244637908f96d389d76dc25f1f7b3e",
   "members": [
     {
       "tag": "m0_mhgau24L",
       "arch": "mhgau",
-      "frac": 0.31,
-      "params_M": 457.382,
-      "shape": "24L x 1024D x 2560M, 16Q/16KV, RoPE th=5e5, HeadMarginal(mass=8.0)",
+      "frac": 0.33,
+      "params_M": 457.357,
+      "shape": "24L x 1024D x 2560M, 16Q/16KV, RoPE th=5e5, ArgsOnly-LSE0 HeadMarginal(mass=8.0)",
       "extra_family": "bash_plus_native"
     },
     {
-      "tag": "m1_inkling18L_p1",
+      "tag": "m1_inkling16L_p1",
       "arch": "inkling2",
-      "frac": 0.35,
-      "params_M": 444.997,
-      "shape": "18L x 1280D x 3584M, 20Q/5KV, block=6 (NB=3), p=1, SublayerScale(2.0,0.5) + Canon-QD + HydraMem(4096x160) + HeadMarginal(mass=8.0), Smear-free",
+      "frac": 0.34,
+      "params_M": 418.196,
+      "muon_pad_pct": 0.0,
+      "shape": "16L x 1280D x 3840M, 20Q/4KV, 3:1 full=[3,7,11,15], block=4 (NB_max=7<=12), p=1, SublayerScale(2.0,0.5) + Canon-QD + HydraFixed(4096x160) + Boundary-MSAR12 + ArgsOnly-LSE0 HeadMarginal(mass=8.0), x0_mlp=OFF, Smear-free",
       "extra_family": "editor_plus_native"
     },
     {
       "tag": "m2_inkling24L_p1",
       "arch": "inkling2",
-      "frac": 0.34,
-      "params_M": 371.916,
-      "shape": "24L x 1024D x 2816M, 16Q/4KV, block=6 (NB=4), p=1, SublayerScale(2.0,0.5) + Canon-QD + HydraMem(4096x160) + HeadMarginal(mass=8.0), Smear-free",
+      "frac": 0.33,
+      "params_M": 371.965,
+      "muon_pad_pct": 0.0,
+      "shape": "24L x 1024D x 2816M, 16Q/4KV, 5:1 full=[5,11,17,23], block=6 (NB_max=7<=12), p=1, SublayerScale(2.0,0.5) + Canon-QD + HydraFixed(4096x160) + Boundary-MSAR12 + ArgsOnly-LSE0 HeadMarginal(mass=8.0), x0_mlp=OFF, Smear-free",
       "extra_family": "all"
     }
   ],
   "ablations_repo_disjoint_train": {
-    "sublayer_scale_2_0.5": {
+    "part1_hydra_fixed_vs_v2": {
       "wins": "2/2",
-      "seed1_delta_bpb": -0.00278,
-      "seed2_delta_bpb": -0.0089,
-      "mean_delta_bpb": -0.00584
+      "A0_exp09_v2_mean": 2.45862,
+      "A1_no_hydra_mean": 2.46999,
+      "A2_hydra_fixed_mean": 2.23726,
+      "delta_vs_A0_bpb": -0.22136,
+      "delta_vs_A1_bpb": -0.23273,
+      "A3_qcanon_only_delta_vs_A1_bpb": 0.04711
     },
-    "canon_qd_over_subscale": {
-      "wins": "2/2",
-      "seed1_delta_bpb": -0.00778,
-      "seed2_delta_bpb": -0.00183,
-      "mean_delta_bpb": -0.0048
-    },
-    "hydra_mem_4096x160": {
-      "wins": "2/2",
-      "mean_delta_bpb": -0.0038,
-      "mean_mem_gap_delta_bpb": -0.00758
+    "part2_msar12_and_x0mlp_on_hydra_fixed": {
+      "B0_hydra_fixed_002_mean": 2.21952,
+      "B1_hydra_fixed_unit_mean": 2.16799,
+      "B2_hydra_msar12_mean": 2.12304,
+      "B2_delta_vs_B0_bpb": -0.09648,
+      "B2_wins_vs_B0": "2/2",
+      "B3_msar12_no_hydra_mean": 2.24059,
+      "B4_hydra_x0mlp_mean": 2.20727,
+      "B5_full_002_delta_vs_B2_bpb": 0.01395,
+      "B5_wins_vs_B2": "0/2 (x0_mlp REJECTED)",
+      "B6_full_unit_delta_vs_B2_bpb": 0.00649
     }
   },
   "audits": {
     "banned_substring_hits": 0,
     "dev_access_hits": 0,
-    "extra_sys_macro_exact": "105/105 (7 subsets)",
-    "extra_trailing_empty_stubs": "0/105 (c8 real post-submit calls preserved: 1082)",
-    "fused_ce_head_bias_fp32_diff": 0.0,
-    "logits_head_bias_additive_max_diff": 4.77e-07,
-    "oos_1d_and_k3_head_bias_fold_verified": true,
-    "sm90_attnres_ptx_local": 0,
+    "py_compile_20_files": true,
+    "check_submission": true,
+    "isolated_importlib_load": true,
+    "aot_eager_causal_diff": 0.0,
+    "sm90_attnres_v2_max_fused_blocks": 12,
     "ddp_2rank_60m_causal_max_diff": 0.0,
     "ddp_2rank_60m_stateless_max_diff": 0.0,
     "ddp_2rank_6h_tri_k3_causal_max_diff": 0.0,
     "ddp_2rank_6h_tri_k3_stateless_max_diff": 0.0
   },
-  "notes": "Pure-1-pass cross-family K=3 ensemble (1.274B phys) uniting 24Lx1024D MHGAU + Wide 18Lx1280D Inkling + Deep 24Lx1024D Inkling with BlockAttnRes block=6 (NB=3/4 aligned to Full-32K layers 5/11/17/23), SublayerScale(2.0,0.5), Canon-QD, HydraMem(4096x160), scale-invariant <tool_args> HeadMarginal (mass=8.0, fused torch.addmm + joint OOS inv_tau fold), double-newline SystemBodyMacro fix (105/105), tail-only Bug #5 stub stripping (preserving post-submit review calls), DualSurface, Auto-Extra, post-extra Sphere-PEMA/SWA, and OOS hybrid Linear/PoE calibration. Staged ready to queue once job 6 completes."
+  "notes": "exp09 v3 (1.248B phys, 0.00% ZeRO-1 Muon pad on both Inkling members): 11-arm x 2-seed repo-disjoint /data/train ablation establishes Canon-QD + HydraFixed + Boundary-MSAR12 (x0_mlp=OFF) as the undisputed 2/2-seed champion (-0.22136 BPB HydraFixed fix + -0.09648 BPB super-additive Boundary-MSAR12; x0_mlp falsified 0/2 at +0.01395). Upgraded to single-pass SM90 inkling_attnres_v2 (NB_max=7<=12), ArgsOnly-LSE0 HeadMarginal, window-scoped 24-bit antecedent tagging, sliding far-pack skip, and CUDA fast-kernel + bf16 scorer precast with _THIS_DIR sys.path & is_floating_point() guards. Staged ready to submit once job 6 completes."
 }

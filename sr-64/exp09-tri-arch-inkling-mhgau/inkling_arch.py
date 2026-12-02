@@ -70,9 +70,14 @@ CONFIG = dict(
     sublayer_scale=True,
     attn_out_scale_init=2.0,
     mlp_out_scale_init=0.5,
+    full_attn_every=6,
     use_k_rmsnorm=False,
     use_canon_qd=False,
+    q_canon_only=False,
+    use_boundary_msar=False,
+    use_x0_mlp=False,
     use_hydra_mem=False,
+    hydra_fixed=False,
     hydra_ngram_rows=4096,
     hydra_ngram_dim=160,
     quiet_msg_gate=True,
@@ -424,6 +429,58 @@ def _attn_out_and_sconv(
     return res * pa_scale.float() if pa_scale is not None else res
 
 
+class _GateUp(torch.autograd.Function):
+    """Forward-only `[wg; wu]` GEMM pack (`sr-54`, 0 state diffs vs independent LinearBackward)."""
+
+    @staticmethod
+    def forward(ctx, h, wg, wu):
+        buf = torch.cat((wg, wu))
+        gu = F.linear(h, buf)
+        ctx.save_for_backward(h, wg, wu)
+        return gu.split((wg.size(0), wu.size(0)), dim=1)
+
+    @staticmethod
+    def backward(ctx, dg, du):
+        h, wg, wu = ctx.saved_tensors
+        dg, du = dg.contiguous(), du.contiguous()
+        return (du @ wu) + (dg @ wg), dg.T @ h, du.T @ h
+
+
+def _mlp_and_sconv_prenormed(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    pm_scale: torch.Tensor | None = None,
+    mlp_gate_sconv_w: torch.Tensor | None = None,
+    mlp_up_sconv_w: torch.Tensor | None = None,
+    x0_norm: torch.Tensor | None = None,
+    x0_gate: torch.Tensor | None = None,
+):
+    act_dt = h.dtype
+    if x0_gate is not None and x0_norm is not None:
+        h = (h.float() + x0_gate.float() * x0_norm.float()).to(act_dt)
+    gate_raw, up_raw = _GateUp.apply(h, wg.to(act_dt), wu.to(act_dt))
+    if mlp_gate_sconv_w is not None:
+        gate = static_sconv(gate_raw, mlp_gate_sconv_w, same1, same2, same3).float() * math.sqrt(5.0)
+    else:
+        gate = gate_raw.float()
+    if mlp_up_sconv_w is not None:
+        up = static_sconv(up_raw, mlp_up_sconv_w, same1, same2, same3).float() * math.sqrt(5.0)
+    else:
+        up = up_raw.float()
+    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(act_dt)
+    out = F.linear(act, wd.to(act_dt))
+    res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+    return res * pm_scale.float() if pm_scale is not None else res
+
+
 def _mlp_and_sconv(
     mlp_in_f32: torch.Tensor,
     ln_w: torch.Tensor,
@@ -440,28 +497,67 @@ def _mlp_and_sconv(
     pm_scale: torch.Tensor | None = None,
     mlp_gate_sconv_w: torch.Tensor | None = None,
     mlp_up_sconv_w: torch.Tensor | None = None,
+    x0_norm: torch.Tensor | None = None,
+    x0_gate: torch.Tensor | None = None,
 ):
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(torch.bfloat16)
-    gate_raw = F.linear(h, wg.to(torch.bfloat16))
-    up_raw = F.linear(h, wu.to(torch.bfloat16))
-    if mlp_gate_sconv_w is not None:
-        gate = static_sconv(gate_raw, mlp_gate_sconv_w, same1, same2, same3).float() * math.sqrt(5.0)
+    return _mlp_and_sconv_prenormed(
+        h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap,
+        pm_scale, mlp_gate_sconv_w, mlp_up_sconv_w, x0_norm, x0_gate,
+    )
+
+
+def _block_ar_ln_fallback(normed_blocks, partial, query, ln_w, eps, out_dt):
+    if query is None:
+        return rms_norm_f32(partial, ln_w, eps).to(out_dt)
+    h = _BLOCK_AR(normed_blocks, partial, query, eps)
+    return rms_norm_f32(h, ln_w, eps).to(out_dt)
+
+
+def _block_ar_ln3_fallback(normed_blocks, partial, query_3, q_ln, k_ln, v_ln, eps, out_dt):
+    if query_3 is None:
+        qh = kh = vh = partial
     else:
-        gate = gate_raw.float()
-    if mlp_up_sconv_w is not None:
-        up = static_sconv(up_raw, mlp_up_sconv_w, same1, same2, same3).float() * math.sqrt(5.0)
-    else:
-        up = up_raw.float()
-    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(torch.bfloat16)
-    out = F.linear(act, wd.to(torch.bfloat16))
-    res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
-    return res * pm_scale.float() if pm_scale is not None else res
+        qh, kh, vh = _BLOCK_AR(normed_blocks, partial, query_3, eps)
+    return (
+        rms_norm_f32(qh, q_ln, eps).to(out_dt),
+        rms_norm_f32(kh, k_ln, eps).to(out_dt),
+        rms_norm_f32(vh, v_ln, eps).to(out_dt),
+    )
+
+
+def _rms_norm_act_fallback(x, w, eps, out_dt):
+    return rms_norm_f32(x, w, eps).to(out_dt)
+
+
+def _unweighted_rms_act_fallback(x, eps, out_dt):
+    return unweighted_rms_norm_f32(x, eps).to(out_dt)
+
+
+def _slide_msg_gate_ln_fallback(h_in, qm, km, vm, q_gate, k_gate, v_gate, ln_w, eps, out_dt):
+    return (
+        _RMS_NORM_ACT(q_gate(h_in, qm), ln_w, eps, out_dt),
+        _RMS_NORM_ACT(k_gate(h_in, km), ln_w, eps, out_dt),
+        _RMS_NORM_ACT(v_gate(h_in, vm), ln_w, eps, out_dt),
+    )
+
+
+def _msg_gate_ln_fallback(h_in, m, gate, ln_w, eps, out_dt):
+    return _RMS_NORM_ACT(gate(h_in, m), ln_w, eps, out_dt)
 
 
 _SLIDE_PRE = _sliding_attn_pre
 _FULL_PRE = _full_attn_pre
 _ATTN_POST = _attn_out_and_sconv
 _MLP_POST = _mlp_and_sconv
+_MLP_POST_NORMED = _mlp_and_sconv_prenormed
+_BLOCK_AR_LN = _block_ar_ln_fallback
+_BLOCK_AR_LN3 = _block_ar_ln3_fallback
+_RMS_NORM_ACT = _rms_norm_act_fallback
+_UNWEIGHTED_RMS_ACT = _unweighted_rms_act_fallback
+_SLIDE_MSG_GATE_LN = _slide_msg_gate_ln_fallback
+_MSG_GATE_LN = _msg_gate_ln_fallback
+unit_msar_12tap = None
 
 # `<eos>`-isolated hashed `{2, 3}`-gram depth-source memory (`NextTransformer Hydra`, `sr-46` `#1c29cdb`)
 _HYDRA_MULT = (
@@ -541,23 +637,26 @@ class EosHydraNgramMemory(nn.Module):
 
 
 def compile_blocks(**kw):
-    """Compile fixed-shape dense projection/norm/short-conv/gate stages; Triton attention & BlockAttnRes run directly."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_READ
+    """Compile fixed-shape dense projection/norm/short-conv/gate stages; Triton attention & AttnRes-v2 run directly."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _HYDRA_READ
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
-    _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
+    _MLP_POST_NORMED = torch.compile(_mlp_and_sconv_prenormed, **kw)
+    if _MSG_GATE is _msg_gate_fn:
+        _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
     _HYDRA_READ = torch.compile(_hydra_read, **kw)
 
 
 def uncompile_blocks():
     """Revert block helpers to eager execution (used on Inductor fallback or eval)."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_READ
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _HYDRA_READ
     _SLIDE_PRE = _sliding_attn_pre
     _FULL_PRE = _full_attn_pre
     _ATTN_POST = _attn_out_and_sconv
     _MLP_POST = _mlp_and_sconv
+    _MLP_POST_NORMED = _mlp_and_sconv_prenormed
     _MSG_GATE = _msg_gate_fn
     _HYDRA_READ = _hydra_read
 
@@ -565,13 +664,13 @@ def uncompile_blocks():
 @contextlib.contextmanager
 def eager_eval_scope():
     """Temporarily run dense block helpers eagerly during variable-length holdout eval/calibration."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_READ
-    saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_READ)
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _HYDRA_READ
+    saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _HYDRA_READ)
     uncompile_blocks()
     try:
         yield
     finally:
-        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_READ = saved
+        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _HYDRA_READ = saved
 
 
 def _should_use_triton_attn(q: torch.Tensor) -> bool:
@@ -587,8 +686,9 @@ class Block(nn.Module):
         super().__init__()
         D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
+        full_every = max(1, int(c.get("full_attn_every", 6)))
         self.layer_idx = layer_idx
-        self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        self.is_sliding = ((layer_idx + 1) % full_every != 0)
         self.is_loop_layer = (int(c["loop_num_passes"]) > 1) and (int(c["loop_start"]) <= layer_idx < int(c["loop_end"]))
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
@@ -601,6 +701,18 @@ class Block(nn.Module):
         self.up_cap = c["mlp_up_softcap"]
         self.eps = c["eps"]
         self.use_sublayer_scale = bool(c.get("sublayer_scale", True))
+        self.use_boundary_msar = bool(c.get("use_boundary_msar", False)) and self.is_block_boundary
+        if self.use_boundary_msar:
+            w_init = torch.zeros(12, 1, D, dtype=torch.float32)
+            for r in range(1, 12):
+                w_init[r].fill_(2.0 ** (-r))
+            self.msar_w12 = nn.Parameter(w_init)
+        else:
+            self.register_parameter("msar_w12", None)
+        if bool(c.get("use_x0_mlp", False)):
+            self.x0_mlp_gate = nn.Parameter(torch.zeros(1))
+        else:
+            self.register_parameter("x0_mlp_gate", None)
 
         if layer_idx > 0 or bool(c.get("use_hydra_mem", False)):
             if self.is_sliding:
@@ -652,10 +764,15 @@ class Block(nn.Module):
         self.down_proj = nn.Linear(I, D, bias=False)
 
         self.use_canon_qd = bool(c.get("use_canon_qd", False))
+        self.q_canon_only = bool(c.get("q_canon_only", False)) and not self.use_canon_qd
         if self.use_canon_qd:
             self.q_sconv = nn.Parameter(torch.zeros(sconv, 1, H * hd))
             self.mlp_gate_sconv = nn.Parameter(torch.zeros(sconv, 1, I))
             self.mlp_up_sconv = nn.Parameter(torch.zeros(sconv, 1, I))
+        elif self.q_canon_only:
+            self.q_sconv = nn.Parameter(torch.zeros(sconv, 1, H * hd))
+            self.register_parameter("mlp_gate_sconv", None)
+            self.register_parameter("mlp_up_sconv", None)
         else:
             self.register_parameter("q_sconv", None)
             self.register_parameter("mlp_gate_sconv", None)
@@ -667,22 +784,25 @@ class Block(nn.Module):
             self.v_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
             self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
 
-    def forward(self, hidden_states: torch.Tensor, normed_blocks: list[torch.Tensor], messages, meta):
+    def forward(self, hidden_states: torch.Tensor, normed_blocks: list[torch.Tensor], messages, meta, x0_norm=None):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
 
         if self.is_sliding:
-            h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
-                normed_blocks, hidden_states, self.attn_res_query, self.eps
-            )
             if messages is None:
-                q_in = k_in = v_in = rms_norm_f32(h_in, self.input_layernorm, self.eps).to(dtype)
+                q_in = k_in = v_in = _BLOCK_AR_LN(
+                    normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype
+                )
             else:
-                qm, km, vm, mm = messages
-                q_in = rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
-                k_in = rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
-                v_in = rms_norm_f32(self.v_msg_gate(h_in, vm), self.input_layernorm, self.eps).to(dtype)
+                h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
+                    normed_blocks, hidden_states, self.attn_res_query, self.eps
+                )
+                qm, km, vm, _mm = messages
+                q_in, k_in, v_in = _SLIDE_MSG_GATE_LN(
+                    h_in, qm, km, vm, self.q_msg_gate, self.k_msg_gate, self.v_msg_gate,
+                    self.input_layernorm, self.eps, dtype,
+                )
             q, k, v, rel_states, sinks = _SLIDE_PRE(
                 q_in, k_in, v_in,
                 self.q_proj.weight, self.q_scale,
@@ -694,18 +814,20 @@ class Block(nn.Module):
                 self.q_sconv,
             )
         else:
-            if self.attn_res_query is None:
-                qh = kh = vh = hidden_states
+            if messages is None:
+                q_in, k_in, v_in = _BLOCK_AR_LN3(
+                    normed_blocks, hidden_states, self.attn_res_query,
+                    self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm, self.eps, dtype,
+                )
             else:
-                qh, kh, vh = _BLOCK_AR(normed_blocks, hidden_states, self.attn_res_query, self.eps)
-            if messages is not None:
-                qm, km, vm, mm = messages
-                qh = self.q_msg_gate(qh, qm)
-                kh = self.k_msg_gate(kh, km)
-                vh = self.v_msg_gate(vh, vm)
-            q_in = rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
-            k_in = rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
-            v_in = rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
+                if self.attn_res_query is None:
+                    qh = kh = vh = hidden_states
+                else:
+                    qh, kh, vh = _BLOCK_AR(normed_blocks, hidden_states, self.attn_res_query, self.eps)
+                qm, km, vm, _mm = messages
+                q_in = _MSG_GATE_LN(qh, qm, self.q_msg_gate, self.q_input_layernorm, self.eps, dtype)
+                k_in = _MSG_GATE_LN(kh, km, self.k_msg_gate, self.k_input_layernorm, self.eps, dtype)
+                v_in = _MSG_GATE_LN(vh, vm, self.v_msg_gate, self.v_input_layernorm, self.eps, dtype)
             q, k, v, rel_states, sinks = _FULL_PRE(
                 q_in, k_in, v_in,
                 self.q_proj.weight, self.q_scale,
@@ -731,24 +853,42 @@ class Block(nn.Module):
         a_f32 = _ATTN_POST(attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
                            self.post_attn_sconv, same1, same2, same3, self.post_attn_scale)
         if self.is_block_boundary:
-            normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
-            mlp_blocks = [*normed_blocks, normed_br]
+            normed_br = _UNWEIGHTED_RMS_ACT(block_residual, self.eps, dtype)
+            if self.use_boundary_msar and self.msar_w12 is not None:
+                u_msar = unit_msar_12tap(normed_br, self.msar_w12, doc_start)
+                normed_br_msar = _UNWEIGHTED_RMS_ACT(u_msar, self.eps, dtype)
+                mlp_blocks = [*normed_blocks, normed_br, normed_br_msar]
+                nbr_out = (normed_br, normed_br_msar)
+            else:
+                mlp_blocks = [*normed_blocks, normed_br]
+                nbr_out = normed_br
             residual = a_f32
         else:
-            normed_br = None
+            nbr_out = None
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
-        m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
-        if messages is not None:
+        if messages is None:
+            m_h = _BLOCK_AR_LN(
+                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, dtype
+            )
+            m_f32 = _MLP_POST_NORMED(
+                m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap,
+                self.post_mlp_scale, self.mlp_gate_sconv, self.mlp_up_sconv,
+                x0_norm, self.x0_mlp_gate,
+            )
+        else:
+            m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
             m_in = self.mlp_msg_gate(m_in, messages[3])
-        m_f32 = _MLP_POST(
-            m_in, self.post_attention_layernorm,
-            self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
-            self.post_mlp_scale, self.mlp_gate_sconv, self.mlp_up_sconv,
-        )
-        return (residual + m_f32).to(dtype), normed_br
+            m_f32 = _MLP_POST(
+                m_in, self.post_attention_layernorm,
+                self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
+                self.post_mlp_scale, self.mlp_gate_sconv, self.mlp_up_sconv,
+                x0_norm, self.x0_mlp_gate,
+            )
+        return (residual + m_f32).to(dtype), nbr_out
 
 
 class Inkling2Mini(nn.Module):
@@ -850,6 +990,14 @@ class Inkling2Mini(nn.Module):
                 blk.q_sconv.zero_()
                 blk.mlp_gate_sconv.zero_()
                 blk.mlp_up_sconv.zero_()
+            elif blk.q_canon_only and blk.q_sconv is not None:
+                blk.q_sconv.zero_()
+            if blk.use_boundary_msar and blk.msar_w12 is not None:
+                blk.msar_w12.zero_()
+                for r in range(1, 12):
+                    blk.msar_w12[r].fill_(2.0 ** (-r))
+            if blk.x0_mlp_gate is not None:
+                blk.x0_mlp_gate.zero_()
             if blk.is_loop_layer and bool(self.c.get("quiet_msg_gate", True)):
                 for mg in (blk.q_msg_gate, blk.k_msg_gate, blk.v_msg_gate, blk.mlp_msg_gate):
                     mg.forget_gate_proj.weight.zero_()
@@ -860,24 +1008,28 @@ class Inkling2Mini(nn.Module):
             for tbl in self.memory.tables:
                 nn.init.trunc_normal_(tbl.weight, 0.0, 1.0, -3.0, 3.0, generator=g_ext)
                 tbl.weight.mul_(1.0 / math.sqrt(D))
-            self.memory.ngram_proj.weight.zero_()
+            if bool(self.c.get("hydra_fixed", False)):
+                nn.init.trunc_normal_(self.memory.ngram_proj.weight, 0.0, 0.02, -0.06, 0.06, generator=g_ext)
+            else:
+                self.memory.ngram_proj.weight.zero_()
 
     def logical_layer_windows(self) -> list[int]:
         """Returns attention window list (`1024` sliding vs `-1` full-32K) across all executed visits."""
         sw = int(self.c["sliding_window_size"])
         L = int(self.c["layers"])
+        full_every = max(1, int(self.c.get("full_attn_every", 6)))
         n_lp = int(self.c["loop_num_passes"])
         if n_lp <= 1:
-            return [-1 if ((l_i + 1) % 6 == 0) else sw for l_i in range(L)]
+            return [-1 if ((l_i + 1) % full_every == 0) else sw for l_i in range(L)]
         ls_i, le_i = int(self.c["loop_start"]), int(self.c["loop_end"])
         out = []
         for l_i in range(ls_i):
-            out.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+            out.append(-1 if ((l_i + 1) % full_every == 0) else sw)
         for _ in range(n_lp):
             for l_i in range(ls_i, le_i):
-                out.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+                out.append(-1 if ((l_i + 1) % full_every == 0) else sw)
         for l_i in range(le_i, L):
-            out.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+            out.append(-1 if ((l_i + 1) % full_every == 0) else sw)
         return out
 
     def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes: int | None = None):
@@ -898,7 +1050,7 @@ class Inkling2Mini(nn.Module):
             emb_raw = self.embed(ids)
         if self.training and self.emb_drop > 0.0:
             emb_raw = F.dropout(emb_raw, p=self.emb_drop, training=True)
-        hidden_states = rms_norm(emb_raw, self.embed_norm, eps).to(torch.bfloat16)
+        hidden_states = _RMS_NORM_ACT(emb_raw, self.embed_norm, eps, torch.bfloat16)
         if self.use_smear and self.smear_proj is not None and ids.numel() > 1:
             g_sm = 0.20 * torch.sigmoid(
                 F.linear(hidden_states, self.smear_proj.to(hidden_states.dtype)).float() + self.smear_bias.float()
@@ -906,32 +1058,45 @@ class Inkling2Mini(nn.Module):
             prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0))
             hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(hidden_states.dtype)
 
+        x0_norm = (
+            _UNWEIGHTED_RMS_ACT(hidden_states, eps, hidden_states.dtype)
+            if bool(self.c.get("use_x0_mlp", False))
+            else None
+        )
+
         normed_blocks: list[torch.Tensor] = []
         if self.memory is not None:
             mem = self.memory(ids, same1, same2, hidden_states.dtype)
+            if bool(self.c.get("hydra_fixed", False)):
+                mem = _UNWEIGHTED_RMS_ACT(mem, eps, hidden_states.dtype)
             normed_blocks = [mem]
         use_ckpt = torch.is_grad_enabled() and bool(self.c.get("checkpoint_loop", True))
 
+        def _append_nbr(blocks, nbr):
+            if nbr is None:
+                return blocks
+            if isinstance(nbr, tuple):
+                return [*blocks, *nbr]
+            return [*blocks, nbr]
+
         if n_passes <= 1:
             L = len(self.layers)
-            # OOM guard (`KERNELS.md` 16:36Z): split-block checkpoint middle half whenever L >= 22 or L*D >= 20480
-            # (covers both 18L x 1280D and 24L x 1024D without replaying attention).
-            ckpt_unloop = use_ckpt and (L >= 22 or L * int(self.c["hidden"]) >= 20480)
+            # Split-block checkpoint middle half whenever L >= 22 or L*D > 22000 (keeps 16L x 1280D uncheckpointed
+            # in <35 GiB VRAM while safely checkpointing 24L x 1024D without replaying attention).
+            ckpt_unloop = use_ckpt and (L >= 22 or L * int(self.c["hidden"]) > 22000)
             ckpt_lo, ckpt_hi = L // 4, (3 * L) // 4
             for li, blk in enumerate(self.layers):
                 if ckpt_unloop and (ckpt_lo <= li < ckpt_hi):
-                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, x0_norm, use_reentrant=False)
                 else:
-                    new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
-                if nbr is not None:
-                    normed_blocks = [*normed_blocks, nbr]
+                    new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0_norm)
+                normed_blocks = _append_nbr(normed_blocks, nbr)
                 hidden_states = new_h
         else:
             loop_start, loop_end = int(self.c["loop_start"]), int(self.c["loop_end"])
             for blk in self.layers[:loop_start]:
-                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
-                if nbr is not None:
-                    normed_blocks = [*normed_blocks, nbr]
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0_norm)
+                normed_blocks = _append_nbr(normed_blocks, nbr)
                 hidden_states = new_h
 
             pre_loop_hidden = hidden_states
@@ -940,11 +1105,10 @@ class Inkling2Mini(nn.Module):
 
             for blk in self.layers[loop_start:loop_end]:
                 if use_ckpt:
-                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, x0_norm, use_reentrant=False)
                 else:
-                    new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
-                if nbr is not None:
-                    normed_blocks = [*normed_blocks, nbr]
+                    new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0_norm)
+                normed_blocks = _append_nbr(normed_blocks, nbr)
                 hidden_states = new_h
 
             for _ in range(1, n_passes):
@@ -956,29 +1120,28 @@ class Inkling2Mini(nn.Module):
                 for li, blk in enumerate(self.layers[loop_start:loop_end]):
                     msgs_i = all_msgs[li].unbind(0)
                     if use_ckpt:
-                        new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, use_reentrant=False)
+                        new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, x0_norm, use_reentrant=False)
                     else:
-                        new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta)
-                    if nbr is not None:
-                        normed_blocks = [*normed_blocks, nbr]
+                        new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta, x0_norm)
+                    normed_blocks = _append_nbr(normed_blocks, nbr)
                     hidden_states = new_h
 
             for blk in self.layers[loop_end:]:
-                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
-                if nbr is not None:
-                    normed_blocks = [*normed_blocks, nbr]
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0_norm)
+                normed_blocks = _append_nbr(normed_blocks, nbr)
                 hidden_states = new_h
 
-        final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
-        return rms_norm_f32(final_h, self.norm, eps).to(out_dt)
+        return _BLOCK_AR_LN(normed_blocks, hidden_states, self.final_input_query, self.norm, eps, out_dt)
 
 
 _FAST_KERNELS_APPLIED = False
 
 
 def apply_fast_kernels():
-    """Idempotently wire all 6 Group D/A H100 Inkling 2 Mini kernels onto this module."""
-    global _FAST_KERNELS_APPLIED, _BLOCK_AR
+    """Idempotently wire all Group D/A H100 exact-equivalence Inkling 2 Mini kernels onto this module."""
+    global _FAST_KERNELS_APPLIED, _BLOCK_AR, _BLOCK_AR_LN, _BLOCK_AR_LN3
+    global _RMS_NORM_ACT, _UNWEIGHTED_RMS_ACT, message_attn_res_all
+    global _SLIDE_MSG_GATE_LN, _MSG_GATE_LN, unit_msar_12tap
     if _FAST_KERNELS_APPLIED:
         return
     mod = sys.modules[__name__]
@@ -986,16 +1149,23 @@ def apply_fast_kernels():
     import inkling_dyn_sconv
     import inkling_ckpt
     import inkling_msg_gate
+    import inkling_msar12
+    unit_msar_12tap = inkling_msar12.unit_msar_12tap
     inkling_static_sconv.patch(mod)
     inkling_dyn_sconv.patch(mod)
     if _HAS_TRITON:
-        import inkling_attnres
+        import inkling_attnres_v2
         import inkling_split_band_attn
-        _BLOCK_AR = inkling_attnres.block_attn_res
+        _BLOCK_AR = inkling_attnres_v2.block_attn_res
+        _BLOCK_AR_LN = inkling_attnres_v2.block_attn_res_rms_norm
+        _BLOCK_AR_LN3 = inkling_attnres_v2.block_attn_res_rms_norm_3way
+        _RMS_NORM_ACT = inkling_attnres_v2.rms_norm_bf16
+        _UNWEIGHTED_RMS_ACT = inkling_attnres_v2.unweighted_rms_norm_bf16
+        message_attn_res_all = inkling_attnres_v2.message_attn_res_all
         inkling_split_band_attn.patch(mod)
+        _SLIDE_MSG_GATE_LN = inkling_msg_gate.sliding_qkv_msg_gate_norm
+        _MSG_GATE_LN = inkling_msg_gate.msg_gate_rms_norm
     inkling_ckpt.patch(mod)
-    inkling_msg_gate.patch(mod)
-    inkling_msg_gate.patch_ckpt(inkling_ckpt)
     _FAST_KERNELS_APPLIED = True
 
 

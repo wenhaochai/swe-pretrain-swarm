@@ -378,8 +378,13 @@ class ShardedSplitMuonH:
                 | {id(p) for p in quiet_mg_p}
                 | {id(p) for p in hydra_proj_p}
             )
-            fast_p, slow_p = [], []
-            base_1d = [p for p in model.parameters() if id(p) not in excl_ids]
+            fast_p = [
+                blk.x0_mlp_gate for blk in model.layers
+                if getattr(blk, "x0_mlp_gate", None) is not None
+            ]
+            fast_ids = {id(p) for p in fast_p}
+            slow_p = []
+            base_1d = [p for p in model.parameters() if id(p) not in excl_ids and id(p) not in fast_ids]
         else:
             fast_p, slow_p, base_1d = [], [], [model.emb_norm, model.norm]
             for blk in model.layers:

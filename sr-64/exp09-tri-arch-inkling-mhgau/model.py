@@ -13,6 +13,11 @@ import json
 import math
 import os
 import re
+import sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 import numpy as np
 import torch
@@ -1571,7 +1576,10 @@ def _load_mhgau_fast(m_cfg: dict, pt_path: str, device: torch.device) -> MHGAU:
     sd = {}
     for k, v in raw_sd.items():
         if isinstance(v, torch.Tensor):
-            t = v if (v.device == device and v.dtype == torch.float32) else v.to(device=device, dtype=torch.float32)
+            if v.is_floating_point():
+                t = v if (v.device == device and v.dtype == torch.float32) else v.to(device=device, dtype=torch.float32)
+            else:
+                t = v if v.device == device else v.to(device=device)
             sd[k] = t if t.is_contiguous() else t.contiguous()
         else:
             sd[k] = v
@@ -1607,16 +1615,24 @@ def _load_inkling_fast(m_cfg: dict, pt_path: str, device: torch.device) -> INK.I
     """Meta-device zero-init load for `Inkling2Mini`: skips random init + avoids Inductor cold compile at eval."""
     INK.uncompile_blocks()
     use_bf16_lin = (device.type == "cuda")
+    if use_bf16_lin:
+        try:
+            INK.apply_fast_kernels()
+        except Exception:
+            pass
     raw_sd = torch.load(pt_path, map_location=device, weights_only=True)
     sd = {}
     for k, v in raw_sd.items():
         if isinstance(v, torch.Tensor):
-            want_dt = (
-                torch.bfloat16
-                if (use_bf16_lin and k.startswith("layers.") and k.endswith(_INKLING_BF16_LINEAR_SUFFIXES))
-                else torch.float32
-            )
-            t = v if (v.device == device and v.dtype == want_dt) else v.to(device=device, dtype=want_dt)
+            if v.is_floating_point():
+                want_dt = (
+                    torch.bfloat16
+                    if (use_bf16_lin and k.startswith("layers.") and k.endswith(_INKLING_BF16_LINEAR_SUFFIXES))
+                    else torch.float32
+                )
+                t = v if (v.device == device and v.dtype == want_dt) else v.to(device=device, dtype=want_dt)
+            else:
+                t = v if v.device == device else v.to(device=device)
             sd[k] = t if t.is_contiguous() else t.contiguous()
         else:
             sd[k] = v

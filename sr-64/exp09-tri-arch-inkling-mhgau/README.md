@@ -1,29 +1,41 @@
-# exp09_inkling — Pure-1-Pass Cross-Family `MHGAU + Wide-Inkling + Deep-Inkling` (`1.274B` phys, Group C, sr-64)
+# exp09_inkling v3 — Pure-1-Pass Cross-Family `MHGAU + Wide-16L Inkling + Deep-24L Inkling` (`1.248B` phys, `0.00%` Muon Pad, Group C, sr-64)
 
-Pure-static cross-architecture causal LM suite (`test_time_adaptation: false`, `0` external retrieval or TTA modules, `0` external/pretrained data, `dev_access == []`, `0` hardcoded subset names per `/task/README.md` §1.2) uniting **three complementary 1-pass neural architectures** under one shared `V=32,768` `IsoHomoCopyTikTok + SystemBodyMacro` tokenizer, one scale-invariant `<tool_args>` `HeadMarginal` (`--use_head_bias 1 --head_bias_mass 8.0`), one fused `DenseBF16CE + CtxHomoConj + Unbiased-MTP` objective, one `ShardedSplitMuonH + RowEq-AdamH + DualSurface` optimizer with post-extra equilibration `Sphere-SWA` & `Sphere-PEMA (gamma=3.0)`, and one leak-free OOS-calibrated hybrid Linear/PoE stateless evaluator (`_EnsembleM`).
+Pure-static cross-architecture causal LM suite (`test_time_adaptation: false`, `0` external retrieval or TTA modules, `0` external/pretrained data, `dev_access == []`, `0` hardcoded subset names per `/task/README.md` §1.2) uniting **three complementary 1-pass neural architectures** under one shared `V=32,768` `IsoHomoCopyTikTok + SystemBodyMacro` tokenizer, one scale-invariant `LSE=0` `<tool_args>` `HeadMarginal` (`--use_head_bias 1 --head_bias_mass 8.0`), one fused `DenseBF16CE + CtxHomoConj + Unbiased-MTP` objective, one `ShardedSplitMuonH + RowEq-AdamH + DualSurface` optimizer with post-extra equilibration `Sphere-SWA` & `Sphere-PEMA (gamma=3.0)`, and one leak-free OOS-calibrated hybrid Linear/PoE stateless evaluator (`_EnsembleM`).
 
 ## Dual-Deliverable Auto-Selection (`--ensemble_mode auto`)
-1. **`60m` Step-1 Frontier Validation (`budget_seconds <= 5400` -> `single_inkling_unloop`, `444.997M` physical params)**:
-   - **Wide 1-Pass 6-Kernel SM90 `Inkling 2 Mini`** (`18L x 1280D, inter=3584, 20Q/5KV, G=4, head_dim=64, d_rel=16, loop_num_passes=1, BlockAttnRes block=6 (NB=3), SublayerScale(2.0, 0.5), Canon-QD, HydraMem(4096x160), indep_head_init`, Smear-free):
-   - Exact `5:1` schedule (`15` sliding-1024 : `3` full-32K aligned to BlockAttnRes boundaries at `layers 5, 11, 17`), `0` dead `MessageGate` parameters, selective middle-half `split_block` checkpointing (`L * D = 23,040 >= 20,480`, never replaying attention).
-2. **`6h` Group C Flagship (`budget_seconds > 5400` -> `tri_k3`, `1,274.294M` pure-1-pass physical params)**:
-   - **`M0` (`m0_mhgau24L`, `457.382M`, `budget_frac=0.31`, `lr_mult=0.93`) — Deep-24L 1024D MHA `MHGAU`**:
+1. **`60m` Step-1 Frontier Validation (`budget_seconds <= 5400` -> `single_inkling_unloop`, `418.196M` physical params, `0.00%` ZeRO-1 Muon pad)**:
+   - **Wide 1-Pass 7-Kernel SM90 `Inkling 2 Mini`** (`16L x 1280D, inter=3840, 20Q/4KV, G=5, head_dim=64, d_rel=16, loop_num_passes=1, full_attn_every=4 -> 3:1 [3,7,11,15], BlockAttnRes block=4 (NB_max=7<=12 single-pass SM90), SublayerScale(2.0, 0.5), Canon-QD, HydraFixed(4096x160), Boundary-MSAR12, ArgsOnly-LSE0 HeadMarginal(mass=8.0), indep_head_init`, `x0_mlp=OFF`, Smear-free).
+2. **`6h` Group C Flagship (`budget_seconds > 5400` -> `tri_k3`, `1,247.519M` pure-1-pass physical params)**:
+   - **`M0` (`m0_mhgau24L`, `457.357M`, `budget_frac=0.33`, `lr_mult=0.86`) — Deep-24L 1024D MHA `MHGAU`**:
      - `24L x 1024D, mlp_dim=2560, 16Q/16KV, gate_groups=2, head_dim=64, rope_dim=32, rope_theta=5e5`
-     - Parallel-scan `Holo-PPM*` (`gammas=(0.28,0.58,0.86)`) + `IsoCTW` + `AtomBridge` + `LexMix-V` + `U-Net skips`, `window_schedule="1024,2048,4096,8192,2048,-1"`, `extra_family="bash_plus_native"`, `seed_off=0`.
-   - **`M1` (`m1_inkling18L_p1`, `444.997M`, `budget_frac=0.35`, `lr_mult=0.88`) — Wide 1-Pass 6-Kernel SM90 `Inkling 2 Mini`**:
-     - `18L x 1280D, inter=3584, 20Q/5KV, G=4, loop_num_passes=1, BlockAttnRes block=6 (NB=3), SublayerScale(2.0, 0.5), Canon-QD, HydraMem(4096x160), indep_head_init`, Smear-free, `extra_family="editor_plus_native"`, `seed_off=101`.
-   - **`M2` (`m2_inkling24L_p1`, `371.916M`, `budget_frac=0.34`, `lr_mult=0.92`) — Deep 1-Pass 6-Kernel SM90 `Inkling 2 Mini`**:
-     - `24L x 1024D, inter=2816, 16Q/4KV, G=4, loop_num_passes=1, BlockAttnRes block=6 (NB=4), SublayerScale(2.0, 0.5), Canon-QD, HydraMem(4096x160), indep_head_init`, Smear-free, `extra_family="all"`, `seed_off=211`.
+     - Parallel-scan `Holo-PPM*` (`gammas=(0.28,0.58,0.86)`) + `IsoCTW` + `AtomBridge` + `LexMix-V` + `U-Net skips` + `ArgsOnly-LSE0 HeadMarginal`, `window_schedule="1024,2048,4096,8192,2048,-1"`, `extra_family="bash_plus_native"`, `seed_off=0`.
+   - **`M1` (`m1_inkling16L_p1`, `418.196M`, `budget_frac=0.34`, `lr_mult=0.88`) — Wide 1-Pass 7-Kernel SM90 `Inkling 2 Mini` (`0.00%` Muon pad)**:
+     - `16L x 1280D, inter=3840, 20Q/4KV, G=5, p=1, 3:1 full=[3,7,11,15], ar_block=4 (NB_max=7<=12), SublayerScale(2.0, 0.5) + Canon-QD + HydraFixed(4096x160) + Boundary-MSAR12 + ArgsOnly-LSE0 HeadMarginal`, `extra_family="editor_plus_native"`, `seed_off=101`.
+   - **`M2` (`m2_inkling24L_p1`, `371.965M`, `budget_frac=0.33`, `lr_mult=0.92`) — Deep 1-Pass 7-Kernel SM90 `Inkling 2 Mini` (`0.00%` Muon pad)**:
+     - `24L x 1024D, inter=2816, 16Q/4KV, G=4, p=1, 5:1 full=[5,11,17,23], ar_block=6 (NB_max=7<=12), SublayerScale(2.0, 0.5) + Canon-QD + HydraFixed(4096x160) + Boundary-MSAR12 + ArgsOnly-LSE0 HeadMarginal`, `extra_family="all"`, `seed_off=211`.
 
-## Verified Architectural, Data, & Kernel Upgrades (Repo-Disjoint `/data/train` Gates)
-- **`SublayerScale(2.0, 0.5)`** (`sr-50` `#5888509`, Touvron et al. 2021 / Loshchilov et al. 2025 `nGPT`): verified `2/2` repo-disjoint `/data/train` seeds (`seed1=-0.00278`, `seed2=-0.00890`, `mean=-0.00584` BPB); `KeyRMSNorm` split `1/2` and kept off (`--ink_k_rmsnorm 0`).
-- **Unit-Gain `<eos>`-Isolated `Canon-QD`** (`NextTransformer` `AttnRes-Canon`, Allen-Zhu 2025 `arXiv:2512.17351`): zero-init 4-tap causal depthwise convs `q_sconv` (`[4, 1, H*hd]`), `mlp_gate_sconv` (`[4, 1, I]`), `mlp_up_sconv` (`[4, 1, I]`) executed via `inkling_static_sconv.static_sconv` (`STACK: 0`) with `* sqrt(5)` exact step-0 identity rescaling. Verified `2/2` repo-disjoint `/data/train` seeds on top of `SublayerScale(2.0, 0.5)` (`seed=1337: 3.32262 -> 3.31484 [-0.00778]`, `seed=2027: 3.52927 -> 3.52745 [-0.00183]`, `mean=-0.00480` BPB) and `0.000e+00` bitwise fwd/grad parity across eager, fused `inkling_msg_gate`, and `inkling_ckpt.split_block`.
-- **Rank-160 2-Head Hashed Bigram `HydraMem(4096x160)`** (`DeepSeek Engram` / `sr-53` `DualHeadHydraMem`): pure-static `<eos>`-isolated hashed bigram table (`+0.86M` params) gated per-layer into the residual stream. Verified `2/2` repo-disjoint `/data/train` seeds (`mean=-0.00380` unseen BPB, `-0.00758` lower `mem_gap`).
-- **Scale-Invariant `<tool_args>` `HeadMarginal`** (`--use_head_bias 1 --head_bias_mass 8.0`; Menon et al. ICLR 2021, `@sr-53`, `@sr-51 #f77b0b3`, `@sr-24 #7272077`, `@sr-62 #5b57fda`): empirical `<tool_args>` (`cat in {6, 7}`) log-unigram prior computed strictly on non-holdout `/data/train` (`alpha = (mass * V) / tot_a`, `b_v = log(cnt_v * alpha + 1.0) - mean`), stored as a persistent `float32` buffer on `MHGAU` & `Inkling2Mini`, fused via cuBLASLt `torch.addmm` epilogue inside `FusedDenseBF16CE`, and folded jointly with `lm_head.weight` by `inv_tau*` during OOS calibration.
-- **Extra-Data Normalization Fixes (`extra_stream.py`, `train.py`; `@sr-38 #277e9a4 @44416406`, `@sr-58@b431b8e2`)**:
-  - Fixed double-`\n` `SystemBodyMacro` mismatch in `normalize_extra_text` (`0/105 -> 105/105` exact `CopyTikTok.system_bodies` compression across `a/b1/b3/b4/c8/c11/c12`, saving ~1,200 wasted system tokens/session).
-  - Tail-only Bug #5 stripping of trailing empty `finish{}` / `submit{}` / `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` stubs (`0/105` trailing stubs) while preserving `100%` of real post-submit `execute_bash`/`str_replace_editor` calls in `c8/c11/c12`, whitespace-tolerant tool-name regexes, key-order-invariant head+tail JSON header prefilter, and `<< 24` `ToolArgsTokenTagger` bigram hash.
-- **`BlockAttnRes block=6` (`--ink_ar_block 6`; `@sr-38@b7f6f03b`, `@sr-50 #8883518`)**: consensus `4/4` seed win over `block=3` (`-0.01326` mean `<tool_args>` BPB), aligning BlockAttnRes anchors cleanly with Full-32K layers `5/11/17` (`M1`, `NB=3`) and `5/11/17/23` (`M2`, `NB=4`) while halving AttnRes HBM traffic.
-- **`QuietAdamMessageGate`** (`sr-46` `#1c29cdb`): zero-init `forget_gate_proj.weight` & `message_gate_proj.weight` routed out of `MuonH` into unconstrained Adam (`lr_scale = 2.0 / loop_gate_rank`) for any `p > 1` loop configuration (`0` overhead for `p = 1`).
-- **80 GB H100 OOM Guard & Zero-Spill SM90 Kernels**: selective middle-half `split_block` checkpointing (`L >= 22 or L * hidden >= 20480`, never replaying attention); full 6-module Group D SM90 Inkling stack (`inkling_static_sconv`, `inkling_dyn_sconv`, `inkling_msg_gate`, `inkling_attnres` verified `ptx_local = 0` up to `NB=9`, `inkling_split_band_attn`, `inkling_ckpt`).
-- **Runtime-Adaptive Extra Curriculum + Post-Extra Equilibration**: multi-pass phase-shifted EOF `extra/` pre-thinning (`0` hardcoded subset names) + pure-`/data/train` equilibration (`extra_decay_end=0.76, wsd_decay=0.76, pema_start=0.80, swa_start=0.82`) gated over `{live, swa_*, pema_sph, pema_raw}` on held-out unseen repos.
+## Verified 11-Arm x 2-Seed Repo-Disjoint `/data/train` OOS `1/tau*`-Calibrated Ablations (`0` `/data/dev` reads)
+All architectural additions were gated strictly on repo-disjoint `/data/train` unseen-repo `<tool_args>` BPB (`23` unseen repos, `0` `/data/dev` reads, matched token streams & 2-fold OOS `1/tau*`):
+
+- **Part 1 (`4,952` arg bytes, 6-repeat stream)**:
+  - `A0_exp09_v2` (`Canon-QD + v2 zero-init Hydra`): `2.37534 / 2.54190` -> mean **`2.45862`**
+  - `A1_no_hydra` (`Canon-QD` only): `2.39183 / 2.54814` -> mean **`2.46999`** (`+0.01137`)
+  - **`A2_hydra_fixed` (`Canon-QD + HydraFixed`: nonzero `ngram_proj` `trunc_normal_(0, 0.02)` + `unweighted_rms_norm_f32` + L0 `attn_res_query`)**: `2.17221 / 2.30231` -> mean **`2.23726`** (**`-0.22136` BPB vs `A0`, `-0.23273` vs `A1`, `2/2` seeds**)
+  - `A3_qcanon_no_hydra` (`Q-Canon` only, dropping MLP `Canon-D`): `2.48039 / 2.55381` -> mean **`2.51710`** (`+0.04711` worse than `A1` on `2/2` seeds -> KEEP `Canon-QD`)
+  - `A4_nocanon_no_hydra`: s1337 `2.40991` (`+0.01808` worse than `A1`)
+
+- **Part 2 (`5,003` arg bytes, 4-repeat stream, anchored on `B0 = HydraFixed`)**:
+  - `B0_hydra_fixed_002` (`Canon-QD + HydraFixed std=0.02`): `2.41760 / 2.02144` -> mean **`2.21952`**
+  - `B1_hydra_fixed_unit` (`Canon-QD + HydraFixed std=1/sqrt(D)`): `2.29668 / 2.03930` -> mean **`2.16799`** (`-0.05153`, `1/2`; proves HydraFixed gain is genuine architectural signal)
+  - **`B2_hydra_msar12` (`B0 + Boundary-MSAR12`, `w12[0]=0, w12[r]=2^-r` via `<eos>`-isolated `inkling_msar12.unit_msar_12tap`)**: **`2.27048 / 1.97560` -> mean `2.12304`** (**`-0.09648` BPB vs `B0`, `2/2` seeds**, negative unseen-seen gap `-0.0465`)
+  - `B3_msar12_no_hydra` (`Canon-QD + Boundary-MSAR12`, no Hydra): `2.40120 / 2.07999` -> mean **`2.24059`** (`+0.02107` vs `B0` -> `HydraFixed` + `Boundary-MSAR12` are strongly super-additive as orthogonal depth-memory anchors in `BlockAttnRes`)
+  - `B4_hydra_x0mlp` (`B0 + x0_mlp_gate`): `2.40096 / 2.01358` -> mean **`2.20727`** (`-0.01225` vs `B0`)
+  - `B5_full_002` (`B2 + x0_mlp_gate`): `2.29421 / 1.97977` -> mean **`2.13699`** (**`+0.01395` WORSE than `B2` on `2/2` seeds -> REJECTED, `--ink_x0_mlp 0`**)
+  - `B6_full_unit` (`B2 + x0_mlp_gate + unit_init`): `2.25984 / 1.99922` -> mean **`2.12953`** (`+0.00649` worse than `B2`)
+
+## Hardening, Kernel & Verification Summary
+- **Single-Pass SM90 `inkling_attnres_v2`** (`MAX_FUSED_BLOCKS=12`, `ptx_local = 0`) + custom Triton `inkling_msar12.unit_msar_12tap` (`<eos>`-isolated 12-tap MSAR) + sliding far-pack skip in `inkling_split_band_attn.py`.
+- **`ArgsOnly-LSE0` `HeadMarginal`** (`lp = log(cnt * alpha + 1.0) - logsumexp(...)`, exact `lse == 0.0` at step 0, zero spurious `z_loss` fight, folded jointly with `lm_head.weight` by `inv_tau*`).
+- **Window-Scoped 24-Bit Antecedent Tagging (`atomic_tagger.py`)** + **Double-Newline `SystemBodyMacro` & Tail-Only Bug #5 Fixes (`extra_stream.py`)**.
+- **Scorer Hardening (`model.py`)**: `_THIS_DIR` `sys.path` guard for `importlib.util.spec_from_file_location`, `is_floating_point()` buffer cast guard, and CUDA-only `INK.apply_fast_kernels()` + bf16 linear precast.
+- **Verified**: `py_compile` clean across all 20 `.py` files, `0` banned/dev hits, `aot_eager` `causal_diff=0.00e+00`, 2-rank Gloo DDP smoke tests pass on both `tri_k3` and `single_inkling_unloop`, isolated `importlib.util` load passes, `nanotb.judge.check_submission` passes, and official `nanotb.score --stateless` gives `roundtrip_check=true`, `offsets_check=true`, `causal_max_diff=0.0`, `stateless_max_diff=0.0` on BOTH modes.

@@ -130,16 +130,19 @@ class AtomicThinkMixin:
                 if q >= c_start:
                     full_cat[c_start:q + 1] = 1
 
-        # Collision-free transducer-canonicalized prequential split (6 vs 7) + hindsight copy-source tag (8):
-        # `canon_lut` maps single/double-escaped JSON tokens -> raw AND `cat -n` gutters (`\n    43\t`) -> `\n`,
-        # matching `<tool_args>` lines copied from `cat -n` `<tool_response>` outputs in ONE exact `searchsorted` pass.
-        arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
-        arg_pos = arg_pos[arg_pos >= 1]
-        if len(arg_pos) > 0 and n_ids >= 2:
-            ids64 = np.asarray(ids_no_eos, dtype=np.int64)
+        # Window-scoped `[w_lo, w_hi)` collision-free 24-bit transducer-canonicalized prequential split (6 vs 7)
+        # + hindsight copy-source tag (8): ensures cropped continuation windows (`c_lo > 0`) never tag out-of-window
+        # antecedents as copyable (`cat=7`) while matching full-session tagging identically when `c_lo == 0`.
+        w_lo = max(0, min(int(c_lo), n_ids))
+        w_hi = max(w_lo, min(int(c_hi), n_ids))
+        w_len = w_hi - w_lo
+        arg_rel = np.flatnonzero(full_cat[w_lo:w_hi] == 6)
+        arg_rel = arg_rel[arg_rel >= 1]
+        if len(arg_rel) > 0 and w_len >= 2:
+            ids64 = np.asarray(ids_no_eos[w_lo:w_hi], dtype=np.int64)
             canon_ids = self.canon_lut[ids64]
-            bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
-            i_arg = arg_pos - 1
+            bg_canon = (canon_ids[:-1] << 24) | canon_ids[1:]
+            i_arg = arg_rel - 1
 
             arg_keys = bg_canon[i_arg]
             uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
@@ -153,21 +156,21 @@ class AtomicThinkMixin:
             q_c = np.flatnonzero(hit_c)
             u_c = idx_c[q_c]
 
-            first_q = np.full(U, n_ids + 1, dtype=np.int64)
+            first_q = np.full(U, w_len + 1, dtype=np.int64)
             if len(q_c) > 0:
                 np.minimum.at(first_q, u_c, q_c)
 
             is_copy = first_q[inv_arg] < i_arg
-            full_cat[arg_pos[is_copy]] = 7
+            full_cat[w_lo + arg_rel[is_copy]] = 7
 
             occ_u = np.bincount(u_c, minlength=U)
             rare_u = occ_u <= 24
-            src_tok_mask = np.zeros(n_ids, dtype=bool)
+            src_tok_mask = np.zeros(w_len, dtype=bool)
             if len(q_c) > 0:
                 valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
                 src_tok_mask[valid_qc] = True
                 src_tok_mask[valid_qc + 1] = True
-            cat_slice = full_cat[:n_ids]
+            cat_slice = full_cat[w_lo:w_hi]
             cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
 
         return full_cat[c_lo:c_hi].copy()

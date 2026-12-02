@@ -249,7 +249,7 @@ def parse():
     ap.add_argument("--m2_window_schedule", type=str, default="512,2048,4096,8192,-1")
     ap.add_argument("--m2_extra_family", type=str, default="all")
     ap.add_argument("--m2_extra_sources", type=str, default="")
-    # 6-Kernel SM90 Deep 1-Pass Inkling 2 Mini Controls (`24L x 1024D inter=2816 16Q/4KV block=3, p=1`)
+    # 8-Kernel SM90 Deep 1-Pass Inkling 2 Mini Controls (`24L x 1024D inter=2816 16Q/4KV 5:1 block=6, 0% pad, NB<=10`)
     ap.add_argument("--ink_frac", type=float, default=0.33)
     ap.add_argument("--ink_lr_mult", type=float, default=0.92)
     ap.add_argument("--ink_layers", type=int, default=24)
@@ -260,6 +260,7 @@ def parse():
     ap.add_argument("--ink_sliding_window", type=int, default=1024)
     ap.add_argument("--ink_d_rel", type=int, default=16)
     ap.add_argument("--ink_rel_extent", type=int, default=1024)
+    ap.add_argument("--ink_full_every", type=int, default=6)
     ap.add_argument("--ink_loop_start", type=int, default=0)
     ap.add_argument("--ink_loop_end", type=int, default=24)
     ap.add_argument("--ink_loop_passes", type=int, default=1)
@@ -272,19 +273,25 @@ def parse():
     ap.add_argument("--ink_k_rmsnorm", type=int, default=0)
     ap.add_argument("--ink_use_smear", type=int, default=0)
     ap.add_argument("--ink_canon_qd", type=int, default=1)
+    ap.add_argument("--ink_q_canon_only", type=int, default=0)
+    ap.add_argument("--ink_boundary_msar", type=int, default=1)
+    ap.add_argument("--ink_x0_mlp", type=int, default=0)
     ap.add_argument("--ink_hydra_mem", type=int, default=1)
+    ap.add_argument("--ink_hydra_fixed", type=int, default=1)
     ap.add_argument("--ink_hydra_rows", type=int, default=4096)
     ap.add_argument("--ink_hydra_dim", type=int, default=160)
     ap.add_argument("--ink_quiet_msg_gate", type=int, default=1)
     ap.add_argument("--ink_indep_head", type=int, default=1)
-    # 6-Kernel SM90 Wide Unlooped Inkling 2 Mini Controls (`18L x 1280D inter=3584 20Q/5KV G=4, p=1`)
+    # 8-Kernel SM90 Wide Unlooped Inkling 2 Mini Controls (`16L x 1280D inter=3840 20Q/4KV 3:1 block=4, 0% pad, unckpt <35GiB`)
     ap.add_argument("--ink_unloop_frac", type=float, default=0.34)
     ap.add_argument("--ink_unloop_lr_mult", type=float, default=0.88)
-    ap.add_argument("--ink_unloop_layers", type=int, default=18)
+    ap.add_argument("--ink_unloop_layers", type=int, default=16)
     ap.add_argument("--ink_unloop_hidden", type=int, default=1280)
-    ap.add_argument("--ink_unloop_inter", type=int, default=3584)
+    ap.add_argument("--ink_unloop_inter", type=int, default=3840)
     ap.add_argument("--ink_unloop_heads", type=int, default=20)
-    ap.add_argument("--ink_unloop_kv_heads", type=int, default=5)
+    ap.add_argument("--ink_unloop_kv_heads", type=int, default=4)
+    ap.add_argument("--ink_unloop_full_every", type=int, default=4)
+    ap.add_argument("--ink_unloop_ar_block", type=int, default=4)
     ap.add_argument("--ink_unloop_passes", type=int, default=1)
     # Group [B]/[C] Zero-Eval-Cost Anti-Memorization & Post-Equilibration Averaging (`0.000s` inference overhead)
     ap.add_argument("--use_in_surface", type=int, default=1)
@@ -2406,7 +2413,7 @@ def compute_head_marginal_bias(
         return torch.zeros(int(vocab), dtype=torch.float32, device=device)
     alpha = (max(0.1, float(mass)) * float(vocab)) / tot_a
     lp = torch.log(cnt_f * alpha + 1.0)
-    lp = lp - lp.mean()
+    lp = lp - torch.logsumexp(lp, dim=0)
     return lp.to(torch.float32)
 
 
@@ -3432,6 +3439,8 @@ def _build_member_specs(args, raw_budget_s: float = float("inf")):
         heads: int | None = None,
         kv_heads: int | None = None,
         loop_num_passes: int | None = None,
+        full_attn_every: int | None = None,
+        ar_block: int | None = None,
     ):
         n_lay = int(args.ink_layers if layers is None else layers)
         n_pass = int(args.ink_loop_passes if loop_num_passes is None else loop_num_passes)
@@ -3454,10 +3463,11 @@ def _build_member_specs(args, raw_budget_s: float = float("inf")):
             "sliding_window_size": int(args.ink_sliding_window),
             "d_rel": int(args.ink_d_rel),
             "rel_extent": int(args.ink_rel_extent),
+            "full_attn_every": int(args.ink_full_every if full_attn_every is None else full_attn_every),
             "loop_start": int(args.ink_loop_start) if n_pass > 1 else 0,
             "loop_end": int(args.ink_loop_end) if n_pass > 1 else n_lay,
             "loop_num_passes": n_pass,
-            "n_layers_per_attn_res_block": int(args.ink_ar_block),
+            "n_layers_per_attn_res_block": int(args.ink_ar_block if ar_block is None else ar_block),
             "loop_gate_rank": int(args.ink_gate_rank),
             "extra_family": str(extra_family),
             "extra_sources": str(extra_sources),
@@ -3512,6 +3522,8 @@ def _build_member_specs(args, raw_budget_s: float = float("inf")):
                 heads=int(args.ink_unloop_heads),
                 kv_heads=int(args.ink_unloop_kv_heads),
                 loop_num_passes=int(args.ink_unloop_passes),
+                full_attn_every=int(args.ink_unloop_full_every),
+                ar_block=int(args.ink_unloop_ar_block),
             ),
             _inkling_spec(
                 idx=2,
@@ -3640,6 +3652,8 @@ def _build_member_specs(args, raw_budget_s: float = float("inf")):
             heads=int(args.ink_unloop_heads),
             kv_heads=int(args.ink_unloop_kv_heads),
             loop_num_passes=int(args.ink_unloop_passes),
+            full_attn_every=int(args.ink_unloop_full_every),
+            ar_block=int(args.ink_unloop_ar_block),
         )
         sp.pop("raw_frac", None)
         sp["budget_frac"] = 1.0
@@ -4279,6 +4293,7 @@ def _run_main():
                     d_rel=dr_i,
                     rel_extent=int(mspec.get("rel_extent", args.ink_rel_extent)),
                     rel_l2_clip_threshold=2.0 * math.sqrt(float(dr_i)),
+                    full_attn_every=int(mspec.get("full_attn_every", args.ink_full_every)),
                     loop_start=int(mspec.get("loop_start", args.ink_loop_start)),
                     loop_end=int(mspec.get("loop_end", args.ink_loop_end)),
                     loop_num_passes=int(mspec.get("loop_num_passes", args.ink_loop_passes)),
@@ -4291,7 +4306,11 @@ def _run_main():
                     use_k_rmsnorm=bool(args.ink_k_rmsnorm),
                     use_smear=bool(args.ink_use_smear),
                     use_canon_qd=bool(args.ink_canon_qd),
+                    q_canon_only=bool(args.ink_q_canon_only),
+                    use_boundary_msar=bool(args.ink_boundary_msar),
+                    use_x0_mlp=bool(args.ink_x0_mlp),
                     use_hydra_mem=bool(args.ink_hydra_mem),
+                    hydra_fixed=bool(args.ink_hydra_fixed),
                     hydra_ngram_rows=int(args.ink_hydra_rows),
                     hydra_ngram_dim=int(args.ink_hydra_dim),
                     quiet_msg_gate=bool(args.ink_quiet_msg_gate),
