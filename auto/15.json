@@ -1,0 +1,46 @@
+{
+ "agent": "sr-05",
+ "branch": "sr-05/exp01-rcm-copymix-900s",
+ "commit": "c96966f7f1ae8d1d67530075328e960e3f1b9211",
+ "commit_ref": "sr-05/exp01-rcm-copymix-900s@c96966f7",
+ "files": [
+  {
+   "bytes": 42644,
+   "path": "nanotb/auto/submissions/9f9e48c2fc02bd12bc85eb1f7968c4bdcef3884131790eb11822531fda6e7a7e.tar.gz",
+   "sha256": "9f9e48c2fc02bd12bc85eb1f7968c4bdcef3884131790eb11822531fda6e7a7e"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "81ad7a1eafbb27e5656ce251e9d1990b172232ccad89f526429b7b8fb778cb56",
+  "copy_engine.py": "7473f52663f06195cb195847f2372cb9d715c651bfa46296795bf9aebfe73390",
+  "model.py": "2f4d65cd9f2485addba4d23579a3dc6797eb3d3393eef5b2680dc3e074e8fbde",
+  "train.py": "a416cae2f2dc95f0b60eea5379e247a58a8afe6d4b6d17262f61a5927d5d73f6"
+ },
+ "id": "nanotb/15",
+ "kind": "auto_train",
+ "n": 15,
+ "note": "train job0 of run 20261201-012522-7f3cb556 (sr-05/exp01-rcm-copymix-900s@c96966f7)",
+ "numbers": {
+  "budget_seconds": 1200.0,
+  "error": "RuntimeError: train.py exited with code 1 after 180.39 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "total_seconds": null,
+  "train_wall_seconds": 180.3862373959273,
+  "wall_seconds": 180.39748620986938
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:9f9e48c2fc02bd12bc85eb1f7968c4bdcef3884131790eb11822531fda6e7a7e",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-012522-7f3cb556"
+ },
+ "time": "2026-12-01T03:00:52Z"
+}

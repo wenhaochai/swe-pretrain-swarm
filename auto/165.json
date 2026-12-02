@@ -1,0 +1,62 @@
+{
+ "agent": "sr-25",
+ "branch": "sr-25/exp02-dual-arch-swa-ttt-ptr-ensemble",
+ "commit": "f93fa04b9a999eb4a51e539d43053f1fcb013cc0",
+ "commit_ref": "sr-25/exp02-dual-arch-swa-ttt-ptr-ensemble@f93fa04b",
+ "files": [
+  {
+   "bytes": 118373,
+   "path": "nanotb/auto/submissions/725f037e36829135a0fadf481f0eb186bd31d7677784df44a6d6b88d8a339262.tar.gz",
+   "sha256": "725f037e36829135a0fadf481f0eb186bd31d7677784df44a6d6b88d8a339262"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "d9a897b89053da5c3a849e936697a3cc03613b2f776fd659108d78394d20f03b",
+  "calibrate.py": "9190ed143afcc370da89d24344a080ed28437f3ef2c9ac851d58b00ba30493e9",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "fit_pointer.py": "8d0b63477375ac649fa0a1a5a00a4f21815791208d43fedd249bbe59d90bf70c",
+  "lexical.py": "787597ee42289a76c70296ce1b89f442af6ddd09068eda7472448f787a9a130c",
+  "model.py": "650e726f03d766e1b4577b48d7ffa0d2096576ee8b73c92df565a30b0257ba41",
+  "optim_zero1.py": "4cbdb42cf91512283515a85895da0cf9f74137553ea95a0724cea9b7222bd4de",
+  "pointer.py": "f7e2181e0989555de6799cefa4db46d59800eafa8e86b0e0ef2466e131471218",
+  "rendercopy.py": "e2e4ecdc0426cac0fd064f967a53093470ea483c384c604fa187dc093fe7452e",
+  "swiglu_ttt.py": "e498314f2779322501e54ede987955345fa5219410ce5142c45ef9a7b0ef6012",
+  "train.py": "73b8c2d6adfe53d14dda0dca5b8b61bd545fc7d5f60c6e6907973a355282b943",
+  "triton_kernels.py": "b527530c6e2480ff12db10086e6fb990064adb224a7a100b2e5feb4d1264ad3f"
+ },
+ "id": "nanotb/165",
+ "kind": "auto_train",
+ "n": 165,
+ "note": "train job1 of run 20261201-031654-1f14a7f8 (sr-25/exp02-dual-arch-swa-ttt-ptr-ensemble@f93fa04b)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 21600.0,
+  "causal_check": true,
+  "dev_bpb": 0.11141785806986083,
+  "dev_bpb_reply": 0.20640346267985146,
+  "dev_bpb_tool_args": 0.11024037881133798,
+  "dev_bpb_tool_call": 0.09837098963451646,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 267.01265642396174,
+  "target": 0.1,
+  "total_seconds": 19789.40522511094,
+  "train_wall_seconds": 19522.392181353876,
+  "wall_seconds": 19789.415442705154
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:725f037e36829135a0fadf481f0eb186bd31d7677784df44a6d6b88d8a339262",
+  "grant": "train",
+  "job": 1,
+  "key": "job1",
+  "run": "20261201-031654-1f14a7f8"
+ },
+ "time": "2026-12-01T19:27:46Z"
+}
