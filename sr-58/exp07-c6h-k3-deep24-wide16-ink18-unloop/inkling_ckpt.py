@@ -17,7 +17,7 @@ from torch.utils.checkpoint import checkpoint as _torch_ckpt
 STATS = {"split_visits": 0}
 
 
-def _pre(M, blk, hidden_states, normed_blocks, prev_states_stack, msg_q, meta):
+def _pre(M, blk, hidden_states, normed_blocks, prev_states_stack, msg_q, meta, x0=None):
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
     dtype = hidden_states.dtype
     messages = None if (prev_states_stack is None or msg_q is None) else M.message_attn_res_layer(prev_states_stack, msg_q)
@@ -33,15 +33,26 @@ def _pre(M, blk, hidden_states, normed_blocks, prev_states_stack, msg_q, meta):
             q_in = M.rms_norm_f32(blk.q_msg_gate(h_in, qm), blk.input_layernorm, blk.eps).to(dtype)
             k_in = M.rms_norm_f32(blk.k_msg_gate(h_in, km), blk.input_layernorm, blk.eps).to(dtype)
             v_in = M.rms_norm_f32(blk.v_msg_gate(h_in, vm), blk.input_layernorm, blk.eps).to(dtype)
-        q, k, v, rel_states, sinks = M._SLIDE_PRE(
-            q_in, k_in, v_in,
-            blk.q_proj.weight, blk.q_scale,
-            blk.k_proj.weight, blk.k_sconv,
-            blk.v_proj.weight, blk.v_sconv,
-            blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
-            same1, same2, same3,
-            blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
-        )
+        if getattr(blk, "has_lexmix", False):
+            q, k, v, rel_states, sinks = M._SLIDE_PRE_LEX(
+                q_in, k_in, v_in, x0,
+                blk.q_proj.weight, blk.q_scale,
+                blk.k_proj.weight, blk.k_sconv,
+                blk.v_proj.weight, blk.ve_proj.weight, blk.ve_gate_1d, blk.ve_bias_1d, blk.v_sconv,
+                blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+                same1, same2, same3,
+                blk.H, blk.KV, blk.hd, blk.d_rel, blk.lexmix_gd, blk.qk_clip, blk.rel_clip, blk.eps,
+            )
+        else:
+            q, k, v, rel_states, sinks = M._SLIDE_PRE(
+                q_in, k_in, v_in,
+                blk.q_proj.weight, blk.q_scale,
+                blk.k_proj.weight, blk.k_sconv,
+                blk.v_proj.weight, blk.v_sconv,
+                blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+                same1, same2, same3,
+                blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
+            )
     else:
         if blk.attn_res_query is None:
             qh = kh = vh = hidden_states
@@ -57,15 +68,27 @@ def _pre(M, blk, hidden_states, normed_blocks, prev_states_stack, msg_q, meta):
         q_in = M.rms_norm_f32(qh, blk.q_input_layernorm, blk.eps).to(dtype)
         k_in = M.rms_norm_f32(kh, blk.k_input_layernorm, blk.eps).to(dtype)
         v_in = M.rms_norm_f32(vh, blk.v_input_layernorm, blk.eps).to(dtype)
-        q, k, v, rel_states, sinks = M._FULL_PRE(
-            q_in, k_in, v_in,
-            blk.q_proj.weight, blk.q_scale,
-            blk.k_proj.weight, blk.k_sconv_static, blk.k_sconv_proj.weight,
-            blk.v_proj.weight, blk.v_sconv_static, blk.v_sconv_proj.weight,
-            blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
-            log_scale, same1, same2, same3,
-            blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
-        )
+        if getattr(blk, "has_lexmix", False):
+            q, k, v, rel_states, sinks = M._FULL_PRE_LEX(
+                q_in, k_in, v_in, x0,
+                blk.q_proj.weight, blk.q_scale,
+                blk.k_proj.weight, blk.k_sconv_static, blk.k_sconv_proj.weight,
+                blk.v_proj.weight, blk.ve_proj.weight, blk.ve_gate_1d, blk.ve_bias_1d,
+                blk.v_sconv_static, blk.v_sconv_proj.weight,
+                blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+                log_scale, same1, same2, same3,
+                blk.H, blk.KV, blk.hd, blk.d_rel, blk.lexmix_gd, blk.qk_clip, blk.rel_clip, blk.eps,
+            )
+        else:
+            q, k, v, rel_states, sinks = M._FULL_PRE(
+                q_in, k_in, v_in,
+                blk.q_proj.weight, blk.q_scale,
+                blk.k_proj.weight, blk.k_sconv_static, blk.k_sconv_proj.weight,
+                blk.v_proj.weight, blk.v_sconv_static, blk.v_sconv_proj.weight,
+                blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+                log_scale, same1, same2, same3,
+                blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
+            )
     return q, k, v, rel_states, sinks, q_in, mm
 
 
@@ -133,11 +156,11 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, mm, meta):
     return (residual + m_f32).to(dtype), normed_br
 
 
-def split_block(M, blk, hidden_states, normed_blocks, prev_states_stack, msg_q, meta):
+def split_block(M, blk, hidden_states, normed_blocks, prev_states_stack, msg_q, meta, x0=None):
     """checkpoint(_pre) -> _attn (uncheckpointed) -> checkpoint(_post)."""
     STATS["split_visits"] += 1
     q, k, v, rel_states, sinks, q_in, mm = _torch_ckpt(
-        _pre, M, blk, hidden_states, normed_blocks, prev_states_stack, msg_q, meta,
+        _pre, M, blk, hidden_states, normed_blocks, prev_states_stack, msg_q, meta, x0,
         use_reentrant=False,
     )
     attn_out = _attn(M, blk, q, k, v, rel_states, sinks, meta)

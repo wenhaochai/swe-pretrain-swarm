@@ -203,8 +203,8 @@ def parse():
     ap.add_argument("--pema_every", type=int, default=8)
     ap.add_argument("--head_temp_cal", type=int, default=1, help="Zero-FLOP folded 1/tau* lm_head temperature calibration (sr-19 nanotb/241)")
     ap.add_argument("--val_docs", type=int, default=48)
-    ap.add_argument("--seen_eval_docs", type=int, default=16)
-    ap.add_argument("--eval_milestones", type=str, default="3000,6000,9000,12000")
+    ap.add_argument("--seen_eval_docs", type=int, default=0)
+    ap.add_argument("--eval_milestones", type=str, default="")
     ap.add_argument("--target_train_wall", type=float, default=20850.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -238,6 +238,10 @@ def parse():
     ap.add_argument("--ink_sublayer_scale", type=int, default=0)
     ap.add_argument("--ink_post_attn_scale", type=float, default=2.0)
     ap.add_argument("--ink_post_mlp_scale", type=float, default=0.5)
+    ap.add_argument("--ink_use_smear", type=int, default=1)
+    ap.add_argument("--ink_lexmix_mode", type=str, default="boundary8")
+    ap.add_argument("--ink_lexmix_gate_dim", type=int, default=32)
+    ap.add_argument("--ink_lexmix_gate_bias", type=float, default=-1.5)
     ap.add_argument("--ink_lr_mult", type=float, default=1.0)
     ap.add_argument("--ink_lr", type=float, default=0.020)
     ap.add_argument("--ink_adam_lr", type=float, default=0.008)
@@ -669,6 +673,8 @@ def fit_copy_tokenizer(
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     use_sys_macro: bool = True,
+    extra_root: str = "",
+    extra_subdirs=(),
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -771,11 +777,13 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
-    # Lossless SystemBodyMacro discovery on `--data/train` prefixes (~2,200 boilerplate tokens -> 1 macro token!)
+    # Lossless SystemBodyMacro discovery on `--data/train` AND `--data/train/extra` prefixes
+    # (~2,200-9,500-char boilerplate system prompts -> 1 macro token each; stripped from BPE chunks!)
     bodies = []
     if use_sys_macro:
         body_counts = collections.Counter()
         sys_hdr = M.SYSTEM_HEADER
+        hdr_len = len(sys_hdr)
         eot_s = "<|eot_id|>"
         for idx in cand_idxs[:min(128, len(cand_idxs))]:
             slo_b, shi_b = int(src_offs[idx, 0]), int(src_offs[idx, 1])
@@ -783,14 +791,45 @@ def fit_copy_tokenizer(
                 continue
             s_pre, _, _ = src_dec.decode_body(src_toks, slo_b, min(shi_b, slo_b + 3072))
             if s_pre.startswith(sys_hdr):
-                end_e = s_pre.find(eot_s, len(sys_hdr))
-                if end_e >= len(sys_hdr) + 64:
-                    body_counts[s_pre[len(sys_hdr):end_e]] += 1
+                end_e = s_pre.find(eot_s, hdr_len, hdr_len + 32780)
+                if end_e >= hdr_len + 64:
+                    body_sb = s_pre[hdr_len:end_e]
+                    if len(body_sb) <= 32768 and all(st not in body_sb for st in specials):
+                        body_counts[body_sb] += 1
+        if extra_root and os.path.isdir(extra_root) and extra_subdirs:
+            import gzip
+            bos_lit = "<|begin_of_text|>"
+            for sub in extra_subdirs:
+                gz_path = os.path.join(extra_root, str(sub), "sessions.jsonl.gz")
+                if not os.path.isfile(gz_path):
+                    continue
+                try:
+                    with gzip.open(gz_path, "rt", encoding="utf-8", errors="replace") as f_gz:
+                        for l_i, line in enumerate(f_gz):
+                            if l_i >= 24:
+                                break
+                            try:
+                                tx = json.loads(line).get("text") or ""
+                            except Exception:
+                                continue
+                            st_off = len(bos_lit) if tx.startswith(bos_lit) else 0
+                            if tx.startswith(sys_hdr, st_off):
+                                b0 = st_off + hdr_len
+                                b1 = tx.find(eot_s, b0, b0 + 32780)
+                                if b1 >= b0 + 128:
+                                    body_sb = tx[b0:b1]
+                                    if len(body_sb) <= 32768 and all(st not in body_sb for st in specials):
+                                        body_counts[body_sb] += 1
+                except Exception:
+                    pass
         bodies = [b for b, cnt in body_counts.most_common(16) if cnt >= 2]
 
     chunks = []
     for s in texts:
         sc = s
+        for body_sb in bodies:
+            if body_sb in sc:
+                sc = sc.replace(body_sb, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -1183,13 +1222,16 @@ class _BaseToolArgsTokenTagger:
         # Collision-free transducer-canonicalized prequential split (6 vs 7) + hindsight copy-source tag (8):
         # `canon_lut` maps single/double-escaped JSON tokens -> raw AND `cat -n` gutters (`\n    43\t`) -> `\n`,
         # matching `<tool_args>` lines copied from `cat -n` `<tool_response>` outputs in ONE exact `searchsorted` pass.
-        arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
-        arg_pos = arg_pos[arg_pos >= 1]
-        if len(arg_pos) > 0 and n_ids >= 2:
-            ids64 = np.asarray(ids_no_eos, dtype=np.int64)
+        # Scope antecedent search strictly to `[w_lo, w_hi)` so `pos > 0` slices never tag out-of-window copies as `cat=7`.
+        w_lo = max(0, int(c_lo))
+        w_hi = min(n_ids, int(c_hi))
+        arg_pos = np.flatnonzero(full_cat[w_lo:w_hi] == 6) + w_lo
+        arg_pos = arg_pos[arg_pos >= (w_lo + 1)]
+        if len(arg_pos) > 0 and (w_hi - w_lo) >= 2:
+            ids64 = np.asarray(ids_no_eos[w_lo:w_hi], dtype=np.int64)
             canon_ids = self.canon_lut[ids64]
             bg_canon = (canon_ids[:-1] << 24) | canon_ids[1:]
-            i_arg = arg_pos - 1
+            i_arg = (arg_pos - w_lo) - 1
 
             arg_keys = bg_canon[i_arg]
             uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
@@ -1203,7 +1245,7 @@ class _BaseToolArgsTokenTagger:
             q_c = np.flatnonzero(hit_c)
             u_c = idx_c[q_c]
 
-            first_q = np.full(U, n_ids + 1, dtype=np.int64)
+            first_q = np.full(U, (w_hi - w_lo) + 1, dtype=np.int64)
             if len(q_c) > 0:
                 np.minimum.at(first_q, u_c, q_c)
 
@@ -1212,12 +1254,12 @@ class _BaseToolArgsTokenTagger:
 
             occ_u = np.bincount(u_c, minlength=U)
             rare_u = occ_u <= 24
-            src_tok_mask = np.zeros(n_ids, dtype=bool)
+            src_tok_mask = np.zeros(w_hi - w_lo, dtype=bool)
             if len(q_c) > 0:
                 valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
                 src_tok_mask[valid_qc] = True
                 src_tok_mask[valid_qc + 1] = True
-            cat_slice = full_cat[:n_ids]
+            cat_slice = full_cat[w_lo:w_hi]
             cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
 
         return full_cat[c_lo:c_hi].copy()
@@ -2972,6 +3014,8 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             max_mb=args.tok_fit_max_mb,
             tc_frac=args.tok_fit_tc_frac,
             use_sys_macro=bool(args.use_sys_macro),
+            extra_root=os.path.join(train_dir, "extra"),
+            extra_subdirs=("a", "b1", "b3", "b4", "c8", "c11", "c12"),
         )
         ctok.save(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0

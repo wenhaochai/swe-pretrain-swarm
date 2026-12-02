@@ -159,6 +159,10 @@ def build_inkling_cfg(args, leg_spec: dict, ctok, T_final: int) -> dict:
     sub_scale = bool(leg_spec.get("sublayer_scale", getattr(args, "ink_sublayer_scale", 0)))
     pa_scale = float(leg_spec.get("post_attn_scale_init", getattr(args, "ink_post_attn_scale", 2.0)))
     pm_scale = float(leg_spec.get("post_mlp_scale_init", getattr(args, "ink_post_mlp_scale", 0.5)))
+    use_smear = bool(leg_spec.get("use_smear", getattr(args, "ink_use_smear", 1)))
+    lexmix_mode = str(leg_spec.get("lexmix_mode", getattr(args, "ink_lexmix_mode", "boundary8")))
+    lexmix_gd = int(leg_spec.get("lexmix_gate_dim", getattr(args, "ink_lexmix_gate_dim", 32)))
+    lexmix_gb = float(leg_spec.get("lexmix_gate_bias", getattr(args, "ink_lexmix_gate_bias", -1.5)))
     return dict(
         IM.CONFIG,
         vocab=int(ctok.vocab_size),
@@ -181,6 +185,10 @@ def build_inkling_cfg(args, leg_spec: dict, ctok, T_final: int) -> dict:
         sublayer_scale=sub_scale,
         post_attn_scale_init=pa_scale,
         post_mlp_scale_init=pm_scale,
+        use_smear=use_smear,
+        lexmix_mode=lexmix_mode,
+        lexmix_gate_dim=lexmix_gd,
+        lexmix_gate_bias=lexmix_gb,
         seq_len=int(T_final),
         bos_id=int(ctok.bos_id),
         eos_id=int(ctok.eos_id),
