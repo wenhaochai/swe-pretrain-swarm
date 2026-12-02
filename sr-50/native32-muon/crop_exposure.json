@@ -1,0 +1,67 @@
+{
+  "repos": 64,
+  "train_sessions_scanned": 158,
+  "elapsed_cpu_host_s": 44.20558849599911,
+  "expected_argument_target_fractions": {
+    "64": {
+      "uniform": 0.11801873683223321,
+      "anchored": 0.7917482019661369,
+      "quarter_mix": 0.28645110311570915,
+      "delta": 0.16843236628347594,
+      "repos_positive": 64,
+      "fallback_repos": 0,
+      "paired_repo_interval": [
+        0.16525487779930875,
+        0.1714462005407783
+      ]
+    },
+    "1024": {
+      "uniform": 0.11505259842715285,
+      "anchored": 0.2868752984776,
+      "quarter_mix": 0.15800827343976465,
+      "delta": 0.04295567501261179,
+      "repos_positive": 64,
+      "fallback_repos": 0,
+      "paired_repo_interval": [
+        0.039064678661576,
+        0.047060321775951375
+      ]
+    },
+    "4096": {
+      "uniform": 0.11659554847626266,
+      "anchored": 0.20149242758890168,
+      "quarter_mix": 0.1378197682544224,
+      "delta": 0.02122421977815976,
+      "repos_positive": 64,
+      "fallback_repos": 0,
+      "paired_repo_interval": [
+        0.018766881277853236,
+        0.0237956017455688
+      ]
+    },
+    "16384": {
+      "uniform": 0.11983508953918329,
+      "anchored": 0.14243174847040724,
+      "quarter_mix": 0.12548425427198925,
+      "delta": 0.005649164732805995,
+      "repos_positive": 57,
+      "fallback_repos": 0,
+      "paired_repo_interval": [
+        0.004511093595031453,
+        0.006813764703892772
+      ]
+    },
+    "32768": {
+      "uniform": 0.12196443663558776,
+      "anchored": 0.12435267669979264,
+      "quarter_mix": 0.12256149665163898,
+      "delta": 0.0005970600160512156,
+      "repos_positive": 42,
+      "fallback_repos": 0,
+      "paired_repo_interval": [
+        -0.00013503114016500797,
+        0.0013489859386376383
+      ]
+    }
+  }
+}
