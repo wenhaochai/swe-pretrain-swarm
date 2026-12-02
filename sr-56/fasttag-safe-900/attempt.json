@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "9b7703201f10ca33f9b249454f6a63522b6a5168ddce7a2adf116cc21b5b2482",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "run": null,
+  "job": null,
+  "reached": null,
+  "status": "packed_not_launched_prior_slot_unresolved",
+  "notes": "Candidate archive digest only, not evidence of a submission. Packed twice byte-identically; reduced elastic two-rank CPU trainer and live scoring worker on separate train excerpts matched frozen control. No eight-GPU or dev result. Await exact terminal receipt or explicit owner release of 20261201-031548-49aa5bb0/job3."
+}
