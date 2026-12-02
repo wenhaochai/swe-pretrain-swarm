@@ -1,0 +1,11 @@
+{
+  "status": "submitted",
+  "group": "A",
+  "setup": "4959 updates (Inkling 2 Mini D=512, 12L 3-pass = 24 visits, ~154.10M params, equal-step control vs 0.1670 owner reference)",
+  "job": 3,
+  "dev_bpb_tool_args": null,
+  "submission_sha256": "ad64c3a89e6234fd6713aeeac863b4186b0f26003521ae95511482890795ece6",
+  "bytes": 31098,
+  "files": 8,
+  "notes": "Inkling 2 Mini equal-4,959-step trunk + verified two-seed #1 readout/init winner asym23_prebias_indep (head_mode=asym23: 23*sigmoid((raw+5)/7.5)+marginal_bias fitted at runtime on /data/train rank 0 and broadcast; indep_head=True breaking +9.95-nat Block 0 -> final_h self-token echo; emb_sqrtD=False) + all 4 Group D SM90 fused kernels (inkling_sconv, inkling_ckpt, inkling_attnres, inkling_attn_fused) + zero-spill _InklingTritonAttn + guard_dev_opens + --step_wall_cap 8580. Pure-static (test_time_adaptation=false), norm-preserving MuonH + linear WSD."
+}
