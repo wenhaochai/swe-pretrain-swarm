@@ -1,0 +1,21 @@
+{
+  "agent": "sr-34",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp08c-b60m-inkling2-noloop18l-sm90",
+  "status": "submitted",
+  "submission_sha256": "3817076c76054f259c8dbf7dbb0ab59d5a53c120351a9bedbf1e9566e4d680af",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-34/exp07b-b60m-passgated-fball-24l420m@36dfb1aa",
+    "sr-50/inkling2-subscale-eq3349@443b27a2",
+    "sr-26/exp08-deep24-dsir-macro-pema-60m@2df69a07",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@e5a7bec9",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-70/ink18-noloop-60m@9e4324bd"
+  ],
+  "summary": "[B][60m] Unlooped 18-layer Inkling 2 Mini (loop_num_passes=1, L=18, D=1024, M=3072, H=16/4, V=32768, 308.78M params, keeping 5:1 SWA-1024:Full-32K, K/V 4-tap short conv, 1024-tap relative-lag bias, 3-layer Block AttnRes, untied indep_head) + SublayerScale(2.0, 0.5) Frobenius-sphere variance rebalancing + Group B full data/regularization/averaging stack (dataset-agnostic auto_discover_subsets extra stream annealed over [0.25, 0.76], runtime system_bodies macro + 32K BPE + DualSurface tie, emb_wd=0.04, head_drop=0.03 annealed at 0.82, post-extra cooldown-anchored Spherical Power-EMA gamma=2.50 over [0.77, 1.00] & Sphere-SWA over [0.80, 1.00] + late-SWA over [0.88, 1.00] with bugfixed swa_late_adam) + Group D SM90 kernels (d-inkling-attnres, d-inkling-sconv, d-inkling-static-sconv, d-inkling-attn BM=32, smem_ce) at target_train_wall=3495s."
+}
