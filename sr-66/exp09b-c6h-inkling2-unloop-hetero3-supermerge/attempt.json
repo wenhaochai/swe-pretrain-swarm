@@ -7,6 +7,6 @@
   "status": "staged_verified",
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
-  "notes": "Pure-static 1.237B (1.019B non-emb) sequential K=3 heterogeneous unlooped Inkling 2 Mini ensemble (deep24_b6 389.3M + wide18_d1280 GQA=5 458.2M + widewin24_sw2048 389.3M) + Hybrid Simplex/PoE beta_geo + ens_temp calibration (0.00e+00 parity) + 0B-spill SM90 kernels + multi-member extra_stream reuse fix.",
-  "submission_sha256": "6710681628fc313d6442b3880fcf055f8f8b600c11788f29f3f70bca42dccea9"
+  "notes": "Pure-static 1.237B (1.019B non-emb) sequential K=3 heterogeneous unlooped Inkling 2 Mini ensemble (deep24_b6 389.3M + wide18_d1280 GQA=5 458.2M + widewin24_sw2048 389.3M) + fixed ArgsOnly-LSE0 head_bias (-0.02620 cal BPB 2/2 seeds) + cross-extra runtime SystemBodyMacro(12) + select_verified_dense_ce parity gate + Hybrid Simplex/PoE beta_geo + ens_temp calibration (0.00e+00 parity) + 0B-spill SM90 kernels + multi-member extra_stream reuse fix.",
+  "submission_sha256": "04e1ad8543caac25b74003985eece95435e1151459c54e6fb5ed4790064bbb5d"
 }

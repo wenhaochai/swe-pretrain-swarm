@@ -364,6 +364,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
         z_loss_coeff: float = 0.0, tok_nll_out=None, surf_owners=None,
         grad_scale: float = 1.0, accum_wgrad: bool = False, launch_rs: bool = True,
+        head_bias=None,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -394,6 +395,11 @@ class FusedDenseBF16CE(torch.autograd.Function):
         else:
             W_use = W_bf16
         W_t = W_use.t()
+        hb_use = None
+        if head_bias is not None:
+            hb_use = head_bias if head_bias.dtype == W_use.dtype else head_bias.to(W_use.dtype)
+            if not hb_use.is_contiguous():
+                hb_use = hb_use.contiguous()
         for i in range(0, N, chunk):
             m = min(chunk, N - i)
             hc = h[i:i + m]
@@ -403,7 +409,10 @@ class FusedDenseBF16CE(torch.autograd.Function):
             rn_c = ws.raw_nll[:m]
             ct_c = conj_tgt[i:i + m] if (b_conj_val > 0.0 and conj_tgt is not None) else ws.dummy_conj[:m]
 
-            torch.mm(hc, W_t, out=buf_c)
+            if hb_use is not None:
+                torch.addmm(hb_use, hc, W_t, out=buf_c)
+            else:
+                torch.mm(hc, W_t, out=buf_c)
             if kern_info is not None:
                 kern, smem_elems = kern_info
                 kern(
@@ -518,8 +527,22 @@ class FusedDenseBF16CE(torch.autograd.Function):
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
-            None, None, None, None, None, None,
+            None, None, None, None, None, None, None,
         )
+
+
+def select_verified_dense_ce(enabled: bool, vocab: int, hidden: int, device: torch.device) -> bool:
+    """Pre-clock cross-rank numerical parity gate: disables cached SMEM CE on any rank mismatch."""
+    if device.type != "cuda":
+        return False
+    ok = bool(enabled) and verify_dense_bf16_ce(vocab, hidden, device)
+    if dist.is_initialized() and dist.get_world_size() > 1:
+        vote = torch.tensor(int(ok), dtype=torch.int32, device=device)
+        dist.all_reduce(vote, op=dist.ReduceOp.MIN)
+        ok = bool(vote.item())
+    if not ok:
+        _CE_KERNEL_CACHE[(torch.cuda.current_device(), int(vocab))] = None
+    return ok
 
 
 def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
@@ -540,21 +563,24 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
     a_mask[:64] = 0.0
     w_mean = w.sum()
     ws = DenseBF16CEWorkspace(512, vocab, hidden, device, world=1)
+    hb_f = torch.randn((vocab,), generator=gen, device=device, dtype=torch.float32) * 1.5
+    hb_f = hb_f - torch.logsumexp(hb_f, dim=0)
+    hb_bf16 = hb_f.to(torch.bfloat16)
 
-    for beta_conj, z_coeff in ((0.0, 0.0), (0.10, 0.0), (0.0, 2e-4)):
+    for beta_conj, z_coeff, use_hb in ((0.0, 0.0, False), (0.10, 0.0, False), (0.0, 2e-4, True)):
         h1 = h.detach().clone().requires_grad_(True)
         stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
         raw_out = torch.zeros((N,), device=device, dtype=torch.float32)
         loss1 = FusedDenseBF16CE.apply(
             h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
             conj if beta_conj > 0.0 else None, beta_conj, True,
-            z_coeff, raw_out,
+            z_coeff, raw_out, None, 1.0, False, True, (hb_bf16 if use_hb else None),
         )
         loss1.backward()
 
         h2 = h.detach().float().clone().requires_grad_(True)
         W2 = W.detach().float().clone().requires_grad_(True)
-        logits2 = h2 @ W2.t()
+        logits2 = h2 @ W2.t() + (hb_bf16.float()[None, :] if use_hb else 0.0)
         lse2 = torch.logsumexp(logits2, dim=-1)
         logp2 = logits2 - lse2[:, None]
         nll_t2 = F.nll_loss(logp2, tgt, reduction="none")

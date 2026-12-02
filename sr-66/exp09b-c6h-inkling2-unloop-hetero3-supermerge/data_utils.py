@@ -447,6 +447,8 @@ def fit_copy_tokenizer(
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     compress_system_body: bool = False,
+    extra_dir: str = "",
+    max_system_bodies: int = 12,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -549,9 +551,99 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
+    bodies = []
+    if compress_system_body:
+        _bos_pfx = "<|begin_of_text|>"
+        _eot_mark = "<|eot_id|>"
+        _max_b = max(1, int(max_system_bodies))
+
+        def _extract_sys_body(text: str):
+            st0 = len(_bos_pfx) if text.startswith(_bos_pfx) else 0
+            if not text.startswith(M.SYSTEM_HEADER, st0):
+                return None
+            b0 = st0 + len(M.SYSTEM_HEADER)
+            b1 = text.find(_eot_mark, b0, b0 + 32780)
+            if b1 < 0:
+                return None
+            body = text[b0:b1]
+            if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                return body
+            return None
+
+        primary_counts = collections.Counter()
+        if src_dec.eot_id is not None:
+            for idx in cand_idxs[:256]:
+                lo_s, hi_s = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+                ends = np.flatnonzero(src_toks[lo_s:min(hi_s, lo_s + 16384)] == src_dec.eot_id)
+                if len(ends):
+                    pref, _, _ = src_dec.decode_body(src_toks, lo_s, lo_s + int(ends[0]))
+                    st0 = len(_bos_pfx) if pref.startswith(_bos_pfx) else 0
+                    if pref.startswith(M.SYSTEM_HEADER, st0):
+                        body = pref[st0 + len(M.SYSTEM_HEADER):]
+                        if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                            primary_counts[body] += 1
+        # Primary `/data/train` system bodies ALWAYS come first so `extra_stream._extract_sys_prefix` stays exact
+        bodies = [body for body, n in primary_counts.most_common(min(4, _max_b)) if n >= 4]
+        seen_bodies = set(bodies)
+
+        # Runtime-discovered `/data/train/extra/*` system bodies (`README.md §1.2`: zero hardcoded subset names)
+        if extra_dir and os.path.isdir(extra_dir) and len(bodies) < _max_b:
+            import gzip as _gzip
+
+            extra_counts = collections.Counter()
+            try:
+                sub_names = sorted(os.listdir(extra_dir))
+            except OSError:
+                sub_names = []
+            for sub in sub_names:
+                if sub.startswith("."):
+                    continue
+                sub_p = os.path.join(extra_dir, sub)
+                if not os.path.isdir(sub_p):
+                    continue
+                gz_path = None
+                try:
+                    for fn in sorted(os.listdir(sub_p)):
+                        if fn.endswith(".jsonl.gz") and os.path.isfile(os.path.join(sub_p, fn)):
+                            gz_path = os.path.join(sub_p, fn)
+                            break
+                except OSError:
+                    continue
+                if gz_path is None:
+                    continue
+                try:
+                    with _gzip.open(gz_path, "rb") as fh:
+                        for _ in range(16):
+                            ln = fh.readline()
+                            if not ln:
+                                break
+                            try:
+                                obj = json.loads(ln)
+                            except Exception:
+                                continue
+                            txt = obj.get("text") if isinstance(obj, dict) else None
+                            if isinstance(txt, str) and txt:
+                                b_ex = _extract_sys_body(txt)
+                                if b_ex is not None:
+                                    extra_counts[b_ex] += 1
+                except Exception:
+                    continue
+            for body, n in extra_counts.most_common(_max_b):
+                if n >= 4 and body not in seen_bodies and len(bodies) < _max_b:
+                    bodies.append(body)
+                    seen_bodies.add(body)
+
+    body_set = set(bodies)
     chunks = []
     for s in texts:
         sc = s
+        if body_set:
+            st0 = len("<|begin_of_text|>") if sc.startswith("<|begin_of_text|>") else 0
+            if sc.startswith(M.SYSTEM_HEADER, st0):
+                b0 = st0 + len(M.SYSTEM_HEADER)
+                b1 = sc.find("<|eot_id|>", b0, b0 + 32780)
+                if b1 >= 0 and sc[b0:b1] in body_set:
+                    sc = sc[b1:]
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -559,20 +651,6 @@ def fit_copy_tokenizer(
             chunks.append(sc[j:j + 4096])
     for span in tc_spans:
         chunks.append(span)
-
-    bodies = []
-    if compress_system_body and src_dec.eot_id is not None:
-        counts = collections.Counter()
-        for idx in cand_idxs[:128]:
-            lo_s, hi_s = int(src_offs[idx, 0]), int(src_offs[idx, 1])
-            ends = np.flatnonzero(src_toks[lo_s:min(hi_s, lo_s + 16384)] == src_dec.eot_id)
-            if len(ends):
-                pref, _, _ = src_dec.decode_body(src_toks, lo_s, lo_s + int(ends[0]))
-                if pref.startswith(M.SYSTEM_HEADER):
-                    body = pref[len(M.SYSTEM_HEADER):]
-                    if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
-                        counts[body] += 1
-        bodies = [body for body, n in counts.most_common(4) if n >= 4]
 
     n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
@@ -627,8 +705,9 @@ def fit_copy_tokenizer(
     )
 
     verify_texts = list(texts[:min(8, len(texts))])
-    if bodies:
-        verify_texts.append(f"<|begin_of_text|>{M.SYSTEM_HEADER}{bodies[0]}<|eot_id|>hello")
+    for b_v in bodies:
+        verify_texts.append(f"<|begin_of_text|>{M.SYSTEM_HEADER}{b_v}<|eot_id|>hello")
+        verify_texts.append(f"{M.SYSTEM_HEADER}{b_v}<|eot_id|>world")
     for s in verify_texts:
         ids = ctok.encode(s)
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"

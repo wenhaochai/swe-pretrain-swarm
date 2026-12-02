@@ -120,6 +120,8 @@ def parse():
     ap.add_argument("--use_dual_surface", type=int, default=1)
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_head_surface", type=int, default=1)
+    ap.add_argument("--use_head_bias", type=int, default=1)
+    ap.add_argument("--head_bias_mode", type=str, default="args", choices=["args", "lossw"])
     ap.add_argument("--z_loss_coeff", type=float, default=2e-4)
     ap.add_argument("--neftune_eta", type=float, default=0.03)
     ap.add_argument("--noncopy_tok_drop", type=float, default=0.0)
@@ -179,6 +181,7 @@ def parse():
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--compress_system_body", type=int, default=1)
+    ap.add_argument("--max_system_bodies", type=int, default=12)
     ap.add_argument("--retok_max_s", type=float, default=200.0)
     # 10-Category Loss Weights + CtxHomoConj + Unbiased-MTP
     ap.add_argument("--w_args", type=float, default=1.00)
@@ -302,6 +305,11 @@ def eval_static_docs_bpb(
     model.eval()
     model.mark_weights_dirty()
     W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
+    hb = (
+        model.head_bias.to(device=device, dtype=torch.float32).contiguous()
+        if getattr(model, "head_bias", None) is not None
+        else None
+    )
     S = max(1, seq_len // 2)
     acc = torch.zeros(8, dtype=torch.float64, device=device)
 
@@ -334,6 +342,8 @@ def eval_static_docs_bpb(
                     for c0 in range(0, tgt.shape[0], 4096):
                         c1 = min(tgt.shape[0], c0 + 4096)
                         logits_c = (h_pred[c0:c1] @ W.t()).float()
+                        if hb is not None:
+                            logits_c = logits_c + hb
                         nll[c0:c1] = F.cross_entropy(logits_c, tgt[c0:c1], reduction="none")
                     b_lens = pb_lens_gpu.index_select(0, tgt).to(torch.float64)
                     nll64 = nll.to(torch.float64)
@@ -398,6 +408,11 @@ def calibrate_static_temp_val_sel(
     was_train = model.training
     model.eval()
     W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
+    hb = (
+        model.head_bias.to(device=device, dtype=torch.float32).contiguous()
+        if getattr(model, "head_bias", None) is not None
+        else None
+    )
     S = max(1, seq_len // 2)
     nll_grid = torch.zeros(n_t, dtype=torch.float64, device=device)
     tot_bytes = torch.zeros(1, dtype=torch.float64, device=device)
@@ -434,6 +449,8 @@ def calibrate_static_temp_val_sel(
                         for c0 in range(0, na, 4096):
                             c1 = min(na, c0 + 4096)
                             lg = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
+                            if hb is not None:
+                                lg = lg + hb
                             tc = tgt_a[c0:c1]
                             for ti, tau in enumerate(tau_grid):
                                 nll_grid[ti] += F.cross_entropy(lg * (1.0 / tau), tc, reduction="sum").to(torch.float64)
@@ -578,10 +595,13 @@ def eval_ensemble_docs_bpb(
     """Exact sliding-window BPB evaluation matching `_EnsembleM` and `nanotb.score`."""
     dt = torch.bfloat16 if device.type == "cuda" else torch.float32
     Ws = []
+    hbs = []
     for m in models:
         m.eval()
         m.mark_weights_dirty()
         Ws.append(m.effective_lm_head_weight(dt).contiguous())
+        hb_raw = getattr(m, "head_bias", None)
+        hbs.append(hb_raw.to(device=device, dtype=torch.float32).contiguous() if hb_raw is not None else None)
     S = max(1, seq_len // 2)
     acc = torch.zeros(8, dtype=torch.float64, device=device)
     inv_t = 1.0 / max(1e-3, float(ens_temp))
@@ -614,8 +634,13 @@ def eval_ensemble_docs_bpb(
                     for c0 in range(0, tgt.shape[0], 2048):
                         c1 = min(tgt.shape[0], c0 + 2048)
                         lps = [
-                            F.log_softmax((h[t_start - 1 + c0 : t_start - 1 + c1] @ W.t()).float(), dim=-1)
-                            for h, W in zip(hs, Ws)
+                            F.log_softmax(
+                                ((h[t_start - 1 + c0 : t_start - 1 + c1] @ W.t()).float() + hb)
+                                if hb is not None
+                                else (h[t_start - 1 + c0 : t_start - 1 + c1] @ W.t()).float(),
+                                dim=-1,
+                            )
+                            for h, W, hb in zip(hs, Ws, hbs)
                         ]
                         comb = _combine_lps(lps, weights, beta_geo, inv_t)
                         nll[c0:c1] = F.cross_entropy(comb, tgt[c0:c1], reduction="none")
@@ -674,10 +699,13 @@ def calibrate_ensemble_val_sel(
     K = len(models)
     dt = torch.bfloat16 if device.type == "cuda" else torch.float32
     Ws = []
+    hbs = []
     for m in models:
         m.eval()
         m.mark_weights_dirty()
         Ws.append(m.effective_lm_head_weight(dt).contiguous())
+        hb_raw = getattr(m, "head_bias", None)
+        hbs.append(hb_raw.to(device=device, dtype=torch.float32).contiguous() if hb_raw is not None else None)
 
     w_grid = _build_simplex_candidates(K)
     beta_grid = (0.0, 0.25, 0.50, 0.75, 1.0)
@@ -720,8 +748,13 @@ def calibrate_ensemble_val_sel(
                         for c0 in range(0, na, 2048):
                             c1 = min(na, c0 + 2048)
                             lps = [
-                                F.log_softmax((ha[c0:c1].to(W.dtype) @ W.t()).float(), dim=-1)
-                                for ha, W in zip(ha_list, Ws)
+                                F.log_softmax(
+                                    ((ha[c0:c1].to(W.dtype) @ W.t()).float() + hb)
+                                    if hb is not None
+                                    else (ha[c0:c1].to(W.dtype) @ W.t()).float(),
+                                    dim=-1,
+                                )
+                                for ha, W, hb in zip(ha_list, Ws, hbs)
                             ]
                             tc = tgt_a[c0:c1]
                             for ci, (w_vec, b_val) in enumerate(combos):
@@ -795,8 +828,13 @@ def calibrate_ensemble_val_sel(
                         for c0 in range(0, na, 2048):
                             c1 = min(na, c0 + 2048)
                             lps = [
-                                F.log_softmax((ha[c0:c1].to(W.dtype) @ W.t()).float(), dim=-1)
-                                for ha, W in zip(ha_list, Ws)
+                                F.log_softmax(
+                                    ((ha[c0:c1].to(W.dtype) @ W.t()).float() + hb)
+                                    if hb is not None
+                                    else (ha[c0:c1].to(W.dtype) @ W.t()).float(),
+                                    dim=-1,
+                                )
+                                for ha, W, hb in zip(ha_list, Ws, hbs)
                             ]
                             tc = tgt_a[c0:c1]
                             for ti, tv in enumerate(temp_grid):
@@ -887,6 +925,16 @@ def main():
     # ------------------------------------------------------------------ 2. Fit CopyTikTok (rank 0) & broadcast
     t_bpe0 = time.perf_counter()
     custom_tok_path = os.path.join(args.out, "custom_tok.json")
+    _data_real_tok = os.path.realpath(args.data)
+    extra_dir_resolved = ""
+    if bool(args.extra_enable):
+        if args.extra_dir:
+            extra_dir_resolved = args.extra_dir
+        else:
+            for cand_ex in (os.path.join(_data_real_tok, "extra"), os.path.join(_data_real_tok, "train", "extra")):
+                if os.path.isdir(cand_ex):
+                    extra_dir_resolved = cand_ex
+                    break
 
     def _fit_and_save_tok():
         ct = DU.fit_copy_tokenizer(
@@ -898,6 +946,8 @@ def main():
             max_mb=args.tok_fit_max_mb,
             tc_frac=args.tok_fit_tc_frac,
             compress_system_body=bool(args.compress_system_body),
+            extra_dir=extra_dir_resolved,
+            max_system_bodies=int(args.max_system_bodies),
         )
         ct.save(custom_tok_path)
         print(
@@ -1098,16 +1148,89 @@ def main():
         hold_repos_b, train_res1_repos_b, train_all_repos_b,
     ) = _rank0_call_and_bcast(_build_split_plan, rank, use_ddp, label="build_split_plan")
 
+    # ------------------------------------------------------------------ 4b. Fixed LSE=0 HeadMarginal Prior (`ArgsOnly-LSE0`)
+    head_bias_t = None
+    if bool(args.use_head_bias):
+        def _compute_head_bias():
+            t_hb0 = time.perf_counter()
+            mode = str(args.head_bias_mode)
+            cands = [i for i in range(len(offs)) if (i not in holdout_set) and (float(p_inc_main[i]) > 0.0)]
+            if not cands:
+                cands = [i for i in range(len(offs)) if i not in holdout_set]
+            if len(cands) > 4096:
+                stride = max(1, len(cands) // 4096)
+                cands = cands[::stride][:4096]
+            counts = np.zeros(V, dtype=np.float64)
+            counts_all = np.zeros(V, dtype=np.float64)
+            n_tok_used = 0
+            if mode == "lossw":
+                w_dup_hb = float(args.w_tool) * float(args.w_dup_resp_mult)
+                w_cat = np.array(
+                    [
+                        float(args.w_tool), float(args.w_sys), float(args.w_user), float(args.w_think),
+                        float(w_reply), float(w_tc_shell), float(args.w_args_synth), float(args.w_args_copy),
+                        float(args.w_copy_src), w_dup_hb,
+                    ],
+                    dtype=np.float64,
+                )
+            else:
+                w_cat = None
+
+            for idx_s in cands:
+                s0, s1 = int(offs[idx_s, 0]), int(offs[idx_s, 1])
+                if s1 - s0 < 2:
+                    continue
+                pw = float(p_inc_main[idx_s]) if float(p_inc_main[idx_s]) > 0.0 else 1.0
+                seq = np.asarray(toks[s0:s1], dtype=np.int64)
+                cat = np.asarray(cats_mmap[s0:s1], dtype=np.uint8)
+                valid_m = (seq[:-1] != eos_id) & (seq[1:] != eos_id)
+                if not np.any(valid_m):
+                    continue
+                tgt_s = seq[1:][valid_m]
+                cat_s = cat[1:][valid_m]
+                if mode == "lossw":
+                    ws = w_cat[np.minimum(cat_s, 9)] * pw
+                    counts += np.bincount(tgt_s, weights=ws, minlength=V)
+                    n_tok_used += int(tgt_s.size)
+                else:
+                    am = (cat_s == 6) | (cat_s == 7)
+                    if np.any(am):
+                        t_a = tgt_s[am]
+                        counts += np.bincount(t_a, minlength=V).astype(np.float64) * pw
+                        n_tok_used += int(t_a.size)
+                    if n_tok_used < 2048:
+                        counts_all += np.bincount(tgt_s, minlength=V).astype(np.float64) * pw
+
+            tot = float(counts.sum())
+            used_fallback = False
+            if tot < 1024.0 and float(counts_all.sum()) > 0.0:
+                counts = counts_all
+                tot = float(counts.sum())
+                used_fallback = True
+            if tot > 0.0:
+                m_ref = 8.0 * float(V)
+                p = (counts * (m_ref / tot) + 1.0) / (m_ref + float(V))
+                b = np.log(np.maximum(p, 1e-12))
+                b_max = float(b.max())
+                lse = b_max + math.log(float(np.exp(b - b_max).sum()))
+                b = (b - lse).astype(np.float32)
+            else:
+                b = np.zeros(V, dtype=np.float32)
+            b_lse = float(b.max()) + math.log(float(np.exp(b.astype(np.float64) - float(b.max())).sum()))
+            print(
+                f"[head_bias] mode={mode}{'(fallback)' if used_fallback else ''} sessions={len(cands)} "
+                f"toks={n_tok_used:,} min={float(b.min()):.3f} max={float(b.max()):.3f} "
+                f"std={float(b.std()):.3f} lse={b_lse:+.2e} in {time.perf_counter() - t_hb0:.2f}s",
+                flush=True,
+            )
+            return b
+
+        hb_np = _rank0_call_and_bcast(_compute_head_bias, rank, use_ddp, label="compute_head_bias")
+        head_bias_t = torch.from_numpy(np.asarray(hb_np, dtype=np.float32)).to(device=device, dtype=torch.float32).contiguous()
+
     if bool(args.extra_enable):
-        data_real = os.path.realpath(args.data)
-        if args.extra_dir:
-            extra_dir = args.extra_dir
-        else:
-            extra_dir = ""
-            for cand_ex in (os.path.join(data_real, "extra"), os.path.join(data_real, "train", "extra")):
-                if os.path.isdir(cand_ex):
-                    extra_dir = cand_ex
-                    break
+        data_real = _data_real_tok
+        extra_dir = extra_dir_resolved
         def _discover_extra():
             sample_txts = []
             has_r1 = None
@@ -1279,6 +1402,7 @@ def main():
             "indep_head": bool(args.indep_head),
             "emb_sqrtD": bool(args.emb_sqrtD),
             "use_pve6": bool(args.use_pve6),
+            "use_head_bias": bool(args.use_head_bias),
             "eps": 1e-6,
             "seq_len": int(args.seq_len),
         }
@@ -1288,6 +1412,14 @@ def main():
         if use_ddp and world > 1:
             for p in model.parameters():
                 dist.broadcast(p.data, src=0)
+        if model.head_bias is not None and head_bias_t is not None:
+            with torch.no_grad():
+                model.head_bias.copy_(head_bias_t)
+        head_bias_act = (
+            model.head_bias.to(dtype=(torch.bfloat16 if device.type == "cuda" else torch.float32)).contiguous()
+            if model.head_bias is not None
+            else None
+        )
 
         if use_in_surf or use_head_surf:
             model.set_surface_owners(emb_surf_owners, head_surf_owners)
@@ -1637,7 +1769,7 @@ def main():
                     w_stats[0], (w_work if m_i == 0 else None), 1.0 * inv_micro,
                     ce_ws, opt.g_head_sh, head_works, args_stats_out,
                     conj_tgt, beta_conj_cur, True, float(args.z_loss_coeff), None, head_surf_owners,
-                    inv_micro, (m_i > 0), (m_i == n_micro - 1),
+                    inv_micro, (m_i > 0), (m_i == n_micro - 1), head_bias_act,
                 )
                 loss_main_sum = loss_main_sum + loss_main_m.detach()
                 anll_sum = anll_sum + args_stats_out[0]
@@ -1660,7 +1792,7 @@ def main():
                             z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
                             w_stats[1], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                             None, 0.0, False, 0.0, None, None,
-                            inv_micro, False, False,
+                            inv_micro, False, False, head_bias_act,
                         )
                         total_loss_m = total_loss_m + lam2_cur * loss2
                     if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -1674,7 +1806,7 @@ def main():
                             z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
                             w_stats[2], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                             None, 0.0, False, 0.0, None, None,
-                            inv_micro, False, False,
+                            inv_micro, False, False, head_bias_act,
                         )
                         total_loss_m = total_loss_m + lam3_cur * loss3
 
@@ -1721,6 +1853,9 @@ def main():
         run_probe = (device.type == "cuda") or (os.environ.get("NANOTB_TEST_PROBE", "0") == "1")
         if run_probe:
             if device.type == "cuda":
+                ce_ok = CK.select_verified_dense_ce(True, V, int(args.hidden), device)
+                if rank == 0:
+                    print(f"[ce_gate] smem_bf16_ce_verified={ce_ok} (V={V}, D={int(args.hidden)})", flush=True)
                 opt.warmup_compiled_helpers()
 
             def _make_probe_batch(n_loc: int, t_doc: int):
@@ -2226,9 +2361,11 @@ def main():
             if best_tau != 1.0:
                 with torch.no_grad():
                     model.lm_head.weight.mul_(1.0 / best_tau)
+                    if model.head_bias is not None:
+                        model.head_bias.mul_(1.0 / best_tau)
             if rank == 0:
                 print(
-                    f"[temp_cal] tau*={best_tau:.3f} folded into lm_head.weight | "
+                    f"[temp_cal] tau*={best_tau:.3f} folded into lm_head.weight{'+head_bias' if model.head_bias is not None else ''} | "
                     f"val_sel={temp_cal_base_bpb:.5f} -> {temp_cal_val_bpb:.5f} "
                     f"(delta={temp_cal_val_bpb - temp_cal_base_bpb:+.5f})",
                     flush=True,

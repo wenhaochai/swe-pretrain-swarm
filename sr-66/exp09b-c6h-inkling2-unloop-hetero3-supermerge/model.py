@@ -1052,6 +1052,11 @@ class Inkling2Mini(nn.Module):
         self.final_input_query = nn.Parameter(torch.zeros(D))
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
+        self.use_head_bias = bool(self.c.get("use_head_bias", False))
+        if self.use_head_bias:
+            self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32))
+        else:
+            self.register_buffer("head_bias", None)
 
         self._emb_surf_owners = None
         self._head_surf_owners = None
@@ -1353,7 +1358,10 @@ class Inkling2Mini(nn.Module):
         cu, mx = doc_boundaries(ids_2d, eos_id=int(self.c.get("eos_id", EOS_ID)))
         h = self.hidden(ids_2d.reshape(-1), cu, mx, num_passes=num_passes)
         W = self.effective_lm_head_weight(h.dtype)
-        return (h @ W.t()).float().view(B, T, -1)
+        logits = (h @ W.t()).float()
+        if self.head_bias is not None:
+            logits = logits + self.head_bias.float()
+        return logits.view(B, T, -1)
 
 
 # Alias for external harnesses expecting `MHGAU` or `Inkling2Mini`
@@ -1373,6 +1381,7 @@ class _M:
         self._is_custom = isinstance(tok, CopyTikTok)
         self._W_cache = None
         self._W_cache_dt = None
+        self._hb_cache = None
 
     def eval(self):
         self.model.eval()
@@ -1403,10 +1412,16 @@ class _M:
         if self._W_cache is None or self._W_cache_dt != h.dtype:
             self._W_cache = self.model.effective_lm_head_weight(h.dtype).contiguous()
             self._W_cache_dt = h.dtype
+            hb_raw = getattr(self.model, "head_bias", None)
+            self._hb_cache = hb_raw.to(device=self.device, dtype=torch.float32).contiguous() if hb_raw is not None else None
         W = self._W_cache
+        hb = self._hb_cache
         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
-            out[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()
+            lg = (h[i : i + 4096] @ W.t()).float()
+            if hb is not None:
+                lg = lg + hb
+            out[i : i + 4096] = lg
         return out.view(B, T, -1)
 
 
@@ -1440,6 +1455,7 @@ class _EnsembleM:
         self._is_custom = isinstance(tok, CopyTikTok)
         self._W_caches = [None] * len(models)
         self._W_dts = [None] * len(models)
+        self._hb_caches = [None] * len(models)
 
     def eval(self):
         for m in self.models:
@@ -1473,6 +1489,7 @@ class _EnsembleM:
         active = [(k, w) for k, w in enumerate(self.weights) if w > 1e-6]
         hs = []
         Ws = []
+        hbs = []
         ws = []
         for k, w in active:
             mk = self.models[k]
@@ -1480,8 +1497,15 @@ class _EnsembleM:
             if self._W_caches[k] is None or self._W_dts[k] != hk.dtype:
                 self._W_caches[k] = mk.effective_lm_head_weight(hk.dtype).contiguous()
                 self._W_dts[k] = hk.dtype
+                hb_raw = getattr(mk, "head_bias", None)
+                self._hb_caches[k] = (
+                    hb_raw.to(device=self.device, dtype=torch.float32).contiguous()
+                    if hb_raw is not None
+                    else None
+                )
             hs.append(hk)
             Ws.append(self._W_caches[k])
+            hbs.append(self._hb_caches[k])
             ws.append(w)
 
         V = Ws[0].shape[0]
@@ -1492,7 +1516,13 @@ class _EnsembleM:
         chunk = 2048
         for i in range(0, N, chunk):
             j = min(N, i + chunk)
-            lps = [F.log_softmax((hk[i:j] @ Wk.t()).float(), dim=-1) for hk, Wk in zip(hs, Ws)]
+            lps = [
+                F.log_softmax(
+                    ((hk[i:j] @ Wk.t()).float() + hbk) if hbk is not None else (hk[i:j] @ Wk.t()).float(),
+                    dim=-1,
+                )
+                for hk, Wk, hbk in zip(hs, Ws, hbs)
+            ]
             if len(lps) == 1:
                 out[i:j] = lps[0] * inv_t
                 continue
