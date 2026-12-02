@@ -410,6 +410,7 @@ class ShardedSplitMuonH:
         self._swa_adam = None
         self.pema_count = 0
         self.pema_last_t = 0.0
+        self.pema_origin_t = 0.0
         self._pema_P_sh = None
         self._pema_head_sh = None
         self._pema_adam = None
@@ -575,6 +576,7 @@ class ShardedSplitMuonH:
         self._swa_adam = None
         self.pema_count = 0
         self.pema_last_t = 0.0
+        self.pema_origin_t = 0.0
         self._pema_P_sh = None
         self._pema_head_sh = None
         self._pema_adam = None
@@ -644,17 +646,25 @@ class ShardedSplitMuonH:
 
     @torch.no_grad()
     def pema_update(self, t_cur: float, gamma: float = 1.94):
-        """Accumulates zero-collective EDM2 Power-EMA (`(t_prev / t_cur)^(gamma + 1)`) on ZeRO-1 shards."""
+        """Accumulates zero-collective re-origined EDM2 Power-EMA on ZeRO-1 shards.
+
+        Re-origins `u(t) = max(1e-4, t - t_origin)` at snapshot 0 (`t_origin = t_0 - 2e-3`)
+        so snapshot 0's remaining weight at `t=1.0` decays to `~6e-10` instead of `(t_0)^4.5 = 0.327`
+        (`sr-06` `#ae6499e`: `-0.03618` BPB on 47/48 unseen repos vs non-re-origined PEMA).
+        """
         t_c = max(1e-4, float(t_cur))
         self.pema_count += 1
         if self._pema_P_sh is None:
             self._pema_P_sh = {k: v.detach().float().clone() for k, v in self.P_sh.items()}
             self._pema_head_sh = self.head_sh.detach().float().clone()
             self._pema_adam = [p.detach().float().clone() for p in self.adam_params]
+            self.pema_origin_t = t_c - 2e-3
             self.pema_last_t = t_c
             return
-        t_prev = min(self.pema_last_t, t_c)
-        beta_k = (t_prev / t_c) ** (float(gamma) + 1.0) if t_prev < t_c else 1.0
+        t_orig = float(getattr(self, "pema_origin_t", 0.0))
+        u_prev = max(1e-4, min(self.pema_last_t, t_c) - t_orig)
+        u_cur = max(u_prev, t_c - t_orig)
+        beta_k = (u_prev / u_cur) ** (float(gamma) + 1.0) if u_prev < u_cur else 1.0
         one_m_beta = max(0.0, min(1.0, 1.0 - beta_k))
         if one_m_beta > 0.0:
             for k, v in self.P_sh.items():
@@ -662,7 +672,7 @@ class ShardedSplitMuonH:
             self._pema_head_sh.lerp_(self.head_sh.float(), one_m_beta)
             for acc, p in zip(self._pema_adam, self.adam_params):
                 acc.lerp_(p.detach().float(), one_m_beta)
-        self.pema_last_t = t_c
+        self.pema_last_t = max(self.pema_last_t, t_c)
 
     @torch.no_grad()
     def sync_avg_to_model(self, mode: str = "swa", alpha: float = 1.0, live_adam_backup=None):
@@ -1031,7 +1041,7 @@ class ShardedInklingMuonH:
                 continue
             if p.ndim == 2:
                 self.muon_params.append(p)
-            elif name.endswith((".q_sconv", ".canon_d_gate", ".canon_d_up")):
+            elif name.endswith((".q_sconv", ".canon_d_gate", ".canon_d_up", ".x0_mlp_gate")):
                 self.non_2d_canon.append(p)
             else:
                 self.non_2d_base.append(p)
@@ -1186,6 +1196,7 @@ class ShardedInklingMuonH:
         self._swa_adam = None
         self.pema_count = 0
         self.pema_last_t = 0.0
+        self.pema_origin_t = 0.0
         self._pema_P_sh = None
         self._pema_head_sh = None
         self._pema_adam = None
@@ -1261,6 +1272,7 @@ class ShardedInklingMuonH:
         self._swa_adam = None
         self.pema_count = 0
         self.pema_last_t = 0.0
+        self.pema_origin_t = 0.0
         self._pema_P_sh = None
         self._pema_head_sh = None
         self._pema_adam = None

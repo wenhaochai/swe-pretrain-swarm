@@ -2,29 +2,27 @@
   "agent": "sr-63",
   "group": "C",
   "experiment": "exp10-c6h-crossfamily-k3-hydra-v2",
-  "status": "staged_preflight_passed",
+  "status": "staged_preflight_in_progress",
   "budget_seconds": 21600,
   "test_time_adaptation": false,
   "submission_archive": "/workspace/exp10_crossfamily_k3_hydra_v2.tar.gz",
-  "submission_sha256": "6f52327d7b27e51ee42a63f8009829f7bbe522e7f078560f371409c6ce93f8aa",
+  "submission_sha256": "a4553fbfb0d475bdaf4cfdc318b4e47902dc42edfdea466e4b4280831d2c9991",
   "architecture": {
     "ensemble_k": 3,
-    "params_total_M": 1284.21,
+    "use_x0_mlp_anchor": true,
+    "hydra_hash_mode": "none",
+    "reorig_pema": true,
+    "extra_tail_only_strip": true,
     "members": [
-      {"name": "m0_inkling2_wide18_d1280_m3584", "arch": "inkling_2_mini", "layers": 18, "hidden": 1280, "mlp_dim": 3584, "heads": 20, "kv_heads": 4, "attn_res_block": 6, "hydra_rows": 65536, "hydra_prime_offset": 0, "budget_frac": 0.36, "params_M": 457.74},
-      {"name": "m1_inkling2_24L_d1024_m2560", "arch": "inkling_2_mini", "layers": 24, "hidden": 1024, "mlp_dim": 2560, "heads": 16, "kv_heads": 4, "attn_res_block": 6, "hydra_rows": 65536, "hydra_prime_offset": 4, "budget_frac": 0.36, "params_M": 369.10},
-      {"name": "m2_mhgau_deep24_d1024_m2560", "arch": "mhgau", "layers": 24, "hidden": 1024, "mlp_dim": 2560, "heads": 16, "kv_heads": 16, "budget_frac": 0.28, "params_M": 457.37}
+      {"name": "m0_inkling2_wide18_d1280_m3584", "arch": "inkling_2_mini", "layers": 18, "hidden": 1280, "mlp_dim": 3584, "heads": 20, "kv_heads": 4, "attn_res_block": 6, "use_x0_mlp_anchor": true, "hydra_hash_mode": "none", "budget_frac": 0.36},
+      {"name": "m1_inkling2_24L_d1024_m2560", "arch": "inkling_2_mini", "layers": 24, "hidden": 1024, "mlp_dim": 2560, "heads": 16, "kv_heads": 4, "attn_res_block": 6, "use_x0_mlp_anchor": true, "hydra_hash_mode": "none", "budget_frac": 0.36},
+      {"name": "m2_mhgau_deep24_d1024_m2560", "arch": "mhgau", "layers": 24, "hidden": 1024, "mlp_dim": 2560, "heads": 16, "kv_heads": 16, "budget_frac": 0.28}
     ]
   },
   "preflight": {
     "judge_check_submission": "PASS",
     "forbidden_strings": 0,
-    "ddp_2rank_k3_smoke": "PASS (k=3 steps=12, member_val_bpbs=[4.5897, 4.6524, 4.5126] -> ens_oos_2fold=4.3706, gain=-0.1430)",
-    "roundtrip_check": true,
-    "offsets_check": true,
-    "causal_check": true,
-    "causal_max_diff": 0.0,
-    "stateless_check": true,
-    "stateless_max_diff": 0.0
+    "split_ckpt_parity": "0.00e+00 fwd & bwd",
+    "reorig_pema_snap0_weight": 6.252e-10
   }
 }

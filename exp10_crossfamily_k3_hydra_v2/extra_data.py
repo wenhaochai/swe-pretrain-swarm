@@ -191,20 +191,21 @@ def _swap_sys_body(txt: str) -> str:
     return txt
 
 
+_RE_EMPTY_TERM = re.compile(
+    r'\{\s*"name"\s*:\s*"(?:finish|submit)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}'
+)
+_RE_BASH_TOOL = re.compile(r'\{\s*"name"\s*:\s*"bash"\s*,')
+_RE_OBS_PREFIX = re.compile(r"<tool_response>\s*OBSERVATION:\s*\n")
+
+
 def _strip_terminal_empty_finish_or_submit(txt: str) -> str:
+    # Tail-only strip (last 400 chars): preserve post-submit review/verification/fix
+    # turns in c8/c11/c12 (which have 16.65% tool_args density; forward-scan truncation
+    # hurt OOS by +0.0163 BPB on 3/3 seeds in Group B ablation).
     tail_start = max(0, len(txt) - 400)
-    pos_emp = -1
-    for pat in (
-        '{"name": "finish", "arguments": {}}',
-        '{"name":"finish","arguments":{}}',
-        '{"name": "submit", "arguments": {}}',
-        '{"name":"submit","arguments":{}}',
-    ):
-        q = txt.rfind(pat, tail_start)
-        if q > pos_emp:
-            pos_emp = q
-    if pos_emp >= 0:
-        asst_pos = txt.rfind(_ASST_HDR, 0, pos_emp)
+    m = _RE_EMPTY_TERM.search(txt, tail_start)
+    if m is not None:
+        asst_pos = txt.rfind(_ASST_HDR, 0, m.start())
         if asst_pos > 0:
             return txt[:asst_pos]
     return txt
@@ -248,9 +249,8 @@ def _openhands_norm_text(txt: str, repo_key: str) -> str:
     txt = _swap_sys_body(txt)
     txt = _strip_terminal_empty_finish_or_submit(txt)
     ws = f"/workspace/{repo_key.replace('_', '__', 1)}__1.0" if repo_key else "/workspace/repo__1.0"
-    txt = txt.replace('{"name": "bash", ', '{"name": "execute_bash", ')
-    txt = txt.replace('{"name":"bash",', '{"name": "execute_bash", ')
-    txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
+    txt = _RE_BASH_TOOL.sub('{"name": "execute_bash",', txt)
+    txt = _RE_OBS_PREFIX.sub("<tool_response>", txt)
     txt = txt.replace("/testbed", ws)
     return txt
 
@@ -316,7 +316,7 @@ def _openhands_bash_norm_text(txt: str, repo_key: str) -> str:
 
 
 def _is_resolved_fast(line: bytes) -> bool:
-    hdr = line[:420]
+    hdr = line[:420] + (line[-420:] if len(line) > 420 else b"")
     return (
         b'"resolved": 1' in hdr
         or b'"resolved":1' in hdr
