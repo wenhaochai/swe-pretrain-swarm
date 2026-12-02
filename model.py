@@ -1325,30 +1325,6 @@ class MHGAU(nn.Module):
             return x
         return rms_norm(x, self.norm, self.c["eps"])
 
-    @torch.no_grad()
-    def hidden_prefix_layers(
-        self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
-        n_frozen: int, log_pos=None, sink_local=None,
-    ):
-        """Run the first `n_frozen` layers and return `(x, x0, skips)` for KV-cached upper-trunk TTA."""
-        use_bf16 = ids_flat.is_cuda or os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1"
-        dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw = self.embed(ids_flat).to(dt)
-        dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
-        x0 = rms_norm(raw, self.emb_norm, self.c["eps"])
-        L = len(self.layers)
-        n_enc = L // 2
-        skips = []
-        x = raw
-        for i in range(min(int(n_frozen), L)):
-            blk = self.layers[i]
-            sk = skips.pop() if (blk.use_skip and skips) else None
-            sk_mask = sink_global if blk.window < 0 else sink_loc
-            x = blk(x, x0, sk, cos, sin, dk_flat, lp_flat, sk_mask, cu_seqlens, max_seqlen)
-            if i < n_enc:
-                skips.append(x)
-        return x, x0, skips
-
 
 def doc_boundaries_and_pos(ids_2d, eos_id: int = EOS_ID):
     """ids [B, T] -> (cu_seqlens int32, max_len int, pos_ids long [B*T], doc_keep bool [B*T]).
