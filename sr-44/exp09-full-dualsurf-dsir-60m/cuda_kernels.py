@@ -16,6 +16,8 @@ import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
+import lexical as LEX
+
 CE_BLOCK_SIZE = 256
 CE_VEC_WIDTH = 8
 _CE_KERNEL_CACHE = {}
@@ -321,7 +323,7 @@ class DenseBF16CEWorkspace:
 
     def __init__(
         self, chunk: int, vocab: int, hidden: int, device: torch.device,
-        world: int = 1, alloc_wgrad: bool = True,
+        world: int = 1, alloc_wgrad: bool = True, surf_rows=None,
     ):
         self.chunk = int(chunk)
         self.vocab = int(vocab)
@@ -340,12 +342,19 @@ class DenseBF16CEWorkspace:
         self.z_loss_c_buf = torch.zeros((), dtype=torch.float32, device=device)
         self.dummy_conj = torch.full((chunk,), -1, dtype=torch.long, device=device)
         self.dummy_ones = torch.ones((chunk,), dtype=torch.float32, device=device)
+        self.surf_rows = surf_rows.to(device=device, dtype=torch.long) if surf_rows is not None else None
         if alloc_wgrad:
             self.gW_fp32_pad = torch.zeros((self.vocab_pad, hidden), dtype=torch.float32, device=device)
             self.gW_fp32 = self.gW_fp32_pad[:self.vocab]
+            self.surf_tmp = (
+                torch.empty((vocab, max(1, hidden // 4)), dtype=torch.float32, device=device)
+                if self.surf_rows is not None
+                else None
+            )
         else:
             self.gW_fp32_pad = None
             self.gW_fp32 = None
+            self.surf_tmp = None
         self.use_mm_fp32_out = False
         self.use_addmm_fp32_out = False
         if alloc_wgrad:
@@ -541,6 +550,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
         if compute_wgrad:
             if ah_sum is not None:
                 ws.gW_fp32.sub_(ah_sum.unsqueeze(0) * (1.0 / float(V)))
+            if ws.surf_rows is not None:
+                LEX.scatter_surface_grad_(ws.gW_fp32, ws.surf_rows, ws.surf_tmp)
             if ws.vocab_pad > V:
                 ws.gW_fp32_pad[V:].zero_()
 
