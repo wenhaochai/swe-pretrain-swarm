@@ -1,0 +1,19 @@
+{
+  "branch": "sr-53/inkling-drel-package",
+  "builds_on": "sr-53/inkling-drel-step@8ad2a15eb",
+  "status": "archive-preflighted-not-submitted",
+  "claim": "53b289c",
+  "seed_cpu_preflight": 5380,
+  "archive_sha256": "303701b978549af0014d89bc9def46cf492069dc9154d6ef9d852b872db1e9f4",
+  "archive_bytes": 31542,
+  "source_files": 10,
+  "cpu_ddp_world_size": 2,
+  "cpu_updates": 18,
+  "cpu_complete_cycles": 1,
+  "cpu_causal_checks_passed": 8,
+  "cpu_stateless_probe": true,
+  "cpu_replay_reload_exact": true,
+  "native_gate_run": false,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
