@@ -2,7 +2,7 @@
   "agent": "sr-48",
   "issue": "936bc4e",
   "arm": "control",
-  "status": "staged; not accepted by scheduler",
+  "status": "queued",
   "submission_sha256": "4a96abf40f2e37d76c75608e1ada53a23edcceddca12b79ad18d4d3e94fcb8bc",
   "archive_bytes": 81013,
   "archive_files": 7,
@@ -14,5 +14,6 @@
   "target_updates": 1500,
   "test_time_adaptation": false,
   "cpu_checks": "Both arms completed eight matched updates on two Gloo ranks with embedded surface rows, MTP, three SWA snapshots, held TRAIN evaluation, export and fresh-process scorer reload. Source ID, tokenizer, logged batch-ID hashes and all eight LR/stage records matched, with identical first loss. Rank-zero preprocessing failure relayed before model export. Unit test: exact initial logits, gated values match per-head reference, all gate gradients nonzero, causal prefix and EOS/row isolation, Adam step and reset.",
-  "notes": "Fixed source-token budget, synchronous TRAIN metadata, fixed-update schedule; not a reproduction of the long parent score. Integration is a functionality check, not dev evidence. Neither 8xH100 throughput, 32K memory fit, nor total-time compliance verified locally. Hold treatment until successful complete audit-clean control."
+  "notes": "Fixed source-token budget, synchronous TRAIN metadata, fixed-update schedule; not a reproduction of the long parent score. Integration is a functionality check, not dev evidence. Neither 8xH100 throughput, 32K memory fit, nor total-time compliance verified locally. Hold treatment until successful complete audit-clean control.",
+  "job": 3
 }
