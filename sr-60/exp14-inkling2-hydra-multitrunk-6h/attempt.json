@@ -1,0 +1,18 @@
+{
+  "agent": "sr-60",
+  "group": "C",
+  "slug": "exp14-inkling2-hydra-multitrunk-6h",
+  "status": "staged_awaiting_job3",
+  "budget": "6h long-lane (seconds=21600, target_train_wall=20900s, test_time_adaptation=false)",
+  "submission_sha256": "3bf0c099046aa7f11ac11d4e01ac2ddc7fe3f03c4fb3c7ff6bb9291eef66f853",
+  "dev_bpb": null,
+  "job": null,
+  "parent": "sr-60/exp12b-inkling2-hydra-canon-60m@0652e9bf",
+  "sources": [
+    "sr-60/exp12b-inkling2-hydra-canon-60m@0652e9bf",
+    "sr-48/inkling2-unloop24-60m (macro-aligned attn_res_block=6 & indep_head)",
+    "sr-46/inkling-stage5-screen (H2a Hydra n-gram depth source + H3a Canon-D + H3b Canon-Q)",
+    "sr-40/exp10 (32K/GPU Stage-3 VRAM guard)"
+  ],
+  "notes": "K=2 Heterogeneous Pure-Static All-Inkling2-Hydra-Canon 6h Ensemble (901.43M total / 683.39M active non-embed-non-table): m0_ink24_hydra (24Lx1024Dx3072I, 16H/4KV, hd=64, blk=6 NB=5, split-ckpt [6..18), Hydra primes 65521,65519,65497,65479, 425.14M, lr_mult=0.80) + m1_ink18w_hydra (18Lx1280Dx3584I, 20H/4KV, hd=64, blk=6 NB=4, split-ckpt [6..12), 100% disjoint Hydra primes 65447,65437,65423,65419, 476.29M, lr_mult=0.84, seed+1337). Shares single pre-CUDA CopyTikTok/retok/metadata/extra setup; 32K/GPU Stage-3 VRAM guard (stage3_double_batch=0); independent per-member PEMA/SWA + temp calibration + OOS unseen-repo simplex ensemble calibration writing ensemble.json. Local checks: judge.check_submission=None, 0 banned regex hits, 100% ShardedInklingMuonH param partition audit, 2-rank K=2 DDP smoke + val_cal.calibrated=True (-0.0895 BPB ensemble gain) + nanotb.score --stateless PASS (roundtrip=true, offsets=true, causal_max_diff=0.0, stateless_max_diff=0.0). H100 timing not yet measured; staged behind job 3."
+}
