@@ -159,7 +159,7 @@ def parse():
     # Zero-stall async /data/train/extra/ streaming with pass-gated start & WSD cooldown back to 100% /data/train
     ap.add_argument("--extra_enable", type=int, default=1,
                     help="1=enable zero-stall async /data/train/extra/ streaming with WSD anneal to 0.0 before cooldown/SWA")
-    ap.add_argument("--extra_subsets", type=str, default="b4:4,b3:3,b1:2,a:2")
+    ap.add_argument("--extra_subsets", type=str, default="auto")
     ap.add_argument("--extra_start_frac", type=float, default=0.25)
     ap.add_argument("--extra_ramp_frac", type=float, default=0.05)
     ap.add_argument("--extra_p_max", type=float, default=0.30)
@@ -2753,11 +2753,17 @@ def _run_main():
                             _ex_set.add(_ck)
                 exclude_repos_canon = sorted(_ex_set)
 
+            extra_disc_info = (
+                ES.auto_discover_subsets(train_dir)
+                if (int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None)
+                else None
+            )
+
             plan_pkg = (
                 sess_hashes, shard_of, n_prompts, eff_shards,
                 holdout_docs, fit_doc_ids, val_doc_ids, train_doc_ids, train_probe_ids,
                 p_inc, p_inc_p1, repo_ids, sel_stats, sel_stats_p1, meta_s, meta_err,
-                exclude_repos_canon,
+                exclude_repos_canon, extra_disc_info,
             )
         else:
             plan_pkg = None
@@ -2770,7 +2776,7 @@ def _run_main():
             sess_hashes, shard_of, n_prompts, eff_shards,
             holdout_docs, fit_doc_ids, val_doc_ids, train_doc_ids, train_probe_ids,
             p_inc, p_inc_p1, repo_ids, sel_stats, sel_stats_p1, meta_s, meta_err,
-            exclude_repos_canon,
+            exclude_repos_canon, extra_disc_info,
         ) = plan_pkg
         holdout_set = set(holdout_docs)
         smoke_mode = 0 < args.max_steps <= 16
@@ -3656,6 +3662,7 @@ def _run_main():
                     world=world,
                     seed=m_seed + 31337,
                     subsets=str(args.extra_subsets),
+                    discovered_info=extra_disc_info,
                     exclude_repos_canon=exclude_repos_canon,
                     max_queue=40,
                     target_T=cur_T,
@@ -3670,8 +3677,8 @@ def _run_main():
                     extra_stream = _es
                     if rank == 0:
                         print(
-                            f"[extra {arm_name}] started subsets={args.extra_subsets} start={args.extra_start_frac} "
-                            f"ramp={args.extra_ramp_frac} p_max={args.extra_p_max} "
+                            f"[extra {arm_name}] started subsets={args.extra_subsets}({_es.schedule_summary()}) "
+                            f"start={args.extra_start_frac} ramp={args.extra_ramp_frac} p_max={args.extra_p_max} "
                             f"anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
                             f"workers={args.extra_workers} excl_repos={len(exclude_repos_canon)}",
                             flush=True,
