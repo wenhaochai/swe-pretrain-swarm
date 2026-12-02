@@ -75,7 +75,7 @@
     ]
   },
   "fixture": {
-    "start": 58368,
+    "start": 7004,
     "seed": 23,
     "fit_repositories": 30,
     "prior_repositories_excluded": 44,

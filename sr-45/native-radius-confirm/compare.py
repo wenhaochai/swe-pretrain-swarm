@@ -52,8 +52,8 @@ for label,base,mod in [('quarter',control,old),('eighth',candidate,new)]:
     with torch.inference_mode():
         for text,spans in held:
             ids=m.tokenize(text);off=np.asarray(m.token_offsets(text));mask=score.model_output_mask(text,off,spans);early=score.model_output_mask(text,off,spans[:4]);total=first=0.;count=0
-            for lo,hi,start,_ in bpb.plan(len(ids),1024,None,ids[0]):
-                s=max(start,lo+1);ix=np.flatnonzero(mask[s:hi])+s
+            for lo,hi,score_start,_ in bpb.plan(len(ids),1024,None,ids[0]):
+                s=max(score_start,lo+1);ix=np.flatnonzero(mask[s:hi])+s
                 if len(ix):
                     x=torch.tensor(ids[lo:hi]);ce=torch.nn.functional.cross_entropy(m.logits(x[None])[0,ix-lo-1],x[ix-lo],reduction='none').double();total+=ce.sum().item();first+=ce[early[ix]].sum().item();count+=len(ix)
             assert count==mask.sum();bits.append(total/np.log(2));sizes.append(score.span_bytes(text,spans));early_bits.append(first/np.log(2));early_bytes.append(score.span_bytes(text,spans[:4]))
