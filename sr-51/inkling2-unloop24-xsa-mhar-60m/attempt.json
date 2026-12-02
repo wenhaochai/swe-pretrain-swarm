@@ -1,7 +1,7 @@
 {
   "group": "A",
-  "status": "staged, not submitted",
-  "job": null,
+  "status": "submitted after reboot; queued",
+  "job": 0,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -31,5 +31,6 @@
     "No GPU available here: execute fused CE loss/statistics/dH/dW parity gate on H100; run model kernels and test 8-rank NCCL optimizer/MTP on real staged 16K/32K batches.",
     "Measure peak allocated/reserved HBM with optimizer, backward, staged batches and snapshots; test checkpoint fallback, compile/warmup, data startup, steps/sec, and 32K score memory/latency on 8xH100.",
     "First official seed-0 train+score under the declared 3600s (including final SWA selection, saving, scoring and judge checks); actual total, AgenticBPB and comparative quality unknown. Seed-1 reproducibility and any arm comparisons not run."
-  ]
+  ],
+  "reached": null
 }
