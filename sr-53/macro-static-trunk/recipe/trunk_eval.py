@@ -32,11 +32,11 @@ def eval_trunk_bpb(model, ctok, toks, cats, offs, val_docs, rank: int, world: in
         lo, prev_hi = 0, 0
         while True:
             hi = min(n, lo + T)
-            ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
             cats_np = np.asarray(cats[slo + lo : slo + hi], dtype=np.uint8)
             score_from = max(1, prev_hi - lo)
             arg_mask = (cats_np[score_from:] == 6) | (cats_np[score_from:] == 7)
             if np.any(arg_mask):
+                ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
                 q_pos_np = np.flatnonzero(arg_mask) + (score_from - 1)
                 ids = torch.from_numpy(ids_np).to(device)
                 cu, _, pos, dk = M.doc_boundaries_and_pos(ids[None], eos_id)
