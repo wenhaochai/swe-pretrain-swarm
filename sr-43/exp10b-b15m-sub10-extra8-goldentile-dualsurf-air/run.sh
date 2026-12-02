@@ -41,9 +41,9 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --extra_subsets "b4,b1,b3,a" \
   --extra_s3_subsets "b4,b1" \
   --extra_tier_weights "b4:2.6,b1:2.2,b3:1.8,a:1.6" \
-  --extra_sub_strides "" \
+  --extra_sub_strides "b4:10,b1:18,b3:2,a:2" \
   --extra_oh_norm 1 \
-  --extra_max_toks_per_sub 150000000 \
+  --extra_max_toks_per_sub 120000000 \
   --extra_flush_toks 12000000 \
   --extra_frac_s2 0.70 \
   --extra_frac_s3 0.25 \
