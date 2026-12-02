@@ -151,7 +151,7 @@ def parse():
     ap.add_argument("--p2_dup_rel", type=float, default=0.50)
     ap.add_argument("--gap_probe_docs", type=int, default=16)
     ap.add_argument("--meta_timeout_s", type=float, default=240.0)
-    ap.add_argument("--sub10_proxy", type=int, default=1)
+    ap.add_argument("--sub10_proxy", type=int, default=0)
     ap.add_argument("--within_repo_norm", type=int, default=0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
@@ -190,7 +190,7 @@ def parse():
     ap.add_argument("--neftune_anneal_end", type=float, default=0.78)
     # Group B Exp08: Zero-Stall Async Multi-Rank Online-DSIR /data/train/extra/ + Pure-Target Cooldown Annealing
     ap.add_argument("--use_extra", type=int, default=1)
-    ap.add_argument("--extra_p_max", type=float, default=0.70)
+    ap.add_argument("--extra_p_max", type=float, default=0.65)
     ap.add_argument("--extra_anneal_start", type=float, default=0.72)
     ap.add_argument("--extra_anneal_end", type=float, default=0.90)
     ap.add_argument("--extra_res1_only", type=int, default=1)
@@ -225,7 +225,7 @@ def parse():
     ap.add_argument("--use_pointer", type=int, default=0)
     ap.add_argument("--use_copy_mixer", type=int, default=0)
     ap.add_argument("--holdout_docs", type=int, default=96)
-    ap.add_argument("--post_reserve_s", type=float, default=35.0)
+    ap.add_argument("--post_reserve_s", type=float, default=60.0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -237,7 +237,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=800.0)
+    ap.add_argument("--target_train_wall", type=float, default=3460.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument(
         "--curve_steps",
