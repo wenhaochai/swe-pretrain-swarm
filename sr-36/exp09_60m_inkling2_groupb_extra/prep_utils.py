@@ -1001,7 +1001,7 @@ class ToolArgsTokenTagger:
         if len(arg_pos) > 0 and n_ids >= 2:
             ids64 = np.asarray(ids_no_eos, dtype=np.int64)
             canon_ids = self.canon_lut[ids64]
-            bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
+            bg_canon = (canon_ids[:-1] << 24) | canon_ids[1:]
             i_arg = arg_pos - 1
 
             arg_keys = bg_canon[i_arg]

@@ -58,12 +58,15 @@ _CAT_IGNORE = 10
 
 _REPO_VER_TAIL_RE = re.compile(r"__[vV]?\d+(?:\.\d+)*$")
 _TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
+_BASH_TOOL_RE = re.compile(r'(<tool_call>\s*\{\s*"name"\s*:\s*)"bash"(\s*,)')
+_OBS_PREFIX_RE = re.compile(r"<tool_response>\s*OBSERVATION:\s*")
 _WS_DOUBLE_RE = re.compile(r"/workspace/[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+__")
-_TERM_EMPTY_FIN_RE = re.compile(
-    r'<tool_call>\s*\{\s*"name"\s*:\s*"(?:finish|submit)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>\s*(?:<\|eot_id\|>)?\s*$'
+_ASST_HDR_STR = "<|start_header_id|>assistant<|end_header_id|>"
+_EMPTY_TERM_TC_RE = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"(?:finish|submit)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
 )
 _TERM_ECHO_SUBMIT_RE = re.compile(
-    r"<tool_call>[^<]*COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT[\s\S]*$"
+    r"<tool_call>[^<]*COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
 )
 
 
@@ -386,23 +389,39 @@ def _apply_openhands_norm(txt: str, repo_key: str, train_prof: dict) -> str:
                 txt,
             )
     bash_tool = train_prof.get("bash_tool", "")
-    if bash_tool:
-        txt = txt.replace('{"name": "bash", ', f'{{"name": "{bash_tool}", ')
-    txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
+    if bash_tool and '"bash"' in txt:
+        txt = _BASH_TOOL_RE.sub(rf'\1"{bash_tool}"\2', txt)
+    if "OBSERVATION:" in txt:
+        txt = _OBS_PREFIX_RE.sub("<tool_response>", txt)
     if ('"returncode"' in txt) or ('"exit_code"' in txt) or ('"output_head"' in txt):
         txt = _unwrap_json_tool_responses(txt, append_exit_code=bool(train_prof.get("exit_code_fmt", True)))
-    # Strip terminal empty finish{} / submit{} tool_call near EOF (`< 600` chars) and terminal submit echo (`c4/c5`)
-    tail_start = max(0, len(txt) - 650)
-    tail = txt[tail_start:]
-    if ('"finish"' in tail or '"submit"' in tail) and "{}" in tail:
-        m_ef = _TERM_EMPTY_FIN_RE.search(tail)
+    # Bug #5 fix (credit @sr-38 #277e9a4): forward-scan AFTER the system turn for the FIRST empty-dict
+    # `finish{}` / `submit{}` call (and `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`) and truncate right before
+    # its enclosing assistant turn header. This removes both empty terminal tool calls AND the entire
+    # off-policy SWE-agent double-submit review/cleanup loop (`c8/c11/c12`).
+    search_lo = len(sys_prefix) if sys_prefix else 0
+    if not search_lo:
+        eot0 = txt.find(_EOT_STR)
+        if 0 < eot0 < 20000:
+            search_lo = eot0 + len(_EOT_STR)
+    if ('"finish"' in txt[search_lo:]) or ('"submit"' in txt[search_lo:]):
+        m_ef = _EMPTY_TERM_TC_RE.search(txt, search_lo)
         if m_ef is not None:
-            txt = txt[:tail_start + m_ef.start()].rstrip() + _EOT_STR
-    if "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" in txt[-1200:]:
-        tail2_start = max(0, len(txt) - 1200)
-        m_ec = _TERM_ECHO_SUBMIT_RE.search(txt[tail2_start:])
+            cut = txt.rfind(_ASST_HDR_STR, search_lo, m_ef.start())
+            if cut < search_lo:
+                cut = m_ef.start()
+            txt = txt[:cut].rstrip()
+            if txt and not txt.endswith(_EOT_STR):
+                txt = txt + _EOT_STR
+    if "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" in txt[search_lo:]:
+        m_ec = _TERM_ECHO_SUBMIT_RE.search(txt, search_lo)
         if m_ec is not None:
-            txt = txt[:tail2_start + m_ec.start()].rstrip() + _EOT_STR
+            cut = txt.rfind(_ASST_HDR_STR, search_lo, m_ec.start())
+            if cut < search_lo:
+                cut = m_ec.start()
+            txt = txt[:cut].rstrip()
+            if txt and not txt.endswith(_EOT_STR):
+                txt = txt + _EOT_STR
     return txt
 
 
@@ -514,15 +533,15 @@ def _scan_train_repo_sets(data_root: str, max_lines: int = 0):
         for i, raw_ln in enumerate(_iter_jsonl_gz(p)):
             if max_lines > 0 and i >= max_lines:
                 break
-            head = raw_ln[:4096]
-            mr = _REPO_KEY_BYTES_RE.search(head)
+            meta_bytes = raw_ln[:4096] + (raw_ln[-4096:] if len(raw_ln) > 4096 else b"")
+            mr = _REPO_KEY_BYTES_RE.search(meta_bytes)
             if not mr:
                 continue
             ck = _canon_repo_key(mr.group(1).decode("utf-8", "ignore"))
             if not ck:
                 continue
             all_repos.add(ck)
-            ms = _RESOLVED_BYTES_RE.search(head)
+            ms = _RESOLVED_BYTES_RE.search(meta_bytes)
             if ms and ms.group(1) == b"1":
                 res1_repos.add(ck)
     except Exception:
@@ -688,14 +707,15 @@ def _run_tier_stream(
             for raw_ln in _iter_jsonl_gz(spath):
                 if stop_event.is_set() or _reached_cap():
                     break
-                # Fast byte-level prefilter before full JSON decode when require_resolved1 is True
-                if require_resolved1 and (b'"resolved": 1' not in raw_ln[:4096] and b'"resolved":1' not in raw_ln[:4096]):
+                # Fast key-order-invariant byte-level prefilter (head + tail metadata) before full JSON decode
+                meta_bytes = raw_ln[:4096] + (raw_ln[-4096:] if len(raw_ln) > 4096 else b"")
+                if require_resolved1 and (b'"resolved": 1' not in meta_bytes and b'"resolved":1' not in meta_bytes):
                     continue
                 if crc_thresh < 0xFFFFFFFF:
                     if (zlib.crc32(raw_ln[:256], 0x5A36) & 0xFFFFFFFF) > crc_thresh:
                         continue
                 if excl_repos:
-                    mr = _REPO_KEY_BYTES_RE.search(raw_ln[:4096])
+                    mr = _REPO_KEY_BYTES_RE.search(meta_bytes)
                     if mr and _canon_repo_key(mr.group(1).decode("utf-8", "ignore")) in excl_repos:
                         continue
                 if require_think and (b"<think>" not in raw_ln[:24576]):
@@ -704,7 +724,8 @@ def _run_tier_stream(
                     rec = json.loads(raw_ln)
                 except Exception:
                     continue
-                if require_resolved1 and int(rec.get("resolved", -1)) != 1:
+                rv = rec.get("resolved")
+                if require_resolved1 and (rv is None or int(rv) != 1):
                     continue
                 txt = rec.get("text")
                 if not isinstance(txt, str) or len(txt) < 256:
