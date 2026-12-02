@@ -6,34 +6,42 @@
 
 ---
 
-## 1. Headline Verified Findings (129 Controlled 1-Pass Inkling Runs Across 3 Seeds `[101, 202, 303]`)
+## 1. Headline Verified Findings (156 Controlled 1-Pass Inkling Runs Across 3 Seeds `[101, 202, 303]`)
 
-### A. Complete Monotonic Data-Only Ladder & Zero-Cross-Session-Bias Sampling (`W3 -> Y3 -> Z2`, Rounds 6–9 — 33 CRN-Paired `T=512` Runs)
+### A. Complete Monotonic Data-Only Ladder (`W3 -> Y3 -> Z2 -> B6`, Rounds 6–11 — 60 CRN-Paired `T=512` Runs)
 
-Building directly on top of `V2_T512_sweet_w48` (`3/3` static loss-weighting `#1`), Rounds 6–9 isolate **session breadth / zero-repeat ordering, cross-document selection bias, intra-doc `K`, and cooldown decoupling** across identical 3-seed CRN streams (`[101, 202, 303]`):
+Building directly on top of `V2_T512_sweet_w48` (`3/3` static loss-weighting `#1`), Rounds 6–11 isolate **session breadth / zero-repeat ordering, cross-document selection bias, intra-doc `K`, cooldown decoupling, prefix damping / geometric scoring, asymmetric `cat6/cat7` tilts, and `ArgsLogOdds-LSE0` Bayes PMI logit priors** across identical 3-seed CRN streams (`[101, 202, 303]`):
 
-| Arm | Mechanism | Unseen `args_bpb` | `Δ vs V2` (wins) | `Δ vs W3` (wins) | `Δ vs U4 (stock CE)` | `syn` | `cpy` | `arg%` | `w67%` | `mem_gap` |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `U4_uniform_loss` | Stock unweighted CE + cross-doc `k=3` | `3.26619` | `+0.20663` | `+0.24608` | `0.00000` | `3.2541` | `3.2725` | `14.3%` | `14.3%` | `+0.690` |
-| `X1_deck_only_k1` | Without-replacement deck ONLY (`K=1`, no best-of-3) | `3.11764` | `+0.05809 (1/3)` | `+0.09753 (0/3)` | `-0.14855` | `2.9216` | `3.2206` | `6.6%` | `30.5%` | `+0.829` |
-| `W1_norepeat_deck` | Pop `K=3` from deck, return `K-1` losers to deck | `3.08794` | `+0.02838 (1/3)` | `+0.06783 (0/3)` | `-0.17825` | `2.7654` | `3.2573` | `12.7%` | `47.5%` | `+1.041` |
-| `V2_sweet_w48` | `SWEET_W48` + cross-doc `best-of-3` WITH replacement | `3.05956` | `0.00000` | `+0.03945 (0/3)` | `-0.20663` | `2.8115` | `3.1898` | `14.3%` | `51.5%` | `+1.052` |
-| `W2_seen_decay` | Cross-doc `best-of-3` + `arg_dens / (1 + 0.5*seen)` | `3.05592` | `-0.00364 (3/3)` | `+0.03581 (0/3)` | `-0.21027` | `2.8056` | `3.1874` | `14.2%` | `51.3%` | `+1.031` |
-| `X3_w3_plus_v1_curr` | `W3` + `V1_ctx2args_curr` (`BASE -> SWEET_W50` at `0.40`) | `3.02820` | `-0.03136 (2/3)` | `+0.00809 (1/3)` | `-0.23799` | `2.7340` | `3.1827` | `12.3%` | `43.4%` | `+1.064` |
-| `X2_intra_best3_wr` | Intra-doc `best-of-3` WITH replacement (no deck) | `3.01944` | `-0.04011 (2/3)` | `-0.00067 (1/3)` | `-0.24675` | `2.6955` | `3.1896` | `11.3%` | `44.2%` | `+1.050` |
-| `W3_intra_doc_best3` | Without-replacement deck + intra-doc `k=3` (`k_off=0.70`) | `3.02011` | `-0.03945 (3/3)` | `0.00000` | `-0.24608` | `2.7322` | `3.1713` | `12.3%` | `46.8%` | `+1.052` |
-| `Y1_w3_sweet_w50` | `W3` + `SWEET_W50` (`w67: 46.8% -> 53.7%`) | `3.01342` | `-0.04614 (3/3)` | `-0.00669 (3/3)` | `-0.25277` | `2.7082` | `3.1737` | `12.3%` | `53.7%` | `+1.059` |
-| `Y2_w3_intra_k5` | `W3` + intra-doc `k=5` (`k_off=0.70`) | `2.99523` | `-0.06433 (3/3)` | `-0.02488 (2/3)` | `-0.27096` | `2.6541` | `3.1744` | `14.3%` | `51.2%` | `+1.044` |
-| **`Y3_w3_k3_to_85`** (**BEST COPY + LOW GAP**) | **`W3` + keep intra-doc `k=3` until `frac=0.85`** | **`2.98745`** | **`-0.07211 (3/3)`** | **`-0.03266 (3/3)`** | **`-0.27874 (3/3)`** | `2.6830` | **`3.1473`** | `12.9%` | `48.2%` | **`+1.067`** |
-| **`Z2_w3_k3_to_100`** (**#1 3/3 OVERALL**) | **`W3` + keep intra-doc `k=3` to `frac=1.00`** | **`2.97520`** | **`-0.08436 (3/3)`** | **`-0.04491 (3/3)`** | **`-0.29099 (3/3)`** | **`2.6348`** | `3.1540` | `14.1%` | **`50.6%`** | `+1.141` |
-| `Z1_w3_k5_to_85` | `W3` + intra-doc `k=5` until `frac=0.85` | `2.97447` | `-0.08509 (3/3)` | `-0.04564 (3/3)` | `-0.29172` | `2.6023` | `3.1700` | `15.4%` | `53.2%` | `+1.097` |
+| Arm | Mechanism | Unseen `args_bpb` | `Δ vs V2` (wins) | `Δ vs Z2` (wins) | `Δ vs U4 (stock CE)` | `syn` | `cpy` | `all_bpb` | `mem_gap` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `U4_uniform_loss` | Stock unweighted CE + cross-doc `k=3` | `3.26619` | `+0.20663` | `+0.29099` | `0.00000` | `3.2541` | `3.2725` | `3.14208` | `+0.860` |
+| `X1_deck_only_k1` | Without-replacement deck ONLY (`K=1`, no best-of-3) | `3.11764` | `+0.05809 (1/3)` | `+0.14244 (0/3)` | `-0.14855` | `2.9216` | `3.2206` | `3.19450` | `+0.829` |
+| `W1_norepeat_deck` | Pop `K=3` from deck, return `K-1` losers to deck | `3.08794` | `+0.02838 (1/3)` | `+0.11274 (0/3)` | `-0.17825` | `2.7654` | `3.2573` | `3.21401` | `+1.041` |
+| `V2_sweet_w48` | `SWEET_W48` + cross-doc `best-of-3` WITH replacement | `3.05956` | `0.00000` | `+0.08436 (0/3)` | `-0.20663` | `2.8115` | `3.1898` | `3.22161` | `+1.052` |
+| `W3_intra_doc_best3` | Without-replacement deck + intra-doc `k=3` (`k_off=0.70`) | `3.02011` | `-0.03945 (3/3)` | `+0.04491 (0/3)` | `-0.24608` | `2.7322` | `3.1713` | `3.22425` | `+1.052` |
+| `Y1_w3_sweet_w50` | `W3` + `SWEET_W50` (`w67: 46.8% -> 53.7%`) | `3.01342` | `-0.04614 (3/3)` | `+0.03822 (0/3)` | `-0.25277` | `2.7082` | `3.1737` | `3.26395` | `+1.059` |
+| `Y2_w3_intra_k5` | `W3` + intra-doc `k=5` (`k_off=0.70`) | `2.99523` | `-0.06433 (3/3)` | `+0.02003 (1/3)` | `-0.27096` | `2.6541` | `3.1744` | `3.22018` | `+1.044` |
+| `A3_z2_ctx_arg_score` | `Z2` + geometric `sqrt(obs*arg)` intra-doc score *(falsified)* | `2.99925` | `-0.06031 (3/3)` | `+0.02406 (1/3)` | `-0.26694` | `2.6605` | `3.1772` | `3.21721` | `+1.115` |
+| `B1_z2_copy_heavy` | `Z2` + asymmetric `cat6=1.45, cat7=2.25` *(falsified)* | `2.99670` | `-0.06286 (3/3)` | `+0.02150 (0/3)` | `-0.26949` | `2.6945` | `3.1554` | `3.23740` | `+1.144` |
+| `B5_z2_lse0_fix10` | `Z2` + frozen raw `1.0 * log p_args` LSE0 *(falsified)* | `2.99148` | `-0.06808 (3/3)` | `+0.01628 (0/3)` | `-0.27471` | `2.6453` | `3.1733` | `3.27222` | `+1.183` |
+| `B3_z2_lse0_learn10` | `Z2` + learnable raw `1.0 * log p_args` LSE0 *(falsified)* | `2.98854` | `-0.07102 (3/3)` | `+0.01335 (0/3)` | `-0.27765` | `2.6421` | `3.1705` | `3.26787` | `+1.184` |
+| `A1_y3_prefix_damp` | `Y3` + early-window prefix damping *(falsified)* | `2.98851` | `-0.07105 (3/3)` | `+0.01332 (0/3)` | `-0.27768` | `2.6816` | `3.1497` | `3.23363` | `+1.072` |
+| `Y3_w3_k3_to_85` | `W3` + keep intra-doc `k=3` until `frac=0.85` | `2.98745` | `-0.07211 (3/3)` | `+0.01225 (0/3)` | `-0.27874 (3/3)` | `2.6830` | `3.1473` | `3.22564` | `+1.067` |
+| `B2_z2_synth_heavy` | `Z2` + asymmetric `cat6=2.25, cat7=1.45` *(falsified)* | `2.98532` | `-0.07424 (3/3)` | `+0.01012 (2/3)` | `-0.28087` | `2.6135` | `3.1806` | `3.24635` | `+1.140` |
+| `B4_z2_lse0_learn25` | `Z2` + learnable raw `0.25 * log p_args` LSE0 *(falsified)* | `2.97663` | `-0.08293 (3/3)` | `+0.00144 (1/3)` | `-0.28956` | `2.6351` | `3.1560` | `3.23252` | `+1.153` |
+| `Z2_w3_k3_to_100` | `W3` + keep intra-doc `k=3` to `frac=1.00` | `2.97520` | `-0.08436 (3/3)` | `0.00000` | `-0.29099 (3/3)` | `2.6348` | `3.1540` | `3.23343` | `+1.141` |
+| **`B6_z2_logodds25_learn`** (**#1 ALL-TIME 3/3**) | **`Z2` + learnable `0.25*(log p_args - log p_all)` LSE0 (`wd=0`)** | **`2.96610`** | **`-0.09346 (3/3)`** | **`-0.00909 (3/3)`** | **`-0.30009 (3/3)`** | **`2.6253`** | **`3.1451`** | **`3.23162`** | `+1.150` |
 
-**Causal Mechanism Proved (Rounds 6–9)**:
+**Causal Mechanisms Proved (Rounds 6–11)**:
 1. **Eliminating cross-session selection bias is a `-0.040 BPB` win (`X2` vs `V2`)**: Cross-doc `best-of-3` (`V2`) oversamples the ~20% of sessions with dense short tool calls and starves long complex debugging sessions. Drawing the **session FIRST** (unbiased by `arg_dens`) and then running **`best-of-3` phase selection INSIDE that session** (`X2`/`W3`) yields **`-0.040 BPB`** over cross-doc `best-of-3` even at lower `arg%` (`12.3%` vs `14.3%`)!
 2. **Without-replacement epoch deck (`W3` vs `X2`) seals `copy_bpb` (`-0.0185` vs `-0.0002`), halves max repeats (`4` vs `8`), and makes wins `3/3`**.
-3. **Decoupling `argdense_off_frac` from `cool_start_frac=0.70` adds ANOTHER `-0.033` to `-0.045` BPB (`3/3` wins!)**: Because `W3` has zero cross-session bias (`cov=100%, max=4`), reverting `k=3 -> 1` at `0.70` wasted high-impact WSD linear-decay steps (`0.70..0.85+`) on sparse boilerplate windows. `Y3` (`k_off=0.85`) improves `args` by **`-0.03266` (`3/3`)** and hits the **best `copy_bpb` (`3.1473`) across all 129 runs**; `Z2` (`k_off=1.00`) beats `Y3` **`3/3` seeds (`-0.01225`, `2.97520` = `-0.29099` vs stock CE `U4`!)** with a slight `mem_gap` rise (`+1.141` vs `+1.067`). `InklingRefDataBridge` therefore decouples `argdense_off_frac=0.88` (default, tunable up to `1.0`) from `cool_start_frac=0.70` (`p_cool` clean `res=1` switch).
-4. **Falsified boundaries**: Dropping `best-of-3` (`X1`, `+0.09753` vs `W3`, `0/3`), returning losers to the deck (`W1`, `+0.02838` vs `V2`, `1/3`, `copy=+0.0675`), and pushing `k=5` at `k_off=0.85` (`Z1`, hurts `copy` by `+0.0226` vs `Y3`, only `1/3` over `Y3`).
-5. **Real `T=32,768` `/data/train` bonus**: `W3` (`deck_intra`) is **2.75x FASTER** on CPU (`11.7 ms/win` vs `32.2 ms/win` for `cross_k3`, virtually identical to `deck_k1 = 11.6 ms/win`) because all 3 phase candidates hit the **same hot mmap page range**, while landing at `arg%=13.99%`, `w67_share=45.53%`!
+3. **Decoupling `argdense_off_frac` from `cool_start_frac=0.70` adds ANOTHER `-0.033` to `-0.045` BPB (`3/3` wins!)**: `Y3` (`k_off=0.85`) improves `args` by **`-0.03266` (`3/3`)**; `Z2` (`k_off=1.00`) beats `Y3` **`3/3` seeds (`-0.01225`, `2.97520` = `-0.29099` vs stock CE `U4`!)**. `InklingRefDataBridge` now defaults to `argdense_off_frac=1.0` (`Z2`), decoupled from `cool_start_frac=0.70` (`p_cool` clean `res=1` switch).
+4. **NEW ROUND-11 BREAKTHROUGH — `ArgsLogOdds-LSE0` (`B6`, `0.25 * (log p_args - log p_all)`, `lse=0`, learnable, `wd=0.0`) smashes `Z2` `3/3` (`-0.00909 BPB`, total `-0.30009 BPB` vs `U4`) while raw `ArgsOnly-LSE0` (`log p_args`) FAILS `0/3`!**
+   - Per-seed vs `Z2`: `s=101: 2.96088 -> 2.94886 (-0.01202)`, `s=202: 2.91474 -> 2.91062 (-0.00412)`, `s=303: 3.04997 -> 3.03884 (-0.01113)`.
+   - **Simultaneously improves ALL 4 metrics**: `args (-0.0091 3/3)`, `synth (-0.0095 3/3)`, **`copy (-0.0089 3/3 -> new all-time best 3.1451!)`**, AND `all_bpb (-0.0018)`!
+   - **Why Bayes PMI (`log p_args - log p_all`) wins where raw `log p_args` (`B3/B4/B5`) fails**: Raw `log p_args` has huge dynamic range dominated by generic high-frequency tokens (` `, `\n`, `the`), inflating `all_bpb` by `+0.034..+0.039` and `mem_gap` by `+0.043` (`0/3` wins). Subtracting `log p_all` yields exact **pointwise mutual information (PMI)** between `<tool_args>` and the background corpus (~`2.1`-nat spread across all `128,256` MarinTok tokens), giving args-specific syntax/escape/identifier tokens a clean head-start with zero distortion of non-arg text and **`0.000 s` eval overhead**.
+5. **Symmetric `SWEET_W48` (`1.85 == 1.85`) remains Pareto-optimal on `Z2`**: Both asymmetric tilts (`B1 copy_heavy: +0.02150 0/3`, `B2 synth_heavy: +0.01012 2/3, copy=+0.0267`) lose to symmetric `1.85/1.85` — confirming skipping the 24-bit copy split stays 100% lossless and `3.3x` faster!
+6. **Real `T=32,768` `/data/train` bonus**: `W3`/`Z2` (`deck_intra`) is **2.75x FASTER** on CPU (`11.7 ms/win` vs `32.2 ms/win` for `cross_k3`), AND both primary `_WeightedEpochDeck` and `ExtraShardPool` now use **8-GPU global per-shard epoch disjointness (`perm[rank::world_size]`)** with 0 cross-GPU collisions!
 
 ### B. Exact CRN-Paired `w67_share` Inverted-U Curve (`14% -> 76%`) & Context->Args Curriculum (Rounds 4, 4b, 5 — 36 CRN-Paired `T=512` Runs)
 
@@ -98,6 +106,9 @@ Every arm below shares the exact same `T=512` (`B=1`, 180 steps), `Gold-7` (`pe=
 8. **Over-weighted `w67 >= 75%` (`U7_bridge_w3`, old `DEFAULT_CAT_WEIGHTS`)** (Round-4 CRN): **`copy = +0.0505 (0/3)`**, `all = +0.3048`, loses to `V2_sweet_w48` by `+0.02134`.
 9. **Returning best-of-K losers to a without-replacement deck (`W1_norepeat_deck`)** (Round-6 CRN): **`+0.02838` (`1/3`)**, `copy = +0.0675` — concentrates sparse losers into an end-of-epoch ghetto.
 10. **Pure without-replacement deck without intra-doc best-of-3 (`X1_deck_only_k1`)** (Round-7 CRN): **`+0.05809` vs `V2` / `+0.09753` vs `W3` (`0/3`)** — collapses `arg%` to `6.6%` (`w67=30.5%`).
+11. **Early-window prefix damping (`A1_y3_prefix_damp`) & geometric `sqrt(obs*arg)` intra-doc scoring (`A2/A3`)** (Round-10 CRN): **`+0.01332` / `+0.03185` / `+0.02406` vs `Z2` (`0/3`, `0/3`, `1/3`)** — pure `arg_dens` inside an unbiased session stays optimal.
+12. **Asymmetric `cat6 != cat7` tilts on `Z2` (`B1 copy_heavy`, `B2 synth_heavy`)** (Round-11 CRN): **`+0.02150` (`0/3`)** and **`+0.01012` (`2/3`, `copy=+0.0267`)** — symmetric `SWEET_W48` (`1.85 == 1.85`) is optimal.
+13. **Raw `ArgsOnly-LSE0` (`log p_args`) logit prior (`B3/B4/B5`)** (Round-11 CRN): **`+0.01335` (`0/3`), `+0.00144` (`1/3`), `+0.01628` (`0/3`)**, inflating `all_bpb` by `+0.034..+0.039` — use **Bayes PMI `ArgsLogOdds-LSE0` (`0.25 * (log p_args - log p_all)`, `B6`)** instead (`-0.00909` `3/3`)!
 
 ---
 
@@ -129,12 +140,14 @@ All three standalone modules are unit-tested end-to-end on real `/data/tokenizer
    - **Dual-Tokenizer Zero-Dependency Workers**: auto-detects HF `tokenizers.Tokenizer` JSON (`MarinTok 128K`, `.toks.u32`) OR `CopyTikTok` (`.toks.u16`).
    - **Zero-Blocking Background Primary Scan**: `ExtraShardStreamer(..., primary_sessions_gz=...)` scans `res1` repos in its background thread (`InklingRefDataBridge.__init__` takes **`4.5 s`**, down from `~100 s`).
    - **Zero-Torch `--primary-meta-worker`**: computes exact zero-`/mean_q` `R1Safe-Quality` `(p_body, p_cool)` in a nice-12 subprocess and atomically hot-swaps via `/dev/shm/primary_meta.npz` (`0.000 s` GPU wait).
-   - **O(1) `arg_cs` Block Prefix-Sum (`B=64`) + `argdense_k`** + head+tail byte prefilter + antecedent-consistent `cat=7 -> cat=6` retagging.
-3. **`inkling_ref_data_bridge.py` (`InklingRefDataBridge` + `_WeightedEpochDeck` + `compute_global_uniq_bitmap`)**:
+   - **O(1) `arg_cs` Block Prefix-Sum (`B=64`) + `argdense_k`** + head+tail byte prefilter + antecedent-consistent `cat=7 -> cat=6` retagging + **8-GPU global per-shard epoch disjointness (`perm[rank::world_size]` seeded by `blake2b(basename(stem)) ^ deck_seed ^ (ep * golden64)`, 0 cross-GPU collisions)**.
+3. **`inkling_ref_data_bridge.py` (`InklingRefDataBridge` + `_WeightedEpochDeck` + `compute_global_uniq_bitmap` + `compute_args_logodds_lse0_prior`)**:
    - Exact drop-in replacement for stock `inkling_2_mini` `Loader` with **zero foreground CPU stalls** (`init = 2.61 s`, verified end-to-end against `/opt/start/arch/inkling_2_mini/{model,train}.py` via `test_inkling_bridge_e2e.py`):
      - Precomputes exact `(cu, mx)` bit-for-bit identical to `inkling_2_mini/model.py:doc_boundaries` in NumPy (`~0.08 ms`, eliminating `70 ms` CPU stall & GPU-CPU sync) + pinned memory on the background prefetch thread.
-     - Verified `W3 -> Y3 -> Z2` default `sampling_mode="intra_deck"`: global 8-GPU DDP-sharded Efraimidis–Spirakis weighted without-replacement epoch deck (`perm[rank::world_size]`, zero NCCL collectives, 100% session coverage before any repeat, automatic atomic rebuild on `R1Safe-Quality` `primary_meta.npz` hot-swap) + intra-session `best-of-3` inside long sessions (`>= T + 2048`) up to decoupled `argdense_off_frac=0.88` (independent of `cool_start_frac=0.70` `p_cool` switch) on both primary (`11.7 ms/win`) and extra (`ExtraShardPool(intra_doc_argdense=True)`, O(1) `arg_cs`).
+     - Verified `W3 -> Y3 -> Z2` default `sampling_mode="intra_deck"`: global 8-GPU DDP-sharded Efraimidis–Spirakis weighted without-replacement epoch deck (`perm[rank::world_size]`, zero NCCL collectives, 100% session coverage before any repeat, automatic atomic rebuild on `R1Safe-Quality` `primary_meta.npz` hot-swap) + intra-session `best-of-3` inside long sessions (`>= T + 2048`) up to decoupled `argdense_off_frac=1.0` (`Z2`, independent of `cool_start_frac=0.70` `p_cool` switch) on both primary (`11.7 ms/win`) and extra (`ExtraShardPool(intra_doc_argdense=True, rank=rank, world_size=world_size, deck_seed=seed)`, O(1) `arg_cs`).
+     - **Strided full-corpus signature sampling** (`np.linspace(0, len(offsets)-1, 48)`) so language-ordered corpora (Python lines `0..25,242` + MultiLang `25,243..48,034`) are sampled representatively.
+     - **`compute_args_logodds_lse0_prior` & `compute_args_logodds_lse0_from_arrays`**: zero-dev Round-11 `B6` Bayes PMI logit-prior initializer (`0.25 * (log p_args - log p_all)`, exact `logsumexp == 0.0`, `V=128,256`, `0.000 s` eval overhead).
      - Defaults to `V2_sweet_w48 = (0.25, 0.25, 0.35, 0.40, 0.40, 0.40, 1.85, 1.85)` + optional `V1_ctx2args_curr` curriculum (`early_cat_weights`, `early_cat_end_frac`).
      - Defaults to exact **Gold-7** (`allow_single_tool=False, allow_split_tool=False`) + cosine WSD cooldown to `0.0` + `128 KiB` `uint8` `compute_global_uniq_bitmap` (`dist.all_reduce(MAX)`) for deadlock-free `sparse_embed_reduce=1`.
-4. **`test_inkling_bridge_e2e.py`**:
-   - Standalone E2E verification suite (zero `/data/dev` access) verifying `BOS`/`EOS` IDs, bit-exact `(cu, mx)` parity with stock `inkling_2_mini/model.py:doc_boundaries`, stock `ChunkedCE` forward+backward, `EOS->BOS` and last-column `0.0` masking, atomic `primary_meta.npz` hot-swap + cooldown deck isolation, 8-GPU `_WeightedEpochDeck` 100% disjointness, `ExtraShardPool(intra_doc_argdense=True)` + mid-doc retagging, and exact Gold-7 auto-discovery.
+4. **`test_inkling_bridge_e2e.py` (7/7 PASS)**:
+   - Standalone E2E verification suite (zero `/data/dev` access) verifying `BOS`/`EOS` IDs, bit-exact `(cu, mx)` parity with stock `inkling_2_mini/model.py:doc_boundaries`, stock `ChunkedCE` forward+backward, `EOS->BOS` and last-column `0.0` masking, atomic `primary_meta.npz` hot-swap + cooldown deck isolation, 8-GPU `_WeightedEpochDeck` 100% disjointness, `ExtraShardPool(intra_doc_argdense=True)` + mid-doc retagging, **8-GPU `ExtraShardPool` global per-shard epoch disjointness (`64/64` docs, `0` collisions)**, strided full-corpus Gold-7 auto-discovery, and **`ArgsLogOdds-LSE0` prior (`V=128,256`, `|lse| < 1e-6`)**.

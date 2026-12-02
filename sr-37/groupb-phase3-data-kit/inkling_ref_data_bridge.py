@@ -13,18 +13,22 @@ Provides zero-architecture-change data-only upgrades on top of stock Inkling 2 M
      `tokens.bin`, ~6-20 ms per `32K` window on background prefetch thread).
   4. Exact `tool_args` category loss weighting (`cat=0..7` -> per-token weights `w_cat`) with `EOS -> BOS`
      boundary masking and `w[:, -1] = 0` matching stock `inkling_2_mini` `ChunkedCE`.
-  5. Verified Phase-3 Rounds 6–9 `W3 -> Y3 -> Z2` zero-cross-session-bias sampling (`sampling_mode="intra_deck"`):
-     global DDP-sharded Efraimidis–Spirakis weighted without-replacement epoch deck (`perm[rank::world_size]`,
-     100% session coverage across all 8 GPUs with zero within-epoch repeats) paired with intra-session
-     `best-of-K` (`primary_argdense_k=3`, `extra_argdense_k=3`) window selection inside long sessions
-     (`dlen >= T + 2048`) up to `argdense_off_frac=0.88` (decoupled from `cool_start_frac=0.70` `p_cool`
-     switch, leaving a clean final uniform-phase polish; set `argdense_off_frac=1.0` for pure `Z2`).
-     (2.75x faster real `32K` CPU batching — `11.7 ms/win` vs `32.2 ms/win` — and `-0.072` to `-0.084` BPB
-     `3/3` wins over cross-doc `best-of-3`, `-0.279` to `-0.291` BPB over stock unweighted CE.)
+  5. Verified Phase-3 Rounds 6–11 `W3 -> Y3 -> Z2 -> B6` zero-cross-session-bias sampling
+     (`sampling_mode="intra_deck"`): global DDP-sharded Efraimidis–Spirakis weighted without-replacement
+     epoch deck (`perm[rank::world_size]`, 100% session coverage across all 8 GPUs with zero within-epoch
+     repeats) paired with intra-session `best-of-K` (`primary_argdense_k=3`, `extra_argdense_k=3`) window
+     selection inside long sessions (`dlen >= T + 2048`) up to `argdense_off_frac=1.0` (`Z2`, `-0.01225`
+     BPB `3/3` over `Y3` `0.85`, `-0.04491` vs `W3`, `-0.29099` vs stock unweighted CE).
+     (2.75x faster real `32K` CPU batching — `11.7 ms/win` vs `32.2 ms/win`.)
   6. Asynchronous `/data/train/extra/` shard streaming via `extra_stream_v6` (`ExtraShardStreamer` +
-     `ExtraShardPool`, `Gold-7` `allow_split_tool=False`, cosine WSD cooldown to `0.0`).
+     `ExtraShardPool` with 8-GPU global per-shard epoch disjointness `perm[rank::world_size]`,
+     `Gold-7` `allow_split_tool=False`, cosine WSD cooldown to `0.0`).
   7. Exact `128 KiB` `uint8` `compute_global_uniq_bitmap` (`dist.all_reduce(MAX)`) so stock Inkling's
      `sparse_embed_reduce=1` stays 100% deadlock-free across all 8 GPUs whenever extra shards are mixed.
+  8. Verified Round-11 `B6` `ArgsLogOdds-LSE0` logit-prior initializer (`compute_args_logodds_lse0_prior`,
+     `0.25 * (log p_args - log p_all)` shifted to `logsumexp == 0.0`, computed strictly from `/data/train`):
+     beats `Z2` by `-0.00909` BPB (`3/3`, total `-0.30009` BPB vs unweighted CE) while simultaneously
+     improving `synth`, `copy`, and `all_bpb` (`0.000 s` eval overhead).
 """
 
 import json
@@ -57,6 +61,114 @@ DEFAULT_CAT_WEIGHTS = (0.25, 0.25, 0.35, 0.40, 0.40, 0.40, 1.85, 1.85)
 # pass `early_cat_weights=EARLY_CTX_CAT_WEIGHTS, cat_weights=LATE_ARGS_CAT_WEIGHTS, early_cat_end_frac=0.40`.
 EARLY_CTX_CAT_WEIGHTS = (0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 1.35, 1.00)
 LATE_ARGS_CAT_WEIGHTS = (0.20, 0.20, 0.35, 0.45, 0.45, 0.45, 2.25, 2.25)
+
+
+def compute_args_logodds_lse0_from_arrays(
+    tokens: np.ndarray,
+    cats: np.ndarray,
+    vocab_size: int,
+    scale: float = 0.25,
+    alpha: float = 1.0,
+) -> torch.Tensor:
+    """Compute Round-11 `B6` `ArgsLogOdds-LSE0` logit bias from tagged `/data/train` arrays.
+
+    Returns `float32` tensor of shape `(vocab_size,)` equal to
+    `scale * (log p_args(v) - log p_all(v))` shifted by `-logsumexp(...)` so `logsumexp(b) == 0.0`.
+    """
+    V = int(vocab_size)
+    toks = np.asarray(tokens, dtype=np.int64).reshape(-1)
+    cat = np.asarray(cats, dtype=np.uint8).reshape(-1)
+    assert len(toks) == len(cat), f"Length mismatch: tokens={len(toks)} vs cats={len(cat)}"
+    valid = (toks >= 0) & (toks < V)
+    toks_v = toks[valid]
+    cat_v = cat[valid]
+    cnt_all = np.bincount(toks_v, minlength=V).astype(np.float64)
+    m_args = (cat_v == 6) | (cat_v == 7)
+    cnt_args = np.bincount(toks_v[m_args], minlength=V).astype(np.float64) if m_args.any() else np.zeros(V, dtype=np.float64)
+    a = float(alpha)
+    p_args = (cnt_args + a) / (float(cnt_args.sum()) + a * V)
+    p_all = (cnt_all + a) / (float(cnt_all.sum()) + a * V)
+    raw = float(scale) * (np.log(p_args) - np.log(p_all))
+    m = float(np.max(raw))
+    lse = m + float(np.log(np.sum(np.exp(raw - m))))
+    return torch.from_numpy((raw - lse).astype(np.float32))
+
+
+def compute_args_logodds_lse0_prior(
+    tokens_bin_path: str,
+    tok_json_path: str,
+    offsets_npy_path: Optional[str] = None,
+    scale: float = 0.25,
+    alpha: float = 1.0,
+    max_sessions: int = 512,
+    win_len: int = 16384,
+) -> torch.Tensor:
+    """Compute Round-11 `B6` `ArgsLogOdds-LSE0` prior strictly from `/data/train/tokens.bin`.
+
+    Strides uniformly across the full corpus (`offsets.npy` when available, else `tokens.bin`) so
+    language-ordered corpora (e.g. Python lines 0..25K + MultiLang 25K..48K) are sampled evenly.
+    Zero `/data/dev` access; runs in ~1-3 s on CPU.
+    """
+    from tokenizers import Tokenizer
+
+    tok = Tokenizer.from_file(tok_json_path)
+    V = int(tok.get_vocab_size())
+    tagger = TokenStreamTagger(tok, mask_empty_args=True)
+    data = np.memmap(tokens_bin_path, dtype=np.uint32, mode="r")
+    if offsets_npy_path is None:
+        cand = os.path.join(os.path.dirname(os.path.abspath(tokens_bin_path)), "offsets.npy")
+        offsets_npy_path = cand if os.path.isfile(cand) else None
+
+    cnt_all = np.zeros(V, dtype=np.float64)
+    cnt_args = np.zeros(V, dtype=np.float64)
+    wlen = max(256, int(win_len))
+
+    if offsets_npy_path and os.path.isfile(offsets_npy_path):
+        offs = np.asarray(np.load(offsets_npy_path), dtype=np.int64)
+        n_s = min(max(1, int(max_sessions)), len(offs))
+        idxs = np.linspace(0, len(offs) - 1, n_s, dtype=np.int64)
+        for i in idxs:
+            a, b = int(offs[i, 0]), int(offs[i, 1])
+            if b - a <= 2:
+                continue
+            end = min(b, a + wlen)
+            seq = np.asarray(data[a:end], dtype=np.int64)
+            cats = tagger.tag_window(seq, promote_copy=False)
+            t_y = seq[1:]
+            c_y = cats[1:]
+            valid = (t_y >= 0) & (t_y < V)
+            t_v = t_y[valid]
+            c_v = c_y[valid]
+            cnt_all += np.bincount(t_v, minlength=V)
+            m_a = (c_v == 6) | (c_v == 7)
+            if m_a.any():
+                cnt_args += np.bincount(t_v[m_a], minlength=V)
+    else:
+        n_tot = len(data)
+        n_w = min(max(1, int(max_sessions)), max(1, n_tot // wlen))
+        starts = np.linspace(0, max(0, n_tot - wlen), n_w, dtype=np.int64)
+        for a in starts:
+            seq = np.asarray(data[int(a) : min(n_tot, int(a) + wlen)], dtype=np.int64)
+            if len(seq) <= 2:
+                continue
+            cats = tagger.tag_window(seq, promote_copy=False)
+            t_y = seq[1:]
+            c_y = cats[1:]
+            valid = (t_y >= 0) & (t_y < V)
+            t_v = t_y[valid]
+            c_v = c_y[valid]
+            cnt_all += np.bincount(t_v, minlength=V)
+            m_a = (c_v == 6) | (c_v == 7)
+            if m_a.any():
+                cnt_args += np.bincount(t_v[m_a], minlength=V)
+
+    a = float(alpha)
+    p_args = (cnt_args + a) / (float(cnt_args.sum()) + a * V)
+    p_all = (cnt_all + a) / (float(cnt_all.sum()) + a * V)
+    raw = float(scale) * (np.log(p_args) - np.log(p_all))
+    m = float(np.max(raw))
+    lse = m + float(np.log(np.sum(np.exp(raw - m))))
+    return torch.from_numpy((raw - lse).astype(np.float32))
 
 
 def compute_global_uniq_bitmap(
@@ -147,7 +259,7 @@ class InklingRefDataBridge:
         extra_argdense_k: int = 3,
         sampling_mode: str = "intra_deck",
         cool_start_frac: float = 0.70,
-        argdense_off_frac: float = 0.88,
+        argdense_off_frac: float = 1.0,
         extra_root: str = "/data/train/extra",
         extra_subsets: Optional[Sequence[str]] = None,
         extra_base_prob: float = 0.35,
@@ -159,6 +271,7 @@ class InklingRefDataBridge:
         offsets_npy_path: Optional[str] = None,
         enable_r1safe_meta: bool = True,
         len_exp: float = 0.25,
+        repo_alpha: float = 0.0,
         holdout_repos: Optional[Sequence[str]] = None,
         prefetch_depth: int = 4,
     ):
@@ -247,6 +360,7 @@ class InklingRefDataBridge:
         self._extra_dir: Optional[str] = None
         self._own_shm_dir: Optional[str] = None
         self._meta_proc: Optional[subprocess.Popen] = None
+        self._meta_err_fp = None
         self._meta_npz_path: Optional[str] = None
         self._meta_stop_flag: Optional[str] = None
 
@@ -258,22 +372,31 @@ class InklingRefDataBridge:
                 seed=int(seed) + 31337 * self.rank,
                 argdense_k=self.extra_argdense_k,
                 intra_doc_argdense=(self.sampling_mode == "intra_deck"),
+                rank=self.rank,
+                world_size=self.world_size,
+                deck_seed=int(seed),
             )
             if self.rank == 0:
                 # Zero-blocking startup: derive initial signature directly from memmapped `tokens.bin`
                 # (~0.15 s) and delegate full `sessions.jsonl.gz` res1-repo scan to the background thread.
                 if self.offsets is not None and len(self.offsets) > 0:
+                    # Stride uniformly across all sessions so language-ordered corpora
+                    # (e.g. Python-first then MultiLang) are sampled representatively.
+                    n_off = len(self.offsets)
+                    samp_idxs = np.linspace(0, n_off - 1, min(48, n_off), dtype=np.int64)
                     sample_txts = [
                         self.tok.decode(
                             self.data[int(self.offsets[i, 0]) : min(int(self.offsets[i, 1]), int(self.offsets[i, 0]) + 16384)].tolist(),
                             skip_special_tokens=False,
                         )
-                        for i in range(min(32, len(self.offsets)))
+                        for i in samp_idxs
                     ]
                 else:
+                    n_chunks = max(1, self.n_toks // 16384)
+                    samp_idxs = np.linspace(0, n_chunks - 1, min(48, n_chunks), dtype=np.int64)
                     sample_txts = [
-                        self.tok.decode(self.data[i * 16384 : (i + 1) * 16384].tolist(), skip_special_tokens=False)
-                        for i in range(min(32, max(1, self.n_toks // 16384)))
+                        self.tok.decode(self.data[int(i) * 16384 : (int(i) + 1) * 16384].tolist(), skip_special_tokens=False)
+                        for i in samp_idxs
                     ]
                 target_sig = ES6.extract_primary_signature(sample_txts)
                 self.streamer = ES6.ExtraShardStreamer(
@@ -307,13 +430,15 @@ class InklingRefDataBridge:
                     "stop_flag": self._meta_stop_flag,
                     "parent_pid": os.getpid(),
                     "len_exp": float(len_exp),
+                    "repo_alpha": float(repo_alpha),
                 }
                 with open(cfg_path, "w", encoding="utf-8") as cf:
                     json.dump(cfg, cf)
+                self._meta_err_fp = open(os.path.join(base_dir, "primary_meta.err"), "wb")
                 self._meta_proc = subprocess.Popen(
                     [sys.executable, "-I", os.path.abspath(ES6.__file__), "--primary-meta-worker", cfg_path],
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stderr=self._meta_err_fp,
                 )
 
         if dist.is_available() and dist.is_initialized() and self.world_size > 1:
@@ -637,6 +762,12 @@ class InklingRefDataBridge:
                 except Exception:
                     pass
             self._meta_proc = None
+        if self._meta_err_fp is not None:
+            try:
+                self._meta_err_fp.close()
+            except Exception:
+                pass
+            self._meta_err_fp = None
         if self.streamer is not None:
             self.streamer.stop_and_cleanup()
         if self._own_shm_dir and os.path.isdir(self._own_shm_dir):

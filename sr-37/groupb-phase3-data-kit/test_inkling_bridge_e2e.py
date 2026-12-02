@@ -163,16 +163,62 @@ def test_extra_pool_intra_doc_argdense():
             os.rmdir(d)
 
 
+def test_extra_pool_8gpu_disjointness():
+    # Verify 8 ranks partition 100% of extra shard documents with 0 cross-rank collisions in epoch 0
+    d = tempfile.mkdtemp(prefix="test_ex_ddp_", dir="/dev/shm")
+    try:
+        stem = os.path.join(d, "sub0_0000")
+        n_docs = 64
+        L = 128
+        toks = np.arange(n_docs * L, dtype=np.uint32) + 10
+        cats = np.full(n_docs * L, 2, dtype=np.uint8)
+        offs = np.arange(0, (n_docs + 1) * L, L, dtype=np.int64)
+        toks.tofile(stem + ".toks.u32")
+        cats.tofile(stem + ".cats.u8")
+        offs.tofile(stem + ".offs.i64")
+        pools = [
+            ES6.ExtraShardPool(
+                bos_id=1,
+                eos_id=2,
+                seed=777 + 31337 * r,
+                rank=r,
+                world_size=8,
+                deck_seed=777,
+            )
+            for r in range(8)
+        ]
+        for p in pools:
+            assert p.mount_shards([{"stem": stem, "subset": "a", "tok_dtype": "u32"}]) == 1
+        seen = set()
+        for r, p in enumerate(pools):
+            shards = p._by_sub["a"]
+            for _ in range(n_docs // 8):
+                _, a, b = p._pop_shard_doc(shards)
+                doc_id = a // L
+                assert b - a == L
+                assert doc_id not in seen, f"Rank {r} collided on extra doc {doc_id}!"
+                seen.add(doc_id)
+        assert len(seen) == n_docs, f"Expected full {n_docs} extra doc coverage, got {len(seen)}"
+        print(f"[PASS] ExtraShardPool 8-GPU global per-shard epoch disjointness ({n_docs}/{n_docs} docs, 0 collisions)")
+    finally:
+        if os.path.isdir(d):
+            for fn in os.listdir(d):
+                os.remove(os.path.join(d, fn))
+            os.rmdir(d)
+
+
 def test_gold7_auto_discovery():
     # Verify default allow_single_tool=False, allow_split_tool=False discovers exact Gold-7
+    # using strided sampling across all 48,035 sessions (covering both Python and MultiLang halves)
     tok_p = "/data/tokenizer/tokenizer.json"
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(tok_p)
     data = np.memmap("/data/train/tokens.bin", dtype=np.uint32, mode="r")
     offs = np.load("/data/train/offsets.npy")
+    samp_idxs = np.linspace(0, len(offs) - 1, min(48, len(offs)), dtype=np.int64)
     txts = [
         tok.decode(data[int(offs[i, 0]) : min(int(offs[i, 1]), int(offs[i, 0]) + 16384)].tolist(), skip_special_tokens=False)
-        for i in range(24)
+        for i in samp_idxs
     ]
     sig = ES6.extract_primary_signature(txts)
     specs = ES6.discover_extra_subsets(
@@ -185,7 +231,38 @@ def test_gold7_auto_discovery():
     subs = sorted(sp["subset"] for sp in specs)
     expected = ["a", "b1", "b3", "b4", "c11", "c12", "c8"]
     assert subs == expected, f"Gold-7 mismatch: got {subs}, expected {expected}"
-    print(f"[PASS] Gold-7 zero-hardcoding auto-discovery: {subs}")
+    print(f"[PASS] Gold-7 zero-hardcoding auto-discovery (strided full-corpus sig): {subs}")
+
+
+def test_args_logodds_lse0_prior():
+    # Synthetic unit test: args-enriched token gets higher prior than non-arg token, exact LSE == 0.0
+    V = 64
+    toks = np.array([1, 2, 3, 4] * 100 + [5, 5, 5, 5] * 25, dtype=np.int64)
+    cats = np.array([2, 2, 2, 2] * 100 + [6, 7, 6, 7] * 25, dtype=np.uint8)
+    b = B.compute_args_logodds_lse0_from_arrays(toks, cats, vocab_size=V, scale=0.25, alpha=1.0)
+    assert b.shape == (V,) and b.dtype == torch.float32 and torch.isfinite(b).all()
+    lse = float(torch.logsumexp(b.double(), dim=0).item())
+    assert abs(lse) < 1e-5, f"Expected logsumexp == 0.0, got {lse}"
+    assert float(b[5]) > float(b[1]) + 0.5, f"Expected arg-enriched tok 5 > non-arg tok 1: {b[5]:.4f} vs {b[1]:.4f}"
+
+    # Real `/data/train/tokens.bin` test (strided 32 sessions, zero `/data/dev` access)
+    t0 = time.perf_counter()
+    b_real = B.compute_args_logodds_lse0_prior(
+        tokens_bin_path="/data/train/tokens.bin",
+        tok_json_path="/data/tokenizer/tokenizer.json",
+        scale=0.25,
+        alpha=1.0,
+        max_sessions=32,
+        win_len=8192,
+    )
+    dt = time.perf_counter() - t0
+    lse_real = float(torch.logsumexp(b_real.double(), dim=0).item())
+    assert b_real.shape == (128256,) and torch.isfinite(b_real).all()
+    assert abs(lse_real) < 1e-4, f"Expected real logsumexp == 0.0, got {lse_real}"
+    print(
+        f"[PASS] ArgsLogOdds-LSE0 prior (V={len(b_real)}, lse={lse_real:+.2e}, "
+        f"min={float(b_real.min()):.3f}, max={float(b_real.max()):.3f}, {dt:.2f}s)"
+    )
 
 
 if __name__ == "__main__":
@@ -193,5 +270,7 @@ if __name__ == "__main__":
     test_atomic_primary_meta_hotswap()
     test_global_ddp_weighted_deck_disjointness()
     test_extra_pool_intra_doc_argdense()
+    test_extra_pool_8gpu_disjointness()
     test_gold7_auto_discovery()
+    test_args_logodds_lse0_prior()
     print("ALL PHASE-3 INKLING BRIDGE E2E TESTS PASSED!")

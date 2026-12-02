@@ -2198,6 +2198,9 @@ class ExtraShardPool:
         canon_lut: Optional[np.ndarray] = None,
         argdense_k: int = 1,
         intra_doc_argdense: bool = True,
+        rank: int = 0,
+        world_size: int = 1,
+        deck_seed: Optional[int] = None,
     ):
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
@@ -2206,6 +2209,9 @@ class ExtraShardPool:
         self.canon_lut = np.asarray(canon_lut, dtype=np.int64) if canon_lut is not None else None
         self.argdense_k = max(1, int(argdense_k))
         self.intra_doc_argdense = bool(intra_doc_argdense)
+        self.world_size = max(1, int(world_size))
+        self.rank = int(rank) % self.world_size
+        self._deck_seed = int(seed if deck_seed is None else deck_seed)
         self.subset_weights = dict(subset_weights or {})
         self._rng = np.random.default_rng(int(seed))
         self._lock = threading.Lock()
@@ -2387,12 +2393,25 @@ class ExtraShardPool:
         return pos + L
 
     def _pop_shard_doc(self, shards: List[dict]) -> Tuple[dict, int, int]:
-        """Draw one document from a randomly chosen mounted shard via per-shard without-replacement deck."""
+        """Draw one document from a randomly chosen mounted shard via globally rank-disjoint per-shard epoch decks."""
         sh = shards[int(self._rng.integers(0, len(shards)))]
         dk = sh.get("_deck")
         if not dk:
-            dk = self._rng.permutation(sh["n_docs"]).tolist()
+            n_docs = int(sh["n_docs"])
+            ep = int(sh.get("_epoch", 0))
+            if self.world_size > 1:
+                stem_key = os.path.basename(str(sh["stem"])).encode("utf-8")
+                h64 = int.from_bytes(hashlib.blake2b(stem_key, digest_size=8).digest(), "little")
+                ep_seed = (int(self._deck_seed) ^ h64 ^ (ep * 0x9E3779B97F4A7C15)) & ((1 << 64) - 1)
+                perm = np.random.default_rng(ep_seed).permutation(n_docs)
+                mine = perm[self.rank :: self.world_size]
+                if len(mine) == 0:
+                    mine = np.array([int(perm[(self.rank + ep) % n_docs])], dtype=np.int64)
+                dk = mine.tolist()
+            else:
+                dk = self._rng.permutation(n_docs).tolist()
             sh["_deck"] = dk
+            sh["_epoch"] = ep + 1
         d_idx = dk.pop()
         return sh, int(sh["offs"][d_idx]), int(sh["offs"][d_idx + 1])
 
