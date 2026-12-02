@@ -16,5 +16,16 @@
     "narrow_bpb": 4.083050476054666,
     "narrow_wins": 3,
     "delta_bpb": 0.09525669456405789
+  },
+  "local_25pct_more_updates": {
+    "repos": 24,
+    "args_bytes": 2530,
+    "control_bpb": 3.9877937814906086,
+    "narrow_bpb": 3.9246074480127855,
+    "narrow_wins": 16,
+    "delta_bpb": -0.06318633347782308,
+    "control_updates": 12,
+    "narrow_updates": 15,
+    "production_speedup_measured": false
   }
 }
