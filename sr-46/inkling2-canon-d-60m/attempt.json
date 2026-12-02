@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "a96664ca7603c4ae8b6997910918f488fc5ee6b435bc538943c05bad26518fb1",
+  "dev_bpb": null,
+  "notes": "Standalone single-factor Canon-D on the 12L 1-pass control. Eager CPU and interpreted Triton checked, SM90 compiled offline, two-rank CPU train/score passed on argument targets; H100 execution unverified. Prepared, not submitted."
+}
