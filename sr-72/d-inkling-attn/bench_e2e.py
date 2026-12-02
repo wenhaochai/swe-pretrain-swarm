@@ -8,7 +8,8 @@ Prints `[e2e] {...}` json lines: median step ms (fwd+bwd+Adam, steps after warm-
 Env: E2E_CFG = d512 | d1024, E2E_STEPS (default 12), E2E_BWD_TILE = e.g. "32,32,4,2" (fused bwd tile override),
 E2E_SEQ (tokens per step, default 32768), E2E_DOCS (docs per window, default 4), E2E_SPLIT=1 (fused uses the
 far-field split, InklingAttnFused.SPLIT_FAR), E2E_BIAS = tile | mat | hyb (InklingAttnFused.BIAS_MODE),
-E2E_PASSES (loop passes, default the config's).
+E2E_PASSES (loop passes, default the config's), E2E_ATTN=fourier (the "fused" runs use inkling_attn_fourier with
+E2E_NEAR / E2E_NFREQ; that is a different bias model, so its loss gap is not an equivalence check).
 """
 import json, os, sys, time
 import torch, torch.nn.functional as F
@@ -28,6 +29,13 @@ _STOCK = IR._InklingTritonAttn
 
 class _Fused:
     apply = staticmethod(IAF.inkling_attn_fused)
+
+
+if os.environ.get("E2E_ATTN") == "fourier":   # near band + DCT mid band on FA3 (a different, opt-in bias model)
+    import inkling_attn_fourier as IAQ
+    _Fused.apply = staticmethod(IAQ.inkling_attn_fourier)
+    IAQ.FourierCfg.NFREQ = int(os.environ.get("E2E_NFREQ", IAQ.FourierCfg.NFREQ))
+    IAQ.FourierCfg.NEAR = int(os.environ.get("E2E_NEAR", IAQ.FourierCfg.NEAR))
 
 
 CFGS = {
@@ -97,7 +105,8 @@ if __name__ == "__main__":
     IAF.InklingAttnFused.BIAS_MODE = os.environ.get("E2E_BIAS", "tile")
     tag = f"{cfg}_T{T}_docs{n_docs}" + (f"_bwd{tile.replace(',', 'x')}" if tile else "") + \
         ("_split" if IAF.InklingAttnFused.SPLIT_FAR else "") + f"_{IAF.InklingAttnFused.BIAS_MODE}" + \
-        (f"_p{os.environ['E2E_PASSES']}" if os.environ.get("E2E_PASSES") else "")
+        (f"_p{os.environ['E2E_PASSES']}" if os.environ.get("E2E_PASSES") else "") + \
+        (f"_fourier{IAQ.FourierCfg.NEAR}x{IAQ.FourierCfg.NFREQ}" if os.environ.get("E2E_ATTN") == "fourier" else "")
     if os.environ.get("E2E_COMPILE", "1") == "1":
         IR.compile_blocks()
     res = {}

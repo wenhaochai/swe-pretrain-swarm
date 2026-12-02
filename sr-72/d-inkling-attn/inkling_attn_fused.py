@@ -365,7 +365,7 @@ def _far_index(doc_start, doc_end, rel_ext):
     return res
 
 
-def _far_fwd_torch(qf, kf, vf, cu_f, mx, win_left):
+def _far_fwd_torch(qf, kf, vf, cu_f, mx, win_left, scale=None):
     """Exact reference of the far part (fp32, dense per doc): out [T, H, HD], lse [H, T]."""
     T, H, HD = qf.shape
     rep = H // kf.shape[1]
@@ -374,7 +374,7 @@ def _far_fwd_torch(qf, kf, vf, cu_f, mx, win_left):
     for a, b in zip(cu_f[:-1].tolist(), cu_f[1:].tolist()):
         qs = qf[a:b].float()
         ks, vs = kf[a:b].float().repeat_interleave(rep, 1), vf[a:b].float().repeat_interleave(rep, 1)
-        sc = torch.einsum("qhd,khd->hqk", qs, ks) * HD ** -0.5
+        sc = torch.einsum("qhd,khd->hqk", qs, ks) * (HD ** -0.5 if scale is None else scale)
         lag = torch.arange(b - a, device=qf.device)[:, None] - torch.arange(b - a, device=qf.device)[None, :]
         bad = (lag < 0) | ((lag > win_left) if win_left >= 0 else torch.zeros_like(lag, dtype=torch.bool))
         sc = sc.masked_fill(bad, float("-inf"))
@@ -383,14 +383,14 @@ def _far_fwd_torch(qf, kf, vf, cu_f, mx, win_left):
     return out.to(qf.dtype), lse
 
 
-def _far_bwd_torch(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left):
+def _far_bwd_torch(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left, scale=None):
     T, H, HD = qf.shape
     KV = kf.shape[1]
     rep = H // KV
     dq = torch.zeros(T, H, HD, dtype=torch.float32, device=qf.device)
     dk = torch.zeros(T, KV, HD, dtype=torch.float32, device=qf.device)
     dv = torch.zeros(T, KV, HD, dtype=torch.float32, device=qf.device)
-    scale = HD ** -0.5
+    scale = HD ** -0.5 if scale is None else scale
     for a, b in zip(cu_f[:-1].tolist(), cu_f[1:].tolist()):
         qs, dos = qf[a:b].float(), do_f[a:b].float()
         ks, vs = kf[a:b].float().repeat_interleave(rep, 1), vf[a:b].float().repeat_interleave(rep, 1)
@@ -417,25 +417,28 @@ def _far_backend(qf):
     return fa
 
 
-def _far_fwd(qf, kf, vf, cu_f, mx, win_left):
+def _far_fwd(qf, kf, vf, cu_f, mx, win_left, scale=None):
+    """Causal varlen attention of q rows on k/v rows (window win_left, -1 = none): out [T, H, HD], lse [H, T]."""
+    scale = qf.shape[-1] ** -0.5 if scale is None else scale
     fa = _far_backend(qf)
     if fa is None:
-        return _far_fwd_torch(qf, kf, vf, cu_f, mx, win_left)
+        return _far_fwd_torch(qf, kf, vf, cu_f, mx, win_left, scale)
     o, lse = fa._flash_attn_forward(
         qf, kf, vf, None, None, None, None, cu_f, cu_f, None, None, None, mx, mx,
-        None, None, None, None, None, None, None, None, None, qf.shape[-1] ** -0.5,
+        None, None, None, None, None, None, None, None, None, scale,
         causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
         num_splits=1, pack_gqa=None, sm_margin=0)[:2]
     return o, lse
 
 
-def _far_bwd(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left):
+def _far_bwd(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left, scale=None):
+    scale = qf.shape[-1] ** -0.5 if scale is None else scale
     fa = _far_backend(qf)
     if fa is None:
-        return _far_bwd_torch(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left)
+        return _far_bwd_torch(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left, scale)
     dq, dk, dv = torch.empty_like(qf), torch.empty_like(kf), torch.empty_like(vf)
     fa._flash_attn_backward(do_f, qf, kf, vf, out_f, lse_f, cu_f, cu_f, None, None, mx, mx,
-                            dq, dk, dv, qf.shape[-1] ** -0.5, True, win_left, 0, 0.0, False, 0)
+                            dq, dk, dv, scale, True, win_left, 0, 0.0, False, 0)
     return dq, dk, dv
 
 

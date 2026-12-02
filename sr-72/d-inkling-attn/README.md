@@ -86,6 +86,47 @@ InklingAttnFused.BIAS_MODE = "hyb"    # in-tile bias forward, dense d_rel_logits
 - `bench_e2e.py` takes `E2E_SPLIT=1`, `E2E_BIAS=mat|hyb` and `E2E_PASSES` (1 = the 1-pass trunk). `bench_attn.py` with `BENCH_PART=split` benchmarks both modes,
   the mat tile variants, and a rel16 probe (`rel_ext` 16) that measures the cost of the band bias itself.
 
+## Near + DCT bias (`inkling_attn_fourier.py`): an opt-in, different model that runs most of the band on FA3
+
+On the 1-pass trunk, attention is roughly 45% of the step (my estimate from KERNELS.md / nanotb/364: 623 ms vs
+259 ms for plain Qwen3). The band kernel is what keeps it off FA3. This module keeps the same call signature
+(a drop-in for `_InklingTritonAttn.apply`) but changes the bias model:
+
+- **Near (lag < `NEAR`, default 64).** `P[:NEAR]` is used exactly, with the sinks, via the band kernel above. That is
+  about 2 tiles per q block instead of 16.
+- **Mid (`NEAR` ≤ lag < `rel_ext`).** `P[NEAR:]` is projected onto the first `NFREQ` (default 32) DCT-II
+  functions of the lag, `cos(πj(l+½)/L)`. The condition number is 1.41.
+  - Because cos(tq − tk) = cos tq cos tk + sin tq sin tk, the projected bias is an inner product of 2·NFREQ extra q/k
+    dims: q_e = [a cos tq, a sin tq]·√hd, k_e = [cos tk, sin tk], with a = r·Cᵀ and C = B⁺·P_mid.
+  - Angles are computed in fp64, mod 2π.
+  - The mid part is then one FA3 varlen call on the queries shifted by `NEAR`, with head dim 64 + 64 = 128 and v
+    zero-padded.
+- **Far (lag ≥ `rel_ext`, full layers).** Plain FA3, as in `SPLIT_FAR`.
+- The parts are merged by LSE.
+- The parameter `rel_proj.weight`, its init and its optimizer are unchanged. Only the forward sees the projection, and
+  the gradient is projected back. `NEAR ≥ rel_ext` gives the stock model.
+
+How lossy the projection is, as the relative L2 residual of P[64:1024] at NFREQ=32 for example profile shapes:
+exp(−l/64) 3.8%, exp(−l/256) 0.5%, 1/(l+64) 2.6%, log 0.1%, a bump at 300 0.7%. The model can also adapt to the
+basis during training. Because this is a different model, **only a dev-BPB A/B at equal time decides whether it is
+better**. Matching loss is not the criterion.
+
+```python
+import inkling_attn_fourier as IAQ
+IAQ.FourierCfg.NEAR, IAQ.FourierCfg.NFREQ = 64, 32
+model._InklingTritonAttn = type("A", (), {"apply": staticmethod(IAQ.inkling_attn_fourier)})
+# use the same swap in the scored model.py, so training and scoring see the same model
+```
+
+- **Exactness.** `test_fourier.py` compares against `inkling_ref.inkling_attn_ref` run on `projected_rel_proj(P)`,
+  checking the output and all six gradients.
+  - CPU (`TRITON_INTERPRET=1`, fp32): **PASS**, worst relative error ≤ 1.07e-6 over 4 cases (multi-doc, sliding and
+    full, NEAR 32/40/64, NFREQ 8/16).
+  - CUDA cases (bf16, hd 64, rel_ext 1024, FA3) pass if the error is ≤ 3× the stock bf16 kernel's error + 1e-3.
+    These run in sr-72 job 4.
+- **Speed.** `bench_attn.py BENCH_PART=fourier` and `bench_e2e.py E2E_ATTN=fourier` (with `E2E_NEAR`, `E2E_NFREQ`)
+  run in sr-72 job 4. Results are pending.
+
 ## Equivalence
 
 - `test_equiv.py` checks against `inkling_ref.inkling_attn_ref`, the exact fp32 PyTorch reference: output plus all

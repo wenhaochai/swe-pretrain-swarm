@@ -112,7 +112,11 @@ def run(time_cap: float = 400.0):
     out["part"] = part
     sweep = part.startswith("sweep")
     split = part.startswith("split")   # split (H12) | split16 (H16): far-field split and dense-bias ("mat") mode
-    if part in ("h16", "split16"):
+    fourier = part == "fourier"   # near band (Triton) + DCT mid band (FA3) + far (FA3), sr-72 inkling_attn_fourier
+    if fourier:
+        import inkling_attn_fourier as IAQ
+        shapes = [(16, 4, 64), (12, 4, 64)]
+    elif part in ("h16", "split16"):
         shapes = shapes[1:]
     elif part != "all":
         shapes = shapes[:1]
@@ -199,7 +203,7 @@ def run(time_cap: float = 400.0):
                 return f
 
             # bf16 equivalence on H100: fused (in-kernel bias) vs reference Triton kernel, fwd + all grads
-            eq_runs = [(sl, "tile") for sl in (True, False)] if not (sweep or split) else []
+            eq_runs = [(sl, "tile") for sl in (True, False)] if not (sweep or split or fourier) else []
             if split:
                 eq_runs = [(False, "tile"), (True, "mat"), (False, "mat"), (True, "hyb"), (False, "hyb")]
                 if part == "split_hyb":
@@ -237,6 +241,38 @@ def run(time_cap: float = 400.0):
             cases["rel_logits_fwd"] = lambda: F.linear(rs.detach(), rp.detach().bfloat16())
             if sweep:
                 cases = {}
+            elif fourier:
+                def four(sl, fwd_only=False):
+                    def f():
+                        if fwd_only:
+                            with torch.no_grad():
+                                IAQ.inkling_attn_fourier(q, k, v, rs, rp, sk, doc_start, doc_end, sl, 1024, 1024)
+                            return
+                        o = IAQ.inkling_attn_fourier(q, k, v, rs, rp, sk, doc_start, doc_end, sl, 1024, 1024)
+                        torch.autograd.backward(o, do)
+                        q.grad = k.grad = v.grad = rs.grad = rp.grad = sk.grad = None
+                    return f
+                SP = dict(SPLIT_FAR=True)
+                cases = {"fourier_slide": four(True), "fourier_full": four(False), "fourier_slide_fwd": four(True, True),
+                         "fused_slide": fused(True), "fused_full_split": ("attrs", SP, fused(False)),
+                         "ink_slide": ink(True), "ink_full": ink(False)}
+                for nm, cfgf in (("f16", dict(NFREQ=16)), ("near128", dict(NEAR=128)), ("near32", dict(NEAR=32)),
+                                 ("f16_near128", dict(NFREQ=16, NEAR=128))):
+                    cases[f"fourier_slide_{nm}"] = ("fattrs", cfgf, four(True))
+                cases["fourier_slide_hyb"] = ("attrs", dict(BIAS_MODE="hyb"), four(True))
+                if fa3 is not None:
+                    cases.update({"fa3_slide": fa(1024), "fa3_full": fa(-1), "fa3_slide_fwd": fa_fwd(1024)})
+                    qa = torch.cat([q.detach(), q.detach()], -1).requires_grad_()   # FA3 at head dim 128
+                    ka = torch.cat([k.detach(), k.detach()], -1).requires_grad_()
+                    va = torch.cat([v.detach(), v.detach()], -1).requires_grad_()
+                    doa = torch.cat([do, do], -1)
+
+                    def fa128():
+                        o = fa3.flash_attn_varlen_func(qa, ka, va, cu, cu, mx, mx, causal=True, window_size=(1023, 0))
+                        o = o[0] if isinstance(o, tuple) else o
+                        torch.autograd.backward(o, doa)
+                        qa.grad = ka.grad = va.grad = None
+                    cases["fa3_slide_hd128"] = fa128
             elif split:
                 SP, MT, HY = dict(SPLIT_FAR=True), dict(SPLIT_FAR=True, BIAS_MODE="mat"), dict(SPLIT_FAR=True, BIAS_MODE="hyb")
                 cases = {"ink_full": ink(False), "fused_full": fused(False), "fused_full_split": ("attrs", SP, fused(False)),
@@ -273,12 +309,12 @@ def run(time_cap: float = 400.0):
                 cases["ink_slide_rel16"] = rel16(IR._InklingTritonAttn.apply)
                 if fa3 is not None:
                     cases["fa3_full"] = fa(-1)
-            elif H == 12:
+            elif H == 12 and not fourier:
                 try:
                     cases.update(_flex_cases(q, k, v, rs, rp, sk, do, seg, T, N, H, KV))
                 except Exception as e:  # noqa: BLE001
                     out[f"{tag}/flex"] = f"ERR {type(e).__name__}: {str(e)[:120]}"
-            if H == 12 and part not in ("h12", "split", "split16"):
+            if H == 12 and part not in ("h12", "split", "split16", "fourier"):
                 for i, cfg in enumerate((((64, 64, 8, 2), (64, 64, 8, 2)), ((64, 64, 4, 2), (64, 64, 4, 2)),
                             ((32, 64, 8, 2), (32, 64, 8, 2)), ((32, 32, 4, 2), (32, 32, 4, 2)),
                             ((128, 64, 8, 2), (32, 64, 8, 2)), ((64, 64, 8, 3), (32, 64, 8, 3)))):
@@ -292,6 +328,15 @@ def run(time_cap: float = 400.0):
                     break
                 saved = (IAF.InklingAttnFused.FWD_TILE, IAF.InklingAttnFused.BWD_TILE)
                 try:
+                    if isinstance(fn, tuple) and fn[0] == "fattrs":
+                        saved_f = (IAQ.FourierCfg.NEAR, IAQ.FourierCfg.NFREQ)
+                        for a, val in fn[1].items():
+                            setattr(IAQ.FourierCfg, a, val)
+                        try:
+                            out[f"{tag}/{name}"] = _time(fn[2])
+                        finally:
+                            IAQ.FourierCfg.NEAR, IAQ.FourierCfg.NFREQ = saved_f
+                        continue
                     if isinstance(fn, tuple) and fn[0] == "attrs":
                         for a, val in fn[1].items():
                             setattr(IAF.InklingAttnFused, a, val)
