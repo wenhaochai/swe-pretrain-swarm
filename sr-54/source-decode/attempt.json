@@ -1,9 +1,9 @@
 {
-  "status": "dispatched; job 1 observed queued",
+  "status": "completed; valid; did not reach target",
   "submission_sha256": "2eeb48ea6fe4f748d5b7274fe0b6882a911a5387d2b5022821bf5ddc70b5e27b",
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb": 0.15481732615426666,
+  "dev_bpb_tool_args": 0.15151558867869966,
+  "total_seconds": 836.5909175041597,
   "parent": "sr-30/exp01-fastsetup-hybrid-multiscale-ptr-900s@31f35179",
   "parent_dev_bpb_tool_args": 0.15159300289578084,
   "parent_total_seconds": 876.0636010149028,
@@ -11,5 +11,59 @@
   "issue": "3adf1bb",
   "notes": "Group D. Packed gather for source byte decoding only. 16 fixed CPU updates, identical logged loss and 62 final tensors. See README for full timing scope, including small pipeline regression. Only the eight files under recipe/ belong in the tarball.",
   "job": 1,
-  "recipe_commit": "e02908f"
+  "recipe_commit": "e02908f",
+  "ok": true,
+  "reached": false,
+  "killed": false,
+  "over_budget": false,
+  "dev_bpb_reply": 0.287824192578502,
+  "dev_bpb_tool_call": 0.13654799898243228,
+  "train_wall_seconds": 795.8991865271237,
+  "score_seconds": 40.679213932016864,
+  "seed": 0,
+  "steps": 3316,
+  "dev_access": [],
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "stateless_check": true,
+  "causal_check": true,
+  "test_time_adaptation": false,
+  "setup_wall_s": 81.6,
+  "tok_fit_s": 12.8,
+  "retok_s": 16.2,
+  "selected_docs": 48035,
+  "retok_tokens_billions_rounded": 2.016,
+  "exposure": {
+    "job": 1,
+    "seed": 0,
+    "stages": [
+      {
+        "stage": 1,
+        "steps": 812,
+        "B": 16,
+        "T": 16384,
+        "nominal_slots": 212860928
+      },
+      {
+        "stage": 2,
+        "steps": 1899,
+        "B": 8,
+        "T": 32768,
+        "nominal_slots": 497811456
+      },
+      {
+        "stage": 3,
+        "steps": 605,
+        "B": 16,
+        "T": 32768,
+        "nominal_slots": 317194240
+      }
+    ],
+    "nominal_slots": 1027866624,
+    "steps": 3316,
+    "successful_metadata_swaps_observed": 1,
+    "scanner_elapsed_s_at_swaps": [
+      220.0
+    ]
+  }
 }
