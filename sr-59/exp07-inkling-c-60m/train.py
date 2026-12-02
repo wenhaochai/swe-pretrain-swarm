@@ -70,6 +70,7 @@ except Exception:
     clock = None
     _HAS_CLOCK = False
 
+import extra_streamer as ES
 import lexical
 import model as M
 import optim_muonh as OM
@@ -100,9 +101,11 @@ def parse():
     ap.add_argument("--sliding_window", type=int, default=1024)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
-    ap.add_argument("--checkpoint_loop", type=int, default=0)
+    ap.add_argument("--checkpoint_loop", type=int, default=1)
     ap.add_argument("--checkpoint_ends", type=int, default=0)
     ap.add_argument("--use_surface_emb", type=int, default=1)
+    ap.add_argument("--use_surf_head", type=int, default=1)
+    ap.add_argument("--head_row_eq", type=float, default=0.15)
 
     # Tokenizer & pre-CUDA setup
     ap.add_argument("--custom_vocab", type=int, default=32768)
@@ -178,7 +181,7 @@ def parse():
 
     # Budget, SWA, diagnostics, compile
     ap.add_argument("--budget_s", type=float, default=3555.0)
-    ap.add_argument("--scoring_margin_s", type=float, default=130.0)
+    ap.add_argument("--scoring_margin_s", type=float, default=200.0)
     ap.add_argument("--swa_snaps", type=int, default=14)
     ap.add_argument("--swa_start_frac", type=float, default=0.78)
     ap.add_argument("--pema_updates", type=int, default=32)
@@ -203,6 +206,19 @@ def parse():
     ap.add_argument("--k2_wide_loop_gate_rank", type=int, default=48)
     ap.add_argument("--k2_wide_lr_scale", type=float, default=0.88)
     ap.add_argument("--k2_beta_geo_gate", type=float, default=1e-4)
+
+    # Zero-Idle Async Tiered Curated `/data/train/extra/` Streamer (Tier-A `a` + Tier-B `b1,b4,b3`, WSD anneal)
+    ap.add_argument("--extra_enable", type=int, default=1)
+    ap.add_argument("--extra_enable_b", type=int, default=1)
+    ap.add_argument("--extra_workers", type=int, default=4)
+    ap.add_argument("--extra_shard_toks", type=int, default=16_000_000)
+    ap.add_argument("--extra_max_toks_a", type=int, default=1_200_000_000)
+    ap.add_argument("--extra_max_toks_b_each", type=int, default=950_000_000)
+    ap.add_argument("--extra_mix_a_plat", type=float, default=0.30)
+    ap.add_argument("--extra_mix_b_plat", type=float, default=0.30)
+    ap.add_argument("--extra_mix_a_cool", type=float, default=0.35)
+    ap.add_argument("--extra_mix_b_cool", type=float, default=0.0)
+    ap.add_argument("--extra_b_anneal_frac", type=float, default=0.35)
     return ap.parse_args()
 
 
@@ -333,6 +349,12 @@ class DualRegimeLoader:
         plat_one_win: bool = False,
         cool_one_win: bool = False,
         window_jitter: bool = True,
+        extra_shards: dict | None = None,
+        extra_mix_a_plat: float = 0.30,
+        extra_mix_b_plat: float = 0.30,
+        extra_mix_a_cool: float = 0.35,
+        extra_mix_b_cool: float = 0.0,
+        extra_b_anneal_frac: float = 0.35,
     ):
         self.toks = toks
         self.cats = cats
@@ -347,6 +369,14 @@ class DualRegimeLoader:
         self.plat_one_win = bool(plat_one_win)
         self.cool_one_win = bool(cool_one_win)
         self.window_jitter = bool(window_jitter)
+        self.extra_shards = extra_shards if extra_shards is not None else {"a": [], "b": []}
+        self.extra_mix_a_plat = float(extra_mix_a_plat)
+        self.extra_mix_b_plat = float(extra_mix_b_plat)
+        self.extra_mix_a_cool = float(extra_mix_a_cool)
+        self.extra_mix_b_cool = float(extra_mix_b_cool)
+        self.extra_b_anneal_frac = max(1e-3, float(extra_b_anneal_frac))
+        self.extra_rng = np.random.default_rng((self.seed, self.rank, 20261202))
+        self.extra_bins_used = {"a": 0, "b": 0, "primary": 0}
 
         self.resampler_plat = TU.GoldenEpochResampler(p_inc_plat, repo_ids, holdout_set, seed=seed)
         self.resampler_cool = TU.GoldenEpochResampler(p_inc_cool, repo_ids, holdout_set, seed=seed + 999)
@@ -415,7 +445,88 @@ class DualRegimeLoader:
             pos += seg_len
         return x, c, m
 
-    def next_batch(self, win_T: int, regime: str, device: torch.device):
+    def _compute_extra_mix(self, progress: float, cooldown_start: float) -> tuple[float, float]:
+        has_a = len(self.extra_shards.get("a", ())) > 0
+        has_b = len(self.extra_shards.get("b", ())) > 0
+        if not has_a and not has_b:
+            return 0.0, 0.0
+        if progress < cooldown_start:
+            pa = self.extra_mix_a_plat if has_a else 0.0
+            pb = self.extra_mix_b_plat if has_b else 0.0
+        else:
+            cool_span = max(1e-6, (1.0 - float(cooldown_start)) * self.extra_b_anneal_frac)
+            u = min(1.0, max(0.0, (float(progress) - float(cooldown_start)) / cool_span))
+            pa = (self.extra_mix_a_plat + u * (self.extra_mix_a_cool - self.extra_mix_a_plat)) if has_a else 0.0
+            pb = (self.extra_mix_b_plat + u * (self.extra_mix_b_cool - self.extra_mix_b_plat)) if has_b else 0.0
+        pa = max(0.0, pa)
+        pb = max(0.0, pb)
+        tot = pa + pb
+        if tot > 0.85:
+            sc = 0.85 / tot
+            pa *= sc
+            pb *= sc
+        return pa, pb
+
+    def _materialize_extra_bin(self, tier: str, win_T: int):
+        shards = self.extra_shards[tier]
+        x = np.full(win_T, self.eos_id, dtype=np.int64)
+        c = np.zeros(win_T, dtype=np.uint8)
+        m = np.zeros(win_T, dtype=np.float32)
+        pos = 0
+        ctx_warmup = min(4096, max(1, win_T // 8))
+        if len(shards) > 1:
+            w_arr = np.array([max(1, sh.n_docs) for sh in shards], dtype=np.float64)
+            p_arr = w_arr / w_arr.sum()
+        else:
+            p_arr = None
+
+        guard = 0
+        while pos < win_T and guard < 256:
+            guard += 1
+            rem = win_T - pos
+            if rem < 32:
+                break
+            sh = shards[0] if p_arr is None else shards[int(self.extra_rng.choice(len(shards), p=p_arr))]
+            d = sh.next_doc(self.extra_rng)
+            lo, hi = int(sh.offs[d, 0]), int(sh.offs[d, 1])
+            d_len = hi - lo
+            if d_len < 2:
+                continue
+            if d_len <= rem:
+                x[pos:pos + d_len] = sh.toks[lo:hi]
+                c[pos:pos + d_len] = sh.cats[lo:hi]
+                m[pos:pos + d_len - 1] = 1.0
+                pos += d_len
+            elif pos == 0 and d_len > win_T:
+                if self.window_jitter and self.extra_rng.random() < 0.5:
+                    off = int(self.extra_rng.integers(0, d_len - win_T + 1))
+                else:
+                    off = 0
+                a_lo = lo + off
+                a_hi = a_lo + win_T
+                if off > 0 and int(sh.toks[a_lo]) != self.bos_id:
+                    x[0] = self.bos_id
+                    c[0] = 0
+                    x[1:win_T] = sh.toks[a_lo + 1:a_hi]
+                    c[1:win_T] = sh.cats[a_lo + 1:a_hi]
+                    start_t = max(0, min(ctx_warmup, win_T - 2) - 1)
+                else:
+                    x[0:win_T] = sh.toks[a_lo:a_hi]
+                    c[0:win_T] = sh.cats[a_lo:a_hi]
+                    start_t = 0
+                if win_T > start_t + 1:
+                    m[start_t:win_T - 1] = 1.0
+                pos = win_T
+            else:
+                if rem < 256:
+                    break
+                x[pos:pos + rem] = sh.toks[lo:lo + rem]
+                c[pos:pos + rem] = sh.cats[lo:lo + rem]
+                m[pos:pos + rem - 1] = 1.0
+                pos += rem
+        return x, c, m
+
+    def next_batch(self, win_T: int, regime: str, device: torch.device, progress: float = 0.0, cooldown_start: float = 0.55):
         win_T = int(win_T)
         assert self.n_per_gpu % win_T == 0, f"n_per_gpu={self.n_per_gpu} must be divisible by win_T={win_T}"
         bl = self.n_per_gpu // win_T
@@ -429,12 +540,22 @@ class DualRegimeLoader:
             self.total_epochs_completed += 1
             self._rebuild_epoch(win_T, regime, self.epoch)
 
+        pa, pb = self._compute_extra_mix(progress, cooldown_start)
         xs, cs, ms = [], [], []
         base = self.ptr + self.rank * bl
         n_b = len(self.bins)
         for j in range(bl):
-            segs = self.bins[(base + j) % n_b]
-            x_j, c_j, m_j = self._materialize_bin(segs, win_T)
+            u = float(self.extra_rng.random()) if (pa > 0.0 or pb > 0.0) else 1.0
+            if u < pa:
+                x_j, c_j, m_j = self._materialize_extra_bin("a", win_T)
+                self.extra_bins_used["a"] += 1
+            elif u < pa + pb:
+                x_j, c_j, m_j = self._materialize_extra_bin("b", win_T)
+                self.extra_bins_used["b"] += 1
+            else:
+                segs = self.bins[(base + j) % n_b]
+                x_j, c_j, m_j = self._materialize_bin(segs, win_T)
+                self.extra_bins_used["primary"] += 1
             xs.append(x_j)
             cs.append(c_j)
             ms.append(m_j)
@@ -521,7 +642,7 @@ def eval_probe_bpb(
     was_training = model.training
     model.eval()
     dt = torch.bfloat16 if device.type == "cuda" else torch.float32
-    W_dt = model.lm_head.weight.to(dt)
+    W_dt = model.effective_lm_head_weight().to(dt)
     bos_id = int(model.c.get("bos_id", TU.BOS_ID))
     W_len = max(2, int(seq_len) - 1)
     S = max(1, W_len // 2)
@@ -986,6 +1107,8 @@ def train_one_member(
 
     if args.use_surface_emb and ctx["s_rows"] is not None:
         model.attach_surface_rows(ctx["s_rows"])
+    if args.use_surf_head and ctx["s_rows"] is not None:
+        model.attach_head_surface_rows(ctx["s_rows"])
 
     mtp_head = MTP2Head(cfg["hidden"], eps=cfg["eps"]).to(device) if args.mtp_weight > 0.0 else None
     extra_adam = list(mtp_head.parameters()) if mtp_head is not None else []
@@ -998,6 +1121,7 @@ def train_one_member(
         beta2=args.beta2,
         max_grad_norm=args.max_grad_norm,
         wd_emb=args.wd_emb,
+        head_row_eq=float(args.head_row_eq),
         rank=rank,
         world=world,
         use_ddp=use_ddp,
@@ -1050,6 +1174,11 @@ def train_one_member(
         works[group] = []
 
     gW_buf = torch.zeros_like(model.lm_head.weight)
+    gW_surf_tmp = (
+        torch.empty((model.lm_head.weight.shape[0], model.lm_head.weight.shape[1] // 4), dtype=gW_buf.dtype, device=device)
+        if model.head_surface_rows is not None
+        else None
+    )
     pc = model.param_counts()
     fl = M.flops_per_token(cfg, seq_len=args.seq_len)
     eff_lr = float(args.lr) * float(lr_scale)
@@ -1083,6 +1212,12 @@ def train_one_member(
         plat_one_win=bool(args.plat_one_win),
         cool_one_win=bool(args.cool_one_win),
         window_jitter=bool(args.window_jitter),
+        extra_shards=ctx["extra_shards"],
+        extra_mix_a_plat=args.extra_mix_a_plat,
+        extra_mix_b_plat=args.extra_mix_b_plat,
+        extra_mix_a_cool=args.extra_mix_a_cool,
+        extra_mix_b_cool=args.extra_mix_b_cool,
+        extra_b_anneal_frac=args.extra_b_anneal_frac,
     )
 
     swa_tracker = OM.SphereSWATracker(max_snaps=args.swa_snaps) if rank == 0 else None
@@ -1190,10 +1325,12 @@ def train_one_member(
                                 dup_rel=float(args.cool_dup_rel),
                             )
                             payload = (True, new_p_plat, new_p_cool, new_rids, new_holdout, new_probe)
+                            excl_repos = sorted({repos_sub[int(d)] for d in holdout_set if repos_sub[int(d)]})
+                            ctx["holdout_repo_keys"] = excl_repos
                             print(
                                 f"[meta-hotswap] tag={tag} step={step} wall={time.perf_counter()-T_WALL_START:.1f}s "
                                 f"meta_s={meta_s_hs:.1f}s res1={int((res_sub==1).sum())} "
-                                f"holdout={len(new_holdout)}(res1={sum(1 for d in new_holdout if res_sub[d]==1)}) "
+                                f"holdout={len(new_holdout)}(res1={sum(1 for d in new_holdout if res_sub[d]==1)} repos={len(excl_repos)}) "
                                 f"plat_toks={ps_hs.get('exp_kept_B', 0.0):.3f}B cool_toks={cs_hs.get('exp_kept_B', 0.0):.3f}B",
                                 flush=True,
                             )
@@ -1212,6 +1349,31 @@ def train_one_member(
                             f"EXCEPTION={type(e).__name__}: {e} (keeping fallback plan)",
                             flush=True,
                         )
+                    # Launch zero-idle curated `/data/train/extra/` streamer once holdout_repo_keys are known
+                    if args.extra_enable and not ctx["extra_started"]:
+                        ctx["extra_started"] = True
+                        try:
+                            ctx["extra_streamer"] = ES.AsyncExtraStreamer(
+                                data_dir=ctx["train_dir"],
+                                tok_path=ctx["tok_path"],
+                                extra_dir=ctx["extra_dir"],
+                                exclude_repos=set(ctx["holdout_repo_keys"]),
+                                shard_toks=int(args.extra_shard_toks),
+                                max_toks_a=int(args.extra_max_toks_a),
+                                max_toks_b_each=int(args.extra_max_toks_b_each),
+                                enable_b=bool(args.extra_enable_b),
+                                max_workers=int(args.extra_workers),
+                            )
+                            print(
+                                f"[extra] launched {len(ctx['extra_streamer'].procs)} spawn workers "
+                                f"(excl_repos={len(ctx['holdout_repo_keys'])} shard_toks={args.extra_shard_toks/1e6:.1f}M "
+                                f"enable_b={int(bool(args.extra_enable_b))})",
+                                flush=True,
+                            )
+                        except Exception as e:
+                            traceback.print_exc()
+                            print(f"[extra] launch EXCEPTION={type(e).__name__}: {e} (continuing primary-only)", flush=True)
+                            ctx["extra_streamer"] = None
                 if use_ddp:
                     obj_list = [payload]
                     dist.broadcast_object_list(obj_list, src=0, device=device)
@@ -1224,6 +1386,37 @@ def train_one_member(
                     ctx["holdout_docs"] = list(new_holdout)
                     ctx["train_probe_docs"] = list(new_probe)
                     loader.update_resamplers(new_p_plat, new_p_cool, new_rids, holdout_set)
+
+        # Non-blocking hot-mount of newly committed `/data/train/extra/` shards across all ranks
+        if args.extra_enable and (step in (1, 8, 16) or step % 32 == 0):
+            new_stems = []
+            if rank == 0 and ctx["extra_streamer"] is not None:
+                try:
+                    new_stems = ctx["extra_streamer"].poll_new_shards()
+                except Exception as e:
+                    traceback.print_exc()
+                    print(f"[extra] poll EXCEPTION={type(e).__name__}: {e}", flush=True)
+                    new_stems = []
+            if use_ddp:
+                st_list = [new_stems]
+                dist.broadcast_object_list(st_list, src=0, device=device)
+                new_stems = st_list[0] or []
+            if new_stems:
+                for tier, stem in new_stems:
+                    if tier in ctx["extra_shards"]:
+                        sh = ES.MountedExtraShard(ctx["extra_dir"], tier, stem)
+                        if sh.n_docs > 0:
+                            ctx["extra_shards"][tier].append(sh)
+                if rank == 0:
+                    na = len(ctx["extra_shards"]["a"])
+                    nb = len(ctx["extra_shards"]["b"])
+                    ta = sum(s.n_toks for s in ctx["extra_shards"]["a"]) / 1e6
+                    tb = sum(s.n_toks for s in ctx["extra_shards"]["b"]) / 1e6
+                    print(
+                        f"[extra-mount] tag={tag} step={step} +{len(new_stems)} shards -> "
+                        f"tier_a={na}({ta:.1f}M tok) tier_b={nb}({tb:.1f}M tok) wall={time.perf_counter()-T_WALL_START:.1f}s",
+                        flush=True,
+                    )
 
         win_T = stage1_T if progress < args.stage1_frac else stage2_T
         regime = "cool" if progress >= args.cooldown_start else "plat"
@@ -1253,10 +1446,13 @@ def train_one_member(
         loss_main_val = 0.0
         loss_mtp_val = 0.0
         inv_ga = 1.0 / float(args.grad_accum)
+        W_eff = model.effective_lm_head_weight().detach()
 
         for micro in range(args.grad_accum):
             sync_grads[0] = (micro == args.grad_accum - 1)
-            ids, tgt, tgt_cat, in_cat, mask, tgt2, mask2, cu, mx = loader.next_batch(win_T, regime, device)
+            ids, tgt, tgt_cat, in_cat, mask, tgt2, mask2, cu, mx = loader.next_batch(
+                win_T, regime, device, progress=progress, cooldown_start=args.cooldown_start
+            )
             w_tok = mask * cat_lut[tgt_cat.long()]
 
             if ctx_blank_cur > 0.0:
@@ -1269,7 +1465,7 @@ def train_one_member(
             h = model.hidden(ids_in, cu, mx)
             h_head = F.dropout(h, p=head_drop_p, training=True) if head_drop_p > 0.0 else h
             loss_main = StreamingChunkedCE.apply(
-                h_head, model.lm_head.weight, tgt, w_tok, args.ce_chunk, gW_buf, (micro > 0), conf_beta_cur, tgt_cat
+                h_head, W_eff, tgt, w_tok, args.ce_chunk, gW_buf, (micro > 0), conf_beta_cur, tgt_cat
             )
             loss_tot = loss_main * inv_ga
             loss_main_val += float(loss_main.detach().item()) * inv_ga
@@ -1280,12 +1476,14 @@ def train_one_member(
                 h_mtp = mtp_head(h, next_e)
                 w_m2 = mask2 * cat_lut[tgt_cat.long()]
                 loss_mtp = StreamingChunkedCE.apply(
-                    h_mtp, model.lm_head.weight.detach(), tgt2, w_m2, args.ce_chunk, None, False
+                    h_mtp, W_eff, tgt2, w_m2, args.ce_chunk, None, False
                 )
                 loss_tot = loss_tot + (mtp_w * inv_ga) * loss_mtp
                 loss_mtp_val += float(loss_mtp.detach().item()) * inv_ga
 
             if sync_grads[0]:
+                if model.head_surface_rows is not None:
+                    lexical.scatter_surface_grad_(gW_buf, model.head_surface_rows, gW_surf_tmp)
                 gW_buf.mul_(inv_ga)
                 model.lm_head.weight.grad = gW_buf
                 if use_ddp:
@@ -1340,11 +1538,16 @@ def train_one_member(
                 if (use_cuda and step in (1, args.log_every))
                 else ""
             )
+            ex_str = (
+                f" ex(a={loader.extra_bins_used['a']},b={loader.extra_bins_used['b']},p={loader.extra_bins_used['primary']})"
+                if args.extra_enable
+                else ""
+            )
             print(
                 f"[{tag}] step={step:5d} wall={wall_s:6.1f}s prog={progress:4.2f} T={win_T:5d} reg={regime} "
                 f"loss={loss_main_val:.4f} mtp={loss_mtp_val:.4f} lr={eff_lr*lr_m:.5f} "
                 f"gn={float(stats['gnorm_muon']):.2f}/{float(stats['gnorm_head']):.2f} "
-                f"tok={tokens_seen/1e9:.3f}B ({tps/1e3:.1f}k tok/s) ep={loader.epoch}{mem_str}",
+                f"tok={tokens_seen/1e9:.3f}B ({tps/1e3:.1f}k tok/s) ep={loader.epoch}{ex_str}{mem_str}",
                 flush=True,
             )
 
@@ -1609,7 +1812,7 @@ def main():
     final_doc_indices = setup_info.get("_final_doc_indices", None) if rank == 0 else None
 
     s_rows = None
-    if args.use_surface_emb:
+    if args.use_surface_emb or args.use_surf_head:
         canon_lut, _ = TU.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
         s_rows = lexical.surface_rows(ctok.pb, canon_lut, specials=ctok._special_id_set)
 
@@ -1663,8 +1866,41 @@ def main():
                         flush=True,
                     )
 
+    train_dir, _ = TU.resolve_train_and_tokenizer(args.data)
+    extra_dir = os.path.join(tmp_dir, "extra_shards")
+    holdout_repo_keys = list(setup_info.get("holdout_repo_keys", []))
+    extra_streamer = None
+    extra_started = False
+    if args.extra_enable and (not meta_pending):
+        extra_started = True
+        if rank == 0:
+            try:
+                extra_streamer = ES.AsyncExtraStreamer(
+                    data_dir=train_dir,
+                    tok_path=setup_info["tok_path"],
+                    extra_dir=extra_dir,
+                    exclude_repos=set(holdout_repo_keys),
+                    shard_toks=int(args.extra_shard_toks),
+                    max_toks_a=int(args.extra_max_toks_a),
+                    max_toks_b_each=int(args.extra_max_toks_b_each),
+                    enable_b=bool(args.extra_enable_b),
+                    max_workers=int(args.extra_workers),
+                )
+                print(
+                    f"[extra] launched {len(extra_streamer.procs)} spawn workers at startup "
+                    f"(excl_repos={len(holdout_repo_keys)} shard_toks={args.extra_shard_toks/1e6:.1f}M "
+                    f"enable_b={int(bool(args.extra_enable_b))})",
+                    flush=True,
+                )
+            except Exception as e:
+                traceback.print_exc()
+                print(f"[extra] startup launch EXCEPTION={type(e).__name__}: {e} (continuing primary-only)", flush=True)
+                extra_streamer = None
+
     ctx = {
         "ctok": ctok,
+        "tok_path": setup_info["tok_path"],
+        "train_dir": train_dir,
         "toks": toks,
         "cats": cats,
         "offs": offs,
@@ -1675,6 +1911,7 @@ def main():
         "repo_ids": repo_ids,
         "holdout_docs": holdout_docs,
         "holdout_pool": holdout_pool,
+        "holdout_repo_keys": holdout_repo_keys,
         "train_probe_docs": train_probe_docs,
         "holdout_set": holdout_set,
         "meta_pending": meta_pending,
@@ -1683,6 +1920,10 @@ def main():
         "s_rows": s_rows,
         "blank_tok_id": blank_tok_id,
         "pmi_uv": pmi_uv,
+        "extra_dir": extra_dir,
+        "extra_shards": {"a": [], "b": []},
+        "extra_streamer": extra_streamer,
+        "extra_started": extra_started,
     }
 
     # Budget accounting (wall-clock anchored at T_WALL_START + nanotb.clock)
@@ -1702,11 +1943,11 @@ def main():
     use_k2 = bool(args.k2)
     margin_s = float(args.scoring_margin_s)
     if total_budget_s <= 950.0:
-        margin_s = min(margin_s, 120.0) if args.scoring_margin_s == 520.0 else max(margin_s, 85.0)
+        margin_s = min(margin_s, 120.0) if args.scoring_margin_s == 520.0 else max(margin_s, 95.0)
     elif total_budget_s <= 4000.0 and not use_k2:
-        margin_s = min(margin_s, 180.0) if args.scoring_margin_s == 520.0 else max(margin_s, 120.0)
+        margin_s = min(margin_s, 200.0) if args.scoring_margin_s == 520.0 else max(margin_s, 180.0)
     elif total_budget_s >= 10000.0:
-        margin_s = max(margin_s, 360.0 if use_k2 else 240.0)
+        margin_s = max(margin_s, 420.0 if use_k2 else 260.0)
     train_wall_cap_s = max(30.0, total_budget_s - margin_s)
 
     if rank == 0:
@@ -1899,6 +2140,11 @@ def main():
             print(f"[self-check] EXCEPTION={type(e).__name__}: {e}", flush=True)
             final_err[0] = 1
 
+    if rank == 0 and ctx.get("extra_streamer") is not None:
+        try:
+            ctx["extra_streamer"].stop()
+        except Exception:
+            pass
     if rank == 0 and meta_scanner is not None:
         meta_scanner.close()
     if use_ddp:

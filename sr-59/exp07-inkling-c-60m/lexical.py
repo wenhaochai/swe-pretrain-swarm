@@ -1,8 +1,9 @@
-"""Disjoint compile-away input embedding channels for token, normalized lemma, prefix, and suffix.
+"""Compile-away 4-channel subword DualSurface (`InSurface` + `SurfHead`) for token, normalized lemma, prefix, and suffix.
 
-Adapted from sr-51/layout-surface@1ab97d7 (matched seed-0 ablation: -0.00155 BPB at +1.0s train, 0 inference cost).
-Because each channel indexes a static function of the token ID into disjoint column slices of `embed.weight`,
-the entire factorized table folds algebraically into a single `[V, D]` `embed.weight` tensor before inference/save.
+Adapted from sr-51/layout-surface@1ab97d7 and sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9 (#1 pure-static <=900s:
+-0.00154 BPB at 0.000s eval cost). Because each channel indexes a static function of the token ID into disjoint column
+slices of `embed.weight` and `lm_head.weight`, the entire factorized map `P(W)` folds algebraically into `[V, D]`
+before SWA/inference/save with 0.0 numerical diff and 0ms inference overhead.
 """
 import re
 import numpy as np
@@ -38,15 +39,56 @@ def embed(ids, weight, rows):
     return torch.cat([F.embedding(x, weight[:, a:b]) for x, a, b in zip(maps, cuts, cuts[1:])], dim=-1)
 
 
+def compose_vocab(weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
+    """Compose `[V, D]` vocabulary matrix `P(weight)` once per step."""
+    d = weight.shape[1]
+    s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
+    r = rows.to(device=weight.device, dtype=torch.long)
+    return torch.cat(
+        (
+            weight[:, :s1],
+            weight[:, s1:s2].index_select(0, r[:, 0]),
+            weight[:, s2:s3].index_select(0, r[:, 1]),
+            weight[:, s3:].index_select(0, r[:, 2]),
+        ),
+        dim=-1,
+    )
+
+
+@torch.no_grad()
+def zero_non_owner_(weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
+    """Zero dead non-owner slice entries (`i != rows[i, j]`) in-place so 100% of Frobenius norm stays on active coords."""
+    d = weight.shape[1]
+    s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
+    r = rows.to(device=weight.device, dtype=torch.long)
+    idx = torch.arange(weight.shape[0], device=weight.device)
+    weight[idx != r[:, 0], s1:s2] = 0.0
+    weight[idx != r[:, 1], s2:s3] = 0.0
+    weight[idx != r[:, 2], s3:] = 0.0
+    return weight
+
+
+@torch.no_grad()
+def scatter_surface_grad_(gW: torch.Tensor, rows: torch.Tensor, tmp: torch.Tensor | None = None) -> torch.Tensor:
+    """In-place exact adjoint `P^T(gW)` on `[V, D]` FP32 gradient buffer before all-reduce (0 extra collectives)."""
+    d = gW.shape[1]
+    s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
+    r = rows.to(device=gW.device, dtype=torch.long)
+    if tmp is None or tmp.shape[0] < gW.shape[0] or tmp.shape[1] < (s2 - s1):
+        tmp = torch.empty((gW.shape[0], s2 - s1), dtype=gW.dtype, device=gW.device)
+    for col, lo, hi in ((0, s1, s2), (1, s2, s3), (2, s3, d)):
+        w = hi - lo
+        buf = tmp[:, :w]
+        buf.zero_()
+        buf.index_add_(0, r[:, col], gW[:, lo:hi])
+        gW[:, lo:hi].copy_(buf)
+    return gW
+
+
 @torch.no_grad()
 def fold_surface_into_embed(weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
     """Algebraically folds disjoint surface channels into `weight` in-place (0ms inference cost, 0.0 diff)."""
-    d = weight.shape[1]
-    cuts = (0, d // 2, (3 * d) // 4, (7 * d) // 8, d)
-    rows_d = rows.to(device=weight.device, dtype=torch.long)
-    out = weight.clone()
-    for ch, (a, b) in enumerate(zip(cuts[1:], cuts[2:])):
-        out[:, a:b] = weight[rows_d[:, ch], a:b]
-    weight.copy_(out)
+    weight.copy_(compose_vocab(weight, rows))
     return weight
+
 
