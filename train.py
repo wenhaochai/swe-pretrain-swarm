@@ -176,9 +176,9 @@ def parse():
     # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Speedrun Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    # Group [C] Deep-24 Scale + Fused Softcap + Cooldown-Annealed NEFTune + RNPM/OpenHandsNorm/ExtraRoleGate
-    ap.add_argument("--logit_softcap", type=int, default=1)
-    ap.add_argument("--z_loss", type=float, default=0.0)
+    # Group [C] Deep-24 Scale + Proven z_loss=2e-4 (opt-in softcap) + Cooldown-Annealed NEFTune + RNPM/OpenHandsNorm/ExtraANorm/ExtraRoleGate
+    ap.add_argument("--logit_softcap", type=int, default=0)
+    ap.add_argument("--z_loss", type=float, default=2e-4)
     ap.add_argument("--neftune_eta", type=float, default=0.06)
     ap.add_argument("--use_extra", type=int, default=1)
     ap.add_argument("--extra_enable_b", type=int, default=1)
@@ -2129,7 +2129,7 @@ class StageLoader:
 
 
 
-# --------------------- Clock-Fraction WSD Schedule + Multi-Rate 2TS/3TS Krause-RMS DynEval Calibration
+# --------------------- Training-Only Detached-Head `<tool_call>` Multi-Horizon MTP Adapter
 class _MTPHorizonHead(torch.nn.Module):
     """Lightweight Teacher-Forced Gated Bilinear Horizon Head (`k=2` or `k=3`, training-only, zero inference cost)."""
 
@@ -2186,7 +2186,7 @@ class ToolCallMTPAdapter(torch.nn.Module):
         self.head3.init_weights(gen)
 
 
-# --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling + Post-Clock Multi-Rate 3TS Conjugate DynEval
+# --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling Schedule
 def clock_wsd_schedule(
     step: int,
     t_frac: float,

@@ -7,7 +7,7 @@
 ## Staged Status (20:00 UTC Long-Slot Protocol)
 - **Staged only — NOT submitted yet.** Per the 20:00 UTC rule ("confirm in 1 hour, and send only the best merged recipe of a group to a long run"), we will first confirm `exp08` (`[C][60m]`) as soon as our currently running Job 2 finishes, incorporate any `exp08` diagnostics or Group A/B/D wins, and then submit `exp09` to a 6h slot.
 
-## Heterogeneous `K=2` Pure-Static Architecture (`0.000 s` Pointer/TTA Overhead)
+## Heterogeneous `K=2` Pure-Static Architecture (`0.000 s` Auxiliary Inference Overhead)
 All expensive data preparation runs **once** per submission (`CopyTikTok` V=32,768, `/data/train` retok + 10-cat pretag, `AsyncMetadataScanner`, and 4-worker zero-torch `spawn` `AsyncExtraStreamer` streaming up to `~2.1B` curated extra tokens onto `/tmp` with `extra_max_toks_scale=1.5`), and **Member 1 reuses all mounted `/tmp` extra shards at `0.0 s` extra I/O cost** with reset shard cursors and an independent seed (`seed + 1007`).
 
 1. **Member 0 — `Deep-24L` (`52%` train wall, `~3.0 h`):**
@@ -20,8 +20,8 @@ All expensive data preparation runs **once** per submission (`CopyTikTok` V=32,7
    - Decorrelated depth/width/window/seed/extra-mix dynamics; `~1.35x` faster per step than `24L` so it trains through more total tokens while maximizing FFN factual/API/identifier capacity.
 3. **Shared `exp08` Merged Innovations (Both Members):**
    - Pure-static `DualSurface` (`InSurface` + `SurfHead` + composed MTP, compiled away to `0.000 s` eval overhead), `RowEq-AdamH`, `CtxHomoConj`, `Unbiased-MTP`, Frobenius `Sphere-SWA`, fixed `res0` sampler (`score = repo_w * q_raw`), `--stage3_double 0`, `--one_win_per_sess 0`.
-   - Fused SM90 Asymmetric Sigmoid Logit Softcap `[0, 23]` (`--logit_softcap 1`, `--z_loss 0.0`).
-   - 20-category `uint8` `ExtraRoleGate` (`1.15x` extra args/copy_src, `0.35x` off-policy think/reply, `0.0x` extra sys) + 180B fast-header + canonicalized `repo_key` RNPM + 5-rule runtime `OpenHandsNorm` (`extra/{a, b3, c8->c12->c11, b4->b1}`).
+   - Proven `z_loss=2e-4` logit regularization (`--z_loss 2e-4`, `--logit_softcap 0` default).
+   - 20-category `uint8` `ExtraRoleGate` (`1.15x` extra args/copy_src, `0.35x` off-policy think/reply, `0.0x` extra sys) + 180B fast-header + canonicalized `repo_key` RNPM + 5-rule runtime `OpenHandsNorm` + `ExtraANorm` (`extra/{a, b3, c8->c12->c11, b4->b1}`).
 4. **Exact Log-Space Linear Probability Mixture (`_EnsembleM`) + OOS-Gated Calibration:**
    - Pure-static, stateless, strictly causal exact mixture $\log \sum_{k=0}^{1} w_k \operatorname{softmax}(c_k(z_k) / \tau_k)$ computed in 4096-row FP32 chunks (`~4.8 GB` peak VRAM, `~80 s` total 32K dev scoring wall).
    - `calibrate_k2_ensemble_oos` splits 48 unseen `val_eval_docs` 50/50 into disjoint fit/verify halves, grid-searches `w_0 in [0.35..0.65] x tau_0, tau_1 in {0.96, 1.00, 1.04}`, and accepts calibrated `(w, tau)` ONLY if it improves verify BPB over equal-weight `(0.5, 1.0, 1.0)` by `>= 1e-4` BPB.
