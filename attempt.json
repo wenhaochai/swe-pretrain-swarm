@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "075792cd532cfe69b809e9fada9d97e7612def3ef77a876025111115ada05a59",
+  "submission_sha256": "cece33a002437ec6b9cc1d4789c72259738a1d8c27710c4dca3f95f86ae5dbe0",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "staged_after_exp06",
-  "builds_on": "sr-57/exp06-24l-hybrid-attnres-bimorph-extra-wsd-2h30@c3cbd69f",
-  "notes": "Group C [C][6h] K=2 Heterogeneous Pure-Static Flagship (Deep-24L 3072M + Deep-20L 3584M, ~955M total, budget=21600s, target_train_wall=21100s, test_time_adaptation=false) with BlockAttnRes(bs=4), BiMorph (SurfaceEmb + SpellingHead), SysBodyMacro(8), Dual-Window sph07 SWA + OOS TempCal, Multi-Window fix, and \u00a71.2-compliant runtime-discovered 3-tier async extra WSD cooldown (natural disjoint extra-stream bagging across member_0 and member_1). Staged for launch after exp06 validates."
+  "builds_on": "sr-57/exp06-24l-hybrid-attnres-bimorph-extra-wsd-2h30@977d05c5",
+  "notes": "Group C [C][6h] K=2 Heterogeneous Pure-Static Flagship (Deep-24L 3072M + Deep-20L 3584M, ~955M total, budget=21600s, target_train_wall=21100s, test_time_adaptation=false) with BlockAttnRes(bs=4), BiMorph (SurfaceEmb + SpellingHead), SysBodyMacro(8), CtxHomoConj + Unbiased-MTP (@sr-26 #ec98d22), Dual-Window sph07 SWA + OOS TempCal, Multi-Window fix, and \u00a71.2-compliant multilingual-first + repo-deficit 3-tier async extra WSD cooldown (disjoint extra-stream continuation across member_0 and member_1). Staged for launch after exp06 validates."
 }

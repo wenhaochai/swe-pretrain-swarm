@@ -3416,7 +3416,8 @@ def _run_main():
             w_synth_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], dtype=torch.float32, device=device)
             w_copy_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=torch.float32, device=device)
             mtp_cat_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0], dtype=torch.float32, device=device)
-            conj_cat_lut = torch.tensor([True, False, True, True, False, False, True, True, True], dtype=torch.bool, device=device)
+            # CtxHomoConj (sr-26 #ec98d22): keep <tool_args> (cat 6,7) 100% Bayes-calibrated (no illegal unescaped JSON mass)
+            conj_cat_lut = torch.tensor([True, False, True, True, False, False, False, False, True], dtype=torch.bool, device=device)
             phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
             n_conj_pairs = int(np.sum(tagger.phi_arr >= 0))
             conj_stats = tagger.conj_stats
@@ -3508,13 +3509,16 @@ def _run_main():
                         valid2 = valid[:-1] & valid[1:]
                         w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
                         k2 = min(mtp_cap, N_loc - 1)
-                        w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
+                        # Unbiased-MTP (sr-26 #ec98d22): break w==1.0 ties uniformly across the full batch
+                        _, idx2 = torch.topk(w2_cand + torch.rand_like(w2_cand) * 1e-4, k=k2, largest=True, sorted=False)
+                        w2_sel = w2_cand.index_select(0, idx2)
                         w2_sum = w2_sel.sum()
                     if lam3_cur > 0.0 and N_loc >= 3:
                         valid3 = valid[:-2] & valid[1:-1] & valid[2:]
                         w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
                         k3 = min(mtp_cap, N_loc - 2)
-                        w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
+                        _, idx3 = torch.topk(w3_cand + torch.rand_like(w3_cand) * 1e-4, k=k3, largest=True, sorted=False)
+                        w3_sel = w3_cand.index_select(0, idx3)
                         w3_sum = w3_sel.sum()
 
                 w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum])
