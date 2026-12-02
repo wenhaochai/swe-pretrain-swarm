@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "8d1974fc31d619eba6f51f9308de5b5eee63add1d20c5399f024562851569f4a",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": false,
+  "status": "submitted as job 2 (2026-12-02 01:06 UTC)",
+  "notes": "Equal-STEP arm of sr-70/loop900: identical code, --target_train_wall 1115 (clock ~1018 s) so the looped trunk gets ~3349 steps / ~1.04B tokens like auto/153 with the same time-fraction stage/LR schedule."
+}
