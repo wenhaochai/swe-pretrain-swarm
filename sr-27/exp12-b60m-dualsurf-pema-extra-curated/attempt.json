@@ -1,9 +1,16 @@
 {
   "submission_sha256": "1c51e541b6f03db0762440fe64e303f8ec9944abf2411f6ef5a2714e1072c10b",
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "status": "queued_job6 ([B][60m] 352.44M 16Lx1024Dx3072FFN pure-static + 5-pool curated /data/train/extra/ with ExtraANorm & submit-safe OpenHandsNorm + pure-primary Stage-3 WSD cooldown + Bilateral DualSurface + RowEq-AdamH + LR-weighted FBall + AdamC + ZeRO-1 EDM2 Power-EMA, <= 3600s)",
+  "dev_bpb": 0.12501461213870435,
+  "dev_bpb_tool_args": 0.1225573149710117,
+  "status": "completed",
   "closest": "sr-28/exp02-abl-static-3600s (nanotb/257, 0.12494) + sr-27/exp11-b15m-sub10-extra-curated (nanotb/288, 0.198360)",
   "new": "[B][60m] Capacity-matched 352.44M (16Lx1024Dx3072FFN) pure-static U-GAU+MLP combining: (1) zero-idle 5-pool curated /data/train/extra/ (up to 2.20B repo-disjoint tokens across b4, b3, a, c8, c12 with 180B header filter, canonical /data/train system-body macro swap + /workspace/<org>__<repo>__1.0 normalization on a/c8/c12, and terminal empty finish{}/submit{} stripping while keeping submit distinct from finish) in S2 (0.45, 0.33, 0.22) -> 100% pure target-agent /data/train in S3 WSD cooldown; (2) compile-away Bilateral DualSurface (InSurface + SurfHead + zero_non_owner_) + RowEq-AdamH (0.15) + RFC-8259 ctx_homo_conj (conj_end=0.92); (3) LR-proportional Frobenius sphere contraction (0.88, fball_lr_weighted=1, Kosson et al. 2026) + AdamC LR-scheduled embedding decay (wd_emb=0.005, wd_emb_anneal=2, arXiv 2506.02285) + ZeRO-1 continuous-time EDM2 Power-EMA (gamma=6.94) & Sphere-SWA OOS tournament + unseen-repo lm_head temperature fold; target_train_wall=3445s (~3485s total <= 3600s).",
-  "notes": "100% pure-static causal LM (test_time_adaptation=false, 0 copy/pointer regex matches, 0 __pycache__, 0 dev refs, causal_check=0.0, stateless_check=0.0, fold_max_diff=0.0). Builds directly on nanotb/288 (-0.038924 BPB sub10 extra-curated win)."
+  "notes": "100% pure-static causal LM (test_time_adaptation=false, 0 copy/pointer regex matches, 0 __pycache__, 0 dev refs, causal_check=0.0, stateless_check=0.0, fold_max_diff=0.0). Builds directly on nanotb/288 (-0.038924 BPB sub10 extra-curated win).",
+  "auto_id": "nanotb/319",
+  "dev_bpb_tool_call": 0.10988692710017817,
+  "dev_bpb_reply": 0.2351495059668249,
+  "steps": 12933,
+  "total_seconds": 3508.62157128565,
+  "train_wall_seconds": 3472.244200698099,
+  "score_seconds": 36.34015403222293
 }
