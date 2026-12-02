@@ -170,6 +170,9 @@ def _accumulate_text_stats(text: str, st: dict):
         for tname in _TC_NAME_RE.findall(turn):
             st["tools"][tname] = st["tools"].get(tname, 0) + 1
         for arg_s in _TC_ARGS_RE.findall(turn):
+            st["n_tc"] += 1
+            if arg_s.strip() == "{}":
+                st["n_empty_tc"] += 1
             ab = arg_s.encode("utf-8", errors="ignore")
             if ab:
                 arr_u8 = np.frombuffer(ab, dtype=np.uint8)
@@ -183,6 +186,8 @@ def _new_stats_acc() -> dict:
         "n_with_asst": 0,
         "n_asst_turns": 0,
         "n_think_turns": 0,
+        "n_tc": 0,
+        "n_empty_tc": 0,
         "sys_hashes": {},
         "tools": {},
         "arg_bytes": np.zeros(256, dtype=np.int64),
@@ -199,11 +204,14 @@ def _finalize_profile(st: dict) -> dict:
         arg_b = np.full(256, 1.0 / 256.0, dtype=np.float64)
     tot_t = float(sum(st["tools"].values()))
     tool_dist = {k: float(v) / tot_t for k, v in st["tools"].items()} if tot_t > 0 else {}
+    n_tc = int(st.get("n_tc", 0))
+    empty_rate = float(st.get("n_empty_tc", 0)) / float(max(1, n_tc)) if n_tc > 0 else 0.0
     return {
         "n_docs": int(st["n_docs"]),
         "avg_chars": float(st["total_chars"]) / float(n_docs),
         "asst_rate": float(st["n_with_asst"]) / float(n_docs),
         "think_rate": float(st["n_think_turns"]) / float(n_asst) if st["n_asst_turns"] > 0 else 0.0,
+        "empty_args_rate": empty_rate,
         "sys_hashes": dict(st["sys_hashes"]),
         "tool_dist": tool_dist,
         "arg_byte_dist": arg_b.tolist(),
@@ -499,7 +507,7 @@ def discover_and_rank_extra(
 _ENC_STATE = {}
 
 
-def _prepare_encode_state(ctok_json_path: str, extra_mode: str, exclude_repos: set):
+def _prepare_encode_state(ctok_json_path: str, extra_mode: str, exclude_repos: set, demote_empty_args: bool = False):
     import sys
     code_dir = os.path.dirname(os.path.abspath(__file__))
     if code_dir not in sys.path:
@@ -513,6 +521,7 @@ def _prepare_encode_state(ctok_json_path: str, extra_mode: str, exclude_repos: s
     _ENC_STATE["tagger"] = tagger
     _ENC_STATE["extra_mode"] = str(extra_mode)
     _ENC_STATE["exclude_repos"] = exclude_repos
+    _ENC_STATE["demote_empty_args"] = bool(demote_empty_args)
 
 
 def _iter_spec_lines(fp_path: str, raw_lo: int, raw_hi: int, is_gz_range: bool, t0: float, max_s: float):
@@ -580,6 +589,9 @@ def _scan_and_encode_task(args_tup):
     n_lines = 0
     cap_k = max(1, int(cap_k))
     scan_cap_res1 = max(cap_k, int(scan_cap_res1))
+    specs = list(specs)
+    if len(specs) > 1:
+        rng.shuffle(specs)
 
     for fp_path, raw_lo, raw_hi, is_gz_range in specs:
         if n_seen_res1 >= scan_cap_res1 or (time.perf_counter() - t0) >= max_scan_s:
@@ -608,6 +620,7 @@ def _scan_and_encode_task(args_tup):
     tagger = _ENC_STATE["tagger"]
     extra_mode = _ENC_STATE["extra_mode"]
     exclude_repos = _ENC_STATE["exclude_repos"]
+    demote_empty_args = bool(_ENC_STATE.get("demote_empty_args", False))
     bos_id = int(ctok.bos_id)
     eos_id = int(ctok.eos_id)
     do_pdlw = (extra_mode == "dsir_pdlw")
@@ -652,7 +665,7 @@ def _scan_and_encode_task(args_tup):
             arr[p + n_ids] = eos_id
 
             ids_no_eos = np.asarray(arr[:-1], dtype=np.int64)
-            c_arr = tagger.tag_session_slice(ids_no_eos, 0, n_tot)
+            c_arr = tagger.tag_session_slice(ids_no_eos, 0, n_tot, demote_empty_args=demote_empty_args)
             if do_pdlw:
                 c_arr = remap_pdlw_cats(c_arr, exact_sys=exact_sys)
 
@@ -823,7 +836,9 @@ def run_dsir_extra_worker(
 
         excl_set = {canon_repo_key(r) for r in exclude_repos_list if r} if exclude_repos_list else set()
         excl_set.discard("")
-        _prepare_encode_state(ctok_json_path, extra_mode, excl_set)
+        tgt_empty_rate = float(tgt_profile.get("empty_args_rate", 1.0)) if isinstance(tgt_profile, dict) else 1.0
+        demote_empty = (tgt_empty_rate < 0.005)
+        _prepare_encode_state(ctok_json_path, extra_mode, excl_set, demote_empty_args=demote_empty)
         ctx = mp.get_context("fork")
         try:
             with ctx.Pool(processes=min(eff_workers, len(tasks))) as pool:

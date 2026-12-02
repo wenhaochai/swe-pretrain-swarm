@@ -79,6 +79,8 @@ CONFIG = dict(
     ctw0_bias_init=-2.0,
     holo_gammas=(0.35, 0.65, 0.82),
     atom_init=0.25,
+    use_mlp_x0=True,
+    mlp_x0_init=0.1,
     window_schedule=(1024, 2048, 4096, 8192, 2048, -1),
     window_pattern="SSSL",
     short_window=2048,
@@ -918,18 +920,28 @@ class MHGAULayer(nn.Module):
         self.input_layernorm = nn.Parameter(torch.ones(D))
         self.post_gau_layernorm = nn.Parameter(torch.ones(D))
         self.mlp_dim = int(c.get("mlp_dim", 0))
+        self.use_mlp_x0 = bool(c.get("use_mlp_x0", False)) and (self.mlp_dim > 0)
+        self.mlp_x0_init = float(c.get("mlp_x0_init", 0.1))
         if self.mlp_dim > 0:
             self.w_gate = nn.Linear(D, self.mlp_dim, bias=False)
             self.w_up = nn.Linear(D, self.mlp_dim, bias=False)
             self.w_down = nn.Linear(self.mlp_dim, D, bias=False)
             self.mlp_layernorm = nn.Parameter(torch.ones(D))
             self.post_mlp_layernorm = nn.Parameter(torch.ones(D))
+            if self.use_mlp_x0:
+                self.mlp_resid_scale = nn.Parameter(torch.full((1,), 1.0))
+                self.mlp_x0_scale = nn.Parameter(torch.full((1,), self.mlp_x0_init))
+            else:
+                self.register_parameter("mlp_resid_scale", None)
+                self.register_parameter("mlp_x0_scale", None)
         else:
             self.w_gate = None
             self.w_up = None
             self.w_down = None
             self.register_parameter("mlp_layernorm", None)
             self.register_parameter("post_mlp_layernorm", None)
+            self.register_parameter("mlp_resid_scale", None)
+            self.register_parameter("mlp_x0_scale", None)
 
     def _make_beta_init(self) -> torch.Tensor:
         if self.g_u == 1:
@@ -970,7 +982,12 @@ class MHGAULayer(nn.Module):
             self.w_ctw0, self.b_ctw0, self.w_ctw1, self.b_ctw1, self.s_iso,
         )
         if self.mlp_dim > 0:
-            h_mlp = rms_norm(x_mid, self.mlp_layernorm, self.eps)
+            if self.use_mlp_x0:
+                dt_m = x_mid.dtype
+                x_in_mlp = x_mid * self.mlp_resid_scale.to(dt_m) + x0 * self.mlp_x0_scale.to(dt_m)
+            else:
+                x_in_mlp = x_mid
+            h_mlp = rms_norm(x_in_mlp, self.mlp_layernorm, self.eps)
             dt = h_mlp.dtype
             g = F.linear(h_mlp, self.w_gate.weight.to(dt))
             up = F.linear(h_mlp, self.w_up.weight.to(dt))
@@ -1148,6 +1165,9 @@ class MHGAU(nn.Module):
                     lin.weight.copy_(tn(lin.weight.shape) / math.sqrt(lin.weight.shape[1]))
                 blk.mlp_layernorm.fill_(1.0)
                 blk.post_mlp_layernorm.fill_(1.0)
+                if blk.use_mlp_x0:
+                    blk.mlp_resid_scale.fill_(1.0)
+                    blk.mlp_x0_scale.fill_(blk.mlp_x0_init)
         self._ws_dirty = True
 
     def _resolve_aux_masks(self, ids_flat, doc_keep, log_pos, sink_local):
@@ -1264,7 +1284,9 @@ class MHGAU(nn.Module):
                         W_o_l, None if direct_leaf else blk.w_o.weight,
                         blk.post_gau_layernorm,
                         x0, None,
-                        self._const_one, self._const_zero, None,
+                        blk.mlp_resid_scale if blk.use_mlp_x0 else self._const_one,
+                        blk.mlp_x0_scale if blk.use_mlp_x0 else self._const_zero,
+                        None,
                         blk.mlp_layernorm,
                         blk.H, blk.KV, blk.g_u, blk.use_ctw, False, direct_leaf, blk.eps,
                     )

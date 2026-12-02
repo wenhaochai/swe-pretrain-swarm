@@ -345,6 +345,11 @@ class ShardedSplitMuonH:
         self._swa_P_sh = None
         self._swa_head_sh = None
         self._swa_adam = None
+        self._pema_steps = 0
+        self._pema_last_t = 0.0
+        self._pema_P_sh = None
+        self._pema_head_sh = None
+        self._pema_adam = None
         self._raw_adam_backup = None
 
         # Preallocated single 40-byte non-blocking H2D schedule buffer:
@@ -367,7 +372,11 @@ class ShardedSplitMuonH:
                 fast_p.extend([blk.holo_logit, blk.atom_q, blk.atom_k])
             if blk.s_iso is not None:
                 fast_p.append(blk.s_iso)
+            if getattr(blk, "mlp_x0_scale", None) is not None:
+                fast_p.append(blk.mlp_x0_scale)
             slow_p.append(blk.resid_scale)
+            if getattr(blk, "mlp_resid_scale", None) is not None:
+                slow_p.append(blk.mlp_resid_scale)
             if blk.skip_scale is not None:
                 slow_p.append(blk.skip_scale)
             base_1d.extend([
@@ -601,6 +610,11 @@ class ShardedSplitMuonH:
         self._swa_P_sh = None
         self._swa_head_sh = None
         self._swa_adam = None
+        self._pema_steps = 0
+        self._pema_last_t = 0.0
+        self._pema_P_sh = None
+        self._pema_head_sh = None
+        self._pema_adam = None
         self._raw_adam_backup = None
         self._init_adam()
 
@@ -635,6 +649,30 @@ class ShardedSplitMuonH:
             sp.lerp_(pf, alpha_swa)
 
     @torch.no_grad()
+    def update_pema(self, t_frac: float, gamma: float = 2.50):
+        """Continuous-time EDM2 Power-EMA (`Karras et al. 2024`) on ZeRO-1 FP32 shards (`0` comm)."""
+        t_cur = max(1e-5, float(t_frac))
+        if getattr(self, "_pema_steps", 0) == 0 or self._pema_P_sh is None:
+            self._pema_P_sh = {k: v.detach().clone() for k, v in self.P_sh.items()}
+            self._pema_head_sh = self.head_sh.detach().clone()
+            self._pema_adam = [p.detach().float().clone() for p in self.adam_params]
+            self._pema_steps = 1
+            self._pema_last_t = t_cur
+            return
+        t_prev = min(float(self._pema_last_t), t_cur)
+        beta = (t_prev / t_cur) ** (float(gamma) + 1.0)
+        alpha = max(0.0, min(1.0, 1.0 - beta))
+        self._pema_steps += 1
+        self._pema_last_t = t_cur
+        if alpha <= 0.0:
+            return
+        pema_list = [self._pema_P_sh[k] for k in self.groups] + [self._pema_head_sh]
+        cur_list = [self.P_sh[k] for k in self.groups] + [self.head_sh]
+        torch._foreach_lerp_(pema_list, cur_list, alpha)
+        for pp, p in zip(self._pema_adam, self.adam_params):
+            pp.lerp_(p.detach().float(), alpha)
+
+    @torch.no_grad()
     def zero_grads(self):
         for _, _, _, v_leaf in self.leaf_records:
             v_leaf.grad = None
@@ -654,24 +692,30 @@ class ShardedSplitMuonH:
         use_dist = dist.is_initialized() and self.world > 1
         if mode is None:
             mode = "ema_fast" if use_ema else "raw"
-        has_avg = getattr(self, "_ema_steps", 0) > 0 and self._ema_P_sh is not None
+        if mode == "pema":
+            has_avg = getattr(self, "_pema_steps", 0) > 0 and self._pema_P_sh is not None
+        else:
+            has_avg = getattr(self, "_ema_steps", 0) > 0 and self._ema_P_sh is not None
         if mode != "raw" and not has_avg:
             mode = "raw"
 
         if mode != "raw":
             if getattr(self, "_raw_adam_backup", None) is None:
                 self._raw_adam_backup = [p.detach().clone() for p in self.adam_params]
-            for rp, ep, sp, p in zip(self._raw_adam_backup, self._ema_adam, self._swa_adam, self.adam_params):
+            for i_a, p in enumerate(self.adam_params):
+                rp = self._raw_adam_backup[i_a]
                 if mode == "ema_fast":
-                    src = ep
+                    src = self._ema_adam[i_a]
+                elif mode == "pema":
+                    src = self._pema_adam[i_a]
                 elif mode == "swa_wide":
-                    src = sp
+                    src = self._swa_adam[i_a]
                 elif mode == "swa_50":
-                    src = 0.50 * rp.float() + 0.50 * sp
+                    src = 0.50 * rp.float() + 0.50 * self._swa_adam[i_a]
                 elif mode == "swa_70":
-                    src = 0.30 * rp.float() + 0.70 * sp
+                    src = 0.30 * rp.float() + 0.70 * self._swa_adam[i_a]
                 elif mode == "blend_50":
-                    src = 0.50 * (ep + sp)
+                    src = 0.50 * (self._ema_adam[i_a] + self._swa_adam[i_a])
                 else:
                     raise ValueError(f"Unknown sync mode: {mode}")
                 if sphere_swa and p.ndim == 2:
@@ -689,6 +733,8 @@ class ShardedSplitMuonH:
                 p_sh_cur = self.P_sh[key]
             elif mode == "ema_fast":
                 p_sh_cur = self._ema_P_sh[key]
+            elif mode == "pema":
+                p_sh_cur = self._pema_P_sh[key]
             elif mode == "swa_wide":
                 p_sh_cur = self._swa_P_sh[key]
             elif mode == "swa_50":
@@ -719,6 +765,8 @@ class ShardedSplitMuonH:
             h_src = self.head_sh
         elif mode == "ema_fast":
             h_src = self._ema_head_sh
+        elif mode == "pema":
+            h_src = self._pema_head_sh
         elif mode == "swa_wide":
             h_src = self._swa_head_sh
         elif mode == "swa_50":
