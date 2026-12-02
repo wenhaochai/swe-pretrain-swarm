@@ -149,12 +149,16 @@ class CopyTikTok:
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
+        ps = [None] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
-                char_len[idx] = len(b.decode("utf-8"))
+                s_dec = b.decode("utf-8")
+                char_len[idx] = len(s_dec)
+                ps[idx] = s_dec
             except UnicodeDecodeError:
                 char_len[idx] = -1
         self.char_len = char_len
+        self.ps = tuple(ps)
 
     def _split_system(self, text: str):
         if self.system_bodies:
@@ -186,6 +190,20 @@ class CopyTikTok:
         return [p + t for p, t in zip(pref, tails)]
 
     def decode(self, ids) -> str:
+        n = len(ids)
+        if n == 1:
+            s0 = self.ps[int(ids[0])]
+            if s0 is not None:
+                return s0
+        elif n == 2:
+            ps = self.ps
+            s0 = ps[int(ids[0])]
+            if s0 is not None:
+                s1 = ps[int(ids[1])]
+                if s1 is not None:
+                    return s0 + s1
+        elif n == 0:
+            return ""
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
@@ -221,8 +239,9 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            for j in range(read, i):
+                out[j] = (pos, pos)
+            out[i] = (pos, end)
             pos = end
             buf = b""
             read = i + 1
@@ -1484,6 +1503,7 @@ class _M:
         self.eos_id = int(model.c.get("eos_id", EOS_ID))
         self.context = int(context)
         self.logit_temp = float(logit_temp)
+        self.test_time_adaptation = False
         self._is_custom = isinstance(tok, CopyTikTok)
         r_dim = int(model.c.get("rope_dim", model.c["head_dim"] // 2))
         self._rope = rope_tables(self.context, r_dim, model.c["rope_theta"], device)
@@ -1552,6 +1572,7 @@ class _EnsembleM:
         self.tok = tok
         self.device = torch.device(device)
         self.context = int(context)
+        self.test_time_adaptation = False
         self.bos_id = None
         self.eos_id = members[0].eos_id
         self._is_custom = isinstance(tok, CopyTikTok)
