@@ -150,7 +150,8 @@ def parse():
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
     ap.add_argument("--wd_emb", type=float, default=0.04)
-    ap.add_argument("--fball_final_scale", type=float, default=0.88)
+    ap.add_argument("--wd_keep_cooldown", type=int, default=0)
+    ap.add_argument("--fball_final_scale", type=float, default=1.0)
     ap.add_argument("--drop_p", type=float, default=0.04)
     ap.add_argument("--head_drop_p", type=float, default=0.03)
     ap.add_argument("--drop_hold_frac", type=float, default=0.50)
@@ -163,6 +164,7 @@ def parse():
     # Within-Repo + Global-Blended PPS + Cross-Epoch FFD De-Pairing + Exact Window-Local Causal-Orphan Damping
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--multi_win_cap", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--exact_orphan_damp", type=int, default=0)
@@ -178,7 +180,7 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.30)
     ap.add_argument("--dup_rel", type=float, default=0.34)
-    ap.add_argument("--global_q_blend", type=float, default=0.50)
+    ap.add_argument("--global_q_blend", type=float, default=1.00)
     ap.add_argument("--args_density_gamma", type=float, default=0.0)
     ap.add_argument("--prefer_res1_holdout", type=int, default=1)
     ap.add_argument("--probe_milestones", type=str, default="")
@@ -187,7 +189,7 @@ def parse():
     ap.add_argument("--screen_sub_toks", type=int, default=0)
     ap.add_argument("--sub10_proxy", type=int, default=1)
     ap.add_argument("--short_pack_jitter", type=float, default=0.0)
-    ap.add_argument("--meta_timeout_s", type=float, default=240.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=280.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -1520,6 +1522,22 @@ def split_holdout_ptr_cal(holdout_docs: list, meta, k_cal: int, seed: int, need_
     return ptr_docs, cal_docs
 
 
+def _effective_session_toks(lens: np.ndarray, T: int, one_win_per_sess: bool, multi_win_cap: int = 1) -> np.ndarray:
+    if not one_win_per_sess:
+        return lens.astype(np.float64)
+    w_cap = max(1, int(multi_win_cap))
+    if w_cap <= 1:
+        return np.minimum(lens, T).astype(np.float64)
+    S = max(1, int(T) // 2)
+    n_win_arr = (np.maximum(lens - T, 0) + S - 1) // S + 1
+    k_est = np.where(
+        lens <= T,
+        1,
+        np.minimum(w_cap, np.minimum(n_win_arr, np.maximum(1, (lens + S) // max(1, int(T))))),
+    )
+    return np.where(lens <= T, lens, k_est * int(T)).astype(np.float64)
+
+
 def compute_selection_plan(
     offs: np.ndarray,
     meta,
@@ -1534,6 +1552,7 @@ def compute_selection_plan(
     global_q_blend: float = 0.50,
     sess_args_cnt: np.ndarray = None,
     args_density_gamma: float = 0.0,
+    multi_win_cap: int = 1,
 ):
     """Within-Repo Token-Weighted Normalized Adaptive Selection, excluding `holdout_set`."""
     N = len(offs)
@@ -1541,7 +1560,7 @@ def compute_selection_plan(
         return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.int32), {"n_tot": 0}
 
     lens = (offs[:, 1] - offs[:, 0]).astype(np.int64)
-    eff_L = np.minimum(lens, T).astype(np.float64) if one_win_per_sess else lens.astype(np.float64)
+    eff_L = _effective_session_toks(lens, T, one_win_per_sess, multi_win_cap=multi_win_cap)
     eff_L = np.maximum(eff_L, 1.0)
     is_hold = np.array([i in holdout_set for i in range(N)], dtype=bool)
     eff_L_train = np.where(is_hold, 0.0, eff_L)
@@ -1756,13 +1775,15 @@ def build_eval_aligned_bins(
     b256_psum: np.ndarray = None,
     args_win_select: bool = False,
     win_offset_jitter: int = 0,
+    multi_win_cap: int = 1,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via `<tool_args>`-Yield-Aware 1-Window Rotating FFD."""
+    """Packs `<=T` sessions intact and `>T` sessions via `<tool_args>`-Yield-Aware Disjoint-Lattice Rotating FFD."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
     j_max = min(max(0, int(win_offset_jitter)), S // 4)
+    w_cap = max(1, int(multi_win_cap))
     use_aw = bool(args_win_select) and (b256_psum is not None) and (len(b256_psum) > 1)
     max_b_idx = (len(b256_psum) - 1) if use_aw else 0
     full_bins = []
@@ -1804,22 +1825,24 @@ def build_eval_aligned_bins(
             else:
                 cand_ws = list(range(n_win))
             m_win = len(cand_ws)
+            k_emit = 1 if w_cap <= 1 else min(w_cap, m_win, max(1, (n + T // 2) // T))
             # Non-adjacent parity window rotation across `<tool_args>`-bearing windows
-            k_step = (int(epoch) + hv) % m_win
             n_even = (m_win + 1) // 2
-            sel_idx = 2 * k_step if k_step < n_even else 2 * (k_step - n_even) + 1
-            w = cand_ws[sel_idx]
-            if w == 0:
-                full_bins.append([(s_idx, slo, slo + T, 0)])
-            else:
-                base_lo = (n - T) if (w == n_win - 1) else (w * S)
-                if epoch > 0 and j_max > 0:
-                    hj = ((hv * 1103515245 + int(epoch) * 1234567 + w * 99991) >> 8) & 0x7FFFFFFF
-                    dj = (hj % (2 * j_max + 1)) - j_max
-                    lo = min(n - T, max(1, base_lo + dj))
+            for j_emit in range(k_emit):
+                k_step = (int(epoch) * k_emit + j_emit + hv) % m_win
+                sel_idx = 2 * k_step if k_step < n_even else 2 * (k_step - n_even) + 1
+                w = cand_ws[sel_idx]
+                if w == 0:
+                    full_bins.append([(s_idx, slo, slo + T, 0)])
                 else:
-                    lo = base_lo
-                full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
+                    base_lo = (n - T) if (w == n_win - 1) else (w * S)
+                    if epoch > 0 and j_max > 0:
+                        hj = ((hv * 1103515245 + int(epoch) * 1234567 + w * 99991 + j_emit * 65537) >> 8) & 0x7FFFFFFF
+                        dj = (hj % (2 * j_max + 1)) - j_max
+                        lo = min(n - T, max(1, base_lo + dj))
+                    else:
+                        lo = base_lo
+                    full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
         else:
             lo, prev = 0, 0
             while True:
@@ -1911,6 +1934,7 @@ def pack_epoch_sharded_bins(
     b256_psum: np.ndarray = None,
     args_win_select: bool = False,
     win_offset_jitter: int = 0,
+    multi_win_cap: int = 1,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1923,6 +1947,7 @@ def pack_epoch_sharded_bins(
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 short_pack_jitter=short_pack_jitter,
                 b256_psum=b256_psum, args_win_select=args_win_select, win_offset_jitter=win_offset_jitter,
+                multi_win_cap=multi_win_cap,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1935,6 +1960,7 @@ def pack_epoch_sharded_bins(
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         short_pack_jitter=short_pack_jitter,
                         b256_psum=b256_psum, args_win_select=args_win_select, win_offset_jitter=win_offset_jitter,
+                        multi_win_cap=multi_win_cap,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -4332,16 +4358,17 @@ def select_screen_subcorpus(
     target_sub_toks: int,
     seed: int,
     prefer_sub10: bool = True,
+    multi_win_cap: int = 1,
 ):
     """Draws a deterministic repo-proportionally stratified training pool hitting ~target_sub_toks effective tokens.
     When `prefer_sub10=True` and enough `sha1(repo_key).endswith('0')` sessions exist (ASSIGNMENTS.md [B][15m-sub10]),
     draws strictly from `sub10` repositories so 100% of training stays within the standardized 10% subset proxy.
     """
     N = len(offs)
-    lens = (offs[:, 1] - offs[:, 0]).astype(np.float64)
-    eff_L = np.minimum(lens, float(T)) if one_win_per_sess else lens
+    lens = (offs[:, 1] - offs[:, 0]).astype(np.int64)
+    eff_L = _effective_session_toks(lens, T, one_win_per_sess, multi_win_cap=multi_win_cap)
     repos = meta[1] if (meta is not None and len(meta[1]) == N) else None
-    all_cands = [i for i in range(N) if (i not in holdout_set) and (lens[i] >= 32.0)]
+    all_cands = [i for i in range(N) if (i not in holdout_set) and (lens[i] >= 32)]
     cands = all_cands
     if prefer_sub10 and repos is not None:
         sub10_cands = [i for i in all_cands if _is_sub10_repo(repos[i])]
@@ -4505,7 +4532,7 @@ def _run_main():
                 screen_train_docs, sub_eff_toks = select_screen_subcorpus(
                     offs, meta, holdout_set, args.seq_len,
                     bool(args.one_win_per_sess), int(args.screen_sub_toks), args.seed,
-                    prefer_sub10=use_sub10,
+                    prefer_sub10=use_sub10, multi_win_cap=int(args.multi_win_cap),
                 )
                 screen_train_set = set(screen_train_docs)
                 train_excl_set = set(range(len(offs))) - screen_train_set
@@ -4514,7 +4541,7 @@ def _run_main():
                 screen_train_docs, sub_eff_toks = select_screen_subcorpus(
                     offs, meta, holdout_set, args.seq_len,
                     bool(args.one_win_per_sess), 0, args.seed,
-                    prefer_sub10=True,
+                    prefer_sub10=True, multi_win_cap=int(args.multi_win_cap),
                 )
                 screen_train_set = set(screen_train_docs)
                 train_excl_set = set(range(len(offs))) - screen_train_set
@@ -4562,6 +4589,7 @@ def _run_main():
                         global_q_blend=float(arm_d["global_q_blend"]),
                         sess_args_cnt=sess_args_cnt,
                         args_density_gamma=float(arm_d["args_density_gamma"]),
+                        multi_win_cap=int(arm_d.get("multi_win_cap", args.multi_win_cap)),
                     )
                     st_i["n_ptr_fit"] = len(ptr_fit_docs)
                     st_i["n_cal_eval"] = len(cal_eval_docs)
@@ -4583,6 +4611,7 @@ def _run_main():
                     global_q_blend=args.global_q_blend,
                     sess_args_cnt=sess_args_cnt,
                     args_density_gamma=float(args.args_density_gamma),
+                    multi_win_cap=int(args.multi_win_cap),
                 )
                 sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
                 sel_stats["n_cal_eval"] = len(cal_eval_docs)
@@ -4910,6 +4939,7 @@ def _run_main():
                 "dup_rel": float(args.dup_rel),
                 "global_q_blend": float(args.global_q_blend),
                 "args_density_gamma": float(args.args_density_gamma),
+                "multi_win_cap": int(args.multi_win_cap),
             }
             arm_rank = 0 if screen_mode else rank
             arm_world = 1 if screen_mode else world
@@ -4985,6 +5015,7 @@ def _run_main():
                     b256_psum=b256_psum,
                     args_win_select=bool(arm_cfg["args_win_select"]),
                     win_offset_jitter=int(arm_cfg["win_offset_jitter"]),
+                    multi_win_cap=int(arm_cfg.get("multi_win_cap", args.multi_win_cap)),
                 )
 
             epoch_cache = {}
@@ -5455,8 +5486,11 @@ def _run_main():
                     min_lr_frac=args.min_lr_frac,
                     final_scale=args.fball_final_scale,
                 )
-                wd_zero_frac = min(1.0, max(0.05, float(args.swa_start))) if args.swa else 1.0
-                wd_emb_scale_cur = max(0.0, 1.0 - (t_frac_sched / wd_zero_frac)) if args.wd_emb > 0.0 else 0.0
+                if bool(args.wd_keep_cooldown):
+                    wd_emb_scale_cur = 1.0 if args.wd_emb > 0.0 else 0.0
+                else:
+                    wd_zero_frac = min(1.0, max(0.05, float(args.swa_start))) if args.swa else 1.0
+                    wd_emb_scale_cur = max(0.0, 1.0 - (t_frac_sched / wd_zero_frac)) if args.wd_emb > 0.0 else 0.0
 
                 prof_tag = f"{m_name}_S{cur_stage_idx+1}" if stage_steps == 25 else None
                 loss, st = run_step(
