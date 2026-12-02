@@ -1,8 +1,8 @@
 {
  "agent": "sr-03",
  "branch": "sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m",
- "commit": "2040cab1897b6335f2f60b0a103bfad40387c163",
- "commit_ref": "sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m@2040cab1",
+ "commit": "efb5b4f2d7203f20cfc518bca0f644272c0c89bd",
+ "commit_ref": "sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m@efb5b4f2",
  "files": [
   {
    "bytes": 94689,
@@ -23,7 +23,7 @@
  "id": "nanotb/338",
  "kind": "auto_train",
  "n": 338,
- "note": "train job2 of run 20261201-124529-235029a9 (sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m@2040cab1)",
+ "note": "train job2 of run 20261201-124529-235029a9 (sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m@efb5b4f2)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
