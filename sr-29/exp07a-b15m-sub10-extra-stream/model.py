@@ -1,13 +1,10 @@
-"""Gen-11 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW Hybrid GAU+SwiGLU (`MHGAU`)
-+ `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
-+ Pure-FP32 Forward-First `last_swiglu_tta_logits_row` + Indented-Gutter-Coalesced `SessionPointer` + `UnixRenderCopy-V4`.
+"""Pure-Static Hopper SM90 Parallel-Scan Hybrid GAU+SwiGLU (`MHGAU`) + `IsoHomoCopyTikTok`
+(`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation) + Compile-Away Lexical Surface Channels.
 
-Literature & Design Issue: `#16ac5f3`
+Literature & Design Issue: `#b7d098f`, `#16ac5f3`
 Builds-on:
-  - `sr-38/exp05-sub010-nextgen` (Zero-pad SM90 ZeRO-1 MuonH hybrid trunk, dual-depth SessionPointer, post-TTA calibration)
-  - `sr-37/exp03-scaled-327m-hybrid-stack` (`#56daeb5`, `#c15f19f`, Hyperball SWA, UnixRenderCopy-V4 packed-int extraction)
+  - `sr-29/exp04-pure-static-swa-nottt@dfbf24dd` (Pure-static SM90 ZeRO-1 MuonH hybrid trunk, Dual-Window Hyperball SWA)
   - `sr-51/surface-embedding@67f5c8cf` (Compile-away lexical surface embedding channels)
-  - `sr-29/exp02-zerostale-swa-ptr-rc-1h` (Zero-staleness TTA + SWA + pointer + RenderCopy integration)
 """
 import base64
 import inspect
@@ -2663,12 +2660,11 @@ def deep_tta_logits_row(
 
 
 class _M:
-    """Spec §6 model wrapper supporting IsoHomoCopyTikTok + SessionPointer + Last-SwiGLU/Deep/Head Causal TTA."""
+    """Spec §6 pure-trunk model wrapper supporting IsoHomoCopyTikTok."""
 
     def __init__(
         self, model: MHGAU, tok, device, context: int, dyn_cfg=None,
-        head_fisher=None, trunk_fisher=None, pointer=None, rc_bonus=None,
-        dual_depth: bool = False, temp_cfg=None,
+        head_fisher=None, trunk_fisher=None, dual_depth: bool = False,
     ):
         self.model, self.tok, self.device = model, tok, device
         self.bos_id = None
@@ -2680,10 +2676,7 @@ class _M:
         self.dyn_cfg = dict(dyn_cfg) if dyn_cfg else {"enabled": False, "lr_head": 0.0}
         self.head_fisher = head_fisher.to(device=device, dtype=torch.float32) if head_fisher is not None else None
         self.trunk_fisher = trunk_fisher if isinstance(trunk_fisher, dict) else None
-        self.pointer = pointer
-        self.rc_bonus = rc_bonus
         self.dual_depth = bool(dual_depth)
-        self.temp_cfg = dict(temp_cfg) if isinstance(temp_cfg, dict) else None
         V = int(model.c["vocab"])
         self._role_tbl = build_vocab_role_tables(
             tok, V, model.c.get("bos_id", BOS_ID), self.eos_id
@@ -2697,14 +2690,6 @@ class _M:
             self._bij_lut = torch.from_numpy(bij_np).to(device=device, dtype=torch.long)
         else:
             self._bij_lut = None
-
-    def _apply_pointer_row(self, seq: torch.Tensor, hr: torch.Tensor, out_r: torch.Tensor) -> torch.Tensor:
-        if self.pointer is None or self._tc_enter < 0 or self._tc_leave < 0:
-            return out_r
-        return self.pointer.apply_to_logits(
-            seq, hr, out_r, self._tc_enter, self._tc_leave, self.eot_id,
-            eos_id=self.eos_id, q_chunk=512, inplace=True,
-        )
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -2821,37 +2806,22 @@ class _M:
         B, T = ids.shape
         assert T <= self.context
         V = self.model.lm_head.weight.shape[0]
-        use_mid = self.dual_depth and (self.pointer is not None)
         outs = []
         for r in range(B):
             ids_r_1d = ids[r]
             ids_r_list = ids_cpu[r].tolist()
-            out_r, h_r = self.logits_and_h_row(ids_r_1d, ids_r_list, return_mid=use_mid)
-            if self.pointer is not None:
-                self._apply_pointer_row(ids_r_1d, h_r, out_r)
-            if self.rc_bonus is not None:
-                from rendercopy import apply_bonus
-                apply_bonus(ids_r_list, self.tok, out_r, self.rc_bonus, eos_id=self.eos_id, inplace=True)
-            if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-                from pointer import apply_causal_temp_mix
-                apply_causal_temp_mix(
-                    ids_r_1d, out_r, self._tc_enter, self._tc_leave, self.eot_id,
-                    self.eos_id, self.temp_cfg, inplace=True,
-                )
+            out_r, h_r = self.logits_and_h_row(ids_r_1d, ids_r_list, return_mid=False)
+            del h_r
             outs.append(out_r.view(1, T, V))
         return outs[0] if B == 1 else torch.cat(outs, dim=0)
 
 
 class _EnsembleM:
-    """Strictly-causal, stateless probability-space ensemble of diverse MHGAU members sharing
-    `IsoHomoCopyTikTok`, composed with per-member causal TTA, a joint 2-head dual-depth 6-view
-    `SessionPointer`, `<eos>`-safe `RenderCopy+User+t2`, and gated causal post-stack temperature mixing.
-    """
+    """Strictly-causal, stateless probability-space ensemble of diverse MHGAU members sharing `IsoHomoCopyTikTok`."""
 
     def __init__(
         self, members: list, tok, device, context: int, ens_w: list, ens_tau: list,
-        pointer=None, rc_bonus=None, dual_depth: bool = False, temp_cfg=None,
-        beta_geo: float = 0.0,
+        dual_depth: bool = False, beta_geo: float = 0.0,
     ):
         self.members = list(members)
         self.tok = tok
@@ -2866,10 +2836,7 @@ class _EnsembleM:
         self.ens_w = [x / w_sum for x in w_arr] if w_sum > 0.0 else [1.0 / len(self.members)] * len(self.members)
         self.ens_tau = [max(0.25, float(x)) for x in ens_tau]
         self.beta_geo = min(1.0, max(0.0, float(beta_geo)))
-        self.pointer = pointer
-        self.rc_bonus = rc_bonus
         self.dual_depth = bool(dual_depth)
-        self.temp_cfg = dict(temp_cfg) if isinstance(temp_cfg, dict) else None
         self._tc_enter = self.members[0]._tc_enter
         self._tc_leave = self.members[0]._tc_leave
 
@@ -2882,14 +2849,6 @@ class _EnsembleM:
     def detokenize(self, ids):
         return self.members[0].detokenize(ids)
 
-    def _apply_pointer_row(self, seq: torch.Tensor, h_cat: torch.Tensor, log_p: torch.Tensor) -> torch.Tensor:
-        if self.pointer is None or self._tc_enter < 0 or self._tc_leave < 0:
-            return log_p
-        return self.pointer.apply_to_logits(
-            seq, h_cat, log_p, self._tc_enter, self._tc_leave, self.eot_id,
-            eos_id=self.eos_id, q_chunk=512, inplace=True,
-        )
-
     @torch.no_grad()
     def logits(self, ids):
         ids_cpu = ids if not ids.is_cuda else ids.cpu()
@@ -2897,8 +2856,6 @@ class _EnsembleM:
         B, T = ids.shape
         assert T <= self.context
         V = self.members[0].model.lm_head.weight.shape[0]
-        need_h = self.pointer is not None
-        use_mid = need_h and self.dual_depth
         b_geo = self.beta_geo
         use_arith = b_geo < 1.0 - 1e-6
         use_geo = b_geo > 1e-6
@@ -2906,15 +2863,11 @@ class _EnsembleM:
         for r in range(B):
             ids_r_1d = ids[r]
             ids_r_list = ids_cpu[r].tolist()
-            hs = []
             log_p_arith = None
             log_p_geo = None
             for mk, wk, tk in zip(self.members, self.ens_w, self.ens_tau):
-                out_k, h_k = mk.logits_and_h_row(ids_r_1d, ids_r_list, return_mid=use_mid)
-                if need_h:
-                    hs.append(h_k)
-                else:
-                    del h_k
+                out_k, h_k = mk.logits_and_h_row(ids_r_1d, ids_r_list, return_mid=False)
+                del h_k
                 if wk <= 1e-9:
                     del out_k
                     continue
@@ -2947,20 +2900,6 @@ class _EnsembleM:
                     log_p_ens = log_p_geo
             else:
                 log_p_ens = log_p_arith
-            if self.pointer is not None:
-                h_cat = hs[0] if len(hs) == 1 else torch.cat(hs, dim=-1)
-                del hs
-                self._apply_pointer_row(ids_r_1d, h_cat, log_p_ens)
-                del h_cat
-            if self.rc_bonus is not None:
-                from rendercopy import apply_bonus
-                apply_bonus(ids_r_list, self.tok, log_p_ens, self.rc_bonus, eos_id=self.eos_id, inplace=True)
-            if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-                from pointer import apply_causal_temp_mix
-                apply_causal_temp_mix(
-                    ids_r_1d, log_p_ens, self._tc_enter, self._tc_leave, self.eot_id,
-                    self.eos_id, self.temp_cfg, inplace=True,
-                )
             outs.append(log_p_ens.view(1, T, V))
         return outs[0] if B == 1 else torch.cat(outs, dim=0)
 
@@ -2977,13 +2916,11 @@ def load(out_dir, device):
             tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), ecfg.get("tokenizer_path", ""))
             tok = Tokenizer.from_file(tok_path)
         members = []
-        tot_dim = 0
         for m_spec in ecfg["members"]:
             m = MHGAU(m_spec["model"]).to(device)
             sd = torch.load(os.path.join(out_dir, m_spec["weights"]), map_location=device, weights_only=True)
             m.load_state_dict(sd)
             m.eval()
-            tot_dim += int(m.c["hidden"])
             hf_p = os.path.join(out_dir, m_spec.get("head_fisher", ""))
             head_fisher = torch.load(hf_p, map_location=device, weights_only=True) if (m_spec.get("head_fisher") and os.path.isfile(hf_p)) else None
             tf_p = os.path.join(out_dir, m_spec.get("trunk_fisher", ""))
@@ -2991,42 +2928,13 @@ def load(out_dir, device):
             dyn_cfg = m_spec.get("dyn_eval", ecfg.get("dyn_eval", {"enabled": False, "lr_head": 0.0}))
             members.append(_M(
                 m, tok, device, int(m_spec["model"]["seq_len"]),
-                dyn_cfg=dyn_cfg, head_fisher=head_fisher, trunk_fisher=trunk_fisher, pointer=None,
+                dyn_cfg=dyn_cfg, head_fisher=head_fisher, trunk_fisher=trunk_fisher,
             ))
-        dual_depth = bool(ecfg.get("dual_depth", False))
-        ptr_in_dim = int(ecfg.get("ptr_in_dim", tot_dim * (2 if dual_depth else 1)))
-        ptr_heads = int(ecfg.get("ptr_heads", 2))
-        ptr_head_dim = int(ecfg.get("ptr_head_dim", 64))
-        norm_chunk = int(ecfg.get("ptr_norm_chunk", members[0].model.c["hidden"]))
-        pointer = None
-        ptr_file = ecfg.get("pointer", "pointer_ens.pt")
-        ptr_path = os.path.join(out_dir, ptr_file) if ptr_file else ""
-        if ptr_path and os.path.isfile(ptr_path):
-            from pointer import SessionPointer
-            ptr_sd = torch.load(ptr_path, map_location=device, weights_only=True)
-            pointer = SessionPointer(
-                ptr_in_dim, ptr_sd["canon"], ptr_sd["emissions"],
-                gut_flags=ptr_sd.get("gut_flags"), gut_luts=ptr_sd.get("gut_luts"),
-                n_heads=ptr_heads, head_dim=ptr_head_dim, norm_chunk=norm_chunk,
-            ).to(device)
-            pointer.load_state_dict(ptr_sd)
-            pointer.eval()
-        rc_bonus = None
-        rc_file = ecfg.get("rc_bonus", "rendercopy_ens.pt")
-        rc_path = os.path.join(out_dir, rc_file) if rc_file else ""
-        if rc_path and os.path.isfile(rc_path):
-            from rendercopy import Bonus
-            rc_bonus = Bonus().to(device)
-            rc_bonus.load_state_dict(torch.load(rc_path, map_location=device, weights_only=True))
-            rc_bonus.eval()
         return _EnsembleM(
             members, tok, device, int(ecfg.get("seq_len", members[0].context)),
             ens_w=ecfg.get("ens_w", [1.0 / len(members)] * len(members)),
             ens_tau=ecfg.get("ens_tau", [1.0] * len(members)),
-            pointer=pointer,
-            rc_bonus=rc_bonus,
-            dual_depth=dual_depth,
-            temp_cfg=ecfg.get("temp_cfg", None),
+            dual_depth=bool(ecfg.get("dual_depth", False)),
             beta_geo=float(ecfg.get("ens_beta_geo", 0.0)),
         )
 
@@ -3046,34 +2954,8 @@ def load(out_dir, device):
     head_fisher = torch.load(fisher_path, map_location=device, weights_only=True) if os.path.isfile(fisher_path) else None
     tfisher_path = os.path.join(out_dir, "trunk_fisher.pt")
     trunk_fisher = torch.load(tfisher_path, map_location="cpu", weights_only=True) if os.path.isfile(tfisher_path) else None
-    dual_depth = bool(cfg.get("dual_depth", False))
-    ptr_in_dim = int(cfg.get("ptr_in_dim", int(model.c["hidden"]) * (2 if dual_depth else 1)))
-    ptr_heads = int(cfg.get("ptr_heads", 2))
-    ptr_head_dim = int(cfg.get("ptr_head_dim", 64))
-    pointer = None
-    ptr_file = cfg.get("pointer", "pointer.pt")
-    ptr_path = os.path.join(out_dir, ptr_file) if ptr_file else ""
-    if ptr_path and os.path.isfile(ptr_path):
-        from pointer import SessionPointer
-        ptr_sd = torch.load(ptr_path, map_location=device, weights_only=True)
-        pointer = SessionPointer(
-            ptr_in_dim, ptr_sd["canon"], ptr_sd["emissions"],
-            gut_flags=ptr_sd.get("gut_flags"), gut_luts=ptr_sd.get("gut_luts"),
-            n_heads=ptr_heads, head_dim=ptr_head_dim, norm_chunk=int(model.c["hidden"]),
-        ).to(device)
-        pointer.load_state_dict(ptr_sd)
-        pointer.eval()
-    rc_bonus = None
-    rc_file = cfg.get("rc_bonus", "rendercopy.pt")
-    rc_path = os.path.join(out_dir, rc_file) if rc_file else ""
-    if rc_path and os.path.isfile(rc_path):
-        from rendercopy import Bonus
-        rc_bonus = Bonus().to(device)
-        rc_bonus.load_state_dict(torch.load(rc_path, map_location=device, weights_only=True))
-        rc_bonus.eval()
     return _M(
         model, tok, device, cfg["model"]["seq_len"],
         dyn_cfg=dyn_cfg, head_fisher=head_fisher, trunk_fisher=trunk_fisher,
-        pointer=pointer, rc_bonus=rc_bonus, dual_depth=dual_depth,
-        temp_cfg=cfg.get("temp_cfg", None),
+        dual_depth=bool(cfg.get("dual_depth", False)),
     )
