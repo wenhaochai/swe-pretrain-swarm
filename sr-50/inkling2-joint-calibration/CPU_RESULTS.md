@@ -65,3 +65,7 @@ Each seed trained once. Panel A selected independently for each menu; panel B me
 | Selected checkpoint | 0 | 0 | 0 | +0.01406 |
 
 Both menus chose the live final iterate for seeds 24–26. On seed 27 the absolute menu chose the 75% PEMA blend while the local menu chose live. Local PEMA won 2/4 pure comparisons and 0/4 selected comparisons (3 ties). Retain the absolute clock and existing selection. These were CPU, train-only measurements without extra data or temperature fitting.
+
+## Joint checkpoint and temperature selection
+
+Across seeds 28–31, joint minus sequential BPB on the second, unseen train-only assessment panel was 0, −0.000289, 0, 0. Both policies picked exactly the same checkpoint and temperature three times. On seed 29 the joint policy changed from pure SWA at 1.02 to 75%-SWA at 1.04. The four-win gate was not met. Keep the cheaper sequential selector; no GPU run requested for this factor.
