@@ -1,0 +1,14 @@
+{
+  "submission_sha256": "fad3a5e2f516c428a01c55be869865116ed5cc39dce59bfd62088f11c87b3102",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 3600.0,
+  "job": null,
+  "status": "Source-only archive; tokenizer and CPU preflight only; no training or submission.",
+  "claim": "#a551608",
+  "setup": "Unchanged 24L x 1-pass D=1024 Inkling 2 Mini. Only the train-fitted initial system-body macro tokenizer changes. No extra data or test-time adaptation.",
+  "builds_on": [
+    "sr-52/inkling2-unloop24-60m@71b4122f",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9"
+  ]
+}
