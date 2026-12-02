@@ -1,0 +1,335 @@
+diff --git aa/cuda_kernels.py bb/cuda_kernels.py
+index 2b266a7..4b381f7 100644
+--- aa/cuda_kernels.py
++++ bb/cuda_kernels.py
+@@ -328,6 +328,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
+         ctx, h, W_bf16, tgt, w, a_mask, w_mean, w_work, min_denom: float,
+         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
+         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
++        head_bias=None,
+     ):
+         V, D = W_bf16.shape
+         N = h.shape[0]
+@@ -347,6 +348,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
+         loss = torch.zeros((), device=h.device, dtype=torch.float32)
+         a_nll = torch.zeros((), device=h.device, dtype=torch.float32)
+ 
++        b_dt = head_bias.to(dtype=W_bf16.dtype) if head_bias is not None else None
+         W_t = W_bf16.t()
+         for i in range(0, N, chunk):
+             m = min(chunk, N - i)
+@@ -356,7 +358,10 @@ class FusedDenseBF16CE(torch.autograd.Function):
+             tl_c = ws.ta_losses[:m]
+             ct_c = conj_tgt[i:i + m] if (b_conj_val > 0.0 and conj_tgt is not None) else ws.dummy_conj[:m]
+ 
+-            torch.mm(hc, W_t, out=buf_c)
++            if b_dt is not None:
++                torch.addmm(b_dt, hc, W_t, out=buf_c)
++            else:
++                torch.mm(hc, W_t, out=buf_c)
+             if kern_info is not None:
+                 kern, smem_elems = kern_info
+                 kern(
+@@ -445,6 +450,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
+             gh * go.to(gh.dtype),
+             None, None, None, None, None, None, None,
+             None, None, None, None, None, None, None,
++            None,
+         )
+ 
+ 
+@@ -467,18 +473,22 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
+     w_mean = w.sum()
+     ws = DenseBF16CEWorkspace(512, vocab, hidden, device, world=1)
+ 
++    b_test = torch.randn((vocab,), generator=gen, device=device, dtype=torch.bfloat16)
+     for beta_conj in (0.0, 0.10):
++        b_use = b_test if beta_conj > 0.0 else None
+         h1 = h.detach().clone().requires_grad_(True)
+         stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
+         loss1 = FusedDenseBF16CE.apply(
+             h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
+-            conj if beta_conj > 0.0 else None, beta_conj, True,
++            conj if beta_conj > 0.0 else None, beta_conj, True, b_use,
+         )
+         loss1.backward()
+ 
+         h2 = h.detach().float().clone().requires_grad_(True)
+         W2 = W.detach().float().clone().requires_grad_(True)
+         logits2 = h2 @ W2.t()
++        if b_use is not None:
++            logits2 = logits2 + b_use.float()
+         logp2 = F.log_softmax(logits2, dim=-1)
+         nll_t2 = F.nll_loss(logp2, tgt, reduction="none")
+         if beta_conj > 0.0:
+diff --git aa/model.py bb/model.py
+index 3fcfe8a..893d9e6 100644
+--- aa/model.py
++++ bb/model.py
+@@ -906,6 +906,10 @@ class MHGAU(nn.Module):
+         self.layers = nn.ModuleList([MHGAULayer(c, i) for i in range(c["layers"])])
+         self.norm = nn.Parameter(torch.ones(D))
+         self.lm_head = nn.Linear(D, V, bias=False)
++        if c.get("use_head_bias", False):
++            self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32))
++        else:
++            self.head_bias = None
+         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
+         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
+         self._packed_ws = None
+@@ -976,6 +980,8 @@ class MHGAU(nn.Module):
+         z = tn(self.embed.weight.shape)
+         self.embed.weight.copy_(z / D)
+         self.lm_head.weight.copy_(z / math.sqrt(D))
++        if self.head_bias is not None:
++            self.head_bias.zero_()
+         self.emb_norm.fill_(1.0)
+         self.norm.fill_(1.0)
+ 
+@@ -1780,9 +1786,14 @@ class _M:
+             log_pos=log_pos, sink_local=sink_local,
+         )
+         W = self.model.lm_head.weight.to(h.dtype)
++        b = self.model.head_bias
++        b_f = b.float() if b is not None else None
+         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
+         for i in range(0, B * T, 4096):
+-            out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
++            chunk = (h[i:i + 4096] @ W.t()).float()
++            if b_f is not None:
++                chunk.add_(b_f)
++            out[i:i + 4096] = chunk
+         return out.view(B, T, -1)
+ 
+ 
+diff --git aa/train.py bb/train.py
+index c7e2a92..a96b6b3 100644
+--- aa/train.py
++++ bb/train.py
+@@ -141,6 +141,9 @@ def parse():
+     ap.add_argument("--repo_alpha", type=float, default=0.50)
+     ap.add_argument("--res0_rel", type=float, default=0.16)
+     ap.add_argument("--dup_rel", type=float, default=0.22)
++    ap.add_argument("--repo_norm_q", type=int, default=1, choices=(0, 1))
++    ap.add_argument("--head_marginal", type=str, default="none", choices=("none", "loss_weighted", "args_only"))
++    ap.add_argument("--head_marginal_mass", type=float, default=8.0)
+     ap.add_argument("--meta_timeout_s", type=float, default=90.0)
+     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
+     ap.add_argument("--target_vocab", type=int, default=32768)
+@@ -1183,6 +1186,8 @@ def eval_trunk_bpb(model, ctok, toks, cats, offs, val_docs, rank: int, world: in
+     eos_id = int(ctok.eos_id)
+     pb_lens = ctok.pb_lens
+     W = model.lm_head.weight
++    b = model.head_bias
++    b_f = b.float() if b is not None else None
+ 
+     my_docs = list(val_docs)[rank::world]
+     tot_nll = 0.0
+@@ -1218,6 +1223,8 @@ def eval_trunk_bpb(model, ctok, toks, cats, offs, val_docs, rank: int, world: in
+                     qc = q_ix[c0 : c0 + 512]
+                     tc = tgt[c0 : c0 + 512]
+                     logits = (h.index_select(0, qc) @ W_dt.t()).float()
++                    if b_f is not None:
++                        logits.add_(b_f)
+                     lse = torch.logsumexp(logits, dim=-1)
+                     nll = lse - logits.gather(1, tc[:, None])[:, 0]
+                     tot_nll += float(nll.sum().item())
+@@ -1258,6 +1265,69 @@ def probe_corpus_adaptation(cats_mmap: np.ndarray, offs: np.ndarray, args):
+     return counts, w_tc_shell, w_reply, anneal_min
+ 
+ 
++def compute_head_marginal_bias(
++    toks: np.ndarray,
++    cats_mmap: np.ndarray,
++    offs: np.ndarray,
++    p_inc: np.ndarray,
++    train_excl_set: set,
++    vocab_size: int,
++    mode: str,
++    mass_per_tok: float,
++    w_cat_9: np.ndarray,
++):
++    """Scale-invariant Dirichlet-smoothed runtime target log-marginal bias over non-holdout sessions."""
++    t0 = time.perf_counter()
++    elig = [d for d in range(len(offs)) if d not in train_excl_set and float(p_inc[d]) > 0.0]
++    if not elig:
++        elig = [d for d in range(len(offs)) if d not in train_excl_set] or list(range(len(offs)))
++    max_docs = 4096
++    if len(elig) > max_docs:
++        n_e = len(elig)
++        elig = [elig[(i * n_e) // max_docs] for i in range(max_docs)]
++    cnt = np.zeros(vocab_size, dtype=np.float64)
++    cnt_fb = np.zeros(vocab_size, dtype=np.float64) if mode == "args_only" else None
++    max_toks_doc = 32768
++    for d in elig:
++        lo, hi = int(offs[d, 0]), int(offs[d, 1])
++        if hi - lo < 2:
++            continue
++        hi_c = min(hi, lo + 1 + max_toks_doc)
++        pw = float(p_inc[d]) if float(p_inc[d]) > 0.0 else 1.0
++        tk1 = np.asarray(toks[lo + 1 : hi_c], dtype=np.int64)
++        ct1 = np.minimum(np.asarray(cats_mmap[lo + 1 : hi_c], dtype=np.int64), 8)
++        if mode == "args_only":
++            m_arg = (ct1 == 6) | (ct1 == 7)
++            if np.any(m_arg):
++                cnt += pw * np.bincount(tk1[m_arg], minlength=vocab_size)
++            cnt_fb += pw * np.bincount(tk1, weights=w_cat_9[ct1], minlength=vocab_size)
++        else:
++            cnt += pw * np.bincount(tk1, weights=w_cat_9[ct1], minlength=vocab_size)
++    used_fallback = False
++    if mode == "args_only" and float(cnt.sum()) <= 0.0:
++        cnt = cnt_fb
++        used_fallback = True
++    tot_mass = float(cnt.sum())
++    if tot_mass > 0.0 and mass_per_tok > 0.0:
++        scaled = cnt * ((float(mass_per_tok) * float(vocab_size)) / tot_mass)
++        b_np = np.log(scaled + 1.0).astype(np.float32)
++        b_np -= np.float32(b_np.mean(dtype=np.float64))
++    else:
++        b_np = np.zeros(vocab_size, dtype=np.float32)
++    info = {
++        "mode": mode,
++        "mass_per_tok": float(mass_per_tok),
++        "docs_used": int(len(elig)),
++        "raw_mass": round(tot_mass, 2),
++        "used_fallback": bool(used_fallback),
++        "std": round(float(b_np.std(dtype=np.float64)), 4),
++        "min": round(float(b_np.min()), 4),
++        "max": round(float(b_np.max()), 4),
++        "fit_ms": round((time.perf_counter() - t0) * 1000.0, 2),
++    }
++    return b_np, info
++
++
+ # ---------------------- Within-Repo PPS + Golden-Ratio Epoch Resampler + Unseen Holdout Split + 1-Win Serpentine FFD
+ def _find_first_asst_pos(head: np.ndarray, tagger) -> int:
+     if tagger is None or not getattr(tagger, "enabled", False):
+@@ -1359,6 +1429,7 @@ def compute_selection_plan(
+     repo_alpha: float,
+     res0_rel: float,
+     dup_rel: float,
++    repo_norm_q: bool = True,
+ ):
+     """Within-Repo Token-Weighted Normalized Adaptive Selection, excluding `holdout_set`."""
+     N = len(offs)
+@@ -1452,9 +1523,12 @@ def compute_selection_plan(
+         q_raw[~is_prim] *= float(dup_rel)
+     q_raw[is_hold] = 0.0
+ 
+-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
+-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
+-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
++    if repo_norm_q:
++        repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
++        mean_q = repo_num / np.maximum(repo_toks, 1.0)
++        score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
++    else:
++        score = repo_w[repo_ids] * q_raw
+     score[is_hold] = 0.0
+ 
+     tot_eff = float(eff_L_train.sum())
+@@ -1484,6 +1558,7 @@ def compute_selection_plan(
+         "use_res": bool(use_res),
+         "use_inst": bool(use_inst),
+         "n_repos_tot": int(n_repos),
++        "repo_norm_q": bool(repo_norm_q),
+     }
+     return p_inc, repo_ids, stats
+ 
+@@ -2968,6 +3043,7 @@ def _run_main():
+                     repo_alpha=args.repo_alpha,
+                     res0_rel=args.res0_rel,
+                     dup_rel=args.dup_rel,
++                    repo_norm_q=bool(args.repo_norm_q),
+                 )
+                 sel_stats["meta_pending_s1"] = bool(meta_pending)
+                 sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
+@@ -3102,9 +3178,41 @@ def _run_main():
+             ctw0_bias_init=float(args.ctw0_bias_init),
+             holo_gammas=holo_gammas,
+             atom_init=float(args.atom_init),
++            use_head_bias=bool(args.head_marginal != "none"),
+         )
+         model = M.MHGAU(mcfg).to(device)
+         model.reset_parameters(args.seed)
++        if args.head_marginal != "none":
++            if rank == 0:
++                try:
++                    w_cat_9 = np.array(
++                        [
++                            args.w_tool, args.w_sys, args.w_user, args.w_think,
++                            w_reply, w_tc_shell, args.w_args_synth, args.w_args_copy, args.w_copy_src,
++                        ],
++                        dtype=np.float64,
++                    )
++                    hm_b_np, hm_info = compute_head_marginal_bias(
++                        toks, cats_mmap, offs, p_inc, train_excl_set,
++                        ctok.vocab_size, args.head_marginal, float(args.head_marginal_mass), w_cat_9,
++                    )
++                    hm_pkg = ("ok", hm_b_np, hm_info)
++                except Exception as exc:
++                    import traceback
++                    traceback.print_exc(file=sys.stderr)
++                    hm_pkg = ("failed", type(exc).__name__, None)
++            else:
++                hm_pkg = None
++            if use_ddp:
++                hm_list = [hm_pkg]
++                dist.broadcast_object_list(hm_list, src=0)
++                hm_pkg = hm_list[0]
++            if hm_pkg[0] != "ok":
++                raise RuntimeError(f"head_marginal setup failed: {hm_pkg[1]}")
++            _, hm_b_np, hm_info = hm_pkg
++            model.head_bias.copy_(torch.from_numpy(hm_b_np).to(device=device, dtype=torch.float32))
++        else:
++            hm_info = {"mode": "none"}
+         _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
+ 
+         if not args.smem_ce and device.type == "cuda":
+@@ -3310,10 +3418,11 @@ def _run_main():
+             else:
+                 h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
+ 
++            head_bias_act = model.head_bias.to(opt.head_act.dtype) if model.head_bias is not None else None
+             loss_main = CK.FusedDenseBF16CE.apply(
+                 h, opt.head_act, tgt, w_tot, a_mask,
+                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
+-                conj_tgt, beta_conj_cur, True,
++                conj_tgt, beta_conj_cur, True, head_bias_act,
+             )
+ 
+             total_loss = loss_main
+@@ -3329,7 +3438,7 @@ def _run_main():
+                     loss2 = CK.FusedDenseBF16CE.apply(
+                         z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
+                         w_stats[1], None, 8.0, mtp_ws, None, None, None,
+-                        None, 0.0, False,
++                        None, 0.0, False, head_bias_act,
+                     )
+                     total_loss = total_loss + lam2_cur * loss2
+                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
+@@ -3342,7 +3451,7 @@ def _run_main():
+                     loss3 = CK.FusedDenseBF16CE.apply(
+                         z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
+                         w_stats[2], None, 8.0, mtp_ws, None, None, None,
+-                        None, 0.0, False,
++                        None, 0.0, False, head_bias_act,
+                     )
+                     total_loss = total_loss + lam3_cur * loss3
+ 
+@@ -3688,6 +3797,7 @@ def _run_main():
+                                         repo_alpha=args.repo_alpha,
+                                         res0_rel=args.res0_rel,
+                                         dup_rel=args.dup_rel,
++                                        repo_norm_q=bool(args.repo_norm_q),
+                                     )
+                                     sel_stats2["meta_hotswapped"] = True
+                                     sel_stats2["n_ptr_fit"] = len(fit2)
+@@ -3806,6 +3916,7 @@ def _run_main():
+                         "triton_trunk": bool(M.TK._HAS_TRITON),
+                         "conj_stats": conj_stats,
+                         "selection": sel_stats,
++                        "head_marginal": hm_info,
+                         "ema": ema_info,
+                         "pointer": ptr_info,
+                         "dyn_calibration": dyn_info,
