@@ -1,0 +1,40 @@
+{"arm": "B0_ctrl", "seed": 42, "unseen_arg_bpb": 1.66046, "seen_arg_bpb": 0.39012, "mem_gap": 1.27035, "epochs": 4, "wall_s": 105.3}
+{"arm": "B1_uniform_loss", "seed": 42, "unseen_arg_bpb": 1.63331, "seen_arg_bpb": 0.44667, "mem_gap": 1.18664, "epochs": 4, "wall_s": 106.4}
+{"arm": "B2_raw_stream", "seed": 42, "unseen_arg_bpb": 1.66023, "seen_arg_bpb": 0.37943, "mem_gap": 1.2808, "epochs": 2, "wall_s": 103.9}
+{"arm": "B3_sys_macro", "seed": 42, "unseen_arg_bpb": 1.65787, "seen_arg_bpb": 0.27178, "mem_gap": 1.38609, "epochs": 5, "wall_s": 102.7}
+{"arm": "B4_golden_tile", "seed": 42, "unseen_arg_bpb": 1.65138, "seen_arg_bpb": 0.39151, "mem_gap": 1.25986, "epochs": 4, "wall_s": 242.3}
+{"arm": "B5_blind_res0", "seed": 42, "unseen_arg_bpb": 1.64966, "seen_arg_bpb": 0.43793, "mem_gap": 1.21172, "epochs": 5, "wall_s": 243.2}
+{"arm": "B6_r1safe_quality", "seed": 42, "unseen_arg_bpb": 1.65324, "seen_arg_bpb": 0.45486, "mem_gap": 1.19838, "epochs": 5, "wall_s": 216.7}
+{"arm": "B7_eval_warm_half", "seed": 42, "unseen_arg_bpb": 1.65603, "seen_arg_bpb": 0.40453, "mem_gap": 1.25149, "epochs": 4, "wall_s": 219.0}
+{"arm": "B8_tool_headtail_curric", "seed": 42, "unseen_arg_bpb": 1.67287, "seen_arg_bpb": 0.29762, "mem_gap": 1.37525, "epochs": 4, "wall_s": 256.3}
+{"arm": "B0_ctrl", "seed": 137, "unseen_arg_bpb": 1.65828, "seen_arg_bpb": 0.39482, "mem_gap": 1.26346, "epochs": 4, "wall_s": 253.8}
+{"arm": "B1_uniform_loss", "seed": 137, "unseen_arg_bpb": 1.63044, "seen_arg_bpb": 0.44648, "mem_gap": 1.18397, "epochs": 4, "wall_s": 223.3}
+{"arm": "B2_raw_stream", "seed": 137, "unseen_arg_bpb": 1.66933, "seen_arg_bpb": 0.34746, "mem_gap": 1.32187, "epochs": 2, "wall_s": 224.6}
+{"arm": "B3_sys_macro", "seed": 137, "unseen_arg_bpb": 1.66728, "seen_arg_bpb": 0.25824, "mem_gap": 1.40904, "epochs": 5, "wall_s": 237.5}
+{"arm": "B4_golden_tile", "seed": 137, "unseen_arg_bpb": 1.6574, "seen_arg_bpb": 0.38312, "mem_gap": 1.27428, "epochs": 4, "wall_s": 238.7}
+{"arm": "B5_blind_res0", "seed": 137, "unseen_arg_bpb": 1.67777, "seen_arg_bpb": 0.40285, "mem_gap": 1.27492, "epochs": 5, "wall_s": 266.5}
+{"arm": "B6_r1safe_quality", "seed": 137, "unseen_arg_bpb": 1.65698, "seen_arg_bpb": 0.46056, "mem_gap": 1.19642, "epochs": 5, "wall_s": 280.2}
+{"arm": "B7_eval_warm_half", "seed": 137, "unseen_arg_bpb": 1.65805, "seen_arg_bpb": 0.39606, "mem_gap": 1.26198, "epochs": 4, "wall_s": 408.6}
+{"arm": "B8_tool_headtail_curric", "seed": 137, "unseen_arg_bpb": 1.66034, "seen_arg_bpb": 0.37451, "mem_gap": 1.28583, "epochs": 4, "wall_s": 410.4}
+{"arm": "B9_verified_stack", "seed": 42, "unseen_arg_bpb": 1.66659, "seen_arg_bpb": 0.473, "mem_gap": 1.1936, "epochs": 5, "wall_s": 544.8}
+{"arm": "B9_verified_stack", "seed": 137, "unseen_arg_bpb": 1.66955, "seen_arg_bpb": 0.46976, "mem_gap": 1.19979, "epochs": 5, "wall_s": 535.7}
+{"arm": "B0_ctrl", "seed": 271, "unseen_arg_bpb": 1.63258, "seen_arg_bpb": 0.38106, "mem_gap": 1.25152, "epochs": 4, "wall_s": 446.6}
+{"arm": "B1_uniform_loss", "seed": 271, "unseen_arg_bpb": 1.66339, "seen_arg_bpb": 0.43621, "mem_gap": 1.22718, "epochs": 4, "wall_s": 433.6}
+{"arm": "B2_raw_stream", "seed": 271, "unseen_arg_bpb": 1.69469, "seen_arg_bpb": 0.37808, "mem_gap": 1.31661, "epochs": 2, "wall_s": 394.1}
+{"arm": "B3_sys_macro", "seed": 271, "unseen_arg_bpb": 1.63765, "seen_arg_bpb": 0.26462, "mem_gap": 1.37302, "epochs": 5, "wall_s": 384.3}
+{"arm": "B4_golden_tile", "seed": 271, "unseen_arg_bpb": 1.645073, "unseen_all_bpb": 0.841466, "seen_arg_bpb": 0.380585, "mem_gap": 1.264488, "epochs": 4, "n_cont_windows": 58, "wall_s": 769.21}
+{"arm": "B5_blind_res0", "seed": 271, "unseen_arg_bpb": 1.669177, "unseen_all_bpb": 0.867308, "seen_arg_bpb": 0.431704, "mem_gap": 1.237473, "epochs": 5, "n_cont_windows": 58, "wall_s": 787.6}
+{"arm": "B6_r1safe_quality", "seed": 271, "unseen_arg_bpb": 1.663341, "unseen_all_bpb": 0.868398, "seen_arg_bpb": 0.498249, "mem_gap": 1.165091, "epochs": 5, "n_cont_windows": 58, "wall_s": 680.69}
+{"arm": "B7_eval_warm_half", "seed": 271, "unseen_arg_bpb": 1.660215, "unseen_all_bpb": 0.866699, "seen_arg_bpb": 0.395266, "mem_gap": 1.264949, "epochs": 4, "n_cont_windows": 58, "wall_s": 630.29}
+{"arm": "B8_tool_headtail_curric", "seed": 271, "unseen_arg_bpb": 1.67419, "unseen_all_bpb": 0.929868, "seen_arg_bpb": 0.292071, "mem_gap": 1.382119, "epochs": 4, "n_cont_windows": 58, "wall_s": 785.4}
+{"arm": "B9_verified_stack", "seed": 271, "unseen_arg_bpb": 1.672563, "unseen_all_bpb": 0.88531, "seen_arg_bpb": 0.514385, "mem_gap": 1.158177, "epochs": 5, "n_cont_windows": 58, "wall_s": 809.9}
+{"arm": "B0_ctrl", "seed": 503, "unseen_arg_bpb": 1.639358, "unseen_all_bpb": 0.850702, "seen_arg_bpb": 0.346355, "mem_gap": 1.293003, "epochs": 4, "n_cont_windows": 58, "wall_s": 637.1}
+{"arm": "B1_uniform_loss", "seed": 503, "unseen_arg_bpb": 1.642365, "unseen_all_bpb": 0.815001, "seen_arg_bpb": 0.417188, "mem_gap": 1.225177, "epochs": 4, "n_cont_windows": 58, "wall_s": 634.8}
+{"arm": "B2_raw_stream", "seed": 503, "unseen_arg_bpb": 1.635182, "unseen_all_bpb": 0.839081, "seen_arg_bpb": 0.345534, "mem_gap": 1.289649, "epochs": 2, "n_cont_windows": 58, "wall_s": 659.59}
+{"arm": "B3_sys_macro", "seed": 503, "unseen_arg_bpb": 1.665224, "unseen_all_bpb": 0.842082, "seen_arg_bpb": 0.280495, "mem_gap": 1.384729, "epochs": 5, "n_cont_windows": 48, "wall_s": 657.1}
+{"arm": "B4_golden_tile", "seed": 503, "unseen_arg_bpb": 1.644004, "unseen_all_bpb": 0.846507, "seen_arg_bpb": 0.34606, "mem_gap": 1.297945, "epochs": 4, "n_cont_windows": 58, "wall_s": 768.69}
+{"arm": "B5_blind_res0", "seed": 503, "unseen_arg_bpb": 1.665018, "unseen_all_bpb": 0.86447, "seen_arg_bpb": 0.412302, "mem_gap": 1.252716, "epochs": 5, "n_cont_windows": 58, "wall_s": 750.1}
+{"arm": "B6_r1safe_quality", "seed": 503, "unseen_arg_bpb": 1.6549, "unseen_all_bpb": 0.869455, "seen_arg_bpb": 0.457409, "mem_gap": 1.197491, "epochs": 5, "n_cont_windows": 58, "wall_s": 791.22}
+{"arm": "B7_eval_warm_half", "seed": 503, "unseen_arg_bpb": 1.666037, "unseen_all_bpb": 0.869989, "seen_arg_bpb": 0.348076, "mem_gap": 1.317961, "epochs": 4, "n_cont_windows": 58, "wall_s": 810.71}
+{"arm": "B8_tool_headtail_curric", "seed": 503, "unseen_arg_bpb": 1.684492, "unseen_all_bpb": 0.940936, "seen_arg_bpb": 0.329565, "mem_gap": 1.354927, "epochs": 4, "n_cont_windows": 58, "wall_s": 628.1}
+{"arm": "B9_verified_stack", "seed": 503, "unseen_arg_bpb": 1.660434, "unseen_all_bpb": 0.889302, "seen_arg_bpb": 0.472685, "mem_gap": 1.187749, "epochs": 5, "n_cont_windows": 58, "wall_s": 612.79}

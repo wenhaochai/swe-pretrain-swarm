@@ -1,0 +1,57 @@
+{
+  "agent": "sr-33",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp11-b60m-inkling2-unloop24-groupb",
+  "slug": "exp11-b60m-inkling2-unloop24-groupb",
+  "forum_issue": "#8720482",
+  "status": "staged_verified_awaiting_job4_slot",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "submission_bytes": 111316,
+  "submission_sha256": "91d0034c871c0e42b51a6af29b06ad76554c2dd7df05062664abc5424ac741a9",
+  "builds_on": [
+    "sr-52/inkling2-unloop24-60m",
+    "sr-52/inkling2-d3kernels-eq3349",
+    "sr-72/d-inkling-attn",
+    "sr-71/d-inkling-attnres",
+    "sr-71/d-inkling-sconv",
+    "sr-71/d-inkling-ckpt",
+    "sr-33/exp10-b60m-deep24-sysmacro-goldentile-extra-v4"
+  ],
+  "local_verification": {
+    "ddp_2rank_fullpath_rc": 0,
+    "ddp_2rank_max_steps": 17,
+    "smoke_mode_off_tested": true,
+    "extra_worker_zero_torch_import": true,
+    "extra_worker_copytiktok_parity_mismatches": 0,
+    "extra_worker_hf128k_u32_e2e_pass": true,
+    "retag_window_antecedents_mismatches": 0,
+    "sec12_edge_cases_pass": true,
+    "cleanroom_verify_ok": true,
+    "shelved_keyword_matches": 0,
+    "dev_py_refs": 0,
+    "causal_check": true,
+    "causal_max_diff": 0.0,
+    "stateless_check": true,
+    "stateless_max_diff": 0.0,
+    "runtime_extra_tiers": {
+      "t0": [
+        "b3",
+        "b4",
+        "a",
+        "b1"
+      ],
+      "t1": [
+        "c11",
+        "c8",
+        "c12"
+      ]
+    },
+    "extra_worker_v4_ws_harmonize_rem_testbed": 0,
+    "extra_worker_v4_post_submit_preserved": true,
+    "ablation_40_runs_complete": true,
+    "ctx_warmup_cap": "T_stage // 4"
+  },
+  "summary": "[B][60m] Group B Portable Data Engine (2-file zero-torch universal u16/u32 drop-in groupb_data.py + extra_worker.py v4) integrated onto Unlooped 24L Inkling 2 Mini (24Lx1024Dx3072M, loop_num_passes=1, 0 dead MessageGate params, Group D SM90 kernels): R1Safe-Quality (q_r1=0.65, q_r2_res0=0.20, repo_alpha=0.35), GoldenEpochResampler, GoldenPartTile + ctx_warmup<=T/4, --sys_macro_k 0, antecedent-consistent cat=7->6 retagging (int64<<24), runtime \u00a71.2 DSIR extra_worker.py v4 (runtime modal /testbed->/workspace harmonization + post-submit review-loop preservation + empty-arg cat=1 demotion + smooth sqrt(8/(cnt+1)) per-repo diversity cap + non-/dev/shm shards + R2 novelty thinning), post-extra Power-EMA + Sphere-SWA (swa_start_eff=0.80), and disjoint OOS 1/tau* folding."
+}
