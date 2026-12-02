@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "f6d13b841a7675f443a358630ffc609acd0265d3c637429489a0ff48425c32f0",
+  "submission_sha256": "4c2b6828560bd86b69851b05aded06c2bc7257b121abeb10d6cee4c92bc89033",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "staged",
-  "builds_on": "sr-18/exp04c-b15m-sub10-spellhead-sysmacro-tcal@6aeed47b",
-  "notes": "Group B [B][60m] 1-hour (target_train_wall=3460.0s, <=3600s) full-/data/train confirmation of BiMorph (SurfaceEmbedding + SpellingHead) + SysBodyMacro(8) + OOS-gated folded lm_head TempCal scaled to 24Lx1024D (458M pure-static MHGAU, 0% Muon shard padding on 8xH100, zero copy/pointer/TTA)."
+  "builds_on": "sr-18/exp04c-b15m-sub10-spellhead-ctxloss@6dfcd0ba",
+  "notes": "Group B [B][60m] pure-static 24Lx1024D (484M) full /data/train confirmation (--sub10_proxy 0 --layers 24 --system_body_tokens 8 --spelling_head 1 --ctx_loss_boost 1 --target_train_wall 3450.0 --post_reserve_s 42.0)."
 }

@@ -141,9 +141,10 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.35)
     ap.add_argument("--dup_rel", type=float, default=0.30)
-    ap.add_argument("--meta_timeout_s", type=float, default=240.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=360.0)
     ap.add_argument("--fix_sampler_inversion", type=int, default=1)
     ap.add_argument("--sub10_proxy", type=int, default=0)
+    ap.add_argument("--golden_part_tile", type=int, default=1)
     ap.add_argument("--mem_gap_probe", type=int, default=1)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`) + SysBodyMacro
     ap.add_argument("--target_vocab", type=int, default=32768)
@@ -187,20 +188,30 @@ def parse():
     ap.add_argument("--swa_start", type=float, default=0.70)
     ap.add_argument("--swa_every", type=int, default=8)
     ap.add_argument("--train_dropout", type=float, default=0.03)
+    ap.add_argument("--drop_off", type=float, default=1.0)
     ap.add_argument("--wd_emb", type=float, default=0.02)
     ap.add_argument("--spelling_head", type=int, default=1)
+    ap.add_argument("--ctx_loss_boost", type=int, default=1)
     ap.add_argument("--fball_mode", type=str, default="none")
     ap.add_argument("--fball_final", type=float, default=1.0)
-    ap.add_argument("--fold_temp_cal", type=int, default=1)
+    ap.add_argument("--fold_temp_cal", type=int, default=0)
     ap.add_argument("--ensemble_mode", type=int, default=1)
-    ap.add_argument("--target_train_wall", type=float, default=3460.0)
-    ap.add_argument("--post_reserve_s", type=float, default=45.0)
+    ap.add_argument("--target_train_wall", type=float, default=3450.0)
+    ap.add_argument("--post_reserve_s", type=float, default=42.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--smoke_max_docs", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()
     args.seed = int(args.seed) + int(args.seed_offset)
+    if bool(args.ctx_loss_boost):
+        args.w_tool = 0.33
+        args.w_think = 0.50
+        args.w_user = 0.50
+        args.w_reply = 0.50
+        args.w_copy_src = 0.55
+        args.anneal_start = 0.60
+        args.anneal_min = 0.15
     return args
 
 
@@ -383,7 +394,7 @@ with open(out_path, "w", encoding="utf-8") as out:
 class AsyncMetadataScanner:
     """Rank-0 child-process streaming metadata scanner overlapped with BPE fit & parallel retokenization."""
 
-    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 240.0, max_rows: int = 0):
+    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 360.0, max_rows: int = 0):
         self.split_dir = split_dir
         self.expected_n = int(expected_n)
         self.timeout_s = float(timeout_s)
@@ -411,20 +422,58 @@ class AsyncMetadataScanner:
                 return p
         return None
 
+    def is_running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def close(self, reason: str = ""):
+        if self._proc is not None:
+            if self._proc.poll() is None:
+                try:
+                    self._proc.kill()
+                    self._proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+            self._proc = None
+        if reason and not self.error:
+            self.error = reason
+        self.elapsed_s = time.perf_counter() - self._t0
+        if self._tmp_path and os.path.exists(self._tmp_path):
+            try:
+                os.unlink(self._tmp_path)
+            except OSError:
+                pass
+
+    def try_join(self, timeout: float = 0.0):
+        if self._proc is None:
+            return self.result, self.elapsed_s, self.error
+        if self._proc.poll() is None:
+            if time.perf_counter() - self._t0 > self.timeout_s:
+                self.close(reason=f"timeout>{self.timeout_s:.0f}s")
+                return None, self.elapsed_s, self.error
+            if timeout > 0.0:
+                try:
+                    self._proc.wait(timeout=float(timeout))
+                except subprocess.TimeoutExpired:
+                    return None, time.perf_counter() - self._t0, "pending"
+            else:
+                return None, time.perf_counter() - self._t0, "pending"
+        return self.join()
+
     def join(self):
         if self._proc is None:
             self.elapsed_s = time.perf_counter() - self._t0
             return self.result, self.elapsed_s, self.error
+        proc = self._proc
         try:
             rem = max(1.0, self.timeout_s - (time.perf_counter() - self._t0) + 2.0)
             try:
-                _, err_b = self._proc.communicate(timeout=rem)
+                _, err_b = proc.communicate(timeout=rem)
             except subprocess.TimeoutExpired:
-                self._proc.kill()
-                self._proc.wait()
+                proc.kill()
+                proc.wait()
                 self.error = f"timeout>{self.timeout_s:.0f}s"
                 return None, time.perf_counter() - self._t0, self.error
-            rc = self._proc.returncode
+            rc = proc.returncode
             if rc != 0:
                 self.error = f"worker_rc={rc}:{(err_b or b'').decode('utf-8', 'ignore')[:160]}"
                 return None, time.perf_counter() - self._t0, self.error
@@ -456,6 +505,7 @@ class AsyncMetadataScanner:
             self.error = str(exc)
             return None, time.perf_counter() - self._t0, self.error
         finally:
+            self._proc = None
             self.elapsed_s = time.perf_counter() - self._t0
             if self._tmp_path and os.path.exists(self._tmp_path):
                 try:
@@ -530,6 +580,63 @@ _RE_REPO_PATH_STR = re.compile(
 def _hash64_nonzero(b: bytes) -> int:
     h = int.from_bytes(hashlib.blake2b(b, digest_size=8).digest(), "little", signed=False) & 0x7FFFFFFFFFFFFFFF
     return h if h != 0 else 1
+
+
+_RE_WS_SLUG = re.compile(r"/workspace/([A-Za-z0-9_.\-]+)")
+
+
+def _extract_exact_repo_key_marin(src_toks: np.ndarray, src_offs: np.ndarray, src_dec: SourceDecoder, doc_idx: int) -> str:
+    """Zero-gzip exact `repo_key` extractor directly from `tokens.bin` (`48,035/48,035` exact parity on `/data/train`)."""
+    slo, shi = int(src_offs[doc_idx, 0]), int(src_offs[doc_idx, 1])
+    if shi <= slo:
+        return ""
+    eot = src_dec.eot_id
+    u_lo = slo
+    if eot is not None:
+        eots = np.flatnonzero(src_toks[slo : min(shi, slo + 8192)] == eot)
+        if len(eots) > 0:
+            u_lo = slo + int(eots[0])
+    for a, b in ((u_lo, min(shi, u_lo + 1800)), (u_lo + 1800, min(shi, u_lo + 8192)), (slo, u_lo)):
+        if b <= a:
+            continue
+        txt = src_dec.decode_body(src_toks, a, b)[0]
+        for m in _RE_WS_SLUG.finditer(txt):
+            slug = m.group(1)
+            if "__" in slug:
+                parts = slug.split("__")
+                if len(parts) >= 2 and parts[0] and parts[1]:
+                    return f"{parts[0]}_{parts[1]}".lower()
+    return ""
+
+
+def extract_repo_keys_parallel(
+    src_toks: np.ndarray,
+    src_offs: np.ndarray,
+    src_dec: SourceDecoder,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+):
+    """Multi-rank zero-fork random-access `repo_key` scan over `tokens.bin` (~2.8s across 8 ranks)."""
+    t0 = time.perf_counter()
+    n_docs = len(src_offs)
+    step_w = max(1, int(world))
+    my_pairs = [
+        (i, _extract_exact_repo_key_marin(src_toks, src_offs, src_dec, i))
+        for i in range(int(rank), n_docs, step_w)
+    ]
+    if use_ddp and world > 1:
+        gathered = [None] * world
+        dist.all_gather_object(gathered, my_pairs)
+        repos = [""] * n_docs
+        for part in gathered:
+            for idx, rk in part:
+                repos[idx] = rk
+    else:
+        repos = [""] * n_docs
+        for idx, rk in my_pairs:
+            repos[idx] = rk
+    return repos, time.perf_counter() - t0
 
 
 def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
@@ -1277,10 +1384,11 @@ def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, 
             if r:
                 by_repo[r].append(i)
         if len(by_repo) >= 8:
-            # Score candidate small repos (`len <= 3`) preferring singleton `resolved==1` repos in `[min_l, max_l]`
+            # Score candidate small repos (`rc <= 2` on sub10, `<= 3` on full corpus) preferring singleton `resolved==1` repos
+            max_rc = 2 if n < 8000 else 3
             repo_cands = []
             for r, idxs in by_repo.items():
-                if len(idxs) > 3:
+                if len(idxs) > max_rc:
                     continue
                 n_res1 = sum(1 for i in idxs if int(res_arr[i]) == 1 and min_l <= lens[i] <= max_l)
                 n_len_ok = sum(1 for i in idxs if min_l <= lens[i] <= max_l)
@@ -1556,17 +1664,23 @@ def build_eval_aligned_bins(
                 lo = w * S
                 full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
         else:
-            lo, prev = 0, 0
-            while True:
-                hi = min(n, lo + T)
-                seg_len = hi - lo
-                sf = prev - lo
-                if seg_len == T:
-                    full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
-                else:
-                    short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, sf))
-                if hi >= n:
+            full_bins.append([(s_idx, slo, slo + T, 0)])
+            prev = T
+            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+            if int(epoch) <= 0 or T < 4:
+                lo = S
+            else:
+                u = (((hv & 0xFFFF) / 65536.0) + int(epoch) * 0.6180339887498949) % 1.0
+                lo = max(1, min(T - 1, (S // 2) + int(u * S)))
+            while prev < n:
+                if lo + T >= n:
+                    a_lo = n - T
+                    sf = prev - a_lo
+                    full_bins.append([(s_idx, slo + a_lo, slo + n, sf)])
                     break
+                hi = lo + T
+                sf = prev - lo
+                full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
                 prev = hi
                 lo += S
 
@@ -2206,7 +2320,10 @@ def calibrate_folded_out_norm_temp(
     t0 = time.perf_counter()
     if len(holdout_texts) < 6:
         return 1.0, {"enabled": False, "status": "insufficient_holdout", "T_star": 1.0}
-    t_grid = [1.00, 1.03, 1.06, 1.10, 1.15, 1.20, 1.25]
+    t_grid = [
+        1.00, 0.96, 0.98, 1.02, 1.04, 1.06, 1.08, 1.11,
+        1.14, 1.18, 1.22, 1.26, 1.30, 1.35, 1.40, 1.46, 1.52, 1.60,
+    ]
     n_t = len(t_grid)
     n_docs = len(holdout_texts)
     w_helper = M._M(model, ctok, device, seq_len)
@@ -2775,6 +2892,7 @@ def _run_main():
 
     retok_tmp_dir = None
     loader = None
+    meta_scanner = None
     _run_ok = False
     try:
         torch.manual_seed(args.seed)
@@ -2789,76 +2907,116 @@ def _run_main():
             src_offs = src_offs[:min(len(src_offs), int(args.smoke_max_docs))]
         src_dec = SourceDecoder(tok_src_path)
 
-        # 1. Start async streaming metadata scan on rank 0; if `--sub10_proxy 1`, filter strictly to
-        #    `sha1(repo_key.encode("utf-8")).hexdigest().endswith("0")` BEFORE BPE fitting, retok, pretag, & holdout!
+        # 1. Start async streaming metadata scan on rank 0 AND run multi-rank random-access `tokens.bin`
+        #    `repo_key` scan (~2.8s across 8 ranks, 48,035/48,035 exact parity on `/data/train`), so
+        #    `--sub10_proxy 1` (`sha1(repo_key).hexdigest().endswith("0")`) starts BPE/retok/GPU IMMEDIATELY!
+        n_src_before_sub10 = len(src_offs)
         meta_scanner = (
             AsyncMetadataScanner(
                 train_dir,
-                len(src_offs),
+                n_src_before_sub10,
                 timeout_s=args.meta_timeout_s,
                 max_rows=(int(args.smoke_max_docs) if int(args.smoke_max_docs) > 0 else 0),
             )
             if rank == 0
             else None
         )
+        repos_fast, rk_scan_s = extract_repo_keys_parallel(src_toks, src_offs, src_dec, rank, world, use_ddp)
+        n_rk_nonempty = sum(1 for r in repos_fast if r)
+        sub10_idx_np = None
         raw_meta_pre = None
         meta_s = 0.0
         meta_err = ""
-        sub10_stats = {"enabled": bool(args.sub10_proxy)}
+        sub10_stats = {"enabled": bool(args.sub10_proxy), "fast_tokens_scan_s": round(rk_scan_s, 2)}
         if bool(args.sub10_proxy):
-            if rank == 0:
-                raw_meta_all, meta_s, meta_err = meta_scanner.join()
-                if raw_meta_all is None:
-                    raise RuntimeError(f"sub10_proxy=1 requires sessions.jsonl.gz metadata, got err={meta_err!r}")
-                res_all, repos_all, insts_all = raw_meta_all
+            if n_rk_nonempty >= max(1, int(0.80 * n_src_before_sub10)):
                 sub10_keep = [
-                    i for i, rk in enumerate(repos_all)
+                    i for i, rk in enumerate(repos_fast)
                     if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
                 ]
                 if not sub10_keep:
-                    raise RuntimeError("sub10_proxy=1 matched 0 sessions")
+                    raise RuntimeError("sub10_proxy=1 matched 0 sessions from tokens.bin repo_key scan")
                 sub10_idx_np = np.asarray(sub10_keep, dtype=np.int64)
-                raw_meta_pre = (
-                    res_all[sub10_idx_np],
-                    [repos_all[int(i)] for i in sub10_idx_np],
-                    [insts_all[int(i)] for i in sub10_idx_np],
-                )
-                n_sub10_repos = len(set(raw_meta_pre[1]))
+                repos_fast = [repos_fast[int(i)] for i in sub10_idx_np]
+                src_offs = np.ascontiguousarray(src_offs[sub10_idx_np])
+                n_sub10_repos = len(set(r for r in repos_fast if r))
                 sub10_stats = {
                     "enabled": True,
                     "n_docs": len(sub10_keep),
-                    "n_total_docs": len(repos_all),
+                    "n_total_docs": n_src_before_sub10,
                     "n_repos": n_sub10_repos,
-                    "n_res1": int(np.sum(raw_meta_pre[0] == 1)),
-                    "scan_s": round(meta_s, 2),
+                    "n_res1": None,
+                    "fast_tokens_scan_s": round(rk_scan_s, 2),
                 }
-                print(
-                    f"[sub10] matched {len(sub10_keep)}/{len(repos_all)} sessions across {n_sub10_repos} repos "
-                    f"(res1={sub10_stats['n_res1']}) in {meta_s:.2f}s",
-                    flush=True,
-                )
-                sub10_pkg = (sub10_idx_np, sub10_stats, meta_s, meta_err)
+                if rank == 0:
+                    print(
+                        f"[sub10-fast] matched {len(sub10_keep)}/{n_src_before_sub10} sessions across {n_sub10_repos} repos "
+                        f"via tokens.bin in {rk_scan_s:.2f}s (sessions.jsonl.gz async overlapped)",
+                        flush=True,
+                    )
             else:
-                sub10_pkg = None
-            if use_ddp:
-                obj_sub = [sub10_pkg]
-                dist.broadcast_object_list(obj_sub, src=0)
-                sub10_pkg = obj_sub[0]
-            sub10_idx_np, sub10_stats, meta_s, meta_err = sub10_pkg
-            src_offs = np.ascontiguousarray(src_offs[sub10_idx_np])
-            meta_scanner = None
+                if rank == 0:
+                    raw_meta_all, meta_s, meta_err = meta_scanner.join()
+                    if raw_meta_all is None:
+                        raise RuntimeError(f"sub10_proxy=1 requires sessions.jsonl.gz metadata, got err={meta_err!r}")
+                    res_all, repos_all, insts_all = raw_meta_all
+                    sub10_keep = [
+                        i for i, rk in enumerate(repos_all)
+                        if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+                    ]
+                    if not sub10_keep:
+                        raise RuntimeError("sub10_proxy=1 matched 0 sessions")
+                    sub10_idx_np = np.asarray(sub10_keep, dtype=np.int64)
+                    raw_meta_pre = (
+                        res_all[sub10_idx_np],
+                        [repos_all[int(i)] for i in sub10_idx_np],
+                        [insts_all[int(i)] for i in sub10_idx_np],
+                    )
+                    n_sub10_repos = len(set(raw_meta_pre[1]))
+                    sub10_stats = {
+                        "enabled": True,
+                        "n_docs": len(sub10_keep),
+                        "n_total_docs": len(repos_all),
+                        "n_repos": n_sub10_repos,
+                        "n_res1": int(np.sum(raw_meta_pre[0] == 1)),
+                        "scan_s": round(meta_s, 2),
+                    }
+                    print(
+                        f"[sub10] matched {len(sub10_keep)}/{len(repos_all)} sessions across {n_sub10_repos} repos "
+                        f"(res1={sub10_stats['n_res1']}) in {meta_s:.2f}s",
+                        flush=True,
+                    )
+                    sub10_pkg = (sub10_idx_np, sub10_stats, meta_s, meta_err)
+                else:
+                    sub10_pkg = None
+                if use_ddp:
+                    obj_sub = [sub10_pkg]
+                    dist.broadcast_object_list(obj_sub, src=0)
+                    sub10_pkg = obj_sub[0]
+                sub10_idx_np, sub10_stats, meta_s, meta_err = sub10_pkg
+                repos_fast = [""] * len(sub10_idx_np)
+                src_offs = np.ascontiguousarray(src_offs[sub10_idx_np])
+                meta_scanner = None
 
         need_holdout = bool(
             args.dyn_eval or args.use_pointer or args.use_rendercopy or args.use_swa
             or args.fold_temp_cal or args.mem_gap_probe or args.ensemble_mode >= 2
         )
         pre_hold_src = set()
-        if need_holdout and args.dyn_holdout_docs > 0 and len(src_offs) >= 64:
-            rng_h = np.random.default_rng((args.seed, 9911))
-            cand_pool = rng_h.choice(
-                len(src_offs), size=min(max(32, int(args.dyn_holdout_docs) * 2), max(8, len(src_offs) // 8)), replace=False
+        if need_holdout and args.dyn_holdout_docs > 0 and len(src_offs) >= 48:
+            meta_pre_hold = (np.full(len(src_offs), -1, dtype=np.int8), repos_fast, [""] * len(src_offs))
+            cand_hold = pick_unseen_holdout_docs(
+                src_offs, meta_pre_hold, np.arange(len(src_offs), dtype=np.uint64),
+                max(int(args.dyn_holdout_docs), 24), args.seed, args.seq_len,
             )
-            pre_hold_src = set(int(x) for x in cand_pool)
+            if cand_hold:
+                pre_hold_src = set(int(x) for x in cand_hold)
+            else:
+                rng_h = np.random.default_rng((args.seed, 9911))
+                cand_pool = rng_h.choice(
+                    len(src_offs), size=min(max(32, int(args.dyn_holdout_docs) * 2), max(8, len(src_offs) // 8)), replace=False
+                )
+                pre_hold_src = set(int(x) for x in cand_pool)
 
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768` + optional `SysBodyMacro`) strictly on eligible `/data/train` docs
         t_tok0 = time.perf_counter()
@@ -2897,18 +3055,65 @@ def _run_main():
         )
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
-        # 4. Join overlapped metadata scan + Within-Repo PPS (pure fraction) + Unseen Holdout Split
-        if rank == 0:
-            if meta_scanner is not None:
-                raw_meta, meta_s, meta_err = meta_scanner.join()
-            else:
-                raw_meta = raw_meta_pre
-            if raw_meta is not None and len(doc_indices) != len(src_offs):
-                res_full, repos_full, insts_full = raw_meta
+        # 4. Non-blocking metadata poll (`try_join`) + Within-Repo PPS (pure fraction) + Unseen Holdout Split
+        n_src_docs_cur = int(len(src_offs))
+        one_win_eff = bool(args.one_win_per_sess) and not (
+            int(args.golden_part_tile) >= 2 or (int(args.golden_part_tile) == 1 and bool(args.sub10_proxy))
+        )
+
+        def _slice_raw_meta_for_docs(raw_m):
+            if raw_m is None:
+                return None
+            res_u, repos_u, insts_u = raw_m
+            if sub10_idx_np is not None and len(res_u) != n_src_docs_cur:
+                res_u = res_u[sub10_idx_np]
+                repos_u = [repos_u[int(i)] for i in sub10_idx_np]
+                insts_u = [insts_u[int(i)] for i in sub10_idx_np]
+            if bool(args.sub10_proxy):
+                sub10_stats["n_res1"] = int(np.sum(res_u == 1))
+            if len(doc_indices) != n_src_docs_cur:
                 idx_np = np.asarray(doc_indices, dtype=np.int64)
-                meta = (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
+                res_u = res_u[idx_np]
+                repos_u = [repos_u[int(i)] for i in idx_np]
+                insts_u = [insts_u[int(i)] for i in idx_np]
+            repos_merged = [
+                (rk if rk else repos_fast[int(doc_indices[j])])
+                for j, rk in enumerate(repos_u)
+            ]
+            return (res_u, repos_merged, insts_u)
+
+        prompt_hashes = None
+        meta_pending = False
+        if rank == 0:
+            repos_doc_init = [repos_fast[int(i)] for i in doc_indices]
+            meta_fast_only = (np.full(len(offs), -1, dtype=np.int8), repos_doc_init, [""] * len(offs))
+            if meta_scanner is not None:
+                raw_try, ms_try, merr_try = meta_scanner.try_join(timeout=0.05)
+                if raw_try is not None:
+                    meta = _slice_raw_meta_for_docs(raw_try)
+                    meta_s = ms_try
+                    meta_err = ""
+                    sub10_stats["scan_s"] = round(ms_try, 2)
+                    meta_scanner = None
+                    meta_pending = False
+                elif merr_try == "pending":
+                    meta = meta_fast_only
+                    meta_s = ms_try
+                    meta_err = "async_pending"
+                    meta_pending = True
+                else:
+                    meta = meta_fast_only
+                    meta_s = ms_try
+                    meta_err = str(merr_try or "")
+                    meta_scanner = None
+                    meta_pending = False
+            elif raw_meta_pre is not None:
+                meta = _slice_raw_meta_for_docs(raw_meta_pre)
+                meta_pending = False
             else:
-                meta = raw_meta
+                meta = meta_fast_only
+                meta_pending = False
+
             prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = compute_prompt_hashes_and_shards(
                 toks, offs, tagger, args.stratify_shards, args.seed + 1000
             )
@@ -2920,7 +3125,7 @@ def _run_main():
             p_inc, repo_ids, sel_stats = compute_selection_plan(
                 offs, meta, prompt_hashes, holdout_set,
                 T=args.seq_len,
-                one_win_per_sess=bool(args.one_win_per_sess),
+                one_win_per_sess=one_win_eff,
                 tier_a_frac=args.tier_a_frac,
                 repo_alpha=args.repo_alpha,
                 res0_rel=args.res0_rel,
@@ -2929,7 +3134,7 @@ def _run_main():
             )
             seen_probe_docs = []
             if bool(args.mem_gap_probe):
-                res_arr_m = meta[0] if (meta is not None and len(meta[0]) == len(offs)) else None
+                res_arr_m = meta[0] if (meta is not None and len(meta[0]) == len(offs) and np.any(meta[0] >= 0)) else None
                 cand_seen = [
                     i for i in range(len(offs))
                     if (i not in holdout_set)
@@ -2945,7 +3150,7 @@ def _run_main():
                     seen_probe_docs = sorted(int(x) for x in rng_sp.choice(cand_seen, size=k_sp, replace=False))
             plan_pkg = (
                 sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, seen_probe_docs,
-                p_inc, repo_ids, sel_stats, meta_s, meta_err,
+                p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
             )
         else:
             plan_pkg = None
@@ -2956,7 +3161,7 @@ def _run_main():
             plan_pkg = obj_list[0]
         (
             sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, seen_probe_docs,
-            p_inc, repo_ids, sel_stats, meta_s, meta_err,
+            p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
         ) = plan_pkg
         holdout_set = set(holdout_docs)
 
@@ -3077,7 +3282,7 @@ def _run_main():
         n_members = len(member_specs)
 
         def train_one_member(m_idx: int, m_spec: dict, member_out_dir: str):
-            nonlocal loader
+            nonlocal loader, p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending, meta_scanner
             if hasattr(torch, "_dynamo"):
                 try:
                     torch._dynamo.reset()
@@ -3115,7 +3320,7 @@ def _run_main():
                 cw = min(int(args.ctx_warmup), T_stage // 4)
                 return pack_epoch_sharded_bins(
                     offs, T_stage, shard_of, eff_shards, m_resampler, sess_hashes,
-                    one_win_per_sess=bool(args.one_win_per_sess),
+                    one_win_per_sess=one_win_eff,
                     ctx_warmup=cw,
                     epoch=ep,
                     layer_windows=layer_windows,
@@ -3272,8 +3477,8 @@ def _run_main():
             peak_adam_lr = 0.008 * base_scale
             peak_mtp_lr = 0.003 * base_scale
             head_works = []
-            anneal_min_dead = 1.0 if anneal_min >= 0.999 else 0.25
-            anneal_min_src = 1.0 if anneal_min >= 0.999 else 0.50
+            anneal_min_dead = 1.0 if anneal_min >= 0.999 else (0.15 if bool(args.ctx_loss_boost) else 0.25)
+            anneal_min_src = 1.0 if anneal_min >= 0.999 else (0.25 if bool(args.ctx_loss_boost) else 0.50)
             use_direct_leaf = (device.type == "cuda") or (M.TK._TRITON_CPU and M.TK._HAS_TRITON)
 
             def compute_aux_schedules(t_frac: float, af_cur: float):
@@ -3565,10 +3770,12 @@ def _run_main():
 
             step = 0
             stage_steps = 0
+            loader_steps = 0
             stage_start_s = 0.0
             total_tokens = 0
             stage_log = []
             ctrl_t = torch.zeros(1, dtype=torch.float32, device=device)
+            hs_t = torch.zeros(1, dtype=torch.int32, device=device)
             elapsed_s = 0.0
             avg_dt = 0.08
             last_sync_step = 0
@@ -3586,6 +3793,7 @@ def _run_main():
             while True:
                 step += 1
                 stage_steps += 1
+                loader_steps += 1
                 total_tokens += cur_B * cur_T
                 batch_cur = first_batch if step == 1 else loader.next(device)
                 if step == 1:
@@ -3616,7 +3824,7 @@ def _run_main():
                 )
                 ratio = lr_cur / max(1e-12, peak_lr)
                 adam_lr_cur = peak_adam_lr * ratio
-                model.train_drop_p = float(args.train_dropout) if (t_frac_sched < float(args.wsd_decay)) else 0.0
+                model.train_drop_p = float(args.train_dropout) if (t_frac_sched < float(args.drop_off)) else 0.0
 
                 prof_tag = f"stage=S{cur_stage_idx+1} T={cur_T} B={cur_B}" if stage_steps == 25 else None
                 loss, st = run_step(
@@ -3732,6 +3940,77 @@ def _run_main():
                     break
 
                 t_frac_next = (step / float(max(1, args.max_steps))) if args.max_steps > 0 else (elapsed_s / max(1.0, budget_s))
+                if meta_pending and (step % 64 == 0 or (cur_stage_idx + 1 < len(stages) and t_frac_next >= cur_end_frac)):
+                    raw_hs = None
+                    merr_hs = "pending"
+                    ms_hs = meta_s
+                    hs_pkg = None
+                    if rank == 0:
+                        if meta_scanner is not None:
+                            raw_hs, ms_hs, merr_hs = meta_scanner.try_join(timeout=0.0)
+                            if raw_hs is not None:
+                                try:
+                                    meta_full = _slice_raw_meta_for_docs(raw_hs)
+                                    p_inc_hs, repo_ids_hs, sel_stats_hs = compute_selection_plan(
+                                        offs, meta_full, prompt_hashes, holdout_set,
+                                        T=args.seq_len,
+                                        one_win_per_sess=one_win_eff,
+                                        tier_a_frac=args.tier_a_frac,
+                                        repo_alpha=args.repo_alpha,
+                                        res0_rel=args.res0_rel,
+                                        dup_rel=args.dup_rel,
+                                        fix_sampler_inversion=bool(args.fix_sampler_inversion),
+                                    )
+                                    meta_s = ms_hs
+                                    meta_err = ""
+                                    sub10_stats["scan_s"] = round(ms_hs, 2)
+                                    meta_scanner = None
+                                    hs_pkg = (p_inc_hs, repo_ids_hs, sel_stats_hs, meta_s, meta_err)
+                                    hs_t[0] = 1
+                                except Exception as exc_hs:
+                                    merr_hs = f"hotswap_err:{exc_hs}"
+                                    print(f"[meta_hotswap_warn {m_name}] {merr_hs}", flush=True)
+                                    hs_t[0] = -1
+                            else:
+                                hs_t[0] = -1 if merr_hs != "pending" else 0
+                        else:
+                            hs_t[0] = -1
+                    if use_ddp:
+                        dist.broadcast(hs_t, src=0)
+                    hs_code = int(hs_t.item())
+                    if hs_code == -1:
+                        meta_pending = False
+                        if rank == 0:
+                            meta_s = ms_hs
+                            meta_err = str(merr_hs or "")
+                            meta_scanner = None
+                    elif hs_code == 1:
+                        if use_ddp:
+                            obj_hs = [hs_pkg]
+                            dist.broadcast_object_list(obj_hs, src=0)
+                            hs_pkg = obj_hs[0]
+                        p_inc, repo_ids, sel_stats, meta_s, meta_err = hs_pkg
+                        meta_pending = False
+                        ep_hs, frac_hs = loader.cursor_state(loader_steps)
+                        loader.stop()
+                        m_resampler.__init__(
+                            p_inc, repo_ids, holdout_set, seed=m_seed + 777,
+                            fix_sampler_inversion=bool(args.fix_sampler_inversion),
+                        )
+                        epoch_cache.clear()
+                        loader = StageLoader(
+                            toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
+                            ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                            start_ep=ep_hs, start_frac=frac_hs,
+                        )
+                        loader_steps = 0
+                        if rank == 0:
+                            print(
+                                f"[meta_hotswap {m_name}] step={step} t={elapsed_s:.2f}s scan_s={meta_s:.2f}s "
+                                f"cursor=(ep={ep_hs},frac={frac_hs:.3f}) sel={sel_stats}",
+                                flush=True,
+                            )
+
                 if cur_stage_idx + 1 < len(stages) and t_frac_next >= cur_end_frac:
                     if args.max_steps == 0 and not near_boundary:
                         if rank == 0:
@@ -3743,7 +4022,7 @@ def _run_main():
                         last_sync_step = step
                         t_frac_next = elapsed_s / max(1.0, budget_s)
                     if t_frac_next >= cur_end_frac:
-                        ep_next, frac_next = loader.cursor_state(stage_steps)
+                        ep_next, frac_next = loader.cursor_state(loader_steps)
                         stg_dt = max(1e-6, elapsed_s - stage_start_s)
                         stage_log.append({
                             "stage": cur_stage_idx + 1,
@@ -3760,6 +4039,7 @@ def _run_main():
                         cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
                         cur_batch_mult = float(cur_T * cur_B) / base_bt
                         stage_steps = 0
+                        loader_steps = 0
                         stage_start_s = elapsed_s
                         loader = StageLoader(
                             toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
@@ -3775,6 +4055,57 @@ def _run_main():
 
             loader.stop()
             loader = None
+            if meta_pending:
+                raw_fin = None
+                merr_fin = "pending"
+                ms_fin = meta_s
+                fn_pkg = None
+                if rank == 0:
+                    if meta_scanner is not None:
+                        raw_fin, ms_fin, merr_fin = meta_scanner.try_join(timeout=0.0)
+                        if raw_fin is not None:
+                            try:
+                                meta_full = _slice_raw_meta_for_docs(raw_fin)
+                                p_inc_fn, repo_ids_fn, sel_stats_fn = compute_selection_plan(
+                                    offs, meta_full, prompt_hashes, holdout_set,
+                                    T=args.seq_len,
+                                    one_win_per_sess=one_win_eff,
+                                    tier_a_frac=args.tier_a_frac,
+                                    repo_alpha=args.repo_alpha,
+                                    res0_rel=args.res0_rel,
+                                    dup_rel=args.dup_rel,
+                                    fix_sampler_inversion=bool(args.fix_sampler_inversion),
+                                )
+                                meta_s = ms_fin
+                                meta_err = ""
+                                sub10_stats["scan_s"] = round(ms_fin, 2)
+                                meta_scanner = None
+                                fn_pkg = (p_inc_fn, repo_ids_fn, sel_stats_fn, meta_s, meta_err)
+                                hs_t[0] = 1
+                            except Exception as exc_fn:
+                                merr_fin = f"hotswap_fin_err:{exc_fn}"
+                                print(f"[meta_hotswap_warn {m_name}] {merr_fin}", flush=True)
+                                hs_t[0] = -1
+                        else:
+                            hs_t[0] = -1 if merr_fin != "pending" else 0
+                    else:
+                        hs_t[0] = -1
+                if use_ddp:
+                    dist.broadcast(hs_t, src=0)
+                fin_code = int(hs_t.item())
+                if fin_code == -1:
+                    meta_pending = False
+                    if rank == 0:
+                        meta_s = ms_fin
+                        meta_err = str(merr_fin or "")
+                        meta_scanner = None
+                elif fin_code == 1:
+                    if use_ddp:
+                        obj_fn = [fn_pkg]
+                        dist.broadcast_object_list(obj_fn, src=0)
+                        fn_pkg = obj_fn[0]
+                    p_inc, repo_ids, sel_stats, meta_s, meta_err = fn_pkg
+                    meta_pending = False
             if device.type == "cuda":
                 torch.cuda.synchronize()
             t_train_done = max(0.0, float(clock.total()) - clock_base_s) if rank == 0 else elapsed_s
@@ -3992,6 +4323,8 @@ def _run_main():
     finally:
         if loader is not None:
             loader.stop()
+        if meta_scanner is not None:
+            meta_scanner.close(reason="run_exit")
         if _run_ok and use_ddp and dist.is_initialized():
             try:
                 dist.barrier()
