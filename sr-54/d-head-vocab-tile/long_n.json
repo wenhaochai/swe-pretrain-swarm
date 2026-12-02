@@ -1,0 +1,17 @@
+{
+ "N": 32768,
+ "V": 513,
+ "D": 512,
+ "arms": [
+  {
+   "tile": null,
+   "unequal": 0,
+   "peak_bytes": 1576064
+  },
+  {
+   "tile": 128,
+   "unequal": 1,
+   "peak_bytes": 393344
+  }
+ ]
+}

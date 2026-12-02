@@ -1,0 +1,38 @@
+[
+ {
+  "loss": 6.897364616394043,
+  "gradients": 159,
+  "model": 159,
+  "optimizer": 292
+ },
+ {
+  "loss": 6.378626346588135,
+  "gradients": 159,
+  "model": 159,
+  "optimizer": 292
+ },
+ {
+  "loss": 6.766474723815918,
+  "gradients": 159,
+  "model": 159,
+  "optimizer": 292
+ },
+ {
+  "loss": 6.612407207489014,
+  "gradients": 159,
+  "model": 159,
+  "optimizer": 292
+ },
+ {
+  "loss": 6.859072685241699,
+  "gradients": 159,
+  "model": 159,
+  "optimizer": 292
+ },
+ {
+  "loss": 6.673806190490723,
+  "gradients": 159,
+  "model": 159,
+  "optimizer": 292
+ }
+]

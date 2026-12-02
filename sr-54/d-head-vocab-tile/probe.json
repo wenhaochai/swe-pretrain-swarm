@@ -1,0 +1,53 @@
+[
+ {
+  "N": 35,
+  "V": 513,
+  "D": 64,
+  "arms": [
+   {
+    "tile": null,
+    "peak_bytes": 197120,
+    "unequal": 0
+   },
+   {
+    "tile": 127,
+    "peak_bytes": 48896,
+    "unequal": 0
+   }
+  ]
+ },
+ {
+  "N": 257,
+  "V": 4097,
+  "D": 512,
+  "arms": [
+   {
+    "tile": null,
+    "peak_bytes": 12586112,
+    "unequal": 0
+   },
+   {
+    "tile": 256,
+    "peak_bytes": 786560,
+    "unequal": 0
+   }
+  ]
+ },
+ {
+  "N": 65,
+  "V": 128256,
+  "D": 512,
+  "arms": [
+   {
+    "tile": null,
+    "peak_bytes": 394002560,
+    "unequal": 0
+   },
+   {
+    "tile": 8192,
+    "peak_bytes": 25165952,
+    "unequal": 0
+   }
+  ]
+ }
+]
