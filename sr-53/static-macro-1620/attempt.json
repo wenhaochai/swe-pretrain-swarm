@@ -9,8 +9,8 @@
   "submission_sha256": "eabb9f37e6904943332242fa26a3d4fe9a968a15aea3741924e1198ca898aec3",
   "archive_bytes": 89961,
   "archive_files": 6,
-  "status": "verified-before-dispatch",
-  "job": null,
+  "status": "submitted",
+  "job": 4,
   "train_target_wall": 1620,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
@@ -42,5 +42,7 @@
       "shared_error": "rank 0 clock.stop accounting failed"
     }
   ],
-  "notes": "Train-only six-update replay; no official result yet."
+  "notes": "Train-only six-update replay; no official result yet.",
+  "last_observed_state": "queued",
+  "submitted_source": "758d10141"
 }
