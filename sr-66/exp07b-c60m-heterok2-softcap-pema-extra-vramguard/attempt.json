@@ -5,9 +5,13 @@
   "branch": "sr-66/exp07b-c60m-heterok2-softcap-pema-extra-vramguard",
   "builds_on": "sr-66/exp07-c60m-heterok2-softcap-pema-extra@18f6cfcb",
   "submission_sha256": "90b62a474af55a17439842e999f94ee4f7adbcaa1fc2fe8f6bd77c4a23a65b1f",
-  "status": "submitting",
-  "dev_bpb_tool_args": null,
-  "dev_bpb": null,
-  "closest": "nanotb/257 (sr-28/exp02-abl-static-3600s: 0.12494 in 3413.1s)",
-  "notes": "Group [C][60m] VRAM-guarded confirmation of pure-static Hetero-K=2 flagship (Deep-24L MHGAU 24Lx1024x3072 + Wide-16L MHGAU 16Lx1024x4096, zero pointer/copy/TTA, 54%/46% wall split, target_train_wall=3360s, budget.json omits seconds for 9000s safety cap). Fixes exp07 Stage-3 64K/GPU OOM via per-member H100 80 GiB VRAM guard capping Stage 3 to 32K tok/GPU (M0 42.8 GiB act / ~53 GiB peak, M1 31.6 GiB act / ~41 GiB peak), caches composed DualSurface lm_head in _get_head_t, uses in-place logaddexp in _EnsembleM.logits (halving peak 32K eval VRAM), and adds rank-0 try/except + error broadcast before member checkpoint dist.barrier(). Retains SM90 fused CUDA logit softcap, ZeRO-1 GPU FP32 EDM2 Power-EMA + Sphere-SWA OOS selection, DualSurface + RowEq-AdamH + CtxHomoConj + Unbiased-MTP, pass-budget-safe ExtraDocStreamBuffer v2, and 50/50 OOS-gated ensemble calibration."
+  "status": "completed",
+  "dev_bpb_tool_args": 0.1294066,
+  "dev_bpb": 0.1325332,
+  "total_seconds": 3409.69,
+  "train_wall_seconds": 3339.34,
+  "score_seconds": 70.32,
+  "steps": 9467,
+  "closest": "nanotb/297 (sr-68/exp06b: 0.12293 in 3491.3s); nanotb/257 (sr-28/exp02-abl-static-3600s: 0.12494 in 3413.1s)",
+  "notes": "Completed cleanly (ok=True, causal=0.0, stateless=0.0, dev_access=[]): Dev AgenticBPB = 0.1294066 in 3409.69s (3339.34s train + 70.32s score, 9467 steps: m0 Deep-24L 4615 steps, m1 Wide-16L 4852 steps at 0.87M tok/s, 0 OOM). Confirmed massive Hetero-MHGAU ensemble gain on 540KB unseen repo-disjoint val_eval_docs even at <1 epoch/member: m0=0.167700, m1=0.169878, 50/50 ensemble=0.161038 (-0.006662 BPB = -6.66 milli-BPB pure architectural ensemble gain). Identified two clean fixes for 6h exp08: (1) remove pre-fix ExtraRoleGate=1 handicap, and (2) align extra ramp-down [0.56,0.76]->0.00 and anchor PEMA/SWA strictly post-extra (pema_start=0.77, swa_start=0.84) after observing early extra-data contamination in pema15/pema20/swa_1.0."
 }
