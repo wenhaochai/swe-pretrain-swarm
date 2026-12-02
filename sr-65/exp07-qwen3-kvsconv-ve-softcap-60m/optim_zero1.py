@@ -300,6 +300,7 @@ class ShardedSplitMuonH:
 
         # 8x ZeRO-1 Sharded `lm_head` Global-Frobenius AdamH (`[4096, 512]`/rank -> 100% L2-resident!)
         self.head = model.lm_head.weight
+        self.head_surface_rows = getattr(model, "head_surface_rows", None)
         V, D = self.head.shape
         self.head_vocab = V
         self.head_per_rank = (V + world - 1) // world if world > 1 else V
@@ -310,7 +311,11 @@ class ShardedSplitMuonH:
         self.head_has_pad = (self.head_vocab_pad != V)
 
         self.head_act_pad = torch.zeros((self.head_vocab_pad, D), dtype=self.act_dtype, device=dev)
-        self.head_act_pad[:V].copy_(self.head.detach().to(self.act_dtype))
+        if self.head_surface_rows is not None:
+            import lexical as LEX
+            self.head_act_pad[:V].copy_(LEX.compose_vocab(self.head.detach(), self.head_surface_rows).to(self.act_dtype))
+        else:
+            self.head_act_pad[:V].copy_(self.head.detach().to(self.act_dtype))
         self.head_act = self.head_act_pad[:V]
 
         self.head_sh = torch.zeros((self.head_per_rank, D), dtype=torch.float32, device=dev)
@@ -527,7 +532,13 @@ class ShardedSplitMuonH:
         self.cum_b2_raw = 1.0
         self._refresh_uvqk_leaves()
         self.head_act_pad.zero_()
-        self.head_act_pad[:self.head_vocab].copy_(self.head.detach().to(self.act_dtype))
+        if self.head_surface_rows is not None:
+            import lexical as LEX
+            self.head_act_pad[:self.head_vocab].copy_(
+                LEX.compose_vocab(self.head.detach(), self.head_surface_rows).to(self.act_dtype)
+            )
+        else:
+            self.head_act_pad[:self.head_vocab].copy_(self.head.detach().to(self.act_dtype))
         self.head_sh.zero_()
         if self.head_valid_rows > 0:
             self.head_sh[:self.head_valid_rows].copy_(self.head.detach()[self.head_r0:self.head_r1].float())
@@ -835,6 +846,11 @@ class ShardedSplitMuonH:
                     w = self.w_act_tot[key][pos]
                     self.muon_params[oi].copy_(w.t() if self.is_transposed[oi] else w)
             self.head.copy_(self.head_act[:self.head_vocab])
+        if self.head_surface_rows is not None:
+            import lexical as LEX
+            self.head_act_pad[:self.head_vocab].copy_(
+                LEX.compose_vocab(self.head_act_pad[:self.head_vocab], self.head_surface_rows)
+            )
         return stats
 
     @torch.no_grad()

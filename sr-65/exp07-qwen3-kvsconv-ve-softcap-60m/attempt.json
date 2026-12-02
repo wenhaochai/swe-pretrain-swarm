@@ -5,23 +5,28 @@
   "track": "60m",
   "status": "staged_waiting_job2",
   "budget_seconds": 3600,
-  "submission_sha256": "489fc245811e6e02eb5e88a21e1b5250ac5008e7c06a3c557534fa4029e94385",
+  "submission_sha256": "716adf84ecb41aab008d7b01de51a3314e318a9d1663331a6a40a7346dfb82fd",
   "builds_on": "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
-  "architecture": "Qwen3-KVsconv-VE-Softcap + NEFTune (20L x 1024D, I=3072, H=16, KV=4, hd=64, 3:1 SWA-2048:Full-32K, 5 VE, pure-static)",
+  "also_integrates": [
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+    "sr-54/source-decode@22b7fd9a",
+    "sr-19 #b8b3501 (holdout zero-leak + Tier R0/R1 priority)",
+    "sr-37 #3dde421 & sr-42 #b925eaf (OpenHandsNorm c8/c12/c11 + byte-0 multilingual c8)",
+    "sr-29 #b7d098f (zero-overhead 18-cat ExtraRoleGate)"
+  ],
+  "architecture": "Qwen3-KVsconv-VE-Softcap + DualSurface(in+head) + NEFTune(0.06) (20L x 1024D, I=3072, H=16, KV=4, hd=64, 3:1 SWA-2048:Full-32K, 5 VE, pure-static)",
   "params_total": 350353408,
   "params_non_embed": 241301504,
   "target_train_wall": 3460.0,
   "extra_stream": {
-    "subsets": [
-      "b4",
-      "a",
-      "b1",
-      "b3"
-    ],
+    "subsets": ["b3", "c8", "a", "c12", "c11", "b4"],
     "resolved_only": true,
+    "tier_r0_r1_priority": true,
+    "zero_leak_holdout_exclude": true,
+    "openhands_norm_subsets": ["c8", "c11", "c12"],
+    "extra_role_gate": true,
     "p_extra": 0.35,
-    "anneal_start": 0.5,
-    "anneal_end": 0.78,
-    "throughput_tok_s_per_rank": 2400000
+    "anneal_start": 0.50,
+    "anneal_end": 0.78
   }
 }

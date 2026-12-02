@@ -984,6 +984,7 @@ class MHGAU(nn.Module):
         self._ws_dirty = True
         self._compile_disabled = False
         self.emb_dropout = float(c.get("emb_dropout", 0.0))
+        self.neftune_eta = float(c.get("neftune_eta", 0.0))
         self.reset_parameters()
 
     def mark_weights_dirty(self):
@@ -1133,11 +1134,13 @@ class MHGAU(nn.Module):
 
     @torch.no_grad()
     def fold_surface_rows(self):
-        if getattr(self, "surface_rows", None) is None:
-            return
-        ids = torch.arange(self.embed.weight.shape[0], device=self.embed.weight.device)
-        self.embed.weight.copy_(self.embed_tokens(ids))
-        self.surface_rows = None
+        import lexical as LEX
+        if getattr(self, "surface_rows", None) is not None:
+            LEX.fold_surface_rows_(self.embed.weight, self.surface_rows)
+            self.surface_rows = None
+        if getattr(self, "head_surface_rows", None) is not None:
+            LEX.fold_surface_rows_(self.lm_head.weight, self.head_surface_rows)
+            self.head_surface_rows = None
 
     def hidden(
         self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
@@ -1153,6 +1156,10 @@ class MHGAU(nn.Module):
         )
         dt = torch.bfloat16 if use_bf16 else torch.float32
         raw = self.embed_tokens(ids_flat).to(dt)
+        if self.training and self.neftune_eta > 0.0:
+            rms = raw.float().pow(2).mean(dim=-1, keepdim=True).add(1e-6).sqrt()
+            noise = torch.empty(raw.shape, dtype=torch.float32, device=raw.device).uniform_(-1.0, 1.0)
+            raw = (raw.float() + noise * (self.neftune_eta * rms)).to(dt)
         if self.emb_dropout > 0.0 and self.training:
             raw = F.dropout(raw, p=self.emb_dropout, training=True)
         dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
@@ -2126,13 +2133,18 @@ class _M:
                 or (self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none")
             )
             use_softcap = bool(getattr(self.model, "logit_softcap", False))
-            if (not has_post) and (not use_softcap) and self._is_cuda and h.dtype == torch.bfloat16:
+            head_srows = getattr(self.model, "head_surface_rows", None)
+            if (not has_post) and (not use_softcap) and (head_srows is None) and self._is_cuda and h.dtype == torch.bfloat16:
                 W_bf = self._W_head_bf16 if self._W_head_bf16 is not None else self.model.lm_head.weight.to(torch.bfloat16)
                 return (h @ W_bf.t()).view(B, T, -1)
             if use_softcap and hasattr(self.model, "forward_logits"):
                 out = self.model.forward_logits(h, chunk=4096).view(B, T, -1)
             else:
-                W = self.model.lm_head.weight.to(h.dtype)
+                W_raw = self.model.lm_head.weight
+                if head_srows is not None:
+                    import lexical as LEX
+                    W_raw = LEX.compose_vocab(W_raw, head_srows)
+                W = W_raw.to(h.dtype)
                 out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
                 for i in range(0, B * T, 4096):
                     out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
