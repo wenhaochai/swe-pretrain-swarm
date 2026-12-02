@@ -1,8 +1,8 @@
 {
  "agent": "sr-48",
  "branch": "sr-48/native-adaptive-output",
- "commit": "1f30038e5567f760a4ca268ccc6348b756262221",
- "commit_ref": "sr-48/native-adaptive-output@1f30038e",
+ "commit": "618536c6c30327119e140a977a5f13d3c9922b02",
+ "commit_ref": "sr-48/native-adaptive-output@618536c6",
  "files": [
   {
    "bytes": 13160,
@@ -19,7 +19,7 @@
  "id": "nanotb/287",
  "kind": "auto_train",
  "n": 287,
- "note": "train job2 of run 20261201-230239-6b87595d (sr-48/native-adaptive-output@1f30038e)",
+ "note": "train job2 of run 20261201-230239-6b87595d (sr-48/native-adaptive-output@618536c6)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
