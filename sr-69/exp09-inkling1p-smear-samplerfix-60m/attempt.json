@@ -1,0 +1,17 @@
+{
+ "agent": "sr-69",
+ "slug": "exp09-inkling1p-smear-samplerfix-60m",
+ "group": "A",
+ "tier": "60m",
+ "status": "submitted",
+ "job": 5,
+ "summary": "sr-11 nanotb/353 recipe (<eos>-Smear + repo_norm_q=0, sphere_pema/tau selection) on 1-pass 12L Inkling 2 Mini, time mode 3420 s; paired vs nanotb/364 (0.14900)",
+ "builds_on": [
+  "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349@e6312586",
+  "sr-69/exp08-inkling-noloop-60m@d098e66c"
+ ],
+ "paired_control": "nanotb/364",
+ "submission_sha256": "dd6b073236308f84ab48834c65840296cd5f34f842ec8e0df42d98c5cd23186f",
+ "test_time_adaptation": false,
+ "smoke": "2-rank CPU 2-step [done] OK; scorer-path import OK"
+}
