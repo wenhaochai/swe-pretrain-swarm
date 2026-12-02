@@ -1,0 +1,14 @@
+{
+  "base": "762588c8",
+  "purpose": "Data-selection diagnostic on raw-final U0_ctrl_ink1p, not an architecture or production claim.",
+  "seeds": [101,202,303,404],
+  "rich_draws": [2,4,6],
+  "batch": 6,
+  "updates": 110,
+  "treatment": "First k draws from unchanged rich_idx (at least eight weight>1 shifted targets); remaining 6-k from unchanged all_idx, not a non-rich complement. Separate original NumPy choices in original order; rich without replacement unless pool too small; all without replacement, overlaps across the two draws allowed. Keep seed+12345 generator, no diagnostic RNG draws.",
+  "constants": "Unchanged Stage 7 U0 one-pass model, initialization, MuonH and schedule, batch order within strata, 128-token packing, EOS mask, 2.0 / 0.35 token weights, seed-specific seen-only BPE fit, split and data. Only /data/train/sessions.jsonl.gz. No dev, extra, external data, scheduler, or GPU. Two single-thread CPU workers, 12 seed-arm trajectories, no checkpoints.",
+  "gates": "Require exact archived supplemental coverage including hash for every run. Run all four k=4 controls before launching interventions; require per-seed archived Stage 7 U0 step0_loss, seen_bpb, unseen_bpb AND SWA panel raw-final equal-repo/pooled BPB within 1e-6 absolute; identical params and zero causal/stateless diffs. All arms must complete 110 updates and 660 draws. On failure stop, report partial, no treatment conclusions.",
+  "exposure": "Per seed/arm count distinct packed window indices across 660 draws, all_idx draws actually in rich_idx, total actual rich occurrences and pool sizes. Achieved unweighted arg target fraction = sampled shifted targets with train_w>1 and previous token not EOS / all sampled shifted targets with previous token not EOS. Count repeated draws each time.",
+  "primary": "Use frozen verify_stage7_balanced.dataset_and_panel: four windows per supplemental held-out repo. Mean raw-final tool_args BPB equally across repos per seed then equally across seeds. Report paired 2-minus-4, 6-minus-4 and 6-minus-2 by seed and their means; negative favors first.",
+  "secondary": "Same panels pooled by argument bytes within seed then equally across seeds; report paired contrasts. No tuning, ranking criterion or stopping on BPB. Four overlapping folds, fixed tiny budget and enriched proxy limit generalization. Publish aggregate counts and scores only, no models, tokenizers, window IDs or raw examples."
+}
