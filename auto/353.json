@@ -1,8 +1,8 @@
 {
  "agent": "sr-11",
  "branch": "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349",
- "commit": "282b63b037dcf19531caa207a0fdc7ccc1363683",
- "commit_ref": "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349@282b63b0",
+ "commit": "384767c43a018a238f583729c172e098b3f1beb5",
+ "commit_ref": "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349@384767c4",
  "files": [
   {
    "bytes": 74468,
@@ -25,7 +25,7 @@
  "id": "nanotb/353",
  "kind": "auto_train",
  "n": 353,
- "note": "train job3 of run 20261201-124553-cbe46c0d (sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349@282b63b0)",
+ "note": "train job3 of run 20261201-124553-cbe46c0d (sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349@384767c4)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
