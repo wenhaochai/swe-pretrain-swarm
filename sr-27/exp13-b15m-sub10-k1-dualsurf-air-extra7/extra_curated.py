@@ -96,8 +96,16 @@ def _resolve_primary_sessions_gz(data_dir: str) -> str:
 
 
 def _pick_extra_dir(prefer_dir: str, fallback_dir: str, min_free_gb: float = 10.0) -> str:
+    """Places large `extra/` mmaps on disk-backed storage (evictable page cache) to prevent Cause N6 `/dev/shm` cgroup RAM OOM."""
     need = int(min_free_gb * (1 << 30))
-    for base in (prefer_dir, "/dev/shm", tempfile.gettempdir(), fallback_dir):
+    allow_shm = min_free_gb <= 2.5
+    cands = []
+    if prefer_dir and (allow_shm or not str(prefer_dir).startswith("/dev/shm")):
+        cands.append(prefer_dir)
+    if allow_shm:
+        cands.append("/dev/shm")
+    cands.extend([tempfile.gettempdir(), fallback_dir])
+    for base in cands:
         if not base:
             continue
         try:
@@ -700,7 +708,9 @@ class AsyncExtraCuratedBuilder:
             n_workers = 2
             enc_t = 1
             min_free_gb = 2.0
-            r2_stride_sorted = 1
+            r2_stride_t0 = 1
+            r2_stride_t1 = 1
+            r2_stride_c8 = 1
         else:
             wall_ref = float(target_train_wall) if float(target_train_wall) > 60.0 else 900.0
             if int(mode) >= 2 and wall_ref <= 1200.0:
@@ -713,31 +723,35 @@ class AsyncExtraCuratedBuilder:
             n_workers = min(max_pool_w, max(1, n_cpu // 4))
             enc_t = max(1, min(3, n_cpu // 20))
             min_free_gb = max(8.0, (max_toks_eff * 3.2) / float(1 << 30) + 4.0)
-            r2_stride_sorted = 3 if wall_ref <= 1200.0 else 2
+            r2_stride_t0 = 3 if wall_ref <= 1200.0 else 2
+            r2_stride_t1 = 6 if wall_ref <= 1200.0 else 5
+            r2_stride_c8 = 3 if wall_ref <= 1200.0 else 2
 
         self.timeout_s = budget_s + 30.0
-        self.extra_dir = _pick_extra_dir(os.path.dirname(prefer_tmp_dir) if prefer_tmp_dir else "/dev/shm", fallback_dir, min_free_gb)
+        self.extra_dir = _pick_extra_dir(
+            os.path.dirname(prefer_tmp_dir) if prefer_tmp_dir else tempfile.gettempdir(), fallback_dir, min_free_gb
+        )
         self.done_json = os.path.join(self.extra_dir, "done.json")
         cfg_path = os.path.join(self.extra_dir, "builder_cfg.json")
 
         # True Tier-0 (`b4`/`b1` mirror twins + `b3` byte-0 shuffled multilingual) + Tier-1 (`a` R0 + `OpenHandsNorm(c8, c12, c11)`)
         if int(mode) >= 2:
             pool_defs = [
-                ("b4",  0, False, 0.22, r2_stride_sorted),
+                ("b4",  0, False, 0.22, r2_stride_t0),
                 ("b3",  0, False, 0.18, 1),
-                ("b1",  0, False, 0.18, r2_stride_sorted),
-                ("a",   1, True,  0.15, r2_stride_sorted),
-                ("c8",  1, True,  0.09, 1),
-                ("c12", 1, True,  0.09, r2_stride_sorted),
-                ("c11", 1, True,  0.09, r2_stride_sorted),
+                ("b1",  0, False, 0.18, r2_stride_t0),
+                ("a",   1, True,  0.15, r2_stride_t1),
+                ("c8",  1, True,  0.09, r2_stride_c8),
+                ("c12", 1, True,  0.09, r2_stride_t1),
+                ("c11", 1, True,  0.09, r2_stride_t1),
             ]
         else:
             pool_defs = [
-                ("b4", 0, False, 0.30, r2_stride_sorted),
+                ("b4", 0, False, 0.30, r2_stride_t0),
                 ("b3", 0, False, 0.24, 1),
-                ("a",  1, True,  0.20, r2_stride_sorted),
-                ("c8", 1, True,  0.12, 1),
-                ("c12", 1, True, 0.14, r2_stride_sorted),
+                ("a",  1, True,  0.20, r2_stride_t1),
+                ("c8", 1, True,  0.12, r2_stride_c8),
+                ("c12", 1, True,  0.14, r2_stride_t1),
             ]
         specs = []
         for sub_n, tier_i, is_cn, frac_tok, r2_st in pool_defs:

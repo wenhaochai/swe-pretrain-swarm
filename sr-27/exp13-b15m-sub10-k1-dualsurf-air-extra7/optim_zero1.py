@@ -45,15 +45,15 @@ def polar_express_fp32(G, eps: float = 1e-6):
     return X.mT if tr else X
 
 
-def norm_preserving(P, U, lr, r_mult):
+def norm_preserving(P, U, lr):
     pn = torch.linalg.matrix_norm(P, keepdim=True)
     un = torch.linalg.matrix_norm(U, keepdim=True).clamp(min=1e-10)
     newp = P - lr * U * pn / un
-    return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * (pn * r_mult)
+    return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * pn
 
 
-def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, r_mult, act_dtype: torch.dtype):
-    """True-Axis NorMuonH shard step for d_out >= d_in (`v_dim = -1`) with horizon-invariant `v_alpha`."""
+def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
+    """True-Axis NorMuonH shard step for d_out >= d_in (`v_dim = -1`) with horizon-invariant `v_alpha` (unit-sphere trunk)."""
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -62,13 +62,13 @@ def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
     v_buf_sh.lerp_(v_mean, v_alpha)
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
-    newP = norm_preserving(P_sh, O_eq, lr, r_mult)
+    newP = norm_preserving(P_sh, O_eq, lr)
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
 
-def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, r_mult, act_dtype: torch.dtype):
-    """True-Axis NorMuonH shard step for d_out < d_in (`v_dim = -2`) with horizon-invariant `v_alpha`."""
+def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
+    """True-Axis NorMuonH shard step for d_out < d_in (`v_dim = -2`) with horizon-invariant `v_alpha` (unit-sphere trunk)."""
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -77,7 +77,7 @@ def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
     v_buf_sh.lerp_(v_mean, v_alpha)
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
-    newP = norm_preserving(P_sh, O_eq, lr, r_mult)
+    newP = norm_preserving(P_sh, O_eq, lr)
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
@@ -104,8 +104,8 @@ def _adamh_sharded_part1(
     return u_sh, scalars
 
 
-def _adamh_sharded_part2(W_sh, u_sh, scalars_tot, lr, act_dtype: torch.dtype):
-    """Fused sharded AdamH part 2: exact global Frobenius sphere retraction + BF16 shard cast."""
+def _adamh_sharded_part2(W_sh, u_sh, scalars_tot, lr, r_mult, act_dtype: torch.dtype):
+    """Fused sharded AdamH part 2: exact global Frobenius sphere retraction + Head-Only FBall `r_mult` + BF16 shard cast."""
     u_sq = scalars_tot[0]
     wu_dot = scalars_tot[1]
     w_sq = scalars_tot[2]
@@ -113,7 +113,7 @@ def _adamh_sharded_part2(W_sh, u_sh, scalars_tot, lr, act_dtype: torch.dtype):
     un = u_sq.clamp(min=1e-20).sqrt()
     alpha = lr.double() * pn / un
     new_sq = (w_sq - 2.0 * alpha * wu_dot + alpha * alpha * u_sq).clamp(min=1e-24)
-    scale = (pn / new_sq.sqrt()).float()
+    scale = (pn / new_sq.sqrt()).float() * r_mult
     alpha_f = alpha.float()
     newW = (W_sh - alpha_f * u_sh) * scale
     W_sh.copy_(newW)
@@ -510,7 +510,7 @@ class ShardedSplitMuonH:
             g_tmp = torch.zeros_like(self.g_sh_buf[key])
             b_tmp = torch.zeros_like(self.buf_sh[key])
             v_tmp = torch.zeros_like(self.v_bufs[key])
-            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, one, mom, zero, va, one, one, self.act_dtype)
+            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, one, mom, zero, va, one, self.act_dtype)
         h_tmp = self.head_sh.clone()
         gh_tmp = torch.zeros_like(self.g_head_sh)
         hm_tmp = torch.zeros_like(self.h_mu_sh)
@@ -519,7 +519,7 @@ class ShardedSplitMuonH:
             h_tmp, gh_tmp, hm_tmp, hn_tmp, one, self.b1, omb2, one, one, self.eps,
             self.head_row_eq, self.head_r0_priv, self.head_eq_dim, self.head_valid_mask,
         )
-        _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
+        _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, one, self.act_dtype)
 
     @torch.no_grad()
     def reset_from_model(self):
@@ -856,12 +856,12 @@ class ShardedSplitMuonH:
         stats["gnorm_muon"] = gnorm_muon
         clip_muon = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
 
-        # 6. Finish `lm_head` AdamH Part 2 + launch async BF16 `all_gather_into_tensor` into `head_act_pad`
+        # 6. Finish `lm_head` AdamH Part 2 (with Head-Only FBall `r_mult_t`) + launch async BF16 `all_gather_into_tensor` into `head_act_pad`
         ag_works = []
         ag_srcs = []
         if head_sc_work is not None:
             head_sc_work.wait()
-        head_bf16_sh = _adamh_sh2_c(self.head_sh, u_head_sh, head_scalars, lr_t, self.act_dtype).contiguous()
+        head_bf16_sh = _adamh_sh2_c(self.head_sh, u_head_sh, head_scalars, lr_t, r_mult_t, self.act_dtype).contiguous()
         if use_dist:
             ag_srcs.append(head_bf16_sh)
             ag_works.append(dist.all_gather_into_tensor(self.head_act_pad, head_bf16_sh, async_op=True))
@@ -874,7 +874,7 @@ class ShardedSplitMuonH:
             fn = _muon_shard_c_col if d_out < d_in else _muon_shard_c_row
             newP_bf16_sh = fn(
                 self.P_sh[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
-                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, r_mult_t, self.act_dtype,
+                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, self.act_dtype,
             ).contiguous()
             if use_dist:
                 ag_srcs.append(newP_bf16_sh)

@@ -90,16 +90,16 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    ap.add_argument("--lr_mult", type=float, default=0.95)
+    ap.add_argument("--lr_mult", type=float, default=1.0)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,-1")
+    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    ap.add_argument("--layers", type=int, default=16)
+    ap.add_argument("--layers", type=int, default=12)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=3072)
+    ap.add_argument("--mlp_dim", type=int, default=2048)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -124,11 +124,11 @@ def parse():
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage1_end", type=float, default=0.14)
-    ap.add_argument("--stage2_end", type=float, default=0.68)
+    ap.add_argument("--stage2_end", type=float, default=0.62)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.52)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
-    ap.add_argument("--air_decay", type=int, default=1)
+    ap.add_argument("--air_decay", type=int, default=0)
     ap.add_argument("--air_k_over_alpha", type=float, default=8.0)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -185,14 +185,14 @@ def parse():
     ap.add_argument("--dyn_chunk", type=int, default=128)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--ema_enable", type=int, default=1)
-    ap.add_argument("--ema_start", type=float, default=0.78)
+    ap.add_argument("--ema_start", type=float, default=0.8)
     ap.add_argument("--ema_decay", type=float, default=0.985)
     ap.add_argument("--ema_swa", type=int, default=1)
     ap.add_argument("--ema_sphere", type=int, default=1)
     ap.add_argument("--ema_force_save", type=int, default=0)
     ap.add_argument("--pema_enable", type=int, default=1)
-    ap.add_argument("--pema_start", type=float, default=0.15)
-    ap.add_argument("--pema_gamma", type=float, default=6.94)
+    ap.add_argument("--pema_start", type=float, default=0.3)
+    ap.add_argument("--pema_gamma", type=float, default=2.5)
     ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
@@ -217,7 +217,7 @@ def parse():
     ap.add_argument("--wd_emb_anneal", type=int, default=2)
     ap.add_argument("--cal_head_temp", type=int, default=1)
     ap.add_argument("--completep_alpha", type=float, default=0.5)
-    ap.add_argument("--completep_ref_layers", type=float, default=16.0)
+    ap.add_argument("--completep_ref_layers", type=float, default=12.0)
     ap.add_argument("--ptr_enable", type=int, default=0)
     ap.add_argument("--ptr_fit_docs", type=int, default=96)
     ap.add_argument("--ptr_val_docs", type=int, default=28)
@@ -227,13 +227,17 @@ def parse():
     ap.add_argument("--ensemble_preset", type=str, default="b6h_k2_1344m")
     ap.add_argument("--extra_curated", type=int, default=2)
     ap.add_argument("--extra_max_toks", type=int, default=600000000)
-    ap.add_argument("--extra_s2_f_base", type=float, default=0.22)
+    ap.add_argument("--extra_mid_end", type=float, default=0.86)
+    ap.add_argument("--extra_s2_f_base", type=float, default=0.25)
     ap.add_argument("--extra_s2_f_t0", type=float, default=0.48)
-    ap.add_argument("--extra_s2_f_t1", type=float, default=0.3)
+    ap.add_argument("--extra_s2_f_t1", type=float, default=0.27)
+    ap.add_argument("--extra_s25_f_base", type=float, default=0.62)
+    ap.add_argument("--extra_s25_f_t0", type=float, default=0.3)
+    ap.add_argument("--extra_s25_f_t1", type=float, default=0.08)
     ap.add_argument("--extra_s3_f_base", type=float, default=1.0)
     ap.add_argument("--extra_s3_f_t0", type=float, default=0.0)
     ap.add_argument("--extra_s3_f_t1", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=806.0)
+    ap.add_argument("--target_train_wall", type=float, default=824.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1560,8 +1564,10 @@ def fit_copy_tokenizer(
 
 
 def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
+    """Uses `/dev/shm` only for compact `sub10`/smoke retokenizations (`<= 512 MiB`) to prevent Cause N6 `/dev/shm` cgroup RAM OOM."""
     need = int(est_bytes * 2.6) + (4 << 30)  # room for merged.u16 + merged_cats.u8 + temporary shards
-    for base in ("/dev/shm", tempfile.gettempdir(), fallback_parent):
+    cands = ("/dev/shm", tempfile.gettempdir(), fallback_parent) if est_bytes <= (512 << 20) else (tempfile.gettempdir(), fallback_parent)
+    for base in cands:
         try:
             if os.path.isdir(base) and os.access(base, os.W_OK):
                 if shutil.disk_usage(base).free > need:
@@ -3511,8 +3517,11 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     global _FUSED_SETUP_CTX
     train_dir = os.path.join(args.data, "train")
     tok_src_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"), args.data)
-    src_toks, src_offs = load_source_tokens(train_dir)
-    src_dec = SourceDecoder(tok_src_path)
+    if rank == 0 or args.dyn_eval:
+        src_toks, src_offs = load_source_tokens(train_dir)
+        src_dec = SourceDecoder(tok_src_path)
+    else:
+        src_toks, src_offs, src_dec = None, None, None
     ready_flag = os.path.join(args.out, "_setup_ready.json")
 
     if rank == 0:
@@ -3882,13 +3891,16 @@ def _run_main():
         resampler_box = [GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)]
         repo_ids_box = [repo_ids]
 
-        def _apply_extra_stage_plan(stg_idx: int, tag_prefix: str = "") -> bool:
+        def _apply_extra_stage_plan(stg_idx: int, n_stages: int = 3, tag_prefix: str = "") -> bool:
             nonlocal p_inc, repo_ids
             if not extra_mounted or extra_tiers_arr is None:
                 return False
-            if stg_idx >= 2:
+            if stg_idx >= n_stages - 1 and stg_idx >= 2:
                 fb_t, f0_t, f1_t = float(args.extra_s3_f_base), float(args.extra_s3_f_t0), float(args.extra_s3_f_t1)
                 phase_lbl = "s3_cooldown_exact_gen"
+            elif stg_idx == 2 and n_stages >= 4:
+                fb_t, f0_t, f1_t = float(args.extra_s25_f_base), float(args.extra_s25_f_t0), float(args.extra_s25_f_t1)
+                phase_lbl = "s25_bridge_mix"
             else:
                 fb_t, f0_t, f1_t = float(args.extra_s2_f_base), float(args.extra_s2_f_t0), float(args.extra_s2_f_t1)
                 phase_lbl = f"s{stg_idx+1}_curated_mix"
@@ -3903,6 +3915,8 @@ def _run_main():
                     st_mix["phase"] = phase_lbl
                     mix_pkg = ("ok", p_mix, r_mix, st_mix)
                 except Exception as _mx_exc:
+                    import traceback
+                    traceback.print_exc(file=sys.stderr)
                     mix_pkg = ("err", None, None, {"phase": phase_lbl, "err": f"{type(_mx_exc).__name__}:{_mx_exc}"})
             else:
                 mix_pkg = None
@@ -3929,6 +3943,10 @@ def _run_main():
                 slo, shi = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
                 s_txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
                 holdout_texts.append(s_txt)
+        else:
+            src_toks = src_offs = src_dec = repo_fb_list = None
+            import gc
+            gc.collect()
 
         # 5. Sequential Pure-Static Member Loop (`K=2` Flagship `b6h_k2_1344m` or Single-Member)
         T_final = int(args.seq_len)
@@ -4015,11 +4033,19 @@ def _run_main():
                     B2 = B_final
                     T3 = T_final
                     B3 = B_final
-                stages = [
-                    (T1, B1, float(m_args.stage1_end)),
-                    (T2, B2, float(m_args.stage2_end)),
-                    (T3, B3, 2.0),
-                ]
+                if float(m_args.extra_mid_end) > float(m_args.stage2_end) + 0.02 and (m_args.max_steps == 0 or m_args.max_steps >= 8):
+                    stages = [
+                        (T1, B1, float(m_args.stage1_end)),
+                        (T2, B2, float(m_args.stage2_end)),
+                        (T3, B3, float(m_args.extra_mid_end)),
+                        (T3, B3, 2.0),
+                    ]
+                else:
+                    stages = [
+                        (T1, B1, float(m_args.stage1_end)),
+                        (T2, B2, float(m_args.stage2_end)),
+                        (T3, B3, 2.0),
+                    ]
             else:
                 stages = [(T_final, B_final, 2.0)]
 
@@ -4052,7 +4078,7 @@ def _run_main():
                 )
 
             if extra_mounted:
-                _apply_extra_stage_plan(0, tag_prefix=m_tag)
+                _apply_extra_stage_plan(0, n_stages=len(stages), tag_prefix=m_tag)
             epoch_cache = {}
             for (T_s, _, _) in stages:
                 if (T_s, m_start_ep) not in epoch_cache:
@@ -4533,12 +4559,16 @@ def _run_main():
                     opt.sync_fp32_to_model()
                 return loss_main, st
 
-            # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes
-            init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+            # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes (CPU `init_sd` avoids Cause N1 OOM)
+            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+            seen_warm_shapes = set()
             for s_i, (T_s, B_s, _) in enumerate(stages):
                 if device.type != "cuda" and s_i > 0:
                     break
+                if (T_s, B_s) in seen_warm_shapes:
+                    continue
+                seen_warm_shapes.add((T_s, B_s))
                 n_warm = 2 if (s_i == 0 and m_args.compile and device.type == "cuda") else 1
                 warm_tf = 0.05 if s_i < 2 else 0.80
                 warm_loader = StageLoader(
@@ -5046,6 +5076,8 @@ def _run_main():
                                     else:
                                         hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2, None)
                                 except Exception as _hs_exc:
+                                    import traceback
+                                    traceback.print_exc(file=sys.stderr)
                                     hs_pkg = ("failed", None, None, None, None, None, None, 0.0, f"hotswap_exc:{type(_hs_exc).__name__}", None)
                             else:
                                 hs_pkg = None
@@ -5113,6 +5145,8 @@ def _run_main():
                                         else:
                                             ext_pkg = ("failed", f"{ext_err or 'empty_extra'}@{ext_s:.1f}s")
                                 except Exception as _ex_exc:
+                                    import traceback
+                                    traceback.print_exc(file=sys.stderr)
                                     ext_pkg = ("failed", f"mount_exc:{type(_ex_exc).__name__}:{_ex_exc}")
                             else:
                                 ext_pkg = None
@@ -5151,7 +5185,7 @@ def _run_main():
                                     print(f"{m_tag}[extra_mount] fallback_primary reason={ext_pkg[1]}", flush=True)
 
                         if extra_mounted:
-                            if _apply_extra_stage_plan(next_stage_idx, tag_prefix=m_tag):
+                            if _apply_extra_stage_plan(next_stage_idx, n_stages=len(stages), tag_prefix=m_tag):
                                 _plan_changed = True
                                 epoch_cache.clear()
 
