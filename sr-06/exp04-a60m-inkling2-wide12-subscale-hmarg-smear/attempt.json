@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "260f8fc749ad2172a817ff3ca82b615140f45baa1ea1f6788587ee06cd581945",
+  "status": "staged ([A][60m] <=3600s pure-static unlooped Wide-12L x D=1536 Inkling 2 Mini + SublayerScale(2.0, 0.5) + ArgsOnly-LSE0(8.0) HeadMarginal + Smear + Post-Extra Re-Origined Power-EMA; ready to submit immediately after Job 2 completes)",
+  "group": "A",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-06/exp03-a60m-inkling2-wide12-unloop@fccbd0a3",
+  "notes": "Builds-on: sr-06/exp03-a60m-inkling2-wide12-unloop@fccbd0a3 (#5638f29), sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@23a550fd (#d347a2a/#33e57c7), sr-48/inkling2-block-full32k@9ea95a71 (built on sr-72/d-inkling-attn #2270370), sr-54/d-inkling-static-sconv@2d4ebbd3 (#1ad04e8), sr-71/d-inkling-sconv@b18446e6 (#d261dab), sr-71/d-inkling-attnres@e3821f79 (#ee427b6). Claim & Ablation: #ae6499e. Literature: Touvron et al. 2021 (CaiT LayerScale), Menon et al. 2021 (Logit Adjustment ICLR), Karras et al. 2024 (EDM2 Post-Hoc Power-EMA). Adds 4 orthogonal zero-GEMM-cost components on top of unlooped Wide-12L x D=1536 Inkling 2 Mini (458,009,602 total params / 357,313,538 non-embed trunk): (1) SublayerScale(attn=2.0, mlp=0.5) fused inside _ATTN_POST/_MLP_POST (+36,864 1D params, wd=0); (2) Non-Decayed ArgsOnly-LSE0(mpt=8.0) HeadMarginal log-prior folded bit-exactly into lm_head.bias at save time (3.7x finer BF16 addmm precision than mean0); (3) Post-Extra Re-Origined Power-EMA (extra_anneal_end=0.76 < pema_start=0.78, eliminating 32.69% snap-0 Dirac spike); (4) <eos>-isolated Smear (+1,538 1D params). Pre-registered 12-arm ablation across 48 disjoint unseen repos (P1+P2 x seeds 101, 202, #ae6499e): every added factor won 4/4 panel-seeds, lowering unseen-repo bpb_tool_args from 2.160841 (B0_exp03_ctrl) -> 2.124659 (B1, -0.036182) -> 2.023006 (C1 super-additive, -0.137835) -> 2.021141 (D2_c1_smear, -0.139700 across 48/48 repos, 100%). Pure-static causal stateless evaluation, dev_access=0."
+}
