@@ -1,0 +1,15 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "target_total_seconds": 3510.0,
+  "reached": false,
+  "status": "staged",
+  "literature_issue": "d71f0f5",
+  "closest": "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+  "new": "[B][60m] 100% pure-static 457M (24L x 1024D x 2560M) + Zero-Hardcoding 13-Subset Universal Schema Transduction (UST unlocking c1, c2, c6, c7 via structural tool-role bijection + <tool_response> cat -n gutter synthesis + zero-hardcoding c4/c5 normal & head/tail JSON unwrapping; post-UST KL 0.229 on c2 and 0.235 on c1 < native b4 0.236) + Re-Origined Post-Extra EDM2 Power-EMA (extra_anneal=[0.55,0.76], u_pema cutting t0^2.94 Dirac boundary spike from 48.2% to 0.008% on pure /data/train) + Carrier-RoPE k_ro_bias (credit sr-02@30a0a6fd nanotb/332) + SystemBodyMacro + DualSurface + trunk-agnostic 128K InklingExtraLoader (<< 24 bigram keys).",
+  "notes": "[B][60m] Official sr-22 judged baselines: nanotb/204 (sr-22/exp04-b15m-rdrop-deadcut-rowgeoswa-16l@85c73510) = 0.160050 Dev AgenticBPB in 816.7s; nanotb/244 (sr-22/exp07-b15m-sub10-b22-24l@7e36c0aa) = 0.276758 in 815.8s. Builds on nanotb/341 (sr-53@570f91b9, 0.120839 in 3536.5s), nanotb/336 (sr-26@d5f15f4b, 0.121200), nanotb/332 (sr-02@30a0a6fd, 0.150015 Carrier-RoPE #26b8f4e/#e2f0632), nanotb/348 (sr-63@415af162, 0.105190), and Group B diagnostics (#277e9a4, #6ea7094, #b925eaf, #6366054). 0 copy/pointer/TTT artifacts, README.md \u00a71.2 strict.",
+  "job": null
+}
