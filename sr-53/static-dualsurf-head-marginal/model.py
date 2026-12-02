@@ -948,6 +948,7 @@ class MHGAU(nn.Module):
         self.layers = nn.ModuleList([MHGAULayer(c, i) for i in range(c["layers"])])
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
+        self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32))
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
         self.register_buffer("surface_rows", None, persistent=False)
@@ -1021,6 +1022,7 @@ class MHGAU(nn.Module):
         z = tn(self.embed.weight.shape)
         self.embed.weight.copy_(z / D)
         self.lm_head.weight.copy_(z / math.sqrt(D))
+        self.head_bias.zero_()
         self.emb_norm.fill_(1.0)
         self.norm.fill_(1.0)
 
@@ -1374,15 +1376,31 @@ class _M:
         else:
             self.eot_id = -1
         self._w_t_cache = None
+        self._w_t_key = None
+        self._b_cache = None
+        self._b_key = None
         self._mm_fp32_out = None
 
     def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
         W = self.model.lm_head.weight
-        if self._w_t_cache is None or self._w_t_cache.dtype != dtype or self._w_t_cache.device != W.device:
-            if self.model.head_surface_rows is not None and self.model.head_surface_rows.numel() > 0:
-                W = LEX.compose_vocab(W, self.model.head_surface_rows)
+        sr = self.model.head_surface_rows
+        key = (W.data_ptr(), W._version, sr.data_ptr() if (sr is not None and sr.numel() > 0) else 0, dtype, W.device)
+        if self._w_t_cache is None or self._w_t_key != key:
+            if sr is not None and sr.numel() > 0:
+                W = LEX.compose_vocab(W, sr)
             self._w_t_cache = W.detach().to(dtype).t().contiguous()
+            self._w_t_key = key
         return self._w_t_cache
+
+    def _get_head_bias(self):
+        b = getattr(self.model, "head_bias", None)
+        if b is None or b.numel() == 0:
+            return None
+        key = (b.data_ptr(), b._version, b.device)
+        if self._b_key != key:
+            self._b_cache = b.detach().to(dtype=torch.float32).view(1, -1).contiguous() if bool(b.any().item()) else None
+            self._b_key = key
+        return self._b_cache
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1417,6 +1435,7 @@ class _M:
             log_pos=log_pos, sink_local=sink_local,
         )
         W_t = self._get_head_t(h.dtype)
+        b_bias = self._get_head_bias()
         out = torch.empty((B * T, W_t.shape[1]), dtype=torch.float32, device=self.device)
         if self._mm_fp32_out is None:
             if h.is_cuda and h.dtype == torch.bfloat16:
@@ -1433,6 +1452,8 @@ class _M:
                 torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
             else:
                 out[i:j] = (h[i:j] @ W_t).float()
+            if b_bias is not None:
+                out[i:j].add_(b_bias)
         return out.view(B, T, -1)
 
 
@@ -1491,6 +1512,7 @@ class _EnsembleM:
                 log_pos=log_pos, sink_local=sink_local,
             )
             W_t = m._get_head_t(h.dtype)
+            b_bias = m._get_head_bias()
             if m._mm_fp32_out is None:
                 if h.is_cuda and h.dtype == torch.bfloat16:
                     try:
@@ -1510,6 +1532,8 @@ class _EnsembleM:
                     torch.mm(h[i:j], W_t, out=b_view, out_dtype=torch.float32)
                 else:
                     b_view.copy_((h[i:j] @ W_t).float())
+                if b_bias is not None:
+                    b_view.add_(b_bias)
                 if inv_t != 1.0:
                     b_view.mul_(inv_t)
                 lp = F.log_softmax(b_view, dim=-1)
@@ -1526,6 +1550,8 @@ def _load_mhgau_state(model_cfg: dict, weights_path: str, dev: torch.device) -> 
     with torch.device("meta"):
         m = MHGAU(model_cfg, init_weights=False)
     sd = torch.load(weights_path, map_location=dev)
+    if "head_bias" not in sd:
+        sd["head_bias"] = torch.zeros(int(model_cfg["vocab"]), dtype=torch.float32, device=dev)
     for k, v in list(sd.items()):
         if torch.is_tensor(v) and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
             sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()

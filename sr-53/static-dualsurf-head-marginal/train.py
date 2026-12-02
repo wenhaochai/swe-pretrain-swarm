@@ -178,6 +178,16 @@ def parse():
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--z_loss", type=float, default=2e-4)
+    ap.add_argument(
+        "--head_marginal",
+        type=str,
+        default="args_only",
+        choices=("none", "loss_weighted", "args_only", "flat"),
+    )
+    ap.add_argument("--head_marginal_mass", type=float, default=8.0)
+    ap.add_argument("--head_marginal_center", type=str, default="lse0", choices=("lse0", "mean0"))
+    ap.add_argument("--k1_temp_cal", type=int, default=0)
+    ap.add_argument("--k1_temp_cal_eps", type=float, default=1e-4)
     ap.add_argument("--use_extra", type=int, default=1)
     ap.add_argument("--extra_mode", type=str, default="ab_anneal")
     ap.add_argument("--extra_s1", type=str, default="0.40,0.22,0.38")
@@ -2262,6 +2272,12 @@ def eval_docs_tool_args_bpb(
         use_fp32_mm = (device.type == "cuda")
         W_bf16_t = W.to(torch.bfloat16).t() if use_fp32_mm else None
         W_fp32_t = None if use_fp32_mm else W.float().t()
+        b_buf = getattr(model, "head_bias", None)
+        b_fp32 = (
+            b_buf.float().view(1, -1)
+            if (b_buf is not None and b_buf.numel() > 0 and bool(b_buf.any().item()))
+            else None
+        )
 
         my_docs = docs_list[rank::world]
         tot_nll = 0.0
@@ -2302,6 +2318,8 @@ def eval_docs_tool_args_bpb(
                             logits = torch.mm(hq.to(torch.bfloat16), W_bf16_t, out_dtype=torch.float32)
                         else:
                             logits = hq.float() @ W_fp32_t
+                        if b_fp32 is not None:
+                            logits = logits + b_fp32
                         lse = torch.logsumexp(logits, dim=-1)
                         nll = lse - logits.gather(1, tc[:, None])[:, 0]
                         tot_nll += float(nll.sum().item())
@@ -2358,6 +2376,12 @@ def collect_member_val_logprobs(
         use_fp32_mm = (device.type == "cuda")
         W_bf16_t = W.to(torch.bfloat16).t() if use_fp32_mm else None
         W_fp32_t = None if use_fp32_mm else W.float().t()
+        b_buf = getattr(model, "head_bias", None)
+        b_fp32 = (
+            b_buf.float().view(1, -1)
+            if (b_buf is not None and b_buf.numel() > 0 and bool(b_buf.any().item()))
+            else None
+        )
 
         my_docs = docs_list[rank::world]
         lp_chunks = []
@@ -2396,6 +2420,8 @@ def collect_member_val_logprobs(
                             logits = torch.mm(hq.to(torch.bfloat16), W_bf16_t, out_dtype=torch.float32)
                         else:
                             logits = hq.float() @ W_fp32_t
+                        if b_fp32 is not None:
+                            logits = logits + b_fp32
                         z_t = logits.gather(1, tc[:, None])[:, 0]
                         cols = []
                         for inv_t in inv_temps:
@@ -2514,6 +2540,137 @@ def fit_ensemble_weights_and_temps(
         "weights": default_w,
         "inv_temps": temps_out,
     }
+
+
+def compute_stage_avg_cat_weights(args, w_reply: float, w_tc_shell: float, anneal_min: float) -> np.ndarray:
+    """Exact time-average over `t_frac in [0, 1]` of the 10-category training loss weights."""
+    a_start = min(1.0, max(0.0, float(args.anneal_start)))
+    anneal_min_dead = 1.0 if anneal_min >= 0.999 else 0.25
+    anneal_min_src = 1.0 if anneal_min >= 0.999 else 0.50
+    mean_dead = a_start + (1.0 - a_start) * 0.5 * (1.0 + anneal_min_dead)
+    mean_ctx = a_start + (1.0 - a_start) * 0.5 * (1.0 + float(anneal_min))
+    mean_src = a_start + (1.0 - a_start) * 0.5 * (1.0 + anneal_min_src)
+    s2 = min(1.0, max(0.0, float(args.stage2_end)))
+    if s2 >= 1.0:
+        mean_p_cal = 0.0
+    else:
+        span = min(0.20, 1.0 - s2)
+        p_end = span / 0.20
+        mean_p_cal = 0.5 * p_end * span + max(0.0, 1.0 - s2 - 0.20)
+    w6 = (1.0 - mean_p_cal) * float(args.w_args_synth) + mean_p_cal * float(args.w_args)
+    w7 = (1.0 - mean_p_cal) * float(args.w_args_copy) + mean_p_cal * float(args.w_args)
+    orphan_w = float(args.orphan_scale) if args.orphan_damp else 1.0
+    return np.array(
+        [
+            float(args.w_tool) * mean_dead,
+            float(args.w_sys) * mean_ctx,
+            float(args.w_user) * mean_ctx,
+            float(args.w_think) * mean_dead,
+            float(w_reply) * mean_ctx,
+            float(w_tc_shell) * mean_ctx,
+            w6,
+            w7 * 1.0,
+            float(args.w_copy_src) * mean_src,
+            w7 * orphan_w,
+        ],
+        dtype=np.float64,
+    )
+
+
+def compute_head_marginal_bias(
+    toks: np.ndarray,
+    cats: np.ndarray,
+    offs: np.ndarray,
+    train_excl_set: set,
+    vocab_size: int,
+    eos_id: int,
+    mode: str,
+    mass_per_tok: float,
+    center_mode: str,
+    cat_weights_10: np.ndarray,
+) -> tuple[np.ndarray, dict]:
+    """Scale-invariant non-holdout `/data/train` log-marginal bias (`Rule 2`: zero `/data/dev`, zero holdout leakage)."""
+    t0 = time.perf_counter()
+    V = int(vocab_size)
+    if mode == "none" or len(offs) == 0 or V <= 0:
+        return np.zeros(V, dtype=np.float32), {"mode": "none", "elapsed_s": 0.0}
+
+    if mode == "args_only":
+        cw = np.zeros(256, dtype=np.float32)
+        cw[6] = 1.0
+        cw[7] = 1.0
+        cw[9] = float(cat_weights_10[9] / max(1e-8, cat_weights_10[7])) if cat_weights_10[7] > 0 else 0.7
+    elif mode == "flat":
+        cw = np.ones(256, dtype=np.float32)
+    else:
+        cw = np.zeros(256, dtype=np.float32)
+        cw[: len(cat_weights_10)] = cat_weights_10.astype(np.float32)
+
+    cnt = np.zeros(V, dtype=np.float64)
+    n_docs = len(offs)
+    excl_sorted = sorted(int(d) for d in train_excl_set if 0 <= int(d) < n_docs)
+    intervals = []
+    cur = 0
+    for d_ex in excl_sorted:
+        if d_ex > cur:
+            intervals.append((cur, d_ex))
+        cur = d_ex + 1
+    if cur < n_docs:
+        intervals.append((cur, n_docs))
+
+    n_used_docs = 0
+    chunk_toks = 8_000_000
+    for da, db in intervals:
+        d_lo = da
+        while d_lo < db:
+            p0 = int(offs[d_lo, 0])
+            # Advance d_hi up to ~chunk_toks
+            d_hi = d_lo + 1
+            while d_hi < db and (int(offs[d_hi - 1, 1]) - p0) < chunk_toks:
+                d_hi += 1
+            p1 = int(offs[d_hi - 1, 1])
+            if p1 > p0:
+                t_sl = np.asarray(toks[p0:p1], dtype=np.int64)
+                c_sl = np.asarray(cats[p0:p1], dtype=np.uint8)
+                w_sl = cw[c_sl].copy()
+                starts = np.asarray(offs[d_lo:d_hi, 0], dtype=np.int64) - p0
+                w_sl[starts] = 0.0
+                w_sl[t_sl == int(eos_id)] = 0.0
+                cnt += np.bincount(t_sl, weights=w_sl, minlength=V)
+            n_used_docs += (d_hi - d_lo)
+            d_lo = d_hi
+
+    tot_mass = float(cnt.sum())
+    if tot_mass <= 0.0:
+        return np.zeros(V, dtype=np.float32), {"mode": mode, "reason": "zero_mass", "elapsed_s": round(time.perf_counter() - t0, 4)}
+
+    mpt = max(1e-3, float(mass_per_tok))
+    ref_mass = mpt * float(V)
+    scaled = cnt * (ref_mass / tot_mass)
+    b_raw = np.log(scaled + 1.0)
+    if center_mode == "lse0":
+        # Exact identity: sum_v exp(b_raw[v]) = sum_v (scaled[v] + 1) = (mpt + 1) * V -> logsumexp(b) == 0.0!
+        shift = math.log((mpt + 1.0) * float(V))
+    else:
+        shift = float(b_raw.mean(dtype=np.float64))
+    b_out = (b_raw - shift).astype(np.float32)
+    # Verify exact float64 logsumexp for diagnostics
+    m_max = float(b_out.max())
+    lse_val = m_max + math.log(float(np.exp(b_out.astype(np.float64) - m_max).sum()))
+    info = {
+        "mode": mode,
+        "center": center_mode,
+        "mass_per_tok": mpt,
+        "used_docs": int(n_used_docs),
+        "tot_mass": round(tot_mass, 1),
+        "nonzero_vocab": int(np.sum(cnt > 0)),
+        "min": round(float(b_out.min()), 4),
+        "max": round(float(b_out.max()), 4),
+        "mean": round(float(b_out.mean(dtype=np.float64)), 4),
+        "lse": round(float(lse_val), 6),
+        "elapsed_s": round(time.perf_counter() - t0, 4),
+    }
+    return b_out, info
 
 _FUSED_SETUP_CTX = None
 
@@ -2996,12 +3153,13 @@ def _run_main():
 
         # 4. Zero-wait metadata poll + Unseen-Repo Holdout Split (`val_eval_docs`) + Seen-Train Probe (`seen_eval_docs`)
         k_ptr_fit = 0
-        if smoke_small:
+        if 0 < args.max_steps <= 16:
             k_val_eval = min(4, max(2, len(offs) // 32)) if (args.val_docs > 0 or args.swa_enable) else 0
             k_seen_eval = min(4, max(2, len(offs) // 32)) if args.seen_eval_docs > 0 else 0
         else:
-            k_val_eval = int(args.val_docs) if (args.val_docs > 0 or args.swa_enable) else 0
-            k_seen_eval = int(args.seen_eval_docs)
+            max_holdout = max(2, len(offs) // 6)
+            k_val_eval = min(int(args.val_docs), max_holdout) if (args.val_docs > 0 or args.swa_enable) else 0
+            k_seen_eval = min(int(args.seen_eval_docs), max_holdout) if args.seen_eval_docs > 0 else 0
 
         def _slice_raw_meta(raw_m):
             if raw_m is None:
@@ -3142,7 +3300,35 @@ def _run_main():
             OZ.compile_optim_helpers()
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
-        CAL_INV_TEMPS = (0.94, 0.97, 1.00, 1.03, 1.06)
+        CAL_INV_TEMPS = (0.88, 0.91, 0.94, 0.97, 0.985, 1.00, 1.015, 1.03, 1.06, 1.09, 1.12)
+        head_marg_vec_cpu = np.zeros(ctok.vocab_size, dtype=np.float32)
+        head_marg_info = {"mode": str(args.head_marginal)}
+        if args.head_marginal != "none":
+            if rank == 0:
+                try:
+                    cat_w10 = compute_stage_avg_cat_weights(args, w_reply, w_tc_shell, anneal_min)
+                    head_marg_vec_cpu, head_marg_info = compute_head_marginal_bias(
+                        toks=toks,
+                        cats=cats_mmap,
+                        offs=offs,
+                        train_excl_set=train_excl_set,
+                        vocab_size=ctok.vocab_size,
+                        eos_id=ctok.eos_id,
+                        mode=str(args.head_marginal),
+                        mass_per_tok=float(args.head_marginal_mass),
+                        center_mode=str(args.head_marginal_center),
+                        cat_weights_10=cat_w10,
+                    )
+                    print(f"[head_marginal] {head_marg_info}", flush=True)
+                except Exception as exc:
+                    traceback.print_exc()
+                    head_marg_vec_cpu = np.zeros(ctok.vocab_size, dtype=np.float32)
+                    head_marg_info = {"mode": str(args.head_marginal), "failed": str(exc)}
+            head_marg_gpu = torch.from_numpy(head_marg_vec_cpu).to(device=device, dtype=torch.float32)
+            if use_ddp:
+                dist.broadcast(head_marg_gpu, src=0)
+        else:
+            head_marg_gpu = None
         member_records = []
         member_lps = []
         member_val_bytes = 0
@@ -3255,6 +3441,10 @@ def _run_main():
             )
             model = M.MHGAU(mcfg).to(device)
             model.reset_parameters(m_seed)
+            if head_marg_gpu is not None:
+                with torch.no_grad():
+                    model.head_bias.copy_(head_marg_gpu)
+            head_bias_arg = model.head_bias if head_marg_gpu is not None else None
             surf_rows_all = None
             if args.use_in_surface or args.use_surf_head:
                 surf_rows_all = LEX.surface_rows(
@@ -3511,7 +3701,7 @@ def _run_main():
                 loss_main = CK.FusedDenseBF16CE.apply(
                     h, opt.head_act, tgt, w_tot, a_mask,
                     w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                    conj_tgt, beta_conj_cur, True, float(args.z_loss),
+                    conj_tgt, beta_conj_cur, True, float(args.z_loss), head_bias_arg,
                 )
 
                 total_loss = loss_main
@@ -3532,7 +3722,7 @@ def _run_main():
                         loss2 = CK.FusedDenseBF16CE.apply(
                             z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
                             w_stats[1], None, 8.0, mtp_ws, None, None, None,
-                            None, 0.0, False,
+                            None, 0.0, False, 0.0, head_bias_arg,
                         )
                         total_loss = total_loss + lam2_cur * loss2
                     if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -3545,7 +3735,7 @@ def _run_main():
                         loss3 = CK.FusedDenseBF16CE.apply(
                             z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
                             w_stats[2], None, 8.0, mtp_ws, None, None, None,
-                            None, 0.0, False,
+                            None, 0.0, False, 0.0, head_bias_arg,
                         )
                         total_loss = total_loss + lam3_cur * loss3
                 if do_prof:
@@ -3696,7 +3886,7 @@ def _run_main():
             else:
                 budget_s = rem_clock_s * m_share
             milestone_steps = {int(x.strip()) for x in args.eval_milestones.split(",") if x.strip()}
-            if smoke_small and args.max_steps > 0:
+            if smoke_small and args.max_steps > 0 and args.eval_milestones != "":
                 milestone_steps = {max(1, int(args.max_steps) // 2)}
             post_cal_reserve_s = 12.0 if args.swa_enable else 1.0
             step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
@@ -4052,8 +4242,9 @@ def _run_main():
                 LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
                 model.head_surface_rows = None
 
-            # Distributed exact holdout `<tool_args>` log-prob collection for K-member calibration (`<1s`, zero `/data/dev`)
-            if len(member_specs) > 1:
+            # Distributed exact holdout `<tool_args>` log-prob collection for K-member or K=1 post-SWA calibration (`<1s`, zero `/data/dev`)
+            need_val_lp = (len(member_specs) > 1) or (int(args.k1_temp_cal) > 0 and len(val_eval_docs) > 0)
+            if need_val_lp:
                 try:
                     lp_k, v_bytes_k = collect_member_val_logprobs(
                         model, ctok, toks, cats_mmap, offs, val_eval_docs, CAL_INV_TEMPS, rank, world
@@ -4067,6 +4258,57 @@ def _run_main():
             else:
                 lp_k = np.zeros((0, len(CAL_INV_TEMPS)), dtype=np.float32)
                 v_bytes_k = 0
+
+            k1_cal_info = {"mode": int(args.k1_temp_cal), "selected_inv_temp": 1.0, "applied": False}
+            if len(member_specs) == 1 and int(args.k1_temp_cal) > 0:
+                sel_inv_t = 1.0
+                if rank == 0:
+                    try:
+                        if v_bytes_k > 0 and lp_k.shape[0] > 0:
+                            ln2 = math.log(2.0)
+                            bpbs_t = [
+                                float(-lp_k[:, ti].sum(dtype=np.float64) / (ln2 * v_bytes_k))
+                                for ti in range(len(CAL_INV_TEMPS))
+                            ]
+                            idx_1 = CAL_INV_TEMPS.index(1.0) if 1.0 in CAL_INV_TEMPS else (len(CAL_INV_TEMPS) // 2)
+                            uncal_bpb = bpbs_t[idx_1]
+                            best_ti = int(np.argmin(bpbs_t))
+                            best_bpb = bpbs_t[best_ti]
+                            cand_inv_t = float(CAL_INV_TEMPS[best_ti])
+                            eps_cal = float(args.k1_temp_cal_eps)
+                            split_ok = True
+                            if eps_cal >= 0.0 and lp_k.shape[0] >= 64:
+                                mid_lp = lp_k.shape[0] // 2
+                                h0_ok = float(-lp_k[:mid_lp, best_ti].sum(dtype=np.float64)) <= float(-lp_k[:mid_lp, idx_1].sum(dtype=np.float64))
+                                h1_ok = float(-lp_k[mid_lp:, best_ti].sum(dtype=np.float64)) <= float(-lp_k[mid_lp:, idx_1].sum(dtype=np.float64))
+                                split_ok = bool(h0_ok and h1_ok)
+                            if split_ok and best_bpb < uncal_bpb - eps_cal:
+                                sel_inv_t = cand_inv_t
+                            k1_cal_info = {
+                                "mode": int(args.k1_temp_cal),
+                                "val_bytes": int(v_bytes_k),
+                                "val_tokens": int(lp_k.shape[0]),
+                                "uncal_val_bpb": round(uncal_bpb, 6),
+                                "best_val_bpb": round(best_bpb, 6),
+                                "best_cand_inv_temp": cand_inv_t,
+                                "split_half_ok": bool(split_ok),
+                                "selected_inv_temp": sel_inv_t,
+                                "applied": bool(int(args.k1_temp_cal) == 1 and abs(sel_inv_t - 1.0) > 1e-6),
+                                "grid": {str(CAL_INV_TEMPS[ti]): round(bpbs_t[ti], 6) for ti in range(len(CAL_INV_TEMPS))},
+                            }
+                            print(f"[m{m_idx}:{m_name}][k1_temp_cal] {k1_cal_info}", flush=True)
+                    except Exception as exc:
+                        traceback.print_exc()
+                        sel_inv_t = 1.0
+                        k1_cal_info = {"mode": int(args.k1_temp_cal), "selected_inv_temp": 1.0, "applied": False, "failed": str(exc)}
+                ctrl_cal = torch.tensor([sel_inv_t if int(args.k1_temp_cal) == 1 else 1.0], dtype=torch.float32, device=device)
+                if use_ddp:
+                    dist.broadcast(ctrl_cal, src=0)
+                apply_inv_t = float(ctrl_cal[0].item())
+                if abs(apply_inv_t - 1.0) > 1e-6:
+                    with torch.no_grad():
+                        model.lm_head.weight.mul_(apply_inv_t)
+                        model.head_bias.mul_(apply_inv_t)
 
             weights_file = f"member_{m_idx}.pt" if len(member_specs) > 1 else "model.pt"
             save_err = None
@@ -4103,6 +4345,8 @@ def _run_main():
                         "smem_ce": bool(smem_ok),
                         "ce_chunk": int(ce_chunk_eff),
                         "swa": swa_info,
+                        "head_marginal": head_marg_info,
+                        "k1_temp_cal": k1_cal_info,
                     }
                     member_summaries.append(m_sum)
                     print(

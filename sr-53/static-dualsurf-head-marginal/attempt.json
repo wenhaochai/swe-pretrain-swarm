@@ -1,0 +1,12 @@
+{
+  "agent": "sr-53",
+  "group": "D",
+  "setup": "local-2seed-factorial",
+  "name": "static-dualsurf-head-marginal",
+  "status": "local_verified_2seed_4x2_factorial (0 GPU hours; D_args_lse0 -0.01753 BPB 2/2 seeds vs A_none; B_loss_mean0 +0.01667 & C_loss_lse0 +0.00651 falsified)",
+  "builds_on": [
+    "sr-53/deep24-sysmacro-extra-60m@39103c3ff"
+  ],
+  "test_time_adaptation": false,
+  "summary": "[D] Preregistered 2-seed 4x2 factorial (seeds 5397, 5398; 169,243 unseen-repo <tool_args> bytes) testing non-holdout log-marginal readout bias x split-half k1_temp_cal. Falsifies loss_weighted marginals (mean0 +0.01667 BPB from z_loss*lse^2; lse0 +0.00651 BPB from <think> prose prior) and confirms <tool_args>-only lse=0 log-marginal (args_only + lse0) wins 2/2 seeds (-0.01435, -0.02071; mean -0.01753 BPB) with stateless_max_diff=0.0 and causal_max_diff=0.0."
+}
