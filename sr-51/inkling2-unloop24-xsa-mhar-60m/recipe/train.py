@@ -190,6 +190,8 @@ def parse():
     ap.add_argument("--emb_wd", type=float, default=0.0)
     ap.add_argument("--swa_k", type=int, default=8)
     ap.add_argument("--swa_start", type=float, default=0.80)
+    ap.add_argument("--strict_primary_split", action="store_true",
+                    help="Freeze a verified primary repo split before fitting; retokenize all primary rows")
     ap.add_argument("--holdout_docs", type=int, default=48)
     ap.add_argument("--post_reserve_s", type=float, default=60.0)
     ap.add_argument("--target_train_wall", type=float, default=3420.0)
@@ -729,7 +731,9 @@ def retokenize_corpus_parallel(
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
 
     if rank == 0:
-        if 0 < args.max_steps <= 16 and args.seq_len < 8192:
+        if args.strict_primary_split:
+            n_use, cal_mb_s = n_total, 0.0  # deterministic full mapping; no timing-dependent subsample
+        elif 0 < args.max_steps <= 16 and args.seq_len < 8192:
             n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
             cal_mb_s = 0.0
         else:
@@ -1347,6 +1351,28 @@ def compute_selection_plan(
     return p_inc, repo_ids, stats
 
 
+def strict_plan(split, doc_indices, toks, offs, cats, tagger, ctok, args, smoke_mode):
+    from primary_split import eval_panel
+    if not tagger.enabled or len(offs) != len(doc_indices):
+        raise ValueError("strict retokenized role data not aligned")
+    inverse, fit, held, meta = split.project(doc_indices)
+    panel = eval_panel(split, held, doc_indices, offs, toks, cats, ctok.pb_lens,
+                       args.seq_len, 1 if smoke_mode else 2)
+    fit_offs = offs[fit]
+    ph, sh, shards, n_prompts, n_shards = compute_prompt_hashes_and_shards(
+        toks, fit_offs, tagger, args.stratify_shards, args.seed + 1000)
+    p_inc, repo_ids, stats = compute_selection_plan(
+        fit_offs, meta, ph, set(), args.seq_len, bool(args.one_win_per_sess), args.tier_a_frac,
+        args.repo_alpha, args.res0_rel, args.dup_rel)
+    stats.update(strict_primary_split=True, n_fit=len(fit), n_holdout=len(held), n_eval=len(panel), n_prompts=n_prompts)
+    # Runtime audit output, never read back as an input. Arrays indexed by original source row.
+    with open(os.path.join(args.out, "primary_split.json"), "w", encoding="utf-8") as f:
+        json.dump(dict(version=1, seed=args.seed, target_docs=args.holdout_docs, session_ids=split.ids,
+                       repos=split.repos, held_repos=sorted(split.held_repos), source_to_retok=inverse.tolist(),
+                       fit_retok=fit.tolist(), eval_retok=panel), f)
+    return fit, panel, sh, shards, n_prompts, n_shards, p_inc, repo_ids, stats
+
+
 class GoldenEpochResampler:
     """Golden-Ratio Antithetic Cross-Epoch Systematic PPS Sampler (excluding `holdout_set`)."""
 
@@ -1522,6 +1548,7 @@ def pack_epoch_sharded_bins(
     ctx_warmup: int,
     epoch: int,
     layer_windows=None,
+    reject_empty=False,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1546,6 +1573,8 @@ def pack_epoch_sharded_bins(
                 )
             shard_bounds.append(len(all_bins))
     if not all_bins:
+        if reject_empty:
+            raise ValueError("empty strict training epoch")
         all_bins = [[(-1, 0, min(T, int(offs[-1, 1]) if len(offs) else T), 0)]]
         shard_bounds = [0, 1]
     return all_bins, shard_bounds, compute_bin_costs(all_bins, T, layer_windows=layer_windows)
@@ -2167,17 +2196,19 @@ def _run_main():
     t_wall0 = _PROCESS_START
     args = parse()
     use_ddp = int(os.environ.get("WORLD_SIZE", "1")) > 1
+    # Peers wait during the verified, single-pass rank-0 metadata/BPE stage.
+    ddp_timeout = timedelta(seconds=3600 if args.strict_primary_split else 180)
     if use_ddp:
         local_rank = int(os.environ.get("LOCAL_RANK", "0"))
         if torch.cuda.is_available():
             torch.cuda.set_device(local_rank)
             device = torch.device("cuda", local_rank)
             backend = "nccl"
-            dist.init_process_group(backend=backend, timeout=timedelta(seconds=180), device_id=device)
+            dist.init_process_group(backend=backend, timeout=ddp_timeout, device_id=device)
         else:
             device = torch.device("cpu")
             backend = "gloo"
-            dist.init_process_group(backend=backend, timeout=timedelta(seconds=180))
+            dist.init_process_group(backend=backend, timeout=ddp_timeout)
         rank = dist.get_rank()
         world = dist.get_world_size()
     else:
@@ -2296,7 +2327,7 @@ def _run_main():
         src_dec = SourceDecoder(tok_src_path)
 
         # 1. Start async streaming metadata scan on rank 0 BEFORE BPE fit + parallel retok
-        meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 else None
+        meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 and not args.strict_primary_split else None
 
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`) strictly on `--data/train`
         t_tok0 = time.perf_counter()
@@ -2305,8 +2336,15 @@ def _run_main():
             try:
                 os.makedirs(args.out, exist_ok=True)
                 tok_out_tmp = os.path.join(args.out, "custom_tok.json")
+                fit_src_offs = src_offs
+                if args.strict_primary_split:
+                    from primary_split import freeze
+                    meta_start = time.perf_counter()
+                    split = freeze(train_dir, src_toks, src_offs, src_dec, args.seed, args.holdout_docs)
+                    meta_s = time.perf_counter() - meta_start
+                    fit_src_offs = src_offs[split.fit]
                 ctok = fit_copy_tokenizer(
-                    src_toks, src_offs, src_dec,
+                    src_toks, fit_src_offs, src_dec,
                     target_vocab=args.target_vocab,
                     fit_docs=args.tok_fit_docs,
                     seed=args.seed,
@@ -2337,67 +2375,84 @@ def _run_main():
         cats_mmap, pretag_s = pretag_corpus_parallel(
             toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp
         )
-        probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
-
-        # 4. Join overlapped metadata scan + Within-Repo PPS + Unseen-Repo Holdout Split
-        if rank == 0:
-            try:
-                raw_meta, meta_s, meta_err = meta_scanner.join()
-                if raw_meta is not None and len(doc_indices) != len(src_offs):
-                    res_full, repos_full, insts_full = raw_meta
-                    idx_np = np.asarray(doc_indices, dtype=np.int64)
-                    meta = (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
-                else:
-                    meta = raw_meta
-                prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = compute_prompt_hashes_and_shards(
-                    toks, offs, tagger, args.stratify_shards, args.seed + 1000
-                )
-                k_hold = int(args.holdout_docs) if int(args.holdout_docs) > 0 else 0
-                if smoke_mode and k_hold > 0:
-                    k_hold = min(10, max(4, len(offs) // 12))
-                holdout_docs = pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_hold, args.seed, args.seq_len)
-                holdout_set = set(holdout_docs)
-                p_inc, repo_ids, sel_stats = compute_selection_plan(
-                    offs, meta, prompt_hashes, holdout_set,
-                    T=args.seq_len,
-                    one_win_per_sess=bool(args.one_win_per_sess),
-                    tier_a_frac=args.tier_a_frac,
-                    repo_alpha=args.repo_alpha,
-                    res0_rel=args.res0_rel,
-                    dup_rel=args.dup_rel,
-                )
-                val_doc_ids = list(holdout_docs)
-                plan_pkg = (
-                    sess_hashes, shard_of, n_prompts, eff_shards,
-                    holdout_docs, val_doc_ids, p_inc, repo_ids, sel_stats, meta_s, meta_err,
-                )
-            except Exception as exc:
-                import traceback
-                traceback.print_exc()
-                n_d = len(offs)
-                sess_hashes = np.arange(1, n_d + 1, dtype=np.int64)
-                shard_of = np.zeros(n_d, dtype=np.int32)
-                holdout_docs = []
-                val_doc_ids = []
-                p_inc = np.ones(n_d, dtype=np.float64)
-                repo_ids = np.zeros(n_d, dtype=np.int64)
-                plan_pkg = (
-                    sess_hashes, shard_of, 1, 1,
-                    holdout_docs, val_doc_ids, p_inc, repo_ids,
-                    {"fallback": True}, 0.0, f"plan_fallback:{exc!r}",
-                )
+        eval_offs = offs  # evaluation IDs always address the full retokenized layout
+        if args.strict_primary_split:
+            box = [None, None]
+            if rank == 0:
+                try:
+                    box[0] = strict_plan(split, doc_indices, toks, offs, cats_mmap, tagger, ctok, args, smoke_mode)
+                except Exception as exc:
+                    box[1] = repr(exc)
+            if use_ddp:
+                dist.broadcast_object_list(box, src=0)
+            if box[1] is not None:
+                raise ValueError(f"strict primary plan rejected: {box[1]}")
+            fit_idx, val_curve_docs, sess_hashes, shard_of, n_prompts, eff_shards, p_inc, repo_ids, sel_stats = box[0]
+            # From here, all trainer-local IDs index fit offsets ONLY (including warm-up).
+            offs = offs[fit_idx]
+            holdout_set = set()
+            probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
         else:
-            plan_pkg = None
+            probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
+            # 4. Join overlapped metadata scan + Within-Repo PPS + Unseen-Repo Holdout Split
+            if rank == 0:
+                try:
+                    raw_meta, meta_s, meta_err = meta_scanner.join()
+                    if raw_meta is not None and len(doc_indices) != len(src_offs):
+                        res_full, repos_full, insts_full = raw_meta
+                        idx_np = np.asarray(doc_indices, dtype=np.int64)
+                        meta = (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
+                    else:
+                        meta = raw_meta
+                    prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = compute_prompt_hashes_and_shards(
+                        toks, offs, tagger, args.stratify_shards, args.seed + 1000
+                    )
+                    k_hold = int(args.holdout_docs) if int(args.holdout_docs) > 0 else 0
+                    if smoke_mode and k_hold > 0:
+                        k_hold = min(10, max(4, len(offs) // 12))
+                    holdout_docs = pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_hold, args.seed, args.seq_len)
+                    holdout_set = set(holdout_docs)
+                    p_inc, repo_ids, sel_stats = compute_selection_plan(
+                        offs, meta, prompt_hashes, holdout_set,
+                        T=args.seq_len,
+                        one_win_per_sess=bool(args.one_win_per_sess),
+                        tier_a_frac=args.tier_a_frac,
+                        repo_alpha=args.repo_alpha,
+                        res0_rel=args.res0_rel,
+                        dup_rel=args.dup_rel,
+                    )
+                    val_doc_ids = list(holdout_docs)
+                    plan_pkg = (
+                        sess_hashes, shard_of, n_prompts, eff_shards,
+                        holdout_docs, val_doc_ids, p_inc, repo_ids, sel_stats, meta_s, meta_err,
+                    )
+                except Exception as exc:
+                    import traceback
+                    traceback.print_exc()
+                    n_d = len(offs)
+                    sess_hashes = np.arange(1, n_d + 1, dtype=np.int64)
+                    shard_of = np.zeros(n_d, dtype=np.int32)
+                    holdout_docs = []
+                    val_doc_ids = []
+                    p_inc = np.ones(n_d, dtype=np.float64)
+                    repo_ids = np.zeros(n_d, dtype=np.int64)
+                    plan_pkg = (
+                        sess_hashes, shard_of, 1, 1,
+                        holdout_docs, val_doc_ids, p_inc, repo_ids,
+                        {"fallback": True}, 0.0, f"plan_fallback:{exc!r}",
+                    )
+            else:
+                plan_pkg = None
 
-        if use_ddp:
-            obj_list = [plan_pkg]
-            dist.broadcast_object_list(obj_list, src=0)
-            plan_pkg = obj_list[0]
-        (
-            sess_hashes, shard_of, n_prompts, eff_shards,
-            holdout_docs, val_doc_ids, p_inc, repo_ids, sel_stats, meta_s, meta_err,
-        ) = plan_pkg
-        holdout_set = set(holdout_docs)
+            if use_ddp:
+                obj_list = [plan_pkg]
+                dist.broadcast_object_list(obj_list, src=0)
+                plan_pkg = obj_list[0]
+            (
+                sess_hashes, shard_of, n_prompts, eff_shards,
+                holdout_docs, val_doc_ids, p_inc, repo_ids, sel_stats, meta_s, meta_err,
+            ) = plan_pkg
+            holdout_set = set(holdout_docs)
 
         # 5. Build logical 24-visit attention-area cost model (`5:1` sliding-1024 : full-32K) + StageLoader cache
         mcfg = _build_inkling_cfg(args, ctok.vocab_size, ctok.bos_id, ctok.eos_id, T_final)
@@ -2422,6 +2477,7 @@ def _run_main():
                 ctx_warmup=cw,
                 epoch=ep,
                 layer_windows=logical_windows,
+                reject_empty=args.strict_primary_split,
             )
 
         epoch_cache = {}
@@ -2827,14 +2883,15 @@ def _run_main():
         swa_acc = None
         swa_n = 0
 
-        val_curve_docs = (
-            _filter_docs_with_args(
-                val_doc_ids, cats_mmap, offs, T_final, max(1, T_final // 2), max_windows=1 if smoke_mode else 2
-            )[: (4 if smoke_mode else 16)]
-            if val_doc_ids else []
-        )
-        if not val_curve_docs and val_doc_ids:
-            val_curve_docs = list(val_doc_ids[: min(8, len(val_doc_ids))])
+        if not args.strict_primary_split:
+            val_curve_docs = (
+                _filter_docs_with_args(
+                    val_doc_ids, cats_mmap, offs, T_final, max(1, T_final // 2), max_windows=1 if smoke_mode else 2
+                )[: (4 if smoke_mode else 16)]
+                if val_doc_ids else []
+            )
+            if not val_curve_docs and val_doc_ids:
+                val_curve_docs = list(val_doc_ids[: min(8, len(val_doc_ids))])
         curve_milestones = [0.25, 0.50, 0.75] if (not smoke_mode and bool(val_curve_docs)) else []
         curve_next_i = 0
         val_curve = []
@@ -2933,7 +2990,7 @@ def _run_main():
                     opt.sync_fp32_to_model()
                     model.eval()
                     vbpb_c = eval_static_val_bpb(
-                        model, ctok, toks, cats_mmap, offs, val_curve_docs,
+                        model, ctok, toks, cats_mmap, eval_offs, val_curve_docs,
                         fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
                         max_windows=2,
                     )
@@ -3058,7 +3115,7 @@ def _run_main():
         if val_curve_docs:
             max_w_ev = 1 if smoke_mode else 2
             bpb_final = eval_static_val_bpb(
-                model, ctok, toks, cats_mmap, offs, val_curve_docs,
+                model, ctok, toks, cats_mmap, eval_offs, val_curve_docs,
                 fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
                 max_windows=max_w_ev,
             )
@@ -3096,7 +3153,7 @@ def _run_main():
                     for p in model.parameters():
                         dist.broadcast(p.data, src=0)
                 bpb_plain = eval_static_val_bpb(
-                    model, ctok, toks, cats_mmap, offs, val_curve_docs,
+                    model, ctok, toks, cats_mmap, eval_offs, val_curve_docs,
                     fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
                     max_windows=max_w_ev,
                 )
@@ -3108,7 +3165,7 @@ def _run_main():
                     for p in model.parameters():
                         dist.broadcast(p.data, src=0)
                 bpb_norm = eval_static_val_bpb(
-                    model, ctok, toks, cats_mmap, offs, val_curve_docs,
+                    model, ctok, toks, cats_mmap, eval_offs, val_curve_docs,
                     fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
                     max_windows=max_w_ev,
                 )
