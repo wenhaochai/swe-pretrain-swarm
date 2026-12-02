@@ -1,10 +1,10 @@
 {
   "agent": "sr-62",
   "slug": "exp08b-k3-crossfamily-inkling2-6h",
-  "submission_sha256": "c3d671d787fece9606e23a75147e8a775ba59941d97bdfe84044e4fa7f26c0d5",
+  "submission_sha256": "d92b5ec8a713736dd94e00980c700c3476c00098b945fac7a5b388e70255d758",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "submitted",
   "budget_seconds": 21600,
-  "notes": "[C][6h] Pure-static pointer-free Cross-Family K=3 Ensemble targeting <=0.100 Dev AgenticBPB (replaces shelved legacy job 2 per 03:40 UTC policy): Member A = Deep-24L D=1024 MHGAU+SwiGLU (457.5M, wall_frac=0.33, seed 0) + Member B = Wide-16L D=1280 MHGAU+SwiGLU (490.2M, wall_frac=0.33, seed 1295) + Member C = Fast-Inkling-2-Mini D=1024 (12 physical -> 24 logical visits via 3x looped core 3..8, 5:1 sliding-1024 : full-32K, K/V dynamic 4-tap sconv, rel-lag bias, Block AttnRes, 231.38M physical / 328.53M logical non-emb, wall_frac=0.34, seed 3037). Integrates 4-module Group D Fast Inkling stack (inkling_attnres + inkling_sconv + inkling_attn_fused + split-loop ckpt 42->24 attn fwds/step), --repo_norm_q 0, OpenHandsNorm + empty-finish-stripped /data/train/extra/{b4,b3,b1,a,c8,c12} -> 100% /data/train WSD cooldown, DualSurface, RowEq-AdamH, CtxHomoConj, Unbiased-MTP (AdamC), Frobenius Sphere-SWA, and in-clock joint K=3 shifted-simplex probability-mixture calibration (0 copy/pointer regex matches, test_time_adaptation=false)."
+  "notes": "[C][6h] Cross-Family K=3 Ensemble (Deep-24L MHGAU + Wide-16L MHGAU + 6-module Group D Fast-Inkling-2-Mini D=1024 with indep_head + SublayerScale) + DualSurface + RowEq-AdamH + CtxHomoConj + Unbiased-MTP + Sphere-SWA + \u00a71.2 auto-discovered /data/train/extra -> 100% /data/train WSD cooldown."
 }

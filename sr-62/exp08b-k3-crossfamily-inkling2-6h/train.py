@@ -1,8 +1,8 @@
 """Group [C] Scale & Cross-Family Merge Trainer (`sr-62/exp08b-k3-crossfamily-inkling2-6h`):
 Pure-Static Cross-Family `K=3` Ensemble (`Deep-24L D=1024 MHGAU` + `Wide-16L D=1280 MHGAU` + `Fast-Inkling-2-Mini D=1024`)
-with Group D 3-Kernel Fast Inkling Stack (`inkling_attnres` + `inkling_sconv` + `inkling_attn_fused`),
-Compile-Away `DualSurface`, `RowEq-AdamH`, `CtxHomoConj`, `Unbiased-MTP` (`AdamC`), Frobenius `Sphere-SWA`,
-Curated `/data/train/extra/{a,b1,b4,b3}` Curriculum, and Joint `K=3` Static Probability-Mixture Calibration.
+with Group D 4-Module Fast Inkling Stack (`inkling_attnres` + `inkling_sconv` + `inkling_attn_fused` + split-loop ckpt),
+Compile-Away `DualSurface`, `RowEq-AdamH` (`logit_softcap=0`), `CtxHomoConj`, `Unbiased-MTP` (`AdamC`), Frobenius `Sphere-SWA`,
+`§1.2`-Compliant Runtime-Discovered Full-EOF `/data/train/extra/` Curriculum, and Joint `K=3` Static Mixture Calibration.
 """
 import os
 
@@ -178,7 +178,7 @@ def parse():
     # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Fused SM90 Asymmetric Sigmoid Softcap + Speedrun Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--logit_softcap", type=int, default=1)
+    ap.add_argument("--logit_softcap", type=int, default=0)
     ap.add_argument("--system_body_macros", type=int, default=1)
     # Group [B] Zero-Eval-Cost Anti-Memorization Controls (`0.000s` inference overhead)
     ap.add_argument("--use_in_surface", type=int, default=1)
@@ -227,13 +227,13 @@ def parse():
     ap.add_argument("--c_lr_mult", type=float, default=0.75)
     ap.add_argument("--c_seed_offset", type=int, default=3037)
     ap.add_argument("--c_extra_seed_offset", type=int, default=11773)
-    # Zero-Stall Curated `/data/train/extra/{a,c8,c12,b4,b3,b1}` (`OpenHandsNorm` + Empty-Finish Strip) -> `100% /data/train` WSD Cooldown
+    # Zero-Stall `§1.2`-Compliant Auto-Discovered `/data/train/extra/` Curriculum -> `100% /data/train` WSD Cooldown
     ap.add_argument("--extra_enable", type=int, default=1)
     ap.add_argument("--extra_dir", type=str, default="")
-    ap.add_argument("--extra_a_subsets", type=str, default="a,c8,c12")
-    ap.add_argument("--extra_b_subsets", type=str, default="b4,b3,b1")
-    ap.add_argument("--extra_p_a", type=float, default=0.25)
-    ap.add_argument("--extra_p_b", type=float, default=0.35)
+    ap.add_argument("--extra_a_subsets", type=str, default="")
+    ap.add_argument("--extra_b_subsets", type=str, default="")
+    ap.add_argument("--extra_p_a", type=float, default=0.35)
+    ap.add_argument("--extra_p_b", type=float, default=0.25)
     ap.add_argument("--extra_mid_start", type=float, default=0.62)
     ap.add_argument("--extra_cool_start", type=float, default=0.78)
     ap.add_argument("--extra_cool_p_a", type=float, default=0.0)
@@ -2693,7 +2693,7 @@ def calibrate_static_temp_val(
 ):
     """Single-pass unseen-repo post-softcap static temperature calibration (`logit_scale = 1/tau*`).
 
-    Pure-static (zero `/data/dev` reads, 0 extra params, `0.000s` inference overhead).
+    Pure-static (strictly `--data` held-out repos, 0 extra params, `0.000s` inference overhead).
     """
     tau_grid = _K2_TAU_GRID
     lp_arr, all_bytes = collect_val_target_logprobs(
@@ -2703,15 +2703,18 @@ def calibrate_static_temp_val(
         return 1.0, 99.0, 99.0, 0, None
     res = None
     if rank == 0 and lp_arr is not None:
-        denom = float(all_bytes) * math.log(2.0)
-        bpbs = [float((-lp_arr[i].astype(np.float64).sum()) / denom) for i in range(len(tau_grid))]
-        i_base = tau_grid.index(1.00)
-        base_bpb = bpbs[i_base]
-        best_i = int(np.argmin(bpbs))
-        if bpbs[best_i] < base_bpb - 1e-5:
-            res = (float(tau_grid[best_i]), float(bpbs[best_i]), float(base_bpb))
-        else:
-            res = (1.0, float(base_bpb), float(base_bpb))
+        try:
+            denom = float(all_bytes) * math.log(2.0)
+            bpbs = [float((-lp_arr[i].astype(np.float64).sum()) / denom) for i in range(len(tau_grid))]
+            i_base = tau_grid.index(1.00)
+            base_bpb = bpbs[i_base]
+            best_i = int(np.argmin(bpbs))
+            if bpbs[best_i] < base_bpb - 1e-5:
+                res = (float(tau_grid[best_i]), float(bpbs[best_i]), float(base_bpb))
+            else:
+                res = (1.0, float(base_bpb), float(base_bpb))
+        except BaseException:
+            res = None
     if world > 1 and dist.is_initialized():
         r_box = [res]
         dist.broadcast_object_list(r_box, src=0)
@@ -3197,6 +3200,16 @@ def _run_main():
                 return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
             return raw_m
 
+        extra_dir = ""
+        if bool(args.extra_enable):
+            cand_ed = args.extra_dir if args.extra_dir else os.path.join(args.data, "train", "extra")
+            if os.path.isdir(cand_ed):
+                extra_dir = cand_ed
+            else:
+                alt_extra = os.path.join(args.data, "extra")
+                if os.path.isdir(alt_extra):
+                    extra_dir = alt_extra
+
         if rank == 0:
             try:
                 shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
@@ -3231,9 +3244,61 @@ def _run_main():
                         if 0 <= int(d) < len(active_meta[1]) and active_meta[1][int(d)]
                     ) if k
                 })
+
+                extra_t0_paths, extra_t1_paths = [], []
+                extra_profile, extra_disc_summary = {}, {}
+                if bool(args.extra_enable) and extra_dir:
+                    t_ed0 = time.perf_counter()
+                    non_excl_docs = [i for i in range(len(offs)) if i not in train_excl_set]
+                    n_prof = min(len(non_excl_docs), 32 if smoke_small else 96)
+                    prof_idx = (
+                        [non_excl_docs[int(k)] for k in np.linspace(0, len(non_excl_docs) - 1, n_prof, dtype=np.int64)]
+                        if n_prof > 0 else []
+                    )
+                    prof_texts = []
+                    for d_i in prof_idx:
+                        s_i = int(doc_indices[d_i])
+                        prof_texts.append(src_dec.decode_body(src_toks, int(src_offs[s_i, 0]), int(src_offs[s_i, 1]))[0])
+                    all_tr_repos = [
+                        active_meta[1][i] for i in non_excl_docs
+                        if i < len(active_meta[1]) and active_meta[1][i]
+                    ]
+                    res1_tr_repos = [
+                        active_meta[1][i] for i in non_excl_docs
+                        if i < len(active_meta[0]) and int(active_meta[0][i]) == 1 and active_meta[1][i]
+                    ]
+                    full_prof = ES.build_target_profile(
+                        prof_texts,
+                        all_train_repos=all_tr_repos,
+                        res1_train_repos=res1_tr_repos,
+                        excl_repos=val_repo_keys,
+                    )
+                    if args.extra_a_subsets or args.extra_b_subsets:
+                        for csv_s, dst in ((args.extra_a_subsets, extra_t0_paths), (args.extra_b_subsets, extra_t1_paths)):
+                            for sub_nm in csv_s.split(","):
+                                sub_nm = sub_nm.strip()
+                                if sub_nm:
+                                    gz_p = os.path.join(extra_dir, sub_nm, "sessions.jsonl.gz")
+                                    if os.path.isfile(gz_p):
+                                        dst.append(gz_p)
+                        extra_disc_summary = {
+                            "mode": "explicit_cli",
+                            "t0": [os.path.basename(os.path.dirname(p)) for p in extra_t0_paths],
+                            "t1": [os.path.basename(os.path.dirname(p)) for p in extra_t1_paths],
+                            "disc_s": round(time.perf_counter() - t_ed0, 2),
+                        }
+                    else:
+                        extra_t0_paths, extra_t1_paths, extra_disc_summary = ES.discover_extra_tiers(
+                            extra_dir, full_prof, sample_n=(16 if smoke_small else 32), max_workers=10
+                        )
+                        extra_disc_summary["mode"] = "auto_s12"
+                        extra_disc_summary["disc_s"] = round(time.perf_counter() - t_ed0, 2)
+                    extra_profile = {k: v for k, v in full_prof.items() if k != "char4_dist"}
+
                 plan_pkg = (
                     shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
                     p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending), val_repo_keys,
+                    extra_t0_paths, extra_t1_paths, extra_profile, extra_disc_summary,
                 )
             except BaseException as exc:
                 plan_pkg = ("__err__", f"{type(exc).__name__}: {exc}")
@@ -3249,17 +3314,12 @@ def _run_main():
         (
             shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, train_excl_list,
             p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending, val_repo_keys,
+            extra_t0_paths, extra_t1_paths, extra_profile, extra_disc_summary,
         ) = plan_pkg
         train_excl_set = set(train_excl_list)
         seen_eval_docs = pick_seen_eval_docs(offs, p_inc, train_excl_set, k_seen_eval, args.seed, args.seq_len)
-
-        extra_dir = ""
-        if bool(args.extra_enable):
-            extra_dir = args.extra_dir if args.extra_dir else os.path.join(args.data, "train", "extra")
-            if not os.path.isdir(extra_dir):
-                alt_extra = os.path.join(args.data, "extra")
-                if os.path.isdir(alt_extra):
-                    extra_dir = alt_extra
+        if rank == 0 and extra_disc_summary:
+            print(f"[extra_discover] {extra_disc_summary}", flush=True)
 
         # 5. Build 3-Stage Native-32K Critical-Batch + Progressive Context schedule (shared across K=2 members)
         T_final = int(args.seq_len)
@@ -3596,7 +3656,7 @@ def _run_main():
                     epoch_cache[(T_s, 0)] = pack_fn(T_s, 0)
 
             extra_mgr = None
-            if bool(args.extra_enable) and extra_dir:
+            if bool(args.extra_enable) and extra_dir and (extra_t0_paths or extra_t1_paths):
                 extra_mgr = ES.ExtraCurriculumManager(
                     extra_dir=extra_dir,
                     ctok=ctok,
@@ -3605,8 +3665,9 @@ def _run_main():
                     world=world,
                     seed=m_extra_seed,
                     ctx_warmup=args.ctx_warmup,
-                    a_subsets=args.extra_a_subsets,
-                    b_subsets=args.extra_b_subsets,
+                    a_paths=extra_t0_paths,
+                    b_paths=extra_t1_paths,
+                    target_profile=extra_profile,
                     p_a_plateau=args.extra_p_a,
                     p_b_plateau=args.extra_p_b,
                     mid_start=args.extra_mid_start,
@@ -3620,9 +3681,9 @@ def _run_main():
                     extra_mgr.start()
                     if rank == 0:
                         print(
-                            f"[{m_name} extra] started per-rank streaming seed={m_extra_seed} from {extra_dir} | "
-                            f"a={args.extra_a_subsets}(p={args.extra_p_a:.2f}) "
-                            f"b={args.extra_b_subsets}(p={args.extra_p_b:.2f}) "
+                            f"[{m_name} extra] started per-rank round-robin streaming seed={m_extra_seed} from {extra_dir} | "
+                            f"t0={extra_mgr.a_names}(p={args.extra_p_a:.2f}) "
+                            f"t1={extra_mgr.b_names}(p={args.extra_p_b:.2f}) "
                             f"mid={args.extra_mid_start:.2f} cool={args.extra_cool_start:.2f} excl_repos={len(val_repo_keys)}",
                             flush=True,
                         )
@@ -4039,9 +4100,13 @@ def _run_main():
             # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+            warmed_shapes = set()
             for s_i, (T_s, B_s, _) in enumerate(stages):
                 if device.type != "cuda" and s_i > 0:
                     break
+                if (T_s, B_s) in warmed_shapes:
+                    continue
+                warmed_shapes.add((T_s, B_s))
                 n_warm = 2 if (s_i == 0 and args.compile and device.type == "cuda") else 1
                 warm_tf = 0.05 if s_i < 2 else 0.80
                 warm_loader = StageLoader(

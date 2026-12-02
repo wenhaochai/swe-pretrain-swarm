@@ -1,45 +1,54 @@
-"""Zero-stall per-rank curated `/data/train/extra/` streaming curriculum for exp05 (24L DualSurface + SystemBodyMacro + Softcap).
+"""Zero-stall per-rank runtime-discovered `/data/train/extra/` streaming curriculum (`README.md §1.2` compliant).
 
-Curates strictly `<think>`-matching OpenHands subsets:
-  - Tier A (`a`): 100% resolved, 100% `<think>`, same OpenHands harness (~<private> tokens)
-  - Tier B (`b1,b4,b3`): 100% `<think>` OpenHands (`resolved=1` + optional `unknown` @ 0.5x;
-    strictly excludes `b2`/`b5` which are 0% `<think>` non-thinking agent traps).
+Discovers compatible auxiliary trajectories purely from runtime statistics of `--data` (`/data/train`):
+  - `build_target_profile(...)`: extracts live `<think>` rate, system-turn hashes, tool-name distribution,
+    trailing empty-argument `<tool_call>` rate, 4096-bin deterministic `crc32` 4-gram profile, and repo sets
+    from `/data/train` (zero hardcoded subset names, tool names, observation prefixes, or workspace paths).
+  - `discover_extra_tiers(...)`: probes `<extra_dir>/*/sessions.jsonl.gz` in parallel (`pyarrow` / `gzip`),
+    filters out incompatible harnesses (e.g., low `<think>` rate relative to `/data/train`), and partitions
+    compatible subsets by live target similarity into Tier A (near-target twins) and Tier B (broad `<think>`).
+  - `_TierProducer`: streams ALL subsets in a tier **simultaneously round-robin** (`pyarrow.input_stream` C++
+    gzip reader with `gzip.open` fallback), applying deterministic 4-stratum disjoint `zlib.crc32` byte-header
+    stride thinning on large archives so every rank reaches 100% EOF (including physically sorted multilingual
+    tails) within minutes while covering exact disjoint complements across passes 0..3, plus online per-repo
+    `sqrt-PPS` megarepo throttling (`0` bytes `/dev/shm` disk usage, `0` cross-rank collectives, strictly `--data` only).
 
 3-Phase WSD Curriculum driven by clock fraction `t_frac in [0, 1]`:
-  - Plateau `[0.00, mid_start)`: `(p_a, p_b)` (default `0.35` Tier A + `0.40` Tier B + `0.25` `/data/train`)
+  - Plateau `[0.00, mid_start)`: `(p_a, p_b)`
   - Midtrain `[mid_start, cool_start)`: linear anneal `p_b -> 0.0`, `p_a -> cool_p_a`
-  - WSD Cooldown `[cool_start, 1.00]`: `100% /data/train` (exact target distribution) when `cool_p_a == 0.0`.
-
-Design invariants (0 GPU stall, 0 cross-rank collectives, 0 `fork()`-after-CUDA, 0 `/data/dev` reads):
-  - Independent per-rank `zcat` + `bpe_buffer.worker_encoder(ctok)` (preserving `SystemBodyMacro`!)
-    + `ToolArgsTokenTagger` daemon threads.
-  - Thread-safe `excl_repo_keys` filtering (`val_eval_docs` unseen-repo holdout stays 100% leak-free).
-  - Non-blocking `try_sample_bin(...)` returns `None` if `/data/train/extra` is absent or warming up,
-    seamlessly falling back to `/data/train` with zero stall.
-  - Output `(ids_1d, cats_1d, elig_1d)` matches `train.assemble_and_tag_bin_fast` bit-for-bit.
+  - WSD Cooldown `[cool_start, 1.00]`: `100% /data/train` when `cool_p_a == 0.0`.
 """
+from concurrent.futures import ThreadPoolExecutor
 import gzip
+import hashlib
+import io
 import json
+import math
 import os
 import queue
 import re
-import shutil
-import subprocess
 import threading
+import zlib
 
 import numpy as np
 
 import bpe_buffer as BB
+
+try:
+    import pyarrow as _pa
+except Exception:
+    _pa = None
 
 
 _BOS_STR = "<|begin_of_text|>"
 _EOS_STR = "<|end_of_text|>"
 _SYS_HDR = "<|start_header_id|>system<|end_header_id|>\n"
 _EOT_STR = "<|eot_id|>"
-_EMPTY_FINISH_TAGS = (
-    '<tool_call>\n{"name": "finish", "arguments": {}}\n</tool_call>',
-    '<tool_call>\n{"name": "submit", "arguments": {}}\n</tool_call>',
+_RE_TOOL_NAME = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
+_RE_EMPTY_ARGS_TAIL = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>\s*(?:<\|eot_id\|>)?\s*$'
 )
+_NGRAM_BINS = 4096
 
 
 def canonical_sys_section_from_tok(ctok) -> str:
@@ -52,40 +61,54 @@ def canonical_sys_section_from_tok(ctok) -> str:
     return ""
 
 
-def normalize_extra_body(body: str, rk_canon: str, canonical_sys_section: str) -> str:
-    """Losslessly align OpenHands twin subsets (`a`, `c8`, `c12`, `b4`) with `/data/train` schema & SystemBodyMacro."""
-    if canonical_sys_section and body.startswith(_SYS_HDR):
-        eot0 = body.find(_EOT_STR, len(_SYS_HDR), 32780)
-        if eot0 > 0 and body[:eot0 + 10] != canonical_sys_section:
-            body = canonical_sys_section + body[eot0 + 10:]
-    if '"name": "bash"' in body:
-        body = body.replace('<tool_call>\n{"name": "bash", ', '<tool_call>\n{"name": "execute_bash", ')
-    if "<tool_response>OBSERVATION:\n" in body:
-        body = body.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
-    if rk_canon:
-        ws_slug = rk_canon.replace("_", "__", 1) if "_" in rk_canon else rk_canon
-        if "/testbed" in body:
-            body = body.replace("/testbed", f"/workspace/{ws_slug}__1.0")
-        elif "_" in rk_canon and "/workspace/" in body:
-            repo_short = rk_canon.split("_", 1)[1]
-            if repo_short and f"/workspace/{repo_short}" in body and f"/workspace/{ws_slug}" not in body:
-                body = re.sub(
-                    rf"/workspace/{re.escape(repo_short)}(?![A-Za-z0-9_\-])",
-                    f"/workspace/{ws_slug}__1.0",
-                    body,
-                )
-    for ef_tag in _EMPTY_FINISH_TAGS:
-        if ef_tag in body:
-            ef_idx = body.rfind(ef_tag)
-            if ef_idx > 0 and (len(body) - ef_idx) < 400:
-                body = body[:ef_idx].rstrip() + _EOT_STR
-    return body
+def _extract_sys_hash(text: str) -> str:
+    body = text[len(_BOS_STR):] if text.startswith(_BOS_STR) else text
+    if not body.startswith(_SYS_HDR):
+        return ""
+    eot0 = body.find(_EOT_STR, len(_SYS_HDR), 32780)
+    if eot0 <= len(_SYS_HDR):
+        return ""
+    return hashlib.sha1(body[len(_SYS_HDR):eot0].encode("utf-8", "ignore")).hexdigest()[:16]
+
+
+def _accum_char4_hist(texts, bins: int = _NGRAM_BINS) -> np.ndarray:
+    """Fast deterministic byte-4gram histogram over assistant/tool regions for JS similarity."""
+    hist = np.full(bins, 1e-3, dtype=np.float64)
+    mask = bins - 1
+    for t in texts:
+        if not t:
+            continue
+        # Sample body slice after system prompt up to 6 KB to capture harness + tool syntax
+        start = min(len(t), 1024)
+        b = t[start : start + 6144].encode("utf-8", "ignore")
+        n = len(b)
+        if n < 8:
+            continue
+        arr = np.frombuffer(b, dtype=np.uint8).astype(np.uint32)
+        h = (
+            arr[:-3] * 2654435761
+            ^ (arr[1:-2] * 2246822519)
+            ^ (arr[2:-1] * 3266489917)
+            ^ (arr[3:] * 668265263)
+        ) & mask
+        hist += np.bincount(h, minlength=bins)
+    hist /= max(1e-12, float(hist.sum()))
+    return hist
+
+
+def _js_divergence(p: np.ndarray, q: np.ndarray) -> float:
+    m = 0.5 * (p + q)
+    kl_pm = float(np.sum(p * np.log(np.maximum(p, 1e-15) / np.maximum(m, 1e-15))))
+    kl_qm = float(np.sum(q * np.log(np.maximum(q, 1e-15) / np.maximum(m, 1e-15))))
+    return max(0.0, 0.5 * (kl_pm + kl_qm) / math.log(2.0))
 
 
 def parse_resolved(raw_val) -> int:
     """Normalize JSON `resolved` field (`1`, `0`, `-1`, or `None`) to `int`."""
     if raw_val is None:
         return -1
+    if isinstance(raw_val, bool):
+        return 1 if raw_val else 0
     try:
         return int(raw_val)
     except (TypeError, ValueError):
@@ -109,7 +132,7 @@ def norm_repo_key(raw: str) -> str:
 
 
 def extract_repo_key(rec: dict) -> str:
-    """Extract canonicalized lowercase `org_repo` identifier from an extra JSONL record."""
+    """Extract canonicalized lowercase `org_repo` identifier from a JSONL record."""
     r = rec.get("repo_key") or rec.get("repo") or ""
     if isinstance(r, str) and r.strip():
         return norm_repo_key(r)
@@ -120,14 +143,282 @@ def extract_repo_key(rec: dict) -> str:
     return ""
 
 
-def encode_extra_text(text: str, ctok, enc_fn, rk_canon: str = "", canonical_sys_section: str = "") -> np.ndarray:
-    """Encode raw JSONL `text` into CopyTikTok uint16 ids with exact `SystemBodyMacro` & `OpenHandsNorm` parity."""
+def build_target_profile(
+    sample_texts: list,
+    all_train_repos=(),
+    res1_train_repos=(),
+    excl_repos=(),
+) -> dict:
+    """Compute live target distribution statistics strictly from `--data` (`/data/train`)."""
+    n = max(1, len(sample_texts))
+    think_cnt = 0
+    empty_tail_cnt = 0
+    sys_hashes = set()
+    tool_counts = {}
+
+    for t in sample_texts:
+        if not isinstance(t, str) or not t:
+            continue
+        if "<think>" in t:
+            think_cnt += 1
+        sh = _extract_sys_hash(t)
+        if sh:
+            sys_hashes.add(sh)
+        for m in _RE_TOOL_NAME.finditer(t[:32768]):
+            nm = m.group(1)
+            tool_counts[nm] = tool_counts.get(nm, 0) + 1
+        tail = t[-480:] if len(t) > 480 else t
+        if tail.endswith(_EOS_STR):
+            tail = tail[:-len(_EOS_STR)]
+        if _RE_EMPTY_ARGS_TAIL.search(tail):
+            empty_tail_cnt += 1
+
+    tot_tools = max(1, sum(tool_counts.values()))
+    top_tools = sorted(
+        [nm for nm, c in tool_counts.items() if (c / float(tot_tools)) >= 0.01 or len(tool_counts) <= 8],
+        key=lambda k: -tool_counts[k],
+    )[:12]
+    excl_set = frozenset(k for k in (norm_repo_key(r) for r in (excl_repos or ())) if k)
+    train_repo_set = frozenset(
+        k for k in (norm_repo_key(r) for r in (all_train_repos or ())) if k and k not in excl_set
+    )
+    res1_repo_set = frozenset(
+        k for k in (norm_repo_key(r) for r in (res1_train_repos or ())) if k and k not in excl_set
+    )
+    empty_args_rate = float(empty_tail_cnt) / float(n)
+    think_rate = float(think_cnt) / float(n)
+    char4_dist = _accum_char4_hist(sample_texts)
+
+    return {
+        "n_sampled": int(len(sample_texts)),
+        "think_rate": round(think_rate, 4),
+        "empty_args_rate": round(empty_args_rate, 4),
+        "strip_empty_terminal_tc": bool(empty_args_rate < 0.02),
+        "sys_hashes": sorted(sys_hashes),
+        "top_tools": top_tools,
+        "char4_dist": char4_dist.tolist(),
+        "train_repos": sorted(train_repo_set),
+        "res1_repos": sorted(res1_repo_set),
+    }
+
+
+def _open_fast_gz_reader(path: str):
+    """Open gzip stream in-process via C++ `pyarrow.input_stream` + `BufferedReader` (no fork!)."""
+    if _pa is not None:
+        try:
+            return io.BufferedReader(_pa.input_stream(path, compression="gzip"), buffer_size=1 << 20)
+        except Exception:
+            pass
+    return gzip.open(path, "rb")
+
+
+def _probe_one_candidate(path: str, profile: dict, sample_n: int = 32) -> dict:
+    name = os.path.basename(os.path.dirname(path)) or os.path.basename(path)
+    file_mb = round(os.path.getsize(path) / 1e6, 2) if os.path.isfile(path) else 0.0
+    texts = []
+    repos = set()
+    res1_cnt = 0
+    res0_cnt = 0
+    unk_cnt = 0
+    fh = None
+    try:
+        fh = _open_fast_gz_reader(path)
+        for raw in fh:
+            if len(texts) >= sample_n:
+                break
+            try:
+                rec = json.loads(raw)
+            except Exception:
+                continue
+            t = rec.get("text")
+            if not isinstance(t, str) or len(t) < 256:
+                continue
+            texts.append(t)
+            rk = extract_repo_key(rec)
+            if rk:
+                repos.add(rk)
+            rv = parse_resolved(rec.get("resolved"))
+            if rv == 1:
+                res1_cnt += 1
+            elif rv == 0:
+                res0_cnt += 1
+            else:
+                unk_cnt += 1
+    except Exception as exc:
+        return {"path": path, "name": name, "ok": False, "reason": f"read_err:{type(exc).__name__}", "file_mb": file_mb}
+    finally:
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                pass
+
+    n = len(texts)
+    if n == 0:
+        return {"path": path, "name": name, "ok": False, "reason": "empty", "file_mb": file_mb}
+
+    tgt_think = float(profile.get("think_rate", 1.0))
+    tgt_sys = set(profile.get("sys_hashes", ()))
+    tgt_tools = set(profile.get("top_tools", ()))
+    tgt_repos = set(profile.get("train_repos", ()))
+    tgt_c4 = np.asarray(profile.get("char4_dist", []), dtype=np.float64)
+
+    think_rate = sum(1 for t in texts if "<think>" in t) / float(n)
+    if tgt_think >= 0.50 and think_rate < 0.50 * tgt_think:
+        return {
+            "path": path,
+            "name": name,
+            "ok": False,
+            "reason": "low_think",
+            "think_rate": round(think_rate, 3),
+            "file_mb": file_mb,
+        }
+
+    sys_match = (sum(1 for t in texts if _extract_sys_hash(t) in tgt_sys) / float(n)) if tgt_sys else 0.0
+    tool_tot = 0
+    tool_hit = 0
+    for t in texts:
+        for m in _RE_TOOL_NAME.finditer(t[:32768]):
+            tool_tot += 1
+            if m.group(1) in tgt_tools:
+                tool_hit += 1
+    tool_overlap = (tool_hit / float(tool_tot)) if (tgt_tools and tool_tot > 0) else (1.0 if not tgt_tools else 0.0)
+    repo_ov = (len(repos & tgt_repos) / float(max(1, len(repos)))) if (repos and tgt_repos) else 0.0
+    c4 = _accum_char4_hist(texts)
+    js4 = _js_divergence(tgt_c4, c4) if len(tgt_c4) == len(c4) else 0.10
+
+    if tgt_tools and tool_overlap < 0.60:
+        return {
+            "path": path,
+            "name": name,
+            "ok": False,
+            "reason": "tool_mismatch",
+            "tool_overlap": round(tool_overlap, 3),
+            "js4": round(js4, 4),
+            "file_mb": file_mb,
+        }
+    if js4 > 0.20 and sys_match < 0.25:
+        return {
+            "path": path,
+            "name": name,
+            "ok": False,
+            "reason": "schema_divergent",
+            "js4": round(js4, 4),
+            "file_mb": file_mb,
+        }
+
+    # Composite target-distance score (lower = closer twin to `/data/train`)
+    dist_score = js4 - 0.08 * sys_match - 0.06 * tool_overlap - 0.04 * repo_ov
+    return {
+        "path": path,
+        "name": name,
+        "ok": True,
+        "file_mb": file_mb,
+        "n_probed": n,
+        "think_rate": round(think_rate, 3),
+        "sys_match": round(sys_match, 3),
+        "tool_overlap": round(tool_overlap, 3),
+        "repo_ov": round(repo_ov, 3),
+        "res1_rate": round(res1_cnt / float(n), 3),
+        "unk_rate": round(unk_cnt / float(n), 3),
+        "js4": round(js4, 4),
+        "dist_score": round(dist_score, 4),
+    }
+
+
+def discover_extra_tiers(extra_dir: str, profile: dict, sample_n: int = 32, max_workers: int = 10):
+    """Auto-discover compatible `<extra_dir>/*/sessions.jsonl.gz` files and partition into `(t0_paths, t1_paths, summary)`."""
+    if not extra_dir or not os.path.isdir(extra_dir):
+        return [], [], {"candidates": 0, "accepted": [], "rejected": []}
+
+    cand_paths = []
+    for entry in sorted(os.listdir(extra_dir)):
+        sub = os.path.join(extra_dir, entry)
+        if os.path.isdir(sub):
+            gz_p = os.path.join(sub, "sessions.jsonl.gz")
+            if os.path.isfile(gz_p):
+                cand_paths.append(gz_p)
+        elif entry.endswith(".jsonl.gz") and os.path.isfile(sub):
+            cand_paths.append(sub)
+
+    if not cand_paths:
+        return [], [], {"candidates": 0, "accepted": [], "rejected": []}
+
+    nw = max(1, min(int(max_workers), len(cand_paths)))
+    with ThreadPoolExecutor(max_workers=nw) as pool:
+        probes = list(pool.map(lambda p: _probe_one_candidate(p, profile, sample_n=sample_n), cand_paths))
+
+    accepted = [pr for pr in probes if pr.get("ok")]
+    rejected = [pr for pr in probes if not pr.get("ok")]
+    accepted.sort(key=lambda r: (r["dist_score"], r["js4"], r["name"]))
+
+    # Tier 0: exact system-header twins (`sys_match >= 0.50`); Tier 1: compatible tool-schema `<think>` siblings
+    t0_recs = [r for r in accepted if r["sys_match"] >= 0.50]
+    t1_recs = [r for r in accepted if r["sys_match"] < 0.50]
+    if not t0_recs and len(t1_recs) >= 2:
+        mid = max(1, len(t1_recs) // 2)
+        t0_recs, t1_recs = t1_recs[:mid], t1_recs[mid:]
+    t0_paths = [r["path"] for r in t0_recs]
+    t1_paths = [r["path"] for r in t1_recs]
+
+    summary = {
+        "candidates": len(cand_paths),
+        "t0": [os.path.basename(os.path.dirname(p)) or os.path.basename(p) for p in t0_paths],
+        "t1": [os.path.basename(os.path.dirname(p)) or os.path.basename(p) for p in t1_paths],
+        "accepted": [
+            {
+                "name": r["name"],
+                "mb": r["file_mb"],
+                "think": r["think_rate"],
+                "sys": r["sys_match"],
+                "tools": r["tool_overlap"],
+                "repo_ov": r["repo_ov"],
+                "js4": r["js4"],
+                "dist": r["dist_score"],
+            }
+            for r in accepted
+        ],
+        "rejected": [{"name": r["name"], "reason": r.get("reason", ""), "mb": r.get("file_mb", 0.0)} for r in rejected],
+    }
+    return t0_paths, t1_paths, summary
+
+
+def normalize_extra_body(
+    body: str,
+    canonical_sys_section: str,
+    strip_empty_terminal_tc: bool = True,
+) -> str:
+    """`§1.2`-compliant generic structural alignment using only live `/data/train` profile statistics."""
+    if canonical_sys_section and body.startswith(_SYS_HDR):
+        eot0 = body.find(_EOT_STR, len(_SYS_HDR), 32780)
+        if eot0 > 0 and body[: eot0 + len(_EOT_STR)] != canonical_sys_section:
+            body = canonical_sys_section + body[eot0 + len(_EOT_STR) :]
+    if strip_empty_terminal_tc:
+        tail_start = max(0, len(body) - 480)
+        m = _RE_EMPTY_ARGS_TAIL.search(body, tail_start)
+        if m is not None and m.start() > 0:
+            body = body[: m.start()].rstrip() + _EOT_STR
+    return body
+
+
+def encode_extra_text(
+    text: str,
+    ctok,
+    enc_fn,
+    canonical_sys_section: str = "",
+    strip_empty_terminal_tc: bool = True,
+) -> np.ndarray:
+    """Encode raw JSONL `text` into CopyTikTok uint16 ids with `SystemBodyMacro` parity."""
     body = text
     if body.startswith(_BOS_STR):
-        body = body[len(_BOS_STR):]
+        body = body[len(_BOS_STR) :]
     if body.endswith(_EOS_STR):
-        body = body[:-len(_EOS_STR)]
-    body = normalize_extra_body(body, rk_canon, canonical_sys_section)
+        body = body[: -len(_EOS_STR)]
+    body = normalize_extra_body(
+        body,
+        canonical_sys_section=canonical_sys_section,
+        strip_empty_terminal_tc=strip_empty_terminal_tc,
+    )
     ids_body = enc_fn(body)
     n_b = len(ids_body)
     out = np.empty(n_b + 2, dtype=np.uint16)
@@ -146,43 +437,41 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
         pos = end
 
 
-def _open_gz_line_stream(path: str):
-    """Open gzipped JSONL via `zcat` subprocess (~41 MB/s) with pure-Python `gzip` fallback."""
-    zcat_bin = shutil.which("zcat")
-    if zcat_bin:
-        proc = subprocess.Popen(
-            [zcat_bin, path],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            bufsize=1 << 20,
-        )
-        return proc, proc.stdout
-    return None, gzip.open(path, "rb")
+class _StreamSlot:
+    """Per-file streaming cursor inside `_TierProducer` for simultaneous round-robin full-EOF coverage."""
 
+    __slots__ = ("path", "thin_mod", "pass_idx", "line_idx", "fh")
 
-def _close_stream(proc, fh):
-    if fh is not None:
-        try:
-            fh.close()
-        except Exception:
-            pass
-    if proc is not None:
-        try:
-            proc.terminate()
-        except Exception:
-            pass
-        try:
-            proc.wait(timeout=1.0)
-        except Exception:
+    def __init__(self, path: str, thin_threshold_bytes: int):
+        self.path = path
+        sz = os.path.getsize(path) if os.path.isfile(path) else 0
+        # Multi-GB files use 4-stratum disjoint crc32 byte-header thinning -> 4x faster full-EOF multilingual sweep
+        self.thin_mod = 4 if sz >= thin_threshold_bytes else 1
+        self.pass_idx = 0
+        self.line_idx = 0
+        self.fh = None
+
+    def ensure_open(self):
+        if self.fh is None:
+            self.fh = _open_fast_gz_reader(self.path)
+            self.line_idx = 0
+
+    def advance_pass(self):
+        self.close()
+        self.pass_idx += 1
+        self.line_idx = 0
+
+    def close(self):
+        if self.fh is not None:
             try:
-                proc.kill()
-                proc.wait(timeout=0.5)
+                self.fh.close()
             except Exception:
                 pass
+            self.fh = None
 
 
 class _TierProducer:
-    """Background daemon streaming one or more `sessions.jsonl.gz` subsets round-robin for one rank."""
+    """Background daemon streaming all subsets in a tier **simultaneously round-robin** for one rank."""
 
     def __init__(
         self,
@@ -196,9 +485,14 @@ class _TierProducer:
         res0_prob: float = 0.0,
         unk_prob: float = 0.5,
         require_think: bool = True,
+        strip_empty_terminal_tc: bool = True,
         max_queue: int = 160,
         min_tokens: int = 64,
+        thin_threshold_mb: float = 1500.0,
+        repo_pps_cap: int = 8,
         excl_repos_ref=None,
+        train_repos=frozenset(),
+        res1_repos=frozenset(),
     ):
         self.name = name
         self.paths = [p for p in paths if os.path.isfile(p)]
@@ -212,8 +506,13 @@ class _TierProducer:
         self.res0_prob = float(res0_prob)
         self.unk_prob = float(unk_prob)
         self.require_think = bool(require_think)
+        self.strip_empty_terminal_tc = bool(strip_empty_terminal_tc)
         self.min_tokens = int(min_tokens)
+        self.thin_threshold_bytes = int(max(32.0, float(thin_threshold_mb)) * (1024 * 1024))
+        self.repo_pps_cap = max(1, int(repo_pps_cap))
         self._excl_repos_ref = excl_repos_ref if excl_repos_ref is not None else [frozenset()]
+        self._train_repos = frozenset(train_repos or ())
+        self._res1_repos = frozenset(res1_repos or ())
         self.q = queue.Queue(maxsize=max(8, int(max_queue)))
         self._stop_evt = threading.Event()
         self._thr = None
@@ -221,6 +520,7 @@ class _TierProducer:
         self.toks_produced = 0
         self.docs_filtered_think = 0
         self.docs_filtered_repo = 0
+        self.docs_throttled_pps = 0
         self.loops = 0
         self.errors = 0
 
@@ -245,89 +545,142 @@ class _TierProducer:
             self._thr.join(timeout=2.0)
             self._thr = None
 
+    def _step_slot(self, slot: _StreamSlot, rng, eos_id: int, repo_counts: dict) -> bool:
+        """Advance `slot` until one valid document is produced or EOF / scan budget is reached."""
+        slot.ensure_open()
+        fh = slot.fh
+        if fh is None:
+            return False
+        thin_mod = slot.thin_mod
+        thin_mask = thin_mod - 1
+        target_stratum = (slot.pass_idx + self.rank + (self.seed & 7)) & thin_mask
+        scanned_rank_lines = 0
+        # Bound per-slot scan burst so round-robin stays strictly fair across all open files
+        max_scan = 96 if thin_mod > 1 else 32
+
+        while scanned_rank_lines < max_scan and not self._stop_evt.is_set():
+            raw = fh.readline()
+            if not raw:
+                slot.advance_pass()
+                self.loops += 1
+                return False
+            cur_idx = slot.line_idx
+            slot.line_idx = cur_idx + 1
+            if (cur_idx % self.world) != self.rank:
+                continue
+            scanned_rank_lines += 1
+
+            # Fast 4-stratum disjoint byte-header stride thinning BEFORE json.loads on multi-GB files
+            if thin_mod > 1:
+                if (zlib.crc32(raw[:160]) & thin_mask) != target_stratum:
+                    continue
+
+            hdr_b = raw[:400]
+            if self.res0_prob <= 0.0 and (b'"resolved": 0' in hdr_b or b'"resolved": false' in hdr_b):
+                continue
+
+            try:
+                rec = json.loads(raw)
+            except Exception:
+                self.errors += 1
+                continue
+
+            text = rec.get("text")
+            if not isinstance(text, str) or len(text) < 256:
+                continue
+            if self.require_think and ("<think>" not in text):
+                self.docs_filtered_think += 1
+                continue
+
+            rk = extract_repo_key(rec)
+            excl = self._excl_repos_ref[0]
+            if excl and rk and rk in excl:
+                self.docs_filtered_repo += 1
+                continue
+
+            res = parse_resolved(rec.get("resolved"))
+            if res == 0:
+                if self.res0_prob <= 0.0 or (self.res0_prob < 1.0 and rng.random() >= self.res0_prob):
+                    continue
+            elif res < 0:
+                # Boost unknown-status sessions slightly when repo matches `/data/train` target repos
+                eff_unk = min(1.0, self.unk_prob * 1.4) if (rk and rk in self._train_repos) else self.unk_prob
+                if eff_unk <= 0.0 or (eff_unk < 1.0 and rng.random() >= eff_unk):
+                    continue
+
+            # Online per-repo sqrt-PPS throttling so megarepos cannot drown out multilingual / long-tail repos
+            if rk:
+                cnt = repo_counts.get(rk, 0) + 1
+                repo_counts[rk] = cnt
+                eff_cap = self.repo_pps_cap * (1.5 if rk in self._res1_repos else 1.0)
+                if cnt > eff_cap:
+                    p_keep = math.sqrt(eff_cap / float(cnt))
+                    if rng.random() >= p_keep:
+                        self.docs_throttled_pps += 1
+                        continue
+
+            try:
+                ids_u16 = encode_extra_text(
+                    text,
+                    self.ctok,
+                    self.enc_fn,
+                    canonical_sys_section=self.canonical_sys_section,
+                    strip_empty_terminal_tc=self.strip_empty_terminal_tc,
+                )
+            except Exception:
+                self.errors += 1
+                continue
+
+            L = int(len(ids_u16))
+            if L < self.min_tokens:
+                continue
+            L_no_eos = L - 1 if (L > 0 and int(ids_u16[L - 1]) == eos_id) else L
+            cats_u8 = np.zeros(L, dtype=np.uint8)
+            if L_no_eos > 0:
+                cats_u8[:L_no_eos] = self.tagger.tag_session_slice(ids_u16[:L_no_eos], 0, L_no_eos)
+            item = (ids_u16, cats_u8)
+            while not self._stop_evt.is_set():
+                try:
+                    self.q.put(item, timeout=0.2)
+                    break
+                except queue.Full:
+                    continue
+            self.docs_produced += 1
+            self.toks_produced += L
+            return True
+        return False
+
     def _run(self):
         rng = np.random.default_rng((self.seed, self.rank, 6205))
         n_paths = len(self.paths)
         start_p = self.rank % n_paths
+        ordered_paths = [self.paths[(start_p + k) % n_paths] for k in range(n_paths)]
+        slots = [_StreamSlot(p, self.thin_threshold_bytes) for p in ordered_paths]
+        repo_counts = {}
         eos_id = int(self.ctok.eos_id)
+        rr_idx = 0
         try:
             while not self._stop_evt.is_set():
-                order = [self.paths[(start_p + k) % n_paths] for k in range(n_paths)]
-                if self.loops > 0 and n_paths > 1:
-                    perm = rng.permutation(n_paths)
-                    order = [self.paths[int(i)] for i in perm]
-                for path in order:
-                    if self._stop_evt.is_set():
-                        break
-                    proc, fh = None, None
-                    try:
-                        proc, fh = _open_gz_line_stream(path)
-                        line_idx = 0
-                        for raw in fh:
-                            if self._stop_evt.is_set():
-                                break
-                            cur_idx = line_idx
-                            line_idx += 1
-                            if (cur_idx % self.world) != self.rank:
-                                continue
-                            hdr_b = raw[:400]
-                            if self.res0_prob <= 0.0 and (b'"resolved": 0' in hdr_b or b'"resolved": false' in hdr_b):
-                                continue
-                            try:
-                                rec = json.loads(raw)
-                            except Exception:
-                                self.errors += 1
-                                continue
-                            text = rec.get("text")
-                            if not isinstance(text, str) or len(text) < 256:
-                                continue
-                            if self.require_think and ("<think>" not in text):
-                                self.docs_filtered_think += 1
-                                continue
-                            rk = extract_repo_key(rec)
-                            excl = self._excl_repos_ref[0]
-                            if excl and rk and rk in excl:
-                                self.docs_filtered_repo += 1
-                                continue
-                            res = parse_resolved(rec.get("resolved"))
-                            if res == 0:
-                                if self.res0_prob <= 0.0 or (self.res0_prob < 1.0 and rng.random() >= self.res0_prob):
-                                    continue
-                            elif res < 0:
-                                if self.unk_prob <= 0.0 or (self.unk_prob < 1.0 and rng.random() >= self.unk_prob):
-                                    continue
-                            try:
-                                ids_u16 = encode_extra_text(
-                                    text, self.ctok, self.enc_fn, rk_canon=rk,
-                                    canonical_sys_section=self.canonical_sys_section,
-                                )
-                            except Exception:
-                                self.errors += 1
-                                continue
-                            L = int(len(ids_u16))
-                            if L < self.min_tokens:
-                                continue
-                            # Tag excluding trailing EOS (matches pretag_corpus_parallel)
-                            L_no_eos = L - 1 if (L > 0 and int(ids_u16[L - 1]) == eos_id) else L
-                            cats_u8 = np.zeros(L, dtype=np.uint8)
-                            if L_no_eos > 0:
-                                cats_u8[:L_no_eos] = self.tagger.tag_session_slice(ids_u16[:L_no_eos], 0, L_no_eos)
-                            item = (ids_u16, cats_u8)
-                            while not self._stop_evt.is_set():
-                                try:
-                                    self.q.put(item, timeout=0.2)
-                                    break
-                                except queue.Full:
-                                    continue
-                            self.docs_produced += 1
-                            self.toks_produced += L
-                    except Exception:
-                        self.errors += 1
-                    finally:
-                        _close_stream(proc, fh)
-                self.loops += 1
+                slot = slots[rr_idx]
+                rr_idx = (rr_idx + 1) % n_paths
+                try:
+                    self._step_slot(slot, rng, eos_id, repo_counts)
+                except Exception:
+                    self.errors += 1
+                    slot.advance_pass()
+                if len(repo_counts) > 32768:
+                    # Gentle periodic decay bounds dict memory while preserving megarepo ordering
+                    for k in list(repo_counts.keys()):
+                        v = repo_counts[k] >> 1
+                        if v <= 0:
+                            del repo_counts[k]
+                        else:
+                            repo_counts[k] = v
         except BaseException:
             self.errors += 1
+        finally:
+            for s in slots:
+                s.close()
 
 
 class _TierPacker:
@@ -448,7 +801,7 @@ class _TierPacker:
 
 
 class ExtraCurriculumManager:
-    """Two-tier `/data/train/extra/` curriculum controller (`Tier A: a` + `Tier B: b1,b4,b3`)."""
+    """Two-tier runtime-discovered `/data/train/extra/` curriculum controller (`§1.2`-compliant)."""
 
     def __init__(
         self,
@@ -459,12 +812,15 @@ class ExtraCurriculumManager:
         world: int,
         seed: int,
         ctx_warmup: int = 256,
-        a_subsets: str = "a",
-        b_subsets: str = "b1,b4,b3",
-        p_a_plateau: float = 0.35,
-        p_b_plateau: float = 0.40,
-        mid_start: float = 0.70,
-        cool_start: float = 0.82,
+        a_subsets: str = "",
+        b_subsets: str = "",
+        a_paths: list = None,
+        b_paths: list = None,
+        target_profile: dict = None,
+        p_a_plateau: float = 0.25,
+        p_b_plateau: float = 0.35,
+        mid_start: float = 0.62,
+        cool_start: float = 0.78,
         cool_p_a: float = 0.0,
         b_res0_prob: float = 0.0,
         b_unk_prob: float = 0.5,
@@ -484,7 +840,7 @@ class ExtraCurriculumManager:
 
         def resolve_paths(csv_str: str):
             out = []
-            if not extra_dir or not os.path.isdir(extra_dir):
+            if not extra_dir or not os.path.isdir(extra_dir) or not csv_str:
                 return out
             for s in csv_str.split(","):
                 s = s.strip()
@@ -495,18 +851,32 @@ class ExtraCurriculumManager:
                     out.append(p)
             return out
 
-        a_paths = resolve_paths(a_subsets)
-        b_paths = resolve_paths(b_subsets)
+        eff_a_paths = list(a_paths) if a_paths is not None else resolve_paths(a_subsets)
+        eff_b_paths = list(b_paths) if b_paths is not None else resolve_paths(b_subsets)
+        prof = target_profile or {}
+        require_think = float(prof.get("think_rate", 1.0)) >= 0.50
+        strip_empty_tc = bool(prof.get("strip_empty_terminal_tc", True))
+        train_repos = frozenset(prof.get("train_repos", ()))
+        res1_repos = frozenset(prof.get("res1_repos", ()))
+
+        self.a_names = [os.path.basename(os.path.dirname(p)) or os.path.basename(p) for p in eff_a_paths]
+        self.b_names = [os.path.basename(os.path.dirname(p)) or os.path.basename(p) for p in eff_b_paths]
 
         self.prod_a = _TierProducer(
-            "a", a_paths, ctok, tagger, rank, world, seed + 101,
-            res0_prob=b_res0_prob, unk_prob=b_unk_prob, require_think=True, max_queue=160,
+            "a", eff_a_paths, ctok, tagger, rank, world, seed + 101,
+            res0_prob=b_res0_prob, unk_prob=b_unk_prob,
+            require_think=require_think, strip_empty_terminal_tc=strip_empty_tc,
+            max_queue=160, repo_pps_cap=10,
             excl_repos_ref=self._excl_repos_ref,
+            train_repos=train_repos, res1_repos=res1_repos,
         )
         self.prod_b = _TierProducer(
-            "b", b_paths, ctok, tagger, rank, world, seed + 202,
-            res0_prob=b_res0_prob, unk_prob=b_unk_prob, require_think=True, max_queue=160,
+            "b", eff_b_paths, ctok, tagger, rank, world, seed + 202,
+            res0_prob=b_res0_prob, unk_prob=b_unk_prob,
+            require_think=require_think, strip_empty_terminal_tc=strip_empty_tc,
+            max_queue=160, repo_pps_cap=8,
             excl_repos_ref=self._excl_repos_ref,
+            train_repos=train_repos, res1_repos=res1_repos,
         )
         self.pack_a = _TierPacker(self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303 + rank)
         self.pack_b = _TierPacker(self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404 + rank)
@@ -553,8 +923,16 @@ class ExtraCurriculumManager:
 
     def current_probs(self):
         tf = self.t_frac
-        pa0 = self.p_a_plateau if self.prod_a.active else 0.0
-        pb0 = self.p_b_plateau if self.prod_b.active else 0.0
+        act_a = self.prod_a.active
+        act_b = self.prod_b.active
+        if act_a and act_b:
+            pa0, pb0 = self.p_a_plateau, self.p_b_plateau
+        elif act_a:
+            pa0, pb0 = min(0.65, self.p_a_plateau + self.p_b_plateau), 0.0
+        elif act_b:
+            pa0, pb0 = 0.0, min(0.65, self.p_a_plateau + self.p_b_plateau)
+        else:
+            return 0.0, 0.0
         if tf < self.mid_start:
             pa, pb = pa0, pb0
         elif tf < self.cool_start:
@@ -598,21 +976,29 @@ class ExtraCurriculumManager:
     def stats(self) -> dict:
         tot_b = max(1, self.bins_train + self.bins_a + self.bins_b)
         return {
+            "t_frac": round(self.t_frac, 4),
+            "tier_a": self.a_names,
+            "tier_b": self.b_names,
             "bins_train": int(self.bins_train),
             "bins_a": int(self.bins_a),
             "bins_b": int(self.bins_b),
-            "share_train": round(self.bins_train / float(tot_b), 4),
-            "share_a": round(self.bins_a / float(tot_b), 4),
-            "share_b": round(self.bins_b / float(tot_b), 4),
+            "share_train": round(self.bins_train / tot_b, 4),
+            "share_a": round(self.bins_a / tot_b, 4),
+            "share_b": round(self.bins_b / tot_b, 4),
+            "toks_train": int(self.toks_train),
+            "toks_a": int(self.toks_a),
+            "toks_b": int(self.toks_b),
             "prod_a_docs": int(self.prod_a.docs_produced),
             "prod_b_docs": int(self.prod_b.docs_produced),
-            "prod_a_toks": int(self.prod_a.toks_produced),
-            "prod_b_toks": int(self.prod_b.toks_produced),
+            "prod_a_loops": int(self.prod_a.loops),
+            "prod_b_loops": int(self.prod_b.loops),
+            "filt_think_b": int(self.prod_b.docs_filtered_think),
             "filt_repo_a": int(self.prod_a.docs_filtered_repo),
             "filt_repo_b": int(self.prod_b.docs_filtered_repo),
-            "filt_think_b": int(self.prod_b.docs_filtered_think),
+            "throttled_pps_a": int(self.prod_a.docs_throttled_pps),
+            "throttled_pps_b": int(self.prod_b.docs_throttled_pps),
             "q_a": int(self.prod_a.q.qsize()),
             "q_b": int(self.prod_b.q.qsize()),
-            "excl_repos": int(len(self._excl_repos_ref[0])),
-            "errors": int(self.prod_a.errors + self.prod_b.errors),
+            "err_a": int(self.prod_a.errors),
+            "err_b": int(self.prod_b.errors),
         }
