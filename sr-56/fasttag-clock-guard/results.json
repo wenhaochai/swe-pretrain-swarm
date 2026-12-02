@@ -1,0 +1,36 @@
+[
+  {
+    "case": "near",
+    "reads_per_rank": 1,
+    "all_reads_match": true,
+    "exit_codes": [
+      1,
+      1
+    ]
+  },
+  {
+    "case": "stage",
+    "reads_per_rank": 3,
+    "all_reads_match": true,
+    "exit_codes": [
+      1,
+      1
+    ]
+  },
+  {
+    "case": "valid",
+    "reads_per_rank": 5,
+    "all_reads_match": true,
+    "exit_codes": [
+      0,
+      0
+    ],
+    "stages": [
+      2,
+      3,
+      1
+    ],
+    "exposure": 7168,
+    "finite_model_tensors": 110
+  }
+]

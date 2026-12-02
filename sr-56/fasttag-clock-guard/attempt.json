@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Validated two required clock broadcasts on two CPU/Gloo ranks; stage-recheck predicate explicitly forced in fault test. No launch."}
