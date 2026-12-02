@@ -1005,7 +1005,8 @@ class MHGAU(nn.Module):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
-        self.embed = nn.Embedding(V, D)
+        self.n_ctrl_bos = max(0, int(c.get("n_ctrl_bos", 0)))
+        self.embed = nn.Embedding(V + self.n_ctrl_bos, D)
         self.emb_norm = nn.Parameter(torch.ones(D))
         self.layers = nn.ModuleList([MHGAULayer(c, i) for i in range(c["layers"])])
         self.norm = nn.Parameter(torch.ones(D))
@@ -1022,7 +1023,12 @@ class MHGAU(nn.Module):
 
     def attach_surface_rows(self, rows: torch.Tensor, variant: int = 0):
         """Attach compile-away factorized lexical surface rows (`[V, 3]`) for training & holdout evaluation."""
-        self._surface_rows = rows.to(device=self.embed.weight.device, dtype=torch.long)
+        r_dev = rows.to(device=self.embed.weight.device, dtype=torch.long)
+        tot_v = self.embed.weight.shape[0]
+        if r_dev.shape[0] < tot_v:
+            ext = torch.arange(r_dev.shape[0], tot_v, device=r_dev.device, dtype=torch.long).unsqueeze(1).expand(-1, r_dev.shape[1])
+            r_dev = torch.cat([r_dev, ext], dim=0)
+        self._surface_rows = r_dev
         self._surface_variant = int(variant)
 
     def set_emb_drop(self, p: float):
@@ -1039,6 +1045,23 @@ class MHGAU(nn.Module):
         folded = lexical.embed(all_ids, self.embed.weight, self._surface_rows.to(dev), variant=self._surface_variant)
         self.embed.weight.copy_(folded)
         self._surface_rows = None
+        self._ws_dirty = True
+
+    @torch.no_grad()
+    def strip_ctrl_embed_rows(self):
+        """Compile away training-only `AgentBOS-CTRL` rows `[V .. V+K-1]` before saving (`0` checkpoint params)."""
+        V = int(self.c["vocab"])
+        if self.embed.weight.shape[0] > V:
+            new_emb = nn.Embedding(
+                V, self.embed.weight.shape[1],
+                device=self.embed.weight.device, dtype=self.embed.weight.dtype,
+            )
+            new_emb.weight.copy_(self.embed.weight[:V])
+            self.embed = new_emb
+        if self._surface_rows is not None and self._surface_rows.shape[0] > V:
+            self._surface_rows = self._surface_rows[:V].contiguous()
+        self.n_ctrl_bos = 0
+        self.c["n_ctrl_bos"] = 0
         self._ws_dirty = True
 
     def embed_tokens(self, ids_flat: torch.Tensor, dt: torch.dtype) -> torch.Tensor:
@@ -1117,9 +1140,15 @@ class MHGAU(nn.Module):
             nn.init.trunc_normal_(t, std=1.0, a=-2.0, b=2.0, generator=g)
             return t.to(self.embed.weight.device)
 
-        z = tn(self.embed.weight.shape)
-        self.embed.weight.copy_(z / D)
+        V = int(self.c["vocab"])
+        z = tn((V, D))
+        self.embed.weight[:V].copy_(z / D)
         self.lm_head.weight.copy_(z / math.sqrt(D))
+        if self.embed.weight.shape[0] > V:
+            bos_idx = max(0, min(V - 1, int(self.c.get("bos_id", 0))))
+            self.embed.weight[V:].copy_(
+                self.embed.weight[bos_idx].unsqueeze(0).expand(self.embed.weight.shape[0] - V, -1)
+            )
         self.emb_norm.fill_(1.0)
         self.norm.fill_(1.0)
 
@@ -1443,7 +1472,10 @@ class _M:
         self.model = model
         self.tok = tok
         self.device = device
-        self.bos_id = None
+        if bool(model.c.get("eval_sink_bos", False)):
+            self.bos_id = int(model.c.get("bos_id", getattr(tok, "bos_id", 0)))
+        else:
+            self.bos_id = None
         self.eos_id = int(model.c.get("eos_id", EOS_ID))
         self.context = int(context)
         self._is_custom = isinstance(tok, CopyTikTok)

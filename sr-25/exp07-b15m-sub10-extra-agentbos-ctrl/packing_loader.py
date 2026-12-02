@@ -412,12 +412,15 @@ def build_eval_aligned_bins(
     ctx_warmup: int = 8192,
     epoch: int = 0,
     golden_part_tile: bool = False,
+    interior_sink_bos: bool = False,
 ):
     if sess_indices is None:
         sess_indices = range(len(offs))
-    S = max(1, T // 2)
-    warm = min(max(0, int(ctx_warmup)), max(1, T // 4))
-    warm_tile = min(max(int(ctx_warmup), max(1, T // 8)), max(1, T // 4))
+    p_int = 1 if bool(interior_sink_bos) else 0
+    T_int = max(2, int(T) - p_int)
+    S = max(1, T_int // 2)
+    warm = min(max(0, int(ctx_warmup)), max(1, T_int // 4))
+    warm_tile = min(max(int(ctx_warmup), max(1, T_int // 8)), max(1, T_int // 4))
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -428,11 +431,11 @@ def build_eval_aligned_bins(
             continue
         if n <= T:
             if n == T:
-                full_bins.append([(s_idx, slo, shi, 0)])
+                full_bins.append([(s_idx, slo, shi, 0, 0)])
             else:
-                short_segs.append((-n, s_idx, slo, shi, 0))
+                short_segs.append((-n, s_idx, slo, shi, 0, 0))
         elif golden_part_tile:
-            full_bins.append([(s_idx, slo, slo + T, 0)])
+            full_bins.append([(s_idx, slo, slo + T, 0, 0)])
             cur = T
             if epoch > 0:
                 hv_f = (
@@ -441,55 +444,57 @@ def build_eval_aligned_bins(
                     else ((s_idx * 0.38196601125) % 1.0)
                 )
                 u_ep = (hv_f + float(epoch) * 0.6180339887498949) % 1.0
-                extra_ov = int(round(u_ep * float(max(0, T // 4))))
+                extra_ov = int(round(u_ep * float(max(0, T_int // 4))))
             else:
                 extra_ov = 0
             first_int = True
             while cur < n:
                 rem = n - cur
-                if rem <= T - warm_tile:
-                    if rem >= max(1, T // 2):
-                        full_bins.append([(s_idx, shi - T, shi, T - rem)])
+                if rem <= T_int - warm_tile:
+                    if rem >= max(1, T_int // 2):
+                        full_bins.append([(s_idx, shi - T_int, shi, T_int - rem, p_int)])
                     else:
-                        lo_t = max(0, cur - warm_tile)
-                        seg_t = n - lo_t
+                        lo_t = max(p_int, cur - warm_tile)
+                        seg_t = (n - lo_t) + p_int
                         sf_t = cur - lo_t
                         if seg_t == T:
-                            full_bins.append([(s_idx, slo + lo_t, shi, sf_t)])
+                            full_bins.append([(s_idx, slo + lo_t, shi, sf_t, p_int)])
                         else:
-                            short_segs.append((-seg_t, s_idx, slo + lo_t, shi, sf_t))
+                            short_segs.append((-seg_t, s_idx, slo + lo_t, shi, sf_t, p_int))
                     break
                 sf_w = min(cur, warm_tile + (extra_ov if first_int else 0))
-                sf_w = min(sf_w, max(1, T // 2))
+                sf_w = min(sf_w, max(1, T_int // 2))
                 first_int = False
-                if rem <= T - sf_w:
-                    full_bins.append([(s_idx, shi - T, shi, T - rem)])
+                if rem <= T_int - sf_w:
+                    full_bins.append([(s_idx, shi - T_int, shi, T_int - rem, p_int)])
                     break
                 lo_w = cur - sf_w
-                hi_w = lo_w + T
-                full_bins.append([(s_idx, slo + lo_w, slo + hi_w, sf_w)])
+                hi_w = lo_w + T_int
+                full_bins.append([(s_idx, slo + lo_w, slo + hi_w, sf_w, p_int)])
                 cur = hi_w
         elif one_win_per_sess:
-            n_win = (n - T + S - 1) // S + 1
+            n_win = (n - T_int + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
             w = (int(epoch) + hv) % n_win
             if w == 0:
-                full_bins.append([(s_idx, slo, slo + T, 0)])
+                full_bins.append([(s_idx, slo, slo + T, 0, 0)])
             elif w == n_win - 1:
-                full_bins.append([(s_idx, shi - T, shi, warm)])
+                full_bins.append([(s_idx, shi - T_int, shi, warm, p_int)])
             else:
-                lo = w * S
-                full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
+                lo = min(w * S, n - T_int)
+                full_bins.append([(s_idx, slo + lo, slo + lo + T_int, warm, p_int)])
         else:
             lo, prev = 0, 0
             while True:
-                hi = min(n, lo + T)
-                seg_len = hi - lo
-                sf = prev - lo
+                prep = 0 if lo == 0 else p_int
+                cap = T - prep
+                hi = min(n, lo + cap)
+                seg_len = (hi - lo) + prep
+                sf = max(0, prev - lo)
                 if seg_len == T:
-                    full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
+                    full_bins.append([(s_idx, slo + lo, slo + hi, sf, prep)])
                 else:
-                    short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, sf))
+                    short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, sf, prep))
                 if hi >= n:
                     break
                 prev = hi
@@ -497,16 +502,16 @@ def build_eval_aligned_bins(
 
     short_segs.sort()
     packed_bins, heap = [], []
-    for neg_len, s_idx, a_lo, a_hi, sf in short_segs:
+    for neg_len, s_idx, a_lo, a_hi, sf, prep in short_segs:
         seg_len = -neg_len
         if heap and heap[0][0] + seg_len <= T:
             used, b_idx = heapq.heappop(heap)
-            packed_bins[b_idx].append((s_idx, a_lo, a_hi, sf))
+            packed_bins[b_idx].append((s_idx, a_lo, a_hi, sf, prep))
             if used + seg_len < T:
                 heapq.heappush(heap, (used + seg_len, b_idx))
         else:
             b_idx = len(packed_bins)
-            packed_bins.append([(s_idx, a_lo, a_hi, sf)])
+            packed_bins.append([(s_idx, a_lo, a_hi, sf, prep)])
             if seg_len < T:
                 heapq.heappush(heap, (seg_len, b_idx))
     return full_bins + packed_bins
@@ -534,8 +539,10 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
     for i, segs in enumerate(bins):
         used = 0
         area = 0.0
-        for _, a_lo, a_hi, _ in segs:
-            L = a_hi - a_lo
+        for seg in segs:
+            a_lo, a_hi = seg[1], seg[2]
+            prep = int(seg[4]) if len(seg) > 4 else 0
+            L = (a_hi - a_lo) + prep
             used += L
             area += _seg_area(L)
         rem = max(0, T - used)
@@ -559,6 +566,7 @@ def pack_epoch_sharded_bins(
     epoch: int,
     layer_windows=None,
     golden_part_tile: bool = False,
+    interior_sink_bos: bool = False,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -569,7 +577,7 @@ def pack_epoch_sharded_bins(
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
-                golden_part_tile=golden_part_tile,
+                golden_part_tile=golden_part_tile, interior_sink_bos=interior_sink_bos,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -580,12 +588,12 @@ def pack_epoch_sharded_bins(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
-                        golden_part_tile=golden_part_tile,
+                        golden_part_tile=golden_part_tile, interior_sink_bos=interior_sink_bos,
                     )
                 )
             shard_bounds.append(len(all_bins))
     if not all_bins:
-        all_bins = [[(-1, 0, min(T, int(offs[-1, 1]) if len(offs) else T), 0)]]
+        all_bins = [[(-1, 0, min(T, int(offs[-1, 1]) if len(offs) else T), 0, 0)]]
         shard_bounds = [0, 1]
     return all_bins, shard_bounds, compute_bin_costs(all_bins, T, layer_windows=layer_windows)
 
@@ -656,10 +664,9 @@ def assemble_and_tag_bin_groupb(
     eos_id: int,
     cpe_rids: np.ndarray = None,
     orphan_prefix: int = 4096,
+    doc_ctrl_ids: np.ndarray = None,
 ):
-    """Assembles a `T`-token packed bin with Rotated-Prefix Orphan-Copy Damping (`cat=7 -> 9`),
-    per-token corpus index `corp_pos` (`int64`, `-1` for ineligible), and segment spans for `SharedRepoCPE`.
-    """
+    """Assembles a `T`-token packed bin with `AgentBOS-CTRL` + `InteriorSinkBOS` + Rotated-Prefix Orphan-Copy Damping."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -669,28 +676,62 @@ def assemble_and_tag_bin_groupb(
     seg_ends = np.empty(n_s, dtype=np.int32)
     seg_rids = np.empty(n_s, dtype=np.int32)
     pos = 0
-    for idx_s, (s_idx, a_lo, a_hi, sf) in enumerate(segs):
-        L = a_hi - a_lo
-        ids[pos:pos + L] = toks[a_lo:a_hi]
+    for idx_s, seg in enumerate(segs):
+        s_idx, a_lo, a_hi, sf = int(seg[0]), int(seg[1]), int(seg[2]), int(seg[3])
+        prep = int(seg[4]) if len(seg) > 4 else 0
+        L_slice = a_hi - a_lo
+        L = L_slice + prep
+        ctrl_id = (
+            int(doc_ctrl_ids[s_idx])
+            if (doc_ctrl_ids is not None and 0 <= s_idx < len(doc_ctrl_ids))
+            else int(bos_id)
+        )
         seg_starts[idx_s] = pos
         seg_ends[idx_s] = pos + L
-        if s_idx >= 0:
-            seg_rids[idx_s] = int(cpe_rids[s_idx]) if (cpe_rids is not None and s_idx < len(cpe_rids)) else (s_idx + 1)
-            if sf < L:
-                elig_tgt[pos + sf:pos + L] = True
-                c_sl = cats_mmap[a_lo + sf:a_hi].copy()
-                if orphan_prefix > 0 and sf > 0:
-                    op_end = min(L - sf, max(0, int(orphan_prefix)))
-                    if op_end > 0:
-                        sub = c_sl[:op_end]
-                        sub[sub == 7] = 9
-                cats[pos + sf:pos + L] = c_sl
-                corp_pos[pos + sf:pos + L] = np.arange(a_lo + sf, a_hi, dtype=np.int64)
+        if prep == 1:
+            ids[pos] = ctrl_id
+            ids[pos + 1:pos + L] = toks[a_lo:a_hi]
+            elig_tgt[pos] = False
+            if s_idx >= 0:
+                seg_rids[idx_s] = int(cpe_rids[s_idx]) if (cpe_rids is not None and s_idx < len(cpe_rids)) else (s_idx + 1)
+                if sf < L_slice:
+                    elig_tgt[pos + 1 + sf:pos + L] = True
+                    c_sl = cats_mmap[a_lo + sf:a_hi].copy()
+                    if orphan_prefix > 0 and sf > 0:
+                        op_end = min(L_slice - sf, max(0, int(orphan_prefix)))
+                        if op_end > 0:
+                            sub = c_sl[:op_end]
+                            sub[sub == 7] = 9
+                    cats[pos + 1 + sf:pos + L] = c_sl
+                    corp_pos[pos + 1 + sf:pos + L] = np.arange(a_lo + sf, a_hi, dtype=np.int64)
+            else:
+                seg_rids[idx_s] = -1
+                if sf < L_slice:
+                    elig_tgt[pos + 1 + sf:pos + L] = True
+                    cats[pos + 1 + sf:pos + L] = 6
         else:
-            seg_rids[idx_s] = -1
-            if sf < L:
-                elig_tgt[pos + sf:pos + L] = True
-                cats[pos + sf:pos + L] = 6
+            ids[pos:pos + L_slice] = toks[a_lo:a_hi]
+            has_bos_front = (L_slice > 0 and int(ids[pos]) == int(bos_id))
+            if s_idx >= 0 and has_bos_front:
+                ids[pos] = ctrl_id
+            if s_idx >= 0:
+                seg_rids[idx_s] = int(cpe_rids[s_idx]) if (cpe_rids is not None and s_idx < len(cpe_rids)) else (s_idx + 1)
+                sf_eff = max(1, sf) if has_bos_front else sf
+                if sf_eff < L_slice:
+                    elig_tgt[pos + sf_eff:pos + L_slice] = True
+                    c_sl = cats_mmap[a_lo + sf_eff:a_hi].copy()
+                    if orphan_prefix > 0 and sf > 0:
+                        op_end = min(L_slice - sf_eff, max(0, int(orphan_prefix)))
+                        if op_end > 0:
+                            sub = c_sl[:op_end]
+                            sub[sub == 7] = 9
+                    cats[pos + sf_eff:pos + L_slice] = c_sl
+                    corp_pos[pos + sf_eff:pos + L_slice] = np.arange(a_lo + sf_eff, a_hi, dtype=np.int64)
+            else:
+                seg_rids[idx_s] = -1
+                if sf < L_slice:
+                    elig_tgt[pos + sf:pos + L_slice] = True
+                    cats[pos + sf:pos + L_slice] = 6
         pos += L
     _pad_tail_2048(ids, pos, T, eos_id)
     return ids, cats, elig_tgt, corp_pos, seg_starts, seg_ends, seg_rids
@@ -710,6 +751,7 @@ def build_dense_targets_groupb(
     boundary = (ids_2d == eos_id) | (tgt0_2d == eos_id) | (~elig_pred)
     boundary[:, -1] = True
     valid = ~boundary
+    tgt0_2d = np.where(valid, tgt0_2d, 0)
     corp_tgt = np.where(valid, corp_tgt, -1)
     return tgt0_2d.reshape(-1), cat_tgt.reshape(-1), valid.reshape(-1), corp_tgt.reshape(-1)
 
@@ -738,12 +780,19 @@ class StageLoader:
         cpe_do_update: bool = True,
         srho=None,
         orphan_prefix: int = 4096,
+        doc_ctrl_ids: np.ndarray = None,
+        extra_pool=None,
+        p_extra_fn=None,
+        step_offset: int = 0,
+        interior_sink_bos: bool = False,
+        ctx_warmup: int = 128,
         start_ep: int = 0,
         start_frac: float = 0.0,
         autostart: bool = True,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
+        self.rank = int(rank)
         self.world = int(world)
         self.bl = max(1, self.B // self.world)
         self.N_loc = self.bl * self.T
@@ -759,6 +808,14 @@ class StageLoader:
         self.cpe_do_update = bool(cpe_do_update)
         self.srho = srho
         self.orphan_prefix = int(orphan_prefix)
+        self.doc_ctrl_ids = doc_ctrl_ids
+        self.extra_pool = extra_pool
+        self.p_extra_fn = p_extra_fn
+        self.step_offset = int(step_offset)
+        self.interior_sink_bos = bool(interior_sink_bos)
+        self.ctx_warmup = int(ctx_warmup)
+        self.primary_steps_consumed = 0
+        self.extra_steps_consumed = 0
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -865,8 +922,11 @@ class StageLoader:
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
         elig_2d = np.empty((self.bl, T), dtype=bool)
-        corp_2d = np.empty((self.bl, T), dtype=np.int64)
+        corp_2d = np.empty((self.bl, T), dtype=int if False else np.int64)
         seg_meta = [None] * self.bl
+        rng_extra = np.random.default_rng((self.data_seed, 88211, self.rank))
+        loc_step = 0
+        phi_gold = 0.6180339887498949
         try:
             while not self._stop_evt.is_set():
                 slot_idx = None
@@ -884,13 +944,30 @@ class StageLoader:
                     ep += 1
                     pos = 0
                     self._load_epoch(ep)
+
+                g_step = self.step_offset + loc_step
+                p_ex = float(self.p_extra_fn(g_step)) if (self.extra_pool is not None and self.p_extra_fn is not None) else 0.0
+                is_extra_step = (p_ex > 0.0) and (((float(g_step + 1) * phi_gold) % 1.0) < p_ex)
+
                 base = pos * self.B + self.lo
                 for j in range(self.bl):
-                    b_idx = int(self._perm[base + j])
-                    ids_1d, cats_1d, elig_1d, corp_1d, ss, se, sr = assemble_and_tag_bin_groupb(
-                        self.toks, self.cats_mmap, self.bins[b_idx], T,
-                        self.bos_id, self.eos_id, self.cpe_rids, self.orphan_prefix,
-                    )
+                    ex_tup = None
+                    if is_extra_step and self.extra_pool is not None:
+                        ex_tup = self.extra_pool.sample_bin(
+                            T, rng_extra,
+                            orphan_prefix=self.orphan_prefix,
+                            interior_sink_bos=self.interior_sink_bos,
+                            ctx_warmup=self.ctx_warmup,
+                        )
+                    if ex_tup is not None:
+                        ids_1d, cats_1d, elig_1d, corp_1d, ss, se, sr = ex_tup
+                    else:
+                        b_idx = int(self._perm[base + j])
+                        ids_1d, cats_1d, elig_1d, corp_1d, ss, se, sr = assemble_and_tag_bin_groupb(
+                            self.toks, self.cats_mmap, self.bins[b_idx], T,
+                            self.bos_id, self.eos_id, self.cpe_rids, self.orphan_prefix,
+                            doc_ctrl_ids=self.doc_ctrl_ids,
+                        )
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
                     elig_2d[j] = elig_1d
@@ -915,14 +992,14 @@ class StageLoader:
                             cat_cpe,
                             valid_flat[r0:r1].astype(np.uint8),
                             ss, se, sr,
-                            do_update=self.cpe_do_update,
+                            do_update=(self.cpe_do_update and not is_extra_step),
                             out_mult_f32=cpe_np[r0:r1],
                         )
                 else:
                     cpe_np.fill(1.0)
 
                 pq_np = sl["prev_q8"].numpy()
-                if self.srho is not None:
+                if self.srho is not None and not is_extra_step:
                     self.srho.gather_prev_q8(corp_tgt_flat, pq_np)
                 else:
                     pq_np.fill(255)
@@ -937,14 +1014,16 @@ class StageLoader:
                 sl["val"].numpy()[:] = valid_flat
                 sl["corp_tgt"][:] = corp_tgt_flat
 
-                item = (slot_idx, cu_len, mx)
+                item = (slot_idx, cu_len, mx, bool(is_extra_step))
                 while not self._stop_evt.is_set():
                     try:
                         self.q.put(item, timeout=0.2)
                         break
                     except queue.Full:
                         continue
-                pos += 1
+                loc_step += 1
+                if not is_extra_step:
+                    pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -960,7 +1039,11 @@ class StageLoader:
         item = self.q.get()
         if isinstance(item, BaseException):
             raise item
-        slot_idx, cu_len, mx = item
+        slot_idx, cu_len, mx, is_ex = item
+        if is_ex:
+            self.extra_steps_consumed += 1
+        else:
+            self.primary_steps_consumed += 1
         sl = self._slots[slot_idx]
         corp_tgt_np = sl["corp_tgt"].copy()
         if device.type == "cuda":
