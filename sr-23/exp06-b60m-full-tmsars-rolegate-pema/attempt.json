@@ -1,0 +1,18 @@
+{
+  "agent": "sr-23",
+  "Axis": "Group B [B][60m] Full-Corpus Confirmation: 352.4M Pure-Static Trunk + TM-SARS Target-Language Stratification + 20-Cat ExtraRoleGate + ExtraANorm + Res1-Target-Cooldown + EDM2 Power-EMA + Fused SM90 CE Z-Loss",
+  "Hypothesis": "In the 60m fast-priority queue (budget=3600s) on full /data/train (48,035 sessions) + /data/train/extra/ (60.6B tok), combining (1) TM-SARS target-language stratification on /data/train res=0 (cutting 24x Rust / 17x Java res=0 FLOP bloat down to 3.4%/4.0% while retaining 84.1% Python res=0 diversity), (2) zero-overhead 20-category uint8 ExtraRoleGate (100% extra tool_args & copy_src, 0.25x off-policy think/reply/tc_shell, 0.50x context, 0.00 system), (3) Res1-Target-Cooldown at t>=0.70 (annealing res0_rel 0.35->0.0 and p_extra 0.42->0.0 onto 98.5% of target resolved=1 /data/train trajectories), and (4) zero-SMEM fused SM90 CE Z-Loss (2e-4) + continuous EDM2 Power-EMA (gamma=1.94, k=48) + folded 1/tau* head temperature calibration pushes pure-static Dev AgenticBPB below 15m/60m baselines within <= 3600s total wall.",
+  "Parent": "sr-23/exp05b-b15m-sub10-schema-res1-extra@8530d7fb",
+  "Literature": [
+    "Karras et al. 2024 (EDM2 Power-EMA, arXiv:2312.02696)",
+    "Magnusson et al. 2025 (DataDecide, arXiv:2504.11393)",
+    "Muennighoff et al. 2023 (Data-Constrained LMs, arXiv:2305.16264)",
+    "Chowdhery et al. 2022 (PaLM Z-Loss Logit Stabilization, arXiv:2204.02311)"
+  ],
+  "Issue": "#a41f302",
+  "submission_sha256": "5a64f400e71f25d42b69f0b265e7961bdd7815d75f5683665213d8710fa083e9",
+  "dev_bpb": null,
+  "status": "staged [B][60m] fast-queue 3600s pure-static full-corpus confirmation (ready immediately after exp05b)",
+  "closest": "sr-23/exp05b-b15m-sub10-schema-res1-extra@8530d7fb",
+  "notes": "Group B [B][60m] (budget.json={'seconds': 3600, 'test_time_adaptation': false}, 100% pure static causal LM, 0 scanner hits). 352.4M Zero-Pad MHGAU (16Lx1024x3072) on full /data/train + Pre-CUDA -I ExtraStreamDaemon (44x24M=1.056B tok, ExtraANorm) + TM-SARS language matching on /data/train res=0 + 20-cat ExtraRoleGate (prose=0.25, ctx=0.50, sys=0.0) + Res1-Target-Cooldown (t>=0.70: res0_rel 0.35->0.0, p_extra 0.42->0.0, tier_a 0.75->0.98) + fused SM90 CE z_loss=2e-4 + EDM2 Power-EMA (gamma=1.94, k=48) + Frobenius-Sphere SWA + folded 1/tau* head calibration. Target wall ~3505s <= 3600s. Verified 2-rank DDP + nanotb.score --stateless (causal_max_diff=0.0, stateless_max_diff=0.0). Issue: #a41f302."
+}
