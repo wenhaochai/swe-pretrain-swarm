@@ -24,6 +24,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
 import collections
+from contextlib import ExitStack, contextmanager
 import datetime
 import glob
 import hashlib
@@ -31,6 +32,7 @@ import heapq
 import json
 import math
 import multiprocessing
+import pickle
 import queue
 import re
 import shutil
@@ -39,6 +41,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -91,6 +94,36 @@ CANONICAL_SPECIALS = [
     "<tool_response>",
     "</tool_response>",
 ]
+
+
+@contextmanager
+def _best_effort():
+    """Diagnostics/cleanup only: never let them change collective order."""
+    try:
+        yield
+    except Exception:
+        traceback.print_exc()
+
+
+def _rank0_result(rank, use_ddp, label, produce, *, fallback=None):
+    """One cold-path broadcast, on success AND failure. produce must not call collectives."""
+    packet = [None]
+    if rank == 0:
+        try:
+            value = produce()
+            # Pickle inside the guard, not for the first time inside the collective.
+            packet[0] = (None, pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL) if use_ddp else value)
+        except Exception as exc:
+            traceback.print_exc()
+            packet[0] = (f"{label}: {type(exc).__name__}: {exc}", None)
+    if use_ddp:
+        dist.broadcast_object_list(packet, src=0)
+    error, value = packet[0]
+    if error is not None:
+        if fallback is None:
+            raise RuntimeError(error)
+        return fallback(error)
+    return pickle.loads(value) if use_ddp else value
 
 
 def parse():
@@ -464,6 +497,7 @@ class AsyncMetadataScanner:
             return self.result, self.elapsed_s, None
         except Exception as exc:
             self._proc = None
+            traceback.print_exc()
             self.error = str(exc)
             self.cleanup_tmp()
             return None, time.perf_counter() - self._t0, self.error
@@ -807,7 +841,7 @@ def retokenize_corpus_parallel(
     n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
 
-    if rank == 0:
+    def prepare_retok():
         if 0 < args.max_steps <= 16 and args.seq_len < 8192:
             n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
             cal_mb_s = 0.0
@@ -829,13 +863,9 @@ def retokenize_corpus_parallel(
                 n_use = min(n_total, max(1, int(round(n_total * frac))))
         est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
         tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-        meta = [tmp_dir, int(n_use), float(cal_mb_s)]
-    else:
-        meta = [None, 0, 0.0]
+        return tmp_dir, int(n_use), float(cal_mb_s)
 
-    if use_ddp:
-        dist.broadcast_object_list(meta, src=0)
-    tmp_dir, n_use, cal_mb_s = meta[0], int(meta[1]), float(meta[2])
+    tmp_dir, n_use, cal_mb_s = _rank0_result(rank, use_ddp, "retokenization", prepare_retok)
 
     doc_indices = (
         np.linspace(0, n_total - 1, n_use, dtype=np.int64)
@@ -888,11 +918,12 @@ def retokenize_corpus_parallel(
     total_toks = sum(shard_toks)
     merged_path = os.path.join(tmp_dir, "merged.u16")
 
-    if rank == 0:
+
+    def prepare_file():
         with open(merged_path, "wb") as f_m:
             f_m.truncate(total_toks * 2)
-    if use_ddp:
-        dist.barrier()
+
+    _rank0_result(rank, use_ddp, "prepare shared corpus file", prepare_file)
 
     byte_off = sum(shard_toks[:rank]) * 2
     if shard_toks[rank] > 0:
@@ -1144,11 +1175,12 @@ def pretag_corpus_parallel(
     total_toks = int(len(toks))
     n_docs = len(offs)
     cats_path = os.path.join(tmp_dir, "merged_cats.u8")
-    if rank == 0:
+
+    def prepare_file():
         with open(cats_path, "wb") as f_c:
             f_c.truncate(total_toks)
-    if use_ddp:
-        dist.barrier()
+
+    _rank0_result(rank, use_ddp, "prepare shared corpus file", prepare_file)
 
     bounds = np.linspace(0, n_docs, world + 1, dtype=np.int64)
     d0, d1 = int(bounds[rank]), int(bounds[rank + 1])
@@ -2066,14 +2098,46 @@ def split_and_guard_holdout_docs(
     return fit_docs, val_docs, train_excl
 
 
+def _publish_setup(path, info):
+    tmp = path + f".tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(info, f)
+    os.replace(tmp, path)
+
+
+def _setup_launch():
+    # On the production single-node torchrun, siblings share the elastic agent PID.
+    # A late-importing peer must also accept an error published before it started.
+    agent = os.getppid() if ("TORCHELASTIC_RUN_ID" in os.environ and
+                             os.environ.get("LOCAL_WORLD_SIZE") == os.environ.get("WORLD_SIZE", "1")) else None
+    launch = [os.environ.get(k) for k in ("TORCHELASTIC_RUN_ID", "TORCHELASTIC_RESTART_COUNT",
+                                          "MASTER_ADDR", "MASTER_PORT")]
+    return launch + [agent], agent is not None
+
+
 def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
-    """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
+    """Publish success only after rank 0 has opened its own finished corpus."""
+    ready_flag = os.path.join(args.out, "_setup_ready.json")
+    launch, same_agent = _setup_launch()
+    if rank != 0:
+        return _pre_cuda_setup(args, rank, ready_flag, t_start_epoch, launch, same_agent)
+    with ExitStack() as cleanup:
+        try:
+            result = _pre_cuda_setup(args, rank, ready_flag, t_start_epoch, launch, same_agent, cleanup)
+            _publish_setup(ready_flag, result[-1])
+            cleanup.pop_all()  # main now owns the scanner and corpus
+            return result
+        except Exception as exc:
+            traceback.print_exc()
+            with _best_effort():
+                os.makedirs(args.out, exist_ok=True)
+                _publish_setup(ready_flag, {"ts": time.time(), "launch": launch, "error": f"{type(exc).__name__}: {exc}"})
+            raise
+
+
+def _pre_cuda_setup(args, rank, ready_flag, t_start_epoch, launch, same_agent, cleanup=None):
     global _FUSED_SETUP_CTX
     train_dir = os.path.join(args.data, "train")
-    tok_src_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"), args.data)
-    src_toks, src_offs = load_source_tokens(train_dir)
-    src_dec = SourceDecoder(tok_src_path)
-    ready_flag = os.path.join(args.out, "_setup_ready.json")
 
     if rank == 0:
         os.makedirs(args.out, exist_ok=True)
@@ -2081,10 +2145,16 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             try:
                 os.unlink(ready_flag)
             except OSError:
-                pass
+                traceback.print_exc()
+
+        tok_src_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"), args.data)
+        src_toks, src_offs = load_source_tokens(train_dir)
+        src_dec = SourceDecoder(tok_src_path)
 
         # 1. Launch `/usr/bin/gzip -dc` streaming metadata scanner IMMEDIATELY in background
         meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
+
+        cleanup.callback(meta_scanner.close)
 
         # 2. Fit IsoHomoCopyTikTok BPE across all 96 CPU cores
         t_tok0 = time.perf_counter()
@@ -2143,6 +2213,8 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
         tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
 
+        cleanup.callback(_cleanup_retok_dir, tmp_dir, rank)
+
         bounds = np.linspace(0, len(doc_indices), eff_workers + 1, dtype=np.int64)
         tasks_p1 = [(w_i, int(bounds[w_i]), int(bounds[w_i + 1])) for w_i in range(eff_workers)]
         _FUSED_SETUP_CTX = (src_toks, src_offs, src_dec, ctok, tagger, doc_indices, tmp_dir)
@@ -2197,6 +2269,8 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
 
         retok_s = round(time.perf_counter() - t_retok0, 2)
         ready_info = {
+            "launch": launch,
+            "tok_src_path": tok_src_path,
             "ts": time.time(),
             "tmp_dir": tmp_dir,
             "total_toks": int(total_toks),
@@ -2207,10 +2281,6 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             "workers": int(eff_workers),
             "cal_mb_s_1c": round(cal_mb_s, 2),
         }
-        tmp_flag = ready_flag + f".tmp.{os.getpid()}"
-        with open(tmp_flag, "w", encoding="utf-8") as f_rf:
-            json.dump(ready_info, f_rf)
-        os.replace(tmp_flag, ready_flag)
     else:
         meta_scanner = None
         repo_fb_list = None
@@ -2221,14 +2291,19 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
                 try:
                     with open(ready_flag, "r", encoding="utf-8") as f_rf:
                         cand_info = json.load(f_rf)
-                    if float(cand_info.get("ts", 0.0)) >= t_start_epoch - 5.0:
+                    if cand_info.get("launch") == launch and (
+                        same_agent or float(cand_info.get("ts", 0.0)) >= t_start_epoch - 5.0
+                    ):
                         ready_info = cand_info
                         break
                 except Exception:
                     pass
             time.sleep(0.04)
         if ready_info is None:
-            raise RuntimeError("Timed out waiting for rank-0 pre-CUDA setup (_setup_ready.json)")
+            raise RuntimeError("Timed out waiting for rank-0 pre-CUDA setup")
+        if "error" in ready_info:
+            raise RuntimeError(f"rank-0 pre-CUDA setup: {ready_info['error']}")
+        tok_src_path = ready_info["tok_src_path"]
         tmp_dir = str(ready_info["tmp_dir"])
         total_toks = int(ready_info["total_toks"])
         t_tok_fit = float(ready_info["tok_fit_s"])
@@ -2242,18 +2317,16 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     toks = np.memmap(os.path.join(tmp_dir, "merged.u16"), dtype=np.uint16, mode="r", shape=(total_toks,))
     cats_mmap = np.memmap(os.path.join(tmp_dir, "merged_cats.u8"), dtype=np.uint8, mode="r", shape=(total_toks,))
     return (
-        tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
+        tok_src_path, ctok, tagger,
         toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
         repo_fb_list, meta_scanner, tmp_dir, ready_info,
     )
 
 
 def _cleanup_retok_dir(path: str, rank: int):
-    if rank == 0 and path and os.path.isdir(path):
-        try:
-            shutil.rmtree(path, ignore_errors=True)
-        except Exception:
-            pass
+    if rank == 0 and path:
+        with _best_effort():
+            shutil.rmtree(path)
 
 
 
@@ -2631,11 +2704,10 @@ def _run_main():
     retok_tmp_dir = None
     meta_scanner = None
     loader = None
-    _run_ok = False
     try:
         # 1-3. Pre-CUDA 64-worker forked fused setup BEFORE touching CUDA or NCCL
         (
-            tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
+            tok_src_path, ctok, tagger,
             toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
             repo_fb_list, meta_scanner, retok_tmp_dir, retok_stats,
         ) = run_pre_cuda_fused_setup(args, rank, world, t_start_epoch)
@@ -2657,12 +2729,8 @@ def _run_main():
             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
         if rank == 0:
-            ready_flag = os.path.join(args.out, "_setup_ready.json")
-            if os.path.exists(ready_flag):
-                try:
-                    os.unlink(ready_flag)
-                except OSError:
-                    pass
+            with _best_effort():
+                os.unlink(os.path.join(args.out, "_setup_ready.json"))
 
         torch.manual_seed(args.seed)
         if device.type == "cuda":
@@ -2678,13 +2746,13 @@ def _run_main():
         def _slice_raw_meta(raw_m):
             if raw_m is None:
                 return None
-            if len(doc_indices) != len(src_offs):
+            if len(doc_indices) != retok_stats["n_total_docs"]:
                 res_full, repos_full, insts_full = raw_m
                 idx_np = np.asarray(doc_indices, dtype=np.int64)
                 return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
             return raw_m
 
-        if rank == 0:
+        def initial_plan():
             shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
                 prompt_hashes, args.stratify_shards, args.seed + 1000
             )
@@ -2711,17 +2779,12 @@ def _run_main():
             sel_stats["meta_pending_s1"] = bool(meta_pending)
             sel_stats["n_val_eval"] = len(val_eval_docs)
             sel_stats["n_seen_eval"] = len(seen_eval_docs)
-            plan_pkg = (
+            return (
                 shard_of, n_prompts, eff_shards, val_eval_docs, seen_eval_docs, sorted(train_excl_set),
                 p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
             )
-        else:
-            plan_pkg = None
 
-        if use_ddp:
-            obj_list = [plan_pkg]
-            dist.broadcast_object_list(obj_list, src=0)
-            plan_pkg = obj_list[0]
+        plan_pkg = _rank0_result(rank, use_ddp, "initial selection plan", initial_plan)
         (
             shard_of, n_prompts, eff_shards, val_eval_docs, seen_eval_docs, train_excl_list,
             p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
@@ -2808,37 +2871,48 @@ def _run_main():
         pmi_in_n, pmi_out_n = 0, 0
         if int(args.dir_pmi_rank) > 0 and int(args.dir_pmi_pairs) > 0:
             r_req = min(int(args.dir_pmi_rank), int(args.hidden), int(ctok.vocab_size))
-            if rank == 0:
-                enc_pairs = CI.sample_pairs(
+            def prepare_pmi():
+                pairs = CI.sample_pairs(
                     toks, offs, train_excl_set, ctok.vocab_size, args.seed + 31, limit=int(args.dir_pmi_pairs)
                 )
-                fitted_pmi = CI.factors(enc_pairs, ctok.vocab_size, r_req, args.seed + 37, device=device)
-            else:
-                fitted_pmi = None
+                fitted = CI.factors(pairs, ctok.vocab_size, r_req, args.seed + 37, device=device)
+                if not use_ddp or fitted is None:
+                    return fitted
+                di, do, al, ar = fitted
+                r = di.shape[1]
+                if (not 0 < r <= r_req or di.shape != (ctok.vocab_size, r) or do.shape != di.shape
+                        or al.shape != (ctok.vocab_size,) or ar.shape != al.shape):
+                    raise ValueError("unexpected PMI factor shapes")
+                return tuple(t.to(device=device, dtype=d).contiguous() for t, d in zip(
+                    fitted, (torch.float32, torch.float32, torch.uint8, torch.uint8)))
+
+            # Prepare *all* send buffers before committing to any payload broadcasts.
+            hdr_pmi = torch.zeros(1, dtype=torch.int64, device=device)
+            fitted_pmi = None
+            if rank == 0:
+                try:
+                    fitted_pmi = prepare_pmi()
+                    if use_ddp and fitted_pmi is not None:
+                        di_b, do_b, al_b, ar_b = fitted_pmi
+                        hdr_pmi[0] = di_b.shape[1]
+                except Exception:
+                    traceback.print_exc()
+                    fitted_pmi = None  # zero header: all ranks retain normal model initialization
             if use_ddp:
-                hdr_pmi = torch.tensor(
-                    [1 if fitted_pmi is not None else 0, fitted_pmi[0].shape[1] if fitted_pmi is not None else 0],
-                    dtype=torch.int64,
-                    device=device,
-                )
                 dist.broadcast(hdr_pmi, src=0)
-                if int(hdr_pmi[0].item()) == 1:
-                    r_got = int(hdr_pmi[1].item())
-                    if rank == 0:
-                        di_b = fitted_pmi[0].to(device=device, dtype=torch.float32).contiguous()
-                        do_b = fitted_pmi[1].to(device=device, dtype=torch.float32).contiguous()
-                        al_b = fitted_pmi[2].to(device=device, dtype=torch.uint8).contiguous()
-                        ar_b = fitted_pmi[3].to(device=device, dtype=torch.uint8).contiguous()
-                    else:
+                r_got = int(hdr_pmi.item())
+                if r_got:
+                    if rank != 0:
                         di_b = torch.empty((ctok.vocab_size, r_got), dtype=torch.float32, device=device)
-                        do_b = torch.empty((ctok.vocab_size, r_got), dtype=torch.float32, device=device)
+                        do_b = torch.empty_like(di_b)
                         al_b = torch.empty((ctok.vocab_size,), dtype=torch.uint8, device=device)
-                        ar_b = torch.empty((ctok.vocab_size,), dtype=torch.uint8, device=device)
+                        ar_b = torch.empty_like(al_b)
                     dist.broadcast(di_b, src=0)
                     dist.broadcast(do_b, src=0)
                     dist.broadcast(al_b, src=0)
                     dist.broadcast(ar_b, src=0)
                     fitted_pmi = (di_b, do_b, al_b.bool(), ar_b.bool())
+                    del di_b, do_b, al_b, ar_b
                 else:
                     fitted_pmi = None
             if fitted_pmi is not None:
@@ -2989,12 +3063,15 @@ def _run_main():
             ids, cu, mx, tgt, cat_tgt, valid = batch_tuple
             do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
             if do_prof:
-                ev0 = torch.cuda.Event(enable_timing=True)
-                ev1 = torch.cuda.Event(enable_timing=True)
-                ev2 = torch.cuda.Event(enable_timing=True)
-                ev3 = torch.cuda.Event(enable_timing=True)
-                ev4 = torch.cuda.Event(enable_timing=True)
-                ev0.record()
+                with _best_effort():
+                    do_prof = False  # enable the remaining markers only after setup succeeds
+                    ev0 = torch.cuda.Event(enable_timing=True)
+                    ev1 = torch.cuda.Event(enable_timing=True)
+                    ev2 = torch.cuda.Event(enable_timing=True)
+                    ev3 = torch.cuda.Event(enable_timing=True)
+                    ev4 = torch.cuda.Event(enable_timing=True)
+                    ev0.record()
+                    do_prof = True
 
             vf = valid.to(torch.float32)
             cat_idx = cat_tgt.long()
@@ -3055,7 +3132,8 @@ def _run_main():
             need_moe_counts = has_moe and ((lr_cur > 0.0 and t_frac_cur < float(args.swa_wide_start)) or log_moe)
             h = model.hidden(ids, cu, mx, collect_moe_counts=need_moe_counts)
             if do_prof:
-                ev1.record()
+                with _best_effort():
+                    ev1.record()
 
             ce_dt = ce_ws.buf_bf16.dtype
             h_ce = h if h.dtype == ce_dt else h.to(ce_dt)
@@ -3098,11 +3176,13 @@ def _run_main():
                     )
                     total_loss = total_loss + lam3_cur * loss3
             if do_prof:
-                ev2.record()
+                with _best_effort():
+                    ev2.record()
 
             total_loss.backward()
             if do_prof:
-                ev3.record()
+                with _best_effort():
+                    ev3.record()
 
             mtp_work = None
             if mtp_active and use_ddp and world > 1:
@@ -3143,14 +3223,15 @@ def _run_main():
                     mtp_opt.step()
 
             if do_prof:
-                ev4.record()
-                ev4.synchronize()
-                print(
-                    f"[prof_cuda_events {prof_tag}] fwd_trunk={ev0.elapsed_time(ev1):.2f}ms "
-                    f"ce_mtp={ev1.elapsed_time(ev2):.2f}ms bwd={ev2.elapsed_time(ev3):.2f}ms "
-                    f"opt={ev3.elapsed_time(ev4):.2f}ms total={ev0.elapsed_time(ev4):.2f}ms",
-                    flush=True,
-                )
+                with _best_effort():
+                    ev4.record()
+                    ev4.synchronize()
+                    print(
+                        f"[prof_cuda_events {prof_tag}] fwd_trunk={ev0.elapsed_time(ev1):.2f}ms "
+                        f"ce_mtp={ev1.elapsed_time(ev2):.2f}ms bwd={ev2.elapsed_time(ev3):.2f}ms "
+                        f"opt={ev3.elapsed_time(ev4):.2f}ms total={ev0.elapsed_time(ev4):.2f}ms",
+                        flush=True,
+                    )
             return loss_main, st
 
         # 7. Unclocked kernel/allocator warmup (BOTH train grad=True AND eval no_grad=False at `[max_local_toks]`!)
@@ -3203,47 +3284,52 @@ def _run_main():
         first_batch = loader.next(device)
 
         if rank == 0:
-            n_mtp_p = sum(p.numel() for p in mtp_params)
-            print(
-                f"[setup] wall={time.perf_counter()-t_wall0:.1f}s tok_fit={t_tok_fit:.1f}s "
-                f"retok={retok_stats['retok_s']:.1f}s warm={t_warm_s:.1f}s "
-                f"({retok_stats['n_docs']}/{retok_stats['n_total_docs']} docs, {retok_stats['total_toks']/1e9:.3f}B toks) "
-                f"meta={meta_s:.1f}s(err={meta_err}) V={ctok.vocab_size} conj={conj_stats} "
-                f"params={pc['total_params']/1e6:.2f}M(non_emb={pc['non_embed_params']/1e6:.2f}M,"
-                f"act_non_emb={pc['active_non_embed_params']/1e6:.2f}M,"
-                f"log_stored={pc['logical_stored_non_embed']/1e6:.2f}M,"
-                f"log_act={pc['logical_active_non_embed']/1e6:.2f}M,+mtp={n_mtp_p/1e6:.2f}M) "
-                f"moe=(E={args.moe_experts},K={args.moe_top_k},sh={args.moe_shared_inter},exp={args.moe_expert_inter}) "
-                f"pmi=(r={args.dir_pmi_rank},in={pmi_in_n},out={pmi_out_n},{t_pmi_s:.2f}s) "
-                f"muon_buckets={len(opt.groups)} smem_ce={smem_ok}(chunk={ce_chunk_eff}) "
-                f"stages={[(t, b, e) for (t, b, e) in stages]} sel={sel_stats}",
-                flush=True,
-            )
+            with _best_effort():
+                n_mtp_p = sum(p.numel() for p in mtp_params)
+                print(
+                    f"[setup] wall={time.perf_counter()-t_wall0:.1f}s tok_fit={t_tok_fit:.1f}s "
+                    f"retok={retok_stats['retok_s']:.1f}s warm={t_warm_s:.1f}s "
+                    f"({retok_stats['n_docs']}/{retok_stats['n_total_docs']} docs, {retok_stats['total_toks']/1e9:.3f}B toks) "
+                    f"meta={meta_s:.1f}s(err={meta_err}) V={ctok.vocab_size} conj={conj_stats} "
+                    f"params={pc['total_params']/1e6:.2f}M(non_emb={pc['non_embed_params']/1e6:.2f}M,"
+                    f"act_non_emb={pc['active_non_embed_params']/1e6:.2f}M,"
+                    f"log_stored={pc['logical_stored_non_embed']/1e6:.2f}M,"
+                    f"log_act={pc['logical_active_non_embed']/1e6:.2f}M,+mtp={n_mtp_p/1e6:.2f}M) "
+                    f"moe=(E={args.moe_experts},K={args.moe_top_k},sh={args.moe_shared_inter},exp={args.moe_expert_inter}) "
+                    f"pmi=(r={args.dir_pmi_rank},in={pmi_in_n},out={pmi_out_n},{t_pmi_s:.2f}s) "
+                    f"muon_buckets={len(opt.groups)} smem_ce={smem_ok}(chunk={ce_chunk_eff}) "
+                    f"stages={[(t, b, e) for (t, b, e) in stages]} sel={sel_stats}",
+                    flush=True,
+                )
 
         if device.type == "cuda":
             torch.cuda.synchronize()
         if use_ddp:
             dist.barrier()
 
-        clock.init(args.out)
-        raw_budget_s = float(clock.budget_seconds())
-        if args.target_train_wall > 0.0:
-            wall_so_far = time.perf_counter() - t_wall0
-            tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
-            if use_ddp:
-                dist.broadcast(tw_t, src=0)
-            wall_so_far = float(tw_t.item())
-            budget_s = min(raw_budget_s, max(30.0, float(args.target_train_wall) - wall_so_far - 6.5))
-        else:
-            budget_s = raw_budget_s
+        clock_state = None
+
+        def init_clock_budget():
+            nonlocal clock_state
+            clock_state = clock.init(args.out)  # opens rank 0's mandatory clock log
+            raw = float(clock.budget_seconds())
+            if args.target_train_wall > 0.0:
+                wall = float(np.float32(time.perf_counter() - t_wall0))
+                return raw, min(raw, max(30.0, float(args.target_train_wall) - wall - 6.5))
+            return raw, raw
+
+        raw_budget_s, budget_s = _rank0_result(rank, use_ddp, "clock initialization", init_clock_budget)
+        if rank != 0:
+            clock.init(args.out)
         post_cal_reserve_s = 4.5 if args.swa_enable else 1.5
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
         if rank == 0:
-            print(
-                f"[clock] raw_budget={raw_budget_s:.1f}s target_wall={args.target_train_wall:.1f}s "
-                f"wall_so_far={time.perf_counter()-t_wall0:.1f}s train_budget={budget_s:.1f}s step_budget={step_budget_s:.1f}s",
-                flush=True,
-            )
+            with _best_effort():
+                print(
+                    f"[clock] raw_budget={raw_budget_s:.1f}s target_wall={args.target_train_wall:.1f}s "
+                    f"wall_so_far={time.perf_counter()-t_wall0:.1f}s train_budget={budget_s:.1f}s step_budget={step_budget_s:.1f}s",
+                    flush=True,
+                )
 
         # 8. Clocked Speedrun Training Loop + Equal-Token/Equal-Time Curve Logger + Dual-Horizon Spherical SWA
         step = 0
@@ -3260,6 +3346,27 @@ def _run_main():
         last_sync_tot = 0.0
         finalized_in_clock = False
         swa_info = {"enabled": bool(args.swa_enable), "selected": "raw"}
+
+        clock_write_failed = False
+
+        def sync_elapsed():
+            if rank == 0:
+                try:
+                    if clock_write_failed:
+                        raise RuntimeError("clock.stop failed to record a step")
+                    value = float(clock.total())
+                    if not math.isfinite(value) or value < 0:
+                        raise ValueError(f"invalid clock total: {value}")
+                    ctrl_t[0] = value
+                except Exception:
+                    traceback.print_exc()
+                    ctrl_t[0] = -1
+            if use_ddp:
+                dist.broadcast(ctrl_t, src=0)
+            value = float(ctrl_t.item())
+            if value < 0:
+                raise RuntimeError("rank-0 training clock failed")
+            return value
 
         def record_curve_point(tag: str, cur_clock_s: float):
             if len(val_eval_docs) == 0:
@@ -3291,7 +3398,8 @@ def _run_main():
             }
             val_curve.append(rec)
             if rank == 0:
-                print(f"[val_curve] {rec}", flush=True)
+                with _best_effort():
+                    print(f"[val_curve] {rec}", flush=True)
 
         while True:
             step += 1
@@ -3404,15 +3512,13 @@ def _run_main():
                     # Optional test-time +1 loop pass check (`num_passes = loop_num_passes + 1`) in eager+Triton
                     chosen_passes = int(args.loop_num_passes)
                     bpb_extra_pass = None
-                    wall_check = time.perf_counter() - t_wall0
-                    extra_wall_ok = (args.target_train_wall <= 0.0) or (wall_check < (float(args.target_train_wall) - 4.0))
-                    flag_extra = torch.tensor(
-                        [1.0 if (args.test_extra_pass and extra_wall_ok and val_b > 0) else 0.0],
-                        dtype=torch.float32, device=device,
-                    )
-                    if use_ddp:
-                        dist.broadcast(flag_extra, src=0)
-                    if float(flag_extra.item()) > 0.5:
+                    def allow_extra():
+                        wall = time.perf_counter() - t_wall0
+                        return args.target_train_wall <= 0.0 or wall < float(args.target_train_wall) - 4.0
+
+                    if args.test_extra_pass and val_b > 0 and _rank0_result(
+                        rank, use_ddp, "extra pass decision", allow_extra, fallback=lambda _: False,
+                    ):
                         M.uncompile_blocks()
                         p_plus = int(args.loop_num_passes) + 1
                         bpb_extra_pass, _ = eval_trunk_bpb(
@@ -3455,10 +3561,20 @@ def _run_main():
                         "eval_s": swa_info["eval_s"],
                     })
                     if rank == 0:
-                        print(f"[swa_select] {swa_info}", flush=True)
+                        with _best_effort():
+                            print(f"[swa_select] {swa_info}", flush=True)
                 finalized_in_clock = True
 
-            go = clock.stop()
+            try:
+                go = clock.stop()  # the official clock broadcasts go before writing its journal
+            except Exception:
+                if rank != 0:
+                    raise
+                traceback.print_exc()
+                # A post-broadcast journal write failed. Match the decision peers already
+                # received, then fail on our next shared time sample (at most 8 steps).
+                go = clock_state.total < clock_state.budget
+                clock_write_failed = True
 
             near_boundary = (
                 step <= 4
@@ -3469,11 +3585,7 @@ def _run_main():
                 or (args.max_steps == 0 and est_tot >= max(0.0, step_budget_s - 25.0))
             )
             if near_boundary:
-                if rank == 0:
-                    ctrl_t[0] = float(clock.total())
-                if use_ddp:
-                    dist.broadcast(ctrl_t, src=0)
-                new_tot = float(ctrl_t.item())
+                new_tot = sync_elapsed()
                 if step > last_sync_step and not should_finalize_now:
                     avg_dt = max(1e-4, (new_tot - last_sync_tot) / float(step - last_sync_step))
                 last_sync_tot = new_tot
@@ -3483,21 +3595,22 @@ def _run_main():
                 elapsed_s = last_sync_tot + (step - last_sync_step) * avg_dt
 
             if rank == 0 and (is_log_step or finalized_in_clock or not go):
-                anll, acnt = args_stats_out
-                args_nll = float((anll / acnt.clamp(min=1.0)).item())
-                tot_r0 = clock.total()
-                stg_dt = max(1e-6, tot_r0 - stage_start_s)
-                stg_step_s = stg_dt / max(1, stage_steps)
-                stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
-                print(
-                    f"step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}x{cur_B}) "
-                    f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
-                    f"loss={float(loss.item()):.4f} args_nll={args_nll:.4f} "
-                    f"lr={lr_cur:.5f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} "
-                    f"gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f}) "
-                    f"moe=({st['moe_max']:.2f},{st['moe_min']:.2f})",
-                    flush=True,
-                )
+                with _best_effort():
+                    anll, acnt = args_stats_out
+                    args_nll = float((anll / acnt.clamp(min=1.0)).item())
+                    tot_r0 = clock.total()
+                    stg_dt = max(1e-6, tot_r0 - stage_start_s)
+                    stg_step_s = stg_dt / max(1, stage_steps)
+                    stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
+                    print(
+                        f"step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}x{cur_B}) "
+                        f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
+                        f"loss={float(loss.item()):.4f} args_nll={args_nll:.4f} "
+                        f"lr={lr_cur:.5f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} "
+                        f"gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f}) "
+                        f"moe=({st['moe_max']:.2f},{st['moe_min']:.2f})",
+                        flush=True,
+                    )
 
             stop_wall = (args.max_steps == 0 and elapsed_s >= budget_s)
             if finalized_in_clock or not go or stop_wall or (args.max_steps > 0 and step >= args.max_steps):
@@ -3516,11 +3629,7 @@ def _run_main():
             t_frac_next = (step / float(max(1, args.max_steps))) if args.max_steps > 0 else (elapsed_s / max(1.0, step_budget_s))
             if cur_stage_idx + 1 < len(stages) and t_frac_next >= cur_end_frac:
                 if args.max_steps == 0 and not near_boundary:
-                    if rank == 0:
-                        ctrl_t[0] = float(clock.total())
-                    if use_ddp:
-                        dist.broadcast(ctrl_t, src=0)
-                    elapsed_s = float(ctrl_t.item())
+                    elapsed_s = sync_elapsed()
                     last_sync_tot = elapsed_s
                     last_sync_step = step
                     t_frac_next = elapsed_s / max(1.0, step_budget_s)
@@ -3541,7 +3650,7 @@ def _run_main():
 
                     # Hot-swap completed background `AsyncMetadataScanner` plan at stage boundary (`~2ms`)
                     if meta_pending:
-                        if rank == 0:
+                        def refresh_plan():
                             raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.25, force_kill=False)
                             still_running = (meta_err2 == "running")
                             if raw_m2 is not None:
@@ -3563,17 +3672,16 @@ def _run_main():
                                 sel_stats2["meta_hotswapped"] = True
                                 sel_stats2["n_val_eval"] = len(val2)
                                 sel_stats2["n_seen_eval"] = len(seen2)
-                                hs_pkg = ("swapped", val2, seen2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
+                                return ("swapped", val2, seen2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
                             elif still_running:
-                                hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                                return ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
                             else:
-                                hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
-                        else:
-                            hs_pkg = None
-                        if use_ddp:
-                            hs_list = [hs_pkg]
-                            dist.broadcast_object_list(hs_list, src=0)
-                            hs_pkg = hs_list[0]
+                                return ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+
+                        hs_pkg = _rank0_result(
+                            rank, use_ddp, "metadata hot swap", refresh_plan,
+                            fallback=lambda err: ("failed", None, None, None, None, None, None, meta_s, err),
+                        )
                         if hs_pkg[0] == "swapped":
                             meta_pending = False
                             _, val_eval_docs, seen_eval_docs, excl2_l, p_inc, repo_ids, sel_stats, meta_s, meta_err = hs_pkg
@@ -3581,12 +3689,14 @@ def _run_main():
                             resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
                             epoch_cache.clear()
                             if rank == 0:
-                                print(f"[meta_hotswap] meta_s={meta_s:.1f}s err={meta_err} sel={sel_stats}", flush=True)
+                                with _best_effort():
+                                    print(f"[meta_hotswap] meta_s={meta_s:.1f}s err={meta_err} sel={sel_stats}", flush=True)
                         elif hs_pkg[0] == "failed":
                             meta_pending = False
                             meta_s, meta_err = hs_pkg[7], hs_pkg[8]
                             if rank == 0:
-                                print(f"[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
+                                with _best_effort():
+                                    print(f"[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
 
                     cur_stage_idx += 1
                     cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
@@ -3600,17 +3710,17 @@ def _run_main():
                         orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
                     )
                     if rank == 0:
-                        print(
-                            f"[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
-                            f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
-                            flush=True,
-                        )
+                        with _best_effort():
+                            print(
+                                f"[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
+                                f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
+                                flush=True,
+                            )
 
         loader.stop()
         loader = None
         if device.type == "cuda":
             torch.cuda.synchronize()
-        t_train_done = float(clock.total()) if rank == 0 else elapsed_s
 
         del ce_ws
         if mtp_ws is not None:
@@ -3622,7 +3732,10 @@ def _run_main():
             model.eval()
             opt.sync_fp32_to_model("raw", reproject_sphere=False)
 
-        if rank == 0:
+        def save_checkpoint():
+            if clock_write_failed:
+                raise RuntimeError("clock.stop failed to record a step")
+            t_train_done = float(clock.total())
             os.makedirs(args.out, exist_ok=True)
             ctok.save(os.path.join(args.out, "custom_tok.json"))
             torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
@@ -3659,17 +3772,16 @@ def _run_main():
                 f"stages={stage_log} swa={swa_info}",
                 flush=True,
             )
-        _run_ok = True
+
+        # The checkpoint status broadcast is also the final rendezvous.
+        _rank0_result(rank, use_ddp, "checkpoint", save_checkpoint)
     finally:
         if loader is not None:
-            loader.stop()
+            with _best_effort():
+                loader.stop()
         if meta_scanner is not None:
-            meta_scanner.close()
-        if _run_ok and use_ddp and dist.is_initialized():
-            try:
-                dist.barrier()
-            except Exception:
-                pass
+            with _best_effort():
+                meta_scanner.close()
         _cleanup_retok_dir(retok_tmp_dir, rank)
         if use_ddp and dist.is_initialized():
             try:
