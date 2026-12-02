@@ -29,6 +29,7 @@ import hashlib
 import heapq
 import json
 import math
+from pathlib import Path
 import queue
 import re
 import shutil
@@ -80,6 +81,8 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
+from mix_window import WindowMixer
+from native_extra import build_pool, pool_digest
 from marginal import fit_bias
 import model as M
 import optim_zero1 as OZ
@@ -192,6 +195,8 @@ def parse():
     ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--strict_primary_split", action="store_true",
                     help="Freeze a verified primary repo split before fitting; retokenize all primary rows")
+    ap.add_argument("--native_extra", action="store_true",
+                    help="Replace eligible primary windows with native extra sessions (requires --strict_primary_split)")
     ap.add_argument("--holdout_docs", type=int, default=48)
     ap.add_argument("--post_reserve_s", type=float, default=60.0)
     ap.add_argument("--target_train_wall", type=float, default=3420.0)
@@ -201,6 +206,8 @@ def parse():
     ap.add_argument("--preflight", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()
+    if args.native_extra and not args.strict_primary_split:
+        ap.error("--native_extra requires --strict_primary_split")
     args.seed = int(args.seed) + int(args.seed_offset)
     return args
 
@@ -1688,6 +1695,7 @@ class StageLoader:
         start_ep: int = 0,
         start_frac: float = 0.0,
         autostart: bool = True,
+        mixer=None,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -1701,6 +1709,8 @@ class StageLoader:
         self.work_match_block = int(work_match_block)
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
+        self.mixer = mixer
+        self.last_extra = None
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -1820,14 +1830,19 @@ class StageLoader:
                     pos = 0
                     self._load_epoch(ep)
                 base = pos * self.B + self.lo
+                replaced = [] if self.mixer is not None else None
+                candidates = 0
                 for j in range(self.bl):
                     b_idx = int(self._perm[base + j])
-                    ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
+                    row = assemble_and_tag_bin_fast(
                         self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
                     )
-                    ids_2d[j] = ids_1d
-                    cats_2d[j] = cats_1d
-                    elig_2d[j] = elig_1d
+                    if self.mixer is not None:
+                        row, rec, candidate = self.mixer.replace(row, epoch=ep, step=pos, lane=self.lo+j, batch=self.B)
+                        candidates += int(candidate)
+                        if rec is not None:
+                            replaced.append(j)
+                    ids_2d[j], cats_2d[j], elig_2d[j] = row
                 tgt_flat, cat_tgt_flat, valid_flat = build_dense_targets(ids_2d, cats_2d, elig_2d, self.eos_id)
                 cu_np, mx, _, _ = M.doc_boundaries_and_pos_np(ids_2d, eos_id=self.eos_id)
 
@@ -1839,7 +1854,17 @@ class StageLoader:
                 sl["cat"].numpy()[:] = cat_tgt_flat
                 sl["val"].numpy()[:] = valid_flat
 
-                item = (slot_idx, cu_len, mx)
+                # Batch-local immutable metadata travels with this ring item. Never
+                # advance a counter here: handoff/stop can discard queued windows.
+                exposure = None
+                if self.mixer is not None:
+                    synth = copy = 0
+                    for j in replaced:
+                        r = slice(j*T, (j+1)*T)
+                        synth += int(np.count_nonzero(valid_flat[r] & (cat_tgt_flat[r] == 6)))
+                        copy += int(np.count_nonzero(valid_flat[r] & (cat_tgt_flat[r] == 7)))
+                    exposure = (candidates, len(replaced), len(replaced)*T, synth, copy)
+                item = (slot_idx, cu_len, mx, exposure)
                 while not self._stop_evt.is_set():
                     try:
                         self.q.put(item, timeout=0.1)
@@ -1862,7 +1887,7 @@ class StageLoader:
         item = self.q.get()
         if isinstance(item, BaseException):
             raise item
-        slot_idx, cu_len, mx = item
+        slot_idx, cu_len, mx, self.last_extra = item
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (
@@ -2192,6 +2217,28 @@ def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torc
     return peak_gb, res_gb
 
 
+def matched_extra(train_dir, ctok, tagger, held, seed, rank, world):
+    """Broadcast the *frozen* exclusions, compare tiny digests, never pickle the pool."""
+    keys = [tuple(sorted(held)) if rank == 0 else None]
+    if world > 1:
+        dist.broadcast_object_list(keys, src=0)
+    try:
+        pool = build_pool(Path(train_dir).absolute(), ctok, tagger, keys[0])
+        mixer = WindowMixer(pool, ctok.eos_id, ctok.bos_id, seed)
+        if not set(keys[0]).isdisjoint(s.repo for s in pool):
+            raise ValueError("held repository admitted to extra pool")
+        status = (pool_digest(pool), None)
+    except Exception as exc:
+        status = (None, f"{type(exc).__name__}: {exc}"[:512])
+    statuses = [status] * world
+    if world > 1:
+        dist.all_gather_object(statuses, status)
+    if any(err is not None for _, err in statuses) or len(set(statuses)) != 1:
+        raise ValueError(f"invalid or inconsistent native extra pool across ranks: {statuses}")
+    return mixer, dict(pool_sessions=len(pool), pool_tokens=sum(len(s.ids) for s in pool),
+                       pool_sources=dict(collections.Counter(s.source for s in pool)), pool_digest=status[0])
+
+
 def _run_main():
     t_wall0 = _PROCESS_START
     args = parse()
@@ -2453,6 +2500,14 @@ def _run_main():
                 holdout_docs, val_doc_ids, p_inc, repo_ids, sel_stats, meta_s, meta_err,
             ) = plan_pkg
             holdout_set = set(holdout_docs)
+
+        mixer = None
+        if args.native_extra:
+            admission_start = time.perf_counter()
+            mixer, extra_summary = matched_extra(train_dir, ctok, tagger, split.held_repos if rank == 0 else None,
+                                                  args.seed, rank, world)
+            extra_summary["setup_s"] = round(time.perf_counter() - admission_start, 3)
+            consumed_extra = np.zeros(5, dtype=np.int64)
 
         # 5. Build logical 24-visit attention-area cost model (`5:1` sliding-1024 : full-32K) + StageLoader cache
         mcfg = _build_inkling_cfg(args, ctok.vocab_size, ctok.bos_id, ctok.eos_id, T_final)
@@ -2802,7 +2857,7 @@ def _run_main():
         loader = StageLoader(
             toks, cats_mmap, cur_T, cur_B, rank, world, args.seed + 1000,
             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-            start_ep=0, start_frac=0.0,
+            start_ep=0, start_frac=0.0, mixer=mixer,
         )
         first_batch = loader.next(device)
 
@@ -2938,6 +2993,8 @@ def _run_main():
             )
 
             go = clock.stop()
+            if mixer is not None:
+                consumed_extra += loader.last_extra
 
             next_swa_frac = swa_milestones[swa_next_i] if swa_next_i < len(swa_milestones) else 2.0
             next_curve_frac = curve_milestones[curve_next_i] if curve_next_i < len(curve_milestones) else 2.0
@@ -3083,7 +3140,7 @@ def _run_main():
                     loader = StageLoader(
                         toks, cats_mmap, cur_T, cur_B, rank, world, args.seed + 1000,
                         ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                        start_ep=ep_next, start_frac=frac_next,
+                        start_ep=ep_next, start_frac=frac_next, mixer=mixer,
                     )
                     if rank == 0:
                         print(
@@ -3098,6 +3155,16 @@ def _run_main():
         if device.type == "cuda":
             torch.cuda.synchronize()
         t_train_done = max(0.0, float(clock.total()) - member_clock0) if rank == 0 else elapsed_s
+
+        if mixer is not None:
+            counts = torch.as_tensor(consumed_extra, device=device)
+            if use_ddp:
+                dist.all_reduce(counts, op=dist.ReduceOp.SUM)
+            candidates, rows, tokens, synth, copy = counts.tolist()
+            extra_summary.update(candidates=candidates, skipped=candidates-rows, rows=rows, tokens=tokens,
+                                 synth_targets=synth, copy_targets=copy, arg_targets=synth+copy)
+            if rank == 0:
+                print(f"[native_extra] {extra_summary}", flush=True)
 
         del ce_ws
         if mtp_ws is not None:
@@ -3250,6 +3317,7 @@ def _run_main():
                     "smem_ce": bool(smem_ok),
                     "conj_stats": conj_stats,
                     "selection": sel_stats,
+                    **({"native_extra": extra_summary} if mixer is not None else {}),
                     "probe_counts": [int(x) for x in probe_counts.tolist()],
                     "stages": stage_log,
                     "swa": swa_info,

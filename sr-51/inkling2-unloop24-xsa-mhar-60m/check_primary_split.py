@@ -1,6 +1,7 @@
-"""Tiny primary-only contract and one optimizer step; no mounted corpus or GPU needed."""
-from contextlib import ExitStack
+"""Tiny primary split and paired native-extra trainer checks; no mounted corpus or GPU needed."""
+from contextlib import ExitStack, redirect_stderr
 import gzip
+import io
 import json
 from pathlib import Path
 import sys
@@ -134,11 +135,12 @@ class Contract(unittest.TestCase):
                 T.main()
         self.assertFalse((self.out/'model.pt').exists())
 
-    def tiny_cli(self):
-        return ['train.py', '--data', str(self.root), '--out', str(self.out),
-                *'''--holdout_docs 3 --max_steps 1 --layers 2 --hidden 32 --mlp_dim 64
-            --heads 2 --kv_heads 1 --head_dim 16 --d_rel 4 --loop_start 1 --loop_end 2 --attn_res_block 1 --seq_len 128 --batch 1
-            --target_vocab 320 --swa_k 0 --smem_ce 0 --compile 0 --preflight 0 --checkpoint_loop 0'''.split()]
+    def tiny_cli(self, *, out=None, steps=1, batch=1):
+        return ['train.py', '--data', str(self.root), '--out', str(out or self.out),
+                '--max_steps', str(steps), '--batch', str(batch), '--target_vocab', '320',
+                *'''--holdout_docs 3 --layers 2 --hidden 32 --mlp_dim 64
+            --heads 2 --kv_heads 1 --head_dim 16 --d_rel 4 --loop_start 1 --loop_end 2 --attn_res_block 1 --seq_len 128
+            --swa_k 0 --smem_ce 0 --compile 0 --preflight 0 --checkpoint_loop 0'''.split()]
 
     def test_legacy_default(self):
         with (patch.object(sys, 'argv', self.tiny_cli()),
@@ -147,6 +149,7 @@ class Contract(unittest.TestCase):
               patch.object(torch.cuda, '_lazy_init', side_effect=AssertionError('GPU init')),
               patch.object(P, 'freeze', side_effect=AssertionError('legacy accessed strict split')),
               patch.object(T, 'strict_plan', side_effect=AssertionError('legacy used strict plan')),
+              patch.object(T, 'build_pool', side_effect=AssertionError('legacy ingested extra')),
               patch.object(T.clock, '_S', None)):
             self.assertFalse(T.parse().strict_primary_split)
             T.main()
@@ -155,6 +158,117 @@ class Contract(unittest.TestCase):
         cfg = json.loads((self.out/'config.json').read_text())['train_summary']
         self.assertEqual(cfg['steps'], 1)
         self.assertNotIn('strict_primary_split', cfg['selection'])
+        self.assertNotIn('native_extra', cfg)
+
+    def test_native_extra_requires_strict(self):
+        with (patch.object(sys, 'argv', self.tiny_cli() + ['--native_extra']),
+              redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as rejected):
+            T.parse()
+        self.assertEqual(rejected.exception.code, 2)
+        self.assertIn('--strict_primary_split', err.getvalue())
+
+    def test_paired_native_extra(self):
+        split = self.freeze()
+        # Long arguments make full, boundary-free rows. Distinct repeated bytes
+        # identify the actual source even when the loader picks an interior window.
+        def text(marker):
+            payload = ''.join(f'{marker*4}{i}' for i in range(128))
+            return (T.CANONICAL_SPECIALS[0] + turn('user', 'edit') + turn('assistant',
+                    '<tool_call>{"name":"cmd","arguments":{"value":"' + payload + '"}}</tool_call>'))
+
+        for row, repo in zip(self.rows, split.repos):
+            row['text'] = text('H' if repo in split.held_repos else 'P')
+        self.render()
+        src = self.train / 'extra' / 'synthetic' / 'sessions.jsonl.gz'
+        src.parent.mkdir(parents=True)
+        with gzip.open(src, 'wt') as f:
+            held = next(r['repo'] for r in self.rows if r['repo_key'] in split.held_repos)
+            for repo, marker in [(held.upper().replace('/', '__') + '__1.0', 'X'), ('donor/ok', 'Z')]:
+                print(json.dumps(dict(repo=repo, text=text(marker), resolved=1)), file=f)
+
+        steps, batch, width = 2, 8, 128
+        def run(enabled):
+            out = self.root / ('enabled' if enabled else 'control')
+            out.mkdir()
+            cli = self.tiny_cli(out=out, steps=steps, batch=batch) + ['--strict_primary_split']
+            if enabled:
+                cli.append('--native_extra')
+            consumed, rates, digests = [], [], []
+            last_batch = None
+            next_batch, opt_step, build_pool = T.StageLoader.next, T.OZ.ShardedInklingMuonH.step, T.build_pool
+
+            def observe_next(loader, device):
+                nonlocal last_batch
+                last_batch = next_batch(loader, device)
+                return last_batch
+
+            def observe_step(opt, lr, adam_lr, *args, **kw):
+                # Observe batches at real, clocked optimizer steps, not when a
+                # row is queued or the unclocked warmup calls the optimizer.
+                if T.clock._S is not None and T.clock._S.t_start is not None:
+                    ids, _, _, _, cats, valid = last_batch
+                    consumed.append(tuple(x.reshape(batch, width).clone() for x in (ids, cats, valid)))
+                    rates.append((lr, adam_lr, kw['batch_mult']))
+                return opt_step(opt, lr, adam_lr, *args, **kw)
+
+            def audit_pool(path, tok, tagger, heldout):
+                self.assertTrue(enabled, 'strict control ingested extra')
+                self.assertEqual(path, self.train)
+                self.assertEqual(set(heldout), split.held_repos)
+                pool = build_pool(path, tok, tagger, heldout)
+                self.assertEqual([(s.source, s.line, s.repo) for s in pool],
+                                 [(src.relative_to(self.train).as_posix(), 2, 'donor_ok')])
+                digests.append(T.pool_digest(pool))
+                return pool
+
+            with (patch.object(sys, 'argv', cli), patch.object(T.clock, '_S', None),
+                  patch.object(torch.cuda, 'is_available', return_value=False),
+                  patch.object(torch.cuda, 'manual_seed_all', return_value=None),
+                  patch.object(torch.cuda, '_lazy_init', side_effect=AssertionError('GPU init')),
+                  patch.object(T, 'build_pool', audit_pool), patch.object(T.StageLoader, 'next', observe_next),
+                  patch.object(T.OZ.ShardedInklingMuonH, 'step', observe_step)):
+                try:
+                    T.main()
+                finally:
+                    if T.clock._S is not None:
+                        T.clock._S.f.close()
+            cfg = json.loads((out/'config.json').read_text())['train_summary']
+            self.assertEqual((cfg['steps'], cfg['total_tokens']), (steps, steps*batch*width))
+            self.assertEqual(len(consumed), steps)
+            if enabled:
+                extra = cfg['native_extra']
+                self.assertRegex(extra['pool_digest'], r'^[0-9a-f]{64}$')
+                self.assertEqual(digests, [extra['pool_digest']])
+                self.assertEqual(extra['pool_sessions'], 1)
+            else:
+                self.assertNotIn('native_extra', cfg)
+            return out, cfg, consumed, rates
+
+        base, _, primary, base_rates = run(False)
+        mixed, cfg, treatment, rates = run(True)
+        for name in ('primary_split.json', 'custom_tok.json'):
+            self.assertEqual((base/name).read_bytes(), (mixed/name).read_bytes(), name)
+        self.assertEqual(base_rates, rates)
+        tok = T.M.CopyTikTok.load(str(base/'custom_tok.json'))
+        rows = synth = copy = 0
+        for (old, oldcats, oldvalid), (new, cats, valid) in zip(primary, treatment):
+            self.assertTrue(torch.equal(oldvalid, valid), 'changed optimizer target budget')
+            for j in range(batch):
+                self.assertIn('PPPP', tok.decode(old[j].tolist()))
+                rendered = tok.decode(new[j].tolist())
+                if 'ZZZZ' in rendered:
+                    rows += 1
+                    synth += int(((cats[j] == 6) & valid[j]).sum())
+                    copy += int(((cats[j] == 7) & valid[j]).sum())
+                else:
+                    self.assertTrue(torch.equal(old[j], new[j]) and torch.equal(oldcats[j], cats[j]))
+        self.assertGreater(rows, 0)
+        self.assertGreater(synth, 0)
+        self.assertGreater(copy, 0)
+        extra = cfg['native_extra']
+        self.assertEqual((extra['rows'], extra['tokens'], extra['synth_targets'], extra['copy_targets'],
+                          extra['arg_targets']), (rows, rows*width, synth, copy, synth+copy))
+        self.assertEqual(extra['candidates'], steps)  # one hashed lane per complete group of eight
 
     def test_trainer(self):
         split = self.freeze()
