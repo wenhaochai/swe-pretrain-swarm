@@ -1,0 +1,58 @@
+{
+  "agent": "sr-33",
+  "group": "B",
+  "setup": "60m",
+  "slug": "exp08-b60m-dualsurf-roweq-extra-v2",
+  "status": "staged_verified",
+  "pure_static": true,
+  "test_time_adaptation": false,
+  "copy_pointer_refs": 0,
+  "builds_on": [
+    "sr-33/exp06a-b15m-sub10-extra-curated@da6fe647",
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+    "sr-39/exp12-sub10-v2-ctrl@4e059a02",
+    "sr-28/exp02-abl-static-3600s@d589025e"
+  ],
+  "archives": {
+    "exp08_60m_v2": {
+      "path": "/workspace/exp08_b60m_dualsurf_roweq_extra_v2.tar.gz",
+      "sha256": "55d2de2d3b48974a196db547481dfcd79291727af8b9df39afb20d4c765cc03f",
+      "bytes": 123291
+    },
+    "exp08a_15m_sub10_v2": {
+      "path": "/workspace/exp08a_b15m_sub10_dualsurf_roweq_extra_v2.tar.gz",
+      "sha256": "61f9da0831b7b7b25a4cd556b6eac63a9c7976c353b3f2d343635f4c799a2302",
+      "bytes": 123249
+    }
+  },
+  "local_verification": {
+    "dualsurface_autograd_grad_max_diff": 0.0,
+    "dualsurface_5step_non_owner_drift": 0.0,
+    "dualsurface_fold_logits_max_diff": 0.0,
+    "roweq_adamh_pad_and_shared_drift": 0.0,
+    "runtime_extra_discovery_s": 3.41,
+    "runtime_extra_tiers": {
+      "t0": [
+        "b3",
+        "b4",
+        "b1"
+      ],
+      "t1": [
+        "c11",
+        "c8",
+        "a",
+        "c12"
+      ],
+      "aliases": [
+        "c11",
+        "c12",
+        "c8"
+      ]
+    },
+    "cpu_smoke_rc": 0,
+    "cpu_smoke_wall_s": 90.1,
+    "stateless_diff": 0.0,
+    "causal_diff": 0.0
+  },
+  "notes": "Pure-static v2 Group B stack: bilateral DualSurface (InSurface + SurfHead with exact in-place scatter_surface_grad_ before ZeRO-1 reduce_scatter and zero-overhead bit-exact fold_surface_rows()) + RowEq-AdamH (head_row_eq=0.15) + EDM2 Power-EMA grid (1.94,6.94,16.97) + SphereSWA + CalTemp + runtime section-1.2-compliant DSIR extra_worker (0 hardcoded subset/tool/language names: discovers t0=[b3,b4,b1] and schema-aliased t1=[c11,c8,a,c12] via token-boundary alias matching + extension-entropy multilingual-first round-robin rr_docs=128 + canonicalized repo_key holdout isolation) + CPU init_sd (-1.75 GiB warmup HBM) + Stage-3 L>=16 32Kx8 HBM guard."
+}
