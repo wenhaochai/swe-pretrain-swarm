@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "6e8b9a82ac1c42b0d3d4c2fa1b0ffd42f06223f3ec5e928694d12cdc9e77f1f4",
+  "submission_sha256": "76fe1c3563f68362a3723bb492c184018d48a8644a84805fd1eaa756beaae2bf",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "submitting_6h_k3",
-  "builds_on": "sr-57/exp07-k2-deep24-deep20-attnres-bimorph-extra-wsd-6h@939c56bb6",
-  "notes": "Group C [C][6h] K=3 1.3532B Heterogeneous Pure-Static Ensemble (member_0 Deep-24L/3072M 495.2M + member_1 Wide-16L/4096M 402.8M + member_2 Deep-20L/3584M 455.3M, budget={\"seconds\":21600}, target_train_wall=20800s, 0 scanner/pointer/TTA strings): disjoint global windows ({5,11,17,23}/{3,7,11,15}/{4,9,14,19}), staggered RoPE (1M/0.5M/2M) & holo_gammas, 861-pt 1/40 3-simplex log-mixture OOS optimizer, DualSurface(in+head), BlockAttnRes(bs=4), BiMorph V-diag, SysBodyMacro(8), /mean_q sampler-inversion fix, 7-pool /data/train/extra/ + smooth WSD cooldown, Dual-Window SWA + PowerEMA, MTP-AdamC."
+  "status": "submitting_6h_k3_v2",
+  "builds_on": "sr-57/exp08-k3-1353m-hybrid-attnres-bimorph-extra-wsd-6h@81825798b",
+  "notes": "Group C [C][6h] exp08v2 K=3 1.3532B Heterogeneous Pure-Static Ensemble (Deep-24L + Wide-16L + Deep-20L, budget={\"seconds\":21600}, target_train_wall=20920s, 0 scanner/pointer/TTA/hardcoded-subset strings): 100% runtime §1.2 extra_streamer (9 subsets b3/b4/b1 + a + c8/c11/c12/c5/c4, OpenHandsBashNorm, empty-arg tool loss masking + terminal-tool submit!=finish guard, runtime subdir template inference, whole-file multilingual residue striding sweeping Go/TS/JS/Rust/PHP/Java Q3+Q4 across disjoint member residues), meta-device fast checkpoint load (assign=True), causality-exact 4096-row IEEE FP32 hybrid linear/geometric _EnsembleM + 2-fold LPT-balanced OOS calibration, norm-preserving MuonH + linear WSD, Dual-Window SWA + PowerEMA."
 }

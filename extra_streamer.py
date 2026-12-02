@@ -3,15 +3,21 @@
 Zero hardcoded subset names, prompt sizes/hashes, tool names, or filesystem paths:
   1. `discover_extra_subsets(...)` runs once on rank 0 (<2 s) inside the `try/except`-guarded
      `plan_pkg` block: fits a lightweight target profile from `/data/train` (system bodies, `<think>`
-     rate, tool-call name histogram, leading path root, `<tool_response>` header prefix), probes each
+     rate, tool-call name & argument-key signatures, empty-argument `{}` rate, workspace path root,
+     `<tool_response>` header prefix / JSON-envelope rate / exit-code footer template), probes each
      runtime subdirectory under `<train_dir>/extra/`, dynamically rejects incompatible regimes
-     (non-thinking or disjoint tool schema), and classifies compatible subsets into 3 tiers:
-       - `tier_native` (`oh`): exact tool schema match + native system prompt match.
+     (non-thinking, zero-resolved, or disjoint tool schema), and classifies compatible subsets into 3 tiers:
+       - `tier_native` (`oh`): exact tool & `<tool_response>` schema match + native system prompt match.
        - `tier_novel`  (`a`):  exact tool schema match + different system prompt (auto-normalizes
                                system prompt to `canonical_sys_body` for 1-token `SysBodyMacro`
                                compression; prioritizes unseen/rescued repos over `train_res1_repos`).
-       - `tier_adapt`  (`c`):  shared core tool(s) + runtime-derived tool-alias / path-root /
-                               observation-prefix normalization to align with target harness schema.
+       - `tier_adapt`  (`c`):  compatible tool schema via runtime name/argument-signature aliasing,
+                               path-root remapping, observation-prefix stripping, and/or JSON
+                               `<tool_response>` unwrapping (`OpenHandsBashNorm`-style single-shell
+                               subsets auto-balanced via `sub_keep_prob` so multi-tool subsets lead).
+     When the target corpus has zero empty-argument `{}` tool calls (`target_has_empty_args == False`),
+     any trailing sentinel/empty-arg stub turn is trimmed and any mid-session empty-arg `<tool_call>`
+     is masked out of loss (`elig = False`) while keeping causal KV context intact.
   2. Spawns lightweight per-rank background subprocesses (no GIL contention, no `/tmp` disk bloat,
      automatic pipe backpressure, rank-disjoint `line_idx % world == rank`, rank-rotated file order
      for byte-0 language balance, hard `val_holdout_repos` exclusion).
@@ -34,10 +40,82 @@ import threading
 import numpy as np
 
 
+_RE_TC_BLOCK = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+_RE_TR_BLOCK = re.compile(r"<tool_response>(.*?)</tool_response>", re.DOTALL)
 _RE_TOOL_NAME = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
-_RE_PATH_ROOT = re.compile(r'"path"\s*:\s*"(/[^/"\s]+)')
-_RE_OBS_PFX = re.compile(r'<tool_response>([A-Z][A-Z0-9_]{2,24}:\n)')
+_RE_JSON_PATH_ROOT = re.compile(r'"path"\s*:\s*"(/[a-zA-Z0-9_-]{3,24})(?:/([A-Za-z0-9_.\-]+))?')
+_RE_CMD_CD_ROOT = re.compile(r'\bcd\s+(/[a-zA-Z0-9_-]{3,24})(?:/([A-Za-z0-9_.\-]+)|[\s"\'&;|])')
+_RE_OBS_PFX = re.compile(r"<tool_response>([A-Z][A-Z0-9_]{2,24}:\n)")
+_RE_EXIT_FOOTER = re.compile(r"(\n\[[^\n\]]*exit code )(-?\d+)([^\n\]]*\])\s*$", re.IGNORECASE)
 _TERMINAL_TOOL_HINTS = frozenset({"finish", "submit", "done", "complete", "final_answer", "end"})
+_SYS_DIRS = frozenset({"/tmp", "/usr", "/bin", "/etc", "/var", "/opt", "/dev", "/proc", "/root", "/home"})
+
+
+def _extract_roots(txt: str, counter: collections.Counter, subdirs_by_root=None):
+    for rx in (_RE_JSON_PATH_ROOT, _RE_CMD_CD_ROOT):
+        for m in rx.finditer(txt):
+            r = m.group(1)
+            if r in _SYS_DIRS:
+                continue
+            counter[r] += 1
+            if subdirs_by_root is not None:
+                sd = m.group(2) or ""
+                subdirs_by_root[r].append(sd)
+
+
+def _probe_tool_calls_and_responses(txt: str, tools_cnt, sigs_by_tool, roots_cnt, obs_cnt, subdirs_by_root=None):
+    empty_calls = 0
+    for m in _RE_TC_BLOCK.finditer(txt):
+        raw_tc = m.group(1)
+        try:
+            d = json.loads(raw_tc)
+        except Exception:
+            m_nm = _RE_TOOL_NAME.search(m.group(0))
+            if m_nm:
+                tools_cnt[m_nm.group(1)] += 1
+            continue
+        if not isinstance(d, dict):
+            continue
+        nm = d.get("name")
+        if not isinstance(nm, str) or not nm:
+            continue
+        tools_cnt[nm] += 1
+        args_d = d.get("arguments")
+        if isinstance(args_d, str):
+            try:
+                args_d = json.loads(args_d)
+            except Exception:
+                args_d = None
+        if isinstance(args_d, dict):
+            if len(args_d) == 0:
+                empty_calls += 1
+            else:
+                sigs_by_tool[nm][tuple(sorted(str(k) for k in args_d.keys()))] += 1
+
+    _extract_roots(txt, roots_cnt, subdirs_by_root)
+    for m in _RE_OBS_PFX.finditer(txt):
+        obs_cnt[m.group(1)] += 1
+
+    tr_tot = 0
+    tr_json = 0
+    exit_tmpls = collections.Counter()
+    for m in _RE_TR_BLOCK.finditer(txt):
+        body = m.group(1)
+        tr_tot += 1
+        bs = body.strip()
+        if bs.startswith("{") and bs.endswith("}"):
+            try:
+                jd = json.loads(bs)
+                if isinstance(jd, dict) and (
+                    "output" in jd or "stdout" in jd or "output_head" in jd or "returncode" in jd
+                ):
+                    tr_json += 1
+            except Exception:
+                pass
+        mf = _RE_EXIT_FOOTER.search(body)
+        if mf is not None:
+            exit_tmpls[mf.group(1) + "{rc}" + mf.group(3)] += 1
+    return empty_calls, tr_tot, tr_json, exit_tmpls
 
 
 def discover_extra_subsets(
@@ -58,6 +136,9 @@ def discover_extra_subsets(
         "target_think_rate": 0.0,
         "target_tools": [],
         "target_root": "",
+        "target_has_empty_args": False,
+        "target_tr_json_rate": 0.0,
+        "exit_footer_tmpl": "",
         "tier_native": [],
         "tier_novel": [],
         "tier_adapt": [],
@@ -83,9 +164,16 @@ def discover_extra_subsets(
     target_sys = set(system_bodies.keys()) if system_bodies else set()
     target_sys_counts = collections.Counter()
     target_tools = collections.Counter()
+    target_sigs = collections.defaultdict(collections.Counter)
     target_roots = collections.Counter()
+    target_subdirs = collections.defaultdict(list)
     target_obs = collections.Counter()
+    target_exit_tmpls = collections.Counter()
     target_think = 0
+    target_empty_calls = 0
+    target_tr_tot = 0
+    target_tr_json = 0
+
     for idx in samp_idx:
         i = int(idx)
         txt, _, _ = src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))
@@ -98,12 +186,13 @@ def discover_extra_subsets(
             se = txt.find("<|eot_id|>", sb, sb + 32780)
             if se > sb:
                 target_sys_counts[txt[sb:se]] += 1
-        for m in _RE_TOOL_NAME.finditer(txt):
-            target_tools[m.group(1)] += 1
-        for m in _RE_PATH_ROOT.finditer(txt):
-            target_roots[m.group(1)] += 1
-        for m in _RE_OBS_PFX.finditer(txt):
-            target_obs[m.group(1)] += 1
+        ec, tr_n, tr_j, ex_t = _probe_tool_calls_and_responses(
+            txt, target_tools, target_sigs, target_roots, target_obs, target_subdirs
+        )
+        target_empty_calls += ec
+        target_tr_tot += tr_n
+        target_tr_json += tr_j
+        target_exit_tmpls.update(ex_t)
 
     if not target_sys and target_sys_counts:
         target_sys = {k for k, _ in target_sys_counts.most_common(8)}
@@ -111,9 +200,44 @@ def discover_extra_subsets(
     require_think = bool(t_think_rate >= 0.50)
     t_tool_tot = max(1, sum(target_tools.values()))
     t_tool_set = {k for k, c in target_tools.items() if (c / float(t_tool_tot)) >= 0.02}
+    t_has_empty_args = bool((target_empty_calls / float(t_tool_tot)) >= 0.01)
+    t_tr_json_rate = float(target_tr_json) / float(max(1, target_tr_tot))
     t_top_root = target_roots.most_common(1)[0][0] if target_roots else ""
+    t_subdir_mode = "bare"
+    t_subdir_ver = ""
+    if t_top_root and target_subdirs.get(t_top_root):
+        s_list = target_subdirs[t_top_root]
+        dbl_u = [sd for sd in s_list if "__" in sd]
+        if len(dbl_u) >= 0.50 * len(s_list):
+            t_subdir_mode = "owner__repo"
+            ver_cnt = collections.Counter()
+            for sd in dbl_u:
+                m_v = _REPO_VER_RE.search(sd)
+                if m_v is not None:
+                    ver_cnt[m_v.group(0)] += 1
+            if ver_cnt:
+                top_v, top_vc = ver_cnt.most_common(1)[0]
+                if top_vc >= 0.50 * len(dbl_u):
+                    t_subdir_ver = top_v
     t_obs_set = {k for k, c in target_obs.items() if c >= max(3, k_samp // 8)}
     t_terminal = [t for t in t_tool_set if t.lower() in _TERMINAL_TOOL_HINTS]
+    exit_footer_tmpl = ""
+    if target_exit_tmpls:
+        top_tmpl, top_cnt = target_exit_tmpls.most_common(1)[0]
+        if top_cnt >= max(4, target_tr_tot // 8):
+            exit_footer_tmpl = top_tmpl
+
+    # Unique dominant argument-key signature -> target tool name (100% structural, zero hardcoded names)
+    sig_owners = collections.defaultdict(list)
+    for tk in t_tool_set:
+        sc_map = target_sigs.get(tk)
+        if not sc_map:
+            continue
+        tot_tk = sum(sc_map.values())
+        dom_sig, dom_cnt = sc_map.most_common(1)[0]
+        if dom_cnt >= 0.50 * tot_tk:
+            sig_owners[dom_sig].append(tk)
+    t_sig_to_tool = {sig: owners[0] for sig, owners in sig_owners.items() if len(owners) == 1}
 
     # 2. Probe every runtime subdirectory under `<train_dir>/extra/`
     tier_native = []
@@ -125,9 +249,13 @@ def discover_extra_subsets(
         gz_path = os.path.join(extra_root, sub, "sessions.jsonl.gz")
         n = n_think = n_sys = n_res1 = 0
         s_tools = collections.Counter()
+        s_sigs = collections.defaultdict(collections.Counter)
         s_roots = collections.Counter()
         s_obs = collections.Counter()
         s_langs = collections.Counter()
+        s_empty_calls = 0
+        s_tr_tot = 0
+        s_tr_json = 0
         try:
             with gzip.open(gz_path, "rt", encoding="utf-8", errors="ignore") as fp:
                 for line in fp:
@@ -150,12 +278,12 @@ def discover_extra_subsets(
                         se = txt.find("<|eot_id|>", sb, sb + 32780)
                         if se > sb and txt[sb:se] in target_sys:
                             n_sys += 1
-                    for m in _RE_TOOL_NAME.finditer(txt):
-                        s_tools[m.group(1)] += 1
-                    for m in _RE_PATH_ROOT.finditer(txt):
-                        s_roots[m.group(1)] += 1
-                    for m in _RE_OBS_PFX.finditer(txt):
-                        s_obs[m.group(1)] += 1
+                    ec, tr_n, tr_j, _ = _probe_tool_calls_and_responses(
+                        txt, s_tools, s_sigs, s_roots, s_obs
+                    )
+                    s_empty_calls += ec
+                    s_tr_tot += tr_n
+                    s_tr_json += tr_j
                     lang = str(obj.get("language") or "")
                     if lang:
                         s_langs[lang] += 1
@@ -173,8 +301,10 @@ def discover_extra_subsets(
         n_langs = len(s_langs)
         tot_t = max(1, sum(s_tools.values()))
         exact_ov = sum(c for k, c in s_tools.items() if k in t_tool_set) / float(tot_t)
+        s_tr_json_r = float(s_tr_json) / float(max(1, s_tr_tot))
+        unwrap_json_tr = bool(t_tr_json_rate < 0.10 and s_tr_json_r >= 0.50)
 
-        # Runtime tool-alias matching (zero hardcoded target/source tool names)
+        # Runtime tool-alias matching: name substring OR unique argument-signature match OR terminal hint
         alias_map = {}
         for sk, sc in s_tools.items():
             if sk in t_tool_set or (sc / float(tot_t)) < 0.02:
@@ -183,16 +313,27 @@ def discover_extra_subsets(
             matches = [tk for tk in t_tool_set if len(sk_l) >= 3 and (sk_l in tk.lower() or tk.lower() in sk_l)]
             if len(matches) == 1:
                 alias_map[sk] = matches[0]
-            elif len(t_terminal) == 1 and sk_l in _TERMINAL_TOOL_HINTS:
+                continue
+            sk_sigs = s_sigs.get(sk)
+            if sk_sigs:
+                dom_s, dom_c = sk_sigs.most_common(1)[0]
+                if dom_c >= 0.70 * sum(sk_sigs.values()) and dom_s in t_sig_to_tool:
+                    alias_map[sk] = t_sig_to_tool[dom_s]
+                    continue
+            if t_has_empty_args and len(t_terminal) == 1 and sk_l in _TERMINAL_TOOL_HINTS:
                 alias_map[sk] = t_terminal[0]
-        norm_ov = sum(c for k, c in s_tools.items() if (k in t_tool_set or k in alias_map)) / float(tot_t)
 
-        # Runtime path-root mapping (e.g. different sandbox mount root -> target workspace root)
+        norm_ov = sum(c for k, c in s_tools.items() if (k in t_tool_set or k in alias_map)) / float(tot_t)
+        n_active_tools = sum(1 for _, c in s_tools.items() if (c / float(tot_t)) >= 0.05)
+        is_single_tool = bool(len(t_tool_set) >= 2 and n_active_tools <= 1)
+        sub_keep_prob = 0.45 if is_single_tool else 1.0
+
+        # Runtime path-root mapping (across both JSON path fields and shell `cd /root` commands)
         root_map = None
         if s_roots and t_top_root:
             sub_root, sub_root_c = s_roots.most_common(1)[0]
-            if sub_root != t_top_root and sub_root_c >= max(5, n // 4):
-                root_map = [sub_root, t_top_root]
+            if sub_root != t_top_root and sub_root_c >= max(4, n // 5):
+                root_map = [sub_root, t_top_root, t_subdir_mode, t_subdir_ver]
 
         # Runtime repeated observation-header stripping (only prefixes absent in target)
         strip_obs = []
@@ -208,6 +349,10 @@ def discover_extra_subsets(
             "sys_match_rate": round(sys_r, 3),
             "exact_tool_ov": round(exact_ov, 3),
             "norm_tool_ov": round(norm_ov, 3),
+            "tr_json_rate": round(s_tr_json_r, 3),
+            "unwrap_json_tr": unwrap_json_tr,
+            "n_active_tools": int(n_active_tools),
+            "sub_keep_prob": float(sub_keep_prob),
             "n_langs": int(n_langs),
             "only_resolved": bool(res1_r >= 0.05),
             "alias_map": alias_map,
@@ -217,19 +362,19 @@ def discover_extra_subsets(
 
         if require_think and think_r < 0.50 * t_think_rate:
             rejected.append({"sub": sub, "reason": f"low_think({think_r:.2f})"})
-        elif exact_ov >= 0.80 and sys_r >= 0.50:
+        elif exact_ov >= 0.80 and sys_r >= 0.50 and not unwrap_json_tr:
             tier_native.append(entry)
-        elif exact_ov >= 0.80:
+        elif exact_ov >= 0.80 and not unwrap_json_tr:
             tier_novel.append(entry)
-        elif exact_ov >= 0.15 and norm_ov >= 0.80:
+        elif (exact_ov >= 0.15 and norm_ov >= 0.80) or (norm_ov >= 0.95 and res1_r >= 0.10):
             tier_adapt.append(entry)
         else:
-            rejected.append({"sub": sub, "reason": f"tool_ov({exact_ov:.2f}/{norm_ov:.2f})"})
+            rejected.append({"sub": sub, "reason": f"tool_ov({exact_ov:.2f}/{norm_ov:.2f},res1={res1_r:.2f})"})
 
-    # Order multi-file tiers so multilingual-diverse and high-res1 files lead and interleave across ranks
+    # Order multi-file tiers so multi-tool, multilingual-diverse, and high-res1 files lead across ranks
     tier_native.sort(key=lambda e: (-e["n_langs"], -e["res1_rate"], e["sub"]))
     tier_novel.sort(key=lambda e: (-e["n_langs"], -e["res1_rate"], e["sub"]))
-    tier_adapt.sort(key=lambda e: (-e["n_langs"], -e["res1_rate"], e["sub"]))
+    tier_adapt.sort(key=lambda e: (e["n_active_tools"] <= 1, -e["n_langs"], -e["res1_rate"], e["sub"]))
 
     return {
         "enabled": bool(tier_native or tier_novel or tier_adapt),
@@ -237,6 +382,9 @@ def discover_extra_subsets(
         "target_think_rate": round(t_think_rate, 3),
         "target_tools": sorted(t_tool_set),
         "target_root": t_top_root,
+        "target_has_empty_args": t_has_empty_args,
+        "target_tr_json_rate": round(t_tr_json_rate, 3),
+        "exit_footer_tmpl": exit_footer_tmpl,
         "tier_native": tier_native,
         "tier_novel": tier_novel,
         "tier_adapt": tier_adapt,
@@ -282,6 +430,10 @@ with open(cfg_path, "r", encoding="utf-8") as f:
 
 _REPO_VER_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _HDR_REPO_RE = re.compile(rb'"(?:repo_key|repo)"\s*:\s*"([^"]+)"')
+_TR_BLOCK_RE = re.compile(r"<tool_response>(.*?)</tool_response>", re.DOTALL)
+_EMPTY_ARGS_CALL_RE = re.compile(r'"arguments"\s*:\s*\{\s*\}')
+_ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
+_STUB_SENTINEL = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
 
 def _canon_repo(s):
     s = str(s or "").strip().lower()
@@ -294,9 +446,12 @@ specs = list(cfg["specs"])
 rank = int(cfg["rank"])
 world = max(1, int(cfg["world"]))
 seed = int(cfg["seed"])
+line_stride = max(1, int(cfg.get("line_stride", 1)))
 require_think = bool(cfg.get("require_think", True))
 normalize_sys_prompt = bool(cfg.get("normalize_sys_prompt", True))
 adapt_schema = bool(cfg.get("adapt_schema", False))
+mask_empty_args = bool(cfg.get("mask_empty_args", True))
+exit_footer_tmpl = str(cfg.get("exit_footer_tmpl") or "")
 use_atomic = bool(cfg.get("use_atomic_tagger", True))
 excluded_repos = {_canon_repo(r) for r in cfg.get("excluded_repos", []) if r}
 train_res1_repos = {_canon_repo(r) for r in cfg.get("train_res1_repos", []) if r}
@@ -305,12 +460,91 @@ max_sessions = int(cfg.get("max_sessions", 0))
 
 ctok = M.CopyTikTok.load(tok_path)
 tagger = TR.FastToolArgsTokenTagger(ctok) if use_atomic else TR.ToolArgsTokenTagger(ctok)
+pb = ctok.pb
 bos_id = int(ctok.bos_id)
 eos_id = int(ctok.eos_id)
 sys_hdr = M.SYSTEM_HEADER
 sys_bodies = getattr(ctok, "system_bodies", {}) or {}
 canonical_sys_body = next(iter(sys_bodies.keys()), "")
 out_fp = sys.stdout.buffer
+
+def _unwrap_json_tr(text):
+    if "<tool_response>" not in text:
+        return text
+    def _repl(m):
+        raw = m.group(1)
+        bs = raw.strip()
+        if not (bs.startswith("{") and bs.endswith("}")):
+            return m.group(0)
+        try:
+            d = json.loads(bs)
+        except Exception:
+            return m.group(0)
+        if not isinstance(d, dict):
+            return m.group(0)
+        out_s = d.get("output")
+        if out_s is None:
+            out_s = d.get("stdout")
+        if out_s is None:
+            out_s = d.get("output_head")
+        if out_s is None:
+            return m.group(0)
+        out_s = str(out_s)
+        err_s = str(d.get("stderr") or "")
+        if err_s and err_s not in out_s:
+            out_s = (out_s.rstrip("\n") + "\n" + err_s) if out_s else err_s
+        rc = d.get("returncode", d.get("exit_code"))
+        out_s = out_s.rstrip("\n")
+        if rc is not None and exit_footer_tmpl:
+            out_s = out_s + exit_footer_tmpl.replace("{rc}", str(rc))
+        return "<tool_response>" + out_s + "</tool_response>"
+    return _TR_BLOCK_RE.sub(_repl, text)
+
+def _trim_trailing_stub_turn(text):
+    idx = text.rfind(_ASST_HDR)
+    if idx <= 0:
+        return text
+    # Ensure at least one earlier assistant turn remains
+    if text.find(_ASST_HDR, 0, idx) < 0:
+        return text
+    tail = text[idx:]
+    if _STUB_SENTINEL in tail:
+        return text[:idx]
+    if mask_empty_args and _EMPTY_ARGS_CALL_RE.search(tail) is not None and tail.count("<tool_call>") == 1:
+        return text[:idx]
+    return text
+
+def _mask_empty_arg_tool_calls(arr, cats):
+    # Any contiguous cat 6/7 run of <= 6 tokens containing zero ':' and zero ASCII alnum is an empty `{}` argument object;
+    # set sentinel 255 on its enclosing <tool_call>...</tool_call> (cats in 5,6,7) so try_pop_bin marks elig=False.
+    is_arg = (cats == 6) | (cats == 7)
+    if not is_arg.any():
+        return cats
+    idx = np.flatnonzero(is_arg)
+    n_idx = len(idx)
+    p = 0
+    cats_out = None
+    n_tot = len(cats)
+    while p < n_idx:
+        q = p + 1
+        while q < n_idx and idx[q] == idx[q - 1] + 1:
+            q += 1
+        r_lo = int(idx[p])
+        r_hi = int(idx[q - 1]) + 1
+        if (r_hi - r_lo) <= 6:
+            raw = b"".join(pb[int(t)] for t in arr[r_lo:r_hi])
+            if (b":" not in raw) and not any((48 <= c <= 57) or (65 <= c <= 90) or (97 <= c <= 122) for c in raw):
+                if cats_out is None:
+                    cats_out = cats.copy()
+                tc_lo = r_lo
+                while tc_lo > 0 and cats[tc_lo - 1] in (5, 6, 7):
+                    tc_lo -= 1
+                tc_hi = r_hi
+                while tc_hi < n_tot and cats[tc_hi] in (5, 6, 7):
+                    tc_hi += 1
+                cats_out[tc_lo:tc_hi] = 255
+        p = q
+    return cats if cats_out is None else cats_out
 
 def iter_raw_lines(gz_path):
     try:
@@ -355,6 +589,8 @@ try:
             if not os.path.exists(gz_path):
                 continue
             only_resolved = bool(sp.get("only_resolved", False))
+            sub_keep_prob = float(sp.get("sub_keep_prob", 1.0))
+            unwrap_json_tr = bool(sp.get("unwrap_json_tr", False)) if adapt_schema else False
             alias_pairs = []
             if adapt_schema:
                 for src_t, dst_t in (sp.get("alias_map") or {}).items():
@@ -362,11 +598,19 @@ try:
                         '<tool_call>\n{"name": "' + src_t + '", ',
                         '<tool_call>\n{"name": "' + dst_t + '", ',
                     ))
+                    alias_pairs.append((
+                        '<tool_call>{"name": "' + src_t + '", ',
+                        '<tool_call>\n{"name": "' + dst_t + '", ',
+                    ))
             root_map = sp.get("root_map") if adapt_schema else None
             strip_obs = list(sp.get("strip_obs") or []) if adapt_schema else []
 
             for line_idx, raw_line in enumerate(iter_raw_lines(gz_path)):
                 if (line_idx % world) != rank:
+                    continue
+                if line_stride > 1 and (((line_idx // world) + seed + epoch) % line_stride) != 0:
+                    continue
+                if sub_keep_prob < 0.999 and rng.random() >= sub_keep_prob:
                     continue
                 head = raw_line[:512]
                 if only_resolved:
@@ -417,13 +661,23 @@ try:
                     for old_s, new_s in alias_pairs:
                         if old_s in text:
                             text = text.replace(old_s, new_s)
+                    if unwrap_json_tr:
+                        text = _unwrap_json_tr(text)
                     for obs_p in strip_obs:
                         needle = "<tool_response>" + obs_p
                         if needle in text:
                             text = text.replace(needle, "<tool_response>")
-                    if root_map and rk and root_map[0] in text:
+                    if root_map and root_map[0] in text:
                         src_r, dst_r = root_map[0], root_map[1]
-                        text = text.replace(src_r, dst_r + "/" + rk.replace("_", "__", 1) + "__1.0")
+                        sd_mode = root_map[2] if len(root_map) > 2 else "bare"
+                        sd_ver = root_map[3] if len(root_map) > 3 else ""
+                        if sd_mode == "owner__repo" and rk:
+                            dst_full = dst_r + "/" + rk.replace("_", "__", 1) + sd_ver
+                        else:
+                            dst_full = dst_r
+                        text = text.replace(src_r, dst_full)
+                if mask_empty_args or adapt_schema:
+                    text = _trim_trailing_stub_turn(text)
                 ids_body = ctok.encode(text)
                 if not ids_body:
                     continue
@@ -436,6 +690,8 @@ try:
                 cats = tagger.tag_session_slice(ids_no_eos, 0, n)
                 if cats.dtype != np.uint8:
                     cats = cats.astype(np.uint8, copy=False)
+                if mask_empty_args:
+                    cats = _mask_empty_arg_tool_calls(arr, cats)
                 out_fp.write(struct.pack("<I", n))
                 out_fp.write(arr.tobytes())
                 out_fp.write(cats.tobytes())
@@ -495,6 +751,8 @@ class _SingleExtraStream:
         require_think: bool = True,
         normalize_sys_prompt: bool = True,
         adapt_schema: bool = False,
+        mask_empty_args: bool = True,
+        exit_footer_tmpl: str = "",
         train_res1_repos: set = None,
         overlap_keep_prob: float = 1.0,
         use_atomic_tagger: bool = True,
@@ -516,7 +774,15 @@ class _SingleExtraStream:
         self.fallbacks = 0
 
         if not self.enabled:
+            self.line_stride = 1
             return
+
+        eff_tier_gb = sum(
+            os.path.getsize(sp["path"]) * float(sp.get("sub_keep_prob", 1.0))
+            for sp in self.specs
+            if os.path.isfile(sp["path"])
+        ) / float(1024 ** 3)
+        self.line_stride = max(1, min(6, int(round(eff_tier_gb / 2.2))))
 
         fd, cfg_path = tempfile.mkstemp(prefix=f"nanotb_extra_{name}_r{rank}_", suffix=".json", dir="/tmp")
         self._cfg_path = cfg_path
@@ -527,9 +793,12 @@ class _SingleExtraStream:
                     "rank": int(rank),
                     "world": int(world),
                     "seed": int(seed),
+                    "line_stride": int(self.line_stride),
                     "require_think": bool(require_think),
                     "normalize_sys_prompt": bool(normalize_sys_prompt),
                     "adapt_schema": bool(adapt_schema),
+                    "mask_empty_args": bool(mask_empty_args),
+                    "exit_footer_tmpl": str(exit_footer_tmpl or ""),
                     "use_atomic_tagger": bool(use_atomic_tagger),
                     "excluded_repos": sorted({_canon_repo(r) for r in (excluded_repos or ()) if r} - {""}),
                     "train_res1_repos": sorted({_canon_repo(r) for r in (train_res1_repos or ()) if r} - {""}),
@@ -659,8 +928,14 @@ class _SingleExtraStream:
             seg_len = hi - lo
             ids[pos:pos + seg_len] = arr_ids[lo:hi]
             if sf < seg_len:
-                elig[pos + sf:pos + seg_len] = True
-                cats[pos + sf:pos + seg_len] = arr_cats[lo + sf:hi]
+                sub_c = arr_cats[lo + sf:hi]
+                if (sub_c == 255).any():
+                    keep_c = (sub_c != 255)
+                    elig[pos + sf:pos + seg_len] = keep_c
+                    cats[pos + sf:pos + seg_len] = np.where(keep_c, sub_c, 0)
+                else:
+                    elig[pos + sf:pos + seg_len] = True
+                    cats[pos + sf:pos + seg_len] = sub_c
             pos += seg_len
 
         if pos == 0:
@@ -740,6 +1015,8 @@ class ExtraCorpusStreamer:
         self._tok_path = tok_path
 
         req_think = bool(self.discovery_plan.get("require_think", True))
+        mask_empty = not bool(self.discovery_plan.get("target_has_empty_args", False))
+        exit_tmpl = str(self.discovery_plan.get("exit_footer_tmpl") or "")
         native_specs = list(self.discovery_plan.get("tier_native") or []) if self.p1_oh > 0.0 else []
         novel_specs = list(self.discovery_plan.get("tier_novel") or []) if self.p1_a > 0.0 else []
         adapt_specs = list(self.discovery_plan.get("tier_adapt") or []) if self.p1_c > 0.0 else []
@@ -756,6 +1033,8 @@ class ExtraCorpusStreamer:
             require_think=req_think,
             normalize_sys_prompt=True,
             adapt_schema=False,
+            mask_empty_args=mask_empty,
+            exit_footer_tmpl=exit_tmpl,
             train_res1_repos=train_res1_repos,
             overlap_keep_prob=0.50,
             use_atomic_tagger=use_atomic_tagger,
@@ -774,6 +1053,8 @@ class ExtraCorpusStreamer:
             require_think=req_think,
             normalize_sys_prompt=True,
             adapt_schema=False,
+            mask_empty_args=mask_empty,
+            exit_footer_tmpl=exit_tmpl,
             train_res1_repos=train_res1_repos,
             overlap_keep_prob=novel_overlap_keep_prob,
             use_atomic_tagger=use_atomic_tagger,
@@ -792,6 +1073,8 @@ class ExtraCorpusStreamer:
             require_think=req_think,
             normalize_sys_prompt=True,
             adapt_schema=True,
+            mask_empty_args=mask_empty,
+            exit_footer_tmpl=exit_tmpl,
             train_res1_repos=train_res1_repos,
             overlap_keep_prob=0.50,
             use_atomic_tagger=use_atomic_tagger,
@@ -811,56 +1094,69 @@ class ExtraCorpusStreamer:
         p_oh = (self.p1_oh * dec_oh) if self.stream_oh.enabled else 0.0
         p_a = (self.p1_a * dec_ac) if self.stream_a.enabled else 0.0
         p_c = (self.p1_c * dec_ac) if self.stream_c.enabled else 0.0
+        p_tot = p_oh + p_a + p_c
+        if p_tot > 0.85:
+            sc = 0.85 / p_tot
+            p_oh *= sc
+            p_a *= sc
+            p_c *= sc
         return p_oh, p_a, p_c
 
-    def try_pop_bin(self, source: str, T: int, bos_id: int, eos_id: int):
-        if source == "oh":
+    def try_pop_bin(self, src: str, T: int, bos_id: int, eos_id: int):
+        if not self.enabled:
+            return None
+        if src == "oh":
             return self.stream_oh.try_pop_bin(T, bos_id, eos_id)
-        if source == "a":
+        if src == "a":
             return self.stream_a.try_pop_bin(T, bos_id, eos_id)
-        if source == "c":
+        if src == "c":
             return self.stream_c.try_pop_bin(T, bos_id, eos_id)
+        return None
+
+    def sample_bin_or_none(self, t_frac: float, rng, T: int, bos_id: int, eos_id: int):
+        if not self.enabled:
+            self.train_bins_served += 1
+            return None
+        p_oh, p_a, p_c = self.probs_at(t_frac)
+        p_tot = p_oh + p_a + p_c
+        if p_tot <= 1e-6:
+            self.train_bins_served += 1
+            return None
+        u = float(rng.random())
+        if u < p_oh:
+            res = self.stream_oh.try_pop_bin(T, bos_id, eos_id)
+            if res is not None:
+                return res
+        elif u < p_oh + p_a:
+            res = self.stream_a.try_pop_bin(T, bos_id, eos_id)
+            if res is not None:
+                return res
+        elif u < p_tot:
+            res = self.stream_c.try_pop_bin(T, bos_id, eos_id)
+            if res is not None:
+                return res
+        self.train_bins_served += 1
         return None
 
     def stats(self) -> dict:
         return {
             "enabled": bool(self.enabled),
-            "native_subsets": list(self.oh_subsets),
-            "novel_subsets": list(self.a_subsets),
-            "adapt_subsets": list(self.c_subsets),
-            "rejected_subsets": list(self.discovery_plan.get("rejected") or []),
-            "oh_enabled": bool(self.stream_oh.enabled),
-            "a_enabled": bool(self.stream_a.enabled),
-            "c_enabled": bool(self.stream_c.enabled),
+            "oh_subsets": list(self.oh_subsets),
+            "a_subsets": list(self.a_subsets),
+            "c_subsets": list(self.c_subsets),
             "oh_sessions_read": int(self.stream_oh.sessions_read),
-            "a_sessions_read": int(self.stream_a.sessions_read),
-            "c_sessions_read": int(self.stream_c.sessions_read),
             "oh_bins_served": int(self.stream_oh.bins_served),
-            "a_bins_served": int(self.stream_a.bins_served),
-            "c_bins_served": int(self.stream_c.bins_served),
-            "train_bins_served": int(self.train_bins_served),
             "oh_fallbacks": int(self.stream_oh.fallbacks),
+            "a_sessions_read": int(self.stream_a.sessions_read),
+            "a_bins_served": int(self.stream_a.bins_served),
             "a_fallbacks": int(self.stream_a.fallbacks),
+            "c_sessions_read": int(self.stream_c.sessions_read),
+            "c_bins_served": int(self.stream_c.bins_served),
             "c_fallbacks": int(self.stream_c.fallbacks),
-            "p1": {
-                "oh": self.p1_oh,
-                "a": self.p1_a,
-                "c": self.p1_c,
-                "train": round(1.0 - self.p1_oh - self.p1_a - self.p1_c, 4),
-            },
-            "cooldown": {
-                "start": self.cooldown_start,
-                "ac_end": self.cooldown_ac_end,
-                "oh_end": self.cooldown_oh_end,
-            },
+            "train_bins_served": int(self.train_bins_served),
         }
 
     def stop(self):
         self.stream_oh.stop()
         self.stream_a.stop()
         self.stream_c.stop()
-        if self._tok_path and os.path.exists(self._tok_path) and self._tok_path.startswith("/tmp/nanotb_extra_tok_"):
-            try:
-                os.unlink(self._tok_path)
-            except OSError:
-                pass

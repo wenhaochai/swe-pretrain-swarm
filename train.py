@@ -206,7 +206,7 @@ def parse():
     ap.add_argument("--fball_final", type=float, default=1.0)
     ap.add_argument("--fold_temp_cal", type=int, default=1)
     ap.add_argument("--ensemble_mode", type=int, default=3)
-    ap.add_argument("--target_train_wall", type=float, default=20800.0)
+    ap.add_argument("--target_train_wall", type=float, default=20920.0)
     ap.add_argument("--post_reserve_s", type=float, default=105.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--smoke_max_docs", type=int, default=0)
@@ -2458,114 +2458,271 @@ def optimize_ensemble_weights(
     use_ddp: bool,
     smoke_mode: bool = False,
 ):
-    """LPT-sharded 8-GPU optimization of probability-space log-mixture weights on unseen holdout docs."""
+    """LPT-sharded 8-GPU 2-fold OOS optimization of `(weights, inv_temps, beta_geo)` on unseen holdout docs."""
     K_m = len(member_dirs)
     members = [M._load_single(d, device, shared_tok=ctok) for d in member_dirs]
     if K_m == 1 or not holdout_texts:
-        return [1.0 / max(1, K_m)] * K_m, {"status": "uniform"}
-
-    # Build simplex grid (index 0 is always uniform [1/K_m, ...])
-    unif_w = [1.0 / K_m] * K_m
-    grid = [unif_w]
-    if K_m == 2:
-        for i in range(0, 51):
-            if i == 25:
-                continue
-            w0 = max(1e-6, min(1.0 - 1e-6, i / 50.0))
-            grid.append([w0, 1.0 - w0])
-    else:
-        sub_grid = []
-        for i in range(0, 41):
-            for j in range(0, 41 - i):
-                k = 40 - i - j
-                sub_grid.append([max(1e-6, i / 40.0), max(1e-6, j / 40.0), max(1e-6, k / 40.0)])
-        grid = [unif_w] + [[x / sum(g) for x in g] for g in sub_grid]
-
-    n_g = len(grid)
-    log_w_mat = torch.tensor(np.log(np.clip(np.asarray(grid, dtype=np.float64), 1e-8, 1.0)), dtype=torch.float32, device=device)
-    grid_bits = torch.zeros(n_g, dtype=torch.float64, device=device)
-    mem_bits = torch.zeros(K_m, dtype=torch.float64, device=device)
-    tot_bytes = torch.zeros(1, dtype=torch.float64, device=device)
-    ln2 = math.log(2.0)
-
-    eval_texts = holdout_texts
-    my_docs = lpt_shard_indices(eval_texts, rank, world)
-    for d_idx in my_docs:
-        txt = eval_texts[d_idx]
-        if not txt:
-            continue
-        if smoke_mode and len(txt) > max(seq_len * 16, 24576):
-            cut_tc = txt.find("<|eot_id|>", 18000)
-            txt = txt[:(cut_tc + 10 if 0 < cut_tc <= 32768 else max(seq_len * 16, 24576))]
-        ids_list = ctok.encode(txt)
-        if len(ids_list) < 16:
-            continue
-        offs_list = ctok.token_offsets(txt)
-        a_spans = tool_args_spans(txt, tool_call_spans(txt, assistant_spans(txt)))
-        a_bytes = span_bytes(txt, a_spans)
-        if a_bytes <= 0 or not offs_list:
-            continue
-        a_mask = model_output_mask(txt, np.asarray(offs_list, dtype=np.int64), a_spans)
-        tot_bytes[0] += float(a_bytes)
-        S = max(1, seq_len // 2)
-        lo, prev, n_tok = 0, 0, len(ids_list)
-        while lo < n_tok:
-            hi = min(lo + seq_len, n_tok)
-            sf = max(1, prev - lo)
-            win_ids = ids_list[lo:hi]
-            win_mask = a_mask[lo:hi]
-            if len(win_ids) > sf and bool(win_mask[sf:].any()):
-                ids_2d = torch.tensor([win_ids], dtype=torch.long, device=device)
-                sel_idx = torch.from_numpy(np.flatnonzero(win_mask[sf:len(win_ids)]) + sf).to(device=device, dtype=torch.long)
-                tgt = ids_2d[0].index_select(0, sel_idx)
-                lp_tgt = torch.empty((K_m, int(sel_idx.numel())), dtype=torch.float32, device=device)
-                for m_i, mem in enumerate(members):
-                    lg = mem.logits(ids_2d)[0].index_select(0, sel_idx - 1)
-                    lp = F.log_softmax(lg.float(), dim=-1)
-                    lp_t = lp.gather(1, tgt[:, None]).squeeze(1)
-                    lp_tgt[m_i] = lp_t
-                    mem_bits[m_i] += float((-lp_t).double().sum().item()) / ln2
-                    del lg, lp
-                # Exact mixture log-prob on targets: logsumexp_m (log_w[g, m] + lp_tgt[m, n])
-                for g0 in range(0, n_g, 128):
-                    g1 = min(n_g, g0 + 128)
-                    mix_lp = torch.logsumexp(log_w_mat[g0:g1, :, None] + lp_tgt[None, :, :], dim=1)
-                    grid_bits[g0:g1] += (-mix_lp).double().sum(dim=1) / ln2
-            if hi == n_tok:
-                break
-            prev = hi
-            lo += S
-
-    if use_ddp:
-        dist.all_reduce(grid_bits, op=dist.ReduceOp.SUM)
-        dist.all_reduce(mem_bits, op=dist.ReduceOp.SUM)
-        dist.all_reduce(tot_bytes, op=dist.ReduceOp.SUM)
-
-    raw_tb = float(tot_bytes[0].item())
-    if raw_tb <= 0.0:
-        del members
-        return unif_w, {
-            "status": "zero_arg_bytes_uniform",
-            "weights": [round(x, 4) for x in unif_w],
-            "total_arg_bytes": 0,
+        return [1.0 / max(1, K_m)] * K_m, {
+            "status": "uniform",
+            "inv_temps": [1.0] * K_m,
+            "beta_geo": 0.0,
         }
-    tb = raw_tb
-    gb = (grid_bits / tb).cpu().tolist()
-    mb = (mem_bits / tb).cpu().tolist()
-    best_g = int(np.argmin(gb))
-    if (gb[0] - gb[best_g]) < 1e-5:
-        best_g = 0
-    best_w = [round(float(x), 4) for x in grid[best_g]]
-    best_w = [x / sum(best_w) for x in best_w]
-    info = {
-        "member_bpb": [round(x, 6) for x in mb],
-        "ensemble_bpb": round(gb[best_g], 6),
-        "gain_vs_best_member": round(min(mb) - gb[best_g], 6),
-        "weights": [round(x, 4) for x in best_w],
-        "total_arg_bytes": int(round(tb)),
-    }
-    del members
-    return best_w, info
+
+    is_cuda = (device.type == "cuda")
+    prev_tf32 = bool(torch.backends.cuda.matmul.allow_tf32) if is_cuda else False
+    if is_cuda and prev_tf32:
+        torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        unif_w = [1.0 / K_m] * K_m
+        grid = [unif_w]
+        if K_m == 2:
+            for i in range(0, 51):
+                if i == 25:
+                    continue
+                w0 = max(1e-6, min(1.0 - 1e-6, i / 50.0))
+                grid.append([w0, 1.0 - w0])
+        else:
+            sub_grid = []
+            for i in range(0, 41):
+                for j in range(0, 41 - i):
+                    k = 40 - i - j
+                    sub_grid.append([max(1e-6, i / 40.0), max(1e-6, j / 40.0), max(1e-6, k / 40.0)])
+            grid = [unif_w] + [[x / sum(g) for x in g] for g in sub_grid]
+
+        tau_cands = [1.00, 0.92, 0.96, 1.04, 1.08, 1.12]
+        beta_cands = [0.00, 0.08, 0.15, 0.25, 0.35, 0.50, 0.70, 1.00]
+        n_g = len(grid)
+        n_tau = len(tau_cands)
+        n_beta = len(beta_cands)
+        ln2 = math.log(2.0)
+
+        eval_texts = holdout_texts
+        size_order = sorted(range(len(eval_texts)), key=lambda i: len(eval_texts[i]), reverse=True)
+        fold_of = [0] * len(eval_texts)
+        for ord_pos, doc_i in enumerate(size_order):
+            fold_of[doc_i] = ord_pos & 1
+
+        fold_bytes = torch.zeros(2, dtype=torch.float64, device=device)
+        tau_fold_bits = torch.zeros((2, K_m, n_tau), dtype=torch.float64, device=device)
+        eos_id = int(members[0].eos_id)
+        eot_id_h = int(members[0].eot_id)
+        W_base = [mem._get_head_fp32(1.0) for mem in members]
+        cached_sel = []  # list of (f_id, [h_sel_cpu_m0, ...], tgt_gpu_or_cpu)
+
+        my_docs = lpt_shard_indices(eval_texts, rank, world)
+        for d_idx in my_docs:
+            txt = eval_texts[d_idx]
+            if not txt:
+                continue
+            f_id = int(fold_of[d_idx])
+            if smoke_mode and len(txt) > max(seq_len * 16, 24576):
+                cut_tc = txt.find("<|eot_id|>", 18000)
+                txt = txt[:(cut_tc + 10 if 0 < cut_tc <= 32768 else max(seq_len * 16, 24576))]
+            ids_list = ctok.encode(txt)
+            if len(ids_list) < 16:
+                continue
+            offs_list = ctok.token_offsets(txt)
+            a_spans = tool_args_spans(txt, tool_call_spans(txt, assistant_spans(txt)))
+            a_bytes = span_bytes(txt, a_spans)
+            if a_bytes <= 0 or not offs_list:
+                continue
+            a_mask = model_output_mask(txt, np.asarray(offs_list, dtype=np.int64), a_spans)
+            fold_bytes[f_id] += float(a_bytes)
+            S = max(1, seq_len // 2)
+            lo, prev, n_tok = 0, 0, len(ids_list)
+            while lo < n_tok:
+                hi = min(lo + seq_len, n_tok)
+                sf = max(1, prev - lo)
+                win_ids = ids_list[lo:hi]
+                win_mask = a_mask[lo:hi]
+                if len(win_ids) > sf and bool(win_mask[sf:].any()):
+                    ids_2d = torch.tensor([win_ids], dtype=torch.long, device=device)
+                    cu_r, _, pos_r, dk_r = M.doc_boundaries_and_pos(ids_2d, eos_id=eos_id)
+                    ids_flat = ids_2d.reshape(-1)
+                    log_pos_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
+                    sink_r = (~dk_r) | (ids_flat == eot_id_h) if eot_id_h >= 0 else (~dk_r)
+                    sel_idx = torch.from_numpy(np.flatnonzero(win_mask[sf:len(win_ids)]) + sf).to(
+                        device=device, dtype=torch.long
+                    )
+                    tgt = ids_flat.index_select(0, sel_idx)
+                    h_sels_cpu = []
+                    for m_i, mem in enumerate(members):
+                        h_full = mem._hidden_from_pos(
+                            ids_flat, pos_r, dk_r, cu_r, len(win_ids), log_pos_r, sink_r
+                        )
+                        h_sel = h_full.index_select(0, sel_idx - 1).float()
+                        del h_full
+                        for q0 in range(0, int(sel_idx.numel()), 1024):
+                            q1 = min(int(sel_idx.numel()), q0 + 1024)
+                            lg_c = F.linear(h_sel[q0:q1], W_base[m_i])
+                            tgt_c = tgt[q0:q1]
+                            for t_i, tau in enumerate(tau_cands):
+                                lg_s = lg_c if t_i == 0 else (lg_c * tau)
+                                lp_t = F.log_softmax(lg_s, dim=-1).gather(1, tgt_c[:, None]).squeeze(1)
+                                tau_fold_bits[f_id, m_i, t_i] += float((-lp_t).double().sum().item()) / ln2
+                            del lg_c
+                        h_sels_cpu.append(h_sel.cpu())
+                        del h_sel
+                    cached_sel.append((f_id, h_sels_cpu, tgt.cpu()))
+                if hi == n_tok:
+                    break
+                prev = hi
+                lo += S
+
+        if use_ddp:
+            dist.all_reduce(fold_bytes, op=dist.ReduceOp.SUM)
+            dist.all_reduce(tau_fold_bits, op=dist.ReduceOp.SUM)
+
+        fb0 = float(fold_bytes[0].item())
+        fb1 = float(fold_bytes[1].item())
+        raw_tb = fb0 + fb1
+        if raw_tb <= 0.0:
+            del members, cached_sel
+            return unif_w, {
+                "status": "zero_arg_bytes_uniform",
+                "weights": [round(x, 4) for x in unif_w],
+                "inv_temps": [1.0] * K_m,
+                "beta_geo": 0.0,
+                "total_arg_bytes": 0,
+            }
+
+        both_folds_valid = (fb0 > 0.0) and (fb1 > 0.0)
+        inv_temps = [1.0] * K_m
+        if both_folds_valid:
+            tot_tau_bpb = ((tau_fold_bits[0] + tau_fold_bits[1]) / raw_tb).cpu().numpy()
+            f0_tau_bpb = (tau_fold_bits[0] / fb0).cpu().numpy()
+            f1_tau_bpb = (tau_fold_bits[1] / fb1).cpu().numpy()
+            for m_i in range(K_m):
+                best_ti = int(np.argmin(tot_tau_bpb[m_i]))
+                if (
+                    best_ti != 0
+                    and (f0_tau_bpb[m_i, 0] - f0_tau_bpb[m_i, best_ti]) > 1e-5
+                    and (f1_tau_bpb[m_i, 0] - f1_tau_bpb[m_i, best_ti]) > 1e-5
+                ):
+                    inv_temps[m_i] = float(tau_cands[best_ti])
+
+        W_cal = [mem._get_head_fp32(inv_temps[m_i]) for m_i, mem in enumerate(members)]
+        log_w_mat = torch.tensor(
+            np.log(np.clip(np.asarray(grid, dtype=np.float64), 1e-8, 1.0)),
+            dtype=torch.float32,
+            device=device,
+        )
+        grid_fold_bits = torch.zeros((2, n_g), dtype=torch.float64, device=device)
+        mem_bits = torch.zeros(K_m, dtype=torch.float64, device=device)
+
+        for f_id, h_sels_cpu, tgt_cpu in cached_sel:
+            tgt = tgt_cpu.to(device=device)
+            n_sel = int(tgt.numel())
+            lp_tgt = torch.empty((K_m, n_sel), dtype=torch.float32, device=device)
+            for m_i in range(K_m):
+                h_sel = h_sels_cpu[m_i].to(device=device)
+                for q0 in range(0, n_sel, 1024):
+                    q1 = min(n_sel, q0 + 1024)
+                    lg_c = F.linear(h_sel[q0:q1], W_cal[m_i])
+                    lp_t = F.log_softmax(lg_c, dim=-1).gather(1, tgt[q0:q1, None]).squeeze(1)
+                    lp_tgt[m_i, q0:q1] = lp_t
+                    del lg_c
+                mem_bits[m_i] += float((-lp_tgt[m_i]).double().sum().item()) / ln2
+                del h_sel
+            for g0 in range(0, n_g, 128):
+                g1 = min(n_g, g0 + 128)
+                mix_lp = torch.logsumexp(log_w_mat[g0:g1, :, None] + lp_tgt[None, :, :], dim=1)
+                grid_fold_bits[f_id, g0:g1] += (-mix_lp).double().sum(dim=1) / ln2
+            del lp_tgt, tgt
+
+        if use_ddp:
+            dist.all_reduce(grid_fold_bits, op=dist.ReduceOp.SUM)
+            dist.all_reduce(mem_bits, op=dist.ReduceOp.SUM)
+
+        grid_bits = grid_fold_bits[0] + grid_fold_bits[1]
+        gb = (grid_bits / raw_tb).cpu().tolist()
+        mb = (mem_bits / raw_tb).cpu().tolist()
+        best_g = int(np.argmin(gb))
+        if (gb[0] - gb[best_g]) < 1e-5:
+            best_g = 0
+        if both_folds_valid and best_g != 0:
+            f0_gb = (grid_fold_bits[0] / fb0).cpu().tolist()
+            f1_gb = (grid_fold_bits[1] / fb1).cpu().tolist()
+            if (f0_gb[0] - f0_gb[best_g]) < -2e-4 or (f1_gb[0] - f1_gb[best_g]) < -2e-4:
+                best_g = 0
+        best_w = [round(float(x), 4) for x in grid[best_g]]
+        best_w = [x / sum(best_w) for x in best_w]
+        log_best_w = [math.log(max(1e-8, x)) for x in best_w]
+
+        # 2-fold OOS sweep over hybrid linear / geometric (PoE) mixture parameter `beta_geo`
+        beta_fold_bits = torch.zeros((2, n_beta), dtype=torch.float64, device=device)
+        V_ens = int(W_cal[0].shape[0])
+        for f_id, h_sels_cpu, tgt_cpu in cached_sel:
+            tgt = tgt_cpu.to(device=device)
+            n_sel = int(tgt.numel())
+            h_sels_dev = [h_sels_cpu[m_i].to(device=device) for m_i in range(K_m)]
+            for q0 in range(0, n_sel, 1024):
+                q1 = min(n_sel, q0 + 1024)
+                m_rows = q1 - q0
+                acc_lin = torch.empty((m_rows, V_ens), dtype=torch.float32, device=device)
+                acc_geo = torch.empty((m_rows, V_ens), dtype=torch.float32, device=device)
+                for m_i in range(K_m):
+                    lp_m = F.log_softmax(F.linear(h_sels_dev[m_i][q0:q1], W_cal[m_i]), dim=-1)
+                    if m_i == 0:
+                        torch.mul(lp_m, best_w[m_i], out=acc_geo)
+                        torch.add(lp_m, log_best_w[m_i], out=acc_lin)
+                    else:
+                        acc_geo.add_(lp_m, alpha=best_w[m_i])
+                        lp_m.add_(log_best_w[m_i])
+                        torch.logaddexp(acc_lin, lp_m, out=acc_lin)
+                    del lp_m
+                tgt_c = tgt[q0:q1, None]
+                lp_lin_t = acc_lin.gather(1, tgt_c).squeeze(1)
+                lp_geo_t = F.log_softmax(acc_geo, dim=-1).gather(1, tgt_c).squeeze(1)
+                del acc_lin, acc_geo
+                for b_i, bg in enumerate(beta_cands):
+                    if bg <= 1e-7:
+                        lp_h = lp_lin_t
+                    elif bg >= 1.0 - 1e-7:
+                        lp_h = lp_geo_t
+                    else:
+                        lp_h = torch.logaddexp(
+                            lp_lin_t + math.log(1.0 - bg),
+                            lp_geo_t + math.log(bg),
+                        )
+                    beta_fold_bits[f_id, b_i] += float((-lp_h).double().sum().item()) / ln2
+            del h_sels_dev, tgt
+
+        if use_ddp:
+            dist.all_reduce(beta_fold_bits, op=dist.ReduceOp.SUM)
+
+        beta_tot_bpb = ((beta_fold_bits[0] + beta_fold_bits[1]) / raw_tb).cpu().tolist()
+        best_bi = 0
+        if both_folds_valid:
+            f0_bb = (beta_fold_bits[0] / fb0).cpu().tolist()
+            f1_bb = (beta_fold_bits[1] / fb1).cpu().tolist()
+            cand_bi = int(np.argmin(beta_tot_bpb))
+            if (
+                cand_bi != 0
+                and (f0_bb[0] - f0_bb[cand_bi]) > 1e-5
+                and (f1_bb[0] - f1_bb[cand_bi]) > 1e-5
+            ):
+                best_bi = cand_bi
+        beta_geo = float(beta_cands[best_bi])
+        ens_bpb = float(beta_tot_bpb[best_bi])
+
+        info = {
+            "member_bpb": [round(x, 6) for x in mb],
+            "linear_ensemble_bpb": round(float(beta_tot_bpb[0]), 6),
+            "ensemble_bpb": round(ens_bpb, 6),
+            "gain_vs_best_member": round(min(mb) - ens_bpb, 6),
+            "beta_geo_gain_bpb": round(float(beta_tot_bpb[0]) - ens_bpb, 6),
+            "weights": [round(x, 4) for x in best_w],
+            "inv_temps": [round(x, 4) for x in inv_temps],
+            "beta_geo": round(beta_geo, 4),
+            "beta_grid_bpb": {f"{b:.2f}": round(v, 6) for b, v in zip(beta_cands, beta_tot_bpb)},
+            "total_arg_bytes": int(round(raw_tb)),
+        }
+        del members, cached_sel, W_base, W_cal
+        return best_w, info
+    finally:
+        if is_cuda and prev_tf32:
+            torch.backends.cuda.matmul.allow_tf32 = True
 
 
 def _cleanup_retok_dir(path: str, rank: int):
@@ -3113,7 +3270,7 @@ def _run_main():
                 holo_gammas=tuple(m_spec.get("holo_gammas", holo_gammas)),
                 atom_init=float(args.atom_init),
             )
-            model = M.MHGAU(mcfg).to(device)
+            model = M.MHGAU(mcfg, init_weights=False).to(device)
             model.reset_parameters(m_seed)
             if bool(args.surface_emb):
                 import lexical
@@ -4043,6 +4200,8 @@ def _run_main():
                 ecfg = {
                     "members": member_names,
                     "weights": weights,
+                    "inv_temps": ens_info.get("inv_temps", [1.0] * len(member_names)),
+                    "beta_geo": float(ens_info.get("beta_geo", 0.0)),
                     "ensemble_info": ens_info,
                     "wall_s": round(time.perf_counter() - t_wall0, 2),
                 }

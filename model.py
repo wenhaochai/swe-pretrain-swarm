@@ -1069,7 +1069,7 @@ class MHGAULayer(nn.Module):
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid MHGAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         self.c["v_diag_mode"] = parse_v_diag_mode(self.c.get("v_diag_mode", 0))
@@ -1091,7 +1091,8 @@ class MHGAU(nn.Module):
         self._ws_dirty = True
         self._compile_disabled = False
         self._b18_drop_masks = None
-        self.reset_parameters()
+        if init_weights:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1740,6 +1741,23 @@ class _M:
             return self.tok.decode(ids)
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
+    def _get_head_fp32(self, extra_inv_temp: float = 1.0):
+        w_src = self.model.lm_head.weight
+        eff_inv_t = float(extra_inv_temp) / float(self.logit_temp)
+        w_key = (w_src._version, w_src.data_ptr(), w_src.device, round(eff_inv_t, 8))
+        if self._head_cast is None or self._head_cast_key != w_key:
+            W_tmp = w_src.detach().float()
+            if abs(eff_inv_t - 1.0) > 1e-6:
+                W_tmp = W_tmp * eff_inv_t
+            self._head_cast = W_tmp
+            self._head_cast_key = w_key
+        return self._head_cast
+
+    def _hidden_from_pos(self, ids_flat, pos_ids, doc_keep, cu, max_seqlen: int, log_pos, sink_local):
+        cos = self._rope[0].index_select(0, pos_ids)
+        sin = self._rope[1].index_select(0, pos_ids)
+        return self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max_seqlen, log_pos=log_pos, sink_local=sink_local)
+
     @torch.no_grad()
     def logits(self, ids):
         is_cuda = (torch.device(self.device).type == "cuda")
@@ -1753,21 +1771,11 @@ class _M:
             if B * T == 0:
                 return torch.empty((B, T, int(self.model.c["vocab"])), dtype=torch.float32, device=self.device)
             cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
-            cos = self._rope[0].index_select(0, pos_ids)
-            sin = self._rope[1].index_select(0, pos_ids)
             ids_flat = ids.reshape(-1)
             log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
             sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
-            h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
-            w_src = self.model.lm_head.weight
-            w_key = (w_src._version, w_src.data_ptr(), w_src.device, self.logit_temp)
-            if self._head_cast is None or self._head_cast_key != w_key:
-                W_tmp = w_src.detach().float()
-                if abs(self.logit_temp - 1.0) > 1e-6:
-                    W_tmp = W_tmp * (1.0 / self.logit_temp)
-                self._head_cast = W_tmp
-                self._head_cast_key = w_key
-            W_f = self._head_cast
+            h = self._hidden_from_pos(ids_flat, pos_ids, doc_keep, cu, max(1, T), log_pos, sink_local)
+            W_f = self._get_head_fp32(1.0)
             out = torch.empty(B * T, W_f.shape[0], dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
                 out[i:i + 4096] = F.linear(h[i:i + 4096].float(), W_f)
@@ -1778,9 +1786,9 @@ class _M:
 
 
 class _EnsembleM:
-    """Stateless pure-static probability-space log-mixture ensemble of `_M` members."""
+    """Stateless pure-static probability-space linear / PoE hybrid ensemble of `_M` members."""
 
-    def __init__(self, members, weights, tok, device, context: int):
+    def __init__(self, members, weights, tok, device, context: int, inv_temps=None, beta_geo: float = 0.0):
         assert len(members) >= 1 and len(members) == len(weights)
         w = np.asarray(weights, dtype=np.float64)
         w = np.maximum(w, 1e-8)
@@ -1788,11 +1796,17 @@ class _EnsembleM:
         self.members = members
         self.weights = [float(x) for x in w]
         self.log_weights = [float(math.log(x)) for x in w]
+        if inv_temps is not None and len(inv_temps) == len(members):
+            self.inv_temps = [float(x) for x in inv_temps]
+        else:
+            self.inv_temps = [1.0] * len(members)
+        self.beta_geo = float(min(1.0, max(0.0, float(beta_geo))))
         self.tok = tok
         self.device = torch.device(device)
         self.context = int(context)
         self.bos_id = None
         self.eos_id = members[0].eos_id
+        self.eot_id = members[0].eot_id
         self._is_custom = isinstance(tok, CopyTikTok)
 
     def tokenize(self, text: str):
@@ -1812,25 +1826,101 @@ class _EnsembleM:
 
     @torch.no_grad()
     def logits(self, ids):
-        acc = None
-        for m, lw in zip(self.members, self.log_weights):
-            raw_lg = m.logits(ids).float()
-            lp = F.log_softmax(raw_lg, dim=-1)
-            del raw_lg
-            lp.add_(lw)
-            if acc is None:
-                acc = lp
-            else:
-                torch.logaddexp(acc, lp, out=acc)
-                del lp
-        return acc
+        is_cuda = (torch.device(self.device).type == "cuda")
+        prev_tf32 = bool(torch.backends.cuda.matmul.allow_tf32) if is_cuda else False
+        if is_cuda and prev_tf32:
+            torch.backends.cuda.matmul.allow_tf32 = False
+        try:
+            ids = ids.to(self.device)
+            B, T = ids.shape
+            assert T <= self.context
+            V = int(self.members[0].model.c["vocab"])
+            BT = B * T
+            if BT == 0:
+                return torch.empty((B, T, V), dtype=torch.float32, device=self.device)
+            cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
+            ids_flat = ids.reshape(-1)
+            log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+            sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
+
+            h_list = [
+                m._hidden_from_pos(ids_flat, pos_ids, doc_keep, cu, max(1, T), log_pos, sink_local)
+                for m in self.members
+            ]
+            W_list = [m._get_head_fp32(tau) for m, tau in zip(self.members, self.inv_temps)]
+
+            bg = self.beta_geo
+            use_lin = bg < (1.0 - 1e-7)
+            use_geo = bg > 1e-7
+            log_1m_b = math.log(max(1e-12, 1.0 - bg)) if (use_lin and use_geo) else 0.0
+            log_b = math.log(max(1e-12, bg)) if (use_lin and use_geo) else 0.0
+
+            out = torch.empty((BT, V), dtype=torch.float32, device=self.device)
+            chunk = 4096
+            acc_lin = None
+            acc_geo = None
+            for i in range(0, BT, chunk):
+                j = min(BT, i + chunk)
+                m_rows = j - i
+                if use_lin:
+                    if acc_lin is None or acc_lin.shape[0] != m_rows:
+                        acc_lin = torch.empty((m_rows, V), dtype=torch.float32, device=self.device)
+                if use_geo:
+                    if acc_geo is None or acc_geo.shape[0] != m_rows:
+                        acc_geo = torch.empty((m_rows, V), dtype=torch.float32, device=self.device)
+                for k_idx, (h_k, W_k, w_k, lw_k) in enumerate(zip(h_list, W_list, self.weights, self.log_weights)):
+                    lg_k = F.linear(h_k[i:j].float(), W_k)
+                    lp_k = F.log_softmax(lg_k, dim=-1)
+                    del lg_k
+                    if use_geo:
+                        if k_idx == 0:
+                            torch.mul(lp_k, w_k, out=acc_geo)
+                        else:
+                            acc_geo.add_(lp_k, alpha=w_k)
+                    if use_lin:
+                        lp_k.add_(lw_k)
+                        if k_idx == 0:
+                            acc_lin.copy_(lp_k)
+                        else:
+                            torch.logaddexp(acc_lin, lp_k, out=acc_lin)
+                    del lp_k
+                if use_lin and not use_geo:
+                    out[i:j].copy_(acc_lin)
+                elif use_geo and not use_lin:
+                    out[i:j] = F.log_softmax(acc_geo, dim=-1)
+                else:
+                    lp_geo = F.log_softmax(acc_geo, dim=-1)
+                    lp_geo.add_(log_b)
+                    acc_lin.add_(log_1m_b)
+                    torch.logaddexp(acc_lin, lp_geo, out=out[i:j])
+                    del lp_geo
+            del h_list, acc_lin, acc_geo
+            return out.view(B, T, V)
+        finally:
+            if is_cuda and prev_tf32:
+                torch.backends.cuda.matmul.allow_tf32 = True
 
 
 def _load_single(member_dir: str, device, shared_tok=None):
-    cfg = json.load(open(os.path.join(member_dir, "config.json")))
-    model = MHGAU(cfg["model"]).to(device)
-    sd = torch.load(os.path.join(member_dir, "model.pt"), map_location=device)
-    model.load_state_dict(sd)
+    dev = torch.device(device)
+    with open(os.path.join(member_dir, "config.json"), "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    with torch.device("meta"):
+        model = MHGAU(cfg["model"], init_weights=False)
+    sd = torch.load(os.path.join(member_dir, "model.pt"), map_location=dev, weights_only=True)
+    sd = {
+        k: (
+            v
+            if (v.device == dev and v.dtype == torch.float32 and v.is_contiguous())
+            else v.to(device=dev, dtype=torch.float32).contiguous()
+        )
+        for k, v in sd.items()
+    }
+    model.load_state_dict(sd, assign=True)
+    model._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+    model._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
+    model._packed_ws = None
+    model._ws_dirty = True
     model.clear_b18_drop()
     model.eval()
     if shared_tok is not None:
@@ -1846,7 +1936,7 @@ def _load_single(member_dir: str, device, shared_tok=None):
             )
             tok = Tokenizer.from_file(tok_path)
     logit_temp = float(cfg.get("logit_temp", 1.0))
-    return _M(model, tok, device, int(cfg["model"]["seq_len"]), logit_temp=logit_temp)
+    return _M(model, tok, dev, int(cfg["model"]["seq_len"]), logit_temp=logit_temp)
 
 
 def load(out_dir, device=None):
@@ -1854,7 +1944,8 @@ def load(out_dir, device=None):
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ens_path = os.path.join(out_dir, "ensemble_cfg.json")
     if os.path.isfile(ens_path):
-        ecfg = json.load(open(ens_path))
+        with open(ens_path, "r", encoding="utf-8") as f:
+            ecfg = json.load(f)
         custom_path = os.path.join(out_dir, "custom_tok.json")
         tok = CopyTikTok.load(custom_path)
         members = [
@@ -1862,5 +1953,13 @@ def load(out_dir, device=None):
             for m_sub in ecfg["members"]
         ]
         ctx = min(m.context for m in members)
-        return _EnsembleM(members, ecfg["weights"], tok, device, ctx)
+        return _EnsembleM(
+            members,
+            ecfg["weights"],
+            tok,
+            device,
+            ctx,
+            inv_temps=ecfg.get("inv_temps"),
+            beta_geo=float(ecfg.get("beta_geo", 0.0)),
+        )
     return _load_single(out_dir, device)
