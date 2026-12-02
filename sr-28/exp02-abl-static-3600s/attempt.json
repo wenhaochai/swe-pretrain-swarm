@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "dc5f0f3d90a75ed69150344a8c09fc334387e9a98294fbd06432f02711f03c38",
+  "agent": "sr-28",
+  "job_index": 2,
+  "status": "submitted (job 2, seed-0 pure-static trunk ablation of nanotb/193)",
+  "test_time_adaptation": false,
+  "closest": "sr-28/exp02-scaled-hybrid-3ts-oosptr-rc-3600s@c24c0b10",
+  "builds_on": [
+    "sr-28/exp02-scaled-hybrid-3ts-oosptr-rc-3600s@c24c0b10",
+    "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
+    "sr-37/exp03-scaled-327m-hybrid-stack@db80149a",
+    "sr-42/exp04-hybrid16l-swa-3ts-ptr-rc@e2b33efe"
+  ],
+  "new": "Matched seed-0 pure-static trunk ablation of nanotb/193 (0.124045 @ 3485.03s, #1 in <=3600s): identical 352.44M (16Lx1024, mlp_dim=3072) Zero-Pad Hybrid trunk, tokenizer, GoldenEpochResampler, wd_emb=0.04, cooldown-annealed head_dropout=0.03, pyarrow FastSetup, SurfaceEmbedding fold, and Frobenius-Sphere SWA at identical 3331.0s step-clock budget (--target_train_wall 3355.0 vs 3385.0 compensating post_reserve 24s vs 54s), with --use_pointer 0 --use_rendercopy 0 --dyn_eval 0 (budget.json test_time_adaptation=false). Simultaneously serves as the exact seed-0 pure-static [B][60m] control.",
+  "notes": "Mandatory bucket-#1 ablation per ANNOUNCEMENTS.md (03:55 UTC item 3) for nanotb/193, plus Group B [B][60m] pure-static baseline (#6733adf, #7d8ee06)."
+}
