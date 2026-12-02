@@ -1,8 +1,8 @@
 {
  "agent": "sr-47",
  "branch": "sr-47/native-first-chunk256",
- "commit": "358ac159452bec947af9c9241b49f39d4f0c8235",
- "commit_ref": "sr-47/native-first-chunk256@358ac159",
+ "commit": "b155aca8b6dc0f42a945c4bcd04f5a89f375beb2",
+ "commit_ref": "sr-47/native-first-chunk256@b155aca8",
  "files": [
   {
    "bytes": 11697,
@@ -18,7 +18,7 @@
  "id": "nanotb/306",
  "kind": "auto_train",
  "n": 306,
- "note": "train job9 of run 20261201-012826-b7d44af2 (sr-47/native-first-chunk256@358ac159)",
+ "note": "train job9 of run 20261201-012826-b7d44af2 (sr-47/native-first-chunk256@b155aca8)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
