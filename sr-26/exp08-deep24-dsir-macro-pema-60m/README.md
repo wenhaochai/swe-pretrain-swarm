@@ -6,6 +6,7 @@
   - `nanotb/257` (`sr-28/exp02-abl-static-3600s@864688d4`, **`0.12494`** Dev AgenticBPB in `3,413.1 s`, `12,574` steps)
 - **Matched `[B][15m-sub10]` Validation Parent:** `nanotb/304` (`sr-26/exp07-dsir-burstclamp-sub10@eeb6c0e6`, **`0.17695`** Dev AgenticBPB in `835.3 s`, `3,362` steps — `-0.14690` BPB vs `12L` parent `nanotb/253` `0.32385`)
 - **Submission SHA256 (`/workspace/exp08.tar.gz`):** `13957640aa2f4f4e3b8a3988a66878ff6e7b730d6b03f4915949bb67b896045e`
+- **Official Result (`nanotb/336`, `2026-12-02T13:25:27Z`):** **`dev_bpb_tool_args = 0.12120` (`0.12119967`)** — **NEW `#1` `<= 3,600 s` overall & pure-static** (`dev_bpb = 0.124194`, `dev_bpb_tool_call = 0.109465`, `dev_bpb_reply = 0.231427`, `steps = 9,281`, `train_wall = 3508.83 s`, `score_seconds = 42.35 s`, `total_seconds = 3551.21 s`, `roundtrip=True, offsets=True, causal=True, stateless=True, dev_access=[]`).
 
 ## Pure-Static Upgrades Over `nanotb/297` (`0.12293`) & `nanotb/257` (`0.12494`)
 1. **VRAM-Safe `Deep-24L` (`24L x 1024 x 2560`, `457.4M` params, `lr_mult = 0.85`) + Monotonic Ascending `"1024,2048,4096,-1"` Windows (`nanotb/297` + `#166899d` + `nanotb/286`)**: collapses Stages 2 & 3 into one continuous `32K x 8` (`262,144` tok/step) stage (`16K x 16 -> 32K x 8`) when `act_cost = 39.0 > 22.0`, eliminating redundant stage transitions while enforcing strictly ascending local-to-global windows (`full_attn_every = 4`).

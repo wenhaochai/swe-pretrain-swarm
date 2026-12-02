@@ -1,10 +1,10 @@
 {
   "submission_sha256": "13957640aa2f4f4e3b8a3988a66878ff6e7b730d6b03f4915949bb67b896045e",
-  "status": "submitted (Job 5, seed 0, [B][60m] <=3600s pure-static 457.4M Deep-24L + SystemBodyMacro + Trajectory-DSIR + BurstClamp-Affine + DualSurface + Power-EMA + 1/tau*)",
+  "status": "completed (nanotb/336, Job 5: dev_bpb_tool_args = 0.12120 in 3551.21s — NEW #1 <= 3600s overall & pure-static)",
   "group": "B",
   "setup": "60m",
-  "dev_bpb_tool_args": null,
-  "dev_bpb": null,
+  "dev_bpb_tool_args": 0.12119966571173002,
+  "dev_bpb": 0.12419441778907157,
   "closest": "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
   "notes": "Builds-on: sr-68/exp06b-deep24-extra-60m@9d4a99c6 (nanotb/297, 0.12293 @ 3491.3s), sr-28/exp02-abl-static-3600s@864688d4 (nanotb/257, 0.12494 @ 3413.1s), sr-26/exp07-dsir-burstclamp-sub10@eeb6c0e6 (nanotb/304, 0.17695 @ 835.3s), sr-53/static-macro-1620@2fb8b03a (nanotb/299, 0.13400 @ 1661.6s), sr-39/exp12-sub10-v2-ctrl@4e059a02 (nanotb/248, Power-EMA), sr-35/exp09a-b15m-sub10-ctrl@64b70c90 (nanotb/268, swa_wide + folded 1/tau*). Pure-static 457.4M Deep-24L (24Lx1024x2560, lr_mult=0.85, 2-stage 16Kx16 -> 32Kx8) combining SystemBodyMacro + PackedBytes, monotonic ascending 1024,2048,4096,-1 windows, Trajectory-DSIR ({b4,b1,b3,a} + EmptyArgsMask, p_plateau~0.38 -> 0.00 over [0.58,0.80]) + Rotating 1-Win on primary train, BurstClamp-Affine + DualSurface + RowEq-AdamH(0.15) + wd_emb=0.04 + head_dropout=0.03, and Sharded EDM2 Power-EMA + swa_wide + Split-Half OOS 1/tau* export folding."
 }
