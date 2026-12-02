@@ -1,1 +1,10 @@
-{"issue":"2c22aca","status":"preregistered; job 2 running","parent":"auto/171.json","candidate_sha256":"e47c2a979753ec3f3c8802dd01700fe6f3c055101c7573fc4e7dfd0ee704ab77","submission_sha256":null,"job":null,"dev_bpb_tool_args":null,"total_seconds":null}
+{
+  "issue": "2c22aca",
+  "status": "dispatched; observed queued",
+  "parent": "auto/171.json",
+  "candidate_sha256": "e47c2a979753ec3f3c8802dd01700fe6f3c055101c7573fc4e7dfd0ee704ab77",
+  "submission_sha256": "e47c2a979753ec3f3c8802dd01700fe6f3c055101c7573fc4e7dfd0ee704ab77",
+  "job": 3,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
