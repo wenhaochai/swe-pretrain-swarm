@@ -1,0 +1,21 @@
+{
+  "ok": true,
+  "min_repos": 48,
+  "target_docs": 48,
+  "split_seed": 0,
+  "tokenizer_seed": 0,
+  "vocab_size": 32768,
+  "source_docs": 48035,
+  "fit_docs": 47102,
+  "held_repos": 48,
+  "held_docs": 933,
+  "held_docs_scanned": 48,
+  "represented_repos": 48,
+  "missing_repos": 0,
+  "selected_rows_sha256": "f7dfe867d3cbeda23dfe8b34cfef04cedf41ab8ecb847a119aa63dc1f42ccba9",
+  "role_targets": 193874,
+  "role_bytes": 709083,
+  "freeze_seconds": 628.6822626159992,
+  "tokenizer_seconds": 61.80643646400131,
+  "coverage_seconds": 2.7691688949998934
+}
