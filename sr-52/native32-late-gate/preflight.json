@@ -1,0 +1,1 @@
+{"cpu_update": true, "loss": 12.277466773986816, "head_grad_max_error": 5.960464477539063e-08, "causal": true, "reset": true, "offsets": true, "roundtrip": true, "reference_tokens": 32, "production_context": 32768}
