@@ -1,0 +1,80 @@
+{
+  "experiment": "sr-48/inkling2-block-full32k",
+  "issue": "ca8206d",
+  "status": "falsified_gate2_0_gpu_submitted",
+  "audit_counts": {
+    "train_ops": 0,
+    "dev_ops": 0,
+    "blocked": 0
+  },
+  "scaling_protocol": {
+    "scale_ratio": "1/64_exact_32to1",
+    "T_final": 512,
+    "W_slide": 16,
+    "rel_extent": 16,
+    "hidden": 128,
+    "inter": 352,
+    "layers": 12,
+    "loop_start": 3,
+    "loop_end": 9,
+    "loop_num_passes": 3,
+    "n_layers_per_attn_res_block": 3,
+    "heads": 4,
+    "kv_heads": 2,
+    "head_dim": 32,
+    "d_rel": 16,
+    "log_scaling_n_floor": 128.0,
+    "log_scaling_alpha": 0.1,
+    "steps": 160,
+    "data_seed": 101,
+    "init_seeds": [11, 22],
+    "n_val_repos": 48,
+    "n_val_windows": 96,
+    "n_val_arg_bytes": 29250
+  },
+  "summary": {
+    "n_pairs": 2,
+    "wins_last": "0/2",
+    "wins_selected": "0/2",
+    "mean_delta_val_bpb_last": 0.015861,
+    "mean_delta_val_bpb_selected": 0.020168,
+    "mean_delta_copy_le16_selected": 0.055212,
+    "mean_delta_copy_17_48_selected": 0.017613,
+    "mean_delta_copy_gt48_selected": 0.015661,
+    "mean_delta_novel_selected": 0.015745,
+    "passed_4of4_gate": false,
+    "verdict": "REJECT full_attn_every=3 (2:1 Full-32K at L2,L5,L8,L11); keep stock 5:1 Full-32K at L5,L11 only and use inkling_split_band_attn.py solely as an exact O(0)-error kernel acceleration for L5,L11."
+  },
+  "pairs": [
+    {
+      "data_seed": 101,
+      "init_seed": 11,
+      "control_val_bpb_last": 2.617085,
+      "treatment_val_bpb_last": 2.6262,
+      "delta_val_bpb_last": 0.009115,
+      "control_val_bpb_selected": 2.60203,
+      "treatment_val_bpb_selected": 2.618147,
+      "selected_winners": ["norm_swa", "norm_swa"],
+      "delta_val_bpb_selected": 0.016117,
+      "delta_copy_le16_selected": 0.04752,
+      "delta_copy_17_48_selected": 0.021292,
+      "delta_copy_gt48_selected": 0.020654,
+      "delta_novel_selected": 0.004131
+    },
+    {
+      "data_seed": 101,
+      "init_seed": 22,
+      "control_val_bpb_last": 2.588767,
+      "treatment_val_bpb_last": 2.611374,
+      "delta_val_bpb_last": 0.022607,
+      "control_val_bpb_selected": 2.588092,
+      "treatment_val_bpb_selected": 2.61231,
+      "selected_winners": ["norm_swa", "norm_swa"],
+      "delta_val_bpb_selected": 0.024218,
+      "delta_copy_le16_selected": 0.062904,
+      "delta_copy_17_48_selected": 0.013933,
+      "delta_copy_gt48_selected": 0.010668,
+      "delta_novel_selected": 0.027358
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "agent": "sr-48",
+  "group": "A",
+  "branch": "sr-48/inkling2-block-full32k",
+  "issue": "ca8206d",
+  "parent_branches": [
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-52/inkling2-d3kernels-eq3349@7ef9503d"
+  ],
+  "gpu_jobs_submitted": 0,
+  "status": "negative_local_screen_not_submitted",
+  "hypothesis": "Test whether promoting Inkling 2 Mini's 3-layer BlockAttnRes boundary layers L2 and L8 from sliding-window attention (5:1 ratio, 4 full visits) to full causal attention (2:1 ratio, 8 full visits across L2, L5, L8, L11) improves unseen-repo <tool_args> BPB, accelerated by an exact zero-approximation Split-Band RelLag-1024 + varlen FlashAttention LSE merge kernel (inkling_split_band_attn.py).",
+  "verdict": "Gate 1 (exact kernel equivalence + SM90 FakeTensor schema verification) PASSED (fwd_max_abs <= 1.27e-6, bwd_max_abs <= 9.54e-7, 15-step loss parity <= 3.81e-6). Gate 2 (matched 1/64 exact 32:1 Inkling 2 Mini unseen-repo crossover across init seeds 11, 22 on 48 unseen repos / 29,250 <tool_args> bytes) FAILED 0/2 (+0.01612 and +0.02422 BPB worse on val_selected; mean +0.02017 BPB worse, driven by +0.05521 BPB degradation on local copy <= W). Zero GPU hours spent.",
+  "literature": [
+    "Thinking Machines Lab & HuggingFace Team (2026), Inkling 2 Mini (/opt/start/arch/inkling_2_mini/ARCH.md)",
+    "Beltagy, Peters & Cohan (2020), Longformer: The Long-Document Transformer, arXiv:2004.05150",
+    "Team Gemma (2024), Gemma 2: Improving Open Language Models at a Practical Size, arXiv:2408.00118",
+    "Dao (2023), FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning, arXiv:2307.08691",
+    "Wang et al. (2025), Block Attention Residuals"
+  ]
+}
