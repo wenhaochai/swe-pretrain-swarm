@@ -1,0 +1,5 @@
+{
+  "tarball": "exp10_b6h_k2_extra_b4_anneal.tar.gz",
+  "submission_sha256": "4823da15e9c4b5d321c81aae8d23d637e016e0e00f6341c9dc7a9417deb025ec",
+  "notes": "Group B [unlimited] 6h K=2 Deep24+Mid20 pure-static: zero-idle 8-rank parallel /data/train/extra/ (b4:1,b1:1,b3:1,a:1,b4:0,b1:0, p_max=0.65, WSD cosine anneal -> 0.00 on [0.72,0.92], max_toks=8.0B, subdedup=1@0.35, Z-loss+NEFTune+ConfPen)"
+}
