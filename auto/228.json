@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
  "branch": "sr-52/qwen15-parallel",
- "commit": "61145a6b48aac592a20b89fb9c8d1684d49e4bcf",
- "commit_ref": "sr-52/qwen15-parallel@61145a6b",
+ "commit": "42ff57d5ea85b209ec9fd278894df1b180cf17f2",
+ "commit_ref": "sr-52/qwen15-parallel@42ff57d5",
  "files": [
   {
    "bytes": 11074,
@@ -19,7 +19,7 @@
  "id": "nanotb/228",
  "kind": "auto_train",
  "n": 228,
- "note": "train job1 of run 20261201-124701-1d154f27 (sr-52/qwen15-parallel@61145a6b)",
+ "note": "train job1 of run 20261201-124701-1d154f27 (sr-52/qwen15-parallel@42ff57d5)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
