@@ -109,7 +109,7 @@ def parse():
     ap.add_argument("--use_holo", type=int, default=1)
     ap.add_argument("--use_lexmix_v", type=int, default=1)
     ap.add_argument("--use_ssmax", type=int, default=0)
-    ap.add_argument("--use_ptr_sink", type=int, default=0)
+    ap.add_argument("--use_attn_sink", type=int, default=0)
     ap.add_argument("--use_recency", type=int, default=1)
     ap.add_argument("--use_lexsym_init", type=int, default=1)
     ap.add_argument("--s_iso_init", type=float, default=0.25)
@@ -143,7 +143,7 @@ def parse():
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--meta_timeout_s", type=float, default=260.0)
     ap.add_argument("--sub10_proxy", type=int, default=1)
-    # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
+    # IsoHomoTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
@@ -153,8 +153,8 @@ def parse():
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
     ap.add_argument("--w_args_synth", type=float, default=1.24)
-    ap.add_argument("--w_args_copy", type=float, default=0.96)
-    ap.add_argument("--w_copy_src", type=float, default=0.42)
+    ap.add_argument("--w_args_grounded", type=float, default=0.96)
+    ap.add_argument("--w_antecedent_src", type=float, default=0.42)
     ap.add_argument("--w_tc_shell", type=float, default=0.36)
     ap.add_argument("--w_reply", type=float, default=0.28)
     ap.add_argument("--w_think", type=float, default=0.20)
@@ -489,7 +489,7 @@ class AsyncMetadataScanner:
         self.cleanup_tmp()
 
 
-# ----------------------------------------------------------------------- runtime-adaptive CopyTikTok fitting & retok
+# ----------------------------------------------------------------------- runtime-adaptive IsoTikTok fitting & retok
 def _bytes_to_unicode():
     bs = (
         list(range(ord("!"), ord("~") + 1))
@@ -598,19 +598,19 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     return _hash64_nonzero(c.most_common(1)[0][0].encode("utf-8"))
 
 
-def fit_copy_tokenizer(
+def fit_iso_tokenizer(
     src_toks,
     src_offs: np.ndarray,
     src_dec: SourceDecoder,
     target_vocab: int,
     fit_docs: int,
     seed: int,
-    pat_str: str = M.ISO_HOMO_COPY_BPE_PAT,
+    pat_str: str = M.ISO_HOMO_BPE_PAT,
     exclude_src_set=None,
     slice_toks: int = 4096,
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
-) -> M.CopyTikTok:
+) -> M.IsoTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
     Pass 1 accepts <=1 slice per unique path-extracted repo hash; rejected duplicates go into `overflow`
@@ -762,7 +762,7 @@ def fit_copy_tokenizer(
 
     bos_id = special_map["<|begin_of_text|>"]
     eos_id = special_map["<|end_of_text|>"]
-    ctok = M.CopyTikTok(
+    ctok = M.IsoTikTok(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
@@ -773,11 +773,11 @@ def fit_copy_tokenizer(
 
     for s in texts[:min(8, len(texts))]:
         ids = ctok.encode(s)
-        assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
+        assert ctok.decode(ids) == s, "IsoTikTok roundtrip verification failed!"
         offs = ctok.token_offsets(s)
-        assert len(offs) == len(ids), "CopyTikTok token_offsets length mismatch!"
+        assert len(offs) == len(ids), "IsoTikTok token_offsets length mismatch!"
         if offs:
-            assert offs[0][0] == 0 and offs[-1][1] == len(s), "CopyTikTok token_offsets boundary mismatch!"
+            assert offs[0][0] == 0 and offs[-1][1] == len(s), "IsoTikTok token_offsets boundary mismatch!"
     return ctok
 
 
@@ -797,7 +797,7 @@ def retokenize_corpus_parallel(
     src_toks,
     src_offs: np.ndarray,
     src_dec: SourceDecoder,
-    ctok: M.CopyTikTok,
+    ctok: M.IsoTikTok,
     args,
     rank: int,
     world: int,
@@ -940,7 +940,7 @@ def retokenize_corpus_parallel(
 
 # --------- exact 9-category escape-aware prequential + hindsight copy-source tagger (`merged_cats.u8`)
 class ToolArgsTokenTagger:
-    """Exact byte-level + escape-aware 2-gram 9-category classifier operating on CopyTikTok uint16 slices.
+    """Exact byte-level + escape-aware 2-gram 9-category classifier operating on IsoTikTok uint16 slices.
 
     Categories (`0..8`):
       0: `tool_dead`  (<tool_response> tokens never reused in later tool_args)
@@ -950,11 +950,11 @@ class ToolArgsTokenTagger:
       4: `reply`      (assistant natural-language reply outside <think>/<tool_call>)
       5: `tc_shell`   (<tool_call> JSON envelope outside arguments payload)
       6: `args_synth` (novel tool_args token whose 2-gram was NOT seen earlier raw or RFC-8259-escaped)
-      7: `args_copy`  (copied tool_args token whose 2-gram WAS seen earlier raw or RFC-8259-escaped)
-      8: `copy_src`   (<tool_response> or <think> antecedent token matched by a strictly later tool_args 2-gram)
+      7: `args_grounded`  (copied tool_args token whose 2-gram WAS seen earlier raw or RFC-8259-escaped)
+      8: `antecedent_src`   (<tool_response> or <think> antecedent token matched by a strictly later tool_args 2-gram)
     """
 
-    def __init__(self, tok: M.CopyTikTok):
+    def __init__(self, tok: M.IsoTikTok):
         self.pb = tok.pb
         self.pb_lens = tok.pb_lens
         self.sh_id = tok.token_to_id("<|start_header_id|>")
@@ -2055,7 +2055,7 @@ class StageLoader:
 
 
 
-# --------------------- Clock-Fraction WSD Schedule + Multi-Rate 2TS/3TS Krause-RMS DynEval Calibration
+# --------------------- Clock-Fraction WSD Schedule + Multi-Rate 2TS/3TS Krause-RMS StaticEval Calibration
 class _MTPHorizonHead(torch.nn.Module):
     """Lightweight Teacher-Forced Gated Bilinear Horizon Head (`k=2` or `k=3`, training-only, zero inference cost)."""
 
@@ -2112,7 +2112,7 @@ class ToolCallMTPAdapter(torch.nn.Module):
         self.head3.init_weights(gen)
 
 
-# --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling + Post-Clock Multi-Rate 3TS Conjugate DynEval
+# --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling + Post-Clock Multi-Rate 3TS Conjugate StaticEval
 def clock_wsd_schedule(
     step: int,
     t_frac: float,
@@ -2164,7 +2164,7 @@ def compute_vocab_repo_df(
     offs: np.ndarray,
     repo_ids: np.ndarray,
     train_excl_set: set,
-    ctok: M.CopyTikTok,
+    ctok: M.IsoTikTok,
     max_repos: int,
     lambda_rad: float,
 ):
@@ -2292,7 +2292,7 @@ def select_curve_doc_sets(
 @torch.no_grad()
 def eval_memmap_docs_bpb(
     model: M.MHGAU,
-    ctok: M.CopyTikTok,
+    ctok: M.IsoTikTok,
     toks: np.ndarray,
     cats_mmap: np.ndarray,
     offs: np.ndarray,
@@ -2422,7 +2422,7 @@ _HEAD_TEMP_GRID = tuple(round(0.80 + 0.025 * k, 4) for k in range(45))  # 0.800 
 @torch.no_grad()
 def fit_head_temp_memmap(
     model: M.MHGAU,
-    ctok: M.CopyTikTok,
+    ctok: M.IsoTikTok,
     toks: np.ndarray,
     cats_mmap: np.ndarray,
     offs: np.ndarray,
@@ -2704,20 +2704,20 @@ def split_and_guard_holdout_docs(
     offs: np.ndarray,
     meta,
     prompt_hashes: np.ndarray,
-    k_ptr_fit: int,
+    k_aux_holdout: int,
     k_val: int,
     seed: int,
     seq_len: int,
     prev_fit=None,
     prev_val=None,
 ):
-    """Selects (or refines on metadata hot-swap) strictly repo-disjoint `ptr_fit_docs`, `val_eval_docs`, and `train_excl`."""
+    """Selects (or refines on metadata hot-swap) strictly repo-disjoint `aux_holdout_docs`, `val_eval_docs`, and `train_excl`."""
     n = len(offs)
     repos = meta[1] if meta is not None else ([""] * n)
     rc = collections.Counter(r for r in repos if r)
 
     if prev_fit is None and prev_val is None:
-        k_tot = max(0, int(k_ptr_fit) + int(k_val))
+        k_tot = max(0, int(k_aux_holdout) + int(k_val))
         raw_hold = pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_tot, seed, seq_len)
         rng_sp = np.random.default_rng((int(seed), 88881))
         shuf = list(raw_hold)
@@ -2730,7 +2730,7 @@ def split_and_guard_holdout_docs(
             if (not repos[int(x)] or repos[int(x)] not in val_repos)
             and (int(prompt_hashes[int(x)]) not in val_phs)
         ]
-        fit_docs = sorted(fit_cands[:int(k_ptr_fit)])
+        fit_docs = sorted(fit_cands[:int(k_aux_holdout)])
     else:
         # Preserve Stage-1 unseen guarantee: NEVER add docs Stage 1 could have trained on!
         cand_val = [int(d) for d in prev_val if not repos[int(d)] or rc[repos[int(d)]] <= 6]
@@ -2866,7 +2866,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
                     flush=True,
                 )
 
-        # 2. Fit IsoHomoCopyTikTok BPE strictly on eligible training sessions (zero leakage from non-sub10 or holdout)
+        # 2. Fit IsoHomoTikTok BPE strictly on eligible training sessions (zero leakage from non-sub10 or holdout)
         t_tok0 = time.perf_counter()
         elig_arr = cand_src_indices if cand_src_indices is not None else np.arange(n_raw_total, dtype=np.int64)
         pre_hold_src = set()
@@ -2877,7 +2877,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             rng_h = np.random.default_rng((args.seed, 9911))
             cand_pool = rng_h.choice(elig_arr, size=min(128, max(8, len(elig_arr) // 8)), replace=False)
             pre_hold_src.update(int(x) for x in cand_pool)
-        ctok = fit_copy_tokenizer(
+        ctok = fit_iso_tokenizer(
             src_toks, src_offs, src_dec,
             target_vocab=args.target_vocab,
             fit_docs=min(int(args.tok_fit_docs), max(32, len(elig_arr))),
@@ -3016,7 +3016,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         tmp_dir = str(ready_info["tmp_dir"])
         total_toks = int(ready_info["total_toks"])
         t_tok_fit = float(ready_info["tok_fit_s"])
-        ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
+        ctok = M.IsoTikTok.load(os.path.join(args.out, "custom_tok.json"))
         tagger = ToolArgsTokenTagger(ctok)
         offs = np.load(os.path.join(tmp_dir, "offs.npy"))
         doc_indices = np.load(os.path.join(tmp_dir, "doc_indices.npy"))
@@ -3093,7 +3093,7 @@ def _run_main():
 
         # 4. Zero-wait metadata poll + Unseen-Repo Holdout Split (`val_eval_docs`) + `repo_df` Selective Tether + Plan
         smoke_small = (0 < args.max_steps <= 16) or (len(offs) < 1024)
-        k_ptr_fit = 0
+        k_aux_holdout = 0
         if smoke_small:
             k_val_eval = min(6, max(2, len(offs) // 16))
             k_curve_eff = min(2, max(1, k_val_eval // 2))
@@ -3134,8 +3134,8 @@ def _run_main():
             else:
                 active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
 
-            ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
-                offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
+            aux_holdout_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
+                offs, active_meta, prompt_hashes, k_aux_holdout, k_val_eval, args.seed, args.seq_len
             )
             train_excl_set = _guard_sub10_gt(train_excl_set, active_meta, raw_meta is not None)
             p_inc, repo_ids, sel_stats = compute_selection_plan(
@@ -3269,7 +3269,7 @@ def _run_main():
             use_holo=bool(args.use_holo),
             use_lexmix_v=bool(args.use_lexmix_v),
             use_ssmax=bool(args.use_ssmax),
-            use_ptr_sink=bool(args.use_ptr_sink),
+            use_attn_sink=bool(args.use_attn_sink),
             use_recency=bool(args.use_recency),
             use_lexsym_init=bool(args.use_lexsym_init),
             s_iso_init=float(args.s_iso_init),
@@ -3343,7 +3343,7 @@ def _run_main():
             mtp_mod = mtp_opt = mtp_ws = mtp_zero_amask = mtp_flat_buf = mtp_flat_views = None
             mtp_params = []
 
-        # 10-Category LUTs (`0..8` + `9:args_copy_orphan` in rotated window prefixes `sf > 0`)
+        # 10-Category LUTs (`0..8` + `9:args_orphan` in rotated window prefixes `sf > 0`)
         orphan_w = float(args.orphan_scale) if args.orphan_damp else 1.0
         w_dead_lut = torch.tensor(
             [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -3354,7 +3354,7 @@ def _run_main():
             dtype=torch.float32, device=device,
         )
         w_src_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_antecedent_src, 0.0],
             dtype=torch.float32, device=device,
         )
         w_synth_lut = torch.tensor(
@@ -3408,7 +3408,7 @@ def _run_main():
 
             p_cal = min(1.0, max(0.0, (t_frac - args.stage2_end) / 0.20))
             w6_cur = (1.0 - p_cal) * args.w_args_synth + p_cal * args.w_args
-            w7_cur = (1.0 - p_cal) * args.w_args_copy + p_cal * args.w_args
+            w7_cur = (1.0 - p_cal) * args.w_args_grounded + p_cal * args.w_args
 
             if t_frac >= args.stage2_end:
                 stg12_scale = 0.0
