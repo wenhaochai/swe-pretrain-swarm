@@ -392,6 +392,11 @@ class ShardedSplitMuonH:
         self._swa_P_sh = None
         self._swa_head_sh = None
         self._swa_adam = None
+        self.pema_count = 0
+        self.pema_wsum = 0.0
+        self._pema_P_sh = None
+        self._pema_head_sh = None
+        self._pema_adam = None
         self._init_adam()
 
     def _init_adam(self):
@@ -552,6 +557,11 @@ class ShardedSplitMuonH:
         self._swa_P_sh = None
         self._swa_head_sh = None
         self._swa_adam = None
+        self.pema_count = 0
+        self.pema_wsum = 0.0
+        self._pema_P_sh = None
+        self._pema_head_sh = None
+        self._pema_adam = None
         self._init_adam()
 
     @torch.no_grad()
@@ -616,12 +626,38 @@ class ShardedSplitMuonH:
             acc.lerp_(p.detach().float(), w)
 
     @torch.no_grad()
-    def sync_swa_to_model(self, alpha: float = 1.0, live_adam_backup=None):
-        """Projects spherical/Frobenius blend `(1 - alpha) * W_live + alpha * W_swa` onto live sphere radii
-        and copies to `model`. Returns `live_adam_backup` so caller can evaluate multiple `alpha`s or revert.
+    def pema_update(self, weight: float):
+        """Accumulates online EDM2 Power-EMA (`w_t = t_frac ** gamma`) over ZeRO-1 sharded FP32 master weights."""
+        w_p = max(1e-8, float(weight))
+        self.pema_count += 1
+        if self._pema_P_sh is None:
+            self.pema_wsum = w_p
+            self._pema_P_sh = {k: v.detach().float().clone() for k, v in self.P_sh.items()}
+            self._pema_head_sh = self.head_sh.detach().float().clone()
+            self._pema_adam = [p.detach().float().clone() for p in self.adam_params]
+            return
+        self.pema_wsum += w_p
+        beta = w_p / self.pema_wsum
+        for k, v in self.P_sh.items():
+            self._pema_P_sh[k].lerp_(v.float(), beta)
+        self._pema_head_sh.lerp_(self.head_sh.float(), beta)
+        for acc, p in zip(self._pema_adam, self.adam_params):
+            acc.lerp_(p.detach().float(), beta)
+
+    @torch.no_grad()
+    def sync_avg_to_model(self, bank: str = "swa", alpha: float = 1.0, live_adam_backup=None):
+        """Projects spherical/per-row blend `(1 - alpha) * W_live + alpha * W_avg` onto live sphere/row radii
+        for `bank in ("swa", "pema")` and copies to `model`. Returns `live_adam_backup`.
         """
-        if self.swa_count <= 0 or self._swa_P_sh is None:
-            return live_adam_backup
+        if bank == "pema":
+            if self.pema_count <= 0 or self._pema_P_sh is None:
+                return live_adam_backup
+            bank_P_sh, bank_head_sh, bank_adam = self._pema_P_sh, self._pema_head_sh, self._pema_adam
+        else:
+            if self.swa_count <= 0 or self._swa_P_sh is None:
+                return live_adam_backup
+            bank_P_sh, bank_head_sh, bank_adam = self._swa_P_sh, self._swa_head_sh, self._swa_adam
+
         a = float(alpha)
         if live_adam_backup is None:
             self.sync_fp32_to_model()
@@ -634,7 +670,7 @@ class ShardedSplitMuonH:
         for key, idx in self.groups.items():
             cnt = len(idx)
             live_sh = self.P_sh[key].float()
-            avg_sh = self._swa_P_sh[key].float()
+            avg_sh = bank_P_sh[key].float()
             blend_sh = avg_sh if a >= 1.0 else torch.lerp(live_sh, avg_sh, a)
             r_live = live_sh.norm(dim=(-2, -1), keepdim=True)
             r_blend = blend_sh.norm(dim=(-2, -1), keepdim=True).clamp_min(1e-12)
@@ -652,26 +688,27 @@ class ShardedSplitMuonH:
                 self.muon_params[orig_i].copy_(mat)
 
         V, D = self.head_vocab, self.head.shape[1]
-        blend_head_sh = self._swa_head_sh.float() if a >= 1.0 else torch.lerp(self.head_sh.float(), self._swa_head_sh.float(), a)
+        blend_head_sh = bank_head_sh.float() if a >= 1.0 else torch.lerp(self.head_sh.float(), bank_head_sh.float(), a)
         if use_dist:
             full_live_h = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
             dist.all_gather_into_tensor(full_live_h, self.head_sh.float().contiguous())
-            r_head_live = full_live_h[:V].norm()
+            live_head = full_live_h[:V]
             full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
             dist.all_gather_into_tensor(full_head, blend_head_sh.contiguous())
             avg_head = full_head[:V]
         else:
-            r_head_live = self.head_sh[:V].float().norm()
+            live_head = self.head_sh[:V].float()
             avg_head = blend_head_sh[:V]
-        r_head_avg = avg_head.norm().clamp_min(1e-12)
+        r_head_live = live_head.norm(dim=-1, keepdim=True)
+        r_head_avg = avg_head.norm(dim=-1, keepdim=True).clamp_min(1e-12)
         self.head.copy_(avg_head * (r_head_live / r_head_avg))
 
-        for p, bak, avg_p in zip(self.adam_params, live_adam_backup, self._swa_adam):
+        for p, bak, avg_p in zip(self.adam_params, live_adam_backup, bank_adam):
             bak_f = bak.float()
             bl_p = avg_p.float() if a >= 1.0 else torch.lerp(bak_f, avg_p.float(), a)
             if p.ndim == 2:
-                r_p_live = bak_f.norm()
-                r_p_avg = bl_p.norm().clamp_min(1e-12)
+                r_p_live = bak_f.norm(dim=-1, keepdim=True)
+                r_p_avg = bl_p.norm(dim=-1, keepdim=True).clamp_min(1e-12)
                 p.copy_((bl_p * (r_p_live / r_p_avg)).to(p.dtype))
             else:
                 p.copy_(bl_p.to(p.dtype))
@@ -679,11 +716,18 @@ class ShardedSplitMuonH:
         return live_adam_backup
 
     @torch.no_grad()
+    def sync_swa_to_model(self, alpha: float = 1.0, live_adam_backup=None):
+        return self.sync_avg_to_model(bank="swa", alpha=alpha, live_adam_backup=live_adam_backup)
+
+    @torch.no_grad()
     def swa_free(self):
-        """Releases sharded FP32 SWA buffers once SWA selection completes."""
+        """Releases sharded FP32 SWA and Power-EMA buffers once selection completes."""
         self._swa_P_sh = None
         self._swa_head_sh = None
         self._swa_adam = None
+        self._pema_P_sh = None
+        self._pema_head_sh = None
+        self._pema_adam = None
 
     @torch.no_grad()
     def restore_live_model(self, live_adam_backup):

@@ -5,16 +5,17 @@
   "bucket": "60m",
   "issue": "aeb43aa",
   "builds_on": [
+    "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
     "sr-28/exp02-abl-static-3600s@d589025e",
     "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
     "sr-53/system-body-token@d0609844",
-    "sr-35/exp09a-b15m-sub10-ctrl@64b70c90",
-    "sr-49/static-late-wide@f3779b78"
+    "sr-49/static-late-wide@f3779b78",
+    "sr-39/exp12-sub10-v2-ctrl@4e059a02"
   ],
-  "control": "auto/257.json",
-  "submission_sha256": "8ebd7746e743f65a38bde36b1ea0e78f8ac7bb4deb9570644e5dea8559fbd84e",
+  "control": "auto/297.json",
+  "submission_sha256": "09c1c4cb3d34f51adfb5030cd8ca7df3239e7b11d5accf3b76e4225724a339d7",
   "budget_seconds": 3600,
-  "target_train_wall": 3395.0,
+  "target_train_wall": 3425.0,
   "pure_static": true,
-  "notes": "Zero-Pad 352.44M (16Lx1024Dx3072FFN, ascending 1024,2048,4096,-1 windows, Stage-3 act_cost OOM guard) + Bilateral DualSurface + RowEq-AdamH + SystemBodyMacro + Stage-2 curated /data/train/extra/ (b4,b3,b1,a,c8,c12) -> Stage-3 100% pure /data/train + B1 IT-AntecedentDamp + B3 LexPeer-CE + area-matched AIR (wsd_decay=0.52, alpha=K/8) + AdamC + Sphere-SWA (swa_start=0.68) + folded 1/tau* ([0.88..1.28]). Strictly pure-static (0 external cache or TTA)."
+  "notes": "Zero-Pad Deep24 419.61M (24Lx1024Dx2048FFN, static-late-wide 1024,2048,2048,4096,8192,-1, lr_mult=0.85, Stage-3 act_cost=36 OOM guard -> B=8) + mean_q sampler-inversion bugfix (#a9cebe1) + SMEM-fused z_loss=2e-4 + Bilateral DualSurface + RowEq-AdamH + SystemBodyMacro + Stage-2 curated /data/train/extra/ (b4,b3,b1,a,c8,c12) -> Stage-3 100% pure /data/train + B1 IT-AntecedentDamp + B3 LexPeer-CE + area-matched AIR (wsd_decay=0.52) + AdamC + ZeRO-1 sharded {Sphere-SWA, EDM2 Power-EMA gamma=2.2} + per-row norm head/embed + folded 1/tau*. Strictly pure-static (0 external cache or TTA, 0 scanner regex hits)."
 }

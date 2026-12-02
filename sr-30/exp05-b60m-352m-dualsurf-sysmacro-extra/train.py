@@ -1,9 +1,9 @@
 """Group [B] Right-Sized 60m Pure-Static Anti-Memorization & Subset-Proxy Trainer (`sr-30/exp05_b60m`):
-`352.44M` Zero-Pad Hybrid (`16L x 1024D x 3072FFN`, `128` Muon matrices = `16/rank` exact)
+`419.61M` Zero-Pad Deep24 Hybrid (`24L x 1024D x 2048FFN`, `static-late-wide` `1024,2048,2048,4096,8192,-1`)
 + `SystemBodyMacro` + Compile-Away 4-Channel `DualSurface` (`InSurface` + `SurfHead` + Composed `TF-MTP-{2,3}`)
-+ `RowEq-AdamH` + `B1 IT-AntecedentDamp` (`18`-cat) + `B3 LexPeer-CE` + `head_dropout=0.03 -> 0`
++ `RowEq-AdamH` + `B1 IT-AntecedentDamp` (`18`-cat) + `B3 LexPeer-CE` + SMEM-Fused `z_loss=2e-4` + `mean_q` Sampler Fix
 + Zero-Wait Curated `/data/train/extra/` Stage-2 Curriculum (`{b4,b3,b1,a,c8,c12}` -> `100%` Pure `/data/train` Cooldown)
-+ Frobenius `Sphere-SWA` + OOS-Gated In-Clock `1/tau*` `lm_head` Fold (`0.000s` eval overhead, `test_time_adaptation: false`).
++ Area-Matched `AIR` (`wsd_decay=0.52`) + `AdamC` + `{Sphere-SWA, EDM2 Power-EMA}` + OOS-Gated In-Clock `1/tau*` Fold (`0.000s` eval overhead).
 """
 import os
 
@@ -93,16 +93,16 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    ap.add_argument("--lr_mult", type=float, default=0.92)
+    ap.add_argument("--lr_mult", type=float, default=0.85)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,-1")
+    ap.add_argument("--window_schedule", type=str, default="1024,2048,2048,4096,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    ap.add_argument("--layers", type=int, default=16)
+    ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=3072)
+    ap.add_argument("--mlp_dim", type=int, default=2048)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -188,9 +188,10 @@ def parse():
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
-    # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Speedrun Wall-Clock Controller
+    # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Z-Loss + Speedrun Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
+    ap.add_argument("--z_loss", type=float, default=2e-4)
     # Group [B] Zero-Eval-Cost Anti-Memorization Controls (`0.000s` inference overhead)
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
@@ -201,11 +202,15 @@ def parse():
     ap.add_argument("--swa_enable", type=int, default=1)
     ap.add_argument("--swa_start", type=float, default=0.68)
     ap.add_argument("--swa_every", type=int, default=6)
+    ap.add_argument("--pema_enable", type=int, default=1)
+    ap.add_argument("--pema_gamma", type=float, default=2.2)
+    ap.add_argument("--pema_start", type=float, default=0.18)
+    ap.add_argument("--pema_every", type=int, default=10)
     ap.add_argument("--cal_head_temp", type=int, default=1)
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--seen_eval_docs", type=int, default=16)
-    ap.add_argument("--eval_milestones", type=str, default="3500,7000,10500")
-    ap.add_argument("--target_train_wall", type=float, default=3395.0)
+    ap.add_argument("--eval_milestones", type=str, default="3000,6000,8500")
+    ap.add_argument("--target_train_wall", type=float, default=3425.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1441,9 +1446,8 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    # Group D / #a9cebe1 fix: do NOT divide by per-repo mean_q (which cancels res0_rel on res0-only repos!)
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
@@ -3312,7 +3316,8 @@ def _run_main():
 
         def run_step(
             batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
-            t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None, do_swa_snap: bool = False,
+            t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None,
+            do_swa_snap: bool = False, do_pema_snap: bool = False,
         ):
             ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
             do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
@@ -3430,7 +3435,7 @@ def _run_main():
             loss_main = CK.FusedDenseBF16CE.apply(
                 h_ce, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                conj_tgt, beta_eff, True,
+                conj_tgt, beta_eff, True, float(args.z_loss),
             )
 
             total_loss = loss_main
@@ -3507,6 +3512,8 @@ def _run_main():
             )
             if args.swa_enable and do_swa_snap and lr_cur > 0.0 and t_frac_cur >= float(args.swa_start):
                 opt.swa_update()
+            if args.pema_enable and do_pema_snap and lr_cur > 0.0 and t_frac_cur >= float(args.pema_start):
+                opt.pema_update((max(1e-4, float(t_frac_cur))) ** float(args.pema_gamma))
 
             if mtp_active:
                 if mtp_work is not None:
@@ -3565,6 +3572,8 @@ def _run_main():
         opt.reset_from_model()
         opt.swa_free()
         opt.swa_count = 0
+        opt.pema_count = 0
+        opt.pema_wsum = 0.0
         opt.zero_grads()
 
         cur_stage_idx = 0
@@ -3614,7 +3623,11 @@ def _run_main():
         milestone_steps = {int(x.strip()) for x in args.eval_milestones.split(",") if x.strip()}
         if smoke_small and args.max_steps > 0:
             milestone_steps = {max(1, int(args.max_steps) // 2)}
-        post_cal_reserve_s = (4.5 if smoke_small else 12.0) if (args.swa_enable or args.temp_cal) else 0.5
+        post_cal_reserve_s = (
+            (5.0 if smoke_small else 13.5)
+            if (args.swa_enable or args.pema_enable or args.temp_cal)
+            else 0.5
+        )
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
         if rank == 0:
             print(
@@ -3639,7 +3652,13 @@ def _run_main():
         finalized_in_clock = False
         go = True
         dyn_cfg = {"enabled": False, "lr_head": 0.0}
-        swa_info = {"enabled": bool(args.swa_enable), "selected_alpha": 0.0, "swa_snapshots": 0}
+        swa_info = {
+            "enabled": bool(args.swa_enable or args.pema_enable),
+            "selected_bank": "live",
+            "selected_alpha": 0.0,
+            "swa_snapshots": 0,
+            "pema_snapshots": 0,
+        }
         temp_info = {"enabled": bool(args.temp_cal), "selected_tau": 1.0}
 
         while True:
@@ -3683,10 +3702,14 @@ def _run_main():
                 (step % max(1, int(args.swa_every)) == 0)
                 or (args.max_steps > 0 and step >= args.max_steps - 1)
             )
+            do_pema_snap = bool(args.pema_enable) and (
+                (step % max(1, int(args.pema_every)) == 0)
+                or (args.max_steps > 0 and step >= args.max_steps - 2)
+            )
             loss, st = run_step(
                 batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
                 t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
-                do_swa_snap=do_swa_snap,
+                do_swa_snap=do_swa_snap, do_pema_snap=do_pema_snap,
             )
 
             should_finalize_now = (not finalized_in_clock) and (
@@ -3724,28 +3747,49 @@ def _run_main():
                 model.eval()
                 if args.swa_enable and opt.swa_count == 0 and lr_cur > 0.0:
                     opt.swa_update()
+                if args.pema_enable and opt.pema_count == 0 and lr_cur > 0.0:
+                    opt.pema_update(1.0)
                 opt.sync_fp32_to_model()
                 t_swa0 = time.perf_counter()
                 bpb_live, val_b = eval_docs_tool_args_bpb(
                     model, ctok, base_toks, base_cats, base_offs, val_eval_docs, rank, world
                 )
-                cand_scores = {"0.0": round(bpb_live, 6)}
+                cand_scores = {"live:0.0": round(bpb_live, 6)}
+                best_bank = "live"
                 best_alpha = 0.0
                 best_bpb = bpb_live
-                if args.swa_enable and opt.swa_count >= 1 and len(val_eval_docs) > 0 and val_b > 0:
+                n_swa_snaps = int(opt.swa_count)
+                n_pema_snaps = int(opt.pema_count)
+                if len(val_eval_docs) > 0 and val_b > 0 and (
+                    (args.swa_enable and n_swa_snaps >= 1) or (args.pema_enable and n_pema_snaps >= 1)
+                ):
                     live_bak = None
-                    alphas_try = (0.5, 1.0) if smoke_small else (0.4, 0.6, 0.75, 0.9, 1.0)
-                    for a_try in alphas_try:
-                        live_bak = opt.sync_swa_to_model(alpha=a_try, live_adam_backup=live_bak)
-                        bpb_a, _ = eval_docs_tool_args_bpb(
-                            model, ctok, base_toks, base_cats, base_offs, val_eval_docs, rank, world
-                        )
-                        cand_scores[str(a_try)] = round(bpb_a, 6)
-                        if bpb_a < best_bpb - 1e-5:
-                            best_bpb = bpb_a
-                            best_alpha = float(a_try)
-                    if best_alpha > 0.0:
-                        opt.sync_swa_to_model(alpha=best_alpha, live_adam_backup=live_bak)
+                    if args.swa_enable and n_swa_snaps >= 1:
+                        swa_alphas = (0.5, 1.0) if smoke_small else (0.5, 0.75, 1.0)
+                        for a_try in swa_alphas:
+                            live_bak = opt.sync_avg_to_model(bank="swa", alpha=a_try, live_adam_backup=live_bak)
+                            bpb_a, _ = eval_docs_tool_args_bpb(
+                                model, ctok, base_toks, base_cats, base_offs, val_eval_docs, rank, world
+                            )
+                            cand_scores[f"swa:{a_try}"] = round(bpb_a, 6)
+                            if bpb_a < best_bpb - 1e-5:
+                                best_bpb = bpb_a
+                                best_bank = "swa"
+                                best_alpha = float(a_try)
+                    if args.pema_enable and n_pema_snaps >= 1:
+                        pema_alphas = (1.0,) if smoke_small else (0.85, 1.0)
+                        for a_try in pema_alphas:
+                            live_bak = opt.sync_avg_to_model(bank="pema", alpha=a_try, live_adam_backup=live_bak)
+                            bpb_a, _ = eval_docs_tool_args_bpb(
+                                model, ctok, base_toks, base_cats, base_offs, val_eval_docs, rank, world
+                            )
+                            cand_scores[f"pema:{a_try}"] = round(bpb_a, 6)
+                            if bpb_a < best_bpb - 1e-5:
+                                best_bpb = bpb_a
+                                best_bank = "pema"
+                                best_alpha = float(a_try)
+                    if best_bank != "live" and best_alpha > 0.0:
+                        opt.sync_avg_to_model(bank=best_bank, alpha=best_alpha, live_adam_backup=live_bak)
                     else:
                         opt.restore_live_model(live_bak)
                     del live_bak
@@ -3781,13 +3825,16 @@ def _run_main():
                     "mem_gap_bpb": round(best_bpb - seen_fin, 6),
                     "seen_bytes": int(seen_b_fin),
                     "unseen_bytes": int(val_b),
+                    "selected_bank": best_bank,
                     "selected_alpha": best_alpha,
                     "selected_tau": round(best_tau, 4),
                 }
                 milestone_log.append(fin_rec)
                 swa_info = {
-                    "enabled": bool(args.swa_enable),
-                    "swa_snapshots": int(opt.swa_count),
+                    "enabled": bool(args.swa_enable or args.pema_enable),
+                    "swa_snapshots": n_swa_snaps,
+                    "pema_snapshots": n_pema_snaps,
+                    "selected_bank": best_bank,
                     "selected_alpha": best_alpha,
                     "selected_tau": round(best_tau, 4),
                     "live_bpb": round(bpb_live, 6),
@@ -4176,6 +4223,11 @@ def _run_main():
                     "unbiased_mtp": bool(args.unbiased_mtp),
                     "swa_start": float(args.swa_start),
                     "swa_every": int(args.swa_every),
+                    "pema_enable": bool(args.pema_enable),
+                    "pema_gamma": float(args.pema_gamma),
+                    "pema_start": float(args.pema_start),
+                    "pema_every": int(args.pema_every),
+                    "z_loss": float(args.z_loss),
                     "extra_enable": bool(args.extra_enable),
                     "extra_s2_shares": str(args.extra_s2_shares),
                     "extra_s3_pure_train": bool(args.extra_s3_pure_train),
