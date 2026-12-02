@@ -8,9 +8,13 @@
 
 `test_packed_control.py`: **6/6 synthetic updates bitwise identical** to the stock CPU model at both `loop_num_passes=1` and `3`: 0/159 state tensors different at every update, zero loss difference. Commands below use six layers at D=64, not production dimensions. BF16 GEMM algorithms can change with matrix shape or backend; do not infer GPU equivalence from this test.
 
+`test_packed_widths.py`: the CPU eager output and all six activation/parameter gradients were bitwise identical at `N=35` for both `(D,I)=(512,672)` and `(1024,3072)`. `bench_packed_stage.py` is a separate, not-yet-run 8-rank stage benchmark: it requires exact parity on every rank before measuring ABBA and does not measure trainer step time.
+
 ## Four-stage candidate
 
 The broader implementation targets both attention pre-stages, attention post, and MLP post. In the initial six-update CPU screen both all-disabled controls matched exactly, but every enabled configuration (six per loop count) diverged at the first update. Peak relative loss differences for all stages were 0.386% (1 pass) and 3.89% (3 passes). This blocks adoption. With identical per-projection adjoints at N=35, one packed backward GEMM differed from stock in 8,806/17,920 shared sliding input-gradient elements. Summing individual bf16 GEMM results in the reference order reproduced that isolated gradient bitwise. Corrections to individual stages do not establish whole-model parity.
+
+After restoring separate bf16 input products, all three N=35 attention-pre eager input gradients matched stock bitwise. The separate RNE-emulation run reproduced all six forward cases exactly; worst absolute gradient error was `1.91e-6`, not zero. Raw Triton interpretation still failed 82 tensor checks (worst relative L2 `0.0421` for the full-attention dynamic K projection's weight gradient). On the corrected code the sliding-pre-only **1-pass** trajectory still diverged on update 1. For MLP/attention post, repeated VJPs on retained single-token graphs now agree bitwise with fresh traversals. All 12 RNE-emulated post-stage cases passed the isolated tolerances, but their gradients were not bitwise exact (worst relative L2 `3.07e-4`).
 
 `test_composition.py` checked six installer orders with sr-71's checkpoint and attention-residual modules, sr-56's message gate, and the stock `compile_blocks(backend='eager')`. All preserved the selected hooks. This checks dispatch, not numerical equivalence or Inductor execution.
 
