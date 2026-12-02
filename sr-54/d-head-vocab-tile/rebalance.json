@@ -1,0 +1,118 @@
+{
+ "torch": "2.10.0+cu128",
+ "N": 32768,
+ "D": 512,
+ "rows": [
+  {
+   "seed": 55,
+   "V": 513,
+   "widths": [
+    128,
+    128,
+    128,
+    128,
+    1
+   ],
+   "mode": "regular",
+   "unequal": 1,
+   "first": [
+    [
+     512,
+     115
+    ]
+   ]
+  },
+  {
+   "seed": 55,
+   "V": 513,
+   "widths": [
+    128,
+    128,
+    128,
+    127,
+    2
+   ],
+   "mode": "rebalance",
+   "unequal": 0,
+   "first": []
+  },
+  {
+   "seed": 54,
+   "V": 513,
+   "widths": [
+    128,
+    128,
+    128,
+    128,
+    1
+   ],
+   "mode": "regular",
+   "unequal": 0,
+   "first": []
+  },
+  {
+   "seed": 54,
+   "V": 513,
+   "widths": [
+    128,
+    128,
+    128,
+    127,
+    2
+   ],
+   "mode": "rebalance",
+   "unequal": 0,
+   "first": []
+  },
+  {
+   "seed": 56,
+   "V": 257,
+   "widths": [
+    128,
+    128,
+    1
+   ],
+   "mode": "regular",
+   "unequal": 0,
+   "first": []
+  },
+  {
+   "seed": 56,
+   "V": 257,
+   "widths": [
+    128,
+    127,
+    2
+   ],
+   "mode": "rebalance",
+   "unequal": 0,
+   "first": []
+  },
+  {
+   "seed": 57,
+   "V": 385,
+   "widths": [
+    128,
+    128,
+    128,
+    1
+   ],
+   "mode": "regular",
+   "unequal": 0,
+   "first": []
+  },
+  {
+   "seed": 57,
+   "V": 385,
+   "widths": [
+    128,
+    128,
+    127,
+    2
+   ],
+   "mode": "rebalance",
+   "unequal": 0,
+   "first": []
+  }
+ ]
+}
