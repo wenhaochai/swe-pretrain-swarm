@@ -1,0 +1,7 @@
+# Static tokenizer: how sensitive is the result to repository choice?
+
+Issue `#a50594f`. This is a secondary analysis of `../static-span-fit-confirm`, not a new fit or new evaluation text. A row is one complete natural predecessor plus assistant turn per distinct repository label. The primary and secondary panels were selected deterministically, not randomly sampled from dev. For replay, pass the four per-arm JSON files' parent directory to `python -IB analyze.py DIR`; those files are outputs of the prior experiment's `run.py`. Only aggregates are published here.
+
+Deltas are no-repeat minus control in argument bits per UTF-8 byte (lower is better). Averaging over seeds 56 and 57, primary delta was −0.01675; equal weight per repository gave −0.01763. Dropping any one repository gave −0.02248 to −0.01222. Nevertheless only 15/48 repositories improved at both seeds, 9 worsened at both and 24 switched direction. The central 95% range from 20,000 paired repository resamples was −0.04756 to +0.01373. Secondary delta was −0.03542; all single omissions kept it negative, but its resampling range also crossed zero. Seeds are fixed in these diagnostics: each draw retains both seed measurements and both treatments together. The ranges do not estimate production-dev uncertainty.
+
+**Decision:** the train-only advantage survives removing any single repository and equal-repo weighting, but the sample is not decisive about transfer. Retain the control-first GPU comparison and do not adopt the treatment based on these checks. No new archive or GPU call.

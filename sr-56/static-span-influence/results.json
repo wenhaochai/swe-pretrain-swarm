@@ -1,0 +1,44 @@
+{
+  "third": {
+    "repositories": 48,
+    "arg_bytes": 5177,
+    "byte_weighted_delta": -0.01675342653369107,
+    "equal_repo_delta": -0.017626858490579118,
+    "equal_repo_by_seed": [
+      -0.005915309965178711,
+      -0.02933840701597953
+    ],
+    "loo_range": [
+      -0.02248009266576055,
+      -0.01222265137099681
+    ],
+    "bootstrap_percentiles_2p5_97p5": [
+      -0.04755809054965564,
+      0.013730325970606286
+    ],
+    "both_improved": 15,
+    "both_worsened": 9,
+    "either_tied": 0
+  },
+  "fresh": {
+    "repositories": 48,
+    "arg_bytes": 5490,
+    "byte_weighted_delta": -0.03541957008803368,
+    "equal_repo_delta": -0.029973114239984205,
+    "equal_repo_by_seed": [
+      -0.053307813938079686,
+      -0.006638414541888717
+    ],
+    "loo_range": [
+      -0.04316786970743442,
+      -0.030558230750382772
+    ],
+    "bootstrap_percentiles_2p5_97p5": [
+      -0.07067465474404032,
+      0.0003090954915730385
+    ],
+    "both_improved": 22,
+    "both_worsened": 9,
+    "either_tied": 0
+  }
+}
