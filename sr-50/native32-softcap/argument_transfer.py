@@ -46,6 +46,24 @@ def main(out):
                 j=int(rng.integers(lo,hi-n+1)); windows.append(torch.tensor(src[j:j+n].astype(np.int64)))
                 if len(windows)==128: break
     assert len(windows)==128 and len(panel)==8
+    digest=lambda xs:hashlib.sha256(torch.stack(xs).numpy().tobytes()).hexdigest()
+    base_digest=digest(windows)
+    mix='--extra-quarter' in sys.argv[3:]
+    if mix:
+        assert '--roll-head' not in sys.argv[3:]
+        extra_rng=np.random.default_rng(502); used=0; keys=set(); original=list(windows)
+        with gzip.open('/data/train/extra/a/sessions.jsonl.gz','rt') as f:
+            for line in f:
+                row=json.loads(line); key=row.get('repo_key')
+                if not key or key in panel: continue
+                ids=scorer.tokenize(row['text'])
+                if not ids: continue
+                if ids[0]!=M.BOS_ID: ids.insert(0,M.BOS_ID)
+                if ids[-1]!=M.EOS_ID: ids.append(M.EOS_ID)
+                if len(ids)<n: continue
+                at=int(extra_rng.integers(len(ids)-n+1)); windows[4*used+3]=torch.tensor(ids[at:at+n]); keys.add(key); used+=1
+                if used==len(windows)//4: break
+        assert used==32 and all(torch.equal(a,b) for i,(a,b) in enumerate(zip(original,windows)) if i%4!=3)
     co,si=M.rope_tables(n,8,cfg['rope_theta'],'cpu'); w=torch.ones(n); w[-1]=0; gw=torch.empty_like(head)
     @torch.no_grad()
     def assess():
@@ -62,8 +80,11 @@ def main(out):
         loss=T.ChunkedCE.apply(h,head,x.roll(-1),w,16,gw); assert loss.isfinite(); loss.backward(); head.grad=gw
         factor=T.lr_factor(step,len(windows)); opt.step(.01*factor,.004*factor)
     after=assess(); assert np.isfinite(after).all()
-    digest=lambda xs:hashlib.sha256(torch.stack(xs).numpy().tobytes()).hexdigest()
     result=dict(updates=len(windows),input_tokens=n*len(windows),windows_digest=digest(windows),panel_digest=digest([x for ss in panel.values() for x in ss]),targets_per_repo=4,initial_bits_per_target=before,final_bits_per_target=after)
+    if mix:
+        control=json.loads((Path(__file__).parent/'transfer_control.json').read_text())
+        assert base_digest==control['windows_digest'] and result['panel_digest']==control['panel_digest'] and before==control['initial_bits_per_target']
+        delta=np.subtract(after,control['final_bits_per_target']); result.update(extra_sessions=used,extra_repos=len(keys),original_windows_digest=base_digest,mean_delta_vs_control=float(delta.mean()),repos_improved=int((delta<0).sum()))
     if '--roll-head' in sys.argv[3:]:
         control=json.loads((Path(__file__).parent/'transfer_control.json').read_text())
         assert all(result[k]==control[k] for k in ('updates','input_tokens','windows_digest','panel_digest','targets_per_repo'))
