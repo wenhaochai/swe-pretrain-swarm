@@ -1,7 +1,13 @@
 {
-  "status": "submitted (sr-20/exp03-b15m-spandedup, Group B [B][15m] seed-0 1-component ablation vs sr-30/exp01-abl-noptr-900s@e5315ca0)",
-  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
-  "new": "Group B [B][15m] 1-component seed-0 ablation (--spandedup 1, --ptr_enable 0, --dyn_eval 0, --target_train_wall 784.0s) against pure-static sr-30/exp01-abl-noptr-900s@e5315ca0 (0.152969 in 857.54s, auto/153). Adds metadata-free sorted-adjacent-LCP consensus system-prefix & twin-attempt prompt-LCP loss damping, GPU 64-bit 16-gram intra-bin (incl. multi-view cat=8 copy_src) & 2^21-slot cross-trajectory context repetition decay, zhongyu (2026) rare-identifier target floor (>=0.075), and longest-first window-sharded seen_res1 vs val_unseen_res1 BPB gap curve logging.",
-  "notes": "Literature (#c932312): Lee et al. (2022, arXiv 2107.06499, DIGEST_01 \u00a72.6), Hernandez et al. (2022, arXiv 2205.10487, DIGEST_02 \u00a71.2), zhongyu (2026-05-09, DIGEST_02 \u00a74.8), Shi et al. (2024, arXiv 2405.14394, DIGEST_01 \u00a77.4), Magnusson et al. (2025, arXiv 2504.11393, DIGEST_02 \u00a71.3). Zero model.py / architecture / inference changes; preserves exact k_val_eval=16 holdout split and GoldenEpochResampler seeds for bit-matched comparison against auto/153.json.",
-  "submission_sha256": "c446fdf76ed9c171c4f913260f9da213685c975573144cf13892b707fa69b1d3"
+  "submission_sha256": "c446fdf76ed9c171c4f913260f9da213685c975573144cf13892b707fa69b1d3",
+  "dev_bpb": 0.16279207408265875,
+  "dev_bpb_tool_args": 0.1605409062467505,
+  "dev_bpb_tool_call": 0.14405818393823736,
+  "dev_bpb_reply": 0.29917921560246047,
+  "steps": 3232,
+  "total_seconds": 820.104,
+  "train_wall_seconds": 789.413,
+  "score_seconds": 30.672,
+  "status": "completed-negative (v1 SpanDedup bug exposed & fixed in exp06 v2)",
+  "notes": "Job 0 pure-static (<1 epoch, 0.84 passes): +0.00757 vs sr-30/exp01-abl-noptr-900s (0.152969). Exposed 3 exact v1 bugs: (1) leading cat=0 headers capped sys_lcp=2 -> non_prim_docs=48012/48013 (0.10x Turn-1 prompt slash in Pass 0); (2) ctx_rep_cat_lut[8]=True damped cat=8 hindsight copy sources; (3) unnormalized w_tot.sum() shrank CE denominator ~40%. Key positive discovery: [gap_probe] proved 95% of train-vs-unseen-repo memorization is on cat=6 synth (gap_synth_bpb=+0.1002 vs gap_copy_bpb=+0.0054). All 3 bugs fixed & verified in exp06 SpanDedup v2."
 }
