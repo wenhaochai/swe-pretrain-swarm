@@ -1,0 +1,16 @@
+seed= 42 | N0_ctrl              | L=12 | p=  873472 | s0=8.23789 | seen=1.78674 | unseen=2.62696 | gap=0.84022 | 73.9s
+seed= 42 | N1_full_attnres      | L=12 | p=  873472 | s0=8.09474 | seen=1.85924 | unseen=2.67696 | gap=0.81771 | 88.3s
+seed= 42 | N2_hydra_ngram_src   | L=12 | p= 1139072 | s0=8.23789 | seen=1.78127 | unseen=2.63137 | gap=0.85010 | 88.9s
+seed= 42 | N2b_hydra_ngram_emb  | L=12 | p= 1139008 | s0=8.23789 | seen=1.78030 | unseen=2.63291 | gap=0.85261 | 93.1s
+seed= 42 | N3_msar_init_src     | L=12 | p=  875072 | s0=8.23788 | seen=1.75138 | unseen=2.61211 | gap=0.86073 | 78.0s
+seed= 42 | N4_msar_block_src    | L=12 | p=  877376 | s0=8.23788 | seen=1.74642 | unseen=2.64415 | gap=0.89773 | 98.6s
+seed= 42 | N5_msar_full4        | L=12 | p=  939891 | s0=8.01667 | seen=1.73550 | unseen=2.65796 | gap=0.92246 | 157.9s
+seed= 42 | N6_msar_ms_block     | L=12 | p=  881216 | s0=8.23784 | seen=1.75217 | unseen=2.63646 | gap=0.88429 | 170.0s
+seed=137 | N0_ctrl              | L=12 | p=  873472 | s0=8.06423 | seen=1.76133 | unseen=2.63446 | gap=0.87313 | 73.4s
+seed=137 | N1_full_attnres      | L=12 | p=  873472 | s0=8.00899 | seen=1.80458 | unseen=2.65911 | gap=0.85453 | 102.4s
+seed=137 | N2_hydra_ngram_src   | L=12 | p= 1139072 | s0=8.06423 | seen=1.74158 | unseen=2.64600 | gap=0.90443 | 101.8s
+seed=137 | N2b_hydra_ngram_emb  | L=12 | p= 1139008 | s0=8.06423 | seen=1.75399 | unseen=2.63975 | gap=0.88576 | 87.4s
+seed=137 | N3_msar_init_src     | L=12 | p=  875072 | s0=8.06423 | seen=1.74409 | unseen=2.64950 | gap=0.90541 | 72.1s
+seed=137 | N4_msar_block_src    | L=12 | p=  877376 | s0=8.06423 | seen=1.72084 | unseen=2.63517 | gap=0.91433 | 96.9s
+seed=137 | N5_msar_full4        | L=12 | p=  939891 | s0=8.01108 | seen=1.70790 | unseen=2.65496 | gap=0.94706 | 157.5s
+seed=137 | N6_msar_ms_block     | L=12 | p=  881216 | s0=8.06420 | seen=1.69695 | unseen=2.64188 | gap=0.94493 | 172.2s
