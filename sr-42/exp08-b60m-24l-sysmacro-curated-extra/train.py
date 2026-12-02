@@ -1,7 +1,7 @@
 """Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW U-GAU
-+ `IsoHomoCopyTikTok` + 396-CTA Branchless BF16 SMEM `HomoConj-CE` + Sync-Free `TF-MTP-{2,3}`
++ `IsoHomoCopyTikTok` + `SystemBodyMacro` + 396-CTA Branchless BF16 SMEM `HomoConj-CE` + Sync-Free `TF-MTP-{2,3}`
 + Zero-Padding 2-Bucket ZeRO-1 `ShardedSplitMuonH` + Horizon-b2 SDE Critical-Batch
-+ Strictly In-Clock Unified Bijective-Conjugate / Cache-Tilted 3TS Krause-RMS DynEval (`nanotb-16/exp10`).
++ Dynamic 9-Subset Schema-Norm & Multilingual-Balanced `/data/train/extra/` Streamer + Partial-Alpha Sphere-BEMA + Folded `1/tau*`.
 """
 import os
 
@@ -52,6 +52,7 @@ import group_b_utils as GB
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
+from source_bytes import PackedBytes
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -93,11 +94,11 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1")
+    ap.add_argument("--window_schedule", type=str, default="1024,2048,2048,4096,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2048)
+    ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -178,11 +179,8 @@ def parse():
     ap.add_argument("--dyn_holdout_docs", type=int, default=96)
     ap.add_argument("--dyn_chunk", type=int, default=128)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
-    ap.add_argument("--fit_pointer", type=int, default=0)
-    ap.add_argument("--pointer_iters", type=int, default=160)
-    ap.add_argument("--fit_rendercopy", type=int, default=0)
-    ap.add_argument("--rendercopy_min_gain", type=float, default=0.00015)
-    ap.add_argument("--target_train_wall", type=float, default=3430.0)
+    ap.add_argument("--fold_head_temp", type=int, default=1)
+    ap.add_argument("--target_train_wall", type=float, default=3470.0)
     ap.add_argument("--post_reserve_s", type=float, default=35.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -227,12 +225,12 @@ def parse():
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--unbiased_mtp", type=int, default=1)
-    # Zero-idle async `/data/train/extra/` streaming curriculum
+    # Zero-idle async `/data/train/extra/` streaming curriculum (strictly dynamic §1.2-compliant discovery)
     ap.add_argument(
         "--extra_mix_mode",
         type=str,
         default="auto",
-        choices=["none", "auto", "a_only", "ab_seq", "ab_ml", "abc_seq", "abc_ml"],
+        choices=["none", "auto"],
     )
     ap.add_argument("--extra_frac", type=float, default=0.45)
     ap.add_argument("--extra_anneal_start", type=float, default=0.72)
@@ -547,6 +545,7 @@ class SourceDecoder:
         for i, b in spec_b.items():
             pb[i] = b
         self.pb = pb
+        self.packed = PackedBytes(pb)
         self.bos_id = spec_s.get("<|begin_of_text|>", M.BOS_ID)
         self.eos_id = spec_s.get("<|end_of_text|>", M.EOS_ID)
         self.eot_id = spec_s.get("<|eot_id|>", None)
@@ -559,9 +558,7 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
-        pb = self.pb
-        raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
-        return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
+        return self.packed.text(toks[lo:hi]), has_bos, has_eos
 
 
 _RE_REPO_PATH_STR = re.compile(
@@ -875,15 +872,8 @@ def retokenize_corpus_parallel(
     # Group D (`sr-56/sr42-buffer-gloo`): native NumPy buffer batch encoding (1.2-1.5x faster, bit-exact)
     from concurrent.futures import ThreadPoolExecutor
 
-    _enc_np = getattr(ctok._enc, "encode_to_numpy", None)
-
     def _enc_one(text: str):
-        if _enc_np is not None:
-            try:
-                return _enc_np(text, allowed_special="all")
-            except UnicodeEncodeError:
-                pass
-        return ctok.encode(text)
+        return ctok.encode_to_numpy(text)
 
     with ThreadPoolExecutor(max_workers=max(1, int(threads_per_rank))) as _enc_pool, open(shard_path, "wb") as f_sh:
         for i0 in range(0, len(my_docs), bs_enc):
@@ -2042,7 +2032,7 @@ class StageLoader:
 
 
 
-# --------------------- Clock-Fraction WSD Schedule + Multi-Rate 2TS/3TS Krause-RMS DynEval Calibration
+# --------------------- Detached-Head `<tool_call>` Multi-Horizon MTP Adapter (`k=2, 3`)
 class _MTPHorizonHead(torch.nn.Module):
     """Lightweight Teacher-Forced Gated Bilinear Horizon Head (`k=2` or `k=3`, training-only, zero inference cost)."""
 
@@ -2099,7 +2089,7 @@ class ToolCallMTPAdapter(torch.nn.Module):
         self.head3.init_weights(gen)
 
 
-# --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling + Post-Clock Multi-Rate 3TS Conjugate DynEval
+# --------------------- Clock-Fraction WSD Schedule + SDE Critical-Batch Scaling
 def clock_wsd_schedule(
     step: int,
     t_frac: float,
@@ -2274,6 +2264,69 @@ def eval_prepped_bpb(
 
 
 @torch.no_grad()
+def calibrate_and_fold_head_temp(
+    model,
+    ctok: M.CopyTikTok,
+    prepped_docs: list,
+    seq_len: int,
+    device: torch.device,
+    use_ddp: bool,
+    min_gain_bpb: float = 0.00015,
+) -> dict:
+    """Zero-FLOP folded `s* = 1 / tau*` calibration on unseen `/data/train` singleton-repo `val_sel` docs."""
+    scales = [round(0.84 + 0.01 * k, 4) for k in range(35)]
+    idx_1p0 = scales.index(1.0)
+    n_g = len(scales)
+    w_helper = M._M(model, ctok, device, seq_len, dyn_cfg={"enabled": False, "lr_head": 0.0})
+    ln2 = math.log(2.0)
+    tot_vec = torch.zeros(n_g + 1, dtype=torch.float64, device=device)
+    for a_bytes, wins in prepped_docs:
+        tot_vec[n_g] += a_bytes
+        for win_ids, win_mask, sf in wins:
+            T_w = len(win_ids)
+            sel_np = np.flatnonzero(win_mask[sf:T_w])
+            if sel_np.size == 0:
+                continue
+            ids_2d = torch.tensor([win_ids], dtype=torch.long, device=device)
+            pos_idx = torch.from_numpy((sf - 1) + sel_np).to(device=device, dtype=torch.long)
+            logits_sel = w_helper.logits_at_positions(ids_2d, pos_idx)
+            tgt_sel = ids_2d[0].index_select(0, pos_idx + 1)
+            z_tgt = logits_sel.gather(1, tgt_sel[:, None]).squeeze(1)
+            for g_i, s in enumerate(scales):
+                if s == 1.0:
+                    lse = torch.logsumexp(logits_sel, dim=-1)
+                    nll_bits = (lse - z_tgt).double().sum() / ln2
+                else:
+                    lse = torch.logsumexp(logits_sel * s, dim=-1)
+                    nll_bits = (lse - z_tgt * s).double().sum() / ln2
+                tot_vec[g_i] += nll_bits
+    if use_ddp:
+        dist.all_reduce(tot_vec, op=dist.ReduceOp.SUM)
+    tot_bytes = float(tot_vec[n_g].item())
+    if tot_bytes <= 0.0:
+        return {"enabled": True, "applied": False, "scale": 1.0, "reason": "no_bytes"}
+    bpbs = [float(tot_vec[g_i].item()) / tot_bytes for g_i in range(n_g)]
+    bpb_base = bpbs[idx_1p0]
+    best_i = int(np.argmin(bpbs))
+    best_s = float(scales[best_i])
+    best_bpb = float(bpbs[best_i])
+    gain = bpb_base - best_bpb
+    applied = bool(math.isfinite(best_bpb) and (best_i != idx_1p0) and (gain >= float(min_gain_bpb)))
+    if applied:
+        model.lm_head.weight.data.mul_(best_s)
+        model._ws_dirty = True
+    return {
+        "enabled": True,
+        "applied": applied,
+        "scale": best_s if applied else 1.0,
+        "best_cand_scale": best_s,
+        "bpb_1p0": round(bpb_base, 6),
+        "bpb_best": round(best_bpb, 6),
+        "gain_bpb": round(gain, 6),
+    }
+
+
+@torch.no_grad()
 def eval_static_holdout_bpb(
     model,
     ctok: M.CopyTikTok,
@@ -2344,18 +2397,17 @@ def verify_stack_causality(
     seq_len: int,
     dyn_cfg: dict,
     head_fisher,
-    pointer=None,
     bonus=None,
 ) -> float:
-    """Strict prefix-perturbation causality check on the FULL joint stack (Trunk -> DynEval -> SessionPointer -> RenderCopy)
-    with realistic `<tool_response>` + `<tool_call>` spans so every stage actively fires before and after `cut`."""
+    """Strict prefix-perturbation causality + statelessness check on the full scorer wrapper
+    with realistic `<tool_response>` + `<tool_call>` spans before and after `cut`."""
     c_sz = max(64, int((dyn_cfg or {}).get("chunk", 128)))
     T_chk = min(int(seq_len), max(c_sz * 4 + 73, 640))
     if T_chk < 32:
         return 0.0
     w_wrap = M._M(
         model, ctok, device, seq_len,
-        dyn_cfg=dyn_cfg, head_fisher=head_fisher, pointer=pointer, bonus=bonus,
+        dyn_cfg=dyn_cfg, head_fisher=head_fisher, bonus=bonus,
     )
     g = torch.Generator().manual_seed(7171)
     V = int(model.c["vocab"])
@@ -2369,7 +2421,7 @@ def verify_stack_causality(
         x[0, 96] = int(tok_endresp)
     if tok_call is not None and tok_endcall is not None and T_chk > 240:
         x[0, 120] = int(tok_call)
-        # Repeat a short sequence from tool_response inside tool_call so pointer + rendercopy match!
+        # Repeat a short sequence from tool_response inside tool_call so exact span match is exercised
         x[0, 130:146] = x[0, 20:36].clone()
         x[0, T_chk - 20] = int(tok_endcall)
     cut = min(T_chk - 16, max(160, T_chk // 2 + 17))
@@ -2398,7 +2450,7 @@ def calibrate_dynamic_eval(
     smoke_mode: bool = False,
 ):
     """Strictly IN-CLOCK 8-GPU parallel calibration of Multi-Rate (`C=128 / 256`) Unified Bijective Escape-Conjugate
-    & Cache-Tilted (`gamma_neg, r0_pow`) 3TS Krause-RMS Spherical DynEval on unseen `--data/train` singleton repos.
+    & Spherical DynEval on unseen `--data/train` singleton repos.
     Caches `h_static` once per window -> 0 trunk recompute, 0 autograd, <2.2s wall across 8xH100.
     """
     t0 = time.perf_counter()
@@ -2421,16 +2473,16 @@ def calibrate_dynamic_eval(
 
     candidates = [
         static_cfg,
-        {"name": "2ts_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.12, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
-        {"name": "3ts_256_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.26, "eta_fast": 0.36, "eta_slow": 0.15, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
-        {"name": "3ts_128_mid_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
-        {"name": "3ts_128_mid_tilt_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 0.72, "r0_pow": 0.90, "eta_mlp": 0.0},
-        {"name": "3ts_128_conj_mlp_down", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.012, "dec_mlp": 0.03, "mlp_mode": "down"},
-        {"name": "3ts_128_conj_mlp_soft", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.004, "dec_mlp": 0.03, "mlp_mode": "full"},
-        {"name": "3ts_128_conj_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.008, "dec_mlp": 0.03, "mlp_mode": "full"},
-        {"name": "3ts_128_conj_mlp_strong", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.016, "dec_mlp": 0.04, "mlp_mode": "full"},
-        {"name": "3ts_128_tilt_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 0.72, "r0_pow": 0.90, "eta_mlp": 0.008, "dec_mlp": 0.03, "mlp_mode": "full"},
-        {"name": "3ts_256_conj_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.26, "eta_fast": 0.36, "eta_slow": 0.15, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.010, "dec_mlp": 0.04, "mlp_mode": "full"},
+        {"name": "mr2_128_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.0, "eta_fast": 0.36, "eta_slow": 0.12, "dec_fast": 0.085, "dec_slow": 0.006, "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
+        {"name": "mr3_256_bal_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.26, "eta_fast": 0.36, "eta_slow": 0.15, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
+        {"name": "mr3_128_mid_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.0},
+        {"name": "mr3_128_mid_tilt_conj", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 0.72, "r0_pow": 0.90, "eta_mlp": 0.0},
+        {"name": "mr3_128_conj_mlp_down", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.012, "dec_mlp": 0.03, "mlp_mode": "down"},
+        {"name": "mr3_128_conj_mlp_soft", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.004, "dec_mlp": 0.03, "mlp_mode": "full"},
+        {"name": "mr3_128_conj_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.008, "dec_mlp": 0.03, "mlp_mode": "full"},
+        {"name": "mr3_128_conj_mlp_strong", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.016, "dec_mlp": 0.04, "mlp_mode": "full"},
+        {"name": "mr3_128_tilt_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.34, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 0.72, "r0_pow": 0.90, "eta_mlp": 0.008, "dec_mlp": 0.03, "mlp_mode": "full"},
+        {"name": "mr3_256_conj_mlp_mid", "enabled": True, "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.26, "eta_fast": 0.36, "eta_slow": 0.15, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0, "eta_mlp": 0.010, "dec_mlp": 0.04, "mlp_mode": "full"},
     ]
     if smoke_mode:
         candidates = [candidates[0], candidates[3], candidates[5], candidates[7]]
@@ -2685,7 +2737,7 @@ def _run_main():
             src_offs = src_offs[keep_src]
             meta_scanner = None
 
-        need_holdout = bool(args.dyn_eval or args.use_swa or args.fit_pointer or args.fit_rendercopy)
+        need_holdout = bool(args.dyn_eval or args.use_swa or args.fold_head_temp or args.gap_probe)
         pre_hold_src = set()
         if need_holdout and args.dyn_holdout_docs > 0 and len(src_offs) >= 128:
             rng_h = np.random.default_rng((args.seed, 9911))
@@ -3798,7 +3850,7 @@ def _run_main():
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-        # Strictly IN-CLOCK post-trunk pipeline: SWA Gate -> 2TS/3TS DynEval -> SessionPointer -> RenderCopy -> Causality Gate
+        # Strictly IN-CLOCK post-trunk pipeline: SWA/BEMA Gate -> DualSurface Fold -> Folded 1/tau* -> Causality Gate
         in_post_clock = False
         if not clock.init().done:
             clock.start()
@@ -3811,8 +3863,8 @@ def _run_main():
         )
 
         # Split unseen holdout docs into 2 disjoint halves:
-        #   Split A (`cal_texts`): SWA vs Final gate + 2TS/3TS DynEval calibration
-        #   Split B (`stack_docs`, `stack_texts`): SessionPointer validation + RenderCopy calibration
+        #   Split A (`cal_texts`): SWA/BEMA selection + folded `1/tau*` temperature calibration
+        #   Split B (`stack_docs`, `stack_texts`): independent out-of-sample memorization gap probe
         n_hold = len(holdout_texts)
         n_split = max(1, n_hold // 2) if n_hold >= 2 else n_hold
         cal_texts = holdout_texts[:n_split]
@@ -4005,6 +4057,19 @@ def _run_main():
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
+        # Zero-FLOP folded `s* = 1 / tau*` calibration on unseen `/data/train` singleton-repo `val_sel` docs
+        temp_cal_info = {"enabled": bool(args.fold_head_temp), "applied": False, "scale": 1.0}
+        if bool(args.fold_head_temp) and len(cal_texts) > 0:
+            if not cal_prepped:
+                cal_prepped = prepare_holdout_docs_for_rank(
+                    ctok, cal_texts, T_final, rank, world, smoke_mode=smoke_mode
+                )
+            temp_cal_info = calibrate_and_fold_head_temp(
+                model, ctok, cal_prepped, T_final, device, use_ddp
+            )
+            if rank == 0:
+                print(f"[head-temp-cal] {temp_cal_info}", flush=True)
+
         # A2. Optional unbiased Split-B (`val_indep`) + length-matched `train_probe` memorization gap diagnostic
         gap_info = {"enabled": bool(args.gap_probe)}
         if bool(args.gap_probe) and len(stack_texts) > 0:
@@ -4017,7 +4082,7 @@ def _run_main():
             if rank == 0:
                 print(f"[gap-probe] {gap_info}", flush=True)
 
-        # B. 2TS/3TS Spherical Head DynEval calibration on unseen Split A
+        # B. Optional Spherical Head DynEval calibration on unseen Split A (disabled in pure-static mode)
         if bool(args.dyn_eval) and len(cal_texts) > 0:
             dyn_cfg, dyn_info = calibrate_dynamic_eval(
                 model, ctok, head_fisher, cal_texts,
@@ -4028,18 +4093,11 @@ def _run_main():
             if rank == 0:
                 print(f"[dyn-cal] {dyn_info}", flush=True)
 
-        # Pure-static mode: zero pointer/RenderCopy modules
-        ptr_mod = None
-        ptr_info = {"enabled": False, "status": "pure_static"}
-        bonus_mod = None
-        bonus_sd = None
-        rc_info = {"enabled": False, "status": "pure_static"}
-
         # E. Strict Causality + Statelessness Gate (rank 0)
         stack_cau = 0.0
         if rank == 0:
             stack_cau = verify_stack_causality(
-                model, ctok, device, T_final, dyn_cfg, head_fisher, pointer=None, bonus=None
+                model, ctok, device, T_final, dyn_cfg, head_fisher, bonus=None
             )
             if not (math.isfinite(stack_cau) and stack_cau <= 1e-4):
                 print(f"[stack-causality] WARN diff={stack_cau:.3e}, disabling dyn_eval...", flush=True)
@@ -4047,11 +4105,11 @@ def _run_main():
                     dyn_cfg = {"enabled": False, "lr_head": 0.0}
                     dyn_info["status"] = f"rejected_causality:{stack_cau:.3e}"
                     stack_cau = verify_stack_causality(
-                        model, ctok, device, T_final, dyn_cfg, head_fisher, pointer=None, bonus=None
+                        model, ctok, device, T_final, dyn_cfg, head_fisher, bonus=None
                     )
             print(
                 f"[stack-causality] final_max_diff={stack_cau:.3e} "
-                f"dyn={bool(dyn_cfg.get('enabled'))} ptr=False rc=False",
+                f"dyn={bool(dyn_cfg.get('enabled'))} pure_static=True",
                 flush=True,
             )
 
@@ -4067,15 +4125,13 @@ def _run_main():
                 ctok.save(os.path.join(args.out, "custom_tok.json"))
                 torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
                 torch.save(head_fisher.cpu(), os.path.join(args.out, "head_fisher.pt"))
-                ptr_enabled = False
                 mean_step_s = t_train_done / max(1, step)
                 overall_tok_s = total_tokens / max(1e-6, t_train_done)
                 cfg_out = {
                     "model": mcfg,
                     "tokenizer_path": tok_src_path,
                     "dyn_eval": dyn_cfg,
-                    "pointer_enabled": ptr_enabled,
-                    "rendercopy_bonus": None,
+                    "pure_static": True,
                     "train_summary": {
                         "steps": step,
                         "total_tokens": int(total_tokens),
@@ -4090,6 +4146,7 @@ def _run_main():
                         "conj_stats": conj_stats,
                         "selection": sel_stats,
                         "swa_info": swa_info,
+                        "temp_cal_info": temp_cal_info,
                         "gap_info": gap_info,
                         "curve_log": curve_log,
                         "gb_config": {
@@ -4102,6 +4159,7 @@ def _run_main():
                             "emb_wd": float(args.emb_wd),
                             "head_drop": float(args.head_drop),
                             "sphere_bema": bool(args.sphere_bema),
+                            "fold_head_temp": bool(args.fold_head_temp),
                             "twin_rotate": bool(args.twin_rotate),
                             "zero_sys_after_step": int(args.zero_sys_after_step),
                             "anneal_min_dead": float(args.anneal_min_dead),
@@ -4114,11 +4172,10 @@ def _run_main():
                             "extra_frac": float(args.extra_frac),
                             "extra_anneal_start": float(args.extra_anneal_start),
                             "extra_anneal_end": float(args.extra_anneal_end),
+                            "extra_min_frac": float(args.extra_min_frac),
                         },
                         "extra_stats": extra_stats,
                         "dyn_calibration": dyn_info,
-                        "pointer_info": ptr_info,
-                        "rendercopy_info": rc_info,
                         "stack_causal_max_diff": float(stack_cau),
                         "probe_counts": [int(x) for x in probe_counts.tolist()],
                     },
@@ -4128,7 +4185,7 @@ def _run_main():
                 print(
                     f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
                     f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
-                    f"extra={extra_stats} stages={stage_log} swa={swa_info} dyn_cal={dyn_info} ptr={ptr_info} rc={rc_info} cau={stack_cau:.3e}",
+                    f"extra={extra_stats} stages={stage_log} swa={swa_info} temp_cal={temp_cal_info} cau={stack_cau:.3e}",
                     flush=True,
                 )
             except Exception as exc:

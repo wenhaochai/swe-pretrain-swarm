@@ -1,10 +1,10 @@
 {
-  "submission_sha256": "836f5a4b390d9c17e78e2ca3df4e93fca7b4d7d1c413c5a08fab1803d0bfb748",
+  "submission_sha256": "d1db98c1c4dc79040719103d8ade4bab5b9f6191686c0388595767cafc678d71",
   "dev_bpb": null,
   "budget_seconds": 3600,
   "test_time_adaptation": false,
   "rule1_pure_static": true,
   "claim_issue": "#b925eaf",
-  "status": "submitting ([B][60m] pure-static 24L-420M MHGAU + SystemBodyMacro + DualSurface + RowEq-AdamH + §1.2 Dynamic 9-Subset Multilingual SchemaNorm ExtraStream + 1-sqrt D2Z + Partial-Alpha Sphere-BEMA)",
-  "notes": "Full-corpus [B][60m] (<=3600s, target_train_wall=3430s) pure-static 24Lx1024Dx2048M (~420M) confirmation of sr-42 Jobs 5 & 6 DataDecide winners: (1) §1.2-compliant dynamic 9-subset extra/ streamer (a,b1,b3,b4,c4,c5,c8,c11,c12; auto OpenHandsNorm + pure-shell bash/JSON-response unwrap + empty-{} tool-arg masking + dynamic non-dominant language balance on b3/c8 -> 33.3% non-Py matching /data/train 34.9%; p_extra 0.45 -> 0.06 over [0.72, 0.95]); (2) lossless 1-token SystemBodyMacro (100% hit across train & normalized extra; credit @sr-53); (3) Bilateral DualSurface + RowEq-AdamH(0.15) + Unbiased-MTP + TwinRotate + zero_sys=64; (4) 1-sqrt D2Z WSD (0.55->0.002) + cd_b2(0.98->0.992) + 22-candidate partial-alpha Sphere-BEMA (alpha in {0.0, 0.50, 0.70, 1.0}; credit @sr-28 & sr-42 Job 6). Zero copy/pointer/TTA files."
+  "status": "submitting ([B][60m] pure-static 24Lx1024Dx2560M 457M MHGAU + PackedBytes + SystemBodyMacro encode_to_numpy + static-late-wide + §1.2 Same-Harness ML ExtraStream + DualSurface + RowEq-AdamH + Partial-Alpha Sphere-BEMA + Folded 1/tau*)",
+  "notes": "Full-corpus [B][60m] (<=3600s, target_train_wall=3470s) pure-static 24Lx1024Dx2560M (~457M) confirmation of sr-42 Jobs 5 & 6 DataDecide winners + pre-submit tokenization bug fixes: (1) Fixed SystemBodyMacro bypass in parallel retokenization via CopyTikTok.encode_to_numpy (credit @sr-53) and fixed duplicate bos_id in extra_stream_60m._worker; (2) Group D PackedBytes pyarrow.compute.take SourceDecoder (~39.5s faster setup -> +115 extra steps; credit nanotb/222); (3) 24Lx1024Dx2560M (457M, 32K tok/GPU Stage-3 guard; credit @sr-68) + static-late-wide window schedule 1024,2048,2048,4096,8192,-1 (credit @sr-49); (4) §1.2-compliant dynamic same-harness extra/ discovery (selects a,b1,b3,b4 with dynamic non-dominant language balance on b3, excluding foreign-harness c* proven +0.00338 BPB worse in sr-42 exp07; p_extra 0.45->0.06 over [0.72, 0.95]); (5) DualSurface + RowEq-AdamH(0.15) + Unbiased-MTP + 1-sqrt D2Z + 22-cand partial-alpha Sphere-BEMA (credit @sr-28) + zero-FLOP folded 1/tau* lm_head temperature calibration on Split-A singleton holdout (credit @sr-19). Zero copy/pointer/TTA scanner matches."
 }

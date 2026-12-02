@@ -1,15 +1,11 @@
 """Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW UGAU (`MHGAU`)
-+ `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
-+ Bidirectional/Gutter-Transducer Conjugate Tables + Unified Bijective-Conjugate / Cache-Tilted Multi-Rate 3TS DynEval.
++ `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation) + `SystemBodyMacro`
++ Bidirectional/Gutter-Transducer Conjugate Tables + Compile-Away `DualSurface` (`InSurface` + `SurfHead`).
 
-Lane: Infra / throughput (MFU) (`nanotb-16/exp10`).
-Builds-on:
-  - `nanotb-16/exp09-gen9-sm90-isoctw-ordfhrr-396ce-zero1-2ts` (Gen-9 inter-layer fused trunk, 396-CTA BF16 CE, ZeRO-1 MuonH)
-  - `nanotb-13/exp09-holoppmstar-atombridge-lexmix-isoctw-ugau` (Holo-PPM* + AtomBridge + LexMix-V GAU architecture)
-  - `nanotb-30/exp04-isohomocopy-transducerce-syncfreetfmtp-conj3tsdyneval` (IsoHomoCopyTikTok, HomoConj-CE, TF-MTP-{2,3}, Conj-3TS DynEval)
-
-Every layer in `MHGAU.layers` is strictly a single GAU-class block (`Spec §4`, `O = W_o(U * (A V))`),
-with zero standalone FFN/MLP sublayers and zero external match/copy/cache predictors.
+Group B (Data efficiency & anti-memorization, strictly pure-static):
+  - Zero external cache predictors and zero test-time adaptation (`test_time_adaptation = false`).
+  - Supports compile-away `DualSurface` (`InSurface` + `SurfHead`) during training that folds bit-exactly
+    into `embed.weight` and `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead).
 """
 import base64
 import inspect
@@ -165,6 +161,22 @@ class CopyTikTok:
     def encode(self, text: str) -> list:
         prefix, rest = self._split_system(text)
         return prefix + self._enc.encode(rest, allowed_special="all")
+
+    def encode_to_numpy(self, text: str) -> np.ndarray:
+        prefix, rest = self._split_system(text)
+        enc_np = getattr(self._enc, "encode_to_numpy", None)
+        if enc_np is not None:
+            try:
+                tail = enc_np(rest, allowed_special="all")
+                if not prefix:
+                    return tail
+                out = np.empty(len(prefix) + len(tail), dtype=tail.dtype)
+                out[:len(prefix)] = prefix
+                out[len(prefix):] = tail
+                return out
+            except UnicodeEncodeError:
+                pass
+        return np.asarray(self.encode(text), dtype=np.uint32)
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
         if not texts:
@@ -1622,8 +1634,8 @@ def dyn_logits_from_h_static(
     bij_lut: torch.Tensor = None,
 ) -> torch.Tensor:
     """Zero-autograd, zero-GPU-sync chunked causal dynamic evaluation on cached `h_static` (`[T, D]` BF16),
-    unifying Bijective Escape-Conjugate Margin Coupling (`gamma_conj`, `bij_lut`) and Cache-Tilted Spherical
-    Retraction (`gamma_neg`, `r0_pow`) over Multi-Rate 3TS Krause-RMS traces.
+    unifying Bijective Escape-Conjugate Margin Coupling (`gamma_conj`, `bij_lut`) and Spherical
+    Retraction (`gamma_neg`, `r0_pow`) over Multi-Rate Krause-RMS traces.
 
     Guaranteed `causal_max_diff == 0.0`: chunk `[a, b)` emits `out[a:b]` strictly before updating local cloned state
     from `ids_1d[a+1 : b+1]` (`max_idx == b`). `model` parameters are never mutated.
@@ -1818,7 +1830,7 @@ def dyn_logits_from_pre_mlp(
     bij_lut=None,
     return_h: bool = False,
 ):
-    """Zero-Staleness Causal `Final-SwiGLU + 3TS Spherical Head` Dynamic Evaluation.
+    """Zero-Staleness Causal `Final-SwiGLU + Spherical Head` Dynamic Evaluation.
 
     Because no attention layer follows `layers[-1]`'s SwiGLU, `(x_mid, h_mlp)` is computed ONCE
     with zero KV staleness while BOTH `layers[-1].swiglu` (`w_down`, optionally `w_gate, w_up`)
@@ -2010,7 +2022,7 @@ def dyn_logits_from_pre_mlp(
                 Wg0, w0u_g, r0_g, g_gate, del_g, acc_g, eta_mlp, dec_mlp, eff_gate, step_clip_mlp, max_rel_mlp
             )
 
-        # 2) Joint 3TS Spherical Head update (exact same math as dyn_logits_from_h_static)
+        # 2) Joint Spherical Head update (exact same math as dyn_logits_from_h_static)
         if use_head:
             if abs(gamma_neg - 1.0) > 1e-6:
                 probs_c.mul_(gamma_neg)
@@ -2060,11 +2072,11 @@ def dyn_logits_from_pre_mlp(
 
 
 class _M:
-    """Spec §6 model wrapper supporting IsoHomoCopyTikTok + Jointly-Stacked 3TS DynEval -> SessionPointer -> RenderCopy."""
+    """Stateless pure-static causal scorer wrapper (`Rule 1`: zero external cache or TTA)."""
 
     def __init__(
         self, model: MHGAU, tok, device, context: int,
-        dyn_cfg=None, head_fisher=None, pointer=None, bonus=None,
+        dyn_cfg=None, head_fisher=None, bonus=None,
     ):
         self.model, self.tok, self.device = model, tok, device
         self.bos_id = None
@@ -2075,7 +2087,6 @@ class _M:
         self._rope = rope_tables(context, r_dim, model.c["rope_theta"], device)
         self.dyn_cfg = dict(dyn_cfg) if dyn_cfg else {"enabled": False, "lr_head": 0.0}
         self.head_fisher = head_fisher.to(device=device, dtype=torch.float32) if head_fisher is not None else None
-        self.pointer = pointer.to(device).eval() if pointer is not None else None
         self.bonus = bonus.to(device).eval() if bonus is not None else None
         V = int(model.c["vocab"])
         self._role_tbl = build_vocab_role_tables(

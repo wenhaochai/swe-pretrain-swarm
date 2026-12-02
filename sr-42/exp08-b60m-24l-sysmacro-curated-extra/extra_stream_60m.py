@@ -123,7 +123,7 @@ def _extract_repo_hdr(raw_hdr: bytes) -> str:
 def probe_corpus_profile(path: str, max_lines: int = 160, max_res1: int = 32, train_res1_repos: set = None) -> dict:
     """Fast streaming probe of a `sessions.jsonl.gz` corpus for §1.2-compliant dynamic discovery."""
     out = {
-        "lines": 0, "res1": 0, "think_rate": 0.0, "r01_rate": 0.0, "non_py_rate": 0.0,
+        "lines": 0, "res1": 0, "think_rate": 0.0, "r01_rate": 0.0, "div_lang_rate": 0.0,
         "langs": collections.Counter(), "dom_lang": "",
         "tools": collections.Counter(), "empty_arg_tools": collections.Counter(),
         "shell_tool": "", "edit_tool": "", "shell_frac": 0.0,
@@ -138,7 +138,6 @@ def probe_corpus_profile(path: str, max_lines: int = 160, max_res1: int = 32, tr
     res1_seen = 0
     think_hits = 0
     r01_hits = 0
-    non_py_hits = 0
     langs = collections.Counter()
     tools = collections.Counter()
     empty_arg_tools = collections.Counter()
@@ -185,8 +184,6 @@ def probe_corpus_profile(path: str, max_lines: int = 160, max_res1: int = 32, tr
                 lg = (obj.get("language") or "").lower()
                 if lg:
                     langs[lg] += 1
-                if lg and lg != "python":
-                    non_py_hits += 1
                 ms = _RE_SYS_BLOCK.search(txt[:16384])
                 if ms:
                     sys_blocks[ms.group(0)] += 1
@@ -247,12 +244,14 @@ def probe_corpus_profile(path: str, max_lines: int = 160, max_res1: int = 32, tr
             obs_prefix = top_obs
     path_root = path_roots.most_common(1)[0][0] if path_roots else (shell_roots.most_common(1)[0][0] if shell_roots else "")
     dom_lang = langs.most_common(1)[0][0] if langs else ""
+    langs_tot = sum(langs.values())
+    div_lang_rate = (1.0 - langs[dom_lang] / float(langs_tot)) if (dom_lang and langs_tot >= 1) else 0.0
     out.update({
         "lines": lines_seen,
         "res1": res1_seen,
         "think_rate": think_hits / max(1, res1_seen),
         "r01_rate": r01_hits / max(1, res1_seen),
-        "non_py_rate": non_py_hits / max(1, res1_seen),
+        "div_lang_rate": div_lang_rate,
         "langs": langs,
         "dom_lang": dom_lang,
         "tools": tools,
@@ -276,7 +275,7 @@ def discover_extra_specs(
     target_sys_block: str = "",
     target_has_think: bool = True,
 ) -> tuple:
-    """Dynamically discover compatible extra sub-corpora and per-subdir normalization rules (zero hardcoded names)."""
+    """Dynamically discover schema-aligned extra sub-corpora and per-subdir normalization rules (zero hardcoded names)."""
     if not extra_root or not os.path.isdir(extra_root):
         return [], {}
     tgt = probe_corpus_profile(train_sessions_path, max_lines=256, max_res1=48, train_res1_repos=None)
@@ -298,29 +297,20 @@ def discover_extra_specs(
             continue
         if tgt_has_think and pr["think_rate"] < 0.5:
             continue
-        # Schema compatibility:
-        #   Class A: exact editor tool match when target has one
-        #   Class B: pure-shell twin (`edit_tool == ""`, `shell_frac >= 0.95`, `>= 20` shell calls) when target has a shell tool
-        #   Fallback (target without editor): tool-set Jaccard >= 0.35
-        is_pure_shell = False
-        if tgt_edit:
-            if pr["edit_tool"] == tgt_edit:
-                pass
-            elif (
-                pr["edit_tool"] == ""
-                and tgt_shell
-                and pr["shell_tool"]
-                and pr["shell_frac"] >= 0.95
-                and pr["tools"][pr["shell_tool"]] >= 20
-            ):
-                is_pure_shell = True
-            else:
+        # Strict §1.2 same-harness tool-schema alignment (proven in exp07 8-arm screen: +0.00338 BPB penalty
+        # when foreign-harness trajectories with mismatched tool names / observation headers are mixed):
+        #   - Require exact match on target's structured editor tool (`tgt_edit`) and shell tool (`tgt_shell`) when present.
+        #   - Fallback (target with neither): require tool-set Jaccard >= 0.65.
+        if tgt_edit or tgt_shell:
+            if tgt_edit and pr["edit_tool"] != tgt_edit:
+                continue
+            if tgt_shell and pr["shell_tool"] != tgt_shell:
                 continue
         else:
             sub_t = {k for k, v in pr["tools"].items() if v >= 2}
             if tgt_tool_set and sub_t:
                 jacc = len(tgt_tool_set & sub_t) / float(max(1, len(tgt_tool_set | sub_t)))
-                if jacc < 0.35:
+                if jacc < 0.65:
                     continue
 
         norm_rules = {}
@@ -357,22 +347,18 @@ def discover_extra_specs(
         if mask_empty_tools:
             norm_rules["mask_empty_arg_tools"] = mask_empty_tools
 
-        # Dynamic slot weighting: Class A gets 1..3 based on R0/R1 novelty & language diversity; Class B capped at 1
         langs_tot = sum(pr["langs"].values())
         tgt_dom_lang = tgt["dom_lang"]
         div_lang_rate = (
             (1.0 - pr["langs"][tgt_dom_lang] / float(langs_tot))
             if (tgt_dom_lang and langs_tot >= 4)
-            else pr["non_py_rate"]
+            else pr["div_lang_rate"]
         )
-        if is_pure_shell:
-            w_slots = 1
-        else:
-            w_slots = 1
-            if pr["r01_rate"] >= 0.20:
-                w_slots += 1
-            if div_lang_rate >= 0.25:
-                w_slots += 1
+        w_slots = 1
+        if pr["r01_rate"] >= 0.20:
+            w_slots += 1
+        if div_lang_rate >= 0.25:
+            w_slots += 1
         discovered.append({
             "sub": sub,
             "path": p,
@@ -382,8 +368,7 @@ def discover_extra_specs(
             "norm_rules": norm_rules,
             "lang_flt": None,
             "r01_rate": round(pr["r01_rate"], 3),
-            "non_py_rate": round(div_lang_rate, 3),
-            "pure_shell": is_pure_shell,
+            "div_lang_rate": round(div_lang_rate, 3),
         })
 
     # §1.2-compliant dynamic multilingual balance: when extra contains both monolingual-dominant subsets
@@ -391,8 +376,8 @@ def discover_extra_specs(
     # language-sorted archives do not starve non-dominant languages (`exp07` Contrast #6: -3.5σ tot / -7.1σ cpy).
     tgt_dom_lang = tgt["dom_lang"]
     if tgt_dom_lang:
-        n_mono = sum(1 for d in discovered if (not d["pure_shell"]) and d["non_py_rate"] < 0.15)
-        multi_ds = [d for d in discovered if (not d["pure_shell"]) and d["non_py_rate"] >= 0.25]
+        n_mono = sum(1 for d in discovered if d["div_lang_rate"] < 0.15)
+        multi_ds = [d for d in discovered if d["div_lang_rate"] >= 0.25]
         if n_mono >= 2 and len(multi_ds) >= 1:
             for d in multi_ds:
                 d["lang_flt"] = ("excl", tgt_dom_lang)
@@ -413,10 +398,13 @@ def normalize_extra_text(txt: str, repo_key: str = "", norm_rules: dict = None) 
     if not norm_rules:
         return txt
     tgt_sys = norm_rules.get("target_sys_block")
-    if tgt_sys and txt.startswith("<|start_header_id|>system<|end_header_id|>"):
-        end_i = txt.find("<|eot_id|>")
-        if 0 < end_i < 24576:
-            txt = tgt_sys + txt[end_i + 10:]
+    if tgt_sys:
+        bos_pfx = "<|begin_of_text|>" if txt.startswith("<|begin_of_text|>") else ""
+        off_s = len(bos_pfx)
+        if txt.startswith("<|start_header_id|>system<|end_header_id|>", off_s):
+            end_i = txt.find("<|eot_id|>", off_s, off_s + 32780)
+            if end_i > off_s:
+                txt = bos_pfx + tgt_sys + txt[end_i + 10:]
     sh_src = norm_rules.get("shell_src")
     sh_dst = norm_rules.get("shell_dst")
     if sh_src and sh_dst and sh_src != sh_dst:
@@ -450,65 +438,12 @@ def normalize_extra_text(txt: str, repo_key: str = "", norm_rules: dict = None) 
     return txt
 
 
-def normalize_c_schema_text(txt: str, repo_key: str = "", target_sys_block: str = "") -> str:
-    """Legacy wrapper for explicit ablation modes (`abc_seq`, `abc_ml`)."""
-    return normalize_extra_text(
-        txt,
-        repo_key=repo_key,
-        norm_rules={
-            "target_sys_block": target_sys_block,
-            "shell_src": "bash",
-            "shell_dst": "execute_bash",
-            "obs_src": "OBSERVATION:\n",
-            "obs_dst": "",
-            "root_src": "/testbed",
-            "root_dst_prefix": "/workspace/",
-        },
-    )
-
-
 def strip_bos_eos(txt: str) -> str:
     if txt.startswith("<|begin_of_text|>"):
         txt = txt[17:]
     if txt.endswith("<|end_of_text|>"):
         txt = txt[:-15]
     return txt
-
-
-# Explicit ablation modes (used only when --extra_mix_mode != "auto")
-MIX_MODES = {
-    "a_only": [
-        ("a", 1, True, True, False, None),
-    ],
-    "ab_seq": [
-        ("a",  2, True, True, False, None),
-        ("b1", 1, True, True, False, None),
-        ("b4", 1, True, True, False, None),
-        ("b3", 1, True, True, False, None),
-    ],
-    "ab_ml": [
-        ("a",  2, True, True, False, None),
-        ("b3", 2, True, True, False, "non_py"),
-        ("b1", 1, True, True, False, None),
-        ("b4", 1, True, True, False, None),
-    ],
-    "abc_seq": [
-        ("a",   2, True, True, False, None),
-        ("b1",  1, True, True, False, None),
-        ("b4",  1, True, True, False, None),
-        ("c11", 1, True, True, True,  None),
-        ("c12", 1, True, True, True,  None),
-    ],
-    "abc_ml": [
-        ("a",   2, True, True, False, None),
-        ("b3",  2, True, True, False, "non_py"),
-        ("b4",  2, True, True, False, None),
-        ("b1",  1, True, True, False, None),
-        ("c12", 2, True, True, True,  None),
-        ("c8",  2, True, True, True,  "non_py"),
-        ("c11", 1, True, True, True,  None),
-    ],
-}
 
 
 def extra_mix_prob(
@@ -627,10 +562,6 @@ class _SubsetLineCursor:
                     if isinstance(self.lang_flt, tuple) and self.lang_flt[0] == "excl":
                         if lg == self.lang_flt[1]:
                             continue
-                    elif self.lang_flt == "non_py" and lg == "python":
-                        continue
-                    elif self.lang_flt == "py" and lg != "python":
-                        continue
                 if self.req_think and (b"<think>" not in ln):
                     continue
                 try:
@@ -648,8 +579,6 @@ class _SubsetLineCursor:
                 txt = strip_bos_eos(txt)
                 if self.norm_rules is not None:
                     txt = normalize_extra_text(txt, repo_key=rk_obj, norm_rules=self.norm_rules)
-                elif self.norm_c:
-                    txt = normalize_c_schema_text(txt, repo_key=rk_obj, target_sys_block=self.target_sys_block)
                 if is_r2:
                     self.r2_kept += 1
                 else:
@@ -822,28 +751,9 @@ class AsyncExtraStreamLoader:
         self._cursors = []
         self._schedule = []
 
-        if mix_mode != "auto":
-            self._build_explicit_schedule(mix_mode)
-        if mix_mode == "auto" or self._schedule:
+        if mix_mode == "auto":
             self._thread = threading.Thread(target=self._worker, name=f"extra_stream_r{rank}", daemon=True)
             self._thread.start()
-
-    def _build_explicit_schedule(self, mix_mode: str):
-        specs = MIX_MODES.get(mix_mode, [])
-        for sub_name, w_slots, req_r1, req_thk, norm_c, lg_flt in specs:
-            p = os.path.join(self.extra_root, sub_name, "sessions.jsonl.gz")
-            if os.path.exists(p):
-                ci = len(self._cursors)
-                self._cursors.append(_SubsetLineCursor(
-                    p, self.rank, self.world, req_r1, (req_thk and self.target_has_think), norm_c, lg_flt,
-                    self.val_repo_keys,
-                    train_res1_repos=self.train_res1_repos,
-                    r2_keep=self.r2_keep,
-                    target_sys_block=self.target_sys_block,
-                ))
-                self._schedule.extend([ci] * max(1, int(w_slots)))
-        if not self._schedule and os.path.isdir(self.extra_root):
-            self._build_auto_schedule()
 
     def _build_auto_schedule(self):
         discovered, info = discover_extra_specs(
@@ -920,12 +830,19 @@ class AsyncExtraStreamLoader:
                         break
                     enc_list = self.ctok.encode_batch(texts, num_threads=self.num_threads)
                     for ids, do_mask_empty in zip(enc_list, mask_flags):
-                        n_i = len(ids) + 2
+                        need_bos = int(not ids or ids[0] != bos_id)
+                        need_eos = int(not ids or ids[-1] != eos_id)
+                        n_i = len(ids) + need_bos + need_eos
                         arr = np.empty(n_i, dtype=np.uint32)
-                        arr[0] = bos_id
+                        pos = 0
+                        if need_bos:
+                            arr[0] = bos_id
+                            pos = 1
                         if ids:
-                            arr[1:1 + len(ids)] = ids
-                        arr[n_i - 1] = eos_id
+                            arr[pos:pos + len(ids)] = ids
+                            pos += len(ids)
+                        if need_eos:
+                            arr[pos] = eos_id
                         ids_no_eos = np.asarray(arr[:n_i - 1], dtype=np.int64)
                         cats = self.tagger.tag_session_slice(ids_no_eos, 0, n_i)
                         if do_mask_empty:
