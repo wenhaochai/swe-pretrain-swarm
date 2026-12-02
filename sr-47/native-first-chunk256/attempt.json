@@ -1,0 +1,9 @@
+{
+  "job": 9,
+  "status": "queued",
+  "source": "cdd692f1",
+  "budget_seconds": 900,
+  "submission_sha256": "0d35096c91d04567f88083200b08be642cc2ae5817058b32617e27b4499cffc3",
+  "control": "nanotb/263",
+  "issue": "c80f61b"
+}
