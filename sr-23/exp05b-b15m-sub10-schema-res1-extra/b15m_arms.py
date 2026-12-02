@@ -207,7 +207,7 @@ def select_b15m_corpus_split(
     """Selects repo-stratified `train_subset` + strictly repo-disjoint `unseen_val` & `sel` holdouts from `/data/train`."""
     n_total = len(src_offs)
     src_lens = np.maximum(1, (src_offs[:, 1] - src_offs[:, 0]).astype(np.int64))
-    # CopyTikTok V=32768 compresses Marin source tokens by ~0.83x
+    # MacroTikTok V=32768 compresses Marin source tokens by ~0.83x
     est_ctok_lens = np.maximum(1.0, src_lens.astype(np.float64) * 0.83)
     eff_ctok_lens = np.minimum(est_ctok_lens, float(max(512, seq_len)))
 
@@ -290,7 +290,7 @@ def select_b15m_corpus_split(
         else:
             sel_src.append(int(doc_id))
 
-    # 2. Stratified whole-repo sampling from remaining repos to hit target_eff_toks (~32M kept effective CopyTikTok tokens)
+    # 2. Stratified whole-repo sampling from remaining repos to hit target_eff_toks (~32M kept effective MacroTikTok tokens)
     avail_repos = []
     for rk in sorted(by_repo.keys()):
         if rk in unseen_repo_set:

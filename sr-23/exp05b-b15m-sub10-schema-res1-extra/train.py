@@ -1,9 +1,9 @@
-"""`sr-23/exp05` — Group B `[B][60m]` / `[B][15m]` Anti-Memorization Static Trainer & Dual-Window Frobenius SWA.
+"""`sr-23/exp05b` — Group B `[B][15m-sub10]` / `[B][60m]` Pure-Static Causal LM Trainer (`SysBodyMacro + ExtraANorm + Power-EMA`).
 
-Strictly zero copy/pointer/copy-mixer/TTA work (`14:00 UTC` Group B directive): pure static causal LM scoring.
-Supports both full-corpus 8-GPU DDP runs (`--b15m_screen 0`, overlapped zero-leakage metadata + retokenization,
-live sharded `[curve]` evaluation, and rank-synchronous 6-candidate dual-window Frobenius-Hyperball / Chord / Blend75
-SWA selection) and 8-arm `[B][15m]` parallel screening (`--b15m_screen 1`).
+100% pure static causal LM scoring (`test_time_adaptation=false`).
+Supports both full-corpus / `sub10` 8-GPU DDP runs (`--b15m_screen 0`, overlapped zero-leakage metadata + retokenization,
+non-blocking `ExtraStreamDaemon`, live sharded `[curve]` evaluation, and rank-synchronous `EDM2 Power-EMA` + Frobenius-Sphere
+SWA + folded `1/tau*` output-head calibration) and 8-arm `[B][15m]` parallel screening (`--b15m_screen 1`).
 """
 import argparse
 import json
@@ -78,7 +78,7 @@ def parse():
     ap.add_argument("--cd_tier_a_frac", type=float, default=0.96)
     ap.add_argument("--cd_extra_tier0_only", type=int, default=1)
 
-    # Trunk defaults: Zero-Pad 293M (`16L x 1024, mlp_dim=2048 = 2*D`, 0.0% 8-GPU ZeRO-1 shard padding)
+    # Trunk defaults: Zero-Pad 352.4M (`16L x 1024, mlp_dim=3072 = 3*D`, 0.0% 8-GPU ZeRO-1 shard padding)
     ap.add_argument("--lr_mult", type=float, default=0.90)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
@@ -88,7 +88,7 @@ def parse():
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=16)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2048)
+    ap.add_argument("--mlp_dim", type=int, default=3072)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -98,11 +98,11 @@ def parse():
     ap.add_argument("--global_shift_nope", type=int, default=1)
     ap.add_argument("--diag_beta_low", type=float, default=0.05)
     ap.add_argument("--diag_beta_high", type=float, default=0.80)
-    ap.add_argument("--use_ctw_isocopy", type=int, default=1)
+    ap.add_argument("--use_head_arb", type=int, default=1)
     ap.add_argument("--use_holo", type=int, default=1)
     ap.add_argument("--use_lexmix_v", type=int, default=1)
     ap.add_argument("--use_ssmax", type=int, default=0)
-    ap.add_argument("--use_ptr_sink", type=int, default=0)
+    ap.add_argument("--use_attn_sink", type=int, default=0)
     ap.add_argument("--use_recency", type=int, default=1)
     ap.add_argument("--use_lexsym_init", type=int, default=1)
     ap.add_argument("--s_iso_init", type=float, default=0.25)
@@ -131,6 +131,9 @@ def parse():
     ap.add_argument("--swa_start", type=float, default=0.76)
     ap.add_argument("--swa_wide_k", type=int, default=16)
     ap.add_argument("--swa_wide_start", type=float, default=0.62)
+    ap.add_argument("--swa_pema_k", type=int, default=32)
+    ap.add_argument("--swa_pema_start", type=float, default=0.15)
+    ap.add_argument("--swa_pema_gamma", type=float, default=1.94)
     ap.add_argument("--swa_cal_temp", type=int, default=1)
     ap.add_argument("--swa_cal_min_gain", type=float, default=5e-5)
 
@@ -183,7 +186,7 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
 
-    # Optional pure-static multi-member ensemble (`--ensemble 2`, zero pointer/copy/TTA)
+    # Optional pure-static multi-member ensemble (`--ensemble 2`, static trunk logits only)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m0_frac", type=float, default=0.50)
     ap.add_argument("--m1_layers", type=int, default=0)
@@ -199,7 +202,7 @@ def parse():
     ap.add_argument("--m1_muon_mode", type=str, default="")
 
     ap.add_argument("--post_reserve_s", type=float, default=46.0)
-    ap.add_argument("--target_train_wall", type=float, default=894.0)
+    ap.add_argument("--target_train_wall", type=float, default=835.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=100)
@@ -353,6 +356,72 @@ def _accum_swa_snapshot(model, acc_sd: dict | None, norm_acc: dict | None):
             if k in norm_acc:
                 norm_acc[k] += float(vf.norm().item())
     return acc_sd, norm_acc
+
+
+@torch.no_grad()
+def _accum_pema_snapshot(
+    model: torch.nn.Module,
+    pema_sd: dict,
+    pema_norms: dict,
+    last_t: float,
+    cur_t: float,
+    gamma: float = 1.94,
+):
+    """Continuous-time EDM2 Power-EMA accumulator (`Karras et al. 2024`, `beta = (t_prev / t_cur)^(gamma + 1)`)."""
+    t_c = max(1e-4, float(cur_t))
+    cur_sd = model.state_dict()
+    if pema_sd is None:
+        pema_sd = {}
+        pema_norms = {}
+        for k, v in cur_sd.items():
+            vf = v.detach().float().cpu().clone()
+            pema_sd[k] = vf
+            if k.startswith("layers.") and vf.ndim == 2:
+                pema_norms[k] = float(vf.norm().item())
+        return pema_sd, pema_norms, t_c
+    t_p = max(1e-4, min(float(last_t), t_c))
+    beta_k = (t_p / t_c) ** (float(gamma) + 1.0)
+    w_new = 1.0 - beta_k
+    for k, v in cur_sd.items():
+        vf = v.detach().float().cpu()
+        pema_sd[k].mul_(beta_k).add_(vf, alpha=w_new)
+        if k in pema_norms:
+            pema_norms[k] = beta_k * pema_norms[k] + w_new * float(vf.norm().item())
+    return pema_sd, pema_norms, t_c
+
+
+def _build_pema_candidate_sd(
+    final_sd_cpu: dict,
+    pema_sd: dict,
+    pema_norms: dict,
+    last_t: float,
+    gamma: float = 1.94,
+    head_mode: str = "chord",
+    sphere_alpha: float = 0.0,
+) -> dict:
+    """Folds final `t=1.0` EDM2 Power-EMA step and optional Frobenius-Hyperball norm retraction."""
+    t_p = max(1e-4, min(float(last_t), 1.0))
+    beta_fin = (t_p / 1.0) ** (float(gamma) + 1.0)
+    w_fin = 1.0 - beta_fin
+    sa = float(sphere_alpha)
+    out = {}
+    for k, v_fin in final_sd_cpu.items():
+        v_avg = pema_sd[k] * beta_fin + v_fin * w_fin
+        if sa > 0.0 and k in pema_norms:
+            r_fin = float(v_fin.norm().item())
+            r_bar = beta_fin * pema_norms[k] + w_fin * r_fin
+            r_avg = max(1e-12, float(v_avg.norm().item()))
+            r_tgt = r_avg + sa * (r_bar - r_avg)
+            v_cand = v_avg * (r_tgt / r_avg)
+        elif sa > 0.0 and k == "lm_head.weight" and head_mode == "frob":
+            r_fin = float(v_fin.norm().item())
+            r_avg = max(1e-12, float(v_avg.norm().item()))
+            r_tgt = r_avg + sa * (r_fin - r_avg)
+            v_cand = v_avg * (r_tgt / r_avg)
+        else:
+            v_cand = v_avg
+        out[k] = v_cand
+    return out
 
 
 def _build_swa_candidate_sd(
@@ -858,11 +927,11 @@ def _run_main():
                 global_shift_nope=bool(args.global_shift_nope),
                 diag_beta_low=args.diag_beta_low,
                 diag_beta_high=args.diag_beta_high,
-                use_ctw_isocopy=bool(args.use_ctw_isocopy),
+                use_head_arb=bool(args.use_head_arb),
                 use_holo=bool(args.use_holo),
                 use_lexmix_v=bool(args.use_lexmix_v),
                 use_ssmax=bool(args.use_ssmax),
-                use_ptr_sink=bool(args.use_ptr_sink),
+                use_attn_sink=bool(args.use_attn_sink),
                 use_recency=bool(args.use_recency),
                 use_lexsym_init=bool(args.use_lexsym_init),
                 s_iso_init=float(args.s_iso_init),
@@ -1412,6 +1481,9 @@ def _run_main():
 
             swa_wide_k = 0 if b15m_mode else max(0, int(getattr(args, "swa_wide_k", 0)))
             swa_wide_start = float(getattr(args, "swa_wide_start", 0.58))
+            swa_pema_k = 0 if b15m_mode else max(0, int(getattr(args, "swa_pema_k", 0)))
+            swa_pema_start = float(getattr(args, "swa_pema_start", 0.15))
+            swa_pema_gamma = float(getattr(args, "swa_pema_gamma", 1.94))
             swa_tight_milestones = (
                 [swa_start + (0.985 - swa_start) * (i / max(1, swa_k - 1)) for i in range(swa_k)]
                 if swa_k >= 2
@@ -1422,10 +1494,17 @@ def _run_main():
                 if swa_wide_k >= 2
                 else ([swa_wide_start] if swa_wide_k == 1 else [])
             )
+            swa_pema_milestones = (
+                [swa_pema_start + (0.985 - swa_pema_start) * (i / max(1, swa_pema_k - 1)) for i in range(swa_pema_k)]
+                if swa_pema_k >= 2
+                else ([swa_pema_start] if swa_pema_k == 1 else [])
+            )
             swa_tight_i = 0
             swa_wide_i = 0
+            swa_pema_i = 0
             swa_tight_acc, swa_tight_norms, swa_tight_n = None, None, 0
             swa_wide_acc, swa_wide_norms, swa_wide_n = None, None, 0
+            swa_pema_acc, swa_pema_norms, swa_pema_last_t, swa_pema_n = None, None, 0.0, 0
 
             ms_next_i = 0
             token_curve = []
@@ -1477,7 +1556,8 @@ def _run_main():
 
                 next_tight_frac = swa_tight_milestones[swa_tight_i] if swa_tight_i < len(swa_tight_milestones) else 2.0
                 next_wide_frac = swa_wide_milestones[swa_wide_i] if swa_wide_i < len(swa_wide_milestones) else 2.0
-                next_swa_frac = min(next_tight_frac, next_wide_frac)
+                next_pema_frac = swa_pema_milestones[swa_pema_i] if swa_pema_i < len(swa_pema_milestones) else 2.0
+                next_swa_frac = min(next_tight_frac, next_wide_frac, next_pema_frac)
                 hit_tok_ms = (ms_next_i < len(milestone_tokens)) and (total_tokens >= milestone_tokens[ms_next_i])
                 near_boundary = (
                     step <= 4
@@ -1516,7 +1596,8 @@ def _run_main():
                         _sync_data_plane(t_sync_frac, step)
                     hit_tight = swa_tight_i < len(swa_tight_milestones) and t_sync_frac >= swa_tight_milestones[swa_tight_i]
                     hit_wide = swa_wide_i < len(swa_wide_milestones) and t_sync_frac >= swa_wide_milestones[swa_wide_i]
-                    if hit_tight or hit_wide:
+                    hit_pema = swa_pema_i < len(swa_pema_milestones) and t_sync_frac >= swa_pema_milestones[swa_pema_i]
+                    if hit_tight or hit_wide or hit_pema:
                         opt.sync_fp32_to_model()
                         if hit_tight:
                             if rank_ddp == 0:
@@ -1534,6 +1615,14 @@ def _run_main():
                             swa_wide_n += 1
                             while swa_wide_i < len(swa_wide_milestones) and t_sync_frac >= swa_wide_milestones[swa_wide_i]:
                                 swa_wide_i += 1
+                        if hit_pema:
+                            if rank_ddp == 0:
+                                swa_pema_acc, swa_pema_norms, swa_pema_last_t = _accum_pema_snapshot(
+                                    model, swa_pema_acc, swa_pema_norms, swa_pema_last_t, t_sync_frac, gamma=swa_pema_gamma
+                                )
+                            swa_pema_n += 1
+                            while swa_pema_i < len(swa_pema_milestones) and t_sync_frac >= swa_pema_milestones[swa_pema_i]:
+                                swa_pema_i += 1
                 else:
                     elapsed_s = last_sync_tot + (step - last_sync_step) * avg_dt
                     wall_elapsed_s = wall_elapsed_s + avg_dt
@@ -1721,12 +1810,21 @@ def _run_main():
             )
 
             if use_ddp and world_ddp > 1:
-                swa_cnt_sync = torch.tensor([int(swa_wide_n), int(swa_tight_n)], dtype=torch.int64, device=device)
+                swa_cnt_sync = torch.tensor(
+                    [int(swa_wide_n), int(swa_tight_n), int(swa_pema_n)], dtype=torch.int64, device=device
+                )
                 dist.broadcast(swa_cnt_sync, src=0)
                 swa_wide_n = int(swa_cnt_sync[0].item())
                 swa_tight_n = int(swa_cnt_sync[1].item())
+                swa_pema_n = int(swa_cnt_sync[2].item())
 
             cand_specs = []
+            if swa_pema_n >= 1:
+                cand_specs.extend([
+                    ("pema_chord", "pema", "chord", 0.0, 0.0),
+                    ("pema_frob70", "pema", "frob", 0.0, 0.70),
+                    ("pema_frob", "pema", "frob", 0.0, 1.0),
+                ])
             if swa_wide_n >= 1:
                 cand_specs.extend([
                     ("wide_frob", "wide", "frob", 0.0, 1.0),
@@ -1775,15 +1873,21 @@ def _run_main():
                 cand_sd_cpu = None
                 if rank_ddp == 0:
                     try:
-                        acc_src, norm_src, n_src = (
-                            (swa_wide_acc, swa_wide_norms, swa_wide_n)
-                            if win_kind == "wide"
-                            else (swa_tight_acc, swa_tight_norms, swa_tight_n)
-                        )
-                        cand_sd_cpu = _build_swa_candidate_sd(
-                            final_sd_cpu, acc_src, norm_src, n_src,
-                            head_mode=head_mode, blend_final=blend_f, sphere_alpha=sph_a,
-                        )
+                        if win_kind == "pema":
+                            cand_sd_cpu = _build_pema_candidate_sd(
+                                final_sd_cpu, swa_pema_acc, swa_pema_norms, swa_pema_last_t,
+                                gamma=swa_pema_gamma, head_mode=head_mode, sphere_alpha=sph_a,
+                            )
+                        else:
+                            acc_src, norm_src, n_src = (
+                                (swa_wide_acc, swa_wide_norms, swa_wide_n)
+                                if win_kind == "wide"
+                                else (swa_tight_acc, swa_tight_norms, swa_tight_n)
+                            )
+                            cand_sd_cpu = _build_swa_candidate_sd(
+                                final_sd_cpu, acc_src, norm_src, n_src,
+                                head_mode=head_mode, blend_final=blend_f, sphere_alpha=sph_a,
+                            )
                     except Exception:
                         traceback.print_exc()
                         cand_sd_cpu = final_sd_cpu
@@ -1853,6 +1957,7 @@ def _run_main():
                 "cal_sel_gain": float(cal_sel_gain),
                 "n_tight_snaps": int(swa_tight_n),
                 "n_wide_snaps": int(swa_wide_n),
+                "n_pema_snaps": int(swa_pema_n),
                 "cand_sel_bpb": cand_sel_scores,
                 "pre_seen_bpb": round(float(pre_seen["bpb"]), 6),
                 "pre_unseen_bpb": round(float(pre_unseen["bpb"]), 6),
@@ -1869,7 +1974,7 @@ def _run_main():
                     f"unseen_gain={swa_info['swa_unseen_gain']:+.5f} cands={cand_sel_scores} ({ev_post_dt:.2f}s)",
                     flush=True,
                 )
-            del swa_tight_acc, swa_tight_norms, swa_wide_acc, swa_wide_norms, final_sd_cpu, best_sd_cpu
+            del swa_tight_acc, swa_tight_norms, swa_wide_acc, swa_wide_norms, swa_pema_acc, swa_pema_norms, final_sd_cpu, best_sd_cpu
 
             # Fold compile-away `SurfaceEmbed` into `embed.weight` (`0` inference cost, `0.0` diff)
             surface_fold_diff = 0.0

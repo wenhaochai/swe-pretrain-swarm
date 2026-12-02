@@ -247,7 +247,7 @@ def _daemon_main(cfg_path: str):
     bpe_threads = max(1, int(cfg.get("bpe_threads", 4)))
     parent_pid = int(cfg["parent_pid"])
 
-    ctok = M.CopyTikTok.load(cfg["tok_json_path"])
+    ctok = M.MacroTikTok.load(cfg["tok_json_path"])
     tagger = DS.ToolArgsTokenTagger(ctok)
     bos_id, eos_id = int(ctok.bos_id), int(ctok.eos_id)
     canonical_sys_body = ""

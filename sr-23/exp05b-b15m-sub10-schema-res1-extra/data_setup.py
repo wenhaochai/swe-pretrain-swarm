@@ -642,12 +642,12 @@ def fit_copy_tokenizer(
     target_vocab: int,
     fit_docs: int,
     seed: int,
-    pat_str: str = M.ISO_HOMO_COPY_BPE_PAT,
+    pat_str: str = M.ISO_HOMO_MACRO_BPE_PAT,
     exclude_src_set=None,
     slice_toks: int = 4096,
     max_mb: float = 48.0,
     tc_frac: float = 0.10,
-) -> M.CopyTikTok:
+) -> M.MacroTikTok:
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
 
     excl = exclude_src_set or set()
@@ -819,7 +819,7 @@ def fit_copy_tokenizer(
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
 
-    ctok = M.CopyTikTok(
+    ctok = M.MacroTikTok(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
@@ -830,11 +830,11 @@ def fit_copy_tokenizer(
     )
     for s in (sys_verify_samples + texts[: min(8, len(texts))]):
         ids = ctok.encode(s)
-        assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
+        assert ctok.decode(ids) == s, "MacroTikTok roundtrip verification failed!"
         offs = ctok.token_offsets(s)
-        assert len(offs) == len(ids), "CopyTikTok token_offsets length mismatch!"
+        assert len(offs) == len(ids), "MacroTikTok token_offsets length mismatch!"
         if offs:
-            assert offs[0][0] == 0 and offs[-1][1] == len(s), "CopyTikTok token_offsets boundary mismatch!"
+            assert offs[0][0] == 0 and offs[-1][1] == len(s), "MacroTikTok token_offsets boundary mismatch!"
     return ctok
 
 
@@ -851,11 +851,11 @@ def pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
 
 
 class ToolArgsTokenTagger:
-    """Exact byte-level + escape-aware 2-gram 9-category classifier on CopyTikTok slices (`0..8`; `9` added at window assembly).
+    """Exact byte-level + escape-aware 2-gram 9-category classifier on MacroTikTok slices (`0..8`; `9` added at window assembly).
     Integrates `sr-56/span-role-tagger@7614aa51` (`AtomicThinkMixin` + `ends.searchsorted` + `map(pb.__getitem__, ...)`).
     """
 
-    def __init__(self, tok: M.CopyTikTok):
+    def __init__(self, tok: M.MacroTikTok):
         self.pb = tok.pb
         self.pb_lens = tok.pb_lens
         self.sh_id = tok.token_to_id("<|start_header_id|>")
@@ -1204,7 +1204,7 @@ def fork_fused_retok_and_pretag_rank0(
     src_toks,
     src_offs: np.ndarray,
     src_dec: SourceDecoder,
-    ctok: M.CopyTikTok,
+    ctok: M.MacroTikTok,
     tagger: ToolArgsTokenTagger,
     args,
     explicit_doc_indices: np.ndarray = None,
@@ -1892,7 +1892,7 @@ def run_pre_cuda_corpus_setup(args, local_rank_env: int, global_rank_env: int):
         info = json.load(open(ready_file, "r", encoding="utf-8"))
         tmp_dir = info["tmp_dir"]
         total_toks = int(info["total_toks"])
-        ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
+        ctok = M.MacroTikTok.load(os.path.join(args.out, "custom_tok.json"))
         tagger = ToolArgsTokenTagger(ctok)
         with open(os.path.join(tmp_dir, "setup_plan.pkl"), "rb") as fp:
             plan_obj = pickle.load(fp)
