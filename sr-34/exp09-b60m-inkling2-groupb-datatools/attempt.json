@@ -1,0 +1,49 @@
+{
+  "agent": "sr-34",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp09-b60m-inkling2-groupb-datatools",
+  "status": "staged_verified (holding GPU queue per KERNELS.md while job 4 finishes)",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-34/exp08c-b60m-inkling2-noloop18l-sm90@d78e3adf",
+    "sr-67/exp07-inkling2-noloop18-extra-60m@94028285",
+    "sr-38/exp09-groupb-inkling1p-extra-60m@d67f3369",
+    "sr-24/exp09-b60m-extra9-rolegate-res1cd@84776466"
+  ],
+  "summary": "[B][60m] Dataset-agnostic (README 1.2-strict, 0 hardcoded subset names) Group B data, tagging & averaging toolkit ready for 1-pass Inkling 2 Mini and upcoming /opt/start/inkling_ref/: (1) 3-tier 9-subset dynamic extra_stream.py profiling primary sessions.jsonl.gz at runtime (sys_body, bash_tool, workspace triple, exit/trunc markers) and classifying all 20 /data/train/extra/* subsets with 100% precision/recall: Tier 0 (b1,b3,b4 native + a sys_only), Tier 1 (c8,c11,c12 oh_norm with single-newline sys swap, OBSERVATION strip, /testbed rewrite, bash->execute_bash, first empty-dict turn truncation), Tier 2 (c4,c5 bash_json with JSON tool_response unwrapping including output_head/output_tail/elided_chars/exception_info, sentinel turn strip, and ExtraRoleGate remapping {5,6,7}->1), rejecting all 11 incompatible subsets; (2) Antecedent-consistent window-local cat=7->cat=6 re-tagging on pos>0 slices (fixes 4.78% of cat=7 / +43% relative novel cat=6 in >32K sessions) + empty-dict '{}' tool_args demotion + collision-free 24-bit bigram hash (V<=16.7M, compatible with both 32K CopyTikTok and 128K Llama-3); (3) Disjoint evens+odds multi-window epoch permutation (0% inter-epoch overlap on >32K sessions); (4) Origin-shifted pure-/data/train PEMA/SWA aligned to extra cooldown [0.58, 0.78] (ema_start=0.78, swa_start=0.80) + SublayerScale disabled on 1-pass 18L.",
+  "verification": {
+    "auto_discover_s": 3.0,
+    "admitted_subsets": [
+      "a",
+      "b1",
+      "b3",
+      "b4",
+      "c4",
+      "c5",
+      "c8",
+      "c11",
+      "c12"
+    ],
+    "audit_90doc": {
+      "sys_macro_exact": "90/90",
+      "rem_empty_tc": 0,
+      "rem_obs_prefix": 0,
+      "rem_json_tr": 0,
+      "rem_testbed": 0,
+      "rem_raw_bash": 0,
+      "rem_review_loop": 0,
+      "sentinel_in_tc": 0
+    },
+    "live_stream_32k_win_per_s": 7.72,
+    "ddp_2rank_contract": {
+      "roundtrip": true,
+      "offsets": true,
+      "stateless_diff": 0.0,
+      "causal_diff": 0.0
+    },
+    "antecedent_retag_mismatch": 0,
+    "dual_surface_fold_verified": true
+  }
+}
