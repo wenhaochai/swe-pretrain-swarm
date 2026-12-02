@@ -1,12 +1,16 @@
 {
  "submission_sha256": "66c633973849afa5461cad36e683b03022071aae389838a64cc185b865a14b02",
- "dev_bpb_tool_args": null,
- "total_seconds": null,
+ "dev_bpb_tool_args": 0.15438922863759585,
+ "total_seconds": 835.23,
  "budget_seconds": 9000.0,
  "reached": false,
  "kind": "scored 8-GPU 15m screen (group A): AIR LR decay shape on the pure-static 900 s recipe",
- "status": "queued (job 3)",
+ "status": "completed 2026-12-02 ~10:15 UTC (job 3); +0.0030 vs auto/213 0.151432 -> dead end (owner 10:00 UTC: no more AIR)",
  "setup": "sr-26/exp04 recipe unchanged except clock_wsd_schedule decay shape: linear -> AIR (alpha = decay window / 8, same 0.22 stable phase, same 0.015 floor); control auto/213 0.151432",
- "builds_on": ["sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9"],
- "claim": "#a007a11"
+ "builds_on": [
+  "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9"
+ ],
+ "claim": "#a007a11",
+ "train_wall_seconds": 804.41,
+ "steps": 3370
 }
