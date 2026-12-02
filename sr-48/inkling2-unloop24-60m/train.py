@@ -3114,9 +3114,7 @@ def _run_main():
             model.disp_gate = g_disp
             model.disp_mode = str(args.disp_mode)
 
-        if not args.smem_ce and device.type == "cuda":
-            CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size)] = None
-        smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, args.hidden, device) if args.smem_ce else False
+        smem_ok = CK.select_verified_dense_ce(args.smem_ce, ctok.vocab_size, args.hidden, device)
 
         if args.compile and device.type == "cuda":
             M.compile_blocks(dynamic=True)
