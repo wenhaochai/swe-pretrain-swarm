@@ -1,0 +1,8 @@
+{
+  "group": "A",
+  "status": "cpu-native-initializer-screen-running",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "job": null,
+  "notes": "TRAIN-only matched diagnostic of a029756. Supplied Marin IDs and native Qwen3 initialization, MuonH and chunked all-position CE. CPU SDPA instead of FA3, d64/L2/T128; from scratch at two seeds, stock vs directed. Each training window stays inside one fixture session. No changes to official job 1."
+}
