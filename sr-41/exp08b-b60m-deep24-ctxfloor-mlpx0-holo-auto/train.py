@@ -85,7 +85,7 @@ CANONICAL_SPECIALS = [
 
 # Group B [B][60m] Deep-24L 457M Pure-Static MHGAU Confirmation Defaults
 DEFAULT_SUB10_PROXY = 0
-DEFAULT_TARGET_TRAIN_WALL = 3440.0
+DEFAULT_TARGET_TRAIN_WALL = 3495.0
 DEFAULT_POST_RESERVE_S = 24.0
 DEFAULT_MACRO_TOK = 2
 DEFAULT_CTX_BAL = 0
@@ -104,8 +104,9 @@ DEFAULT_LR_MULT = 0.85
 DEFAULT_USE_IN_SURFACE = 1
 DEFAULT_USE_SURF_HEAD = 1
 DEFAULT_HEAD_ROW_EQ = 0.15
-DEFAULT_DROP_HEAD = 0.03
-DEFAULT_WD_EMB = 0.04
+DEFAULT_DROP_HEAD = 0.0
+DEFAULT_WD_EMB = 0.005
+DEFAULT_WD_EMB_ANNEAL = 2
 DEFAULT_TAU_CTX = 0.35
 DEFAULT_FLOOR_TEMP = 0.05
 DEFAULT_CTX_ONLY_CONJ = 1
@@ -166,17 +167,20 @@ def parse():
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
     ap.add_argument("--use_swa", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.84)
-    ap.add_argument("--swa_every", type=int, default=10)
+    ap.add_argument("--swa_start", type=float, default=0.80)
+    ap.add_argument("--swa_every", type=int, default=8)
     ap.add_argument("--use_pema", type=int, default=DEFAULT_USE_PEMA)
     ap.add_argument("--pema_start", type=float, default=DEFAULT_PEMA_START)
     ap.add_argument("--pema_gamma", type=float, default=DEFAULT_PEMA_GAMMA)
     ap.add_argument("--pema_every", type=int, default=10)
     ap.add_argument("--temp_cal", type=int, default=DEFAULT_TEMP_CAL)
-    # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)
+    # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD + Rotated-Prefix Orphan Copy Damping
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=4096)
+    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--orphan_damp", type=int, default=1)
+    ap.add_argument("--orphan_prefix", type=int, default=4096)
+    ap.add_argument("--orphan_scale", type=float, default=0.42)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -223,6 +227,7 @@ def parse():
     ap.add_argument("--drop_emb", type=float, default=-1.0)
     ap.add_argument("--drop_head", type=float, default=DEFAULT_DROP_HEAD)
     ap.add_argument("--wd_emb", type=float, default=DEFAULT_WD_EMB)
+    ap.add_argument("--wd_emb_anneal", type=int, default=DEFAULT_WD_EMB_ANNEAL)
     ap.add_argument("--neftune_rel", type=float, default=DEFAULT_NEFTUNE_REL)
     ap.add_argument("--fball_head_final_scale", type=float, default=DEFAULT_FBALL_HEAD_FINAL_SCALE)
     ap.add_argument("--tau_ctx", type=float, default=DEFAULT_TAU_CTX)
@@ -2106,8 +2111,17 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
             ids[pos + 2047:T:2048] = eos_id
 
 
-def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` (`100%` bit-exact to `assemble_and_tag_bin`)."""
+def assemble_and_tag_bin_fast(
+    toks: np.ndarray,
+    cats_mmap: np.ndarray,
+    segs,
+    T: int,
+    bos_id: int,
+    eos_id: int,
+    orphan_damp: bool = True,
+    orphan_prefix: int = 4096,
+):
+    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` with rotated-prefix orphan-copy damping (`cat=9`)."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -2117,7 +2131,15 @@ def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: 
         ids[pos:pos + L] = toks[a_lo:a_hi]
         if sf < L and s_idx >= 0:
             elig_tgt[pos + sf:pos + L] = True
-            cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+            if orphan_damp and sf > 0 and orphan_prefix > sf:
+                c_seg = np.array(cats_mmap[a_lo + sf:a_hi], dtype=np.uint8, copy=True)
+                damp_end = min(len(c_seg), int(orphan_prefix) - sf)
+                if damp_end > 0:
+                    pre = c_seg[:damp_end]
+                    pre[pre == 7] = 9
+                cats[pos + sf:pos + L] = c_seg
+            else:
+                cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
         elif sf < L:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
@@ -2287,8 +2309,14 @@ class StageLoader:
         extra_pool=None,
         p_t0: float = 0.0,
         p_t1: float = 0.0,
+        ctx_warmup: int = 128,
+        orphan_damp: bool = True,
+        orphan_prefix: int = 4096,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
+        self.ctx_warmup = int(ctx_warmup)
+        self.orphan_damp = bool(orphan_damp)
+        self.orphan_prefix = int(orphan_prefix)
         self.T, self.B = int(T), int(B)
         self.world = int(world)
         self.bl = max(1, self.B // self.world)
@@ -2456,15 +2484,22 @@ class StageLoader:
                     if epool is not None and (pt0 > 0.0 or pt1 > 0.0):
                         u_ex = float(self._extra_rng.random())
                         if u_ex < pt0:
-                            got_ex = epool.sample_bin("t0", T)
+                            got_ex = epool.sample_bin(
+                                "t0", T, ctx_warmup=self.ctx_warmup,
+                                orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                            )
                         elif u_ex < pt0 + pt1:
-                            got_ex = epool.sample_bin("t1", T)
+                            got_ex = epool.sample_bin(
+                                "t1", T, ctx_warmup=self.ctx_warmup,
+                                orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                            )
                     if got_ex is not None:
                         ids_1d, cats_1d, elig_1d = got_ex
                     else:
                         b_idx = int(self._perm[base + j])
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
+                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                            orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
                         )
                     if p_unm > 0.0 and btbl is not None:
                         ids_1d, cats_1d, elig_1d = _apply_window_consistent_unmerge_1d(
@@ -3757,41 +3792,42 @@ def _run_main():
             mtp_mod = mtp_opt = mtp_ws = mtp_zero_amask = mtp_flat_buf = mtp_flat_views = None
             mtp_params = []
 
-        # 9-Category LUTs (`0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src`)
+        # 10-Category LUTs (`0..8` + `9:args_copy_orphan` in rotated window prefixes `sf > 0`)
+        orphan_w = float(args.orphan_scale) if bool(args.orphan_damp) else 1.0
         w_dead_lut = torch.tensor(
-            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_ctx_lut = torch.tensor(
-            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0],
+            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_src_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0],
             dtype=torch.float32, device=device,
         )
         w_synth_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_copy_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, orphan_w],
             dtype=torch.float32, device=device,
         )
         mtp_cat_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, orphan_w],
             dtype=torch.float32, device=device,
         )
         conj_scored = not bool(args.ctx_only_conj)
         conj_cat_lut = torch.tensor(
-            [True, False, True, True, False, False, conj_scored, conj_scored, True],
+            [True, False, True, True, False, False, conj_scored, conj_scored, True, conj_scored],
             dtype=torch.bool, device=device,
         )
         tau_ctx = float(args.tau_ctx)
         floor_temp = float(args.floor_temp)
         tau_lut = (
             torch.tensor(
-                [tau_ctx, tau_ctx, tau_ctx, tau_ctx, tau_ctx, tau_ctx, 0.0, 0.0, tau_ctx],
+                [tau_ctx, tau_ctx, tau_ctx, tau_ctx, tau_ctx, tau_ctx, 0.0, 0.0, tau_ctx, 0.0],
                 dtype=torch.float32, device=device,
             )
             if tau_ctx > 0.0
@@ -3873,7 +3909,7 @@ def _run_main():
         def run_step(
             batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
             t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None,
-            fball_head_scale: float = 1.0,
+            fball_head_scale: float = 1.0, wd_emb_scale: float = 1.0,
         ):
             ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
             do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
@@ -3900,7 +3936,7 @@ def _run_main():
                 + w7_cur * w_copy_lut
             )
             w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-            a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
+            a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 9)).to(torch.float32) * vf
             tau_row = (tau_lut.index_select(0, cat_idx) * vf) if (tau_lut is not None) else None
 
             if beta_conj_cur > 0.0:
@@ -4057,6 +4093,7 @@ def _run_main():
                 sand_floor=args.sand_floor,
                 sW_full_or_pad=None,
                 fball_head_scale=fball_head_scale,
+                wd_emb_scale=wd_emb_scale,
             )
             st["sand_lam"] = sand_lam_cur
             st["fbh"] = fball_head_scale
@@ -4098,6 +4135,9 @@ def _run_main():
             warm_loader = StageLoader(
                 toks, cats_mmap, T_s, B_s, rank, world, args.seed + 1000,
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                ctx_warmup=int(args.ctx_warmup),
+                orphan_damp=bool(args.orphan_damp),
+                orphan_prefix=int(args.orphan_prefix),
             )
             for _ in range(n_warm):
                 b_warm = warm_loader.next(device)
@@ -4132,6 +4172,9 @@ def _run_main():
             extra_pool=extra_pool,
             p_t0=p_t0_init,
             p_t1=p_t1_init,
+            ctx_warmup=int(args.ctx_warmup),
+            orphan_damp=bool(args.orphan_damp),
+            orphan_prefix=int(args.orphan_prefix),
         )
         first_batch = loader.next(device)
 
@@ -4232,6 +4275,7 @@ def _run_main():
             )
             ratio = lr_cur / max(1e-12, peak_lr)
             adam_lr_cur = peak_adam_lr * ratio
+            wd_emb_scale_cur = max(0.0, min(1.0, ratio)) if int(args.wd_emb_anneal) == 2 else 1.0
 
             # Exact analytical WSD LR-integral head-only Frobenius contraction (`lm_head.weight` ONLY; trunk fixed at 1.00)
             fbh_final = float(args.fball_head_final_scale)
@@ -4256,7 +4300,7 @@ def _run_main():
             loss, st = run_step(
                 batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
                 t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
-                fball_head_scale=fbh_scale_cur,
+                fball_head_scale=fbh_scale_cur, wd_emb_scale=wd_emb_scale_cur,
             )
 
             # Zero-comm ZeRO-1 Shard-Local Cooldown SWA (`t_frac >= swa_start`) + Spherical Power-EMA (`t_frac >= pema_start`)
@@ -4459,6 +4503,9 @@ def _run_main():
                         extra_pool=extra_pool,
                         p_t0=p_t0_st,
                         p_t1=p_t1_st,
+                        ctx_warmup=int(args.ctx_warmup),
+                        orphan_damp=bool(args.orphan_damp),
+                        orphan_prefix=int(args.orphan_prefix),
                     )
                     if rank == 0:
                         print(

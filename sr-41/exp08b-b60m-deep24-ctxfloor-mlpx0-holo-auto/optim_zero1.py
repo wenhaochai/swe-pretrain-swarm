@@ -844,6 +844,7 @@ class ShardedSplitMuonH:
         sand_floor: float = 0.15,
         sW_full_or_pad=None,
         fball_head_scale: float = 1.0,
+        wd_emb_scale: float = 1.0,
     ):
         self.t += 1
         stats = {}
@@ -1096,8 +1097,9 @@ class ShardedSplitMuonH:
                     adam_lr_t, self.b1, one_m_b2_h, bc1_h, bc2_h, 1e-8,
                 )
 
-        if self.wd_emb > 0.0 and adam_lr > 0.0:
-            self.emb.mul_(max(0.0, 1.0 - float(adam_lr) * float(self.wd_emb)))
+        wd_eff = self.wd_emb * float(wd_emb_scale)
+        if wd_eff > 0.0 and adam_lr > 0.0:
+            self.emb.mul_(max(0.0, 1.0 - float(adam_lr) * wd_eff))
 
         for grp in self.adam.param_groups:
             grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))

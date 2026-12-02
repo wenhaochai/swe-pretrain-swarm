@@ -595,7 +595,14 @@ class ExtraShardPool:
         st["doc_pos"] = 0
         return True
 
-    def sample_bin(self, tier: str, T: int):
+    def sample_bin(
+        self,
+        tier: str,
+        T: int,
+        ctx_warmup: int = 128,
+        orphan_damp: bool = True,
+        orphan_prefix: int = 4096,
+    ):
         """Pack one `T`-token bin `(ids, cats, elig_tgt)` from `tier`, or return `None` if no shard is ready yet."""
         st = self._state[tier]
         if st["toks"] is None or st["doc_pos"] >= len(st["doc_order"]):
@@ -605,6 +612,7 @@ class ExtraShardPool:
         ids = np.full(T, self.bos_id, dtype=np.int64)
         cats = np.zeros(T, dtype=np.uint8)
         elig_tgt = np.zeros(T, dtype=bool)
+        warm = min(max(1, int(ctx_warmup)), max(1, T // 4))
         pos = 0
         attempts = 0
         while pos < T and attempts < 64:
@@ -629,8 +637,18 @@ class ExtraShardPool:
                     max_off = L - T
                     off = int(self.rng.integers(0, max_off + 1)) if max_off > 0 else 0
                     ids[0:T] = st["toks"][slo + off:slo + off + T]
-                    cats[0:T] = st["cats"][slo + off:slo + off + T]
-                    elig_tgt[1:T] = True
+                    sf = warm if off > 0 else 1
+                    if sf < T:
+                        elig_tgt[sf:T] = True
+                        if orphan_damp and off > 0 and orphan_prefix > sf:
+                            c_seg = np.array(st["cats"][slo + off + sf:slo + off + T], dtype=np.uint8, copy=True)
+                            damp_end = min(len(c_seg), int(orphan_prefix) - sf)
+                            if damp_end > 0:
+                                pre = c_seg[:damp_end]
+                                pre[pre == 7] = 9
+                            cats[sf:T] = c_seg
+                        else:
+                            cats[sf:T] = st["cats"][slo + off + sf:slo + off + T]
                     pos = T
                 else:
                     ids[pos:T] = st["toks"][slo:slo + rem]
@@ -641,7 +659,11 @@ class ExtraShardPool:
         if pos < max(32, T // 8):
             return None
         if pos < T:
-            ids[pos:T] = self.eos_id
+            if pos > 0 and ids[pos - 1] != self.eos_id:
+                ids[pos] = self.eos_id
+                pos += 1
+            if pos + 2048 < T:
+                ids[pos + 2047:T:2048] = self.eos_id
         self.bins_served[tier] += 1
         return ids, cats, elig_tgt
 
