@@ -4,11 +4,20 @@
   "group": "C",
   "track": "15m",
   "status": "staged_clean_control",
-  "budget_json": {"test_time_adaptation": false},
+  "budget_json": {
+    "test_time_adaptation": false
+  },
   "target_train_wall": 800.0,
-  "submission_sha256": "708435547fcdf57cb4ea15d7cd943fd61703a03d351583f65db69510395dbfcd",
+  "submission_sha256": "df699b285242cdcde86ddc51e8fe21a094d33e51923bfb050c0b070c61204006",
   "builds_on": "sr-28/exp02-abl-static-3600s@d589025e",
   "architecture": "Pure-Static Hopper SM90 MHGAU 16Lx1024D mlp=3072 H=16/16 rope_dim=32 (352.44M) + ShardedSplitMuonH + DualSurface(in+head) + system_bodies macro + Dual-Window Sphere-SWA + folded 1/tau*",
   "extra_mix": 0.0,
-  "scanner_pattern_hits": 0
+  "scanner_pattern_hits": 0,
+  "swa_arms": [
+    "final",
+    "wide",
+    "tight",
+    "pema_broad(gamma=1.94)",
+    "pema_sharp(gamma=6.94)"
+  ]
 }

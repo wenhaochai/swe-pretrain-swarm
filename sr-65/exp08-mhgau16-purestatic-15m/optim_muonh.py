@@ -151,9 +151,9 @@ class MuonH:
         self._muon_flat = torch.empty(self._muon_numel, dtype=torch.float32, device=dev) if self.world > 1 else None
         self._adam_flat = torch.empty(self._adam_numel, dtype=torch.float32, device=dev) if self.world > 1 else None
 
-        # Dual-Window Frobenius-Sphere SWA accumulators (slot 0 = wide, slot 1 = tight)
-        self._swa_sums = [None, None]
-        self._swa_cnt = [0, 0]
+        # Multi-Slot Frobenius-Sphere SWA / Power-EMA accumulators (0=wide, 1=tight, 2=pema_broad, 3=pema_sharp)
+        self._swa_sums = {}
+        self._swa_cnt = {}
         self._swa_base = None
         self._sphere_ids = {id(p) for p in self.muon} | {head_id}
         self._all_params = list(model.parameters())
@@ -191,9 +191,10 @@ class MuonH:
         return self.head_row_nu
 
     def swa_count(self, slot: int = 0) -> int:
-        return int(self._swa_cnt[slot])
+        return int(self._swa_cnt.get(int(slot), 0))
 
     def swa_init(self, slot: int = 0):
+        slot = int(slot)
         self._swa_sums[slot] = None
         self._swa_cnt[slot] = 0
 
@@ -202,14 +203,20 @@ class MuonH:
         self._swa_base = [p.detach().float().clone() for p in self._all_params]
 
     @torch.no_grad()
-    def swa_update(self, slot: int = 0):
-        if self._swa_sums[slot] is None:
+    def swa_update(self, slot: int = 0, weight: float = None):
+        slot = int(slot)
+        if self._swa_sums.get(slot) is None:
             self._swa_sums[slot] = [p.detach().float().clone() for p in self._all_params]
             self._swa_cnt[slot] = 1
         else:
+            self._swa_cnt[slot] = int(self._swa_cnt.get(slot, 0)) + 1
+            w = (
+                max(1e-6, min(1.0, float(weight)))
+                if weight is not None
+                else (1.0 / float(self._swa_cnt[slot]))
+            )
             for acc, p in zip(self._swa_sums[slot], self._all_params):
-                acc.add_(p.detach().float())
-            self._swa_cnt[slot] += 1
+                acc.lerp_(p.detach().float(), w)
 
     @torch.no_grad()
     def swa_apply_blend(self, alpha: float, slot: int = 0) -> torch.Tensor:
@@ -229,18 +236,17 @@ class MuonH:
 
     @torch.no_grad()
     def swa_blend(self, alpha: float, slot: int = 0):
-        """Blend final weights with Frobenius-Sphere retracted SWA average (`alpha=0.0` restores final)."""
+        """Blend final weights with Frobenius-Sphere retracted SWA/Power-EMA average (`alpha=0.0` restores final)."""
+        slot = int(slot)
         if self._swa_base is None:
             self._swa_base = [p.detach().float().clone() for p in self._all_params]
-        if alpha <= 0.0 or self._swa_cnt[slot] <= 0 or self._swa_sums[slot] is None:
+        if alpha <= 0.0 or self._swa_cnt.get(slot, 0) <= 0 or self._swa_sums.get(slot) is None:
             for p, b in zip(self._all_params, self._swa_base):
                 p.copy_(b)
             self._refresh_head_act()
             return
-        inv_c = 1.0 / float(self._swa_cnt[slot])
         a = float(alpha)
-        for p, b, s in zip(self._all_params, self._swa_base, self._swa_sums[slot]):
-            avg = s * inv_c
+        for p, b, avg in zip(self._all_params, self._swa_base, self._swa_sums[slot]):
             blended = b.lerp(avg, a)
             if id(p) in self._sphere_ids and p.ndim == 2:
                 bn = torch.linalg.matrix_norm(b).clamp(min=1e-10)
@@ -250,8 +256,8 @@ class MuonH:
         self._refresh_head_act()
 
     def swa_free(self):
-        self._swa_sums = [None, None]
-        self._swa_cnt = [0, 0]
+        self._swa_sums = {}
+        self._swa_cnt = {}
         self._swa_base = None
 
     @torch.no_grad()
