@@ -122,8 +122,8 @@ def parse():
     ap.add_argument("--inkling_use_hydra_ngram", type=int, default=1)
     ap.add_argument("--inkling_hydra_table_size", type=int, default=65536)
     ap.add_argument("--inkling_hydra_dim", type=int, default=128)
-    ap.add_argument("--inkling_use_canon_q", type=int, default=1)
-    ap.add_argument("--inkling_use_canon_mlp", type=int, default=1)
+    ap.add_argument("--inkling_use_canon_q", type=int, default=0)
+    ap.add_argument("--inkling_use_canon_mlp", type=int, default=0)
     ap.add_argument("--inkling_sublayer_attn", type=float, default=2.0)
     ap.add_argument("--inkling_sublayer_mlp", type=float, default=0.5)
     # Member 1 (`m1_ink18w_hydra`): Wide-18L `D=1280, I=3584, H=20, KV=4, hd=64`, macro-aligned blk_sz=6 (NB=4 w/ Hydra), disjoint Hydra primes

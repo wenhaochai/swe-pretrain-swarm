@@ -5,7 +5,7 @@
   "name": "exp15-k3-crossfamily-inkling2-hydra-mhgau-6h",
   "status": "staged_verified",
   "job": null,
-  "submission_sha256": "992fee9034cc22057a167fcafcd8fdf0add34bb3e31ce822d9cfff11bc4e727b",
+  "submission_sha256": "5141afd40538821f60667eae94b5cd1950116dea517d376b3b455de526967402",
   "budget_seconds": 21600,
   "test_time_adaptation": false,
   "builds_on": [
@@ -16,6 +16,6 @@
     "sr-72/d-inkling-attn@a97ef453",
     "sr-54/d-inkling-static-sconv@2d4ebbd3"
   ],
-  "notes": "[C][6h] 1.250B Pure-Static K=3 Cross-Family Ensemble (70% 1-pass Inkling2-Hydra-Canon + 30% Deep-24L MH-GAU++): m0_ink24_hydra (24L x 1024D x 3072I, H=16 KV=4 GQA=4, blk=6, 391.58M, 35% wall, Hydra primes 65521/65519/65497/65479) + m1_ink18w_hydra (18L x 1280D x 3584I, H=20 KV=4 GQA=5, blk=6, 434.35M, 35% wall, disjoint Hydra primes 65447/65437/65423/65419) + m2_deep24_mhgau (24L x 1024D x 2560M, H=16 KV=16, 423.95M, 30% wall, RoPE+GAU+DualSurface+KV-SConv+Holo+CTW+LexMixV). Full Group D 5-kernel SM90 stack (SplitBandInklingAttn + inkling_static_sconv + inkling_attnres + inkling_sconv + inkling_ckpt), Smear + BlexV + SublayerScale(2.0,0.5) + Canon-Q/MLP + ExtraCurriculumManager + SystemBodyMacro + AdamC/MuonH + SWA/PEMA + 231-pt 3-simplex OOS calibration. Verified: 2-rank DDP K=3 E2E + nanotb.score --stateless (causal_max_diff=0.0, stateless_max_diff=0.0, roundtrip=true, offsets=true), judge.check_submission PASS, 0 banned/dev hits, 0 dead params. | Disabled mid-run diagnostic milestone evals (--eval_milestones \"\" --seen_eval_docs 0) to recover ~200s of pure training steps across K=3.",
-  "submission_bytes": 153549
+  "notes": "[C][6h] 1.250B Pure-Static K=3 Cross-Family Ensemble (70% 1-pass Inkling2-Hydra-Canon + 30% Deep-24L MH-GAU++): m0_ink24_hydra (24L x 1024D x 3072I, H=16 KV=4 GQA=4, blk=6, 391.58M, 35% wall, Hydra primes 65521/65519/65497/65479) + m1_ink18w_hydra (18L x 1280D x 3584I, H=20 KV=4 GQA=5, blk=6, 434.35M, 35% wall, disjoint Hydra primes 65447/65437/65423/65419) + m2_deep24_mhgau (24L x 1024D x 2560M, H=16 KV=16, 423.95M, 30% wall, RoPE+GAU+DualSurface+KV-SConv+Holo+CTW+LexMixV). Full Group D 5-kernel SM90 stack (SplitBandInklingAttn + inkling_static_sconv + inkling_attnres + inkling_sconv + inkling_ckpt), Smear + BlexV + SublayerScale(2.0,0.5) + Canon-Q/MLP + ExtraCurriculumManager + SystemBodyMacro + AdamC/MuonH + SWA/PEMA + 231-pt 3-simplex OOS calibration. Verified: 2-rank DDP K=3 E2E + nanotb.score --stateless (causal_max_diff=0.0, stateless_max_diff=0.0, roundtrip=true, offsets=true), judge.check_submission PASS, 0 banned/dev hits, 0 dead params. | Disabled mid-run diagnostic milestone evals (--eval_milestones \"\" --seen_eval_docs 0) to recover ~200s of pure training steps across K=3. | Disabled independently-falsified Q-Canon/MLP-Canon (sr-02 nanotb/360, sr-22 #5b57fda/#71ae053), saving ~8.5 GiB HBM & 72 static_sconv launches/step while keeping Hydra+Smear+SublayerScale+BoundaryLexMixV.",
+  "submission_bytes": 153551
 }
