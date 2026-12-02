@@ -1,0 +1,11 @@
+
+
+
+plain 16384 epoch0 slots 4177920 arg_tokens 472473 arg_bytes 1608945 bytes_per_slot 0.38510670
+plain 16384 epochs0-7 slots 33423360 arg_tokens 3816035 arg_bytes 13047828 bytes_per_slot 0.39038050
+plain 32768 epoch0 slots 7766016 arg_tokens 833828 arg_bytes 2841144 bytes_per_slot 0.36584318
+plain 32768 epochs0-7 slots 62128128 arg_tokens 6678840 arg_bytes 22814183 bytes_per_slot 0.36721182
+macro 16384 epoch0 slots 4161536 arg_tokens 478710 arg_bytes 1627459 bytes_per_slot 0.39107171
+macro 16384 epochs0-7 slots 33292288 arg_tokens 3974656 arg_bytes 13585740 bytes_per_slot 0.40807469
+macro 32768 epoch0 slots 7536640 arg_tokens 846267 arg_bytes 2881339 bytes_per_slot 0.38231082
+macro 32768 epochs0-7 slots 60293120 arg_tokens 6792832 arg_bytes 23185755 bytes_per_slot 0.38455059
