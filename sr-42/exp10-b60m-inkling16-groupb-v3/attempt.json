@@ -1,0 +1,7 @@
+{
+  "claim_issue": "#b925eaf",
+  "test_time_adaptation": false,
+  "rule1_pure_static": true,
+  "status": "submitting (Job 9, [B][60m] fast-lane prio=31, target <=3600s)",
+  "notes": "[B][60m] Unlooped 1-pass 16L x 1024D x 3072I Inkling 2 Mini (3:1 SWA:Full, block=4, 0% ZeRO-1 pad, SM90 SPLIT_FAR FA3) + x0_mlp_anchor (+16 gates, 3x Adam LR) + Group B v3.3 extra_stream (O(1) user-prompt CRC32 task dedup vs /data/train+val, tail-only empty-{} strip, 3-pass strided Q0..Q3 sweep, fast cold-start first shard, mid-session extra ctx_warmup) + post-extra {half_swa, mix70_pema, sph_pema, sph_swa} + Split-B 1/tau*."
+}
