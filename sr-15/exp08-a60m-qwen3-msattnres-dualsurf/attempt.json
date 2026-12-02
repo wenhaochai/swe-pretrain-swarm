@@ -1,0 +1,18 @@
+{
+  "submission_sha256": "25949192021664f19d330b57f82fd9a5011e2b06411ca7003d8e98cd489b3e35",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged_gated_on_exp07_15m",
+  "group": "A",
+  "setup": "60m",
+  "claim_issue": "#21c6ac0",
+  "control_60m": "sr-28/exp02-abl-static-3600s@d589025e",
+  "papers": [
+    "Yang et al. (2025) Qwen3 Technical Report (/opt/start/arch/qwen3: GQA + QK-RMSNorm + hybrid pre/post RMSNorm + SwiGLU + RoPE-500K)",
+    "Kimi Team (2026) Attention Residuals / Block AttnRes (Hopper SM90 zero-spill fused_block_attn_res_norm across 4-layer blocks)",
+    "Qiu et al. (2025) Gated Attention for LLMs (NeurIPS 2025 Best Paper: per-head identity-init post-SDPA sigmoid gate)",
+    "DIGEST_01 \u00a74.2-4.3 Multi-Scale Sliding-Window (2048, 1024, 512, Full-32K) + Asymmetric Sigmoid Logit Softcap (arXiv:2408.00118)",
+    "Primer / Modded-NanoGPT <eos>-isolated 4-tap K/V ShortConv + 5 Untied Gated Token Value Embeddings + Compile-Away DualSurface + RowEq-AdamH"
+  ],
+  "notes": "[A][60m] Staged 16L x 1024D (112 NorMuonH 2D matrices, 0 ZeRO-1 padding across world=8, target_train_wall=3395.0) confirmation of sr-15/exp07-a15m-qwen3-msattnres-dualsurf@11b6da5c against nanotb/257 (sr-28/exp02-abl-static-3600s@d589025e, 0.12494). HELD behind exp07 15m < 0.165 gate per DEAD_ENDS.md:13 & GROUP_A.md:60."
+}
