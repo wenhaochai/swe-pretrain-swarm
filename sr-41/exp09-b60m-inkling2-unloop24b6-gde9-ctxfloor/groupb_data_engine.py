@@ -975,18 +975,26 @@ def _strip_terminal_submit_turn(text: str) -> str:
     return text[:asst_start]
 
 
-def _strip_first_empty_terminal_turn(text: str) -> str:
-    """Truncates at the first empty-args `finish{}` / `submit{}` assistant turn (drops SWE-agent review loops)."""
+def _strip_tail_empty_terminal_turn(text: str) -> str:
+    """Truncates ONLY trailing empty-args `finish{}` / `submit{}` assistant turn(s) with no subsequent `<tool_call>`.
+
+    Preserves mid-trajectory post-submit review-and-fix loops (`c8..c12`, `-0.01630 BPB` 3/3 seeds per `sr-37`/`sr-38`),
+    while `UniversalToolArgsTagger` masks any remaining mid-trajectory empty `{}` args to `cat = 0` (`w = 0.0`).
+    """
     first_asst = text.find(ASST_HDR)
     if first_asst < 0:
         return text
-    m = _EMPTY_TERM_CALL_RE.search(text, first_asst)
-    if m is None:
-        return text
-    asst_start = text.rfind(ASST_HDR, first_asst, m.start())
-    if asst_start <= first_asst:
-        return text
-    return text[:asst_start]
+    while True:
+        last_m = None
+        for m in _EMPTY_TERM_CALL_RE.finditer(text, first_asst):
+            last_m = m
+        if last_m is None or "<tool_call>" in text[last_m.end():]:
+            break
+        asst_start = text.rfind(ASST_HDR, first_asst, last_m.start())
+        if asst_start <= first_asst:
+            break
+        text = text[:asst_start]
+    return text
 
 
 def _strip_user_sentinel_instructions(text: str) -> str:
@@ -1046,7 +1054,7 @@ def normalize_extra_session(
                     for suf in ("/", '"', "'", " ", "\n", "\\", ")", ":", ";"):
                         text = text.replace(old_ws + suf, new_ws + suf)
         if prof.finish_has_args and info.has_empty_finish_args:
-            text = _strip_first_empty_terminal_turn(text)
+            text = _strip_tail_empty_terminal_turn(text)
         return text
 
     # 3. Align tool names (`"bash" -> "execute_bash"`, `"submit" -> "finish"`)
@@ -1073,9 +1081,9 @@ def normalize_extra_session(
         text = _strip_terminal_submit_turn(text)
         text = _strip_user_sentinel_instructions(text)
 
-    # 7. Strip first empty-args `finish{}` / `submit{}` + any trailing SWE-agent review loops
+    # 7. Strip ONLY a trailing empty-args `finish{}` / `submit{}` turn (preserves post-submit review loops)
     if prof.finish_has_args:
-        text = _strip_first_empty_terminal_turn(text)
+        text = _strip_tail_empty_terminal_turn(text)
 
     return text
 
