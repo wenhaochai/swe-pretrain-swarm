@@ -123,8 +123,8 @@ def parse():
     ap.add_argument("--wd_emb", type=float, default=0.0)
     ap.add_argument("--emb_dropout", type=float, default=0.02)
     ap.add_argument("--head_dropout", type=float, default=0.03)
-    # Selective-Compute DT-SqrtMoE (`first_k_dense` + Shared SwiGLU + Dynamic-Threshold SqrtGate Specialists)
-    ap.add_argument("--moe_n_experts", type=int, default=4)
+    # Selective-Compute DT-SqrtMoE (`--moe_n_experts 0` = pure dense SwiGLU per `DEAD_ENDS.md` 1.10 & `exp03`)
+    ap.add_argument("--moe_n_experts", type=int, default=0)
     ap.add_argument("--moe_mlp_dim", type=int, default=1024)
     ap.add_argument("--moe_start_layer", type=int, default=-1)
     ap.add_argument("--moe_target_load", type=float, default=0.25)
@@ -152,7 +152,7 @@ def parse():
     # TM-SARS + Adaptive Jittered Multi-Window FFD + Rotated-Prefix Orphan Copy Damping
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=0)
-    ap.add_argument("--ctx_warmup", type=int, default=4096)
+    ap.add_argument("--ctx_warmup", type=int, default=128)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--orphan_scale", type=float, default=0.42)
@@ -181,8 +181,8 @@ def parse():
     ap.add_argument("--w_user", type=float, default=0.28)
     ap.add_argument("--w_sys", type=float, default=0.04)
     ap.add_argument("--w_tool", type=float, default=0.11)
-    ap.add_argument("--anneal_start", type=float, default=0.68)
-    ap.add_argument("--anneal_min", type=float, default=0.35)
+    ap.add_argument("--anneal_start", type=float, default=0.65)
+    ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--conf_beta_max", type=float, default=0.0)
     ap.add_argument("--conf_copy_safe", type=int, default=0)
@@ -212,7 +212,7 @@ def parse():
     ap.add_argument("--ptr_val_docs", type=int, default=48)
     ap.add_argument("--ptr_steps", type=int, default=160)
     ap.add_argument("--ptr_force_save", type=int, default=0)
-    ap.add_argument("--target_train_wall", type=float, default=795.0)
+    ap.add_argument("--target_train_wall", type=float, default=790.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -632,11 +632,21 @@ def _hash64_nonzero(b: bytes) -> int:
     return h if h != 0 else 1
 
 
+_RE_WS_SLUG_STR = re.compile(r"/workspace/([A-Za-z0-9_.\-]+)")
+_RE_WS_SLUG_BYTES = re.compile(rb"/workspace/([A-Za-z0-9_.\-]+)")
+
+
 def _extract_repo_name_str(s: str) -> str:
-    """Zero-gzip intrinsic repository name strictly after the system header (`path:<repo>` or `""`)."""
+    """Zero-gzip intrinsic repository key strictly after the system header (`<owner>_<repo>` or `path:<repo>`)."""
     eot_pos = s.find("<|eot_id|>")
     u0 = (eot_pos + 10) if (0 <= eot_pos < 16384) else 0
     scan = s[u0:u0 + 32768]
+    for m in _RE_WS_SLUG_STR.finditer(scan):
+        slug = m.group(1)
+        if "__" in slug:
+            parts = slug.split("__")
+            if len(parts) >= 2 and parts[0] and parts[1]:
+                return f"{parts[0]}_{parts[1]}".lower()
     c = collections.Counter()
     for m in _RE_REPO_PATH_STR.finditer(scan):
         name = m.group(1).lower()
@@ -1377,7 +1387,15 @@ def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, 
             i for i in range(n)
             if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l and (not has_res or int(res_a[i]) == 1)
         ]
-        if len(singletons) < k_holdout and has_res:
+        if len(singletons) < k_holdout:
+            seen_s = set(singletons)
+            rare_rc2 = [
+                i for i in range(n)
+                if repos[i] and rc[repos[i]] <= 2 and min_l <= lens[i] <= max_l
+                and (not has_res or int(res_a[i]) == 1) and i not in seen_s
+            ]
+            singletons.extend(rare_rc2)
+        if len(singletons) < k_holdout and n > 6000 and has_res:
             seen_s = set(singletons)
             rare_res1 = [
                 i for i in range(n)
@@ -1683,7 +1701,7 @@ def build_eval_aligned_bins(
         else:
             S_tile = max(1, T - warm)
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            jitter = ((int(epoch) * 2654435761 + hv) % max(1, S_tile // 2)) if (int(epoch) > 0 and n > T + warm) else 0
+            jitter = ((int(epoch) * 2654435761 + hv) % max(1, S_tile)) if (int(epoch) > 0 and n > T + warm) else 0
             if jitter >= 1024 and (T - jitter) > warm:
                 hi0 = T - jitter
                 short_segs.append((-hi0, s_idx, slo, slo + hi0, 0))
@@ -2691,21 +2709,22 @@ def split_and_guard_holdout_docs(
     else:
         # Preserve Stage-1 unseen guarantee: ONLY select from `prev_val` / `prev_fit` (excluded since step 0),
         # preferring `resolved == 1` rare-repo sessions when `meta_hotswap` arrives!
+        rc_cap = 2 if n <= 6000 else 6
         cand_val_r1 = [
             int(d) for d in prev_val
-            if (not repos[int(d)] or rc[repos[int(d)]] <= 6) and (not has_res or int(res_a[int(d)]) == 1)
+            if (not repos[int(d)] or rc[repos[int(d)]] <= rc_cap) and (not has_res or int(res_a[int(d)]) == 1)
         ]
         if len(cand_val_r1) >= max(8, (int(k_val) * 3) // 4):
             val_docs = sorted(cand_val_r1[:int(k_val)])
         else:
-            cand_val = [int(d) for d in prev_val if not repos[int(d)] or rc[repos[int(d)]] <= 6]
+            cand_val = [int(d) for d in prev_val if not repos[int(d)] or rc[repos[int(d)]] <= rc_cap]
             base_v = cand_val if len(cand_val) >= max(4, (int(k_val) * 3) // 4) else list(prev_val)
             val_docs = sorted(int(x) for x in base_v[:int(k_val)])
         val_repos = {repos[d] for d in val_docs if repos[d]}
         val_phs = {int(prompt_hashes[d]) for d in val_docs}
         cand_fit_r1 = [
             int(d) for d in prev_fit
-            if (not repos[int(d)] or (rc[repos[int(d)]] <= 6 and repos[int(d)] not in val_repos))
+            if (not repos[int(d)] or (rc[repos[int(d)]] <= rc_cap and repos[int(d)] not in val_repos))
             and (int(prompt_hashes[int(d)]) not in val_phs)
             and (not has_res or int(res_a[int(d)]) == 1)
         ]
@@ -2714,7 +2733,7 @@ def split_and_guard_holdout_docs(
         else:
             cand_fit = [
                 int(d) for d in prev_fit
-                if (not repos[int(d)] or (rc[repos[int(d)]] <= 6 and repos[int(d)] not in val_repos))
+                if (not repos[int(d)] or (rc[repos[int(d)]] <= rc_cap and repos[int(d)] not in val_repos))
                 and (int(prompt_hashes[int(d)]) not in val_phs)
             ]
             base_f = cand_fit if len(cand_fit) >= max(8, int(k_ptr_fit) // 2) else [
@@ -2725,11 +2744,16 @@ def split_and_guard_holdout_docs(
             fit_docs = sorted(int(x) for x in base_f[:int(k_ptr_fit)])
 
     core_hold = set(val_docs) | set(fit_docs)
+    hold_repos_rare = {repos[d] for d in core_hold if repos[d] and rc[repos[d]] <= 2}
     hold_repos = {repos[d] for d in core_hold if repos[d] and rc[repos[d]] <= 8}
     hold_phs = {int(prompt_hashes[d]) for d in core_hold}
     train_excl = set(core_hold)
+    if hold_repos_rare:
+        for i in range(n):
+            if repos[i] and repos[i] in hold_repos_rare:
+                train_excl.add(i)
     if hold_repos or hold_phs:
-        max_extra = max(32, n // 50)
+        max_extra = max(64, n // 40)
         extra = 0
         for i in range(n):
             if i in train_excl:
@@ -2742,9 +2766,56 @@ def split_and_guard_holdout_docs(
     return fit_docs, val_docs, train_excl
 
 
+_SUB10_FAST_CTX = None
+
+
+def _sub10_fast_scan_worker(bounds):
+    """Extracts exact OpenHands `repo_key` (`<owner>_<repo>`) from random-access `tokens.bin` without gzip I/O."""
+    lo, hi = bounds
+    src_toks, src_offs, pb, eot = _SUB10_FAST_CTX
+    cache = {}
+    out = []
+    for i in range(int(lo), int(hi)):
+        slo, shi = int(src_offs[i, 0]), int(src_offs[i, 1])
+        if shi <= slo:
+            continue
+        u_lo = slo
+        if eot is not None:
+            eots = np.flatnonzero(src_toks[slo:min(shi, slo + 8192)] == eot)
+            if len(eots) > 0:
+                u_lo = slo + int(eots[0])
+        spans = [(u_lo, min(shi, u_lo + 1800))]
+        if shi > u_lo + 1800:
+            spans.append((u_lo + 1800, min(shi, u_lo + 8192)))
+        if u_lo > slo:
+            spans.append((slo, u_lo))
+        rk = ""
+        for a, b in spans:
+            if b <= a:
+                continue
+            raw_b = b"".join(map(pb.__getitem__, src_toks[a:b].tolist()))
+            for m in _RE_WS_SLUG_BYTES.finditer(raw_b):
+                slug = m.group(1)
+                if b"__" in slug:
+                    parts = slug.split(b"__")
+                    if len(parts) >= 2 and parts[0] and parts[1]:
+                        rk = (parts[0] + b"_" + parts[1]).decode("ascii", "ignore").lower()
+                        break
+            if rk:
+                break
+        if rk:
+            hit = cache.get(rk)
+            if hit is None:
+                hit = hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+                cache[rk] = hit
+            if hit:
+                out.append((i, rk))
+    return out
+
+
 def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
-    global _FUSED_SETUP_CTX
+    global _FUSED_SETUP_CTX, _SUB10_FAST_CTX
     train_dir = os.path.join(args.data, "train")
     tok_src_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"), args.data)
     src_toks, src_offs = load_source_tokens(train_dir)
@@ -2763,40 +2834,77 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         is_smoke_meta = (0 < args.max_steps <= 16 and args.seq_len < 8192)
         meta_max_l = min(len(src_offs), max(1600, args.max_steps * args.batch * 160)) if is_smoke_meta else 0
         meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s, max_lines=meta_max_l)
-        sub10_indices = None
-        if args.sub10_proxy:
-            raw_meta_sub, meta_s_sub, meta_err_sub = meta_scanner.join()
-            if raw_meta_sub is None:
-                raise RuntimeError(f"--sub10_proxy=1 requires repo_key metadata scan; failed ({meta_err_sub})")
-            repos_all = raw_meta_sub[1]
-            sub10_cache = {}
-            sub10_list = []
-            for i_doc, rk in enumerate(repos_all):
-                if not rk:
-                    continue
-                hit = sub10_cache.get(rk)
-                if hit is None:
-                    hit = hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
-                    sub10_cache[rk] = hit
-                if hit:
-                    sub10_list.append(i_doc)
-            if len(sub10_list) < 16:
-                raise RuntimeError(f"--sub10_proxy=1 matched too few sessions ({len(sub10_list)})")
-            sub10_indices = np.asarray(sub10_list, dtype=np.int64)
-            print(
-                f"[sub10_proxy] matched {len(sub10_indices)}/{len(src_offs)} sessions "
-                f"({sum(1 for v in sub10_cache.values() if v)}/{len(sub10_cache)} repos) in {meta_s_sub:.2f}s",
-                flush=True,
-            )
+        n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
+        n_workers = min(64, max(1, n_cpu - 2))
 
-        # 2. Fit IsoHomoCopyTikTok BPE across all CPU cores (restricted strictly to `sub10_indices` when `--sub10_proxy=1`)
+        sub10_indices = None
+        sub10_rk_map = None
+        if args.sub10_proxy:
+            t_s10 = time.perf_counter()
+            n_raw_tot = len(src_offs)
+            s_workers = min(n_workers, max(1, n_raw_tot // 32))
+            s_bounds = np.linspace(0, n_raw_tot, s_workers + 1, dtype=np.int64)
+            s_tasks = [(int(s_bounds[k]), int(s_bounds[k + 1])) for k in range(s_workers)]
+            _SUB10_FAST_CTX = (src_toks, src_offs, src_dec.pb, src_dec.eot_id)
+            try:
+                if s_workers > 1:
+                    with multiprocessing.get_context("fork").Pool(processes=s_workers) as s_pool:
+                        s_parts = s_pool.map(_sub10_fast_scan_worker, s_tasks)
+                else:
+                    s_parts = [_sub10_fast_scan_worker(s_tasks[0])]
+            finally:
+                _SUB10_FAST_CTX = None
+            s_pairs = [item for part in s_parts for item in part]
+            s10_s = time.perf_counter() - t_s10
+            if len(s_pairs) >= 16:
+                sub10_indices = np.asarray([p[0] for p in s_pairs], dtype=np.int64)
+                sub10_rk_map = {int(p[0]): p[1] for p in s_pairs}
+                n_s10_repos = len({p[1] for p in s_pairs})
+                print(
+                    f"[sub10_proxy] fast_tokens_scan matched {len(sub10_indices)}/{n_raw_tot} sessions "
+                    f"({n_s10_repos} repos) in {s10_s:.2f}s (0s gzip wait)",
+                    flush=True,
+                )
+            else:
+                raw_meta_sub, meta_s_sub, meta_err_sub = meta_scanner.join()
+                if raw_meta_sub is None:
+                    raise RuntimeError(f"--sub10_proxy=1 requires repo_key metadata scan; failed ({meta_err_sub})")
+                repos_all = raw_meta_sub[1]
+                sub10_cache = {}
+                sub10_list = []
+                sub10_rk_map = {}
+                for i_doc, rk in enumerate(repos_all):
+                    if not rk:
+                        continue
+                    hit = sub10_cache.get(rk)
+                    if hit is None:
+                        hit = hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+                        sub10_cache[rk] = hit
+                    if hit:
+                        sub10_list.append(i_doc)
+                        sub10_rk_map[int(i_doc)] = rk
+                if len(sub10_list) < 8:
+                    raise RuntimeError(f"--sub10_proxy=1 matched too few sessions ({len(sub10_list)})")
+                sub10_indices = np.asarray(sub10_list, dtype=np.int64)
+                print(
+                    f"[sub10_proxy] fallback_meta matched {len(sub10_indices)}/{len(src_offs)} sessions "
+                    f"({sum(1 for v in sub10_cache.values() if v)}/{len(sub10_cache)} repos) in {meta_s_sub:.2f}s",
+                    flush=True,
+                )
+
+        # 2. Fit IsoHomoCopyTikTok BPE across all CPU cores (restricted strictly to `sub10_indices` & excluding `rc<=2` holdout)
         t_tok0 = time.perf_counter()
         pre_hold_src = set()
         need_pre_hold = bool(args.dyn_eval or args.ptr_enable or args.ema_enable or args.swa_enable or args.static_temp_cal)
         if sub10_indices is not None:
-            if need_pre_hold and len(sub10_indices) >= 64:
+            if need_pre_hold and sub10_rk_map:
+                rc_s10 = collections.Counter(sub10_rk_map.values())
+                pre_hold_src = {idx for idx, rk in sub10_rk_map.items() if rc_s10[rk] <= 2}
+                if len(sub10_indices) - len(pre_hold_src) < 32:
+                    pre_hold_src = set()
+            elif need_pre_hold and len(sub10_indices) >= 64:
                 rng_h = np.random.default_rng((args.seed, 9911))
-                cand_pool = rng_h.choice(sub10_indices, size=min(48, len(sub10_indices) // 8), replace=False)
+                cand_pool = rng_h.choice(sub10_indices, size=min(36, len(sub10_indices) // 8), replace=False)
                 pre_hold_src = set(int(x) for x in cand_pool)
         elif need_pre_hold and len(src_offs) >= 128:
             rng_h = np.random.default_rng((args.seed, 9911))
@@ -2820,8 +2928,6 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         t_retok0 = time.perf_counter()
         tagger = ToolArgsTokenTagger(ctok)
         n_total = len(src_offs)
-        n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
-        n_workers = min(64, max(1, n_cpu - 2))
 
         if sub10_indices is not None:
             cal_mb_s = 0.0
@@ -2905,6 +3011,8 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         repo_fb_list = []
         for r in res_p1:
             repo_fb_list.extend(r[4])
+        if sub10_rk_map is not None:
+            repo_fb_list = [sub10_rk_map.get(int(doc_indices[k]), repo_fb_list[k]) for k in range(len(doc_indices))]
 
         ends = np.cumsum(flat_lens)
         starts = np.empty_like(ends)
@@ -3139,8 +3247,8 @@ def _run_main():
             k_ptr_fit = min(int(args.ptr_fit_docs), 8, max(2, len(offs) // 16)) if args.ptr_enable else 0
             k_val_eval = min(int(args.ptr_val_docs), 4, max(2, len(offs) // 32)) if need_val_docs else 0
         elif args.sub10_proxy:
-            k_ptr_fit = min(int(args.ptr_fit_docs), max(16, len(offs) // 32)) if args.ptr_enable else 0
-            k_val_eval = min(int(args.ptr_val_docs), max(24, len(offs) // 150)) if need_val_docs else 0
+            k_ptr_fit = min(int(args.ptr_fit_docs), 20) if args.ptr_enable else 0
+            k_val_eval = min(int(args.ptr_val_docs), 20) if need_val_docs else 0
         else:
             k_ptr_fit = int(args.ptr_fit_docs) if args.ptr_enable else 0
             k_val_eval = max(

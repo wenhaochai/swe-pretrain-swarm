@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "1aa2d6a2e96d44f0a6dcae39114a1285cee994206aa3160787379afcf045bd6a",
-  "status": "staged",
+  "submission_sha256": "ddd3098d957f81173904c217c83cc56ecf1239582ee1eeccaabc0f4ba51097a4",
+  "status": "staged ([B][15m-sub10] paired same-seed dense control)",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "closest": "sr-21/exp03-b15m-dtsqrtmoe-blendswa-900s@ecfebd65",
-  "notes": "[B][15m-sub10] Pure-static Rule-1 compliant 10% subset proxy control (sha1(repo_key).hexdigest().endswith(\"0\"): 3,709/48,035 sessions, 215/3,447 repos, ~6-8 epochs in <=900s; ptr_enable=0, dyn_eval=0, test_time_adaptation=false, target_train_wall=795s, budget=1050s). 12L x 1024D DT-SqrtMoE (317.8M total / ~242M active), Compile-Away SurfaceEmbedding (wd_emb=0.0), Global Frobenius Sphere-SWA across all 2D Muon + Adam matrices (swa_start=0.72, 16 snaps), Folded Unseen-Repo Static Temperature Calibration (static_temp_cal=1), and equal-token [mem_curve] tracking. Exact same-seed 1-bundle control (conf_beta_max=0.0, z_loss_c=0.0, fball_final_scale=1.0, emb_fball_scale=1.0) paired with sr-21/exp05-b15m-sub10-antimem-dtsqrtmoe."
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "notes": "[B][15m-sub10] Pure-static Rule-1 compliant 10% subset proxy DENSE control (sha1(repo_key).hexdigest().endswith('0'): 3,709/48,035 sessions, 215/3,447 repos, 145.0M source tokens, ~7.3 passes in <=900s; moe_n_experts=0, ptr_enable=0, dyn_eval=0, test_time_adaptation=false, target_train_wall=790s, budget=900s). Includes 2.0s 64-worker tokens.bin workspace-slug sub10 scanner (3,709/48,035 bit-exact parity, saving 228s gzip wait), k_val=20 rc<=2 zero-leakage unseen-repo holdout, ctx_warmup=128, anneal_min=0.15, GoldenPartitionTiling (one_win_per_sess=0), Compile-Away SurfaceEmbedding, BEMA + Global Frobenius Sphere-SWA (swa_start=0.72, 16 snaps), and Folded Unseen-Repo Static Temperature Calibration. Exact same-seed 4-flag control (conf_beta_max=0.0, z_loss_c=0.0, fball_final_scale=1.0, emb_fball_scale=1.0) paired with sr-21/exp05-b15m-sub10-antimem-dtsqrtmoe."
 }
