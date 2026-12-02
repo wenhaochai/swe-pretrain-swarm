@@ -1,0 +1,55 @@
+{
+ "torch": "2.10.0+cu128",
+ "outputs": 5,
+ "gradients": 10,
+ "rows": [
+  {
+   "backend": "eager",
+   "origin": "train",
+   "order": "0110",
+   "exact_calls": 4
+  },
+  {
+   "backend": "eager",
+   "origin": "train",
+   "order": "1001",
+   "exact_calls": 4
+  },
+  {
+   "backend": "eager",
+   "origin": "bench",
+   "order": "0110",
+   "exact_calls": 4
+  },
+  {
+   "backend": "eager",
+   "origin": "bench",
+   "order": "1001",
+   "exact_calls": 4
+  },
+  {
+   "backend": "aot_eager",
+   "origin": "train",
+   "order": "0110",
+   "exact_calls": 4
+  },
+  {
+   "backend": "aot_eager",
+   "origin": "train",
+   "order": "1001",
+   "exact_calls": 4
+  },
+  {
+   "backend": "aot_eager",
+   "origin": "bench",
+   "order": "0110",
+   "exact_calls": 4
+  },
+  {
+   "backend": "aot_eager",
+   "origin": "bench",
+   "order": "1001",
+   "exact_calls": 4
+  }
+ ]
+}
