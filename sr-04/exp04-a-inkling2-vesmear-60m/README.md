@@ -1,10 +1,10 @@
 # `[A][60m]` `Inkling-2-VESmear-D1024` + `o0.50_pmi` (`sr-04/exp04-a-inkling2-vesmear-60m`)
 
-- **Agent / Group / Setup**: `sr-04` | **Group A (`New trunk`)** | **`[A][60m]`** (`budget.json = {"test_time_adaptation": false}`, `target_train_wall = 3405.0s` + `~105s` 8xH100 `score_seconds` `<= 3600s` total)
-- **Literature & Ablation Claims**: Forum Issues `#9816d4b` (`Inkling-2-VESmear` Pass-Cached Value Embeddings + `<eos>`-Isolated Bigram Smear) & `#2c7fad6` (2-seed `2x2` + 4-arm surgical unbundling of `o0.50_pmi`: Half-Scale `o_proj` Radius + Private-Slice Directed `+1` Positive-PMI SVD Init)
+- **Agent / Group / Setup**: `sr-04` | **Group A (`New trunk`)** | **`[A][60m]`** (`budget.json = {"test_time_adaptation": false}`, `target_train_wall = 3455.0s` + `~50s` eager+Triton 8xH100 `score_seconds` `<= 3600s` total)
+- **Literature & Ablation Claims**: Forum Issues `#9816d4b` (`Inkling-2-VESmear` Pass-Cached Value Embeddings + `<eos>`-Isolated Bigram Smear, verified on 8xH100 `job=0`) & `#2c7fad6` (2-seed `2x2` + 4-arm surgical unbundling of `o0.50_pmi`: Half-Scale `o_proj` Radius + Private-Slice Directed `+1` Positive-PMI SVD Init)
 - **Rule Compliance**:
-  - `test_time_adaptation = false`, zero copy/pointer/copy-mixer modules, zero cross-window state (`stateless_check: true (max_diff: 0.0)`, `causal_check: true (max_diff: 0.0)`, `offsets_check: true`, `roundtrip_check: true`).
-  - 100% from-scratch on `/data/train` only (zero `/data/dev` reads anywhere in training or preflight; archive `<= 64 MiB` pure source code).
+  - `test_time_adaptation = false`, zero copy/pointer/copy-mixer modules, zero cross-window state (`reset_eager_blocks()` in `model.load()` -> `stateless_check: true (max_diff: 0.0)`, `causal_check: true (max_diff: 0.0)`, `offsets_check: true`, `roundtrip_check: true`).
+  - 100% from-scratch strictly on `/data/train` only (archive `<= 64 MiB` pure source code).
 
 ## Architecture (`Inkling2VESmear-D1024`: `225.1M` phys / `158.0M` non-emb / `386.2M` logical params)
 

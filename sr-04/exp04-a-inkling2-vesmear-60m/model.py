@@ -715,6 +715,17 @@ _MLP_POST = _mlp_and_sconv
 _SMEAR_FN = _apply_smear
 
 
+def reset_eager_blocks():
+    global _MSG_AR_ALL, _MSG_GATE, _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _SMEAR_FN
+    _MSG_AR_ALL = message_attn_res_all
+    _MSG_GATE = _msg_gate_fn
+    _SLIDE_PRE = _sliding_attn_pre
+    _FULL_PRE = _full_attn_pre
+    _ATTN_POST = _attn_out_and_sconv
+    _MLP_POST = _mlp_and_sconv
+    _SMEAR_FN = _apply_smear
+
+
 def compile_blocks(**kw):
     global _MSG_AR_ALL, _MSG_GATE, _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _SMEAR_FN
     _MSG_AR_ALL = torch.compile(message_attn_res_all, **kw)
@@ -731,13 +742,7 @@ def eager_blocks():
     """Temporarily disables Inductor wrappers during variable-length mid-run eval to prevent recompile stalls."""
     global _MSG_AR_ALL, _MSG_GATE, _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _SMEAR_FN
     saved = (_MSG_AR_ALL, _MSG_GATE, _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _SMEAR_FN)
-    _MSG_AR_ALL = message_attn_res_all
-    _MSG_GATE = _msg_gate_fn
-    _SLIDE_PRE = _sliding_attn_pre
-    _FULL_PRE = _full_attn_pre
-    _ATTN_POST = _attn_out_and_sconv
-    _MLP_POST = _mlp_and_sconv
-    _SMEAR_FN = _apply_smear
+    reset_eager_blocks()
     try:
         yield
     finally:
@@ -1208,6 +1213,18 @@ class _M:
         self.context = int(context)
         self.num_passes = int(model.c.get("eval_num_passes", model.c["loop_num_passes"])) if num_passes is None else int(num_passes)
         self.logit_temp = float(model.c.get("eval_logit_temp", 1.0))
+        self.test_time_adaptation = False
+        self._w_t_bf16 = None
+        self._mm_fp32_out = False
+        if self.device.type == "cuda":
+            self._w_t_bf16 = self.model.lm_head.weight.detach().to(torch.bfloat16).t().contiguous()
+            try:
+                probe_h = torch.zeros((1, self._w_t_bf16.shape[0]), dtype=torch.bfloat16, device=self.device)
+                probe_o = torch.empty((1, self._w_t_bf16.shape[1]), dtype=torch.float32, device=self.device)
+                torch.mm(probe_h, self._w_t_bf16, out=probe_o, out_dtype=torch.float32)
+                self._mm_fp32_out = True
+            except Exception:
+                self._mm_fp32_out = False
 
     def eval(self):
         self.model.eval()
@@ -1240,26 +1257,41 @@ class _M:
             return torch.empty((B, T, self.vocab_size), dtype=torch.float32, device=self.device)
         cu = torch.arange(0, (B + 1) * T, T, dtype=torch.int32, device=self.device)
         h = self.model.hidden(ids.reshape(-1), cu, T, num_passes=self.num_passes)
-        W = self.model.lm_head.weight.to(h.dtype)
+        W_t = (
+            self._w_t_bf16
+            if (self._w_t_bf16 is not None and h.dtype == torch.bfloat16)
+            else self.model.lm_head.weight.detach().to(h.dtype).t().contiguous()
+        )
         inv_temp = 1.0 / self.logit_temp
         apply_temp = abs(self.logit_temp - 1.0) > 1e-6
-        out = torch.empty((B * T, W.shape[0]), dtype=torch.float32, device=self.device)
+        out = torch.empty((B * T, W_t.shape[1]), dtype=torch.float32, device=self.device)
+        use_mm_f32 = bool(self._mm_fp32_out and h.is_cuda and h.dtype == torch.bfloat16 and W_t.dtype == torch.bfloat16)
         for i in range(0, B * T, 4096):
-            chunk = (h[i:i + 4096] @ W.t()).float()
-            if apply_temp:
-                chunk = chunk * inv_temp
-            out[i:i + 4096] = chunk
+            j = min(B * T, i + 4096)
+            if use_mm_f32:
+                torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
+                if apply_temp:
+                    out[i:j].mul_(inv_temp)
+            else:
+                chunk = (h[i:j] @ W_t).float()
+                if apply_temp:
+                    chunk = chunk * inv_temp
+                out[i:j] = chunk
         return out.view(B, T, -1)
 
 
 def load(out_dir: str, device="cuda", num_passes: int | None = None):
+    # Keep block wrappers strictly eager during scoring (`stateless_max_diff == 0.0`, zero 8-rank Inductor compile stall);
+    # the heavy sequence ops (`inkling_attn_fused` + `block_attn_res`) already dispatch to deterministic custom Triton kernels.
+    reset_eager_blocks()
     out = Path(out_dir)
     raw_cfg = json.loads((out / "config.json").read_text())
     model_cfg = raw_cfg["model"] if "model" in raw_cfg else raw_cfg
+    dev_obj = torch.device(device)
     m = Inkling2VESmear(model_cfg)
     sd = torch.load(out / "model.pt", map_location="cpu", weights_only=True)
     m.load_state_dict(sd, strict=True)
-    m.to(device).eval()
+    m.to(dev_obj).eval()
 
     custom_tok_path = out / "custom_tok.json"
     alt_tok_path = out / "custom_tokenizer.json"
@@ -1272,12 +1304,9 @@ def load(out_dir: str, device="cuda", num_passes: int | None = None):
         tok_path = resolve_tokenizer_path(str(out / "tokenizer.json"), raw_cfg.get("tokenizer_path", ""))
         tok = Tokenizer.from_file(tok_path)
 
-    dev_obj = torch.device(device)
     if dev_obj.type == "cuda":
         for mod in m.modules():
             if isinstance(mod, nn.Linear):
                 mod.weight.data = mod.weight.data.to(torch.bfloat16)
-        torch._dynamo.config.recompile_limit = max(64, int(torch._dynamo.config.recompile_limit))
-        compile_blocks(dynamic=True)
     ctx = int(model_cfg.get("context", model_cfg.get("seq_len", 32768)))
     return _M(m, tok, dev_obj, ctx, num_passes=num_passes)

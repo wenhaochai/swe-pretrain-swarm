@@ -145,8 +145,8 @@ def parse_args():
     ap.add_argument("--val_docs", type=int, default=24)
     ap.add_argument("--eval_max_tokens", type=int, default=0)
 
-    # Timing & execution (`target_train_wall=3405.0s` + ~105s 8-GPU dev score => ~3510s <= 3600s [A][60m])
-    ap.add_argument("--target_train_wall", type=float, default=3405.0)
+    # Timing & execution (`target_train_wall=3455.0s` + ~50s eager+Triton 8-GPU dev score => ~3505s <= 3600s [A][60m])
+    ap.add_argument("--target_train_wall", type=float, default=3455.0)
     ap.add_argument("--max_steps", type=int, default=int(os.environ.get("MAX_STEPS", "0")))
     ap.add_argument("--compile", type=int, default=1, choices=[0, 1])
     ap.add_argument("--ce_chunk", type=int, default=8192)
@@ -570,8 +570,9 @@ def _run_main():
             backend = "nccl" if device.type == "cuda" else "gloo"
             dist.init_process_group(backend=backend, rank=rank, world_size=world)
 
-        # 3. Resolve streaming metadata (or intrinsic path-repo fallback) and broadcast from rank 0
+        # 3. Resolve streaming metadata (keep background scanner alive across JIT warmup if still running!)
         meta_cur = None
+        meta_pending = False
         if rank == 0:
             if meta_scanner is not None:
                 raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=1.5, force_kill=False)
@@ -581,10 +582,20 @@ def _run_main():
                     repos_sub = [repos_full[int(x)] or repo_fb_list[k] for k, x in enumerate(_doc_indices)]
                     insts_sub = [insts_full[int(x)] for x in _doc_indices]
                     meta_cur = (res_sub, repos_sub, insts_sub)
-                    print(f"[meta] joined scanner in {meta_s:.2f}s (docs={len(offs)})", flush=True)
+                    meta_scanner.close()
+                    meta_scanner = None
+                    print(f"[meta] joined scanner early in {meta_s:.2f}s (docs={len(offs)})", flush=True)
+                elif meta_err == "running":
+                    meta_pending = True
+                    meta_cur = (
+                        np.full(len(offs), -1, dtype=np.int8),
+                        list(repo_fb_list),
+                        [""] * len(offs),
+                    )
+                    print(f"[meta] scanner still running at {meta_s:.2f}s; overlapping with model+JIT warmup", flush=True)
                 else:
-                    if meta_scanner is not None:
-                        meta_scanner.close()
+                    meta_scanner.close()
+                    meta_scanner = None
                     meta_cur = (
                         np.full(len(offs), -1, dtype=np.int8),
                         list(repo_fb_list),
@@ -595,9 +606,9 @@ def _run_main():
                 meta_cur = (np.full(len(offs), -1, dtype=np.int8), list(repo_fb_list or ([""] * len(offs))), [""] * len(offs))
 
         if use_ddp:
-            obj_list = [meta_cur]
+            obj_list = [meta_cur, meta_pending]
             dist.broadcast_object_list(obj_list, src=0)
-            meta_cur = obj_list[0]
+            meta_cur, meta_pending = obj_list[0], bool(obj_list[1])
 
         # 4. Unseen singleton-repo holdout + matched seen-train probe + GoldenEpochResampler
         T_final = int(args.seq_len)
@@ -743,29 +754,8 @@ def _run_main():
 
         visit_windows = _build_visit_windows(cfg)
         epoch_cache = {}
-
-        def _pack_fn(T_stage: int, ep: int):
-            return DP.pack_epoch_sharded_bins(
-                offs, T_stage, shard_of, eff_shards, resampler, sess_hashes,
-                one_win_per_sess=True, ctx_warmup=min(8192, T_stage // 4),
-                epoch=ep, layer_windows=visit_windows,
-            )
-
-        # Precompute judge-aligned unseen & seen eval windows per rank before starting clock
-        val_rank_docs = prepare_eval_docs_for_rank(
-            val_docs, offs, toks, ctok, T_final, rank, world, eval_max_tokens=args.eval_max_tokens
-        )
-        seen_rank_docs = prepare_eval_docs_for_rank(
-            seen_docs, offs, toks, ctok, T_final, rank, world, eval_max_tokens=args.eval_max_tokens
-        )
-
         cur_stage_idx = 0
         cur_T, cur_B, cur_end_frac = stages[0]
-        active_loader = DP.StageLoader(
-            toks, cats_mmap, cur_T, cur_B, rank, world, args.seed,
-            ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, _pack_fn,
-            start_ep=0, start_frac=0.0, autostart=True,
-        )
 
         # Warmup 1 synthetic forward+backward on CUDA so Triton/Inductor JIT happens before clock.start()
         if args.compile and device.type == "cuda":
@@ -822,6 +812,64 @@ def _run_main():
                     f"(checkpoint_loop={model.c['checkpoint_loop']})",
                     flush=True,
                 )
+
+        # Join background metadata scanner after JIT warmup (`~66s` gzip scan hidden behind `~96s` retok+JIT = 0.0s stall!)
+        if meta_pending:
+            meta_up = None
+            if rank == 0 and meta_scanner is not None:
+                wait_after_jit = 30.0 if (args.compile and device.type == "cuda") else 0.2
+                raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=wait_after_jit, force_kill=True)
+                meta_scanner.close()
+                meta_scanner = None
+                if raw_meta is not None and len(_doc_indices) == len(offs):
+                    res_full, repos_full, insts_full = raw_meta
+                    res_sub = res_full[_doc_indices]
+                    repos_sub = [repos_full[int(x)] or repo_fb_list[k] for k, x in enumerate(_doc_indices)]
+                    insts_sub = [insts_full[int(x)] for x in _doc_indices]
+                    meta_up = (res_sub, repos_sub, insts_sub)
+                    print(f"[meta] joined overlapped scanner after warmup in {meta_s:.2f}s (docs={len(offs)})", flush=True)
+                else:
+                    print(f"[meta] post-warmup scanner fallback (scanner={meta_err}, elapsed={meta_s:.2f}s)", flush=True)
+            if use_ddp:
+                obj_up = [meta_up]
+                dist.broadcast_object_list(obj_up, src=0)
+                meta_up = obj_up[0]
+            if meta_up is not None:
+                meta_cur = meta_up
+                val_docs, train_excl = DP.split_and_guard_holdout_docs(
+                    offs, meta_cur, prompt_hashes, args.val_docs, args.seed, T_final, prev_val=val_docs
+                )
+                p_inc, repo_ids, sel_stats = DP.compute_selection_plan(
+                    offs, meta_cur, prompt_hashes, train_excl, T_final,
+                    one_win_per_sess=True,
+                    tier_a_frac=args.tier_a_frac,
+                    repo_alpha=args.repo_alpha,
+                    res0_rel=args.res0_rel,
+                    dup_rel=args.dup_rel,
+                )
+                seen_docs = DP.pick_matched_seen_train_docs(offs, p_inc, train_excl, val_docs, args.seed)
+                resampler = DP.GoldenEpochResampler(p_inc, repo_ids, train_excl, args.seed)
+
+        def _pack_fn(T_stage: int, ep: int):
+            return DP.pack_epoch_sharded_bins(
+                offs, T_stage, shard_of, eff_shards, resampler, sess_hashes,
+                one_win_per_sess=True, ctx_warmup=min(8192, T_stage // 4),
+                epoch=ep, layer_windows=visit_windows,
+            )
+
+        # Precompute judge-aligned unseen & seen eval windows per rank before starting clock
+        val_rank_docs = prepare_eval_docs_for_rank(
+            val_docs, offs, toks, ctok, T_final, rank, world, eval_max_tokens=args.eval_max_tokens
+        )
+        seen_rank_docs = prepare_eval_docs_for_rank(
+            seen_docs, offs, toks, ctok, T_final, rank, world, eval_max_tokens=args.eval_max_tokens
+        )
+
+        active_loader = DP.StageLoader(
+            toks, cats_mmap, cur_T, cur_B, rank, world, args.seed,
+            ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, _pack_fn,
+            start_ep=0, start_frac=0.0, autostart=True,
+        )
 
         phi_lut_gpu = torch.full((V_model,), -1, dtype=torch.long, device=device)
         phi_lut_gpu[:len(tagger.phi_arr)] = torch.from_numpy(np.asarray(tagger.phi_arr, dtype=np.int64)).to(device)
