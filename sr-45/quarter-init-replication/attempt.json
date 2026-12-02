@@ -1,7 +1,8 @@
 {
   "group": "A",
   "registration": "5e1056d",
-  "status": "submitted_queued",
+  "status": "running",
+  "observed_running_utc": "2026-12-02T01:50:13Z",
   "job": 8,
   "dev_bpb_tool_args": null,
   "payload_commit": "735e0043",
