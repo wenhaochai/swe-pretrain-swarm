@@ -4,7 +4,7 @@
 + `#33e57c7` / `#b9bd550` `z_emb / D` + Independent `lm_head` (`z_head / sqrt(D)`) + Uncapped `z_loss=2e-4` Readout
 + `CopyTikTok` (`IsoHomoCopyTikTok` + Runtime `SystemBodyMacro`) + `DualSurface` Lexical Tie.
 
-100% Rule-1 & §1.2 Zero-Hardcoding compliant: zero copy/pointer/cache/TTA modules (`test_time_adaptation = false`).
+100% Rule-1 & §1.2 Zero-Hardcoding compliant: pure-static causal LM (`test_time_adaptation = false`).
 """
 import base64
 import json
