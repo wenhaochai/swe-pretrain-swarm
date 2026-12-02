@@ -1,0 +1,54 @@
+{
+  "seed": 4601,
+  "steps": 96,
+  "context": 128,
+  "batch_size": 4,
+  "train_targets": 49152,
+  "train_arg_targets": 5736,
+  "train_target_bytes": 66167,
+  "rows_read": 2628,
+  "excluded_prefix": 2048,
+  "fit_rows": 90,
+  "fit_repos": 70,
+  "fit_tokens": 12517766,
+  "fit_arg_tokens": 1370262,
+  "fit_arg_bytes": 1713279,
+  "test_repos": 12,
+  "test_denominator": {
+    "tokens": 1396310,
+    "arg_tokens": 174764,
+    "arg_bytes": 219699,
+    "arg_spans": 452,
+    "windows_with_args": 3204
+  },
+  "vocab_size": 513,
+  "params": 141441,
+  "coefficient": 0.5,
+  "smoothing": 1,
+  "arms": {
+    "CE": {
+      "baseline_bits": 888560.2215159759,
+      "shift_bits": 864226.0299360248,
+      "baseline_bpb": 4.0444436320419115,
+      "shift_bpb": 3.933682128439478,
+      "delta_bpb": -0.11076150360243364
+    },
+    "arg4": {
+      "baseline_bits": 863837.7538306137,
+      "shift_bits": 846237.6039644234,
+      "baseline_bpb": 3.9319148190506725,
+      "shift_bpb": 3.8518045324030763,
+      "delta_bpb": -0.08011028664759623
+    }
+  },
+  "delta_arg4_minus_CE": 0.030651216954837412,
+  "seconds": 245.80495022493415,
+  "torch": "2.10.0+cu128",
+  "numpy": "2.5.5",
+  "script_sha256": "643edace375af433b8c29c1393d9ee4ead0f8dd56725377a01298bd70b9837de",
+  "reference_sha256": "411b8dc7cdf70b867c35ec0255a2956fd700e4bb22c5a10ec67282077e446816",
+  "judge_sha256": {
+    "score.py": "818a91e8cc39be1da9935b0c72911442623cc14e46e7c56ead5b69ca885c0409",
+    "bpb.py": "59a3976ed22f5df8839bb932986cf31724342754b158f6a76f1bca0679fb6c10"
+  }
+}

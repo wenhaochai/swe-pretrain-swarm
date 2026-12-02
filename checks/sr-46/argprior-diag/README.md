@@ -1,0 +1,23 @@
+# Frozen argument prior: local train-only diagnostic
+
+A single unconditional bias reduced test argument bits per byte (BPB) in all four frozen tiny models, but **increased all-token BPB** on the very same six test repos. Lower is better. The four checkpoints are paired readouts on one small test set, not four independent replications. This is evidence of a tradeoff, not a production recommendation or an official dev result.
+
+| Seed | Training arm | Calibration arg BPB, base → biased | Test arg BPB, base → biased | Test arg Δ | Test all-token BPB, base → biased | Test all-token Δ |
+|---|---|---:|---:|---:|---:|---:|
+| 4601 | Main only (selector) | 4.02074 → 3.91246 | 4.08888 → 3.97960 | −0.10928 | 3.65883 → 3.80941 | +0.15057 |
+| 4601 | Mixed | 4.00456 → 3.90326 | 4.07906 → 3.97601 | −0.10305 | 3.68064 → 3.83914 | +0.15850 |
+| 4602 | Main only | 3.99532 → 3.89568 | 4.09605 → 3.99350 | −0.10255 | 3.70370 → 3.86270 | +0.15900 |
+| 4602 | Mixed | 4.00567 → 3.90109 | 4.10913 → 4.00099 | −0.10814 | 3.71392 → 3.86577 | +0.15184 |
+
+**Denominators.** Calibration: 120,808 argument bytes, 94,463 argument tokens, 187 spans. Test: 45,145 argument bytes, 36,114 argument tokens, 126 spans; the all-token secondary readout covers 443,850 UTF-8 bytes and 326,867 tokens including the arguments. Each BPB is total negative log probability in bits divided by actual span/text bytes, not a mean of window or repo scores. The splits are balanced by repository count, not by byte count. Every comparison uses identical targets and denominators across checkpoints and strengths.
+
+**Protocol.** Reconstruct the original 90 main fit rows (70 repos) and 12 original held-out main rows (12 distinct repos) from the first 112 main training sessions. Use the original fit-only byte/piece vocabulary and causal 2-block model definition from the hash-checked local `compare.py`. No extra-source rows enter the diagnostic. The model weights are the previously trained main-only/mixed checkpoints, loaded strictly on CPU; there is no training or gradient update here.
+
+* Count token IDs on fit only: 12,517,766 all tokens, including 1,370,262 argument tokens covering 1,713,279 argument bytes. Use judge spans, with the token's final byte determining argument membership. For each of the 513 output classes, add one pseudocount in each distribution, then freeze `bias[i] = ln((arg[i]+1)/(sum(arg)+513)) − ln((all[i]+1)/(sum(all)+513))`. The all-token reference includes arguments; neither calibration nor test contributes counts.
+* Sort the original held-out repos ascending by SHA-256 of UTF-8 `argprior46:` plus repo key, then alternate: even zero-based ranks calibrate, odd ranks test. These are subsets of **held-out training data**, not official dev. Repo and text identities are disjoint from main fit; the result file records split indices, not repo names.
+* Predeclared strengths `0, 0.125, 0.25, 0.5, 1` gave selector calibration argument BPB `4.02074, 3.97068, 3.94238, 3.91246, 3.91687`. Minimize pooled calibration argument BPB for **4601 main-only** (ties favor smaller strength); lock **0.5** for every checkpoint. Only zero and the locked strength were tested. No test or all-token tuning.
+* Score actual model next-token logits as `logits + strength*bias`, followed by normalized cross-entropy. This is unconditional: no argument gate, oracle label, or online counts. Gathering scored rows before adding the same constant vector is only a computational shortcut. Each BOS-prefixed window uses causal attention and fresh state; overlapping context is not double-scored. Suffix-perturbation checks verify prefix invariance. The secondary all-token test explicitly covers non-argument positions too.
+
+**Checks and reproduction.** Assert hashes for original script, reference report, judge helpers, checkpoints, ordered main fit/eval texts and rebuilt vocabulary. The union of split evaluation counts matches the original report exactly. Each reconstructed full-set zero-bias result must match its original within 0.01 total bits and 1e−7 BPB. Full-set baselines were 4.03927425 / 4.02482518 (4601 main/mixed), 4.02272348 / 4.03381780 (4602 main/mixed). `results.json` contains unrounded scores, bit totals, hashes and runtime.
+
+Run locally with `timeout -k 5s 450s python -I -B /workspace/argprior-diag46/diagnose.py`. The complete run took 207 s on one CPU core with one PyTorch thread. Uses the existing `/workspace/extra-fixedtoken46` files and local `/task/nanotb` helpers; only `/data/train/sessions.jsonl.gz` may be opened under `/data`. No official GPU call, dev access, push, or external code. No text, vocabulary, prior vector, or weights are exported.
