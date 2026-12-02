@@ -1,15 +1,17 @@
-"""[A][15m] Right-Sized Unlooped `12L x 1024D` `Qwen3-Plus / Inkling-1x` pure-static trainer (`sr-11/exp04`, `<= 900 s`).
+"""[A][15m] Pure-Static Unlooped `12L x 1024D` `Holo-Inkling-1x` trainer (`sr-11/exp05`, `<= 900 s`).
 
-Group A (`GROUP_A.md` §4.1) pure-static (`0` hand-built copy modules, `0` TTA) `15m` screen:
-  - Unlooped `12L x 1024D` `Inkling2Mini` trunk (`I=2816, H=16, KV=4, hd=64`, `loop_num_passes=1`, `checkpoint_loop=0`,
-    `147.9M` active non-emb params, `257.0M` total with `5` Untied VE tables):
-      * `3:1` SWA-2048 : Full-32K schedule (`full_attn_every=4`; layers `3, 7, 11` Full-32K) on Hopper SM90 FA3
-      * Dual-Theta DocRoPE (`10K` sliding / `500K` full + `log_scale`)
-      * `<eos>`-isolated Pre-Attn 4-tap K/V ShortConv (`static_sconv` sliding + `sr-71` custom-op `dynamic_sconv` full;
-        `use_post_sconv=0` per `nanotb/240`)
-      * `5` Untied Gated `PerHead-Surface` Token Value Embeddings (`ve_mode="cycle5"`, `2 * sigmoid` gate)
+Group A (`GROUP_A.md` §4) pure-static (`0` hand-built copy modules, `0` TTA) `15m` architectural experiment:
+  - Unlooped `12L x 1024D` `Inkling2Mini` (`Holo-Inkling-1x`) trunk (`I=2304, H=16, KV=16, ve_heads=4, hd=64`,
+    `loop_num_passes=1`, `checkpoint_loop=0`, `147.95M` active non-emb params, `257.00M` total with `5` Untied VE tables):
+      * `3:1` SWA-2048 : Full-32K schedule (`full_attn_every=4`; layers `3, 7, 11` Full-32K) on Hopper SM90 FA3 (`MVA`)
+      * `Partial DocRoPE-32` (`0..31`, Dual-Theta `10K` sliding / `500K` full + `SSMax` + `log_scale`) +
+        SM90 Triton Parallel-Scan `Holo-PPM*-32` (`32..63`, `inkling_holo.holo_scan`) + `Untied-VE AtomBridge` +
+        `1-Hop KeyShift` + `LexSym` Q/K init across all `12` layers (`0..11`)
+      * Unnormed Convex `LexMix-V` (`2*(1 - sig)*v_raw + 2*sig*ve`) + Gated Diagonal Self-Value Bypass
+        (`2 * sigmoid(o_gate_proj(q_in)) * (attn_out + diag_beta * v)`)
+      * `5` Untied Quarter-Grouped `PerHead-Surface` Token Value Embeddings (`ve_heads=4`, `ve_mode="cycle5"`)
       * Fused 396-CTA Hopper SM90 Asymmetric Sigmoid Logit Softcap (`23 * sigmoid((logits + 5) / 7.5)`)
-      * Zero-spill SM90 fused Triton `_BlockAttnRes` (`4` layers/block) + `scaled_l2_clip`/`l2_clip` + Softcapped SwiGLU
+      * Zero-spill SM90 fused Triton `_BlockAttnRes` (`4` layers/block) + Softcapped SwiGLU (`I=2304`)
   - Pre-CUDA 64-worker `IsoHomoCopyTikTok` 32K BPE + `SysBodyMacro` (`system_bodies`) + `pyarrow` `AsyncMetadataScanner`
   - Bilateral `DualSurface` (`embed` + `PerHead-VE` + `lm_head`, folded bit-exactly pre-save) + `RowEq-AdamH(4.5)`
   - 396-CTA Hopper SM90 pure-BF16 SMEM `CtxHomoConj-CE` (`cat in {0,2,3,8}`) + Unbiased `<tool_call>` MTP (`k=2, 3`)
@@ -66,13 +68,19 @@ def parse():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
     ap.add_argument("--lr_mult", type=float, default=1.0)
-    # Trunk geometry (`[A][15m]` default: 12L x 1024D, I=2816, H=16, KV=4, hd=64, unlooped 1x, 3:1 SWA-2048:Full-32K)
+    # Trunk geometry (`[A][15m]` default: 12L x 1024D, I=2304, H=16, KV=16, ve_heads=4, hd=64, Holo-Inkling-1x)
     ap.add_argument("--hidden", type=int, default=M.CONFIG["hidden"])
     ap.add_argument("--inter", type=int, default=M.CONFIG["inter"])
     ap.add_argument("--layers", type=int, default=M.CONFIG["layers"])
     ap.add_argument("--heads", type=int, default=M.CONFIG["heads"])
     ap.add_argument("--kv_heads", type=int, default=M.CONFIG["kv_heads"])
+    ap.add_argument("--ve_heads", type=int, default=M.CONFIG["ve_heads"])
     ap.add_argument("--head_dim", type=int, default=M.CONFIG["head_dim"])
+    ap.add_argument("--rope_dim", type=int, default=M.CONFIG["rope_dim"])
+    ap.add_argument("--use_holo", type=int, default=int(M.CONFIG["use_holo"]))
+    ap.add_argument("--ve_init_std", type=float, default=float(M.CONFIG["ve_init_std"]))
+    ap.add_argument("--ve_gate_bias_init", type=float, default=float(M.CONFIG["ve_gate_bias_init"]))
+    ap.add_argument("--diag_beta_init", type=float, default=float(M.CONFIG["diag_beta_init"]))
     ap.add_argument("--rope_theta", type=float, default=M.CONFIG["rope_theta"])
     ap.add_argument("--rope_theta_local", type=float, default=M.CONFIG["rope_theta_local"])
     ap.add_argument("--sliding_window_size", type=int, default=M.CONFIG["sliding_window_size"])
@@ -847,7 +855,13 @@ def _run_main():
             layers=int(args.layers),
             heads=int(args.heads),
             kv_heads=int(args.kv_heads),
+            ve_heads=int(args.ve_heads),
             head_dim=int(args.head_dim),
+            rope_dim=int(args.rope_dim),
+            use_holo=bool(int(args.use_holo)),
+            ve_init_std=float(args.ve_init_std),
+            ve_gate_bias_init=float(args.ve_gate_bias_init),
+            diag_beta_init=float(args.diag_beta_init),
             rope_theta=float(args.rope_theta),
             rope_theta_local=float(args.rope_theta_local),
             sliding_window_size=int(args.sliding_window_size),
@@ -886,14 +900,15 @@ def _run_main():
             if use_pass_ve and use_ve_surf and model.ve_embeds is not None:
                 for ve_tab in model.ve_embeds:
                     lexical.zero_non_owner_per_head_(
-                        ve_tab.weight, model.surface_rows, mcfg["kv_heads"], mcfg["head_dim"]
+                        ve_tab.weight, model.surface_rows, mcfg["ve_heads"], mcfg["head_dim"]
                     )
             if rank == 0:
                 cards = [int(torch.unique(srows[:, i]).numel()) for i in range(3)]
                 print(
                     f"[lexical] surface_rows active cardinalities={cards} "
                     f"(in={use_surf}, head={use_head_surf}, row_eq={args.head_row_eq}, "
-                    f"ve={use_pass_ve and use_ve_surf}, ve_mode={args.ve_mode}, sys_bodies={len(ctok.system_bodies)})",
+                    f"ve={use_pass_ve and use_ve_surf}, ve_heads={mcfg['ve_heads']}, "
+                    f"ve_mode={args.ve_mode}, holo={mcfg['use_holo']}, sys_bodies={len(ctok.system_bodies)})",
                     flush=True,
                 )
 

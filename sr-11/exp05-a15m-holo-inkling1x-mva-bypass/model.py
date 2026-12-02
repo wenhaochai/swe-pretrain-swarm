@@ -1,16 +1,20 @@
-"""Right-Sized Pure-Static Unlooped `12L x 1024D` `Qwen3-Plus / Inkling-1x` (`sr-11/exp04`, `[A][15m]`, `<= 900 s`).
+"""Pure-Static Unlooped `12L x 1024D` `Holo-Inkling-1x` (`sr-11/exp05`, `[A][15m]`, `<= 900 s`).
 
-Pure-static (`0` hand-built copy modules, `0` TTA) `12L x 1024D` (`I=2816, H=16, KV=4, hd=64`, `147.9M` active non-emb,
-`257.0M` total with `5` Untied VE) unlooped trunk (`GROUP_A.md` §4.1):
+Pure-static (`0` hand-built copy modules, `0` TTA) `12L x 1024D` (`I=2304, H=16, KV=16, ve_heads=4, hd=64`,
+`147.95M` active non-emb, `257.00M` total with `5` quarter-grouped Untied VE) unlooped trunk (`GROUP_A.md` §4):
   - `3:1` SWA-2048 : Full-32K schedule (`(layer_idx + 1) % 4 != 0` -> sliding 2048; layers 3, 7, 11 -> full 32K)
-    running Hopper SM90 FlashAttention-3 + Dual-Theta DocRoPE (`10K` sliding / `500K` full + `log_scale`)
-  - `<eos>`-isolated Pre-Attn 4-tap K/V ShortConv (`static_sconv` on 9 sliding layers + `sr-71` custom-op
-    `dynamic_sconv` on 3 full-32K layers; post-sublayer `sconv` disabled per `nanotb/240`)
-  - `5` Untied Gated Token Value Embeddings (`ve_embeds`, `2 * sigmoid` gate) cycled across layers `1..11`
+    running Hopper SM90 FlashAttention-3 (`H=16, KV=16` Full Multi-Value Attention)
+  - `Partial DocRoPE-32` (`0..31`, Dual-Theta `10K` sliding / `500K` full + `SSMax` + `log_scale`) paired with
+    zero-spill SM90 Triton Parallel-Scan `Holo-PPM*-32` (`32..63`, `inkling_holo.holo_scan`, multi-horizon complex
+    unitary-rotated exponential suffix states `gamma in {0.35, 0.65, 0.82}`) + `Untied-VE AtomBridge` + `1-Hop KeyShift`
+    + `LexSym` Q/K initialization across all `12` layers
+  - Unnormed Convex `LexMix-V` (`2*(1 - sig)*v_raw + 2*sig*ve`) + Gated Diagonal Self-Value Bypass
+    (`2 * sigmoid(o_gate_proj(q_in)) * (attn_out + diag_beta * v)`) preserving current-token lexical magnitude
+    under `1-Hop KeyShift` (`-0.0602` BPB 2-seed repo-disjoint `/data/train` gain vs `exp04` `Inkling-1x`)
+  - `5` Untied Quarter-Grouped Token Value Embeddings (`ve_embeds`, `ve_heads=4`, `cycle5`) across layers `0..11`
     with `PerHead-VE` `DualSurface` (`lexical.embed_per_head`), folded bit-exactly pre-save (`0.000 s` eval cost)
   - Fused 396-CTA Hopper SM90 Asymmetric Sigmoid Logit Softcap (`23 * sigmoid((logits + 5) / 7.5)`)
-  - Zero-spill SM90 fused Triton `_BlockAttnRes` (`inkling_attnres.py` with `SAVE_STATS` no-grad specialization),
-    `scaled_l2_clip` / `l2_clip` (`16.0`), FP32 V-RMSNorm, sigmoid `o_gate_proj`, and Softcapped SwiGLU
+  - Zero-spill SM90 fused Triton `_BlockAttnRes` (`inkling_attnres.py`) and Softcapped SwiGLU (`I=2304`)
   - `CopyTikTok` custom `V=32,768` BPE + `SysBodyMacro` (`system_bodies`) + bilateral `DualSurface` (`lexical.py`).
 
 Spec 8.2 interface: `load(out_dir, device)` -> `M` with `tokenize` / `detokenize` / `token_offsets` /
@@ -30,6 +34,7 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
 
 import inkling_attnres
+import inkling_holo
 import inkling_sconv
 import lexical
 
@@ -55,11 +60,17 @@ CONFIG = dict(
     bos_id=32757,
     eos_id=32758,
     hidden=1024,
-    inter=2816,
+    inter=2304,
     layers=12,
     heads=16,
-    kv_heads=4,
+    kv_heads=16,
+    ve_heads=4,
     head_dim=64,
+    rope_dim=32,
+    use_holo=True,
+    ve_init_std=0.02,
+    ve_gate_bias_init=0.0,
+    diag_beta_init=0.35,
     sliding_window_size=2048,
     full_attn_every=4,
     log_scaling_n_floor=8192,
@@ -450,10 +461,12 @@ def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha:
         doc_end = cu_seqlens[seg + 1]
         doc_pos = idx - doc_start
     log_scale = 1.0 + alpha * torch.log(((doc_pos + 1).float() / float(n_floor)).clamp(min=1.0))
+    doc_keep = doc_pos > 0
+    log_pos = torch.log1p(doc_pos.float())
     same1 = (doc_pos[1:] >= 1).float().unsqueeze(-1) if n_tokens > 1 else idx.new_zeros((0, 1), dtype=torch.float32)
     same2 = (doc_pos[2:] >= 2).float().unsqueeze(-1) if n_tokens > 2 else idx.new_zeros((0, 1), dtype=torch.float32)
     same3 = (doc_pos[3:] >= 3).float().unsqueeze(-1) if n_tokens > 3 else idx.new_zeros((0, 1), dtype=torch.float32)
-    return doc_start, doc_end, doc_pos, log_scale, same1, same2, same3
+    return doc_start, doc_end, doc_pos, log_scale, same1, same2, same3, doc_keep, log_pos
 
 
 # --------------------------------------------------------------------------------------------- causal short convs
@@ -840,10 +853,135 @@ def _full_attn_pre(
     return q, k, v
 
 
+def _holo_sliding_pre(
+    q_in: torch.Tensor,
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    wq: torch.Tensor,
+    q_scale: torch.Tensor,
+    wk: torch.Tensor,
+    k_scale: torch.Tensor,
+    wv: torch.Tensor,
+    ve: torch.Tensor | None,
+    ve_gw: torch.Tensor | None,
+    ve_gb: torch.Tensor | None,
+    atom_q: torch.Tensor,
+    atom_k: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+    H: int,
+    KV: int,
+    VE_KV: int,
+    hd: int,
+    eps: float,
+):
+    N = q_in.shape[0]
+    dt = q_in.dtype
+    q_sz = H // 4
+    q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
+    k_raw = F.linear(k_in, wk.to(dt)).view(N, KV, hd)
+    v_raw = F.linear(v_in, wv.to(dt)).view(N, KV, hd)
+
+    qf = unweighted_rms_norm_f32(q_raw, eps) * q_scale.view(1, H, hd).float()
+    kf = unweighted_rms_norm_f32(k_raw, eps) * k_scale.view(1, KV, hd).float()
+    q_lo = apply_rope(qf[:, :, :32], cos, sin).float()
+    k_lo = apply_rope(kf[:, :, :32], cos, sin).float()
+    q_hi = qf[:, :, 32:]
+    k_hi = kf[:, :, 32:]
+
+    if ve is not None:
+        if VE_KV == H:
+            ve_h = ve.view(N, H, hd).float()
+        else:
+            ve_h = ve.view(N, VE_KV, 1, hd).expand(N, VE_KV, H // VE_KV, hd).reshape(N, H, hd).float()
+        ve_atom = ve_h[:, q_sz:, :32] + ve_h[:, q_sz:, 32:]
+        q_hi = torch.cat(
+            [q_hi[:, :q_sz, :], q_hi[:, q_sz:, :] + atom_q[q_sz:].view(1, H - q_sz, 1).float() * ve_atom],
+            dim=1,
+        )
+        k_hi = torch.cat(
+            [k_hi[:, :q_sz, :], k_hi[:, q_sz:, :] + atom_k[q_sz:].view(1, KV - q_sz, 1).float() * ve_atom],
+            dim=1,
+        )
+        sig = torch.sigmoid(F.linear(v_in[:, :32], ve_gw.to(dt), ve_gb.to(dt)).float()).unsqueeze(-1)
+        v = (2.0 * (1.0 - sig) * v_raw.float() + 2.0 * sig * ve_h).to(dt)
+    else:
+        v = v_raw
+
+    q_pre = torch.cat([q_lo, q_hi], dim=-1).to(dt)
+    k_pre = torch.cat([k_lo, k_hi], dim=-1).to(dt)
+    return q_pre, k_pre, v
+
+
+def _holo_full_pre(
+    q_in: torch.Tensor,
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    wq: torch.Tensor,
+    q_scale: torch.Tensor,
+    wk: torch.Tensor,
+    k_scale: torch.Tensor,
+    wv: torch.Tensor,
+    ve: torch.Tensor | None,
+    ve_gw: torch.Tensor | None,
+    ve_gb: torch.Tensor | None,
+    atom_q: torch.Tensor,
+    atom_k: torch.Tensor,
+    ss_gain: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+    log_scale: torch.Tensor,
+    log_pos: torch.Tensor,
+    H: int,
+    KV: int,
+    VE_KV: int,
+    hd: int,
+    eps: float,
+):
+    N = q_in.shape[0]
+    dt = q_in.dtype
+    q_sz = H // 4
+    q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
+    k_raw = F.linear(k_in, wk.to(dt)).view(N, KV, hd)
+    v_raw = F.linear(v_in, wv.to(dt)).view(N, KV, hd)
+
+    qf = unweighted_rms_norm_f32(q_raw, eps) * q_scale.view(1, H, hd).float()
+    kf = unweighted_rms_norm_f32(k_raw, eps) * k_scale.view(1, KV, hd).float()
+    q_scale_m = (1.0 + log_pos[:, None, None] * ss_gain.view(1, H, 1).float()) * log_scale[:, None, None]
+    q_lo = apply_rope(qf[:, :, :32], cos, sin).float() * q_scale_m
+    k_lo = apply_rope(kf[:, :, :32], cos, sin).float()
+    q_hi = qf[:, :, 32:]
+    k_hi = kf[:, :, 32:]
+
+    if ve is not None:
+        if VE_KV == H:
+            ve_h = ve.view(N, H, hd).float()
+        else:
+            ve_h = ve.view(N, VE_KV, 1, hd).expand(N, VE_KV, H // VE_KV, hd).reshape(N, H, hd).float()
+        ve_atom = ve_h[:, q_sz:, :32] + ve_h[:, q_sz:, 32:]
+        q_hi_scan = q_hi[:, q_sz:, :] + atom_q[q_sz:].view(1, H - q_sz, 1).float() * ve_atom
+        k_hi_scan = k_hi[:, q_sz:, :] + atom_k[q_sz:].view(1, KV - q_sz, 1).float() * ve_atom
+        sig = torch.sigmoid(F.linear(v_in[:, :32], ve_gw.to(dt), ve_gb.to(dt)).float()).unsqueeze(-1)
+        v = (2.0 * (1.0 - sig) * v_raw.float() + 2.0 * sig * ve_h).to(dt)
+    else:
+        q_hi_scan = q_hi[:, q_sz:, :]
+        k_hi_scan = k_hi[:, q_sz:, :]
+        v = v_raw
+
+    q_hi = torch.cat([q_hi[:, :q_sz, :] * q_scale_m[:, :q_sz, :], q_hi_scan], dim=1)
+    k_hi = torch.cat([k_hi[:, :q_sz, :], k_hi_scan], dim=1)
+
+    q_pre = torch.cat([q_lo, q_hi], dim=-1).to(dt)
+    k_pre = torch.cat([k_lo, k_hi], dim=-1).to(dt)
+    return q_pre, k_pre, v
+
+
 def _attn_out_and_sconv(
     attn_out: torch.Tensor,
+    v: torch.Tensor | None,
     q_in: torch.Tensor,
     wo_gate: torch.Tensor,
+    diag_beta: torch.Tensor | None,
     wo: torch.Tensor,
     pa_sconv_w: torch.Tensor | None,
     same1: torch.Tensor,
@@ -852,8 +990,13 @@ def _attn_out_and_sconv(
 ):
     N = q_in.shape[0]
     dt = q_in.dtype
-    gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
-    gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
+    if diag_beta is not None and v is not None:
+        gate = 2.0 * torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
+        av = attn_out.float() + diag_beta.view(1, -1, 1).float() * v.float()
+        gated = (av.reshape(N, -1) * gate).to(dt)
+    else:
+        gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
+        gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
     proj = F.linear(gated, wo.to(dt))
     if pa_sconv_w is None:
         return proj.float()
@@ -887,15 +1030,19 @@ def _mlp_and_sconv(
 
 _SLIDE_PRE = _sliding_attn_pre
 _FULL_PRE = _full_attn_pre
+_HOLO_SLIDE_PRE = _holo_sliding_pre
+_HOLO_FULL_PRE = _holo_full_pre
 _ATTN_POST = _attn_out_and_sconv
 _MLP_POST = _mlp_and_sconv
 
 
 def compile_blocks(**kw):
-    """Compile the fixed-shape dense projection/norm/short-conv/gate stages; FA3 varlen runs directly."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    """Compile the fixed-shape dense projection/norm/gate stages; FA3 varlen and Holo scan run directly."""
+    global _SLIDE_PRE, _FULL_PRE, _HOLO_SLIDE_PRE, _HOLO_FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
+    _HOLO_SLIDE_PRE = torch.compile(_holo_sliding_pre, **kw)
+    _HOLO_FULL_PRE = torch.compile(_holo_full_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
@@ -903,9 +1050,11 @@ def compile_blocks(**kw):
 
 def uncompile_blocks():
     """Restore eager block callables so variable-length or post-loop eval never triggers Inductor recompiles."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    global _SLIDE_PRE, _FULL_PRE, _HOLO_SLIDE_PRE, _HOLO_FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
     _SLIDE_PRE = _sliding_attn_pre
     _FULL_PRE = _full_attn_pre
+    _HOLO_SLIDE_PRE = _holo_sliding_pre
+    _HOLO_FULL_PRE = _holo_full_pre
     _ATTN_POST = _attn_out_and_sconv
     _MLP_POST = _mlp_and_sconv
     _MSG_GATE = _msg_gate_fn
@@ -913,14 +1062,14 @@ def uncompile_blocks():
 
 class _EagerBlocksCtx:
     def __enter__(self):
-        global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
-        self._saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE)
+        global _SLIDE_PRE, _FULL_PRE, _HOLO_SLIDE_PRE, _HOLO_FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+        self._saved = (_SLIDE_PRE, _FULL_PRE, _HOLO_SLIDE_PRE, _HOLO_FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE)
         uncompile_blocks()
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
-        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE = self._saved
+        global _SLIDE_PRE, _FULL_PRE, _HOLO_SLIDE_PRE, _HOLO_FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+        _SLIDE_PRE, _FULL_PRE, _HOLO_SLIDE_PRE, _HOLO_FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE = self._saved
         return False
 
 
@@ -932,19 +1081,24 @@ class Block(nn.Module):
     def __init__(self, c: dict, layer_idx: int):
         super().__init__()
         D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
+        VE_KV = int(c.get("ve_heads", KV))
         sconv = c["sconv_kernel_size"]
         full_every = max(1, int(c.get("full_attn_every", 6)))
         self.layer_idx = layer_idx
         self.is_sliding = ((layer_idx + 1) % full_every != 0)
         self.is_loop_layer = (int(c["loop_num_passes"]) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        self.use_holo = bool(c.get("use_holo", False))
         self.use_post_sconv = bool(c.get("use_post_sconv", False))
-        self.H, self.KV, self.hd = H, KV, hd
+        self.H, self.KV, self.VE_KV, self.hd = H, KV, VE_KV, hd
         self.window = c["sliding_window_size"]
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
         self.up_cap = c["mlp_up_softcap"]
         self.eps = c["eps"]
+
+        if self.use_holo:
+            assert KV == H and hd == 64 and H % 4 == 0 and H % VE_KV == 0
 
         # Block Attention Residual queries (1-D or 3-D so Adam updates them from 0.0, never MuonH)
         if layer_idx > 0:
@@ -968,14 +1122,36 @@ class Block(nn.Module):
         self.q_scale = nn.Parameter(torch.ones(H * hd))
         self.k_proj = nn.Linear(D, KV * hd, bias=False)
         self.v_proj = nn.Linear(D, KV * hd, bias=False)
-        if self.is_sliding:
-            self.k_sconv = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
-            self.v_sconv = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
+        if self.use_holo:
+            self.k_scale = nn.Parameter(torch.ones(KV * hd))
+            self.diag_beta = nn.Parameter(torch.full((H,), float(c.get("diag_beta_init", 0.35))))
+            q_sz = H // 4
+            t_log, t_at = torch.zeros(H), torch.zeros(H)
+            for qi, g in enumerate((0.35, 0.65, 0.82)):
+                sl = slice((qi + 1) * q_sz, (qi + 2) * q_sz)
+                t_log[sl] = math.log((g / 0.90) / (1.0 - g / 0.90))
+                t_at[sl] = 0.25
+            self.holo_logit = nn.Parameter(t_log)
+            self.holo_scale_q = nn.Parameter(torch.ones(H))
+            self.holo_scale_k = nn.Parameter(torch.ones(H))
+            self.atom_q = nn.Parameter(t_at.clone())
+            self.atom_k = nn.Parameter(t_at.clone())
+            if self.is_sliding:
+                self.register_parameter("ss_gain", None)
+            else:
+                self.ss_gain = nn.Parameter(torch.zeros(H))
         else:
-            self.k_sconv_static = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
-            self.k_sconv_proj = nn.Linear(D, KV * sconv, bias=False)
-            self.v_sconv_static = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
-            self.v_sconv_proj = nn.Linear(D, KV * sconv, bias=False)
+            self.register_parameter("k_scale", None)
+            self.register_parameter("diag_beta", None)
+            self.register_parameter("ss_gain", None)
+            if self.is_sliding:
+                self.k_sconv = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
+                self.v_sconv = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
+            else:
+                self.k_sconv_static = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
+                self.k_sconv_proj = nn.Linear(D, KV * sconv, bias=False)
+                self.v_sconv_static = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
+                self.v_sconv_proj = nn.Linear(D, KV * sconv, bias=False)
         self.o_gate_proj = nn.Linear(D, H * hd, bias=False)
         self.o_proj = nn.Linear(H * hd, D, bias=False)
 
@@ -1007,7 +1183,7 @@ class Block(nn.Module):
         ve_gb: torch.Tensor | None = None,
     ):
         (
-            doc_start, doc_end, log_scale, same1, same2, same3,
+            doc_start, doc_end, log_scale, same1, same2, same3, doc_keep, log_pos,
             cu_seqlens, max_seqlen, cos_loc, sin_loc, cos_glob, sin_glob,
         ) = meta
         dtype = hidden_states.dtype
@@ -1024,16 +1200,32 @@ class Block(nn.Module):
                 q_in = rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
                 k_in = rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
                 v_in = rms_norm_f32(self.v_msg_gate(h_in, vm), self.input_layernorm, self.eps).to(dtype)
-            q, k, v = _SLIDE_PRE(
-                q_in, k_in, v_in,
-                self.q_proj.weight, self.q_scale,
-                self.k_proj.weight, self.k_sconv,
-                self.v_proj.weight, self.v_sconv,
-                ve, ve_gw, ve_gb,
-                cos_loc, sin_loc,
-                same1, same2, same3,
-                self.H, self.KV, self.hd, self.qk_clip, self.eps,
-            )
+            if self.use_holo:
+                q_pre, k_pre, v = _HOLO_SLIDE_PRE(
+                    q_in, k_in, v_in,
+                    self.q_proj.weight, self.q_scale,
+                    self.k_proj.weight, self.k_scale,
+                    self.v_proj.weight,
+                    ve, ve_gw, ve_gb,
+                    self.atom_q, self.atom_k,
+                    cos_loc, sin_loc,
+                    self.H, self.KV, self.VE_KV, self.hd, self.eps,
+                )
+                q, k = inkling_holo.holo_scan(
+                    q_pre, k_pre, doc_keep, log_pos,
+                    self.holo_logit, self.holo_scale_q, self.holo_scale_k, None,
+                )
+            else:
+                q, k, v = _SLIDE_PRE(
+                    q_in, k_in, v_in,
+                    self.q_proj.weight, self.q_scale,
+                    self.k_proj.weight, self.k_sconv,
+                    self.v_proj.weight, self.v_sconv,
+                    ve, ve_gw, ve_gb,
+                    cos_loc, sin_loc,
+                    same1, same2, same3,
+                    self.H, self.KV, self.hd, self.qk_clip, self.eps,
+                )
         else:
             if self.attn_res_query is None:
                 qh = kh = vh = hidden_states
@@ -1047,23 +1239,42 @@ class Block(nn.Module):
             q_in = rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
             k_in = rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
             v_in = rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
-            q, k, v = _FULL_PRE(
-                q_in, k_in, v_in,
-                self.q_proj.weight, self.q_scale,
-                self.k_proj.weight, self.k_sconv_static, self.k_sconv_proj.weight,
-                self.v_proj.weight, self.v_sconv_static, self.v_sconv_proj.weight,
-                ve, ve_gw, ve_gb,
-                cos_glob, sin_glob, log_scale, same1, same2, same3,
-                self.H, self.KV, self.hd, self.qk_clip, self.eps,
-            )
+            if self.use_holo:
+                q_pre, k_pre, v = _HOLO_FULL_PRE(
+                    q_in, k_in, v_in,
+                    self.q_proj.weight, self.q_scale,
+                    self.k_proj.weight, self.k_scale,
+                    self.v_proj.weight,
+                    ve, ve_gw, ve_gb,
+                    self.atom_q, self.atom_k, self.ss_gain,
+                    cos_glob, sin_glob, log_scale, log_pos,
+                    self.H, self.KV, self.VE_KV, self.hd, self.eps,
+                )
+                q, k = inkling_holo.holo_scan(
+                    q_pre, k_pre, doc_keep, log_pos,
+                    self.holo_logit, self.holo_scale_q, self.holo_scale_k, self.ss_gain,
+                )
+            else:
+                q, k, v = _FULL_PRE(
+                    q_in, k_in, v_in,
+                    self.q_proj.weight, self.q_scale,
+                    self.k_proj.weight, self.k_sconv_static, self.k_sconv_proj.weight,
+                    self.v_proj.weight, self.v_sconv_static, self.v_sconv_proj.weight,
+                    ve, ve_gw, ve_gb,
+                    cos_glob, sin_glob, log_scale, same1, same2, same3,
+                    self.H, self.KV, self.hd, self.qk_clip, self.eps,
+                )
 
         attn_out = _fa3_varlen_attn(
             q, k, v, cu_seqlens, max_seqlen,
             window=self.window if self.is_sliding else -1,
         )
 
-        a_f32 = _ATTN_POST(attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
-                           self.post_attn_sconv, same1, same2, same3)
+        a_f32 = _ATTN_POST(
+            attn_out, (v if self.use_holo else None), q_in,
+            self.o_gate_proj.weight, self.diag_beta, self.o_proj.weight,
+            self.post_attn_sconv, same1, same2, same3,
+        )
         if self.is_block_boundary:
             normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
             mlp_blocks = [*normed_blocks, normed_br]
@@ -1105,6 +1316,7 @@ class Inkling2Mini(nn.Module):
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, self.c["vocab"], bias=False)
 
+        self.use_holo = bool(self.c.get("use_holo", False))
         self.use_surface = bool(self.c.get("use_surface", False))
         self.use_head_surface = bool(self.c.get("use_head_surface", False))
         self.use_pass_ve = bool(self.c.get("use_pass_ve", False))
@@ -1114,9 +1326,12 @@ class Inkling2Mini(nn.Module):
         self.logit_softcap = bool(self.c.get("logit_softcap", False))
 
         if self.use_pass_ve:
-            KV, hd = int(self.c["kv_heads"]), int(self.c["head_dim"])
+            H, KV, hd = int(self.c["heads"]), int(self.c["kv_heads"]), int(self.c["head_dim"])
+            VE_KV = int(self.c.get("ve_heads", KV))
+            self.c["ve_heads"] = VE_KV
+            n_gate_heads = H if self.use_holo else KV
             n_p_cfg = int(self.c["loop_num_passes"])
-            n_pre_ve = max(0, int(self.c["loop_start"]) - 1)
+            n_pre_ve = int(self.c["loop_start"]) if self.use_holo else max(0, int(self.c["loop_start"]) - 1)
             n_core_ve = n_p_cfg * num_loop
             n_coda_ve = int(self.c["layers"]) - int(self.c["loop_end"])
             n_ve_visits = n_pre_ve + n_core_ve + n_coda_ve
@@ -1132,9 +1347,9 @@ class Inkling2Mini(nn.Module):
                 raise ValueError(f"Unknown ve_mode={self.ve_mode!r}")
             # Stored on top-level module outside `self.layers` so `HybridMuonH` routes `ve_embeds` to AdamW(wd_emb)
             # and `ve_gate_w`/`ve_gate_b` to AdamW(wd=0.0), never MuonH `norm_preserving`.
-            self.ve_embeds = nn.ModuleList([nn.Embedding(self.c["vocab"], KV * hd) for _ in range(n_ve_banks)])
-            self.ve_gate_w = nn.Parameter(torch.zeros(n_ve_visits, KV, 32))
-            self.ve_gate_b = nn.Parameter(torch.zeros(n_ve_visits, KV))
+            self.ve_embeds = nn.ModuleList([nn.Embedding(self.c["vocab"], VE_KV * hd) for _ in range(n_ve_banks)])
+            self.ve_gate_w = nn.Parameter(torch.zeros(n_ve_visits, n_gate_heads, 32))
+            self.ve_gate_b = nn.Parameter(torch.zeros(n_ve_visits, n_gate_heads))
         else:
             self.ve_embeds = None
             self.register_parameter("ve_gate_w", None)
@@ -1147,10 +1362,11 @@ class Inkling2Mini(nn.Module):
     def _get_rope(self, max_len: int, device: torch.device, theta: float | None = None):
         cap = max(int(self.c["seq_len"]), int(max_len), 64)
         th = float(self.c["rope_theta"] if theta is None else theta)
-        key = (device, cap, int(self.c["head_dim"]), th)
+        r_dim = int(self.c.get("rope_dim", 32)) if self.use_holo else int(self.c["head_dim"])
+        key = (device, cap, r_dim, th)
         cached = self._rope_cache.get(key)
         if cached is None:
-            cached = rope_tables(cap, int(self.c["head_dim"]), th, device)
+            cached = rope_tables(cap, r_dim, th, device)
             self._rope_cache[key] = cached
         return cached
 
@@ -1164,6 +1380,7 @@ class Inkling2Mini(nn.Module):
 
         D = self.c["hidden"]
         sconv_std = self.c.get("sconv_init_std", 0.02)
+        dbeta_init = float(self.c.get("diag_beta_init", 0.35))
         z = tn(self.embed.weight.shape)
         self.embed.weight.copy_(z / D)
         self.lm_head.weight.copy_(z / math.sqrt(D))
@@ -1183,24 +1400,48 @@ class Inkling2Mini(nn.Module):
             blk.mlp_res_query.zero_()
             if blk.is_sliding:
                 blk.input_layernorm.fill_(1.0)
-                blk.k_sconv.copy_(tn(blk.k_sconv.shape) * sconv_std)
-                blk.v_sconv.copy_(tn(blk.v_sconv.shape) * sconv_std)
+                if not blk.use_holo:
+                    blk.k_sconv.copy_(tn(blk.k_sconv.shape) * sconv_std)
+                    blk.v_sconv.copy_(tn(blk.v_sconv.shape) * sconv_std)
             else:
                 blk.q_input_layernorm.fill_(1.0)
                 blk.k_input_layernorm.fill_(1.0)
                 blk.v_input_layernorm.fill_(1.0)
-                blk.k_sconv_static.zero_()
-                blk.v_sconv_static.zero_()
+                if not blk.use_holo:
+                    blk.k_sconv_static.zero_()
+                    blk.v_sconv_static.zero_()
             blk.post_attention_layernorm.fill_(1.0)
             blk.q_scale.fill_(1.0)
+            if blk.use_holo:
+                blk.k_scale.fill_(1.0)
+                blk.diag_beta.fill_(dbeta_init)
+                q_sz = blk.H // 4
+                blk.holo_logit.zero_()
+                blk.atom_q.zero_()
+                blk.atom_k.zero_()
+                for qi, gm in enumerate((0.35, 0.65, 0.82)):
+                    sl = slice((qi + 1) * q_sz, (qi + 2) * q_sz)
+                    blk.holo_logit[sl].fill_(math.log((gm / 0.90) / (1.0 - gm / 0.90)))
+                    blk.atom_q[sl].fill_(0.25)
+                    blk.atom_k[sl].fill_(0.25)
+                blk.holo_scale_q.fill_(1.0)
+                blk.holo_scale_k.fill_(1.0)
+                if blk.ss_gain is not None:
+                    blk.ss_gain.zero_()
+                # LexSym initialization: align K upper-32 suffix rows with Q upper-32 suffix rows on Holo quarters 1..3
+                wq_v = blk.q_proj.weight.view(blk.H, blk.hd, D)
+                wk_v = blk.k_proj.weight.view(blk.KV, blk.hd, D)
+                wk_v[q_sz:, 32:, :].copy_(wq_v[q_sz:, 32:, :])
             if blk.post_attn_sconv is not None:
                 blk.post_attn_sconv.copy_(tn(blk.post_attn_sconv.shape) * sconv_std)
             if blk.post_mlp_sconv is not None:
                 blk.post_mlp_sconv.copy_(tn(blk.post_mlp_sconv.shape) * sconv_std)
 
         if self.ve_embeds is not None:
-            ve_std = float(self.c.get("ve_init_std", 0.25 / math.sqrt(D)))
-            ve_bias = float(self.c.get("ve_gate_bias_init", -2.2))
+            default_ve_std = 0.02 if self.use_holo else (0.25 / math.sqrt(D))
+            default_ve_bias = 0.0 if self.use_holo else -2.2
+            ve_std = float(self.c.get("ve_init_std", default_ve_std))
+            ve_bias = float(self.c.get("ve_gate_bias_init", default_ve_bias))
             for ve_tab in self.ve_embeds:
                 if ve_std > 0.0:
                     ve_tab.weight.copy_(tn(ve_tab.weight.shape) * ve_std)
@@ -1217,7 +1458,8 @@ class Inkling2Mini(nn.Module):
     def ve_lookup(self, bank_idx: int, ids_1d: torch.Tensor) -> torch.Tensor:
         w = self.ve_embeds[bank_idx].weight
         if self.use_ve_surface:
-            return lexical.embed_per_head(ids_1d, w, self.surface_rows, self.c["kv_heads"], self.c["head_dim"])
+            ve_kv = int(self.c.get("ve_heads", self.c["kv_heads"]))
+            return lexical.embed_per_head(ids_1d, w, self.surface_rows, ve_kv, self.c["head_dim"])
         return F.embedding(ids_1d, w)
 
     def lm_head_weight(self) -> torch.Tensor:
@@ -1233,9 +1475,9 @@ class Inkling2Mini(nn.Module):
             self.use_surface = False
             self.c["use_surface"] = False
         if self.ve_embeds is not None and self.use_ve_surface:
-            KV, hd = int(self.c["kv_heads"]), int(self.c["head_dim"])
+            ve_kv, hd = int(self.c.get("ve_heads", self.c["kv_heads"])), int(self.c["head_dim"])
             for ve_tab in self.ve_embeds:
-                folded_ve = lexical.fold_weight_per_head(ve_tab.weight.data, self.surface_rows, KV, hd)
+                folded_ve = lexical.fold_weight_per_head(ve_tab.weight.data, self.surface_rows, ve_kv, hd)
                 ve_tab.weight.data.copy_(folded_ve)
             self.use_ve_surface = False
             self.c["use_ve_surface"] = False
@@ -1284,7 +1526,7 @@ class Inkling2Mini(nn.Module):
         n_tok = ids.numel()
         if max_seqlen <= 0:
             max_seqlen = int((cu_seqlens[1:] - cu_seqlens[:-1]).max()) if cu_seqlens.numel() > 1 else n_tok
-        doc_start, doc_end, doc_pos, log_scale, same1, same2, same3 = build_doc_meta(
+        doc_start, doc_end, doc_pos, log_scale, same1, same2, same3, doc_keep, log_pos = build_doc_meta(
             cu_seqlens, n_tok, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
         theta_glob = float(self.c["rope_theta"])
@@ -1300,7 +1542,7 @@ class Inkling2Mini(nn.Module):
         else:
             cos_loc, sin_loc = cos_glob, sin_glob
         meta = (
-            doc_start, doc_end, log_scale, same1, same2, same3,
+            doc_start, doc_end, log_scale, same1, same2, same3, doc_keep, log_pos,
             cu_seqlens, int(max_seqlen), cos_loc, sin_loc, cos_glob, sin_glob,
         )
 
@@ -1323,7 +1565,7 @@ class Inkling2Mini(nn.Module):
             ]
             if self.training and self.emb_drop_p > 0.0:
                 ve_banks = [F.dropout(vb, p=self.emb_drop_p, training=True) for vb in ve_banks]
-            n_pre_ve = max(0, loop_start - 1)
+            n_pre_ve = int(loop_start) if self.use_holo else max(0, loop_start - 1)
             coda_gate_off = n_pre_ve + n_p_cfg * num_loop
             is_cycle = (self.ve_mode == "cycle5")
             n_vb = len(ve_banks)
@@ -1335,8 +1577,8 @@ class Inkling2Mini(nn.Module):
             n_vb = 0
 
         for pi, blk in enumerate(self.layers[:loop_start]):
-            if ve_banks is not None and pi > 0:
-                g_idx = pi - 1
+            if ve_banks is not None and (self.use_holo or pi > 0):
+                g_idx = pi if self.use_holo else (pi - 1)
                 ve_cur = ve_banks[g_idx % n_vb] if is_cycle else ve_banks[0]
                 gw_cur = self.ve_gate_w[g_idx]
                 gb_cur = self.ve_gate_b[g_idx]
@@ -1520,9 +1762,11 @@ def load(out_dir: str, device="cuda", num_passes: int | None = None):
     mcfg["use_surface"] = False
     mcfg["use_ve_surface"] = False
     mcfg["use_head_surface"] = False
-    model = Inkling2Mini(mcfg).to(dev)
+    with torch.device("meta"):
+        model = Inkling2Mini(mcfg)
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev, weights_only=True)
-    model.load_state_dict(sd, strict=True)
+    model.load_state_dict(sd, strict=True, assign=True)
+    model.surface_rows = torch.zeros(int(mcfg["vocab"]), 3, dtype=torch.long, device=dev)
     model.eval()
 
     custom_tok_path = os.path.join(out_dir, "custom_tokenizer.json")

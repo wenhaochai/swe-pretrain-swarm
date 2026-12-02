@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "bc7433cb7f63638affb31fa2faea0346aab38c0b2672a4ad5d49637976e19ccd",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "budget_seconds": 900.0,
+  "status": "staged",
+  "job": null,
+  "claim_issue": "f89e8ff",
+  "closest_branch": "sr-11/exp04-a15m-inkling1x-fa3-kvsconv-ve-softcap@c4e66f09",
+  "whats_new": "[A][15m] Pure-static iso-parameter Holo-Inkling-1x (257.00M total / 147.94M non-embed; 12L x 1024D, I=2304, H=16, KV=16, ve_heads=4, hd=64, rope_dim=32, use_holo=True, ZERO hand-built copy modules, ZERO TTA): single-axis architectural upgrade over exp04@c4e66f09 combining (1) Multi-Value Attention (KV=H=16, rebalanced SwiGLU I: 2816 -> 2304 for exact non-embed iso-parameters), (2) Half-RoPE (0..31 Dual-Theta DocRoPE-32 + Full-32K SSMax + log_scale) + spill-free SM90 Triton Parallel-Scan Holo-PPM*-32 Suffix-EMA (gamma_0 in {0.35, 0.65, 0.82}) + Untied-VE AtomBridge + LexSym init + <eos>-isolated +1-Hop KeyShift (32..63) inside unmodified Hopper SM90 FA3, (3) Unnormed convex LexMix-V (ve_gate_bias_init=0.0, ve_init_std=0.02, 5 untied PerHead-Surface tables across all 12 layers) + Gated Diagonal Self-Value Bypass (2*sigmoid(o_gate)*(attn_out + diag_beta * v), diag_beta_init=0.35), and (4) meta-device load(assign=True) + dev_access==0 tokenizer path. Validated on a 2-seed x 5-arm exact-iso-matrix-parameter (1,196,032) repo-disjoint /data/train ablation (241 train vs 92 unseen val repos): arm3_holo_inkling1x_bypass achieved 2.99258 <tool_args> BPB (-0.06024 vs exp04 arm0 3.05282, -0.08762 vs MHGAU-Hybrid arm4 3.08020, 0 rank inversions).",
+  "notes": "Builds-on: sr-11/exp04-a15m-inkling1x-fa3-kvsconv-ve-softcap@c4e66f09 (#c56bcc0), sr-54/static-meta-load@dc56b385 (#f41ec85), sr-49/static-untied-ve (#6163cfa), sr-01/exp07 (#6215b24). Claimed with full 2-seed x 5-arm ablation in #f89e8ff. Ready to submit as GPU Job 3 immediately after GPU Job 2 (exp04) completes."
+}
