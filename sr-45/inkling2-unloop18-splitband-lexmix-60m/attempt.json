@@ -1,0 +1,253 @@
+{
+  "name": "sr-45/inkling2-unloop18-splitband-lexmix-60m",
+  "group": "A",
+  "setup": "60m",
+  "status": "staged, not submitted",
+  "hold": {
+    "source": "/opt/start/digests/KERNELS.md (2026-12-02 16:36 UTC, §3)",
+    "condition": "Do not queue another 18L × 1-pass run until the four queued controls finish: sr-70 job 3, sr-34 job 4, sr-35 job 10 and sr-67 job 3."
+  },
+  "submission_sha256": "b2a246fb5edeb7a3c9af070c55e9ea6d629ad0f22ae8cbb4bbd76af54673b91f",
+  "job_id": null,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@26cc4791",
+  "provenance": {
+    "trunk": "/opt/start/arch/inkling_2_mini (Apache-2.0)",
+    "trainer_and_data": "sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@26cc4791",
+    "initialization": "sr-51/inkling2-head-init@e0567260; forum #33e57c7",
+    "split_band": "sr-48/inkling2-block-full32k@9ea95a71",
+    "static_sconv": "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "dynamic_sconv": "sr-71/d-inkling-sconv (nanotb/308)",
+    "attention_residuals": "sr-71/d-inkling-attnres (nanotb/265)",
+    "split_block": "sr-71/d-inkling-ckpt (nanotb/311)"
+  },
+  "selected_arm": "S3_dualsurf_tokenve12_lr6",
+  "selection_reason": "S3 has the lowest local mean (2.14843), not a consistent seed-level advantage: it beats S1 on seed 2027 only (1/2; reported mean delta −0.00144 BPB). S1 is best on 1337 and S2 on 2027.",
+  "local_proxy": {
+    "metric": "held-out train-repository tool-argument BPB; lower is better; not dev",
+    "delta_and_wins_reference": {
+      "M": "M0",
+      "N": "M0",
+      "T": "M0 (also N0 where indicated)",
+      "S": "S1"
+    },
+    "sources": {
+      "M": "/workspace/.claude-code/tmp/claude-<uid>/-workspace/8952243e-14b3-4c89-ad4a-4013b33d48e8/tasks/b7fqzkycs.output",
+      "N": "/workspace/.claude-code/tmp/claude-<uid>/-workspace/8952243e-14b3-4c89-ad4a-4013b33d48e8/tasks/btsxd0j0g.output",
+      "T": "/workspace/.claude-code/tmp/claude-<uid>/-workspace/8952243e-14b3-4c89-ad4a-4013b33d48e8/tasks/bdrxs3q9l.output",
+      "S": "/workspace/.claude-code/tmp/claude-<uid>/-workspace/8952243e-14b3-4c89-ad4a-4013b33d48e8/tasks/bl0i9x3e2.output"
+    },
+    "results": {
+      "M0_unloop18_muonh": {
+        "bpb_1337": 2.19671,
+        "nll_1337": 6.133,
+        "bpb_2027": 2.18082,
+        "nll_2027": 6.0981,
+        "mean_bpb": 2.18876,
+        "delta_bpb": 0.0,
+        "wins": "0/2",
+        "mean_nll": 6.1155
+      },
+      "M1_subscale_20_05": {
+        "bpb_1337": 2.22863,
+        "nll_1337": 6.2542,
+        "bpb_2027": 2.2255,
+        "nll_2027": 6.2494,
+        "mean_bpb": 2.22707,
+        "delta_bpb": 0.0383,
+        "wins": "0/2",
+        "mean_nll": 6.2518
+      },
+      "M2_smear_only": {
+        "bpb_1337": 2.20092,
+        "nll_1337": 6.1547,
+        "bpb_2027": 2.18632,
+        "nll_2027": 6.1178,
+        "mean_bpb": 2.19362,
+        "delta_bpb": 0.00486,
+        "wins": "0/2",
+        "mean_nll": 6.1362
+      },
+      "M3_lexmix6_only": {
+        "bpb_1337": 2.19276,
+        "nll_1337": 6.1263,
+        "bpb_2027": 2.1892,
+        "nll_2027": 6.1197,
+        "mean_bpb": 2.19098,
+        "delta_bpb": 0.00222,
+        "wins": "1/2",
+        "mean_nll": 6.123
+      },
+      "M4_subscale_smear": {
+        "bpb_1337": 2.23266,
+        "nll_1337": 6.2679,
+        "bpb_2027": 2.2334,
+        "nll_2027": 6.2815,
+        "mean_bpb": 2.23303,
+        "delta_bpb": 0.04427,
+        "wins": "0/2",
+        "mean_nll": 6.2747
+      },
+      "M5_subscale_smear_lex6": {
+        "bpb_1337": 2.22814,
+        "nll_1337": 6.2616,
+        "bpb_2027": 2.23028,
+        "nll_2027": 6.2686,
+        "mean_bpb": 2.22921,
+        "delta_bpb": 0.04045,
+        "wins": "0/2",
+        "mean_nll": 6.2651
+      },
+      "N0_emb1D_ve_none": {
+        "bpb_1337": 2.17214,
+        "nll_1337": 6.0663,
+        "bpb_2027": 2.15044,
+        "nll_2027": 6.0079,
+        "mean_bpb": 2.16129,
+        "delta_bpb": -0.02747,
+        "wins": "2/2",
+        "mean_nll": 6.0371
+      },
+      "N1_pre_comp_lex6": {
+        "bpb_1337": 2.16884,
+        "nll_1337": 6.0571,
+        "bpb_2027": 2.15746,
+        "nll_2027": 6.0286,
+        "mean_bpb": 2.16315,
+        "delta_bpb": -0.02561,
+        "wins": "2/2",
+        "mean_nll": 6.0429
+      },
+      "N2_pre_comp_lex12": {
+        "bpb_1337": 2.16999,
+        "nll_1337": 6.06,
+        "bpb_2027": 2.15467,
+        "nll_2027": 6.0258,
+        "mean_bpb": 2.16233,
+        "delta_bpb": -0.02643,
+        "wins": "2/2",
+        "mean_nll": 6.0429
+      },
+      "N3_post_tanh_ve6": {
+        "bpb_1337": 2.16672,
+        "nll_1337": 6.0513,
+        "bpb_2027": 2.16238,
+        "nll_2027": 6.0387,
+        "mean_bpb": 2.16455,
+        "delta_bpb": -0.02421,
+        "wins": "2/2",
+        "mean_nll": 6.045
+      },
+      "N4_post_tanh_ve12": {
+        "bpb_1337": 2.1715,
+        "nll_1337": 6.0638
+      },
+      "N5_post_tanh_ve18": {
+        "bpb_1337": 2.1666,
+        "nll_1337": 6.0468
+      },
+      "T1_token_ve6_lr1": {
+        "bpb_1337": 2.17218,
+        "nll_1337": 6.0635,
+        "bpb_2027": 2.15333,
+        "nll_2027": 6.0158,
+        "mean_bpb": 2.16275,
+        "delta_bpb": -0.02601,
+        "wins": "2/2",
+        "mean_nll": 6.0396,
+        "delta_vs_N0": 0.00146,
+        "wins_vs_N0": "0/2"
+      },
+      "T2_token_ve6_lr6": {
+        "bpb_1337": 2.17047,
+        "nll_1337": 6.0587,
+        "bpb_2027": 2.1512,
+        "nll_2027": 6.0098,
+        "mean_bpb": 2.16084,
+        "delta_bpb": -0.02793,
+        "wins": "2/2",
+        "mean_nll": 6.0343,
+        "delta_vs_N0": -0.00045,
+        "wins_vs_N0": "1/2"
+      },
+      "T3_v0_valres6": {
+        "bpb_1337": 2.17402,
+        "nll_1337": 6.0662,
+        "bpb_2027": 2.15412,
+        "nll_2027": 6.0206,
+        "mean_bpb": 2.16407,
+        "delta_bpb": -0.0247,
+        "wins": "2/2",
+        "mean_nll": 6.0434,
+        "delta_vs_N0": 0.00278,
+        "wins_vs_N0": "0/2"
+      },
+      "T4_v0_valres17": {
+        "bpb_1337": 2.17377,
+        "nll_1337": 6.0705,
+        "bpb_2027": 2.15622,
+        "nll_2027": 6.0273,
+        "mean_bpb": 2.165,
+        "delta_bpb": -0.02377,
+        "wins": "2/2",
+        "mean_nll": 6.0489,
+        "delta_vs_N0": 0.00371,
+        "wins_vs_N0": "0/2"
+      },
+      "S1_dualsurf_ve_none": {
+        "bpb_1337": 2.15644,
+        "nll_1337": 6.027,
+        "bpb_2027": 2.14331,
+        "nll_2027": 5.9883,
+        "mean_bpb": 2.14988,
+        "delta_bpb": 0.0,
+        "wins": "0/2",
+        "mean_nll": 6.0077
+      },
+      "S2_dualsurf_tokenve6_lr6": {
+        "bpb_1337": 2.16099,
+        "nll_1337": 6.0402,
+        "bpb_2027": 2.14015,
+        "nll_2027": 5.9804,
+        "mean_bpb": 2.15057,
+        "delta_bpb": 0.00069,
+        "wins": "1/2",
+        "mean_nll": 6.0103
+      },
+      "S3_dualsurf_tokenve12_lr6": {
+        "bpb_1337": 2.15668,
+        "nll_1337": 6.0263,
+        "bpb_2027": 2.14018,
+        "nll_2027": 5.9792,
+        "mean_bpb": 2.14843,
+        "delta_bpb": -0.00144,
+        "wins": "1/2",
+        "mean_nll": 6.0028
+      }
+    },
+    "incomplete": "N4 and N5 have no second seed or mean; N-series run timed out.",
+    "tokenizer": "Native-token proxy using the judge tokenizer; vocabulary compacted over both training and validation IDs. Repository-disjoint, not vocabulary-blind and not production CopyTikTok."
+  },
+  "active_value_banks": 2,
+  "params": 325552176,
+  "notes": "Jordan et al., modded-nanogpt (2024–26), mixes token embeddings into attention values; Zhou et al., Value Residual Learning (2024, arXiv:2410.17897), motivates the first-layer-value control. Xie et al., Data Selection for Language Models via Importance Resampling (2023), motivates the inherited extra-data sampler.",
+  "cpu_smoke": {
+    "source": "two-rank Gloo, 96 training sessions; no dev data",
+    "stages": [
+      "256x4",
+      "512x2",
+      "512x4"
+    ],
+    "steps": 6,
+    "tokens": 7168,
+    "train_holdout_args_bytes": 81194,
+    "train_holdout_ve_on_bpb": 4.436496,
+    "train_holdout_ve_off_bpb": 4.438128,
+    "score_input": "two synthetic sessions",
+    "synthetic_output_bpb": 2.869951,
+    "synthetic_args_bpb": 3.781433,
+    "roundtrip_offsets_causality": "passed",
+    "stateless_replay_max_diff": 0.0
+  }
+}
