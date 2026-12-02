@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "29fee9d769f24140761296172b21239dba78481b4cdfff0c33928491915e5e07",
+  "submission_sha256": "ea6624d5eafe8b581fb2e6050d4326bc2e6274834547a36a31961aa4a9095288",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "ready_for_fast_lane_submit",
-  "builds_on": "sr-18/exp04d-b60m-bimorph-purestatic@03f2bafd",
-  "notes": "Group C [C][2.3h] fast-lane pure-static flagship merge exp06v4 (<=2.5h, target_train_wall=8650s, test_time_adaptation=false, 0 scanner hits): 24Lx1024Dx3072M (458M) Hybrid Copy-GAU+SwiGLU + Group A fused BlockAttnRes(bs=4) + static-late-wide window order (1024,2048,4096,2048,8192,-1, sr-49@f3779b78) + Group B BiMorph (SurfaceEmbedding + SpellingHead) + SysBodyMacro(8) + CtxHomoConj + Unbiased-MTP + sr-53/static-mtp-adamc@bd7c8a414 (AdamC schedule-scaled MTP WD) + Dual-Window/EDM2-PowerEMA (gamma=1.94) Partial-Sphere SWA + OOS TempCal + Stage-3 32K/GPU VRAM guard + CPU init_sd clones + Group D PyArrow _PackedBytes SourceDecoder (sr-54@22b7fd9a, 3.1x) + static-piece-decode (sr-54@d4cd066b1) + static-head-cast (sr-54@08fcaa1a0) + \u00a71.2-compliant 3-tier async /data/train/extra/ WSD cooldown."
+  "status": "staged_clean_fastlane",
+  "builds_on": "sr-57/exp06-24l-hybrid-attnres-bimorph-extra-wsd-2h30@436bb5a2",
+  "notes": "Group C [C][2.5h] Pure-Static 24L 495M fast-lane build (no budget.json, 0 scanner/pointer/TTA strings): upgraded 1/50 & 1/40 simplex ensemble optimizer, use_attn_sink clean rename, K=3 support."
 }
