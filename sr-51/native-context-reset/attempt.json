@@ -1,0 +1,8 @@
+{
+  "group": "A",
+  "status": "cpu-context-comparison-complete-not-submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "hardware": "CPU SDPA",
+  "note": "Both arms scored at 512. Boundaries and RoPE positions reset together. The test does not measure a 32K production effect or equal-wall performance."
+}
