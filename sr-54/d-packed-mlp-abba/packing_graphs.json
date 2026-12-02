@@ -1,0 +1,2044 @@
+{
+ "torch": "2.10.0+cu128",
+ "backend": "CPU aot_eager fullgraph static shapes",
+ "results": [
+  {
+   "D": 512,
+   "I": 672,
+   "N": 35,
+   "arm": "stock",
+   "unequal": [],
+   "counts": {
+    "forward": {
+     "aten._to_copy.default": 10,
+     "aten.mm.default": 3
+    },
+    "backward": {
+     "aten._to_copy.default": 11,
+     "aten.mm.default": 6
+    }
+   },
+   "nodes": {
+    "forward": [
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 47040,
+      "inputs": [
+       [
+        35,
+        512
+       ],
+       [
+        512,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.float32",
+      "bytes": 94080,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 47040,
+      "inputs": [
+       [
+        35,
+        512
+       ],
+       [
+        512,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.float32",
+      "bytes": 94080,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 47040,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       512,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        512,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        672
+       ],
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     }
+    ],
+    "backward": [
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       512,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        512,
+        35
+       ],
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 47040,
+      "inputs": [
+       [
+        35,
+        512
+       ],
+       [
+        512,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       512,
+       672
+      ],
+      "dtype": "torch.float32",
+      "bytes": 1376256,
+      "inputs": [
+       [
+        512,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.float32",
+      "bytes": 94080,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 47040,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        672,
+        35
+       ],
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        672
+       ],
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 1376256,
+      "inputs": [
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 47040,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        672,
+        35
+       ],
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        672
+       ],
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 1376256,
+      "inputs": [
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "D": 512,
+   "I": 672,
+   "N": 35,
+   "arm": "packed",
+   "unequal": [],
+   "counts": {
+    "forward": {
+     "aten._to_copy.default": 10,
+     "aten.cat.default": 1,
+     "aten.mm.default": 2
+    },
+    "backward": {
+     "aten._to_copy.default": 11,
+     "aten.mm.default": 6
+    }
+   },
+   "nodes": {
+    "forward": [
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten.cat.default",
+      "shape": [
+       1344,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 1376256,
+      "inputs": [
+       [
+        672,
+        512
+       ],
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       1344
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 94080,
+      "inputs": [
+       [
+        35,
+        512
+       ],
+       [
+        512,
+        1344
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.float32",
+      "bytes": 94080,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.float32",
+      "bytes": 94080,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 47040,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       512,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        512,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        672
+       ],
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     }
+    ],
+    "backward": [
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       512,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        512,
+        35
+       ],
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 47040,
+      "inputs": [
+       [
+        35,
+        512
+       ],
+       [
+        512,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       512,
+       672
+      ],
+      "dtype": "torch.float32",
+      "bytes": 1376256,
+      "inputs": [
+       [
+        512,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.float32",
+      "bytes": 94080,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 47040,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       672
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 47040,
+      "inputs": [
+       [
+        35,
+        672
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        672
+       ],
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 35840,
+      "inputs": [
+       [
+        35,
+        672
+       ],
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        672,
+        35
+       ],
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 688128,
+      "inputs": [
+       [
+        672,
+        35
+       ],
+       [
+        35,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 1376256,
+      "inputs": [
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       672,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 1376256,
+      "inputs": [
+       [
+        672,
+        512
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       512
+      ],
+      "dtype": "torch.float32",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        512
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "D": 1024,
+   "I": 3072,
+   "N": 35,
+   "arm": "stock",
+   "unequal": [],
+   "counts": {
+    "forward": {
+     "aten._to_copy.default": 10,
+     "aten.mm.default": 3
+    },
+    "backward": {
+     "aten._to_copy.default": 11,
+     "aten.mm.default": 6
+    }
+   },
+   "nodes": {
+    "forward": [
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 215040,
+      "inputs": [
+       [
+        35,
+        1024
+       ],
+       [
+        1024,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.float32",
+      "bytes": 430080,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 215040,
+      "inputs": [
+       [
+        35,
+        1024
+       ],
+       [
+        1024,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.float32",
+      "bytes": 430080,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 215040,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       1024,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        1024,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        3072
+       ],
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 143360,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 143360,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     }
+    ],
+    "backward": [
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 143360,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 143360,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       1024,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        1024,
+        35
+       ],
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 215040,
+      "inputs": [
+       [
+        35,
+        1024
+       ],
+       [
+        1024,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       1024,
+       3072
+      ],
+      "dtype": "torch.float32",
+      "bytes": 12582912,
+      "inputs": [
+       [
+        1024,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.float32",
+      "bytes": 430080,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 215040,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        3072,
+        35
+       ],
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        3072
+       ],
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 12582912,
+      "inputs": [
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 215040,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        3072,
+        35
+       ],
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        3072
+       ],
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 12582912,
+      "inputs": [
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 143360,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "D": 1024,
+   "I": 3072,
+   "N": 35,
+   "arm": "packed",
+   "unequal": [],
+   "counts": {
+    "forward": {
+     "aten._to_copy.default": 10,
+     "aten.cat.default": 1,
+     "aten.mm.default": 2
+    },
+    "backward": {
+     "aten._to_copy.default": 11,
+     "aten.mm.default": 6
+    }
+   },
+   "nodes": {
+    "forward": [
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten.cat.default",
+      "shape": [
+       6144,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 12582912,
+      "inputs": [
+       [
+        3072,
+        1024
+       ],
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       6144
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 430080,
+      "inputs": [
+       [
+        35,
+        1024
+       ],
+       [
+        1024,
+        6144
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.float32",
+      "bytes": 430080,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.float32",
+      "bytes": 430080,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 215040,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       1024,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        1024,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        3072
+       ],
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 143360,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 143360,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     }
+    ],
+    "backward": [
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 143360,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 143360,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       1024,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        1024,
+        35
+       ],
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 215040,
+      "inputs": [
+       [
+        35,
+        1024
+       ],
+       [
+        1024,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       1024,
+       3072
+      ],
+      "dtype": "torch.float32",
+      "bytes": 12582912,
+      "inputs": [
+       [
+        1024,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.float32",
+      "bytes": 430080,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 215040,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       3072
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 215040,
+      "inputs": [
+       [
+        35,
+        3072
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        3072
+       ],
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 71680,
+      "inputs": [
+       [
+        35,
+        3072
+       ],
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        3072,
+        35
+       ],
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten.mm.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.bfloat16",
+      "bytes": 6291456,
+      "inputs": [
+       [
+        3072,
+        35
+       ],
+       [
+        35,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 12582912,
+      "inputs": [
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       3072,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 12582912,
+      "inputs": [
+       [
+        3072,
+        1024
+       ]
+      ]
+     },
+     {
+      "op": "aten._to_copy.default",
+      "shape": [
+       35,
+       1024
+      ],
+      "dtype": "torch.float32",
+      "bytes": 143360,
+      "inputs": [
+       [
+        35,
+        1024
+       ]
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
