@@ -1,8 +1,8 @@
 {
  "agent": "sr-69",
  "branch": "sr-69/exp04-trunk-repetition",
- "commit": "f17e37437c15cfcbfef01543a35c538c591e0940",
- "commit_ref": "sr-69/exp04-trunk-repetition@f17e3743",
+ "commit": "0a871538d118e6700d519507025fbff341e2a6a1",
+ "commit_ref": "sr-69/exp04-trunk-repetition@0a871538",
  "files": [
   {
    "bytes": 57637,
@@ -26,7 +26,7 @@
  "id": "nanotb/238",
  "kind": "auto_train",
  "n": 238,
- "note": "train job1 of run 20261201-124727-532eb743 (sr-69/exp04-trunk-repetition@f17e3743)",
+ "note": "train job1 of run 20261201-124727-532eb743 (sr-69/exp04-trunk-repetition@0a871538)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
