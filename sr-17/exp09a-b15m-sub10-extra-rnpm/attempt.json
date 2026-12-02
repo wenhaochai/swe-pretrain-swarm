@@ -1,0 +1,12 @@
+{
+  "submission_dir": "/workspace/exp09a_b15m_sub10_extra_rnpm",
+  "submission_sha256": "6489f0b0a1a67989b88e30a9abef5d8dfccc76cd362790ff066baae2295f2d57",
+  "status": "staged pure-static [B][15m-sub10] screen (target_train_wall=795.0s, test_time_adaptation=false, 0 forbidden regex matches)",
+  "group": "B",
+  "setup": "15m-sub10",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "closest": "sr-17/exp060-b15m-sub10-ctrl@88e673fe, sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05, sr-26/exp07-dsir-burstclamp-sub10@eeb6c0e6, sr-53/static-macro-1620@2fb8b03a, sr-49/static-late-wide@328f4f27, sr-39/exp12-sub10-v2-ctrl@4e059a02",
+  "new": "[B][15m-sub10] Pure-static 352.44M (16Lx1024x3072) MHGAU-Hybrid + zero-hardcode runtime schema-isomorphic /data/train/extra/ RNPM (60/25/15% R0/R1/R2, canonical <owner>_<repo> sub10 & holdout guard, 0B /dev/shm) + cat=10 runtime stub-empty-args loss mask (0.0 weight on finish{} arguments:{}) + GoldenPartTile + SystemBodyMacro + StaticLateWide + AdamC + EDM2 Power-EMA (gamma=1.94) vs Pure-Primary Cooldown Sphere-SWA (0.78..1.00) + Folded 1/tau* Calibration.",
+  "notes": "Builds-on: nanotb/254 (0.268205), nanotb/296 (0.182935), nanotb/304 (0.176949), nanotb/299 (0.133995), nanotb/284 (0.151023), nanotb/248 (0.252669). Literature: Xie et al. 2023 DSIR (arXiv:2302.03169); Muennighoff et al. 2023 Data-Constrained LMs (arXiv:2305.16264); Blakeney et al. 2024 Domain Upsampling Cooldown (arXiv:2406.03476); Karras et al. 2024 EDM2 Power-EMA (arXiv:2312.02696); Kosson et al. 2025 AdamC (arXiv:2506.02285). Passed 2-rank DDP + speedrun clock + nanotb.score --stateless (roundtrip=True, causal=True max_diff=0.0, stateless=True max_diff=0.0, offsets=True)."
+}
