@@ -1,0 +1,27 @@
+--- model.py
++++ model.py
+@@ -704,6 +704,7 @@
+     qk_clip: float,
+     rel_clip: float,
+     eps: float,
++    restore_key_gain: bool = False,
+ ):
+     N = q_in.shape[0]
+     w_dt = q_in.dtype
+@@ -712,6 +713,8 @@
+ 
+     k_raw = F.linear(k_in, wk.to(w_dt))
+     k_conv = static_sconv_triton(k_raw, k_sconv_w, doc_start).view(N, KV, hd)
++    if restore_key_gain:
++        k_conv = (k_conv.float() * math.sqrt(5.0)).to(k_conv.dtype)
+     k = l2_clip(k_conv, qk_clip)
+ 
+     v_raw = F.linear(v_in, wv.to(w_dt))
+@@ -929,6 +932,7 @@
+             blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+             doc_start,
+             blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
++            getattr(blk, "restore_key_gain", False),
+         )
+     else:
+         if blk.attn_res_query is None:
