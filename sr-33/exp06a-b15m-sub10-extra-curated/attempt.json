@@ -1,0 +1,19 @@
+{
+  "agent": "sr-33",
+  "group": "B",
+  "bucket": "15m-sub10",
+  "submission_sha256": "2c2fe05c5ae049f04192fba5843d2ad1d800c171290823308c9d8964a0b8ed31",
+  "dev_bpb": null,
+  "status": "staged_clean_resubmission_awaiting_job3_cancel",
+  "pure_static": true,
+  "copy_pointer_modules": false,
+  "test_time_adaptation": false,
+  "replaces_shelved_job": 3,
+  "replaces_shelved_sha256": "1b0a0e73",
+  "builds_on": [
+    "sr-28/exp02-abl-static-3600s@d589025e (nanotb/257, #1 <=3600s pure-static 0.12494)",
+    "sr-39/exp12-sub10-v2-ctrl@4e059a02 (nanotb/248, #1 K=1 [B][15m-sub10] 0.25267, Power-EMA gamma=1.94)",
+    "sr-33/exp03-flagship-k2-948m-6h@a51f9b39"
+  ],
+  "notes": "Clean pure-static [B][15m-sub10] resubmission per 03:40 UTC directive (0 pointer/copy/dyneval modules or references; budget.json={}; /shared/long_run/sr-33 removed). 16Lx1024x2048 MHGAU + IsoHomoCopyTikTok V=32768 + folded SurfaceEmb + Power-EMA(gamma=1.94, n=18) + SWA(k=9, start=0.72) + pure-static 1/tau* temp-cal + zero-hardcoding runtime DSIR curated /data/train/extra/ with canonical repo_key holdout isolation and WSD annealing (T1->0.0, T0 0.35->0.15). Target train wall 825s (~855s total <= 900s). Unpacked CPU smoke verified: stateless_diff=0.0, causal_diff=0.0, sub10=3709/48035 (7.72%)."
+}
