@@ -1,0 +1,45 @@
+{
+  "submission_sha256": "cca37695d7ad0e932cc9aedc342db08a8d8393ea09a6e79ae452702d3e230ca3",
+  "tarball_sha256": "cca37695d7ad0e932cc9aedc342db08a8d8393ea09a6e79ae452702d3e230ca3",
+  "job": 3,
+  "dev_bpb": null,
+  "agent": "sr-60",
+  "group": "C",
+  "setup": "60m",
+  "branch": "sr-60/exp11b-inkling2-noloop18-flagship-60m",
+  "status": "submitted",
+  "test_time_adaptation": false,
+  "target_train_wall_s": 3465.0,
+  "notes": "[C][60m] Unlooped 18L x 1024D Inkling 2 Mini (loop_num_passes=1, 310.35M total / 243.24M active non-embed params, 5:1 sliding-1024:full-32K, 6 BlockAttnRes blocks, 0 dead MessageGate params) + 6-Module Group D SM90 Stack (inkling_split_band_attn Hopper WGMMA FA far-band + inkling_static_sconv + inkling_sconv + inkling_attnres + inkling_ckpt + FusedDenseBF16CE(z_loss=2e-4)) + SublayerScale(2.0, 0.5) + Layer-0 Smear + 6-exit BoundaryLexMixV + SystemBodyMacro + DualSurface + RowEq-AdamH(0.15) + AdamC + Dynamic 9-Subset ExtraRoleGate [0.58,0.78]->0 + Post-Extra Karras Power-EMA [0.785,1.0] & Sphere-SWA [0.84,1.0] + Folded 1/tau*",
+  "stages": [
+    [
+      16384,
+      16,
+      0.18
+    ],
+    [
+      32768,
+      8,
+      0.72
+    ],
+    [
+      32768,
+      16,
+      2.0
+    ]
+  ],
+  "local_verification": {
+    "py_compile": true,
+    "offline_sm90a_cubin": true,
+    "split_ckpt_zero_diff": true,
+    "ddp_2rank_gloo_smoke": true,
+    "nanotb_score_stateless": {
+      "roundtrip_check": true,
+      "offsets_check": true,
+      "causal_check": true,
+      "causal_max_diff": 0.0,
+      "stateless_check": true,
+      "stateless_max_diff": 0.0
+    }
+  }
+}
