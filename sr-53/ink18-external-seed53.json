@@ -1,0 +1,73 @@
+{
+  "summary": {
+    "repos": 12,
+    "arg_bytes": 55416,
+    "control": 4.1061869921627645,
+    "prior": 3.8280194236122376,
+    "delta": -0.27816756855052693,
+    "wins": 12,
+    "tokenizer_sha256": "d4cfc62426a7931a524a860f8b6b8984ed5a88ea1001fa28d9fd1234f2561214"
+  },
+  "rows": [
+    {
+      "arg_bytes": 3360,
+      "control_bits": 13508.25949037075,
+      "prior_bits": 12546.231389701366
+    },
+    {
+      "arg_bytes": 3849,
+      "control_bits": 16019.063814520836,
+      "prior_bits": 14933.960267484188
+    },
+    {
+      "arg_bytes": 6593,
+      "control_bits": 25578.9766176939,
+      "prior_bits": 24185.450453698635
+    },
+    {
+      "arg_bytes": 4518,
+      "control_bits": 17195.890710949898,
+      "prior_bits": 15839.271753430367
+    },
+    {
+      "arg_bytes": 6793,
+      "control_bits": 27706.22740650177,
+      "prior_bits": 25723.799619197845
+    },
+    {
+      "arg_bytes": 4229,
+      "control_bits": 17966.295671582222,
+      "prior_bits": 17086.877542972565
+    },
+    {
+      "arg_bytes": 4169,
+      "control_bits": 17621.281534433365,
+      "prior_bits": 16240.58712309599
+    },
+    {
+      "arg_bytes": 3176,
+      "control_bits": 14833.238924860954,
+      "prior_bits": 13837.732980966568
+    },
+    {
+      "arg_bytes": 3370,
+      "control_bits": 13827.689680218697,
+      "prior_bits": 12903.01506948471
+    },
+    {
+      "arg_bytes": 5335,
+      "control_bits": 21071.858664751053,
+      "prior_bits": 19592.94741922617
+    },
+    {
+      "arg_bytes": 4106,
+      "control_bits": 17182.39527463913,
+      "prior_bits": 16093.527640521526
+    },
+    {
+      "arg_bytes": 5918,
+      "control_bits": 25037.28056716919,
+      "prior_bits": 23150.12311911583
+    }
+  ]
+}
