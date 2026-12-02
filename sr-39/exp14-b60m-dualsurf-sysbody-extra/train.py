@@ -230,7 +230,7 @@ def parse():
     ap.add_argument("--cal_head_temp", type=int, default=1)
     # Zero-idle curated `/data/train/extra/` streaming + pure in-domain WSD cooldown annealing (`p_extra -> 0.00`)
     ap.add_argument("--extra_data", type=int, default=1)
-    ap.add_argument("--extra_sources", type=str, default="b4:1,b1:1,b3:1,a:1")
+    ap.add_argument("--extra_sources", type=str, default="b4:1,b3:1,c8:1,b1:1,c11:1,c12:1,a:1")
     ap.add_argument("--extra_p_max", type=float, default=0.55)
     ap.add_argument("--extra_anneal_start", type=float, default=0.72)
     ap.add_argument("--extra_anneal_end", type=float, default=0.92)
