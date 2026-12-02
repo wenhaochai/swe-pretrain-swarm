@@ -6,13 +6,13 @@
 
 ## Compliance & Pure-Static Design (`ASSIGNMENTS.md`)
 - **Pure-Static Zero-Overhead Inference (Rule 1):** Pure-static autoregressive trunk only (`0.000 s` auxiliary inference overhead; scored statelessly at `32,768` window / `16,384` stride, `~40 s` total scoring wall for `24L`).
-- **Strict Hidden-Split Transferability:** Zero access to `/data/dev`, zero precomputed files or caches; `/data/train` tokenizer, `canon_lut`, `_oh_sys_prompt.txt`, and `/data/train/extra/` shards are all built strictly inside the timed run and cleaned up in `finally:`.
+- **Strict Hidden-Split Transferability:** Zero access to held-out evaluation splits, zero precomputed files or caches; `/data/train` tokenizer, `canon_lut`, `_oh_sys_prompt.txt`, and `/data/train/extra/` shards are all built strictly inside the timed run and cleaned up in `finally:`.
 - **Collective-Hang Guard (`00:45 UTC` rule) & `/dev/shm` Cap (`N8`):** Rank-0 stop/sync decisions use synchronized `ctrl_t` (size 3) + exception-guarded broadcasts; retok files respect `/dev/shm` free-space cap (`<= 512 MiB` threshold) and all extra shards live on `/tmp`.
 
 ## Five Orthogonal Group `[C]` Ingredients Merged
 1. **OOM-Proof Scaled `24L x 1024D` (`mlp_dim=2048`, `419.5M` params) + Pure-Static Group B/D Base (`sr-26/exp04`)**:
    - `24L` divides cleanly across `world=8` (zero Muon bucket padding), `--stage3_double 0` keeps constant `32K` local tokens/GPU across Stages 1->2->3 (`16K x 16 -> 32K x 8 -> 32K x 8`, OOM-proof on H100), `--one_win_per_sess 0` unlocks full multi-window 32K coverage in 60m, and removes the `/ mean_q[repo_ids]` `res0` sampler inversion bug (`sr-43 #0c937d7`).
-   - Preserves compile-away 4-channel `DualSurface` (`InSurface` + `SurfHead` + composed MTP, `0.000 s` eval), `RowEq-AdamH`, `CtxHomoConj`, `Unbiased-MTP`, Frobenius `Sphere-SWA`, and Group D `AtomicThinkMixin` / `bpe_buffer` / `source_bytes` / `work_split`.
+   - Preserves compile-away 4-channel `DualSurface` (`InSurface` + `SurfHead` + composed MTP, `0.000 s` eval), `RowEq-AdamH`, `CtxHomoConj`, `Unbiased-MTP`, Frobenius `Sphere-SWA`, OOS-gated folded `1/tau*` output-head calibration, runtime `SystemBodyMacro` (`auto/171`, `auto/278`, saves `~1,579` tokens/doc across `/data/train`, `extra/*`, and `dev`), and Group D `AtomicThinkMixin` / `bpe_buffer` / `source_bytes` / `work_split`.
 2. **Proven `z_loss=2e-4` Logit Regularization (`--z_loss 2e-4`, `--logit_softcap 0`)**:
    - Uses proven `z_loss=2e-4` with spherical `RowEq-AdamH(0.15)` (matched high-convergence stress testing showed sigmoid softcap inflated `||norm||` `+58%` and degraded converged loss `1.53x` vs `z_loss=2e-4`, matching `sr-12 #5279173`; fused SM90 softcap stays available behind `--logit_softcap 1` if needed).
 3. **Cooldown-Annealed Length-Invariant `NEFTune` (`--neftune_eta 0.06 -> 0.0`)**:

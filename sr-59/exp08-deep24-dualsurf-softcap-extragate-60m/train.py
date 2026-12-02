@@ -719,7 +719,20 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    sys_counts = collections.Counter()
+    if src_dec.eot_id is not None:
+        for idx in cand_idxs[:128]:
+            lo_s, hi_s = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            ends = np.flatnonzero(src_toks[lo_s:min(hi_s, lo_s + 16384)] == src_dec.eot_id)
+            if len(ends):
+                pref, _, _ = src_dec.decode_body(src_toks, lo_s, lo_s + int(ends[0]))
+                if pref.startswith(M.SYSTEM_HEADER):
+                    body = pref[len(M.SYSTEM_HEADER):]
+                    if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                        sys_counts[body] += 1
+    sys_bodies_list = [body for body, n in sys_counts.most_common(4) if n >= 4]
+
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(sys_bodies_list))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -752,6 +765,9 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_bodies = {body: nxt + j for j, body in enumerate(sys_bodies_list)}
+    nxt += len(sys_bodies_list)
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -762,6 +778,7 @@ def fit_copy_tokenizer(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
+        system_bodies=system_bodies,
         vocab_size=vocab_size,
         bos_id=bos_id,
         eos_id=eos_id,
@@ -2774,14 +2791,18 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
 
         # Runtime extraction of exact `/data/train` OpenHands system prompt block (Rule 3 compliant)
+        # Prefer top-1 discovered SystemBodyMacro body so ExtraANorm/OpenHandsNorm always hit the 1-token macro!
         oh_sys_block = ""
-        for _si in range(min(32, n_total)):
-            _s0 = src_dec.decode_body(src_toks, int(src_offs[_si, 0]), int(src_offs[_si, 1]))[0]
-            if _s0.startswith("<|start_header_id|>system<|end_header_id|>"):
-                _ep = _s0.find("<|eot_id|>")
-                if 0 < _ep < 32768:
-                    oh_sys_block = _s0[: _ep + len("<|eot_id|>")]
-                    break
+        if ctok.system_bodies:
+            oh_sys_block = M.SYSTEM_HEADER + next(iter(ctok.system_bodies.keys())) + "<|eot_id|>"
+        else:
+            for _si in range(min(32, n_total)):
+                _s0 = src_dec.decode_body(src_toks, int(src_offs[_si, 0]), int(src_offs[_si, 1]))[0]
+                if _s0.startswith("<|start_header_id|>system<|end_header_id|>"):
+                    _ep = _s0.find("<|eot_id|>")
+                    if 0 < _ep < 32768:
+                        oh_sys_block = _s0[: _ep + len("<|eot_id|>")]
+                        break
         with open(os.path.join(tmp_dir, "_oh_sys_prompt.txt"), "w", encoding="utf-8") as _f_oh:
             _f_oh.write(oh_sys_block)
 
@@ -3188,7 +3209,7 @@ def _run_main():
             surf_rows_all = LEX.surface_rows(
                 ctok.pb,
                 tagger.canon_lut,
-                specials=(*ctok.special_tokens.values(), ctok.bos_id, ctok.eos_id),
+                specials=(*ctok.special_tokens.values(), *ctok.system_bodies.values(), ctok.bos_id, ctok.eos_id),
             ).to(device=device, dtype=torch.long)
         if args.use_in_surface:
             model.surface_rows = surf_rows_all.clone()
