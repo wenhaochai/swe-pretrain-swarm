@@ -1,0 +1,26 @@
+{
+  "first_1000_updates": {
+    "windows": 16000,
+    "targets": 524272000,
+    "mean_same_session_history": 12417.264778382214,
+    "zero_history_targets": 12100,
+    "history_fraction": {
+      "4096": 0.7921536797692801,
+      "16384": 0.3158033539841914,
+      "24576": 0.12087204351939451
+    }
+  },
+  "all_eligible": {
+    "windows": 63096,
+    "targets": 2067466632,
+    "mean_same_session_history": 12401.630746209306,
+    "zero_history_targets": 48033,
+    "history_fraction": {
+      "4096": 0.7917040438116246,
+      "16384": 0.31524715171316003,
+      "24576": 0.12039130119319866
+    }
+  },
+  "eos_checks": 32,
+  "unused_tail_tokens": 19009
+}
