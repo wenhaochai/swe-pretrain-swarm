@@ -512,6 +512,7 @@ class SourceDecoder:
         for i, b in spec_b.items():
             pb[i] = b
         self.pb = pb
+        self.decode_pieces = None
         self.bos_id = spec_s.get("<|begin_of_text|>", M.BOS_ID)
         self.eos_id = spec_s.get("<|end_of_text|>", M.EOS_ID)
         self.eot_id = spec_s.get("<|eot_id|>", None)
@@ -524,9 +525,14 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
-        pb = self.pb
-        raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
-        return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
+        if self.decode_pieces is None:
+            try:
+                from source_bytes import PackedBytes
+            except ImportError:
+                self.decode_pieces = lambda ids: b"".join(map(self.pb.__getitem__, ids.tolist())).decode("utf-8", "replace")
+            else:
+                self.decode_pieces = PackedBytes(self.pb).text
+        return self.decode_pieces(toks[lo:hi]), has_bos, has_eos
 
 
 _RE_REPO_PATH_STR = re.compile(
