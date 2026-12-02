@@ -171,17 +171,17 @@ def parse():
     ap.add_argument("--extra_max_docs_cap", type=int, default=6)
     ap.add_argument("--extra_frac_start", type=float, default=0.58)
     ap.add_argument("--extra_frac_end", type=float, default=0.0)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.60)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.80)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.56)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
 
     # Sharded FP32 Validation-Gated Partial Frobenius Sphere-SWA + EDM2 Power-EMA + Post-SWA Zero-FLOP lm_head Temp Folding
-    ap.add_argument("--swa_start", type=float, default=0.72)
-    ap.add_argument("--swa_snaps", type=int, default=48)
-    ap.add_argument("--swa_alphas", type=str, default="0.0,0.5,0.7,0.85,1.0")
+    ap.add_argument("--swa_start", type=float, default=0.85)
+    ap.add_argument("--swa_snaps", type=int, default=36)
+    ap.add_argument("--swa_alphas", type=str, default="0.0,0.5,0.75,0.9,1.0")
     ap.add_argument("--pema_enabled", type=int, default=1)
-    ap.add_argument("--pema_gammas", type=str, default="1.94,6.94")
-    ap.add_argument("--pema_start", type=float, default=0.15)
-    ap.add_argument("--pema_snaps", type=int, default=48)
+    ap.add_argument("--pema_gammas", type=str, default="1.94,3.50,6.94")
+    ap.add_argument("--pema_start", type=float, default=0.78)
+    ap.add_argument("--pema_snaps", type=int, default=44)
     ap.add_argument("--cal_head_temp", type=int, default=1)
     ap.add_argument("--cal_min_gain", type=float, default=2e-4)
 
@@ -556,7 +556,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                     exclude_repos=excl_repo_keys,
                     res1_train_repos=res1_train_repo_keys,
                     max_docs_per_repo=int(args.extra_max_docs_cap),
-                    target_eof_toks=(16_000_000 if bool(args.sub10_mode) else 36_000_000),
+                    target_eof_toks=(24_000_000 if bool(args.sub10_mode) else 52_000_000),
                     train_sys_prefix=train_sys_prefix,
                     autostart=True,
                 )
@@ -878,7 +878,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                     ap = min(1.0, (t_frac - args.anneal_start) / max(1e-6, 1.0 - args.anneal_start))
                     af_dead = 1.0 - (1.0 - float(args.anneal_min)) * ap
                     af_src = 1.0 - 0.50 * ap
-                cal_start = float(args.swa_start)
+                cal_start = float(args.wsd_decay)
                 p_cal = min(1.0, max(0.0, (t_frac - cal_start) / max(1e-6, 1.0 - cal_start)))
                 w6_cur = (1.0 - p_cal) * args.w_args_synth + p_cal * args.w_args
                 w7_cur = (1.0 - p_cal) * args.w_args_copy + p_cal * args.w_args
@@ -947,8 +947,12 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                     opt.swa_update()
                 if pema_gammas and t_frac >= pema_start_t and (last_pema_t < 0.0 or (t_frac - last_pema_t) >= pema_interval):
                     last_pema_t = t_frac
+                    t_pema = min(
+                        1.0,
+                        max(1e-4, (t_frac - pema_start_t + pema_interval) / max(1e-4, 1.0 - pema_start_t + pema_interval)),
+                    )
                     for g_pema in pema_gammas:
-                        opt.pema_update(f"g{g_pema:.2f}", t_frac, g_pema)
+                        opt.pema_update(f"g{g_pema:.2f}", t_pema, g_pema)
 
                 if rank == 0 and (step % max(1, int(args.log_every)) == 0 or step == 1):
                     ex_str = f" ex={extra_steps}/{step}({p_extra_cur:.2f})" if extra_loader is not None else ""

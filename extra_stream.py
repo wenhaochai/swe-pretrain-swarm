@@ -241,7 +241,7 @@ def resolve_extra_subsets_spec(extra_root: str, spec: str, src_toks, src_offs: n
 
 
 def _demote_empty_args_cats_(arr: np.ndarray, cats: np.ndarray, ctok) -> int:
-    """Demotes any `<= 2`-token empty-dict `\"{}\"` `<tool_args>` span (`cat 6/7`) to `cat 5` (`tc_shell`)."""
+    """Demotes any `<= 2`-token empty-dict `"{}"` `<tool_args>` span (`cat 6/7`) to `cat 1` (`sys`, w=0.04)."""
     is_arg = (cats == 6) | (cats == 7)
     if not np.any(is_arg):
         return 0
@@ -256,7 +256,7 @@ def _demote_empty_args_cats_(arr: np.ndarray, cats: np.ndarray, ctok) -> int:
         if (r1 - r0) <= 2:
             s = ctok.decode(arr[r0:r1].tolist()).strip()
             if s == "{}":
-                cats[r0:r1] = 5
+                cats[r0:r1] = 1
                 demoted += 1
     return demoted
 
@@ -546,8 +546,8 @@ class ExtraStreamLoader:
         h = ((doc_counter * 2654435761) ^ (self.data_seed * 131) ^ (self.rank * 997)) & 0xFFFFFFFF
         return (float(h) / 4294967296.0) < self.res0_keep_prob
 
-    def _emit_doc_windows(self, arr: np.ndarray, cats: np.ndarray, win_buf: list, open_bins: list, max_open_bins: int = 8):
-        """Best-fit `max_open_bins` packing for `<=T` docs (<3% pad) + exact `T`-token tiling for `>T` docs."""
+    def _emit_short_or_exact(self, arr: np.ndarray, cats: np.ndarray, win_buf: list, open_bins: list, max_open_bins: int = 8):
+        """Best-fit `max_open_bins` packing for `<=T` docs (<3% pad) with 100% in-doc antecedent consistency."""
         T = self.T
         n = len(arr)
         if n <= 1:
@@ -555,86 +555,78 @@ class ExtraStreamLoader:
         if n == T:
             win_buf.append((arr.astype(np.int64, copy=False), cats, np.ones(T, dtype=bool)))
             return
-        if n < T:
-            best_i = -1
-            best_pos = -1
-            for i, b in enumerate(open_bins):
-                if b[3] + n <= T and b[3] > best_pos:
-                    best_i = i
-                    best_pos = b[3]
-            if best_i >= 0:
-                b = open_bins[best_i]
-                pos = b[3]
-                b[0][pos:pos + n] = arr
-                b[1][pos:pos + n] = cats
-                b[2][pos:pos + n] = True
-                b[3] = pos + n
-                if b[3] == T:
-                    win_buf.append((b[0], b[1], b[2]))
-                    open_bins.pop(best_i)
-                return
-            if len(open_bins) >= max_open_bins:
-                full_i = max(range(len(open_bins)), key=lambda i: open_bins[i][3])
-                b = open_bins.pop(full_i)
-                DU._pad_tail_2048(b[0], b[3], T, self.eos_id)
+        best_i = -1
+        best_pos = -1
+        for i, b in enumerate(open_bins):
+            if b[3] + n <= T and b[3] > best_pos:
+                best_i = i
+                best_pos = b[3]
+        if best_i >= 0:
+            b = open_bins[best_i]
+            pos = b[3]
+            b[0][pos:pos + n] = arr
+            b[1][pos:pos + n] = cats
+            b[2][pos:pos + n] = True
+            b[3] = pos + n
+            if b[3] == T:
                 win_buf.append((b[0], b[1], b[2]))
-            ids_1d = np.full(T, self.bos_id, dtype=np.int64)
-            cats_1d = np.zeros(T, dtype=np.uint8)
-            elig_1d = np.zeros(T, dtype=bool)
-            ids_1d[:n] = arr
-            cats_1d[:n] = cats
-            elig_1d[:n] = True
-            open_bins.append([ids_1d, cats_1d, elig_1d, n])
+                open_bins.pop(best_i)
             return
+        if len(open_bins) >= max_open_bins:
+            full_i = max(range(len(open_bins)), key=lambda i: open_bins[i][3])
+            b = open_bins.pop(full_i)
+            DU._pad_tail_2048(b[0], b[3], T, self.eos_id)
+            win_buf.append((b[0], b[1], b[2]))
+        ids_1d = np.full(T, self.bos_id, dtype=np.int64)
+        cats_1d = np.zeros(T, dtype=np.uint8)
+        elig_1d = np.zeros(T, dtype=bool)
+        ids_1d[:n] = arr
+        cats_1d[:n] = cats
+        elig_1d[:n] = True
+        open_bins.append([ids_1d, cats_1d, elig_1d, n])
 
-        # Long document (`n > T`): disjoint warm-prefix tiling (`warm_p = T // 4` causal context, `0` loss overlap).
-        warm_p = max(16, T // 4)
-        ids0 = arr[:T].astype(np.int64, copy=True)
-        cats0 = cats[:T].copy()
-        win_buf.append((ids0, cats0, np.ones(T, dtype=bool)))
-        cur = T
-        step_new = max(1, T - warm_p)
-        while cur < n:
-            rem = n - cur
-            if rem >= step_new:
-                lo = cur - warm_p
-                hi = lo + T
-                sf = warm_p
-                ids_1d = arr[lo:hi].astype(np.int64, copy=True)
-                cats_1d = np.zeros(T, dtype=np.uint8)
-                elig_1d = np.zeros(T, dtype=bool)
+    def _emit_long_doc_single_window(self, arr: np.ndarray, sel_seed: int, win_buf: list) -> int:
+        """Selects 1 Judge-aligned (`T`-window, `T // 2`-stride) window for `len(arr) > T` and tags `sub_arr`
+        directly on `[0, T)` so `cat == 7` (`copy`) and `cat == 8` (`copy_src`) have 100% in-window antecedents.
+        """
+        T = self.T
+        n = len(arr)
+        stride = max(1, T // 2)
+        cont_cands = []
+        for lo in range(stride, n - T + 1, stride):
+            cont_cands.append((lo, stride))
+        if (n - T) % stride != 0:
+            a_lo = n - T
+            prev_hi = ((n - T) // stride) * stride + T
+            sf_tail = prev_hi - a_lo
+            if (T - sf_tail) >= max(1, T // 4):
+                cont_cands.append((a_lo, sf_tail))
+
+        self._long_doc_toggle += 1
+        h = (int(sel_seed) ^ (self._long_doc_toggle * 0x9E3779B9)) & 0xFFFFFFFF
+        sh_id = self.tagger.sh_id
+        prefer_cont = bool(cont_cands) and ((h & 1) == 1)
+
+        if prefer_cont:
+            k0 = (h >> 1) % len(cont_cands)
+            ordered = [cont_cands[(k0 + j) % len(cont_cands)] for j in range(len(cont_cands))] + [(0, 0)]
+        else:
+            ordered = [(0, 0)] + cont_cands
+
+        for w_lo, sf in ordered:
+            sub_arr = arr[w_lo:w_lo + T]
+            if w_lo > 0 and sh_id is not None and not np.any(sub_arr == sh_id):
+                continue
+            cats_sub = self.tagger.tag_session_slice(sub_arr, 0, T)
+            if w_lo > 0 and not np.any((cats_sub[sf:] == 6) | (cats_sub[sf:] == 7)):
+                continue
+            self.empty_args_demoted += _demote_empty_args_cats_(sub_arr, cats_sub, self.ctok)
+            elig_1d = np.ones(T, dtype=bool) if sf <= 0 else np.zeros(T, dtype=bool)
+            if sf > 0:
                 elig_1d[sf:T] = True
-                c_seg = cats[cur:hi].copy()
-                if self.orphan_damp and self.orphan_prefix > sf:
-                    d_end = min(len(c_seg), self.orphan_prefix - sf)
-                    if d_end > 0:
-                        pre = c_seg[:d_end]
-                        pre[pre == 7] = 9
-                cats_1d[sf:T] = c_seg
-                win_buf.append((ids_1d, cats_1d, elig_1d))
-                cur = hi
-            else:
-                # Final remainder `< T - warm_p`: always keep if `>= T // 2` new tokens, else 50% toggle to avoid low-density waste
-                take_tail = rem >= (T // 2)
-                if not take_tail:
-                    take_tail = (self._long_doc_toggle & 1) == 1
-                    self._long_doc_toggle += 1
-                if take_tail:
-                    a_lo = n - T
-                    sf = cur - a_lo
-                    ids_1d = arr[a_lo:n].astype(np.int64, copy=True)
-                    cats_1d = np.zeros(T, dtype=np.uint8)
-                    elig_1d = np.zeros(T, dtype=bool)
-                    elig_1d[sf:T] = True
-                    c_seg = cats[cur:n].copy()
-                    if self.orphan_damp and sf > 0 and self.orphan_prefix > sf:
-                        d_end = min(len(c_seg), self.orphan_prefix - sf)
-                        if d_end > 0:
-                            pre = c_seg[:d_end]
-                            pre[pre == 7] = 9
-                    cats_1d[sf:T] = c_seg
-                    win_buf.append((ids_1d, cats_1d, elig_1d))
-                break
+            win_buf.append((sub_arr.astype(np.int64, copy=True), cats_sub, elig_1d))
+            return T
+        return 0
 
     def _run(self):
         T = self.T
@@ -724,13 +716,22 @@ class ExtraStreamLoader:
                     if ids[-1] != self.eos_id:
                         ids.append(self.eos_id)
                     arr = np.asarray(ids, dtype=np.uint16)
-                    cats = self.tagger.tag_session_slice(arr, 0, len(arr))
-                    self.empty_args_demoted += _demote_empty_args_cats_(arr, cats, self.ctok)
-                    self.docs_kept += 1
-                    if is_deficit:
-                        self.docs_deficit_kept += 1
-                    self.toks_produced += len(arr)
-                    self._emit_doc_windows(arr, cats, win_buf, open_bins)
+                    if len(arr) <= T:
+                        cats = self.tagger.tag_session_slice(arr, 0, len(arr))
+                        self.empty_args_demoted += _demote_empty_args_cats_(arr, cats, self.ctok)
+                        self.docs_kept += 1
+                        if is_deficit:
+                            self.docs_deficit_kept += 1
+                        self.toks_produced += len(arr)
+                        self._emit_short_or_exact(arr, cats, win_buf, open_bins)
+                    else:
+                        sel_seed = (base_crc_seed + rdr.passes * 0x85EBCA77 + rdr.line_idx * 0xC2B2AE3D) & 0xFFFFFFFF
+                        emitted_t = self._emit_long_doc_single_window(arr, sel_seed, win_buf)
+                        if emitted_t > 0:
+                            self.docs_kept += 1
+                            if is_deficit:
+                                self.docs_deficit_kept += 1
+                            self.toks_produced += emitted_t
 
                 if self._stop_evt.is_set():
                     break
