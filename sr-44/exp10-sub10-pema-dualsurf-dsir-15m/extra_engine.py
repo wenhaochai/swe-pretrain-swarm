@@ -77,6 +77,7 @@ def extract_prompt_fp(text: str) -> int:
 
 
 _RE_VER_SUFFIX = re.compile(r"__\d+(?:\.\d+)*$")
+_RE_EMPTY_ARGS = re.compile(r'"arguments"\s*:\s*\{\s*\}')
 
 
 def canon_repo_key(s: str) -> str:
@@ -210,6 +211,8 @@ def _probe_one_subset(sub_name: str, gz_path: str, max_docs: int = 48, stride: i
     n_res0 = 0
     n_res_none = 0
     n_think = 0
+    n_args_tot = 0
+    n_empty_args = 0
     tot_chars = 0
 
     stats_path = os.path.join(os.path.dirname(gz_path), "stats.json")
@@ -246,6 +249,8 @@ def _probe_one_subset(sub_name: str, gz_path: str, max_docs: int = 48, stride: i
                 n_res_none += 1
             if "<think>" in txt:
                 n_think += 1
+            n_args_tot += txt.count('"arguments"')
+            n_empty_args += len(_RE_EMPTY_ARGS.findall(txt))
             tot_chars += len(txt)
             f = extract_dsir_features(txt, resolved=res)
             feat_sum += f
@@ -264,6 +269,7 @@ def _probe_one_subset(sub_name: str, gz_path: str, max_docs: int = 48, stride: i
         "n_res0": n_res0,
         "n_res_none": n_res_none,
         "think_frac": n_think / max(1, n_ok),
+        "empty_args_rate": n_empty_args / max(1, n_args_tot),
         "avg_chars": tot_chars / max(1, n_ok),
         "feat_sum": feat_sum,
         "sample_feats": sample_feats,
@@ -324,17 +330,22 @@ def calibrate_extra_corpus(
                 rng.shuffle(cand_r1)
                 pick = cand_r1[:min(256, len(cand_r1))]
                 p_tgt = np.ones(FEAT_DIM, dtype=np.float64)
+                prim_args_tot = 0
+                prim_empty_args = 0
                 for d_i in pick:
                     s_i = int(doc_indices[d_i])
                     slo, shi = int(src_offs[s_i, 0]), int(src_offs[s_i, 1])
                     txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
                     rv = int(res_arr[d_i]) if res_arr is not None else 1
                     p_tgt += extract_dsir_features(txt, resolved=rv)
+                    prim_args_tot += txt.count('"arguments"')
+                    prim_empty_args += len(_RE_EMPTY_ARGS.findall(txt))
                 p_tgt /= p_tgt.sum()
-                init_pkg = ("ok", subs, p_tgt.astype(np.float64))
+                prim_empty_rate = prim_empty_args / max(1, prim_args_tot)
+                init_pkg = ("ok", subs, p_tgt.astype(np.float64), float(prim_empty_rate))
         except Exception as exc:
             traceback.print_exc()
-            init_pkg = ("err", repr(exc), None)
+            init_pkg = ("err", repr(exc), None, 0.0)
     else:
         init_pkg = None
 
@@ -343,7 +354,7 @@ def calibrate_extra_corpus(
         dist.broadcast_object_list(obj, src=0)
         init_pkg = obj[0]
 
-    status, subs_or_err, p_tgt = init_pkg
+    status, subs_or_err, p_tgt, prim_empty_rate = init_pkg
     if status != "ok":
         if rank == 0 and status == "err":
             print(f"[extra_engine] calibration init failed (fallback disabled): {subs_or_err}", flush=True)
@@ -437,6 +448,7 @@ def calibrate_extra_corpus(
                         "p75_dsir": p75_sc,
                         "res1_frac": res1_frac,
                         "think_frac": pr["think_frac"],
+                        "empty_args_rate": float(pr.get("empty_args_rate", 0.0)),
                         "n_ok": pr["n_ok"],
                         "stats_toks": pr["stats_toks"],
                         "stats_docs": pr["stats_docs"],
@@ -480,6 +492,8 @@ def calibrate_extra_corpus(
                         "mean_dsir": round(r["mean_dsir"], 4),
                         "res1_frac": round(r["res1_frac"], 3),
                         "think_frac": round(r["think_frac"], 3),
+                        "empty_args_rate": round(r["empty_args_rate"], 4),
+                        "mask_empty_args": bool(prim_empty_rate < 0.005 and r["empty_args_rate"] > 0.01),
                         "use_res1_filter": bool(extra_res1_only and r["res1_frac"] >= 0.08),
                     })
 
@@ -521,7 +535,7 @@ def calibrate_extra_corpus(
 
     if rank == 0:
         act_str = ", ".join(
-            f"{s['name']}(w={s['weight']:.2f},dsir={s['mean_dsir']:+.3f},r1={s['res1_frac']:.2f},thk={s['think_frac']:.2f})"
+            f"{s['name']}(w={s['weight']:.2f},dsir={s['mean_dsir']:+.3f},r1={s['res1_frac']:.2f},thk={s['think_frac']:.2f}{',mEA' if s.get('mask_empty_args') else ''})"
             for s in pl["active_subsets"]
         )
         rej = [r["name"] for r in pl["all_ranked"] if r["name"] not in {s["name"] for s in pl["active_subsets"]}]
@@ -550,6 +564,7 @@ class _SubsetStridedCursor:
         self.path = spec["path"]
         self.weight = float(spec["weight"])
         self.use_res1 = bool(spec["use_res1_filter"])
+        self.mask_empty_args = bool(spec.get("mask_empty_args", False))
         self.rank = int(rank)
         self.world = max(1, int(world))
         self.stride = max(1, int(stride))
@@ -719,7 +734,19 @@ class ExtraCorpusEngine:
         self.docs_rescued_repo = 0
         self.docs_overlap_repo = 0
         self.docs_dup_prompt = 0
+        self.docs_empty_args_masked = 0
         self.per_subset_docs = collections.Counter()
+
+        # Precompute fast byte-token lookup for zero-overhead empty-args masking
+        pb = getattr(ctok, "pb", None)
+        if pb is not None:
+            self._pb = pb
+            self._is_args_key_tok = np.fromiter(
+                (b"arguments" in (b or b"") for b in pb), dtype=bool, count=len(pb)
+            )
+        else:
+            self._pb = None
+            self._is_args_key_tok = None
 
     def start(self):
         if self._thr is None and self.cursors:
@@ -778,6 +805,7 @@ class ExtraCorpusEngine:
             "docs_rescued_repo": int(self.docs_rescued_repo),
             "docs_overlap_repo": int(self.docs_overlap_repo),
             "docs_dup_prompt": int(self.docs_dup_prompt),
+            "docs_empty_args_masked": int(self.docs_empty_args_masked),
             "per_subset_docs": dict(self.per_subset_docs),
         }
 
@@ -886,6 +914,44 @@ class ExtraCorpusEngine:
             full_ids[-1] = self.eos_id
 
             full_cats = self.tagger.tag_session_slice(full_ids[:-1], 0, L_full)
+            doc_elig = None
+            if cur.mask_empty_args and self._is_args_key_tok is not None and _RE_EMPTY_ARGS.search(txt) is not None:
+                pb = self._pb
+                v_sz = len(self._is_args_key_tok)
+                hits = np.flatnonzero(self._is_args_key_tok[np.minimum(full_ids, v_sz - 1)])
+                if len(hits) > 0:
+                    masked_any = False
+                    for k in hits:
+                        k_i = int(k)
+                        hi_k = min(L_full, k_i + 6)
+                        tail_b = b"".join(pb[int(t)] for t in full_ids[k_i:hi_k])
+                        col = tail_b.find(b":")
+                        if col < 0:
+                            continue
+                        after = tail_b[col + 1:].lstrip()
+                        if after.startswith(b"{}") or (after.startswith(b"{") and after[1:].lstrip().startswith(b"}")):
+                            if doc_elig is None:
+                                doc_elig = np.ones(L_full, dtype=bool)
+                            # Mask tokens from the `{` through the closing `}` (leaving `"arguments":` context intact)
+                            seen_col = False
+                            for j in range(k_i, hi_k):
+                                tb = pb[int(full_ids[j])]
+                                if not seen_col:
+                                    if b":" in tb:
+                                        seen_col = True
+                                        after_c = tb.split(b":", 1)[1]
+                                        if b"{" in after_c or b"}" in after_c:
+                                            doc_elig[j] = False
+                                            masked_any = True
+                                            if b"}" in after_c:
+                                                break
+                                else:
+                                    doc_elig[j] = False
+                                    masked_any = True
+                                    if b"}" in tb:
+                                        break
+                    if masked_any:
+                        self.docs_empty_args_masked += 1
             self.docs_accepted += 1
             if repo_cat == 1:
                 self.docs_new_repo += 1
@@ -932,7 +998,10 @@ class ExtraCorpusEngine:
                     pos = 0
                 ids_buf[pos:pos + L_seg] = full_ids[a_lo:a_hi]
                 if sf < L_seg:
-                    elig_buf[pos + sf:pos + L_seg] = True
+                    if doc_elig is None:
+                        elig_buf[pos + sf:pos + L_seg] = True
+                    else:
+                        elig_buf[pos + sf:pos + L_seg] = doc_elig[a_lo + sf:a_hi]
                     cats_buf[pos + sf:pos + L_seg] = full_cats[a_lo + sf:a_hi]
                 pos += L_seg
                 if pos >= cur_T - 256:
