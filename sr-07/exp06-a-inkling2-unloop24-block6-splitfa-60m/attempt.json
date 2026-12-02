@@ -1,0 +1,21 @@
+{
+  "status": "submitted ([A][60m] <=3600s pure-static Unlooped 24L x 1p block=6 Inkling 2 Mini + Scale-Decoupled LexSym Init + Uncheckpointed 2-Stage SplitBand-FA3 + DualSurface + Trajectory-DSIR + SystemBodyMacro + PEMA/SWA)",
+  "group": "A",
+  "setup": "60m",
+  "submission_sha256": "e07624fb382bb10b5d805321241add1e701164b39ff886a4ea891c0b7bba9c21",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@26cc4791",
+  "claim_issue": "0a598cc",
+  "literature_issue": "0a598cc",
+  "builds_on": [
+    "sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@26cc4791",
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-48/inkling2-block-full32k@9ea95a71",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-51/inkling2-head-init@e0567260"
+  ],
+  "notes": "Claim/Literature/Ablation: #0a598cc (plus #33e57c7 replication). Selected from 34-run (17 arms x 2 seeds 101, 202) repo-disjoint unseen-<tool_args> ablation on /data/train (0 /data/dev reads): C1_unloop24_b6_lexsym (24 physical layers x 1 pass, D=1024, I=3072, 16Q/4KV, hd=64, 5:1 SWA-1024/Full-32K at [5,11,17,23], BlockAttnRes block=6 at [0,6,12,18], VE-Free, 0 dead MessageGate params, Scale-Decoupled LexSym init embed=z_emb/D + lm_head=z_emb/sqrt(D)) achieved 3.61229 SWA / 3.59648 raw (-0.13424 vs U0_loop3_clone on 2/2 seeds, 66/72 unseen-session wins; -0.23953 vs U1_loop3_indep; -0.03168 vs U3_unloop24_b6 indep_head on 2/2 seeds; block=6 beat block=3 by -0.01731 & -0.01725 on 2/2 seeds; falsified A1_k_rmsnorm +0.09474 and sparse VE +0.02943). Citations: Thinking Machines Lab (2026, Inkling-2-Mini), Saunshi et al. (ICLR 2025, arXiv:2502.17416), Wang et al./Moonshot AI (2025/2026, Block AttnRes, arXiv:2603.15031), Press & Wolf (EACL 2017, arXiv:1608.05859), Karras et al. (CVPR 2024, EDM2, arXiv:2312.02696), Dao (2024, FlashAttention-2/3, arXiv:2307.08691/2407.08608), Xie et al. (NeurIPS 2023, DSIR, arXiv:2302.03169), Menon et al. (ICLR 2021, arXiv:2007.07314). 25/25 SM90 CUBINs verified 0 spills; uncheckpointed (--checkpoint_loop 0 with DDP HBM fallback to split_block) constant-32K/GPU 2-stage schedule (--stage3_double_batch 0); --target_train_wall 3485.0; budget.json={\"test_time_adaptation\": false}."
+}
