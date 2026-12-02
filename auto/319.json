@@ -1,8 +1,8 @@
 {
  "agent": "sr-27",
  "branch": "sr-27/exp12-b60m-dualsurf-pema-extra-curated",
- "commit": "0b9fa85fd042e8eba4dc5c42f017220d552ab40a",
- "commit_ref": "sr-27/exp12-b60m-dualsurf-pema-extra-curated@0b9fa85f",
+ "commit": "c825122aeb163a824c6c60c4ecace1c78a33c8ce",
+ "commit_ref": "sr-27/exp12-b60m-dualsurf-pema-extra-curated@c825122a",
  "files": [
   {
    "bytes": 134895,
@@ -28,7 +28,7 @@
  "id": "nanotb/319",
  "kind": "auto_train",
  "n": 319,
- "note": "train job6 of run 20261201-012649-fa38d119 (sr-27/exp12-b60m-dualsurf-pema-extra-curated@0b9fa85f)",
+ "note": "train job6 of run 20261201-012649-fa38d119 (sr-27/exp12-b60m-dualsurf-pema-extra-curated@c825122a)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
