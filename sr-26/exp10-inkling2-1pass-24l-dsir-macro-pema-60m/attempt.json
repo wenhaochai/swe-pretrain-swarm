@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "2ac8bc504ef4eb05c163270840b76682c28edab2c5d0e6ac9bb7f6ee08479e2f",
+  "status": "staged for Job 7 (seed 0, [B][60m] <=3600s pure-static unlooped 24Lx1p=24v 389.32M/322.17M-non-emb Fast-Inkling-2-Mini D=1024, block=6 + consolidated SM90 kernel stack + train+extra SystemBodyMacro + Trajectory-DSIR + BurstClamp-Affine + DualSurface + post-extra Power-EMA/SWA)",
+  "group": "B",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@26cc4791",
+  "notes": "Builds-on: sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed (nanotb/336, 0.12120 @ 3551.2s), sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@26cc4791 (Job 6, 12Lx3p=24v), sr-51/inkling2-head-init@e0567260 (#33e57c7 emb z/D + indep z_head/sqrt(D)), sr-48/inkling2-block-full32k@9ea95a71 & sr-72/d-inkling-attn@a97ef453 (split-band near-1024 Triton + far FA3), sr-54/d-inkling-static-sconv@2d4ebbd3, sr-56/d-inkling-msggate-dynsconv@ed834977, sr-71/d-inkling-attnres@e3821f79, sr-71/d-inkling-ckpt@75067854. Controlled [B][60m] port of Group B's #1 data stack onto unlooped 1-pass 24L Inkling 2 Mini per 15:40/17:00 UTC owner directives."
+}
