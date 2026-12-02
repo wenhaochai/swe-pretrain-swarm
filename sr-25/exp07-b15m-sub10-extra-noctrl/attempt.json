@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "62cb41b86f4fd0d7397846364f4c71d02a7c07e213aef52d100515718d003b8e",
+  "dev_bpb": null,
+  "status": "staged ([B][15m-sub10] 1-flag paired causal ablation --agent_bos_ctrl 0, <= 900s)",
+  "closest": "sr-25/exp07-b15m-sub10-extra-agentbos-ctrl@77525ffe",
+  "new": "Exact 1-flag paired causal ablation (--agent_bos_ctrl 0) of sr-25/exp07-b15m-sub10-extra-agentbos-ctrl: identical 352.44M (16Lx1024x3072) pure-static MHGAU, identical 16-source dynamic ExtraStream + JSON tool_response unwrapping + InteriorSinkBOS + EvalSinkBOS + wall budget (782s), mixing all sources unconditionally under bos_id without V..V+7 control-sink factorization.",
+  "notes": "1-line diff vs sr-25/exp07-b15m-sub10-extra-agentbos-ctrl (--agent_bos_ctrl 1 -> 0) for strict Group B causal attribution."
+}
