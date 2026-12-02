@@ -1,0 +1,11 @@
+{
+  "branch": "sr-53/static-mtp-adamc",
+  "builds_on": "sr-53/static-root-source@f6adc728e",
+  "status": "cpu-screened-not-submitted",
+  "archive_sha256": "9052bd2684314f3b5433407afd63f64eb89b0c08418cd841fef671749af8d7cc",
+  "archive_bytes": 89994,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "Owner 05:10 UTC AdamC check on static GAU f6adc728e: ShardedSplitMuonH has no decoupled weight decay (Frobenius sphere retraction), so schedule-scale only auxiliary mtp_opt AdamW weight_decay by mtp_lr/peak_mtp_lr. Two-seed equal-update train-only screen (D64/2L/V1024, 64 steps / 32,768 custom tokens, 45 active MTP updates, 6 fit repos vs 16 repo-disjoint train sessions / 6,895 argument bytes): seed 5397 2.941881 -> 2.932341 (-0.009540 BPB, A2 sham exact 2.941881), seed 5398 2.950519 -> 2.945207 (-0.005311 BPB); cumulative shrink product 0.997283 -> 0.997867."
+}

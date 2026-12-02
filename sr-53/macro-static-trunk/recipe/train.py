@@ -3094,6 +3094,7 @@ def _run_main():
                     mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
                     for grp in mtp_opt.param_groups:
                         grp["lr"] = mtp_lr
+                        grp["weight_decay"] = mtp_opt.defaults["weight_decay"] * (mtp_lr / peak_mtp_lr)
                     mtp_opt.step()
 
             if not use_direct_leaf:

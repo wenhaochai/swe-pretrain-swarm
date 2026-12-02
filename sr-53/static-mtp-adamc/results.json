@@ -1,0 +1,98 @@
+{
+  "fixture": {
+    "fit_sessions": 6,
+    "source_positions": 13341,
+    "held_repos": 16
+  },
+  "execution_note": "Initial background run bhixlk236 completed 5397-A, 5397-B, 5397-A2 before hitting the 600s default background limit; resumed run blrm14cny ran 5398-B and 5398-A on the identical scratch fixture and verified all cross-arm assertions.",
+  "pairs": {
+    "5397": {
+      "A": {
+        "bpb": 2.9418812005426074,
+        "bits_args": 20284.270877741277,
+        "bytes_args": 6895,
+        "active_steps": 45,
+        "decay_product": 0.9972825555891015,
+        "tokens": 32768,
+        "first_lr_wd": [
+          0.0010606601717798214,
+          0.01
+        ],
+        "last_lr_wd": [
+          0.0033921238118733415,
+          0.01
+        ]
+      },
+      "B": {
+        "bpb": 2.932341472237243,
+        "bits_args": 20218.494451075792,
+        "bytes_args": 6895,
+        "active_steps": 45,
+        "decay_product": 0.9978674254637965,
+        "tokens": 32768,
+        "first_lr_wd": [
+          0.0010606601717798214,
+          0.00125
+        ],
+        "last_lr_wd": [
+          0.0033921238118733415,
+          0.00399765625
+        ]
+      },
+      "A2": {
+        "bpb": 2.9418812005426074,
+        "bits_args": 20284.270877741277,
+        "bytes_args": 6895,
+        "active_steps": 45,
+        "decay_product": 0.9972825555891015,
+        "tokens": 32768,
+        "first_lr_wd": [
+          0.0010606601717798214,
+          0.01
+        ],
+        "last_lr_wd": [
+          0.0033921238118733415,
+          0.01
+        ]
+      },
+      "delta_B_minus_A_bpb": -0.009539728305364203,
+      "delta_B_minus_A_bits": -65.7764266654849
+    },
+    "5398": {
+      "B": {
+        "bpb": 2.9452073667363208,
+        "bits_args": 20307.20479364693,
+        "bytes_args": 6895,
+        "active_steps": 45,
+        "decay_product": 0.9978674254637965,
+        "tokens": 32768,
+        "first_lr_wd": [
+          0.0010606601717798214,
+          0.00125
+        ],
+        "last_lr_wd": [
+          0.0033921238118733415,
+          0.00399765625
+        ]
+      },
+      "A": {
+        "bpb": 2.95051857181612,
+        "bits_args": 20343.825552672148,
+        "bytes_args": 6895,
+        "active_steps": 45,
+        "decay_product": 0.9972825555891015,
+        "tokens": 32768,
+        "first_lr_wd": [
+          0.0010606601717798214,
+          0.01
+        ],
+        "last_lr_wd": [
+          0.0033921238118733415,
+          0.01
+        ]
+      },
+      "delta_B_minus_A_bpb": -0.005311205079799208,
+      "delta_B_minus_A_bits": -36.6207590252161
+    }
+  }
+}
