@@ -3954,6 +3954,14 @@ def _run_main():
             dist.barrier()
 
         clock.init(args.out)
+        loop_wall0 = time.perf_counter()
+        wall_schedule = args.max_steps == 0 and args.target_train_wall > 0.0
+
+        def schedule_elapsed():
+            # The speedrun judge counts input waits, stage swaps and collectives too.
+            # Only rank 0 uses this value to drive decisions; sync via the existing broadcast.
+            return time.perf_counter() - loop_wall0 if wall_schedule else float(clock.total())
+
         raw_budget_s = float(clock.budget_seconds())
         if args.target_train_wall > 0.0:
             try:
@@ -4252,7 +4260,7 @@ def _run_main():
             if near_boundary:
                 if rank == 0:
                     try:
-                        ctrl_t[0] = float(clock.total())
+                        ctrl_t[0] = schedule_elapsed()
                     except Exception:
                         traceback.print_exc(file=sys.stderr)
                         ctrl_t[0] = float(elapsed_s + avg_dt)
@@ -4279,7 +4287,7 @@ def _run_main():
             if rank == 0 and (step == 1 or step % args.log_every == 0 or finalized_in_clock or not go):
                 anll, acnt = args_stats_out
                 args_nll = float((anll / acnt.clamp(min=1.0)).item())
-                tot_r0 = clock.total()
+                tot_r0 = schedule_elapsed()
                 stg_dt = max(1e-6, tot_r0 - stage_start_s)
                 stg_step_s = stg_dt / max(1, stage_steps)
                 stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
@@ -4313,7 +4321,7 @@ def _run_main():
                 if args.max_steps == 0 and not near_boundary:
                     if rank == 0:
                         try:
-                            ctrl_t[0] = float(clock.total())
+                            ctrl_t[0] = schedule_elapsed()
                         except Exception:
                             traceback.print_exc(file=sys.stderr)
                             ctrl_t[0] = float(elapsed_s)
@@ -4513,6 +4521,8 @@ def _run_main():
                     "steps": step,
                     "total_tokens": int(total_tokens),
                     "clock_s": round(t_train_done, 3),
+                    "schedule_basis": "loop_wall" if wall_schedule else "train_clock",
+                    "schedule_elapsed_s": round(elapsed_s, 3),
                     "mean_step_s": round(mean_step_s, 5),
                     "tokens_per_s": int(round(overall_tok_s)),
                     "wall_s": round(time.perf_counter() - t_wall0, 2),

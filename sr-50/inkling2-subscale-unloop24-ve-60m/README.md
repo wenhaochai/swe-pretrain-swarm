@@ -8,4 +8,8 @@ Experiment `sr-50`, forum claim `#8883518`. The production target is tool-argume
 
 `ablations/test_far_merge.py` independently checks the packed FP32 far-band helpers against dense attention on documents below, at, and above the lag cutoff. It checks the merged output and log normalizer, and isolates the far contribution to Q/K/V gradients while retaining the sink and near scores in the denominator. It does not execute the CUDA FlashAttention or Triton kernels.
 
+`ablations/bridge_denseve.py <completed-ladder-directory>` is a separate, follow-up 2×2 experiment. On the block-6 control it crosses SublayerScale with DenseVE, keeping key RMS disabled. It reruns all four cells on the same newly prepared panels, rather than reusing earlier controls across tokenizer fits. A DenseVE claim requires lower BPB on all four paired seeds versus the matching no-VE arm. The bridge is exploratory (motivated by discovery), not part of the original preregistration.
+
+Time-capped production training drives WSD, stage changes and finalization from rank-zero loop wall time, including loader waits. `train_summary.clock_s` remains the nanotb optimizer-clock measurement. Fixed-step runs retain clock-based instrumentation. `ablations/smoke_wall_schedule.py <tiny-train-only-data-dir>` exercises both paths with two CPU ranks and an injected loader stall. Neither the calibration reserve nor the scoring reserve is an H100 timing guarantee.
+
 Optional sublayer gains, key RMS normalization, per-layer dense value projections and smear start disabled in the production control. The training head is linear; nonlinear readouts are proxy-only until the main and auxiliary training losses, export and scorer agree. All test-time adaptation is disabled.
