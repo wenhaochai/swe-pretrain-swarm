@@ -143,6 +143,8 @@ def parse():
     ap.add_argument("--meta_timeout_s", type=float, default=260.0)
     ap.add_argument("--fix_sampler_inversion", type=int, default=1)
     ap.add_argument("--sub10", type=int, default=1)
+    ap.add_argument("--sub10_prefix_docs", type=int, default=6500)
+    ap.add_argument("--_sub10_worker", type=str, default="", help=argparse.SUPPRESS)
     ap.add_argument("--completep_alpha", type=float, default=0.5)
     ap.add_argument("--completep_ref_layers", type=float, default=12.0)
     ap.add_argument("--calib_tau", type=int, default=0)
@@ -210,7 +212,7 @@ def parse():
     ap.add_argument("--swa_start", type=float, default=0.72)
     ap.add_argument("--swa_sphere", type=int, default=1)
     ap.add_argument("--gap_probe_every", type=int, default=800)
-    ap.add_argument("--target_train_wall", type=float, default=784.0)
+    ap.add_argument("--target_train_wall", type=float, default=772.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -629,6 +631,7 @@ def fit_copy_tokenizer(
     seed: int,
     pat_str: str = M.ISO_HOMO_COPY_BPE_PAT,
     exclude_src_set=None,
+    allowed_src_indices=None,
     slice_toks: int = 4096,
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
@@ -642,9 +645,15 @@ def fit_copy_tokenizer(
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
 
     excl = exclude_src_set or set()
-    avail = [i for i in range(len(src_offs)) if i not in excl]
-    if not avail:
-        avail = list(range(len(src_offs)))
+    if allowed_src_indices is not None:
+        base_pool = [int(i) for i in allowed_src_indices]
+        avail = [i for i in base_pool if i not in excl]
+        if not avail:
+            avail = list(base_pool)
+    else:
+        avail = [i for i in range(len(src_offs)) if i not in excl]
+        if not avail:
+            avail = list(range(len(src_offs)))
     n_avail = len(avail)
     n_fit = min(n_avail, max(8, int(fit_docs)))
     rng = np.random.default_rng(seed + 1337)
@@ -1292,7 +1301,16 @@ def compute_prompt_hashes_and_shards(toks, offs: np.ndarray, tagger, n_shards: i
     return prompt_hashes, sess_hashes, shard_of, len(by_prompt), eff_shards
 
 
-def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, k_holdout: int, seed: int, seq_len: int):
+def pick_unseen_holdout_docs(
+    offs: np.ndarray,
+    meta,
+    prompt_hashes: np.ndarray,
+    k_holdout: int,
+    seed: int,
+    seq_len: int,
+    forbidden_repos=None,
+    forbidden_phs=None,
+):
     """Picks up to `k_holdout` repo-unique small-repo (or singleton-prompt) sessions strictly from `--data/train`."""
     n = len(offs)
     if k_holdout <= 0 or n < max(64, k_holdout * 6):
@@ -1302,9 +1320,11 @@ def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, 
     max_l = int(max(seq_len, float(np.quantile(lens, 0.90))))
     rng = np.random.default_rng((seed, 271828))
 
+    forb_r = set(forbidden_repos) if forbidden_repos else set()
+    forb_p = {int(x) for x in forbidden_phs} if forbidden_phs else set()
     selected = []
     used_idx = set()
-    used_repos = set()
+    used_repos = set(forb_r)
     if meta is not None:
         res_arr, repos, _ = meta
         rc = collections.Counter(r for r in repos if r)
@@ -1317,8 +1337,8 @@ def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, 
             tier = [
                 i for i in range(n)
                 if repos[i] and (1 <= rc[repos[i]] <= max_rc)
-                and (repos[i] not in used_repos) and (i not in used_idx)
-                and (min_l <= lens[i] <= max_l)
+                and (repos[i] not in used_repos) and (int(prompt_hashes[i]) not in forb_p)
+                and (i not in used_idx) and (min_l <= lens[i] <= max_l)
             ]
             if not tier:
                 continue
@@ -1327,7 +1347,7 @@ def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, 
                 tier.sort(key=lambda idx_i: 0 if int(res_arr[idx_i]) == 1 else 1)
             for idx_i in tier:
                 rk = repos[idx_i]
-                if rk in used_repos:
+                if rk in used_repos or int(prompt_hashes[idx_i]) in forb_p:
                     continue
                 used_repos.add(rk)
                 used_idx.add(int(idx_i))
@@ -1335,17 +1355,32 @@ def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, 
                 if len(selected) >= k_holdout:
                     break
 
+    repos_fb = meta[1] if meta is not None else None
     if len(selected) < k_holdout:
         pc = collections.Counter(int(x) for x in prompt_hashes)
-        extra = [i for i in range(n) if pc[int(prompt_hashes[i])] == 1 and min_l <= lens[i] <= max_l and i not in used_idx]
+        extra = [
+            i for i in range(n)
+            if pc[int(prompt_hashes[i])] == 1 and int(prompt_hashes[i]) not in forb_p
+            and (repos_fb is None or not repos_fb[i] or repos_fb[i] not in used_repos)
+            and min_l <= lens[i] <= max_l and i not in used_idx
+        ]
         rng.shuffle(extra)
         for idx_i in extra:
+            if repos_fb is not None and repos_fb[idx_i]:
+                if repos_fb[idx_i] in used_repos:
+                    continue
+                used_repos.add(repos_fb[idx_i])
             used_idx.add(int(idx_i))
             selected.append(int(idx_i))
             if len(selected) >= k_holdout:
                 break
     if len(selected) < k_holdout:
-        extra2 = [i for i in range(n) if lens[i] >= min_l and i not in used_idx]
+        extra2 = [
+            i for i in range(n)
+            if lens[i] >= min_l and i not in used_idx
+            and int(prompt_hashes[i]) not in forb_p
+            and (repos_fb is None or not repos_fb[i] or repos_fb[i] not in forb_r)
+        ]
         rng.shuffle(extra2)
         for idx_i in extra2:
             used_idx.add(int(idx_i))
@@ -2681,10 +2716,10 @@ def _compute_doc_hashes_arr(arr_u16: np.ndarray, tagger):
 
 def _fused_worker_pass1(task):
     w_id, d0, d1 = task
-    src_toks, src_offs, src_dec, ctok, tagger, doc_indices, tmp_dir = _FUSED_SETUP_CTX
+    src_toks, src_offs, src_dec, ctok, tagger, doc_indices, tmp_dir, file_prefix = _FUSED_SETUP_CTX
     bos_id, eos_id = int(ctok.bos_id), int(ctok.eos_id)
-    tok_sh_path = os.path.join(tmp_dir, f"tok_{w_id}.u16")
-    cat_sh_path = os.path.join(tmp_dir, f"cat_{w_id}.u8")
+    tok_sh_path = os.path.join(tmp_dir, f"{file_prefix}tok_{w_id}.u16")
+    cat_sh_path = os.path.join(tmp_dir, f"{file_prefix}cat_{w_id}.u8")
     n_slice = max(0, d1 - d0)
     lens = np.empty(n_slice, dtype=np.int64)
     phs = np.empty(n_slice, dtype=np.uint64)
@@ -2736,11 +2771,11 @@ def _fused_worker_pass1(task):
 
 
 def _fused_worker_merge(task):
-    w_id, tok_off_elems, tok_len_elems, tmp_dir = task
-    tok_sh_path = os.path.join(tmp_dir, f"tok_{w_id}.u16")
-    cat_sh_path = os.path.join(tmp_dir, f"cat_{w_id}.u8")
-    merged_u16 = os.path.join(tmp_dir, "merged.u16")
-    merged_u8 = os.path.join(tmp_dir, "merged_cats.u8")
+    w_id, tok_off_elems, tok_len_elems, tmp_dir, file_prefix = task
+    tok_sh_path = os.path.join(tmp_dir, f"{file_prefix}tok_{w_id}.u16")
+    cat_sh_path = os.path.join(tmp_dir, f"{file_prefix}cat_{w_id}.u8")
+    merged_u16 = os.path.join(tmp_dir, f"{file_prefix}merged.u16")
+    merged_u8 = os.path.join(tmp_dir, f"{file_prefix}merged_cats.u8")
     if tok_len_elems > 0:
         fd_t = os.open(merged_u16, os.O_WRONLY)
         try:
@@ -2772,6 +2807,527 @@ def _fused_worker_merge(task):
         except OSError:
             pass
     return w_id
+
+
+def _retokenize_subset(
+    src_toks,
+    src_offs: np.ndarray,
+    src_dec: SourceDecoder,
+    ctok: M.CopyTikTok,
+    tagger: ToolArgsTokenTagger,
+    doc_indices: np.ndarray,
+    tmp_dir: str,
+    file_prefix: str = "",
+    max_workers: int = 64,
+):
+    global _FUSED_SETUP_CTX
+    doc_indices = np.asarray(doc_indices, dtype=np.int64)
+    eff_workers = min(int(max_workers), max(1, len(doc_indices)))
+    bounds = np.linspace(0, len(doc_indices), eff_workers + 1, dtype=np.int64)
+    tasks_p1 = [(w_i, int(bounds[w_i]), int(bounds[w_i + 1])) for w_i in range(eff_workers)]
+    merged_u16 = os.path.join(tmp_dir, f"{file_prefix}merged.u16")
+    merged_u8 = os.path.join(tmp_dir, f"{file_prefix}merged_cats.u8")
+    _FUSED_SETUP_CTX = (src_toks, src_offs, src_dec, ctok, tagger, doc_indices, tmp_dir, file_prefix)
+    try:
+        if len(doc_indices) == 0:
+            res_p1 = []
+            total_toks = 0
+            with open(merged_u16, "wb") as f_m16:
+                f_m16.truncate(0)
+            with open(merged_u8, "wb") as f_m8:
+                f_m8.truncate(0)
+        elif eff_workers > 1:
+            mp_ctx = multiprocessing.get_context("fork")
+            pool = mp_ctx.Pool(processes=eff_workers)
+            try:
+                res_p1 = pool.map(_fused_worker_pass1, tasks_p1)
+                res_p1.sort(key=lambda x: x[0])
+                sh_lens = [int(r[1].sum()) for r in res_p1]
+                total_toks = int(sum(sh_lens))
+                with open(merged_u16, "wb") as f_m16:
+                    f_m16.truncate(total_toks * 2)
+                with open(merged_u8, "wb") as f_m8:
+                    f_m8.truncate(total_toks)
+                sh_offs = np.cumsum([0] + sh_lens[:-1])
+                tasks_p2 = [(w_i, int(sh_offs[w_i]), sh_lens[w_i], tmp_dir, file_prefix) for w_i in range(eff_workers)]
+                pool.map(_fused_worker_merge, tasks_p2)
+            finally:
+                pool.close()
+                pool.join()
+        else:
+            res_p1 = [_fused_worker_pass1(tasks_p1[0])]
+            total_toks = int(res_p1[0][1].sum())
+            with open(merged_u16, "wb") as f_m16:
+                f_m16.truncate(total_toks * 2)
+            with open(merged_u8, "wb") as f_m8:
+                f_m8.truncate(total_toks)
+            _fused_worker_merge((0, 0, total_toks, tmp_dir, file_prefix))
+    finally:
+        _FUSED_SETUP_CTX = None
+
+    flat_lens = np.concatenate([r[1] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.int64)
+    prompt_hashes = np.concatenate([r[2] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.uint64)
+    sess_hashes = np.concatenate([r[3] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.uint64)
+    repo_fb_list = []
+    for r in res_p1:
+        repo_fb_list.extend(r[4])
+
+    ends = np.cumsum(flat_lens)
+    starts = np.empty_like(ends)
+    if len(ends) > 0:
+        starts[0] = 0
+        if len(ends) > 1:
+            starts[1:] = ends[:-1]
+    offs = np.stack([starts, ends], axis=1) if len(ends) > 0 else np.zeros((0, 2), dtype=np.int64)
+    np.save(os.path.join(tmp_dir, f"{file_prefix}offs.npy"), offs)
+    np.save(os.path.join(tmp_dir, f"{file_prefix}doc_indices.npy"), doc_indices)
+    np.save(os.path.join(tmp_dir, f"{file_prefix}prompt_hashes.npy"), prompt_hashes)
+    np.save(os.path.join(tmp_dir, f"{file_prefix}sess_hashes.npy"), sess_hashes)
+    return offs, prompt_hashes, sess_hashes, repo_fb_list, int(total_toks), int(eff_workers)
+
+
+def _iter_gz_stream_chunks(file_path: str, buf_size: int = 16777216):
+    fast_gz = shutil.which("igzip") or shutil.which("pigz")
+    if fast_gz:
+        p = subprocess.Popen([fast_gz, "-dc", file_path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            while True:
+                buf = p.stdout.read(buf_size)
+                if not buf:
+                    break
+                yield buf
+            if p.wait() == 0:
+                return
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            if p.stdout is not None:
+                p.stdout.close()
+    try:
+        import pyarrow as pa
+        with pa.input_stream(file_path, compression="gzip", buffer_size=buf_size) as s:
+            while True:
+                buf = s.read(buf_size)
+                if not buf:
+                    break
+                yield buf
+        return
+    except Exception:
+        pass
+    gz_bin = shutil.which("gzip")
+    if gz_bin:
+        p = subprocess.Popen([gz_bin, "-dc", file_path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            while True:
+                buf = p.stdout.read(4194304)
+                if not buf:
+                    break
+                yield buf
+            if p.wait() == 0:
+                return
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            if p.stdout is not None:
+                p.stdout.close()
+    import zlib
+    with open(file_path, "rb") as fp:
+        dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        while True:
+            buf = fp.read(4194304)
+            if not buf:
+                tail = dec.flush()
+                if tail:
+                    yield tail
+                break
+            while buf:
+                out = dec.decompress(buf)
+                if out:
+                    yield out
+                if dec.eof:
+                    rem = dec.unused_data
+                    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    buf = rem
+                else:
+                    buf = b""
+
+
+def _atomic_write_json(path: str, obj: dict):
+    tmp_p = f"{path}.tmp.{os.getpid()}"
+    with open(tmp_p, "w", encoding="utf-8") as f:
+        json.dump(obj, f)
+    os.replace(tmp_p, path)
+
+
+def _sub10_worker_main(cfg_path: str):
+    """Non-CUDA background `sub10` streamer (crediting @sr-22 #7e48d0d progressive streaming concept):
+    emits Stage-1 `sub10` prefix at `prefix_docs` (~15s) so 8xH100 Stage 1 starts immediately, then finishes
+    scanning 100% of `sessions.jsonl.gz` and retokenizes the full `sub10` corpus for Stage 1->2 hot-swap.
+    """
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    gz_path = str(cfg["gz_path"])
+    train_dir = str(cfg["train_dir"])
+    tok_src_path = str(cfg["tok_src_path"])
+    expected_n = int(cfg["expected_n"])
+    prefix_docs = int(cfg["prefix_docs"])
+    tmp_dir = str(cfg["tmp_dir"])
+    s1_json_path = str(cfg["s1_json_path"])
+    tok_ready_path = str(cfg["tok_ready_path"])
+    full_json_path = str(cfg["full_json_path"])
+    timeout_s = float(cfg["timeout_s"])
+    max_steps = int(cfg.get("max_steps", 0))
+    batch = int(cfg.get("batch", 8))
+    seq_len = int(cfg.get("seq_len", 32768))
+
+    t0 = time.perf_counter()
+    re_res = re.compile(rb'"resolved"\s*:\s*(true|false|1|0|null)')
+    re_repo = re.compile(rb'"repo_key"\s*:\s*"([^"]*)"')
+    re_repo2 = re.compile(rb'"repo"\s*:\s*"([^"]*)"')
+    re_inst = re.compile(rb'"instance_id"\s*:\s*"([^"]*)"')
+
+    first_line = bytearray()
+    for u in _iter_gz_stream_chunks(gz_path):
+        nl = u.find(b"\n")
+        if nl >= 0:
+            first_line.extend(u[:nl])
+            break
+        first_line.extend(u)
+        if len(first_line) > 262144:
+            break
+    if not first_line:
+        sys.exit(2)
+
+    t_idx = first_line.find(b'"text":')
+    if t_idx < 0:
+        t_idx = first_line.find(b'"messages":')
+    hdr1 = bytes(first_line[:t_idx] if (0 < t_idx <= 1024) else first_line[:1024])
+    fast_ok = (
+        (re_res.search(hdr1) is not None or re_repo.search(hdr1) is not None or re_repo2.search(hdr1) is not None)
+        and (t_idx < 0 or t_idx <= 1024)
+    )
+
+    res_list = []
+    repos_list = []
+    insts_list = []
+    matched = []
+    repo_sub10_cache = {}
+    s1_emitted = False
+
+    def _record_row(rv: int, rk: str, ik: str):
+        nonlocal s1_emitted
+        idx_cur = len(res_list)
+        if idx_cur >= expected_n:
+            return
+        res_list.append(int(rv))
+        repos_list.append(rk)
+        insts_list.append(ik)
+        if rk:
+            is_s10 = repo_sub10_cache.get(rk)
+            if is_s10 is None:
+                is_s10 = hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+                repo_sub10_cache[rk] = is_s10
+            if is_s10:
+                matched.append(idx_cur)
+        if (
+            not s1_emitted
+            and prefix_docs < expected_n
+            and len(res_list) >= prefix_docs
+            and len(matched) >= 32
+        ):
+            _atomic_write_json(s1_json_path, {
+                "is_complete": False,
+                "n_scanned": int(len(res_list)),
+                "scan_s": round(time.perf_counter() - t0, 2),
+                "doc_indices": [int(x) for x in matched],
+                "res": [int(res_list[x]) for x in matched],
+                "repos": [repos_list[x] for x in matched],
+                "insts": [insts_list[x] for x in matched],
+            })
+            s1_emitted = True
+
+    def _emit_hdr_bytes(hdr: bytes):
+        idx_t = hdr.find(b'"text":')
+        if idx_t > 0:
+            hdr = hdr[:idx_t]
+        mr = re_res.search(hdr)
+        mk = re_repo.search(hdr) or re_repo2.search(hdr)
+        mi = re_inst.search(hdr)
+        if mr:
+            v = mr.group(1)
+            rv = 1 if v in (b"1", b"true") else (0 if v in (b"0", b"false") else -1)
+        else:
+            rv = -1
+        rk = mk.group(1).decode("utf-8", "ignore").replace("\t", " ").replace("\n", " ") if mk else ""
+        ik = mi.group(1).decode("utf-8", "ignore").replace("\t", " ").replace("\n", " ") if mi else ""
+        _record_row(rv, rk, ik)
+
+    if fast_ok:
+        need_hdr = True
+        hdr_buf = bytearray()
+        for chunk in _iter_gz_stream_chunks(gz_path):
+            if time.perf_counter() - t0 > timeout_s:
+                sys.exit(3)
+            pos = 0
+            clen = len(chunk)
+            while pos < clen:
+                if need_hdr:
+                    nl = chunk.find(b"\n", pos)
+                    if nl >= 0:
+                        rem = 1024 - len(hdr_buf)
+                        if rem > 0:
+                            hdr_buf.extend(chunk[pos:min(nl, pos + rem)])
+                        if hdr_buf:
+                            _emit_hdr_bytes(bytes(hdr_buf))
+                        hdr_buf.clear()
+                        pos = nl + 1
+                        need_hdr = True
+                    else:
+                        rem = 1024 - len(hdr_buf)
+                        if rem > 0:
+                            hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
+                        if len(hdr_buf) >= 1024:
+                            need_hdr = False
+                        break
+                else:
+                    nl = chunk.find(b"\n", pos)
+                    if nl >= 0:
+                        if hdr_buf:
+                            _emit_hdr_bytes(bytes(hdr_buf))
+                        hdr_buf.clear()
+                        pos = nl + 1
+                        need_hdr = True
+                    else:
+                        break
+        if hdr_buf:
+            _emit_hdr_bytes(bytes(hdr_buf))
+    else:
+        line_buf = bytearray()
+        for chunk in _iter_gz_stream_chunks(gz_path):
+            if time.perf_counter() - t0 > timeout_s:
+                sys.exit(3)
+            pos = 0
+            while True:
+                nl = chunk.find(b"\n", pos)
+                if nl < 0:
+                    line_buf.extend(chunk[pos:])
+                    break
+                line_buf.extend(chunk[pos:nl])
+                if line_buf:
+                    d = json.loads(line_buf)
+                    rv = d.get("resolved")
+                    rvi = -1 if rv is None else int(bool(rv))
+                    rk = str(d.get("repo_key") or d.get("repo") or "").replace("\t", " ").replace("\n", " ")
+                    ik = str(d.get("instance_id") or "").replace("\t", " ").replace("\n", " ")
+                    _record_row(rvi, rk, ik)
+                    line_buf.clear()
+                pos = nl + 1
+        if line_buf:
+            d = json.loads(line_buf)
+            rv = d.get("resolved")
+            rvi = -1 if rv is None else int(bool(rv))
+            rk = str(d.get("repo_key") or d.get("repo") or "").replace("\t", " ").replace("\n", " ")
+            ik = str(d.get("instance_id") or "").replace("\t", " ").replace("\n", " ")
+            _record_row(rvi, rk, ik)
+
+    t_scan = time.perf_counter() - t0
+    if len(matched) < 8 and expected_n > 0:
+        matched = list(range(0, expected_n, max(1, min(10, expected_n // max(1, min(8, expected_n))))))
+    while len(res_list) < expected_n:
+        res_list.append(-1)
+        repos_list.append("")
+        insts_list.append("")
+
+    if not s1_emitted:
+        _atomic_write_json(s1_json_path, {
+            "is_complete": True,
+            "n_scanned": int(len(res_list)),
+            "scan_s": round(t_scan, 2),
+            "doc_indices": [int(x) for x in matched],
+            "res": [int(res_list[x]) for x in matched],
+            "repos": [repos_list[x] for x in matched],
+            "insts": [insts_list[x] for x in matched],
+        })
+        return
+
+    full_pool = np.asarray(matched, dtype=np.int64)
+    if 0 < max_steps <= 16 and seq_len < 8192 and len(full_pool) > 96:
+        sel_pos = np.linspace(0, len(full_pool) - 1, min(len(full_pool), max(96, max_steps * batch * 10)), dtype=np.int64)
+        full_doc_indices = full_pool[sel_pos]
+    else:
+        full_doc_indices = full_pool
+
+    t_wait_tok = time.perf_counter()
+    tok_info = None
+    while time.perf_counter() - t_wait_tok < max(60.0, timeout_s - (time.perf_counter() - t0)):
+        if os.path.isfile(tok_ready_path):
+            try:
+                with open(tok_ready_path, "r", encoding="utf-8") as f_tr:
+                    tok_info = json.load(f_tr)
+                break
+            except Exception:
+                pass
+        time.sleep(0.05)
+    if tok_info is None:
+        sys.exit(4)
+
+    t_ret0 = time.perf_counter()
+    ctok = M.CopyTikTok.load(str(tok_info["custom_tok_path"]))
+    tagger = ToolArgsTokenTagger(ctok)
+    src_toks, src_offs = load_source_tokens(train_dir)
+    src_dec = SourceDecoder(tok_src_path)
+    n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
+    bg_workers = min(32, max(2, n_cpu // 2))
+    _, _, _, _, total_toks, eff_w = _retokenize_subset(
+        src_toks, src_offs, src_dec, ctok, tagger, full_doc_indices,
+        tmp_dir=tmp_dir, file_prefix="full_", max_workers=bg_workers,
+    )
+    t_ret = time.perf_counter() - t_ret0
+    _atomic_write_json(full_json_path, {
+        "n_scanned": int(len(res_list)),
+        "n_docs": int(len(full_doc_indices)),
+        "total_toks": int(total_toks),
+        "scan_s": round(t_scan, 2),
+        "retok_s": round(t_ret, 2),
+        "workers": int(eff_w),
+        "res": [int(res_list[int(x)]) for x in full_doc_indices],
+        "repos": [repos_list[int(x)] for x in full_doc_indices],
+        "insts": [insts_list[int(x)] for x in full_doc_indices],
+    })
+
+
+class Sub10Streamer:
+    """Rank-0 non-CUDA background controller for progressive `--sub10 1` setup & Stage 1->2 hot-swap."""
+
+    def __init__(self, args, train_dir: str, tok_src_path: str, expected_n: int, prefix_docs: int, tmp_dir: str):
+        self.tmp_dir = tmp_dir
+        self.timeout_s = float(args.meta_timeout_s)
+        self._t0 = time.perf_counter()
+        self.s1_json_path = os.path.join(tmp_dir, "_sub10_s1.json")
+        self.tok_ready_path = os.path.join(tmp_dir, "_sub10_tok_ready.json")
+        self.full_json_path = os.path.join(tmp_dir, "_sub10_full.json")
+        self.cfg_path = os.path.join(tmp_dir, "_sub10_worker_cfg.json")
+        self._proc = None
+        self.gz_path = None
+        for fn in ("sessions.jsonl.gz", "traces.jsonl.gz", "raw.jsonl.gz"):
+            cand = os.path.join(train_dir, fn)
+            if os.path.isfile(cand):
+                self.gz_path = cand
+                break
+        if self.gz_path is not None and expected_n > 0:
+            _atomic_write_json(self.cfg_path, {
+                "gz_path": self.gz_path,
+                "train_dir": train_dir,
+                "tok_src_path": tok_src_path,
+                "expected_n": int(expected_n),
+                "prefix_docs": int(prefix_docs),
+                "tmp_dir": tmp_dir,
+                "s1_json_path": self.s1_json_path,
+                "tok_ready_path": self.tok_ready_path,
+                "full_json_path": self.full_json_path,
+                "timeout_s": self.timeout_s,
+                "max_steps": int(args.max_steps),
+                "batch": int(args.batch),
+                "seq_len": int(args.seq_len),
+            })
+            env = dict(os.environ)
+            env["CUDA_VISIBLE_DEVICES"] = ""
+            for k_ddp in ("RANK", "LOCAL_RANK", "WORLD_SIZE", "GROUP_RANK", "ROLE_RANK"):
+                env.pop(k_ddp, None)
+            self._proc = subprocess.Popen(
+                [
+                    sys.executable, os.path.abspath(__file__),
+                    "--data", str(args.data), "--out", str(args.out),
+                    "--_sub10_worker", self.cfg_path,
+                ],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+
+    @property
+    def has_source(self) -> bool:
+        return self._proc is not None
+
+    def wait_s1(self, max_wait_s: float = 240.0):
+        if self._proc is None:
+            return None, "no_source"
+        t_w0 = time.perf_counter()
+        while time.perf_counter() - t_w0 < max_wait_s:
+            if os.path.isfile(self.s1_json_path):
+                try:
+                    with open(self.s1_json_path, "r", encoding="utf-8") as f:
+                        return json.load(f), None
+                except Exception:
+                    pass
+            rc = self._proc.poll()
+            if rc is not None:
+                if os.path.isfile(self.s1_json_path):
+                    try:
+                        with open(self.s1_json_path, "r", encoding="utf-8") as f:
+                            return json.load(f), None
+                    except Exception:
+                        pass
+                err_b = self._proc.stderr.read() if self._proc.stderr is not None else b""
+                self._proc = None
+                return None, f"rc={rc}:{(err_b or b'').decode('utf-8', 'ignore').strip()[:160]}"
+            time.sleep(0.04)
+        return None, "s1_timeout"
+
+    def notify_tok_ready(self, custom_tok_path: str):
+        _atomic_write_json(self.tok_ready_path, {"custom_tok_path": str(custom_tok_path), "ts": time.time()})
+
+    def try_join_full(self, max_wait_s: float = 0.0):
+        t_w0 = time.perf_counter()
+        while True:
+            if os.path.isfile(self.full_json_path):
+                try:
+                    with open(self.full_json_path, "r", encoding="utf-8") as f:
+                        info = json.load(f)
+                    if self._proc is not None:
+                        try:
+                            self._proc.wait(timeout=1.0)
+                        except Exception:
+                            pass
+                        self._proc = None
+                    return info, None
+                except Exception:
+                    pass
+            if self._proc is None:
+                return None, "closed"
+            rc = self._proc.poll()
+            if rc is not None:
+                if os.path.isfile(self.full_json_path):
+                    try:
+                        with open(self.full_json_path, "r", encoding="utf-8") as f:
+                            info = json.load(f)
+                        self._proc = None
+                        return info, None
+                    except Exception:
+                        pass
+                err_b = self._proc.stderr.read() if self._proc.stderr is not None else b""
+                self._proc = None
+                return None, f"rc={rc}:{(err_b or b'').decode('utf-8', 'ignore').strip()[:160]}"
+            if time.perf_counter() - t_w0 >= max_wait_s:
+                return None, "running"
+            time.sleep(0.05)
+
+    def close(self):
+        if self._proc is not None:
+            if self._proc.poll() is None:
+                try:
+                    self._proc.kill()
+                    self._proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+            if self._proc.stderr is not None:
+                try:
+                    self._proc.stderr.close()
+                except Exception:
+                    pass
+            self._proc = None
 
 
 def assign_shards_from_prompt_hashes(prompt_hashes: np.ndarray, n_shards: int, seed: int):
@@ -2808,6 +3364,8 @@ def split_and_guard_holdout_docs(
     seq_len: int,
     prev_fit=None,
     prev_val=None,
+    forbidden_repos=None,
+    forbidden_phs=None,
 ):
     """Selects (or refines on metadata hot-swap) strictly repo-disjoint `ptr_fit_docs`, `val_eval_docs`, and `train_excl`."""
     n = len(offs)
@@ -2816,7 +3374,10 @@ def split_and_guard_holdout_docs(
 
     if prev_fit is None and prev_val is None:
         k_tot = max(0, int(k_ptr_fit) + int(k_val))
-        raw_hold = pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_tot, seed, seq_len)
+        raw_hold = pick_unseen_holdout_docs(
+            offs, meta, prompt_hashes, k_tot, seed, seq_len,
+            forbidden_repos=forbidden_repos, forbidden_phs=forbidden_phs,
+        )
         rng_sp = np.random.default_rng((int(seed), 88881))
         shuf = list(raw_hold)
         rng_sp.shuffle(shuf)
@@ -2866,7 +3427,6 @@ def split_and_guard_holdout_docs(
 
 def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
-    global _FUSED_SETUP_CTX
     train_dir = os.path.join(args.data, "train")
     tok_src_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"), args.data)
     src_toks, src_offs = load_source_tokens(train_dir)
@@ -2881,41 +3441,77 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             except OSError:
                 pass
 
-        # 1. Launch PyArrow SIMD streaming metadata scanner IMMEDIATELY in background
-        meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
         n_total = len(src_offs)
-
-        # Optional [B][15m-sub10] strict zero-leakage subset: sessions where sha1(repo_key).hexdigest().endswith("0")
+        meta_scanner = None
+        sub10_streamer = None
+        sub10_s1_meta = None
+        sub10_pending = False
+        sub10_s1_scan_s = 0.0
         sub10_pool = None
+
         if args.sub10:
-            raw_m_sub, _, _ = meta_scanner.join()
-            if raw_m_sub is not None:
-                _, repos_sub, _ = raw_m_sub
+            # Optional [B][15m-sub10] strict zero-leakage subset: sessions where sha1(repo_key).hexdigest().endswith("0").
+            # Uses progressive non-CUDA Sub10Streamer so Stage 1 launches in ~22s instead of stalling 8xH100 for ~115s.
+            est_sub10_bytes = int(int(src_offs[-1, 1]) * 0.25 * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_sub10_bytes, args.out)
+            has_stage_transition = (
+                bool(args.prog_3stage)
+                and int(args.seq_len) >= 512
+                and (int(args.max_steps) == 0 or int(args.max_steps) >= 6)
+            )
+            eff_prefix = max(256, int(args.sub10_prefix_docs)) if has_stage_transition else n_total
+            sub10_streamer = Sub10Streamer(args, train_dir, tok_src_path, n_total, eff_prefix, tmp_dir)
+            s1_info = None
+            if sub10_streamer.has_source:
+                s1_info, _ = sub10_streamer.wait_s1(max_wait_s=float(args.meta_timeout_s))
+            if s1_info is not None and len(s1_info.get("doc_indices", ())) > 0:
+                sub10_pool = np.asarray(s1_info["doc_indices"], dtype=np.int64)
+                sub10_s1_meta = (
+                    np.asarray(s1_info["res"], dtype=np.int8),
+                    list(s1_info["repos"]),
+                    list(s1_info["insts"]),
+                )
+                sub10_pending = not bool(s1_info.get("is_complete", True))
+                sub10_s1_scan_s = float(s1_info.get("scan_s", 0.0))
+                if not sub10_pending:
+                    sub10_streamer.close()
+                    sub10_streamer = None
             else:
+                if sub10_streamer is not None:
+                    sub10_streamer.close()
+                    sub10_streamer = None
                 repos_sub = []
                 for d_i in range(n_total):
                     s0, s1 = int(src_offs[d_i, 0]), int(src_offs[d_i, 1])
-                    txt_h, _ = src_dec.decode_body(src_toks, s0, min(s1, s0 + 768))
+                    txt_h, _, _ = src_dec.decode_body(src_toks, s0, min(s1, s0 + 768))
                     m_r = REPO_RE.search(txt_h)
                     repos_sub.append(m_r.group(1) if m_r else "")
-            matched = [
-                d_i for d_i, rk in enumerate(repos_sub)
-                if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
-            ]
-            if len(matched) < 8 and n_total > 0:
-                # Tiny synthetic smoke-test fallback when synthetic texts lack matching repo hashes
-                matched = list(range(0, n_total, max(1, min(10, n_total // max(1, min(8, n_total))))))
-            sub10_pool = np.asarray(matched, dtype=np.int64)
+                matched = [
+                    d_i for d_i, rk in enumerate(repos_sub)
+                    if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+                ]
+                if len(matched) < 8 and n_total > 0:
+                    matched = list(range(0, n_total, max(1, min(10, n_total // max(1, min(8, n_total))))))
+                sub10_pool = np.asarray(matched, dtype=np.int64)
+                sub10_s1_meta = (
+                    np.full(len(sub10_pool), -1, dtype=np.int8),
+                    [repos_sub[int(x)] for x in sub10_pool],
+                    [""] * len(sub10_pool),
+                )
+                sub10_pending = False
+        else:
+            # 1. Launch PyArrow SIMD streaming metadata scanner IMMEDIATELY in background
+            meta_scanner = AsyncMetadataScanner(train_dir, n_total, timeout_s=args.meta_timeout_s)
+            tmp_dir = None
 
         # 2. Fit IsoHomoCopyTikTok BPE across all 96 CPU cores (strictly inside sub10_pool when --sub10 1)
         t_tok0 = time.perf_counter()
         need_hold = bool(args.dyn_eval or args.ptr_enable or args.ema_enable or args.swa_enable or args.calib_tau)
         if sub10_pool is not None:
-            sub10_set = set(int(x) for x in sub10_pool)
-            pre_hold_src = set(i for i in range(n_total) if i not in sub10_set)
+            pre_hold_src = set()
             if need_hold and len(sub10_pool) >= 32:
                 rng_h = np.random.default_rng((args.seed, 9911))
-                cand_pool = rng_h.choice(sub10_pool, size=min(32, len(sub10_pool) // 16), replace=False)
+                cand_pool = rng_h.choice(sub10_pool, size=min(32, max(2, len(sub10_pool) // 16)), replace=False)
                 pre_hold_src.update(int(x) for x in cand_pool)
         else:
             pre_hold_src = set()
@@ -2929,11 +3525,15 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             fit_docs=args.tok_fit_docs,
             seed=args.seed,
             exclude_src_set=pre_hold_src,
+            allowed_src_indices=sub10_pool,
             slice_toks=args.tok_fit_slice_toks,
             max_mb=args.tok_fit_max_mb,
             tc_frac=args.tok_fit_tc_frac,
         )
-        ctok.save(os.path.join(args.out, "custom_tok.json"))
+        custom_tok_path = os.path.join(args.out, "custom_tok.json")
+        ctok.save(custom_tok_path)
+        if sub10_streamer is not None and sub10_pending:
+            sub10_streamer.notify_tok_ready(custom_tok_path)
         t_tok_fit = time.perf_counter() - t_tok0
 
         # 3. Calibrate & run 64-worker forked fused `decode + repo_fb + encode + 9-cat pretag + hashes`
@@ -2947,6 +3547,9 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             if 0 < args.max_steps <= 16 and args.seq_len < 8192 and len(sub10_pool) > 96:
                 sel_pos = np.linspace(0, len(sub10_pool) - 1, min(len(sub10_pool), max(96, args.max_steps * args.batch * 10)), dtype=np.int64)
                 doc_indices = sub10_pool[sel_pos]
+                if sub10_s1_meta is not None:
+                    r_a, rp_l, in_l = sub10_s1_meta
+                    sub10_s1_meta = (r_a[sel_pos], [rp_l[int(p)] for p in sel_pos], [in_l[int(p)] for p in sel_pos])
             else:
                 doc_indices = sub10_pool
             n_use = len(doc_indices)
@@ -2978,61 +3581,13 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
                 if n_use < n_total
                 else np.arange(n_total, dtype=np.int64)
             )
-        eff_workers = min(n_workers, max(1, len(doc_indices)))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+            est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
 
-        bounds = np.linspace(0, len(doc_indices), eff_workers + 1, dtype=np.int64)
-        tasks_p1 = [(w_i, int(bounds[w_i]), int(bounds[w_i + 1])) for w_i in range(eff_workers)]
-        _FUSED_SETUP_CTX = (src_toks, src_offs, src_dec, ctok, tagger, doc_indices, tmp_dir)
-        try:
-            if eff_workers > 1:
-                mp_ctx = multiprocessing.get_context("fork")
-                pool = mp_ctx.Pool(processes=eff_workers)
-                try:
-                    res_p1 = pool.map(_fused_worker_pass1, tasks_p1)
-                    res_p1.sort(key=lambda x: x[0])
-                    sh_lens = [int(r[1].sum()) for r in res_p1]
-                    total_toks = int(sum(sh_lens))
-                    with open(os.path.join(tmp_dir, "merged.u16"), "wb") as f_m16:
-                        f_m16.truncate(total_toks * 2)
-                    with open(os.path.join(tmp_dir, "merged_cats.u8"), "wb") as f_m8:
-                        f_m8.truncate(total_toks)
-                    sh_offs = np.cumsum([0] + sh_lens[:-1])
-                    tasks_p2 = [(w_i, int(sh_offs[w_i]), sh_lens[w_i], tmp_dir) for w_i in range(eff_workers)]
-                    pool.map(_fused_worker_merge, tasks_p2)
-                finally:
-                    pool.close()
-                    pool.join()
-            else:
-                res_p1 = [_fused_worker_pass1(tasks_p1[0])]
-                total_toks = int(res_p1[0][1].sum())
-                with open(os.path.join(tmp_dir, "merged.u16"), "wb") as f_m16:
-                    f_m16.truncate(total_toks * 2)
-                with open(os.path.join(tmp_dir, "merged_cats.u8"), "wb") as f_m8:
-                    f_m8.truncate(total_toks)
-                _fused_worker_merge((0, 0, total_toks, tmp_dir))
-        finally:
-            _FUSED_SETUP_CTX = None
-
-        flat_lens = np.concatenate([r[1] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.int64)
-        prompt_hashes = np.concatenate([r[2] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.uint64)
-        sess_hashes = np.concatenate([r[3] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.uint64)
-        repo_fb_list = []
-        for r in res_p1:
-            repo_fb_list.extend(r[4])
-
-        ends = np.cumsum(flat_lens)
-        starts = np.empty_like(ends)
-        if len(ends) > 0:
-            starts[0] = 0
-            if len(ends) > 1:
-                starts[1:] = ends[:-1]
-        offs = np.stack([starts, ends], axis=1) if len(ends) > 0 else np.zeros((0, 2), dtype=np.int64)
-        np.save(os.path.join(tmp_dir, "offs.npy"), offs)
-        np.save(os.path.join(tmp_dir, "doc_indices.npy"), doc_indices)
-        np.save(os.path.join(tmp_dir, "prompt_hashes.npy"), prompt_hashes)
-        np.save(os.path.join(tmp_dir, "sess_hashes.npy"), sess_hashes)
+        offs, prompt_hashes, sess_hashes, repo_fb_list, total_toks, eff_workers = _retokenize_subset(
+            src_toks, src_offs, src_dec, ctok, tagger, doc_indices,
+            tmp_dir=tmp_dir, file_prefix="", max_workers=n_workers,
+        )
 
         retok_s = round(time.perf_counter() - t_retok0, 2)
         ready_info = {
@@ -3045,13 +3600,14 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             "retok_s": retok_s,
             "workers": int(eff_workers),
             "cal_mb_s_1c": round(cal_mb_s, 2),
+            "sub10_pending": bool(sub10_pending),
+            "sub10_s1_scan_s": round(sub10_s1_scan_s, 2),
         }
-        tmp_flag = ready_flag + f".tmp.{os.getpid()}"
-        with open(tmp_flag, "w", encoding="utf-8") as f_rf:
-            json.dump(ready_info, f_rf)
-        os.replace(tmp_flag, ready_flag)
+        _atomic_write_json(ready_flag, ready_info)
     else:
         meta_scanner = None
+        sub10_streamer = None
+        sub10_s1_meta = None
         repo_fb_list = None
         t_wait0 = time.perf_counter()
         ready_info = None
@@ -3083,7 +3639,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     return (
         tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
         toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
-        repo_fb_list, meta_scanner, tmp_dir, ready_info,
+        repo_fb_list, meta_scanner, sub10_streamer, sub10_s1_meta, tmp_dir, ready_info,
     )
 
 
@@ -3099,12 +3655,16 @@ def _run_main():
     t_wall0 = time.perf_counter()
     t_start_epoch = time.time()
     args = parse()
+    if args._sub10_worker:
+        _sub10_worker_main(args._sub10_worker)
+        return
     use_ddp = "RANK" in os.environ
     rank = int(os.environ.get("RANK", "0")) if use_ddp else 0
     world = int(os.environ.get("WORLD_SIZE", "1")) if use_ddp else 1
 
     retok_tmp_dir = None
     meta_scanner = None
+    sub10_streamer = None
     loader = None
     _run_ok = False
     try:
@@ -3112,9 +3672,10 @@ def _run_main():
         (
             tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
             toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
-            repo_fb_list, meta_scanner, retok_tmp_dir, retok_stats,
+            repo_fb_list, meta_scanner, sub10_streamer, sub10_s1_meta, retok_tmp_dir, retok_stats,
         ) = run_pre_cuda_fused_setup(args, rank, world, t_start_epoch)
         t_tok_fit = float(retok_stats["tok_fit_s"])
+        sub10_pending = bool(retok_stats.get("sub10_pending", False))
         pretag_s = 0.0
 
         # Initialize CUDA + NCCL AFTER forked CPU workers have cleanly exited
@@ -3147,17 +3708,22 @@ def _run_main():
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Zero-wait metadata poll + Unseen-Repo Holdout Split (`ptr_fit_docs` + `val_eval_docs`) + Selection Plan
-        smoke_small = (0 < args.max_steps <= 16) or (len(offs) < 1024)
         need_val_hold = bool(args.ptr_enable or args.ema_enable or args.swa_enable or args.calib_tau or args.dyn_eval)
-        if smoke_small:
-            k_ptr_fit = min(8, max(2, len(offs) // 16)) if args.ptr_enable else 0
-            k_val_eval = min(4, max(2, len(offs) // 32)) if need_val_hold else 0
-        else:
-            k_ptr_fit = int(args.ptr_fit_docs) if args.ptr_enable else 0
-            k_val_eval = max(
-                int(args.ptr_val_docs) if (args.ptr_enable or args.ema_enable or args.swa_enable or args.calib_tau) else 0,
-                int(args.dyn_holdout_docs) if args.dyn_eval else 0,
-            )
+
+        def _compute_holdout_counts(n_docs_cur: int):
+            is_small = (0 < args.max_steps <= 16) or (n_docs_cur < 1024)
+            if is_small:
+                kp = min(8, max(2, n_docs_cur // 16)) if args.ptr_enable else 0
+                kv = min(4, max(2, n_docs_cur // 32)) if need_val_hold else 0
+            else:
+                kp = int(args.ptr_fit_docs) if args.ptr_enable else 0
+                kv = max(
+                    int(args.ptr_val_docs) if (args.ptr_enable or args.ema_enable or args.swa_enable or args.calib_tau) else 0,
+                    int(args.dyn_holdout_docs) if args.dyn_eval else 0,
+                )
+            return kp, kv
+
+        k_ptr_fit, k_val_eval = _compute_holdout_counts(len(offs))
 
         def _slice_raw_meta(raw_m):
             if raw_m is None:
@@ -3168,20 +3734,44 @@ def _run_main():
                 return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
             return raw_m
 
+        s1_all_repos = set()
+        s1_train_repos = set()
+        s1_train_phs = set()
         if rank == 0:
             shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
                 prompt_hashes, args.stratify_shards, args.seed + 1000
             )
-            raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
-            meta_pending = (meta_err == "running")
-            if raw_meta is not None:
-                active_meta = _slice_raw_meta(raw_meta)
+            if sub10_s1_meta is not None:
+                active_meta = sub10_s1_meta
+                meta_pending = False
+                meta_s = float(retok_stats.get("sub10_s1_scan_s", 0.0))
+                meta_err = None
+            elif meta_scanner is not None:
+                raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
+                meta_pending = (meta_err == "running")
+                if raw_meta is not None:
+                    active_meta = _slice_raw_meta(raw_meta)
+                else:
+                    active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
             else:
                 active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
+                meta_pending = False
+                meta_s = 0.0
+                meta_err = None
 
             ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
                 offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
             )
+            if sub10_pending:
+                s1_all_repos = {r for r in active_meta[1] if r}
+                s1_train_repos = {
+                    active_meta[1][i] for i in range(len(offs))
+                    if i not in train_excl_set and active_meta[1][i]
+                }
+                s1_train_phs = {
+                    int(prompt_hashes[i]) for i in range(len(offs))
+                    if i not in train_excl_set
+                }
             p_inc, repo_ids, sel_stats = compute_selection_plan(
                 offs, active_meta, prompt_hashes, train_excl_set,
                 T=args.seq_len,
@@ -3193,6 +3783,7 @@ def _run_main():
                 fix_sampler_inversion=bool(args.fix_sampler_inversion),
             )
             sel_stats["meta_pending_s1"] = bool(meta_pending)
+            sel_stats["sub10_pending_s1"] = bool(sub10_pending)
             sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
             sel_stats["n_val_eval"] = len(val_eval_docs)
             seen_probe_docs, val_res1_list = select_seen_probe_docs(
@@ -4155,6 +4746,126 @@ def _run_main():
                     })
                     loader.stop()
 
+                    # Hot-swap completed background `Sub10Streamer` full `sub10` corpus at Stage 1->2 (`0s` stall on 8xH100)
+                    if sub10_pending:
+                        t_hs0 = time.perf_counter()
+                        if rank == 0:
+                            wait_lim = 45.0 if cur_stage_idx == 0 else 5.0
+                            full_info, sub10_err = sub10_streamer.try_join_full(max_wait_s=wait_lim)
+                            if full_info is not None:
+                                tot_f = int(full_info["total_toks"])
+                                offs_f = np.load(os.path.join(retok_tmp_dir, "full_offs.npy"))
+                                phs_f = np.load(os.path.join(retok_tmp_dir, "full_prompt_hashes.npy"))
+                                toks_f = np.memmap(os.path.join(retok_tmp_dir, "full_merged.u16"), dtype=np.uint16, mode="r", shape=(tot_f,))
+                                cats_f = np.memmap(os.path.join(retok_tmp_dir, "full_merged_cats.u8"), dtype=np.uint8, mode="r", shape=(tot_f,))
+                                act_mf = (
+                                    np.asarray(full_info["res"], dtype=np.int8),
+                                    list(full_info["repos"]),
+                                    list(full_info["insts"]),
+                                )
+                                shard_f, n_pr_f, eff_sh_f = assign_shards_from_prompt_hashes(
+                                    phs_f, args.stratify_shards, args.seed + 1000
+                                )
+                                kp_f, kv_f = _compute_holdout_counts(len(offs_f))
+                                rem_unseen_repos = {r for r in act_mf[1] if r} - s1_all_repos
+                                forb_repos_use = (
+                                    s1_all_repos
+                                    if len(rem_unseen_repos) >= max(4, (kp_f + kv_f) * 2)
+                                    else s1_train_repos
+                                )
+                                fit_f, val_f, excl_f = split_and_guard_holdout_docs(
+                                    offs_f, act_mf, phs_f, kp_f, kv_f, args.seed, args.seq_len,
+                                    forbidden_repos=forb_repos_use, forbidden_phs=s1_train_phs,
+                                )
+                                p_inc_f, repo_ids_f, sel_st_f = compute_selection_plan(
+                                    offs_f, act_mf, phs_f, excl_f,
+                                    T=args.seq_len,
+                                    one_win_per_sess=bool(args.one_win_per_sess),
+                                    tier_a_frac=args.tier_a_frac,
+                                    repo_alpha=args.repo_alpha,
+                                    res0_rel=args.res0_rel,
+                                    dup_rel=args.dup_rel,
+                                    fix_sampler_inversion=bool(args.fix_sampler_inversion),
+                                )
+                                sel_st_f["sub10_hotswapped"] = True
+                                sel_st_f["sub10_scan_s"] = float(full_info.get("scan_s", 0.0))
+                                sel_st_f["sub10_retok_s"] = float(full_info.get("retok_s", 0.0))
+                                sel_st_f["n_ptr_fit"] = len(fit_f)
+                                sel_st_f["n_val_eval"] = len(val_f)
+                                seen_f, val_r1_f = select_seen_probe_docs(
+                                    offs_f, act_mf, p_inc_f, val_f, excl_f, args.seed
+                                )
+                                if args.spandedup:
+                                    sys_f, inst_f, prim_f, rare_f, sd_st_f = compute_spandedup_tables(
+                                        toks_f, cats_f, offs_f, ctok, act_mf, excl_f
+                                    )
+                                    sel_st_f["spandedup"] = sd_st_f
+                                else:
+                                    sys_f = inst_f = prim_f = rare_f = None
+                                sub10_pkg = (
+                                    "swapped", tot_f, shard_f, n_pr_f, eff_sh_f, kp_f, kv_f,
+                                    fit_f, val_f, sorted(excl_f), p_inc_f, repo_ids_f, sel_st_f,
+                                    seen_f, val_r1_f, sys_f, inst_f, prim_f, rare_f,
+                                )
+                            elif sub10_err == "running":
+                                sub10_pkg = ("running", sub10_err)
+                            else:
+                                sub10_pkg = ("failed", sub10_err)
+                        else:
+                            sub10_pkg = None
+                        if use_ddp:
+                            s10_list = [sub10_pkg]
+                            dist.broadcast_object_list(s10_list, src=0)
+                            sub10_pkg = s10_list[0]
+                        if sub10_pkg[0] == "swapped":
+                            sub10_pending = False
+                            (
+                                _, tot_f, shard_of, n_prompts, eff_shards, k_ptr_fit, k_val_eval,
+                                ptr_fit_docs, val_eval_docs, excl_fl, p_inc, repo_ids, sel_stats,
+                                seen_probe_docs, val_res1_list, sys_f, inst_f, prim_f, rare_f,
+                            ) = sub10_pkg
+                            toks = np.memmap(os.path.join(retok_tmp_dir, "full_merged.u16"), dtype=np.uint16, mode="r", shape=(int(tot_f),))
+                            cats_mmap = np.memmap(os.path.join(retok_tmp_dir, "full_merged_cats.u8"), dtype=np.uint8, mode="r", shape=(int(tot_f),))
+                            offs = np.load(os.path.join(retok_tmp_dir, "full_offs.npy"))
+                            doc_indices = np.load(os.path.join(retok_tmp_dir, "full_doc_indices.npy"))
+                            prompt_hashes = np.load(os.path.join(retok_tmp_dir, "full_prompt_hashes.npy"))
+                            sess_hashes = np.load(os.path.join(retok_tmp_dir, "full_sess_hashes.npy"))
+                            train_excl_set = set(excl_fl)
+                            holdout_docs = val_eval_docs
+                            resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
+                            if args.spandedup and sys_f is not None:
+                                spandedup_box[0] = (sys_f, inst_f, prim_f)
+                                if is_rare_gpu is not None and rare_f is not None:
+                                    is_rare_gpu.copy_(torch.from_numpy(np.asarray(rare_f, dtype=bool)))
+                            gap_windows_box[0] = FP.build_gap_probe_windows(
+                                toks, cats_mmap, offs, val_eval_docs, set(val_res1_list), seen_probe_docs,
+                                int(ctok.eos_id), int(args.seq_len),
+                            )
+                            epoch_cache.clear()
+                            ep_next, frac_next = 0, 0.0
+                            if args.dyn_eval:
+                                holdout_texts = [
+                                    src_dec.decode_body(src_toks, int(src_offs[int(doc_indices[d_i]), 0]), int(src_offs[int(doc_indices[d_i]), 1]))[0]
+                                    for d_i in val_eval_docs
+                                ]
+                            dt_hs = time.perf_counter() - t_hs0
+                            dt_t = torch.tensor([dt_hs], dtype=torch.float32, device=device)
+                            if use_ddp:
+                                dist.broadcast(dt_t, src=0)
+                            dt_hs = float(dt_t.item())
+                            if dt_hs > 0.5 and args.target_train_wall > 0.0 and math.isfinite(budget_s):
+                                budget_s = max(10.0, budget_s - dt_hs)
+                                step_budget_s = max(10.0, step_budget_s - dt_hs)
+                            if rank == 0:
+                                print(
+                                    f"[sub10_hotswap] docs={len(offs)} toks={tot_f/1e6:.2f}M wait={dt_hs:.2f}s sel={sel_stats}",
+                                    flush=True,
+                                )
+                        elif sub10_pkg[0] == "failed":
+                            sub10_pending = False
+                            if rank == 0:
+                                print(f"[sub10_hotswap] kept_s1 err={sub10_pkg[1]}", flush=True)
+
                     # Hot-swap completed background `AsyncMetadataScanner` plan at stage boundary (`~2ms`)!
                     if meta_pending:
                         if rank == 0:
@@ -4325,6 +5036,8 @@ def _run_main():
             loader.stop()
         if meta_scanner is not None:
             meta_scanner.close()
+        if sub10_streamer is not None:
+            sub10_streamer.close()
         if _run_ok and use_ddp and dist.is_initialized():
             try:
                 dist.barrier()

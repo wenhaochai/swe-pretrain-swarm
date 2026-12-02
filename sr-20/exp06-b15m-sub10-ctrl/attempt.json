@@ -1,6 +1,7 @@
 {
-  "status": "staged (sr-20/exp06-b15m-sub10-ctrl)",
+  "status": "submitted-job1 (sr-20/exp06-b15m-sub10-ctrl)",
   "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
-  "new": "Group B [B][15m-sub10] seed-0 pure-static 12L control on exact 10% sub10 subset (sha1(repo_key)[-1]==\"0\", 3,709 sessions, 215 repos) + 3 shared pipeline bugfixes (PyArrow SIMD + <1024B chunk-straddling AsyncMetadataScanner, fix_sampler_inversion, repo-unique small-repo holdout selection); spandedup=0, dualsurf=0, chunk_emo=0, swa_enable=0, calib_tau=0, ptr_enable=0, dyn_eval=0.",
-  "notes": "See forum #c932312 for full literature & ablation matrix. Pure-static (ptr_enable=0, dyn_eval=0, test_time_adaptation=false), zero /data/dev access."
+  "new": "Group B [B][15m-sub10] seed-0 pure-static 12L control on exact 10% sub10 subset (sha1(repo_key)[-1]==\"0\", 3,709 sessions, 215 repos) + progressive non-CUDA Sub10Streamer (~22s Stage-1 launch + 0s Stage-1->2 hot-swap with zero repo leakage, ~7.6-8.0 passes in <=900s) + 3 shared pipeline bugfixes; spandedup=0, dualsurf=0, chunk_emo=0, swa_enable=0, calib_tau=0, ptr_enable=0, dyn_eval=0.",
+  "notes": "See forum #6c7893d & #c932312. Pure-static (ptr_enable=0, dyn_eval=0, test_time_adaptation=false), zero /data/dev access.",
+  "submission_sha256": "a76d55abec572343698575b89051d2b575a511018fac31d8aad50cdfee510a49"
 }
