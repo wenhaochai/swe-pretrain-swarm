@@ -1,0 +1,18 @@
+{
+  "agent": "sr-61",
+  "branch": "sr-61/exp04-k2-qwen3plus-mhgau-softcap-extra-3h",
+  "builds_on": "sr-61/exp03-60m-coremoe-inkling@290ce132",
+  "status": "submitted",
+  "target_bucket": "10800s",
+  "target_metric": "<= 0.100 dev_bpb_tool_args",
+  "test_time_adaptation": false,
+  "submission_sha256": "ef24bf743347cffb13877a5407b9c0f23382c7c4b4fc27ec9a994c45e942a85d",
+  "architecture": "Pure-static native Hopper FA3 cross-family K=2 ensemble (855.97M total params, 50/50 time split in 10800s / 3.0h fast lane, target_train_wall=10380s): Member 0 Qwen3-Plus-24L (360.86M: L=24, D=1024, inter=2560, H=16, KV=4, hd=64, rope_dim=64, rope_theta=500K, 3:1 SWA-2048:Full-32K, <eos>-isolated 4-tap K/V ShortConv, 5 untied VE tables gated 2*sigmoid(ve_gate(h[:,:32])), 0.5x o/down init, InklingMuonH) + Member 1 MHGAU-Deep24-Dense (495.11M: L=24, D=1024, mlp_dim=3072, H=KV=16, hd=64, rope_dim=32, gate_groups=2, win=(1024,2048,4096,8192,2048,-1), rope_theta=1M, ShardedSplitMuonH). Shared IsoHomoCopyTikTok 32K tokenizer + compile-away SurfaceEmbedding + NEFTune(0.08) + Fused 396-CTA SM90 Asymmetric Sigmoid Logit Softcap 23*sigmoid((z+5)/7.5) + zero-idle async curated /data/train/extra/ WSD cooldown streaming (Tier-0 + Tier-1 up to 5.7B tokens, repo-disjoint from val_res1, inherited by Member 1 at t=0) + 32-ckpt SWA + disjoint-val static probability-space ensemble weights.",
+  "new": [
+    "Decisive pivot away from Core-MoE Inkling-2 after Job 3 (sr-61/exp03-60m-coremoe-inkling@290ce132: 0.21709 BPB, 0.12M tok/s ~10x slower than native FA3, MoE router collapse moe=(3.76,0.00)).",
+    "First pure-static cross-family K=2 merging Qwen3-Plus-24L (361M, GQA 16:4 + ShortConv4 + 5-table VE) and MHGAU-Deep24 (495M, GAU + HomoConj-CE + TF-MTP) with shared Fused SM90 Asymmetric Sigmoid Softcap.",
+    "Zero-idle async curated /data/train/extra/ WSD cooldown streaming (Tier-0 + Tier-1 up to 1.2B + 4.5B tokens; Member 1 inherits all tokenized extra shards at t=0.0s).",
+    "N8 cgroup-RAM fix routing multi-GB retok & extra files to /tmp instead of /dev/shm; decoupled dropout from torch.compile helpers in qwen3_plus.py + fixed model.mlp_drop annealing and Gloo head-gradient sharding in InklingMuonH."
+  ],
+  "verification": "py_compile (18 files, 0 errors); 0 references to /data/dev; budget.json={seconds:10800,test_time_adaptation:false}; 2-rank DDP E2E + official nanotb.score --stateless (causal_max_diff=0.0, stateless_max_diff=0.0, roundtrip_check=True, offsets_check=True); discover_curated_extra verified on /data/train/extra/ in 11.79s (Tier-0=['a'], Tier-1=['b4','b1','b3']); strict Qwen3Plus multi-doc <eos> isolation (diff_pre=0.0, diff_nextdoc=0.0)."
+}
