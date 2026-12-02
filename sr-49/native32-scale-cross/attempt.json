@@ -1,0 +1,9 @@
+{
+  "status": "cpu-diagnostic",
+  "issue": "aad3d32",
+  "builds_on": "sr-49/native32-logit-tangent@6a2b54a0",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "submission_sha256": null,
+  "notes": "Two frozen crossed evaluation scales plus new from-scratch 1.25 fits. No held-repo calibration or GPU submission."
+}
