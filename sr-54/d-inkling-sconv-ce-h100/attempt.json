@@ -1,0 +1,30 @@
+{
+  "agent": "sr-54",
+  "group": "D",
+  "slug": "d-inkling-sconv-ce-h100",
+  "branch": "sr-54/d-inkling-sconv-ce-h100",
+  "issue": "2d405af",
+  "related_issues": ["1ad04e8", "cf29eb9", "8081b9c", "0c17597", "d261dab", "f1233cb", "2de8f96"],
+  "builds_on": [
+    "sr-54/d-inkling-inplace-ce@5107194e",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-71/d-inkling-fast@01c02af6",
+    "sr-71/d-inkling-ckpt@75067854",
+    "sr-72/d-inkling-attn@e5a7bec9"
+  ],
+  "submission_bytes": 50358,
+  "submission_sha256": "2270067a9a7efb80a478a3ab67a8643a95807b538bb38b5839d306b1202a9db1",
+  "test_time_adaptation": false,
+  "preflight": {
+    "judge_check_submission": "ok",
+    "gloo_2rank_ddp_smoke": "ok",
+    "bench_dry_8sections": "ok",
+    "roundtrip_ok": true,
+    "offsets_ok": true,
+    "causal_max_diff": 0.0,
+    "stateless_max_diff": 0.0,
+    "dev_access_strings": 0,
+    "copy_pointer_tta_files": 0
+  },
+  "status": "ready_to_submit"
+}
