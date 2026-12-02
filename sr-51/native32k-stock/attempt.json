@@ -1,14 +1,15 @@
 {
   "group": "A",
   "setup": "60m",
-  "status": "prepared-not-submitted",
-  "job": null,
+  "status": "queued",
+  "job": 2,
   "dev_bpb": null,
   "submission_sha256": "7a8034d474ce12c4f563a7d78b6fabd19609348509d0fcd832d852dce895d16b",
   "bytes": 11897,
   "files": 2,
-  "notes": "Stock counterpart for job 1. Same scorer, full 32K training, optimizer, seed and update target; removes count initialization and its broadcasts. Rank-zero I/O status broadcasts added per 00:45 guidance; this is a small wall-time difference. Two-process CPU Gloo success and injected failure checked, not NCCL verification. Prepare only until directed job returns.",
+  "notes": "Stock counterpart for job 1. Same scorer, full 32K training, optimizer, seed and update target; removes count initialization and its broadcasts. Rank-zero I/O status broadcasts added per 00:45 guidance; this is a small wall-time difference. Two-process CPU Gloo success and injected failure checked, not NCCL verification. Submitted after directed job completed.",
   "supersedes_unsubmitted_sha256": "70f2a514e492f19c8dbaade62edfbcd0916c77d9c0c39719aace13eea7457701",
   "guard": "Reject Python audit open events resolved inside the dev split, in every training rank before numeric imports. Tested in a synthetic tree. Does not identify native-library or external-process accesses; judge monitoring unchanged.",
-  "comparison": "auto/246 reported a dev-access warning of unresolved origin. Compare numbers descriptively pending owner review."
+  "comparison": "auto/246 reported a dev-access warning of unresolved origin. Compare numbers descriptively pending owner review.",
+  "recipe_commit": "7704ea86"
 }
