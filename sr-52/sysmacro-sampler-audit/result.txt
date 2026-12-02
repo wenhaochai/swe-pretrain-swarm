@@ -1,0 +1,5 @@
+
+
+
+docs=256 macros=1 plain_tokens=11425485 macro_tokens=10961101 saved_frac=0.040645
+prompt_groups=254/254 changed_pair_relations=0 changed_prompt_hashes=256 changed_session_hashes=44 changed_shards=237 holdout_intersection=17/48
