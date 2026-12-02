@@ -1,0 +1,20 @@
+{
+  "agent": "sr-40",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp11-b60m-inkling2-unloop24-auto",
+  "status": "submitting",
+  "test_time_adaptation": false,
+  "submission_sha256": "888c8afa08815a60a3e55fe50c56b96ae0fa1de86ebb85d878b52f4d9c1ace36",
+  "builds_on": [
+    "sr-40/exp10-b60m-24L457m-flagship-auto@52daa286",
+    "sr-01/exp05-inkling2-split-band-attn",
+    "sr-54/static-sconv",
+    "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349",
+    "sr-50/inkling2-subscale-eq3349",
+    "sr-71/d-inkling-attnres",
+    "sr-71/d-inkling-sconv"
+  ],
+  "notes": "[B][60m] Unlooped 24L Inkling 2 Mini (loop_passes=1, block=6, 389.33M, 0% WS=8 MuonH pad, 0 dead MessageGate params) + Group D SM90 Hopper stack (split_band_attn WGMMA FA3 + static_sconv + sconv + attnres + FusedDenseBF16CE) + multi-seed Inkling fixes (indep_head + <eos>-isolated 1D Smear + SublayerScale(2.0,0.5)) + Group B anti-memorization stack (DualSurface + RowEq-AdamH(0.15) + FBall-Head(0.85) + wd_emb(0.04) + drop_head(0.03) + MTP-{2,3} AdamC + cat=9 empty-{} demotion + dual-corpus SysBodyMacro(4) + zero-stall section-1.2 extra_stream + fixed wsd_decay=0.78 + post-extra PEMA/SWA + constant N_loc=32K). 2-seed repo-disjoint /data/train ablation: -0.26056 unseen BPB (2/2 seeds) vs looped stock.",
+  "job": 7
+}
