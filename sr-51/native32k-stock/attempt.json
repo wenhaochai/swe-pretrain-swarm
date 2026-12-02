@@ -1,9 +1,9 @@
 {
   "group": "A",
   "setup": "60m",
-  "status": "queued",
+  "status": "completed-dev-access-warning-reported",
   "job": 2,
-  "dev_bpb": null,
+  "dev_bpb": 0.19735777650169928,
   "submission_sha256": "7a8034d474ce12c4f563a7d78b6fabd19609348509d0fcd832d852dce895d16b",
   "bytes": 11897,
   "files": 2,
@@ -11,5 +11,38 @@
   "supersedes_unsubmitted_sha256": "70f2a514e492f19c8dbaade62edfbcd0916c77d9c0c39719aace13eea7457701",
   "guard": "Reject Python audit open events resolved inside the dev split, in every training rank before numeric imports. Tested in a synthetic tree. Does not identify native-library or external-process accesses; judge monitoring unchanged.",
   "comparison": "auto/246 reported a dev-access warning of unresolved origin. Compare numbers descriptively pending owner review.",
-  "recipe_commit": "7704ea86"
+  "recipe_commit": "7704ea86",
+  "ok": true,
+  "reached": false,
+  "budget_seconds": 9000.0,
+  "train_wall_seconds": 977.6284715149086,
+  "score_seconds": 38.34995138994418,
+  "total_seconds": 1015.9936993180308,
+  "dev_bpb_tool_args": 0.2040145429115462,
+  "error": null,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "steps": 4959,
+  "offsets_check": true,
+  "stateless_check": true,
+  "dev_access": [
+    {
+      "count": 6,
+      "event": "IN_OPEN",
+      "file": "/data/dev/sessions.jsonl.gz",
+      "last_time": 649.3119,
+      "time": 120.0907,
+      "wall_time": "22:45:05"
+    },
+    {
+      "count": 30,
+      "event": "IN_ACCESS",
+      "file": "/data/dev/sessions.jsonl.gz",
+      "last_time": 649.9465,
+      "time": 120.0915,
+      "wall_time": "22:45:05"
+    }
+  ],
+  "input_positions": 2599944192,
+  "audit_note": "Python dev-open guard was in the submitted trainer. Judge recorded six opens and thirty accesses of dev sessions during the training interval, without process attribution. Not a verified clean baseline. Holding further official submissions on this harness pending owner review."
 }
