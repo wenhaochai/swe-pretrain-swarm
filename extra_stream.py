@@ -45,15 +45,31 @@ def parse_resolved(raw_val) -> int:
         return -1
 
 
+def norm_repo_key(raw: str) -> str:
+    """Canonicalize repo identifiers (`org/repo`, `org__repo__1.0`, `org_repo`) -> `org_repo`."""
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip().lower()
+    if not s:
+        return ""
+    if s.startswith("/workspace/"):
+        s = s[len("/workspace/"):]
+    s = s.strip("/")
+    parts = s.split("__")
+    if len(parts) >= 3 and parts[-1] and all(ch.isdigit() or ch == "." for ch in parts[-1]):
+        s = "__".join(parts[:-1])
+    return s.replace("__", "_").replace("/", "_")
+
+
 def extract_repo_key(rec: dict) -> str:
-    """Extract normalized lowercase repo identifier from an extra JSONL record."""
-    r = rec.get("repo") or rec.get("repo_key") or ""
+    """Extract canonicalized lowercase `org_repo` identifier from an extra JSONL record."""
+    r = rec.get("repo_key") or rec.get("repo") or ""
     if isinstance(r, str) and r.strip():
-        return r.strip().lower()
+        return norm_repo_key(r)
     inst = rec.get("instance_id") or ""
     if isinstance(inst, str) and "__" in inst:
         head = inst.rsplit("-", 1)[0]
-        return head.replace("__", "/").strip().lower()
+        return norm_repo_key(head)
     return ""
 
 
@@ -409,7 +425,7 @@ class ExtraCurriculumManager:
         self.cool_start = float(cool_start)
         self.cool_p_a = float(cool_p_a)
         self.t_frac = 0.0
-        init_excl = frozenset(r.strip().lower() for r in (excl_repo_keys or ()) if isinstance(r, str) and r.strip())
+        init_excl = frozenset(k for k in (norm_repo_key(r) for r in (excl_repo_keys or ())) if k)
         self._excl_repos_ref = [init_excl]
 
         def resolve_paths(csv_str: str):
@@ -453,7 +469,7 @@ class ExtraCurriculumManager:
 
     def set_excl_repo_keys(self, repo_keys):
         """Thread-safely update the excluded holdout repo set (e.g. after AsyncMetadataScanner hotswap)."""
-        cleaned = frozenset(r.strip().lower() for r in (repo_keys or ()) if isinstance(r, str) and r.strip())
+        cleaned = frozenset(k for k in (norm_repo_key(r) for r in (repo_keys or ())) if k)
         self._excl_repos_ref[0] = self._excl_repos_ref[0] | cleaned
 
     @property
