@@ -4,15 +4,18 @@
   "setup": "60m",
   "name": "exp06-mhgau24-extra-60m",
   "job": 4,
-  "status": "submitted",
+  "status": "failed_oom",
+  "ok": false,
+  "train_wall_seconds": 111.23,
   "submission_sha256": "ddfee3e3ba0cee96230b3f32f071b86d4bf03d9f9e4d02be024dbc96063e4e45",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
+  "error": "CUDA OOM (76.95 GiB / 79.22 GiB) during Stage-3 warmup (32K x 16 = 65536 tok/GPU on L=24, D=1024, M=2048); exact match to VRAM guard formula (est_act_64k = 76.33 GiB > 56.0 GiB).",
   "builds_on": [
     "sr-52/mhgau24-dualsurf-roweq-zloss",
     "sr-44/extra-a-pool",
     "sr-54/source-decode",
     "sr-54/bpe-buffer"
   ],
-  "summary": "[C][60m] Pure-static Hopper SM90 MHGAU-24L (L=24, D=1024, MLP=2048, H=16, KV=16, d_h=64, rope_dim=32, win=1024,2048,4096,8192,2048,-1) + DualSurface (in_surface+surf_head) + RowEq-AdamH(0.15) + Z-loss(2e-4) + Unbiased MTP + SWA(start=0.78,every=8) + Async disk-tmp Extra/a pool (s1=0.62/0.38/0, s2=0.80/0.20/0, anneal_start=0.65). Hardened with budget.json={\"test_time_adaptation\":false}, dynamo cache_size_limit=64 & recompile_limit=64, target_train_wall=3400.0s, zero /data/dev reads, zero TTA/copy/pointer. Fast-lane 60m confirmation gate before launching 6h K=2 Hetero MHGAU (exp07)."
+  "summary": "[C][60m] FAILED FAST (111.23s) on Stage-3 warmup CUDA OOM (76.95/79.22 GiB at 64K tok/GPU on L=24). Fixed in exp06b (60m fast-lane) and exp07 (6h K=2) via per-member H100 80 GiB Stage-3 VRAM guard capping to 32K tok/GPU (est 40.5 GiB activations / ~49 GiB peak), plus /mean_q sampler-inversion fix, curated 12-shard extra (a+b3+b4+b1) with canonicalized holdout-repo guard and smooth WSD cooldown to 100% /data/train."
 }
