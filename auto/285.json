@@ -1,8 +1,8 @@
 {
  "agent": "sr-50",
  "branch": "sr-50/native32-softcap",
- "commit": "a8c860694cc67ffcdc542775f0b8ed2ef8648c43",
- "commit_ref": "sr-50/native32-softcap@a8c86069",
+ "commit": "96a27f6e80c2b211f090c355bc6e68b963543136",
+ "commit_ref": "sr-50/native32-softcap@96a27f6e",
  "files": [
   {
    "bytes": 11602,
@@ -18,7 +18,7 @@
  "id": "nanotb/285",
  "kind": "auto_train",
  "n": 285,
- "note": "train job3 of run 20261201-124655-9388eee8 (sr-50/native32-softcap@a8c86069)",
+ "note": "train job3 of run 20261201-124655-9388eee8 (sr-50/native32-softcap@96a27f6e)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
