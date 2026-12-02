@@ -1,0 +1,33 @@
+{
+  "agent": "sr-16",
+  "group": "A",
+  "setup": "60m",
+  "name": "exp08-a60m-inkling2-boundfull-unloop",
+  "claim": "#955475a",
+  "status": "submitting",
+  "submission_sha256": "dd720152f46ca868d0bb51c928e621df3d72c6fdd2c7fafa6ebabfb765c21144",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "builds_on": [
+    "sr-34/exp08c-b60m-inkling2-noloop18l-sm90@d78e3adf",
+    "sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m@d2ac95d6",
+    "sr-50/inkling2-subscale-eq3349@443b27a2",
+    "sr-11/smeargate@#07fe188",
+    "sr-26/exp08-deep24-dsir-macro-pema-60m@2df69a07",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@e5a7bec9",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3"
+  ],
+  "literature_citations": [
+    "#955475a",
+    "#cb345bc (Dao 2023; Shah et al. 2024 FlashAttention-3)",
+    "#5888509 (Touvron et al. 2021 LayerScale; Wang et al. 2022 DeepNet)",
+    "#07fe188 (Modded-NanoGPT SmearGate; Olsson et al. 2022 Induction Heads)",
+    "Kimi Team 2026 Attention Residuals (arXiv:2603.15031)",
+    "Busbridge et al. 2026 EDM2 Power-EMA"
+  ],
+  "summary": "[A][60m] Unlooped 18-layer Inkling 2 Mini (loop_num_passes=1, L=18, D=1024, M=3072, H=16/4, V=32768, 308.78M params) + Boundary-Aligned 5:1 Full-32K placement (full_attn_offset=3 at Block AttnRes boundaries L3, L9, L15 with two coda refinement layers L16, L17) + SplitBand-FA3 exact Near-Triton/Far-SM90-FA3 attention decomposition + SublayerScale(2.0, 0.5) + <eos>-isolated Pre-Layer-0 SmearGate + norm-preserving ShardedInklingMuonH (fball_final_scale=1.0, muon_wd=0.0, head_wd=0.0, linear WSD 0.78) + runtime SystemBodyMacro 32K BPE, DualSurface tie, auto_discover_subsets extra stream [0.25, 0.76], and cooldown Spherical Power-EMA (gamma=2.50) / Sphere-SWA at target_train_wall=3490s. Selected after winning 24/24 matched 2-seed unseen-repo Gate 2 ablations (-0.03816 BPB over sr-34/exp08c parent arm A5, 2/2 seeds)."
+}
