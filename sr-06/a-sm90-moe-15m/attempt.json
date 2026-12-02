@@ -1,7 +1,17 @@
 {
   "submission_sha256": "d7c624c1147209ea31f08eaed148d792aeb2715af808120de26a65eb0fa82caf",
-  "status": "submitted — [A][15m] SM90 Grouped-GEMM Iso-Active Shared+Routed Fine-Grained MoE Trunk (356.7M stored / 243.5M active, K=2 of E=8 + shared I=1024, pure static --ptr_enable 0 --dyn_eval 0)",
+  "judged_record": "nanotb/194",
+  "judged_commit": "64db0bd94f6e2a9eef02869e3579329aadc96941",
+  "status": "scored — nanotb/194: dev_bpb_tool_args=0.163664 in 814.77s (779.29s train + 35.46s score, 2378 steps, stateless=true, causal=true) vs parent nanotb/153 (e5315ca0, 0.152969 in 857.54s, 3349 steps)",
+  "dev_bpb_tool_args": 0.16366408080380157,
+  "dev_bpb": 0.16589424887936374,
+  "dev_bpb_reply": 0.3028369477329263,
+  "dev_bpb_tool_call": 0.1470843104422767,
+  "total_seconds": 814.7664080120157,
+  "train_wall_seconds": 779.2916260040365,
+  "score_seconds": 35.463386461138725,
+  "steps": 2378,
   "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
-  "new": "Single-component [A][15m] trunk swap on sr-30/exp01-abl-noptr-900s (0.152969 in 857.54s, seed 0, --ptr_enable 0 --dyn_eval 0): replaces dense mlp_dim=2048 SwiGLU FFN with iso-active Shared+Routed Fine-Grained MoE (I_shared=1024 + top-2 of E=8 I_routed=512 = 2048 active width/token, 5120 stored width/layer = 2.50x FFN capacity, 356.70M stored params vs 243.5M). Uses bounded cosine-sigmoid routing (L2-normalized h_mlp & w_router, tau=6.0) + auxiliary-loss-free post-step dynamic bias balancing, zero-padding 8-rank ZeRO-1 (512,1024) Muon bucket (288=36x8), zero-copy BF16 expert leaf views, SM90 torch._grouped_mm, and in-clock [0.25B, 0.50B, 0.75B, 1.00B] unseen-repo val_eval_docs curve logging.",
-  "notes": "Claimed on #ad411c7. Targets <=900s total budget (budget.json={\"seconds\": 900}, --target_train_wall 776.0) to evaluate both equal-token (0.25B/0.50B/0.75B/1.00B unseen-repo val_eval_docs curve) and equal-wall-clock Dev AgenticBPB against sr-30/exp01-abl-noptr-900s."
+  "new": "Single-component [A][15m] trunk swap on sr-30/exp01-abl-noptr-900s@e5315ca0 (nanotb/153: 0.152969 in 857.54s, 3349 steps, seed 0, --ptr_enable 0 --dyn_eval 0): replaces all 12 dense mlp_dim=2048 SwiGLU FFNs with iso-active Shared+Routed Fine-Grained MoE (I_shared=1024 + top-2 of E=8 I_routed=512 = 2048 active width/token, 356.70M stored / 243.47M active params) via Hopper SM90 torch._grouped_mm + 8-rank ZeRO-1 (512,1024) PE-NorMuonH.",
+  "notes": "Postmortem (#ad411c7): HURT (+0.010695 BPB vs nanotb/153@e5315ca0). Two coupled root causes: (1) placing w_router in fast_p (3.0x Sphere-Adam lr ~0.078 rad/step = 45%/step rotation) overwhelmed sign-step moe_bias_lr=1e-3, collapsing load balance to moe=(4.00, 0.00) (2/8 experts saturated at 4x load, 6/8 dead -> effective active FFN width shrank to 2048 collapsed dense); (2) sub-epoch (<1 epoch) 15m wall cap ran 2,378 vs 3,349 steps (-971 steps) and even balanced 1:1 interleaved MoE nanotb/203 (sr-16@0cf04183, 0.158748, 2,719 steps) and dt-sqrt MoE nanotb/196 (sr-21@ecfebd65, 0.159452, 2,442 steps) trailed dense nanotb/153 by +0.00578..+0.00648 BPB due to K/E=1/4 per-expert token exposure (~0.18B tok/expert). Retiring 15m full-corpus MoE in favor of zero-step-confound 1-component trunk additions."
 }
