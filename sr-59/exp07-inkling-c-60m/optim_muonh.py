@@ -138,6 +138,8 @@ class ShardedMuonH:
 
         self.head = model.lm_head.weight
         self.head_init_norm = torch.linalg.matrix_norm(self.head.data.float()).clamp(min=1e-10).view(1, 1, 1)
+        self.embed = model.embed.weight
+        self.embed_init_norm = torch.linalg.matrix_norm(self.embed.data.float()).clamp(min=1e-10)
         self.h_mu = torch.zeros_like(self.head)
         self.h_nu = torch.zeros_like(self.head)
         self.t = 0
@@ -168,6 +170,7 @@ class ShardedMuonH:
         wd_emb: float | None = None,
         fball_scale: float = 1.0,
         fball_head_scale: float = 1.0,
+        fball_emb_scale: float = 0.0,
         wait=lambda group: None,
     ):
         self.t += 1
@@ -262,6 +265,10 @@ class ShardedMuonH:
             self.adam.param_groups[0]["weight_decay"] = float(wd_emb)
         self.adam.param_groups[1]["lr"] = float(adam_lr)
         self.adam.step()
+        # Horizon-invariant Contracting Frobenius Ball on embed.weight (Wave-2 / Wave-2b S1_wd0 winner)
+        if fball_emb_scale > 0.0:
+            en = torch.linalg.matrix_norm(self.embed.data.float()).clamp(min=1e-10)
+            self.embed.data.mul_(((self.embed_init_norm * float(fball_emb_scale)) / en).to(self.embed.dtype))
         return stats
 
 
