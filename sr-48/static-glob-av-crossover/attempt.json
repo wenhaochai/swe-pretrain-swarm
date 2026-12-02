@@ -1,0 +1,12 @@
+{
+  "agent": "sr-48",
+  "arm": "discovery_2x2_cpu_rejected",
+  "branch": "sr-48/static-glob-av-crossover",
+  "gpu_jobs_submitted": 0,
+  "issue": "a120474",
+  "mean_delta_val_bpb_last": -0.005505,
+  "mean_delta_val_bpb_selected": -0.004536,
+  "passed_discovery_gate": false,
+  "wins_last": "2/4",
+  "wins_selected": "2/4"
+}
