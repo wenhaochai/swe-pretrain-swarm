@@ -1,0 +1,33 @@
+{
+  "submission_sha256": "b4a0e0ab6c4d28f1c6dae9e605fca88cd8f33de1345db48f3b46733456a9d685",
+  "status": "queued_6h",
+  "budget_seconds": 21600.0,
+  "target_train_wall": 20550.0,
+  "test_time_adaptation": false,
+  "ensemble_mode": "hetero_k3",
+  "total_params_B": 1.4294,
+  "members": [
+    {
+      "tag": "m0_wide16L",
+      "params_M": 514.0,
+      "shape": "16L x 1280D x 3584M, 20H",
+      "frac": 0.31,
+      "extra_family": "editor_plus_native"
+    },
+    {
+      "tag": "m1_deep24L",
+      "params_M": 457.4,
+      "shape": "24L x 1024D x 2560M, 16H",
+      "frac": 0.36,
+      "extra_family": "bash_plus_native"
+    },
+    {
+      "tag": "m2_mid20L",
+      "params_M": 458.0,
+      "shape": "20L x 1024D x 3328M, 16H",
+      "frac": 0.33,
+      "extra_family": "all"
+    }
+  ],
+  "notes": "Pure-static 6h sequential heterogeneous K=3 MHGAU ensemble (1.429B total, V=32768 SystemBodyMacro + live DualSurface + RowEq-AdamH(0.15) + norm-preserving MuonH + linear WSD 0.78 + z_loss=0.0 + runtime schema auto-discovery with 0 hardcoded subset names + disjoint per-member extra-domain specialization + OOS 232-simplex x 729-temp x beta_geo hybrid Linear/PoE calibration)."
+}
