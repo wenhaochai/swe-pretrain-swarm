@@ -29,3 +29,16 @@ Tool-argument BPB (lower is better). Seeds 0/1: discovery; seeds 2/3: confirmati
 | b6_scale1_ve1 | 2.04590 | 2.13346 | 2.26115 | 2.22823 |
 
 Block size 6 and then SublayerScale improved all four paired ladder seeds. In the direct follow-up, DenseVE helped 4/4 without SublayerScale but only 3/4 with it. Do not stack the two on that evidence. Key RMS, smear, and the nonlinear head were not promoted. The follow-up reuses the two panels; it is not a new independent holdout.
+
+## Fresh-panel gain initialization
+
+All four arms have trainable gains; only their initial values differ. Two disjoint panels of 20 previously unseen training-split repositories (60 complete short calls each), seeds 4/5 and 6/7 respectively. Same 100 steps, training windows and architecture. Tool-argument span BPB, lower is better; not an official dev evaluation.
+
+| Attention / MLP initialization | Seed 4 | Seed 5 | Seed 6 | Seed 7 |
+|---|---:|---:|---:|---:|
+| 2 / 0.5 | 1.86308 | 1.90329 | 1.76909 | 1.78349 |
+| 2 / 1 | 1.88183 | 1.90579 | 1.78062 | 1.79885 |
+| 1 / 0.5 | 1.88788 | 1.90249 | 1.78586 | 1.80363 |
+| 1 / 1 | 1.89158 | 1.92194 | 1.79246 | 1.81364 |
+
+Retain 2 / 0.5: it beats unit and attention-only initialization on all four seeds, and MLP-only on three. No simplification met the four-seed gate. These data do not test whether the gains need to remain trainable.
