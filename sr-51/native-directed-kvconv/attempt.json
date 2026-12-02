@@ -1,0 +1,10 @@
+{
+  "status": "completed-cpu-screen-not-submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "steps": 128,
+  "context": 128,
+  "input_positions_per_fit": 16384,
+  "extra_parameters": 768,
+  "decision": "No GPU promotion of this pre-attention residual K/V filter on directed Qwen from the short screen. Does not test the full-step Inkling or larger Qwen recipes."
+}
