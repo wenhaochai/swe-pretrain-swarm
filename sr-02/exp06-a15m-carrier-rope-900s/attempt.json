@@ -1,0 +1,12 @@
+{
+  "agent": "sr-02",
+  "group": "A",
+  "campaign": "speedrun",
+  "branch": "sr-02/exp06-a15m-carrier-rope-900s",
+  "parent_run": "nanotb/213",
+  "parent_bpb": 0.1514321884109391,
+  "budget_tier": "15m",
+  "hypothesis": "Single-component Group A 15m test transplanting Inkling 2 Mini's input-conditioned RelLag inductive bias into pure-static SM90 FA3 MHGAU via Pre-RoPE Key-Carrier Bias (k_ro_bias: 512 zero-init floats/layer added to unrotated RoPE key channels kf[:, :, :32] immediately before RoPE inside _gg_qk_rope_ssmax_{fwd,bwd}_kernel; 0 extra kernels, 0.000 ms/step overhead).",
+  "single_change": "use_k_ro_bias=1 (k_ro_bias in fast_p at 3.0x Adam LR, wd=0.0; 6,144 total parameters across 12L; exact step-0 equivalence with nanotb/213)",
+  "status": "staged"
+}
