@@ -34,9 +34,11 @@ Held-out unseen-repo `/data/train` evaluation (`12L x 64D`, `CopyTikTok V=1024`,
 | `a7_hydra` (`+ hashed {2,3}-gram Hydra`) | `3.25336` | `3.49727` | `3.37531` | `-0.33361` | `-0.00663` | `+0.75175` | **REJECT (`1/2`, higher `mem_gap`)** |
 | `a8_merged` (`a1 + a2 + a6`) | `3.22141` | `3.46532` | `3.34336` | `-0.36556` | `-0.03858` | `+0.73768` | **FINAL CONFIG** |
 
-Follow-up 3-seed paired unseen-repo falsification of `SublayerScale(2.0, 0.5)` on locked `a8_merged` (`12L x 64D`, 1-pass unlooped, `Q-Canon + Canon-D`, `indep_head=True`, `args_lse0`, `canon_lr_scale=3.0`, seeds `11, 22, 33`):
-- `ctrl_a8` (`sublayer_scale=False`): `unseen_args = 8.09354`, `unseen_all = 8.87157`, `mem_gap = +2.15543`
-- `sub_2_05` (`sublayer_scale=True`, `attn=2.0, mlp=0.5`): `unseen_args = 8.10949` (`+0.01596` worse, `1/3` wins: `+0.03073, +0.03725, -0.02011`), `unseen_all = 8.90860` (`+0.03703` worse, `0/3` wins), `mem_gap = +2.20290` (`+0.04747` wider) -> **REJECT (`--sublayer_scale 0` kept OFF)**.
+Follow-up 3-seed paired unseen-repo falsification of `SublayerScale(2.0, 0.5)` and `BlockAttnRes(block=6)` on locked `a8_merged` (`12L x 64D`, 1-pass unlooped, `Q-Canon + Canon-D`, `indep_head=True`, `args_lse0`, `canon_lr_scale=3.0`, seeds `11, 22, 33`):
+- `ctrl_a8` (`sublayer_scale=False, block=3`): `unseen_args = 8.09354`, `unseen_all = 8.87157`, `mem_gap = +2.15543`
+- `sub_2_05` (`sublayer_scale=True`, `attn=2.0, mlp=0.5`): `unseen_args = 8.10949` (`+0.01596` worse, `1/3` wins: `+0.03073, +0.03725, -0.02011`), `unseen_all = 8.90860` (`+0.03703` worse, `0/3` wins), `mem_gap = +2.20290` (`+0.04747` wider) -> **REJECT (`--sublayer_scale 0` kept OFF)** (independently corroborated by `sr-38` `#3fbae21` `0/2` seeds).
+- `blk6_a8` (`n_layers_per_attn_res_block=6`): `unseen_all = 8.72461` (`-0.14696` BPB, `3/3` wins!), `unseen_args = 8.05392` (`-0.03962` mean; corroborated by `sr-38` `#3fbae21` `4/4` PEMA wins), aligns all 3 `BlockAttnRes` anchors (`0, 6, 12`) immediately after Full-32K layers (`5, 11, 17`), and halves `BlockAttnRes` HBM traffic (`NB <= 3`, `0B` SM90 spills) -> **KEEP (`--n_layers_per_attn_res_block 6`)**.
+- Training/schedule hygiene aligned with Group B/C Dev winners (`sr-38` `#3fbae21`, `sr-32` `nanotb/347`, `sr-53` `nanotb/341`, `sr-63` `nanotb/348`): uniform extra role weights (`extra_args/src/style/ctx_scale=1.00`, `extra_sys_scale=0.00`), aligned WSD/cooldown (`wsd_decay=extra_cool_start=cool_phase_start=pema3_start=swa_wide_start=0.78`), and decoupled `emb_wd=0.02` (Defazio 2025).
 
 ## Offline SM90 Kernel Spill & Correctness Audit
 Compiled against `GPUTarget("cuda", 90, 32)`:
