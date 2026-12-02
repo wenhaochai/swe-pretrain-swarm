@@ -925,11 +925,26 @@ class MHGAU(nn.Module):
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
         self.register_buffer("surface_rows", None, persistent=False)
         self.register_buffer("head_surface_rows", None, persistent=False)
+        self.register_buffer("disp_gate", None, persistent=False)
+        self.disp_mode = str(c.get("disp_mode", "pos_excess"))
         self.priv_drop_p = 0.0
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
         self.reset_parameters()
+
+    def effective_bias(self):
+        b = self.lm_head.bias
+        if b is None:
+            return None
+        g = self.disp_gate
+        if g is None or g.numel() == 0:
+            return b
+        b_med = b.detach().median()
+        diff = b - b_med
+        if self.disp_mode == "full_center":
+            return b_med + g * diff
+        return b_med + g * torch.clamp(diff, min=0.0) + torch.clamp(diff, max=0.0)
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1411,7 +1426,8 @@ class _M:
                     self._mm_fp32_out = False
             else:
                 self._mm_fp32_out = False
-        bias_f = self.model.lm_head.bias.detach().float() if self.model.lm_head.bias is not None else None
+        eb = self.model.effective_bias()
+        bias_f = eb.detach().float() if eb is not None else None
         for i in range(0, B * T, 4096):
             j = min(B * T, i + 4096)
             if self._mm_fp32_out:

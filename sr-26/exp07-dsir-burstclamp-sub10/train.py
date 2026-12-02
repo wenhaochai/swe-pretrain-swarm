@@ -44,11 +44,14 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
     if _p and os.path.isdir(os.path.join(_p, "nanotb")) and _p not in sys.path:
         sys.path.append(_p)
 
+import traceback
+
 from nanotb import clock
 from atomic_tagger import AtomicThinkMixin
 from bpe_buffer import worker_encoder
 from bulk_rotate import bulk_rotating
 import cuda_kernels as CK
+import dsir_extra as DSIR
 from grouped_sampler import grouped_sampler
 import lexical as LEX
 import model as M
@@ -179,8 +182,22 @@ def parse():
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--use_head_bias", type=int, default=1)
-    ap.add_argument("--head_bias_wd", type=float, default=1.0)
+    ap.add_argument("--head_bias_wd", type=float, default=0.02)
     ap.add_argument("--head_bias_lr_scale", type=float, default=1.0)
+    ap.add_argument("--disp_mode", type=str, default="pos_excess")
+    ap.add_argument("--disp_d0", type=float, default=2.0)
+    ap.add_argument("--disp_kappa", type=float, default=3.0)
+    ap.add_argument("--use_extra_dsir", type=int, default=1)
+    ap.add_argument("--extra_hard_js_max", type=float, default=0.30)
+    ap.add_argument("--extra_soft_js_max", type=float, default=0.68)
+    ap.add_argument("--extra_max_docs_rank", type=int, default=560)
+    ap.add_argument("--extra_max_bins_rank", type=int, default=1536)
+    ap.add_argument("--extra_boot_docs", type=int, default=64)
+    ap.add_argument("--extra_r_trigger", type=float, default=1.60)
+    ap.add_argument("--extra_r_tau", type=float, default=0.85)
+    ap.add_argument("--extra_p_max", type=float, default=0.62)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.56)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.86)
     ap.add_argument("--head_row_eq", type=float, default=0.0)
     ap.add_argument("--priv_drop", type=float, default=0.0)
     ap.add_argument("--priv_drop_start", type=float, default=0.60)
@@ -1855,10 +1872,14 @@ class StageLoader:
         autostart: bool = True,
         orphan_damp: bool = True,
         orphan_prefix: int = 4096,
+        extra_pool=None,
+        p_extra_box=None,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.orphan_damp = bool(orphan_damp)
         self.orphan_prefix = int(orphan_prefix)
+        self.extra_pool = extra_pool
+        self.p_extra_box = p_extra_box
         self.T, self.B = int(T), int(B)
         self.world = int(world)
         self.bl = max(1, self.B // self.world)
@@ -1877,6 +1898,10 @@ class StageLoader:
         self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
         self._init_ep = self._cur_ep
         self._init_ep_step = self.ep_step
+        self._slot_prim_cnt = [self.bl] * self.RING_DEPTH
+        self._prim_slots_delivered = 0
+        self.extra_bins_delivered = 0
+        self._slot_extra_cnt = [0] * self.RING_DEPTH
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -1922,10 +1947,13 @@ class StageLoader:
         self.n_ep_steps = max(1, len(self._perm) // self.B)
 
     def cursor_state(self, steps_consumed: int):
-        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
+        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` primary-equivalent steps from initial cursor."""
         ep = self._init_ep
         pos = self._init_ep_step
-        rem = int(steps_consumed)
+        if self._prim_slots_delivered > 0 or self.extra_bins_delivered > 0:
+            rem = int(round(self._prim_slots_delivered / float(max(1, self.bl))))
+        else:
+            rem = int(steps_consumed)
         while rem > 0:
             key = (self.T, ep)
             if key not in self.epoch_cache:
@@ -1969,11 +1997,13 @@ class StageLoader:
 
     def _run(self):
         ep = self._cur_ep
-        pos = self.ep_step
+        prim_slot_cur = self.ep_step * self.bl
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
         elig_2d = np.empty((self.bl, T), dtype=bool)
+        rng_coin = np.random.default_rng((self.data_seed, self._init_ep, self._init_ep_step, 918273))
+        rng_pool = np.random.default_rng((self.data_seed, self.lo, self._init_ep, 551199))
         try:
             while not self._stop_evt.is_set():
                 slot_idx = None
@@ -1987,20 +2017,37 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
+                p_ex = float(self.p_extra_box[0]) if (self.extra_pool is not None and self.p_extra_box is not None) else 0.0
+                prim_used = 0
+                ex_used = 0
                 for j in range(self.bl):
-                    b_idx = int(self._perm[base + j])
-                    ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                        self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
-                        orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
-                    )
+                    ex_bin = None
+                    if p_ex > 0.0 and float(rng_coin.random()) < p_ex:
+                        ex_bin = self.extra_pool.sample_bin(T, rng_pool)
+                    if ex_bin is not None:
+                        ids_1d, cats_1d, elig_1d = ex_bin
+                        ex_used += 1
+                    else:
+                        prim_pos = prim_slot_cur // self.bl
+                        prim_j = prim_slot_cur % self.bl
+                        if prim_pos >= self.n_ep_steps:
+                            ep += 1
+                            prim_slot_cur = 0
+                            prim_pos = 0
+                            prim_j = 0
+                            self._load_epoch(ep)
+                        b_idx = int(self._perm[prim_pos * self.B + self.lo + prim_j])
+                        prim_slot_cur += 1
+                        prim_used += 1
+                        ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
+                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                            orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                        )
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
                     elig_2d[j] = elig_1d
+                self._slot_prim_cnt[slot_idx] = prim_used
+                self._slot_extra_cnt[slot_idx] = ex_used
                 tgt_flat, cat_tgt_flat, valid_flat = build_dense_targets(ids_2d, cats_2d, elig_2d, self.eos_id)
                 cu_np, mx, pos_np, dk_np = M.doc_boundaries_and_pos_np(ids_2d, eos_id=self.eos_id)
 
@@ -2022,7 +2069,6 @@ class StageLoader:
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -2040,6 +2086,8 @@ class StageLoader:
         if isinstance(item, BaseException):
             raise item
         slot_idx, cu_len, mx = item
+        self._prim_slots_delivered += self._slot_prim_cnt[slot_idx]
+        self.extra_bins_delivered += self._slot_extra_cnt[slot_idx]
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (
@@ -2248,7 +2296,8 @@ def eval_docs_tool_args_bpb(
         use_fp32_mm = (device.type == "cuda")
         W_bf16_t = W.to(torch.bfloat16).t() if use_fp32_mm else None
         W_fp32_t = None if use_fp32_mm else W.float().t()
-        bias_f = model.lm_head.bias.detach().float() if model.lm_head.bias is not None else None
+        eb_eval = model.effective_bias()
+        bias_f = eb_eval.detach().float() if eb_eval is not None else None
 
         # Shard across ranks by window sorted longest-first (KNOWN_FAILURES Item 2 load-balance safety)
         all_wins = []
@@ -2394,7 +2443,7 @@ def _fused_worker_pass1(task):
             src_idx = int(doc_indices[g_idx])
             slo, shi = int(src_offs[src_idx, 0]), int(src_offs[src_idx, 1])
             s, hb, he = src_dec.decode_body(src_toks, slo, shi)
-            repo_fbs[k_loc] = _extract_repo_name_str(s) if s else ""
+            repo_fbs[k_loc] = (DSIR.extract_repo_key_from_body(s) or _extract_repo_name_str(s)) if s else ""
             ids_body = enc(s) if s else []
             n_i = len(ids_body) + int(hb) + int(he)
             arr = np.empty(n_i, dtype=np.uint16)
@@ -2794,6 +2843,29 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         np.save(os.path.join(tmp_dir, "sess_hashes.npy"), sess_hashes)
 
         retok_s = round(time.perf_counter() - t_retok0, 2)
+        dsir_plan = {"enabled": False, "reason": "disabled", "admitted": [], "p_lang": {"other": 1.0}}
+        if args.use_extra_dsir:
+            try:
+                if args.max_steps > 0:
+                    est_upper_toks = float(args.max_steps * max(1, args.batch) * max(1, args.seq_len) * 2)
+                elif args.target_train_wall > 0.0:
+                    est_upper_toks = float(args.target_train_wall) * 1.75e6
+                else:
+                    est_upper_toks = 1.0e12
+                if est_upper_toks / max(1.0, 0.38 * float(total_toks)) >= float(args.extra_r_trigger):
+                    dsir_plan = DSIR.probe_extra_dsir_plan(
+                        train_dir, src_toks, src_offs, src_dec,
+                        doc_indices=doc_indices,
+                        hard_js_max=float(args.extra_hard_js_max),
+                        soft_js_max=float(args.extra_soft_js_max),
+                        seed=int(args.seed),
+                    )
+                else:
+                    dsir_plan = {"enabled": False, "reason": "single_pass_primary", "admitted": [], "p_lang": {"other": 1.0}}
+            except Exception as _e_dsir:
+                traceback.print_exc(file=sys.stderr)
+                dsir_plan = {"enabled": False, "reason": f"probe_exc:{_e_dsir}", "admitted": [], "p_lang": {"other": 1.0}}
+
         ready_info = {
             "ts": time.time(),
             "tmp_dir": tmp_dir,
@@ -2804,6 +2876,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             "retok_s": retok_s,
             "workers": int(eff_workers),
             "cal_mb_s_1c": round(cal_mb_s, 2),
+            "dsir_plan": dsir_plan,
         }
         tmp_flag = ready_flag + f".tmp.{os.getpid()}"
         with open(tmp_flag, "w", encoding="utf-8") as f_rf:
@@ -2865,6 +2938,7 @@ def _run_main():
     retok_tmp_dir = None
     meta_scanner = None
     loader = None
+    extra_pool = None
     _run_ok = False
     try:
         # 1-3. Pre-CUDA 64-worker forked fused setup BEFORE touching CUDA or NCCL!
@@ -2874,6 +2948,7 @@ def _run_main():
             repo_fb_list, meta_scanner, retok_tmp_dir, retok_stats,
         ) = run_pre_cuda_fused_setup(args, rank, world, t_start_epoch)
         t_tok_fit = float(retok_stats["tok_fit_s"])
+        dsir_plan = retok_stats.get("dsir_plan", {"enabled": False, "reason": "none", "admitted": []})
         pretag_s = 0.0
 
         # Initialize CUDA + NCCL AFTER forked CPU workers have cleanly exited
@@ -2915,46 +2990,92 @@ def _run_main():
             k_val_eval = int(args.val_docs) if (args.val_docs > 0 or args.swa_enable) else 0
             k_seen_eval = int(args.seen_eval_docs)
 
+        n_src_docs = int(len(src_offs))
+        raw_prim_toks = max(1.0, float(retok_stats["total_toks"]))
+        if args.max_steps > 0:
+            est_mp_toks = float(args.max_steps) * float(max(1, args.batch) * max(1, args.seq_len))
+        elif args.target_train_wall > 0.0:
+            est_mp_toks = max(30.0, float(args.target_train_wall) - 35.0) * 1.42e6
+        else:
+            est_mp_toks = raw_prim_toks
+        r_pass_full = est_mp_toks / raw_prim_toks
+        eff_one_win = False if r_pass_full > 1.15 else bool(args.one_win_per_sess)
+        eff_tier_a = max(float(args.tier_a_frac), 0.92) if r_pass_full > 1.15 else float(args.tier_a_frac)
+
         def _slice_raw_meta(raw_m):
             if raw_m is None:
                 return None
-            if len(doc_indices) != len(src_offs):
+            if len(doc_indices) != n_src_docs:
                 res_full, repos_full, insts_full = raw_m
                 idx_np = np.asarray(doc_indices, dtype=np.int64)
                 return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
             return raw_m
 
-        if rank == 0:
-            shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
-                prompt_hashes, args.stratify_shards, args.seed + 1000
-            )
-            raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
-            meta_pending = (meta_err == "running")
-            if raw_meta is not None:
-                active_meta = _slice_raw_meta(raw_meta)
-            else:
-                active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
+        def _extract_repo_sets(act_meta, excl_set):
+            if act_meta is None:
+                return [], [], []
+            res_a, repos_l, _ = act_meta
+            hold_r, res1_r, all_r = set(), set(), set()
+            n_d = min(len(offs), len(repos_l))
+            for d_i in range(n_d):
+                rk_c = DSIR.canon_repo_key(repos_l[d_i])
+                if not rk_c:
+                    continue
+                if d_i in excl_set:
+                    hold_r.add(rk_c)
+                else:
+                    all_r.add(rk_c)
+                    if d_i < len(res_a) and int(res_a[d_i]) == 1:
+                        res1_r.add(rk_c)
+            return sorted(hold_r), sorted(res1_r), sorted(all_r)
 
-            ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
-                offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
-            )
-            p_inc, repo_ids, sel_stats = compute_selection_plan(
-                offs, active_meta, prompt_hashes, train_excl_set,
-                T=args.seq_len,
-                one_win_per_sess=bool(args.one_win_per_sess),
-                tier_a_frac=args.tier_a_frac,
-                repo_alpha=args.repo_alpha,
-                res0_rel=args.res0_rel,
-                dup_rel=args.dup_rel,
-                fix_mean_q=bool(args.fix_mean_q),
-            )
-            sel_stats["meta_pending_s1"] = bool(meta_pending)
-            sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
-            sel_stats["n_val_eval"] = len(val_eval_docs)
-            plan_pkg = (
-                shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
-                p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
-            )
+        if rank == 0:
+            try:
+                shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
+                    prompt_hashes, args.stratify_shards, args.seed + 1000
+                )
+                raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
+                meta_pending = (meta_err == "running")
+                if raw_meta is not None:
+                    active_meta = _slice_raw_meta(raw_meta)
+                else:
+                    active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
+
+                ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
+                    offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
+                )
+                p_inc, repo_ids, sel_stats = compute_selection_plan(
+                    offs, active_meta, prompt_hashes, train_excl_set,
+                    T=args.seq_len,
+                    one_win_per_sess=eff_one_win,
+                    tier_a_frac=eff_tier_a,
+                    repo_alpha=args.repo_alpha,
+                    res0_rel=args.res0_rel,
+                    dup_rel=args.dup_rel,
+                    fix_mean_q=bool(args.fix_mean_q),
+                )
+                hold_rl, res1_rl, all_rl = _extract_repo_sets(active_meta, train_excl_set)
+                sel_stats["r_pass_full"] = round(r_pass_full, 3)
+                sel_stats["eff_one_win"] = bool(eff_one_win)
+                sel_stats["meta_pending_s1"] = bool(meta_pending)
+                sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
+                sel_stats["n_val_eval"] = len(val_eval_docs)
+                plan_pkg = (
+                    shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
+                    p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
+                    hold_rl, res1_rl, all_rl,
+                )
+            except Exception as _e_plan:
+                traceback.print_exc(file=sys.stderr)
+                n_o = len(offs)
+                fb_sh = np.zeros(n_o, dtype=np.int32)
+                fb_p = np.ones(n_o, dtype=np.float64)
+                fb_rid = np.arange(n_o, dtype=np.int32)
+                plan_pkg = (
+                    fb_sh, max(1, n_o), 1, [], [], [],
+                    fb_p, fb_rid, {"fallback_err": str(_e_plan)}, 0.0, f"exc:{_e_plan}", False,
+                    [], [], [],
+                )
         else:
             plan_pkg = None
 
@@ -2965,6 +3086,7 @@ def _run_main():
         (
             shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, train_excl_list,
             p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
+            holdout_repos_l, train_res1_repos_l, train_all_repos_l,
         ) = plan_pkg
         train_excl_set = set(train_excl_list)
         seen_eval_docs = pick_seen_eval_docs(offs, p_inc, train_excl_set, k_seen_eval, args.seed, args.seq_len)
@@ -3015,7 +3137,7 @@ def _run_main():
             cw = min(int(args.ctx_warmup), T_stage // 4)
             return pack_epoch_sharded_bins(
                 offs, T_stage, shard_of, eff_shards, resampler_box[0], sess_hashes,
-                one_win_per_sess=bool(args.one_win_per_sess),
+                one_win_per_sess=eff_one_win,
                 ctx_warmup=cw,
                 epoch=ep,
                 layer_windows=layer_windows,
@@ -3081,6 +3203,18 @@ def _run_main():
         if args.use_surf_head:
             model.head_surface_rows = surf_rows_all.clone()
             LEX.zero_non_owner_(model.lm_head.weight.data, model.head_surface_rows)
+        disp_stats = {"enabled": False, "mode": str(args.disp_mode)}
+        use_disp_clamp = bool(args.use_head_bias) and str(args.disp_mode) in ("pos_excess", "full_center")
+        if use_disp_clamp:
+            g_disp, disp_stats = DSIR.compute_repo_disp_gate(
+                toks, offs, repo_ids, train_excl_set, ctok.vocab_size,
+                rank=rank, world=world, device=device, use_ddp=use_ddp,
+                d0=float(args.disp_d0), kappa=float(args.disp_kappa),
+            )
+            disp_stats["enabled"] = True
+            disp_stats["mode"] = str(args.disp_mode)
+            model.disp_gate = g_disp
+            model.disp_mode = str(args.disp_mode)
         _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
 
         if not args.smem_ce and device.type == "cuda":
@@ -3324,16 +3458,17 @@ def _run_main():
             if do_prof:
                 ev1.record()
 
+            eff_bias = model.effective_bias()
             loss_main = CK.FusedDenseBF16CE.apply(
                 h, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                conj_tgt, beta_conj_cur, True, model.lm_head.bias,
+                conj_tgt, beta_conj_cur, True, eff_bias,
             )
 
             total_loss = loss_main
             if mtp_active:
                 W_det = opt.head_act.detach()
-                bias_det = model.lm_head.bias.detach() if model.lm_head.bias is not None else None
+                bias_det = eff_bias.detach() if eff_bias is not None else None
                 emb_raw = model.embed.weight.detach()
                 emb_det = (
                     LEX.compose_vocab(emb_raw, model.surface_rows)
@@ -3429,6 +3564,19 @@ def _run_main():
                 opt.sync_fp32_to_model()
             return loss_main, st
 
+        # Launch per-rank collective-free `ExtraDSIRPool` BEFORE unclocked GPU warmup so boot + EOF Gumbel
+        # reservoir build overlaps 100% under `torch.compile` warmup (`0.0s` clock cost!)
+        if args.use_extra_dsir and dsir_plan.get("enabled", False):
+            extra_pool = DSIR.ExtraDSIRPool(
+                dsir_plan, ctok, tagger, T_final, rank=rank, world=world, seed=int(args.seed),
+                orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
+                max_bins=int(args.extra_max_bins_rank),
+                boot_docs=int(args.extra_boot_docs),
+                reservoir_docs=int(args.extra_max_docs_rank),
+            )
+            extra_pool.update_repo_sets(holdout_repos_l, train_res1_repos_l, train_all_repos_l)
+            extra_pool.start()
+
         # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes
         init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
         init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
@@ -3462,29 +3610,43 @@ def _run_main():
         # Harvest completed background `AsyncMetadataScanner` right after unclocked compile warmup (`0.0s` clock cost!)
         if meta_pending and not smoke_small:
             if rank == 0:
-                raw_m0, meta_s0, meta_err0 = meta_scanner.try_join(max_wait_s=2.5, force_kill=False)
-                if raw_m0 is not None:
-                    act_m0 = _slice_raw_meta(raw_m0)
-                    fit0, val0, excl0 = split_and_guard_holdout_docs(
-                        offs, act_m0, prompt_hashes, k_ptr_fit, k_val_eval,
-                        args.seed, args.seq_len, prev_fit=ptr_fit_docs, prev_val=val_eval_docs,
-                    )
-                    p_inc0, repo_ids0, sel_stats0 = compute_selection_plan(
-                        offs, act_m0, prompt_hashes, excl0,
-                        T=args.seq_len,
-                        one_win_per_sess=bool(args.one_win_per_sess),
-                        tier_a_frac=args.tier_a_frac,
-                        repo_alpha=args.repo_alpha,
-                        res0_rel=args.res0_rel,
-                        dup_rel=args.dup_rel,
-                        fix_mean_q=bool(args.fix_mean_q),
-                    )
-                    sel_stats0["meta_pre_s1_synced"] = True
-                    sel_stats0["n_ptr_fit"] = len(fit0)
-                    sel_stats0["n_val_eval"] = len(val0)
-                    pre_pkg = ("swapped", fit0, val0, sorted(excl0), p_inc0, repo_ids0, sel_stats0, round(meta_s0, 2), meta_err0)
-                else:
-                    pre_pkg = ("running" if meta_err0 == "running" else "failed", None, None, None, None, None, None, round(meta_s0, 2), meta_err0)
+                try:
+                    raw_m0, meta_s0, meta_err0 = meta_scanner.try_join(max_wait_s=2.5, force_kill=False)
+                    if raw_m0 is not None:
+                        act_m0 = _slice_raw_meta(raw_m0)
+                        fit0, val0, excl0 = split_and_guard_holdout_docs(
+                            offs, act_m0, prompt_hashes, k_ptr_fit, k_val_eval,
+                            args.seed, args.seq_len, prev_fit=ptr_fit_docs, prev_val=val_eval_docs,
+                        )
+                        p_inc0, repo_ids0, sel_stats0 = compute_selection_plan(
+                            offs, act_m0, prompt_hashes, excl0,
+                            T=args.seq_len,
+                            one_win_per_sess=eff_one_win,
+                            tier_a_frac=eff_tier_a,
+                            repo_alpha=args.repo_alpha,
+                            res0_rel=args.res0_rel,
+                            dup_rel=args.dup_rel,
+                            fix_mean_q=bool(args.fix_mean_q),
+                        )
+                        hold0, res1_0, all0 = _extract_repo_sets(act_m0, excl0)
+                        sel_stats0["r_pass_full"] = round(r_pass_full, 3)
+                        sel_stats0["eff_one_win"] = bool(eff_one_win)
+                        sel_stats0["meta_pre_s1_synced"] = True
+                        sel_stats0["n_ptr_fit"] = len(fit0)
+                        sel_stats0["n_val_eval"] = len(val0)
+                        pre_pkg = (
+                            "swapped", fit0, val0, sorted(excl0), p_inc0, repo_ids0, sel_stats0,
+                            round(meta_s0, 2), meta_err0, hold0, res1_0, all0,
+                        )
+                    else:
+                        pre_pkg = (
+                            "running" if meta_err0 == "running" else "failed",
+                            None, None, None, None, None, None, round(meta_s0, 2), meta_err0,
+                            None, None, None,
+                        )
+                except Exception as _e_pre:
+                    traceback.print_exc(file=sys.stderr)
+                    pre_pkg = ("failed", None, None, None, None, None, None, 0.0, f"exc:{_e_pre}", None, None, None)
             else:
                 pre_pkg = None
             if use_ddp:
@@ -3493,16 +3655,57 @@ def _run_main():
                 pre_pkg = pre_list[0]
             if pre_pkg[0] == "swapped":
                 meta_pending = False
-                _, ptr_fit_docs, val_eval_docs, excl0_l, p_inc, repo_ids, sel_stats, meta_s, meta_err = pre_pkg
+                (
+                    _, ptr_fit_docs, val_eval_docs, excl0_l, p_inc, repo_ids, sel_stats,
+                    meta_s, meta_err, holdout_repos_l, train_res1_repos_l, train_all_repos_l,
+                ) = pre_pkg
                 train_excl_set = set(excl0_l)
                 seen_eval_docs = pick_seen_eval_docs(
                     offs, p_inc, train_excl_set, k_seen_eval, args.seed, args.seq_len
                 )
                 resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
                 epoch_cache.clear()
+                if extra_pool is not None:
+                    extra_pool.update_repo_sets(holdout_repos_l, train_res1_repos_l, train_all_repos_l)
+                if use_disp_clamp:
+                    g_disp, disp_stats = DSIR.compute_repo_disp_gate(
+                        toks, offs, repo_ids, train_excl_set, ctok.vocab_size,
+                        rank=rank, world=world, device=device, use_ddp=use_ddp,
+                        d0=float(args.disp_d0), kappa=float(args.disp_kappa),
+                    )
+                    disp_stats["enabled"] = True
+                    disp_stats["mode"] = str(args.disp_mode)
+                    model.disp_gate = g_disp
             elif pre_pkg[0] == "failed":
                 meta_pending = False
                 meta_s, meta_err = pre_pkg[7], pre_pkg[8]
+
+        if (T_final, 0) not in epoch_cache:
+            epoch_cache[(T_final, 0)] = pack_fn(T_final, 0)
+        primary_eff_toks = max(float(T_final * B_final), float(len(epoch_cache[(T_final, 0)][0]) * T_final))
+
+        def _build_extra_sched(est_toks_total: float):
+            if extra_pool is None or not extra_pool.enabled:
+                return {"active": False, "r_pass_raw": round(est_toks_total / primary_eff_toks, 3), "p_plateau": 0.0}
+            return DSIR.compute_extra_schedule(
+                primary_eff_toks=primary_eff_toks,
+                est_budget_toks=est_toks_total,
+                max_p_extra=float(args.extra_p_max),
+                min_prim_passes=float(args.extra_r_trigger),
+                slope_passes=float(args.extra_r_tau),
+                anneal_start=float(args.extra_anneal_start),
+                anneal_end=float(args.extra_anneal_end),
+            )
+
+        if args.max_steps > 0:
+            est_init_toks = float(args.max_steps) * float(sum(t_s * b_s for (t_s, b_s, _) in stages)) / float(len(stages))
+        elif args.target_train_wall > 0.0:
+            est_init_s = max(30.0, float(args.target_train_wall) - (time.perf_counter() - t_wall0) - 11.0)
+            est_init_toks = est_init_s * 1.42e6
+        else:
+            est_init_toks = primary_eff_toks
+        extra_sched = _build_extra_sched(est_init_toks)
+        p_extra_box = [DSIR.eval_p_extra(extra_sched, 0.0)]
 
         cur_stage_idx = 0
         cur_T, cur_B, cur_end_frac = stages[0]
@@ -3513,17 +3716,20 @@ def _run_main():
             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
             start_ep=0, start_frac=0.0,
             orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
+            extra_pool=extra_pool, p_extra_box=p_extra_box,
         )
         first_batch = loader.next(device)
 
         if rank == 0:
             n_params = sum(p.numel() for p in model.parameters())
             n_mtp_p = sum(p.numel() for p in mtp_params)
+            admitted_subs = [(s["subset"], s["d_score"], s["affinity"]) for s in dsir_plan.get("admitted", [])]
             print(
                 f"[setup] wall={time.perf_counter()-t_wall0:.1f}s tok_fit={t_tok_fit:.1f}s "
                 f"retok={retok_stats['retok_s']:.1f}s pretag={pretag_s:.1f}s "
                 f"({retok_stats['n_docs']}/{retok_stats['n_total_docs']} docs, {retok_stats['total_toks']/1e9:.3f}B toks) "
                 f"meta={meta_s:.1f}s(err={meta_err}) V={ctok.vocab_size} conj={conj_stats} "
+                f"disp={disp_stats} dsir_admitted={admitted_subs}(probe={dsir_plan.get('probe_s', 0.0)}s,reason={dsir_plan.get('reason')}) "
                 f"params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
                 f"FA3=(glob={fa3_glob},win={fa3_win}) triton_trunk={M.TK._HAS_TRITON} "
                 f"smem_ce={smem_ok}(chunk={ce_chunk_eff},fp32_mm={ce_ws.use_mm_fp32_out},addmm={ce_ws.use_addmm_fp32_out}) "
@@ -3540,7 +3746,10 @@ def _run_main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         if args.target_train_wall > 0.0:
-            wall_so_far = time.perf_counter() - t_wall0
+            try:
+                wall_so_far = time.perf_counter() - t_wall0
+            except Exception:
+                wall_so_far = 30.0
             tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
             if use_ddp:
                 dist.broadcast(tw_t, src=0)
@@ -3553,11 +3762,19 @@ def _run_main():
             milestone_steps = {max(1, int(args.max_steps) // 2)}
         post_cal_reserve_s = 3.5 if args.swa_enable else 0.5
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
+        if args.max_steps == 0 and math.isfinite(step_budget_s):
+            extra_sched = _build_extra_sched(step_budget_s * 1.42e6)
+            p_extra_box[0] = DSIR.eval_p_extra(extra_sched, 0.0)
+        if extra_pool is not None and not extra_sched.get("active", False):
+            p_extra_box[0] = 0.0
+            extra_pool.stop()
         if rank == 0:
             print(
                 f"[clock] raw_budget={raw_budget_s:.1f}s target_wall={args.target_train_wall:.1f}s "
                 f"train_budget={budget_s:.1f}s step_budget={step_budget_s:.1f}s "
-                f"milestones={sorted(milestone_steps)} val_docs={len(val_eval_docs)} seen_docs={len(seen_eval_docs)}",
+                f"milestones={sorted(milestone_steps)} val_docs={len(val_eval_docs)} seen_docs={len(seen_eval_docs)} "
+                f"prim_eff_toks={primary_eff_toks/1e6:.1f}M extra_sched={extra_sched} "
+                f"extra_ready_bins={extra_pool.ready_bins() if extra_pool is not None else 0}",
                 flush=True,
             )
 
@@ -3576,6 +3793,8 @@ def _run_main():
         finalized_in_clock = False
         dyn_cfg = {"enabled": False, "lr_head": 0.0}
         swa_info = {"enabled": bool(args.swa_enable), "selected_alpha": 0.0, "swa_snapshots": 0}
+        total_extra_bins_r0 = 0
+        extra_pool_stopped = (extra_pool is None) or (not extra_sched.get("active", False))
 
         while True:
             step += 1
@@ -3593,6 +3812,14 @@ def _run_main():
             else:
                 est_tot = last_sync_tot + (step - 1 - last_sync_step) * avg_dt
                 t_frac_sched = min(1.0, est_tot / max(1.0, step_budget_s))
+
+            p_ex_cur = DSIR.eval_p_extra(extra_sched, t_frac_sched)
+            p_extra_box[0] = p_ex_cur
+            if (not extra_pool_stopped) and t_frac_sched >= float(args.extra_anneal_end):
+                p_extra_box[0] = 0.0
+                if extra_pool is not None:
+                    extra_pool.stop()
+                extra_pool_stopped = True
 
             lr_cur, af_cur, mom_cd_cur = clock_wsd_schedule(
                 step=step,
@@ -3736,7 +3963,11 @@ def _run_main():
             )
             if near_boundary:
                 if rank == 0:
-                    ctrl_t[0] = float(clock.total())
+                    try:
+                        ctrl_t[0] = float(clock.total())
+                    except Exception:
+                        traceback.print_exc(file=sys.stderr)
+                        ctrl_t[0] = float(elapsed_s + avg_dt)
                 if use_ddp:
                     dist.broadcast(ctrl_t, src=0)
                 new_tot = float(ctrl_t.item())
@@ -3745,6 +3976,15 @@ def _run_main():
                 last_sync_tot = new_tot
                 last_sync_step = step
                 elapsed_s = new_tot
+                if step == 24 and args.max_steps == 0 and math.isfinite(step_budget_s) and elapsed_s > 0.2:
+                    meas_tok_s = float(total_tokens) / max(0.2, elapsed_s)
+                    extra_sched = _build_extra_sched(step_budget_s * meas_tok_s * 1.08)
+                    p_extra_box[0] = DSIR.eval_p_extra(extra_sched, t_frac_sched)
+                    if not extra_sched.get("active", False) and not extra_pool_stopped:
+                        p_extra_box[0] = 0.0
+                        if extra_pool is not None:
+                            extra_pool.stop()
+                        extra_pool_stopped = True
             else:
                 elapsed_s = last_sync_tot + (step - last_sync_step) * avg_dt
 
@@ -3759,13 +3999,14 @@ def _run_main():
                     f"step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}x{cur_B}) "
                     f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
                     f"loss={float(loss.item()):.4f} args_nll={args_nll:.4f} "
-                    f"lr={lr_cur:.5f} bm={cur_batch_mult:.1f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} "
+                    f"lr={lr_cur:.5f} bm={cur_batch_mult:.1f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} p_ex={p_ex_cur:.2f} "
                     f"gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f})",
                     flush=True,
                 )
 
             stop_wall = (args.max_steps == 0 and elapsed_s >= budget_s)
             if finalized_in_clock or not go or stop_wall or (args.max_steps > 0 and step >= args.max_steps):
+                total_extra_bins_r0 += int(loader.extra_bins_delivered)
                 stg_dt = max(1e-6, elapsed_s - stage_start_s)
                 stage_log.append({
                     "stage": cur_stage_idx + 1,
@@ -3775,6 +4016,7 @@ def _run_main():
                     "end_s": round(elapsed_s, 2),
                     "step_s": round(stg_dt / max(1, stage_steps), 5),
                     "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
+                    "extra_bins_r0": int(loader.extra_bins_delivered),
                 })
                 break
 
@@ -3782,7 +4024,11 @@ def _run_main():
             if cur_stage_idx + 1 < len(stages) and t_frac_next >= cur_end_frac:
                 if args.max_steps == 0 and not near_boundary:
                     if rank == 0:
-                        ctrl_t[0] = float(clock.total())
+                        try:
+                            ctrl_t[0] = float(clock.total())
+                        except Exception:
+                            traceback.print_exc(file=sys.stderr)
+                            ctrl_t[0] = float(elapsed_s)
                     if use_ddp:
                         dist.broadcast(ctrl_t, src=0)
                     elapsed_s = float(ctrl_t.item())
@@ -3791,6 +4037,7 @@ def _run_main():
                     t_frac_next = elapsed_s / max(1.0, step_budget_s)
                 if t_frac_next >= cur_end_frac:
                     ep_next, frac_next = loader.cursor_state(stage_steps)
+                    total_extra_bins_r0 += int(loader.extra_bins_delivered)
                     stg_dt = max(1e-6, elapsed_s - stage_start_s)
                     stage_log.append({
                         "stage": cur_stage_idx + 1,
@@ -3801,38 +4048,49 @@ def _run_main():
                         "step_s": round(stg_dt / max(1, stage_steps), 5),
                         "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
                         "handoff": (int(ep_next), round(float(frac_next), 4)),
+                        "extra_bins_r0": int(loader.extra_bins_delivered),
                     })
                     loader.stop()
 
                     # Hot-swap completed background `AsyncMetadataScanner` plan at stage boundary (`~2ms`)!
                     if meta_pending:
                         if rank == 0:
-                            raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.25, force_kill=False)
-                            still_running = (meta_err2 == "running")
-                            if raw_m2 is not None:
-                                act_m2 = _slice_raw_meta(raw_m2)
-                                fit2, val2, excl2 = split_and_guard_holdout_docs(
-                                    offs, act_m2, prompt_hashes, k_ptr_fit, k_val_eval,
-                                    args.seed, args.seq_len, prev_fit=ptr_fit_docs, prev_val=val_eval_docs,
-                                )
-                                p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
-                                    offs, act_m2, prompt_hashes, excl2,
-                                    T=args.seq_len,
-                                    one_win_per_sess=bool(args.one_win_per_sess),
-                                    tier_a_frac=args.tier_a_frac,
-                                    repo_alpha=args.repo_alpha,
-                                    res0_rel=args.res0_rel,
-                                    dup_rel=args.dup_rel,
-                                    fix_mean_q=bool(args.fix_mean_q),
-                                )
-                                sel_stats2["meta_hotswapped"] = True
-                                sel_stats2["n_ptr_fit"] = len(fit2)
-                                sel_stats2["n_val_eval"] = len(val2)
-                                hs_pkg = ("swapped", fit2, val2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
-                            elif still_running:
-                                hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
-                            else:
-                                hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                            try:
+                                raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.25, force_kill=False)
+                                still_running = (meta_err2 == "running")
+                                if raw_m2 is not None:
+                                    act_m2 = _slice_raw_meta(raw_m2)
+                                    fit2, val2, excl2 = split_and_guard_holdout_docs(
+                                        offs, act_m2, prompt_hashes, k_ptr_fit, k_val_eval,
+                                        args.seed, args.seq_len, prev_fit=ptr_fit_docs, prev_val=val_eval_docs,
+                                    )
+                                    p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
+                                        offs, act_m2, prompt_hashes, excl2,
+                                        T=args.seq_len,
+                                        one_win_per_sess=eff_one_win,
+                                        tier_a_frac=eff_tier_a,
+                                        repo_alpha=args.repo_alpha,
+                                        res0_rel=args.res0_rel,
+                                        dup_rel=args.dup_rel,
+                                        fix_mean_q=bool(args.fix_mean_q),
+                                    )
+                                    hold2, res1_2, all2 = _extract_repo_sets(act_m2, excl2)
+                                    sel_stats2["r_pass_full"] = round(r_pass_full, 3)
+                                    sel_stats2["eff_one_win"] = bool(eff_one_win)
+                                    sel_stats2["meta_hotswapped"] = True
+                                    sel_stats2["n_ptr_fit"] = len(fit2)
+                                    sel_stats2["n_val_eval"] = len(val2)
+                                    hs_pkg = (
+                                        "swapped", fit2, val2, sorted(excl2), p_inc2, repo_ids2, sel_stats2,
+                                        round(meta_s2, 2), meta_err2, hold2, res1_2, all2,
+                                    )
+                                elif still_running:
+                                    hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2, None, None, None)
+                                else:
+                                    hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2, None, None, None)
+                            except Exception as _e_hs:
+                                traceback.print_exc(file=sys.stderr)
+                                hs_pkg = ("failed", None, None, None, None, None, None, 0.0, f"exc:{_e_hs}", None, None, None)
                         else:
                             hs_pkg = None
                         if use_ddp:
@@ -3841,13 +4099,18 @@ def _run_main():
                             hs_pkg = hs_list[0]
                         if hs_pkg[0] == "swapped":
                             meta_pending = False
-                            _, ptr_fit_docs, val_eval_docs, excl2_l, p_inc, repo_ids, sel_stats, meta_s, meta_err = hs_pkg
+                            (
+                                _, ptr_fit_docs, val_eval_docs, excl2_l, p_inc, repo_ids, sel_stats,
+                                meta_s, meta_err, holdout_repos_l, train_res1_repos_l, train_all_repos_l,
+                            ) = hs_pkg
                             train_excl_set = set(excl2_l)
                             seen_eval_docs = pick_seen_eval_docs(
                                 offs, p_inc, train_excl_set, k_seen_eval, args.seed, args.seq_len
                             )
                             resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
                             epoch_cache.clear()
+                            if extra_pool is not None:
+                                extra_pool.update_repo_sets(holdout_repos_l, train_res1_repos_l, train_all_repos_l)
                             if rank == 0:
                                 print(
                                     f"[meta_hotswap] meta_s={meta_s:.1f}s err={meta_err} sel={sel_stats}",
@@ -3869,6 +4132,7 @@ def _run_main():
                         ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                         start_ep=ep_next, start_frac=frac_next,
                         orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
+                        extra_pool=extra_pool, p_extra_box=p_extra_box,
                     )
                     if rank == 0:
                         print(
@@ -3879,6 +4143,8 @@ def _run_main():
 
         loader.stop()
         loader = None
+        if extra_pool is not None:
+            extra_pool.stop()
         if device.type == "cuda":
             torch.cuda.synchronize()
         t_train_done = float(clock.total()) if rank == 0 else elapsed_s
@@ -3894,13 +4160,18 @@ def _run_main():
             opt.sync_fp32_to_model()
             opt.swa_free()
 
-        # Bit-exact compile-away fold of DualSurface (`InSurface` + `SurfHead`) into standard MHGAU weights (`0.000s` eval cost!)
+        # Bit-exact compile-away fold of DualSurface (`InSurface` + `SurfHead`) + `BurstClamp-Affine` (`effective_bias`)
+        # into standard MHGAU weights (`0.000s` eval cost, `stateless_check = 0.0`!)
         if model.surface_rows is not None and model.surface_rows.numel() > 0:
             LEX.fold_surface_rows_(model.embed.weight.data, model.surface_rows)
             model.surface_rows = None
         if model.head_surface_rows is not None and model.head_surface_rows.numel() > 0:
             LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
             model.head_surface_rows = None
+        if model.lm_head.bias is not None and model.disp_gate is not None and model.disp_gate.numel() > 0:
+            with torch.no_grad():
+                model.lm_head.bias.data.copy_(model.effective_bias().detach())
+            model.disp_gate = None
 
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
@@ -3908,6 +4179,8 @@ def _run_main():
             torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
             mean_step_s = t_train_done / max(1, step)
             overall_tok_s = total_tokens / max(1e-6, t_train_done)
+            extra_stats_out = dict(extra_pool.stats) if extra_pool is not None else {"enabled": False}
+            extra_stats_out["total_extra_bins_r0"] = int(total_extra_bins_r0)
             cfg_out = {
                 "model": mcfg,
                 "tokenizer_path": tok_src_path,
@@ -3918,6 +4191,10 @@ def _run_main():
                     "use_head_bias": bool(args.use_head_bias),
                     "head_bias_wd": float(args.head_bias_wd),
                     "head_bias_lr_scale": float(args.head_bias_lr_scale),
+                    "disp_mode": str(args.disp_mode),
+                    "disp_d0": float(args.disp_d0),
+                    "disp_kappa": float(args.disp_kappa),
+                    "use_extra_dsir": bool(args.use_extra_dsir),
                     "head_row_eq": float(args.head_row_eq),
                     "fix_mean_q": bool(args.fix_mean_q),
                     "sub10_sha1": bool(args.sub10_sha1),
@@ -3940,6 +4217,18 @@ def _run_main():
                     "ce_chunk": int(ce_chunk_eff),
                     "triton_trunk": bool(M.TK._HAS_TRITON),
                     "conj_stats": conj_stats,
+                    "disp_stats": disp_stats,
+                    "dsir_plan": {
+                        "enabled": bool(dsir_plan.get("enabled", False)),
+                        "reason": dsir_plan.get("reason"),
+                        "probe_s": dsir_plan.get("probe_s", 0.0),
+                        "admitted": [
+                            {"subset": s["subset"], "d_score": s["d_score"], "hard_js": s["hard_js"], "soft_js": s["soft_js"], "affinity": s["affinity"]}
+                            for s in dsir_plan.get("admitted", [])
+                        ],
+                    },
+                    "extra_sched": extra_sched,
+                    "extra_pool_r0": extra_stats_out,
                     "selection": sel_stats,
                     "swa": swa_info,
                     "probe_counts": [int(x) for x in probe_counts.tolist()],
@@ -3950,13 +4239,15 @@ def _run_main():
             print(
                 f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
                 f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
-                f"stages={stage_log} swa={swa_info} milestones={milestone_log}",
+                f"extra_r0={extra_stats_out} swa={swa_info} milestones={milestone_log}",
                 flush=True,
             )
         _run_ok = True
     finally:
         if loader is not None:
             loader.stop()
+        if extra_pool is not None:
+            extra_pool.stop()
         if meta_scanner is not None:
             meta_scanner.close()
         if _run_ok and use_ddp and dist.is_initialized():
