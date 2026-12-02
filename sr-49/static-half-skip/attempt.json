@@ -1,1 +1,8 @@
-{"status":"cpu-diagnostic","issue":"aad3d32","builds_on":"sr-49/static-window-seed-cross@fbbc2fe1","submission_sha256":null,"dev_bpb_tool_args":null,"notes":"Reduce learned skip gain initialization from 1 to 0.5 on the static early-wide schedule. Four from-scratch fits matched to two initializations crossed with two TRAIN crop streams, 96 updates and 5851 sampled argument bytes each. No GPU submission."}
+{
+  "status": "cpu-completed-no-gain",
+  "issue": "aad3d32",
+  "builds_on": "sr-49/static-window-seed-cross@fbbc2fe1",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Completed 4-cell (init x crop-stream) paired comparison on original auto/213 early-wide (4,8,16,32,8,-1) with decoder skip_scale initialized to 0.5 vs 1.0 (trainable, all other initial weights identical, 96 updates/fit, 5851 sampled argument bytes across 48 disjoint held-out TRAIN repos). Half minus unit BPB: (0,0) -0.005563 [-0.017674,+0.006320] (26/48 wins), (1,1) +0.006554 [-0.005261,+0.018434] (20/48 wins), (0,1) -0.006499 [-0.018008,+0.004684] (27/48 wins), (1,0) +0.020484 [+0.010467,+0.031203] (16/48 wins); 4-cell equal-weight mean +0.003744. Init-1 regressed on both streams; keep unit skip_scale=1.0. No GPU submission."
+}
