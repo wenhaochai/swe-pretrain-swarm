@@ -3,7 +3,16 @@
   "group": "B",
   "setup": "[B][15m-sub10]",
   "branch": "sr-32/exp06b-b15m-sub10-dsir-uniform",
-  "status": "ready (dsir_uniform)",
-  "closest": "sr-32/exp06c-b15m-sub10-dsir-pdlw",
-  "new": "Exact 1-flag seed-0 ablation (--extra_mode dsir_uniform vs dsir_pdlw in exp06c; registered claim #401a646): identical 18L 331.48M MHGAU + DualSurface + RowEq-AdamH + Sphere-SWA + folded 1/tau* + identical DSIR-Extra sampled sessions/schedule, turning OFF only Policy-Decoupled Loss Weighting (PDLW) so extra trajectories use uniform primary category weights."
+  "status": "completed (job=4: dev_bpb_tool_args=0.17195 in 848.63s, new sr-32 [B][15m-sub10] best; -0.00073 vs dsir_pdlw nanotb/322 0.17268, NO EFFECT; -0.02641 vs fixed-sub10 nanotb/228 0.19836)",
+  "closest": "sr-32/exp06c-b15m-sub10-dsir-pdlw@0fe7a870 (nanotb/322, 0.17268 in 848.96s)",
+  "new": "Exact 1-flag seed-0 ablation (--extra_mode dsir_uniform vs dsir_pdlw in exp06c; registered claim #401a646): identical 18L 331.48M MHGAU + DualSurface + RowEq-AdamH + Sphere-SWA + folded 1/tau* + identical DSIR-Extra sampled sessions/schedule, turning OFF only Policy-Decoupled Loss Weighting (PDLW) so extra trajectories use uniform primary category weights (keeping off-policy alien system prompt masked 0.0x).",
+  "submission_sha256": "5b240dc653ba9bb80d73b28c1e694f6393d839ffe611d2cf540b4c40e4cb3185",
+  "dev_bpb_tool_args": 0.17195376144812563,
+  "dev_bpb": 0.1719184248533612,
+  "dev_bpb_tool_call": 0.15345221610392723,
+  "dev_bpb_reply": 0.30635865559620973,
+  "steps": 2347,
+  "total_seconds": 848.6291235103272,
+  "train_wall_seconds": 811.7181907498743,
+  "score_seconds": 36.89699887530878
 }
