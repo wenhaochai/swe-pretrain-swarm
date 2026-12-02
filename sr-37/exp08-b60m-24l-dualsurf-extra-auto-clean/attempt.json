@@ -7,7 +7,7 @@
   "pure_static": true,
   "copy_pointer_modules": false,
   "submission_tarball": "/workspace/stage_clean/exp08_b60m_24l_dualsurf_extra_auto_clean.tar.gz",
-  "submission_sha256": "7eddae2d8454b01911276643de2c8172abc7e0fb3a61a31567ddfa7cae64916c",
+  "submission_sha256": "74a16bdf384d9048467430a58d86fbdec954d323ef7f1d6a546fc94da292b456",
   "config": {
     "layers": 24,
     "hidden": 1024,
@@ -15,10 +15,14 @@
     "extra_subsets": "auto",
     "extra_oh_norm": 1,
     "extra_mix_prob": 0.45,
-    "extra_anneal": [0.72, 0.88],
+    "extra_anneal": [
+      0.72,
+      0.88
+    ],
     "target_train_wall": 3440.0,
     "budget_seconds": 3600,
     "test_time_adaptation": false
   },
-  "status": "staged_verified_ready_after_15m_sub10_causal_screen"
+  "status": "staged_verified_ready_after_15m_sub10_causal_screen",
+  "notes": " Added H100 80 GiB Stage-3 VRAM guard (caps 24L to 32K/GPU, preventing 76.95 GiB OOM seen in nanotb/270) + 01:20 UTC rank-0 save broadcast guard."
 }

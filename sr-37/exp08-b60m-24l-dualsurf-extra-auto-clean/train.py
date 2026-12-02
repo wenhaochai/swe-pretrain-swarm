@@ -2919,6 +2919,19 @@ def _run_main():
         else:
             stages = [(T_final, B_final, 2.0)]
 
+        # H100 80 GiB Stage-3 VRAM guard: cap Stage 3 at 32K tok/GPU (B=B_final) when 2x32K activations > 56 GiB
+        est_act_kib_per_tok = float(args.layers) * (32.6 + 6.0 + 0.006 * float(args.mlp_dim)) * (float(args.hidden) / 1024.0)
+        if len(stages) >= 3 and stages[-1][0] >= 32768 and (stages[-1][1] // max(1, world)) >= 2:
+            est_act_64k_gib = est_act_kib_per_tok * float(stages[-1][0] * (stages[-1][1] // max(1, world))) / (1024.0 ** 2)
+            if est_act_64k_gib > 56.0:
+                stages = [(stages[0][0], stages[0][1], stages[0][2]), (T_final, B_final, 2.0)]
+                if rank == 0:
+                    print(
+                        f"[vram_guard] L={args.layers} D={args.hidden} M={args.mlp_dim} "
+                        f"est_act_64k={est_act_64k_gib:.1f}GiB > 56GiB -> capped Stage 3 to 32K/GPU stages={stages}",
+                        flush=True,
+                    )
+
         max_local_toks = max((B_s // world) * T_s for (T_s, B_s, _) in stages)
 
         win_sched = [int(x.strip()) for x in args.window_schedule.split(",") if x.strip()] if args.window_schedule else None
@@ -3828,57 +3841,68 @@ def _run_main():
             LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
             model.head_surface_rows = None
 
+        save_err = None
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            ctok.save(os.path.join(args.out, "custom_tok.json"))
-            torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
-            mean_step_s = t_train_done / max(1, step)
-            overall_tok_s = total_tokens / max(1e-6, t_train_done)
-            cfg_out = {
-                "model": mcfg,
-                "tokenizer_path": tok_src_path,
-                "dyn_eval": dyn_cfg,
-                "group_b_controls": {
-                    "use_in_surface": bool(args.use_in_surface),
-                    "use_surf_head": bool(args.use_surf_head),
-                    "head_row_eq": float(args.head_row_eq),
-                    "ctx_only_conj": bool(args.ctx_only_conj),
-                    "conj_end": float(args.conj_end),
-                    "unbiased_mtp": bool(args.unbiased_mtp),
-                    "swa_start": float(args.swa_start),
-                    "swa_every": int(args.swa_every),
-                    "extra_subsets": extra_subsets,
-                    "extra_oh_norm": bool(args.extra_oh_norm),
-                    "extra_mix_prob": float(args.extra_mix_prob),
-                    "extra_anneal": [float(args.extra_anneal_start), float(args.extra_anneal_end)],
-                    "extra_summary": extra_pool.summary() if extra_pool is not None else None,
-                },
-                "train_summary": {
-                    "steps": step,
-                    "total_tokens": int(total_tokens),
-                    "clock_s": round(t_train_done, 3),
-                    "mean_step_s": round(mean_step_s, 5),
-                    "tokens_per_s": int(round(overall_tok_s)),
-                    "wall_s": round(time.perf_counter() - t_wall0, 2),
-                    "stages": stage_log,
-                    "milestones": milestone_log,
-                    "smem_ce": bool(smem_ok),
-                    "ce_chunk": int(ce_chunk_eff),
-                    "triton_trunk": bool(M.TK._HAS_TRITON),
-                    "conj_stats": conj_stats,
-                    "selection": sel_stats,
-                    "swa": swa_info,
-                    "probe_counts": [int(x) for x in probe_counts.tolist()],
-                },
-            }
-            with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
-                json.dump(cfg_out, f, indent=2)
-            print(
-                f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
-                f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
-                f"stages={stage_log} swa={swa_info} milestones={milestone_log}",
-                flush=True,
-            )
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                ctok.save(os.path.join(args.out, "custom_tok.json"))
+                torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+                mean_step_s = t_train_done / max(1, step)
+                overall_tok_s = total_tokens / max(1e-6, t_train_done)
+                cfg_out = {
+                    "model": mcfg,
+                    "tokenizer_path": tok_src_path,
+                    "dyn_eval": dyn_cfg,
+                    "group_b_controls": {
+                        "use_in_surface": bool(args.use_in_surface),
+                        "use_surf_head": bool(args.use_surf_head),
+                        "head_row_eq": float(args.head_row_eq),
+                        "ctx_only_conj": bool(args.ctx_only_conj),
+                        "conj_end": float(args.conj_end),
+                        "unbiased_mtp": bool(args.unbiased_mtp),
+                        "swa_start": float(args.swa_start),
+                        "swa_every": int(args.swa_every),
+                        "extra_subsets": extra_subsets,
+                        "extra_oh_norm": bool(args.extra_oh_norm),
+                        "extra_mix_prob": float(args.extra_mix_prob),
+                        "extra_anneal": [float(args.extra_anneal_start), float(args.extra_anneal_end)],
+                        "extra_summary": extra_pool.summary() if extra_pool is not None else None,
+                    },
+                    "train_summary": {
+                        "steps": step,
+                        "total_tokens": int(total_tokens),
+                        "clock_s": round(t_train_done, 3),
+                        "mean_step_s": round(mean_step_s, 5),
+                        "tokens_per_s": int(round(overall_tok_s)),
+                        "wall_s": round(time.perf_counter() - t_wall0, 2),
+                        "stages": stage_log,
+                        "milestones": milestone_log,
+                        "smem_ce": bool(smem_ok),
+                        "ce_chunk": int(ce_chunk_eff),
+                        "triton_trunk": bool(M.TK._HAS_TRITON),
+                        "conj_stats": conj_stats,
+                        "selection": sel_stats,
+                        "swa": swa_info,
+                        "probe_counts": [int(x) for x in probe_counts.tolist()],
+                    },
+                }
+                with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
+                    json.dump(cfg_out, f, indent=2)
+                print(
+                    f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
+                    f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
+                    f"stages={stage_log} swa={swa_info} milestones={milestone_log}",
+                    flush=True,
+                )
+            except Exception as _save_exc:
+                traceback.print_exc()
+                save_err = repr(_save_exc)
+        if use_ddp:
+            _se_box = [save_err]
+            dist.broadcast_object_list(_se_box, src=0)
+            save_err = _se_box[0]
+        if save_err is not None:
+            raise RuntimeError(f"rank0 save failed: {save_err}")
         _run_ok = True
     finally:
         if loader is not None:
