@@ -219,7 +219,7 @@ def parse():
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--use_swa", type=int, default=1)
-    ap.add_argument("--swa_wide_start_frac", type=float, default=0.78)
+    ap.add_argument("--swa_wide_start_frac", type=float, default=0.80)
     ap.add_argument("--swa_start_frac", type=float, default=0.90)
     ap.add_argument("--swa_every", type=int, default=4)
     ap.add_argument("--synth_prior", type=int, default=0)
