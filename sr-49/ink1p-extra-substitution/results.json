@@ -1,0 +1,50 @@
+{
+  "status": "verified complete",
+  "torch_version": "2.10.0+cu128",
+  "workers": 2,
+  "recipe": "da30b02c2137ce7ed2e6964fbdcf5e86df612ef7b0e521047229eab20ff949fc",
+  "summary": {
+    "native": {
+      "mean_bpb": {
+        "equal_repo": 2.1740405652161643,
+        "pooled_byte": 2.254128094865635
+      },
+      "arg_target_fraction": 0.25168972326121064,
+      "mean_unique_windows": 569.0,
+      "mean_distinct_sequences": 568.75
+    },
+    "extra": {
+      "mean_bpb": {
+        "equal_repo": 2.1525444822736706,
+        "pooled_byte": 2.229574232589087
+      },
+      "arg_target_fraction": 0.25186941673004937,
+      "mean_unique_windows": 600.0,
+      "mean_distinct_sequences": 600.0
+    }
+  },
+  "extra_minus_native": {
+    "101": {
+      "equal_repo": -0.021370189805194784,
+      "pooled_byte": -0.02457503953520801
+    },
+    "202": {
+      "equal_repo": -0.02125101060241663,
+      "pooled_byte": -0.0213045504878977
+    },
+    "303": {
+      "equal_repo": -0.01694734367232753,
+      "pooled_byte": -0.01966093999007512
+    },
+    "404": {
+      "equal_repo": -0.02641578769003594,
+      "pooled_byte": -0.03267491909301112
+    }
+  },
+  "mean_delta": {
+    "equal_repo": -0.02149608294249372,
+    "pooled_byte": -0.02455386227654799
+  },
+  "passes_research_promotion_gate": true,
+  "limitations": "Rich eligibility matches, not argument density. Bounded extra sample, overlapping native folds and short proxy; no official evaluation."
+}

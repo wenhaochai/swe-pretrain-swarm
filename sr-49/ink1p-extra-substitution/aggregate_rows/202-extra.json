@@ -1,0 +1,53 @@
+{
+  "recipe": "da30b02c2137ce7ed2e6964fbdcf5e86df612ef7b0e521047229eab20ff949fc",
+  "seed": 202,
+  "arm": "extra",
+  "updates": 110,
+  "panel_sha256": "0bd98b9a5ffd7443419ccda2301287211f5485f4e46858253df6cf8756e1c9b8",
+  "panel_repos": 22,
+  "panel_bytes": 11752,
+  "bpb": {
+    "equal_repo": 2.041914433887223,
+    "pooled_byte": 2.1505327281982374
+  },
+  "screen": {
+    "step0_loss": 8.395927429199219,
+    "seen_bpb": 3.625226513746545,
+    "unseen_bpb": 2.292704290343879,
+    "phys_params": 1079040,
+    "causal_diff": 0.0,
+    "stateless_diff": 0.0
+  },
+  "raw_abs_errors": null,
+  "extra_audit": {
+    "scanned": 8346,
+    "native_repo": 1715,
+    "low_arg_bytes": 16,
+    "quota": 6443,
+    "accepted": 172,
+    "repos": 96,
+    "two_session_repos": 76,
+    "native_keys_checked": 96,
+    "native_segments_checked": 235,
+    "accepted_repo_overlap": 0,
+    "accepted_segment_overlap": 0
+  },
+  "paired_five_sha256": "759914bd52e61edca59c5298d94579507c34086256286a7b1eee1b0185703b03",
+  "exposure": {
+    "draws": 660,
+    "unique_windows": 598,
+    "unique_native": 490,
+    "unique_extra": 108,
+    "distinct_token_sequences": 598,
+    "extra_draws": 110,
+    "extra_rich_pool": 1234,
+    "rich_pool": 1046,
+    "all_pool": 9869,
+    "all_draws": 220,
+    "all_draws_rich": 27,
+    "actual_rich_draws": 467,
+    "arg_targets": 21310,
+    "eligible_targets": 83818,
+    "arg_target_fraction": 0.25424133241069935
+  }
+}
