@@ -705,7 +705,8 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    del texts, tc_spans, sample_join
+    del texts[8:]  # keep the original roundtrip/offset probes below
+    del tc_spans, sample_join
 
     # Compress only repeatedly observed complete system bodies, never a scored field.
     # The header/EOT stay literal, and inference uses this fixed dictionary, not a cache.
