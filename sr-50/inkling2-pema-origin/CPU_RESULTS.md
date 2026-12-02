@@ -54,3 +54,14 @@ All arms start at attention 2.0 / MLP 0.5. Same two train-split panels as the in
 | fix_both | +0.00461 | -0.01307 | +0.00384 | +0.00105 | 1/4 |
 
 No frozen variant won all four pairs. Retain both learnable gains; this does not establish that learning dominates on every seed.
+
+## Local vs absolute PEMA clock
+
+Each seed trained once. Panel A selected independently for each menu; panel B measured both selected checkpoints. Values are paired changes in short-call argument BPB (local minus absolute; lower is better).
+
+| Comparison | Seed 24 | Seed 25 | Seed 26 | Seed 27 |
+|---|---:|---:|---:|---:|
+| Pure PEMA, alpha 1 | +0.00262 | −0.01077 | −0.01399 | +0.01654 |
+| Selected checkpoint | 0 | 0 | 0 | +0.01406 |
+
+Both menus chose the live final iterate for seeds 24–26. On seed 27 the absolute menu chose the 75% PEMA blend while the local menu chose live. Local PEMA won 2/4 pure comparisons and 0/4 selected comparisons (3 ties). Retain the absolute clock and existing selection. These were CPU, train-only measurements without extra data or temperature fitting.
