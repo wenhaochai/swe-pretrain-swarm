@@ -90,6 +90,8 @@ def parse_args():
     ap.add_argument("--atom_init", type=float, default=0.25)
     # Schedule & Optimizer
     ap.add_argument("--lr_mult", type=float, default=1.0)
+    ap.add_argument("--lr_schedule", default="linear", choices=("linear", "air"))
+    ap.add_argument("--air_k", type=float, default=8.0)
     ap.add_argument("--warmup", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
@@ -103,11 +105,14 @@ def parse_args():
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--swa_start", type=float, default=0.72)
     ap.add_argument("--swa_every", type=int, default=4)
+    ap.add_argument("--pema_start", type=float, default=0.15)
+    ap.add_argument("--pema_every", type=int, default=8)
+    ap.add_argument("--pema_gammas", default="1.94,6.94")
     # Tokenizer & Selection
     ap.add_argument("--fit_vocab", type=int, default=32768)
-    ap.add_argument("--fit_docs", type=int, default=2800)
+    ap.add_argument("--fit_docs", type=int, default=3600)
     ap.add_argument("--fit_slice_toks", type=int, default=4096)
-    ap.add_argument("--fit_max_mb", type=float, default=48.0)
+    ap.add_argument("--fit_max_mb", type=float, default=64.0)
     ap.add_argument("--fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--sys_body_macros", type=int, default=8)
     ap.add_argument("--retok_max_s", type=float, default=135.0)
@@ -142,7 +147,7 @@ def parse_args():
     ap.add_argument("--extra_p_max", type=float, default=-1.0)
     ap.add_argument("--extra_anneal_start", type=float, default=0.72)
     ap.add_argument("--extra_anneal_end", type=float, default=0.92)
-    ap.add_argument("--extra_reservoir", type=int, default=448)
+    ap.add_argument("--extra_reservoir", type=int, default=512)
     ap.add_argument("--agent_bos_ctrl", type=int, default=1)
     ap.add_argument("--n_ctrl_bos", type=int, default=8)
     ap.add_argument("--interior_sink_bos", type=int, default=1)
@@ -164,21 +169,22 @@ def parse_args():
     ap.add_argument("--surface_variant", type=int, default=0)
     ap.add_argument("--emb_drop", type=float, default=0.04)
     ap.add_argument("--emb_drop_off", type=float, default=1.0)
-    ap.add_argument("--emb_wd", type=float, default=0.01)
+    ap.add_argument("--emb_wd", type=float, default=0.015)
+    ap.add_argument("--adamc", type=int, default=1)
     ap.add_argument("--cal_head_temp", type=int, default=1)
-    # Memorization-Gap Probes, `[B][15m-sub10]` Proxy, & Wall-Clock Controller (`790s` train + `~35s` score)
-    ap.add_argument("--sub10_proxy", type=int, default=1)
+    # Memorization-Gap Probes, `[B][60m]` Full-Corpus Default (`--sub10_proxy 0`), & Wall-Clock Controller (`3460s` + `~35s` score)
+    ap.add_argument("--sub10_proxy", type=int, default=0)
     ap.add_argument("--meta_timeout_s", type=float, default=260.0)
-    ap.add_argument("--holdout_docs", type=int, default=32)
-    ap.add_argument("--seen_probe_docs", type=int, default=32)
-    ap.add_argument("--eval_at_mtoks", default="120,250,400,600,800,1000,1200,1500,2000,2500,3000,3500")
+    ap.add_argument("--holdout_docs", type=int, default=48)
+    ap.add_argument("--seen_probe_docs", type=int, default=24)
+    ap.add_argument("--eval_at_mtoks", default="500,1000,1600,2200,2800,3200")
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--target_train_wall", type=float, default=3420.0)
-    ap.add_argument("--post_reserve_s", type=float, default=16.0)
+    ap.add_argument("--target_train_wall", type=float, default=3460.0)
+    ap.add_argument("--post_reserve_s", type=float, default=22.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
-    ap.add_argument("--log_every", type=int, default=50)
+    ap.add_argument("--log_every", type=int, default=250)
     args = ap.parse_args()
     args.seed = int(args.seed) + int(args.seed_offset)
     return args
@@ -649,11 +655,13 @@ def main():
             CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size)] = None
         smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, args.hidden, device) if args.smem_ce else False
 
+        pema_gammas = tuple(float(x.strip()) for x in args.pema_gammas.split(",") if x.strip())
         if args.compile and device.type == "cuda":
             OZ.compile_optim_helpers()
         opt = OZ.ShardedSplitMuonH(
             model, rank=rank, world=world, horizon_b2=bool(args.horizon_b2),
             mom_warm_steps=200, emb_wd=float(args.emb_wd),
+            adamc=bool(args.adamc), pema_gammas=pema_gammas,
         )
         if args.compile and device.type == "cuda":
             opt.warmup_compiled_helpers()
@@ -955,9 +963,10 @@ def main():
                 for p in opt.muon_params:
                     p.grad = None
 
+            lr_ratio_cur = max(0.0, min(1.0, lr_cur / max(1e-12, peak_lr)))
             st = opt.step(
                 lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
-                mom_cd_frac=mom_cd_cur, batch_mult=batch_mult,
+                mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, lr_ratio=lr_ratio_cur,
             )
 
             if mtp_active:
@@ -966,9 +975,11 @@ def main():
                 if lr_cur > 0.0:
                     mtp_norm = mtp_flat_buf.norm()
                     mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
-                    mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
+                    mtp_lr = peak_mtp_lr * lr_ratio_cur
+                    mtp_wd_cur = 0.01 * (lr_ratio_cur if bool(args.adamc) else 1.0)
                     for grp in mtp_opt.param_groups:
                         grp["lr"] = mtp_lr
+                        grp["weight_decay"] = mtp_wd_cur
                     mtp_opt.step()
 
             if not use_direct_leaf:
@@ -1024,8 +1035,10 @@ def main():
             else max(32.0, (est_loop_s * est_loop_tok_s) / float(max(1, base_btoks)))
         )
 
+        _live_t_frac = [0.0]
+
         def p_extra_step_fn(g_step: int) -> float:
-            tf_est = min(1.0, float(g_step) / float(max(1.0, est_total_steps)))
+            tf_est = max(float(_live_t_frac[0]), min(1.0, float(g_step) / float(max(1.0, est_total_steps))))
             return ES.compute_extra_p_schedule(
                 tf_est, p_extra_peak,
                 anneal_start=float(args.extra_anneal_start),
@@ -1107,6 +1120,7 @@ def main():
                 t_frac = min(1.0, float(step) / float(max(1, args.max_steps)))
             else:
                 t_frac = min(1.0, shared_elapsed / max(1.0, loop_budget_s))
+            _live_t_frac[0] = float(t_frac)
 
             if cur_stage + 1 < len(stages) and t_frac >= stage_end_frac:
                 flush_all_srho()
@@ -1141,6 +1155,7 @@ def main():
                 mom_cooldown=bool(args.mom_cooldown),
                 batch_mult=batch_mult, stage_steps=stage_steps + 1,
                 crit_batch_exp=args.crit_batch_exp, sde_ramp_steps=args.sde_ramp_steps,
+                lr_schedule=str(args.lr_schedule), air_k=float(args.air_k),
             )
             adam_lr_cur = peak_adam_lr * (lr_cur / max(1e-12, peak_lr))
             if args.emb_drop > 0.0 and float(args.emb_drop_off) < 1.0:
@@ -1168,6 +1183,8 @@ def main():
 
             if t_frac >= args.swa_start and (step % max(1, int(args.swa_every)) == 0):
                 opt.update_swa()
+            if pema_gammas and t_frac >= float(args.pema_start) and (step % max(1, int(args.pema_every)) == 0):
+                opt.update_pema()
 
             tok_m = total_trained_toks / 1e6
             if next_ms_idx < len(milestones_mtok) and tok_m >= milestones_mtok[next_ms_idx]:
@@ -1226,11 +1243,11 @@ def main():
                     f"[step {step:5d}] wall={el_wall:6.1f}s tf={t_frac:.3f} T={T_cur} B={B_cur} "
                     f"tok_M={tok_m:7.1f} tok/s={tok_s / 1e6:.2f}M lr={lr_cur:.5f} "
                     f"loss={float(loss_t.item()):.4f} args_bpt={a_bits:.4f} "
-                    f"ex_docs={ex_acc} ex_bins={ex_bins} swa_n={opt.swa_n}",
+                    f"ex_docs={ex_acc} ex_bins={ex_bins} swa_n={opt.swa_n} pema_n={opt.pema_n}",
                     flush=True,
                 )
 
-        # 10. Clean stop of active loader & `RankExtraPool` + flush pending SelfRHO scatters + SWA vs Final gate
+        # 10. Clean stop of active loader & `RankExtraPool` + flush pending SelfRHO scatters + SWA/PEMA vs Final gate
         flush_all_srho()
         if active_loader is not None:
             active_loader.stop()
@@ -1250,20 +1267,33 @@ def main():
         )
         chosen_tag = "final"
         chosen_unseen, chosen_seen = final_unseen, final_seen
-        chosen_spec = ("final", 0.0, False)
+        chosen_spec = ("final", -1, 0.0, False)
         swa_arms = {"final": round(final_unseen, 5) if math.isfinite(final_unseen) else None}
 
-        if opt.swa_n >= 2 and unseen_wins:
-            arm_specs = [
-                (f"sph_all_0.50(n={opt.swa_n})", 0.50, True),
-                (f"sph_all_0.70(n={opt.swa_n})", 0.70, True),
-                (f"sph_all_0.75(n={opt.swa_n})", 0.75, True),
-                (f"sph_all_1.00(n={opt.swa_n})", 1.0, True),
-                (f"chord_1.00(n={opt.swa_n})", 1.0, False),
-            ]
+        if (opt.swa_n >= 2 or opt.pema_n >= 2) and unseen_wins:
+            cand_specs = []
+            if opt.swa_n >= 2:
+                cand_specs.extend([
+                    (f"sph_all_0.50(n={opt.swa_n})", "swa", -1, 0.50, True),
+                    (f"sph_all_0.70(n={opt.swa_n})", "swa", -1, 0.70, True),
+                    (f"sph_all_0.85(n={opt.swa_n})", "swa", -1, 0.85, True),
+                    (f"sph_all_1.00(n={opt.swa_n})", "swa", -1, 1.0, True),
+                    (f"chord_1.00(n={opt.swa_n})", "swa", -1, 1.0, False),
+                ])
+            if opt.pema_n >= 2:
+                for g_i, g_val in enumerate(pema_gammas):
+                    g_lbl = f"{g_val:g}"
+                    if g_i == 0:
+                        cand_specs.append((f"pema_{g_lbl}_sph_0.75(n={opt.pema_n})", "pema", g_i, 0.75, True))
+                    cand_specs.append((f"pema_{g_lbl}_sph_1.00(n={opt.pema_n})", "pema", g_i, 1.0, True))
+                    cand_specs.append((f"pema_{g_lbl}_chord_1.00(n={opt.pema_n})", "pema", g_i, 1.0, False))
+
             swa_unseen = float("inf")
-            for a_tag, a_alpha, a_sphere in arm_specs:
-                opt.sync_swa_to_model(alpha=a_alpha, sphere=a_sphere)
+            for a_tag, a_kind, a_slot, a_alpha, a_sphere in cand_specs:
+                if a_kind == "swa":
+                    opt.sync_swa_to_model(alpha=a_alpha, sphere=a_sphere)
+                else:
+                    opt.sync_pema_to_model(slot_idx=a_slot, alpha=a_alpha, sphere=a_sphere)
                 u_bpb = EU.eval_windows_wrapper_bpb(
                     model, ctok, unseen_wins, unseen_bytes, T_final, device, rank, world, use_ddp
                 )
@@ -1273,12 +1303,17 @@ def main():
                 if u_bpb <= chosen_unseen:
                     chosen_tag = a_tag
                     chosen_unseen = u_bpb
-                    chosen_spec = (a_tag, a_alpha, a_sphere)
+                    chosen_spec = (a_kind, a_slot, a_alpha, a_sphere)
 
             if chosen_spec[0] == "final":
                 opt.restore_final_to_model()
+            elif chosen_spec[0] == "swa":
+                opt.sync_swa_to_model(alpha=chosen_spec[2], sphere=chosen_spec[3])
+                chosen_seen = EU.eval_windows_wrapper_bpb(
+                    model, ctok, seen_wins, seen_bytes, T_final, device, rank, world, use_ddp
+                )
             else:
-                opt.sync_swa_to_model(alpha=chosen_spec[1], sphere=chosen_spec[2])
+                opt.sync_pema_to_model(slot_idx=chosen_spec[1], alpha=chosen_spec[2], sphere=chosen_spec[3])
                 chosen_seen = EU.eval_windows_wrapper_bpb(
                     model, ctok, seen_wins, seen_bytes, T_final, device, rank, world, use_ddp
                 )
@@ -1322,6 +1357,9 @@ def main():
                         "agent_bos_ctrl": bool(args.agent_bos_ctrl),
                         "interior_sink_bos": bool(args.interior_sink_bos),
                         "eval_sink_bos": bool(args.eval_sink_bos),
+                        "lr_schedule": str(args.lr_schedule),
+                        "adamc": bool(args.adamc),
+                        "emb_wd": round(float(args.emb_wd), 5),
                         "p_extra_peak": round(float(p_extra_peak), 4),
                         "extra_rank0": extra_final_stats,
                         "chosen": chosen_tag,

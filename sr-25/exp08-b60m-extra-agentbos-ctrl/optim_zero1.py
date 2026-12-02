@@ -124,6 +124,8 @@ class ShardedSplitMuonH:
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
         emb_wd: float = 0.0,
+        adamc: bool = True,
+        pema_gammas=(1.94, 6.94),
     ):
         self.model = model
         self.rank, self.world = rank, world
@@ -132,6 +134,8 @@ class ShardedSplitMuonH:
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
         self.emb_wd = max(0.0, float(emb_wd))
+        self.adamc = bool(adamc)
+        self.pema_gammas = tuple(float(g) for g in pema_gammas)
         dev = model.embed.weight.device
         self.dev = dev
         self.act_dtype = (
@@ -343,6 +347,8 @@ class ShardedSplitMuonH:
         self.swa_P_sh = None
         self.swa_head_sh = None
         self.swa_adam = None
+        self.pema_n = 0
+        self.pema_slots = None
         self._final_adam_backup = None
         self._final_muon_backup = None
         self._final_head_backup = None
@@ -560,9 +566,34 @@ class ShardedSplitMuonH:
             acc.lerp_(p.detach().float(), alpha)
 
     @torch.no_grad()
-    def sync_swa_to_model(self, alpha: float = 1.0, sphere: bool = True):
-        if self.swa_n <= 0 or self.swa_P_sh is None:
-            return False
+    def update_pema(self):
+        """Zero-collective ZeRO-1 shard-local EDM2 Power-EMA (`w_n = 1 - ((n-1)/n)^(gamma+1)`)."""
+        if not self.pema_gammas:
+            return
+        if self.pema_n == 0 or self.pema_slots is None:
+            self.pema_slots = [
+                {
+                    "P_sh": {k: v.detach().clone() for k, v in self.P_sh.items()},
+                    "head_sh": self.head_sh.detach().clone(),
+                    "adam": [p.detach().float().clone() for p in self.adam_params],
+                }
+                for _ in self.pema_gammas
+            ]
+            self.pema_n = 1
+            return
+        self.pema_n += 1
+        n_f = float(self.pema_n)
+        adam_fp32 = [p.detach().float() for p in self.adam_params]
+        for slot, gamma in zip(self.pema_slots, self.pema_gammas):
+            w_n = 1.0 - ((n_f - 1.0) / n_f) ** (float(gamma) + 1.0)
+            for k, acc in slot["P_sh"].items():
+                acc.lerp_(self.P_sh[k], w_n)
+            slot["head_sh"].lerp_(self.head_sh, w_n)
+            for acc, pf in zip(slot["adam"], adam_fp32):
+                acc.lerp_(pf, w_n)
+
+    @torch.no_grad()
+    def _sync_avg_to_model(self, avg_P_sh, avg_head_sh, avg_adam, alpha: float = 1.0, sphere: bool = True):
         if self._final_adam_backup is None:
             self._final_adam_backup = [p.detach().float().clone() for p in self.adam_params]
             self._final_muon_backup = [p.detach().float().clone() for p in self.muon_params]
@@ -575,10 +606,10 @@ class ShardedSplitMuonH:
                 tot = len(self.padded_idx[key])
                 d_out, d_in = key
                 full_fp32 = torch.empty((tot, d_out, d_in), dtype=torch.float32, device=self.dev)
-                dist.all_gather_into_tensor(full_fp32, self.swa_P_sh[key])
+                dist.all_gather_into_tensor(full_fp32, avg_P_sh[key])
                 src = full_fp32[:cnt]
             else:
-                src = self.swa_P_sh[key][:cnt]
+                src = avg_P_sh[key][:cnt]
             for pos_in_grp, orig_i in enumerate(idx):
                 swa_mat = src[pos_in_grp].t() if self.is_transposed[orig_i] else src[pos_in_grp]
                 fin_mat = self._final_muon_backup[orig_i]
@@ -590,21 +621,34 @@ class ShardedSplitMuonH:
         V, D = self.head_vocab, self.head.shape[1]
         if use_dist:
             full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
-            dist.all_gather_into_tensor(full_head, self.swa_head_sh)
+            dist.all_gather_into_tensor(full_head, avg_head_sh)
             swa_h = full_head[:V]
         else:
-            swa_h = self.swa_head_sh[:V]
+            swa_h = avg_head_sh[:V]
         fin_h = self._final_head_backup
         h_mat = swa_h if a >= 1.0 else ((1.0 - a) * fin_h + a * swa_h)
         if sphere:
             r_h = fin_h.norm().clamp_min(1e-12)
             h_mat = h_mat * (r_h / h_mat.norm().clamp_min(1e-12))
         self.head.copy_(h_mat.to(self.head.dtype))
-        for p, fin_p, acc in zip(self.adam_params, self._final_adam_backup, self.swa_adam):
+        for p, fin_p, acc in zip(self.adam_params, self._final_adam_backup, avg_adam):
             blended = acc if a >= 1.0 else ((1.0 - a) * fin_p + a * acc)
             p.copy_(blended.to(p.dtype))
         self.model._ws_dirty = True
         return True
+
+    @torch.no_grad()
+    def sync_swa_to_model(self, alpha: float = 1.0, sphere: bool = True):
+        if self.swa_n <= 0 or self.swa_P_sh is None:
+            return False
+        return self._sync_avg_to_model(self.swa_P_sh, self.swa_head_sh, self.swa_adam, alpha=alpha, sphere=sphere)
+
+    @torch.no_grad()
+    def sync_pema_to_model(self, slot_idx: int = 0, alpha: float = 1.0, sphere: bool = True):
+        if self.pema_n <= 0 or self.pema_slots is None or slot_idx < 0 or slot_idx >= len(self.pema_slots):
+            return False
+        slot = self.pema_slots[slot_idx]
+        return self._sync_avg_to_model(slot["P_sh"], slot["head_sh"], slot["adam"], alpha=alpha, sphere=sphere)
 
     @torch.no_grad()
     def restore_final_to_model(self):
@@ -626,6 +670,8 @@ class ShardedSplitMuonH:
         self.swa_P_sh = None
         self.swa_head_sh = None
         self.swa_adam = None
+        self.pema_n = 0
+        self.pema_slots = None
         self._final_adam_backup = None
         self._final_muon_backup = None
         self._final_head_backup = None
@@ -639,6 +685,7 @@ class ShardedSplitMuonH:
         head_works_list,
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
+        lr_ratio: float = 1.0,
     ):
         self.t += 1
         stats = {}
@@ -796,6 +843,9 @@ class ShardedSplitMuonH:
         stats["gnorm_emb"] = clip_norms[0]
         stats["gnorm_adam"] = clip_norms[1]
 
+        if self.emb_wd > 0.0:
+            r_wd = max(0.0, min(1.0, float(lr_ratio))) if self.adamc else 1.0
+            self.adam.param_groups[0]["weight_decay"] = self.emb_wd * r_wd
         for grp in self.adam.param_groups:
             grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
             grp["betas"] = (self.b1, b2_head_eff)

@@ -673,9 +673,9 @@ class RankExtraPool:
                 if len(self._docs) < self.max_docs:
                     self._docs.append(item)
                     return True
-                # Evict any trajectory already consumed >= 2 times so `extra/` stays near 1-pass!
+                # Evict any trajectory already consumed >= 1 time so `extra/` stays strictly 1-pass!
                 evict_idx = -1
-                max_u = 1
+                max_u = 0
                 for i, d in enumerate(self._docs):
                     if d[3] > max_u:
                         max_u = d[3]
@@ -792,8 +792,8 @@ class RankExtraPool:
             n_avail = len(self._docs)
             if n_avail < 8:
                 return None
-            # Prefer fresh (`uses == 0`) trajectories first
-            cands = [i for i in range(min(n_avail, 64)) if self._docs[i][3] == 0]
+            # Prefer fresh (`uses == 0`) trajectories across the entire reservoir first
+            cands = [i for i in range(n_avail) if self._docs[i][3] == 0]
             if not cands:
                 i0 = int(rng.integers(0, n_avail))
             else:
