@@ -28,7 +28,7 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --num_passes 1 \
   --attn_res_block 6 \
   --core_start 6 \
-  --core_end 12 \
+  --core_end 24 \
   --checkpoint_loop 1 \
   --sliding_window 1024 \
   --lr_mult 0.90 \

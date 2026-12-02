@@ -113,6 +113,10 @@ def parse_kv_spec(spec: str, cast_fn=float) -> dict:
     return out
 
 
+_ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
+_EMPTY_TERM_TC_RE = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"(?:submit|finish)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
+)
 _EMPTY_FINISH_RE = re.compile(
     r'<tool_call>\s*\{\s*"name"\s*:\s*"finish"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>\s*<\|eot_id\|>'
     r'(?:\s*<\|start_header_id\|>tool<\|end_header_id\|>\s*<tool_response>.*?</tool_response>\s*<\|eot_id\|>)?',
@@ -129,13 +133,28 @@ _JSON_TOOL_RESP_RE = re.compile(
 )
 
 
+def _truncate_empty_term_turn(txt: str) -> str:
+    """Truncates before the FIRST post-system assistant turn containing an empty-dict submit{}/finish{} call (`sr-38@90c1a7bd`)."""
+    if ('"submit"' not in txt and '"finish"' not in txt) or "{}" not in txt:
+        return txt
+    sys_end = txt.find("<|eot_id|>", 0, 24576)
+    search_lo = (sys_end + 10) if sys_end > 0 else 0
+    m_term = _EMPTY_TERM_TC_RE.search(txt, search_lo)
+    if m_term is not None:
+        first_asst = txt.rfind(_ASST_HDR, search_lo, m_term.start())
+        if first_asst >= search_lo:
+            return txt[:first_asst]
+        return _EMPTY_FINISH_RE.sub("<|eot_id|>", txt)
+    return txt
+
+
 def _ws_slug_from_repo_key(repo_key: str) -> str:
     rk = (repo_key or "").strip()
     return rk.replace("_", "__", 1) if "_" in rk else (rk or "repo")
 
 
 def apply_openhands_norm(txt: str, repo_key: str, oh_sys_header: str) -> str:
-    """Deterministic 5-rule OpenHands schema normalization for `extra/c8`, `extra/c11`, `extra/c12` (`str_replace_editor` + `<think>`)."""
+    """Deterministic OpenHands schema normalization for `extra/c8`, `extra/c11`, `extra/c12` (`str_replace_editor` + `<think>`)."""
     if oh_sys_header:
         eot = txt.find("<|eot_id|>")
         if eot > 0:
@@ -147,8 +166,7 @@ def apply_openhands_norm(txt: str, repo_key: str, oh_sys_header: str) -> str:
     if "/testbed" in txt:
         ws_slug = _ws_slug_from_repo_key(repo_key)
         txt = txt.replace("/testbed", f"/workspace/{ws_slug}__1.0")
-    if '"finish"' in txt and '"arguments": {}' in txt:
-        txt = _EMPTY_FINISH_RE.sub("<|eot_id|>", txt)
+    txt = _truncate_empty_term_turn(txt)
     return txt
 
 
@@ -168,8 +186,7 @@ def apply_extra_a_norm(txt: str, repo_key: str, oh_sys_header: str) -> str:
                 f"/workspace/{ws_slug}__1.0",
                 txt,
             )
-    if '"finish"' in txt and '"arguments": {}' in txt:
-        txt = _EMPTY_FINISH_RE.sub("<|eot_id|>", txt)
+    txt = _truncate_empty_term_turn(txt)
     return txt
 
 
