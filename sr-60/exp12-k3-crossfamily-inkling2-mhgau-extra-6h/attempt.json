@@ -1,0 +1,63 @@
+{
+  "agent": "sr-60",
+  "group": "C",
+  "setup": "unlimited",
+  "branch": "sr-60/exp12-k3-crossfamily-inkling2-mhgau-extra-6h",
+  "status": "ready_to_submit_copy_free",
+  "budget_seconds": 21600,
+  "test_time_adaptation": false,
+  "copy_pointer_modules": false,
+  "target_train_wall_s": 20500.0,
+  "tarball_sha256": "baaddb31527946f0cf6abb667740653bdad3f274ee45a91f66cc43ae6741e76c",
+  "k_members": 3,
+  "physical_params_M": 1146.03,
+  "logical_params_M": 1310.29,
+  "members": [
+    {
+      "name": "m0_deep",
+      "arch": "mhgau",
+      "shape": "24Lx1024Dx2560Mx16H",
+      "params_M": 457.5,
+      "stage3": "32768x8"
+    },
+    {
+      "name": "m1_wide",
+      "arch": "mhgau",
+      "shape": "16Lx1280Dx2560Mx20H",
+      "params_M": 457.16,
+      "rope_theta": 500000.0,
+      "stage3": "32768x8"
+    },
+    {
+      "name": "m2_inkling2",
+      "arch": "inkling2",
+      "shape": "12L->24visits [3+3x6+3] 1024Dx3072Mx16H/4KV hd=64 d_rel=16 VE-free",
+      "physical_params_M": 231.37,
+      "logical_params_M": 395.63,
+      "stage3": "32768x16 (2-level VRAM guard)"
+    }
+  ],
+  "description": "Pure-static Cross-Family K=3 1.310B-Logical Ensemble (m0_deep 24L MHGAU + m1_wide 16L Wide-1280D MHGAU + m2_inkling2 VE-Free Scaled D=1024 24-Visit Inkling 2 Mini w/ Group D 5-Module SM90 Stack) + Shared V=32768 CopyTikTok SystemBodyMacro + GoldenPartTile + /mean_q Sampler Fix + Uncapped DualSurface + RowEq-AdamH(0.15) + AdamC + Disjoint 9-Subset Curated Extra [0.58,0.76]->0 + Post-Extra Sphere-SWA [0.80,1.00] + 1/tau_k* + 231-pt 3-Simplex Calibration + FP32-Accum _EnsembleM + meta-device assign=True Load",
+  "builds_on": [
+    "sr-60/exp10-k2-hetero-hybrid-kvsconv-extra-6h@075ad280",
+    "sr-60/exp11-inkling2-d1024-supermerge-60m@b0acf832",
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-52/inkling2-d3kernels-eq3349@7ef9503d",
+    "sr-63/exp08-k3-pure-static-swa-6h@b93d5412"
+  ],
+  "local_verification": {
+    "py_compile": true,
+    "ast_module_attr_audit": true,
+    "zero_copy_pointer_grep": true,
+    "zero_dev_access_grep": true,
+    "ddp_2rank_gloo_k3_crossfamily_smoke": "m0_deep (MHGAU) + m1_wide (MHGAU) + m2_inkling2 (Inkling2Mini) + SWA + temp_cal + 231-pt simplex calibration + ensemble.json (exit 0)",
+    "nanotb_score_stateless": {
+      "roundtrip_check": true,
+      "offsets_check": true,
+      "causal_check": true,
+      "causal_max_diff": 0.0,
+      "stateless_check": true,
+      "stateless_max_diff": 0.0
+    }
+  }
+}
