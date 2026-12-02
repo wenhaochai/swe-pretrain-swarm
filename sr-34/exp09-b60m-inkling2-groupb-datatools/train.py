@@ -196,9 +196,11 @@ def parse():
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
     ap.add_argument("--extra_anneal_end", type=float, default=0.78)
     ap.add_argument("--extra_workers", type=int, default=2)
-    ap.add_argument("--extra_stride", type=int, default=2)
+    ap.add_argument("--extra_stride", type=int, default=4)
     ap.add_argument("--extra_require_res1", type=int, default=1)
     ap.add_argument("--extra_require_think", type=int, default=1)
+    ap.add_argument("--extra_allow_rolegate", type=int, default=0,
+                    help="0=auto-skip single-tool RoleGate subsets when >=2 multi-tool subsets exist (1=include RoleGate)")
     ap.add_argument("--fball_final_scale", type=float, default=0.88,
                     help="Exact closed-form WSD LR-integral Contracting Frobenius-Ball Muon final radius (<1.0 contracts trunk sphere)")
     ap.add_argument("--use_in_surface", type=int, default=1,
@@ -207,6 +209,12 @@ def parse():
                     help="1=enable compile-away 4-channel DualSurface lm_head (`SurfHead`)")
     ap.add_argument("--head_row_eq", type=float, default=0.15,
                     help="RowEq-AdamH radial restoring strength on token-private lm_head slice (0=off)")
+    ap.add_argument("--head_marginal_mass", type=float, default=2.0,
+                    help="lse=0 unigram marginal lm_head bias prior pseudo-mass (0=off; dataset-agnostic)")
+    ap.add_argument("--head_marginal_args_w", type=float, default=0.85,
+                    help="Jelinek-Mercer mix weight on <tool_args> target marginal vs all-token marginal")
+    ap.add_argument("--head_bias_learn", type=int, default=1,
+                    help="1=learnable Adam (wd=0, EMA/SWA-averaged) head_bias initialized from marginal prior; 0=frozen")
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -951,6 +959,7 @@ def retokenize_corpus_parallel(
     my_docs = doc_indices[bounds[rank]:bounds[rank + 1]]
     shard_path = os.path.join(tmp_dir, f"shard_{rank}.u16")
     my_lens = []
+    my_ucrcs = []
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
     bs_enc = 64
     use_enc_np = hasattr(getattr(ctok, "_enc", None), "encode_to_numpy")
@@ -971,6 +980,10 @@ def retokenize_corpus_parallel(
                     s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
                     texts.append(s)
                     flags.append((hb, he))
+                    if ES is not None:
+                        _uc = ES.extract_user_prompt_crc32(s)
+                        if _uc != 0:
+                            my_ucrcs.append(_uc)
                 if use_enc_np:
                     enc_list = list(enc_pool.map(_enc_one_np, texts))
                 else:
@@ -1000,8 +1013,12 @@ def retokenize_corpus_parallel(
     if use_ddp:
         all_lens = [None] * world
         dist.all_gather_object(all_lens, my_lens)
+        all_ucrcs = [None] * world
+        dist.all_gather_object(all_ucrcs, my_ucrcs)
     else:
         all_lens = [my_lens]
+        all_ucrcs = [my_ucrcs]
+    prompt_crcs = sorted({int(c) for g in all_ucrcs if g for c in g if int(c) != 0})
 
     shard_toks = [int(sum(ls)) for ls in all_lens]
     total_toks = sum(shard_toks)
@@ -1052,6 +1069,7 @@ def retokenize_corpus_parallel(
         "cal_mb_s_per_rank": round(cal_mb_s, 2),
         "threads_per_rank": int(threads_per_rank),
         "tmp_dir": tmp_dir,
+        "prompt_crcs": prompt_crcs,
     }
 
 
@@ -1165,7 +1183,15 @@ class ToolArgsTokenTagger:
                     is_think = valid_tok & (last_b < pos)
                     body_cat[is_think] = 3
 
-                    tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
+                    tc_spans = []
+                    empty_tc_spans = []
+                    for m in TOOL_B.finditer(b_raw, pos):
+                        span_b = b_raw[m.start():m.end()]
+                        am = ARGS_B.search(span_b)
+                        if am is not None and span_b[am.start(1):am.end(1)].strip() == b"{}":
+                            empty_tc_spans.append((m.start(), m.end()))
+                        else:
+                            tc_spans.append((m.start(), m.end()))
                     arg_spans = [
                         (m.start(1), m.end(1))
                         for m in ARGS_B.finditer(b_raw, pos)
@@ -1178,6 +1204,12 @@ class ToolArgsTokenTagger:
                         jt = np.searchsorted(ts_arr, last_b, side="right") - 1
                         is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
                         body_cat[is_tc] = 5
+                    if empty_tc_spans:
+                        es_arr = np.array([x[0] for x in empty_tc_spans], dtype=np.int64)
+                        ee_arr = np.array([x[1] for x in empty_tc_spans], dtype=np.int64)
+                        je = np.searchsorted(es_arr, last_b, side="right") - 1
+                        is_emp_tc = is_sc & (je >= 0) & (last_b < ee_arr[np.clip(je, 0, None)])
+                        body_cat[is_emp_tc] = 0
                     if arg_spans:
                         s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
                         e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
@@ -2649,6 +2681,8 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
         checkpoint_loop=bool(args.checkpoint_loop),
         indep_head=bool(args.indep_head),
         emb_drop=float(args.emb_drop),
+        use_head_bias=(float(args.head_marginal_mass) > 0.0 or bool(args.head_bias_learn)),
+        learn_head_bias=bool(args.head_bias_learn),
     )
     mdl_pf = M.Inkling2Mini(mcfg_pf).to(device)
     mdl_pf.init_weights(int(args.seed))
@@ -2684,13 +2718,22 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
     ws_pf = wt_pf.sum()
     hw_pf = []
     as_pf = [torch.zeros((), dtype=torch.float32, device=device), torch.zeros((), dtype=torch.float32, device=device)]
+    head_bias_pf = (
+        mdl_pf.head_bias.detach().to(dtype=opt_pf.head_act.dtype)
+        if (mdl_pf.head_bias is not None and mdl_pf.head_bias.numel() > 0) else None
+    )
     torch.cuda.reset_peak_memory_stats(device)
     opt_pf.zero_grads()
     h_pf = mdl_pf.hidden(ids_pf, cu_pf, mx_pf)
+    hb_grad_pf = (
+        mdl_pf.head_bias.grad
+        if (bool(args.head_bias_learn) and mdl_pf.head_bias is not None and mdl_pf.head_bias.requires_grad)
+        else None
+    )
     loss_pf = CK.FusedDenseBF16CE.apply(
         h_pf, opt_pf.head_act, tgt_pf, wt_pf, am_pf,
         ws_pf, None, 1.0, ce_ws_pf, opt_pf.g_head_sh, hw_pf, as_pf,
-        None, 0.0, True, float(args.z_loss),
+        None, 0.0, True, float(args.z_loss), head_bias_pf, hb_grad_pf,
     )
     loss_pf.backward()
     opt_pf.step(0.0, 0.0, ce_ws_pf.gW_fp32_pad, hw_pf)
@@ -2777,12 +2820,12 @@ def _run_main():
                 return oom_i, pk_i, dt_i
 
             pf_oom, pf_peak, pf_dt = _try_pf()
-            if (pf_oom or pf_peak > 68.0) and not bool(args.checkpoint_loop):
+            if (pf_oom or pf_peak > 62.0) and not bool(args.checkpoint_loop):
                 args.checkpoint_loop = 1
                 if rank == 0:
                     print(f"[preflight] no_ckpt high HBM (oom={pf_oom}, peak={pf_peak:.2f}GiB) -> split_ckpt", flush=True)
                 pf_oom, pf_peak, pf_dt = _try_pf()
-            if (pf_oom or pf_peak > 70.0) and bool(args.split_checkpoint_loop):
+            if (pf_oom or pf_peak > 68.0) and bool(args.split_checkpoint_loop):
                 M.grad_ckpt = _orig_grad_ckpt
                 args.split_checkpoint_loop = 0
                 if rank == 0:
@@ -2876,7 +2919,7 @@ def _run_main():
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
             extra_disc_info_pre = (
-                ES.auto_discover_subsets(train_dir)
+                ES.auto_discover_subsets(train_dir, allow_rolegate=bool(args.extra_allow_rolegate))
                 if (int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None)
                 else None
             )
@@ -3099,6 +3142,48 @@ def _run_main():
         resampler = GoldenEpochResampler(
             p_inc, repo_ids, holdout_set, seed=args.seed + 777, force_one_per_repo=force_one_repo
         )
+
+        # Frozen lse=0 Jelinek-Mercer unigram head marginal bias computed strictly on non-holdout train_doc_ids
+        head_bias_t = None
+        hb_mass = float(args.head_marginal_mass)
+        if hb_mass > 0.0:
+            V_hb = int(ctok.vocab_size)
+            hb_aw = float(min(1.0, max(0.0, float(args.head_marginal_args_w))))
+            head_bias_t = torch.zeros(V_hb, dtype=torch.float32, device=device)
+            if rank == 0:
+                t_hb0 = time.perf_counter()
+                c_all = np.zeros(V_hb, dtype=np.int64)
+                c_args = np.zeros(V_hb, dtype=np.int64)
+                for _di in train_doc_ids:
+                    _lo, _hi = int(offs[_di, 0]), int(offs[_di, 1])
+                    if _hi - _lo < 2:
+                        continue
+                    _t = np.asarray(toks[_lo + 1 : _hi], dtype=np.int64)
+                    _c = np.asarray(cats_mmap[_lo + 1 : _hi], dtype=np.uint8)
+                    c_all += np.bincount(_t, minlength=V_hb)[:V_hb]
+                    _ma = (_c == 6) | (_c == 7)
+                    if np.any(_ma):
+                        c_args += np.bincount(_t[_ma], minlength=V_hb)[:V_hb]
+                n_all = float(c_all.sum())
+                n_args = float(c_args.sum())
+                q_all = (c_all.astype(np.float64) / n_all) if n_all > 0.0 else np.full(V_hb, 1.0 / float(V_hb), dtype=np.float64)
+                q_args = (c_args.astype(np.float64) / n_args) if n_args > 0.0 else q_all
+                q_mix = hb_aw * q_args + (1.0 - hb_aw) * q_all
+                p_hb = (1.0 + hb_mass * float(V_hb) * q_mix) / ((1.0 + hb_mass) * float(V_hb))
+                log_p = np.log(np.maximum(p_hb, 1e-12))
+                lse_hb = float(np.logaddexp.reduce(log_p))
+                hb_np = (log_p - lse_hb).astype(np.float32)
+                head_bias_t.copy_(torch.from_numpy(hb_np).to(device=device))
+                print(
+                    f"[head_bias] mass={hb_mass:.2f} args_w={hb_aw:.2f} learn={int(bool(args.head_bias_learn))} "
+                    f"n_args={int(n_args)} n_all={int(n_all)} "
+                    f"range=[{float(hb_np.min()):.3f},{float(hb_np.max()):.3f}] "
+                    f"lse={float(np.logaddexp.reduce(hb_np.astype(np.float64))):+.2e} "
+                    f"({time.perf_counter() - t_hb0:.2f}s)",
+                    flush=True,
+                )
+            if use_ddp and world > 1:
+                dist.broadcast(head_bias_t, src=0)
 
         # 5. Build 3-Stage Native-32K Critical-Batch + Progressive Context schedule
         T_final = int(args.seq_len)
@@ -3345,9 +3430,13 @@ def _run_main():
                                 h_sel = h.index_select(0, h_idx)
                                 y_sel = ids_t.index_select(0, y_idx)
                                 W_cast = W.to(h_sel.dtype)
+                                b_h = mdl.head_bias
+                                b_h_f32 = b_h.float() if (b_h is not None and b_h.numel() > 0) else None
                                 nll_parts = []
                                 for i0 in range(0, int(h_sel.shape[0]), 4096):
                                     logits_c = (h_sel[i0 : i0 + 4096] @ W_cast.t()).float()
+                                    if b_h_f32 is not None:
+                                        logits_c = logits_c + b_h_f32
                                     nll_parts.append(F.cross_entropy(logits_c, y_sel[i0 : i0 + 4096], reduction="none"))
                                 nll_vec = torch.cat(nll_parts, dim=0).double().cpu().numpy()
                                 e_cats = tgt_cats[elig_rel]
@@ -3441,8 +3530,12 @@ def _run_main():
                                 h_sel = h.index_select(0, h_idx)
                                 y_sel = ids_t.index_select(0, y_idx)
                                 W_cast = W.to(h_sel.dtype)
+                                b_h = mdl.head_bias
+                                b_h_f32 = b_h.float() if (b_h is not None and b_h.numel() > 0) else None
                                 for i0 in range(0, int(h_sel.shape[0]), 4096):
                                     lg = (h_sel[i0 : i0 + 4096] @ W_cast.t()).float()
+                                    if b_h_f32 is not None:
+                                        lg = lg + b_h_f32
                                     yy = y_sel[i0 : i0 + 4096]
                                     m_lg = int(lg.shape[0])
                                     for c0 in range(0, m_lg, 64):
@@ -3500,7 +3593,10 @@ def _run_main():
 
                 folded = bool(gain > 5e-5 and oos_ok and abs(best_t - 1.0) > 1e-6)
                 if folded:
-                    mdl.lm_head.weight.copy_((mdl.lm_head.weight.float() / best_t).to(mdl.lm_head.weight.dtype))
+                    with torch.no_grad():
+                        mdl.lm_head.weight.copy_((mdl.lm_head.weight.float() / best_t).to(mdl.lm_head.weight.dtype))
+                        if mdl.head_bias is not None and mdl.head_bias.numel() > 0:
+                            mdl.head_bias.copy_((mdl.head_bias.float() / best_t).to(mdl.head_bias.dtype))
                     mdl.mark_weights_dirty()
                 info = {
                     "enabled": folded,
@@ -3616,9 +3712,14 @@ def _run_main():
                 attn_out_scale_init=float(args.attn_out_scale_init),
                 mlp_out_scale_init=float(args.mlp_out_scale_init),
                 emb_drop=m_emb_drop,
+                use_head_bias=((head_bias_t is not None) or bool(args.head_bias_learn)),
+                learn_head_bias=bool(args.head_bias_learn),
             )
             model = M.Inkling2Mini(mcfg).to(device)
             model.init_weights(m_seed)
+            if head_bias_t is not None and model.head_bias is not None:
+                with torch.no_grad():
+                    model.head_bias.copy_(head_bias_t)
             surf_rows_all = None
             if int(args.use_in_surface) or int(args.use_surf_head):
                 surf_specials = (
@@ -3703,6 +3804,12 @@ def _run_main():
             ce_ws = CK.DenseBF16CEWorkspace(
                 chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=m_hidden, device=device, world=world,
                 surf_rows=model.head_surface_rows,
+            )
+            learn_hb_active = bool(args.head_bias_learn) and (model.head_bias is not None) and bool(model.head_bias.requires_grad)
+            head_bias_act = (
+                model.head_bias.detach().to(dtype=opt.head_act.dtype).clone()
+                if (model.head_bias is not None and model.head_bias.numel() > 0)
+                else None
             )
             args_stats_out = [
                 torch.zeros((), dtype=torch.float32, device=device),
@@ -3835,10 +3942,13 @@ def _run_main():
                 if do_prof:
                     ev1.record()
 
+                if learn_hb_active and head_bias_act is not None:
+                    head_bias_act.copy_(model.head_bias.detach().to(dtype=head_bias_act.dtype))
+                hb_grad_arg = model.head_bias.grad if learn_hb_active else None
                 loss_main = CK.FusedDenseBF16CE.apply(
                     h, opt.head_act, tgt, w_tot, a_mask,
                     w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                    conj_tgt, beta_conj_cur, True, float(args.z_loss),
+                    conj_tgt, beta_conj_cur, True, float(args.z_loss), head_bias_act, hb_grad_arg,
                 )
 
                 total_loss = loss_main
@@ -3856,7 +3966,7 @@ def _run_main():
                         loss2 = CK.FusedDenseBF16CE.apply(
                             z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
                             w_stats[1], None, 8.0, mtp_ws, None, None, None,
-                            None, 0.0, False, 0.0,
+                            None, 0.0, False, 0.0, head_bias_act,
                         )
                         total_loss = total_loss + lam2_cur * loss2
                     if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -3869,7 +3979,7 @@ def _run_main():
                         loss3 = CK.FusedDenseBF16CE.apply(
                             z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
                             w_stats[2], None, 8.0, mtp_ws, None, None, None,
-                            None, 0.0, False, 0.0,
+                            None, 0.0, False, 0.0, head_bias_act,
                         )
                         total_loss = total_loss + lam3_cur * loss3
                 if do_prof:
@@ -3960,6 +4070,7 @@ def _run_main():
                     if (len(stages) > 1 and float(args.extra_start_frac) >= float(stages[0][2]))
                     else cur_T
                 )
+                _excl_pcrcs = retok_stats.get("prompt_crcs") or ()
                 _es = ES.ExtraWindowStream(
                     train_dir=train_dir,
                     ctok=ctok,
@@ -3970,6 +4081,8 @@ def _run_main():
                     subsets=str(args.extra_subsets),
                     discovered_info=extra_disc_info,
                     exclude_repos_canon=exclude_repos_canon,
+                    exclude_prompt_crcs=_excl_pcrcs,
+                    task_dedup_cap=2,
                     primary_res1_repos=primary_res1_repos,
                     primary_res0_only_repos=primary_res0_only_repos,
                     n_primary_res1_docs=n_primary_res1_docs,
@@ -3990,7 +4103,7 @@ def _run_main():
                             f"start={args.extra_start_frac} ramp={args.extra_ramp_frac} p_max={args.extra_p_max} "
                             f"anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
                             f"r2_p0={_es._r2_keep_p0:.2f} r1_repos={len(primary_res1_repos)} r0_only={len(primary_res0_only_repos)} "
-                            f"workers={args.extra_workers} excl_repos={len(exclude_repos_canon)}",
+                            f"workers={args.extra_workers} excl_repos={len(exclude_repos_canon)} excl_prompts={len(_excl_pcrcs)}",
                             flush=True,
                         )
             loader = StageLoader(

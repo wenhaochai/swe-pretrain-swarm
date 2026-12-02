@@ -56,9 +56,33 @@ _EOT_STR = "<|eot_id|>"
 
 _TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
 _TC_SPAN_RE = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
+_TR_SPAN_RE = re.compile(r"<tool_response>(.*?)</tool_response>", re.DOTALL)
+_UNPADDED_CATN_RE = re.compile(r"(?m)^(\d{1,6})\t")
+_PADDED_CATN_RE = re.compile(r"(?m)^ {1,5}\d{1,5}\t")
 _EMPTY_ARGS_TC_RE = re.compile(
     r'<tool_call>\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
 )
+_USER_PROMPT_RE = re.compile(
+    r"(?:<\|start_header_id\|>user<\|end_header_id\|>|<\|im_start\|>user\b)\s*(.*?)(?:<\|eot_id\|>|<\|im_end\|>|<\|start_header_id\|>|<\|im_start\|>)",
+    re.DOTALL,
+)
+_SHELL_ALIAS_NAMES = frozenset(("bash", "shell", "execute_bash", "run_command", "terminal"))
+
+
+def extract_user_prompt_crc32(text: str) -> int:
+    """Fast O(1) normalized first-user-turn CRC32 for dataset-agnostic task dedup (README §1.2)."""
+    if not text:
+        return 0
+    m = _USER_PROMPT_RE.search(text[:16384])
+    if not m:
+        return 0
+    norm = " ".join(m.group(1).strip().split())
+    if len(norm) < 32:
+        return 0
+    return int(zlib.crc32(norm[:2048].encode("utf-8", errors="ignore")) & 0xFFFFFFFF)
+_READ_ALIAS_NAMES = frozenset(("read", "read_file", "view_file", "open_file"))
+_EDIT_ALIAS_NAMES = frozenset(("edit", "edit_file", "str_replace", "replace_in_file"))
+_WRITE_ALIAS_NAMES = frozenset(("write", "write_file", "create_file"))
 _ASST_TURN_OPEN_RE = re.compile(
     r"(?:<\|start_header_id\|>assistant<\|end_header_id\|>|<\|im_start\|>assistant\b)"
 )
@@ -132,24 +156,32 @@ def _replace_sys_body(txt: str, target_sys_body: str) -> str:
     return txt[:b_start] + target_sys_body + txt[b_end:]
 
 
-def _truncate_first_empty_args_turn(txt: str) -> str:
-    """Truncate right BEFORE the FIRST post-system assistant turn whose tool call has empty `{}` arguments.
+def _truncate_tail_empty_args_turn(txt: str) -> str:
+    """Truncate ONLY trailing post-system assistant turn(s) whose tool call has empty `{}` arguments
+    and have no subsequent `<tool_call>`.
 
-    Cleanly eliminates BOTH single terminal empty `finish({})` stubs AND multi-turn double-`submit({})`
-    harness review loops (zero hardcoded subset names).
+    Eliminates trailing empty `finish({})`/`submit({})` stubs (including consecutive empty
+    re-submits) while preserving mid-trajectory post-submit review-and-fix loops (`+2,349` real
+    tool calls / 1k sessions; zero hardcoded subset names).
     """
     sp = _extract_sys_body_span(txt)
     search_lo = (sp[1] + len(_EOT_STR)) if sp is not None else 0
-    m = _EMPTY_ARGS_TC_RE.search(txt, search_lo)
-    if m is None:
-        return txt
-    # Find the assistant turn header immediately preceding this empty-args tool call
-    scan_lo = max(search_lo, m.start() - 32768)
-    open_m = None
-    for am in _ASST_TURN_OPEN_RE.finditer(txt, scan_lo, m.start()):
-        open_m = am
-    if open_m is not None and open_m.start() >= search_lo:
-        return txt[: open_m.start()]
+    while True:
+        last_m = None
+        for m in _EMPTY_ARGS_TC_RE.finditer(txt, search_lo):
+            last_m = m
+        if last_m is None or "<tool_call>" in txt[last_m.end():]:
+            break
+        scan_lo = max(search_lo, last_m.start() - 32768)
+        open_m = None
+        for am in _ASST_TURN_OPEN_RE.finditer(txt, scan_lo, last_m.start()):
+            open_m = am
+        if open_m is None or open_m.start() < search_lo:
+            break
+        if "<tool_call>" in txt[open_m.end() : last_m.start()]:
+            txt = txt[: last_m.start()]
+        else:
+            txt = txt[: open_m.start()]
     return txt
 
 
@@ -209,6 +241,137 @@ def _unwrap_json_tool_responses(txt: str, trunc_marker: str, exit_template: str)
     return _JSON_TR_RE.sub(_repl, txt)
 
 
+def _transduce_one_editor_call(
+    raw_json: str,
+    prim_bash_tool: str,
+    prim_editor_tool: str,
+    bash_cmd_key: str = "command",
+    json_sep: tuple = (", ", ": "),
+):
+    """Losslessly transduce one standard `{Read, Edit, Write, Bash}` tool call into primary's `{bash, editor}` schema.
+
+    Returns `(transduced_json, mapped_tool_name, is_strict_lossless)` or `(None, "", False)` if unmatched.
+    Zero hardcoded corpus tool names: targets (`prim_bash_tool`, `prim_editor_tool`, `bash_cmd_key`) are discovered
+    at runtime from `<train_dir>`.
+    """
+    try:
+        obj = json.loads(raw_json)
+    except Exception:
+        return None, "", False
+    if not isinstance(obj, dict):
+        return None, "", False
+    name = str(obj.get("name") or "").strip()
+    args = obj.get("arguments")
+    if not name or not isinstance(args, dict):
+        return None, "", False
+    nl = name.lower()
+
+    if nl in _SHELL_ALIAS_NAMES and prim_bash_tool:
+        cmd = args.get("command") if "command" in args else args.get("cmd")
+        if not isinstance(cmd, str):
+            return None, "", False
+        out_args = {bash_cmd_key: cmd}
+        if "timeout" in args and args["timeout"] is not None:
+            try:
+                tv = float(args["timeout"])
+                if tv > 1000.0:
+                    tv = max(1, int(round(tv / 1000.0)))
+                else:
+                    tv = int(round(tv))
+                out_args["timeout"] = tv
+            except Exception:
+                pass
+        return (
+            json.dumps({"name": prim_bash_tool, "arguments": out_args}, ensure_ascii=False, separators=json_sep),
+            prim_bash_tool,
+            True,
+        )
+
+    if nl in _READ_ALIAS_NAMES and prim_editor_tool:
+        path = args.get("file_path") or args.get("path")
+        if not isinstance(path, str) or not path:
+            return None, "", False
+        out_args = {"command": "view", "path": path}
+        off = args.get("offset")
+        lim = args.get("limit")
+        if off is not None or lim is not None:
+            try:
+                lo = max(1, int(off)) if off is not None else 1
+                hi = (lo + max(1, int(lim)) - 1) if lim is not None else -1
+                out_args["view_range"] = [lo, hi]
+            except Exception:
+                pass
+        return (
+            json.dumps({"name": prim_editor_tool, "arguments": out_args}, ensure_ascii=False, separators=json_sep),
+            prim_editor_tool,
+            True,
+        )
+
+    if nl in _EDIT_ALIAS_NAMES and prim_editor_tool:
+        path = args.get("file_path") or args.get("path")
+        old_s = args.get("old_string") if "old_string" in args else args.get("old_str")
+        new_s = args.get("new_string") if "new_string" in args else args.get("new_str")
+        if not isinstance(path, str) or not path or not isinstance(old_s, str) or not isinstance(new_s, str):
+            return None, "", False
+        strict_ok = not bool(args.get("replace_all", False))
+        out_args = {"command": "str_replace", "path": path, "old_str": old_s, "new_str": new_s}
+        return (
+            json.dumps({"name": prim_editor_tool, "arguments": out_args}, ensure_ascii=False, separators=json_sep),
+            prim_editor_tool,
+            strict_ok,
+        )
+
+    if nl in _WRITE_ALIAS_NAMES and prim_editor_tool:
+        path = args.get("file_path") or args.get("path")
+        content = args.get("content") if "content" in args else args.get("file_text")
+        if not isinstance(path, str) or not path or not isinstance(content, str):
+            return None, "", False
+        out_args = {"command": "create", "path": path, "file_text": content}
+        return (
+            json.dumps({"name": prim_editor_tool, "arguments": out_args}, ensure_ascii=False, separators=json_sep),
+            prim_editor_tool,
+            True,
+        )
+
+    return None, "", False
+
+
+def _transduce_editor_tool_calls(txt: str, profile: dict) -> str:
+    """Rewrite `<tool_call>` spans from standard `{Read, Edit, Write, Bash}` schema into primary's schema."""
+    p_bash = profile.get("bash_tool", "")
+    p_editor = profile.get("editor_tool", "")
+    if not p_bash or not p_editor or "<tool_call>" not in txt:
+        return txt
+    cmd_key = profile.get("bash_cmd_key", "command")
+    j_sep = tuple(profile.get("json_sep", (", ", ": ")))
+
+    def _repl(m: re.Match) -> str:
+        inner = m.group(1)
+        out_j, _, _ = _transduce_one_editor_call(inner, p_bash, p_editor, cmd_key, j_sep)
+        if out_j is None:
+            return m.group(0)
+        return f"<tool_call>{out_j}</tool_call>"
+
+    return _TC_SPAN_RE.sub(_repl, txt)
+
+
+def _pad_tool_response_cat_n(txt: str) -> str:
+    """Normalize unpadded `1\\t...` line numbers inside `<tool_response>` to 6-char right-aligned `cat -n` format."""
+    if "<tool_response>" not in txt:
+        return txt
+
+    def _pad_line(lm: re.Match) -> str:
+        return f"{int(lm.group(1)):6d}\t"
+
+    def _repl_tr(m: re.Match) -> str:
+        body = m.group(1)
+        if "\t" not in body:
+            return m.group(0)
+        return f"<tool_response>{_UNPADDED_CATN_RE.sub(_pad_line, body)}</tool_response>"
+
+    return _TR_SPAN_RE.sub(_repl_tr, txt)
+
+
 def _format_target_workspace(raw_rk: str, ws_prefix: str, ws_sep: str, ws_suffix: str) -> str:
     """Format a repo_key (e.g. `org_repo` or `org/repo`) into primary's discovered workspace directory."""
     if not raw_rk or not ws_prefix:
@@ -239,9 +402,9 @@ def _normalize_extra_text(
     """Apply deterministic, schema-derived normalization to an extra trajectory before BPE tokenization."""
     if not txt or not norm_cfg:
         return txt
-    # 1. Truncate before FIRST post-system empty-args terminal call (eliminates double-submit review loops + empty finish)
+    # 1. Truncate ONLY trailing post-system empty-args terminal call(s) (preserves mid-trajectory post-submit review-and-fix loops)
     if norm_cfg.get("strip_empty_term", False):
-        txt = _truncate_first_empty_args_turn(txt)
+        txt = _truncate_tail_empty_args_turn(txt)
     # 2. Strip trailing bash submission sentinel turn if present
     if norm_cfg.get("strip_submit_sentinel", False):
         txt = _strip_submit_sentinel_turn(txt)
@@ -261,13 +424,18 @@ def _normalize_extra_text(
             profile.get("trunc_marker", "\n[... output truncated due to length ...]\n"),
             profile.get("exit_template", ""),
         )
-    # 6. Canonicalize bash/shell tool name inside `<tool_call>` JSON headers (never alias submit -> finish!)
-    if norm_cfg.get("rename_bash", False):
+    # 6. Canonicalize bash/shell tool name or losslessly transduce `{Read, Edit, Write, Bash}` -> primary schema
+    if norm_cfg.get("transduce_editor", False):
+        txt = _transduce_editor_tool_calls(txt, profile)
+    elif norm_cfg.get("rename_bash", False):
         p_bash = profile.get("bash_tool", "")
         if p_bash and p_bash != "bash":
             txt = _BASH_CALL_RE.sub(rf"\g<1>{p_bash}\g<2>", txt)
         if p_bash and p_bash != "shell":
             txt = _SHELL_CALL_RE.sub(rf"\g<1>{p_bash}\g<2>", txt)
+    # 6b. Normalize unpadded `1\t...` line numbers inside `<tool_response>` -> 6-char `cat -n` padding
+    if norm_cfg.get("pad_cat_n", False):
+        txt = _pad_tool_response_cat_n(txt)
     # 7. Normalize workspace paths (`/testbed` or `/workspace/<short_repo>`) -> primary workspace template
     ws_prefix = profile.get("ws_prefix", "")
     ws_sep = profile.get("ws_sep", "")
@@ -380,7 +548,11 @@ def _sample_gz_lines(path: str, max_lines: int = 48) -> list:
 
 
 def _compute_cand_weights(cands: list, primary_all_repos: set = None) -> list:
-    """Compute integer subset weights in `[1, 6]` from post-norm DSIR affinity, tier multiplier, & novel-repo rate."""
+    """Compute integer subset weights in `[1, 6]` from post-norm DSIR affinity, tier multiplier, & novel-repo rate.
+
+    Neutralizes byte-0 language-prefix sampling bias on `lang_sorted=True` subsets so sorted archives are
+    never unfairly penalized against unsorted archives whose first 48 lines span all languages.
+    """
     if not cands:
         return []
     t0_js = [float(c.get("args_js", 0.0)) for c in cands if int(c.get("tier", 0)) == 0]
@@ -388,13 +560,26 @@ def _compute_cand_weights(cands: list, primary_all_repos: set = None) -> list:
     med_js = float(np.median(js_vals)) if js_vals else 0.02
     js_scale = max(0.025, 2.0 * med_js)
 
-    effs = []
+    raw_novs = []
+    unsorted_novs = []
     for c in cands:
         rks = c.get("sample_rks") or ()
         if primary_all_repos and rks:
             nov_r = sum(1 for rk in rks if rk and rk not in primary_all_repos) / float(len(rks))
         else:
             nov_r = float(c.get("nov_r_sample", 0.0))
+        c["nov_r_raw"] = nov_r
+        raw_novs.append(nov_r)
+        if not bool(c.get("lang_sorted", False)):
+            unsorted_novs.append(nov_r)
+
+    neutral_nov = float(np.median(unsorted_novs)) if unsorted_novs else 0.50
+    neutral_nov = max(0.15, min(0.75, neutral_nov))
+
+    effs = []
+    for c, nov_raw in zip(cands, raw_novs):
+        # Byte-0 sample of a language-sorted file covers only the first language prefix; floor to unsorted median.
+        nov_r = max(nov_raw, neutral_nov) if bool(c.get("lang_sorted", False)) else nov_raw
         c["nov_r"] = nov_r
         dsir_aff = math.exp(-min(3.0, float(c.get("args_js", 0.0)) / js_scale))
         tier_mult = float(c.get("tier_mult", 1.0))
@@ -415,6 +600,7 @@ def auto_discover_subsets(
     *,
     primary_sample_lines: int = 96,
     subset_sample_lines: int = 48,
+    allow_rolegate: bool = False,
 ) -> dict:
     """Dataset-agnostic runtime discovery + 3-tier classification of `<train_dir>/extra/*` subsets."""
     extra_dir = os.path.join(train_dir, "extra")
@@ -443,6 +629,9 @@ def auto_discover_subsets(
 
     prim_tools = Counter()
     prim_nonterm_tools = set()
+    prim_editor_tools = Counter()
+    prim_bash_cmd_keys = Counter()
+    prim_json_seps = Counter()
     prim_sample_repos = set()
     prim_hist = np.zeros(_DSIR_BINS, dtype=np.int64)
     prim_sys_bodies = Counter()
@@ -453,6 +642,8 @@ def auto_discover_subsets(
     prim_think = 0
     prim_tc_docs = 0
     prim_empty = 0
+    prim_catn_padded = 0
+    prim_tr_docs = 0
 
     if prim_path is not None:
         prim_objs = []
@@ -507,6 +698,10 @@ def auto_discover_subsets(
 
             if "<think>" in txt:
                 prim_think += 1
+            if "<tool_response>" in txt:
+                prim_tr_docs += 1
+                if _PADDED_CATN_RE.search(txt):
+                    prim_catn_padded += 1
             if "<tool_call>" in txt:
                 prim_tc_docs += 1
                 if _EMPTY_ARGS_TC_RE.search(txt):
@@ -516,6 +711,38 @@ def auto_discover_subsets(
                 if len(tcs) >= 2:
                     prim_nonterm_tools.update(tcs[:-1])
                 _accum_tc_4gram_hist(prim_hist, txt)
+                # Inspect up to 12 primary `<tool_call>` payloads per doc to discover editor tool + arg schema
+                n_insp = 0
+                for m_tc in _TC_SPAN_RE.finditer(txt):
+                    raw_j = m_tc.group(1)
+                    if '", "' in raw_j and '": ' in raw_j:
+                        prim_json_seps[(", ", ": ")] += 1
+                    elif '","' in raw_j and '":' in raw_j:
+                        prim_json_seps[(",", ":")] += 1
+                    try:
+                        jobj = json.loads(raw_j)
+                    except Exception:
+                        jobj = None
+                    if isinstance(jobj, dict):
+                        tname = str(jobj.get("name") or "").strip()
+                        targs = jobj.get("arguments")
+                        if tname and isinstance(targs, dict):
+                            tl = tname.lower()
+                            if "bash" in tl or "shell" in tl:
+                                if "command" in targs:
+                                    prim_bash_cmd_keys["command"] += 1
+                                elif "cmd" in targs:
+                                    prim_bash_cmd_keys["cmd"] += 1
+                            elif "path" in targs and (
+                                "old_str" in targs
+                                or "new_str" in targs
+                                or "view_range" in targs
+                                or str(targs.get("command") or "") in ("view", "str_replace", "create", "insert")
+                            ):
+                                prim_editor_tools[tname] += 1
+                    n_insp += 1
+                    if n_insp >= 12:
+                        break
 
     prim_tool_set = set(prim_tools.keys())
     prim_bash_tool = ""
@@ -523,6 +750,10 @@ def auto_discover_subsets(
     if bash_cands:
         bash_cands.sort(reverse=True)
         prim_bash_tool = bash_cands[0][1]
+    prim_editor_tool = prim_editor_tools.most_common(1)[0][0] if prim_editor_tools else ""
+    prim_bash_cmd_key = prim_bash_cmd_keys.most_common(1)[0][0] if prim_bash_cmd_keys else "command"
+    prim_json_sep = prim_json_seps.most_common(1)[0][0] if prim_json_seps else (", ", ": ")
+    prim_cat_n_pad = bool(prim_tr_docs > 0 and (prim_catn_padded / prim_tr_docs) >= 0.30)
 
     prim_sys_body = prim_sys_bodies.most_common(1)[0][0] if prim_sys_bodies else ""
     ws_prefix, ws_sep, ws_suffix = prim_ws_triples.most_common(1)[0][0] if prim_ws_triples else ("", "", "")
@@ -536,6 +767,10 @@ def auto_discover_subsets(
     profile = {
         "sys_body": prim_sys_body,
         "bash_tool": prim_bash_tool,
+        "editor_tool": prim_editor_tool,
+        "bash_cmd_key": prim_bash_cmd_key,
+        "json_sep": prim_json_sep,
+        "cat_n_pad": prim_cat_n_pad,
         "ws_prefix": ws_prefix,
         "ws_sep": ws_sep,
         "ws_suffix": ws_suffix,
@@ -578,6 +813,7 @@ def auto_discover_subsets(
         n_short_ws = 0
         n_sys_diff = 0
         n_sentinel = 0
+        n_unpad_catn = 0
         tc_tot = 0
         tc_exact = 0
         tc_canon = 0
@@ -615,6 +851,9 @@ def auto_discover_subsets(
                 n_obs += 1
             if "<tool_response>" in txt and '"returncode"' in txt and ('"output"' in txt or '"output_head"' in txt):
                 n_json_tr += 1
+            if prim_cat_n_pad and "<tool_response>" in txt:
+                if any(_UNPADDED_CATN_RE.search(m_tr_s.group(1)) for m_tr_s in _TR_SPAN_RE.finditer(txt)):
+                    n_unpad_catn += 1
             if "/testbed" in txt:
                 n_testbed += 1
             if ws_prefix and ws_sep and ws_prefix in txt[:16384] and (ws_sep not in txt[:16384]):
@@ -632,7 +871,7 @@ def auto_discover_subsets(
                 if has_emp:
                     n_empty += 1
                 txt_for_tc = (
-                    _truncate_first_empty_args_turn(txt)
+                    _truncate_tail_empty_args_turn(txt)
                     if (has_emp and prim_empty_rate < 0.25)
                     else txt
                 )
@@ -662,6 +901,45 @@ def auto_discover_subsets(
         )
         is_bash_only = bool(prim_bash_tool and sub_tools_canon == {prim_bash_tool})
 
+        # Probe lossless `{Read, Edit, Write, Bash} -> {prim_bash_tool, prim_editor_tool}` transduction
+        transduce_editor = False
+        ust_strict_r = 0.0
+        if (
+            prim_tool_set
+            and exact_r < 0.80
+            and not (has_non_bash_overlap and canon_r >= 0.60)
+            and prim_bash_tool
+            and prim_editor_tool
+            and tc_tot > 0
+        ):
+            u_tot = 0
+            u_strict = 0
+            u_mapped = set()
+            for _, dtxt in elig_docs:
+                if "<tool_call>" not in dtxt:
+                    continue
+                dtxt_tc = (
+                    _truncate_tail_empty_args_turn(dtxt)
+                    if (prim_empty_rate < 0.25 and _EMPTY_ARGS_TC_RE.search(dtxt))
+                    else dtxt
+                )
+                for m_tc in _TC_SPAN_RE.finditer(dtxt_tc):
+                    out_j, m_name, s_ok = _transduce_one_editor_call(
+                        m_tc.group(1), prim_bash_tool, prim_editor_tool, prim_bash_cmd_key, prim_json_sep
+                    )
+                    u_tot += 1
+                    if out_j is not None:
+                        u_mapped.add(m_name)
+                        if s_ok:
+                            u_strict += 1
+                    if u_tot >= 400:
+                        break
+                if u_tot >= 400:
+                    break
+            ust_strict_r = u_strict / max(1, u_tot)
+            if u_tot >= 10 and ust_strict_r >= 0.95 and prim_bash_tool in u_mapped and prim_editor_tool in u_mapped:
+                transduce_editor = True
+
         # 3-Tier schema-adaptive admission (zero hardcoded subset names!)
         if (not prim_tool_set) or exact_r >= 0.80:
             tier = 0
@@ -673,6 +951,11 @@ def auto_discover_subsets(
             tier_name = "oh_norm"
             tier_mult = 0.60
             role_gate = False
+        elif transduce_editor:
+            tier = 1
+            tier_name = "ust_editor"
+            tier_mult = 0.65
+            role_gate = False
         elif is_bash_only and (n_json_tr / n_elig >= 0.30 or canon_r >= 0.80):
             tier = 2
             tier_name = "bash_json"
@@ -683,6 +966,9 @@ def auto_discover_subsets(
 
         emp_r = n_empty / max(1, n_tc_docs)
         strip_empty_term = bool(emp_r > prim_empty_rate + 0.25)
+        pad_cat_n = bool(
+            prim_cat_n_pad and transduce_editor and (n_unpad_catn / max(1, n_elig) >= 0.20)
+        )
         norm_cfg = {
             "tier": tier,
             "tier_name": tier_name,
@@ -691,7 +977,9 @@ def auto_discover_subsets(
             "norm_sys": bool(prim_sys_body and (n_sys_diff / n_elig >= 0.30)),
             "strip_obs": bool(n_obs / n_elig >= 0.30),
             "unwrap_json_tr": bool(n_json_tr / n_elig >= 0.30),
-            "rename_bash": bool(prim_bash_tool and exact_r < 0.80 and canon_r >= 0.60),
+            "rename_bash": bool(not transduce_editor and prim_bash_tool and exact_r < 0.80 and canon_r >= 0.60),
+            "transduce_editor": transduce_editor,
+            "pad_cat_n": pad_cat_n,
             "rewrite_testbed": bool(n_testbed / n_elig >= 0.30),
             "rewrite_short_ws": bool(n_short_ws / n_elig >= 0.30),
             "role_gate": role_gate,
@@ -732,6 +1020,24 @@ def auto_discover_subsets(
             "sample_rks": sample_rks,
             "nov_r_sample": round(nov_r_sample, 4),
         })
+
+    if not cands:
+        return info
+
+    # Dynamic JS sanity guard on transduced (`ust_editor`) subsets relative to Tier-0 affinity
+    t0_js = [float(c["args_js"]) for c in cands if int(c["tier"]) == 0]
+    if t0_js:
+        js_cap = 2.5 * max(0.025, float(np.median(t0_js)))
+        cands = [
+            c for c in cands
+            if not (c["tier_name"] == "ust_editor" and float(c["args_js"]) > js_cap)
+        ]
+
+    # Auto-disable single-tool RoleGate=True (`0% <tool_args>` supervision) when >= 2 multi-tool subsets exist
+    if not allow_rolegate:
+        non_rg = [c for c in cands if not c["role_gate"]]
+        if len(non_rg) >= 2:
+            cands = non_rg
 
     if not cands:
         return info
@@ -831,6 +1137,8 @@ class ExtraWindowStream:
         subsets: str = "auto",
         discovered_info: dict = None,
         exclude_repos_canon=None,
+        exclude_prompt_crcs=None,
+        task_dedup_cap: int = 2,
         primary_res1_repos=None,
         primary_res0_only_repos=None,
         n_primary_res1_docs: int = 0,
@@ -855,6 +1163,8 @@ class ExtraWindowStream:
         self.require_tool_call = True
         self.lang_sorted_stride = max(1, int(lang_sorted_stride))
         self.exclude_repos = set(exclude_repos_canon or ())
+        self.exclude_prompt_crcs = set(int(x) for x in (exclude_prompt_crcs or ()) if int(x) != 0)
+        self.task_dedup_cap = max(0, int(task_dedup_cap))
         self.primary_res1_repos = set(primary_res1_repos or ())
         self.primary_res0_only_repos = set(primary_res0_only_repos or ())
         self.n_primary_res1_docs = int(max(0, n_primary_res1_docs))
@@ -937,6 +1247,7 @@ class ExtraWindowStream:
         self.docs_r0 = 0
         self.docs_r1 = 0
         self.docs_r2 = 0
+        self.docs_prompt_dedup = 0
         self.wins_produced = 0
         self.wins_popped = 0
         self.wins_missed = 0
@@ -1023,7 +1334,7 @@ class ExtraWindowStream:
 
     def stats_str(self) -> str:
         return (
-            f"read={self.docs_read} kept={self.docs_kept}(r0={self.docs_r0},r1={self.docs_r1},r2={self.docs_r2}) "
+            f"read={self.docs_read} kept={self.docs_kept}(r0={self.docs_r0},r1={self.docs_r1},r2={self.docs_r2},pdedup={self.docs_prompt_dedup}) "
             f"prod={self.wins_produced} pop={self.wins_popped} miss={self.wins_missed}"
         )
 
@@ -1086,22 +1397,25 @@ class ExtraWindowStream:
                 gz_mb = os.path.getsize(path) / (1024.0 * 1024.0)
             except OSError:
                 gz_mb = 0.0
-            if gz_mb < 12.0:
+            if gz_mb < 16.0:
                 stride_mult = 1
-            elif gz_mb < 48.0:
-                stride_mult = min(3, self.lang_sorted_stride)
             elif gz_mb < 128.0:
-                stride_mult = min(5, self.lang_sorted_stride)
+                stride_mult = min(3, self.lang_sorted_stride)
+            elif gz_mb < 512.0:
+                stride_mult = min(6, self.lang_sorted_stride)
+            elif gz_mb < 2048.0:
+                stride_mult = min(10, self.lang_sorted_stride)
             else:
-                stride_mult = min(7, self.lang_sorted_stride)
+                stride_mult = min(16, self.lang_sorted_stride)
         else:
             stride_mult = 1
         mod = num_slots * stride_mult
         pass_idx = 0
 
         while not self._stop_evt.is_set():
-            target_rem = (slot_id + pass_idx * num_slots) % mod
+            target_rem = (slot_id * stride_mult + (pass_idx % stride_mult)) % mod
             repo_pass_counts = {}
+            prompt_pass_counts = {}
             r2_keep_cur = min(1.0, self._r2_keep_p0 * (2.0 ** min(4, pass_idx)))
             r2_thresh = int(r2_keep_cur * 0xFFFFFFFF)
             cap_nov = 2 + pass_idx
@@ -1146,6 +1460,14 @@ class ExtraWindowStream:
                 txt = obj.get("text")
                 if not txt or len(txt) < 256:
                     continue
+                u_crc = extract_user_prompt_crc32(txt)
+                if u_crc != 0:
+                    if self.exclude_prompt_crcs and u_crc in self.exclude_prompt_crcs:
+                        self.docs_prompt_dedup += 1
+                        continue
+                    if self.task_dedup_cap > 0 and prompt_pass_counts.get(u_crc, 0) >= self.task_dedup_cap:
+                        self.docs_prompt_dedup += 1
+                        continue
                 if not raw_rk:
                     raw_rk = str(obj.get("repo_key", "") or obj.get("repo", "") or "")
                 if not rk:
@@ -1163,7 +1485,7 @@ class ExtraWindowStream:
                 if norm_cfg:
                     txt = _normalize_extra_text(txt, raw_rk or rk, self._profile, norm_cfg)
                 elif sub in self._strip_stub_subs:
-                    txt = _truncate_first_empty_args_turn(txt)
+                    txt = _truncate_tail_empty_args_turn(txt)
 
                 if len(txt) < 256:
                     continue
@@ -1174,6 +1496,8 @@ class ExtraWindowStream:
 
                 if rk:
                     repo_pass_counts[rk] = repo_pass_counts.get(rk, 0) + 1
+                if u_crc != 0:
+                    prompt_pass_counts[u_crc] = prompt_pass_counts.get(u_crc, 0) + 1
                 self.docs_kept += 1
                 if tier == 0:
                     self.docs_r0 += 1

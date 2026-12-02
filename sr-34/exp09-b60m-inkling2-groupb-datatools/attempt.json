@@ -12,32 +12,21 @@
     "sr-38/exp09-groupb-inkling1p-extra-60m@d67f3369",
     "sr-24/exp09-b60m-extra9-rolegate-res1cd@84776466"
   ],
-  "summary": "[B][60m] Dataset-agnostic (README 1.2-strict, 0 hardcoded subset names) Group B data, tagging & averaging toolkit ready for 1-pass Inkling 2 Mini and upcoming /opt/start/inkling_ref/: (1) 3-tier 9-subset dynamic extra_stream.py profiling primary sessions.jsonl.gz at runtime (sys_body, bash_tool, workspace triple, exit/trunc markers) and classifying all 20 /data/train/extra/* subsets with 100% precision/recall: Tier 0 (b1,b3,b4 native + a sys_only), Tier 1 (c8,c11,c12 oh_norm with single-newline sys swap, OBSERVATION strip, /testbed rewrite, bash->execute_bash, first empty-dict turn truncation), Tier 2 (c4,c5 bash_json with JSON tool_response unwrapping including output_head/output_tail/elided_chars/exception_info, sentinel turn strip, and ExtraRoleGate remapping {5,6,7}->1), rejecting all 11 incompatible subsets; (2) Antecedent-consistent window-local cat=7->cat=6 re-tagging on pos>0 slices (fixes 4.78% of cat=7 / +43% relative novel cat=6 in >32K sessions) + empty-dict '{}' tool_args demotion + collision-free 24-bit bigram hash (V<=16.7M, compatible with both 32K CopyTikTok and 128K Llama-3); (3) Disjoint evens+odds multi-window epoch permutation (0% inter-epoch overlap on >32K sessions); (4) Origin-shifted pure-/data/train PEMA/SWA aligned to extra cooldown [0.58, 0.78] (ema_start=0.78, swa_start=0.80) + SublayerScale disabled on 1-pass 18L.",
+  "summary": "[B][60m] Dataset-agnostic (README 1.2-strict, 0 hardcoded subset names) Group B data, tagging, head-bias & averaging toolkit ready for 1-pass Inkling 2 Mini and upcoming /opt/start/inkling_ref/: (1) Learnable prior-initialized head_bias (H5_learn_m2_w85: mass=2.0, args_w=0.85, nn.Parameter in ShardedInklingMuonH.adam_params wd=0 + EMA/SWA-averaged, 1-line grad_head_bias in FusedDenseBF16CE) — verified #1/8 on 3/3 seeds (24/24 CRN-paired factorial on 28 unseen repos: -0.05181 raw / -0.04449 OOS-tau* vs ctrl, -0.04804 raw / -0.03020 OOS-tau* vs swarm frozen ArgsOnly-LSE0 m=8, eliminating its +0.12252 rare-token cliff); (2) O(1) first-user-turn CRC32 prompt dedup in ExtraWindowStream (0 extra I/O from retok; eliminates 38.3% b1 prompt overlap & 3-6% c1/c2/c5/c11/c12 overlap + task_dedup_cap=2); (3) 3-tier 9-subset dynamic extra_stream.py + antecedent-consistent cat=7->cat=6 re-tagging + disjoint evens+odds multi-window epoch permutation + origin-shifted pure-/data/train PEMA/SWA + tightened 62 GiB preflight HBM margin.",
   "verification": {
-    "auto_discover_s": 3.0,
-    "admitted_subsets": [
-      "a",
-      "b1",
-      "b3",
-      "b4",
-      "c4",
-      "c5",
-      "c8",
-      "c11",
-      "c12"
-    ],
-    "audit_90doc": {
-      "sys_macro_exact": "90/90",
-      "rem_empty_tc": 0,
-      "rem_obs_prefix": 0,
-      "rem_json_tr": 0,
-      "rem_testbed": 0,
-      "rem_raw_bash": 0,
-      "rem_review_loop": 0,
-      "sentinel_in_tc": 0
+    "head_bias_factorial_24runs": {
+      "seeds": [42, 137, 2025],
+      "unseen_repos": 28,
+      "H0_ctrl": {"args": 2.25913, "oos_t": 2.11364, "rare": 4.39991, "all": 1.36987},
+      "H2_froz_m8_w100": {"args": 2.25536, "oos_t": 2.09935, "rare": 4.52243, "all": 1.37522},
+      "H5_learn_m2_w85": {"args": 2.20732, "oos_t": 2.06915, "rare": 4.40987, "all": 1.35267, "rank_per_seed": ["1/8", "1/8", "1/8"]}
     },
-    "live_stream_32k_win_per_s": 7.72,
+    "prompt_crc32_overlap_measured": {"b1": 0.383, "c2": 0.063, "c1": 0.057, "c12": 0.043, "c11": 0.040, "c5": 0.033},
+    "grad_head_bias_max_err": 3.73e-09,
+    "auto_discover_s": 3.0,
+    "admitted_subsets": ["a", "b1", "b3", "b4", "c4", "c5", "c8", "c11", "c12"],
     "ddp_2rank_contract": {
+      "spec_8_2_isolated_import_no_sys_modules": true,
       "roundtrip": true,
       "offsets": true,
       "stateless_diff": 0.0,

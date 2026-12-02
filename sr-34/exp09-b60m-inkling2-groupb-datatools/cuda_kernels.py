@@ -342,7 +342,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ctx, h, W_bf16, tgt, w, a_mask, w_mean, w_work, min_denom: float,
         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
-        z_loss_coeff: float = 0.0,
+        z_loss_coeff: float = 0.0, head_bias=None, grad_head_bias=None,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -365,6 +365,9 @@ class FusedDenseBF16CE(torch.autograd.Function):
         a_nll = torch.zeros((), device=h.device, dtype=torch.float32)
 
         W_t = W_bf16.t()
+        hb_cast = None
+        if head_bias is not None:
+            hb_cast = head_bias if head_bias.dtype == ws.buf_bf16.dtype else head_bias.to(dtype=ws.buf_bf16.dtype)
         for i in range(0, N, chunk):
             m = min(chunk, N - i)
             hc = h[i:i + m]
@@ -373,7 +376,10 @@ class FusedDenseBF16CE(torch.autograd.Function):
             tl_c = ws.ta_losses[:m]
             ct_c = conj_tgt[i:i + m] if (b_conj_val > 0.0 and conj_tgt is not None) else ws.dummy_conj[:m]
 
-            torch.mm(hc, W_t, out=buf_c)
+            if hb_cast is not None:
+                torch.addmm(hb_cast, hc, W_t, out=buf_c)
+            else:
+                torch.mm(hc, W_t, out=buf_c)
             if kern_info is not None:
                 kern, smem_elems = kern_info
                 kern(
@@ -427,6 +433,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
             torch.mm(buf_c, W_bf16, out=gh[i:i + m])
 
             if compute_wgrad:
+                if grad_head_bias is not None:
+                    grad_head_bias.add_(buf_c.sum(dim=0, dtype=torch.float32))
                 if ws.use_mm_fp32_out and kern_info is not None:
                     if i == 0:
                         torch.mm(buf_c.t(), hc, out=ws.gW_fp32, out_dtype=torch.float32)
@@ -469,18 +477,19 @@ class FusedDenseBF16CE(torch.autograd.Function):
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
-            None,
+            None, None, None,
         )
 
 
 def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
-    """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE + Z-Loss."""
+    """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE + Z-Loss + head_bias."""
     if get_dense_bf16_ce_kernel(vocab) is None:
         return False
     gen = torch.Generator(device=device).manual_seed(12345)
     N = 1024
     h = torch.randn((N, hidden), generator=gen, device=device, dtype=torch.bfloat16) * 0.5
     W = torch.randn((vocab, hidden), generator=gen, device=device, dtype=torch.bfloat16) * 0.05
+    hb = torch.randn((vocab,), generator=gen, device=device, dtype=torch.bfloat16) * 0.5
     tgt = torch.randint(0, vocab, (N,), generator=gen, device=device, dtype=torch.long)
     conj = torch.randint(0, vocab, (N,), generator=gen, device=device, dtype=torch.long)
     conj[::3] = -1
@@ -492,18 +501,21 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
     w_mean = w.sum()
     ws = DenseBF16CEWorkspace(512, vocab, hidden, device, world=1)
 
-    for beta_conj, z_coeff in ((0.0, 0.0), (0.10, 0.0), (0.0, 2e-4)):
+    for beta_conj, z_coeff, use_hb in ((0.0, 0.0, False), (0.10, 0.0, True), (0.0, 2e-4, True)):
         h1 = h.detach().clone().requires_grad_(True)
+        gb1 = torch.zeros((vocab,), device=device, dtype=torch.float32) if use_hb else None
         stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
         loss1 = FusedDenseBF16CE.apply(
             h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
             conj if beta_conj > 0.0 else None, beta_conj, True, z_coeff,
+            hb if use_hb else None, gb1,
         )
         loss1.backward()
 
         h2 = h.detach().float().clone().requires_grad_(True)
         W2 = W.detach().float().clone().requires_grad_(True)
-        logits2 = h2 @ W2.t()
+        hb2 = hb.detach().float().clone().requires_grad_(True) if use_hb else None
+        logits2 = h2 @ W2.t() + (hb2[None, :] if hb2 is not None else 0.0)
         lse2 = torch.logsumexp(logits2, dim=-1)
         logp2 = logits2 - lse2[:, None]
         nll_t2 = F.nll_loss(logp2, tgt, reduction="none")
@@ -522,6 +534,7 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
         a_err = abs(float(stats[0].item()) - float((nll_t2 * a_mask).sum().item()))
         gh_rel = float((h1.grad.float() - h2.grad).norm() / h2.grad.norm().clamp(min=1e-8))
         gw_rel = float((ws.gW_fp32 - W2.grad).norm() / W2.grad.norm().clamp(min=1e-8))
-        if not (l_err < 1e-2 and a_err < 2e-1 and gh_rel < 2e-2 and gw_rel < 2e-2):
+        gb_rel = float((gb1 - hb2.grad).norm() / hb2.grad.norm().clamp(min=1e-8)) if use_hb else 0.0
+        if not (l_err < 1e-2 and a_err < 2e-1 and gh_rel < 2e-2 and gw_rel < 2e-2 and gb_rel < 2e-2):
             return False
     return True

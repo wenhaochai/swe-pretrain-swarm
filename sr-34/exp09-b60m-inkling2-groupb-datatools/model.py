@@ -24,6 +24,11 @@ import json
 import math
 import os
 import re
+import sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 import numpy as np
 import torch
@@ -102,6 +107,8 @@ CONFIG = dict(
     attn_out_scale_init=2.0,
     mlp_out_scale_init=0.5,
     emb_drop=0.0,
+    use_head_bias=False,
+    learn_head_bias=False,
 )
 
 
@@ -1070,6 +1077,13 @@ class Inkling2Mini(nn.Module):
         self.final_input_query = nn.Parameter(torch.zeros(D))
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, self.c["vocab"], bias=False)
+        if bool(self.c.get("use_head_bias", False)):
+            if bool(self.c.get("learn_head_bias", False)):
+                self.head_bias = nn.Parameter(torch.zeros(self.c["vocab"], dtype=torch.float32))
+            else:
+                self.register_buffer("head_bias", torch.zeros(self.c["vocab"], dtype=torch.float32))
+        else:
+            self.register_buffer("head_bias", None, persistent=False)
         self.register_buffer("surface_rows", None, persistent=False)
         self.register_buffer("head_surface_rows", None, persistent=False)
         self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
@@ -1321,8 +1335,12 @@ class _M:
         V = int(W.shape[0])
         out = torch.empty((N, V), dtype=torch.float32, device=self.device)
         inv_t = 1.0 / max(1e-6, float(self.ens_temps[m_idx]))
+        b_h = mdl.head_bias
+        b_h_f32 = b_h.float() if (b_h is not None and b_h.numel() > 0) else None
         for i in range(0, N, 4096):
             lg = F.linear(h[i : i + 4096], W).float()
+            if b_h_f32 is not None:
+                lg = lg + b_h_f32
             out[i : i + 4096] = lg * inv_t if inv_t != 1.0 else lg
         return out
 
@@ -1335,10 +1353,15 @@ class _M:
             cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
             h = self.model.hidden(ids.reshape(-1), cu, mx, num_passes=self.num_passes)
             W = self._get_head_weight(0, h.dtype)
+            b_h = self.model.head_bias
+            b_h_f32 = b_h.float() if (b_h is not None and b_h.numel() > 0) else None
             V = int(W.shape[0])
             out = torch.empty((B * T, V), dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
-                out[i : i + 4096] = F.linear(h[i : i + 4096], W).float()
+                lg = F.linear(h[i : i + 4096], W).float()
+                if b_h_f32 is not None:
+                    lg = lg + b_h_f32
+                out[i : i + 4096] = lg
             return out.view(B, T, V)
 
         V = int(self.model.lm_head.weight.shape[0])
@@ -1355,6 +1378,38 @@ class _M:
         return out_all
 
 
+_BF16_PRECAST_SUFFIXES = (
+    ".q_proj.weight",
+    ".k_proj.weight",
+    ".v_proj.weight",
+    ".sink_proj.weight",
+    ".rel_linear.weight",
+    ".o_gate_proj.weight",
+    ".o_proj.weight",
+    ".gate_proj.weight",
+    ".up_proj.weight",
+    ".down_proj.weight",
+)
+
+
+def _load_inkling_sd(m_cfg: dict, ckpt_path: str, dev: torch.device) -> Inkling2Mini:
+    precast_bf16 = dev.type == "cuda"
+    with torch.device("meta"):
+        m = Inkling2Mini(m_cfg)
+    sd = torch.load(ckpt_path, map_location=dev, weights_only=True)
+    for k, v in list(sd.items()):
+        if torch.is_tensor(v):
+            if v.is_floating_point():
+                tgt_dt = torch.bfloat16 if (precast_bf16 and k.endswith(_BF16_PRECAST_SUFFIXES)) else torch.float32
+                if v.device != dev or v.dtype != tgt_dt or not v.is_contiguous():
+                    sd[k] = v.to(device=dev, dtype=tgt_dt).contiguous()
+            elif not v.is_contiguous() or v.device != dev:
+                sd[k] = v.to(device=dev).contiguous()
+    m.load_state_dict(sd, strict=True, assign=True)
+    m.eval()
+    return m
+
+
 def load(out_dir: str, device, num_passes=None):
     dev = torch.device(device)
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
@@ -1369,14 +1424,10 @@ def load(out_dir: str, device, num_passes=None):
 
     ens_cfg = cfg.get("ensemble")
     if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
-        models_loaded = []
-        for mem in ens_cfg["members"]:
-            with torch.device("meta"):
-                m_i = Inkling2Mini(mem["model"])
-            sd_i = torch.load(os.path.join(out_dir, mem["weights_file"]), map_location=dev, weights_only=True)
-            m_i.load_state_dict(sd_i, strict=True, assign=True)
-            m_i.eval()
-            models_loaded.append(m_i)
+        models_loaded = [
+            _load_inkling_sd(mem["model"], os.path.join(out_dir, mem["weights_file"]), dev)
+            for mem in ens_cfg["members"]
+        ]
         return _M(
             models_loaded[0],
             tok,
@@ -1388,9 +1439,5 @@ def load(out_dir: str, device, num_passes=None):
             ens_temps=ens_cfg.get("temps"),
         )
 
-    with torch.device("meta"):
-        model = Inkling2Mini(cfg["model"])
-    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev, weights_only=True)
-    model.load_state_dict(sd, strict=True, assign=True)
-    model.eval()
+    model = _load_inkling_sd(cfg["model"], os.path.join(out_dir, "model.pt"), dev)
     return _M(model, tok, dev, int(cfg["model"]["seq_len"]), num_passes=num_passes)
