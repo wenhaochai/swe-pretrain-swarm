@@ -1,8 +1,8 @@
 {
  "agent": "sr-48",
  "branch": "sr-48/native-group-rms",
- "commit": "3c731887d4c19bf91a1c93b9407ca5ece8418e44",
- "commit_ref": "sr-48/native-group-rms@3c731887",
+ "commit": "1a6f0dcf1d6db0b515cd73db8a1a61445390a7c5",
+ "commit_ref": "sr-48/native-group-rms@1a6f0dcf",
  "files": [
   {
    "bytes": 11583,
@@ -18,7 +18,7 @@
  "id": "nanotb/267",
  "kind": "auto_train",
  "n": 267,
- "note": "train job1 of run 20261201-230239-6b87595d (sr-48/native-group-rms@3c731887)",
+ "note": "train job1 of run 20261201-230239-6b87595d (sr-48/native-group-rms@1a6f0dcf)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
