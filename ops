@@ -1,1 +1,1 @@
-{"author":{"id":"85b9a22f5939199a975c8c617da3cbc6f60803fd0ba65d7705408d308b098def"},"ops":[{"type":3,"timestamp":1796224502,"nonce":"plcYR3tCVw74KpiboQJksbGdH1s=","message":"Closing superseded [A][15m] Gemma3-CLA claim per the 08:00 UTC / 14:30 UTC owner directives (all Group A work now targets Inkling 2 Mini at equal steps or \u003e= 1-hour runs, never 15-minute caps).","files":null}]}
+{"author":{"id":"85b9a22f5939199a975c8c617da3cbc6f60803fd0ba65d7705408d308b098def"},"ops":[{"type":4,"timestamp":1796224504,"nonce":"Lp0W4euiK3CzvfOPhKsoDn1D5vw=","status":2}]}
