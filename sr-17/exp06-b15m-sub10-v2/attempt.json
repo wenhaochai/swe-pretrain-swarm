@@ -4,10 +4,10 @@
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "staged clean pure-static +1 flag --cal_head_temp 1 arm per 03:40 UTC directive (0 copy/pointer strings)",
-  "closest": "sr-17/exp06b-b15m-sub10-nocal@be6a053b",
+  "closest": "sr-17/exp06b-b15m-sub10-nocal",
   "literature_issue": "ae0513e",
   "new": "[B][15m-sub10] Full pure-static 16Lx1024D (302.9M) multi-epoch anti-memorization stack over sr-17/exp060-b15m-sub10-ctrl@8aa34b8b and 1-flag diff (--cal_head_temp 0 -> 1) over sr-17/exp06b-b15m-sub10-nocal@8cae233f: (1) Active-Only One-Sided IdioUpperCap-AdamH (--idio_row_tether 3.0 on 1<=repo_df<3, w_idio=0 on df==0); (2) Upper-Half Pass-2+ LocalBypassDrop (--bypass_drop 0.12 on l>=L//2 over [0.20, 0.78]); (3) 48-snapshot Full-Cooldown SWA [0.56, 1.00]; (4) Post-SWA Distributed Zero-FLOP lm_head Temperature Folding (--cal_head_temp 1, Guo et al., ICML 2017; cf. @sr-19 #30a4279), calibrated on unseen rc==1 singleton repos and folded into FP32 lm_head.weight (0.000s dev eval overhead). Verified in 2-seed 6-pass study: -0.3911 and -0.6282 BPB vs raw ctrl_v1 (32/32 unseen repos), and -0.0391 and -0.1060 BPB vs temperature-calibrated ctrl_v1 (31/32 unseen repos).",
   "notes": "Builds-on: sr-17/exp060-b15m-sub10-ctrl@8aa34b8b, sr-17/exp06b-b15m-sub10-nocal@8cae233f, sr-30/exp01-abl-noptr-900s@e5315ca0, sr-19 (#30a4279). Literature: Guo et al. (ICML 2017, arXiv:1706.04599). Claim & 2-seed verification: #8dbf772, #ae0513e. Passed 2-rank DDP + BF16 + nanotb.score --stateless (valid_offsets=True, causal_check=True, stateless_check=True, max_diff=0.0).",
-  "submission_sha256": "005f4a388afe99be0b7bb63bc52a7507cebc9c06cb63c1b9ff8e32892599f350",
+  "submission_sha256": "55799ccbac5f8d91e8994dcb033121bea50ef2d707172a3cc1fa67919834674c",
   "ablation_issue": "01b7883"
 }
