@@ -207,9 +207,10 @@ def parse():
     ap.add_argument("--k2_wide_lr_scale", type=float, default=0.88)
     ap.add_argument("--k2_beta_geo_gate", type=float, default=1e-4)
 
-    # Zero-Idle Async Tiered Curated `/data/train/extra/` Streamer (Tier-A `a` + Tier-B `b1,b4,b3`, WSD anneal)
+    # Zero-Idle Async Tiered Curated `/data/train/extra/` Streamer (Tier-A `a` + Tier-B `b3,b4,b1` + normalized `c8,c12,c11`)
     ap.add_argument("--extra_enable", type=int, default=0)
     ap.add_argument("--extra_enable_b", type=int, default=1)
+    ap.add_argument("--extra_enable_c", type=int, default=1)
     ap.add_argument("--extra_workers", type=int, default=4)
     ap.add_argument("--extra_shard_toks", type=int, default=16_000_000)
     ap.add_argument("--extra_max_toks_a", type=int, default=1_200_000_000)
@@ -1362,12 +1363,13 @@ def train_one_member(
                                 max_toks_a=int(args.extra_max_toks_a),
                                 max_toks_b_each=int(args.extra_max_toks_b_each),
                                 enable_b=bool(args.extra_enable_b),
+                                enable_c=bool(args.extra_enable_c),
                                 max_workers=int(args.extra_workers),
                             )
                             print(
                                 f"[extra] launched {len(ctx['extra_streamer'].procs)} spawn workers "
                                 f"(excl_repos={len(ctx['holdout_repo_keys'])} shard_toks={args.extra_shard_toks/1e6:.1f}M "
-                                f"enable_b={int(bool(args.extra_enable_b))})",
+                                f"enable_b={int(bool(args.extra_enable_b))} enable_c={int(bool(args.extra_enable_c))})",
                                 flush=True,
                             )
                         except Exception as e:
@@ -1884,12 +1886,13 @@ def main():
                     max_toks_a=int(args.extra_max_toks_a),
                     max_toks_b_each=int(args.extra_max_toks_b_each),
                     enable_b=bool(args.extra_enable_b),
+                    enable_c=bool(args.extra_enable_c),
                     max_workers=int(args.extra_workers),
                 )
                 print(
                     f"[extra] launched {len(extra_streamer.procs)} spawn workers at startup "
                     f"(excl_repos={len(holdout_repo_keys)} shard_toks={args.extra_shard_toks/1e6:.1f}M "
-                    f"enable_b={int(bool(args.extra_enable_b))})",
+                    f"enable_b={int(bool(args.extra_enable_b))} enable_c={int(bool(args.extra_enable_c))})",
                     flush=True,
                 )
             except Exception as e:
