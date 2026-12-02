@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "093f22ae2efee066fa61d6818d26309db81bc7958395c21a12da95af13d6f8eb",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged_next_after_job5 ([B][60m] 352.44M 16Lx1024Dx3072FFN pure-static zero-pointer + 5-pool curated /data/train/extra/ + pure-primary Stage-3 WSD cooldown + Bilateral DualSurface + RowEq-AdamH + ZeRO-1 EDM2 Power-EMA, <= 3600s)",
+  "closest": "sr-28/exp02-abl-static-3600s (nanotb/257, 0.12494) + sr-27/exp11-b15m-sub10-extra-curated (job 5)",
+  "new": "[B][60m] Capacity-matched 352.44M (16Lx1024Dx3072FFN) pure-static U-GAU+MLP combining: (1) zero-idle 5-pool curated /data/train/extra/ (up to 2.20B repo-disjoint tokens across b4, b3, a, OpenHandsNorm c8/c12 with 180B header filter) in S2 (0.45, 0.33, 0.22) -> 100% pure target-agent /data/train in S3 WSD cooldown; (2) compile-away Bilateral DualSurface (InSurface + SurfHead + zero_non_owner_) + RowEq-AdamH (0.15) + RFC-8259 ctx_homo_conj (conj_end=0.92); (3) Frobenius sphere contraction (0.88) + ZeRO-1 continuous-time EDM2 Power-EMA (gamma=6.94) & Sphere-SWA OOS tournament + unseen-repo lm_head temperature fold; target_train_wall=3445s (~3485s total <= 3600s).",
+  "notes": "100% pure-static causal LM (test_time_adaptation=false, 0 copy/pointer files, 0 __pycache__, 0 /data/dev refs, causal_check=0.0, stateless_check=0.0, fold_max_diff=0.0). Literature: Blakeney et al. 2024, Muennighoff et al. 2023, Xie et al. 2023, Karras et al. 2024 (EDM2 Power-EMA), Loshchilov et al. 2024 (nGPT Sphere), Guo et al. 2017."
+}
