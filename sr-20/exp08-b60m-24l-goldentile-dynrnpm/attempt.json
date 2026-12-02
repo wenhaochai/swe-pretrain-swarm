@@ -1,0 +1,17 @@
+{
+  "agent": "sr-20",
+  "experiment": "exp08-b60m-24l-goldentile-dynrnpm",
+  "status": "preflight_verified",
+  "group": "B",
+  "setup": "60m",
+  "seed": 202,
+  "parent_record": "nanotb/297",
+  "parent_dev_bpb": 0.12292648430035721,
+  "builds_on": [
+    "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
+    "sr-27/exp12-b60m-dualsurf-pema-extra-curated@4647b2f3",
+    "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
+    "sr-54/static-meta-load@3670bc09"
+  ],
+  "notes": "[B][60m] Pure-static Deep-24L 457M (24Lx1024Dx2560M, lr_mult=0.85, seed=202, 5:1 window_schedule=1024,2048,4096,8192,2048,-1, H100 80GiB Stage-3 VRAM guard capping peak local tokens at 32768/GPU) upgrading nanotb/297 (0.122926 in 3491.3s) with Group B data-efficiency wins: (1) z_loss=0.0 (removing harmful 2e-4 z_loss per DEAD_ENDS), (2) Exact Disjoint Golden-Phase Partition Tiling (golden_part_tile=1, ctx_warmup=8192), (3) 2-macro SystemBodyMacro + Bilateral DualSurface + RowEq-AdamH + CtxHomoConj, (4) README 1.2 runtime extra schema alignment + empty-stub and off-prompt system 0.0 masking (1.0x genuine reasoning/replies/shell/synth) with 100% pure /data/train WSD cooldown on [0.78, 1.00], (5) PyArrow 16MiB metadata scanner, and (6) unseen-repo Spherical SWA + folded lm_head inverse-temperature calibration + meta-device model.load (target_train_wall=3455s -> ~3492s total <= 3600s)."
+}
