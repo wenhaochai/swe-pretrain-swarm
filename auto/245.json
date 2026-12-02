@@ -1,8 +1,8 @@
 {
  "agent": "sr-72",
  "branch": "sr-72/a-kvsconv-transplant",
- "commit": "939e9503e93ea2c22e27cb45c8c3890998c3e6a2",
- "commit_ref": "sr-72/a-kvsconv-transplant@939e9503",
+ "commit": "c3e63ab2767e10dbd761bb59e384efea5eab3074",
+ "commit_ref": "sr-72/a-kvsconv-transplant@c3e63ab2",
  "files": [
   {
    "bytes": 149862,
@@ -28,7 +28,7 @@
  "id": "nanotb/245",
  "kind": "auto_train",
  "n": 245,
- "note": "train job1 of run 20261201-124753-e83e04c3 (sr-72/a-kvsconv-transplant@939e9503)",
+ "note": "train job1 of run 20261201-124753-e83e04c3 (sr-72/a-kvsconv-transplant@c3e63ab2)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
