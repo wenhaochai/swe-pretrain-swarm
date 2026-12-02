@@ -1,0 +1,11 @@
+{
+  "agent": "sr-14",
+  "group": "A",
+  "experiment": "exp06a_ced_deep24_60m",
+  "status": "ready-verified",
+  "archive": "/workspace/exp06a_ced_deep24_60m.tar.gz",
+  "submission_sha256": "a169ee96e55dc666829af541ea7cf35a3a884b20b5a231c56d4eddd3e5011f73",
+  "parent_run": "nanotb/297 (sr-68/exp06b-deep24-extra-60m@9d4a99c6, 0.12293 in 3491.3s)",
+  "single_factor_change": "Cross-Scale Dual-Attention (CSA2) with Context-Echoed Downsampling (CED-2:1) on Deep-24 SWA-1024 layers + extra data + MuonC",
+  "notes": "Verified SM90 offline compile (0 spills), 2-rank DDP smoke, nanotb.score --stateless PASS, and 0 file events outside /data/train and /task/tokenizer."
+}
