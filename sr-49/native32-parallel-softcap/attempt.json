@@ -1,0 +1,10 @@
+{
+  "status": "cpu-diagnostic",
+  "issue": "aad3d32",
+  "builds_on": "sr-49/native32-parallel@b726cbcb",
+  "cap_source": "sr-50/native32-softcap@b2d468ca",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "notes": "Two capped fits, identical native crops, optimizer and 24 held TRAIN repos; uncapped parallel scores reused. No GPU submission."
+}
