@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "13371b201557d78f665dcab9e99fa2a8c474c74b5470a66acecb28f98a7d8b0c",
+  "dev_bpb": null,
+  "status": "staged ([B][15m-sub10] <=900s ExtraStreamPool + ExtraRoleGate=0 exact 1-flag control; Forum #b7d098f)",
+  "target_bucket": "900s",
+  "builds_on": [
+    "sr-29/exp07b-b15m-sub10-extra-rolegate",
+    "sr-29/exp05-b15m-sub10-b29abc@322d88a4"
+  ],
+  "architecture": "Zero-Pad 16L-352M Hybrid Copy-GAU+SwiGLU (D=1024, mlp=3072, L=16, H=16, KV=16, hd=64, rope_dim=32, 4 global 32K copy layers) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (pure-static: use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0, test_time_adaptation=false)",
+  "new": "[B][15m-sub10] Exact 1-flag paired control (--extra_role_gate 0, uniform role weights w_lut[10:20]==w_lut[0:10]) at identical seed, identical streamed sessions, and identical <=900s wall to sr-29/exp07b-b15m-sub10-extra-rolegate.",
+  "notes": "Verified judge check_submission (None), 2-rank DDP smoke (with extra/ present and extra/-absent --mode final fallback), all Rank-0 blocks before collectives guarded with try/except + fallback broadcast, and official nanotb.score --stateless (offsets/roundtrip/causal/stateless=true, max_diff=0.0)."
+}

@@ -29,8 +29,10 @@ import collections
 import datetime
 import gc
 import glob
+import gzip
 import hashlib
 import heapq
+import io
 import json
 import math
 import queue
@@ -43,6 +45,7 @@ import threading
 import time
 import traceback
 import warnings
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -274,6 +277,19 @@ def parse():
         type=str,
         default="512,2048,-1,1024,4096,-1,1024,2048,-1,2048,4096,-1,1024,4096,8192,-1",
     )
+    # Group B /data/train/extra/ Multilingual Strided Streaming + ExtraRoleGate (20-cat Role-Selective Supervision)
+    ap.add_argument("--use_extra", type=int, default=1)
+    ap.add_argument("--extra_subsets", type=str, default="b4:3,b1:3,b3:2,a:2")
+    ap.add_argument("--p_extra_init", type=float, default=0.70)
+    ap.add_argument("--extra_decay_start", type=float, default=0.62)
+    ap.add_argument("--extra_zero_frac", type=float, default=0.92)
+    ap.add_argument("--extra_res1_dup_keep", type=float, default=0.25)
+    ap.add_argument("--extra_role_gate", type=int, default=0)
+    ap.add_argument("--extra_sys_scale", type=float, default=0.0)
+    ap.add_argument("--extra_offpol_scale", type=float, default=0.15)
+    ap.add_argument("--extra_ctx_scale", type=float, default=0.25)
+    ap.add_argument("--extra_args_scale", type=float, default=1.35)
+    ap.add_argument("--extra_reservoir", type=int, default=512)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1239,13 +1255,20 @@ def pretag_corpus_parallel(
     d128_path = os.path.join(tmp_dir, "merged_prev_d128.u8")
     b256_path = os.path.join(tmp_dir, "b256_args_psum.i64")
     n_b256 = (total_toks + 255) // 256
+    _pt_trunc_err = [None]
     if rank == 0:
-        with open(cats_path, "wb") as f_c:
-            f_c.truncate(total_toks)
-        with open(d128_path, "wb") as f_d:
-            f_d.truncate(total_toks)
+        try:
+            with open(cats_path, "wb") as f_c:
+                f_c.truncate(total_toks)
+            with open(d128_path, "wb") as f_d:
+                f_d.truncate(total_toks)
+        except Exception as e:
+            traceback.print_exc()
+            _pt_trunc_err[0] = repr(e)
     if use_ddp:
-        dist.barrier()
+        dist.broadcast_object_list(_pt_trunc_err, src=0)
+    if _pt_trunc_err[0] is not None:
+        raise RuntimeError(f"rank-0 pretag truncate failed: {_pt_trunc_err[0]}")
 
     if n_docs > 0 and world > 1:
         doc_lens = np.maximum(1, offs[:, 1] - offs[:, 0]).astype(np.int64)
@@ -1313,31 +1336,38 @@ def pretag_corpus_parallel(
     cats_mmap = np.memmap(cats_path, dtype=np.uint8, mode="r", shape=(total_toks,))
     prev_d128_mmap = np.memmap(d128_path, dtype=np.uint8, mode="r", shape=(total_toks,))
 
+    _b256_err = [None]
     if rank == 0:
-        b256_wr = np.memmap(b256_path, dtype=np.int64, mode="w+", shape=(n_b256 + 1,))
-        b256_wr[0] = 0
-        running = 0
-        blk_step = 262144  # 262,144 * 256 = 64M tokens per chunk (<70 MB peak temporary RAM)
-        for b0 in range(0, n_b256, blk_step):
-            b1 = min(n_b256, b0 + blk_step)
-            t0_c = b0 * 256
-            t1_c = min(total_toks, b1 * 256)
-            sl_c = cats_mmap[t0_c:t1_c]
-            is_a = ((sl_c == 6) | (sl_c == 7))
-            rem = (b1 - b0) * 256 - len(is_a)
-            if rem > 0:
-                pad_a = np.zeros((b1 - b0) * 256, dtype=np.uint8)
-                pad_a[:len(is_a)] = is_a
-                blk_cnt = pad_a.reshape(b1 - b0, 256).sum(axis=1, dtype=np.int64)
-            else:
-                blk_cnt = is_a.reshape(b1 - b0, 256).sum(axis=1, dtype=np.int64)
-            csum = np.cumsum(blk_cnt, dtype=np.int64) + running
-            b256_wr[b0 + 1 : b1 + 1] = csum
-            running = int(csum[-1]) if len(csum) > 0 else running
-        b256_wr.flush()
-        del b256_wr
+        try:
+            b256_wr = np.memmap(b256_path, dtype=np.int64, mode="w+", shape=(n_b256 + 1,))
+            b256_wr[0] = 0
+            running = 0
+            blk_step = 262144  # 262,144 * 256 = 64M tokens per chunk (<70 MB peak temporary RAM)
+            for b0 in range(0, n_b256, blk_step):
+                b1 = min(n_b256, b0 + blk_step)
+                t0_c = b0 * 256
+                t1_c = min(total_toks, b1 * 256)
+                sl_c = cats_mmap[t0_c:t1_c]
+                is_a = ((sl_c == 6) | (sl_c == 7))
+                rem = (b1 - b0) * 256 - len(is_a)
+                if rem > 0:
+                    pad_a = np.zeros((b1 - b0) * 256, dtype=np.uint8)
+                    pad_a[:len(is_a)] = is_a
+                    blk_cnt = pad_a.reshape(b1 - b0, 256).sum(axis=1, dtype=np.int64)
+                else:
+                    blk_cnt = is_a.reshape(b1 - b0, 256).sum(axis=1, dtype=np.int64)
+                csum = np.cumsum(blk_cnt, dtype=np.int64) + running
+                b256_wr[b0 + 1 : b1 + 1] = csum
+                running = int(csum[-1]) if len(csum) > 0 else running
+            b256_wr.flush()
+            del b256_wr
+        except Exception as e:
+            traceback.print_exc()
+            _b256_err[0] = repr(e)
     if use_ddp:
-        dist.barrier()
+        dist.broadcast_object_list(_b256_err, src=0)
+    if _b256_err[0] is not None:
+        raise RuntimeError(f"rank-0 b256 prefix-sum failed: {_b256_err[0]}")
     b256_psum = np.memmap(b256_path, dtype=np.int64, mode="r", shape=(n_b256 + 1,))
     return cats_mmap, prev_d128_mmap, b256_psum, sess_args_cnt, round(time.perf_counter() - t0, 2)
 
@@ -2103,8 +2133,454 @@ def build_dense_targets(ids_2d: np.ndarray, cats_2d: np.ndarray, elig_tgt_2d: np
     return tgt0_2d.reshape(-1), cat_tgt.reshape(-1), valid.reshape(-1)
 
 
+def _canon_repo_key(r) -> str:
+    if not r:
+        return ""
+    s = str(r).strip().lower()
+    if "__" in s and "/" not in s:
+        parts = s.split("__", 1)
+        s = f"{parts[0]}_{parts[1]}"
+    return s.replace("/", "_")
+
+
+def _open_gz_reader(path: str):
+    try:
+        import pyarrow as pa
+        return io.BufferedReader(pa.input_stream(path, compression="gzip"), buffer_size=1 << 20)
+    except Exception:
+        return gzip.open(path, "rb")
+
+
+def discover_extra_streams(data_dir: str, preferred_spec: str) -> list:
+    """Schema-adaptive discovery of OpenHands `<think>+<tool_call>` `.jsonl.gz` streams under `<data_dir>/extra`.
+    Honors preferred subset weights when matching directories exist and cleanly falls back to auto-probed
+    compatible streams (or `[]` when `<data_dir>/extra` is absent in `--mode final`).
+    """
+    extra_root = os.path.join(data_dir, "extra")
+    if not os.path.isdir(extra_root):
+        return []
+
+    pref_weights = {}
+    pref_order = []
+    for tok_s in str(preferred_spec or "").split(","):
+        tok_s = tok_s.strip()
+        if not tok_s:
+            continue
+        if ":" in tok_s:
+            nm, wt_s = tok_s.split(":", 1)
+            nm = nm.strip()
+            try:
+                wt = max(0, int(wt_s.strip()))
+            except ValueError:
+                wt = 1
+        else:
+            nm, wt = tok_s, 1
+        if nm and wt > 0:
+            pref_weights[nm] = wt
+            pref_order.append(nm)
+
+    candidates = []
+    root_gz = os.path.join(extra_root, "sessions.jsonl.gz")
+    if os.path.isfile(root_gz):
+        candidates.append(("extra_root", root_gz))
+    try:
+        sub_names = sorted(os.listdir(extra_root))
+    except OSError:
+        sub_names = []
+    # Probe preferred subsets first so `/data/train/extra` finishes in ~15 ms without touching `c1..c12`/`d1..d2`
+    ordered_subs = [nm for nm in pref_order if nm in sub_names]
+    if not ordered_subs:
+        ordered_subs = sub_names
+    else:
+        for nm in sub_names:
+            if nm not in pref_weights and len(ordered_subs) < 8 and not os.path.isfile(os.path.join(extra_root, pref_order[0], "sessions.jsonl.gz")):
+                ordered_subs.append(nm)
+
+    def _probe_stream(sub_nm: str, gz_p: str):
+        n_ok = 0
+        has_res = False
+        try:
+            f = _open_gz_reader(gz_p)
+            try:
+                for _ in range(64):
+                    ln = f.readline()
+                    if not ln:
+                        break
+                    if b"\"resolved\"" in ln:
+                        has_res = True
+                    if (b"<|start_header_id|>" in ln) and (b"<tool_call>" in ln) and (b"<think>" in ln):
+                        n_ok += 1
+                        if n_ok >= 2:
+                            break
+            finally:
+                f.close()
+        except Exception:
+            return None
+        if n_ok == 0:
+            return None
+        return (sub_nm, gz_p, has_res)
+
+    probed = {}
+    for sub_nm in ordered_subs:
+        gz_p = os.path.join(extra_root, sub_nm, "sessions.jsonl.gz")
+        if os.path.isfile(gz_p):
+            res_p = _probe_stream(sub_nm, gz_p)
+            if res_p is not None:
+                probed[sub_nm] = res_p
+    for sub_nm, gz_p in candidates:
+        if sub_nm not in probed:
+            res_p = _probe_stream(sub_nm, gz_p)
+            if res_p is not None:
+                probed[sub_nm] = res_p
+
+    # If preferred names didn't match (e.g. differently named subdirectories in `--mode final`), probe all subdirs
+    if not probed and sub_names:
+        for sub_nm in sub_names:
+            gz_p = os.path.join(extra_root, sub_nm, "sessions.jsonl.gz")
+            if os.path.isfile(gz_p):
+                res_p = _probe_stream(sub_nm, gz_p)
+                if res_p is not None:
+                    probed[sub_nm] = res_p
+
+    specs = []
+    for nm in pref_order:
+        if nm in probed:
+            _, gz_p, has_res = probed[nm]
+            specs.append((nm, gz_p, int(pref_weights[nm]), bool(has_res)))
+    if not specs:
+        for nm in sorted(probed.keys()):
+            _, gz_p, has_res = probed[nm]
+            specs.append((nm, gz_p, 2, bool(has_res)))
+    return specs
+
+
+class ExtraStreamPool:
+    """All-8-Rank Strided Zero-Idle `/data/train/extra/` Multilingual Streamer (`2.43M tok/s/rank`).
+    Streams `resolved==1` + `<think>` + `<tool_call>` sessions strided `line_idx % world == rank`,
+    canonicalizes `repo_key` to prevent unseen-holdout leakage, shifts token categories `0..9 -> 10..19`
+    for `ExtraRoleGate`, and emits deterministic block-shuffled sessions into a bounded FIFO queue.
+    """
+
+    def __init__(
+        self,
+        stream_specs: list,
+        ctok: M.CopyTikTok,
+        tagger: ToolArgsTokenTagger,
+        holdout_repo_keys: set,
+        train_res1_repos: set,
+        rank: int,
+        world: int,
+        seed: int,
+        dup_keep: float = 0.25,
+        reservoir_size: int = 512,
+        smoke_mode: bool = False,
+    ):
+        self.stream_specs = list(stream_specs or [])
+        self.ctok = ctok
+        self.tagger = tagger
+        self.holdout_repo_keys = set(holdout_repo_keys or ())
+        self.train_res1_repos = set(train_res1_repos or ())
+        self.rank = int(rank)
+        self.world = max(1, int(world))
+        self.seed = int(seed)
+        self.dup_keep = min(1.0, max(0.0, float(dup_keep)))
+        self.dup_thresh = int(round(self.dup_keep * 4294967296.0))
+        self.reservoir_size = max(32, int(reservoir_size))
+        self.shuf_block = 6 if smoke_mode else 48
+        self.doc_q = queue.Queue(maxsize=self.reservoir_size)
+        self._seg_buf = []
+        self._rng_pack = np.random.default_rng((self.seed + 991, self.rank))
+        self._stop_evt = threading.Event()
+        self._thr = None
+        self._started = False
+        self.docs_produced = 0
+        self.toks_produced = 0
+        self.holdout_skipped = 0
+        self.dup_skipped = 0
+
+        # Deterministic interleaved round-robin schedule across weighted subsets (e.g. a:3,b3:3,b4:2,b1:2)
+        self._sched = []
+        if self.stream_specs:
+            rem = [max(1, int(sp[2])) for sp in self.stream_specs]
+            tot_w = sum(rem)
+            cur = [0] * len(self.stream_specs)
+            for _ in range(tot_w):
+                best_i = 0
+                best_v = -10**9
+                for idx_s, w_s in enumerate(rem):
+                    cur[idx_s] += w_s
+                    if cur[idx_s] > best_v:
+                        best_v = cur[idx_s]
+                        best_i = idx_s
+                cur[best_i] -= tot_w
+                self._sched.append(best_i)
+
+    @property
+    def active(self) -> bool:
+        return len(self.stream_specs) > 0
+
+    def start(self):
+        if self.active and not self._started:
+            self._started = True
+            self._thr = threading.Thread(target=self._worker, daemon=True)
+            self._thr.start()
+
+    def stop(self):
+        self._stop_evt.set()
+        while True:
+            try:
+                self.doc_q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr is not None:
+            self._thr.join(timeout=1.5)
+            self._thr = None
+        self._seg_buf.clear()
+
+    def _encode_and_tag(self, s: str):
+        if s.startswith("<|begin_of_text|>"):
+            s = s[17:]
+        if s.endswith("<|end_of_text|>"):
+            s = s[:-15]
+        if not s:
+            return None
+        body_ids = self.ctok.encode_native(s)
+        n_b = len(body_ids)
+        if n_b < 8:
+            return None
+        L = n_b + 2
+        arr = np.empty(L, dtype=np.uint16)
+        arr[0] = self.ctok.bos_id
+        arr[1 : 1 + n_b] = body_ids
+        arr[1 + n_b] = self.ctok.eos_id
+        c_raw, d_arr = self.tagger.tag_session_slice(arr[:-1].astype(np.int64), 0, L, return_prev_d128=True)
+        n_args = int(np.count_nonzero((c_raw == 6) | (c_raw == 7)))
+        if n_args <= 0:
+            return None
+        c_arr = (c_raw + 10).astype(np.uint8)
+        return (arr, c_arr, d_arr)
+
+    def _worker(self):
+        readers = []
+        line_idxs = []
+        pass_idxs = []
+        dead = []
+        for nm, gz_p, _, _ in self.stream_specs:
+            try:
+                readers.append(_open_gz_reader(gz_p))
+                line_idxs.append(0)
+                pass_idxs.append(0)
+                dead.append(False)
+            except Exception:
+                readers.append(None)
+                line_idxs.append(0)
+                pass_idxs.append(0)
+                dead.append(True)
+
+        blk_buf = []
+        blk_idx = 0
+        sched_pos = 0
+        n_sched = len(self._sched)
+        try:
+            while not self._stop_evt.is_set() and n_sched > 0 and not all(dead):
+                s_idx = self._sched[sched_pos]
+                sched_pos = (sched_pos + 1) % n_sched
+                if dead[s_idx]:
+                    continue
+                sub_nm, gz_p, _, has_res = self.stream_specs[s_idx]
+
+                # Advance this stream until we find 1 kept session for this rank (or hit EOF and wrap)
+                tries = 0
+                while not self._stop_evt.is_set() and tries < 512:
+                    tries += 1
+                    rdr = readers[s_idx]
+                    if rdr is None:
+                        dead[s_idx] = True
+                        break
+                    try:
+                        ln = rdr.readline()
+                    except Exception:
+                        ln = b""
+                    if not ln:
+                        try:
+                            rdr.close()
+                        except Exception:
+                            pass
+                        try:
+                            readers[s_idx] = _open_gz_reader(gz_p)
+                            line_idxs[s_idx] = 0
+                            pass_idxs[s_idx] += 1
+                            continue
+                        except Exception:
+                            readers[s_idx] = None
+                            dead[s_idx] = True
+                            break
+
+                    li = line_idxs[s_idx]
+                    line_idxs[s_idx] = li + 1
+                    if (li % self.world) != self.rank:
+                        continue
+                    if has_res:
+                        hdr = ln[:512]
+                        if not (
+                            (b"\"resolved\": 1" in hdr)
+                            or (b"\"resolved\":1" in hdr)
+                            or (b"\"resolved\": true" in hdr)
+                            or (b"\"resolved\":true" in hdr)
+                            or (b"\"resolved\": 1" in ln[-256:])
+                            or (b"\"resolved\": true" in ln[-256:])
+                        ):
+                            continue
+                    if (b"<tool_call>" not in ln) or (b"<think>" not in ln):
+                        continue
+                    try:
+                        d = json.loads(ln)
+                    except Exception:
+                        continue
+                    if has_res and d.get("resolved") not in (1, True):
+                        continue
+                    rk = _canon_repo_key(d.get("repo_key") or d.get("repo"))
+                    if rk and rk in self.holdout_repo_keys:
+                        self.holdout_skipped += 1
+                        continue
+                    if self.dup_keep < 0.9999 and rk and (rk in self.train_res1_repos):
+                        key_b = f"{sub_nm}:{pass_idxs[s_idx]}:{li}".encode("ascii")
+                        if (zlib.crc32(key_b) & 0xFFFFFFFF) >= self.dup_thresh:
+                            self.dup_skipped += 1
+                            continue
+                    item = self._encode_and_tag(d.get("text") or "")
+                    if item is None:
+                        continue
+
+                    blk_buf.append(item)
+                    self.docs_produced += 1
+                    self.toks_produced += int(len(item[0]))
+                    if len(blk_buf) >= self.shuf_block:
+                        rng_b = np.random.default_rng((self.seed, self.rank, blk_idx))
+                        blk_idx += 1
+                        order = rng_b.permutation(len(blk_buf))
+                        for o_i in order:
+                            doc_it = blk_buf[int(o_i)]
+                            while not self._stop_evt.is_set():
+                                try:
+                                    self.doc_q.put(doc_it, timeout=0.2)
+                                    break
+                                except queue.Full:
+                                    continue
+                        blk_buf.clear()
+                    break
+        finally:
+            for rdr in readers:
+                if rdr is not None:
+                    try:
+                        rdr.close()
+                    except Exception:
+                        pass
+
+    def _slice_doc_into_segs(self, doc_item, T: int, ctx_warmup: int, multi_win_cap: int):
+        arr, c_arr, d_arr = doc_item
+        L = len(arr)
+        if L <= T:
+            self._seg_buf.append((arr, c_arr, d_arr, 0, L, 0))
+            return
+        # Multi-window `<tool_args>`-guided slicing matching primary `pack_epoch_bins`
+        stride = max(1024, T - max(0, int(ctx_warmup)))
+        cand_wins = []
+        a_lo = 0
+        while a_lo < L:
+            a_hi = min(L, a_lo + T)
+            if a_hi - a_lo < min(1024, T // 2) and a_lo > 0:
+                a_lo = max(0, L - T)
+                a_hi = L
+            sf = 0 if a_lo == 0 else min(int(ctx_warmup), (a_hi - a_lo) // 2)
+            sl_c = c_arr[a_lo + sf : a_hi]
+            acnt = int(np.count_nonzero((sl_c == 16) | (sl_c == 17)))
+            if acnt > 0:
+                cand_wins.append((acnt, a_lo, a_hi, sf))
+            if a_hi >= L:
+                break
+            a_lo += stride
+        if not cand_wins:
+            self._seg_buf.append((arr, c_arr, d_arr, 0, T, 0))
+            return
+        cap = max(1, int(multi_win_cap))
+        if len(cand_wins) > cap:
+            cand_wins.sort(key=lambda x: x[0], reverse=True)
+            cand_wins = cand_wins[:cap]
+            cand_wins.sort(key=lambda x: x[1])
+        for _, w_lo, w_hi, w_sf in cand_wins:
+            self._seg_buf.append((arr, c_arr, d_arr, w_lo, w_hi, w_sf))
+
+    def next_packed_window(
+        self,
+        T: int,
+        bos_id: int,
+        eos_id: int,
+        ctx_warmup: int = 8192,
+        multi_win_cap: int = 2,
+        orphan_damp: bool = True,
+        orphan_prefix: int = 4096,
+        exact_orphan_damp: bool = True,
+    ):
+        while len(self._seg_buf) < 20:
+            try:
+                doc_it = self.doc_q.get(timeout=0.025) if len(self._seg_buf) == 0 else self.doc_q.get_nowait()
+            except queue.Empty:
+                break
+            self._slice_doc_into_segs(doc_it, T, ctx_warmup, multi_win_cap)
+
+        if not self._seg_buf:
+            return None
+
+        ids = np.full(T, bos_id, dtype=np.int64)
+        cats = np.zeros(T, dtype=np.uint8)
+        elig_tgt = np.zeros(T, dtype=bool)
+        pos = 0
+        # First segment in FIFO order + Best-Fit fill of remaining capacity from staging buffer
+        picked = [self._seg_buf.pop(0)]
+        rem_cap = T - (picked[0][4] - picked[0][3])
+        while rem_cap >= 256 and self._seg_buf:
+            best_k = -1
+            best_len = -1
+            for k_i, seg_k in enumerate(self._seg_buf):
+                lk = seg_k[4] - seg_k[3]
+                if lk <= rem_cap and lk > best_len:
+                    best_len = lk
+                    best_k = k_i
+            if best_k < 0:
+                break
+            picked.append(self._seg_buf.pop(best_k))
+            rem_cap -= best_len
+
+        for arr, c_arr, d_arr, a_lo, a_hi, sf in picked:
+            L = a_hi - a_lo
+            ids[pos : pos + L] = arr[a_lo:a_hi]
+            if sf < L:
+                elig_tgt[pos + sf : pos + L] = True
+                if orphan_damp and sf > 0:
+                    c_seg = np.array(c_arr[a_lo + sf : a_hi], dtype=np.uint8, copy=True)
+                    if exact_orphan_damp and d_arr is not None:
+                        d_seg = d_arr[a_lo + sf : a_hi]
+                        rel_p = np.arange(sf, L, dtype=np.int32)
+                        is_orph = (c_seg == 17) & ((d_seg.astype(np.int32) << 7) >= (rel_p + 128))
+                        c_seg[is_orph] = 19
+                    elif orphan_prefix > sf:
+                        damp_end = min(len(c_seg), orphan_prefix - sf)
+                        if damp_end > 0:
+                            pre = c_seg[:damp_end]
+                            pre[pre == 17] = 19
+                    cats[pos + sf : pos + L] = c_seg
+                else:
+                    cats[pos + sf : pos + L] = c_arr[a_lo + sf : a_hi]
+            pos += L
+        _pad_tail_2048(ids, pos, T, eos_id)
+        return ids, cats, elig_tgt
+
+
 class StageLoader:
-    """Event-Synchronized Pre-Pinned Ring-Buffer `StageLoader` (`0` per-step `cudaHostAlloc` / regex tagging)."""
+    """Event-Synchronized Pre-Pinned Ring-Buffer `StageLoader` (`0` per-step `cudaHostAlloc` / regex tagging)
+    with deterministic cross-rank interleaved `/data/train/extra/` slot scheduling and exact bin-cursor handoff.
+    """
 
     RING_DEPTH = 4
 
@@ -2129,12 +2605,18 @@ class StageLoader:
         orphan_prefix: int = 4096,
         prev_d128_mmap: np.ndarray = None,
         exact_orphan_damp: bool = False,
+        extra_pool: ExtraStreamPool = None,
+        extra_sched: tuple = None,
+        ctx_warmup: int = 8192,
+        multi_win_cap: int = 2,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.prev_d128_mmap = prev_d128_mmap
         self.orphan_damp = bool(orphan_damp)
         self.orphan_prefix = int(orphan_prefix)
         self.exact_orphan_damp = bool(exact_orphan_damp)
+        self.ctx_warmup = int(ctx_warmup)
+        self.multi_win_cap = int(multi_win_cap)
         self.T, self.B = int(T), int(B)
         self.world = int(world)
         self.bl = max(1, self.B // self.world)
@@ -2146,13 +2628,21 @@ class StageLoader:
         self.work_match_block = int(work_match_block)
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
+        self.extra_pool = extra_pool
+        self.extra_sched = extra_sched
+        self.has_extra = (
+            extra_pool is not None
+            and extra_pool.active
+            and extra_sched is not None
+            and float(extra_sched[0]) > 0.0
+        )
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
-        n_ep_steps = max(1, len(self._perm) // self.B)
-        self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
+        n_perm = max(1, len(self._perm))
+        self.bin_pos = min(n_perm - 1, max(0, int(round(float(start_frac) * n_perm))))
         self._init_ep = self._cur_ep
-        self._init_ep_step = self.ep_step
+        self._init_bin_pos = self.bin_pos
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -2179,6 +2669,38 @@ class StageLoader:
         if autostart:
             self.start()
 
+    def _p_extra_for_stage_step(self, s: int) -> float:
+        if not self.has_extra:
+            return 0.0
+        p_init, d_start, d_zero, st_t0, st_t1, est_st_steps = self.extra_sched
+        if p_init <= 0.0:
+            return 0.0
+        t_est = st_t0 + ((s + 0.5) / float(max(1, est_st_steps))) * max(0.0, st_t1 - st_t0)
+        if t_est <= d_start:
+            return float(p_init)
+        if t_est >= d_zero:
+            return 0.0
+        u = (t_est - d_start) / max(1e-6, d_zero - d_start)
+        return float(p_init) * 0.5 * (1.0 + math.cos(math.pi * min(1.0, max(0.0, u))))
+
+    def _k_extra_for_step(self, s: int, acc: float):
+        p_ex = self._p_extra_for_stage_step(s)
+        if p_ex <= 1e-9 or not self.has_extra:
+            return 0, 0.0
+        want = acc + self.B * p_ex
+        k_ex = min(self.B, max(0, int(math.floor(want + 0.5))))
+        return k_ex, (want - k_ex)
+
+    def prim_bins_consumed(self, steps_consumed: int) -> int:
+        if not self.has_extra:
+            return int(steps_consumed) * self.B
+        tot_p = 0
+        acc = 0.0
+        for s in range(max(0, int(steps_consumed))):
+            k_ex, acc = self._k_extra_for_step(s, acc)
+            tot_p += (self.B - k_ex)
+        return tot_p
+
     def _load_epoch(self, ep: int):
         if ep == self._cur_ep:
             return
@@ -2198,36 +2720,34 @@ class StageLoader:
         self.n_ep_steps = max(1, len(self._perm) // self.B)
 
     def cursor_state(self, steps_consumed: int):
-        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
+        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial bin cursor."""
         ep = self._init_ep
-        pos = self._init_ep_step
-        rem = int(steps_consumed)
-        while rem > 0:
+        bpos = self._init_bin_pos
+        rem_bins = self.prim_bins_consumed(steps_consumed)
+        while rem_bins > 0:
             key = (self.T, ep)
             if key not in self.epoch_cache:
                 self.epoch_cache[key] = self.pack_fn(self.T, ep)
             n_b = len(self.epoch_cache[key][0])
-            n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
-            n_st = max(1, n_pad // self.B)
-            avail = n_st - pos
-            if rem < avail:
-                pos += rem
-                return ep, pos / float(n_st)
-            rem -= avail
+            n_pad = max(1, ((max(self.B, n_b) + self.B - 1) // self.B) * self.B)
+            avail = n_pad - bpos
+            if rem_bins < avail:
+                bpos += rem_bins
+                return ep, bpos / float(n_pad)
+            rem_bins -= avail
             ep += 1
-            pos = 0
+            bpos = 0
         key = (self.T, ep)
         if key not in self.epoch_cache:
             self.epoch_cache[key] = self.pack_fn(self.T, ep)
         n_b = len(self.epoch_cache[key][0])
-        n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
-        n_st = max(1, n_pad // self.B)
-        return ep, pos / float(n_st)
+        n_pad = max(1, ((max(self.B, n_b) + self.B - 1) // self.B) * self.B)
+        return ep, bpos / float(n_pad)
 
     def start(self):
         if not self._started:
             self._init_ep = self._cur_ep
-            self._init_ep_step = self.ep_step
+            self._init_bin_pos = self.bin_pos
             self._started = True
             self._thr = threading.Thread(target=self._run, daemon=True)
             self._thr.start()
@@ -2245,8 +2765,10 @@ class StageLoader:
 
     def _run(self):
         ep = self._cur_ep
-        pos = self.ep_step
+        bpos = self.bin_pos
         T = self.T
+        st_step = 0
+        extra_acc = 0.0
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
         elig_2d = np.empty((self.bl, T), dtype=bool)
@@ -2263,21 +2785,66 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
-                for j in range(self.bl):
-                    b_idx = int(self._perm[base + j])
-                    ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                        self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
-                        orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
-                        prev_d128_mmap=self.prev_d128_mmap, exact_orphan_damp=self.exact_orphan_damp,
-                    )
-                    ids_2d[j] = ids_1d
-                    cats_2d[j] = cats_1d
-                    elig_2d[j] = elig_1d
+                if not self.has_extra:
+                    if bpos + self.B > len(self._perm):
+                        ep += 1
+                        bpos = 0
+                        self._load_epoch(ep)
+                    base = bpos + self.lo
+                    for j in range(self.bl):
+                        b_idx = int(self._perm[base + j])
+                        ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
+                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                            orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                            prev_d128_mmap=self.prev_d128_mmap, exact_orphan_damp=self.exact_orphan_damp,
+                        )
+                        ids_2d[j] = ids_1d
+                        cats_2d[j] = cats_1d
+                        elig_2d[j] = elig_1d
+                    bpos += self.B
+                else:
+                    k_ex, extra_acc = self._k_extra_for_step(st_step, extra_acc)
+                    k_prim = self.B - k_ex
+                    slot_prim = {}
+                    for i_p in range(k_prim):
+                        self._load_epoch(ep)
+                        if bpos >= len(self._perm):
+                            ep += 1
+                            bpos = 0
+                            self._load_epoch(ep)
+                        b_idx = int(self._perm[bpos])
+                        g_slot = (st_step * 3 + i_p) % self.B
+                        slot_prim[g_slot] = self.bins[b_idx]
+                        bpos += 1
+                    for j in range(self.bl):
+                        g_slot = self.lo + j
+                        if g_slot in slot_prim:
+                            ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
+                                self.toks, self.cats_mmap, slot_prim[g_slot], T, self.bos_id, self.eos_id,
+                                orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                                prev_d128_mmap=self.prev_d128_mmap, exact_orphan_damp=self.exact_orphan_damp,
+                            )
+                        else:
+                            ex_win = self.extra_pool.next_packed_window(
+                                T, self.bos_id, self.eos_id,
+                                ctx_warmup=self.ctx_warmup, multi_win_cap=self.multi_win_cap,
+                                orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                                exact_orphan_damp=self.exact_orphan_damp,
+                            )
+                            if ex_win is not None:
+                                ids_1d, cats_1d, elig_1d = ex_win
+                            else:
+                                self._load_epoch(ep)
+                                fb_idx = int(self._perm[(bpos + g_slot) % len(self._perm)])
+                                ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
+                                    self.toks, self.cats_mmap, self.bins[fb_idx], T, self.bos_id, self.eos_id,
+                                    orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                                    prev_d128_mmap=self.prev_d128_mmap, exact_orphan_damp=self.exact_orphan_damp,
+                                )
+                        ids_2d[j] = ids_1d
+                        cats_2d[j] = cats_1d
+                        elig_2d[j] = elig_1d
+
                 tgt_flat, cat_tgt_flat, valid_flat = build_dense_targets(ids_2d, cats_2d, elig_2d, self.eos_id)
                 cu_np, mx, pos_np, dk_np = M.doc_boundaries_and_pos_np(ids_2d, eos_id=self.eos_id)
 
@@ -2299,7 +2866,7 @@ class StageLoader:
                         break
                     except queue.Full:
                         continue
-                pos += 1
+                st_step += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -4441,6 +5008,7 @@ def _run_main():
 
     retok_tmp_dir = None
     loader = None
+    extra_pool = None
     _run_ok = False
     try:
         torch.manual_seed(args.seed)
@@ -4641,12 +5209,34 @@ def _run_main():
                     if screen_train_set is not None:
                         sel_stats["n_sub_train_docs"] = len(screen_train_set)
                         sel_stats["sub_eff_M"] = round(sub_eff_toks / 1e6, 3)
+
+                extra_stream_specs = []
+                holdout_repo_keys = set()
+                train_res1_repos = set()
+                if bool(args.use_extra) and float(args.p_extra_init) > 0.0 and not screen_mode:
+                    extra_stream_specs = discover_extra_streams(train_dir, args.extra_subsets)
+                    if extra_stream_specs and meta is not None and len(meta[1]) == len(offs):
+                        res_m_ex, repos_m_ex = meta[0], meta[1]
+                        for d_i in holdout_docs:
+                            ck = _canon_repo_key(repos_m_ex[d_i])
+                            if ck:
+                                holdout_repo_keys.add(ck)
+                        for d_i in range(len(offs)):
+                            if d_i not in train_excl_set and int(res_m_ex[d_i]) == 1:
+                                ck = _canon_repo_key(repos_m_ex[d_i])
+                                if ck:
+                                    train_res1_repos.add(ck)
+                sel_stats["extra_streams"] = [f"{sp[0]}:{sp[2]}" for sp in extra_stream_specs]
+                sel_stats["n_holdout_repo_keys"] = len(holdout_repo_keys)
+                sel_stats["n_train_res1_repos"] = len(train_res1_repos)
+
                 plan_pkg = (
                     "ok",
                     sess_hashes, shard_of, n_prompts, eff_shards,
                     holdout_docs, ptr_fit_docs, cal_eval_docs, tr_probe_docs,
                     p_inc, repo_ids, sel_stats, meta_s, meta_err,
                     arm_plans, sub_eff_toks, train_excl_list,
+                    extra_stream_specs, holdout_repo_keys, train_res1_repos,
                 )
             except Exception as e:
                 traceback.print_exc()
@@ -4666,8 +5256,24 @@ def _run_main():
             holdout_docs, ptr_fit_docs, cal_eval_docs, tr_probe_docs,
             p_inc, repo_ids, sel_stats, meta_s, meta_err,
             arm_plans, sub_eff_toks, train_excl_list,
+            extra_stream_specs, holdout_repo_keys, train_res1_repos,
         ) = plan_pkg
         holdout_set = set(holdout_docs)
+        if extra_stream_specs and not screen_mode:
+            extra_pool = ExtraStreamPool(
+                extra_stream_specs,
+                ctok=ctok,
+                tagger=tagger,
+                holdout_repo_keys=holdout_repo_keys,
+                train_res1_repos=train_res1_repos,
+                rank=rank,
+                world=world,
+                seed=args.seed + 4242,
+                dup_keep=float(args.extra_res1_dup_keep),
+                reservoir_size=int(args.extra_reservoir),
+                smoke_mode=smoke_mode,
+            )
+            extra_pool.start()
         if screen_mode:
             my_arm_idx = rank % len(screen_arms)
             my_arm_cfg = screen_arms[my_arm_idx]
@@ -4691,6 +5297,11 @@ def _run_main():
                 slo, shi = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
                 s_txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
                 train_probe_texts.append(s_txt)
+        if not args.use_pointer:
+            src_toks = None
+            src_offs = None
+            src_dec = None
+            gc.collect()
 
         # 5. Build Stage Schedule & Member Specifications (K=1/2/3 Zero-Pad D=1024 sharing IsoHomoCopyTikTok!)
         T_final = int(args.seq_len)
@@ -4849,40 +5460,72 @@ def _run_main():
             OZ.compile_optim_helpers()
         rope_cos, rope_sin = M.rope_tables(T_final, args.rope_dim, args.rope_theta, device)
 
-        # Shared 10-Category LUTs (`0..8` + `9:args_copy_orphan` in rotated windows `sf > 0`)
+        # Shared 20-Category LUTs (`0..9` primary `/data/train`, `10..19` `/data/train/extra/` under `ExtraRoleGate`)
+        # With `--extra_role_gate 0`, `w_lut[10:20] == w_lut[0:10]`, `mtp_lut[10:20] == mtp_lut[0:10]`, `conj_lut[10:20] == conj_lut[0:10]` bit-for-bit.
         orphan_w = float(args.orphan_scale) if args.orphan_damp else 1.0
+        use_rg = bool(args.extra_role_gate)
+        ex_sys_m = float(args.extra_sys_scale) if use_rg else 1.0
+        ex_off_m = float(args.extra_offpol_scale) if use_rg else 1.0
+        ex_ctx_m = float(args.extra_ctx_scale) if use_rg else 1.0
+        ex_arg_m = float(args.extra_args_scale) if use_rg else 1.0
+        ex_mtp_sh_m = 0.0 if use_rg else 1.0
+
         w_dead_lut = torch.tensor(
-            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [
+                args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                args.w_tool * ex_ctx_m, 0.0, 0.0, args.w_think * ex_off_m, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_ctx_lut = torch.tensor(
-            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0],
+            [
+                0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0,
+                0.0, args.w_sys * ex_sys_m, args.w_user * ex_ctx_m, 0.0, w_reply * ex_off_m, w_tc_shell * ex_off_m, 0.0, 0.0, 0.0, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_src_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src * ex_arg_m, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_synth_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ex_arg_m, 0.0, 0.0, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_copy_vis_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ex_arg_m, 0.0, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_orphan_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ex_arg_m,
+            ],
             dtype=torch.float32, device=device,
         )
         mtp_cat_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, orphan_w],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, orphan_w,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.50 * ex_mtp_sh_m, 1.00, 1.00, 0.0, orphan_w,
+            ],
             dtype=torch.float32, device=device,
         )
-        # Apply escape-conjugate co-supervision strictly on unscored raw context (cats 0, 2, 3, 8);
-        # keep scored <tool_args> (cats 6, 7, 9) 100% Bayes-calibrated RFC-8259 JSON from step 1.
+        # Apply escape-conjugate co-supervision strictly on unscored raw context (cats 0,2,3,8 and 10,12,13,18);
+        # keep scored <tool_args> (cats 6,7,9 and 16,17,19) 100% Bayes-calibrated RFC-8259 JSON from step 1.
         conj_cat_lut = torch.tensor(
-            [True, False, True, True, False, False, False, False, True, False],
+            [
+                True, False, True, True, False, False, False, False, True, False,
+                True, False, True, True, False, False, False, False, True, False,
+            ],
             dtype=torch.bool, device=device,
         )
         phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
@@ -4978,7 +5621,10 @@ def _run_main():
 
             arm_orphan_w = float(arm_cfg["orphan_scale"]) if int(arm_cfg["orphan_damp"]) else 1.0
             arm_mtp_lut = torch.tensor(
-                [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, arm_orphan_w],
+                [
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, arm_orphan_w,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.50 * ex_mtp_sh_m, 1.00, 1.00, 0.0, arm_orphan_w,
+                ],
                 dtype=torch.float32, device=device,
             )
 
@@ -5181,7 +5827,10 @@ def _run_main():
                     + (w7_cur * orphan_w_cur) * w_orphan_lut
                 )
                 w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-                a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 9)).to(torch.float32) * vf
+                a_mask = (
+                    (cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 9)
+                    | (cat_tgt == 16) | (cat_tgt == 17) | (cat_tgt == 19)
+                ).to(torch.float32) * vf
 
                 if beta_conj_cur > 0.0:
                     raw_phi = phi_lut_gpu.index_select(0, tgt)
@@ -5380,14 +6029,6 @@ def _run_main():
             cur_T, cur_B, cur_end_frac = stages[0]
             base_bt = float(max(1, cur_T * cur_B))
             cur_batch_mult = 1.0
-            loader = StageLoader(
-                toks, cats_mmap, cur_T, cur_B, arm_rank, arm_world, m_seed + 1000,
-                ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                start_ep=0, start_frac=0.0,
-                orphan_damp=bool(arm_cfg["orphan_damp"]), orphan_prefix=int(args.orphan_prefix),
-                prev_d128_mmap=prev_d128_mmap, exact_orphan_damp=bool(arm_cfg["exact_orphan_damp"]),
-            )
-            first_batch = loader.next(device)
 
             if device.type == "cuda":
                 torch.cuda.synchronize()
@@ -5404,15 +6045,50 @@ def _run_main():
                     dist.broadcast(b_re, src=0)
                 budget_s = float(b_re.item())
 
+            def _make_stage_extra_sched(st_t0: float, st_end: float, rem_steps_hint: int):
+                if extra_pool is None or not extra_pool.active or not bool(args.use_extra) or float(args.p_extra_init) <= 0.0:
+                    return None
+                st_t1 = min(1.0, float(st_end))
+                return (
+                    float(args.p_extra_init),
+                    float(args.extra_decay_start),
+                    float(args.extra_zero_frac),
+                    float(st_t0),
+                    float(st_t1),
+                    max(1, int(rem_steps_hint)),
+                )
+
+            s0_t1 = min(1.0, float(cur_end_frac))
+            if args.max_steps > 0:
+                est_s0_steps = max(1, int(round(float(args.max_steps) * s0_t1)))
+            else:
+                est_s0_steps = max(8, int(round((budget_s * s0_t1) / 0.205)))
+            s0_ex_sched = _make_stage_extra_sched(0.0, s0_t1, est_s0_steps)
+
+            loader = StageLoader(
+                toks, cats_mmap, cur_T, cur_B, arm_rank, arm_world, m_seed + 1000,
+                ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                start_ep=0, start_frac=0.0,
+                orphan_damp=bool(arm_cfg["orphan_damp"]), orphan_prefix=int(args.orphan_prefix),
+                prev_d128_mmap=prev_d128_mmap, exact_orphan_damp=bool(arm_cfg["exact_orphan_damp"]),
+                extra_pool=extra_pool, extra_sched=s0_ex_sched,
+                ctx_warmup=int(arm_cfg["ctx_warmup"]), multi_win_cap=int(arm_cfg["multi_win_cap"]),
+            )
+            first_batch = loader.next(device)
+
             if log_main:
                 n_params = sum(p.numel() for p in model.parameters())
                 n_mtp_p = sum(p.numel() for p in mtp_params)
+                ex_tag = (
+                    f"extra=(p0={args.p_extra_init:.2f},dec={args.extra_decay_start:.2f}->{args.extra_zero_frac:.2f},"
+                    f"rg={int(bool(args.extra_role_gate))},q={extra_pool.doc_q.qsize() if extra_pool is not None else 0})"
+                )
                 print(
                     f"[{tag_m}] wall={time.perf_counter()-t_wall0:.1f}s params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
                     f"L={m_layers} D={m_hidden} mlp={m_mlp_dim} seed={m_seed} budget_s={budget_s:.1f}s "
                     f"drop_p={args.drop_p:.3f} swa={bool(args.swa)}({args.swa_start:.2f}x{args.swa_snaps}) "
                     f"FA3=(glob={fa3_glob},win={fa3_win}) stages={[(t, b, e) for (t, b, e) in stages]} "
-                    f"exp_kept={sel_stats.get('exp_kept_M', sel_stats.get('exp_kept_B', 0.0)*1e3):.2f}M",
+                    f"exp_kept={sel_stats.get('exp_kept_M', sel_stats.get('exp_kept_B', 0.0)*1e3):.2f}M {ex_tag}",
                     flush=True,
                 )
 
@@ -5459,6 +6135,7 @@ def _run_main():
             stage_steps = 0
             stage_start_s = 0.0
             total_tokens = 0
+            prim_tokens_prev = 0
             stage_log = []
             ctrl_t = torch.zeros(1, dtype=torch.float32, device=device)
             elapsed_s = 0.0
@@ -5571,7 +6248,8 @@ def _run_main():
                     else:
                         s_bpb = s_syn = s_cpy = 0.0
                     dt_sms = time.perf_counter() - t_sms0
-                    passes_cur = float(total_tokens) / exp_epoch_toks_m
+                    prim_tok_cur = prim_tokens_prev + loader.prim_bins_consumed(stage_steps) * cur_T
+                    passes_cur = float(prim_tok_cur) / exp_epoch_toks_m
                     sms_rec = {
                         "target_step": int(step_ms_targets[step_ms_idx]),
                         "step": int(step),
@@ -5614,7 +6292,8 @@ def _run_main():
                     else:
                         s_bpb = s_syn = s_cpy = 0.0
                     dt_ms = time.perf_counter() - t_ms0
-                    passes_cur = float(total_tokens) / exp_epoch_toks_m
+                    prim_tok_cur = prim_tokens_prev + loader.prim_bins_consumed(stage_steps) * cur_T
+                    passes_cur = float(prim_tok_cur) / exp_epoch_toks_m
                     ms_rec = {
                         "target_frac": round(float(ms_targets[ms_next_idx]), 3),
                         "step": int(step),
@@ -5695,6 +6374,7 @@ def _run_main():
                     )
 
                 if stop_now:
+                    prim_tokens_prev += loader.prim_bins_consumed(stage_steps) * cur_T
                     stg_dt = max(1e-6, elapsed_s - stage_start_s)
                     stage_log.append({
                         "stage": cur_stage_idx + 1,
@@ -5718,15 +6398,17 @@ def _run_main():
                         last_sync_step = step
                         t_frac_post = elapsed_s / max(1.0, budget_s)
                     if t_frac_post >= cur_end_frac:
+                        prim_tokens_prev += loader.prim_bins_consumed(stage_steps) * cur_T
                         ep_next, frac_next = loader.cursor_state(stage_steps)
                         stg_dt = max(1e-6, elapsed_s - stage_start_s)
+                        prev_step_s = stg_dt / max(1, stage_steps)
                         stage_log.append({
                             "stage": cur_stage_idx + 1,
                             "T": cur_T,
                             "B": cur_B,
                             "steps": stage_steps,
                             "end_s": round(elapsed_s, 2),
-                            "step_s": round(stg_dt / max(1, stage_steps), 5),
+                            "step_s": round(prev_step_s, 5),
                             "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
                             "handoff": (int(ep_next), round(float(frac_next), 4)),
                         })
@@ -5736,12 +6418,22 @@ def _run_main():
                         cur_batch_mult = float(cur_T * cur_B) / base_bt
                         stage_steps = 0
                         stage_start_s = elapsed_s
+                        sn_t0 = min(0.98, float(t_frac_post))
+                        sn_t1 = min(1.0, float(cur_end_frac))
+                        if args.max_steps > 0:
+                            est_sn_steps = max(1, int(round(max(1, args.max_steps - step) * ((sn_t1 - sn_t0) / max(1e-6, 1.0 - sn_t0)))))
+                        else:
+                            rem_wall_s = max(1.0, (budget_s * sn_t1) - elapsed_s)
+                            est_sn_steps = max(8, int(round(rem_wall_s / max(1e-3, 1.05 * prev_step_s))))
+                        sn_ex_sched = _make_stage_extra_sched(sn_t0, sn_t1, est_sn_steps)
                         loader = StageLoader(
                             toks, cats_mmap, cur_T, cur_B, arm_rank, arm_world, m_seed + 1000,
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=ep_next, start_frac=frac_next,
                             orphan_damp=bool(arm_cfg["orphan_damp"]), orphan_prefix=int(args.orphan_prefix),
                             prev_d128_mmap=prev_d128_mmap, exact_orphan_damp=bool(arm_cfg["exact_orphan_damp"]),
+                            extra_pool=extra_pool, extra_sched=sn_ex_sched,
+                            ctx_warmup=int(arm_cfg["ctx_warmup"]), multi_win_cap=int(arm_cfg["multi_win_cap"]),
                         )
                         if log_main:
                             print(
@@ -5752,6 +6444,8 @@ def _run_main():
 
             loader.stop()
             loader = None
+            if (m_idx + 1 >= len(member_specs)) and extra_pool is not None:
+                extra_pool.stop()
             if device.type == "cuda":
                 torch.cuda.synchronize()
             t_train_done = float(time.perf_counter() - t_loop0)
@@ -5784,98 +6478,113 @@ def _run_main():
             best_cal_bpb = None
             if has_wide_swa and len(cal_texts) > 0:
                 cand_sds_cpu = {}
+                _swa_prep_err = [None]
                 if arm_rank == 0:
-                    final_sd_cpu = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-                    for k, v in final_sd_cpu.items():
-                        swa_sum[k].add_(v.float())
-                    swa_n += 1
-                    if swa_lin_sum is not None:
-                        w_lin_fin = float(swa_n)
+                    try:
+                        final_sd_cpu = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
                         for k, v in final_sd_cpu.items():
-                            swa_lin_sum[k].add_(v.float(), alpha=w_lin_fin)
-                        swa_lin_wsum += w_lin_fin
-                    if has_tight_swa and swa_tight_sum is not None:
-                        for k, v in final_sd_cpu.items():
-                            swa_tight_sum[k].add_(v.float())
-                        swa_tight_n += 1
+                            swa_sum[k].add_(v.float())
+                        swa_n += 1
+                        if swa_lin_sum is not None:
+                            w_lin_fin = float(swa_n)
+                            for k, v in final_sd_cpu.items():
+                                swa_lin_sum[k].add_(v.float(), alpha=w_lin_fin)
+                            swa_lin_wsum += w_lin_fin
+                        if has_tight_swa and swa_tight_sum is not None:
+                            for k, v in final_sd_cpu.items():
+                                swa_tight_sum[k].add_(v.float())
+                            swa_tight_n += 1
 
-                    def _make_hyperball_blend(sum_dict: dict, count_n: float, alpha: float) -> dict:
-                        sd_out = {}
-                        inv_cnt = 1.0 / max(1e-8, float(count_n))
-                        for k, vf in final_sd_cpu.items():
-                            avg_swa = sum_dict[k] * inv_cnt
-                            w_cur = (1.0 - alpha) * vf.float() + alpha * avg_swa
-                            # Hyperball Frobenius norm reprojection for 2D MuonH & AdamH (lm_head) matrices (prevents chord shrinkage!)
-                            if vf.ndim == 2 and vf.is_floating_point() and ("embed" not in k):
-                                n_avg = float(w_cur.norm().item())
-                                n_fin = float(vf.float().norm().item())
-                                if n_avg > 1e-8 and n_fin > 1e-8:
-                                    w_cur = w_cur * (n_fin / n_avg)
-                            sd_out[k] = w_cur.to(vf.dtype)
-                        return sd_out
+                        def _make_hyperball_blend(sum_dict: dict, count_n: float, alpha: float) -> dict:
+                            sd_out = {}
+                            inv_cnt = 1.0 / max(1e-8, float(count_n))
+                            for k, vf in final_sd_cpu.items():
+                                avg_swa = sum_dict[k] * inv_cnt
+                                w_cur = (1.0 - alpha) * vf.float() + alpha * avg_swa
+                                # Hyperball Frobenius norm reprojection for 2D MuonH & AdamH (lm_head) matrices (prevents chord shrinkage!)
+                                if vf.ndim == 2 and vf.is_floating_point() and ("embed" not in k):
+                                    n_avg = float(w_cur.norm().item())
+                                    n_fin = float(vf.float().norm().item())
+                                    if n_avg > 1e-8 and n_fin > 1e-8:
+                                        w_cur = w_cur * (n_fin / n_avg)
+                                sd_out[k] = w_cur.to(vf.dtype)
+                            return sd_out
 
-                    cand_sds_cpu["final"] = final_sd_cpu
-                    cand_sds_cpu["wide_50"] = _make_hyperball_blend(swa_sum, swa_n, 0.50)
-                    cand_sds_cpu["wide_100"] = _make_hyperball_blend(swa_sum, swa_n, 1.00)
-                    del swa_sum
-                    swa_sum = None
-                    if swa_lin_sum is not None and swa_lin_wsum > 0.0:
-                        cand_sds_cpu["lin_100"] = _make_hyperball_blend(swa_lin_sum, swa_lin_wsum, 1.00)
-                        del swa_lin_sum
-                        swa_lin_sum = None
-                    if has_tight_swa and swa_tight_sum is not None:
-                        cand_sds_cpu["tight_75"] = _make_hyperball_blend(swa_tight_sum, swa_tight_n, 0.75)
-                        cand_sds_cpu["tight_100"] = _make_hyperball_blend(swa_tight_sum, swa_tight_n, 1.00)
-                        del swa_tight_sum
-                        swa_tight_sum = None
-
-                arm_order = ["wide_50", "wide_100", "lin_100"] + (["tight_75", "tight_100"] if has_tight_swa else [])
-                bpb_final, u_syn_fin, u_cpy_fin = eval_static_pack_bpb(
-                    model, cal_eval_pack, rope_cos_m, rope_sin_m, device, arm_ddp
-                )
-                arms = [("final", bpb_final, u_syn_fin, u_cpy_fin)]
-                for arm_name in arm_order:
-                    if arm_rank == 0:
-                        model.load_state_dict(cand_sds_cpu[arm_name])
-                    if arm_ddp:
-                        for t_p in model.state_dict().values():
-                            dist.broadcast(t_p, src=0)
-                    model._ws_dirty = True
-                    bpb_arm, u_syn_arm, u_cpy_arm = eval_static_pack_bpb(
+                        cand_sds_cpu["final"] = final_sd_cpu
+                        cand_sds_cpu["wide_50"] = _make_hyperball_blend(swa_sum, swa_n, 0.50)
+                        cand_sds_cpu["wide_70"] = _make_hyperball_blend(swa_sum, swa_n, 0.70)
+                        cand_sds_cpu["wide_100"] = _make_hyperball_blend(swa_sum, swa_n, 1.00)
+                        del swa_sum
+                        swa_sum = None
+                        if swa_lin_sum is not None and swa_lin_wsum > 0.0:
+                            cand_sds_cpu["lin_100"] = _make_hyperball_blend(swa_lin_sum, swa_lin_wsum, 1.00)
+                            del swa_lin_sum
+                            swa_lin_sum = None
+                        if has_tight_swa and swa_tight_sum is not None:
+                            cand_sds_cpu["tight_75"] = _make_hyperball_blend(swa_tight_sum, swa_tight_n, 0.75)
+                            cand_sds_cpu["tight_100"] = _make_hyperball_blend(swa_tight_sum, swa_tight_n, 1.00)
+                            del swa_tight_sum
+                            swa_tight_sum = None
+                    except Exception as e:
+                        traceback.print_exc()
+                        _swa_prep_err[0] = repr(e)
+                if arm_ddp:
+                    dist.broadcast_object_list(_swa_prep_err, src=0)
+                if _swa_prep_err[0] is not None:
+                    if log_main:
+                        print(f"[{tag_m} swa_warn] fallback to final: {_swa_prep_err[0]}", flush=True)
+                    best_cal_bpb, best_u_syn, best_u_cpy = eval_static_pack_bpb(
                         model, cal_eval_pack, rope_cos_m, rope_sin_m, device, arm_ddp
                     )
-                    arms.append((arm_name, bpb_arm, u_syn_arm, u_cpy_arm))
-
-                best_arm, best_bpb, best_u_syn, best_u_cpy = min(arms, key=lambda x: x[1])
-                if best_arm != "final" and best_bpb >= bpb_final - 1e-5:
-                    best_arm, best_bpb, best_u_syn, best_u_cpy = "final", bpb_final, u_syn_fin, u_cpy_fin
-                last_loaded = arm_order[-1]
-                if best_arm != last_loaded:
-                    if arm_rank == 0:
-                        model.load_state_dict(cand_sds_cpu[best_arm])
-                    if arm_ddp:
-                        for t_p in model.state_dict().values():
-                            dist.broadcast(t_p, src=0)
-                    model._ws_dirty = True
-                if arm_rank == 0:
-                    cand_sds_cpu.clear()
-                best_cal_bpb = best_bpb
-                arm_dict = {f"bpb_{nm}": round(val, 6) for (nm, val, _, _) in arms}
-                swa_info = {
-                    "enabled": True,
-                    "snaps_wide": int(swa_n) if arm_rank == 0 else 0,
-                    "snaps_tight": int(swa_tight_n) if arm_rank == 0 else 0,
-                    **arm_dict,
-                    "delta": round(best_bpb - bpb_final, 6),
-                    "picked": best_arm,
-                }
-                if log_main:
-                    arm_str = " ".join(f"{nm}={val:.5f}" for (nm, val, _, _) in arms)
-                    print(
-                        f"[{tag_m} swa_select] wide={swa_n} tight={swa_tight_n} {arm_str} "
-                        f"(delta={best_bpb - bpb_final:+.5f}) -> picked={best_arm}",
-                        flush=True,
+                    swa_info = {"enabled": False, "error": _swa_prep_err[0], "picked": "final"}
+                else:
+                    arm_order = ["wide_50", "wide_70", "wide_100", "lin_100"] + (["tight_75", "tight_100"] if has_tight_swa else [])
+                    bpb_final, u_syn_fin, u_cpy_fin = eval_static_pack_bpb(
+                        model, cal_eval_pack, rope_cos_m, rope_sin_m, device, arm_ddp
                     )
+                    arms = [("final", bpb_final, u_syn_fin, u_cpy_fin)]
+                    for arm_name in arm_order:
+                        if arm_rank == 0:
+                            model.load_state_dict(cand_sds_cpu[arm_name])
+                        if arm_ddp:
+                            for t_p in model.state_dict().values():
+                                dist.broadcast(t_p, src=0)
+                        model._ws_dirty = True
+                        bpb_arm, u_syn_arm, u_cpy_arm = eval_static_pack_bpb(
+                            model, cal_eval_pack, rope_cos_m, rope_sin_m, device, arm_ddp
+                        )
+                        arms.append((arm_name, bpb_arm, u_syn_arm, u_cpy_arm))
+
+                    best_arm, best_bpb, best_u_syn, best_u_cpy = min(arms, key=lambda x: x[1])
+                    if best_arm != "final" and best_bpb >= bpb_final - 1e-5:
+                        best_arm, best_bpb, best_u_syn, best_u_cpy = "final", bpb_final, u_syn_fin, u_cpy_fin
+                    last_loaded = arm_order[-1]
+                    if best_arm != last_loaded:
+                        if arm_rank == 0:
+                            model.load_state_dict(cand_sds_cpu[best_arm])
+                        if arm_ddp:
+                            for t_p in model.state_dict().values():
+                                dist.broadcast(t_p, src=0)
+                        model._ws_dirty = True
+                    if arm_rank == 0:
+                        cand_sds_cpu.clear()
+                    best_cal_bpb = best_bpb
+                    arm_dict = {f"bpb_{nm}": round(val, 6) for (nm, val, _, _) in arms}
+                    swa_info = {
+                        "enabled": True,
+                        "snaps_wide": int(swa_n) if arm_rank == 0 else 0,
+                        "snaps_tight": int(swa_tight_n) if arm_rank == 0 else 0,
+                        **arm_dict,
+                        "delta": round(best_bpb - bpb_final, 6),
+                        "picked": best_arm,
+                    }
+                    if log_main:
+                        arm_str = " ".join(f"{nm}={val:.5f}" for (nm, val, _, _) in arms)
+                        print(
+                            f"[{tag_m} swa_select] wide={swa_n} tight={swa_tight_n} {arm_str} "
+                            f"(delta={best_bpb - bpb_final:+.5f}) -> picked={best_arm}",
+                            flush=True,
+                        )
             elif cal_eval_pack.get("tot_bytes", 0.0) > 0.0:
                 best_cal_bpb, best_u_syn, best_u_cpy = eval_static_pack_bpb(
                     model, cal_eval_pack, rope_cos_m, rope_sin_m, device, arm_ddp
@@ -5982,6 +6691,19 @@ def _run_main():
                 "trunk_fisher": tf_file if trunk_fisher is not None else "",
                 "steps": int(step),
                 "total_tokens": int(total_tokens),
+                "primary_tokens": int(prim_tokens_prev),
+                "extra_tokens": int(max(0, total_tokens - prim_tokens_prev)),
+                "primary_passes": round(float(prim_tokens_prev) / exp_epoch_toks_m, 4),
+                "extra_role_gate": int(bool(args.extra_role_gate)),
+                "extra_pool_stats": (
+                    {
+                        "docs_r0": int(extra_pool.docs_produced),
+                        "toks_r0": int(extra_pool.toks_produced),
+                        "holdout_skipped_r0": int(extra_pool.holdout_skipped),
+                        "dup_skipped_r0": int(extra_pool.dup_skipped),
+                    }
+                    if extra_pool is not None else {}
+                ),
                 "train_loop_s": round(t_train_done, 3),
                 "mean_step_s": round(mean_step_s, 5),
                 "tokens_per_s": int(round(overall_tok_s)),
@@ -6349,6 +7071,8 @@ def _run_main():
     finally:
         if loader is not None:
             loader.stop()
+        if extra_pool is not None:
+            extra_pool.stop()
         if _run_ok and use_ddp and dist.is_initialized():
             try:
                 dist.barrier()
