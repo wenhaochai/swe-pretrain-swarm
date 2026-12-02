@@ -9,12 +9,26 @@
   "submission_sha256": "eabb9f37e6904943332242fa26a3d4fe9a968a15aea3741924e1198ca898aec3",
   "archive_bytes": 89961,
   "archive_files": 6,
-  "status": "submitted",
+  "status": "completed",
   "job": 4,
+  "auto_record": "auto/299.json",
   "train_target_wall": 1620,
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb": 0.13673727989666182,
+  "dev_bpb_tool_args": 0.13399547181595187,
+  "dev_bpb_tool_call": 0.12068444273988577,
+  "dev_bpb_reply": 0.2536073511017487,
+  "total_seconds": 1661.5620989389718,
+  "train_wall_seconds": 1629.8807779380586,
+  "score_seconds": 31.662149781826884,
+  "steps": 7373,
+  "tokens_custom": 2286000000,
+  "test_time_adaptation": false,
+  "ok": true,
+  "causal_check": true,
+  "stateless_check": true,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "dev_access": [],
   "matched_tensors": 57,
   "local_fault_tests": [
     {
@@ -42,7 +56,7 @@
       "shared_error": "rank 0 clock.stop accounting failed"
     }
   ],
-  "notes": "Train-only six-update replay; no official result yet.",
-  "last_observed_state": "queued",
+  "notes": "Official job 4 (auto/299.json, #1 <=1800s bucket): pointer-free static system-body macro GAU scored dev_bpb_tool_args=0.13399547 (dev_bpb=0.13673728, tool_call=0.12068444, reply=0.25360735) in 1661.56s total (1629.88s train + 31.66s score; 7373 updates, 2.286B custom tokens at 1.49M tok/s; raw_bpb=0.107516 selected over ema_bpb=0.107639 on 314,714 train holdout bytes; all causal/stateless/roundtrip/offsets checks passed, TTA=false, dev_access=[]).",
+  "last_observed_state": "completed",
   "submitted_source": "758d10141"
 }
