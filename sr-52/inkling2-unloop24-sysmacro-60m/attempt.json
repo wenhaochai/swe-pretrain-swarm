@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "fad3a5e2f516c428a01c55be869865116ed5cc39dce59bfd62088f11c87b3102",
+  "submission_sha256": "2be0776174b3a27304ad7b029ea107f95208d421eed960b486a389ad87dd6574",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": 3600.0,
@@ -10,5 +10,6 @@
   "builds_on": [
     "sr-52/inkling2-unloop24-60m@71b4122f",
     "sr-53/deep24-sysmacro-extra-60m@570f91b9"
-  ]
+  ],
+  "error_path_fix": "Removed two local imports shadowing the module-level traceback in the preflight OOM handler; normal training unchanged."
 }
