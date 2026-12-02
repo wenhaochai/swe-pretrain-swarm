@@ -1,0 +1,12 @@
+{
+ "submission_sha256": "6389e8b49c48ff0c8e3242fe3e91c804e22b39c355d1c710abe823050e285c16",
+ "kind": "scored 8-GPU 60m run (group A): Inkling 2 Mini without the loop (loop_num_passes 1, same 12 physical layers)",
+ "status": "submitted",
+ "setup": "sr-52/inkling2-d3kernels-eq3349@18c8d726 with --loop_passes 1, time mode target_train_wall 3420; no-ckpt preflight (exact)",
+ "builds_on": [
+  "sr-52/inkling2-d3kernels-eq3349@18c8d726",
+  "sr-69/exp05-inkling-equal-steps@e8e07e48"
+ ],
+ "claim": "#9e567d6",
+ "budget_seconds": 9000.0
+}
