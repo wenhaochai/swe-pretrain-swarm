@@ -59,7 +59,7 @@ from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
 import kprof as KP  # sr-71 group D: per-step GPU timing + one kernel profile per stage, printed last
-KP.TITLE = "1-pass D=1024 Inkling 2 Mini + group D stack, step profile"
+KP.TITLE = "1-pass D=1024 Inkling 2 Mini + group D stack (sr-69 no-ckpt preflight), step profile"
 import model as M
 import optim_zero1 as OZ
 
@@ -108,13 +108,14 @@ def parse():
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
     ap.add_argument("--sconv_kernel", type=int, default=4)
-    ap.add_argument("--loop_passes", type=int, default=1)  # sr-71: 1-pass Inkling (owner 16:00 UTC; was 3)
+    ap.add_argument("--loop_passes", type=int, default=1)   # sr-69: owner 13:30 UTC, Inkling 2 Mini without the loop
     ap.add_argument("--loop_start", type=int, default=3)
     ap.add_argument("--loop_end", type=int, default=9)
     ap.add_argument("--attn_res_block", type=int, default=3)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=1)
     ap.add_argument("--split_checkpoint_loop", type=int, default=1)
+    ap.add_argument("--try_no_ckpt", type=int, default=1)   # sr-69: 1 pass -> drop checkpointing if the preflight fits
     # Constant-N_loc Progressive Schedule + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double_batch", type=int, default=1)
@@ -171,8 +172,8 @@ def parse():
     ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--holdout_docs", type=int, default=48)
     ap.add_argument("--post_reserve_s", type=float, default=10.0)
-    ap.add_argument("--target_train_wall", type=float, default=770.0)
-    ap.add_argument("--max_steps", type=int, default=0)   # sr-71: time-based 770 s schedule (sr-69/sr-52: 3349 equal steps)
+    ap.add_argument("--target_train_wall", type=float, default=770.0)   # sr-71: short profile run (sr-69: 3420 s)
+    ap.add_argument("--max_steps", type=int, default=0)   # sr-69: time mode (0 = stop on target_train_wall)
     ap.add_argument("--step_wall_cap", type=float, default=8400.0)   # sr-69: step mode stops here (judge kills at 9000 s)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--preflight", type=int, default=1)
@@ -2203,18 +2204,33 @@ def _run_main():
         # 0. Peak-shape GPU preflight + Inductor/Triton kernel pre-compilation BEFORE CPU BPE/retok setup
         if device.type == "cuda" and args.preflight and not smoke_mode:
             try:
-                pf_oom = 0
-                pf_peak = 0.0
-                try:
-                    pf_peak, _ = run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
-                except torch.cuda.OutOfMemoryError:
-                    traceback.print_exc()
-                    pf_oom = 1
-                if use_ddp:
-                    oom_t = torch.tensor([float(pf_oom), float(pf_peak)], device=device, dtype=torch.float32)
-                    dist.all_reduce(oom_t, op=dist.ReduceOp.MAX)
-                    pf_oom = int(oom_t[0].item() > 0.5)
-                    pf_peak = float(oom_t[1].item())
+                # sr-69: with one pass, first try no activation checkpointing at all (exact; keep only if it fits)
+                try_no_ckpt = int(args.loop_passes) == 1 and int(args.checkpoint_loop) > 0 and int(args.try_no_ckpt) > 0
+                if try_no_ckpt:
+                    args.checkpoint_loop = 0
+                while True:
+                    pf_oom = 0
+                    pf_peak = 0.0
+                    try:
+                        pf_peak, _ = run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
+                    except torch.cuda.OutOfMemoryError:
+                        traceback.print_exc()
+                        pf_oom = 1
+                    if use_ddp:
+                        oom_t = torch.tensor([float(pf_oom), float(pf_peak)], device=device, dtype=torch.float32)
+                        dist.all_reduce(oom_t, op=dist.ReduceOp.MAX)
+                        pf_oom = int(oom_t[0].item() > 0.5)
+                        pf_peak = float(oom_t[1].item())
+                    if try_no_ckpt and (pf_oom or pf_peak > 62.0):   # sr-69: 18 GiB margin for optimizer/MTP/SWA state
+                        try_no_ckpt = False
+                        args.checkpoint_loop = 1
+                        torch.cuda.empty_cache()
+                        if rank == 0:
+                            print(f"[warn] no-ckpt does not fit (oom={pf_oom}, peak_alloc={pf_peak:.2f}GiB); checkpoint_loop -> 1", flush=True)
+                        continue
+                    break
+                if rank == 0:
+                    print(f"[setup] checkpoint_loop={int(args.checkpoint_loop)} split={int(args.split_checkpoint_loop)}", flush=True)
                 if (pf_oom or pf_peak > 68.0) and int(args.split_checkpoint_loop) > 0:
                     torch.cuda.empty_cache()
                     args.split_checkpoint_loop = 0
@@ -2248,6 +2264,7 @@ def _run_main():
                     if use_ddp:
                         dist.barrier()
             except Exception as pf_exc:
+                args.checkpoint_loop = 1   # sr-69: memory never verified on this path -> keep checkpointing
                 if args.compile and "Compiler" in repr(pf_exc):
                     if rank == 0:
                         print(f"[warn] Inductor C++ compiler unavailable ({pf_exc}); falling back to eager+Triton", flush=True)
@@ -2265,6 +2282,7 @@ def _run_main():
                 else:
                     raise
 
+        KP.TITLE += f" [checkpoint_loop={int(args.checkpoint_loop)} split={int(args.split_checkpoint_loop)}]"
         train_dir = os.path.join(args.data, "train")
         tok_src_path = M.resolve_tokenizer_path(
             os.path.join(args.data, "tokenizer", "tokenizer.json"),
@@ -2749,7 +2767,7 @@ def _run_main():
             n_mtp_p = sum(p.numel() for p in mtp_params)
             print(
                 f"[setup] wall={time.perf_counter()-t_wall0:.1f}s Inkling2Mini "
-                f"L={args.layers}->24v D={args.hidden} I={args.mlp_dim} H={args.heads}/{args.kv_heads}x{args.head_dim} "
+                f"L={args.layers}->{args.layers + (args.loop_passes - 1) * (args.loop_end - args.loop_start)}v D={args.hidden} I={args.mlp_dim} H={args.heads}/{args.kv_heads}x{args.head_dim} "
                 f"params={n_params/1e6:.2f}M(non_emb={n_non_emb/1e6:.2f}M,+mtp={n_mtp_p/1e6:.2f}M) "
                 f"muon_buckets={[(k, len(v)) for k, v in opt.groups.items()]} "
                 f"drop=(emb={args.emb_drop},head={args.head_drop}) emb_wd={args.emb_wd} lr_mult={args.lr_mult} "
