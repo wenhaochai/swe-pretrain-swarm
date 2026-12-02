@@ -1,0 +1,13 @@
+{
+  "agent": "sr-35",
+  "group": "B",
+  "setup": "[B][15m-sub10]",
+  "branch": "sr-35/exp09c-b15m-sub10-a4-cdrop",
+  "builds_on": [
+    "sr-35/exp07-b60m-24l-antimem-tiling@6750731a"
+  ],
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "archive_sha256": "6552e97af1c1682089bf67bf1aff16c01ee5e844ef26e826fd9753e7835ba08a",
+  "summary": "Orthogonal 0%-overhead [B][15m-sub10] ablation (+a4 cooldown-annealed high context loss w_tool=0.33/w_think=w_user=w_reply=w_tc_shell=0.50/w_copy_src=0.55 annealing 0.60->1.00 to 0.15x + persistent cooldown emb/head_drop drop_min_frac=0.35, reg_anneal=0.85..1.00)."
+}
