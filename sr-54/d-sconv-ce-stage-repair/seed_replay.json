@@ -1,0 +1,116 @@
+{
+ "poison": [
+  {
+   "seed": 54,
+   "tensors": 159,
+   "logical_bytes": 1256704,
+   "missing": [],
+   "different": []
+  },
+  {
+   "seed": 55,
+   "tensors": 159,
+   "logical_bytes": 1256704,
+   "missing": [],
+   "different": []
+  }
+ ],
+ "initial_warm_replay": [
+  "28d5bc3e4dd8e98d476590ff17002b58997376480dd64d26842cca66c4f2f2ac",
+  "16081f62828d34e5f3175d8579d8adb957b91cc5da82dc1e6fa1cde22a4ca17a",
+  "28d5bc3e4dd8e98d476590ff17002b58997376480dd64d26842cca66c4f2f2ac"
+ ],
+ "logs": [
+  [
+   1,
+   "d4_base",
+   7.123899936676025,
+   1.0
+  ],
+  [
+   2,
+   "d4_sconv",
+   6.852321147918701,
+   1.0
+  ],
+  [
+   3,
+   "d4_ce",
+   6.685190200805664,
+   1.0
+  ],
+  [
+   4,
+   "d4_both",
+   6.782317638397217,
+   0.8333333333333334
+  ],
+  [
+   5,
+   "d4_both",
+   6.456647872924805,
+   0.6666666666666667
+  ],
+  [
+   6,
+   "d4_ce",
+   6.708721160888672,
+   0.5
+  ],
+  [
+   7,
+   "d4_sconv",
+   6.585343837738037,
+   0.33333333333333337
+  ],
+  [
+   8,
+   "d4_base",
+   6.662931442260742,
+   0.16666666666666663
+  ]
+ ],
+ "measured_states": [
+  {
+   "lr": 0.01,
+   "model": "03f284f3e9ec3db6fc20f88e174e2dc5333b73d83b7afe752618bde0530df0aa",
+   "optimizer": "ef6f1ce66b713c49cd64b1385b4bb0237631f60bb823fde241c76991dc4f3e9d"
+  },
+  {
+   "lr": 0.01,
+   "model": "f755def9f906188744a15babc983fda76ba24d57d277c2a1806ec74108c8c7f5",
+   "optimizer": "b0f7c0bd646dc201aee5fe691d0a682f0eb3b4c4e2dbeec2d76cfc522bd031a5"
+  },
+  {
+   "lr": 0.01,
+   "model": "cef7d0f844d26dcac2070307a77a2e76de3607431eebf0ee765b8861ed14c2b1",
+   "optimizer": "fa4d55fc4d31dbbe94ad7d067775069d62770416cf26ec1b57c48cc04023a5cb"
+  },
+  {
+   "lr": 0.008333333333333333,
+   "model": "e1dc4612561984b50cdcb67ed5ebbc31bf5ae393eace78cbea317f104a2e9cd2",
+   "optimizer": "2e99873c7d2c0fba9836d89cbd8837ec16614ce0b8b19279d99f8e560b214d91"
+  },
+  {
+   "lr": 0.006666666666666668,
+   "model": "47259f1125dcac4dc50aca38e7d2c1f9779045c5823b07c50594ed57872404ae",
+   "optimizer": "1c1a6f47d36ea5548f4b703451af430c7b9267ea5df2a8c32cfd8bdc33a63a52"
+  },
+  {
+   "lr": 0.005,
+   "model": "2ca8f251130f794487bad3dc7ad3c0a8f4925c9bfa621769cbe805f69c5ef940",
+   "optimizer": "7666996d12fcfccb45bbb0b606604c5ae664496c987ab3397e81352523e8fd96"
+  },
+  {
+   "lr": 0.003333333333333334,
+   "model": "f40510efb320f59676fe2506c9e2f3d5d0912549f85066d41f27dce44dcdb80c",
+   "optimizer": "0d5c4a3286c03fbfbfb6cd4ec3849d3eb63a849c7ed7d72c541c89d1eee50a1e"
+  },
+  {
+   "lr": 0.0016666666666666663,
+   "model": "c301eb3f6223d87f2a119d5cba250a1151f86a36280feaea728964bc4aa1c651",
+   "optimizer": "2433e04a231115437c3e79bd21775004c2733d7da4152daf8541597d1bd72032"
+  }
+ ],
+ "checkpoint": "2fec449f0103f844c8ebd76272c9ca5ceb42f64c977d6f1987ce730e1995dc37"
+}
