@@ -8,6 +8,10 @@ visit is the attention's saved tensors plus q_in (about 2.3 KB/token at D=512).
 
     import model as M, inkling_ckpt
     inkling_ckpt.patch(M)      # replaces M.grad_ckpt for Block calls; everything else is checkpointed as before
+    inkling_ckpt.patch(M, attn=my_attn)   # a model whose Block.forward calls another attention kernel:
+                                          # my_attn(M, blk, q, k, v, rel_states, sinks, meta) -> out
+_pre/_post copy the owner's Block.forward. A model that edits Block.forward must mirror the edit there; check it with
+test_ckpt_equiv.py.
 """
 import torch
 from torch.utils.checkpoint import checkpoint as _torch_ckpt
@@ -103,21 +107,21 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
     return (residual + m_f32).to(dtype), normed_br
 
 
-def split_block(M, blk, hidden_states, normed_blocks, messages, meta):
+def split_block(M, blk, hidden_states, normed_blocks, messages, meta, attn=_attn):
     """checkpoint(pre) -> attention (kept) -> checkpoint(post); same outputs as checkpoint(blk, ...)."""
     STATS["split_visits"] += 1
     q, k, v, rel_states, sinks, q_in = _torch_ckpt(_pre, M, blk, hidden_states, normed_blocks, messages, meta,
                                                    use_reentrant=False)
-    attn_out = _attn(M, blk, q, k, v, rel_states, sinks, meta)
+    attn_out = attn(M, blk, q, k, v, rel_states, sinks, meta)
     return _torch_ckpt(_post, M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
                        use_reentrant=False)
 
 
-def patch(M):
+def patch(M, attn=_attn):
     """Route the trunk's `grad_ckpt(blk, ...)` calls (looked up as a module global in Inkling2Mini.hidden) here."""
     def grad_ckpt(fn, *args, use_reentrant=False, **kw):
         if isinstance(fn, M.Block) and not kw:
-            return split_block(M, fn, *args)
+            return split_block(M, fn, *args, attn=attn)
         return _torch_ckpt(fn, *args, use_reentrant=use_reentrant, **kw)
     M.grad_ckpt = grad_ckpt
     return M

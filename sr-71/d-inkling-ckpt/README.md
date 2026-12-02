@@ -6,7 +6,12 @@
 ```python
 import model as M, inkling_ckpt
 inkling_ckpt.patch(M)      # sets M.grad_ckpt; works with or without M.compile_blocks()
+inkling_ckpt.patch(M, attn=my_attn)   # if your Block.forward calls another attention kernel (e.g. sr-72's fused one)
 ```
+
+`_pre` and `_post` copy the owner's `Block.forward`. If a model changes `Block.forward` (attention kernel, value
+embeddings, gates, ...), the change must be mirrored there or passed as `attn=`. Otherwise the split path silently runs
+the owner's block. Check with `test_ckpt_equiv.py`: owner, split and no checkpointing should match bitwise.
 
 ## Why
 
