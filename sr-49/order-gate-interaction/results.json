@@ -1,0 +1,90 @@
+[
+  {
+    "seed": 0,
+    "repos": 24,
+    "targets": 74152,
+    "argument_bytes": 151097,
+    "cell_bpb": {
+      "parallel_plain": 3.4412672007356138,
+      "parallel_gated": 3.4242111635811154,
+      "serial_plain": 3.7605086995599297,
+      "serial_gated": 3.7538281934688036
+    },
+    "parallel_gate_effect": {
+      "delta": -0.017056037154498216,
+      "positive_repos": 2,
+      "interval": [
+        -0.022828480374367834,
+        -0.011800256639174144
+      ]
+    },
+    "serial_gate_effect": {
+      "delta": -0.006680506091125961,
+      "positive_repos": 12,
+      "interval": [
+        -0.016832464809251286,
+        0.002534511809716414
+      ]
+    },
+    "plain_order_penalty": {
+      "delta": 0.3192414988243158,
+      "positive_repos": 24,
+      "interval": [
+        0.29582272319984443,
+        0.3440522103769716
+      ]
+    },
+    "interaction": {
+      "delta": 0.010375531063372254,
+      "positive_repos": 14,
+      "interval": [
+        -0.0023678090221022478,
+        0.023087859652377498
+      ]
+    }
+  },
+  {
+    "seed": 1,
+    "repos": 24,
+    "targets": 74145,
+    "argument_bytes": 151097,
+    "cell_bpb": {
+      "parallel_plain": 3.4382457725159927,
+      "parallel_gated": 3.41354052718529,
+      "serial_plain": 3.7399198472178052,
+      "serial_gated": 3.7168883988166233
+    },
+    "parallel_gate_effect": {
+      "delta": -0.024705245330702636,
+      "positive_repos": 1,
+      "interval": [
+        -0.03105947033823587,
+        -0.018615647890224084
+      ]
+    },
+    "serial_gate_effect": {
+      "delta": -0.02303144840118187,
+      "positive_repos": 3,
+      "interval": [
+        -0.030021827290920233,
+        -0.01577396379482642
+      ]
+    },
+    "plain_order_penalty": {
+      "delta": 0.30167407470181246,
+      "positive_repos": 24,
+      "interval": [
+        0.2694771601890214,
+        0.3315678632491563
+      ]
+    },
+    "interaction": {
+      "delta": 0.001673796929520767,
+      "positive_repos": 12,
+      "interval": [
+        -0.009069122783082384,
+        0.013273170508990566
+      ]
+    }
+  }
+]

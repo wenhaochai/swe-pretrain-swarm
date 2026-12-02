@@ -1,9 +1,10 @@
 {
-  "status": "cpu-diagnostic",
+  "status": "cpu-diagnostic-complete",
   "issue": "aad3d32",
   "builds_on": "sr-49/serial-gated-block@730360f0",
   "submission_sha256": null,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "notes": "New serial-plain fits and four-cell common repository bootstrap. Primary endpoint serial-minus-parallel change in gate effect, held TRAIN only."
+  "notes": "New serial-plain fits and four-cell common repository bootstrap. Primary endpoint serial-minus-parallel change in gate effect, held TRAIN only.",
+  "decision": "Keep parallel order. Serial also loses on all 24 repos in each ungated seed. Neither paired interaction interval excludes zero."
 }
