@@ -8,7 +8,7 @@ Adam on 1D norms/scales/queries + 3D short-conv taps) with full speedrun product
      keeping `weight_decay = 0.0` on all 1D/3D norms/scales/queries/sconv (Xue et al. 2023, DIGEST_01 §2.2).
   3) Dual-Window Frobenius-Sphere Retracted SWA (`slot=0` wide cooldown, `slot=1` tight late cooldown),
      preserving the exact Frobenius sphere of `MuonH` / `AdamH` matrices (Izmailov et al. 2018).
-  4) Per-row second-moment (`h_nu`) Fisher export for optional Pure-FP32 TTT.
+  4) Per-row second-moment (`h_nu`) Fisher statistics tracking.
 """
 import torch
 import torch.distributed as dist

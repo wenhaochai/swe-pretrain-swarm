@@ -8,7 +8,7 @@
     "test_time_adaptation": false
   },
   "target_train_wall": 800.0,
-  "submission_sha256": "503d63888d502746660ac39589f41be2a03c11d6d64f8ccd0b5b2f35ecb362c1",
+  "submission_sha256": "844a2ea56865a1f11daa816923f8d9c030187f169bce29aa476e07bdb766619e",
   "builds_on": "sr-28/exp02-abl-static-3600s@d589025e",
   "architecture": "Pure-Static Hopper SM90 MHGAU 16Lx1024D mlp=3072 H=16/16 rope_dim=32 (352.44M) + ShardedSplitMuonH + DualSurface(in+head) + system_bodies macro + Dual-Window Sphere-SWA + folded 1/tau*",
   "extra_mix": 0.0,
@@ -19,5 +19,7 @@
     "tight",
     "pema_broad(gamma=1.94)",
     "pema_sharp(gamma=6.94)"
-  ]
+  ],
+  "window_schedule": "1024,2048,4096,2048,8192,-1",
+  "adamc": true
 }
