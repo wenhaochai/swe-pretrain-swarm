@@ -41,7 +41,9 @@ def split_samples():
     return *groups, list(map(len, repos))
 
 
-def fit_model(data, seed, weight, shift=False, vocab=256, midpoint=None, reset=False, target_masks=None):
+def fit_model(data, seed, weight, shift=False, vocab=256, midpoint=None, reset=False, target_masks=None,
+              accumulate=1, window_scales=None):
+    assert accumulate >= 1 and len(data) % accumulate == 0
     cfg = dict(t.M.CONFIG, loop_num_passes=1, checkpoint_loop=False, vocab=vocab, hidden=32, inter=48,
                layers=7, loop_start=3, loop_end=6, heads=2, kv_heads=1, head_dim=16, d_rel=4,
                rel_extent=64, sliding_window_size=64, seq_len=128 if midpoint is None else 2*midpoint)
@@ -64,9 +66,13 @@ def fit_model(data, seed, weight, shift=False, vocab=256, midpoint=None, reset=F
             assert len(ids) == 2*midpoint
             weights[midpoint-1] = 0  # same excluded boundary target with or without reset
         loss = (weights * per_byte).sum() / weights.sum()
+        if accumulate != 1 or window_scales is not None:
+            loss = loss * (1./accumulate if window_scales is None else window_scales[i])
         loss.backward()
-        # Linear decay over the final half in both arms.
-        factor = min(1., (len(data)-i) / (len(data)/2))
+        if (i+1) % accumulate:
+            continue
+        # Linear decay over the final half of optimizer updates.
+        factor = min(1., (len(data)-i-1+accumulate) / (len(data)/2))
         opt.step(.01*factor, .004*factor); model.zero_grad(set_to_none=True)
     return model
 
