@@ -1,0 +1,32 @@
+--- job4/model.py
++++ paired/model.py
+@@ -748,11 +748,20 @@
+     qk_clip: float,
+     rel_clip: float,
+     eps: float,
++    canon=None,
+ ):
+     N = q_in.shape[0]
+     w_dt = q_in.dtype
+     ls = log_scale[:, None, None]
+     q_raw = F.linear(q_in, wq.to(w_dt)).view(N, H, hd)
++    if canon is not None:
++        raw = q_raw.flatten(1)
++        pos = torch.arange(N, device=raw.device)
++        corr = raw * canon[0]
++        for lag in range(1, 4):
++            shifted = raw[(pos - lag).clamp_min(0)]
++            corr = corr + shifted * (pos - lag >= doc_start)[:, None] * canon[lag]
++        q_raw = (raw + corr).view(N, H, hd)
+     q = (scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip).float() * ls).to(w_dt)
+ 
+     k_raw = F.linear(k_in, wk.to(w_dt))
+@@ -941,7 +950,7 @@
+             blk.v_proj.weight, blk.v_sconv_static, blk.v_sconv_proj.weight,
+             blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+             log_scale, doc_start,
+-            blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
++            blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps, getattr(blk, "query_canon", None),
+         )
+     return q, k, v, rel_states, sinks, q_in
+ 
