@@ -171,6 +171,14 @@ def _apply_openhands_norm(txt: str, repo_key: str, oh_sys_prefix: str) -> str:
             ws_path,
             txt,
         )
+    # Strip empty finish{} tool_call (100% of extra/a and c* submit->finish) so cat=6/7 never learns p("}"|finish)->1 (credit @sr-23 #a41f302)
+    if '{"name": "finish", "arguments": {}}' in txt:
+        _ef_tag = '<tool_call>\n{"name": "finish", "arguments": {}}\n</tool_call>'
+        _ef_idx = txt.rfind(_ef_tag)
+        if _ef_idx > 0 and (len(txt) - _ef_idx) < 800:
+            txt = txt[:_ef_idx].rstrip() + "<|eot_id|>"
+        else:
+            txt = txt.replace(_ef_tag, "")
     return txt
 
 
