@@ -1,0 +1,19 @@
+{
+  "submission_sha256": "127c669f81fd9a95cc477e10e8baf8758db9769c3a1647b4142725626ea9f3b9",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "claim": "#030d782",
+  "job": 10,
+  "status": "queued as GPU job 10 (2026-12-02 16:53 UTC)",
+  "builds_on": [
+    "sr-70/ink18-noloop-60m@225bbf0e",
+    "sr-52/inkling2-d3kernels-eq3349@18c8d726",
+    "sr-48/inkling2-block-full32k@9ea95a71",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-56/d-inkling-dynsconv@2f6ffea5"
+  ],
+  "notes": "1-factor SublayerScale(2.0, 0.5) (Touvron et al. ICCV 2021 CaiT/LayerScale arXiv:2103.17239; Karras et al. CVPR 2024 EDM2 arXiv:2312.02696; DIGEST_03 #31 arXiv:2601.19895) + SplitBandInklingAttn (Dao FA2/FA3 LSE composition arXiv:2307.08691/2407.08608) + static_sconv + dyn_sconv + 3-tier preflight on unlooped 18Lx1024D Inkling 2 Mini (loop_num_passes=1, block=3, 3420s train wall, 0 extra/ data, 0 copy/pointer/TTA modules) paired against sr-70/ink18-noloop-60m@225bbf0e (#ad324e5)."
+}
