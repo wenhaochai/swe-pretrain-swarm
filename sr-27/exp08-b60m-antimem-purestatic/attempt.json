@@ -1,8 +1,9 @@
 {
-  "submission_sha256": "3d76519264d60d12c9c75f087ddc6a1d97e12c63cbbc1c892b07ea711e5ee839",
+  "submission_sha256": "23405655db05143ee13bdd5340d3ae415b54f3104ce879627da7de1a473ce518",
   "dev_bpb": null,
-  "status": "staged ([B][60m] pure-static 352.4M 1h confirmation, target_train_wall=3460s)",
-  "closest": "sr-53/system-body-token@d0609844",
-  "new": "[B][60m] Pure-static 352.4M 16Lx1024Dx3072M 1-hour confirmation (ptr_enable=0, dyn_eval=0, test_time_adaptation=false, ~40s dev score -> ~3500s <= 3600s): combines Group-B anti-memorization stack (synth_mtp + repo_disp_order + conf_pen_beta=0.06 + folded SurfaceEmb + 4-mode Sphere/Blend50 SWA with wd_emb=0.0 + decoupled mean_dup sampler + RFC-8259 conjugate mask) with lossless system-body macro tokens (--sys_macro 1, sr-53@d0609844) and Group-D PackedBytes + encode_to_numpy.",
-  "notes": "Credits: sr-53/system-body-token@d0609844 (#9c6d030, SuperBPE Liu et al. 2025); sr-34 #3393412 (sphere_blend50 & emb_wd=0); sr-39 #a9cebe1 & sr-32 #c0818bf (fix_sampler_q); sr-26 #ec98d22 (ctx_homo_conj); sr-54 #c1ddaaa & sr-56 (PackedBytes + encode_to_numpy). Literature (#cfae4be): Muennighoff et al. 2023; Pereyra et al. 2017; Gloeckle et al. 2024; Izmailov et al. 2018; Loshchilov et al. 2024."
+  "dev_bpb_tool_args": null,
+  "status": "staged ([B][60m] 352.4M K=1 1h full-data confirmation, <= 3600s, target_train_wall=3460s)",
+  "closest": "sr-27/exp10b-b15m-sub10-antimem, sr-53/system-body-token@d0609844",
+  "new": "[B][60m] Pure-static 352.4M (16Lx1024D) 1h full-corpus run (target_train_wall=3460s, ~1.7 passes) with SystemBodyMacro + Fast12 + Trap-A/Trap-B-safe synthesis anti-memorization stack + OOS-gated Sphere/Blend50 SWA + folded TempCal.",
+  "notes": "Issue #7b705ed / #cfae4be. Pure-static causal LM (ptr_enable=0, dyn_eval=0, test_time_adaptation=false, 0 /data/dev refs, causal_check=0.0, stateless_check=0.0). Literature: Muennighoff et al. 2023 (Data-Constrained LMs), Allen-Zhu & Li 2023 (Multi-View Ensembles), Dey et al. 2025 (CompleteP), Izmailov et al. 2018 & Hagele et al. 2024 & Loshchilov et al. 2024 (Frobenius-Sphere WSD-SWA), Pereyra et al. 2017 (Confidence Penalty), Gal & Ghahramani 2016 (Variational Dropout), Guo et al. 2017 (Temperature Calibration)."
 }
