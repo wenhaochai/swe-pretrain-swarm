@@ -65,14 +65,23 @@ def main(out):
                 if used==len(windows)//4: break
         assert used==32 and all(torch.equal(a,b) for i,(a,b) in enumerate(zip(original,windows)) if i%4!=3)
     co,si=M.rope_tables(n,8,cfg['rope_theta'],'cpu'); w=torch.ones(n); w[-1]=0; gw=torch.empty_like(head)
+    crossed='--cross-readout' in sys.argv[3:]; alternate=[]
     @torch.no_grad()
     def assess():
+        alt_rows=[]
         rows=[]
         for seqs in panel.values():
-            vals=[]
+            vals=[]; other=[]
             for seq in seqs:
                 z=scorer.logits(seq[None,:-1])[0,-1].double(); vals.append(float(z.logsumexp(0)-z[seq[-1]])/np.log(2))
+                if crossed:
+                    ids=seq[:-1]; cu,mx=M.doc_boundaries(ids[None]); h=net.hidden(ids,co,si,cu,mx)
+                    raw=(h@head.bfloat16().T)[-1].float(); cap=23.*torch.sigmoid((raw+5.)/7.5)
+                    native,alt=(cap,raw) if hasattr(M,'softcap_unit') else (raw,cap)
+                    assert torch.equal(z,native.double()); alt=alt.double(); other.append(float(alt.logsumexp(0)-alt[seq[-1]])/np.log(2))
             rows.append(np.mean(vals))
+            if crossed: alt_rows.append(np.mean(other))
+        if crossed: alternate.append(alt_rows)
         return rows
     before=assess()
     for step,x in enumerate(windows):
@@ -81,6 +90,10 @@ def main(out):
         factor=T.lr_factor(step,len(windows)); opt.step(.01*factor,.004*factor)
     after=assess(); assert np.isfinite(after).all()
     result=dict(updates=len(windows),input_tokens=n*len(windows),windows_digest=digest(windows),panel_digest=digest([x for ss in panel.values() for x in ss]),targets_per_repo=4,initial_bits_per_target=before,final_bits_per_target=after)
+    if crossed:
+        arm='softcap' if hasattr(M,'softcap_unit') else 'control'
+        recorded=json.loads((Path(__file__).parent/f'transfer_{arm}.json').read_text()); assert result==recorded
+        result.update(training_arm=arm,alternate_initial=alternate[0],alternate_final=alternate[1])
     if mix:
         control=json.loads((Path(__file__).parent/'transfer_control.json').read_text())
         assert base_digest==control['windows_digest'] and result['panel_digest']==control['panel_digest'] and before==control['initial_bits_per_target']
