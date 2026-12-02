@@ -1,8 +1,10 @@
 """Selected forward multiply-accumulates per token (not elapsed time)."""
 
-def selected_macs(width, length):
+def selected_macs(width, length, inter=None):
+    if inter is None:
+        inter = 3 * width
     # 12 one-pass blocks: Q/O-gate/O, K/V, sink, relative state, three FFN matrices.
-    block = width * (3 * 1024 + 2 * 256 + 16 + 16 * 16 + 3 * (3 * width))
+    block = width * (3 * 1024 + 2 * 256 + 16 + 16 * 16 + 3 * inter)
     # Two full layers also project both inputs into 4 taps per KV head.
     dense = 12 * block + 2 * 2 * width * (4 * 4) + 32768 * width
     window = min(1024, length)
