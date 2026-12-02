@@ -1,0 +1,5 @@
+# 3+15 versus 6+12 residual groups
+
+At 18 one-pass layers, compare saving the middle depth state after three vs six layers. Both arms use two residual groups, three sources at the final learned read, and full attention only at one-based layers 6,12,18. 3+15 exposes a shallow local-only state to more layers; 6+12 instead retains an intermediate state that has passed through one full attention. The change also affects continuous residual path length; a paired score cannot attribute a gain to only one mechanism. Only the saved boundary configuration differs from the verified 6+12 production recipe. No additional weights or token-derived scoring state.
+
+Preregister before readout: D96/T256; 64 actual matched MuonH updates, paired fresh tokenizer per seed, discovery seeds 303/404. Primary is full PEMA argument BPB on train-heldout repositories. Require both 3+15 minus 6+12 deltas negative and mean ≤−0.005 to advance to a genuinely new repository panel. Otherwise shelve. Report absolute endpoints, live BPB and CPU timing; no GPU replacement on a discovery win alone. GPU control already occupies sole slot.
