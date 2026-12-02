@@ -1,0 +1,13 @@
+{
+  "name": "sr-45/ink12-narrow-block6-60m",
+  "status": "staged, not submitted",
+  "job": null,
+  "claim": "da4577d",
+  "dev_bpb_tool_args": null,
+  "control_payload_sha256": "dcffbcdaaa4a9a3ecdbf07c7e88435d7dbbf0de26011e0556b02c79d6cb50669",
+  "submission_sha256": "4fbed0342d906003367ce3831d42ca11cf95d9c9847ef7355a81faf6fe298f77",
+  "payload_filename": "block6.tar.gz",
+  "files": 10,
+  "bytes": 72354,
+  "target_train_wall": 3420
+}

@@ -1,0 +1,9 @@
+# D896 block-6 one-hour follow-up — staged, not submitted
+
+Claim `#da4577d`. Compare with the original `sr-45/ink12-narrow-residual-60m` block-3 archive (`dcffbcda…`), **after** its isolated width run. Do not substitute this for the original width experiment. `nanotb/364` (D1024, block 3, 0.14900468) is a width reference, not the clean block-grouping control. See `sr-45/ink12-block6-probe@e8cc57b1` for the matched-step and disjoint-repository evidence. No H100 timing or official score for this candidate.
+
+Only `train.py` and `model.py` differ between the two ten-file payloads: block size 6 by default and one-pass support for the unchanged 3:9 checkpoint range. Multi-pass alignment guards remain. Same 12 layers, 16Q/4KV×64, D896/I2688, 190,089,984 exported parameters, MTP, aligned head, static scoring and 3,420 s internal wall target. Packaging: nine Python files and `budget.json` only; do not pack this README or attempt metadata.
+
+Preflight on the exact archived source: checked production defaults and shapes, then trained two CPU Gloo ranks from scratch at D112 for 4 updates / 1,024 tokens without overriding block grouping. Exported config retained block 6 and loop range 3:9. The CPU scorer reloaded the checkpoint on two synthetic sessions: offsets, round-trip and causal checks passed (maximum causal difference 0). A separate two-input replay matched logits exactly in reverse call order. This establishes reduced-size functionality, not GPU performance or quality.
+
+Budget portability: the installed `/task` speedrun budget parser expects `seconds` when a budget file exists; the campaign guidance and the successful exact sr-69 parent use `{"test_time_adaptation":false}` without it. We keep that official-parent convention and did not run a full local speedrun judge. Neither the declaration nor the internal target guarantees a qualifying total time.
