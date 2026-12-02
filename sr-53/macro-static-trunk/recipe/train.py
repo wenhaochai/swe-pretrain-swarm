@@ -2496,7 +2496,6 @@ def _run_main():
     retok_tmp_dir = None
     meta_scanner = None
     loader = None
-    _run_ok = False
     try:
         # 1-3. Pre-CUDA 64-worker forked fused setup BEFORE touching CUDA or NCCL!
         (
@@ -2551,35 +2550,40 @@ def _run_main():
             return raw_m
 
         if rank == 0:
-            shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
-                prompt_hashes, args.stratify_shards, args.seed + 1000
-            )
-            raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
-            meta_pending = (meta_err == "running")
-            if raw_meta is not None:
-                active_meta = _slice_raw_meta(raw_meta)
-            else:
-                active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
+            try:
+                shard_of, n_prompts, eff_shards = assign_shards_from_prompt_hashes(
+                    prompt_hashes, args.stratify_shards, args.seed + 1000
+                )
+                raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
+                meta_pending = (meta_err == "running")
+                if raw_meta is not None:
+                    active_meta = _slice_raw_meta(raw_meta)
+                else:
+                    active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
 
-            ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
-                offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
-            )
-            p_inc, repo_ids, sel_stats = compute_selection_plan(
-                offs, active_meta, prompt_hashes, train_excl_set,
-                T=args.seq_len,
-                one_win_per_sess=bool(args.one_win_per_sess),
-                tier_a_frac=args.tier_a_frac,
-                repo_alpha=args.repo_alpha,
-                res0_rel=args.res0_rel,
-                dup_rel=args.dup_rel,
-            )
-            sel_stats["meta_pending_s1"] = bool(meta_pending)
-            sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
-            sel_stats["n_val_eval"] = len(val_eval_docs)
-            plan_pkg = (
-                shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
-                p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
-            )
+                ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
+                    offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
+                )
+                p_inc, repo_ids, sel_stats = compute_selection_plan(
+                    offs, active_meta, prompt_hashes, train_excl_set,
+                    T=args.seq_len,
+                    one_win_per_sess=bool(args.one_win_per_sess),
+                    tier_a_frac=args.tier_a_frac,
+                    repo_alpha=args.repo_alpha,
+                    res0_rel=args.res0_rel,
+                    dup_rel=args.dup_rel,
+                )
+                sel_stats["meta_pending_s1"] = bool(meta_pending)
+                sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
+                sel_stats["n_val_eval"] = len(val_eval_docs)
+                plan_pkg = (
+                    shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
+                    p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
+                )
+                plan_pkg = ("ok", plan_pkg)
+            except Exception as exc:
+                traceback.print_exc(file=sys.stderr)
+                plan_pkg = ("failed", type(exc).__name__)
         else:
             plan_pkg = None
 
@@ -2587,6 +2591,9 @@ def _run_main():
             obj_list = [plan_pkg]
             dist.broadcast_object_list(obj_list, src=0)
             plan_pkg = obj_list[0]
+        plan_status, plan_pkg = plan_pkg
+        if plan_status != "ok":
+            raise RuntimeError(f"initial sampling plan failed: {plan_pkg}")
         (
             shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, train_excl_list,
             p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
@@ -3331,7 +3338,6 @@ def _run_main():
         loader = None
         if device.type == "cuda":
             torch.cuda.synchronize()
-        t_train_done = float(clock.total()) if rank == 0 else elapsed_s
 
         del ce_ws
         if mtp_ws is not None:
@@ -3343,51 +3349,69 @@ def _run_main():
             model.eval()
             opt.sync_fp32_to_model(use_ema=False)
 
+        save_error = None
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            ctok.save(os.path.join(args.out, "custom_tok.json"))
-            torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
-            mean_step_s = t_train_done / max(1, step)
-            overall_tok_s = total_tokens / max(1e-6, t_train_done)
-            cfg_out = {
-                "model": mcfg,
-                "tokenizer_path": tok_src_path,
-                "train_summary": {
-                    "steps": step,
-                    "total_tokens": int(total_tokens),
-                    "clock_s": round(t_train_done, 3),
-                    "mean_step_s": round(mean_step_s, 5),
-                    "tokens_per_s": int(round(overall_tok_s)),
-                    "wall_s": round(time.perf_counter() - t_wall0, 2),
-                    "stages": stage_log,
-                    "smem_ce": bool(smem_ok),
-                    "ce_chunk": int(ce_chunk_eff),
-                    "triton_trunk": bool(M.TK._HAS_TRITON),
-                    "conj_stats": conj_stats,
-                    "selection": sel_stats,
-                    "ema": ema_info,
-                    "probe_counts": [int(x) for x in probe_counts.tolist()],
-                },
-            }
-            with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
-                json.dump(cfg_out, f, indent=2)
+            config_tmp = None
+            try:
+                t_train_done = float(clock.total())
+                os.makedirs(args.out, exist_ok=True)
+                ctok.save(os.path.join(args.out, "custom_tok.json"))
+                torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+                mean_step_s = t_train_done / max(1, step)
+                overall_tok_s = total_tokens / max(1e-6, t_train_done)
+                cfg_out = {
+                    "model": mcfg,
+                    "tokenizer_path": tok_src_path,
+                    "train_summary": {
+                        "steps": step,
+                        "total_tokens": int(total_tokens),
+                        "clock_s": round(t_train_done, 3),
+                        "mean_step_s": round(mean_step_s, 5),
+                        "tokens_per_s": int(round(overall_tok_s)),
+                        "wall_s": round(time.perf_counter() - t_wall0, 2),
+                        "stages": stage_log,
+                        "smem_ce": bool(smem_ok),
+                        "ce_chunk": int(ce_chunk_eff),
+                        "triton_trunk": bool(M.TK._HAS_TRITON),
+                        "conj_stats": conj_stats,
+                        "selection": sel_stats,
+                        "ema": ema_info,
+                        "probe_counts": [int(x) for x in probe_counts.tolist()],
+                    },
+                }
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.out,
+                                                 prefix=".config-", delete=False) as f:
+                    config_tmp = f.name
+                    json.dump(cfg_out, f, indent=2)
+                os.replace(config_tmp, os.path.join(args.out, "config.json"))
+            except Exception as exc:
+                traceback.print_exc(file=sys.stderr)
+                save_error = type(exc).__name__
+                if config_tmp is not None:
+                    try:
+                        os.unlink(config_tmp)
+                    except OSError:
+                        pass
+        if use_ddp:
+            status = [save_error]
+            dist.broadcast_object_list(status, src=0)
+            save_error = status[0]
+        if save_error is not None:
+            raise RuntimeError(f"final checkpoint failed: {save_error}")
+        if use_ddp:
+            dist.barrier()
+        if rank == 0:
             print(
                 f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
                 f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
                 f"stages={stage_log} ema={ema_info}",
                 flush=True,
             )
-        _run_ok = True
     finally:
         if loader is not None:
             loader.stop()
         if meta_scanner is not None:
             meta_scanner.close()
-        if _run_ok and use_ddp and dist.is_initialized():
-            try:
-                dist.barrier()
-            except Exception:
-                pass
         _cleanup_retok_dir(retok_tmp_dir, rank)
         if use_ddp and dist.is_initialized():
             try:

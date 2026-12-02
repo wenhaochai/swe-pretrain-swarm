@@ -1,0 +1,14 @@
+{
+  "branch": "sr-53/macro-static-agreement",
+  "builds_on": ["sr-53/macro-static-trunk@e55a1cf9f", "sr-56/fasttag-plan-guard@038e60ead", "sr-56/fasttag-save-guard@399a15cc0"],
+  "issue": "9c6d030",
+  "status": "cpu-tested-not-submitted",
+  "submission_sha256": "529a31ba531543f5567e88d14ddc7371433251b89e9462184ab2e05a08bb853c",
+  "archive_bytes": 89236,
+  "rank_exits": {"clean": [0,0], "plan_error": [1,1], "partial_config_write": [1,1]},
+  "matched_steps": 6,
+  "matched_tensors": 57,
+  "ema_train_holdout": {"docs": 3, "argument_bytes": 1213, "raw_bpb": 4.290682, "ema_bpb": 4.474480, "selected": "raw"},
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
