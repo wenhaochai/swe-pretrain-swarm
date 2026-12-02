@@ -1,0 +1,9 @@
+# Square-root repository weighting for argument counts (TRAIN-only diagnostic)
+
+Keep uniform mass 8 per vocabulary ID. Change only the relative contribution of the **observed** argument counts: repository r with n_r positive argument targets and count vector C_r contributes C_r/sqrt(n_r) rather than C_r. Renormalize the effective counts to the same raw total before adding the same pseudocounts. Zero-target repositories contribute zero. This reduces domination by long or frequently represented repos; it does not inject probability from the all-token background. One fixed exponent, not a sweep. The production data sampler already tempers repository size; here the target of weighting is the readout prior, not the batch sampler.
+
+Freeze the comparison before outcomes. Reuse the previous fixed four primary-fit repo folds, 1,024 docs / 416 repos and fixed fit-only V32768 tokenizer; this is a follow-up on the SAME fit set, not independent confirmation. Exclude full held folds from both priors. Require all four same-fold baseline BPBs and raw count checksum to agree with the published background-base experiment. Hold vocab, uniform 8*V mass, judge argument mask, byte denominator fixed. Primary statistic: aggregate held-token negative log2 likelihood per UTF-8 argument byte; report per-fold differences and per-repo signs. Recommend a neural screen only on strict wins in **all four** folds. Even a pass is not a neural/dev quality finding. No dev, extra, model fit, recipe modification, official launch, or fitted binary publication.
+
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 nice -n 5 taskset -c 41 python -IB /absolute/path/balance.py /tmp/sr51-independent-bpe-run/fit-tokenizer.json NEW_RESULT.json`. Research inputs only; an official implementation must fit everything inside timed training.
+
+Builds-on: `sr-51/args8-background-base@dccfc2ca` and `sr-51/independent-bpe-d64-transfer@d165eca3`.

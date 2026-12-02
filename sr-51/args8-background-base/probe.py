@@ -50,7 +50,7 @@ def evaluate(repo_stats, all_by_fold):
                 arg_count_sha256=hashlib.sha256(total_a.astype('<i8').tobytes()).hexdigest())
 
 
-def run(tokenizer):
+def run(tokenizer, evaluator=evaluate):
     reference=json.loads((DONOR/'timeout-result.json').read_bytes()); digest=hashlib.sha256(tokenizer.read_bytes()).hexdigest()
     assert digest==reference['tokenizer_sha256']
     tok=bpe._extract('model',{'CopyTikTok'},dict(np=np,base64=base64,json=json,os=os)).CopyTikTok.load(str(tokenizer))
@@ -73,7 +73,7 @@ def run(tokenizer):
                 if docs%128==0: print('counted',docs,flush=True)
             if i==last: break
     assert docs==1024 and len(repos)==416 and tokens==reference['fit_tokens']
-    result=evaluate(repos,all_counts); assert result['arg_count_sha256']==reference['fit_prior_stats']['args8']['count_sha256']
+    result=evaluator(repos,all_counts); assert result['arg_count_sha256']==reference['fit_prior_stats']['args8']['count_sha256']
     return dict(docs=docs,repos=len(repos),vocab=v,fit_tokens=tokens,tokenizer_sha256=digest,**result)
 
 
