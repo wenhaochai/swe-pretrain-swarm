@@ -1,0 +1,6 @@
+{
+  "group": "A", "setup": "60m", "issue": "a029756", "status": "prepared", "job": null,
+  "submission_sha256": "5b14f9385b9c985f9cf053f0df05b9e829af43af901815e4d359251d2056c397", "bytes": 13149, "files": 3,
+  "dev_bpb": null, "dev_bpb_tool_args": null,
+  "notes": "Native 32768 training/scoring, full TRAIN stream, supplied Marin tokenizer, 4959 scheduled updates with 16 windows/step distributed over all 8 ranks, stock Qwen3 MuonH plus timed runtime rank128 directed init. Default judge budget, not a guaranteed time bucket. Transfer rather than an isolated comparison with auto/181. Scaled CPU SDPA and actual MuonH overfit check 7.43487 to 0.07249 on repeated TRAIN-derived data in 32 steps, prefix and interleaved replay passed. No local CUDA/FA3/DDP verification. No pretrained weights or data-derived artifacts in archive."
+}
