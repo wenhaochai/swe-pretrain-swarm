@@ -71,7 +71,6 @@ CONFIG = dict(
     use_holo=False,
     use_lexmix_v=True,
     use_ssmax=False,
-    use_ptr_sink=False,
     use_recency=True,
     use_lexsym_init=False,
     s_iso_init=0.25,
@@ -788,7 +787,6 @@ class MHGAULayer(nn.Module):
         self.use_ssmax = bool(c.get("use_ssmax", False)) and (self.window < 0)
         self.use_recency = bool(c.get("use_recency", False)) and (r_dim == 32)
         self.use_lexsym_init = bool(c.get("use_lexsym_init", False))
-        self.use_ptr_sink = bool(c.get("use_ptr_sink", False))
         self.use_qwen_gate = bool(c.get("use_qwen_gate", False))
         self.use_ctw = bool(c.get("use_ctw_isocopy", False)) and (not self.use_qwen_gate) and (g_u == 2) and (H == KV)
         self.holo_gammas = tuple(float(x) for x in c.get("holo_gammas", (0.35, 0.65, 0.82)))
@@ -836,10 +834,7 @@ class MHGAULayer(nn.Module):
             self.register_parameter("holo_scale_k", None)
             self.register_parameter("atom_q", None)
             self.register_parameter("atom_k", None)
-        if self.use_ptr_sink:
-            self.k_sink = nn.Parameter(torch.zeros(EKV))
-        else:
-            self.register_parameter("k_sink", None)
+        self.register_parameter("k_sink", None)
         if self.use_ctw:
             self.w_ctw0 = nn.Parameter((torch.eye(H) * self.ctw0_diag_init).reshape(-1))
             self.b_ctw0 = nn.Parameter(torch.full((H,), self.ctw0_bias_init))
@@ -2404,9 +2399,6 @@ class _M:
             self._bij_lut = torch.from_numpy(bij_np).to(device=device, dtype=torch.long)
         else:
             self._bij_lut = None
-        self.pointer = None
-        self._tc_enter_id = tok.token_to_id("<tool_call>") if hasattr(tok, "token_to_id") else None
-        self._tc_leave_id = tok.token_to_id("</tool_call>") if hasattr(tok, "token_to_id") else None
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -2422,22 +2414,6 @@ class _M:
         if self._is_custom:
             return self.tok.decode(ids)
         return self.tok.decode(list(ids), skip_special_tokens=False)
-
-    def _apply_pointer_row(self, seq_1d: torch.Tensor, hf_r: torch.Tensor, hm_r: torch.Tensor, logits_r: torch.Tensor):
-        if self.pointer is None or seq_1d.numel() == 0:
-            return
-        from pointer import call_positions
-        all_ix = call_positions(seq_1d, self._tc_enter_id, self._tc_leave_id, self.eot_id)
-        if all_ix.numel() == 0:
-            return
-        state = self.pointer.prepare(seq_1d, hf_r, hm_r, eos_id=self.eos_id)
-        for ix in all_ix.split(128):
-            n = ix.numel()
-            if n > 0:
-                ix_pad = F.pad(ix, (0, 128 - n)) if n < 128 else ix
-                lm_c = logits_r.index_select(0, ix_pad)
-                mixed = self.pointer(seq_1d, ix_pad, lm_c, state)
-                logits_r[ix] = mixed[:n]
 
     @torch.no_grad()
     def logits(self, ids):
@@ -2457,7 +2433,6 @@ class _M:
             and eta_sum > 0.0
             and T > int(self.dyn_cfg.get("chunk", 128))
         )
-        need_mid = self.pointer is not None
         if not use_dyn:
             cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
             cos = self._rope[0].index_select(0, pos_ids)
@@ -2465,17 +2440,10 @@ class _M:
             ids_flat = ids.reshape(-1)
             log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
             sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
-            if need_mid:
-                h, h_mid = self.model.hidden(
-                    ids_flat, cos, sin, doc_keep, cu, max(1, T),
-                    log_pos=log_pos, sink_local=sink_local, return_mid=True, pos_ids=pos_ids,
-                )
-            else:
-                h = self.model.hidden(
-                    ids_flat, cos, sin, doc_keep, cu, max(1, T),
-                    log_pos=log_pos, sink_local=sink_local, pos_ids=pos_ids,
-                )
-                h_mid = None
+            h = self.model.hidden(
+                ids_flat, cos, sin, doc_keep, cu, max(1, T),
+                log_pos=log_pos, sink_local=sink_local, pos_ids=pos_ids,
+            )
             W = self.model.lm_head.weight.to(h.dtype)
             out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
@@ -2483,10 +2451,6 @@ class _M:
                 if self._use_softcap:
                     z_c = 23.0 * torch.sigmoid((z_c + 5.0) * (1.0 / 7.5))
                 out[i:i + 4096] = z_c
-            if need_mid and T > 0:
-                for r in range(B):
-                    s0, s1 = r * T, (r + 1) * T
-                    self._apply_pointer_row(ids[r], h[s0:s1], h_mid[s0:s1], out[s0:s1])
             return out.view(B, T, -1)
 
         V = self.model.lm_head.weight.shape[0]
@@ -2501,17 +2465,10 @@ class _M:
             ids_r_1d = ids_r_2d.reshape(-1)
             lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
             sl_r = (~dk_r) | (ids_r_1d == self.eot_id) if self.eot_id >= 0 else (~dk_r)
-            if need_mid:
-                h_static, hm_static = self.model.hidden(
-                    ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T),
-                    log_pos=lp_r, sink_local=sl_r, return_mid=True, pos_ids=pos_r,
-                )
-            else:
-                h_static = self.model.hidden(
-                    ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T),
-                    log_pos=lp_r, sink_local=sl_r, pos_ids=pos_r,
-                )
-                hm_static = None
+            h_static = self.model.hidden(
+                ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T),
+                log_pos=lp_r, sink_local=sl_r, pos_ids=pos_r,
+            )
             w_np, reset_np = compute_causal_role_and_reset(
                 ids_cpu[r].tolist(), self._role_tbl, w_think_ident=w_think_ident
             )
@@ -2522,8 +2479,6 @@ class _M:
             )
             if self._use_softcap:
                 out_r = 23.0 * torch.sigmoid((out_r + 5.0) * (1.0 / 7.5))
-            if need_mid and T > 0:
-                self._apply_pointer_row(ids_r_1d, h_static, hm_static, out_r)
             outs.append(out_r.view(1, T, V))
         return torch.cat(outs, dim=0)
 
@@ -2547,14 +2502,4 @@ def load(out_dir, device):
     fisher_path = os.path.join(out_dir, "head_fisher.pt")
     head_fisher = torch.load(fisher_path, map_location=device) if os.path.isfile(fisher_path) else None
     runner = _M(model, tok, device, cfg["model"]["seq_len"], dyn_cfg=dyn_cfg, head_fisher=head_fisher)
-    ptr_path = os.path.join(out_dir, "pointer.pt")
-    if os.path.isfile(ptr_path):
-        from pointer import MultiScaleSessionPointer
-        ptr_sd = torch.load(ptr_path, map_location=device)
-        d_ptr = int(ptr_sd["query.weight"].shape[0])
-        runner.pointer = MultiScaleSessionPointer(
-            int(model.c["hidden"]), ptr_sd["canon"], ptr_sd["emissions"], d_ptr=d_ptr
-        ).to(device)
-        runner.pointer.load_state_dict(ptr_sd)
-        runner.pointer.eval()
     return runner

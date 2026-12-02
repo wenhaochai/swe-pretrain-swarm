@@ -48,9 +48,9 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
-import fit_pointer as FP
 import model as M
 import optim_zero1 as OZ
+import val_eval as VE
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -119,7 +119,6 @@ def parse():
     ap.add_argument("--use_holo", type=int, default=0)
     ap.add_argument("--use_lexmix_v", type=int, default=1)
     ap.add_argument("--use_ssmax", type=int, default=0)
-    ap.add_argument("--use_ptr_sink", type=int, default=0)
     ap.add_argument("--use_recency", type=int, default=1)
     ap.add_argument("--use_lexsym_init", type=int, default=0)
     ap.add_argument("--s_iso_init", type=float, default=0.25)
@@ -185,11 +184,7 @@ def parse():
     ap.add_argument("--ema_enable", type=int, default=1)
     ap.add_argument("--ema_start", type=float, default=0.80)
     ap.add_argument("--ema_decay", type=float, default=0.985)
-    ap.add_argument("--ptr_enable", type=int, default=0)
-    ap.add_argument("--ptr_fit_docs", type=int, default=96)
-    ap.add_argument("--ptr_val_docs", type=int, default=16)
-    ap.add_argument("--ptr_steps", type=int, default=160)
-    ap.add_argument("--ptr_force_save", type=int, default=0)
+    ap.add_argument("--val_eval_docs", type=int, default=16)
     ap.add_argument("--target_train_wall", type=float, default=784.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -2464,51 +2459,28 @@ def split_and_guard_holdout_docs(
     offs: np.ndarray,
     meta,
     prompt_hashes: np.ndarray,
-    k_ptr_fit: int,
     k_val: int,
     seed: int,
     seq_len: int,
-    prev_fit=None,
     prev_val=None,
 ):
-    """Selects (or refines on metadata hot-swap) strictly repo-disjoint `ptr_fit_docs`, `val_eval_docs`, and `train_excl`."""
+    """Selects (or refines on metadata hot-swap) strictly repo-disjoint `val_eval_docs` and `train_excl`."""
     n = len(offs)
     repos = meta[1] if meta is not None else ([""] * n)
     rc = collections.Counter(r for r in repos if r)
 
-    if prev_fit is None and prev_val is None:
-        k_tot = max(0, int(k_ptr_fit) + int(k_val))
-        raw_hold = pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_tot, seed, seq_len)
+    if prev_val is None:
+        raw_hold = pick_unseen_holdout_docs(offs, meta, prompt_hashes, max(0, int(k_val)), seed, seq_len)
         rng_sp = np.random.default_rng((int(seed), 88881))
         shuf = list(raw_hold)
         rng_sp.shuffle(shuf)
         val_docs = sorted(int(x) for x in shuf[:int(k_val)])
-        val_repos = {repos[d] for d in val_docs if repos[d]}
-        val_phs = {int(prompt_hashes[d]) for d in val_docs}
-        fit_cands = [
-            int(x) for x in shuf[int(k_val):]
-            if (not repos[int(x)] or repos[int(x)] not in val_repos)
-            and (int(prompt_hashes[int(x)]) not in val_phs)
-        ]
-        fit_docs = sorted(fit_cands[:int(k_ptr_fit)])
     else:
         # Preserve Stage-1 unseen guarantee: NEVER add docs Stage 1 could have trained on!
         cand_val = [int(d) for d in prev_val if not repos[int(d)] or rc[repos[int(d)]] <= 6]
         val_docs = cand_val if len(cand_val) >= max(4, (len(prev_val) * 3) // 4) else list(prev_val)
-        val_repos = {repos[d] for d in val_docs if repos[d]}
-        val_phs = {int(prompt_hashes[d]) for d in val_docs}
-        cand_fit = [
-            int(d) for d in prev_fit
-            if (not repos[int(d)] or (rc[repos[int(d)]] <= 6 and repos[int(d)] not in val_repos))
-            and (int(prompt_hashes[int(d)]) not in val_phs)
-        ]
-        fit_docs = cand_fit if len(cand_fit) >= max(8, len(prev_fit) // 2) else [
-            int(d) for d in prev_fit
-            if (not repos[int(d)] or repos[int(d)] not in val_repos)
-            and (int(prompt_hashes[int(d)]) not in val_phs)
-        ]
 
-    core_hold = set(val_docs) | set(fit_docs)
+    core_hold = set(val_docs)
     hold_repos = {repos[d] for d in core_hold if repos[d] and rc[repos[d]] <= 8}
     hold_phs = {int(prompt_hashes[d]) for d in core_hold}
     train_excl = set(core_hold)
@@ -2523,14 +2495,18 @@ def split_and_guard_holdout_docs(
                 extra += 1
                 if extra >= max_extra:
                     break
-    return fit_docs, val_docs, train_excl
+    return val_docs, train_excl
 
 
 def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
     global _FUSED_SETUP_CTX
-    train_dir = os.path.join(args.data, "train")
-    tok_src_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"), args.data)
+    cand_train = os.path.join(args.data, "train")
+    train_dir = cand_train if os.path.isfile(os.path.join(cand_train, "tokens.bin")) else args.data
+    tok_src_path = M.resolve_tokenizer_path(
+        os.path.join(args.data, "tokenizer", "tokenizer.json"),
+        os.path.join(args.data, "tokenizer.json"),
+    )
     src_toks, src_offs = load_source_tokens(train_dir)
     src_dec = SourceDecoder(tok_src_path)
     ready_flag = os.path.join(args.out, "_setup_ready.json")
@@ -2549,7 +2525,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         # 2. Fit IsoHomoCopyTikTok BPE across all 96 CPU cores
         t_tok0 = time.perf_counter()
         pre_hold_src = set()
-        if (args.dyn_eval or args.ptr_enable or args.ema_enable) and len(src_offs) >= 128:
+        if (args.dyn_eval or args.ema_enable) and len(src_offs) >= 128:
             rng_h = np.random.default_rng((args.seed, 9911))
             cand_pool = rng_h.choice(len(src_offs), size=min(128, len(src_offs) // 8), replace=False)
             pre_hold_src = set(int(x) for x in cand_pool)
@@ -2768,15 +2744,13 @@ def _run_main():
 
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
-        # 4. Zero-wait metadata poll + Unseen-Repo Holdout Split (`ptr_fit_docs` + `val_eval_docs`) + Selection Plan
+        # 4. Zero-wait metadata poll + Unseen-Repo Holdout Split (`val_eval_docs`) + Selection Plan
         smoke_small = (0 < args.max_steps <= 16) or (len(offs) < 1024)
         if smoke_small:
-            k_ptr_fit = min(8, max(2, len(offs) // 16)) if args.ptr_enable else 0
-            k_val_eval = min(4, max(2, len(offs) // 32)) if (args.ptr_enable or args.ema_enable or args.dyn_eval) else 0
+            k_val_eval = min(4, max(2, len(offs) // 32)) if (args.ema_enable or args.dyn_eval) else 0
         else:
-            k_ptr_fit = int(args.ptr_fit_docs) if args.ptr_enable else 0
             k_val_eval = max(
-                int(args.ptr_val_docs) if (args.ptr_enable or args.ema_enable) else 0,
+                int(args.val_eval_docs) if args.ema_enable else 0,
                 int(args.dyn_holdout_docs) if args.dyn_eval else 0,
             )
 
@@ -2801,8 +2775,8 @@ def _run_main():
                 else:
                     active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
 
-                ptr_fit_docs, val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
-                    offs, active_meta, prompt_hashes, k_ptr_fit, k_val_eval, args.seed, args.seq_len
+                val_eval_docs, train_excl_set = split_and_guard_holdout_docs(
+                    offs, active_meta, prompt_hashes, k_val_eval, args.seed, args.seq_len
                 )
                 p_inc, repo_ids, sel_stats = compute_selection_plan(
                     offs, active_meta, prompt_hashes, train_excl_set,
@@ -2814,10 +2788,9 @@ def _run_main():
                     dup_rel=args.dup_rel,
                 )
                 sel_stats["meta_pending_s1"] = bool(meta_pending)
-                sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
                 sel_stats["n_val_eval"] = len(val_eval_docs)
                 plan_pkg = (
-                    "ok", shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
+                    "ok", shard_of, n_prompts, eff_shards, val_eval_docs, sorted(train_excl_set),
                     p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
                 )
             except Exception as e:
@@ -2833,7 +2806,7 @@ def _run_main():
         if plan_pkg is None or plan_pkg[0] != "ok":
             raise RuntimeError(f"Rank-0 selection plan failed: {plan_pkg}")
         (
-            _, shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, train_excl_list,
+            _, shard_of, n_prompts, eff_shards, val_eval_docs, train_excl_list,
             p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
         ) = plan_pkg
         train_excl_set = set(train_excl_list)
@@ -2951,7 +2924,6 @@ def _run_main():
             use_holo=bool(args.use_holo),
             use_lexmix_v=bool(args.use_lexmix_v),
             use_ssmax=bool(args.use_ssmax),
-            use_ptr_sink=bool(args.use_ptr_sink),
             use_recency=bool(args.use_recency),
             use_lexsym_init=bool(args.use_lexsym_init),
             s_iso_init=float(args.s_iso_init),
@@ -3354,7 +3326,7 @@ def _run_main():
             budget_s = min(raw_budget_s, max(30.0, float(args.target_train_wall) - wall_so_far - 7.5))
         else:
             budget_s = raw_budget_s
-        post_cal_reserve_s = (4.0 if (args.ptr_enable or args.ema_enable) else 0.0) + (18.0 if args.dyn_eval else 0.0)
+        post_cal_reserve_s = (2.0 if args.ema_enable else 0.0) + (18.0 if args.dyn_eval else 0.0)
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
         if rank == 0:
             print(
@@ -3363,7 +3335,7 @@ def _run_main():
                 flush=True,
             )
 
-        # 8. Clocked Speedrun Training Loop + Strictly In-Clock Cooldown EMA Selection & Unseen-Repo Pointer Fit
+        # 8. Clocked Speedrun Training Loop + Strictly In-Clock Cooldown EMA Selection
         step = 0
         stage_steps = 0
         stage_start_s = 0.0
@@ -3378,7 +3350,6 @@ def _run_main():
         dyn_cfg = {"enabled": False, "lr_head": 0.0}
         dyn_info = {"status": "disabled" if not args.dyn_eval else "pending"}
         ema_info = {"enabled": bool(args.ema_enable), "used_ema": False}
-        ptr_info = {"enabled": bool(args.ptr_enable), "saved": False}
         head_fisher = None
 
         while True:
@@ -3431,9 +3402,9 @@ def _run_main():
                 row_nu_raw = opt.sync_fp32_to_model(use_ema=False)
                 if args.ema_enable and getattr(opt, "_ema_steps", 0) > 0 and len(val_eval_docs) > 0:
                     t_ema0 = time.perf_counter()
-                    bpb_raw, val_b = FP.eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
+                    bpb_raw, val_b = VE.eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
                     row_nu_ema = opt.sync_fp32_to_model(use_ema=True)
-                    bpb_ema, _ = FP.eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
+                    bpb_ema, _ = VE.eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
                     use_ema_win = bool(val_b > 0 and bpb_ema < bpb_raw - 1e-5)
                     if use_ema_win:
                         row_nu_final = row_nu_ema
@@ -3463,13 +3434,6 @@ def _run_main():
                         seq_len=T_final, dyn_chunk=args.dyn_chunk,
                         device=device, rank=rank, world=world, use_ddp=use_ddp,
                         smoke_mode=smoke_mode,
-                    )
-                if args.ptr_enable:
-                    eff_ptr_steps = min(int(args.ptr_steps), 20) if (0 < args.max_steps <= 16 and device.type != "cuda") else int(args.ptr_steps)
-                    _, ptr_info = FP.fit(
-                        model, ctok, toks, cats_mmap, offs, tagger,
-                        rank, world, args.seed, ptr_fit_docs, val_eval_docs,
-                        args.out, n_steps=eff_ptr_steps, force_save=bool(args.ptr_force_save),
                     )
                 finalized_in_clock = True
 
@@ -3561,9 +3525,9 @@ def _run_main():
                                 still_running = (meta_err2 == "running")
                                 if raw_m2 is not None:
                                     act_m2 = _slice_raw_meta(raw_m2)
-                                    fit2, val2, excl2 = split_and_guard_holdout_docs(
-                                        offs, act_m2, prompt_hashes, k_ptr_fit, k_val_eval,
-                                        args.seed, args.seq_len, prev_fit=ptr_fit_docs, prev_val=val_eval_docs,
+                                    val2, excl2 = split_and_guard_holdout_docs(
+                                        offs, act_m2, prompt_hashes, k_val_eval,
+                                        args.seed, args.seq_len, prev_val=val_eval_docs,
                                     )
                                     p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
                                         offs, act_m2, prompt_hashes, excl2,
@@ -3575,16 +3539,15 @@ def _run_main():
                                         dup_rel=args.dup_rel,
                                     )
                                     sel_stats2["meta_hotswapped"] = True
-                                    sel_stats2["n_ptr_fit"] = len(fit2)
                                     sel_stats2["n_val_eval"] = len(val2)
-                                    hs_pkg = ("swapped", fit2, val2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
+                                    hs_pkg = ("swapped", val2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
                                 elif still_running:
-                                    hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                                    hs_pkg = ("running", None, None, None, None, None, round(meta_s2, 2), meta_err2)
                                 else:
-                                    hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                                    hs_pkg = ("failed", None, None, None, None, None, round(meta_s2, 2), meta_err2)
                             except Exception as e:
                                 traceback.print_exc()
-                                hs_pkg = ("failed", None, None, None, None, None, None, 0.0, f"exc:{e!r}")
+                                hs_pkg = ("failed", None, None, None, None, None, 0.0, f"exc:{e!r}")
                         else:
                             hs_pkg = None
                         if use_ddp:
@@ -3593,7 +3556,7 @@ def _run_main():
                             hs_pkg = hs_list[0]
                         if hs_pkg[0] == "swapped":
                             meta_pending = False
-                            _, ptr_fit_docs, val_eval_docs, excl2_l, p_inc, repo_ids, sel_stats, meta_s, meta_err = hs_pkg
+                            _, val_eval_docs, excl2_l, p_inc, repo_ids, sel_stats, meta_s, meta_err = hs_pkg
                             train_excl_set = set(excl2_l)
                             resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
                             epoch_cache.clear()
@@ -3609,7 +3572,7 @@ def _run_main():
                                 )
                         elif hs_pkg[0] == "failed":
                             meta_pending = False
-                            meta_s, meta_err = hs_pkg[7], hs_pkg[8]
+                            meta_s, meta_err = hs_pkg[6], hs_pkg[7]
                             if rank == 0:
                                 print(f"[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
 
@@ -3675,7 +3638,6 @@ def _run_main():
                     "conj_stats": conj_stats,
                     "selection": sel_stats,
                     "ema": ema_info,
-                    "pointer": ptr_info,
                     "dyn_calibration": dyn_info,
                     "probe_counts": [int(x) for x in probe_counts.tolist()],
                 },
@@ -3685,7 +3647,7 @@ def _run_main():
             print(
                 f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
                 f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
-                f"stages={stage_log} ema={ema_info} ptr={ptr_info}",
+                f"stages={stage_log} ema={ema_info}",
                 flush=True,
             )
         _run_ok = True
