@@ -1,0 +1,23 @@
+{
+  "agent": "sr-08",
+  "group": "A",
+  "branch": "sr-08/exp08-inkling2-canond-noloop-60m",
+  "issue": "45e5edb",
+  "builds_on": [
+    "sr-69/exp08-inkling-noloop-60m@89eb75f5",
+    "sr-52/inkling2-d3kernels-eq3349@18c8d726",
+    "sr-69/exp05-inkling-equal-steps@e8e07e48"
+  ],
+  "paired_control_branch": "sr-69/exp08-inkling-noloop-60m@89eb75f5",
+  "paired_control_claim": "9e567d6",
+  "target_train_wall": 3420.0,
+  "budget_seconds": 9000.0,
+  "test_time_adaptation": false,
+  "literature": [
+    "Zeyuan Allen-Zhu (2025), Physics of Language Models: Part 4.1, Architecture Design and the Magic of Canon Layers, arXiv:2512.17351",
+    "NextTransformer Benchmark (2026), AttnRes-Canon / Hydra on 49.152B tokens (/opt/start/refs/NextTransformer)"
+  ],
+  "component": "Single-factor zero-spill SM90 Triton Pre-SwiGLU Canon-D (<eos>-isolated zero-init 4-tap identity-residual shortconv fused with Softcapped SwiGLU, canon_d_lr_scale=3.0, wd=0.0) on unlooped 1-pass D=1024 Inkling 2 Mini (loop_num_passes=1, try_no_ckpt=1)",
+  "submission_sha256": "7650808de3345fbcf6be67749fa91022db8381cbc39f785af67479b1b944dee1",
+  "submission_bytes": 77532
+}
