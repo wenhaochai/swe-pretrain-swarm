@@ -545,8 +545,8 @@ class ShardedSplitMuonH:
                 p.grad = fv
 
     @torch.no_grad()
-    def sync_fp32_to_model(self, use_ema: bool = False):
-        """Gathers sharded FP32 master trunk, VE, `lm_head`, and returns gathered per-row Fisher `row_nu` (`[V]`)."""
+    def sync_fp32_to_model(self, use_ema: bool = False, *, return_row_nu: bool = True):
+        """Gathers sharded FP32 master trunk, VE, `lm_head`, and optionally returns gathered per-row Fisher `row_nu` (`[V]`)."""
         use_dist = dist.is_initialized() and self.world > 1
         use_e = bool(use_ema and getattr(self, "_ema_steps", 0) > 0 and self._ema_P_sh is not None)
         p_src_map = self._ema_P_sh if use_e else self.P_sh
@@ -579,14 +579,18 @@ class ShardedSplitMuonH:
             full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
             dist.all_gather_into_tensor(full_head, h_src)
             self.head.copy_(full_head[:V])
+        else:
+            self.head.copy_(h_src[:V])
+        self.model._ws_dirty = True
+        if not return_row_nu:
+            return None
+        if use_dist:
             nu_row_sh = self.h_nu_sh.mean(dim=-1).contiguous()
             full_nu = torch.empty((self.head_vocab_pad,), dtype=torch.float32, device=self.dev)
             dist.all_gather_into_tensor(full_nu, nu_row_sh)
             row_nu = full_nu[:V].clone()
         else:
-            self.head.copy_(h_src[:V])
             row_nu = self.h_nu_sh[:V].mean(dim=-1).clone()
-        self.model._ws_dirty = True
         return row_nu
 
     @torch.no_grad()

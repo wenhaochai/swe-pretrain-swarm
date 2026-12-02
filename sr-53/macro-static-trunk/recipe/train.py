@@ -3010,7 +3010,7 @@ def _run_main():
                     flush=True,
                 )
             if not use_direct_leaf:
-                opt.sync_fp32_to_model()
+                opt.sync_fp32_to_model(return_row_nu=False)
             return loss_main, st
 
         # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes
@@ -3155,15 +3155,15 @@ def _run_main():
             )
             if should_finalize_now:
                 model.eval()
-                opt.sync_fp32_to_model(use_ema=False)
+                opt.sync_fp32_to_model(use_ema=False, return_row_nu=False)
                 if args.ema_enable and getattr(opt, "_ema_steps", 0) > 0 and len(val_eval_docs) > 0:
                     t_ema0 = time.perf_counter()
                     bpb_raw, val_b = eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
-                    opt.sync_fp32_to_model(use_ema=True)
+                    opt.sync_fp32_to_model(use_ema=True, return_row_nu=False)
                     bpb_ema, _ = eval_trunk_bpb(model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world)
                     use_ema_win = bool(val_b > 0 and bpb_ema < bpb_raw - 1e-5)
                     if not use_ema_win:
-                        opt.sync_fp32_to_model(use_ema=False)
+                        opt.sync_fp32_to_model(use_ema=False, return_row_nu=False)
                     ema_info = {
                         "enabled": True,
                         "used_ema": use_ema_win,
@@ -3347,7 +3347,7 @@ def _run_main():
 
         if not finalized_in_clock:
             model.eval()
-            opt.sync_fp32_to_model(use_ema=False)
+            opt.sync_fp32_to_model(use_ema=False, return_row_nu=False)
 
         save_error = None
         if rank == 0:
