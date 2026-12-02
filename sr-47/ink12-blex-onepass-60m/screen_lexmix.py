@@ -207,6 +207,29 @@ def make_val_batches(seqs, eos_id: int, B: int = 8):
     return batches
 
 
+def matched_histories(doc_ids, toks, cats, eos, pb_lens):
+    # One complete 512-token window per session. Score only the last 64 targets
+    # in both views, including their preceding tokens in the short view.
+    short, long = [], []
+    for i in doc_ids:
+        ids, tags = toks[i], cats[i]
+        starts = np.arange(0, len(ids) - 511, 64)
+        viable = [s for s in starts if np.isin(tags[s+448:s+512], [6, 7]).any()]
+        if not viable:
+            continue
+        s = viable[len(viable)//2]
+        eligible = np.arange(512) >= 448
+        row = (ids[s:s+512], tags[s:s+512], eligible)
+        long.append(row)
+        short.append(tuple(x[-128:] for x in row))
+    a, b = (make_val_batches(panel, eos, B=2) for panel in (short, long))
+    target = lambda batches: torch.cat([y[m] for _, y, m in batches])
+    ta, tb = target(a), target(b)
+    assert len(ta) and torch.equal(ta, tb)
+    print('matched windows/targets/bytes:', len(long), len(ta), int(pb_lens[ta.numpy()].sum()), flush=True)
+    return a, b
+
+
 _GLOBAL_DATA = None
 
 
@@ -332,6 +355,18 @@ def main():
         emb_drop=0.0,
     )
 
+    if '--matched-history' in sys.argv:
+        short, long = matched_histories(val_conf_docs, toks_list, cats_list, ctok.eos_id, pb_lens)
+        _GLOBAL_DATA = (base_cfg, train_seqs, short, long, pb_lens, ctok.eos_id)
+        # All four independent fits run together; no more than four CPU workers.
+        tasks = [(name, 12, 1, 3, 144, flag, s) for s in (11, 23)
+                 for name, flag in [('ctrl', False), ('lex', True)]]
+        with cf.ProcessPoolExecutor(max_workers=4) as ex:
+            for name,s,short_bpb,long_bpb,dt,da in ex.map(_worker_seed_arm,tasks):
+                assert da == 0
+                print(f'{name} seed={s} T128={short_bpb:.6f} T512={long_bpb:.6f} seconds={dt:.1f}', flush=True)
+        assert not _DEV_ACCESS
+        return
     _GLOBAL_DATA = (base_cfg, train_seqs, disc_batches, conf_batches, pb_lens, ctok.eos_id)
 
     arms = [("U12_ctrl", 12, 1, 3, 144, False), ("U12_lexmix", 12, 1, 3, 144, True)]
