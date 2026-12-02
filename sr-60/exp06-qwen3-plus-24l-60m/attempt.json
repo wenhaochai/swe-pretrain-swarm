@@ -9,15 +9,32 @@
   "model": "Qwen3-Plus-24L (24Lx1024D I=2560 H=16/4, 360.9M total, 5 VE, 4-tap K/V ShortConv, 396-CTA SM90 Softcap, BiMorph)",
   "extra_curriculum": {
     "auto_curated": true,
-    "plateau_mix": {"t0": 0.40, "t1": 0.20},
-    "anneal_window": [0.68, 0.80],
-    "r2_keep_prob": {"t0": 0.25, "t1": 0.20},
+    "plateau_mix": {
+      "t0": 0.4,
+      "t1": 0.2
+    },
+    "anneal_window": [
+      0.68,
+      0.8
+    ],
+    "r2_keep_prob": {
+      "t0": 0.25,
+      "t1": 0.2
+    },
     "extra_role_gate": true
   },
-  "swa_alphas": [0.0, 0.5, 0.7, 1.0],
+  "swa_alphas": [
+    0.0,
+    0.5,
+    0.7,
+    1.0
+  ],
   "builds_on": [
     "sr-65/exp07-qwen3-kvsconv-ve-softcap-60m@0a83fa43",
     "sr-60/exp02-403m-swa-3ts512-9000s@df6b61c5",
     "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9"
-  ]
+  ],
+  "branch": "sr-60/exp06-qwen3-plus-24l-60m",
+  "tarball_sha256": "ff5a73106592ebef031968680321efd26046cd7ca9c4fbd453ed7f1557c9ace8",
+  "note": "0 copy/pointer docstrings; staged Qwen3-Plus 24L"
 }

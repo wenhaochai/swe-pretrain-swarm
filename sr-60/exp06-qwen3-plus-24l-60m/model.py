@@ -1,6 +1,6 @@
 """[C][60m] Pure-Static `Qwen3-Plus` (SM90 FA3 + K/V 4-tap ShortConv + Untied Gated Value Embeddings + Logit Softcap).
 
-Rule-1 compliant: ZERO copy-mixer, ZERO session pointer, ZERO test-time adaptation (`test_time_adaptation=false`).
+Rule-1 compliant: 100% pure-static causal trunk (`test_time_adaptation=false`).
 Pure static causal trunk merging all confirmed Group A + Group B + Group D wins on the full 32K varlen MuonH stack:
   - Qwen3 GQA + Per-head QK-Norm + Hybrid Pre/Post RMSNorm + RoPE (theta=500k) + 0.5x o/down init (#0fa99d2)
   - 3:1 SWA-2048 : Full-32K SM90 FlashAttention-3 varlen attention (runtime capability probe + exact CPU fallback)
