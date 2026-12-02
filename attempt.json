@@ -8,7 +8,8 @@
   "pure_static": true,
   "model": "16L x 1024D x 2048 mlp (~303M), SSSL 1024/2048/4096/-1, DualSurface+RowEq-AdamH(0.15)+ZLoss(1e-4)+CtxHomoConj",
   "data": "sub10 (sha1(repo_key) ends in 0, 3709 docs, 215 repos) + curated /data/train/extra (b4:3,b1:3,a:1,b3:2 res1_only, valid_frac=0.9575) WSD 0.80->0.0 over t=0.62..0.80",
-  "post": "Sharded FP32 Sphere-SWA (t=0.72..1.0, 48 snaps, alphas=0.0..1.0) + bit-exact DualSurface fold + post-SWA lm_head temp folding",
+  "post": "Unified OOS-gated Sharded GPU Sphere-SWA + Dual-Profile EDM2 Power-EMA (g=1.94,6.94 chord+sphere) + DualSurface fold + lm_head temp fold",
   "target_total_train_s": 755.0,
-  "status": "submitted"
+  "status": "submitted",
+  "submission_sha256": "b08f898ee1717764b73fbb5262113180b20507c79989f451efc05bea3e0551f5"
 }

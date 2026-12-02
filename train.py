@@ -167,10 +167,14 @@ def parse():
     ap.add_argument("--extra_anneal_start", type=float, default=0.62)
     ap.add_argument("--extra_anneal_end", type=float, default=0.80)
 
-    # Sharded FP32 Validation-Gated Partial Frobenius Sphere-SWA + Post-SWA Zero-FLOP lm_head Temp Folding
+    # Sharded FP32 Validation-Gated Partial Frobenius Sphere-SWA + EDM2 Power-EMA + Post-SWA Zero-FLOP lm_head Temp Folding
     ap.add_argument("--swa_start", type=float, default=0.72)
     ap.add_argument("--swa_snaps", type=int, default=48)
     ap.add_argument("--swa_alphas", type=str, default="0.0,0.5,0.7,0.85,1.0")
+    ap.add_argument("--pema_enabled", type=int, default=1)
+    ap.add_argument("--pema_gammas", type=str, default="1.94,6.94")
+    ap.add_argument("--pema_start", type=float, default=0.15)
+    ap.add_argument("--pema_snaps", type=int, default=48)
     ap.add_argument("--cal_head_temp", type=int, default=1)
     ap.add_argument("--cal_min_gain", type=float, default=2e-4)
 
@@ -570,6 +574,14 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
         swa_alphas = [float(x) for x in str(args.swa_alphas).split(",") if x.strip()]
         if 0.0 not in swa_alphas:
             swa_alphas = [0.0] + swa_alphas
+        pema_gammas = (
+            [float(x) for x in str(args.pema_gammas).split(",") if x.strip()]
+            if bool(args.pema_enabled)
+            else []
+        )
+        last_pema_t = -1.0
+        pema_start_t = float(args.pema_start)
+        pema_interval = (1.0 - pema_start_t) / float(max(1, int(args.pema_snaps)))
         applied_llrd = False
         applied_sp_eps = set()
         recorded_pma_marks = set()
@@ -827,6 +839,10 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                 if t_frac >= swa_start_t and (last_swa_t < 0.0 or (t_frac - last_swa_t) >= swa_interval):
                     last_swa_t = t_frac
                     opt.swa_update()
+                if pema_gammas and t_frac >= pema_start_t and (last_pema_t < 0.0 or (t_frac - last_pema_t) >= pema_interval):
+                    last_pema_t = t_frac
+                    for g_pema in pema_gammas:
+                        opt.pema_update(f"g{g_pema:.2f}", t_frac, g_pema)
 
                 if rank == 0 and (step % max(1, int(args.log_every)) == 0 or step == 1):
                     ex_str = f" ex={extra_steps}/{step}({p_extra_cur:.2f})" if extra_loader is not None else ""
@@ -841,6 +857,11 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                 extra_loader.stop()
 
         model.dropval_p = 0.0
+        if pema_gammas and opt._pema:
+            for g_pema in pema_gammas:
+                tag_p = f"g{g_pema:.2f}"
+                if tag_p in opt._pema:
+                    opt.pema_update(tag_p, 1.0, g_pema)
         opt.sync_fp32_to_model()
         live_adam_bak = [p.detach().clone() for p in opt.adam_params]
 
@@ -858,48 +879,70 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             "head_row_eq": float(args.head_row_eq),
             "z_loss": float(z_loss_coeff),
             "swa_n": int(opt.swa_count),
+            "pema_gammas": list(pema_gammas),
             "swa_grid": {},
             "mem_curve": mem_curve_log,
         }
 
         if sel_docs:
-            eval_alphas = swa_alphas if opt.swa_count >= 2 else [0.0]
+            # Unified strictly OOS-gated selection across: final, tail Sphere-SWA, and EDM2 Power-EMA (chord + sphere)
+            cand_specs = [("final", 0.0, False, "final")]
+            if opt.swa_count >= 2:
+                for a_try in swa_alphas:
+                    if a_try > 0.0:
+                        cand_specs.append(("swa", float(a_try), True, f"swa_{a_try:.2f}"))
+            for g_pema in pema_gammas:
+                tag_p = f"g{g_pema:.2f}"
+                if tag_p in opt._pema and opt._pema[tag_p]["n"] >= 2:
+                    cand_specs.append(("pema", tag_p, False, f"pema_{tag_p}_chord"))
+                    cand_specs.append(("pema", tag_p, True, f"pema_{tag_p}_sph"))
+
+            best_idx = 0
             best_sel_bpb = float("inf")
             base_sel_bpb = float("nan")
-            for a_try in eval_alphas:
-                if a_try <= 0.0:
+            for ci, (kind, val, sph, cname) in enumerate(cand_specs):
+                if kind == "final":
                     opt.restore_live_model(live_adam_bak)
+                elif kind == "swa":
+                    opt.sync_swa_to_model(alpha=val, live_adam_backup=live_adam_bak)
                 else:
-                    opt.sync_swa_to_model(alpha=a_try, live_adam_backup=live_adam_bak)
+                    opt.sync_pema_to_model(val, sphere=sph, live_adam_backup=live_adam_bak)
                 sel_r = GB.decomposed_eval_docs_ddp(
                     model, sel_docs, device, rank=rank, world=world, max_seq=T,
                     chunk_toks=4096, logit_softcap=logit_softcap, max_windows_per_rank=max_win_per_rank,
                 )
                 a_bpb = float(sel_r["args_bpb"])
-                holdout_report["swa_grid"][f"{a_try:.2f}"] = a_bpb
-                if a_try <= 0.0:
+                holdout_report["swa_grid"][cname] = a_bpb
+                if ci == 0:
                     base_sel_bpb = a_bpb
                 if rank == 0:
-                    d_str = f" (d={a_bpb - base_sel_bpb:+.5f})" if (a_try > 0.0 and math.isfinite(base_sel_bpb)) else ""
+                    d_str = f" (d={a_bpb - base_sel_bpb:+.5f})" if (ci > 0 and math.isfinite(base_sel_bpb)) else ""
                     print(
-                        f"[eval swa alpha={a_try:.2f} n={opt.swa_count}] sel={a_bpb:.5f}{d_str}",
+                        f"[eval cand={cname} swa_n={opt.swa_count}] sel={a_bpb:.5f}{d_str}",
                         flush=True,
                     )
                 if math.isfinite(a_bpb) and a_bpb < best_sel_bpb:
                     best_sel_bpb = a_bpb
-                    best_alpha = float(a_try)
+                    best_idx = ci
 
             if use_ddp:
-                ba_t = torch.tensor([best_alpha], dtype=torch.float64, device=device)
-                dist.broadcast(ba_t, src=0)
-                best_alpha = float(ba_t.item())
+                bi_t = torch.tensor([best_idx], dtype=torch.int64, device=device)
+                dist.broadcast(bi_t, src=0)
+                best_idx = int(bi_t.item())
 
-            if best_alpha <= 0.0:
+            w_kind, w_val, w_sph, w_name = cand_specs[best_idx]
+            if w_kind == "final":
                 opt.restore_live_model(live_adam_bak)
                 chosen_tag = "final"
+                best_alpha = 0.0
+            elif w_kind == "swa":
+                opt.sync_swa_to_model(alpha=w_val, live_adam_backup=live_adam_bak)
+                chosen_tag = f"swa(a={w_val:.2f},n={opt.swa_count})"
+                best_alpha = float(w_val)
             else:
-                opt.sync_swa_to_model(alpha=best_alpha, live_adam_backup=live_adam_bak)
-                chosen_tag = f"swa(a={best_alpha:.2f},n={opt.swa_count})"
+                opt.sync_pema_to_model(w_val, sphere=w_sph, live_adam_backup=live_adam_bak)
+                chosen_tag = w_name
+                best_alpha = -1.0
         elif opt.swa_count >= 2:
             opt.restore_live_model(live_adam_bak)
 
@@ -914,6 +957,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             if getattr(model, "head_surface_rows", None) is not None and model.head_surface_rows.numel() > 0:
                 LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
                 model.head_surface_rows = None
+        holdout_report["chosen_avg"] = chosen_tag
         holdout_report["best_swa_alpha"] = float(best_alpha)
 
         if sel_docs:

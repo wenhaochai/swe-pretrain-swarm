@@ -176,6 +176,7 @@ class ShardedSplitMuonH:
         self._swa_head_sh = None
         self._swa_adam = None
         self.swa_count = 0
+        self._pema = {}
         dev = model.embed.weight.device
         self.dev = dev
         self.act_dtype = (
@@ -821,10 +822,105 @@ class ShardedSplitMuonH:
         return live_adam_backup
 
     @torch.no_grad()
+    def pema_update(self, tag: str, t_cur: float, gamma: float):
+        """Continuous-time EDM2 Power-EMA (Karras et al. CVPR 2024) directly on ZeRO-1 GPU shards.
+
+        Exact continuous-time weight: `beta_k = (min(t_prev, t_cur) / t_cur) ** (gamma + 1)`.
+        """
+        tc = max(1e-4, float(t_cur))
+        g = max(0.0, float(gamma))
+        st = self._pema.get(tag)
+        if st is None:
+            self._pema[tag] = {
+                "P": {k: v.detach().float().clone() for k, v in self.P_sh.items()},
+                "head": self.head_sh.detach().float().clone(),
+                "adam": [p.detach().float().clone() for p in self.adam_params],
+                "last_t": tc,
+                "n": 1,
+                "gamma": g,
+            }
+            return
+        beta = (min(st["last_t"], tc) / tc) ** (g + 1.0)
+        w_new = 1.0 - beta
+        if w_new > 0.0:
+            for k, v in self.P_sh.items():
+                st["P"][k].lerp_(v.float(), w_new)
+            st["head"].lerp_(self.head_sh.float(), w_new)
+            for acc, p in zip(st["adam"], self.adam_params):
+                acc.lerp_(p.detach().float(), w_new)
+        st["last_t"] = max(st["last_t"], tc)
+        st["n"] += 1
+
+    @torch.no_grad()
+    def sync_pema_to_model(self, tag: str, sphere: bool = True, live_adam_backup=None):
+        """Loads sharded EDM2 Power-EMA (`sphere=False`: chord, `sphere=True`: Frobenius-sphere projected) into `model`."""
+        st = self._pema.get(tag)
+        if st is None or st["n"] <= 0:
+            return live_adam_backup
+        if live_adam_backup is None:
+            self.sync_fp32_to_model()
+            live_adam_backup = [p.detach().clone() for p in self.adam_params]
+        use_dist = dist.is_initialized() and self.world > 1
+
+        for key, idx in self.groups.items():
+            cnt = len(idx)
+            avg_sh = st["P"][key].float()
+            if sphere:
+                live_sh = self.P_sh[key].float()
+                r_live = live_sh.norm(dim=(-2, -1), keepdim=True)
+                r_avg = avg_sh.norm(dim=(-2, -1), keepdim=True).clamp_min(1e-12)
+                out_sh = avg_sh * (r_live / r_avg)
+            else:
+                out_sh = avg_sh
+            if use_dist:
+                tot = len(self.padded_idx[key])
+                d_out, d_in = key
+                full_fp32 = torch.empty((tot, d_out, d_in), dtype=torch.float32, device=self.dev)
+                dist.all_gather_into_tensor(full_fp32, out_sh.contiguous())
+                src = full_fp32[:cnt]
+            else:
+                src = out_sh[:cnt]
+            for pos_in_grp, orig_i in enumerate(idx):
+                mat = src[pos_in_grp].t() if self.is_transposed[orig_i] else src[pos_in_grp]
+                self.muon_params[orig_i].copy_(mat)
+
+        V, D = self.head_vocab, self.head.shape[1]
+        avg_head_sh = st["head"].float()
+        if use_dist:
+            full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
+            dist.all_gather_into_tensor(full_head, avg_head_sh.contiguous())
+            avg_head = full_head[:V]
+            if sphere:
+                full_live_h = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
+                dist.all_gather_into_tensor(full_live_h, self.head_sh.float().contiguous())
+                r_head_live = full_live_h[:V].norm()
+        else:
+            avg_head = avg_head_sh[:V]
+            if sphere:
+                r_head_live = self.head_sh[:V].float().norm()
+        if sphere:
+            r_head_avg = avg_head.norm().clamp_min(1e-12)
+            self.head.copy_(avg_head * (r_head_live / r_head_avg))
+        else:
+            self.head.copy_(avg_head)
+
+        for p, bak, avg_p in zip(self.adam_params, live_adam_backup, st["adam"]):
+            ap = avg_p.float()
+            if sphere and p.ndim == 2:
+                r_p_live = bak.float().norm()
+                r_p_avg = ap.norm().clamp_min(1e-12)
+                p.copy_((ap * (r_p_live / r_p_avg)).to(p.dtype))
+            else:
+                p.copy_(ap.to(p.dtype))
+        self.model._ws_dirty = True
+        return live_adam_backup
+
+    @torch.no_grad()
     def swa_free(self):
         self._swa_P_sh = None
         self._swa_head_sh = None
         self._swa_adam = None
+        self._pema.clear()
 
     @torch.no_grad()
     def restore_live_model(self, live_adam_backup):
