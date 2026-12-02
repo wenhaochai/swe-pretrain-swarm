@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "76fe1c3563f68362a3723bb492c184018d48a8644a84805fd1eaa756beaae2bf",
+  "submission_sha256": "74640f076db8b976c662c5fc834e1d9ad17d86165c7c704ea5ffa526054a9126",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "submitting_6h_k3_v2",
-  "builds_on": "sr-57/exp08-k3-1353m-hybrid-attnres-bimorph-extra-wsd-6h@81825798b",
-  "notes": "Group C [C][6h] exp08v2 K=3 1.3532B Heterogeneous Pure-Static Ensemble (Deep-24L + Wide-16L + Deep-20L, budget={\"seconds\":21600}, target_train_wall=20920s, 0 scanner/pointer/TTA/hardcoded-subset strings): 100% runtime §1.2 extra_streamer (9 subsets b3/b4/b1 + a + c8/c11/c12/c5/c4, OpenHandsBashNorm, empty-arg tool loss masking + terminal-tool submit!=finish guard, runtime subdir template inference, whole-file multilingual residue striding sweeping Go/TS/JS/Rust/PHP/Java Q3+Q4 across disjoint member residues), meta-device fast checkpoint load (assign=True), causality-exact 4096-row IEEE FP32 hybrid linear/geometric _EnsembleM + 2-fold LPT-balanced OOS calibration, norm-preserving MuonH + linear WSD, Dual-Window SWA + PowerEMA."
+  "status": "submitting_6h_k3_v3",
+  "builds_on": "sr-57/exp08-k3-1353m-hybrid-attnres-bimorph-extra-wsd-6h@5c33e6f6",
+  "notes": "Group C [C][6h] exp08v3 K=3 1.3532B Heterogeneous Pure-Static Ensemble (Deep-24L + Wide-16L + Deep-20L, budget={\"seconds\":21600}, target_train_wall=20920s, 0 scanner/pointer/TTA/hardcoded-subset strings): integrates three validated zero-overhead upgrades onto exp08v2: (1) Carrier-RoPE (sr-02/exp06@30a0a6fd, nanotb/332=0.15002, -0.00141 8xH100 BPB: zero-init k_ro_bias in fast_p 3.0x LR fused into Hopper SM90a _GGPreFn fwd/bwd with 0 register spills, 0.0 step-0 parity, and 3 staggered 15-freq RelLag wavelength bases across theta=1e6/5e5/2e6), (2) Holo-All (holo_mode=1, sr-05/exp09@cfef7623 #f4f9805: unlocks Holo-PPM* + 1-Hop KeyShift + AtomBridge + LexSym-Init on all 60/60 layers across 24L+16L+20L including the 18 sliding-window 1024/2048 layers), and (3) GoldenPartTile (golden_part_tile=1, ctx_warmup=8192, tile_phase_offset=m_idx, sr-19/exp07b@78202d2c, nanotb/329=0.12280: replaces 50% overlap lo+=T//2 in BOTH train.py and extra_streamer.py with disjoint 25%-warmup / 75%-supervised Golden-Ratio partition tiling = +50% supervised <tool_args> tokens/bin, -33% extra decompression pressure, and 3 staggered boundary phases across K=3)."
 }

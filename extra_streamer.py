@@ -850,23 +850,40 @@ class _SingleExtraStream:
         except Exception:
             pass
 
-    def _enqueue_session_as_segments(self, arr_ids: np.ndarray, arr_cats: np.ndarray, T: int):
+    def _enqueue_session_as_segments(self, arr_ids: np.ndarray, arr_cats: np.ndarray, T: int, sf_init: int = 0):
         n = int(len(arr_ids))
-        if n <= 0:
+        sf0 = min(max(0, int(sf_init)), n)
+        if n <= 0 or sf0 >= n:
             return
         if n <= T:
-            self._pending.append((arr_ids, arr_cats, 0, n, 0))
+            self._pending.append((arr_ids, arr_cats, 0, n, sf0))
             return
         S = max(1, T // 2)
-        lo, prev = 0, 0
-        while True:
+        t_qtr = max(1, T // 4)
+        warm_p = min(max(min(128, t_qtr), T // 8), t_qtr)
+        self._pending.append((arr_ids, arr_cats, 0, T, sf0))
+        cur = T
+        max_shift = min(max(0, S - warm_p), max(0, n - T - warm_p))
+        if max_shift > 0:
+            phi_frac = (
+                (self.sessions_read * 0.6180339887498949)
+                + (((n * 2654435761) & 0xFFFFFFFF) / 4294967296.0)
+            ) % 1.0
+            shift = min(max_shift, int(phi_frac * (max_shift + 1)))
+        else:
+            shift = 0
+        first_cont = True
+        while cur < n:
+            if first_cont:
+                lo = T - warm_p - shift
+                sf = T - lo
+                first_cont = False
+            else:
+                lo = cur - warm_p
+                sf = warm_p
             hi = min(n, lo + T)
-            sf = prev - lo
             self._pending.append((arr_ids, arr_cats, lo, hi, sf))
-            if hi >= n:
-                break
-            prev = hi
-            lo += S
+            cur = hi
 
     def _refill_pending(self, T: int, max_pull: int = 4) -> bool:
         pulled = False
@@ -914,9 +931,9 @@ class _SingleExtraStream:
                     pick_idx = k
                     break
             if reslice_idx >= 0:
-                arr_ids, arr_cats, lo, hi, _ = self._pending[reslice_idx]
+                arr_ids, arr_cats, lo, hi, sf_old = self._pending[reslice_idx]
                 del self._pending[reslice_idx]
-                self._enqueue_session_as_segments(arr_ids[lo:hi], arr_cats[lo:hi], T)
+                self._enqueue_session_as_segments(arr_ids[lo:hi], arr_cats[lo:hi], T, sf_init=sf_old)
                 continue
             if pick_idx < 0:
                 if len(self._pending) < 16 and self._refill_pending(T, max_pull=4):

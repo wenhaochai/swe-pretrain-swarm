@@ -115,6 +115,8 @@ def parse():
     ap.add_argument("--diag_beta_high", type=float, default=0.80)
     ap.add_argument("--use_ctw_isocopy", type=int, default=1)
     ap.add_argument("--use_holo", type=int, default=1)
+    ap.add_argument("--holo_mode", type=int, default=1)
+    ap.add_argument("--use_k_ro_bias", type=int, default=1)
     ap.add_argument("--use_lexmix_v", type=int, default=1)
     ap.add_argument("--use_ssmax", type=int, default=0)
     ap.add_argument("--use_attn_sink", type=int, default=0)
@@ -139,7 +141,8 @@ def parse():
     # Within-Repo PPS + Golden-Ratio Antithetic Multi-Win Rotating FFD (pure fraction, zero split-fitted constants)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=0)
-    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--golden_part_tile", type=int, default=1)
+    ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.88)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -1581,12 +1584,17 @@ def build_eval_aligned_bins(
     sess_hashes: np.ndarray = None,
     ctx_warmup: int = 8192,
     epoch: int = 0,
+    golden_part_tile: bool = True,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`)."""
+    """Packs `<=T` sessions intact and `>T` sessions via GoldenPartTile (`75%` supervised yield, `0` loss overlap) or FFD."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
-    warm = min(max(0, int(ctx_warmup)), T // 4)
+    t_qtr = max(1, T // 4)
+    warm = min(max(0, int(ctx_warmup)), t_qtr)
+    warm_p = min(max(min(128, t_qtr), int(ctx_warmup), T // 8), t_qtr)
+    phi = 0.6180339887498949
+    n_sh = len(sess_hashes) if sess_hashes is not None else 0
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1603,7 +1611,7 @@ def build_eval_aligned_bins(
                 short_segs.append((-n, s_idx, slo, shi, 0))
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
-            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if s_idx < n_sh else s_idx
             w = (int(epoch) + hv) % n_win
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0)])
@@ -1612,6 +1620,32 @@ def build_eval_aligned_bins(
             else:
                 lo = w * S
                 full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
+        elif golden_part_tile:
+            full_bins.append([(s_idx, slo, slo + T, 0)])
+            cur = T
+            hv = (int(sess_hashes[s_idx]) & 0xFFFFFFFF) if s_idx < n_sh else ((s_idx * 2654435761) & 0xFFFFFFFF)
+            max_shift = min(max(0, S - warm_p), max(0, n - T - warm_p))
+            if int(epoch) >= 1 and max_shift > 0:
+                phi_frac = ((int(epoch) * phi) + (hv / 4294967296.0)) % 1.0
+                shift = min(max_shift, int(phi_frac * (max_shift + 1)))
+            else:
+                shift = 0
+            first_cont = True
+            while cur < n:
+                if first_cont:
+                    lo = T - warm_p - shift
+                    sf = T - lo
+                    first_cont = False
+                else:
+                    lo = cur - warm_p
+                    sf = warm_p
+                hi = min(n, lo + T)
+                seg_len = hi - lo
+                if seg_len == T:
+                    full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
+                else:
+                    short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, sf))
+                cur = hi
         else:
             lo, prev = 0, 0
             while True:
@@ -1693,8 +1727,11 @@ def pack_epoch_sharded_bins(
     ctx_warmup: int,
     epoch: int,
     layer_windows=None,
+    golden_part_tile: bool = True,
+    tile_phase_offset: int = 0,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
+    tile_ep = int(epoch) + max(0, int(tile_phase_offset))
     all_bins = []
     shard_bounds = [0]
     if eff_shards <= 1:
@@ -1702,7 +1739,8 @@ def pack_epoch_sharded_bins(
         if len(s_idx) > 0:
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
-                sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=tile_ep,
+                golden_part_tile=golden_part_tile,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1712,7 +1750,8 @@ def pack_epoch_sharded_bins(
                 all_bins.extend(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
-                        sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                        sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=tile_ep,
+                        golden_part_tile=golden_part_tile,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -3209,13 +3248,15 @@ def _run_main():
             )
 
             def pack_fn(T_stage: int, ep: int):
-                cw = min(int(args.ctx_warmup), T_stage // 4)
+                cw = min(int(args.ctx_warmup), max(1, T_stage // 4))
                 return pack_epoch_sharded_bins(
                     offs, T_stage, shard_of, eff_shards, m_resampler, sess_hashes,
                     one_win_per_sess=bool(args.one_win_per_sess),
                     ctx_warmup=cw,
                     epoch=ep,
                     layer_windows=layer_windows,
+                    golden_part_tile=bool(args.golden_part_tile),
+                    tile_phase_offset=m_idx,
                 )
 
             # Per-member H100 80 GiB VRAM guard: cap Stage 3 at B=B_final (32K tok/GPU) when 2x32K activations > 56 GiB
@@ -3259,6 +3300,8 @@ def _run_main():
                 diag_beta_high=args.diag_beta_high,
                 use_ctw_isocopy=bool(args.use_ctw_isocopy),
                 use_holo=bool(args.use_holo),
+                holo_mode=int(args.holo_mode),
+                use_k_ro_bias=bool(args.use_k_ro_bias),
                 use_lexmix_v=bool(args.use_lexmix_v),
                 use_ssmax=bool(args.use_ssmax),
                 use_attn_sink=bool(args.use_attn_sink),

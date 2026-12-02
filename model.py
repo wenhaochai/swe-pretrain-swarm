@@ -64,6 +64,8 @@ CONFIG = dict(
     diag_beta_high=0.80,
     use_ctw_isocopy=True,
     use_holo=True,
+    holo_mode=1,
+    use_k_ro_bias=True,
     use_lexmix_v=True,
     use_ssmax=False,
     use_attn_sink=False,
@@ -653,7 +655,7 @@ def _apply_holo_ref(
 
 def _gau_pre_from_h(
     h, x0,
-    wu, wv, wq, wk, wve, veg, qn, kn,
+    wu, wv, wq, wk, wve, veg, qn, kn, k_ro_bias,
     ss_gain, rec_lin, rec_log, holo_logit, holo_scale_q, holo_scale_k, atom_q, atom_k, k_sink,
     cos, sin, doc_keep, log_pos, sink_mask,
     H: int, KV: int, hd: int, r_dim: int, veg_dim: int,
@@ -689,6 +691,8 @@ def _gau_pre_from_h(
 
     qf = F.rms_norm(q_raw.view(N, H, hd).float(), (hd,), eps=eps) * qn.view(1, H, hd)
     kf = F.rms_norm(k_raw.view(N, KV, hd).float(), (hd,), eps=eps) * kn.view(1, KV, hd)
+    if k_ro_bias is not None and r_dim == 32:
+        kf = torch.cat([kf[:, :, :32] + k_ro_bias.view(1, KV, 32).float(), kf[:, :, 32:]], dim=-1)
 
     has_holo = bool(use_holo and (holo_logit is not None) and r_dim == 32 and H == KV and H >= 4)
     if ss_gain is not None and log_pos is not None:
@@ -744,7 +748,7 @@ def _gau_pre_from_h(
 
 def gau_pre(
     x, x0, skip, r_scale, x0_scale, skip_scale, ln,
-    wu, wv, wq, wk, wve, veg, qn, kn,
+    wu, wv, wq, wk, wve, veg, qn, kn, k_ro_bias,
     ss_gain, rec_lin, rec_log, holo_logit, holo_scale_q, holo_scale_k, atom_q, atom_k, k_sink,
     cos, sin, doc_keep, log_pos, sink_mask,
     H: int, KV: int, hd: int, r_dim: int, veg_dim: int,
@@ -759,7 +763,7 @@ def gau_pre(
     h = F.rms_norm(x_in.float(), (x_in.shape[-1],), weight=ln, eps=eps).to(dt)
     return _gau_pre_from_h(
         h, x0,
-        wu, wv, wq, wk, wve, veg, qn, kn,
+        wu, wv, wq, wk, wve, veg, qn, kn, k_ro_bias,
         ss_gain, rec_lin, rec_log, holo_logit, holo_scale_q, holo_scale_k, atom_q, atom_k, k_sink,
         cos, sin, doc_keep, log_pos, sink_mask,
         H, KV, hd, r_dim, veg_dim,
@@ -857,13 +861,16 @@ class MHGAULayer(nn.Module):
         self.attn_res_block_size = max(1, int(c.get("attn_res_block_size", 4)))
         self.is_block_boundary = self.use_block_attn_res and (layer_idx % self.attn_res_block_size == 0)
         self.use_skip = (not self.use_block_attn_res) and bool(c.get("unet_skips", True)) and (layer_idx >= c["layers"] // 2)
+        holo_mode = int(c.get("holo_mode", 0))
+        holo_layer_ok = True if holo_mode >= 1 else ((layer_idx % 6) >= 2 or self.window < 0 or self.window >= 4096)
         self.use_holo = (
             bool(c.get("use_holo", False))
-            and ((layer_idx % 6) >= 2 or self.window < 0 or self.window >= 4096)
+            and holo_layer_ok
             and (r_dim == 32)
             and (H == KV)
             and (H >= 4)
         )
+        self.use_k_ro_bias = bool(c.get("use_k_ro_bias", False)) and (r_dim == 32)
         self.use_lexmix_v = bool(c.get("use_lexmix_v", False))
         self.use_ssmax = bool(c.get("use_ssmax", False)) and (self.window < 0)
         self.use_recency = bool(c.get("use_recency", False)) and (r_dim == 32)
@@ -887,6 +894,10 @@ class MHGAULayer(nn.Module):
         self.diag_beta = nn.Parameter(self._make_beta_init())
         self.q_norm = nn.Parameter(torch.ones(EQ))
         self.k_norm = nn.Parameter(torch.ones(EKV))
+        if self.use_k_ro_bias:
+            self.k_ro_bias = nn.Parameter(torch.zeros(KV * 32))
+        else:
+            self.register_parameter("k_ro_bias", None)
         if self.use_block_attn_res:
             self.register_parameter("resid_scale", None)
             self.register_parameter("x0_scale", None)
@@ -993,7 +1004,7 @@ class MHGAULayer(nn.Module):
             x, x0, skip,
             self.resid_scale, xs_p, ss_p, self.input_layernorm,
             self.w_u.weight, self.w_v.weight, self.w_q.weight, self.w_k.weight, self.w_ve.weight,
-            self.ve_gate, self.q_norm, self.k_norm,
+            self.ve_gate, self.q_norm, self.k_norm, self.k_ro_bias,
             self.ss_gain, self.rec_lin, self.rec_log,
             self.holo_logit, hsq_p, self.holo_scale_k, self.atom_q, self.atom_k, self.k_sink,
             cos, sin, doc_keep, log_pos, sink_mask,
@@ -1032,7 +1043,7 @@ class MHGAULayer(nn.Module):
         u, v_attn, v_diag, q, k = _gau_pre_from_h(
             h, x0,
             self.w_u.weight, self.w_v.weight, self.w_q.weight, self.w_k.weight, self.w_ve.weight,
-            self.ve_gate, self.q_norm, self.k_norm,
+            self.ve_gate, self.q_norm, self.k_norm, self.k_ro_bias,
             self.ss_gain, self.rec_lin, self.rec_log,
             self.holo_logit, hsq_p, self.holo_scale_k, self.atom_q, self.atom_k, self.k_sink,
             cos, sin, doc_keep, log_pos, sink_mask,
@@ -1229,6 +1240,8 @@ class MHGAU(nn.Module):
             blk.diag_beta.copy_(blk._make_beta_init().to(blk.diag_beta.device))
             blk.q_norm.fill_(1.0)
             blk.k_norm.fill_(1.0)
+            if blk.k_ro_bias is not None:
+                blk.k_ro_bias.zero_()
             if blk.resid_scale is not None:
                 blk.resid_scale.fill_(1.1)
             if blk.x0_scale is not None:
@@ -1390,7 +1403,7 @@ class MHGAU(nn.Module):
                         None if direct_leaf else blk.w_v.weight,
                         None if direct_leaf else blk.w_q.weight,
                         None if direct_leaf else blk.w_k.weight,
-                        blk.ve_gate, blk.q_norm, blk.k_norm,
+                        blk.ve_gate, blk.q_norm, blk.k_norm, blk.k_ro_bias,
                         blk.ss_gain, blk.rec_lin, blk.rec_log,
                         blk.holo_logit, hsq_i, blk.holo_scale_k, blk.atom_q, blk.atom_k, blk.k_sink,
                         holo_cs, cos, sin, dk_flat, lp_flat, sk_mask,
@@ -1466,7 +1479,7 @@ class MHGAU(nn.Module):
                     None if direct_leaf else blk.w_v.weight,
                     None if direct_leaf else blk.w_q.weight,
                     None if direct_leaf else blk.w_k.weight,
-                    blk.ve_gate, blk.q_norm, blk.k_norm,
+                    blk.ve_gate, blk.q_norm, blk.k_norm, blk.k_ro_bias,
                     blk.ss_gain, blk.rec_lin, blk.rec_log,
                     blk.holo_logit, hsq_i, blk.holo_scale_k, blk.atom_q, blk.atom_k, blk.k_sink,
                     holo_cs, cos, sin, dk_flat, lp_flat, sk_mask,

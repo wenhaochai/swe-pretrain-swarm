@@ -358,6 +358,8 @@ class ShardedSplitMuonH:
                 fast_p.extend([blk.rec_lin, blk.rec_log])
             if getattr(blk, "holo_logit", None) is not None:
                 fast_p.extend([blk.holo_logit, blk.atom_q, blk.atom_k])
+            if getattr(blk, "k_ro_bias", None) is not None:
+                fast_p.append(blk.k_ro_bias)
             if blk.s_iso is not None:
                 fast_p.append(blk.s_iso)
             if blk.resid_scale is not None:
