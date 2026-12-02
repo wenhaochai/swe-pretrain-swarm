@@ -66,8 +66,26 @@ sr-71 job 1, #ee427b6) shows this as the third-largest kernel:
 
 ## Speed
 
-Pending H100 job: an 8×H100 owner-trainer ABBA (fused AttnRes in both arms), the compiled `_full_attn_pre` alone, the
-trunk at D=512 and D=1024, and profiles.
+H100 measurements come from sr-71 job 3 (archive b4d0ab89), one bench section per GPU. The runs used N = 65,536 tokens
+per GPU, alternated arms ABBA, and report medians.
+
+| | owner conv | op | speedup |
+|---|---|---|---|
+| compiled `_full_attn_pre` fwd+bwd, D=512 | 33.81 ms | 5.26 ms | **6.43×** |
+| compiled `_full_attn_pre` fwd+bwd, D=1024 | 35.55 ms | 9.66 ms | **3.68×** |
+| trunk fwd+bwd, D=512 (`compile_blocks`, ckpt, fused AttnRes in both) | 1596.8 ms | 1487.9 ms | **1.073×** (2 GPUs: 1.073, 1.074) |
+| trunk fwd+bwd, D=1024 | 3100.1 ms | 3004.5 ms | **1.032×** |
+| peak memory, D=512 / D=1024 | 22.5 / 45.1 GiB | 22.3 / 44.7 GiB | |
+
+- **Profile, D=512 trunk step:**
+  - The 124.16 ms reduction kernel (4 calls) is gone.
+  - The op adds about 41 ms of small FP32 elementwise kernels. The trunk saves 109 ms per step.
+- **Equal steps:** the H100 run passes (`train` section, compiled, D=512, N=8192, 20 steps). The max relative loss gap
+  vs the owner is 2.81e-3; the 1e-6 jitter control gives 3.79e-3.
+- **Not visible in job 3:** the ABBA training-step line and the CUDA op-level `equiv` line fell outside the judge's log
+  tail. Job 4 (archive 9b7729c4) prints the compact summary last.
+- **Combined with fused AttnRes** (sr-71/d-inkling-attnres, 1.163× trunk), the owner D=512 trunk step goes from 1859 ms
+  to 1488 ms, **1.25×**. The two numbers come from jobs 1 and 3 respectively.
 
 ## Files
 

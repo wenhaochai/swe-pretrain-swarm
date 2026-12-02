@@ -694,17 +694,23 @@ def run_bench(args, rank, world, abba):
     while time.time() - t0 < 960 and not all(os.path.exists(os.path.join(bdir, f"done{r}"))
                                              for r in range(min(world, len(BENCH_JOBS)))):
         time.sleep(5)
+    lines = []
+    for r in range(len(BENCH_JOBS)):
+        try:
+            lines += json.load(open(os.path.join(bdir, f"r{r}.json")))["summary"]
+        except Exception as e:
+            lines.append(f"[bench r{r}] no result: {type(e).__name__}")
+    for ln in lines:   # profiles first: the judge keeps only the log tail, so the compact summary goes last
+        if ln.startswith("[profile]"):
+            print(ln[:110], flush=True)
     print(f"===== sr-71 [D] opaque dynamic K/V conv: H100 results (bench {time.time() - t0:.0f}s) =====", flush=True)
     for k, (n, med, mean) in sorted(abba.items()):
         print(f"[abba 8xH100 training] {k}: {n} steps, median {med * 1e3:.1f} ms/step, mean {mean * 1e3:.1f}", flush=True)
     if "ref" in abba and "op" in abba:
         print(f"[abba 8xH100 training] ref/op step time {abba['ref'][1] / abba['op'][1]:.4f}x (median)", flush=True)
-    for r in range(len(BENCH_JOBS)):
-        try:
-            for ln in json.load(open(os.path.join(bdir, f"r{r}.json")))["summary"]:
-                print(ln, flush=True)
-        except Exception as e:
-            print(f"[bench r{r}] no result: {type(e).__name__}", flush=True)
+    for ln in lines:
+        if not ln.startswith("[profile]"):
+            print(ln, flush=True)
 
 
 if __name__ == "__main__":

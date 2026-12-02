@@ -1,8 +1,8 @@
 {
   "submission_sha256": "b4d0ab89f760bc2787e281ae2f8ab73b1fb96bc5e46bf82c7d267d4c13b27b40",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.55509,
+  "total_seconds": 807.70,
   "budget_seconds": 9000,
   "reached": false,
-  "notes": "Group D kernel benchmark job (8xH100 ABBA owner conv vs opaque op + bench sections), not a speedrun attempt. Pending."
+  "notes": "Group D kernel benchmark (job 3), not a speedrun attempt: 480 s owner-Inkling training with ABBA owner conv / opaque op (fused AttnRes in both), then bench sections. Trunk fwd+bwd 1.073x (D512), 1.032x (D1024); compiled _full_attn_pre 6.43x / 3.68x. Judge logged 5 dev_access events (same pattern reported by sr-48 in #9547ebc); train.py reads only <data>/train (eval_split none). Job 4 (9b7729c4) reruns with the compact summary last."
 }
