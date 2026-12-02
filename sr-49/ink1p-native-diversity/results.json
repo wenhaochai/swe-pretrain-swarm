@@ -1,0 +1,150 @@
+{
+  "recipe": "ff1e5f6b7af517160ec117d8b0613fb1f8293e15ea21f6a440e84953e538aa60",
+  "status": "verified complete",
+  "workers": 2,
+  "seeds": [
+    101,
+    202,
+    303,
+    404
+  ],
+  "torch_version": "2.10.0+cu128",
+  "fresh_minus_archived": {
+    "native": {
+      "101": {
+        "equal_repo": -0.059044113824412214,
+        "pooled_byte": -0.057075259101529774
+      },
+      "202": {
+        "equal_repo": -0.062430703625208306,
+        "pooled_byte": -0.05022693633795283
+      },
+      "303": {
+        "equal_repo": -0.08739292019484557,
+        "pooled_byte": -0.07798926281056984
+      },
+      "404": {
+        "equal_repo": -0.09866251422484851,
+        "pooled_byte": -0.09773293989907961
+      }
+    },
+    "extra": {
+      "101": {
+        "equal_repo": -0.03767392401921743,
+        "pooled_byte": -0.032500219566321764
+      },
+      "202": {
+        "equal_repo": -0.041179693022791675,
+        "pooled_byte": -0.028922385850055132
+      },
+      "303": {
+        "equal_repo": -0.07044557652251804,
+        "pooled_byte": -0.058328322820494716
+      },
+      "404": {
+        "equal_repo": -0.07224672653481257,
+        "pooled_byte": -0.06505802080606848
+      }
+    }
+  },
+  "mean_delta": {
+    "native": {
+      "equal_repo": -0.07688256296732865,
+      "pooled_byte": -0.07075609953728301
+    },
+    "extra": {
+      "equal_repo": -0.05538648002483493,
+      "pooled_byte": -0.046202237260735024
+    }
+  },
+  "directional_screen": {
+    "native": "fresh lower",
+    "extra": "fresh lower"
+  },
+  "exposure": {
+    "101": {
+      "fresh": {
+        "replacement_windows": 102,
+        "unique_windows": 600,
+        "distinct_sequences": 600,
+        "rich_pool": 1276,
+        "repos": 96,
+        "crops": 172,
+        "arg_target_fraction": 0.2414159249803145
+      },
+      "extra": {
+        "replacement_windows": 103,
+        "unique_windows": 601,
+        "distinct_sequences": 601,
+        "rich_pool": 1262,
+        "repos": 96,
+        "crops": 172,
+        "arg_target_fraction": 0.24146652826992138
+      }
+    },
+    "202": {
+      "fresh": {
+        "replacement_windows": 109,
+        "unique_windows": 599,
+        "distinct_sequences": 599,
+        "rich_pool": 1297,
+        "repos": 96,
+        "crops": 172,
+        "arg_target_fraction": 0.2492304755541769
+      },
+      "extra": {
+        "replacement_windows": 108,
+        "unique_windows": 598,
+        "distinct_sequences": 598,
+        "rich_pool": 1234,
+        "repos": 96,
+        "crops": 172,
+        "arg_target_fraction": 0.25424133241069935
+      }
+    },
+    "303": {
+      "fresh": {
+        "replacement_windows": 107,
+        "unique_windows": 604,
+        "distinct_sequences": 604,
+        "rich_pool": 1310,
+        "repos": 96,
+        "crops": 172,
+        "arg_target_fraction": 0.2519895481607865
+      },
+      "extra": {
+        "replacement_windows": 103,
+        "unique_windows": 600,
+        "distinct_sequences": 600,
+        "rich_pool": 1242,
+        "repos": 96,
+        "crops": 172,
+        "arg_target_fraction": 0.2442341880137926
+      }
+    },
+    "404": {
+      "fresh": {
+        "replacement_windows": 106,
+        "unique_windows": 602,
+        "distinct_sequences": 602,
+        "rich_pool": 1291,
+        "repos": 96,
+        "crops": 172,
+        "arg_target_fraction": 0.266443953946191
+      },
+      "extra": {
+        "replacement_windows": 105,
+        "unique_windows": 601,
+        "distinct_sequences": 601,
+        "rich_pool": 1237,
+        "repos": 96,
+        "crops": 172,
+        "arg_target_fraction": 0.2675352255509026
+      }
+    }
+  },
+  "diversity_unmatched": true,
+  "pool_unmatched": true,
+  "arg_exposure_unmatched": true,
+  "limitations": "Descriptive paired results on overlapping train-only folds. Null contrasts do not establish equivalence. Neither matched slot count nor comparable uniqueness isolates provenance."
+}

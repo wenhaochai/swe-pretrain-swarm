@@ -1,0 +1,47 @@
+{
+  "recipe": "ff1e5f6b7af517160ec117d8b0613fb1f8293e15ea21f6a440e84953e538aa60",
+  "seed": 404,
+  "arm": "native",
+  "updates": 110,
+  "panel_sha256": "2d43ba4d385f3c4ad638296b9456c614ac69afb057c8c41b7776617c7f826815",
+  "panel_repos": 23,
+  "panel_bytes": 12166,
+  "bpb": {
+    "equal_repo": 2.2227018076272715,
+    "pooled_byte": 2.249531631153192
+  },
+  "screen": {
+    "step0_loss": 8.47964096069336,
+    "seen_bpb": 1.3881061440670361,
+    "unseen_bpb": 3.048067795020044,
+    "phys_params": 1079040,
+    "causal_diff": 0.0,
+    "stateless_diff": 0.0
+  },
+  "raw_abs_errors": {
+    "step0_loss": 0.0,
+    "seen_bpb": 0.0,
+    "unseen_bpb": 0.0,
+    "equal_repo": 0.0,
+    "pooled_byte": 0.0
+  },
+  "extra_audit": null,
+  "paired_five_sha256": "d013cd7463d4e2960cb0005bf49bbdf11793800a2ac5f3f4dd91149d1f96b3e9",
+  "exposure": {
+    "draws": 660,
+    "unique_windows": 568,
+    "unique_native": 568,
+    "unique_extra": 0,
+    "distinct_token_sequences": 568,
+    "extra_draws": 0,
+    "extra_rich_pool": 0,
+    "rich_pool": 1084,
+    "all_pool": 9751,
+    "all_draws": 220,
+    "all_draws_rich": 32,
+    "actual_rich_draws": 472,
+    "arg_targets": 22375,
+    "eligible_targets": 83817,
+    "arg_target_fraction": 0.26695061860958996
+  }
+}
