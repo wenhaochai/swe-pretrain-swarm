@@ -291,6 +291,13 @@ def verify():
         # Nonzero taps: perturb only the preceding packed document or the future.
         changed = ids.clone(); changed[:5] = (ids[:5]+7) % 96; changed[-1] = (ids[-1]+1) % 96
         assert torch.equal(net.hidden(changed, cu)[5:-1], net.hidden(ids, cu)[5:-1]), arm
+    # The judge returns a NumPy float64 vector rather than a Torch tensor.
+    bits = bpb._bits_of(torch.zeros(2, 4), torch.tensor([1, 2]))
+    assert float(bits.sum(dtype=np.float64)) == 4.
+    toy = '<|start_header_id|>assistant<|end_header_id|>\n<tool_call>\n{"name": "x", "arguments": {"a":1}}\n</tool_call><|eot_id|>'
+    toy_ids = list(map(ord, toy))
+    pos, nbytes = args_targets(SimpleNamespace(detokenize=lambda seq: ''.join(map(chr, seq))), toy_ids, toy)
+    assert ''.join(toy[i] for i in pos) == '{"a":1}' and nbytes == len(pos)
     print('VERIFY_OK stock parity, shared init, GQA, all arms step, packed isolation and causality', flush=True)
 
 
@@ -316,6 +323,8 @@ def fit_args(codec, src, off, vocab):
     bias = np.log((counts + 8.) / (counts.sum() + 8. * vocab)).astype(np.float32)
     return bias, dict(targets=int(counts.sum()), count_sha256=hashlib.sha256(counts.tobytes()).hexdigest(),
                       mass_per_token=8., observed_ids=int((counts > 0).sum()))
+
+
 def _train_arm_worker(task):
     seed, arm_name, starts, bias_np, repo_windows = task
     torch.set_num_threads(1)
@@ -379,7 +388,7 @@ def _train_arm_worker(task):
                 cu_w = torch.tensor([0, len(x)], dtype=torch.int32)
                 h = net.hidden(x, cu_w, len(x))
                 lg, _ = apply_asym23_head((h[j] @ W_bf16_t).float(), bias)
-                bits += float(bpb._bits_of(lg, y).double().sum())
+                bits += float(bpb._bits_of(lg, y).sum(dtype=np.float64))
                 seen += len(y)
             assert seen == sel_len
             repo_scaled_bits.append(bits * npos / seen if seen else 0.)
