@@ -51,9 +51,9 @@ from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
 import extra_curated as EC
-import fit_pointer as FP
 import model as M
 import optim_zero1 as OZ
+import trunk_eval as TE
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -4640,11 +4640,11 @@ def _run_main():
                 ):
                     t_mc0 = time.perf_counter()
                     opt.sync_fp32_to_model(use_ema=False)
-                    mc_val = FP.eval_trunk_bpb_breakdown(
+                    mc_val = TE.eval_trunk_bpb_breakdown(
                         model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                     )
                     mc_seen = (
-                        FP.eval_trunk_bpb_breakdown(
+                        TE.eval_trunk_bpb_breakdown(
                             model, ctok, toks, cats_mmap, offs, seen_train_eval_docs, rank, world
                         )
                         if len(seen_train_eval_docs) > 0
@@ -4673,11 +4673,11 @@ def _run_main():
                     row_nu_raw = opt.sync_fp32_to_model(use_ema=False)
                     if m_args.ema_enable and getattr(opt, "_ema_steps", 0) > 0 and len(val_eval_docs) > 0:
                         t_ema0 = time.perf_counter()
-                        raw_val = FP.eval_trunk_bpb_breakdown(
+                        raw_val = TE.eval_trunk_bpb_breakdown(
                             model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                         )
                         raw_seen = (
-                            FP.eval_trunk_bpb_breakdown(
+                            TE.eval_trunk_bpb_breakdown(
                                 model, ctok, toks, cats_mmap, offs, seen_train_eval_docs, rank, world
                             )
                             if len(seen_train_eval_docs) > 0
@@ -4686,21 +4686,21 @@ def _run_main():
                         bpb_raw, val_b = float(raw_val["bpb"]), int(raw_val["bytes"])
 
                         row_nu_chord = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=0.0)
-                        chord_val = FP.eval_trunk_bpb_breakdown(
+                        chord_val = TE.eval_trunk_bpb_breakdown(
                             model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                         )
 
                         if m_args.ema_sphere:
                             row_nu_half = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=0.5, blend_final=0.0)
-                            half_val = FP.eval_trunk_bpb_breakdown(
+                            half_val = TE.eval_trunk_bpb_breakdown(
                                 model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                             )
                             row_nu_sphere = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=1.0, blend_final=0.0)
-                            sphere_val = FP.eval_trunk_bpb_breakdown(
+                            sphere_val = TE.eval_trunk_bpb_breakdown(
                                 model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                             )
                             row_nu_blend = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=1.0, blend_final=0.5)
-                            blend_val = FP.eval_trunk_bpb_breakdown(
+                            blend_val = TE.eval_trunk_bpb_breakdown(
                                 model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                             )
                             ema_cands = [
@@ -4727,7 +4727,7 @@ def _run_main():
                         if use_ema_win:
                             row_nu_final = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=best_alpha, blend_final=best_bf)
                             win_seen = (
-                                FP.eval_trunk_bpb_breakdown(
+                                TE.eval_trunk_bpb_breakdown(
                                     model, ctok, toks, cats_mmap, offs, seen_train_eval_docs, rank, world
                                 )
                                 if len(seen_train_eval_docs) > 0
@@ -4790,13 +4790,6 @@ def _run_main():
                             seq_len=T_final, dyn_chunk=m_args.dyn_chunk,
                             device=device, rank=rank, world=world, use_ddp=use_ddp,
                             smoke_mode=smoke_mode,
-                        )
-                    if m_args.ptr_enable and n_members == 1:
-                        eff_ptr_steps = min(int(m_args.ptr_steps), 20) if (0 < m_args.max_steps <= 16 and device.type != "cuda") else int(m_args.ptr_steps)
-                        _, ptr_info = FP.fit(
-                            model, ctok, toks, cats_mmap, offs, tagger,
-                            rank, world, args.seed, ptr_fit_docs, val_eval_docs,
-                            args.out, n_steps=eff_ptr_steps, force_save=bool(m_args.ptr_force_save),
                         )
                     finalized_in_clock = True
 

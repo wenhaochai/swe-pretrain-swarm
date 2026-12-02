@@ -1862,9 +1862,6 @@ class _M:
             self._bij_lut = torch.from_numpy(bij_np).to(device=device, dtype=torch.long)
         else:
             self._bij_lut = None
-        self.pointer = None
-        self._tc_enter_id = tok.token_to_id("<tool_call>") if hasattr(tok, "token_to_id") else None
-        self._tc_leave_id = tok.token_to_id("</tool_call>") if hasattr(tok, "token_to_id") else None
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1881,104 +1878,28 @@ class _M:
             return self.tok.decode(ids)
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
-    def _apply_pointer_row(self, seq_1d: torch.Tensor, hf_r: torch.Tensor, hm_r: torch.Tensor, logits_r: torch.Tensor):
-        if self.pointer is None or seq_1d.numel() == 0:
-            return
-        from pointer import call_positions
-        all_ix = call_positions(seq_1d, self._tc_enter_id, self._tc_leave_id, self.eot_id)
-        if all_ix.numel() == 0:
-            return
-        state = self.pointer.prepare(seq_1d, hf_r, hm_r, eos_id=self.eos_id)
-        for ix in all_ix.split(128):
-            n = ix.numel()
-            if n > 0:
-                ix_pad = F.pad(ix, (0, 128 - n)) if n < 128 else ix
-                lm_c = logits_r.index_select(0, ix_pad)
-                mixed = self.pointer(seq_1d, ix_pad, lm_c, state)
-                logits_r[ix] = mixed[:n]
-
     @torch.no_grad()
     def logits(self, ids):
-        ids_cpu = ids if not ids.is_cuda else ids.cpu()
         ids = ids.to(self.device)
         B, T = ids.shape
         assert T <= self.context
-
-        eta_sum = (
-            float(self.dyn_cfg.get("eta_ultra", 0.0))
-            + float(self.dyn_cfg.get("eta_fast", 0.0))
-            + float(self.dyn_cfg.get("eta_slow", 0.0))
-            + float(self.dyn_cfg.get("lr_head", 0.0))
+        if B * T == 0:
+            return torch.empty((B, T, int(self.model.c["vocab"])), dtype=torch.float32, device=self.device)
+        cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
+        cos = self._rope[0].index_select(0, pos_ids)
+        sin = self._rope[1].index_select(0, pos_ids)
+        ids_flat = ids.reshape(-1)
+        log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+        sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
+        h = self.model.hidden(
+            ids_flat, cos, sin, doc_keep, cu, max(1, T),
+            log_pos=log_pos, sink_local=sink_local,
         )
-        use_dyn = (
-            bool(self.dyn_cfg.get("enabled", False))
-            and eta_sum > 0.0
-            and T > int(self.dyn_cfg.get("chunk", 128))
-        )
-        need_mid = self.pointer is not None
-        if not use_dyn:
-            cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
-            cos = self._rope[0].index_select(0, pos_ids)
-            sin = self._rope[1].index_select(0, pos_ids)
-            ids_flat = ids.reshape(-1)
-            log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-            sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
-            if need_mid:
-                h, h_mid = self.model.hidden(
-                    ids_flat, cos, sin, doc_keep, cu, max(1, T),
-                    log_pos=log_pos, sink_local=sink_local, return_mid=True,
-                )
-            else:
-                h = self.model.hidden(
-                    ids_flat, cos, sin, doc_keep, cu, max(1, T),
-                    log_pos=log_pos, sink_local=sink_local,
-                )
-                h_mid = None
-            W = self.model.lm_head.weight.to(h.dtype)
-            out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
-            for i in range(0, B * T, 4096):
-                out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
-            if need_mid and T > 0:
-                for r in range(B):
-                    s0, s1 = r * T, (r + 1) * T
-                    self._apply_pointer_row(ids[r], h[s0:s1], h_mid[s0:s1], out[s0:s1])
-            return out.view(B, T, -1)
-
-        V = self.model.lm_head.weight.shape[0]
-        Wh0 = self.model.lm_head.weight.detach().float()
-        w_think_ident = float(self.dyn_cfg.get("w_think_ident", 0.12))
-        outs = []
-        for r in range(B):
-            ids_r_2d = ids[r:r + 1]
-            cu_r, _, pos_r, dk_r = doc_boundaries_and_pos(ids_r_2d, eos_id=self.eos_id)
-            cos_r = self._rope[0].index_select(0, pos_r)
-            sin_r = self._rope[1].index_select(0, pos_r)
-            ids_r_1d = ids_r_2d.reshape(-1)
-            lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
-            sl_r = (~dk_r) | (ids_r_1d == self.eot_id) if self.eot_id >= 0 else (~dk_r)
-            if need_mid:
-                h_static, hm_static = self.model.hidden(
-                    ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T),
-                    log_pos=lp_r, sink_local=sl_r, return_mid=True,
-                )
-            else:
-                h_static = self.model.hidden(
-                    ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T),
-                    log_pos=lp_r, sink_local=sl_r,
-                )
-                hm_static = None
-            w_np, reset_np = compute_causal_role_and_reset(
-                ids_cpu[r].tolist(), self._role_tbl, w_think_ident=w_think_ident
-            )
-            w_tgt = torch.from_numpy(w_np).to(device=self.device, dtype=torch.float32)
-            out_r = dyn_logits_from_h_static(
-                Wh0, h_static, ids_r_1d, w_tgt, w_np, reset_np, self.head_fisher, self.dyn_cfg,
-                bij_lut=self._bij_lut,
-            )
-            if need_mid and T > 0:
-                self._apply_pointer_row(ids_r_1d, h_static, hm_static, out_r)
-            outs.append(out_r.view(1, T, V))
-        return torch.cat(outs, dim=0)
+        W = self.model.lm_head.weight.to(h.dtype)
+        out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
+        for i in range(0, B * T, 4096):
+            out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
+        return out.view(B, T, -1)
 
 
 def blend_ensemble_logprobs(lp_a: torch.Tensor, lp_b: torch.Tensor, ens_cfg: dict) -> torch.Tensor:
@@ -2131,14 +2052,4 @@ def load(out_dir, device):
     fisher_path = os.path.join(out_dir, "head_fisher.pt")
     head_fisher = torch.load(fisher_path, map_location=device) if os.path.isfile(fisher_path) else None
     runner = _M(model, tok, device, cfg["model"]["seq_len"], dyn_cfg=dyn_cfg, head_fisher=head_fisher)
-    ptr_path = os.path.join(out_dir, "pointer.pt")
-    if os.path.isfile(ptr_path):
-        from pointer import MultiScaleSessionPointer
-        ptr_sd = torch.load(ptr_path, map_location=device)
-        d_ptr = int(ptr_sd["query.weight"].shape[0])
-        runner.pointer = MultiScaleSessionPointer(
-            int(model.c["hidden"]), ptr_sd["canon"], ptr_sd["emissions"], d_ptr=d_ptr
-        ).to(device)
-        runner.pointer.load_state_dict(ptr_sd)
-        runner.pointer.eval()
     return runner
