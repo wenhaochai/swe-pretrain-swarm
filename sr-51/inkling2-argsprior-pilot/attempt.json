@@ -1,9 +1,9 @@
 {
   "group": "A",
   "status": "integration pilot, default off; not submitted",
-  "builds_on": "sr-51/inkling2-unloop24-xsa-mhar-60m@cfa9542a",
-  "submission_sha256": "36d119a4861126dc5f575f08d26c1000ddbcf80b7d054e308e8c22c1591ba820",
-  "bytes": 75402,
+  "builds_on": "sr-51/inkling2-argsprior-pilot@ae6fc43d",
+  "submission_sha256": "d7f6a4614c98d9d1942e485439bfa6f28bdf80bf972d8fb324d115bf98be006f",
+  "bytes": 75811,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "notes": "Optional U7 exact tool-argument prior; no fit tables or holdout manifest in recipe. Retains original default pending two-seed gate. No official H100 timing."
