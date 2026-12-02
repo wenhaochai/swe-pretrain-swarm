@@ -1,6 +1,7 @@
 """Zero-Idle Lock-Free Multi-Rank Memmap ExtraShardStreamer for /data/train/extra/ (Group B, sr-39).
 
-Streams JS-ranked curated `<think>` OpenHands subsets (`b4:1, b1:1, b3:1, a:1`, optional `b4:0, b1:0`)
+Discovers schema-compatible multi-tool `<think>` agent subsets dynamically at runtime against
+`<data>/train/sessions.jsonl.gz` (zero hardcoded subset names per README §1.2) and streams them
 in parallel across all `world` DDP ranks (zero GIL contention, ~16M tok/s aggregate on 8 ranks) using
 `pyarrow.input_stream` + thread-pooled `CopyTikTok` encoding and `ToolArgsTokenTagger` pre-tagging,
 publishing atomic POSIX `/dev/shm` memmap shards (`shard_r{rank}_{seq:04d}.done`) while all 8 GPUs
@@ -20,6 +21,7 @@ import gzip
 import json
 import math
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -30,28 +32,162 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 
-DEFAULT_TIER_WEIGHTS = {
-    ("b4", 1): 2.00,
-    ("b3", 1): 1.30,
-    ("c8", 1): 1.20,
-    ("b1", 1): 1.20,
-    ("c11", 1): 1.00,
-    ("c12", 1): 1.00,
-    ("a", 1): 0.75,
-    ("b4", 0): 0.40,
-    ("b1", 0): 0.35,
-    ("b3", 0): 0.25,
-    ("b4", 2): 1.40,
-    ("b1", 2): 0.90,
-    ("b3", 2): 0.70,
-    ("a", 2): 0.60,
-}
-
-
 _SYS_HDR = "<|start_header_id|>system<|end_header_id|>"
+_RE_ARGS_PROBE = re.compile(
+    r'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
+    re.DOTALL,
+)
+_RE_TC_NAME = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
+_RE_SUBMIT_NONEMPTY = re.compile(
+    r'<tool_call>\n\{"name": "submit",\s*"arguments":\s*\{(?!\s*\})',
+)
 
 
-def normalize_extra_text(text: str, subset: str = "", modal_sys_body: str = "") -> str:
+def _norm_tool_name(name: str) -> str:
+    if name == "bash":
+        return "execute_bash"
+    if name == "submit":
+        return "finish"
+    return name
+
+
+def discover_extra_sources_auto(extra_root: str, primary_dir: str, max_probe_docs: int = 16):
+    """Zero-hardcoding runtime discovery & quality ranking of `<extra_root>/<sub_dir>/sessions.jsonl.gz`."""
+    if not extra_root or not os.path.isdir(extra_root):
+        return []
+    prim_tools = set()
+    prim_sys_prefixes = set()
+    prim_gz = os.path.join(str(primary_dir), "sessions.jsonl.gz")
+    if os.path.isfile(prim_gz):
+        try:
+            with gzip.open(prim_gz, "rb") as f:
+                for i, raw in enumerate(f):
+                    if i >= 24:
+                        break
+                    if not raw:
+                        continue
+                    txt = json.loads(raw).get("text") or ""
+                    p = txt.find(_SYS_HDR)
+                    if p >= 0:
+                        prim_sys_prefixes.add(txt[p + len(_SYS_HDR) : p + len(_SYS_HDR) + 120])
+                    for m in _RE_TC_NAME.finditer(txt):
+                        prim_tools.add(m.group(1))
+        except Exception:
+            pass
+    action_tools = {t for t in prim_tools if t not in ("think", "finish", "submit")}
+    min_action_tools = min(2, max(1, len(action_tools))) if action_tools else 1
+
+    strict_hits = []
+    fallback_hits = []
+    try:
+        subdirs = sorted(os.listdir(extra_root))
+    except OSError:
+        return []
+
+    for sub in subdirs:
+        gz_p = os.path.join(extra_root, sub, "sessions.jsonl.gz")
+        if not os.path.isfile(gz_p):
+            continue
+        n_docs = 0
+        n_think = 0
+        n_res1 = 0
+        tc_tot = 0
+        tc_in_prim = 0
+        arg_tot = 0
+        tc_nonempty = 0
+        sys_match = 0
+        act_counts = collections.Counter()
+        langs = set()
+        try:
+            with gzip.open(gz_p, "rb") as f:
+                for raw in f:
+                    if not raw:
+                        continue
+                    try:
+                        d = json.loads(raw)
+                    except Exception:
+                        continue
+                    n_docs += 1
+                    if d.get("resolved") in (1, True):
+                        n_res1 += 1
+                    langs.add(str(d.get("language") or "unk").lower())
+                    txt = d.get("text") or ""
+                    if "<think>" in txt:
+                        n_think += 1
+                    p = txt.find(_SYS_HDR)
+                    if p >= 0 and prim_sys_prefixes and (txt[p + len(_SYS_HDR) : p + len(_SYS_HDR) + 120] in prim_sys_prefixes):
+                        sys_match += 1
+                    for m in _RE_TC_NAME.finditer(txt):
+                        tn = _norm_tool_name(m.group(1))
+                        tc_tot += 1
+                        if (not prim_tools) or (tn in prim_tools):
+                            tc_in_prim += 1
+                        if tn in action_tools:
+                            act_counts[tn] += 1
+                    if tc_in_prim > 0:
+                        for ma in _RE_ARGS_PROBE.finditer(txt):
+                            arg_tot += 1
+                            if ma.group(1).strip() != "{}":
+                                tc_nonempty += 1
+                    if n_docs >= max_probe_docs:
+                        break
+        except Exception:
+            continue
+        if n_docs == 0 or tc_tot == 0:
+            continue
+        think_rate = float(n_think) / float(n_docs)
+        tc_ov = float(tc_in_prim) / float(tc_tot)
+        res1_rate = float(n_res1) / float(n_docs)
+        ne_rate = (float(tc_nonempty) / float(arg_tot)) if arg_tot > 0 else 1.0
+        sm_rate = float(sys_match) / float(n_docs)
+        n_act_div = sum(1 for _, c in act_counts.items() if float(c) >= 0.04 * float(tc_tot))
+        res_mode = 1 if res1_rate > 0.0 else 2
+        w = round((0.55 + 0.70 * ne_rate + 0.65 * sm_rate) * (1.15 if len(langs) >= 3 else 1.0), 2)
+        if think_rate >= 0.50 and tc_ov >= 0.80 and (not action_tools or n_act_div >= min_action_tools):
+            strict_hits.append((sub, res_mode, max(0.20, w)))
+        elif think_rate >= 0.25 and tc_ov >= 0.50:
+            fallback_hits.append((sub, res_mode, max(0.20, round(0.6 * w, 2))))
+
+    chosen = strict_hits if strict_hits else fallback_hits
+    chosen.sort(key=lambda x: (-x[2], x[0]))
+    return chosen
+
+
+def probe_primary_empty_args_rate(data_dir: str, max_docs: int = 96) -> float:
+    """Runtime-adaptive check on primary `<data_dir>/sessions.jsonl.gz` (0 hardcoding per README §1.2)."""
+    gz_p = os.path.join(str(data_dir), "sessions.jsonl.gz")
+    if not os.path.isfile(gz_p):
+        return 0.0
+    n_tot = 0
+    n_empty = 0
+    docs = 0
+    try:
+        with gzip.open(gz_p, "rb") as f:
+            for raw in f:
+                if not raw:
+                    continue
+                try:
+                    txt = json.loads(raw).get("text") or ""
+                except Exception:
+                    continue
+                for m in _RE_ARGS_PROBE.finditer(txt):
+                    n_tot += 1
+                    if m.group(1).strip() == "{}":
+                        n_empty += 1
+                docs += 1
+                if docs >= max_docs:
+                    break
+    except Exception:
+        return 0.0
+    return (float(n_empty) / float(n_tot)) if n_tot > 0 else 0.0
+
+
+def normalize_extra_text(
+    text: str,
+    subset: str = "",
+    modal_sys_body: str = "",
+    mask_empty_args: bool = True,
+) -> str:
     """Losslessly aligns extra/ tool names, OBSERVATION banners, and <system> body to /data/train schema."""
     if modal_sys_body:
         bos = "<|begin_of_text|>"
@@ -64,7 +200,11 @@ def normalize_extra_text(text: str, subset: str = "", modal_sys_body: str = "") 
     if '<tool_call>\n{"name": "bash",' in text:
         text = text.replace('<tool_call>\n{"name": "bash",', '<tool_call>\n{"name": "execute_bash",')
     if '<tool_call>\n{"name": "submit",' in text:
-        text = text.replace('<tool_call>\n{"name": "submit",', '<tool_call>\n{"name": "finish",')
+        if mask_empty_args:
+            # Map non-empty submit calls to finish, while keeping empty `submit{}` distinct from `finish`
+            text = _RE_SUBMIT_NONEMPTY.sub('<tool_call>\n{"name": "finish", "arguments": {', text)
+        else:
+            text = text.replace('<tool_call>\n{"name": "submit",', '<tool_call>\n{"name": "finish",')
     if "<tool_response>OBSERVATION:\n" in text:
         text = text.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
     return text
@@ -77,9 +217,12 @@ def norm_repo_key(repo: str) -> str:
 
 
 def parse_extra_sources(spec: str):
-    """Parses `'b4:1,b1:1,b3:1,a:1'` or `'b4:1:2.0,b1:1:1.2'` into `[(subset, res_mode, tier_weight), ...]`."""
+    """Parses explicit `'sub:res_mode[:weight],...'` overrides; returns `[]` when `spec == 'auto'`."""
+    s_clean = (spec or "").strip()
+    if not s_clean or s_clean.lower() == "auto":
+        return []
     out = []
-    for item in (spec or "").split(","):
+    for item in s_clean.split(","):
         item = item.strip()
         if not item:
             continue
@@ -88,10 +231,7 @@ def parse_extra_sources(spec: str):
         if not sub:
             continue
         res_mode = int(parts[1]) if len(parts) >= 2 and parts[1].strip() != "" else 1
-        if len(parts) >= 3 and parts[2].strip() != "":
-            w = float(parts[2])
-        else:
-            w = float(DEFAULT_TIER_WEIGHTS.get((sub, res_mode), 1.0))
+        w = float(parts[2]) if len(parts) >= 3 and parts[2].strip() != "" else 1.0
         out.append((sub, res_mode, max(0.05, w)))
     return out
 
@@ -242,7 +382,7 @@ class ExtraShardStreamer:
         ctok,
         tagger,
         holdout_repos_norm,
-        sources_spec: str = "b4:1,b1:1,b3:1,a:1",
+        sources_spec: str = "auto",
         max_toks: int = 3_600_000_000,
         shard_target_toks: int = 16_000_000,
         rank: int = 0,
@@ -258,9 +398,14 @@ class ExtraShardStreamer:
         self.rank = int(rank)
         self.world = max(1, int(world))
         self.modal_sys_body = next(iter((getattr(ctok, "system_bodies", None) or {}).keys()), "")
+        primary_dir = os.path.dirname(os.path.normpath(self.extra_root))
+        self.primary_empty_args_rate = probe_primary_empty_args_rate(primary_dir)
+        self.mask_empty_args = bool(self.primary_empty_args_rate < 0.05)
         parsed_sources = parse_extra_sources(sources_spec)
         if os.path.isdir(self.extra_root):
             avail = [s for s in parsed_sources if os.path.isfile(os.path.join(self.extra_root, s[0], "sessions.jsonl.gz"))]
+            if not avail:
+                avail = discover_extra_sources_auto(self.extra_root, primary_dir)
             if not avail:
                 avail = [
                     (fn, 1, 1.0)
@@ -311,6 +456,8 @@ class ExtraShardStreamer:
                 "done": bool(self._done_evt.is_set()),
                 "error": self._error,
                 "elapsed_s": round(time.perf_counter() - self._t0, 2),
+                "primary_empty_args_rate": round(float(self.primary_empty_args_rate), 6),
+                "mask_empty_args": bool(self.mask_empty_args),
                 "sources": list(self._source_stats),
             }
 
@@ -357,6 +504,28 @@ class ExtraShardStreamer:
         has_eos = int(arr[-1]) == eos_id
         ids_no_eos = np.asarray(arr[:L - int(has_eos)], dtype=np.int64)
         cats = self.tagger.tag_session_slice(ids_no_eos, 0, L)
+        if self.mask_empty_args:
+            is_arg = (cats == 6) | (cats == 7)
+            if bool(is_arg.any()):
+                pb = self.ctok.pb
+                n_c = min(len(ids_no_eos), len(cats))
+                idx_a = np.flatnonzero(is_arg[:n_c])
+                if len(idx_a) > 0:
+                    splits = np.flatnonzero(np.diff(idx_a) > 1) + 1
+                    for run in np.split(idx_a, splits):
+                        if len(run) <= 6:
+                            b_span = b"".join(pb[int(ids_no_eos[p])] for p in run).strip()
+                            if b_span == b"{}":
+                                # Demote stub `{}` span + enclosing `<tool_call>` shell (`cat==5`) to `cat=1` (`w_sys`)
+                                cats[run] = 1
+                                lo = int(run[0]) - 1
+                                while lo >= 0 and cats[lo] == 5:
+                                    cats[lo] = 1
+                                    lo -= 1
+                                hi = int(run[-1]) + 1
+                                while hi < n_c and cats[hi] == 5:
+                                    cats[hi] = 1
+                                    hi += 1
         if not bool(((cats == 6) | (cats == 7)).any()):
             return None
         return arr, cats
@@ -531,7 +700,7 @@ class ExtraShardStreamer:
                             if not txt or "<think>" not in txt:
                                 src_skip_nothink += 1
                                 continue
-                            txt = normalize_extra_text(txt, sub, self.modal_sys_body)
+                            txt = normalize_extra_text(txt, sub, self.modal_sys_body, self.mask_empty_args)
                             lg = str(d.get("language") or "unk").lower()
                             pending_texts.append(txt)
                             pending_langs.append(lg)
@@ -546,10 +715,16 @@ class ExtraShardStreamer:
 
                     if not hit_cap and buf and not self._stop_evt.is_set() and self._total_toks < self.max_toks:
                         hdr = buf[:512]
+                        has_r1 = (
+                            (b'"resolved": 1' in hdr)
+                            or (b'"resolved":1' in hdr)
+                            or (b'"resolved": true' in hdr)
+                            or (b'"resolved":true' in hdr)
+                        )
                         ok_hdr = (
                             (res_mode == 2)
-                            or (res_mode == 1 and ((b'"resolved": 1' in hdr) or (b'"resolved":1' in hdr)))
-                            or (res_mode == 0 and (b'"resolved": 1' not in hdr) and (b'"resolved":1' not in hdr))
+                            or (res_mode == 1 and has_r1)
+                            or (res_mode == 0 and not has_r1)
                         )
                         if ok_hdr and (b"<think>" in buf):
                             cur_m = match_idx
@@ -566,7 +741,9 @@ class ExtraShardStreamer:
                                         and (res_mode == 2 or (res_mode == 1 and r_val == 1) or (res_mode == 0 and r_val != 1))
                                         and (not rk or rk not in self.holdout_repos_norm)
                                     ):
-                                        pending_texts.append(normalize_extra_text(txt, sub))
+                                        pending_texts.append(
+                                            normalize_extra_text(txt, sub, self.modal_sys_body, self.mask_empty_args)
+                                        )
                                         pending_langs.append(str(d.get("language") or "unk").lower())
                                 except Exception:
                                     pass

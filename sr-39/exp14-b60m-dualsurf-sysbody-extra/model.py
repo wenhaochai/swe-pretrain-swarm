@@ -879,18 +879,28 @@ class MHGAULayer(nn.Module):
         self.input_layernorm = nn.Parameter(torch.ones(D))
         self.post_gau_layernorm = nn.Parameter(torch.full((D,), self.post_ln_init))
         self.mlp_dim = int(c.get("mlp_dim", 0))
+        self.use_mlp_x0 = bool(c.get("use_mlp_x0", False)) and (self.mlp_dim > 0)
+        self.mlp_x0_init = float(c.get("mlp_x0_init", 0.1))
         if self.mlp_dim > 0:
             self.w_gate = nn.Linear(D, self.mlp_dim, bias=False)
             self.w_up = nn.Linear(D, self.mlp_dim, bias=False)
             self.w_down = nn.Linear(self.mlp_dim, D, bias=False)
             self.mlp_layernorm = nn.Parameter(torch.ones(D))
             self.post_mlp_layernorm = nn.Parameter(torch.full((D,), self.post_ln_init))
+            if self.use_mlp_x0:
+                self.mlp_resid_scale = nn.Parameter(torch.full((1,), 1.0))
+                self.mlp_x0_scale = nn.Parameter(torch.full((1,), self.mlp_x0_init))
+            else:
+                self.register_parameter("mlp_resid_scale", None)
+                self.register_parameter("mlp_x0_scale", None)
         else:
             self.w_gate = None
             self.w_up = None
             self.w_down = None
             self.register_parameter("mlp_layernorm", None)
             self.register_parameter("post_mlp_layernorm", None)
+            self.register_parameter("mlp_resid_scale", None)
+            self.register_parameter("mlp_x0_scale", None)
 
     def _make_beta_init(self) -> torch.Tensor:
         if self.g_u == 1:
@@ -933,7 +943,14 @@ class MHGAULayer(nn.Module):
         if return_xmid:
             return x_mid
         if self.mlp_dim > 0:
-            h_mlp = rms_norm(x_mid, self.mlp_layernorm, self.eps)
+            if self.mlp_resid_scale is not None and self.mlp_x0_scale is not None:
+                mlp_in = (
+                    self.mlp_resid_scale.to(torch.float32) * x_mid.float()
+                    + self.mlp_x0_scale.to(torch.float32) * x0.float()
+                )
+                h_mlp = rms_norm(mlp_in, self.mlp_layernorm, self.eps).to(x_mid.dtype)
+            else:
+                h_mlp = rms_norm(x_mid, self.mlp_layernorm, self.eps)
             dt = h_mlp.dtype
             g = F.linear(h_mlp, self.w_gate.weight.to(dt))
             up = F.linear(h_mlp, self.w_up.weight.to(dt))
@@ -946,7 +963,7 @@ class MHGAULayer(nn.Module):
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -963,7 +980,8 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self.reset_parameters()
+        if init_weights:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1075,6 +1093,10 @@ class MHGAU(nn.Module):
                     lin.weight.copy_(tn(lin.weight.shape) / math.sqrt(lin.weight.shape[1]))
                 blk.mlp_layernorm.fill_(1.0)
                 blk.post_mlp_layernorm.fill_(blk.post_ln_init)
+                if blk.mlp_resid_scale is not None:
+                    blk.mlp_resid_scale.fill_(1.0)
+                if blk.mlp_x0_scale is not None:
+                    blk.mlp_x0_scale.fill_(blk.mlp_x0_init)
         self._ws_dirty = True
 
     def _resolve_aux_masks(self, ids_flat, doc_keep, log_pos, sink_local):
@@ -1221,7 +1243,9 @@ class MHGAU(nn.Module):
                         W_o_l, None if direct_leaf else blk.w_o.weight,
                         blk.post_gau_layernorm,
                         x0, None,
-                        self._const_one, self._const_zero, None,
+                        blk.mlp_resid_scale if blk.mlp_resid_scale is not None else self._const_one,
+                        blk.mlp_x0_scale if blk.mlp_x0_scale is not None else self._const_zero,
+                        None,
                         blk.mlp_layernorm,
                         blk.H, blk.KV, blk.g_u, blk.use_ctw, False, direct_leaf, blk.eps,
                     )
@@ -1540,6 +1564,32 @@ class _M:
         return torch.cat(outs, dim=0)
 
 
+def _load_mhgau_fast(c: dict, sd_path: str, device) -> MHGAU:
+    dev = torch.device(device)
+    sd = torch.load(sd_path, map_location=dev)
+    try:
+        with torch.device("meta"):
+            m = MHGAU(c, init_weights=False)
+        sd_norm = {
+            k: (
+                v.to(device=dev, dtype=torch.float32).contiguous()
+                if (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous())
+                else v
+            )
+            for k, v in sd.items()
+        }
+        m.load_state_dict(sd_norm, assign=True)
+        m._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+        m._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
+        m.eval()
+        return m
+    except Exception:
+        m = MHGAU(c).to(dev)
+        m.load_state_dict(sd)
+        m.eval()
+        return m
+
+
 def load(out_dir, device):
     cfg = json.load(open(os.path.join(out_dir, "config.json")))
     custom_path = os.path.join(out_dir, "custom_tok.json")
@@ -1554,20 +1604,14 @@ def load(out_dir, device):
     if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
         models = []
         for mem in ens_cfg["members"]:
-            m_i = MHGAU(mem["model"]).to(device)
-            sd_i = torch.load(os.path.join(out_dir, mem["weights_file"]), map_location=device)
-            m_i.load_state_dict(sd_i)
-            m_i.eval()
+            m_i = _load_mhgau_fast(mem["model"], os.path.join(out_dir, mem["weights_file"]), device)
             models.append(m_i)
         model = models[0]
         extra_models = models[1:]
         ens_weights = ens_cfg.get("weights", None)
         ens_temps = ens_cfg.get("temps", None)
     else:
-        model = MHGAU(cfg["model"]).to(device)
-        sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
-        model.load_state_dict(sd)
-        model.eval()
+        model = _load_mhgau_fast(cfg["model"], os.path.join(out_dir, "model.pt"), device)
         extra_models = None
         ens_weights = None
         ens_temps = None
