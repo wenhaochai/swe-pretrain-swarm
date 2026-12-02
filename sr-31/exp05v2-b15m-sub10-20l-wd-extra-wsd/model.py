@@ -1,7 +1,7 @@
 """Pure-Static Hybrid Copy-GAU + SwiGLU Causal Language Model (`sr-31` Group B Data Efficiency).
 
 Strictly Rule-1 compliant (`ANNOUNCEMENTS 14:00 UTC`):
-  - Pure static causal trunk + static linear head (`0` pointer, `0` copy-mixer, `0` test-time adaptation).
+  - Pure static causal trunk + static linear head (`0` external retrieval, `0` test-time adaptation).
   - Supports both standard unshared `L`-layer `MHGAU` (`sr-35/exp04@e3b8d3a9` #1 overall) and
     `(B31-2) Parcae-LoopCore` (`Prairie et al., 2026`, `arXiv:2604.12946`; `Zeitoun et al., 2026`, `arXiv:2604.21254`)
     `begin + Kx middle + end` parameter-shared middle-block looping with per-visit `Hyperloop` residual scales,
@@ -1038,8 +1038,9 @@ class MHGAU(nn.Module):
         self.lm_head = nn.Linear(D, V, bias=False)
         # (B31-1b) Static folded cross-repo specificity prior logit bias (`0.0 s` inference cost!)
         self.register_buffer("logit_bias", torch.zeros(V, dtype=torch.float32))
-        # Compile-away SurfaceEmbedding row lookup (`@sr-51`); folded into `embed.weight` after training/SWA
+        # Compile-away DualSurface row lookups (`@sr-51` / `@sr-26`); folded into `embed.weight` & `lm_head.weight` post-SWA
         self.register_buffer("surface_rows", None, persistent=False)
+        self.register_buffer("head_surface_rows", None, persistent=False)
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
         self._packed_ws = None
@@ -1052,21 +1053,37 @@ class MHGAU(nn.Module):
         else:
             self.surface_rows = rows.to(device=self.embed.weight.device, dtype=torch.long).contiguous()
 
+    def set_head_surface_rows(self, rows):
+        if rows is None:
+            self.head_surface_rows = None
+        else:
+            self.head_surface_rows = rows.to(device=self.lm_head.weight.device, dtype=torch.long).contiguous()
+
     def embed_tokens(self, ids: torch.Tensor) -> torch.Tensor:
         if self.surface_rows is not None:
             return LEX.embed(ids, self.embed.weight, self.surface_rows)
         return self.embed(ids)
 
+    def effective_head_weight(self) -> torch.Tensor:
+        if self.head_surface_rows is not None:
+            return LEX.compose_vocab(self.lm_head.weight, self.head_surface_rows)
+        return self.lm_head.weight
+
     @torch.no_grad()
     def fold_surface_rows(self) -> bool:
-        if self.surface_rows is None:
-            return False
-        V = int(self.embed.weight.shape[0])
-        ids = torch.arange(V, device=self.embed.weight.device, dtype=torch.long)
-        folded = LEX.embed(ids, self.embed.weight, self.surface_rows)
-        self.embed.weight.copy_(folded)
-        self.surface_rows = None
-        return True
+        folded_any = False
+        if self.surface_rows is not None:
+            V = int(self.embed.weight.shape[0])
+            ids = torch.arange(V, device=self.embed.weight.device, dtype=torch.long)
+            folded = LEX.embed(ids, self.embed.weight, self.surface_rows)
+            self.embed.weight.copy_(folded)
+            self.surface_rows = None
+            folded_any = True
+        if self.head_surface_rows is not None:
+            LEX.fold_surface_rows_(self.lm_head.weight, self.head_surface_rows)
+            self.head_surface_rows = None
+            folded_any = True
+        return folded_any
 
     def get_visit_provider(self, v_idx: int):
         ex_i = self._visit_extra_idx[v_idx]
@@ -1545,7 +1562,7 @@ class _StaticM:
         if T > self._cos_max.shape[0]:
             self._cos_max, self._sin_max = rope_tables(T, self.rope_dim, self.rope_theta, self.device)
 
-        W_act = self.model.lm_head.weight
+        W_act = self.model.effective_head_weight()
         bias = self.model.logit_bias
         has_bias = bool((bias.abs().max().item() > 0.0)) if bias is not None else False
         bias_row = bias.float().view(1, V) if has_bias else None

@@ -13,6 +13,8 @@ import os
 import torch
 import torch.distributed as dist
 
+import lexical as LEX
+
 PE_COEFFS = (
     (8.156554524902461, -22.48329292557795, 15.878769915207462),
     (4.042929935166739, -2.808917465908714, 0.5000178451051316),
@@ -71,7 +73,16 @@ def _muon_shard_step_col(
     return newP.to(act_dtype)
 
 
-def _adamh_sharded_part1(W_sh, g_sh, mu_sh, nu_sh, clip_coef, b1: float, one_m_b2_t, bc1, bc2, eps: float):
+def _adamh_sharded_part1(
+    W_sh, g_sh, mu_sh, nu_sh, head_r0_priv, head_valid_mask,
+    clip_coef, b1: float, one_m_b2_t, bc1, bc2, eps: float, row_eq: float,
+):
+    if row_eq > 0.0:
+        d_priv = W_sh.shape[1] // 2
+        w_priv = W_sh[:, :d_priv]
+        rn = w_priv.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+        scale = 1.0 + row_eq * head_valid_mask * (head_r0_priv / rn - 1.0)
+        w_priv.mul_(scale)
     gf = g_sh.float() * clip_coef
     mu_sh.lerp_(gf, 1.0 - b1)
     nu_sh.lerp_(gf * gf, one_m_b2_t)
@@ -105,10 +116,19 @@ _adamh_sh2_c = _adamh_sharded_part2
 
 def compile_optim_helpers(**kw):
     global _muon_shard_c_row, _muon_shard_c_col, _adamh_sh1_c, _adamh_sh2_c
-    _muon_shard_c_row = torch.compile(_muon_shard_step_row, **kw)
-    _muon_shard_c_col = torch.compile(_muon_shard_step_col, **kw)
-    _adamh_sh1_c = torch.compile(_adamh_sharded_part1, **kw)
-    _adamh_sh2_c = torch.compile(_adamh_sharded_part2, **kw)
+    backend = kw.pop("backend", os.environ.get("NANOTB_COMPILE_BACKEND", "inductor"))
+    _muon_shard_c_row = torch.compile(_muon_shard_step_row, backend=backend, **kw)
+    _muon_shard_c_col = torch.compile(_muon_shard_step_col, backend=backend, **kw)
+    _adamh_sh1_c = torch.compile(_adamh_sharded_part1, backend=backend, **kw)
+    _adamh_sh2_c = torch.compile(_adamh_sharded_part2, backend=backend, **kw)
+
+
+def reset_compiled_helpers():
+    global _muon_shard_c_row, _muon_shard_c_col, _adamh_sh1_c, _adamh_sh2_c
+    _muon_shard_c_row = _muon_shard_step_row
+    _muon_shard_c_col = _muon_shard_step_col
+    _adamh_sh1_c = _adamh_sharded_part1
+    _adamh_sh2_c = _adamh_sharded_part2
 
 
 enable_compiled_helpers = compile_optim_helpers
@@ -132,6 +152,8 @@ class ShardedSplitMuonH:
         mom_warm_steps: int = 200,
         emb_wd: float = 0.0,
         norm_wd: float = 0.0,
+        head_row_eq: float = 0.0,
+        head_surface_rows=None,
     ):
         self.model = model
         self.rank, self.world = rank, world
@@ -141,6 +163,7 @@ class ShardedSplitMuonH:
         self.mom_warm_steps = int(mom_warm_steps)
         self.emb_wd = float(emb_wd)
         self.norm_wd = float(norm_wd)
+        self.head_row_eq = float(head_row_eq)
         dev = model.embed.weight.device
         self.dev = dev
         self.act_dtype = (
@@ -273,13 +296,28 @@ class ShardedSplitMuonH:
         self.head_valid_rows = max(0, self.head_r1 - self.head_r0)
         self.head_has_pad = (self.head_vocab_pad != V)
 
+        self.head_surface_rows = (
+            head_surface_rows.to(device=dev, dtype=torch.long).contiguous()
+            if head_surface_rows is not None
+            else None
+        )
         self.head_act_pad = torch.zeros((self.head_vocab_pad, D), dtype=self.act_dtype, device=dev)
         self.head_act_pad[:V].copy_(self.head.detach().to(self.act_dtype))
         self.head_act = self.head_act_pad[:V]
+        if self.head_surface_rows is not None:
+            LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
 
         self.head_sh = torch.zeros((self.head_per_rank, D), dtype=torch.float32, device=dev)
         if self.head_valid_rows > 0:
             self.head_sh[:self.head_valid_rows].copy_(self.head.detach()[self.head_r0:self.head_r1].float())
+        d_priv = max(1, D // 2)
+        self.head_r0_priv = torch.ones((self.head_per_rank, 1), dtype=torch.float32, device=dev)
+        self.head_valid_mask = torch.zeros((self.head_per_rank, 1), dtype=torch.float32, device=dev)
+        if self.head_valid_rows > 0:
+            self.head_r0_priv[:self.head_valid_rows].copy_(
+                self.head_sh[:self.head_valid_rows, :d_priv].norm(dim=-1, keepdim=True).clamp(min=1e-8)
+            )
+            self.head_valid_mask[:self.head_valid_rows] = 1.0
         self.h_mu_sh = torch.zeros_like(self.head_sh)
         self.h_nu_sh = torch.zeros_like(self.head_sh)
         self.g_head_sh = torch.zeros_like(self.head_sh)
@@ -486,6 +524,7 @@ class ShardedSplitMuonH:
         mom = torch.tensor(0.90, dtype=torch.float32, device=self.dev)
         va = torch.tensor(0.05, dtype=torch.float32, device=self.dev)
         omb2 = torch.tensor(1.0 - self.b2, dtype=torch.float32, device=self.dev)
+        r_head_t = torch.tensor(self._init_head_norm, dtype=torch.float32, device=self.dev)
         for key in self.groups:
             d_out, d_in = key
             fn = _muon_shard_c_col if d_out < d_in else _muon_shard_c_row
@@ -493,13 +532,16 @@ class ShardedSplitMuonH:
             g_tmp = torch.zeros_like(self.g_sh_buf[key])
             b_tmp = torch.zeros_like(self.buf_sh[key])
             v_tmp = torch.zeros_like(self.v_bufs[key])
-            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, one, mom, zero, va, one, self.act_dtype)
+            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, self.r0_sh[key], one, mom, zero, va, one, one, self.act_dtype)
         h_tmp = self.head_sh.clone()
         gh_tmp = torch.zeros_like(self.g_head_sh)
         hm_tmp = torch.zeros_like(self.h_mu_sh)
         hn_tmp = torch.zeros_like(self.h_nu_sh)
-        u_tmp, sc_tmp = _adamh_sh1_c(h_tmp, gh_tmp, hm_tmp, hn_tmp, one, self.b1, omb2, one, one, self.eps)
-        _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
+        u_tmp, sc_tmp = _adamh_sh1_c(
+            h_tmp, gh_tmp, hm_tmp, hn_tmp, self.head_r0_priv, self.head_valid_mask,
+            one, self.b1, omb2, one, one, self.eps, self.head_row_eq,
+        )
+        _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, r_head_t, self.act_dtype)
 
     @torch.no_grad()
     def reset_from_model(self):
@@ -511,6 +553,7 @@ class ShardedSplitMuonH:
                 oi = p_idx[s0 + k]
                 src = self.muon_params[oi].t() if self.is_transposed[oi] else self.muon_params[oi]
                 self.P_sh[key][k].copy_(src.float())
+            self.r0_sh[key].copy_(torch.linalg.matrix_norm(self.P_sh[key], keepdim=True).clamp(min=1e-10))
             for k, m_i in enumerate(p_idx):
                 src = self.muon_params[m_i].t() if self.is_transposed[m_i] else self.muon_params[m_i]
                 self.w_act_tot[key][k].copy_(src.to(self.act_dtype))
@@ -519,9 +562,16 @@ class ShardedSplitMuonH:
         self._refresh_uvqk_leaves()
         self.head_act_pad.zero_()
         self.head_act_pad[:self.head_vocab].copy_(self.head.detach().to(self.act_dtype))
+        if self.head_surface_rows is not None:
+            LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
         self.head_sh.zero_()
+        d_priv = max(1, self.head.shape[1] // 2)
+        self.head_r0_priv.fill_(1.0)
         if self.head_valid_rows > 0:
             self.head_sh[:self.head_valid_rows].copy_(self.head.detach()[self.head_r0:self.head_r1].float())
+            self.head_r0_priv[:self.head_valid_rows].copy_(
+                self.head_sh[:self.head_valid_rows, :d_priv].norm(dim=-1, keepdim=True).clamp(min=1e-8)
+            )
         self.h_mu_sh.zero_()
         self.h_nu_sh.zero_()
         self.g_head_sh.zero_()
@@ -832,7 +882,8 @@ class ShardedSplitMuonH:
 
         u_head_sh, head_scalars = _adamh_sh1_c(
             self.head_sh, self.g_head_sh, self.h_mu_sh, self.h_nu_sh,
-            clip_head, self.b1, one_m_b2_h, bc1_h, bc2_h, self.eps,
+            self.head_r0_priv, self.head_valid_mask,
+            clip_head, self.b1, one_m_b2_h, bc1_h, bc2_h, self.eps, self.head_row_eq,
         )
         head_sc_work = dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM, async_op=True) if use_dist else None
 
@@ -888,9 +939,9 @@ class ShardedSplitMuonH:
             grp["betas"] = (self.b1, b2_head_eff)
         self.adam.step()
 
-        # (B31-4b) PairSym-ScaleWD: centered contraction toward initial RMSNorm scale (`Su, 2026`, `kexue.fm/11985`)
+        # (B31-4b) PairSym-ScaleWD + AdamC (`Su, 2026`; `AdamC, arXiv 2506.02285`: `lambda_t = lambda * eta_t / eta_max`)
         if self.norm_wd > 0.0 and adam_lr > 0.0:
-            shrink = min(0.05, float(adam_lr) * self.norm_wd)
+            shrink = min(0.05, float(adam_lr) * self.norm_wd * max(0.0, float(emb_wd_mult)))
             for p, p0 in zip(self._norm_1d_params, self._norm_1d_init):
                 p.lerp_(p0, shrink)
 
@@ -903,4 +954,6 @@ class ShardedSplitMuonH:
                     w = self.w_act_tot[key][pos]
                     self.muon_params[oi].copy_(w.t() if self.is_transposed[oi] else w)
             self.head.copy_(self.head_act[:self.head_vocab])
+        if self.head_surface_rows is not None:
+            LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
         return stats

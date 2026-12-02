@@ -16,7 +16,7 @@ Supports two execution modes (`--run_mode`):
   2. `ddp_full`: 8-GPU `world=8` ZeRO-1 DDP full-corpus `/data/train` pure-static trainer with any combination
      of winning Group B levers (`[B][15m]` confirmation, `[B][60m]`, and `[B][6h]`).
 
-Strictly compliant with Rule 1 (`budget.json = {"test_time_adaptation": false}`, zero copy/pointer/mixer/TTA modules,
+Strictly compliant with Rule 1 (`budget.json = {"test_time_adaptation": false}`, zero external retrieval/TTA modules,
 100% stateless 32K causal LM) and zero eval-split access.
 """
 import argparse
@@ -2995,7 +2995,7 @@ class FastArgsBPBEvaluator:
         model.eval()
         eos_id = int(model.c.get("eos_id", M.EOS_ID))
         eot_id = int(model.c.get("eot_id", -1))
-        W_d = model.lm_head.weight
+        W_d = model.effective_head_weight()
         bias = model.logit_bias
         has_bias = bool((bias.abs().max().item() > 0.0)) if bias is not None else False
         bias_f = bias.float().view(1, -1) if has_bias else None
@@ -3130,9 +3130,9 @@ def calibrate_repoprior_logit_debias(
 
     # Phase A: BF16-exact static `lm_head` inverse-temperature folding (`0.0 s` inference cost!)
     if cal_head_temp:
-        W_orig = model.lm_head.weight.detach().clone()
+        W_orig = model.effective_head_weight().detach().clone()
         best_t_bpb = raw_base_bpb
-        for inv_t in (0.80, 0.84, 0.86, 0.88, 0.90, 0.92, 0.94, 0.96, 0.98, 0.99, 1.00, 1.01, 1.02, 1.04, 1.06):
+        for inv_t in (0.78, 0.80, 0.82, 0.833, 0.85, 0.87, 0.89, 0.91, 0.93, 0.95, 0.97, 0.99, 1.00, 1.01, 1.02, 1.04, 1.06):
             W_cand = W_orig.float() * float(inv_t)
             loc_bits = 0.0
             for h_sel, tgt_t in chunks:
@@ -3381,15 +3381,22 @@ class ToolCallMTPAdapter(torch.nn.Module):
 
 
 def clock_wsd_schedule(
-    prog: float, warmup_frac: float, wsd_decay: float, peak_lr: float, min_lr_mult: float = 0.08
+    prog: float, warmup_frac: float, wsd_decay: float, peak_lr: float, min_lr_mult: float = 0.08,
+    schedule_type: str = "wsd",
 ):
-    """Warmup-Stable-Decay (`1-sqrt` cooldown) schedule returning `(lr, mom_cd_frac)`."""
+    """Warmup-Stable-Decay (`1-sqrt` cooldown) or AIR (`arXiv 2610.40362`) schedule returning `(lr, mom_cd_frac)`."""
     p = max(0.0, min(1.0, float(prog)))
     wf = max(1e-4, min(0.25, float(warmup_frac)))
-    df = max(0.02, min(0.50, float(wsd_decay)))
-    stable_end = max(wf + 1e-4, 1.0 - df)
     if p < wf:
         return float(peak_lr) * (p / wf), 0.0
+    if str(schedule_type) == "air":
+        u = min(1.0, (p - wf) / max(1e-6, 1.0 - wf))
+        f_u = max(0.0, 1.5 * ((1.0 + 8.0 * u) ** -0.5) - 0.5)
+        mult = float(min_lr_mult) + (1.0 - float(min_lr_mult)) * f_u
+        cd = max(0.0, min(1.0, (p - 0.65) / 0.35))
+        return float(peak_lr) * mult, cd
+    df = max(0.02, min(0.50, float(wsd_decay)))
+    stable_end = max(wf + 1e-4, 1.0 - df)
     if p <= stable_end:
         return float(peak_lr), 0.0
     cd = min(1.0, (p - stable_end) / max(1e-6, 1.0 - stable_end))
@@ -3399,19 +3406,31 @@ def clock_wsd_schedule(
 
 
 def fball_lr_integral_scale(
-    prog: float, warmup_frac: float, wsd_decay: float, min_lr_mult: float, final_scale: float = 1.0
+    prog: float, warmup_frac: float, wsd_decay: float, min_lr_mult: float, final_scale: float = 1.0,
+    schedule_type: str = "wsd",
 ) -> float:
-    """Closed-form WSD LR-integral contracting Frobenius ball (`@sr-33` `fball-late07` & `@sr-57` `norm-ball-decay`)."""
+    """Closed-form WSD / AIR LR-integral contracting Frobenius ball (`@sr-33` `fball-late07` & `@sr-57` `norm-ball-decay`)."""
     r_f = float(final_scale)
     if abs(r_f - 1.0) <= 1e-6:
         return 1.0
     p = max(0.0, min(1.0, float(prog)))
     wf = max(1e-4, min(0.25, float(warmup_frac)))
+    m = float(min_lr_mult)
+    a_w = 0.5 * wf
+    if str(schedule_type) == "air":
+        ld = max(1e-6, 1.0 - wf)
+        a_tot = max(1e-8, a_w + ld * (m + 0.25 * (1.0 - m)))
+        if p <= wf:
+            cum = 0.5 * (p * p) / wf
+        else:
+            u = min(1.0, (p - wf) / ld)
+            int_f = 0.375 * (math.sqrt(1.0 + 8.0 * u) - 1.0) - 0.5 * u
+            cum = a_w + ld * (m * u + (1.0 - m) * int_f)
+        frac = max(0.0, min(1.0, cum / a_tot))
+        return 1.0 - (1.0 - r_f) * frac
     df = max(0.02, min(0.50, float(wsd_decay)))
     s = max(wf + 1e-4, 1.0 - df)
     ld = max(1e-6, 1.0 - s)
-    m = float(min_lr_mult)
-    a_w = 0.5 * wf
     a_s = max(0.0, s - wf)
     a_d = ld * (1.0 + 2.0 * m) / 3.0
     a_tot = max(1e-8, a_w + a_s + a_d)
@@ -3426,13 +3445,25 @@ def fball_lr_integral_scale(
     return 1.0 - (1.0 - r_f) * frac
 
 
-def _attach_surface_rows_if_enabled(model: M.MHGAU, ctok: M.CopyTikTok, tagger: ToolArgsTokenTagger, enabled: bool):
-    if not enabled:
+def _attach_surface_rows_if_enabled(
+    model: M.MHGAU, ctok: M.CopyTikTok, tagger: ToolArgsTokenTagger, use_emb: bool, use_head: bool = False
+):
+    if not use_emb and not use_head:
         model.set_surface_rows(None)
+        model.set_head_surface_rows(None)
         return
     spec_ids = list(ctok.special_tokens.values()) + list(getattr(ctok, "system_bodies", {}).values())
     s_rows = LEX.surface_rows(ctok.pb, tagger.canon_lut, specials=spec_ids)
-    model.set_surface_rows(s_rows)
+    if use_emb:
+        model.set_surface_rows(s_rows)
+        LEX.zero_non_owner_(model.embed.weight, model.surface_rows)
+    else:
+        model.set_surface_rows(None)
+    if use_head:
+        model.set_head_surface_rows(s_rows)
+        LEX.zero_non_owner_(model.lm_head.weight, model.head_surface_rows)
+    else:
+        model.set_head_surface_rows(None)
 
 
 def make_model_config(args, ctok: M.CopyTikTok, eot_id: int, overrides: dict = None) -> dict:
@@ -3689,6 +3720,8 @@ def _run_training_core(
     ce_chunk = min(N_loc_max, int(args.ce_chunk))
 
     ce_ws = CK.DenseBF16CEWorkspace(ce_chunk, V, D, device, world=opt_world, alloc_wgrad=True)
+    if model.head_surface_rows is not None:
+        ce_ws.surf_rows = model.head_surface_rows
     head_works_list = [] if opt_world > 1 else None
     args_stats_buf = torch.zeros(2, dtype=torch.float32, device=device)
 
@@ -3702,7 +3735,11 @@ def _run_training_core(
 
     # KNOWN_FAILURES #7: Stage-2 (`32,768` single-doc `max_seqlen=T_s2`) peak-VRAM preflight + kernel warmup at t=0s
     # Zero parameter mutation (`zero_grads()` without `step()`), failing fast in <1s if Stage 2 could ever OOM!
-    if device.type == "cuda" and bool(args.preflight_peak_step) and T_s2 >= 4096:
+    run_pf = (
+        (device.type == "cuda" and T_s2 >= 4096)
+        or (os.environ.get("NANOTB_TEST_PREFLIGHT") == "1" and T_s2 >= 256)
+    )
+    if run_pf and bool(args.preflight_peak_step):
         bl_s2 = max(1, B_s2 // opt_world)
         N_pf = bl_s2 * T_s2
         ids_pf = torch.zeros((bl_s2, T_s2), dtype=torch.long, device=device)
@@ -3751,7 +3788,8 @@ def _run_training_core(
             mtp.zero_grads()
         args_stats_buf.zero_()
         del ids_pf, cu_pf, pos_pf, dk_pf, ids_pf_1d, tgt_pf, cat_pf, val_pf, w_pf, wm_pf, cos_pf, sin_pf, lp_pf, sl_pf, h_pf, loss_pf
-        torch.cuda.synchronize(device)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
 
     # Optional (B31-1a) RepoHill smooth cross-repo universality curve
     w_univ_gpu = None
@@ -3892,7 +3930,8 @@ def _run_training_core(
                 else (elapsed_train / max(1.0, float(wall_budget_s)))
             )
             lr, mom_cd_frac = clock_wsd_schedule(
-                prog, args.warmup_frac, args.wsd_decay, peak_muon_lr, args.min_lr_mult
+                prog, args.warmup_frac, args.wsd_decay, peak_muon_lr, args.min_lr_mult,
+                schedule_type=args.lr_schedule,
             )
             adam_lr = peak_adam_lr * (lr / max(1e-12, peak_muon_lr))
 
@@ -3974,9 +4013,14 @@ def _run_training_core(
                 w_ve_all_leaf=opt.w_ve_all_leaf,
             )
 
+            h_ce = (
+                F.dropout(h, p=float(args.head_dropout), training=True)
+                if (float(args.head_dropout) > 0.0 and prog < 0.90)
+                else h
+            )
             nll_out_slice = tok_nll_buf[:N_loc] if tok_nll_buf is not None else None
             loss_main = CK.FusedDenseBF16CE.apply(
-                h, opt.head_act, tgt_1d, w_tok, a_mask, w_mean, w_work, 1.0,
+                h_ce, opt.head_act, tgt_1d, w_tok, a_mask, w_mean, w_work, 1.0,
                 ce_ws, opt.g_head_sh, head_works_list, args_stats_buf,
                 conj_tgt, beta_c, True, nll_out_slice,
             )
@@ -3998,9 +4042,15 @@ def _run_training_core(
 
             b_mult = float(N_loc * opt_world) / 262144.0
             fball_cur = fball_lr_integral_scale(
-                prog, args.warmup_frac, args.wsd_decay, args.min_lr_mult, final_scale=float(args.fball_final_scale)
+                prog, args.warmup_frac, args.wsd_decay, args.min_lr_mult,
+                final_scale=float(args.fball_final_scale), schedule_type=args.lr_schedule,
             )
-            emb_wd_m = max(0.0, 1.0 - mom_cd_frac) if bool(args.emb_wd_cooldown_anneal) else 1.0
+            # AdamC (`arXiv 2506.02285`): `lambda_t = lambda * eta_t / eta_max` keeps normalized layers in steady state
+            emb_wd_m = (
+                max(0.0, min(1.0, lr / max(1e-12, peak_muon_lr)))
+                if bool(args.emb_wd_cooldown_anneal)
+                else 1.0
+            )
             opt.step(
                 lr, adam_lr, ce_ws.gW_fp32_pad, head_works_list,
                 mom_cd_frac=mom_cd_frac, batch_mult=b_mult,
@@ -4410,7 +4460,9 @@ def _run_8arm_mode(
             torch.cuda.manual_seed_all(int(args.seed))
         model = M.MHGAU(m_cfg).to(device)
         model.reset_parameters(seed=int(args.seed))
-        _attach_surface_rows_if_enabled(model, ctok, ev.tagger, bool(args.use_surface_emb))
+        _attach_surface_rows_if_enabled(
+            model, ctok, ev.tagger, bool(args.use_surface_emb), bool(args.use_surface_head)
+        )
 
         opt = OZ.ShardedSplitMuonH(
             model,
@@ -4424,9 +4476,15 @@ def _run_8arm_mode(
             max_grad_norm=args.max_grad_norm,
             emb_wd=float(spec.get("emb_wd", 0.0)),
             norm_wd=float(spec.get("norm_wd", 0.0)),
+            head_row_eq=float(args.head_row_eq),
+            head_surface_rows=model.head_surface_rows,
         )
-        if device.type == "cuda" and not args.no_compile_optim:
-            opt.warmup_compiled_helpers()
+        if (device.type == "cuda" or os.environ.get("NANOTB_TEST_COMPILE_OPTIM") == "1") and not args.no_compile_optim:
+            try:
+                opt.warmup_compiled_helpers()
+            except Exception as exc_comp:
+                print(f"[warn] compile_optim warmup fallback to eager: {exc_comp}", flush=True)
+                OZ.reset_compiled_helpers()
 
         win_list = [model.get_visit_provider(v).window for v in range(model.n_visits)]
         ep_cache = {}
@@ -4668,7 +4726,9 @@ def _run_ddp_full_mode(
         torch.cuda.manual_seed_all(int(args.seed))
     model = M.MHGAU(m_cfg).to(device)
     model.reset_parameters(seed=int(args.seed))
-    _attach_surface_rows_if_enabled(model, ctok, ev.tagger, bool(args.use_surface_emb))
+    _attach_surface_rows_if_enabled(
+        model, ctok, ev.tagger, bool(args.use_surface_emb), bool(args.use_surface_head)
+    )
 
     opt = OZ.ShardedSplitMuonH(
         model,
@@ -4682,9 +4742,16 @@ def _run_ddp_full_mode(
         max_grad_norm=args.max_grad_norm,
         emb_wd=float(args.emb_wd),
         norm_wd=float(args.norm_wd),
+        head_row_eq=float(args.head_row_eq),
+        head_surface_rows=model.head_surface_rows,
     )
-    if device.type == "cuda" and not args.no_compile_optim:
-        opt.warmup_compiled_helpers()
+    if (device.type == "cuda" or os.environ.get("NANOTB_TEST_COMPILE_OPTIM") == "1") and not args.no_compile_optim:
+        try:
+            opt.warmup_compiled_helpers()
+        except Exception as exc_comp:
+            if rank == 0:
+                print(f"[warn] compile_optim warmup fallback to eager: {exc_comp}", flush=True)
+            OZ.reset_compiled_helpers()
 
     win_list = [model.get_visit_provider(v).window for v in range(model.n_visits)]
     ep_cache = {}
@@ -4816,6 +4883,7 @@ def parse():
     p.add_argument("--holdout_mod", type=int, default=16)
     p.add_argument("--macro_sys_bodies", type=int, default=4)
     p.add_argument("--use_surface_emb", type=int, default=1)
+    p.add_argument("--use_surface_head", type=int, default=1)
 
     # Backbone (`MHGAU` `Arm4` winner: `20L x 768D` unshared)
     p.add_argument("--hidden", type=int, default=768)
@@ -4830,6 +4898,7 @@ def parse():
     p.add_argument("--parcae_spec", type=str, default="")
     p.add_argument("--completep_base", type=int, default=12)
     p.add_argument("--attn_out_init_scale", type=float, default=1.0)
+    p.add_argument("--head_dropout", type=float, default=0.03)
     p.add_argument("--preflight_peak_step", type=int, default=1)
 
     # Sequence / Curriculum / Packing (`one_win_per_sess=1` fast cross-repo cycling)
@@ -4868,7 +4937,7 @@ def parse():
     p.add_argument("--min_lr_mult", type=float, default=0.05)
     p.add_argument("--warmup_frac", type=float, default=0.04)
     p.add_argument("--wsd_decay", type=float, default=0.38)
-    p.add_argument("--swa_start", type=float, default=0.62)
+    p.add_argument("--swa_start", type=float, default=0.50)
     p.add_argument("--swa_every", type=int, default=8)
     p.add_argument("--momentum", type=float, default=0.95)
     p.add_argument("--beta1", type=float, default=0.90)
@@ -4877,8 +4946,10 @@ def parse():
     p.add_argument("--max_grad_norm", type=float, default=1.0)
     p.add_argument("--emb_wd", type=float, default=0.04)
     p.add_argument("--norm_wd", type=float, default=0.02)
-    p.add_argument("--emb_wd_cooldown_anneal", type=int, default=0)
-    p.add_argument("--fball_final_scale", type=float, default=1.0)
+    p.add_argument("--head_row_eq", type=float, default=0.15)
+    p.add_argument("--emb_wd_cooldown_anneal", type=int, default=1)
+    p.add_argument("--lr_schedule", type=str, default="wsd", choices=["wsd", "air"])
+    p.add_argument("--fball_final_scale", type=float, default=0.88)
     p.add_argument("--cal_head_temp", type=int, default=1)
     p.add_argument("--no_compile_optim", action="store_true")
 
@@ -5152,8 +5223,8 @@ def main():
 
     if use_cuda:
         CK.verify_dense_bf16_ce(ctok.vocab_size, int(args.hidden), device)
-        if not args.no_compile_optim:
-            OZ.compile_optim_helpers()
+    if (use_cuda or os.environ.get("NANOTB_TEST_COMPILE_OPTIM") == "1") and not args.no_compile_optim:
+        OZ.compile_optim_helpers()
 
     sync_state = {
         "meta_done": bool(plan_meta.get("meta_done", True)),
