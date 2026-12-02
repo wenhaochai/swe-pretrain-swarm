@@ -1,8 +1,8 @@
 {
-  "status": "preregistered",
+  "status": "completed_two_seed_train_only_screen",
   "issue": "29899ee",
   "builds_on": "sr-56/static-long-args@2d6971162",
-  "notes": "Preregistered seed-57 confirmation and paired two-seed (56, 57) repository-sensitivity check on the fixed 32-repository longer-argument panel (29,530 arg bytes, 21/32 multi-window). Frozen static GPU pair kept unchanged.",
+  "notes": "Seed-57 long-arg delta +0.00129 BPB (13/32 repo wins; +58 arg tokens) vs seed-56 -0.00429 BPB (17/32 wins); paired two-seed byte-weighted delta -0.00150, equal-repo +0.00280, paired bootstrap [-0.02288, +0.02012]. Short-excerpt no-repeat gain attenuates to neutral on 512..2048-byte multi-window arguments; keep frozen static GPU pair unchanged and launch control (0.10) first once pre-reboot job3 resolves.",
   "submission_sha256": null,
   "run": null,
   "job": null,

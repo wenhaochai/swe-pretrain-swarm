@@ -1,0 +1,97 @@
+{
+  "manifest": {
+    "digest": "75b0b4905eed1e3adeff94c4e4f29afd7af0f207bdb96a05dc2b8841c7cbf470",
+    "sessions": 32,
+    "arg_bytes": 29530,
+    "min_arg_bytes": 514,
+    "max_arg_bytes": 1963,
+    "scanned": 3091
+  },
+  "seed56": {
+    "arms": {
+      "control": {
+        "digest": "75b0b4905eed1e3adeff94c4e4f29afd7af0f207bdb96a05dc2b8841c7cbf470",
+        "bytes": 29530,
+        "bits": 91035.67705978453,
+        "bpb": 3.082820083297817,
+        "arg_tokens": 8742,
+        "tokens": 22411,
+        "multi": 21,
+        "later_arg_tokens": 4438,
+        "checks": 8
+      },
+      "no_repeat": {
+        "digest": "75b0b4905eed1e3adeff94c4e4f29afd7af0f207bdb96a05dc2b8841c7cbf470",
+        "bytes": 29530,
+        "bits": 90908.96266044676,
+        "bpb": 3.078529043699518,
+        "arg_tokens": 8765,
+        "tokens": 22409,
+        "multi": 21,
+        "later_arg_tokens": 4466,
+        "checks": 8
+      }
+    },
+    "delta": -0.004291039598299129,
+    "repo_wins": 17
+  },
+  "seed57": {
+    "tokenizers": {
+      "control": "ccf2e984e700dcf4f071db206f2da2c77b780521f2c6c2b2e0cd3195fd446f46",
+      "no_repeat": "e38472e8a7af20c742494df7007e399bee3fd28f392bba4eda33923cd6b458e7"
+    },
+    "stage": [
+      10,
+      24,
+      14
+    ],
+    "padded": 63488,
+    "arms": {
+      "control": {
+        "digest": "75b0b4905eed1e3adeff94c4e4f29afd7af0f207bdb96a05dc2b8841c7cbf470",
+        "bytes": 29530,
+        "bits": 92036.48288740218,
+        "bpb": 3.1167112389909306,
+        "arg_tokens": 8784,
+        "tokens": 22575,
+        "multi": 20,
+        "later_arg_tokens": 4496,
+        "checks": 8
+      },
+      "no_repeat": {
+        "digest": "75b0b4905eed1e3adeff94c4e4f29afd7af0f207bdb96a05dc2b8841c7cbf470",
+        "bytes": 29530,
+        "bits": 92074.62344308197,
+        "bpb": 3.1180028257054513,
+        "arg_tokens": 8842,
+        "tokens": 22597,
+        "multi": 20,
+        "later_arg_tokens": 4521,
+        "checks": 8
+      }
+    },
+    "delta": 0.001291586714520676,
+    "repo_wins": 13
+  },
+  "paired_two_seed": {
+    "repositories": 32,
+    "arg_bytes": 29530,
+    "byte_weighted_delta": -0.001499726441889103,
+    "equal_repo_delta": 0.002799663296963557,
+    "equal_repo_by_seed": [
+      -0.00023036085165095352,
+      0.005829687445578062
+    ],
+    "loo_range": [
+      -0.005008152648488945,
+      0.004285176515230341
+    ],
+    "bootstrap_percentiles_2p5_97p5": [
+      -0.022883051120114274,
+      0.020118795830144854
+    ],
+    "both_improved": 7,
+    "both_worsened": 9,
+    "either_tied": 0
+  }
+}
