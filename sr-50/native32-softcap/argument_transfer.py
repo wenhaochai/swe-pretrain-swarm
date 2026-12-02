@@ -20,6 +20,10 @@ def main(out):
     torch.set_num_threads(1); torch.manual_seed(0)
     cfg=dict(M.CONFIG, hidden=32, inter=64, layers=2, heads=4, kv_heads=4, head_dim=8)
     net=M.Qwen3(cfg); net.init_weights(0); opt=T.MuonH(net); head=net.lm_head.weight
+    if '--roll-head' in sys.argv[3:]:
+        with torch.no_grad():
+            original=head.clone(); head.copy_(original.roll(1,0))
+            assert torch.equal(head.roll(-1,0),original) and not torch.equal(head,original)
     scorer=M._M(net,Tokenizer.from_file('/data/tokenizer/tokenizer.json'),torch.device('cpu'),64)
     src=T.load_tokens('/data/train'); offsets=np.load('/data/train/offsets.npy'); panel={}; windows=[]
     rng=np.random.default_rng(500); draw=np.random.default_rng(501); n=64
@@ -60,6 +64,11 @@ def main(out):
     after=assess(); assert np.isfinite(after).all()
     digest=lambda xs:hashlib.sha256(torch.stack(xs).numpy().tobytes()).hexdigest()
     result=dict(updates=len(windows),input_tokens=n*len(windows),windows_digest=digest(windows),panel_digest=digest([x for ss in panel.values() for x in ss]),targets_per_repo=4,initial_bits_per_target=before,final_bits_per_target=after)
+    if '--roll-head' in sys.argv[3:]:
+        control=json.loads((Path(__file__).parent/'transfer_control.json').read_text())
+        assert all(result[k]==control[k] for k in ('updates','input_tokens','windows_digest','panel_digest','targets_per_repo'))
+        delta=np.subtract(after,control['final_bits_per_target'])
+        result.update(head_row_shift=1,mean_delta_vs_control=float(delta.mean()),repos_improved=int((delta<0).sum()))
     with out.open('x') as f: json.dump(result,f,indent=2); f.write('\n')
     print(result,flush=True)
 
