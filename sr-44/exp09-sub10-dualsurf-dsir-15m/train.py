@@ -49,6 +49,7 @@ from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_ar
 import cuda_kernels as CK
 import dyneval_hybrid as DH
 import extra_engine as EX
+import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import post_stack as PS
@@ -180,12 +181,12 @@ def parse():
     ap.add_argument("--ls_anneal_start", type=float, default=0.72)
     ap.add_argument("--ls_anneal_end", type=float, default=0.80)
     ap.add_argument("--ls_all_tokens", type=int, default=1)
-    ap.add_argument("--conf_beta_max", type=float, default=0.18)
+    ap.add_argument("--conf_beta_max", type=float, default=0.12)
     ap.add_argument("--conf_anneal_start", type=float, default=0.72)
     ap.add_argument("--conf_anneal_end", type=float, default=0.80)
     ap.add_argument("--conf_copy_safe", type=int, default=1)
-    ap.add_argument("--z_loss_c", type=float, default=1.5e-4)
-    ap.add_argument("--neftune_eta", type=float, default=0.08)
+    ap.add_argument("--z_loss_c", type=float, default=1.0e-4)
+    ap.add_argument("--neftune_eta", type=float, default=0.06)
     ap.add_argument("--neftune_anneal_start", type=float, default=0.68)
     ap.add_argument("--neftune_anneal_end", type=float, default=0.78)
     # Group B Exp08: Zero-Stall Async Multi-Rank Online-DSIR /data/train/extra/ + Pure-Target Cooldown Annealing
@@ -209,6 +210,13 @@ def parse():
     # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Speedrun Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
+    # Compile-Away Bilateral DualSurface + RowEq-AdamH + CtxOnlyConj + Unbiased-MTP (0.000s eval cost)
+    ap.add_argument("--use_in_surface", type=int, default=1)
+    ap.add_argument("--use_surf_head", type=int, default=1)
+    ap.add_argument("--head_row_eq", type=float, default=0.15)
+    ap.add_argument("--ctx_only_conj", type=int, default=1)
+    ap.add_argument("--conj_end", type=float, default=0.92)
+    ap.add_argument("--unbiased_mtp", type=int, default=1)
     ap.add_argument("--dyn_eval", type=int, default=0)
     ap.add_argument("--dyn_holdout_docs", type=int, default=16)
     ap.add_argument("--dyn_chunk", type=int, default=128)
@@ -2870,10 +2878,16 @@ def _run_main():
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0],
             dtype=torch.float32, device=device,
         )
-        conj_cat_lut = torch.tensor(
-            [True, False, True, True, False, False, True, True, True],
-            dtype=torch.bool, device=device,
-        )
+        if args.ctx_only_conj:
+            conj_cat_lut = torch.tensor(
+                [True, False, True, True, False, False, False, False, True],
+                dtype=torch.bool, device=device,
+            )
+        else:
+            conj_cat_lut = torch.tensor(
+                [True, False, True, True, False, False, True, True, True],
+                dtype=torch.bool, device=device,
+            )
         phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
         n_conj_pairs = int(np.sum(tagger.phi_arr >= 0))
         conj_stats = tagger.conj_stats
@@ -2969,7 +2983,12 @@ def _run_main():
                     lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
                     sloc = (~dk) | (ids_1d == eot_id) if eot_id >= 0 else (~dk)
                     h = mdl.hidden(ids_1d, cos, sin, dk, cu, max(1, int(ids_1d.numel())), log_pos=lp, sink_local=sloc)
-                    W = mdl.lm_head.weight.to(h.dtype)
+                    W_raw = (
+                        LEX.compose_vocab(mdl.lm_head.weight, mdl.head_surface_rows)
+                        if (mdl.head_surface_rows is not None and mdl.head_surface_rows.numel() > 0)
+                        else mdl.lm_head.weight
+                    )
+                    W = W_raw.to(h.dtype)
                     out = torch.empty((int(ids_1d.numel()), W.shape[0]), dtype=torch.float32, device=device)
                     for i in range(0, int(ids_1d.numel()), 4096):
                         out[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()
@@ -3022,7 +3041,12 @@ def _run_main():
             tot_b = 0
             tot_tok = 0
             with torch.no_grad():
-                W_f = mdl.lm_head.weight.detach().float()
+                W_raw = (
+                    LEX.compose_vocab(mdl.lm_head.weight.detach(), mdl.head_surface_rows)
+                    if (mdl.head_surface_rows is not None and mdl.head_surface_rows.numel() > 0)
+                    else mdl.lm_head.weight.detach()
+                )
+                W_f = W_raw.float()
                 for d in local_docs:
                     lo, hi = int(offs[d, 0]), int(offs[d, 1])
                     n_w = 0
@@ -3176,6 +3200,19 @@ def _run_main():
             )
             model = M.MHGAU(mcfg).to(device)
             model.reset_parameters(m_seed)
+            surf_rows_all = None
+            if args.use_in_surface or args.use_surf_head:
+                surf_rows_all = LEX.surface_rows(
+                    ctok.pb,
+                    tagger.canon_lut,
+                    specials=(*ctok.special_tokens.values(), ctok.bos_id, ctok.eos_id),
+                ).to(device=device, dtype=torch.long)
+            if args.use_in_surface:
+                model.surface_rows = surf_rows_all.clone()
+                LEX.zero_non_owner_(model.embed.weight.data, model.surface_rows)
+            if args.use_surf_head:
+                model.head_surface_rows = surf_rows_all.clone()
+                LEX.zero_non_owner_(model.lm_head.weight.data, model.head_surface_rows)
             _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
             smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, m_hidden, device) if args.smem_ce else False
 
@@ -3184,6 +3221,7 @@ def _run_main():
                 horizon_b2=bool(args.horizon_b2),
                 mom_warm_steps=200,
                 emb_wd=float(args.emb_wd),
+                head_row_eq=float(args.head_row_eq),
             )
             if args.compile and device.type == "cuda":
                 opt.warmup_compiled_helpers()
@@ -3223,7 +3261,8 @@ def _run_main():
 
             ce_chunk_eff = min(int(args.ce_chunk), max_local_toks)
             ce_ws = CK.DenseBF16CEWorkspace(
-                chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=m_hidden, device=device, world=world
+                chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=m_hidden, device=device, world=world,
+                surf_rows=(model.head_surface_rows if args.use_surf_head else None),
             )
             args_stats_out = [
                 torch.zeros((), dtype=torch.float32, device=device),
@@ -3256,7 +3295,15 @@ def _run_main():
                 else:
                     stg12_scale = 1.0 - (t_frac - args.stage1_end) / max(1e-6, args.stage2_end - args.stage1_end)
 
-                beta_conj_cur = (args.beta_conj_max * stg12_scale) if has_conj_vocab else 0.0
+                conj_end = float(args.conj_end) if args.ctx_only_conj else float(args.stage2_end)
+                if t_frac >= conj_end:
+                    conj_scale = 0.0
+                elif t_frac <= args.stage1_end:
+                    conj_scale = 1.0
+                else:
+                    conj_scale = 1.0 - (t_frac - args.stage1_end) / max(1e-6, conj_end - args.stage1_end)
+
+                beta_conj_cur = (args.beta_conj_max * conj_scale) if has_conj_vocab else 0.0
                 if args.ls_eps_max > 0.0:
                     if t_frac <= args.ls_anneal_start:
                         ls_eps_cur = float(args.ls_eps_max)
@@ -3337,15 +3384,25 @@ def _run_main():
                     N_loc = valid.shape[0]
                     if lam2_cur > 0.0 and N_loc >= 2:
                         valid2 = valid[:-1] & valid[1:]
-                        w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
+                        vf2 = valid2.to(torch.float32)
+                        w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * vf2
                         k2 = min(mtp_cap, N_loc - 1)
-                        w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
+                        if args.unbiased_mtp:
+                            idx2 = torch.topk(w2_cand + 1e-4 * torch.rand_like(w2_cand) * vf2, k=k2, largest=True, sorted=False).indices
+                            w2_sel = w2_cand.index_select(0, idx2)
+                        else:
+                            w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
                         w2_sum = w2_sel.sum()
                     if lam3_cur > 0.0 and N_loc >= 3:
                         valid3 = valid[:-2] & valid[1:-1] & valid[2:]
-                        w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
+                        vf3 = valid3.to(torch.float32)
+                        w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * vf3
                         k3 = min(mtp_cap, N_loc - 2)
-                        w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
+                        if args.unbiased_mtp:
+                            idx3 = torch.topk(w3_cand + 1e-4 * torch.rand_like(w3_cand) * vf3, k=k3, largest=True, sorted=False).indices
+                            w3_sel = w3_cand.index_select(0, idx3)
+                        else:
+                            w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
                         w3_sum = w3_sel.sum()
 
                 w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum])
@@ -3397,7 +3454,12 @@ def _run_main():
                 total_loss = loss_main
                 if mtp_active:
                     W_det = opt.head_act.detach()
-                    emb_det = model.embed.weight.detach()
+                    emb_raw = model.embed.weight.detach()
+                    emb_det = (
+                        LEX.compose_vocab(emb_raw, model.surface_rows)
+                        if (model.surface_rows is not None and model.surface_rows.numel() > 0)
+                        else emb_raw
+                    )
                     if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
                         m2 = idx2.numel()
                         h2_in = h.index_select(0, idx2)
@@ -4047,6 +4109,15 @@ def _run_main():
                 del swa_sd_cpu, final_sd_backup, best_sd_cpu
             swa_acc = None
 
+            # Bit-exact compile-away fold of DualSurface (`InSurface` + `SurfHead`) into standard MHGAU weights (`0.000s` eval cost!)
+            if model.surface_rows is not None and model.surface_rows.numel() > 0:
+                LEX.fold_surface_rows_(model.embed.weight.data, model.surface_rows)
+                model.surface_rows = None
+            if model.head_surface_rows is not None and model.head_surface_rows.numel() > 0:
+                LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
+                model.head_surface_rows = None
+            model.mark_weights_dirty()
+
             temp_cal_info = {"enabled": False, "tau": 1.0, "gain": 0.0}
             if val_doc_ids:
                 val_cal_sub = PS._filter_docs_with_args(
@@ -4137,6 +4208,14 @@ def _run_main():
                     "stages": stage_log,
                     "smem_ce": bool(smem_ok),
                     "ce_chunk": int(ce_chunk_eff),
+                    "dualsurf": {
+                        "use_in_surface": bool(args.use_in_surface),
+                        "use_surf_head": bool(args.use_surf_head),
+                        "head_row_eq": float(args.head_row_eq),
+                        "ctx_only_conj": bool(args.ctx_only_conj),
+                        "conj_end": float(args.conj_end),
+                        "unbiased_mtp": bool(args.unbiased_mtp),
+                    },
                     "swa": swa_info,
                     "val_curve": val_curve,
                     "extra_stats_r0": extra_stats_m,

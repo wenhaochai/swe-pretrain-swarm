@@ -23,6 +23,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+import lexical as LEX
 import triton_kernels as TK
 
 BOS_ID, EOS_ID = 128000, 128001
@@ -935,6 +936,8 @@ class MHGAU(nn.Module):
         self.lm_head = nn.Linear(D, V, bias=False)
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
+        self.register_buffer("surface_rows", None, persistent=False)
+        self.register_buffer("head_surface_rows", None, persistent=False)
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
@@ -1089,7 +1092,10 @@ class MHGAU(nn.Module):
             or (TK._TRITON_CPU and TK._HAS_TRITON)
         )
         dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw = self.embed(ids_flat).to(dt)
+        if self.surface_rows is not None and self.surface_rows.numel() > 0:
+            raw = LEX.embed(ids_flat, self.embed.weight, self.surface_rows).to(dt)
+        else:
+            raw = self.embed(ids_flat).to(dt)
         if self.training:
             if self.emb_drop > 0.0:
                 raw = F.dropout(raw, p=self.emb_drop, training=True)
@@ -1294,7 +1300,10 @@ class MHGAU(nn.Module):
         """Run the first `n_frozen` layers and return `(x, x0, skips)` for KV-cached upper-trunk TTA."""
         use_bf16 = ids_flat.is_cuda or os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1"
         dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw = self.embed(ids_flat).to(dt)
+        if self.surface_rows is not None and self.surface_rows.numel() > 0:
+            raw = LEX.embed(ids_flat, self.embed.weight, self.surface_rows).to(dt)
+        else:
+            raw = self.embed(ids_flat).to(dt)
         dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
         x0 = rms_norm(raw, self.emb_norm, self.c["eps"])
         L = len(self.layers)
@@ -1897,7 +1906,12 @@ class _M:
             lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
             sloc = (~dk) | (ids_1d == self.eot_id) if self.eot_id >= 0 else (~dk)
             h_r = m.hidden(ids_1d, cos, sin, dk, cu, max(1, T), log_pos=lp, sink_local=sloc)
-            W = m.lm_head.weight.to(h_r.dtype)
+            W_raw = (
+                LEX.compose_vocab(m.lm_head.weight, m.head_surface_rows)
+                if (m.head_surface_rows is not None and m.head_surface_rows.numel() > 0)
+                else m.lm_head.weight
+            )
+            W = W_raw.to(h_r.dtype)
             out_r = torch.empty((T, W.shape[0]), dtype=torch.float32, device=self.device)
             for i in range(0, T, 4096):
                 out_r[i : i + 4096] = (h_r[i : i + 4096] @ W.t()).float()
@@ -1950,7 +1964,12 @@ class _M:
             log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
             sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
             h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
-            W = self.model.lm_head.weight.to(h.dtype)
+            W_raw = (
+                LEX.compose_vocab(self.model.lm_head.weight, self.model.head_surface_rows)
+                if (self.model.head_surface_rows is not None and self.model.head_surface_rows.numel() > 0)
+                else self.model.lm_head.weight
+            )
+            W = W_raw.to(h.dtype)
             out = torch.empty(B * T, V, dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
                 out[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()
