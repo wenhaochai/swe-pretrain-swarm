@@ -46,6 +46,17 @@ def report(net, payload):
             lo = mid
     scale = (lo+hi)/2
     test = targets(net, payload['test'], payload['pb_lens'])
+    if 'test_repos' in payload:
+        delta_nll, nbytes = [], []
+        for ws in payload['test_repos']:
+            data = targets(net, ws, payload['pb_lens'])
+            nbytes.append(data[2])
+            delta_nll.append((bpb(data, scale)-bpb(data, 1))*data[2])
+        idx = np.random.default_rng(5211).integers(len(nbytes), size=(5000, len(nbytes)))
+        boot = np.array(delta_nll)[idx].sum(1)/np.array(nbytes)[idx].sum(1)
+        low, high = np.quantile(boot, [0.025, 0.975])
+        assert abs(sum(delta_nll)/sum(nbytes)-(bpb(test,scale)-bpb(test,1))) < 1e-5
+        print(f'seed={args.seed} steps={args.steps} repos={len(nbytes)} wins={sum(x<0 for x in delta_nll)} delta_ci_lo={low:.6f} delta_ci_hi={high:.6f}', flush=True)
     for name, data in [('cal', cal), ('test', test)]:
         print(f'seed={args.seed} layers={args.layers} steps={args.steps} split={name} windows={len(payload[name])} tokens={len(data[1])} bytes={data[2]} inverse_temp={scale:.7f} unit_bpb={bpb(data,1):.6f} frozen_bpb={bpb(data,scale):.6f}', flush=True)
 
@@ -55,7 +66,8 @@ if __name__ == '__main__':
     p.add_argument('--seed', required=True, type=int)
     p.add_argument('--layers', type=int, default=12)
     p.add_argument('--steps', type=int, default=36)
+    p.add_argument('--independent-panel', action='store_true')
     args = p.parse_args()
-    data = S.build_windows(separate_calibration=True)
+    data = S.build_windows(separate_calibration=not args.independent_panel, independent_panel=args.independent_panel)
     arm = S.ARMS_12L[0]._replace(layers=args.layers, steps=args.steps)
     S.run_arm(arm, args.seed, data, after_train=report)

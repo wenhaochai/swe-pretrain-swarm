@@ -631,7 +631,7 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
     return step0_loss, seen_bpb, unseen_bpb, n_params
 
 
-def build_windows(T: int = 96, V: int = 2048, separate_calibration=False):
+def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, independent_panel=False):
     train_dir = "/data/train"
     assert os.path.abspath(train_dir) == "/data/train"
     tok_src_path = M.resolve_tokenizer_path(
@@ -648,8 +648,9 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False):
     if not os.path.isfile(gz_path):
         gz_path = "/data/train/traces.jsonl.gz"
     by_repo = collections.defaultdict(list)
+    later = collections.defaultdict(list)
     with gzip.open(gz_path, "rb") as gf:
-        for i in range(min(1500, len(src_offs))):
+        for i in range(min(4500 if independent_panel else 1500, len(src_offs))):
             line = gf.readline()
             if not line:
                 break
@@ -660,7 +661,7 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False):
             rk = mk.group(1).decode("utf-8", "ignore") if mk else ""
             L = int(src_offs[i, 1] - src_offs[i, 0])
             if rk and 600 <= L <= 24000 and rv != 0:
-                by_repo[rk].append(i)
+                (by_repo if i < 1500 else later)[rk].append(i)
 
     repo_keys = sorted(by_repo.keys(), key=lambda k: (len(by_repo[k]), k))
     unseen_repos = set(repo_keys[:28])
@@ -730,6 +731,22 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False):
             docs = [idx for rk in group for idx in by_repo[rk][:2]]
             payload[name] = extract_windows(docs, max_wins=24)
             assert payload[name]
+    if independent_panel:
+        # Never use a repository eligible for the first panel (including optimizer/tokenizer training).
+        fresh = sorted(set(later) - set(by_repo))
+        np.random.default_rng(5210).shuffle(fresh)
+        assert len(fresh) >= 28
+        for name, group in [('cal', fresh[::2]), ('test', fresh[1::2])]:
+            repos = []
+            for rk in group:
+                ws = extract_windows(later[rk][:2], max_wins=2)[:2]
+                if ws:
+                    repos.append(ws)
+                if len(repos) == 24:
+                    break
+            assert len(repos) >= 10
+            payload[name + '_repos'] = repos
+            payload[name] = [w for ws in repos for w in ws]
     return payload
 
 
