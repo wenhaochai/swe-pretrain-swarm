@@ -1,0 +1,6 @@
+{
+  "status": "cpu-horizon-confirmation-complete",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "note": "Same 512-step schedule in both arms; 128-step screen used a separate schedule. Fixed TRAIN marginal tested on directed CPU trunk, not a production comparison."
+}
