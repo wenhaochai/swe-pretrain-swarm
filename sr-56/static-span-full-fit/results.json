@@ -1,0 +1,42 @@
+{
+  "control": {
+    "arm": "control",
+    "fit_s": 81.60610513600113,
+    "vocab": 32768,
+    "decoded_slices": 5600,
+    "slice_digest": "7647dd57c2cb88112634e87f20b8fa19f4df2892a22eef7d672e28a909b0dbc2",
+    "counts": {
+      "sessions": 128,
+      "text_bytes": 23449239,
+      "arg_bytes": 2478152,
+      "spans": 5212,
+      "tokens": 5734189,
+      "arg_tokens": 664752,
+      "left_crossings": 5212,
+      "right_crossings": 5212
+    }
+  },
+  "no_repeat": {
+    "arm": "no_repeat",
+    "fit_s": 74.09748559700529,
+    "vocab": 32768,
+    "decoded_slices": 5600,
+    "slice_digest": "7647dd57c2cb88112634e87f20b8fa19f4df2892a22eef7d672e28a909b0dbc2",
+    "counts": {
+      "sessions": 128,
+      "text_bytes": 23449239,
+      "arg_bytes": 2478152,
+      "spans": 5212,
+      "tokens": 5728668,
+      "arg_tokens": 665330,
+      "left_crossings": 5212,
+      "right_crossings": 5212
+    }
+  },
+  "delta": {
+    "tokens": -5521,
+    "arg_tokens": 578,
+    "left_crossings": 0,
+    "right_crossings": 0
+  }
+}
