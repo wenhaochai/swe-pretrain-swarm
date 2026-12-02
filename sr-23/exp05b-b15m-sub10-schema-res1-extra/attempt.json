@@ -11,8 +11,16 @@
   ],
   "Issue": "#a41f302",
   "submission_sha256": "dee6fa7b02c27b8edf918648ddcac825d97f3f7e143f91721785178efa7b4222",
-  "dev_bpb": null,
-  "status": "queued [B][15m-sub10] fast-queue 900s pure-static run",
+  "dev_bpb": 0.18185,
+  "status": "completed ok=True (job=2, submitted_commit=8530d7fb2bb1f828d51200dfc1658b21b3c89b9f)",
   "closest": "sr-39/exp12-sub10-v2-ctrl@4e059a02",
-  "notes": "Group B [B][15m-sub10] (budget.json={'seconds': 900, 'test_time_adaptation': false}, 100% pure static causal LM). 352.4M Zero-Pad MHGAU (16Lx1024x3072) on canonical 215-repo sub10 (3,709 sessions) + Pre-CUDA -I ExtraStreamDaemon (7 nonpy + 10 b4_py + 8 b1b3_py + 7 ExtraANorm(a)) + Res1-Target-Cooldown (t>=0.70: res0_rel 0.25->0.0, tier_a 0.72->0.96, tier0_only=1) + lossless SysBodyMacro + 87.5% multi-window tiling + SurfaceEmbed/ForgeFloor=0.45 + EDM2 Power-EMA (gamma=1.94) + Frobenius-Sphere SWA + folded 1/tau* head temperature calibration. Target wall ~838s <= 900s. Issue: #a41f302."
+  "notes": "Group B [B][15m-sub10] (budget.json={'seconds': 900, 'test_time_adaptation': false}, 100% pure static causal LM). 352.4M Zero-Pad MHGAU (16Lx1024x3072) on canonical 215-repo sub10 (3,709 sessions) + Pre-CUDA -I ExtraStreamDaemon (7 nonpy + 10 b4_py + 8 b1b3_py + 7 ExtraANorm(a)) + Res1-Target-Cooldown (t>=0.70: res0_rel 0.25->0.0, tier_a 0.72->0.96, tier0_only=1) + lossless SysBodyMacro + 87.5% multi-window tiling + SurfaceEmbed/ForgeFloor=0.45 + EDM2 Power-EMA (gamma=1.94) + Frobenius-Sphere SWA + folded 1/tau* head temperature calibration. Target wall ~838s <= 900s. Issue: #a41f302.",
+  "dev_bpb_tool_args": 0.18185,
+  "dev_bpb_overall": 0.18155,
+  "dev_bpb_tool_call": 0.16129,
+  "dev_bpb_reply": 0.32906,
+  "train_wall_seconds": 832.19,
+  "score_seconds": 37.6,
+  "total_seconds": 869.8,
+  "steps": 2672
 }
