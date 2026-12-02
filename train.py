@@ -46,6 +46,7 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 
 from nanotb import clock
 import cuda_kernels as CK
+import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import post_stack as PS
@@ -170,6 +171,12 @@ def parse():
     ap.add_argument("--extra_require_think", type=int, default=1)
     ap.add_argument("--fball_final_scale", type=float, default=0.88,
                     help="Exact closed-form WSD LR-integral Contracting Frobenius-Ball Muon final radius (<1.0 contracts trunk sphere)")
+    ap.add_argument("--use_in_surface", type=int, default=1,
+                    help="1=enable compile-away 4-channel DualSurface input embedding (`InSurface`)")
+    ap.add_argument("--use_surf_head", type=int, default=1,
+                    help="1=enable compile-away 4-channel DualSurface lm_head (`SurfHead`)")
+    ap.add_argument("--head_row_eq", type=float, default=0.15,
+                    help="RowEq-AdamH radial restoring strength on token-private lm_head slice (0=off)")
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -726,7 +733,26 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    # Compress repeatedly observed complete system bodies from /data/train only (pure static BPE macro, 0 cache/copy).
+    from collections import Counter as _Counter
+    sys_counts = _Counter()
+    sys_sample_texts = []
+    for idx in cand_idxs[:128]:
+        lo, hi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+        if src_dec.eot_id is None:
+            continue
+        ends = np.flatnonzero(src_toks[lo:min(hi, lo + 16384)] == src_dec.eot_id)
+        if len(ends):
+            pref, _, _ = src_dec.decode_body(src_toks, lo, lo + int(ends[0]))
+            if pref.startswith(M.SYSTEM_HEADER):
+                body = pref[len(M.SYSTEM_HEADER):]
+                if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                    sys_counts[body] += 1
+                    if len(sys_sample_texts) < 4:
+                        sys_sample_texts.append(pref + "<|eot_id|>\nhello")
+    bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
+
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -759,6 +785,9 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_bodies = {body: nxt + j for j, body in enumerate(bodies)}
+    nxt += len(bodies)
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -769,14 +798,17 @@ def fit_copy_tokenizer(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
+        system_bodies=system_bodies,
         vocab_size=vocab_size,
         bos_id=bos_id,
         eos_id=eos_id,
     )
 
-    for s in texts[:min(8, len(texts))]:
+    for s in list(texts[:min(8, len(texts))]) + sys_sample_texts:
         ids = ctok.encode(s)
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
+        ids_np = ctok.encode_to_numpy(s).tolist()
+        assert ids_np == ids, "CopyTikTok encode_to_numpy mismatch!"
         offs = ctok.token_offsets(s)
         assert len(offs) == len(ids), "CopyTikTok token_offsets length mismatch!"
         if offs:
@@ -859,9 +891,8 @@ def retokenize_corpus_parallel(
     if use_enc_np:
         from concurrent.futures import ThreadPoolExecutor
         enc_pool = ThreadPoolExecutor(max_workers=threads_per_rank)
-        _enc_raw = ctok._enc
         def _enc_one_np(s: str):
-            return _enc_raw.encode_to_numpy(s, allowed_special="all")
+            return ctok.encode_to_numpy(s)
 
     try:
         with open(shard_path, "wb") as f_sh:
@@ -2948,6 +2979,8 @@ def _run_main():
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
                 W = mdl.lm_head.weight
+                if mdl.head_surface_rows is not None and mdl.head_surface_rows.numel() > 0:
+                    W = LEX.compose_vocab(W, mdl.head_surface_rows)
 
                 tot_nll = 0.0
                 tot_b = 0.0
@@ -3048,6 +3081,8 @@ def _run_main():
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
                 W = mdl.lm_head.weight
+                if mdl.head_surface_rows is not None and mdl.head_surface_rows.numel() > 0:
+                    W = LEX.compose_vocab(W, mdl.head_surface_rows)
                 nll_sums = torch.zeros(n_t + 1, dtype=torch.float64, device=device)
                 for d in local_docs:
                     lo, hi = int(offs[d, 0]), int(offs[d, 1])
@@ -3235,6 +3270,23 @@ def _run_main():
             )
             model = M.MHGAU(mcfg).to(device)
             model.reset_parameters(m_seed)
+            surf_rows_all = None
+            if int(args.use_in_surface) or int(args.use_surf_head):
+                surf_specials = (
+                    *ctok.special_tokens.values(),
+                    *getattr(ctok, "system_bodies", {}).values(),
+                    ctok.bos_id,
+                    ctok.eos_id,
+                )
+                surf_rows_all = LEX.surface_rows(
+                    ctok.pb, tagger.canon_lut, specials=surf_specials
+                ).to(device=device, dtype=torch.long)
+            if int(args.use_in_surface) and surf_rows_all is not None:
+                model.surface_rows = surf_rows_all
+                LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+            if int(args.use_surf_head) and surf_rows_all is not None:
+                model.head_surface_rows = surf_rows_all
+                LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
             _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
             smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, m_hidden, device) if args.smem_ce else False
 
@@ -3262,6 +3314,7 @@ def _run_main():
                 emb_wd=m_emb_wd,
                 muon_wd=m_muon_wd,
                 head_wd=m_head_wd,
+                head_row_eq=float(args.head_row_eq),
             )
             if args.compile and device.type == "cuda":
                 opt.warmup_compiled_helpers()
@@ -3301,7 +3354,8 @@ def _run_main():
 
             ce_chunk_eff = min(int(args.ce_chunk), max_local_toks)
             ce_ws = CK.DenseBF16CEWorkspace(
-                chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=m_hidden, device=device, world=world
+                chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=m_hidden, device=device, world=world,
+                surf_rows=model.head_surface_rows,
             )
             args_stats_out = [
                 torch.zeros((), dtype=torch.float32, device=device),
@@ -3468,6 +3522,8 @@ def _run_main():
                 if mtp_active:
                     W_det = opt.head_act.detach()
                     emb_det = model.embed.weight.detach()
+                    if model.surface_rows is not None and model.surface_rows.numel() > 0:
+                        emb_det = LEX.compose_vocab(emb_det, model.surface_rows)
                     if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
                         m2 = idx2.numel()
                         h2_in = h.index_select(0, idx2)
@@ -4077,6 +4133,16 @@ def _run_main():
             del opt
             if device.type == "cuda":
                 torch.cuda.empty_cache()
+
+            # Compile-away DualSurface fold (bit-exact `diff = 0.0`, 0.000s eval cost, linear with SWA/EMA & 1/tau*)
+            with torch.no_grad():
+                if model.surface_rows is not None and model.surface_rows.numel() > 0:
+                    LEX.fold_surface_rows_(model.embed.weight.data, model.surface_rows)
+                    model.surface_rows = None
+                if model.head_surface_rows is not None and model.head_surface_rows.numel() > 0:
+                    LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
+                    model.head_surface_rows = None
+                model.mark_weights_dirty()
 
             if args.fold_val_temp and val_doc_ids:
                 tcal_docs = val_doc_ids if (not smoke_mode) else val_doc_ids[:8]
