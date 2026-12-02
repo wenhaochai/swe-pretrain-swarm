@@ -54,3 +54,14 @@ All arms start at attention 2.0 / MLP 0.5. Same two train-split panels as the in
 | fix_both | +0.00461 | -0.01307 | +0.00384 | +0.00105 | 1/4 |
 
 No frozen variant won all four pairs. Retain both learnable gains; this does not establish that learning dominates on every seed.
+
+## Equal-parameter FFN allocation
+
+All 12 CPU fits completed (1,505,664 parameters each, 100 steps, context 96). Paired changes vs uniform width in train-only tool-argument BPB; negative is better.
+
+| First/last 12 layers | Seed 16 | Seed 17 | Seed 18 | Seed 19 | Wins vs uniform |
+|---|---:|---:|---:|---:|---:|
+| 144/240 (late-wide) | +0.02218 | +0.00911 | −0.00046 | +0.01574 | 1/4 |
+| 240/144 (early-wide) | +0.01208 | −0.00939 | +0.00332 | −0.00795 | 2/4 |
+
+Early-wide beat late-wide on three seeds, not four. Neither allocation meets the four-win rule against uniform; retain the uniform FFN. This does not measure H100 wall time or official dev BPB.
