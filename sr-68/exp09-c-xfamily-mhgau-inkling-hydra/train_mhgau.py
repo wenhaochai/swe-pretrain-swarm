@@ -207,6 +207,7 @@ def parse(argv=None):
     ap.add_argument("--load_tok_path", type=str, default="")
     ap.add_argument("--weights_file", type=str, default="model.pt")
     ap.add_argument("--cfg_file", type=str, default="config.json")
+    ap.add_argument("--save_holdout_path", type=str, default="")
     args = ap.parse_args(argv)
     args.seed = int(args.seed) + int(args.seed_offset)
     return args
@@ -3272,7 +3273,8 @@ def _run_main(argv=None):
         # 4. Zero-wait metadata poll + Unseen-Repo Holdout Split (`val_eval_docs`) + Seen-Train Probe (`seen_eval_docs`)
         k_aux_fit = 0
         if smoke_small:
-            k_val_eval = min(4, max(2, len(offs) // 32)) if (args.val_docs > 0 or args.swa_enable) else 0
+            _k_v_cap = max(4, int(args.val_docs)) if args.save_holdout_path else 4
+            k_val_eval = min(_k_v_cap, max(2, len(offs) // 16)) if (args.val_docs > 0 or args.swa_enable) else 0
             k_seen_eval = min(4, max(2, len(offs) // 32)) if args.seen_eval_docs > 0 else 0
         else:
             k_val_eval = int(args.val_docs) if (args.val_docs > 0 or args.swa_enable) else 0
@@ -3345,6 +3347,7 @@ def _run_main(argv=None):
             holdout_canon_list, p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
         ) = plan_pkg
         train_excl_set = set(train_excl_list)
+        holdout_canon_set = set(holdout_canon_list)
         seen_eval_docs = pick_seen_eval_docs(offs, p_inc, train_excl_set, k_seen_eval, args.seed, args.seq_len)
         resampler_box = [GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)]
 
@@ -3864,10 +3867,9 @@ def _run_main(argv=None):
                     lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
                     mom_cd_frac=mom_cd_cur, batch_mult=batch_mult,
                 )
-                if args.swa_enable and do_swa_snap and lr_cur > 0.0:
+                if args.swa_enable and do_swa_snap and lr_cur > 0.0 and t_frac_cur >= float(args.swa_start):
                     opt.pema_update()
-                    if t_frac_cur >= float(args.swa_start):
-                        opt.swa_update()
+                    opt.swa_update()
 
                 if mtp_active:
                     if mtp_work is not None:
@@ -3978,7 +3980,7 @@ def _run_main(argv=None):
             else:
                 budget_s = rem_clock_s * m_share
             milestone_steps = {int(x.strip()) for x in args.eval_milestones.split(",") if x.strip()}
-            if smoke_small and args.max_steps > 0:
+            if smoke_small and args.max_steps > 0 and args.eval_milestones:
                 milestone_steps = {max(1, int(args.max_steps) // 2)}
             post_cal_reserve_s = 25.0 if args.swa_enable else 1.0
             step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
@@ -4097,13 +4099,14 @@ def _run_main(argv=None):
                             opt.swa_update()
                     opt.sync_fp32_to_model()
                     t_swa0 = time.perf_counter()
+                    m0_eval_docs = val_eval_docs[: max(1, len(val_eval_docs) // 2)] if (args.save_holdout_path and len(val_eval_docs) >= 4) else val_eval_docs
                     bpb_live, val_b = eval_docs_tool_args_bpb(
-                        model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+                        model, ctok, toks, cats_mmap, offs, m0_eval_docs, rank, world
                     )
                     cand_scores = {"live": round(bpb_live, 6)}
                     best_cand = ("live", 0.0, False)
                     best_bpb = bpb_live
-                    if args.swa_enable and (opt.swa_count >= 1 or opt.pema_count >= 1) and len(val_eval_docs) > 0 and val_b > 0:
+                    if args.swa_enable and (opt.swa_count >= 1 or opt.pema_count >= 1) and len(m0_eval_docs) > 0 and val_b > 0:
                         live_bak = None
                         cand_list = []
                         if opt.swa_count >= 1:
@@ -4137,7 +4140,7 @@ def _run_main(argv=None):
                                     gamma=c_param, alpha=1.0, live_adam_backup=live_bak, spherical=c_sph
                                 )
                             bpb_c, _ = eval_docs_tool_args_bpb(
-                                model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+                                model, ctok, toks, cats_mmap, offs, m0_eval_docs, rank, world
                             )
                             cand_scores[c_name] = round(bpb_c, 6)
                             if bpb_c < best_bpb - 1e-5:
@@ -4292,14 +4295,20 @@ def _run_main(argv=None):
                                         sel_stats2["meta_hotswapped"] = True
                                         sel_stats2["n_aux_fit"] = len(fit2)
                                         sel_stats2["n_val_eval"] = len(val2)
-                                        hs_pkg = ("swapped", fit2, val2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
+                                        hc2 = set(holdout_canon_set)
+                                        for _di2 in excl2:
+                                            if 0 <= int(_di2) < len(act_m2[1]):
+                                                _ck_h = ED.canon_repo_key(act_m2[1][int(_di2)])
+                                                if _ck_h:
+                                                    hc2.add(_ck_h)
+                                        hs_pkg = ("swapped", fit2, val2, sorted(excl2), sorted(hc2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
                                     elif still_running:
-                                        hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                                        hs_pkg = ("running", None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
                                     else:
-                                        hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                                        hs_pkg = ("failed", None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
                                 except Exception as exc:
                                     traceback.print_exc()
-                                    hs_pkg = ("failed", None, None, None, None, None, None, 0.0, f"exc:{exc}")
+                                    hs_pkg = ("failed", None, None, None, None, None, None, None, 0.0, f"exc:{exc}")
                             else:
                                 hs_pkg = None
                             if use_ddp:
@@ -4308,8 +4317,9 @@ def _run_main(argv=None):
                                 hs_pkg = hs_list[0]
                             if hs_pkg[0] == "swapped":
                                 meta_pending = False
-                                _, aux_fit_docs, val_eval_docs, excl2_l, p_inc, repo_ids, sel_stats, meta_s, meta_err = hs_pkg
+                                _, aux_fit_docs, val_eval_docs, excl2_l, hc2_l, p_inc, repo_ids, sel_stats, meta_s, meta_err = hs_pkg
                                 train_excl_set = set(excl2_l)
+                                holdout_canon_set = set(hc2_l)
                                 seen_eval_docs = pick_seen_eval_docs(
                                     offs, p_inc, train_excl_set, k_seen_eval, args.seed, args.seq_len
                                 )
@@ -4322,7 +4332,7 @@ def _run_main(argv=None):
                                     )
                             elif hs_pkg[0] == "failed":
                                 meta_pending = False
-                                meta_s, meta_err = hs_pkg[7], hs_pkg[8]
+                                meta_s, meta_err = hs_pkg[8], hs_pkg[9]
                                 if rank == 0:
                                     print(f"[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
 
@@ -4375,8 +4385,9 @@ def _run_main(argv=None):
 
             # Distributed exact train-holdout `<tool_args>` log-prob collection for K-member calibration (`<1s`)
             try:
+                _cal_docs_m0 = val_eval_docs[: max(1, len(val_eval_docs) // 2)] if (args.save_holdout_path and len(val_eval_docs) >= 4) else val_eval_docs
                 lp_k, v_bytes_k = collect_member_val_logprobs(
-                    model, ctok, toks, cats_mmap, offs, val_eval_docs, CAL_INV_TEMPS, rank, world
+                    model, ctok, toks, cats_mmap, offs, _cal_docs_m0, CAL_INV_TEMPS, rank, world
                 )
             except Exception as exc:
                 traceback.print_exc()
@@ -4552,6 +4563,24 @@ def _run_main(argv=None):
                     cfg_out["ensemble"] = ens_cfg_out
                 with open(os.path.join(args.out, str(args.cfg_file)), "w", encoding="utf-8") as f:
                     json.dump(cfg_out, f, indent=2)
+                if args.save_holdout_path:
+                    os.makedirs(os.path.dirname(os.path.abspath(args.save_holdout_path)), exist_ok=True)
+                    _val_src = [int(doc_indices[int(d)]) for d in val_eval_docs if 0 <= int(d) < len(doc_indices)]
+                    _excl_src = sorted({int(doc_indices[int(d)]) for d in train_excl_set if 0 <= int(d) < len(doc_indices)})
+                    with open(args.save_holdout_path, "w", encoding="utf-8") as hf:
+                        json.dump(
+                            {
+                                "val_src_docs": _val_src,
+                                "excl_src_docs": _excl_src,
+                                "holdout_canon_repos": sorted(holdout_canon_set),
+                                "n_src_docs": int(len(src_offs)),
+                            },
+                            hf,
+                        )
+                    print(
+                        f"[holdout_sync] saved {args.save_holdout_path}: val={len(_val_src)} excl={len(_excl_src)} repos={len(holdout_canon_set)}",
+                        flush=True,
+                    )
                 print(
                     f"[done] k={len(member_records)} steps={tot_steps_all} toks={tot_tokens_all/1e9:.3f}B "
                     f"clock={tot_clock_all:.2f}s wall={time.perf_counter()-t_wall0:.1f}s "

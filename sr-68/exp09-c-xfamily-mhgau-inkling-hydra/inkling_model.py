@@ -151,6 +151,9 @@ CONFIG = dict(
     ngram_dim=128,
     ngram_inject="source",
     ngram_init_std=0.02,
+    lexmix_mode="none",
+    lexmix_gate_dim=32,
+    lexmix_gate_bias=-1.5,
     logit_softcap="none",
 )
 
@@ -1179,6 +1182,59 @@ def _sliding_attn_pre(
     return q, k, v, rel_states, sinks
 
 
+def _sliding_attn_pre_lex(
+    q_in: torch.Tensor,
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    x0: torch.Tensor,
+    wq: torch.Tensor,
+    q_scale: torch.Tensor,
+    q_canon_w,
+    wk: torch.Tensor,
+    k_sconv_w: torch.Tensor,
+    wv: torch.Tensor,
+    wve: torch.Tensor,
+    ve_gate_1d: torch.Tensor,
+    ve_bias_1d: torch.Tensor,
+    v_sconv_w: torch.Tensor,
+    wsink: torch.Tensor,
+    wrel: torch.Tensor,
+    rel_scale: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    H: int,
+    KV: int,
+    hd: int,
+    d_rel: int,
+    gd: int,
+    qk_clip: float,
+    rel_clip: float,
+    eps: float,
+):
+    N = q_in.shape[0]
+    q_raw = F.linear(q_in, wq.to(torch.bfloat16))
+    if q_canon_w is not None:
+        q_raw = (static_sconv(q_raw, q_canon_w, same1, same2, same3).float() * _SQRT5).to(q_raw.dtype)
+    q = scaled_l2_clip(q_raw.view(N, H, hd), q_scale.view(H, hd), qk_clip)
+
+    k_raw = F.linear(k_in, wk.to(torch.bfloat16))
+    k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
+    k = l2_clip(k_conv, qk_clip)
+
+    v_raw = F.linear(v_in, wv.to(torch.bfloat16))
+    ve = F.linear(x0, wve.to(torch.bfloat16))
+    g = torch.sigmoid(F.linear(v_in[:, :gd].float(), ve_gate_1d.view(KV, gd).float(), ve_bias_1d.float())).unsqueeze(-1)
+    v_mix = (2.0 * (1.0 - g) * v_raw.view(N, KV, hd).float() + 2.0 * g * ve.view(N, KV, hd).float()).to(v_in.dtype).view(N, KV * hd)
+    v_conv = static_sconv(v_mix, v_sconv_w, same1, same2, same3).view(N, KV, hd)
+    v = unweighted_rms_norm_f32(v_conv, eps).to(q_in.dtype)
+
+    sinks = F.linear(q_in, wsink.to(torch.bfloat16)).float()
+    rel_raw = F.linear(q_in, wrel.to(torch.bfloat16)).view(N, H, d_rel)
+    rel_states = scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip)
+    return q, k, v, rel_states, sinks
+
+
 def _full_attn_pre(
     q_in: torch.Tensor,
     k_in: torch.Tensor,
@@ -1220,6 +1276,63 @@ def _full_attn_pre(
 
     v_raw = F.linear(v_in, wv.to(torch.bfloat16))
     v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
+    v = unweighted_rms_norm_f32(v_conv, eps).to(q_in.dtype)
+
+    sinks = F.linear(q_in, wsink.to(torch.bfloat16)).float()
+    rel_raw = F.linear(q_in, wrel.to(torch.bfloat16)).view(N, H, d_rel)
+    rel_states = (scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip).float() * ls).to(q_in.dtype)
+    return q, k, v, rel_states, sinks
+
+
+def _full_attn_pre_lex(
+    q_in: torch.Tensor,
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    x0: torch.Tensor,
+    wq: torch.Tensor,
+    q_scale: torch.Tensor,
+    q_canon_w,
+    wk: torch.Tensor,
+    k_static_w: torch.Tensor,
+    k_wproj: torch.Tensor,
+    wv: torch.Tensor,
+    wve: torch.Tensor,
+    ve_gate_1d: torch.Tensor,
+    ve_bias_1d: torch.Tensor,
+    v_static_w: torch.Tensor,
+    v_wproj: torch.Tensor,
+    wsink: torch.Tensor,
+    wrel: torch.Tensor,
+    rel_scale: torch.Tensor,
+    log_scale: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    H: int,
+    KV: int,
+    hd: int,
+    d_rel: int,
+    gd: int,
+    qk_clip: float,
+    rel_clip: float,
+    eps: float,
+):
+    N = q_in.shape[0]
+    ls = log_scale[:, None, None]
+    q_raw = F.linear(q_in, wq.to(torch.bfloat16))
+    if q_canon_w is not None:
+        q_raw = (static_sconv(q_raw, q_canon_w, same1, same2, same3).float() * _SQRT5).to(q_raw.dtype)
+    q = (scaled_l2_clip(q_raw.view(N, H, hd), q_scale.view(H, hd), qk_clip).float() * ls).to(q_in.dtype)
+
+    k_raw = F.linear(k_in, wk.to(torch.bfloat16))
+    k_conv = dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
+    k = l2_clip(k_conv, qk_clip)
+
+    v_raw = F.linear(v_in, wv.to(torch.bfloat16))
+    ve = F.linear(x0, wve.to(torch.bfloat16))
+    g = torch.sigmoid(F.linear(v_in[:, :gd].float(), ve_gate_1d.view(KV, gd).float(), ve_bias_1d.float())).unsqueeze(-1)
+    v_mix = (2.0 * (1.0 - g) * v_raw.view(N, KV, hd).float() + 2.0 * g * ve.view(N, KV, hd).float()).to(v_in.dtype).view(N, KV * hd)
+    v_conv = dynamic_sconv(v_mix, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
     v = unweighted_rms_norm_f32(v_conv, eps).to(q_in.dtype)
 
     sinks = F.linear(q_in, wsink.to(torch.bfloat16)).float()
@@ -1298,7 +1411,9 @@ def _mlp_and_sconv(
 
 
 _SLIDE_PRE = _sliding_attn_pre
+_SLIDE_PRE_LEX = _sliding_attn_pre_lex
 _FULL_PRE = _full_attn_pre
+_FULL_PRE_LEX = _full_attn_pre_lex
 _ATTN_POST = _attn_out_and_sconv
 _MLP_POST = _mlp_and_sconv
 _MLP_POST_NORMED = _mlp_core_and_sconv
@@ -1306,9 +1421,11 @@ _MLP_POST_NORMED = _mlp_core_and_sconv
 
 def compile_blocks(**kw):
     """Compile fixed-shape dense projection/norm/short-conv/gate stages; Triton/custom_op kernels run directly."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE
+    global _SLIDE_PRE, _SLIDE_PRE_LEX, _FULL_PRE, _FULL_PRE_LEX, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
+    _SLIDE_PRE_LEX = torch.compile(_sliding_attn_pre_lex, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
+    _FULL_PRE_LEX = torch.compile(_full_attn_pre_lex, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
     _MLP_POST_NORMED = torch.compile(_mlp_core_and_sconv, **kw)
@@ -1360,6 +1477,25 @@ class Block(nn.Module):
             self.register_parameter("q_canon", None)
         self.k_proj = nn.Linear(D, KV * hd, bias=False)
         self.v_proj = nn.Linear(D, KV * hd, bias=False)
+        lm_mode = str(c.get("lexmix_mode", "none"))
+        if lm_mode == "boundary8":
+            self.has_lexmix = ((layer_idx + 1) % 3 == 0)
+        elif lm_mode == "full":
+            self.has_lexmix = (not self.is_sliding)
+        elif lm_mode == "all":
+            self.has_lexmix = True
+        else:
+            self.has_lexmix = False
+        if self.has_lexmix:
+            self.lexmix_gd = min(int(c.get("lexmix_gate_dim", 32)), D)
+            self.ve_proj = nn.Linear(D, KV * hd, bias=False)
+            self.ve_gate_1d = nn.Parameter(torch.zeros(KV * self.lexmix_gd))
+            self.ve_bias_1d = nn.Parameter(torch.full((KV,), float(c.get("lexmix_gate_bias", -1.5))))
+        else:
+            self.lexmix_gd = 0
+            self.ve_proj = None
+            self.register_parameter("ve_gate_1d", None)
+            self.register_parameter("ve_bias_1d", None)
         if self.is_sliding:
             self.k_sconv = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
             self.v_sconv = nn.Parameter(torch.zeros(sconv, 1, KV * hd))
@@ -1398,14 +1534,14 @@ class Block(nn.Module):
             self.v_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
             self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
 
-    def forward(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta):
+    def forward(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, x0=None):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl = meta
         if messages is None:
             qm = km = vm = mm = None
         else:
             qm, km, vm, mm = messages
         q_in, q, k, v, rel_states, sinks = _block_pre(
-            self, hidden_states, normed_blocks, qm, km, vm, log_scale, same1, same2, same3
+            self, hidden_states, normed_blocks, qm, km, vm, log_scale, same1, same2, same3, x0
         )
         attn_out = _block_attn(
             self, q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens, bounds_sl, bounds_fl
@@ -1413,7 +1549,7 @@ class Block(nn.Module):
         return _block_post(self, attn_out, q_in, hidden_states, normed_blocks, mm, same1, same2, same3)
 
 
-def _block_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, qm, km, vm, log_scale, same1, same2, same3):
+def _block_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, qm, km, vm, log_scale, same1, same2, same3, x0=None):
     dtype = hidden_states.dtype
     if blk.is_sliding:
         h_in = hidden_states if blk.attn_res_query is None else _BLOCK_AR(
@@ -1430,15 +1566,26 @@ def _block_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, qm,
             q_in = rms_norm_f32(blk.q_msg_gate(h_in, qm), blk.input_layernorm, blk.eps).to(dtype)
             k_in = rms_norm_f32(blk.k_msg_gate(h_in, km), blk.input_layernorm, blk.eps).to(dtype)
             v_in = rms_norm_f32(blk.v_msg_gate(h_in, vm), blk.input_layernorm, blk.eps).to(dtype)
-        q, k, v, rel_states, sinks = _SLIDE_PRE(
-            q_in, k_in, v_in,
-            blk.q_proj.weight, blk.q_scale, blk.q_canon,
-            blk.k_proj.weight, blk.k_sconv,
-            blk.v_proj.weight, blk.v_sconv,
-            blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
-            same1, same2, same3,
-            blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
-        )
+        if blk.has_lexmix:
+            q, k, v, rel_states, sinks = _SLIDE_PRE_LEX(
+                q_in, k_in, v_in, x0,
+                blk.q_proj.weight, blk.q_scale, blk.q_canon,
+                blk.k_proj.weight, blk.k_sconv,
+                blk.v_proj.weight, blk.ve_proj.weight, blk.ve_gate_1d, blk.ve_bias_1d, blk.v_sconv,
+                blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+                same1, same2, same3,
+                blk.H, blk.KV, blk.hd, blk.d_rel, blk.lexmix_gd, blk.qk_clip, blk.rel_clip, blk.eps,
+            )
+        else:
+            q, k, v, rel_states, sinks = _SLIDE_PRE(
+                q_in, k_in, v_in,
+                blk.q_proj.weight, blk.q_scale, blk.q_canon,
+                blk.k_proj.weight, blk.k_sconv,
+                blk.v_proj.weight, blk.v_sconv,
+                blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+                same1, same2, same3,
+                blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
+            )
     else:
         if blk.attn_res_query is None:
             qh = kh = vh = hidden_states
@@ -1456,15 +1603,27 @@ def _block_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, qm,
             q_in = rms_norm_f32(blk.q_msg_gate(qh, qm), blk.q_input_layernorm, blk.eps).to(dtype)
             k_in = rms_norm_f32(blk.k_msg_gate(kh, km), blk.k_input_layernorm, blk.eps).to(dtype)
             v_in = rms_norm_f32(blk.v_msg_gate(vh, vm), blk.v_input_layernorm, blk.eps).to(dtype)
-        q, k, v, rel_states, sinks = _FULL_PRE(
-            q_in, k_in, v_in,
-            blk.q_proj.weight, blk.q_scale, blk.q_canon,
-            blk.k_proj.weight, blk.k_sconv_static, blk.k_sconv_proj.weight,
-            blk.v_proj.weight, blk.v_sconv_static, blk.v_sconv_proj.weight,
-            blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
-            log_scale, same1, same2, same3,
-            blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
-        )
+        if blk.has_lexmix:
+            q, k, v, rel_states, sinks = _FULL_PRE_LEX(
+                q_in, k_in, v_in, x0,
+                blk.q_proj.weight, blk.q_scale, blk.q_canon,
+                blk.k_proj.weight, blk.k_sconv_static, blk.k_sconv_proj.weight,
+                blk.v_proj.weight, blk.ve_proj.weight, blk.ve_gate_1d, blk.ve_bias_1d,
+                blk.v_sconv_static, blk.v_sconv_proj.weight,
+                blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+                log_scale, same1, same2, same3,
+                blk.H, blk.KV, blk.hd, blk.d_rel, blk.lexmix_gd, blk.qk_clip, blk.rel_clip, blk.eps,
+            )
+        else:
+            q, k, v, rel_states, sinks = _FULL_PRE(
+                q_in, k_in, v_in,
+                blk.q_proj.weight, blk.q_scale, blk.q_canon,
+                blk.k_proj.weight, blk.k_sconv_static, blk.k_sconv_proj.weight,
+                blk.v_proj.weight, blk.v_sconv_static, blk.v_sconv_proj.weight,
+                blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+                log_scale, same1, same2, same3,
+                blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
+            )
     return q_in, q, k, v, rel_states, sinks
 
 
@@ -1522,7 +1681,7 @@ def _block_post(blk: Block, attn_out, q_in, block_residual, normed_blocks: list,
     return (residual + m_f32).to(dtype), normed_br
 
 
-def split_checkpoint_block(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, messages, meta):
+def split_checkpoint_block(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, x0=None):
     """Split loop checkpointing (`sr-71/d-inkling-ckpt`, `nanotb/311`): checkpoints `_block_pre` and `_block_post`
     while keeping `_block_attn`'s saved `(q, k, v, rel_states, sinks, out, lse)`, cutting attention fwds/step 42 -> 24
     with 0.0 bitwise diff across all losses and gradients.
@@ -1533,7 +1692,7 @@ def split_checkpoint_block(blk: Block, hidden_states: torch.Tensor, normed_block
     else:
         qm, km, vm, mm = messages
     q_in, q, k, v, rel_states, sinks = grad_ckpt(
-        _block_pre, blk, hidden_states, normed_blocks, qm, km, vm, log_scale, same1, same2, same3,
+        _block_pre, blk, hidden_states, normed_blocks, qm, km, vm, log_scale, same1, same2, same3, x0,
         use_reentrant=False,
     )
     attn_out = _block_attn(
@@ -1677,6 +1836,9 @@ class Inkling2Mini(nn.Module):
                 blk.post_attn_scale.fill_(a_init)
             if blk.post_mlp_scale is not None:
                 blk.post_mlp_scale.fill_(m_init)
+            if blk.ve_gate_1d is not None:
+                blk.ve_gate_1d.zero_()
+                blk.ve_bias_1d.fill_(float(self.c.get("lexmix_gate_bias", -1.5)))
             if blk.is_sliding:
                 blk.input_layernorm.fill_(1.0)
                 blk.k_sconv.copy_(tn(blk.k_sconv.shape) * sconv_std)
@@ -1771,6 +1933,7 @@ class Inkling2Mini(nn.Module):
             g_sm = 0.20 * torch.sigmoid((hf * self.smear_proj.float()).sum(dim=-1, keepdim=True) + self.smear_bias.float())
             hidden_states = (hf + g_sm * (prev_h - hf)).to(torch.bfloat16)
 
+        x0 = hidden_states
         use_ckpt = torch.is_grad_enabled() and bool(self.c.get("checkpoint_loop", False))
         use_split_ckpt = use_ckpt and bool(self.c.get("split_checkpoint_loop", True))
 
@@ -1779,11 +1942,11 @@ class Inkling2Mini(nn.Module):
             for li, blk in enumerate(self.layers):
                 if use_ckpt and (li % ckpt_every == 0):
                     if use_split_ckpt:
-                        new_h, nbr = split_checkpoint_block(blk, hidden_states, normed_blocks, None, meta)
+                        new_h, nbr = split_checkpoint_block(blk, hidden_states, normed_blocks, None, meta, x0)
                     else:
-                        new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+                        new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, x0, use_reentrant=False)
                 else:
-                    new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+                    new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
@@ -1791,7 +1954,7 @@ class Inkling2Mini(nn.Module):
             loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
 
             for blk in self.layers[:loop_start]:
-                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
@@ -1802,11 +1965,11 @@ class Inkling2Mini(nn.Module):
 
             for blk in self.layers[loop_start:loop_end]:
                 if use_split_ckpt:
-                    new_h, nbr = split_checkpoint_block(blk, hidden_states, normed_blocks, None, meta)
+                    new_h, nbr = split_checkpoint_block(blk, hidden_states, normed_blocks, None, meta, x0)
                 elif use_ckpt:
-                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, x0, use_reentrant=False)
                 else:
-                    new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+                    new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
@@ -1820,17 +1983,17 @@ class Inkling2Mini(nn.Module):
                 for li, blk in enumerate(self.layers[loop_start:loop_end]):
                     msgs_i = all_msgs[li].unbind(0)
                     if use_split_ckpt:
-                        new_h, nbr = split_checkpoint_block(blk, hidden_states, normed_blocks, msgs_i, meta)
+                        new_h, nbr = split_checkpoint_block(blk, hidden_states, normed_blocks, msgs_i, meta, x0)
                     elif use_ckpt:
-                        new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, use_reentrant=False)
+                        new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, x0, use_reentrant=False)
                     else:
-                        new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta)
+                        new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta, x0)
                     if nbr is not None:
                         normed_blocks = [*normed_blocks, nbr]
                     hidden_states = new_h
 
             for blk in self.layers[loop_end:]:
-                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h

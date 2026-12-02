@@ -48,6 +48,9 @@ def parse_args():
     ap.add_argument("--ink_attn_scale_init", type=float, default=2.0)
     ap.add_argument("--ink_mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--ink_mlp_down_radius", type=float, default=1.0)
+    ap.add_argument("--ink_lexmix_mode", type=str, default="boundary8", choices=("none", "boundary8", "full", "all"))
+    ap.add_argument("--ink_lexmix_gate_dim", type=int, default=32)
+    ap.add_argument("--ink_lexmix_gate_bias", type=float, default=-1.5)
     # Smoke / local override args
     ap.add_argument("--smoke", type=int, default=0)
     ap.add_argument("--max_steps", type=int, default=0)
@@ -261,10 +264,9 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
     tok_path = os.path.join(args.out, "custom_tok.json")
-    cal_dir = os.path.join("/tmp", f"xfam_cal_{os.getpid()}_{int(time.time()) % 100000}")
-    if use_ddp:
-        # Wait until DDP is initialized by Member 0 before sharing cal_dir, so pick deterministic path under /tmp
-        cal_dir = os.path.join("/tmp", f"xfam_cal_seed{args.seed}_{abs(hash(os.path.abspath(args.out))) % 1000000}")
+    import hashlib as _hl
+    _out_tag = _hl.md5(os.path.abspath(args.out).encode("utf-8")).hexdigest()[:8]
+    cal_dir = os.path.join("/tmp", f"xfam_cal_seed{args.seed}_{_out_tag}")
 
     smoke = bool(args.smoke)
     cal_reserve = 30.0 if smoke else 90.0
@@ -298,6 +300,7 @@ def main():
             "extra_s1": [0.38, 0.22, 0.40],
         }]
 
+    shared_holdout_path = os.path.join(cal_dir, "shared_holdout.json")
     argv_m0 = [
         "--data", args.data,
         "--out", args.out,
@@ -306,15 +309,22 @@ def main():
         "--batch", str(2 if smoke else args.batch),
         "--members_json", json.dumps(m0_spec),
         "--target_train_wall", str(round(b0, 1)),
-        "--val_docs", str(8 if smoke else min(32, args.holdout_docs)),
+        "--val_docs", str(8 if smoke else args.holdout_docs),
         "--use_extra", str(0 if smoke else 1),
         "--compile", str(0 if smoke else args.compile),
         "--keep_ddp_alive", "1",
         "--weights_file", "member_0.pt",
         "--cfg_file", "member_0.json",
+        "--save_holdout_path", shared_holdout_path,
     ]
     if smoke:
-        argv_m0 += ["--max_steps", str(args.max_steps or 6), "--target_vocab", "2048", "--tok_fit_docs", "64", "--log_every", "3"]
+        argv_m0 += [
+            "--max_steps", str(args.max_steps or 6),
+            "--target_vocab", "2048",
+            "--tok_fit_docs", "64",
+            "--log_every", "3",
+            "--eval_milestones", "",
+        ]
     elif args.max_steps > 0:
         argv_m0 += ["--max_steps", str(args.max_steps)]
 
@@ -346,13 +356,13 @@ def main():
         "--holdout_docs", str(args.holdout_docs),
         "--seq_len", str(256 if smoke else args.seq_len),
         "--batch", str(2 if smoke else args.batch),
-        "--layers", str(4 if smoke else args.ink_layers),
+        "--layers", str(6 if smoke else args.ink_layers),
         "--hidden", str(128 if smoke else args.ink_hidden),
         "--mlp_dim", str(256 if smoke else args.ink_mlp_dim),
         "--heads", str(4 if smoke else 16),
         "--kv_heads", str(2 if smoke else 4),
         "--head_dim", str(32 if smoke else 64),
-        "--attn_res_block", str(2 if smoke else args.ink_attn_res_block),
+        "--attn_res_block", str(3 if smoke else args.ink_attn_res_block),
         "--loop_passes", "1",
         "--ngram_mem", "1",
         "--ngram_orders", "2,3",
@@ -361,6 +371,9 @@ def main():
         "--ngram_dim", str(32 if smoke else 128),
         "--ngram_inject", "source",
         "--ngram_init_std", str(args.ink_ngram_init_std),
+        "--lexmix_mode", str(args.ink_lexmix_mode),
+        "--lexmix_gate_dim", str(args.ink_lexmix_gate_dim),
+        "--lexmix_gate_bias", str(args.ink_lexmix_gate_bias),
         "--use_smear", str(args.ink_use_smear),
         "--use_sublayer_scale", str(args.ink_use_sublayer_scale),
         "--attn_out_scale_init", str(args.ink_attn_scale_init),
@@ -378,6 +391,7 @@ def main():
         "--weights_file", "member_1.pt",
         "--cfg_file", "member_1.json",
         "--save_cal_dir", cal_dir,
+        "--load_holdout_path", shared_holdout_path,
     ]
     if smoke:
         argv_m1 += ["--max_steps", str(args.max_steps or 6), "--target_vocab", "2048", "--tok_fit_docs", "64", "--log_every", "3"]
@@ -406,13 +420,13 @@ def main():
             "--holdout_docs", str(args.holdout_docs),
             "--seq_len", str(256 if smoke else args.seq_len),
             "--batch", str(2 if smoke else args.batch),
-            "--layers", str(4 if smoke else 18),
+            "--layers", str(6 if smoke else 18),
             "--hidden", str(128 if smoke else 1280),
             "--mlp_dim", str(256 if smoke else 3072),
             "--heads", str(4 if smoke else 20),
             "--kv_heads", str(2 if smoke else 4),
             "--head_dim", str(32 if smoke else 64),
-            "--attn_res_block", str(2 if smoke else 6),
+            "--attn_res_block", str(3 if smoke else 6),
             "--loop_passes", "1",
             "--ngram_mem", "1",
             "--ngram_orders", "2,3",
@@ -421,6 +435,9 @@ def main():
             "--ngram_dim", str(32 if smoke else 128),
             "--ngram_inject", "source",
             "--ngram_init_std", str(args.ink_ngram_init_std),
+            "--lexmix_mode", str(args.ink_lexmix_mode),
+            "--lexmix_gate_dim", str(args.ink_lexmix_gate_dim),
+            "--lexmix_gate_bias", str(args.ink_lexmix_gate_bias),
             "--use_smear", str(args.ink_use_smear),
             "--use_sublayer_scale", str(args.ink_use_sublayer_scale),
             "--attn_out_scale_init", str(args.ink_attn_scale_init),
@@ -437,6 +454,7 @@ def main():
             "--load_tok_path", tok_path,
             "--weights_file", "member_2.pt",
             "--cfg_file", "member_2.json",
+            "--load_holdout_path", shared_holdout_path,
         ]
         if smoke:
             argv_m2 += ["--max_steps", str(args.max_steps or 6), "--target_vocab", "2048", "--tok_fit_docs", "64", "--log_every", "3"]

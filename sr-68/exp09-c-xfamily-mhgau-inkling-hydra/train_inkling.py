@@ -131,6 +131,9 @@ def parse(argv=None):
     ap.add_argument("--ngram_dim", type=int, default=128)
     ap.add_argument("--ngram_inject", type=str, default="source", choices=("source", "embed"))
     ap.add_argument("--ngram_init_std", type=float, default=0.02)
+    ap.add_argument("--lexmix_mode", type=str, default="none", choices=("none", "boundary8", "full", "all"))
+    ap.add_argument("--lexmix_gate_dim", type=int, default=32)
+    ap.add_argument("--lexmix_gate_bias", type=float, default=-1.5)
     ap.add_argument("--logit_softcap", type=str, default="none", choices=("none", "tanh30", "asym23"))
     # Constant-N_loc Progressive Schedule + Clock-WSD + MomCooldown (`[C][60m]` flagship defaults)
     ap.add_argument("--prog_3stage", type=int, default=1)
@@ -236,6 +239,7 @@ def parse(argv=None):
     ap.add_argument("--weights_file", type=str, default="model.pt")
     ap.add_argument("--cfg_file", type=str, default="config.json")
     ap.add_argument("--save_cal_dir", type=str, default="")
+    ap.add_argument("--load_holdout_path", type=str, default="")
     args = ap.parse_args(argv)
     args.seed = int(args.seed) + int(args.seed_offset)
     return args
@@ -2415,6 +2419,9 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         ngram_dim=int(args.ngram_dim),
         ngram_inject=str(args.ngram_inject),
         ngram_init_std=float(args.ngram_init_std),
+        lexmix_mode=str(args.lexmix_mode),
+        lexmix_gate_dim=int(args.lexmix_gate_dim),
+        lexmix_gate_bias=float(args.lexmix_gate_bias),
         logit_softcap=str(args.logit_softcap),
     )
 
@@ -2728,8 +2735,39 @@ def _run_main(argv=None):
                 if smoke_mode and k_hold > 0:
                     k_hold = min(12, max(6, len(offs) // 10))
                 h_seed = int(args.seed) if int(args.holdout_seed) < 0 else int(args.holdout_seed)
-                holdout_docs = pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_hold, h_seed, args.seq_len)
-                holdout_set = set(holdout_docs)
+                synced_holdout = False
+                synced_canon_repos = set()
+                if args.load_holdout_path and os.path.isfile(args.load_holdout_path):
+                    with open(args.load_holdout_path, "r", encoding="utf-8") as _hf:
+                        _sh = json.load(_hf)
+                    _src_to_loc = {int(s): int(loc) for loc, s in enumerate(doc_indices)}
+                    _v_loc = [_src_to_loc[int(s)] for s in _sh.get("val_src_docs", []) if int(s) in _src_to_loc]
+                    _e_loc = {_src_to_loc[int(s)] for s in _sh.get("excl_src_docs", []) if int(s) in _src_to_loc}
+                    _e_loc.update(_v_loc)
+                    synced_canon_repos = {EC.canon_repo_key(r) for r in _sh.get("holdout_canon_repos", []) if r}
+                    synced_canon_repos.discard("")
+                    if meta is not None and synced_canon_repos:
+                        for _li, _rk in enumerate(meta[1]):
+                            if _rk and EC.canon_repo_key(_rk) in synced_canon_repos:
+                                _e_loc.add(int(_li))
+                    if _v_loc:
+                        _v_phashes = {int(prompt_hashes[int(d)]) for d in _v_loc if 0 <= int(d) < len(prompt_hashes)}
+                        for _li in range(len(prompt_hashes)):
+                            if int(prompt_hashes[_li]) in _v_phashes:
+                                _e_loc.add(int(_li))
+                    if len(_v_loc) >= 2:
+                        val_doc_ids = list(_v_loc)
+                        holdout_set = set(_e_loc)
+                        holdout_docs = sorted(holdout_set)
+                        synced_holdout = True
+                        print(
+                            f"[holdout_sync] loaded {args.load_holdout_path}: val={len(val_doc_ids)} excl={len(holdout_set)} canon_repos={len(synced_canon_repos)}",
+                            flush=True,
+                        )
+                if not synced_holdout:
+                    holdout_docs = pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_hold, h_seed, args.seq_len)
+                    holdout_set = set(holdout_docs)
+                    val_doc_ids = list(holdout_docs)
                 p_inc, repo_ids, sel_stats = compute_selection_plan(
                     offs, meta, prompt_hashes, holdout_set,
                     T=args.seq_len,
@@ -2740,12 +2778,12 @@ def _run_main(argv=None):
                     dup_rel=args.dup_rel,
                     repo_norm_q=bool(args.repo_norm_q),
                 )
-                holdout_repo_hashes = sorted({
-                    EC.hash_repo_key(meta[1][int(i)])
-                    for i in holdout_set
-                    if meta is not None and 0 <= int(i) < len(meta[1]) and meta[1][int(i)]
-                })
-                val_doc_ids = list(holdout_docs)
+                sel_stats["synced_holdout"] = bool(synced_holdout)
+                _hrh = {EC.hash_repo_key(r) for r in synced_canon_repos if r}
+                for i in holdout_set:
+                    if meta is not None and 0 <= int(i) < len(meta[1]) and meta[1][int(i)]:
+                        _hrh.add(EC.hash_repo_key(meta[1][int(i)]))
+                holdout_repo_hashes = sorted(_hrh)
                 plan_pkg = (
                     prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards,
                     holdout_docs, val_doc_ids, p_inc, repo_ids, sel_stats, meta_s, meta_err, holdout_repo_hashes,
@@ -3200,7 +3238,8 @@ def _run_main(argv=None):
                 and t_frac_cur >= float(args.pema_start)
                 and (opt.t % max(1, int(args.pema_every)) == 0)
             ):
-                opt.update_pema(t_frac_cur, gamma=float(args.pema_gamma))
+                u_pema = max(0.04, (t_frac_cur - float(args.pema_start)) / max(1e-6, 1.0 - float(args.pema_start)))
+                opt.update_pema(u_pema, gamma=float(args.pema_gamma))
 
             if mtp_active:
                 if mtp_work is not None:
