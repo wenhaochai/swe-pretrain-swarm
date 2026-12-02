@@ -47,13 +47,19 @@ def worker(smoke,root,mode,rank):
                         padded=torch.nn.functional.pad(xf[:-lag]*mask,(0,0,lag,0))
                         dw[lag,0]=(gg*padded).sum(dim=0)
                 ctx.row['padded_dw']=int((dw!=d).sum());b=dw
+                if os.environ.get('SR54_REVERSE_DX')=='1':
+                    dx=gg.clone();wf=w.squeeze(1).float()
+                    for lag in (3,2,1):
+                        if len(x)>lag:dx[:-lag].add_((gg[lag:]*wf[lag])*m[lag-1])
+                    a=(dx+gg*wf[0]).to(x.dtype);ctx.row['reverse_dx']=int((a!=c).sum())
             return (c if mode in ('stock_dx','stock_both') else a,d if mode in ('stock_dw','stock_both') else b,None,None,None)
     sc.static_sconv=Split.apply
     init,step,get=tr.MuonH.__init__,tr.MuonH.step,tr.Loader.next
     def observe_init(self,net,*a,**kw):model.append(net);init(self,net,*a,**kw)
     def observe_step(self,lr,alr,*a):
         if steps>1:
-            totals.append(dict(forwards=len(calls),backwards=sum("dx" in c for c in calls),**{k:sum(c.get(k,0) for c in calls) for k in ("forward","dx","dw","padded_dw")}));calls.clear()
+            keys=('forward','dx','dw','padded_dw')+(('reverse_dx',) if os.environ.get('SR54_REVERSE_DX')=='1' else ())
+            totals.append(dict(forwards=len(calls),backwards=sum('dx' in c for c in calls),**{k:sum(c.get(k,0) for c in calls) for k in keys}));calls.clear()
         res=step(self,lr,alr,*a);states.append(dict(lr=lr,model=digest(model[0].state_dict()),optimizer=digest(self.state_dict())));return res
     def observe_batch(self,*a):
         ids,cu,mx=get(self,*a);batches.append(digest((ids,cu,mx,self.uniq)));return ids,cu,mx
