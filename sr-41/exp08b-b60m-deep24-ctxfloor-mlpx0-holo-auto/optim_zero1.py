@@ -785,6 +785,19 @@ class ShardedSplitMuonH:
         return self._gather_avg_to_model(self.swa_P_sh, self.swa_head_sh, self.swa_adam, spherical=spherical)
 
     @torch.no_grad()
+    def sync_swa_blend_to_model(self, alpha_swa: float = 0.5, spherical: bool = True):
+        """Gathers shard-local FP32 `(1 - alpha_swa) * final + alpha_swa * SWA` onto exact final Frobenius sphere."""
+        if self.swa_n <= 0 or self.swa_P_sh is None:
+            return False
+        a = float(alpha_swa)
+        if self._final_adam_backup is None:
+            self._final_adam_backup = [p.detach().clone() for p in self.adam_params]
+        blend_P = {k: torch.lerp(self.P_sh[k], self.swa_P_sh[k], a) for k in self.P_sh}
+        blend_h = torch.lerp(self.head_sh, self.swa_head_sh, a)
+        blend_adam = [torch.lerp(bak.float(), acc, a) for bak, acc in zip(self._final_adam_backup, self.swa_adam)]
+        return self._gather_avg_to_model(blend_P, blend_h, blend_adam, spherical=spherical)
+
+    @torch.no_grad()
     def sync_pema_to_model(self, spherical: bool = True):
         """Gathers shard-local FP32 Spherical Power-EMA weights into `model` (re-projected onto exact final Frobenius sphere)."""
         if self.pema_n <= 0 or self.pema_P_sh is None:

@@ -199,8 +199,8 @@ def _probe_extra_file(
     target_n4: np.ndarray,
     all_train_repos: set,
     res1_train_repos: set,
-    max_res1: int = 80,
-    max_scan_lines: int = 1200,
+    max_res1: int = 32,
+    max_scan_lines: int = 400,
 ) -> dict:
     """Fast runtime compatibility & novelty probe for a single discovered extra file."""
     n_lines = 0

@@ -94,8 +94,8 @@ DEFAULT_FBALL_HEAD_FINAL_SCALE = 0.85
 DEFAULT_BPE_UNMERGE_P = 0.0
 DEFAULT_NEFTUNE_REL = 0.0
 DEFAULT_USE_PEMA = 1
-DEFAULT_PEMA_START = 0.35
-DEFAULT_PEMA_GAMMA = 1.94
+DEFAULT_PEMA_START = 0.78
+DEFAULT_PEMA_GAMMA = 2.50
 DEFAULT_TEMP_CAL = 1
 DEFAULT_EXTRA_MODE = "auto_full60m"
 DEFAULT_LAYERS = 24
@@ -166,7 +166,7 @@ def parse():
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
     ap.add_argument("--use_swa", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.78)
+    ap.add_argument("--swa_start", type=float, default=0.84)
     ap.add_argument("--swa_every", type=int, default=10)
     ap.add_argument("--use_pema", type=int, default=DEFAULT_USE_PEMA)
     ap.add_argument("--pema_start", type=float, default=DEFAULT_PEMA_START)
@@ -4510,8 +4510,14 @@ def _run_main():
                 model, ctok, cal_texts, T_final, device, rank, world, use_ddp, smoke_mode=smoke_mode
             )
             cands = [("final", bpb_final)]
+            bpb_swa_half = float("inf")
             bpb_swa = float("inf")
             if has_swa:
+                opt.sync_swa_blend_to_model(alpha_swa=0.5, spherical=True)
+                bpb_swa_half = eval_static_holdout_bpb(
+                    model, ctok, cal_texts, T_final, device, rank, world, use_ddp, smoke_mode=smoke_mode
+                )
+                cands.append(("sph_half", bpb_swa_half))
                 opt.sync_swa_to_model(spherical=True)
                 bpb_swa = eval_static_holdout_bpb(
                     model, ctok, cal_texts, T_final, device, rank, world, use_ddp, smoke_mode=smoke_mode
@@ -4527,12 +4533,16 @@ def _run_main():
             best_name, best_bpb = min(cands, key=lambda kv: kv[1] if math.isfinite(kv[1]) else float("inf"))
             if best_name == "final":
                 opt.restore_final_to_model()
+            elif best_name == "sph_half":
+                opt.sync_swa_blend_to_model(alpha_swa=0.5, spherical=True)
             elif best_name == "sph_swa":
                 opt.sync_swa_to_model(spherical=True)
-            # else best_name == "sph_pema": already synced on model!
+            elif best_name == "sph_pema":
+                opt.sync_pema_to_model(spherical=True)
             swa_info.update({
                 "chosen": best_name,
                 "bpb_final": round(bpb_final, 6) if math.isfinite(bpb_final) else None,
+                "bpb_swa_half": round(bpb_swa_half, 6) if math.isfinite(bpb_swa_half) else None,
                 "bpb_swa": round(bpb_swa, 6) if math.isfinite(bpb_swa) else None,
                 "bpb_pema": round(bpb_pema, 6) if math.isfinite(bpb_pema) else None,
                 "gain_bpb": round(bpb_final - best_bpb, 6) if (math.isfinite(bpb_final) and math.isfinite(best_bpb)) else None,
