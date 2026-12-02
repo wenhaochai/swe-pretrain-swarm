@@ -5,5 +5,40 @@
   "job": 4,
   "seed": 0,
   "budget_seconds": 900,
-  "notes": "[B][15m] Arm A (Control): pure static sr-37 trunk (16Lx1024D, 327M, zero ptr/copy-mixer/TTA, test_time_adaptation=false), SAMPLER_MODE=sr37, WIN_MODE=sr37, MAX_STEPS=2500 (0.6554B tokens), full /data/train, matched train_res1 vs unseen val_res1 memorization-gap logging. Builds-on: sr-37/exp03-scaled-327m-hybrid-stack@db80149a. Claim: #0c937d7."
+  "notes": "Job 4 killed at 903.13s (budget 900s) after step 2969 (clock_seconds=741.5s; 161.6s unclocked setup+compile+curve-evals). Root cause: wall_so_far was measured before torch.compile/warmup and stop_wall tracked clock_seconds instead of total process wall time. Fixed in subsequent branches by measuring post-compile wall_so_far and adding a DDP-broadcast hard total-wall guard.",
+  "ok": false,
+  "over_budget": true,
+  "killed": true,
+  "train_wall_seconds": 903.13,
+  "clock_seconds": 741.5,
+  "steps": 2969,
+  "val_curve": [
+    {
+      "frac": 0.252,
+      "step": 904,
+      "tokens_b": 0.237,
+      "clock_s": 216.5,
+      "val_bpb": 0.279638,
+      "train_bpb": 0.256032,
+      "gap_bpb": 0.023605
+    },
+    {
+      "frac": 0.501,
+      "step": 1744,
+      "tokens_b": 0.457,
+      "clock_s": 430.8,
+      "val_bpb": 0.213383,
+      "train_bpb": 0.177093,
+      "gap_bpb": 0.03629
+    },
+    {
+      "frac": 0.751,
+      "step": 2592,
+      "tokens_b": 0.679,
+      "clock_s": 646.2,
+      "val_bpb": 0.175628,
+      "train_bpb": 0.134015,
+      "gap_bpb": 0.041614
+    }
+  ]
 }
