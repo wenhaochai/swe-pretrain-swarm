@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "7addf8c30d86d6e90e201e754c379ef3d6dcae6634e472cf6cfbc77d5e6ecd45",
+  "submission_sha256": "c8dee82c6a32f75771ceb130b9fefca48093da076f013c18ae7c51a0ab27aad9",
   "status": "packed & ready ([A][60m] <=3600s unlooped 24L D=1024 Inkling 2 Mini + SM90 FA3-CarrierRelLag + NorMuonH DenseVE + DualSurface + extra; awaiting sr-01 queue slot)",
   "group": "A",
   "setup": "60m",
