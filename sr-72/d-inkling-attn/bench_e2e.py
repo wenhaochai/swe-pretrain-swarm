@@ -6,7 +6,8 @@ A B A B (stock, fused, stock, fused) on the same GPU; stock-vs-stock is the run-
 Prints `[e2e] {...}` json lines: median step ms (fwd+bwd+Adam, steps after warm-up), peak GB, loss trace.
 
 Env: E2E_CFG = d512 | d1024, E2E_STEPS (default 12), E2E_BWD_TILE = e.g. "32,32,4,2" (fused bwd tile override),
-E2E_SEQ (tokens per step, default 32768), E2E_DOCS (docs per window, default 4).
+E2E_SEQ (tokens per step, default 32768), E2E_DOCS (docs per window, default 4), E2E_SPLIT=1 (fused uses the
+far-field split, InklingAttnFused.SPLIT_FAR), E2E_BIAS = tile | mat (InklingAttnFused.BIAS_MODE).
 """
 import json, os, sys, time
 import torch, torch.nn.functional as F
@@ -88,7 +89,11 @@ if __name__ == "__main__":
     tile = os.environ.get("E2E_BWD_TILE")
     if tile:
         IAF.InklingAttnFused.BWD_TILE = tuple(int(x) for x in tile.split(","))
-    tag = f"{cfg}_T{T}_docs{n_docs}" + (f"_bwd{tile.replace(',', 'x')}" if tile else "")
+    if os.environ.get("E2E_SPLIT", "0") == "1":
+        IAF.InklingAttnFused.SPLIT_FAR = True
+    IAF.InklingAttnFused.BIAS_MODE = os.environ.get("E2E_BIAS", "tile")
+    tag = f"{cfg}_T{T}_docs{n_docs}" + (f"_bwd{tile.replace(',', 'x')}" if tile else "") + \
+        ("_split" if IAF.InklingAttnFused.SPLIT_FAR else "") + f"_{IAF.InklingAttnFused.BIAS_MODE}"
     if os.environ.get("E2E_COMPILE", "1") == "1":
         IR.compile_blocks()
     res = {}

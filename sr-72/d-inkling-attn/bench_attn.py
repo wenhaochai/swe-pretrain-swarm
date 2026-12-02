@@ -89,7 +89,15 @@ def _flex_cases(q, k, v, rs, rp, sk, do, seg, T, N, H, KV):
 def run(time_cap: float = 400.0):
     import inkling_attn_fused as IAF
     import inkling_ref as IR
-    import model as M
+    try:
+        import model as M
+        M.get_fa3_caps
+    except (ImportError, AttributeError):   # stock Inkling trunk: FA3 via the fused module's loader
+        class M:
+            @staticmethod
+            def get_fa3_caps(H, KV, hd):
+                f = IAF._fa3_iface()
+                return (f or None), True, True
 
     dev = torch.device("cuda", torch.cuda.current_device())
     t_start = time.perf_counter()
@@ -98,11 +106,13 @@ def run(time_cap: float = 400.0):
     out = {"N": N, "gpu": torch.cuda.get_device_name(dev)}
     layouts = {"1doc": [10**9], "4doc": [8192, 8192, 8192, 8192]}
     shapes = [(12, 4, 64), (16, 16, 64)]   # sr-21/sr-60 style D768 Inkling heads; sr-37 GAU heads
-    # BENCH_PART splits the bench across GPUs (train.py runs one part per GPU): all | h12 | h16 | sweep0 | sweep1
+    # BENCH_PART splits the bench across GPUs (train.py runs one part per GPU): all | h12 | h16 | sweep0 | sweep1 |
+    # split | split16
     part = os.environ.get("BENCH_PART", "all")
     out["part"] = part
     sweep = part.startswith("sweep")
-    if part == "h16":
+    split = part.startswith("split")   # split (H12) | split16 (H16): far-field split and dense-bias ("mat") mode
+    if part in ("h16", "split16"):
         shapes = shapes[1:]
     elif part != "all":
         shapes = shapes[:1]
@@ -189,9 +199,14 @@ def run(time_cap: float = 400.0):
                 return f
 
             # bf16 equivalence on H100: fused (in-kernel bias) vs reference Triton kernel, fwd + all grads
-            for sl in (() if sweep else (True, False)):
+            eq_runs = [(sl, "tile") for sl in (True, False)] if not (sweep or split) else []
+            if split:
+                eq_runs = [(False, "tile"), (True, "mat"), (False, "mat")]
+            for sl, bmode in eq_runs:
                 try:
                     res = {}
+                    IAF.InklingAttnFused.SPLIT_FAR = split
+                    IAF.InklingAttnFused.BIAS_MODE = bmode
                     for nm, fn in (("ref", IR._InklingTritonAttn.apply), ("fused", IAF.inkling_attn_fused)):
                         o = fn(q, k, v, rs, rp, sk, doc_start, doc_end, sl, 1024, 1024)
                         torch.autograd.backward(o, do)
@@ -199,9 +214,13 @@ def run(time_cap: float = 400.0):
                         q.grad = k.grad = v.grad = rs.grad = rp.grad = sk.grad = None
                     errs = {n: round(((a - b).abs().max() / (a.abs().max() + 1e-12)).item(), 5) for n, a, b in
                             zip(["out", "dq", "dk", "dv", "drel", "dP", "dsink"], res["ref"], res["fused"])}
-                    out[f"{tag}/equiv_{'slide' if sl else 'full'}"] = errs
+                    out[f"{tag}/equiv_{'slide' if sl else 'full'}{'_split' if split else ''}_{bmode}"] = errs
                 except Exception as e:  # noqa: BLE001
-                    out[f"{tag}/equiv_{'slide' if sl else 'full'}"] = f"ERR {type(e).__name__}: {str(e)[:160]}"
+                    out[f"{tag}/equiv_{'slide' if sl else 'full'}{'_split' if split else ''}_{bmode}"] = \
+                        f"ERR {type(e).__name__}: {str(e)[:160]}"
+                finally:
+                    IAF.InklingAttnFused.SPLIT_FAR = False
+                    IAF.InklingAttnFused.BIAS_MODE = "tile"
 
             cases = {"ink_slide": ink(True), "ink_full": ink(False),
                      "fused_slide": fused(True), "fused_full": fused(False),
@@ -216,12 +235,40 @@ def run(time_cap: float = 400.0):
             cases["rel_logits_fwd"] = lambda: F.linear(rs.detach(), rp.detach().bfloat16())
             if sweep:
                 cases = {}
+            elif split:
+                SP, MT = dict(SPLIT_FAR=True), dict(SPLIT_FAR=True, BIAS_MODE="mat")
+                cases = {"ink_full": ink(False), "fused_full": fused(False), "fused_full_split": ("attrs", SP, fused(False)),
+                         "fused_full_fwd": fused_fwd(False), "fused_full_split_fwd": ("attrs", SP, fused_fwd(False)),
+                         "fused_slide": fused(True), "fused_slide_mat": ("attrs", MT, fused(True)),
+                         "fused_full_split_mat": ("attrs", MT, fused(False)),
+                         "fused_slide_mat_fwd": ("attrs", MT, fused_fwd(True)), "ink_slide": ink(True)}
+                for ft, bt in (((128, 64, 8, 2), (32, 64, 8, 2)), ((64, 64, 8, 2), (32, 32, 4, 2)),
+                               ((32, 32, 4, 2), (32, 32, 4, 2)), ((128, 64, 4, 2), (32, 64, 4, 2)),
+                               # mat mode has no tl.gather: probe the BM >= 64 backward tiles (wgmma) that fail in tile mode
+                               ((128, 64, 8, 2), (64, 64, 8, 2)), ((128, 64, 8, 2), (64, 64, 4, 2)),
+                               ((128, 128, 8, 2), (64, 128, 8, 2))):
+                    nm = "_".join("x".join(map(str, t)) for t in (ft, bt))
+                    cases[f"fused_slide_mat_{nm}"] = ("attrs", dict(MT, FWD_TILE=ft, BWD_TILE=bt), fused(True))
+                    cases[f"fused_full_split_mat_{nm}"] = ("attrs", dict(MT, FWD_TILE=ft, BWD_TILE=bt), fused(False))
+                # cost of the band bias: rel_ext 16 leaves only the diagonal tiles in the band (same masks, window 1024)
+                rp16 = rp.detach()[:16].clone().requires_grad_()
+
+                def rel16(fn):
+                    def f():
+                        o = fn(q, k, v, rs, rp16, sk, doc_start, doc_end, True, 1024, 16)
+                        torch.autograd.backward(o, do)
+                        q.grad = k.grad = v.grad = rs.grad = rp16.grad = sk.grad = None
+                    return f
+                cases["fused_slide_rel16"] = rel16(IAF.inkling_attn_fused)
+                cases["ink_slide_rel16"] = rel16(IR._InklingTritonAttn.apply)
+                if fa3 is not None:
+                    cases["fa3_full"] = fa(-1)
             elif H == 12:
                 try:
                     cases.update(_flex_cases(q, k, v, rs, rp, sk, do, seg, T, N, H, KV))
                 except Exception as e:  # noqa: BLE001
                     out[f"{tag}/flex"] = f"ERR {type(e).__name__}: {str(e)[:120]}"
-            if H == 12 and part != "h12":
+            if H == 12 and part not in ("h12", "split", "split16"):
                 for i, cfg in enumerate((((64, 64, 8, 2), (64, 64, 8, 2)), ((64, 64, 4, 2), (64, 64, 4, 2)),
                             ((32, 64, 8, 2), (32, 64, 8, 2)), ((32, 32, 4, 2), (32, 32, 4, 2)),
                             ((128, 64, 8, 2), (32, 64, 8, 2)), ((64, 64, 8, 3), (32, 64, 8, 3)))):
@@ -235,7 +282,11 @@ def run(time_cap: float = 400.0):
                     break
                 saved = (IAF.InklingAttnFused.FWD_TILE, IAF.InklingAttnFused.BWD_TILE)
                 try:
-                    if isinstance(fn, tuple):
+                    if isinstance(fn, tuple) and fn[0] == "attrs":
+                        for a, val in fn[1].items():
+                            setattr(IAF.InklingAttnFused, a, val)
+                        fn = fn[2]
+                    elif isinstance(fn, tuple):
                         IAF.InklingAttnFused.FWD_TILE, IAF.InklingAttnFused.BWD_TILE = fn[1]
                         fn = fn[2]
                     out[f"{tag}/{name}"] = _time(fn)
@@ -243,6 +294,8 @@ def run(time_cap: float = 400.0):
                     out[f"{tag}/{name}"] = f"ERR {type(e).__name__}: {str(e)[:120]}"
                 finally:
                     IAF.InklingAttnFused.FWD_TILE, IAF.InklingAttnFused.BWD_TILE = saved
+                    IAF.InklingAttnFused.SPLIT_FAR = False
+                    IAF.InklingAttnFused.BIAS_MODE = "tile"
             print("[bench] " + json.dumps({"part": part, **{k2: v2 for k2, v2 in out.items() if k2.startswith(tag)}}), flush=True)
             del q, k, v, rs, rp, sk, do
             torch.cuda.empty_cache()
@@ -292,4 +345,4 @@ def run(time_cap: float = 400.0):
 
 
 if __name__ == "__main__":
-    run()
+    run(float(os.environ.get("BENCH_CAP", "400")))

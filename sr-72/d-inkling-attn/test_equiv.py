@@ -18,7 +18,12 @@ except ImportError:
     _spec = importlib.util.spec_from_file_location("inkling_ref", "/opt/start/arch/inkling_2_mini/model.py")
     IR = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(IR)
-from inkling_attn_fused import inkling_attn_fused
+from inkling_attn_fused import inkling_attn_fused, InklingAttnFused
+
+# EQUIV_SPLIT=1: lags >= rel_ext through the far-field split (FA3 on CUDA, exact torch reference on CPU)
+InklingAttnFused.SPLIT_FAR = os.environ.get("EQUIV_SPLIT", "0") == "1"
+# EQUIV_BIAS=mat: dense bias / bias-gradient mode instead of the in-tile bias
+InklingAttnFused.BIAS_MODE = os.environ.get("EQUIV_BIAS", "tile")
 
 
 def case(N, lens, H, KV, HD, REL, sliding, window, dtype, seed=0, dev="cpu"):
@@ -69,4 +74,12 @@ if __name__ == "__main__":
             ok &= worst < tol[dtype]
             print(f"{str(dtype):15s} N={N} lens={lens} sliding={sl} win={win} rel={REL} worst_rel_err={worst:.2e} "
                   + " ".join(f"{k}={v:.1e}" for k, v in r.items()), flush=True)
-    print("PASS" if ok else "FAIL")
+    if dev == "cuda":   # head dim 64 bf16: the shape where the far-field split uses FA3
+        for (N, lens, sl, win, REL) in [(4096, [3000, 1096], False, 0, 512), (4096, [4096], True, 2048, 512),
+                                       (4096, [700, 3396], False, 0, 1024)]:
+            r = case(N, lens, 12, 4, 64, REL, sl, win, torch.bfloat16, dev=dev)
+            worst = max(r.values())
+            ok &= worst < tol[torch.bfloat16]
+            print(f"{str(torch.bfloat16):15s} N={N} lens={lens} sliding={sl} win={win} rel={REL} worst_rel_err={worst:.2e} "
+                  + " ".join(f"{k}={v:.1e}" for k, v in r.items()), flush=True)
+    print(("PASS" if ok else "FAIL") + f" split_far={InklingAttnFused.SPLIT_FAR} bias_mode={InklingAttnFused.BIAS_MODE}")

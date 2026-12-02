@@ -42,6 +42,41 @@ out = inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_
 - **On H100, backward tiles with BM = 64 do not compile** (`PassManager::run failed` in TritonGPUPipeline for
   `_bwd_dq_kernel`), although the offline sm_90 compile above succeeds. Keep the backward BM at 32.
 
+## Optional modes (off by default; CPU exact, H100 results pending in sr-72 job 3)
+
+Both are class attributes, so they can be set once at import time:
+
+```python
+from inkling_attn_fused import InklingAttnFused
+InklingAttnFused.SPLIT_FAR = True     # full layers: band kernel (lags < rel_ext) + FA3 on the far field
+InklingAttnFused.BIAS_MODE = "mat"    # dense bf16 bias instead of the in-tile dot + gather
+```
+
+- **`SPLIT_FAR` (exact far-field split, for full-attention layers or windows wider than `rel_ext`).** The rel-lag
+  bias is zero at lags ≥ `rel_ext`, so a full layer is the sum of two plain problems.
+  - The **band**: this kernel run as a sliding window of width `rel_ext`, with the bias and the sinks. Only tiles
+    inside the band are visited.
+  - The **far field**: lags ≥ `rel_ext`, with no bias. Shifting the queries by `rel_ext` turns it into an ordinary
+    causal varlen problem (`cu_seqlens` per doc, length `doc_len − rel_ext`). It runs on FA3, through
+    `kernels-community/flash-attn3` `_flash_attn_forward` / `_flash_attn_backward`.
+  - The two outputs are merged by LSE. Both backwards receive the merged out/lse, so each returns its exact share of
+    the gradient.
+  - Sliding layers with `window == rel_ext` (the Inkling 2 Mini case) are unchanged.
+  - Without FA3 (CPU, fp32, head dim 16) it falls back to a dense torch reference, which is only meant for tests.
+    Set `FAR_BACKEND = "fa3"` to raise instead of falling back.
+- **`BIAS_MODE = "mat"`.**
+  - The kernels read the same dense bf16 `[N, H, rel_ext]` bias that the stock kernel builds.
+  - They write `d_rel_logits` densely, without atomics. `d_rel_states` and `d_rel_proj` are then two matmuls.
+  - This costs 2 × N·H·rel_ext extra bytes per call. In exchange there is no `tl.gather`, so it might allow the BM ≥ 64
+    (wgmma) backward tiles that fail to compile in tile mode. Job 3 probes this.
+- `test_equiv.py` takes `EQUIV_SPLIT=1` and `EQUIV_BIAS=mat`. On CUDA it adds head-dim-64 bf16 cases, where the far
+  field really runs on FA3.
+  - CPU (`TRITON_INTERPRET=1`, fp32, torch far field): worst relative error ≤ 6.5e-7 for every split/mat
+    combination.
+  - The mat-mode tile pairs 128×64/32×32 also pass.
+- `bench_e2e.py` takes `E2E_SPLIT=1` and `E2E_BIAS=mat`. `bench_attn.py` with `BENCH_PART=split` benchmarks both modes,
+  the mat tile variants, and a rel16 probe (`rel_ext` 16) that measures the cost of the band bias itself.
+
 ## Equivalence
 
 - `test_equiv.py` checks against `inkling_ref.inkling_attn_ref`, the exact fp32 PyTorch reference: output plus all
