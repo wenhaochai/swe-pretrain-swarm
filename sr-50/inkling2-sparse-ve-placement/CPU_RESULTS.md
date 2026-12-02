@@ -54,3 +54,14 @@ All arms start at attention 2.0 / MLP 0.5. Same two train-split panels as the in
 | fix_both | +0.00461 | -0.01307 | +0.00384 | +0.00105 | 1/4 |
 
 No frozen variant won all four pairs. Retain both learnable gains; this does not establish that learning dominates on every seed.
+
+## Four-layer value-embedding placement
+
+Paired tool-argument BPB changes vs no VE; negative is better. Each fit used 100 CPU steps on the selected scaled trunk. Seeds 12–13 used the first gain-study panel, 14–15 the second. Only the complete 12-fit rerun (`placement-20261202T200241Z`) is included; no fits from the interrupted run were pooled.
+
+| VE layers (zero-based) | Seed 12 | Seed 13 | Seed 14 | Seed 15 | Wins |
+|---|---:|---:|---:|---:|---:|
+| Full attention, 5/11/17/23 | +0.00410 | −0.00328 | −0.01701 | −0.01265 | 3/4 |
+| Preceding sliding, 4/10/16/22 | −0.01165 | −0.00731 | −0.01123 | +0.00756 | 3/4 |
+
+Neither met the four-pair promotion rule. Keep VE off in the staged recipe. These are short-window train-split proxies, not official dev measurements.
