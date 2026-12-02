@@ -1,0 +1,1 @@
+{"window_oracle": true, "optimizer_updates": 2, "causal": true, "reset": true, "offsets": true, "roundtrip": true, "cuda_tested": false}

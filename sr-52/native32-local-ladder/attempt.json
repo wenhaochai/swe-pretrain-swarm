@@ -1,0 +1,1 @@
+{"group":"A","issue":"6e9af4a","control":"auto/262","status":"prepared","submission_sha256":"fa88fe902a2794ca0bdc5d459b570c82f3cc9c9ef4ed5f74e8ff3139f2e471ca","dev_bpb":null,"notes":"Ungated native 6-block parallel local ladder; five left windows then global. Guarded control trainer and budget byte-identical. Local layers use peer ATen flash varlen; global uses parent FA3."}
