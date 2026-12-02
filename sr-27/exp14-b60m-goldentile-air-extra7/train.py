@@ -95,7 +95,7 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1")
+    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,-1,1024,2048,8192,-1,1024,2048,8192,-1,2048,4096,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=16)
     ap.add_argument("--hidden", type=int, default=1024)
@@ -237,7 +237,7 @@ def parse():
     ap.add_argument("--extra_s3_f_base", type=float, default=1.0)
     ap.add_argument("--extra_s3_f_t0", type=float, default=0.0)
     ap.add_argument("--extra_s3_f_t1", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=3465.0)
+    ap.add_argument("--target_train_wall", type=float, default=3460.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1772,7 +1772,9 @@ class BaseTagger:
                     return False
         return True
 
-    def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int) -> np.ndarray:
+    def tag_session_slice(
+        self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int, demote_empty_args: bool = False
+    ) -> np.ndarray:
         out_len = max(0, c_hi - c_lo)
         if out_len == 0:
             return np.zeros(0, dtype=np.uint8)
@@ -1842,11 +1844,12 @@ class BaseTagger:
                         is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
                         body_cat[is_tc] = 5
                     if arg_spans:
-                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
-                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                        j = np.searchsorted(s_arr, last_b, side="right") - 1
-                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
-                        body_cat[is_arg] = 6
+                        for a_sp, b_sp in arg_spans:
+                            is_arg = is_sc & (last_b >= a_sp) & (last_b < b_sp)
+                            if demote_empty_args and (b_sp - a_sp) <= 16 and b_raw[a_sp:b_sp].translate(None, b" \t\r\n") == b"{}":
+                                body_cat[is_arg] = 1
+                            else:
+                                body_cat[is_arg] = 6
 
                 full_cat[c_start:q + 1] = loc_cat
 
@@ -4828,56 +4831,80 @@ def _run_main():
                         cand_bpb_map = {}
 
                         if has_swa:
-                            row_nu_chord = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=0.0, ema_source="swa")
-                            chord_val = TE.eval_trunk_bpb_breakdown(
-                                model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
-                            )
-                            ema_cands.append(((0.0, 0.0, "swa"), "chord", chord_val, row_nu_chord))
-                            cand_bpb_map["chord_bpb"] = round(float(chord_val["bpb"]), 6)
                             if m_args.ema_sphere:
-                                row_nu_half = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=0.5, blend_final=0.0, ema_source="swa")
-                                half_val = TE.eval_trunk_bpb_breakdown(
-                                    model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+                                row_nu_sphere = opt.sync_fp32_to_model(
+                                    use_ema=True, sphere_reproject=1.0, blend_final=0.0, ema_source="swa"
                                 )
-                                row_nu_sphere = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=1.0, blend_final=0.0, ema_source="swa")
                                 sphere_val = TE.eval_trunk_bpb_breakdown(
                                     model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                                 )
-                                row_nu_blend = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=1.0, blend_final=0.5, ema_source="swa")
-                                blend_val = TE.eval_trunk_bpb_breakdown(
+                                row_nu_b35 = opt.sync_fp32_to_model(
+                                    use_ema=True, sphere_reproject=1.0, blend_final=0.35, ema_source="swa"
+                                )
+                                b35_val = TE.eval_trunk_bpb_breakdown(
+                                    model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+                                )
+                                row_nu_b55 = opt.sync_fp32_to_model(
+                                    use_ema=True, sphere_reproject=1.0, blend_final=0.55, ema_source="swa"
+                                )
+                                b55_val = TE.eval_trunk_bpb_breakdown(
                                     model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                                 )
                                 ema_cands.extend([
-                                    ((0.5, 0.0, "swa"), "half_sphere", half_val, row_nu_half),
                                     ((1.0, 0.0, "swa"), "sphere", sphere_val, row_nu_sphere),
-                                    ((1.0, 0.5, "swa"), "sphere_blend50", blend_val, row_nu_blend),
+                                    ((1.0, 0.35, "swa"), "sphere_blend35", b35_val, row_nu_b35),
+                                    ((1.0, 0.55, "swa"), "sphere_blend55", b55_val, row_nu_b55),
                                 ])
-                                cand_bpb_map["half_sphere_bpb"] = round(float(half_val["bpb"]), 6)
                                 cand_bpb_map["sphere_bpb"] = round(float(sphere_val["bpb"]), 6)
-                                cand_bpb_map["sphere_blend50_bpb"] = round(float(blend_val["bpb"]), 6)
-
-                        if has_pema:
-                            row_nu_pc = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=0.0, blend_final=0.0, ema_source="pema")
-                            pc_val = TE.eval_trunk_bpb_breakdown(
-                                model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
-                            )
-                            ema_cands.append(((0.0, 0.0, "pema"), "pema_chord", pc_val, row_nu_pc))
-                            cand_bpb_map["pema_chord_bpb"] = round(float(pc_val["bpb"]), 6)
-                            if m_args.ema_sphere:
-                                row_nu_p70 = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=0.7, blend_final=0.0, ema_source="pema")
-                                p70_val = TE.eval_trunk_bpb_breakdown(
+                                cand_bpb_map["sphere_blend35_bpb"] = round(float(b35_val["bpb"]), 6)
+                                cand_bpb_map["sphere_blend55_bpb"] = round(float(b55_val["bpb"]), 6)
+                            else:
+                                row_nu_chord = opt.sync_fp32_to_model(
+                                    use_ema=True, sphere_reproject=0.0, blend_final=0.0, ema_source="swa"
+                                )
+                                chord_val = TE.eval_trunk_bpb_breakdown(
                                     model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                                 )
-                                row_nu_p100 = opt.sync_fp32_to_model(use_ema=True, sphere_reproject=1.0, blend_final=0.0, ema_source="pema")
+                                ema_cands.append(((0.0, 0.0, "swa"), "chord", chord_val, row_nu_chord))
+                                cand_bpb_map["chord_bpb"] = round(float(chord_val["bpb"]), 6)
+
+                        if has_pema:
+                            if m_args.ema_sphere:
+                                row_nu_p100 = opt.sync_fp32_to_model(
+                                    use_ema=True, sphere_reproject=1.0, blend_final=0.0, ema_source="pema"
+                                )
                                 p100_val = TE.eval_trunk_bpb_breakdown(
                                     model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                                 )
+                                row_nu_pb35 = opt.sync_fp32_to_model(
+                                    use_ema=True, sphere_reproject=1.0, blend_final=0.35, ema_source="pema"
+                                )
+                                pb35_val = TE.eval_trunk_bpb_breakdown(
+                                    model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+                                )
+                                row_nu_pb55 = opt.sync_fp32_to_model(
+                                    use_ema=True, sphere_reproject=1.0, blend_final=0.55, ema_source="pema"
+                                )
+                                pb55_val = TE.eval_trunk_bpb_breakdown(
+                                    model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+                                )
                                 ema_cands.extend([
-                                    ((0.7, 0.0, "pema"), "pema_sphere70", p70_val, row_nu_p70),
                                     ((1.0, 0.0, "pema"), "pema_sphere100", p100_val, row_nu_p100),
+                                    ((1.0, 0.35, "pema"), "pema_blend35", pb35_val, row_nu_pb35),
+                                    ((1.0, 0.55, "pema"), "pema_blend55", pb55_val, row_nu_pb55),
                                 ])
-                                cand_bpb_map["pema_sphere70_bpb"] = round(float(p70_val["bpb"]), 6)
                                 cand_bpb_map["pema_sphere100_bpb"] = round(float(p100_val["bpb"]), 6)
+                                cand_bpb_map["pema_blend35_bpb"] = round(float(pb35_val["bpb"]), 6)
+                                cand_bpb_map["pema_blend55_bpb"] = round(float(pb55_val["bpb"]), 6)
+                            else:
+                                row_nu_pc = opt.sync_fp32_to_model(
+                                    use_ema=True, sphere_reproject=0.0, blend_final=0.0, ema_source="pema"
+                                )
+                                pc_val = TE.eval_trunk_bpb_breakdown(
+                                    model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+                                )
+                                ema_cands.append(((0.0, 0.0, "pema"), "pema_chord", pc_val, row_nu_pc))
+                                cand_bpb_map["pema_chord_bpb"] = round(float(pc_val["bpb"]), 6)
 
                         best_triple, best_ema_name, cand_val, cand_row_nu = min(
                             ema_cands, key=lambda x: float(x[2]["bpb"])

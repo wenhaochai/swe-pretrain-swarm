@@ -32,7 +32,9 @@ class AtomicThinkMixin:
             return 0
         return end + (end < len(body))
 
-    def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int) -> np.ndarray:
+    def tag_session_slice(
+        self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int, demote_empty_args: bool = False
+    ) -> np.ndarray:
         out_len = max(0, c_hi - c_lo)
         if out_len == 0:
             return np.zeros(0, dtype=np.uint8)
@@ -97,7 +99,10 @@ class AtomicThinkMixin:
                         for match in pattern.finditer(b_raw, pos):
                             a, b = match.span(group)
                             i, j = ends.searchsorted((a, b), side='right')
-                            body_cat[i:j] = cat
+                            if demote_empty_args and cat == 6 and (b - a) <= 16 and b_raw[a:b].translate(None, b" \t\r\n") == b"{}":
+                                body_cat[i:j] = 1
+                            else:
+                                body_cat[i:j] = cat
                     body_cat[lens == 0] = 4
 
                 full_cat[c_start:q + 1] = loc_cat
