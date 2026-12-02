@@ -1,15 +1,9 @@
-"""Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW UGAU (`MHGAU`)
+"""Pure-Static Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW UGAU (`MHGAU`)
 + `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
-+ Bidirectional/Gutter-Transducer Conjugate Tables + Unified Bijective-Conjugate / Cache-Tilted Multi-Rate 3TS DynEval.
-
-Lane: Infra / throughput (MFU) (`nanotb-16/exp10`).
-Builds-on:
-  - `nanotb-16/exp09-gen9-sm90-isoctw-ordfhrr-396ce-zero1-2ts` (Gen-9 inter-layer fused trunk, 396-CTA BF16 CE, ZeRO-1 MuonH)
-  - `nanotb-13/exp09-holoppmstar-atombridge-lexmix-isoctw-ugau` (Holo-PPM* + AtomBridge + LexMix-V GAU architecture)
-  - `nanotb-30/exp04-isohomocopy-transducerce-syncfreetfmtp-conj3tsdyneval` (IsoHomoCopyTikTok, HomoConj-CE, TF-MTP-{2,3}, Conj-3TS DynEval)
++ Pure-Static Bidirectional/Gutter-Transducer Conjugate Tables (zero test-time adaptation).
 
 Every layer in `MHGAU.layers` is strictly a single GAU-class block (`Spec §4`, `O = W_o(U * (A V))`),
-with zero standalone FFN/MLP sublayers and zero external match/copy/cache predictors.
+with zero standalone FFN/MLP sublayers and zero external logit-bonus add-ons.
 """
 import base64
 import inspect
@@ -73,7 +67,6 @@ CONFIG = dict(
     use_holo=True,
     use_lexmix_v=True,
     use_ssmax=False,
-    use_ptr_sink=False,
     use_recency=True,
     use_lexsym_init=True,
     s_iso_init=0.25,
@@ -805,7 +798,6 @@ class MHGAULayer(nn.Module):
         self.use_ssmax = bool(c.get("use_ssmax", False)) and (self.window < 0)
         self.use_recency = bool(c.get("use_recency", False)) and (r_dim == 32)
         self.use_lexsym_init = bool(c.get("use_lexsym_init", False))
-        self.use_ptr_sink = bool(c.get("use_ptr_sink", False))
         self.use_ctw = bool(c.get("use_ctw_isocopy", False)) and (g_u == 2) and (H == KV)
         self.holo_gammas = tuple(float(x) for x in c.get("holo_gammas", (0.35, 0.65, 0.82)))
         self.atom_init = float(c.get("atom_init", 0.25))
@@ -852,10 +844,7 @@ class MHGAULayer(nn.Module):
             self.register_parameter("holo_scale_k", None)
             self.register_parameter("atom_q", None)
             self.register_parameter("atom_k", None)
-        if self.use_ptr_sink:
-            self.k_sink = nn.Parameter(torch.zeros(EKV))
-        else:
-            self.register_parameter("k_sink", None)
+        self.register_parameter("k_sink", None)
         if self.use_ctw:
             self.w_ctw0 = nn.Parameter((torch.eye(H) * self.ctw0_diag_init).reshape(-1))
             self.b_ctw0 = nn.Parameter(torch.full((H,), self.ctw0_bias_init))
@@ -1442,7 +1431,7 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
 
 
 class _M:
-    """Pure static causal model wrapper for nanotb.score (zero pointer/copy/TTT)."""
+    """Pure static causal model wrapper for nanotb.score (strictly stateless, zero TTA)."""
 
     def __init__(self, model: MHGAU, tok, device, context: int):
         self.model, self.tok, self.device = model, tok, device
@@ -1501,103 +1490,20 @@ class _M:
         return out.view(B, T, -1)
 
 
-class _EnsembleM:
-    """Pure-static strictly causal & stateless FP32 log-probability mixture over shared-tokenizer `_M` models."""
-
-    def __init__(self, members, weights, temps, tok):
-        self.members = list(members)
-        w = np.asarray(weights, dtype=np.float64)
-        w = np.maximum(w, 1e-8)
-        w = w / w.sum()
-        self.log_weights = [float(math.log(x)) for x in w]
-        self.temps = [max(0.25, float(t)) for t in temps]
-        self.tok = tok
-        self._is_custom = isinstance(tok, CopyTikTok)
-        self.bos_id = self.members[0].bos_id
-        self.eos_id = self.members[0].eos_id
-        self.context = min(m.context for m in self.members)
-        self.device = self.members[0].device
-
-    def tokenize(self, text: str):
-        return self.members[0].tokenize(text)
-
-    def token_offsets(self, text: str):
-        return self.members[0].token_offsets(text)
-
-    def detokenize(self, ids):
-        return self.members[0].detokenize(ids)
-
-    @torch.no_grad()
-    def logits(self, ids):
-        acc = None
-        for m, lw, temp in zip(self.members, self.log_weights, self.temps):
-            lg = m.logits(ids).float()
-            if abs(temp - 1.0) > 1e-5:
-                lg.mul_(1.0 / temp)
-            lp = F.log_softmax(lg, dim=-1)
-            del lg
-            lp.add_(lw)
-            if acc is None:
-                acc = lp
-            else:
-                torch.logaddexp(acc, lp, out=acc)
-                del lp
-        return acc
-
-
-def _load_single(out_dir, device, shared_tok=None):
+def load(out_dir, device):
+    device = torch.device(device)
     cfg = json.load(open(os.path.join(out_dir, "config.json")))
     model = MHGAU(cfg["model"]).to(device)
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
     model.load_state_dict(sd)
     model.eval()
-    if shared_tok is not None:
-        tok = shared_tok
+    custom_path = os.path.join(out_dir, "custom_tok.json")
+    if os.path.isfile(custom_path):
+        tok = CopyTikTok.load(custom_path)
     else:
-        custom_path = os.path.join(out_dir, "custom_tok.json")
-        if os.path.isfile(custom_path):
-            tok = CopyTikTok.load(custom_path)
-        else:
-            from tokenizers import Tokenizer
-            tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
-            tok = Tokenizer.from_file(tok_path)
+        from tokenizers import Tokenizer
+        tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
+        tok = Tokenizer.from_file(tok_path)
     return _M(model, tok, device, cfg["model"]["seq_len"])
-
-
-def load(out_dir, device):
-    device = torch.device(device)
-    cfg = json.load(open(os.path.join(out_dir, "config.json")))
-    ens = cfg.get("ensemble_members")
-    if ens:
-        custom_path = os.path.join(out_dir, "custom_tok.json")
-        if os.path.isfile(custom_path):
-            tok = CopyTikTok.load(custom_path)
-        else:
-            from tokenizers import Tokenizer
-            tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
-            tok = Tokenizer.from_file(tok_path)
-        top_weights = cfg.get("ensemble_weights")
-        top_temps = cfg.get("ensemble_temps")
-        members, weights, temps = [], [], []
-        for idx, entry in enumerate(ens):
-            if "dir" in entry:
-                mdir = os.path.join(out_dir, entry["dir"])
-                members.append(_load_single(mdir, device, shared_tok=tok))
-            else:
-                m_cfg = entry["model"]
-                wf = entry.get("weight_file", f"m{idx}.pt")
-                m = MHGAU(m_cfg).to(device)
-                sd = torch.load(os.path.join(out_dir, wf), map_location=device)
-                m.load_state_dict(sd)
-                m.eval()
-                members.append(_M(m, tok, device, m_cfg["seq_len"]))
-            w = entry.get("weight", top_weights[idx] if (top_weights is not None and idx < len(top_weights)) else 1.0)
-            t = entry.get("temp", top_temps[idx] if (top_temps is not None and idx < len(top_temps)) else 1.0)
-            weights.append(float(w))
-            temps.append(float(t))
-        if len(members) == 1 and abs(temps[0] - 1.0) <= 1e-5:
-            return members[0]
-        return _EnsembleM(members, weights, temps, tok)
-    return _load_single(out_dir, device)
 
 
