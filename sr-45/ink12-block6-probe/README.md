@@ -41,3 +41,12 @@ Both two-boundary placements beat the four-boundary block-3 control in pooled BP
 | 19 | Transfer | 3.30122 | 3.26436 | −0.03686 [−0.04961,−0.02381] | 28/32 |
 
 Removing boundary 6 improves pooled middle-argument BPB in all four comparisons; the seed-7 original interval narrowly crosses zero. The two panels are disjoint but reused across seeds; these intervals condition on each fit. This supports testing whether the advantage persists beyond 48 updates, not dropping Block AttnRes entirely or inferring a production 32K gain. Neither staged archive changed.
+
+**Longer horizon: seed 7, 96 updates.** Trained both groupings from scratch for 49,152 tokens, rather than continuing the 48-step checkpoints. Within the pair, model settings except grouping, tokenizer bytes, selection/probe summaries and all 13 logged LR samples matched. Panel digests and raw argument byte counts matched the 48-step evaluations.
+
+| Panel | Block 6 | Block 12 | Block 12 − 6, paired repo-bootstrap 95% | Repos favoring 12 |
+|---|---:|---:|---:|---:|
+| Original (16,736 bytes) | 2.96645 | 2.98153 | +0.01508 [+0.00339,+0.02735] | 9/32 |
+| Transfer (13,584 bytes) | 3.06773 | 3.07039 | +0.00267 [−0.01182,+0.02248] | 14/32 |
+
+The seed-7 block-12 advantage at 48 updates (−0.01295/−0.02083) did not persist: block 6 led on the original panel and the transfer difference was inconclusive at 96 updates. Endpoints use separately capped schedules; this is not a within-trajectory crossover or proof that block 6 wins at production scale. Retain block 6 as the staged grouping follow-up; do not promote block 12 from the shorter fits.
