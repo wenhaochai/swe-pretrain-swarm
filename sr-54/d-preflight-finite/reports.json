@@ -1,0 +1,176 @@
+[
+ {
+  "case": "finite",
+  "report": {
+   "passed": true,
+   "loss_equal": true,
+   "gradients_equal": true,
+   "gradients_checked": 2,
+   "by_rank": [
+    {
+     "rank": 0,
+     "loss_equal": true,
+     "gradients_checked": 2,
+     "bad_gradients": [],
+     "error": null
+    },
+    {
+     "rank": 1,
+     "loss_equal": true,
+     "gradients_checked": 2,
+     "bad_gradients": [],
+     "error": null
+    }
+   ]
+  }
+ },
+ {
+  "case": "different",
+  "report": {
+   "passed": false,
+   "loss_equal": true,
+   "gradients_equal": false,
+   "gradients_checked": 2,
+   "by_rank": [
+    {
+     "rank": 0,
+     "loss_equal": true,
+     "gradients_checked": 2,
+     "bad_gradients": [],
+     "error": null
+    },
+    {
+     "rank": 1,
+     "loss_equal": true,
+     "gradients_checked": 2,
+     "bad_gradients": [
+      "weight"
+     ],
+     "error": null
+    }
+   ],
+   "stock_replay": {
+    "passed": true,
+    "loss_equal": true,
+    "gradients_equal": true,
+    "gradients_checked": 2,
+    "by_rank": [
+     {
+      "rank": 0,
+      "loss_equal": true,
+      "gradients_checked": 2,
+      "bad_gradients": [],
+      "error": null
+     },
+     {
+      "rank": 1,
+      "loss_equal": true,
+      "gradients_checked": 2,
+      "bad_gradients": [],
+      "error": null
+     }
+    ]
+   }
+  }
+ },
+ {
+  "case": "matching_inf",
+  "report": {
+   "passed": false,
+   "loss_equal": true,
+   "gradients_equal": false,
+   "gradients_checked": 2,
+   "by_rank": [
+    {
+     "rank": 0,
+     "loss_equal": true,
+     "gradients_checked": 2,
+     "bad_gradients": [],
+     "error": null
+    },
+    {
+     "rank": 1,
+     "loss_equal": true,
+     "gradients_checked": 2,
+     "bad_gradients": [
+      "weight"
+     ],
+     "error": null
+    }
+   ],
+   "stock_replay": {
+    "passed": false,
+    "loss_equal": true,
+    "gradients_equal": false,
+    "gradients_checked": 2,
+    "by_rank": [
+     {
+      "rank": 0,
+      "loss_equal": true,
+      "gradients_checked": 2,
+      "bad_gradients": [],
+      "error": null
+     },
+     {
+      "rank": 1,
+      "loss_equal": true,
+      "gradients_checked": 2,
+      "bad_gradients": [
+       "weight"
+      ],
+      "error": null
+     }
+    ]
+   }
+  }
+ },
+ {
+  "case": "candidate_nan",
+  "report": {
+   "passed": false,
+   "loss_equal": true,
+   "gradients_equal": false,
+   "gradients_checked": 2,
+   "by_rank": [
+    {
+     "rank": 0,
+     "loss_equal": true,
+     "gradients_checked": 2,
+     "bad_gradients": [],
+     "error": null
+    },
+    {
+     "rank": 1,
+     "loss_equal": true,
+     "gradients_checked": 2,
+     "bad_gradients": [
+      "weight"
+     ],
+     "error": null
+    }
+   ],
+   "stock_replay": {
+    "passed": true,
+    "loss_equal": true,
+    "gradients_equal": true,
+    "gradients_checked": 2,
+    "by_rank": [
+     {
+      "rank": 0,
+      "loss_equal": true,
+      "gradients_checked": 2,
+      "bad_gradients": [],
+      "error": null
+     },
+     {
+      "rank": 1,
+      "loss_equal": true,
+      "gradients_checked": 2,
+      "bad_gradients": [],
+      "error": null
+     }
+    ]
+   }
+  }
+ }
+]
