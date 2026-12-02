@@ -1,0 +1,54 @@
+"""Compare local checkpoints on complete argument spans from excluded TRAIN repositories."""
+import argparse
+import gzip
+import hashlib
+import json
+import math
+from pathlib import Path
+import sys
+import numpy as np
+import torch
+import torch.nn.functional as F
+sys.path.insert(0, '/task')
+from nanotb.score import load_model, assistant_spans, tool_call_spans, tool_args_spans, model_output_mask
+
+p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.add_argument('--fit',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('arms',nargs='+',type=Path);a=p.parse_args()
+assert len({hashlib.sha256((d/'custom_tok.json').read_bytes()).digest() for d in a.arms})==1
+models=[load_model(str(a.code),str(d),'cpu').eval() for d in a.arms]; n=len(models)
+with gzip.open(a.fit/'train/sessions.jsonl.gz','rt') as f: excluded={json.loads(line)['repo_key'] for line in f}
+# Reserve the original first-short-argument panel: use different repos for the follow-up.
+with gzip.open('/data/train/sessions.jsonl.gz','rt') as f:
+    old=set()
+    for line in f:
+        row=json.loads(line);key=row['repo_key'];text=row['text'];
+        if not key or key in excluded or key in old: continue
+        spans=tool_args_spans(text,tool_call_spans(text,assistant_spans(text)))
+        if not spans:continue
+        u,v=spans[0]
+        if not 8<=len(text[u:v].encode())<=200: continue
+        off=np.asarray(models[0].token_offsets(text)); idx=np.flatnonzero(model_output_mask(text,off,[(u,v)]));
+        if len(idx) and idx[-1]-idx[0]<240 and idx[0]>=1:old.add(key)
+        if len(old)==24:break
+excluded |= old
+results=[]
+with torch.inference_mode(),gzip.open('/data/train/sessions.jsonl.gz','rt') as f:
+    for line in f:
+        row=json.loads(line);key=row['repo_key']; text=row['text']
+        if not key or key in excluded:continue
+        spans=tool_args_spans(text,tool_call_spans(text,assistant_spans(text)))
+        if len(spans)<2:continue
+        # Avoid selecting sessions by model performance. Score the first and last complete calls.
+        chosen=[spans[0],spans[-1]];sizes=[len(text[u:v].encode()) for u,v in chosen]
+        if not all(8<=b<=2048 for b in sizes):continue
+        ids=models[0].tokenize(text);offs=np.asarray(models[0].token_offsets(text)); targets=[np.flatnonzero(model_output_mask(text,offs,[span])) for span in chosen]
+        if any(not len(ix) or ix[0]<1 for ix in targets):continue
+        bits=np.zeros((2,n))
+        for j,ix in enumerate(targets):
+            # Up to 256 causal context tokens, score each target exactly once in all arms.
+            while len(ix):
+                i=ix[ix<ix[0]+64];ix=ix[len(i):];end=int(i[-1]);start=max(0,end-256);x=torch.tensor([ids[start:end]]);pos=torch.tensor(i-start-1);y=torch.tensor([ids[int(t)] for t in i]);assert pos.min()>=0
+                for k,m in enumerate(models):bits[j,k]+=F.cross_entropy(m.logits(x)[0,pos].float(),y,reduction='sum').item()/math.log(2)
+        results.append((sizes,bits));excluded.add(key)
+        if len(results)==32:break
+assert len(results)==32
+sizes=np.asarray([x[0] for x in results]);bits=np.asarray([x[1] for x in results]);rng=np.random.default_rng(45);reps=rng.integers(0,len(sizes),(10000,len(sizes)));bs=sizes.sum(1);bt=bits.sum(1);ratio=bt.sum(0)/bs.sum();delta=bt-bt[:,0:1];boots=delta[reps].sum(1)/bs[reps].sum(1)[:,None];o=dict(arms=[str(x) for x in a.arms],repos=len(results),arg_bytes=int(bs.sum()),slice_bytes=sizes.sum(0).tolist(),bpb=ratio.tolist(),first_last_bpb=(bits.sum(0)/sizes.sum(0)[:,None]).tolist(),delta_vs_first=(ratio-ratio[0]).tolist(),wins=(delta<0).sum(0).tolist(),paired_repo_bootstrap_95=np.quantile(boots,[.025,.975],axis=0).T.tolist());a.out.write_text(json.dumps(o,indent=2)+'\n');print(json.dumps(o),flush=True)
