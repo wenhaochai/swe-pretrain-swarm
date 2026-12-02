@@ -1,8 +1,8 @@
 {
-  "status": "running",
+  "status": "completed",
   "issue": "7a8cb4e",
   "builds_on": "sr-56/static-sampler-inversion@23cc1d0bd",
-  "notes": "Preregistered two-seed (56, 57) CPU screen on MHGAU + ShardedSplitMuonH (--repo_norm_q 0, 48 steps, 63,488 padded positions) testing scale-invariant Dirichlet-smoothed (M/V=8.0) runtime non-holdout lm_head log-marginal bias (loss_weighted and args_only vs none) per Menon et al. 2021 (ICLR, arXiv:2007.07314), Press & Wolf 2017 (EACL), Grave et al. 2017 (ICML), and DIGEST_01 Themes 3 & 7.",
+  "notes": "Completed preregistered two-seed (56, 57) 2-rank Gloo evaluation on MHGAU + ShardedSplitMuonH (--repo_norm_q 0, 48 steps, 63,488 padded positions) testing scale-invariant Dirichlet-smoothed (M/V=8.0) runtime non-holdout lm_head log-marginal bias (loss_weighted and args_only vs none) fused into FusedDenseBF16CE via torch.addmm (64.9-172.9 ms rank-0 setup, 0.000 s scoring overhead, test_time_adaptation=false). Both arms passed all promotion criteria across third, fresh, and long: loss_weighted vs none gave paired two-seed byte-weighted deltas of -0.120271 BPB on third (95% bootstrap CI [-0.139808, -0.100454], 42/48 repos improved on both seeds vs 1/48 worsened), -0.097687 BPB on fresh ([-0.111703, -0.084443], 44/48 vs 0/48), and -0.080971 BPB on long ([-0.094519, -0.068769], 31/32 vs 0/32; 117/128 concordant wins overall). args_only vs none gave -0.172413 BPB on third ([-0.200759, -0.142841], 44/48 vs 1/48), -0.148084 BPB on fresh ([-0.163228, -0.133684], 48/48 vs 0/48), and -0.070641 BPB on long ([-0.092887, -0.050790], 25/32 vs 2/32).",
   "submission_sha256": null,
   "run": null,
   "job": null,
