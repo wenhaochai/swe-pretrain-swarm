@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "51edb32ec9597998d5a3b5d11c0e786a375454c2df5f9582329998ee93811c72",
+  "submission_sha256": "ba84fdf461cbf82d6d3f5341601a60b73b09e18aa3947af345dde91be4edab09",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "staged",
-  "builds_on": "sr-18/exp04a-b15m-sub10-ctrl@cdff0ad1",
-  "notes": "Exact 1-line diff vs exp04a: --spelling_head 1 (BiMorph 256-dim stem-shared input+output tying)."
+  "builds_on": "sr-28/exp02-abl-static-3600s@d589025e",
+  "notes": "Group B [B][15m-sub10] pure-static 16Lx1024D (352M) 1-flag SpellingHead treatment (--spelling_head 1 vs exp04a, zero copy/pointer/TTA)."
 }
