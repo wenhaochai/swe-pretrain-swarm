@@ -153,35 +153,31 @@ class CopyTikTok:
         n = len(ids)
         if n == 0:
             return []
+        import codecs
         clen = self.char_len
         pb = self.pb
         out = [None] * n
         pos = 0
-        buf = b""
-        read = 0
+        inc_dec = None
         for i, tid in enumerate(ids):
-            if not buf:
+            if inc_dec is None:
                 cl = clen[tid]
                 if cl >= 0:
                     end = pos + cl
                     out[i] = (pos, end)
                     pos = end
-                    read = i + 1
                     continue
-            buf += pb[tid]
-            try:
-                s = buf.decode("utf-8")
-            except UnicodeDecodeError:
-                continue
+                inc_dec = codecs.getincrementaldecoder("utf-8")("replace")
+            s = inc_dec.decode(pb[tid], final=False)
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            out[i] = (pos, end)
             pos = end
-            buf = b""
-            read = i + 1
-        if read < n:
-            for j in range(read, n):
-                out[j] = (pos, pos)
+            if not inc_dec.getstate()[0]:
+                inc_dec = None
+        if inc_dec is not None:
+            s = inc_dec.decode(b"", final=True)
+            if s:
+                out[n - 1] = (out[n - 1][0], pos + len(s))
         return out
 
     def save(self, path: str):
