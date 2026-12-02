@@ -30,6 +30,24 @@ import threading
 import queue
 import time
 
+# Training process only; never installed by the separately loaded scoring model.
+def guard_dev_opens(data):
+    roots = tuple(os.path.realpath(os.path.join(root, "dev")) for root in (data, "/data"))
+    def reject(event, args):
+        if event != "open" or not isinstance(args[0], (str, bytes)):
+            return
+        path = os.path.realpath(os.fsdecode(args[0]))
+        if any(path == root or path.startswith(root + os.sep) for root in roots):
+            raise PermissionError("dev input is forbidden during training: " + path)
+    sys.addaudithook(reject)
+
+
+if __name__ == "__main__":
+    data_arg = argparse.ArgumentParser(add_help=False)
+    data_arg.add_argument("--data", required=True)
+    guard_dev_opens(data_arg.parse_known_args()[0].data)
+
+
 import numpy as np
 import torch
 import torch.distributed as dist
