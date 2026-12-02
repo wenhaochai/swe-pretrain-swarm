@@ -3033,7 +3033,8 @@ def _run_main():
             """Zero-inference-cost unseen-repo temperature calibration folded directly into lm_head.weight."""
             tau_grid = [
                 0.92, 0.94, 0.96, 0.98, 1.00, 1.02, 1.04, 1.06, 1.08, 1.10,
-                1.12, 1.14, 1.16, 1.18, 1.20, 1.24, 1.28, 1.32, 1.36,
+                1.12, 1.14, 1.16, 1.18, 1.20, 1.24, 1.28, 1.32, 1.36, 1.42,
+                1.48, 1.56, 1.64, 1.74, 1.85,
             ]
             if not doc_ids_eval:
                 return {"enabled": False, "tau": 1.0, "gain": 0.0}
