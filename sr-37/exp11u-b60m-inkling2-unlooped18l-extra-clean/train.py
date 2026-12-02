@@ -197,6 +197,7 @@ def parse():
     ap.add_argument("--extra_subset_weights", type=str, default="auto")
     ap.add_argument("--extra_oh_norm", type=int, default=1)
     ap.add_argument("--extra_allow_single_tool", type=int, default=1)
+    ap.add_argument("--extra_allow_split_tool", type=int, default=1)
     ap.add_argument("--extra_repo_pps_cap", type=int, default=8)
     ap.add_argument("--extra_mix_prob", type=float, default=0.45)
     ap.add_argument("--extra_anneal_start", type=float, default=0.60)
@@ -1178,7 +1179,7 @@ class _BaseToolArgsTokenTagger:
         if len(arg_pos) > 0 and n_ids >= 2:
             ids64 = np.asarray(ids_no_eos, dtype=np.int64)
             canon_ids = self.canon_lut[ids64]
-            bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
+            bg_canon = (canon_ids[:-1] << 24) | canon_ids[1:]
             i_arg = arg_pos - 1
 
             arg_keys = bg_canon[i_arg]
@@ -1855,8 +1856,10 @@ def assemble_and_tag_bin_fast(
     eos_id: int,
     orphan_damp: bool = True,
     orphan_prefix: int = 4096,
+    canon_lut=None,
 ):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` with rotated-prefix orphan-copy damping (`cat=9`)."""
+    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` with antecedent-consistent
+    `cat=7->6` continuation-window re-tagging and rotated-prefix orphan-copy damping (`cat=9`)."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -1866,12 +1869,16 @@ def assemble_and_tag_bin_fast(
         ids[pos:pos + L] = toks[a_lo:a_hi]
         if sf < L and s_idx >= 0:
             elig_tgt[pos + sf:pos + L] = True
-            if orphan_damp and sf > 0 and orphan_prefix > sf:
+            need_retag = (sf > 0) and (canon_lut is not None)
+            if need_retag or (orphan_damp and sf > 0 and orphan_prefix > sf):
                 c_seg = np.array(cats_mmap[a_lo + sf:a_hi], dtype=np.uint8, copy=True)
-                damp_end = min(len(c_seg), orphan_prefix - sf)
-                if damp_end > 0:
-                    pre = c_seg[:damp_end]
-                    pre[pre == 7] = 9
+                if need_retag:
+                    ES.ExtraShardPool._retag_window_copy_to_synth(ids[pos:pos + L], c_seg, sf, canon_lut)
+                if orphan_damp and sf > 0 and orphan_prefix > sf:
+                    damp_end = min(len(c_seg), orphan_prefix - sf)
+                    if damp_end > 0:
+                        pre = c_seg[:damp_end]
+                        pre[pre == 7] = 9
                 cats[pos + sf:pos + L] = c_seg
             else:
                 cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
@@ -1919,12 +1926,14 @@ class StageLoader:
         orphan_prefix: int = 4096,
         extra_pool=None,
         extra_prob_holder=None,
+        canon_lut=None,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.orphan_damp = bool(orphan_damp)
         self.orphan_prefix = int(orphan_prefix)
         self.extra_pool = extra_pool
         self.extra_prob_holder = extra_prob_holder
+        self.canon_lut = np.asarray(canon_lut, dtype=np.int64) if canon_lut is not None else None
         self._extra_rng = np.random.default_rng(int(data_seed) + 7919 * (int(rank) + 1) + int(T))
         self.T, self.B = int(T), int(B)
         self.world = int(world)
@@ -2074,6 +2083,7 @@ class StageLoader:
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
                             orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                            canon_lut=self.canon_lut,
                         )
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
@@ -3100,28 +3110,29 @@ def _run_main():
                 seed=args.seed + 31337 + rank * 97,
                 ctx_warmup=args.ctx_warmup,
                 subset_weights=sub_weights,
+                canon_lut=tagger.canon_lut,
             )
             if rank == 0:
                 try:
                     os.makedirs(args.out, exist_ok=True)
                     extra_tok_path = os.path.join(args.out, "_extra_tok.json")
                     ctok.save(extra_tok_path)
-                    # Extract primary dataset signature (head + middle + tail of 64 sampled docs so ALL tools are seen!)
+                    # Extract primary dataset signature (head + middle + tail of 160 sampled docs so ALL tools & enum subcmds are seen!)
                     sample_txts = []
-                    n_s = min(64, len(offs))
+                    n_s = min(160, len(offs))
                     step_s = max(1, len(offs) // max(1, n_s))
                     for di in range(0, len(offs), step_s):
                         if len(sample_txts) >= n_s:
                             break
                         s0_i, s1_i = int(offs[di, 0]), int(offs[di, 1])
                         dlen_i = s1_i - s0_i
-                        if dlen_i <= 8000:
+                        if dlen_i <= 24000:
                             txt_h = ctok.decode(toks[s0_i:s1_i].tolist())
                         else:
                             mid_i = s0_i + (dlen_i // 2)
-                            h_txt = ctok.decode(toks[s0_i:s0_i + 3000].tolist())
-                            m_txt = ctok.decode(toks[mid_i:min(s1_i, mid_i + 3500)].tolist())
-                            t_txt = ctok.decode(toks[max(s0_i, s1_i - 1500):s1_i].tolist())
+                            h_txt = ctok.decode(toks[s0_i:s0_i + 8000].tolist())
+                            m_txt = ctok.decode(toks[mid_i:min(s1_i, mid_i + 10000)].tolist())
+                            t_txt = ctok.decode(toks[max(s0_i, s1_i - 6000):s1_i].tolist())
                             txt_h = h_txt + "\n" + m_txt + "\n" + t_txt
                         sample_txts.append(txt_h)
                     target_sig = ES.extract_primary_signature(sample_txts)
@@ -3161,6 +3172,7 @@ def _run_main():
                         tok_path=extra_tok_path,
                         oh_norm=bool(args.extra_oh_norm),
                         allow_single_tool=bool(args.extra_allow_single_tool),
+                        allow_split_tool=bool(args.extra_allow_split_tool),
                         only_res1=bool(args.extra_only_res1),
                         require_think=bool(args.extra_require_think),
                         base_py_stride=int(args.extra_py_stride),
@@ -3628,6 +3640,7 @@ def _run_main():
                 toks, cats_mmap, T_s, B_s, rank, world, args.seed + 1000,
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                 orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
+                canon_lut=tagger.canon_lut,
             )
             for w_k in range(n_warm):
                 b_warm = warm_loader.next(device)
@@ -3662,6 +3675,7 @@ def _run_main():
             start_ep=0, start_frac=0.0,
             orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
             extra_pool=extra_pool, extra_prob_holder=extra_prob_holder,
+            canon_lut=tagger.canon_lut,
         )
         first_batch = loader.next(device)
 
@@ -4115,6 +4129,7 @@ def _run_main():
                         start_ep=ep_next, start_frac=frac_next,
                         orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
                         extra_pool=extra_pool, extra_prob_holder=extra_prob_holder,
+                        canon_lut=tagger.canon_lut,
                     )
                     if rank == 0:
                         print(

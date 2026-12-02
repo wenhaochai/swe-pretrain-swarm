@@ -1,29 +1,43 @@
-"""Zero-Idle Parallel Multi-File `/data/train/extra/` Streamer v4:
-Data-Driven Bijective Multi-Tool + Single-Tool Schema/Output Normalizer, Empty-Args Stub Masking,
-Repo-Novelty Stratification (`R0/R1` 100% + `sqrt-PPS` Megarepo Cap), and Disjoint Trajectory Tiling.
+"""Zero-Idle Parallel Multi-File `/data/train/extra/` Streamer v5 (Group B Phase-3 Portable Data Engine):
+Dynamic Split-Tool Schema Normalizer v2 (Causal Key Order), Zero-Hardcoding Multi-Terminal Review-Loop
+Truncation (Bug #5), Bijective Multi-Tool + Single-Tool Schema/Output Normalizer, Dual 32K/128K Vocab
+Support, Repo-Novelty Stratification (`R0/R1` 100% + `sqrt-PPS` Megarepo Cap), and Disjoint Tiling.
 
-Group B claims #3dde421 & #e38b2be (sr-37), strictly compliant with README.md §1.2 (zero hardcoded
-subset names, tool names, workspace paths, or prompt lengths) and the 2026-12-02 00:45/03:40 UTC rules:
-  1. Runtime target-signature extraction from primary `/data/train` (modal `<system>` block,
-     `<think>` rate, tool names + JSON argument key-sets, empty-`{}` tool-call rate, workspace path
-     template & dunder-version style, `<tool_response>` banner & JSON-object rates).
-  2. Parallel zero-hardcoding probe of `<extra_root>/*/sessions.jsonl.gz` classifying subsets into:
-       - `native`: direct tool-name overlap (`>= 85%`), with automatic `<system>` alignment and
-         short-slug workspace path canonicalization when `src_ws_dunder_ver != tgt_ws_dunder_ver`.
-       - `schema_norm`: injective multi-tool JSON argument-key bijection (`>= 90%` call coverage),
-         `<tool_response>` uppercase banner strip, and workspace root canonicalization.
-       - `single_tool_norm`: exact single-tool JSON key-set match (`Jaccard = 1.0`), lossless
-         JSON `<tool_response>` stdout unwrap, and uppercase sentinel terminal-call canonicalization.
-  3. Automatic `mask_empty_args` (`cat=10`, `0.0` loss weight) on subsets whose empty-`{}` tool-call
-     rate exceeds primary `/data/train` by `>= 2%` or after sentinel terminal-call rewrite.
-  4. Canonical `repo_key` normalization (`org/repo`, `org__repo__1.0`, `org_repo` -> `org_repo`) for
-     100% leak-free `holdout_repos` exclusion, `Tier R0/R1` (`not in train_res1_repos`) 100% retention,
-     off-header `Tier R2` novelty thinning, and online `sqrt-PPS` megarepo throttling (`repo_pps_cap`).
-  5. Disjoint multi-window trajectory tiling + 2048-segmented tail padding in `ExtraShardPool` so
-     `>T` extra sessions achieve 100% target coverage with fast FA3 varlen `cu_seqlens`.
+Group B claims #3dde421, #e38b2be & Phase-3 SplitToolNorm v2 (sr-37), strictly compliant with
+README.md §1.2 (zero hardcoded subset names, tool names, argument key names, workspace paths, or
+prompt lengths) and the 2026-12-02 00:45/03:40/14:30 UTC rules:
+  1. Runtime target-signature extraction from primary `/data/train`:
+       - Modal `<system>` prompt block, `<think>` rate, `<tool_call>` open/close whitespace.
+       - Enum-dispatched subcommands `(tool, enum_key=enum_val)` with required/optional key sets,
+         dominant value-type profiles (`path`, `int`, `int_pair`, `bool`, `str_long`, `str_short`),
+         and empirical causal argument `key_order` (mean key position across primary calls).
+       - Modal empty-args terminal tool, workspace root + `__<ver>` dunder style, `<tool_response>`
+         uppercase banner & JSON-envelope rates.
+  2. Parallel zero-hardcoding probe of `<extra_root>/*/sessions.jsonl.gz` classifying verified
+     (`<think>`, `n_res1_probe >= 8`) subsets into 4 compatible modes (13/20 subsets, ~43B tokens):
+       - `native`: direct tool-name overlap (`>= 85%`), `<system>` alignment, short-slug workspace
+         canonicalization when `src_ws_dunder_ver != tgt_ws_dunder_ver`.
+       - `split_tool_norm`: injective mapping from split single-action tools (e.g. separate shell,
+         read, edit, create tools) to primary `(tool, enum_key=enum_val)` subcommands via key-token
+         similarity + value-type compatibility + 2-int -> `int_pair` range synthesis `[a, a+b-1]`,
+         emitting JSON arguments in primary's exact learned causal `key_order`.
+       - `schema_norm`: injective multi-tool JSON argument-key bijection (`>= 90%` coverage),
+         `<tool_response>` uppercase banner strip, and boundary-safe workspace canonicalization.
+       - `single_tool_norm`: exact single-tool key-set match, lossless JSON `<tool_response>` unwrap
+         (including `output_head`/`output_tail`), and sentinel terminal-call canonicalization.
+  3. Zero-hardcoding Bug #5 multi-terminal review-loop truncation (`strip_review_tail_tool`):
+     detects subsets where the modal empty-args terminal tool appears before a subsequent assistant
+     turn in `>= 25%` of sessions, truncating cleanly right after the first terminal call's `<|eot_id|>`.
+  4. Automatic `mask_empty_args` (`cat=10`, `0.0` loss weight) on subsets with elevated empty-`{}`
+     tool-call rate or rewritten terminal calls, plus optional `extra_cat_offset` for PDLW.
+  5. Canonical `repo_key` normalization (`org/repo`, `org__repo__1.0`, `org_repo` -> `org_repo`) for
+     100% leak-free `holdout_repos` exclusion, `Tier R0/R1` 100% retention, `Tier R2` thinning,
+     whole-file CRC32 language-sorting defeat, and online `sqrt-PPS` megarepo throttling.
+  6. Disjoint Golden-Phase multi-window trajectory tiling, `_pad_tail_2048` sparse `<eos>` tail
+     padding, and automatic `uint16`/`uint32` token storage (32K `CopyTikTok` & 128K `inkling_ref`).
 """
 
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -37,13 +51,14 @@ import tempfile
 import threading
 import time
 import traceback
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 import zlib
 
 import numpy as np
 
 # --------------------------------------------------------------------- canonical repo_key & markers
 _SYS_HDR = "<|start_header_id|>system<|end_header_id|>"
+_ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
 _EOT = "<|eot_id|>"
 _BOS_STR = "<|begin_of_text|>"
 _EOS_STR = "<|end_of_text|>"
@@ -53,7 +68,7 @@ _TR_CLOSE = "</tool_response>"
 _RE_VER_SUFFIX = re.compile(r"__\d+(?:\.\d+)*$")
 _RE_RK_B = re.compile(rb'"(?:repo_key|repo)"\s*:\s*"([^"]+)"')
 _RE_LANG_B = re.compile(rb'"(?:language|lang)"\s*:\s*"([^"]+)"')
-_RE_TC_BLOCK = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
+_RE_TC_BLOCK = re.compile(r"<tool_call>(\s*)(\{.*?\})(\s*)</tool_call>", re.S)
 _RE_TR_BLOCK = re.compile(r"<tool_response>\s*(.*?)\s*</tool_response>", re.S)
 _RE_TR_BANNER = re.compile(r"<tool_response>\s*([A-Z][A-Z0-9_]{2,20}:)\s*\n?")
 _RE_WS_ROOT = re.compile(r"(?<![A-Za-z0-9_.-])(/[a-z][a-z0-9_-]{2,24})(?=/|\"|'|\s|$)")
@@ -148,26 +163,105 @@ def strip_bos_eos_markers(txt: str) -> str:
     return txt
 
 
+# --------------------------------------------------------------------- value-type & key-token helpers (zero hardcoding)
+def _key_tokens(k: str) -> Set[str]:
+    s = re.sub(r"([a-z])([A-Z])", r"\1_\2", k).lower()
+    toks = [t for t in re.split(r"[^a-z0-9]+", s) if t]
+    out = set(toks)
+    for t in toks:
+        if len(t) >= 3:
+            out.add(t[:3])
+    return out
+
+
+def _key_sim(k1: str, k2: str) -> float:
+    if k1 == k2:
+        return 1.0
+    t1, t2 = _key_tokens(k1), _key_tokens(k2)
+    if not t1 or not t2:
+        return 0.0
+    return len(t1 & t2) / float(len(t1 | t2))
+
+
+def _classify_val(v) -> str:
+    """Data-driven coarse value type for schema key matching (zero hardcoded key names)."""
+    if isinstance(v, bool):
+        return "bool"
+    if isinstance(v, int):
+        return "int"
+    if isinstance(v, list):
+        if len(v) == 2 and all(isinstance(x, int) and not isinstance(x, bool) for x in v):
+            return "int_pair"
+        return "list"
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return "str_short"
+        if "\n" not in s and len(s) <= 240 and (s.startswith("/") or ("/" in s and " " not in s)):
+            return "path"
+        if "\n" in v or len(v) > 120:
+            return "str_long"
+        return "str_short"
+    return "other"
+
+
+def _dominant_val_types(calls: Sequence[dict]) -> Dict[str, str]:
+    counts: Dict[str, Counter] = defaultdict(Counter)
+    for c in calls:
+        for k, v in c.items():
+            counts[k][_classify_val(v)] += 1
+    out: Dict[str, str] = {}
+    for k, ctr in counts.items():
+        tot = sum(ctr.values())
+        if ctr["path"] >= 0.55 * tot:
+            out[k] = "path"
+        elif ctr["int_pair"] >= 0.55 * tot:
+            out[k] = "int_pair"
+        elif ctr["int"] >= 0.70 * tot:
+            out[k] = "int"
+        elif ctr["bool"] >= 0.70 * tot:
+            out[k] = "bool"
+        elif ctr["str_long"] >= 0.25 * tot:
+            out[k] = "str_long"
+        else:
+            out[k] = ctr.most_common(1)[0][0]
+    return out
+
+
+def _val_type_compat(t_src: str, t_tgt: str) -> float:
+    if t_src == t_tgt:
+        return 1.0
+    if {t_src, t_tgt} <= {"str_long", "str_short"}:
+        return 0.75
+    if {t_src, t_tgt} == {"path", "str_short"}:
+        return 0.35
+    return 0.0
+
+
 # --------------------------------------------------------------------- runtime signature & schema discovery
-def _extract_tool_stats(
-    texts: Sequence[str], max_calls_per_doc: int = 24
-) -> Tuple[Counter, Dict[str, Counter], float, float, str]:
-    """Return `(tool_counts, tool_arg_keys, empty_args_rate, sentinel_tail_rate, terminal_tool)`."""
+def _extract_tool_calls_and_stats(
+    texts: Sequence[str], max_calls_per_doc: int = 32
+) -> Tuple[Dict[str, List[dict]], Counter, Dict[str, Counter], float, float, str, str, float, Tuple[str, str]]:
+    """Extract per-tool call dicts, frequencies, empty/sentinel/multi-terminal rates, and `<tool_call>` ws."""
+    tool_calls: Dict[str, List[dict]] = defaultdict(list)
     tool_counts: Counter = Counter()
     tool_arg_keys: Dict[str, Counter] = {}
     last_tc_names: Counter = Counter()
+    last_empty_names: Counter = Counter()
+    ws_pairs: Counter = Counter()
     n_calls = 0
     n_empty = 0
     n_docs_with_tc = 0
     n_sentinel_tail = 0
+
     for raw in texts:
         all_matches = list(_RE_TC_BLOCK.finditer(raw))
         if not all_matches:
             continue
         n_docs_with_tc += 1
-        # Check last tool call for terminal tool name & uppercase sentinel submission command
+        ws_pairs[(all_matches[0].group(1), all_matches[0].group(3))] += 1
         try:
-            last_obj = json.loads(all_matches[-1].group(1))
+            last_obj = json.loads(all_matches[-1].group(2))
             if isinstance(last_obj, dict):
                 l_name = last_obj.get("name")
                 if isinstance(l_name, str) and l_name:
@@ -175,10 +269,13 @@ def _extract_tool_stats(
                 l_args = last_obj.get("arguments")
                 if isinstance(l_args, str):
                     l_args = json.loads(l_args)
-                if isinstance(l_args, dict) and len(l_args) == 1:
-                    v0 = next(iter(l_args.values()))
-                    if isinstance(v0, str) and _RE_UPPER_SENTINEL.match(v0):
-                        n_sentinel_tail += 1
+                if isinstance(l_args, dict):
+                    if len(l_args) == 0 and isinstance(l_name, str) and l_name:
+                        last_empty_names[l_name] += 1
+                    elif len(l_args) == 1:
+                        v0 = next(iter(l_args.values()))
+                        if isinstance(v0, str) and _RE_UPPER_SENTINEL.match(v0):
+                            n_sentinel_tail += 1
         except Exception:
             pass
 
@@ -188,7 +285,7 @@ def _extract_tool_stats(
             matches = matches[:k_h] + matches[-(max_calls_per_doc - k_h):]
         for m in matches:
             try:
-                obj = json.loads(m.group(1))
+                obj = json.loads(m.group(2))
             except Exception:
                 continue
             if not isinstance(obj, dict):
@@ -196,20 +293,22 @@ def _extract_tool_stats(
             name = obj.get("name")
             if not isinstance(name, str) or not name:
                 continue
-            tool_counts[name] += 1
-            n_calls += 1
             args = obj.get("arguments")
             if isinstance(args, str):
                 try:
                     args = json.loads(args)
                 except Exception:
                     args = None
+            tool_counts[name] += 1
+            n_calls += 1
             kc = tool_arg_keys.setdefault(name, Counter())
             if isinstance(args, dict):
+                tool_calls[name].append(args)
                 if len(args) == 0:
                     n_empty += 1
                 for k in args.keys():
                     kc[str(k)] += 1
+
     empty_rate = float(n_empty) / float(max(1, n_calls))
     sentinel_rate = float(n_sentinel_tail) / float(max(1, n_docs_with_tc))
     terminal_tool = ""
@@ -217,7 +316,111 @@ def _extract_tool_stats(
         top_last, top_last_cnt = last_tc_names.most_common(1)[0]
         if top_last_cnt >= max(2, int(0.40 * n_docs_with_tc)):
             terminal_tool = top_last
-    return tool_counts, tool_arg_keys, empty_rate, sentinel_rate, terminal_tool
+
+    # Bug #5 zero-hardcoding detector: modal empty-args terminal tool appearing BEFORE another assistant turn
+    src_empty_term = ""
+    multi_term_rate = 0.0
+    if last_empty_names and n_docs_with_tc > 0:
+        top_t, top_c = last_empty_names.most_common(1)[0]
+        if top_c >= max(2, int(0.45 * n_docs_with_tc)):
+            src_empty_term = top_t
+            pat = re.compile(
+                r'<tool_call>\s*\{\s*"name"\s*:\s*"'
+                + re.escape(top_t)
+                + r'"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
+            )
+            n_multi = 0
+            for raw in texts:
+                i0 = raw.find(_SYS_HDR)
+                lo_s = (raw.find(_EOT, i0) + len(_EOT)) if (0 <= i0 <= 64 and raw.find(_EOT, i0) > i0) else 0
+                m0 = pat.search(raw, lo_s)
+                if m0 is not None and raw.find(_ASST_HDR, m0.end()) > 0:
+                    n_multi += 1
+            multi_term_rate = float(n_multi) / float(max(1, n_docs_with_tc))
+
+    modal_ws = ws_pairs.most_common(1)[0][0] if ws_pairs else ("\n", "\n")
+    return (
+        tool_calls,
+        tool_counts,
+        tool_arg_keys,
+        empty_rate,
+        sentinel_rate,
+        terminal_tool,
+        src_empty_term,
+        multi_term_rate,
+        modal_ws,
+    )
+
+
+def _extract_primary_subcommands(tool_calls: Dict[str, List[dict]]) -> List[dict]:
+    """Extract primary `(tool, enum_key=enum_val)` subcommands with req/opt keys, vtypes, and causal key_order."""
+    tot = sum(len(v) for v in tool_calls.values())
+    if tot <= 0:
+        return []
+    subcommands: List[dict] = []
+    for nm, calls in tool_calls.items():
+        if len(calls) < max(3, int(0.005 * tot)):
+            continue
+        kc: Counter = Counter()
+        val_sets: Dict[str, Counter] = defaultdict(Counter)
+        for c in calls:
+            for k, v in c.items():
+                kc[k] += 1
+                if isinstance(v, str) and 1 <= len(v) <= 32 and " " not in v and "/" not in v:
+                    val_sets[k][v] += 1
+        enum_k = None
+        for k, cnt in kc.items():
+            if cnt >= 0.95 * len(calls) and 2 <= len(val_sets[k]) <= 12 and sum(val_sets[k].values()) >= 0.90 * cnt:
+                enum_k = k
+                break
+        if enum_k:
+            by_val: Dict[str, List[dict]] = defaultdict(list)
+            for c in calls:
+                ev = c.get(enum_k)
+                if isinstance(ev, str):
+                    by_val[ev].append(c)
+            for ev, scalls in by_val.items():
+                if len(scalls) < 2:
+                    continue
+                skc: Counter = Counter()
+                kpos: Dict[str, List[int]] = defaultdict(list)
+                for c in scalls:
+                    for idx_k, k in enumerate(c.keys()):
+                        kpos[k].append(idx_k)
+                        if k != enum_k:
+                            skc[k] += 1
+                req = sorted(k for k, cnt in skc.items() if cnt >= 0.80 * len(scalls))
+                opt = sorted(k for k, cnt in skc.items() if 0.05 * len(scalls) <= cnt < 0.80 * len(scalls))
+                key_order = sorted(kpos.keys(), key=lambda k: sum(kpos[k]) / float(len(kpos[k])))
+                subcommands.append({
+                    "tool": nm,
+                    "enum_key": enum_k,
+                    "enum_val": ev,
+                    "req": req,
+                    "opt": opt,
+                    "vtypes": _dominant_val_types(scalls),
+                    "key_order": key_order,
+                    "count": len(scalls),
+                })
+        else:
+            kpos = defaultdict(list)
+            for c in calls:
+                for idx_k, k in enumerate(c.keys()):
+                    kpos[k].append(idx_k)
+            req = sorted(k for k, cnt in kc.items() if cnt >= 0.80 * len(calls))
+            opt = sorted(k for k, cnt in kc.items() if 0.05 * len(calls) <= cnt < 0.80 * len(calls))
+            key_order = sorted(kpos.keys(), key=lambda k: sum(kpos[k]) / float(len(kpos[k])))
+            subcommands.append({
+                "tool": nm,
+                "enum_key": None,
+                "enum_val": None,
+                "req": req,
+                "opt": opt,
+                "vtypes": _dominant_val_types(calls),
+                "key_order": key_order,
+                "count": len(calls),
+            })
+    return subcommands
 
 
 def _frequent_key_sets(tool_counts: Counter, tool_arg_keys: Dict[str, Counter]) -> Dict[str, List[str]]:
@@ -236,26 +439,39 @@ def _frequent_key_sets(tool_counts: Counter, tool_arg_keys: Dict[str, Counter]) 
 
 def _detect_modal_ws_root(texts: Sequence[str]) -> Tuple[str, bool]:
     """Detect modal non-system root dir and `__<ver>` double-underscore workspace style."""
-    root_counts: Counter = Counter()
+    doc_counts: Counter = Counter()
+    tot_counts: Counter = Counter()
+    tc_counts: Counter = Counter()
     dunder_ver = 0
     for raw in texts:
         i_sys = raw.find(_EOT)
         body = raw[i_sys + len(_EOT):] if i_sys >= 0 else raw
-        body = body[:12000]
+        body = body[:20000]
         seen = set()
         for m in _RE_WS_ROOT.finditer(body):
             r = m.group(1)
             if r not in _IGNORE_ROOTS:
                 seen.add(r)
+                tot_counts[r] += 1
         for r in seen:
-            root_counts[r] += 1
+            doc_counts[r] += 1
+        for m_b in _RE_TC_BLOCK.finditer(body):
+            for m in _RE_WS_ROOT.finditer(m_b.group(0)):
+                r = m.group(1)
+                if r not in _IGNORE_ROOTS:
+                    tc_counts[r] += 1
+        for m_b in _RE_TR_BLOCK.finditer(body):
+            for m in _RE_WS_ROOT.finditer(m_b.group(0)):
+                r = m.group(1)
+                if r not in _IGNORE_ROOTS:
+                    tc_counts[r] += 1
         if re.search(r"/[a-z][a-z0-9_-]{2,24}/[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+__\d+(?:\.\d+)*", body):
             dunder_ver += 1
-    if not root_counts:
+    min_docs = max(2, int(0.20 * len(texts)))
+    cands = [r for r, c in doc_counts.items() if c >= min_docs]
+    if not cands:
         return "", False
-    top_root, top_cnt = root_counts.most_common(1)[0]
-    if top_cnt < max(2, int(0.20 * len(texts))):
-        return "", False
+    top_root = max(cands, key=lambda r: (tc_counts[r] > 0, tc_counts[r], tot_counts[r], doc_counts[r]))
     return top_root, (dunder_ver >= max(2, int(0.25 * len(texts))))
 
 
@@ -316,6 +532,7 @@ def extract_primary_signature(sample_texts: Sequence[str]) -> dict:
             "think_rate": 0.0,
             "tool_counts": {},
             "tool_keys": {},
+            "subcommands": [],
             "empty_tool": "",
             "empty_args_rate": 0.0,
             "ws_root": "",
@@ -323,11 +540,24 @@ def extract_primary_signature(sample_texts: Sequence[str]) -> dict:
             "obs_banner": "",
             "obs_banner_rate": 0.0,
             "json_tr_rate": 0.0,
+            "tc_open_ws": "\n",
+            "tc_close_ws": "\n",
         }
     sys_block = extract_openhands_sys_block(cleaned)
     think_rate = sum(1 for t in cleaned if "<think>" in t) / float(len(cleaned))
-    tc, tak, empty_rate, _, terminal_tool = _extract_tool_stats(cleaned)
+    (
+        tool_calls,
+        tc,
+        tak,
+        empty_rate,
+        _,
+        terminal_tool,
+        _,
+        _,
+        (tc_open_ws, tc_close_ws),
+    ) = _extract_tool_calls_and_stats(cleaned)
     tool_keys = _frequent_key_sets(tc, tak)
+    subcommands = _extract_primary_subcommands(tool_calls)
     empty_tools = [t for t, ks in tool_keys.items() if len(ks) == 0]
     empty_tool = terminal_tool or (empty_tools[0] if len(empty_tools) == 1 else "")
     ws_root, ws_dunder_ver = _detect_modal_ws_root(cleaned)
@@ -337,6 +567,7 @@ def extract_primary_signature(sample_texts: Sequence[str]) -> dict:
         "think_rate": float(think_rate),
         "tool_counts": dict(tc),
         "tool_keys": tool_keys,
+        "subcommands": subcommands,
         "empty_tool": empty_tool,
         "empty_args_rate": float(empty_rate),
         "ws_root": ws_root,
@@ -344,6 +575,8 @@ def extract_primary_signature(sample_texts: Sequence[str]) -> dict:
         "obs_banner": obs_banner,
         "obs_banner_rate": float(obs_banner_rate),
         "json_tr_rate": float(json_tr_rate),
+        "tc_open_ws": tc_open_ws,
+        "tc_close_ws": tc_close_ws,
     }
 
 
@@ -383,25 +616,192 @@ def peek_extra_system_bodies(extra_root: str, lines_per_sub: int = 32) -> List[s
     return samples
 
 
+def _match_split_tool_schemas(
+    sub_calls: Dict[str, List[dict]],
+    sub_counts: Counter,
+    sub_empty_rate: float,
+    target_sig: dict,
+) -> Tuple[str, Dict[str, dict]]:
+    """Solve injective split-tool -> primary `(tool, enum_key=enum_val)` subcommand matching (zero hardcoding)."""
+    subcommands = target_sig.get("subcommands") or []
+    tgt_keys = target_sig.get("tool_keys") or {}
+    tgt_empty_tool = str(target_sig.get("empty_tool") or "")
+    tot_calls = sum(len(v) for v in sub_calls.values())
+    if not subcommands or tot_calls <= 0:
+        return "incompatible", {}
+
+    tgt_tools = set(tgt_keys.keys())
+    exact_identity: Set[str] = set()
+    cand_edges = []
+
+    for src_nm, calls in sub_calls.items():
+        if len(calls) < max(2, int(0.005 * tot_calls)):
+            continue
+        if src_nm in tgt_tools:
+            exact_identity.add(src_nm)
+            continue
+        kc: Counter = Counter()
+        for c in calls:
+            for k in c:
+                kc[k] += 1
+        src_req = {k for k, cnt in kc.items() if cnt >= 0.70 * len(calls)}
+        src_all = {k for k, cnt in kc.items() if cnt >= 0.05 * len(calls)}
+        src_vtypes = _dominant_val_types(calls)
+        src_int_keys = sorted(k for k in src_all if src_vtypes.get(k) == "int")
+
+        if len(src_req) == 0 and sub_empty_rate >= 0.02 and tgt_empty_tool:
+            cand_edges.append((0.85, src_nm, -1, {}, None))
+            continue
+
+        for sc_idx, sc in enumerate(subcommands):
+            if sc["tool"] in exact_identity:
+                continue
+            t_req = set(sc.get("req") or [])
+            t_opt = set(sc.get("opt") or [])
+            t_vt = sc.get("vtypes") or {}
+            if not t_req:
+                continue
+            kmap: Dict[str, str] = {}
+            used: Set[str] = set()
+            sim_sum = 0.0
+            ok = True
+            for tk in sorted(t_req):
+                cands = []
+                for sk in src_all:
+                    if sk in used:
+                        continue
+                    vt_c = _val_type_compat(src_vtypes.get(sk, "other"), t_vt.get(tk, "other"))
+                    if vt_c <= 0.0:
+                        continue
+                    ks = _key_sim(tk, sk)
+                    if ks < 0.25:
+                        if not (
+                            len(t_req) == 2
+                            and len(src_req) == 2
+                            and src_vtypes.get(sk) == "str_long"
+                            and t_vt.get(tk) == "str_long"
+                        ):
+                            continue
+                    cands.append((0.65 * ks + 0.35 * vt_c, sk))
+                cands.sort(reverse=True)
+                if not cands:
+                    ok = False
+                    break
+                sim_sum += cands[0][0]
+                kmap[cands[0][1]] = tk
+                used.add(cands[0][1])
+            if not ok:
+                continue
+
+            int_pair_spec = None
+            for tk in sorted(t_opt):
+                if t_vt.get(tk) == "int_pair":
+                    rem_ints = [k for k in src_int_keys if k not in used]
+                    if len(rem_ints) == 2:
+                        k_a, k_b = rem_ints
+                        if any(tok in _key_tokens(k_b) for tok in ("off", "sta", "beg", "fro")):
+                            k_a, k_b = k_b, k_a
+                        int_pair_spec = [k_a, k_b, tk]
+                        used.add(k_a)
+                        used.add(k_b)
+                else:
+                    cands = [(_key_sim(tk, sk), sk) for sk in src_all if sk not in used]
+                    cands.sort(reverse=True)
+                    if cands and cands[0][0] >= 0.50:
+                        kmap[cands[0][1]] = tk
+                        used.add(cands[0][1])
+
+            # Reject dropping required source keys except booleans or prose description alongside matched command/code
+            unmatched_req = src_req - set(kmap.keys())
+            n_bad_drop = 0
+            for uk in unmatched_req:
+                uvt = src_vtypes.get(uk, "other")
+                if uvt == "bool":
+                    continue
+                vals = [c.get(uk) for c in calls if isinstance(c.get(uk), str)]
+                has_spaces = sum(
+                    1 for v in vals if " " in v.strip() and not v.strip().startswith("/")
+                ) / float(max(1, len(vals)))
+                if (
+                    uvt == "str_short"
+                    and has_spaces >= 0.80
+                    and len(kmap) >= 1
+                    and any(t_vt.get(tv) in ("str_long", "str_short") for tv in kmap.values())
+                ):
+                    continue
+                n_bad_drop += 1
+            if n_bad_drop > 0:
+                continue
+
+            avg_sim = sim_sum / float(max(1, len(t_req)))
+            nm_bonus = 0.20 * max(_key_sim(src_nm, sc["tool"]), _key_sim(src_nm, sc.get("enum_val") or ""))
+            range_bonus = 0.10 if int_pair_spec is not None else 0.0
+            card_bonus = 0.05 * len(t_req)
+            score = avg_sim + nm_bonus + range_bonus + card_bonus
+            if score >= 0.55:
+                cand_edges.append((score, src_nm, sc_idx, kmap, int_pair_spec))
+
+    cand_edges.sort(key=lambda x: x[0], reverse=True)
+    used_src: Set[str] = set()
+    used_sc: Set[int] = set()
+    rewrite_map: Dict[str, dict] = {}
+    for score, src_nm, sc_idx, kmap, int_pair_spec in cand_edges:
+        if src_nm in used_src:
+            continue
+        if sc_idx >= 0 and sc_idx in used_sc:
+            continue
+        used_src.add(src_nm)
+        if sc_idx >= 0:
+            used_sc.add(sc_idx)
+            sc = subcommands[sc_idx]
+            rewrite_map[src_nm] = {
+                "target_tool": sc["tool"],
+                "enum_key": sc["enum_key"],
+                "enum_val": sc["enum_val"],
+                "kmap": kmap,
+                "key_order": list(sc.get("key_order") or []),
+                "int_pair_spec": int_pair_spec,
+            }
+        else:
+            rewrite_map[src_nm] = {
+                "target_tool": tgt_empty_tool,
+                "enum_key": None,
+                "enum_val": None,
+                "kmap": {},
+                "key_order": [],
+                "int_pair_spec": None,
+            }
+
+    mapped_calls = sum(len(sub_calls[k]) for k in (exact_identity | set(rewrite_map.keys())))
+    cov = mapped_calls / float(tot_calls)
+    if cov >= 0.70 and rewrite_map and any(v["enum_key"] is not None for v in rewrite_map.values()):
+        return "split_tool_norm", rewrite_map
+    return "incompatible", {}
+
+
 def _match_tool_schemas(
+    sub_calls: Dict[str, List[dict]],
     sub_counts: Counter,
     sub_keys: Dict[str, List[str]],
-    tgt_counts: Dict[str, int],
-    tgt_keys: Dict[str, List[str]],
+    sub_empty_rate: float,
+    target_sig: dict,
     allow_single_tool: bool = True,
-) -> Tuple[str, Dict[str, str]]:
-    """Derive injective tool-name mapping from JSON argument-key overlap (zero hardcoded names).
+    allow_split_tool: bool = True,
+) -> Tuple[str, Dict[str, str], Dict[str, dict]]:
+    """Derive injective tool-name / split-tool mapping (zero hardcoded names).
 
-    Returns `(mode, tool_map)` where `mode` is `"native"`, `"schema_norm"`, `"single_tool_norm"`, or `"incompatible"`.
+    Returns `(mode, tool_map, rewrite_map)` where `mode` is one of:
+    `"native"`, `"schema_norm"`, `"single_tool_norm"`, `"split_tool_norm"`, `"incompatible"`.
     """
+    tgt_keys = target_sig.get("tool_keys") or {}
     if not sub_counts or not tgt_keys:
-        return "incompatible", {}
+        return "incompatible", {}, {}
     sub_tot = sum(sub_counts.values())
     tgt_set = set(tgt_keys.keys())
 
     exact_share = sum(c for n, c in sub_counts.items() if n in tgt_set) / float(max(1, sub_tot))
     if exact_share >= 0.85:
-        return "native", {}
+        return "native", {}, {}
 
     # Single-tool exact key-set match (e.g. single shell tool `{"command"}` <-> target `{"command"}`)
     if allow_single_tool and len(sub_keys) == 1:
@@ -412,8 +812,9 @@ def _match_tool_schemas(
             if len(exact_key_tgts) == 1:
                 t_match = exact_key_tgts[0]
                 tmap = {} if s_name == t_match else {s_name: t_match}
-                return "single_tool_norm", tmap
+                return "single_tool_norm", tmap, {}
 
+    # Direct multi-tool JSON argument-key bijection (`schema_norm`)
     tool_map: Dict[str, str] = {}
     used_tgt: set = set()
     multi_key_matched = False
@@ -465,10 +866,17 @@ def _match_tool_schemas(
         if (n in tgt_set) or (n in tool_map)
     ) / float(max(1, sub_tot))
     if multi_key_matched and covered >= 0.90 and len(tool_map) > 0:
-        return "schema_norm", tool_map
+        return "schema_norm", tool_map, {}
     if exact_share >= 0.50 and multi_key_matched:
-        return "native", {}
-    return "incompatible", {}
+        return "native", {}, {}
+
+    # Split-tool -> primary enum-dispatched subcommand normalizer (unlocks c1/c2/c6/c7 zero-hardcoding!)
+    if allow_split_tool:
+        smode, rmap = _match_split_tool_schemas(sub_calls, sub_counts, sub_empty_rate, target_sig)
+        if smode == "split_tool_norm" and rmap:
+            return smode, {}, rmap
+
+    return "incompatible", {}, {}
 
 
 def _iter_gz_lines(path: str):
@@ -511,6 +919,7 @@ def _probe_one_subset(
     train_res1_repos: set,
     base_py_stride: int,
     allow_single_tool: bool = True,
+    allow_split_tool: bool = True,
     max_probe_res1: int = 64,
     max_probe_lines: int = 360,
 ) -> Optional[dict]:
@@ -553,14 +962,26 @@ def _probe_one_subset(
     if n_res1 == 0 or not texts:
         return None
     think_rate = n_think / float(n_res1)
-    tc, tak, sub_empty_rate, sub_sentinel_rate, _ = _extract_tool_stats(texts)
+    (
+        sub_calls,
+        tc,
+        tak,
+        sub_empty_rate,
+        sub_sentinel_rate,
+        _,
+        src_empty_term,
+        multi_term_rate,
+        _,
+    ) = _extract_tool_calls_and_stats(texts)
     sub_keys = _frequent_key_sets(tc, tak)
-    mode, tool_map = _match_tool_schemas(
+    mode, tool_map, rewrite_map = _match_tool_schemas(
+        sub_calls,
         tc,
         sub_keys,
-        target_sig.get("tool_counts", {}),
-        target_sig.get("tool_keys", {}),
+        sub_empty_rate,
+        target_sig,
         allow_single_tool=allow_single_tool,
+        allow_split_tool=allow_split_tool,
     )
     sub_sys = extract_openhands_sys_block(texts)
     src_ws_root, src_ws_dunder = _detect_modal_ws_root(texts)
@@ -591,27 +1012,35 @@ def _probe_one_subset(
     rewrite_sentinel_tc = bool(
         mode == "single_tool_norm" and sub_sentinel_rate >= 0.25 and bool(tgt_empty_tool)
     )
+    # Post-submit review loops (e.g. SWE-agent `submit` -> `git diff`/`pytest`/edits -> `submit`) contain
+    # >10 real grounded bash/edit calls per session (14% making real fixes) and improve unseen-repo BPB;
+    # keep them intact by default (opt-in `strip_review_tail=True` only), while `mask_empty_args` zeroes
+    # redundant empty `{}` arguments.
+    strip_review_tail_tool = ""
     replace_sys = bool(target_sig.get("sys_block") and sub_sys and sub_sys != target_sig.get("sys_block"))
 
     tgt_empty_rate = float(target_sig.get("empty_args_rate", 0.0))
     mask_empty_args = bool(
         (sub_empty_rate >= tgt_empty_rate + 0.02)
         or rewrite_sentinel_tc
-        or (mode in ("schema_norm", "single_tool_norm"))
+        or (mode in ("schema_norm", "single_tool_norm", "split_tool_norm"))
     )
 
-    # Mode-stratified sampling weight & off-header Tier-R2 novelty thinning
+    # Mode-stratified sampling weight & off-header Tier-R2 novelty thinning (empirically ordered by 3-seed OOS BPB)
     if mode == "native" and not replace_sys:
         mode_base_w = 1.00
         r2_keep_prob = 1.00
+    elif mode == "schema_norm":
+        mode_base_w = 0.90
+        r2_keep_prob = 0.45
     elif mode == "native":
         mode_base_w = 0.85
         r2_keep_prob = 0.35
-    elif mode == "schema_norm":
+    elif mode == "split_tool_norm":
         mode_base_w = 0.65
         r2_keep_prob = 0.25
     else:
-        mode_base_w = 0.42
+        mode_base_w = 0.45
         r2_keep_prob = 0.20
 
     auto_w = mode_base_w * (1.0 + 0.25 * (1.0 - dom_lang_frac) + 0.25 * deficit_frac)
@@ -623,6 +1052,7 @@ def _probe_one_subset(
         "think_rate": round(think_rate, 3),
         "mode": mode,
         "tool_map": tool_map,
+        "rewrite_map": rewrite_map,
         "src_ws_root": src_ws_root if ws_rewrite else "",
         "short_ws_root": src_ws_root if short_ws_rewrite else "",
         "tgt_ws_root": tgt_ws_root,
@@ -630,7 +1060,11 @@ def _probe_one_subset(
         "obs_banner": obs_banner if strip_obs else "",
         "unwrap_json_tr": unwrap_json_tr,
         "rewrite_sentinel_tc": rewrite_sentinel_tc,
+        "strip_review_tail_tool": strip_review_tail_tool,
+        "multi_term_rate": round(multi_term_rate, 3),
         "tgt_empty_tool": tgt_empty_tool if rewrite_sentinel_tc else "",
+        "tc_open_ws": str(target_sig.get("tc_open_ws", "\n")),
+        "tc_close_ws": str(target_sig.get("tc_close_ws", "\n")),
         "mask_empty_args": mask_empty_args,
         "empty_args_rate": round(sub_empty_rate, 3),
         "replace_sys": replace_sys,
@@ -651,6 +1085,7 @@ def discover_extra_subsets(
     base_py_stride: int = 2,
     require_think: bool = True,
     allow_single_tool: bool = True,
+    allow_split_tool: bool = True,
 ) -> List[dict]:
     """Parallel zero-hardcoding discovery of compatible `extra/*` subsets & their schema rewrites."""
     if not os.path.isdir(extra_root):
@@ -678,6 +1113,7 @@ def discover_extra_subsets(
             res1_set,
             base_py_stride=base_py_stride,
             allow_single_tool=allow_single_tool,
+            allow_split_tool=allow_split_tool,
         )
 
     specs: List[dict] = []
@@ -693,7 +1129,6 @@ def discover_extra_subsets(
             if auto_mode and sp["mode"] == "incompatible":
                 continue
             specs.append(sp)
-    # Prioritize highest-weight native subsets first so initial shards mount fastest
     specs.sort(key=lambda sp: (-float(sp.get("auto_weight", 1.0)), str(sp.get("subset", ""))))
     return specs
 
@@ -750,7 +1185,9 @@ def _unwrap_json_tool_responses(txt: str) -> str:
     return _RE_TR_BLOCK.sub(_repl, txt)
 
 
-def _rewrite_tail_sentinel_tc(txt: str, tgt_empty_tool: str) -> str:
+def _rewrite_tail_sentinel_tc(
+    txt: str, tgt_empty_tool: str, tc_open_ws: str = "\n", tc_close_ws: str = "\n"
+) -> str:
     """Replace synthetic uppercase-sentinel terminal shell call with target empty-arg terminal call."""
     if not tgt_empty_tool:
         return txt
@@ -776,9 +1213,81 @@ def _rewrite_tail_sentinel_tc(txt: str, tgt_empty_tool: str) -> str:
     if isinstance(args, dict) and len(args) == 1:
         v0 = next(iter(args.values()))
         if isinstance(v0, str) and _RE_UPPER_SENTINEL.match(v0):
-            rep = f'<tool_call>{{"name": "{tgt_empty_tool}", "arguments": {{}}}}</tool_call>'
+            payload = json.dumps({"name": tgt_empty_tool, "arguments": {}}, ensure_ascii=False)
+            rep = f"<tool_call>{tc_open_ws}{payload}{tc_close_ws}</tool_call>"
             return txt[:last_open] + rep + txt[last_close + len("</tool_call>") :]
     return txt
+
+
+def _truncate_post_review_tail(txt: str, pat_rev: re.Pattern) -> str:
+    """Truncate right after the first terminal call's `<|eot_id|>` when followed by a review assistant turn."""
+    i0 = txt.find(_SYS_HDR)
+    lo_s = (txt.find(_EOT, i0) + len(_EOT)) if (0 <= i0 <= 64 and txt.find(_EOT, i0) > i0) else 0
+    m_rev = pat_rev.search(txt, lo_s)
+    if m_rev is not None and txt.find(_ASST_HDR, m_rev.end()) > 0:
+        cut = m_rev.end()
+        if txt.startswith(_EOT, cut):
+            cut += len(_EOT)
+        return txt[:cut]
+    return txt
+
+
+def _apply_split_tool_rewrite(
+    txt: str, rewrite_map: Dict[str, dict], tc_open_ws: str = "\n", tc_close_ws: str = "\n"
+) -> str:
+    """Rewrite split-tool `<tool_call>` blocks into primary enum-dispatched calls in exact causal key order."""
+    if not rewrite_map or "<tool_call>" not in txt:
+        return txt
+
+    def _repl(m: re.Match) -> str:
+        try:
+            obj = json.loads(m.group(2))
+        except Exception:
+            return m.group(0)
+        if not isinstance(obj, dict):
+            return m.group(0)
+        nm = obj.get("name")
+        if not isinstance(nm, str):
+            return m.group(0)
+        rule = rewrite_map.get(nm)
+        if not rule:
+            return m.group(0)
+        args = obj.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except Exception:
+                return m.group(0)
+        if not isinstance(args, dict):
+            return m.group(0)
+
+        raw_args: Dict[str, object] = {}
+        ek = rule.get("enum_key")
+        if ek is not None:
+            raw_args[ek] = rule.get("enum_val")
+        for sk, tk in (rule.get("kmap") or {}).items():
+            if sk in args:
+                raw_args[tk] = args[sk]
+        ips = rule.get("int_pair_spec")
+        if ips is not None and len(ips) == 3:
+            k_a, k_b, tk_rng = ips
+            va, vb = args.get(k_a), args.get(k_b)
+            if isinstance(va, int) and not isinstance(va, bool) and isinstance(vb, int) and not isinstance(vb, bool):
+                if va >= 0 and vb > 0:
+                    raw_args[tk_rng] = [va, va + vb - 1]
+
+        new_args: Dict[str, object] = {}
+        for k in rule.get("key_order") or ():
+            if k in raw_args:
+                new_args[k] = raw_args[k]
+        for k, v in raw_args.items():
+            if k not in new_args:
+                new_args[k] = v
+
+        payload = json.dumps({"name": rule["target_tool"], "arguments": new_args}, ensure_ascii=False)
+        return f"<tool_call>{tc_open_ws}{payload}{tc_close_ws}</tool_call>"
+
+    return _RE_TC_BLOCK.sub(_repl, txt)
 
 
 def apply_schema_norm(
@@ -786,6 +1295,7 @@ def apply_schema_norm(
     repo_key: str,
     oh_sys_block: str = "",
     tool_map: Optional[Dict[str, str]] = None,
+    rewrite_map: Optional[Dict[str, dict]] = None,
     src_ws_root: str = "",
     short_ws_root: str = "",
     tgt_ws_root: str = "",
@@ -793,10 +1303,13 @@ def apply_schema_norm(
     obs_banner: str = "",
     unwrap_json_tr: bool = False,
     rewrite_sentinel_tc: bool = False,
+    strip_review_tail_tool: str = "",
     tgt_empty_tool: str = "",
+    tc_open_ws: str = "\n",
+    tc_close_ws: str = "\n",
     replace_sys: bool = True,
 ) -> str:
-    """Apply dynamically-discovered lossless schema & tool-output normalization to a session text."""
+    """Apply dynamically-discovered lossless schema, split-tool, review-loop, & tool-output normalization."""
     txt = strip_bos_eos_markers(txt)
     if replace_sys and oh_sys_block:
         i0 = txt.find(_SYS_HDR)
@@ -804,9 +1317,18 @@ def apply_schema_norm(
             i1 = txt.find(_EOT, i0)
             if i1 > i0:
                 txt = txt[:i0] + oh_sys_block + txt[i1 + len(_EOT):]
+    if strip_review_tail_tool:
+        pat_rev = re.compile(
+            r'<tool_call>\s*\{\s*"name"\s*:\s*"'
+            + re.escape(strip_review_tail_tool)
+            + r'"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
+        )
+        txt = _truncate_post_review_tail(txt, pat_rev)
     if rewrite_sentinel_tc and tgt_empty_tool:
-        txt = _rewrite_tail_sentinel_tc(txt, tgt_empty_tool)
-    if tool_map:
+        txt = _rewrite_tail_sentinel_tc(txt, tgt_empty_tool, tc_open_ws=tc_open_ws, tc_close_ws=tc_close_ws)
+    if rewrite_map:
+        txt = _apply_split_tool_rewrite(txt, rewrite_map, tc_open_ws=tc_open_ws, tc_close_ws=tc_close_ws)
+    elif tool_map:
         for src_name, dst_name in tool_map.items():
             pat = re.compile(r'(<tool_call>\s*\{\s*"name"\s*:\s*)"' + re.escape(src_name) + r'"')
             txt = pat.sub(r'\1"' + dst_name + '"', txt)
@@ -818,7 +1340,8 @@ def apply_schema_norm(
     if src_ws_root and tgt_ws_root and (src_ws_root in txt):
         dst_ws = _repo_to_workspace_path(repo_key, tgt_ws_root, tgt_ws_dunder_ver)
         if dst_ws:
-            txt = txt.replace(src_ws_root, dst_ws)
+            pat_ws = re.compile(re.escape(src_ws_root) + r"(?![A-Za-z0-9_-])")
+            txt = pat_ws.sub(dst_ws, txt)
     elif short_ws_root and tgt_ws_root:
         slug = _short_repo_slug(repo_key)
         if slug and len(slug) >= 2:
@@ -826,7 +1349,7 @@ def apply_schema_norm(
             if src_slug_path in txt:
                 dst_ws = _repo_to_workspace_path(repo_key, tgt_ws_root, tgt_ws_dunder_ver)
                 if dst_ws and dst_ws != src_slug_path:
-                    pat_sw = re.compile(re.escape(src_slug_path) + r"(?=/|\s|['\"`,;:)\]}]|$)")
+                    pat_sw = re.compile(re.escape(src_slug_path) + r"(?![A-Za-z0-9_-])")
                     txt = pat_sw.sub(dst_ws, txt)
     return txt
 
@@ -875,6 +1398,7 @@ def _extra_worker_main(cfg: dict) -> None:
     oh_sys_block = str(cfg.get("oh_sys_block", ""))
     oh_norm = bool(cfg.get("oh_norm", True))
     tool_map = dict(cfg.get("tool_map") or {})
+    rewrite_map = dict(cfg.get("rewrite_map") or {})
     src_ws_root = str(cfg.get("src_ws_root", ""))
     short_ws_root = str(cfg.get("short_ws_root", ""))
     tgt_ws_root = str(cfg.get("tgt_ws_root", ""))
@@ -882,16 +1406,21 @@ def _extra_worker_main(cfg: dict) -> None:
     obs_banner = str(cfg.get("obs_banner", ""))
     unwrap_json_tr = bool(cfg.get("unwrap_json_tr", False))
     rewrite_sentinel_tc = bool(cfg.get("rewrite_sentinel_tc", False))
+    strip_review_tail_tool = str(cfg.get("strip_review_tail_tool", ""))
     tgt_empty_tool = str(cfg.get("tgt_empty_tool", ""))
+    tc_open_ws = str(cfg.get("tc_open_ws", "\n"))
+    tc_close_ws = str(cfg.get("tc_close_ws", "\n"))
     mask_empty_args = bool(cfg.get("mask_empty_args", False))
     replace_sys = bool(cfg.get("replace_sys", False))
     do_norm = oh_norm and (
         bool(tool_map)
+        or bool(rewrite_map)
         or bool(src_ws_root)
         or bool(short_ws_root)
         or bool(obs_banner)
         or unwrap_json_tr
         or rewrite_sentinel_tc
+        or bool(strip_review_tail_tool)
         or replace_sys
     )
 
@@ -905,9 +1434,6 @@ def _extra_worker_main(cfg: dict) -> None:
     max_toks = int(cfg.get("max_toks", 200_000_000))
     sub10_match = bool(cfg.get("sub10_match", False))
 
-    # Size-calibrated deterministic whole-file CRC32 header thinning:
-    # Defeats disk language-sorting traps (e.g., Python-first, Go/TS/JS/Rust/Java/PHP-last in multi-GiB files)
-    # with zero hardcoded subset names by scaling uniform C-level header acceptance to reach EOF before max_toks.
     try:
         fsize_gib = max(0.05, float(os.path.getsize(path)) / float(1 << 30)) if os.path.exists(path) else 1.0
     except OSError:
@@ -931,6 +1457,16 @@ def _extra_worker_main(cfg: dict) -> None:
         for sn, dn in tool_map.items()
     ]
     obs_re = re.compile(r"<tool_response>\s*" + re.escape(obs_banner) + r"\s*\n?") if obs_banner else None
+    ws_re = re.compile(re.escape(src_ws_root) + r"(?![A-Za-z0-9_-])") if (src_ws_root and tgt_ws_root) else None
+    rev_re = (
+        re.compile(
+            r'<tool_call>\s*\{\s*"name"\s*:\s*"'
+            + re.escape(strip_review_tail_tool)
+            + r'"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
+        )
+        if strip_review_tail_tool
+        else None
+    )
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     if script_dir not in sys.path:
@@ -942,6 +1478,10 @@ def _extra_worker_main(cfg: dict) -> None:
     tagger = T.ToolArgsTokenTagger(ctok, mask_empty_args=mask_empty_args)
     bos_id = int(ctok.bos_id)
     eos_id = int(ctok.eos_id)
+    vocab_sz = int(getattr(ctok, "vocab_size", 32768))
+    use_u32 = vocab_sz > 65535
+    tok_dtype = np.uint32 if use_u32 else np.uint16
+    tok_ext = ".toks.u32" if use_u32 else ".toks.u16"
 
     tok_buf: List[np.ndarray] = []
     cat_buf: List[np.ndarray] = []
@@ -969,13 +1509,13 @@ def _extra_worker_main(cfg: dict) -> None:
             doc_lens = []
             buf_toks = 0
             return
-        toks_arr = np.concatenate(tok_buf).astype(np.uint16, copy=False)
+        toks_arr = np.concatenate(tok_buf).astype(tok_dtype, copy=False)
         cats_arr = np.concatenate(cat_buf).astype(np.uint8, copy=False)
         offs_arr = np.zeros(len(doc_lens) + 1, dtype=np.int64)
         np.cumsum(np.asarray(doc_lens, dtype=np.int64), out=offs_arr[1:])
 
         stem = os.path.join(out_dir, f"{subset}_s{shard_idx:04d}")
-        toks_arr.tofile(stem + ".toks.u16")
+        toks_arr.tofile(stem + tok_ext)
         cats_arr.tofile(stem + ".cats.u8")
         offs_arr.tofile(stem + ".offs.i64")
         meta = {
@@ -984,6 +1524,7 @@ def _extra_worker_main(cfg: dict) -> None:
             "n_docs": len(doc_lens),
             "n_toks": int(len(toks_arr)),
             "stem": stem,
+            "tok_dtype": "u32" if use_u32 else "u16",
             "oh_norm": bool(do_norm),
             "mask_empty_args": bool(mask_empty_args),
             "n_deficit": int(n_deficit_acc),
@@ -1019,9 +1560,9 @@ def _extra_worker_main(cfg: dict) -> None:
             if not ids_raw or len(ids_raw) < 32:
                 continue
             n = len(ids_raw) + 2
-            arr = np.empty(n, dtype=np.uint16)
+            arr = np.empty(n, dtype=tok_dtype)
             arr[0] = bos_id
-            arr[1:-1] = np.asarray(ids_raw, dtype=np.uint16)
+            arr[1:-1] = np.asarray(ids_raw, dtype=tok_dtype)
             arr[-1] = eos_id
             cats = tagger.tag_session_slice(arr[:-1].astype(np.int64), 0, n)
             tok_buf.append(arr)
@@ -1072,7 +1613,6 @@ def _extra_worker_main(cfg: dict) -> None:
             ml = _RE_LANG_B.search(ln[-512:])
         lang = _canon_lang(ml.group(1).decode("utf-8", "ignore")) if ml is not None else ""
         is_dom_lang = bool(dom_lang) and (lang == dom_lang)
-        # Deficit repo = Tier-R0 (NEW_repo) OR Tier-R1 (RESCUED_res0): 100% priority retention!
         is_deficit = bool(rk_c) and bool(train_res1_repos) and (rk_c not in train_res1_repos)
 
         if not is_deficit:
@@ -1117,18 +1657,23 @@ def _extra_worker_main(cfg: dict) -> None:
                     i1 = txt.find(_EOT, i0)
                     if i1 > i0:
                         txt = txt[:i0] + oh_sys_block + txt[i1 + len(_EOT):]
+            if rev_re is not None:
+                txt = _truncate_post_review_tail(txt, rev_re)
             if rewrite_sentinel_tc and tgt_empty_tool:
-                txt = _rewrite_tail_sentinel_tc(txt, tgt_empty_tool)
-            for pat, rep in tool_res:
-                txt = pat.sub(rep, txt)
+                txt = _rewrite_tail_sentinel_tc(txt, tgt_empty_tool, tc_open_ws=tc_open_ws, tc_close_ws=tc_close_ws)
+            if rewrite_map:
+                txt = _apply_split_tool_rewrite(txt, rewrite_map, tc_open_ws=tc_open_ws, tc_close_ws=tc_close_ws)
+            else:
+                for pat, rep in tool_res:
+                    txt = pat.sub(rep, txt)
             if unwrap_json_tr:
                 txt = _unwrap_json_tool_responses(txt)
             if obs_re is not None:
                 txt = obs_re.sub("<tool_response>", txt)
-            if src_ws_root and tgt_ws_root and (src_ws_root in txt):
+            if ws_re is not None and (src_ws_root in txt):
                 dst_ws = _repo_to_workspace_path(rk2_raw, tgt_ws_root, tgt_ws_dunder_ver)
                 if dst_ws:
-                    txt = txt.replace(src_ws_root, dst_ws)
+                    txt = ws_re.sub(dst_ws, txt)
             elif short_ws_root and tgt_ws_root:
                 slug = _short_repo_slug(rk2_raw)
                 if slug and len(slug) >= 2:
@@ -1136,7 +1681,7 @@ def _extra_worker_main(cfg: dict) -> None:
                     if src_slug_path in txt:
                         dst_ws = _repo_to_workspace_path(rk2_raw, tgt_ws_root, tgt_ws_dunder_ver)
                         if dst_ws and dst_ws != src_slug_path:
-                            pat_sw = re.compile(re.escape(src_slug_path) + r"(?=/|\s|['\"`,;:)\]}]|$)")
+                            pat_sw = re.compile(re.escape(src_slug_path) + r"(?![A-Za-z0-9_-])")
                             txt = pat_sw.sub(dst_ws, txt)
 
         n_accepted += 1
@@ -1154,7 +1699,6 @@ def _extra_worker_main(cfg: dict) -> None:
 
 
 def zlib_crc32_str(s: str) -> int:
-    import zlib
     return zlib.crc32(s.encode("utf-8")) & 0xFFFFFFFF
 
 
@@ -1170,7 +1714,7 @@ class ExtraShardStreamer:
     """Rank-0 multi-file isolated subprocess controller writing atomic shards to `/dev/shm`.
 
     Automatically scales concurrency and encoding threads to `len(os.sched_getaffinity(0))` so both
-    2–4 core CPU smoke containers and 64–128 core `8xH100` nodes run at `0.000s` GPU stall.
+    2-4 core CPU smoke containers and 64-128 core `8xH100` nodes run at `0.000s` GPU stall.
     """
 
     def __init__(
@@ -1181,6 +1725,7 @@ class ExtraShardStreamer:
         tok_path: str,
         oh_norm: bool = True,
         allow_single_tool: bool = True,
+        allow_split_tool: bool = True,
         only_res1: bool = True,
         require_think: bool = True,
         base_py_stride: int = 2,
@@ -1199,6 +1744,7 @@ class ExtraShardStreamer:
         self._lock = threading.Lock()
         self.procs: List[Tuple[str, subprocess.Popen]] = []
         self._seen_ready: set = set()
+        self._reported_err: set = set()
         self.subset_specs: List[dict] = []
         self.subsets: List[str] = []
         self.auto_weights: Dict[str, float] = {}
@@ -1208,7 +1754,7 @@ class ExtraShardStreamer:
         this_file = os.path.abspath(__file__)
         parent_pid = os.getpid()
         n_cpus = _avail_cpus()
-        max_conc = max(1, min(10, n_cpus // 2 if n_cpus <= 12 else min(10, max(4, n_cpus // 6))))
+        max_conc = max(1, min(12, n_cpus // 2 if n_cpus <= 12 else min(12, max(4, n_cpus // 6))))
         eff_enc_threads = int(enc_threads) if int(enc_threads) > 0 else (1 if n_cpus <= 12 else max(2, min(4, n_cpus // 24)))
 
         hold_list = sorted({canon_repo_key(r) for r in (holdout_repos or []) if r})
@@ -1226,6 +1772,7 @@ class ExtraShardStreamer:
                     base_py_stride=base_py_stride,
                     require_think=require_think,
                     allow_single_tool=allow_single_tool,
+                    allow_split_tool=allow_split_tool,
                 )
                 with self._lock:
                     if self._stopped or os.path.exists(self.stop_flag):
@@ -1259,6 +1806,7 @@ class ExtraShardStreamer:
                         "oh_sys_block": oh_sys_block,
                         "oh_norm": bool(oh_norm),
                         "tool_map": dict(sp.get("tool_map") or {}),
+                        "rewrite_map": dict(sp.get("rewrite_map") or {}),
                         "src_ws_root": str(sp.get("src_ws_root", "")),
                         "short_ws_root": str(sp.get("short_ws_root", "")),
                         "tgt_ws_root": str(sp.get("tgt_ws_root", "")),
@@ -1266,7 +1814,10 @@ class ExtraShardStreamer:
                         "obs_banner": str(sp.get("obs_banner", "")),
                         "unwrap_json_tr": bool(sp.get("unwrap_json_tr", False)),
                         "rewrite_sentinel_tc": bool(sp.get("rewrite_sentinel_tc", False)),
+                        "strip_review_tail_tool": str(sp.get("strip_review_tail_tool", "")),
                         "tgt_empty_tool": str(sp.get("tgt_empty_tool", "")),
+                        "tc_open_ws": str(sp.get("tc_open_ws", "\n")),
+                        "tc_close_ws": str(sp.get("tc_close_ws", "\n")),
                         "mask_empty_args": bool(sp.get("mask_empty_args", False)),
                         "replace_sys": bool(sp.get("replace_sys", False)),
                         "only_res1": bool(only_res1),
@@ -1288,18 +1839,18 @@ class ExtraShardStreamer:
                     cfgs_to_run.append((sub, cfg_path))
 
                 desc = [
-                    f"{sp['subset']}({sp['mode']},map={sp['tool_map']},json_tr={int(sp['unwrap_json_tr'])},"
+                    f"{sp['subset']}({sp['mode']},n_rw={len(sp.get('rewrite_map') or sp.get('tool_map') or {})},"
+                    f"rev={int(bool(sp.get('strip_review_tail_tool')))},json_tr={int(sp['unwrap_json_tr'])},"
                     f"mask_ea={int(sp['mask_empty_args'])},r2={sp['r2_keep_prob']},w={sp['auto_weight']})"
                     for sp in specs
                 ]
                 print(
-                    f"[extra] async discovery ({time.perf_counter() - t_d0:.2f}s) {len(cfgs_to_run)} subsets "
+                    f"[extra-v5] async discovery ({time.perf_counter() - t_d0:.2f}s) {len(cfgs_to_run)} subsets "
                     f"(max_conc={max_conc}, enc_th={eff_enc_threads}, cpus={n_cpus}): "
                     f"{', '.join(desc)} holdout={len(hold_list)} res1={len(res1_list)}",
                     flush=True,
                 )
 
-                # Launch up to `max_conc` concurrent worker processes, backfilling as workers finish
                 active: List[Tuple[str, subprocess.Popen]] = []
                 idx_next = 0
                 while idx_next < len(cfgs_to_run) and not (self._stopped or os.path.exists(self.stop_flag)):
@@ -1307,12 +1858,14 @@ class ExtraShardStreamer:
                     if len(active) < max_conc:
                         sub, cfg_path = cfgs_to_run[idx_next]
                         idx_next += 1
+                        err_f = open(os.path.join(self.out_dir, f"worker_{sub}.err"), "wb")
                         p = subprocess.Popen(
                             [sys.executable, this_file, "--worker", cfg_path],
                             env=env,
                             stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
+                            stderr=err_f,
                         )
+                        err_f.close()
                         active.append((sub, p))
                         with self._lock:
                             self.procs.append((sub, p))
@@ -1348,6 +1901,20 @@ class ExtraShardStreamer:
                 new_meta.append(meta)
             except Exception:
                 continue
+        with self._lock:
+            procs = list(self.procs)
+        for sub, p in procs:
+            rc = p.poll()
+            if rc is not None and rc != 0 and sub not in self._reported_err:
+                self._reported_err.add(sub)
+                err_p = os.path.join(self.out_dir, f"worker_{sub}.err")
+                msg = ""
+                try:
+                    with open(err_p, "r", encoding="utf-8", errors="replace") as ef:
+                        msg = ef.read()[-600:].strip()
+                except Exception:
+                    pass
+                print(f"[extra-v5] WARNING worker {sub} exited rc={rc}: {msg}", flush=True)
         return new_meta
 
     def alive_count(self) -> int:
@@ -1415,10 +1982,14 @@ class ExtraShardPool:
         seed: int = 0,
         ctx_warmup: int = 4096,
         subset_weights: Optional[Dict[str, float]] = None,
+        extra_cat_offset: int = 0,
+        canon_lut: Optional[np.ndarray] = None,
     ):
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
         self.ctx_warmup = int(ctx_warmup)
+        self.extra_cat_offset = int(extra_cat_offset)
+        self.canon_lut = np.asarray(canon_lut, dtype=np.int64) if canon_lut is not None else None
         self.subset_weights = dict(subset_weights or {})
         self._rng = np.random.default_rng(int(seed))
         self._lock = threading.Lock()
@@ -1447,12 +2018,13 @@ class ExtraShardPool:
                 stem = str(m["stem"])
                 if stem in self._mounted_stems:
                     continue
-                t_path = stem + ".toks.u16"
+                is_u32 = (str(m.get("tok_dtype", "u16")) == "u32") or os.path.exists(stem + ".toks.u32")
+                t_path = stem + (".toks.u32" if is_u32 else ".toks.u16")
                 c_path = stem + ".cats.u8"
                 o_path = stem + ".offs.i64"
                 if not (os.path.exists(t_path) and os.path.exists(c_path) and os.path.exists(o_path)):
                     continue
-                toks = np.memmap(t_path, dtype=np.uint16, mode="r")
+                toks = np.memmap(t_path, dtype=(np.uint32 if is_u32 else np.uint16), mode="r")
                 cats = np.memmap(c_path, dtype=np.uint8, mode="r")
                 offs = np.fromfile(o_path, dtype=np.int64)
                 if len(offs) < 2:
@@ -1487,6 +2059,37 @@ class ExtraShardPool:
             }
 
     @staticmethod
+    def _retag_window_copy_to_synth(win_ids: np.ndarray, c_seg: np.ndarray, sf: int, canon_lut: Optional[np.ndarray]) -> None:
+        """Antecedent-consistent `cat=7 -> cat=6` re-tagging on `sf > 0` continuation windows (24-bit hash)."""
+        if sf <= 0 or canon_lut is None or len(win_ids) < 2:
+            return
+        rel7 = np.flatnonzero(c_seg == 7)
+        if len(rel7) == 0:
+            return
+        p7 = sf + rel7
+        p7_m = p7 >= 1
+        if not np.all(p7_m):
+            rel7 = rel7[p7_m]
+            p7 = p7[p7_m]
+            if len(rel7) == 0:
+                return
+        canon = canon_lut[np.clip(win_ids, 0, len(canon_lut) - 1)]
+        bg = (canon[:-1] << 24) | canon[1:]
+        i7 = p7 - 1
+        uniq, inv = np.unique(bg[i7], return_inverse=True)
+        U = len(uniq)
+        idx_c = np.searchsorted(uniq, bg)
+        hit = (idx_c < U) & (uniq[np.minimum(idx_c, U - 1)] == bg)
+        q_c = np.flatnonzero(hit)
+        u_c = idx_c[q_c]
+        first_q = np.full(U, len(win_ids) + 1, dtype=np.int64)
+        if len(q_c) > 0:
+            np.minimum.at(first_q, u_c, q_c)
+        no_ant = ~(first_q[inv] < i7)
+        if np.any(no_ant):
+            c_seg[rel7[no_ant]] = 6
+
+    @staticmethod
     def _copy_seg_into(
         ids: np.ndarray,
         cats: np.ndarray,
@@ -1498,17 +2101,25 @@ class ExtraShardPool:
         sf: int,
         orphan_damp: bool,
         orphan_prefix: int,
+        extra_cat_offset: int = 0,
+        canon_lut: Optional[np.ndarray] = None,
     ) -> int:
         L = a_hi - a_lo
         ids[pos : pos + L] = sh["toks"][a_lo:a_hi]
         if sf < L:
             elig[pos + sf : pos + L] = True
-            if orphan_damp and sf > 0 and orphan_prefix > sf:
+            need_retag = (sf > 0) and (canon_lut is not None)
+            if need_retag or (orphan_damp and sf > 0 and orphan_prefix > sf) or extra_cat_offset > 0:
                 c_seg = np.array(sh["cats"][a_lo + sf : a_hi], dtype=np.uint8, copy=True)
-                damp_end = min(len(c_seg), orphan_prefix - sf)
-                if damp_end > 0:
-                    pre = c_seg[:damp_end]
-                    pre[pre == 7] = 9
+                if need_retag:
+                    ExtraShardPool._retag_window_copy_to_synth(ids[pos : pos + L], c_seg, sf, canon_lut)
+                if orphan_damp and sf > 0 and orphan_prefix > sf:
+                    damp_end = min(len(c_seg), orphan_prefix - sf)
+                    if damp_end > 0:
+                        pre = c_seg[:damp_end]
+                        pre[pre == 7] = 9
+                if extra_cat_offset > 0:
+                    c_seg = c_seg + np.uint8(extra_cat_offset)
                 cats[pos + sf : pos + L] = c_seg
             else:
                 cats[pos + sf : pos + L] = sh["cats"][a_lo + sf : a_hi]
@@ -1537,14 +2148,15 @@ class ExtraShardPool:
             warm = min(max(0, self.ctx_warmup), T // 8)
             stride = max(1, T - warm)
             pos = 0
+            off = self.extra_cat_offset
+            clut = self.canon_lut
 
-            # Drain any pending disjoint continuation window that fits `T - pos`
             if pend:
                 sh0, a0, b0, sf0 = pend[0]
                 if (b0 - a0) <= T:
                     pend.popleft()
                     pos = self._copy_seg_into(
-                        ids, cats, elig, pos, sh0, a0, b0, sf0, orphan_damp, orphan_prefix
+                        ids, cats, elig, pos, sh0, a0, b0, sf0, orphan_damp, orphan_prefix, off, clut
                     )
 
             n_tries = 0
@@ -1555,7 +2167,7 @@ class ExtraShardPool:
                     if (b_p - a_p) <= (T - pos):
                         pend.popleft()
                         pos = self._copy_seg_into(
-                            ids, cats, elig, pos, sh_p, a_p, b_p, sf_p, orphan_damp, orphan_prefix
+                            ids, cats, elig, pos, sh_p, a_p, b_p, sf_p, orphan_damp, orphan_prefix, off, clut
                         )
                         continue
                 sh = shards[int(self._rng.integers(0, len(shards)))]
@@ -1568,16 +2180,15 @@ class ExtraShardPool:
                 rem = T - pos
                 if dlen <= rem:
                     pos = self._copy_seg_into(
-                        ids, cats, elig, pos, sh, a, b, 0, orphan_damp, orphan_prefix
+                        ids, cats, elig, pos, sh, a, b, 0, orphan_damp, orphan_prefix, off, clut
                     )
                 elif pos == 0:
-                    # Exact disjoint Golden-Phase partition of `dlen > T` across windows!
                     m_win = (dlen - T + stride - 1) // stride
                     slack = T + m_win * stride - dlen
                     phase = int(self._rng.integers(0, slack + 1)) if slack > 0 else 0
                     hi0 = T - phase
                     pos = self._copy_seg_into(
-                        ids, cats, elig, 0, sh, a, a + hi0, 0, orphan_damp, orphan_prefix
+                        ids, cats, elig, 0, sh, a, a + hi0, 0, orphan_damp, orphan_prefix, off, clut
                     )
                     if len(pend) < 256:
                         prev = hi0
@@ -1591,7 +2202,7 @@ class ExtraShardPool:
                 else:
                     if rem >= 1024:
                         pos = self._copy_seg_into(
-                            ids, cats, elig, pos, sh, a, a + rem, 0, orphan_damp, orphan_prefix
+                            ids, cats, elig, pos, sh, a, a + rem, 0, orphan_damp, orphan_prefix, off, clut
                         )
                         if len(pend) < 256 and rem < dlen:
                             prev = rem

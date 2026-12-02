@@ -11,8 +11,8 @@ ARGS_B = re.compile(
 
 
 class AtomicThinkMixin:
-    def __init__(self, tok):
-        super().__init__(tok)
+    def __init__(self, tok, *args, **kwargs):
+        super().__init__(tok, *args, **kwargs)
         self.think_open = tok.token_to_id('<think>')
         self.think_close = tok.token_to_id('</think>')
         self.lf = tok.token_to_id('\n')
@@ -97,7 +97,14 @@ class AtomicThinkMixin:
                     body_cat[is_think] = 3
 
                     tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
+                    if getattr(self, "mask_empty_args", False):
+                        arg_spans = [
+                            (m.start(1), m.end(1))
+                            for m in ARGS_B.finditer(b_raw, pos)
+                            if b_raw[m.start(1):m.end(1)].strip() != b"{}"
+                        ]
+                    else:
+                        arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
                     is_sc = valid_tok & (last_b >= pos)
                     if tc_spans:
                         ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)

@@ -13,7 +13,7 @@
   "copy_pointer_modules": false,
   "test_time_adaptation": false,
   "submission_tarball": "/workspace/stage_clean/exp11u_b60m_inkling2_unlooped18l_extra_clean.tar.gz",
-  "submission_sha256": "9edef69ede1fd03a3c92150158dba340c313a8faa7ffbd9e96160828f88842ce",
+  "submission_sha256": "51eb1031cb5a51e618f5066894752e6fd90e5ba918e682fe91fb76c4d63d35d9",
   "builds_on": [
     "/opt/start/arch/inkling_2_mini",
     "sr-72/d-inkling-attn@a97ef453",
@@ -41,12 +41,13 @@
     "split_far": true,
     "r1safe_quality": true,
     "extra_subsets": "auto",
+    "extra_allow_split_tool": 1,
     "extra_mix_prob": 0.45,
-    "extra_anneal": [0.58, 0.78],
+    "extra_anneal": [0.60, 0.78],
     "target_train_wall": 3465.0,
     "eval_milestones": "",
     "seen_eval_docs": 0,
     "test_time_adaptation": false
   },
-  "summary": "[B][60m] Pure-static Unlooped 18Lx1024D Inkling 2 Mini (308.74M total / 241.63M non-emb, 0 dead MessageGates) + 5-Module Group D SM90 stack (SPLIT_FAR=True sr-72@a97ef453 + static_sconv sr-54@2d4ebbd3 + dyn_sconv + block_attn_res + split_ckpt) + <eos>-isolated Smear + R1Safe-Quality + Dual-Corpus SystemBodyMacro + GoldenPartTile + 9-Subset ExtraStream + EmptyArgsMask + DualSurface + Post-Extra PEMA/Sphere-SWA + folded 1/tau*."
+  "summary": "[B][60m] Pure-static Unlooped 18Lx1024D Inkling 2 Mini (308.74M total / 241.63M non-emb, 0 dead MessageGates) + 5-Module Group D SM90 stack (SPLIT_FAR=True sr-72@a97ef453 + static_sconv sr-54@2d4ebbd3 + dyn_sconv + block_attn_res + split_ckpt) + <eos>-isolated Smear + R1Safe-Quality + Dual-Corpus SystemBodyMacro + GoldenPartTile + 13-Subset ExtraStream v5 (native + schema_norm keep_rev + split_tool_norm + single_tool_norm, 3/3-seed OOS-validated weights, antecedent-consistent cat=7->6 re-tagging, 24-bit bigram hash, fixed AtomicThinkMixin kwargs & _detect_modal_ws_root tool-block ranking & workspace boundary regex) + EmptyArgsMask + DualSurface + Post-Extra PEMA/Sphere-SWA + folded 1/tau*."
 }
