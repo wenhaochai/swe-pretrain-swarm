@@ -1,0 +1,24 @@
+{
+  "windows": 256,
+  "window": 32768,
+  "sessions": 212,
+  "uniform": 0.11801710276345104,
+  "exact_marker_counts": 0,
+  "packed_hits": 0,
+  "decoded_hits": 7609,
+  "packed_marker": {
+    "quarter_mix": 0.11801710276345104,
+    "delta": 0.0,
+    "effective_windows": 256.0
+  },
+  "literal_marker": {
+    "quarter_mix": 0.12114279680621413,
+    "delta": 0.003125694042763097,
+    "effective_windows": 250.78344416109366
+  },
+  "oracle": {
+    "quarter_mix": 0.1253000543985353,
+    "delta": 0.007282951635084273,
+    "effective_windows": 250.77559927832715
+  }
+}
