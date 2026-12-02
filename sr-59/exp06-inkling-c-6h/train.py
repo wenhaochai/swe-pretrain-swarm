@@ -47,6 +47,7 @@ import json
 import math
 import shutil
 import sys
+import traceback
 import warnings
 
 import numpy as np
@@ -1111,16 +1112,17 @@ def train_one_member(
     if mtp_head is not None:
         mtp_head.train()
 
+    rank0_clk_ok = True
     while True:
         if rank == 0:
             wall_now = time.perf_counter() - T_WALL_START
             if args.max_steps > 0:
                 prog = float(step) / float(args.max_steps)
-                stop = (step >= args.max_steps) or (wall_now >= member_wall_cap_s)
+                stop = (step >= args.max_steps) or (wall_now >= member_wall_cap_s) or (not rank0_clk_ok)
             else:
                 train_budget_net = max(10.0, member_wall_cap_s - (t_loop_start - T_WALL_START))
                 prog = min(1.0, (time.perf_counter() - t_loop_start) / train_budget_net)
-                stop = wall_now >= member_wall_cap_s
+                stop = (wall_now >= member_wall_cap_s) or (not rank0_clk_ok)
             ctrl[0] = 1.0 if stop else 0.0
             ctrl[1] = prog
         if use_ddp:
@@ -1129,14 +1131,19 @@ def train_one_member(
             break
         progress = float(ctrl[1].item())
 
-        # Non-blocking TM-SARS metadata hot-swap (shared across members via ctx)
+        # Non-blocking TM-SARS metadata hot-swap (shared across members via ctx; rank-0 exception guarded)
         if ctx["meta_pending"] and (step % 16 == 0 or progress >= args.cooldown_start or progress >= next_probe_frac):
             meta_flag = torch.zeros(1, dtype=torch.int32, device=device)
             meta_full = None
             meta_s_hs, meta_err_hs = 0.0, None
             if rank == 0 and ctx["meta_scanner"] is not None:
-                meta_full, meta_s_hs, meta_err_hs, mdone = ctx["meta_scanner"].try_join(0.0)
-                if mdone:
+                try:
+                    meta_full, meta_s_hs, meta_err_hs, mdone = ctx["meta_scanner"].try_join(0.0)
+                    if mdone:
+                        meta_flag[0] = 1
+                except Exception as e:
+                    traceback.print_exc()
+                    meta_err_hs = f"{type(e).__name__}: {e}"
                     meta_flag[0] = 1
             if use_ddp:
                 dist.broadcast(meta_flag, src=0)
@@ -1144,56 +1151,65 @@ def train_one_member(
                 ctx["meta_pending"] = False
                 payload = None
                 if rank == 0:
-                    final_doc_indices = ctx["final_doc_indices"]
-                    if meta_full is not None and final_doc_indices is not None:
-                        res_full, repos_full, insts_full, langs_full, srcs_full = meta_full
-                        res_sub = res_full[final_doc_indices]
-                        repos_sub = [repos_full[int(i)] for i in final_doc_indices]
-                        insts_sub = [insts_full[int(i)] for i in final_doc_indices]
-                        langs_sub = [langs_full[int(i)] for i in final_doc_indices]
-                        srcs_sub = [srcs_full[int(i)] for i in final_doc_indices]
-                        meta_sub = (res_sub, repos_sub, insts_sub, langs_sub, srcs_sub)
-                        h_r1 = [d for d in holdout_pool if res_sub[d] == 1]
-                        h_rest = [d for d in holdout_pool if res_sub[d] != 1]
-                        new_holdout = sorted((h_r1 + h_rest)[:args.holdout_docs]) if args.holdout_docs > 0 else []
-                        lens = offs[:, 1] - offs[:, 0]
-                        min_l = int(max(512, min(args.seq_len // 2, float(np.quantile(lens, 0.15)))))
-                        max_l = int(max(args.seq_len, float(np.quantile(lens, 0.90))))
-                        p_r1 = [i for i in range(len(offs)) if i not in holdout_set and res_sub[i] == 1 and min_l <= lens[i] <= max_l]
-                        if len(p_r1) < args.holdout_docs:
-                            p_r1 = [i for i in range(len(offs)) if i not in holdout_set and min_l <= lens[i] <= max_l]
-                        rng_p = np.random.default_rng((args.seed, 314159))
-                        rng_p.shuffle(p_r1)
-                        new_probe = sorted(int(x) for x in p_r1[:min(args.holdout_docs, len(p_r1))])
-                        new_p_plat, new_rids, ps_hs = TU.compute_selection_plan(
-                            offs, meta_sub, prompt_hashes, holdout_set, args.seq_len,
-                            one_win_per_sess=bool(args.plat_one_win),
-                            tier_a_frac=float(args.plat_tier_a_frac),
-                            repo_alpha=float(args.repo_alpha),
-                            res0_rel=float(args.plat_res0_rel),
-                            dup_rel=float(args.plat_dup_rel),
-                        )
-                        new_p_cool, _, cs_hs = TU.compute_selection_plan(
-                            offs, meta_sub, prompt_hashes, holdout_set, args.seq_len,
-                            one_win_per_sess=bool(args.cool_one_win),
-                            tier_a_frac=float(args.cool_tier_a_frac),
-                            repo_alpha=float(args.repo_alpha),
-                            res0_rel=float(args.cool_res0_rel),
-                            dup_rel=float(args.cool_dup_rel),
-                        )
-                        payload = (True, new_p_plat, new_p_cool, new_rids, new_holdout, new_probe)
-                        print(
-                            f"[meta-hotswap] tag={tag} step={step} wall={time.perf_counter()-T_WALL_START:.1f}s "
-                            f"meta_s={meta_s_hs:.1f}s res1={int((res_sub==1).sum())} "
-                            f"holdout={len(new_holdout)}(res1={sum(1 for d in new_holdout if res_sub[d]==1)}) "
-                            f"plat_toks={ps_hs.get('exp_kept_B', 0.0):.3f}B cool_toks={cs_hs.get('exp_kept_B', 0.0):.3f}B",
-                            flush=True,
-                        )
-                    else:
+                    try:
+                        final_doc_indices = ctx["final_doc_indices"]
+                        if meta_full is not None and final_doc_indices is not None:
+                            res_full, repos_full, insts_full, langs_full, srcs_full = meta_full
+                            res_sub = res_full[final_doc_indices]
+                            repos_sub = [repos_full[int(i)] for i in final_doc_indices]
+                            insts_sub = [insts_full[int(i)] for i in final_doc_indices]
+                            langs_sub = [langs_full[int(i)] for i in final_doc_indices]
+                            srcs_sub = [srcs_full[int(i)] for i in final_doc_indices]
+                            meta_sub = (res_sub, repos_sub, insts_sub, langs_sub, srcs_sub)
+                            h_r1 = [d for d in holdout_pool if res_sub[d] == 1]
+                            h_rest = [d for d in holdout_pool if res_sub[d] != 1]
+                            new_holdout = sorted((h_r1 + h_rest)[:args.holdout_docs]) if args.holdout_docs > 0 else []
+                            lens = offs[:, 1] - offs[:, 0]
+                            min_l = int(max(512, min(args.seq_len // 2, float(np.quantile(lens, 0.15)))))
+                            max_l = int(max(args.seq_len, float(np.quantile(lens, 0.90))))
+                            p_r1 = [i for i in range(len(offs)) if i not in holdout_set and res_sub[i] == 1 and min_l <= lens[i] <= max_l]
+                            if len(p_r1) < args.holdout_docs:
+                                p_r1 = [i for i in range(len(offs)) if i not in holdout_set and min_l <= lens[i] <= max_l]
+                            rng_p = np.random.default_rng((args.seed, 314159))
+                            rng_p.shuffle(p_r1)
+                            new_probe = sorted(int(x) for x in p_r1[:min(args.holdout_docs, len(p_r1))])
+                            new_p_plat, new_rids, ps_hs = TU.compute_selection_plan(
+                                offs, meta_sub, prompt_hashes, holdout_set, args.seq_len,
+                                one_win_per_sess=bool(args.plat_one_win),
+                                tier_a_frac=float(args.plat_tier_a_frac),
+                                repo_alpha=float(args.repo_alpha),
+                                res0_rel=float(args.plat_res0_rel),
+                                dup_rel=float(args.plat_dup_rel),
+                            )
+                            new_p_cool, _, cs_hs = TU.compute_selection_plan(
+                                offs, meta_sub, prompt_hashes, holdout_set, args.seq_len,
+                                one_win_per_sess=bool(args.cool_one_win),
+                                tier_a_frac=float(args.cool_tier_a_frac),
+                                repo_alpha=float(args.repo_alpha),
+                                res0_rel=float(args.cool_res0_rel),
+                                dup_rel=float(args.cool_dup_rel),
+                            )
+                            payload = (True, new_p_plat, new_p_cool, new_rids, new_holdout, new_probe)
+                            print(
+                                f"[meta-hotswap] tag={tag} step={step} wall={time.perf_counter()-T_WALL_START:.1f}s "
+                                f"meta_s={meta_s_hs:.1f}s res1={int((res_sub==1).sum())} "
+                                f"holdout={len(new_holdout)}(res1={sum(1 for d in new_holdout if res_sub[d]==1)}) "
+                                f"plat_toks={ps_hs.get('exp_kept_B', 0.0):.3f}B cool_toks={cs_hs.get('exp_kept_B', 0.0):.3f}B",
+                                flush=True,
+                            )
+                        else:
+                            payload = (False, None, None, None, None, None)
+                            print(
+                                f"[meta-hotswap] tag={tag} step={step} wall={time.perf_counter()-T_WALL_START:.1f}s "
+                                f"has_meta=False err={meta_err_hs}",
+                                flush=True,
+                            )
+                    except Exception as e:
+                        traceback.print_exc()
                         payload = (False, None, None, None, None, None)
                         print(
                             f"[meta-hotswap] tag={tag} step={step} wall={time.perf_counter()-T_WALL_START:.1f}s "
-                            f"has_meta=False err={meta_err_hs}",
+                            f"EXCEPTION={type(e).__name__}: {e} (keeping fallback plan)",
                             flush=True,
                         )
                 if use_ddp:
@@ -1310,7 +1326,9 @@ def train_one_member(
             wait=wait_group,
         )
 
-        clk_ok = clock.stop() if _HAS_CLOCK else True
+        clk_ok_local = clock.stop() if _HAS_CLOCK else True
+        if rank == 0:
+            rank0_clk_ok = bool(clk_ok_local)
         step += 1
         tokens_seen += args.n_per_gpu * world * args.grad_accum
 
@@ -1361,9 +1379,6 @@ def train_one_member(
             while next_probe_frac <= progress + 1e-9:
                 next_probe_frac += float(args.probe_every_frac)
 
-        if not clk_ok:
-            break
-
     # Remove DDP hooks, restore eager blocks, fold SurfaceEmbedding, add final snapshot
     for h_rm in hook_handles:
         h_rm.remove()
@@ -1408,19 +1423,24 @@ def train_one_member(
         cands = []
         if n_snaps >= 12:
             cands.extend([
-                (f"w{n_snaps}_sph", n_snaps, True), (f"w{n_snaps}_lin", n_snaps, False),
-                ("w10_sph", 10, True), ("w10_lin", 10, False),
-                ("w05_sph", 5, True), ("w05_lin", 5, False),
+                (f"w{n_snaps}_sph", n_snaps, 1.0), (f"w{n_snaps}_sph07", n_snaps, 0.7), (f"w{n_snaps}_lin", n_snaps, 0.0),
+                ("w10_sph", 10, 1.0), ("w10_sph07", 10, 0.7), ("w10_lin", 10, 0.0),
+                ("w05_sph", 5, 1.0), ("w05_sph07", 5, 0.7), ("w05_lin", 5, 0.0),
             ])
         elif n_snaps >= 5:
-            cands.extend([("w10_sph", min(10, n_snaps), True), ("w10_lin", min(10, n_snaps), False), ("w05_sph", 5, True), ("w05_lin", 5, False)])
+            cands.extend([
+                ("w10_sph", min(10, n_snaps), 1.0), ("w10_sph07", min(10, n_snaps), 0.7), ("w10_lin", min(10, n_snaps), 0.0),
+                ("w05_sph", 5, 1.0), ("w05_sph07", 5, 0.7), ("w05_lin", 5, 0.0),
+            ])
         else:
-            cands.extend([(f"w{n_snaps}_sph", n_snaps, True), (f"w{n_snaps}_lin", n_snaps, False)])
+            cands.extend([
+                (f"w{n_snaps}_sph", n_snaps, 1.0), (f"w{n_snaps}_sph07", n_snaps, 0.7), (f"w{n_snaps}_lin", n_snaps, 0.0),
+            ])
 
         best_swa_name, best_swa_bpb, best_swa_ce, best_swa_sd = None, float("inf"), float("inf"), None
-        for cname, win_k, is_sph in cands:
+        for cname, win_k, sph_a in cands:
             if rank == 0:
-                avg_sd = swa_tracker.build_average(win_k, sphere=is_sph)
+                avg_sd = swa_tracker.build_average(win_k, sphere_alpha=sph_a)
                 model.load_state_dict(avg_sd)
             if use_ddp:
                 for p in model.parameters():
@@ -1446,14 +1466,18 @@ def train_one_member(
                     best_val_bpb, best_val_ce, best_name = c_bpb, c_ce, cname
                     best_sd_cpu = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
-        # Evaluate `blend_swa_final` (0.5 * best_swa + 0.5 * final, both sphere & linear; sr-34 6/8 win)
+        # Evaluate `blend_swa_final` (0.5 * best_swa + 0.5 * final, sphere / sph07 / linear; sr-34 6/8 & sr-28 sph07)
         has_bswa = torch.tensor([1 if (rank == 0 and best_swa_sd is not None) else 0], dtype=torch.int32, device=device)
         if use_ddp:
             dist.broadcast(has_bswa, src=0)
         if int(has_bswa.item()) == 1:
-            for bname, is_sph in ((f"blend_{best_swa_name}_sph", True), (f"blend_{best_swa_name}_lin", False)):
+            for bname, sph_a in (
+                (f"blend_{best_swa_name}_sph", 1.0),
+                (f"blend_{best_swa_name}_sph07", 0.7),
+                (f"blend_{best_swa_name}_lin", 0.0),
+            ):
                 if rank == 0:
-                    bl_sd = swa_tracker.build_blend(best_swa_sd, final_sd_cpu, alpha=0.5, sphere=is_sph)
+                    bl_sd = swa_tracker.build_blend(best_swa_sd, final_sd_cpu, alpha=0.5, sphere_alpha=sph_a)
                     model.load_state_dict(bl_sd)
                 if use_ddp:
                     for p in model.parameters():
@@ -1472,18 +1496,20 @@ def train_one_member(
                         best_val_bpb, best_val_ce, best_name = b_bpb, b_ce, bname
                         best_sd_cpu = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
-    # OOS-gated EDM2 Power-EMA candidates (gamma=1.94 & gamma=2.84, Frobenius-sphere retracted & linear)
+    # OOS-gated EDM2 Power-EMA candidates (gamma=1.94 & gamma=2.84, full/0.7 Frobenius-sphere retracted & linear)
     n_pema_t = torch.tensor([pema20.n_updates if (rank == 0 and pema20 is not None) else 0], dtype=torch.int64, device=device)
     if use_ddp:
         dist.broadcast(n_pema_t, src=0)
     if int(n_pema_t.item()) >= 2 and len(holdout_docs) > 0:
-        for pname, p_obj, is_sph in (
-            ("pema20_sph", pema20, True),
-            ("pema15_sph", pema15, True),
-            ("pema20_lin", pema20, False),
+        for pname, p_obj, sph_a in (
+            ("pema20_sph", pema20, 1.0),
+            ("pema20_sph07", pema20, 0.7),
+            ("pema15_sph", pema15, 1.0),
+            ("pema15_sph07", pema15, 0.7),
+            ("pema20_lin", pema20, 0.0),
         ):
             if rank == 0:
-                p_sd = p_obj.build(sphere=is_sph)
+                p_sd = p_obj.build(sphere_alpha=sph_a)
                 model.load_state_dict(p_sd)
             if use_ddp:
                 for p in model.parameters():
@@ -1595,36 +1621,47 @@ def main():
         t_pmi = time.perf_counter()
         eff_r = min(int(args.pmi_rank), int(args.hidden) // 2, int(ctok.vocab_size) - 2)
         if eff_r > 0:
+            pmi_ok = torch.zeros(1, dtype=torch.int32, device=device)
+            u_cpu = v_cpu = None
             if rank == 0:
-                u_cpu, v_cpu = TU.compute_directed_pmi_svd(
-                    toks,
-                    offs,
-                    holdout_set,
-                    vocab_size=int(ctok.vocab_size),
-                    eos_id=int(ctok.eos_id),
-                    rank=eff_r,
-                    max_toks=int(args.pmi_max_toks),
-                    min_count=2,
-                    shift_k=1.0,
-                    seed=int(args.seed),
-                    device=device,
-                )
-            else:
-                u_cpu = torch.empty((int(ctok.vocab_size), eff_r), dtype=torch.float32)
-                v_cpu = torch.empty((int(ctok.vocab_size), eff_r), dtype=torch.float32)
+                try:
+                    u_cpu, v_cpu = TU.compute_directed_pmi_svd(
+                        toks,
+                        offs,
+                        holdout_set,
+                        vocab_size=int(ctok.vocab_size),
+                        eos_id=int(ctok.eos_id),
+                        rank=eff_r,
+                        max_toks=int(args.pmi_max_toks),
+                        min_count=2,
+                        shift_k=1.0,
+                        seed=int(args.seed),
+                        device=device,
+                    )
+                    pmi_ok[0] = 1
+                except Exception as e:
+                    traceback.print_exc()
+                    print(f"[pmi] EXCEPTION={type(e).__name__}: {e} (falling back to pmi_uv=None)", flush=True)
+                    pmi_ok[0] = 0
             if use_ddp:
-                u_dev = u_cpu.to(device)
-                v_dev = v_cpu.to(device)
-                dist.broadcast(u_dev, src=0)
-                dist.broadcast(v_dev, src=0)
-                u_cpu, v_cpu = u_dev.cpu(), v_dev.cpu()
-            pmi_uv = (u_cpu, v_cpu)
-            if rank == 0:
-                print(
-                    f"[pmi] Directed +1 PPMI SVD rank={eff_r} computed in {time.perf_counter()-t_pmi:.2f}s "
-                    f"(rms_u={u_cpu.pow(2).mean().sqrt():.4f} rms_v={v_cpu.pow(2).mean().sqrt():.4f})",
-                    flush=True,
-                )
+                dist.broadcast(pmi_ok, src=0)
+            if int(pmi_ok.item()) == 1:
+                if rank != 0:
+                    u_cpu = torch.empty((int(ctok.vocab_size), eff_r), dtype=torch.float32)
+                    v_cpu = torch.empty((int(ctok.vocab_size), eff_r), dtype=torch.float32)
+                if use_ddp:
+                    u_dev = u_cpu.to(device)
+                    v_dev = v_cpu.to(device)
+                    dist.broadcast(u_dev, src=0)
+                    dist.broadcast(v_dev, src=0)
+                    u_cpu, v_cpu = u_dev.cpu(), v_dev.cpu()
+                pmi_uv = (u_cpu, v_cpu)
+                if rank == 0:
+                    print(
+                        f"[pmi] Directed +1 PPMI SVD rank={eff_r} computed in {time.perf_counter()-t_pmi:.2f}s "
+                        f"(rms_u={u_cpu.pow(2).mean().sqrt():.4f} rms_v={v_cpu.pow(2).mean().sqrt():.4f})",
+                        flush=True,
+                    )
 
     ctx = {
         "ctok": ctok,
@@ -1708,33 +1745,39 @@ def main():
             m0_eval, toks, cats, offs, ctok.pb_lens, ctx["holdout_docs"], args.seq_len, ctok.eos_id,
             device, rank, world, use_ddp, chunk=args.ce_chunk, max_wins_per_doc=args.probe_max_wins,
         )
+        final_err = torch.zeros(1, dtype=torch.int32, device=device)
         if rank == 0:
-            print(f"[calib m0] tau={tau0:.4f} raw_bpb={bpb_raw:.5f} cal_bpb={bpb_cal:.5f} delta={bpb_cal - bpb_raw:+.5f}", flush=True)
-            if abs(tau0 - 1.0) > 1e-6:
-                with torch.no_grad():
-                    m0_eval.lm_head.weight.mul_(1.0 / tau0)
-            save_sd = {k: (v.to(torch.bfloat16) if v.ndim == 2 else v.float()).cpu() for k, v in m0_eval.state_dict().items()}
-            torch.save(save_sd, os.path.join(args.out, "model.pt"))
-            with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
-                json.dump(
-                    {
-                        "arch": "inkling2_mini_c",
-                        "model": cfg0,
-                        "params": info0["params"],
-                        "flops": info0["flops"],
-                        "steps": info0["steps"],
-                        "tokens_seen": info0["tokens_seen"],
-                        "selected": info0["selected"],
-                        "tau": float(tau0),
-                        "final_val_res1_bpb": info0["final_val_res1_bpb"],
-                        "best_val_res1_bpb": info0["best_val_res1_bpb"],
-                        "cal_val_res1_bpb": bpb_cal if math.isfinite(bpb_cal) else None,
-                        "final_train_res1_bpb": info0["final_train_res1_bpb"],
-                        "wall_s": round(time.perf_counter() - T_WALL_START, 2),
-                    },
-                    f,
-                    indent=2,
-                )
+            try:
+                print(f"[calib m0] tau={tau0:.4f} raw_bpb={bpb_raw:.5f} cal_bpb={bpb_cal:.5f} delta={bpb_cal - bpb_raw:+.5f}", flush=True)
+                if abs(tau0 - 1.0) > 1e-6:
+                    with torch.no_grad():
+                        m0_eval.lm_head.weight.mul_(1.0 / tau0)
+                save_sd = {k: (v.to(torch.bfloat16) if v.ndim == 2 else v.float()).cpu() for k, v in m0_eval.state_dict().items()}
+                torch.save(save_sd, os.path.join(args.out, "model.pt"))
+                with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "arch": "inkling2_mini_c",
+                            "model": cfg0,
+                            "params": info0["params"],
+                            "flops": info0["flops"],
+                            "steps": info0["steps"],
+                            "tokens_seen": info0["tokens_seen"],
+                            "selected": info0["selected"],
+                            "tau": float(tau0),
+                            "final_val_res1_bpb": info0["final_val_res1_bpb"],
+                            "best_val_res1_bpb": info0["best_val_res1_bpb"],
+                            "cal_val_res1_bpb": bpb_cal if math.isfinite(bpb_cal) else None,
+                            "final_train_res1_bpb": info0["final_train_res1_bpb"],
+                            "wall_s": round(time.perf_counter() - T_WALL_START, 2),
+                        },
+                        f,
+                        indent=2,
+                    )
+            except Exception as e:
+                traceback.print_exc()
+                print(f"[save m0] EXCEPTION={type(e).__name__}: {e}", flush=True)
+                final_err[0] = 1
         del m0_eval, sd0
     else:
         # Pure-Static K=2 Heterogeneous Wide+Deep Ensemble (Deep24L48v_D1024 + Wide12L24v_D1536)
@@ -1770,89 +1813,103 @@ def main():
             device, rank, world, use_ddp, chunk=args.ce_chunk, max_wins_per_doc=args.probe_max_wins,
             beta_geo_gate=args.k2_beta_geo_gate,
         )
+        final_err = torch.zeros(1, dtype=torch.int32, device=device)
         if rank == 0:
-            print(
-                f"[calib k2] m0={cal.get('bpb_m0', float('nan')):.5f}(raw={cal.get('bpb_m0_raw', float('nan')):.5f},t={cal.get('tau0_single', 1.0):.3f}) "
-                f"m1={cal.get('bpb_m1', float('nan')):.5f}(raw={cal.get('bpb_m1_raw', float('nan')):.5f},t={cal.get('tau1_single', 1.0):.3f}) "
-                f"k2_lin={cal.get('bpb_lin', float('nan')):.5f} k2_hyb(bg={cal.get('cand_bg', 0.0):.2f})={cal.get('bpb_hyb', float('nan')):.5f} "
-                f"-> selected(w0={cal['w0']:.3f}, t0={cal['tau0']:.3f}, t1={cal['tau1']:.3f}, bg={cal['beta_geo']:.2f})={cal['bpb_k2']:.5f}",
-                flush=True,
-            )
-            torch.save(sd0, os.path.join(args.out, "model_0.pt"))
-            torch.save(sd1, os.path.join(args.out, "model_1.pt"))
-            with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
-                json.dump(
-                    {
-                        "arch": "inkling2_mini_c_k2",
-                        "ensemble": {
-                            "members": [
-                                {
-                                    "name": "m0_deep",
-                                    "ckpt": "model_0.pt",
-                                    "weight": float(cal["w0"]),
-                                    "tau": float(cal["tau0"]),
-                                    "model": cfg0,
-                                },
-                                {
-                                    "name": "m1_wide",
-                                    "ckpt": "model_1.pt",
-                                    "weight": float(1.0 - cal["w0"]),
-                                    "tau": float(cal["tau1"]),
-                                    "model": cfg1,
-                                },
-                            ],
-                            "beta_geo": float(cal["beta_geo"]),
-                            "seq_len": int(args.seq_len),
-                        },
-                        "member_info": [info0, info1],
-                        "calibration": {k: (v if (isinstance(v, float) and math.isfinite(v)) else None) if isinstance(v, float) else v for k, v in cal.items()},
-                        "wall_s": round(time.perf_counter() - T_WALL_START, 2),
-                    },
-                    f,
-                    indent=2,
+            try:
+                print(
+                    f"[calib k2] m0={cal.get('bpb_m0', float('nan')):.5f}(raw={cal.get('bpb_m0_raw', float('nan')):.5f},t={cal.get('tau0_single', 1.0):.3f}) "
+                    f"m1={cal.get('bpb_m1', float('nan')):.5f}(raw={cal.get('bpb_m1_raw', float('nan')):.5f},t={cal.get('tau1_single', 1.0):.3f}) "
+                    f"k2_lin={cal.get('bpb_lin', float('nan')):.5f} k2_hyb(bg={cal.get('cand_bg', 0.0):.2f})={cal.get('bpb_hyb', float('nan')):.5f} "
+                    f"-> selected(w0={cal['w0']:.3f}, t0={cal['tau0']:.3f}, t1={cal['tau1']:.3f}, bg={cal['beta_geo']:.2f})={cal['bpb_k2']:.5f}",
+                    flush=True,
                 )
+                torch.save(sd0, os.path.join(args.out, "model_0.pt"))
+                torch.save(sd1, os.path.join(args.out, "model_1.pt"))
+                with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "arch": "inkling2_mini_c_k2",
+                            "ensemble": {
+                                "members": [
+                                    {
+                                        "name": "m0_deep",
+                                        "ckpt": "model_0.pt",
+                                        "weight": float(cal["w0"]),
+                                        "tau": float(cal["tau0"]),
+                                        "model": cfg0,
+                                    },
+                                    {
+                                        "name": "m1_wide",
+                                        "ckpt": "model_1.pt",
+                                        "weight": float(1.0 - cal["w0"]),
+                                        "tau": float(cal["tau1"]),
+                                        "model": cfg1,
+                                    },
+                                ],
+                                "beta_geo": float(cal["beta_geo"]),
+                                "seq_len": int(args.seq_len),
+                            },
+                            "member_info": [info0, info1],
+                            "calibration": {k: (v if (isinstance(v, float) and math.isfinite(v)) else None) if isinstance(v, float) else v for k, v in cal.items()},
+                            "wall_s": round(time.perf_counter() - T_WALL_START, 2),
+                        },
+                        f,
+                        indent=2,
+                    )
+            except Exception as e:
+                traceback.print_exc()
+                print(f"[save k2] EXCEPTION={type(e).__name__}: {e}", flush=True)
+                final_err[0] = 1
         del m0_eval, m1_eval, sd0, sd1
 
-    # Clean up pre-CUDA sentinel & run Spec 8.2 self-check on rank 0
-    if rank == 0:
-        run_tag = os.environ.get("MASTER_PORT", "29500")
-        sent_p = os.path.join(args.out, f".pre_cuda_setup_{run_tag}.json")
-        if os.path.isfile(sent_p):
-            try:
-                os.unlink(sent_p)
-            except OSError:
-                pass
+    # Clean up pre-CUDA sentinel & run Spec 8.2 self-check on rank 0 (guarded before barrier -> 0 collective hangs)
+    if rank == 0 and int(final_err.item()) == 0:
+        try:
+            run_tag = os.environ.get("MASTER_PORT", "29500")
+            sent_p = os.path.join(args.out, f".pre_cuda_setup_{run_tag}.json")
+            if os.path.isfile(sent_p):
+                try:
+                    os.unlink(sent_p)
+                except OSError:
+                    pass
 
-        m_chk = M.load(args.out, device)
-        sample_s = '<|start_header_id|>assistant<|end_header_id|>\n<tool_call>{"name":"bash","arguments":{"cmd":"ls -la"}}</tool_call>'
-        s_ids = m_chk.tokenize(sample_s)
-        assert m_chk.detokenize(s_ids) == sample_s, "Self-check detokenize roundtrip failed!"
-        t_len = min(64, max(8, len(s_ids)))
-        x1 = torch.tensor([s_ids[:t_len]], dtype=torch.long, device=device)
-        x2 = x1.clone()
-        x2[0, t_len // 2:] = (x2[0, t_len // 2:] + 7) % cfg0["vocab"]
-        y1 = m_chk.logits(x1)
-        y2 = m_chk.logits(x2)
-        y1b = m_chk.logits(x1)
-        cau = float((y1[:, :t_len // 2] - y2[:, :t_len // 2]).abs().max().item())
-        st = float((y1 - y1b).abs().max().item())
-        assert torch.isfinite(y1).all(), "Self-check found non-finite logits!"
-        assert cau < 1e-4, f"Self-check causality failed: cau={cau}"
-        assert st == 0.0, f"Self-check statelessness failed: st={st}"
-        print(
-            f"[saved] k2={int(use_k2)} self_check(roundtrip=True cau={cau:.3e} st={st:.3e}) "
-            f"total_wall={time.perf_counter() - T_WALL_START:.1f}s",
-            flush=True,
-        )
+            m_chk = M.load(args.out, device)
+            sample_s = '<|start_header_id|>assistant<|end_header_id|>\n<tool_call>{"name":"bash","arguments":{"cmd":"ls -la"}}</tool_call>'
+            s_ids = m_chk.tokenize(sample_s)
+            assert m_chk.detokenize(s_ids) == sample_s, "Self-check detokenize roundtrip failed!"
+            t_len = min(64, max(8, len(s_ids)))
+            x1 = torch.tensor([s_ids[:t_len]], dtype=torch.long, device=device)
+            x2 = x1.clone()
+            x2[0, t_len // 2:] = (x2[0, t_len // 2:] + 7) % cfg0["vocab"]
+            y1 = m_chk.logits(x1)
+            y2 = m_chk.logits(x2)
+            y1b = m_chk.logits(x1)
+            cau = float((y1[:, :t_len // 2] - y2[:, :t_len // 2]).abs().max().item())
+            st = float((y1 - y1b).abs().max().item())
+            assert torch.isfinite(y1).all(), "Self-check found non-finite logits!"
+            assert cau < 1e-4, f"Self-check causality failed: cau={cau}"
+            assert st == 0.0, f"Self-check statelessness failed: st={st}"
+            print(
+                f"[saved] k2={int(use_k2)} self_check(roundtrip=True cau={cau:.3e} st={st:.3e}) "
+                f"total_wall={time.perf_counter() - T_WALL_START:.1f}s",
+                flush=True,
+            )
+        except Exception as e:
+            traceback.print_exc()
+            print(f"[self-check] EXCEPTION={type(e).__name__}: {e}", flush=True)
+            final_err[0] = 1
 
     if rank == 0 and meta_scanner is not None:
         meta_scanner.close()
     if use_ddp:
+        dist.broadcast(final_err, src=0)
         dist.barrier()
     if rank == 0:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     if use_ddp:
         dist.destroy_process_group()
+    if int(final_err.item()) != 0:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
