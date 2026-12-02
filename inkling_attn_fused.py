@@ -10,6 +10,7 @@ slot-striped fp32 buffer (atomic adds into `n_slots` copies, summed at the end).
 
 Loop bounds per block are precomputed on the host (also lets the kernels run under TRITON_INTERPRET=1).
 """
+import os
 import torch
 import triton
 import triton.language as tl
@@ -186,6 +187,163 @@ def _bwd_dkv_kernel(Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV,
     tl.store(DV + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :], dv.to(v.dtype), mask=mask_n[:, None])
 
 
+_FA3 = None
+
+
+def _fa3_iface():
+    """Load cached SM90 FlashAttention-3 interface offline, or return None cleanly."""
+    global _FA3
+    if _FA3 is None:
+        _FA3 = False
+        try:
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+            from kernels import get_kernel
+            try:
+                mod = get_kernel("kernels-community/flash-attn3", version=1)
+            except Exception:  # noqa: BLE001
+                if "HF_HOME" in os.environ:
+                    raise
+                for cand in ("/root/.cache/huggingface", "/tmp/huggingface"):
+                    if os.path.isdir(cand):
+                        os.environ["HF_HOME"] = cand
+                        break
+                mod = get_kernel("kernels-community/flash-attn3", version=1)
+            iface = mod.flash_attn_interface
+            if torch.cuda.is_available():
+                dev = torch.device("cuda", torch.cuda.current_device())
+                tq = torch.zeros((16, 4, 64), dtype=torch.bfloat16, device=dev)
+                tk = torch.zeros((16, 2, 64), dtype=torch.bfloat16, device=dev)
+                tv = torch.zeros((16, 2, 64), dtype=torch.bfloat16, device=dev)
+                tcu = torch.tensor([0, 16], dtype=torch.int32, device=dev)
+                to, tlse = iface._flash_attn_forward(
+                    tq, tk, tv, None, None, None, None, tcu, tcu, None, None, None, 16, 16,
+                    None, None, None, None, None, None, None, None, None, 64 ** -0.5,
+                    causal=True, window_size_left=-1, window_size_right=0, attention_chunk=0, softcap=0.0,
+                    num_splits=1, pack_gqa=None, sm_margin=0,
+                )[:2]
+                tdq, tdk, tdv = torch.empty_like(tq), torch.empty_like(tk), torch.empty_like(tv)
+                iface._flash_attn_backward(
+                    torch.zeros_like(to), tq, tk, tv, to, tlse, tcu, tcu, None, None, 16, 16,
+                    tdq, tdk, tdv, 64 ** -0.5, True, -1, 0, 0.0, False, 0,
+                )
+            _FA3 = iface
+        except Exception:  # noqa: BLE001
+            _FA3 = False
+    return _FA3 or None
+
+
+def split_far_available() -> bool:
+    return bool(InklingAttnFused.SPLIT_FAR and torch.cuda.is_available() and (_fa3_iface() is not None))
+
+
+def _far_index_from_cu(cu_seqlens, rel_ext: int):
+    """Shifted far-field token indices: q[idx_k + rel_ext] attends causally to k/v[idx_k] (lags >= rel_ext)."""
+    s = cu_seqlens[:-1].long()
+    e = cu_seqlens[1:].long()
+    lens = (e - s - rel_ext).clamp(min=0)
+    keep = lens > 0
+    if not bool(keep.any().item()):
+        return None
+    s = s[keep]
+    lens = lens[keep]
+    cu_f = torch.nn.functional.pad(torch.cumsum(lens, 0), (1, 0)).to(torch.int32).contiguous()
+    tot = int(cu_f[-1].item())
+    mx = int(lens.max().item())
+    pos = torch.arange(tot, device=cu_seqlens.device) - torch.repeat_interleave(
+        cu_f[:-1].long(), lens, output_size=tot
+    )
+    idx_k = pos + torch.repeat_interleave(s, lens, output_size=tot)
+    return idx_k + rel_ext, idx_k, cu_f, mx
+
+
+def _far_index(doc_start, doc_end, rel_ext: int):
+    cu = torch.unique(torch.cat([doc_start, doc_end]))
+    return _far_index_from_cu(cu, rel_ext)
+
+
+def _far_fwd_torch(qf, kf, vf, cu_f, mx, win_left):
+    """Exact fp32 dense reference for the far part (used ONLY when FAR_BACKEND=='torch' in CPU unit tests)."""
+    T, H, HD = qf.shape
+    rep = H // kf.shape[1]
+    out = torch.zeros(T, H, HD, dtype=torch.float32, device=qf.device)
+    lse = torch.full((H, T), float("-inf"), dtype=torch.float32, device=qf.device)
+    for a, b in zip(cu_f[:-1].tolist(), cu_f[1:].tolist()):
+        qs = qf[a:b].float()
+        ks, vs = kf[a:b].float().repeat_interleave(rep, 1), vf[a:b].float().repeat_interleave(rep, 1)
+        sc = torch.einsum("qhd,khd->hqk", qs, ks) * (HD ** -0.5)
+        lag = torch.arange(b - a, device=qf.device)[:, None] - torch.arange(b - a, device=qf.device)[None, :]
+        bad = (lag < 0) | ((lag > win_left) if win_left >= 0 else torch.zeros_like(lag, dtype=torch.bool))
+        sc = sc.masked_fill(bad, float("-inf"))
+        lse[:, a:b] = torch.logsumexp(sc, -1)
+        out[a:b] = torch.einsum("hqk,khd->qhd", torch.softmax(sc, -1), vs)
+    return out.to(qf.dtype), lse
+
+
+def _far_bwd_torch(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left):
+    """Exact fp32 dense backward for the far part (used ONLY when FAR_BACKEND=='torch' in CPU unit tests)."""
+    T, H, HD = qf.shape
+    KV = kf.shape[1]
+    rep = H // KV
+    dq = torch.zeros(T, H, HD, dtype=torch.float32, device=qf.device)
+    dk = torch.zeros(T, KV, HD, dtype=torch.float32, device=qf.device)
+    dv = torch.zeros(T, KV, HD, dtype=torch.float32, device=qf.device)
+    scale = HD ** -0.5
+    for a, b in zip(cu_f[:-1].tolist(), cu_f[1:].tolist()):
+        qs, dos = qf[a:b].float(), do_f[a:b].float()
+        ks, vs = kf[a:b].float().repeat_interleave(rep, 1), vf[a:b].float().repeat_interleave(rep, 1)
+        sc = torch.einsum("qhd,khd->hqk", qs, ks) * scale
+        lag = torch.arange(b - a, device=qf.device)[:, None] - torch.arange(b - a, device=qf.device)[None, :]
+        bad = (lag < 0) | ((lag > win_left) if win_left >= 0 else torch.zeros_like(lag, dtype=torch.bool))
+        p = torch.exp(sc.masked_fill(bad, float("-inf")) - lse_f[:, a:b, None])
+        delta = (dos * out_f[a:b].float()).sum(-1).transpose(0, 1)
+        dp = torch.einsum("qhd,khd->hqk", dos, vs)
+        ds = p * (dp - delta[..., None]) * scale
+        dq[a:b] = torch.einsum("hqk,khd->qhd", ds, ks)
+        dk[a:b] = torch.einsum("hqk,qhd->khd", ds, qs).view(b - a, KV, rep, HD).sum(2)
+        dv[a:b] = torch.einsum("hqk,qhd->khd", p, dos).view(b - a, KV, rep, HD).sum(2)
+    return dq, dk, dv
+
+
+def _should_split_far(q, is_sliding: bool, window: int, rel_ext: int):
+    """Return (use_split, fa_iface). On CUDA with FAR_BACKEND='auto', NEVER falls back to dense O(N^2) torch."""
+    if not InklingAttnFused.SPLIT_FAR or not (not is_sliding or window > rel_ext):
+        return False, None
+    mode = InklingAttnFused.FAR_BACKEND
+    if mode == "torch":
+        return True, None
+    ok = q.is_cuda and q.dtype in (torch.bfloat16, torch.float16) and q.shape[-1] in (64, 96, 128, 192, 256)
+    fa = _fa3_iface() if ok else None
+    if fa is not None:
+        return True, fa
+    if mode == "fa3":
+        raise RuntimeError("FAR_BACKEND='fa3' but FA3 is unavailable for these inputs")
+    return False, None
+
+
+def _far_fwd(qf, kf, vf, cu_f, mx: int, win_left: int, fa):
+    if fa is None:
+        return _far_fwd_torch(qf, kf, vf, cu_f, mx, win_left)
+    o, lse = fa._flash_attn_forward(
+        qf, kf, vf, None, None, None, None, cu_f, cu_f, None, None, None, mx, mx,
+        None, None, None, None, None, None, None, None, None, qf.shape[-1] ** -0.5,
+        causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
+        num_splits=1, pack_gqa=None, sm_margin=0,
+    )[:2]
+    return o, lse
+
+
+def _far_bwd(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx: int, win_left: int, fa):
+    if fa is None:
+        return _far_bwd_torch(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left)
+    dq, dk, dv = torch.empty_like(qf), torch.empty_like(kf), torch.empty_like(vf)
+    fa._flash_attn_backward(
+        do_f, qf, kf, vf, out_f, lse_f, cu_f, cu_f, None, None, mx, mx,
+        dq, dk, dv, qf.shape[-1] ** -0.5, True, win_left, 0, 0.0, False, 0,
+    )
+    return dq, dk, dv
+
+
 def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
     """kv_lo[q block] (first kv token, floored to BN) and q_hi[kv block] (one past the last query token)."""
     nb_m, nb_n = triton.cdiv(N, BM), triton.cdiv(N, BN)
@@ -203,18 +361,46 @@ def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
     return kv_lo, q_hi
 
 
-def precompute_step_bounds(doc_start, doc_end, N: int, window: int, need_bwd: bool = True):
-    """Precompute sliding & full `(fwd_kv_lo, bwd_kv_lo, bwd_q_hi)` once per step instead of 48x per step."""
+def precompute_step_bounds(
+    doc_start, doc_end, N: int, window: int, need_bwd: bool = True,
+    rel_ext: int | None = None, cu_seqlens=None,
+):
+    """Precompute sliding & full bounds (plus shifted FA3 far_index when SPLIT_FAR is active) once per step."""
     f_bm, f_bn, _, _ = InklingAttnFused.FWD_TILE
     b_bm, b_bn, _, _ = InklingAttnFused.BWD_TILE
+    rel_ext = int(window if rel_ext is None else rel_ext)
     sl_f_lo, _ = _block_bounds(doc_start, doc_end, N, True, window, f_bm, f_bn)
-    fl_f_lo, _ = _block_bounds(doc_start, doc_end, N, False, window, f_bm, f_bn)
     if need_bwd:
         sl_b_lo, sl_b_hi = _block_bounds(doc_start, doc_end, N, True, window, b_bm, b_bn)
-        fl_b_lo, fl_b_hi = _block_bounds(doc_start, doc_end, N, False, window, b_bm, b_bn)
     else:
-        sl_b_lo = sl_b_hi = fl_b_lo = fl_b_hi = None
-    return (sl_f_lo, sl_b_lo, sl_b_hi), (fl_f_lo, fl_b_lo, fl_b_hi)
+        sl_b_lo = sl_b_hi = None
+
+    split_ready = InklingAttnFused.SPLIT_FAR and (
+        InklingAttnFused.FAR_BACKEND == "torch" or (doc_start.is_cuda and _fa3_iface() is not None)
+    )
+    if split_ready:
+        far_idx = (
+            _far_index_from_cu(cu_seqlens, rel_ext)
+            if cu_seqlens is not None
+            else _far_index(doc_start, doc_end, rel_ext)
+        )
+        if rel_ext == window:
+            fl_bounds = (sl_f_lo, sl_b_lo, sl_b_hi, far_idx, True)
+        else:
+            b_f_lo, _ = _block_bounds(doc_start, doc_end, N, True, rel_ext, f_bm, f_bn)
+            if need_bwd:
+                b_b_lo, b_b_hi = _block_bounds(doc_start, doc_end, N, True, rel_ext, b_bm, b_bn)
+            else:
+                b_b_lo = b_b_hi = None
+            fl_bounds = (b_f_lo, b_b_lo, b_b_hi, far_idx, True)
+    else:
+        fl_f_lo, _ = _block_bounds(doc_start, doc_end, N, False, window, f_bm, f_bn)
+        if need_bwd:
+            fl_b_lo, fl_b_hi = _block_bounds(doc_start, doc_end, N, False, window, b_bm, b_bn)
+        else:
+            fl_b_lo = fl_b_hi = None
+        fl_bounds = (fl_f_lo, fl_b_lo, fl_b_hi, None, False)
+    return (sl_f_lo, sl_b_lo, sl_b_hi), fl_bounds
 
 
 class InklingAttnFused(torch.autograd.Function):
@@ -223,6 +409,11 @@ class InklingAttnFused(torch.autograd.Function):
     FWD_TILE = (64, 64, 8, 2)
     BWD_TILE = (32, 64, 8, 2)
     N_SLOTS = 64
+    # Exact far-field split for lags >= rel_ext (zero bias, no sink) via FA3 WGMMA (sr-72@a97ef453).
+    # In FAR_BACKEND="auto", activates ONLY when FA3 is available on CUDA bf16/fp16; otherwise runs the
+    # full Triton kernel cleanly (never falls back to dense O(N^2) torch on CUDA).
+    SPLIT_FAR = True
+    FAR_BACKEND = "auto"
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
@@ -235,28 +426,67 @@ class InklingAttnFused(torch.autograd.Function):
         KV, DR = k.shape[1], r.shape[-1]
         A = InklingAttnFused
         BM, BN, NW, NST = A.FWD_TILE
-        if bounds is not None and bounds[0] is not None:
-            kv_lo = bounds[0]
-            bwd_bounds = (bounds[1], bounds[2])
+
+        use_split, fa = _should_split_far(q, is_sliding, window, rel_ext)
+        if use_split:
+            b_sliding, b_window = True, rel_ext
+            if bounds is not None and len(bounds) >= 5 and bounds[4] is True and bounds[0] is not None:
+                kv_lo = bounds[0]
+                bwd_bounds = (bounds[1], bounds[2])
+                far = bounds[3]
+            else:
+                kv_lo, _ = _block_bounds(doc_start, doc_end, N, True, rel_ext, BM, BN)
+                bwd_bounds = None
+                far = _far_index(doc_start, doc_end, rel_ext)
         else:
-            kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
-            bwd_bounds = None
+            b_sliding, b_window = is_sliding, window
+            if bounds is not None and bounds[0] is not None and (len(bounds) < 5 or bounds[4] is False):
+                kv_lo = bounds[0]
+                bwd_bounds = (bounds[1], bounds[2])
+            else:
+                kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+                bwd_bounds = None
+            far = None
+
         out = torch.empty_like(q)
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
         _fwd_kernel[(triton.cdiv(N, BM), H)](
             q, k, v, r, P, sinks_f, doc_start, kv_lo, out, lse,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
             N, HD ** -0.5,
-            GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
+            GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=b_window, IS_SLIDING=b_sliding, BM=BM, BN=BN,
             LAGW=triton.next_power_of_2(BM + BN), num_warps=NW, num_stages=NST)
-        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end)
-        ctx.cfg = (is_sliding, window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, bwd_bounds)
+
+        saved_far = ()
+        if far is not None:
+            idx_q, idx_k, cu_f, mx = far
+            win_left = -1 if not is_sliding else window - rel_ext - 1
+            o_f, lse_f = _far_fwd(
+                q[idx_q].contiguous(), k[idx_k].contiguous(), v[idx_k].contiguous(),
+                cu_f, mx, win_left, fa,
+            )
+            lse_b = lse[idx_q]
+            lse_f_t = lse_f.t()
+            lse_t = torch.logaddexp(lse_b, lse_f_t)
+            o_m = (
+                out[idx_q].float() * torch.exp(lse_b - lse_t)[..., None]
+                + o_f.float() * torch.exp(lse_f_t - lse_t)[..., None]
+            )
+            out[idx_q] = o_m.to(q.dtype)
+            lse[idx_q] = lse_t
+            saved_far = (idx_q, idx_k, cu_f)
+            ctx.far = (mx, win_left, fa)
+        else:
+            ctx.far = None
+
+        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, *saved_far)
+        ctx.cfg = (b_sliding, b_window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, bwd_bounds)
         ctx.tile = A.BWD_TILE
         return out
 
     @staticmethod
     def backward(ctx, dout):
-        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end = ctx.saved_tensors
+        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, *saved_far = ctx.saved_tensors
         is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype, bwd_bounds = ctx.cfg
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
@@ -283,6 +513,16 @@ class InklingAttnFused(torch.autograd.Function):
             q, k, v, r, P, do, lse, delta, doc_end, q_hi, dk, dv,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
             N, HD ** -0.5, **common)
+        if ctx.far is not None:
+            idx_q, idx_k, cu_f = saved_far
+            mx, win_left, fa = ctx.far
+            dq_f, dk_f, dv_f = _far_bwd(
+                do[idx_q].contiguous(), q[idx_q].contiguous(), k[idx_k].contiguous(), v[idx_k].contiguous(),
+                out[idx_q].contiguous(), lse[idx_q].t().contiguous(), cu_f, mx, win_left, fa,
+            )
+            dq = dq.float().index_add_(0, idx_q, dq_f.float()).to(q.dtype)
+            dk = dk.float().index_add_(0, idx_k, dk_f.float()).to(k.dtype)
+            dv = dv.float().index_add_(0, idx_k, dv_f.float()).to(v.dtype)
         dP = dps.sum(0).to(p_dtype)
         return dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None, None
 
@@ -297,17 +537,45 @@ def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_en
         N, H, HD = q.shape
         KV, DR = k.shape[1], r.shape[-1]
         BM, BN, NW, NST = InklingAttnFused.FWD_TILE
-        kv_lo = bounds[0] if (bounds is not None and bounds[0] is not None) else _block_bounds(
-            doc_start, doc_end, N, is_sliding, window, BM, BN
-        )[0]
+        use_split, fa = _should_split_far(q, is_sliding, window, rel_ext)
+        if use_split:
+            b_sliding, b_window = True, rel_ext
+            if bounds is not None and len(bounds) >= 5 and bounds[4] is True and bounds[0] is not None:
+                kv_lo = bounds[0]
+                far = bounds[3]
+            else:
+                kv_lo, _ = _block_bounds(doc_start, doc_end, N, True, rel_ext, BM, BN)
+                far = _far_index(doc_start, doc_end, rel_ext)
+        else:
+            b_sliding, b_window = is_sliding, window
+            if bounds is not None and bounds[0] is not None and (len(bounds) < 5 or bounds[4] is False):
+                kv_lo = bounds[0]
+            else:
+                kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+            far = None
         out = torch.empty_like(q)
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
         _fwd_kernel[(triton.cdiv(N, BM), H)](
             q, k, v, r, P, sinks_f, doc_start, kv_lo, out, lse,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
             N, HD ** -0.5,
-            GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
+            GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=b_window, IS_SLIDING=b_sliding, BM=BM, BN=BN,
             LAGW=triton.next_power_of_2(BM + BN), num_warps=NW, num_stages=NST)
+        if far is not None:
+            idx_q, idx_k, cu_f, mx = far
+            win_left = -1 if not is_sliding else window - rel_ext - 1
+            o_f, lse_f = _far_fwd(
+                q[idx_q].contiguous(), k[idx_k].contiguous(), v[idx_k].contiguous(),
+                cu_f, mx, win_left, fa,
+            )
+            lse_b = lse[idx_q]
+            lse_f_t = lse_f.t()
+            lse_t = torch.logaddexp(lse_b, lse_f_t)
+            o_m = (
+                out[idx_q].float() * torch.exp(lse_b - lse_t)[..., None]
+                + o_f.float() * torch.exp(lse_f_t - lse_t)[..., None]
+            )
+            out[idx_q] = o_m.to(q.dtype)
         return out
     return InklingAttnFused.apply(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window,
                                   rel_ext, bounds)

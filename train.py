@@ -920,7 +920,8 @@ def main():
             f"[model] Pure-Static Inkling2Mini {args.layers}L(loop={args.loop_start}..{args.loop_end}x{args.loop_num_passes}) "
             f"x {args.hidden}D (inter={args.inter}) V={V} total={n_params / 1e6:.2f}M "
             f"non_emb={pcounts['non_embed_params'] / 1e6:.2f}M logical={pcounts['logical_non_embed_activations'] / 1e6:.2f}M "
-            f"indep_head={bool(args.indep_head)} emb_sqrtD={bool(args.emb_sqrtD)} pve6={bool(args.use_pve6)}",
+            f"indep_head={bool(args.indep_head)} emb_sqrtD={bool(args.emb_sqrtD)} pve6={bool(args.use_pve6)} "
+            f"split_far_fa3={M._attn_fused_mod.split_far_available()}",
             flush=True,
         )
 

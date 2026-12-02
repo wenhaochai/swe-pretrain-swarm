@@ -1264,7 +1264,10 @@ class Inkling2Mini(nn.Module):
         )
         if ids_flat.is_cuda:
             sl_bounds, fl_bounds = _attn_fused_mod.precompute_step_bounds(
-                doc_start, doc_end, N, int(self.c["sliding_window_size"]), need_bwd=torch.is_grad_enabled()
+                doc_start, doc_end, N, int(self.c["sliding_window_size"]),
+                need_bwd=torch.is_grad_enabled(),
+                rel_ext=int(self.c["rel_extent"]),
+                cu_seqlens=cu_seqlens,
             )
         else:
             sl_bounds = fl_bounds = None

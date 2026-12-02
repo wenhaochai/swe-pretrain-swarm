@@ -9,7 +9,7 @@
     "sr-38/exp08-groupb-dualsurf-extra-60m@90c1a7bd",
     "sr-53/deep24-sysmacro-extra-60m@570f91b9",
     "sr-71/d-inkling-fast@2f6ffea5",
-    "sr-72/d-inkling-attn@e5a7bec9",
+    "sr-72/d-inkling-attn@a97ef453",
     "sr-54/d-inkling-static-sconv@2d4ebbd3"
   ],
   "ablation": "groupb-data-7fix-on-1pass-inkling18L-block6 (tail-only-empty-stub-strip-preserving-review-loops + 1win-judge-aligned-retag + smooth-sqrt6-repo-cap + empty-dict-demotion + 24bit-bigram + uniform-extra-nonsys-loss + emb-wd-002 + post-extra-wsd-pema + indep-head-1 + block-attnres-6)",
