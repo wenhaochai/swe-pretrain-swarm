@@ -1,0 +1,6 @@
+seed=42 steps=108 repos=24 wins=18 delta_ci_lo=-0.053265 delta_ci_hi=-0.019861
+seed=42 layers=12 steps=108 split=cal windows=48 tokens=1272 bytes=3423 inverse_temp=0.8880968 unit_bpb=2.142309 frozen_bpb=2.120865
+seed=42 layers=12 steps=108 split=test windows=48 tokens=1411 bytes=4020 inverse_temp=0.8880968 unit_bpb=2.393028 frozen_bpb=2.355167
+seed=137 steps=108 repos=24 wins=17 delta_ci_lo=-0.087559 delta_ci_hi=-0.033396
+seed=137 layers=12 steps=108 split=cal windows=48 tokens=1272 bytes=3423 inverse_temp=0.8474641 unit_bpb=2.218946 frozen_bpb=2.174343
+seed=137 layers=12 steps=108 split=test windows=48 tokens=1411 bytes=4020 inverse_temp=0.8474641 unit_bpb=2.432610 frozen_bpb=2.370139
