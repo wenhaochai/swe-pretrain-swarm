@@ -1,8 +1,8 @@
 {
  "agent": "sr-37",
  "branch": "sr-37/exp04-k2-wide16-deep24-surf-fp32dyneval-ptr-cm-6h",
- "commit": "aabdaee49a22645ffe16852841e7c550b3bceba4",
- "commit_ref": "sr-37/exp04-k2-wide16-deep24-surf-fp32dyneval-ptr-cm-6h@aabdaee4",
+ "commit": "52c1795437cbe6af8943e000b3b02dd23c725e70",
+ "commit_ref": "sr-37/exp04-k2-wide16-deep24-surf-fp32dyneval-ptr-cm-6h@52c17954",
  "files": [
   {
    "bytes": 137582,
@@ -26,7 +26,7 @@
  "id": "nanotb/229",
  "kind": "auto_train",
  "n": 229,
- "note": "train job3 of run 20261201-012737-9763ca36 (sr-37/exp04-k2-wide16-deep24-surf-fp32dyneval-ptr-cm-6h@aabdaee4)",
+ "note": "train job3 of run 20261201-012737-9763ca36 (sr-37/exp04-k2-wide16-deep24-surf-fp32dyneval-ptr-cm-6h@52c17954)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 21600.0,
