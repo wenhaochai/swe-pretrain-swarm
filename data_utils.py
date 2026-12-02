@@ -1533,10 +1533,6 @@ def compute_selection_plan(
         p_inc[is_hold] = 0.0
         exp_kept = float(np.sum(p_inc.astype(np.float64) * eff_L_train))
         res1_share = float(np.sum(p_inc[res_arr == 1].astype(np.float64) * eff_L_train[res_arr == 1])) / max(1.0, exp_kept) if use_res else -1.0
-        py_mask = np.array([(langs[i].lower() == "python") for i in range(N)], dtype=bool)
-        py_share = float(np.sum(p_inc[py_mask].astype(np.float64) * eff_L_train[py_mask])) / max(1.0, exp_kept) if np.any(py_mask) else -1.0
-        rj_mask = np.array([(langs[i].lower() in ("rust", "java")) for i in range(N)], dtype=bool)
-        rj_share = float(np.sum(p_inc[rj_mask].astype(np.float64) * eff_L_train[rj_mask])) / max(1.0, exp_kept) if np.any(rj_mask) else -1.0
         stats = {
             "mode": "tmsars",
             "n_tot": int(N),
@@ -1545,8 +1541,6 @@ def compute_selection_plan(
             "exp_kept_B": round(exp_kept / 1e9, 4),
             "max_exact_B": round(max_exact_budget / 1e9, 4),
             "res1_tok_share": round(res1_share, 4),
-            "python_tok_share": round(py_share, 4),
-            "rust_java_tok_share": round(rj_share, 4),
             "use_strata": bool(use_strata),
             "n_strata": int(len(by_stratum)),
             "use_repo": bool(use_repo),

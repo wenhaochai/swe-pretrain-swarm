@@ -15,6 +15,11 @@ import json
 import math
 import os
 import re
+import sys
+
+_SUBMISSION_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SUBMISSION_DIR not in sys.path:
+    sys.path.insert(0, _SUBMISSION_DIR)
 
 import numpy as np
 import torch
@@ -82,6 +87,17 @@ CONFIG = dict(
     sublayer_scale=False,
     attn_scale_init=2.0,
     mlp_scale_init=0.5,
+    mlp_down_radius_scale=1.0,
+    head_bias_mode="none",  # "none" | "fixed_lse0" | "learn_lse0"
+    use_xsa_full=False,
+    ngram_inject="none",  # "none" | "source"
+    ngram_canon=True,
+    ngram_rows=16384,
+    ngram_dim=64,
+    ngram_heads=2,
+    ngram_init_std=0.01,
+    ngram_proj_std=0.02,
+    ngram_drop=0.10,
     indep_head=False,
     emb_sqrtD=False,
     use_pve6=False,
@@ -790,6 +806,76 @@ def compile_blocks(**kw):
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
 
 
+class CanonHydraNgramMemory(nn.Module):
+    """Canonical-Surface Hydra hashed {2,3}-gram depth source (NextTransformer, arXiv:2603.15031; sr-39 #3e42bd1).
+    Strictly causal and `<eos>`-isolated via `(same1, same2)`; zero extra eval latency (<0.1ms)."""
+
+    _HASH_A2 = (1000003, 1000033, 1000037, 1000039)
+    _HASH_B2 = (91815541, 15485863, 32452843, 49979687)
+    _HASH_A3 = (1000081, 1000099, 1000117, 1000121)
+    _HASH_B3 = (67867967, 86028121, 104395301, 122949823)
+    _HASH_C3 = (141650939, 160481183, 179424673, 198491317)
+
+    def __init__(
+        self,
+        vocab: int,
+        hidden: int,
+        rows: int = 16384,
+        dim: int = 64,
+        heads: int = 2,
+        use_canon: bool = True,
+        drop_p: float = 0.10,
+    ):
+        super().__init__()
+        self.vocab = int(vocab)
+        self.hidden = int(hidden)
+        self.rows = int(rows)
+        self.dim = int(dim)
+        self.heads = int(heads)
+        self.use_canon = bool(use_canon)
+        self.drop_p = float(drop_p)
+        if self.use_canon:
+            self.register_buffer("canon_lut", torch.arange(self.vocab, dtype=torch.int32))
+        else:
+            self.canon_lut = None
+        self.tables_2 = nn.ParameterList([nn.Parameter(torch.empty(self.rows, self.dim)) for _ in range(self.heads)])
+        self.tables_3 = nn.ParameterList([nn.Parameter(torch.empty(self.rows, self.dim)) for _ in range(self.heads)])
+        self.proj = nn.Linear(2 * self.dim, self.hidden, bias=False)
+
+    def forward(
+        self,
+        ids_flat: torch.Tensor,
+        same1: torch.Tensor,
+        same2: torch.Tensor,
+        dt: torch.dtype,
+    ) -> torch.Tensor:
+        N = int(ids_flat.numel())
+        c = self.canon_lut[ids_flat].to(torch.int64) if self.use_canon else ids_flat.to(torch.int64)
+        p1 = torch.zeros_like(c)
+        p2 = torch.zeros_like(c)
+        if N > 1:
+            s1 = same1.view(-1) > 0.5
+            p1[1:] = torch.where(s1, c[:-1], p1[1:])
+        if N > 2:
+            s2 = same2.view(-1) > 0.5
+            p2[2:] = torch.where(s2, c[:-2], p2[2:])
+        r = self.rows
+        e2 = None
+        e3 = None
+        for hi in range(self.heads):
+            h2 = ((c * self._HASH_A2[hi] + p1 * self._HASH_B2[hi]) & 0x7FFFFFFF) % r
+            h3 = ((c * self._HASH_A3[hi] + p1 * self._HASH_B3[hi] + p2 * self._HASH_C3[hi]) & 0x7FFFFFFF) % r
+            t2 = F.embedding(h2, self.tables_2[hi])
+            t3 = F.embedding(h3, self.tables_3[hi])
+            e2 = t2 if e2 is None else (e2 + t2)
+            e3 = t3 if e3 is None else (e3 + t3)
+        scale = 1.0 / math.sqrt(float(max(1, self.heads)))
+        cat = torch.cat((e2 * scale, e3 * scale), dim=-1).to(dt)
+        if self.training and self.drop_p > 0.0:
+            cat = F.dropout(cat, p=self.drop_p, training=True)
+        return F.linear(cat, self.proj.weight.to(dt))
+
+
 class Block(nn.Module):
     def __init__(self, c: dict, layer_idx: int):
         super().__init__()
@@ -797,6 +883,7 @@ class Block(nn.Module):
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
         self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        self.use_xsa = bool(c.get("use_xsa_full", False)) and (not self.is_sliding)
         self.is_loop_layer = (int(c["loop_num_passes"]) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
@@ -808,7 +895,8 @@ class Block(nn.Module):
         self.up_cap = c["mlp_up_softcap"]
         self.eps = c["eps"]
 
-        if layer_idx > 0:
+        has_ngram_src = str(c.get("ngram_inject", "none")) == "source"
+        if layer_idx > 0 or has_ngram_src:
             if self.is_sliding:
                 self.attn_res_query = nn.Parameter(torch.zeros(D))
             else:
@@ -948,15 +1036,22 @@ class Block(nn.Module):
         doc_start, doc_end, _, _, _, _, cu_seqlens, sl_bounds, fl_bounds = meta
         if q.is_cuda:
             bounds = sl_bounds if self.is_sliding else fl_bounds
-            return _attn_fused_mod.inkling_attn_fused(
+            out = _attn_fused_mod.inkling_attn_fused(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
                 bounds=bounds,
             )
-        return inkling_attn_ref(
-            q, k, v, rel_states, self.rel_proj.weight, sinks,
-            cu_seqlens, self.is_sliding, self.window, self.rel_ext,
-        )
+        else:
+            out = inkling_attn_ref(
+                q, k, v, rel_states, self.rel_proj.weight, sinks,
+                cu_seqlens, self.is_sliding, self.window, self.rel_ext,
+            )
+        if self.use_xsa:
+            g = self.H // self.KV
+            y_g = out.float().view(-1, self.KV, g, self.hd)
+            vn = F.normalize(v.float(), dim=-1, eps=1e-6).unsqueeze(2)
+            out = (y_g - (y_g * vn).sum(dim=-1, keepdim=True) * vn).view_as(out).to(out.dtype)
+        return out
 
     def forward_post(self, attn_out, q_in, hidden_states, normed_blocks: list[torch.Tensor], messages, meta):
         _, _, _, same1, same2, same3, _, _, _ = meta
@@ -1055,6 +1150,28 @@ class Inkling2Mini(nn.Module):
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
 
+        self.head_bias_mode = str(self.c.get("head_bias_mode", "none"))
+        if self.head_bias_mode == "fixed_lse0":
+            self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32))
+        elif self.head_bias_mode == "learn_lse0":
+            self.head_bias = nn.Parameter(torch.zeros(V, dtype=torch.float32))
+        else:
+            self.head_bias = None
+
+        self.ngram_inject = str(self.c.get("ngram_inject", "none"))
+        if self.ngram_inject == "source":
+            self.hydra_ngram = CanonHydraNgramMemory(
+                vocab=V,
+                hidden=D,
+                rows=int(self.c.get("ngram_rows", 16384)),
+                dim=int(self.c.get("ngram_dim", 64)),
+                heads=int(self.c.get("ngram_heads", 2)),
+                use_canon=bool(self.c.get("ngram_canon", True)),
+                drop_p=float(self.c.get("ngram_drop", 0.10)),
+            )
+        else:
+            self.hydra_ngram = None
+
         self._emb_surf_owners = None
         self._head_surf_owners = None
         self._ws_dirty = True
@@ -1065,6 +1182,18 @@ class Inkling2Mini(nn.Module):
         )
         if init_weights:
             self.init_weights(seed)
+
+    @torch.no_grad()
+    def set_head_bias_(self, vec_1d: torch.Tensor):
+        if self.head_bias is not None:
+            self.head_bias.copy_(torch.as_tensor(vec_1d, dtype=self.head_bias.dtype, device=self.head_bias.device))
+
+    @torch.no_grad()
+    def set_ngram_canon_lut_(self, lut_1d: torch.Tensor):
+        if self.hydra_ngram is not None and self.hydra_ngram.canon_lut is not None:
+            self.hydra_ngram.canon_lut.copy_(
+                torch.as_tensor(lut_1d, dtype=torch.int32, device=self.hydra_ngram.canon_lut.device)
+            )
 
     def set_surface_owners(self, emb_owners_4v=None, head_owners_4v=None):
         """Enables compile-away 4-channel morphological DualSurface on embed and/or lm_head."""
@@ -1158,10 +1287,13 @@ class Inkling2Mini(nn.Module):
         if self.message_queries is not None:
             self.message_queries.zero_()
 
+        down_r = float(self.c.get("mlp_down_radius_scale", 1.0))
         for blk in self.layers:
             for m in blk.modules():
                 if isinstance(m, nn.Linear):
                     m.weight.copy_(tn(m.weight.shape) / math.sqrt(m.weight.shape[1]))
+            if down_r != 1.0:
+                blk.down_proj.weight.mul_(down_r)
             if blk.attn_res_query is not None:
                 blk.attn_res_query.zero_()
             blk.mlp_res_query.zero_()
@@ -1186,6 +1318,16 @@ class Inkling2Mini(nn.Module):
             if blk.has_pve:
                 blk.ve_embed.weight.zero_()
                 blk.ve_gates.zero_()
+        if self.hydra_ngram is not None:
+            ng_std = float(self.c.get("ngram_init_std", 0.01))
+            ng_pstd = float(self.c.get("ngram_proj_std", 0.02))
+            for t in self.hydra_ngram.tables_2:
+                t.copy_(tn(t.shape) * ng_std)
+            for t in self.hydra_ngram.tables_3:
+                t.copy_(tn(t.shape) * ng_std)
+            self.hydra_ngram.proj.weight.copy_(tn(self.hydra_ngram.proj.weight.shape) * ng_pstd)
+        if self.head_bias is not None:
+            self.head_bias.zero_()
         self._ws_dirty = True
 
     def param_counts(self):
@@ -1295,7 +1437,11 @@ class Inkling2Mini(nn.Module):
             )
             prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0))
             hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(dt)
-        normed_blocks: list[torch.Tensor] = []
+        if self.hydra_ngram is not None:
+            hydra_raw = self.hydra_ngram(ids_flat, same1, same2, dt)
+            normed_blocks: list[torch.Tensor] = [unweighted_rms_norm_f32(hydra_raw, eps).to(dt)]
+        else:
+            normed_blocks: list[torch.Tensor] = []
 
         # Pass-cached PVE-6 token value lookups (6 gathers per step reused across all loop passes)
         ve_cache = [
@@ -1364,7 +1510,10 @@ class Inkling2Mini(nn.Module):
         cu, mx = doc_boundaries(ids_2d, eos_id=int(self.c.get("eos_id", EOS_ID)))
         h = self.hidden(ids_2d.reshape(-1), cu, mx, num_passes=num_passes)
         W = self.effective_lm_head_weight(h.dtype)
-        return (h @ W.t()).float().view(B, T, -1)
+        logits = (h @ W.t()).float()
+        if self.head_bias is not None:
+            logits = logits + self.head_bias.float()
+        return logits.view(B, T, -1)
 
 
 # Alias for external harnesses expecting `MHGAU` or `Inkling2Mini`
@@ -1384,6 +1533,8 @@ class _M:
         self._is_custom = isinstance(tok, CopyTikTok)
         self._W_cache = None
         self._W_cache_dt = None
+        self._b_cache = None
+        self._b_cache_dt = None
 
     def eval(self):
         self.model.eval()
@@ -1414,10 +1565,21 @@ class _M:
         if self._W_cache is None or self._W_cache_dt != h.dtype:
             self._W_cache = self.model.effective_lm_head_weight(h.dtype).contiguous()
             self._W_cache_dt = h.dtype
-        W = self._W_cache
-        out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
+        W_t = self._W_cache.t()
+        if self.model.head_bias is not None:
+            if self._b_cache is None or self._b_cache_dt != h.dtype:
+                self._b_cache = self.model.head_bias.to(h.dtype).contiguous()
+                self._b_cache_dt = h.dtype
+            b = self._b_cache
+        else:
+            b = None
+        # Native-BF16 scoring logits (sr-54 #e29c1f6): nanotb.bpb upcasts in 2048-row chunks; halves HBM bandwidth
+        out = torch.empty(B * T, self._W_cache.shape[0], dtype=h.dtype, device=self.device)
         for i in range(0, B * T, 4096):
-            out[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()
+            if b is not None:
+                torch.addmm(b, h[i : i + 4096], W_t, out=out[i : i + 4096])
+            else:
+                torch.mm(h[i : i + 4096], W_t, out=out[i : i + 4096])
         return out.view(B, T, -1)
 
 

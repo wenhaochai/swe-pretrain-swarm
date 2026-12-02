@@ -364,6 +364,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
         z_loss_coeff: float = 0.0, tok_nll_out=None, surf_owners=None,
         grad_scale: float = 1.0, accum_wgrad: bool = False, launch_rs: bool = True,
+        bias_bf16=None, gb_fp32=None,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -403,7 +404,10 @@ class FusedDenseBF16CE(torch.autograd.Function):
             rn_c = ws.raw_nll[:m]
             ct_c = conj_tgt[i:i + m] if (b_conj_val > 0.0 and conj_tgt is not None) else ws.dummy_conj[:m]
 
-            torch.mm(hc, W_t, out=buf_c)
+            if bias_bf16 is not None:
+                torch.addmm(bias_bf16, hc, W_t, out=buf_c)
+            else:
+                torch.mm(hc, W_t, out=buf_c)
             if kern_info is not None:
                 kern, smem_elems = kern_info
                 kern(
@@ -462,6 +466,9 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 g_f.mul_((wc * inv_w)[:, None])
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
+            if gb_fp32 is not None:
+                gb_fp32.add_(buf_c.float().sum(dim=0))
+
             torch.mm(buf_c, W_use, out=gh[i:i + m])
 
             if compute_wgrad:
@@ -519,6 +526,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
             None, None, None, None, None, None,
+            None, None,
         )
 
 

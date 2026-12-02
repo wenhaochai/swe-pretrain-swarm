@@ -152,12 +152,14 @@ class ShardedInklingMuonH:
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
         emb_wd: float = 0.0,
+        hydra_wd: float = 0.0,
         cooldown_b2: float = 0.0,
         cooldown_muon_b2: float = 0.0,
         head_row_eq: float = 0.0,
     ):
         self.model = model
         self.emb_wd = float(emb_wd)
+        self.hydra_wd = float(hydra_wd)
         self.cooldown_b2 = float(cooldown_b2)
         self.cooldown_muon_b2 = float(cooldown_muon_b2)
         self.head_row_eq = max(0.0, float(head_row_eq))
@@ -281,11 +283,17 @@ class ShardedInklingMuonH:
         self._sched_cpu = torch.zeros(8, dtype=torch.float32, pin_memory=pin_sched)
         self._sched_gpu = torch.zeros(8, dtype=torch.float32, device=dev)
 
-        # 3. Zero-copy flat Adam buffer: `[embed, pve_embeds..., all_non_2d...]`
+        # 3. Zero-copy flat Adam buffer: `[embed, pve_embeds..., hydra_ngram..., all_non_2d...]`
         self.emb = model.embed.weight
         self.pve_emb_params = pve_emb_params
-        self.oned = [p for p in model.parameters() if p.ndim != 2]
-        emb_group_params = [self.emb] + self.pve_emb_params
+        self.hydra_params = (
+            list(model.hydra_ngram.parameters())
+            if getattr(model, "hydra_ngram", None) is not None
+            else []
+        )
+        hydra_ids = {id(p) for p in self.hydra_params}
+        self.oned = [p for p in model.parameters() if (p.ndim != 2 and id(p) not in hydra_ids)]
+        emb_group_params = [self.emb] + self.pve_emb_params + self.hydra_params
         self.adam_params = emb_group_params + self.oned
         self._adam_groups_spec = [
             {"params": self.adam_params, "lr": 0.0, "lr_scale": 1.0},
@@ -303,6 +311,8 @@ class ShardedInklingMuonH:
             off += n
         emb_tot_n = sum(p.numel() for p in emb_group_params)
         self._adam_clip_slices = [self.adam_flat_buf[:emb_tot_n], self.adam_flat_buf[emb_tot_n:]]
+        hb = getattr(model, "head_bias", None)
+        self.head_bias_grad_buf = hb.grad if isinstance(hb, torch.nn.Parameter) else None
 
         n_all = sum(p.numel() for p in model.parameters())
         assert sum(p.numel() for p in self.muon_params + [self.head] + self.adam_params) == n_all, (
@@ -875,6 +885,10 @@ class ShardedInklingMuonH:
 
         if self.emb_wd > 0.0 and adam_lr > 0.0:
             self.emb.mul_(max(0.0, 1.0 - adam_lr * self.emb_wd))
+        if self.hydra_wd > 0.0 and adam_lr > 0.0 and self.hydra_params:
+            hw_scale = max(0.0, 1.0 - adam_lr * self.hydra_wd)
+            for hp in self.hydra_params:
+                hp.mul_(hw_scale)
         for grp in self.adam.param_groups:
             grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
             grp["betas"] = (self.b1, b2_head_eff)

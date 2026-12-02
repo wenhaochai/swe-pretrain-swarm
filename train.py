@@ -91,9 +91,20 @@ def parse():
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--loop_ckpt", type=str, default="auto", choices=["auto", "split", "full", "none"])
     ap.add_argument("--use_smear", type=int, default=1)
-    ap.add_argument("--sublayer_scale", type=int, default=0)
+    ap.add_argument("--sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
+    ap.add_argument("--mlp_down_radius_scale", type=float, default=0.408248290463863)
+    ap.add_argument("--head_bias_mode", type=str, default="learn_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
+    ap.add_argument("--head_bias_alpha", type=float, default=0.5)
+    ap.add_argument("--use_xsa_full", type=int, default=1)
+    ap.add_argument("--ngram_inject", type=str, default="none", choices=["none", "source"])
+    ap.add_argument("--ngram_canon", type=int, default=1)
+    ap.add_argument("--ngram_rows", type=int, default=16384)
+    ap.add_argument("--ngram_dim", type=int, default=64)
+    ap.add_argument("--ngram_heads", type=int, default=2)
+    ap.add_argument("--ngram_drop", type=float, default=0.10)
+    ap.add_argument("--hydra_wd", type=float, default=0.06)
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=0)
@@ -303,6 +314,7 @@ def eval_static_docs_bpb(
     model.eval()
     model.mark_weights_dirty()
     W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
+    hb = model.head_bias.float() if model.head_bias is not None else None
     S = max(1, seq_len // 2)
     acc = torch.zeros(8, dtype=torch.float64, device=device)
 
@@ -335,6 +347,8 @@ def eval_static_docs_bpb(
                     for c0 in range(0, tgt.shape[0], 4096):
                         c1 = min(tgt.shape[0], c0 + 4096)
                         logits_c = (h_pred[c0:c1] @ W.t()).float()
+                        if hb is not None:
+                            logits_c = logits_c + hb
                         nll[c0:c1] = F.cross_entropy(logits_c, tgt[c0:c1], reduction="none")
                     b_lens = pb_lens_gpu.index_select(0, tgt).to(torch.float64)
                     nll64 = nll.to(torch.float64)
@@ -399,6 +413,7 @@ def calibrate_static_temp_val_sel(
     was_train = model.training
     model.eval()
     W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
+    hb_cal = model.head_bias.float() if model.head_bias is not None else None
     S = max(1, seq_len // 2)
     nll_grid = torch.zeros(n_t, dtype=torch.float64, device=device)
     tot_bytes = torch.zeros(1, dtype=torch.float64, device=device)
@@ -435,6 +450,8 @@ def calibrate_static_temp_val_sel(
                         for c0 in range(0, na, 4096):
                             c1 = min(na, c0 + 4096)
                             lg = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
+                            if hb_cal is not None:
+                                lg = lg + hb_cal
                             tc = tgt_a[c0:c1]
                             for ti, tau in enumerate(tau_grid):
                                 nll_grid[ti] += F.cross_entropy(lg * (1.0 / tau), tc, reduction="sum").to(torch.float64)
@@ -868,6 +885,15 @@ def main():
         "sublayer_scale": bool(args.sublayer_scale),
         "attn_scale_init": float(args.attn_scale_init),
         "mlp_scale_init": float(args.mlp_scale_init),
+        "mlp_down_radius_scale": float(args.mlp_down_radius_scale),
+        "head_bias_mode": str(args.head_bias_mode),
+        "use_xsa_full": bool(args.use_xsa_full),
+        "ngram_inject": str(args.ngram_inject),
+        "ngram_canon": bool(args.ngram_canon),
+        "ngram_rows": int(args.ngram_rows),
+        "ngram_dim": int(args.ngram_dim),
+        "ngram_heads": int(args.ngram_heads),
+        "ngram_drop": float(args.ngram_drop),
         "indep_head": bool(args.indep_head),
         "emb_sqrtD": bool(args.emb_sqrtD),
         "use_pve6": bool(args.use_pve6),
@@ -893,22 +919,66 @@ def main():
     head_surf_owners = None
     emb_is_owner_4v = None
     head_is_owner_4v = None
-    if use_in_surf or use_head_surf:
+    owners_np = None
+    if use_in_surf or use_head_surf or (str(args.ngram_inject) == "source" and bool(args.ngram_canon)):
         owners_np, is_owner_np = DU.build_surface_owner_luts(ctok, tagger.canon_lut)
-        owners_t = torch.from_numpy(owners_np).to(device=device, dtype=torch.long)
-        is_owner_t = torch.from_numpy(is_owner_np).to(device=device, dtype=torch.bool)
-        if use_in_surf:
-            emb_surf_owners = owners_t
-            emb_is_owner_4v = is_owner_t
-        if use_head_surf:
-            head_surf_owners = owners_t
-            head_is_owner_4v = is_owner_t
-        model.set_surface_owners(emb_surf_owners, head_surf_owners)
+        if use_in_surf or use_head_surf:
+            owners_t = torch.from_numpy(owners_np).to(device=device, dtype=torch.long)
+            is_owner_t = torch.from_numpy(is_owner_np).to(device=device, dtype=torch.bool)
+            if use_in_surf:
+                emb_surf_owners = owners_t
+                emb_is_owner_4v = is_owner_t
+            if use_head_surf:
+                head_surf_owners = owners_t
+                head_is_owner_4v = is_owner_t
+            model.set_surface_owners(emb_surf_owners, head_surf_owners)
+            if rank == 0:
+                ratios = [float(is_owner_np[c].mean()) for c in range(4)]
+                print(
+                    f"[dual_surface] in={use_in_surf} head={use_head_surf} "
+                    f"unique_owner_frac=[priv={ratios[0]:.3f}, canon={ratios[1]:.3f}, pre3={ratios[2]:.3f}, suf3={ratios[3]:.3f}]",
+                    flush=True,
+                )
+        if model.hydra_ngram is not None and model.hydra_ngram.canon_lut is not None:
+            model.set_ngram_canon_lut_(torch.from_numpy(owners_np[1].astype(np.int32)))
+            if rank == 0:
+                n_uniq_c = int(np.unique(owners_np[1]).size)
+                print(
+                    f"[hydra_ngram] source=True canon=True unique_stems={n_uniq_c}/{V} "
+                    f"rows={args.ngram_rows} dim={args.ngram_dim}x2 heads={args.ngram_heads} drop={args.ngram_drop}",
+                    flush=True,
+                )
+
+    if model.head_bias is not None:
+        def _compute_args_lse0():
+            alpha_b = max(1e-6, float(args.head_bias_alpha))
+            counts = np.full(V, alpha_b, dtype=np.float64)
+            n_used = 0
+            for i_doc in range(len(offs)):
+                if (i_doc in holdout_set) or (p_inc_main[i_doc] <= 0.0):
+                    continue
+                lo_i, hi_i = int(offs[i_doc, 0]), int(offs[i_doc, 1])
+                if hi_i - lo_i < 2:
+                    continue
+                c_sl = cats_mmap[lo_i + 1 : hi_i]
+                m = (c_sl == 6) | (c_sl == 7)
+                if np.any(m):
+                    t_sl = toks[lo_i + 1 : hi_i][m]
+                    t_sl = t_sl[(t_sl >= 0) & (t_sl < V)]
+                    if t_sl.size:
+                        counts += np.bincount(t_sl, minlength=V)
+                        n_used += int(t_sl.size)
+            probs = counts / counts.sum()
+            lp = np.log(probs).astype(np.float32)  # exact logsumexp(lp) == 0.0 (zero step-0 Z-loss!)
+            return lp, n_used
+
+        lp_np, n_args_used = _rank0_call_and_bcast(_compute_args_lse0, rank, use_ddp, label="compute_args_lse0")
+        model.set_head_bias_(torch.from_numpy(lp_np))
         if rank == 0:
-            ratios = [float(is_owner_np[c].mean()) for c in range(4)]
+            lse_val = float(torch.logsumexp(model.head_bias.detach().float(), dim=0).item())
             print(
-                f"[dual_surface] in={use_in_surf} head={use_head_surf} "
-                f"unique_owner_frac=[priv={ratios[0]:.3f}, canon={ratios[1]:.3f}, pre3={ratios[2]:.3f}, suf3={ratios[3]:.3f}]",
+                f"[head_bias] mode={args.head_bias_mode} alpha={args.head_bias_alpha} "
+                f"args_toks={n_args_used} lse={lse_val:+.2e} min={float(lp_np.min()):.2f} max={float(lp_np.max()):.2f}",
                 flush=True,
             )
 
@@ -931,6 +1001,7 @@ def main():
         horizon_b2=bool(args.horizon_b2),
         eps=1e-20, max_grad_norm=1.0, mom_warm_steps=150,
         emb_wd=float(args.emb_wd),
+        hydra_wd=float(args.hydra_wd),
         cooldown_b2=float(args.cooldown_b2),
         cooldown_muon_b2=float(args.cooldown_muon_b2),
         head_row_eq=float(args.head_row_eq),
@@ -1243,6 +1314,13 @@ def main():
         anll_sum = torch.zeros((), dtype=torch.float32, device=device)
         acnt_sum = torch.zeros((), dtype=torch.float32, device=device)
 
+        bias_bf16 = (
+            model.head_bias.detach().to(opt.head_act.dtype).contiguous()
+            if model.head_bias is not None
+            else None
+        )
+        gb_fp32 = opt.head_bias_grad_buf
+
         for m_i, (ids, cu, mx, tgt, w_tot, a_mask, conj_tgt, idx2, w2_sel, idx3, w3_sel, tok_drop_mask) in enumerate(prep):
             h = model.hidden(
                 ids, cu, mx,
@@ -1259,6 +1337,7 @@ def main():
                 ce_ws, opt.g_head_sh, head_works, args_stats_out,
                 conj_tgt, beta_conj_cur, True, float(args.z_loss_coeff), None, head_surf_owners,
                 inv_micro, (m_i > 0), (m_i == n_micro - 1),
+                bias_bf16, gb_fp32,
             )
             loss_main_sum = loss_main_sum + loss_main_m.detach()
             anll_sum = anll_sum + args_stats_out[0]
@@ -1282,6 +1361,7 @@ def main():
                         w_stats[1], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                         None, 0.0, False, 0.0, None, None,
                         inv_micro, False, False,
+                        bias_bf16, None,
                     )
                     total_loss_m = total_loss_m + lam2_cur * loss2
                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -1296,6 +1376,7 @@ def main():
                         w_stats[2], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                         None, 0.0, False, 0.0, None, None,
                         inv_micro, False, False,
+                        bias_bf16, None,
                     )
                     total_loss_m = total_loss_m + lam3_cur * loss3
 
@@ -1848,6 +1929,8 @@ def main():
         if best_tau != 1.0:
             with torch.no_grad():
                 model.lm_head.weight.mul_(1.0 / best_tau)
+                if model.head_bias is not None:
+                    model.head_bias.mul_(1.0 / best_tau)
         if rank == 0:
             print(
                 f"[temp_cal] tau*={best_tau:.3f} folded into lm_head.weight | "
