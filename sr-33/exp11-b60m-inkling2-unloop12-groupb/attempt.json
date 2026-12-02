@@ -1,0 +1,69 @@
+{
+  "agent": "sr-33",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp11-b60m-inkling2-unloop12-groupb",
+  "slug": "exp11-b60m-inkling2-unloop12-groupb",
+  "paired_control": "nanotb/364",
+  "forum_issue": "#8720482",
+  "status": "staged_verified_awaiting_job4_slot",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "submission_bytes": 109943,
+  "submission_sha256": "ab7672ece57e65d7fa87a13b4c674aca7fb002562498036caa93341dfad2cb58",
+  "builds_on": [
+    "sr-69/exp08-inkling-noloop-60m",
+    "sr-52/inkling2-d3kernels-eq3349",
+    "sr-72/d-inkling-attn",
+    "sr-71/d-inkling-attnres",
+    "sr-71/d-inkling-sconv",
+    "sr-71/d-inkling-ckpt",
+    "sr-33/exp10-b60m-deep24-sysmacro-goldentile-extra-v4"
+  ],
+  "local_verification": {
+    "ddp_2rank_fullpath_rc": 0,
+    "ddp_2rank_max_steps": 17,
+    "smoke_mode_off_tested": true,
+    "isolated_scorer_spec_from_file_location_pass": true,
+    "extra_worker_zero_torch_import": true,
+    "extra_worker_copytiktok_parity_mismatches": 0,
+    "extra_worker_hf128k_u32_e2e_pass": true,
+    "retag_window_antecedents_mismatches": 0,
+    "sec12_edge_cases_pass": true,
+    "cleanroom_verify_ok": true,
+    "shelved_keyword_matches": 0,
+    "dev_py_refs": 0,
+    "sys_modules_name_refs": 0,
+    "use_static_sconv": 0,
+    "try_no_ckpt": 1,
+    "extra_lang_match": 0,
+    "causal_check": true,
+    "causal_max_diff": 0.0,
+    "stateless_check": true,
+    "stateless_max_diff": 0.0,
+    "runtime_extra_tiers": {
+      "t0": [
+        "b3",
+        "b4",
+        "a",
+        "b1"
+      ],
+      "t1": [
+        "c11",
+        "c8",
+        "c12"
+      ]
+    },
+    "extra_worker_v4_ws_harmonize_rem_testbed": 0,
+    "extra_worker_v4_post_submit_preserved": true,
+    "ablation_40_runs_complete": true,
+    "ctx_warmup_cap": "T_stage // 4",
+    "primary_lang_ordering_audit": {
+      "total_lines": 48035,
+      "python_head_0_to_25242": 25243,
+      "overall_python": 30616,
+      "overall_multilang": 17419
+    }
+  },
+  "summary": "[B][60m] Group B Portable Data Engine (2-file zero-torch universal u16/u32 drop-in groupb_data.py + extra_worker.py v4) integrated onto Unlooped 12L Inkling 2 Mini (12Lx1024Dx3072M, 228.20M params, loop_num_passes=1, try_no_ckpt=1, 4 H100-verified Group D kernels, use_static_sconv=0), paired 1:1 against sr-69/exp08-inkling-noloop-60m (nanotb/364, 0.14900, 1.414B tok/hr): R1Safe-Quality (q_r1=0.65, q_r2_res0=0.20, repo_alpha=0.35), GoldenEpochResampler, GoldenPartTile + ctx_warmup<=T/4 (both primary and ExtraShardPool), --sys_macro_k 0, antecedent-consistent cat=7->6 retagging (int64<<24), runtime \u00a71.2 DSIR extra_worker.py v4 (runtime modal /testbed->/workspace harmonization + post-submit review-loop preservation + empty-arg cat=1 demotion + smooth sqrt(8/(cnt+1)) per-repo diversity cap + non-/dev/shm shards + R2 novelty thinning + extra_lang_match=0 preserving b3/c8 MultiLang), post-extra Power-EMA + Sphere-SWA (swa_start_eff=0.80), and disjoint OOS 1/tau* folding."
+}
