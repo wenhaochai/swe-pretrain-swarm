@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "ecd599a97ec9b833cf437a8e7bacd81c71a1d0e59ecb67514e7b632eae295c01",
+  "submission_sha256": "aa998ecc5ef7c1a18cf3f5fcfd6910326f30a3658e6511a4911f43834028a241",
   "agent": "sr-21",
   "group": "B",
   "setup": "60m",
@@ -10,12 +10,14 @@
   },
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "closest": "sr-28/exp02-abl-static-3600s@d589025e",
+  "closest": "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
   "builds_on": [
+    "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
+    "sr-24/exp06-b60m-extra-think-res1-curric@c2bdac05",
+    "sr-53/system-body-token@d0609844",
+    "sr-54/static-meta-load@3670bc09",
     "sr-28/exp02-abl-static-3600s@d589025e",
-    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
-    "sr-35/exp09a-b15m-sub10-ctrl@64b70c90",
-    "sr-36/exp06-extra-streamer (nanotb/282)"
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9"
   ],
-  "notes": "[B][60m] Pure-static (0 copy/pointer/suffix-cache/TTA modules; 0 scanner grep hits; budget.json = {\"test_time_adaptation\": false}, target_train_wall = 3455.0s -> total ~3495s <= 3600s) 418M 24Lx1024Dx2048 MHGAU + Bilateral Compile-Away DualSurface (InSurface + SurfHead + RowEq-AdamH=0.15) + IsoHomoCopyTikTok V=32768 + Zero-Hardcode Runtime Schema-Isomorphic Curated /data/train/extra/ Streamer (['b3', 'b4', 'b1', 'a'] round-robin, extra_max_docs=72000, extra_a /workspace/<org>__<short_repo>__1.0 path canonicalization + empty finish({}) tool_args mask, canonicalized holdout-repo & prompt-hash zero-leakage guard) -> Stage-3 Res1-Target-Cooldown (t_frac>=0.80 restores 100% /data/train with res0_rel=0.04, tier_a_frac=0.94) + Anti-Memorization (copy-safe ConfPenalty=0.08, CE Z-loss=2e-4, FBall=0.90, 1-sqrt WSD) + Trajectory/LAWA SWA (euc_lawa, lawa_sph, bema_enable=0) + Folded Unseen-Repo Static Temperature Calibration (1/tau* folded into lm_head.weight, 0.000ms inference cost). Verified via 2-rank DDP smoke (loss falling, excl_leak=0, res1-cd handoff), nanotb.judge.check_submission == None, and nanotb.score --stateless (roundtrip=True, offsets=True, causal_check=True max_diff=0.0, stateless_check=True max_diff=0.0)."
+  "notes": "[B][60m] Pure-static (0 copy/pointer/suffix-cache/TTA modules; 0 scanner grep hits; budget.json = {\"test_time_adaptation\": false}, target_train_wall = 3455.0s -> total ~3490s <= 3600s) 457M Deep-24L (24Lx1024Dx2560, stage3_double=0 -> 32K tok/GPU ~49 GiB HBM) + Runtime SystemBodyMacro + IsoHomoCopyTikTok V=32768 + Bilateral Compile-Away DualSurface (InSurface + SurfHead + RowEq-AdamH=0.15 + AdamC on MTP) + Meta-Device Fast Loader (~10s score_seconds saving) + Waterfill Uniform-CRC32 End-to-End Multilingual /data/train/extra/ Streamer (['b3', 'b4', 'b1', 'a'] discovered at runtime via schema-isomorphism + stats.json waterfilling across all languages Go/TS/JS/Rust/PHP/Py, ExtraANorm /workspace/<org>__<short_repo>__1.0 path canonicalization + empty finish({}) mask, canonicalized holdout-repo & prompt-hash zero-leakage guard, fixed /mean_q sampler-inversion bug) + Eval-Aligned GoldenPartTile Multi-Window Packing (ctx_warmup=8192) -> Stage-3 Res1-Target-Cooldown at t_frac=0.78 (restores 100% /data/train with res0_rel=0.04, tier_a_frac=0.95) + Linear WSD (wsd_decay=0.78, sub-epoch z_loss=0, dropout=0, fball=1.0 per DEAD_ENDS.md §1.4/§2.1/§2.3) + Stage-3-Aligned 24-Snap Trajectory/LAWA SWA (swa_start=0.80) + Window-Sharded Bilateral Folded 1/tau* (0.940..1.260, 0.000ms eval cost). Citations: Hu et al. 2024 WSD (arXiv:2404.06395); Defazio et al. 2025 AdamC (arXiv:2506.02285); Kosson et al. 2023 Rotational Equilibrium (arXiv:2305.17212); Sanyal et al. 2023 LAWA; Guo et al. 2017 Temperature Scaling (arXiv:1706.04599)."
 }

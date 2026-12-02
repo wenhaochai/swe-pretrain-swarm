@@ -54,8 +54,8 @@ CONFIG = dict(
     eos_id=32758,
     eot_id=-1,
     hidden=1024,
-    mlp_dim=2048,
-    layers=12,
+    mlp_dim=2560,
+    layers=24,
     heads=16,
     kv_heads=16,
     gate_groups=2,
@@ -96,6 +96,10 @@ CONFIG = dict(
 _FA3_CAPS = {}
 
 
+SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
+EOT_TOKEN = "<|eot_id|>"
+
+
 class CopyTikTok:
     """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets."""
 
@@ -107,17 +111,20 @@ class CopyTikTok:
         vocab_size: int,
         bos_id: int,
         eos_id: int,
+        system_bodies: dict = None,
     ):
         import tiktoken
 
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
         self.special_tokens = dict(special_tokens)
+        self.system_bodies = {str(k): int(v) for k, v in (system_bodies or {}).items()}
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
         max_id = max(
             max(mergeable_ranks.values()) if mergeable_ranks else 0,
             max(special_tokens.values()) if special_tokens else 0,
+            max(self.system_bodies.values()) if self.system_bodies else 0,
             self.bos_id,
             self.eos_id,
         )
@@ -133,7 +140,10 @@ class CopyTikTok:
             pb[idx] = b_seq
         for s, idx in self.special_tokens.items():
             pb[idx] = s.encode("utf-8")
+        for s, idx in self.system_bodies.items():
+            pb[idx] = s.encode("utf-8")
         self.pb = pb
+        self._id2str = [b.decode("utf-8", errors="replace") for b in pb]
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
         for idx, b in enumerate(pb):
@@ -143,30 +153,76 @@ class CopyTikTok:
                 char_len[idx] = -1
         self.char_len = char_len
         self._has_enc_np = hasattr(self._enc, "encode_to_numpy")
+        self._sys_prefix_ids = self._enc.encode(SYSTEM_HEADER, allowed_special="all") if self.system_bodies else []
+        self._sys_prefix_u16 = np.asarray(self._sys_prefix_ids, dtype=np.uint16)
+
+    def _split_system(self, text: str):
+        if self.system_bodies and text.startswith(SYSTEM_HEADER):
+            end = text.find(EOT_TOKEN, len(SYSTEM_HEADER))
+            if end >= 0:
+                bid = self.system_bodies.get(text[len(SYSTEM_HEADER):end])
+                if bid is not None:
+                    return bid, text[end:]
+        return None, text
 
     def encode(self, text: str) -> list:
-        return self._enc.encode(text, allowed_special="all")
+        bid, rest = self._split_system(text)
+        tail = self._enc.encode(rest, allowed_special="all")
+        return [*self._sys_prefix_ids, bid, *tail] if bid is not None else tail
 
     def encode_u16(self, text: str) -> np.ndarray:
         if not text:
             return np.empty(0, dtype=np.uint16)
+        bid, rest = self._split_system(text)
+        tail_np = None
         if self._has_enc_np:
             try:
-                return self._enc.encode_to_numpy(text, allowed_special="all").astype(np.uint16, copy=False)
+                tail_np = self._enc.encode_to_numpy(rest, allowed_special="all").astype(np.uint16, copy=False)
             except BaseException:
-                pass
-        return np.asarray(self._enc.encode(text, allowed_special="all"), dtype=np.uint16)
+                tail_np = None
+        if tail_np is None:
+            tail_np = np.asarray(self._enc.encode(rest, allowed_special="all"), dtype=np.uint16)
+        if bid is None:
+            return tail_np
+        n_pre = len(self._sys_prefix_u16)
+        out = np.empty(n_pre + 1 + len(tail_np), dtype=np.uint16)
+        out[:n_pre] = self._sys_prefix_u16
+        out[n_pre] = np.uint16(bid)
+        out[n_pre + 1:] = tail_np
+        return out
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
-        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        if not self.system_bodies or not texts:
+            return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        bids = [None] * len(texts)
+        rests = [None] * len(texts)
+        any_hit = False
+        for idx, t in enumerate(texts):
+            bid, rest = self._split_system(t)
+            bids[idx] = bid
+            rests[idx] = rest
+            if bid is not None:
+                any_hit = True
+        tails = self._enc.encode_batch(rests if any_hit else texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        if not any_hit:
+            return tails
+        pre = self._sys_prefix_ids
+        return [[*pre, bid, *tail] if bid is not None else tail for bid, tail in zip(bids, tails)]
 
     def decode(self, ids) -> str:
+        n = len(ids)
+        if n == 0:
+            return ""
+        if n == 1:
+            return self._id2str[int(ids[0])]
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
             return self.special_tokens[s]
+        if s in self.system_bodies:
+            return self.system_bodies[s]
         b = s.encode("utf-8")
         return self.mergeable_ranks.get(b)
 
@@ -218,6 +274,7 @@ class CopyTikTok:
             "bos_id": self.bos_id,
             "eos_id": self.eos_id,
             "special_tokens": self.special_tokens,
+            "system_bodies": self.system_bodies,
             "tokens_b64": ordered,
         }
         tmp = path + f".tmp.{os.getpid()}"
@@ -240,6 +297,7 @@ class CopyTikTok:
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
+            system_bodies={k: int(v) for k, v in d.get("system_bodies", {}).items()},
         )
 
 
@@ -286,7 +344,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     if not isinstance(tok, CopyTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
-    specials_set = set(tok.special_tokens.values())
+    specials_set = set(tok.special_tokens.values()) | set(tok.system_bodies.values())
     mr = tok.mergeable_ranks
 
     # Pass 1: find all single-token RFC-8259 escape edges `u -> esc(u)`
@@ -1111,7 +1169,7 @@ def compose_vocab(weight: torch.Tensor, rows: torch.Tensor | None) -> torch.Tens
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -1128,7 +1186,8 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self.reset_parameters()
+        if init_weights:
+            self.reset_parameters()
 
     def embed_tokens(self, ids):
         rows = getattr(self, "surface_rows", None)
@@ -1673,7 +1732,7 @@ def build_vocab_role_tables(tok, vocab_size: int, bos_id, eos_id: int):
     specials_set = set()
     if isinstance(tok, CopyTikTok):
         pb = list(tok.pb[:vocab_size])
-        specials_set = set(tok.special_tokens.values())
+        specials_set = set(tok.special_tokens.values()) | set(tok.system_bodies.values())
         eh_id = tok.token_to_id("<|end_header_id|>")
         eot_id = tok.token_to_id("<|eot_id|>")
     else:
@@ -1885,6 +1944,7 @@ class _M:
         )
         cfg_eot = int(model.c.get("eot_id", -1))
         self.eot_id = cfg_eot if cfg_eot >= 0 else int(self._role_tbl.get("eot_id", -1))
+        self._w_head_cache = {}
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1917,7 +1977,10 @@ class _M:
             ids_flat, cos, sin, doc_keep, cu, max(1, T),
             log_pos=log_pos, sink_local=sink_local,
         )
-        W = self.model.compose_head_weight().to(h.dtype)
+        W = self._w_head_cache.get(h.dtype)
+        if W is None:
+            W = self.model.compose_head_weight().to(h.dtype).contiguous()
+            self._w_head_cache[h.dtype] = W
         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
             out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
@@ -1925,10 +1988,18 @@ class _M:
 
 
 def load(out_dir, device):
-    cfg = json.load(open(os.path.join(out_dir, "config.json")))
-    model = MHGAU(cfg["model"]).to(device)
-    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
-    model.load_state_dict(sd)
+    dev = torch.device(device)
+    with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    with torch.device("meta"):
+        model = MHGAU(cfg["model"], init_weights=False)
+    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev)
+    for k, v in list(sd.items()):
+        if torch.is_tensor(v) and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
+            sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+    model.load_state_dict(sd, assign=True)
+    model._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+    model._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
     model.eval()
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
@@ -1937,4 +2008,4 @@ def load(out_dir, device):
         from tokenizers import Tokenizer
         tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
         tok = Tokenizer.from_file(tok_path)
-    return _M(model, tok, device, cfg["model"]["seq_len"])
+    return _M(model, tok, dev, cfg["model"]["seq_len"])
