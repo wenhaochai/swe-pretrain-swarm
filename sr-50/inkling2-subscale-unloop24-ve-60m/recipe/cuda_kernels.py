@@ -471,6 +471,20 @@ class FusedDenseBF16CE(torch.autograd.Function):
         )
 
 
+def select_verified_dense_ce(enabled, vocab: int, hidden: int, device: torch.device) -> bool:
+    if device.type != "cuda":
+        return False
+    ok = bool(enabled) and verify_dense_bf16_ce(vocab, hidden, device)
+    if dist.is_initialized() and dist.get_world_size() > 1:
+        vote = torch.tensor(int(ok), dtype=torch.int32, device=device)
+        dist.all_reduce(vote, op=dist.ReduceOp.MIN)
+        ok = bool(vote.item())
+    if not ok:
+        # The forward path consults this cache, not the smem_ok diagnostic.
+        _CE_KERNEL_CACHE[(torch.cuda.current_device(), vocab)] = None
+    return ok
+
+
 def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
     """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE."""
     if get_dense_bf16_ce_kernel(vocab) is None:
