@@ -1580,8 +1580,12 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
         return a
 
     pad_2048_area = _seg_area(2048)
+    full_cost = _seg_area(T) * inv_norm
     costs = np.empty(len(bins), dtype=np.float64)
     for i, segs in enumerate(bins):
+        if len(segs) == 1 and segs[0][2] - segs[0][1] == T:
+            costs[i] = full_cost
+            continue
         used = 0
         area = 0.0
         for _, a_lo, a_hi, _ in segs:
