@@ -1,0 +1,38 @@
+{
+  "state": "incomplete_wall_timeout",
+  "quality_claim": false,
+  "paired_delta": null,
+  "completed": [
+    "seed0-U0"
+  ],
+  "panel_sha256": "9a732ac5c3ade96e3acb26c8e64934aee788d12e7083d652e111e95e49540ed7",
+  "eval_sha256": "3037fc3412847a59fa0eb42ff9ceac6f0ecce16004b968b1430633384e421d66",
+  "tokenizer_sha256": "f723a55237634c19636b385852b2fb4004da7e04184446f5ec3101e9c68c947b",
+  "fit_tokens": 40727305,
+  "fit_prior_stats": {
+    "all": {
+      "0": {
+        "targets": 4194304,
+        "observed_ids": 28359,
+        "count_sha256": "6174cada469c2e0931b2f497cc975e0b58e626ebabb20a98dfd0b90529de6d8d"
+      },
+      "1": {
+        "targets": 4194304,
+        "observed_ids": 28511,
+        "count_sha256": "0ead5426191f8ab85d66a1662037880630ce81314d4881703991e934e1b89cfc"
+      }
+    },
+    "args8": {
+      "targets": 4651221,
+      "observed_ids": 28534,
+      "count_sha256": "d524e9dc934ad1167517d7db7455116e00b9610ab25cb612863235df92c52ab1"
+    }
+  },
+  "repos": 48,
+  "windows_per_arm": 6662,
+  "targets_per_arm": 287819,
+  "arg_bytes_per_arm": 952748,
+  "seed0_control_bpb": 3.6005996884140687,
+  "arm_file_sha256": "7e09aa84ce46a73b0bef371c232651a84fdc2b6902030ecab0195525cc386886",
+  "notes": "Two-hour CPU worker limit during seed 0 U7 evaluation; last progress 24/48. No partial U7 BPB or seed 1. No checkpoint or tokenizer published."
+}
