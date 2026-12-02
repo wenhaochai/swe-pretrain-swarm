@@ -1,0 +1,60 @@
+{
+  "docs": 1024,
+  "repos": 416,
+  "vocab": 32768,
+  "fit_tokens": 40727305,
+  "tokenizer_sha256": "f723a55237634c19636b385852b2fb4004da7e04184446f5ec3101e9c68c947b",
+  "folds": [
+    {
+      "fold": 0,
+      "repos": 80,
+      "wins": 64,
+      "ties": 0,
+      "bytes": 3502444,
+      "targets": 877290,
+      "uniform_bpb": 2.7185593874235,
+      "balanced_bpb": 2.7157270558448947,
+      "delta_bpb": -0.0028323315786050064
+    },
+    {
+      "fold": 1,
+      "repos": 113,
+      "wins": 97,
+      "ties": 0,
+      "bytes": 5271253,
+      "targets": 1305220,
+      "uniform_bpb": 2.7044610808746334,
+      "balanced_bpb": 2.700489705161044,
+      "delta_bpb": -0.0039713757135891896
+    },
+    {
+      "fold": 2,
+      "repos": 126,
+      "wins": 110,
+      "ties": 0,
+      "bytes": 4425579,
+      "targets": 1128138,
+      "uniform_bpb": 2.7749528517892563,
+      "balanced_bpb": 2.7711255966260886,
+      "delta_bpb": -0.0038272551631681104
+    },
+    {
+      "fold": 3,
+      "repos": 97,
+      "wins": 74,
+      "ties": 0,
+      "bytes": 5425326,
+      "targets": 1340573,
+      "uniform_bpb": 2.7244875751156417,
+      "balanced_bpb": 2.72281714730272,
+      "delta_bpb": -0.0016704278129218836
+    }
+  ],
+  "every_fold_lower": true,
+  "aggregate": {
+    "uniform_bpb": 2.7296962880543303,
+    "balanced_bpb": 2.7266436244639776,
+    "delta_bpb": -0.003052663590352502
+  },
+  "arg_count_sha256": "d524e9dc934ad1167517d7db7455116e00b9610ab25cb612863235df92c52ab1"
+}
