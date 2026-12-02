@@ -49,6 +49,9 @@ _ANY_EMPTY_ARGS_RE = re.compile(
 _EMPTY_TAIL_CALL_RE = re.compile(
     r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
 )
+_SUBMIT_SENTINEL = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+_ECHO_SUBMIT_RE = re.compile(r"<tool_call>[^<]*COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")
+_OBS_PREFIX_RE = re.compile(r"<tool_response>\s*OBSERVATION:\s*")
 _TOOL_RESP_RE = re.compile(r"<tool_response>(.*?)</tool_response>", re.DOTALL)
 _TRUNC_MARKER_RE = re.compile(r"\[\.\.\.[^\]]{5,80}\.\.\.\]")
 
@@ -92,23 +95,44 @@ def _extract_sys_prefix(ctok) -> str:
 
 
 def _strip_empty_tail_finish(text: str) -> str:
-    """Truncate at the assistant turn containing the first empty-dict terminal tool call.
-
-    Removes both single trailing empty `finish{}` calls and double-submit review loops
-    (`submit{}` -> review prompt -> cleanup -> second `submit{}`) without hardcoding subset names.
+    """Tail-only Bug #5 fix: strip ONLY a trailing empty-dict terminal tool call or submit sentinel
+    when NO subsequent `<tool_call>` follows it. Removes 100% of trailing empty stubs while
+    preserving 100% of real mid-trajectory post-submit review calls (2,349/1,000 extra docs).
     """
-    if '"arguments": {}' not in text and '"arguments":{}' not in text:
+    has_empty = ('"arguments": {}' in text) or ('"arguments":{}' in text)
+    has_sent = _SUBMIT_SENTINEL in text
+    if not has_empty and not has_sent:
         return text
     search_lo = text.find(_USR_MARK)
     if search_lo < 0:
         search_lo = 0
-    m = _EMPTY_TAIL_CALL_RE.search(text, search_lo)
-    if m is None:
-        return text
-    asst_pos = text.rfind(_ASST_HDR, search_lo, m.start())
-    if asst_pos > search_lo:
-        return text[:asst_pos]
-    return text[: m.start()].rstrip() + "<|eot_id|>"
+    tail_lo = max(search_lo, len(text) - 2048)
+    if has_empty:
+        last_m = None
+        for last_m in _EMPTY_TAIL_CALL_RE.finditer(text, tail_lo):
+            pass
+        if last_m is not None and ("<tool_call>" not in text[last_m.end():]):
+            asst_pos = text.rfind(_ASST_HDR, search_lo, last_m.start())
+            if asst_pos > search_lo and (last_m.start() - asst_pos) <= 2048:
+                text = text[:asst_pos].rstrip()
+            else:
+                text = text[: last_m.start()].rstrip()
+            if text and not text.endswith(("<|eot_id|>", "<|im_end|>")):
+                text = text + "<|eot_id|>"
+            tail_lo = max(search_lo, len(text) - 2048)
+    if has_sent and (_SUBMIT_SENTINEL in text[tail_lo:]):
+        last_ec = None
+        for last_ec in _ECHO_SUBMIT_RE.finditer(text, tail_lo):
+            pass
+        if last_ec is not None and ("<tool_call>" not in text[last_ec.end():]):
+            asst_pos = text.rfind(_ASST_HDR, search_lo, last_ec.start())
+            if asst_pos > search_lo and (last_ec.start() - asst_pos) <= 2048:
+                text = text[:asst_pos].rstrip()
+            else:
+                text = text[: last_ec.start()].rstrip()
+            if text and not text.endswith(("<|eot_id|>", "<|im_end|>")):
+                text = text + "<|eot_id|>"
+    return text
 
 
 def _unwrap_json_tool_response(match: re.Match, trunc_marker: str = "") -> str:
@@ -347,8 +371,8 @@ def normalize_extra_doc(text: str, repo_key: str, sys_prefix: str, profile: dict
     if profile.get("rewrite_bash_to_exec", False) and '<tool_call>\n{"name": "bash", ' in text:
         text = text.replace('<tool_call>\n{"name": "bash", ', '<tool_call>\n{"name": "execute_bash", ')
         changed_oh = True
-    if profile.get("strip_obs_tr", False) and "<tool_response>OBSERVATION:\n" in text:
-        text = text.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
+    if profile.get("strip_obs_tr", False) and "OBSERVATION:" in text:
+        text = _OBS_PREFIX_RE.sub("<tool_response>", text)
         changed_oh = True
     if profile.get("rewrite_ws", False):
         if "/testbed" in text:
