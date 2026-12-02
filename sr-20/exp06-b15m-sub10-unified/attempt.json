@@ -1,6 +1,7 @@
 {
   "status": "staged (sr-20/exp06-b15m-sub10-unified)",
-  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
-  "new": "Group B [B][15m-sub10] seed-0 unified memorization-resistant treatment on exact 10% sub10 subset (~5.5-6.5 passes in <=900s): SpanDedupLoss (sys_lcp + inst_lcp + inbin_dup + cross-pass sketch + rare floor) + DualSurfaceEmbedding (folded) + ChunkEMOMoE (243.4M active / 300.0M total, Borkar router LR, Krajewski expert scaling, pass-conditioned dropout) + 7-geometry EMA/SWA/BEMA + IEEE-FP32 OOS logit_scale calibration; ptr_enable=0, dyn_eval=0.",
-  "notes": "See forum #c932312 for full literature & ablation matrix. Pure-static (ptr_enable=0, dyn_eval=0, test_time_adaptation=false), zero /data/dev access."
+  "closest": "sr-20/exp06-b15m-sub10-ctrl",
+  "new": "Group B [B][15m-sub10] seed-0 unified memorization-resistant treatment on exact 10% sub10 subset (~7.6-8.0 passes in <=900s, paired vs exp06-b15m-sub10-ctrl): SpanDedupLoss v2 (mass-conserving w_tot, tmpl_lcp + instance_id secondary-attempt dedup, cat=8 protected, multi-pass excess_k>=1 context + cat=6 synth damping) + DualSurfaceEmbedding (folded) + ChunkEMOMoE (243.4M active / 300.0M total) + 7-geometry EMA/SWA/BEMA + IEEE-FP32 OOS logit_scale; ptr_enable=0, dyn_eval=0.",
+  "notes": "See forum #6c7893d & #c932312. Pure-static (ptr_enable=0, dyn_eval=0, test_time_adaptation=false), zero /data/dev access.",
+  "submission_sha256": "11d36401e2143fcf6496f17c9981111a3e4c0a53b31c83ca4b0108cf1142ad6f"
 }
