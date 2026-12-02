@@ -342,6 +342,8 @@ class ShardedSplitMuonH:
         fast_p, slow_p, base_1d = [], [], [model.emb_norm, model.norm]
         for blk in model.layers:
             fast_p.extend([blk.x0_scale, blk.ve_gate])
+            if getattr(blk, "mlp_x0_scale", None) is not None:
+                fast_p.append(blk.mlp_x0_scale)
             if blk.ss_gain is not None:
                 fast_p.append(blk.ss_gain)
             if blk.rec_lin is not None:
@@ -351,6 +353,8 @@ class ShardedSplitMuonH:
             if blk.s_iso is not None:
                 fast_p.append(blk.s_iso)
             slow_p.append(blk.resid_scale)
+            if getattr(blk, "mlp_resid_scale", None) is not None:
+                slow_p.append(blk.mlp_resid_scale)
             if blk.skip_scale is not None:
                 slow_p.append(blk.skip_scale)
             base_1d.extend([

@@ -66,7 +66,8 @@ def parse():
     ap.add_argument("--rope_dim", type=int, default=32)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--batch", type=int, default=8)  # Global batch at Stage 3 (world=8 -> 1 seq/GPU = 262,144 tok/step)
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,2048,8192,-1")
+    ap.add_argument("--window_schedule", type=str, default="1024,2048,2048,4096,8192,-1")  # Monotonic ascending (Deep24: 4 global layers @5,11,17,23)
+    ap.add_argument("--m1_window_schedule", type=str, default="1024,2048,8192,-1")  # Monotonic ascending 4-cycle (Wide16: 4 global layers @3,7,11,15)
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--lr_mult", type=float, default=0.85)
     # Budget: [B][6h] <= 21580s (train_budget_s=20850s -> ~20745s train_wall + ~80s 8xH100 K=2 score = ~20825s, ~13m safety margin!)
@@ -140,6 +141,8 @@ def parse():
     ap.add_argument("--emb_wd", type=float, default=0.0)  # 0.0 on Hyperball sphere trunks (avoids tok_emb-only e-folding collapse; credit @sr-34 #3393412)
     ap.add_argument("--logit_zloss", type=float, default=0.0)  # 0.0 on fixed-sphere Hyperball AdamH (avoids z_loss entropy floor; matches 0.19859 exp07a)
     ap.add_argument("--neftune_rel", type=float, default=0.0)
+    ap.add_argument("--use_mlp_x0", type=int, default=1)  # Zero-cost pre-SwiGLU x0 surface anchor inside _GGPostPreFusedFn (credit @sr-05 #9cc7e6e)
+    ap.add_argument("--mlp_x0_init", type=float, default=0.1)  # +0.1 breaks RMSNorm sign-symmetry saddle (4-seed -0.02330 BPB OOS win)
     # Train-Score Alignment & Packing Efficiency Upgrades
     ap.add_argument("--golden_part_tile", type=int, default=1)  # Disjoint Golden-phase partition tiling (87.5% cont efficiency vs 50% fixed S=T//2)
     ap.add_argument("--orphan_damp", type=int, default=1)  # Retag continuation-prefix ungrounded copy tokens (cat 7->9 in [sf, orphan_prefix))
@@ -208,8 +211,10 @@ def _parse_member_specs(args, k_mem: int):
     return specs[:k_mem]
 
 
-def _build_model_cfg(args, ctok: M.CopyTikTok, eot_id: int, spec: dict = None):
-    w_sched = tuple(int(x) for x in args.window_schedule.split(",") if x.strip())
+def _build_model_cfg(args, ctok: M.CopyTikTok, eot_id: int, spec: dict = None, member_idx: int = 0):
+    m1_ws = str(getattr(args, "m1_window_schedule", "") or "").strip()
+    ws_str = m1_ws if (member_idx == 1 and m1_ws) else str(args.window_schedule)
+    w_sched = tuple(int(x) for x in ws_str.split(",") if x.strip())
     L = int(spec["layers"]) if spec is not None else int(args.layers)
     D = int(spec["hidden"]) if spec is not None else int(args.hidden)
     M_d = int(spec["mlp_dim"]) if spec is not None else int(args.mlp_dim)
@@ -230,6 +235,8 @@ def _build_model_cfg(args, ctok: M.CopyTikTok, eot_id: int, spec: dict = None):
         gate_groups=int(args.gate_groups),
         emb_drop=float(getattr(args, "emb_drop", 0.0)),
         neftune_rel=float(getattr(args, "neftune_rel", 0.0)),
+        use_mlp_x0=bool(int(getattr(args, "use_mlp_x0", 1))),
+        mlp_x0_init=float(getattr(args, "mlp_x0_init", 0.1)),
         head_dim=head_dim,
         rope_dim=min(int(args.rope_dim), head_dim),
         ve_gate_dim=min(32, head_dim),
@@ -383,13 +390,117 @@ def eval_ens_weights_ddp(
     models: list, eval_docs: list, ctok: M.CopyTikTok, seq_len: int,
     device: torch.device, rank: int, world: int, use_ddp: bool,
 ):
-    """Window-sharded single-pass static convex ensemble weight calibration on unseen-repo holdout (K=2 or K=3)."""
+    """Window-sharded 2-fold OOS-gated static (w0, beta_geo) Hybrid Linear+PoE calibration on unseen-repo holdout."""
     k_m = len(models)
     if k_m <= 1 or not eval_docs:
-        return [1.0 / max(1, k_m)] * max(1, k_m), 0.0, 0.0
+        return [1.0 / max(1, k_m)] * max(1, k_m), 0.0, 0.0, 0.0, "single_or_empty"
+
+    for m in models:
+        m.eval()
+    wrappers = [M._M([m], [1.0], ctok, device, seq_len) for m in models]
+    ln2 = math.log(2.0)
+
     if k_m == 2:
-        grid = [(w0, 1.0 - w0) for w0 in (0.30, 0.35, 0.40, 0.44, 0.47, 0.50, 0.53, 0.56, 0.60, 0.65, 0.70)]
-    elif k_m == 3:
+        w0_grid = (0.35, 0.40, 0.45, 0.48, 0.50, 0.52, 0.55, 0.60, 0.65)
+        bg_grid = (0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.0)
+        n_w = len(w0_grid)
+        n_bg = len(bg_grid)
+        n_cand = n_w * n_bg
+        docs_sorted = sorted(eval_docs, key=lambda d: len(d["ids"]))
+        fit_docs = docs_sorted[0::2]
+        ver_docs = docs_sorted[1::2]
+        fit_wins, fit_bytes = _build_eval_windows(fit_docs, seq_len)
+        ver_wins, ver_bytes = _build_eval_windows(ver_docs, seq_len)
+        if fit_bytes > 0.0 and ver_bytes > 0.0:
+            tagged_wins = (
+                [(d, lo, hi, sf, 0) for (d, lo, hi, sf) in fit_wins]
+                + [(d, lo, hi, sf, 1) for (d, lo, hi, sf) in ver_wins]
+            )
+            acc = torch.zeros(2 * n_cand + 2, dtype=torch.float64, device=device)
+            if rank == 0:
+                acc[2 * n_cand] = fit_bytes
+                acc[2 * n_cand + 1] = ver_bytes
+            chunk = 4096
+            for doc, lo, hi, sf, fold_id in tagged_wins[rank::world]:
+                ids_np = doc["ids"]
+                a_mask = doc["a_mask"]
+                ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
+                T_w = hi - lo
+                sel_np = a_mask[lo:hi][sf:T_w]
+                if not np.any(sel_np):
+                    continue
+                sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
+                y_sel = ids_2d[0, sf:T_w][sel_t]
+                n_sel = int(y_sel.numel())
+                if n_sel == 0:
+                    continue
+                lg0_all = wrappers[0].logits(ids_2d)[0][sf - 1:T_w - 1][sel_t]
+                lg1_all = wrappers[1].logits(ids_2d)[0][sf - 1:T_w - 1][sel_t]
+                base_off = fold_id * n_cand
+                for s in range(0, n_sel, chunk):
+                    e = min(n_sel, s + chunk)
+                    lp0 = F.log_softmax(lg0_all[s:e].float(), dim=-1)
+                    lp1 = F.log_softmax(lg1_all[s:e].float(), dim=-1)
+                    y_c = y_sel[s:e].unsqueeze(1)
+                    lp0_y = lp0.gather(1, y_c).squeeze(1).double()
+                    lp1_y = lp1.gather(1, y_c).squeeze(1).double()
+                    buf_v = torch.empty_like(lp0)
+                    for wi, w0 in enumerate(w0_grid):
+                        w1 = 1.0 - w0
+                        lp_lin_y = torch.logaddexp(lp0_y + math.log(w0), lp1_y + math.log(w1))
+                        torch.mul(lp0, w0, out=buf_v)
+                        buf_v.add_(lp1, alpha=w1)
+                        lse_poe = torch.logsumexp(buf_v, dim=-1).double()
+                        lp_poe_y = (w0 * lp0_y + w1 * lp1_y) - lse_poe
+                        row_off = base_off + wi * n_bg
+                        for bi, bg in enumerate(bg_grid):
+                            if bg <= 1e-7:
+                                lp_c = lp_lin_y
+                            elif bg >= 1.0 - 1e-7:
+                                lp_c = lp_poe_y
+                            else:
+                                lp_c = torch.logaddexp(
+                                    lp_lin_y + math.log(1.0 - bg),
+                                    lp_poe_y + math.log(bg),
+                                )
+                            acc[row_off + bi] += (-lp_c.sum() / ln2)
+            if use_ddp:
+                dist.all_reduce(acc, op=dist.ReduceOp.SUM)
+            v = acc.cpu().tolist()
+            tot_fit = v[2 * n_cand]
+            tot_ver = v[2 * n_cand + 1]
+            tot_all = tot_fit + tot_ver
+            if tot_fit > 0.0 and tot_ver > 0.0:
+                fit_bpb = [v[i] / tot_fit for i in range(n_cand)]
+                ver_bpb = [v[n_cand + i] / tot_ver for i in range(n_cand)]
+                all_bpb = [(v[i] + v[n_cand + i]) / tot_all for i in range(n_cand)]
+                w50_i = min(range(n_w), key=lambda i: abs(w0_grid[i] - 0.50))
+                bg0_i = min(range(n_bg), key=lambda i: abs(bg_grid[i] - 0.0))
+                bg50_i = min(range(n_bg), key=lambda i: abs(bg_grid[i] - 0.50))
+                unif_ci = w50_i * n_bg + bg0_i
+                hyb50_ci = w50_i * n_bg + bg50_i
+                best_fit_ci = int(min(range(n_cand), key=lambda i: fit_bpb[i]))
+                oos_margin = 1e-4
+                if (
+                    (fit_bpb[unif_ci] - fit_bpb[best_fit_ci]) >= oos_margin
+                    and (ver_bpb[unif_ci] - ver_bpb[best_fit_ci]) >= oos_margin
+                ):
+                    chosen_ci = best_fit_ci
+                    mode = f"oos_grid(fit_d={fit_bpb[best_fit_ci]-fit_bpb[unif_ci]:+.5f},ver_d={ver_bpb[best_fit_ci]-ver_bpb[unif_ci]:+.5f})"
+                elif (
+                    (fit_bpb[unif_ci] - fit_bpb[hyb50_ci]) >= oos_margin
+                    and (ver_bpb[unif_ci] - ver_bpb[hyb50_ci]) >= oos_margin
+                ):
+                    chosen_ci = hyb50_ci
+                    mode = f"oos_hyb50(fit_d={fit_bpb[hyb50_ci]-fit_bpb[unif_ci]:+.5f},ver_d={ver_bpb[hyb50_ci]-ver_bpb[unif_ci]:+.5f})"
+                else:
+                    chosen_ci = unif_ci
+                    mode = f"unif_lin_fallback(cand_ver_d={ver_bpb[best_fit_ci]-ver_bpb[unif_ci]:+.5f})"
+                c_w0 = float(w0_grid[chosen_ci // n_bg])
+                c_bg = float(bg_grid[chosen_ci % n_bg])
+                return [c_w0, round(1.0 - c_w0, 6)], c_bg, float(all_bpb[chosen_ci]), float(all_bpb[unif_ci]), mode
+
+    if k_m == 3:
         grid = []
         for a in (0.20, 0.25, 0.30, 0.33, 0.38, 0.44):
             for b in (0.20, 0.25, 0.30, 0.33, 0.38, 0.44):
@@ -398,12 +509,8 @@ def eval_ens_weights_ddp(
                     grid.append((a, b, c))
         grid.append((1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0))
     else:
-        grid = [tuple([1.0 / k_m] * k_m)]
+        grid = [(w0, 1.0 - w0) for w0 in (0.35, 0.45, 0.50, 0.55, 0.65)] if k_m == 2 else [tuple([1.0 / k_m] * k_m)]
 
-    for m in models:
-        m.eval()
-    wrappers = [M._M([m], [1.0], ctok, device, seq_len) for m in models]
-    ln2 = math.log(2.0)
     n_g = len(grid)
     windows, tot_bytes = _build_eval_windows(eval_docs, seq_len)
     acc = torch.zeros(n_g + 1, dtype=torch.float64, device=device)
@@ -415,13 +522,15 @@ def eval_ens_weights_ddp(
         ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
         T_w = hi - lo
         sel_np = a_mask[lo:hi][sf:T_w]
+        if not np.any(sel_np):
+            continue
         sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
         y_sel = ids_2d[0, sf:T_w][sel_t]
         lp_true = []
         for w_m in wrappers:
             lg = w_m.logits(ids_2d)[0][sf - 1:T_w - 1][sel_t]
             lp_true.append((-F.cross_entropy(lg, y_sel, reduction="none")).double())
-        lp_mat = torch.stack(lp_true, dim=0)  # [K, N_sel]
+        lp_mat = torch.stack(lp_true, dim=0)
         for gi, ws in enumerate(grid):
             lw = torch.tensor([math.log(max(1e-12, float(x))) for x in ws], dtype=torch.float64, device=device).unsqueeze(1)
             mix_lp = torch.logsumexp(lp_mat + lw, dim=0)
@@ -431,11 +540,11 @@ def eval_ens_weights_ddp(
     v = acc.cpu().tolist()
     tot_b = v[n_g]
     if tot_b <= 0.0:
-        return [1.0 / k_m] * k_m, 0.0, 0.0
+        return [1.0 / k_m] * k_m, 0.0, 0.0, 0.0, "empty_fallback"
     bpbs = [v[i] / tot_b for i in range(n_g)]
     unif_i = min(range(n_g), key=lambda i: sum((x - 1.0 / k_m) ** 2 for x in grid[i]))
     best_i = int(min(range(n_g), key=lambda i: bpbs[i]))
-    return [float(x) for x in grid[best_i]], float(bpbs[best_i]), float(bpbs[unif_i])
+    return [float(x) for x in grid[best_i]], 0.0, float(bpbs[best_i]), float(bpbs[unif_i]), "lin_grid"
 
 
 def _clone_state_dict_cpu_bf16(model: M.MHGAU) -> dict:
@@ -510,7 +619,7 @@ def train_member(
     )
     resampler_box = [PU.GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=seed)]
 
-    m_cfg = _build_model_cfg(args, ctok, eot_id, spec=member_spec)
+    m_cfg = _build_model_cfg(args, ctok, eot_id, spec=member_spec, member_idx=member_idx)
     m_hidden = int(m_cfg["hidden"])
     m_rope_dim = int(m_cfg["rope_dim"])
     model = M.MHGAU(m_cfg).to(device)
@@ -1567,6 +1676,9 @@ def main():
         dist.broadcast_object_list(meta_bundle, src=0)
     meta_aligned, bag_holdouts, eval_seen_docs, eval_unseen_docs, meta_ready_init, holdout_repos = meta_bundle[0]
     meta_state = {"ready": bool(meta_ready_init), "aligned": meta_aligned}
+    # Free source corpus mmap + SourceDecoder across all 8 ranks right after setup (~900 MiB host RSS saved)
+    del src_dec, src_toks, src_offs
+    gc.collect()
 
     prep_elapsed = time.perf_counter() - t_job0
     k_mem = max(1, int(args.k_members))
@@ -1633,23 +1745,24 @@ def main():
         raise RuntimeError(f"Rank-0 checkpoint save failed: {save_ok[1]}")
 
     ens_weights = [1.0 / k_mem] * k_mem
+    ens_beta_geo = 0.0
     ens_cal_bpb = None
+    ens_cal_mode = "default"
     if k_mem >= 2 and eval_unseen_docs:
         ens_models = []
         for m_i, r in enumerate(member_results):
-            m_tmp = M.MHGAU(r["m_cfg"], init_weights=False).to(device)
-            sd_tmp = torch.load(os.path.join(args.out, f"model_{m_i}.pt"), map_location=device)
-            m_tmp.load_state_dict(sd_tmp)
-            m_tmp.eval()
+            m_tmp = M._load_mhgau_fast(r["m_cfg"], os.path.join(args.out, f"model_{m_i}.pt"), device)
             ens_models.append(m_tmp)
-        w_best, ens_bpb_best, ens_bpb_unif = eval_ens_weights_ddp(
+        w_best, bg_best, ens_bpb_best, ens_bpb_unif, ens_cal_mode = eval_ens_weights_ddp(
             ens_models, eval_unseen_docs, ctok, int(args.seq_len), device, rank, world, use_ddp
         )
         ens_weights = w_best
+        ens_beta_geo = float(bg_best)
         ens_cal_bpb = round(ens_bpb_best, 5)
         if rank == 0:
             print(
-                f"[ens] K={k_mem} unseen holdout: unif={ens_bpb_unif:.5f} -> cal={ens_bpb_best:.5f} weights={[round(x, 4) for x in ens_weights]}",
+                f"[ens] K={k_mem} unseen holdout ({ens_cal_mode}): unif_lin={ens_bpb_unif:.5f} -> cal={ens_bpb_best:.5f} "
+                f"weights={[round(x, 4) for x in ens_weights]} beta_geo={ens_beta_geo:.3f}",
                 flush=True,
             )
         del ens_models
@@ -1683,6 +1796,8 @@ def main():
             if k_mem >= 2:
                 cfg_out["ensemble_ckpts"] = ens_files
                 cfg_out["ensemble_weights"] = ens_weights
+                cfg_out["ensemble_beta_geo"] = ens_beta_geo
+                cfg_out["ensemble_cal_mode"] = ens_cal_mode
                 cfg_out["ensemble_model_cfgs"] = [r["m_cfg"] for r in member_results]
                 if ens_cal_bpb is not None:
                     cfg_out["ensemble_unseen_bpb"] = ens_cal_bpb

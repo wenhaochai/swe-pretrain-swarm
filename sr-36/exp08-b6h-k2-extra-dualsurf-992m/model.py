@@ -867,18 +867,28 @@ class MHGAULayer(nn.Module):
         self.input_layernorm = nn.Parameter(torch.ones(D))
         self.post_gau_layernorm = nn.Parameter(torch.ones(D))
         self.mlp_dim = int(c.get("mlp_dim", 0))
+        self.use_mlp_x0 = bool(c.get("use_mlp_x0", False)) and (self.mlp_dim > 0)
+        self.mlp_x0_init = float(c.get("mlp_x0_init", 0.1))
         if self.mlp_dim > 0:
             self.w_gate = nn.Linear(D, self.mlp_dim, bias=False)
             self.w_up = nn.Linear(D, self.mlp_dim, bias=False)
             self.w_down = nn.Linear(self.mlp_dim, D, bias=False)
             self.mlp_layernorm = nn.Parameter(torch.ones(D))
             self.post_mlp_layernorm = nn.Parameter(torch.ones(D))
+            if self.use_mlp_x0:
+                self.mlp_resid_scale = nn.Parameter(torch.full((1,), 1.0))
+                self.mlp_x0_scale = nn.Parameter(torch.full((1,), self.mlp_x0_init))
+            else:
+                self.register_parameter("mlp_resid_scale", None)
+                self.register_parameter("mlp_x0_scale", None)
         else:
             self.w_gate = None
             self.w_up = None
             self.w_down = None
             self.register_parameter("mlp_layernorm", None)
             self.register_parameter("post_mlp_layernorm", None)
+            self.register_parameter("mlp_resid_scale", None)
+            self.register_parameter("mlp_x0_scale", None)
 
     def _make_beta_init(self) -> torch.Tensor:
         if self.g_u == 1:
@@ -918,7 +928,15 @@ class MHGAULayer(nn.Module):
             self.post_gau_layernorm, self.KV, self.G_q, self.g_u, self.hd, self.eps,
             self.w_ctw0, self.b_ctw0, self.w_ctw1, self.b_ctw1, self.s_iso,
         )
-        h_mlp = rms_norm(x_mid, self.mlp_layernorm, self.eps) if self.mlp_dim > 0 else x_mid
+        if self.mlp_dim > 0:
+            if self.use_mlp_x0:
+                dt = x_mid.dtype
+                x_mlp_in = x_mid * self.mlp_resid_scale.to(dt) + x0 * self.mlp_x0_scale.to(dt)
+            else:
+                x_mlp_in = x_mid
+            h_mlp = rms_norm(x_mlp_in, self.mlp_layernorm, self.eps)
+        else:
+            h_mlp = x_mid
         return x_mid, h_mlp
 
     def forward(self, x, x0, skip, cos, sin, doc_keep, log_pos, sink_mask, cu_seqlens, max_seqlen: int):
@@ -1067,6 +1085,9 @@ class MHGAU(nn.Module):
                     lin.weight.copy_(tn(lin.weight.shape) / math.sqrt(lin.weight.shape[1]))
                 blk.mlp_layernorm.fill_(1.0)
                 blk.post_mlp_layernorm.fill_(1.0)
+                if blk.use_mlp_x0:
+                    blk.mlp_resid_scale.fill_(1.0)
+                    blk.mlp_x0_scale.fill_(blk.mlp_x0_init)
         self._ws_dirty = True
 
     def _resolve_aux_masks(self, ids_flat, doc_keep, log_pos, sink_local):
@@ -1205,7 +1226,9 @@ class MHGAU(nn.Module):
                         W_o_l, None if direct_leaf else blk.w_o.weight,
                         blk.post_gau_layernorm,
                         x0, None,
-                        self._const_one, self._const_zero, None,
+                        blk.mlp_resid_scale if blk.use_mlp_x0 else self._const_one,
+                        blk.mlp_x0_scale if blk.use_mlp_x0 else self._const_zero,
+                        None,
                         blk.mlp_layernorm,
                         blk.H, blk.KV, blk.g_u, blk.use_ctw, False, direct_leaf, blk.eps,
                     )
@@ -1364,17 +1387,19 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
 
 class _M:
     """Pure-static causal LM wrapper (Group B, Rule-1 compliant, fully static weights).
-    Supports K=1 single trunk or K>=2 pure-static log-probability ensemble.
+    Supports K=1 single trunk or K>=2 pure-static Hybrid Linear + PoE log-probability ensemble.
     """
 
-    def __init__(self, models, weights, tok, device, context: int):
+    def __init__(self, models, weights, tok, device, context: int, beta_geo: float = 0.0):
         if isinstance(models, MHGAU):
             models = [models]
         self.models = list(models)
         self.model = self.models[0]
-        w = [float(x) for x in (weights if weights else [1.0 / len(self.models)] * len(self.models))]
+        w = [max(1e-8, float(x)) for x in (weights if weights else [1.0 / len(self.models)] * len(self.models))]
         s = sum(w)
-        self.log_weights = [math.log(max(1e-12, x / s)) for x in w]
+        self.weights = [x / s for x in w]
+        self.log_weights = [math.log(max(1e-12, x)) for x in self.weights]
+        self.beta_geo = min(max(float(beta_geo), 0.0), 1.0)
         self.tok = tok
         self.device = device
         self.bos_id = None
@@ -1429,6 +1454,22 @@ class _M:
         return m.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
 
     @torch.no_grad()
+    def _proj_chunk(self, h_slice: torch.Tensor, W_t: torch.Tensor, dst: torch.Tensor):
+        if self._mm_fp32_out is None:
+            if h_slice.is_cuda and h_slice.dtype == torch.bfloat16:
+                try:
+                    torch.mm(h_slice[:1], W_t, out=dst[:1], out_dtype=torch.float32)
+                    self._mm_fp32_out = True
+                except Exception:
+                    self._mm_fp32_out = False
+            else:
+                self._mm_fp32_out = False
+        if self._mm_fp32_out:
+            torch.mm(h_slice, W_t, out=dst, out_dtype=torch.float32)
+        else:
+            dst.copy_((h_slice @ W_t).float())
+
+    @torch.no_grad()
     def logits(self, ids):
         ids = ids.to(self.device)
         B, T = ids.shape
@@ -1449,73 +1490,100 @@ class _M:
             sin = self._ropes[0][1].index_select(0, pos_ids)
             h = self._single_hidden(self.model, ids_flat, cos, sin, doc_keep, cu, T, log_pos, sink_local)
             W_t = self._get_head_t(0, h.dtype)
-            if self._mm_fp32_out is None:
-                if h.is_cuda and h.dtype == torch.bfloat16:
-                    try:
-                        torch.mm(h[:1], W_t, out=out[:1], out_dtype=torch.float32)
-                        self._mm_fp32_out = True
-                    except Exception:
-                        self._mm_fp32_out = False
-                else:
-                    self._mm_fp32_out = False
             for i in range(0, N, chunk):
                 j = min(N, i + chunk)
-                if self._mm_fp32_out:
-                    torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
-                else:
-                    out[i:j] = (h[i:j] @ W_t).float()
+                self._proj_chunk(h[i:j], W_t, out[i:j])
             return out.view(B, T, V)
 
-        # Pure-static K>=2 log-probability mixture (strictly causal & stateless, pre-cached BF16 W_t)
-        buf = torch.empty((min(chunk, N), V), dtype=torch.float32, device=self.device)
-        for k, (m, lw) in enumerate(zip(self.models, self.log_weights)):
+        # Pure-static K>=2 Hybrid Linear + PoE log-probability mixture (strictly causal & stateless, pre-cached BF16 W_t)
+        hs = []
+        W_ts = []
+        for k, m in enumerate(self.models):
             cos = self._ropes[k][0].index_select(0, pos_ids)
             sin = self._ropes[k][1].index_select(0, pos_ids)
-            h = self._single_hidden(m, ids_flat, cos, sin, doc_keep, cu, T, log_pos, sink_local)
-            W_t = self._get_head_t(k, h.dtype)
-            if self._mm_fp32_out is None:
-                if h.is_cuda and h.dtype == torch.bfloat16:
-                    try:
-                        torch.mm(h[:1], W_t, out=buf[:1], out_dtype=torch.float32)
-                        self._mm_fp32_out = True
-                    except Exception:
-                        self._mm_fp32_out = False
-                else:
-                    self._mm_fp32_out = False
-            for i in range(0, N, chunk):
-                j = min(N, i + chunk)
-                b_view = buf[: j - i]
-                if self._mm_fp32_out:
-                    torch.mm(h[i:j], W_t, out=b_view, out_dtype=torch.float32)
-                else:
-                    b_view.copy_((h[i:j] @ W_t).float())
-                lp = F.log_softmax(b_view, dim=-1) + lw
-                if k == 0:
-                    out[i:j].copy_(lp)
-                else:
-                    torch.logaddexp(out[i:j], lp, out=out[i:j])
+            hk = self._single_hidden(m, ids_flat, cos, sin, doc_keep, cu, T, log_pos, sink_local)
+            hs.append(hk)
+            W_ts.append(self._get_head_t(k, hk.dtype))
+
+        bg = self.beta_geo
+        buf = torch.empty((min(chunk, N), V), dtype=torch.float32, device=self.device)
+        geo_buf = (
+            torch.empty((min(chunk, N), V), dtype=torch.float32, device=self.device)
+            if (1e-7 < bg < 1.0 - 1e-7)
+            else None
+        )
+        log_1m_bg = math.log(max(1e-12, 1.0 - bg)) if geo_buf is not None else 0.0
+        log_bg = math.log(max(1e-12, bg)) if geo_buf is not None else 0.0
+
+        for i in range(0, N, chunk):
+            j = min(N, i + chunk)
+            sz = j - i
+            acc = out[i:j]
+            sc = buf[:sz]
+            self._proj_chunk(hs[0][i:j], W_ts[0], acc)
+            acc.copy_(F.log_softmax(acc, dim=-1))
+            if bg <= 1e-7:
+                acc.add_(self.log_weights[0])
+                for k in range(1, len(self.models)):
+                    self._proj_chunk(hs[k][i:j], W_ts[k], sc)
+                    sc.copy_(F.log_softmax(sc, dim=-1))
+                    sc.add_(self.log_weights[k])
+                    torch.logaddexp(acc, sc, out=acc)
+            elif bg >= 1.0 - 1e-7:
+                acc.mul_(self.weights[0])
+                for k in range(1, len(self.models)):
+                    self._proj_chunk(hs[k][i:j], W_ts[k], sc)
+                    sc.copy_(F.log_softmax(sc, dim=-1))
+                    acc.add_(sc, alpha=self.weights[k])
+                acc.copy_(F.log_softmax(acc, dim=-1))
+            else:
+                gb = geo_buf[:sz]
+                gb.copy_(acc).mul_(self.weights[0])
+                acc.add_(self.log_weights[0])
+                for k in range(1, len(self.models)):
+                    self._proj_chunk(hs[k][i:j], W_ts[k], sc)
+                    sc.copy_(F.log_softmax(sc, dim=-1))
+                    gb.add_(sc, alpha=self.weights[k])
+                    sc.add_(self.log_weights[k])
+                    torch.logaddexp(acc, sc, out=acc)
+                gb.copy_(F.log_softmax(gb, dim=-1))
+                acc.add_(log_1m_bg)
+                gb.add_(log_bg)
+                torch.logaddexp(acc, gb, out=acc)
         return out.view(B, T, V)
+
+
+def _load_mhgau_fast(m_cfg: dict, ckpt_path: str, device) -> MHGAU:
+    """Zero-RNG meta-device MHGAU loader (`assign=True`, FP32-normalized): saves ~11s CPU init on 992M K=2."""
+    dev = torch.device(device)
+    with torch.device("meta"):
+        m = MHGAU(m_cfg, init_weights=False)
+    sd = torch.load(ckpt_path, map_location=dev)
+    for k, v in list(sd.items()):
+        if torch.is_tensor(v):
+            if v.is_floating_point() and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
+                sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+            elif not v.is_floating_point() and (v.device != dev or not v.is_contiguous()):
+                sd[k] = v.to(device=dev).contiguous()
+    m.load_state_dict(sd, assign=True)
+    m._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+    m._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
+    m.eval()
+    return m
 
 
 def load(out_dir, device):
     cfg = json.load(open(os.path.join(out_dir, "config.json")))
     ens_ckpts = cfg.get("ensemble_ckpts")
     ens_weights = cfg.get("ensemble_weights")
+    beta_geo = float(cfg.get("ensemble_beta_geo", 0.0))
     models = []
     if isinstance(ens_ckpts, list) and len(ens_ckpts) >= 2:
         ens_cfgs = cfg.get("ensemble_model_cfgs") or [cfg["model"]] * len(ens_ckpts)
         for ck_name, m_cfg in zip(ens_ckpts, ens_cfgs):
-            m = MHGAU(m_cfg, init_weights=False).to(device)
-            sd = torch.load(os.path.join(out_dir, ck_name), map_location=device)
-            m.load_state_dict(sd)
-            m.eval()
-            models.append(m)
+            models.append(_load_mhgau_fast(m_cfg, os.path.join(out_dir, ck_name), device))
     else:
-        m = MHGAU(cfg["model"], init_weights=False).to(device)
-        sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
-        m.load_state_dict(sd)
-        m.eval()
-        models.append(m)
+        models.append(_load_mhgau_fast(cfg["model"], os.path.join(out_dir, "model.pt"), device))
 
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
@@ -1525,4 +1593,4 @@ def load(out_dir, device):
         tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
         tok = Tokenizer.from_file(tok_path)
 
-    return _M(models, ens_weights, tok, device, cfg["model"]["seq_len"])
+    return _M(models, ens_weights, tok, device, cfg["model"]["seq_len"], beta_geo=beta_geo)
