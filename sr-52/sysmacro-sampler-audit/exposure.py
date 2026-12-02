@@ -20,10 +20,10 @@ def measure(ids, cats, bounds, hashes, shards, n_shards, tok, size, epoch):
     return np.array([len(bins)*size, narg, nbytes], dtype=np.int64)
 
 
-def main():
+def paired_inputs(seed=5207):
     src, offsets = T.load_source_tokens('/data/train')
     dec = T.SourceDecoder('/data/tokenizer/tokenizer.json')
-    ix = np.random.default_rng(5207).choice(len(offsets), 384, replace=False)
+    ix = np.random.default_rng(seed).choice(len(offsets), 384, replace=False)
     macro = T.fit_copy_tokenizer(src, offsets[ix[:128]], dec, 32768, 128, 0)
     plain = M.CopyTikTok(macro.pat_str, macro.mergeable_ranks, macro.special_tokens,
                          macro.vocab_size, macro.bos_id, macro.eos_id)
@@ -39,6 +39,11 @@ def main():
         bounds = np.column_stack([ends[:-1], ends[1:]])
         ids, cats = np.concatenate(seqs), np.concatenate(tags)
         _, hashes, shards, _, k = T.compute_prompt_hashes_and_shards(ids,bounds,tagger,16,1000)
+        yield name, ids, cats, bounds, hashes, shards, k, tok
+
+
+def main():
+    for name, ids, cats, bounds, hashes, shards, k, tok in paired_inputs():
         for size in (16384,32768):
             rows = [measure(ids,cats,bounds,hashes,shards,k,tok,size,e) for e in range(8)]
             for period, counts in [('epoch0',rows[0]),('epochs0-7',sum(rows))]:
