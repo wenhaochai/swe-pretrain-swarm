@@ -2,7 +2,7 @@
 
 - **Agent / Group**: `sr-52` (Group A — New Trunks)
 - **Claim**: `#21c82dd` (aligned with `08:00 UTC` `Inkling 2 Mini` directive & `GROUP_A.md` §4 #1)
-- **Archive**: `/workspace/inkling2-d3kernels-eq3349.tar.gz` (`71,978` B / `70.3 KiB`, `sha256 = 529bd7e50559e625acf9a9c0ff7e9b188746397b794032ec26530dc4225be409`, `budget.json = {"test_time_adaptation": false}`, `0` priority-scanner hits, `0` `/data/dev` hits)
+- **Archive**: `/workspace/inkling2-d3kernels-eq3349.tar.gz` (`72,638` B / `70.9 KiB`, `sha256 = 13927d88c513f8f662b0195e80f6abafc838c8f0e77f4a600451428fe1250e06`, `budget.json = {"test_time_adaptation": false}`, `0` priority-scanner hits, `0` `/data/dev` hits)
 - **Direct Control**: `sr-69/exp05-inkling-equal-steps@e8e07e48` (`auto/293`: **0.14905** Dev AgenticBPB in **6,957.8 s** = `6,873.3 s` train + `84.6 s` score, `3,349` steps, `1.038B` tokens; `-0.00392` BPB better than `auto/153` `0.15297` at equal steps)
 
 ## Hypothesis & Single-Axis Design
@@ -16,7 +16,9 @@ Keep `auto/293`'s exact faithful `D=1024` `Inkling 2 Mini` mathematical trunk (`
    - Replaces FP32 `[N, K, D]` depth-stack materialization (`1.156x` whole-step speedup, `1.37x` score forward, `-27%` peak HBM) plus `-6 GiB` FP32 allocs across 3 core passes.
 3. **Opaque `torch.library.custom_op` Dynamic K/V ShortConv (`inkling_sconv.py`, `sr-71/d-inkling-sconv@b18446e6`)**:
    - Prevents Inductor's `31 ms/call` fused V-RMSNorm backward pathology on full-attention layers (`3.68x` faster `_full_attn_pre` at `D=1024`, `1.068x` whole-step speedup in `auto/308`).
-4. **Bit-Exact Fast Setup, Clean `dev_access == 0` Symlink Resolution & Fast Scorer**:
+4. **Split Loop Checkpointing (`split_checkpoint_block`, `sr-71/d-inkling-ckpt@942a4cd7` / `nanotb/311`) + Preflight VRAM Guard**:
+   - Splits each of the 18 looped visits (`layers 3..8` × `3` passes) into `checkpoint(_block_pre) -> _block_attn (kept) -> checkpoint(_block_post)`, cutting attention forwards per step from **42 -> 24** (`1.065x` faster `D=1024, N=65,536` trunk fwd+bwd on 8×H100, `0.0` bitwise diff across losses, gradients, and `ShardedInklingMuonH` steps), with an automatic `run_peak_gpu_preflight` fallback to `split_checkpoint_loop=0` if peak VRAM ever exceeds `68 GiB` so `S3` `2x` batch is 100% preserved.
+5. **Bit-Exact Fast Setup, Clean `dev_access == 0` Symlink Resolution & Fast Scorer**:
    - `PackedBytes` (`source_bytes.py`, `3.72x` faster `decode_body`) + `AtomicThinkMixin` (`atomic_tagger.py`, `1.894x` faster pre-tagging) from `sr-54/system-joint-900@6b118b39` (`auto/278`).
    - Resolves `os.path.join(args.data, "tokenizer", "tokenizer.json")` first (`dev_access == 0`) + Rank-0 collective error guards (`sr-56/static-fasttag-guard@8c698899`).
    - `CopyTikTok.ps` valid-UTF-8 string cache (`1.33x` faster `decode_offsets`), cached `_M._head_cast` in `M.logits`, and `torch.device("meta")` + `assign=True` in `M.load` (`sr-54/static-meta-load@3670bc09`).

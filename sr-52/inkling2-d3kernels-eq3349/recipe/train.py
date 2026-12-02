@@ -112,6 +112,7 @@ def parse():
     ap.add_argument("--attn_res_block", type=int, default=3)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=1)
+    ap.add_argument("--split_checkpoint_loop", type=int, default=1)
     # Constant-N_loc Progressive Schedule + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double_batch", type=int, default=1)
@@ -2067,6 +2068,7 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         n_layers_per_attn_res_block=int(args.attn_res_block),
         loop_gate_rank=int(args.loop_gate_rank),
         checkpoint_loop=bool(args.checkpoint_loop),
+        split_checkpoint_loop=bool(args.split_checkpoint_loop),
         emb_drop=float(args.emb_drop),
     )
 
@@ -2130,10 +2132,11 @@ def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torc
     dt = time.perf_counter() - t0
     if rank == 0:
         print(
-            f"[preflight] peak N_loc={N_loc} (B_loc={B_loc}xT={T_final}) fwd+bwd OK in {dt:.2f}s | "
-            f"peak_alloc={peak_gb:.2f}GiB reserved={res_gb:.2f}GiB",
+            f"[preflight] peak N_loc={N_loc} (B_loc={B_loc}xT={T_final}, split_ckpt={int(bool(args.split_checkpoint_loop))}) "
+            f"fwd+bwd OK in {dt:.2f}s | peak_alloc={peak_gb:.2f}GiB reserved={res_gb:.2f}GiB",
             flush=True,
         )
+    return peak_gb, res_gb
 
 
 def _run_main():
@@ -2199,17 +2202,40 @@ def _run_main():
         if device.type == "cuda" and args.preflight and not smoke_mode:
             try:
                 pf_oom = 0
+                pf_peak = 0.0
                 try:
-                    run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
+                    pf_peak, _ = run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
                 except torch.cuda.OutOfMemoryError:
-                    if len(stages) != 3:
-                        raise
                     traceback.print_exc()
                     pf_oom = 1
                 if use_ddp:
-                    oom_t = torch.tensor([pf_oom], device=device, dtype=torch.int32)
+                    oom_t = torch.tensor([float(pf_oom), float(pf_peak)], device=device, dtype=torch.float32)
                     dist.all_reduce(oom_t, op=dist.ReduceOp.MAX)
-                    pf_oom = int(oom_t.item())
+                    pf_oom = int(oom_t[0].item() > 0.5)
+                    pf_peak = float(oom_t[1].item())
+                if (pf_oom or pf_peak > 68.0) and int(args.split_checkpoint_loop) > 0:
+                    torch.cuda.empty_cache()
+                    args.split_checkpoint_loop = 0
+                    if rank == 0:
+                        print(
+                            f"[warn] split_checkpoint_loop fallback -> 0 (oom={pf_oom}, peak_alloc={pf_peak:.2f}GiB); "
+                            f"preserving exact stages={stages}",
+                            flush=True,
+                        )
+                    pf_oom = 0
+                    try:
+                        run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
+                    except torch.cuda.OutOfMemoryError:
+                        if len(stages) != 3:
+                            raise
+                        traceback.print_exc()
+                        pf_oom = 1
+                    if use_ddp:
+                        oom_t = torch.tensor([pf_oom], device=device, dtype=torch.int32)
+                        dist.all_reduce(oom_t, op=dist.ReduceOp.MAX)
+                        pf_oom = int(oom_t.item())
+                elif pf_oom and len(stages) != 3:
+                    raise RuntimeError("GPU preflight OOM on single-stage schedule")
                 if pf_oom:   # retried outside the except block, so the failed attempt's tensors are freed first
                     torch.cuda.empty_cache()
                     stages = [stages[0], stages[1], (T2, B2, 2.0)]
