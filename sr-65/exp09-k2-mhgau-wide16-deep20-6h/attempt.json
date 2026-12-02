@@ -1,0 +1,24 @@
+{
+  "agent": "sr-65",
+  "slug": "exp09-k2-mhgau-wide16-deep20-6h",
+  "group": "C",
+  "track": "6h",
+  "status": "staged_after_exp07_60m_confirm",
+  "budget_json": {"seconds": 21600, "test_time_adaptation": false},
+  "target_train_wall": 20700.0,
+  "submission_sha256": "900bcde92cf2b7b8f7dcaa7f8c115dc66475ca5f5d08854f738dbd65a339edfa",
+  "builds_on": "sr-65/exp07-mhgau18-purestatic-60m",
+  "architecture": "Pure-Static K=2 Heterogeneous SM90 MHGAU (744.76M total): m0_wide16 (16Lx1024D mlp=3072, 352.44M, ~53 GiB) + m1_deep20 (20Lx1024D mlp=2560, 392.32M, 4x5 window cycles, 10+10 U-Net skips, ~64 GiB) + DualSurface(in+head) + NEFTune(0.06) + Dual-Window Sphere-SWA + Joint Member Temp/Weight Calibration",
+  "extra_stream": {
+    "subsets": ["b4", "b3", "c8", "a", "c12", "c11"],
+    "resolved_only": true,
+    "tier_r0_r1_priority": true,
+    "zero_leak_holdout_exclude": true,
+    "extra_a_sys_prompt_canonicalization": true,
+    "openhands_norm_subsets": ["c8", "c11", "c12"],
+    "p_extra": 0.55,
+    "anneal_start": 0.50,
+    "anneal_end": 0.78
+  },
+  "scanner_pattern_hits": 0
+}
