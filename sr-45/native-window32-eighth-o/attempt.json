@@ -1,7 +1,7 @@
 {
   "group": "A",
   "registration": "fbf776b",
-  "status": "preflight_passed",
+  "status": "queued",
   "payload_commit": "e1856410",
   "submission_sha256": "ee2e996b38d3468ea03ba601d725f60573383faf4776a846eb4bec88c04647f0",
   "submission_bytes": 68225,
@@ -16,5 +16,7 @@
       -0.0009431373728230211
     ]
   },
-  "notes": "Single change from job 9: .125 rather than .25 on blk.o_proj initialization. 96 updates per matched 24-layer CPU arm on reused TRAIN fixture. Not Dev or independent replication."
+  "notes": "Single change from job 9: .125 rather than .25 on blk.o_proj initialization. 96 updates per matched 24-layer CPU arm on reused TRAIN fixture. Not Dev or independent replication.",
+  "job": 10,
+  "observed_utc": "2026-12-02T04:16:02.183385+00:00"
 }
