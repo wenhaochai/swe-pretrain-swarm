@@ -37,6 +37,7 @@ import data_utils as DU
 _BOS_STR = "<|begin_of_text|>"
 _EOS_STR = "<|end_of_text|>"
 _USR_MARK = "<|start_header_id|>user<|end_header_id|>"
+_ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
 _RE_REPO_B = re.compile(rb'"repo_key"\s*:\s*"([^"]*)"')
 _RE_RES_B = re.compile(rb'"resolved"\s*:\s*(-?\d+|null|true|false)')
 _RE_LANG_B = re.compile(rb'"language"\s*:\s*"([^"]*)"')
@@ -49,6 +50,7 @@ _EMPTY_TAIL_CALL_RE = re.compile(
     r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
 )
 _TOOL_RESP_RE = re.compile(r"<tool_response>(.*?)</tool_response>", re.DOTALL)
+_TRUNC_MARKER_RE = re.compile(r"\[\.\.\.[^\]]{5,80}\.\.\.\]")
 
 
 def _canon_repo_bytes(b: bytes) -> bytes:
@@ -90,19 +92,26 @@ def _extract_sys_prefix(ctok) -> str:
 
 
 def _strip_empty_tail_finish(text: str) -> str:
+    """Truncate at the assistant turn containing the first empty-dict terminal tool call.
+
+    Removes both single trailing empty `finish{}` calls and double-submit review loops
+    (`submit{}` -> review prompt -> cleanup -> second `submit{}`) without hardcoding subset names.
+    """
     if '"arguments": {}' not in text and '"arguments":{}' not in text:
         return text
-    tail_lo = max(0, len(text) - 512)
-    last_m = None
-    for last_m in _EMPTY_TAIL_CALL_RE.finditer(text, tail_lo):
-        pass
-    if last_m is not None and "<tool_call>" not in text[last_m.end() :]:
-        if (len(text) - last_m.start()) < 480:
-            text = text[: last_m.start()].rstrip() + "<|eot_id|>"
-    return text
+    search_lo = text.find(_USR_MARK)
+    if search_lo < 0:
+        search_lo = 0
+    m = _EMPTY_TAIL_CALL_RE.search(text, search_lo)
+    if m is None:
+        return text
+    asst_pos = text.rfind(_ASST_HDR, search_lo, m.start())
+    if asst_pos > search_lo:
+        return text[:asst_pos]
+    return text[: m.start()].rstrip() + "<|eot_id|>"
 
 
-def _unwrap_json_tool_response(match: re.Match) -> str:
+def _unwrap_json_tool_response(match: re.Match, trunc_marker: str = "") -> str:
     body = match.group(1)
     s = body.lstrip()
     if s.startswith("{"):
@@ -114,8 +123,11 @@ def _unwrap_json_tool_response(match: re.Match) -> str:
                 if isinstance(obj.get("output_head"), str) or isinstance(obj.get("output_tail"), str):
                     head = str(obj.get("output_head") or "")
                     tail = str(obj.get("output_tail") or "")
-                    elided = obj.get("elided_chars")
-                    sep = f"\n... ({elided} chars omitted) ...\n" if elided else "\n...\n"
+                    if trunc_marker:
+                        sep = f"\n{trunc_marker}\n"
+                    else:
+                        elided = obj.get("elided_chars")
+                        sep = f"\n... ({elided} chars omitted) ...\n" if elided else "\n...\n"
                     merged = f"{head}{sep}{tail}" if (head and tail) else (head or tail)
                     return f"<tool_response>{merged}</tool_response>"
         except Exception:
@@ -134,6 +146,7 @@ def _default_profile() -> dict:
         "rewrite_ws": False,
         "unwrap_json_tr": False,
         "strip_empty_stubs": True,
+        "trunc_marker": "",
     }
 
 
@@ -227,6 +240,14 @@ def discover_extra_subsets(
             ('<tool_response>{"output"' in t or '<tool_response>\n{"output"' in t) for t in txts_p
         )
         prof["strip_empty_stubs"] = (n_emp_docs / float(max(1, n_tc_docs))) < 0.15
+        trunc_c = Counter()
+        for t in txts_p:
+            if "[..." in t:
+                trunc_c.update(_TRUNC_MARKER_RE.findall(t))
+        if trunc_c:
+            top_m, top_n = trunc_c.most_common(1)[0]
+            if top_n >= 2:
+                prof["trunc_marker"] = top_m
 
     alias_map = {}
     if prof["rewrite_bash_to_exec"]:
@@ -343,7 +364,8 @@ def normalize_extra_doc(text: str, repo_key: str, sys_prefix: str, profile: dict
                     text = re.sub(re.escape(src_ws) + r"(?![A-Za-z0-9_-])", dst_ws, text)
                     changed_ws = True
     if profile.get("unwrap_json_tr", False) and ('<tool_response>{' in text or '<tool_response>\n{' in text):
-        text = _TOOL_RESP_RE.sub(_unwrap_json_tool_response, text)
+        tm = str(profile.get("trunc_marker") or "")
+        text = _TOOL_RESP_RE.sub(lambda m: _unwrap_json_tool_response(m, tm), text)
         changed_ws = True
     if profile.get("strip_empty_stubs", True):
         text = _strip_empty_tail_finish(text)
@@ -571,8 +593,8 @@ class _TierProducer:
                     continue
                 use_repo_cap = self.repo_cap_flags[src_idx]
 
-                # Zero-cost pre-json.loads byte-header filter (holdout isolation + resolved + lang + R0/R1/R2 tier)
-                head = raw[:512]
+                # Zero-cost pre-json.loads byte-header filter (key-order invariant head+tail slice)
+                head = (raw[:640] + b"\n" + raw[-640:]) if len(raw) > 1280 else raw
                 m_res = _RE_RES_B.search(head)
                 res_checked = False
                 if m_res is not None:

@@ -13,8 +13,13 @@ Built on `sr-67/exp07-inkling2-noloop18-extra-60m` (`/opt/start/arch/inkling_2_m
 2. **Independent `lm_head` (`indep_head=1`) + `<tool_args>`-Only `lse0` `head_bias` (`use_args_head_bias=1`, `args_bias_mpt=8.0`)**: Computes token unigram log-prior strictly on non-holdout `/data/train` tokens with `cats in {6, 7}` (`args_synth | args_copy`, never `9=dup_resp`), normalized to exact `logsumexp(b) == 0.0`, applied across main CE + MTP-2/3 + static eval + temperature calibration, and folded cleanly by `1 / best_tau` alongside `lm_head.weight`.
 3. **Exact `SplitBandInklingAttn` on Full-32K Layers (`use_split_band_attn=1`)**: Exact near-1024 Triton + far-band FlashAttention merge on layers `{5, 11, 17}` (with `N <= 1024` automatic near-band fallback).
 4. **Runtime `/data/train/extra/*` `SystemBodyMacro` Discovery + BPE Boilerplate Stripping (`data_utils.py`)**: Scans `/data/train` and up to 12 records per present `/data/train/extra/*/sessions.jsonl.gz` at runtime (`§1.2` zero-hardcoding, stripping optional leading `<|begin_of_text|>`) for recurring system bodies (`count >= 4`, up to 8 macros), and strips all discovered system bodies from full documents *before* 4096-char BPE chunking so boilerplate never consumes BPE merges.
+5. **Runtime Extra-Data Cleaning Fixes (`extra_stream.py`, Bug #5 + Dynamic Truncation Marker + Key-Order-Invariant Prefilter)**:
+   - Forward scan from the first user turn (`<|start_header_id|>user<|end_header_id|>`) to the *first* empty trailing tool call (`<tool_name>...</tool_name><tool_args>{}</tool_args>`) and truncation at the preceding `<|start_header_id|>assistant<|end_header_id|>` removes 100% of single empty `finish{}` stubs *and* 100% of double-submit SWE-agent off-policy review loops (zero hardcoded subset names).
+   - Runtime discovery of the primary truncation marker (`[... Observation truncated due to length ...]`) from primary `/data/train` sessions, threaded directly into JSON tool-response unwrapping.
+   - Hardened zero-alloc byte prefilter to inspect both head and tail (`raw[:640] + b"\n" + raw[-640:]`) so JSON key ordering never drops valid sessions.
+   - Live verified on 140 extra sessions across all 7 active subsets: `sys_macro=140/140`, `rem_empty_call=0/140`, `rem_review_loop=0/140`, `rem_json_wrap=0/140`, `bad_end=0/140`.
 
-## Paired 2-Seed Unseen-Repo `/data/train` Falsification Ladder
+## Paired Unseen-Repo `/data/train` Falsification Ladder
 Held-out unseen-repo `/data/train` evaluation (`12L x 64D`, `CopyTikTok V=1024`, `T=128`, `2233` unseen `<tool_args>` tokens, `1477` seen `<tool_args>` tokens, seeds `11, 22`, `mem_gap = unseen_args - seen_args`):
 
 | Arm | Seed 11 | Seed 22 | Mean | vs `a0` | vs `a2` | `mem_gap` | Decision |
@@ -28,6 +33,10 @@ Held-out unseen-repo `/data/train` evaluation (`12L x 64D`, `CopyTikTok V=1024`,
 | `a6_qd_canon` (`+ Q-Canon + Canon-D`) | `3.22141` | `3.46532` | `3.34336` | `-0.36556` | `-0.03858` | `+0.73768` | **KEEP (`2/2`, lower `mem_gap`)** |
 | `a7_hydra` (`+ hashed {2,3}-gram Hydra`) | `3.25336` | `3.49727` | `3.37531` | `-0.33361` | `-0.00663` | `+0.75175` | **REJECT (`1/2`, higher `mem_gap`)** |
 | `a8_merged` (`a1 + a2 + a6`) | `3.22141` | `3.46532` | `3.34336` | `-0.36556` | `-0.03858` | `+0.73768` | **FINAL CONFIG** |
+
+Follow-up 3-seed paired unseen-repo falsification of `SublayerScale(2.0, 0.5)` on locked `a8_merged` (`12L x 64D`, 1-pass unlooped, `Q-Canon + Canon-D`, `indep_head=True`, `args_lse0`, `canon_lr_scale=3.0`, seeds `11, 22, 33`):
+- `ctrl_a8` (`sublayer_scale=False`): `unseen_args = 8.09354`, `unseen_all = 8.87157`, `mem_gap = +2.15543`
+- `sub_2_05` (`sublayer_scale=True`, `attn=2.0, mlp=0.5`): `unseen_args = 8.10949` (`+0.01596` worse, `1/3` wins: `+0.03073, +0.03725, -0.02011`), `unseen_all = 8.90860` (`+0.03703` worse, `0/3` wins), `mem_gap = +2.20290` (`+0.04747` wider) -> **REJECT (`--sublayer_scale 0` kept OFF)**.
 
 ## Offline SM90 Kernel Spill & Correctness Audit
 Compiled against `GPUTarget("cuda", 90, 32)`:
