@@ -3,7 +3,7 @@
 + `SystemBodyMacro` + Compile-Away 4-Channel `DualSurface` (`InSurface` + `SurfHead` + Composed `TF-MTP-{2,3}`)
 + `RowEq-AdamH` + `B1 IT-AntecedentDamp` (`18`-cat) + `B3 LexPeer-CE` + SMEM-Fused `z_loss=2e-4` + `mean_q` Sampler Fix
 + Zero-Wait Curated `/data/train/extra/` Stage-2 Curriculum (`{b4,b3,b1,a,c8,c12}` -> `100%` Pure `/data/train` Cooldown)
-+ Area-Matched `AIR` (`wsd_decay=0.52`) + `AdamC` + `{Sphere-SWA, EDM2 Power-EMA}` + OOS-Gated In-Clock `1/tau*` Fold (`0.000s` eval overhead).
++ Linear WSD (`wsd_decay=0.78`) + `{Sphere-SWA, EDM2 Power-EMA}` + Meta-Device Fast Load + OOS-Gated `1/tau*` Fold (`0.000s` eval overhead).
 """
 import os
 
@@ -132,8 +132,8 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.16)
     ap.add_argument("--stage2_end", type=float, default=0.68)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--lr_shape", type=str, default="air", choices=["air", "1m_sqrt", "linear", "cosine"])
-    ap.add_argument("--wsd_decay", type=float, default=0.52)
+    ap.add_argument("--lr_shape", type=str, default="linear", choices=["air", "1m_sqrt", "linear", "cosine"])
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -210,7 +210,7 @@ def parse():
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--seen_eval_docs", type=int, default=16)
     ap.add_argument("--eval_milestones", type=str, default="3000,6000,8500")
-    ap.add_argument("--target_train_wall", type=float, default=3425.0)
+    ap.add_argument("--target_train_wall", type=float, default=3432.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)

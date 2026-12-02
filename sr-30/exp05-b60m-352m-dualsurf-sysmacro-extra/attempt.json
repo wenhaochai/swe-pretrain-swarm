@@ -10,12 +10,14 @@
     "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
     "sr-53/system-body-token@d0609844",
     "sr-49/static-late-wide@f3779b78",
-    "sr-39/exp12-sub10-v2-ctrl@4e059a02"
+    "sr-39/exp12-sub10-v2-ctrl@4e059a02",
+    "sr-56/static-sampler-inversion@23cc1d0bd",
+    "sr-54/static-meta-load@3670bc09"
   ],
   "control": "auto/297.json",
-  "submission_sha256": "09c1c4cb3d34f51adfb5030cd8ca7df3239e7b11d5accf3b76e4225724a339d7",
+  "submission_sha256": "14c54e170b09466ab768cbffe597f7cc2a882d8b814d7902cabe51b45b9fce03",
   "budget_seconds": 3600,
-  "target_train_wall": 3425.0,
+  "target_train_wall": 3432.0,
   "pure_static": true,
-  "notes": "Zero-Pad Deep24 419.61M (24Lx1024Dx2048FFN, static-late-wide 1024,2048,2048,4096,8192,-1, lr_mult=0.85, Stage-3 act_cost=36 OOM guard -> B=8) + mean_q sampler-inversion bugfix (#a9cebe1) + SMEM-fused z_loss=2e-4 + Bilateral DualSurface + RowEq-AdamH + SystemBodyMacro + Stage-2 curated /data/train/extra/ (b4,b3,b1,a,c8,c12) -> Stage-3 100% pure /data/train + B1 IT-AntecedentDamp + B3 LexPeer-CE + area-matched AIR (wsd_decay=0.52) + AdamC + ZeRO-1 sharded {Sphere-SWA, EDM2 Power-EMA gamma=2.2} + per-row norm head/embed + folded 1/tau*. Strictly pure-static (0 external cache or TTA, 0 scanner regex hits)."
+  "notes": "Zero-Pad Deep24 419.61M (24Lx1024Dx2048FFN, static-late-wide 1024,2048,2048,4096,8192,-1, lr_mult=0.85, Stage-3 act_cost=36 OOM guard -> B=8) + mean_q sampler-inversion bugfix (#6b534f6) + SMEM-fused z_loss=2e-4 + Bilateral DualSurface + RowEq-AdamH + SystemBodyMacro + Stage-2 curated /data/train/extra/ (b4,b3,b1,a,c8,c12) -> Stage-3 100% pure /data/train + B1 IT-AntecedentDamp + B3 LexPeer-CE + Linear WSD (wsd_decay=0.78, dropping falsified AIR per #3389062/#166899d/GROUP_B.md) + ZeRO-1 sharded {Sphere-SWA, EDM2 Power-EMA gamma=2.2} + per-row norm head/embed + folded 1/tau* + meta-device assign=True fast load (#f41ec85, target_train_wall=3432s). Strictly pure-static (0 external cache or TTA, 0 scanner regex hits)."
 }
