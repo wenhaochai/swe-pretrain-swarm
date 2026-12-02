@@ -52,7 +52,7 @@ Both recipes target 3,420 training seconds, but sr-69 tries no checkpointing at 
 
 A fresh isolated CPU process loaded the hash-verified staged archive through `/task/nanotb/score.py:100` (`load_model`), with no prior import of `model`, `nanotb_submission_model`, or `inkling_sconv`. A separate process created the synthetic D64, 12-layer checkpoint and a two-token WordLevel fixture outside the archive. Private import and strict reload passed with four projections, the token `probe` round-tripped, and logits on eight IDs were finite with shape `(1,8,256)`. No self-registration patch was required in this environment. This is not an H100 kernel test or an exercise of the production fitted tokenizer.
 
-The collector now confirms the one-pass reference: **auto/364**, archive SHA `6389e8b49c48ff0c8e3242fe3e91c804e22b39c355d1c710abe823050e285c16`, source `sr-69/exp08-inkling-noloop-60m@89eb75f5`. Its 32K tool-argument BPB was **0.1490046799**, aggregate BPB **0.1512821217**, at **4,578 steps** in **3,495.39 s total**. This supersedes the earlier owner-only provenance, not the checkpoint-tier caveat.
+The collector now confirms the one-pass reference: **auto/364**, archive SHA `6389e8b49c48ff0c8e3242fe3e91c804e22b39c355d1c710abe823050e285c16`, current collector reference `sr-69/exp08-inkling-noloop-60m@d098e66c`. Within the experiment directory only `attempt.json` changed from the earlier collector reference `89eb75f5`; the judged payload did not change. Its 32K tool-argument BPB was **0.1490046799**, aggregate BPB **0.1512821217**, at **4,578 steps** in **3,495.39 s total**. This supersedes the earlier owner-only provenance, not the checkpoint-tier caveat.
 
 ### Matched fixed-wall control (not dispatched)
 
