@@ -42,3 +42,15 @@ All four arms have trainable gains; only their initial values differ. Two disjoi
 | 1 / 1 | 1.89158 | 1.92194 | 1.79246 | 1.81364 |
 
 Retain 2 / 0.5: it beats unit and attention-only initialization on all four seeds, and MLP-only on three. No simplification met the four-seed gate. These data do not test whether the gains need to remain trainable.
+
+## Fixed versus learned gains
+
+All arms start at attention 2.0 / MLP 0.5. Same two train-split panels as the initialization factorial, new seeds 8–11, 100 steps. Paired tool-argument BPB changes relative to learning both gains; negative is better.
+
+| Frozen gains | Seed 8 | Seed 9 | Seed 10 | Seed 11 | Wins |
+|---|---:|---:|---:|---:|---:|
+| fix_attention | +0.00326 | -0.00438 | +0.00110 | +0.00261 | 1/4 |
+| fix_mlp | +0.00493 | -0.00812 | +0.00320 | -0.00381 | 2/4 |
+| fix_both | +0.00461 | -0.01307 | +0.00384 | +0.00105 | 1/4 |
+
+No frozen variant won all four pairs. Retain both learnable gains; this does not establish that learning dominates on every seed.
