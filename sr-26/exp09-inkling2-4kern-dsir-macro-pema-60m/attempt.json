@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "1ad6700ed74ebc6767c3e34aba1cfa40c0e9c939fd32aaf2bfc80af519f8678b",
+  "status": "staged (ready for Job 6 immediately after Job 5 finishes; [B][60m] <=3600s pure-static 231.4M/328.5M-logical Fast-Inkling-2-Mini D=1024 + 4 Group D kernels + SystemBodyMacro + Trajectory-DSIR + BurstClamp-Affine + DualSurface + Power-EMA + 1/tau*)",
+  "group": "B",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed",
+  "notes": "Builds-on: sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed, sr-26/exp07-dsir-burstclamp-sub10@eeb6c0e6 (nanotb/304, 0.17695), sr-52/inkling2-d3kernels-eq3349@7ef9503d, sr-71/d-inkling-ckpt@5048b91e (nanotb/311), sr-71/d-inkling-sconv@6c4d5e13 (nanotb/308), sr-72/d-inkling-attn-fused, sr-06/exp06-a1h-inkling2-indephead-3600s@33e57c70. Controlled architecture upgrade from exp08's Deep-24L to pure-static D=1024 Inkling 2 Mini (12 physical -> 3+6x3+3=24 logical visits, 5:1 1024-SWA / 32K-full GQA 16Q/4KV, 4-tap K/V sconv, d_rel=16, BlockAttnRes=3, inter=3072, lr_mult=0.86, #33e57c7 indep_head+emb_sqrtD) + all 4 Group D SM90 kernels (inkling_attn_fused, inkling_attnres, inkling_sconv, split_block loop checkpointing) + 3-stage 16Kx16 -> 32Kx8 -> 32Kx16 (bm=2.0) + 100% of exp08's Group B stack (SystemBodyMacro + PackedBytes, Trajectory-DSIR + EmptyArgsMask + Rotating 1-Win --fix_mean_q 1, BurstClamp-Affine + DualSurface + RowEq-AdamH(0.15) + wd_emb=0.04 + head_dropout=0.03, ShardedInklingMuonH + linear WSD 0.78, Power-EMA + swa_wide + Split-Half OOS 1/tau*)."
+}
