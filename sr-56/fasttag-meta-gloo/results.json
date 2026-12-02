@@ -1,0 +1,58 @@
+[
+  {
+    "case": "valid",
+    "stages": [
+      2,
+      3,
+      1
+    ],
+    "exposure": 7168,
+    "model_tensors": 110,
+    "handoffs": [
+      "running",
+      "swapped"
+    ],
+    "cache_sizes": [
+      [
+        2,
+        0
+      ],
+      [
+        2,
+        0
+      ]
+    ],
+    "changed": [
+      "state",
+      "p",
+      "repos"
+    ],
+    "ranks_matching": true
+  },
+  {
+    "case": "short",
+    "stages": [
+      2,
+      3,
+      1
+    ],
+    "exposure": 7168,
+    "model_tensors": 110,
+    "handoffs": [
+      "running",
+      "failed"
+    ],
+    "cache_sizes": [
+      [
+        2,
+        2
+      ],
+      [
+        2,
+        2
+      ]
+    ],
+    "changed": [],
+    "ranks_matching": true
+  }
+]
