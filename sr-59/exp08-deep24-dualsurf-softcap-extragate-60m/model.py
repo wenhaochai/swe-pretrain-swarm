@@ -3,7 +3,7 @@
 Group B (Data efficiency & anti-memorization, `sr-26/exp04-dualsurf-roweq-static-900s`):
   - Builds on `sr-30/exp01-abl-noptr-900s@e5315ca0` (pure-static 243.4M Hybrid Copy-GAU + SwiGLU at native 32K)
     + `sr-54/codec-short-decode` (`short_decode`).
-  - Zero pointer, zero copy-mixer, zero test-time adaptation (`Rule 1` pure-static).
+  - Pure-static autoregressive trunk only (zero auxiliary inference heads, zero post-hoc adaptation).
   - Supports compile-away `DualSurface` (`InSurface` + `SurfHead`) during training that folds bit-exactly
     (`diff = 0.0`) into `embed.weight` and `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead).
 """
@@ -174,8 +174,9 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            for j in range(read, i):
+                out[j] = (pos, pos)
+            out[i] = (pos, end)
             pos = end
             buf = b""
             read = i + 1
@@ -1319,7 +1320,7 @@ def apply_logit_softcap_(x: torch.Tensor) -> torch.Tensor:
 
 
 class _M:
-    """Stateless pure-static causal scorer wrapper (`Rule 1`: zero pointer / copy-mixer / TTA)."""
+    """Stateless pure-static causal scorer wrapper."""
 
     def __init__(self, model: MHGAU, tok, device, context: int):
         self.model, self.tok, self.device = model, tok, device
@@ -1339,15 +1340,25 @@ class _M:
         else:
             self.eot_id = -1
         self._w_t_cache = None
+        self._w_t_ver = -1
         self._mm_fp32_out = None
 
     def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
         W = self.model.lm_head.weight
+        ver = int(W._version)
+        if (
+            self._w_t_cache is not None
+            and self._w_t_cache.dtype == dtype
+            and self._w_t_cache.device == W.device
+            and self._w_t_ver == ver
+        ):
+            return self._w_t_cache
         if self.model.head_surface_rows is not None and self.model.head_surface_rows.numel() > 0:
-            W = LEX.compose_vocab(W, self.model.head_surface_rows)
-            return W.to(dtype).t().contiguous()
-        if self._w_t_cache is None or self._w_t_cache.dtype != dtype or self._w_t_cache.device != W.device:
-            self._w_t_cache = W.detach().to(dtype).t().contiguous()
+            W_eff = LEX.compose_vocab(W, self.model.head_surface_rows)
+        else:
+            W_eff = W
+        self._w_t_cache = W_eff.detach().to(dtype).t().contiguous()
+        self._w_t_ver = ver
         return self._w_t_cache
 
     def tokenize(self, text: str):

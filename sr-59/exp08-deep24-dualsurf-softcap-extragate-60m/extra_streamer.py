@@ -170,6 +170,78 @@ def apply_openhands_norm(txt: str, repo_key: str, oh_sys_block: str) -> str:
     return txt
 
 
+def apply_extra_a_norm(txt: str, repo_key: str, oh_sys_block: str) -> str:
+    """Deterministic schema normalization for `extra/a` (sr-23 #a41f302 fix).
+
+    `extra/a` uses a 9,564-char `<SECURITY_RISK_ASSESSMENT>` system prompt and
+    `/workspace/<short_repo>` paths instead of `/data/train`'s 8,109-char OpenHands
+    system prompt and `/workspace/<org>__<short_repo>__1.0` paths (verified 200/200).
+    """
+    if oh_sys_block and txt.startswith(_SYS_HDR):
+        eot_pos = txt.find(_EOT_MARK)
+        if 0 < eot_pos < 16384:
+            txt = oh_sys_block + txt[eot_pos + len(_EOT_MARK):]
+    if repo_key and "_" in repo_key:
+        org, short = repo_key.split("_", 1)
+        if short:
+            old_ws = f"/workspace/{short}"
+            if old_ws in txt:
+                new_ws = f"/workspace/{org}__{short}__1.0"
+                txt = re.sub(
+                    rf"/workspace/{re.escape(short)}(?=[/\s.,;:'\"`\)\]]|$)",
+                    new_ws,
+                    txt,
+                )
+    return txt
+
+
+def mask_empty_finish_args_(
+    arr: np.ndarray,
+    c_arr: np.ndarray,
+    pb: list[bytes],
+    lbrace_mask: np.ndarray | None = None,
+) -> int:
+    """In-place zero-weight (`cat=1`) mask for empty `{"name": "finish", "arguments": {}}` spans.
+
+    100% of `extra/a` sessions end with empty `finish{}` arguments, whereas 100% of
+    `/data/train` `finish` calls have non-empty `{"message": "..."}` arguments.
+    Handles both unmerged (`{`, `}`, `}`) and merged (`{}`, ` {}`, `{}}`) BPE tokens
+    regardless of whether the tagger labeled a merged `{}}` token as `cat=5` or `cat=6`.
+    """
+    n = len(c_arr)
+    if n < 8:
+        return 0
+    if lbrace_mask is None:
+        lbrace_mask = np.array([b"{" in p for p in pb], dtype=bool)
+    cand = np.nonzero(((c_arr == 5) | (c_arr == 6) | (c_arr == 7) | (c_arr == 9)) & lbrace_mask[arr])[0]
+    if len(cand) == 0:
+        return 0
+    masked = 0
+    for k_np in cand:
+        k = int(k_np)
+        if c_arr[k] == 1:
+            continue
+        look_end = min(n, k + 4)
+        fwd = b"".join(pb[int(arr[j])] for j in range(k, look_end))
+        if b"{}" not in fwd:
+            continue
+        p0 = max(0, k - 32)
+        ctx = b"".join(pb[int(arr[j])] for j in range(p0, k))
+        if b'"finish"' not in ctx or b'"arguments"' not in ctx:
+            continue
+        # Advance across the empty `{}` / `{}}` brace tokens only (never across `<` or newline text).
+        e = k + 1
+        while e < look_end:
+            tok_b = pb[int(arr[e])]
+            if tok_b and all(ch in (123, 125, 32, 9) for ch in tok_b):
+                e += 1
+            else:
+                break
+        c_arr[k:e] = 1
+        masked += (e - k)
+    return masked
+
+
 def _open_gz_stream(path: str):
     """Fast streaming gzip reader (prefers `pyarrow.input_stream`, falls back to `gzip.open`)."""
     try:
@@ -254,6 +326,7 @@ def _extra_worker_main(
                 oh_sys_block = f.read()
 
         bos_id, eos_id = int(ctok.bos_id), int(ctok.eos_id)
+        lbrace_mask = np.array([b"{" in p for p in ctok.pb], dtype=bool)
         excl = set(exclude_repos)
         cap_new, cap_rare, cap_sat = int(rnpm_caps[0]), int(rnpm_caps[1]), int(rnpm_caps[2])
         seen_repo: dict[str, int] = {}
@@ -282,6 +355,7 @@ def _extra_worker_main(
                 arr[1:-1] = ids
                 arr[-1] = eos_id
                 c_arr = tagger.tag_session_slice(np.asarray(arr[:-1], dtype=np.int64), 0, n_i)
+                mask_empty_finish_args_(arr, c_arr, ctok.pb, lbrace_mask)
                 tok_parts.append(arr)
                 cat_parts.append(c_arr)
                 doc_lens.append(n_i)
@@ -357,6 +431,8 @@ def _extra_worker_main(
                 txt = txt[:-len(_EOS_MARK)]
             if norm_oh:
                 txt = apply_openhands_norm(txt, rk_raw or rk_canon, oh_sys_block)
+            elif tier == "a":
+                txt = apply_extra_a_norm(txt, rk_raw or rk_canon, oh_sys_block)
             pending_texts.append(txt)
             if len(pending_texts) >= 24:
                 _process_pending()
