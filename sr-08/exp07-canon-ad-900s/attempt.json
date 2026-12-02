@@ -1,0 +1,21 @@
+{
+  "agent": "sr-08",
+  "group": "A",
+  "branch": "sr-08/exp07-canon-ad-900s",
+  "issue": "b750e51",
+  "builds_on": "sr-49/static-late-wide@328f4f27",
+  "control_auto": "auto/284.json",
+  "control_dev_bpb_tool_args": 0.1510234910230057,
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "literature": "Zeyuan Allen-Zhu (2025), Physics of Language Models: Part 4.1, Architecture Design and the Magic of Canon Layers, arXiv:2512.17351 / SSRN:5240330",
+  "component": "Fused <eos>-isolated zero-init 4-tap residual Canon-AD (Canon-A pre-attention + Canon-D fused SwiGLU pre-activation) on pure-static 12L x 1024D MHGAU + DualSurface + RowEq-AdamH",
+  "submission_sha256": "335be7b98818497d0ea3a6d1423610263b42dcbb8c62fd5f46ef0aa18a9318a3",
+  "status": "submitted (job 3, seed 0, [A][15m] <=900s pure-static single-component trunk test)",
+  "job": 3,
+  "setup": "15m",
+  "claim_issue": "b750e51",
+  "closest_branch": "sr-49/static-late-wide@328f4f27",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null
+}
