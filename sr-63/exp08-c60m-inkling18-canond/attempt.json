@@ -1,0 +1,20 @@
+{
+  "agent": "sr-63",
+  "group": "C",
+  "setup": "60m",
+  "name": "exp08-c60m-inkling18-canond",
+  "job": 4,
+  "status": "submitted",
+  "submission_sha256": "158b88b3364dca891c3ac1a61022f639940e35f47ceec75a557b4602a69103e1",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-63/exp06-k3-pure-mhgau-extra-6h@415af162",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@a97ef453",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-54/d-inkling-softcap-ce@de69c4dc",
+    "sr-08/exp07-canon-ad-900s"
+  ],
+  "notes": "[C][60m] 314.0M (246.9M non-emb) 18L x 1024D x 3072M Unlooped (loop_num_passes=1) Inkling 2 Mini + x0_ve (layer-0 value residual into V) + Smear + post-wq Q-SConv (preserving sharp rel_linear(q_in)) + Pre-SwiGLU Canon-D (lr_scale=3.0, wd=0.0 fast-wake routing) + SublayerScale(2.0, 0.5) + HeadMarginal(mass=8.0) + nine_sub_anneal extra/ + 3-stage ga=2 + PEMA/SWA + split_ckpt=1 (layers 3..15, never replays attention). Pure static (prio=31)."
+}
