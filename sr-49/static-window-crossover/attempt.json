@@ -1,1 +1,8 @@
-{"status":"cpu-diagnostic","issue":"aad3d32","builds_on":"sr-49/static-late-wide@f3779b78","dev_bpb_tool_args":null,"submission_sha256":null,"notes":"Six-layer byte LM, T64, 96 identical crops per seed. Four cells ordered early/early, early/late, late/early, late/late. Sampled held-TRAIN argument bytes only; each sampled target counted once, same positions for all cells. Paired repository bootstrap, not a seed interval."}
+{
+  "status": "cpu-diagnostic-partial",
+  "issue": "aad3d32",
+  "builds_on": "sr-49/static-late-wide@f3779b78",
+  "dev_bpb_tool_args": null,
+  "submission_sha256": null,
+  "notes": "Six-layer byte LM, T64, 96 identical crops per seed. Four cells ordered early/early, early/late, late/early, late/late. Sampled held-TRAIN argument bytes only; each sampled target counted once, same positions for all cells. Paired repository bootstrap, not a seed interval. Original combined run timed out after all fits reached 96 updates but before seed 1 scoring was recorded. No checkpoints persisted. Recovered complete seed 0 from stdout; rerun seed 1 only."
+}

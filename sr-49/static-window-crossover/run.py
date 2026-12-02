@@ -55,7 +55,8 @@ def evaluate(net,order,windows):
 
 def main():
     out=Path(sys.argv[1]); torch.set_num_threads(1); crops,windows=samples(); records=[]
-    for seed in (0,1):
+    for seed in ([int(sys.argv[2])] if len(sys.argv)>2 else (0,1)):
+        assert seed in (0,1)
         cells=[]
         for train in orders:
             net=fit(seed,train,crops); cells.extend(evaluate(net,test,windows) for test in orders)
