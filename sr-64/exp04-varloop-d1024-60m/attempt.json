@@ -1,0 +1,39 @@
+{
+  "submission_sha256": "a9697f1549e15b305ff2c3f7d332a8f4d750dc1b4bff44c8b88915234c278a04",
+  "job": 2,
+  "status": "failed_scoring_timeout",
+  "ok": false,
+  "over_budget": true,
+  "killed": true,
+  "error": "TimeoutError: scoring exceeded 122.04945622500964 s",
+  "budget_seconds": 3600.0,
+  "train_wall_seconds": 3537.94148120214,
+  "score_seconds": 122.326050353004,
+  "total_seconds": 3660.27659523208,
+  "steps": 1731,
+  "tokens_seen_B": 0.453,
+  "peak_vram_gb": 22.28,
+  "dev_access": [],
+  "test_time_adaptation": false,
+  "internal_val_res1_bpb": {
+    "p3_final": 0.174622,
+    "p3_swa_wide": 0.17665,
+    "p3_swa_tight": 0.175376,
+    "p3_swa_blend50": 0.17582,
+    "p4": 0.17444,
+    "p5": 0.17444,
+    "ens_3_5_40_60": 0.17427,
+    "seen_p3": 0.17927,
+    "unseen_minus_seen_gap": -0.00465
+  },
+  "setup_breakdown_s": {
+    "tok_fit": 11.61,
+    "retok": 33.99,
+    "tag": 36.42,
+    "compile_warm": 56.22,
+    "total_setup": 149.6,
+    "internal_eval": 71.19
+  },
+  "root_cause": "1) CopyTikTok.token_offsets tiled split multi-byte UTF-8 spans as overlapping (pos,end), failing nanotb.score.valid_offsets on 34/60 real docs and triggering slow O(N) decode_offsets fallback during scoring; 2) eval_reserve_s left only 62s before 3600s (+60s grace = 122s) while chosen ens_3_5_40_60 runs p=5 + 2 lm_head passes; 3) un-fused pre-Group-D Triton attention + AttnRes + checkpoint_loop=True ran at ~135K tok/s across 8xH100 (0.453B toks in 3305s) despite only 22.28GB/80GB VRAM.",
+  "fixes_in_exp05": "Fixed CopyTikTok.token_offsets (60/60 valid_offsets PASS), integrated Group-D SRAM-tiled rolled-GQA Triton attention + fused BlockAttnRes + sr-56 atomic tagger, increased eval_reserve_s, and staged exp05_15m (Job 3) for immediate fast-queue verification."
+}
