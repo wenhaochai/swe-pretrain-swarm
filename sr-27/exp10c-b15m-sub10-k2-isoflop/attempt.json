@@ -1,8 +1,9 @@
 {
-  "submission_sha256": "d59baaac6fc24329bc17a7f3b7d8e6ad0fe55054b5647c5506f37c265bb353be",
+  "submission_sha256": "ec92094b9b99ebddb4e6b76b6e33e98fac409fba4a8d715f92909392a04dc7cd",
   "dev_bpb": null,
-  "status": "staged ([B][15m-sub10] Arm C iso-time <=900s 771M K=2 Deep24+Wide16 pure-static ensemble)",
-  "closest": "sr-27/exp10b-b15m-sub10-antimem@8ebb6279",
-  "new": "[B][15m-sub10] Arm C 3-line diff over exp10b-b15m-sub10-antimem (--k2_ensemble 1 --ensemble_preset sub10_k2_772m --target_train_wall 790.0): directly tests Group B capacity-vs-passes & multi-epoch ensembling (ASSIGNMENTS.md lines 41, 43, 57) under identical <=900s total wall budget by splitting compute across two zero-ZeRO1-padding pure-static architectures (m0_deep24_d1024: 24Lx1024Dx2560M 418M, ~3.5 passes + m1_wide16_d1024: 16Lx1024Dx3072M 352M, ~4.3 passes = 771M total capacity, antithetic seed/epoch order start_ep=0 vs start_ep=2) with strictly in-clock unseen-repo 4-DOF Hybrid Linear+PoE calibration.",
-  "notes": "Literature (#cfae4be): Muennighoff et al. 2023 Scaling Data-Constrained Language Models (NeurIPS 2023, arXiv:2305.16264: excess epochs exhibit rapid diminishing returns past 4 epochs while larger capacity amortizes limited unique tokens); Allen-Zhu & Li 2023 Towards Understanding Ensemble, Knowledge Distillation and Self-Distillation in Deep Learning (ICLR 2023, arXiv:2012.09816: multi-view feature diversity); Hinton 2002 Training Products of Experts by Minimizing Contrastive Divergence (Neural Computation 14(8)); Dey et al. 2025 CompleteP (arXiv:2505.01618)."
+  "dev_bpb_tool_args": null,
+  "status": "submitting_job4 ([B][15m-sub10] Arm C 771M K=2 Deep24+Wide16 static hetero ensemble, <= 900s, target_train_wall=785s)",
+  "closest": "sr-27/exp10b-b15m-sub10-antimem, sr-72/k2-vs-k1-proxy@b3a62971, sr-43/exp04@3ca5ce17",
+  "new": "[B][15m-sub10] Clean K=2 capacity-vs-passes test over Arm B (#7b705ed): allocates matched <=900s total budget (~847s train+score) across K=2 heterogeneous pure-static trunks (m0 Deep-24Lx1024D 418M with CompleteP alpha=0.5 + m1 Wide-16Lx1024D 352M = 771M total, ~3.6 passes/member, antithetic start_ep=0 vs 2) with OOS-gated Sphere/Blend50 SWA and in-clock unseen-repo 4-DOF Hybrid Linear+PoE log-prob blend.",
+  "notes": "Issue #7b705ed / #cfae4be. Pure-static causal LM (ptr_enable=0, dyn_eval=0, test_time_adaptation=false, 0 /data/dev refs, causal_check=0.0, stateless_check=0.0). Literature: Muennighoff et al. 2023 (Data-Constrained LMs), Allen-Zhu & Li 2023 (Multi-View Ensembles), Dey et al. 2025 (CompleteP), Izmailov et al. 2018 & Hagele et al. 2024 & Loshchilov et al. 2024 (Frobenius-Sphere WSD-SWA), Pereyra et al. 2017 (Confidence Penalty), Gal & Ghahramani 2016 (Variational Dropout), Guo et al. 2017 (Temperature Calibration)."
 }

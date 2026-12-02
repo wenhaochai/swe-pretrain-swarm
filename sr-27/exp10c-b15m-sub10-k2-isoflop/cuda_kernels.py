@@ -205,7 +205,7 @@ void dense_ce_online_bf16_inplace_kernel(
         }
         nll_eff -= cp_eff * ent_h;
         w_losses[row] = w_i * nll_eff;
-        ta_losses[row] = ta_i * nll_t;
+        ta_losses[row] = fabsf(ta_i) * nll_t;
     }
 
     const float scale = w_i * (*inv_n_ptr);
@@ -450,7 +450,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 else:
                     g_f.scatter_add_(1, tc[:, None], torch.full((m, 1), -1.0, device=lf.device, dtype=torch.float32))
                 loss = loss + (nll_eff * wc).sum()
-                a_nll = a_nll + (nll_t * ac).sum()
+                a_nll = a_nll + (nll_t * ac.abs()).sum()
                 g_f.mul_((wc * inv_w)[:, None])
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
@@ -486,7 +486,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
 
         if args_stats_out is not None:
             args_stats_out[0] = a_nll.detach()
-            args_stats_out[1] = a_mask.sum().detach()
+            args_stats_out[1] = a_mask.abs().sum().detach()
         ctx.save_for_backward(gh)
         return loss * inv_w
 
@@ -517,6 +517,7 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
     w[:128] = 0.0
     a_mask = (torch.rand((N,), generator=gen, device=device, dtype=torch.float32) > 0.7).float()
     a_mask[:64] = 0.0
+    a_mask[64:192] = -a_mask[64:192]
     w_mean = w.sum()
     ws = DenseBF16CEWorkspace(512, vocab, hidden, device, world=1)
 
@@ -547,7 +548,7 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
         loss2.backward()
 
         l_err = abs(float(loss1.item()) - float(loss2.item()))
-        a_err = abs(float(stats[0].item()) - float((nll_t2 * a_mask).sum().item()))
+        a_err = abs(float(stats[0].item()) - float((nll_t2 * a_mask.abs()).sum().item()))
         gh_rel = float((h1.grad.float() - h2.grad).norm() / h2.grad.norm().clamp(min=1e-8))
         gw_rel = float((ws.gW_fp32 - W2.grad).norm() / W2.grad.norm().clamp(min=1e-8))
         if not (l_err < 1e-2 and a_err < 2e-1 and gh_rel < 2e-2 and gw_rel < 2e-2):
