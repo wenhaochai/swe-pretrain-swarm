@@ -21,14 +21,13 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --head_dim 64 \
   --rope_dim 32 \
   --lr_mult 0.85 \
-  --window_schedule "1024,2048,4096,8192,2048,-1" \
+  --window_schedule "1024,2048,2048,4096,8192,-1" \
   --batch 8 \
   --seq_len 32768 \
   --stage3_double_batch 0 \
   --max_steps 0 \
-  --lr_sched air \
-  --wsd_decay 0.52 \
-  --air_alpha 0.125 \
+  --lr_sched wsd \
+  --wsd_decay 0.78 \
   --adamc 1 \
   --emb_wd 0.02 \
   --emb_drop 0.02 \
@@ -39,15 +38,15 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --tmsars_cooldown_res0 0.02 \
   --tmsars_cooldown_scale 0.58 \
   --use_extra 1 \
-  --extra_subsets "c8,b4,c5,c4,b3,a,b1,c12" \
-  --extra_s3_subsets "b4,b1,c5" \
-  --extra_tier_weights "c8:2.4,c5:2.2,c4:2.2,b4:2.2,b3:1.8,a:1.8,b1:1.6,c12:1.4" \
-  --extra_sub_strides "c4:2,c12:2,b1:2" \
+  --extra_subsets "b4,b1,b3,a" \
+  --extra_s3_subsets "b4,b1" \
+  --extra_tier_weights "b4:2.6,b1:2.2,b3:1.8,a:1.6" \
+  --extra_sub_strides "" \
   --extra_oh_norm 1 \
-  --extra_max_toks_per_sub 180000000 \
+  --extra_max_toks_per_sub 450000000 \
   --extra_flush_toks 20000000 \
-  --extra_frac_s2 0.60 \
-  --extra_frac_s3 0.22 \
+  --extra_frac_s2 0.58 \
+  --extra_frac_s3 0.20 \
   --extra_frac_s4 0.00 \
   --extra_phase2_frac 0.04 \
   --extra_phase3_frac 0.58 \
@@ -62,7 +61,7 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --swa_tail_start 0.86 \
   --pema_k 96 \
   --pema_start 0.30 \
-  --pema_gamma 6.94 \
+  --pema_gamma 2.50 \
   --target_train_wall 3435.0 \
   --post_reserve_s 18.0 \
   --ensemble 1
