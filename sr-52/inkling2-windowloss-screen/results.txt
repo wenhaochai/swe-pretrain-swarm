@@ -1,0 +1,6 @@
+seed=137 layers=12 power=0.0 params=873472 initial=8.06423 seen=1.76133 unseen=2.63446
+seed=137 layers=12 power=0.5 params=873472 initial=8.08954 seen=1.76528 unseen=2.63532
+seed=137 layers=12 power=1.0 params=873472 initial=8.11145 seen=1.78342 unseen=2.65499
+seed=42 layers=12 power=0.0 params=873472 initial=8.23789 seen=1.78674 unseen=2.62696
+seed=42 layers=12 power=0.5 params=873472 initial=8.23059 seen=1.77703 unseen=2.64736
+seed=42 layers=12 power=1.0 params=873472 initial=8.22393 seen=1.78854 unseen=2.66587
