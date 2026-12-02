@@ -1,0 +1,7 @@
+{
+  "status": "research pilot only; not submitted",
+  "submission_sha256": "729a4bae46518323ca279aa54f22f572120fd77387838ad2c32d59fa64851fc8",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Direct state restore for the final SWA selection; CPU parity only; no official time/BPB."
+}

@@ -1,0 +1,36 @@
+{
+  "state_entries": 135,
+  "root_state_dict_enumerations_per_restore": {
+    "parent": 135,
+    "candidate": 0
+  },
+  "scratch_checkpoint_cpu_logits_sha256": {
+    "plain": "d078cc9394aa658e49bba21a6a117abf8ab4823eda2c28af8ce9615421a7978d",
+    "norm": "e5bfebe5c717dbcc16169b08d72efdcd0cd5f992e81b2c6d83d9d81023f477d6",
+    "raw": "3cfb1b6b1b4ecd4b4e1e9d15c28ccd4ae765bd3b90085c9a7887a1c7dcdbfb14"
+  },
+  "fp32_bf16_destination_parity": true,
+  "preserved_parameter_storage": true,
+  "median_restore_seconds": {
+    "parent": 0.2940365279937396,
+    "candidate": 0.0014974020014051348
+  },
+  "seconds": {
+    "parent": [
+      0.11201255599735305,
+      0.2833104469900718,
+      0.3017288119881414,
+      0.2940365279937396,
+      0.3943343730061315
+    ],
+    "candidate": [
+      0.0014475780044449493,
+      0.0020777760073542595,
+      0.001440808002371341,
+      0.0015005589957581833,
+      0.0014974020014051348
+    ]
+  },
+  "torch_version": "2.10.0+cu128",
+  "cpu_only": true
+}
