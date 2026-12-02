@@ -729,6 +729,8 @@ def _probe_one_subset(args_tuple) -> SubsetInfo:
     tool_counts: collections.Counter = collections.Counter()
     bash_counts: collections.Counter = collections.Counter()
     edit_counts: collections.Counter = collections.Counter()
+    read_counts: collections.Counter = collections.Counter()
+    split_edit_counts: collections.Counter = collections.Counter()
     submit_counts: collections.Counter = collections.Counter()
     cmd_4g: collections.Counter = collections.Counter()
 
@@ -768,6 +770,12 @@ def _probe_one_subset(args_tuple) -> SubsetInfo:
                 tool_counts[tname] += 1
                 if "path" in targs and any(k in targs for k in ("command", "old_str", "file_text", "view_range", "new_str")):
                     edit_counts[tname] += 1
+                elif ("file_path" in targs or "filePath" in targs) and any(
+                    k in targs for k in ("old_string", "oldString", "new_string", "newString", "content")
+                ):
+                    split_edit_counts[tname] += 1
+                elif ("file_path" in targs or "filePath" in targs) and "command" not in targs:
+                    read_counts[tname] += 1
                 elif "command" in targs and isinstance(targs.get("command"), str) and "path" not in targs:
                     bash_counts[tname] += 1
                     _update_cmd_4grams(targs["command"], cmd_4g)
@@ -813,9 +821,12 @@ def _probe_one_subset(args_tuple) -> SubsetInfo:
     tot_calls = max(1, sum(tool_counts.values()))
     bash_share = sum(bash_counts.values()) / float(tot_calls)
     edit_share = sum(edit_counts.values()) / float(tot_calls)
+    read_share = sum(read_counts.values()) / float(tot_calls)
+    split_edit_share = sum(split_edit_counts.values()) / float(tot_calls)
     submit_share = sum(submit_counts.values()) / float(tot_calls)
     native_match = sum(v for k, v in tool_counts.items() if k in prof.tool_names) / float(tot_calls)
     compat_share = bash_share + edit_share + submit_share
+    split_share = bash_share + read_share + split_edit_share + submit_share
 
     src_bash = bash_counts.most_common(1)[0][0] if bash_counts else ""
     src_submit = submit_counts.most_common(1)[0][0] if submit_counts else ""
@@ -837,8 +848,18 @@ def _probe_one_subset(args_tuple) -> SubsetInfo:
     elif compat_share >= 0.85 and json_resp_rate < 0.50 and obs_prefix_rate >= 0.30:
         family = "oh_norm_twin"
         reason = f"oh_norm(kl={cmd_kl:.2f})"
+    elif (
+        prof.edit_tool
+        and bash_counts
+        and (read_counts or split_edit_counts)
+        and split_share >= 0.70
+        and json_resp_rate < 0.50
+        and obs_prefix_rate < 0.50
+    ):
+        family = "split_editor_twin"
+        reason = f"split_editor(share={split_share:.2f},kl={cmd_kl:.2f})"
     else:
-        reason = f"schema_mismatch(nat={native_match:.2f},compat={compat_share:.2f},kl={cmd_kl:.2f})"
+        reason = f"schema_mismatch(nat={native_match:.2f},compat={compat_share:.2f},split={split_share:.2f},kl={cmd_kl:.2f})"
 
     weight = 0.0
     if family != "rejected":
@@ -847,6 +868,8 @@ def _probe_one_subset(args_tuple) -> SubsetInfo:
             weight *= 1.15
         elif family == "bash_json_twin":
             weight *= 1.08
+        elif family == "split_editor_twin":
+            weight *= 0.96
         else:
             weight *= 0.92
 
@@ -918,6 +941,7 @@ def discover_extra_subsets_ddp(
         "native+bash": {"native_oh", "bash_json_twin"},
         "bash_only": {"bash_json_twin"},
         "all": {"native_oh", "bash_json_twin", "oh_norm_twin"},
+        "all13": {"native_oh", "bash_json_twin", "oh_norm_twin", "split_editor_twin"},
     }.get(families, {"native_oh", "bash_json_twin", "oh_norm_twin"})
 
     kept = [s for s in infos if s.family in allowed and s.weight > 0.0]
@@ -1016,6 +1040,94 @@ def _strip_user_sentinel_instructions(text: str) -> str:
     return text[:u] + cleaned + text[u_end:]
 
 
+_XML_VIEW_RESP_RE = re.compile(
+    r"^\s*<path>([^<\n]+)</path>\s*<type>file</type>\s*<content>\n?(.*?)\n?</content>",
+    re.S,
+)
+_COLON_LINE_RE = re.compile(r"(?m)^(\d{1,6}): ?")
+_TAB_LINE_RE = re.compile(r"(?m)^(\d{1,6})\t")
+
+
+def _make_split_editor_call_transducer(prof: TargetProfile):
+    """Generic schema transducer mapping split Bash/Read/Edit/Write calls -> target `prof.bash_tool`/`prof.edit_tool`."""
+    bash_nm = prof.bash_tool or "execute_bash"
+    edit_nm = prof.edit_tool or "str_replace_editor"
+
+    def _sub(match: re.Match) -> str:
+        raw = match.group(1)
+        try:
+            tc = json.loads(raw)
+        except Exception:
+            return match.group(0)
+        if not isinstance(tc, dict):
+            return match.group(0)
+        targs = tc.get("arguments")
+        if not isinstance(targs, dict):
+            return match.group(0)
+
+        p_val = targs.get("file_path") if "file_path" in targs else targs.get("filePath")
+        if isinstance(p_val, str) and p_val:
+            old_val = targs.get("old_string") if "old_string" in targs else targs.get("oldString")
+            new_val = targs.get("new_string") if "new_string" in targs else targs.get("newString")
+            if isinstance(old_val, str) and isinstance(new_val, str):
+                out_tc = {
+                    "name": edit_nm,
+                    "arguments": {
+                        "command": "str_replace",
+                        "path": p_val,
+                        "old_str": old_val,
+                        "new_str": new_val,
+                    },
+                }
+                return f"<tool_call>\n{json.dumps(out_tc, ensure_ascii=False)}\n</tool_call>"
+            content_val = targs.get("content")
+            if isinstance(content_val, str):
+                out_tc = {
+                    "name": edit_nm,
+                    "arguments": {
+                        "command": "create",
+                        "path": p_val,
+                        "file_text": content_val,
+                    },
+                }
+                return f"<tool_call>\n{json.dumps(out_tc, ensure_ascii=False)}\n</tool_call>"
+            if "command" not in targs:
+                v_args: Dict[str, Any] = {"command": "view", "path": p_val}
+                off = targs.get("offset")
+                lim = targs.get("limit")
+                if isinstance(off, int) or isinstance(lim, int):
+                    s_ln = max(1, int(off)) if isinstance(off, int) else 1
+                    e_ln = (s_ln + int(lim) - 1) if (isinstance(lim, int) and int(lim) > 0) else -1
+                    v_args["view_range"] = [s_ln, e_ln]
+                out_tc = {"name": edit_nm, "arguments": v_args}
+                return f"<tool_call>\n{json.dumps(out_tc, ensure_ascii=False)}\n</tool_call>"
+            return match.group(0)
+
+        cmd_val = targs.get("command")
+        if isinstance(cmd_val, str) and "path" not in targs:
+            out_tc = {"name": bash_nm, "arguments": {"command": cmd_val}}
+            return f"<tool_call>\n{json.dumps(out_tc, ensure_ascii=False)}\n</tool_call>"
+        return match.group(0)
+
+    return _sub
+
+
+def _transduce_split_editor_resp(match: re.Match) -> str:
+    """Aligns split-editor file-view responses (`1\\t...` or `<path>...<content>1: ...`) to 6-wide `cat -n` gutters."""
+    body = match.group(1)
+    mx = _XML_VIEW_RESP_RE.match(body)
+    if mx is not None:
+        fpath = mx.group(1).strip()
+        inner = mx.group(2)
+        if _COLON_LINE_RE.match(inner):
+            inner = _COLON_LINE_RE.sub(lambda m: f"{int(m.group(1)):6d}\t", inner)
+        return f"<tool_response>Here's the result of running `cat -n` on {fpath}:\n{inner}</tool_response>"
+    if _TAB_LINE_RE.match(body):
+        aligned = _TAB_LINE_RE.sub(lambda m: f"{int(m.group(1)):6d}\t", body)
+        return f"<tool_response>{aligned}</tool_response>"
+    return match.group(0)
+
+
 def normalize_extra_session(
     text: str,
     repo: str,
@@ -1069,6 +1181,14 @@ def normalize_extra_session(
     if info.has_testbed and prof.uses_workspace_ver and "/testbed" in text:
         ws = f"/workspace/{workspace_slug_from_meta(repo, repo_key)}"
         text = text.replace("/testbed", ws)
+
+    # 4b. Generic split-editor transduction (`Bash/Read/Edit/Write` -> `prof.bash_tool` / `prof.edit_tool` + `cat -n`)
+    if info.family == "split_editor_twin":
+        text = _TOOL_CALL_STR_RE.sub(_make_split_editor_call_transducer(prof), text)
+        text = _TOOL_RESP_STR_RE.sub(_transduce_split_editor_resp, text)
+        if prof.finish_has_args:
+            text = _strip_tail_empty_terminal_turn(text)
+        return text
 
     # 5. Unwrap JSON `{"output": ...}` + `{"output_head": ..., "output_tail": ...}` OR `OBSERVATION:\n`
     if info.json_resp_rate >= 0.50 and not prof.tool_resp_is_json:

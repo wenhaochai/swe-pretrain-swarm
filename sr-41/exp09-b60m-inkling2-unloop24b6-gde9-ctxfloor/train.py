@@ -141,7 +141,7 @@ def parse():
     # Group B: `groupb_data_engine`-backed All-Family Streaming `<data>/extra/` Pretrain -> Midtrain -> 100%-Target Cooldown
     ap.add_argument("--extra_enable", type=int, default=1)
     ap.add_argument("--extra_dir", type=str, default="", help="Defaults to <data>/extra if empty")
-    ap.add_argument("--extra_families", type=str, default="all", choices=["all", "native+bash", "native", "bash_only", "none"])
+    ap.add_argument("--extra_families", type=str, default="all", choices=["all", "all13", "native+bash", "native", "bash_only", "none"])
     ap.add_argument("--extra_a_subsets", type=str, default="auto")
     ap.add_argument("--extra_b_subsets", type=str, default="auto")
     ap.add_argument("--extra_p_a", type=float, default=0.30)
