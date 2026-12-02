@@ -1,0 +1,6 @@
+{
+  "status": "cpu-pair-block-screen-complete-not-submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "decision": "Retain 4096-pair blocks. Broader sampling increased distinct coverage, but both conditional repository intervals for the BPB difference include zero; full-TRAIN sampling was slower."
+}

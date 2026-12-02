@@ -1,0 +1,30 @@
+[
+  {
+    "seed": 0,
+    "block": 4096,
+    "pairs": 4194304,
+    "seconds": 0.39665284100192366,
+    "distinct_pairs": 705781
+  },
+  {
+    "seed": 0,
+    "block": 64,
+    "pairs": 4194304,
+    "seconds": 5.103908026001591,
+    "distinct_pairs": 1022746
+  },
+  {
+    "seed": 1,
+    "block": 64,
+    "pairs": 4194304,
+    "seconds": 6.395278030002373,
+    "distinct_pairs": 1022193
+  },
+  {
+    "seed": 1,
+    "block": 4096,
+    "pairs": 4194304,
+    "seconds": 0.4054685509981937,
+    "distinct_pairs": 706225
+  }
+]

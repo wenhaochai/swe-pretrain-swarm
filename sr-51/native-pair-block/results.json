@@ -1,0 +1,104 @@
+[
+  {
+    "seed": 0,
+    "steps": 128,
+    "order": [
+      "block4096",
+      "block64"
+    ],
+    "stats": [
+      {
+        "sampling": {
+          "block": 4096,
+          "pairs": 4194304,
+          "sessions": 557,
+          "distinct_starts": 4004261,
+          "distinct_pairs": 606240,
+          "sample_s_instrumented": 0.21090821200050414
+        },
+        "batch_sha256": "f1d5180ec3fc14be079d47535a3e09177bfc59e3efce85ae6d4edd62914019b0",
+        "seconds": 84.49346830300055,
+        "first16": 11.720061600208282,
+        "last16": 7.951363295316696
+      },
+      {
+        "sampling": {
+          "block": 64,
+          "pairs": 4194304,
+          "sessions": 1024,
+          "distinct_starts": 3994648,
+          "distinct_pairs": 738565,
+          "sample_s_instrumented": 5.893094366998412
+        },
+        "batch_sha256": "f1d5180ec3fc14be079d47535a3e09177bfc59e3efce85ae6d4edd62914019b0",
+        "seconds": 142.48333500800072,
+        "first16": 11.705067455768585,
+        "last16": 7.8895649909973145
+      }
+    ],
+    "bpb": [
+      3.48625469024385,
+      3.4794243690684867
+    ],
+    "delta": -0.0068303211753630855,
+    "wins": 12,
+    "interval": [
+      -0.032546531045440766,
+      0.0274464024883933
+    ],
+    "bytes": 619368,
+    "repos": 24,
+    "targets": 768
+  },
+  {
+    "seed": 1,
+    "steps": 128,
+    "order": [
+      "block4096",
+      "block64"
+    ],
+    "stats": [
+      {
+        "sampling": {
+          "block": 4096,
+          "pairs": 4194304,
+          "sessions": 573,
+          "distinct_starts": 4003022,
+          "distinct_pairs": 615369,
+          "sample_s_instrumented": 0.5932180899981176
+        },
+        "batch_sha256": "74398c659244efdcf6284e9360847241b53549ea784f1a9b9172bf96973c161a",
+        "seconds": 184.7071442460001,
+        "first16": 11.571884274482727,
+        "last16": 7.981270790100098
+      },
+      {
+        "sampling": {
+          "block": 64,
+          "pairs": 4194304,
+          "sessions": 1024,
+          "distinct_starts": 3994109,
+          "distinct_pairs": 739571,
+          "sample_s_instrumented": 7.089945234001789
+        },
+        "batch_sha256": "74398c659244efdcf6284e9360847241b53549ea784f1a9b9172bf96973c161a",
+        "seconds": 121.47025489399675,
+        "first16": 11.48363596200943,
+        "last16": 7.979502886533737
+      }
+    ],
+    "bpb": [
+      3.417760297124435,
+      3.4032913186092015
+    ],
+    "delta": -0.014468978515233655,
+    "wins": 8,
+    "interval": [
+      -0.039310186872879266,
+      0.0155858797892307
+    ],
+    "bytes": 619368,
+    "repos": 24,
+    "targets": 768
+  }
+]
