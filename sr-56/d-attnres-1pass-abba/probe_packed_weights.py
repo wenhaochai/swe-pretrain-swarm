@@ -24,12 +24,12 @@ def summarize(mask, width, blocks):
                 per_group=weight_mass(pg).mean(),p10_p50_p90=np.quantile(p,[.1,.5,.9]).tolist())
 
 
-def main():
+def packed_prefix(size):
     codec = Codec(); tok = codec.tok
     bos,eos = (tok.token_to_id(s) for s in ('<|begin_of_text|>','<|end_of_text|>'))
     offsets = np.load('/data/train/offsets.npy',mmap_mode='r')
     stream = np.memmap('/data/train/tokens.bin',mode='r',dtype=np.uint32)
-    size = 128*32768; parts=[]; total=0; repos=set(); sessions=0
+    parts=[]; total=0; repos=set(); sessions=0
     with gzip.open('/data/train/sessions.jsonl.gz','rt') as f:
         for line,(lo,hi) in zip(f,offsets):
             row = json.loads(line); text = row['text']; ids = tok.encode(text,add_special_tokens=False).ids
@@ -43,8 +43,12 @@ def main():
             if total>=size:
                 break
     assert total>=size
-    mask=np.concatenate(parts)[:size]
-    print(json.dumps(dict(tokens=size,sessions=sessions,repos=len(repos))),flush=True)
+    return np.concatenate(parts)[:size],offsets[:sessions,0],len(repos)
+
+
+def main():
+    size=128*32768; mask,starts,repos=packed_prefix(size)
+    print(json.dumps(dict(tokens=size,sessions=len(starts),repos=repos)),flush=True)
     for width in (128,4096,32768):
         print(json.dumps(summarize(mask,width,16)),flush=True)
 
