@@ -1,1 +1,10 @@
-{"status":"paired_cpu_experiment_started","notes":"Longer arguments on new train-only repository labels. Prior GPU slot unresolved; no submission.","submission_sha256":null,"run":null,"job":null,"dev_bpb":null,"dev_bpb_tool_args":null,"total_seconds":null}
+{
+  "status": "completed_seed56_train_only_screen",
+  "notes": "Seed 56 long-arg delta -0.00429 BPB over 29,530 bytes, 17/32 repo wins; warrants a second seed, not adoption. Prior GPU slot still unresolved.",
+  "submission_sha256": null,
+  "run": null,
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}

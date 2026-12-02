@@ -1,0 +1,36 @@
+{
+  "manifest": {
+    "digest": "75b0b4905eed1e3adeff94c4e4f29afd7af0f207bdb96a05dc2b8841c7cbf470",
+    "sessions": 32,
+    "arg_bytes": 29530,
+    "min_arg_bytes": 514,
+    "max_arg_bytes": 1963,
+    "scanned": 3091
+  },
+  "arms": {
+    "control": {
+      "digest": "75b0b4905eed1e3adeff94c4e4f29afd7af0f207bdb96a05dc2b8841c7cbf470",
+      "bytes": 29530,
+      "bits": 91035.67705978453,
+      "bpb": 3.082820083297817,
+      "arg_tokens": 8742,
+      "tokens": 22411,
+      "multi": 21,
+      "later_arg_tokens": 4438,
+      "checks": 8
+    },
+    "no_repeat": {
+      "digest": "75b0b4905eed1e3adeff94c4e4f29afd7af0f207bdb96a05dc2b8841c7cbf470",
+      "bytes": 29530,
+      "bits": 90908.96266044676,
+      "bpb": 3.078529043699518,
+      "arg_tokens": 8765,
+      "tokens": 22409,
+      "multi": 21,
+      "later_arg_tokens": 4466,
+      "checks": 8
+    }
+  },
+  "delta": -0.004291039598299129,
+  "repo_wins": 17
+}
