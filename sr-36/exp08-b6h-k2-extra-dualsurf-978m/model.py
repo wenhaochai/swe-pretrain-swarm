@@ -1,12 +1,12 @@
 """Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW UGAU (`MHGAU`)
 + `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
-+ Bidirectional/Gutter-Transducer Conjugate Tables + Unified Bijective-Conjugate / Cache-Tilted Multi-Rate 3TS DynEval.
++ Bidirectional/Gutter-Transducer Conjugate Tables (Pure-Static Causal LM).
 
 Lane: Infra / throughput (MFU) (`nanotb-16/exp10`).
 Builds-on:
   - `nanotb-16/exp09-gen9-sm90-isoctw-ordfhrr-396ce-zero1-2ts` (Gen-9 inter-layer fused trunk, 396-CTA BF16 CE, ZeRO-1 MuonH)
   - `nanotb-13/exp09-holoppmstar-atombridge-lexmix-isoctw-ugau` (Holo-PPM* + AtomBridge + LexMix-V GAU architecture)
-  - `nanotb-30/exp04-isohomocopy-transducerce-syncfreetfmtp-conj3tsdyneval` (IsoHomoCopyTikTok, HomoConj-CE, TF-MTP-{2,3}, Conj-3TS DynEval)
+  - `nanotb-30/exp04` (IsoHomoCopyTikTok, HomoConj-CE, TF-MTP-{2,3})
 
 Every layer in `MHGAU.layers` is strictly a single GAU-class block (`Spec §4`, `O = W_o(U * (A V))`),
 with zero standalone FFN/MLP sublayers and zero external match/copy/cache predictors.
@@ -1362,7 +1362,7 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
 
 
 class _M:
-    """Pure-static causal LM wrapper (Group B, Rule-1 compliant: zero pointer/copy-mixer/TTA).
+    """Pure-static causal LM wrapper (Group B, Rule-1 compliant, fully static weights).
     Supports K=1 single trunk or K>=2 pure-static log-probability ensemble.
     """
 

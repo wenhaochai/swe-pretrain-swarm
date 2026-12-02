@@ -582,7 +582,8 @@ def _pick_shm_root(tag: str) -> str:
             try:
                 st = os.statvfs(base)
                 free_gb = (st.f_bavail * st.f_frsize) / (1024 ** 3)
-                if free_gb >= 4.0:
+                need_gb = 12.0 if base == "/dev/shm" else 4.0
+                if free_gb >= need_gb:
                     root = os.path.join(base, f"nanotb_extra_{tag}_{os.getpid()}")
                     os.makedirs(root, exist_ok=True)
                     return root

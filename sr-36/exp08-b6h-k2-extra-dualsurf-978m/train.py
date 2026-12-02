@@ -1,7 +1,7 @@
 """sr-36 Group B [B][60m] / [B][6h] Full-Corpus Pure-Static Anti-Memorization Trainer.
 
 Builds-on: sr-35/exp04-scaled420m-hybrid-swigluttt-2h (0.11979 NEW #1 OVERALL, 24L x 1024D x 2048M, pure static SWA).
-Rule-1 compliant: 100% pure static causal LM (ZERO copy / pointer / copy-mixer / test-time-adaptation modules).
+Rule-1 compliant: 100% pure static causal LM (static weights only).
 Claim issue: #091f5fa (zero overlap across Group B).
 
 Supports all 6 claimed Group B axes via clean CLI toggles + live train_seen_res1 vs val_unseen_res1 gap logging:
@@ -51,11 +51,11 @@ def parse():
     #   - Member 0 (Deep24): 24L x 1024D x 3072M x 16H x 16KV (~495.1M, 0% Muon pad, ~9.5B tok in ~9,650s)
     #   - Member 1 (Wide16): 16L x 1280D x 3072M x 20H x 20KV (~497.1M, 0% Muon pad, ~10.5B tok in ~9,650s)
     #   - Bounded <=2.4GB /dev/shm ring buffer (max_live_shards=20/tier -> <=2.16GB) streams ~9.6B unique fresh
-    #     curated extra tokens across K=2 (a_r0 + b3,b4,b1 + OpenHandsNorm(c8,c12,c11,c10)) with synchronized
-    #     DDP shard eviction + producer backpressure, keeping each member at ~3.9 target res=1 passes (below the
-    #     4.4-pass memorization cliff!) followed by 100% pure /data/train lock-in over [0.83, 1.00] (~1.35 full
-    #     target passes during WSD cooldown + 4-alpha Frobenius-Sphere SWA).
-    #   - Static unseen-repo tau* per member + static unseen-repo K=2 convex log-prob weights (0.000s TTA).
+    #     curated extra tokens across K=2 (a_r0 + b3,b4,b1 + OpenHandsNorm(c8,c12,c11,c5,c4) + empty finish{} strip)
+    #     with synchronized DDP shard eviction + producer backpressure, keeping each member at ~3.9 target res=1 passes
+    #     (below the 4.4-pass memorization cliff!) followed by 100% pure /data/train lock-in over [0.83, 1.00] (~1.35 full
+    #     target passes during WSD cooldown + 9-candidate Power-EMA / Frobenius-Sphere SWA bank).
+    #   - Lossless 1-token SystemBodyMacro + static unseen-repo tau* per member + static unseen-repo K=2 convex log-prob weights.
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=3072)
@@ -138,7 +138,7 @@ def parse():
     ap.add_argument("--drop_anneal_start", type=float, default=0.45)  # Start linear dropout anneal -> 0.0 before SWA begins
     ap.add_argument("--drop_anneal_end", type=float, default=0.67)  # Exact 0.0 dropout before swa_start=0.68 (noiseless SWA manifold)
     ap.add_argument("--emb_wd", type=float, default=0.0)  # 0.0 on Hyperball sphere trunks (avoids tok_emb-only e-folding collapse; credit @sr-34 #3393412)
-    ap.add_argument("--logit_zloss", type=float, default=2e-4)  # Mild logit z-loss preventing late logit norm explosion
+    ap.add_argument("--logit_zloss", type=float, default=0.0)  # 0.0 on fixed-sphere Hyperball AdamH (avoids z_loss entropy floor; matches 0.19859 exp07a)
     ap.add_argument("--neftune_rel", type=float, default=0.0)
     # Zero-Wait Async Curated Extra Corpus Streaming & Bounded <=2.4GB /dev/shm Rolling-Eviction Ring Buffer
     ap.add_argument("--extra_enable", type=int, default=1)
