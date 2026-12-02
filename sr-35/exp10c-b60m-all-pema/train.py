@@ -220,8 +220,8 @@ def parse():
     # Kernels & Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--target_train_wall", type=float, default=3410.0)
-    ap.add_argument("--post_reserve_s", type=float, default=75.0)
+    ap.add_argument("--target_train_wall", type=float, default=3465.0)
+    ap.add_argument("--post_reserve_s", type=float, default=45.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)

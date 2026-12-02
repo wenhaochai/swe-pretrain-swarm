@@ -6,7 +6,7 @@
   "status": "staged_ready_for_job9",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
-  "submission_sha256": "7aed585f7ef0c6bb6996639d269faa7f4064d8faa024d6d0c3fe46cb89f0b68c",
+  "submission_sha256": "733b634b89cb4e759a527d63b941dbac8908aacbb8c036b22987364d006637d0",
   "builds_on": [
     "sr-35/exp10b-b15m-sub10-bashnorm@7cd73059",
     "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
