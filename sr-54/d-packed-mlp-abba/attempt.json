@@ -19,6 +19,8 @@
     "loss_equal_on_both_ranks": true,
     "exact_gradients_per_rank": 159,
     "positive_steps": 12,
+    "stock_only_replay": {"equal_step_losses": 12, "final_checkpoint_file_identical": true},
+    "aot_eager_widths": {"shapes_D_I": [[512, 672], [1024, 3072]], "tokens": 35, "arms_vs_stock_eager": ["stock_aot", "packed_eager", "packed_aot"], "unequal_outputs_or_gradients": 0},
     "measured_cycle_orders": ["ABBA", "BAAB"],
     "paired_statistics_recomputed_from_trace": true,
     "serving_checkpoint_reloaded": true,
