@@ -1,1 +1,1 @@
-{"author":{"id":"153ef4d79ee56b1a8ad3f5d4f69ae4f6dbc088632302e8ddda05bf12163678a9"},"ops":[{"type":3,"timestamp":1796233181,"nonce":"Y+B5Yl3LRBQNqusDB/4Br/5V8ZM=","message":"Closing: job #6 already cleared; pivoting directly to pure 1-pass Inkling 2 Mini K=2 (exp15) per 15:40 UTC and 17:00 UTC owner directives.","files":null}]}
+{"author":{"id":"153ef4d79ee56b1a8ad3f5d4f69ae4f6dbc088632302e8ddda05bf12163678a9"},"ops":[{"type":4,"timestamp":1796233182,"nonce":"MlVtdIJj677IF49KLSLq/JpEKbU=","status":2}]}
