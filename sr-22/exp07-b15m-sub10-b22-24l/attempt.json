@@ -1,5 +1,15 @@
 {
-  "submission_sha256": "1c59d1b92bd9936dd29eecf0102a007fb1dffb4ff81f5dd86c89605cbec09948",
+  "submission_sha256": "b30a48b37148ab202a35256f527ec04e8a12bb64af000135ebdd61a4122b0785",
   "dev_bpb": null,
-  "notes": "[B][15m-sub10] Pure-static 24L/420M CompleteP (D=1024, M=2048) + B22 anti-memorization stack (wsd_decay=0.78, emb_wd=0.00, annealed MSD-RDrop, DeadSpanCutout, 9-mode BEMA-Tilt/RowGeo SWA) on canonical sub10 subset (sha1(repo_key).endswith('0'), 3709 sessions / 215 repos, ~3.6 passes in <=900s) via non-CUDA Sub10Streamer prefix+hot-swap."
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "target_total_seconds": 900.0,
+  "reached": false,
+  "status": "submitted",
+  "literature_issue": "7e48d0d",
+  "closest": "sr-22/exp07a-b15m-sub10-ctrl24l@08f5568c",
+  "new": "[B][15m-sub10] Pure-static 24L/420M CompleteP (D=1024, M=2048, alpha=0.5, ref_layers=16) + full B22 anti-memorization stack: (1) early linear cooldown wsd_decay=0.78 + emb_wd=0.00, (2) annealed MSD-RDrop (p=0.14, kl_alpha=0.30 -> 0 at swa_start=0.60), (3) input+loss DeadSpanCutout on cat==3 think_dead (p=0.22 -> 0 at swa_start=0.60), (4) 9-mode Dual-Phase BEMA-Tilt/RowGeo SWA ({chord, sphere, ts_hc, rowgeo} x {unif, tail, tilt}) selected on strictly repo-disjoint sub10 holdout, (5) fix_sampler_inversion=1 + non-CUDA Sub10Streamer.",
+  "notes": "[B][15m-sub10] Treatment arm on canonical sub10 subset (sha1(repo_key).endswith('0'), 3709 sessions / 215 repos, target_train_wall=765.0s -> <=900s total). 4-seed 8-pass repo-disjoint verification beat control C1_ctrl_4L across 4/4 seeds (-0.03292 BPB, mem_gap -0.07609 BPB).",
+  "job": 1
 }
