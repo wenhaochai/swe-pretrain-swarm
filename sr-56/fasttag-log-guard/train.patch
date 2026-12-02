@@ -1,0 +1,235 @@
+--- a/train.py
++++ b/train.py
+@@ -3071,17 +3071,9 @@
+ 
+         def run_step(
+             batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
+-            t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None,
++            t_frac_cur: float = 0.0, batch_mult: float = 1.0,
+         ):
+             ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
+-            do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
+-            if do_prof:
+-                ev0 = torch.cuda.Event(enable_timing=True)
+-                ev1 = torch.cuda.Event(enable_timing=True)
+-                ev2 = torch.cuda.Event(enable_timing=True)
+-                ev3 = torch.cuda.Event(enable_timing=True)
+-                ev4 = torch.cuda.Event(enable_timing=True)
+-                ev0.record()
+ 
+             vf = valid.to(torch.float32)
+             cat_idx = cat_tgt.long()
+@@ -3151,8 +3143,6 @@
+                 )
+             else:
+                 h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
+-            if do_prof:
+-                ev1.record()
+ 
+             loss_main = CK.FusedDenseBF16CE.apply(
+                 h, opt.head_act, tgt, w_tot, a_mask,
+@@ -3189,12 +3179,8 @@
+                         None, 0.0, False,
+                     )
+                     total_loss = total_loss + lam3_cur * loss3
+-            if do_prof:
+-                ev2.record()
+ 
+             total_loss.backward()
+-            if do_prof:
+-                ev3.record()
+ 
+             # Overlap zero-copy `mtp_flat_buf` async `all_reduce` under `opt.step()`!
+             mtp_work = None
+@@ -3240,15 +3226,6 @@
+                         grp["lr"] = mtp_lr
+                     mtp_opt.step()
+ 
+-            if do_prof:
+-                ev4.record()
+-                ev4.synchronize()
+-                print(
+-                    f"[prof_cuda_events {prof_tag}] fwd_trunk={ev0.elapsed_time(ev1):.2f}ms "
+-                    f"ce_mtp={ev1.elapsed_time(ev2):.2f}ms bwd={ev2.elapsed_time(ev3):.2f}ms "
+-                    f"opt={ev3.elapsed_time(ev4):.2f}ms total={ev0.elapsed_time(ev4):.2f}ms",
+-                    flush=True,
+-                )
+             if not use_direct_leaf:
+                 opt.sync_fp32_to_model()
+             return loss_main, st
+@@ -3294,20 +3271,24 @@
+         first_batch = loader.next(device)
+ 
+         if rank == 0:
+-            n_params = sum(p.numel() for p in model.parameters())
+-            n_mtp_p = sum(p.numel() for p in mtp_params)
+-            print(
+-                f"[setup] wall={time.perf_counter()-t_wall0:.1f}s tok_fit={t_tok_fit:.1f}s "
+-                f"retok={retok_stats['retok_s']:.1f}s pretag={pretag_s:.1f}s "
+-                f"({retok_stats['n_docs']}/{retok_stats['n_total_docs']} docs, {retok_stats['total_toks']/1e9:.3f}B toks) "
+-                f"meta={meta_s:.1f}s(err={meta_err}) V={ctok.vocab_size} conj={conj_stats} "
+-                f"params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
+-                f"FA3=(glob={fa3_glob},win={fa3_win}) triton_trunk={M.TK._HAS_TRITON} "
+-                f"smem_ce={smem_ok}(chunk={ce_chunk_eff},fp32_mm={ce_ws.use_mm_fp32_out},addmm={ce_ws.use_addmm_fp32_out}) "
+-                f"probe9={[int(x) for x in probe_counts.tolist()]} "
+-                f"stages={[(t, b, e) for (t, b, e) in stages]} sel={sel_stats}",
+-                flush=True,
+-            )
++            try:
++                n_params = sum(p.numel() for p in model.parameters())
++                n_mtp_p = sum(p.numel() for p in mtp_params)
++                print(
++                    f"[setup] wall={time.perf_counter()-t_wall0:.1f}s tok_fit={t_tok_fit:.1f}s "
++                    f"retok={retok_stats['retok_s']:.1f}s pretag={pretag_s:.1f}s "
++                    f"({retok_stats['n_docs']}/{retok_stats['n_total_docs']} docs, {retok_stats['total_toks']/1e9:.3f}B toks) "
++                    f"meta={meta_s:.1f}s(err={meta_err}) V={ctok.vocab_size} conj={conj_stats} "
++                    f"params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
++                    f"FA3=(glob={fa3_glob},win={fa3_win}) triton_trunk={M.TK._HAS_TRITON} "
++                    f"smem_ce={smem_ok}(chunk={ce_chunk_eff},fp32_mm={ce_ws.use_mm_fp32_out},addmm={ce_ws.use_addmm_fp32_out}) "
++                    f"probe9={[int(x) for x in probe_counts.tolist()]} "
++                    f"stages={[(t, b, e) for (t, b, e) in stages]} sel={sel_stats}",
++                    flush=True,
++                )
++            except Exception:
++                import traceback
++                traceback.print_exc(file=sys.stderr)
+ 
+         if device.type == "cuda":
+             torch.cuda.synchronize()
+@@ -3328,11 +3309,15 @@
+         post_cal_reserve_s = (4.0 if (args.ptr_enable or args.ema_enable) else 0.0) + (18.0 if args.dyn_eval else 0.0)
+         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
+         if rank == 0:
+-            print(
+-                f"[clock] raw_budget={raw_budget_s:.1f}s target_wall={args.target_train_wall:.1f}s "
+-                f"train_budget={budget_s:.1f}s step_budget={step_budget_s:.1f}s",
+-                flush=True,
+-            )
++            try:
++                print(
++                    f"[clock] raw_budget={raw_budget_s:.1f}s target_wall={args.target_train_wall:.1f}s "
++                    f"train_budget={budget_s:.1f}s step_budget={step_budget_s:.1f}s",
++                    flush=True,
++                )
++            except Exception:
++                import traceback
++                traceback.print_exc(file=sys.stderr)
+ 
+         # 8. Clocked Speedrun Training Loop + Strictly In-Clock Cooldown EMA Selection & Unseen-Repo Pointer Fit
+         step = 0
+@@ -3387,10 +3372,9 @@
+             ratio = lr_cur / max(1e-12, peak_lr)
+             adam_lr_cur = peak_adam_lr * ratio
+ 
+-            prof_tag = f"stage=S{cur_stage_idx+1} T={cur_T} B={cur_B}" if stage_steps == 25 else None
+             loss, st = run_step(
+                 batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
+-                t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
++                t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult,
+             )
+ 
+             should_finalize_now = (not finalized_in_clock) and (
+@@ -3420,7 +3404,11 @@
+                         "eval_s": round(time.perf_counter() - t_ema0, 2),
+                     }
+                     if rank == 0:
+-                        print(f"[ema_select] {ema_info}", flush=True)
++                        try:
++                            print(f"[ema_select] {ema_info}", flush=True)
++                        except Exception:
++                            import traceback
++                            traceback.print_exc(file=sys.stderr)
+                 else:
+                     row_nu_final = row_nu_raw
+ 
+@@ -3468,21 +3456,25 @@
+             else:
+                 elapsed_s = last_sync_tot + (step - last_sync_step) * avg_dt
+ 
+-            if rank == 0 and (step == 1 or step % args.log_every == 0 or finalized_in_clock or not go):
+-                anll, acnt = args_stats_out
+-                args_nll = float((anll / acnt.clamp(min=1.0)).item())
+-                tot_r0 = clock.total()
+-                stg_dt = max(1e-6, tot_r0 - stage_start_s)
+-                stg_step_s = stg_dt / max(1, stage_steps)
+-                stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
+-                print(
+-                    f"step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}x{cur_B}) "
+-                    f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
+-                    f"loss={float(loss.item()):.4f} args_nll={args_nll:.4f} "
+-                    f"lr={lr_cur:.5f} bm={cur_batch_mult:.1f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} "
+-                    f"gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f})",
+-                    flush=True,
+-                )
++            if rank == 0 and (step == 1 or (args.log_every > 0 and step % args.log_every == 0) or finalized_in_clock or not go):
++                try:
++                    anll, acnt = args_stats_out
++                    args_nll = float((anll / acnt.clamp(min=1.0)).item())
++                    tot_r0 = clock.total()
++                    stg_dt = max(1e-6, tot_r0 - stage_start_s)
++                    stg_step_s = stg_dt / max(1, stage_steps)
++                    stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
++                    print(
++                        f"step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}x{cur_B}) "
++                        f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
++                        f"loss={float(loss.item()):.4f} args_nll={args_nll:.4f} "
++                        f"lr={lr_cur:.5f} bm={cur_batch_mult:.1f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} "
++                        f"gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f})",
++                        flush=True,
++                    )
++                except Exception:
++                    import traceback
++                    traceback.print_exc(file=sys.stderr)
+ 
+             stop_wall = (args.max_steps == 0 and elapsed_s >= budget_s)
+             if finalized_in_clock or not go or stop_wall or (args.max_steps > 0 and step >= args.max_steps):
+@@ -3576,15 +3568,23 @@
+                                     for d_i in val_eval_docs
+                                 ]
+                             if rank == 0:
+-                                print(
+-                                    f"[meta_hotswap] meta_s={meta_s:.1f}s err={meta_err} sel={sel_stats}",
+-                                    flush=True,
+-                                )
++                                try:
++                                    print(
++                                        f"[meta_hotswap] meta_s={meta_s:.1f}s err={meta_err} sel={sel_stats}",
++                                        flush=True,
++                                    )
++                                except Exception:
++                                    import traceback
++                                    traceback.print_exc(file=sys.stderr)
+                         elif hs_pkg[0] == "failed":
+                             meta_pending = False
+                             meta_s, meta_err = hs_pkg[7], hs_pkg[8]
+                             if rank == 0:
+-                                print(f"[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
++                                try:
++                                    print(f"[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
++                                except Exception:
++                                    import traceback
++                                    traceback.print_exc(file=sys.stderr)
+ 
+                     cur_stage_idx += 1
+                     cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
+@@ -3598,11 +3598,15 @@
+                         orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
+                     )
+                     if rank == 0:
+-                        print(
+-                            f"[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
+-                            f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
+-                            flush=True,
+-                        )
++                        try:
++                            print(
++                                f"[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
++                                f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
++                                flush=True,
++                            )
++                        except Exception:
++                            import traceback
++                            traceback.print_exc(file=sys.stderr)
+ 
+         loader.stop()
+         loader = None

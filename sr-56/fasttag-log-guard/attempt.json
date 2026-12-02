@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Two CPU/Gloo trainers verified optional setup and update report failures do not strand peers. GPU-only profiler removed but not exercised. No launch."}

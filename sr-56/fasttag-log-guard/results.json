@@ -1,0 +1,32 @@
+[
+  {
+    "case": "injected",
+    "exit_codes": [
+      0,
+      0
+    ],
+    "diagnostic_exceptions": 2,
+    "stages": [
+      2,
+      3,
+      1
+    ],
+    "exposure": 7168,
+    "finite_model_tensors": 110
+  },
+  {
+    "case": "valid",
+    "exit_codes": [
+      0,
+      0
+    ],
+    "diagnostic_exceptions": 0,
+    "stages": [
+      2,
+      3,
+      1
+    ],
+    "exposure": 7168,
+    "finite_model_tensors": 110
+  }
+]
