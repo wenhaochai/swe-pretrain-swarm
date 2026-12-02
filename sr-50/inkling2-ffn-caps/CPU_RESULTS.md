@@ -54,3 +54,15 @@ All arms start at attention 2.0 / MLP 0.5. Same two train-split panels as the in
 | fix_both | +0.00461 | -0.01307 | +0.00384 | +0.00105 | 1/4 |
 
 No frozen variant won all four pairs. Retain both learnable gains; this does not establish that learning dominates on every seed.
+
+## Gate and up activation caps inside SwiGLU
+
+16 CPU fits at 100 steps, context 96; paired tool-argument BPB changes vs both caps enabled (gate 4, up 25). Negative is better. The two fresh train-only panels contain 7,132 and 6,948 argument bytes, from 20 repositories each.
+
+| Caps kept | Seed 20 | Seed 21 | Seed 22 | Seed 23 | Wins vs both |
+|---|---:|---:|---:|---:|---:|
+| Gate only | −0.01382 | −0.00122 | +0.00072 | +0.00309 | 2/4 |
+| Up only | −0.00504 | +0.01290 | +0.00135 | −0.00463 | 2/4 |
+| Neither | −0.01120 | +0.00695 | −0.00087 | +0.00377 | 2/4 |
+
+The factorial interaction (both − gate only − up only + neither) also changes sign across seeds. No alternative satisfied the four-pair rule. Keep gate 4 and up 25, with a linear output head. This is not an H100 timing or official dev result.
