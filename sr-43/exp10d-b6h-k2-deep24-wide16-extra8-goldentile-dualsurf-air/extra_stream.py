@@ -253,7 +253,30 @@ class AsyncExtraCorpusBuilder:
         self.train_res1_repos = set(train_res1_repos or ())
         self.smoke_mode = bool(smoke_mode)
 
-        self.sub = self.subsets[self.rank] if self.rank < len(self.subsets) else None
+        if not self.subsets:
+            self.sub = None
+            self.sub_shard_id = 0
+            self.sub_num_shards = 1
+        elif self.rank < len(self.subsets):
+            self.sub = self.subsets[self.rank]
+            if (not self.smoke_mode) and self.world > len(self.subsets):
+                assigned = [self.subsets[r % len(self.subsets)] for r in range(self.world)]
+                same_ranks = [r for r, s in enumerate(assigned) if s == self.sub]
+                self.sub_shard_id = same_ranks.index(self.rank)
+                self.sub_num_shards = len(same_ranks)
+            else:
+                self.sub_shard_id = 0
+                self.sub_num_shards = 1
+        elif (not self.smoke_mode) and self.world > len(self.subsets):
+            assigned = [self.subsets[r % len(self.subsets)] for r in range(self.world)]
+            self.sub = assigned[self.rank]
+            same_ranks = [r for r, s in enumerate(assigned) if s == self.sub]
+            self.sub_shard_id = same_ranks.index(self.rank)
+            self.sub_num_shards = len(same_ranks)
+        else:
+            self.sub = None
+            self.sub_shard_id = 0
+            self.sub_num_shards = 1
         self.gz_path = os.path.join(self.extra_dir, self.sub, "sessions.jsonl.gz") if self.sub else None
         if self.gz_path and not os.path.isfile(self.gz_path):
             self.sub = None
@@ -306,6 +329,9 @@ class AsyncExtraCorpusBuilder:
         train_all_repos = self.train_all_repos
         train_res1_repos = self.train_res1_repos
         has_repo_tiers = bool(train_all_repos)
+        stride_tier0 = has_repo_tiers and (len(train_all_repos) < 1000)
+        sub_shard_id = int(self.sub_shard_id)
+        sub_num_shards = int(self.sub_num_shards)
 
         def _publish(f_tok, f_cat, done: bool):
             nonlocal ver
@@ -388,6 +414,8 @@ class AsyncExtraCorpusBuilder:
                             if not ln:
                                 continue
                             n_seen += 1
+                            if sub_num_shards > 1 and ((n_seen - 1) % sub_num_shards) != sub_shard_id:
+                                continue
                             # Fast bytes pre-filter BEFORE json.loads (skips ~55% unresolved lines in <1us)
                             if require_res1:
                                 head = ln[:512]
@@ -416,8 +444,8 @@ class AsyncExtraCorpusBuilder:
                                                 doc_tier = 1  # Tier R1: rescued res0-only repo!
                                             else:
                                                 doc_tier = 2  # Tier R2: already res=1 repo
-                            # Only stride Tier R2; ALWAYS keep 100% of Tier R0 (new) & Tier R1 (rescued)!
-                            if doc_tier == 2 and stride > 1:
+                            # Stride Tier R2 (and Tier R0 when sub10_repo_filter narrows train_all_repos < 1000) so language-sorted b4/b1 sweep 0..100%; ALWAYS keep 100% of Tier R1 rescued repos!
+                            if stride > 1 and (doc_tier == 2 or (stride_tier0 and doc_tier == 0)):
                                 n_r2_pass += 1
                                 if (n_r2_pass - 1) % stride != 0:
                                     continue
@@ -691,7 +719,13 @@ def pack_extra_bins_for_phase(
         chosen = list(extra_entries)
 
     tw = tier_weights or {}
-    weights = np.array([max(0.05, float(tw.get(e["sub"], 1.0))) for e in chosen], dtype=np.float64)
+    sub_counts = {}
+    for e in chosen:
+        sub_counts[e["sub"]] = sub_counts.get(e["sub"], 0) + 1
+    weights = np.array(
+        [max(0.05, float(tw.get(e["sub"], 1.0))) / float(max(1, sub_counts.get(e["sub"], 1))) for e in chosen],
+        dtype=np.float64,
+    )
     # Soft-damp subsets still tiny (<20M toks) relative to fully streamed subsets so early snapshots don't over-repeat
     toks_arr = np.array([max(1.0, float(e["n_toks"])) for e in chosen], dtype=np.float64)
     size_cap = np.minimum(1.0, toks_arr / max(1.0, min(50_000_000.0, float(np.max(toks_arr)))))
