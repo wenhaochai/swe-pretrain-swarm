@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as td:
         cmd.extend(['--mtp2_weight',str(weights[0]),'--mtp3_weight',str(weights[1])])
         t0=time.monotonic();subprocess.run(cmd,env=env,check=True);dt=time.monotonic()-t0
         m=score.load_model(str(code),str(out),torch.device('cpu'));rows={};fit=[v['text'] for v in train[:8]];hold=[v['text'] for v in held]
-        rows['mtp_weights']=weights;rows['windows']=[b.window for b in m.model.layers];assert rows['mtp_weights']=weights;rows['windows']==widths+[0]
+        rows['mtp_weights']=weights;rows['windows']=[b.window for b in m.model.layers];assert rows['windows']==widths+[0]
         rows['final']=evaluate(m,fit,hold);
         initial=work/(label+'-initial');initial.mkdir()
         for f in ('config.json','custom_tok.json'):(initial/f).symlink_to(out/f)
