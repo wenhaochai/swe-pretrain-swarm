@@ -9,4 +9,10 @@ python -I replay/pack.py --out /tmp/sr56-stock-1pass-ckpt.tar.gz
 
 `attempt.json` identifies the reproducible archive. `job/` contains **separate** drop-ins/tests; neither the AttnRes nor optimizer changes are active in the checkpoint experiment. For stock or split-checkpoint recipe forks, `job/inkling_1pass_exec.py` documents an opt-in per-call policy. Do not infer 24-layer memory fit from a 12-layer run. No physical H100 speedup is claimed.
 
+## Independent kernel checks
+
+For an owner-stock model module `M`, call `patch_inkling_attnres_v2(M)` from `job/inkling_attnres_v2.py`; the installer is specific to the stock model layout. Pass `mlp_post_prenormed=...` if supplying a downstream MLP that accepts pre-normalized BF16 inputs. One-pass checkpointing remains stock unless explicitly changed separately. Multi-query backward has per-query FP32 temporary gradients; see the module before enabling at production sizes. Use `patch_muonh(train)` before constructing the stock optimizer for fused FP32 Newton–Schulz epilogues. This module does not shard gradients or optimizer state.
+
+The AttnRes suite passed 23 CPU/offline tests (including SM90 compilation at D=512) and 12 separate Triton interpreter comparisons. Four-update synthetic trajectories at one and three passes matched stock on CPU, including logits, losses and gradients. Six-step MuonH CPU state/resume parity passed. None of these tests measures H100 runtime or tool-argument BPB.
+
 Builds-on: sr-56/d-inkling-msggate-dynsconv-h100@fd9e2f3b (benchmark packaging conventions); owner `/opt/start/arch/inkling_2_mini` (model and trainer).
