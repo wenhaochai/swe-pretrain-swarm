@@ -37,3 +37,15 @@ With implicit contraction disabled, `check_saved_sm90.py` produced both SM90 cub
 taskset -c 2 env TRITON_INTERPRET=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python3 -IB saved_state_vjp.py
 taskset -c 3 env OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python3 -IB check_saved_sm90.py
 ```
+
+## Activation-only recomputation in the trainer
+
+`recompute_act.py` keeps the two original bf16 GEMM outputs, then recomputes tanh and sigmoid in backward. It does not pack projections or replace RMSNorm, down projection, or ShortConv. The two experimental arms have the same forward and save the same tensors; only their backward arithmetic differs.
+
+With six **synthetic CPU eager MuonH updates** per arm, `ordered` matched stock loss and all 159 state tensors after every update in both 1-pass and 3-pass. `factored` matched the first 1-pass update but changed 133 tensors at update 2; in 3-pass it changed 132 tensors on the first update. Its largest absolute loss differences were 0.01160 and 0.13978, respectively. This is a counterexample to certifying this particular backward from a single successful update.
+
+At N=35, I=672, the unique storages saved for backward **inside the eager activation only** totaled 564,480 bytes (six storages, 24 bytes/element) for stock, versus 94,080 bytes (two, 4 bytes/element) for recomputation. This does not measure process peak, compiled memory, GPU memory, or speed. Recomputation adds work; no throughput benefit is established. No change made to either official trainer.
+
+```
+taskset -c 2 env OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python3 -IB test_act_trajectory.py --json /tmp/trajectory-new.json
+```

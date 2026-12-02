@@ -1,0 +1,236 @@
+{
+ "backend": "CPU eager",
+ "torch": "2.10.0+cu128",
+ "memory": {
+  "stock": {
+   "storages": 6,
+   "bytes": 564480,
+   "elements": 23520,
+   "bytes_per_element": 24.0
+  },
+  "ordered": {
+   "storages": 2,
+   "bytes": 94080,
+   "elements": 23520,
+   "bytes_per_element": 4.0
+  }
+ },
+ "rows": [
+  {
+   "passes": 1,
+   "arm": "factored",
+   "steps": [
+    {
+     "step": 1,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    },
+    {
+     "step": 2,
+     "different": 133,
+     "tensors": 159,
+     "max_weight_abs": 0.00030656997114419937,
+     "loss_abs": 0.0,
+     "first_different": "embed_norm"
+    },
+    {
+     "step": 3,
+     "different": 134,
+     "tensors": 159,
+     "max_weight_abs": 0.005062021315097809,
+     "loss_abs": 7.152557373046875e-05,
+     "first_different": "embed_norm"
+    },
+    {
+     "step": 4,
+     "different": 134,
+     "tensors": 159,
+     "max_weight_abs": 0.009228721261024475,
+     "loss_abs": 0.00025081634521484375,
+     "first_different": "embed_norm"
+    },
+    {
+     "step": 5,
+     "different": 134,
+     "tensors": 159,
+     "max_weight_abs": 0.012767750769853592,
+     "loss_abs": 0.011598587036132812,
+     "first_different": "embed_norm"
+    },
+    {
+     "step": 6,
+     "different": 134,
+     "tensors": 159,
+     "max_weight_abs": 0.015832901000976562,
+     "loss_abs": 0.0019230842590332031,
+     "first_different": "embed_norm"
+    }
+   ]
+  },
+  {
+   "passes": 1,
+   "arm": "ordered",
+   "steps": [
+    {
+     "step": 1,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    },
+    {
+     "step": 2,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    },
+    {
+     "step": 3,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    },
+    {
+     "step": 4,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    },
+    {
+     "step": 5,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    },
+    {
+     "step": 6,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    }
+   ]
+  },
+  {
+   "passes": 3,
+   "arm": "factored",
+   "steps": [
+    {
+     "step": 1,
+     "different": 132,
+     "tensors": 159,
+     "max_weight_abs": 0.008000001311302185,
+     "loss_abs": 0.0,
+     "first_different": "final_input_query"
+    },
+    {
+     "step": 2,
+     "different": 158,
+     "tensors": 159,
+     "max_weight_abs": 0.014051195234060287,
+     "loss_abs": 0.0055370330810546875,
+     "first_different": "embed_norm"
+    },
+    {
+     "step": 3,
+     "different": 158,
+     "tensors": 159,
+     "max_weight_abs": 0.018751496449112892,
+     "loss_abs": 0.006608486175537109,
+     "first_different": "embed_norm"
+    },
+    {
+     "step": 4,
+     "different": 158,
+     "tensors": 159,
+     "max_weight_abs": 0.0228412002325058,
+     "loss_abs": 0.07773351669311523,
+     "first_different": "embed_norm"
+    },
+    {
+     "step": 5,
+     "different": 158,
+     "tensors": 159,
+     "max_weight_abs": 0.02646692469716072,
+     "loss_abs": 0.04228782653808594,
+     "first_different": "embed_norm"
+    },
+    {
+     "step": 6,
+     "different": 158,
+     "tensors": 159,
+     "max_weight_abs": 0.03222820162773132,
+     "loss_abs": 0.13978004455566406,
+     "first_different": "embed_norm"
+    }
+   ]
+  },
+  {
+   "passes": 3,
+   "arm": "ordered",
+   "steps": [
+    {
+     "step": 1,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    },
+    {
+     "step": 2,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    },
+    {
+     "step": 3,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    },
+    {
+     "step": 4,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    },
+    {
+     "step": 5,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    },
+    {
+     "step": 6,
+     "different": 0,
+     "tensors": 159,
+     "max_weight_abs": 0.0,
+     "loss_abs": 0.0,
+     "first_different": null
+    }
+   ]
+  }
+ ]
+}
