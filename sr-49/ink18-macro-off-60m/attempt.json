@@ -1,0 +1,28 @@
+{
+  "status": "prepared_not_submitted",
+  "job": null,
+  "submission_sha256": "c31c533c25007a0d337a3b9d179c16a4651cda34be9c1b69b0c967f7a31403d0",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "matched_to": {
+    "job": 5,
+    "recipe_commit": "12534f5b0a585e4d91d4948f99b79169035456dd",
+    "submission_sha256": "a5870a938aedfdf7891bc8169094fd3124c74219f66de0c4ce79b8a0e3f60f79"
+  },
+  "contrast": "Compared all 12 files in the packed control with the submitted job 5 archive and the source commit. Names and modes match. Eleven files are byte-identical; the sole changed byte in train.py changes the default of --system_macro from 1 to 0. No timing, architecture, data, or other recipe changes. Both use 18 layers, one pass, width 1024, a 3420 s target train wall and a 3600 s budget.",
+  "preflight": {
+    "scope": "Local two-rank reduced-width CPU smoke, not a one-hour run or a dev evaluation. No explicit --system_macro override. Fit on native /data/train rows [0,24); official stateless scorer on turns from disjoint train rows 24 and 25.",
+    "steps": 2,
+    "tokenizer_log": "[tokenizer] system_macro=0 learned=0",
+    "saved_system_bodies": {},
+    "tool_argument_bytes": 206,
+    "roundtrip_failures": 0,
+    "offset_failures": 0,
+    "causal_max_diff": 0.0,
+    "stateless_max_diff": 0.0,
+    "stateless_skipped": false,
+    "lossless_check": "Reloaded the saved tokenizer and verified scalar = batch = plain BPE IDs, and exact UTF-8 encode/decode round trips for eight complete native train sessions [24,32), totaling 1648299 bytes."
+  }
+}
