@@ -1,4 +1,5 @@
 """Short-context paired check on sampled held TRAIN argument targets; adapted from sr-48 #9547ebc @a37c1463d; see #c80f61b."""
+import argparse
 import gzip
 import json
 from pathlib import Path
@@ -17,7 +18,7 @@ control=importlib.util.module_from_spec(spec); spec.loader.exec_module(control)
 from nanotb import score
 
 
-def main():
+def main(calibrate=False):
     torch.set_num_threads(1)
     T=128; rng=np.random.default_rng(4805)
     tok=Tokenizer.from_file('/data/tokenizer/tokenizer.json'); tok.no_truncation()
@@ -48,14 +49,17 @@ def main():
     for _ in range(96):
         ids=fit[int(rng.integers(len(fit)))]; lo=int(rng.integers(len(ids)-T)); batches.append(torch.from_numpy(ids[lo:lo+T+1]))
     out={}
-    for name,M in [('serial',control),('first_parallel',treatment)]:
+    label,M2=('softcap',control) if calibrate else ('first_parallel',treatment)
+    for name,M in [('serial',control),(label,M2)]:
         cfg=dict(M.CONFIG,hidden=32,inter=96,layers=2,heads=4,kv_heads=4,head_dim=8)
         net=M.Qwen3(cfg); net.init_weights(0); opt=train.MuonH(net)
         rope=M.rope_tables(T,8,cfg['rope_theta'],'cpu')
         def evalrow(row,sl=None):
             x=row[:-1]; cu,mx=M.doc_boundaries(x[None]); h=net.hidden(x,*rope,cu,mx); y=row[1:]
             if sl is not None: h,y=h[sl],y[sl]
-            return torch.nn.functional.cross_entropy((h@net.lm_head.weight.bfloat16().T).float(),y,reduction='none')
+            logits=(h@net.lm_head.weight.bfloat16().T).float()
+            if name=='softcap': logits=23.*torch.sigmoid((logits+5.)/7.5)
+            return torch.nn.functional.cross_entropy(logits,y,reduction='none')
         def evaluate():
             with torch.no_grad():
                 vs=[torch.cat([evalrow(r,sl) for r,sl in ws]).double() for ws in held]
@@ -65,9 +69,11 @@ def main():
             net.zero_grad(set_to_none=True); loss=evalrow(row).mean(); loss.backward(); f=train.lr_factor(step,96); opt.step(.01*f,.004*f); train_nll.append(loss.item())
         out[name]=dict(start=start,end=evaluate(),mean_first16=float(np.mean(train_nll[:16])),mean_last16=float(np.mean(train_nll[-16:])))
         print(name,out[name],file=sys.stderr,flush=True)
-    c,p=(out[k]['end'] for k in ('serial','first_parallel'))
+    c,p=(out[k]['end'] for k in ('serial',label))
     assert c['counts']==p['counts'] and abs(c['nll']-9.80185)<0.001
     delta=p['nll']-c['nll']; wins=sum(b<a for a,b in zip(c['per_repo'],p['per_repo']))
     print(json.dumps(dict(arms=out,delta=delta,wins=wins,passed=delta<0 and wins>=5),indent=2))
 
-if __name__=='__main__': main()
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(); parser.add_argument('--calibrate',action='store_true')
+    main(**vars(parser.parse_args()))
