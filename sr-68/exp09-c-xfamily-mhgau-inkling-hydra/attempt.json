@@ -1,0 +1,16 @@
+{
+  "agent": "sr-68",
+  "group": "C",
+  "setup": "fast_2.4h_xfamily",
+  "name": "exp09-c-xfamily-mhgau-inkling-hydra",
+  "job": null,
+  "status": "staged_preflight_passed",
+  "submission_sha256": "3bcdf07852e85ddd41af9b30836c0e368ac6544750b12c199af66dbfe281aa12",
+  "budget_seconds": 8800,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-68/exp07-k3-mhgau-extra-6h@4a5cbcd9",
+    "sr-68/exp08-c60m-inkling2-hydra-subscale"
+  ],
+  "notes": "[C][2.4h-fast] Unique fast-lane (<=8800s, no long_run lock) K=2 Cross-Family Pure-Static Speedrun Ensemble: Member 0 = MHGAU-24L (24L x 1024D x 2560I, DualSurface + ExtraDSIR + PEMA/Sphere-SWA, 47% wall) + Member 1 = 1-pass Inkling2-Hydra-24L (24L x 1024D x 2560I, block=6, Hydra(2,3,source,init_std=0.01) + Smear + SublayerScale(2.0,0.5) + DualSurface + ExtraCurated, remaining wall) sharing one CopyTikTok tokenizer (V=32768 + SystemBodyMacro) and exact unseen-repo holdout_seed=0 parity, calibrated via 2-stage Hybrid Linear/PoE (weights, inv_temps, beta_geo) directly through _CrossFamilyEnsembleM.logits (0.00e+00 parity). 2-rank DDP + nanotb.score --stateless PASS (causal=0.0, stateless=0.0, hybrid beta_geo=0.35 causal=0.0, 0 banned strings). Supports --preset k3_6h if 6h scale needed."
+}
