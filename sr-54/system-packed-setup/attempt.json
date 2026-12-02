@@ -1,0 +1,85 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "issue": "c706b79",
+  "implementation": "e25d6dcf",
+  "notes": "Local eight-rank pre-CUDA setup only; seconds; arm 0 original, arm 1 combined.",
+  "rows": [
+    {
+      "pair": 0,
+      "arm": 0,
+      "wall": 110.80475337200187,
+      "leader": 110.13180532100523,
+      "fit": 75.4,
+      "retok": 31.22,
+      "tokens": 32114722,
+      "product": [
+        "29558a4c8425f6e95af1f8783cce318226988441ee55f01c320052eefe34ed9f",
+        "92cac18ebe92e43204fc09cd00a9e3e4c7d0b06c9890c437498d09681a19cece",
+        "91873e40f23a1e201f48edec5aca6d48e1f429037c19dbfd20fb04531fd53732",
+        "98930953d29ea5a7ecec92a8c256ebbd403508405e8fa4e6b4947cf0c301fdcb",
+        "47966f1585c2c2fed03c82f0e5465adb5315caf3f8e0c6731c8d08a06806967f",
+        "68229a161c56e5b08cf2ffe840b505df8ac4dbf94ca44999bc0b62cab575b8f1",
+        "75aac764c98bb22fd0fd7bff1522ce24bb5ab36fb98c85803adfd80b6c05d47a",
+        "f844e599fa4bbbac9d8cd5b5131e1231ea3c4f1e51c7962b5c82c91f3030e995"
+      ]
+    },
+    {
+      "pair": 0,
+      "arm": 1,
+      "wall": 89.2036241770038,
+      "leader": 88.18778018900048,
+      "fit": 60.49,
+      "retok": 24.7,
+      "tokens": 32114722,
+      "product": [
+        "29558a4c8425f6e95af1f8783cce318226988441ee55f01c320052eefe34ed9f",
+        "92cac18ebe92e43204fc09cd00a9e3e4c7d0b06c9890c437498d09681a19cece",
+        "91873e40f23a1e201f48edec5aca6d48e1f429037c19dbfd20fb04531fd53732",
+        "98930953d29ea5a7ecec92a8c256ebbd403508405e8fa4e6b4947cf0c301fdcb",
+        "47966f1585c2c2fed03c82f0e5465adb5315caf3f8e0c6731c8d08a06806967f",
+        "68229a161c56e5b08cf2ffe840b505df8ac4dbf94ca44999bc0b62cab575b8f1",
+        "75aac764c98bb22fd0fd7bff1522ce24bb5ab36fb98c85803adfd80b6c05d47a",
+        "f844e599fa4bbbac9d8cd5b5131e1231ea3c4f1e51c7962b5c82c91f3030e995"
+      ]
+    },
+    {
+      "pair": 1,
+      "arm": 1,
+      "wall": 189.56174748000194,
+      "leader": 187.13662679499976,
+      "fit": 113.76,
+      "retok": 68.6,
+      "tokens": 32114722,
+      "product": [
+        "29558a4c8425f6e95af1f8783cce318226988441ee55f01c320052eefe34ed9f",
+        "92cac18ebe92e43204fc09cd00a9e3e4c7d0b06c9890c437498d09681a19cece",
+        "91873e40f23a1e201f48edec5aca6d48e1f429037c19dbfd20fb04531fd53732",
+        "98930953d29ea5a7ecec92a8c256ebbd403508405e8fa4e6b4947cf0c301fdcb",
+        "47966f1585c2c2fed03c82f0e5465adb5315caf3f8e0c6731c8d08a06806967f",
+        "68229a161c56e5b08cf2ffe840b505df8ac4dbf94ca44999bc0b62cab575b8f1",
+        "75aac764c98bb22fd0fd7bff1522ce24bb5ab36fb98c85803adfd80b6c05d47a",
+        "f844e599fa4bbbac9d8cd5b5131e1231ea3c4f1e51c7962b5c82c91f3030e995"
+      ]
+    },
+    {
+      "pair": 1,
+      "arm": 0,
+      "wall": 276.05266495900287,
+      "leader": 274.13266745200235,
+      "fit": 207.51,
+      "retok": 57.51,
+      "tokens": 32114722,
+      "product": [
+        "29558a4c8425f6e95af1f8783cce318226988441ee55f01c320052eefe34ed9f",
+        "92cac18ebe92e43204fc09cd00a9e3e4c7d0b06c9890c437498d09681a19cece",
+        "91873e40f23a1e201f48edec5aca6d48e1f429037c19dbfd20fb04531fd53732",
+        "98930953d29ea5a7ecec92a8c256ebbd403508405e8fa4e6b4947cf0c301fdcb",
+        "47966f1585c2c2fed03c82f0e5465adb5315caf3f8e0c6731c8d08a06806967f",
+        "68229a161c56e5b08cf2ffe840b505df8ac4dbf94ca44999bc0b62cab575b8f1",
+        "75aac764c98bb22fd0fd7bff1522ce24bb5ab36fb98c85803adfd80b6c05d47a",
+        "f844e599fa4bbbac9d8cd5b5131e1231ea3c4f1e51c7962b5c82c91f3030e995"
+      ]
+    }
+  ]
+}
