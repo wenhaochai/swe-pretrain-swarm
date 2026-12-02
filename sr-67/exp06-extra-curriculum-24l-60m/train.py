@@ -119,6 +119,7 @@ def parse():
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
     ap.add_argument("--emb_wd", type=float, default=0.0)
+    ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--cooldown_b2", type=float, default=0.992)
     ap.add_argument("--cooldown_muon_b2", type=float, default=0.985)
     # Group B: DualSurface + Anti-Memorization Regularizers (pluggable exp06 winners)
@@ -977,11 +978,11 @@ def main():
     if rank == 0:
         print(
             f"[model] Pure-Static MHGAU {args.layers}L x {args.hidden}D (mlp={args.mlp_dim}) "
-            f"V={V} params={n_params / 1e6:.2f}M windows={layer_windows[:6]}...",
+            f"V={V} params={n_params / 1e6:.2f}M row_eq={args.head_row_eq:.2f} windows={layer_windows[:6]}...",
             flush=True,
         )
 
-    # Optimizer: ZeRO-1 ShardedSplitMuonH + emb_wd + cooldown_b2 + Multi-Horizon Sphere SWA/BEMA
+    # Optimizer: ZeRO-1 ShardedSplitMuonH + RowEq-AdamH + emb_wd + cooldown_b2 + Multi-Horizon Sphere SWA/BEMA
     opt = OZ.ShardedSplitMuonH(
         model, rank=rank, world=world,
         momentum=0.95, beta1=0.90, beta2=0.98, muon_beta2=0.95,
@@ -990,6 +991,7 @@ def main():
         emb_wd=float(args.emb_wd),
         cooldown_b2=float(args.cooldown_b2),
         cooldown_muon_b2=float(args.cooldown_muon_b2),
+        head_row_eq=float(args.head_row_eq),
     )
     if emb_is_owner_4v is not None or head_is_owner_4v is not None:
         opt.set_surface_owner_masks(emb_is_owner_4v, head_is_owner_4v)

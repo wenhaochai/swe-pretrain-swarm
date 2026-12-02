@@ -20,6 +20,7 @@ Horizon-Invariant `beta2_eff = beta2 ** batch_mult` + Global-Frobenius Hyperball
   4. Single 32-Byte Non-Blocking H2D Schedule Transfer (`_sched_cpu -> _sched_gpu`, zero per-step GPU tensor allocs,
      including `horizon_b2` scalars `b2_head`, `one_m_b2_head`, `v_alpha_muon`, `bc2_muon`, `bc1_h`, `bc2_h`).
 """
+import math
 import os
 import torch
 import torch.distributed as dist
@@ -80,12 +81,23 @@ def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
     return newP.to(act_dtype)
 
 
-def _adamh_sharded_part1(W_sh, g_sh, mu_sh, nu_sh, clip_coef, b1: float, one_m_b2_t, bc1, bc2, eps: float):
-    """Fused sharded AdamH part 1: updates local (mu, nu) with horizon-invariant `b2_t` and computes 3 FP64 scalars."""
+def _adamh_sharded_part1(
+    W_sh, g_sh, mu_sh, nu_sh, clip_coef, b1: float, one_m_b2_t, bc1, bc2, eps: float,
+    row_eq_scale: float = 0.0, r0_priv: float = 1.0, s_eq: int = 0, valid_mask=None,
+):
+    """Fused sharded AdamH part 1: updates local (mu, nu) with horizon-invariant `b2_t`, applies optional
+    RowEq-AdamH radial norm equalization on token-private slice `:s_eq` (`sr-26/exp04`), and computes 3 FP64 scalars."""
     gf = g_sh.float() * clip_coef
     mu_sh.lerp_(gf, 1.0 - b1)
     nu_sh.lerp_(gf * gf, one_m_b2_t)
     u_sh = (mu_sh / bc1) / ((nu_sh / bc2).sqrt() + eps)
+    if row_eq_scale > 0.0 and s_eq > 0:
+        w_priv = W_sh[:, :s_eq]
+        r_row = w_priv.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+        coef = row_eq_scale * (1.0 - (r0_priv / r_row))
+        if valid_mask is not None:
+            coef = coef * valid_mask
+        u_sh[:, :s_eq].add_(w_priv * coef)
     wf = W_sh.double()
     uf = u_sh.double()
     scalars = torch.stack((uf.square().sum(), (wf * uf).sum(), wf.square().sum()))
@@ -144,11 +156,13 @@ class ShardedSplitMuonH:
         emb_wd: float = 0.0,
         cooldown_b2: float = 0.0,
         cooldown_muon_b2: float = 0.0,
+        head_row_eq: float = 0.0,
     ):
         self.model = model
         self.emb_wd = float(emb_wd)
         self.cooldown_b2 = float(cooldown_b2)
         self.cooldown_muon_b2 = float(cooldown_muon_b2)
+        self.head_row_eq = max(0.0, float(head_row_eq))
         self._emb_owner_mask = None
         self._head_owner_mask_sh = None
         self.rank, self.world = rank, world
@@ -291,6 +305,11 @@ class ShardedSplitMuonH:
         self.head_act_pad[:V].copy_(self.head.detach().to(self.act_dtype))
         self.head_act = self.head_act_pad[:V]
 
+        self.head_valid_mask = torch.zeros((self.head_per_rank, 1), dtype=torch.float32, device=dev)
+        if self.head_valid_rows > 0:
+            self.head_valid_mask[:self.head_valid_rows] = 1.0
+        self._recompute_head_row_eq(priv_dim=D)
+
         self.head_sh = torch.zeros((self.head_per_rank, D), dtype=torch.float32, device=dev)
         if self.head_valid_rows > 0:
             self.head_sh[:self.head_valid_rows].copy_(self.head.detach()[self.head_r0:self.head_r1].float())
@@ -411,6 +430,20 @@ class ShardedSplitMuonH:
             else:
                 self.head_act_pad[:self.head_vocab].copy_(head_bf16_sh[:self.head_vocab])
             self.head.copy_(self.head_act[:self.head_vocab])
+            self._recompute_head_row_eq(priv_dim=(D // 2))
+
+    def _recompute_head_row_eq(self, priv_dim: int):
+        V = self.head_vocab
+        self.head_priv_dim = int(priv_dim)
+        self.head_r0_priv = max(
+            1e-8,
+            float(self.head.detach()[:, :self.head_priv_dim].float().norm().item()) / math.sqrt(max(1, V)),
+        )
+        self.head_row_eq_scale = (
+            self.head_row_eq * math.sqrt(float(max(1, self.head_priv_dim))) / self.head_r0_priv
+            if self.head_row_eq > 0.0
+            else 0.0
+        )
 
     def _init_adam(self):
         self.adam = torch.optim.Adam(
@@ -529,7 +562,10 @@ class ShardedSplitMuonH:
         gh_tmp = torch.zeros_like(self.g_head_sh)
         hm_tmp = torch.zeros_like(self.h_mu_sh)
         hn_tmp = torch.zeros_like(self.h_nu_sh)
-        u_tmp, sc_tmp = _adamh_sh1_c(h_tmp, gh_tmp, hm_tmp, hn_tmp, one, self.b1, omb2, one, one, self.eps)
+        u_tmp, sc_tmp = _adamh_sh1_c(
+            h_tmp, gh_tmp, hm_tmp, hn_tmp, one, self.b1, omb2, one, one, self.eps,
+            self.head_row_eq_scale, self.head_r0_priv, self.head_priv_dim, self.head_valid_mask,
+        )
         _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
 
     @torch.no_grad()
@@ -943,6 +979,7 @@ class ShardedSplitMuonH:
         u_head_sh, head_scalars = _adamh_sh1_c(
             self.head_sh, self.g_head_sh, self.h_mu_sh, self.h_nu_sh,
             clip_head, self.b1, one_m_b2_h, bc1_h, bc2_h, self.eps,
+            self.head_row_eq_scale, self.head_r0_priv, self.head_priv_dim, self.head_valid_mask,
         )
         head_sc_work = dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM, async_op=True) if use_dist else None
 
