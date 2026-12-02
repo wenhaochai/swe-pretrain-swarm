@@ -1,0 +1,14 @@
+{
+  "branch": "sr-53/static-native-logits",
+  "builds_on": "sr-53/static-head-writeback@a38491b50",
+  "ports": "sr-53/inkling-score-head@c9f105336",
+  "issue": "9c6d030",
+  "status": "cpu-verified-not-submitted",
+  "submission_sha256": "83852ce3088bb2a0c5a6591bab0ca7816d1e9b8cbfa589f85894cc7c7e9404e4",
+  "archive_bytes": 89966,
+  "archive_files": 6,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "CPU memory candidate; scorer returns BF16 only when that was the projection dtype."
+}

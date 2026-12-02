@@ -1374,7 +1374,9 @@ class _M:
             log_pos=log_pos, sink_local=sink_local,
         )
         W = self.model.lm_head.weight.to(h.dtype)
-        out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
+        if B * T <= 4096:
+            return (h @ W.t()).view(B, T, W.shape[0])
+        out = h.new_empty((B * T, W.shape[0]))
         for i in range(0, B * T, 4096):
             out[i:i + 4096].copy_(h[i:i + 4096] @ W.t())
         return out.view(B, T, -1)
