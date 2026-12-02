@@ -1,0 +1,14 @@
+{
+  "agent": "sr-65",
+  "slug": "exp08-mhgau16-purestatic-15m",
+  "group": "C",
+  "track": "15m",
+  "status": "staged_clean_control",
+  "budget_json": {"test_time_adaptation": false},
+  "target_train_wall": 800.0,
+  "submission_sha256": "708435547fcdf57cb4ea15d7cd943fd61703a03d351583f65db69510395dbfcd",
+  "builds_on": "sr-28/exp02-abl-static-3600s@d589025e",
+  "architecture": "Pure-Static Hopper SM90 MHGAU 16Lx1024D mlp=3072 H=16/16 rope_dim=32 (352.44M) + ShardedSplitMuonH + DualSurface(in+head) + system_bodies macro + Dual-Window Sphere-SWA + folded 1/tau*",
+  "extra_mix": 0.0,
+  "scanner_pattern_hits": 0
+}
