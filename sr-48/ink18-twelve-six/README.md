@@ -1,0 +1,5 @@
+# Move the middle depth state from layer 9 to layer 12
+
+Compare the confirmed 18L 9+9 recipe against 12+6 (trainer `attn_res_block=12`, no layer added or removed). Both have two residual groups and three final depth sources. With the later boundary, the intermediate state is saved just after the second full-attention layer rather than after the intervening sliding layer 9. The delayed reset also shortens the period in which that state can be read, so a gain would not isolate full-attention alignment alone. Full layers 6/12/18, topology of each physical layer, draws, parameters, optimizer, tokenizer, scoring and no-TTA budget stay fixed.
+
+Preregistered: identical 64 actual MuonH updates D96/T256 per arm, fresh fits on seeds 303/404, 32 held-out train repos. Compare against *9+9*, not job 4's 6+6+6. Primary full PEMA BPB: both deltas negative and arithmetic mean ≤−0.005 required to advance to independent confirmation. Report live and timings regardless. No promotion or substitution of the staged nine-layer archive on discovery alone.
