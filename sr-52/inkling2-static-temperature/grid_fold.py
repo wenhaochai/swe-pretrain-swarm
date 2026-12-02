@@ -37,7 +37,8 @@ def report(net, payload):
     w = net.base.lm_head.weight.float()
     # At most sixteen repositories and one window per repository, like the cap
     # on calibration docs in the staged recipe. Keep the original test set.
-    h, y = features(net, [ws[0] for ws in payload['cal_repos'][:16]])
+    cal_windows = [w for ws in payload['cal_repos'][:16] for w in ws[:args.windows_per_repo]]
+    h, y = features(net, cal_windows)
     z = project(h, w)
     costs = [sum(nll(a*s, b) for a,b in zip(z.split(128), y.split(128))) for s in SCALES]
     scale = SCALES[np.argmin(costs)] if len(y)>=256 and np.isfinite(costs).all() else 1.
@@ -54,6 +55,7 @@ def report(net, payload):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--seed', required=True, type=int)
+    p.add_argument('--windows-per-repo', type=int, choices=(1,2), default=1)
     args = p.parse_args()
     data = S.build_windows(independent_panel=True)
     S.run_arm(S.ARMS_12L[0]._replace(steps=108), args.seed, data, after_train=report)

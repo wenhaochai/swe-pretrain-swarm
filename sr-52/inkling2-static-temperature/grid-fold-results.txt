@@ -1,0 +1,4 @@
+windows_per_repo=1 seed=42 steps=108 cal_tokens=128 scale=1.0 test_bytes=4020 repos=24 wins=0 unit=2.3930358 post=2.3930358 folded=2.3930358 fold_minus_post=+0.0000000
+windows_per_repo=2 seed=42 steps=108 cal_tokens=916 scale=0.9 test_bytes=4020 repos=24 wins=19 unit=2.3930358 post=2.3574616 folded=2.3573339 fold_minus_post=-0.0001278
+windows_per_repo=1 seed=137 steps=108 cal_tokens=128 scale=1.0 test_bytes=4020 repos=24 wins=0 unit=2.4325714 post=2.4325714 folded=2.4325714 fold_minus_post=+0.0000000
+windows_per_repo=2 seed=137 steps=108 cal_tokens=916 scale=0.85 test_bytes=4020 repos=24 wins=18 unit=2.4325714 post=2.3705155 folded=2.3705165 fold_minus_post=+0.0000010
