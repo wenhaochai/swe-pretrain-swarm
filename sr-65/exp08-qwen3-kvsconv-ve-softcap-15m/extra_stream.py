@@ -440,7 +440,7 @@ class ExtraStreamProducer:
                     self._q,
                     self._stop_evt,
                 ),
-                daemon=False,
+                daemon=True,
             )
             self._proc.start()
 

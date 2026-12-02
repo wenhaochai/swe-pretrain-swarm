@@ -190,10 +190,6 @@ class MuonH:
         self._refresh_head_act()
         return self.head_row_nu
 
-    @torch.no_grad()
-    def export_ttt_precond(self) -> dict:
-        return {}
-
     def swa_count(self, slot: int = 0) -> int:
         return int(self._swa_cnt[slot])
 

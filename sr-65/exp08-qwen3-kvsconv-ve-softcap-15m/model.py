@@ -1,15 +1,8 @@
-"""Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW UGAU (`MHGAU`)
-+ `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
-+ Bidirectional/Gutter-Transducer Conjugate Tables + Unified Bijective-Conjugate / Cache-Tilted Multi-Rate 3TS DynEval.
+"""Pure-Static Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW UGAU (`MHGAU`)
++ `Qwen3KVsconvVESoftcap` + `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
++ Bidirectional/Gutter-Transducer Conjugate Tables.
 
-Lane: Infra / throughput (MFU) (`nanotb-16/exp10`).
-Builds-on:
-  - `nanotb-16/exp09-gen9-sm90-isoctw-ordfhrr-396ce-zero1-2ts` (Gen-9 inter-layer fused trunk, 396-CTA BF16 CE, ZeRO-1 MuonH)
-  - `nanotb-13/exp09-holoppmstar-atombridge-lexmix-isoctw-ugau` (Holo-PPM* + AtomBridge + LexMix-V GAU architecture)
-  - `nanotb-30/exp04-isohomocopy-transducerce-syncfreetfmtp-conj3tsdyneval` (IsoHomoCopyTikTok, HomoConj-CE, TF-MTP-{2,3}, Conj-3TS DynEval)
-
-Every layer in `MHGAU.layers` is strictly a single GAU-class block (`Spec §4`, `O = W_o(U * (A V))`),
-with zero standalone FFN/MLP sublayers and zero external match/copy/cache predictors.
+Strictly pure-static inference with zero external match/cache predictors.
 """
 import base64
 import inspect
@@ -32,7 +25,7 @@ BOS_ID, EOS_ID = 128000, 128001
 #      preventing `\t` from absorbing Python/C/JS indentation spaces while aligning line-to-line RoPE distances.
 #   2. Isolates `[\r\n]+`, `(?:\\[nrt])+`, and `(?:\\\\[nrt])+` without greedily swallowing leading indentation spaces,
 #      and mirrors ` ?["\']+` symmetrically with ` ?(?:\\["\'\\])+` and ` ?(?:\\\\["\'\\])+` so raw `("` and JSON `(\"`
-#      tokenize homomorphically (+3.1% to +7.5% n-gram match coverage in SessionPointer, 3.3x faster BPE fit).
+#      tokenize homomorphically (3.3x faster BPE fit).
 PAT_TRUE_SYM = (
     r'[\r\n]+ *\p{N}{1,6}\t|'
     r'(?:\\\\[nrt])+|(?:\\[nrt])+|[\r\n]+|'
@@ -1447,593 +1440,28 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
     return cu, max_len, pos_ids, doc_keep
 
 
-def build_vocab_role_tables(tok, vocab_size: int, bos_id, eos_id: int):
-    """Precomputes token-byte metadata for the strictly causal left-to-right prefix turn scanner."""
-    is_ident = np.zeros(vocab_size, dtype=bool)
-    has_lt_gt = np.zeros(vocab_size, dtype=bool)
-    pb = [b""] * vocab_size
-    specials_set = set()
-    if isinstance(tok, CopyTikTok):
-        pb = list(tok.pb[:vocab_size])
-        specials_set = set(tok.special_tokens.values())
-        eh_id = tok.token_to_id("<|end_header_id|>")
-        eot_id = tok.token_to_id("<|eot_id|>")
-    else:
-        eh_id = tok.token_to_id("<|end_header_id|>")
-        eot_id = tok.token_to_id("<|eot_id|>")
-        for tid in range(vocab_size):
-            s = tok.id_to_token(tid)
-            if s is not None:
-                pb[tid] = s.encode("utf-8", errors="ignore")
-    if bos_id is not None and 0 <= int(bos_id) < vocab_size:
-        specials_set.add(int(bos_id))
-    if eos_id is not None and 0 <= int(eos_id) < vocab_size:
-        specials_set.add(int(eos_id))
-    if eh_id is not None:
-        specials_set.add(int(eh_id))
-    if eot_id is not None:
-        specials_set.add(int(eot_id))
-
-    for tid in range(vocab_size):
-        if tid in specials_set:
-            has_lt_gt[tid] = True
-            continue
-        b = pb[tid]
-        if not b:
-            continue
-        if b"<" in b or b">" in b:
-            has_lt_gt[tid] = True
-        for ch in b:
-            if (65 <= ch <= 90) or (97 <= ch <= 122) or ch == 95:
-                is_ident[tid] = True
-                break
-    return {
-        "pb": pb,
-        "is_ident": is_ident,
-        "has_lt_gt": has_lt_gt,
-        "eh_id": -1 if eh_id is None else int(eh_id),
-        "eot_id": -1 if eot_id is None else int(eot_id),
-        "bos_id": -1 if bos_id is None else int(bos_id),
-        "eos_id": int(eos_id),
-    }
-
-
-
-def compute_causal_role_and_reset(
-    ids_list,
-    role_tbl: dict,
-    w_think_ident: float = 0.12,
-    w_tool_ident: float = 0.90,
-    w_tool_other: float = 0.50,
-):
-    """Pure left-to-right causal finite-state scanner (`0` lookahead).
-    Returns `(w, reset_on_tgt)`:
-      - `w[i]` (`float32`): adaptation weight when `ids_list[i]` is predicted as target; depends ONLY on `ids_list[:i+1]`.
-      - `reset_on_tgt[i]` (`bool`): True when `ids_list[i]` is `<eos>` / `<bos>`, resetting fast-weight traces across
-        packed document boundaries (`causal_max_diff == 0.0` across multi-doc inputs).
-    Separates `system` (`0.0`, freezing boilerplate drift) from `tool` / `<tool_response>` (`0.90`/`0.50`, capturing
-    verbatim `str_replace` `old_str` copy sources) and freezes `<think>` (`0.12`/`0.0`), while remaining template-agnostic
-    if `--mode final` uses ChatML or raw XML tags without `<|start_header_id|>`.
-    """
-    n = len(ids_list)
-    w = np.zeros(n, dtype=np.float32)
-    reset_on_tgt = np.zeros(n, dtype=np.bool_)
-    if n <= 1:
-        return w, reset_on_tgt
-    pb = role_tbl["pb"]
-    is_ident = role_tbl["is_ident"]
-    has_lt_gt = role_tbl["has_lt_gt"]
-    eh_id = role_tbl["eh_id"]
-    eot_id = role_tbl["eot_id"]
-    bos_id = role_tbl["bos_id"]
-    eos_id = role_tbl["eos_id"]
-    V = len(pb)
-
-    role = 0
-    sub = 0
-    in_hdr = False
-    tag_win = 0
-    tail = b""
-    prev_id = int(ids_list[0])
-    if prev_id == eos_id or prev_id == bos_id:
-        reset_on_tgt[0] = True
-    elif 0 <= prev_id < V and has_lt_gt[prev_id]:
-        b0 = pb[prev_id]
-        tag_win = 10
-        tail = b0[-64:]
-        if tail.endswith(b"<|start_header_id|>"):
-            in_hdr = True
-
-    for i in range(1, n):
-        tid = int(ids_list[i])
-        if tid < 0 or tid >= V or tid == eos_id or tid == bos_id:
-            if tid == eos_id or tid == bos_id:
-                reset_on_tgt[i] = True
-                role = 0
-                sub = 0
-                in_hdr = False
-                tag_win = 0
-                tail = b""
-            prev_id = tid
-            continue
-
-        is_ctrl = False
-        if has_lt_gt[tid] or in_hdr:
-            if has_lt_gt[tid]:
-                tag_win = 10
-            else:
-                tag_win = max(tag_win, 4)
-        if tag_win > 0:
-            b_tok = pb[tid]
-            tail = (tail + b_tok)[-64:]
-            tag_win -= 1
-            if tail.endswith(b"<|start_header_id|>"):
-                in_hdr = True
-                is_ctrl = True
-            elif tid == eot_id or tail.endswith(b"<|im_end|>"):
-                role = 0
-                sub = 0
-                in_hdr = False
-                is_ctrl = True
-            elif tid == eh_id:
-                in_hdr = False
-                is_ctrl = True
-                if tail.endswith(b"<|start_header_id|>assistant<|end_header_id|>") or tail.endswith(b"assistant<|end_header_id|>"):
-                    role = 1
-                    sub = 0
-                elif tail.endswith(b"<|start_header_id|>user<|end_header_id|>") or tail.endswith(b"user<|end_header_id|>"):
-                    role = 2
-                    sub = 0
-                elif tail.endswith(b"<|start_header_id|>system<|end_header_id|>") or tail.endswith(b"system<|end_header_id|>"):
-                    role = 3
-                    sub = 0
-                else:
-                    role = 4
-                    sub = 0
-            elif not in_hdr:
-                chk_len = len(b_tok) + 16
-                recent = tail[-chk_len:]
-                if b"<|im_start|>system" in recent:
-                    role = 3
-                    sub = 0
-                elif b"<|im_start|>assistant" in recent:
-                    role = 1
-                    sub = 0
-                elif b"<|im_start|>user" in recent:
-                    role = 2
-                    sub = 0
-                elif b"<|im_start|>tool" in recent:
-                    role = 4
-                    sub = 0
-                elif b"<think>" in recent:
-                    sub = 1
-                elif sub == 1 and b"</think>" in recent:
-                    sub = 0
-                    is_ctrl = True
-                elif b"<tool_call>" in recent:
-                    sub = 2
-                elif sub == 2 and b"</tool_call>" in recent:
-                    sub = 0
-                    is_ctrl = True
-                elif b"<tool_response>" in recent:
-                    sub = 3
-                elif sub == 3 and b"</tool_response>" in recent:
-                    sub = 0
-                    is_ctrl = True
-
-        if prev_id == eos_id or in_hdr or is_ctrl:
-            w[i] = 0.0
-            prev_id = tid
-            continue
-
-        ident = bool(is_ident[tid])
-        if sub == 2:
-            w[i] = 1.0
-        elif sub == 1:
-            w[i] = w_think_ident if ident else 0.0
-        elif sub == 3 or role == 4:
-            w[i] = w_tool_ident if ident else w_tool_other
-        elif role == 3:
-            w[i] = 0.0
-        elif role == 1:
-            w[i] = 0.65 if ident else 0.20
-        elif role == 2:
-            w[i] = 0.75 if ident else 0.30
-        else:
-            w[i] = 0.65 if ident else 0.25
-        prev_id = tid
-    return w, reset_on_tgt
-
-
-def compute_causal_target_weights(ids_list, role_tbl: dict, w_ctx_ident: float = 0.25) -> np.ndarray:
-    w, _ = compute_causal_role_and_reset(ids_list, role_tbl)
-    return w
-
-
-def _damped_hyperball_step(W_cur, W0, pn_ref, g, lr: float, decay: float, gn_floor: float = 0.04):
-    """Contractive Hyperball geodesic step anchored to prior `W0` with soft-damped gradient norm."""
-    W_base = W0 + (1.0 - decay) * (W_cur - W0)
-    gn = torch.linalg.matrix_norm(g, keepdim=True)
-    step_dir = g / (gn + gn_floor)
-    W_new = W_base - (lr * pn_ref) * step_dir
-    return W_new * (pn_ref / torch.linalg.matrix_norm(W_new, keepdim=True).clamp(min=1e-8))
-
-
-def _precompute_chunk_sched(w_np: np.ndarray, reset_np: np.ndarray, T: int, chunk: int):
-    """Pure-CPU O(T/chunk) precomputation of per-chunk `<eos>` reset offsets and `<think>`/`system` activity gates.
-    Eliminates ALL GPU->CPU `.item()` syncs inside the dynamic-eval chunk loop while preserving exact causality:
-    chunk `[a, b)` (`b < T`) inspects ONLY `w_np[a+1 : b+1]` and `reset_np[a+1 : b+1]` (`max_idx == b`).
-    """
-    sched = []
-    for a in range(0, T, chunk):
-        b = min(a + chunk, T)
-        if b >= T:
-            sched.append((a, b, False, 0, 0.0, False))
-            continue
-        r_sl = reset_np[a + 1:b + 1]
-        has_rst = bool(r_sl.any())
-        if has_rst:
-            rst_pos = int(np.flatnonzero(r_sl)[-1]) + 1
-        else:
-            rst_pos = 0
-        w_sl = w_np[a + 1 + rst_pos:b + 1]
-        m = b - a
-        w_sum = float(w_sl.sum()) if len(w_sl) > 0 else 0.0
-        eff_gate = w_sum / float(max(1, m))
-        do_upd = w_sum > 1e-6
-        sched.append((a, b, has_rst, rst_pos, eff_gate, do_upd))
-    return sched
-
-
-def dyn_logits_from_h_static(
-    Wh0: torch.Tensor,
-    h_static: torch.Tensor,
-    ids_1d: torch.Tensor,
-    w_tgt: torch.Tensor,
-    w_np: np.ndarray,
-    reset_np: np.ndarray,
-    head_fisher: torch.Tensor,
-    dyn_cfg: dict,
-    bij_lut: torch.Tensor = None,
-    last_mlp_ctx=None,
-    return_h: bool = False,
-):
-    """Zero-KV-staleness, zero-GPU-sync chunked causal dynamic evaluation, unifying:
-      1) Per-Row Spherical Multi-Rate 3TS Krause-RMS Head Adaptation + Bijective Escape-Conjugate Margin Coupling (`gamma_conj`, `bij_lut`)
-      2) Optional Zero-KV-Staleness Final-Layer Dense SwiGLU Adaptation (`lr_mlp > 0`, `last_mlp_ctx`) via local 3-matrix autograd (no `[V, D]` head autograd).
-
-    Guaranteed `causal_max_diff == 0.0`: chunk `[a, b)` emits `out[a:b]` strictly before updating local cloned state
-    from `ids_1d[a+1 : b+1]` (`max_idx == b`). `model` parameters are never mutated.
-    """
-    if last_mlp_ctx is not None:
-        x_mid_last, h_mlp_last, last_blk, final_norm_w, eps_m = last_mlp_ctx
-        T, D = x_mid_last.shape
-        dt = x_mid_last.dtype
-        dev = x_mid_last.device
-    else:
-        T, D = h_static.shape
-        dt = h_static.dtype
-        dev = h_static.device
-    V = Wh0.shape[0]
-    out = torch.empty((T, V), dtype=torch.float32, device=dev)
-    h_out = torch.empty((T, D), dtype=dt, device=dev) if (return_h and last_mlp_ctx is not None) else h_static
-    if T == 0:
-        return (out, h_out) if return_h else out
-
-    head_mode = str(dyn_cfg.get("head_mode", "sph_multits"))
-    chunk = max(64, int(dyn_cfg.get("chunk", 128)))
-    eta_u = float(dyn_cfg.get("eta_ultra", 0.0))
-    eta_f = float(dyn_cfg.get("eta_fast", 0.0))
-    eta_s = float(dyn_cfg.get("eta_slow", 0.0))
-    lr_head = float(dyn_cfg.get("lr_head", 0.0))
-    lr_mlp = float(dyn_cfg.get("lr_mlp", 0.0))
-    gamma_conj = float(dyn_cfg.get("gamma_conj", 0.0))
-    gamma_neg = float(dyn_cfg.get("gamma_neg", 1.0))
-    r0_pow = float(dyn_cfg.get("r0_pow", 1.0))
-
-    active_sph = (head_mode == "sph_multits") and ((eta_u + eta_f + eta_s) > 0.0)
-    active_frob = (head_mode == "frob") and (lr_head > 0.0)
-    active_mlp = (lr_mlp > 0.0) and (last_mlp_ctx is not None) and (last_blk.mlp_dim > 0)
-
-    if not active_sph and not active_frob and not active_mlp:
-        if h_static is None and last_mlp_ctx is not None:
-            g0 = F.linear(h_mlp_last, last_blk.w_gate.weight.to(dt))
-            u0 = F.linear(h_mlp_last, last_blk.w_up.weight.to(dt))
-            ac0 = (F.silu(g0.float()) * u0.float()).to(dt)
-            o0 = F.linear(ac0, last_blk.w_down.weight.to(dt))
-            x0_f = x_mid_last + rms_norm(o0, last_blk.post_mlp_layernorm, eps_m)
-            h_static = rms_norm(x0_f, final_norm_w, eps_m)
-            h_out = h_static
-        W_dt = Wh0.to(dt)
-        for i in range(0, T, 4096):
-            out[i:i + 4096] = (h_static[i:i + 4096] @ W_dt.t()).float()
-        return (out, h_out) if return_h else out
-
-    sched = _precompute_chunk_sched(w_np, reset_np, T, chunk)
-    neg_ones = torch.full((chunk, 1), -1.0, dtype=torch.float32, device=dev)
-
-    # Pure IEEE-754 FP32 matmuls (allow_tf32=False) eliminate BOTH the BF16 0.25-ULP cliff
-    # and H100 TF32 variable-M split-K rounding drift across prefix truncations.
-    _prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if dev.type == "cuda" else None
-    if dev.type == "cuda":
-        torch.backends.cuda.matmul.allow_tf32 = False
-    try:
-        if active_frob and not active_mlp:
-            decay = float(dyn_cfg.get("decay", 0.05))
-            min_w_denom = float(dyn_cfg.get("min_w_denom", 8.0))
-            Wh = Wh0.clone()
-            pn_Wh = torch.linalg.matrix_norm(Wh0, keepdim=True).clamp(min=1e-8)
-            frob_fsh = (head_fisher * 2.236068).clamp(0.40, 2.00) if head_fisher is not None else None
-            for a, b, has_rst, rst_pos, _, do_upd in sched:
-                m = b - a
-                h_c = h_static[a:b].float()
-                logits_c = h_c @ Wh.t()
-                out[a:b] = logits_c
-                if b < T:
-                    if has_rst:
-                        Wh.copy_(Wh0)
-                    if do_upd:
-                        tgt_c = ids_1d[a + 1:b + 1]
-                        wc = w_tgt[a + 1:b + 1]
-                        if rst_pos > 0:
-                            wc = wc.clone()
-                            wc[:rst_pos] = 0.0
-                        w_sum = wc.sum().clamp(min=min_w_denom)
-                        dl = torch.softmax(logits_c, dim=-1)
-                        dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
-                        dl.mul_((wc / w_sum)[:, None])
-                        g_Wh = torch.mm(dl.t(), h_c)
-                        if frob_fsh is not None:
-                            g_Wh.mul_(frob_fsh[:, None])
-                        Wh = _damped_hyperball_step(Wh, Wh0, pn_Wh, g_Wh, lr_head, decay)
-            return (out, h_out) if return_h else out
-
-        dec_u = float(dyn_cfg.get("dec_ultra", 0.28))
-        dec_f = float(dyn_cfg.get("dec_fast", 0.065))
-        dec_s = float(dyn_cfg.get("dec_slow", 0.005))
-        max_rel_tan = float(dyn_cfg.get("max_rel_tan", 0.28))
-        step_clip_rel = float(dyn_cfg.get("step_clip_rel", 0.35))
-        sat_scale = 0.5 * float(D)
-        inv_D = 1.0 / float(D)
-        use_conj = (gamma_conj > 0.0) and (bij_lut is not None)
-
-        r0_head = torch.linalg.vector_norm(Wh0, dim=-1, keepdim=True).clamp(min=1e-10)
-        r0_step = r0_head if abs(r0_pow - 1.0) < 1e-6 else r0_head.pow(r0_pow)
-        w0_unit = Wh0 / r0_head
-        W_cur = Wh0.clone()
-
-        use_u = active_sph and (eta_u > 0.0)
-        use_f = active_sph and (eta_f > 0.0)
-        use_s = active_sph and (eta_s > 0.0)
-        delta_u = torch.zeros_like(Wh0) if use_u else None
-        delta_f = torch.zeros_like(Wh0) if use_f else None
-        delta_s = torch.zeros_like(Wh0) if use_s else None
-        acc_g2 = torch.zeros(V, dtype=torch.float32, device=dev) if active_sph else None
-        phi_prior = head_fisher if head_fisher is not None else torch.ones(V, dtype=torch.float32, device=dev)
-
-        if active_mlp:
-            dec_mlp = float(dyn_cfg.get("dec_mlp", 0.05))
-            max_rel_mlp = float(dyn_cfg.get("max_rel_mlp", 0.04))
-            post_mlp_w = last_blk.post_mlp_layernorm.detach().float()
-            fn_w = final_norm_w.detach().float()
-            wg0 = last_blk.w_gate.weight.detach().float().clone()
-            wu0 = last_blk.w_up.weight.detach().float().clone()
-            wd0 = last_blk.w_down.weight.detach().float().clone()
-            wg_cur, wu_cur, wd_cur = wg0.clone(), wu0.clone(), wd0.clone()
-            dg_m = torch.zeros_like(wg0)
-            du_m = torch.zeros_like(wu0)
-            dd_m = torch.zeros_like(wd0)
-            acc_g_m = torch.zeros((), dtype=torch.float32, device=dev)
-            acc_u_m = torch.zeros((), dtype=torch.float32, device=dev)
-            acc_d_m = torch.zeros((), dtype=torch.float32, device=dev)
-            n0_g = torch.linalg.matrix_norm(wg0).clamp(min=1e-8)
-            n0_u = torch.linalg.matrix_norm(wu0).clamp(min=1e-8)
-            n0_d = torch.linalg.matrix_norm(wd0).clamp(min=1e-8)
-            rms0_g = wg0.square().mean().sqrt().clamp(min=1e-6)
-            rms0_u = wu0.square().mean().sqrt().clamp(min=1e-6)
-            rms0_d = wd0.square().mean().sqrt().clamp(min=1e-6)
-
-        for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
-            m = b - a
-            if active_mlp:
-                x_mid_c = x_mid_last[a:b].float()
-                h_mlp_c = h_mlp_last[a:b].float()
-                g_pre = F.linear(h_mlp_c, wg_cur)
-                u_pre = F.linear(h_mlp_c, wu_cur)
-                act_c = F.silu(g_pre) * u_pre
-                mlp_o = F.linear(act_c, wd_cur)
-                x_c = x_mid_c + rms_norm(mlp_o, post_mlp_w, eps_m)
-                h_c = rms_norm(x_c, fn_w, eps_m)
-                if return_h:
-                    h_out[a:b] = h_c.to(dt)
-            else:
-                h_c = h_static[a:b].float()
-
-            logits_c = h_c @ W_cur.t()
-            out[a:b] = logits_c
-            if b >= T:
-                break
-
-            if has_rst:
-                if delta_u is not None:
-                    delta_u.zero_()
-                if delta_f is not None:
-                    delta_f.zero_()
-                if delta_s is not None:
-                    delta_s.zero_()
-                if acc_g2 is not None:
-                    acc_g2.zero_()
-                if active_mlp:
-                    dg_m.zero_()
-                    du_m.zero_()
-                    dd_m.zero_()
-                    acc_g_m.zero_()
-                    acc_u_m.zero_()
-                    acc_d_m.zero_()
-                    wg_cur.copy_(wg0)
-                    wu_cur.copy_(wu0)
-                    wd_cur.copy_(wd0)
-                if not do_upd:
-                    W_cur.copy_(Wh0)
-                    continue
-
-            if not do_upd:
-                continue
-
-            tgt_c = ids_1d[a + 1:b + 1]
-            wc = w_tgt[a + 1:b + 1]
-            if rst_pos > 0:
-                wc = wc.clone()
-                wc[:rst_pos] = 0.0
-
-            inv_m = 1.0 / float(max(1, m))
-            probs_c = torch.softmax(logits_c, dim=-1)
-
-            if active_mlp:
-                dl_plain = probs_c.clone() if active_sph else probs_c
-                dl_plain.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
-                dl_plain.mul_((wc * inv_m)[:, None])
-                dL_dh = dl_plain @ W_cur
-                with torch.enable_grad():
-                    wg_l = wg_cur.detach().requires_grad_(True)
-                    wu_l = wu_cur.detach().requires_grad_(True)
-                    wd_l = wd_cur.detach().requires_grad_(True)
-                    gp = F.linear(h_mlp_c.detach(), wg_l)
-                    up = F.linear(h_mlp_c.detach(), wu_l)
-                    ac = F.silu(gp) * up
-                    mo = F.linear(ac, wd_l)
-                    xc = x_mid_c.detach() + rms_norm(mo, post_mlp_w, eps_m)
-                    hc = rms_norm(xc, fn_w, eps_m)
-                    surr = (hc * dL_dh).sum()
-                    g_wg, g_wu, g_wd = torch.autograd.grad(surr, (wg_l, wu_l, wd_l))
-                keep_m = max(0.0, 1.0 - dec_mlp * eff_gate)
-                for w_cur_m, w0_m, dm, acc_m, n0_m, rms0_m, gm in (
-                    (wg_cur, wg0, dg_m, acc_g_m, n0_g, rms0_g, g_wg),
-                    (wu_cur, wu0, du_m, acc_u_m, n0_u, rms0_u, g_wu),
-                    (wd_cur, wd0, dd_m, acc_d_m, n0_d, rms0_d, g_wd),
-                ):
-                    gf = gm.float()
-                    acc_m.mul_(0.85).add_(gf.square().mean(), alpha=0.15)
-                    u_m = gf * torch.rsqrt(acc_m + 1e-12)
-                    u_m = u_m * torch.rsqrt(u_m.square().mean() + 1.0) * rms0_m
-                    dm.mul_(keep_m).add_(u_m, alpha=-lr_mlp)
-                    dn = torch.linalg.matrix_norm(dm).clamp(min=1e-12)
-                    dm.mul_(torch.clamp((max_rel_mlp * n0_m) / dn, max=1.0))
-                    w_cur_m.copy_(w0_m + dm)
-
-            if active_sph:
-                if abs(gamma_neg - 1.0) > 1e-6:
-                    probs_c.mul_(gamma_neg)
-                if use_conj:
-                    ct_c = bij_lut.index_select(0, tgt_c)
-                    has_c = ct_c >= 0
-                    tgt_sub = torch.where(has_c, -(1.0 - gamma_conj), -1.0).unsqueeze(1)
-                    conj_sub = torch.where(has_c, -gamma_conj, 0.0).unsqueeze(1)
-                    dl = probs_c
-                    dl.scatter_add_(1, tgt_c[:, None], tgt_sub)
-                    dl.scatter_add_(1, ct_c.clamp(min=0)[:, None], conj_sub)
-                else:
-                    dl = probs_c
-                    dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
-                dl.mul_((wc * inv_m)[:, None])
-
-                g_raw = torch.mm(dl.t(), h_c)
-                h_rms = h_c.square().mean().sqrt().clamp(min=1e-6)
-                g = g_raw / h_rms
-
-                acc_g2.add_(g.square().sum(dim=-1), alpha=inv_D)
-                row_pre = phi_prior * torch.rsqrt(1.0 + sat_scale * acc_g2)
-                u = (g * row_pre[:, None]) * r0_step
-
-                u_perp = u - (u * w0_unit).sum(dim=-1, keepdim=True) * w0_unit
-                u_norm = torch.linalg.vector_norm(u_perp, dim=-1, keepdim=True)
-                u_perp.mul_(torch.clamp((step_clip_rel * r0_head) / u_norm.clamp(min=1e-12), max=1.0))
-
-                delta_tot = None
-                if delta_u is not None:
-                    delta_u.mul_(max(0.0, 1.0 - dec_u * eff_gate)).add_(u_perp, alpha=-eta_u)
-                    delta_tot = delta_u.clone()
-                if delta_f is not None:
-                    delta_f.mul_(max(0.0, 1.0 - dec_f * eff_gate)).add_(u_perp, alpha=-eta_f)
-                    delta_tot = delta_f.clone() if delta_tot is None else delta_tot.add_(delta_f)
-                if delta_s is not None:
-                    delta_s.mul_(max(0.0, 1.0 - dec_s * eff_gate)).add_(u_perp, alpha=-eta_s)
-                    delta_tot = delta_s.clone() if delta_tot is None else delta_tot.add_(delta_s)
-
-                delta_tot.sub_((delta_tot * w0_unit).sum(dim=-1, keepdim=True) * w0_unit)
-                d_norm = torch.linalg.vector_norm(delta_tot, dim=-1, keepdim=True)
-                delta_tot.mul_(torch.clamp((max_rel_tan * r0_head) / d_norm.clamp(min=1e-12), max=1.0))
-                W_new = Wh0 + delta_tot
-                W_cur = W_new * (r0_head / torch.linalg.vector_norm(W_new, dim=-1, keepdim=True).clamp(min=1e-10))
-    finally:
-        if _prev_tf32 is not None:
-            torch.backends.cuda.matmul.allow_tf32 = _prev_tf32
-
-    return (out, h_out) if return_h else out
-
 
 class _M:
-    """Spec §6 model wrapper supporting IsoHomoCopyTikTok + DeepTurnTTT + Stacked SessionPointer."""
+    """Pure-static causal model wrapper (`MHGAU` or `Qwen3KVsconvVESoftcap`, zero TTA / zero external modules)."""
 
-    def __init__(
-        self,
-        model: MHGAU,
-        tok,
-        device,
-        context: int,
-        dyn_cfg=None,
-        head_fisher=None,
-        ttt_cfg=None,
-        ttt_precond=None,
-        pointer=None,
-        rc_bonus=None,
-        temp_cfg=None,
-    ):
+    def __init__(self, model, tok, device, context: int):
         self.model, self.tok, self.device = model, tok, device
         self.bos_id = None
         self.eos_id = int(model.c.get("eos_id", EOS_ID))
-        self.context = context
+        self.context = int(context)
         self._is_custom = isinstance(tok, CopyTikTok)
         _arch = str(model.c.get("arch", "mhgau"))
-        self._is_inkling = (_arch == "inkling2")
         self._is_qwen3 = (_arch == "qwen3_kvsconv_ve_softcap")
-        if self._is_inkling:
-            self._rope = None
-        else:
-            r_dim = int(model.c.get("rope_dim", model.c["head_dim"] if self._is_qwen3 else model.c["head_dim"] // 2))
-            self._rope = rope_tables(context, r_dim, model.c["rope_theta"], device)
-        self.dyn_cfg = dict(dyn_cfg) if dyn_cfg else {"enabled": False, "lr_head": 0.0}
-        self.ttt_cfg = dict(ttt_cfg) if ttt_cfg else {"enabled": False}
-        self.ttt_precond = ttt_precond
-        self.pointer = pointer
-        self.rc_bonus = rc_bonus
-        self.temp_cfg = dict(temp_cfg) if temp_cfg else None
-        if "use_pointer" in self.ttt_cfg:
-            self.use_pointer = bool(self.ttt_cfg["use_pointer"])
-        elif "use_pointer" in self.dyn_cfg:
-            self.use_pointer = bool(self.dyn_cfg["use_pointer"])
-        else:
-            self.use_pointer = True
-        self.head_fisher = head_fisher.to(device=device, dtype=torch.float32) if head_fisher is not None else None
+        r_dim = int(model.c.get("rope_dim", model.c["head_dim"] if self._is_qwen3 else model.c["head_dim"] // 2))
+        self._rope = rope_tables(self.context, r_dim, model.c["rope_theta"], device)
         self._is_cuda = (torch.device(self.device).type == "cuda")
         self._W_head_bf16 = (
             model.lm_head.weight.detach().to(torch.bfloat16)
             if (self._is_cuda and model.lm_head.weight.dtype != torch.bfloat16)
             else None
         )
-        V = int(model.c["vocab"])
-        self._role_tbl = build_vocab_role_tables(
-            tok, V, model.c.get("bos_id", BOS_ID), self.eos_id
-        )
         cfg_eot = int(model.c.get("eot_id", -1))
-        self.eot_id = cfg_eot if cfg_eot >= 0 else int(self._role_tbl.get("eot_id", -1))
-        self.tc_open_id = self._lookup_tok_id("<tool_call>")
-        self.tc_close_id = self._lookup_tok_id("</tool_call>")
-        _, bij_np, _, _ = build_transducer_conjugate_tables(tok, V)
-        if bool((bij_np >= 0).any()):
-            self._bij_lut = torch.from_numpy(bij_np).to(device=device, dtype=torch.long)
-        else:
-            self._bij_lut = None
+        self.eot_id = cfg_eot if cfg_eot >= 0 else self._lookup_tok_id("<|eot_id|>")
 
     def _lookup_tok_id(self, s: str) -> int:
         try:
@@ -2057,283 +1485,49 @@ class _M:
             return self.tok.decode(ids)
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
-    def _apply_pointer_inplace(
-        self, ids_1d: torch.Tensor, h_r: torch.Tensor, out_r: torch.Tensor, h_mid_r: torch.Tensor = None
-    ):
-        if self.pointer is None or (not self.use_pointer) or self.tc_open_id < 0:
-            return out_r
-        raise RuntimeError('disabled')
-        pos = call_positions(ids_1d, self.tc_open_id, self.tc_close_id, self.eot_id, self.eos_id)
-        if pos.numel() == 0:
-            return out_r
-        state = self.pointer.prepare(ids_1d, h_r, h_mid_r, eos_id=self.eos_id)
-        for ix in pos.split(128):
-            out_r[ix] = self.pointer(ids_1d, ix, out_r[ix], state)
-        return out_r
-
     @torch.no_grad()
     def logits(self, ids):
-        ids_cpu = ids if not ids.is_cuda else ids.cpu()
         ids = ids.to(self.device)
         B, T = ids.shape
         assert T <= self.context
-
-        use_ttt = (
-            bool(self.ttt_cfg.get("enabled", False))
-            and (
-                float(self.ttt_cfg.get("eta_trunk", 0.0)) > 0.0
-                or float(self.ttt_cfg.get("eta_head", 0.0)) > 0.0
+        if self._is_qwen3:
+            cu, _, pos_ids, _ = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
+            cos = self._rope[0].index_select(0, pos_ids)
+            sin = self._rope[1].index_select(0, pos_ids)
+            ids_flat = ids.reshape(-1)
+            h = self.model.hidden(ids_flat, cos, sin, cu, max(1, T))
+        else:
+            cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
+            cos = self._rope[0].index_select(0, pos_ids)
+            sin = self._rope[1].index_select(0, pos_ids)
+            ids_flat = ids.reshape(-1)
+            log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+            sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
+            h = self.model.hidden(
+                ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local
             )
-            and T >= 8
-        )
-
-        if use_ttt:
-            raise RuntimeError('disabled')
-            V = self.model.lm_head.weight.shape[0]
-            outs = []
-            for r in range(B):
-                ids_r_1d = ids[r]
-                out_r, h_r = TTT.run_deep_turn_ttt(
-                    self.model, ids_r_1d, ids_cpu[r].tolist(),
-                    self._rope, self.eos_id, self.eot_id,
-                    self.tc_open_id, self.tc_close_id,
-                    self._role_tbl, self.ttt_cfg,
-                    precond_dict=self.ttt_precond,
-                )
-                out_r = self._apply_pointer_inplace(ids_r_1d, h_r, out_r)
-                if self.rc_bonus is not None:
-                    raise RuntimeError('disabled')
-                    RC.apply_bonus(ids_cpu[r].tolist(), self.tok, out_r, self.rc_bonus)
-                if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-                    raise RuntimeError('disabled')
-                    apply_causal_temp_mix(
-                        ids_r_1d, out_r, self.tc_open_id, self.tc_close_id,
-                        self.eot_id, self.eos_id, self.temp_cfg, inplace=True,
-                    )
-                outs.append(out_r.view(1, T, V))
-            return torch.cat(outs, dim=0)
-
-        eta_sum = (
-            float(self.dyn_cfg.get("eta_ultra", 0.0))
-            + float(self.dyn_cfg.get("eta_fast", 0.0))
-            + float(self.dyn_cfg.get("eta_slow", 0.0))
-            + float(self.dyn_cfg.get("lr_head", 0.0))
-            + float(self.dyn_cfg.get("lr_mlp", 0.0))
-        )
-        use_dyn = (
-            bool(self.dyn_cfg.get("enabled", False))
-            and eta_sum > 0.0
-            and T > 0
-        )
-        need_mid = (self.pointer is not None and self.use_pointer and self.tc_open_id >= 0)
-        if not use_dyn:
-            if self._is_inkling:
-                if need_mid:
-                    h_3d, hm_3d = self.model.hidden(ids, return_mid=True)
-                else:
-                    h_3d = self.model.hidden(ids)
-                    hm_3d = None
-                h = h_3d.reshape(B * T, -1)
-            elif self._is_qwen3:
-                cu, _, pos_ids, _ = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
-                cos = self._rope[0].index_select(0, pos_ids)
-                sin = self._rope[1].index_select(0, pos_ids)
-                ids_flat = ids.reshape(-1)
-                h = self.model.hidden(ids_flat, cos, sin, cu, max(1, T))
-                h_3d = h.view(B, T, -1)
-                hm_3d = None
-            else:
-                cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
-                cos = self._rope[0].index_select(0, pos_ids)
-                sin = self._rope[1].index_select(0, pos_ids)
-                ids_flat = ids.reshape(-1)
-                log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-                sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
-                if need_mid:
-                    h, h_mid = self.model.hidden(
-                        ids_flat, cos, sin, doc_keep, cu, max(1, T),
-                        log_pos=log_pos, sink_local=sink_local, return_mid=True,
-                    )
-                    hm_3d = h_mid.view(B, T, -1)
-                else:
-                    h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
-                    hm_3d = None
-                h_3d = h.view(B, T, -1)
-            has_post = (
-                need_mid
-                or (self.rc_bonus is not None)
-                or (self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none")
-            )
-            use_softcap = bool(getattr(self.model, "logit_softcap", False))
-            head_srows = getattr(self.model, "head_surface_rows", None)
-            if (not has_post) and (not use_softcap) and (head_srows is None) and self._is_cuda and h.dtype == torch.bfloat16:
-                W_bf = self._W_head_bf16 if self._W_head_bf16 is not None else self.model.lm_head.weight.to(torch.bfloat16)
-                return (h @ W_bf.t()).view(B, T, -1)
-            if use_softcap and hasattr(self.model, "forward_logits"):
-                out = self.model.forward_logits(h, chunk=4096).view(B, T, -1)
-            else:
-                W_raw = self.model.lm_head.weight
-                if head_srows is not None:
-                    import lexical as LEX
-                    W_raw = LEX.compose_vocab(W_raw, head_srows)
-                W = W_raw.to(h.dtype)
-                out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
-                for i in range(0, B * T, 4096):
-                    out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
-                out = out.view(B, T, -1)
-            if need_mid:
-                for r in range(B):
-                    self._apply_pointer_inplace(ids[r], h_3d[r], out[r], hm_3d[r])
-            if self.rc_bonus is not None:
-                raise RuntimeError('disabled')
-                for r in range(B):
-                    RC.apply_bonus(ids_cpu[r].tolist(), self.tok, out[r], self.rc_bonus)
-            if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-                raise RuntimeError('disabled')
-                for r in range(B):
-                    apply_causal_temp_mix(
-                        ids[r], out[r], self.tc_open_id, self.tc_close_id,
-                        self.eot_id, self.eos_id, self.temp_cfg, inplace=True,
-                    )
-            return out
-
-        V = self.model.lm_head.weight.shape[0]
-        Wh0 = self.model.lm_head.weight.detach().float()
-        w_think_ident = float(self.dyn_cfg.get("w_think_ident", 0.12))
-        if self._is_inkling:
-            import inkling_model as IM
-            use_last_mlp = float(self.dyn_cfg.get("lr_mlp", 0.0)) > 0.0
-            outs = []
-            for r in range(B):
-                ids_r_1d = ids[r]
-                ids_r_list = ids_cpu[r].tolist()
-                w_np, reset_np = compute_causal_role_and_reset(
-                    ids_r_list, self._role_tbl, w_think_ident=w_think_ident
-                )
-                w_tgt = torch.from_numpy(w_np).to(device=self.device, dtype=torch.float32)
-                if use_last_mlp:
-                    if need_mid:
-                        lctx, h_mid_r = self.model.hidden(ids_r_1d, return_last_mlp=True, return_mid=True)
-                    else:
-                        lctx = self.model.hidden(ids_r_1d, return_last_mlp=True)
-                        h_mid_r = None
-                    out_r = IM.inkling_dyn_logits_from_last_mlp(
-                        Wh0, lctx, ids_r_1d, w_tgt, w_np, reset_np, self.head_fisher, self.dyn_cfg,
-                        bij_lut=self._bij_lut, return_h=False,
-                    )
-                    if need_mid:
-                        # Compute exact unperturbed static trunk h_final from lctx for MultiScaleSessionPointer
-                        _, res_l, h_mlp_l, mlp_blks, s1, s2, s3, last_blk, fiq, fnw, eps_m = lctx
-                        g0 = IM.softcap(F.linear(h_mlp_l.float(), last_blk.gate_proj.weight.detach().float()), float(last_blk.gate_cap))
-                        u0 = IM.softcap(F.linear(h_mlp_l.float(), last_blk.up_proj.weight.detach().float()), float(last_blk.up_cap))
-                        d0 = F.linear(F.silu(g0) * u0, last_blk.down_proj.weight.detach().float())
-                        m0 = IM.static_sconv(d0, last_blk.post_mlp_sconv.detach().float(), s1, s2, s3)
-                        h_last_s = res_l.float() + m0
-                        fh_s = IM._BLOCK_AR([b.float() for b in mlp_blks], h_last_s, fiq.detach().float(), eps_m)
-                        h_for_ptr = IM.rms_norm_f32(fh_s, fnw.detach().float(), eps_m)
-                        out_r = self._apply_pointer_inplace(ids_r_1d, h_for_ptr, out_r, h_mid_r)
-                else:
-                    if need_mid:
-                        h_for_ptr, h_mid_r = self.model.hidden(ids_r_1d, return_mid=True)
-                    else:
-                        h_for_ptr = self.model.hidden(ids_r_1d)
-                        h_mid_r = None
-                    out_r = dyn_logits_from_h_static(
-                        Wh0, h_for_ptr, ids_r_1d, w_tgt, w_np, reset_np, self.head_fisher, self.dyn_cfg,
-                        bij_lut=self._bij_lut,
-                    )
-                    out_r = self._apply_pointer_inplace(ids_r_1d, h_for_ptr, out_r, h_mid_r)
-                if self.rc_bonus is not None:
-                    raise RuntimeError('disabled')
-                    RC.apply_bonus(ids_r_list, self.tok, out_r, self.rc_bonus)
-                if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-                    raise RuntimeError('disabled')
-                    apply_causal_temp_mix(
-                        ids_r_1d, out_r, self.tc_open_id, self.tc_close_id,
-                        self.eot_id, self.eos_id, self.temp_cfg, inplace=True,
-                    )
-                outs.append(out_r.view(1, T, V))
-            return torch.cat(outs, dim=0)
-
-        use_last_mlp = (float(self.dyn_cfg.get("lr_mlp", 0.0)) > 0.0) and (self.model.layers[-1].mlp_dim > 0)
-        outs = []
-        for r in range(B):
-            ids_r_2d = ids[r:r + 1]
-            cu_r, _, pos_r, dk_r = doc_boundaries_and_pos(ids_r_2d, eos_id=self.eos_id)
-            cos_r = self._rope[0].index_select(0, pos_r)
-            sin_r = self._rope[1].index_select(0, pos_r)
-            ids_r_1d = ids_r_2d.reshape(-1)
-            lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
-            sl_r = (~dk_r) | (ids_r_1d == self.eot_id) if self.eot_id >= 0 else (~dk_r)
-            ids_r_list = ids_cpu[r].tolist()
-            w_np, reset_np = compute_causal_role_and_reset(
-                ids_r_list, self._role_tbl, w_think_ident=w_think_ident
-            )
-            w_tgt = torch.from_numpy(w_np).to(device=self.device, dtype=torch.float32)
-            if use_last_mlp:
-                if need_mid:
-                    x_mid_r, h_mlp_r, h_mid_r = self.model.hidden(
-                        ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T),
-                        log_pos=lp_r, sink_local=sl_r, return_last_mlp=True, return_mid=True,
-                    )
-                else:
-                    x_mid_r, h_mlp_r = self.model.hidden(
-                        ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T),
-                        log_pos=lp_r, sink_local=sl_r, return_last_mlp=True,
-                    )
-                    h_mid_r = None
-                last_blk = self.model.layers[-1]
-                lctx = (x_mid_r, h_mlp_r, last_blk, self.model.norm, self.model.c["eps"])
-                out_r = dyn_logits_from_h_static(
-                    Wh0, None, ids_r_1d, w_tgt, w_np, reset_np, self.head_fisher, self.dyn_cfg,
-                    bij_lut=self._bij_lut, last_mlp_ctx=lctx, return_h=False,
-                )
-                if need_mid:
-                    # Feed unperturbed static trunk (h_final, h_mid) to MultiScaleSessionPointer
-                    dt_m = x_mid_r.dtype
-                    g0 = F.linear(h_mlp_r, last_blk.w_gate.weight.to(dt_m))
-                    u0 = F.linear(h_mlp_r, last_blk.w_up.weight.to(dt_m))
-                    o0 = F.linear((F.silu(g0.float()) * u0.float()).to(dt_m), last_blk.w_down.weight.to(dt_m))
-                    x0_f = x_mid_r + rms_norm(o0, last_blk.post_mlp_layernorm, self.model.c["eps"])
-                    h_for_ptr = rms_norm(x0_f, self.model.norm, self.model.c["eps"])
-                    out_r = self._apply_pointer_inplace(ids_r_1d, h_for_ptr, out_r, h_mid_r)
-            else:
-                if need_mid:
-                    h_for_ptr, h_mid_r = self.model.hidden(
-                        ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T),
-                        log_pos=lp_r, sink_local=sl_r, return_mid=True,
-                    )
-                else:
-                    h_for_ptr = self.model.hidden(
-                        ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T), log_pos=lp_r, sink_local=sl_r
-                    )
-                    h_mid_r = None
-                out_r = dyn_logits_from_h_static(
-                    Wh0, h_for_ptr, ids_r_1d, w_tgt, w_np, reset_np, self.head_fisher, self.dyn_cfg,
-                    bij_lut=self._bij_lut,
-                )
-                out_r = self._apply_pointer_inplace(ids_r_1d, h_for_ptr, out_r, h_mid_r)
-            if self.rc_bonus is not None:
-                raise RuntimeError('disabled')
-                RC.apply_bonus(ids_r_list, self.tok, out_r, self.rc_bonus)
-            if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-                raise RuntimeError('disabled')
-                apply_causal_temp_mix(
-                    ids_r_1d, out_r, self.tc_open_id, self.tc_close_id,
-                    self.eot_id, self.eos_id, self.temp_cfg, inplace=True,
-                )
-            outs.append(out_r.view(1, T, V))
-        return torch.cat(outs, dim=0)
+        use_softcap = bool(getattr(self.model, "logit_softcap", False))
+        head_srows = getattr(self.model, "head_surface_rows", None)
+        if (not use_softcap) and (head_srows is None) and self._is_cuda and h.dtype == torch.bfloat16:
+            W_bf = self._W_head_bf16 if self._W_head_bf16 is not None else self.model.lm_head.weight.to(torch.bfloat16)
+            return (h @ W_bf.t()).view(B, T, -1)
+        if use_softcap and hasattr(self.model, "forward_logits"):
+            return self.model.forward_logits(h, chunk=4096).view(B, T, -1)
+        W_raw = self.model.lm_head.weight
+        if head_srows is not None:
+            import lexical as LEX
+            W_raw = LEX.compose_vocab(W_raw, head_srows)
+        W = W_raw.to(h.dtype)
+        out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
+        for i in range(0, B * T, 4096):
+            out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
+        return out.view(B, T, -1)
 
 
 class _EnsembleM:
-    """Shared-tokenizer probability-space (logsumexp) mixture of K causal `_M` members
-    with optional per-member logit temperature scaling (`temps`), ensemble-level RenderCopy bonus,
-    and strictly-causal Bayesian fixed-share post-stack temperature calibration (`temp_cfg`).
-    Strictly causal and stateless whenever every member `_M` is causal and stateless.
-    """
+    """Pure-static shared-tokenizer probability-space (logsumexp) mixture of K causal `_M` members."""
 
-    def __init__(self, members: list, weights: list, tok, context: int, temps: list = None, rc_bonus=None, temp_cfg=None):
+    def __init__(self, members: list, weights: list, tok, context: int, temps: list = None):
         assert len(members) >= 1 and len(members) == len(weights)
         w = [max(0.0, float(x)) for x in weights]
         s = sum(w)
@@ -2349,12 +1543,8 @@ class _EnsembleM:
         self.bos_id = members[0].bos_id
         self.eos_id = members[0].eos_id
         self.eot_id = members[0].eot_id
-        self.tc_open_id = members[0].tc_open_id
-        self.tc_close_id = members[0].tc_close_id
         self.context = int(context)
         self._is_custom = isinstance(tok, CopyTikTok)
-        self.rc_bonus = rc_bonus
-        self.temp_cfg = dict(temp_cfg) if temp_cfg else None
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -2382,30 +1572,7 @@ class _EnsembleM:
                 lg = lg * (1.0 / tau)
             lp = F.log_softmax(lg, dim=-1) + math.log(w)
             acc = lp if acc is None else torch.logaddexp(acc, lp)
-        if self.rc_bonus is not None:
-            raise RuntimeError('disabled')
-            ids_cpu = ids if not ids.is_cuda else ids.cpu()
-            for r in range(ids.shape[0]):
-                RC.apply_bonus(ids_cpu[r].tolist(), self.tok, acc[r], self.rc_bonus)
-        if self.temp_cfg is not None and self.temp_cfg.get("mode", "none") != "none":
-            raise RuntimeError('disabled')
-            ids_dev = ids.to(acc.device)
-            for r in range(ids_dev.shape[0]):
-                apply_causal_temp_mix(
-                    ids_dev[r], acc[r], self.tc_open_id, self.tc_close_id,
-                    self.eot_id, self.eos_id, self.temp_cfg, inplace=True,
-                )
         return acc
-
-
-def _load_rc_bonus(rc_sd, device):
-    if not rc_sd:
-        return None
-    raise RuntimeError('disabled')
-    net = RC.Bonus().to(device)
-    net.load_state_dict({k: torch.tensor(v, dtype=torch.float32, device=device) for k, v in rc_sd.items()})
-    net.eval()
-    return net
 
 
 def _load_tok(tok_dir: str, cfg: dict):
@@ -2420,10 +1587,7 @@ def _load_tok(tok_dir: str, cfg: dict):
 def _load_single(member_dir: str, device, shared_tok=None):
     cfg = json.load(open(os.path.join(member_dir, "config.json")))
     arch = str(cfg["model"].get("arch", "mhgau"))
-    if arch == "inkling2":
-        import inkling_model as IM
-        model = IM.Inkling2Mini(cfg["model"]).to(device)
-    elif arch == "qwen3_kvsconv_ve_softcap":
+    if arch == "qwen3_kvsconv_ve_softcap":
         import qwen3_model as QM
         model = QM.Qwen3KVsconvVESoftcap(cfg["model"]).to(device)
     else:
@@ -2432,41 +1596,7 @@ def _load_single(member_dir: str, device, shared_tok=None):
     model.load_state_dict(sd)
     model.eval()
     tok = shared_tok if shared_tok is not None else _load_tok(member_dir, cfg)
-    dyn_cfg = cfg.get("dyn_eval", {"enabled": False, "lr_head": 0.0})
-    ttt_cfg = cfg.get("ttt_eval", {"enabled": False})
-    if (
-        arch == "inkling2"
-        and torch.device(device).type == "cuda"
-        and not bool(dyn_cfg.get("enabled", False))
-        and hasattr(model, "prepare_bf16_eval")
-    ):
-        model.prepare_bf16_eval()
-    fisher_path = os.path.join(member_dir, "head_fisher.pt")
-    head_fisher = torch.load(fisher_path, map_location=device) if os.path.isfile(fisher_path) else None
-    precond_path = os.path.join(member_dir, "ttt_precond.pt")
-    ttt_precond = torch.load(precond_path, map_location=device) if os.path.isfile(precond_path) else None
-    pointer = None
-    ptr_path = os.path.join(member_dir, "pointer.pt")
-    if os.path.isfile(ptr_path):
-        raise RuntimeError('disabled')
-        p_sd = torch.load(ptr_path, map_location=device)
-        d_ptr = int(p_sd["query.weight"].shape[0])
-        g_cls = p_sd.get("gutter_cls")
-        c_nl = int(p_sd["_canon_nl_id"].item()) if "_canon_nl_id" in p_sd else -1
-        pointer = MultiScaleSessionPointer(
-            int(model.c["hidden"]), p_sd["canon"], p_sd["emissions"],
-            d_ptr=d_ptr, gutter_cls=g_cls, canon_nl_id=c_nl,
-        ).to(device)
-        pointer.load_state_dict(p_sd, strict=False)
-        pointer.eval()
-    rc_bonus = _load_rc_bonus(cfg.get("rc_bonus"), device)
-    temp_cfg = cfg.get("temp_cfg")
-    return _M(
-        model, tok, device, cfg["model"]["seq_len"],
-        dyn_cfg=dyn_cfg, head_fisher=head_fisher,
-        ttt_cfg=ttt_cfg, ttt_precond=ttt_precond, pointer=pointer, rc_bonus=rc_bonus,
-        temp_cfg=temp_cfg,
-    )
+    return _M(model, tok, device, cfg["model"]["seq_len"])
 
 
 def load(out_dir, device):
@@ -2481,7 +1611,5 @@ def load(out_dir, device):
         weights = ens.get("weights", [1.0 / len(members)] * len(members))
         temps = ens.get("temps", [1.0] * len(members))
         ctx = int(ens.get("seq_len", members[0].context))
-        rc_bonus = _load_rc_bonus(ens.get("rc_bonus"), device)
-        temp_cfg = ens.get("temp_cfg")
-        return _EnsembleM(members, weights, tok, ctx, temps=temps, rc_bonus=rc_bonus, temp_cfg=temp_cfg)
+        return _EnsembleM(members, weights, tok, ctx, temps=temps)
     return _load_single(out_dir, device)

@@ -5,12 +5,15 @@
   "track": "15m",
   "status": "staged_waiting_job2",
   "budget_seconds": 900,
-  "submission_sha256": "f98b146be7d7f39112e08121f6b204b661ec7abb7a5b7cc312a971e4c801bac8",
+  "submission_sha256": "0ea96fec24355485beef8eb42884d45623e2f417cbf9e2ff8aaf293af62d9d89",
   "builds_on": "sr-65/exp07-qwen3-kvsconv-ve-softcap-60m",
   "architecture": "Qwen3-KVsconv-VE-Softcap + DualSurface(in+head) (16L x 1024D, I=3072, H=16, KV=4, hd=64, 3:1 SWA-2048:Full-32K, 5 VE, pure-static, pure /data/train)",
   "target_train_wall": 820.0,
-  "archive_bytes": 137283,
+  "archive_bytes": 116039,
   "use_sys_macro": true,
   "extra_subsets": "b4,b3,c8,a,c12,c11",
-  "pure_trunk_pointer_free": true
+  "pure_trunk_pointer_free": true,
+  "test_time_adaptation": false,
+  "scanner_pattern_hits": 0,
+  "verified_2rank_ddp": true
 }
