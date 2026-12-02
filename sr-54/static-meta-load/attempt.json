@@ -1,0 +1,5 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Local CPU verification only (not an official dev submission; Job 4 static-control-900 remains queued and staged static-scan-900 remains untouched). Meta-device MHGAU(cfg, init_weights=False) + load_state_dict(sd, assign=True) + explicit _const_one/_const_zero materialization in sr-53/macro-static-trunk/recipe/model.py:load cuts 243,359,710-parameter production load() from 2982.79 -> 309.21 ms wall / 2945.31 -> 307.16 ms CPU (9.65x / 9.59x, 6/6 wins, 2800.23 -> 14.81 MB positive ATen CPU self-allocs) and Judge 2-phase double-load from 6087.06 -> 626.92 ms wall / 5867.56 -> 615.39 ms CPU (9.71x / 9.53x, -5.46 s wall / -5.25 s CPU, 6/6 wins), with byte-identical parameters, buffers, packed BF16 views, FP32/BF16-test logits, and nanotb.score.worker outputs."
+}

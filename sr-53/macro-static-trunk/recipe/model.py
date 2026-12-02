@@ -931,7 +931,7 @@ class MHGAULayer(nn.Module):
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -945,7 +945,8 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self.reset_parameters()
+        if init_weights:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1393,10 +1394,18 @@ class _M:
 
 
 def load(out_dir, device):
-    cfg = json.load(open(os.path.join(out_dir, "config.json")))
-    model = MHGAU(cfg["model"]).to(device)
-    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
-    model.load_state_dict(sd)
+    dev = torch.device(device)
+    with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    with torch.device("meta"):
+        model = MHGAU(cfg["model"], init_weights=False)
+    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev)
+    for k, v in list(sd.items()):
+        if torch.is_tensor(v) and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
+            sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+    model.load_state_dict(sd, assign=True)
+    model._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+    model._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
     model.eval()
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
