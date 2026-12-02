@@ -3988,7 +3988,7 @@ def _run_main():
                     model.mark_weights_dirty()
                     return _eval_static_val_bpb(model, rope_cos, rope_sin, val_sub)
 
-                cand_names = ["swa_1.0", "sph_trunk_1.0", "sph_all_1.0", "sph_all_0.5"]
+                cand_names = ["swa_1.0", "sph_trunk_1.0", "sph_all_1.0", "sph_all_0.7", "sph_all_0.5"]
                 cand_scores = {"final": bpb_final}
                 best_tag = "final"
                 best_bpb = bpb_final
@@ -4001,6 +4001,12 @@ def _run_main():
                             csd = _sph_reproj(swa_sd_cpu, final_sd_backup, include_io=False)
                         elif cname == "sph_all_1.0":
                             csd = _sph_reproj(swa_sd_cpu, final_sd_backup, include_io=True)
+                        elif cname == "sph_all_0.7":
+                            csd = _sph_reproj(
+                                {k: 0.7 * swa_sd_cpu[k] + 0.3 * final_sd_backup[k] for k in swa_sd_cpu},
+                                final_sd_backup,
+                                include_io=True,
+                            )
                         else:
                             csd = _sph_reproj(
                                 {k: 0.5 * swa_sd_cpu[k] + 0.5 * final_sd_backup[k] for k in swa_sd_cpu},
@@ -4016,6 +4022,10 @@ def _run_main():
                         best_tag = cname
                         best_sd_cpu = csd
 
+                if use_ddp and world > 1:
+                    bt_box = [best_tag]
+                    dist.broadcast_object_list(bt_box, src=0)
+                    best_tag = bt_box[0]
                 use_swa = best_tag != "final"
                 if best_tag != cand_names[-1]:
                     _load_bcast_eval(best_sd_cpu)
