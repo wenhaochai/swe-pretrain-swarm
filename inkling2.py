@@ -826,6 +826,7 @@ class InklingMuonH:
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
         emb_wd: float = 0.025,
+        head_row_eq: float = 0.0,
     ):
         self.model = model
         self.rank = int(rank)
@@ -838,6 +839,7 @@ class InklingMuonH:
         self.mgn = float(max_grad_norm)
         self.mom_warm_steps = int(mom_warm_steps)
         self.emb_wd = float(emb_wd)
+        self.head_row_eq = float(head_row_eq)
         self.dev = model.embed.weight.device
         self.act_dtype = torch.bfloat16 if self.dev.type == "cuda" else torch.float32
 
@@ -904,6 +906,20 @@ class InklingMuonH:
         self.h_mu_sh = torch.zeros_like(self.head_sh)
         self.h_nu_sh = torch.zeros_like(self.head_sh)
         self.g_head_sh = torch.zeros_like(self.head_sh)
+        if self.head_row_eq > 0.0:
+            self.head_s_eq = (D // 2) if (getattr(model, "head_surface_rows", None) is not None) else D
+            self.head_r0_priv_t = self.head.detach()[:, :self.head_s_eq].float().square().sum(dim=1).mean().sqrt().to(device=self.dev, dtype=torch.float32)
+            if self.head_has_pad:
+                vm = torch.zeros((self.head_per_rank, 1), dtype=torch.float32, device=self.dev)
+                if self.head_valid_rows > 0:
+                    vm[:self.head_valid_rows] = 1.0
+                self.head_valid_mask = vm
+            else:
+                self.head_valid_mask = None
+        else:
+            self.head_s_eq = 0
+            self.head_r0_priv_t = None
+            self.head_valid_mask = None
 
         self.t = 0
         self.cum_b1 = 1.0
@@ -930,7 +946,10 @@ class InklingMuonH:
         gh_tmp = torch.zeros_like(self.g_head_sh)
         hm_tmp = torch.zeros_like(self.h_mu_sh)
         hn_tmp = torch.zeros_like(self.h_nu_sh)
-        u_tmp, sc_tmp = OZ._adamh_sh1_c(h_tmp, gh_tmp, hm_tmp, hn_tmp, one, self.b1, omb2, one, one, self.eps)
+        u_tmp, sc_tmp = OZ._adamh_sh1_c(
+            h_tmp, gh_tmp, hm_tmp, hn_tmp, one, self.b1, omb2, one, one, self.eps,
+            self.head_row_eq, self.head_r0_priv_t, self.head_s_eq, self.head_valid_mask,
+        )
         _ = OZ._adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
 
     @torch.no_grad()
@@ -947,6 +966,10 @@ class InklingMuonH:
         self.h_mu_sh.zero_()
         self.h_nu_sh.zero_()
         self.g_head_sh.zero_()
+        if self.head_row_eq > 0.0 and self.head_s_eq > 0:
+            self.head_r0_priv_t.copy_(
+                self.head.detach()[:, :self.head_s_eq].float().square().sum(dim=1).mean().sqrt()
+            )
         self.t = 0
         self.cum_b1 = 1.0
         self.cum_b2_head = 1.0
@@ -1048,6 +1071,7 @@ class InklingMuonH:
         u_sh, sc_loc = OZ._adamh_sh1_c(
             self.head_sh, self.g_head_sh, self.h_mu_sh, self.h_nu_sh,
             head_clip, self.b1, one_m_b2_t, bc1_t, bc2_t, self.eps,
+            self.head_row_eq, self.head_r0_priv_t, self.head_s_eq, self.head_valid_mask,
         )
         if use_dist:
             dist.all_reduce(sc_loc, op=dist.ReduceOp.SUM)

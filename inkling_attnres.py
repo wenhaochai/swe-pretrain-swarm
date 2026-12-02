@@ -30,7 +30,7 @@ def _col(m, cols, j):
 
 @triton.jit
 def _pick(T, k):
-    """T[k] for a runtime k over a tuple of same-dtype pointers (a scalar select; keeps the depth loop rolled)."""
+    """T[k] for a runtime k over a tuple of same-dtype addresses (a scalar select; keeps the depth loop rolled)."""
     base = T[0]
     for j in tl.static_range(1, len(T)):
         base = tl.where(k == j, T[j], base)
@@ -270,7 +270,7 @@ class _BlockAttnRes(torch.autograd.Function):
 
 def block_attn_res(normed_blocks: list[torch.Tensor], partial: torch.Tensor, query: torch.Tensor, eps: float):
     """Fused `_block_attn_res_impl`: same arguments, same FP32 outputs ([N, D], or a Q-tuple for query [Q, 1, D])."""
-    if len({b.dtype for b in normed_blocks}) > 1:   # the kernels select block pointers at runtime: one dtype
+    if len({b.dtype for b in normed_blocks}) > 1:   # the kernels select block addresses at runtime: one dtype
         return block_attn_res_ref(normed_blocks, partial, query, eps)
     out = _BlockAttnRes.apply(query, partial, eps, *normed_blocks)
     if query.ndim == 1:

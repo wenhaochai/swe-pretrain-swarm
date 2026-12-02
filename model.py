@@ -958,6 +958,8 @@ class MHGAU(nn.Module):
             blk.mlp_drop = self.mlp_drop
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
+        self.surface_rows = None
+        self.head_surface_rows = None
         if self.use_layout_rope:
             self.register_buffer("layout_lut", torch.zeros((V, 3), dtype=torch.int32))
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
@@ -1136,12 +1138,18 @@ class MHGAU(nn.Module):
 
     @torch.no_grad()
     def fold_surface_rows(self):
-        if getattr(self, "surface_rows", None) is None:
-            return
-        ids = torch.arange(len(self.embed.weight), device=self.embed.weight.device)
-        self.embed.weight.copy_(self.embed_tokens(ids))
-        self.surface_rows = None
-        self._ws_dirty = True
+        import lexical as LX
+        changed = False
+        if getattr(self, "surface_rows", None) is not None:
+            LX.fold_surface_rows_(self.embed.weight, self.surface_rows)
+            self.surface_rows = None
+            changed = True
+        if getattr(self, "head_surface_rows", None) is not None:
+            LX.fold_surface_rows_(self.lm_head.weight, self.head_surface_rows)
+            self.head_surface_rows = None
+            changed = True
+        if changed:
+            self._ws_dirty = True
 
     def hidden(
         self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
@@ -2231,7 +2239,7 @@ def build_member_model(mcfg: dict):
 
 
 class _M:
-    """Spec §6 model wrapper supporting Single/Ensemble MHGAU + Zero-Stale-KV SwiGLU/Head TTA + SessionPointer + RenderCopy."""
+    """Spec §6 model wrapper supporting pure-static Single/Ensemble causal LMs."""
 
     def __init__(
         self,
@@ -2241,8 +2249,6 @@ class _M:
         context: int,
         dyn_cfg=None,
         head_fisher=None,
-        pointer=None,
-        rc_bonus=None,
         models=None,
         ens_weights=None,
         ens_temps=None,
@@ -2264,16 +2270,12 @@ class _M:
             self.eos_id = int(primary_cfg.get("eos_id", EOS_ID))
             self.models = []
             self.model = None
-            self.pointer = None
-            self.rc_bonus = None
             return
 
         self._bind_loaded(
             model,
             dyn_cfg=dyn_cfg,
             head_fisher=head_fisher,
-            pointer=pointer,
-            rc_bonus=rc_bonus,
             models=models,
             ens_weights=ens_weights,
             ens_temps=ens_temps,
@@ -2287,8 +2289,6 @@ class _M:
         model,
         dyn_cfg=None,
         head_fisher=None,
-        pointer=None,
-        rc_bonus=None,
         models=None,
         ens_weights=None,
         ens_temps=None,
@@ -2333,9 +2333,6 @@ class _M:
         self.ens_log_w = [math.log(x) for x in self.ens_weights]
         self.ens_temps = [float(x) for x in ens_temps] if ens_temps is not None else [1.0] * K
         self.ens_beta_geo = float(min(max(float(ens_beta_geo), 0.0), 1.0))
-
-        self.pointer = pointer.to(device).eval() if pointer is not None else None
-        self.rc_bonus = rc_bonus.to(device).eval() if rc_bonus is not None else None
 
         V = int(self.model.c["vocab"])
         self._role_tbl = build_vocab_role_tables(
@@ -2393,29 +2390,8 @@ class _M:
             ens_temps = [1.0]
             primary_cfg = cfg["model"]
 
-        pointer = None
-        ptr_path = os.path.join(out_dir, "pointer.pt")
-        if bool(cfg.get("use_pointer", False)) and os.path.isfile(ptr_path) and isinstance(tok, CopyTikTok):
-            from pointer import SessionPointer, tables, gutter_tables
-            ptr_sd = torch.load(ptr_path, map_location=device)
-            ptr_d = int(ptr_sd["key.weight"].shape[1]) if "key.weight" in ptr_sd else int(primary_cfg["hidden"])
-            _, _, canon_np, _ = build_transducer_conjugate_tables(tok, int(primary_cfg["vocab"]))
-            gf_t, nl_t = gutter_tables(tok, canon_np)
-            pointer = SessionPointer(ptr_d, *tables(tok, canon_np), gut_flags=gf_t, nl_meta=nl_t).to(device)
-            pointer.load_state_dict(ptr_sd)
-            pointer.eval()
-
-        rc_bonus = None
-        if cfg.get("rc_bonus") is not None and isinstance(tok, CopyTikTok):
-            import rendercopy as RC
-            rc_bonus = RC.Bonus().to(device)
-            rc_bonus.load_state_dict({k: torch.tensor(v, dtype=torch.float32, device=device) for k, v in cfg["rc_bonus"].items()}, strict=False)
-            rc_bonus.eval()
-
         self._bind_loaded(
             models[0],
-            pointer=pointer,
-            rc_bonus=rc_bonus,
             models=models,
             ens_weights=ens_weights,
             ens_temps=ens_temps,
@@ -2428,10 +2404,6 @@ class _M:
         if self._loaded:
             for m in self.models:
                 m.eval()
-            if self.pointer is not None:
-                self.pointer.eval()
-            if self.rc_bonus is not None:
-                self.rc_bonus.eval()
         return self
 
     def tokenize(self, text: str):
@@ -2459,11 +2431,6 @@ class _M:
         K = len(self.models)
         V = int(self.model.c["vocab"])
 
-        if self.pointer is not None:
-            from pointer import call_positions
-        if self.rc_bonus is not None:
-            import rendercopy as RC
-
         # Fast batched static path for single model without TTA
         if K == 1:
             dc0 = self.dyn_cfgs[0]
@@ -2486,30 +2453,23 @@ class _M:
                 sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
                 h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
                 W = self.model.lm_head.weight.to(h.dtype)
+                use_sc = bool(self.model.c.get("logit_softcap", False))
                 out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
                 for i in range(0, B * T, 4096):
-                    out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
-                out_3d = out.view(B, T, -1)
-                h_3d = h.view(B, T, -1)
-                for r in range(B):
-                    if self.pointer is not None:
-                        pos_c = call_positions(ids[r], self._call_enter, self._call_leave, self.eot_id)
-                        if pos_c.numel() > 0:
-                            self.pointer.apply_at_positions(ids[r], h_3d[r], out_3d[r], pos_c, eos_id=self.eos_id)
-                    if self.rc_bonus is not None and self._is_custom:
-                        RC.apply_bonus(ids_cpu[r].tolist(), self.tok, out_3d[r], self.rc_bonus)
-                return out_3d
+                    lg = (h[i:i + 4096] @ W.t()).float()
+                    out[i:i + 4096] = apply_logit_softcap(lg) if use_sc else lg
+                return out.view(B, T, -1)
 
         outs = []
         for r in range(B):
             ids_r_1d = ids[r].reshape(-1)
             ids_r_list = ids_cpu[r].tolist()
             if K == 1:
-                out_r, h_primary = single_model_row_logits_and_h(
+                out_r, _ = single_model_row_logits_and_h(
                     self.models[0], self._ropes[0], ids_r_1d, ids_r_list,
                     self.eos_id, self.eot_id, self._role_tbl,
                     self.head_fishers[0], self._bij_lut, self.dyn_cfgs[0],
-                    need_h=(self.pointer is not None),
+                    need_h=False,
                 )
             else:
                 all_static = True
@@ -2525,7 +2485,6 @@ class _M:
                     if bool(dc_m.get("enabled", False)) and (lr_mlp_m > 0.0 or eta_sum_m > 0.0):
                         all_static = False
                         break
-                ptr_all_members = (self.pointer is not None) and (self.pointer.d > int(self.models[0].c["hidden"]))
                 if all_static:
                     # Low-memory chunked FP32 log-mixture: avoids 4x [T, V] full-vocab allocations per window.
                     cu_r, _, pos_r, dk_r = doc_boundaries_and_pos(ids_r_1d.unsqueeze(0), eos_id=self.eos_id)
@@ -2567,34 +2526,18 @@ class _M:
                             out_r[i0:i1] = acc_poe
                         else:
                             out_r[i0:i1] = acc_lin.mul_(1.0 - beta_geo).add_(acc_poe, alpha=beta_geo)
-                    if ptr_all_members:
-                        h_primary = torch.cat(
-                            [F.rms_norm(hm.float(), (hm.shape[-1],), eps=1e-5).to(hm.dtype) for hm in hs], dim=-1
-                        )
-                    elif self.pointer is not None:
-                        h_primary = hs[0]
-                    else:
-                        h_primary = None
                     del hs, Ws
                 else:
                     acc_lp = None
                     acc_poe = None
                     beta_geo = self.ens_beta_geo
-                    h_primary = None
-                    h_parts = [] if ptr_all_members else None
                     for m_i in range(K):
-                        need_h_m = (self.pointer is not None) and (ptr_all_members or m_i == 0)
-                        out_m, h_m = single_model_row_logits_and_h(
+                        out_m, _ = single_model_row_logits_and_h(
                             self.models[m_i], self._ropes[m_i], ids_r_1d, ids_r_list,
                             self.eos_id, self.eot_id, self._role_tbl,
                             self.head_fishers[m_i], self._bij_lut, self.dyn_cfgs[m_i],
-                            need_h=need_h_m,
+                            need_h=False,
                         )
-                        if ptr_all_members and h_m is not None:
-                            h_parts.append(F.rms_norm(h_m.float(), (h_m.shape[-1],), eps=1e-5).to(h_m.dtype))
-                            del h_m
-                        elif m_i == 0:
-                            h_primary = h_m
                         tau_m = self.ens_temps[m_i]
                         if abs(tau_m - 1.0) > 1e-6:
                             out_m.mul_(tau_m)
@@ -2608,8 +2551,6 @@ class _M:
                             lp_w = lp_m + self.ens_log_w[m_i] if beta_geo > 0.0 else lp_m.add_(self.ens_log_w[m_i])
                             acc_lp = lp_w if acc_lp is None else torch.logaddexp(acc_lp, lp_w)
                         del out_m, lp_m
-                    if ptr_all_members and h_parts:
-                        h_primary = torch.cat(h_parts, dim=-1)
                     if beta_geo <= 0.0:
                         out_r = acc_lp
                     elif beta_geo >= 1.0:
@@ -2617,12 +2558,6 @@ class _M:
                     else:
                         out_r = acc_lp.mul_(1.0 - beta_geo).add_(acc_poe, alpha=beta_geo)
 
-            if self.pointer is not None:
-                pos_c = call_positions(ids_r_1d, self._call_enter, self._call_leave, self.eot_id)
-                if pos_c.numel() > 0:
-                    self.pointer.apply_at_positions(ids_r_1d, h_primary, out_r, pos_c, eos_id=self.eos_id)
-            if self.rc_bonus is not None and self._is_custom:
-                RC.apply_bonus(ids_r_list, self.tok, out_r, self.rc_bonus)
             outs.append(out_r.view(1, T, V))
         return torch.cat(outs, dim=0)
 

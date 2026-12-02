@@ -28,6 +28,44 @@ import numpy as np
 
 _RE_TOOL_NAME = re.compile(r'"name"\s*:\s*"([^"]{1,64})"')
 _RE_FUNC_NAME = re.compile(r'<function=([A-Za-z0-9_.-]{1,64})>')
+_RE_B_RES = re.compile(rb'"resolved"\s*:\s*(true|false|1|0|"true"|"false"|"1"|"0"|null)')
+_RE_B_REPO1 = re.compile(rb'"repo_key"\s*:\s*"([^"]*)"')
+_RE_B_REPO2 = re.compile(rb'"repo"\s*:\s*"([^"]*)"')
+
+
+def _canon_repo_key(rk: str) -> str:
+    if not isinstance(rk, str):
+        return ""
+    s = rk.strip().lower().replace("/", "_")
+    return s
+
+
+def _iter_gz_lines(path: str):
+    """Fast C++ gzip line iterator via PyArrow (~160 MB/s), falling back to stdlib `gzip.open`."""
+    try:
+        import pyarrow as pa
+        buf = b""
+        with pa.CompressedInputStream(pa.OSFile(path, "r"), "gzip") as stream:
+            while True:
+                chunk = stream.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                buf += chunk
+                parts = buf.split(b"\n")
+                buf = parts.pop()
+                for line in parts:
+                    if line:
+                        yield line
+        if buf:
+            yield buf
+        return
+    except Exception:
+        pass
+    with gzip.open(path, "rb") as f:
+        for line in f:
+            line = line.rstrip(b"\r\n")
+            if line:
+                yield line
 
 
 def _strip_special_wrappers(text: str) -> str:
@@ -41,11 +79,41 @@ def _strip_special_wrappers(text: str) -> str:
 def _extract_repo_key(obj: dict) -> str:
     rk = obj.get("repo_key")
     if isinstance(rk, str) and rk:
-        return rk
+        return _canon_repo_key(rk)
     rk = obj.get("repo")
     if isinstance(rk, str) and rk:
-        return rk
+        return _canon_repo_key(rk)
     return ""
+
+
+def _fast_header_peek(line_b: bytes):
+    """Inspects JSON fields strictly BEFORE `"text"` so unresolved/holdout/R2 skips avoid 200KB `json.loads`.
+
+    Returns `(res_val_or_None, canon_repo_or_None)`. Either element is `None` when not conclusively present
+    in the pre-`"text"` header, signaling caller to fall back cleanly to full `json.loads`.
+    """
+    txt_pos = line_b.find(b'"text"')
+    if txt_pos <= 0:
+        return None, None
+    head = line_b[:txt_pos]
+    res_val = None
+    m_res = _RE_B_RES.search(head)
+    if m_res is not None:
+        tok = m_res.group(1)
+        if tok in (b"true", b"1", b'"true"', b'"1"'):
+            res_val = 1
+        elif tok in (b"false", b"0", b'"false"', b'"0"'):
+            res_val = 0
+        else:
+            res_val = -1
+    repo_val = None
+    m_rk = _RE_B_REPO1.search(head) or _RE_B_REPO2.search(head)
+    if m_rk is not None:
+        try:
+            repo_val = _canon_repo_key(m_rk.group(1).decode("utf-8", errors="ignore"))
+        except Exception:
+            repo_val = None
+    return res_val, repo_val
 
 
 def _parse_resolved(obj: dict) -> int:
@@ -279,12 +347,17 @@ class AsyncExtraBuilder:
         tagger,
         shard_dir: str,
         excl_repo_keys: set,
+        prim_res1_repos: set = None,
         t0_max_toks: int = 1_200_000_000,
         t1_max_toks: int = 2_200_000_000,
+        t0_r2_keep: float = 0.60,
+        t1_r2_keep: float = 0.30,
+        extra_role_gate: bool = True,
         shard_toks: int = 32_000_000,
         n_workers: int = 6,
         min_doc_toks: int = 128,
         min_free_gb: float = 16.0,
+        seed: int = 0,
     ):
         self.selected_subsets = list(selected_subsets)
         self.ctok = ctok
@@ -292,13 +365,18 @@ class AsyncExtraBuilder:
         self.eos_id = int(ctok.eos_id)
         self.vocab_size = int(ctok.vocab_size)
         self.shard_dir = shard_dir
-        self.excl_repo_keys = set(excl_repo_keys) if excl_repo_keys else set()
+        self.excl_repo_keys = {_canon_repo_key(k) for k in (excl_repo_keys or ()) if _canon_repo_key(k)}
+        self.prim_res1_repos = {_canon_repo_key(k) for k in (prim_res1_repos or ()) if _canon_repo_key(k)}
         self.t0_max_toks = int(t0_max_toks)
         self.t1_max_toks = int(t1_max_toks)
+        self.t0_r2_keep = max(0.0, min(1.0, float(t0_r2_keep)))
+        self.t1_r2_keep = max(0.0, min(1.0, float(t1_r2_keep)))
+        self.extra_role_gate = bool(extra_role_gate)
         self.shard_toks = max(65536, int(shard_toks))
         self.n_workers = max(1, int(n_workers))
         self.min_doc_toks = max(16, int(min_doc_toks))
         self.min_free_gb = float(min_free_gb)
+        self._rng = np.random.default_rng(int(seed) + 49201)
 
         self._lock = threading.Lock()
         self._manifest = []  # list of dicts: {id, tier, prefix, n_docs, n_toks, subset}
@@ -308,6 +386,8 @@ class AsyncExtraBuilder:
         self._stats = {
             "t0_docs": 0, "t0_toks": 0, "t1_docs": 0, "t1_toks": 0,
             "skipped_holdout_repo": 0, "skipped_unresolved": 0, "skipped_short": 0,
+            "kept_novel_repo": 0, "kept_r2_repo": 0, "skipped_r2_repo": 0,
+            "role_gated_shards": 0,
             "elapsed_s": 0.0,
         }
         self._stop_evt = threading.Event()
@@ -363,7 +443,10 @@ class AsyncExtraBuilder:
         ids_u16[-1] = self.eos_id
         return ids_u16, cats
 
-    def _commit_shard(self, shard_id: int, tier: int, subset_name: str, tok_parts: list, cat_parts: list):
+    def _commit_shard(
+        self, shard_id: int, tier: int, subset_name: str, tok_parts: list, cat_parts: list,
+        shift_foreign_roles: bool = False,
+    ):
         if not tok_parts:
             return 0, 0
         try:
@@ -388,6 +471,8 @@ class AsyncExtraBuilder:
 
         toks_cat = np.concatenate(tok_parts)
         cats_cat = np.concatenate(cat_parts)
+        if shift_foreign_roles:
+            cats_cat = cats_cat + np.uint8(10)
         prefix = os.path.join(self.shard_dir, f"t{tier}_s{shard_id:04d}")
         tok_path = prefix + ".toks.u16"
         cat_path = prefix + ".cats.u8"
@@ -405,6 +490,7 @@ class AsyncExtraBuilder:
             "n_docs": int(n_docs),
             "n_toks": int(total_toks),
             "subset": subset_name,
+            "role_gated": bool(shift_foreign_roles),
         }
         with self._lock:
             self._manifest.append(entry)
@@ -415,6 +501,8 @@ class AsyncExtraBuilder:
             else:
                 self._stats["t1_docs"] += n_docs
                 self._stats["t1_toks"] += total_toks
+            if shift_foreign_roles:
+                self._stats["role_gated_shards"] += 1
         return n_docs, total_toks
 
     def _run(self):
@@ -435,6 +523,8 @@ class AsyncExtraBuilder:
                         continue
                     req_res = bool(sub.get("require_resolved", False))
                     sub_name = str(sub["name"])
+                    shift_roles = self.extra_role_gate and ((tier == 1) or (not bool(sub.get("sys_overlap", True))))
+                    r2_keep = self.t0_r2_keep if tier == 0 else self.t1_r2_keep
                     tok_parts = []
                     cat_parts = []
                     buf_toks = 0
@@ -460,7 +550,10 @@ class AsyncExtraBuilder:
                             cat_parts.append(cats_u8)
                             buf_toks += len(ids_u16)
                             if buf_toks >= self.shard_toks or (tier_toks_written[tier] + buf_toks >= cap):
-                                _, n_t = self._commit_shard(shard_id, tier, sub_name, tok_parts, cat_parts)
+                                _, n_t = self._commit_shard(
+                                    shard_id, tier, sub_name, tok_parts, cat_parts,
+                                    shift_foreign_roles=shift_roles,
+                                )
                                 tok_parts.clear()
                                 cat_parts.clear()
                                 buf_toks = 0
@@ -471,35 +564,61 @@ class AsyncExtraBuilder:
                                     break
 
                     try:
-                        with gzip.open(sub["path"], "rt", encoding="utf-8", errors="replace") as f:
-                            for line in f:
-                                if self._stop_evt.is_set() or tier_toks_written[tier] >= cap:
-                                    break
-                                line = line.strip()
-                                if not line:
-                                    continue
-                                try:
-                                    obj = json.loads(line)
-                                except Exception:
-                                    continue
-                                if req_res and _parse_resolved(obj) != 1:
+                        for line_b in _iter_gz_lines(sub["path"]):
+                            if self._stop_evt.is_set() or tier_toks_written[tier] >= cap:
+                                break
+                            if len(line_b) < 128:
+                                continue
+                            res_fast, rk_fast = _fast_header_peek(line_b)
+                            if req_res and (res_fast is not None) and res_fast != 1:
+                                with self._lock:
+                                    self._stats["skipped_unresolved"] += 1
+                                continue
+                            if self.excl_repo_keys and rk_fast and (rk_fast in self.excl_repo_keys):
+                                with self._lock:
+                                    self._stats["skipped_holdout_repo"] += 1
+                                continue
+                            if self.prim_res1_repos and rk_fast and (rk_fast in self.prim_res1_repos) and r2_keep < 0.999:
+                                if float(self._rng.random()) >= r2_keep:
                                     with self._lock:
-                                        self._stats["skipped_unresolved"] += 1
+                                        self._stats["skipped_r2_repo"] += 1
                                     continue
-                                if self.excl_repo_keys:
-                                    rk = _extract_repo_key(obj)
-                                    if rk and rk in self.excl_repo_keys:
+                                r2_checked_fast = True
+                            else:
+                                r2_checked_fast = False
+
+                            try:
+                                obj = json.loads(line_b)
+                            except Exception:
+                                continue
+                            if req_res and (res_fast is None) and _parse_resolved(obj) != 1:
+                                with self._lock:
+                                    self._stats["skipped_unresolved"] += 1
+                                continue
+                            rk = rk_fast if rk_fast is not None else _extract_repo_key(obj)
+                            if self.excl_repo_keys and rk and (rk in self.excl_repo_keys):
+                                with self._lock:
+                                    self._stats["skipped_holdout_repo"] += 1
+                                continue
+                            if self.prim_res1_repos and rk:
+                                if rk in self.prim_res1_repos:
+                                    if (not r2_checked_fast) and r2_keep < 0.999 and float(self._rng.random()) >= r2_keep:
                                         with self._lock:
-                                            self._stats["skipped_holdout_repo"] += 1
+                                            self._stats["skipped_r2_repo"] += 1
                                         continue
-                                text = obj.get("text")
-                                if not isinstance(text, str) or len(text) < 128:
                                     with self._lock:
-                                        self._stats["skipped_short"] += 1
-                                    continue
-                                pending_bodies.append(_strip_special_wrappers(text))
-                                if len(pending_bodies) >= batch_sz:
-                                    _flush_pending()
+                                        self._stats["kept_r2_repo"] += 1
+                                else:
+                                    with self._lock:
+                                        self._stats["kept_novel_repo"] += 1
+                            text = obj.get("text")
+                            if not isinstance(text, str) or len(text) < 128:
+                                with self._lock:
+                                    self._stats["skipped_short"] += 1
+                                continue
+                            pending_bodies.append(_strip_special_wrappers(text))
+                            if len(pending_bodies) >= batch_sz:
+                                _flush_pending()
                     except Exception as exc_sub:
                         with self._lock:
                             self._error = f"{sub_name}:{type(exc_sub).__name__}:{exc_sub}"
@@ -507,7 +626,10 @@ class AsyncExtraBuilder:
                     if pending_bodies and not self._stop_evt.is_set() and tier_toks_written[tier] < cap:
                         _flush_pending()
                     if tok_parts and not self._stop_evt.is_set() and tier_toks_written[tier] < cap:
-                        _, n_t = self._commit_shard(shard_id, tier, sub_name, tok_parts, cat_parts)
+                        _, n_t = self._commit_shard(
+                            shard_id, tier, sub_name, tok_parts, cat_parts,
+                            shift_foreign_roles=shift_roles,
+                        )
                         tok_parts.clear()
                         cat_parts.clear()
                         if n_t > 0:

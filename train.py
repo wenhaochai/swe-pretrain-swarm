@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
@@ -47,14 +48,11 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
+import ensemble_calib as EC
 import extra_data as ED
-import fit_pointer as FP
 import layout as LY
 import model as M
 import optim_zero1 as OZ
-import pointer as PT
-import rendercopy as RC
-import suffix_prior as SP
 import train_member as TM
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
@@ -143,7 +141,7 @@ def parse():
     ap.add_argument("--p1_dup_rel", type=float, default=0.35)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=0)
-    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--ctx_warmup", type=int, default=1024)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.68)
     ap.add_argument("--repo_alpha", type=float, default=0.35)
@@ -157,11 +155,14 @@ def parse():
     ap.add_argument("--extra_t1_max_toks", type=int, default=4500000000)
     ap.add_argument("--extra_shard_toks", type=int, default=32000000)
     ap.add_argument("--extra_workers", type=int, default=6)
-    ap.add_argument("--extra_p_t0", type=float, default=0.25)
-    ap.add_argument("--extra_p_t1", type=float, default=0.45)
-    ap.add_argument("--extra_p_t0_cool", type=float, default=0.35)
-    ap.add_argument("--extra_wsd_start", type=float, default=0.68)
+    ap.add_argument("--extra_p_t0", type=float, default=0.20)
+    ap.add_argument("--extra_p_t1", type=float, default=0.40)
+    ap.add_argument("--extra_p_t0_cool", type=float, default=0.00)
+    ap.add_argument("--extra_wsd_start", type=float, default=0.66)
     ap.add_argument("--extra_wsd_end", type=float, default=0.76)
+    ap.add_argument("--extra_role_gate", type=int, default=1)
+    ap.add_argument("--extra_t0_r2_keep", type=float, default=0.60)
+    ap.add_argument("--extra_t1_r2_keep", type=float, default=0.30)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -183,6 +184,7 @@ def parse():
     ap.add_argument("--anneal_start", type=float, default=0.72)
     ap.add_argument("--anneal_min", type=float, default=0.45)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
+    ap.add_argument("--ctx_only_conj", type=int, default=1)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
@@ -190,14 +192,13 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=8192)
     ap.add_argument("--dyn_eval", type=int, default=0)
-    ap.add_argument("--use_pointer", type=int, default=0)
-    ap.add_argument("--ptr_fit_docs", type=int, default=40)
+    ap.add_argument("--calib_fit_docs", type=int, default=40)
     ap.add_argument("--val_eval_docs", type=int, default=40)
     ap.add_argument("--train_probe_docs", type=int, default=32)
     ap.add_argument("--dyn_holdout_docs", type=int, default=80)
     ap.add_argument("--dyn_chunk", type=int, default=256)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
-    ap.add_argument("--target_train_wall", type=float, default=10380.0)
+    ap.add_argument("--target_train_wall", type=float, default=8500.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -214,17 +215,25 @@ def parse():
     ap.add_argument("--drop_cd_end", type=float, default=0.71)
     ap.add_argument("--use_layout_rope", type=int, default=0)
     ap.add_argument("--use_surface_emb", type=int, default=1)
+    ap.add_argument("--use_dual_surface", type=int, default=1)
+    ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--pmi_init_rank", type=int, default=64)
     ap.add_argument("--use_synth_resp", type=int, default=0)
     ap.add_argument("--resp_scale", type=float, default=1.0)
-    ap.add_argument("--swa_start", type=float, default=0.72)
+    ap.add_argument("--swa_start", type=float, default=0.76)
     ap.add_argument("--swa_late_start", type=float, default=0.86)
     ap.add_argument("--swa_max_ckpts", type=int, default=32)
-    ap.add_argument("--use_rendercopy", type=int, default=0)
     ap.add_argument("--ablate_train_ctrl", type=int, default=0)
     # Inkling-2 Looped KV-Conv Backbone parameters (also overridable per-member inside --ensemble_specs)
     ap.add_argument("--arch", type=str, default="mhgau")
     ap.add_argument("--inter", type=int, default=2560)
+    ap.add_argument("--swa_window", type=int, default=2048)
+    ap.add_argument("--full_attn_every", type=int, default=4)
+    ap.add_argument("--use_sconv", type=int, default=1)
+    ap.add_argument("--sconv_init_std", type=float, default=0.02)
+    ap.add_argument("--num_ve_tables", type=int, default=5)
+    ap.add_argument("--o_init_scale", type=float, default=0.5)
+    ap.add_argument("--checkpoint_layers", type=int, default=0)
     ap.add_argument("--loop_start", type=int, default=3)
     ap.add_argument("--loop_end", type=int, default=9)
     ap.add_argument("--loop_num_passes", type=int, default=3)
@@ -818,33 +827,38 @@ def retokenize_corpus_parallel(
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
 
     if rank == 0:
-        if 0 < args.max_steps <= 16 and args.seq_len < 8192:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
-            cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
+        try:
+            if 0 < args.max_steps <= 16 and args.seq_len < 8192:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
             else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-        meta = [tmp_dir, int(n_use), float(cal_mb_s)]
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
+                if est_wall_s <= args.retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
+            est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+            meta = [tmp_dir, int(n_use), float(cal_mb_s), None]
+        except BaseException:
+            meta = [None, 0, 0.0, traceback.format_exc()]
     else:
-        meta = [None, 0, 0.0]
+        meta = [None, 0, 0.0, None]
 
     if use_ddp:
         dist.broadcast_object_list(meta, src=0)
+    if meta[3] is not None:
+        raise RuntimeError(f"Rank-0 retokenize_corpus_parallel setup failed:\n{meta[3]}")
     tmp_dir, n_use, cal_mb_s = meta[0], int(meta[1]), float(meta[2])
 
     doc_indices = (
@@ -2295,7 +2309,7 @@ def build_head_fisher_precond(row_nu: torch.Tensor, cum_b2_head: float, prior_al
 def verify_wrapper_causality(w_wrap, ctok: M.CopyTikTok, seq_len: int, chunk_hint: int = 128) -> tuple:
     """Runs exact prefix-perturbation causality check (`nanotb.bpb.causal_check` logic, including `<eos>`,
     `<tool_response>...</tool_response>`, `<tool_call>...</tool_call>`, and non-chunk-aligned `cut`)
-    AND statelessness check on any deployed `M._M` (single model or ensemble + TTA + Pointer + RenderCopy)."""
+    AND statelessness check on any deployed `M._M` (pure-static single model or ensemble)."""
     c_sz = max(64, int(chunk_hint))
     T_chk = min(int(seq_len), max(c_sz * 3 + 73, 640))
     if T_chk < 16:
@@ -2328,10 +2342,10 @@ def verify_wrapper_causality(w_wrap, ctok: M.CopyTikTok, seq_len: int, chunk_hin
 
 
 def verify_dyn_causality(
-    model, ctok: M.CopyTikTok, device: torch.device, seq_len: int, dyn_cfg: dict, head_fisher, pointer=None, rc_bonus=None
+    model, ctok: M.CopyTikTok, device: torch.device, seq_len: int, dyn_cfg: dict, head_fisher
 ) -> tuple:
     c_sz = max(64, int(dyn_cfg.get("chunk", 128)))
-    w_wrap = M._M(model, ctok, device, seq_len, dyn_cfg=dyn_cfg, head_fisher=head_fisher, pointer=pointer, rc_bonus=rc_bonus)
+    w_wrap = M._M(model, ctok, device, seq_len, dyn_cfg=dyn_cfg, head_fisher=head_fisher)
     return verify_wrapper_causality(w_wrap, ctok, seq_len, chunk_hint=c_sz)
 
 
@@ -2356,6 +2370,11 @@ def _eval_static_val_bpb(
     eos_id = int(model.c["eos_id"])
     eot_id = int(model.c.get("eot_id", -1))
     ln2 = math.log(2.0)
+    W_head_eval = model.lm_head.weight.detach().float()
+    head_srows = getattr(model, "head_surface_rows", None)
+    if head_srows is not None:
+        import lexical as LX
+        W_head_eval = LX.compose_vocab(W_head_eval, head_srows)
     tot = torch.zeros(2, dtype=torch.float64, device=device)
     for d_idx in range(rank, len(val_texts), world):
         text = val_texts[d_idx]
@@ -2392,7 +2411,7 @@ def _eval_static_val_bpb(
                 h = model.hidden(ids_1d, cos_r, sin_r, dk_r, cu_r, max(1, len(w_ids)), log_pos=log_pos_r, sink_local=sink_r)
                 sel = torch.from_numpy(w_mask[sf:]).to(device=device, dtype=torch.bool)
                 pos_s = torch.nonzero(sel).flatten() + (sf - 1)
-                logits_s = F.linear(h.index_select(0, pos_s).float(), model.lm_head.weight.detach().float())
+                logits_s = F.linear(h.index_select(0, pos_s).float(), W_head_eval)
                 if bool(model.c.get("logit_softcap", False)):
                     logits_s = M.apply_logit_softcap(logits_s)
                 tgt_s = ids_1d[pos_s + 1]
@@ -2782,28 +2801,34 @@ def _run_main():
         meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 else None
 
         pre_hold_src = set()
-        if (args.dyn_eval or args.use_pointer) and args.dyn_holdout_docs > 0 and len(src_offs) >= 128:
+        if args.dyn_eval and args.dyn_holdout_docs > 0 and len(src_offs) >= 128:
             rng_h = np.random.default_rng((args.seed, 9911))
             cand_pool = rng_h.choice(len(src_offs), size=min(64, len(src_offs) // 8), replace=False)
             pre_hold_src = set(int(x) for x in cand_pool)
 
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`) once on `--data/train`
         t_tok0 = time.perf_counter()
+        tok_err = [None]
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            ctok = fit_copy_tokenizer(
-                src_toks, src_offs, src_dec,
-                target_vocab=args.target_vocab,
-                fit_docs=args.tok_fit_docs,
-                seed=args.seed,
-                exclude_src_set=pre_hold_src,
-                slice_toks=args.tok_fit_slice_toks,
-                max_mb=args.tok_fit_max_mb,
-                tc_frac=args.tok_fit_tc_frac,
-            )
-            ctok.save(os.path.join(args.out, "custom_tok.json"))
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                ctok = fit_copy_tokenizer(
+                    src_toks, src_offs, src_dec,
+                    target_vocab=args.target_vocab,
+                    fit_docs=args.tok_fit_docs,
+                    seed=args.seed,
+                    exclude_src_set=pre_hold_src,
+                    slice_toks=args.tok_fit_slice_toks,
+                    max_mb=args.tok_fit_max_mb,
+                    tc_frac=args.tok_fit_tc_frac,
+                )
+                ctok.save(os.path.join(args.out, "custom_tok.json"))
+            except BaseException:
+                tok_err[0] = traceback.format_exc()
         if use_ddp:
-            dist.barrier()
+            dist.broadcast_object_list(tok_err, src=0)
+        if tok_err[0] is not None:
+            raise RuntimeError(f"Rank-0 fit_copy_tokenizer failed:\n{tok_err[0]}")
         if rank != 0:
             ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0
@@ -2819,130 +2844,144 @@ def _run_main():
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Join metadata scan + Within-Repo PPS + Strictly Repo-Disjoint Unseen Holdout Split
+        plan_err = None
         if rank == 0:
-            raw_meta, meta_s, meta_err = meta_scanner.join()
-            if raw_meta is not None and len(doc_indices) != len(src_offs):
-                res_full, repos_full, insts_full = raw_meta[0], raw_meta[1], raw_meta[2]
-                langs_full = raw_meta[3] if len(raw_meta) >= 4 else [""] * len(res_full)
-                srcs_full = raw_meta[4] if len(raw_meta) >= 5 else [""] * len(res_full)
-                idx_np = np.asarray(doc_indices, dtype=np.int64)
-                meta = (
-                    res_full[idx_np],
-                    [repos_full[int(i)] for i in idx_np],
-                    [insts_full[int(i)] for i in idx_np],
-                    [langs_full[int(i)] for i in idx_np],
-                    [srcs_full[int(i)] for i in idx_np],
-                )
-            else:
-                meta = raw_meta
-            prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = compute_prompt_hashes_and_shards(
-                toks, offs, tagger, args.stratify_shards, args.seed + 1000
-            )
-            need_holdout = (
-                bool(args.dyn_eval) or bool(args.use_pointer) or bool(args.use_rendercopy)
-                or K >= 2 or int(args.val_eval_docs) > 0
-            )
-            n_ptr_req = int(args.ptr_fit_docs) if (args.use_pointer or args.use_rendercopy or K >= 2) else 0
-            n_val_req = int(args.val_eval_docs) if need_holdout else 0
-            if 0 < args.max_steps <= 16 and need_holdout:
-                n_ptr_req = min(4, max(2, len(offs) // 16)) if (args.use_pointer or args.use_rendercopy or K >= 2) else 0
-                n_val_req = min(4, max(2, len(offs) // 16))
-            ptr_fit_docs, val_eval_docs = pick_unseen_holdout_splits(
-                offs, meta, prompt_hashes, n_ptr_req, n_val_req, args.seed, args.seq_len
-            )
-            holdout_docs = sorted(set(ptr_fit_docs) | set(val_eval_docs))
-            holdout_set = set(holdout_docs)
-            excl_repo_keys = {
-                str(meta[1][i]) for i in holdout_docs
-                if meta is not None and i < len(meta[1]) and meta[1][i]
-            }
-            if bool(args.extra_data):
-                extra_subsets, extra_report = ED.discover_curated_extra(train_dir, probe_n=64)
-                if extra_subsets:
-                    extra_shard_dir, owns_extra_dir = ED.pick_extra_shard_dir(retok_tmp_dir)
-                    if owns_extra_dir:
-                        extra_owned_dir = extra_shard_dir
-                    extra_builder = ED.AsyncExtraBuilder(
-                        selected_subsets=extra_subsets,
-                        ctok=ctok,
-                        tagger=tagger,
-                        shard_dir=extra_shard_dir,
-                        excl_repo_keys=excl_repo_keys,
-                        t0_max_toks=int(args.extra_t0_max_toks),
-                        t1_max_toks=int(args.extra_t1_max_toks),
-                        shard_toks=int(args.extra_shard_toks),
-                        n_workers=int(args.extra_workers),
+            try:
+                raw_meta, meta_s, meta_err = meta_scanner.join()
+                if raw_meta is not None and len(doc_indices) != len(src_offs):
+                    res_full, repos_full, insts_full = raw_meta[0], raw_meta[1], raw_meta[2]
+                    langs_full = raw_meta[3] if len(raw_meta) >= 4 else [""] * len(res_full)
+                    srcs_full = raw_meta[4] if len(raw_meta) >= 5 else [""] * len(res_full)
+                    idx_np = np.asarray(doc_indices, dtype=np.int64)
+                    meta = (
+                        res_full[idx_np],
+                        [repos_full[int(i)] for i in idx_np],
+                        [insts_full[int(i)] for i in idx_np],
+                        [langs_full[int(i)] for i in idx_np],
+                        [srcs_full[int(i)] for i in idx_np],
                     )
-                    extra_builder.start()
-                print(
-                    f"[extra_data] excl_repos={len(excl_repo_keys)} report={extra_report}",
-                    flush=True,
+                else:
+                    meta = raw_meta
+                prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = compute_prompt_hashes_and_shards(
+                    toks, offs, tagger, args.stratify_shards, args.seed + 1000
                 )
-            # Pick matched seen-train probe docs (outside holdout_set; balanced short <=T / long >T, prefer res=1)
-            n_tp_req = int(args.train_probe_docs)
-            if 0 < args.max_steps <= 16:
-                n_tp_req = min(4, max(2, len(offs) // 16))
-            train_probe_docs = []
-            if n_tp_req > 0 and len(offs) > len(holdout_set) + 4:
-                rng_tp = np.random.default_rng((args.seed, 515151))
-                lens_all = offs[:, 1] - offs[:, 0]
-                res_m = meta[0] if meta is not None else np.full(len(offs), -1, dtype=np.int8)
-                elig_s = [i for i in range(len(offs)) if i not in holdout_set and 256 <= lens_all[i] <= args.seq_len]
-                elig_l = [i for i in range(len(offs)) if i not in holdout_set and lens_all[i] > args.seq_len]
-                if np.any(res_m == 1):
-                    es1 = [i for i in elig_s if res_m[i] == 1]
-                    el1 = [i for i in elig_l if res_m[i] == 1]
-                    if len(es1) >= n_tp_req // 2:
-                        elig_s = es1
-                    if len(el1) >= n_tp_req // 2:
-                        elig_l = el1
-                rng_tp.shuffle(elig_s)
-                rng_tp.shuffle(elig_l)
-                half_tp = n_tp_req // 2
-                train_probe_docs = elig_s[:half_tp] + elig_l[:n_tp_req - half_tp]
-                if len(train_probe_docs) < n_tp_req:
-                    rem_pool = [i for i in elig_s[half_tp:] + elig_l[n_tp_req - half_tp:]]
-                    train_probe_docs.extend(rem_pool[:n_tp_req - len(train_probe_docs)])
-                train_probe_docs = sorted(int(x) for x in train_probe_docs)
+                need_holdout = bool(args.dyn_eval) or K >= 2 or int(args.val_eval_docs) > 0
+                n_calib_req = int(args.calib_fit_docs) if K >= 2 else 0
+                n_val_req = int(args.val_eval_docs) if need_holdout else 0
+                if 0 < args.max_steps <= 16 and need_holdout:
+                    n_calib_req = min(4, max(2, len(offs) // 16)) if K >= 2 else 0
+                    n_val_req = min(4, max(2, len(offs) // 16))
+                ptr_fit_docs, val_eval_docs = pick_unseen_holdout_splits(
+                    offs, meta, prompt_hashes, n_calib_req, n_val_req, args.seed, args.seq_len
+                )
+                holdout_docs = sorted(set(ptr_fit_docs) | set(val_eval_docs))
+                holdout_set = set(holdout_docs)
+                excl_repo_keys = {
+                    str(meta[1][i]) for i in holdout_docs
+                    if meta is not None and i < len(meta[1]) and meta[1][i]
+                }
+                prim_res1_repos = {
+                    str(meta[1][i]) for i in range(len(offs))
+                    if meta is not None and i not in holdout_set and i < len(meta[1]) and meta[1][i] and int(meta[0][i]) == 1
+                }
+                if bool(args.extra_data):
+                    extra_subsets, extra_report = ED.discover_curated_extra(train_dir, probe_n=64)
+                    if extra_subsets:
+                        extra_shard_dir, owns_extra_dir = ED.pick_extra_shard_dir(retok_tmp_dir)
+                        if owns_extra_dir:
+                            extra_owned_dir = extra_shard_dir
+                        extra_builder = ED.AsyncExtraBuilder(
+                            selected_subsets=extra_subsets,
+                            ctok=ctok,
+                            tagger=tagger,
+                            shard_dir=extra_shard_dir,
+                            excl_repo_keys=excl_repo_keys,
+                            prim_res1_repos=prim_res1_repos,
+                            t0_max_toks=int(args.extra_t0_max_toks),
+                            t1_max_toks=int(args.extra_t1_max_toks),
+                            t0_r2_keep=float(args.extra_t0_r2_keep),
+                            t1_r2_keep=float(args.extra_t1_r2_keep),
+                            extra_role_gate=bool(args.extra_role_gate),
+                            shard_toks=int(args.extra_shard_toks),
+                            n_workers=int(args.extra_workers),
+                            seed=int(args.seed),
+                        )
+                        extra_builder.start()
+                    print(
+                        f"[extra_data] excl_repos={len(excl_repo_keys)} prim_res1_repos={len(prim_res1_repos)} "
+                        f"role_gate={int(bool(args.extra_role_gate))} report={extra_report}",
+                        flush=True,
+                    )
+                # Pick matched seen-train probe docs (outside holdout_set; balanced short <=T / long >T, prefer res=1)
+                n_tp_req = int(args.train_probe_docs)
+                if 0 < args.max_steps <= 16:
+                    n_tp_req = min(4, max(2, len(offs) // 16))
+                train_probe_docs = []
+                if n_tp_req > 0 and len(offs) > len(holdout_set) + 4:
+                    rng_tp = np.random.default_rng((args.seed, 515151))
+                    lens_all = offs[:, 1] - offs[:, 0]
+                    res_m = meta[0] if meta is not None else np.full(len(offs), -1, dtype=np.int8)
+                    elig_s = [i for i in range(len(offs)) if i not in holdout_set and 256 <= lens_all[i] <= args.seq_len]
+                    elig_l = [i for i in range(len(offs)) if i not in holdout_set and lens_all[i] > args.seq_len]
+                    if np.any(res_m == 1):
+                        es1 = [i for i in elig_s if res_m[i] == 1]
+                        el1 = [i for i in elig_l if res_m[i] == 1]
+                        if len(es1) >= n_tp_req // 2:
+                            elig_s = es1
+                        if len(el1) >= n_tp_req // 2:
+                            elig_l = el1
+                    rng_tp.shuffle(elig_s)
+                    rng_tp.shuffle(elig_l)
+                    half_tp = n_tp_req // 2
+                    train_probe_docs = elig_s[:half_tp] + elig_l[:n_tp_req - half_tp]
+                    if len(train_probe_docs) < n_tp_req:
+                        rem_pool = [i for i in elig_s[half_tp:] + elig_l[n_tp_req - half_tp:]]
+                        train_probe_docs.extend(rem_pool[:n_tp_req - len(train_probe_docs)])
+                    train_probe_docs = sorted(int(x) for x in train_probe_docs)
 
-            p_inc, repo_ids, sel_stats = compute_selection_plan(
-                offs, meta, prompt_hashes, holdout_set,
-                T=args.seq_len,
-                one_win_per_sess=bool(args.one_win_per_sess),
-                tier_a_frac=args.tier_a_frac,
-                repo_alpha=args.repo_alpha,
-                res0_rel=args.res0_rel,
-                dup_rel=args.dup_rel,
-                res1_dup_rel=args.res1_dup_rel,
-            )
-            if bool(args.two_phase_data):
-                p_inc_p1, _, sel_stats_p1 = compute_selection_plan(
+                p_inc, repo_ids, sel_stats = compute_selection_plan(
                     offs, meta, prompt_hashes, holdout_set,
                     T=args.seq_len,
-                    one_win_per_sess=False,
-                    tier_a_frac=args.p1_tier_a_frac,
-                    repo_alpha=args.p1_repo_alpha,
-                    res0_rel=args.p1_res0_rel,
-                    dup_rel=args.p1_dup_rel,
-                    res1_dup_rel=args.p1_res1_dup_rel,
+                    one_win_per_sess=bool(args.one_win_per_sess),
+                    tier_a_frac=args.tier_a_frac,
+                    repo_alpha=args.repo_alpha,
+                    res0_rel=args.res0_rel,
+                    dup_rel=args.dup_rel,
+                    res1_dup_rel=args.res1_dup_rel,
                 )
-                sel_stats["p1_exp_kept_B"] = sel_stats_p1.get("exp_kept_B", 0.0)
-                sel_stats["p1_tot_eff_B"] = sel_stats_p1.get("tot_eff_B", 0.0)
-                sel_stats["p1_res1_tok_frac"] = sel_stats_p1.get("res1_tok_frac", -1.0)
-            else:
-                p_inc_p1 = p_inc
-            plan_pkg = (
-                sess_hashes, shard_of, n_prompts, eff_shards,
-                ptr_fit_docs, val_eval_docs, holdout_docs, train_probe_docs,
-                p_inc, p_inc_p1, repo_ids, sel_stats, meta_s, meta_err,
-            )
+                if bool(args.two_phase_data):
+                    p_inc_p1, _, sel_stats_p1 = compute_selection_plan(
+                        offs, meta, prompt_hashes, holdout_set,
+                        T=args.seq_len,
+                        one_win_per_sess=False,
+                        tier_a_frac=args.p1_tier_a_frac,
+                        repo_alpha=args.p1_repo_alpha,
+                        res0_rel=args.p1_res0_rel,
+                        dup_rel=args.p1_dup_rel,
+                        res1_dup_rel=args.p1_res1_dup_rel,
+                    )
+                    sel_stats["p1_exp_kept_B"] = sel_stats_p1.get("exp_kept_B", 0.0)
+                    sel_stats["p1_tot_eff_B"] = sel_stats_p1.get("tot_eff_B", 0.0)
+                    sel_stats["p1_res1_tok_frac"] = sel_stats_p1.get("res1_tok_frac", -1.0)
+                else:
+                    p_inc_p1 = p_inc
+                plan_pkg = (
+                    sess_hashes, shard_of, n_prompts, eff_shards,
+                    ptr_fit_docs, val_eval_docs, holdout_docs, train_probe_docs,
+                    p_inc, p_inc_p1, repo_ids, sel_stats, meta_s, meta_err,
+                )
+            except BaseException:
+                plan_pkg = None
+                plan_err = traceback.format_exc()
         else:
             plan_pkg = None
 
         if use_ddp:
-            obj_list = [plan_pkg]
+            obj_list = [plan_pkg, plan_err]
             dist.broadcast_object_list(obj_list, src=0)
-            plan_pkg = obj_list[0]
+            plan_pkg, plan_err = obj_list[0], obj_list[1]
+        if plan_err is not None:
+            raise RuntimeError(f"Rank-0 planning/extra_data setup failed:\n{plan_err}")
         (
             sess_hashes, shard_of, n_prompts, eff_shards,
             ptr_fit_docs, val_eval_docs, holdout_docs, train_probe_docs,
@@ -3007,10 +3046,10 @@ def _run_main():
         if use_ddp:
             dist.broadcast(tw_t, src=0)
         wall_so_far = float(tw_t.item())
-        score_reserve = 720.0 if raw_budget_s >= 7200.0 else (240.0 if raw_budget_s >= 2400.0 else 60.0)
+        score_reserve = (360.0 if not bool(args.dyn_eval) else 720.0) if raw_budget_s >= 7200.0 else (240.0 if raw_budget_s >= 2400.0 else 60.0)
         hard_wall_cap = max(60.0 * K, raw_budget_s - score_reserve)
         eff_target_wall = min(hard_wall_cap, float(args.target_train_wall)) if args.target_train_wall > 0.0 else hard_wall_cap
-        post_reserve = (90.0 + 55.0 * K) if (bool(args.dyn_eval) or bool(args.use_pointer) or bool(args.use_rendercopy)) else (40.0 + 30.0 * K)
+        post_reserve = (90.0 + 55.0 * K) if bool(args.dyn_eval) else (40.0 + 30.0 * K)
         total_train_budget = max(30.0 * K, eff_target_wall - wall_so_far - post_reserve)
 
         pmi_fitted = None
@@ -3119,7 +3158,7 @@ def _run_main():
 
             if use_ddp:
                 dist.barrier()
-            # Reload all K eval models in FP32 (~6 GB total for 3x500M!) for ensemble/pointer/RenderCopy calibration
+            # Reload all K eval models in FP32 (~6 GB total for 3x500M!) for ensemble calibration
             models_eval = []
             head_fishers_eval = []
             for m_i in range(K):
@@ -3135,62 +3174,15 @@ def _run_main():
         span_fns = (assistant_spans, tool_call_spans, tool_args_spans, span_bytes, model_output_mask)
         T_final = int(args.seq_len)
 
-        # 6. Ensemble probability-space + Hybrid Linear/PoE calibration (K >= 2)
-        ens_weights, ens_temps, ens_info = FP.calibrate_ensemble_weights(
+        # 6. Pure-static ensemble probability-space + Hybrid Linear/PoE calibration (K >= 2)
+        ens_weights, ens_temps, ens_info = EC.calibrate_ensemble_weights(
             models_eval, ctok, fit_texts, val_texts, head_fishers_eval, member_dyn_cfgs,
             seq_len=T_final, device=device, rank=rank, world=world, use_ddp=use_ddp,
             span_fns=span_fns, smoke_mode=smoke_mode,
         )
         ens_beta_geo = float(ens_info.get("beta_geo", 0.0))
 
-        # 7. Unseen-Repo SessionPointer + RenderCopy Residual Calibration (strictly gated on untouched val_texts)
-        chosen_ptr = None
-        ptr_info = {"status": "disabled"}
-        rc_net = None
-        rc_bonus_state = None
-        rc_info = {"enabled": False}
-        if (bool(args.use_pointer) or bool(args.use_rendercopy)) and len(ptr_fit_docs) > 0 and len(val_texts) > 0:
-            if bool(args.use_pointer):
-                chosen_ptr, ptr_info, rc_net, rc_bonus_state, rc_info = FP.fit_unseen_and_ablate(
-                    models=models_eval,
-                    ctok=ctok,
-                    toks=toks,
-                    cats=cats_mmap,
-                    offs=offs,
-                    tagger=tagger,
-                    ptr_fit_docs=ptr_fit_docs,
-                    val_eval_docs=val_eval_docs,
-                    fit_texts=fit_texts,
-                    val_texts=val_texts,
-                    head_fishers=head_fishers_eval,
-                    dyn_cfgs=member_dyn_cfgs,
-                    ens_weights=ens_weights,
-                    ens_temps=ens_temps,
-                    span_fns=span_fns,
-                    rank=rank,
-                    world=world,
-                    use_ddp=use_ddp,
-                    seed=args.seed,
-                    out=args.out,
-                    use_rendercopy=bool(args.use_rendercopy),
-                    ablate_train_ctrl=bool(args.ablate_train_ctrl),
-                    smoke_mode=smoke_mode,
-                )
-            elif bool(args.use_rendercopy):
-                ropes_rc = [
-                    M.rope_tables(T_final, int(m.c.get("rope_dim", m.c["head_dim"] // 2)), m.c["rope_theta"], device)
-                    for m in models_eval
-                ]
-                role_tbl_rc = M.build_vocab_role_tables(ctok, ctok.vocab_size, ctok.bos_id, ctok.eos_id)
-                _, bij_np_rc, _, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
-                bij_rc = torch.from_numpy(bij_np_rc).to(device=device, dtype=torch.long) if bool((bij_np_rc >= 0).any()) else None
-                rc_net, rc_bonus_state, rc_info = FP.fit_unseen_rendercopy(
-                    models_eval, ropes_rc, ctok, fit_texts, val_texts, role_tbl_rc,
-                    head_fishers_eval, bij_rc, member_dyn_cfgs, ens_weights, ens_temps,
-                    None, T_final, device, rank, world, use_ddp, span_fns, seed=args.seed, smoke_mode=smoke_mode,
-                )
-
-        # 8. Save config.json and run FULL end-to-end deployed M.load() causality + statelessness check!
+        # 7. Save config.json and run FULL end-to-end deployed M.load() causality + statelessness check!
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
             ctok.save(os.path.join(args.out, "custom_tok.json"))
@@ -3198,88 +3190,70 @@ def _run_main():
             tot_steps = sum(s["steps"] for s in member_summaries)
             tot_toks = sum(s["total_tokens"] for s in member_summaries)
 
-            def _write_cfg(use_ptr_flag: bool, rc_state_val):
-                if K == 1:
-                    cfg_out = {
-                        "model": member_mcfgs[0],
-                        "tokenizer_path": tok_src_path,
-                        "dyn_eval": member_dyn_cfgs[0],
-                        "use_pointer": bool(use_ptr_flag),
-                        "rc_bonus": rc_state_val,
-                        "train_summary": {
-                            "k_members": 1,
-                            "steps": tot_steps,
-                            "total_tokens": int(tot_toks),
-                            "clock_s": round(t_clock_tot, 3),
-                            "wall_s": round(time.perf_counter() - t_wall0, 2),
-                            "members": member_summaries,
-                            "selection": sel_stats,
-                            "extra_data": {
-                                "report": extra_report,
-                                "stats": (extra_builder.stats_copy() if extra_builder is not None else None),
-                            },
-                            "pointer_ablation": ptr_info,
-                            "rendercopy": rc_info,
-                            "probe_counts": [int(x) for x in probe_counts.tolist()],
+            if K == 1:
+                cfg_out = {
+                    "model": member_mcfgs[0],
+                    "tokenizer_path": tok_src_path,
+                    "dyn_eval": member_dyn_cfgs[0],
+                    "train_summary": {
+                        "k_members": 1,
+                        "steps": tot_steps,
+                        "total_tokens": int(tot_toks),
+                        "clock_s": round(t_clock_tot, 3),
+                        "wall_s": round(time.perf_counter() - t_wall0, 2),
+                        "members": member_summaries,
+                        "selection": sel_stats,
+                        "extra_data": {
+                            "report": extra_report,
+                            "stats": (extra_builder.stats_copy() if extra_builder is not None else None),
                         },
-                    }
-                else:
-                    cfg_out = {
-                        "model": member_mcfgs[0],
-                        "tokenizer_path": tok_src_path,
-                        "ensemble": [
-                            {
-                                "model": member_mcfgs[i],
-                                "model_file": member_weight_files[i],
-                                "head_fisher_file": member_fisher_files[i],
-                                "dyn_eval": member_dyn_cfgs[i],
-                                "weight": float(ens_weights[i]),
-                                "temp": float(ens_temps[i]),
-                            }
-                            for i in range(K)
-                        ],
-                        "ens_beta_geo": float(ens_beta_geo),
-                        "use_pointer": bool(use_ptr_flag),
-                        "rc_bonus": rc_state_val,
-                        "train_summary": {
-                            "k_members": K,
-                            "steps": tot_steps,
-                            "total_tokens": int(tot_toks),
-                            "clock_s": round(t_clock_tot, 3),
-                            "wall_s": round(time.perf_counter() - t_wall0, 2),
-                            "members": member_summaries,
-                            "ensemble_calibration": ens_info,
-                            "selection": sel_stats,
-                            "extra_data": {
-                                "report": extra_report,
-                                "stats": (extra_builder.stats_copy() if extra_builder is not None else None),
-                            },
-                            "pointer_ablation": ptr_info,
-                            "rendercopy": rc_info,
-                            "probe_counts": [int(x) for x in probe_counts.tolist()],
+                        "probe_counts": [int(x) for x in probe_counts.tolist()],
+                    },
+                }
+            else:
+                cfg_out = {
+                    "model": member_mcfgs[0],
+                    "tokenizer_path": tok_src_path,
+                    "ensemble": [
+                        {
+                            "model": member_mcfgs[i],
+                            "model_file": member_weight_files[i],
+                            "head_fisher_file": member_fisher_files[i],
+                            "dyn_eval": member_dyn_cfgs[i],
+                            "weight": float(ens_weights[i]),
+                            "temp": float(ens_temps[i]),
+                        }
+                        for i in range(K)
+                    ],
+                    "ens_beta_geo": float(ens_beta_geo),
+                    "train_summary": {
+                        "k_members": K,
+                        "steps": tot_steps,
+                        "total_tokens": int(tot_toks),
+                        "clock_s": round(t_clock_tot, 3),
+                        "wall_s": round(time.perf_counter() - t_wall0, 2),
+                        "members": member_summaries,
+                        "ensemble_calibration": ens_info,
+                        "selection": sel_stats,
+                        "extra_data": {
+                            "report": extra_report,
+                            "stats": (extra_builder.stats_copy() if extra_builder is not None else None),
                         },
-                    }
-                with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
-                    json.dump(cfg_out, f, indent=2)
-                return cfg_out
+                        "probe_counts": [int(x) for x in probe_counts.tolist()],
+                    },
+                }
+            with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
+                json.dump(cfg_out, f, indent=2)
 
-            _write_cfg(chosen_ptr is not None, rc_bonus_state)
             w_dep = M.load(args.out, device)
             cau_dep, st_dep = verify_wrapper_causality(w_dep, ctok, T_final, chunk_hint=args.dyn_chunk)
             print(f"[verify_deployed] causal={cau_dep:.3e} stateless={st_dep:.3e}", flush=True)
-            if not (math.isfinite(cau_dep) and cau_dep <= 1e-4 and math.isfinite(st_dep) and st_dep <= 1e-5):
-                # Strict safety fallback: disable pointer & RenderCopy if deployed check ever fails
-                print(f"[verify_deployed] FAIL -> falling back to pointer=False, rc_bonus=None!", flush=True)
-                ptr_p = os.path.join(args.out, "pointer.pt")
-                if os.path.isfile(ptr_p):
-                    os.remove(ptr_p)
-                _write_cfg(False, None)
-                w_dep2 = M.load(args.out, device)
-                cau_dep2, st_dep2 = verify_wrapper_causality(w_dep2, ctok, T_final, chunk_hint=args.dyn_chunk)
-                print(f"[verify_deployed_fallback] causal={cau_dep2:.3e} stateless={st_dep2:.3e}", flush=True)
+            assert math.isfinite(cau_dep) and cau_dep <= 1e-4 and math.isfinite(st_dep) and st_dep <= 1e-5, (
+                f"Deployed causality/statelessness check failed: causal={cau_dep} stateless={st_dep}"
+            )
             print(
                 f"[done] K={K} steps={tot_steps} toks={tot_toks/1e9:.3f}B clock={t_clock_tot:.2f}s "
-                f"wall={time.perf_counter()-t_wall0:.1f}s ens={ens_info} ptr={ptr_info} rc={rc_info}",
+                f"wall={time.perf_counter()-t_wall0:.1f}s ens={ens_info}",
                 flush=True,
             )
         _run_ok = True

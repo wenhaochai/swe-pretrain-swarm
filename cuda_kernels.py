@@ -330,9 +330,11 @@ class DenseBF16CEWorkspace:
         if alloc_wgrad:
             self.gW_fp32_pad = torch.zeros((self.vocab_pad, hidden), dtype=torch.float32, device=device)
             self.gW_fp32 = self.gW_fp32_pad[:self.vocab]
+            self.surf_grad_tmp = torch.empty((self.vocab, max(1, hidden // 4)), dtype=torch.float32, device=device)
         else:
             self.gW_fp32_pad = None
             self.gW_fp32 = None
+            self.surf_grad_tmp = None
         self.use_mm_fp32_out = False
         self.use_addmm_fp32_out = False
         if alloc_wgrad:
@@ -372,6 +374,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
         z_loss_coeff: float = 0.0, logit_softcap: bool = False,
+        head_surface_rows=None,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -489,6 +492,9 @@ class FusedDenseBF16CE(torch.autograd.Function):
                     ws.gW_fp32.add_(torch.mm(buf_c.t(), hc).float())
 
         if compute_wgrad:
+            if head_surface_rows is not None:
+                import lexical as LX
+                LX.scatter_surface_grad_(ws.gW_fp32, head_surface_rows, ws.surf_grad_tmp)
             if ws.vocab_pad > V:
                 ws.gW_fp32_pad[V:].zero_()
 
@@ -516,7 +522,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         return (
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
-            None, None, None, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None, None, None,
         )
 
 

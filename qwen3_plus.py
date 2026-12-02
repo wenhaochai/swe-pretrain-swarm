@@ -256,6 +256,7 @@ class Qwen3PlusModel(nn.Module):
 
         self.embed = nn.Embedding(V, D)
         self.surface_rows = None
+        self.head_surface_rows = None
         if num_ve_tables > 0:
             self.ve_embeds = nn.ModuleList([nn.Embedding(V, KV * hd) for _ in range(num_ve_tables)])
         else:
@@ -274,11 +275,13 @@ class Qwen3PlusModel(nn.Module):
 
     @torch.no_grad()
     def fold_surface_rows(self):
-        if getattr(self, "surface_rows", None) is None:
-            return
-        ids = torch.arange(len(self.embed.weight), device=self.embed.weight.device)
-        self.embed.weight.copy_(self.embed_tokens(ids))
-        self.surface_rows = None
+        import lexical as LX
+        if getattr(self, "surface_rows", None) is not None:
+            LX.fold_surface_rows_(self.embed.weight, self.surface_rows)
+            self.surface_rows = None
+        if getattr(self, "head_surface_rows", None) is not None:
+            LX.fold_surface_rows_(self.lm_head.weight, self.head_surface_rows)
+            self.head_surface_rows = None
 
     @torch.no_grad()
     def reset_parameters(self, seed: int):
@@ -304,8 +307,9 @@ class Qwen3PlusModel(nn.Module):
             for lin in (blk.o_proj, blk.down_proj):
                 lin.weight.copy_((tn(lin.weight.shape) / math.sqrt(lin.weight.shape[1])) * o_scale)
             if blk.k_sconv is not None:
-                blk.k_sconv.copy_(tn(blk.k_sconv.shape) * 0.25)
-                blk.v_sconv.copy_(tn(blk.v_sconv.shape) * 0.25)
+                sc_std = float(self.c.get("sconv_init_std", 0.02))
+                blk.k_sconv.copy_(tn(blk.k_sconv.shape) * sc_std)
+                blk.v_sconv.copy_(tn(blk.v_sconv.shape) * sc_std)
             if blk.ve_gate is not None:
                 blk.ve_gate.weight.zero_()
                 blk.ve_gate.bias.fill_(-2.2)

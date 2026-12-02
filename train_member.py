@@ -11,10 +11,9 @@ import torch.distributed as dist
 from nanotb import clock
 import cuda_kernels as CK
 import layout as LY
+import lexical as LX
 import model as M
 import optim_zero1 as OZ
-import pointer as PT
-import suffix_prior as SP
 
 
 def _broadcast_state_dict(model, sd_cpu_r0, rank: int, world: int, use_ddp: bool, device: torch.device):
@@ -262,6 +261,7 @@ def train_one_member(
             swa_window=int(getattr(m_args, "swa_window", 2048)),
             full_attn_every=int(getattr(m_args, "full_attn_every", 4)),
             use_sconv=bool(int(getattr(m_args, "use_sconv", 1))),
+            sconv_init_std=float(getattr(m_args, "sconv_init_std", 0.02)),
             num_ve_tables=int(getattr(m_args, "num_ve_tables", 5)),
             o_init_scale=float(getattr(m_args, "o_init_scale", 0.5)),
             checkpoint_layers=bool(int(getattr(m_args, "checkpoint_layers", 0))),
@@ -333,20 +333,22 @@ def train_one_member(
             model.set_layout_lut(LY.token_layout(ctok))
         _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
 
+    use_dual_surface = bool(getattr(m_args, "use_dual_surface", 1))
     if bool(getattr(m_args, "use_surface_emb", 1)) and (int(m_args.hidden) % 8 == 0):
-        import lexical as LX
-        s_rows = LX.surface_rows(ctok.pb, tagger.canon_lut, ctok.special_tokens.values())
-        model.surface_rows = s_rows.to(device)
+        s_rows = LX.surface_rows(ctok.pb, tagger.canon_lut, ctok.special_tokens.values()).to(device)
+        model.surface_rows = s_rows
+        if use_dual_surface:
+            model.head_surface_rows = s_rows
         if rank == 0:
             print(
-                f"[m{member_idx} lexical] grouped_card={[int(torch.unique(s_rows[:, i]).numel()) for i in range(3)]}",
+                f"[m{member_idx} lexical] dual={int(use_dual_surface)} "
+                f"grouped_card={[int(torch.unique(s_rows[:, i]).numel()) for i in range(3)]}",
                 flush=True,
             )
 
     # Directed +1 Positive-PMI SVD Lexical Init (sr-51/sr-57/sr-12): writes strictly into 0..r (<= D//2)
     pmi_fitted = shared.get("pmi_fitted", None)
     if pmi_fitted is not None and int(getattr(m_args, "pmi_init_rank", 0)) > 0:
-        import lexical as LX
         n_pi, n_po = LX.install_pmi_init(
             model.embed.weight, model.lm_head.weight, pmi_fitted,
             special_ids=ctok.special_tokens.values(),
@@ -357,6 +359,12 @@ def train_one_member(
                 flush=True,
             )
 
+    # Zero dead non-owner surface slice entries BEFORE optimizer init so 100% of AdamH sphere norm is active
+    if getattr(model, "surface_rows", None) is not None:
+        LX.zero_non_owner_(model.embed.weight, model.surface_rows)
+    if getattr(model, "head_surface_rows", None) is not None:
+        LX.zero_non_owner_(model.lm_head.weight, model.head_surface_rows)
+
     use_softcap = bool(mcfg.get("logit_softcap", False))
     if not m_args.smem_ce and device.type == "cuda":
         CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size, use_softcap)] = None
@@ -365,6 +373,7 @@ def train_one_member(
     if m_args.compile and device.type == "cuda":
         OZ.compile_optim_helpers()
 
+    head_row_eq = float(getattr(m_args, "head_row_eq", 0.15))
     if use_generic_opt:
         import inkling2 as IK
         opt = IK.InklingMuonH(
@@ -372,6 +381,7 @@ def train_one_member(
             horizon_b2=bool(m_args.horizon_b2),
             mom_warm_steps=200,
             emb_wd=float(m_args.emb_wd),
+            head_row_eq=head_row_eq,
         )
     else:
         opt = OZ.ShardedSplitMuonH(
@@ -379,17 +389,12 @@ def train_one_member(
             horizon_b2=bool(m_args.horizon_b2),
             mom_warm_steps=200,
             emb_wd=float(m_args.emb_wd),
+            head_row_eq=head_row_eq,
         )
     if m_args.compile and device.type == "cuda":
         opt.warmup_compiled_helpers()
     rope_cos, rope_sin = M.rope_tables(T_final, int(mcfg["rope_dim"]), float(mcfg["rope_theta"]), device)
-
-    use_synth_resp = bool(m_args.use_synth_resp)
-    canon_lut_gpu = esc_lut_gpu = None
-    if use_synth_resp:
-        canon_t, proj_t = PT.tables(ctok, tagger.canon_lut)
-        canon_lut_gpu = canon_t.to(device=device, dtype=torch.long)
-        esc_lut_gpu = proj_t[1].to(device=device, dtype=torch.long)
+    use_synth_resp = False
 
     # 3. Detached-head TF-MTP-{2,3}
     use_mtp = (m_args.mtp2_weight > 0.0 or m_args.mtp3_weight > 0.0) and int(m_args.mtp_cap) > 0
@@ -424,13 +429,51 @@ def train_one_member(
         mtp_mod = mtp_opt = mtp_ws = mtp_zero_amask = mtp_flat_buf = mtp_flat_views = None
         mtp_params = []
 
-    w_dead_lut = torch.tensor([m_args.w_tool, 0.0, 0.0, m_args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=torch.float32, device=device)
-    w_ctx_lut = torch.tensor([0.0, m_args.w_sys, m_args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0], dtype=torch.float32, device=device)
-    w_src_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, m_args.w_copy_src], dtype=torch.float32, device=device)
-    w_synth_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], dtype=torch.float32, device=device)
-    w_copy_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=torch.float32, device=device)
-    mtp_cat_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0], dtype=torch.float32, device=device)
-    conj_cat_lut = torch.tensor([True, False, True, True, False, False, True, True, True], dtype=torch.bool, device=device)
+    # 20-category LUTs: 0..8 = Primary + Tier-0 in-domain; 10..18 = Tier-1 / foreign-harness ExtraRoleGate
+    # (0.0x foreign sys, 0.20x foreign think/reply/tc_shell, 0.30x foreign tool/user, 1.25x grounded args + copy_src)
+    w_dead_lut = torch.tensor(
+        [m_args.w_tool, 0.0, 0.0, m_args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+         0.30 * m_args.w_tool, 0.0, 0.0, 0.20 * m_args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        dtype=torch.float32, device=device,
+    )
+    w_ctx_lut = torch.tensor(
+        [0.0, m_args.w_sys, m_args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0,
+         0.0, 0.0, 0.30 * m_args.w_user, 0.0, 0.20 * w_reply, 0.20 * w_tc_shell, 0.0, 0.0, 0.0, 0.0],
+        dtype=torch.float32, device=device,
+    )
+    w_src_lut = torch.tensor(
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, m_args.w_copy_src, 0.0,
+         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.25 * m_args.w_copy_src, 0.0],
+        dtype=torch.float32, device=device,
+    )
+    w_synth_lut = torch.tensor(
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.25, 0.0, 0.0, 0.0],
+        dtype=torch.float32, device=device,
+    )
+    w_copy_lut = torch.tensor(
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.25, 0.0, 0.0],
+        dtype=torch.float32, device=device,
+    )
+    mtp_cat_lut = torch.tensor(
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, 0.0,
+         0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 1.00, 1.00, 0.0, 0.0],
+        dtype=torch.float32, device=device,
+    )
+    ctx_only_conj = bool(int(getattr(m_args, "ctx_only_conj", 1)))
+    if ctx_only_conj:
+        conj_cat_lut = torch.tensor(
+            [True, False, True, True, False, False, False, False, True, False,
+             True, False, True, True, False, False, False, False, True, False],
+            dtype=torch.bool, device=device,
+        )
+    else:
+        conj_cat_lut = torch.tensor(
+            [True, False, True, True, False, False, True, True, True, False,
+             True, False, True, True, False, False, True, True, True, False],
+            dtype=torch.bool, device=device,
+        )
     phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
     n_conj_pairs = int(np.sum(tagger.phi_arr >= 0))
     # Synthesis-specialist EM mode disables conjugate smoothing so exact posterior responsibility activates from step 1
@@ -496,12 +539,7 @@ def train_one_member(
             + w7_cur * w_copy_lut
         )
         w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-        a_mask_base = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
-        if use_synth_resp:
-            resp_odds = SP.target_odds(ids, tgt, pos_ids, canon_lut_gpu, esc_lut_gpu)
-            a_mask = a_mask_base + a_mask_base * (resp_odds * float(m_args.resp_scale))
-        else:
-            a_mask = a_mask_base
+        a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 16) | (cat_tgt == 17)).to(torch.float32) * vf
 
         if beta_conj_cur > 0.0:
             raw_phi = phi_lut_gpu.index_select(0, tgt)
@@ -554,15 +592,17 @@ def train_one_member(
         else:
             h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
 
+        head_srows = getattr(model, "head_surface_rows", None)
+        W_head_eff = LX.compose_vocab(opt.head_act, head_srows) if head_srows is not None else opt.head_act
         loss_main = CK.FusedDenseBF16CE.apply(
-            h, opt.head_act, tgt, w_tot, a_mask,
+            h, W_head_eff, tgt, w_tot, a_mask,
             w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-            conj_tgt, beta_conj_cur, True, z_loss_coeff, use_softcap,
+            conj_tgt, beta_conj_cur, True, z_loss_coeff, use_softcap, head_srows,
         )
 
         total_loss = loss_main
         if mtp_active:
-            W_det = opt.head_act.detach()
+            W_det = W_head_eff.detach()
             if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
                 m2 = idx2.numel()
                 with torch.no_grad():
@@ -570,7 +610,7 @@ def train_one_member(
                 z2 = mtp_mod.head2(h.index_select(0, idx2), e2)
                 loss2 = CK.FusedDenseBF16CE.apply(
                     z2, W_det, tgt.index_select(0, idx2 + 1), w2_sel, mtp_zero_amask[:m2],
-                    w_stats[1], None, 8.0, mtp_ws, None, None, None, None, 0.0, False, 0.0, use_softcap,
+                    w_stats[1], None, 8.0, mtp_ws, None, None, None, None, 0.0, False, 0.0, use_softcap, None,
                 )
                 total_loss = total_loss + lam2_cur * loss2
             if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -581,7 +621,7 @@ def train_one_member(
                 z3 = mtp_mod.head3(h.index_select(0, idx3), e3a, e3b)
                 loss3 = CK.FusedDenseBF16CE.apply(
                     z3, W_det, tgt.index_select(0, idx3 + 2), w3_sel, mtp_zero_amask[:m3],
-                    w_stats[2], None, 8.0, mtp_ws, None, None, None, None, 0.0, False, 0.0, use_softcap,
+                    w_stats[2], None, 8.0, mtp_ws, None, None, None, None, 0.0, False, 0.0, use_softcap, None,
                 )
                 total_loss = total_loss + lam3_cur * loss3
 
@@ -735,6 +775,7 @@ def train_one_member(
             f"layout2d={int(mcfg.get('use_layout_rope', False))} synth_resp={int(use_synth_resp)} "
             f"reg=(wd={m_args.emb_wd},fball={getattr(m_args, 'fball_final_scale', 1.0)},ed={m_args.emb_drop},md={m_args.mlp_drop},"
             f"zl={z_loss_coeff},sc={int(use_softcap)},nef={getattr(m_args, 'neftune_eta', 0.0)},"
+            f"ds={int(getattr(model, 'head_surface_rows', None) is not None)},req={head_row_eq},ccj={int(ctx_only_conj)},"
             f"dcd={getattr(m_args, 'drop_cd_start', 0.56)}..{getattr(m_args, 'drop_cd_end', 0.71)},"
             f"swa={m_args.swa_start}/{getattr(m_args, 'swa_late_start', 0.86)}x{m_args.swa_max_ckpts}) "
             f"budget={member_budget_s:.1f}s stages={[(t, b, e) for (t, b, e) in stages]} "
@@ -1128,6 +1169,7 @@ def train_one_member(
                 swa_candidates.extend([
                     ("wide_1.0", "swa", (1.0, 0.0, 0.0, 1.0)),
                     ("wide_1.0_s07", "swa", (1.0, 0.0, 0.0, 0.7)),
+                    ("wide_1.0_s05", "swa", (1.0, 0.0, 0.0, 0.5)),
                     ("wide_0.75", "swa", (0.75, 0.0, 0.25, 1.0)),
                     ("wide_0.5", "swa", (0.5, 0.0, 0.5, 1.0)),
                 ])
@@ -1135,14 +1177,17 @@ def train_one_member(
                     swa_candidates.extend([
                         ("late_1.0", "swa", (0.0, 1.0, 0.0, 1.0)),
                         ("late_1.0_s07", "swa", (0.0, 1.0, 0.0, 0.7)),
+                        ("late_1.0_s05", "swa", (0.0, 1.0, 0.0, 0.5)),
                         ("late_0.75", "swa", (0.0, 0.75, 0.25, 1.0)),
                         ("blend_wl", "swa", (0.5, 0.5, 0.0, 1.0)),
                         ("blend_wl_s07", "swa", (0.5, 0.5, 0.0, 0.7)),
+                        ("blend_wl_s05", "swa", (0.5, 0.5, 0.0, 0.5)),
                     ])
             if has_pema:
                 swa_candidates.extend([
                     ("sph_pema", "pema", (1.0, 0.0, 1.0)),
                     ("sph_pema_s07", "pema", (1.0, 0.0, 0.7)),
+                    ("sph_pema_s05", "pema", (1.0, 0.0, 0.5)),
                     ("sph_pema_50", "pema", (0.5, 0.5, 1.0)),
                 ])
 
@@ -1190,8 +1235,8 @@ def train_one_member(
             if pema_cpu is not None:
                 del pema_cpu
 
-    # Fold compile-away disjoint surface embedding channels back into ordinary `embed.weight` (zero inference cost)
-    if getattr(model, "surface_rows", None) is not None:
+    # Fold compile-away disjoint DualSurface channels (embed + lm_head) back into standard dense tables (0.000s inference cost)
+    if getattr(model, "surface_rows", None) is not None or getattr(model, "head_surface_rows", None) is not None:
         model.fold_surface_rows()
 
     # 5b. Matched Group-B Memorization-Gap Probe (`train_seen_bpb` vs `unseen_val_bpb` after SWA)
