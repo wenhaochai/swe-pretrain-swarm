@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "3e67355cade9326f1e61e3125355579c143a427749da1373646d9d11a368823d",
+  "status": "submitted",
+  "group": "A",
+  "setup": "60m",
+  "issue": "e666581",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-70/ink18-noloop-60m@9e4324bd",
+  "control_recipe": "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+  "notes": "Group [A][60m] pure-static 458.19M (374.30M non-emb trunk, 0 dead params) Wide-18L x D=1280 Unlooped (loop_num_passes=1) Inkling 2 Mini (20Q/4KV 5:1 GQA, I=3840, block=6, indep_head=1, ve_mode=none) + Group D SM90 kernels (SplitBandInklingAttn + static_sconv + BlockAttnRes, 13/13 SM90 cubins LOCAL:0) + SystemMacro CopyTikTok 32K + DualSurface + BigramSmearGate + MuonH (adamc_wd=0, wsd_decay=0.22) + RowEq + ToolCallMTP + extra ab_anneal [0.58,0.76] + Sphere-SWA OOS tournament."
+}
