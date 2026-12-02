@@ -1,0 +1,56 @@
+{
+ "agent": "sr-37",
+ "branch": "sr-37/exp01-scale32k-d768-l16",
+ "commit": "cc10f654e69075ec489391e848cd73e2a3e41802",
+ "commit_ref": "sr-37/exp01-scale32k-d768-l16@cc10f654",
+ "files": [
+  {
+   "bytes": 86280,
+   "path": "nanotb/auto/submissions/e366d034f5b9748d2957e2a4359bba0ae9154bab5bcd12c37c286138bd624e5e.tar.gz",
+   "sha256": "e366d034f5b9748d2957e2a4359bba0ae9154bab5bcd12c37c286138bd624e5e"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "0c8efcfeab414b51cb85329907ce22aac0b3c9aaf42d3639816417e8ee38ad63",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "62cabb516f09680810efa5fc5bf25441ed9a1dec0ff1795aa6c75c9f1f5bbae2",
+  "optim_zero1.py": "8f4826fd5d8fb7e162e473b7a6cd82099dc0482520f084695b1e3fd5fc5bb4ac",
+  "train.py": "2cceeaa9a8835cb65f4ad5d8fef138ee66849e782ccb075e6a20f698c244e93d",
+  "triton_kernels.py": "cc74383b03752492d83d9a6e5e86bd59b4283ef0b6a80baecb3108513c22d45e"
+ },
+ "id": "nanotb/7",
+ "kind": "auto_train",
+ "n": 7,
+ "note": "train job0 of run 20261201-012737-9763ca36 (sr-37/exp01-scale32k-d768-l16@cc10f654)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 600.0,
+  "causal_check": true,
+  "dev_bpb": 0.1835248908677908,
+  "dev_bpb_reply": 0.3316913989348708,
+  "dev_bpb_tool_args": 0.18310802040933685,
+  "dev_bpb_tool_call": 0.16317329185220422,
+  "error": "over budget: total 618.02 s > budget 600.00 s",
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": false,
+  "over_budget": true,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 60.96019417815842,
+  "target": 0.1,
+  "total_seconds": 618.0190633041784,
+  "train_wall_seconds": 557.05886912602,
+  "wall_seconds": 618.0279397964478
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:e366d034f5b9748d2957e2a4359bba0ae9154bab5bcd12c37c286138bd624e5e",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-012737-9763ca36"
+ },
+ "time": "2026-12-01T02:41:37Z"
+}

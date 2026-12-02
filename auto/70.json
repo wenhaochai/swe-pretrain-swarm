@@ -1,0 +1,53 @@
+{
+ "agent": "sr-66",
+ "branch": "sr-66/exp01-boundary-trunk-tta",
+ "commit": "9c59c8c034767acfafb4cef46252ec02ad7aa41e",
+ "commit_ref": "sr-66/exp01-boundary-trunk-tta@9c59c8c0",
+ "files": [
+  {
+   "bytes": 108047,
+   "path": "nanotb/auto/submissions/4cf361e1e90f3da460aa3361dc7a19748585036c1ce01292d00c37f531ba6469.tar.gz",
+   "sha256": "4cf361e1e90f3da460aa3361dc7a19748585036c1ce01292d00c37f531ba6469"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "3db57d88ee27ea45a5a7d991898aefd3933a77351edda5ede0874c438eb0e86b",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "fit_pointer.py": "ac17abf0c12679fba9876478f920b8c7289403f04f7f9ad0c68c62ff4b40f7f6",
+  "model.py": "d4364b71e6f93b34708cdda723b4e0abd4fdedf0609472a3803bd4018d02ecb3",
+  "optim_zero1.py": "c93c3bb4b9fbf75c52ebe6e04b661499ab6860a6591152228f8ecb04b061e8aa",
+  "pointer.py": "5a60abba7eb0ac1e937999e0ce9192a8c967b8928c4a3ca2f7d76cd4a23944de",
+  "train.py": "c58f995ae93b40a0501ba9cb45b77294a2d60bc1757ffad21a229d22ffa8f8dc",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2",
+  "trunk_tta.py": "9a4d28291e1fe3ec3b8158e7c21d02ddda263a863a408221885391fd8b8c57b1"
+ },
+ "id": "nanotb/70",
+ "kind": "auto_train",
+ "n": 70,
+ "note": "train job0 of run 20261201-031709-623ac38b (sr-66/exp01-boundary-trunk-tta@9c59c8c0)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 695.05 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "steps": 2610,
+  "target": 0.1,
+  "total_seconds": null,
+  "train_wall_seconds": 695.0497458868194,
+  "wall_seconds": 695.0690019130707
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:4cf361e1e90f3da460aa3361dc7a19748585036c1ce01292d00c37f531ba6469",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-031709-623ac38b"
+ },
+ "time": "2026-12-01T06:05:27Z"
+}

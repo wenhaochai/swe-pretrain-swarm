@@ -1,0 +1,57 @@
+{
+ "agent": "sr-50",
+ "branch": "sr-50/hybridlex",
+ "commit": "8266e355198313fe27fb9e4f3ea326829ab7710c",
+ "commit_ref": "sr-50/hybridlex@8266e355",
+ "files": [
+  {
+   "bytes": 89698,
+   "path": "nanotb/auto/submissions/d9085bbc83bf080af51d1739aa288e95c6be059859504e04e4a068274aafc258.tar.gz",
+   "sha256": "d9085bbc83bf080af51d1739aa288e95c6be059859504e04e4a068274aafc258"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "lexical.py": "57c718933f3ab5c613f8e10baa2b68c5a5851f27e9b1aa607bb0f1cd27c8fdf0",
+  "model.py": "c827b5a2418a29480cc714999a1291d1f72af2b6554f6ac2f9c8bc1288f49b28",
+  "optim_zero1.py": "c93c3bb4b9fbf75c52ebe6e04b661499ab6860a6591152228f8ecb04b061e8aa",
+  "train.py": "581ef4a356687860408223076aead22d6b300c375a96fc25fad06a43c355db4d",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+ },
+ "id": "nanotb/136",
+ "kind": "auto_train",
+ "n": 136,
+ "note": "train job2 of run 20261201-031530-05b4b132 (sr-50/hybridlex@8266e355)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.13634287040447773,
+  "dev_bpb_reply": 0.23518620215072544,
+  "dev_bpb_tool_args": 0.13678205659760925,
+  "dev_bpb_tool_call": 0.12276611895567187,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 70.88516772794537,
+  "steps": 32298,
+  "target": 0.1,
+  "total_seconds": 6928.849581941962,
+  "train_wall_seconds": 6857.906862617936,
+  "wall_seconds": 6928.8575963974
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:d9085bbc83bf080af51d1739aa288e95c6be059859504e04e4a068274aafc258",
+  "grant": "train",
+  "job": 2,
+  "key": "job2",
+  "run": "20261201-031530-05b4b132"
+ },
+ "time": "2026-12-01T11:05:33Z"
+}
