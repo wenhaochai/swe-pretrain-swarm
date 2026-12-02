@@ -1,0 +1,79 @@
+{
+ "mixed": {
+  "steps": 12,
+  "world": 2,
+  "pre_first_start_s": 23.506844,
+  "rank0_loop_span_s": 49.289638999999994,
+  "rank0_clocked_s": 46.212477,
+  "rank0_interstep_s": 3.0771620000000084,
+  "interstep_fraction": 0.062430199580078255,
+  "median_interstep_s": 0.19502699999999606,
+  "init_to_last_stop_s": 72.796483,
+  "post_last_stop_s": null,
+  "rankmax_comparison": {
+   "status": "timed",
+   "complete_cycles": 2,
+   "excluded_tail_steps": 0,
+   "median_cycle_A_over_B": 0.9488393284550805,
+   "median_by_order": {
+    "ABBA": 0.9478958684034489,
+    "BAAB": 0.949782788506712
+   },
+   "complete_eight_step_blocks": 1,
+   "eight_step_blocks_favoring_B": 0,
+   "median_eight_step_A_over_B": 0.9486937628462304
+  }
+ },
+ "tail": {
+  "steps": 10,
+  "world": 2,
+  "pre_first_start_s": 21.199284,
+  "rank0_loop_span_s": 32.997485000000005,
+  "rank0_clocked_s": 31.866343,
+  "rank0_interstep_s": 1.1311420000000005,
+  "interstep_fraction": 0.034279642827324576,
+  "median_interstep_s": 0.11178499999999758,
+  "init_to_last_stop_s": 54.196769,
+  "post_last_stop_s": null,
+  "rankmax_comparison": {
+   "status": "timed",
+   "complete_cycles": 1,
+   "excluded_tail_steps": 2,
+   "median_cycle_A_over_B": 0.9541297828370555,
+   "median_by_order": {
+    "ABBA": 0.9541297828370555,
+    "BAAB": null
+   },
+   "complete_eight_step_blocks": 0,
+   "eight_step_blocks_favoring_B": 0,
+   "median_eight_step_A_over_B": null
+  }
+ },
+ "fault": {
+  "steps": 3,
+  "world": 2,
+  "pre_first_start_s": 31.317664,
+  "rank0_loop_span_s": 13.884208999999998,
+  "rank0_clocked_s": 13.378291,
+  "rank0_interstep_s": 0.5059180000000012,
+  "interstep_fraction": 0.03643837398299041,
+  "median_interstep_s": 0.2529590000000006,
+  "init_to_last_stop_s": 45.201873,
+  "post_last_stop_s": null,
+  "rankmax_comparison": {
+   "status": "stock_only",
+   "stock_steps": 3
+  }
+ },
+ "rejection_controls": {
+  "step_number": "step mismatch",
+  "cumulative_clock": "clock totals disagree",
+  "overlap": "overlapping updates",
+  "arm_order": "unexpected phase or arm",
+  "ratio": "summary ratio disagrees",
+  "tail": "summary cycles disagree",
+  "failed_gate": "failed gate produced candidate timing",
+  "end": "invalid end record"
+ },
+ "injected_gap_seconds": 3
+}
