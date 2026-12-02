@@ -214,6 +214,7 @@ def parse():
     ap.add_argument("--extra_resolved_only", type=int, default=1)
     ap.add_argument("--extra_anneal_start", type=float, default=0.50)
     ap.add_argument("--extra_anneal_end", type=float, default=0.78)
+    ap.add_argument("--extra_role_gate", type=int, default=1)
     ap.add_argument("--stage3_b_mult", type=int, default=1)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
@@ -2614,6 +2615,72 @@ def eval_static_windows_bpb(
 
 
 @torch.no_grad()
+def calibrate_static_inv_temp(
+    model,
+    ctok: M.CopyTikTok,
+    local_wins: list,
+    doc_bytes_np: np.ndarray,
+    seq_len: int,
+    device: torch.device,
+    use_ddp: bool,
+    mcfg: dict,
+    taus=(0.82, 0.86, 0.90, 0.93, 0.95, 0.97, 0.985, 1.0, 1.015, 1.03, 1.05, 1.08, 1.12, 1.16, 1.20, 1.26, 1.32, 1.40, 1.50),
+    min_gain: float = 1e-4,
+) -> dict:
+    """Zero-FLOP pure-static scalar temperature calibration on unseen-repo `holdout_docs` (`sr-19 nanotb/241`).
+    Single forward pass over `local_wins`, folds `1/tau*` into `logit_inv_temp` (softcap) or `lm_head.weight` (linear).
+    """
+    total_bytes = float(doc_bytes_np.sum())
+    if total_bytes <= 0.0:
+        return {"status": "skipped"}
+    t0 = time.perf_counter()
+    ln2 = math.log(2.0)
+    tau_list = [float(t) for t in taus]
+    inv_taus = [1.0 / t for t in tau_list]
+    bits_vec = torch.zeros((len(tau_list),), dtype=torch.float64, device=device)
+    w_wrap = M._M(model, ctok, device, seq_len, ttt_cfg={"enabled": False, "use_pointer": False})
+    model.eval()
+    for (_, _, sf, ids_2d, _, sel_mask) in local_wins:
+        logits = w_wrap.logits(ids_2d)[0]
+        T_w = ids_2d.shape[1]
+        lo = logits[sf - 1 : T_w - 1][sel_mask].float()
+        tg = ids_2d[0, sf:T_w][sel_mask]
+        if lo.shape[0] == 0:
+            continue
+        for ti, inv_t in enumerate(inv_taus):
+            bits_vec[ti] += F.cross_entropy(lo * inv_t, tg, reduction="sum").double() / ln2
+    if use_ddp:
+        dist.all_reduce(bits_vec, op=dist.ReduceOp.SUM)
+    bpbs = [float(v / total_bytes) for v in bits_vec.tolist()]
+    idx1 = tau_list.index(1.0)
+    bpb_raw = bpbs[idx1]
+    best_i = int(min(range(len(bpbs)), key=lambda i: bpbs[i]))
+    best_tau = tau_list[best_i]
+    bpb_best = bpbs[best_i]
+    applied = False
+    if best_tau != 1.0 and (bpb_raw - bpb_best) >= float(min_gain):
+        inv_t = 1.0 / best_tau
+        if bool(getattr(model, "logit_softcap", False)):
+            model.logit_inv_temp = float(inv_t)
+            mcfg["logit_inv_temp"] = float(inv_t)
+        else:
+            model.lm_head.weight.data.mul_(float(inv_t))
+        applied = True
+    else:
+        best_tau = 1.0
+        bpb_best = bpb_raw
+    return {
+        "status": "folded" if applied else "kept_1.0",
+        "tau": round(best_tau, 4),
+        "inv_temp": round(1.0 / best_tau, 6),
+        "bpb_raw": round(bpb_raw, 6),
+        "bpb_best": round(bpb_best, 6),
+        "delta": round(bpb_best - bpb_raw, 6),
+        "eval_s": round(time.perf_counter() - t0, 2),
+    }
+
+
+@torch.no_grad()
 def select_swa_alpha(
     model,
     opt,
@@ -3976,32 +4043,64 @@ def _train_one_member(
             mtp_mod = mtp_opt = mtp_ws = mtp_zero_amask = mtp_flat_buf = mtp_flat_views = None
             mtp_params = []
 
+        use_erg = bool(int(getattr(margs, "extra_role_gate", 1)))
+        # ExtraRoleGate (sr-29 #b7d098f): cats 0..8 = /data/train; cats 9..17 = /data/train/extra/
+        # Dampens off-policy extra/ system (0.0), think/reply/tc_shell (0.25x), tool/user (0.35x)
+        # while keeping full execution-verified <tool_args> (1.20x) + hindsight copy_src (1.00x).
+        eg_ctx = 0.35 if use_erg else 1.0
+        eg_sys = 0.00 if use_erg else 1.0
+        eg_pol = 0.25 if use_erg else 1.0
+        eg_arg = 1.20 if use_erg else 1.0
+        eg_src = 1.00 if use_erg else 1.0
+        eg_mtp_sh = 0.20 if use_erg else 0.50
+
         w_dead_lut = torch.tensor(
-            [margs.w_tool, 0.0, 0.0, margs.w_think, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [
+                margs.w_tool, 0.0, 0.0, margs.w_think, 0.0, 0.0, 0.0, 0.0, 0.0,
+                eg_ctx * margs.w_tool, 0.0, 0.0, eg_pol * margs.w_think, 0.0, 0.0, 0.0, 0.0, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_ctx_lut = torch.tensor(
-            [0.0, margs.w_sys, margs.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0],
+            [
+                0.0, margs.w_sys, margs.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0,
+                0.0, eg_sys * margs.w_sys, eg_ctx * margs.w_user, 0.0, eg_pol * w_reply, eg_pol * w_tc_shell, 0.0, 0.0, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_src_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, margs.w_copy_src],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, margs.w_copy_src,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, eg_src * margs.w_copy_src,
+            ],
             dtype=torch.float32, device=device,
         )
         w_synth_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, eg_arg, 0.0, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_copy_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, eg_arg, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         mtp_cat_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, eg_mtp_sh, 1.00, 1.00, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         conj_cat_lut = torch.tensor(
-            [True, False, True, True, False, False, True, True, True],
+            [
+                True, False, True, True, False, False, True, True, True,
+                True, False, True, True, False, False, True, True, True,
+            ],
             dtype=torch.bool, device=device,
         )
         use_synth_prior = bool(int(getattr(margs, "synth_prior", 1)))
@@ -4092,7 +4191,7 @@ def _train_one_member(
                 + w7_cur * w_copy_lut
             )
             w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-            a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
+            a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 15) | (cat_tgt == 16)).to(torch.float32) * vf
 
             odds = None
             if use_synth_prior and (t_frac_cur > 0.16 or (0 < margs.max_steps <= 16 and t_frac_cur > 0.30)):
@@ -4638,6 +4737,15 @@ def _train_one_member(
         # Fold factorized surface-sharing input embedding into standard `embed.weight` (zero inference overhead)
         model.fold_surface_rows()
 
+        # Zero-FLOP pure-static 1/tau* temperature fold on unseen-repo `holdout_docs` (`n_members == 1`; K>1 calibrates jointly)
+        static_temp_info = {"status": "skipped"}
+        if n_members == 1 and float(doc_bytes_np.sum()) > 0.0:
+            static_temp_info = calibrate_static_inv_temp(
+                model, ctok, local_wins, doc_bytes_np, T_final, device, use_ddp, mcfg,
+            )
+            if rank == 0:
+                print(f"[{member_name} static_temp] {static_temp_info}", flush=True)
+
         # Measure exact `train_probe_bpb` vs `unseen_holdout_bpb` memorization gap (100% /data/train)
         mem_gap_info = {"status": "skipped"}
         tp_wins = shared.get("train_probe_wins", [])
@@ -4645,7 +4753,7 @@ def _train_one_member(
         if float(doc_bytes_np.sum()) > 0.0 and float(tp_bytes.sum()) > 0.0:
             t_gap0 = time.perf_counter()
             tp_bpb = eval_static_windows_bpb(model, ctok, tp_wins, tp_bytes, T_final, device, use_ddp)
-            ho_bpb = float(swa_info.get("bpb_best", float("nan")))
+            ho_bpb = float(static_temp_info.get("bpb_best", swa_info.get("bpb_best", float("nan"))))
             if not math.isfinite(ho_bpb):
                 ho_bpb = eval_static_windows_bpb(model, ctok, local_wins, doc_bytes_np, T_final, device, use_ddp)
             mem_gap_info = {
@@ -4734,6 +4842,7 @@ def _train_one_member(
                     "conj_stats": conj_stats,
                     "selection": sel_stats,
                     "swa": swa_info,
+                    "static_temp": static_temp_info,
                     "memorization_gap": mem_gap_info,
                     "dyn_calibration": dyn_info,
                     "pointer_s": round(pointer_s, 2),

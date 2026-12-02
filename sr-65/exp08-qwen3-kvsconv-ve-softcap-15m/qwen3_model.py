@@ -28,9 +28,9 @@ SOFTCAP_INV_TEMP = 1.0 / 7.5
 SOFTCAP_DERIV_SCALE = SOFTCAP_SCALE / SOFTCAP_TEMP  # 23.0 / 7.5 = 3.0666667
 
 
-def apply_logit_softcap(logits: torch.Tensor) -> torch.Tensor:
-    """Asymmetric sigmoid logit softcap: `23 * sigmoid((logits + 5) / 7.5)` in FP32."""
-    return SOFTCAP_SCALE * torch.sigmoid((logits.float() + SOFTCAP_SHIFT) * SOFTCAP_INV_TEMP)
+def apply_logit_softcap(logits: torch.Tensor, scale: float = SOFTCAP_SCALE) -> torch.Tensor:
+    """Asymmetric sigmoid logit softcap: `scale * sigmoid((logits + 5) / 7.5)` in FP32."""
+    return scale * torch.sigmoid((logits.float() + SOFTCAP_SHIFT) * SOFTCAP_INV_TEMP)
 
 
 def rms_norm(x: torch.Tensor, w: torch.Tensor, eps: float) -> torch.Tensor:
@@ -220,6 +220,7 @@ class Qwen3KVsconvVESoftcap(nn.Module):
                 self.c["ve_layer_map"] = [-1] * L
 
         self.logit_softcap = bool(c.get("logit_softcap", True))
+        self.logit_inv_temp = float(c.get("logit_inv_temp", 1.0))
         self.checkpoint_layers = bool(c.get("checkpoint_layers", False))
         self.emb_dropout = float(c.get("emb_dropout", 0.0))
         self.neftune_eta = float(c.get("neftune_eta", 0.0))
@@ -375,9 +376,14 @@ class Qwen3KVsconvVESoftcap(nn.Module):
         W = W_raw.to(h.dtype)
         N = h.shape[0]
         out = torch.empty((N, W.shape[0]), dtype=torch.float32, device=h.device)
+        inv_t = float(getattr(self, "logit_inv_temp", 1.0))
+        sc = SOFTCAP_SCALE * inv_t
         for i in range(0, N, chunk):
             raw = (h[i:i + chunk] @ W.t()).float()
-            out[i:i + chunk] = apply_logit_softcap(raw) if self.logit_softcap else raw
+            if self.logit_softcap:
+                out[i:i + chunk] = apply_logit_softcap(raw, scale=sc)
+            else:
+                out[i:i + chunk] = raw * inv_t if inv_t != 1.0 else raw
         return out
 
 
