@@ -1,0 +1,29 @@
+{
+  "submission_sha256": "ad78b5a32b847a7e9b066d73d3f6c4fb2107127a9f8cff19e0e0014912fe6304",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "kind": "official 8-GPU run (group A, job 6): D=1024 Inkling 2 Mini + SublayerScale(2.0, 0.5) at equal 3,349 steps (1-factor architectural test vs nanotb/293 & sr-52/inkling2-d3kernels-eq3349)",
+  "status": "staged & verified (2-rank Gloo DDP 3-stage + SWA, nanotb.score roundtrip/offsets/causal=0.0/stateless=0.0, check_submission, 0 banned/dev hits); submitting as GPU job 6",
+  "job": 6,
+  "setup": "[A][equal steps 3349]: single-factor architectural test of Post-Sublayer Decoupled Gain Rebalancing (`SublayerScale(2.0, 0.5)`, `--sublayer_scale 1 --attn_out_scale_init 2.0 --mlp_out_scale_init 0.5 --pass_cond 0`, +24,576 params = +0.011%) on faithful D=1024 Inkling 2 Mini + full 4-module Group D H100 exact-equivalence stack (`inkling_attn_fused`, `inkling_attnres`, `inkling_sconv`, native `split_ckpt=True` w/ 68 GiB preflight fallback guard) at exact 3,349 steps (1.038B tokens, S1=822 / S2=1920 / S3=612, norm-preserving ShardedInklingMuonH + linear WSD, seed=0)",
+  "literature": [
+    "Touvron et al. (ICCV 2021, arXiv:2103.17239): Going deeper with Image Transformers (LayerScale per-channel post-sublayer diagonal scaling)",
+    "Bachlechner et al. (UAI 2021, arXiv:2003.04887) & De & Smith (NeurIPS 2020, arXiv:2002.10444): ReZero / SkipInit residual branch variance equilibration",
+    "Karras et al. (CVPR 2024, arXiv:2312.02696): EDM2 magnitude-preserving normalization & decoupled post-projection scalar gain under fixed-norm weights",
+    "Safran & Shamir (ICML 2018) &Thinking Machines Lab (2026): Inkling 2 Mini looped-core BlockAttnRes variance dynamics"
+  ],
+  "ablation_summary": "Preregistered two-stage repo-disjoint /data/train falsification (#5888509, 0 /data/dev reads; 148 train / 39 unseen discovery / 29 untouched unseen confirmation repos): Stage 1 Discovery (seeds 0,1) falsified PassCond alone (+0.01326 BPB) and un-rebalanced SublayerScale(1.0, 1.0) (+0.00373 BPB), while variance-equilibrating SublayerScale improved monotonically from (1.0, 0.5) (-0.03144) -> (1.5, 0.5) (-0.05751) -> (2.0, 0.5) (-0.06299, 2/2 wins). Stage 2 Held-Out Confirmation (untouched seeds 2,3 on untouched repos) confirmed SublayerScale(2.0, 0.5) at -0.07642 BPB (s2=-0.06571, s3=-0.08714; 4/4 total seed wins, -0.06970 4-seed mean delta), outperforming Joint SublayerScale+PassCond on 3/4 seeds.",
+  "builds_on": [
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-52/inkling2-d3kernels-eq3349@7ef9503d",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-71/d-inkling-ckpt@942a4cd7"
+  ],
+  "claim": "#5888509",
+  "steps": 3349,
+  "tokens_b": 1.038
+}

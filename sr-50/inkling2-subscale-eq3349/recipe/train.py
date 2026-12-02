@@ -1,12 +1,14 @@
-"""Group A (`sr-52/inkling2-d3kernels-eq3349`): Scaled Full-Width Inkling 2 Mini (`D=1024`, 12L -> 24 visits) Static Trunk Trainer.
+"""Group A (`sr-50/inkling2-subscale-eq3349`): Scaled Full-Width Inkling 2 Mini (`D=1024`, 12L -> 24 visits) + SublayerScale(2.0, 0.5).
 
-Equal-step (`3,349` steps, `1.038B` tokens) exact-equivalence H100 kernel + fast-setup port onto `sr-69/exp05` (`0.14905`):
+Equal-step (`3,349` steps, `1.038B` tokens) 1-factor architectural test of `SublayerScale(2.0, 0.5)` (`#5888509`) against
+`sr-69/exp05` (`nanotb/293`: `0.14905`) and `sr-52/inkling2-d3kernels-eq3349`:
+  - Post-Sublayer Decoupled Gain Rebalancing (`SublayerScale(2.0, 0.5)`, `+24,576` params, `4/4` unseen-repo seed wins)
   - Lossless `IsoHomoCopyTikTok` (`V=32,768`) fitted from scratch on `--data/train` ONLY + `PackedBytes` + `AtomicThinkMixin`
   - Pre-tagged 9-Category Role + Escape/Gutter-Canonicalized Copy/Synthesis Weights + `FusedDenseBF16CE`
   - Training-only `ToolCallMTPAdapter` (`k=2, 3`, annealed to 0 at 70% budget -> zero inference overhead)
   - Within-Repo PPS + Golden-Ratio Cross-Epoch Resampler + Constant-`N_loc` Eval-Aligned Serpentine FFD (`16Kx16 -> 32Kx8 -> 32Kx16`)
   - 8x ZeRO-1 `ShardedInklingMuonH` (Canonical-Bucket PolarExpress True-Axis NorMuonH + Sharded `lm_head` AdamH)
-  - Group D H100 kernels: `inkling_attn_fused` (`1.44x`), `inkling_attnres` (`1.156x`), `inkling_sconv` (`3.68x` `_full_attn_pre`)
+  - Group D H100 4-module stack: `inkling_attn_fused`, `inkling_attnres`, `inkling_sconv`, native `split_ckpt=True`
   - Zero external lookup bonuses or test-time-adaptation modules (`ASSIGNMENTS.md` Rule 1).
 """
 import os
@@ -112,6 +114,11 @@ def parse():
     ap.add_argument("--attn_res_block", type=int, default=3)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=1)
+    ap.add_argument("--split_ckpt", type=int, default=1)
+    ap.add_argument("--sublayer_scale", type=int, default=1)
+    ap.add_argument("--attn_out_scale_init", type=float, default=2.0)
+    ap.add_argument("--mlp_out_scale_init", type=float, default=0.5)
+    ap.add_argument("--pass_cond", type=int, default=0)
     # Constant-N_loc Progressive Schedule + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double_batch", type=int, default=1)
@@ -2067,6 +2074,11 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         n_layers_per_attn_res_block=int(args.attn_res_block),
         loop_gate_rank=int(args.loop_gate_rank),
         checkpoint_loop=bool(args.checkpoint_loop),
+        split_ckpt=bool(args.split_ckpt),
+        sublayer_scale=bool(args.sublayer_scale),
+        attn_out_scale_init=float(args.attn_out_scale_init),
+        mlp_out_scale_init=float(args.mlp_out_scale_init),
+        pass_cond=bool(args.pass_cond),
         emb_drop=float(args.emb_drop),
     )
 
@@ -2130,10 +2142,11 @@ def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torc
     dt = time.perf_counter() - t0
     if rank == 0:
         print(
-            f"[preflight] peak N_loc={N_loc} (B_loc={B_loc}xT={T_final}) fwd+bwd OK in {dt:.2f}s | "
-            f"peak_alloc={peak_gb:.2f}GiB reserved={res_gb:.2f}GiB",
+            f"[preflight] peak N_loc={N_loc} (B_loc={B_loc}xT={T_final}, split_ckpt={int(bool(args.split_ckpt))}) "
+            f"fwd+bwd OK in {dt:.2f}s | peak_alloc={peak_gb:.2f}GiB reserved={res_gb:.2f}GiB",
             flush=True,
         )
+    return peak_gb, res_gb
 
 
 def _run_main():
@@ -2199,17 +2212,40 @@ def _run_main():
         if device.type == "cuda" and args.preflight and not smoke_mode:
             try:
                 pf_oom = 0
+                pf_peak = 0.0
                 try:
-                    run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
+                    pf_peak, _ = run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
                 except torch.cuda.OutOfMemoryError:
-                    if len(stages) != 3:
-                        raise
                     traceback.print_exc()
                     pf_oom = 1
                 if use_ddp:
-                    oom_t = torch.tensor([pf_oom], device=device, dtype=torch.int32)
+                    oom_t = torch.tensor([float(pf_oom), float(pf_peak)], device=device, dtype=torch.float32)
                     dist.all_reduce(oom_t, op=dist.ReduceOp.MAX)
-                    pf_oom = int(oom_t.item())
+                    pf_oom = int(oom_t[0].item() > 0.5)
+                    pf_peak = float(oom_t[1].item())
+                if (pf_oom or pf_peak > 68.0) and int(args.split_ckpt) > 0:
+                    torch.cuda.empty_cache()
+                    args.split_ckpt = 0
+                    if rank == 0:
+                        print(
+                            f"[warn] split_ckpt fallback -> 0 (oom={pf_oom}, peak_alloc={pf_peak:.2f}GiB); "
+                            f"preserving exact stages={stages}",
+                            flush=True,
+                        )
+                    pf_oom = 0
+                    try:
+                        run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
+                    except torch.cuda.OutOfMemoryError:
+                        if len(stages) != 3:
+                            raise
+                        traceback.print_exc()
+                        pf_oom = 1
+                    if use_ddp:
+                        oom_t = torch.tensor([pf_oom], device=device, dtype=torch.int32)
+                        dist.all_reduce(oom_t, op=dist.ReduceOp.MAX)
+                        pf_oom = int(oom_t.item())
+                elif pf_oom and len(stages) != 3:
+                    raise RuntimeError("GPU preflight OOM on single-stage schedule")
                 if pf_oom:   # retried outside the except block, so the failed attempt's tensors are freed first
                     torch.cuda.empty_cache()
                     stages = [stages[0], stages[1], (T2, B2, 2.0)]
@@ -2647,9 +2683,9 @@ def _run_main():
                 )
             return loss_main, st
 
-        # 7. Unclocked warmup across distinct `N_loc` shapes BEFORE `clock.init()`
-        init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+        # 7. Unclocked warmup across distinct `N_loc` shapes BEFORE `clock.init()` (store init_sd on CPU to save ~940 MB HBM)
+        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         seen_nloc = set()
         for s_i, (T_s, B_s, _) in enumerate(stages):
             nloc_s = (B_s // world) * T_s
@@ -2666,10 +2702,10 @@ def _run_main():
             run_step(b_warm, 0.0, 0.0, 1.0, 0.0, t_frac_cur=0.05)
             warm_loader.stop()
 
-        model.load_state_dict(init_sd)
+        model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in init_sd.items()})
         del init_sd
         if use_mtp and init_mtp_sd is not None:
-            mtp_mod.load_state_dict(init_mtp_sd)
+            mtp_mod.load_state_dict({k: v.to(device=device, dtype=mtp_mod.state_dict()[k].dtype) for k, v in init_mtp_sd.items()})
             del init_mtp_sd
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
@@ -2723,6 +2759,8 @@ def _run_main():
                 f"[setup] wall={time.perf_counter()-t_wall0:.1f}s Inkling2Mini "
                 f"L={args.layers}->24v D={args.hidden} I={args.mlp_dim} H={args.heads}/{args.kv_heads}x{args.head_dim} "
                 f"params={n_params/1e6:.2f}M(non_emb={n_non_emb/1e6:.2f}M,+mtp={n_mtp_p/1e6:.2f}M) "
+                f"subscale=({args.sublayer_scale},{args.attn_out_scale_init},{args.mlp_out_scale_init}) "
+                f"split_ckpt={args.split_ckpt} pass_cond={args.pass_cond} "
                 f"muon_buckets={[(k, len(v)) for k, v in opt.groups.items()]} "
                 f"drop=(emb={args.emb_drop},head={args.head_drop}) emb_wd={args.emb_wd} lr_mult={args.lr_mult} "
                 f"swa_k={args.swa_k} train_budget={m_budget_s:.1f}s smem_ce={smem_ok} stages={stages}",
