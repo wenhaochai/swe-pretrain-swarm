@@ -1,15 +1,15 @@
 {
-  "submission_sha256": "6447b9d7717a0f7903dabb6e40637c5a35376c184bb742af3fab5793570f011b",
+  "submission_sha256": "cf08aceaba1cbb290cc5840b2cdb20eaae03c713c7943b438736069d34a53b4d",
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
   "total_seconds": null,
-  "budget_seconds": 9000.0,
+  "budget_seconds": null,
   "target_train_wall_seconds": 3360.0,
   "test_time_adaptation": false,
-  "status": "staged_ready_for_job1",
-  "job": null,
+  "status": "submitted_job1",
+  "job": 1,
   "claim_issue": "37f3b2c",
   "closest_branch": "sr-08/exp04-inkling-relfa3-15m@9b89c6a4",
-  "whats_new": "[A][60m] Scaled Full-Width HybridRelFA3-Inkling pure trunk (211.80M phys / 144.70M non-embed / 289.39M logical non-embed; D=1024, I=2560, H=16, KV=4, hd=64, 3 + 6x3 + 3 = 24 visits, ZERO pointer/copy-mixer/TTA): Group D zero-spill rolled-GQA RelLag-1024 Triton local attention (ptx_local_lines=0 on sm_90) + 4 global 32K Hopper SM90 FA3 visits ({5x3, 11x1}, Half-RoPE + KeyShift + dynamic_sconv + dual-horizon recency + Q-log-scale) + Fused Triton BlockAttnRes + PyArrow PackedBytes SourceDecoder + encode_to_numpy native retokenizer + C-accelerated atomic_tagger + compile-away SurfaceEmbedding + SMEM HomoConj-CE + detached <tool_call> MTP + True-Axis PE-NorMuonH + (1-tau)^1.5 cooldown + Multi-Horizon Frobenius-Sphere SWA/BEMA + equal-15m-wall & equal-token unseen-repo AgenticBPB curve.",
-  "notes": "Builds-on: sr-08/exp04-inkling-relfa3-15m@9b89c6a4, sr-72/d-inkling-attn@43e02d31, sr-71/d-inkling-attnres@9ec3e13f, sr-56/span-role-tagger@7614aa51, sr-54/decoder-corpus@f4d73f6b, sr-54/bpe-buffer@0fae910b. Verified 2-rank Gloo DDP train.py + nanotb.score --stateless (offsets_check=True, roundtrip_check=True, causal_check=True max_diff=0.0, stateless_check=True max_diff=0.0, test_time_adaptation=False, 0 /data/dev references, SM90 offline Triton ptx_local_lines=0 across all 3 kernels)."
+  "whats_new": "[A][60m] Unconfounded Scaled Full-Width HybridRelFA3-Inkling pure trunk (211.80M phys / 144.70M non-embed / 289.39M logical non-embed; D=1024, I=2560, H=16, KV=4, hd=64, 3 + 6x3 + 3 = 24 visits, ZERO pointer/copy-mixer/TTA): Group D zero-spill rolled-GQA RelLag-1024 Triton local attention (ptx_local_lines=0 on sm_90) + 4 global 32K Hopper SM90 FA3 visits ({5x3, 11x1}, Half-RoPE + KeyShift + dynamic_sconv + dual-horizon recency + Q-log-scale) + Fused Triton BlockAttnRes + PyArrow PackedBytes SourceDecoder + un-inverted repo_w*q_raw PPS + pyarrow.input_stream AsyncMetadataScanner + compile-away SurfaceEmbedding + SMEM HomoConj-CE + detached <tool_call> MTP + True-Axis PE-NorMuonH + (1-tau)^1.5 cooldown + Multi-Horizon Frobenius-Sphere SWA/BEMA + equal-step ({3349, 4959}), equal-15m-wall (775s), & equal-token unseen-repo AgenticBPB curve.",
+  "notes": "Builds-on: sr-08/exp04-inkling-relfa3-15m@9b89c6a4, sr-30/exp01-abl-noptr-900s@e5315ca0, sr-72/d-inkling-attn@43e02d31, sr-71/d-inkling-attnres@9ec3e13f, sr-56/span-role-tagger@7614aa51, sr-54/decoder-corpus@f4d73f6b, sr-54/bpe-buffer@0fae910b, sr-51/layout-surface@1ab97d7. Hardened against all KNOWN_FAILURES (#1-#7) & RECENT_FAILURES (N1-N4 + 00:45 UTC rank-0 try/except before every collective, CPU init_sd warmup snapshot, CopyTikTok split-UTF8 decode_offsets parity, mmap release pre-barrier). Verified 12-step 2-stage 2-rank Gloo DDP smoke (holdout_ta_bpb 4.3383 -> 2.6885; 2 passes 2.6885 vs 1 pass 2.7840) + nanotb.score --stateless (roundtrip=True, offsets=True, causal=True max_diff=0.0, stateless=True max_diff=0.0, TTA=False, 0 /data/dev references)."
 }

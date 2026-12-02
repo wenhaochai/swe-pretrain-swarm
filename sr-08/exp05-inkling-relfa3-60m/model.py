@@ -84,7 +84,7 @@ CONFIG = dict(
     loop_end=9,
     loop_num_passes=3,
     loop_gate_rank=32,
-    checkpoint_loop=False,
+    checkpoint_loop=True,
     eps=1e-6,
     seq_len=32768,
 )

@@ -17,14 +17,16 @@ _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
 import datetime
+import gc
 import json
 import math
 import sys
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -97,7 +99,7 @@ def parse():
     ap.add_argument("--loop_end", type=int, default=M.CONFIG["loop_end"])
     ap.add_argument("--num_passes", type=int, default=M.CONFIG["loop_num_passes"])
     ap.add_argument("--loop_gate_rank", type=int, default=M.CONFIG["loop_gate_rank"])
-    ap.add_argument("--checkpoint_loop", type=int, default=-1)
+    ap.add_argument("--checkpoint_loop", type=int, default=1)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     # Batch & constant-N_local (32,768) two-stage length curriculum
     ap.add_argument("--batch", type=int, default=8)
@@ -682,56 +684,63 @@ def _run_main():
             k_val_eval = 0
 
         if rank == 0:
-            shard_of, n_prompts, eff_shards = DP.assign_shards_from_prompt_hashes(
-                prompt_hashes, args.stratify_shards, args.seed + 1000
-            )
-            raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.2, force_kill=False)
-            meta_pending = (raw_meta is None and meta_err == "running" and meta_scanner is not None)
-            if not meta_pending:
-                meta_scanner = None
-            if raw_meta is not None:
-                if len(doc_indices) != len(src_offs):
-                    res_full, repos_full, insts_full = raw_meta
-                    idx_np = np.asarray(doc_indices, dtype=np.int64)
-                    active_meta = (
-                        res_full[idx_np],
-                        [repos_full[int(i)] for i in idx_np],
-                        [insts_full[int(i)] for i in idx_np],
-                    )
+            try:
+                shard_of, n_prompts, eff_shards = DP.assign_shards_from_prompt_hashes(
+                    prompt_hashes, args.stratify_shards, args.seed + 1000
+                )
+                raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=0.2, force_kill=False)
+                meta_pending = (raw_meta is None and meta_err == "running" and meta_scanner is not None)
+                if not meta_pending:
+                    meta_scanner = None
+                if raw_meta is not None:
+                    if len(doc_indices) != len(src_offs):
+                        res_full, repos_full, insts_full = raw_meta
+                        idx_np = np.asarray(doc_indices, dtype=np.int64)
+                        active_meta = (
+                            res_full[idx_np],
+                            [repos_full[int(i)] for i in idx_np],
+                            [insts_full[int(i)] for i in idx_np],
+                        )
+                    else:
+                        active_meta = raw_meta
                 else:
-                    active_meta = raw_meta
-            else:
-                active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
+                    active_meta = (np.full(len(offs), -1, dtype=np.int8), repo_fb_list, [""] * len(offs))
 
-            # When `meta_scanner` is still decompressing `sessions.jsonl.gz` in background, reserve `2 * k_val_eval`
-            # singleton-repo candidates into `train_excl_set` at Step 0 so `[meta-hotswap]` can filter `val_eval_docs`
-            # to `resolved == 1` unseen repos without EVER adding a session that Epoch 0 could have trained on!
-            k_pool_init = (2 * k_val_eval) if (meta_pending and k_val_eval > 0) else k_val_eval
-            _, holdout_pool_docs, train_excl_set = DP.split_and_guard_holdout_docs(
-                offs, active_meta, prompt_hashes, 0, k_pool_init, args.seed, args.seq_len
-            )
-            val_eval_docs = sorted(holdout_pool_docs[:k_val_eval])
-            p_inc, repo_ids, sel_stats = DP.compute_selection_plan(
-                offs, active_meta, prompt_hashes, train_excl_set,
-                T=args.seq_len,
-                one_win_per_sess=bool(args.one_win_per_sess),
-                tier_a_frac=args.tier_a_frac,
-                repo_alpha=args.repo_alpha,
-                res0_rel=args.res0_rel,
-                dup_rel=args.dup_rel,
-            )
-            sel_stats["n_val_holdout"] = len(val_eval_docs)
-            sel_stats["n_excl_tot"] = len(train_excl_set)
-            bcast_obj = [
-                p_inc, repo_ids, shard_of, int(eff_shards),
-                val_eval_docs, holdout_pool_docs, sorted(int(x) for x in train_excl_set),
-                sel_stats, float(meta_s), meta_err, bool(meta_pending),
-            ]
+                # When `meta_scanner` is still decompressing `sessions.jsonl.gz` in background, reserve `2 * k_val_eval`
+                # singleton-repo candidates into `train_excl_set` at Step 0 so `[meta-hotswap]` can filter `val_eval_docs`
+                # to `resolved == 1` unseen repos without EVER adding a session that Epoch 0 could have trained on!
+                k_pool_init = (2 * k_val_eval) if (meta_pending and k_val_eval > 0) else k_val_eval
+                _, holdout_pool_docs, train_excl_set = DP.split_and_guard_holdout_docs(
+                    offs, active_meta, prompt_hashes, 0, k_pool_init, args.seed, args.seq_len
+                )
+                val_eval_docs = sorted(holdout_pool_docs[:k_val_eval])
+                p_inc, repo_ids, sel_stats = DP.compute_selection_plan(
+                    offs, active_meta, prompt_hashes, train_excl_set,
+                    T=args.seq_len,
+                    one_win_per_sess=bool(args.one_win_per_sess),
+                    tier_a_frac=args.tier_a_frac,
+                    repo_alpha=args.repo_alpha,
+                    res0_rel=args.res0_rel,
+                    dup_rel=args.dup_rel,
+                )
+                sel_stats["n_val_holdout"] = len(val_eval_docs)
+                sel_stats["n_excl_tot"] = len(train_excl_set)
+                bcast_obj = [
+                    p_inc, repo_ids, shard_of, int(eff_shards),
+                    val_eval_docs, holdout_pool_docs, sorted(int(x) for x in train_excl_set),
+                    sel_stats, float(meta_s), meta_err, bool(meta_pending),
+                ]
+            except Exception as _r0_exc:
+                traceback.print_exc(file=sys.stderr)
+                sys.stderr.flush()
+                bcast_obj = ["failed", repr(_r0_exc)] + [None] * 9
         else:
             bcast_obj = [None] * 11
 
         if use_ddp:
             dist.broadcast_object_list(bcast_obj, src=0)
+        if isinstance(bcast_obj[0], str) and bcast_obj[0] == "failed":
+            raise RuntimeError(f"Rank-0 setup failed cleanly across all ranks: {bcast_obj[1]}")
         (
             p_inc, repo_ids, shard_of, eff_shards,
             val_eval_docs, holdout_pool_docs, train_excl_list,
@@ -754,7 +763,7 @@ def _run_main():
         # 4. Constant-N_local two-stage curriculum: `16K x 16` (`N_local=32768`) -> `32K x 8` (`N_local=32768`)
         T_final = int(args.seq_len)
         B_final = max(world, (int(args.batch) // world) * world)
-        if args.stage_curriculum and T_final >= 256 and not smoke_mode:
+        if (int(args.stage_curriculum) >= 2 and T_final >= 256) or (args.stage_curriculum and T_final >= 256 and not smoke_mode):
             T1 = max(128, T_final // 2)
             B1 = B_final * 2
             stages = [
@@ -835,9 +844,15 @@ def _run_main():
         attn_timings_ms = {}
         if device.type == "cuda":
             if rank == 0:
-                attn_mid, attn_mname, attn_timings_ms = M.autotune_sliding_attn(
-                    device, mcfg, N_bench=max_local_toks
-                )
+                try:
+                    attn_mid, attn_mname, attn_timings_ms = M.autotune_sliding_attn(
+                        device, mcfg, N_bench=max_local_toks
+                    )
+                except Exception as _at_exc:
+                    traceback.print_exc(file=sys.stderr)
+                    sys.stderr.flush()
+                    attn_mid, attn_mname = M.get_sliding_attn_mode()
+                    attn_timings_ms = {"err": repr(_at_exc)}
             else:
                 attn_mid = 0
             attn_t = torch.tensor([int(attn_mid)], dtype=torch.int64, device=device)
@@ -1090,8 +1105,8 @@ def _run_main():
             return loss_main, st
 
         # 7. Unclocked compile/kernel/allocator warmup at exact `N_local` shape (`lr=0.0` + peak-VRAM guard + restore)
-        init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         n_warm = 2 if (args.compile and device.type == "cuda") else 1
         warm_loader = DP.StageLoader(
             toks, cats_mmap, stages[0][0], stages[0][1], rank, world, args.seed + 1000,
@@ -1111,32 +1126,43 @@ def _run_main():
             for b_warm in warm_batches:
                 run_step(b_warm, 0.0, 0.0, 1.0, 0.0, t_frac_cur=0.05)
         except RuntimeError as exc:
-            if device.type == "cuda" and ("out of memory" in str(exc).lower()) and not ckpt_loop and int(args.checkpoint_loop) < 0:
+            is_oom = device.type == "cuda" and ("out of memory" in str(exc).lower())
+            if is_oom and not ckpt_loop and int(args.checkpoint_loop) <= 0:
                 need_ckpt_fallback = True
+                traceback.clear_frames(exc.__traceback__)
+                del exc
+                gc.collect()
                 opt.zero_grads()
                 torch.cuda.empty_cache()
             else:
                 raise
 
-        if device.type == "cuda" and int(args.checkpoint_loop) < 0 and not ckpt_loop:
+        if device.type == "cuda":
             peak_bytes = int(torch.cuda.max_memory_allocated(device))
-            fb_flag = 1 if (need_ckpt_fallback or peak_bytes > int(0.84 * total_vram)) else 0
+            fb_flag = 1 if (not ckpt_loop and (need_ckpt_fallback or peak_bytes > int(0.84 * total_vram))) else 0
             fb_t = torch.tensor([fb_flag, peak_bytes], dtype=torch.int64, device=device)
             if use_ddp and world > 1:
                 dist.all_reduce(fb_t, op=dist.ReduceOp.MAX)
             peak_gb = float(fb_t[1].item()) / (1 << 30)
+            total_gb = float(total_vram) / (1 << 30)
             if int(fb_t[0].item()) > 0:
                 ckpt_loop = True
                 mcfg["checkpoint_loop"] = True
                 model.c["checkpoint_loop"] = True
+                gc.collect()
                 opt.zero_grads()
                 torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
                 if rank == 0:
-                    print(f"[warmup] peak_vram={peak_gb:.2f}GiB -> enabling checkpoint_loop=True", flush=True)
+                    print(f"[warmup] peak_vram={peak_gb:.2f}GiB/{total_gb:.2f}GiB -> enabling checkpoint_loop=True", flush=True)
                 for b_warm in warm_batches:
                     run_step(b_warm, 0.0, 0.0, 1.0, 0.0, t_frac_cur=0.05)
-            elif rank == 0:
-                print(f"[warmup] peak_vram={peak_gb:.2f}GiB -> keeping fast checkpoint_loop=False", flush=True)
+                peak_after = torch.tensor([int(torch.cuda.max_memory_allocated(device))], dtype=torch.int64, device=device)
+                if use_ddp and world > 1:
+                    dist.all_reduce(peak_after, op=dist.ReduceOp.MAX)
+                peak_gb = float(peak_after[0].item()) / (1 << 30)
+            if rank == 0:
+                print(f"[warmup] ckpt_loop={ckpt_loop} peak_vram={peak_gb:.2f}GiB/{total_gb:.2f}GiB", flush=True)
         del warm_batches
 
         if len(holdout_wins) > 0 and device.type == "cuda":
@@ -1219,6 +1245,9 @@ def _run_main():
         ]
         if smoke_mode:
             milestones_tok = [1]
+            milestones_steps = set()
+        else:
+            milestones_steps = {3349, 4959}
         next_ms_idx = 0
         wall_15m_logged = smoke_mode or (float(args.target_train_wall) <= 950.0)
         t_loop0 = time.perf_counter()
@@ -1289,60 +1318,65 @@ def _run_main():
                 ms_code = 0
                 hs_payload = [None] * 6
                 if rank == 0 and meta_scanner is not None:
-                    over_meta_cap = (time.perf_counter() - t_wall0) > (float(args.meta_timeout_s) + 15.0)
-                    raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.0, force_kill=over_meta_cap)
-                    if raw_m2 is not None:
-                        meta_scanner = None
-                        ms_code = 1
-                        if len(doc_indices) != len(src_offs):
-                            rf2, repf2, inf2 = raw_m2
-                            idx_np = np.asarray(doc_indices, dtype=np.int64)
-                            act_m2 = (rf2[idx_np], [repf2[int(i)] for i in idx_np], [inf2[int(i)] for i in idx_np])
-                        else:
-                            act_m2 = raw_m2
-                        res2, repos2, _ = act_m2
-                        rc2 = {}
-                        for r_str in repos2:
-                            if r_str:
-                                rc2[r_str] = rc2.get(r_str, 0) + 1
-                        # Strict subset of `holdout_pool_docs` (already in `train_excl_set` since Step 0 -> 0 leakage!),
-                        # filtered to `resolved == 1` singleton repos ("successful trajectories").
-                        res1_cands = [
-                            int(d) for d in holdout_pool_docs
-                            if int(res2[int(d)]) == 1 and (not repos2[int(d)] or rc2.get(repos2[int(d)], 0) <= 6)
-                        ]
-                        if len(res1_cands) >= max(4, k_val_eval // 2):
-                            val_new = sorted(res1_cands[:k_val_eval])
-                        else:
-                             _, val_new, _ = DP.split_and_guard_holdout_docs(
-                                offs, act_m2, prompt_hashes, 0, k_val_eval, args.seed, args.seq_len,
-                                prev_fit=[], prev_val=val_eval_docs,
+                    try:
+                        over_meta_cap = (time.perf_counter() - t_wall0) > (float(args.meta_timeout_s) + 15.0)
+                        raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.0, force_kill=over_meta_cap)
+                        if raw_m2 is not None:
+                            meta_scanner = None
+                            ms_code = 1
+                            if len(doc_indices) != len(src_offs):
+                                rf2, repf2, inf2 = raw_m2
+                                idx_np = np.asarray(doc_indices, dtype=np.int64)
+                                act_m2 = (rf2[idx_np], [repf2[int(i)] for i in idx_np], [inf2[int(i)] for i in idx_np])
+                            else:
+                                act_m2 = raw_m2
+                            res2, repos2, _ = act_m2
+                            rc2 = {}
+                            for r_str in repos2:
+                                if r_str:
+                                    rc2[r_str] = rc2.get(r_str, 0) + 1
+                            # Strict subset of `holdout_pool_docs` (already in `train_excl_set` since Step 0 -> 0 leakage!),
+                            # filtered to `resolved == 1` singleton repos ("successful trajectories").
+                            res1_cands = [
+                                int(d) for d in holdout_pool_docs
+                                if int(res2[int(d)]) == 1 and (not repos2[int(d)] or rc2.get(repos2[int(d)], 0) <= 6)
+                            ]
+                            if len(res1_cands) >= max(4, k_val_eval // 2):
+                                val_new = sorted(res1_cands[:k_val_eval])
+                            else:
+                                _, val_new, _ = DP.split_and_guard_holdout_docs(
+                                    offs, act_m2, prompt_hashes, 0, k_val_eval, args.seed, args.seq_len,
+                                    prev_fit=[], prev_val=val_eval_docs,
+                                )
+                            _, _, extra_excl2 = DP.split_and_guard_holdout_docs(
+                                offs, act_m2, prompt_hashes, 0, len(val_new), args.seed, args.seq_len,
+                                prev_fit=[], prev_val=val_new,
                             )
-                        _, _, extra_excl2 = DP.split_and_guard_holdout_docs(
-                            offs, act_m2, prompt_hashes, 0, len(val_new), args.seed, args.seq_len,
-                            prev_fit=[], prev_val=val_new,
-                        )
-                        excl_union = set(train_excl_set) | set(extra_excl2)
-                        p_inc2, repo_ids2, sel_stats2 = DP.compute_selection_plan(
-                            offs, act_m2, prompt_hashes, excl_union,
-                            T=args.seq_len,
-                            one_win_per_sess=bool(args.one_win_per_sess),
-                            tier_a_frac=args.tier_a_frac,
-                            repo_alpha=args.repo_alpha,
-                            res0_rel=args.res0_rel,
-                            dup_rel=args.dup_rel,
-                        )
-                        sel_stats2["n_val_holdout"] = len(val_new)
-                        sel_stats2["n_val_res1"] = sum(1 for d in val_new if int(res2[int(d)]) == 1)
-                        sel_stats2["n_excl_tot"] = len(excl_union)
-                        hs_payload = [
-                            p_inc2, repo_ids2, val_new,
-                            sorted(int(x) for x in excl_union), sel_stats2, round(float(meta_s2), 2),
-                        ]
-                    elif meta_err2 != "running":
+                            excl_union = set(train_excl_set) | set(extra_excl2)
+                            p_inc2, repo_ids2, sel_stats2 = DP.compute_selection_plan(
+                                offs, act_m2, prompt_hashes, excl_union,
+                                T=args.seq_len,
+                                one_win_per_sess=bool(args.one_win_per_sess),
+                                tier_a_frac=args.tier_a_frac,
+                                repo_alpha=args.repo_alpha,
+                                res0_rel=args.res0_rel,
+                                dup_rel=args.dup_rel,
+                            )
+                            sel_stats2["n_val_holdout"] = len(val_new)
+                            sel_stats2["n_val_res1"] = sum(1 for d in val_new if int(res2[int(d)]) == 1)
+                            sel_stats2["n_excl_tot"] = len(excl_union)
+                            hs_payload = [
+                                p_inc2, repo_ids2, val_new,
+                                sorted(int(x) for x in excl_union), sel_stats2, round(float(meta_s2), 2),
+                            ]
+                        elif meta_err2 != "running":
+                            meta_scanner = None
+                            ms_code = -1
+                            hs_payload = [None, None, None, None, None, str(meta_err2)]
+                    except Exception as exc_hs:
                         meta_scanner = None
                         ms_code = -1
-                        hs_payload[5] = str(meta_err2)
+                        hs_payload = [None, None, None, None, None, f"exc:{exc_hs}"]
 
                 ms_t = torch.tensor([ms_code], dtype=torch.int32, device=device)
                 if use_ddp and world > 1:
@@ -1381,10 +1415,11 @@ def _run_main():
                     elif rank == 0:
                         print(f"[meta-hotswap] step={step} fallback(err={hs_payload[5]})", flush=True)
 
-            # Equal-token & equal-15m-wall unseen-repo AgenticBPB curve check (outside `clock.start/stop`, <0.15s on 8xH100)
+            # Equal-step (`3,349` & `4,959`), equal-token & equal-15m-wall unseen-repo AgenticBPB curve check (outside `clock`, <0.15s)
             hit_tok_ms = (next_ms_idx < len(milestones_tok) and total_tokens_seen >= milestones_tok[next_ms_idx])
             hit_wall_15m = (not wall_15m_logged) and ((time.perf_counter() - t_wall0) >= 775.0)
-            if (hit_tok_ms or hit_wall_15m) and holdout_arg_bytes > 0:
+            hit_eq_step = (step in milestones_steps)
+            if (hit_tok_ms or hit_wall_15m or hit_eq_step) and holdout_arg_bytes > 0:
                 ms_target = None
                 if hit_tok_ms:
                     while next_ms_idx < len(milestones_tok) and total_tokens_seen >= milestones_tok[next_ms_idx]:
@@ -1392,6 +1427,8 @@ def _run_main():
                         next_ms_idx += 1
                 if hit_wall_15m:
                     wall_15m_logged = True
+                if hit_eq_step:
+                    milestones_steps.discard(step)
                 ms_bpb = eval_holdout_bpb(model, holdout_wins, holdout_arg_bytes, device, use_ddp, world)
                 lw_after_ms = time.perf_counter() - t_loop0
                 lwm_t = torch.tensor([lw_after_ms], dtype=torch.float32, device=device)
@@ -1402,6 +1439,7 @@ def _run_main():
                     "step": int(step),
                     "tokens": int(total_tokens_seen),
                     "milestone_tokens": int(ms_target) if ms_target is not None else None,
+                    "equal_step": int(step) if hit_eq_step else None,
                     "equal_15m_wall": bool(hit_wall_15m),
                     "clock_s": round(elapsed_s, 2),
                     "wall_s": round(time.perf_counter() - t_wall0, 2),
@@ -1409,7 +1447,14 @@ def _run_main():
                 }
                 curve_log.append(rec_ms)
                 if rank == 0:
-                    tag_ms = "curve+15m_wall" if (hit_tok_ms and hit_wall_15m) else ("15m_wall" if hit_wall_15m else "curve")
+                    tags = []
+                    if hit_tok_ms:
+                        tags.append("curve")
+                    if hit_eq_step:
+                        tags.append(f"eq_step_{step}")
+                    if hit_wall_15m:
+                        tags.append("15m_wall")
+                    tag_ms = "+".join(tags) if tags else "curve"
                     print(
                         f"[{tag_ms}] step={step} toks={total_tokens_seen/1e6:.1f}M "
                         f"clock={elapsed_s:.1f}s wall={rec_ms['wall_s']:.1f}s holdout_ta_bpb={ms_bpb:.5f}",
@@ -1419,7 +1464,11 @@ def _run_main():
             if (not keep_going) or (loop_wall_s >= budget_s):
                 break
 
-            t_frac_next = loop_wall_s / max(1.0, budget_s)
+            t_frac_next = (
+                float(step) / max(1.0, float(args.max_steps))
+                if (args.max_steps > 0 and smoke_mode)
+                else (loop_wall_s / max(1.0, budget_s))
+            )
             if cur_stage_idx + 1 < len(stages) and t_frac_next >= cur_end_frac:
                 ep_next, frac_next = loader.cursor_state(stage_steps)
                 stg_dt = max(1e-6, elapsed_s - stage_start_s)
@@ -1540,6 +1589,8 @@ def _run_main():
 
         # 11. Fold compile-away SurfaceEmbedding, synchronize & tear down DDP BEFORE rank-0 checkpoint disk write
         model.fold_surface_rows()
+        del toks, cats_mmap
+        gc.collect()
         if device.type == "cuda":
             torch.cuda.synchronize()
         if use_ddp and dist.is_initialized():
