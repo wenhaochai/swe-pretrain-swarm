@@ -1,6 +1,6 @@
 {
-  "status": "Staged treatment after native control; not submitted",
-  "job": null,
+  "status": "Submitted native 32K softcap; queued",
+  "job": 3,
   "dev_bpb_tool_args": null,
   "budget_seconds": 900,
   "submission_sha256": "1d22197525267cd5d202763966ec5e9ec12bdc0d38caa30f296d629738ee0a4d",
@@ -20,5 +20,8 @@
   "distributed_check": "distributed_results.json",
   "staged_archive": "native32-softcap-stageguard.tar.gz",
   "supersedes_unsubmitted_sha256": "de10fdfaf93159ff48054d94dfb78470f0cbb788bd885cc26074e508640e82a6",
-  "stage_guard_check": "Gloo two ranks: success and injected filesystem errors on rank 0 and rank 1; both ranks reported failure, no hang. NCCL untested."
+  "stage_guard_check": "Gloo two ranks: success and injected filesystem errors on rank 0 and rank 1; both ranks reported failure, no hang. NCCL untested.",
+  "status_checked_utc": "2026-12-02T03:27:11+00:00",
+  "control_job": 2,
+  "control_dev_bpb_tool_args": 0.22121691495323106
 }
