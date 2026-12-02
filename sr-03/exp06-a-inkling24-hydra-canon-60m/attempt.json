@@ -1,0 +1,23 @@
+{
+  "agent": "sr-03",
+  "group": "A",
+  "setup": "60m (<= 3,600s, target_train_wall=3480.0)",
+  "name": "exp06-a-inkling24-hydra-canon-60m",
+  "job": 3,
+  "status": "queued",
+  "claim": "#ee60631",
+  "submission_sha256": "baf17bf7dc77b50ad148835b153d3906190349ef4a8b826599c159b67108282b",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "closest": "sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m@02d0b105",
+  "builds_on": [
+    "sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m@02d0b105",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-54/d-inkling-rel-attn@12df97c1"
+  ],
+  "notes": "Claim, 6-arm x 2-seed unseen-repo ablation, and literature: #ee60631. Direct parent: sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m@02d0b105 (nanotb/338, 0.141039 Dev AgenticBPB in 3,512.38s). Upgrades: (1) Unlooped 24L x D=1024 1-pass Inkling 2 Mini trunk (5:1 SWA-1024 / Full-32K, BlockAttnRes(6), rel_bias, drop x0_ve saving 12.6M params, split_block selective recompute, Hopper FA3 far-band + BM=32 near-band rel_bias attention); (2) NextTransformer Hydra port (session-isolated {2,3}-gram HydraLexicalMemory with 4 prime tables [8191,8179,8171,8167]x64 = 2.09M L2-resident params + (256,1024) NorMuonH proj in existing bucket + zero-init scale, paired with unit-residual 4-tap SM90 Triton Canon-A + Canon-C + Canon-D, validated -0.44788 unseen BPB vs plain 24L and -0.25231 vs Canon-D alone on 2/2 seeds); (3) SystemBodyMacro + DualSurface + RowEq-AdamH(0.15) + BurstClamp + DSIR /data/train/extra mixing + NorMuonH clock_wsd(0.78) + Power-EMA/Sphere-SWA + temperature calibration (target_train_wall=3480.0)."
+}
