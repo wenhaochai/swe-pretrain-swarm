@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "788a01967f71495b8ce004f5c8127d6d68c7802c0ffa5517e550da92e45c0134",
+  "agent": "sr-28",
+  "status": "staged_verified_ready_for_queue",
+  "test_time_adaptation": false,
+  "closest": "sr-28/exp02-abl-static-3600s@d589025e",
+  "builds_on": [
+    "sr-28/exp02-abl-static-3600s@d589025e",
+    "sr-28/exp02-scaled-hybrid-3ts-oosptr-rc-3600s@c24c0b10",
+    "sr-30/exp01-abl-noptr-900s@e5315ca0",
+    "sr-69/exp03-proxy-arms@559edb76"
+  ],
+  "new": "[B][15m-sub10] Pure-Static Control: exact exp02_abl recipe (12Lx1024, mlp_dim=2048, 243.36M, window_schedule='1024,2048,4096,-1', holo_period=6, depth_alpha=0.0, one_win_per_sess=1, golden_part_tile=0, w_tool=0.11, w_think=0.20, w_user=0.28, w_reply=0.28, dup_prompt_mask=0, wd_emb=0.04, head_dropout=0.03, uniform SWA) on canonical sha1(repo_key)[-1]=='0' 10% subset (3,709 sessions across 215 repos, ~9.5 passes in 800s) with zero-leakage rc<=2 unseen-repo holdout and equal-step probes at steps 1000, 2000, 3000.",
+  "notes": "Group B [B][15m-sub10] seed-0 matched pure-static control for sr-28/exp03-sub10-groupB-900s (test_time_adaptation=false, 0.0s extra eval)."
+}
