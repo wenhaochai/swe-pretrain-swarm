@@ -2209,24 +2209,34 @@ def assign_shards_from_prompt_hashes(prompt_hashes: np.ndarray, n_shards: int, s
     n = len(prompt_hashes)
     if n == 0:
         return np.zeros(0, dtype=np.int32), 0, 1
-    by_prompt = collections.defaultdict(list)
-    for s_i, ph in enumerate(prompt_hashes):
-        by_prompt[int(ph)].append(s_i)
     eff_shards = int(n_shards) if (n_shards > 1 and n >= max(64, int(n_shards) * 4)) else 1
     if eff_shards <= 1:
-        return np.zeros(n, dtype=np.int32), len(by_prompt), 1
+        return np.zeros(n, dtype=np.int32), len(np.unique(prompt_hashes)), 1
+    order = np.argsort(prompt_hashes, kind="stable")
+    keys = prompt_hashes[order]
+    edges = np.r_[0, np.flatnonzero(keys[1:] != keys[:-1]) + 1, n]
     rng = np.random.default_rng((int(seed), 314159))
-    shard_of = np.zeros(n, dtype=np.int32)
-    for ph in sorted(by_prompt.keys()):
-        grp = by_prompt[ph]
-        k = len(grp)
-        if k > 1:
-            grp = list(grp)
-            rng.shuffle(grp)
+    shard_of = np.empty(n, dtype=np.int32)
+    cursor = 0
+
+    def singletons(end):
+        if end > cursor:
+            draws = rng.random(end - cursor)
+            shard_of[order[cursor:end]] = (eff_shards * draws).astype(np.int64) % eff_shards
+
+    for g in np.flatnonzero(np.diff(edges) > 1):
+        lo, hi = int(edges[g]), int(edges[g + 1])
+        singletons(lo)
+        # The parent shuffles a Python list in original document order.
+        group = order[lo:hi].tolist()
+        rng.shuffle(group)
         u = float(rng.random())
-        for m, s_idx in enumerate(grp):
-            shard_of[s_idx] = int(eff_shards * ((u + m / k) % 1.0)) % eff_shards
-    return shard_of, len(by_prompt), eff_shards
+        k = len(group)
+        for m, idx in enumerate(group):
+            shard_of[idx] = int(eff_shards * ((u + m / k) % 1.0)) % eff_shards
+        cursor = hi
+    singletons(n)
+    return shard_of, len(edges) - 1, eff_shards
 
 
 def split_and_guard_holdout_docs(
