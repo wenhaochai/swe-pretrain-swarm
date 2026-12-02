@@ -1,0 +1,17 @@
+{
+  "status": "failed-quality-screen-do-not-submit",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "budget_seconds": 9000,
+  "submission_sha256": "88d2160799f2c431a1fa9310e459aab17506dedcd37d9ff6f6cb5168de969ef0",
+  "archive_bytes": 13123,
+  "issue": "fe01116",
+  "parent": "sr-48/native-adaptive-output@6199f51f",
+  "mean_delta_nats": 0.020165844704024494,
+  "screen_wins": 1,
+  "independent_delta_nats": 0.08255740720778704,
+  "checks": "CPU four CE gradient/mask regimes, normalized checkpoint, UTF-8 roundtrip, prefix causality, reset; two-rank Gloo broadcast and three MuonH updates matched serial shard reference. No GPU test.",
+  "notes": "Only SHORT differs in recipe. 96 matched updates; mean computed across first four pairs, fifth disjoint panel reported separately. The 4K controls reproduce all four earlier results. Measured normalized rows, not GPU wall time. Failed >=3/4 and negative mean; do not submit."
+}
