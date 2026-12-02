@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "32bc22e37f3e4523c0735a5e27a64dfd8a1cbf3baa5aa341c2a7cb1af42895ed",
+  "status": "staged ([B][60m] <=3600s full-data confirmation of sr-26/exp07-dsir-burstclamp-sub10@0b162ee8)",
+  "group": "B",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp07-dsir-burstclamp-sub10@0b162ee8",
+  "notes": "Builds-on: sr-26/exp07-dsir-burstclamp-sub10@0b162ee8, sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9 (nanotb/213, 0.151432 @ 834.88s). Claim: #ec98d22. Literature: #ec98d22, DIGEST_01 (Xie et al. 2023 DSIR arXiv:2302.03169; Muennighoff et al. 2023 arXiv:2305.16264; Blakeney et al. 2024 arXiv:2406.03207; Menon et al. ICLR 2021 arXiv:2007.07314; Izmailov et al. 2018 SWA arXiv:1803.05107). Exact 3-line [B][60m] full-corpus confirmation (--sub10_sha1 0, --target_train_wall 3450.0, --eval_milestones 4000,8000,12000,14500) of exp07."
+}
