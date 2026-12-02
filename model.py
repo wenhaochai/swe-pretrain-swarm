@@ -174,8 +174,9 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            for j in range(read, i):
+                out[j] = (pos, pos)
+            out[i] = (pos, end)
             pos = end
             buf = b""
             read = i + 1
