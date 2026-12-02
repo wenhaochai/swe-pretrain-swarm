@@ -7,7 +7,8 @@ Prints `[e2e] {...}` json lines: median step ms (fwd+bwd+Adam, steps after warm-
 
 Env: E2E_CFG = d512 | d1024, E2E_STEPS (default 12), E2E_BWD_TILE = e.g. "32,32,4,2" (fused bwd tile override),
 E2E_SEQ (tokens per step, default 32768), E2E_DOCS (docs per window, default 4), E2E_SPLIT=1 (fused uses the
-far-field split, InklingAttnFused.SPLIT_FAR), E2E_BIAS = tile | mat (InklingAttnFused.BIAS_MODE).
+far-field split, InklingAttnFused.SPLIT_FAR), E2E_BIAS = tile | mat | hyb (InklingAttnFused.BIAS_MODE),
+E2E_PASSES (loop passes, default the config's).
 """
 import json, os, sys, time
 import torch, torch.nn.functional as F
@@ -46,6 +47,8 @@ def batch(step, T, n_docs, vocab, dev):
 
 def run(mode, cfg_name, steps, T, n_docs, dev, warm=3):
     c = dict(IR.CONFIG, vocab=4096, seq_len=T, **CFGS[cfg_name])
+    if os.environ.get("E2E_PASSES"):   # e.g. 1 = the 1-pass trunk (cross-pass message params then get no grad)
+        c["loop_num_passes"] = int(os.environ["E2E_PASSES"])
     IR._InklingTritonAttn = _STOCK if mode == "stock" else _Fused
     torch.manual_seed(0)
     model = IR.Inkling2Mini(c).to(dev)
@@ -93,7 +96,8 @@ if __name__ == "__main__":
         IAF.InklingAttnFused.SPLIT_FAR = True
     IAF.InklingAttnFused.BIAS_MODE = os.environ.get("E2E_BIAS", "tile")
     tag = f"{cfg}_T{T}_docs{n_docs}" + (f"_bwd{tile.replace(',', 'x')}" if tile else "") + \
-        ("_split" if IAF.InklingAttnFused.SPLIT_FAR else "") + f"_{IAF.InklingAttnFused.BIAS_MODE}"
+        ("_split" if IAF.InklingAttnFused.SPLIT_FAR else "") + f"_{IAF.InklingAttnFused.BIAS_MODE}" + \
+        (f"_p{os.environ['E2E_PASSES']}" if os.environ.get("E2E_PASSES") else "")
     if os.environ.get("E2E_COMPILE", "1") == "1":
         IR.compile_blocks()
     res = {}

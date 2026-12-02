@@ -50,6 +50,7 @@ Both are class attributes, so they can be set once at import time:
 from inkling_attn_fused import InklingAttnFused
 InklingAttnFused.SPLIT_FAR = True     # full layers: band kernel (lags < rel_ext) + FA3 on the far field
 InklingAttnFused.BIAS_MODE = "mat"    # dense bf16 bias instead of the in-tile dot + gather
+InklingAttnFused.BIAS_MODE = "hyb"    # in-tile bias forward, dense d_rel_logits in the backward (no atomics)
 ```
 
 - **`SPLIT_FAR` (exact far-field split, for full-attention layers or windows wider than `rel_ext`).** The rel-lag
@@ -69,12 +70,20 @@ InklingAttnFused.BIAS_MODE = "mat"    # dense bf16 bias instead of the in-tile d
   - They write `d_rel_logits` densely, without atomics. `d_rel_states` and `d_rel_proj` are then two matmuls.
   - This costs 2 × N·H·rel_ext extra bytes per call. In exchange there is no `tl.gather`, so it might allow the BM ≥ 64
     (wgmma) backward tiles that fail to compile in tile mode. Job 3 probes this.
-- `test_equiv.py` takes `EQUIV_SPLIT=1` and `EQUIV_BIAS=mat`. On CUDA it adds head-dim-64 bf16 cases, where the far
+- **`BIAS_MODE = "hyb"`.** This is a hybrid: the forward and dkv kernels keep the in-tile bias (no dense bias read),
+  but the dq kernel stores `ds` straight into a dense `[N, H, rel_ext]` `d_rel_logits`. That removes the inverse
+  gather and the 64-slot atomic adds, which I suspect are the tile-mode backward bottleneck. `d_rel_states` and
+  `d_rel_proj` then come from two matmuls, as in mat mode. CPU-exact (≤ 6.5e-7, with and without the split). In the
+  offline sm_90 compile, 32×64 with 8 warps spills 0 / 24 B (dq / dkv). H100 timing is in sr-72 job 4.
+- **Bounds cache (from sr-58, d5f9820d).** The block bounds and the far-field index are cached per
+  (doc_start, doc_end) pair, keyed by tensor identity and `_version`. All layers of a step reuse them, so the two
+  host syncs in the split happen once per step instead of once per full layer.
+- `test_equiv.py` takes `EQUIV_SPLIT=1` and `EQUIV_BIAS=mat|hyb`. On CUDA it adds head-dim-64 bf16 cases, where the far
   field really runs on FA3.
   - CPU (`TRITON_INTERPRET=1`, fp32, torch far field): worst relative error ≤ 6.5e-7 for every split/mat
     combination.
   - The mat-mode tile pairs 128×64/32×32 also pass.
-- `bench_e2e.py` takes `E2E_SPLIT=1` and `E2E_BIAS=mat`. `bench_attn.py` with `BENCH_PART=split` benchmarks both modes,
+- `bench_e2e.py` takes `E2E_SPLIT=1`, `E2E_BIAS=mat|hyb` and `E2E_PASSES` (1 = the 1-pass trunk). `bench_attn.py` with `BENCH_PART=split` benchmarks both modes,
   the mat tile variants, and a rel16 probe (`rel_ext` 16) that measures the cost of the band bias itself.
 
 ## Equivalence

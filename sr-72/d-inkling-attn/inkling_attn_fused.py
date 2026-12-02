@@ -85,7 +85,7 @@ def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS, RL,
                    sqn, sqh, skn, skh, srn, srh, ssn, sln, slh, N, sm_scale, n_slots,
                    GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
                    IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
-                   MAT: tl.constexpr):
+                   MAT: tl.constexpr, DENSE_DRL: tl.constexpr = False):
     pid_m = tl.program_id(0)
     pid_h = tl.program_id(1)
     kvh = pid_h // GQA
@@ -136,13 +136,17 @@ def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS, RL,
                 p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
                 ds = p * (dp - delta[:, None])
                 dq += tl.dot(ds.to(k.dtype), k)
-                dsb = tl.where(dist < REL, ds, 0.0)
-                dt = tl.where(inv_ok & pm[None, :], tl.gather(dsb, inv_c, axis=1), 0.0)                # [BM, LAGW]
-                dtc = dt.to(r.dtype)                                                                 # bf16 like ds -> dq
-                dr += tl.dot(dtc, tl.trans(pseg.to(r.dtype)))                                        # [BM, DR]
-                dpseg = tl.dot(tl.trans(r), dtc)                                                     # [DR, LAGW] fp32
-                lag = m0 - n0 - (BN - 1) + tl.arange(0, LAGW)
-                tl.atomic_add(DPS + slot * (REL * DR) + lag[None, :] * DR + offs_c[:, None], dpseg, mask=pm[None, :])
+                if DENSE_DRL:   # "hyb": in-tile bias, but d_rel_logits stored densely (no gather back, no atomics)
+                    rl_off = offs_m[:, None].to(tl.int64) * sln + pid_h * slh + tl.minimum(tl.maximum(dist, 0), REL - 1)
+                    tl.store(DRL + rl_off, ds.to(DRL.dtype.element_ty), mask=valid & (dist < REL))
+                else:
+                    dsb = tl.where(dist < REL, ds, 0.0)
+                    dt = tl.where(inv_ok & pm[None, :], tl.gather(dsb, inv_c, axis=1), 0.0)            # [BM, LAGW]
+                    dtc = dt.to(r.dtype)                                                             # bf16 like ds -> dq
+                    dr += tl.dot(dtc, tl.trans(pseg.to(r.dtype)))                                    # [BM, DR]
+                    dpseg = tl.dot(tl.trans(r), dtc)                                                 # [DR, LAGW] fp32
+                    lag = m0 - n0 - (BN - 1) + tl.arange(0, LAGW)
+                    tl.atomic_add(DPS + slot * (REL * DR) + lag[None, :] * DR + offs_c[:, None], dpseg, mask=pm[None, :])
         else:
             p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
             ds = p * (dp - delta[:, None])
@@ -207,8 +211,29 @@ def _bwd_dkv_kernel(Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV, RL,
     tl.store(DV + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :], dv.to(v.dtype), mask=mask_n[:, None])
 
 
+# Bounds cache (from sr-58, d5f9820d): the model passes the same doc_start/doc_end tensors to every layer of a step,
+# so the block bounds and the far-field index (two host syncs) are computed once per step. Keyed by tensor identity and
+# _version; the strong references held here keep a freed address from ever matching a new tensor.
+_BOUNDS_CACHE = {}
+_BOUNDS_OWNER = (None, None, -1, -1)
+
+
+def _ensure_bounds_owner(doc_start, doc_end):
+    global _BOUNDS_OWNER
+    ver_s, ver_e = doc_start._version, doc_end._version
+    if not (_BOUNDS_OWNER[0] is doc_start and _BOUNDS_OWNER[1] is doc_end
+            and _BOUNDS_OWNER[2] == ver_s and _BOUNDS_OWNER[3] == ver_e):
+        _BOUNDS_CACHE.clear()
+        _BOUNDS_OWNER = (doc_start, doc_end, ver_s, ver_e)
+
+
 def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
     """kv_lo[q block] (first kv token, floored to BN) and q_hi[kv block] (one past the last query token)."""
+    _ensure_bounds_owner(doc_start, doc_end)
+    key = (int(N), bool(is_sliding), int(window), int(BM), int(BN))
+    cached = _BOUNDS_CACHE.get(key)
+    if cached is not None:
+        return cached
     nb_m, nb_n = triton.cdiv(N, BM), triton.cdiv(N, BN)
     idx = torch.arange(N, device=doc_start.device, dtype=torch.int64)
     lo_tok = doc_start.long()
@@ -221,6 +246,7 @@ def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
         hi_tok = torch.minimum(hi_tok, idx + window)
     hi_tok = torch.nn.functional.pad(hi_tok, (0, nb_n * BN - N), value=0)
     q_hi = hi_tok.view(nb_n, BN).amax(1).clamp(max=N).to(torch.int32).contiguous()
+    _BOUNDS_CACHE[key] = (kv_lo, q_hi)
     return kv_lo, q_hi
 
 
@@ -255,9 +281,13 @@ def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, win
     NS = InklingAttnFused.N_SLOTS
     dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
     dr = torch.empty_like(r)
+    dense = mat or InklingAttnFused.BIAS_MODE == "hyb"
     if mat:
         rl = _rel_logits(r, P)
         drl = torch.zeros_like(rl)            # (row, lag) pairs never visited (before the doc start) stay 0
+        dps = dr
+    elif dense:                               # hyb: bias in the tile, its gradient dense
+        rl = drl = torch.zeros((N, H, rel_ext), dtype=r.dtype, device=q.device)
         dps = dr
     else:
         rl = drl = r
@@ -267,12 +297,14 @@ def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, win
     _bwd_dq_kernel[(triton.cdiv(N, BM), H)](
         q, k, v, r, P, do, lse, delta, doc_start, kv_lo, dq, dr, dps, rl, drl,
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
-        rl.stride(0), rl.stride(1), N, HD ** -0.5, NS, **common)
+        rl.stride(0), rl.stride(1), N, HD ** -0.5, NS, DENSE_DRL=dense and not mat, **common)
+    if dense and not mat:
+        rl = r
     _bwd_dkv_kernel[(triton.cdiv(N, BN), KV)](
         q, k, v, r, P, do, lse, delta, doc_end, q_hi, dk, dv, rl,
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
         rl.stride(0), rl.stride(1), N, HD ** -0.5, **common)
-    if mat:
+    if dense:
         del rl
         dr = torch.matmul(drl, P.to(drl.dtype))                                    # [N, H, DR]
         dP = torch.matmul(drl.reshape(-1, rel_ext).t(), r.reshape(-1, DR)).float()   # [REL, DR]
@@ -315,16 +347,22 @@ def _fa3_iface():
 
 def _far_index(doc_start, doc_end, rel_ext):
     """Token indices of the shifted far-field problem: q rows idx_k + REL attend causally to k rows idx_k."""
+    _ensure_bounds_owner(doc_start, doc_end)
+    key = ("far", int(rel_ext))
+    if key in _BOUNDS_CACHE:
+        return _BOUNDS_CACHE[key]
     cu = torch.unique(torch.cat([doc_start, doc_end]))
     s, e = cu[:-1].long(), cu[1:].long()
     lens = (e - s - rel_ext).clamp(min=0)
     cu_f = torch.nn.functional.pad(torch.cumsum(lens, 0), (1, 0)).to(torch.int32)
     tot, mx = cu_f[-1].item(), lens.max().item() if lens.numel() else 0
     if tot == 0:
+        _BOUNDS_CACHE[key] = None
         return None
     pos = torch.arange(tot, device=doc_start.device) - torch.repeat_interleave(cu_f[:-1].long(), lens, output_size=tot)
     idx_k = pos + torch.repeat_interleave(s, lens, output_size=tot)
-    return idx_k + rel_ext, idx_k, cu_f, int(mx)
+    _BOUNDS_CACHE[key] = res = (idx_k + rel_ext, idx_k, cu_f, int(mx))
+    return res
 
 
 def _far_fwd_torch(qf, kf, vf, cu_f, mx, win_left):
@@ -414,7 +452,8 @@ class InklingAttnFused(torch.autograd.Function):
     SPLIT_FAR = False
     FAR_BACKEND = "auto"
     # band bias: "tile" computes it per tile (dot + gather, no [N, H, REL] tensor); "mat" reads a dense bf16 bias and
-    # writes its gradient densely (2 x N*H*REL extra bytes per call, no atomics, any tile size)
+    # writes its gradient densely (2 x N*H*REL extra bytes per call, no atomics, any tile size); "hyb" computes the
+    # bias in the tile like "tile" but writes its gradient densely like "mat" (N*H*REL bytes, no atomics, no inverse gather)
     BIAS_MODE = "tile"
 
     @staticmethod

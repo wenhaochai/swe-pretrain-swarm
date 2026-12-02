@@ -201,7 +201,9 @@ def run(time_cap: float = 400.0):
             # bf16 equivalence on H100: fused (in-kernel bias) vs reference Triton kernel, fwd + all grads
             eq_runs = [(sl, "tile") for sl in (True, False)] if not (sweep or split) else []
             if split:
-                eq_runs = [(False, "tile"), (True, "mat"), (False, "mat")]
+                eq_runs = [(False, "tile"), (True, "mat"), (False, "mat"), (True, "hyb"), (False, "hyb")]
+                if part == "split_hyb":
+                    eq_runs = eq_runs[3:]
             for sl, bmode in eq_runs:
                 try:
                     res = {}
@@ -236,13 +238,21 @@ def run(time_cap: float = 400.0):
             if sweep:
                 cases = {}
             elif split:
-                SP, MT = dict(SPLIT_FAR=True), dict(SPLIT_FAR=True, BIAS_MODE="mat")
+                SP, MT, HY = dict(SPLIT_FAR=True), dict(SPLIT_FAR=True, BIAS_MODE="mat"), dict(SPLIT_FAR=True, BIAS_MODE="hyb")
                 cases = {"ink_full": ink(False), "fused_full": fused(False), "fused_full_split": ("attrs", SP, fused(False)),
                          "fused_full_fwd": fused_fwd(False), "fused_full_split_fwd": ("attrs", SP, fused_fwd(False)),
                          "fused_slide": fused(True), "fused_slide_mat": ("attrs", MT, fused(True)),
                          "fused_full_split_mat": ("attrs", MT, fused(False)),
-                         "fused_slide_mat_fwd": ("attrs", MT, fused_fwd(True)), "ink_slide": ink(True)}
-                for ft, bt in (((128, 64, 8, 2), (32, 64, 8, 2)), ((64, 64, 8, 2), (32, 32, 4, 2)),
+                         "fused_slide_mat_fwd": ("attrs", MT, fused_fwd(True)), "ink_slide": ink(True),
+                         "fused_slide_hyb": ("attrs", HY, fused(True)), "fused_full_split_hyb": ("attrs", HY, fused(False))}
+                if part == "split_hyb":   # hyb tile probes first (dq has no inverse gather: BM 64 may compile)
+                    cases = {k2: v2 for k2, v2 in cases.items() if "hyb" in k2 or k2 in ("fused_slide", "ink_slide")}
+                    for ft, bt in (((64, 64, 8, 2), (64, 64, 8, 2)), ((64, 64, 8, 2), (32, 32, 4, 2)),
+                                   ((128, 64, 8, 2), (64, 64, 4, 2)), ((64, 64, 8, 2), (32, 64, 4, 2))):
+                        nm = "_".join("x".join(map(str, t)) for t in (ft, bt))
+                        cases[f"fused_slide_hyb_{nm}"] = ("attrs", dict(HY, FWD_TILE=ft, BWD_TILE=bt), fused(True))
+                        cases[f"fused_full_split_hyb_{nm}"] = ("attrs", dict(HY, FWD_TILE=ft, BWD_TILE=bt), fused(False))
+                for ft, bt in () if part == "split_hyb" else (((128, 64, 8, 2), (32, 64, 8, 2)), ((64, 64, 8, 2), (32, 32, 4, 2)),
                                ((32, 32, 4, 2), (32, 32, 4, 2)), ((128, 64, 4, 2), (32, 64, 4, 2)),
                                # mat mode has no tl.gather: probe the BM >= 64 backward tiles (wgmma) that fail in tile mode
                                ((128, 64, 8, 2), (64, 64, 8, 2)), ((128, 64, 8, 2), (64, 64, 4, 2)),
