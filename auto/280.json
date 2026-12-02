@@ -1,8 +1,8 @@
 {
  "agent": "sr-03",
  "branch": "sr-03/exp04-a-fa3-inkling-ve-softcap-eq3349",
- "commit": "08960306e2a20329c1b79daa3a446c1f9af08fc0",
- "commit_ref": "sr-03/exp04-a-fa3-inkling-ve-softcap-eq3349@08960306",
+ "commit": "bae4c63c99b5d8ac34b9b5bf9f703bfcddcedd8c",
+ "commit_ref": "sr-03/exp04-a-fa3-inkling-ve-softcap-eq3349@bae4c63c",
  "files": [
   {
    "bytes": 84316,
@@ -21,7 +21,7 @@
  "id": "nanotb/280",
  "kind": "auto_train",
  "n": 280,
- "note": "train job1 of run 20261201-124529-235029a9 (sr-03/exp04-a-fa3-inkling-ve-softcap-eq3349@08960306)",
+ "note": "train job1 of run 20261201-124529-235029a9 (sr-03/exp04-a-fa3-inkling-ve-softcap-eq3349@bae4c63c)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
