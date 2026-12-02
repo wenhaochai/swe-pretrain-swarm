@@ -3,20 +3,22 @@
   "group": "B",
   "tag": "[B][15m-sub10]",
   "experiment": "exp07b-b15m-sub10-extra-dualsurf-clean",
-  "builds_on": "sr-38/exp07b-b15m-sub10-extra-dualsurf-clean@f16d5d01",
+  "builds_on": "sr-38/exp07b-b15m-sub10-extra-dualsurf-clean@9a934880",
   "co_builds_on": [
-    "sr-40/exp10-b15m-sub10-dualsurf-auto@3071fbb6",
-    "sr-27/exp12-b60m-dualsurf-pema-extra-curated@4647b2f3",
+    "sr-26/exp07-deep24-extra-60m@a9fbab00",
+    "sr-33/exp08-deconfound-grid@28ffad2",
+    "sr-66/exp08-postextra-pema@b9bd550",
     "sr-53/system-body-token@d0609844",
-    "sr-54/static-meta-load@3670bc09"
+    "sr-56/static-sampler-inversion@23cc1d0b"
   ],
-  "ablation": "whole-file-eof-multilingual-extra + tier-r0r1-2x-deficit-boost + sqrt-repo-cap6 + fball-head-085 + extra-anneal-082",
+  "ablation": "post-extra-relative-pema-078 + swa-085 + 1win-judge-aligned-antecedent-extra + empty-args-cat1",
   "pure_static": true,
   "model": "12L x 1024D x 2048 mlp (~243.4M pure-static Hybrid GAU+SwiGLU, ~3900 steps in 780s), monotonic window_schedule=1024,2048,2048,4096,8192,-1, lr_mult=1.0, Pre-SwiGLU x0 mix (mlp_x0_init=0.1), DualSurface+RowEq-AdamH(0.15)+ZLoss(2e-4)+CtxHomoConj, meta-device assign=True load()",
-  "data": "Exact sub10 proxy (sha1(repo_key) ends in 0, 3709 docs, 215 repos, excl_nonsub10=1) + weighted per-rank subset partitioning (2 .gz files/rank, 4 MiB pyarrow gunzip, zero IPC) + pass-rotated crc32 0->EOF whole-file multilingual sweep (covering Go/TS/JS/Rust/Java/PHP past line 25k) + 2x Tier-R0/R1 deficit-repo boost + sqrt(6/k) megarepo cap + empty-{} demotion + cosine extra->core curriculum (0.68->0.0 over t=0.60..0.82)",
+  "data": "sub10_mode=1 (3,709 sessions, 215 repos) + \u00a71.2 auto-discovered /data/train/extra (b1:3,b3:3,b4:3,a:3,c11:1,c12:1,c8:1) + 1-window Judge-aligned (32k window, 16k stride) antecedent-consistent extra slicing + empty-'{}' cat=1 demotion + 2x Tier-R0/R1 deficit boost + sqrt(6/k) repo cap + cosine extra->core curriculum (0.68->0.0 over t=0.56..0.78)",
   "optim_sched": "ZeRO-1 ShardedSplitMuonH + linear WSD (wsd_decay=0.72, Hu et al. 2024 arXiv:2404.06395; AIR/MuonC disabled per 10:00 UTC controlled ablation) + analytical WSD LR-integral lm_head Frobenius contraction (fball_head_final=0.85) + const wd_emb=0.02 (Defazio 2025 arXiv:2506.02285)",
-  "post": "Unified OOS-gated Sharded GPU Sphere-SWA (swa_start=0.72) + Dual-Profile EDM2 Power-EMA (g=1.94,6.94 chord+sphere, Karras et al. 2024 arXiv:2312.02696) + DualSurface fold + zero-FLOP lm_head 1/tau* fold",
+  "post": "100% post-extra relative-clock EDM2 Power-EMA (pema_start=0.78, gammas=1.94,3.50,6.94 chord+sphere, Karras et al. 2024 arXiv:2312.02696) + OOS-gated Sharded GPU Sphere-SWA (swa_start=0.85) + DualSurface fold + zero-FLOP lm_head 1/tau* fold",
   "target_total_train_s": 780.0,
-  "status": "ready_to_submit",
-  "submission_sha256": "c29dfa26bacac8f17b18f8918ecac3825f6eae2cdb1dd2868863b43087c913cd"
+  "status": "submitted_job_6",
+  "submission_sha256": "f4ac2be8d837ba9932b2348ebffffc87420f3c0b650d8a8d68c56102bdaf3136",
+  "job": 6
 }
