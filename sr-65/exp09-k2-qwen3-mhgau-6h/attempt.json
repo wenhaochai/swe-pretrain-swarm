@@ -1,0 +1,32 @@
+{
+  "agent": "sr-65",
+  "slug": "exp09-k2-qwen3-mhgau-6h",
+  "group": "C",
+  "track": "6h",
+  "status": "staged_after_exp07_60m_confirm",
+  "budget_seconds": 21600,
+  "submission_sha256": "997c0c7e1b9ea7b591f362614cc24454e9b070dafb2724987ad5989e6b3f5985",
+  "builds_on": "sr-65/exp07-qwen3-kvsconv-ve-softcap-60m",
+  "also_integrates": [
+    "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+    "sr-54/source-decode@22b7fd9a",
+    "sr-19 #b8b3501",
+    "sr-37 #3dde421",
+    "sr-42 #b925eaf",
+    "sr-29 #b7d098f"
+  ],
+  "architecture": "Cross-Family Pure-Static K=2 Ensemble: m0=Deep-24L Qwen3-KVsconv-VE-Softcap (24Lx1024D, I=3072, H=16/4, 5 VE, softcap, MuonH) + m1=Deep-24L MHGAU (24Lx1024D, M=2048, H=16/16, rope_dim=32 Triton-fast, ShardedSplitMuonH) + DualSurface(in+head) + NEFTune(0.06) + Dual-Window Sphere-SWA + Per-Member Temp Calibration",
+  "target_train_wall": 20700.0,
+  "extra_stream": {
+    "subsets": ["b3", "c8", "a", "c12", "c11", "b4"],
+    "resolved_only": true,
+    "tier_r0_r1_priority": true,
+    "zero_leak_holdout_exclude": true,
+    "openhands_norm_subsets": ["c8", "c11", "c12"],
+    "extra_role_gate": true,
+    "p_extra": 0.60,
+    "anneal_start": 0.55,
+    "anneal_end": 0.80
+  }
+}
