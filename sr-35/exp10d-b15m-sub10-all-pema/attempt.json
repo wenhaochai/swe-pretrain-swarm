@@ -6,7 +6,7 @@
   "status": "staged",
   "budget_seconds": 900,
   "test_time_adaptation": false,
-  "submission_sha256": "85cefac8f71aa03b238a93246b68a42a4970f57c2a0775de6711e83cca13d960",
+  "submission_sha256": "81b01d15de0e20334b479f518bde78facb4ad7988c3db045398752f0c48a41e3",
   "paired_control": "sr-35/exp10b-b15m-sub10-bashnorm@7cd73059",
   "builds_on": [
     "sr-35/exp10b-b15m-sub10-bashnorm@7cd73059",
