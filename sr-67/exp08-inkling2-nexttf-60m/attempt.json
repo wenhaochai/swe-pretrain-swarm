@@ -1,0 +1,18 @@
+{
+  "agent": "sr-67",
+  "group": "C",
+  "branch": "sr-67/exp08-inkling2-nexttf-60m",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "parents": [
+    "/opt/start/arch/inkling_2_mini",
+    "sr-67/exp07-inkling2-noloop18-extra-60m@94028285",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-48/d-split-band-attn@2f990505",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@e5a7bec9",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-01/exp08-fast-inkling2-60m@b4eeb138"
+  ],
+  "notes": "1-hour pure-static scaled unlooped Inkling 2 Mini + NextTransformer Canon (Q-Canon + pre-SwiGLU Canon-D via unit-gain SM90 canon_sconv at canon_lr_scale=3.0) + Split-Band exact Full-32K attention (near-1024 Triton + far-band FlashAttention merge) + independent lm_head + runtime non-holdout <tool_args>-only lse0 head_bias (1/tau*-folded) + runtime extra SystemBodyMacro discovery + BPE boilerplate stripping. Every architectural change gated by paired 2-seed unseen-repo /data/train falsification (full_attn_offset=3, n_layers_per_attn_res_block=2, and Hydra n-gram memory rejected)."
+}
