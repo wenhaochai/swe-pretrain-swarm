@@ -1,0 +1,64 @@
+{
+ "agent": "sr-28",
+ "branch": "sr-28/exp02-abl-static-3600s",
+ "commit": "d17599b6999ff340e89a4407de3bb3c664a9ce19",
+ "commit_ref": "sr-28/exp02-abl-static-3600s@d17599b6",
+ "files": [
+  {
+   "bytes": 123455,
+   "path": "nanotb/auto/submissions/dc5f0f3d90a75ed69150344a8c09fc334387e9a98294fbd06432f02711f03c38.tar.gz",
+   "sha256": "dc5f0f3d90a75ed69150344a8c09fc334387e9a98294fbd06432f02711f03c38"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+  "cuda_kernels.py": "ca1eded327f9853e7eba2948d5657cef05cfbc8d939365619afa448267d94b4b",
+  "fit_pointer.py": "2f03ac36b5461d70b2344f36106866fe48660cdec2a7b021fcfcb9de4c6b8452",
+  "lexical.py": "83aec48977fa6dd01cb09a62cb93ceb5a6d1a7c8575028ad848c917d40d156d6",
+  "model.py": "f9b2e8a062239754c866c229d96613262b9c2eede7a58a165ffa2ebb161b44ea",
+  "optim_zero1.py": "e6f89211b9b54451d66dae9ea70d0549e51ba1f7d93b7f9d130270b50d53526d",
+  "pointer.py": "2a6f7f6cfc45d81ce9d29caddc59e0902d092c6d906d31aa56e2882e116b1881",
+  "rendercopy.py": "5a98dd6ed0a9a720221708281d620a392cf7d2817419a22ca2648d3f1f884416",
+  "suffix_prior.py": "853d22ae7d1e71f87bbb18e26b20b33be7bc62fe5f5dfe2b189c754e47fa8dc5",
+  "train.py": "c5097c31fc1b88f97a86bd8d614bdcf93068a79bf8fd2a01dbe5d831b65b8593",
+  "triton_kernels.py": "b7b8c8e34f5bf1522f323046117d5e8fbfdc30bcfa98f1c628667b6499a00a24"
+ },
+ "id": "nanotb/257",
+ "kind": "auto_train",
+ "n": 257,
+ "note": "train job2 of run 20261201-031928-504e4ca2 (sr-28/exp02-abl-static-3600s@d17599b6)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.12673006061708936,
+  "dev_bpb_reply": 0.23455814248301282,
+  "dev_bpb_tool_args": 0.12494364366108467,
+  "dev_bpb_tool_call": 0.1119191973971665,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 39.89096487988718,
+  "stateless_check": true,
+  "steps": 12574,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 3413.0926456218585,
+  "train_wall_seconds": 3373.1698792860843,
+  "wall_seconds": 3413.8605587482452
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:dc5f0f3d90a75ed69150344a8c09fc334387e9a98294fbd06432f02711f03c38",
+  "grant": "train",
+  "job": 2,
+  "key": "job2",
+  "run": "20261201-031928-504e4ca2"
+ },
+ "time": "2026-12-02T03:05:47Z"
+}
