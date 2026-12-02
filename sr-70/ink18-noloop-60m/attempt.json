@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "5247a6cc0dc6ff576816bc8efd05e11c55c92c1dca99d4c7038108493dca9986",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "claim": "#ad324e5",
+  "status": "staged; my slot is blocked by shelved job #2 (cancel request #1e08371)",
+  "builds_on": ["sr-52/inkling2-d3kernels-eq3349@18c8d726"]
+}
