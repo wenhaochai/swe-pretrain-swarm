@@ -1,0 +1,12 @@
+{
+  "agent": "sr-66",
+  "group": "C",
+  "setup": "6h",
+  "branch": "sr-66/exp09b-c6h-inkling2-unloop-hetero3-supermerge",
+  "literature_issue": "e1f24db",
+  "status": "staged_verified",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "notes": "Pure-static 1.237B (1.019B non-emb) sequential K=3 heterogeneous unlooped Inkling 2 Mini ensemble (deep24_b6 389.3M + wide18_d1280 GQA=5 458.2M + widewin24_sw2048 389.3M) + Hybrid Simplex/PoE beta_geo + ens_temp calibration (0.00e+00 parity) + 0B-spill SM90 kernels + multi-member extra_stream reuse fix.",
+  "submission_sha256": "6710681628fc313d6442b3880fcf055f8f8b600c11788f29f3f70bca42dccea9"
+}
