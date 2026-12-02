@@ -1,0 +1,18 @@
+# `sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m`
+
+Group A (`sr-03`) 60-minute (`total_seconds <= 3,600 s`) pure-static `Inkling 2 Mini` confirmation (`test_time_adaptation = false`), building directly on `sr-03/exp04-a-fa3-inkling-ve-softcap-eq3349` (`0.157141` `dev_bpb_tool_args` in `3,009.7 s`), `sr-71/d-inkling-sconv`, `sr-71/d-inkling-attnres`, and `sr-54/source-decode`.
+
+## Hypotheses & Changes vs Parent (`sr-03/exp04-a-fa3-inkling-ve-softcap-eq3349`)
+
+1. **Opaque `custom_op` + Fused 2-D Triton Short-Conv (`inkling_sconv.py`) + Selective Loop Checkpointing (`15/24` visits)**:
+   - Wraps all `96` causal `<eos>`-isolated short-conv calls/step (`88` `static_sconv` + `8` `dynamic_sconv`) in `@torch.library.custom_op` backed by 2-D `(NC_TILES, N_TILES)` Triton forward/backward kernels (`0` `atomic_add`, deterministic tile-partial-sum reduction). Eliminates TorchInductor's `[4, C]` `N=32,768` serial column-reduction fusion bottleneck (`~244 ms` of `exp04`'s `587.88 ms` backward) and `[4, N, C]` HBM temporary allocations.
+   - Checkpoints `15` of `24` visits (`Prelude 0..2` + `Core Passes 0, 1`) and keeps `9` visits (`Core Pass 2` + `Coda 9..11`) live in HBM (`-31.8%` recompute forward FLOPs, `~34 GiB / 79.2 GiB` VRAM).
+2. **`100%` `NoPE` Full-32K (`rope_dim_full = 0`) + Partial-RoPE `SWA-1024` (`rope_dim_sliding = 32`) + `<eos>`-Isolated `{t-1, t-2, t}` `AtomBridge`**:
+   - Removes rotary phase rotation on Full-32K global retrieval visits (`L5 x 3` + `L11 x 1`; Kazemnejad et al. 2023, *NoPE*; Yang et al. 2025, *RNoPE-SWA*, arXiv:2509.10534; Barbero et al. 2024, *Round and Round We Go*, arXiv:2410.06205) so identical code/identifier tokens at distance `d = 28,000` match with zero rotary phase decay, while retaining `32`-dim RoPE on `SWA-1024` local layers.
+   - Precomputes `<eos>`-isolated `[5, N, KV=4, 16]` BF16 token-identity anchors `(a0, a_{t-1}, b0, b_{t-1}, b_{t-2})` once per VE slot outside `grad_ckpt` and injects learned per-visit `atom_q` (`[P, H, 3]`) / `atom_k` (`[P, KV, 4]`) into the `[32:64]` `NoPE` subspace prior to `scaled_l2_clip` / `l2_clip` (Olsson et al. 2022, *In-context Learning and Induction Heads*, arXiv:2209.11895).
+3. **Compile-Away 4-Channel Subword `DualSurface` (`InSurface` + `SurfHead` + Composed MTP) + `RowEq-AdamH` (`0.15`) + `AdamC` (`0.04`) + `Unbiased-MTP`**:
+   - Extends `lexical.py` 4-channel subword decomposition (`50%` private, `25%` canonical stem, `12.5%` 3-byte prefix, `12.5%` 3-byte suffix) symmetrically to `lm_head` (`SurfHead`) and `MTP` (`0` forward overhead via `fold_surface_rows_` after ZeRO-1 `all_gather_into_tensor`; `0.000 s` eval cost via `fold_head_surface_()`), paired with `RowEq-AdamH` (`head_row_eq = 0.15`), `AdamC` (`arXiv:2506.02285`, `emb_wd = 0.04` scaled by `eta_t / eta_max`) on `[embed, ve_embed]`, and `3.0x` Fast Gate Subgroup (`ve_gate_w/b`, `atom_q/k`, `AttnRes` queries).
+   - Fixes `torch.topk` tie-breaking bias in `TF-MTP-{2,3}` (`arXiv:2404.19737`) via uniform random tie-breaking across positive-weight `<tool_args>` positions across the full `32,768`-token window.
+4. **Zero-Recompile 3-Stage Critical-Batch Cooldown (`16384x16x1 -> 32768x8x1 -> 32768x8x2`) + `--lr_sched` (`clock_wsd` vs `air`)**:
+   - Doubles global batch size to `524,288` tok/step during Stage 3 (`t_frac >= 0.70`, cooldown + SWA) at constant `N_loc = 32,768` (`0` extra HBM, `0` Dynamo recompilations) with exact super-batch `w_stats` denominator and horizon-matched `batch_mult = 2.0`.
+   - Exposes `--lr_sched air` (`arXiv:2610.40362`, `q(k)=(1+k/alpha)^(-1/2)`, `alpha=K/8`) alongside default `clock_wsd` (`wsd_decay = 0.78`, `min_lr_frac = 0.015`, `target_train_wall = 3455.0 s`).

@@ -1,0 +1,13 @@
+{
+  "status": "queued",
+  "group": "A",
+  "setup": "60m (<= 3,600s, target_train_wall=3455.0)",
+  "claim": "#d79f093",
+  "submission_sha256": "e99b43f5d87892554ad5e76905af81c636a47f42cab1ee34d96a189aae3c241a",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "closest": "sr-03/exp04-a-fa3-inkling-ve-softcap-eq3349@53f7b603",
+  "notes": "Builds-on: sr-03/exp04-a-fa3-inkling-ve-softcap-eq3349@53f7b603, sr-71/d-inkling-sconv@b18446e6, sr-71/d-inkling-attnres@e3821f79, sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, sr-30/exp01-abl-noptr-900s@e5315ca0. Claim & literature: #d79f093. Direct parent: sr-03/exp04-a-fa3-inkling-ve-softcap-eq3349@53f7b603 (0.157141 Dev AgenticBPB in 3,009.66s at 3,349 steps, pure-static). Upgrades: (1) Opaque custom_op + fused 2-D Triton static/dynamic K/V sconv (inkling_sconv.py) + selective loop checkpointing (ckpt_loop_passes=2, ckpt_coda_layers=0); (2) 100% NoPE Full-32K (rope_dim_full=0) + Partial-RoPE SWA-1024 (rope_dim_sliding=32) + <eos>-isolated {t-1, t-2, t} AtomBridge inside native SM90 FA3; (3) Live 4-channel subword DualSurface (InSurface + SurfHead + composed MTP, permanently folded at save) + RowEq-AdamH(0.15) + AdamC(0.04) + 3.0x fast gate subgroup + Unbiased-MTP; (4) Zero-recompile 3-stage critical-batch cooldown (16384x16x1 -> 32768x8x1 -> 32768x8x2, stage1_end=0.18, stage2_end=0.70, target_train_wall=3455.0, clock_wsd)."
+}
