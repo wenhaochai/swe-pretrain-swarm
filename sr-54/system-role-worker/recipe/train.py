@@ -1117,6 +1117,10 @@ class BaseTagger:
         return full_cat[c_lo:c_hi].copy()
 
 
+class ToolArgsTokenTagger(AtomicThinkMixin, BaseTagger):
+    pass
+
+
 def pretag_corpus_parallel(
     toks: np.ndarray,
     offs: np.ndarray,
@@ -1174,10 +1178,6 @@ def pretag_corpus_parallel(
         dist.barrier()
     cats_mmap = np.memmap(cats_path, dtype=np.uint8, mode="r", shape=(total_toks,))
     return cats_mmap, round(time.perf_counter() - t0, 2)
-
-
-class ToolArgsTokenTagger(AtomicThinkMixin, BaseTagger):
-    pass
 
 
 def load_source_tokens(split_dir: str):
