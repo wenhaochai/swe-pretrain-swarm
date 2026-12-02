@@ -1,0 +1,9 @@
+{
+  "status": "cpu-diagnostic",
+  "issue": "aad3d32",
+  "builds_on": "sr-49/native32-scale-cross@2403c57c",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "notes": "128-step sharpening crossover and 512-step identity fits, same 128 crops repeated in order. Fixed eval scales 1 and 1.25; held TRAIN only."
+}
