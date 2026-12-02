@@ -37,6 +37,7 @@ for _jk, _jsub in (
     _jdir = f"{_jbase}_r{_local_rank_env}" if _jbase else f"{_jit_root}/{_jsub}"
     os.makedirs(_jdir, exist_ok=True)
     os.environ[_jk] = _jdir
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -99,7 +100,7 @@ def parse():
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
     ap.add_argument("--checkpoint_loop", type=int, default=1)
-    ap.add_argument("--checkpoint_ends", type=int, default=1)
+    ap.add_argument("--checkpoint_ends", type=int, default=0)
     ap.add_argument("--use_surface_emb", type=int, default=1)
 
     # Tokenizer & pre-CUDA setup
@@ -136,13 +137,14 @@ def parse():
     ap.add_argument("--mlp_drop", type=float, default=0.05)
     ap.add_argument("--head_drop", type=float, default=0.04)
     ap.add_argument("--loop_drop_path", type=float, default=0.04)
-    ap.add_argument("--wd_emb", type=float, default=0.03)
-    # Row-Masked Directed +1 Positive-PMI SVD Lexical Init (sr-51 / sr-57 / sr-40 / sr-59 2-seed dual-regime ablation)
-    # + Throughput-invariant LR-Integral Contracting FBall on BOTH MuonH trunk AND AdamH lm_head
+    ap.add_argument("--wd_emb", type=float, default=0.0)
+    # Row-Masked Directed +1 Positive-PMI SVD Lexical Init + Horizon-Invariant Triple Contracting Frobenius Ball
+    # (Wave-2 / Wave-2b S1_wd0 winner: fbt=0.85, fbh=0.80, fbe=0.85, wd_emb=0.0, cool=0.55)
     ap.add_argument("--pmi_rank", type=int, default=128)
     ap.add_argument("--pmi_max_toks", type=int, default=8000000)
     ap.add_argument("--fball_final_scale", type=float, default=0.85)
     ap.add_argument("--fball_head_scale", type=float, default=0.80)
+    ap.add_argument("--fball_emb_scale", type=float, default=0.85)
 
     # 9-category role loss weighting (healthy context floor anneal_min=0.45)
     # Categories: 0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src
@@ -159,12 +161,12 @@ def parse():
     # sr-57 #1ef4f49 and sr-59 2-seed /data/train ablation: 16/16 unseen repo-seed wins, -0.08890 BPB, faster CE).
     ap.add_argument("--conf_beta", type=float, default=0.0)
     ap.add_argument("--ctx_blank_p", type=float, default=0.0)
-    # Group D (sr-71/d-inkling-attnres@79121b0): optional fused Triton Block AttnRes (sm_90 spill-free)
-    ap.add_argument("--use_fused_attnres", type=int, default=0)
+    # Group D (sr-71/d-inkling-attnres@79121b0): fused Triton Block AttnRes (sm_90 spill-free, saves 25-50 GiB VRAM)
+    ap.add_argument("--use_fused_attnres", type=int, default=1)
 
     # Optimizer & schedule (MuonH + AdamH + AdamW; calibrated to 24L 48-visit sphere dynamics)
-    ap.add_argument("--lr", type=float, default=0.011)
-    ap.add_argument("--adam_lr", type=float, default=0.0044)
+    ap.add_argument("--lr", type=float, default=0.012)
+    ap.add_argument("--adam_lr", type=float, default=0.0048)
     ap.add_argument("--warmup_steps", type=int, default=60)
     ap.add_argument("--min_lr_ratio", type=float, default=0.01)
     ap.add_argument("--momentum", type=float, default=0.95)
@@ -175,7 +177,7 @@ def parse():
 
     # Budget, SWA, diagnostics, compile
     ap.add_argument("--budget_s", type=float, default=0.0)
-    ap.add_argument("--scoring_margin_s", type=float, default=520.0)
+    ap.add_argument("--scoring_margin_s", type=float, default=360.0)
     ap.add_argument("--swa_snaps", type=int, default=16)
     ap.add_argument("--swa_start_frac", type=float, default=0.76)
     ap.add_argument("--pema_updates", type=int, default=32)
@@ -322,6 +324,7 @@ class DualRegimeLoader:
         repo_ids: np.ndarray,
         holdout_set: set,
         eos_id: int,
+        bos_id: int,
         n_per_gpu: int,
         rank: int,
         world: int,
@@ -335,6 +338,7 @@ class DualRegimeLoader:
         self.offs = offs
         self.sess_hashes = sess_hashes
         self.eos_id = int(eos_id)
+        self.bos_id = int(bos_id)
         self.n_per_gpu = int(n_per_gpu)
         self.rank = int(rank)
         self.world = int(world)
@@ -393,10 +397,18 @@ class DualRegimeLoader:
             seg_len = min(win_T - pos, a_hi - a_lo)
             if seg_len <= 0:
                 break
-            x[pos:pos + seg_len] = self.toks[a_lo:a_lo + seg_len]
-            c[pos:pos + seg_len] = self.cats[a_lo:a_lo + seg_len]
-            # Valid next-token targets inside this segment (skip overlap warmup `sf` and last token of segment)
-            start_t = max(0, int(sf))
+            # Exact EvalSinkBOS parity with `nanotb.bpb.plan`: continuation windows (`sf > 0`)
+            # place `bos_id` at local position 0 while preserving trailing `eos_id` and exact last target token.
+            if int(sf) > 0 and seg_len >= 2 and int(self.toks[a_lo]) != self.bos_id:
+                x[pos] = self.bos_id
+                c[pos] = 0
+                x[pos + 1:pos + seg_len] = self.toks[a_lo + 1:a_lo + seg_len]
+                c[pos + 1:pos + seg_len] = self.cats[a_lo + 1:a_lo + seg_len]
+                start_t = max(0, int(sf) - 1)
+            else:
+                x[pos:pos + seg_len] = self.toks[a_lo:a_lo + seg_len]
+                c[pos:pos + seg_len] = self.cats[a_lo:a_lo + seg_len]
+                start_t = max(0, int(sf))
             if seg_len > start_t + 1:
                 m[pos + start_t:pos + seg_len - 1] = 1.0
             pos += seg_len
@@ -509,7 +521,9 @@ def eval_probe_bpb(
     model.eval()
     dt = torch.bfloat16 if device.type == "cuda" else torch.float32
     W_dt = model.lm_head.weight.to(dt)
-    S = max(1, seq_len // 2)
+    bos_id = int(model.c.get("bos_id", TU.BOS_ID))
+    W_len = max(2, int(seq_len) - 1)
+    S = max(1, W_len // 2)
     inv_ln2 = 1.0 / math.log(2.0)
 
     arg_bits = 0.0
@@ -523,24 +537,33 @@ def eval_probe_bpb(
         L = shi - slo
         if L < 2:
             continue
+        first_id = int(toks[slo])
         lo, prev = 0, 0
         n_win_d = 0
         with M.eager_blocks():
             while True:
-                hi = min(L, lo + seq_len)
-                seg_len = hi - lo
-                sf = prev - lo
-                ids_np = np.asarray(toks[slo + lo:slo + hi], dtype=np.int64)
-                cat_np = np.asarray(cats[slo + lo:slo + hi], dtype=np.uint8)
-                ids_t = torch.from_numpy(ids_np).unsqueeze(0).to(device)
-                cu, mx = M.doc_boundaries(ids_t, eos_id=eos_id)
-                h = model.hidden(ids_t.flatten(), cu, mx)
-                # Score positions [start_p .. seg_len - 2] predicting [start_p + 1 .. seg_len - 1]
-                start_p = max(0, int(sf))
-                end_p = seg_len - 1
-                if end_p > start_p:
-                    tgt_all = torch.from_numpy(ids_np[start_p + 1:end_p + 1]).to(device)
-                    cat_tgt = cat_np[start_p + 1:end_p + 1]
+                hi = min(L, lo + W_len)
+                prepend = not (lo == 0 and first_id == bos_id)
+                off = 1 if prepend else 0
+                raw_ids = np.asarray(toks[slo + lo:slo + hi], dtype=np.int64)
+                raw_cats = np.asarray(cats[slo + lo:slo + hi], dtype=np.uint8)
+                if prepend:
+                    ids_np = np.empty(len(raw_ids) + 1, dtype=np.int64)
+                    ids_np[0] = bos_id
+                    ids_np[1:] = raw_ids
+                else:
+                    ids_np = raw_ids
+                s_eff = max(prev, lo + 1 - off)
+                if s_eff < hi:
+                    ids_t = torch.from_numpy(ids_np).unsqueeze(0).to(device)
+                    cu, mx = M.doc_boundaries(ids_t, eos_id=eos_id)
+                    h = model.hidden(ids_t.flatten(), cu, mx)
+                    # Bit-exact parity with `nanotb.bpb.token_bits`
+                    start_p = s_eff - lo + off - 1
+                    end_p = hi - lo + off - 1
+                    tgt_np = raw_ids[s_eff - lo:hi - lo]
+                    cat_tgt = raw_cats[s_eff - lo:hi - lo]
+                    tgt_all = torch.from_numpy(tgt_np.copy()).to(device)
                     h_use = h[start_p:end_p].to(dt)
                     n_sc = end_p - start_p
                     nll_parts = []
@@ -556,7 +579,7 @@ def eval_probe_bpb(
                     is_arg = (cat_tgt == 6) | (cat_tgt == 7)
                     if np.any(is_arg):
                         arg_bits += float(nll_arr[is_arg].sum()) * inv_ln2
-                        arg_bytes += float(pb_lens[ids_np[start_p + 1:end_p + 1][is_arg]].sum())
+                        arg_bytes += float(pb_lens[tgt_np[is_arg]].sum())
                 n_win_d += 1
                 if hi >= L or (max_wins_per_doc > 0 and n_win_d >= max_wins_per_doc):
                     break
@@ -613,7 +636,9 @@ def collect_arg_hidden_val_res1(
     K = len(models)
     for m in models:
         m.eval()
-    S = max(1, seq_len // 2)
+    bos_id = int(models[0].c.get("bos_id", TU.BOS_ID))
+    W_len = max(2, int(seq_len) - 1)
+    S = max(1, W_len // 2)
     h_chunks = [[] for _ in range(K)]
     y_chunks = []
     local_bytes = 0.0
@@ -624,19 +649,26 @@ def collect_arg_hidden_val_res1(
             L = shi - slo
             if L < 2:
                 continue
+            first_id = int(toks[slo])
             lo, prev, n_win_d = 0, 0, 0
             while True:
-                hi = min(L, lo + seq_len)
-                seg_len = hi - lo
-                sf = prev - lo
-                ids_np = np.asarray(toks[slo + lo:slo + hi], dtype=np.int64)
-                cat_np = np.asarray(cats[slo + lo:slo + hi], dtype=np.uint8)
-                start_p = max(0, int(sf))
-                end_p = seg_len - 1
-                if end_p > start_p:
-                    cat_tgt = cat_np[start_p + 1:end_p + 1]
+                hi = min(L, lo + W_len)
+                prepend = not (lo == 0 and first_id == bos_id)
+                off = 1 if prepend else 0
+                raw_ids = np.asarray(toks[slo + lo:slo + hi], dtype=np.int64)
+                raw_cats = np.asarray(cats[slo + lo:slo + hi], dtype=np.uint8)
+                s_eff = max(prev, lo + 1 - off)
+                if s_eff < hi:
+                    start_p = s_eff - lo + off - 1
+                    cat_tgt = raw_cats[s_eff - lo:hi - lo]
                     is_arg = (cat_tgt == 6) | (cat_tgt == 7)
                     if np.any(is_arg):
+                        if prepend:
+                            ids_np = np.empty(len(raw_ids) + 1, dtype=np.int64)
+                            ids_np[0] = bos_id
+                            ids_np[1:] = raw_ids
+                        else:
+                            ids_np = raw_ids
                         ids_t = torch.from_numpy(ids_np).unsqueeze(0).to(device)
                         cu, mx = M.doc_boundaries(ids_t, eos_id=eos_id)
                         flat_ids = ids_t.flatten()
@@ -644,7 +676,7 @@ def collect_arg_hidden_val_res1(
                         for k, m in enumerate(models):
                             hk = m.hidden(flat_ids, cu, mx)
                             h_chunks[k].append(hk.index_select(0, arg_idx).to(dt))
-                        tgt_arg = ids_np[start_p + 1:end_p + 1][is_arg]
+                        tgt_arg = raw_ids[s_eff - lo:hi - lo][is_arg]
                         y_chunks.append(torch.from_numpy(tgt_arg.copy()).to(device=device, dtype=torch.long))
                         local_bytes += float(pb_lens[tgt_arg].sum())
                 n_win_d += 1
@@ -1042,6 +1074,7 @@ def train_one_member(
         repo_ids=ctx["repo_ids"],
         holdout_set=holdout_set,
         eos_id=ctok.eos_id,
+        bos_id=ctok.bos_id,
         n_per_gpu=args.n_per_gpu,
         rank=rank,
         world=world,
@@ -1257,12 +1290,23 @@ def train_one_member(
             cooldown_start=float(args.cooldown_start),
             min_lr_ratio=float(args.min_lr_ratio),
         )
+        fb_emb_scale = (
+            OM.fball_scale_schedule(
+                progress,
+                final_scale=float(args.fball_emb_scale),
+                cooldown_start=float(args.cooldown_start),
+                min_lr_ratio=float(args.min_lr_ratio),
+            )
+            if float(args.fball_emb_scale) > 0.0
+            else 0.0
+        )
         stats = opt.step(
             lr=eff_lr * lr_m,
             adam_lr=eff_adam_lr * lr_m,
             wd_emb=args.wd_emb * drop_s,
             fball_scale=fb_scale,
             fball_head_scale=fb_head_scale,
+            fball_emb_scale=fb_emb_scale,
             wait=wait_group,
         )
 
@@ -1273,11 +1317,16 @@ def train_one_member(
         if rank == 0 and (step == 1 or step % args.log_every == 0):
             wall_s = time.perf_counter() - T_WALL_START
             tps = tokens_seen / max(1e-3, time.perf_counter() - t_loop_start)
+            mem_str = (
+                f" peak={torch.cuda.max_memory_allocated(device)/(1024**3):.1f}GiB"
+                if (use_cuda and step in (1, args.log_every))
+                else ""
+            )
             print(
                 f"[{tag}] step={step:5d} wall={wall_s:6.1f}s prog={progress:4.2f} T={win_T:5d} reg={regime} "
                 f"loss={loss_main_val:.4f} mtp={loss_mtp_val:.4f} lr={eff_lr*lr_m:.5f} "
                 f"gn={float(stats['gnorm_muon']):.2f}/{float(stats['gnorm_head']):.2f} "
-                f"tok={tokens_seen/1e9:.3f}B ({tps/1e3:.1f}k tok/s) ep={loader.epoch}",
+                f"tok={tokens_seen/1e9:.3f}B ({tps/1e3:.1f}k tok/s) ep={loader.epoch}{mem_str}",
                 flush=True,
             )
 
@@ -1616,11 +1665,11 @@ def main():
     use_k2 = bool(args.k2)
     margin_s = float(args.scoring_margin_s)
     if total_budget_s <= 950.0:
-        margin_s = min(margin_s, 150.0) if args.scoring_margin_s == 520.0 else max(margin_s, 130.0)
+        margin_s = min(margin_s, 120.0) if args.scoring_margin_s == 520.0 else max(margin_s, 85.0)
     elif total_budget_s <= 4000.0 and not use_k2:
-        margin_s = min(margin_s, 220.0) if args.scoring_margin_s == 520.0 else max(margin_s, 160.0)
+        margin_s = min(margin_s, 180.0) if args.scoring_margin_s == 520.0 else max(margin_s, 120.0)
     elif total_budget_s >= 10000.0:
-        margin_s = max(margin_s, 520.0 if use_k2 else 360.0)
+        margin_s = max(margin_s, 360.0 if use_k2 else 240.0)
     train_wall_cap_s = max(30.0, total_budget_s - margin_s)
 
     if rank == 0:

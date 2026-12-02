@@ -41,6 +41,13 @@ try:
 except ImportError:
     _HAS_TRITON = False
 
+try:
+    import inkling_attn_fused as _IAF
+    _HAS_FUSED_ATTN = _HAS_TRITON
+except ImportError:
+    _IAF = None
+    _HAS_FUSED_ATTN = False
+
 BOS_ID = TU.BOS_ID
 EOS_ID = TU.EOS_ID
 
@@ -921,7 +928,12 @@ class Block(nn.Module):
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
             )
 
-        if _HAS_TRITON and q.is_cuda:
+        if _HAS_FUSED_ATTN and q.is_cuda and self.hd >= 16 and self.d_rel >= 16:
+            attn_out = _IAF.inkling_attn_fused(
+                q, k, v, rel_states, self.rel_proj.weight, sinks,
+                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+            )
+        elif _HAS_TRITON and q.is_cuda:
             attn_out = _InklingTritonAttn.apply(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
@@ -1332,7 +1344,7 @@ def _precast_eval_weights_bf16(model: Inkling2Mini):
     for blk in model.layers:
         for attr in (
             "q_proj", "k_proj", "v_proj", "k_sconv_proj", "v_sconv_proj",
-            "o_gate_proj", "o_proj", "sink_proj", "rel_linear", "rel_proj",
+            "o_gate_proj", "o_proj", "sink_proj", "rel_linear",
             "gate_proj", "up_proj", "down_proj",
         ):
             mod = getattr(blk, attr, None)
@@ -1341,7 +1353,14 @@ def _precast_eval_weights_bf16(model: Inkling2Mini):
 
 
 def load(out_dir: str, device, num_passes: int | None = None):
+    global _BLOCK_AR
     dev = torch.device(device)
+    if dev.type == "cuda" and _HAS_TRITON:
+        try:
+            import inkling_attnres as _IAR
+            _BLOCK_AR = _IAR.block_attn_res
+        except ImportError:
+            pass
     cfg = json.load(open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8"))
     ctok_path = os.path.join(out_dir, "copy_tokenizer.json")
     if os.path.isfile(ctok_path):
