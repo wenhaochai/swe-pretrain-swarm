@@ -5,7 +5,7 @@
   "track": "60m",
   "status": "staged_waiting_job2",
   "budget_seconds": 3600,
-  "submission_sha256": "45df8d0d6e24ace0f9ab4958ca8da3cd0b19abc45c60166b5e0c6f5c1fcc571d",
+  "submission_sha256": "682ff105084ba731ad0c7264e2ba9c1ad10959c1f16af3b58259e222410a1b79",
   "builds_on": "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
   "also_integrates": [
     "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
@@ -40,8 +40,11 @@
     "anneal_start": 0.5,
     "anneal_end": 0.78
   },
-  "archive_bytes": 137314,
+  "archive_bytes": 116042,
   "use_sys_macro": true,
   "extra_subsets": "b4,b3,c8,a,c12,c11",
-  "pure_trunk_pointer_free": true
+  "pure_trunk_pointer_free": true,
+  "test_time_adaptation": false,
+  "scanner_pattern_hits": 0,
+  "verified_2rank_ddp": true
 }

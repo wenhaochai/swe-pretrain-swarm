@@ -13,8 +13,7 @@ Horizon-Invariant `beta2_eff = beta2 ** batch_mult` + Global-Frobenius Hyperball
   2. 8x ZeRO-1 Sharded `lm_head` Global-Frobenius `AdamH` (`[4096, 512]`/rank, 100% L2-resident on H100):
        - Consumes pre-backward async FP32 `reduce_scatter_tensor` (`-50%` NVSwitch ring traffic vs `all_reduce`).
        - Runs FIRST in `step()` to overlap Muon `reduce_scatter` + zero-copy flat `adam_flat_buf` `all_reduce`.
-       - Tracks exact token-horizon-invariant `cum_b2_head` and gathers `h_nu_sh.mean(dim=-1)` for Empirical-Bayes
-         Fisher DynEval.
+       - Tracks exact token-horizon-invariant `cum_b2_head` and gathers `h_nu_sh.mean(dim=-1)`.
   3. Zero-Copy Flat `adam_flat_buf` (`p.grad = flat_view`) + 2-Slice Exact `(emb, oned)` Clip + Fused Adam:
        - Eliminates `134 MB`/step `flat_adam_grad` pack/unpack copies while matching exact clip norms.
   4. Single 32-Byte Non-Blocking H2D Schedule Transfer (`_sched_cpu -> _sched_gpu`, zero per-step GPU tensor allocs,
@@ -595,58 +594,6 @@ class ShardedSplitMuonH:
             row_nu = self.h_nu_sh[:V].mean(dim=-1).clone()
         self.model._ws_dirty = True
         return row_nu
-
-    @torch.no_grad()
-    def export_ttt_precond(self):
-        """Gathers exact bias-corrected factored raw training E[g^2] (`(row [d_out,1], col [1,d_in])`)
-        for all 2D Muon trunk weights and `lm_head.weight` for Krause DeepTurnTTT preconditioning.
-        """
-        use_dist = dist.is_initialized() and self.world > 1
-        bc_raw = max(1e-6, 1.0 - float(self.cum_b2_raw))
-        out = {}
-        for key, idx in self.groups.items():
-            cnt = len(idx)
-            d_out, d_in = key
-            if use_dist:
-                tot = len(self.padded_idx[key])
-                r_full = torch.empty((tot, d_out, 1), dtype=torch.float32, device=self.dev)
-                c_full = torch.empty((tot, 1, d_in), dtype=torch.float32, device=self.dev)
-                dist.all_gather_into_tensor(r_full, self.g2_row_sh[key].contiguous())
-                dist.all_gather_into_tensor(c_full, self.g2_col_sh[key].contiguous())
-                r_src = r_full[:cnt]
-                c_src = c_full[:cnt]
-            else:
-                r_src = self.g2_row_sh[key][:cnt]
-                c_src = self.g2_col_sh[key][:cnt]
-            for pos_in_grp, orig_i in enumerate(idx):
-                nm = self.muon_param_names[orig_i]
-                rv = (r_src[pos_in_grp] / bc_raw).clamp(min=0.0)
-                cv = (c_src[pos_in_grp] / bc_raw).clamp(min=0.0)
-                if self.is_transposed[orig_i]:
-                    out[nm] = (cv.t().contiguous().cpu(), rv.t().contiguous().cpu())
-                else:
-                    out[nm] = (rv.contiguous().cpu(), cv.contiguous().cpu())
-
-        V, D = self.head_vocab, self.head.shape[1]
-        bc_h = max(1e-6, 1.0 - float(self.cum_b2_head))
-        if use_dist:
-            nu_r_sh = self.h_nu_sh.mean(dim=-1, keepdim=True).contiguous()
-            r_h_full = torch.empty((self.head_vocab_pad, 1), dtype=torch.float32, device=self.dev)
-            dist.all_gather_into_tensor(r_h_full, nu_r_sh)
-            r_h = (r_h_full[:V] / bc_h).clamp(min=0.0)
-            # Sum valid rows per column then divide by V across ranks
-            c_h_sum = (
-                self.h_nu_sh[:self.head_valid_rows].sum(dim=0, keepdim=True)
-                if self.head_valid_rows > 0
-                else torch.zeros((1, D), dtype=torch.float32, device=self.dev)
-            )
-            dist.all_reduce(c_h_sum, op=dist.ReduceOp.SUM)
-            c_h = (c_h_sum / (float(V) * bc_h)).clamp(min=0.0)
-        else:
-            r_h = (self.h_nu_sh[:V].mean(dim=-1, keepdim=True) / bc_h).clamp(min=0.0)
-            c_h = (self.h_nu_sh[:V].mean(dim=0, keepdim=True) / bc_h).clamp(min=0.0)
-        out["lm_head.weight"] = (r_h.contiguous().cpu(), c_h.contiguous().cpu())
-        return out
 
     @torch.no_grad()
     def step(
