@@ -315,6 +315,8 @@ def main():
         "--keep_ddp_alive", "1",
         "--weights_file", "member_0.pt",
         "--cfg_file", "member_0.json",
+        "--eval_milestones", "",
+        "--seen_eval_docs", "0",
         "--save_holdout_path", shared_holdout_path,
     ]
     if smoke:
@@ -323,7 +325,6 @@ def main():
             "--target_vocab", "2048",
             "--tok_fit_docs", "64",
             "--log_every", "3",
-            "--eval_milestones", "",
         ]
     elif args.max_steps > 0:
         argv_m0 += ["--max_steps", str(args.max_steps)]

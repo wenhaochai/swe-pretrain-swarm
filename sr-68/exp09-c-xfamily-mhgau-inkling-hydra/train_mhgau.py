@@ -656,6 +656,8 @@ def fit_copy_tokenizer(
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     system_body_macro: bool = True,
+    extra_root: str = "",
+    extra_subdirs=(),
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -758,17 +760,6 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
-    chunks = []
-    for s in texts:
-        sc = s
-        for st in specials:
-            if st in sc:
-                sc = sc.replace(st, "\n")
-        for j in range(0, len(sc), 4096):
-            chunks.append(sc[j:j + 4096])
-    for span in tc_spans:
-        chunks.append(span)
-
     sys_body_list = []
     if system_body_macro:
         sys_counts = collections.Counter()
@@ -782,8 +773,51 @@ def fit_copy_tokenizer(
             if sb_txt.startswith(sys_hdr):
                 end_sb = sb_txt.find("<|eot_id|>", hdr_len, hdr_len + 32780)
                 if end_sb > hdr_len:
-                    sys_counts[sb_txt[hdr_len:end_sb]] += 1
+                    body_sb = sb_txt[hdr_len:end_sb]
+                    if 128 <= len(body_sb) <= 32768 and all(st not in body_sb for st in specials):
+                        sys_counts[body_sb] += 1
+        if extra_root and os.path.isdir(extra_root) and extra_subdirs:
+            import gzip
+            bos_lit = "<|begin_of_text|>"
+            eot_lit = "<|eot_id|>"
+            for sub in extra_subdirs:
+                gz_path = os.path.join(extra_root, str(sub), "sessions.jsonl.gz")
+                if not os.path.isfile(gz_path):
+                    continue
+                try:
+                    with gzip.open(gz_path, "rt", encoding="utf-8", errors="replace") as f_gz:
+                        for l_i, line in enumerate(f_gz):
+                            if l_i >= 24:
+                                break
+                            try:
+                                tx = json.loads(line).get("text") or ""
+                            except Exception:
+                                continue
+                            st_off = len(bos_lit) if tx.startswith(bos_lit) else 0
+                            if tx.startswith(sys_hdr, st_off):
+                                b0 = st_off + hdr_len
+                                b1 = tx.find(eot_lit, b0, b0 + 32780)
+                                if b1 > b0:
+                                    body_sb = tx[b0:b1]
+                                    if 128 <= len(body_sb) <= 32768 and all(st not in body_sb for st in specials):
+                                        sys_counts[body_sb] += 1
+                except Exception:
+                    pass
         sys_body_list = [body for body, cnt in sys_counts.most_common(4) if cnt >= 4]
+
+    chunks = []
+    for s in texts:
+        sc = s
+        for body in sys_body_list:
+            if body in sc:
+                sc = sc.replace(body, "\n")
+        for st in specials:
+            if st in sc:
+                sc = sc.replace(st, "\n")
+        for j in range(0, len(sc), 4096):
+            chunks.append(sc[j:j + 4096])
+    for span in tc_spans:
+        chunks.append(span)
 
     n_bpe = max(256, int(target_vocab) - len(specials) - len(sys_body_list))
     tok = Tokenizer(models.BPE())
@@ -839,7 +873,9 @@ def fit_copy_tokenizer(
         system_bodies=system_bodies,
     )
 
-    verify_texts = list(texts[:min(8, len(texts))])
+    verify_texts = list(texts[:min(8, len(texts))]) + [
+        f"<|begin_of_text|>{M.SYSTEM_HEADER}{b}<|eot_id|>ok" for b in sys_body_list
+    ]
     if cand_idxs:
         s0_lo, s0_hi = int(src_offs[cand_idxs[0], 0]), int(src_offs[cand_idxs[0], 1])
         if s0_hi > s0_lo + 4:
@@ -3059,6 +3095,8 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
                 max_mb=args.tok_fit_max_mb,
                 tc_frac=args.tok_fit_tc_frac,
                 system_body_macro=bool(args.system_body_macro),
+                extra_root=os.path.join(train_dir, "extra") if bool(args.use_extra) else "",
+                extra_subdirs=("a", "b1", "b3", "b4", "c8", "c12") if bool(args.use_extra) else (),
             )
             ctok.save(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0
