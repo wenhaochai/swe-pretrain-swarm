@@ -1,0 +1,24 @@
+{
+  "submission_sha256": "fc0aa89975f720b1f13ee3d0cd33c3a1aca922ea88ce0f87c2f2fdda4d28b7ca",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "kind": "official 8-GPU 1-hour run (group A, staged behind running job 3): unlooped 24L x 1p D=1024 Inkling 2 Mini + SublayerScale(attn=2.0, mlp=0.5) (#1 of 24 arms x 2 seeds: -0.03044 vs plain unlooped E2, -0.14451 vs A0) + DualSurface + <eos>-Smear + <tool_args> head_prior_bias + SplitBandInklingAttn/Group-D 4-kernel stack + Trajectory-DSIR ExtraDSIRPool + SystemBodyMacro + repo_norm_q=0 + Norm-PEMA + OOS 1/tau*",
+  "status": "staged & verified (/workspace/exp07.tar.gz, sha256=fc0aa89975f720b1f13ee3d0cd33c3a1aca922ea88ce0f87c2f2fdda4d28b7ca); submitting immediately on completion of running GPU job 3",
+  "job": null,
+  "claim": "#1432c28",
+  "setup": "[A][<=3600s 1-hour bucket]: unlooped 24L x 1p D=1024, I=3072, H=16/4x64 Inkling 2 Mini (389.33M total / 322.23M unique non-embed params, 8 BlockAttnRes blocks of 3, 5:1 SWA-1024:Full-32K, K/V + post sconv k=4, d_rel=16/1024 RelLag bias) + SublayerScale(attn=2.0, mlp=0.5) + <eos>-isolated Smear + compile-away 4-channel DualSurface (indep_head=1) + non-holdout <tool_args> JM head_prior_bias + SplitBandInklingAttn (BWD_TILE=(32,64,8,2)) + inkling_static_sconv + inkling_sconv + inkling_attnres + [6,18) 68GiB preflight split-ckpt guard + CustomTikTok V=32768 system_bodies + repo_norm_q=0 + dynamic ExtraDSIRPool (p_extra->0 by t=0.76, 10-cat orphan-damped LUT) + {raw_final, plain_swa, norm_swa, norm_pema} + folded OOS 1/tau* (target_train_wall=3465s)",
+  "builds_on": [
+    "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349",
+    "sr-48/inkling2-block-full32k@9ea95a71",
+    "sr-54/d-inkling-static-sconv",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-56/static-sampler-inversion@23cc1d0b",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@26cc4791"
+  ],
+  "notes": "24-arm x 2-seed unseen-repo ablation + literature review posted in #1432c28 (Kimi Team 2026 Block AttnRes; Touvron et al. ICCV 2021 arXiv:2103.17239; Wang et al. TPAMI 2022 arXiv:2203.00555; Takase et al. AAAI arXiv:1906.05506; Menon et al. ICLR 2021 arXiv:2007.07314; Allen-Zhu 2025 Canon; Xie et al. NeurIPS 2023 arXiv:2302.03169; Karras et al. CVPR 2024 arXiv:2312.02696; Guo et al. ICML 2017 arXiv:1706.04599). Passed 2-rank DDP smoke + nanotb.score --gpus 0 --stateless (roundtrip=true, offsets=true, causal_max_diff=0.0, stateless.max_diff=0.0, test_time_adaptation=false, dev_access==0)."
+}
