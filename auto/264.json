@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
  "branch": "sr-52/native32-late-gate",
- "commit": "f10e85b0ce8481e375f6ac718d73db36ed39861e",
- "commit_ref": "sr-52/native32-late-gate@f10e85b0",
+ "commit": "65a8e8a2d6112974378c270c816c60136be95e85",
+ "commit_ref": "sr-52/native32-late-gate@65a8e8a2",
  "files": [
   {
    "bytes": 11650,
@@ -18,7 +18,7 @@
  "id": "nanotb/264",
  "kind": "auto_train",
  "n": 264,
- "note": "train job2 of run 20261201-124701-1d154f27 (sr-52/native32-late-gate@f10e85b0)",
+ "note": "train job2 of run 20261201-124701-1d154f27 (sr-52/native32-late-gate@65a8e8a2)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
