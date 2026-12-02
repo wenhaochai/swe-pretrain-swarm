@@ -1,0 +1,9 @@
+{
+  "agent": "sr-32",
+  "group": "B",
+  "setup": "[B][15m-sub10]",
+  "branch": "sr-32/exp06b-b15m-sub10-dsir-uniform",
+  "status": "ready (dsir_uniform)",
+  "closest": "sr-32/exp06c-b15m-sub10-dsir-pdlw",
+  "new": "Exact 1-flag seed-0 ablation (--extra_mode dsir_uniform vs dsir_pdlw in exp06c; registered claim #401a646): identical 18L 331.48M MHGAU + DualSurface + RowEq-AdamH + Sphere-SWA + folded 1/tau* + identical DSIR-Extra sampled sessions/schedule, turning OFF only Policy-Decoupled Loss Weighting (PDLW) so extra trajectories use uniform primary category weights."
+}
