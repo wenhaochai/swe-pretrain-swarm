@@ -1,0 +1,40 @@
+{
+  "status": "blocked_for_official_dispatch",
+  "submitted": false,
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 3600,
+  "target_train_wall_seconds": 3420,
+  "test_time_adaptation": false,
+  "submission_sha256": "71561b3c075909308df5d00a255ded5faa56de8c80608ea2cdbcbe20947e98a5",
+  "base_job": 5,
+  "base_commit": "12534f5b0a585e4d91d4948f99b79169035456dd",
+  "base_archive_sha256": "a5870a938aedfdf7891bc8169094fd3124c74219f66de0c4ce79b8a0e3f60f79",
+  "decision": "Hold; not an official-ready extra-data run. Macro-off remains next. Do not infer a score, deadline clearance or production throughput from the bounded checks.",
+  "production_geometry_pilot": {
+    "result": "blocked_before_selection",
+    "method": "Local CPU only. Start native AsyncMetadataScanner (unchanged 90 s timeout) and extra strict scanner on the complete real native metadata alongside job 5 native-only BPE fit. Retokenize 96 real source rows selected by evenly spaced source index; aim to verify held identities and both 16384/32768 rich pools. Not a trainer, judge run or native full-corpus retokenization.",
+    "native_metadata_expected_rows": 48035,
+    "concurrent_scanners_launch_s": 0.079,
+    "native_only_bpe_s": 97.898,
+    "vocab_size": 32768,
+    "macro_bodies": 1,
+    "encoded_native_rows": 96,
+    "encoded_native_tokens": 3746907,
+    "encoding_and_tagger_s": 11.020,
+    "legacy_metadata_join_wait_s": 0.088,
+    "legacy_metadata_launch_to_join_s": 108.998,
+    "legacy_metadata_error": "worker_rc=3 (inherited 90 s deadline)",
+    "wall_s": 109.199,
+    "strict_scanner_completed_s": null,
+    "production_geometry_rich_bin_counts": null,
+    "note": "Strict scanner cancelled without collecting its output. No verified complete alias/prompt inventory, held mapping, admitted session count, production-stage exposure or extra setup timing from this pilot. The inherited native timeout was not relaxed, and no extra run was dispatched."
+  },
+  "local_tests": {
+    "control": "test_control.py: one CPU rank, 2 deterministic optimizer updates, 512 positions. Compared directly with job 5 source: identical learned tokenizer (including macro), model config, native selection, probe counts, step loss/argument curves, and all 394 state tensors bit-for-bit.",
+    "selector": "test_extra_selector.py: seven passing fixture tests of identity, exact crop deny/allow membership, missing subset and wrong-root/no-fallback behavior. No submitted fitted assets.",
+    "loader": "test_extra_mixing.py: 2 CPU ranks, 36 packed rows across simulated stage handoff; exactly 3 replacements. All other row IDs/targets/categories/masks matched. Checks exact document boundaries, padding, shifted role labels, real Gloo fallback/error propagation.",
+    "scorer": "scorer_proof.json: 2-rank local trainer, 18L/one pass, D64/T128, 8 updates; 30 native + 2 extra rows, 128 valid extra argument targets. The official static scorer passed on two disjoint train-source sessions, 206 argument bytes, no offset/roundtrip failure or causal/stateless difference. Not dev BPB."
+  }
+}

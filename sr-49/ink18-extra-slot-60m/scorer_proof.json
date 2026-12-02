@@ -1,0 +1,275 @@
+{
+  "status": "pass",
+  "scope": "local train-only bounded CPU scorer contract; not an official evaluation",
+  "fixture": {
+    "native_fit_source_rows": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+    ],
+    "panel_source_rows": [
+      24,
+      25
+    ],
+    "extra_source": "train/extra/a/sessions.jsonl.gz",
+    "extra_prefix_rows": 24,
+    "native_source_tokens": 53274,
+    "panel_sha256": "4ef4bb24c5f59898ca1d9167e3c16386358bb393e645ef78891acf152de6b08c",
+    "native_tokens_sha256": "d81687ea6f2b59897a4d46950436c0a35028a8e340b2d6bbfad3462f966d24dc",
+    "panel_disjoint": "Distinct source IDs and normalized repo_keys from all native fit rows and the complete extra prefix. Distinct native instance_id; no literal scored assistant turn in any of these full source sessions. Shared chat scaffolding is intentional.",
+    "fixture_file_sha256": {
+      "data/train/sessions.jsonl.gz": "5e9ccac2328210c0dc4b2c5f1a03d78d49bde125adf3281bdfb67e4b8593568d",
+      "data/train/extra/a/sessions.jsonl.gz": "4a2089579093852c7b57f96c74ed2e98546fb8a022d14559d264630ed87e97ab",
+      "data/train/tokens.bin": "d81687ea6f2b59897a4d46950436c0a35028a8e340b2d6bbfad3462f966d24dc",
+      "data/train/offsets.npy": "0615d961ed81162e63a67d3f2b09b55bb3f4f11039568848b7aede4a7474de32",
+      "panel.jsonl": "4ef4bb24c5f59898ca1d9167e3c16386358bb393e645ef78891acf152de6b08c"
+    }
+  },
+  "recipe_sha256": {
+    "atomic_tagger.py": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+    "budget.json": "146a74ff610807a268ded8286a1df4cba2be8dd0a4cb1377f8044af600e455cc",
+    "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+    "extra_slot.py": "d73bea33d7722acacd8f5485cda1a5ad5a1301dfac9a0fb8c67fbc10995a94cb",
+    "inkling_attn_fused.py": "a2b4dfac45228ee62056b6f47f08f31e273bce0ac56dc58c1b60b86233abefa8",
+    "inkling_attnres.py": "f7cb5d7e12a8f30ccb6e15dbe93081d3c1dc31be4d3876e0beb8580fa36c25e5",
+    "inkling_mhar.py": "c5d2e463252c6d16bb264b67b49f3e65a8c0d91d20e29d893f10d6e55c14500d",
+    "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+    "inkling_static_sconv.py": "f50d69c315e6710be5dc1000173d58226fb8db3b8931743fdee4ee94ed06c0e6",
+    "model.py": "9db485330ae5bf053ebd5019c4877c992a08ade4a4216da90018524c367a9b15",
+    "optim_zero1.py": "faac6eb90c7efc1c603c6206da65bb8d28bf0bb8c00aefc741aaa0f47a217468",
+    "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+    "train.py": "1e17c869bc914d0435b64c085281177d43ae0c91780dd578f3cad1b990ca6b2d"
+  },
+  "scorer_sha256": "e7ad4cdf0de3994d1f161c429a90854ad7c4a3830880a00b235d1c409f621be3",
+  "bpb_module_sha256": "fc3cce670ef2a5a1115d01c00797f7c8495f975a2393ddbbbc5c5c96921f6ea3",
+  "train_flags": [
+    "--max_steps",
+    "8",
+    "--seq_len",
+    "128",
+    "--batch",
+    "4",
+    "--hidden",
+    "64",
+    "--mlp_dim",
+    "192",
+    "--heads",
+    "4",
+    "--kv_heads",
+    "2",
+    "--head_dim",
+    "16",
+    "--d_rel",
+    "8",
+    "--sliding_window",
+    "32",
+    "--rel_extent",
+    "64",
+    "--target_vocab",
+    "512",
+    "--tok_fit_docs",
+    "24",
+    "--stratify_shards",
+    "2",
+    "--holdout_docs",
+    "4",
+    "--swa_k",
+    "0",
+    "--warmup_steps",
+    "1",
+    "--log_every",
+    "1",
+    "--compile",
+    "0",
+    "--extra_slot",
+    "1"
+  ],
+  "world_size": 2,
+  "steps": 8,
+  "model_sequence_length": 128,
+  "model_hidden": 64,
+  "model_layers": 18,
+  "train_process_s": 67.106,
+  "trainer_wall_s": 49.7,
+  "train_clock_s": 23.952,
+  "train_plus_score_process_s": 130.1,
+  "panel_arg_bytes": [
+    106,
+    100
+  ],
+  "consumed_native_rows": 30,
+  "consumed_extra_rows": 2,
+  "token_positions": 4096,
+  "step_losses": [
+    8.27481,
+    4.80251,
+    6.18328,
+    3.4524,
+    6.62457,
+    3.00347,
+    4.36171,
+    3.61892
+  ],
+  "extra_slot": {
+    "audit": {
+      "status": "prepared",
+      "crop_lengths": [
+        128
+      ],
+      "held_docs": 4,
+      "held_prompts": 4,
+      "native_repos_checked": 24,
+      "native_prompts_checked": 24,
+      "native_scan_s": 0.006,
+      "held_crops_checked": 83,
+      "crop_scope": "exact native-token ranges: held and accepted extra only; T//2 stride including truncated tail, also end-aligned held tail",
+      "tokenizer_fit": "native_only",
+      "scanned_rows": 24,
+      "native_scan_wait_s": 0.001,
+      "prepared_docs": 14,
+      "prepared_tokens": 942745,
+      "prepared_repos": 11,
+      "prepared_crops": 13742,
+      "rejected": {
+        "repo_quota": 10
+      },
+      "rejected_crops": {
+        "extra": 980
+      },
+      "stop": "eof",
+      "setup_s": 0.92,
+      "rich_bins": {
+        "128": 1756
+      }
+    },
+    "enabled": true,
+    "reason": "ok",
+    "setup_s": 4.52,
+    "rows": 32,
+    "tokens": 4096,
+    "padding": 0,
+    "valid_targets": 3038,
+    "arg_targets": 368,
+    "extra_rows": 2,
+    "extra_tokens": 256,
+    "extra_padding": 0,
+    "extra_valid_targets": 128,
+    "extra_arg_targets": 128,
+    "row_fraction": 0.0625
+  },
+  "macro_bodies": 1,
+  "checkpoint_sha256": "4b0d854353fc2d73a3d10125f744547ebee8e32afd1f958f71f6a7b02623fa16",
+  "score": {
+    "bpb": 2.622807545202791,
+    "bits": 1130.4300519824028,
+    "bytes": 431,
+    "bpb_tool_args": 3.22131914160784,
+    "bits_tool_args": 663.5917431712151,
+    "bytes_tool_args": 206,
+    "bpb_tool_call": 2.834153343638974,
+    "bits_tool_call": 946.6072167754173,
+    "bytes_tool_call": 334,
+    "bpb_reply": 1.8950807753297472,
+    "bits_reply": 183.82283520698547,
+    "bytes_reply": 97,
+    "bpb_all": 0.7786148431732273,
+    "bits_all": 16352.46893632412,
+    "bytes_all": 21002,
+    "model_tokens": 241,
+    "offset_failures": 0,
+    "offsets_check": true,
+    "tokens": 2534,
+    "scored_tokens": 2532,
+    "sessions": 2,
+    "roundtrip_check": true,
+    "roundtrip_failures": 0,
+    "causal_check": true,
+    "causal": {
+      "ok": true,
+      "max_diff": 0.0,
+      "tol": 0.001,
+      "ranks": 1,
+      "seeds": [
+        1930930236
+      ],
+      "checks": [
+        {
+          "T": 128,
+          "p": 7,
+          "max_diff": 0.0
+        },
+        {
+          "T": 128,
+          "p": 47,
+          "max_diff": 0.0
+        },
+        {
+          "T": 128,
+          "p": 112,
+          "max_diff": 0.0
+        },
+        {
+          "T": 128,
+          "p": 63,
+          "max_diff": 0.0
+        },
+        {
+          "T": 65,
+          "p": 57,
+          "max_diff": 0.0
+        },
+        {
+          "T": 65,
+          "p": 27,
+          "max_diff": 0.0
+        },
+        {
+          "T": 65,
+          "p": 22,
+          "max_diff": 0.0
+        },
+        {
+          "T": 65,
+          "p": 21,
+          "max_diff": 0.0
+        }
+      ]
+    },
+    "gpus": 0,
+    "seconds": 56.90016531944275,
+    "worker_seconds": [
+      38.7
+    ],
+    "stateless_check": true,
+    "stateless": {
+      "ok": true,
+      "max_diff": 0.0,
+      "tol": 0.001,
+      "skipped": false,
+      "ranks": 1
+    },
+    "test_time_adaptation": false
+  },
+  "limitations": "Two cropped training-source sessions; neither a held-out benchmark nor a quality comparison. Reduced width/context/vocabulary, no CUDA/compile, one short stage, no SWA. No production throughput, deadline, larger pool or multistage claim."
+}

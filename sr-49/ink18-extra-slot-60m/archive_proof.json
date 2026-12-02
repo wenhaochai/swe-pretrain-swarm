@@ -1,0 +1,28 @@
+{
+  "submission_sha256": "71561b3c075909308df5d00a255ded5faa56de8c80608ea2cdbcbe20947e98a5",
+  "bytes": 86982,
+  "files": 13,
+  "files_identical_to_job5": [
+    "atomic_tagger.py",
+    "budget.json",
+    "cuda_kernels.py",
+    "inkling_attn_fused.py",
+    "inkling_attnres.py",
+    "inkling_mhar.py",
+    "inkling_sconv.py",
+    "inkling_static_sconv.py",
+    "model.py",
+    "optim_zero1.py",
+    "source_bytes.py"
+  ],
+  "changed_existing_definitions": [
+    "StageLoader",
+    "_run_main",
+    "parse"
+  ],
+  "new_recipe_files": [
+    "extra_slot.py"
+  ],
+  "source_only": true,
+  "original_archive_checked": true
+}
