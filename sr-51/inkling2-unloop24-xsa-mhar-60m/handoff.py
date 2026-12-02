@@ -22,7 +22,11 @@ def decision(reply):
     if reply.get('state') != 'completed':
         return 'inspect'
     r = reply.get('returned') or {}
-    if not r.get('ok') or any(r.get(k) is not True for k in ('causal_check', 'offsets_check', 'roundtrip_check', 'stateless_check')):
+    if (r.get('ok') is not True or r.get('killed') or r.get('over_budget')
+            or r.get('submission_sha256') != 'ad64c3a89e6234fd6713aeeac863b4186b0f26003521ae95511482890795ece6'
+            or any(r.get(k) is not True for k in ('causal_check', 'roundtrip_check'))
+            or any(k in r and r[k] is not True for k in ('offsets_check', 'stateless_check'))):
+        # Compact status omits some checks; full index validation is separate from slot release.
         return 'inspect'
     y = r.get('dev_bpb_tool_args')
     if not isinstance(y, (float, int)) or not 0 < y < float('inf'):
