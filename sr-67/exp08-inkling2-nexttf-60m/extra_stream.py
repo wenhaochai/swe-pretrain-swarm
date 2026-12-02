@@ -92,21 +92,21 @@ def _extract_sys_prefix(ctok) -> str:
 
 
 def _strip_empty_tail_finish(text: str) -> str:
-    """Truncate at the assistant turn containing the first empty-dict terminal tool call.
+    """Strip only a terminal empty-dict tool call (`{}`) in the final assistant turn.
 
-    Removes both single trailing empty `finish{}` calls and double-submit review loops
-    (`submit{}` -> review prompt -> cleanup -> second `submit{}`) without hardcoding subset names.
+    Uses tail-only search (last 600 chars) rather than forward-scan truncation so real
+    post-first-submit verification/fix bash & editor turns in multi-pass sessions are
+    preserved (`sr-37` #cc2e9cd 3/3 seeds `-0.01630` BPB; `sr-63` #8239966).
     """
-    if '"arguments": {}' not in text and '"arguments":{}' not in text:
+    tail_lo = max(0, len(text) - 600)
+    tail = text[tail_lo:]
+    if '"arguments": {}' not in tail and '"arguments":{}' not in tail:
         return text
-    search_lo = text.find(_USR_MARK)
-    if search_lo < 0:
-        search_lo = 0
-    m = _EMPTY_TAIL_CALL_RE.search(text, search_lo)
+    m = _EMPTY_TAIL_CALL_RE.search(text, tail_lo)
     if m is None:
         return text
-    asst_pos = text.rfind(_ASST_HDR, search_lo, m.start())
-    if asst_pos > search_lo:
+    asst_pos = text.rfind(_ASST_HDR, 0, m.start())
+    if asst_pos > 0:
         return text[:asst_pos]
     return text[: m.start()].rstrip() + "<|eot_id|>"
 
@@ -353,7 +353,7 @@ def normalize_extra_doc(text: str, repo_key: str, sys_prefix: str, profile: dict
     if profile.get("rewrite_ws", False):
         if "/testbed" in text:
             ws = (repo_key.replace("_", "__", 1) + "__1.0") if repo_key else "repo__1.0"
-            text = text.replace("/testbed", "/workspace/" + ws)
+            text = re.sub(r"/testbed(?![A-Za-z0-9_-])", "/workspace/" + ws, text)
             changed_oh = True
         elif repo_key and "_" in repo_key:
             org, short = repo_key.split("_", 1)
