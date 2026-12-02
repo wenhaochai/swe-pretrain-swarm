@@ -1,0 +1,5 @@
+# Does the native trainer learn? (fedfb81)
+
+Both six-layer CPU miniatures passed the fixed-window learning gate after 64 updates / 65,536 positions. Fit-window next-token NLL fell 7.33171 → 4.72868 (ordinary O) and 7.34212 → 4.78095 (quarter O). For the first four complete argument spans on each of 12 later TRAIN sessions, BPB fell 4.92109 → 2.75493 and 4.86044 → 2.82013, respectively. Quarter **lost** at equal steps by 0.06520 BPB (better on only 2/12 sessions, 5,657 bytes; session bootstrap conditional on this fitted pair [0.02629,0.09874]). Refit tokenizers byte-identical. Same initialized architecture + native lexical init and sphere-preserving optimizer; a diagnostic-only checkpoint of the post-warmup-reset model supplies the before scores. Full temporary code and data are discarded; neither is in any archive.
+
+This is not Dev, a repo-disjoint confirmation, or a 32K quality estimate. The one seed and the early-call slice limit the interpretation. Do not spend a GPU slot on quarter O based on current evidence. Test the intermediate half radius against ordinary on new data, motivated by the independent sr-04 Inkling result, not by interpolation of BPB.
