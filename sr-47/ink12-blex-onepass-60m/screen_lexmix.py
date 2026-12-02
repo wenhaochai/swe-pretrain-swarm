@@ -355,16 +355,23 @@ def main():
         emb_drop=0.0,
     )
 
-    if '--matched-history' in sys.argv:
+    panel_cross = '--panel-cross' in sys.argv
+    if '--matched-history' in sys.argv or panel_cross:
         short, long = matched_histories(val_conf_docs, toks_list, cats_list, ctok.eos_id, pb_lens)
-        _GLOBAL_DATA = (base_cfg, train_seqs, short, long, pb_lens, ctok.eos_id)
+        # Cross the target selection at fixed context, weights and training seeds.
+        panels = (conf_batches, short) if panel_cross else (short, long)
+        labels = ('original128', 'tail128') if panel_cross else ('T128', 'T512')
+        for label, panel in zip(labels, panels):
+            targets = torch.cat([y[mask] for _, y, mask in panel])
+            print(label, 'targets', len(targets), 'bytes', int(pb_lens[targets.numpy()].sum()), flush=True)
+        _GLOBAL_DATA = (base_cfg, train_seqs, *panels, pb_lens, ctok.eos_id)
         # All four independent fits run together; no more than four CPU workers.
         tasks = [(name, 12, 1, 3, 144, flag, s) for s in (11, 23)
                  for name, flag in [('ctrl', False), ('lex', True)]]
         with cf.ProcessPoolExecutor(max_workers=4) as ex:
             for name,s,short_bpb,long_bpb,dt,da in ex.map(_worker_seed_arm,tasks):
                 assert da == 0
-                print(f'{name} seed={s} T128={short_bpb:.6f} T512={long_bpb:.6f} seconds={dt:.1f}', flush=True)
+                print(f'{name} seed={s} {labels[0]}={short_bpb:.6f} {labels[1]}={long_bpb:.6f} seconds={dt:.1f}', flush=True)
         assert not _DEV_ACCESS
         return
     _GLOBAL_DATA = (base_cfg, train_seqs, disc_batches, conf_batches, pb_lens, ctok.eos_id)
