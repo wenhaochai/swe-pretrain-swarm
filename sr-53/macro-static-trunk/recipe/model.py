@@ -162,14 +162,22 @@ class CopyTikTok:
 
     def encode(self, text: str) -> list:
         prefix, rest = self._split_system(text)
-        return prefix + self._enc.encode(rest, allowed_special="all")
+        tail = self._enc.encode(rest, allowed_special="all")
+        if not prefix:
+            return tail
+        prefix.extend(tail)
+        return prefix
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
         if not texts:
             return []
         pref, rest = zip(*(self._split_system(text) for text in texts))
         tails = self._enc.encode_batch(list(rest), num_threads=max(1, int(num_threads)), allowed_special="all")
-        return [p + t for p, t in zip(pref, tails)]
+        for i, p in enumerate(pref):
+            if p:
+                p.extend(tails[i])
+                tails[i] = p
+        return tails
 
     def decode(self, ids) -> str:
         pb = self.pb
