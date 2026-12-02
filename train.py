@@ -84,10 +84,10 @@ def parse():
 
     # `[B][60m]` (default) vs `[B][15m-sub10]` switch
     ap.add_argument("--sub10_mode", type=int, default=0)
-    ap.add_argument("--target_total_train_s", type=float, default=3420.0)
-    ap.add_argument("--post_eval_reserve_s", type=float, default=25.0)
+    ap.add_argument("--target_total_train_s", type=float, default=3500.0)
+    ap.add_argument("--post_eval_reserve_s", type=float, default=28.0)
     ap.add_argument("--k_holdout", type=int, default=0)  # 0 = auto (24 on sub10, 64 on full)
-    ap.add_argument("--mem_curve_eps", type=str, default="1,2,3")
+    ap.add_argument("--mem_curve_eps", type=str, default="")
 
     # Architecture (default: 24L x 1024D x 2560M ~457M pure-static Deep-24L Hybrid GAU+SwiGLU for [B][60m], 32K/GPU VRAM-safe)
     ap.add_argument("--batch", type=int, default=8)
@@ -97,7 +97,7 @@ def parse():
     ap.add_argument(
         "--window_schedule",
         type=str,
-        default="1024,2048,2048,4096,8192,-1",
+        default="1024,2048,4096,8192,2048,-1",
     )
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=24)
@@ -177,7 +177,7 @@ def parse():
     # Sharded FP32 Validation-Gated Partial Frobenius Sphere-SWA + EDM2 Power-EMA + Post-SWA Zero-FLOP lm_head Temp Folding
     ap.add_argument("--swa_start", type=float, default=0.85)
     ap.add_argument("--swa_snaps", type=int, default=36)
-    ap.add_argument("--swa_alphas", type=str, default="0.0,0.5,0.75,0.9,1.0")
+    ap.add_argument("--swa_alphas", type=str, default="0.0,0.65,0.85,1.0")
     ap.add_argument("--pema_enabled", type=int, default=1)
     ap.add_argument("--pema_gammas", type=str, default="1.94,3.50,6.94")
     ap.add_argument("--pema_start", type=float, default=0.78)
@@ -186,7 +186,7 @@ def parse():
     ap.add_argument("--cal_min_gain", type=float, default=2e-4)
 
     # Schedule, tokenizer, curation, and loss weighting flags
-    ap.add_argument("--warmup_steps", type=int, default=40)
+    ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--lr_sched", type=str, default="wsd")  # linear WSD per 10:00 UTC controlled ablation
     ap.add_argument("--air_c", type=float, default=8.0)
     ap.add_argument("--wsd_decay", type=float, default=0.78)
@@ -218,12 +218,12 @@ def parse():
     ap.add_argument("--w_args_copy", type=float, default=0.96)
     ap.add_argument("--w_copy_src", type=float, default=0.42)
     ap.add_argument("--w_tc_shell", type=float, default=0.36)
-    ap.add_argument("--w_reply", type=float, default=0.42)
-    ap.add_argument("--w_think", type=float, default=0.42)
-    ap.add_argument("--w_user", type=float, default=0.42)
+    ap.add_argument("--w_reply", type=float, default=0.28)
+    ap.add_argument("--w_think", type=float, default=0.20)
+    ap.add_argument("--w_user", type=float, default=0.28)
     ap.add_argument("--w_sys", type=float, default=0.04)
-    ap.add_argument("--w_tool", type=float, default=0.28)
-    ap.add_argument("--anneal_start", type=float, default=0.62)
+    ap.add_argument("--w_tool", type=float, default=0.11)
+    ap.add_argument("--anneal_start", type=float, default=0.68)
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--ce_chunk", type=int, default=16384)

@@ -32,6 +32,9 @@ _REPO_HDR_RE = re.compile(rb'"repo(?:_key)?"\s*:\s*"([^"]+)"')
 _BOS_TAG = "<|begin_of_text|>"
 _ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
 _EXTRA_FIN_TOOL = "<|start_header_id|>tool<|end_header_id|>\n<tool_response>The task is complete.</tool_response><|eot_id|>"
+_EMPTY_TERM_TC_RE = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"(?:submit|finish)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
+)
 
 
 def canon_repo_key(s: str) -> str:
@@ -89,16 +92,14 @@ def normalize_extra_text(txt: str, sub_name: str = "", rk_canon: str = "", train
 
     if txt.endswith(_EXTRA_FIN_TOOL):
         txt = txt[: -len(_EXTRA_FIN_TOOL)]
-    last_asst = txt.rfind(_ASST_HDR)
-    if last_asst > 0 and (len(txt) - last_asst) <= 2800:
-        tail = txt[last_asst:]
-        if ('"name": "finish"' in tail or '"name": "submit"' in tail) and (
-            '"arguments": {}' in tail or '"arguments":{}' in tail
-        ):
-            after_tc = tail.rfind("</tool_call>")
-            rem = tail[after_tc + len("</tool_call>") :] if after_tc >= 0 else ""
-            if not rem.replace("<|eot_id|>", "").strip():
-                txt = txt[:last_asst]
+    sys_end = txt.find("<|eot_id|>", 0, 24576)
+    search_lo = (sys_end + 10) if sys_end > 0 else 0
+    if ('"submit"' in txt or '"finish"' in txt) and "{}" in txt:
+        m_term = _EMPTY_TERM_TC_RE.search(txt, search_lo)
+        if m_term is not None:
+            first_asst = txt.rfind(_ASST_HDR, search_lo, m_term.start())
+            if first_asst >= search_lo:
+                txt = txt[:first_asst]
     return txt
 
 
