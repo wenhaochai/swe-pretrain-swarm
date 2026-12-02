@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "84cfc14572cbf629d1b94a7175384fa43a79ff65b48f878e9c95be9c788cb641",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "target_total_seconds": 900.0,
+  "reached": false,
+  "status": "staged",
+  "literature_issue": "7e48d0d",
+  "closest": "sr-22/exp08-b15m-sub10-b22v2-24l@de423f59",
+  "new": "[B][15m-sub10] 100% pure-static runtime Trajectory-DSIR + Schema-Transducer /data/train/extra/ streaming + WSD primary cooldown on top of sr-22/exp08-b15m-sub10-b22v2-24l@de423f59 (parent official baseline nanotb/244 @7e36c0aa = 0.27676 in 815.8s): (1) dataset-agnostic 8-rank parallel extra/*/sessions.jsonl.gz discovery (<0.5s, 0 hardcoded subset/tool names, clean no-op when extra/ is absent) rejecting non-thinking, unresolved, and <95%-compatible tool subsets while scoring assistant-turn hashed-3gram KL (Xie et al. 2023 DSIR) and focusing ~91% weight on exact-harness native subsets + ~9% schema-normalized twins when >=512 MiB native data exists, (2) zero-wait background reservoir streaming with persistent per-subset gzip iterators, disjoint (line_idx % world == rank) rank partitioning, holdout repo + prompt-fingerprint leak guard, primary-overlap dampening (0.25), twin_zero_sys, and empty-arg stub masking, (3) dataset-adaptive pass-capped schedule p_extra: 0.68 -> 0.00 cosine over [0.66, 0.86] -> 100% primary sub10 cooldown (Blakeney et al. 2024) + Power-EMA + wide RowGeo-LAWA-SWA + SurfHeadResidual + shrunk OOS inv_tau.",
+  "notes": "[B][15m-sub10] Official judged baselines: nanotb/244 (sr-22/exp07-b15m-sub10-b22-24l@7e36c0aa) = 0.27676 Dev AgenticBPB in 815.8s (2,005 steps); full-data sibling nanotb/204 (@85c73510) = 0.16005 in 816.7s (2,292 steps). Across swarm sub10 extra runs (nanotb/302 0.16998, nanotb/304 0.17695, nanotb/296 0.18293), capping primary sub10 near ~2.0 passes via exact-harness extra trajectories + WSD primary cooldown cuts Dev AgenticBPB by -0.08 to -0.15. Verified locally: AUDIT_HITS=0, HARDCODE_HITS=0, 2-rank DDP with and without extra/, causal_check max_diff=0.0, stateless_check max_diff=0.0.",
+  "job": null
+}
