@@ -447,7 +447,7 @@ STAGE7_ARMS = [
 ]
 
 
-def run_stage7_worker(task, *, after_update=None):
+def run_stage7_worker(task, *, after_update=None, rich_draws=4, observe_batch=None):
     arm_name, arm_kw, ds = task
     if isinstance(ds, bytes):
         ds = pickle.loads(ds)
@@ -491,6 +491,8 @@ def run_stage7_worker(task, *, after_update=None):
 
     steps = 110  # Higher step budget since 1-pass runs ~2x faster than 3-pass
     B = 6
+    if not 0 <= rich_draws <= B:
+        raise ValueError("rich_draws must be between zero and batch size")
     eos_id = ds["eos_id"]
     rng = np.random.default_rng(seed + 12345)
     rich_idx = ds["rich_idx"].numpy()
@@ -499,11 +501,14 @@ def run_stage7_worker(task, *, after_update=None):
     step0_loss = None
     for step in range(steps):
         model.train()
-        pick_rich = rng.choice(rich_idx, size=B - 2, replace=len(rich_idx) < (B - 2))
-        pick_any = rng.choice(all_idx, size=2, replace=False)
+        pick_rich = rng.choice(rich_idx, size=rich_draws, replace=len(rich_idx) < rich_draws)
+        pick_any = rng.choice(all_idx, size=B - rich_draws, replace=False)
         b_idx = np.concatenate([pick_rich, pick_any])
         ids_2d = ds["train_ids"][b_idx]
         w_2d = ds["train_w"][b_idx]
+
+        if observe_batch is not None:
+            observe_batch(b_idx, ids_2d, w_2d)
 
         cuts = [0]
         for b in range(B):
