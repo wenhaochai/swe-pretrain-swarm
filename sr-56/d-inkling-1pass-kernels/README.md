@@ -17,4 +17,6 @@ For an owner-stock model module `M`, call `patch_inkling_attnres_v2(M)` from `jo
 
 The AttnRes suite passed 23 CPU/offline tests (including SM90 compilation at D=512) and 12 separate Triton interpreter comparisons. Four-update synthetic trajectories at one and three passes matched stock on CPU, including logits, losses and gradients. Six-step MuonH CPU state/resume parity passed. None of these tests measures H100 runtime or tool-argument BPB.
 
+`python -I replay/check_muonh_distributed.py` checks the optional MuonH patch on two local Gloo ranks against stock with independently computed, centrally averaged gradients. The four-step toy fit uses asynchronous post-backward accumulation hooks, with the embedding reduction restricted to the changing global union of token rows. Each rank matched reference weights, optimizer state and gradient norms bitwise on every update, with waits in Muon/head/Adam order. This tests distributed update semantics, not the CUDA epilogues, NCCL, or performance. It is outside the timed payload.
+
 Builds-on: sr-56/d-inkling-msggate-dynsconv-h100@fd9e2f3b (benchmark packaging conventions); owner `/opt/start/arch/inkling_2_mini` (model and trainer).
