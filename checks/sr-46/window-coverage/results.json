@@ -1,0 +1,43 @@
+{
+    "sampling": {
+        "full_bpb": [
+            3.041473715665293,
+            2.9197512007902278
+        ],
+        "prefix_count_extrapolated_bpb": [
+            3.0217925526485687,
+            2.883900079683773
+        ],
+        "mean_sampled_bpb": [
+            3.040937877449102,
+            2.9179481072904956
+        ],
+        "sampled_rmse": [
+            0.005222619430811236,
+            0.0112309471855753
+        ],
+        "mean_windows": 71.1875,
+        "prefix_windows": 72,
+        "full_arg_windows": 118,
+        "draws": 256
+    },
+    "sampled_docs": 48,
+    "sampled_bytes": 1040697,
+    "counts": {
+        "docs": 48,
+        "long_docs": 14,
+        "windows": 118,
+        "evaluated_windows": 72,
+        "args_bytes": 1040697,
+        "early_bytes": 559388,
+        "proxy_early_piece_bytes": 557936,
+        "args_tokens": 278124,
+        "early_tokens": 154574,
+        "tok_fp": 0,
+        "tok_fn": 0
+    },
+    "median_doc_fraction": 1.0,
+    "fit_repos": 192,
+    "eval_repos": 48,
+    "vocab": 29440
+}
