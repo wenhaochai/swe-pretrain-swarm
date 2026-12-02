@@ -299,10 +299,11 @@ class SphereSWATracker:
             self.snaps.pop(0)
 
     @torch.no_grad()
-    def build_average(self, window: int, sphere: bool) -> dict[str, torch.Tensor]:
+    def build_average(self, window: int, sphere: bool = True, sphere_alpha: float | None = None) -> dict[str, torch.Tensor]:
         assert self.snaps, "No SWA snapshots collected"
         k_use = min(len(self.snaps), max(1, int(window)))
         chosen = self.snaps[-k_use:]
+        alpha_r = float(sphere_alpha) if sphere_alpha is not None else (1.0 if sphere else 0.0)
         out = {}
         inv_k = 1.0 / float(k_use)
         for name in chosen[0].keys():
@@ -310,10 +311,10 @@ class SphereSWATracker:
             for s in chosen:
                 acc.add_(s[name].float())
             acc.mul_(inv_k)
-            if sphere and name in self.target_norms:
+            if alpha_r > 0.0 and name in self.target_norms:
                 cur_n = float(torch.linalg.matrix_norm(acc).item())
                 if cur_n > 1e-10:
-                    acc.mul_(self.target_norms[name] / cur_n)
+                    acc.mul_(1.0 + alpha_r * (self.target_norms[name] / cur_n - 1.0))
             out[name] = acc
         return out
 
@@ -324,16 +325,18 @@ class SphereSWATracker:
         sd_b: dict[str, torch.Tensor],
         alpha: float = 0.5,
         sphere: bool = True,
+        sphere_alpha: float | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Linear or Frobenius-sphere blend `(1 - alpha) * sd_a + alpha * sd_b`."""
+        """Linear or partial/full Frobenius-sphere blend `(1 - alpha) * sd_a + alpha * sd_b`."""
         out = {}
         w_a, w_b = 1.0 - float(alpha), float(alpha)
+        alpha_r = float(sphere_alpha) if sphere_alpha is not None else (1.0 if sphere else 0.0)
         for name in sd_a.keys():
             acc = sd_a[name].float().mul(w_a).add_(sd_b[name].float(), alpha=w_b)
-            if sphere and name in self.target_norms:
+            if alpha_r > 0.0 and name in self.target_norms:
                 cur_n = float(torch.linalg.matrix_norm(acc).item())
                 if cur_n > 1e-10:
-                    acc.mul_(self.target_norms[name] / cur_n)
+                    acc.mul_(1.0 + alpha_r * (self.target_norms[name] / cur_n - 1.0))
             out[name] = acc
         return out
 
@@ -374,15 +377,16 @@ class PowerEMATracker:
         self.n_updates += 1
 
     @torch.no_grad()
-    def build(self, sphere: bool = True) -> dict[str, torch.Tensor]:
+    def build(self, sphere: bool = True, sphere_alpha: float | None = None) -> dict[str, torch.Tensor]:
         assert self.ema is not None, "No Power-EMA updates collected"
+        alpha_r = float(sphere_alpha) if sphere_alpha is not None else (1.0 if sphere else 0.0)
         out = {}
         for name, v in self.ema.items():
             acc = v.clone()
-            if sphere and name in self.target_norms:
+            if alpha_r > 0.0 and name in self.target_norms:
                 cur_n = float(torch.linalg.matrix_norm(acc).item())
                 if cur_n > 1e-10:
-                    acc.mul_(self.target_norms[name] / cur_n)
+                    acc.mul_(1.0 + alpha_r * (self.target_norms[name] / cur_n - 1.0))
             out[name] = acc
         return out
 
