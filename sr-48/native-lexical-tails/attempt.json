@@ -1,0 +1,17 @@
+{
+  "status": "cpu-gate-failed-do-not-submit",
+  "job": null,
+  "budget_seconds": 9000,
+  "reached": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "issue": "8c2ad06",
+  "submission_sha256": "39f3beb7498be74380cc808c9357f86b797983ebeaa47b8eed8b5c6dd12b3ed9",
+  "archive_bytes": 13336,
+  "mean_delta_nats": 0.0035860356874763966,
+  "pairs_improved": 2,
+  "gate": "Need >=3/4 lower and negative mean. Neither criterion met.",
+  "checks": "Independent band membership, exact gradient, normalization, public spellings, zero-hidden prior and 2-rank CPU Gloo three-update reference passed. No H100 validation.",
+  "comparison": "Four fresh frequency-only control runs exactly reproduce prior hierarchical control results. Same 2 TRAIN-only panels x 2 seeds; 24 fit repos, 8 held repos/panel; T128/width32/2 layers, 96 updates. Not dev.",
+  "parent": "sr-48/native-adaptive-output@6199f51f"
+}

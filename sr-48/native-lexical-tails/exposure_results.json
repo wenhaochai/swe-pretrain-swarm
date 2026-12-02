@@ -1,0 +1,14 @@
+[
+  {
+    "targets": 512,
+    "tail": 119,
+    "moved_gate": 92,
+    "observed_tail_ids": 92
+  },
+  {
+    "targets": 512,
+    "tail": 92,
+    "moved_gate": 67,
+    "observed_tail_ids": 69
+  }
+]
