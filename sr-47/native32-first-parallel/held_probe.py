@@ -18,7 +18,7 @@ control=importlib.util.module_from_spec(spec); spec.loader.exec_module(control)
 from nanotb import score
 
 
-def main(calibrate=False):
+def main(calibrate=False,steps=96):
     torch.set_num_threads(1)
     T=128; rng=np.random.default_rng(4805)
     tok=Tokenizer.from_file('/data/tokenizer/tokenizer.json'); tok.no_truncation()
@@ -46,7 +46,7 @@ def main(calibrate=False):
             if len(held)==8:break
     assert len(fit)==24 and len(held)==8
     batches=[]
-    for _ in range(96):
+    for _ in range(steps):
         ids=fit[int(rng.integers(len(fit)))]; lo=int(rng.integers(len(ids)-T)); batches.append(torch.from_numpy(ids[lo:lo+T+1]))
     out={}
     label,M2=('softcap',control) if calibrate else ('first_parallel',treatment)
@@ -64,16 +64,19 @@ def main(calibrate=False):
             with torch.no_grad():
                 vs=[torch.cat([evalrow(r,sl) for r,sl in ws]).double() for ws in held]
                 return dict(nll=torch.cat(vs).mean().item(),per_repo=[v.mean().item() for v in vs],counts=[v.numel() for v in vs])
-        start=evaluate(); train_nll=[]
+        start=evaluate(); train_nll=[]; checkpoints={}
         for step,row in enumerate(batches):
-            net.zero_grad(set_to_none=True); loss=evalrow(row).mean(); loss.backward(); f=train.lr_factor(step,96); opt.step(.01*f,.004*f); train_nll.append(loss.item())
-        out[name]=dict(start=start,end=evaluate(),mean_first16=float(np.mean(train_nll[:16])),mean_last16=float(np.mean(train_nll[-16:])))
+            net.zero_grad(set_to_none=True); loss=evalrow(row).mean(); loss.backward(); f=train.lr_factor(step,steps); opt.step(.01*f,.004*f); train_nll.append(loss.item())
+            if step+1 in (96,192) and step+1<steps: checkpoints[step+1]=evaluate()
+        out[name]=dict(start=start,end=evaluate(),checkpoints=checkpoints,mean_first16=float(np.mean(train_nll[:16])),mean_last16=float(np.mean(train_nll[-16:])))
         print(name,out[name],file=sys.stderr,flush=True)
     c,p=(out[k]['end'] for k in ('serial',label))
-    assert c['counts']==p['counts'] and abs(c['nll']-9.80185)<0.001
+    assert c['counts']==p['counts'] and sum(c['counts'])==512
+    if steps==96: assert abs(c['nll']-9.80185)<0.001
     delta=p['nll']-c['nll']; wins=sum(b<a for a,b in zip(c['per_repo'],p['per_repo']))
-    print(json.dumps(dict(arms=out,delta=delta,wins=wins,passed=delta<0 and wins>=5),indent=2))
+    print(json.dumps(dict(steps=steps,positions=steps*T,arms=out,delta=delta,wins=wins,passed=delta<0 and wins>=5),indent=2))
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--calibrate',action='store_true')
+    parser.add_argument('--steps',type=int,choices=(96,384),default=96)
     main(**vars(parser.parse_args()))
