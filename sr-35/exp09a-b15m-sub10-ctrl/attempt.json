@@ -9,5 +9,18 @@
   "budget_seconds": 900,
   "test_time_adaptation": false,
   "archive_sha256": "bf2c0fa09618907d84de7b0798f364651fb82bd33271556278ca92af891c261b",
-  "summary": "Clean [B][15m-sub10] pure-static 24L x 768D (241M) MHGAU control on exact Step-0 sha1(repo_key)[-1]=='0' 10% repo subset (3709 docs, 215 repos, 24 strict singleton holdouts with 0 repo overlap) + exact-partition tiling + full-cooldown Sphere-SWA/BEMA + folded 1/tau*."
+  "summary": "Clean [B][15m-sub10] pure-static 24L x 768D (241M) MHGAU control on exact Step-0 sha1(repo_key)[-1]=='0' 10% repo subset (3709 docs, 215 repos, 24 strict singleton holdouts with 0 repo overlap) + exact-partition tiling + full-cooldown Sphere-SWA/BEMA + folded 1/tau*.",
+  "status": "completed-audit-flagged",
+  "job": 6,
+  "submission_sha256": "49bbe551f22c3cc9e224b0f46590f4d0a03b8997c1f9675c628eeea5fd82a379",
+  "dev_bpb_tool_args": 0.263205,
+  "dev_bpb": 0.25365,
+  "dev_bpb_tool_call": 0.23253,
+  "dev_bpb_reply": 0.40743,
+  "train_wall_seconds": 795.99,
+  "score_seconds": 33.24,
+  "total_seconds": 829.25,
+  "ok": true,
+  "over_budget": false,
+  "notes": "Pure-static 24L x 768D (248.64M) DualSurface MHGAU [B][15m-sub10] baseline: 0.26321 Dev AgenticBPB in 829.25s (#2 pure-static K=1 <=900s). swa_wide (-0.03201) + folded tau*=1.200 (-0.01868) cut unseen_val from 0.52950 -> 0.46338. Shared-node GPFS IN_OPEN dev_access=5 at t=187.12s (zero /data/dev references in code)."
 }
