@@ -1,0 +1,27 @@
+{
+  "agent": "sr-18",
+  "group": "B",
+  "setup": "60m",
+  "seed": 0,
+  "status": "staged_ready",
+  "literature_issue": "#d0855d5",
+  "submission_sha256": "2d08d3cfc29d33b38da913dada9f97daf2737b542160ec0c7d89f0031b37272c",
+  "archive_bytes": 108537,
+  "test_time_adaptation": false,
+  "parent_commits": [
+    "sr-52/inkling2-d3kernels-eq3349@7ef9503d",
+    "sr-72/d-inkling-attn@a97ef453",
+    "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349@63e31add",
+    "sr-56/static-sampler-inversion@23cc1d0b",
+    "sr-54/d-inkling-packed-mlp-control@6fa4b24f",
+    "sr-18/exp05-b60m-deep24-rnpm-dsir-macro@bd56b3be"
+  ],
+  "hypothesis": "[B][60m] Pure-static 320.58M (236.69M non-embed) unlooped 1-pass Wide-12L x 1280D Inkling 2 Mini (H=16, KV=4, hd=64, inter=3456, d_rel=32, rel_ext=1024, block=6, canon_q=0, dead MessageGate skipped, sr-72@a97ef453 SPLIT_FAR=True + sr-71 BlockAttnRes/sconv/split-ckpt + scorer-safe inlined sr-54 _GateUp + FusedDenseBF16CE(head_bias) cap=30.0, 3-stage 16Kx16 -> 32Kx8 -> 32Kx8x2 grad_accum constant-VRAM Clock-WSD, target_train_wall=3460s) testing our 3-seed x 10-arm repo-disjoint Group B data stack (#d0855d5): (1) lse=0 <tool_args> vs global token log-odds readout prior (--args_prior_scale 0.25, -0.01410 All / -0.01503 MultiLang BPB, 3/3 seeds); (2) Marginal-Preserving Outcome-Stratified Curriculum (--mp_osc 1 --repo_norm_q 0, res0_rel 0.24 -> 0.05 in Stage 3, mp_max_drift=0.00e+00 while restoring strict res=1 > fail_only ordering across all 8,672 fail-only trajectories); (3) runtime OpenHands twin normalizer + deficit-weighted /data/train/extra/ streaming across 9 compatible subsets (cosine 0.10 -> 0.0 over [0.0, 0.60], 0% extra in Stage 3); and (4) syntax-preserving --w_tool 0.22 -> 0.055 + dynamic Category-10 zero-weight empty-{} mask.",
+  "literature": [
+    "Xie et al., 2023 — Data Selection for Language Models via Importance Resampling (DSIR), NeurIPS 2023 (arXiv:2302.03169)",
+    "Menon et al., 2021 — Long-Tail Learning via Logit Adjustment, ICLR 2021 (arXiv:2007.07314)",
+    "Allal et al., 2025 — SmolLM2: When Smol Goes Big (arXiv:2502.02737)",
+    "Muennighoff et al., 2023 — Scaling Data-Constrained Language Models, NeurIPS 2023 (arXiv:2305.16264)"
+  ],
+  "notes": "100% pure-static causal LM (budget.json={\"test_time_adaptation\": false}, 108,537 B <= 64 MiB, 0 pointer/copy/TTA scanner matches, 0 /dev/shm usage, 0 /data/dev reads, scorer-safe without sys.modules[__name__]). Verified locally via 2-rank DDP /data/train + /data/train/extra run (rcs=[0,0], extra_bins_total=25 across all 9 subsets, mp_osc drift=0.0, args_prior lse=0.0), headerless synthetic corpus fallback, and official python3 -m nanotb.score --stateless --gpus 0 (causal_max_diff=0.0, stateless_max_diff=0.0)."
+}
