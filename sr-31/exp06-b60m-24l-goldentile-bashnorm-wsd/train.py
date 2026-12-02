@@ -575,7 +575,6 @@ def fit_copy_tokenizer(
     holdout_mod: int = 16,
     elig_indices: np.ndarray = None,
     macro_sys_bodies: int = 4,
-    extra_dir: str = "",
 ) -> M.CopyTikTok:
     """Fits lossless IsoHomoCopyTikTok BPE + optional `@sr-53` frequent system-body macro tokens on non-holdout `/data/train`."""
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
@@ -691,35 +690,6 @@ def fit_copy_tokenizer(
             special_set.add(content)
             if len(specials) >= 64:
                 break
-
-    if int(macro_sys_bodies) > 0 and extra_dir and os.path.isdir(extra_dir):
-        for ex_sub in ("a", "b4"):
-            ex_gz = os.path.join(extra_dir, ex_sub, "sessions.jsonl.gz")
-            if not os.path.isfile(ex_gz):
-                continue
-            try:
-                with gzip.open(ex_gz, "rt", encoding="utf-8", errors="replace") as f_ex:
-                    for _ in range(6):
-                        ln_ex = f_ex.readline()
-                        if not ln_ex:
-                            break
-                        d_ex = json.loads(ln_ex)
-                        rk_ex = _canon_repo_key(str(d_ex.get("repo_key", "") or d_ex.get("repo", "")))
-                        if rk_ex and _is_holdout_repo(rk_ex, seed, holdout_mod):
-                            continue
-                        s_ex = str(d_ex.get("text", ""))
-                        if s_ex.startswith("<|begin_of_text|>"):
-                            s_ex = s_ex[17:]
-                        if s_ex.startswith(M.SYSTEM_HEADER):
-                            end_ex = s_ex.find("<|eot_id|>", len(M.SYSTEM_HEADER))
-                            if end_ex >= 0:
-                                body_ex = s_ex[len(M.SYSTEM_HEADER) : end_ex]
-                                if 128 <= len(body_ex) <= 32768:
-                                    sys_body_counts[body_ex] += 6
-                                    if len(head_samples) < 12:
-                                        head_samples.append(s_ex[: min(len(s_ex), end_ex + 512)])
-            except Exception:
-                pass
 
     picked_sys_bodies = []
     if int(macro_sys_bodies) > 0 and sys_body_counts:
@@ -1232,7 +1202,6 @@ def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
                 if (sub10_active and int(args.holdout_mod) >= 10)
                 else int(args.holdout_mod)
             )
-            extra_dir_cand = os.path.join(train_dir, "extra") if str(getattr(args, "extra_specs", "")).strip() else ""
 
             t_tok0 = time.perf_counter()
             ctok = fit_copy_tokenizer(
@@ -1246,7 +1215,6 @@ def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
                 holdout_mod=eff_holdout_mod,
                 elig_indices=elig_arr,
                 macro_sys_bodies=int(args.macro_sys_bodies),
-                extra_dir=extra_dir_cand,
             )
             ctok.save(os.path.join(args.out, "custom_tok.json"))
             t_tok_fit = time.perf_counter() - t_tok0
@@ -1418,7 +1386,9 @@ def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
 _EXTRA_WORKER_CTX = None
 
 
-def _flush_extra_shard(out_dir: str, sub_name: str, seq_id: int, tok_chunks: list, cat_chunks: list, doc_lens: list):
+def _flush_extra_shard(
+    out_dir: str, sub_name: str, sub_w: float, seq_id: int, tok_chunks: list, cat_chunks: list, doc_lens: list
+):
     if not doc_lens:
         return 0
     flat_toks = np.concatenate(tok_chunks)
@@ -1448,6 +1418,7 @@ def _flush_extra_shard(out_dir: str, sub_name: str, seq_id: int, tok_chunks: lis
     meta_obj = {
         "key": f"{sub_name}:{seq_id:04d}",
         "sub": sub_name,
+        "sub_w": float(sub_w),
         "seq": int(seq_id),
         "u16": u16_p,
         "u8": u8_p,
@@ -1465,72 +1436,220 @@ def _flush_extra_shard(out_dir: str, sub_name: str, seq_id: int, tok_chunks: lis
 
 
 _JSON_TR_RE = re.compile(r"<tool_response>(\s*\{.*?\}\s*)</tool_response>", flags=re.S)
+_TC_NAME_RE = re.compile(r"<tool_call>\s*\{\s*\"name\"\s*:\s*\"([^\"]+)\"", flags=re.S)
 _SYS_HDR_TAG = "<|start_header_id|>system<|end_header_id|>\n"
 _EOT_TAG = "<|eot_id|>"
+_ALLOWED_EXTRA_TOOLS = frozenset({"execute_bash", "bash", "str_replace_editor", "finish", "submit", "think"})
+_TRUNC_OBS_MARKER = "\n[... Observation truncated due to length ...]\n"
+_EMPTY_OH_RESP = "<tool_response>Your command ran successfully and did not produce any output.</tool_response>"
 
 
 def _unwrap_json_tool_resp(m) -> str:
     inner = m.group(1).strip()
-    if inner.startswith("{") and '"output"' in inner:
+    if inner.startswith("{") and ('"output"' in inner or '"output_head"' in inner):
         try:
             obj = json.loads(inner)
             out_s = obj.get("output")
             if isinstance(out_s, str):
                 return "<tool_response>" + out_s + "</tool_response>"
+            oh = obj.get("output_head")
+            ot = obj.get("output_tail")
+            if isinstance(oh, str) or isinstance(ot, str):
+                body = (oh if isinstance(oh, str) else "") + _TRUNC_OBS_MARKER + (ot if isinstance(ot, str) else "")
+                return "<tool_response>" + body + "</tool_response>"
         except Exception:
             pass
     return m.group(0)
 
 
-def _normalize_extra_session(s: str, sub_name: str, rk: str, canon_sys_body: str) -> str:
-    if sub_name == "a":
-        fin_idx = s.rfind('<tool_call>\n{"name": "finish", "arguments": {}}')
-        if fin_idx > 128:
-            turn_idx = s.rfind("<|start_header_id|>assistant<|end_header_id|>", 0, fin_idx)
-            s = s[:turn_idx] if turn_idx > 128 else s[:fin_idx]
-        if canon_sys_body and s.startswith(_SYS_HDR_TAG):
-            eot_i = s.find(_EOT_TAG, len(_SYS_HDR_TAG))
-            if 0 < eot_i < 20000:
+def _normalize_extra_session(s: str, rk: str, canon_sys_body: str, known_sys_bodies: set) -> str:
+    """100% content-detected schema & surface normalization to primary `/data/train` OpenHands format (`0` subset names)."""
+    if canon_sys_body and s.startswith(_SYS_HDR_TAG):
+        eot_i = s.find(_EOT_TAG, len(_SYS_HDR_TAG))
+        if 0 < eot_i < 24000:
+            cur_body = s[len(_SYS_HDR_TAG) : eot_i]
+            if cur_body not in known_sys_bodies:
                 s = _SYS_HDR_TAG + canon_sys_body + s[eot_i:]
-        return s
-    if sub_name in ("c5", "c4"):
-        if canon_sys_body and s.startswith(_SYS_HDR_TAG):
-            eot_i = s.find(_EOT_TAG, len(_SYS_HDR_TAG))
-            if 0 < eot_i < 20000:
-                s = _SYS_HDR_TAG + canon_sys_body + s[eot_i:]
-        u_eot = s.find(_EOT_TAG, s.find("<|start_header_id|>user<|end_header_id|>"))
-        ins_i = s.find("\n<instructions>\n# ", 0, u_eot if u_eot > 0 else len(s))
+
+    # Strip mini-SWE `<instructions># ... </instructions>` user boilerplate (preserving `<test_and_patch_integrity>`)
+    if "\n<instructions>\n" in s:
+        u_pos = s.find("<|start_header_id|>user<|end_header_id|>")
+        u_eot = s.find(_EOT_TAG, u_pos) if u_pos >= 0 else -1
+        lim = u_eot if u_eot > 0 else len(s)
+        ins_i = s.find("\n<instructions>\n", 0, lim)
         if ins_i > 0:
-            end_ins = s.find("</instructions>", ins_i, u_eot if u_eot > 0 else len(s))
+            end_ins = s.find("</instructions>", ins_i, lim)
             if end_ins > ins_i:
                 tpi_i = s.find("<test_and_patch_integrity>", ins_i, end_ins)
                 if tpi_i > ins_i:
-                    s = s[:ins_i] + "\n" + s[tpi_i:end_ins] + s[end_ins + len("</instructions>"):]
+                    s = s[:ins_i] + "\n" + s[tpi_i:end_ins] + s[end_ins + len("</instructions>") :]
                 else:
-                    s = s[:ins_i] + s[end_ins + len("</instructions>"):]
-        sub_idx = s.rfind("COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")
-        if sub_idx > 128:
-            turn_idx = s.rfind("<|start_header_id|>assistant<|end_header_id|>", 0, sub_idx)
+                    s = s[:ins_i] + s[end_ins + len("</instructions>") :]
+
+    # Truncate synthetic empty terminal turns at FIRST occurrence (strips 2-step `submit{}` review checklist too!)
+    for term_pat in (
+        '<tool_call>\n{"name": "submit", "arguments": {}}',
+        '<tool_call>{"name": "submit", "arguments": {}}',
+        '<tool_call>\n{"name": "finish", "arguments": {}}',
+        "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+    ):
+        t_idx = s.find(term_pat)
+        if t_idx > 128:
+            turn_idx = s.rfind("<|start_header_id|>assistant<|end_header_id|>", 0, t_idx)
             if turn_idx > 128:
                 s = s[:turn_idx]
             else:
-                tc_idx = s.rfind("<tool_call>", 0, sub_idx)
-                if tc_idx > 128:
-                    s = s[:tc_idx]
+                tc_idx = s.rfind("<tool_call>", 0, t_idx)
+                s = s[:tc_idx] if tc_idx > 128 else s[:t_idx]
+
+    ws_slug = (rk.replace("/", "__") if "/" in rk else rk.replace("_", "__", 1)) if rk else "repo"
+    ws_dir = f"/workspace/{ws_slug}__1.0"
+    if "<tool_response>OBSERVATION:\n" in s:
+        s = s.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
+    if _EMPTY_OH_RESP in s:
+        s = s.replace(
+            _EMPTY_OH_RESP,
+            f"<tool_response>[The command completed with exit code 0.]\n[Current working directory: {ws_dir}]</tool_response>",
+        )
+    if '"name": "bash", "arguments":' in s:
         s = s.replace('"name": "bash", "arguments":', '"name": "execute_bash", "arguments":')
-        ws_slug = (rk.replace("/", "__") if "/" in rk else rk.replace("_", "__", 1)) if rk else "repo"
-        s = s.replace("/testbed", f"/workspace/{ws_slug}__1.0")
-        if "<tool_response>" in s and '"output"' in s:
-            s = _JSON_TR_RE.sub(_unwrap_json_tool_resp, s)
+    if "/testbed" in s:
+        s = s.replace("/testbed", ws_dir)
+    if "<tool_response>" in s and ('"output"' in s or '"output_head"' in s):
+        s = _JSON_TR_RE.sub(_unwrap_json_tool_resp, s)
     return s
 
 
-def _extra_subset_worker(sub_name: str, gz_path: str, max_toks: int, stop_flag_path: str):
-    """Pre-CUDA forked background `/data/train/extra/<sub_name>/sessions.jsonl.gz` shard streamer."""
-    try:
-        os.nice(10)
-    except Exception:
-        pass
+def _discover_extra_subsets(extra_dir: str, specs_str: str, only_resolved: bool, max_total_toks: int) -> list:
+    """Zero-hardcoding runtime header probe (`~0.35s`) discovering `<think>` + OpenHands/bash-compatible `extra/` pools."""
+    if not extra_dir or not os.path.isdir(extra_dir):
+        return []
+    spec_clean = str(specs_str).strip()
+    if not spec_clean or spec_clean.lower() in ("none", "0", "off", "false"):
+        return []
+    if spec_clean.lower() == "auto":
+        cand_names = sorted(
+            d for d in os.listdir(extra_dir) if os.path.isfile(os.path.join(extra_dir, d, "sessions.jsonl.gz"))
+        )
+    else:
+        cand_names = []
+        for x in spec_clean.split(","):
+            nm = x.strip()
+            if nm and nm not in cand_names and os.path.isfile(os.path.join(extra_dir, nm, "sessions.jsonl.gz")):
+                cand_names.append(nm)
+    if not cand_names:
+        return []
+
+    probed = []
+    for sub in cand_names:
+        gz_p = os.path.join(extra_dir, sub, "sessions.jsonl.gz")
+        try:
+            gz_bytes = os.path.getsize(gz_p)
+        except OSError:
+            continue
+        if gz_bytes <= 0:
+            continue
+        n_tot = res1 = think_n = tc_sess = nonpy_n = fin_emp = 0
+        tool_set = set()
+        bad_tools = 0
+        try:
+            with gzip.open(gz_p, "rb") as f_p:
+                for raw in f_p:
+                    n_tot += 1
+                    try:
+                        d = json.loads(raw)
+                    except Exception:
+                        continue
+                    r_ok = (int(d.get("resolved", 0) or 0) == 1) if only_resolved else True
+                    if r_ok:
+                        res1 += 1
+                        txt = str(d.get("text", "") or "")
+                        if "<think>" in txt:
+                            think_n += 1
+                        t_names = _TC_NAME_RE.findall(txt)
+                        if t_names:
+                            tc_sess += 1
+                            for tn in t_names:
+                                tool_set.add(tn)
+                                if tn not in _ALLOWED_EXTRA_TOOLS:
+                                    bad_tools += 1
+                        lang = str(d.get("language", "") or "").lower()
+                        if lang and lang != "python":
+                            nonpy_n += 1
+                        if '<tool_call>\n{"name": "finish", "arguments": {}}' in txt:
+                            fin_emp += 1
+                    if n_tot >= 64 and res1 >= 12:
+                        break
+                    if only_resolved and n_tot >= 32 and res1 == 0:
+                        break
+                    if n_tot >= 128:
+                        break
+        except Exception:
+            continue
+
+        min_res = 4 if n_tot >= 32 else 1
+        if res1 < min_res:
+            continue
+        think_frac = float(think_n) / float(max(1, res1))
+        if think_frac < 0.80 or tc_sess < max(1, res1 // 2) or bad_tools > 0:
+            continue
+        res1_frac = float(res1) / float(max(1, n_tot))
+        nonpy_frac = float(nonpy_n) / float(max(1, res1))
+        py_frac = 1.0 - nonpy_frac
+        fin_emp_frac = float(fin_emp) / float(max(1, res1))
+        has_editor = "str_replace_editor" in tool_set
+        has_submit = "submit" in tool_set
+        if has_editor and (not has_submit) and fin_emp_frac < 0.50:
+            tier = 0  # Exact canonical OpenHands (`execute_bash` + `str_replace_editor` + non-empty `finish`)
+            sub_w = 1.25
+        elif has_editor:
+            tier = 1  # OpenHands requiring lightweight terminal/OBSERVATION normalization
+            sub_w = 1.00
+        else:
+            tier = 2  # Bash-only JSON `<tool_response>` trajectories
+            sub_w = 0.75
+        probed.append({
+            "sub": sub,
+            "gz_p": gz_p,
+            "gz_bytes": gz_bytes,
+            "tier": tier,
+            "sub_w": sub_w,
+            "res1_frac": res1_frac,
+            "nonpy_frac": nonpy_frac,
+            "py_frac": py_frac,
+            "fin_emp_frac": fin_emp_frac,
+        })
+
+    if not probed:
+        return []
+
+    # Order within each tier so multilingual & high-resolution repos mount FIRST (`<12s` to first shard!)
+    probed.sort(key=lambda x: (x["tier"], -round(x["nonpy_frac"], 2), -round(x["res1_frac"], 2), x["sub"]))
+
+    # Allocate `max_total_toks` by tier (`55%` Tier 0, `33%` Tier 1, `12%` Tier 2, renormalized over present tiers)
+    tier_shares = {0: 0.55, 1: 0.33, 2: 0.12}
+    present_tiers = {x["tier"] for x in probed}
+    tot_share = sum(tier_shares[t] for t in present_tiers) or 1.0
+    tasks = []
+    for x in probed:
+        if int(max_total_toks) > 0:
+            n_in_tier = sum(1 for y in probed if y["tier"] == x["tier"])
+            t_budget = float(max_total_toks) * (tier_shares[x["tier"]] / tot_share)
+            sub_max = max(4_000_000, int(round(t_budget / max(1, n_in_tier))))
+        else:
+            sub_max = 0
+        # Dynamic uniform Python thinning (`#6d2cd84`) derived purely from `gz_bytes * res1_frac * py_frac` (`0` hardcoding)
+        py_keep_u16 = 65536
+        est_py_toks = float(x["gz_bytes"]) * 0.44 * float(x["res1_frac"]) * float(x["py_frac"])
+        py_cap_frac = 0.58 if x["nonpy_frac"] > 0.01 else 0.78
+        if sub_max > 0 and x["gz_bytes"] >= (64 << 20) and x["py_frac"] >= 0.65 and est_py_toks > (py_cap_frac + 0.05) * float(sub_max):
+            keep_p = min(1.0, (py_cap_frac * float(sub_max)) / max(1.0, est_py_toks))
+            py_keep_u16 = max(128, min(65536, int(keep_p * 65536.0)))
+        tasks.append((x["sub"], x["gz_p"], int(sub_max), int(py_keep_u16), float(x["sub_w"]), int(x["tier"])))
+    return tasks
+
+
+def _extra_subset_one(sub_name: str, gz_path: str, max_toks: int, py_keep_u16: int, sub_w: float, stop_flag_path: str):
     (
         ctok,
         tagger,
@@ -1545,6 +1664,7 @@ def _extra_subset_worker(sub_name: str, gz_path: str, max_toks: int, stop_flag_p
     eos_id = int(ctok.eos_id)
     sys_bodies_dict = getattr(ctok, "system_bodies", None) or {}
     canon_sys_body = next(iter(sys_bodies_dict.keys()), "")
+    known_sys_bodies = set(sys_bodies_dict.keys())
 
     tok_chunks = []
     cat_chunks = []
@@ -1555,18 +1675,7 @@ def _extra_subset_worker(sub_name: str, gz_path: str, max_toks: int, stop_flag_p
     first_target = 3_200_000
     steady_target = 9_600_000
 
-    stream_ctx = None
     try:
-        gz_bytes = os.path.getsize(gz_path) if os.path.isfile(gz_path) else 0
-        py_keep_u16 = 65536
-        _py_pools = {"b4": 540_000_000.0, "b1": 1_400_000_000.0, "c5": 1_500_000_000.0, "c4": 2_400_000_000.0}
-        if max_toks > 0 and sub_name in _py_pools and gz_bytes >= (64 << 20):
-            # Prevent language-sorted prefix trap (`#6d2cd84`, `#04556b5`): `b4, b1, c5, c4` store Python first
-            # and Go/TS/JS/Rust/Java/PHP at the tail; subsample Python uniformly before `json.loads` while
-            # keeping 100% of non-Python multilingual trajectories!
-            py_pool = _py_pools[sub_name]
-            keep_p = min(1.0, (0.58 * float(max_toks)) / py_pool)
-            py_keep_u16 = max(128, min(65536, int(keep_p * 65536.0)))
         try:
             import pyarrow as pa
             stream_ctx = pa.input_stream(gz_path, compression="gzip", buffer_size=8 << 20)
@@ -1616,13 +1725,11 @@ def _extra_subset_worker(sub_name: str, gz_path: str, max_toks: int, stop_flag_p
                     rk = _canon_repo_key(str(d.get("repo_key", "") or d.get("repo", "")))
                     if rk and (rk in holdout_repos_canon or _is_holdout_repo(rk, seed, eff_holdout_mod)):
                         continue
-                    # Tier R0 (brand-new unseen repos) & Tier R1/multilingual (`language != "python"`) get 100% priority;
-                    # Python Tier R2 (`rk in active_py_repos_canon`) is hash-gated (@sr-19 #b8b3501, @sr-67 #0ecdd13)
+                    # Tier R0 (unseen repos) & Tier R1 (non-Python multilingual) keep 100%; Python Tier R2 keeps 30%
                     if rk and rk in active_py_repos_canon and str(d.get("language", "")).lower() == "python":
-                        _r2_keep = {"a": 30, "b3": 35, "b1": 20}.get(sub_name, 100)
-                        if _r2_keep < 100 and (sub_name != "b1" or py_keep_u16 >= 65536):
+                        if py_keep_u16 >= 32768:
                             sid_s = str(d.get("id", "") or line_idx)
-                            if (_hash64_nonzero(sid_s.encode("utf-8")) % 100) >= _r2_keep:
+                            if (_hash64_nonzero(sid_s.encode("utf-8")) % 100) >= 30:
                                 continue
                     s = d.get("text", "")
                     if not isinstance(s, str) or len(s) < 128:
@@ -1633,8 +1740,7 @@ def _extra_subset_worker(sub_name: str, gz_path: str, max_toks: int, stop_flag_p
                         s = s[17:]
                     if s.endswith("<|end_of_text|>"):
                         s = s[:-15]
-                    if sub_name in ("a", "c5", "c4"):
-                        s = _normalize_extra_session(s, sub_name, rk, canon_sys_body)
+                    s = _normalize_extra_session(s, rk, canon_sys_body, known_sys_bodies)
                     ids_body = ctok.encode_array(s)
                     if len(ids_body) < 16:
                         continue
@@ -1652,22 +1758,39 @@ def _extra_subset_worker(sub_name: str, gz_path: str, max_toks: int, stop_flag_p
                     tot_toks += L
                     target_chunk = first_target if seq_id == 0 else steady_target
                     if buf_toks >= target_chunk:
-                        _flush_extra_shard(out_dir, sub_name, seq_id, tok_chunks, cat_chunks, doc_lens)
+                        _flush_extra_shard(out_dir, sub_name, sub_w, seq_id, tok_chunks, cat_chunks, doc_lens)
                         seq_id += 1
                         buf_toks = 0
                     if max_toks > 0 and tot_toks >= max_toks:
                         stopped = True
                         break
         if doc_lens and not os.path.exists(stop_flag_path):
-            _flush_extra_shard(out_dir, sub_name, seq_id, tok_chunks, cat_chunks, doc_lens)
+            _flush_extra_shard(out_dir, sub_name, sub_w, seq_id, tok_chunks, cat_chunks, doc_lens)
     except BaseException:
         traceback.print_exc()
 
 
-class AsyncExtraBuilder:
-    """Rank-0 pre-CUDA forked manager for `/data/train/extra/` shards with guaranteed process cleanup."""
+def _extra_pool_worker(tasks: list, next_idx_val, stop_flag_path: str):
+    """Pre-CUDA forked 4-worker queue consumer over discovered `extra/` subsets (`os.nice(10)`, bounded CPU)."""
+    try:
+        os.nice(10)
+    except Exception:
+        pass
+    n_tasks = len(tasks)
+    while not os.path.exists(stop_flag_path):
+        with next_idx_val.get_lock():
+            idx = int(next_idx_val.value)
+            next_idx_val.value = idx + 1
+        if idx >= n_tasks:
+            break
+        sub_name, gz_p, sub_max, py_keep_u16, sub_w, _tier = tasks[idx]
+        _extra_subset_one(sub_name, gz_p, sub_max, py_keep_u16, sub_w, stop_flag_path)
 
-    BANNED_SUBSETS = {"b2", "b5"}
+
+class AsyncExtraBuilder:
+    """Rank-0 pre-CUDA forked manager for `/data/train/extra/` shards with runtime discovery & guaranteed cleanup."""
+
+    MAX_CONCURRENT_WORKERS = 4
 
     def __init__(
         self,
@@ -1681,7 +1804,7 @@ class AsyncExtraBuilder:
         eff_holdout_mod: int,
         out_dir: str,
         only_resolved: bool = True,
-        max_total_toks: int = 240_000_000,
+        max_total_toks: int = 900_000_000,
     ):
         global _EXTRA_WORKER_CTX
         self.out_dir = out_dir
@@ -1690,27 +1813,19 @@ class AsyncExtraBuilder:
         self._seen_keys = set()
         self.total_ready_toks = 0
         self.total_ready_docs = 0
+        self.resolved_specs = ""
 
-        if not specs_str or not extra_dir or not os.path.isdir(extra_dir):
+        t_disc0 = time.perf_counter()
+        tasks = _discover_extra_subsets(extra_dir, specs_str, bool(only_resolved), int(max_total_toks))
+        self.discover_s = round(time.perf_counter() - t_disc0, 3)
+        if not tasks:
             return
-        raw_subs = [x.strip() for x in str(specs_str).split(",") if x.strip()]
-        valid_subs = []
-        for sub in raw_subs:
-            if sub in self.BANNED_SUBSETS:
-                continue
-            gz_p = os.path.join(extra_dir, sub, "sessions.jsonl.gz")
-            if os.path.isfile(gz_p) and sub not in [v[0] for v in valid_subs]:
-                valid_subs.append((sub, gz_p))
-        if not valid_subs:
-            return
+        self.resolved_specs = ",".join(f"{t[0]}(T{t[5]}:{t[2] // 1_000_000}M)" for t in tasks)
 
         os.makedirs(out_dir, exist_ok=True)
-        per_worker_max = (
-            max(4_000_000, int(max_total_toks) // len(valid_subs))
-            if int(max_total_toks) > 0
-            else 0
-        )
         mp_ctx = multiprocessing.get_context("fork")
+        next_idx_val = mp_ctx.Value("i", 0)
+        n_workers = min(self.MAX_CONCURRENT_WORKERS, len(tasks))
         _EXTRA_WORKER_CTX = (
             ctok,
             tagger,
@@ -1722,10 +1837,10 @@ class AsyncExtraBuilder:
             bool(only_resolved),
         )
         try:
-            for sub_name, gz_p in valid_subs:
+            for _ in range(n_workers):
                 p = mp_ctx.Process(
-                    target=_extra_subset_worker,
-                    args=(sub_name, gz_p, per_worker_max, self.stop_flag_path),
+                    target=_extra_pool_worker,
+                    args=(tasks, next_idx_val, self.stop_flag_path),
                     daemon=True,
                 )
                 p.start()
@@ -2616,7 +2731,7 @@ class StageLoader:
                 o_np = np.load(m["offs"])
                 sh_id = len(self._extra_shards)
                 self._extra_shards.append((t_mm, c_mm))
-                self._extra_pool_entries.append((sh_id, o_np, str(m.get("sub", "a"))))
+                self._extra_pool_entries.append((sh_id, o_np, float(m.get("sub_w", 1.0))))
                 self._extra_mounted_keys.add(k)
                 added += 1
         return added
@@ -2638,16 +2753,14 @@ class StageLoader:
         warm = min(max(int(self.orphan_prefix), 1024), T // 8)
         stride_gp = max(1024, T - warm)
         segs = []
-        # Sample up to ~2,400 docs across all mounted subsets (`b4,b3,a,b1`) so language & subset order is 100% mixed
-        max_docs_sample = 2400
+        # Sample up to ~2,600 docs across all mounted shards weighted by schema-tier `sub_w` (`0` subset hardcoding)
+        max_docs_sample = 2600
         tot_avail = sum(len(o_np) for _, o_np, _ in entries)
-        for sh_id, o_np, sub_nm in entries:
+        for sh_id, o_np, sub_mult in entries:
             n_d = len(o_np)
             if n_d <= 0:
                 continue
-            # Slight Tier-0 priority (`1.15x`) for exact twin `b4` and multilingual rescue `b3`
-            sub_mult = 1.15 if sub_nm in ("b4", "b3") else 1.0
-            take_n = min(n_d, max(16, int(round(max_docs_sample * sub_mult * (n_d / max(1, tot_avail))))))
+            take_n = min(n_d, max(16, int(round(max_docs_sample * float(sub_mult) * (n_d / max(1, tot_avail))))))
             if take_n < n_d:
                 start_idx = int((ex_ep * take_n * 0.61803398875) % n_d)
                 perm_sh = np.random.default_rng(self.data_seed + 31_337 * sh_id + (ex_ep // max(1, n_d // take_n))).permutation(n_d)
@@ -3258,8 +3371,43 @@ def calibrate_repoprior_logit_debias(
                 best_n0 = float(n0)
                 best_vec = b_row.view(V).detach().clone()
 
+    if world > 1 and dist.is_initialized():
+        cal_ctrl = torch.tensor(
+            [
+                1.0 if temp_applied else 0.0,
+                float(best_inv_temp),
+                float(best_tau),
+                float(best_n0),
+                float(cur_base_bpb),
+                float(best_bpb),
+            ],
+            dtype=torch.float64,
+            device=device,
+        )
+        dist.broadcast(cal_ctrl, src=0)
+        temp_applied = bool(cal_ctrl[0].item() > 0.5)
+        best_inv_temp = float(cal_ctrl[1].item())
+        best_tau = float(cal_ctrl[2].item())
+        best_n0 = float(cal_ctrl[3].item())
+        cur_base_bpb = float(cal_ctrl[4].item())
+        best_bpb = float(cal_ctrl[5].item())
+        if cal_head_temp:
+            if temp_applied:
+                model.lm_head.weight.copy_((W_orig.float() * best_inv_temp).to(model.lm_head.weight.dtype))
+            else:
+                model.lm_head.weight.copy_(W_orig.to(model.lm_head.weight.dtype))
+            model.mark_weights_dirty()
+        if best_tau > 0.0:
+            raw_pen_sync = np.zeros(V, dtype=np.float32)
+            raw_pen_sync[act_mask] = np.maximum(0.0, np.log(float(best_n0) / np.maximum(n_eff[act_mask], 1.0)))
+            best_vec = ((-float(best_tau)) * torch.from_numpy(raw_pen_sync).to(device=device, dtype=torch.float32))
+        else:
+            best_vec = None
+
     if best_vec is not None:
         model.logit_bias.copy_(best_vec)
+    else:
+        model.logit_bias.zero_()
     return {
         "inv_temp": best_inv_temp,
         "temp_applied": temp_applied,
@@ -3459,7 +3607,7 @@ def clock_wsd_schedule(
         mult = float(min_lr_mult) + (1.0 - float(min_lr_mult)) * f_u
         cd = max(0.0, min(1.0, (p - 0.65) / 0.35))
         return float(peak_lr) * mult, cd
-    df = max(0.02, min(0.50, float(wsd_decay)))
+    df = max(0.02, min(0.90, float(wsd_decay)))
     stable_end = max(wf + 1e-4, 1.0 - df)
     if p <= stable_end:
         return float(peak_lr), 0.0
@@ -3492,7 +3640,7 @@ def fball_lr_integral_scale(
             cum = a_w + ld * (m * u + (1.0 - m) * int_f)
         frac = max(0.0, min(1.0, cum / a_tot))
         return 1.0 - (1.0 - r_f) * frac
-    df = max(0.02, min(0.50, float(wsd_decay)))
+    df = max(0.02, min(0.90, float(wsd_decay)))
     s = max(wf + 1e-4, 1.0 - df)
     ld = max(1e-6, 1.0 - s)
     a_s = max(0.0, s - wf)
@@ -3933,6 +4081,11 @@ def _run_training_core(
     p_extra_cur = 0.0
     prim_passes_cur = 0.0
     paused_eval_s = 0.0
+    if opt_world > 1 and dist.is_initialized():
+        wb_sync = torch.tensor([float(wall_budget_s)], dtype=torch.float64, device=device)
+        dist.broadcast(wb_sync, src=0)
+        wall_budget_s = float(wb_sync.item())
+
     t_loop0 = time.perf_counter()
     last_log_t = t_loop0
     ema_loss = None
@@ -3945,17 +4098,35 @@ def _run_training_core(
                 break
             raw_wall = time.perf_counter() - t_loop0
             elapsed_train = raw_wall - paused_eval_s
+            stop_now = (max_steps <= 0) and (
+                elapsed_train >= wall_budget_s or raw_wall >= wall_budget_s + 28.0
+            )
             if opt_world > 1 and dist.is_initialized():
-                sync_t = torch.tensor([float(elapsed_train), float(raw_wall)], dtype=torch.float32, device=device)
-                dist.all_reduce(sync_t, op=dist.ReduceOp.MAX)
-                elapsed_train = float(sync_t[0].item())
-                raw_wall = float(sync_t[1].item())
-            if max_steps <= 0 and (elapsed_train >= wall_budget_s or raw_wall >= wall_budget_s + 28.0):
+                # Rank 0 is the single source of truth for wall-clock stop, `prog`, and `prim_passes_cur`
+                # (fixes `nanotb/317` per-rank `wall_budget_s` boundary divergence at `prog -> 1.0`).
+                loop_ctrl = torch.tensor(
+                    [float(elapsed_train), float(raw_wall), 1.0 if stop_now else 0.0, float(prim_passes_cur)],
+                    dtype=torch.float64,
+                    device=device,
+                )
+                dist.broadcast(loop_ctrl, src=0)
+                elapsed_train = float(loop_ctrl[0].item())
+                raw_wall = float(loop_ctrl[1].item())
+                stop_now = bool(loop_ctrl[2].item() > 0.5)
+                prim_passes_sync = float(loop_ctrl[3].item())
+            else:
+                prim_passes_sync = float(prim_passes_cur)
+            if stop_now:
                 break
 
             # Deterministic step-locked Stage 1 -> Stage 2 transition (identical token count across all 8 arms!)
             if cur_stage == 1 and step >= int(args.stage1_steps):
                 ep_s1, frac_s1 = loader.cursor_state(prim_s1_steps_done)
+                if opt_world > 1 and dist.is_initialized():
+                    s1_cur_t = torch.tensor([float(ep_s1), float(frac_s1)], dtype=torch.float64, device=device)
+                    dist.broadcast(s1_cur_t, src=0)
+                    ep_s1 = int(round(float(s1_cur_t[0].item())))
+                    frac_s1 = float(s1_cur_t[1].item())
                 loader.stop()
                 if hot_swap_meta_fn is not None:
                     new_m = hot_swap_meta_fn(epoch_cache)
@@ -3986,6 +4157,8 @@ def _run_training_core(
             ids_1d, cu_1d, mx_len, pos_1d, dk_1d, tgt_1d, cat_1d, val_1d, goff_1d, ep_cur, ep_frac, is_extra = loader.next(device)
             cur_epoch_seen = max(cur_epoch_seen, int(ep_cur))
             prim_passes_cur = max(prim_passes_cur, float(ep_cur) + float(ep_frac))
+            if opt_world <= 1 or not dist.is_initialized():
+                prim_passes_sync = float(prim_passes_cur)
             N_loc = int(ids_1d.shape[0])
 
             prog = (
@@ -4000,8 +4173,8 @@ def _run_training_core(
             adam_lr = peak_adam_lr * (lr / max(1e-12, peak_muon_lr))
 
             # Pass-Triggered + Target-Domain WSD Cooldown `/data/train/extra/` mixing schedule (`p_extra -> 0.00`)
-            if extra_enabled and prim_passes_cur >= extra_min_passes:
-                r_up = min(1.0, (prim_passes_cur - extra_min_passes) / extra_ramp_passes)
+            if extra_enabled and prim_passes_sync >= extra_min_passes:
+                r_up = min(1.0, (prim_passes_sync - extra_min_passes) / extra_ramp_passes)
                 p_peak = extra_max_frac * r_up
                 if mom_cd_frac <= 0.0:
                     p_extra_cur = p_peak
@@ -4224,116 +4397,74 @@ def _run_training_core(
     # ---- Post-Training Pure-Static Model Selection on Held-Out `cal_docs` (`raw` vs `chord_swa` vs `sphere_swa`) ----
     t_post0 = time.perf_counter()
     variants = {}
+    fast_post = (arm_tag == "ddp_full")
+
+    def _eval_cand(cand_name: str):
+        model.logit_bias.zero_()
+        c_cal, _ = ev.eval_docs(model, cal_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
+        if fast_post:
+            variants[cand_name] = {"cal_bpb": c_cal["args_bpb"]}
+        else:
+            c_uns, _ = ev.eval_docs(model, unseen_test_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
+            c_seen, _ = ev.eval_docs(model, seen_probe_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
+            variants[cand_name] = {
+                "cal_bpb": c_cal["args_bpb"],
+                "unseen_bpb": c_uns["args_bpb"],
+                "unseen_synth_bpb": c_uns["synth_bpb"],
+                "unseen_copy_bpb": c_uns["copy_bpb"],
+                "seen_bpb": c_seen["args_bpb"],
+                "mem_gap_bpb": round(c_uns["args_bpb"] - c_seen["args_bpb"], 6),
+                "doc_bits": c_uns["doc_bits"],
+                "doc_bytes": c_uns["doc_bytes"],
+            }
+        return c_cal
 
     # 1. Raw final iterate
     opt.restore_final_to_model()
-    model.logit_bias.zero_()
-    raw_cal, _ = ev.eval_docs(model, cal_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-    raw_uns, _ = ev.eval_docs(model, unseen_test_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-    raw_seen, _ = ev.eval_docs(model, seen_probe_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-    variants["raw"] = {
-        "cal_bpb": raw_cal["args_bpb"],
-        "unseen_bpb": raw_uns["args_bpb"],
-        "unseen_synth_bpb": raw_uns["synth_bpb"],
-        "unseen_copy_bpb": raw_uns["copy_bpb"],
-        "seen_bpb": raw_seen["args_bpb"],
-        "mem_gap_bpb": round(raw_uns["args_bpb"] - raw_seen["args_bpb"], 6),
-        "doc_bits": raw_uns["doc_bits"],
-        "doc_bytes": raw_uns["doc_bytes"],
-    }
+    raw_cal = _eval_cand("raw")
 
-    if opt.swa_n >= 2:
+    has_swa_eval = bool(opt.swa_n >= 2)
+    has_pema_eval = bool(opt.pema_n >= 2)
+    if opt_world > 1 and dist.is_initialized():
+        snap_flags = torch.tensor(
+            [1 if has_swa_eval else 0, 1 if has_pema_eval else 0], dtype=torch.int32, device=device
+        )
+        dist.all_reduce(snap_flags, op=dist.ReduceOp.MIN)
+        has_swa_eval = bool(snap_flags[0].item() > 0)
+        has_pema_eval = bool(snap_flags[1].item() > 0)
+
+    if has_swa_eval:
         # 2. Euclidean Chord SWA (`reproject_sphere=False`)
         opt.sync_swa_to_model(reproject_sphere=False)
-        model.logit_bias.zero_()
-        ch_cal, _ = ev.eval_docs(model, cal_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        ch_uns, _ = ev.eval_docs(model, unseen_test_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        ch_seen, _ = ev.eval_docs(model, seen_probe_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        variants["chord_swa"] = {
-            "cal_bpb": ch_cal["args_bpb"],
-            "unseen_bpb": ch_uns["args_bpb"],
-            "unseen_synth_bpb": ch_uns["synth_bpb"],
-            "unseen_copy_bpb": ch_uns["copy_bpb"],
-            "seen_bpb": ch_seen["args_bpb"],
-            "mem_gap_bpb": round(ch_uns["args_bpb"] - ch_seen["args_bpb"], 6),
-            "doc_bits": ch_uns["doc_bits"],
-            "doc_bytes": ch_uns["doc_bytes"],
-        }
+        _eval_cand("chord_swa")
 
         # 3. Partial Frobenius Sphere-Retracted SWA (`sphere_alpha=0.7`, `@sr-28 #6a5640c`)
         opt.sync_swa_to_model(reproject_sphere=True, sphere_alpha=0.7)
-        model.logit_bias.zero_()
-        sp07_cal, _ = ev.eval_docs(model, cal_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        sp07_uns, _ = ev.eval_docs(model, unseen_test_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        sp07_seen, _ = ev.eval_docs(model, seen_probe_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        variants["sphere_swa_07"] = {
-            "cal_bpb": sp07_cal["args_bpb"],
-            "unseen_bpb": sp07_uns["args_bpb"],
-            "unseen_synth_bpb": sp07_uns["synth_bpb"],
-            "unseen_copy_bpb": sp07_uns["copy_bpb"],
-            "seen_bpb": sp07_seen["args_bpb"],
-            "mem_gap_bpb": round(sp07_uns["args_bpb"] - sp07_seen["args_bpb"], 6),
-            "doc_bits": sp07_uns["doc_bits"],
-            "doc_bytes": sp07_uns["doc_bytes"],
-        }
+        _eval_cand("sphere_swa_07")
 
         # 4. Full Frobenius Sphere-Reprojected SWA (`sphere_alpha=1.0`, `DIGEST_02 §6.3`)
         opt.sync_swa_to_model(reproject_sphere=True, sphere_alpha=1.0)
-        model.logit_bias.zero_()
-        sp_cal, _ = ev.eval_docs(model, cal_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        sp_uns, _ = ev.eval_docs(model, unseen_test_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        sp_seen, _ = ev.eval_docs(model, seen_probe_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        variants["sphere_swa"] = {
-            "cal_bpb": sp_cal["args_bpb"],
-            "unseen_bpb": sp_uns["args_bpb"],
-            "unseen_synth_bpb": sp_uns["synth_bpb"],
-            "unseen_copy_bpb": sp_uns["copy_bpb"],
-            "seen_bpb": sp_seen["args_bpb"],
-            "mem_gap_bpb": round(sp_uns["args_bpb"] - sp_seen["args_bpb"], 6),
-            "doc_bits": sp_uns["doc_bits"],
-            "doc_bytes": sp_uns["doc_bytes"],
-        }
+        _eval_cand("sphere_swa")
 
-    if opt.pema_n >= 2:
+    if has_pema_eval:
         # 5. Continuous EDM2 Power-EMA Chord (`Karras et al. 2024`, `@sr-39 #6d2cd84`)
         opt.sync_pema_to_model(reproject_sphere=False, sphere_alpha=0.0)
-        model.logit_bias.zero_()
-        pm_cal, _ = ev.eval_docs(model, cal_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        pm_uns, _ = ev.eval_docs(model, unseen_test_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        pm_seen, _ = ev.eval_docs(model, seen_probe_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        variants["pema_chord"] = {
-            "cal_bpb": pm_cal["args_bpb"],
-            "unseen_bpb": pm_uns["args_bpb"],
-            "unseen_synth_bpb": pm_uns["synth_bpb"],
-            "unseen_copy_bpb": pm_uns["copy_bpb"],
-            "seen_bpb": pm_seen["args_bpb"],
-            "mem_gap_bpb": round(pm_uns["args_bpb"] - pm_seen["args_bpb"], 6),
-            "doc_bits": pm_uns["doc_bits"],
-            "doc_bytes": pm_uns["doc_bytes"],
-        }
+        _eval_cand("pema_chord")
 
         # 6. Continuous EDM2 Power-EMA Partial Frobenius Sphere (`sphere_alpha=0.7`)
         opt.sync_pema_to_model(reproject_sphere=True, sphere_alpha=0.7)
-        model.logit_bias.zero_()
-        pms_cal, _ = ev.eval_docs(model, cal_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        pms_uns, _ = ev.eval_docs(model, unseen_test_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        pms_seen, _ = ev.eval_docs(model, seen_probe_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-        variants["pema_sphere_07"] = {
-            "cal_bpb": pms_cal["args_bpb"],
-            "unseen_bpb": pms_uns["args_bpb"],
-            "unseen_synth_bpb": pms_uns["synth_bpb"],
-            "unseen_copy_bpb": pms_uns["copy_bpb"],
-            "seen_bpb": pms_seen["args_bpb"],
-            "mem_gap_bpb": round(pms_uns["args_bpb"] - pms_seen["args_bpb"], 6),
-            "doc_bits": pms_uns["doc_bits"],
-            "doc_bytes": pms_uns["doc_bytes"],
-        }
+        _eval_cand("pema_sphere_07")
 
     # Pick best weight variant strictly on unseen `cal_docs` (zero unseen_test leakage!)
+    cand_order = list(variants.keys())
     if raw_cal["bytes_args"] > 0:
-        best_var_name = min(variants.keys(), key=lambda k: variants[k]["cal_bpb"])
+        best_var_name = min(cand_order, key=lambda k: variants[k]["cal_bpb"])
     else:
         best_var_name = "sphere_swa_07" if "sphere_swa_07" in variants else ("pema_sphere_07" if "pema_sphere_07" in variants else ("sphere_swa" if "sphere_swa" in variants else "raw"))
+    if opt_world > 1 and dist.is_initialized() and cand_order:
+        win_idx_t = torch.tensor([cand_order.index(best_var_name)], dtype=torch.int64, device=device)
+        dist.broadcast(win_idx_t, src=0)
+        best_var_name = cand_order[int(win_idx_t.item())]
     if best_var_name == "raw":
         opt.restore_final_to_model()
     elif best_var_name == "chord_swa":
@@ -4392,8 +4523,23 @@ def _run_training_core(
         else:
             model.logit_bias.zero_()
     else:
-        debias_uns_bpb = variants[best_var_name]["unseen_bpb"]
         model.logit_bias.zero_()
+        debias_uns_bpb = None
+
+    if "unseen_bpb" not in variants[best_var_name]:
+        ch_uns, _ = ev.eval_docs(model, unseen_test_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
+        ch_seen, _ = ev.eval_docs(model, seen_probe_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
+        variants[best_var_name].update({
+            "unseen_bpb": ch_uns["args_bpb"],
+            "unseen_synth_bpb": ch_uns["synth_bpb"],
+            "unseen_copy_bpb": ch_uns["copy_bpb"],
+            "seen_bpb": ch_seen["args_bpb"],
+            "mem_gap_bpb": round(ch_uns["args_bpb"] - ch_seen["args_bpb"], 6),
+            "doc_bits": ch_uns["doc_bits"],
+            "doc_bytes": ch_uns["doc_bytes"],
+        })
+    if debias_uns_bpb is None:
+        debias_uns_bpb = variants[best_var_name]["unseen_bpb"]
 
     chosen = variants[best_var_name]
     post_eval_s = round(time.perf_counter() - t_post0, 2)
@@ -4797,7 +4943,7 @@ def _run_ddp_full_mode(
     torch.manual_seed(int(args.seed))
     if device.type == "cuda":
         torch.cuda.manual_seed_all(int(args.seed))
-    model = M.MHGAU(m_cfg).to(device)
+    model = M.MHGAU(m_cfg, init_weights=False).to(device)
     model.reset_parameters(seed=int(args.seed))
     _attach_surface_rows_if_enabled(
         model, ctok, ev.tagger, bool(args.use_surface_emb), bool(args.use_surface_head)
@@ -4852,16 +4998,20 @@ def _run_ddp_full_mode(
     ev.prepare_docs(unseen_test_docs)
     ev.prepare_docs(seen_probe_docs)
 
+    if world > 1 and dist.is_initialized():
+        dist.barrier()
+
     elapsed_pre = time.perf_counter() - t_script_start
-    wall_budget_s = max(15.0, float(args.target_train_wall) - elapsed_pre - 22.0)
+    wall_budget_s = max(15.0, float(args.target_train_wall) - elapsed_pre - 14.0)
+    if world > 1 and dist.is_initialized():
+        wb_t = torch.tensor([float(wall_budget_s)], dtype=torch.float64, device=device)
+        dist.broadcast(wb_t, src=0)
+        wall_budget_s = float(wb_t.item())
     m_steps = (
         tuple(int(x) for x in str(args.milestone_steps).split(",") if x.strip())
         if args.milestone_steps
         else ()
     )
-
-    if world > 1 and dist.is_initialized():
-        dist.barrier()
 
     summ, _, _ = _run_training_core(
         arm_tag="ddp_full",
@@ -4939,8 +5089,8 @@ def parse():
     p.add_argument("--arm_ids", type=str, default="0,1,2,3,4,5,6,7")
     p.add_argument("--arm8_sub_toks", type=int, default=18_000_000)
     p.add_argument("--arm_wall_cap_s", type=float, default=585.0)
-    p.add_argument("--target_train_wall", type=float, default=3390.0)
-    p.add_argument("--milestone_steps", type=str, default="3000,6000,9000")
+    p.add_argument("--target_train_wall", type=float, default=3462.0)
+    p.add_argument("--milestone_steps", type=str, default="")
     p.add_argument("--max_steps", type=int, default=0)
     p.add_argument("--max_docs", type=int, default=0)
     p.add_argument("--retok_workers", type=int, default=32)
@@ -4993,24 +5143,24 @@ def parse():
     p.add_argument("--res0_rel", type=float, default=0.20)
     p.add_argument("--dup_rel", type=float, default=0.24)
 
-    # `/data/train/extra/` 6-Pool Curated + Tier R0/R1 Priority + OpenHandsBashNorm(c5,c4) + ExtraRoleGate + WSD Cooldown
-    p.add_argument("--extra_specs", type=str, default="b4,b3,a,c5,c4,b1")
+    # `/data/train/extra/` Zero-Hardcoding `--extra_specs auto` 3-Tier Discovery + Content-Detected OpenHandsNorm + WSD Return
+    p.add_argument("--extra_specs", type=str, default="auto")
     p.add_argument("--extra_only_resolved", type=int, default=1)
-    p.add_argument("--extra_max_toks", type=int, default=780_000_000)
-    p.add_argument("--extra_min_passes", type=float, default=0.28)
-    p.add_argument("--extra_ramp_passes", type=float, default=0.16)
+    p.add_argument("--extra_max_toks", type=int, default=900_000_000)
+    p.add_argument("--extra_min_passes", type=float, default=0.02)
+    p.add_argument("--extra_ramp_passes", type=float, default=0.04)
     p.add_argument("--extra_max_frac", type=float, default=0.48)
     p.add_argument("--extra_cd_end_frac", type=float, default=0.00)
-    p.add_argument("--extra_cd_zero_at", type=float, default=0.80)
-    p.add_argument("--extra_role_gate", type=int, default=1)
+    p.add_argument("--extra_cd_zero_at", type=float, default=0.52)
+    p.add_argument("--extra_role_gate", type=int, default=0)
 
     # Optimizer & WSD Schedule (`PairSymWD` + `AdamC` + `FBall` + `Power-EMA`/`swa_wide` + `1/tau*`)
-    p.add_argument("--lr_mult", type=float, default=0.90)
+    p.add_argument("--lr_mult", type=float, default=0.88)
     p.add_argument("--base_muon_lr", type=float, default=0.020)
     p.add_argument("--base_adam_lr", type=float, default=0.008)
-    p.add_argument("--min_lr_mult", type=float, default=0.04)
+    p.add_argument("--min_lr_mult", type=float, default=0.02)
     p.add_argument("--warmup_frac", type=float, default=0.02)
-    p.add_argument("--wsd_decay", type=float, default=0.30)
+    p.add_argument("--wsd_decay", type=float, default=0.42)
     p.add_argument("--swa_start", type=float, default=0.58)
     p.add_argument("--swa_every", type=int, default=16)
     p.add_argument("--momentum", type=float, default=0.95)
@@ -5189,7 +5339,8 @@ def main():
                     max_total_toks=int(args.extra_max_toks),
                 )
                 print(
-                    f"[extra] spawned {len(extra_builder.procs)} pre-CUDA workers for specs='{extra_specs_str}' "
+                    f"[extra] spawned {len(extra_builder.procs)} pre-CUDA workers in {extra_builder.discover_s:.2f}s "
+                    f"for specs='{extra_builder.resolved_specs}' "
                     f"(max_toks={int(args.extra_max_toks) / 1e6:.0f}M, holdout_repos={len(holdout_repos_canon)})",
                     flush=True,
                 )

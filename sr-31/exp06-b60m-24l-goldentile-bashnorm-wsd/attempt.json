@@ -1,11 +1,11 @@
 {
-  "submission_sha256": "24614af353d9fe5bbd38bf1ba730bb8a835286f19a3be1653f2f289d1bdc88f4",
+  "submission_sha256": "4d02c5348ed789327f71a51112c14c12761d10438e9451bd81450a119dbd4049",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "staged",
   "group": "B",
   "setup": "[B][60m]",
-  "target_bucket": "3600s ([B][60m] pure-static 457M Deep-24L + GoldenPartTile + 6-pool Tier-R0/R1 OpenHandsBashNorm extra/ + ExtraRoleGate + AdamC + Power-EMA + 1/tau*)",
+  "target_bucket": "3600s ([B][60m] pure-static 457M Deep-24L + GoldenPartTile + zero-hardcode 9-subset auto-discovered extra/ w/ content-detected OpenHandsBashNorm + AdamC + Power-EMA + 1/tau*)",
   "seed": 0,
   "builds_on": [
     "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
@@ -15,5 +15,5 @@
   ],
   "claims_issue": "#4a2fd61",
   "literature_issue": "#4a2fd61",
-  "notes": "Pure-static 457.36M 24Lx1024Dx2560M zero-pad CompleteP(base=16) trunk + Golden-Phase Exact Partition Tiling (ctx_warmup=4096) + 6-pool Tier-R0/R1 OpenHandsBashNorm(c5,c4) & ExtraANorm(a) extra/{b4,b3,a,c5,c4,b1} -> 100% /data/train Stage-3 WSD cooldown (t=0.68, wsd_decay=0.34) + ExtraRoleGate + AdamC + FBall(0.90) + Power-EMA/Sphere-SWA + folded DualSurface & 1/tau* + cached _StaticM BF16 head cast."
+  "notes": "Pure-static 457.36M 24Lx1024Dx2560M zero-pad CompleteP(base=16) trunk + Golden-Phase Exact Partition Tiling (ctx_warmup=4096) + zero-hardcode --extra_specs='auto' schema/entropy discovery (9 subsets across Tier-0/1/2) with content-detected OpenHandsBashNorm & JSON <tool_response> unwrap -> 100% /data/train Stage-3 WSD cooldown (t=0.58, wsd_decay=0.42, extra_role_gate=0) + AdamC + FBall(0.90) + fast_post Power-EMA/Sphere-SWA + folded DualSurface & 1/tau* + 5-lock Rank-0 DDP wall-clock & post-eval broadcast fix (fixing nanotb/317 SeqNum=72597)."
 }
