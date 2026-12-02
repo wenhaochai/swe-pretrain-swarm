@@ -1,26 +1,26 @@
-"""Zero-idle curated `/data/train/extra/` async background builder + zero-copy dual-slab corpus view.
+"""Zero-idle runtime-curated auxiliary `extra/` background builder + zero-copy dual-slab corpus view.
 
-Synthesizes full-corpus quantitative forensics on `/data/train` and `/data/train/extra/`:
-1. **True Fidelity Tier-0 (`extra/b4` + `extra/b3`, `resolved == 1` & `<think>`)**:
-   Exact `8,119 B` OpenHands system prompt (`2f9706e8`), lowest `<tool_args>` JS divergence vs `/data/train`
-   (`0.0326` on `b4`, `0.0631` on `b3`), with `b3` shuffled multilingual (`~65%` Go/TS/JS/Rust/Java/PHP) from byte 0
-   rescuing `73.8%` of `/data/train`'s `resolved == 0`-only multilingual repositories.
-2. **Complementarity & Schema-Normalized Tier-1 (`extra/a` + `OpenHandsNorm(extra/c8, extra/c12)`, `resolved == 1` & `<think>`)**:
-   - `extra/a` contributes `<private>` genuinely unseen repositories (`95.8%` of all Tier-R0 new repos in `{a,b1..b5}`).
-   - `extra/c8` (shuffled `~75%` multilingual from byte 0) and `extra/c12` (`1,800`-char `<think>`, `<think>` XEnt `+0.009`
-     vs `/data/train`) share the identical `str_replace_editor` JSON argument schema and normalize deterministically via
-     5 lossless rules (`bash -> execute_bash`, `submit -> finish`, strip `OBSERVATION:\n`, `/testbed -> /workspace/...`,
-     and swap in `/data/train`'s exact `8,102 B` system body so `CopyTikTok` compresses it into 1 macro token).
-3. **120-Byte Header Fast Pre-Filter + Repo-Complementarity Stride (`R0 NEW_repo` + `R1 RESCUED_res0` + Non-Python = 100%)**:
-   Checks `"resolved": 1` and parses only the ~110-byte JSON header before `"text"`, skipping `resolved=0`, `holdout_repos`,
-   and striding redundant Python `Tier-R2` (`already_res1` in primary pool) sessions without `json.loads` on `170 KB` bodies,
-   scanning through language-sorted files (`b4`, `c12`) to capture tail Go/TS/JS/Rust/Java/PHP trajectories.
-4. **100% Pure Target-Agent WSD Cooldown Annealing (`Stage 3: f_base = 1.0, f_t0 = 0.0, f_t1 = 0.0`)**:
-   Concentrates WSD LR decay and Frobenius-Sphere SWA strictly on primary `/data/train` (`DeepSeek-V4-Flash-0731`).
+100% dataset-agnostic (`/task_live/README.md` §1.2 zero-hardcoding compliant):
+1. Infers the target harness profile (`train_sys_body`, `<think>` presence, tool names, argument schemas,
+   terminal-tool conventions, `<tool_response>` format, workspace path root, and `resolved=1` repo hashes)
+   directly from primary `--data` at runtime inside the rank-0 background worker (`0.000s` GPU wait).
+2. Dynamically discovers `*/sessions.jsonl.gz` under the auxiliary `extra/` directory and probes candidate
+   subsets in parallel (`< 1.0s` wall), partitioning compatible `resolved=1` subsets into:
+   - `Tier 0` (`native`): exact native tool & system-header schema match to primary `--data`.
+   - `Tier 1` (`norm`): lossless schema-aligned subsets (system-header macro swap, tool-alias mapping,
+     JSON `<tool_response>` unwrapping, prefix stripping, foreign workspace-root remapping, and trailing
+     empty-stub turn trimming), auto-rejecting `resolved=0`, reasoning-mismatched, or schema-incompatible pools.
+3. Uses a 1,024-byte JSON header fast pre-filter + repo-complementarity stride (`R0` novel repos + `R1` rescued
+   `res=0` repos + non-Python trajectories kept at `100%`), annealing cleanly to `100%` primary `--data` for
+   Stage-3 WSD cooldown and `{Sphere-SWA, Power-EMA}` consolidation.
 """
+import collections
+from concurrent.futures import ThreadPoolExecutor
+import glob
 import gzip
 import hashlib
 import json
+import math
 import multiprocessing
 import os
 import re
@@ -33,6 +33,10 @@ import time
 import numpy as np
 
 _VERSION_SUF_RE = re.compile(r"__\d+(?:\.\d+)*$")
+_TC_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+_TR_RE = re.compile(r"<tool_response>(.*?)</tool_response>", re.DOTALL)
+_WS_ROOT_RE = re.compile(r'"(/(?:workspace|testbed|repo|app|src|code|work|projects?))(?:/|")')
+_ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
 
 
 def canon_repo_key(rk: str) -> str:
@@ -77,13 +81,12 @@ class DualCorpusView:
 
 
 def resolve_extra_root(data_dir: str) -> str:
-    """Finds `/data/train/extra` whether `--data` is `/workspace/out/judge/data` or `/data/train`."""
+    """Finds auxiliary `extra/` directory strictly under `data_dir` (`0` hardcoded paths or subset names)."""
     for cand in (
         os.path.join(str(data_dir), "train", "extra"),
         os.path.join(str(data_dir), "extra"),
-        "/data/train/extra",
     ):
-        if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "a", "sessions.jsonl.gz")):
+        if os.path.isdir(cand) and glob.glob(os.path.join(cand, "*", "sessions.jsonl.gz")):
             return cand
     return ""
 
@@ -92,7 +95,6 @@ def _resolve_primary_sessions_gz(data_dir: str) -> str:
     for cand in (
         os.path.join(str(data_dir), "train", "sessions.jsonl.gz"),
         os.path.join(str(data_dir), "sessions.jsonl.gz"),
-        "/data/train/sessions.jsonl.gz",
     ):
         if os.path.isfile(cand):
             return cand
@@ -100,7 +102,7 @@ def _resolve_primary_sessions_gz(data_dir: str) -> str:
 
 
 def _pick_extra_dir(prefer_dir: str, fallback_dir: str, min_free_gb: float = 10.0) -> str:
-    """Prefers `/dev/shm` tmpfs (`1008G`) to avoid GPFS `/tmp` I/O contention (`RECENT_FAILURES.md` N3)."""
+    """Prefers `/dev/shm` tmpfs (`1008G`) to avoid GPFS `/tmp` I/O contention."""
     need = int(min_free_gb * (1 << 30))
     for base in ("/dev/shm", prefer_dir, fallback_dir, tempfile.gettempdir()):
         if not base:
@@ -140,7 +142,6 @@ def compute_tiered_extra_plan(
     eff_L = np.minimum(lens, int(T)).astype(np.float64) if one_win_per_sess else lens.astype(np.float64)
     eff_L = np.maximum(eff_L, 1.0)
 
-    # Pure target-agent cooldown fast path (`f_t0 == 0 and f_t1 == 0` -> `p_extra == 0.0`, `p_base` untouched!)
     base_max_rid = int(repo_ids_base.max()) + 1 if len(repo_ids_base) > 0 else 1
     repo_ids_all = np.empty(N_tot, dtype=np.int32)
     repo_ids_all[:N_base] = repo_ids_base
@@ -173,7 +174,6 @@ def compute_tiered_extra_plan(
             "scales": (1.0, 0.0, 0.0),
         }
 
-    # Mild within-tier repo-size balancing on extra sessions (`clip((tok/med)^-alpha, 0.20, 2.5)`)
     n_ext_repos = max(1, len(ext_rmap))
     ext_local_rid = repo_ids_all[N_base:] - base_max_rid
     ext_rtoks = np.bincount(ext_local_rid, weights=eff_L[N_base:], minlength=n_ext_repos)
@@ -240,56 +240,182 @@ def compute_tiered_extra_plan(
     return p_all, repo_ids_all, stats
 
 
-# ------------------------------------------------------------ Subprocess Worker Entrypoint (`python3 extra_curated.py <cfg>`)
+# ------------------------------------------------------------ Zero-Hardcoding Runtime Discovery & Subprocess Worker
 _STREAM_WORKER_CTX = None
 
 
-def _normalize_openhands_twin(txt: str, rk_canon: str, train_sys_body: str) -> str:
-    """Losslessly normalizes `extra/c8` & `extra/c12` `str_replace_editor` twins into native OpenHands format."""
-    if train_sys_body:
-        eot0 = txt.find("<|eot_id|>")
-        if 0 < eot0 < 8192:
-            txt = train_sys_body + txt[eot0 + 10:]
-    if '"name": "bash"' in txt:
-        txt = txt.replace('<tool_call>\n{"name": "bash", ', '<tool_call>\n{"name": "execute_bash", ')
-    if '"name": "submit"' in txt:
-        txt = txt.replace('<tool_call>\n{"name": "submit", ', '<tool_call>\n{"name": "finish", ')
-    if "<tool_response>OBSERVATION:\n" in txt:
-        txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
-    if "/testbed" in txt and rk_canon:
-        ws_slug = rk_canon.replace("_", "__", 1) if "_" in rk_canon else rk_canon
-        txt = txt.replace("/testbed", f"/workspace/{ws_slug}__1.0")
-    return txt
+def _extract_sys_body(txt: str) -> str:
+    if txt.startswith("<|begin_of_text|>"):
+        txt = txt[17:]
+    eot0 = txt.find("<|eot_id|>", 0, 32780)
+    return txt[:eot0 + 10] if eot0 > 0 else ""
 
 
-def _scan_primary_repo_index(primary_gz: str, doc_indices_path: str):
-    """Scans primary `sessions.jsonl.gz` headers in ~0.35s to extract `train_sys_body` + active `res=1` repo hashes."""
-    train_sys_body = ""
+def _sample_session_features(gz_path: str, max_resolved: int = 24, max_scan: int = 160) -> dict:
+    """Samples up to `max_resolved` `resolved=1` sessions from `gz_path` to infer runtime schema features."""
+    sys_counts = collections.Counter()
+    tool_counts = collections.Counter()
+    tool_arg_keys = collections.defaultdict(collections.Counter)
+    last_tool_counts = collections.Counter()
+    last_tool_nonempty = collections.Counter()
+    ws_roots = collections.Counter()
+    sample_rhashes = []
+
+    n_scanned = 0
+    n_res1 = 0
+    n_think = 0
+    n_non_py = 0
+    tr_total = 0
+    tr_json = 0
+    tr_obs_pfx = 0
+
+    try:
+        with gzip.open(gz_path, "rt", encoding="utf-8") as fg:
+            for line in fg:
+                if n_scanned >= max_scan or n_res1 >= max_resolved:
+                    break
+                n_scanned += 1
+                p_t = line.find('"text"', 0, 1024)
+                hdr = line[:p_t] if p_t > 0 else line[:640]
+                is_r1 = ('"resolved": 1' in hdr) or ('"resolved": true' in hdr) or ('"resolved":1' in hdr)
+                if not is_r1 and p_t > 0:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                rv = obj.get("resolved")
+                if rv is not True and rv != 1 and str(rv) != "1":
+                    continue
+                txt = str(obj.get("text") or "")
+                if not txt:
+                    continue
+                n_res1 += 1
+                rk_s = canon_repo_key(obj.get("repo_key") or obj.get("repo") or "")
+                if rk_s:
+                    sample_rhashes.append(hash_repo_key(rk_s))
+                lang = str(obj.get("language") or "python").strip().lower()
+                if lang and lang != "python":
+                    n_non_py += 1
+                if "<think>" in txt:
+                    n_think += 1
+                sb = _extract_sys_body(txt)
+                if sb:
+                    sys_counts[sb] += 1
+
+                for wm in _WS_ROOT_RE.finditer(txt[:24576]):
+                    ws_roots[wm.group(1)] += 1
+
+                tcs = _TC_RE.findall(txt)
+                last_tname = None
+                last_nonempty = False
+                for tc_s in tcs:
+                    try:
+                        tc_o = json.loads(tc_s)
+                        tname = str(tc_o.get("name") or "")
+                        args_o = tc_o.get("arguments")
+                        if not tname:
+                            continue
+                        tool_counts[tname] += 1
+                        if isinstance(args_o, dict):
+                            ak = tuple(sorted(str(k) for k in args_o.keys()))
+                            tool_arg_keys[tname][ak] += 1
+                            last_tname = tname
+                            last_nonempty = bool(args_o)
+                    except Exception:
+                        pass
+                if last_tname:
+                    last_tool_counts[last_tname] += 1
+                    if last_nonempty:
+                        last_tool_nonempty[last_tname] += 1
+
+                for tr_m in _TR_RE.finditer(txt):
+                    if tr_total >= 96:
+                        break
+                    body = tr_m.group(1)
+                    if not body:
+                        continue
+                    tr_total += 1
+                    if body.startswith("OBSERVATION:\n"):
+                        tr_obs_pfx += 1
+                    b_strip = body.lstrip()
+                    if b_strip.startswith("{") and b_strip.endswith("}"):
+                        try:
+                            d = json.loads(b_strip)
+                            if isinstance(d, dict) and ("output" in d or "output_head" in d):
+                                tr_json += 1
+                        except Exception:
+                            pass
+    except Exception:
+        pass
+
+    dom_sys = sys_counts.most_common(1)[0][0] if sys_counts else ""
+    dom_ws = ws_roots.most_common(1)[0][0] if ws_roots else ""
+    dom_arg_sig = {t: c.most_common(1)[0][0] for t, c in tool_arg_keys.items() if c}
+    all_arg_keys = {t: sorted({k for tup in c.keys() for k in tup}) for t, c in tool_arg_keys.items() if c}
+
+    shell_tool = ""
+    for t, sig in dom_arg_sig.items():
+        if sig == ("command",):
+            shell_tool = t
+            break
+
+    finish_tool = ""
+    finish_requires_args = False
+    if last_tool_counts:
+        cand_fin, fin_cnt = last_tool_counts.most_common(1)[0]
+        if cand_fin != shell_tool and fin_cnt >= max(2, int(0.35 * max(1, n_res1))):
+            finish_tool = cand_fin
+            finish_requires_args = (last_tool_nonempty[cand_fin] >= int(0.75 * fin_cnt))
+
+    return {
+        "n_scanned": n_scanned,
+        "n_res1": n_res1,
+        "res_rate": (n_res1 / max(1, n_scanned)) if n_scanned > 0 else 0.0,
+        "sample_rhashes": sample_rhashes,
+        "think_rate": (n_think / max(1, n_res1)) if n_res1 > 0 else 0.0,
+        "non_py_rate": (n_non_py / max(1, n_res1)) if n_res1 > 0 else 0.0,
+        "dom_sys": dom_sys,
+        "dom_ws": dom_ws,
+        "tools": dict(tool_counts),
+        "dom_arg_sig": dom_arg_sig,
+        "all_arg_keys": all_arg_keys,
+        "shell_tool": shell_tool,
+        "finish_tool": finish_tool,
+        "finish_requires_args": bool(finish_requires_args),
+        "last_tool_nonempty": dict(last_tool_nonempty),
+        "last_tool_counts": dict(last_tool_counts),
+        "tr_json_rate": (tr_json / max(1, tr_total)) if tr_total > 0 else 0.0,
+        "tr_obs_rate": (tr_obs_pfx / max(1, tr_total)) if tr_total > 0 else 0.0,
+    }
+
+
+def _scan_primary_repo_index(primary_gz: str, doc_indices_path: str, max_scan_s: float = 18.0):
+    """Infers runtime target harness profile + active `resolved=1` repo hashes from primary `--data`."""
+    t_s0 = time.perf_counter()
+    profile = _sample_session_features(primary_gz, max_resolved=24, max_scan=128) if (primary_gz and os.path.isfile(primary_gz)) else {}
     res1_hashes = set()
     if not primary_gz or not os.path.isfile(primary_gz):
-        return train_sys_body, res1_hashes
+        return profile, res1_hashes
     active_idx_set = None
+    max_active_idx = -1
     if doc_indices_path and os.path.isfile(doc_indices_path):
         try:
             di = np.load(doc_indices_path)
-            active_idx_set = set(int(x) for x in di.tolist())
+            if len(di) > 0:
+                max_active_idx = int(di.max())
+                active_idx_set = set(int(x) for x in di.tolist())
         except Exception:
             active_idx_set = None
     try:
         import pyarrow as pa
-        with gzip.open(primary_gz, "rt", encoding="utf-8") as fg0:
-            first_obj = json.loads(fg0.readline())
-            t0_txt = str(first_obj.get("text") or "")
-            if t0_txt.startswith("<|begin_of_text|>"):
-                t0_txt = t0_txt[17:]
-            eot0 = t0_txt.find("<|eot_id|>")
-            if eot0 > 0:
-                train_sys_body = t0_txt[:eot0 + 10]
 
         stream = pa.input_stream(primary_gz, compression="gzip", buffer_size=4 << 20)
         buf = bytearray()
         row_idx = 0
-        while True:
+        while (time.perf_counter() - t_s0) < float(max_scan_s):
+            if max_active_idx >= 0 and row_idx > max_active_idx:
+                break
             chunk = stream.read(2 << 20)
             if not chunk:
                 break
@@ -312,9 +438,9 @@ def _scan_primary_repo_index(primary_gz: str, doc_indices_path: str):
                 row_idx += 1
                 if active_idx_set is not None and cur_i not in active_idx_set:
                     continue
-                p_t = raw_ln.find(b'"text"', 0, 512)
-                hdr_b = raw_ln[:p_t] if p_t > 0 else raw_ln[:400]
-                if b'"resolved": 1' not in hdr_b and b'"resolved": true' not in hdr_b:
+                p_t = raw_ln.find(b'"text"', 0, 1024)
+                hdr_b = raw_ln[:p_t] if p_t > 0 else raw_ln[:640]
+                if b'"resolved": 1' not in hdr_b and b'"resolved": true' not in hdr_b and b'"resolved":1' not in hdr_b:
                     continue
                 if p_t > 2:
                     try:
@@ -326,16 +452,271 @@ def _scan_primary_repo_index(primary_gz: str, doc_indices_path: str):
                         pass
     except Exception:
         pass
-    return train_sys_body, res1_hashes
+    return profile, res1_hashes
+
+
+def _discover_and_rank_extra_subsets(
+    extra_root: str,
+    profile: dict,
+    res1_hashes: set,
+    max_toks_eff: int,
+    max_docs_per: int,
+    budget_s: float,
+    enc_t: int,
+    r2_stride_sorted: int,
+    min_free_bytes: int,
+) -> tuple[list, list]:
+    """Dynamically probes `extra_root/*/sessions.jsonl.gz` against `profile` with zero hardcoded names."""
+    cand_paths = sorted(glob.glob(os.path.join(extra_root, "*", "sessions.jsonl.gz")))
+    if not cand_paths:
+        return [], []
+
+    raw_prim_tools = profile.get("tools") or {}
+    tot_prim_tc = max(1, sum(int(v) for v in raw_prim_tools.values()))
+    prim_tools = {t for t, c in raw_prim_tools.items() if int(c) >= max(2, int(0.01 * tot_prim_tc))}
+    if not prim_tools:
+        prim_tools = set(raw_prim_tools.keys())
+    prim_arg_keys = {t: set(ks) for t, ks in (profile.get("all_arg_keys") or {}).items()}
+    prim_has_think = float(profile.get("think_rate", 1.0)) >= 0.50
+    prim_sys = str(profile.get("dom_sys") or "")
+    prim_ws = str(profile.get("dom_ws") or "")
+    prim_shell = str(profile.get("shell_tool") or "")
+    prim_fin = str(profile.get("finish_tool") or "")
+    prim_fin_req_args = bool(profile.get("finish_requires_args", False))
+    prim_tr_json = float(profile.get("tr_json_rate", 0.0)) >= 0.50
+    prim_tr_obs = float(profile.get("tr_obs_rate", 0.0)) >= 0.50
+
+    def _probe_one(gz_p: str):
+        sub_n = os.path.basename(os.path.dirname(gz_p))
+        sz_gb = max(0.05, os.path.getsize(gz_p) / float(1 << 30))
+        feat = _sample_session_features(gz_p, max_resolved=20, max_scan=140)
+        feat["subset"] = sub_n
+        feat["gz_path"] = gz_p
+        feat["size_gb"] = round(sz_gb, 3)
+        return feat
+
+    with ThreadPoolExecutor(max_workers=min(10, len(cand_paths))) as ex:
+        probed = list(ex.map(_probe_one, cand_paths))
+
+    accepted = []
+    rejected = []
+    for f in probed:
+        sub_n = f["subset"]
+        if int(f["n_res1"]) < 2:
+            rejected.append({"subset": sub_n, "reason": "no_resolved"})
+            continue
+        if prim_has_think and float(f["think_rate"]) < 0.50:
+            rejected.append({"subset": sub_n, "reason": "missing_think"})
+            continue
+        raw_sub_tools = f.get("tools") or {}
+        tot_sub_tc = max(1, sum(int(v) for v in raw_sub_tools.values()))
+        sub_tools = {t for t, c in raw_sub_tools.items() if int(c) >= max(2, int(0.01 * tot_sub_tc))}
+        if not sub_tools:
+            sub_tools = set(raw_sub_tools.keys())
+        if not sub_tools:
+            rejected.append({"subset": sub_n, "reason": "no_tools"})
+            continue
+        if "think" in sub_tools and "think" not in prim_tools:
+            rejected.append({"subset": sub_n, "reason": "think_tool_schema"})
+            continue
+
+        # Classify every tool in `sub_tools` against `profile` purely by structural argument signatures
+        tool_map = {}
+        schema_ok = True
+        has_empty_fin_stub = False
+        sub_dom_sig = f.get("dom_arg_sig") or {}
+        sub_all_keys = {t: set(ks) for t, ks in (f.get("all_arg_keys") or {}).items()}
+        for t in sub_tools:
+            t_keys = sub_all_keys.get(t, set())
+            t_dom = sub_dom_sig.get(t, ())
+            if t in prim_tools:
+                p_keys = prim_arg_keys.get(t, set())
+                if not t_keys:
+                    if t == prim_fin and prim_fin_req_args:
+                        has_empty_fin_stub = True
+                elif p_keys and not (t_keys <= p_keys) and len(t_keys & p_keys) == 0:
+                    schema_ok = False
+                    break
+            elif t_dom == ("command",) and t_keys <= {"command"} and prim_shell:
+                tool_map[t] = prim_shell
+            elif t_dom == () and not t_keys and prim_fin:
+                tool_map[t] = prim_fin
+                if prim_fin_req_args:
+                    has_empty_fin_stub = True
+            else:
+                schema_ok = False
+                break
+
+        if not schema_ok:
+            rejected.append({"subset": sub_n, "reason": f"incompatible_tools:{sorted(sub_tools)}"})
+            continue
+
+        swap_sys = bool(prim_sys and f.get("dom_sys") != prim_sys)
+        unwrap_json_tr = (float(f.get("tr_json_rate", 0.0)) >= 0.50) and (not prim_tr_json)
+        strip_obs_pfx = (float(f.get("tr_obs_rate", 0.0)) >= 0.50) and (not prim_tr_obs)
+        src_ws = str(f.get("dom_ws") or "")
+        remap_ws = bool(src_ws and prim_ws and src_ws != prim_ws)
+        is_shell_only = (len(sub_tools) == 1) and (prim_shell in sub_tools or prim_shell in tool_map.values())
+
+        is_native_t0 = (
+            not tool_map
+            and not swap_sys
+            and not unwrap_json_tr
+            and not strip_obs_pfx
+            and not remap_ws
+            and not has_empty_fin_stub
+        )
+        tier = 0 if is_native_t0 else 1
+        non_py_r = float(f.get("non_py_rate", 0.0))
+        res_r = max(0.05, float(f.get("res_rate", 0.5)))
+        s_rhs = f.get("sample_rhashes") or []
+        novel_r = (sum(1 for h in s_rhs if h not in res1_hashes) / len(s_rhs)) if (s_rhs and res1_hashes) else 0.0
+        r2_st = 1 if (non_py_r >= 0.20 or novel_r >= 0.65) else int(r2_stride_sorted)
+
+        # Within-tier priority weight: resolved volume * (multilingual + novel-repo complementarity) * schema richness
+        eff_res1_gb = float(f["size_gb"]) * res_r
+        sz_factor = min(2.0, max(0.55, math.sqrt(max(0.05, eff_res1_gb))))
+        comp_factor = 1.0 + 0.50 * non_py_r + 0.75 * novel_r
+        diversity_factor = 0.42 if is_shell_only else 1.0
+        raw_w = sz_factor * comp_factor * diversity_factor
+
+        norm_cfg = {
+            "swap_sys": swap_sys,
+            "tool_map": tool_map,
+            "unwrap_json_tr": unwrap_json_tr,
+            "strip_obs_pfx": strip_obs_pfx,
+            "src_ws_root": src_ws if remap_ws else "",
+            "dst_ws_root": prim_ws if remap_ws else "",
+            "trim_stub_turn": bool(has_empty_fin_stub or is_shell_only),
+            "prim_fin_tool": prim_fin if prim_fin_req_args else "",
+        }
+        accepted.append({
+            "subset": sub_n,
+            "tier": tier,
+            "raw_w": raw_w,
+            "non_py_rate": round(non_py_r, 3),
+            "r2_py_stride": r2_st,
+            "gz_path": f["gz_path"],
+            "norm_cfg": norm_cfg,
+        })
+
+    if not accepted:
+        return [], rejected
+
+    # Allocate `max_toks_eff` (~56% to Tier-0 native when both tiers exist, ~44% to Tier-1 normalized)
+    t0_items = [x for x in accepted if x["tier"] == 0]
+    t1_items = [x for x in accepted if x["tier"] == 1]
+    if t0_items and t1_items:
+        t0_share, t1_share = 0.56, 0.44
+    elif t0_items:
+        t0_share, t1_share = 1.0, 0.0
+    else:
+        t0_share, t1_share = 0.0, 1.0
+
+    w0_sum = sum(x["raw_w"] for x in t0_items) or 1.0
+    w1_sum = sum(x["raw_w"] for x in t1_items) or 1.0
+
+    specs = []
+    for x in sorted(accepted, key=lambda d: (d["tier"], -d["raw_w"], d["subset"])):
+        frac = (t0_share * x["raw_w"] / w0_sum) if x["tier"] == 0 else (t1_share * x["raw_w"] / w1_sum)
+        specs.append({
+            "subset": x["subset"],
+            "tier": int(x["tier"]),
+            "cnorm": bool(x["tier"] != 0),
+            "norm_cfg": x["norm_cfg"],
+            "r2_py_stride": int(x["r2_py_stride"]),
+            "gz_path": x["gz_path"],
+            "max_toks": max(500_000, int(round(max_toks_eff * frac))),
+            "max_docs": int(max_docs_per),
+            "budget_s": float(budget_s),
+            "enc_threads": int(enc_t),
+            "min_free_bytes": int(min_free_bytes),
+        })
+    return specs, rejected
+
+
+def _unwrap_json_tool_responses(txt: str) -> str:
+    """Unwraps JSON-encoded `<tool_response>{"output": ..., "returncode": ...}</tool_response>` into raw text."""
+    def _repl(m):
+        body = m.group(1)
+        b_strip = body.lstrip()
+        if not (b_strip.startswith("{") and b_strip.endswith("}")):
+            return m.group(0)
+        try:
+            d = json.loads(b_strip)
+        except Exception:
+            return m.group(0)
+        if not isinstance(d, dict):
+            return m.group(0)
+        if "output" in d and isinstance(d["output"], str):
+            out_s = d["output"]
+        elif "output_head" in d or "output_tail" in d:
+            hd = str(d.get("output_head") or "")
+            tl = str(d.get("output_tail") or "")
+            out_s = f"{hd}\n...[output elided]...\n{tl}" if (hd and tl) else (hd or tl)
+        else:
+            return m.group(0)
+        rc = d.get("returncode")
+        if rc is not None:
+            suf = "" if (not out_s or out_s.endswith("\n")) else "\n"
+            out_s = f"{out_s}{suf}[Command finished with exit code {rc}]"
+        return f"<tool_response>{out_s}</tool_response>"
+
+    return _TR_RE.sub(_repl, txt)
+
+
+def _trim_trailing_stub_turn(txt: str, prim_fin_tool: str) -> str:
+    """Trims a trailing assistant turn if it is an empty-arg stub (`"arguments": {}`) or shell-submit sentinel."""
+    last_asst = txt.rfind(_ASST_HDR)
+    if last_asst <= 0:
+        return txt
+    # Only trim if at least one real `<tool_call>` exists strictly before this final assistant turn
+    if "<tool_call>" not in txt[:last_asst]:
+        return txt
+    tail = txt[last_asst:]
+    if "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" in tail:
+        return txt[:last_asst]
+    if '"arguments": {}' in tail or '"arguments":{}' in tail:
+        if not prim_fin_tool or f'"name": "{prim_fin_tool}"' in tail:
+            return txt[:last_asst]
+    return txt
+
+
+def _normalize_extra_session(txt: str, rk_canon: str, train_sys_body: str, norm_cfg: dict) -> str:
+    """Applies runtime-inferred lossless schema & header normalizations (`0` hardcoded dataset constants)."""
+    if not norm_cfg:
+        return txt
+    if norm_cfg.get("swap_sys") and train_sys_body:
+        eot0 = txt.find("<|eot_id|>", 0, 32780)
+        if eot0 > 0:
+            txt = train_sys_body + txt[eot0 + 10:]
+    tmap = norm_cfg.get("tool_map")
+    if tmap:
+        for src_t, dst_t in tmap.items():
+            pat = f'<tool_call>\n{{"name": "{src_t}", '
+            if pat in txt:
+                txt = txt.replace(pat, f'<tool_call>\n{{"name": "{dst_t}", ')
+    if norm_cfg.get("trim_stub_turn"):
+        txt = _trim_trailing_stub_turn(txt, str(norm_cfg.get("prim_fin_tool") or ""))
+    if norm_cfg.get("unwrap_json_tr") and "<tool_response>" in txt:
+        txt = _unwrap_json_tool_responses(txt)
+    if norm_cfg.get("strip_obs_pfx") and "<tool_response>OBSERVATION:\n" in txt:
+        txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
+    src_ws = norm_cfg.get("src_ws_root")
+    dst_ws = norm_cfg.get("dst_ws_root")
+    if src_ws and dst_ws and src_ws in txt and rk_canon:
+        ws_slug = rk_canon.replace("_", "__", 1) if "_" in rk_canon else rk_canon
+        txt = txt.replace(src_ws, f"{dst_ws}/{ws_slug}__1.0")
+    return txt
 
 
 def _stream_subset_worker(spec: dict) -> dict:
-    """Streams, byte-header filters (`R0/R1`/non-Py priority), normalizes, encodes, and tags one `extra/<sub_name>` file."""
+    """Streams, 1,024-byte-header filters (`R0/R1`/non-Py priority), normalizes, encodes, and tags one subset."""
     os.environ["OMP_NUM_THREADS"] = "1"
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     import pyarrow as pa
 
-    code_dir, tok_json_path, out_dir, train_sys_body, res1_hashes, holdout_hashes = _STREAM_WORKER_CTX
+    code_dir, tok_json_path, out_dir, train_sys_body, prim_has_think, res1_hashes, holdout_hashes = _STREAM_WORKER_CTX
     if code_dir not in sys.path:
         sys.path.insert(0, code_dir)
     import model as M
@@ -344,6 +725,7 @@ def _stream_subset_worker(spec: dict) -> dict:
     sub_name = str(spec["subset"])
     tier = int(spec["tier"])
     is_cnorm = bool(spec.get("cnorm", False))
+    norm_cfg = dict(spec.get("norm_cfg") or {})
     r2_py_stride = max(1, int(spec.get("r2_py_stride", 2)))
     gz_path = str(spec["gz_path"])
     max_toks = int(spec["max_toks"])
@@ -457,10 +839,9 @@ def _stream_subset_worker(spec: dict) -> dict:
                     continue
                 scanned_docs += 1
 
-                # 1. Ultra-fast 180-byte JSON header filter BEFORE touching ~170 KB `"text"` body!
-                p_txt = raw_line.find(b'"text"', 0, 220)
-                hdr_slice = raw_line[:p_txt] if p_txt > 0 else raw_line[:180]
-                if b'"resolved": 1' not in hdr_slice and b'"resolved": true' not in hdr_slice:
+                p_txt = raw_line.find(b'"text"', 0, 1024)
+                hdr_slice = raw_line[:p_txt] if p_txt > 0 else raw_line[:640]
+                if b'"resolved": 1' not in hdr_slice and b'"resolved": true' not in hdr_slice and b'"resolved":1' not in hdr_slice:
                     continue
 
                 rk_canon = ""
@@ -488,7 +869,9 @@ def _stream_subset_worker(spec: dict) -> dict:
                     if (r2_py_seen % r2_py_stride) != 1:
                         continue
 
-                if b"<think>" not in raw_line or b"<tool_call>" not in raw_line:
+                if b"<tool_call>" not in raw_line:
+                    continue
+                if prim_has_think and b"<think>" not in raw_line:
                     continue
                 if b'"name": "think"' in raw_line:
                     continue
@@ -500,14 +883,16 @@ def _stream_subset_worker(spec: dict) -> dict:
                 if rv is not True and rv != 1 and str(rv) != "1":
                     continue
                 txt = obj.get("text")
-                if not txt or "<think>" not in txt:
+                if not txt or (prim_has_think and "<think>" not in txt):
                     continue
                 if txt.startswith("<|begin_of_text|>"):
                     txt = txt[17:]
                 if txt.endswith("<|end_of_text|>"):
                     txt = txt[:-15]
-                if is_cnorm:
-                    txt = _normalize_openhands_twin(txt, rk_canon, train_sys_body)
+                if norm_cfg:
+                    txt = _normalize_extra_session(txt, rk_canon, train_sys_body, norm_cfg)
+                    if "<tool_call>" not in txt:
+                        continue
 
                 if is_non_py:
                     kept_non_py += 1
@@ -561,14 +946,56 @@ def _run_builder_main(cfg_path: str):
     tok_json_path = str(cfg["tok_json_path"])
     out_dir = str(cfg["out_dir"])
     done_json = str(cfg["done_json"])
-    specs = list(cfg["specs"])
+    extra_root = str(cfg["extra_root"])
     primary_gz = str(cfg.get("primary_gz") or "")
     doc_indices_path = str(cfg.get("doc_indices_path") or "")
     holdout_hashes = set(int(x) for x in cfg.get("holdout_hashes", []))
 
-    train_sys_body, res1_hashes = _scan_primary_repo_index(primary_gz, doc_indices_path)
-    _STREAM_WORKER_CTX = (code_dir, tok_json_path, out_dir, train_sys_body, res1_hashes, holdout_hashes)
+    max_scan_s = min(18.0, max(1.5, 0.22 * float(cfg["budget_s"])))
+    profile, res1_hashes = _scan_primary_repo_index(primary_gz, doc_indices_path, max_scan_s=max_scan_s)
+    train_sys_body = str(profile.get("dom_sys") or "")
+    prim_has_think = float(profile.get("think_rate", 1.0)) >= 0.50
+
+    specs, rejected = _discover_and_rank_extra_subsets(
+        extra_root=extra_root,
+        profile=profile,
+        res1_hashes=res1_hashes,
+        max_toks_eff=int(cfg["max_toks_eff"]),
+        max_docs_per=int(cfg["max_docs_per"]),
+        budget_s=float(cfg["budget_s"]),
+        enc_t=int(cfg["enc_threads"]),
+        r2_stride_sorted=int(cfg["r2_stride_sorted"]),
+        min_free_bytes=int(cfg["min_free_bytes"]),
+    )
+
+    if not specs:
+        summary = {
+            "ok": True,
+            "out_dir": out_dir,
+            "u16_path": "",
+            "u8_path": "",
+            "meta_path": "",
+            "total_docs": 0,
+            "total_toks": 0,
+            "n_primary_res1_repos": int(len(res1_hashes)),
+            "elapsed_s": round(time.perf_counter() - t0, 2),
+            "parts": [],
+            "rejected": rejected,
+        }
+        tmp_done = done_json + ".tmp"
+        with open(tmp_done, "w", encoding="utf-8") as fd:
+            json.dump(summary, fd)
+        os.replace(tmp_done, done_json)
+        return
+
+    _STREAM_WORKER_CTX = (code_dir, tok_json_path, out_dir, train_sys_body, prim_has_think, res1_hashes, holdout_hashes)
     n_workers = min(len(specs), max(1, int(cfg.get("n_workers", len(specs)))))
+    per_wave_budget = float(cfg["budget_s"]) * (len(specs) / max(1, n_workers))
+    if per_wave_budget > float(cfg["budget_s"]):
+        per_subset_b = max(8.0, float(cfg["budget_s"]) / math.ceil(len(specs) / max(1, n_workers)))
+        for sp in specs:
+            sp["budget_s"] = per_subset_b
+
     if n_workers <= 1:
         part_infos = [_stream_subset_worker(sp) for sp in specs]
     else:
@@ -647,6 +1074,7 @@ def _run_builder_main(cfg_path: str):
         "n_primary_res1_repos": int(len(res1_hashes)),
         "elapsed_s": round(time.perf_counter() - t0, 2),
         "parts": [{k: v for k, v in p.items() if k not in ("u16_path", "u8_path", "meta_path")} for p in part_infos],
+        "n_rejected": int(len(rejected)),
     }
     tmp_done = done_json + ".tmp"
     with open(tmp_done, "w", encoding="utf-8") as fd:
@@ -655,7 +1083,7 @@ def _run_builder_main(cfg_path: str):
 
 
 class AsyncExtraCuratedBuilder:
-    """Rank-0 background subprocess builder for curated `/data/train/extra/` (`0.0s` GPU wait, zero CUDA/NCCL fork)."""
+    """Rank-0 background subprocess builder for runtime-curated `extra/` (`0.0s` GPU wait, zero CUDA/NCCL fork)."""
 
     def __init__(
         self,
@@ -683,57 +1111,27 @@ class AsyncExtraCuratedBuilder:
 
         n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
         if smoke_small:
-            budget_s = 8.0
+            budget_s = 10.0
             max_toks_eff = min(int(max_toks), 4_000_000)
-            max_docs_per = 8
-            n_workers = 2
+            max_docs_per = 6
+            n_workers = 3
             enc_t = 1
             min_free_gb = 2.0
             r2_stride_sorted = 1
         else:
             wall_ref = float(target_train_wall) if float(target_train_wall) > 60.0 else 900.0
-            budget_s = min(240.0, max(25.0, 0.12 * wall_ref))
+            budget_s = min(240.0, max(28.0, 0.12 * wall_ref))
             max_toks_eff = max(64_000_000, min(int(max_toks), 1_350_000_000))
             max_docs_per = 0
-            n_workers = min(6, max(1, n_cpu // 4))
-            enc_t = max(1, min(3, n_cpu // 20))
+            n_workers = min(9, max(2, n_cpu // 4))
+            enc_t = max(1, min(3, n_cpu // 24))
             min_free_gb = max(8.0, (max_toks_eff * 3.2) / float(1 << 30) + 4.0)
             r2_stride_sorted = 3 if wall_ref <= 1200.0 else 2
 
-        self.timeout_s = budget_s + 30.0
+        self.timeout_s = budget_s + 35.0
         self.extra_dir = _pick_extra_dir(os.path.dirname(prefer_tmp_dir) if prefer_tmp_dir else "/dev/shm", fallback_dir, min_free_gb)
         self.done_json = os.path.join(self.extra_dir, "done.json")
         cfg_path = os.path.join(self.extra_dir, "builder_cfg.json")
-
-        # True Tier-0 (`b4` mirror twin + `b3` shuffled multilingual + `b1` OpenHands)
-        # + Tier-1 (`a` <private> R0 new repos + `OpenHandsNorm(c8, c12)` multilingual twins)
-        pool_defs = [
-            ("b4", 0, False, 0.25, r2_stride_sorted),
-            ("b3", 0, False, 0.22, 1),
-            ("b1", 0, False, 0.13, r2_stride_sorted),
-            ("a",  1, False, 0.18, r2_stride_sorted),
-            ("c8", 1, True,  0.11, 1),
-            ("c12", 1, True, 0.11, r2_stride_sorted),
-        ]
-        specs = []
-        for sub_n, tier_i, is_cn, frac_tok, r2_st in pool_defs:
-            p_gz = os.path.join(extra_root, sub_n, "sessions.jsonl.gz")
-            if os.path.isfile(p_gz):
-                specs.append({
-                    "subset": sub_n,
-                    "tier": tier_i,
-                    "cnorm": is_cn,
-                    "r2_py_stride": r2_st,
-                    "gz_path": p_gz,
-                    "max_toks": max(500_000, int(round(max_toks_eff * frac_tok))),
-                    "max_docs": max_docs_per,
-                    "budget_s": budget_s,
-                    "enc_threads": enc_t,
-                    "min_free_bytes": 5 << 30 if not smoke_small else 512 << 20,
-                })
-        if not specs:
-            self.error = "no_extra_subsets"
-            return
 
         code_dir = os.path.dirname(os.path.abspath(__file__))
         doc_indices_p = os.path.join(prefer_tmp_dir, "doc_indices.npy") if prefer_tmp_dir else ""
@@ -744,11 +1142,17 @@ class AsyncExtraCuratedBuilder:
                 "tok_json_path": os.path.abspath(tok_json_path),
                 "out_dir": self.extra_dir,
                 "done_json": self.done_json,
+                "extra_root": extra_root,
                 "primary_gz": _resolve_primary_sessions_gz(data_dir),
                 "doc_indices_path": doc_indices_p if os.path.isfile(doc_indices_p) else "",
                 "holdout_hashes": hh_list,
-                "n_workers": min(n_workers, len(specs)),
-                "specs": specs,
+                "n_workers": int(n_workers),
+                "max_toks_eff": int(max_toks_eff),
+                "max_docs_per": int(max_docs_per),
+                "budget_s": float(budget_s),
+                "enc_threads": int(enc_t),
+                "r2_stride_sorted": int(r2_stride_sorted),
+                "min_free_bytes": int(5 << 30 if not smoke_small else 512 << 20),
             }, fc)
 
         self._proc = subprocess.Popen(

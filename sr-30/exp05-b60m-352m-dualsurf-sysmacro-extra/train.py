@@ -2,7 +2,7 @@
 `419.61M` Zero-Pad Deep24 Hybrid (`24L x 1024D x 2048FFN`, `static-late-wide` `1024,2048,2048,4096,8192,-1`)
 + `SystemBodyMacro` + Compile-Away 4-Channel `DualSurface` (`InSurface` + `SurfHead` + Composed `TF-MTP-{2,3}`)
 + `RowEq-AdamH` + `B1 IT-AntecedentDamp` (`18`-cat) + `B3 LexPeer-CE` + SMEM-Fused `z_loss=2e-4` + `mean_q` Sampler Fix
-+ Zero-Wait Curated `/data/train/extra/` Stage-2 Curriculum (`{b4,b3,b1,a,c8,c12}` -> `100%` Pure `/data/train` Cooldown)
++ Zero-Wait Runtime-Curated `extra/` Stage-2 Curriculum (Zero-Hardcoding `§1.2` Discovery -> `100%` Pure Primary Cooldown)
 + Linear WSD (`wsd_decay=0.78`) + `{Sphere-SWA, EDM2 Power-EMA}` + Meta-Device Fast Load + OOS-Gated `1/tau*` Fold (`0.000s` eval overhead).
 """
 import os
