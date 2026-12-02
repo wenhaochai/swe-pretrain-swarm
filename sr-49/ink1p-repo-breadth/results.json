@@ -1,0 +1,31 @@
+{
+  "recipe": "a3f172a65540e43f80a6cc4228841d250ce4ed7b81914bf1e07ab25294e1ebb0",
+  "workers": 2,
+  "stock_replays_verified": 4,
+  "torch_version": "2.10.0+cu128",
+  "networkx_version": "3.7",
+  "broad_minus_narrow": {
+    "101": {
+      "equal_repo": -0.02650696633142413,
+      "pooled_byte": -0.027120948176725612
+    },
+    "202": {
+      "equal_repo": -0.01902213400802033,
+      "pooled_byte": -0.016570606382343644
+    },
+    "303": {
+      "equal_repo": -0.02172931306316439,
+      "pooled_byte": -0.019959040260376426
+    },
+    "404": {
+      "equal_repo": 0.0527815404194083,
+      "pooled_byte": 0.05258972091616254
+    }
+  },
+  "mean_delta": {
+    "equal_repo": -0.0036192182458001376,
+    "pooled_byte": -0.0027652184758207854
+  },
+  "promote_broad": false,
+  "limitations": "Finite repository, window and optimization draws on overlapping train-only folds. Exact shifted target matching does not isolate breadth from repository content or case mix. No equivalence or generalization claim."
+}
