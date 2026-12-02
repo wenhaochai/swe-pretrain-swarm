@@ -77,8 +77,11 @@ class DualCorpusView:
 
 
 def resolve_extra_root(data_dir: str) -> str:
-    """Finds `/data/train/extra` whether `--data` is `/workspace/out/judge/data` or `/data/train`."""
-    for cand in (os.path.join(str(data_dir), "extra"), "/data/train/extra"):
+    """Finds `<data>/train/extra` or `<data>/extra` strictly relative to `--data` (§1.2 compliant)."""
+    for cand in (
+        os.path.join(str(data_dir), "train", "extra"),
+        os.path.join(str(data_dir), "extra"),
+    ):
         if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "a", "sessions.jsonl.gz")):
             return cand
     return ""
@@ -88,7 +91,6 @@ def _resolve_primary_sessions_gz(data_dir: str) -> str:
     for cand in (
         os.path.join(str(data_dir), "train", "sessions.jsonl.gz"),
         os.path.join(str(data_dir), "sessions.jsonl.gz"),
-        "/data/train/sessions.jsonl.gz",
     ):
         if os.path.isfile(cand):
             return cand

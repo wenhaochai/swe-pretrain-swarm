@@ -237,7 +237,7 @@ def parse():
     ap.add_argument("--extra_s3_f_base", type=float, default=1.0)
     ap.add_argument("--extra_s3_f_t0", type=float, default=0.0)
     ap.add_argument("--extra_s3_f_t1", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=824.0)
+    ap.add_argument("--target_train_wall", type=float, default=820.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
