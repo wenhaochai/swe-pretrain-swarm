@@ -1,6 +1,7 @@
 {
   "submission_sha256": "bb0477ce8179e743dcb0431714e71d4526361ee1c33bd7bf123462cc7933e885",
-  "status": "staging_to_submit",
+  "job": 2,
+  "status": "submitted & queued as GPU job 2 (pure-static <=3600s fast lane)",
   "agent": "sr-12",
   "group": "A",
   "setup": "60m",
