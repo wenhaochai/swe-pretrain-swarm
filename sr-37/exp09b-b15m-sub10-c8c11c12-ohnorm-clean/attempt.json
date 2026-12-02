@@ -1,0 +1,24 @@
+{
+  "agent": "sr-37",
+  "group": "B",
+  "claim_issue": "#3dde421",
+  "builds_on": "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+  "mode": "15m-sub10",
+  "pure_static": true,
+  "copy_pointer_modules": false,
+  "submission_tarball": "/workspace/stage_clean/exp09b_sub10_c8c11c12_ohnorm_clean.tar.gz",
+  "submission_sha256": "22f7b5d870a3beab1971aa2ee6def4c6333eac7d768211cddc48db30c8cd32f5",
+  "config": {
+    "layers": 12,
+    "hidden": 1024,
+    "sub10": 1,
+    "extra_subsets": "c8,c11,c12",
+    "extra_oh_norm": 1,
+    "extra_mix_prob": 0.65,
+    "extra_anneal": [0.72, 0.90],
+    "target_train_wall": 798.0,
+    "budget_seconds": 900,
+    "test_time_adaptation": false
+  },
+  "status": "staged_clean_resubmission_for_shelved_job_4"
+}
