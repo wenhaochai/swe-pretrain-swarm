@@ -1518,45 +1518,65 @@ def build_eval_aligned_bins(
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
-    full_bins = []
-    short_segs = []
-    for s_idx in sess_indices:
-        s_idx = int(s_idx)
-        slo = int(offs[s_idx, 0])
-        shi = int(offs[s_idx, 1])
-        n = shi - slo
-        if n <= 0:
-            continue
-        if n <= T:
-            if n == T:
-                full_bins.append([(s_idx, slo, shi, 0)])
-            else:
-                short_segs.append((-n, s_idx, slo, shi, 0))
-        elif one_win_per_sess:
-            n_win = (n - T + S - 1) // S + 1
-            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
-            if w == 0:
-                full_bins.append([(s_idx, slo, slo + T, 0)])
-            elif w == n_win - 1:
-                full_bins.append([(s_idx, shi - T, shi, warm)])
-            else:
-                lo = w * S
-                full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
-        else:
-            lo, prev = 0, 0
-            while True:
-                hi = min(n, lo + T)
-                seg_len = hi - lo
-                sf = prev - lo
-                if seg_len == T:
-                    full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
+    if (one_win_per_sess and isinstance(sess_indices, np.ndarray)
+            and sess_indices.ndim == 1 and sess_indices.dtype == np.int64
+            and offs.dtype == np.int64 and abs(int(epoch)) < (1 << 60)):
+        ids = sess_indices
+        lo, hi = offs[ids].T
+        n = hi - lo
+        full = n >= T
+        idx, lens = ids[full], n[full]
+        # Exact-T sessions have just window zero; the last window is right-aligned.
+        count = (lens - T - 1) // S + 2
+        hv = idx if sess_hashes is None else (sess_hashes[idx] & 0x7fffffff).astype(np.int64)
+        w = (int(epoch) + hv) % count
+        shift = np.where(w == count - 1, lens - T, w * S)
+        starts = lo[full] + shift
+        full_bins = [[row] for row in zip(idx.tolist(), starts.tolist(),
+                     (starts + T).tolist(), np.where(w == 0, 0, warm).tolist())]
+        short = (n > 0) & ~full
+        short_segs = list(zip((-n[short]).tolist(), ids[short].tolist(), lo[short].tolist(),
+                              hi[short].tolist(), [0] * int(short.sum())))
+    else:
+        full_bins = []
+        short_segs = []
+        for s_idx in sess_indices:
+            s_idx = int(s_idx)
+            slo = int(offs[s_idx, 0])
+            shi = int(offs[s_idx, 1])
+            n = shi - slo
+            if n <= 0:
+                continue
+            if n <= T:
+                if n == T:
+                    full_bins.append([(s_idx, slo, shi, 0)])
                 else:
-                    short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, sf))
-                if hi >= n:
-                    break
-                prev = hi
-                lo += S
+                    short_segs.append((-n, s_idx, slo, shi, 0))
+            elif one_win_per_sess:
+                n_win = (n - T + S - 1) // S + 1
+                hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+                w = (int(epoch) + hv) % n_win
+                if w == 0:
+                    full_bins.append([(s_idx, slo, slo + T, 0)])
+                elif w == n_win - 1:
+                    full_bins.append([(s_idx, shi - T, shi, warm)])
+                else:
+                    lo = w * S
+                    full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
+            else:
+                lo, prev = 0, 0
+                while True:
+                    hi = min(n, lo + T)
+                    seg_len = hi - lo
+                    sf = prev - lo
+                    if seg_len == T:
+                        full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
+                    else:
+                        short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, sf))
+                    if hi >= n:
+                        break
+                    prev = hi
+                    lo += S
 
     short_segs.sort()
     packed_bins = []
