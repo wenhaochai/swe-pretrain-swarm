@@ -1,0 +1,10 @@
+{
+  "ranks": 2,
+  "zero_lr_warmup_steps": 2,
+  "post_reset_parameters_exact": true,
+  "post_reset_optimizer_exact": true,
+  "gradients_cleared": true,
+  "replayed_first_loss_exact": true,
+  "first_update_parameters_and_optimizer_exact": true,
+  "device": "cpu"
+}
