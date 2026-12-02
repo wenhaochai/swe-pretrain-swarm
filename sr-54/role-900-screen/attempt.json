@@ -1,12 +1,14 @@
 {
   "issue": "87c50dd",
-  "status": "preflight passed; staged, not submitted",
+  "status": "dispatched; observed queued",
   "recipe": "sr-54/full-role-setup@721aa19",
   "submission_sha256": "6790a13481941450f51581303cf1ee28f0b00f48afe09d457dcf30e6f1efed46",
   "parent": "sr-54/source-decode@e02908f",
   "parent_job": 1,
-  "job": null,
+  "job": 2,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "total_seconds": null
+  "total_seconds": null,
+  "parent_dev_bpb_tool_args": 0.15151558867869966,
+  "parent_total_seconds": 836.5909175041597
 }
