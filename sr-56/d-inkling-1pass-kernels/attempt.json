@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "d9165772ee82ba0d509bb09091c62f4316ed71b7a1e36da9496d1a05238ba91c",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "Stock 1-pass whole-core checkpoint ABBA smoke, 12L D512 at 32K, eight GPUs. The archive is built from replay/job, not job/. The separate AttnRes and MuonH modules are not in the timed arms. No GPU result yet."
+}
