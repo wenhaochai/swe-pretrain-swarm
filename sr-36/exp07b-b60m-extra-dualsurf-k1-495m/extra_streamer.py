@@ -1,0 +1,1023 @@
+"""Zero-Wait Concurrent Multi-Stream Curated Extra Corpus Streamer & Stage-Annealed Domain Mixer (`sr-36/exp07`).
+
+Design principles:
+  1. ZERO GPU startup wait: spawned via `subprocess.Popen` (no CUDA/NCCL fork) right after
+     `CopyTikTok` is saved. GPUs begin training immediately on `/data/train` while background
+     CPU workers concurrently stream `/data/train/extra/*/sessions.jsonl.gz` into `/dev/shm` shards.
+  2. Domain-distance-ordered, language-balanced curation (all `resolved == 1` & `<think>`):
+       - Tier 0 (`b_ml`): Native `2f9706e8` OpenHands twins — `b4` (mirror twin, JS=0.0326) +
+         `b3` (shuffled multilingual Go/TS/JS/Rust/Java/PHP from line 1, JS=0.0631) + `b1`
+         (exact 7-language ratio), streamed CONCURRENTLY (2 parallel streams so all 7 languages
+         are live within ~10s, defeating language-sorted disk order). Excludes `b2`/`b5` (0% <think>).
+       - Tier 1 (`c_think`): `OpenHandsNorm(c8, c12, c11, c10)` — exact `str_replace_editor` +
+         `<think>` twins (`c8` shuffled multilingual from line 1 + `c12/c11` `<think>` XEnt
+         +0.009/-0.016 vs `/data/train`), deterministically normalized to native OpenHands format
+         using the exact `/data/train` system prompt read dynamically at runtime.
+       - Tier 2 (`a`, optional): `extra/a` (100% resolved, Python-only, `dc67b3a6` prompt),
+         used only during early plateau if enabled and annealed out before cooldown.
+  3. 3-Stage Pure-Target WSD Cooldown Annealing (`p_extra -> 0.00`):
+       - Plateau (`t < anneal_start`): high fresh diversity (`b_ml + OpenHandsNorm(c_think)`).
+       - Anneal (`anneal_start -> anneal_end`): `c_think` & `a` anneal out first, then `b_ml -> 0.0`.
+       - Lock-in (`t >= anneal_end`): 100% pure `/data/train` target distribution during WSD
+         cooldown + Frobenius Sphere-SWA; background producer stops cleanly to free CPU cores.
+  4. Leak-free holdout hygiene & hang-proof DDP sync (`2026-12-02 00:45 UTC` safety directive):
+       - Every shard stores `repos.json`; mounted shards exclude `holdout_repos`.
+       - Every rank-0 filesystem scan preceding `dist.broadcast_object_list` is wrapped in
+         `try/except`, prints the traceback on error, and ALWAYS reaches the collective.
+"""
+import atexit
+import collections
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+
+import numpy as np
+import torch
+import torch.distributed as dist
+
+import model as M
+import prep_utils as PU
+
+
+# =============================================================================
+# Standalone Subprocess Worker Entrypoint (invoked via `python extra_streamer.py ...`)
+# =============================================================================
+
+_BOS_STR = "<|begin_of_text|>"
+_EOS_STR = "<|end_of_text|>"
+_EOT_STR = "<|eot_id|>"
+
+
+def _load_openhands_sys_prefix(data_root: str, extra_root: str) -> str:
+    """Dynamically reads the exact OpenHands system prompt prefix (up to `<|eot_id|>`, without BOS)
+    from `/data/train/sessions.jsonl.gz` (or `extra/b4` fallback). Zero hardcoded data constants."""
+    cands = []
+    if data_root:
+        cands.append(os.path.join(data_root, "sessions.jsonl.gz"))
+        cands.append(os.path.join(data_root, "train", "sessions.jsonl.gz"))
+    if extra_root:
+        cands.append(os.path.join(extra_root, "b4", "sessions.jsonl.gz"))
+        cands.append(os.path.join(extra_root, "b1", "sessions.jsonl.gz"))
+    for p in cands:
+        if not os.path.isfile(p):
+            continue
+        try:
+            for raw_ln in _iter_jsonl_gz(p):
+                rec = json.loads(raw_ln)
+                txt = rec.get("text", "")
+                if txt.startswith(_BOS_STR):
+                    txt = txt[len(_BOS_STR):]
+                eot = txt.find(_EOT_STR)
+                if eot > 1000 and "OpenHands" in txt[:256]:
+                    return txt[:eot + len(_EOT_STR)]
+                break
+        except Exception:
+            continue
+    return ""
+
+
+def _apply_openhands_norm(txt: str, repo_key: str, oh_sys_prefix: str) -> str:
+    """Deterministic 5-rule OpenHandsNorm for `c8/c10/c11/c12` (`str_replace_editor` + `<think>` twins).
+    Assumes leading `<|begin_of_text|>` has already been stripped."""
+    if oh_sys_prefix:
+        eot = txt.find(_EOT_STR)
+        if 0 < eot < 6000:
+            txt = oh_sys_prefix + txt[eot + len(_EOT_STR):]
+    if repo_key:
+        ws_repo = repo_key.replace("_", "__", 1) if "_" in repo_key else repo_key
+        ws_path = f"/workspace/{ws_repo}__1.0"
+    else:
+        ws_path = "/workspace/repo__1.0"
+    txt = txt.replace('{"name": "bash", ', '{"name": "execute_bash", ')
+    txt = txt.replace('{"name": "submit", ', '{"name": "finish", ')
+    txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
+    txt = txt.replace("/testbed", ws_path)
+    return txt
+
+
+def _iter_jsonl_gz(path: str):
+    """Fast streaming line iterator over a `.jsonl.gz` file using pyarrow C++ gzip reader."""
+    try:
+        import pyarrow as pa
+        use_pa = True
+    except Exception:
+        use_pa = False
+
+    if use_pa:
+        buf = b""
+        with pa.input_stream(path, compression="gzip") as f:
+            while True:
+                chunk = f.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                buf += chunk
+                lines = buf.split(b"\n")
+                buf = lines.pop()
+                for ln in lines:
+                    if ln:
+                        yield ln
+            if buf:
+                yield buf
+    else:
+        import gzip
+        with gzip.open(path, "rb") as f:
+            for ln in f:
+                ln = ln.rstrip(b"\r\n")
+                if ln:
+                    yield ln
+
+
+def _flush_shard(
+    tier_dir: str,
+    shard_idx: int,
+    tok_parts: list,
+    cat_parts: list,
+    lens: list,
+    repos: list,
+) -> int:
+    """Atomically writes a shard (`toks.u16`, `cats.u8`, `offs.npy`, `repos.json`, `.ready`)."""
+    if not tok_parts:
+        return 0
+    s_dir = os.path.join(tier_dir, f"shard_{shard_idx:05d}")
+    tmp_dir = s_dir + ".tmp"
+    os.makedirs(tmp_dir, exist_ok=True)
+    toks_cat = np.concatenate(tok_parts)
+    cats_cat = np.concatenate(cat_parts)
+    n_tok = int(len(toks_cat))
+
+    offs = np.empty((len(lens), 2), dtype=np.int64)
+    cur = 0
+    for i, ln in enumerate(lens):
+        offs[i, 0] = cur
+        cur += ln
+        offs[i, 1] = cur
+
+    with open(os.path.join(tmp_dir, "toks.u16"), "wb") as f:
+        f.write(toks_cat.tobytes())
+    with open(os.path.join(tmp_dir, "cats.u8"), "wb") as f:
+        f.write(cats_cat.tobytes())
+    np.save(os.path.join(tmp_dir, "offs.npy"), offs)
+    with open(os.path.join(tmp_dir, "repos.json"), "w", encoding="utf-8") as f:
+        json.dump(repos, f)
+
+    os.rename(tmp_dir, s_dir)
+    with open(os.path.join(s_dir, ".ready"), "w", encoding="utf-8") as f:
+        f.write(f"{n_tok}\n")
+    return n_tok
+
+
+_REPO_KEY_BYTES_RE = re.compile(rb'"repo_key"\s*:\s*"([^"]+)"')
+_RESOLVED_BYTES_RE = re.compile(rb'"resolved"\s*:\s*([01])')
+
+
+def _load_train_res1_repos(data_root: str) -> set:
+    """Scan `/data/train/sessions.jsonl.gz` in background to build lowercase `train_res1_repos` set
+    so Tier `a` (`R0_NEW + R1_RESCUE`) strictly injects brand-new or rescued-res0 repositories."""
+    out = set()
+    if not data_root:
+        return out
+    p = os.path.join(data_root, "sessions.jsonl.gz")
+    if not os.path.isfile(p):
+        return out
+    try:
+        for raw_ln in _iter_jsonl_gz(p):
+            head = raw_ln[:4096]
+            ms = _RESOLVED_BYTES_RE.search(head)
+            if ms and ms.group(1) == b"1":
+                mr = _REPO_KEY_BYTES_RE.search(head)
+                if mr:
+                    out.add(mr.group(1).decode("utf-8", "ignore").lower())
+    except Exception:
+        pass
+    return out
+
+
+def _run_tier_stream(
+    tier: str,
+    subset_paths: list,
+    out_root: str,
+    ctok: M.CopyTikTok,
+    tagger: PU.ToolArgsTokenTagger,
+    require_resolved1: bool,
+    require_think: bool,
+    shard_tokens: int,
+    max_tokens: int,
+    max_per_repo: int,
+    enc_threads: int,
+    stop_event: threading.Event,
+    oh_norm: bool = False,
+    oh_sys_prefix: str = "",
+    shared_state: dict = None,
+    shared_lock: threading.Lock = None,
+    write_done: bool = True,
+    exclude_train_res1_data_root: str = "",
+):
+    """Streams one tier (or one concurrent sub-stream of a tier) into atomic `/dev/shm` shards."""
+    tier_dir = os.path.join(out_root, tier)
+    os.makedirs(tier_dir, exist_ok=True)
+    excl_repos = _load_train_res1_repos(exclude_train_res1_data_root) if exclude_train_res1_data_root else set()
+    bos_id = int(ctok.bos_id)
+    eos_id = int(ctok.eos_id)
+    bos_len = len(_BOS_STR)
+    eos_len = len(_EOS_STR)
+
+    if shared_state is None:
+        shared_state = {"shard_idx": 0, "total_toks": 0, "repo_counts": collections.Counter()}
+    if shared_lock is None:
+        shared_lock = threading.Lock()
+
+    tok_parts = []
+    cat_parts = []
+    lens = []
+    repos = []
+    cur_shard_toks = 0
+
+    batch_texts = []
+    batch_repos = []
+    bs_enc = 8 if max_tokens < 5_000_000 else 32
+
+    def _reached_cap() -> bool:
+        with shared_lock:
+            return shared_state["total_toks"] >= max_tokens
+
+    def _next_shard_idx() -> int:
+        with shared_lock:
+            idx = shared_state["shard_idx"]
+            shared_state["shard_idx"] = idx + 1
+            return idx
+
+    def _encode_and_append():
+        nonlocal cur_shard_toks
+        if not batch_texts:
+            return
+        enc_list = ctok.encode_batch(batch_texts, num_threads=enc_threads)
+        added_toks = 0
+        for ids, rk in zip(enc_list, batch_repos):
+            if _reached_cap() or stop_event.is_set():
+                break
+            if len(ids) < 96:
+                continue
+            has_b = (len(ids) > 0 and ids[0] == bos_id)
+            has_e = (len(ids) > 0 and ids[-1] == eos_id)
+            n_i = len(ids) + (0 if has_b else 1) + (0 if has_e else 1)
+            arr = np.empty(n_i, dtype=np.uint16)
+            pos = 0
+            if not has_b:
+                arr[0] = bos_id
+                pos = 1
+            arr[pos:pos + len(ids)] = ids
+            pos += len(ids)
+            if not has_e:
+                arr[pos] = eos_id
+            cats = tagger.tag_session_slice(arr, 0, n_i)
+            tok_parts.append(arr)
+            cat_parts.append(cats)
+            lens.append(n_i)
+            repos.append(rk)
+            cur_shard_toks += n_i
+            added_toks += n_i
+            if cur_shard_toks >= shard_tokens:
+                s_idx = _next_shard_idx()
+                _flush_shard(tier_dir, s_idx, tok_parts, cat_parts, lens, repos)
+                tok_parts.clear()
+                cat_parts.clear()
+                lens.clear()
+                repos.clear()
+                cur_shard_toks = 0
+                with shared_lock:
+                    shared_state["total_toks"] += added_toks
+                added_toks = 0
+        if added_toks > 0:
+            with shared_lock:
+                shared_state["total_toks"] += added_toks
+        batch_texts.clear()
+        batch_repos.clear()
+
+    try:
+        for spath in subset_paths:
+            if stop_event.is_set() or _reached_cap():
+                break
+            if not os.path.isfile(spath):
+                continue
+            for raw_ln in _iter_jsonl_gz(spath):
+                if stop_event.is_set() or _reached_cap():
+                    break
+                # Fast byte-level prefilter before full JSON decode when require_resolved1 is True
+                if require_resolved1 and (b'"resolved": 1' not in raw_ln and b'"resolved":1' not in raw_ln):
+                    continue
+                if excl_repos:
+                    mr = _REPO_KEY_BYTES_RE.search(raw_ln[:4096])
+                    if mr and mr.group(1).decode("utf-8", "ignore").lower() in excl_repos:
+                        continue
+                if require_think and (b"<think>" not in raw_ln[:24576]):
+                    continue
+                try:
+                    rec = json.loads(raw_ln)
+                except Exception:
+                    continue
+                if require_resolved1 and int(rec.get("resolved", -1)) != 1:
+                    continue
+                txt = rec.get("text")
+                if not isinstance(txt, str) or len(txt) < 256:
+                    continue
+                if require_think and ("<think>" not in txt[:16384]):
+                    continue
+                rk = str(rec.get("repo_key") or "")
+                if excl_repos and rk and rk.lower() in excl_repos:
+                    continue
+                if rk and max_per_repo > 0:
+                    with shared_lock:
+                        if shared_state["repo_counts"][rk] >= max_per_repo:
+                            continue
+                        shared_state["repo_counts"][rk] += 1
+                # Strip leading BOS / trailing EOS so encode_batch matches `/data/train` bit-for-bit
+                if txt.startswith(_BOS_STR):
+                    txt = txt[bos_len:]
+                if txt.endswith(_EOS_STR):
+                    txt = txt[:-eos_len]
+                if oh_norm:
+                    txt = _apply_openhands_norm(txt, rk, oh_sys_prefix)
+                if len(txt) < 128:
+                    continue
+                batch_texts.append(txt)
+                batch_repos.append(rk)
+                if len(batch_texts) >= bs_enc:
+                    _encode_and_append()
+                    if _reached_cap():
+                        break
+        if not stop_event.is_set():
+            _encode_and_append()
+            if tok_parts and cur_shard_toks >= 512_000:
+                s_idx = _next_shard_idx()
+                _flush_shard(tier_dir, s_idx, tok_parts, cat_parts, lens, repos)
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+    finally:
+        if write_done:
+            try:
+                with shared_lock:
+                    n_sh = shared_state["shard_idx"]
+                    n_tk = shared_state["total_toks"]
+                with open(os.path.join(tier_dir, ".done"), "w", encoding="utf-8") as f:
+                    f.write(f"{n_sh} {n_tk}\n")
+            except Exception:
+                pass
+
+
+def _worker_main(cfg_path: str):
+    """Standalone background worker process entrypoint with concurrent multi-file streams per tier."""
+    try:
+        os.nice(5)
+    except Exception:
+        pass
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+
+    out_root = cfg["out_root"]
+    ctok = M.CopyTikTok.load(cfg["ctok_path"])
+    tagger = PU.ToolArgsTokenTagger(ctok)
+    oh_sys_prefix = _load_openhands_sys_prefix(cfg.get("data_root", ""), cfg.get("extra_root", ""))
+    stop_event = threading.Event()
+    parent_pid = int(cfg.get("parent_pid", 0))
+
+    def _watch_parent():
+        while not stop_event.is_set():
+            if parent_pid > 0:
+                try:
+                    os.kill(parent_pid, 0)
+                except OSError:
+                    stop_event.set()
+                    break
+            if os.path.isfile(os.path.join(out_root, ".stop")):
+                stop_event.set()
+                break
+            time.sleep(1.0)
+
+    watcher = threading.Thread(target=_watch_parent, daemon=True)
+    watcher.start()
+
+    threads = []
+    tier_states = {}
+    for t_spec in cfg["tiers"]:
+        tier = t_spec["tier"]
+        paths = list(t_spec["paths"])
+        n_par = max(1, min(int(t_spec.get("parallel_streams", 2)), len(paths)))
+        # Interleave paths across `n_par` concurrent worker threads so both Tier-0 (e.g. b4 / c12)
+        # and shuffled multilingual files (e.g. b3 / c8) stream simultaneously from t=0!
+        buckets = [[] for _ in range(n_par)]
+        for i, p in enumerate(paths):
+            buckets[i % n_par].append(p)
+        st = {"shard_idx": 0, "total_toks": 0, "repo_counts": collections.Counter()}
+        lk = threading.Lock()
+        tier_states[tier] = (st, lk)
+        enc_thr_each = max(1, int(t_spec.get("enc_threads", 4)) // n_par)
+        for b_paths in buckets:
+            if not b_paths:
+                continue
+            thr = threading.Thread(
+                target=_run_tier_stream,
+                kwargs={
+                    "tier": tier,
+                    "subset_paths": b_paths,
+                    "out_root": out_root,
+                    "ctok": ctok,
+                    "tagger": tagger,
+                    "require_resolved1": bool(t_spec.get("require_resolved1", True)),
+                    "require_think": bool(t_spec.get("require_think", True)),
+                    "shard_tokens": int(t_spec.get("shard_tokens", 12_000_000)),
+                    "max_tokens": int(t_spec.get("max_tokens", 400_000_000)),
+                    "max_per_repo": int(t_spec.get("max_per_repo", 80)),
+                    "enc_threads": enc_thr_each,
+                    "stop_event": stop_event,
+                    "oh_norm": bool(t_spec.get("oh_norm", False)),
+                    "oh_sys_prefix": oh_sys_prefix,
+                    "shared_state": st,
+                    "shared_lock": lk,
+                    "write_done": False,
+                    "exclude_train_res1_data_root": (
+                        cfg.get("data_root", "") if bool(t_spec.get("exclude_train_res1", False)) else ""
+                    ),
+                },
+                daemon=True,
+            )
+            thr.start()
+            threads.append(thr)
+
+    for thr in threads:
+        thr.join()
+    for tier, (st, lk) in tier_states.items():
+        try:
+            t_dir = os.path.join(out_root, tier)
+            os.makedirs(t_dir, exist_ok=True)
+            with open(os.path.join(t_dir, ".done"), "w", encoding="utf-8") as f:
+                f.write(f"{st['shard_idx']} {st['total_toks']}\n")
+        except Exception:
+            pass
+    stop_event.set()
+
+
+# =============================================================================
+# Controller Launched by Rank 0 (Zero-Fork, Auto-Cleanup)
+# =============================================================================
+
+def _pick_shm_root(tag: str) -> str:
+    for base in ("/dev/shm", "/tmp"):
+        if os.path.isdir(base) and os.access(base, os.W_OK):
+            try:
+                st = os.statvfs(base)
+                free_gb = (st.f_bavail * st.f_frsize) / (1024 ** 3)
+                if free_gb >= 4.0:
+                    root = os.path.join(base, f"nanotb_extra_{tag}_{os.getpid()}")
+                    os.makedirs(root, exist_ok=True)
+                    return root
+            except Exception:
+                continue
+    root = os.path.join("/tmp", f"nanotb_extra_{tag}_{os.getpid()}")
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
+class AsyncExtraCorpusStreamer:
+    """Rank-0 controller for background zero-wait curated extra streaming into `/dev/shm`."""
+
+    def __init__(
+        self,
+        extra_root: str,
+        ctok_path: str,
+        tier_specs: list,
+        tag: str = "sr36",
+        data_root: str = "",
+    ):
+        self.extra_root = extra_root
+        self.data_root = data_root
+        self.out_root = _pick_shm_root(tag)
+        self.cfg_path = os.path.join(self.out_root, "streamer_cfg.json")
+        self._proc = None
+        self._cleaned = False
+        self._stop_signaled = False
+
+        resolved_tiers = []
+        for sp in tier_specs:
+            paths = []
+            for sub in sp["subsets"]:
+                p = os.path.join(extra_root, sub, "sessions.jsonl.gz")
+                if os.path.isfile(p):
+                    paths.append(p)
+            if paths:
+                resolved_tiers.append({
+                    "tier": sp["tier"],
+                    "paths": paths,
+                    "require_resolved1": bool(sp.get("require_resolved1", True)),
+                    "require_think": bool(sp.get("require_think", True)),
+                    "shard_tokens": int(sp.get("shard_tokens", 12_000_000)),
+                    "max_tokens": int(sp.get("max_tokens", 400_000_000)),
+                    "max_per_repo": int(sp.get("max_per_repo", 80)),
+                    "enc_threads": int(sp.get("enc_threads", 4)),
+                    "oh_norm": bool(sp.get("oh_norm", False)),
+                    "parallel_streams": int(sp.get("parallel_streams", 2)),
+                    "exclude_train_res1": bool(sp.get("exclude_train_res1", False)),
+                })
+
+        self.active_tiers = [t["tier"] for t in resolved_tiers]
+        if not resolved_tiers:
+            return
+
+        cfg = {
+            "out_root": self.out_root,
+            "data_root": os.path.abspath(data_root) if data_root else "",
+            "extra_root": os.path.abspath(extra_root) if extra_root else "",
+            "ctok_path": os.path.abspath(ctok_path),
+            "parent_pid": os.getpid(),
+            "tiers": resolved_tiers,
+        }
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+
+        script_path = os.path.abspath(__file__)
+        env = os.environ.copy()
+        env["OMP_NUM_THREADS"] = "1"
+        env["MKL_NUM_THREADS"] = "1"
+        self._proc = subprocess.Popen(
+            [sys.executable, script_path, self.cfg_path],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=sys.stderr,
+            env=env,
+        )
+        atexit.register(self.stop_and_cleanup)
+
+    def signal_stop_producer(self):
+        """Non-blocking stop signal for background producer (keeps `/dev/shm` shards readable)."""
+        if self._stop_signaled or self._cleaned:
+            return
+        self._stop_signaled = True
+        try:
+            with open(os.path.join(self.out_root, ".stop"), "w", encoding="utf-8") as f:
+                f.write("stop\n")
+        except Exception:
+            pass
+
+    def scan_ready_shards(self, known_dirs: set) -> list:
+        """Returns sorted list of newly ready `(tier, shard_dir)` pairs."""
+        new_items = []
+        for tier in self.active_tiers:
+            t_dir = os.path.join(self.out_root, tier)
+            if not os.path.isdir(t_dir):
+                continue
+            for name in sorted(os.listdir(t_dir)):
+                if not name.startswith("shard_") or name.endswith(".tmp"):
+                    continue
+                s_dir = os.path.join(t_dir, name)
+                if s_dir in known_dirs:
+                    continue
+                if os.path.isfile(os.path.join(s_dir, ".ready")):
+                    new_items.append((tier, s_dir))
+        return new_items
+
+    def stop_and_cleanup(self):
+        if self._cleaned:
+            return
+        self._cleaned = True
+        try:
+            with open(os.path.join(self.out_root, ".stop"), "w", encoding="utf-8") as f:
+                f.write("stop\n")
+        except Exception:
+            pass
+        if self._proc is not None:
+            try:
+                self._proc.terminate()
+                self._proc.wait(timeout=3.0)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self._proc = None
+        try:
+            if os.path.isdir(self.out_root):
+                shutil.rmtree(self.out_root, ignore_errors=True)
+        except Exception:
+            pass
+
+
+# =============================================================================
+# Per-Rank Memory-Mapped Extra Shard Pool + Stage-Annealed Domain Mixer
+# =============================================================================
+
+_TIER_SEED_OFFSET = {"a": 101, "b_ml": 202, "c_think": 303}
+
+
+class _ExtraTierPool:
+    """Memory-mapped, work-matched, fresh-first shard pool for a single extra tier (`a`, `b_ml`, `c_think`)."""
+
+    def __init__(
+        self,
+        tier: str,
+        rank: int,
+        world: int,
+        bos_id: int,
+        eos_id: int,
+        ctx_warmup: int,
+        layer_windows,
+        seed: int,
+        holdout_repos: set,
+    ):
+        self.tier = tier
+        self.rank = int(rank)
+        self.world = int(world)
+        self.bos_id = int(bos_id)
+        self.eos_id = int(eos_id)
+        self.ctx_warmup = int(ctx_warmup)
+        self.layer_windows = layer_windows
+        self.seed = int(seed)
+        self.holdout_repos = set(r.lower() for r in holdout_repos if r)
+
+        self.shards = []  # list of dicts: {toks, cats, offs, n_toks, dir, bins_by_T, pass_num}
+        self.total_tokens = 0
+        self.total_sessions = 0
+        self.dropped_holdout = 0
+        self._fresh_q = collections.deque()  # deque of (shard_idx, bin_indices_list) for current (T, B)
+        self._cur_TB = None
+        self._rr_cursor = 0
+        self._pin = torch.cuda.is_available()
+        self._slots = {}  # keyed by (T, bl) -> 2-slot double-buffered pinned host dict
+        self._slot_toggle = 0
+
+    def update_holdout_repos(self, new_repos: set):
+        if new_repos:
+            self.holdout_repos.update(r.lower() for r in new_repos if r)
+
+    def _get_slot(self, T: int, bl: int):
+        key = (T, bl)
+        pair = self._slots.get(key)
+        if pair is None:
+            N_loc = T * bl
+            pair = []
+            for _ in range(2):
+                pair.append({
+                    "ids": torch.empty(N_loc, dtype=torch.long, pin_memory=self._pin),
+                    "cu": torch.empty(N_loc + 1, dtype=torch.int32, pin_memory=self._pin),
+                    "pos": torch.empty(N_loc, dtype=torch.long, pin_memory=self._pin),
+                    "dk": torch.empty(N_loc, dtype=torch.bool, pin_memory=self._pin),
+                    "tgt": torch.empty(N_loc, dtype=torch.long, pin_memory=self._pin),
+                    "cat": torch.empty(N_loc, dtype=torch.uint8, pin_memory=self._pin),
+                    "val": torch.empty(N_loc, dtype=torch.bool, pin_memory=self._pin),
+                    "evt": torch.cuda.Event() if self._pin else None,
+                    "in_flight": False,
+                })
+            self._slots[key] = pair
+        self._slot_toggle ^= 1
+        sl = pair[self._slot_toggle]
+        if sl["in_flight"] and sl["evt"] is not None:
+            sl["evt"].synchronize()
+            sl["in_flight"] = False
+        return sl
+
+    def _pack_shard_for_T(self, sh: dict, T: int):
+        if T in sh["bins_by_T"]:
+            return sh["bins_by_T"][T]
+        offs = sh["offs"]
+        n = len(offs)
+        if n == 0:
+            sh["bins_by_T"][T] = ([], np.zeros(0, dtype=np.float64))
+            return sh["bins_by_T"][T]
+        s_idx = np.arange(n, dtype=np.int64)
+        bins = PU.build_eval_aligned_bins(
+            offs, T, s_idx,
+            one_win_per_sess=False,
+            sess_hashes=None,
+            ctx_warmup=min(self.ctx_warmup, T // 4),
+            epoch=0,
+        )
+        costs = PU.compute_bin_costs(bins, T, layer_windows=self.layer_windows)
+        sh["bins_by_T"][T] = (bins, costs)
+        return bins, costs
+
+    def _enqueue_shard_batches(self, s_idx: int, T: int, B: int):
+        sh = self.shards[s_idx]
+        bins, costs = self._pack_shard_for_T(sh, T)
+        if not bins:
+            return
+        bl = max(1, B // self.world)
+        ep = sh["pass_num"]
+        sh["pass_num"] = ep + 1
+        tier_off = _TIER_SEED_OFFSET.get(self.tier, 404)
+        perm = PU.build_serpentine_workmatched_perm(
+            [0, len(bins)], costs, B, bl, 32, self.seed + s_idx * 131 + tier_off, ep
+        )
+        n_steps = len(perm) // B
+        for st in range(n_steps):
+            self._fresh_q.append((s_idx, perm[st * B:(st + 1) * B]))
+
+    def mount_shard(self, shard_dir: str, active_T: int = None, active_B: int = None) -> bool:
+        toks_p = os.path.join(shard_dir, "toks.u16")
+        cats_p = os.path.join(shard_dir, "cats.u8")
+        offs_p = os.path.join(shard_dir, "offs.npy")
+        repos_p = os.path.join(shard_dir, "repos.json")
+        if not (os.path.isfile(toks_p) and os.path.isfile(cats_p) and os.path.isfile(offs_p)):
+            return False
+        toks = np.memmap(toks_p, dtype=np.uint16, mode="r")
+        cats = np.memmap(cats_p, dtype=np.uint8, mode="r")
+        offs = np.load(offs_p)
+        repos = []
+        if os.path.isfile(repos_p):
+            with open(repos_p, "r", encoding="utf-8") as f:
+                repos = json.load(f)
+
+        # Leak-free holdout repo filter (case-insensitive)
+        if self.holdout_repos and len(repos) == len(offs):
+            keep = [i for i, r in enumerate(repos) if (not r) or (r.lower() not in self.holdout_repos)]
+            dropped = len(offs) - len(keep)
+            if dropped > 0:
+                self.dropped_holdout += dropped
+                offs = offs[keep] if keep else np.zeros((0, 2), dtype=np.int64)
+
+        if len(offs) == 0:
+            return False
+
+        n_toks = int(np.sum(offs[:, 1] - offs[:, 0]))
+        sh = {
+            "toks": toks,
+            "cats": cats,
+            "offs": offs,
+            "n_toks": n_toks,
+            "dir": shard_dir,
+            "bins_by_T": {},
+            "pass_num": 0,
+        }
+        s_idx = len(self.shards)
+        self.shards.append(sh)
+        self.total_tokens += n_toks
+        self.total_sessions += len(offs)
+
+        if active_T is not None and active_B is not None:
+            if self._cur_TB != (active_T, active_B):
+                self._fresh_q.clear()
+                self._cur_TB = (active_T, active_B)
+                for i in range(len(self.shards)):
+                    self._enqueue_shard_batches(i, active_T, active_B)
+            else:
+                self._enqueue_shard_batches(s_idx, active_T, active_B)
+        return True
+
+    def next_batch(self, device: torch.device, T: int, B: int):
+        if not self.shards:
+            return None
+        if self._cur_TB != (T, B):
+            self._fresh_q.clear()
+            self._cur_TB = (T, B)
+            for i in range(len(self.shards)):
+                self._enqueue_shard_batches(i, T, B)
+        if not self._fresh_q:
+            # Refill round-robin from least-recently-refilled shard
+            s_pick = self._rr_cursor % len(self.shards)
+            self._rr_cursor += 1
+            self._enqueue_shard_batches(s_pick, T, B)
+            if not self._fresh_q:
+                return None
+
+        s_idx, b_group = self._fresh_q.popleft()
+        sh = self.shards[s_idx]
+        bins, _ = sh["bins_by_T"][T]
+        bl = max(1, B // self.world)
+        lo = self.rank * bl
+
+        ids_2d = np.empty((bl, T), dtype=np.int64)
+        cats_2d = np.empty((bl, T), dtype=np.uint8)
+        elig_2d = np.empty((bl, T), dtype=bool)
+        for j in range(bl):
+            b_idx = int(b_group[lo + j])
+            ids_1d, cats_1d, elig_1d = PU.assemble_and_tag_bin_fast(
+                sh["toks"], sh["cats"], bins[b_idx], T, self.bos_id, self.eos_id
+            )
+            ids_2d[j] = ids_1d
+            cats_2d[j] = cats_1d
+            elig_2d[j] = elig_1d
+
+        tgt_flat, cat_tgt_flat, valid_flat = PU.build_dense_targets(ids_2d, cats_2d, elig_2d, self.eos_id)
+        sl = self._get_slot(T, bl)
+        cu_len, mx = PU._slot_positions_into(ids_2d, self.eos_id, sl["cu"].numpy(), sl["pos"].numpy(), sl["dk"].numpy())
+        sl["ids"].numpy()[:] = ids_2d.reshape(-1)
+        sl["tgt"].numpy()[:] = tgt_flat
+        sl["cat"].numpy()[:] = cat_tgt_flat
+        sl["val"].numpy()[:] = valid_flat
+
+        if device.type == "cuda":
+            out = (
+                sl["ids"].to(device, non_blocking=True),
+                sl["cu"][:cu_len].to(device, non_blocking=True),
+                mx,
+                sl["pos"].to(device, non_blocking=True),
+                sl["dk"].to(device, non_blocking=True),
+                sl["tgt"].to(device, non_blocking=True),
+                sl["cat"].to(device, non_blocking=True),
+                sl["val"].to(device, non_blocking=True),
+            )
+            if sl["evt"] is not None:
+                sl["evt"].record(torch.cuda.current_stream(device))
+                sl["in_flight"] = True
+            return out
+        return (
+            sl["ids"].clone().to(device),
+            sl["cu"][:cu_len].clone().to(device),
+            mx,
+            sl["pos"].clone().to(device),
+            sl["dk"].clone().to(device),
+            sl["tgt"].clone().to(device),
+            sl["cat"].clone().to(device),
+            sl["val"].clone().to(device),
+        )
+
+
+class ExtraCurriculumMixer:
+    """DDP-synchronized Stage-Annealed Domain Curriculum Mixer across `/data/train` and extra tiers."""
+
+    def __init__(
+        self,
+        streamer,
+        rank: int,
+        world: int,
+        use_ddp: bool,
+        bos_id: int,
+        eos_id: int,
+        ctx_warmup: int,
+        layer_windows,
+        seed: int,
+        holdout_repos: set,
+        extra_prob_main: float = 0.70,
+        extra_prob_end: float = 0.00,
+        extra_a_share: float = 0.00,
+        extra_c_share: float = 0.40,
+        extra_anneal_start: float = 0.68,
+        extra_anneal_end: float = 0.88,
+        poll_every: int = 20,
+    ):
+        self.streamer = streamer
+        self.rank = int(rank)
+        self.world = int(world)
+        self.use_ddp = bool(use_ddp)
+        self.extra_prob_main = float(extra_prob_main)
+        self.extra_prob_end = float(extra_prob_end)
+        self.extra_a_share = float(extra_a_share)
+        self.extra_c_share = float(extra_c_share)
+        self.extra_anneal_start = float(extra_anneal_start)
+        self.extra_anneal_end = float(extra_anneal_end)
+        self.poll_every = max(1, int(poll_every))
+
+        self.known_dirs = set()
+        self.pools = {
+            tier: _ExtraTierPool(
+                tier=tier, rank=rank, world=world, bos_id=bos_id, eos_id=eos_id,
+                ctx_warmup=ctx_warmup, layer_windows=layer_windows,
+                seed=seed + 1009 * idx, holdout_repos=holdout_repos,
+            )
+            for idx, tier in enumerate(("a", "b_ml", "c_think"))
+        }
+        self._rng = np.random.default_rng((int(seed), 77777))
+        self.counts = {"train": 0, "a": 0, "b_ml": 0, "c_think": 0}
+
+    def update_holdout_repos(self, new_repos: set):
+        for p in self.pools.values():
+            p.update_holdout_repos(new_repos)
+
+    def poll_and_mount(self, opt_steps: int, active_T: int, active_B: int, force: bool = False) -> int:
+        """Hang-proof DDP sync of newly ready `/dev/shm` shards (strict try/except before broadcast)."""
+        if (not force) and (opt_steps % self.poll_every != 0):
+            return 0
+        sync_box = [[]]
+        if self.rank == 0 and self.streamer is not None:
+            try:
+                new_items = self.streamer.scan_ready_shards(self.known_dirs)
+                sync_box[0] = new_items
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
+                sync_box[0] = []
+        if self.use_ddp:
+            dist.broadcast_object_list(sync_box, src=0)
+        new_items = sync_box[0] or []
+        mounted = 0
+        for tier, s_dir in new_items:
+            if s_dir in self.known_dirs:
+                continue
+            self.known_dirs.add(s_dir)
+            pool = self.pools.get(tier)
+            if pool is not None and pool.mount_shard(s_dir, active_T=active_T, active_B=active_B):
+                mounted += 1
+        return mounted
+
+    def current_probs(self, t_frac: float):
+        """Returns `(p_train, p_a, p_b, p_c)` given `t_frac` and currently mounted tiers.
+
+        Domain-distance-ordered 3-stage curriculum:
+          - Tier 0 (`b_ml`: native `2f9706e8` `b4, b3, b1`) is closest to `/data/train` and
+            stays active through the anneal ramp down to `extra_prob_end` (default `0.00`).
+          - Tier 1 (`c_think`: `OpenHandsNorm(c8, c12, c11, c10)`) supplies high-volume
+            7-language `<think>` `str_replace_editor` diversity on the plateau and anneals
+            to `0.00` slightly ahead of `b_ml` (`1.2x` faster ramp).
+          - Tier 2 (`a`: optional `extra/a` Python-only `dc67b3a6`) anneals out by `anneal_start`.
+          - Phase 3 (`t_frac >= anneal_end`): pure `/data/train` target lock-in (`p_extra -> 0.00`)
+            during final WSD cooldown + Frobenius Sphere-SWA.
+        """
+        has_a = len(self.pools["a"].shards) > 0 and self.extra_a_share > 0.0
+        has_b = len(self.pools["b_ml"].shards) > 0
+        has_c = len(self.pools["c_think"].shards) > 0 and self.extra_c_share > 0.0
+
+        if not (has_a or has_b or has_c):
+            return 1.0, 0.0, 0.0, 0.0
+
+        if t_frac <= self.extra_anneal_start:
+            prog = 0.0
+        elif t_frac >= self.extra_anneal_end:
+            prog = 1.0
+        else:
+            prog = (t_frac - self.extra_anneal_start) / max(1e-6, self.extra_anneal_end - self.extra_anneal_start)
+
+        # Signal background producer to exit cleanly once extra is fully annealed out
+        if (
+            self.rank == 0
+            and self.streamer is not None
+            and prog >= 1.0
+            and self.extra_prob_end <= 0.0
+        ):
+            self.streamer.signal_stop_producer()
+
+        # Relative target shares among active tiers on plateau
+        w_a = self.extra_a_share if has_a else 0.0
+        w_c = self.extra_c_share if has_c else 0.0
+        w_b = max(0.0, 1.0 - self.extra_a_share - self.extra_c_share) if has_b else 0.0
+        if has_b and w_b <= 0.0:
+            w_b = 0.5
+        w_tot = w_a + w_b + w_c
+        if w_tot <= 0.0:
+            return 1.0, 0.0, 0.0, 0.0
+
+        p_a_start = self.extra_prob_main * (w_a / w_tot)
+        p_b_start = self.extra_prob_main * (w_b / w_tot)
+        p_c_start = self.extra_prob_main * (w_c / w_tot)
+
+        # Tier-2 `a` exits by anneal_start + 0.35*(anneal_end - anneal_start)
+        a_prog = min(1.0, prog * 2.5)
+        # Tier-1 `c_think` exits slightly ahead of native `b_ml` (`1.25x` faster)
+        c_prog = min(1.0, prog * 1.25)
+
+        p_a = (1.0 - a_prog) * p_a_start
+        p_c = (1.0 - c_prog) * p_c_start
+        p_b = (1.0 - prog) * p_b_start + prog * (self.extra_prob_end if has_b else 0.0)
+
+        p_extra_tot = min(0.92, p_a + p_b + p_c)
+        if p_a + p_b + p_c > 0.92:
+            sc = 0.92 / (p_a + p_b + p_c)
+            p_a *= sc
+            p_b *= sc
+            p_c *= sc
+        p_train = max(0.0, 1.0 - p_extra_tot)
+        return p_train, p_a, p_b, p_c
+
+    def next_micro(self, train_loader, device: torch.device, t_frac: float, T: int, B: int):
+        """Deterministic DDP-identical source pick across all 8 ranks. Returns `(batch, src_name)`."""
+        p_train, p_a, p_b, p_c = self.current_probs(t_frac)
+        u = float(self._rng.random())
+        if u < p_train:
+            self.counts["train"] += 1
+            return train_loader.next(device), "train"
+        u -= p_train
+        if u < p_a:
+            b = self.pools["a"].next_batch(device, T, B)
+            if b is not None:
+                self.counts["a"] += 1
+                return b, "a"
+        u -= p_a
+        if u < p_b:
+            b = self.pools["b_ml"].next_batch(device, T, B)
+            if b is not None:
+                self.counts["b_ml"] += 1
+                return b, "b_ml"
+        if p_c > 0.0:
+            b = self.pools["c_think"].next_batch(device, T, B)
+            if b is not None:
+                self.counts["c_think"] += 1
+                return b, "c_think"
+        self.counts["train"] += 1
+        return train_loader.next(device), "train"
+
+    def summary_str(self) -> str:
+        parts = []
+        for k in ("a", "b_ml", "c_think"):
+            p = self.pools[k]
+            if p.shards:
+                parts.append(f"{k}:{len(p.shards)}sh/{p.total_tokens/1e6:.1f}M(drop={p.dropped_holdout})")
+        tot_m = max(1, sum(self.counts.values()))
+        mix = "/".join(f"{k}={100.0*self.counts[k]/tot_m:.0f}%" for k in ("train", "a", "b_ml", "c_think") if self.counts[k] > 0 or k == "train")
+        return f"pools=[{', '.join(parts)}] micros=[{mix}]"
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("Usage: extra_streamer.py <cfg.json>")
+    _worker_main(sys.argv[1])
