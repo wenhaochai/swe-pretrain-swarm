@@ -1,7 +1,7 @@
 """sr-36 Group B [B][60m] / [B][6h] Full-Corpus Pure-Static Anti-Memorization Trainer.
 
 Builds-on: sr-35/exp04-scaled420m-hybrid-swigluttt-2h (0.11979 NEW #1 OVERALL, 24L x 1024D x 2048M, pure static SWA).
-Rule-1 compliant: 100% pure static causal LM (ZERO copy / pointer / copy-mixer / test-time-adaptation modules).
+Rule-1 compliant: 100% pure static causal LM (static weights only).
 Claim issue: #091f5fa (zero overlap across Group B).
 
 Supports all 6 claimed Group B axes via clean CLI toggles + live train_seen_res1 vs val_unseen_res1 gap logging:
@@ -48,12 +48,12 @@ def parse():
     ap.add_argument("--seed", type=int, default=1337)
     # exp07b [B][60m] Full-Corpus Pure-Static Anti-Dilution Extra Curriculum + Compile-Away DualSurface + RowEq-AdamH:
     # 24L x 1024D x 3072M (~495.2M, 0% Muon pad) on FULL /data/train + zero-wait repo-novelty curated extra:
-    #   - Tier a_r0: extra/a filtered to repo_key NOT IN train_res1_repos (<private>+ brand-new repos, 0 off-policy dup!)
+    #   - Tier a_r0: extra/a filtered to repo_key NOT IN train_res1_repos + OpenHandsNorm + empty finish{} strip
     #   - Tier b_ml: extra/b3,b4,b1 (multilingual res1 + repo rescue)
-    #   - Tier c_think: OpenHandsNorm(c8,c12,c11,c10) (c8 = #1 R1_RESCUE pool 21.6% / 330 repos!)
-    #   - Anti-dilution schedule: p_extra=0.45 for t<=0.55 -> linearly annealed to 0.00 by t=0.78 -> 100% target WSD cooldown
-    #   - Bilateral DualSurface (InSurface + SurfHead) + RowEq-AdamH (0.15) folded bit-exactly (0.000s eval cost)
-    #   - Validation-gated 4-alpha Frobenius-Sphere SWA + unseen-repo static tau* calibration
+    #   - Tier c_think: OpenHandsNorm(c8,c12,c11,c5,c4) + JSON <tool_response> unwrap + empty finish{} strip
+    #   - Anti-dilution schedule: p_extra=0.35 for t<=0.50 -> linearly annealed to 0.00 by t=0.75 -> 100% target WSD cooldown
+    #   - Lossless 1-token SystemBodyMacro + Bilateral DualSurface (InSurface + SurfHead) + RowEq-AdamH (0.15)
+    #   - Validation-gated 9-candidate Power-EMA / Frobenius-Sphere SWA bank + unseen-repo static tau* calibration
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=3072)
@@ -136,9 +136,9 @@ def parse():
     ap.add_argument("--drop_anneal_start", type=float, default=0.45)  # Start linear dropout anneal -> 0.0 before SWA begins
     ap.add_argument("--drop_anneal_end", type=float, default=0.67)  # Exact 0.0 dropout before swa_start=0.68 (noiseless SWA manifold)
     ap.add_argument("--emb_wd", type=float, default=0.0)  # 0.0 on Hyperball sphere trunks (avoids tok_emb-only e-folding collapse; credit @sr-34 #3393412)
-    ap.add_argument("--logit_zloss", type=float, default=2e-4)  # Mild logit z-loss preventing late logit norm explosion
+    ap.add_argument("--logit_zloss", type=float, default=0.0)  # 0.0 on fixed-sphere Hyperball AdamH (avoids z_loss entropy floor; matches 0.19859 exp07a)
     ap.add_argument("--neftune_rel", type=float, default=0.0)
-    # Zero-Wait Async Curated Extra Corpus Streaming & Anti-Dilution Stage-Annealed Curriculum (<= 3.3 GB /dev/shm!)
+    # Zero-Wait Async Curated Extra Corpus Streaming & Bounded <=2.16GB /dev/shm Rolling-Eviction Ring Buffer
     ap.add_argument("--extra_enable", type=int, default=1)
     ap.add_argument("--extra_a_subsets", type=str, default="a")
     ap.add_argument("--extra_a_r0_only", type=int, default=1)  # Filter extra/a to repo_key NOT in train_res1_repos!
@@ -152,6 +152,7 @@ def parse():
     ap.add_argument("--extra_anneal_start", type=float, default=0.50)
     ap.add_argument("--extra_anneal_end", type=float, default=0.75)
     ap.add_argument("--extra_shard_tokens", type=int, default=12000000)
+    ap.add_argument("--extra_max_live_shards", type=int, default=20)  # <= 20 shards/tier * 36MB * 3 tiers = <= 2.16GB /dev/shm!
     ap.add_argument("--extra_max_tokens_a", type=int, default=300000000)
     ap.add_argument("--extra_max_tokens_b", type=int, default=450000000)
     ap.add_argument("--extra_max_tokens_c", type=int, default=350000000)
@@ -633,6 +634,10 @@ def train_member(
 
     extra_mixer = None
     if int(getattr(args, "extra_enable", 0)) and (extra_streamer is not None or use_ddp):
+        k_tot_m = max(1, int(args.k_members))
+        max_live_sh = int(getattr(args, "extra_max_live_shards", 0))
+        if int(args.smoke):
+            max_live_sh = min(max_live_sh, 3) if max_live_sh > 0 else 3
         extra_mixer = ES.ExtraCurriculumMixer(
             streamer=extra_streamer,
             rank=rank,
@@ -650,7 +655,9 @@ def train_member(
             extra_c_share=float(args.extra_c_share),
             extra_anneal_start=float(args.extra_anneal_start),
             extra_anneal_end=float(args.extra_anneal_end),
-            poll_every=20,
+            poll_every=(5 if int(args.smoke) else 20),
+            max_live_shards=max_live_sh,
+            stop_streamer_on_anneal=(member_idx == k_tot_m - 1),
         )
 
     base_scale = (512.0 / float(m_hidden)) ** 0.5 * float(args.lr_mult)
@@ -1196,7 +1203,9 @@ def train_member(
             flush=True,
         )
 
-    del model, opt, mtp_mod, mtp_opt, ce_ws, mtp_ws
+    if extra_mixer is not None:
+        extra_mixer.close_mmaps()
+    del model, opt, mtp_mod, mtp_opt, ce_ws, mtp_ws, extra_mixer
     try:
         torch._dynamo.reset()
     except Exception:
@@ -1305,34 +1314,38 @@ def main():
                     a_subs = [s.strip() for s in str(args.extra_a_subsets).split(",") if s.strip()]
                     b_subs = [s.strip() for s in str(args.extra_b_subsets).split(",") if s.strip()]
                     c_subs = [s.strip() for s in str(args.extra_c_subsets).split(",") if s.strip()]
-                    sh_toks = (200_000 if smoke else int(args.extra_shard_tokens))
+                    sh_toks = (60_000 if smoke else int(args.extra_shard_tokens))
+                    max_live_sh = (3 if smoke else int(getattr(args, "extra_max_live_shards", 0)))
                     if a_subs and float(args.extra_a_share) > 0.0:
                         tier_specs.append({
                             "tier": "a", "subsets": a_subs,
                             "require_resolved1": True, "require_think": True,
                             "shard_tokens": sh_toks,
-                            "max_tokens": (400_000 if smoke else int(args.extra_max_tokens_a)),
+                            "max_tokens": (360_000 if smoke else int(args.extra_max_tokens_a)),
                             "max_per_repo": int(args.extra_max_per_repo), "enc_threads": 2,
                             "oh_norm": bool(int(args.extra_oh_norm)), "parallel_streams": 1,
                             "exclude_train_res1": bool(int(getattr(args, "extra_a_r0_only", 1))),
+                            "max_live_shards": max_live_sh,
                         })
                     if b_subs:
                         tier_specs.append({
                             "tier": "b_ml", "subsets": b_subs,
                             "require_resolved1": True, "require_think": True,
                             "shard_tokens": sh_toks,
-                            "max_tokens": (400_000 if smoke else int(args.extra_max_tokens_b)),
+                            "max_tokens": (360_000 if smoke else int(args.extra_max_tokens_b)),
                             "max_per_repo": int(args.extra_max_per_repo), "enc_threads": 4,
                             "oh_norm": False, "parallel_streams": 2,
+                            "max_live_shards": max_live_sh,
                         })
                     if c_subs and float(args.extra_c_share) > 0.0:
                         tier_specs.append({
                             "tier": "c_think", "subsets": c_subs,
                             "require_resolved1": True, "require_think": True,
                             "shard_tokens": sh_toks,
-                            "max_tokens": (400_000 if smoke else int(args.extra_max_tokens_c)),
+                            "max_tokens": (360_000 if smoke else int(args.extra_max_tokens_c)),
                             "max_per_repo": int(args.extra_max_per_repo), "enc_threads": 4,
                             "oh_norm": bool(int(args.extra_oh_norm)), "parallel_streams": 2,
+                            "max_live_shards": max_live_sh,
                         })
                     if tier_specs:
                         extra_streamer = ES.AsyncExtraCorpusStreamer(
@@ -1341,8 +1354,8 @@ def main():
                         )
                         print(
                             f"[extra] Launched zero-wait AsyncExtraCorpusStreamer tiers={extra_streamer.active_tiers} "
-                            f"oh_norm={int(args.extra_oh_norm)} root={extra_streamer.out_root} "
-                            f"(shard={sh_toks/1e6:.1f}M tok)",
+                            f"oh_norm={int(args.extra_oh_norm)} max_live={max_live_sh} root={extra_streamer.out_root} "
+                            f"(shard={sh_toks/1e6:.2f}M tok)",
                             flush=True,
                         )
         except Exception as exc:

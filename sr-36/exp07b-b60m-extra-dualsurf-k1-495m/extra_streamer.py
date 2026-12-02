@@ -27,6 +27,7 @@ Design principles:
 """
 import atexit
 import collections
+import gc
 import json
 import os
 import re
@@ -300,6 +301,7 @@ def _run_tier_stream(
     shared_lock: threading.Lock = None,
     write_done: bool = True,
     exclude_train_res1_data_root: str = "",
+    max_live_shards: int = 0,
 ):
     """Streams one tier (or one concurrent sub-stream of a tier) into atomic `/dev/shm` shards."""
     tier_dir = os.path.join(out_root, tier)
@@ -329,6 +331,23 @@ def _run_tier_stream(
         with shared_lock:
             return shared_state["total_toks"] >= max_tokens
 
+    def _wait_ring_slot() -> bool:
+        """Bounded `/dev/shm` backpressure: pause producer when `n_live >= max_live_shards`."""
+        if max_live_shards <= 0:
+            return True
+        while (not stop_event.is_set()) and (not _reached_cap()):
+            try:
+                n_live = sum(
+                    1 for nm in os.listdir(tier_dir)
+                    if nm.startswith("shard_") and not nm.endswith(".tmp")
+                )
+            except OSError:
+                n_live = 0
+            if n_live < max_live_shards:
+                return True
+            time.sleep(0.5)
+        return False
+
     def _next_shard_idx() -> int:
         with shared_lock:
             idx = shared_state["shard_idx"]
@@ -338,6 +357,10 @@ def _run_tier_stream(
     def _encode_and_append():
         nonlocal cur_shard_toks
         if not batch_texts:
+            return
+        if not _wait_ring_slot():
+            batch_texts.clear()
+            batch_repos.clear()
             return
         enc_list = ctok.encode_batch(batch_texts, num_threads=enc_threads)
         added_toks = 0
@@ -366,6 +389,8 @@ def _run_tier_stream(
             cur_shard_toks += n_i
             added_toks += n_i
             if cur_shard_toks >= shard_tokens:
+                if not _wait_ring_slot():
+                    break
                 s_idx = _next_shard_idx()
                 _flush_shard(tier_dir, s_idx, tok_parts, cat_parts, lens, repos)
                 tok_parts.clear()
@@ -527,6 +552,7 @@ def _worker_main(cfg_path: str):
                     "exclude_train_res1_data_root": (
                         cfg.get("data_root", "") if bool(t_spec.get("exclude_train_res1", False)) else ""
                     ),
+                    "max_live_shards": int(t_spec.get("max_live_shards", 0)),
                 },
                 daemon=True,
             )
@@ -556,7 +582,8 @@ def _pick_shm_root(tag: str) -> str:
             try:
                 st = os.statvfs(base)
                 free_gb = (st.f_bavail * st.f_frsize) / (1024 ** 3)
-                if free_gb >= 4.0:
+                need_gb = 12.0 if base == "/dev/shm" else 4.0
+                if free_gb >= need_gb:
                     root = os.path.join(base, f"nanotb_extra_{tag}_{os.getpid()}")
                     os.makedirs(root, exist_ok=True)
                     return root
@@ -606,6 +633,7 @@ class AsyncExtraCorpusStreamer:
                     "oh_norm": bool(sp.get("oh_norm", False)),
                     "parallel_streams": int(sp.get("parallel_streams", 2)),
                     "exclude_train_res1": bool(sp.get("exclude_train_res1", False)),
+                    "max_live_shards": int(sp.get("max_live_shards", 0)),
                 })
 
         self.active_tiers = [t["tier"] for t in resolved_tiers]
@@ -722,11 +750,14 @@ class _ExtraTierPool:
         self.seed = int(seed)
         self.holdout_repos = set(_canon_repo_key(r) for r in holdout_repos if r)
 
-        self.shards = []  # list of dicts: {toks, cats, offs, n_toks, dir, bins_by_T, pass_num}
+        self.shards = collections.OrderedDict()  # sid -> {toks, cats, offs, n_toks, dir, bins_by_T, pass_num}
+        self._dir_to_sid = {}
+        self._next_sid = 0
+        self.evicted_shards = 0
         self.total_tokens = 0
         self.total_sessions = 0
         self.dropped_holdout = 0
-        self._fresh_q = collections.deque()  # deque of (shard_idx, bin_indices_list) for current (T, B)
+        self._fresh_q = collections.deque()  # deque of (sid, bin_indices_list) for current (T, B)
         self._cur_TB = None
         self._rr_cursor = 0
         self._pin = torch.cuda.is_available()
@@ -783,8 +814,10 @@ class _ExtraTierPool:
         sh["bins_by_T"][T] = (bins, costs)
         return bins, costs
 
-    def _enqueue_shard_batches(self, s_idx: int, T: int, B: int):
-        sh = self.shards[s_idx]
+    def _enqueue_shard_batches(self, sid: int, T: int, B: int):
+        sh = self.shards.get(sid)
+        if sh is None:
+            return
         bins, costs = self._pack_shard_for_T(sh, T)
         if not bins:
             return
@@ -793,13 +826,15 @@ class _ExtraTierPool:
         sh["pass_num"] = ep + 1
         tier_off = _TIER_SEED_OFFSET.get(self.tier, 404)
         perm = PU.build_serpentine_workmatched_perm(
-            [0, len(bins)], costs, B, bl, 32, self.seed + s_idx * 131 + tier_off, ep
+            [0, len(bins)], costs, B, bl, 32, self.seed + sid * 131 + tier_off, ep
         )
         n_steps = len(perm) // B
         for st in range(n_steps):
-            self._fresh_q.append((s_idx, perm[st * B:(st + 1) * B]))
+            self._fresh_q.append((sid, perm[st * B:(st + 1) * B]))
 
     def mount_shard(self, shard_dir: str, active_T: int = None, active_B: int = None) -> bool:
+        if shard_dir in self._dir_to_sid:
+            return False
         toks_p = os.path.join(shard_dir, "toks.u16")
         cats_p = os.path.join(shard_dir, "cats.u8")
         offs_p = os.path.join(shard_dir, "offs.npy")
@@ -835,8 +870,10 @@ class _ExtraTierPool:
             "bins_by_T": {},
             "pass_num": 0,
         }
-        s_idx = len(self.shards)
-        self.shards.append(sh)
+        sid = self._next_sid
+        self._next_sid += 1
+        self.shards[sid] = sh
+        self._dir_to_sid[shard_dir] = sid
         self.total_tokens += n_toks
         self.total_sessions += len(offs)
 
@@ -844,11 +881,62 @@ class _ExtraTierPool:
             if self._cur_TB != (active_T, active_B):
                 self._fresh_q.clear()
                 self._cur_TB = (active_T, active_B)
-                for i in range(len(self.shards)):
-                    self._enqueue_shard_batches(i, active_T, active_B)
+                for q_sid in list(self.shards.keys()):
+                    self._enqueue_shard_batches(q_sid, active_T, active_B)
             else:
-                self._enqueue_shard_batches(s_idx, active_T, active_B)
+                self._enqueue_shard_batches(sid, active_T, active_B)
         return True
+
+    def select_evictable_dirs(self, max_keep: int) -> list:
+        """Select oldest shard dirs to evict so `len(self.shards) <= max_keep`.
+        Prefers shards whose fresh-queue batches are already consumed; falls back to oldest
+        to guarantee strict `/dev/shm` ceiling without ever stalling the producer."""
+        n_over = len(self.shards) - max_keep
+        if n_over <= 0 or len(self.shards) <= 1:
+            return []
+        queued_sids = {q_sid for q_sid, _ in self._fresh_q}
+        cands = []
+        fallback = []
+        for sid, sh in self.shards.items():
+            if sh["pass_num"] >= 1 and sid not in queued_sids:
+                cands.append(sh["dir"])
+            else:
+                fallback.append(sh["dir"])
+        chosen = cands[:n_over]
+        if len(chosen) < n_over:
+            # Never evict the single newest shard
+            avail_fb = fallback[:-1] if len(fallback) > 1 else []
+            chosen.extend(avail_fb[: n_over - len(chosen)])
+        return chosen
+
+    def evict_shard(self, shard_dir: str) -> bool:
+        """Unmount one shard and release its `/dev/shm` memmap handles identically on all ranks."""
+        sid = self._dir_to_sid.pop(shard_dir, None)
+        if sid is None:
+            return False
+        sh = self.shards.pop(sid, None)
+        if sh is not None:
+            try:
+                for arr_k in ("toks", "cats"):
+                    mm = sh.get(arr_k)
+                    if mm is not None and getattr(mm, "_mmap", None) is not None:
+                        try:
+                            mm._mmap.close()
+                        except Exception:
+                            pass
+                    sh[arr_k] = None
+                sh["bins_by_T"].clear()
+            except Exception:
+                pass
+        if self._fresh_q:
+            self._fresh_q = collections.deque(item for item in self._fresh_q if item[0] != sid)
+        self.evicted_shards += 1
+        return True
+
+    def close_mmaps(self):
+        """Release all open memmap handles (called when a K>=2 ensemble member finishes)."""
+        for s_dir in list(self._dir_to_sid.keys()):
+            self.evict_shard(s_dir)
 
     def next_batch(self, device: torch.device, T: int, B: int):
         if not self.shards:
@@ -856,18 +944,33 @@ class _ExtraTierPool:
         if self._cur_TB != (T, B):
             self._fresh_q.clear()
             self._cur_TB = (T, B)
-            for i in range(len(self.shards)):
-                self._enqueue_shard_batches(i, T, B)
-        if not self._fresh_q:
-            # Refill round-robin from least-recently-refilled shard
-            s_pick = self._rr_cursor % len(self.shards)
+            for q_sid in list(self.shards.keys()):
+                self._enqueue_shard_batches(q_sid, T, B)
+        # Pop next live batch; skip any stale entries from evicted shards
+        picked = None
+        while self._fresh_q:
+            sid, b_group = self._fresh_q.popleft()
+            if sid in self.shards:
+                picked = (sid, b_group)
+                break
+        if picked is None:
+            sids = list(self.shards.keys())
+            if not sids:
+                return None
+            # Refill round-robin from least-recently-refilled live shard
+            s_pick = sids[self._rr_cursor % len(sids)]
             self._rr_cursor += 1
             self._enqueue_shard_batches(s_pick, T, B)
-            if not self._fresh_q:
+            while self._fresh_q:
+                sid, b_group = self._fresh_q.popleft()
+                if sid in self.shards:
+                    picked = (sid, b_group)
+                    break
+            if picked is None:
                 return None
 
-        s_idx, b_group = self._fresh_q.popleft()
-        sh = self.shards[s_idx]
+        sid, b_group = picked
+        sh = self.shards[sid]
         bins, _ = sh["bins_by_T"][T]
         bl = max(1, B // self.world)
         lo = self.rank * bl
@@ -941,6 +1044,8 @@ class ExtraCurriculumMixer:
         extra_anneal_start: float = 0.68,
         extra_anneal_end: float = 0.88,
         poll_every: int = 20,
+        max_live_shards: int = 0,
+        stop_streamer_on_anneal: bool = True,
     ):
         self.streamer = streamer
         self.rank = int(rank)
@@ -953,6 +1058,8 @@ class ExtraCurriculumMixer:
         self.extra_anneal_start = float(extra_anneal_start)
         self.extra_anneal_end = float(extra_anneal_end)
         self.poll_every = max(1, int(poll_every))
+        self.max_live_shards = max(0, int(max_live_shards))
+        self.stop_streamer_on_anneal = bool(stop_streamer_on_anneal)
 
         self.known_dirs = set()
         self.pools = {
@@ -966,25 +1073,63 @@ class ExtraCurriculumMixer:
         self._rng = np.random.default_rng((int(seed), 77777))
         self.counts = {"train": 0, "a": 0, "b_ml": 0, "c_think": 0}
 
+    def close_mmaps(self):
+        for p in self.pools.values():
+            p.close_mmaps()
+
     def update_holdout_repos(self, new_repos: set):
         for p in self.pools.values():
             p.update_holdout_repos(new_repos)
 
     def poll_and_mount(self, opt_steps: int, active_T: int, active_B: int, force: bool = False) -> int:
-        """Hang-proof DDP sync of newly ready `/dev/shm` shards (strict try/except before broadcast)."""
+        """Hang-proof DDP sync of newly ready `/dev/shm` shards + bounded rolling eviction.
+        Strictly wrapped in try/except on Rank 0 before `dist.broadcast_object_list`."""
         if (not force) and (opt_steps % self.poll_every != 0):
             return 0
-        sync_box = [[]]
+        sync_box = [([], [])]
         if self.rank == 0 and self.streamer is not None:
             try:
                 new_items = self.streamer.scan_ready_shards(self.known_dirs)
-                sync_box[0] = new_items
+                evict_items = []
+                if self.max_live_shards > 0:
+                    # Leave headroom of 2..3 slots so background producer stays continuously ahead
+                    # while keeping live `/dev/shm` strictly <= max_live_shards per tier.
+                    headroom = 3 if self.max_live_shards >= 6 else max(1, self.max_live_shards // 3)
+                    keep_target = max(1, self.max_live_shards - headroom)
+                    new_by_tier = collections.Counter(t for t, _ in new_items)
+                    for t_name, pool in self.pools.items():
+                        proj_live = len(pool.shards) + int(new_by_tier.get(t_name, 0))
+                        if proj_live > keep_target and len(pool.shards) > 1:
+                            need_drop = proj_live - keep_target
+                            max_keep_now = max(1, len(pool.shards) - need_drop)
+                            for s_dir in pool.select_evictable_dirs(max_keep_now):
+                                evict_items.append((t_name, s_dir))
+                sync_box[0] = (new_items, evict_items)
             except Exception:
                 traceback.print_exc(file=sys.stderr)
-                sync_box[0] = []
+                sync_box[0] = ([], [])
         if self.use_ddp:
             dist.broadcast_object_list(sync_box, src=0)
-        new_items = sync_box[0] or []
+        new_items, evict_items = sync_box[0] if sync_box[0] else ([], [])
+
+        # 1. Evict old shards across all ranks, sync barrier, then delete from `/dev/shm` on Rank 0
+        if evict_items:
+            for tier, s_dir in evict_items:
+                pool = self.pools.get(tier)
+                if pool is not None:
+                    pool.evict_shard(s_dir)
+            gc.collect()
+            if self.use_ddp:
+                dist.barrier()
+            if self.rank == 0:
+                for _tier, s_dir in evict_items:
+                    try:
+                        if os.path.isdir(s_dir):
+                            shutil.rmtree(s_dir, ignore_errors=True)
+                    except Exception:
+                        pass
+
+        # 2. Mount newly ready shards across all ranks
         mounted = 0
         for tier, s_dir in new_items:
             if s_dir in self.known_dirs:
@@ -1022,10 +1167,11 @@ class ExtraCurriculumMixer:
         else:
             prog = (t_frac - self.extra_anneal_start) / max(1e-6, self.extra_anneal_end - self.extra_anneal_start)
 
-        # Signal background producer to exit cleanly once extra is fully annealed out
+        # Signal background producer to exit cleanly once extra is fully annealed out (only on final member!)
         if (
             self.rank == 0
             and self.streamer is not None
+            and self.stop_streamer_on_anneal
             and prog >= 1.0
             and self.extra_prob_end <= 0.0
         ):
@@ -1094,8 +1240,9 @@ class ExtraCurriculumMixer:
         parts = []
         for k in ("a", "b_ml", "c_think"):
             p = self.pools[k]
-            if p.shards:
-                parts.append(f"{k}:{len(p.shards)}sh/{p.total_tokens/1e6:.1f}M(drop={p.dropped_holdout})")
+            if p.shards or p.evicted_shards:
+                ev_s = f",ev={p.evicted_shards}" if p.evicted_shards else ""
+                parts.append(f"{k}:{len(p.shards)}sh/{p.total_tokens/1e6:.1f}M(drop={p.dropped_holdout}{ev_s})")
         tot_m = max(1, sum(self.counts.values()))
         mix = "/".join(f"{k}={100.0*self.counts[k]/tot_m:.0f}%" for k in ("train", "a", "b_ml", "c_think") if self.counts[k] > 0 or k == "train")
         return f"pools=[{', '.join(parts)}] micros=[{mix}]"

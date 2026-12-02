@@ -1,7 +1,7 @@
 """Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW U-GAU
 + `IsoHomoCopyTikTok` + 396-CTA Branchless BF16 SMEM `HomoConj-CE` + Sync-Free `TF-MTP-{2,3}`
 + Zero-Padding 2-Bucket ZeRO-1 `ShardedSplitMuonH` + Horizon-b2 SDE Critical-Batch
-+ Strictly In-Clock Unified Bijective-Conjugate / Cache-Tilted 3TS Krause-RMS DynEval (`nanotb-16/exp10`).
++ Strictly In-Clock WSD Schedule & Pure-Static Training (`nanotb-16/exp10`).
 """
 import os
 
@@ -29,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
@@ -697,36 +698,42 @@ def retokenize_corpus_parallel(
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
 
     if rank == 0:
-        if forced_doc_indices is not None:
-            n_use = len(forced_doc_indices)
-            cal_mb_s = 0.0
-        elif 0 < args.max_steps <= 16 and args.seq_len < 8192:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
-            cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
+        try:
+            if forced_doc_indices is not None:
+                n_use = len(forced_doc_indices)
+                cal_mb_s = 0.0
+            elif 0 < args.max_steps <= 16 and args.seq_len < 8192:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
             else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-        meta = [tmp_dir, int(n_use), float(cal_mb_s), np.asarray(forced_doc_indices, dtype=np.int64) if forced_doc_indices is not None else None]
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
+                if est_wall_s <= args.retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
+            est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+            meta = [tmp_dir, int(n_use), float(cal_mb_s), np.asarray(forced_doc_indices, dtype=np.int64) if forced_doc_indices is not None else None, ""]
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            meta = [None, 0, 0.0, None, repr(exc)]
     else:
-        meta = [None, 0, 0.0, None]
+        meta = [None, 0, 0.0, None, ""]
 
     if use_ddp:
         dist.broadcast_object_list(meta, src=0)
+    if meta[4]:
+        raise RuntimeError(f"Rank-0 retokenize prep failed: {meta[4]}")
     tmp_dir, n_use, cal_mb_s, forced_arr = meta[0], int(meta[1]), float(meta[2]), meta[3]
 
     if forced_arr is not None:
@@ -783,11 +790,18 @@ def retokenize_corpus_parallel(
     total_toks = sum(shard_toks)
     merged_path = os.path.join(tmp_dir, "merged.u16")
 
+    trunc_ok = [True, ""]
     if rank == 0:
-        with open(merged_path, "wb") as f_m:
-            f_m.truncate(total_toks * 2)
+        try:
+            with open(merged_path, "wb") as f_m:
+                f_m.truncate(total_toks * 2)
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            trunc_ok = [False, repr(exc)]
     if use_ddp:
-        dist.barrier()
+        dist.broadcast_object_list(trunc_ok, src=0)
+    if not trunc_ok[0]:
+        raise RuntimeError(f"Rank-0 merged.u16 truncate failed: {trunc_ok[1]}")
 
     byte_off = sum(shard_toks[:rank]) * 2
     if shard_toks[rank] > 0:
@@ -1035,11 +1049,18 @@ def pretag_corpus_parallel(
     total_toks = int(len(toks))
     n_docs = len(offs)
     cats_path = os.path.join(tmp_dir, "merged_cats.u8")
+    cats_ok = [True, ""]
     if rank == 0:
-        with open(cats_path, "wb") as f_c:
-            f_c.truncate(total_toks)
+        try:
+            with open(cats_path, "wb") as f_c:
+                f_c.truncate(total_toks)
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            cats_ok = [False, repr(exc)]
     if use_ddp:
-        dist.barrier()
+        dist.broadcast_object_list(cats_ok, src=0)
+    if not cats_ok[0]:
+        raise RuntimeError(f"Rank-0 merged_cats.u8 truncate failed: {cats_ok[1]}")
 
     bounds = np.linspace(0, n_docs, world + 1, dtype=np.int64)
     d0, d1 = int(bounds[rank]), int(bounds[rank + 1])
@@ -1922,7 +1943,7 @@ class StageLoader:
 
 
 
-# --------------------- Clock-Fraction WSD Schedule + Multi-Rate 2TS/3TS Krause-RMS DynEval Calibration
+# --------------------- Clock-Fraction WSD Schedule & Unseen-Repo Calibration
 class _MTPHorizonHead(torch.nn.Module):
     """Lightweight Teacher-Forced Gated Bilinear Horizon Head (`k=2` or `k=3`, training-only, zero inference cost)."""
 
@@ -1979,7 +2000,7 @@ class ToolCallMTPAdapter(torch.nn.Module):
         self.head3.init_weights(gen)
 
 
-# --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling + Post-Clock Multi-Rate 3TS Conjugate DynEval
+# --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling
 def clock_wsd_schedule(
     step: int,
     t_frac: float,
