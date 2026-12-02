@@ -62,6 +62,11 @@ _TOOL_RESP_RE = re.compile(r"<tool_response>(.*?)</tool_response>", re.DOTALL)
 _PATH_NORM_RE = re.compile(r"(?:/workspace/[^\s'\"`;|&]+|/testbed(?:/[^\s'\"`;|&]+)?)")
 _RESOLVED_1_RE = re.compile(rb'"resolved"\s*:\s*(?:1\b|true\b)')
 _RESOLVED_0_RE = re.compile(rb'"resolved"\s*:\s*(?:0\b|false\b)')
+_EMPTY_TERM_TC_RE = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"(?:finish|submit)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
+)
+_ECHO_SUBMIT_RE = re.compile(r"<tool_call>[^<]*COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")
+_OBS_PREFIX_RE = re.compile(r"<tool_response>\s*OBSERVATION:\s*")
 
 
 @dataclass
@@ -669,6 +674,56 @@ def _strip_terminal_submit_turn(text: str) -> str:
     return text[:asst_start]
 
 
+def _strip_empty_term_and_review_loop(text: str, search_lo: int = 0) -> str:
+    """Tail-only Bug #5 fix (`#277e9a4`, `@sr-38@44416406`): strip ONLY a trailing empty-dict
+    `finish{}`/`submit{}` or `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` turn when NO subsequent
+    `<tool_call>` follows it. Removes 100% of trailing empty stubs (`a/c8/c11/c12`) while
+    preserving 100% of real post-submit `execute_bash`/`str_replace_editor` review calls
+    (`1,019/309/160` real calls per 100 docs in `c8/c11/c12`).
+    """
+    if search_lo <= 0:
+        _, sb, end = _find_sys_span(text)
+        if end > 0:
+            search_lo = end
+    tail_lo = max(search_lo, len(text) - 2048)
+    tail = text[tail_lo:]
+    if ('"finish"' in tail) or ('"submit"' in tail):
+        last_m = None
+        for last_m in _EMPTY_TERM_TC_RE.finditer(text, tail_lo):
+            pass
+        if last_m is not None and ("<tool_call>" not in text[last_m.end():]):
+            cut = -1
+            for cand in _ASST_HDR_CANDS:
+                p = text.rfind(cand, search_lo, last_m.start())
+                if p >= search_lo and p > cut:
+                    cut = p
+            if cut < search_lo or (last_m.start() - cut) > 2048:
+                cut = last_m.start()
+            text = text[:cut].rstrip()
+            if text and not text.endswith(("<|eot_id|>", "<|im_end|>")):
+                text = text + "<|eot_id|>"
+            tail_lo = max(search_lo, len(text) - 2048)
+            tail = text[tail_lo:]
+    if _SUBMIT_SENTINEL in tail:
+        last_ec = None
+        for last_ec in _ECHO_SUBMIT_RE.finditer(text, tail_lo):
+            pass
+        if last_ec is not None and ("<tool_call>" not in text[last_ec.end():]):
+            cut = -1
+            for cand in _ASST_HDR_CANDS:
+                p = text.rfind(cand, search_lo, last_ec.start())
+                if p >= search_lo and p > cut:
+                    cut = p
+            if cut < search_lo or (last_ec.start() - cut) > 2048:
+                cut = last_ec.start()
+            text = text[:cut].rstrip()
+            if text and not text.endswith(("<|eot_id|>", "<|im_end|>")):
+                text = text + "<|eot_id|>"
+        else:
+            text = _strip_terminal_submit_turn(text)
+    return text
+
+
 def normalize_extra_text(
     text: str,
     info: Optional[SubsetInfo],
@@ -677,20 +732,26 @@ def normalize_extra_text(
     repo_key: str = "",
     modal_sys_body: str = "",
 ) -> str:
-    """Applies `OpenHandsNorm` / `OpenHandsBashNorm` + `<system>` macro swap + workspace slug alignment."""
+    """Applies `OpenHandsNorm` / `OpenHandsBashNorm` + exact single-`\n` `<system>` macro swap + Bug #5 truncation."""
     if not text:
         return text
     sys_target = modal_sys_body or (prof.sys_prompt if prof is not None else "")
 
-    # Swap `<system>` body -> target modal system prompt (`SystemBodyMacro` 1-token compression!)
+    # Swap `<system>` body -> exact target modal system prompt (`SystemBodyMacro` 1-token compression!)
+    # Strip 1 leading `\n` from `sys_target` when `hdr` already consumed `\n`, avoiding `\n\n` mismatch.
     sys_swapped = False
+    search_lo = 0
     if sys_target:
         hdr, sb, end = _find_sys_span(text)
         if sb >= 0 and end > sb:
-            repl = sys_target if hdr.endswith("\n") else (("\n" + sys_target) if not sys_target.startswith("\n") else sys_target)
+            if hdr.endswith("\n"):
+                repl = sys_target[1:] if sys_target.startswith("\n") else sys_target
+            else:
+                repl = sys_target if sys_target.startswith("\n") else ("\n" + sys_target)
             if text[sb:end] != repl:
                 text = text[:sb] + repl + text[end:]
                 sys_swapped = True
+            search_lo = sb + len(repl)
 
     uses_ws_ver = True if prof is None else bool(prof.uses_workspace_ver)
     if info is None or info.family == "native_oh":
@@ -707,18 +768,24 @@ def normalize_extra_text(
                 if old_ws in text and new_ws not in text:
                     for suf in ("/", '"', "'", " ", "\n", "\\", ")"):
                         text = text.replace(old_ws + suf, new_ws + suf)
-        if "<tool_response>OBSERVATION:\n" in text:
-            text = text.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
-        return text
+        if "OBSERVATION:" in text:
+            text = _OBS_PREFIX_RE.sub("<tool_response>", text)
+        return _strip_empty_term_and_review_loop(text, search_lo=search_lo)
 
     bash_tgt = prof.bash_tool if prof is not None else "execute_bash"
     fin_tgt = prof.finish_tool if prof is not None else "finish"
-    if info.src_bash_tool and info.src_bash_tool != bash_tgt:
-        text = text.replace(f'{{"name": "{info.src_bash_tool}", ', f'{{"name": "{bash_tgt}", ')
-        text = text.replace(f'{{"name":"{info.src_bash_tool}",', f'{{"name":"{bash_tgt}",')
-    if info.src_submit_tool and info.src_submit_tool != fin_tgt and info.src_submit_tool != info.src_bash_tool:
-        text = text.replace(f'{{"name": "{info.src_submit_tool}", ', f'{{"name": "{fin_tgt}", ')
-        text = text.replace(f'{{"name":"{info.src_submit_tool}",', f'{{"name":"{fin_tgt}",')
+    if info.src_bash_tool and info.src_bash_tool != bash_tgt and f'"{info.src_bash_tool}"' in text:
+        text = re.sub(
+            r'(<tool_call>\s*\{\s*"name"\s*:\s*)"' + re.escape(info.src_bash_tool) + r'"(\s*,)',
+            r'\1"' + bash_tgt + r'"\2',
+            text,
+        )
+    if info.src_submit_tool and info.src_submit_tool != fin_tgt and info.src_submit_tool != info.src_bash_tool and f'"{info.src_submit_tool}"' in text:
+        text = re.sub(
+            r'(<tool_call>\s*\{\s*"name"\s*:\s*)"' + re.escape(info.src_submit_tool) + r'"(\s*,)',
+            r'\1"' + fin_tgt + r'"\2',
+            text,
+        )
 
     if info.has_testbed and uses_ws_ver and "/testbed" in text:
         ws = f"/workspace/{workspace_slug_from_meta(repo, repo_key)}"
@@ -727,13 +794,11 @@ def normalize_extra_text(
     tgt_resp_json = False if prof is None else bool(prof.tool_resp_is_json)
     if info.json_resp_rate >= 0.50 and not tgt_resp_json:
         text = _TOOL_RESP_RE.sub(_unwrap_json_tool_response, text)
-    elif info.obs_prefix_rate >= 0.25 or "<tool_response>OBSERVATION:\n" in text:
+    elif info.obs_prefix_rate >= 0.25 or "OBSERVATION:" in text:
+        text = _OBS_PREFIX_RE.sub("<tool_response>", text)
         text = _TOOL_RESP_RE.sub(_strip_obs_tool_response, text)
 
-    if _SUBMIT_SENTINEL in text:
-        text = _strip_terminal_submit_turn(text)
-
-    return text
+    return _strip_empty_term_and_review_loop(text, search_lo=search_lo)
 
 
 def demote_empty_tool_args_inplace(cats_u8: np.ndarray, ids_no_eos: np.ndarray, ctok) -> int:
@@ -797,18 +862,22 @@ def build_repo_tier_sets(active_meta, train_excl_set: set):
 
 
 def _parse_extra_header_fast(raw_line: bytes, require_think: bool = True):
-    """~1 us JSON header parser reading only the ~100-512 bytes before `"text":`."""
+    """~1 us key-order-invariant JSON header parser checking head+tail metadata before full parse."""
+    meta_scan = raw_line[:1024] + (raw_line[-1024:] if len(raw_line) > 1024 else b"")
+    if b'"resolved"' in meta_scan and not _RESOLVED_1_RE.search(meta_scan):
+        return None
+    if require_think and (b"<think>" not in raw_line):
+        return None
     p_txt = raw_line.find(b'"text":')
     if p_txt <= 0 or p_txt > 1536:
         p_txt = raw_line.find(b'"text" :')
         if p_txt <= 0 or p_txt > 1536:
-            return None
+            try:
+                obj = json.loads(raw_line)
+                return {k: v for k, v in obj.items() if k != "text"} if isinstance(obj, dict) else None
+            except Exception:
+                return None
     hdr_b = raw_line[:p_txt]
-    if b'"resolved"' in hdr_b:
-        if not _RESOLVED_1_RE.search(hdr_b):
-            return None
-    if require_think and (b"<think>" not in raw_line):
-        return None
     trimmed = hdr_b.rstrip(b", \t\r\n")
     try:
         return json.loads(trimmed + b"}")

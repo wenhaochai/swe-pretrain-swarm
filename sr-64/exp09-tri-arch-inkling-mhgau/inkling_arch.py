@@ -72,6 +72,9 @@ CONFIG = dict(
     mlp_out_scale_init=0.5,
     use_k_rmsnorm=False,
     use_canon_qd=False,
+    use_hydra_mem=False,
+    hydra_ngram_rows=4096,
+    hydra_ngram_dim=160,
     quiet_msg_gate=True,
     use_smear=True,
     indep_head_init=True,
@@ -460,37 +463,115 @@ _FULL_PRE = _full_attn_pre
 _ATTN_POST = _attn_out_and_sconv
 _MLP_POST = _mlp_and_sconv
 
+# `<eos>`-isolated hashed `{2, 3}`-gram depth-source memory (`NextTransformer Hydra`, `sr-46` `#1c29cdb`)
+_HYDRA_MULT = (
+    (1000003, 999983),
+    (1300021, 1299989),
+    (1600033, 1599997, 1599991),
+    (1900009, 1899997, 1899991),
+)
+
+
+def _hydra_read(
+    ids: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    tables: tuple[torch.Tensor, ...],
+    proj: torch.Tensor,
+    pad_id: int,
+    eps: float,
+    out_dtype: torch.dtype,
+) -> torch.Tensor:
+    t = ids.long()
+    n = t.numel()
+    if n > 1:
+        lag1 = F.pad(torch.where(same1.flatten().bool(), t[:-1], pad_id), (1, 0), value=pad_id)
+    else:
+        lag1 = torch.full((n,), pad_id, dtype=torch.long, device=t.device)
+    if n > 2:
+        lag2 = F.pad(torch.where(same2.flatten().bool(), t[:-2], pad_id), (2, 0), value=pad_id)
+    else:
+        lag2 = torch.full((n,), pad_id, dtype=torch.long, device=t.device)
+    lag1 = lag1 + 1
+    lag2 = lag2 + 1
+    parts = []
+    for w, mult in zip(tables, _HYDRA_MULT):
+        code = t * mult[0] + lag1 * mult[1]
+        if len(mult) == 3:
+            code = code + lag2 * mult[2]
+        parts.append(F.embedding(code.remainder(w.shape[0]), w))
+    z = unweighted_rms_norm_f32(torch.cat(parts, dim=-1), eps)
+    return F.linear(z.to(out_dtype), proj.to(out_dtype))
+
+
+_HYDRA_READ = _hydra_read
+
+
+class EosHydraNgramMemory(nn.Module):
+    """`<eos>`-isolated multi-head `{2, 3}`-gram depth-source memory (`Hydra`, `QuietAdam` zero-init projection)."""
+
+    def __init__(self, c: dict):
+        super().__init__()
+        rows = int(c.get("hydra_ngram_rows", 4096))
+        dim = int(c.get("hydra_ngram_dim", 160))
+        if rows < 7 or dim <= 0 or dim % 4 != 0:
+            raise ValueError("HydraMem requires hydra_ngram_rows >= 7 and hydra_ngram_dim > 0 divisible by 4")
+        if rows * dim > (1 << 20):
+            raise ValueError("HydraMem budget exceeded: hydra_ngram_rows * hydra_ngram_dim must be <= 2**20")
+        sizes = []
+        r = rows
+        for _ in _HYDRA_MULT:
+            while any(r % i == 0 for i in range(2, math.isqrt(r) + 1)):
+                r -= 1
+            sizes.append(r)
+            r -= 1
+        self.tables = nn.ModuleList(nn.Embedding(s, dim // 4) for s in sizes)
+        self.ngram_proj = nn.Linear(dim, int(c["hidden"]), bias=False)
+        nn.init.zeros_(self.ngram_proj.weight)
+        self.pad_id = int(c["vocab"])
+        self.eps = float(c["eps"])
+
+    def forward(self, ids: torch.Tensor, same1: torch.Tensor, same2: torch.Tensor, out_dtype: torch.dtype) -> torch.Tensor:
+        return _HYDRA_READ(
+            ids, same1, same2,
+            tuple(t.weight for t in self.tables),
+            self.ngram_proj.weight,
+            self.pad_id, self.eps, out_dtype,
+        )
+
 
 def compile_blocks(**kw):
     """Compile fixed-shape dense projection/norm/short-conv/gate stages; Triton attention & BlockAttnRes run directly."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_READ
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
+    _HYDRA_READ = torch.compile(_hydra_read, **kw)
 
 
 def uncompile_blocks():
     """Revert block helpers to eager execution (used on Inductor fallback or eval)."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_READ
     _SLIDE_PRE = _sliding_attn_pre
     _FULL_PRE = _full_attn_pre
     _ATTN_POST = _attn_out_and_sconv
     _MLP_POST = _mlp_and_sconv
     _MSG_GATE = _msg_gate_fn
+    _HYDRA_READ = _hydra_read
 
 
 @contextlib.contextmanager
 def eager_eval_scope():
     """Temporarily run dense block helpers eagerly during variable-length holdout eval/calibration."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
-    saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE)
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_READ
+    saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_READ)
     uncompile_blocks()
     try:
         yield
     finally:
-        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE = saved
+        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_READ = saved
 
 
 def _should_use_triton_attn(q: torch.Tensor) -> bool:
@@ -521,7 +602,7 @@ class Block(nn.Module):
         self.eps = c["eps"]
         self.use_sublayer_scale = bool(c.get("sublayer_scale", True))
 
-        if layer_idx > 0:
+        if layer_idx > 0 or bool(c.get("use_hydra_mem", False)):
             if self.is_sliding:
                 self.attn_res_query = nn.Parameter(torch.zeros(D))
             else:
@@ -700,6 +781,12 @@ class Inkling2Mini(nn.Module):
         self.final_input_query = nn.Parameter(torch.zeros(D))
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, self.c["vocab"], bias=False)
+        if bool(self.c.get("use_head_bias", False)):
+            self.register_buffer("head_bias", torch.zeros(self.c["vocab"], dtype=torch.float32), persistent=True)
+        else:
+            self.register_buffer("head_bias", None, persistent=False)
+        self.use_hydra_mem = bool(self.c.get("use_hydra_mem", False))
+        self.memory = EosHydraNgramMemory(self.c) if self.use_hydra_mem else None
         self.emb_drop = float(self.c.get("emb_drop", 0.0))
         self.surface_rows = None
         self.head_surface_rows = None
@@ -768,6 +855,13 @@ class Inkling2Mini(nn.Module):
                     mg.forget_gate_proj.weight.zero_()
                     mg.message_gate_proj.weight.zero_()
 
+        if self.memory is not None:
+            g_ext = torch.Generator(device=self.embed.weight.device).manual_seed(int(seed) + 77777)
+            for tbl in self.memory.tables:
+                nn.init.trunc_normal_(tbl.weight, 0.0, 1.0, -3.0, 3.0, generator=g_ext)
+                tbl.weight.mul_(1.0 / math.sqrt(D))
+            self.memory.ngram_proj.weight.zero_()
+
     def logical_layer_windows(self) -> list[int]:
         """Returns attention window list (`1024` sliding vs `-1` full-32K) across all executed visits."""
         sw = int(self.c["sliding_window_size"])
@@ -813,6 +907,9 @@ class Inkling2Mini(nn.Module):
             hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(hidden_states.dtype)
 
         normed_blocks: list[torch.Tensor] = []
+        if self.memory is not None:
+            mem = self.memory(ids, same1, same2, hidden_states.dtype)
+            normed_blocks = [mem]
         use_ckpt = torch.is_grad_enabled() and bool(self.c.get("checkpoint_loop", True))
 
         if n_passes <= 1:

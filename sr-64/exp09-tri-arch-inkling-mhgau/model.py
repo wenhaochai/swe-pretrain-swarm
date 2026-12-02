@@ -941,6 +941,10 @@ class MHGAU(nn.Module):
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
         self.register_buffer("surface_rows", None, persistent=False)
         self.register_buffer("head_surface_rows", None, persistent=False)
+        if bool(c.get("use_head_bias", False)):
+            self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32), persistent=True)
+        else:
+            self.register_buffer("head_bias", None, persistent=False)
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
@@ -1368,6 +1372,7 @@ class _M:
             else:
                 self.eot_id = -1
         self._w_t_cache = None
+        self._hb_cache = None
         self._mm_fp32_out = None
 
     def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
@@ -1426,6 +1431,11 @@ class _M:
             torch.mm(h[i:j], W_t, out=buf[:j - i], out_dtype=torch.float32)
         else:
             buf[:j - i].copy_((h[i:j] @ W_t).float())
+        hb = getattr(self.model, "head_bias", None)
+        if hb is not None and hb.numel() == W_t.shape[1]:
+            if self._hb_cache is None or self._hb_cache.device != buf.device:
+                self._hb_cache = hb.detach().to(device=buf.device, dtype=torch.float32)
+            buf[:j - i].add_(self._hb_cache)
 
     @torch.no_grad()
     def logits(self, ids: torch.Tensor) -> torch.Tensor:

@@ -363,10 +363,21 @@ class ShardedSplitMuonH:
         # and exact 2-group clip (`emb` vs `oned`)!
         self.emb = model.embed.weight
         quiet_mg_p = []
+        hydra_proj_p = []
         quiet_mg_lr_scale = 2.0 / float(max(1, int(model.c.get("loop_gate_rank", 32))))
+        hydra_proj_lr_scale = 0.05
         if self.is_inkling:
             quiet_mg_p = list(self.quiet_msg_gate_params)
-            excl_ids = {id(self.emb), id(self.head)} | {id(p) for p in self.muon_params} | {id(p) for p in quiet_mg_p}
+            mem = getattr(model, "memory", None)
+            if mem is not None and getattr(mem, "ngram_proj", None) is not None and mem.ngram_proj.weight.requires_grad:
+                hydra_proj_p = [mem.ngram_proj.weight]
+                hydra_proj_lr_scale = 0.5 / math.sqrt(float(max(1, mem.ngram_proj.weight.shape[1])))
+            excl_ids = (
+                {id(self.emb), id(self.head)}
+                | {id(p) for p in self.muon_params}
+                | {id(p) for p in quiet_mg_p}
+                | {id(p) for p in hydra_proj_p}
+            )
             fast_p, slow_p = [], []
             base_1d = [p for p in model.parameters() if id(p) not in excl_ids]
         else:
@@ -396,7 +407,7 @@ class ShardedSplitMuonH:
                 if blk.w_ctw0 is not None:
                     base_1d.extend([blk.w_ctw0, blk.b_ctw0, blk.w_ctw1, blk.b_ctw1])
 
-        self.oned = fast_p + slow_p + base_1d + quiet_mg_p
+        self.oned = fast_p + slow_p + base_1d + quiet_mg_p + hydra_proj_p
         self._adam_groups_spec = [
             g for g in [
                 {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": float(self.wd_emb)},
@@ -404,6 +415,7 @@ class ShardedSplitMuonH:
                 {"params": fast_p, "lr": 0.0, "lr_scale": 3.0, "weight_decay": 0.0},
                 {"params": slow_p, "lr": 0.0, "lr_scale": 0.25, "weight_decay": 0.0},
                 {"params": quiet_mg_p, "lr": 0.0, "lr_scale": quiet_mg_lr_scale, "weight_decay": 0.0},
+                {"params": hydra_proj_p, "lr": 0.0, "lr_scale": hydra_proj_lr_scale, "weight_decay": 0.0},
             ]
             if g["params"]
         ]
