@@ -1,0 +1,131 @@
+--- a/train.py
++++ b/train.py
+@@ -2718,7 +2718,6 @@
+     retok_tmp_dir = None
+     meta_scanner = None
+     loader = None
+-    _run_ok = False
+     try:
+         # 1-3. Pre-CUDA 64-worker forked fused setup BEFORE touching CUDA or NCCL!
+         (
+@@ -3608,7 +3607,6 @@
+         loader = None
+         if device.type == "cuda":
+             torch.cuda.synchronize()
+-        t_train_done = float(clock.total()) if rank == 0 else elapsed_s
+
+         del ce_ws
+         if mtp_ws is not None:
+@@ -3623,55 +3621,75 @@
+                 row_nu_final, opt.cum_b2_head, prior_alpha=args.fisher_prior_alpha
+             )
+
++        save_error = None
+         if rank == 0:
+-            os.makedirs(args.out, exist_ok=True)
+-            ctok.save(os.path.join(args.out, "custom_tok.json"))
+-            torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+-            torch.save(head_fisher.cpu(), os.path.join(args.out, "head_fisher.pt"))
+-            mean_step_s = t_train_done / max(1, step)
+-            overall_tok_s = total_tokens / max(1e-6, t_train_done)
+-            cfg_out = {
+-                "model": mcfg,
+-                "tokenizer_path": tok_src_path,
+-                "dyn_eval": dyn_cfg,
+-                "train_summary": {
+-                    "steps": step,
+-                    "total_tokens": int(total_tokens),
+-                    "clock_s": round(t_train_done, 3),
+-                    "mean_step_s": round(mean_step_s, 5),
+-                    "tokens_per_s": int(round(overall_tok_s)),
+-                    "wall_s": round(time.perf_counter() - t_wall0, 2),
+-                    "stages": stage_log,
+-                    "smem_ce": bool(smem_ok),
+-                    "ce_chunk": int(ce_chunk_eff),
+-                    "triton_trunk": bool(M.TK._HAS_TRITON),
+-                    "conj_stats": conj_stats,
+-                    "selection": sel_stats,
+-                    "ema": ema_info,
+-                    "pointer": ptr_info,
+-                    "dyn_calibration": dyn_info,
+-                    "probe_counts": [int(x) for x in probe_counts.tolist()],
+-                },
+-            }
+-            with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
+-                json.dump(cfg_out, f, indent=2)
++            config_tmp = None
++            try:
++                t_train_done = float(clock.total())  # stopped accumulated time
++                os.makedirs(args.out, exist_ok=True)
++                ctok.save(os.path.join(args.out, "custom_tok.json"))
++                torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
++                torch.save(head_fisher.cpu(), os.path.join(args.out, "head_fisher.pt"))
++                mean_step_s = t_train_done / max(1, step)
++                overall_tok_s = total_tokens / max(1e-6, t_train_done)
++                cfg_out = {
++                    "model": mcfg,
++                    "tokenizer_path": tok_src_path,
++                    "dyn_eval": dyn_cfg,
++                    "train_summary": {
++                        "steps": step,
++                        "total_tokens": int(total_tokens),
++                        "clock_s": round(t_train_done, 3),
++                        "mean_step_s": round(mean_step_s, 5),
++                        "tokens_per_s": int(round(overall_tok_s)),
++                        "wall_s": round(time.perf_counter() - t_wall0, 2),
++                        "stages": stage_log,
++                        "smem_ce": bool(smem_ok),
++                        "ce_chunk": int(ce_chunk_eff),
++                        "triton_trunk": bool(M.TK._HAS_TRITON),
++                        "conj_stats": conj_stats,
++                        "selection": sel_stats,
++                        "ema": ema_info,
++                        "pointer": ptr_info,
++                        "dyn_calibration": dyn_info,
++                        "probe_counts": [int(x) for x in probe_counts.tolist()],
++                    },
++                }
++                # Publish the config only after the JSON has been written and closed.
++                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.out,
++                                                 prefix=".config-", delete=False) as f:
++                    config_tmp = f.name
++                    json.dump(cfg_out, f, indent=2)
++                os.replace(config_tmp, os.path.join(args.out, "config.json"))
++            except Exception as exc:
++                import traceback
++                traceback.print_exc(file=sys.stderr)
++                save_error = type(exc).__name__
++                if config_tmp is not None:
++                    try:
++                        os.unlink(config_tmp)
++                    except OSError:
++                        pass
++        if use_ddp:
++            status = [save_error]
++            dist.broadcast_object_list(status, src=0)
++            save_error = status[0]
++        if save_error is not None:
++            raise RuntimeError(f"final checkpoint failed: {save_error}")
++        if use_ddp:
++            dist.barrier()
++        if rank == 0:
+             print(
+                 f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
+                 f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
+                 f"stages={stage_log} ema={ema_info} ptr={ptr_info}",
+                 flush=True,
+             )
+-        _run_ok = True
+     finally:
+         if loader is not None:
+             loader.stop()
+         if meta_scanner is not None:
+             meta_scanner.close()
+-        if _run_ok and use_ddp and dist.is_initialized():
+-            try:
+-                dist.barrier()
+-            except Exception:
+-                pass
+         _cleanup_retok_dir(retok_tmp_dir, rank)
+         if use_ddp and dist.is_initialized():
+             try:

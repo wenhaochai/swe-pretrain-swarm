@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Local final-checkpoint write and success-barrier diagnostic on two real CPU/Gloo ranks, atop 038e60ead. Independent of clock-control changes. Not a judged run or a launch archive."}

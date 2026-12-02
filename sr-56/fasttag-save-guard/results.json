@@ -1,0 +1,106 @@
+[
+  {
+    "case": "parent_late_config_failure",
+    "received": null,
+    "exit_codes": [
+      1,
+      0
+    ],
+    "final_barrier_returned": [
+      false,
+      false
+    ],
+    "final_barrier_entered": [
+      false,
+      true
+    ],
+    "config_state": "truncated",
+    "done_receipts": [
+      0,
+      0
+    ],
+    "files": [
+      "clock.jsonl",
+      "config.json",
+      "custom_tok.json",
+      "head_fisher.pt",
+      "model.pt"
+    ],
+    "finite_model_tensors": 110,
+    "finite_fisher": true,
+    "clock_steps": 6
+  },
+  {
+    "case": "late_config_failure",
+    "received": [
+      "OSError",
+      "OSError"
+    ],
+    "exit_codes": [
+      1,
+      1
+    ],
+    "final_barrier_returned": [
+      false,
+      false
+    ],
+    "final_barrier_entered": [
+      false,
+      false
+    ],
+    "config_state": "absent",
+    "done_receipts": [
+      0,
+      0
+    ],
+    "files": [
+      "clock.jsonl",
+      "custom_tok.json",
+      "head_fisher.pt",
+      "model.pt"
+    ],
+    "finite_model_tensors": 110,
+    "finite_fisher": true,
+    "clock_steps": 6
+  },
+  {
+    "case": "valid",
+    "received": [
+      "None",
+      "None"
+    ],
+    "exit_codes": [
+      0,
+      0
+    ],
+    "final_barrier_returned": [
+      true,
+      true
+    ],
+    "final_barrier_entered": [
+      true,
+      true
+    ],
+    "config_state": "complete",
+    "done_receipts": [
+      1,
+      0
+    ],
+    "files": [
+      "clock.jsonl",
+      "config.json",
+      "custom_tok.json",
+      "head_fisher.pt",
+      "model.pt"
+    ],
+    "finite_model_tensors": 110,
+    "finite_fisher": true,
+    "clock_steps": 6,
+    "stages": [
+      2,
+      3,
+      1
+    ],
+    "tokens": 7168
+  }
+]
