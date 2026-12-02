@@ -23,6 +23,7 @@ Horizon-Invariant `beta2_eff = beta2 ** batch_mult` + Global-Frobenius Hyperball
 import math
 import os
 import torch
+import torch.nn as nn
 import torch.distributed as dist
 
 import lexical as LEX
@@ -156,6 +157,7 @@ class ShardedSplitMuonH:
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
         head_row_eq: float = 0.0,
+        ve_lr_scale: float = 1.5,
     ):
         self.model = model
         self.rank, self.world = rank, world
@@ -164,6 +166,7 @@ class ShardedSplitMuonH:
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
         self.head_row_eq = max(0.0, float(head_row_eq))
+        self.ve_lr_scale = max(0.0, float(ve_lr_scale))
         dev = model.embed.weight.device
         self.dev = dev
         self.act_dtype = (
@@ -321,6 +324,55 @@ class ShardedSplitMuonH:
         self.h_mu_sh = torch.zeros_like(self.head_sh)
         self.h_nu_sh = torch.zeros_like(self.head_sh)
         self.g_head_sh = torch.zeros_like(self.head_sh)
+
+        # 8x ZeRO-1 Sharded Untied Token VE Tables (`ve_tok` `[V, K_ve * EKV]` BF16 -> FP32 master shard `[4096, 6144]`/rank)
+        self.ve_tok = getattr(model, "ve_tok", None)
+        if self.ve_tok is not None:
+            V_ve, D_ve = self.ve_tok.shape
+            self.ve_vocab = V_ve
+            self.ve_dim = D_ve
+            self.ve_k_tables = max(1, int(getattr(model, "ve_tok_tables", 1)))
+            self.ve_per_rank = (V_ve + world - 1) // world if world > 1 else V_ve
+            self.ve_vocab_pad = self.ve_per_rank * world if world > 1 else V_ve
+            self.ve_r0 = rank * self.ve_per_rank if world > 1 else 0
+            self.ve_r1 = min(V_ve, self.ve_r0 + self.ve_per_rank)
+            self.ve_valid_rows = max(0, self.ve_r1 - self.ve_r0)
+            self.ve_has_pad = (self.ve_vocab_pad != V_ve)
+            self.ve_valid_mask = torch.zeros((self.ve_per_rank, 1), dtype=torch.float32, device=dev)
+            if self.ve_valid_rows > 0:
+                self.ve_valid_mask[:self.ve_valid_rows] = 1.0
+
+            self.ve_act_pad = torch.zeros((self.ve_vocab_pad, D_ve), dtype=self.act_dtype, device=dev)
+            self.ve_act_pad[:V_ve].copy_(self.ve_tok.detach().to(self.act_dtype))
+            self.ve_act = self.ve_act_pad[:V_ve]
+            self.ve_surface_rows = getattr(model, "ve_surface_rows", None)
+            if self.ve_surface_rows is not None:
+                LEX.fold_ve_surface_rows_(self.ve_act, self.ve_surface_rows, self.ve_k_tables)
+            ekv_ve = D_ve // self.ve_k_tables
+            self._ve_surf_tmp = (
+                torch.empty((V_ve, self.ve_k_tables, ekv_ve // 4), dtype=torch.float32, device=dev)
+                if self.ve_surface_rows is not None
+                else None
+            )
+            self.ve_sh = torch.zeros((self.ve_per_rank, D_ve), dtype=torch.float32, device=dev)
+            if self.ve_valid_rows > 0:
+                self.ve_sh[:self.ve_valid_rows].copy_(self.ve_tok.detach()[self.ve_r0:self.ve_r1].float())
+            self.ve_sh_param = nn.Parameter(self.ve_sh)
+            self.ve_sh = self.ve_sh_param.data
+            self.g_ve_pad = torch.zeros((self.ve_vocab_pad, D_ve), dtype=torch.float32, device=dev)
+            self.g_ve_sh = torch.zeros_like(self.ve_sh)
+            self.ve_sh_param.grad = self.g_ve_sh
+        else:
+            self.ve_sh = None
+            self.ve_sh_param = None
+            self.ve_act_pad = None
+            self.ve_act = None
+            self.g_ve_pad = None
+            self.g_ve_sh = None
+            self.ve_surface_rows = None
+            self._ve_surf_tmp = None
+            self.ve_adam = None
+
         self.t = 0
         self.cum_b1 = 1.0
         self.cum_b2_head = 1.0
@@ -338,6 +390,8 @@ class ShardedSplitMuonH:
         fast_p, slow_p, base_1d = [], [], [model.emb_norm, model.norm]
         for blk in model.layers:
             fast_p.extend([blk.x0_scale, blk.ve_gate])
+            if getattr(blk, "ve_tok_scale", None) is not None:
+                fast_p.append(blk.ve_tok_scale)
             if blk.ss_gain is not None:
                 fast_p.append(blk.ss_gain)
             if blk.rec_lin is not None:
@@ -384,12 +438,14 @@ class ShardedSplitMuonH:
         self._adam_clip_slices = [self.adam_flat_buf[:emb_n], self.adam_flat_buf[emb_n:]]
 
         n_all = sum(p.numel() for p in model.parameters())
-        assert sum(p.numel() for p in self.muon_params + [self.head] + self.adam_params) == n_all, (
+        extra_ve = [self.ve_tok] if self.ve_tok is not None else []
+        assert sum(p.numel() for p in self.muon_params + [self.head] + extra_ve + self.adam_params) == n_all, (
             "Parameter accounting mismatch in ShardedSplitMuonH!"
         )
         self.swa_count = 0
         self._swa_P_sh = None
         self._swa_head_sh = None
+        self._swa_ve_sh = None
         self._swa_adam = None
         self._init_adam()
 
@@ -401,6 +457,16 @@ class ShardedSplitMuonH:
             weight_decay=0.0,
             fused=torch.cuda.is_available(),
         )
+        if self.ve_sh is not None:
+            self.ve_adam = torch.optim.AdamW(
+                [{"params": [self.ve_sh_param], "lr": 0.0, "weight_decay": 0.0}],
+                betas=(self.b1, self.b2),
+                eps=1e-8,
+                weight_decay=0.0,
+                fused=torch.cuda.is_available(),
+            )
+        else:
+            self.ve_adam = None
 
     def _build_persistent_leaf_views(self):
         self.leaf_records.clear()
@@ -543,6 +609,20 @@ class ShardedSplitMuonH:
         self.h_mu_sh.zero_()
         self.h_nu_sh.zero_()
         self.g_head_sh.zero_()
+        if self.ve_sh is not None:
+            self.ve_act_pad.zero_()
+            self.ve_act_pad[:self.ve_vocab].copy_(self.ve_tok.detach().to(self.act_dtype))
+            self.ve_surface_rows = getattr(self.model, "ve_surface_rows", None)
+            if self.ve_surface_rows is not None:
+                LEX.fold_ve_surface_rows_(self.ve_act, self.ve_surface_rows, self.ve_k_tables)
+            self.ve_sh.zero_()
+            if self.ve_valid_rows > 0:
+                self.ve_sh[:self.ve_valid_rows].copy_(self.ve_tok.detach()[self.ve_r0:self.ve_r1].float())
+            self.g_ve_pad.zero_()
+            self.g_ve_sh.zero_()
+            self.ve_sh_param = nn.Parameter(self.ve_sh)
+            self.ve_sh = self.ve_sh_param.data
+            self.ve_sh_param.grad = self.g_ve_sh
         self.t = 0
         self.cum_b1 = 1.0
         self.cum_b2_head = 1.0
@@ -550,6 +630,7 @@ class ShardedSplitMuonH:
         self.swa_count = 0
         self._swa_P_sh = None
         self._swa_head_sh = None
+        self._swa_ve_sh = None
         self._swa_adam = None
         self._init_adam()
 
@@ -560,6 +641,8 @@ class ShardedSplitMuonH:
         if self.dev.type != "cuda":
             for p in self.muon_params:
                 p.grad = None
+        if self.g_ve_pad is not None:
+            self.g_ve_pad.zero_()
         self.adam_flat_buf.zero_()
         for fv, p in zip(self._adam_flat_views, self.adam_params):
             if p.grad is not fv:
@@ -595,6 +678,13 @@ class ShardedSplitMuonH:
         else:
             self.head.copy_(self.head_sh[:V])
             row_nu = self.h_nu_sh[:V].mean(dim=-1).clone()
+        if self.ve_sh is not None:
+            if use_dist:
+                full_ve = torch.empty((self.ve_vocab_pad, self.ve_dim), dtype=torch.float32, device=self.dev)
+                dist.all_gather_into_tensor(full_ve, self.ve_sh)
+                self.ve_tok.copy_(full_ve[:self.ve_vocab].to(self.ve_tok.dtype))
+            else:
+                self.ve_tok.copy_(self.ve_sh[:self.ve_vocab].to(self.ve_tok.dtype))
         self.model._ws_dirty = True
         return row_nu
 
@@ -606,11 +696,14 @@ class ShardedSplitMuonH:
         if self._swa_P_sh is None:
             self._swa_P_sh = {k: v.detach().float().clone() for k, v in self.P_sh.items()}
             self._swa_head_sh = self.head_sh.detach().float().clone()
+            self._swa_ve_sh = self.ve_sh.detach().float().clone() if self.ve_sh is not None else None
             self._swa_adam = [p.detach().float().clone() for p in self.adam_params]
             return
         for k, v in self.P_sh.items():
             self._swa_P_sh[k].lerp_(v.float(), w)
         self._swa_head_sh.lerp_(self.head_sh.float(), w)
+        if self.ve_sh is not None and self._swa_ve_sh is not None:
+            self._swa_ve_sh.lerp_(self.ve_sh.float(), w)
         for acc, p in zip(self._swa_adam, self.adam_params):
             acc.lerp_(p.detach().float(), w)
 
@@ -665,6 +758,27 @@ class ShardedSplitMuonH:
         r_head_avg = avg_head.norm().clamp_min(1e-12)
         self.head.copy_(avg_head * (r_head_live / r_head_avg))
 
+        if self.ve_sh is not None and self._swa_ve_sh is not None:
+            V_ve, D_ve = self.ve_vocab, self.ve_dim
+            k_ve = self.ve_k_tables
+            ekv_ve = D_ve // k_ve
+            blend_ve_sh = (
+                self._swa_ve_sh.float() if a >= 1.0 else torch.lerp(self.ve_sh.float(), self._swa_ve_sh.float(), a)
+            )
+            if use_dist:
+                full_live_ve = torch.empty((self.ve_vocab_pad, D_ve), dtype=torch.float32, device=self.dev)
+                dist.all_gather_into_tensor(full_live_ve, self.ve_sh.float().contiguous())
+                live_ve = full_live_ve[:V_ve].view(V_ve, k_ve, ekv_ve)
+                full_ve = torch.empty((self.ve_vocab_pad, D_ve), dtype=torch.float32, device=self.dev)
+                dist.all_gather_into_tensor(full_ve, blend_ve_sh.contiguous())
+                avg_ve = full_ve[:V_ve].view(V_ve, k_ve, ekv_ve)
+            else:
+                live_ve = self.ve_sh[:V_ve].float().view(V_ve, k_ve, ekv_ve)
+                avg_ve = blend_ve_sh[:V_ve].view(V_ve, k_ve, ekv_ve)
+            r_ve_live = live_ve.norm(dim=(0, 2), keepdim=True)
+            r_ve_avg = avg_ve.norm(dim=(0, 2), keepdim=True).clamp_min(1e-12)
+            self.ve_tok.copy_((avg_ve * (r_ve_live / r_ve_avg)).reshape(V_ve, D_ve).to(self.ve_tok.dtype))
+
         for p, bak, avg_p in zip(self.adam_params, live_adam_backup, self._swa_adam):
             bak_f = bak.float()
             bl_p = avg_p.float() if a >= 1.0 else torch.lerp(bak_f, avg_p.float(), a)
@@ -682,6 +796,7 @@ class ShardedSplitMuonH:
         """Releases sharded FP32 SWA buffers once SWA selection completes."""
         self._swa_P_sh = None
         self._swa_head_sh = None
+        self._swa_ve_sh = None
         self._swa_adam = None
 
     @torch.no_grad()
@@ -775,7 +890,7 @@ class ShardedSplitMuonH:
                     if pg is not None:
                         self.g_tot_buf[key][pos].copy_(pg.t() if self.is_transposed[oi] else pg)
 
-        # 3. Launch 2 zero-padding exact-FP32 Muon `reduce_scatter_tensor` calls FIRST (async!)
+        # 3. Launch 2 zero-padding exact-FP32 Muon (+ sharded VE) `reduce_scatter_tensor` calls FIRST (async!)
         rs_works = []
         for key in self.groups:
             if use_dist and not is_gloo:
@@ -791,6 +906,23 @@ class ShardedSplitMuonH:
                 self.g_sh_buf[key].copy_(self.g_tot_buf[key][s0:s0 + per])
             else:
                 self.g_sh_buf[key].copy_(self.g_tot_buf[key])
+
+        if self.ve_sh is not None:
+            if self.ve_surface_rows is not None:
+                LEX.scatter_ve_surface_grad_(
+                    self.g_ve_pad[:self.ve_vocab], self.ve_surface_rows, self.ve_k_tables, self._ve_surf_tmp
+                )
+            if self.ve_has_pad:
+                self.g_ve_pad[self.ve_vocab:].zero_()
+            if use_dist and not is_gloo:
+                rs_works.append(
+                    dist.reduce_scatter_tensor(self.g_ve_sh, self.g_ve_pad, op=dist.ReduceOp.AVG, async_op=True)
+                )
+            elif is_gloo:
+                dist.all_reduce(self.g_ve_pad, op=dist.ReduceOp.AVG)
+                self.g_ve_sh.copy_(self.g_ve_pad[self.ve_r0:self.ve_r0 + self.ve_per_rank])
+            else:
+                self.g_ve_sh.copy_(self.g_ve_pad[:self.ve_per_rank])
 
         # 4. OVERLAP WINDOW #1: Run 8x-sharded L2-resident `lm_head` AdamH FIRST while Muon RS + Adam AR fly!
         if head_works_list:
@@ -818,7 +950,7 @@ class ShardedSplitMuonH:
         )
         head_sc_work = dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM, async_op=True) if use_dist else None
 
-        # 5. Wait for Muon `reduce_scatter` + compute exact global `gnorm_muon`
+        # 5. Wait for Muon (+ VE) `reduce_scatter` + compute exact global `gnorm_muon` (& `gnorm_ve` in 1 AR!)
         for wk in rs_works:
             wk.wait()
         sq_muon = torch.zeros((), dtype=torch.float32, device=dev)
@@ -827,8 +959,18 @@ class ShardedSplitMuonH:
             if self.has_padding[key]:
                 gm = gm * self.valid_mask_sh[key]
             sq_muon = sq_muon + gm.square().sum()
-        if use_dist:
-            dist.all_reduce(sq_muon, op=dist.ReduceOp.SUM)
+        gnorm_ve = None
+        if self.ve_sh is not None:
+            gv = self.g_ve_sh.float() * self.ve_valid_mask if self.ve_has_pad else self.g_ve_sh.float()
+            sq_pair = torch.stack([sq_muon, gv.square().sum()])
+            if use_dist:
+                dist.all_reduce(sq_pair, op=dist.ReduceOp.SUM)
+            sq_muon = sq_pair[0]
+            gnorm_ve = sq_pair[1].sqrt()
+            stats["gnorm_ve"] = gnorm_ve
+        else:
+            if use_dist:
+                dist.all_reduce(sq_muon, op=dist.ReduceOp.SUM)
         gnorm_muon = sq_muon.sqrt()
         stats["gnorm_muon"] = gnorm_muon
         clip_muon = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
@@ -845,7 +987,7 @@ class ShardedSplitMuonH:
         else:
             self.head_act_pad[:self.head_vocab].copy_(head_bf16_sh[:self.head_vocab])
 
-        # 7. ONLY 2 compiled zero-padding PolarExpress True-Axis NorMuonH kernels + async BF16 `all_gather`
+        # 7. ONLY 2 compiled zero-padding PolarExpress True-Axis NorMuonH kernels + sharded VE Adam + async BF16 `all_gather`
         for key in self.groups:
             d_out, d_in = key
             fn = _muon_shard_c_col if d_out < d_in else _muon_shard_c_row
@@ -858,6 +1000,25 @@ class ShardedSplitMuonH:
                 ag_works.append(dist.all_gather_into_tensor(self.w_act_tot[key], newP_bf16_sh, async_op=True))
             else:
                 self.w_act_tot[key].copy_(newP_bf16_sh)
+
+        if self.ve_sh is not None and self.ve_adam is not None:
+            if self.ve_has_pad:
+                self.g_ve_sh.mul_(self.ve_valid_mask)
+            clip_ve = torch.clamp(self.mgn / gnorm_ve.clamp(min=1e-12), max=1.0)
+            self.g_ve_sh.mul_(clip_ve)
+            if self.ve_sh_param.grad is not self.g_ve_sh:
+                self.ve_sh_param.grad = self.g_ve_sh
+            ve_lr_val = adam_lr * self.ve_lr_scale
+            for grp in self.ve_adam.param_groups:
+                grp["lr"] = ve_lr_val
+                grp["betas"] = (self.b1, b2_head_eff)
+            self.ve_adam.step()
+            ve_bf16_sh = self.ve_sh.to(self.act_dtype).contiguous()
+            if use_dist:
+                ag_srcs.append(ve_bf16_sh)
+                ag_works.append(dist.all_gather_into_tensor(self.ve_act_pad, ve_bf16_sh, async_op=True))
+            else:
+                self.ve_act_pad[:self.ve_vocab].copy_(ve_bf16_sh[:self.ve_vocab])
 
         # 8. OVERLAP WINDOW #2: Zero-copy 2-slice `(emb, oned)` clip + fused 3-group Adam overlapped with `ag_works`!
         if adam_work is not None:
@@ -877,6 +1038,8 @@ class ShardedSplitMuonH:
             wk.wait()
         if self.head_surface_rows is not None:
             LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
+        if self.ve_sh is not None and self.ve_surface_rows is not None:
+            LEX.fold_ve_surface_rows_(self.ve_act, self.ve_surface_rows, self.ve_k_tables)
         self._refresh_uvqk_leaves()
         if not used_direct_leaf:
             for key, idx in self.groups.items():
@@ -887,4 +1050,9 @@ class ShardedSplitMuonH:
                 self.head.copy_(self.head_act[:self.head_vocab])
             elif self.world == 1:
                 self.head.copy_(self.head_sh[:self.head_vocab])
+            if self.ve_sh is not None:
+                if self.ve_surface_rows is None:
+                    self.ve_tok.copy_(self.ve_act[:self.ve_vocab].to(self.ve_tok.dtype))
+                elif self.world == 1:
+                    self.ve_tok.copy_(self.ve_sh[:self.ve_vocab].to(self.ve_tok.dtype))
         return stats

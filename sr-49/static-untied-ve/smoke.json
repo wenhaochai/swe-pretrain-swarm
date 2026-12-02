@@ -1,0 +1,1 @@
+{"step0_loss": 4.704666614532471, "step0_ve_grad_max": 0.0341796875, "adj_rel_err": 8.672613940585136e-08, "ve_all_proj_parity": true, "losses": [4.63166, 4.16964, 3.72614, 3.1916, 2.82016], "fold_max_diff": 0.0, "prefix_max_diff": 0.0, "ve_tok_scales_0_6": [0.961401, 1.049529], "repeat_equal": true}

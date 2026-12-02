@@ -59,6 +59,7 @@ CONFIG = dict(
     head_dim=64,
     rope_dim=32,
     ve_gate_dim=32,
+    ve_tok_tables=0,
     unet_skips=True,
     global_shift_nope=True,
     diag_beta_low=0.05,
@@ -605,6 +606,7 @@ def gau_pre(
     cos, sin, doc_keep, log_pos, sink_mask,
     H: int, KV: int, hd: int, r_dim: int, veg_dim: int,
     do_shift: bool, use_holo: bool, use_lexmix_v: bool, eps: float,
+    ve_tok_l=None,
 ):
     """Exact eager/CPU fallback pre-attention GAU projection (HoloPPM*-AtomBridge-LexMix-IsoCTW)."""
     N = x.shape[0]
@@ -619,6 +621,8 @@ def gau_pre(
     q_raw = F.linear(h, wq.to(dt))
     k_raw = F.linear(h, wk.to(dt))
     ve = F.linear(x0, wve.to(dt))
+    if ve_tok_l is not None:
+        ve = ve + ve_tok_l.to(dt)
 
     sig = torch.sigmoid(F.linear(h[:, :veg_dim].float(), veg.view(KV, veg_dim)))
     g_ve = (2.0 * sig).to(dt).unsqueeze(-1)
@@ -721,6 +725,35 @@ def compile_blocks(**kw):
         return
     _PRE = torch.compile(gau_pre, **kw)
     _POST = torch.compile(gau_post, **kw)
+
+
+class _EagerVETokGatherFn(torch.autograd.Function):
+    """Eager/CPU fallback token VE gather writing exact FP32 embedding grads into `ve_grad_out`."""
+
+    @staticmethod
+    def forward(
+        ctx, ve_tok_src: torch.Tensor, ids_flat: torch.Tensor, ve_grad_out: torch.Tensor, grad_trigger: torch.Tensor
+    ):
+        ctx.save_for_backward(ids_flat)
+        ctx.V_ve = int(ve_tok_src.shape[0])
+        ctx.D_ve = int(ve_tok_src.shape[1])
+        ctx.ve_grad_out = ve_grad_out
+        return F.embedding(ids_flat, ve_tok_src)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        (ids_flat,) = ctx.saved_tensors
+        V_ve = ctx.V_ve
+        if ids_flat.numel() > 0:
+            g_ve_full = torch.ops.aten.embedding_dense_backward(
+                grad_out.reshape(-1, ctx.D_ve).float(), ids_flat, V_ve, -1, False
+            )
+        else:
+            g_ve_full = torch.zeros((V_ve, ctx.D_ve), dtype=torch.float32, device=grad_out.device)
+        ctx.ve_grad_out[:V_ve].copy_(g_ve_full)
+        if ctx.ve_grad_out.shape[0] > V_ve:
+            ctx.ve_grad_out[V_ve:].zero_()
+        return None, None, None, None
 
 
 class MHGAULayer(nn.Module):
@@ -828,6 +861,10 @@ class MHGAULayer(nn.Module):
             self.register_parameter("s_iso", None)
         self.input_layernorm = nn.Parameter(torch.ones(D))
         self.post_gau_layernorm = nn.Parameter(torch.ones(D))
+        if int(c.get("ve_tok_tables", 0)) > 0:
+            self.ve_tok_scale = nn.Parameter(torch.ones(1))
+        else:
+            self.register_parameter("ve_tok_scale", None)
         self.mlp_dim = int(c.get("mlp_dim", 0))
         if self.mlp_dim > 0:
             self.w_gate = nn.Linear(D, self.mlp_dim, bias=False)
@@ -862,7 +899,14 @@ class MHGAULayer(nn.Module):
         t[self.H // 4 :] = self.atom_init
         return t
 
-    def forward(self, x, x0, skip, cos, sin, doc_keep, log_pos, sink_mask, cu_seqlens, max_seqlen: int):
+    def forward(
+        self, x, x0, skip, cos, sin, doc_keep, log_pos, sink_mask, cu_seqlens, max_seqlen: int, ve_tok_row=None
+    ):
+        ve_tok_l = (
+            ve_tok_row * self.ve_tok_scale.to(x.dtype)
+            if (ve_tok_row is not None and self.ve_tok_scale is not None)
+            else ve_tok_row
+        )
         u, v, q, k = _PRE(
             x, x0, skip,
             self.resid_scale, self.x0_scale, self.skip_scale, self.input_layernorm,
@@ -873,6 +917,7 @@ class MHGAULayer(nn.Module):
             cos, sin, doc_keep, log_pos, sink_mask,
             self.H, self.KV, self.hd, self.r_dim, self.veg_dim,
             self.do_shift, self.use_holo, self.use_lexmix_v, self.eps,
+            ve_tok_l,
         )
         av = gau_varlen_attn(q, k, v, cu_seqlens, max_seqlen, self.window)
         x_mid = _POST(
@@ -903,10 +948,18 @@ class MHGAU(nn.Module):
         self.layers = nn.ModuleList([MHGAULayer(c, i) for i in range(c["layers"])])
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
+        self.ve_tok_tables = int(c.get("ve_tok_tables", 0))
+        if self.ve_tok_tables > 0:
+            assert int(c["layers"]) % self.ve_tok_tables == 0, "layers must be divisible by ve_tok_tables"
+            ekv = int(c["kv_heads"]) * int(c["head_dim"])
+            self.ve_tok = nn.Parameter(torch.zeros((V, self.ve_tok_tables * ekv), dtype=torch.bfloat16))
+        else:
+            self.register_parameter("ve_tok", None)
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
         self.register_buffer("surface_rows", None, persistent=False)
         self.register_buffer("head_surface_rows", None, persistent=False)
+        self.register_buffer("ve_surface_rows", None, persistent=False)
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
@@ -1022,6 +1075,10 @@ class MHGAU(nn.Module):
                     lin.weight.copy_(tn(lin.weight.shape) / math.sqrt(lin.weight.shape[1]))
                 blk.mlp_layernorm.fill_(1.0)
                 blk.post_mlp_layernorm.fill_(1.0)
+            if blk.ve_tok_scale is not None:
+                blk.ve_tok_scale.fill_(1.0)
+        if self.ve_tok is not None:
+            self.ve_tok.zero_()
         self._ws_dirty = True
 
     def _resolve_aux_masks(self, ids_flat, doc_keep, log_pos, sink_local):
@@ -1051,6 +1108,7 @@ class MHGAU(nn.Module):
         self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
         log_pos=None, sink_local=None,
         bf16_layer_views=None, w_ve_all_leaf=None,
+        ve_act_leaf=None, ve_grad_out=None,
         return_mid: bool = False,
     ):
         use_bf16 = (
@@ -1068,6 +1126,17 @@ class MHGAU(nn.Module):
         L = len(self.layers)
         mid_idx = max(0, L // 2 - 1)
         h_mid = None
+        ve_tok_src = None
+        ve_scale_params = ()
+        if self.ve_tok_tables > 0 and self.ve_tok is not None:
+            if ve_act_leaf is not None:
+                ve_tok_src = ve_act_leaf
+            elif self.ve_surface_rows is not None and self.ve_surface_rows.numel() > 0:
+                ve_tok_src = LEX.compose_ve_vocab(self.ve_tok, self.ve_surface_rows, self.ve_tok_tables)
+            else:
+                ve_tok_src = self.ve_tok
+            ve_scale_params = tuple(blk.ve_tok_scale for blk in self.layers)
+
         use_triton_fast = (
             L > 0
             and TK._use_triton(raw)
@@ -1092,7 +1161,19 @@ class MHGAU(nn.Module):
 
             holo_cs = TK.get_holo_cs(raw.device)
             x0 = TK.fused_rms_norm(raw, self.emb_norm, self.c["eps"])
-            ve_all = TK._VEAllProjFn.apply(x0, w_ve_all, self.layers[0].EKV, direct_leaf, *w_ve_params)
+            ve_all = TK._VEAllProjFn.apply(
+                x0,
+                w_ve_all,
+                self.layers[0].EKV,
+                direct_leaf,
+                ve_tok_src,
+                ids_flat if ve_tok_src is not None else None,
+                ve_grad_out,
+                self.ve_tok_tables,
+                len(ve_scale_params),
+                *ve_scale_params,
+                *w_ve_params,
+            )
             ve_all_det = ve_all.detach()
             dve_box = [None]
             n_enc = L // 2
@@ -1235,13 +1316,23 @@ class MHGAU(nn.Module):
                     return h_final
 
         x0 = rms_norm(raw, self.emb_norm, self.c["eps"])
+        ve_rows_all = None
+        if ve_tok_src is not None and L > 0:
+            if torch.is_grad_enabled() and ve_grad_out is not None:
+                ve_rows_raw = _EagerVETokGatherFn.apply(ve_tok_src, ids_flat, ve_grad_out, x0)
+            else:
+                ve_rows_raw = F.embedding(ids_flat, ve_tok_src)
+            ve_rows_all = ve_rows_raw.to(dt).view(ids_flat.shape[0], self.ve_tok_tables, self.layers[0].EKV)
         n_enc = L // 2
         skips = []
         x = raw
         for i, blk in enumerate(self.layers):
             sk = skips.pop() if (blk.use_skip and skips) else None
             sk_mask = sink_global if blk.window < 0 else sink_loc
-            x = blk(x, x0, sk, cos, sin, dk_flat, lp_flat, sk_mask, cu_seqlens, max_seqlen)
+            ve_row_i = ve_rows_all[:, i % self.ve_tok_tables, :] if ve_rows_all is not None else None
+            x = blk(
+                x, x0, sk, cos, sin, dk_flat, lp_flat, sk_mask, cu_seqlens, max_seqlen, ve_tok_row=ve_row_i
+            )
             if i < n_enc:
                 skips.append(x)
             if return_mid and i == mid_idx:

@@ -1881,34 +1881,103 @@ def fused_gg_res_mix_norm(
 # ---------------------------------------------------------------------------
 
 class _VEAllProjFn(torch.autograd.Function):
-    """Computes `ve_all = x0 @ W_ve_all_bf16^T` (`[N, L * EKV]`) in 1 single GEMM across all L layers.
-    When `direct_leaf=True`, returns BF16 `dw_all` directly for `W_ve_all_bf16` (zero 12x FP32 slice casts!).
+    """Computes `ve_all = x0 @ W_ve_all_bf16^T + s_l * ve_tok[ids]` (`[N, L * EKV]`) across all L layers.
+    Zero extra GEMM FLOPs and zero saved forward VE activation VRAM: `ve_tok` rows are re-gathered at layer 0
+    backward and accumulated into `ve_grad_out` (`[V_pad, K_ve * EKV]` FP32) via `aten.embedding_dense_backward`.
     """
 
     @staticmethod
-    def forward(ctx, x0: torch.Tensor, W_ve_all_bf16: torch.Tensor, EKV: int, direct_leaf: bool, *w_ve_params):
+    def forward(
+        ctx,
+        x0: torch.Tensor,
+        W_ve_all_bf16: torch.Tensor,
+        EKV: int,
+        direct_leaf: bool,
+        ve_tok_src,
+        ids_flat,
+        ve_grad_out,
+        K_ve: int,
+        n_ve_scales: int,
+        *rest_params,
+    ):
         x0_c = x0.contiguous()
         ve_all = torch.mm(x0_c, W_ve_all_bf16.t())
-        ctx.save_for_backward(x0_c, W_ve_all_bf16)
-        ctx.EKV = int(EKV)
+        ekv = int(EKV)
+        k_ve = int(K_ve)
+        n_sc = int(n_ve_scales)
+        ve_scale_params = rest_params[:n_sc]
+        w_ve_params = rest_params[n_sc:]
+        has_ve_tok = (k_ve > 0) and (ve_tok_src is not None) and (ids_flat is not None)
+        if has_ve_tok:
+            N = x0_c.shape[0]
+            L = ve_all.shape[1] // ekv
+            n_rep = L // k_ve
+            ve_scales_f32 = torch.cat([s.reshape(1).float() for s in ve_scale_params], dim=0)
+            if N > 0:
+                ve_rows = ve_tok_src.index_select(0, ids_flat).to(ve_all.dtype).view(N, k_ve, ekv)
+                ve_add = ve_rows.unsqueeze(1).expand(N, n_rep, k_ve, ekv) * ve_scales_f32.to(ve_all.dtype).view(
+                    1, n_rep, k_ve, 1
+                )
+                ve_all = ve_all + ve_add.reshape(N, L * ekv)
+            ctx.save_for_backward(x0_c, W_ve_all_bf16, ve_tok_src, ids_flat, ve_scales_f32)
+        else:
+            ctx.save_for_backward(x0_c, W_ve_all_bf16)
+        ctx.has_ve_tok = has_ve_tok
+        ctx.EKV = ekv
+        ctx.K_ve = k_ve
+        ctx.n_ve_scales = n_sc
         ctx.direct_leaf = bool(direct_leaf)
+        ctx.ve_grad_out = ve_grad_out
+        ctx.scale_dtypes = [s.dtype for s in ve_scale_params]
         ctx.w_dtypes = [p.dtype for p in w_ve_params]
         return ve_all
 
     @staticmethod
     def backward(ctx, dve_all: torch.Tensor):
-        x0_c, W_ve_all_bf16 = ctx.saved_tensors
+        if ctx.has_ve_tok:
+            x0_c, W_ve_all_bf16, ve_tok_src, ids_flat, ve_scales_f32 = ctx.saved_tensors
+        else:
+            x0_c, W_ve_all_bf16 = ctx.saved_tensors
         dve_c = dve_all.contiguous()
         dx0 = torch.mm(dve_c, W_ve_all_bf16)
         dw_all_bf16 = torch.mm(dve_c.t(), x0_c)
+
+        d_ve_tok_src = None
+        d_scale_list = [None] * ctx.n_ve_scales
+        if ctx.has_ve_tok:
+            N = x0_c.shape[0]
+            ekv = ctx.EKV
+            k_ve = ctx.K_ve
+            L = dve_c.shape[1] // ekv
+            n_rep = L // k_ve
+            V_ve = int(ve_tok_src.shape[0])
+            if N > 0:
+                dve_4d_f32 = dve_c.view(N, n_rep, k_ve, ekv).float()
+                ve_rows_f32 = ve_tok_src.index_select(0, ids_flat).view(N, 1, k_ve, ekv).float()
+                d_scales_f32 = (dve_4d_f32 * ve_rows_f32).sum(dim=(0, 3)).reshape(L)
+                d_ve_rows_f32 = (dve_4d_f32 * ve_scales_f32.view(1, n_rep, k_ve, 1)).sum(dim=1).reshape(N, k_ve * ekv)
+                g_ve_full = torch.ops.aten.embedding_dense_backward(d_ve_rows_f32, ids_flat, V_ve, -1, False)
+            else:
+                d_scales_f32 = torch.zeros(L, dtype=torch.float32, device=x0_c.device)
+                g_ve_full = torch.zeros((V_ve, k_ve * ekv), dtype=torch.float32, device=x0_c.device)
+            d_scale_list = [d_scales_f32[l : l + 1].to(dt) for l, dt in enumerate(ctx.scale_dtypes)]
+            if ctx.ve_grad_out is not None:
+                ctx.ve_grad_out[:V_ve].copy_(g_ve_full)
+                if ctx.ve_grad_out.shape[0] > V_ve:
+                    ctx.ve_grad_out[V_ve:].zero_()
+            elif ctx.needs_input_grad[4]:
+                d_ve_tok_src = g_ve_full.to(ve_tok_src.dtype)
+
         if ctx.direct_leaf:
-            return (dx0, dw_all_bf16, None, None) + (None,) * len(ctx.w_dtypes)
+            return (
+                dx0, dw_all_bf16, None, None, d_ve_tok_src, None, None, None, None, *d_scale_list
+            ) + (None,) * len(ctx.w_dtypes)
         EKV = ctx.EKV
         dw_list = [
             dw_all_bf16[l * EKV : (l + 1) * EKV].to(dt)
             for l, dt in enumerate(ctx.w_dtypes)
         ]
-        return (dx0, None, None, None, *dw_list)
+        return (dx0, None, None, None, d_ve_tok_src, None, None, None, None, *d_scale_list, *dw_list)
 
 
 class _GGPreFn(torch.autograd.Function):

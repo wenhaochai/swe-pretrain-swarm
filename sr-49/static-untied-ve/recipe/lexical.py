@@ -113,3 +113,66 @@ def fold_surface_rows_(weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor
     folded = compose_vocab(weight, rows)
     weight.copy_(folded)
     return weight
+
+
+def compose_ve_vocab(weight: torch.Tensor, rows: torch.Tensor, k_tables: int) -> torch.Tensor:
+    """Compose `[V, K * EKV]` multi-table VE vocabulary with quarter-head-aligned 4-channel surface sharing."""
+    V, tot = weight.shape
+    d = tot // int(k_tables)
+    w3 = weight.view(V, int(k_tables), d)
+    s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
+    r = rows.to(device=weight.device)
+    return torch.cat(
+        (
+            w3[:, :, :s1],
+            w3[:, :, s1:s2].index_select(0, r[:, 0]),
+            w3[:, :, s2:s3].index_select(0, r[:, 1]),
+            w3[:, :, s3:].index_select(0, r[:, 2]),
+        ),
+        dim=-1,
+    ).reshape(V, tot)
+
+
+@torch.no_grad()
+def zero_ve_non_owner_(weight: torch.Tensor, rows: torch.Tensor, k_tables: int) -> torch.Tensor:
+    """Zero dead non-owner slice entries (`i != rows[i, j]`) in-place across all `K` VE tables (`[V, K * EKV]`)."""
+    V, tot = weight.shape
+    d = tot // int(k_tables)
+    w3 = weight.view(V, int(k_tables), d)
+    s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
+    r = rows.to(device=weight.device)
+    idx = torch.arange(V, device=weight.device)
+    w3[idx != r[:, 0], :, s1:s2] = 0.0
+    w3[idx != r[:, 1], :, s2:s3] = 0.0
+    w3[idx != r[:, 2], :, s3:] = 0.0
+    return weight
+
+
+@torch.no_grad()
+def scatter_ve_surface_grad_(
+    gW: torch.Tensor, rows: torch.Tensor, k_tables: int, tmp: torch.Tensor = None
+) -> torch.Tensor:
+    """In-place adjoint `P^T(gW)` across all `K` VE tables (`[V, K * EKV]`) in 3 `index_add_` ops total."""
+    V, tot = gW.shape
+    k = int(k_tables)
+    d = tot // k
+    g3 = gW.view(V, k, d)
+    s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
+    r = rows.to(device=gW.device)
+    if tmp is None or tmp.shape[0] < V or tmp.shape[1] < k or tmp.shape[2] < (s2 - s1):
+        tmp = torch.empty((V, k, s2 - s1), dtype=gW.dtype, device=gW.device)
+    for col, lo, hi in ((0, s1, s2), (1, s2, s3), (2, s3, d)):
+        w = hi - lo
+        buf = tmp[:V, :k, :w]
+        buf.zero_()
+        buf.index_add_(0, r[:, col], g3[:, :, lo:hi])
+        g3[:, :, lo:hi].copy_(buf)
+    return gW
+
+
+@torch.no_grad()
+def fold_ve_surface_rows_(weight: torch.Tensor, rows: torch.Tensor, k_tables: int) -> torch.Tensor:
+    """Fold 4-channel surface slices in-place across all `K` VE tables (`[V, K * EKV]`)."""
+    folded = compose_ve_vocab(weight, rows, k_tables)
+    weight.copy_(folded)
+    return weight

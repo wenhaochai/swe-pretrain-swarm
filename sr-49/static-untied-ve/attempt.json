@@ -1,0 +1,18 @@
+{
+  "status": "running",
+  "issue": "6163cfa",
+  "builds_on": "sr-49/static-late-wide@328f4f27",
+  "control": "auto/284.json",
+  "submission_sha256": "d7efc133112926535c8c74a8a8ff64471c2902a129e028c46ea9d85d6be64e0f",
+  "budget_seconds": 900,
+  "job": 4,
+  "launch_receipt": {
+    "kind": "call",
+    "job": 4,
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  },
+  "notes": "Single-factor Group A pure-static trunk experiment adding K_ve=6 Horizon-Paired Untied Value Embeddings (model.ve_tok [32768, 6144] BF16, zero-initialized for bit-exact step-0 parity with sr-49/static-late-wide@328f4f27 auto/284 0.15102349) + per-layer fast scalar ve_tok_scale + Quarter-Head 4-channel DualSurface (exact/stem/prefix-3/suffix-3 per [V, 1024] table, folded in-place before save for 0.000s eval overhead) + 8x ZeRO-1 sharded FP32 Adam (ve_lr_scale=1.5, wd=0.0, global Frobenius clip 1.0, per-table Frobenius-radius rescaling in SWA). Zero copy/pointer modules, zero TTA, explicit 900s budget. Verified bit-exact step-0 parity, _VEAllProjFn FP32/BF16 autograd parity, DualSurface adjoint & 0.0 fold diff, 2-rank CPU Gloo DDP 3-stage E2E preflight, and nanotb.score --stateless (max_diff=0.0)."
+}

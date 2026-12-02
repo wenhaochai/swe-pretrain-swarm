@@ -174,6 +174,9 @@ def parse():
     # Group [B] Zero-Eval-Cost Anti-Memorization Controls (`0.000s` inference overhead)
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
+    ap.add_argument("--use_ve_surface", type=int, default=1)
+    ap.add_argument("--ve_tok_tables", type=int, default=6)
+    ap.add_argument("--ve_lr_scale", type=float, default=1.5)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--ctx_only_conj", type=int, default=1)
     ap.add_argument("--conj_end", type=float, default=0.92)
@@ -2126,6 +2129,7 @@ def eval_docs_tool_args_bpb(
     world: int,
     bf16_layer_views=None,
     w_ve_all_leaf=None,
+    ve_act_leaf=None,
     head_weight: torch.Tensor = None,
 ) -> tuple[float, int]:
     """Exact distributed `<tool_args>` BPB (`cats in {6, 7}`) at native `T=32,768, stride=16,384` (~0.3s on 8xH100)."""
@@ -2181,6 +2185,7 @@ def eval_docs_tool_args_bpb(
                         sink_local=sl,
                         bf16_layer_views=bf16_layer_views,
                         w_ve_all_leaf=w_ve_all_leaf,
+                        ve_act_leaf=ve_act_leaf,
                     )
                     q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
                     tgt = ids.index_select(0, q_ix + 1)
@@ -2827,11 +2832,12 @@ def _run_main():
             ctw0_bias_init=float(args.ctw0_bias_init),
             holo_gammas=holo_gammas,
             atom_init=float(args.atom_init),
+            ve_tok_tables=int(args.ve_tok_tables),
         )
         model = M.MHGAU(mcfg).to(device)
         model.reset_parameters(args.seed)
         surf_rows_all = None
-        if args.use_in_surface or args.use_surf_head:
+        if args.use_in_surface or args.use_surf_head or (args.use_ve_surface and int(args.ve_tok_tables) > 0):
             surf_rows_all = LEX.surface_rows(
                 ctok.pb,
                 tagger.canon_lut,
@@ -2843,6 +2849,9 @@ def _run_main():
         if args.use_surf_head:
             model.head_surface_rows = surf_rows_all.clone()
             LEX.zero_non_owner_(model.lm_head.weight.data, model.head_surface_rows)
+        if args.use_ve_surface and model.ve_tok is not None:
+            model.ve_surface_rows = surf_rows_all.clone()
+            LEX.zero_ve_non_owner_(model.ve_tok.data, model.ve_surface_rows, model.ve_tok_tables)
         _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
 
         if not args.smem_ce and device.type == "cuda":
@@ -2857,6 +2866,7 @@ def _run_main():
             horizon_b2=bool(args.horizon_b2),
             mom_warm_steps=200,
             head_row_eq=float(args.head_row_eq),
+            ve_lr_scale=float(args.ve_lr_scale),
         )
         if args.compile and device.type == "cuda":
             opt.warmup_compiled_helpers()
@@ -3078,9 +3088,16 @@ def _run_main():
                     log_pos=log_pos, sink_local=sink_local,
                     bf16_layer_views=opt.bf16_layer_views,
                     w_ve_all_leaf=opt.w_ve_all_leaf,
+                    ve_act_leaf=opt.ve_act,
+                    ve_grad_out=opt.g_ve_pad,
                 )
             else:
-                h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
+                h = model.hidden(
+                    ids, cos, sin, doc_keep, cu, mx,
+                    log_pos=log_pos, sink_local=sink_local,
+                    ve_act_leaf=opt.ve_act,
+                    ve_grad_out=opt.g_ve_pad,
+                )
             if do_prof:
                 ev1.record()
 
@@ -3347,11 +3364,11 @@ def _run_main():
                 ve_arg = opt.w_ve_all_leaf if use_direct_leaf else None
                 seen_bpb, seen_b = eval_docs_tool_args_bpb(
                     model, ctok, toks, cats_mmap, offs, seen_eval_docs, rank, world,
-                    bf16_layer_views=lv_arg, w_ve_all_leaf=ve_arg, head_weight=opt.head_act,
+                    bf16_layer_views=lv_arg, w_ve_all_leaf=ve_arg, ve_act_leaf=opt.ve_act, head_weight=opt.head_act,
                 )
                 unseen_bpb, unseen_b = eval_docs_tool_args_bpb(
                     model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world,
-                    bf16_layer_views=lv_arg, w_ve_all_leaf=ve_arg, head_weight=opt.head_act,
+                    bf16_layer_views=lv_arg, w_ve_all_leaf=ve_arg, ve_act_leaf=opt.ve_act, head_weight=opt.head_act,
                 )
                 ms_rec = {
                     "tag": f"step_{step}",
@@ -3605,6 +3622,9 @@ def _run_main():
         if model.head_surface_rows is not None and model.head_surface_rows.numel() > 0:
             LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
             model.head_surface_rows = None
+        if model.ve_surface_rows is not None and model.ve_surface_rows.numel() > 0 and model.ve_tok is not None:
+            LEX.fold_ve_surface_rows_(model.ve_tok.data, model.ve_surface_rows, model.ve_tok_tables)
+            model.ve_surface_rows = None
 
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
@@ -3619,6 +3639,9 @@ def _run_main():
                 "group_b_controls": {
                     "use_in_surface": bool(args.use_in_surface),
                     "use_surf_head": bool(args.use_surf_head),
+                    "use_ve_surface": bool(args.use_ve_surface),
+                    "ve_tok_tables": int(args.ve_tok_tables),
+                    "ve_lr_scale": float(args.ve_lr_scale),
                     "head_row_eq": float(args.head_row_eq),
                     "ctx_only_conj": bool(args.ctx_only_conj),
                     "conj_end": float(args.conj_end),
