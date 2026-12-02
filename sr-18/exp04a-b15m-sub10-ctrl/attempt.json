@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "32b3164133580788cfe493975b7552ea01dd2bad355edc569683141b4cfe5be2",
+  "submission_sha256": "bbbac2f50f4e8026643e3dfc09c4a25fe2586b44d88f4490a6cc860e6246fdb9",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "staged",
-  "builds_on": "sr-35/exp04-scaled420m-hybrid-swigluttt-2h@e3b8d3a9",
-  "notes": "Group B [B][15m-sub10] pure-static 16Lx1024D (352M) sub10 control with GROUP_B.md \u00a74 hygiene + N3/N8 hardening."
+  "status": "submitted",
+  "builds_on": "sr-28/exp02-abl-static-3600s@d589025e",
+  "notes": "Group B [B][15m-sub10] pure-static 16Lx1024D (352M) step-0 sub10 control (--spelling_head 0, BiMorphLexical + MultiWindow-SphereSWA 0.56 + FoldedTempCal, zero copy/pointer/TTA)."
 }

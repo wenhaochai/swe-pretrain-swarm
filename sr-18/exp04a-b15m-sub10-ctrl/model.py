@@ -1,6 +1,6 @@
 """Speedrun Group B Pure-Static Hopper SM90 Multi-Scale MHGAU + SwiGLU + Compile-Away SurfaceEmbedding.
 
-Implements Group B (`sr-18`) MHGAU anti-memorization regularizers (`0.000s` eval overhead, zero TTA/pointer/copy-mixer):
+Implements Group B (`sr-18`) MHGAU anti-memorization regularizers (`0.000s` eval overhead, pure-static trunk):
   - `B18-1` (`v_diag_mode` in `{0/"coupled", 1/"raw", 2/"g_vr_raw"}`): Attention-Only Value Embeddings (`AttnOnlyVE`),
     routing `x_0 @ W_ve^T` exclusively through causal Q-K attention `A V_attn` while keeping the zero-attention
     GAU self-diagonal `diag_beta * V_diag` purely contextual (`V_raw` or `g_vr * V_raw`).
@@ -33,9 +33,9 @@ PAT_TRUE_SYM = (
     r'[^\r\n\t"\'\p{L}\p{N}\\]?\p{L}+|\p{N}{1,3}|'
     r' ?[^\s"\'\\\p{L}\p{N}]+|\\+|\t+| +|\s+'
 )
-ISO_HOMO_COPY_BPE_PAT = PAT_TRUE_SYM
-HOMO_COPY_BPE_PAT = PAT_TRUE_SYM
-COPY_BPE_PAT = PAT_TRUE_SYM
+ISO_HOMO_BPE_PAT = PAT_TRUE_SYM
+HOMO_BPE_PAT = PAT_TRUE_SYM
+TRAJ_BPE_PAT = PAT_TRUE_SYM
 
 DEFAULT_TOKENIZER_PATHS = (
     "/data/tokenizer/tokenizer.json",
@@ -64,7 +64,6 @@ CONFIG = dict(
     use_holo=True,
     use_lexmix_v=True,
     use_ssmax=False,
-    use_ptr_sink=False,
     use_recency=True,
     use_lexsym_init=True,
     v_diag_mode=0,
@@ -103,7 +102,7 @@ def parse_v_diag_mode(val) -> int:
 SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
 
 
-class CopyTikTok:
+class BpeTikTok:
     """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets."""
 
     def __init__(
@@ -133,7 +132,7 @@ class CopyTikTok:
         )
         self.vocab_size = max(int(vocab_size), max_id + 1)
         self._enc = tiktoken.Encoding(
-            name="copy_tiktok",
+            name="bpe_tiktok",
             pat_str=pat_str,
             mergeable_ranks=mergeable_ranks,
             special_tokens=self.special_tokens,
@@ -256,7 +255,7 @@ class CopyTikTok:
         for b_seq, idx in self.mergeable_ranks.items():
             ordered[idx] = base64.b64encode(b_seq).decode("ascii")
         payload = {
-            "type": "copy_tiktok",
+            "type": "bpe_tiktok",
             "system_bodies": self.system_bodies,
             "pat_str": self.pat_str,
             "vocab_size": self.vocab_size,
@@ -316,7 +315,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     bij_lut = np.full(vocab_size, -1, dtype=np.int64)
     canon_lut = np.arange(vocab_size, dtype=np.int64)
     stats = {"n_bij_pairs": 0, "n_sec_escape": 0, "n_gutter_trans": 0}
-    if not isinstance(tok, CopyTikTok):
+    if not isinstance(tok, BpeTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
     specials_set = set(tok.special_tokens.values())
@@ -823,7 +822,6 @@ class MHGAULayer(nn.Module):
         self.use_ssmax = bool(c.get("use_ssmax", False)) and (self.window < 0)
         self.use_recency = bool(c.get("use_recency", False)) and (r_dim == 32)
         self.use_lexsym_init = bool(c.get("use_lexsym_init", False))
-        self.use_ptr_sink = bool(c.get("use_ptr_sink", False))
         self.use_ctw = bool(c.get("use_ctw_isocopy", False)) and (g_u == 2) and (H == KV)
         self.holo_gammas = tuple(float(x) for x in c.get("holo_gammas", (0.35, 0.65, 0.82)))
         self.atom_init = float(c.get("atom_init", 0.25))
@@ -870,10 +868,7 @@ class MHGAULayer(nn.Module):
             self.register_parameter("holo_scale_k", None)
             self.register_parameter("atom_q", None)
             self.register_parameter("atom_k", None)
-        if self.use_ptr_sink:
-            self.k_sink = nn.Parameter(torch.zeros(EKV))
-        else:
-            self.register_parameter("k_sink", None)
+        self.register_parameter("k_sink", None)
         if self.use_ctw:
             self.w_ctw0 = nn.Parameter((torch.eye(H) * self.ctw0_diag_init).reshape(-1))
             self.b_ctw0 = nn.Parameter(torch.full((H,), self.ctw0_bias_init))
@@ -1449,7 +1444,7 @@ def build_vocab_role_tables(tok, vocab_size: int, bos_id, eos_id: int):
     has_lt_gt = np.zeros(vocab_size, dtype=bool)
     pb = [b""] * vocab_size
     specials_set = set()
-    if isinstance(tok, CopyTikTok):
+    if isinstance(tok, BpeTikTok):
         pb = list(tok.pb[:vocab_size])
         specials_set = set(tok.special_tokens.values())
         eh_id = tok.token_to_id("<|end_header_id|>")
@@ -1504,7 +1499,7 @@ class _M:
         self.context = int(context)
         self.logit_temp = float(logit_temp)
         self.test_time_adaptation = False
-        self._is_custom = isinstance(tok, CopyTikTok)
+        self._is_custom = isinstance(tok, BpeTikTok)
         r_dim = int(model.c.get("rope_dim", model.c["head_dim"] // 2))
         self._rope = rope_tables(self.context, r_dim, model.c["rope_theta"], device)
         V = int(model.c["vocab"])
@@ -1575,7 +1570,7 @@ class _EnsembleM:
         self.test_time_adaptation = False
         self.bos_id = None
         self.eos_id = members[0].eos_id
-        self._is_custom = isinstance(tok, CopyTikTok)
+        self._is_custom = isinstance(tok, BpeTikTok)
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1620,7 +1615,7 @@ def _load_single(member_dir: str, device, shared_tok=None):
     else:
         custom_path = os.path.join(member_dir, "custom_tok.json")
         if os.path.isfile(custom_path):
-            tok = CopyTikTok.load(custom_path)
+            tok = BpeTikTok.load(custom_path)
         else:
             from tokenizers import Tokenizer
             tok_path = resolve_tokenizer_path(
@@ -1638,7 +1633,7 @@ def load(out_dir, device=None):
     if os.path.isfile(ens_path):
         ecfg = json.load(open(ens_path))
         custom_path = os.path.join(out_dir, "custom_tok.json")
-        tok = CopyTikTok.load(custom_path)
+        tok = BpeTikTok.load(custom_path)
         members = [
             _load_single(os.path.join(out_dir, m_sub), device, shared_tok=tok)
             for m_sub in ecfg["members"]
