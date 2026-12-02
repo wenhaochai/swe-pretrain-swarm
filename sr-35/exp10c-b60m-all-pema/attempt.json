@@ -6,7 +6,7 @@
   "status": "staged_ready_for_job9",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
-  "submission_sha256": "cc15b000aea44da66056848d2eded1e764d19c3391aa5850272c784932949c80",
+  "submission_sha256": "7aed585f7ef0c6bb6996639d269faa7f4064d8faa024d6d0c3fe46cb89f0b68c",
   "builds_on": [
     "sr-35/exp10b-b15m-sub10-bashnorm@7cd73059",
     "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
@@ -14,7 +14,8 @@
     "sr-39/exp12-sub10-v2-ctrl@4e059a02",
     "sr-26/exp04-dualsurf-roweq-static-900s@c7120e31",
     "sr-53/system-body-token@d0609844",
-    "sr-54/static-piece-decode@d4cd066b"
+    "sr-54/static-piece-decode@d4cd066b",
+    "sr-49/static-late-wide@f3779b78"
   ],
   "notes": "[B][60m] Pure-static 419.61M 24L x 1024D x 2048M zero-pad MHGAU (0 scanner hits, test_time_adaptation=false, Stage-3 32K tok/GPU VRAM-safe) + zero-hardcoding 9-subset --extra_families all (native + 100%-unwrapped OpenHandsBashNorm output + output_head/output_tail + OpenHandsNorm + ExtraANorm + 20-cat ExtraRoleGate, 0-overlap _canon_repo holdout blocking) + disjoint partition tiling (100% session token yield) + DualSurface + RowEq-AdamH(0.12) + SysBodyMacro + static-piece-decode + [0.55->0.78] extra anneal + wsd_decay=0.76 (1-sqrt) + online EDM2 Power-EMA (pema_010, pema_020) + MultiHorizon Sphere-SWA + folded 1/tau*."
 }
