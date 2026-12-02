@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "c43a0996c06603425d30494d8d8c51a40e7a66e9fd11266260232d8880d0e61c",
+  "builds_on": "sr-69/exp08-inkling-noloop-60m@89eb75f5",
+  "claim": "#29a41e9",
+  "status": "screening",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "CPU paired test in progress; no GPU dispatch."
+}
