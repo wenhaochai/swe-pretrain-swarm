@@ -1,0 +1,12 @@
+
+
+
+plain full text_bytes 49640662 tokens 11969139 arg_tokens 1311340 arg_bytes 4932531 vocab 32768 macros 0
+plain 16384 slots 33423360 arg_tokens 3740174 arg_bytes 14048913 bytes_per_slot 0.42033216
+plain 32768 slots 61079552 arg_tokens 6473191 arg_bytes 24479165 bytes_per_slot 0.40077512
+
+
+
+macro full text_bytes 49640662 tokens 11566145 arg_tokens 1311362 arg_bytes 4932529 vocab 32768 macros 1
+macro 16384 slots 33030144 arg_tokens 3879627 arg_bytes 14608940 bytes_per_slot 0.44229114
+macro 32768 slots 58982400 arg_tokens 6505815 arg_bytes 24580632 bytes_per_slot 0.41674520
