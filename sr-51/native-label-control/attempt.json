@@ -1,5 +1,10 @@
 {
-  "group": "A", "setup": "15m", "status": "cpu-label-control-running",
-  "job": null, "dev_bpb": null, "submission_sha256": null,
-  "notes": "Diagnostic only. Claim a029756. Same native MuonH d64/L2/T128 fixture as native-init-pair, 128 updates per arm at two seeds. Stock and directed arms retrained for score replay. Scrambled arm preserves joint left/right support and coarse marginal-frequency bins, uses the same permutation for both factor tables, and keeps the recipient row norms. No GPU payload change."
+  "group": "A",
+  "setup": "15m",
+  "status": "cpu-label-control-complete-not-submitted",
+  "job": null,
+  "dev_bpb": null,
+  "submission_sha256": null,
+  "notes": "Diagnostic only. Claim a029756. Same native MuonH d64/L2/T128 fixture as native-init-pair, 128 updates per arm at two seeds. Stock and directed arms retrained for score replay. Scrambled arm preserves joint left/right support and coarse marginal-frequency bins, uses the same permutation for both factor tables, and keeps the recipient row norms. No GPU payload change.",
+  "decision": "Retain correct token labeling. It beats frequency-binned relabeling at both seeds on every sampled repository; scrambled beats stock on aggregate too. This does not identify the source of that remaining gain."
 }
