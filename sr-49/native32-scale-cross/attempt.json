@@ -1,9 +1,11 @@
 {
-  "status": "cpu-diagnostic",
+  "status": "cpu-diagnostic-complete",
   "issue": "aad3d32",
   "builds_on": "sr-49/native32-logit-tangent@6a2b54a0",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "submission_sha256": null,
-  "notes": "Two frozen crossed evaluation scales plus new from-scratch 1.25 fits. No held-repo calibration or GPU submission."
+  "notes": "Two frozen crossed evaluation scales plus new from-scratch 1.25 fits. No held-repo calibration or GPU submission.",
+  "results": "results.json",
+  "decision": "Most of the low-scale penalty appeared at scoring. Fixed 1.25 at training and scoring beat identity on all 24 held TRAIN repos in both seeds. Do not infer a training benefit without the opposite crossover or a 32K result."
 }

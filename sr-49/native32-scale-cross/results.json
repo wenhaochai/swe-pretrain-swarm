@@ -1,0 +1,90 @@
+[
+  {
+    "seed": 0,
+    "nbytes": 151097,
+    "targets": 43260,
+    "cells": {
+      "identity": 3.7518910340182194,
+      "low": 4.001880440950903,
+      "low_at_one": 3.759628734202854,
+      "one_at_low": 4.018396259718297,
+      "sharp": 3.6394078458872747
+    },
+    "train_effect_at_one": {
+      "delta": 0.007737700184634165,
+      "negative_repos": 1,
+      "interval": [
+        0.005876635113651302,
+        0.009497319143813552
+      ]
+    },
+    "score_effect_on_low": {
+      "delta": 0.24225170674804952,
+      "negative_repos": 0,
+      "interval": [
+        0.22926832980159195,
+        0.25633036604726617
+      ]
+    },
+    "score_effect_on_identity": {
+      "delta": 0.2665052257000769,
+      "negative_repos": 0,
+      "interval": [
+        0.2534636931624385,
+        0.28079517280283217
+      ]
+    },
+    "sharp_minus_identity": {
+      "delta": -0.11248318813094507,
+      "negative_repos": 24,
+      "interval": [
+        -0.12042537765184741,
+        -0.1049380298008631
+      ]
+    }
+  },
+  {
+    "seed": 1,
+    "nbytes": 151097,
+    "targets": 43260,
+    "cells": {
+      "identity": 3.7017546460818758,
+      "low": 3.9561101921568955,
+      "low_at_one": 3.7003866383816955,
+      "one_at_low": 3.9805865258715523,
+      "sharp": 3.5944378706233624
+    },
+    "train_effect_at_one": {
+      "delta": -0.0013680077001805603,
+      "negative_repos": 17,
+      "interval": [
+        -0.0038984491336142026,
+        0.0010395774787610027
+      ]
+    },
+    "score_effect_on_low": {
+      "delta": 0.2557235537752002,
+      "negative_repos": 0,
+      "interval": [
+        0.23922133763246928,
+        0.2730055030142369
+      ]
+    },
+    "score_effect_on_identity": {
+      "delta": 0.2788318797896765,
+      "negative_repos": 0,
+      "interval": [
+        0.2625765823535194,
+        0.2957938462393843
+      ]
+    },
+    "sharp_minus_identity": {
+      "delta": -0.10731677545851341,
+      "negative_repos": 24,
+      "interval": [
+        -0.1164282732879606,
+        -0.0984626795291638
+      ]
+    }
+  }
+]
