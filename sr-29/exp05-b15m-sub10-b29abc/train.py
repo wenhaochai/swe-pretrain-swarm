@@ -1,18 +1,16 @@
-"""[B] Anti-Memorization Multi-Epoch Regularized Zero-Pad Heterogeneous Hybrid Ensemble (`sr-29/exp03`)
-+ Indented-Gutter-Coalesced 6-View 10-Order `<eos>`-Isolated `SessionPointer` (`#16ac5f3`)
-+ Forward-First Pure IEEE `float32` (`allow_tf32=False`) Zero-KV-Staleness `last_swiglu` / 2TS / 3TS TTA
-+ `UnixRenderCopy-V4` (`K=16`, deferred-singleton packed `t1/t2/t3`, `cat -n` + `grep -n` + `<user>`).
+"""[B] Pure-Static Anti-Memorization + Multilingual `/data/train/extra/` RoleGate (`sr-29/exp07`).
 
-Group B (`sr-29`) anti-memorization upgrades (`ASSIGNMENTS.md`):
-  1. Corpus-blended quality denominator (`global_q_blend=0.50`) + expanded multi-epoch coverage
-     (`tier_a=0.91, res0_rel=0.30, dup_rel=0.34`) + cross-epoch FFD short-session de-pairing (`short_pack_jitter`).
-  2. Delayed-decay trunk + `lm_head` dropout (`hold=0.65 -> zero=0.91`, `drop_p=0.03, head_drop_p=0.025`) + `wd_emb=0.03`.
-  3. Dual-Window Hyperball Norm-Reprojected SWA (`wide [0.80, 0.992]` + `tight [0.91, 0.992]`) + explicit
-     seen-train vs unseen-repo holdout BPB memorization-gap probe (`mem_gap_bpb`).
+Group B (`sr-29`) upgrades (`ASSIGNMENTS.md`, `#b7d098f`):
+  1. All-8-rank strided multilingual `ExtraStreamPool` (`b4:3, b1:3, b3:2, a:2`) with schema-adaptive
+     `discover_extra_streams` (`resolved == 1` + `<think>` + `<tool_call>`), unseen-repo holdout exclusion,
+     and `--extra_res1_dup_keep 0.25` overlap downsampling.
+  2. 20-category `ExtraRoleGate` (`--extra_role_gate 1` vs `0`) concentrating `>68%` of `extra/` gradient norm
+     onto execution-verified `<tool_args> + copy_src` while keeping nonzero causal context conditioning,
+     plus WSD `p_extra -> 0.00` cooldown annealing.
+  3. Dual-Window Hyperball Norm-Reprojected SWA + compile-away lexical surface channels (100% pure-static trunk).
 
-Literature: `#16ac5f3` (`DIGEST_01`).
-Builds-on: `sr-38/exp05-hetero-ens-ptr-rendercopy@9b2192b`, `sr-37/exp03-scaled-327m-hybrid-stack@db80149`,
-`sr-59/exp02-scaled-352m-swa-surf-ttt@8a0d52a1`, `sr-29/exp02-zerostale-swa-ptr-rc-1h@e4ea24e`.
+Literature: `#b7d098f`, `#16ac5f3`.
+Builds-on: `sr-29/exp04-pure-static-swa-nottt@dfbf24dd`, `sr-51/surface-embedding@67f5c8cf`.
 """
 import os
 
@@ -29,8 +27,10 @@ import collections
 import datetime
 import gc
 import glob
+import gzip
 import hashlib
 import heapq
+import io
 import json
 import math
 import queue
@@ -43,6 +43,7 @@ import threading
 import time
 import traceback
 import warnings
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -65,7 +66,6 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
-import fit_pointer as FP
 import model as M
 import optim_zero1 as OZ
 
@@ -215,18 +215,11 @@ def parse():
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
-    # Gen-10 SMEM CE + Speedrun Wall-Clock + Unseen-Repo SessionPointer + SwiGLU/Deep-TTA
+    # SM90 SMEM CE + Wall-Clock Budget Controls
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--use_pointer", type=int, default=0)
-    ap.add_argument("--dual_depth", type=int, default=1)
-    ap.add_argument("--ptr_heads", type=int, default=2)
-    ap.add_argument("--ptr_head_dim", type=int, default=64)
-    ap.add_argument("--ptr_fit_docs", type=int, default=256)
-    ap.add_argument("--ptr_iters", type=int, default=160)
-    ap.add_argument("--use_rendercopy", type=int, default=0)
-    ap.add_argument("--rc_fit_docs", type=int, default=96)
-    ap.add_argument("--use_temp_mix", type=int, default=0)
+    ap.add_argument("--dual_depth", type=int, default=0)
+    ap.add_argument("--ptr_fit_docs", type=int, default=0)
     ap.add_argument("--dyn_eval", type=int, default=0)
     ap.add_argument("--dyn_holdout_docs", type=int, default=32)
     ap.add_argument("--dyn_chunk", type=int, default=128)
@@ -274,6 +267,19 @@ def parse():
         type=str,
         default="512,2048,-1,1024,4096,-1,1024,2048,-1,2048,4096,-1,1024,4096,8192,-1",
     )
+    # Group B /data/train/extra/ Multilingual Strided Streaming + ExtraRoleGate (20-cat Role-Selective Supervision)
+    ap.add_argument("--use_extra", type=int, default=0)
+    ap.add_argument("--extra_subsets", type=str, default="b4:3,b1:3,b3:2,a:2")
+    ap.add_argument("--p_extra_init", type=float, default=0.70)
+    ap.add_argument("--extra_decay_start", type=float, default=0.62)
+    ap.add_argument("--extra_zero_frac", type=float, default=0.92)
+    ap.add_argument("--extra_res1_dup_keep", type=float, default=0.25)
+    ap.add_argument("--extra_role_gate", type=int, default=0)
+    ap.add_argument("--extra_sys_scale", type=float, default=0.0)
+    ap.add_argument("--extra_offpol_scale", type=float, default=0.15)
+    ap.add_argument("--extra_ctx_scale", type=float, default=0.25)
+    ap.add_argument("--extra_args_scale", type=float, default=1.35)
+    ap.add_argument("--extra_reservoir", type=int, default=512)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1239,13 +1245,20 @@ def pretag_corpus_parallel(
     d128_path = os.path.join(tmp_dir, "merged_prev_d128.u8")
     b256_path = os.path.join(tmp_dir, "b256_args_psum.i64")
     n_b256 = (total_toks + 255) // 256
+    _pt_trunc_err = [None]
     if rank == 0:
-        with open(cats_path, "wb") as f_c:
-            f_c.truncate(total_toks)
-        with open(d128_path, "wb") as f_d:
-            f_d.truncate(total_toks)
+        try:
+            with open(cats_path, "wb") as f_c:
+                f_c.truncate(total_toks)
+            with open(d128_path, "wb") as f_d:
+                f_d.truncate(total_toks)
+        except Exception as e:
+            traceback.print_exc()
+            _pt_trunc_err[0] = repr(e)
     if use_ddp:
-        dist.barrier()
+        dist.broadcast_object_list(_pt_trunc_err, src=0)
+    if _pt_trunc_err[0] is not None:
+        raise RuntimeError(f"rank-0 pretag truncate failed: {_pt_trunc_err[0]}")
 
     if n_docs > 0 and world > 1:
         doc_lens = np.maximum(1, offs[:, 1] - offs[:, 0]).astype(np.int64)
@@ -1313,31 +1326,38 @@ def pretag_corpus_parallel(
     cats_mmap = np.memmap(cats_path, dtype=np.uint8, mode="r", shape=(total_toks,))
     prev_d128_mmap = np.memmap(d128_path, dtype=np.uint8, mode="r", shape=(total_toks,))
 
+    _b256_err = [None]
     if rank == 0:
-        b256_wr = np.memmap(b256_path, dtype=np.int64, mode="w+", shape=(n_b256 + 1,))
-        b256_wr[0] = 0
-        running = 0
-        blk_step = 262144  # 262,144 * 256 = 64M tokens per chunk (<70 MB peak temporary RAM)
-        for b0 in range(0, n_b256, blk_step):
-            b1 = min(n_b256, b0 + blk_step)
-            t0_c = b0 * 256
-            t1_c = min(total_toks, b1 * 256)
-            sl_c = cats_mmap[t0_c:t1_c]
-            is_a = ((sl_c == 6) | (sl_c == 7))
-            rem = (b1 - b0) * 256 - len(is_a)
-            if rem > 0:
-                pad_a = np.zeros((b1 - b0) * 256, dtype=np.uint8)
-                pad_a[:len(is_a)] = is_a
-                blk_cnt = pad_a.reshape(b1 - b0, 256).sum(axis=1, dtype=np.int64)
-            else:
-                blk_cnt = is_a.reshape(b1 - b0, 256).sum(axis=1, dtype=np.int64)
-            csum = np.cumsum(blk_cnt, dtype=np.int64) + running
-            b256_wr[b0 + 1 : b1 + 1] = csum
-            running = int(csum[-1]) if len(csum) > 0 else running
-        b256_wr.flush()
-        del b256_wr
+        try:
+            b256_wr = np.memmap(b256_path, dtype=np.int64, mode="w+", shape=(n_b256 + 1,))
+            b256_wr[0] = 0
+            running = 0
+            blk_step = 262144  # 262,144 * 256 = 64M tokens per chunk (<70 MB peak temporary RAM)
+            for b0 in range(0, n_b256, blk_step):
+                b1 = min(n_b256, b0 + blk_step)
+                t0_c = b0 * 256
+                t1_c = min(total_toks, b1 * 256)
+                sl_c = cats_mmap[t0_c:t1_c]
+                is_a = ((sl_c == 6) | (sl_c == 7))
+                rem = (b1 - b0) * 256 - len(is_a)
+                if rem > 0:
+                    pad_a = np.zeros((b1 - b0) * 256, dtype=np.uint8)
+                    pad_a[:len(is_a)] = is_a
+                    blk_cnt = pad_a.reshape(b1 - b0, 256).sum(axis=1, dtype=np.int64)
+                else:
+                    blk_cnt = is_a.reshape(b1 - b0, 256).sum(axis=1, dtype=np.int64)
+                csum = np.cumsum(blk_cnt, dtype=np.int64) + running
+                b256_wr[b0 + 1 : b1 + 1] = csum
+                running = int(csum[-1]) if len(csum) > 0 else running
+            b256_wr.flush()
+            del b256_wr
+        except Exception as e:
+            traceback.print_exc()
+            _b256_err[0] = repr(e)
     if use_ddp:
-        dist.barrier()
+        dist.broadcast_object_list(_b256_err, src=0)
+    if _b256_err[0] is not None:
+        raise RuntimeError(f"rank-0 b256 prefix-sum failed: {_b256_err[0]}")
     b256_psum = np.memmap(b256_path, dtype=np.int64, mode="r", shape=(n_b256 + 1,))
     return cats_mmap, prev_d128_mmap, b256_psum, sess_args_cnt, round(time.perf_counter() - t0, 2)
 
@@ -2103,8 +2123,454 @@ def build_dense_targets(ids_2d: np.ndarray, cats_2d: np.ndarray, elig_tgt_2d: np
     return tgt0_2d.reshape(-1), cat_tgt.reshape(-1), valid.reshape(-1)
 
 
+def _canon_repo_key(r) -> str:
+    if not r:
+        return ""
+    s = str(r).strip().lower()
+    if "__" in s and "/" not in s:
+        parts = s.split("__", 1)
+        s = f"{parts[0]}_{parts[1]}"
+    return s.replace("/", "_")
+
+
+def _open_gz_reader(path: str):
+    try:
+        import pyarrow as pa
+        return io.BufferedReader(pa.input_stream(path, compression="gzip"), buffer_size=1 << 20)
+    except Exception:
+        return gzip.open(path, "rb")
+
+
+def discover_extra_streams(data_dir: str, preferred_spec: str) -> list:
+    """Schema-adaptive discovery of OpenHands `<think>+<tool_call>` `.jsonl.gz` streams under `<data_dir>/extra`.
+    Honors preferred subset weights when matching directories exist and cleanly falls back to auto-probed
+    compatible streams (or `[]` when `<data_dir>/extra` is absent in `--mode final`).
+    """
+    extra_root = os.path.join(data_dir, "extra")
+    if not os.path.isdir(extra_root):
+        return []
+
+    pref_weights = {}
+    pref_order = []
+    for tok_s in str(preferred_spec or "").split(","):
+        tok_s = tok_s.strip()
+        if not tok_s:
+            continue
+        if ":" in tok_s:
+            nm, wt_s = tok_s.split(":", 1)
+            nm = nm.strip()
+            try:
+                wt = max(0, int(wt_s.strip()))
+            except ValueError:
+                wt = 1
+        else:
+            nm, wt = tok_s, 1
+        if nm and wt > 0:
+            pref_weights[nm] = wt
+            pref_order.append(nm)
+
+    candidates = []
+    root_gz = os.path.join(extra_root, "sessions.jsonl.gz")
+    if os.path.isfile(root_gz):
+        candidates.append(("extra_root", root_gz))
+    try:
+        sub_names = sorted(os.listdir(extra_root))
+    except OSError:
+        sub_names = []
+    # Probe preferred subsets first so `/data/train/extra` finishes in ~15 ms without touching `c1..c12`/`d1..d2`
+    ordered_subs = [nm for nm in pref_order if nm in sub_names]
+    if not ordered_subs:
+        ordered_subs = sub_names
+    else:
+        for nm in sub_names:
+            if nm not in pref_weights and len(ordered_subs) < 8 and not os.path.isfile(os.path.join(extra_root, pref_order[0], "sessions.jsonl.gz")):
+                ordered_subs.append(nm)
+
+    def _probe_stream(sub_nm: str, gz_p: str):
+        n_ok = 0
+        has_res = False
+        try:
+            f = _open_gz_reader(gz_p)
+            try:
+                for _ in range(64):
+                    ln = f.readline()
+                    if not ln:
+                        break
+                    if b"\"resolved\"" in ln:
+                        has_res = True
+                    if (b"<|start_header_id|>" in ln) and (b"<tool_call>" in ln) and (b"<think>" in ln):
+                        n_ok += 1
+                        if n_ok >= 2:
+                            break
+            finally:
+                f.close()
+        except Exception:
+            return None
+        if n_ok == 0:
+            return None
+        return (sub_nm, gz_p, has_res)
+
+    probed = {}
+    for sub_nm in ordered_subs:
+        gz_p = os.path.join(extra_root, sub_nm, "sessions.jsonl.gz")
+        if os.path.isfile(gz_p):
+            res_p = _probe_stream(sub_nm, gz_p)
+            if res_p is not None:
+                probed[sub_nm] = res_p
+    for sub_nm, gz_p in candidates:
+        if sub_nm not in probed:
+            res_p = _probe_stream(sub_nm, gz_p)
+            if res_p is not None:
+                probed[sub_nm] = res_p
+
+    # If preferred names didn't match (e.g. differently named subdirectories in `--mode final`), probe all subdirs
+    if not probed and sub_names:
+        for sub_nm in sub_names:
+            gz_p = os.path.join(extra_root, sub_nm, "sessions.jsonl.gz")
+            if os.path.isfile(gz_p):
+                res_p = _probe_stream(sub_nm, gz_p)
+                if res_p is not None:
+                    probed[sub_nm] = res_p
+
+    specs = []
+    for nm in pref_order:
+        if nm in probed:
+            _, gz_p, has_res = probed[nm]
+            specs.append((nm, gz_p, int(pref_weights[nm]), bool(has_res)))
+    if not specs:
+        for nm in sorted(probed.keys()):
+            _, gz_p, has_res = probed[nm]
+            specs.append((nm, gz_p, 2, bool(has_res)))
+    return specs
+
+
+class ExtraStreamPool:
+    """All-8-Rank Strided Zero-Idle `/data/train/extra/` Multilingual Streamer (`2.43M tok/s/rank`).
+    Streams `resolved==1` + `<think>` + `<tool_call>` sessions strided `line_idx % world == rank`,
+    canonicalizes `repo_key` to prevent unseen-holdout leakage, shifts token categories `0..9 -> 10..19`
+    for `ExtraRoleGate`, and emits deterministic block-shuffled sessions into a bounded FIFO queue.
+    """
+
+    def __init__(
+        self,
+        stream_specs: list,
+        ctok: M.CopyTikTok,
+        tagger: ToolArgsTokenTagger,
+        holdout_repo_keys: set,
+        train_res1_repos: set,
+        rank: int,
+        world: int,
+        seed: int,
+        dup_keep: float = 0.25,
+        reservoir_size: int = 512,
+        smoke_mode: bool = False,
+    ):
+        self.stream_specs = list(stream_specs or [])
+        self.ctok = ctok
+        self.tagger = tagger
+        self.holdout_repo_keys = set(holdout_repo_keys or ())
+        self.train_res1_repos = set(train_res1_repos or ())
+        self.rank = int(rank)
+        self.world = max(1, int(world))
+        self.seed = int(seed)
+        self.dup_keep = min(1.0, max(0.0, float(dup_keep)))
+        self.dup_thresh = int(round(self.dup_keep * 4294967296.0))
+        self.reservoir_size = max(32, int(reservoir_size))
+        self.shuf_block = 6 if smoke_mode else 48
+        self.doc_q = queue.Queue(maxsize=self.reservoir_size)
+        self._seg_buf = []
+        self._rng_pack = np.random.default_rng((self.seed + 991, self.rank))
+        self._stop_evt = threading.Event()
+        self._thr = None
+        self._started = False
+        self.docs_produced = 0
+        self.toks_produced = 0
+        self.holdout_skipped = 0
+        self.dup_skipped = 0
+
+        # Deterministic interleaved round-robin schedule across weighted subsets (e.g. a:3,b3:3,b4:2,b1:2)
+        self._sched = []
+        if self.stream_specs:
+            rem = [max(1, int(sp[2])) for sp in self.stream_specs]
+            tot_w = sum(rem)
+            cur = [0] * len(self.stream_specs)
+            for _ in range(tot_w):
+                best_i = 0
+                best_v = -10**9
+                for idx_s, w_s in enumerate(rem):
+                    cur[idx_s] += w_s
+                    if cur[idx_s] > best_v:
+                        best_v = cur[idx_s]
+                        best_i = idx_s
+                cur[best_i] -= tot_w
+                self._sched.append(best_i)
+
+    @property
+    def active(self) -> bool:
+        return len(self.stream_specs) > 0
+
+    def start(self):
+        if self.active and not self._started:
+            self._started = True
+            self._thr = threading.Thread(target=self._worker, daemon=True)
+            self._thr.start()
+
+    def stop(self):
+        self._stop_evt.set()
+        while True:
+            try:
+                self.doc_q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr is not None:
+            self._thr.join(timeout=1.5)
+            self._thr = None
+        self._seg_buf.clear()
+
+    def _encode_and_tag(self, s: str):
+        if s.startswith("<|begin_of_text|>"):
+            s = s[17:]
+        if s.endswith("<|end_of_text|>"):
+            s = s[:-15]
+        if not s:
+            return None
+        body_ids = self.ctok.encode_native(s)
+        n_b = len(body_ids)
+        if n_b < 8:
+            return None
+        L = n_b + 2
+        arr = np.empty(L, dtype=np.uint16)
+        arr[0] = self.ctok.bos_id
+        arr[1 : 1 + n_b] = body_ids
+        arr[1 + n_b] = self.ctok.eos_id
+        c_raw, d_arr = self.tagger.tag_session_slice(arr[:-1].astype(np.int64), 0, L, return_prev_d128=True)
+        n_args = int(np.count_nonzero((c_raw == 6) | (c_raw == 7)))
+        if n_args <= 0:
+            return None
+        c_arr = (c_raw + 10).astype(np.uint8)
+        return (arr, c_arr, d_arr)
+
+    def _worker(self):
+        readers = []
+        line_idxs = []
+        pass_idxs = []
+        dead = []
+        for nm, gz_p, _, _ in self.stream_specs:
+            try:
+                readers.append(_open_gz_reader(gz_p))
+                line_idxs.append(0)
+                pass_idxs.append(0)
+                dead.append(False)
+            except Exception:
+                readers.append(None)
+                line_idxs.append(0)
+                pass_idxs.append(0)
+                dead.append(True)
+
+        blk_buf = []
+        blk_idx = 0
+        sched_pos = 0
+        n_sched = len(self._sched)
+        try:
+            while not self._stop_evt.is_set() and n_sched > 0 and not all(dead):
+                s_idx = self._sched[sched_pos]
+                sched_pos = (sched_pos + 1) % n_sched
+                if dead[s_idx]:
+                    continue
+                sub_nm, gz_p, _, has_res = self.stream_specs[s_idx]
+
+                # Advance this stream until we find 1 kept session for this rank (or hit EOF and wrap)
+                tries = 0
+                while not self._stop_evt.is_set() and tries < 512:
+                    tries += 1
+                    rdr = readers[s_idx]
+                    if rdr is None:
+                        dead[s_idx] = True
+                        break
+                    try:
+                        ln = rdr.readline()
+                    except Exception:
+                        ln = b""
+                    if not ln:
+                        try:
+                            rdr.close()
+                        except Exception:
+                            pass
+                        try:
+                            readers[s_idx] = _open_gz_reader(gz_p)
+                            line_idxs[s_idx] = 0
+                            pass_idxs[s_idx] += 1
+                            continue
+                        except Exception:
+                            readers[s_idx] = None
+                            dead[s_idx] = True
+                            break
+
+                    li = line_idxs[s_idx]
+                    line_idxs[s_idx] = li + 1
+                    if (li % self.world) != self.rank:
+                        continue
+                    if has_res:
+                        hdr = ln[:512]
+                        if not (
+                            (b"\"resolved\": 1" in hdr)
+                            or (b"\"resolved\":1" in hdr)
+                            or (b"\"resolved\": true" in hdr)
+                            or (b"\"resolved\":true" in hdr)
+                            or (b"\"resolved\": 1" in ln[-256:])
+                            or (b"\"resolved\": true" in ln[-256:])
+                        ):
+                            continue
+                    if (b"<tool_call>" not in ln) or (b"<think>" not in ln):
+                        continue
+                    try:
+                        d = json.loads(ln)
+                    except Exception:
+                        continue
+                    if has_res and d.get("resolved") not in (1, True):
+                        continue
+                    rk = _canon_repo_key(d.get("repo_key") or d.get("repo"))
+                    if rk and rk in self.holdout_repo_keys:
+                        self.holdout_skipped += 1
+                        continue
+                    if self.dup_keep < 0.9999 and rk and (rk in self.train_res1_repos):
+                        key_b = f"{sub_nm}:{pass_idxs[s_idx]}:{li}".encode("ascii")
+                        if (zlib.crc32(key_b) & 0xFFFFFFFF) >= self.dup_thresh:
+                            self.dup_skipped += 1
+                            continue
+                    item = self._encode_and_tag(d.get("text") or "")
+                    if item is None:
+                        continue
+
+                    blk_buf.append(item)
+                    self.docs_produced += 1
+                    self.toks_produced += int(len(item[0]))
+                    if len(blk_buf) >= self.shuf_block:
+                        rng_b = np.random.default_rng((self.seed, self.rank, blk_idx))
+                        blk_idx += 1
+                        order = rng_b.permutation(len(blk_buf))
+                        for o_i in order:
+                            doc_it = blk_buf[int(o_i)]
+                            while not self._stop_evt.is_set():
+                                try:
+                                    self.doc_q.put(doc_it, timeout=0.2)
+                                    break
+                                except queue.Full:
+                                    continue
+                        blk_buf.clear()
+                    break
+        finally:
+            for rdr in readers:
+                if rdr is not None:
+                    try:
+                        rdr.close()
+                    except Exception:
+                        pass
+
+    def _slice_doc_into_segs(self, doc_item, T: int, ctx_warmup: int, multi_win_cap: int):
+        arr, c_arr, d_arr = doc_item
+        L = len(arr)
+        if L <= T:
+            self._seg_buf.append((arr, c_arr, d_arr, 0, L, 0))
+            return
+        # Multi-window `<tool_args>`-guided slicing matching primary `pack_epoch_bins`
+        stride = max(1024, T - max(0, int(ctx_warmup)))
+        cand_wins = []
+        a_lo = 0
+        while a_lo < L:
+            a_hi = min(L, a_lo + T)
+            if a_hi - a_lo < min(1024, T // 2) and a_lo > 0:
+                a_lo = max(0, L - T)
+                a_hi = L
+            sf = 0 if a_lo == 0 else min(int(ctx_warmup), (a_hi - a_lo) // 2)
+            sl_c = c_arr[a_lo + sf : a_hi]
+            acnt = int(np.count_nonzero((sl_c == 16) | (sl_c == 17)))
+            if acnt > 0:
+                cand_wins.append((acnt, a_lo, a_hi, sf))
+            if a_hi >= L:
+                break
+            a_lo += stride
+        if not cand_wins:
+            self._seg_buf.append((arr, c_arr, d_arr, 0, T, 0))
+            return
+        cap = max(1, int(multi_win_cap))
+        if len(cand_wins) > cap:
+            cand_wins.sort(key=lambda x: x[0], reverse=True)
+            cand_wins = cand_wins[:cap]
+            cand_wins.sort(key=lambda x: x[1])
+        for _, w_lo, w_hi, w_sf in cand_wins:
+            self._seg_buf.append((arr, c_arr, d_arr, w_lo, w_hi, w_sf))
+
+    def next_packed_window(
+        self,
+        T: int,
+        bos_id: int,
+        eos_id: int,
+        ctx_warmup: int = 8192,
+        multi_win_cap: int = 2,
+        orphan_damp: bool = True,
+        orphan_prefix: int = 4096,
+        exact_orphan_damp: bool = True,
+    ):
+        while len(self._seg_buf) < 20:
+            try:
+                doc_it = self.doc_q.get(timeout=0.025) if len(self._seg_buf) == 0 else self.doc_q.get_nowait()
+            except queue.Empty:
+                break
+            self._slice_doc_into_segs(doc_it, T, ctx_warmup, multi_win_cap)
+
+        if not self._seg_buf:
+            return None
+
+        ids = np.full(T, bos_id, dtype=np.int64)
+        cats = np.zeros(T, dtype=np.uint8)
+        elig_tgt = np.zeros(T, dtype=bool)
+        pos = 0
+        # First segment in FIFO order + Best-Fit fill of remaining capacity from staging buffer
+        picked = [self._seg_buf.pop(0)]
+        rem_cap = T - (picked[0][4] - picked[0][3])
+        while rem_cap >= 256 and self._seg_buf:
+            best_k = -1
+            best_len = -1
+            for k_i, seg_k in enumerate(self._seg_buf):
+                lk = seg_k[4] - seg_k[3]
+                if lk <= rem_cap and lk > best_len:
+                    best_len = lk
+                    best_k = k_i
+            if best_k < 0:
+                break
+            picked.append(self._seg_buf.pop(best_k))
+            rem_cap -= best_len
+
+        for arr, c_arr, d_arr, a_lo, a_hi, sf in picked:
+            L = a_hi - a_lo
+            ids[pos : pos + L] = arr[a_lo:a_hi]
+            if sf < L:
+                elig_tgt[pos + sf : pos + L] = True
+                if orphan_damp and sf > 0:
+                    c_seg = np.array(c_arr[a_lo + sf : a_hi], dtype=np.uint8, copy=True)
+                    if exact_orphan_damp and d_arr is not None:
+                        d_seg = d_arr[a_lo + sf : a_hi]
+                        rel_p = np.arange(sf, L, dtype=np.int32)
+                        is_orph = (c_seg == 17) & ((d_seg.astype(np.int32) << 7) >= (rel_p + 128))
+                        c_seg[is_orph] = 19
+                    elif orphan_prefix > sf:
+                        damp_end = min(len(c_seg), orphan_prefix - sf)
+                        if damp_end > 0:
+                            pre = c_seg[:damp_end]
+                            pre[pre == 17] = 19
+                    cats[pos + sf : pos + L] = c_seg
+                else:
+                    cats[pos + sf : pos + L] = c_arr[a_lo + sf : a_hi]
+            pos += L
+        _pad_tail_2048(ids, pos, T, eos_id)
+        return ids, cats, elig_tgt
+
+
 class StageLoader:
-    """Event-Synchronized Pre-Pinned Ring-Buffer `StageLoader` (`0` per-step `cudaHostAlloc` / regex tagging)."""
+    """Event-Synchronized Pre-Pinned Ring-Buffer `StageLoader` (`0` per-step `cudaHostAlloc` / regex tagging)
+    with deterministic cross-rank interleaved `/data/train/extra/` slot scheduling and exact bin-cursor handoff.
+    """
 
     RING_DEPTH = 4
 
@@ -2129,12 +2595,18 @@ class StageLoader:
         orphan_prefix: int = 4096,
         prev_d128_mmap: np.ndarray = None,
         exact_orphan_damp: bool = False,
+        extra_pool: ExtraStreamPool = None,
+        extra_sched: tuple = None,
+        ctx_warmup: int = 8192,
+        multi_win_cap: int = 2,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.prev_d128_mmap = prev_d128_mmap
         self.orphan_damp = bool(orphan_damp)
         self.orphan_prefix = int(orphan_prefix)
         self.exact_orphan_damp = bool(exact_orphan_damp)
+        self.ctx_warmup = int(ctx_warmup)
+        self.multi_win_cap = int(multi_win_cap)
         self.T, self.B = int(T), int(B)
         self.world = int(world)
         self.bl = max(1, self.B // self.world)
@@ -2146,13 +2618,21 @@ class StageLoader:
         self.work_match_block = int(work_match_block)
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
+        self.extra_pool = extra_pool
+        self.extra_sched = extra_sched
+        self.has_extra = (
+            extra_pool is not None
+            and extra_pool.active
+            and extra_sched is not None
+            and float(extra_sched[0]) > 0.0
+        )
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
-        n_ep_steps = max(1, len(self._perm) // self.B)
-        self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
+        n_perm = max(1, len(self._perm))
+        self.bin_pos = min(n_perm - 1, max(0, int(round(float(start_frac) * n_perm))))
         self._init_ep = self._cur_ep
-        self._init_ep_step = self.ep_step
+        self._init_bin_pos = self.bin_pos
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -2179,6 +2659,38 @@ class StageLoader:
         if autostart:
             self.start()
 
+    def _p_extra_for_stage_step(self, s: int) -> float:
+        if not self.has_extra:
+            return 0.0
+        p_init, d_start, d_zero, st_t0, st_t1, est_st_steps = self.extra_sched
+        if p_init <= 0.0:
+            return 0.0
+        t_est = st_t0 + ((s + 0.5) / float(max(1, est_st_steps))) * max(0.0, st_t1 - st_t0)
+        if t_est <= d_start:
+            return float(p_init)
+        if t_est >= d_zero:
+            return 0.0
+        u = (t_est - d_start) / max(1e-6, d_zero - d_start)
+        return float(p_init) * 0.5 * (1.0 + math.cos(math.pi * min(1.0, max(0.0, u))))
+
+    def _k_extra_for_step(self, s: int, acc: float):
+        p_ex = self._p_extra_for_stage_step(s)
+        if p_ex <= 1e-9 or not self.has_extra:
+            return 0, 0.0
+        want = acc + self.B * p_ex
+        k_ex = min(self.B, max(0, int(math.floor(want + 0.5))))
+        return k_ex, (want - k_ex)
+
+    def prim_bins_consumed(self, steps_consumed: int) -> int:
+        if not self.has_extra:
+            return int(steps_consumed) * self.B
+        tot_p = 0
+        acc = 0.0
+        for s in range(max(0, int(steps_consumed))):
+            k_ex, acc = self._k_extra_for_step(s, acc)
+            tot_p += (self.B - k_ex)
+        return tot_p
+
     def _load_epoch(self, ep: int):
         if ep == self._cur_ep:
             return
@@ -2198,36 +2710,34 @@ class StageLoader:
         self.n_ep_steps = max(1, len(self._perm) // self.B)
 
     def cursor_state(self, steps_consumed: int):
-        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
+        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial bin cursor."""
         ep = self._init_ep
-        pos = self._init_ep_step
-        rem = int(steps_consumed)
-        while rem > 0:
+        bpos = self._init_bin_pos
+        rem_bins = self.prim_bins_consumed(steps_consumed)
+        while rem_bins > 0:
             key = (self.T, ep)
             if key not in self.epoch_cache:
                 self.epoch_cache[key] = self.pack_fn(self.T, ep)
             n_b = len(self.epoch_cache[key][0])
-            n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
-            n_st = max(1, n_pad // self.B)
-            avail = n_st - pos
-            if rem < avail:
-                pos += rem
-                return ep, pos / float(n_st)
-            rem -= avail
+            n_pad = max(1, ((max(self.B, n_b) + self.B - 1) // self.B) * self.B)
+            avail = n_pad - bpos
+            if rem_bins < avail:
+                bpos += rem_bins
+                return ep, bpos / float(n_pad)
+            rem_bins -= avail
             ep += 1
-            pos = 0
+            bpos = 0
         key = (self.T, ep)
         if key not in self.epoch_cache:
             self.epoch_cache[key] = self.pack_fn(self.T, ep)
         n_b = len(self.epoch_cache[key][0])
-        n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
-        n_st = max(1, n_pad // self.B)
-        return ep, pos / float(n_st)
+        n_pad = max(1, ((max(self.B, n_b) + self.B - 1) // self.B) * self.B)
+        return ep, bpos / float(n_pad)
 
     def start(self):
         if not self._started:
             self._init_ep = self._cur_ep
-            self._init_ep_step = self.ep_step
+            self._init_bin_pos = self.bin_pos
             self._started = True
             self._thr = threading.Thread(target=self._run, daemon=True)
             self._thr.start()
@@ -2245,8 +2755,10 @@ class StageLoader:
 
     def _run(self):
         ep = self._cur_ep
-        pos = self.ep_step
+        bpos = self.bin_pos
         T = self.T
+        st_step = 0
+        extra_acc = 0.0
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
         elig_2d = np.empty((self.bl, T), dtype=bool)
@@ -2263,21 +2775,66 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
-                for j in range(self.bl):
-                    b_idx = int(self._perm[base + j])
-                    ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                        self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
-                        orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
-                        prev_d128_mmap=self.prev_d128_mmap, exact_orphan_damp=self.exact_orphan_damp,
-                    )
-                    ids_2d[j] = ids_1d
-                    cats_2d[j] = cats_1d
-                    elig_2d[j] = elig_1d
+                if not self.has_extra:
+                    if bpos + self.B > len(self._perm):
+                        ep += 1
+                        bpos = 0
+                        self._load_epoch(ep)
+                    base = bpos + self.lo
+                    for j in range(self.bl):
+                        b_idx = int(self._perm[base + j])
+                        ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
+                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                            orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                            prev_d128_mmap=self.prev_d128_mmap, exact_orphan_damp=self.exact_orphan_damp,
+                        )
+                        ids_2d[j] = ids_1d
+                        cats_2d[j] = cats_1d
+                        elig_2d[j] = elig_1d
+                    bpos += self.B
+                else:
+                    k_ex, extra_acc = self._k_extra_for_step(st_step, extra_acc)
+                    k_prim = self.B - k_ex
+                    slot_prim = {}
+                    for i_p in range(k_prim):
+                        self._load_epoch(ep)
+                        if bpos >= len(self._perm):
+                            ep += 1
+                            bpos = 0
+                            self._load_epoch(ep)
+                        b_idx = int(self._perm[bpos])
+                        g_slot = (st_step * 3 + i_p) % self.B
+                        slot_prim[g_slot] = self.bins[b_idx]
+                        bpos += 1
+                    for j in range(self.bl):
+                        g_slot = self.lo + j
+                        if g_slot in slot_prim:
+                            ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
+                                self.toks, self.cats_mmap, slot_prim[g_slot], T, self.bos_id, self.eos_id,
+                                orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                                prev_d128_mmap=self.prev_d128_mmap, exact_orphan_damp=self.exact_orphan_damp,
+                            )
+                        else:
+                            ex_win = self.extra_pool.next_packed_window(
+                                T, self.bos_id, self.eos_id,
+                                ctx_warmup=self.ctx_warmup, multi_win_cap=self.multi_win_cap,
+                                orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                                exact_orphan_damp=self.exact_orphan_damp,
+                            )
+                            if ex_win is not None:
+                                ids_1d, cats_1d, elig_1d = ex_win
+                            else:
+                                self._load_epoch(ep)
+                                fb_idx = int(self._perm[(bpos + g_slot) % len(self._perm)])
+                                ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
+                                    self.toks, self.cats_mmap, self.bins[fb_idx], T, self.bos_id, self.eos_id,
+                                    orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
+                                    prev_d128_mmap=self.prev_d128_mmap, exact_orphan_damp=self.exact_orphan_damp,
+                                )
+                        ids_2d[j] = ids_1d
+                        cats_2d[j] = cats_1d
+                        elig_2d[j] = elig_1d
+
                 tgt_flat, cat_tgt_flat, valid_flat = build_dense_targets(ids_2d, cats_2d, elig_2d, self.eos_id)
                 cu_np, mx, pos_np, dk_np = M.doc_boundaries_and_pos_np(ids_2d, eos_id=self.eos_id)
 
@@ -2299,7 +2856,7 @@ class StageLoader:
                         break
                     except queue.Full:
                         continue
-                pos += 1
+                st_step += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -2349,7 +2906,7 @@ class StageLoader:
 
 
 
-# --------------------- Clock-Fraction WSD Schedule + Multi-Rate 2TS/3TS Krause-RMS DynEval Calibration
+# --------------------- Multi-Horizon Detached `<tool_call>` Adapter (`k=2, 3`)
 class _MTPHorizonHead(torch.nn.Module):
     """Lightweight Teacher-Forced Gated Bilinear Horizon Head (`k=2` or `k=3`, training-only, zero inference cost)."""
 
@@ -2406,7 +2963,7 @@ class ToolCallMTPAdapter(torch.nn.Module):
         self.head3.init_weights(gen)
 
 
-# --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling + Post-Clock Multi-Rate 3TS Conjugate DynEval
+# --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling
 def clock_wsd_schedule(
     step: int,
     t_frac: float,
@@ -2491,18 +3048,16 @@ def build_head_fisher_precond(row_nu: torch.Tensor, cum_b2_head: float, prior_al
 
 def verify_dyn_causality(
     model, ctok: M.CopyTikTok, device: torch.device, seq_len: int, dyn_cfg: dict,
-    head_fisher=None, trunk_fisher=None, pointer=None,
+    head_fisher=None, trunk_fisher=None,
 ) -> float:
-    """Runs exact prefix-perturbation causality check (`nanotb.bpb.causal_check` logic, including `<eos>` multi-doc boundary,
-    non-chunk-aligned `cut`, and active `SessionPointer`) across `head`, `last_swiglu`, and `deep_tta` modes.
-    """
+    """Runs exact prefix-perturbation causality check (`nanotb.bpb.causal_check` logic)."""
     c_sz = max(64, int(dyn_cfg.get("chunk", 128)))
     T_chk = min(int(seq_len), max(c_sz * 2 + 73, 512))
     if T_chk < 16:
         return 0.0
     w_wrap = M._M(
         model, ctok, device, seq_len, dyn_cfg=dyn_cfg,
-        head_fisher=head_fisher, trunk_fisher=trunk_fisher, pointer=pointer,
+        head_fisher=head_fisher, trunk_fisher=trunk_fisher,
     )
     g = torch.Generator().manual_seed(4242)
     V = int(model.c["vocab"])
@@ -3028,292 +3583,6 @@ def estimate_trunk_fisher(
     return out_fish
 
 
-def calibrate_deep_tta_with_pointer(
-    model,
-    ctok: M.CopyTikTok,
-    head_fisher: torch.Tensor,
-    trunk_fisher: dict,
-    pointer,
-    holdout_texts: list,
-    seq_len: int,
-    dyn_chunk: int,
-    device: torch.device,
-    rank: int,
-    world: int,
-    use_ddp: bool,
-    smoke_mode: bool = False,
-):
-    """8-GPU paired calibration of `static`, `3TS head`, `last_swiglu` (zero-KV-staleness fast SwiGLU + lm_head),
-    and `deep_tta` (`swiglu_only` / `non_stale` / `all`) WITH `SessionPointer` ACTIVE on unseen `cal_eval_docs`.
-    """
-    t0 = time.perf_counter()
-    L = len(model.layers)
-    has_mlp = L > 0 and model.layers[-1].mlp_dim > 0
-    static_cfg = {
-        "name": "static",
-        "enabled": False,
-        "mode": "head",
-        "head_mode": "sph_multits",
-        "chunk": int(dyn_chunk),
-        "eta_ultra": 0.0,
-        "eta_fast": 0.0,
-        "eta_slow": 0.0,
-        "lr_head": 0.0,
-        "lr_trunk": 0.0,
-    }
-    n_docs = len(holdout_texts)
-    if n_docs == 0:
-        return static_cfg, {"status": "no_holdout_docs", "cal_s": 0.0}
-
-    s4 = max(0, L - 4)
-    s2 = max(0, L - 2)
-    candidates = [
-        static_cfg,
-        {"name": "3ts_head_c512", "enabled": True, "mode": "head", "head_mode": "sph_multits", "chunk": 512, "eta_ultra": 0.24, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.45, "dec_fast": 0.14, "dec_slow": 0.012, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_head_c256", "enabled": True, "mode": "head", "head_mode": "sph_multits", "chunk": 256, "eta_ultra": 0.26, "eta_fast": 0.36, "eta_slow": 0.15, "dec_ultra": 0.42, "dec_fast": 0.12, "dec_slow": 0.010, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-        {"name": "3ts_head_c128", "enabled": True, "mode": "head", "head_mode": "sph_multits", "chunk": 128, "eta_ultra": 0.30, "eta_fast": 0.34, "eta_slow": 0.14, "dec_ultra": 0.28, "dec_fast": 0.065, "dec_slow": 0.005, "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0},
-    ]
-    if has_mlp:
-        candidates.extend([
-            {"name": "last_swiglu_c256_mid", "enabled": True, "mode": "last_swiglu", "chunk": 256, "lr_trunk": 0.0012, "lr_head": 0.0025, "dec_trunk": 0.04, "dec_head": 0.04, "profile": "all_code"},
-            {"name": "last_swiglu_c512_mid", "enabled": True, "mode": "last_swiglu", "chunk": 512, "lr_trunk": 0.0015, "lr_head": 0.0030, "dec_trunk": 0.04, "dec_head": 0.04, "profile": "all_code"},
-            {"name": "last_swiglu_c512_hi", "enabled": True, "mode": "last_swiglu", "chunk": 512, "lr_trunk": 0.0025, "lr_head": 0.0040, "dec_trunk": 0.04, "dec_head": 0.04, "profile": "all_code"},
-            {"name": "last_swiglu_c512_tc", "enabled": True, "mode": "last_swiglu", "chunk": 512, "lr_trunk": 0.0015, "lr_head": 0.0030, "dec_trunk": 0.04, "dec_head": 0.04, "profile": "tc_focus"},
-            {"name": f"deep_top{L-s4}_swiglu_c1024", "enabled": True, "mode": "deep_tta", "start_layer": s4, "mat_subset": "swiglu_only", "chunk": 1024, "lr_trunk": 0.0012, "lr_head": 0.0030, "dec_trunk": 0.04, "dec_head": 0.04, "profile": "all_code"},
-        ])
-    candidates.extend([
-        {"name": f"deep_top{L-s4}_nonstale_c1024", "enabled": True, "mode": "deep_tta", "start_layer": s4, "mat_subset": "non_stale", "chunk": 1024, "lr_trunk": 0.0008, "lr_head": 0.0030, "dec_trunk": 0.04, "dec_head": 0.04, "profile": "all_code"},
-        {"name": f"deep_top{L-s4}_all_c1024", "enabled": True, "mode": "deep_tta", "start_layer": s4, "mat_subset": "all", "chunk": 1024, "lr_trunk": 0.0008, "lr_head": 0.0030, "dec_trunk": 0.04, "dec_head": 0.04, "profile": "all_code"},
-        {"name": f"deep_top{L-s2}_nonstale_c512", "enabled": True, "mode": "deep_tta", "start_layer": s2, "mat_subset": "non_stale", "chunk": 512, "lr_trunk": 0.0010, "lr_head": 0.0030, "dec_trunk": 0.04, "dec_head": 0.04, "profile": "all_code"},
-    ])
-    if smoke_mode:
-        candidates = [candidates[0], candidates[1]] + ([candidates[3]] if has_mlp else []) + [candidates[-1]]
-        for c in candidates:
-            if c.get("enabled"):
-                c["chunk"] = min(int(c["chunk"]), max(64, seq_len // 4))
-
-    n_cand = len(candidates)
-    w_helper = M._M(
-        model, ctok, device, seq_len, dyn_cfg=static_cfg,
-        head_fisher=head_fisher, trunk_fisher=trunk_fisher, pointer=pointer,
-    )
-    r_dim = int(model.c.get("rope_dim", model.c["head_dim"] // 2))
-    rope_cos, rope_sin = M.rope_tables(seq_len, r_dim, model.c["rope_theta"], device)
-    eos_id = int(model.c["eos_id"])
-    eot_id_h = int(w_helper.eot_id)
-    ln2 = math.log(2.0)
-    Wh0 = model.lm_head.weight.detach().float()
-    min_doc_toks = max(64, min(int(dyn_chunk), seq_len // 2))
-
-    doc_bits = torch.zeros((n_cand, n_docs), dtype=torch.float64, device=device)
-    doc_bytes_np = np.zeros((n_docs,), dtype=np.float64)
-    cand_wall = np.zeros(n_cand, dtype=np.float64)
-
-    need_prefix_layers = sorted(set(
-        int(c["start_layer"]) for c in candidates if c.get("enabled") and c.get("mode") == "deep_tta"
-    ))
-    need_last_mlp = any(c.get("enabled") and c.get("mode") == "last_swiglu" for c in candidates)
-
-    # Flatten all 32K windows across all `cal_eval_docs` and LPT-shard across ranks (eliminates doc-length skew!)
-    flat_windows = []
-    for d_idx, text in enumerate(holdout_texts):
-        if not text:
-            continue
-        ids_list = w_helper.tokenize(text)
-        if len(ids_list) <= min_doc_toks:
-            continue
-        offs_list = w_helper.token_offsets(text)
-        asst_sp = assistant_spans(text)
-        tc_sp = tool_call_spans(text, asst_sp)
-        a_spans = tool_args_spans(text, tc_sp)
-        a_bytes = span_bytes(text, a_spans)
-        if a_bytes <= 0 or not offs_list:
-            continue
-        offs_np = np.asarray(offs_list, dtype=np.int64)
-        a_mask = model_output_mask(text, offs_np, a_spans)
-        doc_bytes_np[d_idx] = float(a_bytes)
-        S = max(1, seq_len // 2)
-        lo, prev = 0, 0
-        n_tok = len(ids_list)
-        n_w_doc = 0
-        while lo < n_tok:
-            hi = min(lo + seq_len, n_tok)
-            sf = max(1, prev - lo)
-            win_ids_list = ids_list[lo:hi]
-            win_mask_np = a_mask[lo:hi]
-            if len(win_ids_list) > sf and bool(win_mask_np[sf:].any()):
-                flat_windows.append((len(win_ids_list), d_idx, sf, win_ids_list, win_mask_np))
-                n_w_doc += 1
-                if smoke_mode and n_w_doc >= 2:
-                    break
-            if hi == n_tok:
-                break
-            prev = hi
-            lo += S
-    flat_windows.sort(key=lambda x: -x[0])
-    if rank == 0:
-        print(
-            f"[tta_cal] sharding {len(flat_windows)} flattened windows across {world} ranks "
-            f"(~{len(flat_windows) / max(1, world):.1f} win/rank)",
-            flush=True,
-        )
-
-    for _, d_idx, sf, win_ids_list, win_mask_np in flat_windows[rank::world]:
-        ids_2d = torch.tensor([win_ids_list], dtype=torch.long, device=device)
-        cu_r, _, pos_r, dk_r = M.doc_boundaries_and_pos(ids_2d, eos_id=eos_id)
-        cos_r = rope_cos.index_select(0, pos_r)
-        sin_r = rope_sin.index_select(0, pos_r)
-        ids_1d = ids_2d.reshape(-1)
-        T_w = int(ids_1d.shape[0])
-        log_pos_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
-        sink_r = (~dk_r) | (ids_1d == eot_id_h) if eot_id_h >= 0 else (~dk_r)
-        sel_mask = torch.from_numpy(win_mask_np[sf:T_w]).to(device=device, dtype=torch.bool)
-
-        with torch.no_grad():
-            h_static = model.hidden(
-                ids_1d, cos_r, sin_r, dk_r, cu_r, max(1, T_w),
-                log_pos=log_pos_r, sink_local=sink_r,
-            )
-            pre_mlp_cache = (
-                model.hidden(
-                    ids_1d, cos_r, sin_r, dk_r, cu_r, max(1, T_w),
-                    log_pos=log_pos_r, sink_local=sink_r, return_pre_last_mlp=True,
-                )
-                if (need_last_mlp and has_mlp)
-                else None
-            )
-            prefix_cache = {
-                sl_i: model.hidden_prefix(
-                    ids_1d, cos_r, sin_r, dk_r, cu_r, max(1, T_w),
-                    stop_layer=sl_i, log_pos=log_pos_r, sink_local=sink_r,
-                )
-                for sl_i in need_prefix_layers
-            }
-
-        role_cache = {}
-        for prof in ("default", "all_code", "tc_focus"):
-            w_np_p, rst_np_p = M.compute_causal_role_and_reset(win_ids_list, w_helper._role_tbl, profile=prof)
-            role_cache[prof] = (w_np_p, rst_np_p, torch.from_numpy(w_np_p).to(device=device, dtype=torch.float32))
-
-        for c_idx, c_cfg in enumerate(candidates):
-            tc0 = time.perf_counter()
-            cmode = str(c_cfg.get("mode", "head"))
-            if not c_cfg.get("enabled", False):
-                with torch.no_grad():
-                    W_dt = Wh0.to(h_static.dtype)
-                    logits = torch.empty((T_w, Wh0.shape[0]), dtype=torch.float32, device=device)
-                    for i_c in range(0, T_w, 4096):
-                        logits[i_c : i_c + 4096] = (h_static[i_c : i_c + 4096] @ W_dt.t()).float()
-            elif cmode == "last_swiglu" and pre_mlp_cache is not None:
-                prof = str(c_cfg.get("profile", "all_code"))
-                w_np_p, rst_np_p, w_tgt_p = role_cache[prof]
-                logits = M.last_swiglu_tta_logits_row(
-                    model, ids_1d, cos_r, sin_r, dk_r, cu_r, log_pos_r, sink_r,
-                    w_tgt_p, w_np_p, rst_np_p, c_cfg, trunk_fisher=trunk_fisher,
-                    precomputed_pre_mlp=pre_mlp_cache,
-                )
-            elif cmode == "deep_tta":
-                prof = str(c_cfg.get("profile", "all_code"))
-                w_np_p, rst_np_p, w_tgt_p = role_cache[prof]
-                sl_i = int(c_cfg.get("start_layer", s4))
-                logits = M.deep_tta_logits_row(
-                    model, ids_1d, cos_r, sin_r, dk_r, cu_r, log_pos_r, sink_r,
-                    w_tgt_p, w_np_p, rst_np_p, c_cfg, trunk_fisher=trunk_fisher,
-                    precomputed_prefix=prefix_cache[sl_i],
-                )
-            else:
-                w_np_p, rst_np_p, w_tgt_p = role_cache["default"]
-                with torch.no_grad():
-                    logits = M.dyn_logits_from_h_static(
-                        Wh0, h_static, ids_1d, w_tgt_p, w_np_p, rst_np_p,
-                        head_fisher, c_cfg, bij_lut=w_helper._bij_lut,
-                    )
-            if pointer is not None:
-                with torch.no_grad():
-                    w_helper._apply_pointer_row(ids_1d, h_static, logits)
-            with torch.no_grad():
-                nll_bits = F.cross_entropy(logits[sf - 1 : T_w - 1], ids_1d[sf:T_w], reduction="none") / ln2
-                doc_bits[c_idx, d_idx] += float(nll_bits[sel_mask].double().sum().item())
-            cand_wall[c_idx] += time.perf_counter() - tc0
-        del h_static, pre_mlp_cache, prefix_cache
-
-    if use_ddp:
-        dist.all_reduce(doc_bits, op=dist.ReduceOp.SUM)
-    doc_bytes = torch.from_numpy(doc_bytes_np).to(device=device, dtype=torch.float64)
-
-    valid_d = doc_bytes > 0
-    n_valid = int(valid_d.sum().item())
-    total_bytes = float(doc_bytes[valid_d].sum().item())
-    if n_valid == 0 or total_bytes <= 0:
-        return static_cfg, {"status": "zero_arg_bytes", "cal_s": round(time.perf_counter() - t0, 2)}
-
-    cand_bpb = (doc_bits[:, valid_d].sum(dim=1) / total_bytes).cpu().tolist()
-    per_doc_bpb = (doc_bits[:, valid_d] / doc_bytes[valid_d].unsqueeze(0)).cpu().numpy()
-    base_bpb = cand_bpb[0]
-
-    best_idx = 0
-    best_eff_gain = 0.0
-    best_gain = 0.0
-    best_win_rate = 0.0
-    for c_idx in range(1, n_cand):
-        gain = base_bpb - cand_bpb[c_idx]
-        wins = float(np.mean(per_doc_bpb[c_idx] < per_doc_bpb[0] - 1e-6))
-        # Slight speed-preference penalty (0.0004 BPB) for heavier multi-layer deep_tta vs fast last_swiglu/head
-        mode_pen = 0.0004 if str(candidates[c_idx].get("mode", "head")) == "deep_tta" else 0.0
-        eff_gain = gain - mode_pen
-        if rank == 0:
-            print(
-                f"[tta_cal] {candidates[c_idx]['name']:28s} bpb={cand_bpb[c_idx]:.5f} "
-                f"gain={gain:+.5f} win={wins:.2f} r0_wall={cand_wall[c_idx]:.2f}s",
-                flush=True,
-            )
-        if gain >= 0.00025 and wins >= 0.60 and eff_gain > best_eff_gain:
-            best_idx = c_idx
-            best_eff_gain = eff_gain
-            best_gain = gain
-            best_win_rate = wins
-
-    cau_smoke = 0.0
-    if smoke_mode:
-        cau_smoke = max(
-            verify_dyn_causality(model, ctok, device, seq_len, cs, head_fisher, trunk_fisher, pointer)
-            for cs in candidates[1:]
-        )
-
-    if best_idx > 0:
-        chosen = dict(candidates[best_idx])
-        shrink = 0.94
-        for k_lr in ("eta_ultra", "eta_fast", "eta_slow", "lr_head", "lr_trunk"):
-            if k_lr in chosen and float(chosen[k_lr]) > 0.0:
-                chosen[k_lr] = round(float(chosen[k_lr]) * shrink, 6)
-        cau_diff = max(
-            cau_smoke,
-            verify_dyn_causality(model, ctok, device, seq_len, chosen, head_fisher, trunk_fisher, pointer),
-        )
-        if not (math.isfinite(cau_diff) and cau_diff <= 1e-4):
-            chosen = static_cfg
-            status = f"rejected_causality:{cau_diff:.3e}"
-        else:
-            status = f"enabled:{chosen.get('name', best_idx)}"
-    else:
-        chosen = static_cfg
-        cau_diff = cau_smoke
-        status = "kept_static"
-
-    info = {
-        "status": status,
-        "n_valid_docs": n_valid,
-        "total_arg_bytes": int(round(total_bytes)),
-        "base_bpb": round(base_bpb, 6),
-        "best_cand_idx": int(best_idx),
-        "best_cand_name": str(candidates[best_idx].get("name", best_idx)),
-        "best_gain_bpb": round(best_gain, 6),
-        "best_win_rate": round(best_win_rate, 3),
-        "cand_scores": {str(c.get("name", i)): round(cand_bpb[i], 6) for i, c in enumerate(candidates)},
-        "causal_max_diff": float(cau_diff),
-        "cal_s": round(time.perf_counter() - t0, 2),
-    }
-    return chosen, info
 
 
 @torch.no_grad()
@@ -3514,16 +3783,16 @@ def calibrate_ensemble_mix(
 def verify_ens_causality(
     models: list, ctok: M.CopyTikTok, device: torch.device, seq_len: int,
     dyn_cfg: dict, head_fishers: list, trunk_fishers: list,
-    ens_w: list, ens_tau: list, pointer, sample_ids: list | None = None,
-    rc_bonus=None, dual_depth: bool = False, temp_cfg=None, beta_geo: float = 0.0,
+    ens_w: list, ens_tau: list, sample_ids: list | None = None,
+    dual_depth: bool = False, beta_geo: float = 0.0,
 ) -> float:
     members = [
-        M._M(mk, ctok, device, seq_len, dyn_cfg=dyn_cfg, head_fisher=hfk, trunk_fisher=tfk, pointer=None)
+        M._M(mk, ctok, device, seq_len, dyn_cfg=dyn_cfg, head_fisher=hfk, trunk_fisher=tfk)
         for mk, hfk, tfk in zip(models, head_fishers, trunk_fishers)
     ]
     w_ens = M._EnsembleM(
         members, ctok, device, seq_len, ens_w=ens_w, ens_tau=ens_tau,
-        pointer=pointer, rc_bonus=rc_bonus, dual_depth=dual_depth, temp_cfg=temp_cfg, beta_geo=beta_geo,
+        dual_depth=dual_depth, beta_geo=beta_geo,
     )
     c_sz = max(32, int(dyn_cfg.get("chunk", 128)))
     T_chk = min(seq_len, max(512, c_sz * 3 + 37))
@@ -3563,741 +3832,6 @@ def verify_ens_causality(
     return diff
 
 
-def calibrate_ensemble_tta_with_pointer(
-    models: list, ctok: M.CopyTikTok, head_fishers: list, trunk_fishers: list,
-    ens_w: list, ens_tau: list, pointer, holdout_texts: list,
-    seq_len: int, dyn_chunk: int, device: torch.device,
-    rank: int, world: int, use_ddp: bool, smoke_mode: bool = False,
-):
-    """Window-level LPT-sharded causal TTA calibration jointly across ALL ensemble members
-    WITH the joint 5-view `SessionPointer` active on unseen-repo `cal_eval_docs`.
-    """
-    t0 = time.perf_counter()
-    K = len(models)
-    static_cfg = {
-        "name": "static", "enabled": False, "mode": "head", "head_mode": "sph_multits",
-        "chunk": int(dyn_chunk), "eta_ultra": 0.0, "eta_fast": 0.0, "eta_slow": 0.0,
-        "lr_head": 0.0, "lr_trunk": 0.0,
-    }
-    n_docs = len(holdout_texts)
-    if n_docs == 0:
-        return static_cfg, {"status": "no_holdout", "cal_s": 0.0}
-
-    has_mlp = all(m.layers[-1].mlp_dim > 0 for m in models)
-    c_hd = int(dyn_chunk)
-    candidates = [
-        static_cfg,
-        # Clean 2-timescale spherical head TTA (no ultra / no conjugate; includes xlow arm for sub-0.11 ensembles)
-        {
-            "name": "2ts_head_c512_xlow", "enabled": True, "mode": "head", "head_mode": "sph_multits",
-            "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.14, "eta_slow": 0.05,
-            "dec_ultra": 0.28, "dec_fast": 0.10, "dec_slow": 0.010,
-            "max_rel_tan": 0.22, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0,
-        },
-        {
-            "name": "2ts_head_c512_low", "enabled": True, "mode": "head", "head_mode": "sph_multits",
-            "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.22, "eta_slow": 0.08,
-            "dec_ultra": 0.28, "dec_fast": 0.09, "dec_slow": 0.008,
-            "max_rel_tan": 0.26, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0,
-        },
-        {
-            "name": "2ts_head_c512_mid", "enabled": True, "mode": "head", "head_mode": "sph_multits",
-            "chunk": 512, "eta_ultra": 0.0, "eta_fast": 0.34, "eta_slow": 0.12,
-            "dec_ultra": 0.28, "dec_fast": 0.085, "dec_slow": 0.006,
-            "max_rel_tan": 0.28, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0,
-        },
-        {
-            "name": "2ts_head_c256_low", "enabled": True, "mode": "head", "head_mode": "sph_multits",
-            "chunk": 256, "eta_ultra": 0.0, "eta_fast": 0.24, "eta_slow": 0.08,
-            "dec_ultra": 0.28, "dec_fast": 0.09, "dec_slow": 0.008,
-            "max_rel_tan": 0.26, "gamma_conj": 0.0, "gamma_neg": 1.0, "r0_pow": 1.0,
-        },
-        # 3-timescale spherical head TTA (includes xlow arm for sub-0.11 ensembles)
-        {
-            "name": "3ts_head_c512_xlow", "enabled": True, "mode": "head", "head_mode": "sph_multits",
-            "chunk": 512, "eta_ultra": 0.10, "eta_fast": 0.15, "eta_slow": 0.06,
-            "dec_ultra": 0.45, "dec_fast": 0.14, "dec_slow": 0.012,
-            "max_rel_tan": 0.24, "gamma_conj": 0.05, "gamma_neg": 1.0, "r0_pow": 1.0,
-        },
-        {
-            "name": "3ts_head_c512_low", "enabled": True, "mode": "head", "head_mode": "sph_multits",
-            "chunk": 512, "eta_ultra": 0.16, "eta_fast": 0.24, "eta_slow": 0.09,
-            "dec_ultra": 0.45, "dec_fast": 0.14, "dec_slow": 0.012,
-            "max_rel_tan": 0.28, "gamma_conj": 0.08, "gamma_neg": 1.0, "r0_pow": 1.0,
-        },
-        {
-            "name": "3ts_head_c512_mid", "enabled": True, "mode": "head", "head_mode": "sph_multits",
-            "chunk": 512, "eta_ultra": 0.24, "eta_fast": 0.34, "eta_slow": 0.14,
-            "dec_ultra": 0.45, "dec_fast": 0.14, "dec_slow": 0.012,
-            "max_rel_tan": 0.30, "gamma_conj": 0.14, "gamma_neg": 1.0, "r0_pow": 1.0,
-        },
-    ]
-    if has_mlp:
-        candidates.extend([
-            {
-                "name": "last_swiglu_c512_xlow", "enabled": True, "mode": "last_swiglu", "profile": "all_code",
-                "chunk": 512, "lr_trunk": 0.00028, "lr_head": 0.0014, "dec_trunk": 0.04, "dec_head": 0.04,
-                "alpha_loc": 0.25, "beta_acc": 0.85, "damp_trunk": 0.25, "damp_head": 0.50,
-                "max_rel_trunk": 0.04, "max_rel_head": 0.08, "denom_floor": 32.0,
-            },
-            {
-                "name": "last_swiglu_c512_low", "enabled": True, "mode": "last_swiglu", "profile": "all_code",
-                "chunk": 512, "lr_trunk": 0.0005, "lr_head": 0.0022, "dec_trunk": 0.04, "dec_head": 0.04,
-                "alpha_loc": 0.25, "beta_acc": 0.85, "damp_trunk": 0.25, "damp_head": 0.50,
-                "max_rel_trunk": 0.05, "max_rel_head": 0.10, "denom_floor": 32.0,
-            },
-            {
-                "name": "last_swiglu_c512_mid", "enabled": True, "mode": "last_swiglu", "profile": "all_code",
-                "chunk": 512, "lr_trunk": 0.0010, "lr_head": 0.0036, "dec_trunk": 0.04, "dec_head": 0.04,
-                "alpha_loc": 0.25, "beta_acc": 0.85, "damp_trunk": 0.25, "damp_head": 0.50,
-                "max_rel_trunk": 0.06, "max_rel_head": 0.12, "denom_floor": 32.0,
-            },
-            {
-                "name": "last_swiglu_c256_low", "enabled": True, "mode": "last_swiglu", "profile": "all_code",
-                "chunk": 256, "lr_trunk": 0.00045, "lr_head": 0.0018, "dec_trunk": 0.03, "dec_head": 0.03,
-                "alpha_loc": 0.25, "beta_acc": 0.85, "damp_trunk": 0.25, "damp_head": 0.50,
-                "max_rel_trunk": 0.05, "max_rel_head": 0.10, "denom_floor": 24.0,
-            },
-        ])
-    if smoke_mode:
-        sw_cands = [c for c in candidates if c.get("mode") == "last_swiglu"]
-        candidates = [candidates[0], candidates[1]] + (sw_cands[:1] if sw_cands else [])
-        for c in candidates:
-            if c.get("enabled"):
-                c["chunk"] = min(int(c["chunk"]), max(64, seq_len // 4))
-
-    n_cand = len(candidates)
-    members_h = [
-        M._M(mk, ctok, device, seq_len, dyn_cfg=static_cfg, head_fisher=hfk, trunk_fisher=tfk, pointer=None)
-        for mk, hfk, tfk in zip(models, head_fishers, trunk_fishers)
-    ]
-    ens_helper = M._EnsembleM(members_h, ctok, device, seq_len, ens_w=ens_w, ens_tau=ens_tau, pointer=pointer)
-    ropes = [M.rope_tables(seq_len, int(m.c["rope_dim"]), float(m.c["rope_theta"]), device) for m in models]
-    eos_id = int(models[0].c["eos_id"])
-    eot_id_h = int(members_h[0].eot_id)
-    ln2 = math.log(2.0)
-    min_doc_toks = 32 if smoke_mode else max(256, int(dyn_chunk) * 2)
-
-    doc_bits = torch.zeros((n_cand, n_docs), dtype=torch.float64, device=device)
-    doc_bytes_np = np.zeros((n_docs,), dtype=np.float64)
-    cand_wall = np.zeros(n_cand, dtype=np.float64)
-    need_last_mlp = any(c.get("enabled") and c.get("mode") == "last_swiglu" for c in candidates)
-
-    flat_windows = []
-    for d_idx, text in enumerate(holdout_texts):
-        if not text:
-            continue
-        ids_list = members_h[0].tokenize(text)
-        if len(ids_list) <= min_doc_toks:
-            continue
-        offs_list = members_h[0].token_offsets(text)
-        asst_sp = assistant_spans(text)
-        tc_sp = tool_call_spans(text, asst_sp)
-        a_spans = tool_args_spans(text, tc_sp)
-        a_bytes = span_bytes(text, a_spans)
-        if a_bytes <= 0 or not offs_list:
-            continue
-        a_mask = model_output_mask(text, np.asarray(offs_list, dtype=np.int64), a_spans)
-        doc_bytes_np[d_idx] = float(a_bytes)
-        S = max(1, seq_len // 2)
-        lo, prev, n_tok, n_w_doc = 0, 0, len(ids_list), 0
-        while lo < n_tok:
-            hi = min(lo + seq_len, n_tok)
-            sf = max(1, prev - lo)
-            win_ids = ids_list[lo:hi]
-            win_m = a_mask[lo:hi]
-            if len(win_ids) > sf and bool(win_m[sf:].any()):
-                flat_windows.append((len(win_ids), d_idx, sf, win_ids, win_m))
-                n_w_doc += 1
-                if smoke_mode and n_w_doc >= 2:
-                    break
-            if hi == n_tok:
-                break
-            prev = hi
-            lo += S
-    flat_windows.sort(key=lambda x: -x[0])
-    if rank == 0:
-        print(
-            f"[ens_tta_cal] sharding {len(flat_windows)} flattened windows across {world} ranks "
-            f"(~{len(flat_windows)/max(1,world):.1f} win/rank, K={K})",
-            flush=True,
-        )
-
-    Wh0s = [mk.lm_head.weight.detach().float() for mk in models]
-    for _, d_idx, sf, win_ids, win_m in flat_windows[rank::world]:
-        ids_2d = torch.tensor([win_ids], dtype=torch.long, device=device)
-        cu_r, _, pos_r, dk_r = M.doc_boundaries_and_pos(ids_2d, eos_id=eos_id)
-        ids_1d = ids_2d.reshape(-1)
-        T_w = int(ids_1d.shape[0])
-        lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
-        sl_r = (~dk_r) | (ids_1d == eot_id_h) if eot_id_h >= 0 else (~dk_r)
-        sel_mask = torch.from_numpy(win_m[sf:T_w]).to(device=device, dtype=torch.bool)
-
-        with torch.no_grad():
-            h_statics = []
-            pre_mlp_caches = []
-            for mk, rk in zip(models, ropes):
-                cos_r = rk[0].index_select(0, pos_r)
-                sin_r = rk[1].index_select(0, pos_r)
-                h_statics.append(mk.hidden(ids_1d, cos_r, sin_r, dk_r, cu_r, max(1, T_w), log_pos=lp_r, sink_local=sl_r))
-                pre_mlp_caches.append(
-                    mk.hidden(ids_1d, cos_r, sin_r, dk_r, cu_r, max(1, T_w), log_pos=lp_r, sink_local=sl_r, return_pre_last_mlp=True)
-                    if (need_last_mlp and has_mlp) else None
-                )
-            h_cat = h_statics[0] if K == 1 else torch.cat(h_statics, dim=-1)
-
-        role_cache = {}
-        for prof in ("default", "all_code"):
-            w_np_p, rst_np_p = M.compute_causal_role_and_reset(win_ids, members_h[0]._role_tbl, profile=prof)
-            role_cache[prof] = (w_np_p, rst_np_p, torch.from_numpy(w_np_p).to(device=device, dtype=torch.float32))
-
-        for c_idx, c_cfg in enumerate(candidates):
-            tc0 = time.perf_counter()
-            cmode = str(c_cfg.get("mode", "head"))
-            log_p_ens = None
-            for k in range(K):
-                wk = float(ens_w[k])
-                if wk <= 1e-9:
-                    continue
-                tk = float(ens_tau[k])
-                if not c_cfg.get("enabled", False):
-                    with torch.no_grad():
-                        W_dt = Wh0s[k].to(h_statics[k].dtype)
-                        lk = torch.empty((T_w, Wh0s[k].shape[0]), dtype=torch.float32, device=device)
-                        for i_c in range(0, T_w, 4096):
-                            lk[i_c : i_c + 4096] = (h_statics[k][i_c : i_c + 4096] @ W_dt.t()).float()
-                elif cmode == "last_swiglu" and pre_mlp_caches[k] is not None:
-                    w_np_p, rst_np_p, w_tgt_p = role_cache[str(c_cfg.get("profile", "all_code"))]
-                    cos_r = ropes[k][0].index_select(0, pos_r)
-                    sin_r = ropes[k][1].index_select(0, pos_r)
-                    lk = M.last_swiglu_tta_logits_row(
-                        models[k], ids_1d, cos_r, sin_r, dk_r, cu_r, lp_r, sl_r,
-                        w_tgt_p, w_np_p, rst_np_p, c_cfg, trunk_fisher=trunk_fishers[k],
-                        precomputed_pre_mlp=pre_mlp_caches[k],
-                    )
-                else:
-                    w_np_p, rst_np_p, w_tgt_p = role_cache["default"]
-                    with torch.no_grad():
-                        lk = M.dyn_logits_from_h_static(
-                            Wh0s[k], h_statics[k], ids_1d, w_tgt_p, w_np_p, rst_np_p,
-                            head_fishers[k], c_cfg, bij_lut=members_h[k]._bij_lut,
-                        )
-                with torch.no_grad():
-                    if abs(tk - 1.0) > 1e-4:
-                        lk = lk / tk
-                    lpk = F.log_softmax(lk, dim=-1) + math.log(wk)
-                    log_p_ens = lpk if log_p_ens is None else torch.logaddexp(log_p_ens, lpk)
-                    del lk, lpk
-            if pointer is not None:
-                with torch.no_grad():
-                    ens_helper._apply_pointer_row(ids_1d, h_cat, log_p_ens)
-            with torch.no_grad():
-                nll_bits = F.cross_entropy(log_p_ens[sf - 1 : T_w - 1], ids_1d[sf:T_w], reduction="none") / ln2
-                doc_bits[c_idx, d_idx] += float(nll_bits[sel_mask].double().sum().item())
-            cand_wall[c_idx] += time.perf_counter() - tc0
-        del h_statics, pre_mlp_caches, h_cat
-
-    if use_ddp:
-        dist.all_reduce(doc_bits, op=dist.ReduceOp.SUM)
-    doc_bytes = torch.from_numpy(doc_bytes_np).to(device=device, dtype=torch.float64)
-    valid_d = doc_bytes > 0
-    n_valid = int(valid_d.sum().item())
-    total_bytes = float(doc_bytes[valid_d].sum().item())
-    if n_valid == 0 or total_bytes <= 0:
-        return static_cfg, {"status": "zero_arg_bytes", "cal_s": round(time.perf_counter() - t0, 2)}
-
-    cand_bpb = (doc_bits[:, valid_d].sum(dim=1) / total_bytes).cpu().tolist()
-    per_doc_bpb = (doc_bits[:, valid_d] / doc_bytes[valid_d].unsqueeze(0)).cpu().numpy()
-    base_bpb = cand_bpb[0]
-
-    best_idx, best_gain, best_win_rate = 0, 0.0, 0.0
-    ranked_wins = []
-    for c_idx in range(1, n_cand):
-        gain = base_bpb - cand_bpb[c_idx]
-        wins = float(np.mean(per_doc_bpb[c_idx] < per_doc_bpb[0] - 1e-6))
-        if rank == 0:
-            print(
-                f"[ens_tta_cal] {candidates[c_idx]['name']:26s} bpb={cand_bpb[c_idx]:.5f} "
-                f"gain={gain:+.5f} win={wins:.2f} r0_wall={cand_wall[c_idx]:.2f}s",
-                flush=True,
-            )
-        if gain >= 0.00025 and wins >= 0.60:
-            ranked_wins.append((gain, wins, c_idx))
-            if gain > best_gain:
-                best_idx, best_gain, best_win_rate = c_idx, gain, wins
-    ranked_wins.sort(key=lambda t_x: -t_x[0])
-
-    sample_real_ids = flat_windows[0][3] if flat_windows else None
-    cau_smoke = 0.0
-    if smoke_mode:
-        cau_smoke = max(
-            verify_ens_causality(
-                models, ctok, device, seq_len, cs, head_fishers, trunk_fishers, ens_w, ens_tau, pointer,
-                sample_ids=sample_real_ids,
-            )
-            for cs in candidates[1:]
-        )
-
-    if ranked_wins:
-        chosen = static_cfg
-        cau_diff = cau_smoke
-        status = "rejected_causality_all"
-        for gain_c, wins_c, idx_c in ranked_wins:
-            cand_try = dict(candidates[idx_c])
-            shrink = 0.94
-            for k_lr in ("eta_ultra", "eta_fast", "eta_slow", "lr_head", "lr_trunk"):
-                if k_lr in cand_try and float(cand_try[k_lr]) > 0.0:
-                    cand_try[k_lr] = round(float(cand_try[k_lr]) * shrink, 6)
-            cd_try = max(
-                cau_smoke,
-                verify_ens_causality(
-                    models, ctok, device, seq_len, cand_try, head_fishers, trunk_fishers, ens_w, ens_tau, pointer,
-                    sample_ids=sample_real_ids,
-                ),
-            )
-            cau_diff = cd_try
-            if math.isfinite(cd_try) and cd_try <= 1e-4:
-                chosen = cand_try
-                best_idx, best_gain, best_win_rate = idx_c, gain_c, wins_c
-                status = f"enabled:{chosen.get('name', idx_c)}"
-                break
-    else:
-        chosen = static_cfg
-        cau_diff = cau_smoke
-        status = "kept_static"
-
-    info = {
-        "status": status,
-        "n_valid_docs": n_valid,
-        "total_arg_bytes": int(round(total_bytes)),
-        "base_bpb": round(base_bpb, 6),
-        "best_cand_idx": int(best_idx),
-        "best_cand_name": str(candidates[best_idx].get("name", best_idx)),
-        "best_gain_bpb": round(best_gain, 6),
-        "best_win_rate": round(best_win_rate, 3),
-        "cand_scores": {str(c.get("name", i)): round(cand_bpb[i], 6) for i, c in enumerate(candidates)},
-        "causal_max_diff": float(cau_diff),
-        "cal_s": round(time.perf_counter() - t0, 2),
-    }
-    return chosen, info
-
-
-def fit_ensemble_rendercopy(
-    models: list, ctok: M.CopyTikTok, head_fishers: list, trunk_fishers: list,
-    ens_w: list, ens_tau: list, pointer, dyn_cfg: dict,
-    fit_texts: list, val_texts: list,
-    seq_len: int, device: torch.device, rank: int, world: int, use_ddp: bool,
-    out_dir: str, save_name: str = "rendercopy_ens.pt", smoke_mode: bool = False,
-    dual_depth: bool = False,
-):
-    """Fits `<eos>`-safe `rendercopy.Bonus` (577 params) strictly on unseen-repo `fit_texts`
-    ON TOP OF the final `(Ensemble + TTA + Post-TTA Dual-Depth SessionPointer)` log-probs,
-    and gates it 100% out-of-sample on disjoint unseen-repo `val_texts` (`val_gain_bpb >= 1e-4` & `causal <= 1e-4`).
-    """
-    import rendercopy as R
-    t0 = time.perf_counter()
-    if not fit_texts or not val_texts:
-        return None, {"status": "no_docs", "wall_s": 0.0}
-
-    members = [
-        M._M(mk, ctok, device, seq_len, dyn_cfg=dyn_cfg, head_fisher=hfk, trunk_fisher=tfk, pointer=None)
-        for mk, hfk, tfk in zip(models, head_fishers, trunk_fishers)
-    ]
-    w_ens = M._EnsembleM(
-        members, ctok, device, seq_len, ens_w=ens_w, ens_tau=ens_tau,
-        pointer=pointer, rc_bonus=None, dual_depth=dual_depth,
-    )
-    eos_id = int(models[0].c["eos_id"])
-    S = max(1, seq_len // 2)
-    samples = [[], []]
-    totals = np.zeros((2, 2), dtype=np.float64)
-    sample_real_ids = None
-
-    with torch.no_grad():
-        for part, texts in ((0, fit_texts), (1, val_texts)):
-            for d in range(rank, len(texts), world):
-                txt = texts[d]
-                if not txt:
-                    continue
-                ids = ctok.encode(txt)
-                if len(ids) < 32:
-                    continue
-                if sample_real_ids is None and part == 1:
-                    sample_real_ids = ids
-                asst_sp = assistant_spans(txt)
-                tc_sp = tool_call_spans(txt, asst_sp)
-                a_sp = tool_args_spans(txt, tc_sp)
-                ab = span_bytes(txt, a_sp)
-                if ab <= 0:
-                    continue
-                offs_l = ctok.token_offsets(txt)
-                if not offs_l:
-                    continue
-                mask = model_output_mask(txt, np.asarray(offs_l, dtype=np.int64), a_sp)
-                totals[part, 1] += float(ab)
-                prev = 0
-                n_w = 0
-                for lo in range(0, len(ids), S):
-                    hi = min(lo + seq_len, len(ids))
-                    y = ids[lo:hi]
-                    idx = np.nonzero(mask[lo + 1:hi])[0]
-                    idx = idx[idx + lo + 1 >= prev]
-                    prev = hi
-                    if len(idx) > 0:
-                        y_t = torch.as_tensor(y, device=device, dtype=torch.long)
-                        logits = w_ens.logits(y_t[None])[0]
-                        p, c, f = R.candidates(y, ctok, eos_id=eos_id)
-                        if len(p) > 0:
-                            sel = np.isin(p, idx)
-                            p, c, f = p[sel], c[sel], f[sel]
-                        for i in range(0, len(idx), 256):
-                            z = torch.as_tensor(idx[i:i + 256], device=device)
-                            lg = logits.index_select(0, z)
-                            totals[part, 0] += F.cross_entropy(lg, y_t[z + 1], reduction="sum").item()
-                        for i in range(0, len(p), 512):
-                            z = torch.as_tensor(p[i:i + 512], device=device)
-                            ck = torch.as_tensor(c[i:i + 512], device=device)
-                            fk = torch.as_tensor(f[i:i + 512], device=device)
-                            lg = logits.index_select(0, z)
-                            g, lse, _ = R.enrich(lg, ck, fk)
-                            tgt = y_t[z + 1, None]
-                            ll = lg.gather(1, tgt) - lse
-                            hit = (ck == tgt) & (fk[:, :, 0] != 0)
-                            samples[part].append((g.cpu(), ll.cpu(), hit.cpu()))
-                        del logits
-                        n_w += 1
-                        if smoke_mode and n_w >= 2:
-                            break
-                    if hi == len(ids):
-                        break
-
-    def _flat(rows):
-        if not rows:
-            return None
-        return tuple(torch.cat(v, dim=0) for v in zip(*rows))
-
-    local = (_flat(samples[0]), _flat(samples[1]), totals)
-    if use_ddp:
-        allparts = [None] * world
-        dist.all_gather_object(allparts, local)
-    else:
-        allparts = [local]
-
-    rc_sd = None
-    info = {"status": "no_candidates", "wall_s": round(time.perf_counter() - t0, 2)}
-    if rank == 0:
-        tr = _flat([s[0] for s in allparts if s[0] is not None])
-        va = _flat([s[1] for s in allparts if s[1] is not None])
-        raw = np.sum([s[2] for s in allparts], axis=0)
-        if tr is not None and va is not None and len(tr[0]) >= 32 and raw[1, 1] > 0:
-            data = tuple(v.to(device) for v in tr)
-            valid = tuple(v.to(device) for v in va)
-            net = R.Bonus().to(device)
-            opt = torch.optim.AdamW(net.parameters(), lr=0.007, weight_decay=1e-3)
-            n_steps = 20 if smoke_mode else 450
-            bsz = min(512, len(data[0]))
-
-            def _cost(feat, ll, hit):
-                b = net(feat)
-                return torch.log1p(torch.exp(b).sum(1)) - torch.log1p((torch.exp((b - ll).clamp(max=50.0)) * hit).sum(1))
-
-            with torch.enable_grad():
-                for _ in range(n_steps):
-                    ind = torch.randint(len(data[0]), (bsz,), device=device)
-                    loss = _cost(*(v[ind] for v in data)).mean()
-                    opt.zero_grad()
-                    loss.backward()
-                    opt.step()
-            net.eval()
-            with torch.no_grad():
-                gain_nats = -sum(
-                    _cost(*(v[i:i + 1024] for v in valid)).sum().item()
-                    for i in range(0, len(valid[0]), 1024)
-                )
-            base_bpb = float(raw[1, 0]) / float(raw[1, 1]) / math.log(2.0)
-            gain_bpb = float(gain_nats) / float(raw[1, 1]) / math.log(2.0)
-            cau_diff = verify_ens_causality(
-                models, ctok, device, seq_len, dyn_cfg, head_fishers, trunk_fishers,
-                ens_w, ens_tau, pointer, sample_ids=sample_real_ids, rc_bonus=net,
-                dual_depth=dual_depth,
-            )
-            keep = (gain_bpb >= 0.0001) and math.isfinite(cau_diff) and (cau_diff <= 1e-4)
-            info = {
-                "status": ("enabled" if keep else "rejected"),
-                "fit_docs": len(fit_texts),
-                "val_docs": len(val_texts),
-                "fit_positions": int(len(data[0])),
-                "val_positions": int(len(valid[0])),
-                "val_base_bpb": round(base_bpb, 6),
-                "val_gain_bpb": round(gain_bpb, 6),
-                "causal_max_diff": float(cau_diff),
-                "wall_s": round(time.perf_counter() - t0, 2),
-            }
-            print(f"[rendercopy_ens] {info}", flush=True)
-            if keep:
-                rc_sd = {k: v.detach().cpu() for k, v in net.state_dict().items()}
-                os.makedirs(out_dir, exist_ok=True)
-                torch.save(rc_sd, os.path.join(out_dir, save_name))
-        else:
-            info = {
-                "status": "insufficient_data",
-                "fit_docs": len(fit_texts),
-                "val_docs": len(val_texts),
-                "wall_s": round(time.perf_counter() - t0, 2),
-            }
-            print(f"[rendercopy_ens] {info}", flush=True)
-
-    if use_ddp:
-        pkg = [rc_sd, info]
-        dist.broadcast_object_list(pkg, src=0)
-        rc_sd, info = pkg
-    rc_bonus = None
-    if rc_sd is not None:
-        rc_bonus = R.Bonus().to(device)
-        rc_bonus.load_state_dict({k: v.to(device) for k, v in rc_sd.items()})
-        rc_bonus.eval()
-    return rc_bonus, info
-
-
-@torch.no_grad()
-def calibrate_post_stack_temp(
-    models: list, ctok: M.CopyTikTok, head_fishers: list, trunk_fishers: list,
-    ens_w: list, ens_tau: list, pointer, rc_bonus, dyn_cfg: dict,
-    val_texts: list, seq_len: int, device: torch.device,
-    rank: int, world: int, use_ddp: bool, smoke_mode: bool = False,
-    dual_depth: bool = False,
-):
-    """Stage 4: Strictly-causal `<eos>`-isolated post-stack temperature & Bayesian fixed-share
-    confidence calibration on top of `(Ensemble + TTA + Dual-Depth Pointer + RenderCopy+User+t2)`.
-    Evaluates a fixed zero-free-parameter candidate bank on unseen-repo `cal_eval_docs` with zero
-    `[T, V]` tensor cloning and accepts ONLY if `gain >= 1e-4` BPB, `win_rate >= 0.60`, and
-    `verify_ens_causality <= 1e-4`.
-    """
-    from pointer import call_positions
-    t0 = time.perf_counter()
-    identity_cfg = {"name": "identity", "mode": "none"}
-    if not val_texts:
-        return identity_cfg, {"status": "no_docs", "cal_s": 0.0}
-
-    candidates = [
-        identity_cfg,
-        {"name": "fixed_094", "mode": "fixed", "beta": 0.94},
-        {"name": "fixed_097", "mode": "fixed", "beta": 0.97},
-        {"name": "fixed_103", "mode": "fixed", "beta": 1.03},
-        {"name": "fixed_106", "mode": "fixed", "beta": 1.06},
-        {
-            "name": "bayes_narrow", "mode": "bayes_fs",
-            "betas": [0.92, 1.00, 1.08], "prior": [0.20, 0.60, 0.20], "alpha_fs": 0.015,
-        },
-        {
-            "name": "bayes_wide", "mode": "bayes_fs",
-            "betas": [0.86, 1.00, 1.14], "prior": [0.20, 0.60, 0.20], "alpha_fs": 0.015,
-        },
-    ]
-    unique_betas = sorted({
-        1.0,
-        *[float(c["beta"]) for c in candidates if c["mode"] == "fixed"],
-        *[float(b) for c in candidates if c["mode"] == "bayes_fs" for b in c["betas"]],
-    })
-    beta_to_idx = {b: i for i, b in enumerate(unique_betas)}
-
-    members = [
-        M._M(mk, ctok, device, seq_len, dyn_cfg=dyn_cfg, head_fisher=hfk, trunk_fisher=tfk, pointer=None)
-        for mk, hfk, tfk in zip(models, head_fishers, trunk_fishers)
-    ]
-    w_ens = M._EnsembleM(
-        members, ctok, device, seq_len, ens_w=ens_w, ens_tau=ens_tau,
-        pointer=pointer, rc_bonus=rc_bonus, dual_depth=dual_depth, temp_cfg=None,
-    )
-    eos_id = int(models[0].c["eos_id"])
-    en_id = members[0]._tc_enter
-    ex_id = members[0]._tc_leave
-    et_id = members[0].eot_id
-    S = max(1, seq_len // 2)
-    ln2 = math.log(2.0)
-
-    n_docs = len(val_texts)
-    n_cand = len(candidates)
-    doc_bits = torch.zeros((n_cand, n_docs), dtype=torch.float64, device=device)
-    doc_bytes_np = np.zeros(n_docs, dtype=np.float64)
-    sample_real_ids = None
-
-    for d_idx in range(n_docs):
-        txt = val_texts[d_idx]
-        if not txt:
-            continue
-        asst_sp = assistant_spans(txt)
-        tc_sp = tool_call_spans(txt, asst_sp)
-        a_sp = tool_args_spans(txt, tc_sp)
-        ab = span_bytes(txt, a_sp)
-        if ab <= 0:
-            continue
-        doc_bytes_np[d_idx] = float(ab)
-        if d_idx % world != rank:
-            continue
-        ids = ctok.encode(txt)
-        if len(ids) < 32:
-            continue
-        if sample_real_ids is None:
-            sample_real_ids = ids
-        offs_l = ctok.token_offsets(txt)
-        if not offs_l:
-            continue
-        mask = model_output_mask(txt, np.asarray(offs_l, dtype=np.int64), a_sp)
-        prev = 0
-        n_w = 0
-        for lo in range(0, len(ids), S):
-            hi = min(lo + seq_len, len(ids))
-            y = ids[lo:hi]
-            idx = np.nonzero(mask[lo + 1 : hi])[0]
-            idx = idx[idx + lo + 1 >= prev]
-            prev = hi
-            if len(idx) > 0:
-                T_w = len(y)
-                y_t = torch.as_tensor(y, device=device, dtype=torch.long)
-                logits = w_ens.logits(y_t[None])[0]
-                pos = call_positions(y_t, en_id, ex_id, et_id, eos_id=eos_id)
-                pos_np = pos.cpu().numpy()
-                Q = int(pos.numel())
-
-                # Exact base NLL for any scored arg token NOT in `<tool_call>` positions (unchanged by temp_cfg)
-                tc_set = set(pos_np.tolist())
-                non_tc = np.asarray([int(p_i) for p_i in idx if int(p_i) not in tc_set], dtype=np.int64)
-                base_non_tc_bits = 0.0
-                if len(non_tc) > 0:
-                    z_nt = torch.as_tensor(non_tc, device=device, dtype=torch.long)
-                    lg_nt = logits.index_select(0, z_nt).float()
-                    base_non_tc_bits = float(
-                        F.cross_entropy(lg_nt, y_t.index_select(0, z_nt + 1), reduction="sum").item() / ln2
-                    )
-                for c_i in range(n_cand):
-                    doc_bits[c_i, d_idx] += base_non_tc_bits
-
-                if Q > 0:
-                    idx_set = set(idx.tolist())
-                    is_scored = np.asarray([int(p_i) in idx_set for p_i in pos_np], dtype=np.bool_)
-                    valid_next = (pos_np + 1) < T_w
-                    next_ids = y_t.index_select(0, (pos + 1).clamp_max(T_w - 1))
-
-                    # Precompute exact scalar log-likelihoods ll_all[Q, len(unique_betas)] once (zero [T, V] copy!)
-                    ll_all = np.empty((Q, len(unique_betas)), dtype=np.float64)
-                    for c0 in range(0, Q, 512):
-                        c1 = min(Q, c0 + 512)
-                        pc = pos[c0:c1]
-                        nc = next_ids[c0:c1]
-                        lp_c = logits.index_select(0, pc).float()
-                        for bi, b_val in enumerate(unique_betas):
-                            lpe = F.log_softmax(lp_c * b_val, dim=-1)
-                            ll_all[c0:c1, bi] = lpe.gather(1, nc[:, None])[:, 0].cpu().numpy()
-
-                    doc_start = np.zeros(T_w, dtype=np.bool_)
-                    doc_start[0] = True
-                    if T_w > 1 and eos_id >= 0:
-                        doc_start[1:] = np.asarray(y[:-1], dtype=np.int64) == eos_id
-                    seg_pos = (np.cumsum(doc_start.astype(np.int64)) - 1)[pos_np]
-
-                    for c_i, cfg in enumerate(candidates):
-                        mode = cfg["mode"]
-                        if mode == "none":
-                            sel_ll = ll_all[is_scored, beta_to_idx[1.0]]
-                        elif mode == "fixed":
-                            sel_ll = ll_all[is_scored, beta_to_idx[float(cfg["beta"])]]
-                        else:
-                            b_idxs = [beta_to_idx[float(b)] for b in cfg["betas"]]
-                            prior = np.asarray(cfg["prior"], dtype=np.float64)
-                            prior = prior / max(1e-12, float(prior.sum()))
-                            alpha_fs = float(cfg["alpha_fs"])
-                            w = prior.copy()
-                            scored_lls = []
-                            for q in range(Q):
-                                if q > 0 and seg_pos[q] != seg_pos[q - 1]:
-                                    w = prior.copy()
-                                ll_q = ll_all[q, b_idxs]
-                                if is_scored[q]:
-                                    # Exact logaddexp(ll_q + log(w)) matches apply_causal_temp_mix bit-for-bit
-                                    terms = ll_q + np.log(np.maximum(w, 1e-30))
-                                    m_t = float(terms.max())
-                                    scored_lls.append(m_t + math.log(float(np.exp(terms - m_t).sum())))
-                                if valid_next[q]:
-                                    lw = np.log(np.maximum(w, 1e-30)) + ll_q
-                                    lw -= lw.max()
-                                    p = np.exp(lw)
-                                    p /= p.sum()
-                                    w = (1.0 - alpha_fs) * p + alpha_fs * prior
-                            sel_ll = np.asarray(scored_lls, dtype=np.float64)
-                        if sel_ll.size > 0:
-                            doc_bits[c_i, d_idx] += float((-sel_ll).sum() / ln2)
-                del logits
-                n_w += 1
-                if smoke_mode and n_w >= 2:
-                    break
-            if hi == len(ids):
-                break
-
-    if use_ddp:
-        dist.all_reduce(doc_bits, op=dist.ReduceOp.SUM)
-    doc_bytes = torch.from_numpy(doc_bytes_np).to(device=device, dtype=torch.float64)
-    valid_d = doc_bytes > 0
-    total_bytes = float(doc_bytes[valid_d].sum().item())
-    if int(valid_d.sum().item()) == 0 or total_bytes <= 0:
-        return identity_cfg, {"status": "zero_bytes", "cal_s": round(time.perf_counter() - t0, 2)}
-
-    cand_bpb = (doc_bits[:, valid_d].sum(dim=1) / total_bytes).cpu().tolist()
-    per_doc_bpb = (doc_bits[:, valid_d] / doc_bytes[valid_d].unsqueeze(0)).cpu().numpy()
-    base_bpb = cand_bpb[0]
-
-    best_idx = 0
-    best_gain = 0.0
-    best_win = 0.0
-    for c_i in range(1, n_cand):
-        gain = base_bpb - cand_bpb[c_i]
-        wins = float(np.mean(per_doc_bpb[c_i] < per_doc_bpb[0] - 1e-6))
-        if rank == 0:
-            print(
-                f"[temp_cal] {candidates[c_i]['name']:14s} bpb={cand_bpb[c_i]:.5f} "
-                f"gain={gain:+.5f} win={wins:.2f}",
-                flush=True,
-            )
-        if gain > best_gain and gain >= 0.00010 and wins >= 0.60:
-            best_gain = gain
-            best_idx = c_i
-            best_win = wins
-
-    chosen = dict(candidates[best_idx])
-    cau_diff = 0.0
-    status = "rejected_identity"
-    if best_idx > 0:
-        cau_diff = verify_ens_causality(
-            models, ctok, device, seq_len, dyn_cfg, head_fishers, trunk_fishers,
-            ens_w, ens_tau, pointer, sample_ids=sample_real_ids, rc_bonus=rc_bonus,
-            dual_depth=dual_depth, temp_cfg=chosen,
-        )
-        if not math.isfinite(cau_diff) or cau_diff > 1e-4:
-            if rank == 0:
-                print(f"[temp_cal] REJECTED by causality diff={cau_diff:.6g}", flush=True)
-            chosen = dict(identity_cfg)
-            status = "rejected_causality"
-        else:
-            status = "enabled"
-
-    if use_ddp:
-        pkg = [chosen, status, cau_diff]
-        dist.broadcast_object_list(pkg, src=0)
-        chosen, status, cau_diff = pkg
-
-    info = {
-        "status": status,
-        "base_bpb": round(base_bpb, 6),
-        "chosen": chosen["name"],
-        "best_gain_bpb": round(best_gain, 6),
-        "best_win_rate": round(best_win, 3),
-        "cand_scores": {candidates[i]["name"]: round(cand_bpb[i], 6) for i in range(n_cand)},
-        "causal_max_diff": float(cau_diff),
-        "cal_s": round(time.perf_counter() - t0, 2),
-    }
-    if rank == 0:
-        print(f"[temp_cal] {info}", flush=True)
-    return chosen, info
 
 
 def _cleanup_retok_dir(path: str, rank: int):
@@ -4441,6 +3975,7 @@ def _run_main():
 
     retok_tmp_dir = None
     loader = None
+    extra_pool = None
     _run_ok = False
     try:
         torch.manual_seed(args.seed)
@@ -4459,9 +3994,9 @@ def _run_main():
         meta_scanner = AsyncMetadataScanner(train_dir, meta_scan_n, timeout_s=args.meta_timeout_s) if rank == 0 else None
 
         pre_hold_src = set()
-        if (args.dyn_eval or args.use_pointer) and len(src_offs) >= 64:
+        if args.dyn_eval and len(src_offs) >= 64:
             rng_h = np.random.default_rng((args.seed, 9911))
-            k_pre = int(args.ptr_fit_docs if args.use_pointer else 0) + int(args.dyn_holdout_docs if args.dyn_eval else 0)
+            k_pre = int(args.dyn_holdout_docs)
             cand_pool = rng_h.choice(len(src_offs), size=min(max(16, k_pre), len(src_offs) // 6), replace=False)
             pre_hold_src = set(int(x) for x in cand_pool)
 
@@ -4531,22 +4066,20 @@ def _run_main():
                 prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = compute_prompt_hashes_and_shards(
                     toks, offs, tagger, args.stratify_shards, args.seed + 1000
                 )
-                k_ptr = int(args.ptr_fit_docs) if args.use_pointer else 0
-                k_cal = int(args.dyn_holdout_docs) if (need_eval_probe or args.use_pointer) else 0
+                k_cal = int(args.dyn_holdout_docs) if need_eval_probe else 0
                 if smoke_mode:
-                    k_ptr = min(4, max(2, len(offs) // 16)) if args.use_pointer else 0
-                    k_cal = min(4, max(2, len(offs) // 16)) if (need_eval_probe or args.use_pointer) else 0
+                    k_cal = min(4, max(2, len(offs) // 16)) if need_eval_probe else 0
                 use_sub10 = bool(args.sub10_proxy) and (
                     meta is not None
                     and len(meta[1]) == len(offs)
                     and sum(1 for r in meta[1] if _is_sub10_repo(r)) >= 32
                 )
                 holdout_docs = pick_unseen_holdout_docs(
-                    offs, meta, prompt_hashes, k_ptr + k_cal, args.seed, args.seq_len,
+                    offs, meta, prompt_hashes, k_cal, args.seed, args.seq_len,
                     prefer_res1=bool(args.prefer_res1_holdout), excl_sub10=use_sub10,
                 )
                 ptr_fit_docs, cal_eval_docs = split_holdout_ptr_cal(
-                    holdout_docs, meta, k_cal, args.seed, need_ptr=bool(args.use_pointer)
+                    holdout_docs, meta, k_cal, args.seed, need_ptr=False
                 )
                 holdout_set = set(holdout_docs)
 
@@ -4641,12 +4174,34 @@ def _run_main():
                     if screen_train_set is not None:
                         sel_stats["n_sub_train_docs"] = len(screen_train_set)
                         sel_stats["sub_eff_M"] = round(sub_eff_toks / 1e6, 3)
+
+                extra_stream_specs = []
+                holdout_repo_keys = set()
+                train_res1_repos = set()
+                if bool(args.use_extra) and float(args.p_extra_init) > 0.0 and not screen_mode:
+                    extra_stream_specs = discover_extra_streams(train_dir, args.extra_subsets)
+                    if extra_stream_specs and meta is not None and len(meta[1]) == len(offs):
+                        res_m_ex, repos_m_ex = meta[0], meta[1]
+                        for d_i in holdout_docs:
+                            ck = _canon_repo_key(repos_m_ex[d_i])
+                            if ck:
+                                holdout_repo_keys.add(ck)
+                        for d_i in range(len(offs)):
+                            if d_i not in train_excl_set and int(res_m_ex[d_i]) == 1:
+                                ck = _canon_repo_key(repos_m_ex[d_i])
+                                if ck:
+                                    train_res1_repos.add(ck)
+                sel_stats["extra_streams"] = [f"{sp[0]}:{sp[2]}" for sp in extra_stream_specs]
+                sel_stats["n_holdout_repo_keys"] = len(holdout_repo_keys)
+                sel_stats["n_train_res1_repos"] = len(train_res1_repos)
+
                 plan_pkg = (
                     "ok",
                     sess_hashes, shard_of, n_prompts, eff_shards,
                     holdout_docs, ptr_fit_docs, cal_eval_docs, tr_probe_docs,
                     p_inc, repo_ids, sel_stats, meta_s, meta_err,
                     arm_plans, sub_eff_toks, train_excl_list,
+                    extra_stream_specs, holdout_repo_keys, train_res1_repos,
                 )
             except Exception as e:
                 traceback.print_exc()
@@ -4666,8 +4221,24 @@ def _run_main():
             holdout_docs, ptr_fit_docs, cal_eval_docs, tr_probe_docs,
             p_inc, repo_ids, sel_stats, meta_s, meta_err,
             arm_plans, sub_eff_toks, train_excl_list,
+            extra_stream_specs, holdout_repo_keys, train_res1_repos,
         ) = plan_pkg
         holdout_set = set(holdout_docs)
+        if extra_stream_specs and not screen_mode:
+            extra_pool = ExtraStreamPool(
+                extra_stream_specs,
+                ctok=ctok,
+                tagger=tagger,
+                holdout_repo_keys=holdout_repo_keys,
+                train_res1_repos=train_res1_repos,
+                rank=rank,
+                world=world,
+                seed=args.seed + 4242,
+                dup_keep=float(args.extra_res1_dup_keep),
+                reservoir_size=int(args.extra_reservoir),
+                smoke_mode=smoke_mode,
+            )
+            extra_pool.start()
         if screen_mode:
             my_arm_idx = rank % len(screen_arms)
             my_arm_cfg = screen_arms[my_arm_idx]
@@ -4691,6 +4262,10 @@ def _run_main():
                 slo, shi = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
                 s_txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
                 train_probe_texts.append(s_txt)
+        src_toks = None
+        src_offs = None
+        src_dec = None
+        gc.collect()
 
         # 5. Build Stage Schedule & Member Specifications (K=1/2/3 Zero-Pad D=1024 sharing IsoHomoCopyTikTok!)
         T_final = int(args.seq_len)
@@ -4849,40 +4424,72 @@ def _run_main():
             OZ.compile_optim_helpers()
         rope_cos, rope_sin = M.rope_tables(T_final, args.rope_dim, args.rope_theta, device)
 
-        # Shared 10-Category LUTs (`0..8` + `9:args_copy_orphan` in rotated windows `sf > 0`)
+        # Shared 20-Category LUTs (`0..9` primary `/data/train`, `10..19` `/data/train/extra/` under `ExtraRoleGate`)
+        # With `--extra_role_gate 0`, `w_lut[10:20] == w_lut[0:10]`, `mtp_lut[10:20] == mtp_lut[0:10]`, `conj_lut[10:20] == conj_lut[0:10]` bit-for-bit.
         orphan_w = float(args.orphan_scale) if args.orphan_damp else 1.0
+        use_rg = bool(args.extra_role_gate)
+        ex_sys_m = float(args.extra_sys_scale) if use_rg else 1.0
+        ex_off_m = float(args.extra_offpol_scale) if use_rg else 1.0
+        ex_ctx_m = float(args.extra_ctx_scale) if use_rg else 1.0
+        ex_arg_m = float(args.extra_args_scale) if use_rg else 1.0
+        ex_mtp_sh_m = 0.0 if use_rg else 1.0
+
         w_dead_lut = torch.tensor(
-            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [
+                args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                args.w_tool * ex_ctx_m, 0.0, 0.0, args.w_think * ex_off_m, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_ctx_lut = torch.tensor(
-            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0],
+            [
+                0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0,
+                0.0, args.w_sys * ex_sys_m, args.w_user * ex_ctx_m, 0.0, w_reply * ex_off_m, w_tc_shell * ex_off_m, 0.0, 0.0, 0.0, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_src_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src * ex_arg_m, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_synth_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ex_arg_m, 0.0, 0.0, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_copy_vis_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ex_arg_m, 0.0, 0.0,
+            ],
             dtype=torch.float32, device=device,
         )
         w_orphan_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ex_arg_m,
+            ],
             dtype=torch.float32, device=device,
         )
         mtp_cat_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, orphan_w],
+            [
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, orphan_w,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.50 * ex_mtp_sh_m, 1.00, 1.00, 0.0, orphan_w,
+            ],
             dtype=torch.float32, device=device,
         )
-        # Apply escape-conjugate co-supervision strictly on unscored raw context (cats 0, 2, 3, 8);
-        # keep scored <tool_args> (cats 6, 7, 9) 100% Bayes-calibrated RFC-8259 JSON from step 1.
+        # Apply escape-conjugate co-supervision strictly on unscored raw context (cats 0,2,3,8 and 10,12,13,18);
+        # keep scored <tool_args> (cats 6,7,9 and 16,17,19) 100% Bayes-calibrated RFC-8259 JSON from step 1.
         conj_cat_lut = torch.tensor(
-            [True, False, True, True, False, False, False, False, True, False],
+            [
+                True, False, True, True, False, False, False, False, True, False,
+                True, False, True, True, False, False, False, False, True, False,
+            ],
             dtype=torch.bool, device=device,
         )
         phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
@@ -4978,7 +4585,10 @@ def _run_main():
 
             arm_orphan_w = float(arm_cfg["orphan_scale"]) if int(arm_cfg["orphan_damp"]) else 1.0
             arm_mtp_lut = torch.tensor(
-                [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, arm_orphan_w],
+                [
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, arm_orphan_w,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.50 * ex_mtp_sh_m, 1.00, 1.00, 0.0, arm_orphan_w,
+                ],
                 dtype=torch.float32, device=device,
             )
 
@@ -5181,7 +4791,10 @@ def _run_main():
                     + (w7_cur * orphan_w_cur) * w_orphan_lut
                 )
                 w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-                a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 9)).to(torch.float32) * vf
+                a_mask = (
+                    (cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 9)
+                    | (cat_tgt == 16) | (cat_tgt == 17) | (cat_tgt == 19)
+                ).to(torch.float32) * vf
 
                 if beta_conj_cur > 0.0:
                     raw_phi = phi_lut_gpu.index_select(0, tgt)
@@ -5380,14 +4993,6 @@ def _run_main():
             cur_T, cur_B, cur_end_frac = stages[0]
             base_bt = float(max(1, cur_T * cur_B))
             cur_batch_mult = 1.0
-            loader = StageLoader(
-                toks, cats_mmap, cur_T, cur_B, arm_rank, arm_world, m_seed + 1000,
-                ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                start_ep=0, start_frac=0.0,
-                orphan_damp=bool(arm_cfg["orphan_damp"]), orphan_prefix=int(args.orphan_prefix),
-                prev_d128_mmap=prev_d128_mmap, exact_orphan_damp=bool(arm_cfg["exact_orphan_damp"]),
-            )
-            first_batch = loader.next(device)
 
             if device.type == "cuda":
                 torch.cuda.synchronize()
@@ -5404,15 +5009,50 @@ def _run_main():
                     dist.broadcast(b_re, src=0)
                 budget_s = float(b_re.item())
 
+            def _make_stage_extra_sched(st_t0: float, st_end: float, rem_steps_hint: int):
+                if extra_pool is None or not extra_pool.active or not bool(args.use_extra) or float(args.p_extra_init) <= 0.0:
+                    return None
+                st_t1 = min(1.0, float(st_end))
+                return (
+                    float(args.p_extra_init),
+                    float(args.extra_decay_start),
+                    float(args.extra_zero_frac),
+                    float(st_t0),
+                    float(st_t1),
+                    max(1, int(rem_steps_hint)),
+                )
+
+            s0_t1 = min(1.0, float(cur_end_frac))
+            if args.max_steps > 0:
+                est_s0_steps = max(1, int(round(float(args.max_steps) * s0_t1)))
+            else:
+                est_s0_steps = max(8, int(round((budget_s * s0_t1) / 0.205)))
+            s0_ex_sched = _make_stage_extra_sched(0.0, s0_t1, est_s0_steps)
+
+            loader = StageLoader(
+                toks, cats_mmap, cur_T, cur_B, arm_rank, arm_world, m_seed + 1000,
+                ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                start_ep=0, start_frac=0.0,
+                orphan_damp=bool(arm_cfg["orphan_damp"]), orphan_prefix=int(args.orphan_prefix),
+                prev_d128_mmap=prev_d128_mmap, exact_orphan_damp=bool(arm_cfg["exact_orphan_damp"]),
+                extra_pool=extra_pool, extra_sched=s0_ex_sched,
+                ctx_warmup=int(arm_cfg["ctx_warmup"]), multi_win_cap=int(arm_cfg["multi_win_cap"]),
+            )
+            first_batch = loader.next(device)
+
             if log_main:
                 n_params = sum(p.numel() for p in model.parameters())
                 n_mtp_p = sum(p.numel() for p in mtp_params)
+                ex_tag = (
+                    f"extra=(p0={args.p_extra_init:.2f},dec={args.extra_decay_start:.2f}->{args.extra_zero_frac:.2f},"
+                    f"rg={int(bool(args.extra_role_gate))},q={extra_pool.doc_q.qsize() if extra_pool is not None else 0})"
+                )
                 print(
                     f"[{tag_m}] wall={time.perf_counter()-t_wall0:.1f}s params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
                     f"L={m_layers} D={m_hidden} mlp={m_mlp_dim} seed={m_seed} budget_s={budget_s:.1f}s "
                     f"drop_p={args.drop_p:.3f} swa={bool(args.swa)}({args.swa_start:.2f}x{args.swa_snaps}) "
                     f"FA3=(glob={fa3_glob},win={fa3_win}) stages={[(t, b, e) for (t, b, e) in stages]} "
-                    f"exp_kept={sel_stats.get('exp_kept_M', sel_stats.get('exp_kept_B', 0.0)*1e3):.2f}M",
+                    f"exp_kept={sel_stats.get('exp_kept_M', sel_stats.get('exp_kept_B', 0.0)*1e3):.2f}M {ex_tag}",
                     flush=True,
                 )
 
@@ -5459,6 +5099,7 @@ def _run_main():
             stage_steps = 0
             stage_start_s = 0.0
             total_tokens = 0
+            prim_tokens_prev = 0
             stage_log = []
             ctrl_t = torch.zeros(1, dtype=torch.float32, device=device)
             elapsed_s = 0.0
@@ -5571,7 +5212,8 @@ def _run_main():
                     else:
                         s_bpb = s_syn = s_cpy = 0.0
                     dt_sms = time.perf_counter() - t_sms0
-                    passes_cur = float(total_tokens) / exp_epoch_toks_m
+                    prim_tok_cur = prim_tokens_prev + loader.prim_bins_consumed(stage_steps) * cur_T
+                    passes_cur = float(prim_tok_cur) / exp_epoch_toks_m
                     sms_rec = {
                         "target_step": int(step_ms_targets[step_ms_idx]),
                         "step": int(step),
@@ -5614,7 +5256,8 @@ def _run_main():
                     else:
                         s_bpb = s_syn = s_cpy = 0.0
                     dt_ms = time.perf_counter() - t_ms0
-                    passes_cur = float(total_tokens) / exp_epoch_toks_m
+                    prim_tok_cur = prim_tokens_prev + loader.prim_bins_consumed(stage_steps) * cur_T
+                    passes_cur = float(prim_tok_cur) / exp_epoch_toks_m
                     ms_rec = {
                         "target_frac": round(float(ms_targets[ms_next_idx]), 3),
                         "step": int(step),
@@ -5695,6 +5338,7 @@ def _run_main():
                     )
 
                 if stop_now:
+                    prim_tokens_prev += loader.prim_bins_consumed(stage_steps) * cur_T
                     stg_dt = max(1e-6, elapsed_s - stage_start_s)
                     stage_log.append({
                         "stage": cur_stage_idx + 1,
@@ -5718,15 +5362,17 @@ def _run_main():
                         last_sync_step = step
                         t_frac_post = elapsed_s / max(1.0, budget_s)
                     if t_frac_post >= cur_end_frac:
+                        prim_tokens_prev += loader.prim_bins_consumed(stage_steps) * cur_T
                         ep_next, frac_next = loader.cursor_state(stage_steps)
                         stg_dt = max(1e-6, elapsed_s - stage_start_s)
+                        prev_step_s = stg_dt / max(1, stage_steps)
                         stage_log.append({
                             "stage": cur_stage_idx + 1,
                             "T": cur_T,
                             "B": cur_B,
                             "steps": stage_steps,
                             "end_s": round(elapsed_s, 2),
-                            "step_s": round(stg_dt / max(1, stage_steps), 5),
+                            "step_s": round(prev_step_s, 5),
                             "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
                             "handoff": (int(ep_next), round(float(frac_next), 4)),
                         })
@@ -5736,12 +5382,22 @@ def _run_main():
                         cur_batch_mult = float(cur_T * cur_B) / base_bt
                         stage_steps = 0
                         stage_start_s = elapsed_s
+                        sn_t0 = min(0.98, float(t_frac_post))
+                        sn_t1 = min(1.0, float(cur_end_frac))
+                        if args.max_steps > 0:
+                            est_sn_steps = max(1, int(round(max(1, args.max_steps - step) * ((sn_t1 - sn_t0) / max(1e-6, 1.0 - sn_t0)))))
+                        else:
+                            rem_wall_s = max(1.0, (budget_s * sn_t1) - elapsed_s)
+                            est_sn_steps = max(8, int(round(rem_wall_s / max(1e-3, 1.05 * prev_step_s))))
+                        sn_ex_sched = _make_stage_extra_sched(sn_t0, sn_t1, est_sn_steps)
                         loader = StageLoader(
                             toks, cats_mmap, cur_T, cur_B, arm_rank, arm_world, m_seed + 1000,
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=ep_next, start_frac=frac_next,
                             orphan_damp=bool(arm_cfg["orphan_damp"]), orphan_prefix=int(args.orphan_prefix),
                             prev_d128_mmap=prev_d128_mmap, exact_orphan_damp=bool(arm_cfg["exact_orphan_damp"]),
+                            extra_pool=extra_pool, extra_sched=sn_ex_sched,
+                            ctx_warmup=int(arm_cfg["ctx_warmup"]), multi_win_cap=int(arm_cfg["multi_win_cap"]),
                         )
                         if log_main:
                             print(
@@ -5752,6 +5408,8 @@ def _run_main():
 
             loader.stop()
             loader = None
+            if (m_idx + 1 >= len(member_specs)) and extra_pool is not None:
+                extra_pool.stop()
             if device.type == "cuda":
                 torch.cuda.synchronize()
             t_train_done = float(time.perf_counter() - t_loop0)
@@ -5784,98 +5442,113 @@ def _run_main():
             best_cal_bpb = None
             if has_wide_swa and len(cal_texts) > 0:
                 cand_sds_cpu = {}
+                _swa_prep_err = [None]
                 if arm_rank == 0:
-                    final_sd_cpu = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-                    for k, v in final_sd_cpu.items():
-                        swa_sum[k].add_(v.float())
-                    swa_n += 1
-                    if swa_lin_sum is not None:
-                        w_lin_fin = float(swa_n)
+                    try:
+                        final_sd_cpu = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
                         for k, v in final_sd_cpu.items():
-                            swa_lin_sum[k].add_(v.float(), alpha=w_lin_fin)
-                        swa_lin_wsum += w_lin_fin
-                    if has_tight_swa and swa_tight_sum is not None:
-                        for k, v in final_sd_cpu.items():
-                            swa_tight_sum[k].add_(v.float())
-                        swa_tight_n += 1
+                            swa_sum[k].add_(v.float())
+                        swa_n += 1
+                        if swa_lin_sum is not None:
+                            w_lin_fin = float(swa_n)
+                            for k, v in final_sd_cpu.items():
+                                swa_lin_sum[k].add_(v.float(), alpha=w_lin_fin)
+                            swa_lin_wsum += w_lin_fin
+                        if has_tight_swa and swa_tight_sum is not None:
+                            for k, v in final_sd_cpu.items():
+                                swa_tight_sum[k].add_(v.float())
+                            swa_tight_n += 1
 
-                    def _make_hyperball_blend(sum_dict: dict, count_n: float, alpha: float) -> dict:
-                        sd_out = {}
-                        inv_cnt = 1.0 / max(1e-8, float(count_n))
-                        for k, vf in final_sd_cpu.items():
-                            avg_swa = sum_dict[k] * inv_cnt
-                            w_cur = (1.0 - alpha) * vf.float() + alpha * avg_swa
-                            # Hyperball Frobenius norm reprojection for 2D MuonH & AdamH (lm_head) matrices (prevents chord shrinkage!)
-                            if vf.ndim == 2 and vf.is_floating_point() and ("embed" not in k):
-                                n_avg = float(w_cur.norm().item())
-                                n_fin = float(vf.float().norm().item())
-                                if n_avg > 1e-8 and n_fin > 1e-8:
-                                    w_cur = w_cur * (n_fin / n_avg)
-                            sd_out[k] = w_cur.to(vf.dtype)
-                        return sd_out
+                        def _make_hyperball_blend(sum_dict: dict, count_n: float, alpha: float) -> dict:
+                            sd_out = {}
+                            inv_cnt = 1.0 / max(1e-8, float(count_n))
+                            for k, vf in final_sd_cpu.items():
+                                avg_swa = sum_dict[k] * inv_cnt
+                                w_cur = (1.0 - alpha) * vf.float() + alpha * avg_swa
+                                # Hyperball Frobenius norm reprojection for 2D MuonH & AdamH (lm_head) matrices (prevents chord shrinkage!)
+                                if vf.ndim == 2 and vf.is_floating_point() and ("embed" not in k):
+                                    n_avg = float(w_cur.norm().item())
+                                    n_fin = float(vf.float().norm().item())
+                                    if n_avg > 1e-8 and n_fin > 1e-8:
+                                        w_cur = w_cur * (n_fin / n_avg)
+                                sd_out[k] = w_cur.to(vf.dtype)
+                            return sd_out
 
-                    cand_sds_cpu["final"] = final_sd_cpu
-                    cand_sds_cpu["wide_50"] = _make_hyperball_blend(swa_sum, swa_n, 0.50)
-                    cand_sds_cpu["wide_100"] = _make_hyperball_blend(swa_sum, swa_n, 1.00)
-                    del swa_sum
-                    swa_sum = None
-                    if swa_lin_sum is not None and swa_lin_wsum > 0.0:
-                        cand_sds_cpu["lin_100"] = _make_hyperball_blend(swa_lin_sum, swa_lin_wsum, 1.00)
-                        del swa_lin_sum
-                        swa_lin_sum = None
-                    if has_tight_swa and swa_tight_sum is not None:
-                        cand_sds_cpu["tight_75"] = _make_hyperball_blend(swa_tight_sum, swa_tight_n, 0.75)
-                        cand_sds_cpu["tight_100"] = _make_hyperball_blend(swa_tight_sum, swa_tight_n, 1.00)
-                        del swa_tight_sum
-                        swa_tight_sum = None
-
-                arm_order = ["wide_50", "wide_100", "lin_100"] + (["tight_75", "tight_100"] if has_tight_swa else [])
-                bpb_final, u_syn_fin, u_cpy_fin = eval_static_pack_bpb(
-                    model, cal_eval_pack, rope_cos_m, rope_sin_m, device, arm_ddp
-                )
-                arms = [("final", bpb_final, u_syn_fin, u_cpy_fin)]
-                for arm_name in arm_order:
-                    if arm_rank == 0:
-                        model.load_state_dict(cand_sds_cpu[arm_name])
-                    if arm_ddp:
-                        for t_p in model.state_dict().values():
-                            dist.broadcast(t_p, src=0)
-                    model._ws_dirty = True
-                    bpb_arm, u_syn_arm, u_cpy_arm = eval_static_pack_bpb(
+                        cand_sds_cpu["final"] = final_sd_cpu
+                        cand_sds_cpu["wide_50"] = _make_hyperball_blend(swa_sum, swa_n, 0.50)
+                        cand_sds_cpu["wide_70"] = _make_hyperball_blend(swa_sum, swa_n, 0.70)
+                        cand_sds_cpu["wide_100"] = _make_hyperball_blend(swa_sum, swa_n, 1.00)
+                        del swa_sum
+                        swa_sum = None
+                        if swa_lin_sum is not None and swa_lin_wsum > 0.0:
+                            cand_sds_cpu["lin_100"] = _make_hyperball_blend(swa_lin_sum, swa_lin_wsum, 1.00)
+                            del swa_lin_sum
+                            swa_lin_sum = None
+                        if has_tight_swa and swa_tight_sum is not None:
+                            cand_sds_cpu["tight_75"] = _make_hyperball_blend(swa_tight_sum, swa_tight_n, 0.75)
+                            cand_sds_cpu["tight_100"] = _make_hyperball_blend(swa_tight_sum, swa_tight_n, 1.00)
+                            del swa_tight_sum
+                            swa_tight_sum = None
+                    except Exception as e:
+                        traceback.print_exc()
+                        _swa_prep_err[0] = repr(e)
+                if arm_ddp:
+                    dist.broadcast_object_list(_swa_prep_err, src=0)
+                if _swa_prep_err[0] is not None:
+                    if log_main:
+                        print(f"[{tag_m} swa_warn] fallback to final: {_swa_prep_err[0]}", flush=True)
+                    best_cal_bpb, best_u_syn, best_u_cpy = eval_static_pack_bpb(
                         model, cal_eval_pack, rope_cos_m, rope_sin_m, device, arm_ddp
                     )
-                    arms.append((arm_name, bpb_arm, u_syn_arm, u_cpy_arm))
-
-                best_arm, best_bpb, best_u_syn, best_u_cpy = min(arms, key=lambda x: x[1])
-                if best_arm != "final" and best_bpb >= bpb_final - 1e-5:
-                    best_arm, best_bpb, best_u_syn, best_u_cpy = "final", bpb_final, u_syn_fin, u_cpy_fin
-                last_loaded = arm_order[-1]
-                if best_arm != last_loaded:
-                    if arm_rank == 0:
-                        model.load_state_dict(cand_sds_cpu[best_arm])
-                    if arm_ddp:
-                        for t_p in model.state_dict().values():
-                            dist.broadcast(t_p, src=0)
-                    model._ws_dirty = True
-                if arm_rank == 0:
-                    cand_sds_cpu.clear()
-                best_cal_bpb = best_bpb
-                arm_dict = {f"bpb_{nm}": round(val, 6) for (nm, val, _, _) in arms}
-                swa_info = {
-                    "enabled": True,
-                    "snaps_wide": int(swa_n) if arm_rank == 0 else 0,
-                    "snaps_tight": int(swa_tight_n) if arm_rank == 0 else 0,
-                    **arm_dict,
-                    "delta": round(best_bpb - bpb_final, 6),
-                    "picked": best_arm,
-                }
-                if log_main:
-                    arm_str = " ".join(f"{nm}={val:.5f}" for (nm, val, _, _) in arms)
-                    print(
-                        f"[{tag_m} swa_select] wide={swa_n} tight={swa_tight_n} {arm_str} "
-                        f"(delta={best_bpb - bpb_final:+.5f}) -> picked={best_arm}",
-                        flush=True,
+                    swa_info = {"enabled": False, "error": _swa_prep_err[0], "picked": "final"}
+                else:
+                    arm_order = ["wide_50", "wide_70", "wide_100", "lin_100"] + (["tight_75", "tight_100"] if has_tight_swa else [])
+                    bpb_final, u_syn_fin, u_cpy_fin = eval_static_pack_bpb(
+                        model, cal_eval_pack, rope_cos_m, rope_sin_m, device, arm_ddp
                     )
+                    arms = [("final", bpb_final, u_syn_fin, u_cpy_fin)]
+                    for arm_name in arm_order:
+                        if arm_rank == 0:
+                            model.load_state_dict(cand_sds_cpu[arm_name])
+                        if arm_ddp:
+                            for t_p in model.state_dict().values():
+                                dist.broadcast(t_p, src=0)
+                        model._ws_dirty = True
+                        bpb_arm, u_syn_arm, u_cpy_arm = eval_static_pack_bpb(
+                            model, cal_eval_pack, rope_cos_m, rope_sin_m, device, arm_ddp
+                        )
+                        arms.append((arm_name, bpb_arm, u_syn_arm, u_cpy_arm))
+
+                    best_arm, best_bpb, best_u_syn, best_u_cpy = min(arms, key=lambda x: x[1])
+                    if best_arm != "final" and best_bpb >= bpb_final - 1e-5:
+                        best_arm, best_bpb, best_u_syn, best_u_cpy = "final", bpb_final, u_syn_fin, u_cpy_fin
+                    last_loaded = arm_order[-1]
+                    if best_arm != last_loaded:
+                        if arm_rank == 0:
+                            model.load_state_dict(cand_sds_cpu[best_arm])
+                        if arm_ddp:
+                            for t_p in model.state_dict().values():
+                                dist.broadcast(t_p, src=0)
+                        model._ws_dirty = True
+                    if arm_rank == 0:
+                        cand_sds_cpu.clear()
+                    best_cal_bpb = best_bpb
+                    arm_dict = {f"bpb_{nm}": round(val, 6) for (nm, val, _, _) in arms}
+                    swa_info = {
+                        "enabled": True,
+                        "snaps_wide": int(swa_n) if arm_rank == 0 else 0,
+                        "snaps_tight": int(swa_tight_n) if arm_rank == 0 else 0,
+                        **arm_dict,
+                        "delta": round(best_bpb - bpb_final, 6),
+                        "picked": best_arm,
+                    }
+                    if log_main:
+                        arm_str = " ".join(f"{nm}={val:.5f}" for (nm, val, _, _) in arms)
+                        print(
+                            f"[{tag_m} swa_select] wide={swa_n} tight={swa_tight_n} {arm_str} "
+                            f"(delta={best_bpb - bpb_final:+.5f}) -> picked={best_arm}",
+                            flush=True,
+                        )
             elif cal_eval_pack.get("tot_bytes", 0.0) > 0.0:
                 best_cal_bpb, best_u_syn, best_u_cpy = eval_static_pack_bpb(
                     model, cal_eval_pack, rope_cos_m, rope_sin_m, device, arm_ddp
@@ -5982,6 +5655,19 @@ def _run_main():
                 "trunk_fisher": tf_file if trunk_fisher is not None else "",
                 "steps": int(step),
                 "total_tokens": int(total_tokens),
+                "primary_tokens": int(prim_tokens_prev),
+                "extra_tokens": int(max(0, total_tokens - prim_tokens_prev)),
+                "primary_passes": round(float(prim_tokens_prev) / exp_epoch_toks_m, 4),
+                "extra_role_gate": int(bool(args.extra_role_gate)),
+                "extra_pool_stats": (
+                    {
+                        "docs_r0": int(extra_pool.docs_produced),
+                        "toks_r0": int(extra_pool.toks_produced),
+                        "holdout_skipped_r0": int(extra_pool.holdout_skipped),
+                        "dup_skipped_r0": int(extra_pool.dup_skipped),
+                    }
+                    if extra_pool is not None else {}
+                ),
                 "train_loop_s": round(t_train_done, 3),
                 "mean_step_s": round(mean_step_s, 5),
                 "tokens_per_s": int(round(overall_tok_s)),
@@ -6130,10 +5816,8 @@ def _run_main():
                 dist.broadcast(ok_t, src=0)
             return int(ok_t.item()) == 1
 
-        # 10. Reload lightweight BF16 eval models ONLY when K > 1 or post-training modules are enabled
-        need_post_eval = (len(member_records) > 1) or bool(
-            args.dyn_eval or args.use_pointer or args.use_rendercopy or args.use_temp_mix
-        )
+        # 10. Reload lightweight BF16 eval models ONLY when K > 1 or post-training calibration is enabled
+        need_post_eval = (len(member_records) > 1) or bool(args.dyn_eval)
         models_eval = []
         head_fishers = []
         trunk_fishers = []
@@ -6158,98 +5842,9 @@ def _run_main():
         else:
             ens_w, ens_tau, ens_beta_geo, ens_mix_info = [1.0], [1.0], 0.0, {"status": "single_member"}
 
-        # Stage 1b: Joint Ensemble Zero-Staleness Last-SwiGLU / 2TS / 3TS-Head TTA Calibration
-        # (Run BEFORE Pointer fitting so SessionPointer trains on exact post-TTA probabilities!)
         dyn_cfg = {"enabled": False, "mode": "head", "lr_head": 0.0}
         dyn_info = {"status": "disabled"}
-        if args.dyn_eval and _has_post_time(420.0):
-            dyn_cfg, dyn_info = calibrate_ensemble_tta_with_pointer(
-                models_eval, ctok, head_fishers, trunk_fishers, ens_w, ens_tau, None, cal_texts,
-                seq_len=T_final, dyn_chunk=args.dyn_chunk,
-                device=device, rank=rank, world=world, use_ddp=use_ddp,
-                smoke_mode=smoke_mode,
-            )
-        elif args.dyn_eval:
-            dyn_info = {"status": "skipped_wall_guard"}
-
-        # Stage 2: Fit Post-TTA 2-Head Dual-Depth 6-View 10-Order `<eos>`-Isolated SessionPointer
         use_dual_depth = bool(args.dual_depth)
-        ptr_heads = int(args.ptr_heads)
-        ptr_head_dim = int(args.ptr_head_dim)
-        ptr_norm_chunk = int(member_records[0]["model"]["hidden"])
-        ptr_in_dim = sum(int(rec["model"]["hidden"]) for rec in member_records) * (2 if use_dual_depth else 1)
-
-        pointer = None
-        ptr_info = {"status": "disabled"}
-        ptr_file = "pointer_ens.pt" if len(member_records) > 1 else "pointer.pt"
-        if args.use_pointer and _has_post_time(320.0):
-            t_ptr0 = time.perf_counter()
-            members_m_tta = [
-                M._M(mk, ctok, device, T_final, dyn_cfg=dyn_cfg, head_fisher=hfk, trunk_fisher=tfk, pointer=None)
-                for mk, hfk, tfk in zip(models_eval, head_fishers, trunk_fishers)
-            ]
-            pointer, ptr_info = FP.fit(
-                members_m_tta, ctok, toks, cats_mmap, offs, tagger, rank, world, args.seed,
-                holdout=cal_eval_docs, out=args.out,
-                ptr_fit_docs=ptr_fit_docs,
-                n_iters=(4 if smoke_mode else int(args.ptr_iters)),
-                ens_w=ens_w, ens_tau=ens_tau, save_name=ptr_file,
-                dual_depth=use_dual_depth, n_heads=ptr_heads, head_dim=ptr_head_dim,
-            )
-            del members_m_tta
-            if pointer is not None:
-                cau_ptr = verify_ens_causality(
-                    models_eval, ctok, device, T_final, dyn_cfg, head_fishers, trunk_fishers,
-                    ens_w, ens_tau, pointer, sample_ids=None, rc_bonus=None, dual_depth=use_dual_depth,
-                    beta_geo=ens_beta_geo,
-                )
-                ptr_info["causal_diff"] = round(float(cau_ptr), 8)
-                if cau_ptr > 1e-4:
-                    if rank == 0:
-                        print(f"[pointer] REJECTED by causality check diff={cau_ptr:.6g}!", flush=True)
-                        p_rm = os.path.join(args.out, ptr_file)
-                        if os.path.isfile(p_rm):
-                            os.remove(p_rm)
-                    pointer = None
-                    ptr_info["keep"] = False
-            if rank == 0:
-                print(f"[pointer] done in {time.perf_counter() - t_ptr0:.2f}s info={ptr_info}", flush=True)
-        elif args.use_pointer:
-            ptr_info = {"status": "skipped_wall_guard"}
-
-        # Stage 3: `<eos>`-Safe RenderCopy+User+t2 Bonus Residual on top of (Ensemble + TTA + Post-TTA Pointer)
-        rc_bonus = None
-        rc_info = {"status": "disabled"}
-        rc_file = "rendercopy_ens.pt" if len(member_records) > 1 else "rendercopy.pt"
-        if args.use_rendercopy and ptr_fit_docs and cal_texts and _has_post_time(260.0):
-            rc_fit_lim = 4 if smoke_mode else max(16, int(args.rc_fit_docs))
-            rc_fit_texts = []
-            for d_i in ptr_fit_docs[:rc_fit_lim]:
-                src_i = int(doc_indices[d_i])
-                slo, shi = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
-                s_txt, _, _ = src_dec.decode_body(src_toks, slo, shi)
-                rc_fit_texts.append(s_txt)
-            rc_bonus, rc_info = fit_ensemble_rendercopy(
-                models_eval, ctok, head_fishers, trunk_fishers, ens_w, ens_tau, pointer, dyn_cfg,
-                fit_texts=rc_fit_texts, val_texts=cal_texts,
-                seq_len=T_final, device=device, rank=rank, world=world, use_ddp=use_ddp,
-                out_dir=args.out, save_name=rc_file, smoke_mode=smoke_mode,
-                dual_depth=use_dual_depth,
-            )
-        elif args.use_rendercopy:
-            rc_info = {"status": "skipped_wall_guard"}
-
-        # Stage 4: Strictly-Gated Post-Stack Causal Temperature / Bayesian Fixed-Share Confidence Mixing
-        temp_cfg = {"name": "identity", "mode": "none"}
-        temp_info = {"status": "disabled"}
-        if args.use_temp_mix and cal_texts and _has_post_time(220.0):
-            temp_cfg, temp_info = calibrate_post_stack_temp(
-                models_eval, ctok, head_fishers, trunk_fishers, ens_w, ens_tau, pointer, rc_bonus, dyn_cfg,
-                val_texts=cal_texts, seq_len=T_final, device=device, rank=rank, world=world, use_ddp=use_ddp,
-                smoke_mode=smoke_mode, dual_depth=use_dual_depth,
-            )
-        elif args.use_temp_mix:
-            temp_info = {"status": "skipped_wall_guard"}
 
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
@@ -6262,13 +5857,6 @@ def _run_main():
                     "ens_tau": ens_tau,
                     "ens_beta_geo": ens_beta_geo,
                     "dual_depth": use_dual_depth,
-                    "ptr_heads": ptr_heads,
-                    "ptr_head_dim": ptr_head_dim,
-                    "ptr_in_dim": ptr_in_dim,
-                    "ptr_norm_chunk": ptr_norm_chunk,
-                    "pointer": (ptr_file if pointer is not None else ""),
-                    "rc_bonus": (rc_file if rc_bonus is not None else ""),
-                    "temp_cfg": temp_cfg,
                     "dyn_eval": dyn_cfg,
                     "members": [
                         {
@@ -6290,16 +5878,13 @@ def _run_main():
                         ],
                         "ensemble_mix": ens_mix_info,
                         "dyn_calibration": dyn_info,
-                        "pointer": ptr_info,
-                        "rendercopy": rc_info,
-                        "temp_calibration": temp_info,
                     },
                 }
                 with open(os.path.join(args.out, "ensemble.json"), "w", encoding="utf-8") as f:
                     json.dump(ens_out, f, indent=2)
                 print(
                     f"[done ENSEMBLE K={len(member_records)}] wall={time.perf_counter()-t_wall0:.1f}s "
-                    f"ens_mix={ens_mix_info} dyn_cal={dyn_info} ptr={ptr_info} rc={rc_info} temp={temp_info} dyn_cfg={dyn_cfg}",
+                    f"ens_mix={ens_mix_info} dyn_cal={dyn_info} dyn_cfg={dyn_cfg}",
                     flush=True,
                 )
             else:
@@ -6308,13 +5893,6 @@ def _run_main():
                     "model": rec0["model"],
                     "tokenizer_path": tok_src_path,
                     "dual_depth": use_dual_depth,
-                    "ptr_heads": ptr_heads,
-                    "ptr_head_dim": ptr_head_dim,
-                    "ptr_in_dim": ptr_in_dim,
-                    "ptr_norm_chunk": ptr_norm_chunk,
-                    "pointer": (ptr_file if pointer is not None else ""),
-                    "rc_bonus": (rc_file if rc_bonus is not None else ""),
-                    "temp_cfg": temp_cfg,
                     "dyn_eval": dyn_cfg,
                     "train_summary": {
                         "steps": rec0["steps"],
@@ -6332,9 +5910,6 @@ def _run_main():
                         "selection": sel_stats,
                         "screen_8arm": screen_8arm_results,
                         "dyn_calibration": dyn_info,
-                        "pointer": ptr_info,
-                        "rendercopy": rc_info,
-                        "temp_calibration": temp_info,
                     },
                 }
                 with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
@@ -6342,13 +5917,15 @@ def _run_main():
                 print(
                     f"[done SINGLE] wall={time.perf_counter()-t_wall0:.1f}s "
                     f"swa={rec0['swa']} head_temp={rec0.get('head_temp', {})} mem_probe={rec0.get('mem_probe', {})} "
-                    f"dyn_cal={dyn_info} ptr={ptr_info} rc={rc_info} temp={temp_info}",
+                    f"dyn_cal={dyn_info}",
                     flush=True,
                 )
         _run_ok = True
     finally:
         if loader is not None:
             loader.stop()
+        if extra_pool is not None:
+            extra_pool.stop()
         if _run_ok and use_ddp and dist.is_initialized():
             try:
                 dist.barrier()
