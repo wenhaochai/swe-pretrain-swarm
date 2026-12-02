@@ -1,0 +1,5 @@
+{
+  "tarball": "exp13_sub10_extra_b4_anneal.tar.gz",
+  "submission_sha256": "fee8eae79fa3183bf9ed8af99621c81a4ef7fd4b35863e7399966625d48b713d",
+  "notes": "Group B [15m-sub10] matched pair to exp12 ctrl: zero-idle 8-rank parallel /data/train/extra/ (b4:1,b1:1,b3:1,a:1, p_max=0.72, WSD cosine anneal -> 0.00 on [0.70,0.92], max_toks=3.6B, pure-static)"
+}
