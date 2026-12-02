@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "ef8c0f7a00a4f3cf88e0d9c3ac5dc86c5e06704c710ac401e4cef675c74346aa",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged",
+  "group": "B",
+  "setup": "[B][15m-sub10]",
+  "target_bucket": "900s ([B][15m-sub10] 1-flag same-seed ablation: extra_specs=\"\" vs exp05v2@50513f3b)",
+  "seed": 0,
+  "builds_on": [
+    "sr-31/exp05v2-b15m-sub10-20l-wd-extra-wsd@50513f3b"
+  ],
+  "claims_issue": "#0ca570c",
+  "literature_issue": "#0ca570c",
+  "notes": "Exact 1-component same-seed (seed=0) ablation of sr-31/exp05v2-b15m-sub10-20l-wd-extra-wsd@50513f3b: identical 20Lx768D trunk, bilateral DualSurface + RowEq-AdamH + SystemBodyMacro + AdamC + FBall(0.88) + Power-EMA/swa_wide + folded 1/tau*, single-line change --extra_specs \"\" (sub10-only control) vs --extra_specs \"b4,b3,a,b1\"."
+}

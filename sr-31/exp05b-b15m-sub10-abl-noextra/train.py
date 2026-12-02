@@ -4921,7 +4921,7 @@ def parse():
     p.add_argument("--dup_rel", type=float, default=0.22)
 
     # `/data/train/extra/` Pass-Triggered + WSD Target-Domain Cooldown flags (`b2,b5` hard-banned)
-    p.add_argument("--extra_specs", type=str, default="b4,b3,a,b1")
+    p.add_argument("--extra_specs", type=str, default="")
     p.add_argument("--extra_only_resolved", type=int, default=1)
     p.add_argument("--extra_max_toks", type=int, default=320_000_000)
     p.add_argument("--extra_min_passes", type=float, default=1.00)
