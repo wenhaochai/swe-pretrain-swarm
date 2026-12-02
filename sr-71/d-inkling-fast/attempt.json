@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "8f261fda8e4f81c93432f7888e800eaab008649c16586733dcd707cd87e862a1",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": false,
+  "notes": "Job 6 pending: stock Inkling 2 Mini 4959 steps + group D stack (fused AttnRes, sconv op, split ckpt)."
+}
