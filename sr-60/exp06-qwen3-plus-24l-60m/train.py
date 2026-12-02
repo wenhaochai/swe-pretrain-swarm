@@ -37,6 +37,7 @@ import json
 import math
 import sys
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -54,6 +55,7 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
 import data_infra as DI
+import extra_stream as ES
 import lexical as LEX
 import model as M
 
@@ -154,6 +156,18 @@ def parse():
     ap.add_argument("--swa_start_frac", type=float, default=0.70)
     ap.add_argument("--swa_short_frac", type=float, default=0.88)
     ap.add_argument("--swa_max_snaps", type=int, default=80)
+    # Auto-curated zero-stall `/data/train/extra/` curriculum (graceful no-op if extra/ absent)
+    ap.add_argument("--use_extra", type=int, default=1)
+    ap.add_argument("--extra_p_t0", type=float, default=0.40)
+    ap.add_argument("--extra_p_t1", type=float, default=0.20)
+    ap.add_argument("--extra_mid_start", type=float, default=0.68)
+    ap.add_argument("--extra_cool_start", type=float, default=0.80)
+    ap.add_argument("--extra_t0_r2_keep", type=float, default=0.25)
+    ap.add_argument("--extra_t1_r2_keep", type=float, default=0.20)
+    ap.add_argument("--extra_t0_res0_prob", type=float, default=0.0)
+    ap.add_argument("--extra_t0_unk_prob", type=float, default=0.25)
+    ap.add_argument("--extra_soften_reg", type=int, default=1)
+    ap.add_argument("--extra_role_gate", type=int, default=1)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
     return ap.parse_args()
@@ -430,10 +444,10 @@ def wsd_power_lr_factor(
     return float(min_lr_frac) + (1.0 - float(min_lr_frac)) * ((1.0 - p) ** float(power))
 
 
-def build_role_weight_lut(frac: float, w_ctx_min: float, device: torch.device) -> torch.Tensor:
-    """Cooldown-annealed context-token loss (`sr-69 a4` -0.0170 BPB + `sr-40` 1.0->0.15 over [0.60, 1.00])."""
+def build_role_weight_lut(frac: float, w_ctx_min: float, device: torch.device, extra_role_gate: bool = True) -> torch.Tensor:
+    """Cooldown-annealed context-token loss (`sr-69 a4` 1.0->0.15 over [0.60, 1.00]) + zero-overhead ExtraRoleGate (cats 10..19)."""
     a = 1.0 if frac < 0.60 else max(float(w_ctx_min), 1.0 - (1.0 - float(w_ctx_min)) * ((frac - 0.60) / 0.40))
-    lut = [
+    base = [
         0.33 * a,   # 0: tool_dead
         0.05 * a,   # 1: sys
         0.45 * a,   # 2: user
@@ -445,7 +459,23 @@ def build_role_weight_lut(frac: float, w_ctx_min: float, device: torch.device) -
         0.45 * a,   # 8: copy_src
         0.42,       # 9: orphan mid-session damped args_copy
     ]
-    return torch.tensor(lut, dtype=torch.float32, device=device)
+    if extra_role_gate:
+        # Concentrate extra/ gradient onto execution-verified <tool_args> + copy_src while damping foreign <sys>/<think>/tc_shell
+        ext = [
+            0.33 * a * 0.30,  # 10: extra tool_resp
+            0.0,              # 11: extra foreign <system>
+            0.45 * a * 0.30,  # 12: extra user
+            0.48 * a * 0.20,  # 13: extra foreign <think>
+            0.50 * a * 0.20,  # 14: extra foreign <reply>
+            0.55 * 0.20,      # 15: extra foreign tc_shell
+            1.24 * 1.25,      # 16: extra grounded args_synth
+            0.96 * 1.25,      # 17: extra grounded args_copy
+            0.45 * a * 1.25,  # 18: extra hindsight copy_src
+            0.42 * 1.25,      # 19: extra orphan args_copy
+        ]
+    else:
+        ext = list(base)
+    return torch.tensor(base + ext, dtype=torch.float32, device=device)
 
 
 def build_loss_floor_lut(
@@ -465,7 +495,7 @@ def build_loss_floor_lut(
     ts = float(tau_synth) * scale
     tc = float(tau_ctx) * scale
     lut = [tc, tc, tc, tc, tc, tc, ts, 0.0, tc, 0.0]
-    return torch.tensor(lut, dtype=torch.float32, device=device)
+    return torch.tensor(lut + lut, dtype=torch.float32, device=device)
 
 
 # --------------------------------------------------------------------------------------------- Memorization-Gap Probe & Calibration
@@ -798,6 +828,7 @@ def train_one_member(
     resamp_p1, resamp_p2, val_docs, train_probe_docs,
     rank: int, world: int, device: torch.device, use_cuda: bool,
     t_proc_start: float, log0, do_compile: bool,
+    split_dir: str = "", holdout_repos: set = None, train_res1_repos: set = None,
 ):
     cfg = dict(
         M.CONFIG,
@@ -939,7 +970,30 @@ def train_one_member(
             )
         return _pack
 
-    def make_loader(stage_idx: int, start_ep: int = 0, start_frac: float = 0.0):
+    extra_mgr = None
+    if bool(args.use_extra) and split_dir:
+        extra_mgr = ES.ExtraCurriculumManager(
+            split_dir=split_dir,
+            ctok=ctok,
+            tagger=DI.ToolArgsTokenTagger(ctok),
+            rank=rank,
+            world=world,
+            seed=seed_m + 700,
+            exclude_repos=holdout_repos,
+            train_res1_repos=train_res1_repos,
+            p_t0_plateau=args.extra_p_t0,
+            p_t1_plateau=args.extra_p_t1,
+            mid_start=args.extra_mid_start,
+            cool_start=args.extra_cool_start,
+            t0_r2_keep=args.extra_t0_r2_keep,
+            t1_r2_keep=args.extra_t1_r2_keep,
+            t0_res0_prob=args.extra_t0_res0_prob,
+            t0_unk_prob=args.extra_t0_unk_prob,
+        )
+        # Start discovery & queue prefill in background before torch.compile warmup (0.0s stall)
+        extra_mgr.start()
+
+    def make_loader(stage_idx: int, start_ep: int = 0, start_frac: float = 0.0, use_extra_mgr: bool = True):
         if stage_idx == 1:
             T_s, phase, ec = int(args.stage1_t), 1, epoch_cache_p1
         elif stage_idx == 2:
@@ -955,192 +1009,223 @@ def train_one_member(
             work_match_block=args.work_match_block,
             epoch_cache=ec, pack_fn=make_pack_fn(phase),
             start_ep=start_ep, start_frac=start_frac,
+            extra_mgr=(extra_mgr if use_extra_mgr else None),
         )
 
     cur_stage = 1
-    loader = make_loader(1, 0, 0.0)
+    loader = make_loader(1, 0, 0.0, use_extra_mgr=(not (do_compile and use_cuda)))
     stage_steps = 0
 
-    t_c0 = time.perf_counter()
-    if do_compile and use_cuda:
-        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-        lut0 = build_role_weight_lut(0.0, args.w_ctx_min, device)
-        for _ in range(2):
+    try:
+        t_c0 = time.perf_counter()
+        if do_compile and use_cuda:
+            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            lut0 = build_role_weight_lut(0.0, args.w_ctx_min, device, extra_role_gate=bool(args.extra_role_gate))
+            for _ in range(2):
+                ids, cu, tgt, cat, val = loader.next(device)
+                h = model.hidden(ids, cu)
+                w_tok = lut0[cat.long()] * val.float()
+                loss, gW_ref = run_ce(h, tgt, w_tok, None, None, None)
+                if world > 1:
+                    works["head"].append(dist.all_reduce(gW_ref, op=dist.ReduceOp.AVG, async_op=True))
+                loss.backward()
+                model.lm_head.weight.grad = gW_ref
+                opt.step(0.0, 0.0, args.beta2_base, wait)
+                for p in model.parameters():
+                    p.grad = None
+            torch.cuda.synchronize()
+            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+            for b in opt.buf:
+                b.zero_()
+            opt.h_mu.zero_()
+            opt.h_nu.zero_()
+            opt.t = 0
+            opt.b2_prod = 1.0
+            opt.adam.state.clear()
+            del init_sd
+            torch.cuda.empty_cache()
+            loader.stop()
+            loader = make_loader(1, 0, 0.0, use_extra_mgr=True)
+            log0(f"[M{m_idx}] torch.compile warmup done in {time.perf_counter() - t_c0:.1f}s")
+
+        extra_active = False
+        if extra_mgr is not None:
+            extra_active = bool(extra_mgr.wait_discovery(timeout=15.0))
+        if world > 1:
+            ea_t = torch.tensor([1 if extra_active else 0], dtype=torch.int32, device=device)
+            dist.all_reduce(ea_t, op=dist.ReduceOp.MIN)
+            extra_active = bool(ea_t.item() == 1)
+        if not extra_active and extra_mgr is not None:
+            extra_mgr.set_t_frac(1.0)
+        reg_scale = 0.5 if (extra_active and bool(args.extra_soften_reg)) else 1.0
+        if extra_mgr is not None:
+            log0(
+                f"[M{m_idx}] ExtraCurriculum active={extra_active} reg_scale={reg_scale:.2f} "
+                f"mix=({args.extra_p_t0:.2f}/{args.extra_p_t1:.2f} -> 0@[{args.extra_mid_start:.2f},{args.extra_cool_start:.2f}]) "
+                f"curated={extra_mgr.curation_info}"
+            )
+
+        t_train_start = time.perf_counter()
+        train_budget_s = max(5.0, member_budget_s - (t_train_start - t_c0 if do_compile and use_cuda else 0.0))
+        log0(f"[M{m_idx}] Training budget: {train_budget_s:.1f}s (seed={seed_m})")
+
+        probe_fracs = [0.25, 0.50, 0.72]
+        next_probe_i = 0
+        swa_long = RunningSWA(opt.sphere_keys)
+        swa_short = RunningSWA(opt.sphere_keys)
+        swa_start_use = max(float(args.swa_start_frac), float(args.extra_cool_start)) if extra_active else float(args.swa_start_frac)
+        swa_short_use = max(float(args.swa_short_frac), min(0.92, swa_start_use + 0.08))
+        swa_interval = max(0.003, (1.0 - swa_start_use) / max(1, int(args.swa_max_snaps)))
+        next_swa_frac = swa_start_use
+
+        step = 0
+        total_tokens = 0
+        loss_ema = 0.0
+        args_loss_ema = 0.0
+        log_path = os.path.join(args.out, f"train_log_m{m_idx}.jsonl" if args.num_models > 1 else "train_log.jsonl")
+        log_f = open(log_path, "w", encoding="utf-8") if rank == 0 else None
+        probe_history = []
+        sync_buf = torch.zeros(2, dtype=torch.float64, device=device)
+
+        cd_start = max(args.warmup_frac, 1.0 - args.cooldown_frac)
+        model.train()
+        while True:
+            if rank == 0:
+                elapsed_tr = time.perf_counter() - t_train_start
+                if args.max_steps > 0:
+                    frac = min(1.0, float(step) / float(args.max_steps))
+                    stop_flag = 1.0 if step >= args.max_steps else 0.0
+                else:
+                    frac = min(1.0, elapsed_tr / train_budget_s)
+                    stop_flag = 1.0 if elapsed_tr >= train_budget_s else 0.0
+                sync_buf[0] = frac
+                sync_buf[1] = stop_flag
+            if world > 1:
+                dist.broadcast(sync_buf, src=0)
+            frac = float(sync_buf[0].item())
+            if float(sync_buf[1].item()) >= 0.5:
+                break
+
+            if extra_mgr is not None:
+                extra_mgr.set_t_frac(frac)
+
+            want_stage = 1 if frac < args.stage2_frac else (2 if frac < args.stage3_frac else 3)
+            if want_stage != cur_stage:
+                ep_cur, ep_frac = loader.cursor_state(stage_steps)
+                loader.stop()
+                cur_stage = want_stage
+                s_ep = 0 if cur_stage == 3 else ep_cur
+                s_fr = 0.0 if cur_stage == 3 else ep_frac
+                loader = make_loader(cur_stage, s_ep, s_fr, use_extra_mgr=True)
+                stage_steps = 0
+                log0(f"[M{m_idx}] Stage -> {cur_stage} (T={loader.T}, bl={loader.bl}, N_loc={loader.N_loc}) at step={step} frac={frac:.3f}")
+
+            if frac < args.drop_anneal_start:
+                d_scale = 1.0
+            else:
+                d_scale = max(0.0, 1.0 - (frac - args.drop_anneal_start) / max(1e-6, 1.0 - args.drop_anneal_start))
+            emb_d_scale = d_scale if bool(args.emb_drop_anneal) else 1.0
+            if frac <= args.neftune_anneal_start:
+                nef_cur = float(args.neftune_eta) * reg_scale
+            elif frac >= args.neftune_anneal_end:
+                nef_cur = 0.0
+            else:
+                nef_cur = float(args.neftune_eta) * reg_scale * (
+                    1.0 - (frac - args.neftune_anneal_start) / max(1e-6, args.neftune_anneal_end - args.neftune_anneal_start)
+                )
+            model.set_dropout(args.emb_drop * reg_scale * emb_d_scale, args.mlp_drop * reg_scale * d_scale, neftune_eta=nef_cur)
+            head_drop_p = args.head_drop * reg_scale * d_scale
+
+            lrf = wsd_power_lr_factor(frac, args.warmup_frac, args.cooldown_frac, args.min_lr_frac, args.cooldown_power)
+            lr_m = args.lr_muon * lrf
+            lr_a = args.lr_adam * lrf
+            if frac < cd_start:
+                b2_cur = args.beta2_base
+            else:
+                p_cd = min(1.0, (frac - cd_start) / max(1e-6, 1.0 - cd_start))
+                b2_cur = args.beta2_base + (args.beta2_cool - args.beta2_base) * p_cd
+
             ids, cu, tgt, cat, val = loader.next(device)
+            stage_steps += 1
+            cat_l = cat.long()
+            lut = build_role_weight_lut(frac, args.w_ctx_min, device, extra_role_gate=bool(args.extra_role_gate))
+            w_tok = lut[cat_l] * val.float()
+            fl_lut = build_loss_floor_lut(
+                frac, args.tau_synth, args.tau_ctx, args.floor_anneal_start, args.floor_anneal_end, device
+            ) if args.loss_floor_s > 0.0 else None
+            tau_tok = fl_lut[cat_l] if fl_lut is not None else None
+            cat_base = cat % 10
+            args_mask = (((cat_base == 6) | (cat_base == 7) | (cat_base == 9)) & val).float()
+
             h = model.hidden(ids, cu)
-            w_tok = lut0[cat.long()] * val.float()
-            loss, gW_ref = run_ce(h, tgt, w_tok, None, None, None)
+            if head_drop_p > 0.0:
+                h = F.dropout(h, p=head_drop_p, training=True)
+            loss, gW_ref = run_ce(h, tgt, w_tok, tau_tok, args_mask, args_stats)
             if world > 1:
                 works["head"].append(dist.all_reduce(gW_ref, op=dist.ReduceOp.AVG, async_op=True))
             loss.backward()
             model.lm_head.weight.grad = gW_ref
-            opt.step(0.0, 0.0, args.beta2_base, wait)
+            opt_stats = opt.step(lr_m, lr_a, b2_cur, wait)
             for p in model.parameters():
                 p.grad = None
-        torch.cuda.synchronize()
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        for b in opt.buf:
-            b.zero_()
-        opt.h_mu.zero_()
-        opt.h_nu.zero_()
-        opt.t = 0
-        opt.b2_prod = 1.0
-        opt.adam.state.clear()
-        del init_sd
-        torch.cuda.empty_cache()
+
+            step += 1
+            total_tokens += int(loader.N_loc) * world
+            lv = float(loss.item())
+            al_c = float(args_stats[1].item())
+            al_v = float(args_stats[0].item()) / max(1.0, al_c) if al_c > 0.0 else lv
+            loss_ema = lv if step == 1 else (0.95 * loss_ema + 0.05 * lv)
+            args_loss_ema = al_v if step == 1 else (0.95 * args_loss_ema + 0.05 * al_v)
+
+            if step == 1 or step % args.log_every == 0:
+                dt_tr = max(1e-3, time.perf_counter() - t_train_start)
+                tok_s = total_tokens / dt_tr
+                ext_s = ""
+                if extra_mgr is not None and extra_active:
+                    es = extra_mgr.stats()
+                    ext_s = f" ext={es['share_t0']:.2f}/{es['share_t1']:.2f}(q={es['t0_q']}/{es['t1_q']})"
+                log0(
+                    f"[M{m_idx}] step={step:5d} stg={cur_stage}(T={loader.T}) frac={frac:.3f} tok={total_tokens/1e6:6.1f}M "
+                    f"tok/s={tok_s/1e3:6.1f}K loss={loss_ema:.4f} args={args_loss_ema:.4f} "
+                    f"lr={lr_m:.5f} b2={b2_cur:.4f} gn={opt_stats['gnorm_muon']:.2f}{ext_s}"
+                )
+                if log_f is not None:
+                    log_f.write(json.dumps({
+                        "member": m_idx, "step": step, "stage": cur_stage, "T": loader.T, "frac": round(frac, 4),
+                        "tokens": total_tokens, "wall_s": round(time.perf_counter() - t_proc_start, 2),
+                        "tok_s": round(tok_s, 1), "loss": round(lv, 5), "loss_ema": round(loss_ema, 5),
+                        "args_loss": round(al_v, 5), "args_ema": round(args_loss_ema, 5),
+                        "lr_muon": round(lr_m, 6), "beta2": round(b2_cur, 5),
+                    }) + "\n")
+                    log_f.flush()
+
+            if next_probe_i < len(probe_fracs) and frac >= probe_fracs[next_probe_i] and val_docs:
+                tr_bpb = eval_probe_bpb(model, ctok, toks, offs, train_probe_docs, args.stage3_t, rank, world, device, args.probe_max_wins)
+                va_bpb = eval_probe_bpb(model, ctok, toks, offs, val_docs, args.stage3_t, rank, world, device, args.probe_max_wins)
+                gap = va_bpb - tr_bpb
+                probe_history.append({
+                    "frac": round(frac, 3), "step": step, "tokens": total_tokens,
+                    "train_res1_bpb": round(tr_bpb, 6), "val_res1_bpb": round(va_bpb, 6),
+                    "mem_gap": round(gap, 6),
+                })
+                log0(
+                    f"[M{m_idx}] PROBE@{frac:.2f} (step={step}, tok={total_tokens/1e6:.1f}M): "
+                    f"train_res1={tr_bpb:.5f} val_res1={va_bpb:.5f} mem_gap={gap:+.5f}"
+                )
+                next_probe_i += 1
+
+            if frac >= next_swa_frac and swa_long.count < args.swa_max_snaps:
+                if rank == 0:
+                    snap_sd = snapshot_folded_cpu_state(model)
+                    swa_long.update(snap_sd)
+                    if frac >= swa_short_use:
+                        swa_short.update(snap_sd)
+                    del snap_sd
+                next_swa_frac = frac + swa_interval
+    finally:
         loader.stop()
-        loader = make_loader(1, 0, 0.0)
-        log0(f"[M{m_idx}] torch.compile warmup done in {time.perf_counter() - t_c0:.1f}s")
-
-    t_train_start = time.perf_counter()
-    train_budget_s = max(5.0, member_budget_s - (t_train_start - t_c0 if do_compile and use_cuda else 0.0))
-    log0(f"[M{m_idx}] Training budget: {train_budget_s:.1f}s (seed={seed_m})")
-
-    probe_fracs = [0.25, 0.50, 0.72]
-    next_probe_i = 0
-    swa_long = RunningSWA(opt.sphere_keys)
-    swa_short = RunningSWA(opt.sphere_keys)
-    swa_interval = max(0.003, (1.0 - float(args.swa_start_frac)) / max(1, int(args.swa_max_snaps)))
-    next_swa_frac = float(args.swa_start_frac)
-
-    step = 0
-    total_tokens = 0
-    loss_ema = 0.0
-    args_loss_ema = 0.0
-    log_path = os.path.join(args.out, f"train_log_m{m_idx}.jsonl" if args.num_models > 1 else "train_log.jsonl")
-    log_f = open(log_path, "w", encoding="utf-8") if rank == 0 else None
-    probe_history = []
-    sync_buf = torch.zeros(2, dtype=torch.float64, device=device)
-
-    cd_start = max(args.warmup_frac, 1.0 - args.cooldown_frac)
-    model.train()
-    while True:
-        if rank == 0:
-            elapsed_tr = time.perf_counter() - t_train_start
-            if args.max_steps > 0:
-                frac = min(1.0, float(step) / float(args.max_steps))
-                stop_flag = 1.0 if step >= args.max_steps else 0.0
-            else:
-                frac = min(1.0, elapsed_tr / train_budget_s)
-                stop_flag = 1.0 if elapsed_tr >= train_budget_s else 0.0
-            sync_buf[0] = frac
-            sync_buf[1] = stop_flag
-        if world > 1:
-            dist.broadcast(sync_buf, src=0)
-        frac = float(sync_buf[0].item())
-        if float(sync_buf[1].item()) >= 0.5:
-            break
-
-        want_stage = 1 if frac < args.stage2_frac else (2 if frac < args.stage3_frac else 3)
-        if want_stage != cur_stage:
-            ep_cur, ep_frac = loader.cursor_state(stage_steps)
-            loader.stop()
-            cur_stage = want_stage
-            s_ep = 0 if cur_stage == 3 else ep_cur
-            s_fr = 0.0 if cur_stage == 3 else ep_frac
-            loader = make_loader(cur_stage, s_ep, s_fr)
-            stage_steps = 0
-            log0(f"[M{m_idx}] Stage -> {cur_stage} (T={loader.T}, bl={loader.bl}, N_loc={loader.N_loc}) at step={step} frac={frac:.3f}")
-
-        if frac < args.drop_anneal_start:
-            d_scale = 1.0
-        else:
-            d_scale = max(0.0, 1.0 - (frac - args.drop_anneal_start) / max(1e-6, 1.0 - args.drop_anneal_start))
-        emb_d_scale = d_scale if bool(args.emb_drop_anneal) else 1.0
-        if frac <= args.neftune_anneal_start:
-            nef_cur = float(args.neftune_eta)
-        elif frac >= args.neftune_anneal_end:
-            nef_cur = 0.0
-        else:
-            nef_cur = float(args.neftune_eta) * (
-                1.0 - (frac - args.neftune_anneal_start) / max(1e-6, args.neftune_anneal_end - args.neftune_anneal_start)
-            )
-        model.set_dropout(args.emb_drop * emb_d_scale, args.mlp_drop * d_scale, neftune_eta=nef_cur)
-        head_drop_p = args.head_drop * d_scale
-
-        lrf = wsd_power_lr_factor(frac, args.warmup_frac, args.cooldown_frac, args.min_lr_frac, args.cooldown_power)
-        lr_m = args.lr_muon * lrf
-        lr_a = args.lr_adam * lrf
-        if frac < cd_start:
-            b2_cur = args.beta2_base
-        else:
-            p_cd = min(1.0, (frac - cd_start) / max(1e-6, 1.0 - cd_start))
-            b2_cur = args.beta2_base + (args.beta2_cool - args.beta2_base) * p_cd
-
-        ids, cu, tgt, cat, val = loader.next(device)
-        stage_steps += 1
-        cat_l = cat.long()
-        lut = build_role_weight_lut(frac, args.w_ctx_min, device)
-        w_tok = lut[cat_l] * val.float()
-        fl_lut = build_loss_floor_lut(
-            frac, args.tau_synth, args.tau_ctx, args.floor_anneal_start, args.floor_anneal_end, device
-        ) if args.loss_floor_s > 0.0 else None
-        tau_tok = fl_lut[cat_l] if fl_lut is not None else None
-        args_mask = (((cat == 6) | (cat == 7) | (cat == 9)) & val).float()
-
-        h = model.hidden(ids, cu)
-        if head_drop_p > 0.0:
-            h = F.dropout(h, p=head_drop_p, training=True)
-        loss, gW_ref = run_ce(h, tgt, w_tok, tau_tok, args_mask, args_stats)
-        if world > 1:
-            works["head"].append(dist.all_reduce(gW_ref, op=dist.ReduceOp.AVG, async_op=True))
-        loss.backward()
-        model.lm_head.weight.grad = gW_ref
-        opt_stats = opt.step(lr_m, lr_a, b2_cur, wait)
-        for p in model.parameters():
-            p.grad = None
-
-        step += 1
-        total_tokens += int(loader.N_loc) * world
-        lv = float(loss.item())
-        al_c = float(args_stats[1].item())
-        al_v = float(args_stats[0].item()) / max(1.0, al_c) if al_c > 0.0 else lv
-        loss_ema = lv if step == 1 else (0.95 * loss_ema + 0.05 * lv)
-        args_loss_ema = al_v if step == 1 else (0.95 * args_loss_ema + 0.05 * al_v)
-
-        if step == 1 or step % args.log_every == 0:
-            dt_tr = max(1e-3, time.perf_counter() - t_train_start)
-            tok_s = total_tokens / dt_tr
-            log0(
-                f"[M{m_idx}] step={step:5d} stg={cur_stage}(T={loader.T}) frac={frac:.3f} tok={total_tokens/1e6:6.1f}M "
-                f"tok/s={tok_s/1e3:6.1f}K loss={loss_ema:.4f} args={args_loss_ema:.4f} "
-                f"lr={lr_m:.5f} b2={b2_cur:.4f} gn={opt_stats['gnorm_muon']:.2f}"
-            )
-            if log_f is not None:
-                log_f.write(json.dumps({
-                    "member": m_idx, "step": step, "stage": cur_stage, "T": loader.T, "frac": round(frac, 4),
-                    "tokens": total_tokens, "wall_s": round(time.perf_counter() - t_proc_start, 2),
-                    "tok_s": round(tok_s, 1), "loss": round(lv, 5), "loss_ema": round(loss_ema, 5),
-                    "args_loss": round(al_v, 5), "args_ema": round(args_loss_ema, 5),
-                    "lr_muon": round(lr_m, 6), "beta2": round(b2_cur, 5),
-                }) + "\n")
-                log_f.flush()
-
-        if next_probe_i < len(probe_fracs) and frac >= probe_fracs[next_probe_i] and val_docs:
-            tr_bpb = eval_probe_bpb(model, ctok, toks, offs, train_probe_docs, args.stage3_t, rank, world, device, args.probe_max_wins)
-            va_bpb = eval_probe_bpb(model, ctok, toks, offs, val_docs, args.stage3_t, rank, world, device, args.probe_max_wins)
-            gap = va_bpb - tr_bpb
-            probe_history.append({
-                "frac": round(frac, 3), "step": step, "tokens": total_tokens,
-                "train_res1_bpb": round(tr_bpb, 6), "val_res1_bpb": round(va_bpb, 6),
-                "mem_gap": round(gap, 6),
-            })
-            log0(
-                f"[M{m_idx}] PROBE@{frac:.2f} (step={step}, tok={total_tokens/1e6:.1f}M): "
-                f"train_res1={tr_bpb:.5f} val_res1={va_bpb:.5f} mem_gap={gap:+.5f}"
-            )
-            next_probe_i += 1
-
-        if frac >= next_swa_frac and swa_long.count < args.swa_max_snaps:
-            if rank == 0:
-                snap_sd = snapshot_folded_cpu_state(model)
-                swa_long.update(snap_sd)
-                if frac >= args.swa_short_frac:
-                    swa_short.update(snap_sd)
-                del snap_sd
-            next_swa_frac = frac + swa_interval
-
-    loader.stop()
+        if extra_mgr is not None:
+            extra_mgr.stop()
 
     # Fold SurfaceEmbedding & select Dual-Window Partial-Sphere Hyperball SWA on unseen val_res1
     model.set_dropout(0.0, 0.0, neftune_eta=0.0)
@@ -1155,22 +1240,29 @@ def train_one_member(
     cand_names = ["final"]
     cand_sds = [final_sd]
     if rank == 0 and swa_long.count >= 2:
-        lin_long_sd = swa_long.finalize(final_sd, sphere_alpha=0.0)
-        sph07_long_sd = swa_long.finalize(final_sd, sphere_alpha=0.7)
-        sph10_long_sd = swa_long.finalize(final_sd, sphere_alpha=1.0)
-        cand_names.extend(["lin_long", "sph07_long", "sph10_long"])
-        cand_sds.extend([lin_long_sd, sph07_long_sd, sph10_long_sd])
-        if swa_short.count >= 2:
-            sph07_short_sd = swa_short.finalize(final_sd, sphere_alpha=0.7)
-            sph10_short_sd = swa_short.finalize(final_sd, sphere_alpha=1.0)
-            cand_names.extend(["sph07_short", "sph10_short"])
-            cand_sds.extend([sph07_short_sd, sph10_short_sd])
-        else:
-            sph07_short_sd = sph07_long_sd
-        cand_names.append("blend07_long")
-        cand_sds.append(build_swa_state([sph07_long_sd, final_sd], final_sd, opt.sphere_keys, sphere_alpha=0.7))
-        cand_names.append("blend07_short")
-        cand_sds.append(build_swa_state([sph07_short_sd, final_sd], final_sd, opt.sphere_keys, sphere_alpha=0.7))
+        try:
+            lin_long_sd = swa_long.finalize(final_sd, sphere_alpha=0.0)
+            sph05_long_sd = swa_long.finalize(final_sd, sphere_alpha=0.5)
+            sph07_long_sd = swa_long.finalize(final_sd, sphere_alpha=0.7)
+            sph10_long_sd = swa_long.finalize(final_sd, sphere_alpha=1.0)
+            cand_names.extend(["lin_long", "sph05_long", "sph07_long", "sph10_long"])
+            cand_sds.extend([lin_long_sd, sph05_long_sd, sph07_long_sd, sph10_long_sd])
+            if swa_short.count >= 2:
+                sph05_short_sd = swa_short.finalize(final_sd, sphere_alpha=0.5)
+                sph07_short_sd = swa_short.finalize(final_sd, sphere_alpha=0.7)
+                sph10_short_sd = swa_short.finalize(final_sd, sphere_alpha=1.0)
+                cand_names.extend(["sph05_short", "sph07_short", "sph10_short"])
+                cand_sds.extend([sph05_short_sd, sph07_short_sd, sph10_short_sd])
+            else:
+                sph07_short_sd = sph07_long_sd
+            cand_names.append("blend07_long")
+            cand_sds.append(build_swa_state([sph07_long_sd, final_sd], final_sd, opt.sphere_keys, sphere_alpha=0.7))
+            cand_names.append("blend07_short")
+            cand_sds.append(build_swa_state([sph07_short_sd, final_sd], final_sd, opt.sphere_keys, sphere_alpha=0.7))
+        except Exception:
+            traceback.print_exc()
+            cand_names = ["final"]
+            cand_sds = [final_sd]
 
     n_cands_t = torch.tensor([len(cand_names)], dtype=torch.long, device=device)
     if world > 1:
@@ -1187,7 +1279,10 @@ def train_one_member(
         for ci in range(n_cands):
             if ci > 0:
                 if rank == 0:
-                    model.load_state_dict(cand_sds[ci], strict=True)
+                    try:
+                        model.load_state_dict(cand_sds[ci], strict=True)
+                    except Exception:
+                        traceback.print_exc()
                 broadcast_state(model, world)
             va_bpb = eval_probe_bpb(model, ctok, toks, offs, val_docs, args.stage3_t, rank, world, device, args.probe_max_wins)
             if rank == 0:
@@ -1197,7 +1292,10 @@ def train_one_member(
                     best_val = va_bpb
                     best_idx = ci
         if rank == 0:
-            model.load_state_dict(cand_sds[best_idx], strict=True)
+            try:
+                model.load_state_dict(cand_sds[best_idx], strict=True)
+            except Exception:
+                traceback.print_exc()
         broadcast_state(model, world)
 
         head_tau, cal_val, raw_val = calibrate_head_tau(
@@ -1241,6 +1339,9 @@ def train_one_member(
         "swa_long_n": swa_long.count, "swa_short_n": swa_short.count,
         "head_tau": round(head_tau, 4),
         "val_res1_bpb": round(best_val, 6) if math.isfinite(best_val) else None,
+        "extra_active": bool(extra_active),
+        "extra_curation": (extra_mgr.curation_info if extra_mgr is not None else {}),
+        "extra_stats": (extra_mgr.stats() if extra_mgr is not None else {}),
     }
     del model, opt, gW, ce_ws, cand_sds, swa_long, swa_short, final_sd
     gc.collect()
@@ -1299,6 +1400,14 @@ def main():
         )
         log0(f"Probe: val_res1={len(val_docs)} train_res1={len(train_probe_docs)} excl={len(train_excl)} | P1={st_p1} | P2={st_p2}")
 
+        split_dir = args.data if os.path.isfile(os.path.join(args.data, "tokens.bin")) else os.path.join(args.data, "train")
+        holdout_repos = {meta[1][int(i)] for i in train_excl if int(i) < len(meta[1]) and meta[1][int(i)]}
+        train_res1_repos = {
+            meta[1][i] for i in range(min(len(meta[0]), len(meta[1])))
+            if int(meta[0][i]) == 1 and meta[1][i]
+        }
+        log0(f"Repo novelty sets: holdout_repos={len(holdout_repos)} train_res1_repos={len(train_res1_repos)}")
+
         K = max(1, int(args.num_models))
         rem_total_s = max(10.0, float(args.total_wall_s) - (time.perf_counter() - t_proc_start) - float(args.reserve_end_s))
         per_member_s = rem_total_s / float(K)
@@ -1319,6 +1428,7 @@ def main():
                 resamp_p1, resamp_p2, val_docs, train_probe_docs,
                 rank, world, device, use_cuda, t_proc_start, log0,
                 do_compile=bool(args.compile),
+                split_dir=split_dir, holdout_repos=holdout_repos, train_res1_repos=train_res1_repos,
             )
             member_sds.append(sd_m)
             member_lps.append(lps_m)

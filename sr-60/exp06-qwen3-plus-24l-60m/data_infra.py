@@ -1643,6 +1643,7 @@ class StageLoader:
         pack_fn,
         start_ep: int = 0,
         start_frac: float = 0.0,
+        extra_mgr=None,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -1656,6 +1657,7 @@ class StageLoader:
         self.work_match_block = int(work_match_block)
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
+        self.extra_mgr = extra_mgr
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -1739,6 +1741,7 @@ class StageLoader:
     def _run(self):
         ep = self._cur_ep
         pos = self.ep_step
+        sub_j = 0
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -1754,17 +1757,29 @@ class StageLoader:
                         continue
                 if slot_idx is None:
                     break
-                self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
                 for j in range(self.bl):
-                    b_idx = int(self._perm[base + j])
-                    ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                        self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
+                    extra_out = (
+                        self.extra_mgr.try_sample_bin(T, self.bos_id, self.eos_id)
+                        if self.extra_mgr is not None
+                        else None
                     )
+                    if extra_out is not None:
+                        ids_1d, cats_1d, elig_1d = extra_out
+                    else:
+                        self._load_epoch(ep)
+                        if pos >= self.n_ep_steps:
+                            ep += 1
+                            pos = 0
+                            sub_j = 0
+                            self._load_epoch(ep)
+                        b_idx = int(self._perm[pos * self.B + self.lo + sub_j])
+                        sub_j += 1
+                        if sub_j >= self.bl:
+                            sub_j = 0
+                            pos += 1
+                        ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
+                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
+                        )
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
                     elig_2d[j] = elig_1d
@@ -1784,7 +1799,6 @@ class StageLoader:
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
