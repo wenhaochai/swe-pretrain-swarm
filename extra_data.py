@@ -36,8 +36,12 @@ _RE_B_REPO2 = re.compile(rb'"repo"\s*:\s*"([^"]*)"')
 def _canon_repo_key(rk: str) -> str:
     if not isinstance(rk, str):
         return ""
-    s = rk.strip().lower().replace("/", "_")
-    return s
+    s = rk.strip().lower()
+    if "__" in s:
+        parts = [p for p in s.split("__") if p]
+        if len(parts) >= 2:
+            s = f"{parts[0]}_{parts[1]}"
+    return s.replace("/", "_")
 
 
 def _iter_gz_lines(path: str):

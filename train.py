@@ -206,7 +206,7 @@ def parse():
     ap.add_argument("--max_b_local", type=int, default=1)
     ap.add_argument("--emb_wd", type=float, default=0.02)
     ap.add_argument("--fball_final_scale", type=float, default=1.0)
-    ap.add_argument("--z_loss_coeff", type=float, default=2e-4)
+    ap.add_argument("--z_loss_coeff", type=float, default=0.0)
     ap.add_argument("--logit_softcap", type=int, default=1)
     ap.add_argument("--neftune_eta", type=float, default=0.08)
     ap.add_argument("--emb_drop", type=float, default=0.04)
@@ -738,7 +738,22 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    # Dataset-agnostic SystemBodyMacro (sr-53/macro-static-trunk, nanotb/171 & nanotb/278):
+    # compress only repeatedly observed complete system bodies from /data/train, never a scored field.
+    sys_counts = collections.Counter()
+    if src_dec.eot_id is not None:
+        for idx in cand_idxs[:128]:
+            lo, hi = map(int, src_offs[idx])
+            ends = np.flatnonzero(src_toks[lo:min(hi, lo + 16384)] == src_dec.eot_id)
+            if len(ends):
+                pref, _, _ = src_dec.decode_body(src_toks, lo, lo + int(ends[0]))
+                if pref.startswith(M.SYSTEM_HEADER):
+                    body = pref[len(M.SYSTEM_HEADER):]
+                    if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                        sys_counts[body] += 1
+    bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
+
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -771,6 +786,9 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_bodies = {body: nxt + j for j, body in enumerate(bodies)}
+    nxt += len(bodies)
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -781,6 +799,7 @@ def fit_copy_tokenizer(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
+        system_bodies=system_bodies,
         vocab_size=vocab_size,
         bos_id=bos_id,
         eos_id=eos_id,

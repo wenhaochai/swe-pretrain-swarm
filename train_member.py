@@ -334,8 +334,9 @@ def train_one_member(
         _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
 
     use_dual_surface = bool(getattr(m_args, "use_dual_surface", 1))
+    all_special_ids = list(ctok.special_tokens.values()) + list(getattr(ctok, "system_bodies", {}).values())
     if bool(getattr(m_args, "use_surface_emb", 1)) and (int(m_args.hidden) % 8 == 0):
-        s_rows = LX.surface_rows(ctok.pb, tagger.canon_lut, ctok.special_tokens.values()).to(device)
+        s_rows = LX.surface_rows(ctok.pb, tagger.canon_lut, all_special_ids).to(device)
         model.surface_rows = s_rows
         if use_dual_surface:
             model.head_surface_rows = s_rows
@@ -351,7 +352,7 @@ def train_one_member(
     if pmi_fitted is not None and int(getattr(m_args, "pmi_init_rank", 0)) > 0:
         n_pi, n_po = LX.install_pmi_init(
             model.embed.weight, model.lm_head.weight, pmi_fitted,
-            special_ids=ctok.special_tokens.values(),
+            special_ids=all_special_ids,
         )
         if rank == 0:
             print(
