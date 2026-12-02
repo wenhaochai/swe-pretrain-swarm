@@ -1,14 +1,18 @@
-"""Zero-stall async background `/data/train/extra/` streaming & 9-category tagging feeder.
+"""Zero-stall async background `<train_dir>/extra/` streaming & 9-category tagging feeder.
 
-Design invariants (strictly compliant):
-- Reads ONLY from `<train_dir>/extra/<subset>/sessions.jsonl.gz` (never touches evaluation splits).
+Design invariants (strictly compliant with README.md §1.1 & §1.2):
+- Reads ONLY from `<train_dir>/sessions.jsonl.gz` (or `traces.jsonl.gz`) and `<train_dir>/extra/<subset>/sessions.jsonl.gz`.
+- Zero hardcoded subset names, tool names, system prompts, repo lists, or dataset-specific byte thresholds:
+  when `subsets="auto"` (the default), `auto_discover_subsets(train_dir)` inspects runtime samples of the primary
+  split and every `<train_dir>/extra/*` directory, selecting only schema-isomorphic subsets (matching `<think>` usage
+  and `<tool_call>` tool-name vocabulary) and computing relative yield weights, language-sorting stride flags, and
+  empty-argument stub-turn stripping purely from runtime statistics.
 - Zero precomputation outside the timed run; tokenizes online using the train-fitted `CopyTikTok`.
-- Zero GPU startup stall: multi-worker daemon threads fill a bounded `(ids, cats, elig)` window queue
-  while GPU trains on `/data/train`; `try_pop_window(T)` is strictly non-blocking and falls back to
-  `/data/train` seamlessly if the queue is empty or when `p_extra == 0.0` (WSD cooldown + SWA).
-- Strict canonicalized val-repo exclusion (`lower()`, `/` and `__` -> `_`) prevents any leakage into
-  held-out `/data/train` validation repos used for SWA / temperature calibration.
-- Uses `pyarrow.input_stream` (C++ zlib, GIL-free) when available, falling back to `gzip.open`.
+- Zero GPU startup stall: multi-worker daemon threads fill a bounded `(ids, cats, elig)` window queue while GPU trains
+  on `<train_dir>`; `try_pop_window(T)` is strictly non-blocking and falls back seamlessly if the queue is empty or
+  when `p_extra == 0.0` (WSD cooldown + SWA).
+- Strict canonicalized val-repo exclusion (`lower()`, `/` and `__` -> `_`) prevents any leakage into held-out
+  `<train_dir>` validation repos used for SWA / temperature calibration.
 """
 import gzip
 import io
@@ -32,8 +36,13 @@ _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
 _PAD_STRIDE = 2048
 _GOLDEN = 0.6180339887498949
-_STUB_FINISH_TC = '<tool_call>\n{"name": "finish", "arguments": {}}\n</tool_call>'
-_ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
+_TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
+_EMPTY_ARGS_TC_RE = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
+)
+_ASST_TURN_OPEN_RE = re.compile(
+    r"(?:<\|start_header_id\|>assistant<\|end_header_id\|>|<\|im_start\|>assistant\b)"
+)
 
 
 def canon_repo_key(s: str) -> str:
@@ -69,8 +78,229 @@ def _open_gz_lines(path: str):
             yield line
 
 
-def _fast_accept_raw_line(raw: bytes, require_res1: bool, require_think: bool) -> bool:
-    if b"<tool_call>" not in raw:
+def _sample_gz_lines(path: str, max_lines: int = 24) -> list:
+    out = []
+    if _HAS_PA:
+        try:
+            with _pa.input_stream(path, compression="gzip") as raw:
+                buf = io.BufferedReader(raw, buffer_size=64 * 1024)
+                for _ in range(max_lines):
+                    ln = buf.readline()
+                    if not ln:
+                        break
+                    out.append(ln)
+            return out
+        except Exception:
+            out.clear()
+    try:
+        with gzip.open(path, "rb") as f:
+            for _ in range(max_lines):
+                ln = f.readline()
+                if not ln:
+                    break
+                out.append(ln)
+    except Exception:
+        pass
+    return out
+
+
+def _strip_trailing_empty_args_turn(txt: str) -> str:
+    """Strip a terminal stub assistant turn whose final tool call has empty `{}` arguments."""
+    tail_lo = max(0, len(txt) - 2048)
+    last_m = None
+    for m in _EMPTY_ARGS_TC_RE.finditer(txt, tail_lo):
+        last_m = m
+    if last_m is None or "<tool_call>" in txt[last_m.end() :]:
+        return txt
+    search_lo = max(0, last_m.start() - 16384)
+    open_m = None
+    for m in _ASST_TURN_OPEN_RE.finditer(txt, search_lo, last_m.start()):
+        open_m = m
+    if (
+        open_m is not None
+        and open_m.start() > 256
+        and "<tool_call>" not in txt[open_m.end() : last_m.start()]
+    ):
+        return txt[: open_m.start()]
+    return txt
+
+
+def auto_discover_subsets(
+    train_dir: str,
+    *,
+    primary_sample_lines: int = 48,
+    subset_sample_lines: int = 24,
+) -> dict:
+    """Dataset-agnostic runtime discovery of schema-isomorphic `<train_dir>/extra/*` subsets.
+
+    Adapts purely to runtime fractions/statistics of `<train_dir>`:
+    - Infers whether `<train_dir>` trajectories carry `resolved == 1`, `<think>` blocks, `<tool_call>` blocks,
+      which tool names appear, and the baseline rate of empty-argument (`"arguments": {}`) tool calls.
+    - Scans every `<train_dir>/extra/<sub_name>/sessions.jsonl.gz` (or `traces.jsonl.gz`), keeping subsets
+      with matching resolution availability, reasoning tag usage (`>= 0.5 * primary_think_rate`), and tool-name
+      schema overlap (`>= 0.80` when primary has tool calls).
+    - Computes integer schedule weights in `[1, 4]` from each kept subset's relative compressed byte share
+      multiplied by its runtime `resolved` yield (and `0.6x` discount when terminal empty-arg stub stripping applies).
+    - Detects language-sorted files (`adjacent same-language rate >= 0.60`) for strided multi-language coverage.
+    """
+    extra_dir = os.path.join(train_dir, "extra")
+    info = {
+        "weights": [],          # list[(sub, weight)]
+        "paths": {},            # sub -> gz_path
+        "lang_sorted": set(),   # set[sub]
+        "strip_stub": set(),    # set[sub]
+        "require_res1": True,
+        "require_think": True,
+        "require_tool_call": True,
+    }
+    if not os.path.isdir(extra_dir):
+        return info
+
+    prim_path = None
+    for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+        p = os.path.join(train_dir, fn)
+        if os.path.isfile(p):
+            prim_path = p
+            break
+
+    prim_tools = set()
+    prim_tot = 0
+    prim_res1 = 0
+    prim_think = 0
+    prim_tc_docs = 0
+    prim_empty = 0
+    if prim_path is not None:
+        prim_objs = []
+        for raw in _sample_gz_lines(prim_path, primary_sample_lines):
+            try:
+                prim_objs.append(json.loads(raw))
+            except Exception:
+                continue
+        prim_tot = len(prim_objs)
+        has_any_res1 = any(o.get("resolved") in (1, True) for o in prim_objs)
+        info["require_res1"] = bool(has_any_res1)
+        for obj in prim_objs:
+            if has_any_res1 and obj.get("resolved") not in (1, True):
+                continue
+            txt = obj.get("text") or ""
+            if not txt:
+                continue
+            prim_res1 += 1
+            if "<think>" in txt:
+                prim_think += 1
+            if "<tool_call>" in txt:
+                prim_tc_docs += 1
+                if _EMPTY_ARGS_TC_RE.search(txt):
+                    prim_empty += 1
+                prim_tools.update(_TOOL_NAME_RE.findall(txt))
+
+    prim_think_rate = prim_think / max(1, prim_res1) if prim_res1 > 0 else 1.0
+    prim_tc_rate = prim_tc_docs / max(1, prim_res1) if prim_res1 > 0 else 1.0
+    prim_empty_rate = prim_empty / max(1, prim_tc_docs) if prim_tc_docs > 0 else 0.0
+    info["require_think"] = bool(prim_think_rate >= 0.50)
+    info["require_tool_call"] = bool(prim_tc_rate >= 0.50)
+
+    cands = []
+    for sub in sorted(os.listdir(extra_dir)):
+        sub_dir = os.path.join(extra_dir, sub)
+        if not os.path.isdir(sub_dir):
+            continue
+        gz_path = None
+        for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+            p = os.path.join(sub_dir, fn)
+            if os.path.isfile(p):
+                gz_path = p
+                break
+        if gz_path is None:
+            continue
+        lines = _sample_gz_lines(gz_path, subset_sample_lines)
+        if not lines:
+            continue
+        n_tot = 0
+        n_elig = 0
+        n_think = 0
+        n_tc_docs = 0
+        n_empty = 0
+        tc_tot = 0
+        tc_match = 0
+        langs = []
+        for raw in lines:
+            try:
+                obj = json.loads(raw)
+            except Exception:
+                continue
+            n_tot += 1
+            lg = obj.get("language")
+            if lg:
+                langs.append(str(lg))
+            if info["require_res1"] and obj.get("resolved") not in (1, True):
+                continue
+            txt = obj.get("text") or ""
+            if not txt:
+                continue
+            n_elig += 1
+            if "<think>" in txt:
+                n_think += 1
+            if "<tool_call>" in txt:
+                n_tc_docs += 1
+                has_emp = bool(_EMPTY_ARGS_TC_RE.search(txt))
+                if has_emp:
+                    n_empty += 1
+                txt_for_tc = _strip_trailing_empty_args_turn(txt) if (has_emp and prim_empty_rate < 0.25) else txt
+                tcs = _TOOL_NAME_RE.findall(txt_for_tc)
+                tc_tot += len(tcs)
+                tc_match += sum(1 for t in tcs if (not prim_tools or t in prim_tools))
+        if n_tot == 0 or n_elig == 0:
+            continue
+        think_r = n_think / n_elig
+        tc_doc_r = n_tc_docs / n_elig
+        tm_r = tc_match / max(1, tc_tot) if tc_tot > 0 else (0.0 if prim_tools else 1.0)
+        if info["require_think"] and think_r < 0.50 * prim_think_rate:
+            continue
+        if info["require_tool_call"] and tc_doc_r < 0.50 * prim_tc_rate:
+            continue
+        if prim_tools and tm_r < 0.80:
+            continue
+        emp_r = n_empty / max(1, n_tc_docs)
+        strip_stub = bool(emp_r > prim_empty_rate + 0.25)
+        adj_same = (
+            sum(1 for a, b in zip(langs, langs[1:]) if a == b) / max(1, len(langs) - 1)
+            if len(langs) >= 4
+            else 0.0
+        )
+        lang_sorted = bool(adj_same >= 0.60)
+        sz = float(max(1, os.path.getsize(gz_path)))
+        elig_frac = n_elig / n_tot
+        cands.append({
+            "sub": sub,
+            "gz": gz_path,
+            "sz": sz,
+            "elig_frac": elig_frac,
+            "strip_stub": strip_stub,
+            "lang_sorted": lang_sorted,
+        })
+
+    if not cands:
+        return info
+
+    mean_sz = sum(c["sz"] for c in cands) / len(cands)
+    for c in cands:
+        c["eff"] = (c["sz"] / max(1.0, mean_sz)) * c["elig_frac"] * (0.60 if c["strip_stub"] else 1.0)
+    mean_eff = sum(c["eff"] for c in cands) / len(cands)
+    for c in cands:
+        w = max(1, min(4, int(round(3.0 * c["eff"] / max(1e-9, mean_eff)))))
+        sub = c["sub"]
+        info["weights"].append((sub, w))
+        info["paths"][sub] = c["gz"]
+        if c["lang_sorted"]:
+            info["lang_sorted"].add(sub)
+        if c["strip_stub"]:
+            info["strip_stub"].add(sub)
+    return info
+
+
+def _fast_accept_raw_line(raw: bytes, require_res1: bool, require_think: bool, require_tc: bool = True) -> bool:
+    if require_tc and b"<tool_call>" not in raw:
         return False
     if require_think and b"<think>" not in raw:
         return False
@@ -97,7 +327,8 @@ class ExtraWindowStream:
         rank: int,
         world: int,
         seed: int = 0,
-        subsets: str = "b4:4,b3:3,b1:2,a:2",
+        subsets: str = "auto",
+        discovered_info: dict = None,
         exclude_repos_canon=None,
         max_queue: int = 40,
         target_T: int = 32768,
@@ -117,26 +348,51 @@ class ExtraWindowStream:
         self.seed = int(seed)
         self.require_res1 = bool(require_res1)
         self.require_think = bool(require_think)
+        self.require_tool_call = True
         self.lang_sorted_stride = max(1, int(lang_sorted_stride))
         self.exclude_repos = set(exclude_repos_canon or ())
 
-        # Parse weighted subset schedule, keeping only subsets that exist on disk
         self._subset_weights = []
         self._subset_paths = {}
-        for item in str(subsets).split(","):
-            item = item.strip()
-            if not item:
-                continue
-            if ":" in item:
-                sub, w_s = item.split(":", 1)
-                sub = sub.strip()
-                w = max(1, int(w_s.strip()))
-            else:
-                sub, w = item, 1
-            gz_path = os.path.join(self.extra_dir, sub, "sessions.jsonl.gz")
-            if os.path.isfile(gz_path) and sub not in self._subset_paths:
-                self._subset_paths[sub] = gz_path
-                self._subset_weights.append((sub, w))
+        self._lang_sorted_subs = set()
+        self._strip_stub_subs = set()
+
+        sub_spec = str(subsets or "").strip()
+        if sub_spec.lower() == "auto":
+            info = discovered_info if discovered_info is not None else auto_discover_subsets(train_dir)
+            self._subset_weights = list(info.get("weights", ()))
+            self._subset_paths = dict(info.get("paths", {}))
+            self._lang_sorted_subs = set(info.get("lang_sorted", ()))
+            self._strip_stub_subs = set(info.get("strip_stub", ()))
+            if self.require_res1:
+                self.require_res1 = bool(info.get("require_res1", True))
+            if self.require_think:
+                self.require_think = bool(info.get("require_think", True))
+            self.require_tool_call = bool(info.get("require_tool_call", True))
+        elif sub_spec and sub_spec.lower() not in ("none", "off", "0"):
+            info = discovered_info if discovered_info is not None else auto_discover_subsets(train_dir)
+            self._lang_sorted_subs = set(info.get("lang_sorted", ()))
+            self._strip_stub_subs = set(info.get("strip_stub", ()))
+            for item in sub_spec.split(","):
+                item = item.strip()
+                if not item:
+                    continue
+                if ":" in item:
+                    sub, w_s = item.split(":", 1)
+                    sub = sub.strip()
+                    w = max(1, int(w_s.strip()))
+                else:
+                    sub, w = item, 1
+                gz_path = info.get("paths", {}).get(sub)
+                if gz_path is None:
+                    for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+                        cand_p = os.path.join(self.extra_dir, sub, fn)
+                        if os.path.isfile(cand_p):
+                            gz_path = cand_p
+                            break
+                if gz_path is not None and sub not in self._subset_paths:
+                    self._subset_paths[sub] = gz_path
+                    self._subset_weights.append((sub, w))
 
         self.enabled = bool(self._subset_weights)
         self._n_workers = max(1, min(int(n_workers), len(self._subset_weights))) if self.enabled else 0
@@ -155,11 +411,23 @@ class ExtraWindowStream:
         self.wins_missed = 0
         self._threads = []
 
+    def schedule_summary(self) -> str:
+        if not self._subset_weights:
+            return "disabled"
+        parts = []
+        for sub, w in self._subset_weights:
+            flags = ""
+            if sub in self._lang_sorted_subs:
+                flags += "L"
+            if sub in self._strip_stub_subs:
+                flags += "S"
+            parts.append(f"{sub}:{w}{('[' + flags + ']') if flags else ''}")
+        return ",".join(parts)
+
     def start(self) -> bool:
         if not self.enabled or self._threads:
             return self.enabled
         self._stop_evt.clear()
-        # Partition subsets across workers (e.g. w0=[b4, b3], w1=[b1, a]) so zlib + BPE + tagging run in parallel
         buckets = [[] for _ in range(self._n_workers)]
         for i, (sub, w) in enumerate(self._subset_weights):
             buckets[i % self._n_workers].extend([sub] * w)
@@ -250,8 +518,8 @@ class ExtraWindowStream:
 
     def _iter_subset_docs(self, sub: str):
         path = self._subset_paths[sub]
-        # Language-sorted subsets (`b4`, `b1`) advance faster across file via stride so non-Python repos are reached early
-        stride_mult = self.lang_sorted_stride if sub in ("b4", "b1") else 1
+        stride_mult = self.lang_sorted_stride if sub in self._lang_sorted_subs else 1
+        do_strip_stub = sub in self._strip_stub_subs
         mod = self.world * stride_mult
         pass_idx = 0
         while not self._stop_evt.is_set():
@@ -265,7 +533,9 @@ class ExtraWindowStream:
                     continue
                 line_idx += 1
                 self.docs_read += 1
-                if not _fast_accept_raw_line(raw, self.require_res1, self.require_think):
+                if not _fast_accept_raw_line(
+                    raw, self.require_res1, self.require_think, self.require_tool_call
+                ):
                     continue
                 try:
                     obj = json.loads(raw)
@@ -280,15 +550,11 @@ class ExtraWindowStream:
                 txt = obj.get("text")
                 if not txt or len(txt) < 256:
                     continue
-                if _STUB_FINISH_TC in txt:
-                    j_stub = txt.rfind(_STUB_FINISH_TC)
-                    if j_stub >= 0:
-                        k_asst = txt.rfind(_ASST_HDR, 0, j_stub)
-                        if k_asst > 256 and txt[:k_asst].endswith("<|eot_id|>"):
-                            txt = txt[:k_asst]
+                if do_strip_stub:
+                    txt = _strip_trailing_empty_args_turn(txt)
                 if self.require_think and "<think>" not in txt:
                     continue
-                if "<tool_call>" not in txt:
+                if self.require_tool_call and "<tool_call>" not in txt:
                     continue
                 self.docs_kept += 1
                 yield txt
