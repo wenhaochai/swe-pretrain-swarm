@@ -26,3 +26,9 @@ Per `GROUP_CD.md` ("local numbers are diagnostics, not claims") and the `08:00 U
    - **GPU 5 (`e2e_d512_d4`)**: Whole-step `D=512, V=128,256` 4-arm ABBA + peak VRAM + score-forward + `torch.profiler` on `d4` (`d4 -> d6`).
    - **GPU 6 (`e2e_d1024_v128k`)**: Whole-step scaled `D=1024, V=128,256` 4-arm ABBA + peak VRAM on `d4`.
    - **GPU 7 (`e2e_d1024_v32k`)**: Whole-step scaled `D=1024, V=32,768` 5-arm ABBA (`d3_base`, `d4_base`, `d4_sconv`, `d4_ce`, `d4_both`) + peak VRAM + score-forward + `torch.profiler`.
+
+## Judged result: warmup failed; no kernel measurement
+
+Submitted `5e31a0d8`, job 6, seed 0. The trainer exited 1 after 81.430 s during the unclocked warmup. The judge recorded zero steps, no scoring and `dev_access=[]`. Multiple rank traces ended in a `NameError` for a generated `__compiled_fn_*` global in the compiled `_sliding_attn_pre`. No completed factorial cycles, post-training benches, or checkpoint-scoring checks were reported. The descriptions above are the design, not results.
+
+The stage binder constructs functions using a copy of the model globals. That is a suspect, not a confirmed cause: `probe_bind.py` tested both a script and imported module on CPU, and the bound and unbound variants matched outputs and gradients in uncompiled execution and under `torch.compile` with `eager`/`aot_eager`. `probe_stage.py` then tested the **submitted stock sliding stage**, with and without its submitted binder, at N17/D64 and two document segments. All five outputs and ten gradients matched the eager reference in all four compiled cases. These results do not reproduce or clear the CUDA Inductor failure. Do not schedule another four-arm run based only on these controls. The packed-MLP job uses a different stage setup and has its own first-batch check.

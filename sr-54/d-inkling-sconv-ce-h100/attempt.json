@@ -6,7 +6,15 @@
   "commit_submitted": "5e31a0d8",
   "job": 6,
   "issue": "2d405af",
-  "related_issues": ["1ad04e8", "cf29eb9", "8081b9c", "0c17597", "d261dab", "f1233cb", "2de8f96"],
+  "related_issues": [
+    "1ad04e8",
+    "cf29eb9",
+    "8081b9c",
+    "0c17597",
+    "d261dab",
+    "f1233cb",
+    "2de8f96"
+  ],
   "builds_on": [
     "sr-54/d-inkling-inplace-ce@5107194e",
     "sr-54/d-inkling-static-sconv@2d4ebbd3",
@@ -28,5 +36,25 @@
     "dev_access_strings": 0,
     "copy_pointer_tta_files": 0
   },
-  "status": "queued"
+  "status": "completed_failed",
+  "judge": {
+    "ok": false,
+    "error": "RuntimeError: train.py exited with code 1 after 81.43 s (see /workspace/out/judge/seed0/run/train.log)",
+    "score_seconds": null,
+    "total_seconds": null,
+    "train_wall_seconds": 81.42986352206208,
+    "seeds": {
+      "0": {
+        "clock_ended": false,
+        "clock_seconds": 0.0,
+        "dev_access": [],
+        "exit_code": 1,
+        "killed": false,
+        "seed": 0,
+        "steps": 0,
+        "train_wall_seconds": 81.42986352206208,
+        "wall_seconds": 81.42986352206208
+      }
+    }
+  }
 }

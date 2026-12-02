@@ -1,0 +1,65 @@
+{
+ "torch": "2.10.0+cu128",
+ "rows": [
+  {
+   "backend": "uncompiled",
+   "arm": "module_ref",
+   "result": "exact"
+  },
+  {
+   "backend": "uncompiled",
+   "arm": "bound_ref",
+   "result": "exact"
+  },
+  {
+   "backend": "uncompiled",
+   "arm": "bound_alt",
+   "result": "exact"
+  },
+  {
+   "backend": "uncompiled",
+   "arm": "module_alt",
+   "result": "exact"
+  },
+  {
+   "backend": "eager",
+   "arm": "module_ref",
+   "result": "exact"
+  },
+  {
+   "backend": "eager",
+   "arm": "bound_ref",
+   "result": "exact"
+  },
+  {
+   "backend": "eager",
+   "arm": "bound_alt",
+   "result": "exact"
+  },
+  {
+   "backend": "eager",
+   "arm": "module_alt",
+   "result": "exact"
+  },
+  {
+   "backend": "aot_eager",
+   "arm": "module_ref",
+   "result": "exact"
+  },
+  {
+   "backend": "aot_eager",
+   "arm": "bound_ref",
+   "result": "exact"
+  },
+  {
+   "backend": "aot_eager",
+   "arm": "bound_alt",
+   "result": "exact"
+  },
+  {
+   "backend": "aot_eager",
+   "arm": "module_alt",
+   "result": "exact"
+  }
+ ]
+}

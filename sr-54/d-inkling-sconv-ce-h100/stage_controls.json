@@ -1,0 +1,27 @@
+{
+ "torch": "2.10.0+cu128",
+ "outputs": 5,
+ "gradients": 10,
+ "rows": [
+  {
+   "backend": "eager",
+   "kind": "module",
+   "different": []
+  },
+  {
+   "backend": "eager",
+   "kind": "bound",
+   "different": []
+  },
+  {
+   "backend": "aot_eager",
+   "kind": "module",
+   "different": []
+  },
+  {
+   "backend": "aot_eager",
+   "kind": "bound",
+   "different": []
+  }
+ ]
+}
