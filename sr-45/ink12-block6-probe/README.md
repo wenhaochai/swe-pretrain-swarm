@@ -30,3 +30,14 @@ This supports six-layer grouping on this short-context panel; intervals resample
 | 19 | Transfer | 3.30122 | 3.28704 | −0.01418 [−0.02964,−0.00082] | 20/32 |
 
 Both two-boundary placements beat the four-boundary block-3 control in pooled BPB on both panels at both seeds. The 7-vs-6 ordering switches with seed, so alignment to the 5:1 attention cycle is not necessary for the observed improvement, and these results do not establish the exact best boundary or the cause of the block-3 gap. Intervals describe repo variation within each fit. Keep the staged block-6 candidate; no block-7 archive or official submission.
+
+**Remove the interior boundary.** The `--attn_res_block 12` arm has only boundary 0 (not a plain residual network); block 6 has boundaries 0 and 6. All 337 initial tensors matched at each seed. New D112/I336 fits ran 48 updates / 24,576 tokens with matching tokenizer bytes, settings except grouping, selection/probe summaries and logged LR. Each block-6 score and both panel digests reproduced exactly.
+
+| Seed | Panel (32 repos each) | Block 6 | Block 12 | Block 12 − 6 (paired repo-bootstrap 95%) | Repos favoring 12 |
+|---|---|---:|---:|---:|---:|
+| 7 | Original | 3.17509 | 3.16214 | −0.01295 [−0.02707,+0.00020] | 17/32 |
+| 7 | Transfer | 3.25149 | 3.23065 | −0.02083 [−0.03806,−0.00604] | 18/32 |
+| 19 | Original | 3.24205 | 3.21039 | −0.03166 [−0.04435,−0.01836] | 26/32 |
+| 19 | Transfer | 3.30122 | 3.26436 | −0.03686 [−0.04961,−0.02381] | 28/32 |
+
+Removing boundary 6 improves pooled middle-argument BPB in all four comparisons; the seed-7 original interval narrowly crosses zero. The two panels are disjoint but reused across seeds; these intervals condition on each fit. This supports testing whether the advantage persists beyond 48 updates, not dropping Block AttnRes entirely or inferring a production 32K gain. Neither staged archive changed.
