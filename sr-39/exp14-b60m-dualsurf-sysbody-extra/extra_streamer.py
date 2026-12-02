@@ -48,13 +48,25 @@ DEFAULT_TIER_WEIGHTS = {
 }
 
 
-def normalize_extra_text(text: str, subset: str) -> str:
-    """Losslessly aligns OpenHands-twin c8/c11/c12 tool names (`bash`->`execute_bash`, `submit`->`finish`) to /data/train schema."""
-    if subset in ("c8", "c11", "c12"):
-        if '<tool_call>\n{"name": "bash",' in text:
-            text = text.replace('<tool_call>\n{"name": "bash",', '<tool_call>\n{"name": "execute_bash",')
-        if '<tool_call>\n{"name": "submit",' in text:
-            text = text.replace('<tool_call>\n{"name": "submit",', '<tool_call>\n{"name": "finish",')
+_SYS_HDR = "<|start_header_id|>system<|end_header_id|>"
+
+
+def normalize_extra_text(text: str, subset: str = "", modal_sys_body: str = "") -> str:
+    """Losslessly aligns extra/ tool names, OBSERVATION banners, and <system> body to /data/train schema."""
+    if modal_sys_body:
+        bos = "<|begin_of_text|>"
+        start = len(bos) if text.startswith(bos) else 0
+        if text.startswith(_SYS_HDR, start):
+            sb = start + len(_SYS_HDR)
+            end = text.find("<|eot_id|>", sb, sb + 32780)
+            if end >= 0 and text[sb:end] != modal_sys_body:
+                text = text[:sb] + modal_sys_body + text[end:]
+    if '<tool_call>\n{"name": "bash",' in text:
+        text = text.replace('<tool_call>\n{"name": "bash",', '<tool_call>\n{"name": "execute_bash",')
+    if '<tool_call>\n{"name": "submit",' in text:
+        text = text.replace('<tool_call>\n{"name": "submit",', '<tool_call>\n{"name": "finish",')
+    if "<tool_response>OBSERVATION:\n" in text:
+        text = text.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
     return text
 
 
@@ -245,7 +257,19 @@ class ExtraShardStreamer:
         self.holdout_repos_norm = frozenset(holdout_repos_norm or ())
         self.rank = int(rank)
         self.world = max(1, int(world))
-        self.sources = parse_extra_sources(sources_spec)
+        self.modal_sys_body = next(iter((getattr(ctok, "system_bodies", None) or {}).keys()), "")
+        parsed_sources = parse_extra_sources(sources_spec)
+        if os.path.isdir(self.extra_root):
+            avail = [s for s in parsed_sources if os.path.isfile(os.path.join(self.extra_root, s[0], "sessions.jsonl.gz"))]
+            if not avail:
+                avail = [
+                    (fn, 1, 1.0)
+                    for fn in sorted(os.listdir(self.extra_root))
+                    if os.path.isfile(os.path.join(self.extra_root, fn, "sessions.jsonl.gz"))
+                ]
+            self.sources = avail
+        else:
+            self.sources = parsed_sources
         self.my_tasks = _partition_sources_for_rank(self.sources, self.rank, self.world)
         self.max_toks = max(1_000_000, int(max_toks) // self.world)
         self.shard_target_toks = max(256_000, int(shard_target_toks))
@@ -468,10 +492,20 @@ class ExtraShardStreamer:
                                 continue
                             hdr = raw_line[:512]
                             if res_mode == 1:
-                                if (b'"resolved": 1' not in hdr) and (b'"resolved":1' not in hdr):
+                                if (
+                                    (b'"resolved": 1' not in hdr)
+                                    and (b'"resolved":1' not in hdr)
+                                    and (b'"resolved": true' not in hdr)
+                                    and (b'"resolved":true' not in hdr)
+                                ):
                                     continue
                             elif res_mode == 0:
-                                if (b'"resolved": 1' in hdr) or (b'"resolved":1' in hdr):
+                                if (
+                                    (b'"resolved": 1' in hdr)
+                                    or (b'"resolved":1' in hdr)
+                                    or (b'"resolved": true' in hdr)
+                                    or (b'"resolved":true' in hdr)
+                                ):
                                     continue
                             if b"<think>" not in raw_line:
                                 src_skip_nothink += 1
@@ -497,7 +531,7 @@ class ExtraShardStreamer:
                             if not txt or "<think>" not in txt:
                                 src_skip_nothink += 1
                                 continue
-                            txt = normalize_extra_text(txt, sub)
+                            txt = normalize_extra_text(txt, sub, self.modal_sys_body)
                             lg = str(d.get("language") or "unk").lower()
                             pending_texts.append(txt)
                             pending_langs.append(lg)
