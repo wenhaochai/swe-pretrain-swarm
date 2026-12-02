@@ -32,8 +32,9 @@
     "cpu_inductor_widths": "not compared: stock compilation exited 1 (InvalidCxxCompiler: no working g++)"
   },
   "device_target": {"world_size": 8, "hidden": 512, "inter": 672, "layers": 12, "loop_num_passes": 3, "global_batch": 8, "seq_len": 32768},
-  "status": "prepared_not_submitted",
-  "job": null,
+  "status": "queued",
+  "job": 7,
+  "payload_commit": "618c103a",
   "dev_bpb": null,
-  "notes": "Hardware diagnostic for the MLP alone on a live 3-pass trajectory; no GPU equivalence, speed or dev result yet. Previous sr-54 job 6 is a separate static-ShortConv/CE experiment."
+  "notes": "Hardware diagnostic for the MLP alone on a live 3-pass trajectory; no GPU equivalence, speed or dev result yet. Job 6 failed in its separate copied-global compiled stage before the first update."
 }
