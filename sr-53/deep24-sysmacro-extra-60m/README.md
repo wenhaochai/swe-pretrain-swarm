@@ -22,6 +22,14 @@
    - Constructs `SourceDecoder` on rank `0` only (`sr-53/static-root-source`) with `_setup_ready.json` failure handoff (`sr-56/fasttag-ready-guard`).
    - Disables mid-training diagnostic `eval_milestones`, `seen_eval_docs`, and `K = 1` `collect_member_val_logprobs` while retaining held-out train-repo `Sphere-SWA` selection; uses `budget.json = {"test_time_adaptation": false}` with `--target_train_wall 3495.0` so `total_seconds` targets `~3,530 s <= 3,600 s` without risking hard `3,600 s` `over_budget` termination.
 
+## Official Speedrun Result (`nanotb/341` / `auto/341.json`, Job 5)
+- **NEW `#1` `<= 3600 s` overall & pure-static** (`sr-53` simultaneously holds `#1 <= 900 s` `0.14898`, `#1 <= 1800 s` `0.13400`, and `#1 <= 3600 s` `0.12084`):
+  - **`dev_bpb_tool_args = 0.12084` (`0.1208386431`)** (`-0.00209` vs `sr-68/exp06b` `0.12293`, `-0.00036` vs `sr-26/exp08` `0.12120`, `-0.00041` vs `sr-40/exp10` `0.12125`)
+  - `dev_bpb = 0.124077`, `dev_bpb_tool_call = 0.109133`, `dev_bpb_reply = 0.232872`
+  - `steps = 9,479` (`2.485B` tokens, `0.73M tok/s`, `mean_step_s = 0.3579 s`, held-out train-repo `val_bpb = 0.115639` over `433,670` bytes)
+  - `train_wall_seconds = 3503.52 s`, `score_seconds = 32.90 s` (`~9.3 s` faster than `42.05–42.35 s` peers via `static-meta-load` + `static-head-cast` + `SystemBodyMacro`), **`total_seconds = 3536.45 s`**
+  - Checks: `roundtrip=True, offsets=True, causal=True (0.0), stateless=True (0.0), dev_access=[], test_time_adaptation=False`
+
 ## Compliance & Pure-Static Audit
 - Pure-static (`test_time_adaptation = false`); zero copy/pointer/suffix/cache modules or scoring state across calls/windows.
 - Strictly from scratch on `/data/train` (+ `/data/train/extra`); zero `/data/dev` access; all vocabulary/prompt/data rules computed dynamically at runtime.
