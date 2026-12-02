@@ -251,7 +251,7 @@ def _extract_sys_body(txt: str) -> str:
     return txt[:eot0 + 10] if eot0 > 0 else ""
 
 
-def _sample_session_features(gz_path: str, max_resolved: int = 24, max_scan: int = 160) -> dict:
+def _sample_session_features(gz_path: str, max_resolved: int = 24, max_scan: int = 160, allowed_rows=None) -> dict:
     """Samples up to `max_resolved` `resolved=1` sessions from `gz_path` to infer runtime schema features."""
     sys_counts = collections.Counter()
     tool_counts = collections.Counter()
@@ -261,6 +261,7 @@ def _sample_session_features(gz_path: str, max_resolved: int = 24, max_scan: int
     ws_roots = collections.Counter()
     sample_rhashes = []
 
+    row_idx = 0
     n_scanned = 0
     n_res1 = 0
     n_think = 0
@@ -274,6 +275,10 @@ def _sample_session_features(gz_path: str, max_resolved: int = 24, max_scan: int
             for line in fg:
                 if n_scanned >= max_scan or n_res1 >= max_resolved:
                     break
+                cur_row = row_idx
+                row_idx += 1
+                if allowed_rows is not None and cur_row not in allowed_rows:
+                    continue
                 n_scanned += 1
                 p_t = line.find('"text"', 0, 1024)
                 hdr = line[:p_t] if p_t > 0 else line[:640]
@@ -393,10 +398,9 @@ def _sample_session_features(gz_path: str, max_resolved: int = 24, max_scan: int
 def _scan_primary_repo_index(primary_gz: str, doc_indices_path: str, max_scan_s: float = 18.0):
     """Infers runtime target harness profile + active `resolved=1` repo hashes from primary `--data`."""
     t_s0 = time.perf_counter()
-    profile = _sample_session_features(primary_gz, max_resolved=24, max_scan=128) if (primary_gz and os.path.isfile(primary_gz)) else {}
     res1_hashes = set()
     if not primary_gz or not os.path.isfile(primary_gz):
-        return profile, res1_hashes
+        return {}, res1_hashes
     active_idx_set = None
     max_active_idx = -1
     if doc_indices_path and os.path.isfile(doc_indices_path):
@@ -407,6 +411,9 @@ def _scan_primary_repo_index(primary_gz: str, doc_indices_path: str, max_scan_s:
                 active_idx_set = set(int(x) for x in di.tolist())
         except Exception:
             active_idx_set = None
+    profile = _sample_session_features(
+        primary_gz, max_resolved=24, max_scan=128, allowed_rows=active_idx_set
+    )
     try:
         import pyarrow as pa
 
@@ -747,29 +754,38 @@ def _stream_subset_worker(spec: dict) -> dict:
 
     lens_list, ph_list, sh_list, rh_list = [], [], [], []
     written_toks = 0
+    written_py_toks = 0
+    written_non_py_toks = 0
+    pending_py_est = 0
+    pending_non_py_est = 0
     kept_docs = 0
     scanned_docs = 0
     kept_non_py = 0
     kept_comp = 0
     r2_py_seen = 0
+    gz_size_bytes = max(1, os.path.getsize(gz_path))
+    use_file_pacing = (max_docs <= 0)
 
-    batch_texts, batch_rhashes = [], []
+    batch_texts, batch_rhashes, batch_non_py = [], [], []
     BATCH_SZ = 32
 
     def _flush_batch(f_u16, f_u8):
-        nonlocal written_toks, kept_docs
+        nonlocal written_toks, written_py_toks, written_non_py_toks, pending_py_est, pending_non_py_est, kept_docs
         if not batch_texts:
             return True
         try:
             if shutil.disk_usage(out_dir).free < min_free_bytes:
                 batch_texts.clear()
                 batch_rhashes.clear()
+                batch_non_py.clear()
+                pending_py_est = 0
+                pending_non_py_est = 0
                 return False
         except OSError:
             pass
         enc_list = ctok.encode_batch(batch_texts, num_threads=enc_threads)
         u16_parts, u8_parts = [], []
-        for ids, rh in zip(enc_list, batch_rhashes):
+        for ids, rh, is_np in zip(enc_list, batch_rhashes, batch_non_py):
             n_i = len(ids) + 2
             if n_i < 64:
                 continue
@@ -801,6 +817,10 @@ def _stream_subset_worker(spec: dict) -> dict:
             sh_list.append(np.uint64(sh))
             rh_list.append(np.int64(rh))
             written_toks += n_i
+            if is_np:
+                written_non_py_toks += n_i
+            else:
+                written_py_toks += n_i
             kept_docs += 1
             if written_toks >= max_toks or (max_docs > 0 and kept_docs >= max_docs):
                 break
@@ -810,105 +830,148 @@ def _stream_subset_worker(spec: dict) -> dict:
             f_u8.write(np.concatenate(u8_parts).tobytes())
         batch_texts.clear()
         batch_rhashes.clear()
+        batch_non_py.clear()
+        pending_py_est = 0
+        pending_non_py_est = 0
         return (written_toks < max_toks) and (max_docs <= 0 or kept_docs < max_docs)
 
     with open(u16_path, "wb") as f_u16, open(u8_path, "wb") as f_u8:
-        stream = pa.input_stream(gz_path, compression="gzip", buffer_size=8 << 20)
-        buf = bytearray()
-        stop_now = False
-        while not stop_now:
-            if time.perf_counter() - t0 >= budget_s:
-                break
-            chunk = stream.read(2 << 20)
-            if not chunk:
-                break
-            pos = 0
-            while True:
-                nl = chunk.find(b"\n", pos)
-                if nl < 0:
-                    buf.extend(chunk[pos:])
+        osf = pa.OSFile(gz_path, "r")
+        stream = pa.CompressedInputStream(osf, "gzip")
+        try:
+            buf = bytearray()
+            stop_now = False
+            while not stop_now:
+                el = time.perf_counter() - t0
+                if el >= budget_s:
                     break
-                if buf:
-                    buf.extend(chunk[pos:nl])
-                    raw_line = bytes(buf)
-                    buf.clear()
+                chunk = stream.read(4 << 20)
+                if not chunk:
+                    break
+                if use_file_pacing:
+                    frac_file = min(1.0, osf.tell() / gz_size_bytes)
+                    if el >= 1.5 and frac_file > 0.005:
+                        reach = min(1.0, max(frac_file + 0.01, budget_s * (frac_file / el) * 0.92))
+                    else:
+                        reach = 1.0
+                    prog = min(1.0, frac_file / max(0.05, reach))
+                    tail_ramp = max(0.0, (prog - 0.80) / 0.20)
+                    py_cap_now = int(max_toks * min(1.0, 0.05 + 0.77 * prog + 0.18 * tail_ramp))
+                    non_py_cap_now = int(max_toks * min(1.0, 0.28 + 0.72 * prog))
                 else:
-                    raw_line = chunk[pos:nl]
-                pos = nl + 1
-                if not raw_line:
-                    continue
-                scanned_docs += 1
+                    py_cap_now = max_toks
+                    non_py_cap_now = max_toks
+                pos = 0
+                while True:
+                    nl = chunk.find(b"\n", pos)
+                    if nl < 0:
+                        buf.extend(chunk[pos:])
+                        break
+                    if buf:
+                        buf.extend(chunk[pos:nl])
+                        raw_line = bytes(buf)
+                        buf.clear()
+                    else:
+                        raw_line = chunk[pos:nl]
+                    pos = nl + 1
+                    if not raw_line:
+                        continue
+                    scanned_docs += 1
 
-                p_txt = raw_line.find(b'"text"', 0, 1024)
-                hdr_slice = raw_line[:p_txt] if p_txt > 0 else raw_line[:640]
-                if b'"resolved": 1' not in hdr_slice and b'"resolved": true' not in hdr_slice and b'"resolved":1' not in hdr_slice:
-                    continue
+                    p_txt = raw_line.find(b'"text"', 0, 1024)
+                    hdr_slice = raw_line[:p_txt] if p_txt > 0 else raw_line[:640]
+                    if b'"resolved": 1' not in hdr_slice and b'"resolved": true' not in hdr_slice and b'"resolved":1' not in hdr_slice:
+                        continue
+                    if use_file_pacing and (written_py_toks + pending_py_est) >= py_cap_now:
+                        if b'"language": "python"' in hdr_slice or b'"language"' not in hdr_slice:
+                            continue
 
-                rk_canon = ""
-                lang = "python"
-                rh = 0
-                is_comp = True
-                if p_txt > 2:
+                    rk_canon = ""
+                    lang = "python"
+                    rh = 0
+                    is_comp = True
+                    if p_txt > 2:
+                        try:
+                            h_obj = json.loads(raw_line[:p_txt - 2] + b"}")
+                            rk_canon = canon_repo_key(h_obj.get("repo_key") or h_obj.get("repo") or "")
+                            lang = str(h_obj.get("language") or "python").strip().lower()
+                        except Exception:
+                            rk_canon = ""
+                    if rk_canon:
+                        rh = hash_repo_key(rk_canon)
+                        if rh in holdout_hashes:
+                            continue
+                        is_comp = (rh not in res1_hashes)
+                    else:
+                        rh = hash_repo_key(f"__ext_{sub_name}_{scanned_docs}__")
+
+                    is_non_py = (lang != "python")
+                    if use_file_pacing:
+                        if is_non_py:
+                            if (written_non_py_toks + pending_non_py_est) >= non_py_cap_now:
+                                continue
+                        else:
+                            if (written_py_toks + pending_py_est) >= py_cap_now:
+                                continue
+                    if not is_comp and not is_non_py and r2_py_stride > 1:
+                        r2_py_seen += 1
+                        if (r2_py_seen % r2_py_stride) != 1:
+                            continue
+
+                    if b"<tool_call>" not in raw_line:
+                        continue
+                    if prim_has_think and b"<think>" not in raw_line:
+                        continue
+                    if b'"name": "think"' in raw_line:
+                        continue
                     try:
-                        h_obj = json.loads(raw_line[:p_txt - 2] + b"}")
-                        rk_canon = canon_repo_key(h_obj.get("repo_key") or h_obj.get("repo") or "")
-                        lang = str(h_obj.get("language") or "python").strip().lower()
+                        obj = json.loads(raw_line)
                     except Exception:
-                        rk_canon = ""
-                if rk_canon:
-                    rh = hash_repo_key(rk_canon)
-                    if rh in holdout_hashes:
                         continue
-                    is_comp = (rh not in res1_hashes)
-                else:
-                    rh = hash_repo_key(f"__ext_{sub_name}_{scanned_docs}__")
-
-                is_non_py = (lang != "python")
-                if not is_comp and not is_non_py and r2_py_stride > 1:
-                    r2_py_seen += 1
-                    if (r2_py_seen % r2_py_stride) != 1:
+                    rv = obj.get("resolved")
+                    if rv is not True and rv != 1 and str(rv) != "1":
                         continue
-
-                if b"<tool_call>" not in raw_line:
-                    continue
-                if prim_has_think and b"<think>" not in raw_line:
-                    continue
-                if b'"name": "think"' in raw_line:
-                    continue
-                try:
-                    obj = json.loads(raw_line)
-                except Exception:
-                    continue
-                rv = obj.get("resolved")
-                if rv is not True and rv != 1 and str(rv) != "1":
-                    continue
-                txt = obj.get("text")
-                if not txt or (prim_has_think and "<think>" not in txt):
-                    continue
-                if txt.startswith("<|begin_of_text|>"):
-                    txt = txt[17:]
-                if txt.endswith("<|end_of_text|>"):
-                    txt = txt[:-15]
-                if norm_cfg:
-                    txt = _normalize_extra_session(txt, rk_canon, train_sys_body, norm_cfg)
-                    if "<tool_call>" not in txt:
+                    txt = obj.get("text")
+                    if not txt or (prim_has_think and "<think>" not in txt):
                         continue
+                    if txt.startswith("<|begin_of_text|>"):
+                        txt = txt[17:]
+                    if txt.endswith("<|end_of_text|>"):
+                        txt = txt[:-15]
+                    if norm_cfg:
+                        txt = _normalize_extra_session(txt, rk_canon, train_sys_body, norm_cfg)
+                        if "<tool_call>" not in txt:
+                            continue
 
-                if is_non_py:
-                    kept_non_py += 1
-                if is_comp:
-                    kept_comp += 1
-                batch_texts.append(txt)
-                batch_rhashes.append(rh)
-                if len(batch_texts) >= BATCH_SZ:
-                    if not _flush_batch(f_u16, f_u8):
-                        stop_now = True
-                        break
-                    if time.perf_counter() - t0 >= budget_s:
-                        stop_now = True
-                        break
-        if not stop_now and batch_texts and (time.perf_counter() - t0 < budget_s + 2.0):
-            _flush_batch(f_u16, f_u8)
+                    est_t = max(64, len(txt) >> 2)
+                    if is_non_py:
+                        kept_non_py += 1
+                        pending_non_py_est += est_t
+                    else:
+                        pending_py_est += est_t
+                    if is_comp:
+                        kept_comp += 1
+                    batch_texts.append(txt)
+                    batch_rhashes.append(rh)
+                    batch_non_py.append(is_non_py)
+                    if len(batch_texts) >= BATCH_SZ:
+                        if not _flush_batch(f_u16, f_u8):
+                            stop_now = True
+                            break
+                        if time.perf_counter() - t0 >= budget_s:
+                            stop_now = True
+                            break
+            if not stop_now and batch_texts and (time.perf_counter() - t0 < budget_s + 2.0):
+                _flush_batch(f_u16, f_u8)
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+            try:
+                osf.close()
+            except Exception:
+                pass
 
     np.savez(
         meta_path,
@@ -951,7 +1014,7 @@ def _run_builder_main(cfg_path: str):
     doc_indices_path = str(cfg.get("doc_indices_path") or "")
     holdout_hashes = set(int(x) for x in cfg.get("holdout_hashes", []))
 
-    max_scan_s = min(18.0, max(1.5, 0.22 * float(cfg["budget_s"])))
+    max_scan_s = min(14.0, max(1.5, 0.13 * float(cfg["budget_s"])))
     profile, res1_hashes = _scan_primary_repo_index(primary_gz, doc_indices_path, max_scan_s=max_scan_s)
     train_sys_body = str(profile.get("dom_sys") or "")
     prim_has_think = float(profile.get("think_rate", 1.0)) >= 0.50
@@ -1120,7 +1183,7 @@ class AsyncExtraCuratedBuilder:
             r2_stride_sorted = 1
         else:
             wall_ref = float(target_train_wall) if float(target_train_wall) > 60.0 else 900.0
-            budget_s = min(240.0, max(28.0, 0.12 * wall_ref))
+            budget_s = min(240.0, max(28.0, 0.095 * wall_ref))
             max_toks_eff = max(64_000_000, min(int(max_toks), 1_350_000_000))
             max_docs_per = 0
             n_workers = min(9, max(2, n_cpu // 4))

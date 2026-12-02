@@ -16,7 +16,7 @@
     "sr-54/static-piece-decode@d4cd066b"
   ],
   "control": "auto/297.json",
-  "submission_sha256": "958f40c66bdb8a894d2447011c0e5c8278dc90b7048a92925871606bdf1cf098",
+  "submission_sha256": "03021974bf0d544c864b18c74a08074ce167dea11b3f2f4c4bf8b9d53c8b8af6",
   "budget_seconds": 3600,
   "target_train_wall": 3432.0,
   "pure_static": true,

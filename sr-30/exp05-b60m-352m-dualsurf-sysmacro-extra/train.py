@@ -4004,7 +4004,7 @@ def _run_main():
                         if rank == 0:
                             try:
                                 ext_res, ext_s, ext_err = extra_builder.try_join(
-                                    max_wait_s=(8.0 if smoke_small else 0.25), force_kill=False
+                                    max_wait_s=(8.0 if smoke_small else 18.0), force_kill=False
                                 )
                                 if ext_res is not None and int(ext_res.get("total_docs", 0)) > 0 and int(ext_res.get("total_toks", 0)) > 0:
                                     ext_m = np.load(ext_res["meta_path"])
