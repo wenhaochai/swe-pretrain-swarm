@@ -4,7 +4,7 @@
   "setup": "unlimited",
   "name": "exp07-k3-mhgau-extra-6h",
   "job": 6,
-  "status": "submitting",
+  "status": "submitted",
   "submission_sha256": "bbaa6c423324c14d2a4ddd4fd6952173090dd83806209575e29221c30a0f6dae",
   "budget_seconds": 21600,
   "test_time_adaptation": false,
