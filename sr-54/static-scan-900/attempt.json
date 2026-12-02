@@ -1,9 +1,11 @@
 {
   "issue": "7d5d2d0",
-  "job": null,
+  "job": 5,
+  "status": "queued",
   "dev_bpb": null,
   "archive_bytes": 88815,
   "submission_sha256": "baa23908101d25e21fec97f3d2b1d498e275cee2cd733644dbdb34a083e609bc",
   "control_job": 4,
-  "notes": "Staged, not dispatched. Scan-only loader change."
+  "control_auto_id": "nanotb/305",
+  "notes": "Dispatched unchanged preregistered scan-only loader screen as official job 5 after job 4 (auto/305.json: 0.15272037438734848 in 824.183531 s, 3207 steps) completed and was recorded; initial status queued, no dev score yet."
 }
