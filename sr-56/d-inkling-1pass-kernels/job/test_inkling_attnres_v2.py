@@ -36,6 +36,9 @@ def test_equivalence(stock, monkeypatch, op, nb):
         assert ar._HAS_TRITON
         monkeypatch.setattr(ar, '_use_triton', lambda *args: True)
         monkeypatch.setattr(ar, '_rows_per_cta', lambda *args: 4)
+        # Exercise a full four-row tile followed by a one-row tail, including
+        # the nonzero starting offsets of every query and parameter-gradient CTA.
+        monkeypatch.setattr(ar, '_NQ_SCRATCH_BYTES', 4 * 3 * 67 * (nb + 1) * 4)
     torch.manual_seed(2026)
     n, d, eps = 5, 67, 1e-5  # multiple CTAs, partial last CTA and masked D lanes
     def rand(*shape, dtype=torch.float32):

@@ -2,9 +2,8 @@
 
 The kernels process a full hidden row, optionally applying weighted RMSNorm
 before writing the residual mixture. Multi-query backward writes per-query
-partial gradients that are reduced by PyTorch: the partial and completed-block
-gradients alone require (nb + 1) * nq * N * D * 4 bytes of temporary storage,
-in addition to parameter-gradient buffers and reduction outputs. Cross-pass
+partial gradients in row tiles. The reusable (nb + 1) * nq scratch vectors
+are limited to 128 MiB, separate from output and parameter-gradient buffers. Cross-pass
 message mixing with more than three queries uses PyTorch when gradients are
 enabled. CPU and unsupported sizes also use PyTorch implementations.
 """
@@ -23,6 +22,12 @@ except Exception:
     _HAS_TRITON = False
 
 MAX_FUSED_BLOCKS = 12
+_NQ_SCRATCH_BYTES = 128 << 20
+
+
+def _nq_tile_rows(n, d, nb, nq, rows):
+    per_row = (nb + 1) * nq * d * 4
+    return min(n, max(1, _NQ_SCRATCH_BYTES // (per_row * rows)) * rows)
 
 
 def _pick_block_d(D: int) -> int:
@@ -584,7 +589,7 @@ if _HAS_TRITON:
         DB6_PART_ptr, DB7_PART_ptr, DB8_PART_ptr, DB9_PART_ptr, DB10_PART_ptr, DB11_PART_ptr,
         stride_dyq, stride_dyn, stride_pn, stride_bn, stride_probq, stride_probn,
         stride_dpq, stride_dpn, stride_dbq, stride_dbn,
-        N, D: tl.constexpr, NUM_R_CTAS, scale,
+        N, D: tl.constexpr, NUM_R_CTAS, stride_rmq, scale,
         NB: tl.constexpr,
         FUSE_LN: tl.constexpr,
         BLOCK_D: tl.constexpr,
@@ -642,7 +647,7 @@ if _HAS_TRITON:
                     if NB > 9: m_vec += pr9 * b9
                     if NB > 10: m_vec += pr10 * b10
                     if NB > 11: m_vec += pr11 * b11
-                    rstd_m = tl.load(RSTD_M_ptr + pid_q * N + row).to(tl.float32)
+                    rstd_m = tl.load(RSTD_M_ptr + pid_q * stride_rmq + row).to(tl.float32)
                     m_hat = m_vec * rstd_m
                     dw_acc += dy * m_hat
                     dy_w = dy * ln_w
@@ -906,33 +911,35 @@ class _BlockAttnResNQFn(torch.autograd.Function):
         rows = _rows_per_cta(N, bd, nb, nq)
         num_r = triton.cdiv(N, rows)
 
-        dp_part = torch.empty((nq, N, D), device=p_c.device, dtype=torch.float32)
+        tile = _nq_tile_rows(N, D, nb, nq, rows)
+        scratch = torch.empty((nb + 1, nq, tile, D), device=p_c.device, dtype=torch.float32)
+        outputs = [torch.empty_like(t) for t in (p_c, *b_list)]
         dq_part = torch.empty((nq, num_r, D), device=p_c.device, dtype=torch.float32)
-        dw_part = torch.empty((nq, num_r, D), device=p_c.device, dtype=torch.float32) if fuse_ln else dq_part
-        db_parts = [torch.empty((nq, N, D), device=p_c.device, dtype=torch.float32) for _ in range(nb)]
-
-        b_ptrs = _pad_block_ptrs(b_list, p_c)
+        dw_part = torch.empty_like(dq_part) if fuse_ln else dq_part
+        dp_part, *db_parts = scratch.unbind(0)
         db_ptrs = _pad_block_ptrs(db_parts, dp_part)
-        stride_bn = b_list[0].stride(0) if nb > 0 else D
-        stride_dbq = db_parts[0].stride(0) if nb > 0 else (N * D)
-        stride_dbn = db_parts[0].stride(1) if nb > 0 else D
 
-        _ar_nq_bwd_kernel[(num_r, nq)](
-            dy_c, p_c, q_c, w_c if fuse_ln else p_c,
-            *b_ptrs,
-            rstd_p, probs, rstd_m if fuse_ln else rstd_p,
-            dp_part, dq_part, dw_part,
-            *db_ptrs,
-            dy_c.stride(0), dy_c.stride(1), p_c.stride(0), stride_bn, probs.stride(0), probs.stride(1),
-            dp_part.stride(0), dp_part.stride(1), stride_dbq, stride_dbn,
-            N, D, num_r, scale,
-            NB=nb, FUSE_LN=fuse_ln, BLOCK_D=bd, ROWS_PER_CTA=rows,
-            num_warps=_pick_warps(bd),
-        )
-        dp = dp_part.sum(dim=0).to(ctx.p_dtype)
+        for start in range(0, N, tile):
+            length = min(tile, N - start)
+            b_ptrs = _pad_block_ptrs([t[start:] for t in b_list], p_c)
+            _ar_nq_bwd_kernel[(triton.cdiv(length, rows), nq)](
+                dy_c[:, start:], p_c[start:], q_c, w_c if fuse_ln else p_c,
+                *b_ptrs,
+                rstd_p[start:], probs[:, start:], rstd_m[:, start:] if fuse_ln else rstd_p,
+                dp_part, dq_part[:, start // rows:], dw_part[:, start // rows:],
+                *db_ptrs,
+                dy_c.stride(0), dy_c.stride(1), D, D, probs.stride(0), probs.stride(1),
+                tile * D, D, tile * D, D,
+                length, D, num_r, N, scale,
+                NB=nb, FUSE_LN=fuse_ln, BLOCK_D=bd, ROWS_PER_CTA=rows,
+                num_warps=_pick_warps(bd),
+            )
+            for src, dst in zip(scratch.unbind(0), outputs):
+                # Accumulate in FP32 and cast once, as in the untiled backward.
+                dst[start:start + length].copy_(src[:, :length].sum(dim=0))
+        dp, *dbs = outputs
         dq = dq_part.sum(dim=1).to(ctx.q_dtype)
         dw = dw_part.sum(dim=1).to(w_c.dtype) if fuse_ln else None
-        dbs = [db_parts[i].sum(dim=0).to(ctx.b_dtypes[i]) for i in range(nb)]
         return (dp, dq, dw, None, None, *dbs)
 
 
