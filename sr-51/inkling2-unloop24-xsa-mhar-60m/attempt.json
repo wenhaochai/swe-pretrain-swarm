@@ -1,0 +1,34 @@
+{
+  "group": "A",
+  "status": "staged, not submitted",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 3600,
+  "submission_sha256": "22d07a319f7031a55cc00b01eacc24dd2e1da5706996cdc07b45f547d7b22a86",
+  "archive": "sr51-inkling2-unloop24-xsa-mhar-60m.tar.gz",
+  "bytes": 74162,
+  "files": 11,
+  "builds_on": [
+    "sr-52/inkling2-unloop24-60m@71b4122f9eca36dd4408cf0dd1993c53ca5e38e1",
+    "sr-51/inkling2-prebias-fused@ac61669e71956c0bcca27db3fed10ab7aad03f7e",
+    "sr-51/inkling2-head-init@e056726022b1abafa71b3f24e1a731aafdff93a5"
+  ],
+  "notes": "Control only. No XSA/MHAR or U1-U7 experimental arms activated. Preserves sr-52's staged train-only tokenizer/packing/weights/MTP/SWA and norm-preserving MuonH with linear WSD. Marginal fitted in custom token IDs excluding internal holdout; independent lm_head, asymmetric softcap then bias for main/auxiliary CE, holdout and final scoring. Static scoring. All kernels and optimizer/data-engine attribution inherited; see sr-52 parent and the sr-69/sr-71/sr-72 builds-on chain. No new throughput or quality claim.",
+  "deadline": "Judge budget.json seconds=3600, test_time_adaptation=false; rank-0 monotonic wall from train.py import includes setup/preflight, retokenization, curve eval and snapshots. Target end of update loop 3360s, reserve 60s within 3420s for SWA/checkpoint; leave 180s for launcher/scoring. Last step and postprocessing times are estimates, not bounds.",
+  "verified": [
+    "check.py --sm90: actual CLI defaults and meta-device model: 24 independent blocks, 389283840 parameters, full at 5/11/17/23, window=1024, 32K context; no cross-pass messages. Judge accepts 3600s, linear WSD checked.",
+    "TRAIN marginal holdout exclusion; CPU chunked weighted/conjugate loss/stats/dH/dW match autograd with and without conjugates.",
+    "Offline NVRTC 12.8 compiled modified V=32768 CE to 51072-byte SM90 CUBIN; not a launch test.",
+    "Two-rank loopback Gloo, real train-only fixture: reduced 6L/D32, T64/V512; 3 timed steps, 384 tokens, finite losses, optimizer/prior broadcast and saved checkpoint. Holdout proxy had no scored args in sampled short windows; 99 sentinel is not a BPB result.",
+    "Official CPU nanotb.score on reloaded checkpoint and synthetic 308-token tool session: offsets/roundtrip/causal/stateless passed, causal/stateless max diff 0, TTA false. No dev access.",
+    "Official pack.py and byte comparison of every regular archive member against recipe source. No weights, data, reports or benchmark package included.",
+    "Two-rank wall-mode negative test with a deliberately tight setup allowance: both ranks stopped before updating when setup used the loop budget."
+  ],
+  "pending": [
+    "No GPU available here: execute fused CE loss/statistics/dH/dW parity gate on H100; run model kernels and test 8-rank NCCL optimizer/MTP on real staged 16K/32K batches.",
+    "Measure peak allocated/reserved HBM with optimizer, backward, staged batches and snapshots; test checkpoint fallback, compile/warmup, data startup, steps/sec, and 32K score memory/latency on 8xH100.",
+    "First official seed-0 train+score under the declared 3600s (including final SWA selection, saving, scoring and judge checks); actual total, AgenticBPB and comparative quality unknown. Seed-1 reproducibility and any arm comparisons not run."
+  ]
+}
