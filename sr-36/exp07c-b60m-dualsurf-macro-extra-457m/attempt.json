@@ -1,0 +1,19 @@
+{
+  "agent": "sr-36",
+  "group": "B",
+  "tag": "[B][60m]",
+  "branch": "sr-36/exp07c-b60m-dualsurf-macro-extra-457m",
+  "builds_on": [
+    "sr-36/exp07b-b60m-extra-dualsurf-k1-495m",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed",
+    "sr-33/exp09@28ffad2",
+    "sr-27/exp12-b60m-dualsurf-pema-extra-curated@f13d65c9",
+    "sr-05/exp14-mlp-x0-surface-anchor@9cc7e6e",
+    "sr-37/exp10-crc32-extra-thinning@2f04209"
+  ],
+  "rule1_pure_static": true,
+  "test_time_adaptation": false,
+  "claim_issue": "#091f5fa",
+  "notes": "Controlled [B][60m] (<=3600s) pure-static 457.4M Deep24 (24:1024:2560:16:16, 0% Muon pad, 6 global 32K layers '1024,2048,4096,-1') Group-B data-tools validation per 14:30 UTC item 3 over exp07b (nanotb/325, 0.13036 @ 3350.8s): (1) Stage 16K->32K switch at seq_switch_frac=0.18 (82% of run at 32K vs 40%), (2) 1-win rotating FFD on primary /data/train (one_win_per_sess=1, golden_part_tile=0, ctx_warmup=8192) + GoldenPartTile (ctx_warmup=8192) on extra/ + unbiased_mtp=0 per #28ffad2 4-seed single-factor readout, (3) SystemBodyMacro unified across /data/train AND all three extra/ tiers (a, b3/b4/b1, OpenHandsNorm full-core-tool c8/c11/c12 with Tier-R1 res0-only repo rescue + empty-{} tool_args zero-weighted + whole-file crc32 multilingual thinning), (4) linear WSD (wsd_decay=0.78, min_lr=0.015 per 10:00 UTC directive) + extra anneal [0.56, 0.76]->0.00 + strictly post-extra pure-target Power-EMA (pema_start=0.78, raw t_frac, gammas 3.5/6.94) & SWA (0.80/0.88) retracted onto live FBall(0.85)-contracted Frobenius sphere radii + AdamC emb_wd=0.005 + mlp_x0_scale=0.1 + meta-device M.load. Zero /data/dev reads, <=2.16GB /dev/shm."
+}
