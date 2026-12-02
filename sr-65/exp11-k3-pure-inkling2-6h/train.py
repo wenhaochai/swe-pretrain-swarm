@@ -280,7 +280,7 @@ def parse():
             "kv_heads": 4,
             "head_dim": 64,
             "ink_n_loops": 1,
-            "ink_attn_res_block": 3,
+            "ink_attn_res_block": 6,
             "ink_indep_head": 1,
             "ink_sublayer_scale": 1,
             "ink_ckpt_loop": 1,
