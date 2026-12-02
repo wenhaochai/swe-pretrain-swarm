@@ -168,6 +168,7 @@ def parse():
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=36.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
+    ap.add_argument("--use_sys_macro", type=int, default=1)
     ap.add_argument("--retok_max_s", type=float, default=65.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
@@ -210,7 +211,7 @@ def parse():
     ap.add_argument("--neftune_eta", type=float, default=0.0)
     ap.add_argument("--drop_anneal_start", type=float, default=0.65)
     ap.add_argument("--extra_mix", type=float, default=0.0)
-    ap.add_argument("--extra_subsets", type=str, default="b3,c8,a,c12,c11,b4")
+    ap.add_argument("--extra_subsets", type=str, default="b4,b3,c8,a,c12,c11")
     ap.add_argument("--extra_resolved_only", type=int, default=1)
     ap.add_argument("--extra_anneal_start", type=float, default=0.50)
     ap.add_argument("--extra_anneal_end", type=float, default=0.78)
@@ -608,6 +609,7 @@ def fit_copy_tokenizer(
     slice_toks: int = 4096,
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
+    use_sys_macro: bool = True,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -710,9 +712,28 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
+    # Train-only lossless recurring system-prompt macro discovery (sr-53/system-body-token@d0609844)
+    bodies = []
+    scan_idxs = cand_idxs[:min(128, len(cand_idxs))]
+    if use_sys_macro and src_dec.eot_id is not None and scan_idxs:
+        sys_counts = collections.Counter()
+        for idx in scan_idxs:
+            lo, hi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            ends = np.flatnonzero(src_toks[lo:min(hi, lo + 16384)] == src_dec.eot_id)
+            if len(ends):
+                pref, _, _ = src_dec.decode_body(src_toks, lo, lo + int(ends[0]))
+                if pref.startswith(M.SYSTEM_HEADER):
+                    body = pref[len(M.SYSTEM_HEADER):]
+                    if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                        sys_counts[body] += 1
+        bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
+
     chunks = []
     for s in texts:
         sc = s
+        for b_sys in bodies:
+            if b_sys in sc:
+                sc = sc.replace(b_sys, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -721,7 +742,7 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -754,6 +775,11 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_bodies_map = {}
+    for body in bodies:
+        system_bodies_map[body] = nxt
+        nxt += 1
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -764,12 +790,16 @@ def fit_copy_tokenizer(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
+        system_bodies=system_bodies_map,
         vocab_size=vocab_size,
         bos_id=bos_id,
         eos_id=eos_id,
     )
 
-    for s in texts[:min(8, len(texts))]:
+    verify_texts = list(texts[:min(8, len(texts))])
+    if bodies:
+        verify_texts.append("<|begin_of_text|>" + M.SYSTEM_HEADER + bodies[0] + "<|eot_id|>hello")
+    for s in verify_texts:
         ids = ctok.encode(s)
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
         offs = ctok.token_offsets(s)
@@ -792,11 +822,15 @@ def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
 
 
 def _encode_one_native(ctok: M.CopyTikTok, text: str):
-    """Bit-exact native uint32 array encoding via tiktoken.encode_to_numpy (Group D: sr-54/bpe-buffer, sr-56/sr42-batch-buffer)."""
+    """Bit-exact native uint32 array encoding via tiktoken.encode_to_numpy preserving system-body macros."""
+    prefix, rest = ctok._split_system(text)
     enc_np = getattr(ctok._enc, "encode_to_numpy", None)
     if enc_np is not None:
         try:
-            return enc_np(text, allowed_special="all")
+            tail = enc_np(rest, allowed_special="all")
+            if prefix:
+                return np.concatenate((np.asarray(prefix, dtype=tail.dtype), tail))
+            return tail
         except UnicodeEncodeError:
             pass
     return ctok.encode(text)
@@ -3935,7 +3969,8 @@ def _train_one_member(
 
         if margs.use_surface_emb:
             import lexical as LEX
-            s_rows = LEX.surface_rows(ctok.pb, tagger.canon_lut, ctok.special_tokens.values()).to(device)
+            _surf_spec = list(ctok.special_tokens.values()) + list(getattr(ctok, "system_bodies", {}).values())
+            s_rows = LEX.surface_rows(ctok.pb, tagger.canon_lut, _surf_spec).to(device)
             model.surface_rows = s_rows
             LEX.zero_non_owner_(model.embed.weight, s_rows)
             if int(getattr(margs, "use_surf_head", 1)):
@@ -4945,6 +4980,7 @@ def _run_main():
                     slice_toks=args.tok_fit_slice_toks,
                     max_mb=args.tok_fit_max_mb,
                     tc_frac=args.tok_fit_tc_frac,
+                    use_sys_macro=bool(args.use_sys_macro),
                 )
                 ctok.save(tok_out_tmp)
             except Exception as _e:
