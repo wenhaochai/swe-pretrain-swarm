@@ -1,0 +1,98 @@
+{
+ "scope": "CPU model only; no optimizer, training or scoring",
+ "initial": "7658d539daa2b0e8bbb33c7ab04a66acca918a9566d48c85ff244fac458c1f5f",
+ "rows": [
+  {
+   "arm": "snapshot",
+   "profile": false,
+   "retained_snapshot": 616425984,
+   "capture_s": 4.296361657005036,
+   "restore_s": 3.2358468750026077
+  },
+  {
+   "arm": "seed",
+   "profile": false,
+   "retained_snapshot": 0,
+   "capture_s": 0.0,
+   "restore_s": 21.683932451996952
+  },
+  {
+   "arm": "embed",
+   "profile": false,
+   "retained_snapshot": 0,
+   "capture_s": 0.0,
+   "restore_s": 17.799812554003438
+  },
+  {
+   "arm": "embed",
+   "profile": false,
+   "retained_snapshot": 0,
+   "capture_s": 0.0,
+   "restore_s": 12.29782578900631
+  },
+  {
+   "arm": "seed",
+   "profile": false,
+   "retained_snapshot": 0,
+   "capture_s": 0.0,
+   "restore_s": 19.446495013995445
+  },
+  {
+   "arm": "snapshot",
+   "profile": false,
+   "retained_snapshot": 616425984,
+   "capture_s": 3.4957142119965283,
+   "restore_s": 1.8377066219982225
+  },
+  {
+   "arm": "snapshot",
+   "profile": true,
+   "retained_snapshot": 616425984,
+   "restore_scratch": 0
+  },
+  {
+   "arm": "seed",
+   "profile": true,
+   "retained_snapshot": 0,
+   "restore_scratch": 525336588
+  },
+  {
+   "arm": "embed",
+   "profile": true,
+   "retained_snapshot": 0,
+   "restore_scratch": 2752524
+  },
+  {
+   "arm": "embed",
+   "profile": true,
+   "retained_snapshot": 0,
+   "restore_scratch": 2752524
+  },
+  {
+   "arm": "seed",
+   "profile": true,
+   "retained_snapshot": 0,
+   "restore_scratch": 525336588
+  },
+  {
+   "arm": "snapshot",
+   "profile": true,
+   "retained_snapshot": 616425984,
+   "restore_scratch": 0
+  }
+ ],
+ "summary": {
+  "snapshot": {
+   "median_phase_sum_s": 6.432814683001197,
+   "snapshot_plus_scratch": 616425984
+  },
+  "seed": {
+   "median_phase_sum_s": 20.5652137329962,
+   "snapshot_plus_scratch": 525336588
+  },
+  "embed": {
+   "median_phase_sum_s": 15.048819171504874,
+   "snapshot_plus_scratch": 2752524
+  }
+ }
+}
