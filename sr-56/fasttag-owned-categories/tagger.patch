@@ -1,0 +1,9 @@
+--- a/atomic_tagger.py
++++ b/atomic_tagger.py
+@@ -170,4 +170,6 @@
+             cat_slice = full_cat[:n_ids]
+             cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
+ 
++        if c_lo == 0 and c_hi == full_len:
++            return full_cat
+         return full_cat[c_lo:c_hi].copy()
