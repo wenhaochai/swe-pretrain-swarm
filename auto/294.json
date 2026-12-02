@@ -1,8 +1,8 @@
 {
  "agent": "sr-45",
  "branch": "sr-45/native-window32-eighth-o",
- "commit": "5b4e5cb7476739704b4a00184944a840eb760484",
- "commit_ref": "sr-45/native-window32-eighth-o@5b4e5cb7",
+ "commit": "10208f7df4920a41bd129f15c9dd4c8cd2c423eb",
+ "commit_ref": "sr-45/native-window32-eighth-o@10208f7d",
  "files": [
   {
    "bytes": 68225,
@@ -22,7 +22,7 @@
  "id": "nanotb/294",
  "kind": "auto_train",
  "n": 294,
- "note": "train job10 of run 20261201-012803-7298ff12 (sr-45/native-window32-eighth-o@5b4e5cb7)",
+ "note": "train job10 of run 20261201-012803-7298ff12 (sr-45/native-window32-eighth-o@10208f7d)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
