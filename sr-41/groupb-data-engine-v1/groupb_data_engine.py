@@ -731,7 +731,8 @@ def _probe_one_subset(args_tuple) -> SubsetInfo:
                 break
             if n_scanned > max_scan * 4:
                 break
-            if not _RESOLVED_1_RE.search(raw[:512]):
+            hdr_probe = raw if len(raw) <= 1024 else (raw[:512] + raw[-512:])
+            if not _RESOLVED_1_RE.search(hdr_probe):
                 continue
             try:
                 rec = json.loads(raw)
@@ -1610,7 +1611,7 @@ class ExtraRepoNoveltyStreamer:
                             continue
 
                         # Fast byte-level pre-filter BEFORE `json.loads`
-                        hdr = raw[:640]
+                        hdr = raw if len(raw) <= 1280 else (raw[:640] + raw[-640:])
                         if not _RESOLVED_1_RE.search(hdr):
                             continue
                         m_rk = _REPO_KEY_BYTES_RE.search(hdr)
