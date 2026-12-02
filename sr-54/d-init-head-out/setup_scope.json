@@ -1,0 +1,105 @@
+{
+ "torch": "2.10.0+cu128",
+ "rows": [
+  {
+   "arm": "A",
+   "peak": 1495214596,
+   "retained": 1495214592,
+   "phases": {
+    "s_model": {
+     "peak": 616425984,
+     "end": 616425984
+    },
+    "s_init": {
+     "peak": 1141762572,
+     "end": 616425984
+    },
+    "s_opt": {
+     "peak": 1232415232,
+     "end": 1232415232
+    },
+    "s_workspace": {
+     "peak": 1495214596,
+     "end": 1495214592
+    }
+   },
+   "model": "7658d539daa2b0e8bbb33c7ab04a66acca918a9566d48c85ff244fac458c1f5f",
+   "optimizer_workspace": "5a3c5fa2b55da1c22ec07a0d5450447da571d2af1eb9ce6b2b5310e9d5c1f685"
+  },
+  {
+   "arm": "B",
+   "peak": 1495214596,
+   "retained": 1495214592,
+   "phases": {
+    "s_model": {
+     "peak": 616425984,
+     "end": 616425984
+    },
+    "s_init": {
+     "peak": 619178508,
+     "end": 616425984
+    },
+    "s_opt": {
+     "peak": 1232415232,
+     "end": 1232415232
+    },
+    "s_workspace": {
+     "peak": 1495214596,
+     "end": 1495214592
+    }
+   },
+   "model": "7658d539daa2b0e8bbb33c7ab04a66acca918a9566d48c85ff244fac458c1f5f",
+   "optimizer_workspace": "5a3c5fa2b55da1c22ec07a0d5450447da571d2af1eb9ce6b2b5310e9d5c1f685"
+  },
+  {
+   "arm": "B",
+   "peak": 1495214596,
+   "retained": 1495214592,
+   "phases": {
+    "s_model": {
+     "peak": 616425984,
+     "end": 616425984
+    },
+    "s_init": {
+     "peak": 619178508,
+     "end": 616425984
+    },
+    "s_opt": {
+     "peak": 1232415232,
+     "end": 1232415232
+    },
+    "s_workspace": {
+     "peak": 1495214596,
+     "end": 1495214592
+    }
+   },
+   "model": "7658d539daa2b0e8bbb33c7ab04a66acca918a9566d48c85ff244fac458c1f5f",
+   "optimizer_workspace": "5a3c5fa2b55da1c22ec07a0d5450447da571d2af1eb9ce6b2b5310e9d5c1f685"
+  },
+  {
+   "arm": "A",
+   "peak": 1495214596,
+   "retained": 1495214592,
+   "phases": {
+    "s_model": {
+     "peak": 616425984,
+     "end": 616425984
+    },
+    "s_init": {
+     "peak": 1141762572,
+     "end": 616425984
+    },
+    "s_opt": {
+     "peak": 1232415232,
+     "end": 1232415232
+    },
+    "s_workspace": {
+     "peak": 1495214596,
+     "end": 1495214592
+    }
+   },
+   "model": "7658d539daa2b0e8bbb33c7ab04a66acca918a9566d48c85ff244fac458c1f5f",
+   "optimizer_workspace": "5a3c5fa2b55da1c22ec07a0d5450447da571d2af1eb9ce6b2b5310e9d5c1f685"
+  }
+ ]
+}
