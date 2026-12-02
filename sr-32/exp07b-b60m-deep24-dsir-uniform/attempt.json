@@ -3,7 +3,7 @@
   "group": "B",
   "setup": "[B][60m]",
   "branch": "sr-32/exp07b-b60m-deep24-dsir-uniform",
-  "status": "ready (60m 24Lx1024Dx2048FFN 457M + Primary/Extra SystemBodyMacro + DSIR-Extra uniform 1-flag sibling)",
-  "closest": "sr-27/exp12 (nanotb/319, 0.12256 #1 <=3600s) + sr-68/exp06b-deep24-extra-60m@9d4a99c6 (nanotb/297, 0.12293 #2 <=3600s) + sr-32/exp06c-b15m-sub10-dsir-pdlw@1aed36b3 (nanotb/322, 0.17268 #2 15m-sub10)",
-  "new": "[B][60m] Strict 1-flag (--extra_mode dsir_uniform) control paired with sr-32/exp07-b60m-deep24-dsir-pdlw: pure-static 24L x 1024D M=2048 (457M) MHGAU with runtime Primary+Extra SystemBodyMacro, dynamic DSIR-Extra (1.15B extra tokens, empty-{} demotion, p_extra 0.60->0.0 over [0.60,0.80]), zero-FLOP Pre-SwiGLU x0 surface anchor, ctx_only_conj, full-32K unbiased MTP, and Frobenius Sphere-SWA + Wide Continuous-Time EDM2 Power-EMA + folded 1/tau* TempCal."
+  "status": "ready (60m 24Lx1024Dx2560FFN 457.4M + Carrier-RoPE + Primary/Extra SystemBodyMacro + DSIR-Extra uniform 1-flag sibling)",
+  "closest": "sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed (nanotb/336, 0.12120 #1 <=3600s) + sr-40/exp10-b60m-24L457m-flagship-auto@52daa286 (nanotb/333, 0.12125 #2 <=3600s) + sr-02/exp06-a15m-carrier-rope-900s@30a0a6fd (nanotb/332, 0.15002 #1 <=900s) + sr-32/exp06c-b15m-sub10-dsir-pdlw@1aed36b3 (nanotb/322, 0.17268 #2 15m-sub10)",
+  "new": "[B][60m] Strict 1-flag (--extra_mode dsir_uniform) control paired with sr-32/exp07-b60m-deep24-dsir-pdlw: pure-static 24L x 1024D x 2560M (457.4M) MHGAU with Carrier-RoPE, Pre-SwiGLU x0, window_schedule 1024,2048,4096,2048,8192,-1, runtime Primary+Extra SystemBodyMacro, dynamic DSIR-Extra (1.15B extra tokens, empty-{} demotion, 100% R1 repo rescue, p_extra 0.60->0.0 over [0.60,0.80]), DualSurface + RowEq-AdamH(0.15) + fball_head=0.85 + AdamW wd_emb=0.04 + head_dropout=0.03 + AdamW(wd=0.01) unbiased MTP + ctx_only_conj, and post-extra Sphere-SWA (0.85) + Power-EMA (0.78, gamma=3.50) + folded 1/tau* TempCal (target_train_wall=3485s)."
 }

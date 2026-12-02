@@ -161,6 +161,7 @@ class ShardedSplitMuonH:
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
         head_row_eq: float = 0.0,
+        wd_emb: float = 0.0,
     ):
         self.model = model
         self.rank, self.world = rank, world
@@ -169,6 +170,7 @@ class ShardedSplitMuonH:
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
         self.head_row_eq = max(0.0, float(head_row_eq))
+        self.wd_emb = max(0.0, float(wd_emb))
         dev = model.embed.weight.device
         self.dev = dev
         self.act_dtype = (
@@ -374,6 +376,8 @@ class ShardedSplitMuonH:
                 fast_p.append(blk.s_iso)
             if getattr(blk, "mlp_x0_scale", None) is not None:
                 fast_p.append(blk.mlp_x0_scale)
+            if getattr(blk, "k_ro_bias", None) is not None:
+                fast_p.append(blk.k_ro_bias)
             slow_p.append(blk.resid_scale)
             if getattr(blk, "mlp_resid_scale", None) is not None:
                 slow_p.append(blk.mlp_resid_scale)
@@ -392,11 +396,11 @@ class ShardedSplitMuonH:
                 base_1d.extend([blk.w_ctw0, blk.b_ctw0, blk.w_ctw1, blk.b_ctw1])
 
         self.oned = fast_p + slow_p + base_1d
-        base_p = [self.emb] + base_1d
         self._adam_groups_spec = [
-            {"params": base_p, "lr": 0.0, "lr_scale": 1.0},
-            {"params": fast_p, "lr": 0.0, "lr_scale": 3.0},
-            {"params": slow_p, "lr": 0.0, "lr_scale": 0.25},
+            {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": float(self.wd_emb)},
+            {"params": base_1d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0},
+            {"params": fast_p, "lr": 0.0, "lr_scale": 3.0, "weight_decay": 0.0},
+            {"params": slow_p, "lr": 0.0, "lr_scale": 0.25, "weight_decay": 0.0},
         ]
         # Order flat buffer as `[emb, oned...]` so 2-slice clip `[emb_slice, oned_slice]` is 100% contiguous!
         self.adam_params = [self.emb] + self.oned
@@ -420,7 +424,7 @@ class ShardedSplitMuonH:
         self._init_adam()
 
     def _init_adam(self):
-        self.adam = torch.optim.Adam(
+        self.adam = torch.optim.AdamW(
             [dict(g) for g in self._adam_groups_spec],
             betas=(self.b1, self.b2),
             eps=1e-8,
