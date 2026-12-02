@@ -1,0 +1,103 @@
+{
+  "fixture": {
+    "panels": {
+      "old": {
+        "digest": "a9105d6105ce697cbc597b56c4df048acf5a9444f413d873926abb124f6ae151",
+        "arg_bytes": 5343,
+        "held": 48
+      },
+      "fresh": {
+        "digest": "35cc18444011e5d680281283140187c4568fcbc5a2cf47ff586f4179fed71c15",
+        "arg_bytes": 5490,
+        "held": 48
+      }
+    },
+    "fit": [
+      87,
+      87
+    ],
+    "scanned": 1455
+  },
+  "pairs": [
+    {
+      "seed": 56,
+      "panels": {
+        "fresh": {
+          "control": 2.5249449504970256,
+          "no_repeat": 2.441338706330035,
+          "delta": -0.0836062441669907,
+          "arg_tokens": [
+            2236,
+            2263
+          ],
+          "repo_wins": 39,
+          "checks": [
+            8,
+            8
+          ]
+        },
+        "old": {
+          "control": 2.653069529951528,
+          "no_repeat": 2.525984484697468,
+          "delta": -0.12708504525405973,
+          "arg_tokens": [
+            2210,
+            2237
+          ],
+          "repo_wins": 36,
+          "checks": [
+            8,
+            8
+          ]
+        }
+      },
+      "stage": [
+        10,
+        24,
+        14
+      ],
+      "padded": 63488,
+      "vocab": 2048
+    },
+    {
+      "seed": 57,
+      "panels": {
+        "fresh": {
+          "control": 2.4885331946087557,
+          "no_repeat": 2.4566492231830765,
+          "delta": -0.031883971425679114,
+          "arg_tokens": [
+            2269,
+            2304
+          ],
+          "repo_wins": 22,
+          "checks": [
+            8,
+            8
+          ]
+        },
+        "old": {
+          "control": 2.590380648081666,
+          "no_repeat": 2.5846935468219496,
+          "delta": -0.005687101259716165,
+          "arg_tokens": [
+            2243,
+            2302
+          ],
+          "repo_wins": 23,
+          "checks": [
+            8,
+            8
+          ]
+        }
+      },
+      "stage": [
+        10,
+        24,
+        14
+      ],
+      "padded": 63488,
+      "vocab": 2048
+    }
+  ]
+}

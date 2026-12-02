@@ -1,1 +1,1 @@
-{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"total_seconds":null,"run":null,"job":null,"notes":"Equal-step BPE fit distribution diagnostic on train-only held-out repositories; not a GPU submission. Results pending."}
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"total_seconds":null,"run":null,"job":null,"notes":"Equal-step BPE fit distribution diagnostic on train-only held-out repositories; not a GPU submission. No-repeat improved primary train-excerpt BPB at both seeds. Advance to confirmation only."}
