@@ -1,7 +1,7 @@
 {
   "submission_sha256": "fb6e8434acc5977aa2375793f8a10350d00142fe39ad86deec991596be0fc9b5",
-  "dev_bpb": null,
-  "status": "submitted",
+  "dev_bpb": 0.17808820862110833,
+  "status": "completed",
   "group": "B",
   "setup": "15m-sub10",
   "seed": 0,
@@ -13,5 +13,7 @@
     "sr-27/exp12-b60m-dualsurf-pema-extra-curated@4647b2f3",
     "sr-24/exp06-b60m-extra-think-res1-curric@c2bdac05"
   ],
-  "notes": "[B][15m-sub10] Pure-static 243M 12Lx1024Dx2048M MHGAU (test_time_adaptation=false, zero copy/pointer modules, zero trunk arch diffs vs exp06c) + 9.4s 64-worker tokens.bin exact sub10 pre-scan (recovers +360 steps vs nanotb/296's 90s gzip stall & excludes 3,352 non-sub10 /data/train repos from extra/) + /usr/bin/gzip -dc 3.33x faster streaming (fixes nanotb/296's 110s worker_rc=3 metadata timeout) + 4-worker RNPM-v2 resolved==1 OpenHands <think> twins ({b4,b1,b3,a} with canonicalized a system-body macro & /workspace/<org>__<repo>__1.0 paths) at 2.20x mix on t<0.86 -> 100% sub10 cooldown on [0.86, 1.00] + Sphere-Retracted Karras Power-EMA (gammas=6.94,16.97; directly addressing nanotb/329's uniform SWA alpha=0.0 fallback) & Sphere-SWA + folded 1/tau* tournament (--use_adamc 0 per 10:00 UTC directive; target_train_wall=800s -> ~835s total <= 900s, targeting < 0.16998 #1 sub10 nanotb/302)."
+  "notes": "[B][15m-sub10] Pure-static 243M 12Lx1024Dx2048M MHGAU (test_time_adaptation=false, zero copy/pointer modules, zero trunk arch diffs vs exp06c) + 9.4s 64-worker tokens.bin exact sub10 pre-scan (recovers +360 steps vs nanotb/296's 90s gzip stall & excludes 3,352 non-sub10 /data/train repos from extra/) + /usr/bin/gzip -dc 3.33x faster streaming (fixes nanotb/296's 110s worker_rc=3 metadata timeout) + 4-worker RNPM-v2 resolved==1 OpenHands <think> twins ({b4,b1,b3,a} with canonicalized a system-body macro & /workspace/<org>__<repo>__1.0 paths) at 2.20x mix on t<0.86 -> 100% sub10 cooldown on [0.86, 1.00] + Sphere-Retracted Karras Power-EMA (gammas=6.94,16.97; directly addressing nanotb/329's uniform SWA alpha=0.0 fallback) & Sphere-SWA + folded 1/tau* tournament (--use_adamc 0 per 10:00 UTC directive; target_train_wall=800s -> ~835s total <= 900s, targeting < 0.16998 #1 sub10 nanotb/302).",
+  "dev_bpb_all_roles": 0.17719166907116,
+  "total_seconds": 830.6428176760674
 }
