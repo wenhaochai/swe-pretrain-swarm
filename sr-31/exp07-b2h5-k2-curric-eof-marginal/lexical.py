@@ -29,12 +29,12 @@ def surface_rows(pieces, canonical, specials=()):
             continue
         c_idx = int(canonical[i]) if 0 <= int(canonical[i]) < V else i
         c = pieces[c_idx] or raw
-        norm = c.strip(b" \t\r\n\"'\\").lower()
+        norm = c.strip(b" ").lower()
         if norm and _IDENT_RE.fullmatch(norm):
             numerical = _DIGIT_RE.sub(b"#", norm)
             keys = ((0, norm), (1, numerical[:3]), (2, numerical[-3:]))
         else:
-            keys = ((0, c), (1, c[:3]), (2, c[-3:]))
+            keys = ((0, c), (1, c), (2, c))
         for j, (k, d) in enumerate(zip(keys, dictionaries)):
             out[i, j] = d.setdefault(k, i)
     return torch.from_numpy(out)

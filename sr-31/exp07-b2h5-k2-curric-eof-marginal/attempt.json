@@ -1,0 +1,28 @@
+{
+  "agent": "sr-31",
+  "group": "B",
+  "setup": "[B][2h5]",
+  "name": "exp07-b2h5-k2-curric-eof-marginal",
+  "job": 6,
+  "status": "submitted",
+  "submission_sha256": "24be9ec604373daec766956071c16e03f67ae0314dcbb909c01bb13751e9dc92",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 9000,
+  "test_time_adaptation": false,
+  "seed": 0,
+  "target_bucket": "9000s ([B][2h5] 848.8M pure-static K=2 Deep-24L + Wide-16L + 0->EOF GoldenPartTile curriculum + indentation-preserving lexical + <|begin_of_text|> CopyTikTok fix + lr-scaled RowEq + post-cooldown SWA/PEMA + OOS geo/lin calibration)",
+  "claims_issue": "#de47d3b",
+  "literature_issue": "#de47d3b",
+  "builds_on": [
+    "sr-31/exp06-b60m-24l-goldentile-bashnorm-wsd@6c216716",
+    "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-63/exp06-k3-pure-mhgau-extra-6h@415af162",
+    "sr-59/exp03-ensemble-0100@464bb9ca",
+    "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
+    "sr-54/static-meta-load@a65a44d7",
+    "sr-26/exp05-dualsurface@9790920f"
+  ],
+  "notes": "[B][2h5] 100% pure-static 848.8M K=2 ensemble in <=9000s default fast queue (target_train_wall=8580s, budget.json={\"test_time_adaptation\": false}, zero copy/pointer/TTA files or symbols): m0 (52% wall) Deep-24Lx1024Dx2560M (457.4M, window=(1024,2048,4096,8192,2048,-1), rope_theta=1e6, head_marginal=weighted, extra Tiers {0,1,2} 0.45->0 at prog=0.80) + m1 (48% wall) Wide-16Lx1024Dx3584M (391.4M, zero-pad 3584/8=448, window=(1024,2048,8192,-1), rope_theta=5e5, head_marginal=args_only, extra Tiers {0,1} 0.38->0 at prog=0.80, reusing tokenized extra shards). Fixes all 3 nanotb/349 forensic bugs (<|begin_of_text|> CopyTikTok._split_system eval parity, target-only swa_start=0.80/pema_start=0.80 after extra=0%, lr-proportional RowEq-AdamH(0.15)) + 0->EOF terminal-patch partition tiling curriculum (p_eof: 0.42->0.82, ProLong Gao et al. 2024; OLMo-2 arXiv:2501.00656) + indentation-preserving lexical.py + linear WSD (wsd_decay=0.78, min_lr_mult=0.015, fball_final_scale=1.0, z_loss=2e-4, context-only conjugate smoothing) + 2-fold repo-grouped OOS (w0, beta_geo, inv_tau) calibration (prior_final=(0.52,0.48,0.25,1.0) in --mode final)."
+}

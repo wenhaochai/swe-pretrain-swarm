@@ -27,6 +27,7 @@ import hashlib
 import heapq
 import json
 import math
+import gc
 import multiprocessing
 import os
 import queue
@@ -38,6 +39,7 @@ import tempfile
 import threading
 import time
 import traceback
+import zlib
 
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "true")
 
@@ -574,9 +576,10 @@ def fit_copy_tokenizer(
     tc_frac: float = 0.10,
     holdout_mod: int = 16,
     elig_indices: np.ndarray = None,
-    macro_sys_bodies: int = 4,
+    macro_sys_bodies: int = 8,
+    extra_dir: str = "",
 ) -> M.CopyTikTok:
-    """Fits lossless IsoHomoCopyTikTok BPE + optional `@sr-53` frequent system-body macro tokens on non-holdout `/data/train`."""
+    """Fits lossless IsoHomoCopyTikTok BPE + `@sr-53` cross-pool frequent system-body macro tokens (`0` subset hardcoding)."""
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
 
     pool_arr = (
@@ -659,6 +662,44 @@ def fit_copy_tokenizer(
             s, _, _ = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
             if s:
                 texts.append(s)
+
+    if int(macro_sys_bodies) > 0 and extra_dir and os.path.isdir(extra_dir):
+        seen_ex_sys = set()
+        for sub_d in sorted(os.listdir(extra_dir)):
+            gz_ex = os.path.join(extra_dir, sub_d, "sessions.jsonl.gz")
+            if not os.path.isfile(gz_ex):
+                continue
+            try:
+                n_read_ex = 0
+                with gzip.open(gz_ex, "rb") as f_ex:
+                    for raw_ex in f_ex:
+                        n_read_ex += 1
+                        if n_read_ex > 24:
+                            break
+                        try:
+                            d_ex = json.loads(raw_ex)
+                        except Exception:
+                            continue
+                        txt_ex = d_ex.get("text", "")
+                        if not isinstance(txt_ex, str) or "<think>" not in txt_ex:
+                            continue
+                        if txt_ex.startswith("<|begin_of_text|>"):
+                            txt_ex = txt_ex[17:]
+                        if not txt_ex.startswith(M.SYSTEM_HEADER):
+                            continue
+                        t_names_ex = _TC_NAME_RE.findall(txt_ex[:32768])
+                        if t_names_ex and any(tn not in _ALLOWED_EXTRA_TOOLS for tn in t_names_ex):
+                            break
+                        end_ex = txt_ex.find("<|eot_id|>", len(M.SYSTEM_HEADER))
+                        if end_ex >= 0:
+                            b_ex = txt_ex[len(M.SYSTEM_HEADER) : end_ex]
+                            if 128 <= len(b_ex) <= 32768:
+                                sys_body_counts[b_ex] += 1
+                                if b_ex not in seen_ex_sys and len(head_samples) < 16:
+                                    seen_ex_sys.add(b_ex)
+                                    head_samples.append(txt_ex[: min(len(txt_ex), end_ex + 512)])
+            except Exception:
+                continue
 
     tc_spans = []
     tc_bytes = 0
@@ -766,7 +807,11 @@ def fit_copy_tokenizer(
         eos_id=special_map["<|end_of_text|>"],
         system_bodies=system_bodies_map,
     )
-    check_samples = list(texts[: min(8, len(texts))]) + list(head_samples[:4])
+    check_samples = (
+        list(texts[: min(8, len(texts))])
+        + list(head_samples[:4])
+        + [f"<|begin_of_text|>{M.SYSTEM_HEADER}{b}<|eot_id|>ok" for b in picked_sys_bodies]
+    )
     for s in check_samples:
         ids = ctok.encode(s)
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
@@ -780,8 +825,9 @@ def fit_copy_tokenizer(
 class ToolArgsTokenTagger:
     """Exact 9-category escape-aware prequential (`6:synth` vs `7:copy`) + hindsight `8:copy_src` tagger."""
 
-    def __init__(self, tok: M.CopyTikTok):
+    def __init__(self, tok: M.CopyTikTok, mask_empty_args: bool = False):
         self.pb = tok.pb
+        self.mask_empty_args = bool(mask_empty_args)
         self.packed_pb = PackedBytes(tok.pb)
         self.pb_lens = tok.pb_lens
         self.sh_id = tok.token_to_id("<|start_header_id|>")
@@ -874,7 +920,14 @@ class ToolArgsTokenTagger:
                     body_cat[valid_tok & (last_b < pos)] = 3
                     if b_raw.find(b"<tool_call>", pos) >= 0:
                         tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
-                        arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
+                        if self.mask_empty_args:
+                            arg_spans = [
+                                (m.start(1), m.end(1))
+                                for m in ARGS_B.finditer(b_raw, pos)
+                                if b_raw[m.start(1) : m.end(1)].strip() != b"{}"
+                            ]
+                        else:
+                            arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
                         is_sc = valid_tok & (last_b >= pos)
                         if tc_spans:
                             ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
@@ -1203,6 +1256,11 @@ def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
                 else int(args.holdout_mod)
             )
 
+            extra_tok_dir = (
+                os.path.join(train_dir, "extra")
+                if (str(getattr(args, "extra_specs", "")).strip() and float(getattr(args, "extra_max_frac", 0.0)) > 0.0)
+                else ""
+            )
             t_tok0 = time.perf_counter()
             ctok = fit_copy_tokenizer(
                 src_toks, src_offs, src_dec,
@@ -1215,6 +1273,7 @@ def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
                 holdout_mod=eff_holdout_mod,
                 elig_indices=elig_arr,
                 macro_sys_bodies=int(args.macro_sys_bodies),
+                extra_dir=extra_tok_dir,
             )
             ctok.save(os.path.join(args.out, "custom_tok.json"))
             t_tok_fit = time.perf_counter() - t_tok0
@@ -1387,7 +1446,14 @@ _EXTRA_WORKER_CTX = None
 
 
 def _flush_extra_shard(
-    out_dir: str, sub_name: str, sub_w: float, seq_id: int, tok_chunks: list, cat_chunks: list, doc_lens: list
+    out_dir: str,
+    sub_name: str,
+    sub_w: float,
+    tier: int,
+    seq_id: int,
+    tok_chunks: list,
+    cat_chunks: list,
+    doc_lens: list,
 ):
     if not doc_lens:
         return 0
@@ -1419,6 +1485,7 @@ def _flush_extra_shard(
         "key": f"{sub_name}:{seq_id:04d}",
         "sub": sub_name,
         "sub_w": float(sub_w),
+        "tier": int(tier),
         "seq": int(seq_id),
         "u16": u16_p,
         "u8": u8_p,
@@ -1442,6 +1509,28 @@ _EOT_TAG = "<|eot_id|>"
 _ALLOWED_EXTRA_TOOLS = frozenset({"execute_bash", "bash", "str_replace_editor", "finish", "submit", "think"})
 _TRUNC_OBS_MARKER = "\n[... Observation truncated due to length ...]\n"
 _EMPTY_OH_RESP = "<tool_response>Your command ran successfully and did not produce any output.</tool_response>"
+_LANG_ALIAS_MAP = {
+    "py": "python",
+    "python3": "python",
+    "ts": "typescript",
+    "tsx": "typescript",
+    "js": "javascript",
+    "jsx": "javascript",
+    "node": "javascript",
+    "golang": "go",
+    "rs": "rust",
+    "c++": "cpp",
+    "cxx": "cpp",
+    "cc": "cpp",
+    "rb": "ruby",
+    "cs": "csharp",
+    "c#": "csharp",
+}
+
+
+def _canon_lang(lang_raw: str) -> str:
+    s = str(lang_raw or "").strip().lower()
+    return _LANG_ALIAS_MAP.get(s, s)
 
 
 def _unwrap_json_tool_resp(m) -> str:
@@ -1491,6 +1580,7 @@ def _normalize_extra_session(s: str, rk: str, canon_sys_body: str, known_sys_bod
         '<tool_call>\n{"name": "submit", "arguments": {}}',
         '<tool_call>{"name": "submit", "arguments": {}}',
         '<tool_call>\n{"name": "finish", "arguments": {}}',
+        '<tool_call>{"name": "finish", "arguments": {}}',
         "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
     ):
         t_idx = s.find(term_pat)
@@ -1515,6 +1605,17 @@ def _normalize_extra_session(s: str, rk: str, canon_sys_body: str, known_sys_bod
         s = s.replace('"name": "bash", "arguments":', '"name": "execute_bash", "arguments":')
     if "/testbed" in s:
         s = s.replace("/testbed", ws_dir)
+    if "__" in ws_slug and f"/workspace/{ws_slug}" not in s:
+        short_repo = ws_slug.split("__", 1)[1]
+        if len(short_repo) >= 3 and f"/workspace/{short_repo}" in s:
+            sys_eot = s.find(_EOT_TAG)
+            cut_p = (sys_eot + len(_EOT_TAG)) if sys_eot >= 0 else 0
+            tail_s = s[cut_p:]
+            for sep_c in ("/", "`", '"', "'", "\n", " ", "]"):
+                old_ws = f"/workspace/{short_repo}{sep_c}"
+                if old_ws in tail_s:
+                    tail_s = tail_s.replace(old_ws, f"{ws_dir}{sep_c}")
+            s = s[:cut_p] + tail_s
     if "<tool_response>" in s and ('"output"' in s or '"output_head"' in s):
         s = _JSON_TR_RE.sub(_unwrap_json_tool_resp, s)
     return s
@@ -1573,10 +1674,13 @@ def _discover_extra_subsets(extra_dir: str, specs_str: str, only_resolved: bool,
                                 tool_set.add(tn)
                                 if tn not in _ALLOWED_EXTRA_TOOLS:
                                     bad_tools += 1
-                        lang = str(d.get("language", "") or "").lower()
+                        lang = _canon_lang(d.get("language", ""))
                         if lang and lang != "python":
                             nonpy_n += 1
-                        if '<tool_call>\n{"name": "finish", "arguments": {}}' in txt:
+                        if (
+                            '<tool_call>\n{"name": "finish", "arguments": {}}' in txt
+                            or '<tool_call>{"name": "finish", "arguments": {}}' in txt
+                        ):
                             fin_emp += 1
                     if n_tot >= 64 and res1 >= 12:
                         break
@@ -1596,6 +1700,40 @@ def _discover_extra_subsets(extra_dir: str, specs_str: str, only_resolved: bool,
         res1_frac = float(res1) / float(max(1, n_tot))
         nonpy_frac = float(nonpy_n) / float(max(1, res1))
         py_frac = 1.0 - nonpy_frac
+        tot_toks_est = float(gz_bytes) * 0.88
+
+        # Optional generic `stats.json` enrichment (falls back cleanly to header probe if absent; `0` subset hardcoding)
+        stats_p = os.path.join(extra_dir, sub, "stats.json")
+        if os.path.isfile(stats_p):
+            try:
+                with open(stats_p, "r", encoding="utf-8") as fst:
+                    st_obj = json.load(fst)
+                st_sess = int(st_obj.get("sessions", 0) or 0)
+                st_toks = float(st_obj.get("tokens", 0) or 0.0)
+                if st_toks > 0.0:
+                    tot_toks_est = st_toks
+                st_res = st_obj.get("resolved")
+                if st_sess > 0 and isinstance(st_res, dict):
+                    r1_c = int(st_res.get("1", 0) or st_res.get(1, 0) or 0)
+                    res1_frac = max(0.01, min(1.0, float(r1_c) / float(st_sess)))
+                elif st_sess > 0 and isinstance(st_res, (int, float)):
+                    res1_frac = max(0.01, min(1.0, float(st_res) / float(st_sess)))
+                st_langs = st_obj.get("languages")
+                if isinstance(st_langs, dict) and st_langs:
+                    py_c = 0
+                    nonpy_c = 0
+                    for lk, lv in st_langs.items():
+                        cnt_l = max(0, int(lv or 0))
+                        if _canon_lang(lk) == "python":
+                            py_c += cnt_l
+                        else:
+                            nonpy_c += cnt_l
+                    if (py_c + nonpy_c) > 0:
+                        nonpy_frac = float(nonpy_c) / float(py_c + nonpy_c)
+                        py_frac = 1.0 - nonpy_frac
+            except Exception:
+                pass
+
         fin_emp_frac = float(fin_emp) / float(max(1, res1))
         has_editor = "str_replace_editor" in tool_set
         has_submit = "submit" in tool_set
@@ -1604,14 +1742,15 @@ def _discover_extra_subsets(extra_dir: str, specs_str: str, only_resolved: bool,
             sub_w = 1.25
         elif has_editor:
             tier = 1  # OpenHands requiring lightweight terminal/OBSERVATION normalization
-            sub_w = 1.00
+            sub_w = 1.05
         else:
             tier = 2  # Bash-only JSON `<tool_response>` trajectories
-            sub_w = 0.75
+            sub_w = 0.72
         probed.append({
             "sub": sub,
             "gz_p": gz_p,
             "gz_bytes": gz_bytes,
+            "tot_toks_est": tot_toks_est,
             "tier": tier,
             "sub_w": sub_w,
             "res1_frac": res1_frac,
@@ -1626,8 +1765,8 @@ def _discover_extra_subsets(extra_dir: str, specs_str: str, only_resolved: bool,
     # Order within each tier so multilingual & high-resolution repos mount FIRST (`<12s` to first shard!)
     probed.sort(key=lambda x: (x["tier"], -round(x["nonpy_frac"], 2), -round(x["res1_frac"], 2), x["sub"]))
 
-    # Allocate `max_total_toks` by tier (`55%` Tier 0, `33%` Tier 1, `12%` Tier 2, renormalized over present tiers)
-    tier_shares = {0: 0.55, 1: 0.33, 2: 0.12}
+    # Allocate `max_total_toks` by tier (`54%` Tier 0, `34%` Tier 1, `12%` Tier 2, renormalized over present tiers)
+    tier_shares = {0: 0.54, 1: 0.34, 2: 0.12}
     present_tiers = {x["tier"] for x in probed}
     tot_share = sum(tier_shares[t] for t in present_tiers) or 1.0
     tasks = []
@@ -1638,18 +1777,46 @@ def _discover_extra_subsets(extra_dir: str, specs_str: str, only_resolved: bool,
             sub_max = max(4_000_000, int(round(t_budget / max(1, n_in_tier))))
         else:
             sub_max = 0
-        # Dynamic uniform Python thinning (`#6d2cd84`) derived purely from `gz_bytes * res1_frac * py_frac` (`0` hardcoding)
+        # Dual-bucket `0 -> EOF` uniform pre-thinning (`py_keep_u16` + `nonpy_keep_u16`) unlocking language-sorted subsets!
         py_keep_u16 = 65536
-        est_py_toks = float(x["gz_bytes"]) * 0.44 * float(x["res1_frac"]) * float(x["py_frac"])
-        py_cap_frac = 0.58 if x["nonpy_frac"] > 0.01 else 0.78
-        if sub_max > 0 and x["gz_bytes"] >= (64 << 20) and x["py_frac"] >= 0.65 and est_py_toks > (py_cap_frac + 0.05) * float(sub_max):
-            keep_p = min(1.0, (py_cap_frac * float(sub_max)) / max(1.0, est_py_toks))
-            py_keep_u16 = max(128, min(65536, int(keep_p * 65536.0)))
-        tasks.append((x["sub"], x["gz_p"], int(sub_max), int(py_keep_u16), float(x["sub_w"]), int(x["tier"])))
+        nonpy_keep_u16 = 65536
+        eff_res_f = float(x["res1_frac"]) if only_resolved else 1.0
+        est_pool_toks = float(x["tot_toks_est"]) * eff_res_f * 0.88
+        est_py_toks = est_pool_toks * float(x["py_frac"])
+        est_nonpy_toks = est_pool_toks * float(x["nonpy_frac"])
+        if sub_max > 0 and x["gz_bytes"] >= (48 << 20):
+            target_eof_toks = 1.15 * float(sub_max)
+            if x["nonpy_frac"] > 0.01 and est_nonpy_toks > 0.0:
+                nonpy_target = min(est_nonpy_toks, 0.52 * target_eof_toks)
+                py_target = max(0.0, target_eof_toks - nonpy_target)
+                if est_nonpy_toks > 1.05 * nonpy_target:
+                    nonpy_keep_u16 = max(256, min(65536, int(round(65536.0 * nonpy_target / est_nonpy_toks))))
+                if est_py_toks > 1.05 * py_target:
+                    py_keep_u16 = max(96, min(65536, int(round(65536.0 * py_target / max(1.0, est_py_toks)))))
+            elif est_py_toks > 1.08 * target_eof_toks:
+                py_keep_u16 = max(96, min(65536, int(round(65536.0 * target_eof_toks / max(1.0, est_py_toks)))))
+        tasks.append((
+            x["sub"],
+            x["gz_p"],
+            int(sub_max),
+            int(py_keep_u16),
+            int(nonpy_keep_u16),
+            float(x["sub_w"]),
+            int(x["tier"]),
+        ))
     return tasks
 
 
-def _extra_subset_one(sub_name: str, gz_path: str, max_toks: int, py_keep_u16: int, sub_w: float, stop_flag_path: str):
+def _extra_subset_one(
+    sub_name: str,
+    gz_path: str,
+    max_toks: int,
+    py_keep_u16: int,
+    nonpy_keep_u16: int,
+    sub_w: float,
+    tier: int,
+    stop_flag_path: str,
+):
     (
         ctok,
         tagger,
@@ -1665,6 +1832,7 @@ def _extra_subset_one(sub_name: str, gz_path: str, max_toks: int, py_keep_u16: i
     sys_bodies_dict = getattr(ctok, "system_bodies", None) or {}
     canon_sys_body = next(iter(sys_bodies_dict.keys()), "")
     known_sys_bodies = set(sys_bodies_dict.keys())
+    crc_seed = int(seed + 104729) & 0xFFFFFFFF
 
     tok_chunks = []
     cat_chunks = []
@@ -1713,9 +1881,20 @@ def _extra_subset_one(sub_name: str, gz_path: str, max_toks: int, py_keep_u16: i
                     if only_resolved:
                         if (b'"resolved": 1' not in hdr) and (b'"resolved":1' not in hdr):
                             continue
-                    if py_keep_u16 < 65536 and ((b'"language": "python"' in hdr) or (b'"language":"python"' in hdr)):
-                        if (((line_idx * 2654435761) >> 16) & 0xFFFF) >= py_keep_u16:
-                            continue
+                    if py_keep_u16 < 65536 or nonpy_keep_u16 < 65536:
+                        has_lang_hdr = b'"language"' in hdr
+                        is_py_hdr = (
+                            (not has_lang_hdr)
+                            or (b'"language": "python"' in hdr)
+                            or (b'"language":"python"' in hdr)
+                            or (b'"language": "py"' in hdr)
+                            or (b'"language":"py"' in hdr)
+                        )
+                        keep_thr = py_keep_u16 if is_py_hdr else nonpy_keep_u16
+                        if keep_thr < 65536:
+                            h_u16 = zlib.crc32(hdr[:180], crc_seed) & 0xFFFF
+                            if h_u16 >= keep_thr:
+                                continue
                     try:
                         d = json.loads(raw_line)
                     except Exception:
@@ -1725,8 +1904,9 @@ def _extra_subset_one(sub_name: str, gz_path: str, max_toks: int, py_keep_u16: i
                     rk = _canon_repo_key(str(d.get("repo_key", "") or d.get("repo", "")))
                     if rk and (rk in holdout_repos_canon or _is_holdout_repo(rk, seed, eff_holdout_mod)):
                         continue
-                    # Tier R0 (unseen repos) & Tier R1 (non-Python multilingual) keep 100%; Python Tier R2 keeps 30%
-                    if rk and rk in active_py_repos_canon and str(d.get("language", "")).lower() == "python":
+                    lang_canon = _canon_lang(d.get("language", ""))
+                    # Tier R0 (unseen repos), Tier R1 (multilingual + unsolved-primary rescue) keep 100%; Python Tier R2 keeps 30%
+                    if rk and rk in active_py_repos_canon and (not lang_canon or lang_canon == "python"):
                         if py_keep_u16 >= 32768:
                             sid_s = str(d.get("id", "") or line_idx)
                             if (_hash64_nonzero(sid_s.encode("utf-8")) % 100) >= 30:
@@ -1758,14 +1938,14 @@ def _extra_subset_one(sub_name: str, gz_path: str, max_toks: int, py_keep_u16: i
                     tot_toks += L
                     target_chunk = first_target if seq_id == 0 else steady_target
                     if buf_toks >= target_chunk:
-                        _flush_extra_shard(out_dir, sub_name, sub_w, seq_id, tok_chunks, cat_chunks, doc_lens)
+                        _flush_extra_shard(out_dir, sub_name, sub_w, tier, seq_id, tok_chunks, cat_chunks, doc_lens)
                         seq_id += 1
                         buf_toks = 0
                     if max_toks > 0 and tot_toks >= max_toks:
                         stopped = True
                         break
         if doc_lens and not os.path.exists(stop_flag_path):
-            _flush_extra_shard(out_dir, sub_name, sub_w, seq_id, tok_chunks, cat_chunks, doc_lens)
+            _flush_extra_shard(out_dir, sub_name, sub_w, tier, seq_id, tok_chunks, cat_chunks, doc_lens)
     except BaseException:
         traceback.print_exc()
 
@@ -1783,8 +1963,8 @@ def _extra_pool_worker(tasks: list, next_idx_val, stop_flag_path: str):
             next_idx_val.value = idx + 1
         if idx >= n_tasks:
             break
-        sub_name, gz_p, sub_max, py_keep_u16, sub_w, _tier = tasks[idx]
-        _extra_subset_one(sub_name, gz_p, sub_max, py_keep_u16, sub_w, stop_flag_path)
+        sub_name, gz_p, sub_max, py_keep_u16, nonpy_keep_u16, sub_w, tier = tasks[idx]
+        _extra_subset_one(sub_name, gz_p, sub_max, py_keep_u16, nonpy_keep_u16, sub_w, tier, stop_flag_path)
 
 
 class AsyncExtraBuilder:
@@ -1820,7 +2000,9 @@ class AsyncExtraBuilder:
         self.discover_s = round(time.perf_counter() - t_disc0, 3)
         if not tasks:
             return
-        self.resolved_specs = ",".join(f"{t[0]}(T{t[5]}:{t[2] // 1_000_000}M)" for t in tasks)
+        self.resolved_specs = ",".join(
+            f"{t[0]}(T{t[6]}:{t[2] // 1_000_000}M,py={t[3] / 655.36:.0f}%,np={t[4] / 655.36:.0f}%)" for t in tasks
+        )
 
         os.makedirs(out_dir, exist_ok=True)
         mp_ctx = multiprocessing.get_context("fork")
@@ -2227,6 +2409,9 @@ class GoldenEpochResampler:
     PHI = 0.6180339887498949
 
     def __init__(self, p_inc: np.ndarray, repo_ids: np.ndarray, holdout_set: set, seed: int):
+        self.p_inc = np.asarray(p_inc, dtype=np.float64)
+        self.repo_ids = np.asarray(repo_ids, dtype=np.int64)
+        self.holdout_set = set(holdout_set)
         self.N = len(p_inc)
         by_repo = collections.defaultdict(list)
         for i in range(self.N):
@@ -2608,6 +2793,7 @@ class StageLoader:
         orphan_damp: bool = True,
         orphan_prefix: int = 4096,
         g_off_map: np.ndarray = None,
+        allowed_extra_tiers: set = None,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.orphan_damp = bool(orphan_damp)
@@ -2631,6 +2817,7 @@ class StageLoader:
         self._extra_shards = []
         self._extra_pool_entries = []
         self._extra_mounted_keys = set()
+        self._allowed_extra_tiers = set(allowed_extra_tiers) if allowed_extra_tiers is not None else None
         self._p_extra = 0.0
 
         self._cur_ep = -1
@@ -2720,6 +2907,8 @@ class StageLoader:
         added = 0
         with self._extra_lock:
             for m in manifest_items:
+                if self._allowed_extra_tiers is not None and int(m.get("tier", 0)) not in self._allowed_extra_tiers:
+                    continue
                 k = str(m.get("key", ""))
                 if not k or k in self._extra_mounted_keys:
                     continue
@@ -3265,6 +3454,140 @@ class FastArgsBPBEvaluator:
         }
         return res, (cached_chunks, tot_bytes) if cache_hidden else None
 
+    @torch.inference_mode()
+    def collect_eval_logprobs(
+        self,
+        model: M.MHGAU,
+        docs: list,
+        device: torch.device,
+        rope_cos: torch.Tensor,
+        rope_sin: torch.Tensor,
+        rank: int = 0,
+        world: int = 1,
+    ) -> dict:
+        """Collects deterministic rank-sharded `[N_args, V]` FP32 `log_softmax` chunks on CPU for zero-VRAM `K=2` OOS calibration."""
+        prepared = self.prepare_docs(docs)
+        if not prepared:
+            return {"n_docs": 0, "doc_ids": [], "doc_bytes": np.zeros(0, dtype=np.float64), "chunks": []}
+
+        was_training = model.training
+        model.eval()
+        eos_id = int(model.c.get("eos_id", M.EOS_ID))
+        eot_id = int(model.c.get("eot_id", -1))
+        W_d = model.effective_head_weight()
+        bias = model.logit_bias
+        has_bias = bool((bias.abs().max().item() > 0.0)) if bias is not None else False
+        bias_f = bias.float().view(1, -1) if has_bias else None
+
+        all_w = []
+        for d_pos, rec in enumerate(prepared):
+            for w_pos, win_t in enumerate(rec["wins"]):
+                all_w.append((len(win_t[0]), d_pos, w_pos, win_t))
+        if world > 1:
+            all_w.sort(key=lambda x: (-x[0], d_p := x[1], x[2]))
+            my_w = all_w[rank::world]
+        else:
+            my_w = all_w
+
+        chunks = []
+        for _, d_pos, _, (x_np, pos_np, tgt_np, syn_f, cpy_f) in my_w:
+            ids_2d = torch.from_numpy(x_np).to(device=device, dtype=torch.long).unsqueeze(0)
+            ids_1d = ids_2d.reshape(-1)
+            cu_r, max_r, pos_r, dk_r = M.doc_boundaries_and_pos(ids_2d, eos_id)
+            cos_r = rope_cos.index_select(0, pos_r)
+            sin_r = rope_sin.index_select(0, pos_r)
+            lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
+            sl_r = (~dk_r | (ids_1d == eot_id)) if eot_id >= 0 else (~dk_r)
+
+            h = model.hidden(ids_1d, cos_r, sin_r, dk_r, cu_r, max(1, max_r), log_pos=lp_r, sink_local=sl_r)
+            pos_t = torch.from_numpy(pos_np).to(device=device, dtype=torch.long)
+            h_sel = h.index_select(0, pos_t)
+            W_cast = W_d.to(h_sel.dtype)
+            lp_parts = []
+            for a0 in range(0, h_sel.shape[0], 2048):
+                hs = h_sel[a0 : a0 + 2048]
+                lg = (hs @ W_cast.t()).float()
+                if bias_f is not None:
+                    lg = lg + bias_f
+                lp_parts.append(F.log_softmax(lg, dim=-1).cpu())
+            lp_cpu = torch.cat(lp_parts, dim=0) if lp_parts else torch.zeros((0, W_d.shape[0]), dtype=torch.float32)
+            chunks.append((int(d_pos), lp_cpu, tgt_np.copy(), syn_f.copy(), cpy_f.copy()))
+
+        if was_training:
+            model.train()
+        doc_bytes = np.array([float(r["bytes_args"]) for r in prepared], dtype=np.float64)
+        doc_ids = [int(r["doc_id"]) for r in prepared]
+        return {
+            "n_docs": int(len(prepared)),
+            "doc_ids": doc_ids,
+            "doc_bytes": doc_bytes,
+            "n_ma_sum": int(sum(r["n_ma"] for r in prepared)),
+            "chunks": chunks,
+        }
+
+
+def compute_head_marginal_bias(
+    toks: np.ndarray,
+    cats_mmap: np.ndarray,
+    offs: np.ndarray,
+    active_train_docs: list,
+    vocab_size: int,
+    args,
+    w_tc_shell: float,
+    w_reply: float,
+    bos_id: int,
+    mode: str = "loss_weighted",
+    smoothing_m_over_v: float = 8.0,
+) -> np.ndarray:
+    """Computes static log-marginal `logit_bias` (`Chizat et al., 2026`, `M/V=8`) strictly on `active_train_docs`."""
+    V = int(vocab_size)
+    m_s = str(mode or "none").strip().lower()
+    if m_s in ("", "none", "0", "false", "off") or not active_train_docs:
+        return np.zeros(V, dtype=np.float32)
+
+    cat_w = np.zeros(16, dtype=np.float64)
+    cat_w[0] = float(args.w_tool)
+    cat_w[1] = float(args.w_sys)
+    cat_w[2] = float(args.w_user)
+    cat_w[3] = float(args.w_think)
+    cat_w[4] = float(w_reply)
+    cat_w[5] = float(w_tc_shell)
+    cat_w[6] = float(args.w_args_synth)
+    cat_w[7] = float(args.w_args_copy)
+    cat_w[8] = float(args.w_copy_src)
+    cat_w[9] = float(args.w_args_copy) * float(args.orphan_scale)
+
+    n_act = len(active_train_docs)
+    stride = max(1, n_act // 12000)
+    acc = np.zeros(V, dtype=np.float64)
+    for idx_i in range(0, n_act, stride):
+        d_i = int(active_train_docs[idx_i])
+        lo, hi = int(offs[d_i, 0]), int(offs[d_i, 1])
+        if hi - lo <= 2:
+            continue
+        t_sl = np.asarray(toks[lo + 1 : hi - 1], dtype=np.int64)
+        c_sl = np.asarray(cats_mmap[lo + 1 : hi - 1], dtype=np.int64) & 15
+        if m_s == "args_only":
+            m_arg = (c_sl == 6) | (c_sl == 7) | (c_sl == 9)
+            if np.any(m_arg):
+                acc += np.bincount(t_sl[m_arg], minlength=V)[:V]
+        else:
+            acc += np.bincount(t_sl, weights=cat_w[c_sl], minlength=V)[:V]
+
+    tot_w = float(acc.sum())
+    if tot_w <= 0.0:
+        return np.zeros(V, dtype=np.float32)
+    eff_n = min(tot_w, 50_000_000.0)
+    scaled_c = acc * (eff_n / tot_w)
+    alpha = max(1.0, float(smoothing_m_over_v))
+    p = (scaled_c + alpha) / (eff_n + alpha * float(V))
+    log_p = np.log(np.maximum(p, 1e-12))
+    b = (log_p - float(np.mean(log_p))).astype(np.float32)
+    np.clip(b, -8.0, 8.0, out=b)
+    if 0 <= int(bos_id) < V:
+        b[int(bos_id)] = min(float(b[int(bos_id)]), -2.0)
+    return b
+
 
 @torch.inference_mode()
 def calibrate_repoprior_logit_debias(
@@ -3279,11 +3602,19 @@ def calibrate_repoprior_logit_debias(
     rank: int = 0,
     world: int = 1,
     cal_head_temp: bool = False,
+    use_debias: bool = False,
+    base_logit_bias: torch.Tensor = None,
     min_temp_gain_bpb: float = 0.00015,
     min_gain_bpb: float = 0.0002,
 ):
     """Joint BF16-exact static `lm_head` temperature (`Guo et al., 2017`) + `(B31-1b) RepoPrior-LogitDebias` on `cal_docs`."""
-    model.logit_bias.zero_()
+    V = len(n_eff)
+    if base_logit_bias is not None:
+        b_base = base_logit_bias.detach().to(device=device, dtype=torch.float32).clone()
+    else:
+        b_base = torch.zeros(V, dtype=torch.float32, device=device)
+    has_b_base = bool(b_base.abs().max().item() > 0.0)
+    model.logit_bias.copy_(b_base)
     base_res, cached_pkg = ev.eval_docs(
         model, cal_docs, device, rope_cos, rope_sin, rank=rank, world=world, cache_hidden=True
     )
@@ -3305,12 +3636,14 @@ def calibrate_repoprior_logit_debias(
     best_inv_temp = 1.0
     temp_applied = False
 
-    # Phase A: BF16-exact static `lm_head` inverse-temperature folding (`0.0 s` inference cost!)
+    # Phase A: BF16-exact static `lm_head` + `base_logit_bias` inverse-temperature folding (`0.0 s` inference cost!)
     if cal_head_temp:
         W_orig = model.effective_head_weight().detach().clone()
+        b_orig = b_base.clone()
         best_t_bpb = raw_base_bpb
         for inv_t in (0.78, 0.80, 0.82, 0.833, 0.85, 0.87, 0.89, 0.91, 0.93, 0.95, 0.97, 0.99, 1.00, 1.01, 1.02, 1.04, 1.06):
             W_cand = W_orig.float() * float(inv_t)
+            b_cand_row = (b_orig * float(inv_t)).view(1, V) if has_b_base else None
             loc_bits = 0.0
             for h_sel, tgt_t in chunks:
                 W_d = W_cand.to(h_sel.dtype)
@@ -3318,6 +3651,8 @@ def calibrate_repoprior_logit_debias(
                     hs = h_sel[a0 : a0 + 2048]
                     ts = tgt_t[a0 : a0 + 2048]
                     lg = (hs @ W_d.t()).float()
+                    if b_cand_row is not None:
+                        lg = lg + b_cand_row
                     lse = torch.logsumexp(lg, dim=-1)
                     tl = lg.gather(1, ts[:, None])[:, 0]
                     loc_bits += float(((lse - tl) / LN2).double().sum().item())
@@ -3332,44 +3667,45 @@ def calibrate_repoprior_logit_debias(
         if abs(best_inv_temp - 1.0) > 1e-6:
             model.lm_head.weight.copy_((W_orig.float() * best_inv_temp).to(model.lm_head.weight.dtype))
             model.mark_weights_dirty()
+            b_base = b_orig * best_inv_temp
             cur_base_bpb = best_t_bpb
             temp_applied = True
 
     W_cast = model.lm_head.weight
-    V = len(n_eff)
     act_mask = (tf_arr >= 6) & (n_eff > 0.0)
     best_bpb = cur_base_bpb
     best_tau, best_n0 = 0.0, 3.0
     best_vec = None
 
-    for n0 in (2.0, 3.0, 4.5, 6.0):
-        raw_pen = np.zeros(V, dtype=np.float32)
-        raw_pen[act_mask] = np.maximum(0.0, np.log(float(n0) / np.maximum(n_eff[act_mask], 1.0)))
-        if float(raw_pen.max()) <= 1e-6:
-            continue
-        pen_gpu = torch.from_numpy(raw_pen).to(device=device, dtype=torch.float32).view(1, V)
-        for tau in (0.03, 0.06, 0.10, 0.14, 0.20, 0.28):
-            b_row = (-float(tau)) * pen_gpu
-            loc_bits = 0.0
-            for h_sel, tgt_t in chunks:
-                W_d = W_cast.to(h_sel.dtype)
-                for a0 in range(0, h_sel.shape[0], 2048):
-                    hs = h_sel[a0 : a0 + 2048]
-                    ts = tgt_t[a0 : a0 + 2048]
-                    lg = (hs @ W_d.t()).float() + b_row
-                    lse = torch.logsumexp(lg, dim=-1)
-                    tl = lg.gather(1, ts[:, None])[:, 0]
-                    loc_bits += float(((lse - tl) / LN2).double().sum().item())
-            if world > 1 and dist.is_initialized():
-                t_b = torch.tensor([loc_bits], dtype=torch.float64, device=device)
-                dist.all_reduce(t_b, op=dist.ReduceOp.SUM)
-                loc_bits = float(t_b.item())
-            cand_bpb = loc_bits / max(1.0, float(tot_bytes))
-            if cand_bpb < best_bpb - float(min_gain_bpb):
-                best_bpb = cand_bpb
-                best_tau = float(tau)
-                best_n0 = float(n0)
-                best_vec = b_row.view(V).detach().clone()
+    if use_debias:
+        for n0 in (2.0, 3.0, 4.5, 6.0):
+            raw_pen = np.zeros(V, dtype=np.float32)
+            raw_pen[act_mask] = np.maximum(0.0, np.log(float(n0) / np.maximum(n_eff[act_mask], 1.0)))
+            if float(raw_pen.max()) <= 1e-6:
+                continue
+            pen_gpu = torch.from_numpy(raw_pen).to(device=device, dtype=torch.float32).view(1, V)
+            for tau in (0.03, 0.06, 0.10, 0.14, 0.20, 0.28):
+                b_row = b_base.view(1, V) + (-float(tau)) * pen_gpu
+                loc_bits = 0.0
+                for h_sel, tgt_t in chunks:
+                    W_d = W_cast.to(h_sel.dtype)
+                    for a0 in range(0, h_sel.shape[0], 2048):
+                        hs = h_sel[a0 : a0 + 2048]
+                        ts = tgt_t[a0 : a0 + 2048]
+                        lg = (hs @ W_d.t()).float() + b_row
+                        lse = torch.logsumexp(lg, dim=-1)
+                        tl = lg.gather(1, ts[:, None])[:, 0]
+                        loc_bits += float(((lse - tl) / LN2).double().sum().item())
+                if world > 1 and dist.is_initialized():
+                    t_b = torch.tensor([loc_bits], dtype=torch.float64, device=device)
+                    dist.all_reduce(t_b, op=dist.ReduceOp.SUM)
+                    loc_bits = float(t_b.item())
+                cand_bpb = loc_bits / max(1.0, float(tot_bytes))
+                if cand_bpb < best_bpb - float(min_gain_bpb):
+                    best_bpb = cand_bpb
+                    best_tau = float(tau)
+                    best_n0 = float(n0)
+                    best_vec = b_row.view(V).detach().clone()
 
     if world > 1 and dist.is_initialized():
         cal_ctrl = torch.tensor(
@@ -3394,20 +3730,22 @@ def calibrate_repoprior_logit_debias(
         if cal_head_temp:
             if temp_applied:
                 model.lm_head.weight.copy_((W_orig.float() * best_inv_temp).to(model.lm_head.weight.dtype))
+                b_base = b_orig * best_inv_temp
             else:
                 model.lm_head.weight.copy_(W_orig.to(model.lm_head.weight.dtype))
+                b_base = b_orig
             model.mark_weights_dirty()
-        if best_tau > 0.0:
+        if use_debias and best_tau > 0.0:
             raw_pen_sync = np.zeros(V, dtype=np.float32)
             raw_pen_sync[act_mask] = np.maximum(0.0, np.log(float(best_n0) / np.maximum(n_eff[act_mask], 1.0)))
-            best_vec = ((-float(best_tau)) * torch.from_numpy(raw_pen_sync).to(device=device, dtype=torch.float32))
+            best_vec = b_base + ((-float(best_tau)) * torch.from_numpy(raw_pen_sync).to(device=device, dtype=torch.float32))
         else:
             best_vec = None
 
     if best_vec is not None:
         model.logit_bias.copy_(best_vec)
     else:
-        model.logit_bias.zero_()
+        model.logit_bias.copy_(b_base)
     return {
         "inv_temp": best_inv_temp,
         "temp_applied": temp_applied,
@@ -3518,6 +3856,7 @@ class ToolCallMTPAdapter(torch.nn.Module):
         head_act: torch.Tensor,
         T: int,
         opt_world: int = 1,
+        logit_bias: torch.Tensor = None,
     ) -> torch.Tensor:
         N = h.shape[0]
         if N < 4 or T < 4:
@@ -3560,7 +3899,7 @@ class ToolCallMTPAdapter(torch.nn.Module):
         z2 = self.h2(h_s2, e_s2)
         l2 = CK.FusedDenseBF16CE.apply(
             z2, W_det, t_s2, w_s2, self.zero_a[: z2.shape[0]], wm_mtp[0], None, 8.0,
-            self.ws, None, None, None, None, 0.0, False, None,
+            self.ws, None, None, None, None, 0.0, False, None, logit_bias, 0.0,
         )
 
         h_s3 = h.index_select(0, idx3)
@@ -3568,7 +3907,7 @@ class ToolCallMTPAdapter(torch.nn.Module):
         z3 = self.h3(h_s3, e_s3)
         l3 = CK.FusedDenseBF16CE.apply(
             z3, W_det, t_s3, w_s3, self.zero_a[: z3.shape[0]], wm_mtp[1], None, 8.0,
-            self.ws, None, None, None, None, 0.0, False, None,
+            self.ws, None, None, None, None, 0.0, False, None, logit_bias, 0.0,
         )
         return 0.65 * l2 + 0.35 * l3
 
@@ -3612,8 +3951,8 @@ def clock_wsd_schedule(
     if p <= stable_end:
         return float(peak_lr), 0.0
     cd = min(1.0, (p - stable_end) / max(1e-6, 1.0 - stable_end))
-    # 1-sqrt / cosine-smoothed fast decay (`Hagele et al., 2024`)
-    mult = float(min_lr_mult) + (1.0 - float(min_lr_mult)) * (1.0 - math.sqrt(cd))
+    # Linear WSD cooldown (`wsd_decay=0.78`, `min_lr_mult=0.015`: preserves full exploration area through Stage 2)
+    mult = float(min_lr_mult) + (1.0 - float(min_lr_mult)) * (1.0 - cd)
     return float(peak_lr) * mult, cd
 
 
@@ -3644,7 +3983,7 @@ def fball_lr_integral_scale(
     s = max(wf + 1e-4, 1.0 - df)
     ld = max(1e-6, 1.0 - s)
     a_s = max(0.0, s - wf)
-    a_d = ld * (1.0 + 2.0 * m) / 3.0
+    a_d = 0.5 * ld * (1.0 + m)
     a_tot = max(1e-8, a_w + a_s + a_d)
     if p <= wf:
         cum = 0.5 * (p * p) / wf
@@ -3652,7 +3991,7 @@ def fball_lr_integral_scale(
         cum = a_w + (p - wf)
     else:
         c = min(1.0, (p - s) / ld)
-        cum = a_w + a_s + ld * (c - (2.0 / 3.0) * (1.0 - m) * (c ** 1.5))
+        cum = a_w + a_s + ld * (c - 0.5 * (1.0 - m) * c * c)
     frac = max(0.0, min(1.0, cum / a_tot))
     return 1.0 - (1.0 - r_f) * frac
 
@@ -3916,6 +4255,16 @@ def _run_training_core(
     log_prefix: str = "",
     verbose: bool = True,
     hot_swap_meta_fn=None,
+    base_logit_bias: torch.Tensor = None,
+    extra_allowed_tiers: set = None,
+    extra_manifests_io: list = None,
+    extra_max_frac_ov: float = None,
+    extra_cd_zero_at_ov: float = None,
+    wsd_decay_ov: float = None,
+    pema_start_ov: float = None,
+    swa_start_ov: float = None,
+    data_seed_ov: int = None,
+    lr_mult_ov: float = None,
 ):
     """Unified zero-drift training + milestone eval + SWA + LogitDebias engine for both `8arm` and `ddp_full`."""
     V = int(model.c["vocab"])
@@ -3923,6 +4272,24 @@ def _run_training_core(
     eot_id = int(model.c.get("eot_id", -1))
     eos_id = int(model.c.get("eos_id", M.EOS_ID))
     bos_id = int(ctok.bos_id)
+    eff_data_seed = int(args.seed if data_seed_ov is None else data_seed_ov)
+    eff_wsd_decay = float(args.wsd_decay if wsd_decay_ov is None else wsd_decay_ov)
+    eff_swa_start = float(args.swa_start if swa_start_ov is None else swa_start_ov)
+    eff_pema_start = float(getattr(args, "pema_start", 0.80) if pema_start_ov is None else pema_start_ov)
+    eff_lr_mult = float(args.lr_mult if lr_mult_ov is None else lr_mult_ov)
+
+    b_base_t = (
+        base_logit_bias.detach().to(device=device, dtype=torch.float32).contiguous()
+        if (base_logit_bias is not None and bool(base_logit_bias.abs().max().item() > 0.0))
+        else None
+    )
+
+    def _restore_base_bias():
+        if b_base_t is not None:
+            model.logit_bias.copy_(b_base_t)
+        else:
+            model.logit_bias.zero_()
+    _restore_base_bias()
 
     T_s2 = int(args.seq_len)
     T_s1 = max(256, min(T_s2, int(args.stage1_seq_len)))
@@ -3983,12 +4350,12 @@ def _run_training_core(
         loss_pf = CK.FusedDenseBF16CE.apply(
             h_pf, opt.head_act, tgt_pf, w_pf, w_pf, wm_pf, ww_pf, 1.0,
             ce_ws, opt.g_head_sh, head_works_list, args_stats_buf,
-            None, 0.0, True, None,
+            None, 0.0, True, None, b_base_t, float(getattr(args, "z_loss", 0.0)),
         )
         if mtp is not None:
             loss_pf = loss_pf + float(args.lambda_mtp) * mtp.compute_loss(
                 h_pf, ids_pf_1d, tgt_pf, cat_pf, val_pf, dk_pf, model.embed_tokens, opt.head_act, T_s2,
-                opt_world=opt_world,
+                opt_world=opt_world, logit_bias=b_base_t,
             )
         loss_pf.backward()
         if head_works_list:
@@ -4027,36 +4394,40 @@ def _run_training_core(
 
     cat_lut_cpu = torch.zeros(16, dtype=torch.float32)
     cat_lut_gpu = torch.zeros(16, dtype=torch.float32, device=device)
+    # Zero conjugate smoothing on `<tool_args>` (`6,7,9`): apply HomoConj-CE only to context (`0:tool, 2:user, 3:think, 8:copy_src`)
     conj_cat_gpu = torch.tensor(
-        [True, False, True, True, False, False, True, True, True, True] + [False] * 6,
+        [True, False, True, True, False, False, False, False, True, False] + [False] * 6,
         dtype=torch.bool, device=device,
     )
     has_conj = bool((conj_lut_gpu >= 0).any().item()) and (float(args.beta_conj) > 0.0)
-    base_scale = ((512.0 / float(D)) ** 0.5) * float(args.lr_mult)
+    base_scale = ((512.0 / float(D)) ** 0.5) * eff_lr_mult
     peak_muon_lr = float(args.base_muon_lr) * base_scale
     peak_adam_lr = float(args.base_adam_lr) * base_scale
     anneal_min_dead = 1.0 if float(anneal_min) >= 0.999 else 0.25
     anneal_min_src = 1.0 if float(anneal_min) >= 0.999 else 0.50
-    stable_end = max(float(args.warmup_frac) + 1e-4, 1.0 - float(args.wsd_decay))
+    stable_end = max(float(args.warmup_frac) + 1e-4, 1.0 - eff_wsd_decay)
 
     use_s1 = (T_s1 < T_s2) and (int(args.stage1_steps) > 0)
     cur_stage = 1 if use_s1 else 2
     cur_T = T_s1 if cur_stage == 1 else T_s2
     cur_B = B_s1 if cur_stage == 1 else B_s2
     win_list_loader = [model.get_visit_provider(v).window for v in range(model.n_visits)]
-    mounted_extra_manifests = []
+    mounted_extra_manifests = list(extra_manifests_io) if extra_manifests_io else []
 
     loader = StageLoader(
-        toks, cats_mmap, cur_T, cur_B, opt_rank, opt_world, args.seed, bos_id, eos_id,
+        toks, cats_mmap, cur_T, cur_B, opt_rank, opt_world, eff_data_seed, bos_id, eos_id,
         args.work_match_block, epoch_cache, pack_fn, start_ep=0, start_frac=0.0,
         autostart=False, orphan_damp=True, orphan_prefix=args.orphan_prefix, g_off_map=eff_goff_map,
+        allowed_extra_tiers=extra_allowed_tiers,
     )
     loader.layer_windows = win_list_loader
+    if mounted_extra_manifests:
+        loader.mount_extra_shards(mounted_extra_manifests)
     if hot_swap_meta_fn is not None:
         new_m0 = hot_swap_meta_fn(epoch_cache)
         if new_m0:
             mounted_extra_manifests.extend(new_m0)
-            loader.mount_extra_shards(mounted_extra_manifests)
+            loader.mount_extra_shards(new_m0)
     loader.start()
 
     milestone_set = set(int(m) for m in milestone_steps if int(m) > 0)
@@ -4064,12 +4435,16 @@ def _run_training_core(
     swa_every = max(1, int(args.swa_every))
     max_steps = int(args.max_steps)
 
-    extra_enabled = bool(str(getattr(args, "extra_specs", "")).strip()) and float(getattr(args, "extra_max_frac", 0.0)) > 0.0
-    extra_min_passes = float(getattr(args, "extra_min_passes", 1.0))
-    extra_ramp_passes = max(0.05, float(getattr(args, "extra_ramp_passes", 0.35)))
-    extra_max_frac = float(getattr(args, "extra_max_frac", 0.72))
+    eff_extra_max_frac = float(getattr(args, "extra_max_frac", 0.42) if extra_max_frac_ov is None else extra_max_frac_ov)
+    eff_extra_cd_zero_at = float(getattr(args, "extra_cd_zero_at", 0.80) if extra_cd_zero_at_ov is None else extra_cd_zero_at_ov)
+    extra_enabled = bool(str(getattr(args, "extra_specs", "")).strip()) and eff_extra_max_frac > 0.0
+    extra_min_passes = float(getattr(args, "extra_min_passes", 0.0))
+    extra_ramp_passes = max(0.01, float(getattr(args, "extra_ramp_passes", 0.02)))
+    extra_max_frac = eff_extra_max_frac
+    extra_anneal_start = float(getattr(args, "extra_anneal_start", 0.60))
+    extra_anneal_end = max(extra_anneal_start + 0.02, eff_extra_cd_zero_at)
     extra_cd_end_frac = float(getattr(args, "extra_cd_end_frac", 0.0))
-    extra_cd_zero_at = float(getattr(args, "extra_cd_zero_at", 0.78))
+    z_loss_cur = float(getattr(args, "z_loss", 0.0))
 
     step = 0
     s1_steps_done = 0
@@ -4119,8 +4494,14 @@ def _run_training_core(
             if stop_now:
                 break
 
-            # Deterministic step-locked Stage 1 -> Stage 2 transition (identical token count across all 8 arms!)
-            if cur_stage == 1 and step >= int(args.stage1_steps):
+            # Deterministic rank-synchronized Stage 1 (`16K`) -> Stage 2 (`32K`) transition at `prog = 0.20` (or `stage1_steps`)
+            prog_pre = (
+                (float(step) / float(max(1, max_steps)))
+                if max_steps > 0
+                else (elapsed_train / max(1.0, float(wall_budget_s)))
+            )
+            s1_done = (step >= int(args.stage1_steps)) if max_steps > 0 else (prog_pre >= 0.20 or step >= int(args.stage1_steps))
+            if cur_stage == 1 and s1_done:
                 ep_s1, frac_s1 = loader.cursor_state(prim_s1_steps_done)
                 if opt_world > 1 and dist.is_initialized():
                     s1_cur_t = torch.tensor([float(ep_s1), float(frac_s1)], dtype=torch.float64, device=device)
@@ -4135,9 +4516,10 @@ def _run_training_core(
                 cur_stage = 2
                 cur_T, cur_B = T_s2, B_s2
                 loader = StageLoader(
-                    toks, cats_mmap, cur_T, cur_B, opt_rank, opt_world, args.seed, bos_id, eos_id,
+                    toks, cats_mmap, cur_T, cur_B, opt_rank, opt_world, eff_data_seed, bos_id, eos_id,
                     args.work_match_block, epoch_cache, pack_fn, start_ep=ep_s1, start_frac=frac_s1,
                     autostart=False, orphan_damp=True, orphan_prefix=args.orphan_prefix, g_off_map=eff_goff_map,
+                    allowed_extra_tiers=extra_allowed_tiers,
                 )
                 loader.layer_windows = win_list_loader
                 if mounted_extra_manifests:
@@ -4167,34 +4549,32 @@ def _run_training_core(
                 else (elapsed_train / max(1.0, float(wall_budget_s)))
             )
             lr, mom_cd_frac = clock_wsd_schedule(
-                prog, args.warmup_frac, args.wsd_decay, peak_muon_lr, args.min_lr_mult,
+                prog, args.warmup_frac, eff_wsd_decay, peak_muon_lr, args.min_lr_mult,
                 schedule_type=args.lr_schedule,
             )
             adam_lr = peak_adam_lr * (lr / max(1e-12, peak_muon_lr))
 
-            # Pass-Triggered + Target-Domain WSD Cooldown `/data/train/extra/` mixing schedule (`p_extra -> 0.00`)
-            if extra_enabled and prim_passes_sync >= extra_min_passes:
-                r_up = min(1.0, (prim_passes_sync - extra_min_passes) / extra_ramp_passes)
+            # Decoupled `prog`-anchored `/data/train/extra/` mixing: plateau up to `prog = 0.60`, linear anneal `[0.60, 0.80] -> 0.0`
+            if extra_enabled and prim_passes_sync >= extra_min_passes and prog < extra_anneal_end:
+                r_up = min(1.0, (prim_passes_sync - extra_min_passes) / extra_ramp_passes) if extra_min_passes > 0.0 else 1.0
                 p_peak = extra_max_frac * r_up
-                if mom_cd_frac <= 0.0:
+                if prog <= extra_anneal_start:
                     p_extra_cur = p_peak
-                elif mom_cd_frac >= extra_cd_zero_at:
-                    p_extra_cur = extra_cd_end_frac
                 else:
-                    c_u = mom_cd_frac / max(1e-6, extra_cd_zero_at)
-                    cos_f = 0.5 * (1.0 + math.cos(math.pi * c_u))
-                    p_extra_cur = extra_cd_end_frac + (p_peak - extra_cd_end_frac) * cos_f
+                    ex_u = min(1.0, (prog - extra_anneal_start) / max(1e-6, extra_anneal_end - extra_anneal_start))
+                    p_extra_cur = extra_cd_end_frac + (p_peak - extra_cd_end_frac) * (1.0 - ex_u)
             else:
-                p_extra_cur = 0.0
+                p_extra_cur = extra_cd_end_frac if extra_enabled else 0.0
             loader.set_extra_prob(p_extra_cur)
 
-            # Exact `sr-30/exp01-abl-noptr-900s` 10-category weights, constant throughout `prog <= stable_end`
-            # so all equal-token milestones inside `stable_end` share 100% identical LR & loss weights!
-            af_ctx = 1.0 - (1.0 - float(anneal_min)) * mom_cd_frac
-            af_dead = 1.0 - (1.0 - anneal_min_dead) * mom_cd_frac
-            af_src = 1.0 - (1.0 - anneal_min_src) * mom_cd_frac
-            w6_cur = (1.0 - mom_cd_frac) * float(args.w_args_synth) + mom_cd_frac * float(args.w_args)
-            w7_cur = (1.0 - mom_cd_frac) * float(args.w_args_copy) + mom_cd_frac * float(args.w_args)
+            # Decoupled late target-focus annealing (`prog >= 0.68` for context/dead/src, `prog in [0.70, 0.90]` for synth/copy -> 1.0)
+            a_prog = max(0.0, min(1.0, (prog - 0.68) / 0.32))
+            p_cal = max(0.0, min(1.0, (prog - 0.70) / 0.20))
+            af_ctx = 1.0 - (1.0 - float(anneal_min)) * a_prog
+            af_dead = 1.0 - (1.0 - anneal_min_dead) * a_prog
+            af_src = 1.0 - (1.0 - anneal_min_src) * a_prog
+            w6_cur = (1.0 - p_cal) * float(args.w_args_synth) + p_cal * float(args.w_args)
+            w7_cur = (1.0 - p_cal) * float(args.w_args_copy) + p_cal * float(args.w_args)
             cat_lut_cpu[0] = float(args.w_tool) * af_dead
             cat_lut_cpu[1] = float(args.w_sys) * af_ctx
             cat_lut_cpu[2] = float(args.w_user) * af_ctx
@@ -4236,7 +4616,8 @@ def _run_training_core(
                 else None
             )
 
-            beta_c = (float(args.beta_conj) * max(0.0, 1.0 - mom_cd_frac)) if has_conj else 0.0
+            conj_scale = 0.0 if prog >= 0.92 else (1.0 if prog <= 0.20 else (1.0 - (prog - 0.20) / 0.72))
+            beta_c = (float(args.beta_conj) * conj_scale) if has_conj else 0.0
             if beta_c > 0.0:
                 raw_conj = conj_lut_gpu.index_select(0, tgt_1d)
                 conj_tgt = torch.where(val_1d & conj_cat_gpu.index_select(0, cat_idx), raw_conj, -1)
@@ -4268,17 +4649,18 @@ def _run_training_core(
             loss_main = CK.FusedDenseBF16CE.apply(
                 h_ce, opt.head_act, tgt_1d, w_tok, a_mask, w_mean, w_work, 1.0,
                 ce_ws, opt.g_head_sh, head_works_list, args_stats_buf,
-                conj_tgt, beta_c, True, nll_out_slice,
+                conj_tgt, beta_c, True, nll_out_slice, b_base_t, z_loss_cur,
             )
 
             if eff_goff_map is not None and goff_1d is not None and nll_out_slice is not None:
                 _update_bounded_rho_tables(goff_1d, val_1d, nll_out_slice, rho_first_q, rho_last_q)
 
-            lam_mtp = float(args.lambda_mtp) * max(0.0, 1.0 - mom_cd_frac)
+            mtp_scale = 0.0 if prog >= 0.70 else (1.0 if prog <= 0.20 else (1.0 - (prog - 0.20) / 0.50))
+            lam_mtp = float(args.lambda_mtp) * mtp_scale
             if mtp is not None and lam_mtp > 1e-5:
                 loss_mtp = mtp.compute_loss(
                     h, ids_1d, tgt_1d, cat_1d, val_1d, dk_1d, model.embed_tokens, opt.head_act, cur_T,
-                    opt_world=opt_world,
+                    opt_world=opt_world, logit_bias=b_base_t,
                 )
                 loss_tot = loss_main + lam_mtp * loss_mtp
             else:
@@ -4287,8 +4669,9 @@ def _run_training_core(
             loss_tot.backward()
 
             b_mult = float(N_loc * opt_world) / 262144.0
+            fball_prog = min(prog, eff_swa_start) if bool(getattr(args, "clamp_fball_at_swa", 1)) else prog
             fball_cur = fball_lr_integral_scale(
-                prog, args.warmup_frac, args.wsd_decay, args.min_lr_mult,
+                fball_prog, args.warmup_frac, eff_wsd_decay, args.min_lr_mult,
                 final_scale=float(args.fball_final_scale), schedule_type=args.lr_schedule,
             )
             # AdamC (`arXiv 2506.02285`): `lambda_t = lambda * eta_t / eta_max` keeps normalized layers in steady state
@@ -4318,12 +4701,13 @@ def _run_training_core(
             else:
                 prim_tokens_global += step_toks_g
 
-            # Cooldown SWA (`prog >= swa_start`) + continuous EDM2 Power-EMA (`prog >= 0.15`, `Karras et al. 2024`)
+            # Post-extra target-domain EDM2 Power-EMA (`u_pema in (0, 1]`, `Karras et al. 2024`) + constant-sphere SWA
             is_snap_step = (step % swa_every == 0) or (max_steps > 0 and step == max_steps)
             if is_snap_step:
-                if prog >= 0.15:
-                    opt.update_pema(prog, gamma=1.94)
-                if prog >= float(args.swa_start):
+                if prog >= eff_pema_start and p_extra_cur <= 1e-9:
+                    u_pema = max(1e-3, min(1.0, (prog - eff_pema_start) / max(1e-4, 1.0 - eff_pema_start)))
+                    opt.update_pema(u_pema, gamma=1.94)
+                if prog >= eff_swa_start:
                     opt.update_swa()
 
             if use_step_clock:
@@ -4360,7 +4744,7 @@ def _run_training_core(
             if step in milestone_set and (unseen_test_docs or seen_probe_docs):
                 t_ev0 = time.perf_counter()
                 opt.sync_fp32_to_model()
-                model.logit_bias.zero_()
+                _restore_base_bias()
                 u_m, _ = ev.eval_docs(
                     model, unseen_test_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world
                 )
@@ -4392,15 +4776,19 @@ def _run_training_core(
     finally:
         loader.stop()
 
+    if extra_manifests_io is not None:
+        extra_manifests_io.clear()
+        extra_manifests_io.extend(mounted_extra_manifests)
+
     train_wall_s = round((time.perf_counter() - t_loop0) - paused_eval_s, 2)
 
     # ---- Post-Training Pure-Static Model Selection on Held-Out `cal_docs` (`raw` vs `chord_swa` vs `sphere_swa`) ----
     t_post0 = time.perf_counter()
     variants = {}
-    fast_post = (arm_tag == "ddp_full")
+    fast_post = str(arm_tag).startswith("ddp_full")
 
     def _eval_cand(cand_name: str):
-        model.logit_bias.zero_()
+        _restore_base_bias()
         c_cal, _ = ev.eval_docs(model, cal_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
         if fast_post:
             variants[cand_name] = {"cal_bpb": c_cal["args_bpb"]}
@@ -4477,18 +4865,17 @@ def _run_training_core(
         opt.sync_pema_to_model(reproject_sphere=True, sphere_alpha=0.7)
     else:
         opt.sync_swa_to_model(reproject_sphere=True, sphere_alpha=1.0)
-    model.logit_bias.zero_()
+    _restore_base_bias()
     # Fold compile-away `SurfaceEmbedding` (`@sr-51`) into `model.embed.weight` (`0.0 s` inference cost!)
     surface_folded = bool(model.fold_surface_rows())
 
-    # Joint BF16-exact static `lm_head` temperature (`cal_head_temp`) + diagnostic/active `RepoPrior-LogitDebias`
+    # Joint BF16-exact static `lm_head` + `base_logit_bias` temperature (`cal_head_temp`) + optional `RepoPrior-LogitDebias`
     debias_info = calibrate_repoprior_logit_debias(
         ev, model, cal_docs, n_eff, tf_arr, device, rope_cos, rope_sin,
         rank=opt_rank, world=opt_world, cal_head_temp=bool(args.cal_head_temp),
+        use_debias=bool(use_logit_debias), base_logit_bias=b_base_t,
     )
     if debias_info.get("temp_applied", False):
-        if not use_logit_debias:
-            model.logit_bias.zero_()
         tp_uns, _ = ev.eval_docs(model, unseen_test_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
         tp_seen, _ = ev.eval_docs(model, seen_probe_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
         tag_tp = best_var_name + "+temp" + ("+debias" if (use_logit_debias and debias_info["tau"] > 0.0) else "")
@@ -4504,26 +4891,22 @@ def _run_training_core(
         }
         best_var_name = tag_tp
         debias_uns_bpb = tp_uns["args_bpb"]
-    elif debias_info["tau"] > 0.0:
+    elif use_logit_debias and debias_info["tau"] > 0.0:
         db_uns, _ = ev.eval_docs(model, unseen_test_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
         debias_uns_bpb = db_uns["args_bpb"]
-        if use_logit_debias:
-            db_seen, _ = ev.eval_docs(model, seen_probe_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
-            variants[best_var_name + "+debias"] = {
-                "cal_bpb": debias_info["cal_best_bpb"],
-                "unseen_bpb": db_uns["args_bpb"],
-                "unseen_synth_bpb": db_uns["synth_bpb"],
-                "unseen_copy_bpb": db_uns["copy_bpb"],
-                "seen_bpb": db_seen["args_bpb"],
-                "mem_gap_bpb": round(db_uns["args_bpb"] - db_seen["args_bpb"], 6),
-                "doc_bits": db_uns["doc_bits"],
-                "doc_bytes": db_uns["doc_bytes"],
-            }
-            best_var_name = best_var_name + "+debias"
-        else:
-            model.logit_bias.zero_()
+        db_seen, _ = ev.eval_docs(model, seen_probe_docs, device, rope_cos, rope_sin, rank=opt_rank, world=opt_world)
+        variants[best_var_name + "+debias"] = {
+            "cal_bpb": debias_info["cal_best_bpb"],
+            "unseen_bpb": db_uns["args_bpb"],
+            "unseen_synth_bpb": db_uns["synth_bpb"],
+            "unseen_copy_bpb": db_uns["copy_bpb"],
+            "seen_bpb": db_seen["args_bpb"],
+            "mem_gap_bpb": round(db_uns["args_bpb"] - db_seen["args_bpb"], 6),
+            "doc_bits": db_uns["doc_bits"],
+            "doc_bytes": db_uns["doc_bytes"],
+        }
+        best_var_name = best_var_name + "+debias"
     else:
-        model.logit_bias.zero_()
         debias_uns_bpb = None
 
     if "unseen_bpb" not in variants[best_var_name]:
@@ -4581,6 +4964,13 @@ def _run_training_core(
 
 def _atomic_save_export(out_dir: str, state_dict_cpu: dict, config_obj: dict):
     os.makedirs(out_dir, exist_ok=True)
+    for stale_fn in ("model_m0.pt", "model_m1.pt"):
+        stale_p = os.path.join(out_dir, stale_fn)
+        if os.path.exists(stale_p):
+            try:
+                os.remove(stale_p)
+            except OSError:
+                pass
     tmp_pt = os.path.join(out_dir, f"model.pt.tmp.{os.getpid()}")
     torch.save(state_dict_cpu, tmp_pt)
     os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
@@ -4588,6 +4978,336 @@ def _atomic_save_export(out_dir: str, state_dict_cpu: dict, config_obj: dict):
     with open(tmp_cfg, "w", encoding="utf-8") as f:
         json.dump(config_obj, f, indent=2)
     os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+
+
+def _atomic_save_ckpt_file(out_dir: str, filename: str, state_dict_cpu: dict):
+    os.makedirs(out_dir, exist_ok=True)
+    tmp_pt = os.path.join(out_dir, f"{filename}.tmp.{os.getpid()}")
+    torch.save(state_dict_cpu, tmp_pt)
+    os.replace(tmp_pt, os.path.join(out_dir, filename))
+
+
+def _atomic_save_k2_config(out_dir: str, config_obj: dict):
+    os.makedirs(out_dir, exist_ok=True)
+    stale_single = os.path.join(out_dir, "model.pt")
+    if os.path.exists(stale_single):
+        try:
+            os.remove(stale_single)
+        except OSError:
+            pass
+    tmp_cfg = os.path.join(out_dir, f"config.json.tmp.{os.getpid()}")
+    with open(tmp_cfg, "w", encoding="utf-8") as f:
+        json.dump(config_obj, f, indent=2)
+    os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+
+
+def _combine_k2_base_logprobs(lp0: torch.Tensor, lp1: torch.Tensor, w0: float, bg: float) -> torch.Tensor:
+    """Exact match to `_StaticM.logits` (`model.py:1742-1769`) prior to `inv_tau`. Returns normalized `log_softmax` `[N, V]`."""
+    w0_c = max(1e-6, min(1.0 - 1e-6, float(w0)))
+    w1_c = 1.0 - w0_c
+    lw0 = math.log(w0_c)
+    lw1 = math.log(w1_c)
+    if bg <= 1e-7:
+        return torch.logaddexp(lp0 + lw0, lp1 + lw1)
+    if bg >= 1.0 - 1e-7:
+        return F.log_softmax(w0_c * lp0 + w1_c * lp1, dim=-1)
+    lp_lin = torch.logaddexp(lp0 + lw0, lp1 + lw1)
+    lp_geo = F.log_softmax(w0_c * lp0 + w1_c * lp1, dim=-1)
+    return torch.logaddexp(lp_lin + math.log(1.0 - bg), lp_geo + math.log(bg))
+
+
+@torch.inference_mode()
+def eval_k2_logprobs(
+    pkg0: dict,
+    pkg1: dict,
+    w0: float,
+    beta_geo: float,
+    inv_tau: float,
+    device: torch.device,
+    world: int = 1,
+) -> dict:
+    """Evaluates `K=2` ensemble BPB (`args_bpb`, `synth_bpb`, `copy_bpb`, per-doc bits/bytes) from cached CPU `log_softmax` chunks."""
+    n_docs = int(pkg0.get("n_docs", 0))
+    doc_bytes = np.asarray(pkg0.get("doc_bytes", np.zeros(0, dtype=np.float64)), dtype=np.float64)
+    tot_bytes = float(doc_bytes.sum())
+    if n_docs == 0 or tot_bytes <= 0.0:
+        return {
+            "args_bpb": 0.0,
+            "synth_bpb": 0.0,
+            "copy_bpb": 0.0,
+            "bytes_args": 0,
+            "n_docs": 0,
+            "doc_bits": np.zeros(0, dtype=np.float64),
+            "doc_bytes": doc_bytes,
+        }
+
+    loc_doc_bits = np.zeros(n_docs, dtype=np.float64)
+    loc_syn_bits = 0.0
+    loc_cpy_bits = 0.0
+    chunks0 = pkg0["chunks"]
+    chunks1 = pkg1["chunks"]
+    assert len(chunks0) == len(chunks1), f"K=2 chunk count mismatch: {len(chunks0)} vs {len(chunks1)}"
+    it_val = float(inv_tau)
+
+    for (d0, lp0_cpu, tgt_np, syn_f, cpy_f), (d1, lp1_cpu, _, _, _) in zip(chunks0, chunks1):
+        assert d0 == d1 and lp0_cpu.shape == lp1_cpu.shape
+        n_rows = int(lp0_cpu.shape[0])
+        if n_rows == 0:
+            continue
+        bits_tok = np.empty(n_rows, dtype=np.float64)
+        for a0 in range(0, n_rows, 2048):
+            a1 = min(n_rows, a0 + 2048)
+            p0 = lp0_cpu[a0:a1].to(device=device, dtype=torch.float32)
+            p1 = lp1_cpu[a0:a1].to(device=device, dtype=torch.float32)
+            ts = torch.from_numpy(tgt_np[a0:a1]).to(device=device, dtype=torch.long)
+            if w0 >= 1.0 - 1e-6 and beta_geo <= 1e-7:
+                acc = p0
+            elif w0 <= 1e-6 and beta_geo <= 1e-7:
+                acc = p1
+            else:
+                acc = _combine_k2_base_logprobs(p0, p1, w0, beta_geo)
+            tl = acc.gather(1, ts[:, None])[:, 0]
+            if abs(it_val - 1.0) > 1e-6:
+                lse = torch.logsumexp(acc * it_val, dim=-1)
+                nll_b = ((lse - tl * it_val) / LN2).double().cpu().numpy()
+            else:
+                nll_b = ((-tl) / LN2).double().cpu().numpy()
+            bits_tok[a0:a1] = nll_b
+        loc_doc_bits[int(d0)] += float(bits_tok.sum())
+        loc_syn_bits += float(np.dot(bits_tok, syn_f.astype(np.float64)))
+        loc_cpy_bits += float(np.dot(bits_tok, cpy_f.astype(np.float64)))
+
+    if world > 1 and dist.is_initialized():
+        vec = np.concatenate([loc_doc_bits, np.array([loc_syn_bits, loc_cpy_bits], dtype=np.float64)])
+        t_red = torch.from_numpy(vec).to(device=device)
+        dist.all_reduce(t_red, op=dist.ReduceOp.SUM)
+        vec_out = t_red.cpu().numpy()
+        doc_bits = vec_out[:n_docs]
+        tot_syn_bits = float(vec_out[n_docs])
+        tot_cpy_bits = float(vec_out[n_docs + 1])
+    else:
+        doc_bits = loc_doc_bits
+        tot_syn_bits = loc_syn_bits
+        tot_cpy_bits = loc_cpy_bits
+
+    tot_bits = float(doc_bits.sum())
+    n_ma_sum = max(1, int(pkg0.get("n_ma_sum", 1)))
+    avg_bpt = tot_bytes / float(n_ma_sum)
+    syn_cnt_approx = max(1.0, tot_bytes * 0.5)
+    # Exact synth/copy byte denominators match `FastArgsBPBEvaluator`: sum token counts across chunks
+    loc_sc = np.array(
+        [
+            sum(float(c[3].sum()) for c in chunks0),
+            sum(float(c[4].sum()) for c in chunks0),
+        ],
+        dtype=np.float64,
+    )
+    if world > 1 and dist.is_initialized():
+        t_sc = torch.from_numpy(loc_sc).to(device=device)
+        dist.all_reduce(t_sc, op=dist.ReduceOp.SUM)
+        loc_sc = t_sc.cpu().numpy()
+    syn_bpb = tot_syn_bits / max(1.0, float(loc_sc[0]) * avg_bpt) if loc_sc[0] > 0 else 0.0
+    cpy_bpb = tot_cpy_bits / max(1.0, float(loc_sc[1]) * avg_bpt) if loc_sc[1] > 0 else 0.0
+    return {
+        "args_bpb": round(tot_bits / max(1.0, tot_bytes), 6),
+        "synth_bpb": round(syn_bpb, 6),
+        "copy_bpb": round(cpy_bpb, 6),
+        "bytes_args": int(tot_bytes),
+        "n_docs": n_docs,
+        "doc_bits": doc_bits,
+        "doc_bytes": doc_bytes,
+    }
+
+
+@torch.inference_mode()
+def calibrate_k2_ensemble_oos(
+    pkg0: dict,
+    pkg1: dict,
+    cal_doc_repos: list,
+    seed: int,
+    device: torch.device,
+    rank: int = 0,
+    world: int = 1,
+    is_final: bool = False,
+) -> dict:
+    """2-fold repo-grouped cross-fitted `(w0, beta_geo, inv_tau)` calibration matching `_StaticM.logits` bit-for-bit."""
+    n_docs = int(pkg0.get("n_docs", 0))
+    doc_bytes = np.asarray(pkg0.get("doc_bytes", np.zeros(0, dtype=np.float64)), dtype=np.float64)
+    tot_bytes = float(doc_bytes.sum())
+    if n_docs == 0 or tot_bytes <= 0.0:
+        w0_def = 0.52 if is_final else 0.50
+        bg_def = 0.25 if is_final else 0.0
+        return {
+            "w0": w0_def,
+            "w1": round(1.0 - w0_def, 6),
+            "beta_geo": bg_def,
+            "inv_tau": 1.0,
+            "mode": "prior_final" if is_final else "default_empty",
+            "m0_cal_bpb": 0.0,
+            "m1_cal_bpb": 0.0,
+            "eq_cal_bpb": 0.0,
+            "oos_cal_bpb": 0.0,
+            "full_cal_bpb": 0.0,
+            "gain_vs_best_single_bpb": 0.0,
+        }
+
+    # Assign repo-disjoint folds `0/1` (`crc32(repo)`), falling back to alternating doc index if 1 repo
+    fold_of = np.zeros(n_docs, dtype=np.int64)
+    crc_s = (int(seed) * 0x9E3779B1 + 0x517CC1B7) & 0xFFFFFFFF
+    for d_i in range(n_docs):
+        rk = str(cal_doc_repos[d_i]) if d_i < len(cal_doc_repos) else ""
+        if rk:
+            fold_of[d_i] = int(zlib.crc32(rk.encode("utf-8", errors="ignore"), crc_s) & 1)
+        else:
+            fold_of[d_i] = int(d_i & 1)
+    if float(doc_bytes[fold_of == 0].sum()) <= 0.0 or float(doc_bytes[fold_of == 1].sum()) <= 0.0:
+        for d_i in range(n_docs):
+            fold_of[d_i] = int(d_i & 1)
+    has_two_folds = bool(float(doc_bytes[fold_of == 0].sum()) > 0.0 and float(doc_bytes[fold_of == 1].sum()) > 0.0)
+    f0_bytes = float(doc_bytes[fold_of == 0].sum()) if has_two_folds else tot_bytes
+    f1_bytes = float(doc_bytes[fold_of == 1].sum()) if has_two_folds else tot_bytes
+
+    w0_grid = (0.35, 0.42, 0.48, 0.50, 0.52, 0.55, 0.58, 0.62, 0.68)
+    bg_grid = (0.0, 0.15, 0.30, 0.50)
+    it_grid = (0.94, 0.97, 1.00, 1.03, 1.06, 1.10)
+
+    # Candidate 0: pure m0 `(1.0, 0.0, 1.0)`; Candidate 1: pure m1 `(0.0, 0.0, 1.0)`; Candidates 2..G-1: `(w0, bg, it)`
+    cand_params = [(1.0, 0.0, 1.0), (0.0, 0.0, 1.0)]
+    idx_eq = 2
+    for w0_v in w0_grid:
+        for bg_v in bg_grid:
+            for it_v in it_grid:
+                if abs(w0_v - 0.50) < 1e-6 and abs(bg_v - 0.0) < 1e-6 and abs(it_v - 1.00) < 1e-6:
+                    idx_eq = len(cand_params)
+                cand_params.append((float(w0_v), float(bg_v), float(it_v)))
+    G = len(cand_params)
+    loc_bits = np.zeros((G, 2), dtype=np.float64)
+
+    for (d0, lp0_cpu, tgt_np, _, _), (d1, lp1_cpu, _, _, _) in zip(pkg0["chunks"], pkg1["chunks"]):
+        assert d0 == d1
+        n_rows = int(lp0_cpu.shape[0])
+        if n_rows == 0:
+            continue
+        f_idx = int(fold_of[int(d0)]) if has_two_folds else 0
+        for a0 in range(0, n_rows, 2048):
+            a1 = min(n_rows, a0 + 2048)
+            p0 = lp0_cpu[a0:a1].to(device=device, dtype=torch.float32)
+            p1 = lp1_cpu[a0:a1].to(device=device, dtype=torch.float32)
+            ts = torch.from_numpy(tgt_np[a0:a1]).to(device=device, dtype=torch.long)
+
+            tl0 = p0.gather(1, ts[:, None])[:, 0]
+            tl1 = p1.gather(1, ts[:, None])[:, 0]
+            loc_bits[0, f_idx] += float(((-tl0) / LN2).double().sum().item())
+            loc_bits[1, f_idx] += float(((-tl1) / LN2).double().sum().item())
+
+            g_ptr = 2
+            for w0_v in w0_grid:
+                for bg_v in bg_grid:
+                    acc_base = _combine_k2_base_logprobs(p0, p1, w0_v, bg_v)
+                    tl_base = acc_base.gather(1, ts[:, None])[:, 0]
+                    for it_v in it_grid:
+                        if abs(it_v - 1.0) <= 1e-6:
+                            b_sum = float(((-tl_base) / LN2).double().sum().item())
+                        else:
+                            lse = torch.logsumexp(acc_base * it_v, dim=-1)
+                            b_sum = float(((lse - tl_base * it_v) / LN2).double().sum().item())
+                        loc_bits[g_ptr, f_idx] += b_sum
+                        g_ptr += 1
+
+    if world > 1 and dist.is_initialized():
+        t_mat = torch.from_numpy(loc_bits).to(device=device)
+        dist.all_reduce(t_mat, op=dist.ReduceOp.SUM)
+        bits_mat = t_mat.cpu().numpy()
+    else:
+        bits_mat = loc_bits
+
+    # Guarded rank-0 selection + broadcast (`01:20 UTC` collective hang immunity!)
+    ctrl = [0.50, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    mode_str = "eq_prior"
+    if rank == 0:
+        try:
+            tot_cand_bits = bits_mat[:, 0] + bits_mat[:, 1]
+            m0_bpb = float(tot_cand_bits[0] / tot_bytes)
+            m1_bpb = float(tot_cand_bits[1] / tot_bytes)
+            eq_bpb = float(tot_cand_bits[idx_eq] / tot_bytes)
+            best_single_bpb = min(m0_bpb, m1_bpb)
+
+            if has_two_folds:
+                g0 = int(2 + np.argmin(bits_mat[2:, 0]))
+                if (bits_mat[g0, 0] / f0_bytes) > (bits_mat[idx_eq, 0] / f0_bytes) - 0.00012:
+                    g0 = idx_eq
+                g1 = int(2 + np.argmin(bits_mat[2:, 1]))
+                if (bits_mat[g1, 1] / f1_bytes) > (bits_mat[idx_eq, 1] / f1_bytes) - 0.00012:
+                    g1 = idx_eq
+                tuned_oos_bpb = float((bits_mat[g0, 1] + bits_mat[g1, 0]) / tot_bytes)
+            else:
+                g_full_tmp = int(2 + np.argmin(tot_cand_bits[2:]))
+                tuned_oos_bpb = float(tot_cand_bits[g_full_tmp] / tot_bytes)
+
+            g_full = int(2 + np.argmin(tot_cand_bits[2:]))
+            full_best_bpb = float(tot_cand_bits[g_full] / tot_bytes)
+
+            if tuned_oos_bpb < eq_bpb - 0.00010 and full_best_bpb <= best_single_bpb:
+                w0_s, bg_s, it_s = cand_params[g_full]
+                oos_bpb = tuned_oos_bpb
+                chosen_full_bpb = full_best_bpb
+                mode_str = "oos_tuned"
+            elif eq_bpb <= best_single_bpb + 1e-6:
+                w0_s, bg_s, it_s = (0.50, 0.0, 1.0)
+                oos_bpb = eq_bpb
+                chosen_full_bpb = eq_bpb
+                mode_str = "eq_prior"
+            elif m0_bpb <= m1_bpb:
+                w0_s, bg_s, it_s = (1.0, 0.0, 1.0)
+                oos_bpb = m0_bpb
+                chosen_full_bpb = m0_bpb
+                mode_str = "fallback_m0"
+            else:
+                w0_s, bg_s, it_s = (0.0, 0.0, 1.0)
+                oos_bpb = m1_bpb
+                chosen_full_bpb = m1_bpb
+                mode_str = "fallback_m1"
+
+            ctrl = [
+                float(w0_s),
+                float(bg_s),
+                float(it_s),
+                float(m0_bpb),
+                float(m1_bpb),
+                float(eq_bpb),
+                float(oos_bpb),
+                float(chosen_full_bpb),
+                1.0 if mode_str == "oos_tuned" else (0.0 if mode_str == "eq_prior" else -1.0),
+            ]
+        except BaseException:
+            traceback.print_exc()
+
+    if world > 1 and dist.is_initialized():
+        t_ctrl = torch.tensor(ctrl, dtype=torch.float64, device=device)
+        dist.broadcast(t_ctrl, src=0)
+        ctrl = [float(x) for x in t_ctrl.cpu().tolist()]
+
+    w0_star, bg_star, it_star, m0_bpb, m1_bpb, eq_bpb, oos_bpb, chosen_full_bpb, m_code = ctrl
+    if m_code > 0.5:
+        mode_str = "oos_tuned"
+    elif m_code > -0.5:
+        mode_str = "eq_prior"
+    else:
+        mode_str = "fallback_m0" if w0_star >= 0.5 else "fallback_m1"
+    best_single = min(m0_bpb, m1_bpb)
+    return {
+        "w0": round(w0_star, 6),
+        "w1": round(1.0 - w0_star, 6),
+        "beta_geo": round(bg_star, 6),
+        "inv_tau": round(it_star, 6),
+        "mode": mode_str,
+        "m0_cal_bpb": round(m0_bpb, 6),
+        "m1_cal_bpb": round(m1_bpb, 6),
+        "eq_cal_bpb": round(eq_bpb, 6),
+        "oos_cal_bpb": round(oos_bpb, 6),
+        "full_cal_bpb": round(chosen_full_bpb, 6),
+        "gain_vs_best_single_bpb": round(best_single - oos_bpb, 6),
+    }
 
 
 def _run_8arm_mode(
@@ -4918,12 +5638,14 @@ def _run_ddp_full_mode(
     toks: np.ndarray,
     cats_mmap: np.ndarray,
     offs: np.ndarray,
+    prompt_hashes: np.ndarray,
     sess_hashes: np.ndarray,
     shard_of: np.ndarray,
     eff_shards: int,
     resampler: GoldenEpochResampler,
     ev: FastArgsBPBEvaluator,
     cal_docs: list,
+    cal_doc_repos: list,
     unseen_test_docs: list,
     seen_probe_docs: list,
     active_train_docs: list,
@@ -4939,51 +5661,39 @@ def _run_ddp_full_mode(
 ):
     eot_tok = ctok.token_to_id("<|eot_id|>")
     eot_id = -1 if eot_tok is None else int(eot_tok)
-    m_cfg = make_model_config(args, ctok, eot_id)
-    torch.manual_seed(int(args.seed))
-    if device.type == "cuda":
-        torch.cuda.manual_seed_all(int(args.seed))
-    model = M.MHGAU(m_cfg, init_weights=False).to(device)
-    model.reset_parameters(seed=int(args.seed))
-    _attach_surface_rows_if_enabled(
-        model, ctok, ev.tagger, bool(args.use_surface_emb), bool(args.use_surface_head)
-    )
 
-    opt = OZ.ShardedSplitMuonH(
-        model,
-        rank=rank,
-        world=world,
-        momentum=args.momentum,
-        beta1=args.beta1,
-        beta2=args.beta2,
-        muon_beta2=args.muon_beta2,
-        horizon_b2=True,
-        max_grad_norm=args.max_grad_norm,
-        emb_wd=float(args.emb_wd),
-        norm_wd=float(args.norm_wd),
-        head_row_eq=float(args.head_row_eq),
-        head_surface_rows=model.head_surface_rows,
-    )
-    if (device.type == "cuda" or os.environ.get("NANOTB_TEST_COMPILE_OPTIM") == "1") and not args.no_compile_optim:
-        try:
-            opt.warmup_compiled_helpers()
-        except Exception as exc_comp:
-            if rank == 0:
-                print(f"[warn] compile_optim warmup fallback to eager: {exc_comp}", flush=True)
-            OZ.reset_compiled_helpers()
-
-    win_list = [model.get_visit_provider(v).window for v in range(model.n_visits)]
-    ep_cache = {}
-
-    def _pack_fn(T_val: int, ep_val: int, _wl=win_list):
-        return pack_epoch_sharded_bins(
-            offs, T_val, shard_of, eff_shards, resampler, sess_hashes,
-            one_win_per_sess=bool(args.one_win_per_sess),
-            ctx_warmup=int(args.ctx_warmup),
-            epoch=ep_val,
-            layer_windows=_wl,
-            golden_part_tile=bool(args.golden_part_tile),
+    def _build_member(m_cfg_cur: dict, init_seed: int):
+        torch.manual_seed(int(init_seed))
+        if device.type == "cuda":
+            torch.cuda.manual_seed_all(int(init_seed))
+        mdl = M.MHGAU(m_cfg_cur, init_weights=False).to(device)
+        mdl.reset_parameters(seed=int(init_seed))
+        _attach_surface_rows_if_enabled(
+            mdl, ctok, ev.tagger, bool(args.use_surface_emb), bool(args.use_surface_head)
         )
+        op = OZ.ShardedSplitMuonH(
+            mdl,
+            rank=rank,
+            world=world,
+            momentum=args.momentum,
+            beta1=args.beta1,
+            beta2=args.beta2,
+            muon_beta2=args.muon_beta2,
+            horizon_b2=True,
+            max_grad_norm=args.max_grad_norm,
+            emb_wd=float(args.emb_wd),
+            norm_wd=float(args.norm_wd),
+            head_row_eq=float(args.head_row_eq),
+            head_surface_rows=mdl.head_surface_rows,
+        )
+        if (device.type == "cuda" or os.environ.get("NANOTB_TEST_COMPILE_OPTIM") == "1") and not args.no_compile_optim:
+            try:
+                op.warmup_compiled_helpers()
+            except Exception as exc_comp:
+                if rank == 0:
+                    print(f"[warn] compile_optim warmup fallback to eager: {exc_comp}", flush=True)
+                OZ.reset_compiled_helpers()
+        return mdl, op
 
     g_off_map, n_rho_toks = (
         build_compact_rho_map(offs, active_train_docs) if args.use_bounded_rho else (None, 0)
@@ -4998,31 +5708,162 @@ def _run_ddp_full_mode(
     ev.prepare_docs(unseen_test_docs)
     ev.prepare_docs(seen_probe_docs)
 
-    if world > 1 and dist.is_initialized():
-        dist.barrier()
+    b_marg_m0_np = compute_head_marginal_bias(
+        toks, cats_mmap, offs, active_train_docs, ctok.vocab_size, args,
+        w_tc_shell, w_reply, int(ctok.bos_id),
+        mode=str(getattr(args, "head_marginal", "loss_weighted")),
+        smoothing_m_over_v=float(getattr(args, "head_marginal_m_over_v", 8.0)),
+    )
+    b_marg_m0 = torch.from_numpy(b_marg_m0_np).to(device=device, dtype=torch.float32)
 
-    elapsed_pre = time.perf_counter() - t_script_start
-    wall_budget_s = max(15.0, float(args.target_train_wall) - elapsed_pre - 14.0)
-    if world > 1 and dist.is_initialized():
-        wb_t = torch.tensor([float(wall_budget_s)], dtype=torch.float64, device=device)
-        dist.broadcast(wb_t, src=0)
-        wall_budget_s = float(wb_t.item())
     m_steps = (
         tuple(int(x) for x in str(args.milestone_steps).split(",") if x.strip())
         if args.milestone_steps
         else ()
     )
 
-    summ, _, _ = _run_training_core(
-        arm_tag="ddp_full",
-        model=model,
-        opt=opt,
+    if not bool(getattr(args, "ensemble_k2", 0)):
+        m_cfg = make_model_config(args, ctok, eot_id)
+        model, opt = _build_member(m_cfg, int(args.seed))
+        win_list = [model.get_visit_provider(v).window for v in range(model.n_visits)]
+        ep_cache = {}
+
+        def _pack_fn(T_val: int, ep_val: int, _wl=win_list):
+            return pack_epoch_sharded_bins(
+                offs, T_val, shard_of, eff_shards, resampler, sess_hashes,
+                one_win_per_sess=bool(args.one_win_per_sess),
+                ctx_warmup=int(args.ctx_warmup),
+                epoch=ep_val,
+                layer_windows=_wl,
+                golden_part_tile=bool(args.golden_part_tile),
+            )
+
+        if world > 1 and dist.is_initialized():
+            dist.barrier()
+        elapsed_pre = time.perf_counter() - t_script_start
+        wall_budget_s = max(15.0, float(args.target_train_wall) - elapsed_pre - 14.0)
+        if world > 1 and dist.is_initialized():
+            wb_t = torch.tensor([float(wall_budget_s)], dtype=torch.float64, device=device)
+            dist.broadcast(wb_t, src=0)
+            wall_budget_s = float(wb_t.item())
+
+        summ, _, _ = _run_training_core(
+            arm_tag="ddp_full",
+            model=model,
+            opt=opt,
+            ctok=ctok,
+            conj_lut_gpu=conj_lut_gpu,
+            toks=toks,
+            cats_mmap=cats_mmap,
+            pack_fn=_pack_fn,
+            epoch_cache=ep_cache,
+            ev=ev,
+            cal_docs=cal_docs,
+            unseen_test_docs=unseen_test_docs,
+            seen_probe_docs=seen_probe_docs,
+            n_eff=n_eff,
+            tf_arr=tf_arr,
+            w_tc_shell=w_tc_shell,
+            w_reply=w_reply,
+            anneal_min=anneal_min,
+            args=args,
+            device=device,
+            opt_rank=rank,
+            opt_world=world,
+            use_step_clock=True,
+            wall_budget_s=wall_budget_s,
+            milestone_steps=m_steps,
+            repohill_cfg=rh_cfg,
+            use_logit_debias=bool(args.use_logit_debias),
+            use_bounded_rho=bool(args.use_bounded_rho),
+            rho_floor=float(args.rho_floor),
+            g_off_map=g_off_map,
+            n_rho_toks=n_rho_toks,
+            log_prefix="",
+            verbose=True,
+            hot_swap_meta_fn=hot_swap_meta_fn,
+            base_logit_bias=b_marg_m0,
+            extra_allowed_tiers={0, 1, 2},
+        )
+
+        save_err = None
+        if rank == 0:
+            try:
+                sd_cpu = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                cfg_export = {
+                    "model": m_cfg,
+                    "tokenizer_path": tok_src_path,
+                    "run_mode": "ddp_full",
+                    "best_variant": summ["best_variant"],
+                }
+                _atomic_save_export(args.out, sd_cpu, cfg_export)
+                summ["total_train_py_s"] = round(time.perf_counter() - t_script_start, 2)
+                summ["split_stats"] = split_stats
+                with open(os.path.join(args.out, "ddp_full_report.json"), "w", encoding="utf-8") as f_rep:
+                    json.dump(summ, f_rep, indent=2)
+                print("DDP_FULL_SUMMARY_JSON:" + json.dumps(summ, separators=(",", ":")), flush=True)
+            except BaseException as exc:
+                traceback.print_exc()
+                save_err = repr(exc)
+
+        if world > 1 and dist.is_initialized():
+            err_box = [save_err]
+            dist.broadcast_object_list(err_box, src=0)
+            save_err = err_box[0]
+        if save_err is not None:
+            raise RuntimeError(f"DDP export failed on rank 0: {save_err}")
+        return
+
+    # ---- Sequential Heterogeneous `K=2` Pure-Static Ensemble (`m0` Deep-24L + `m1` Wide-16L) ----
+    m0_ov = {
+        "window_schedule": (1024, 2048, 4096, 8192, 2048, -1),
+        "rope_theta": float(args.rope_theta),
+        "holo_gammas": (0.35, 0.65, 0.82),
+    }
+    m0_cfg = make_model_config(args, ctok, eot_id, overrides=m0_ov)
+    model_m0, opt_m0 = _build_member(m0_cfg, int(args.seed))
+    win_list_m0 = [model_m0.get_visit_provider(v).window for v in range(model_m0.n_visits)]
+    ep_cache_m0 = {}
+
+    def _pack_fn_m0(T_val: int, ep_val: int, _wl=win_list_m0):
+        return pack_epoch_sharded_bins(
+            offs, T_val, shard_of, eff_shards, resampler, sess_hashes,
+            one_win_per_sess=bool(args.one_win_per_sess),
+            ctx_warmup=int(args.ctx_warmup),
+            epoch=ep_val,
+            layer_windows=_wl,
+            golden_part_tile=bool(args.golden_part_tile),
+        )
+
+    if world > 1 and dist.is_initialized():
+        dist.barrier()
+    elapsed_pre_m0 = time.perf_counter() - t_script_start
+    avail_total_s = max(20.0, float(args.target_train_wall) - elapsed_pre_m0 - 30.0)
+    m0_wall_s = max(8.0, avail_total_s * float(getattr(args, "k2_m0_wall_frac", 0.53)))
+    if world > 1 and dist.is_initialized():
+        wb0_t = torch.tensor([float(m0_wall_s)], dtype=torch.float64, device=device)
+        dist.broadcast(wb0_t, src=0)
+        m0_wall_s = float(wb0_t.item())
+
+    if rank == 0:
+        n_p0 = sum(p.numel() for p in model_m0.parameters()) / 1e6
+        print(
+            f"[k2:m0] Starting Deep-{m0_cfg['layers']}Lx{m0_cfg['hidden']}Dx{m0_cfg['mlp_dim']}M ({n_p0:.1f}M params) "
+            f"wall_budget={m0_wall_s:.1f}s lr_mult={args.lr_mult} marginal={args.head_marginal} tiers={{0,1,2}}",
+            flush=True,
+        )
+
+    shared_extra_manifests = []
+    summ_m0, m0_uns_bits, m0_uns_bytes = _run_training_core(
+        arm_tag="ddp_full_m0",
+        model=model_m0,
+        opt=opt_m0,
         ctok=ctok,
         conj_lut_gpu=conj_lut_gpu,
         toks=toks,
         cats_mmap=cats_mmap,
-        pack_fn=_pack_fn,
-        epoch_cache=ep_cache,
+        pack_fn=_pack_fn_m0,
+        epoch_cache=ep_cache_m0,
         ev=ev,
         cal_docs=cal_docs,
         unseen_test_docs=unseen_test_docs,
@@ -5037,7 +5878,7 @@ def _run_ddp_full_mode(
         opt_rank=rank,
         opt_world=world,
         use_step_clock=True,
-        wall_budget_s=wall_budget_s,
+        wall_budget_s=m0_wall_s,
         milestone_steps=m_steps,
         repohill_cfg=rh_cfg,
         use_logit_debias=bool(args.use_logit_debias),
@@ -5045,27 +5886,291 @@ def _run_ddp_full_mode(
         rho_floor=float(args.rho_floor),
         g_off_map=g_off_map,
         n_rho_toks=n_rho_toks,
-        log_prefix="",
+        log_prefix="[m0]",
         verbose=True,
         hot_swap_meta_fn=hot_swap_meta_fn,
+        base_logit_bias=b_marg_m0,
+        extra_allowed_tiers={0, 1, 2},
+        extra_manifests_io=shared_extra_manifests,
+        data_seed_ov=int(args.seed),
+        lr_mult_ov=float(args.lr_mult),
     )
+
+    # Cache `m0` CPU `log_softmax` on `cal_docs` & `unseen_test_docs`, write `model_m0.pt`, and free 100% of `m0` VRAM!
+    rope_cos_m0, rope_sin_m0 = M.rope_tables(
+        int(args.seq_len), int(m0_cfg["rope_dim"]), float(m0_cfg["rope_theta"]), device
+    )
+    lp_m0_cal = ev.collect_eval_logprobs(
+        model_m0, cal_docs, device, rope_cos_m0, rope_sin_m0, rank=rank, world=world
+    )
+    lp_m0_uns = ev.collect_eval_logprobs(
+        model_m0, unseen_test_docs, device, rope_cos_m0, rope_sin_m0, rank=rank, world=world
+    )
+
+    m0_save_err = None
+    if rank == 0:
+        try:
+            sd_m0_cpu = {k: v.detach().cpu().clone() for k, v in model_m0.state_dict().items()}
+            _atomic_save_ckpt_file(args.out, "model_m0.pt", sd_m0_cpu)
+            del sd_m0_cpu
+        except BaseException as exc_m0:
+            traceback.print_exc()
+            m0_save_err = repr(exc_m0)
+    if world > 1 and dist.is_initialized():
+        err_box0 = [m0_save_err]
+        dist.broadcast_object_list(err_box0, src=0)
+        m0_save_err = err_box0[0]
+    if m0_save_err is not None:
+        raise RuntimeError(f"m0 checkpoint save failed on rank 0: {m0_save_err}")
+
+    del opt_m0, model_m0, rope_cos_m0, rope_sin_m0, ep_cache_m0
+    gc.collect()
+    if device.type == "cuda":
+        try:
+            if hasattr(torch, "_dynamo"):
+                torch._dynamo.reset()
+        except Exception:
+            pass
+        torch.cuda.empty_cache()
+
+    # Build `m1` (`Wide-16L` `1024D x 4096M` on H100 `hidden >= 512`, or proportionally scaled in tiny smoke tests)
+    if int(args.hidden) >= 512:
+        m1_layers = int(getattr(args, "k2_m1_layers", 16))
+        m1_heads = int(getattr(args, "k2_m1_heads", 16))
+        m1_kv_heads = int(getattr(args, "k2_m1_kv_heads", 16))
+        m1_hidden = int(getattr(args, "k2_m1_hidden", 1024))
+        m1_mlp_dim = int(getattr(args, "k2_m1_mlp_dim", 4096))
+    else:
+        m1_layers = max(2, (int(args.layers) * 2) // 3)
+        m1_heads = int(args.heads)
+        m1_kv_heads = m1_heads
+        m1_hidden = m1_heads * int(args.head_dim)
+        m1_mlp_dim = int(round(4.0 * m1_hidden))
+
+    m1_ov = {
+        "layers": m1_layers,
+        "hidden": m1_hidden,
+        "mlp_dim": m1_mlp_dim,
+        "heads": m1_heads,
+        "kv_heads": m1_kv_heads,
+        "window_schedule": (1024, 2048, 8192, -1),
+        "rope_theta": float(getattr(args, "k2_m1_rope_theta", 500_000.0)),
+        "holo_gammas": (0.30, 0.60, 0.80),
+        "parcae_spec": "",
+    }
+    m1_cfg = make_model_config(args, ctok, eot_id, overrides=m1_ov)
+    if device.type == "cuda" and m1_hidden != int(args.hidden):
+        CK.verify_dense_bf16_ce(ctok.vocab_size, m1_hidden, device)
+
+    seed_m1 = int(args.seed) + 98803
+    shard_of_m1, _, eff_shards_m1 = assign_shards_from_prompt_hashes(prompt_hashes, args.n_shards, seed_m1)
+    resampler_m1 = GoldenEpochResampler(resampler.p_inc, resampler.repo_ids, resampler.holdout_set, seed_m1)
+    b_marg_m1_np = compute_head_marginal_bias(
+        toks, cats_mmap, offs, active_train_docs, ctok.vocab_size, args,
+        w_tc_shell, w_reply, int(ctok.bos_id),
+        mode=str(getattr(args, "k2_m1_head_marginal", "args_only")),
+        smoothing_m_over_v=float(getattr(args, "head_marginal_m_over_v", 8.0)),
+    )
+    b_marg_m1 = torch.from_numpy(b_marg_m1_np).to(device=device, dtype=torch.float32)
+
+    model_m1, opt_m1 = _build_member(m1_cfg, seed_m1)
+    win_list_m1 = [model_m1.get_visit_provider(v).window for v in range(model_m1.n_visits)]
+    ep_cache_m1 = {}
+
+    def _pack_fn_m1(T_val: int, ep_val: int, _wl=win_list_m1):
+        return pack_epoch_sharded_bins(
+            offs, T_val, shard_of_m1, eff_shards_m1, resampler_m1, sess_hashes,
+            one_win_per_sess=bool(args.one_win_per_sess),
+            ctx_warmup=int(args.ctx_warmup),
+            epoch=ep_val,
+            layer_windows=_wl,
+            golden_part_tile=bool(args.golden_part_tile),
+        )
+
+    if world > 1 and dist.is_initialized():
+        dist.barrier()
+    elapsed_before_m1 = time.perf_counter() - t_script_start
+    m1_wall_s = max(8.0, float(args.target_train_wall) - elapsed_before_m1 - 16.0)
+    if world > 1 and dist.is_initialized():
+        wb1_t = torch.tensor([float(m1_wall_s)], dtype=torch.float64, device=device)
+        dist.broadcast(wb1_t, src=0)
+        m1_wall_s = float(wb1_t.item())
+
+    m1_lr_mult = float(getattr(args, "k2_m1_lr_mult", 0.90))
+    if rank == 0:
+        n_p1 = sum(p.numel() for p in model_m1.parameters()) / 1e6
+        print(
+            f"[k2:m1] Starting Wide-{m1_cfg['layers']}Lx{m1_cfg['hidden']}Dx{m1_cfg['mlp_dim']}M ({n_p1:.1f}M params) "
+            f"wall_budget={m1_wall_s:.1f}s lr_mult={m1_lr_mult} marginal={args.k2_m1_head_marginal} tiers={{0,1}} "
+            f"reused_extra_shards={len(shared_extra_manifests)}",
+            flush=True,
+        )
+
+    summ_m1, m1_uns_bits, m1_uns_bytes = _run_training_core(
+        arm_tag="ddp_full_m1",
+        model=model_m1,
+        opt=opt_m1,
+        ctok=ctok,
+        conj_lut_gpu=conj_lut_gpu,
+        toks=toks,
+        cats_mmap=cats_mmap,
+        pack_fn=_pack_fn_m1,
+        epoch_cache=ep_cache_m1,
+        ev=ev,
+        cal_docs=cal_docs,
+        unseen_test_docs=unseen_test_docs,
+        seen_probe_docs=seen_probe_docs,
+        n_eff=n_eff,
+        tf_arr=tf_arr,
+        w_tc_shell=w_tc_shell,
+        w_reply=w_reply,
+        anneal_min=anneal_min,
+        args=args,
+        device=device,
+        opt_rank=rank,
+        opt_world=world,
+        use_step_clock=True,
+        wall_budget_s=m1_wall_s,
+        milestone_steps=m_steps,
+        repohill_cfg=rh_cfg,
+        use_logit_debias=bool(args.use_logit_debias),
+        use_bounded_rho=bool(args.use_bounded_rho),
+        rho_floor=float(args.rho_floor),
+        g_off_map=g_off_map,
+        n_rho_toks=n_rho_toks,
+        log_prefix="[m1]",
+        verbose=True,
+        hot_swap_meta_fn=hot_swap_meta_fn,
+        base_logit_bias=b_marg_m1,
+        extra_allowed_tiers={0, 1},
+        extra_manifests_io=shared_extra_manifests,
+        extra_max_frac_ov=float(getattr(args, "k2_m1_extra_max_frac", 0.38)),
+        extra_cd_zero_at_ov=float(getattr(args, "k2_m1_extra_cd_zero_at", 0.80)),
+        data_seed_ov=seed_m1,
+        lr_mult_ov=m1_lr_mult,
+    )
+
+    rope_cos_m1, rope_sin_m1 = M.rope_tables(
+        int(args.seq_len), int(m1_cfg["rope_dim"]), float(m1_cfg["rope_theta"]), device
+    )
+    lp_m1_cal = ev.collect_eval_logprobs(
+        model_m1, cal_docs, device, rope_cos_m1, rope_sin_m1, rank=rank, world=world
+    )
+    lp_m1_uns = ev.collect_eval_logprobs(
+        model_m1, unseen_test_docs, device, rope_cos_m1, rope_sin_m1, rank=rank, world=world
+    )
+
+    t_k2_cal0 = time.perf_counter()
+    ens_cal = calibrate_k2_ensemble_oos(
+        lp_m0_cal, lp_m1_cal, cal_doc_repos, seed=int(args.seed), device=device, rank=rank, world=world,
+        is_final=(str(args.mode) == "final"),
+    )
+    ens_uns = eval_k2_logprobs(
+        lp_m0_uns, lp_m1_uns,
+        w0=ens_cal["w0"], beta_geo=ens_cal["beta_geo"], inv_tau=ens_cal["inv_tau"],
+        device=device, world=world,
+    )
+    k2_cal_s = round(time.perf_counter() - t_k2_cal0, 2)
+
+    if len(ens_uns["doc_bits"]) > 0 and len(m0_uns_bits) == len(ens_uns["doc_bits"]):
+        d_vs_m0, ci0_lo, ci0_hi = paired_bootstrap_ci(
+            m0_uns_bits, m0_uns_bytes, ens_uns["doc_bits"], ens_uns["doc_bytes"]
+        )
+        d_vs_m1, ci1_lo, ci1_hi = paired_bootstrap_ci(
+            m1_uns_bits, m1_uns_bytes, ens_uns["doc_bits"], ens_uns["doc_bytes"]
+        )
+    else:
+        d_vs_m0, ci0_lo, ci0_hi = 0.0, 0.0, 0.0
+        d_vs_m1, ci1_lo, ci1_hi = 0.0, 0.0, 0.0
 
     save_err = None
     if rank == 0:
         try:
-            sd_cpu = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            cfg_export = {
-                "model": m_cfg,
-                "tokenizer_path": tok_src_path,
-                "run_mode": "ddp_full",
-                "best_variant": summ["best_variant"],
+            sd_m1_cpu = {k: v.detach().cpu().clone() for k, v in model_m1.state_dict().items()}
+            w0_f = float(ens_cal["w0"])
+            if w0_f >= 1.0 - 1e-5:
+                # Degenerate single-m0 fallback: promote already-saved `model_m0.pt` to `model.pt`
+                os.replace(os.path.join(args.out, "model_m0.pt"), os.path.join(args.out, "model.pt"))
+                cfg_export = {
+                    "model": m0_cfg,
+                    "tokenizer_path": tok_src_path,
+                    "run_mode": "ddp_full_k2_fallback_m0",
+                    "best_variant": summ_m0["best_variant"],
+                }
+                tmp_cfg = os.path.join(args.out, f"config.json.tmp.{os.getpid()}")
+                with open(tmp_cfg, "w", encoding="utf-8") as f_c:
+                    json.dump(cfg_export, f_c, indent=2)
+                os.replace(tmp_cfg, os.path.join(args.out, "config.json"))
+            elif w0_f <= 1e-5:
+                _atomic_save_export(
+                    args.out,
+                    sd_m1_cpu,
+                    {
+                        "model": m1_cfg,
+                        "tokenizer_path": tok_src_path,
+                        "run_mode": "ddp_full_k2_fallback_m1",
+                        "best_variant": summ_m1["best_variant"],
+                    },
+                )
+            else:
+                _atomic_save_ckpt_file(args.out, "model_m1.pt", sd_m1_cpu)
+                cfg_export = {
+                    "model": m0_cfg,
+                    "ensemble_ckpts": ["model_m0.pt", "model_m1.pt"],
+                    "ensemble_model_cfgs": [m0_cfg, m1_cfg],
+                    "ensemble_weights": [round(w0_f, 6), round(1.0 - w0_f, 6)],
+                    "ensemble_beta_geo": ens_cal["beta_geo"],
+                    "ensemble_inv_tau": ens_cal["inv_tau"],
+                    "tokenizer_path": tok_src_path,
+                    "run_mode": "ddp_full_k2",
+                    "m0_best_variant": summ_m0["best_variant"],
+                    "m1_best_variant": summ_m1["best_variant"],
+                }
+                _atomic_save_k2_config(args.out, cfg_export)
+
+            k2_report = {
+                "run_mode": "ddp_full_k2",
+                "total_train_py_s": round(time.perf_counter() - t_script_start, 2),
+                "k2_cal_s": k2_cal_s,
+                "ensemble_cal": ens_cal,
+                "unseen_bpb": ens_uns["args_bpb"],
+                "unseen_synth_bpb": ens_uns["synth_bpb"],
+                "unseen_copy_bpb": ens_uns["copy_bpb"],
+                "delta_vs_m0_bpb": d_vs_m0,
+                "ci95_vs_m0": [ci0_lo, ci0_hi],
+                "delta_vs_m1_bpb": d_vs_m1,
+                "ci95_vs_m1": [ci1_lo, ci1_hi],
+                "m0": summ_m0,
+                "m1": summ_m1,
+                "split_stats": split_stats,
             }
-            _atomic_save_export(args.out, sd_cpu, cfg_export)
-            summ["total_train_py_s"] = round(time.perf_counter() - t_script_start, 2)
-            summ["split_stats"] = split_stats
             with open(os.path.join(args.out, "ddp_full_report.json"), "w", encoding="utf-8") as f_rep:
-                json.dump(summ, f_rep, indent=2)
-            print("DDP_FULL_SUMMARY_JSON:" + json.dumps(summ, separators=(",", ":")), flush=True)
+                json.dump(k2_report, f_rep, indent=2)
+            print(
+                f"[k2:done] cal_mode={ens_cal['mode']} w=({ens_cal['w0']:.3f},{ens_cal['w1']:.3f}) "
+                f"bg={ens_cal['beta_geo']:.2f} inv_tau={ens_cal['inv_tau']:.3f} | "
+                f"m0_uns={summ_m0['unseen_bpb']:.6f} m1_uns={summ_m1['unseen_bpb']:.6f} -> "
+                f"k2_uns={ens_uns['args_bpb']:.6f} (d_m0={d_vs_m0:+.6f} [{ci0_lo:+.6f},{ci0_hi:+.6f}], "
+                f"d_m1={d_vs_m1:+.6f} [{ci1_lo:+.6f},{ci1_hi:+.6f}])",
+                flush=True,
+            )
+            compact_k2 = {
+                "mode": "k2",
+                "t_s": k2_report["total_train_py_s"],
+                "cal": ens_cal,
+                "m0_st": summ_m0["steps"],
+                "m1_st": summ_m1["steps"],
+                "m0_uns": summ_m0["unseen_bpb"],
+                "m1_uns": summ_m1["unseen_bpb"],
+                "k2_uns": ens_uns["args_bpb"],
+                "k2_syn": ens_uns["synth_bpb"],
+                "k2_cpy": ens_uns["copy_bpb"],
+                "d_m0": d_vs_m0,
+                "ci_m0": [ci0_lo, ci0_hi],
+                "d_m1": d_vs_m1,
+                "ci_m1": [ci1_lo, ci1_hi],
+            }
+            print("DDP_FULL_SUMMARY_JSON:" + json.dumps(compact_k2, separators=(",", ":")), flush=True)
         except BaseException as exc:
             traceback.print_exc()
             save_err = repr(exc)
@@ -5075,7 +6180,7 @@ def _run_ddp_full_mode(
         dist.broadcast_object_list(err_box, src=0)
         save_err = err_box[0]
     if save_err is not None:
-        raise RuntimeError(f"DDP export failed on rank 0: {save_err}")
+        raise RuntimeError(f"DDP K=2 export failed on rank 0: {save_err}")
 
 
 def parse():
@@ -5089,7 +6194,7 @@ def parse():
     p.add_argument("--arm_ids", type=str, default="0,1,2,3,4,5,6,7")
     p.add_argument("--arm8_sub_toks", type=int, default=18_000_000)
     p.add_argument("--arm_wall_cap_s", type=float, default=585.0)
-    p.add_argument("--target_train_wall", type=float, default=3462.0)
+    p.add_argument("--target_train_wall", type=float, default=8580.0)
     p.add_argument("--milestone_steps", type=str, default="")
     p.add_argument("--max_steps", type=int, default=0)
     p.add_argument("--max_docs", type=int, default=0)
@@ -5097,18 +6202,33 @@ def parse():
     p.add_argument("--retok_max_s", type=float, default=135.0)
     p.add_argument("--meta_timeout_s", type=float, default=300.0)
 
-    # Tokenizer (`nanotb/257` `sr-28/exp02-abl-static-3600s` + `SystemBodyMacro` + `DualSurface`)
+    # Tokenizer (`sr-53` cross-pool `SystemBodyMacro=8` + `DualSurface` + `Chizat 2026` static head marginal)
     p.add_argument("--target_vocab", type=int, default=32768)
     p.add_argument("--tok_fit_docs", type=int, default=3600)
     p.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     p.add_argument("--tok_fit_max_mb", type=float, default=64.0)
     p.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
     p.add_argument("--holdout_mod", type=int, default=16)
-    p.add_argument("--macro_sys_bodies", type=int, default=4)
+    p.add_argument("--macro_sys_bodies", type=int, default=8)
     p.add_argument("--use_surface_emb", type=int, default=1)
     p.add_argument("--use_surface_head", type=int, default=1)
+    p.add_argument("--head_marginal", type=str, default="loss_weighted", choices=["none", "loss_weighted", "args_only"])
+    p.add_argument("--head_marginal_m_over_v", type=float, default=8.0)
 
-    # Backbone (`457.36M` `24L x 1024D x 2560M` Zero-Pad Deep-24L Hybrid: `#1 <=3600s` `nanotb/297` `0.12293`)
+    # Backbone (`m0`: `457.36M` Deep-24L `1024x2560` + `m1`: `391.4M` Wide-16L `1024x4096` Pure-Static `K=2` Ensemble)
+    p.add_argument("--ensemble_k2", type=int, default=1)
+    p.add_argument("--k2_m0_wall_frac", type=float, default=0.53)
+    p.add_argument("--k2_m1_layers", type=int, default=16)
+    p.add_argument("--k2_m1_hidden", type=int, default=1024)
+    p.add_argument("--k2_m1_mlp_dim", type=int, default=4096)
+    p.add_argument("--k2_m1_heads", type=int, default=16)
+    p.add_argument("--k2_m1_kv_heads", type=int, default=16)
+    p.add_argument("--k2_m1_rope_theta", type=float, default=500_000.0)
+    p.add_argument("--k2_m1_lr_mult", type=float, default=0.90)
+    p.add_argument("--k2_m1_head_marginal", type=str, default="args_only", choices=["none", "loss_weighted", "args_only"])
+    p.add_argument("--k2_m1_extra_max_frac", type=float, default=0.38)
+    p.add_argument("--k2_m1_extra_cd_zero_at", type=float, default=0.80)
+
     p.add_argument("--hidden", type=int, default=1024)
     p.add_argument("--layers", type=int, default=24)
     p.add_argument("--heads", type=int, default=16)
@@ -5119,15 +6239,15 @@ def parse():
     p.add_argument("--rope_dim", type=int, default=32)
     p.add_argument("--rope_theta", type=float, default=1_000_000.0)
     p.add_argument("--parcae_spec", type=str, default="")
-    p.add_argument("--completep_base", type=int, default=16)
+    p.add_argument("--completep_base", type=int, default=0)
     p.add_argument("--attn_out_init_scale", type=float, default=1.0)
-    p.add_argument("--head_dropout", type=float, default=0.03)
+    p.add_argument("--head_dropout", type=float, default=0.0)
     p.add_argument("--preflight_peak_step", type=int, default=1)
 
     # Sequence / Curriculum / Packing (`Golden-Phase Exact Partition Tiling`: `@sr-19 #30a4279`, `nanotb/296` `0.18293`)
     p.add_argument("--seq_len", type=int, default=32768)
     p.add_argument("--stage1_seq_len", type=int, default=16384)
-    p.add_argument("--stage1_steps", type=int, default=1500)
+    p.add_argument("--stage1_steps", type=int, default=1400)
     p.add_argument("--batch", type=int, default=8)
     p.add_argument("--batch_s2", type=int, default=1)
     p.add_argument("--ce_chunk", type=int, default=12288)
@@ -5138,46 +6258,50 @@ def parse():
     p.add_argument("--n_shards", type=int, default=16)
     p.add_argument("--one_win_per_sess", type=int, default=1)
     p.add_argument("--golden_part_tile", type=int, default=1)
-    p.add_argument("--tier_a_frac", type=float, default=0.80)
+    p.add_argument("--tier_a_frac", type=float, default=0.75)
     p.add_argument("--repo_alpha", type=float, default=0.50)
-    p.add_argument("--res0_rel", type=float, default=0.20)
-    p.add_argument("--dup_rel", type=float, default=0.24)
+    p.add_argument("--res0_rel", type=float, default=0.16)
+    p.add_argument("--dup_rel", type=float, default=0.22)
 
-    # `/data/train/extra/` Zero-Hardcoding `--extra_specs auto` 3-Tier Discovery + Content-Detected OpenHandsNorm + WSD Return
+    # `/data/train/extra/` Zero-Hardcoding `--extra_specs auto` `0 -> EOF` Dual-Bucket Discovery + Deep OpenHandsNorm
     p.add_argument("--extra_specs", type=str, default="auto")
     p.add_argument("--extra_only_resolved", type=int, default=1)
-    p.add_argument("--extra_max_toks", type=int, default=900_000_000)
-    p.add_argument("--extra_min_passes", type=float, default=0.02)
-    p.add_argument("--extra_ramp_passes", type=float, default=0.04)
-    p.add_argument("--extra_max_frac", type=float, default=0.48)
+    p.add_argument("--extra_max_toks", type=int, default=1_100_000_000)
+    p.add_argument("--extra_min_passes", type=float, default=0.0)
+    p.add_argument("--extra_ramp_passes", type=float, default=0.02)
+    p.add_argument("--extra_max_frac", type=float, default=0.42)
+    p.add_argument("--extra_anneal_start", type=float, default=0.60)
     p.add_argument("--extra_cd_end_frac", type=float, default=0.00)
-    p.add_argument("--extra_cd_zero_at", type=float, default=0.52)
+    p.add_argument("--extra_cd_zero_at", type=float, default=0.80)
     p.add_argument("--extra_role_gate", type=int, default=0)
+    p.add_argument("--extra_mask_empty_args", type=int, default=1)
 
-    # Optimizer & WSD Schedule (`PairSymWD` + `AdamC` + `FBall` + `Power-EMA`/`swa_wide` + `1/tau*`)
-    p.add_argument("--lr_mult", type=float, default=0.88)
+    # Optimizer & WSD Schedule (`Linear WSD` + `AdamH RowEq` + Target-Only `Power-EMA`/`SWA` + `1/tau*`)
+    p.add_argument("--lr_mult", type=float, default=0.85)
     p.add_argument("--base_muon_lr", type=float, default=0.020)
     p.add_argument("--base_adam_lr", type=float, default=0.008)
-    p.add_argument("--min_lr_mult", type=float, default=0.02)
+    p.add_argument("--min_lr_mult", type=float, default=0.015)
     p.add_argument("--warmup_frac", type=float, default=0.02)
-    p.add_argument("--wsd_decay", type=float, default=0.42)
-    p.add_argument("--swa_start", type=float, default=0.58)
-    p.add_argument("--swa_every", type=int, default=16)
+    p.add_argument("--wsd_decay", type=float, default=0.78)
+    p.add_argument("--pema_start", type=float, default=0.80)
+    p.add_argument("--swa_start", type=float, default=0.80)
+    p.add_argument("--clamp_fball_at_swa", type=int, default=1)
+    p.add_argument("--swa_every", type=int, default=8)
     p.add_argument("--momentum", type=float, default=0.95)
     p.add_argument("--beta1", type=float, default=0.90)
     p.add_argument("--beta2", type=float, default=0.98)
     p.add_argument("--muon_beta2", type=float, default=0.95)
     p.add_argument("--max_grad_norm", type=float, default=1.0)
-    p.add_argument("--emb_wd", type=float, default=0.04)
-    p.add_argument("--norm_wd", type=float, default=0.02)
+    p.add_argument("--emb_wd", type=float, default=0.01)
+    p.add_argument("--norm_wd", type=float, default=0.0)
     p.add_argument("--head_row_eq", type=float, default=0.15)
     p.add_argument("--emb_wd_cooldown_anneal", type=int, default=1)
     p.add_argument("--lr_schedule", type=str, default="wsd", choices=["wsd", "air"])
-    p.add_argument("--fball_final_scale", type=float, default=0.90)
+    p.add_argument("--fball_final_scale", type=float, default=1.0)
     p.add_argument("--cal_head_temp", type=int, default=1)
     p.add_argument("--no_compile_optim", action="store_true")
 
-    # Loss weights & Auxiliary objectives (`sr-30` 10-category weights)
+    # Loss weights & Auxiliary objectives (`sr-30` 10-category weights + `z_loss = 2e-4`)
     p.add_argument("--w_args", type=float, default=1.00)
     p.add_argument("--w_args_synth", type=float, default=1.24)
     p.add_argument("--w_args_copy", type=float, default=0.96)
@@ -5186,11 +6310,12 @@ def parse():
     p.add_argument("--w_reply", type=float, default=0.28)
     p.add_argument("--w_user", type=float, default=0.28)
     p.add_argument("--w_tool", type=float, default=0.11)
-    p.add_argument("--w_think", type=float, default=0.11)
+    p.add_argument("--w_think", type=float, default=0.20)
     p.add_argument("--w_sys", type=float, default=0.04)
     p.add_argument("--anneal_min", type=float, default=0.15)
     p.add_argument("--beta_conj", type=float, default=0.10)
     p.add_argument("--lambda_mtp", type=float, default=0.15)
+    p.add_argument("--z_loss", type=float, default=2e-4)
 
     # Group B flags for `ddp_full`
     p.add_argument("--use_repohill", action="store_true")
@@ -5235,9 +6360,9 @@ def main():
             repos = list(repo_fb_list) if repo_fb_list is not None else ([""] * n_docs)
             insts = [""] * n_docs
             if meta_scanner is not None:
-                # Non-blocking check (`0.05s`): never stall 8 GPUs waiting on gzip metadata scan (~77s on 2.07B corpus);
-                # hot-swap full `resolved=1/0` + `instance_id` weights as soon as ready (post-compile or Stage1->Stage2)!
-                m_res, m_dt, m_err = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
+                # Give `meta_scanner` up to `6.0s` when `extra` is active so `res_arr` (`resolved == 1`) is ready for Tier 0!
+                want_extra_init = bool(str(getattr(args, "extra_specs", "")).strip()) and float(getattr(args, "extra_max_frac", 0.0)) > 0.0
+                m_res, m_dt, m_err = meta_scanner.try_join(max_wait_s=(6.0 if want_extra_init else 0.05), force_kill=False)
                 if m_res is not None:
                     full_res, full_repos, full_insts, _full_raw_repos = m_res
                     res_arr = full_res[doc_indices]
@@ -5267,15 +6392,16 @@ def main():
             # when post-training calibration (`cal_head_temp` / `use_logit_debias`) is enabled, or 0% if disabled
             eff_extra_hm = eff_hm
             if args.mode == "final" and args.run_mode == "ddp_full":
-                if args.use_logit_debias or bool(args.cal_head_temp):
+                if args.use_logit_debias or bool(args.cal_head_temp) or bool(getattr(args, "ensemble_k2", 0)):
                     eff_extra_hm = max(int(eff_hm), 32)
+                    n_cal_final = min(max(int(args.n_cal_docs), 48), 56) if bool(getattr(args, "ensemble_k2", 0)) else min(int(args.n_cal_docs), 32)
                     cal_docs, unseen_test_docs, seen_probe_docs, active_train_docs, holdout_set, split_stats = (
                         build_groupb_holdout_and_subset(
                             offs, cats_mmap, res_arr, repos, prompt_hashes,
                             seed=args.seed,
                             seq_len=args.seq_len,
                             holdout_mod=eff_extra_hm,
-                            n_cal=min(int(args.n_cal_docs), 32),
+                            n_cal=n_cal_final,
                             n_unseen_test=0,
                             n_seen_probe=0,
                             arm8_sub_toks=0,
@@ -5323,13 +6449,23 @@ def main():
             extra_specs_str = str(getattr(args, "extra_specs", "")).strip()
             if extra_specs_str and float(getattr(args, "extra_max_frac", 0.0)) > 0.0 and os.path.isdir(extra_dir_actual):
                 holdout_repos_canon = {_canon_repo_key(repos[i]) for i in holdout_set if i < len(repos) and repos[i]}
-                active_py_repos_canon = {_canon_repo_key(repos[i]) for i in active_train_docs if i < len(repos) and repos[i]}
+                has_res1 = bool(np.any(res_arr == 1))
+                active_py_repos_canon = {
+                    _canon_repo_key(repos[i])
+                    for i in active_train_docs
+                    if i < len(repos) and repos[i] and ((not has_res1) or int(res_arr[i]) == 1)
+                }
+                extra_tagger = (
+                    ToolArgsTokenTagger(ctok, mask_empty_args=True)
+                    if bool(getattr(args, "extra_mask_empty_args", 1))
+                    else tagger
+                )
                 extra_out_dir = os.path.join(tmp_dir, "extra_shards")
                 extra_builder = AsyncExtraBuilder(
                     extra_dir=extra_dir_actual,
                     specs_str=extra_specs_str,
                     ctok=ctok,
-                    tagger=tagger,
+                    tagger=extra_tagger,
                     holdout_repos_canon=holdout_repos_canon,
                     active_py_repos_canon=active_py_repos_canon,
                     seed=int(args.seed),
@@ -5357,6 +6493,10 @@ def main():
                 p_inc=p_inc,
                 repo_ids=repo_ids,
             )
+            cal_doc_repos = [
+                _canon_repo_key(repos[int(d_i)]) if int(d_i) < len(repos) and repos[int(d_i)] else ""
+                for d_i in cal_docs
+            ]
             tmp_pd = plan_done_path + f".tmp.{os.getpid()}"
             with open(tmp_pd, "w", encoding="utf-8") as f_pd:
                 json.dump(
@@ -5364,6 +6504,7 @@ def main():
                         "status": "ok",
                         "split_stats": split_stats,
                         "sel_stats": sel_stats,
+                        "cal_doc_repos": cal_doc_repos,
                         "meta_done": meta_initial_done,
                         "extra_active": bool(extra_builder is not None and len(extra_builder.procs) > 0),
                         "ts": time.time(),
@@ -5438,6 +6579,7 @@ def main():
     with open(plan_done_path, "r", encoding="utf-8") as f_pd:
         plan_meta = json.load(f_pd)
     split_stats = plan_meta["split_stats"]
+    cal_doc_repos = list(plan_meta.get("cal_doc_repos", []))
 
     act_set = set(active_train_docs)
     holdout_set = {i for i in range(len(offs)) if i not in act_set}
@@ -5616,12 +6758,14 @@ def main():
                 toks=toks,
                 cats_mmap=cats_mmap,
                 offs=offs,
+                prompt_hashes=prompt_hashes,
                 sess_hashes=sess_hashes,
                 shard_of=shard_of,
                 eff_shards=eff_shards,
                 resampler=resampler,
                 ev=ev,
                 cal_docs=cal_docs,
+                cal_doc_repos=cal_doc_repos,
                 unseen_test_docs=unseen_test_docs,
                 seen_probe_docs=seen_probe_docs,
                 active_train_docs=active_train_docs,
@@ -5641,11 +6785,15 @@ def main():
         if extra_builder is not None:
             extra_builder.close()
         if world > 1 and dist.is_initialized():
+            if sys.exc_info()[0] is None:
+                try:
+                    dist.barrier()
+                except Exception:
+                    pass
             try:
-                dist.barrier()
+                dist.destroy_process_group()
             except Exception:
                 pass
-            dist.destroy_process_group()
         if rank == 0 and tmp_dir and os.path.isdir(tmp_dir):
             shutil.rmtree(tmp_dir, ignore_errors=True)
 

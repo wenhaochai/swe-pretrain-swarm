@@ -9,6 +9,7 @@
   4. Sphere-Reprojected Cooldown SWA (`DIGEST_02 §6.3`): reprojects Euclidean chord-averaged SWA matrices back onto
      exact `NorMuonH` / `AdamH` Frobenius spheres (`reproject_sphere=True/False` selectable on held-out unseen repos).
 """
+import math
 import os
 import torch
 import torch.distributed as dist
@@ -74,19 +75,19 @@ def _muon_shard_step_col(
 
 
 def _adamh_sharded_part1(
-    W_sh, g_sh, mu_sh, nu_sh, head_r0_priv, head_valid_mask,
-    clip_coef, b1: float, one_m_b2_t, bc1, bc2, eps: float, row_eq: float,
+    W_sh, g_sh, mu_sh, nu_sh,
+    clip_coef, b1: float, one_m_b2_t, bc1, bc2, eps: float,
+    row_eq_scale: float, r0_priv: float, s_eq: int, valid_mask,
 ):
-    if row_eq > 0.0:
-        d_priv = W_sh.shape[1] // 2
-        w_priv = W_sh[:, :d_priv]
-        rn = w_priv.norm(dim=-1, keepdim=True).clamp(min=1e-8)
-        scale = 1.0 + row_eq * head_valid_mask * (head_r0_priv / rn - 1.0)
-        w_priv.mul_(scale)
     gf = g_sh.float() * clip_coef
     mu_sh.lerp_(gf, 1.0 - b1)
     nu_sh.lerp_(gf * gf, one_m_b2_t)
     u_sh = (mu_sh / bc1) / ((nu_sh / bc2).sqrt() + eps)
+    if row_eq_scale > 0.0 and s_eq > 0:
+        w_priv = W_sh[:, :s_eq]
+        r_norm = w_priv.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+        coef = (row_eq_scale * (1.0 - r0_priv / r_norm)) * valid_mask
+        u_sh[:, :s_eq].add_(w_priv * coef)
     wf = W_sh.double()
     uf = u_sh.double()
     scalars = torch.stack((uf.square().sum(), (wf * uf).sum(), wf.square().sum()))
@@ -310,13 +311,18 @@ class ShardedSplitMuonH:
         self.head_sh = torch.zeros((self.head_per_rank, D), dtype=torch.float32, device=dev)
         if self.head_valid_rows > 0:
             self.head_sh[:self.head_valid_rows].copy_(self.head.detach()[self.head_r0:self.head_r1].float())
-        d_priv = max(1, D // 2)
-        self.head_r0_priv = torch.ones((self.head_per_rank, 1), dtype=torch.float32, device=dev)
+        self.head_priv_dim = (D // 2) if (self.head_surface_rows is not None) else D
+        self.head_r0_priv = max(
+            1e-8,
+            float(self.head.detach()[:, :self.head_priv_dim].float().norm().item()) / math.sqrt(max(1, V)),
+        )
+        self.head_row_eq_scale = (
+            self.head_row_eq * math.sqrt(float(max(1, self.head_priv_dim))) / self.head_r0_priv
+            if self.head_row_eq > 0.0
+            else 0.0
+        )
         self.head_valid_mask = torch.zeros((self.head_per_rank, 1), dtype=torch.float32, device=dev)
         if self.head_valid_rows > 0:
-            self.head_r0_priv[:self.head_valid_rows].copy_(
-                self.head_sh[:self.head_valid_rows, :d_priv].norm(dim=-1, keepdim=True).clamp(min=1e-8)
-            )
             self.head_valid_mask[:self.head_valid_rows] = 1.0
         self.h_mu_sh = torch.zeros_like(self.head_sh)
         self.h_nu_sh = torch.zeros_like(self.head_sh)
@@ -340,15 +346,21 @@ class ShardedSplitMuonH:
         norm_1d = [model.emb_norm, model.norm]
         for blk in model.layers:
             fast_p.extend([blk.x0_scale, blk.ve_gate])
+            if getattr(blk, "mlp_x0_scale", None) is not None:
+                fast_p.append(blk.mlp_x0_scale)
             if blk.ss_gain is not None:
                 fast_p.append(blk.ss_gain)
             if blk.rec_lin is not None:
                 fast_p.extend([blk.rec_lin, blk.rec_log])
+            if getattr(blk, "k_ro_bias", None) is not None:
+                fast_p.append(blk.k_ro_bias)
             if getattr(blk, "holo_logit", None) is not None:
                 fast_p.extend([blk.holo_logit, blk.atom_q, blk.atom_k])
             if blk.s_iso is not None:
                 fast_p.append(blk.s_iso)
             slow_p.append(blk.resid_scale)
+            if getattr(blk, "mlp_resid_scale", None) is not None:
+                slow_p.append(blk.mlp_resid_scale)
             if blk.skip_scale is not None:
                 slow_p.append(blk.skip_scale)
             base_1d.extend([
@@ -368,7 +380,11 @@ class ShardedSplitMuonH:
         # Extra visit adapters for `(B31-2) Parcae-LoopCore`
         for vp in getattr(model, "extra_visits", ()):
             fast_p.append(vp.x0_scale)
+            if getattr(vp, "mlp_x0_scale", None) is not None:
+                fast_p.append(vp.mlp_x0_scale)
             slow_p.append(vp.resid_scale)
+            if getattr(vp, "mlp_resid_scale", None) is not None:
+                slow_p.append(vp.mlp_resid_scale)
             if vp.skip_scale is not None:
                 slow_p.append(vp.skip_scale)
             base_1d.extend([vp.input_layernorm, vp.post_gau_layernorm])
@@ -538,8 +554,9 @@ class ShardedSplitMuonH:
         hm_tmp = torch.zeros_like(self.h_mu_sh)
         hn_tmp = torch.zeros_like(self.h_nu_sh)
         u_tmp, sc_tmp = _adamh_sh1_c(
-            h_tmp, gh_tmp, hm_tmp, hn_tmp, self.head_r0_priv, self.head_valid_mask,
-            one, self.b1, omb2, one, one, self.eps, self.head_row_eq,
+            h_tmp, gh_tmp, hm_tmp, hn_tmp,
+            one, self.b1, omb2, one, one, self.eps,
+            self.head_row_eq_scale, self.head_r0_priv, self.head_priv_dim, self.head_valid_mask,
         )
         _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, r_head_t, self.act_dtype)
 
@@ -565,13 +582,18 @@ class ShardedSplitMuonH:
         if self.head_surface_rows is not None:
             LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
         self.head_sh.zero_()
-        d_priv = max(1, self.head.shape[1] // 2)
-        self.head_r0_priv.fill_(1.0)
         if self.head_valid_rows > 0:
             self.head_sh[:self.head_valid_rows].copy_(self.head.detach()[self.head_r0:self.head_r1].float())
-            self.head_r0_priv[:self.head_valid_rows].copy_(
-                self.head_sh[:self.head_valid_rows, :d_priv].norm(dim=-1, keepdim=True).clamp(min=1e-8)
-            )
+        self.head_priv_dim = (self.head.shape[1] // 2) if (self.head_surface_rows is not None) else self.head.shape[1]
+        self.head_r0_priv = max(
+            1e-8,
+            float(self.head.detach()[:, :self.head_priv_dim].float().norm().item()) / math.sqrt(max(1, self.head_vocab)),
+        )
+        self.head_row_eq_scale = (
+            self.head_row_eq * math.sqrt(float(max(1, self.head_priv_dim))) / self.head_r0_priv
+            if self.head_row_eq > 0.0
+            else 0.0
+        )
         self.h_mu_sh.zero_()
         self.h_nu_sh.zero_()
         self.g_head_sh.zero_()
@@ -882,8 +904,8 @@ class ShardedSplitMuonH:
 
         u_head_sh, head_scalars = _adamh_sh1_c(
             self.head_sh, self.g_head_sh, self.h_mu_sh, self.h_nu_sh,
-            self.head_r0_priv, self.head_valid_mask,
-            clip_head, self.b1, one_m_b2_h, bc1_h, bc2_h, self.eps, self.head_row_eq,
+            clip_head, self.b1, one_m_b2_h, bc1_h, bc2_h, self.eps,
+            self.head_row_eq_scale, self.head_r0_priv, self.head_priv_dim, self.head_valid_mask,
         )
         head_sc_work = dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM, async_op=True) if use_dist else None
 
