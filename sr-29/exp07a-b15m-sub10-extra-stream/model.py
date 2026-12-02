@@ -2708,9 +2708,7 @@ class _M:
 
     @torch.no_grad()
     def logits_and_h_row(self, ids_r_1d: torch.Tensor, ids_r_list: list, dyn_cfg=None, return_mid: bool = False):
-        """Computes strictly-causal, stateless `(logits [T, V] fp32, h_feat [T, D or 2*D])` for a single row
-        WITHOUT applying `self.pointer` (used by `_EnsembleM` to combine members before the joint pointer).
-        """
+        """Computes strictly-causal, stateless `(logits [T, V] fp32, h_feat [T, D or 2*D])` for a single row."""
         cfg = self.dyn_cfg if dyn_cfg is None else dyn_cfg
         T = int(ids_r_1d.shape[0])
         ids_r_2d = ids_r_1d.view(1, T)
