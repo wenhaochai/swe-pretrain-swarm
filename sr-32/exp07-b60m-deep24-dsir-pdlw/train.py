@@ -1,8 +1,8 @@
-"""[B][60m] 24L x 1024D M=2560 (457M) Pure-Static MHGAU + §1.2-Compliant Runtime `SystemBodyMacro`
+"""[B][60m] 24L x 1024D M=2048 (457M) Pure-Static MHGAU + §1.2-Compliant Runtime `SystemBodyMacro`
 + Dynamic Schema-Importance Resampled Extra Streaming (`DSIR-Extra`, Xie et al. 2023 `arXiv:2302.03169`)
 + Prior-Decoupled Loss Weighting (`PDLW`, Muennighoff et al. 2023 `arXiv:2305.16264`; Gekhman et al. 2024 `arXiv:2405.05904`)
-+ Compile-Away Subword `DualSurface` (`InSurface` + `SurfHead` + Composed MTP) + `RowEq-AdamH`
-+ 2D Embed/Trunk/Head Frobenius-Sphere SWA + `EvalSinkBOS` + In-Clock Unseen-Repo `1/tau*` `TempCal`.
++ Compile-Away Subword `DualSurface` (`InSurface` + `SurfHead` + Pre-MLP `x0` + Composed MTP) + `RowEq-AdamH`
++ 2D Embed/Trunk/Head Frobenius-Sphere SWA & Wide Power-EMA + `EvalSinkBOS` + In-Clock Unseen-Repo `1/tau*` `TempCal`.
 """
 import os
 import gc
@@ -18,6 +18,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import argparse
 import collections
 import glob
+import gzip
 import hashlib
 import heapq
 import json
@@ -101,7 +102,7 @@ def parse():
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2560)
+    ap.add_argument("--mlp_dim", type=int, default=2048)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -123,6 +124,8 @@ def parse():
     ap.add_argument("--ctw0_bias_init", type=float, default=-2.0)
     ap.add_argument("--holo_gammas", type=str, default="0.35,0.65,0.82")
     ap.add_argument("--atom_init", type=float, default=0.25)
+    ap.add_argument("--use_mlp_x0", type=int, default=1)
+    ap.add_argument("--mlp_x0_init", type=float, default=0.1)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage1_end", type=float, default=0.20)
@@ -146,10 +149,10 @@ def parse():
     ap.add_argument("--orphan_scale", type=float, default=0.42)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--fix_sampler_inversion", type=int, default=1)
-    ap.add_argument("--tier_a_frac", type=float, default=0.90)
+    ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.45)
-    ap.add_argument("--dup_rel", type=float, default=0.45)
+    ap.add_argument("--res0_rel", type=float, default=0.16)
+    ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--meta_timeout_s", type=float, default=280.0)
     ap.add_argument("--eval_sink_bos", type=int, default=1)
     ap.add_argument("--causal_ground_ramp", type=int, default=1)
@@ -163,13 +166,13 @@ def parse():
     # DSIR-Extra + Prior-Decoupled Loss Weighting (`PDLW`)
     ap.add_argument("--extra_mode", type=str, default="dsir_pdlw", choices=["none", "dsir_uniform", "dsir_pdlw"])
     ap.add_argument("--extra_target_tokens", type=int, default=1150000000)
-    ap.add_argument("--extra_workers", type=int, default=24)
+    ap.add_argument("--extra_workers", type=int, default=32)
     ap.add_argument("--extra_p_max", type=float, default=0.60)
     ap.add_argument("--extra_cool_start", type=float, default=0.60)
     ap.add_argument("--extra_cool_end", type=float, default=0.80)
     ap.add_argument("--extra_max_js", type=float, default=0.15)
     ap.add_argument("--extra_temp", type=float, default=0.04)
-    ap.add_argument("--extra_max_scan_s", type=float, default=36.0)
+    ap.add_argument("--extra_max_scan_s", type=float, default=54.0)
     ap.add_argument("--pdlw_tc_scale", type=float, default=0.30)
     ap.add_argument("--pdlw_synth_near", type=float, default=0.72)
     ap.add_argument("--pdlw_synth_far", type=float, default=0.35)
@@ -197,15 +200,21 @@ def parse():
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--ctx_homo_conj", type=int, default=1)
+    ap.add_argument("--ctx_only_conj", type=int, default=1)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
+    ap.add_argument("--unbiased_mtp", type=int, default=1)
     # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Speedrun Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--ema_enable", type=int, default=1)
     ap.add_argument("--ema_start", type=float, default=0.78)
     ap.add_argument("--ema_decay", type=float, default=0.992)
+    ap.add_argument("--pema_enable", type=int, default=1)
+    ap.add_argument("--pema_start", type=float, default=0.30)
+    ap.add_argument("--pema_gamma", type=float, default=2.50)
+    ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--sphere_swa", type=int, default=1)
     ap.add_argument("--temp_cal", type=int, default=1)
     ap.add_argument("--val_eval_docs", type=int, default=32)
@@ -709,6 +718,7 @@ def fit_copy_tokenizer(
     tc_frac: float = 0.10,
     system_body_macro: bool = True,
     max_sys_macros: int = 16,
+    extra_root: str = "",
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer (+ §1.2-compliant runtime `SystemBodyMacro`)
     across full repo breadth on `--data/train` ONLY.
@@ -725,6 +735,7 @@ def fit_copy_tokenizer(
 
     # §1.2-compliant dynamic discovery of recurring system prompt bodies strictly inside `--data/train` (`<0.05s`)
     sys_macros_list = []
+    prim_macros_list = []
     macro_sample_docs = []
     if system_body_macro and int(max_sys_macros) > 0 and n_avail >= 4:
         n_hdr = min(n_avail, 512)
@@ -757,7 +768,52 @@ def fit_copy_tokenizer(
                             macro_sample_docs.append(("<|begin_of_text|>" + s_full) if hb_f else s_full)
         cands_sys = [(cnt * len(body), cnt, body) for body, cnt in sys_counts.items() if cnt >= 2]
         cands_sys.sort(key=lambda x: (-x[0], -x[1], x[2]))
-        sys_macros_list = [body for _, _, body in cands_sys[:int(max_sys_macros)]]
+        prim_macros_list = [body for _, _, body in cands_sys[:int(max_sys_macros)]]
+        sys_macros_list = list(prim_macros_list)
+        if extra_root and os.path.isdir(extra_root) and len(sys_macros_list) < int(max_sys_macros):
+            ex_sys_counts = collections.Counter()
+            ex_samples = {}
+            try:
+                for sub_name in sorted(os.listdir(extra_root)):
+                    fp_gz = os.path.join(extra_root, sub_name, "sessions.jsonl.gz")
+                    if not os.path.isfile(fp_gz):
+                        continue
+                    with gzip.open(fp_gz, "rt", encoding="utf-8", errors="ignore") as f_gz:
+                        for _ in range(6):
+                            ln = f_gz.readline()
+                            if not ln:
+                                break
+                            try:
+                                obj_s = json.loads(ln)
+                            except Exception:
+                                continue
+                            txt_s = obj_s.get("text")
+                            if not isinstance(txt_s, str):
+                                continue
+                            p0 = txt_s.find(pfx, 0, 1024)
+                            if p0 >= 0:
+                                b0 = p0 + plen
+                                b1 = txt_s.find(sfx, b0, b0 + 34000)
+                                if b1 > b0 and 128 <= (b1 - b0) <= 32768:
+                                    body_ex = txt_s[b0:b1]
+                                    ex_sys_counts[body_ex] += 1
+                                    if body_ex not in ex_samples:
+                                        ex_samples[body_ex] = txt_s[:min(len(txt_s), b1 + 2048)]
+            except Exception:
+                pass
+            if ex_sys_counts:
+                prim_set = set(sys_macros_list)
+                ex_cands = [
+                    (cnt * len(body), cnt, body)
+                    for body, cnt in ex_sys_counts.items()
+                    if cnt >= 2 and body not in prim_set
+                ]
+                ex_cands.sort(key=lambda x: (-x[0], -x[1], x[2]))
+                rem_slots = int(max_sys_macros) - len(sys_macros_list)
+                for _, _, body_ex in ex_cands[:rem_slots]:
+                    sys_macros_list.append(body_ex)
+                    if body_ex in ex_samples and len(macro_sample_docs) < 8:
+                        macro_sample_docs.append(ex_samples[body_ex])
 
     raw_budget = int(max(4.0, float(max_mb)) * 1024 * 1024)
     tc_budget = int(raw_budget * max(0.0, min(0.30, float(tc_frac))))
@@ -865,7 +921,7 @@ def fit_copy_tokenizer(
                 sc = sc.replace(st, "\n")
         for j in range(0, len(sc), 4096):
             chunks.append(sc[j:j + 4096])
-    for body_m in sys_macros_list:
+    for body_m in prim_macros_list:
         if body_m not in seen_macro_once:
             for j in range(0, len(body_m), 4096):
                 chunks.append(body_m[j:j + 4096])
@@ -1147,7 +1203,7 @@ class _BaseToolArgsTokenTagger:
                     return False
         return True
 
-    def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int) -> np.ndarray:
+    def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int, demote_empty_args: bool = False) -> np.ndarray:
         out_len = max(0, c_hi - c_lo)
         if out_len == 0:
             return np.zeros(0, dtype=np.uint8)
@@ -1208,7 +1264,15 @@ class _BaseToolArgsTokenTagger:
                     body_cat[is_think] = 3
 
                     tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
+                    arg_matches = list(ARGS_B.finditer(b_raw, pos))
+                    arg_spans = [(m.start(1), m.end(1)) for m in arg_matches]
+                    empty_tc_spans = []
+                    if demote_empty_args and tc_spans and arg_matches:
+                        empty_arg_starts = [m.start(1) for m in arg_matches if m.group(1).strip() == b"{}"]
+                        if empty_arg_starts:
+                            for ts, te in tc_spans:
+                                if any(ts <= eas < te for eas in empty_arg_starts):
+                                    empty_tc_spans.append((ts, te))
                     is_sc = valid_tok & (last_b >= pos)
                     if tc_spans:
                         ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
@@ -1222,6 +1286,12 @@ class _BaseToolArgsTokenTagger:
                         j = np.searchsorted(s_arr, last_b, side="right") - 1
                         is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
                         body_cat[is_arg] = 6
+                    if empty_tc_spans:
+                        ets_arr = np.array([x[0] for x in empty_tc_spans], dtype=np.int64)
+                        ete_arr = np.array([x[1] for x in empty_tc_spans], dtype=np.int64)
+                        je = np.searchsorted(ets_arr, last_b, side="right") - 1
+                        is_empty_tc = is_sc & (je >= 0) & (last_b < ete_arr[np.clip(je, 0, None)])
+                        body_cat[is_empty_tc] = 1
 
                 full_cat[c_start:q + 1] = loc_cat
 
@@ -1663,11 +1733,15 @@ class GoldenEpochResampler:
         for rid in sorted(by_repo.keys()):
             grp = by_repo[rid]
             grp.sort(key=lambda idx: (-float(p_inc[idx]), idx))
-            if float(p_inc[grp[0]]) >= 0.999:
-                always_list.append(grp[0])
-                rest_grp = grp[1:]
-            else:
-                rest_grp = grp
+            n_alw = 0
+            for idx in grp:
+                if float(p_inc[idx]) >= 0.999:
+                    n_alw += 1
+                else:
+                    break
+            if n_alw > 0:
+                always_list.extend(grp[:n_alw])
+            rest_grp = grp[n_alw:]
             if rest_grp:
                 u0 = float(rng.random())
                 r_idxs = np.asarray(rest_grp, dtype=np.int64)
@@ -2829,6 +2903,15 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
 
         # 2. Fit IsoHomoCopyTikTok BPE + Runtime SystemBodyMacro across CPU cores strictly on eligible training subset
         t_tok0 = time.perf_counter()
+        tok_extra_root = (
+            (
+                os.path.join(args.data, "extra")
+                if os.path.isfile(os.path.join(args.data, "tokens.bin"))
+                else os.path.join(args.data, "train", "extra")
+            )
+            if str(args.extra_mode) != "none"
+            else ""
+        )
         ctok = fit_copy_tokenizer(
             src_toks, src_offs, src_dec,
             target_vocab=args.target_vocab,
@@ -2840,6 +2923,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             tc_frac=args.tok_fit_tc_frac,
             system_body_macro=bool(args.system_body_macro),
             max_sys_macros=int(args.max_sys_macros),
+            extra_root=tok_extra_root,
         )
         ctok.save(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0
@@ -3541,7 +3625,11 @@ def _run_main():
         resampler_box = [GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)]
 
         # 4b. Async Background `DSIR-Extra` Discovery + Reservoir Sampling + Tokenization (`0.00s` GPU wait!)
-        extra_root = os.path.join(args.data, "train", "extra")
+        extra_root = (
+            os.path.join(args.data, "extra")
+            if os.path.isfile(os.path.join(args.data, "tokens.bin"))
+            else os.path.join(args.data, "train", "extra")
+        )
         extra_out_dir = os.path.join(retok_tmp_dir, "dsir_extra")
         extra_ready_path = os.path.join(extra_out_dir, "extra_ready.json")
         extra_pending = False
@@ -3742,6 +3830,8 @@ def _run_main():
             ctw0_bias_init=float(args.ctw0_bias_init),
             holo_gammas=holo_gammas,
             atom_init=float(args.atom_init),
+            use_mlp_x0=bool(args.use_mlp_x0),
+            mlp_x0_init=float(args.mlp_x0_init),
         )
         model = M.MHGAU(mcfg).to(device)
         model.reset_parameters(args.seed)
@@ -3863,14 +3953,21 @@ def _run_main():
         conj_cat_lut = torch.tensor(
             (
                 [
-                    True, False, True, True, True, True, True, True, True, True,
-                    False, True, True, False, False, False,
+                    True, False, True, True, False, False, False, False, True, False,
+                    False, False, False, False, False, False,
                 ]
-                if args.ctx_homo_conj
-                else [
-                    True, False, True, True, False, False, True, True, True, True,
-                    False, True, True, False, False, False,
-                ]
+                if args.ctx_only_conj
+                else (
+                    [
+                        True, False, True, True, True, True, True, True, True, True,
+                        False, True, True, False, False, False,
+                    ]
+                    if args.ctx_homo_conj
+                    else [
+                        True, False, True, True, False, False, True, True, True, True,
+                        False, True, True, False, False, False,
+                    ]
+                )
             ),
             dtype=torch.bool, device=device,
         )
@@ -3969,15 +4066,25 @@ def _run_main():
                 N_loc = valid.shape[0]
                 if lam2_cur > 0.0 and N_loc >= 2:
                     valid2 = valid[:-1] & valid[1:]
-                    w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
+                    vf2 = valid2.to(torch.float32)
+                    w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * vf2
                     k2 = min(mtp_cap, N_loc - 1)
-                    w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
+                    if args.unbiased_mtp:
+                        idx2 = torch.topk(w2_cand + 1e-4 * torch.rand_like(w2_cand) * vf2, k=k2, largest=True, sorted=False).indices
+                        w2_sel = w2_cand.index_select(0, idx2)
+                    else:
+                        w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
                     w2_sum = w2_sel.sum()
                 if lam3_cur > 0.0 and N_loc >= 3:
                     valid3 = valid[:-2] & valid[1:-1] & valid[2:]
-                    w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
+                    vf3 = valid3.to(torch.float32)
+                    w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * vf3
                     k3 = min(mtp_cap, N_loc - 2)
-                    w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
+                    if args.unbiased_mtp:
+                        idx3 = torch.topk(w3_cand + 1e-4 * torch.rand_like(w3_cand) * vf3, k=k3, largest=True, sorted=False).indices
+                        w3_sel = w3_cand.index_select(0, idx3)
+                    else:
+                        w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
                     w3_sum = w3_sel.sum()
 
             w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum])
@@ -4095,6 +4202,14 @@ def _run_main():
             )
             if args.ema_enable and lr_cur > 0.0 and t_frac_cur >= float(args.ema_start):
                 opt.update_ema(float(args.ema_decay))
+            if (
+                args.pema_enable
+                and lr_cur > 0.0
+                and (not is_warmup)
+                and t_frac_cur >= float(args.pema_start)
+                and (opt.t % max(1, int(args.pema_every)) == 0)
+            ):
+                opt.update_pema(t_frac_cur, gamma=float(args.pema_gamma))
 
             if mtp_active:
                 if mtp_work is not None:
@@ -4314,7 +4429,9 @@ def _run_main():
                 use_sph = bool(args.sphere_swa)
                 use_ebos = bool(args.eval_sink_bos)
                 row_nu_raw = opt.sync_fp32_to_model(mode="raw", sphere_swa=False)
-                if args.ema_enable and getattr(opt, "_ema_steps", 0) > 0 and len(val_eval_docs) > 0:
+                has_ema_cands = getattr(opt, "_ema_steps", 0) > 0
+                has_pema_cand = bool(args.pema_enable and getattr(opt, "_pema_steps", 0) > 0)
+                if (args.ema_enable or args.pema_enable) and (has_ema_cands or has_pema_cand) and len(val_eval_docs) > 0:
                     t_ema0 = time.perf_counter()
                     bpb_raw, val_b = eval_trunk_bpb(
                         model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world,
@@ -4323,7 +4440,12 @@ def _run_main():
                     arm_bpbs = {"raw": round(bpb_raw, 6)}
                     best_arm = "raw"
                     best_bpb = bpb_raw
-                    for arm_m in ("ema_fast", "swa_50", "swa_70", "swa_wide", "blend_50"):
+                    cand_arms = []
+                    if has_pema_cand:
+                        cand_arms.append("pema")
+                    if args.ema_enable and has_ema_cands:
+                        cand_arms.extend(["ema_fast", "swa_50", "swa_70", "swa_wide", "blend_50"])
+                    for arm_m in cand_arms:
                         opt.sync_fp32_to_model(mode=arm_m, sphere_swa=use_sph)
                         bpb_m, _ = eval_trunk_bpb(
                             model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world,
@@ -4353,6 +4475,7 @@ def _run_main():
                         "best_arm": best_arm,
                         "ema_steps": int(getattr(opt, "_ema_steps", 0)),
                         "swa_steps": int(getattr(opt, "_swa_steps", 0)),
+                        "pema_steps": int(getattr(opt, "_pema_steps", 0)),
                         "arms_bpb": arm_bpbs,
                         "raw_bpb": round(bpb_raw, 6),
                         "unseen_bpb": round(best_bpb, 6),

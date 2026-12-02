@@ -32,7 +32,9 @@ class AtomicThinkMixin:
             return 0
         return end + (end < len(body))
 
-    def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int) -> np.ndarray:
+    def tag_session_slice(
+        self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int, demote_empty_args: bool = False
+    ) -> np.ndarray:
         out_len = max(0, c_hi - c_lo)
         if out_len == 0:
             return np.zeros(0, dtype=np.uint8)
@@ -93,11 +95,23 @@ class AtomicThinkMixin:
                     body_cat = loc_cat[skip:skip + len(body_ids)]
                     if pos:
                         body_cat[:ends.searchsorted(pos, side='right')] = 3
-                    for pattern, group, cat in ((TOOL_B, 0, 5), (ARGS_B, 1, 6)):
-                        for match in pattern.finditer(b_raw, pos):
-                            a, b = match.span(group)
-                            i, j = ends.searchsorted((a, b), side='right')
-                            body_cat[i:j] = cat
+                    empty_tc_spans = []
+                    for match in TOOL_B.finditer(b_raw, pos):
+                        a, b = match.span(0)
+                        i, j = ends.searchsorted((a, b), side='right')
+                        body_cat[i:j] = 5
+                        if demote_empty_args:
+                            ma = ARGS_B.match(b_raw, a, b)
+                            if ma is not None and not ma.group(1)[1:-1].strip():
+                                empty_tc_spans.append((i, j))
+                    for match in ARGS_B.finditer(b_raw, pos):
+                        if demote_empty_args and not match.group(1)[1:-1].strip():
+                            continue
+                        a, b = match.span(1)
+                        i, j = ends.searchsorted((a, b), side='right')
+                        body_cat[i:j] = 6
+                    for i, j in empty_tc_spans:
+                        body_cat[i:j] = 1
                     body_cat[lens == 0] = 4
 
                 full_cat[c_start:q + 1] = loc_cat
