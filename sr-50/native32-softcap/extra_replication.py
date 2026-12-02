@@ -22,16 +22,17 @@ def rows(path):
 
 
 def main(out):
-    torch.set_num_threads(1); torch.manual_seed(1); n=64
+    repeat="--crop-replication" in sys.argv[3:]; seed=2 if repeat else 1
+    torch.set_num_threads(1); torch.manual_seed(seed); n=64
     cfg=dict(M.CONFIG,hidden=32,inter=64,layers=2,heads=4,kv_heads=4,head_dim=8)
     tok=Tokenizer.from_file('/data/tokenizer/tokenizer.json'); ds=Path('/data/train'); src=T.load_tokens(ds); bounds=np.load(ds/'offsets.npy')
     model=M.Qwen3(cfg); scorer=M._M(model,tok,torch.device('cpu'),n)
     base=enumerate(rows(ds/'sessions.jsonl.gz')); extra=rows(ds/'extra/a/sessions.jsonl.gz')
-    excluded={row.get('repo_key') for _,row in islice(base,1024)}; excluded.update(row.get('repo_key') for row in islice(extra,256))
+    excluded={row.get('repo_key') for _,row in islice(base,4096 if repeat else 1024)}; excluded.update(row.get('repo_key') for row in islice(extra,256))
     weighted="--arg-weight" in sys.argv[3:]; weights=[]
-    crop="--arg-crop" in sys.argv[3:]; assert not (crop and weighted)
-    crop_rng=np.random.default_rng(602); original=[]; changed=old_targets=0
-    rng=np.random.default_rng(601); panel={}; fit=[]
+    crop=repeat or "--arg-crop" in sys.argv[3:]; assert not (crop and weighted)
+    crop_rng=np.random.default_rng(702 if repeat else 602); original=[]; changed=old_targets=0
+    rng=np.random.default_rng(701 if repeat else 601); panel={}; fit=[]
     for i,row in base:
         key=row.get('repo_key')
         if not key or key in panel: continue
@@ -85,13 +86,21 @@ def main(out):
             z=(h[:,-1]@model.lm_head.weight.bfloat16().T).double(); bits=(z.logsumexp(1)-z.gather(1,data[:,-1:])[:,0])/np.log(2); means.append(float(bits.mean()))
         return means
     curves=[]
-    for windows in ([fit] if weighted or crop else [fit,mix]):
-        model.init_weights(1); model.zero_grad(set_to_none=True); opt=T.MuonH(model); head=model.lm_head.weight; gw=torch.empty_like(head); before=evaluate()
+    for windows in ([original,fit] if repeat else [fit] if weighted or crop else [fit,mix]):
+        model.init_weights(seed); model.zero_grad(set_to_none=True); opt=T.MuonH(model); head=model.lm_head.weight; gw=torch.empty_like(head); before=evaluate()
         for step,x in enumerate(windows):
             model.zero_grad(set_to_none=True); cu,mx=M.doc_boundaries(x[None]); h=model.hidden(x,co,si,cu,mx); loss=T.ChunkedCE.apply(h,head,x.roll(-1),weights[step] if weighted else w,16,gw); assert loss.isfinite(); loss.backward(); head.grad=gw; f=T.lr_factor(step,128); opt.step(.01*f,.004*f)
         curves.append([before,evaluate()])
     digest=lambda x:hashlib.sha256(torch.stack(x).numpy().tobytes()).hexdigest()
-    if weighted or crop:
+    if repeat:
+        assert curves[0][0]==curves[1][0] and changed==sum(not torch.equal(a,b) for a,b in zip(original,fit))
+        ws=torch.stack(weights); delta=np.subtract(curves[1][1],curves[0][1]); assert np.isfinite(delta).all()
+        result=dict(seed=seed,updates=len(fit),tokens_per_update=n,targets_per_repo=16,changed_windows=changed,
+                    original_targets=old_targets,argument_targets=int((ws==4).sum()),ce_targets=int((ws>0).sum()),
+                    original_digest=digest(original),input_digest=digest(fit),panel_digest=digest([x for ss in panel.values() for x in ss]),
+                    first_excluded_sessions=4096,initial=curves[0][0],control=curves[0][1],cropped=curves[1][1],
+                    mean_delta=float(delta.mean()),repos_improved=int((delta<0).sum()))
+    elif weighted or crop:
         ref=json.loads((Path(__file__).parent/'extra_replication.json').read_text()); assert ref['original_digest']==digest(original if crop else fit) and ref['panel_digest']==digest([x for ss in panel.values() for x in ss]) and ref['initial']==curves[0][0]
         delta=np.subtract(curves[0][1],ref['control']); ws=torch.stack(weights); assert (ws==4).any() and (ws[:,-1]==0).all()
         result=dict(seed=1,updates=len(fit),input_digest=digest(fit),panel_digest=ref['panel_digest'],affected_windows=int((ws==4).any(1).sum()),argument_targets=int((ws==4).sum()),ce_targets=int((ws>0).sum()),control=ref['control'],weighted=curves[0][1],mean_delta=float(delta.mean()),repos_improved=int((delta<0).sum()))
