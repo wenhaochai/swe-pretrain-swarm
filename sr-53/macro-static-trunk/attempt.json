@@ -1,0 +1,16 @@
+{
+  "branch": "sr-53/macro-static-trunk",
+  "builds_on": "sr-53/macro-trunk-eval@dcf982044",
+  "issue": "9c6d030",
+  "status": "cpu-parity-not-submitted",
+  "submission_sha256": "f1a636f2d5802b15dc8cdf8642a2713f5154777840704774de71db069a20dd6c",
+  "archive_bytes": 88951,
+  "archive_sources": 6,
+  "cpu_steps_equal": 6,
+  "cpu_tokens": 7168,
+  "cpu_checkpoint_tensors_equal": 57,
+  "matched_train_crop_lengths": [289, 289, 289],
+  "ema_validation_docs": 0,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
