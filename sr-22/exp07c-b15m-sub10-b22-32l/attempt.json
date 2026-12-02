@@ -1,5 +1,9 @@
 {
-  "submission_sha256": "25bd532306373bbabac1655802b1fb066445e2501712eb17225467191f586784",
+  "submission_sha256": "a6959a9d07ff6d97bedcd461dd2e86ca87dbc02e64add6f2e1f65e5ec03899f4",
   "dev_bpb": null,
-  "notes": "[B][15m-sub10] Single-factor 32L/537M CompleteP (D=1024, M=2048, alpha=0.50) + B22 anti-memorization stack on identical sub10 subset (~2.7 passes in <=900s, target_train_wall=755s)."
+  "notes": "[B][15m-sub10] Single-factor 32L/537M CompleteP (D=1024, M=2048, alpha=0.50) + B22 anti-memorization stack on identical sub10 subset (~2.7 passes in <=900s, target_train_wall=755s).",
+  "status": "staged",
+  "literature_issue": "7e48d0d",
+  "target_total_seconds": 900.0,
+  "budget_seconds": 9000.0
 }
