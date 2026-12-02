@@ -1,0 +1,148 @@
+[
+  {
+    "seed": 56,
+    "control": {
+      "archive": "9b7703201f10ca33f9b249454f6a63522b6a5168ddce7a2adf116cc21b5b2482",
+      "seed": 56,
+      "w_tool": 0.11,
+      "steps": 16,
+      "padded": 20480,
+      "stage_steps": [
+        4,
+        8,
+        4
+      ],
+      "tokenizer": "d0359a561b6877ae8ed2a338f382f6c8d893048ceb968992a10b8c4c02326253",
+      "model": "31ef973e63b01c4035c7d01e38de7aa126fd1ecadf6bf8a14e4e06d58868b927",
+      "inspected": 93,
+      "sessions": 48,
+      "arg_bytes": 9487,
+      "arg_tokens": 4067,
+      "natural_fixture": "8e8ca3bf35a2a718fe3a9a0b5382a1a936816f0c07514fd7be53cc8310eaf067",
+      "arms": {
+        "natural": {
+          "bits": 26880.04522562027,
+          "bpb": 2.8333556683482946,
+          "tokens": 10831,
+          "causal_checks": 8
+        },
+        "bare": {
+          "bits": 31701.03728571534,
+          "bpb": 3.3415239048925205,
+          "tokens": 6961,
+          "causal_checks": 8
+        }
+      }
+    },
+    "half": {
+      "archive": "9b7703201f10ca33f9b249454f6a63522b6a5168ddce7a2adf116cc21b5b2482",
+      "seed": 56,
+      "w_tool": 0.055,
+      "steps": 16,
+      "padded": 20480,
+      "stage_steps": [
+        4,
+        8,
+        4
+      ],
+      "tokenizer": "d0359a561b6877ae8ed2a338f382f6c8d893048ceb968992a10b8c4c02326253",
+      "model": "3faf64b1d51674a352df8f28d9afbaf0c8f746a7f2fbeb6b4c25ae45bbd5c9d9",
+      "inspected": 93,
+      "sessions": 48,
+      "arg_bytes": 9487,
+      "arg_tokens": 4067,
+      "natural_fixture": "8e8ca3bf35a2a718fe3a9a0b5382a1a936816f0c07514fd7be53cc8310eaf067",
+      "arms": {
+        "natural": {
+          "bits": 26875.01001381874,
+          "bpb": 2.832824919765863,
+          "tokens": 10831,
+          "causal_checks": 8
+        },
+        "bare": {
+          "bits": 31774.977609306574,
+          "bpb": 3.3493177621278143,
+          "tokens": 6961,
+          "causal_checks": 8
+        }
+      }
+    },
+    "delta": {
+      "natural": -0.0005307485824315172,
+      "bare": 0.0077938572352938
+    }
+  },
+  {
+    "seed": 57,
+    "control": {
+      "archive": "9b7703201f10ca33f9b249454f6a63522b6a5168ddce7a2adf116cc21b5b2482",
+      "seed": 57,
+      "w_tool": 0.11,
+      "steps": 16,
+      "padded": 20480,
+      "stage_steps": [
+        4,
+        8,
+        4
+      ],
+      "tokenizer": "7fb548ffbabf1d8bc4601207fcf8cb5960d707406800bfa998e748a9f5c046f5",
+      "model": "21c94199f8e3fc037a9bec07c5d32d7b3da68a461b9f8f02dd5a4a90fed9ae96",
+      "inspected": 93,
+      "sessions": 48,
+      "arg_bytes": 7735,
+      "arg_tokens": 3272,
+      "natural_fixture": "94f6238d230e20942aaa19f7523981b0d1d76fcf0f08ac0c89166ee53a8a2e9a",
+      "arms": {
+        "natural": {
+          "bits": 19181.195281386375,
+          "bpb": 2.47979253799436,
+          "tokens": 10613,
+          "causal_checks": 8
+        },
+        "bare": {
+          "bits": 24591.68320569396,
+          "bpb": 3.1792738468899753,
+          "tokens": 6625,
+          "causal_checks": 8
+        }
+      }
+    },
+    "half": {
+      "archive": "9b7703201f10ca33f9b249454f6a63522b6a5168ddce7a2adf116cc21b5b2482",
+      "seed": 57,
+      "w_tool": 0.055,
+      "steps": 16,
+      "padded": 20480,
+      "stage_steps": [
+        4,
+        8,
+        4
+      ],
+      "tokenizer": "7fb548ffbabf1d8bc4601207fcf8cb5960d707406800bfa998e748a9f5c046f5",
+      "model": "2da2ee3b07ab456df70c684024573a6d9b99815230894496b0ae9950624c1ed9",
+      "inspected": 93,
+      "sessions": 48,
+      "arg_bytes": 7735,
+      "arg_tokens": 3272,
+      "natural_fixture": "94f6238d230e20942aaa19f7523981b0d1d76fcf0f08ac0c89166ee53a8a2e9a",
+      "arms": {
+        "natural": {
+          "bits": 18898.513046383858,
+          "bpb": 2.443246676972703,
+          "tokens": 10613,
+          "causal_checks": 8
+        },
+        "bare": {
+          "bits": 24448.24306690693,
+          "bpb": 3.160729549697082,
+          "tokens": 6625,
+          "causal_checks": 8
+        }
+      }
+    },
+    "delta": {
+      "natural": -0.03654586102165691,
+      "bare": -0.0185442971928933
+    }
+  }
+]
