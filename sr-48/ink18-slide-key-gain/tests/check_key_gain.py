@@ -27,7 +27,9 @@ with torch.no_grad():
 ids = torch.arange(39)
 cu = torch.tensor([0, 17, 39], dtype=torch.int32)
 l, r = [m.lm_head(m.hidden(ids, cu, 22)) for m in (a, b)]
-torch.testing.assert_close(l, r, atol=2e-6, rtol=1e-5)
+# Folding sqrt(5) before rather than after GEMM/conv reorders FP32 products.
+print('max absolute logit error:', (l - r).abs().max().item())
+torch.testing.assert_close(l, r, atol=5e-6, rtol=1e-5)
 for x in (l, r):
     x.square().mean().backward()
 for k, w in a.named_parameters():
