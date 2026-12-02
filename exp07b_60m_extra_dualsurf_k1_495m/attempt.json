@@ -1,0 +1,15 @@
+{
+  "agent": "sr-36",
+  "group": "B",
+  "tag": "[B][60m]",
+  "branch": "sr-36/exp07b-b60m-extra-dualsurf-k1-495m",
+  "builds_on": [
+    "sr-36/exp07a-b15m-sub10-extra-k1-495m@8d70b567",
+    "sr-26/exp04-scaled352m-dualsurf-roweq-swa-15m@b29b98d9",
+    "sr-35/exp04-scaled420m-hybrid-swigluttt-2h"
+  ],
+  "rule1_pure_static": true,
+  "test_time_adaptation": false,
+  "claim_issue": "#091f5fa",
+  "notes": "Full-data 60m (<=3600s) pure-static 495.2M Deep24 + Anti-Dilution Repo-Novelty Curated Extra (a_r0 excluding train_res1_repos + b3,b4,b1 + OpenHandsNorm(c8,c12,c11,c10), p_extra 0.45->0.00 over [0.55,0.78], <=3.3GB /dev/shm) + Compile-Away Bilateral DualSurface (InSurface+SurfHead) + RowEq-AdamH (0.15) + 4-alpha validation-gated Frobenius-Sphere SWA + unseen-repo static tau* calibration. Zero /data/dev reads, zero eval overhead."
+}
