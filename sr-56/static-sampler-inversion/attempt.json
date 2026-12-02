@@ -1,8 +1,8 @@
 {
-  "status": "preregistered",
+  "status": "completed",
   "issue": "6b534f6",
   "builds_on": "sr-56/static-air-decay@5555ce0e9",
-  "notes": "Preregistered two-seed (56, 57) single-factor MHGAU + ShardedSplitMuonH screen of the compute_selection_plan /mean_q sampler-inversion fix (--repo_norm_q 0 vs 1) at warmup_steps=2 across disjoint third (48 repos), fresh (48 repos), and long (32 repos) unseen-repository panels.",
+  "notes": "Positive / confirmed across seeds (56, 57) at identical tokenizer hash, 48 steps, and 63,488 padded positions: removing per-repo /mean_q normalization (--repo_norm_q 0) lowers tool-arg BPB by -0.05496 on third (bootstrap [-0.08348, -0.02701], 21/4 concordant repos), -0.06959 on fresh (bootstrap [-0.09348, -0.04512], 27/3 concordant repos), and -0.00456 on multi-window long (bootstrap [-0.01677, +0.00732], 7/4 concordant repos).",
   "submission_sha256": null,
   "run": null,
   "job": null,
