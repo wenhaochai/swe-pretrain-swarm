@@ -1,0 +1,22 @@
+{
+  "submission_sha256": "3f63bd3a8710e607f642085ff09e5d1522fb5ba92316c7ab086c81672b4ea462",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 3600.0,
+  "reached": false,
+  "kind": "official 8-GPU 1-hour run (group A, staged next after job 5): unlooped 24L x 1-pass D=1024 Inkling 2 Mini (24 untied visits, block=3, 0 MessageGates, --max_steps 0 --target_train_wall 3420)",
+  "status": "staged & verified (/workspace/inkling2-unloop24-60m.tar.gz ready to submit immediately upon job 5 completion); all preflight, sm_90a NB=8 CUBIN, 2-rank DDP wall-mode, & 67.4K-token nanotb.score checks passed",
+  "job": null,
+  "setup": "[A][60m unlooped 24L]: strict 1-factor 24L x 1-pass (layers=24, loop_num_passes=1, loop_start=3, loop_end=21, attn_res_block=3, 389.28M total / 322.17M non-emb, 4 zero-padding 8-GPU Muon buckets, split_checkpoint_loop over layers[3:21] -> 24 attn calls/step) built directly on sr-52/inkling2-d3kernels-eq3349@18c8d726 with --max_steps 0 --target_train_wall 3420.0 (total train+score <= 3600 s)",
+  "builds_on": [
+    "sr-52/inkling2-d3kernels-eq3349@18c8d726",
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-71/d-inkling-ckpt@942a4cd7"
+  ],
+  "claim": "#91e7e9e",
+  "steps": null,
+  "tokens_b": null
+}
