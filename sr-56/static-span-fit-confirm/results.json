@@ -1,0 +1,138 @@
+{
+  "fixture": {
+    "panels": {
+      "old": {
+        "digest": "a9105d6105ce697cbc597b56c4df048acf5a9444f413d873926abb124f6ae151",
+        "arg_bytes": 5343,
+        "held": 48
+      },
+      "fresh": {
+        "digest": "35cc18444011e5d680281283140187c4568fcbc5a2cf47ff586f4179fed71c15",
+        "arg_bytes": 5490,
+        "held": 48
+      },
+      "third": {
+        "digest": "a0773ccdb5826bf67990dc9e8da205ef01f23fa8153648e3b4f9ed6b18446e20",
+        "arg_bytes": 5177,
+        "held": 48
+      }
+    },
+    "fit": [
+      87,
+      87
+    ],
+    "scanned": 2760
+  },
+  "pairs": [
+    {
+      "seed": 56,
+      "source_tokens": 4941505,
+      "fit_counts": [
+        [
+          96,
+          1585562,
+          342,
+          168459
+        ],
+        [
+          96,
+          1585562,
+          0,
+          0
+        ]
+      ],
+      "panels": {
+        "third": {
+          "control": 3.0211663082132634,
+          "no_repeat": 3.007050212545355,
+          "delta": -0.01411609566790828,
+          "arg_tokens": [
+            1898,
+            1910
+          ],
+          "repo_wins": 25,
+          "checks": [
+            8,
+            8
+          ]
+        },
+        "fresh": {
+          "control": 3.021366288751798,
+          "no_repeat": 2.972789095670582,
+          "delta": -0.04857719308121622,
+          "arg_tokens": [
+            1987,
+            1999
+          ],
+          "repo_wins": 30,
+          "checks": [
+            8,
+            8
+          ]
+        }
+      },
+      "stage": [
+        10,
+        24,
+        14
+      ],
+      "padded": 63488,
+      "vocab": 8192
+    },
+    {
+      "seed": 57,
+      "source_tokens": 4941505,
+      "fit_counts": [
+        [
+          96,
+          1554550,
+          384,
+          148470
+        ],
+        [
+          96,
+          1554550,
+          0,
+          0
+        ]
+      ],
+      "panels": {
+        "third": {
+          "control": 3.004111264421255,
+          "no_repeat": 2.9847205070217813,
+          "delta": -0.019390757399473824,
+          "arg_tokens": [
+            1866,
+            1900
+          ],
+          "repo_wins": 29,
+          "checks": [
+            8,
+            8
+          ]
+        },
+        "fresh": {
+          "control": 3.0195602130694468,
+          "no_repeat": 2.9972982659745955,
+          "delta": -0.022261947094851298,
+          "arg_tokens": [
+            1961,
+            1988
+          ],
+          "repo_wins": 31,
+          "checks": [
+            8,
+            8
+          ]
+        }
+      },
+      "stage": [
+        10,
+        24,
+        14
+      ],
+      "padded": 63488,
+      "vocab": 8192
+    }
+  ]
+}
