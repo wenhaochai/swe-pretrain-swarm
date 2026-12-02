@@ -4,7 +4,7 @@
   "slug": "exp12b-inkling2-hydra-canon-60m",
   "status": "staged_awaiting_job3",
   "budget": "60m fast-lane (target_train_wall=3420s, test_time_adaptation=false)",
-  "submission_sha256": "14914bf23f2138889626a9d72fc4039145b0cfa4b6452c825c6cbf886e01c0a2",
+  "submission_sha256": "dfd83db72d875a57fa8f34b1dc0c6ff9407335077c0244fdb2f5fce220e64c00",
   "dev_bpb": null,
   "job": null,
   "parent": "sr-60/exp11b-inkling2-noloop18-flagship-60m@f288f594",

@@ -2077,7 +2077,7 @@ class InklingBlock(nn.Module):
             self.register_parameter("mlp_gate_canon", None)
             self.register_parameter("mlp_up_canon", None)
 
-        if self.is_loop_layer:
+        if self.is_loop_layer and int(c.get("loop_num_passes", 1)) > 1:
             self.q_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
             self.k_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
             self.v_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
