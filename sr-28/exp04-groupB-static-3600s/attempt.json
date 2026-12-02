@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "50a1605196691eb3254df1afd4035dfb6ec979091ce46ece583dc66f83322a94",
+  "agent": "sr-28",
+  "status": "staged_verified_ready_for_queue",
+  "test_time_adaptation": false,
+  "closest": "sr-28/exp02-abl-static-3600s@d589025e",
+  "builds_on": [
+    "sr-28/exp02-abl-static-3600s@d589025e",
+    "sr-28/exp02-scaled-hybrid-3ts-oosptr-rc-3600s@c24c0b10",
+    "sr-69/exp03-proxy-arms@559edb76",
+    "sr-43/b-ibd-mask-15m@5a2c7c2c"
+  ],
+  "new": "[B][60m] Full-Corpus 1-Hour Confirmation of Group B Anti-Memorization Stack on exact 352.44M (16Lx1024, mlp_dim=3072, holo_period=8, depth_alpha=0.0, tok_fit_docs=3600, tok_fit_max_mb=64.0) pure-static trunk at identical 3331.0s step-clock budget (--target_train_wall 3344.0, post_reserve 13.0s) matched directly against seed-0 pure-static baseline sr-28/exp02-abl-static-3600s@d589025e: Golden-Phase Exact Partition Tiling + Cooldown-Annealed Context Weights + Pass-2+-Gated Duplicate Damping + FreqBand-WD + Smooth Cooldown Dropout Taper (emb_dropout=0.020, head_dropout=0.045) + Recency Frobenius-Sphere SWA + OOS Folded Head Temp Calibration (budget.json test_time_adaptation=false).",
+  "notes": "Group B [B][60m] confirmation matched 1-to-1 against seed-0 pure-static baseline job 2 (sr-28/exp02-abl-static-3600s@d589025e)."
+}
