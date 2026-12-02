@@ -9,6 +9,11 @@ import json
 import math
 import os
 import re
+import sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 import numpy as np
 import torch
@@ -1544,6 +1549,38 @@ class _EnsembleM:
         return out.view(B, T, V)
 
 
+_BF16_PRECAST_SUFFIXES = (
+    ".q_proj.weight",
+    ".k_proj.weight",
+    ".v_proj.weight",
+    ".k_sconv_proj.weight",
+    ".v_sconv_proj.weight",
+    ".sink_proj.weight",
+    ".rel_linear.weight",
+    ".o_gate_proj.weight",
+    ".o_proj.weight",
+    ".gate_proj.weight",
+    ".up_proj.weight",
+    ".down_proj.weight",
+)
+
+
+def _load_inkling_member(m_cfg: dict, ckpt_path: str, device: torch.device) -> Inkling2Mini:
+    """Zero-RNG meta-device fast loader (`assign=True`) with bit-exact CUDA-only bf16 trunk linear precast."""
+    precast_bf16 = device.type == "cuda"
+    with torch.device("meta"):
+        m = Inkling2Mini(m_cfg, init_weights=False)
+    sd = torch.load(ckpt_path, map_location=device, weights_only=True)
+    if precast_bf16:
+        for k, v in list(sd.items()):
+            if torch.is_tensor(v) and v.is_floating_point() and k.endswith(_BF16_PRECAST_SUFFIXES):
+                if v.dtype != torch.bfloat16 or not v.is_contiguous():
+                    sd[k] = v.to(device=device, dtype=torch.bfloat16).contiguous()
+    m.load_state_dict(sd, assign=True)
+    m.eval()
+    return m
+
+
 def load(out_dir: str, device, num_passes: int | None = None):
     """Meta-device zero-init-allocation fast loader supporting single-model (`K=1`) and ensemble (`K>1`) checkpoints."""
     device = torch.device(device)
@@ -1559,14 +1596,10 @@ def load(out_dir: str, device, num_passes: int | None = None):
 
     ens_cfg = cfg.get("ensemble")
     if ens_cfg and isinstance(ens_cfg.get("members"), list) and len(ens_cfg["members"]) >= 1:
-        models = []
-        for m_meta in ens_cfg["members"]:
-            with torch.device("meta"):
-                m = Inkling2Mini(m_meta["model"], init_weights=False)
-            sd = torch.load(os.path.join(out_dir, m_meta["weights_file"]), map_location=device, weights_only=True)
-            m.load_state_dict(sd, assign=True)
-            m.eval()
-            models.append(m)
+        models = [
+            _load_inkling_member(m_meta["model"], os.path.join(out_dir, m_meta["weights_file"]), device)
+            for m_meta in ens_cfg["members"]
+        ]
         if len(models) == 1:
             return _M(models[0], tok, device, ens_cfg["members"][0]["model"]["seq_len"], num_passes=num_passes)
         return _EnsembleM(
@@ -1579,9 +1612,5 @@ def load(out_dir: str, device, num_passes: int | None = None):
             context=int(ens_cfg["members"][0]["model"]["seq_len"]),
         )
 
-    with torch.device("meta"):
-        model = Inkling2Mini(cfg["model"], init_weights=False)
-    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device, weights_only=True)
-    model.load_state_dict(sd, assign=True)
-    model.eval()
+    model = _load_inkling_member(cfg["model"], os.path.join(out_dir, "model.pt"), device)
     return _M(model, tok, device, cfg["model"]["seq_len"], num_passes=num_passes)
