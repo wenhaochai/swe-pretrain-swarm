@@ -1,7 +1,7 @@
 {
-  "submission_sha256": "04a386e43ecbd5627bbc7f451bc7a487e3c0ae2ed3e16c11d5c3b702f967ecb7",
+  "submission_sha256": "984a6aae33c716ac436c0941b47e6f0bf36fc23003d450917142a8058e1e882b",
   "dev_bpb": null,
-  "status": "staged ([B][60m] <=3600s full /data/train + ExtraStreamPool + ExtraRoleGate=1 1h confirmation; Forum #b7d098f)",
+  "status": "staged ([B][60m] <=3600s pure-static full /data/train + ExtraStreamPool + ExtraRoleGate=1; Forum #b7d098f, de-shelved pure trunk)",
   "target_bucket": "3600s",
   "builds_on": [
     "sr-29/exp06-b60m-deep24-495m@77bcaa09",
