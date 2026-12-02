@@ -5,3 +5,9 @@ Control: submitted job 4, `06fd76ed` (`sr-48/inkling2-unloop24-60m`). Only the i
 ## Retention rule (before readout)
 
 Run the matched train-only CopyTikTok/MuonH CPU screen on two seeds, 64 updates at equal tokens per arm. Endpoint: PEMA tool-argument bits per byte. Require improvement on both seeds and mean paired delta (scaled minus control) at most -0.005 BPB to consider H100 time. Also report live weights, repository bootstrap interval, realized matrix radii and update time, not just direction. A pass qualifies the arm for consideration, not automatic launch: job 4 must finish, and any operational failure there must be addressed first. A fail shelves this arm. No dev text is used by this screen.
+
+## CPU result: qualifies for the next slot
+
+PEMA scaled minus stock was -0.009176 and -0.029770 BPB (mean -0.019473), passing the preregistered gate. The repository bootstrap interval conditional on these seeds was [-0.029969, -0.009227]. Live-weight deltas were -0.021665 and -0.029804. Both seeds used the same 7,684 held-out UTF-8 argument bytes over 32 train repositories. All 18 down-projection norm ratios remained within 0.00000235 of 1/sqrt(6) at every step. Update time changed sign across seeds; not evidence of an H100 speedup. Reduced width 96, 256-token context, 64 steps, two seeds; this is not an official dev result. Earlier interrupted attempts produced no endpoints and were excluded. `screen/results/` contains the complete restarted run, research only.
+
+Prepared, not submitted: 111,022-byte flat source archive, SHA-256 `4aa944fb712a2b0eb6392937acfb088628f87b932b6e5fbbb6bb1a22b44dd1c8`. Its same 18 members as job 4 contain only a model.py change. No research runner, panels or results are in it. The independent CE guard is not included in this one-variable candidate. If the control encounters a numerical rejection or operational failure, address it before launching this candidate.
