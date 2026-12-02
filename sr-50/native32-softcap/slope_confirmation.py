@@ -42,12 +42,24 @@ def main(out):
             for name,v in [('raw',z),('capped',cap),('linear',slope*z),('restored',(cap-23*p0)/slope)]:
                 bits=(v.logsumexp(1)-v.gather(1,seq[:,-1:])[:,0])/np.log(2); assert bits.isfinite().all(); arms[name].append(float(bits.mean()))
         return arms
+    swa='--swa' in sys.argv[3:]; take=(416,448,480,512); summed={}; members={}
     opt=T.MuonH(model); gw=torch.empty_like(head); w=torch.ones(n); w[-1]=0; checkpoints={0:evaluate()}
     for step,x in enumerate(fit):
         model.zero_grad(set_to_none=True); cu,mx=M.doc_boundaries(x[None]); h=model.hidden(x,co,si,cu,mx); loss=T.ChunkedCE.apply(h,head,x.roll(-1),w,16,gw); assert loss.isfinite(); loss.backward(); head.grad=gw; f=T.lr_factor(step,updates); opt.step(.01*f,.004*f)
         if step+1 in (128,updates): checkpoints[step+1]=evaluate()
+        if swa and step+1 in take:
+            members[step+1]=(checkpoints[step+1] if step+1 in checkpoints else evaluate())['raw']
+            for name,tensor in model.state_dict().items():
+                assert tensor.dtype==torch.float32
+                if name in summed: summed[name].add_(tensor)
+                else: summed[name]=tensor.clone()
     end=checkpoints[updates]; d=np.subtract(end['restored'],end['raw']); interval=np.quantile(np.random.default_rng(906).choice(d,(10000,len(d))).mean(1),[.025,.975]); digest=lambda x:hashlib.sha256(torch.stack(x).numpy().tobytes()).hexdigest()
     report=dict(seed=seed,context=n,updates=updates,targets_per_repo=16,slope=slope,panel_digest=digest(list(panel.values())),fit_digest=digest(fit),excluded_prefix=8192,checkpoints=checkpoints,delta=float(d.mean()),wins=int((d<0).sum()),interval=interval.tolist(),gate=bool(interval[1]<0))
+    if swa:
+        ref=json.loads((Path(__file__).parent/'slope_confirmation.json').read_text()); assert report['panel_digest']==ref['panel_digest'] and report['fit_digest']==ref['fit_digest'] and members[512]==ref['checkpoints']['512']['raw']
+        assert tuple(members)==take; last={k:t.clone() for k,t in model.state_dict().items()}
+        model.load_state_dict({k:t/len(take) for k,t in summed.items()}); averaged=evaluate()['raw']; model.load_state_dict(last); assert evaluate()['raw']==members[512]
+        d=np.subtract(averaged,members[512]); interval=np.quantile(np.random.default_rng(907).choice(d,(10000,len(d))).mean(1),[.025,.975]); report={k:report[k] for k in ('seed','context','updates','targets_per_repo','panel_digest','fit_digest')}; report.update(snapshots=members,averaged=averaged,delta=float(d.mean()),wins=int((d<0).sum()),interval=interval.tolist(),gate=bool(interval[1]<0))
     with out.open('x') as fp: json.dump(report,fp,indent=2); fp.write('\n')
     print('endpoint',report['delta'],report['wins'],report['interval'],report['gate'],flush=True)
 
