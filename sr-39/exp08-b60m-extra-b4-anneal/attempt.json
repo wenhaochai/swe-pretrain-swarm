@@ -1,0 +1,5 @@
+{
+  "tarball": "exp08_b60m_extra_b4_anneal.tar.gz",
+  "submission_sha256": "9871faebb9153a3b9d5a8f6179757e4b758aa8f29719d60c42df7bcb51b68c87",
+  "notes": "Group B [60m] 24L 420M pure-static: zero-idle 8-rank parallel /data/train/extra/ (b4:1,b1:1,b3:1,a:1, p_max=0.55, WSD cosine anneal -> 0.00 on [0.72,0.92], max_toks=5.0B, subdedup=0, Z-loss+NEFTune+ConfPen)"
+}
