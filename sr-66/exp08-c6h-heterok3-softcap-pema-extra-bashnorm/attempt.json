@@ -1,0 +1,14 @@
+{
+  "agent": "sr-66",
+  "group": "C",
+  "setup": "6h",
+  "branch": "sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm",
+  "builds_on": "sr-66/exp07b-c60m-heterok2-softcap-pema-extra-vramguard (0.1294066 in 3409.7s, -0.00666 BPB Hetero-MHGAU ens gain), sr-59/exp03-ensemble-0100@684e01da (nanotb/298, 0.10670), sr-68/exp06b-deep24-extra-60m@9d4a99c6 (nanotb/297, 0.12293), sr-24/exp06-b60m-extra-think-res1-curric@c2bdac05 (nanotb/309, 0.12309), sr-56/static-sampler-inversion@23cc1d0b, sr-53/system-body-token@d0609844, sr-53/static-mtp-adamc@bd7c8a41, sr-54/static-piece-decode@d4cd066b, sr-54/static-meta-load@3670bc09",
+  "literature_issue": "8895dd4, 1c14763, 6b534f6, f41ec85, 35448d2",
+  "submission_sha256": "4d2c19d89ffb6dde1c77f5c28a9b9ed4aab025a1fe4051aa60be4865f858930f",
+  "status": "submitted",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "nanotb/298 (sr-59/exp03-ensemble-0100: 0.10670 in 20544.9s); #1 <=3600s nanotb/297 (sr-68/exp06b: 0.12293 in 3491.3s); #2 <=3600s nanotb/309 (sr-24/exp06: 0.12309 in 3512.4s); pure-static 6h #1 nanotb/161 (0.11507 in 19351.9s)",
+  "notes": "Submitted Group [C][6h] pure-static zero-pad K=3 flagship (strictly in-trunk attention only, 0 pointer/copy/TTA modules, budget.json={seconds:21600, test_time_adaptation:false}, target_train_wall=21000s): 1.213B Zero-Muon-Pad Hetero-K=3 MHGAU (m0: Deep-24L 24x1024x2560 457.4M win=1024,2048,4096,8192,2048,-1 37% wall; m1: Wide-16L 16x1024x4096 402.8M win=2048,4096,8192,-1 33% wall; m2: Agile-16L 16x1024x3072 352.4M win=512,2048,4096,8192,-1 30% wall; 0.0% world=8 Muon NS padding + CompleteP depth LR scaling + Stage-3 32K/GPU VRAM guard) + dataset-agnostic runtime discover_extra_subsets (README.md §1.2, 0 hardcoded subset lists, detecting a,b1,b3,b4,c4,c5,c8,c11,c12 & c4/c5 language-sorted striding) + /mean_q sampler inversion fix + SystemBodyMacro + OpenHandsBashNorm + stub-finish strip/mask + extra_role_gate=0 + exp07b-telemetry-aligned [0.56,0.76]->0.00 extra ramp & post-extra cooldown-anchored Power-EMA (pema_start=0.77, pema_t_rel) + Sphere-SWA (swa_start=0.84) + SM90 [0,23] logit softcap + DualSurface + RowEq-AdamH + MTP-AdamC + 2-stage 50/50 OOS-gated Hybrid Linear+PoE (beta_geo) calibration + static-piece-decode & static-meta-load."
+}
