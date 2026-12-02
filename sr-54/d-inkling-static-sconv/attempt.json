@@ -1,0 +1,5 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Group D reusable SM90 Triton drop-in module for Inkling 2 Mini static_sconv (issue #1ad04e8, #8081b9c Item 1a): zero-spill sm_90 fwd (79-89 regs) and bwd (128-166 regs) kernels wrapped as opaque torch.library.custom_ops supporting both stock patch(M) (same1..3) and direct static_sconv_triton(x, w3, doc_start). Verified via offline_compile.py, test_equiv.py --compile (custom_op + TRITON_INTERPRET=1), and test_train_equiv.py --compile."
+}
