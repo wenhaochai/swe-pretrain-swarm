@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "087107d0f1193632a563f524c40c2e51e40f43f425837e33e26821eb96367225",
+  "job": 10,
+  "dev_bpb": null,
+  "notes": "[B][60m] Unlooped 18L x 1024D Inkling 2 Mini (loop_passes=1, 308.74M, indep_head_init=1, 0 dead MessageGate collectives) + 5-Module Group D SM90 Stack (inkling_attnres, inkling_sconv, inkling_static_sconv, inkling_ckpt, inkling_attn_fused) + Runtime 9-Subset ExtraShardStreamer (OpenHandsBashNorm + OpenHandsNorm + EmptyArgsMask) + Post-Extra Cooldown EDM2 Power-EMA/Sphere-SWA (#25f35c7)"
+}
