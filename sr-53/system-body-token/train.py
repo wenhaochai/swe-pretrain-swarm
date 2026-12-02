@@ -1574,6 +1574,9 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
     n_layers = float(len(layer_windows))
     inv_norm = 1.0 / max(1.0, 0.5 * float(T) * float(T) * n_layers)
 
+    from functools import cache
+
+    @cache
     def _seg_area(L: int) -> float:
         lf = float(L)
         a = 0.0

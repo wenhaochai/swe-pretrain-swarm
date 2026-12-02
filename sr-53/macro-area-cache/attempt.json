@@ -1,0 +1,13 @@
+{
+  "branch": "sr-53/macro-area-cache",
+  "builds_on": "sr-53/system-body-stage-guard@fed48c0c3",
+  "status": "cpu-comparison-not-submitted",
+  "seed": 53,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "claim": "9c6d030",
+  "intervention": "Memoize the scalar attention area by segment length within one compute_bin_costs call.",
+  "full_plan_B_over_A": {"16384": 0.71528, "32768": 0.76125},
+  "full_plan_A2_over_A": {"16384": 1.04173, "32768": 0.96149},
+  "result": "Exact bin lists, boundaries, cost bytes and permutations on original train-offset fixtures. CPU plan phase only; production overlap not measured."
+}
