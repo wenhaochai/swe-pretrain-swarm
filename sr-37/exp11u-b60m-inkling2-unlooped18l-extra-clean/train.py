@@ -197,7 +197,8 @@ def parse():
     ap.add_argument("--extra_subset_weights", type=str, default="auto")
     ap.add_argument("--extra_oh_norm", type=int, default=1)
     ap.add_argument("--extra_allow_single_tool", type=int, default=1)
-    ap.add_argument("--extra_allow_split_tool", type=int, default=1)
+    ap.add_argument("--extra_allow_split_tool", type=int, default=0)
+    ap.add_argument("--extra_argdense_k", type=int, default=3)
     ap.add_argument("--extra_repo_pps_cap", type=int, default=8)
     ap.add_argument("--extra_mix_prob", type=float, default=0.45)
     ap.add_argument("--extra_anneal_start", type=float, default=0.60)
@@ -3111,6 +3112,7 @@ def _run_main():
                 ctx_warmup=args.ctx_warmup,
                 subset_weights=sub_weights,
                 canon_lut=tagger.canon_lut,
+                argdense_k=int(args.extra_argdense_k),
             )
             if rank == 0:
                 try:
@@ -3801,6 +3803,8 @@ def _run_main():
                     float(args.extra_anneal_end),
                     extra_pool.total_shards,
                 )
+                if t_frac_sched >= float(args.extra_anneal_start) and extra_pool.argdense_k > 1:
+                    extra_pool.set_argdense_k(1)
                 if (not extra_workers_stopped) and (t_frac_sched >= float(args.extra_anneal_end)):
                     extra_workers_stopped = True
                     if rank == 0 and extra_streamer is not None:
