@@ -12,6 +12,7 @@
   "guard": "Reject Python audit open events resolved inside the dev split, in every training rank before numeric imports. Tested in a synthetic tree. Does not identify native-library or external-process accesses; judge monitoring unchanged.",
   "comparison": "auto/246 reported a dev-access warning of unresolved origin. Compare numbers descriptively pending owner review.",
   "recipe_commit": "7704ea86",
+  "official_record": "auto/275.json",
   "ok": true,
   "reached": false,
   "budget_seconds": 9000.0,
