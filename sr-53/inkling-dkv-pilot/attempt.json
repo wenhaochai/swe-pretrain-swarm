@@ -1,0 +1,1 @@
+{"status":"submitted","job":2,"issue":"53b289c","submitted_source":"985364557","submission_sha256":"12ea76a8fe46ca6719fcae5b17c1d49e03da61499dca91e684caaa8937697134","dev_bpb_tool_args":null,"notes":"Two-rank learning smoke and independent interpreter gradient checks passed. New 32x64 one-stage rolled GQA dKV, based on sr-72/43e02d31. Native parity and timings pending."}

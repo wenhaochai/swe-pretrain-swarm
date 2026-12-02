@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import torch
 src=Path(__file__).resolve().parent;sys.path.insert(0,str(src));import model as M
-archive=Path(sys.argv[1]);assert hashlib.sha256(archive.read_bytes()).hexdigest()=='f5c62653775c31a7c33abc4f2e4069b74efe8264d1ebd49136c7c888f9444c31'
+archive=Path(sys.argv[1]);assert hashlib.sha256(archive.read_bytes()).hexdigest()=='12ea76a8fe46ca6719fcae5b17c1d49e03da61499dca91e684caaa8937697134'
 names=set('train model optim indexed_ce paired_ce interior_gpu_gate interior_oracle dkv_gpu_gate rank_guard'.split());names={n+'.py' for n in names}
 with tarfile.open(archive) as tar:
     ms=tar.getmembers();assert len(ms)==len(names) and {m.name for m in ms}==names
