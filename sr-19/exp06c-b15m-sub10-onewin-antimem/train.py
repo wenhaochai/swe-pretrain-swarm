@@ -1,7 +1,8 @@
 """Group B (`sr-19`, `[B][15m-sub10]`): Pure-Static 243M Hybrid U-GAU+SwiGLU (`12L x 1024D x 2048M`)
-+ `sub10` Multi-Epoch Proxy (`sha1(repo_key)` ends in `'0'`: 3,709 sessions, 215 repos, ~8 passes in 15m)
-+ Golden-Phase Exact Partition Tiling (`--golden_part_tile`) + Zero-Noise Cooldown Blank-Noising
-+ Full-Cooldown Zero-Noise Spherical BEMA/SWA + Folded Post-SWA `lm_head` Temp-Cal (`ptr_enable=0, dyn_eval=0`).
++ `sub10` Multi-Epoch Proxy (`sha1(repo_key)` ends in `'0'`: 3,709 sessions, 215 repos, ~8-9 passes in 15m)
++ `one_win_per_sess=1` Fast Repo Cycling (`--golden_part_tile 0`, exact match to `exp06a` control)
++ Calibrated 4.5% Zero-Noise Cooldown Blank-Noising (`0.015/0.03`, `drop_off_frac=0.67 < swa_wide_start=0.68`)
++ Full-Cooldown Zero-Noise Spherical BEMA/SWA (`0.68/0.84/6`) + Folded Post-SWA `lm_head` Temp-Cal (`ptr_enable=0, dyn_eval=0`).
 """
 import os
 
@@ -135,7 +136,7 @@ def parse():
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
-    # Within-Repo PPS + Golden-Phase Exact Partition Tiling (`--golden_part_tile 1`) + `[B][15m-sub10]` Proxy
+    # Within-Repo PPS + `one_win_per_sess=1` Fast Cross-Repo Cycling (`--golden_part_tile 0`) + `[B][15m-sub10]` Proxy
     ap.add_argument("--sub10_repo_sha1_end0", type=int, default=1)
     ap.add_argument("--golden_part_tile", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
@@ -178,18 +179,18 @@ def parse():
     ap.add_argument("--mtp_cap", type=int, default=3072)
     # Group B: Folded SurfaceEmb + Zero-Noise Blank-Noising (Xie et al. 2017; Provilkov et al. 2020) + Full-Cooldown Spherical BEMA/SWA + Head-Temp
     ap.add_argument("--use_surface_emb", type=int, default=1)
-    ap.add_argument("--tok_blank_p", type=float, default=0.0)
-    ap.add_argument("--priv_blank_p", type=float, default=0.0)
-    ap.add_argument("--emb_drop", type=float, default=0.0)
-    ap.add_argument("--head_drop", type=float, default=0.0)
-    ap.add_argument("--emb_wd", type=float, default=0.0)
+    ap.add_argument("--tok_blank_p", type=float, default=0.015)
+    ap.add_argument("--priv_blank_p", type=float, default=0.03)
+    ap.add_argument("--emb_drop", type=float, default=0.008)
+    ap.add_argument("--head_drop", type=float, default=0.015)
+    ap.add_argument("--emb_wd", type=float, default=0.02)
     ap.add_argument("--drop_full_until", type=float, default=0.45)
     ap.add_argument("--drop_off_frac", type=float, default=0.67)
     ap.add_argument("--swa_enable", type=int, default=1)
-    ap.add_argument("--swa_wide_start", type=float, default=0.75)
-    ap.add_argument("--swa_tight_start", type=float, default=0.87)
-    ap.add_argument("--swa_every", type=int, default=8)
-    ap.add_argument("--head_temp_cal", type=int, default=0)
+    ap.add_argument("--swa_wide_start", type=float, default=0.68)
+    ap.add_argument("--swa_tight_start", type=float, default=0.84)
+    ap.add_argument("--swa_every", type=int, default=6)
+    ap.add_argument("--head_temp_cal", type=int, default=1)
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--probe_fracs", type=str, default="")
     ap.add_argument("--tok_milestones_m", type=str, default="100,200,300,450,600,750")
@@ -201,7 +202,7 @@ def parse():
     ap.add_argument("--dyn_chunk", type=int, default=128)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     ap.add_argument("--ema_enable", type=int, default=1)
-    ap.add_argument("--ema_start", type=float, default=0.80)
+    ap.add_argument("--ema_start", type=float, default=0.68)
     ap.add_argument("--ema_decay", type=float, default=0.985)
     ap.add_argument("--ptr_enable", type=int, default=0)
     ap.add_argument("--ptr_fit_docs", type=int, default=96)
@@ -2604,7 +2605,7 @@ def calibrate_static_head_temp(
     seen_docs,
     rank: int,
     world: int,
-    inv_taus: tuple = (0.92, 0.94, 0.96, 0.975, 0.99, 1.00, 1.015, 1.03),
+    inv_taus: tuple = (0.86, 0.88, 0.90, 0.92, 0.94, 0.96, 0.98, 0.99, 1.00, 1.01, 1.02, 1.04),
 ):
     """Single-pass post-SWA static `lm_head` inverse-temperature calibration on unseen `--data/train` repos
     (Guo et al., ICML 2017, arXiv:1706.04599), folded directly into `model.lm_head.weight` (0.0s inference overhead).
