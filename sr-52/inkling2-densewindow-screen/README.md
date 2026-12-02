@@ -1,0 +1,3 @@
+# Amplify the role-weight mass of dense windows
+
+The preceding screen found that equalizing contribution per window worsened repo-disjoint BPB on both seeds. Test the opposite direction once: multiply the current role weights of each window by the square root of its total eligible role weight, then renormalize over the batch. This does not change window selection, model, or the unweighted per-byte evaluation. Run `python3 -IB probe.py --seed SEED` for seeds 42 and 137. At 12 layers and 36 steps, require two paired held-out wins before progressing to a 24-layer check. Do not select a different exponent on a split result. The short, argument-containing train-only windows and tiny model are proxies, not official dev scoring.
