@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "1925379e59157d88cd3b2fb54049a24f7deacda92e4e1a4bf80d4b94ecfe5c3d",
+  "seed": 1337,
+  "status": "submitted",
+  "group": "B",
+  "budget_tier": "60m",
+  "closest": "sr-53/deep24-sysmacro-extra-60m",
+  "builds_on": "sr-44/exp11-full-schema-dsir-60m@c88bbf7b, sr-53/deep24-sysmacro-extra-60m@570f91b9, sr-26/exp08-deep24-dsir-macro-pema-60m@d5f15f4b, sr-52/carrier-rope-15m@5a2c1841, sr-05/exp06-mlp-x0-shortcut, sr-54/static-meta-load@3670bc09",
+  "new": "[B][60m] Pure-static 457.4M Deep-24L (24L x 1024D x 2560M, Carrier-RoPE k_ro_bias + unfrozen MLP-x0(0.1), target_train_wall=3525s, tta=False) + Zero-Hardcoding 8-Twin Schema+SysMacro Online-DSIR over /data/train/extra/* (b4,c5,b3,b1,c4,a,c12,c11; rejecting non-verified d1/d2 via res_labeled_frac/tc_frac) + Policy-Decoupled Loss Weighting (PDLW: 1.0x grounded copy/src, 0.30x off-policy reply/tc_shell, 0.72x native / 0.45x aligned ungrounded synth) + Pure-Target Cooldown [0.77..1.00] + Origin-Shifted Cooldown Power-EMA (0.78, gamma=6.94/2.50) & Sphere-SWA (0.85, k=24) + Disjoint OOS Selection/Cal + Meta-Device M.load.",
+  "notes": "Portable Group B extra_engine.py ready for frozen Inkling trunk (/opt/start/inkling_ref/); verified 2-rank loopback DDP Gloo smoke + roundtrip + causal_diff=0.0 + batch_diff=0.0."
+}
