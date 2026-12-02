@@ -1,0 +1,13 @@
+--- model.py
++++ model.py
+@@ -1190,7 +1190,9 @@
+             L = len(self.layers)
+             ck_lo = L // 4
+             ck_hi = L - (L // 4)
+-            for li, blk in enumerate(self.layers):
++            order = getattr(self, "execution_order", range(L))
++            for li, physical in enumerate(order):
++                blk = self.layers[physical]
+                 if use_unloop_ckpt and (ck_lo <= li < ck_hi):
+                     new_h, nbr = split_block(blk, hidden_states, normed_blocks, None, meta)
+                 else:
