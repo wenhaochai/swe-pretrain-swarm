@@ -15,7 +15,8 @@ def main(out):
     ds=Path('/data/train'); src=T.load_tokens(ds); bounds=np.load(ds/'offsets.npy')
     model=M.Qwen3(dict(M.CONFIG,hidden=32,inter=64,layers=2,heads=4,kv_heads=4,head_dim=8)); model.init_weights(seed)
     cap_fit='--cap-fit' in sys.argv[3:]; assert cap_fit==hasattr(M,'softcap_unit') and T.M is M
-    if cap_fit: assert sys.argv[3:]==['--cap-fit']
+    whole='--whole-args' in sys.argv[3:]; span_rng=np.random.default_rng(910); calls=[]
+    if cap_fit: assert set(sys.argv[3:])<= {'--cap-fit','--whole-args'}
     hotter='--query-gain' in sys.argv[3:]
     if hotter:
         assert '--swa' not in sys.argv[3:]; initial={k:v.clone() for k,v in model.state_dict().items()}
@@ -34,6 +35,12 @@ def main(out):
             valid=np.flatnonzero(np.logical_and.reduce([score.model_output_mask(text,off,v) for v in (a,c,s)])); valid=valid[valid>=n]
             if len(valid)<16: continue
             panel[key]=torch.tensor([ids[j-n:j+1] for j in rng.choice(valid,16,replace=False)])
+            if whole:
+                for idx in span_rng.permutation(len(s)):
+                    span=[s[idx]]; js=np.flatnonzero(score.model_output_mask(text,off,span));
+                    if len(js) and js[0]>=n:
+                        assert np.isin(js,valid).all(); calls.append((torch.tensor(ids),js,score.span_bytes(text,span))); break
+                else: raise ValueError('no complete eligible argument in panel session')
         else:
             lo,hi=map(int,bounds[i]);
             if hi-lo<n: continue
@@ -75,8 +82,20 @@ def main(out):
         ref=json.loads((Path(__file__).parent/'slope_confirmation.json').read_text()); assert all(report[k]==ref[k] for k in ('seed','panel_digest','fit_digest','updates','context','targets_per_repo')) and checkpoints[0]==ref['checkpoints']['0']
         crossed={s:{fit:{r:v[r] for r in ('raw','capped')} for fit,v in [('plain_fit',ref['checkpoints'][str(s)]),('cap_fit',c)]} for s,c in checkpoints.items()}
         d=np.subtract(crossed[updates]['cap_fit']['capped'],crossed[updates]['plain_fit']['raw']); interval=np.quantile(np.random.default_rng(909).choice(d,(10000,len(d))).mean(1),[.025,.975]); report={k:report[k] for k in ('seed','context','updates','targets_per_repo','panel_digest','fit_digest')}; report.update(crossed=crossed,delta=float(d.mean()),wins=int((d<0).sum()),interval=interval.tolist(),gate=bool(interval[1]<0))
+    if whole:
+        assert not hotter and not swa and len(calls)==16
+        ref=json.loads((Path(__file__).parent/('cap_fit_512.json' if cap_fit else 'slope_confirmation.json')).read_text()); arm='capped' if cap_fit else 'raw'; native=ref['crossed']['512']['cap_fit'][arm] if cap_fit else ref['checkpoints']['512'][arm]; assert end[arm]==native and report['fit_digest']==ref['fit_digest'] and report['panel_digest']==ref['panel_digest']
+        bits=[]; lengths=[]; tokens=[]; sha=hashlib.sha256()
+        with torch.no_grad():
+            for ids,js,size in calls:
+                total=0.; sha.update(np.asarray([size,len(js)],dtype='<i8').tobytes())
+                for start in range(0,len(js),16):
+                    seq=ids[torch.from_numpy(js[start:start+16])[:,None]+torch.arange(-n,1)]; sha.update(seq.numpy().tobytes()); x=seq[:,:-1].contiguous(); cu,mx=M.doc_boundaries(x); h=model.hidden(x.flatten(),co.repeat(len(x),1),si.repeat(len(x),1),cu,mx).reshape(len(x),n,-1)
+                    z=(h[:,-1]@head.bfloat16().T).float(); z=(23*M.softcap_unit(z) if cap_fit else z).double(); loss=(z.logsumexp(1)-z.gather(1,seq[:,-1:])[:,0])/np.log(2); assert loss.isfinite().all(); total+=loss.sum().item()
+                bits.append(total); lengths.append(size); tokens.append(len(js))
+        report={k:report[k] for k in ('seed','context','updates','panel_digest','fit_digest')}; report.update(arm=arm,whole_digest=sha.hexdigest(),bits=bits,bytes=lengths,tokens=tokens,pooled=sum(bits)/sum(lengths))
     with out.open('x') as fp: json.dump(report,fp,indent=2); fp.write('\n')
-    print('endpoint',report['delta'],report['wins'],report['interval'],report['gate'],flush=True)
+    print('endpoint',report['pooled'] if whole else (report['delta'],report['wins'],report['interval'],report['gate']),flush=True)
 
 
 if __name__=='__main__': main(Path(sys.argv[2]))
