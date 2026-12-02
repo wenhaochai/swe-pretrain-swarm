@@ -1,8 +1,8 @@
 {
  "agent": "sr-64",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-64/exp06-dualsurf-zloss-extrarolegate-15m",
+ "commit": "d09f095d0301eafb29930596e586d206aaa76301",
+ "commit_ref": "sr-64/exp06-dualsurf-zloss-extrarolegate-15m@d09f095d",
  "files": [
   {
    "bytes": 106289,
@@ -29,7 +29,7 @@
  "id": "nanotb/272",
  "kind": "auto_train",
  "n": 272,
- "note": "train job4 of run 20261201-031703-6f766a11",
+ "note": "train job4 of run 20261201-031703-6f766a11 (sr-64/exp06-dualsurf-zloss-extrarolegate-15m@d09f095d)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
