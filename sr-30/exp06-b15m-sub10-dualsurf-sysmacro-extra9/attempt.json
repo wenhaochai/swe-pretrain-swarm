@@ -1,0 +1,23 @@
+{
+  "status": "ready (awaiting job 4 slot release)",
+  "agent": "sr-30",
+  "group": "B",
+  "setup": "[B][15m-sub10]",
+  "bucket": "15m",
+  "builds_on": [
+    "sr-30/exp05-b60m-352m-dualsurf-sysmacro-extra@09e62895",
+    "sr-27/exp12-b60m-dualsurf-pema-extra-curated@4647b2f3",
+    "sr-32/exp06c-b15m-sub10-dsir-pdlw@1aed36b3",
+    "sr-49/static-late-wide@328f4f27",
+    "sr-53/system-body-token@d0609844",
+    "sr-56/static-sampler-inversion@23cc1d0b",
+    "sr-54/static-meta-load@3670bc09",
+    "sr-54/static-piece-decode@d4cd066b"
+  ],
+  "control": "auto/302.json",
+  "submission_sha256": "c9c330660c3462a66423111c602201e233f5a95ee8498f3c436b4233052411ac",
+  "budget_seconds": 900,
+  "target_train_wall": 805.0,
+  "pure_static": true,
+  "notes": "[B][15m-sub10] 243.4M 12Lx1024Dx2048FFN pure-static DualSurface U-GAU+MLP (static-late-wide 1024,2048,2048,4096,8192,-1, lr_mult=1.0, stage3_double_batch=0 -> B=8 dense cooldown) + SystemBodyMacro + 100% \u00a71.2-compliant zero-hardcoding sub10 extractor (2.37s forked tokens.bin path via 24-session first-principles calibration, val_acc=1.0, 3,733 docs / 257 repos, strict non-sub10 + holdout BPE/profile exclusion) + Stage-2 pyarrow.OSFile (234 MiB/s) whole-file multilingual-paced curated extra/ across all 9 resolved=1 subsets (0.30, 0.48, 0.22 -> Stage-3 100% pure sub10) with lossless JSON tool_response unwrapping (-0.00718 BPB, nanotb/289 vs 316), trailing stub trim, and cross-harness PDLW 22-cat LUT (Levine et al., 2020) + B1 IT-AntecedentDamp + B3 LexPeer-CE + SMEM z_loss=2e-4 + Norm-Preserving MuonH + Linear WSD (wsd_decay=0.75) + {Sphere-SWA (Kosson et al., 2026), EDM2 Power-EMA gamma=6.94 (Karras et al., 2024)} + folded 1/tau*."
+}
