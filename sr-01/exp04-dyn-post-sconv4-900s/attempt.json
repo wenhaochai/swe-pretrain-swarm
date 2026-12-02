@@ -1,5 +1,6 @@
 {
-  "status": "submitted — [A][15m] 1-component controlled screen of Dynamic Post-Sublayer Causal 4-Tap Short Convolution (DynPostSConv4)",
+  "submission_sha256": "e28ecd21c1346817f672c07c44bb1a706943513f8e7680781fee0cb395f9eaa3",
+  "status": "submitted (job 1) — [A][15m] 1-component controlled screen of Dynamic Post-Sublayer Causal 4-Tap Short Convolution (DynPostSConv4)",
   "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
   "closest_branch": "sr-30/exp01-abl-noptr-900s@4ed67e8a",
   "new": "Exact 1-component Group-A architecture transplant: adds <eos>-isolated 4-tap Input-Conditioned Dynamic + Static Post-Sublayer Causal Short Convolution (DynPostSConv4, G=D//64=16 groups of 64 channels, zero-initialized pa_stat/pm_stat in 3.0x fast Adam and pa_dyn/pm_dyn in 1.0x FP32 base Adam, +1.67M params = +0.68%, zero-spill Hopper SM90 Triton forward/backward kernels) after post_gau_layernorm and post_mlp_layernorm before residual addition onto sr-30/exp01-abl-noptr-900s (0.152969 in 857.54s, auto/153). All other hyperparameters, seed=0, --target_train_wall=784.0s, IsoHomoCopyTikTok-32K, MTP-{2,3}, ShardedSplitMuonH, tail EMA, and --ptr_enable 0 --dyn_eval 0 are held 100% identical.",
