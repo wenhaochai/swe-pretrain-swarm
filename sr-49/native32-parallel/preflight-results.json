@@ -1,0 +1,55 @@
+{
+  "serial": {
+    "updates": 32,
+    "input_tokens": 2048,
+    "distinct_target_positions": 252,
+    "window_digest": "96162b350ce175a7c7d369ec6d3433c24802f70698b97e05c8043c7e180e056b",
+    "steps": [
+      0,
+      8,
+      16,
+      24,
+      32
+    ],
+    "mean_train_ce_nats": [
+      12.229667663574219,
+      10.453859329223633,
+      9.26124095916748,
+      8.510725021362305,
+      8.217772483825684
+    ],
+    "cpu_elapsed_s": 58.40781799099932
+  },
+  "parallel": {
+    "updates": 32,
+    "input_tokens": 2048,
+    "distinct_target_positions": 252,
+    "window_digest": "96162b350ce175a7c7d369ec6d3433c24802f70698b97e05c8043c7e180e056b",
+    "steps": [
+      0,
+      8,
+      16,
+      24,
+      32
+    ],
+    "mean_train_ce_nats": [
+      12.200191497802734,
+      9.939554214477539,
+      8.539036750793457,
+      7.781469345092773,
+      7.4984941482543945
+    ],
+    "cpu_elapsed_s": 68.51004503000149
+  },
+  "scorer_check": {
+    "cpu_update": true,
+    "loss": 12.144997596740723,
+    "head_grad_max_error": 1.1920928955078125e-07,
+    "causal": true,
+    "reset": true,
+    "offsets": true,
+    "roundtrip": true,
+    "reference_tokens": 32,
+    "production_context": 32768
+  }
+}
