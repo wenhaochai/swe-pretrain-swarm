@@ -16,6 +16,7 @@ import gzip
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import threading
@@ -28,6 +29,27 @@ import data_utils as DU
 
 _BOS_STR = "<|begin_of_text|>"
 _EOS_STR = "<|end_of_text|>"
+_RE_REPO_B = re.compile(rb'"repo_key"\s*:\s*"([^"]*)"')
+_RE_RES_B = re.compile(rb'"resolved"\s*:\s*(-?\d+|null|true|false)')
+
+
+def _to_bytes_frozenset(items) -> frozenset:
+    if not items:
+        return frozenset()
+    out = []
+    for x in items:
+        if not x:
+            continue
+        out.append(x if isinstance(x, bytes) else str(x).encode("utf-8"))
+    return frozenset(out)
+
+
+def _parse_res_bytes(tok: bytes) -> int:
+    if tok in (b"1", b"true"):
+        return 1
+    if tok in (b"0", b"false"):
+        return 0
+    return -1
 
 
 def encode_extra_text(text: str, ctok) -> np.ndarray:
@@ -111,6 +133,10 @@ class _TierProducer:
         seed: int,
         res0_prob: float = 0.0,
         unk_prob: float = 0.5,
+        r2_prob: float = 1.0,
+        hold_repos=None,
+        train_res1_repos=None,
+        train_all_repos=None,
         max_queue: int = 192,
         min_tokens: int = 64,
     ):
@@ -123,6 +149,10 @@ class _TierProducer:
         self.seed = int(seed)
         self.res0_prob = float(res0_prob)
         self.unk_prob = float(unk_prob)
+        self.r2_prob = float(r2_prob)
+        self.hold_repos = _to_bytes_frozenset(hold_repos)
+        self.train_res1_repos = _to_bytes_frozenset(train_res1_repos)
+        self.train_all_repos = _to_bytes_frozenset(train_all_repos)
         self.min_tokens = int(min_tokens)
         self.q = queue.Queue(maxsize=max(8, int(max_queue)))
         self._stop_evt = threading.Event()
@@ -131,6 +161,11 @@ class _TierProducer:
         self.toks_produced = 0
         self.loops = 0
         self.errors = 0
+        self.hold_rejected = 0
+        self.r0_kept = 0
+        self.r1_kept = 0
+        self.r2_kept = 0
+        self.r2_dropped = 0
 
     @property
     def active(self) -> bool:
@@ -193,19 +228,69 @@ class _TierProducer:
                 if not keep_rank:
                     continue
 
+                # Zero-cost pre-json.loads byte-header filter (holdout isolation + resolved + R0/R1/R2 repo tier)
+                head = raw[:512]
+                m_res = _RE_RES_B.search(head)
+                res_checked = False
+                if m_res is not None:
+                    res_val = _parse_res_bytes(m_res.group(1))
+                    res_checked = True
+                    if res_val == 0:
+                        if self.res0_prob <= 0.0 or (self.res0_prob < 1.0 and rng.random() >= self.res0_prob):
+                            continue
+                    elif res_val < 0:
+                        if self.unk_prob <= 0.0 or (self.unk_prob < 1.0 and rng.random() >= self.unk_prob):
+                            continue
+
+                m_repo = _RE_REPO_B.search(head)
+                repo_checked = False
+                tier_tag = 0
+                if m_repo is not None:
+                    rk = m_repo.group(1)
+                    repo_checked = True
+                    if self.hold_repos and rk in self.hold_repos:
+                        self.hold_rejected += 1
+                        continue
+                    if self.train_res1_repos and rk in self.train_res1_repos:
+                        if self.r2_prob <= 0.0 or (self.r2_prob < 1.0 and rng.random() >= self.r2_prob):
+                            self.r2_dropped += 1
+                            continue
+                        tier_tag = 2
+                    elif self.train_all_repos and rk in self.train_all_repos:
+                        tier_tag = 1
+                    else:
+                        tier_tag = 0
+
                 try:
                     obj = json.loads(raw)
                 except Exception:
                     self.errors += 1
                     continue
 
-                res_val = parse_resolved(obj.get("resolved", -1))
-                if res_val == 0:
-                    if self.res0_prob <= 0.0 or (self.res0_prob < 1.0 and rng.random() >= self.res0_prob):
+                if not res_checked:
+                    res_val = parse_resolved(obj.get("resolved", -1))
+                    if res_val == 0:
+                        if self.res0_prob <= 0.0 or (self.res0_prob < 1.0 and rng.random() >= self.res0_prob):
+                            continue
+                    elif res_val < 0:
+                        if self.unk_prob <= 0.0 or (self.unk_prob < 1.0 and rng.random() >= self.unk_prob):
+                            continue
+
+                if not repo_checked:
+                    rk_s = obj.get("repo_key") or obj.get("repo") or ""
+                    rk = rk_s.encode("utf-8") if isinstance(rk_s, str) and rk_s else b""
+                    if rk and self.hold_repos and rk in self.hold_repos:
+                        self.hold_rejected += 1
                         continue
-                elif res_val < 0:
-                    if self.unk_prob <= 0.0 or (self.unk_prob < 1.0 and rng.random() >= self.unk_prob):
-                        continue
+                    if rk and self.train_res1_repos and rk in self.train_res1_repos:
+                        if self.r2_prob <= 0.0 or (self.r2_prob < 1.0 and rng.random() >= self.r2_prob):
+                            self.r2_dropped += 1
+                            continue
+                        tier_tag = 2
+                    elif rk and self.train_all_repos and rk in self.train_all_repos:
+                        tier_tag = 1
+                    else:
+                        tier_tag = 0
 
                 text = obj.get("text")
                 if not isinstance(text, str) or len(text) < 32:
@@ -226,6 +311,12 @@ class _TierProducer:
                         self.q.put(item, timeout=0.2)
                         self.docs_produced += 1
                         self.toks_produced += int(len(ids_u16))
+                        if tier_tag == 0:
+                            self.r0_kept += 1
+                        elif tier_tag == 1:
+                            self.r1_kept += 1
+                        else:
+                            self.r2_kept += 1
                         break
                     except queue.Full:
                         continue
@@ -365,14 +456,19 @@ class ExtraCurriculumManager:
         seed: int,
         ctx_warmup: int = -1,
         a_subsets: str = "a",
-        b_subsets: str = "b1,b3,b4",
-        p_a_plateau: float = 0.35,
-        p_b_plateau: float = 0.40,
+        b_subsets: str = "b3,b4",
+        p_a_plateau: float = 0.26,
+        p_b_plateau: float = 0.14,
         mid_start: float = 0.72,
         cool_start: float = 0.82,
         cool_p_a: float = 0.0,
         b_res0_prob: float = 0.0,
         b_unk_prob: float = 0.5,
+        a_r2_prob: float = 0.25,
+        b_r2_prob: float = 0.05,
+        hold_repos=None,
+        train_res1_repos=None,
+        train_all_repos=None,
     ):
         self.extra_dir = extra_dir
         self.rank = int(rank)
@@ -399,14 +495,21 @@ class ExtraCurriculumManager:
 
         a_paths = resolve_paths(a_subsets)
         b_paths = resolve_paths(b_subsets)
+        hold_b = _to_bytes_frozenset(hold_repos)
+        res1_b = _to_bytes_frozenset(train_res1_repos)
+        all_b = _to_bytes_frozenset(train_all_repos)
 
         self.prod_a = _TierProducer(
             "a", a_paths, ctok, tagger, rank, world, seed + 101,
-            res0_prob=1.0, unk_prob=1.0, max_queue=160,
+            res0_prob=1.0, unk_prob=1.0, r2_prob=a_r2_prob,
+            hold_repos=hold_b, train_res1_repos=res1_b, train_all_repos=all_b,
+            max_queue=160,
         )
         self.prod_b = _TierProducer(
             "b", b_paths, ctok, tagger, rank, world, seed + 202,
-            res0_prob=b_res0_prob, unk_prob=b_unk_prob, max_queue=192,
+            res0_prob=b_res0_prob, unk_prob=b_unk_prob, r2_prob=b_r2_prob,
+            hold_repos=hold_b, train_res1_repos=res1_b, train_all_repos=all_b,
+            max_queue=192,
         )
         self.pack_a = _TierPacker(self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16)
         self.pack_b = _TierPacker(self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404, pool_cap=16)
@@ -506,6 +609,19 @@ class ExtraCurriculumManager:
             "prod_b_docs": int(self.prod_b.docs_produced),
             "prod_a_err": int(self.prod_a.errors),
             "prod_b_err": int(self.prod_b.errors),
+            "hold_rej": int(self.prod_a.hold_rejected + self.prod_b.hold_rejected),
+            "a_r0_r1_r2_drop": (
+                int(self.prod_a.r0_kept),
+                int(self.prod_a.r1_kept),
+                int(self.prod_a.r2_kept),
+                int(self.prod_a.r2_dropped),
+            ),
+            "b_r0_r1_r2_drop": (
+                int(self.prod_b.r0_kept),
+                int(self.prod_b.r1_kept),
+                int(self.prod_b.r2_kept),
+                int(self.prod_b.r2_dropped),
+            ),
             "q_a": int(self.prod_a.q.qsize()),
             "q_b": int(self.prod_b.q.qsize()),
         }

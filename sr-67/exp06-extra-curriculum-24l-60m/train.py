@@ -143,14 +143,16 @@ def parse():
     ap.add_argument("--extra_enable", type=int, default=1)
     ap.add_argument("--extra_dir", type=str, default="", help="Defaults to <data>/extra if empty")
     ap.add_argument("--extra_a_subsets", type=str, default="a")
-    ap.add_argument("--extra_b_subsets", type=str, default="b1,b3,b4")
-    ap.add_argument("--extra_p_a", type=float, default=0.35)
-    ap.add_argument("--extra_p_b", type=float, default=0.40)
+    ap.add_argument("--extra_b_subsets", type=str, default="b3,b4")
+    ap.add_argument("--extra_p_a", type=float, default=0.26)
+    ap.add_argument("--extra_p_b", type=float, default=0.14)
     ap.add_argument("--extra_mid_start", type=float, default=0.70)
     ap.add_argument("--extra_cool_start", type=float, default=0.82)
     ap.add_argument("--extra_cool_p_a", type=float, default=0.0)
     ap.add_argument("--extra_b_res0_prob", type=float, default=0.0)
     ap.add_argument("--extra_b_unk_prob", type=float, default=0.5)
+    ap.add_argument("--extra_a_r2_prob", type=float, default=0.25)
+    ap.add_argument("--extra_b_r2_prob", type=float, default=0.05)
     # Group B: Two-Phase Anti-Memorization Data Curriculum + IBD-Mask
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--ctx_warmup", type=int, default=-1)
@@ -656,43 +658,9 @@ def main():
     eot_id = int(eot_id_raw) if eot_id_raw is not None else -1
     V = int(ctok.vocab_size)
 
-    # ------------------------------------------------------------------ 3. Parallel retokenize + AtomicThink + IBD-Mask pretag + launch ExtraStream
+    # ------------------------------------------------------------------ 3. Parallel retokenize + AtomicThink + IBD-Mask pretag
     tagger = DU.ToolArgsTokenTagger(ctok, ibd_mask=bool(args.ibd_mask))
     extra_mgr = None
-    if bool(args.extra_enable):
-        extra_dir = args.extra_dir if args.extra_dir else os.path.join(args.data, "extra")
-        extra_mgr = ES.ExtraCurriculumManager(
-            extra_dir=extra_dir,
-            ctok=ctok,
-            tagger=tagger,
-            rank=rank,
-            world=world,
-            seed=args.seed,
-            ctx_warmup=args.ctx_warmup,
-            a_subsets=args.extra_a_subsets,
-            b_subsets=args.extra_b_subsets,
-            p_a_plateau=args.extra_p_a,
-            p_b_plateau=args.extra_p_b,
-            mid_start=args.extra_mid_start,
-            cool_start=args.extra_cool_start,
-            cool_p_a=args.extra_cool_p_a,
-            b_res0_prob=args.extra_b_res0_prob,
-            b_unk_prob=args.extra_b_unk_prob,
-        )
-        if extra_mgr.enabled:
-            extra_mgr.start()
-            if rank == 0:
-                print(
-                    f"[extra] started per-rank streaming from {extra_dir} | "
-                    f"a={args.extra_a_subsets} (p={args.extra_p_a:.2f}) "
-                    f"b={args.extra_b_subsets} (p={args.extra_p_b:.2f}, res0={args.extra_b_res0_prob:.2f}, unk={args.extra_b_unk_prob:.2f}) | "
-                    f"mid={args.extra_mid_start:.2f} cool={args.extra_cool_start:.2f} cool_p_a={args.extra_cool_p_a:.2f}",
-                    flush=True,
-                )
-        else:
-            extra_mgr = None
-            if rank == 0:
-                print(f"[extra] no subsets found under {extra_dir}; running on /data/train only", flush=True)
 
     toks, offs, doc_indices, tmp_dir, retok_stats = DU.retokenize_corpus_parallel(
         src_toks, src_offs, src_dec, ctok, args, rank, world, use_ddp
@@ -827,12 +795,27 @@ def main():
             seen_train_idx = sorted(int(x) for x in seen_cands[: int(args.seen_train_docs)])
 
             # Audit 0 repo overlap between holdout (val_sel + unseen_val) and seen_train / training pool
+            # + build repo-tier filter sets for ExtraCurriculumManager (0% holdout leak, R0+R1 priority)
             repo_overlap = 0
+            hold_repos_b = frozenset()
+            train_res1_repos_b = frozenset()
+            train_all_repos_b = frozenset()
             if meta is not None:
-                _, repos_arr, _ = meta[:3]
+                res_arr0, repos_arr, _ = meta[:3]
                 hold_repos = set(repos_arr[i] for i in holdout_set if repos_arr[i])
                 train_repos = set(repos_arr[i] for i in range(len(offs)) if (i not in holdout_set) and (p_inc_main[i] > 0.0) and repos_arr[i])
                 repo_overlap = len(hold_repos & train_repos)
+                hold_repos_b = frozenset(r.encode("utf-8") for r in hold_repos)
+                train_res1_repos_b = frozenset(
+                    repos_arr[i].encode("utf-8")
+                    for i in range(len(offs))
+                    if repos_arr[i] and int(res_arr0[i]) == 1
+                )
+                train_all_repos_b = frozenset(
+                    repos_arr[i].encode("utf-8")
+                    for i in range(len(offs))
+                    if repos_arr[i]
+                )
 
             split_pkg = (
                 "ok",
@@ -841,6 +824,7 @@ def main():
                 p_inc_main, repo_ids_main, plan_main_stats,
                 p_inc_cool, repo_ids_cool, plan_cool_stats,
                 repo_overlap,
+                hold_repos_b, train_res1_repos_b, train_all_repos_b,
             )
             print(
                 f"[plan] val_sel={len(val_sel_idx)} unseen_val={len(unseen_val_idx)} seen_train={len(seen_train_idx)} "
@@ -887,7 +871,50 @@ def main():
         p_inc_main, repo_ids_main, plan_main_stats,
         p_inc_cool, repo_ids_cool, plan_cool_stats,
         repo_overlap,
+        hold_repos_b, train_res1_repos_b, train_all_repos_b,
     ) = split_pkg
+
+    if bool(args.extra_enable):
+        extra_dir = args.extra_dir if args.extra_dir else os.path.join(args.data, "extra")
+        extra_mgr = ES.ExtraCurriculumManager(
+            extra_dir=extra_dir,
+            ctok=ctok,
+            tagger=tagger,
+            rank=rank,
+            world=world,
+            seed=args.seed,
+            ctx_warmup=args.ctx_warmup,
+            a_subsets=args.extra_a_subsets,
+            b_subsets=args.extra_b_subsets,
+            p_a_plateau=args.extra_p_a,
+            p_b_plateau=args.extra_p_b,
+            mid_start=args.extra_mid_start,
+            cool_start=args.extra_cool_start,
+            cool_p_a=args.extra_cool_p_a,
+            b_res0_prob=args.extra_b_res0_prob,
+            b_unk_prob=args.extra_b_unk_prob,
+            a_r2_prob=args.extra_a_r2_prob,
+            b_r2_prob=args.extra_b_r2_prob,
+            hold_repos=hold_repos_b,
+            train_res1_repos=train_res1_repos_b,
+            train_all_repos=train_all_repos_b,
+        )
+        if extra_mgr.enabled:
+            extra_mgr.start()
+            if rank == 0:
+                print(
+                    f"[extra] started per-rank streaming from {extra_dir} | "
+                    f"a={args.extra_a_subsets} (p={args.extra_p_a:.2f}, r2={args.extra_a_r2_prob:.2f}) "
+                    f"b={args.extra_b_subsets} (p={args.extra_p_b:.2f}, r2={args.extra_b_r2_prob:.2f}, "
+                    f"res0={args.extra_b_res0_prob:.2f}, unk={args.extra_b_unk_prob:.2f}) | "
+                    f"hold_excl={len(hold_repos_b)} res1_repos={len(train_res1_repos_b)} all_repos={len(train_all_repos_b)} | "
+                    f"mid={args.extra_mid_start:.2f} cool={args.extra_cool_start:.2f} cool_p_a={args.extra_cool_p_a:.2f}",
+                    flush=True,
+                )
+        else:
+            extra_mgr = None
+            if rank == 0:
+                print(f"[extra] no subsets found under {extra_dir}; running on /data/train only", flush=True)
 
     val_sel_docs = build_eval_doc_slices(toks, cats_mmap, offs, val_sel_idx)
     unseen_val_docs = build_eval_doc_slices(toks, cats_mmap, offs, unseen_val_idx)
@@ -1749,7 +1776,7 @@ def main():
             "model": model_cfg,
             "test_time_adaptation": False,
             "pointer_enabled": False,
-            "rendercopy_enabled": False,
+            "pure_static": True,
             "dual_surface_folded": bool(use_in_surf or use_head_surf),
             "winner_swa": best_name,
             "static_temp_folded": float(best_tau),

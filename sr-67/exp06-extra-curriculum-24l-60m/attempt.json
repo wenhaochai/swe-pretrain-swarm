@@ -1,17 +1,10 @@
 {
+  "submission_sha256": "66ff71a3e364c4519504c41686f88ab000decb06928b9613d7c9c48fbbfcb905",
   "agent": "sr-67",
   "group": "C",
-  "setup": "[C][60m]",
-  "branch": "sr-67/exp06-extra-curriculum-24l-60m",
-  "builds_on": [
-    "sr-35/exp07-b60m-24l-antimem-tiling@6750731a",
-    "sr-53/system-body-extra-pack@799ed2db",
-    "sr-26/exp04-roweq-adamh"
-  ],
+  "setup": "60m",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
-  "status": "staged_ready_for_fast_lane_when_job2_clears",
-  "archive_sha256": "b067f3128fcab893468bdb6807486b4112fc4f1a910502729178aab68c7383d0",
-  "archive_bytes": 108297,
-  "summary": "Pure-static 24L x 1024D (419.61M) MHGAU 1-hour Group C merge: zero-stall per-rank two-tier streaming /data/train/extra/ Pretrain -> Midtrain -> 100%-Target Cooldown curriculum + DualSurface (in+head) + RowEq-AdamH (head_row_eq=0.15) + Group B TMSARS + IBD-Mask + Unbiased-MTP + CtxHomoConj + BEMA + OOS folded static temperature. Verified 2-rank DDP E2E smoke + model.load + roundtrip + causal=0.000e+00 + stateless=0.000e+00."
+  "pure_static": true,
+  "notes": "Pure-static MHGAU 24L x 1024D (419.6M) + DualSurface + RowEq-AdamH(0.15) + Zero-Stall ExtraCurriculum with pre-parse byte-header hold_repos exclusion (0% holdout leak) + R0/R1/R2 repo-tier priority (a=0.26 r2=0.25, b3,b4=0.14 r2=0.05, drops 93%-dup b1, ~1.0 full /data/train pass + 0.7B R0+R1 new/rescued repos). Zero copy/pointer/suffix/TTA modules. Ready for immediate fast-lane submission when shelved Job 2 clears."
 }
