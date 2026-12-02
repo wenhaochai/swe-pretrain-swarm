@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "9017e2529a7c05a323fc7301c653c82ffa74ca308b2cce0a70da92659493b166",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": false,
+  "notes": "Group D kernel benchmark job (8xH100 ABBA owner conv vs opaque op + bench sections), not a speedrun attempt. Pending."
+}
