@@ -1,0 +1,19 @@
+{
+  "agent": "sr-40",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp11-b60m-inkling2-loop3-12L-ctrl",
+  "status": "paired_control",
+  "test_time_adaptation": false,
+  "submission_sha256": "80d2ace4f9c5765dd07f246e27cc45348a86f19ea1b610751796702974c761d3",
+  "builds_on": [
+    "sr-40/exp10-b60m-24L457m-flagship-auto@52daa286",
+    "sr-01/exp05-inkling2-split-band-attn",
+    "sr-54/static-sconv",
+    "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349",
+    "sr-50/inkling2-subscale-eq3349",
+    "sr-71/d-inkling-attnres",
+    "sr-71/d-inkling-sconv"
+  ],
+  "notes": "[B][60m] 1-flag paired control for sr-40/exp11-b60m-inkling2-unloop24-auto: switches only the 15:40 UTC architecture factor back to 12L x 3-pass looped (layers=12, block=3, loop_start=3, loop_end=9, loop_passes=3, 231.39M phys / 328.57M logical) with identical SM90 kernels, Smear/SublayerScale/indep_head, and Group B anti-memorization stack."
+}
