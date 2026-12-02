@@ -160,7 +160,7 @@ def parse():
     ap.add_argument("--conj_end", type=float, default=0.92)
     ap.add_argument("--use_mlp_x0", type=int, default=1)
     ap.add_argument("--mlp_x0_init", type=float, default=0.1)
-    ap.add_argument("--fball_head_final", type=float, default=0.88)
+    ap.add_argument("--fball_head_final", type=float, default=0.85)
 
     # Zero-stall `/data/train/extra/*` streaming + §1.2 Dynamic Discovery + Smooth Cosine WSD Curriculum (`extra -> core`)
     ap.add_argument("--extra_dir", type=str, default="")  # empty -> `<train_dir>/extra`
@@ -168,10 +168,11 @@ def parse():
     ap.add_argument("--extra_excl_nonsub10", type=int, default=1)
     ap.add_argument("--extra_res_mode", type=str, default="res1_only")  # res1_only | curated | all
     ap.add_argument("--extra_res0_keep", type=float, default=0.16)
+    ap.add_argument("--extra_max_docs_cap", type=int, default=6)
     ap.add_argument("--extra_frac_start", type=float, default=0.58)
     ap.add_argument("--extra_frac_end", type=float, default=0.0)
     ap.add_argument("--extra_anneal_start", type=float, default=0.60)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.85)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.80)
 
     # Sharded FP32 Validation-Gated Partial Frobenius Sphere-SWA + EDM2 Power-EMA + Post-SWA Zero-FLOP lm_head Temp Folding
     ap.add_argument("--swa_start", type=float, default=0.72)
@@ -523,11 +524,18 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             extra_root = extra_root_resolved
             if extra_root and os.path.isdir(extra_root):
                 excl_repo_keys = set()
+                res1_train_repo_keys = set()
                 if meta_obj is not None:
+                    res_arr_m, repos_m = meta_obj[0], meta_obj[1]
                     for s_i in holdout_set:
-                        rk = ES.canon_repo_key(meta_obj[1][s_i])
+                        rk = ES.canon_repo_key(repos_m[s_i])
                         if rk:
                             excl_repo_keys.add(rk)
+                    for s_i in range(len(repos_m)):
+                        if s_i not in holdout_set and int(res_arr_m[s_i]) == 1:
+                            rk = ES.canon_repo_key(repos_m[s_i])
+                            if rk:
+                                res1_train_repo_keys.add(rk)
                 if bool(args.sub10_mode) and bool(args.extra_excl_nonsub10) and nonsub10_repo_keys:
                     excl_repo_keys |= set(nonsub10_repo_keys)
                 extra_loader = ES.ExtraStreamLoader(
@@ -546,6 +554,9 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                     orphan_damp=bool(args.orphan_damp),
                     orphan_prefix=int(args.orphan_prefix),
                     exclude_repos=excl_repo_keys,
+                    res1_train_repos=res1_train_repo_keys,
+                    max_docs_per_repo=int(args.extra_max_docs_cap),
+                    target_eof_toks=(16_000_000 if bool(args.sub10_mode) else 36_000_000),
                     train_sys_prefix=train_sys_prefix,
                     autostart=True,
                 )
@@ -554,7 +565,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                         f"[ddp] {extra_loader.summary()} root={extra_root} "
                         f"sched=[{args.extra_frac_start:.2f}->{args.extra_frac_end:.2f} "
                         f"over t={args.extra_anneal_start:.2f}..{args.extra_anneal_end:.2f}] "
-                        f"exclude_repos={len(excl_repo_keys)}",
+                        f"exclude_repos={len(excl_repo_keys)} res1_train_repos={len(res1_train_repo_keys)}",
                         flush=True,
                     )
             elif rank == 0:
@@ -970,6 +981,9 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             "epochs_est": round(float(core_steps) / float(ep_steps_est), 3),
             "tokens_B": round(float(step * B * T) / 1e9, 4),
             "extra_subsets": str(args.extra_subsets),
+            "extra_docs_scanned": int(extra_loader.docs_scanned) if extra_loader is not None else 0,
+            "extra_docs_kept": int(extra_loader.docs_kept) if extra_loader is not None else 0,
+            "extra_docs_deficit_kept": int(extra_loader.docs_deficit_kept) if extra_loader is not None else 0,
             "extra_excluded_holdout": int(extra_loader.docs_excluded_holdout) if extra_loader is not None else 0,
             "extra_empty_args_demoted": int(extra_loader.empty_args_demoted) if extra_loader is not None else 0,
             "n_sys_macros": len(ctok.system_bodies),
