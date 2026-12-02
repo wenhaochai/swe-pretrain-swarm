@@ -1,0 +1,127 @@
+{
+  "issue": "3280654",
+  "parent": "sr-53/system-body-token@d0609844",
+  "recipe_commit": "48297725",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "fit": {
+    "sha256": "75aac764c98bb22fd0fd7bff1522ce24bb5ab36fb98c85803adfd80b6c05d47a",
+    "symbols": 1,
+    "hits": 48,
+    "checked": 48
+  },
+  "worker_pairs": [
+    {
+      "pair": 0,
+      "arm": 0,
+      "wall": 40.08519551799691,
+      "child_cpu": 12.037197,
+      "tokens": 15877360,
+      "hashes": [
+        "47f8091f2bc77fae2364dec86ae3b103d272e5497bfebffadc29b61c7ecac0b3",
+        "d0db9bd823a5788e4cd460f748251b56bf873119df725b4f9aaf88ab83cbcc38",
+        "6544ad47bbe5facb3b5e07f2c8a48300bff9d0b4ef33e283432eca3f407b76bd",
+        "b9c29006cebdd5e9e90abf28787051f56b196cebf27055e3251d68d617ca0b4a",
+        "2ee7ca51b78946704dd8d19778dc10774042e2471ccd82060a9715c59ef51180"
+      ]
+    },
+    {
+      "pair": 0,
+      "arm": 1,
+      "wall": 25.894056703997194,
+      "child_cpu": 8.611606999999998,
+      "tokens": 15877360,
+      "hashes": [
+        "47f8091f2bc77fae2364dec86ae3b103d272e5497bfebffadc29b61c7ecac0b3",
+        "d0db9bd823a5788e4cd460f748251b56bf873119df725b4f9aaf88ab83cbcc38",
+        "6544ad47bbe5facb3b5e07f2c8a48300bff9d0b4ef33e283432eca3f407b76bd",
+        "b9c29006cebdd5e9e90abf28787051f56b196cebf27055e3251d68d617ca0b4a",
+        "2ee7ca51b78946704dd8d19778dc10774042e2471ccd82060a9715c59ef51180"
+      ]
+    },
+    {
+      "pair": 1,
+      "arm": 1,
+      "wall": 21.090486231005343,
+      "child_cpu": 8.660848999999999,
+      "tokens": 15877360,
+      "hashes": [
+        "47f8091f2bc77fae2364dec86ae3b103d272e5497bfebffadc29b61c7ecac0b3",
+        "d0db9bd823a5788e4cd460f748251b56bf873119df725b4f9aaf88ab83cbcc38",
+        "6544ad47bbe5facb3b5e07f2c8a48300bff9d0b4ef33e283432eca3f407b76bd",
+        "b9c29006cebdd5e9e90abf28787051f56b196cebf27055e3251d68d617ca0b4a",
+        "2ee7ca51b78946704dd8d19778dc10774042e2471ccd82060a9715c59ef51180"
+      ]
+    },
+    {
+      "pair": 1,
+      "arm": 0,
+      "wall": 25.809716853000282,
+      "child_cpu": 12.395193000000006,
+      "tokens": 15877360,
+      "hashes": [
+        "47f8091f2bc77fae2364dec86ae3b103d272e5497bfebffadc29b61c7ecac0b3",
+        "d0db9bd823a5788e4cd460f748251b56bf873119df725b4f9aaf88ab83cbcc38",
+        "6544ad47bbe5facb3b5e07f2c8a48300bff9d0b4ef33e283432eca3f407b76bd",
+        "b9c29006cebdd5e9e90abf28787051f56b196cebf27055e3251d68d617ca0b4a",
+        "2ee7ca51b78946704dd8d19778dc10774042e2471ccd82060a9715c59ef51180"
+      ]
+    },
+    {
+      "pair": 2,
+      "arm": 0,
+      "wall": 21.88443546599592,
+      "child_cpu": 12.036223999999997,
+      "tokens": 15877360,
+      "hashes": [
+        "47f8091f2bc77fae2364dec86ae3b103d272e5497bfebffadc29b61c7ecac0b3",
+        "d0db9bd823a5788e4cd460f748251b56bf873119df725b4f9aaf88ab83cbcc38",
+        "6544ad47bbe5facb3b5e07f2c8a48300bff9d0b4ef33e283432eca3f407b76bd",
+        "b9c29006cebdd5e9e90abf28787051f56b196cebf27055e3251d68d617ca0b4a",
+        "2ee7ca51b78946704dd8d19778dc10774042e2471ccd82060a9715c59ef51180"
+      ]
+    },
+    {
+      "pair": 2,
+      "arm": 1,
+      "wall": 13.352894659001322,
+      "child_cpu": 8.625293999999997,
+      "tokens": 15877360,
+      "hashes": [
+        "47f8091f2bc77fae2364dec86ae3b103d272e5497bfebffadc29b61c7ecac0b3",
+        "d0db9bd823a5788e4cd460f748251b56bf873119df725b4f9aaf88ab83cbcc38",
+        "6544ad47bbe5facb3b5e07f2c8a48300bff9d0b4ef33e283432eca3f407b76bd",
+        "b9c29006cebdd5e9e90abf28787051f56b196cebf27055e3251d68d617ca0b4a",
+        "2ee7ca51b78946704dd8d19778dc10774042e2471ccd82060a9715c59ef51180"
+      ]
+    },
+    {
+      "pair": 3,
+      "arm": 1,
+      "wall": 12.746995720000996,
+      "child_cpu": 8.468868000000008,
+      "tokens": 15877360,
+      "hashes": [
+        "47f8091f2bc77fae2364dec86ae3b103d272e5497bfebffadc29b61c7ecac0b3",
+        "d0db9bd823a5788e4cd460f748251b56bf873119df725b4f9aaf88ab83cbcc38",
+        "6544ad47bbe5facb3b5e07f2c8a48300bff9d0b4ef33e283432eca3f407b76bd",
+        "b9c29006cebdd5e9e90abf28787051f56b196cebf27055e3251d68d617ca0b4a",
+        "2ee7ca51b78946704dd8d19778dc10774042e2471ccd82060a9715c59ef51180"
+      ]
+    },
+    {
+      "pair": 3,
+      "arm": 0,
+      "wall": 29.0824789180042,
+      "child_cpu": 12.257837999999992,
+      "tokens": 15877360,
+      "hashes": [
+        "47f8091f2bc77fae2364dec86ae3b103d272e5497bfebffadc29b61c7ecac0b3",
+        "d0db9bd823a5788e4cd460f748251b56bf873119df725b4f9aaf88ab83cbcc38",
+        "6544ad47bbe5facb3b5e07f2c8a48300bff9d0b4ef33e283432eca3f407b76bd",
+        "b9c29006cebdd5e9e90abf28787051f56b196cebf27055e3251d68d617ca0b4a",
+        "2ee7ca51b78946704dd8d19778dc10774042e2471ccd82060a9715c59ef51180"
+      ]
+    }
+  ]
+}
