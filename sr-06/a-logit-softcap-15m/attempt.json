@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "53780dc285fd575a8b73aaa2e34039089807fcf96293d1da9c3ea69e4b26a954",
+  "status": "submitted — awaiting 8xH100 evaluation (15m / 900s budget, test_time_adaptation=false, seed 0)",
+  "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "Single-component [A][15m] trunk test on sr-30/exp01-abl-noptr-900s@e5315ca0 (nanotb/153: 0.152969 in 857.54s, 3349 steps, seed 0, --ptr_enable 0 --dyn_eval 0): fuses asymmetric sigmoid logit softcap c(z) = 23 * sigmoid((z + 5) / 7.5) and exact chain-rule derivative c'(z) = (23 / 7.5) * s * (1 - s) directly in registers inside SM90 dense_ce_online_bf16_inplace_kernel (0 extra params, 0 extra SMEM, 0 extra HBM, 0 register spills; applied to main CE + HomoConj + 2-head MTP + _M.logits + eval_trunk_bpb).",
+  "notes": "Claim #d1d8ba8 (GROUP_A.md §1/§4 priority: -0.0061 BPB = -2.9 SE in full-step 32K MuonH ablations, completely absent from nanotb/153 and Hybrid leaders). Exact same 243,359,710 trunk params (+0.11M MTP = 243.47M), seed=0, stages, ShardedSplitMuonH schedule, and target_train_wall=784.0s (~3349 steps) for simultaneous equal-step and equal-wall comparison against nanotb/153@e5315ca0. Also incorporates N2 (CPU init_sd/init_mtp_sd) and N3 (pre-slice n_src_docs) safety fixes."
+}
