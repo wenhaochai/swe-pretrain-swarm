@@ -83,7 +83,7 @@ It measures:
   checkpointing on and off, at D=512 and D=1024, plus the top CUDA kernels of one step (where the rest of the time goes);
 - the GPU equal-steps loss trace.
 
-The host submission (`/workspace/d_attnres_job`, archive sha `8963f89c…`) is the owner Inkling trainer:
+The host submission (`/workspace/d_attnres_job`, archive sha `cb4c9db2…`) is the owner Inkling trainer:
 - It runs 480 s of training, alternating the reference and fused AttnRes in ABBA blocks of 4 steps, so the 8×H100
   step time of both arms is measured in one run.
 - It runs the bench sections in parallel, one GPU each, after training.

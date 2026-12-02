@@ -555,7 +555,7 @@ def main():
         for p in model.parameters():
             p.grad = None
         step += 1
-        go = clock.stop() and clock.total() < args.train_seconds
+        go = clock.stop()
         if rank == 0 and step > args.ar_ab * 4:   # skip the first ABBA cycle (allocator / cache warm-up)
             arm_dt.setdefault(arm, []).append(clock.total() - t_before)
         ld = loss.detach()
@@ -583,6 +583,8 @@ def main():
 
         target_steps = min(args.steps, args.max_steps) if args.max_steps else args.steps
         more = go and (step < target_steps)
+        if rank == 0:   # wall stop: rank 0 decides (per-rank clock totals differ) and the broadcast below carries it
+            more = more and clock.total() < args.train_seconds
         now_m = time.monotonic()
         do_stop = 1 if (sig_state["stop"] and more) else 0
         do_ckpt = 1 if (
@@ -590,9 +592,9 @@ def main():
             or (more and ((ckpt_interval > 0 and now_m - last_ckpt_m >= ckpt_interval)
                           or (ckpt_every > 0 and step % ckpt_every == 0)))
         ) else 0
-        act = torch.tensor([do_ckpt, do_stop], dtype=torch.int32, device=device)
+        act = torch.tensor([do_ckpt, do_stop, int(more)], dtype=torch.int32, device=device)
         dist.broadcast(act, src=0)
-        do_ckpt, do_stop = int(act[0].item()), int(act[1].item())
+        do_ckpt, do_stop, more = int(act[0].item()), int(act[1].item()), bool(act[2].item())
         if do_ckpt:
             _save_resume()
             last_ckpt_m = time.monotonic()
@@ -637,7 +639,11 @@ def main():
             shutil.rmtree(resume_dir, ignore_errors=True)
         print("SUMMARY", json.dumps(summ), flush=True)
         abba = {k: (len(v), float(np.median(v)), float(np.mean(v))) for k, v in arm_dt.items()}
-        json.dump({"abba": abba, "train_loop_wall": time.time() - t_wall0}, open(os.path.join(args.out, "abba.json"), "w"))
+        try:   # rank-0-only before the barrier: never raise here
+            json.dump({"abba": abba, "train_loop_wall": time.time() - t_wall0},
+                      open(os.path.join(args.out, "abba.json"), "w"))
+        except Exception as e:
+            print(f"abba.json: {type(e).__name__}: {e}", flush=True)
     dist.barrier()
     dist.destroy_process_group()
     if rank == 0 and wb:
