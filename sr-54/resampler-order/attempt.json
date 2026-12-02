@@ -1,0 +1,55 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Local CPU constructor and fixed-update diagnostic only; not in job 3.",
+  "fixed_update_result": {
+    "seed": 1,
+    "vocab": 4096,
+    "system_body_symbols": 1,
+    "docs": 160,
+    "logged_step_loss_args_nll": [
+      [
+        "1",
+        "8.7906",
+        "0.0000"
+      ],
+      [
+        "2",
+        "8.6743",
+        "8.6463"
+      ],
+      [
+        "3",
+        "8.7521",
+        "0.0000"
+      ],
+      [
+        "4",
+        "8.6262",
+        "0.0000"
+      ],
+      [
+        "5",
+        "8.6144",
+        "8.5442"
+      ],
+      [
+        "6",
+        "8.5479",
+        "8.6817"
+      ],
+      [
+        "7",
+        "8.6739",
+        "0.0000"
+      ],
+      [
+        "8",
+        "8.5601",
+        "8.3874"
+      ]
+    ],
+    "checkpoint_tensor_count": 62,
+    "tokenizer_sha256": "c9792976b999795d531ad5e4ec404162038d57566f53515cac17e75b0e5f3b38"
+  }
+}
