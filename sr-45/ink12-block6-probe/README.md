@@ -19,3 +19,14 @@ This supports six-layer grouping on this short-context panel; intervals resample
 | 19 | 3.34006 | 3.30122 | −0.03883 [−0.06031, −0.01933] | 25/32 |
 
 **Width check.** A new D128/I384 block-6 fit at seed 7 used 48 steps and 24,576 tokens. On the original panel, D128 block 3/6 scored 3.18924/3.14475: −0.04449 [−0.06444, −0.02474], 28/32 wins. The same seed's D112 delta was −0.03602, hence wide-minus-narrow difference in grouping effect −0.00847 (descriptive, not a paired interaction interval). The gain is not confined to the narrow miniature. Recommend a dedicated one-hour block-6 comparison after the isolated D896 width run; these CPU fits do not measure production speed or 32K quality.
+
+**Boundary placement at fixed count.** Set `--attn_res_block 7`: boundaries move from [0,6] to [0,7], holding full attention at 5/11, checkpointing at 3:9, two stored boundaries, and all 337 initial state tensors fixed within seed. Two fresh D112/I336 fits at 48 steps / 24,576 tokens matched their six-layer controls in tokenizer, model settings except grouping, selection/probe summaries and logged LR. All four prior block-6 scores and panel fingerprints reproduced exactly. Lower is better:
+
+| Seed | Panel (32 repos each) | Block 6 | Block 7 | Block 7 − 6, paired repo-bootstrap 95% | Repos favoring 7 |
+|---|---|---:|---:|---:|---:|
+| 7 | Original | 3.17509 | 3.19417 | +0.01909 [+0.00533,+0.03433] | 8/32 |
+| 7 | Transfer | 3.25149 | 3.25658 | +0.00510 [−0.01302,+0.02172] | 11/32 |
+| 19 | Original | 3.24205 | 3.23444 | −0.00761 [−0.02536,+0.00800] | 18/32 |
+| 19 | Transfer | 3.30122 | 3.28704 | −0.01418 [−0.02964,−0.00082] | 20/32 |
+
+Both two-boundary placements beat the four-boundary block-3 control in pooled BPB on both panels at both seeds. The 7-vs-6 ordering switches with seed, so alignment to the 5:1 attention cycle is not necessary for the observed improvement, and these results do not establish the exact best boundary or the cause of the block-3 gap. Intervals describe repo variation within each fit. Keep the staged block-6 candidate; no block-7 archive or official submission.
