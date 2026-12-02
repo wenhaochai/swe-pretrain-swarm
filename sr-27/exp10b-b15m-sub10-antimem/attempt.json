@@ -1,8 +1,9 @@
 {
-  "submission_sha256": "e0c038df9d1c4a386769776098e1e1baf9cf3e0008dc4e07c2ae57b38ea2152b",
+  "submission_sha256": "e5713358ccd1d40c414cba943c25c9685236bf01c357cc2fa9d4f43c3a702c18",
   "dev_bpb": null,
-  "status": "staged ([B][15m-sub10] Arm B matched 352.4M K=1 + Group-B anti-memorization stack)",
-  "closest": "sr-27/exp10a-b15m-sub10-ctrl@4230bdaa",
-  "new": "[B][15m-sub10] Arm B matched ablation over exp10a-b15m-sub10-ctrl (holding seed=0, 352.4M 16Lx1024D trunk, target_train_wall=830s, sub10=1, and 220M-token [mem_curve] probes 100% identical): enables Group-B anti-memorization stack (--synth_mtp 1 4-tier synthesis-prioritized MTP annealed t<=0.94, --repo_disp_order 1 golden-ratio inter-repo dispersion across passes, --conf_pen_beta 0.06 shifted-q entropy-bonus ConfPenalty-CE annealed 0.65->0.78, --use_surface_emb 1 compile-away folded SurfaceEmbedding, --var_drop 0.03 sequence-locked variational embedding dropout annealed ->0 at t=0.78 before SWA).",
-  "notes": "Literature (#cfae4be): Pereyra et al. 2017 Regularizing Neural Networks by Penalizing Confident Output Distributions (ICLR 2017 Workshop, arXiv:1701.06548); Gal & Ghahramani 2016 A Theoretically Grounded Application of Dropout in RNNs / Variational Locked Dropout (NeurIPS 2016, arXiv:1512.05287); Gloeckle et al. 2024 Better & Faster Large Language Models via Multi-Token Prediction (ICML 2024, arXiv:2404.19737); Xue et al. 2023 To Repeat or Not To Repeat: Insights from Scaling LLM under Token-Crisis (NeurIPS 2023, arXiv:2305.13230)."
+  "dev_bpb_tool_args": null,
+  "status": "staged ([B][15m-sub10] Arm B 352.4M K=1 + Anti-Mem stack, <= 900s, target_train_wall=808s)",
+  "closest": "sr-27/exp10a-b15m-sub10-ctrl",
+  "new": "[B][15m-sub10] Matched 352.4M K=1 (~7.8 passes, target_train_wall=808s) adding synthesis-focused anti-memorization stack over Arm A: folded 5-channel SurfaceEmb (--use_surface_emb 1) + max-dispersion cross-pass repo spacing (--repo_disp_order 1) + 4-tier synthesis MTP (--synth_mtp 1) + cooldown-persistent variational embedding dropout (--var_drop 0.035 --drop_end 0.96) + copy-safe shifted-entropy ConfPenalty-CE (--conf_pen_beta 0.02 --conf_pen_copy_safe 1) + OOS-gated folded 1/tau* readout calibration (--cal_head_temp 1), holding wd_emb=0.0, fball_final_scale=1.0, w_tool=0.11, anneal_min=0.15.",
+  "notes": "Issue #7b705ed / #cfae4be. Pure-static causal LM (ptr_enable=0, dyn_eval=0, test_time_adaptation=false, 0 /data/dev refs, causal_check=0.0, stateless_check=0.0). Literature: Muennighoff et al. 2023 (Data-Constrained LMs), Allen-Zhu & Li 2023 (Multi-View Ensembles), Dey et al. 2025 (CompleteP), Izmailov et al. 2018 & Hagele et al. 2024 & Loshchilov et al. 2024 (Frobenius-Sphere WSD-SWA), Pereyra et al. 2017 (Confidence Penalty), Gal & Ghahramani 2016 (Variational Dropout), Guo et al. 2017 (Temperature Calibration)."
 }
