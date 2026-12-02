@@ -27,5 +27,12 @@
   "target": 0.1,
   "train_wall_seconds": 790.2887543630786,
   "wall_seconds": 836.8727972507477,
-  "scheduler_state": "completed"
+  "scheduler_state": "completed",
+  "dev_access": [],
+  "steps": 2126,
+  "offsets_check": true,
+  "stateless_check": true,
+  "causal_max_diff": 0.0,
+  "stateless_max_diff": 0.0,
+  "test_time_adaptation": false
 }
