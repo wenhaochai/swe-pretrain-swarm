@@ -13,8 +13,8 @@
     "sr-54/d-inkling-static-sconv@2d4ebbd3",
     "sr-56/d-inkling-msggate-dynsconv@ed834977"
   ],
-  "gpu_jobs_submitted": 0,
-  "status": "prepared",
+  "gpu_jobs_submitted": 1,
+  "status": "queued",
   "hypothesis": "Validate unlooped Inkling 2 Mini (loop_num_passes=1, zero cross-pass weight sharing) with macro-block-aligned Block Attention Residuals (attn_res_block=6 matching [S,S,S,S,S,Full-32K]) across the equal-compute depth Pareto (12L p=3 vs 24L p=1 block=3/6 vs 18L p=1 block=6 vs 12L p=1 block=3), paired with a 5-kernel Hopper SM90 stack (Split-Band RelLag-1024 + SM90 FlashAttention on Full-32K, single-pass doc_start static & dynamic 4-tap short convs, fused Block-AttnRes, dynamic=True block compilation + Stage-3-only split_block), #33e57c7 z_emb/D + indep_head initialization, and the pure-static DSIR + SystemBodyMacro + DualSurface + PEMA recipe in a 1-hour 8xH100 run.",
   "gate1_ablation": {
     "seeds": [
@@ -37,5 +37,7 @@
   ],
   "submission_sha256": "4cb4c9cfe283bcd94fe05428c980d2b3faf7b25e27be9129f666f4825ecf31f7",
   "submission_bytes": 111942,
-  "target_train_wall_seconds": 3400
+  "target_train_wall_seconds": 3400,
+  "job": 4,
+  "source_commit": "06fd76ed"
 }
