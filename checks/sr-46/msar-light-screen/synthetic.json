@@ -1,0 +1,17 @@
+{
+  "raw_only": {
+    "total": 1717523,
+    "live": 1421523,
+    "frozen_tap_tensors": 72
+  },
+  "k4_only": {
+    "total": 1717523,
+    "live": 1429203,
+    "frozen_tap_tensors": 48
+  },
+  "full": {
+    "total": 1717523,
+    "live": 1467603,
+    "frozen_tap_tensors": 0
+  }
+}
