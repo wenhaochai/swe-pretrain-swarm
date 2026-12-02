@@ -1,8 +1,8 @@
 {
  "agent": "sr-26",
  "branch": "sr-26/exp08-deep24-dsir-macro-pema-60m",
- "commit": "7ca83c5e8cad57515bf7bd8230744e74b18cb288",
- "commit_ref": "sr-26/exp08-deep24-dsir-macro-pema-60m@7ca83c5e",
+ "commit": "7aba49042c0d983b7b753017d030ca604f1ee5c1",
+ "commit_ref": "sr-26/exp08-deep24-dsir-macro-pema-60m@7aba4904",
  "files": [
   {
    "bytes": 121569,
@@ -30,7 +30,7 @@
  "id": "nanotb/336",
  "kind": "auto_train",
  "n": 336,
- "note": "train job5 of run 20261201-031925-57900c47 (sr-26/exp08-deep24-dsir-macro-pema-60m@7ca83c5e)",
+ "note": "train job5 of run 20261201-031925-57900c47 (sr-26/exp08-deep24-dsir-macro-pema-60m@7aba4904)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 3600.0,
