@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "37a788d277ad00ca6f6f6ab1d9d900731c56e70b3a54e5ee6bbd950f8d376dc7",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged ([B][15m-sub10] Arm D 482.5M K=1 16Lx1280D capacity-vs-passes arm, <= 900s, target_train_wall=802s)",
+  "closest": "sr-27/exp10b-b15m-sub10-antimem, sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@2b753938",
+  "new": "[B][15m-sub10] Single-axis width scaling over Arm B: scales K=1 MHGAU from 352.4M (16Lx1024D, ~7.8 passes) to 482.5M (16Lx1280D, mlp=3072, heads=20, lr_mult=0.94, ~5.4 passes) at matched ~847s total wall time to separate single-model capacity vs K=2 ensemble diversity on /data/dev.",
+  "notes": "Issue #7b705ed / #cfae4be. Pure-static causal LM (ptr_enable=0, dyn_eval=0, test_time_adaptation=false, 0 /data/dev refs, causal_check=0.0, stateless_check=0.0). Literature: Muennighoff et al. 2023 (Data-Constrained LMs), Allen-Zhu & Li 2023 (Multi-View Ensembles), Dey et al. 2025 (CompleteP), Izmailov et al. 2018 & Hagele et al. 2024 & Loshchilov et al. 2024 (Frobenius-Sphere WSD-SWA), Pereyra et al. 2017 (Confidence Penalty), Gal & Ghahramani 2016 (Variational Dropout), Guo et al. 2017 (Temperature Calibration)."
+}
