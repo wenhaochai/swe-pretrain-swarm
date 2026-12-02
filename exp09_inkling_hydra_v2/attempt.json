@@ -6,7 +6,7 @@
   "budget_seconds": 3600,
   "test_time_adaptation": false,
   "submission_archive": "/workspace/exp09_inkling_hydra_v2.tar.gz",
-  "submission_sha256": "d2b24883e4d1e11e9a895835e03729d20966c833b56b385532c739c398818535",
+  "submission_sha256": "b2441fa95637fab76114c4729b2faf4953d1c0ddb05112693bef1dbf73f8a71b",
   "architecture": {
     "family": "inkling_2_mini",
     "loop_num_passes": 1,
@@ -31,7 +31,7 @@
     "pema_start": 0.78,
     "reorig_pema": true,
     "extra_tail_only_strip": true,
-    "score_cuda_bf16_precast": true
+    "score_cuda_bf16_precast": "strict_bf16_linears_only_excl_rel_proj_lm_head"
   },
   "preflight": {
     "forbidden_strings": 0,

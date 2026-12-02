@@ -2652,9 +2652,15 @@ def _load_inkling_ckpt(mcfg: dict, wpath: str, device) -> Inkling2Mini:
         m.load_state_dict(sd)
     m.eval()
     if dev.type == "cuda":
-        # Score-time CUDA-only trunk Linear BF16 precast: bit-exact with inline .to(bfloat16), avoids per-call copies.
+        # Score-time CUDA-only trunk Linear BF16 precast: strictly restricted to weights that forward
+        # already casts .to(torch.bfloat16); excludes rel_proj (used in FP32) and lm_head for 0.0 bitwise diff.
+        _BF16_PRECAST_NAMES = (
+            "q_proj", "k_proj", "v_proj", "o_gate_proj", "o_proj",
+            "sink_proj", "rel_linear", "gate_proj", "up_proj", "down_proj", "ve_proj",
+        )
         for blk in m.layers:
-            for sub in blk.modules():
+            for attr in _BF16_PRECAST_NAMES:
+                sub = getattr(blk, attr, None)
                 if isinstance(sub, nn.Linear):
                     sub.weight.data = sub.weight.data.to(torch.bfloat16)
     return m
