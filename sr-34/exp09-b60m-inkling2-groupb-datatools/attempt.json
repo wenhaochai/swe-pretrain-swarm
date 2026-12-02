@@ -25,7 +25,10 @@
     "grad_head_bias_max_err": 3.73e-09,
     "auto_discover_s": 3.0,
     "admitted_subsets": ["a", "b1", "b3", "b4", "c4", "c5", "c8", "c11", "c12"],
-    "ddp_2rank_contract": {
+    "ddp_8rank_contract": {
+      "ranks": 8,
+      "all_exit_0": true,
+      "extra_anneal_end": 0.76,
       "spec_8_2_isolated_import_no_sys_modules": true,
       "roundtrip": true,
       "offsets": true,

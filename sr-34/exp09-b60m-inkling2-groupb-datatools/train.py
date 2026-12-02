@@ -194,7 +194,7 @@ def parse():
     ap.add_argument("--extra_ramp_frac", type=float, default=0.05)
     ap.add_argument("--extra_p_max", type=float, default=0.32)
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.76)
     ap.add_argument("--extra_workers", type=int, default=2)
     ap.add_argument("--extra_stride", type=int, default=4)
     ap.add_argument("--extra_require_res1", type=int, default=1)
@@ -2769,6 +2769,7 @@ def _run_main():
 
     retok_tmp_dir = None
     loader = None
+    active_extra_stream = None
     _run_ok = False
     try:
         torch.manual_seed(args.seed)
@@ -3623,7 +3624,7 @@ def _run_main():
                     mdl.train()
 
         def train_one_member(spec: dict):
-            nonlocal loader
+            nonlocal loader, active_extra_stream
             m_idx = spec["idx"]
             arm_name = str(spec.get("arm_name", f"m{m_idx}"))
             m_layers = spec["layers"]
@@ -4097,6 +4098,7 @@ def _run_main():
                     ex_p0 = 0.0 if float(args.extra_start_frac) > 0.0 else float(args.extra_p_max)
                     _es.set_prob(ex_p0)
                     extra_stream = _es
+                    active_extra_stream = _es
                     if rank == 0:
                         print(
                             f"[extra {arm_name}] started subsets={args.extra_subsets}({_es.schedule_summary()}) "
@@ -4446,6 +4448,7 @@ def _run_main():
                 if rank == 0:
                     print(f"[extra {arm_name}] final stats: {extra_stats_str}", flush=True)
                 extra_stream = None
+                active_extra_stream = None
             if device.type == "cuda":
                 torch.cuda.synchronize()
             t_train_done = max(0.0, float(clock.total()) - member_clock0) if rank == 0 else elapsed_s
@@ -4812,7 +4815,15 @@ def _run_main():
         _run_ok = True
     finally:
         if loader is not None:
-            loader.stop()
+            try:
+                loader.stop()
+            except Exception:
+                pass
+        if active_extra_stream is not None:
+            try:
+                active_extra_stream.stop()
+            except Exception:
+                pass
         if device.type == "cuda":
             try:
                 torch.cuda.synchronize()
@@ -4823,7 +4834,10 @@ def _run_main():
                 dist.barrier()
             except Exception:
                 pass
-        _cleanup_retok_dir(retok_tmp_dir, rank)
+        try:
+            _cleanup_retok_dir(retok_tmp_dir, rank)
+        except Exception:
+            pass
         if use_ddp and dist.is_initialized():
             try:
                 dist.destroy_process_group()
