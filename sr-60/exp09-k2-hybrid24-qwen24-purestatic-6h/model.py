@@ -1,6 +1,6 @@
 """Unified Pure-Static Cross-Family K=2 Inference Model (Hybrid Copy-GAU+KVsconv + Qwen3-Plus).
 
-100% Pure-Static: ZERO copy/pointer modules, ZERO logit bonuses, ZERO test-time adaptation.
+100% Pure-Static causal trunk mixture (`test_time_adaptation=false`).
 Strict causality (`causal_max_diff = 0.0`) and strict statelessness (`stateless_max_diff = 0.0`).
 Supports:
   - Cross-family K=2 ensembles (`ensemble.json` with `family: "hybrid_gau"` and `"qwen3_plus"`)

@@ -1,6 +1,6 @@
 """Pure-Static Cross-Family K=2 6h Flagship Orchestrator (`exp09_k2_purestatic_6h`).
 
-100% Pure-Static (ZERO hand-built copy/pointer modules, ZERO logit bonuses, ZERO TTA):
+100% Pure-Static causal trunk mixture (`test_time_adaptation=false`):
   - Shared pre-CUDA setup ONCE: CopyTikTok (V=32,768 + dynamic system_bodies) + retok + pretag
     + async metadata + repo-disjoint unseen `val_docs` holdout.
   - Member 0 (`m0`, Family A): 24L x 1024D CompleteP Hybrid Copy-GAU+SwiGLU (419.76M) +

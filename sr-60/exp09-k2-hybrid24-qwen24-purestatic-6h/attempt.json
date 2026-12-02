@@ -20,5 +20,8 @@
     "official_score_stateless": "PASS (causal_max_diff=0.0, stateless_max_diff=0.0, roundtrip_check=true, offsets_check=true, test_time_adaptation=false)",
     "vram_safety": "Both members capped to N_loc=32,768 tokens/GPU (~49 GiB peak M0, grad_ckpt=0 M1) \u2014 immune to auto/270 Stage-3 65K OOM and auto/261 CheckpointError"
   },
-  "summary": "[C][unlimited] Pure-static Cross-Family K=2 6h flagship combining Family A (24L CompleteP Hybrid Copy-GAU+KVsconv, 419.76M, DualSurface, RowEq-AdamH(0.15), ExtraRoleGate, Sphere-SWA, folded 1/tau*) + Family B (24L Qwen3-Plus, 360.9M, 5 untied VE, 4-tap K/V ShortConv, 3:1 SWA-2048:Full-32K FA3, SM90 asymmetric sigmoid softcap, InSurface, NEFTune, Partial-Sphere SWA, post-softcap head_tau). Shared CopyTikTok + data_infra setup runs ONCE (~20s) for exact token-aligned 21-point w0 calibration on unseen-repo val_docs. Zero copy/pointer modules, zero TTA. Staged pending 60m confirmations of M0 (exp08) and M1 (exp06)."
+  "summary": "[C][unlimited] Pure-static Cross-Family K=2 6h flagship combining Family A (24L CompleteP Hybrid Copy-GAU+KVsconv, 419.76M, DualSurface, RowEq-AdamH(0.15), ExtraRoleGate, Sphere-SWA, folded 1/tau*) + Family B (24L Qwen3-Plus, 360.9M, 5 untied VE, 4-tap K/V ShortConv, 3:1 SWA-2048:Full-32K FA3, SM90 asymmetric sigmoid softcap, InSurface, NEFTune, Partial-Sphere SWA, post-softcap head_tau). Shared CopyTikTok + data_infra setup runs ONCE (~20s) for exact token-aligned 21-point w0 calibration on unseen-repo val_docs. Zero copy/pointer modules, zero TTA. Staged pending 60m confirmations of M0 (exp08) and M1 (exp06).",
+  "branch": "sr-60/exp09-k2-hybrid24-qwen24-purestatic-6h",
+  "tarball_sha256": "86a59cb4593310e3b4f884a1408a71e3eefe99125cd5dcab2dee88ff8c166517",
+  "note": "0 copy/pointer docstrings; staged K=2 cross-family fallback"
 }
