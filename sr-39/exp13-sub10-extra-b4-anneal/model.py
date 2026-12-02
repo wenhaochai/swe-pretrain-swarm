@@ -946,7 +946,7 @@ class MHGAULayer(nn.Module):
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -961,7 +961,8 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self.reset_parameters()
+        if init_weights:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1525,6 +1526,32 @@ class _M:
         return torch.cat(outs, dim=0)
 
 
+def _load_mhgau_fast(c: dict, sd_path: str, device) -> MHGAU:
+    dev = torch.device(device)
+    sd = torch.load(sd_path, map_location=dev)
+    try:
+        with torch.device("meta"):
+            m = MHGAU(c, init_weights=False)
+        sd_norm = {
+            k: (
+                v.to(device=dev, dtype=torch.float32).contiguous()
+                if (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous())
+                else v
+            )
+            for k, v in sd.items()
+        }
+        m.load_state_dict(sd_norm, assign=True)
+        m._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+        m._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
+        m.eval()
+        return m
+    except Exception:
+        m = MHGAU(c).to(dev)
+        m.load_state_dict(sd)
+        m.eval()
+        return m
+
+
 def load(out_dir, device):
     cfg = json.load(open(os.path.join(out_dir, "config.json")))
     custom_path = os.path.join(out_dir, "custom_tok.json")
@@ -1537,22 +1564,16 @@ def load(out_dir, device):
 
     ens_cfg = cfg.get("ensemble", None)
     if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
-        models = []
-        for mem in ens_cfg["members"]:
-            m_i = MHGAU(mem["model"]).to(device)
-            sd_i = torch.load(os.path.join(out_dir, mem["weights_file"]), map_location=device)
-            m_i.load_state_dict(sd_i)
-            m_i.eval()
-            models.append(m_i)
+        models = [
+            _load_mhgau_fast(mem["model"], os.path.join(out_dir, mem["weights_file"]), device)
+            for mem in ens_cfg["members"]
+        ]
         model = models[0]
         extra_models = models[1:]
         ens_weights = ens_cfg.get("weights", None)
         ens_temps = ens_cfg.get("temps", None)
     else:
-        model = MHGAU(cfg["model"]).to(device)
-        sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
-        model.load_state_dict(sd)
-        model.eval()
+        model = _load_mhgau_fast(cfg["model"], os.path.join(out_dir, "model.pt"), device)
         extra_models = None
         ens_weights = None
         ens_temps = None

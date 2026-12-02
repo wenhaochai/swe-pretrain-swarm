@@ -3958,8 +3958,8 @@ def _run_main():
                 return loss_main, st
 
             # Unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes
-            init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
             for s_i, (T_s, B_s, _) in enumerate(stages):
                 if device.type != "cuda" and s_i > 0:
                     break
