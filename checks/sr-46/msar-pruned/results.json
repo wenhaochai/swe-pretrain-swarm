@@ -1,0 +1,272 @@
+{
+  "torch": "2.10.0+cu128",
+  "threads": 1,
+  "affinity": [
+    95
+  ],
+  "config": {
+    "vocab": 256,
+    "bos_id": 252,
+    "eos_id": 253,
+    "hidden": 80,
+    "inter": 240,
+    "layers": 12,
+    "heads": 4,
+    "kv_heads": 2,
+    "head_dim": 20,
+    "sliding_window_size": 64,
+    "d_rel": 8,
+    "rel_extent": 64,
+    "qk_l2_clip_threshold": 8.944272,
+    "rel_l2_clip_threshold": 5.656854,
+    "n_layers_per_attn_res_block": 3,
+    "full_attn_every_n": 6,
+    "loop_start": 3,
+    "loop_end": 9,
+    "loop_num_passes": 1,
+    "loop_gate_rank": 32,
+    "ngram_rows": 4096,
+    "checkpoint_loop": false,
+    "split_checkpoint_loop": false
+  },
+  "N": 64,
+  "cu": [
+    0,
+    1,
+    4,
+    5,
+    20,
+    32,
+    44,
+    58,
+    64
+  ],
+  "methodology": "CPU fp32 model (original dynamic_sconv contains bf16 casts), synthetic weighted CE, forward includes logits and loss. Median of 9 rotated rounds after 3 warmups, no optimizer in timing. Distinct live saved storage at end of forward including parameter/input aliases; not peak memory. stream_shaped is the legacy FULL-four-stream shape classification only.",
+  "stage_sha256": "30630ff31888744af4c212497032896e87a0b02d3fa6ead4208c00659195799a",
+  "arms": {
+    "raw_only": {
+      "checks": {
+        "independent_sources": {
+          "output_max_abs": 2.9802322387695312e-08,
+          "leaf_grad_max_abs": [
+            2.9802322387695312e-08,
+            2.9802322387695312e-08,
+            2.9802322387695312e-08,
+            2.9802322387695312e-08
+          ]
+        },
+        "pruned": {
+          "logits_max_abs": 2.0265579223632812e-06,
+          "loss_abs": 0.0,
+          "grad_relative_l2": 1.7049093723865666e-05,
+          "grad_tensors": 332,
+          "grad_max_abs": 0.00013338029384613037,
+          "worst_grad": "embed.weight",
+          "update_max_abs": 3.873836249113083e-05,
+          "worst_update": "msar_reads.12.alpha_pre",
+          "post_step_logits_max_abs": 0.00016689300537109375
+        },
+        "pruned_replay": {
+          "logits_max_abs": 2.0265579223632812e-06,
+          "loss_abs": 0.0,
+          "grad_relative_l2": 4.2142405836036877e-07,
+          "grad_tensors": 332,
+          "grad_max_abs": 1.6763806343078613e-06,
+          "worst_grad": "embed.weight",
+          "update_max_abs": 4.264572635293007e-05,
+          "worst_update": "msar_reads.2.proj_pre",
+          "post_step_logits_max_abs": 3.075599670410156e-05
+        },
+        "cold_start": {
+          "logits_max_abs": 1.1920928955078125e-06,
+          "loss_abs": 0.0
+        }
+      },
+      "parameters": {
+        "full": 1430803,
+        "pruned": 1351534,
+        "full_replay": 1430803,
+        "pruned_replay": 1351534
+      },
+      "saved": {
+        "full": {
+          "pack_calls": 3157,
+          "nonempty_storages": 1900,
+          "bytes": {
+            "input": 1280,
+            "other": 19150896,
+            "parameter": 4627164,
+            "stream_shaped": 3850240
+          },
+          "total": 27629580
+        },
+        "pruned": {
+          "pack_calls": 2077,
+          "nonempty_storages": 1320,
+          "bytes": {
+            "input": 1280,
+            "other": 16423280,
+            "parameter": 4313244
+          },
+          "total": 20737804
+        },
+        "full_replay": {
+          "pack_calls": 67,
+          "nonempty_storages": 28,
+          "bytes": {
+            "input": 1316,
+            "other": 149744,
+            "parameter": 89920,
+            "stream_shaped": 327680
+          },
+          "total": 568660
+        },
+        "pruned_replay": {
+          "pack_calls": 62,
+          "nonempty_storages": 24,
+          "bytes": {
+            "input": 1316,
+            "other": 211184,
+            "parameter": 82240
+          },
+          "total": 294740
+        }
+      },
+      "median_ms": {
+        "full": {
+          "forward": 304.579421,
+          "backward": 406.252885,
+          "total": 785.105385
+        },
+        "pruned": {
+          "forward": 198.345487,
+          "backward": 210.436594,
+          "total": 409.814553
+        },
+        "full_replay": {
+          "forward": 388.52754,
+          "backward": 898.201049,
+          "total": 1294.517941
+        },
+        "pruned_replay": {
+          "forward": 300.042994,
+          "backward": 598.342488,
+          "total": 1096.407135
+        }
+      }
+    },
+    "k4_only": {
+      "checks": {
+        "independent_sources": {
+          "output_max_abs": 5.960464477539063e-08,
+          "leaf_grad_max_abs": [
+            2.9802322387695312e-08,
+            0.0,
+            0.0,
+            2.9802322387695312e-08
+          ]
+        },
+        "pruned": {
+          "logits_max_abs": 0.0,
+          "loss_abs": 0.0,
+          "grad_relative_l2": 3.1683982925618656e-10,
+          "grad_tensors": 356,
+          "grad_max_abs": 7.450580596923828e-09,
+          "worst_grad": "msar_reads.22.bias_pre",
+          "update_max_abs": 9.313225746154785e-10,
+          "worst_update": "msar_reads.19.alpha_pre",
+          "post_step_logits_max_abs": 2.2649765014648438e-06
+        },
+        "pruned_replay": {
+          "logits_max_abs": 0.0,
+          "loss_abs": 0.0,
+          "grad_relative_l2": 2.7440483474426496e-07,
+          "grad_tensors": 356,
+          "grad_max_abs": 5.960464477539062e-07,
+          "worst_grad": "embed.weight",
+          "update_max_abs": 7.14324414730072e-07,
+          "worst_update": "msar_reads.10.proj_pre",
+          "post_step_logits_max_abs": 0.000575721263885498
+        },
+        "cold_start": {
+          "logits_max_abs": 0.0,
+          "loss_abs": 0.0,
+          "k4_nonzero_grad_banks": 24,
+          "k4_grad_max_abs": 0.0
+        }
+      },
+      "parameters": {
+        "full": 1430803,
+        "pruned": 1366597,
+        "full_replay": 1430803,
+        "pruned_replay": 1366597
+      },
+      "saved": {
+        "full": {
+          "pack_calls": 3253,
+          "nonempty_storages": 1995,
+          "bytes": {
+            "input": 1280,
+            "other": 21096496,
+            "parameter": 4627164,
+            "stream_shaped": 3850240
+          },
+          "total": 29575180
+        },
+        "pruned": {
+          "pack_calls": 2341,
+          "nonempty_storages": 1515,
+          "bytes": {
+            "input": 1280,
+            "other": 20594160,
+            "parameter": 4372444
+          },
+          "total": 24967884
+        },
+        "full_replay": {
+          "pack_calls": 67,
+          "nonempty_storages": 28,
+          "bytes": {
+            "input": 1316,
+            "other": 149744,
+            "parameter": 89920,
+            "stream_shaped": 327680
+          },
+          "total": 568660
+        },
+        "pruned_replay": {
+          "pack_calls": 73,
+          "nonempty_storages": 32,
+          "bytes": {
+            "input": 1316,
+            "other": 375768,
+            "parameter": 83520
+          },
+          "total": 460604
+        }
+      },
+      "median_ms": {
+        "full": {
+          "forward": 304.800831,
+          "backward": 402.335661,
+          "total": 702.392455
+        },
+        "pruned": {
+          "forward": 200.752236,
+          "backward": 298.120005,
+          "total": 587.398281
+        },
+        "full_replay": {
+          "forward": 400.040029,
+          "backward": 809.708092,
+          "total": 1209.223886
+        },
+        "pruned_replay": {
+          "forward": 304.998073,
+          "backward": 889.029901,
+          "total": 1203.779681
+        }
+      }
+    }
+  }
+}
