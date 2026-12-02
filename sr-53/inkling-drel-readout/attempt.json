@@ -1,0 +1,12 @@
+{
+  "builds_on": "sr-53/inkling-drel-package@9bd28300e",
+  "branch": "sr-53/inkling-drel-readout",
+  "issue": "53b289c",
+  "status": "preflighted-not-submitted",
+  "submission_sha256": "efaf23f40049f7daa2c4a64dceadfdc33c8d472d6d7a5912bc4c855c93b5edef",
+  "archive_bytes": 32259,
+  "cpu_steps_equal": 18,
+  "cpu_checkpoint_tensors_equal": 337,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
