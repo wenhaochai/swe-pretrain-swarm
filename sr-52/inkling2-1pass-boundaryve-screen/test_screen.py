@@ -55,3 +55,16 @@ for seed in (42, 137):
         b = sum(getattr(untied.base.layers[i].lex, name).grad for i in B.SITES)
         torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-5)
     print(f'seed={seed} PASS identical trunk {ctrl.trunk_sha}, placement, sharing, routing, gradients')
+
+# Independent per-head reference, including learned nonzero gate weights.
+lex = tied.base.layers[2].lex
+with torch.no_grad():
+    lex.gate.copy_(torch.randn_like(lex.gate) * 0.1)
+raw, v_in, x0 = torch.randn(7, 32), torch.randn(7, 64), torch.randn(7, 64)
+parts = []
+for head in range(2):
+    sig = (v_in[:, :32] @ lex.gate[head*32:(head+1)*32] + lex.bias[head]).sigmoid()[:, None]
+    cols = slice(head*16, (head+1)*16)
+    parts.append(2*(1-sig)*raw[:, cols] + 2*sig*(x0 @ lex.weight[cols].T))
+torch.testing.assert_close(lex(raw, v_in, x0), torch.cat(parts, dim=-1))
+print('PASS complementary per-head donor formula')

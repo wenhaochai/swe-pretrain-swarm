@@ -1,0 +1,4 @@
+seed 137 windows train/heldout 144 48 candidate repos 72 28 payload_sha256 f964ae44d7cdf882d96d83d327721efc36d98b3cb8c517527d973789ca10b069
+seed=137 arm=N0_ctrl params=873472 initial_loss=8.064234734 seen=1.761326126 heldout=2.634457038
+seed=137 arm=B1_tied params=875586 initial_loss=8.060134888 seen=1.761246661 heldout=2.650442945
+seed=137 arm=B4_untied params=881928 initial_loss=8.060134888 seen=1.762999246 heldout=2.643774207
