@@ -1,0 +1,19 @@
+{
+  "submission_sha256": "24614af353d9fe5bbd38bf1ba730bb8a835286f19a3be1653f2f289d1bdc88f4",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged",
+  "group": "B",
+  "setup": "[B][60m]",
+  "target_bucket": "3600s ([B][60m] pure-static 457M Deep-24L + GoldenPartTile + 6-pool Tier-R0/R1 OpenHandsBashNorm extra/ + ExtraRoleGate + AdamC + Power-EMA + 1/tau*)",
+  "seed": 0,
+  "builds_on": [
+    "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
+    "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
+    "sr-28/exp02-abl-static-3600s@864688d4",
+    "sr-31/exp05v2-b15m-sub10-20l-wd-extra-wsd@50513f3b"
+  ],
+  "claims_issue": "#4a2fd61",
+  "literature_issue": "#4a2fd61",
+  "notes": "Pure-static 457.36M 24Lx1024Dx2560M zero-pad CompleteP(base=16) trunk + Golden-Phase Exact Partition Tiling (ctx_warmup=4096) + 6-pool Tier-R0/R1 OpenHandsBashNorm(c5,c4) & ExtraANorm(a) extra/{b4,b3,a,c5,c4,b1} -> 100% /data/train Stage-3 WSD cooldown (t=0.68, wsd_decay=0.34) + ExtraRoleGate + AdamC + FBall(0.90) + Power-EMA/Sphere-SWA + folded DualSurface & 1/tau* + cached _StaticM BF16 head cast."
+}
