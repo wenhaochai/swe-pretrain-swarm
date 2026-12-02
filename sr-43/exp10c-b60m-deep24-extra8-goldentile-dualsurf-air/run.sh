@@ -62,7 +62,7 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --pema_k 96 \
   --pema_start 0.30 \
   --pema_gamma 6.94 \
-  --target_train_wall 3445.0 \
+  --target_train_wall 3488.0 \
   --post_reserve_s 18.0 \
   --ensemble 1 \
   "${@:3}"
