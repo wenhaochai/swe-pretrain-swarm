@@ -1,11 +1,50 @@
 {
  "submission_sha256": "3a45e8aae335485d082cd921969507adf83db6c7182e1db29fa26bf1cb7c87f9",
- "dev_bpb_tool_args": null,
- "total_seconds": null,
- "budget_seconds": null,
+ "dev_bpb_tool_args": 0.5871483122873689,
+ "total_seconds": 2939.46,
+ "budget_seconds": 9000.0,
  "reached": false,
  "kind": "measurement job (group A): 8 single-GPU arms, Inkling 2 Mini vs Qwen3 154M on repo subsets s32/s8/s4 at equal time; held-out-repo and seen-session tool-args BPB per arm; the judged --out model is arm 0 only",
- "status": "submitted 2026-12-01 22:55 UTC as job 1",
+ "status": "completed 2026-12-02 01:55 UTC (job 1); 7/8 arms ok, a6 (loop_num_passes=1) crashed at 34 s: unused message-gate params -> None grad in MuonH clip (fix: sr-53/inkling-static-pass-guard@142ae8cbd)",
  "claim": "#8be2ede",
- "setup": "[A][60m]: every arm trains TRAIN_S = 2600 s clocked (equal time, no step barrier, all 8 GPUs busy per owner 22:40 UTC); table reports steps and epochs per arm"
+ "setup": "[A][60m]: every arm trains TRAIN_S = 2600 s clocked (equal time, no step barrier, all 8 GPUs busy per owner 22:40 UTC); table reports steps and epochs per arm",
+ "results_tool_args_heldout_seen_steps": {
+  "a0_ink_s32": [
+   0.68818,
+   0.27414,
+   1417
+  ],
+  "a7_ink_s32_seed1": [
+   0.68249,
+   0.2655,
+   1420
+  ],
+  "a1_qwen_s32": [
+   1.11552,
+   0.09351,
+   16004
+  ],
+  "a2_ink_s8": [
+   0.54487,
+   0.34712,
+   1415
+  ],
+  "a3_qwen_s8": [
+   0.4258,
+   0.20312,
+   15628
+  ],
+  "a4_ink_s4": [
+   0.50105,
+   0.35582,
+   1415
+  ],
+  "a5_qwen_s4": [
+   0.35266,
+   0.21838,
+   15844
+  ],
+  "a6_ink1pass_s32": null
+ },
+ "note": "dev score is arm 0 (single-GPU Inkling, 1417 steps) only; not an Inkling-trunk verdict (owner 00:10 UTC)"
 }
