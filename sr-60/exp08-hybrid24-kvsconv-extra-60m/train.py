@@ -720,7 +720,21 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    # Compress up to 4 recurring exact system bodies as single lossless vocab symbols (sr-53/system-body-token@d0609844)
+    sys_counts = collections.Counter()
+    if src_dec.eot_id is not None:
+        for idx in cand_idxs[:128]:
+            slo, shi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            ends = np.flatnonzero(src_toks[slo:min(shi, slo + 16384)] == src_dec.eot_id)
+            if len(ends):
+                pref, _, _ = src_dec.decode_body(src_toks, slo, slo + int(ends[0]))
+                if pref.startswith(M.SYSTEM_HEADER):
+                    body = pref[len(M.SYSTEM_HEADER):]
+                    if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                        sys_counts[body] += 1
+    bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
+
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -753,6 +767,9 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_bodies = {body: nxt + j for j, body in enumerate(bodies)}
+    nxt += len(bodies)
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -763,12 +780,19 @@ def fit_copy_tokenizer(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
+        system_bodies=system_bodies,
         vocab_size=vocab_size,
         bos_id=bos_id,
         eos_id=eos_id,
     )
 
-    for s in texts[:min(8, len(texts))]:
+    verify_texts = list(texts[:min(8, len(texts))])
+    if bodies and cand_idxs:
+        slo0, shi0 = int(src_offs[cand_idxs[0], 0]), int(src_offs[cand_idxs[0], 1])
+        s0, _, _ = src_dec.decode_body(src_toks, slo0, min(shi0, slo0 + 4096))
+        if s0:
+            verify_texts.append(s0)
+    for s in verify_texts:
         ids = ctok.encode(s)
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
         offs = ctok.token_offsets(s)
@@ -3043,7 +3067,7 @@ def _run_main():
             surf_rows_all = LEX.surface_rows(
                 ctok.pb,
                 tagger.canon_lut,
-                specials=(*ctok.special_tokens.values(), ctok.bos_id, ctok.eos_id),
+                specials=(*ctok.special_tokens.values(), *ctok.system_bodies.values(), ctok.bos_id, ctok.eos_id),
             ).to(device=device, dtype=torch.long)
         if args.use_in_surface:
             model.surface_rows = surf_rows_all.clone()
@@ -3383,8 +3407,8 @@ def _run_main():
             return loss_main, st
 
         # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes
-        init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         for s_i, (T_s, B_s, _) in enumerate(stages):
             if device.type != "cuda" and s_i > 0:
                 break
@@ -3400,10 +3424,10 @@ def _run_main():
                 run_step(b_warm, 0.0, 0.0, 1.0, 0.0, t_frac_cur=warm_tf)
             warm_loader.stop()
 
-        model.load_state_dict(init_sd)
+        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
         del init_sd
         if use_mtp and init_mtp_sd is not None:
-            mtp_mod.load_state_dict(init_mtp_sd)
+            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
             del init_mtp_sd
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()

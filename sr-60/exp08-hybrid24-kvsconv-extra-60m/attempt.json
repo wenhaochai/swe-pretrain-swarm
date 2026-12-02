@@ -8,17 +8,47 @@
   "copy_pointer_modules": false,
   "target_train_wall_s": 3400.0,
   "model": "24Lx1024D CompleteP (alpha=0.5, ref=16, lr_mult=0.88, post_ln_init=0.8165) Hybrid Copy-GAU+SwiGLU (mlp_dim=2048, 419.76M) + 4-tap <eos>-Isolated Pre-Attn K/V ShortConv + Bilateral DualSurface + RowEq-AdamH(0.15) + CtxHomoConj + Unbiased-MTP + RMS NEFTune(0.06->0) + emb_drop(0.05) + wd_emb(0.04) + Folded 1/tau* lm_head",
-  "stages": [[16384, 16, 0.18], [32768, 8, 0.72], [32768, 8, 2.0]],
+  "stages": [
+    [
+      16384,
+      16,
+      0.18
+    ],
+    [
+      32768,
+      8,
+      0.72
+    ],
+    [
+      32768,
+      8,
+      2.0
+    ]
+  ],
   "extra_curriculum": {
     "auto_curated": true,
-    "plateau_mix": {"t0": 0.38, "t1": 0.16},
-    "anneal_window": [0.65, 0.78],
+    "plateau_mix": {
+      "t0": 0.38,
+      "t1": 0.16
+    },
+    "anneal_window": [
+      0.65,
+      0.78
+    ],
     "r2_keep_prob": 0.25,
     "extra_role_w": 0.55,
     "luts": 20
   },
-  "swa": {"enabled": true, "start": 0.76, "every": 16},
-  "temp_cal": {"enabled": true, "grid": "21pt [0.82..1.30]", "folded_into_lm_head": true},
+  "swa": {
+    "enabled": true,
+    "start": 0.76,
+    "every": 16
+  },
+  "temp_cal": {
+    "enabled": true,
+    "grid": "21pt [0.82..1.30]",
+    "folded_into_lm_head": true
+  },
   "local_verification": {
     "py_compile": true,
     "zero_copy_pointer_grep": true,
@@ -37,5 +67,8 @@
     "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
     "sr-72/a-kvsconv-transplant@f68ba723",
     "sr-60/exp06-qwen3-plus-24l-60m@1a5ed69e"
-  ]
+  ],
+  "branch": "sr-60/exp08-hybrid24-kvsconv-extra-60m",
+  "tarball_sha256": "30b5a095c150a33608c706576f84bbe91b4ced1a7794685b3e9ac8df7ba429ca",
+  "note": "system_bodies + CPU init_sd + 0 copy/pointer docstrings; verified 2-rank DDP + nanotb.score --stateless"
 }
