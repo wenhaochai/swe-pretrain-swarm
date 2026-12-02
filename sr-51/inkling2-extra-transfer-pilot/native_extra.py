@@ -118,7 +118,7 @@ class ExtraSession:
     cats: np.ndarray
 
 
-def _sessions(train, tok, tagger, heldout_repos):
+def _sources(train, tagger, heldout_repos):
     # Caller supplies ALL primary holdout repo keys from the frozen split.
     if heldout_repos is None or isinstance(heldout_repos, (str, bytes)):
         raise ValueError('expected holdout repo keys from a completed split')
@@ -139,33 +139,40 @@ def _sessions(train, tok, tagger, heldout_repos):
         path = _checked(sub / 'sessions.jsonl.gz')
         if not path.is_file():
             continue
-        def eligible(obj):
-            return not success or obj.get('resolved') in (1, True)
-        texts = [o['text'] for _, _, o in _rows(path, blocked, 48) if eligible(o)]
+        texts = [o['text'] for _, _, o in _rows(path, blocked, 48) if not success or o.get('resolved') in (1, True)]
         if not _native(texts, tools, body, rates):
             continue
-        for line, repo, obj in _rows(path, blocked):
-            text = obj['text']
-            if not eligible(obj) or not _native([text], tools, body, rates):
-                continue
-            # Keep native BOS and trailing EOT, append exactly the baseline EOS.
-            if not text.startswith(_BOS_STR) or not text.endswith(_EOT_STR):
-                continue
-            raw = text.encode('utf-8')
-            ids = tok.encode(text)
-            if (not ids or ids[0] != tok.bos_id or max(max(ids), tok.eos_id) > 65535
-                    or min(min(ids), tok.eos_id) < 0 or tok.eos_id in ids or ids.count(tok.bos_id) != 1
-                    or b''.join(tok.pb[i] for i in ids) != raw):
-                raise ValueError('native extra token byte roundtrip failed')
-            ids = np.asarray([*ids, tok.eos_id], dtype=np.int64)
-            cats = tagger.tag_session_slice(ids[:-1], 0, len(ids))
-            if cats.shape != ids.shape or cats.dtype != np.uint8 or cats.max() > 8 or cats[-1] != 0:
-                raise ValueError('baseline role output is not session aligned')
-            # Actual assistant tool + argument categories, not `<tool_call>` in system text.
-            if not ((cats == 5).any() and ((cats == 6) | (cats == 7)).any()):
-                continue
-            yield ExtraSession(str(path.relative_to(train)), line, repo, hashlib.sha256(raw).hexdigest(),
-                               ids.astype(np.uint16), cats)
+        yield path, blocked, success, tools, body, rates
+
+
+def _emit(train, tok, tagger, path, blocked, success, tools, body, rates, line_limit=None):
+    for line, repo, obj in _rows(path, blocked, line_limit):
+        text = obj['text']
+        if (success and obj.get('resolved') not in (1, True)) or not _native([text], tools, body, rates):
+            continue
+        # Keep native BOS and trailing EOT, append exactly the baseline EOS.
+        if not text.startswith(_BOS_STR) or not text.endswith(_EOT_STR):
+            continue
+        raw = text.encode('utf-8')
+        ids = tok.encode(text)
+        if (not ids or ids[0] != tok.bos_id or max(max(ids), tok.eos_id) > 65535
+                or min(min(ids), tok.eos_id) < 0 or tok.eos_id in ids or ids.count(tok.bos_id) != 1
+                or b''.join(tok.pb[i] for i in ids) != raw):
+            raise ValueError('native extra token byte roundtrip failed')
+        ids = np.asarray([*ids, tok.eos_id], dtype=np.int64)
+        cats = tagger.tag_session_slice(ids[:-1], 0, len(ids))
+        if cats.shape != ids.shape or cats.dtype != np.uint8 or cats.max() > 8 or cats[-1] != 0:
+            raise ValueError('baseline role output is not session aligned')
+        # Actual assistant tool + argument categories, not `<tool_call>` in system text.
+        if not ((cats == 5).any() and ((cats == 6) | (cats == 7)).any()):
+            continue
+        yield ExtraSession(str(path.relative_to(train)), line, repo, hashlib.sha256(raw).hexdigest(),
+                           ids.astype(np.uint16), cats)
+
+
+def _sessions(train, tok, tagger, heldout_repos):
+    for source in _sources(train, tagger, heldout_repos):
+        yield from _emit(train, tok, tagger, *source)
 
 
 def train_extra_sessions(tok, tagger, *, heldout_repos=None, enabled=False):
