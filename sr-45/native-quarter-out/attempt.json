@@ -2,7 +2,7 @@
   "group": "A",
   "issue": "1ecb522",
   "parent": "sr-12/exp04-a15m-qwen3-winner@3667f62b",
-  "status": "staged_not_submitted",
+  "status": "held_after_native_cpu_loss",
   "job": null,
   "dev_bpb_tool_args": null,
   "submission_sha256": "bb8a42cce072803afc9b6442a778dee830be31544aaeb7f2d98b8adeb4dc0c36",
@@ -26,5 +26,6 @@
     "fixture_sessions": 32,
     "checks": "Paired one-rank runs, byte-identical fitted tokenizers; reloaded quarter checkpoint roundtripped a separate TRAIN session, produced finite causal and stateless logits. Two-rank quarter trainer ran both stages and saved. Initial standalone CPU rendezvous timed out resolving host before workers; stopped, then static loopback succeeded. No CUDA/FA3 or H100 timing validation."
   },
-  "interpretation": "One source edit at initialization, but NorMuonH preserves each matrix Frobenius radius on every update and spherical SWA reprojects to it. This tests a persistent quarter O radius, unlike free radial learning under AdamW. At 8 CPU updates all six checkpoint O norm ratios fell in [0.2499889, 0.2500163]. No claim about held loss."
+  "interpretation": "One source edit at initialization, but NorMuonH preserves each matrix Frobenius radius on every update and spherical SWA reprojects to it. This tests a persistent quarter O radius, unlike free radial learning under AdamW. At 8 CPU updates all six checkpoint O norm ratios fell in [0.2499889, 0.2500163]. No claim about held loss.",
+  "decision": "Do not launch staged archive: quarter O +0.065204 held TRAIN BPB vs ordinary in native 64-step smoke on 12 sessions (fedfb81). Both arms learned. No Dev score."
 }
