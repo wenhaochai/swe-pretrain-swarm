@@ -116,7 +116,7 @@ def bf16_max_ulp(a: torch.Tensor, b: torch.Tensor) -> int:
 
 
 def run_interp_parity():
-    print("=== [2/3] TRITON_INTERPRET=1 End-to-End 1-Pass & 3-Pass Forward/Backward Parity ===", flush=True)
+    print("=== [3/3] TRITON_INTERPRET=1 End-to-End 1-Pass & 3-Pass Forward/Backward Parity ===", flush=True)
     failures = []
     stock_block, stock_mlp = M.Block.forward, M._MLP_POST
     for n_passes, use_ckpt in [(1, False), (3, True)]:
@@ -202,7 +202,7 @@ def run_interp_parity():
 
 
 def run_fp32_op_exact():
-    print("\n=== [3/3] TRITON_INTERPRET=1 FP32 Exact Analytical Gradient Check ===", flush=True)
+    print("\n=== [2/3] TRITON_INTERPRET=1 FP32 Exact Analytical Gradient Check ===", flush=True)
     torch.manual_seed(99)
     N, D, I, H, KV, hd, dr = 24, 64, 128, 4, 2, 16, 16
     cu = torch.tensor([0, 2, 5, 13, 24], dtype=torch.int32)
