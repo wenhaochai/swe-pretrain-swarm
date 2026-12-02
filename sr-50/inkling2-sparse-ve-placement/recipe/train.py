@@ -118,6 +118,7 @@ def parse(argv=None):
         ap.add_argument("--" + flag, type=int, choices=(0, 1), default=int(M.CONFIG[flag]))
     # Selected on four paired seeds. Keep the generic model defaults neutral for ablations.
     ap.set_defaults(sublayer_scale=1)
+    ap.add_argument("--ve_placement", choices=("all", "full", "pre_full"), default="all")
     ap.add_argument("--attn_out_scale_init", type=float, default=M.CONFIG["attn_out_scale_init"])
     ap.add_argument("--mlp_out_scale_init", type=float, default=M.CONFIG["mlp_out_scale_init"])
     ap.add_argument("--head_mode", choices=("linear",), default="linear",
@@ -298,6 +299,7 @@ def _build_inkling_cfg(args, vocab: int, bos_id: int, eos_id: int, seq_len: int)
         mlp_out_scale_init=args.mlp_out_scale_init,
         k_rms_norm=bool(args.k_rms_norm),
         dense_ve=bool(args.dense_ve),
+        ve_placement=args.ve_placement,
         use_smear=bool(args.use_smear),
         use_split_band_fa=bool(args.use_split_band_fa),
         head_mode=args.head_mode,

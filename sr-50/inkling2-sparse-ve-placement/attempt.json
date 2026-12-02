@@ -1,0 +1,9 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "budget_seconds": 3600,
+  "notes": "CPU-only sparse value-embedding placement study; no GPU archive or official job for this branch. DenseVE remains disabled by default.",
+  "claim": "#8883518"
+}

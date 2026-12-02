@@ -1,4 +1,8 @@
-# 24-layer, single-pass Inkling 2 Mini
+# Sparse value-embedding placement on 24-layer, single-pass Inkling
+
+This research branch compares no VE, four full-attention projections (5/11/17/23), and four preceding sliding-attention projections (4/10/16/22). Indices are zero-based. `--dense_ve 1 --ve_placement full|pre_full` enables a sparse arm; the legacy all-layer setting remains `--dense_ve 1 --ve_placement all`. It is separate from the staged one-hour candidate below.
+
+`ablations/test_ve_placement.py` compares sparse outputs and gradients with masked all-layer VE. `ablations/ve_placement.py` runs 100 paired steps on seeds 12–15 using the same two repo-capped train-only panels as the gain study. A placement must beat no VE on all four argument-span BPB pairs; if both qualify, choosing between them requires four head-to-head wins. Neither panel is official dev.
 
 Experiment `sr-50`, forum claim `#8883518`. The production target is tool-argument BPB at 32K within 3,600 s **including scoring**. The one-hour Deep-24L comparison is `auto/341.json`: 0.12084 in 3,536.45 s. This branch has no official score yet.
 

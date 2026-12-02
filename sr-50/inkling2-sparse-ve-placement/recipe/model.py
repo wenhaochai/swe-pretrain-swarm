@@ -122,6 +122,7 @@ CONFIG = dict(
     mlp_out_scale_init=0.5,
     k_rms_norm=False,
     dense_ve=False,
+    ve_placement="all",
     use_smear=False,
     use_split_band_fa=True,
     disp_mode="pos_excess",
@@ -902,7 +903,11 @@ class Block(nn.Module):
         self.eps = c["eps"]
         self.k_rms_norm = bool(c.get("k_rms_norm", False))
         self.sublayer_scale = bool(c.get("sublayer_scale", False))
-        self.dense_ve = bool(c.get("dense_ve", False))
+        placement = c.get("ve_placement", "all")
+        if placement not in ("all", "full", "pre_full"):
+            raise ValueError(f"unknown VE placement: {placement}")
+        active = placement == "all" or layer_idx % 6 == (5 if placement == "full" else 4)
+        self.dense_ve = bool(c.get("dense_ve", False)) and active
         self.use_split_band_fa = bool(c.get("use_split_band_fa", True))
 
         if layer_idx > 0:
@@ -1111,6 +1116,9 @@ class Inkling2Mini(nn.Module):
             self.register_parameter("smear_proj", None)
             self.register_parameter("smear_bias", None)
         self.layers = nn.ModuleList([Block(self.c, i) for i in range(self.c["layers"])])
+        self.ve_layers = tuple(b.layer_idx for b in self.layers if b.dense_ve)
+        for slot, idx in enumerate(self.ve_layers):
+            self.layers[idx].ve_slot = slot
         if self.c["loop_num_passes"] > 1 and num_loop > 0:
             self.message_queries = nn.Parameter(torch.zeros(num_loop, 4, D))
         else:
@@ -1281,9 +1289,9 @@ class Inkling2Mini(nn.Module):
             x_emb = F.dropout(x_emb, p=self.emb_drop_p, training=True)
 
         x0 = rms_norm(x_emb, self.embed_norm, eps).to(work_dt)
-        if bool(self.c.get("dense_ve", False)):
-            W_ve_cat = torch.cat([b.w_ve.weight for b in self.layers], dim=0).to(work_dt)
-            ve_all = F.linear(x0, W_ve_cat).view(n_toks, len(self.layers), self.c["kv_heads"], self.c["head_dim"])
+        if self.ve_layers:
+            W_ve_cat = torch.cat([self.layers[i].w_ve.weight for i in self.ve_layers], dim=0).to(work_dt)
+            ve_all = F.linear(x0, W_ve_cat).view(n_toks, len(self.ve_layers), self.c["kv_heads"], self.c["head_dim"])
         else:
             ve_all = None
 
@@ -1303,7 +1311,7 @@ class Inkling2Mini(nn.Module):
         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
 
         for blk in self.layers[:loop_start]:
-            ve_l = ve_all[:, blk.layer_idx] if ve_all is not None else None
+            ve_l = ve_all[:, blk.ve_slot] if blk.dense_ve else None
             new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_l)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
@@ -1315,7 +1323,7 @@ class Inkling2Mini(nn.Module):
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
 
         for blk in self.layers[loop_start:loop_end]:
-            ve_l = ve_all[:, blk.layer_idx] if ve_all is not None else None
+            ve_l = ve_all[:, blk.ve_slot] if blk.dense_ve else None
             if use_ckpt:
                 new_h, nbr = split_block(blk, hidden_states, normed_blocks, None, meta, ve_l)
             else:
@@ -1331,7 +1339,7 @@ class Inkling2Mini(nn.Module):
             normed_blocks = list(pre_loop_blocks)
             all_msgs = message_attn_res_all(prev_blocks, prev_hidden, self.message_queries, eps)
             for li, blk in enumerate(self.layers[loop_start:loop_end]):
-                ve_l = ve_all[:, blk.layer_idx] if ve_all is not None else None
+                ve_l = ve_all[:, blk.ve_slot] if blk.dense_ve else None
                 msgs_i = all_msgs[li].unbind(0)
                 if use_ckpt:
                     new_h, nbr = split_block(blk, hidden_states, normed_blocks, msgs_i, meta, ve_l)
@@ -1342,7 +1350,7 @@ class Inkling2Mini(nn.Module):
                 hidden_states = new_h
 
         for blk in self.layers[loop_end:]:
-            ve_l = ve_all[:, blk.layer_idx] if ve_all is not None else None
+            ve_l = ve_all[:, blk.ve_slot] if blk.dense_ve else None
             new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_l)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
