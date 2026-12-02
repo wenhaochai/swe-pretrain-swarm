@@ -133,6 +133,7 @@ def parse():
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--exact_part_tile", type=int, default=0)
     ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
@@ -205,10 +206,14 @@ def parse():
     ap.add_argument("--cm_w_lo", type=float, default=1.30)
     ap.add_argument("--cm_w_hi", type=float, default=0.85)
     ap.add_argument("--cm_anneal_start", type=float, default=0.85)
-    # Annealed reverse-KL ConfPenalty-CE (Pereyra et al. 2017; Group B synergy with @sr-40 #7672849)
+    # Annealed reverse-KL ConfPenalty-CE + H100-verified 0%-overhead Z-Loss & NEFTune (nanotb/192)
     ap.add_argument("--conf_pen_beta", type=float, default=0.04)
     ap.add_argument("--conf_pen_anneal_start", type=float, default=0.70)
     ap.add_argument("--conf_pen_anneal_end", type=float, default=0.85)
+    ap.add_argument("--z_loss_coeff", type=float, default=2e-4)
+    ap.add_argument("--neftune_eta", type=float, default=0.06)
+    ap.add_argument("--neftune_anneal_start", type=float, default=0.65)
+    ap.add_argument("--neftune_anneal_end", type=float, default=0.80)
     # Copy-safe context-only input blanking (Xie et al. 2017; preserves cat>=5 incl. copy_src & specials)
     ap.add_argument("--ctx_blank_p", type=float, default=0.0)
     ap.add_argument("--ctx_blank_anneal_start", type=float, default=0.70)
@@ -2121,8 +2126,9 @@ def build_eval_aligned_bins(
     sess_hashes: np.ndarray = None,
     ctx_warmup: int = 8192,
     epoch: int = 0,
+    exact_part_tile: bool = False,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`)."""
+    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD or Exact-Partition Tiling."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
@@ -2152,6 +2158,30 @@ def build_eval_aligned_bins(
             else:
                 lo = w * S
                 full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
+        elif exact_part_tile:
+            # Exact-partition tiling with stride = T - warm and deterministic Golden-phase per-epoch boundary jitter
+            # (0 gaps, 0 duplicates, >= warm left context, uniform ~1x coverage across short and >T sessions).
+            full_bins.append([(s_idx, slo, slo + T, 0)])
+            prev = T
+            stride = max(1, T - warm)
+            if int(epoch) > 0 and stride >= 4:
+                hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+                j_span = max(1, min(S // 2, stride // 2))
+                j = ((hv * 2654435761 + int(epoch) * 1013904223) & 0x7FFFFFFF) % j_span
+                lo = max(1, T - warm - j)
+            else:
+                lo = max(1, T - warm)
+            while prev < n:
+                hi = lo + T
+                if hi >= n:
+                    lo_f = max(0, n - T)
+                    sf = max(0, prev - lo_f)
+                    full_bins.append([(s_idx, slo + lo_f, slo + n, sf)])
+                    break
+                sf = max(0, prev - lo)
+                full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
+                prev = hi
+                lo = prev - warm
         else:
             lo, prev = 0, 0
             while True:
@@ -2233,6 +2263,7 @@ def pack_epoch_sharded_bins(
     ctx_warmup: int,
     epoch: int,
     layer_windows=None,
+    exact_part_tile: bool = False,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2243,6 +2274,7 @@ def pack_epoch_sharded_bins(
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                exact_part_tile=exact_part_tile,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2253,6 +2285,7 @@ def pack_epoch_sharded_bins(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                        exact_part_tile=exact_part_tile,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -3192,7 +3225,7 @@ def _run_main():
             p_inc, repo_ids, sel_stats = compute_selection_plan(
                 offs, meta, prompt_hashes, exclude_for_plan,
                 T=args.seq_len,
-                one_win_per_sess=bool(args.one_win_per_sess),
+                one_win_per_sess=bool(args.one_win_per_sess) and not bool(args.exact_part_tile),
                 tier_a_frac=args.tier_a_frac,
                 repo_alpha=args.repo_alpha,
                 res0_rel=args.res0_rel,
@@ -3670,10 +3703,11 @@ def _run_main():
                 cw = min(int(args.ctx_warmup), T_stage // 4)
                 return pack_epoch_sharded_bins(
                     offs, T_stage, shard_of, eff_shards, m_resampler, sess_hashes,
-                    one_win_per_sess=bool(args.one_win_per_sess),
+                    one_win_per_sess=bool(args.one_win_per_sess) and not bool(args.exact_part_tile),
                     ctx_warmup=cw,
                     epoch=ep,
                     layer_windows=m_layer_windows,
+                    exact_part_tile=bool(args.exact_part_tile),
                 )
 
             epoch_cache = {}
@@ -3948,24 +3982,42 @@ def _run_main():
                             p.grad = fv
                 head_works.clear()
 
+                if args.neftune_eta > 0.0 and model.training:
+                    if t_frac_cur <= args.neftune_anneal_start:
+                        nef_cur = float(args.neftune_eta)
+                    elif t_frac_cur >= args.neftune_anneal_end:
+                        nef_cur = 0.0
+                    else:
+                        nef_cur = float(args.neftune_eta) * (
+                            1.0 - (t_frac_cur - args.neftune_anneal_start) / max(1e-6, args.neftune_anneal_end - args.neftune_anneal_start)
+                        )
+                else:
+                    nef_cur = 0.0
+
                 if use_direct_leaf:
                     h = model.hidden(
                         ids_in, cos, sin, doc_keep, cu, mx,
                         log_pos=log_pos, sink_local=sink_local,
                         bf16_layer_views=opt.bf16_layer_views,
                         w_ve_all_leaf=opt.w_ve_all_leaf,
+                        neftune_eta=nef_cur,
                     )
                 else:
-                    h = model.hidden(ids_in, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
+                    h = model.hidden(
+                        ids_in, cos, sin, doc_keep, cu, mx,
+                        log_pos=log_pos, sink_local=sink_local,
+                        neftune_eta=nef_cur,
+                    )
                 if args.head_drop > 0.0 and model.training:
                     h = F.dropout(h, p=float(args.head_drop), training=True)
                 if do_prof:
                     ev1.record()
 
+                z_loss_cur = max(0.0, float(args.z_loss_coeff))
                 loss_main = CK.FusedDenseBF16CE.apply(
                     h, opt.head_act, tgt, w_tot, a_mask,
                     w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                    conj_tgt, beta_conj_cur, True, beta_cp_cur,
+                    conj_tgt, beta_conj_cur, True, beta_cp_cur, z_loss_cur,
                 )
 
                 total_loss = loss_main
