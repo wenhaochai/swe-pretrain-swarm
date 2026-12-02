@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "420e256b2642863d3b83e752e0cd5d58db248db3420e2b45dbbf3b84ada6b598",
+  "claim_issue": "ecdd9ab",
+  "lane": "Group B: Data Efficiency",
+  "target_bucket": "<= 7200s (2h)",
+  "notes": "Pure 1-Pass Inkling 2 Mini Depth-x-Width K=2 (Deep-24Lx1024D + Wide-18Lx1280D, 758.8M total / 607.8M non-emb) + 5 Group D SM90 kernels + SublayerScale + Smear + BoundaryLexMixV + DualSurface + IsoHomoCopyTikTok + 9-Subset Extra9 Cooldown + Split-A/B OOS hybrid calibration. Pure-static (test_time_adaptation=false)."
+}
