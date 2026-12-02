@@ -1,0 +1,9 @@
+{
+  "device": "cpu",
+  "windows": 6,
+  "scored_tokens": 96,
+  "logits_exact": true,
+  "bits_exact": true,
+  "full_window_output_bytes_fp32": 16810770432,
+  "full_window_output_bytes_bf16": 8405385216
+}
