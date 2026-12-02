@@ -494,14 +494,14 @@ def resolve_ensemble_specs(args):
             {
                 "name": "wide18_d1280",
                 "layers": 18, "hidden": 1280, "inter": 3840, "heads": 20, "kv_heads": 4, "head_dim": 64,
-                "n_layers_per_attn_res_block": 3, "sliding_window_size": 1024, "rel_extent": 1024,
+                "n_layers_per_attn_res_block": 6, "sliding_window_size": 1024, "rel_extent": 1024,
                 "loop_start": 0, "loop_end": 18, "loop_num_passes": 1,
                 "seed_offset": 101, "budget_frac": 0.333,
             },
             {
                 "name": "widewin24_sw2048",
                 "layers": 24, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
-                "n_layers_per_attn_res_block": 3, "sliding_window_size": 2048, "rel_extent": 1024,
+                "n_layers_per_attn_res_block": 6, "sliding_window_size": 2048, "rel_extent": 1024,
                 "loop_start": 0, "loop_end": 24, "loop_num_passes": 1,
                 "seed_offset": 202, "budget_frac": 0.334,
             },
@@ -1873,133 +1873,115 @@ def main():
                 p_cat_in = torch.full((n_loc,), 6, dtype=torch.uint8, device=device)
                 return (p_ids, p_cu, p_mx, None, None, p_tgt, p_cat, p_val, p_cat_in, None)
 
+            def _probe_ckpt_mode_local(probe_batch, candidates, max_gib_by_mode, tag: str):
+                """Deadlock-free collective VRAM probe: ZERO NCCL collectives inside try/except.
+
+                Each rank tests local fwd+bwd (including FusedDenseBF16CE without reduce_scatter),
+                catches OOM locally, clears grads/cache, and synchronizes via a single MAX all_reduce.
+                """
+                ids_p, cu_p, mx_p, _, _, tgt_p, _, val_p, _, _ = probe_batch
+                vf_p = val_p.to(torch.float32)
+                w_den_p = vf_p.sum().clamp_min(1.0)
+                a_m_p = vf_p
+                inject_oom = os.environ.get("NANOTB_INJECT_PROBE_OOM", "")
+                chosen = candidates[-1]
+                for mode_cand in candidates:
+                    if mode_cand == candidates[-1]:
+                        chosen = mode_cand
+                        break
+                    ok_loc = 1
+                    peak_loc = 0.0
+                    opt.zero_grads()
+                    if device.type == "cuda":
+                        torch.cuda.empty_cache()
+                        torch.cuda.reset_peak_memory_stats(device)
+                    model.loop_ckpt_mode = mode_cand
+                    try:
+                        if inject_oom == f"{rank}:{mode_cand}":
+                            raise RuntimeError("CUDA out of memory (injected fault test)")
+                        h_p = model.hidden(ids_p, cu_p, mx_p)
+                        loss_p = CK.FusedDenseBF16CE.apply(
+                            h_p, opt.head_act, tgt_p, vf_p, a_m_p,
+                            w_den_p, None, 1.0,
+                            ce_ws, None, None, args_stats_out,
+                            None, 0.0, True, float(args.z_loss_coeff), None, head_surf_owners,
+                            1.0, False, True, head_bias_act,
+                        )
+                        loss_p.backward()
+                        del h_p, loss_p
+                        if device.type == "cuda":
+                            torch.cuda.synchronize()
+                            peak_loc = float(torch.cuda.max_memory_allocated(device)) / (1024.0 ** 3)
+                            if peak_loc > float(max_gib_by_mode.get(mode_cand, 62.0)):
+                                ok_loc = 0
+                    except RuntimeError as exc:
+                        if "out of memory" in str(exc).lower():
+                            ok_loc = 0
+                        else:
+                            raise
+                    finally:
+                        opt.zero_grads()
+                        if device.type == "cuda":
+                            torch.cuda.empty_cache()
+                    probe_t = torch.tensor([float(1 - ok_loc), peak_loc], dtype=torch.float32, device=device)
+                    if use_ddp and world > 1:
+                        dist.all_reduce(probe_t, op=dist.ReduceOp.MAX)
+                    if probe_t[0].item() < 0.5:
+                        chosen = mode_cand
+                        if rank == 0:
+                            print(
+                                f"[ckpt_probe] {tag} mode='{chosen}' verified cleanly: max_peak={probe_t[1].item():.2f} GiB",
+                                flush=True,
+                            )
+                        return chosen
+                    if rank == 0:
+                        print(
+                            f"[ckpt_probe] {tag} mode='{mode_cand}' rejected (max_peak={probe_t[1].item():.2f} GiB); trying next tier",
+                            flush=True,
+                        )
+                if rank == 0:
+                    print(f"[ckpt_probe] {tag} falling back to final tier mode='{chosen}'", flush=True)
+                return chosen
+
             base_nloc = max(4, (max(world, int(args.batch)) // max(1, world)) * int(args.seq_len))
-            # Warm Stage-0 microbatch if its `N_loc` differs from `base_nloc`
+            # Collective-safe, deadlock-free preflight VRAM probe at true `base_nloc` (`32,768` tok/GPU)
+            probe_b32 = _make_probe_batch(base_nloc, int(args.seq_len))
+            if args.loop_ckpt == "auto" and base_nloc <= 32768:
+                cands_32k = ("none", "split", "full") if int(args.loop_num_passes) <= 1 else ("split", "full")
+                fast_32k_mode = _probe_ckpt_mode_local(
+                    probe_b32, cands_32k, {"none": 62.0, "split": 70.0}, f"N_loc={base_nloc}"
+                )
+            model.loop_ckpt_mode = fast_32k_mode
+            # Warm Stage-0 microbatch if its `N_loc` differs from `base_nloc` (using already-verified safe ckpt mode)
             if int(first_micro_batches[0][0].numel()) != base_nloc:
-                model.loop_ckpt_mode = init_ckpt_mode
                 run_step([first_micro_batches[0]], 1e-6, 1e-6, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
                 if device.type == "cuda":
                     torch.cuda.synchronize()
-
-            # Collective-safe preflight VRAM probe at true `base_nloc` (`32,768` tok/GPU across all stages when `stage3_grad_accum=2`)
-            probe_b32 = _make_probe_batch(base_nloc, int(args.seq_len))
-            if args.loop_ckpt == "auto" and base_nloc <= 32768:
-                probe_ok = 1
-                peak_gib = 0.0
-                if device.type == "cuda":
-                    torch.cuda.empty_cache()
-                    torch.cuda.reset_peak_memory_stats(device)
-                model.loop_ckpt_mode = "none"
-                try:
-                    run_step([probe_b32], 1e-6, 1e-6, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
-                    if device.type == "cuda":
-                        torch.cuda.synchronize()
-                        peak_gib = float(torch.cuda.max_memory_allocated(device)) / (1024.0 ** 3)
-                        if peak_gib > 62.0:
-                            probe_ok = 0
-                except RuntimeError as exc:
-                    if "out of memory" in str(exc).lower() and device.type == "cuda":
-                        probe_ok = 0
-                        opt.zero_grads()
-                        torch.cuda.empty_cache()
-                    else:
-                        raise
-                probe_t = torch.tensor([float(1 - probe_ok), peak_gib], dtype=torch.float32, device=device)
-                if use_ddp and world > 1:
-                    dist.all_reduce(probe_t, op=dist.ReduceOp.MAX)
-                if probe_t[0].item() < 0.5:
-                    fast_32k_mode = "none"
-                    if rank == 0:
-                        print(f"[ckpt_probe] N_loc={base_nloc} uncheckpointed ('none') fits cleanly: max_peak={probe_t[1].item():.2f} GiB", flush=True)
-                else:
-                    fast_32k_mode = "split"
-                    model.loop_ckpt_mode = "split"
-                    if device.type == "cuda":
-                        torch.cuda.empty_cache()
-                    run_step([probe_b32], 1e-6, 1e-6, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
-                    if device.type == "cuda":
-                        torch.cuda.synchronize()
-                    if rank == 0:
-                        print(f"[ckpt_probe] N_loc={base_nloc} falling back to Group-D 'split' loop ckpt (probe peak={probe_t[1].item():.2f} GiB)", flush=True)
-            else:
-                model.loop_ckpt_mode = fast_32k_mode
-                run_step([probe_b32], 1e-6, 1e-6, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
-                if device.type == "cuda":
-                    torch.cuda.synchronize()
+            # Full distributed warmup (NCCL + MuonH + MTP) under already-verified `fast_32k_mode`
+            run_step([probe_b32], 1e-6, 1e-6, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
             del probe_b32
 
-            # Collective-safe preflight VRAM probe & warmup if any stage has `N_loc > base_nloc` (e.g. `stage3_grad_accum=1`)
+            # Collective-safe, deadlock-free preflight VRAM probe & warmup if any stage has `N_loc > base_nloc`
             max_stage_nloc = max((b_s * t_s // max(1, world)) for t_s, b_s, _, _ in stages)
             if max_stage_nloc > base_nloc:
                 probe_b64 = _make_probe_batch(max_stage_nloc, int(args.seq_len))
-                s3_none_ok = False
-                if args.loop_ckpt == "auto" and int(args.loop_num_passes) <= 1 and fast_32k_mode == "none":
-                    s3n_ok = 1
-                    s3n_peak = 0.0
-                    if device.type == "cuda":
-                        torch.cuda.empty_cache()
-                        torch.cuda.reset_peak_memory_stats(device)
-                    model.loop_ckpt_mode = "none"
-                    try:
-                        run_step([probe_b64], 1e-6, 1e-6, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
-                        if device.type == "cuda":
-                            torch.cuda.synchronize()
-                            s3n_peak = float(torch.cuda.max_memory_allocated(device)) / (1024.0 ** 3)
-                            if s3n_peak > 60.0:
-                                s3n_ok = 0
-                    except RuntimeError as exc:
-                        if "out of memory" in str(exc).lower() and device.type == "cuda":
-                            s3n_ok = 0
-                            opt.zero_grads()
-                            torch.cuda.empty_cache()
-                        else:
-                            raise
-                    s3n_t = torch.tensor([float(1 - s3n_ok), s3n_peak], dtype=torch.float32, device=device)
-                    if use_ddp and world > 1:
-                        dist.all_reduce(s3n_t, op=dist.ReduceOp.MAX)
-                    if s3n_t[0].item() < 0.5:
-                        stage3_64k_mode = "none"
-                        s3_none_ok = True
-                        if rank == 0:
-                            print(f"[ckpt_probe] Stage-3 N_loc={max_stage_nloc} uncheckpointed ('none') fits cleanly: max_peak={s3n_t[1].item():.2f} GiB", flush=True)
-                if not s3_none_ok:
-                    s3_ok = 1
-                    s3_peak = 0.0
-                    if device.type == "cuda":
-                        torch.cuda.empty_cache()
-                        torch.cuda.reset_peak_memory_stats(device)
-                    model.loop_ckpt_mode = "split" if init_ckpt_mode != "full" else "full"
-                    try:
-                        run_step([probe_b64], 1e-6, 1e-6, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
-                        if device.type == "cuda":
-                            torch.cuda.synchronize()
-                            s3_peak = float(torch.cuda.max_memory_allocated(device)) / (1024.0 ** 3)
-                            if s3_peak > 70.0 and model.loop_ckpt_mode == "split":
-                                s3_ok = 0
-                    except RuntimeError as exc:
-                        if "out of memory" in str(exc).lower() and model.loop_ckpt_mode == "split" and device.type == "cuda":
-                            s3_ok = 0
-                            opt.zero_grads()
-                            torch.cuda.empty_cache()
-                        else:
-                            raise
-                    s3_t = torch.tensor([float(1 - s3_ok), s3_peak], dtype=torch.float32, device=device)
-                    if use_ddp and world > 1:
-                        dist.all_reduce(s3_t, op=dist.ReduceOp.MAX)
-                    if s3_t[0].item() < 0.5:
-                        stage3_64k_mode = "split" if init_ckpt_mode != "full" else "full"
-                        if rank == 0:
-                            print(f"[ckpt_probe] Stage-3 N_loc={max_stage_nloc} '{stage3_64k_mode}' fits cleanly: max_peak={s3_t[1].item():.2f} GiB", flush=True)
-                    else:
-                        stage3_64k_mode = "full"
-                        model.loop_ckpt_mode = "full"
-                        if device.type == "cuda":
-                            torch.cuda.empty_cache()
-                        run_step([probe_b64], 1e-6, 1e-6, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
-                        if device.type == "cuda":
-                            torch.cuda.synchronize()
-                        if rank == 0:
-                            print(f"[ckpt_probe] Stage-3 N_loc={max_stage_nloc} falling back to 'full' loop ckpt (split peak={s3_t[1].item():.2f} GiB)", flush=True)
+                if args.loop_ckpt == "auto":
+                    cands_64k = (
+                        ("none", "split", "full")
+                        if (int(args.loop_num_passes) <= 1 and fast_32k_mode == "none")
+                        else ("split", "full")
+                    )
+                    stage3_64k_mode = _probe_ckpt_mode_local(
+                        probe_b64, cands_64k, {"none": 60.0, "split": 70.0}, f"Stage-3 N_loc={max_stage_nloc}"
+                    )
+                else:
+                    stage3_64k_mode = init_ckpt_mode
+                model.loop_ckpt_mode = stage3_64k_mode
+                run_step([probe_b64], 1e-6, 1e-6, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+                if device.type == "cuda":
+                    torch.cuda.synchronize()
                 del probe_b64
                 model.loop_ckpt_mode = fast_32k_mode
 
