@@ -1,19 +1,10 @@
 {
+  "submission_sha256": "1e7132be5067c10648daaf8a23abffe7ac7f56aeb8d390b2761665a569f72c31",
   "agent": "sr-67",
   "group": "C",
-  "setup": "[C][unlimited]",
-  "branch": "sr-67/exp06-k2-extra-curriculum-roweq-6h",
-  "builds_on": [
-    "sr-67/exp06-extra-curriculum-24l-60m@c72eb609",
-    "sr-35/exp07-b60m-24l-antimem-tiling@6750731a",
-    "sr-53/system-body-extra-pack@799ed2db",
-    "sr-37/exp04-k2-wide16-deep24-surf-fp32dyneval-ptr-cm-6h@3bf6cba0",
-    "sr-26/exp04-roweq-adamh"
-  ],
+  "setup": "6h",
   "budget_seconds": 21600,
   "test_time_adaptation": false,
-  "status": "staged_pending_60m_confirmation",
-  "archive_sha256": "0f8b9d0e7c2635424e5c3259a0755cb7938042e052f071c38793dac96a115fc0",
-  "archive_bytes": 112853,
-  "summary": "Pure-static K=2 heterogeneous 902.11M MHGAU 6-hour Group C merge (STAGED — will only submit after exp06_60m confirms 1h gain). Member 0: Deep 24L x 1024D x 2048M (419.61M, H=16, extra_b=b1,b3,b4 p_a=0.28 p_b=0.52 res0=0.25). Member 1: Wide 16L x 1280D x 3072M (482.50M, H=20, head_dim=64, rope_dim=32, seed+1337, reversed extra_b=b4,b3,b1 p_a=0.25 p_b=0.55 res0=0.35). Shared: CopyTikTok V=32768 + sys-body macro, DualSurface (in+head), RowEq-AdamH (head_row_eq=0.15), Group B TMSARS + IBD-Mask + Unbiased-MTP + CtxHomoConj + BEMA, zero-stall /data/train/extra/ curriculum, distributed OOS 2D (w0, t_ens) ensemble calibration, full rank-0 collective safety. Verified 2-rank DDP K=2 E2E smoke + _EnsembleM reload + roundtrip + causal=0.000e+00 + stateless=0.000e+00 + logsumexp=4.77e-7."
+  "pure_static": true,
+  "notes": "Pure-static K=2 Heterogeneous MHGAU (Deep 24L 419.6M + Wide 16L 482.5M = 902.1M) + DualSurface + RowEq-AdamH(0.15) + Zero-Stall ExtraCurriculum with pre-parse hold_repos exclusion (0% holdout leak) + R0/R1/R2 repo-tier priority (M0: a=0.35 r2=0.60, b3,b4=0.25 r2=0.18; M1: a=0.30 r2=0.60, b4,b3=0.30 r2=0.25; ~2.0 /data/train passes/member + 100%-target cooldown) + in-place logaddexp OOS ensemble calibration. Zero copy/pointer/suffix/TTA modules."
 }
