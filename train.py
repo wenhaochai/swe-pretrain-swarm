@@ -144,7 +144,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.12)
     ap.add_argument("--stage2_end", type=float, default=0.75)
     ap.add_argument("--warmup_steps", type=int, default=40)
-    ap.add_argument("--wsd_decay", type=float, default=0.55)
+    ap.add_argument("--wsd_decay", type=float, default=0.433333)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--air_decay", type=int, default=1)
     ap.add_argument("--air_k_over_alpha", type=float, default=8.0)
