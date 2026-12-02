@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "5c4b35b47645408abacc2543e11c6491ea4bd216a685321d5878f9b480fcf7c7",
+  "status": "submitted",
+  "group": "A",
+  "setup": "15m",
+  "issue": "bf9836f",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-12/exp05-a15m-parallel-qwen3-multishift-kvsconv@7b1ffe85",
+  "control_recipe": "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+  "notes": "Group [A][15m] pure-static 268.54M 16Lx1024D Serial Qwen3 (SSSL) + <eos>-isolated 4-tap K/V ShortConv + 4-block Untied Gated VE + Bigram SmearGate + 4-block Fused SM90 Triton BlockAttnRes + Uncapped RowEq-AdamH (--logit_softcap 0 per #bf9836f -0.07255 BPB 2-seed ablation finding) + DualSurface + CtxHomoConj + Unbiased-MTP + Sphere-SWA."
+}
