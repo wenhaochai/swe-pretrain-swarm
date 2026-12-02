@@ -1,0 +1,41 @@
+{
+  "submission_sha256": "3c8794d9ca0cc731e34498e27c61304ef89881b65bc602e21656c646994691eb",
+  "auto": "auto/272.json",
+  "job": 4,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "dev_bpb_tool_args": 0.15568035515771841,
+  "dev_bpb": 0.15935734233622978,
+  "dev_bpb_tool_call": 0.14032375585204906,
+  "dev_bpb_reply": 0.29792827443812386,
+  "budget_seconds": 900.0,
+  "train_wall_seconds": 806.116,
+  "score_seconds": 29.763,
+  "total_seconds": 835.895,
+  "clock_seconds": 711.60,
+  "steps": 3302,
+  "tokens_seen_B": 1.027,
+  "throughput_tok_s": 1443000,
+  "causal_check": true,
+  "stateless_check": true,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "test_time_adaptation": false,
+  "extra_stream_stats_rank0": {
+    "windows_served": 1198,
+    "windows_r01": 1065,
+    "windows_r2": 133,
+    "windows_fallback": 2,
+    "dropped_holdout": 16,
+    "errors": 0,
+    "src_sessions": {"b3": 198, "a": 306, "b4": 197, "b1": 111}
+  },
+  "milestones_unseen_seen": {
+    "step_1000": {"seen": 0.23904, "unseen": 0.31162, "gap": 0.07257},
+    "step_2000": {"seen": 0.19242, "unseen": 0.25246, "gap": 0.06004},
+    "step_3000": {"seen": 0.13905, "unseen": 0.18993, "gap": 0.05088},
+    "final": {"seen": 0.12634, "unseen": 0.18015, "gap": 0.05381}
+  },
+  "notes": "Pure-static 15m screen (0 pointer, 0 copy-mixer, 0 TTA; 12L x 1024D mlp=2048): DualSurface + RowEq-AdamH(0.15) + Unbiased-MTP + Zero-FLOP SM90 CE Z-Loss (2e-4) + Zero-Idle Per-Rank Tiered-R0/R1 ExtraRoleGate (20-cat uint8) WSD + Sphere-SWA + OOS-gated TempCal. Beats sr-26 pure-static 15m baseline (auto/229: 0.16049 in 864.5s) by -0.00481 bpb while 28.6s faster."
+}
