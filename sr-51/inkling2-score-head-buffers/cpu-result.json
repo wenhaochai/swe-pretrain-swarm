@@ -1,0 +1,78 @@
+{
+  "shapes": [
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      19
+    ],
+    [
+      2,
+      128
+    ],
+    [
+      3,
+      343
+    ]
+  ],
+  "fp32_scorer_bit_exact": true,
+  "bf16_raw_micro_bit_exact": true,
+  "micro_shape": [
+    1024,
+    32768
+  ],
+  "cpu_only": true,
+  "torch_version": "2.10.0+cu128",
+  "measurements": {
+    "parent": [
+      {
+        "seconds": [
+          2.7925404679990606,
+          1.896308102994226,
+          0.8061262629926205,
+          0.8148144410079112
+        ],
+        "median_warm_seconds": 0.8148144410079112,
+        "peak_increment_kib": 262840,
+        "digest": "1c6d5fd78dc23c2e319cca1adfeff77b8986c3f8686fbc3ba9915a0adae2c118"
+      },
+      {
+        "seconds": [
+          0.900461659010034,
+          1.0078209940111265,
+          0.9039246900065336,
+          0.8984054100001231
+        ],
+        "median_warm_seconds": 0.9039246900065336,
+        "peak_increment_kib": 262840,
+        "digest": "1c6d5fd78dc23c2e319cca1adfeff77b8986c3f8686fbc3ba9915a0adae2c118"
+      }
+    ],
+    "candidate": [
+      {
+        "seconds": [
+          0.4118784729944309,
+          0.4049758080072934,
+          0.49646518800000194,
+          0.49956506499438547
+        ],
+        "median_warm_seconds": 0.49646518800000194,
+        "peak_increment_kib": 640,
+        "digest": "1c6d5fd78dc23c2e319cca1adfeff77b8986c3f8686fbc3ba9915a0adae2c118"
+      },
+      {
+        "seconds": [
+          0.38974953899742104,
+          0.41706753900507465,
+          0.406118636004976,
+          0.48191381500510033
+        ],
+        "median_warm_seconds": 0.41706753900507465,
+        "peak_increment_kib": 640,
+        "digest": "1c6d5fd78dc23c2e319cca1adfeff77b8986c3f8686fbc3ba9915a0adae2c118"
+      }
+    ]
+  }
+}
