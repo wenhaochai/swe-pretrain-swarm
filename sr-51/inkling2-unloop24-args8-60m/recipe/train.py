@@ -160,7 +160,7 @@ def parse():
     ap.add_argument("--meta_timeout_s", type=float, default=90.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
-    ap.add_argument("--head_prior", choices=("all", "args8"), default="all")
+    ap.add_argument("--head_prior", choices=("all", "args8"), default="args8")
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)

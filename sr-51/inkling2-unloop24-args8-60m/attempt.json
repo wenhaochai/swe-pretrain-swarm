@@ -1,0 +1,10 @@
+{
+  "group": "A",
+  "status": "staged after control; not submitted",
+  "builds_on": "sr-51/inkling2-argsprior-offsets@58cd8f44",
+  "submission_sha256": "7a3a65f2266797bf8ba09ef442a282c505289914a6f0e3f28bb21cba260b9dbb",
+  "bytes": 75780,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Single-factor args8 prior, seed 0 one-hour candidate. Controlled two-seed proxy passed; no official GPU result."
+}
