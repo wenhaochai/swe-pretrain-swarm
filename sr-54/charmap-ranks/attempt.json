@@ -1,0 +1,80 @@
+{
+  "issue": "0fdb792",
+  "parent": "sr-54/source-charmap@76a5981f",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "rows": [
+    {
+      "pair": 0,
+      "arm": 0,
+      "slowest_s": 25.187225985,
+      "group_span_s": 25.218223917,
+      "cpu_sum_s": 3.771544227,
+      "pieces": 128256,
+      "digest": "24d598f7701f3f51f2c4b00cec60b27381a57f5ace558fb62ff7f7921341c195"
+    },
+    {
+      "pair": 0,
+      "arm": 1,
+      "slowest_s": 18.697253333,
+      "group_span_s": 18.852656031,
+      "cpu_sum_s": 3.277493086,
+      "pieces": 128256,
+      "digest": "24d598f7701f3f51f2c4b00cec60b27381a57f5ace558fb62ff7f7921341c195"
+    },
+    {
+      "pair": 1,
+      "arm": 1,
+      "slowest_s": 18.885853168,
+      "group_span_s": 19.063950852,
+      "cpu_sum_s": 3.136625052,
+      "pieces": 128256,
+      "digest": "24d598f7701f3f51f2c4b00cec60b27381a57f5ace558fb62ff7f7921341c195"
+    },
+    {
+      "pair": 1,
+      "arm": 0,
+      "slowest_s": 15.003537819,
+      "group_span_s": 15.206535222,
+      "cpu_sum_s": 3.613928644,
+      "pieces": 128256,
+      "digest": "24d598f7701f3f51f2c4b00cec60b27381a57f5ace558fb62ff7f7921341c195"
+    },
+    {
+      "pair": 2,
+      "arm": 0,
+      "slowest_s": 21.311704491,
+      "group_span_s": 21.392059193,
+      "cpu_sum_s": 3.635600383,
+      "pieces": 128256,
+      "digest": "24d598f7701f3f51f2c4b00cec60b27381a57f5ace558fb62ff7f7921341c195"
+    },
+    {
+      "pair": 2,
+      "arm": 1,
+      "slowest_s": 20.949050449,
+      "group_span_s": 20.953638572,
+      "cpu_sum_s": 3.12314261,
+      "pieces": 128256,
+      "digest": "24d598f7701f3f51f2c4b00cec60b27381a57f5ace558fb62ff7f7921341c195"
+    },
+    {
+      "pair": 3,
+      "arm": 1,
+      "slowest_s": 17.467193085,
+      "group_span_s": 17.678171577,
+      "cpu_sum_s": 3.066106705,
+      "pieces": 128256,
+      "digest": "24d598f7701f3f51f2c4b00cec60b27381a57f5ace558fb62ff7f7921341c195"
+    },
+    {
+      "pair": 3,
+      "arm": 0,
+      "slowest_s": 24.399939034,
+      "group_span_s": 24.68581806,
+      "cpu_sum_s": 3.582934803,
+      "pieces": 128256,
+      "digest": "24d598f7701f3f51f2c4b00cec60b27381a57f5ace558fb62ff7f7921341c195"
+    }
+  ]
+}
