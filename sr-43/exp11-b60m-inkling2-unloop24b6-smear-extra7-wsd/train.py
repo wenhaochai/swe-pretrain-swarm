@@ -102,6 +102,10 @@ def parse():
     ap.add_argument("--attn_res_block", type=int, default=3)
     ap.add_argument("--checkpoint_loop", type=int, default=1)
     ap.add_argument("--sliding_window", type=int, default=1024)
+    ap.add_argument("--lexmix_mode", type=str, default="none")
+    ap.add_argument("--lexmix_gate_dim", type=int, default=32)
+    ap.add_argument("--lexmix_gate_bias", type=float, default=-1.5)
+    ap.add_argument("--repo_norm_q", type=int, default=0)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
@@ -1521,7 +1525,7 @@ def compute_selection_plan(
 
     repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
     mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
@@ -2979,6 +2983,9 @@ def _run_main():
                 "attn_res_block": int(args.attn_res_block),
                 "checkpoint_loop": bool(args.checkpoint_loop),
                 "sliding_window": int(args.sliding_window),
+                "lexmix_mode": str(args.lexmix_mode),
+                "lexmix_gate_dim": int(args.lexmix_gate_dim),
+                "lexmix_gate_bias": float(args.lexmix_gate_bias),
                 "window_schedule": m0_win_sched,
                 "seed": int(args.seed),
                 "lr_mult": float(args.lr_mult),
@@ -3286,6 +3293,9 @@ def _run_main():
                     checkpoint_loop=ckpt_loop_m,
                     sliding_window_size=sw_m,
                     sliding_window=sw_m,
+                    lexmix_mode=str(spec.get("lexmix_mode", "none")),
+                    lexmix_gate_dim=int(spec.get("lexmix_gate_dim", 32)),
+                    lexmix_gate_bias=float(spec.get("lexmix_gate_bias", -1.5)),
                     emb_drop=float(args.emb_drop),
                     split_ckpt_core=True,
                 )
