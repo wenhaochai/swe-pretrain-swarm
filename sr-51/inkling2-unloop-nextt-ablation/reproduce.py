@@ -219,15 +219,20 @@ class Net(IM.Inkling2Mini):
         # No cross-pass matrices or dummy Adam grads in the unlooped optimizer.
         del self.message_queries
         self.register_buffer('message_queries', torch.empty(0))
-        self.groups = {'U3_mhar_g4': 4, 'U4_mhar_g8': 8}.get(arm, 1)
+        # A singleton (original run) or the validated, compatible U8 factors.
+        factors = (arm,) if isinstance(arm, str) else arm
+        assert set(factors) <= set(ARMS)
+        assert sum(a in factors for a in ARMS[1:3]) <= 1
+        assert sum(a in factors for a in ARMS[3:5]) <= 1
+        self.groups = 4 if ARMS[3] in factors else 8 if ARMS[4] in factors else 1
         def taps():
             return nn.Parameter(torch.zeros(4, 1, c['hidden']))
-        self.emb_canon = taps() if arm == 'U5_canon_emb' else None
+        self.emb_canon = taps() if 'U5_canon_emb' in factors else None
         self.layers = nn.ModuleList(Block(c, i) for i in range(c['layers']))
         for blk in self.layers:
             blk.groups = self.groups
-            blk.xsa = arm == 'U1_xsa_all' or (arm == 'U2_xsa_full' and not blk.is_sliding)
-            blk.write = taps() if arm == 'U6_canon_write' and blk.layer_idx and blk.is_block_boundary else None
+            blk.xsa = 'U1_xsa_all' in factors or ('U2_xsa_full' in factors and not blk.is_sliding)
+            blk.write = taps() if 'U6_canon_write' in factors and blk.layer_idx and blk.is_block_boundary else None
 
     @torch.no_grad()
     def init_weights(self, seed):
@@ -299,6 +304,30 @@ def verify():
     pos, nbytes = args_targets(SimpleNamespace(detokenize=lambda seq: ''.join(map(chr, seq))), toy_ids, toy)
     assert ''.join(toy[i] for i in pos) == '{"a":1}' and nbytes == len(pos)
     print('VERIFY_OK stock parity, shared init, GQA, all arms step, packed isolation and causality', flush=True)
+
+
+def verify_composition():
+    """Tiny synthetic init and forward parity for the two actual U8 seeds."""
+    torch.set_num_threads(1)
+    c = dict(INKLING_D64_CFG, layers=6, hidden=16, vocab=96, inter=24,
+             heads=2, kv_heads=1, head_dim=8, sliding_window_size=4, rel_extent=4)
+    ids = torch.arange(13); cu = torch.tensor([0, 5, 13], dtype=torch.int32)
+    for seed in (0, 1):
+        base = Net(c, ARMS[0]); base.init_weights(seed)
+        for xsa, mhar in ((ARMS[1], ARMS[3]), (ARMS[2], ARMS[4])):
+            core = Net(c, (xsa, mhar)); core.init_weights(seed)
+            net = Net(c, (xsa, mhar, *ARMS[5:])); net.init_weights(seed)
+            for k, v in base.named_parameters():
+                assert torch.equal(net.get_parameter(k), v), (seed, k)
+            assert net.groups == (4 if mhar == ARMS[3] else 8)
+            assert all(b.groups == net.groups and b.xsa == (xsa == ARMS[1] or not b.is_sliding) for b in net.layers)
+            assert net.emb_canon is not None and [b.layer_idx for b in net.layers if b.write is not None] == [3]
+            h = net.hidden(ids, cu); assert torch.equal(h, core.hidden(ids, cu))
+            opt = optimizer(net); (h.float() @ net.lm_head.weight.t()).square().mean().backward()
+            opt.step(.01, .004)
+            taps = opt.adam.param_groups[1]
+            assert taps['lr'] == .012 and len(taps['params']) == 2 and all(p.abs().max() > 0 for p in taps['params'])
+    print('COMBO_OK seeds 0/1, shared weights, both XSA/G settings and simultaneous Canon updates', flush=True)
 
 
 def args_targets(codec, ids, text):
@@ -410,12 +439,7 @@ def _train_arm_worker(task):
     return arm_name, repo_scaled_bits, stats
 
 
-def main():
-    verify()
-    if sys.argv[1:] == ['--verify-only']:
-        return
-    fixture, panel, out = map(lambda x: Path(x).resolve(), sys.argv[1:])
-    out.mkdir(exist_ok=True)
+def prepare(fixture, panel, out):
     manifest = audit(fixture, panel)
     pinned = HERE / 'panel.json'
     if pinned.exists():
@@ -473,13 +497,29 @@ def main():
     print('EVAL_OK', eval_hash.hexdigest(), flush=True)
     args_bias, args_meta = fit_args(codec, src, off, vocab)
     print('MARGINAL_OK', args_meta, flush=True)
+    return seed_starts, repo_windows, panel_sha, eval_hash.hexdigest(), args_bias, args_meta, src, off
+
+
+def baseline_prior(src, off, seed):
+    vocab = INKLING_D64_CFG['vocab']
+    pairs = sample_pairs(src, off, set(), vocab, seed + 8301)
+    assert len(pairs) == 2**22
+    counts = np.bincount(pairs % vocab, minlength=vocab)
+    base_bias = np.log1p(counts).astype(np.float32)
+    base_bias -= base_bias.mean()
+    return base_bias, hashlib.sha256(counts.tobytes()).hexdigest()
+
+
+def main():
+    verify()
+    if sys.argv[1:] == ['--verify-only']:
+        return
+    fixture, panel, out = map(lambda x: Path(x).resolve(), sys.argv[1:])
+    out.mkdir(exist_ok=True)
+    seed_starts, repo_windows, panel_sha, eval_sha, args_bias, args_meta, src, off = prepare(fixture, panel, out)
     ctx = mp.get_context('spawn')
     for seed, starts in seed_starts.items():
-        pairs = sample_pairs(src, off, set(), vocab, seed + 8301)
-        assert len(pairs) == 2**22
-        counts = np.bincount(pairs % vocab, minlength=vocab)
-        base_bias = np.log1p(counts).astype(np.float32)
-        base_bias -= base_bias.mean()
+        base_bias, baseline_sha = baseline_prior(src, off, seed)
         tasks = [(seed, arm, starts, args_bias if arm == 'U7_head_marg' else base_bias, repo_windows) for arm in ARMS]
         per = [[r[0]] for r in repo_windows]; stats = {}
         with ProcessPoolExecutor(max_workers=MAX_WORKERS, mp_context=ctx) as ex:
@@ -497,8 +537,8 @@ def main():
                                   wins=int((p[:, i] < p[:,1]).sum()))
         res = dict(seed=seed, order=ARMS, steps=128, config=INKLING_D64_CFG, bpb=vals.tolist(),
                    contrasts=contrasts, per_repo_bytes_bits=per, fit=stats, panel_sha256=panel_sha,
-                   eval_sha256=eval_hash.hexdigest(), args_marginal=args_meta,
-                   baseline_counts_sha256=hashlib.sha256(counts.tobytes()).hexdigest())
+                   eval_sha256=eval_sha, args_marginal=args_meta,
+                   baseline_counts_sha256=baseline_sha)
         tmp = out / f'{seed}.json.tmp'; tmp.write_text(json.dumps(res, indent=2, allow_nan=False)+'\n'); tmp.replace(out / f'{seed}.json')
         print('SEED_DONE', seed, vals.tolist(), flush=True)
 
