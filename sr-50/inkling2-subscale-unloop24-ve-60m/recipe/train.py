@@ -116,6 +116,8 @@ def parse(argv=None):
     ap.add_argument("--checkpoint_loop", type=int, default=1)
     for flag in ("emb_sqrtD", "sublayer_scale", "k_rms_norm", "dense_ve", "use_smear", "use_split_band_fa"):
         ap.add_argument("--" + flag, type=int, choices=(0, 1), default=int(M.CONFIG[flag]))
+    # Selected on four paired seeds. Keep the generic model defaults neutral for ablations.
+    ap.set_defaults(sublayer_scale=1)
     ap.add_argument("--attn_out_scale_init", type=float, default=M.CONFIG["attn_out_scale_init"])
     ap.add_argument("--mlp_out_scale_init", type=float, default=M.CONFIG["mlp_out_scale_init"])
     ap.add_argument("--head_mode", choices=("linear",), default="linear",

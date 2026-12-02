@@ -4,6 +4,6 @@
   "dev_bpb_tool_args": null,
   "job": null,
   "budget_seconds": 3600,
-  "notes": "Staging only: two-stage train-split CPU feature screen in progress. Not submitted or officially scored. Single queued/running GPU slot occupied by job 6.",
+  "notes": "Staged, not submitted: 24-layer single pass, block 6, SublayerScale only. Four-seed CPU results in CPU_RESULTS.md. Awaiting the single GPU slot occupied by job 6; no official metrics.",
   "claim": "#8883518"
 }
