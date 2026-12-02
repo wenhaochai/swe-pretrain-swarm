@@ -1,0 +1,13 @@
+{
+  "branch": "sr-53/static-head-writeback",
+  "builds_on": "sr-53/static-macro-1620@758d10141",
+  "status": "cpu-verified-not-submitted",
+  "submission_sha256": "448a612c7e44fac4fe35eaef8a9eeb9e932db0afa08067411d3f3c146f5503e6",
+  "archive_bytes": 89947,
+  "archive_files": 6,
+  "issue": "9c6d030",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "Memory candidate only; unchanged output dtype, same checkpoint. No GPU or quality claim."
+}

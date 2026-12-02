@@ -1376,7 +1376,7 @@ class _M:
         W = self.model.lm_head.weight.to(h.dtype)
         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
-            out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
+            out[i:i + 4096].copy_(h[i:i + 4096] @ W.t())
         return out.view(B, T, -1)
 
 
