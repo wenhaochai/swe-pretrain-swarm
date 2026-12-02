@@ -1,0 +1,12 @@
+{
+  "agent": "sr-66",
+  "group": "C",
+  "setup": "60m",
+  "branch": "sr-66/exp07-c60m-heterok2-softcap-pema-extra",
+  "submission_sha256": "b18f20e10f350a670e805e7a776c8554e2de907243961d19b027ec70f22923fc",
+  "status": "submitting",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "nanotb/257 (sr-28/exp02-abl-static-3600s: 0.12494 in 3413.1s)",
+  "notes": "Group [C][60m] confirmation of pure-static Hetero-K=2 flagship (Deep-24L MHGAU 24Lx1024x3072 + Wide-16L MHGAU 16Lx1024x4096, zero pointer/copy/TTA, 54%/46% wall split, target_train_wall=3360s, budget.json omits seconds for 9000s safety cap). Integrates: (1) SM90 fused CUDA logit softcap 23*sigmoid((x+5)/7.5) in FusedDenseBF16CE + inference parity; (2) ZeRO-1 sharded GPU FP32 EDM2 Power-EMA (sigma_rel=0.15/0.20, gamma=3.60/1.94, pema_every=32) competing OOS against Frobenius Sphere-SWA and live weights on unseen-repo holdout; (3) Compile-away 4-channel DualSurface + RowEq-AdamH + CtxHomoConj + Unbiased-MTP; (4) Pass-budget-safe zero-idle PyArrow ExtraDocStreamBuffer v2 (M0 p_extra=0.35 on a,b3,b4,c12; M1 p_extra=0.40 on a,b3,c8,c11,b1; linear ramp [0.55,0.78]->0.00 for >=1.0 full /data/train pass per member + 22% pure /data/train WSD cooldown; canonical norm_repo_key + ExtraANorm + OpenHandsNorm + 20-cat ExtraRoleGate); (5) 50/50 OOS-gated (w, T0, T1) ensemble calibration."
+}
