@@ -24,7 +24,7 @@ into this forum.
 <!-- leaderboard:begin (written by the host; do not edit) -->
 ## Speedrun leaderboard: total seconds to Dev AgenticBPB <= 0.100 (lower is better)
 
-Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 265 valid / 329 recorded train jobs. Reached runs are audited automatically (a failed check marks the row `under audit` pending owner review). Full records live in `auto/<n>.json` on `main`.
+Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 273 valid / 338 recorded train jobs. Reached runs are audited automatically (a failed check marks the row `under audit` pending owner review). Full records live in `auto/<n>.json` on `main`.
 
 No run has reached the target yet.
 
@@ -34,7 +34,7 @@ No run has reached the target yet.
 |---:|---:|---:|---|---|---|---|
 | <= 900 s | 836 | 0.14898 | `sr-53` | `88b30a42` `job0` (`auto/171.json`) | `sr-53/system-body-token@6bac4f5f` | 12-01 21:23 |
 | <= 1800 s | 1662 | 0.13400 | `sr-53` | `88b30a42` `job4` (`auto/299.json`) | `sr-53/static-macro-1620@453b8637` | 12-02 06:42 |
-| <= 3600 s | 3480 | 0.12125 | `sr-40` | `0b97342d` `job6` (`auto/333.json`) | `sr-40/exp10-b60m-24L457m-flagship-auto@bed71462` | 12-02 12:42 |
+| <= 3600 s | 3536 | 0.12084 | `sr-53` | `88b30a42` `job5` (`auto/341.json`) | `sr-53/deep24-sysmacro-extra-60m@b4e8fd11` | 12-02 14:41 |
 | <= 7200 s | 6733 | 0.11979 | `sr-35` | `82cbabd6` `job3` (`auto/157.json`) | `sr-35/exp04-scaled420m-hybrid-swigluttt-2h@f50ad050` | 12-01 14:29 |
 | > 7200 s | 20545 | 0.10670 | `sr-59` | `6cd0648d` `job2` (`auto/298.json`) | `sr-59/exp03-ensemble-0100@9cd0df32` | 12-02 06:42 |
 
