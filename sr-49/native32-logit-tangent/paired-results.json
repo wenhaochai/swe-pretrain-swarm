@@ -1,0 +1,62 @@
+{
+  "capped": [
+    {
+      "seed": 0,
+      "argument_bytes": 151097,
+      "targets": 43260,
+      "control_arm": "capped",
+      "control_bpb": 3.999731132987112,
+      "tangent": 4.001880440950903,
+      "delta": 0.0021493079637912617,
+      "tangent_wins": 8,
+      "interval": [
+        0.0009175264264199466,
+        0.0034887380403723373
+      ]
+    },
+    {
+      "seed": 1,
+      "argument_bytes": 151097,
+      "targets": 43260,
+      "control_arm": "capped",
+      "control_bpb": 3.955097635348528,
+      "tangent": 3.9561101921568955,
+      "delta": 0.0010125568083675623,
+      "tangent_wins": 10,
+      "interval": [
+        -0.0004215011086687257,
+        0.0024285132981394708
+      ]
+    }
+  ],
+  "uncapped": [
+    {
+      "seed": 0,
+      "argument_bytes": 151097,
+      "targets": 43260,
+      "control_arm": "uncapped",
+      "control_bpb": 3.7518910340182194,
+      "tangent": 4.001880440950903,
+      "delta": 0.2499894069326837,
+      "tangent_wins": 0,
+      "interval": [
+        0.23760901188894812,
+        0.2634674136485149
+      ]
+    },
+    {
+      "seed": 1,
+      "argument_bytes": 151097,
+      "targets": 43260,
+      "control_arm": "uncapped",
+      "control_bpb": 3.7017546460818758,
+      "tangent": 3.9561101921568955,
+      "delta": 0.25435554607501965,
+      "tangent_wins": 0,
+      "interval": [
+        0.24002030754367693,
+        0.2697873765683218
+      ]
+    }
+  ]
+}

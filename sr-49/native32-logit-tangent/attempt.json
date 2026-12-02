@@ -1,9 +1,11 @@
 {
-  "status": "cpu-diagnostic",
+  "status": "cpu-diagnostic-complete",
   "issue": "aad3d32",
   "builds_on": "sr-49/native32-parallel-softcap@191d7758",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "submission_sha256": null,
-  "notes": "Fit linear tangent to prescribed softcap at zero (no intercept), not to data. Compare to nonlinear cap and identity on matched held TRAIN repositories. CPU only."
+  "notes": "Fit linear tangent to prescribed softcap at zero (no intercept), not to data. Compare to nonlinear cap and identity on matched held TRAIN repositories. CPU only.",
+  "results": "paired-results.json",
+  "decision": "Keep identity logits. The matched linear slope reproduced the large short-run penalty without saturating; tangent versus cap was small and resolved in only one seed."
 }
