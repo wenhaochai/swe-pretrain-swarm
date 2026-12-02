@@ -1,0 +1,9 @@
+{
+  "status": "research pilot, not submitted or armed",
+  "builds_on": "sr-51/inkling2-unloop24-args8-60m@2b9c002c",
+  "submission_sha256": "060fc3fbd170ab66096f52dbf50f679ee2055dcc6b0fec8909734dbb9fb7b0e5",
+  "archive_bytes": 75827,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "One scoring-only change: use the FP32 output slice for pointwise head operations. No runtime or quality claim on H100."
+}
