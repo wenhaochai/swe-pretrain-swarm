@@ -36,14 +36,14 @@ import numpy as np
 
 
 # Curated 100%-<think> OpenHands + OpenHandsNorm subsets (~19B total / ~8.5B res=1 fresh tokens):
+#   b4:  exact OpenHands (#1 closest JS(argkeys)=0.0326, exact 8050B prompt, 1742-char <think>), 1.97B (0.92B res=1)
 #   b3:  exact OpenHands, shuffled multilingual from byte 0, 412 Tier-R1 multilingual rescues
 #   c8:  OpenHandsNorm, shuffled multilingual from byte 0 (~75% non-Python), 2.69B
 #   a:   exact OpenHands, 100% res=1, <private> Tier-R0 brand-new repos (0% duplicate prompts)
 #   c12: OpenHandsNorm, 5.25B (2.44B res=1), closest <think> (+0.009) & <tool_args> (+0.151) XEnt
 #   c11: OpenHandsNorm, 3.89B (1.84B res=1), <think> XEnt -0.016
-#   b4:  exact OpenHands, 1.97B (0.92B res=1)
 # Strictly excludes: b2, b5, c3, c9, c10 (0% <think>), b1 (93% duplicate prompts), c1..c7, d1..d2.
-DEFAULT_TIER1_SUBSETS = ("b3", "c8", "a", "c12", "c11", "b4")
+DEFAULT_TIER1_SUBSETS = ("b4", "b3", "c8", "a", "c12", "c11")
 OPENHANDS_NORM_SUBSETS = frozenset({"c8", "c11", "c12"})
 DEFAULT_LANG_STRIDE = 8
 
@@ -150,6 +150,7 @@ def build_tok_spec(ctok) -> dict:
         "pat_str": ctok.pat_str,
         "mergeable_ranks": ctok.mergeable_ranks,
         "special_tokens": dict(ctok.special_tokens),
+        "system_bodies": dict(getattr(ctok, "system_bodies", {}) or {}),
         "vocab_size": int(ctok.vocab_size),
         "bos_id": int(ctok.bos_id),
         "eos_id": int(ctok.eos_id),
@@ -188,6 +189,7 @@ def _extra_worker_main(
             tok_spec["vocab_size"],
             tok_spec["bos_id"],
             tok_spec["eos_id"],
+            system_bodies=tok_spec.get("system_bodies"),
         )
         tagger = T.ToolArgsTokenTagger(ctok)
         bos_id = int(ctok.bos_id)
