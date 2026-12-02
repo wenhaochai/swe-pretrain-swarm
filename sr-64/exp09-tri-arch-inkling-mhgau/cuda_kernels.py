@@ -484,59 +484,78 @@ class FusedDenseBF16CE(torch.autograd.Function):
         )
 
 
+def disable_dense_bf16_ce_kernel(vocab_size: int, device: torch.device | None = None):
+    """Explicitly disable the SM90 BF16 SMEM CE kernel for `(device, vocab_size)` so forward falls back to FP32 CE."""
+    if not torch.cuda.is_available():
+        return
+    dev_idx = (
+        int(device.index)
+        if (device is not None and device.type == "cuda" and device.index is not None)
+        else torch.cuda.current_device()
+    )
+    _CE_KERNEL_CACHE[(dev_idx, int(vocab_size))] = None
+
+
 def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
     """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE + Z-loss."""
     if get_dense_bf16_ce_kernel(vocab) is None:
         return False
-    gen = torch.Generator(device=device).manual_seed(12345)
-    N = 1024
-    h = torch.randn((N, hidden), generator=gen, device=device, dtype=torch.bfloat16) * 0.5
-    W = torch.randn((vocab, hidden), generator=gen, device=device, dtype=torch.bfloat16) * 0.05
-    tgt = torch.randint(0, vocab, (N,), generator=gen, device=device, dtype=torch.long)
-    conj = torch.randint(0, vocab, (N,), generator=gen, device=device, dtype=torch.long)
-    conj[::3] = -1
-    conj[1::7] = tgt[1::7]
-    w = torch.rand((N,), generator=gen, device=device, dtype=torch.float32)
-    w[:128] = 0.0
-    a_mask = (torch.rand((N,), generator=gen, device=device, dtype=torch.float32) > 0.7).float()
-    a_mask[:64] = 0.0
-    w_mean = w.sum()
-    ws = DenseBF16CEWorkspace(512, vocab, hidden, device, world=1)
+    try:
+        gen = torch.Generator(device=device).manual_seed(12345)
+        N = 1024
+        h = torch.randn((N, hidden), generator=gen, device=device, dtype=torch.bfloat16) * 0.5
+        W = torch.randn((vocab, hidden), generator=gen, device=device, dtype=torch.bfloat16) * 0.05
+        tgt = torch.randint(0, vocab, (N,), generator=gen, device=device, dtype=torch.long)
+        conj = torch.randint(0, vocab, (N,), generator=gen, device=device, dtype=torch.long)
+        conj[::3] = -1
+        conj[1::7] = tgt[1::7]
+        w = torch.rand((N,), generator=gen, device=device, dtype=torch.float32)
+        w[:128] = 0.0
+        a_mask = (torch.rand((N,), generator=gen, device=device, dtype=torch.float32) > 0.7).float()
+        a_mask[:64] = 0.0
+        w_mean = w.sum()
+        ws = DenseBF16CEWorkspace(512, vocab, hidden, device, world=1)
 
-    hb = torch.randn((vocab,), generator=gen, device=device, dtype=torch.float32) * 0.5
-    for beta_conj, z_loss, use_hb in ((0.0, 0.0, False), (0.10, 0.0, False), (0.0, 2e-4, True), (0.10, 2e-4, True)):
-        h1 = h.detach().clone().requires_grad_(True)
-        stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
-        loss1 = FusedDenseBF16CE.apply(
-            h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
-            conj if beta_conj > 0.0 else None, beta_conj, True, z_loss,
-            hb if use_hb else None,
-        )
-        loss1.backward()
+        hb = torch.randn((vocab,), generator=gen, device=device, dtype=torch.float32) * 0.5
+        for beta_conj, z_loss, use_hb in ((0.0, 0.0, False), (0.10, 0.0, False), (0.0, 2e-4, True), (0.10, 2e-4, True)):
+            h1 = h.detach().clone().requires_grad_(True)
+            stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
+            loss1 = FusedDenseBF16CE.apply(
+                h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
+                conj if beta_conj > 0.0 else None, beta_conj, True, z_loss,
+                hb if use_hb else None,
+            )
+            loss1.backward()
 
-        h2 = h.detach().float().clone().requires_grad_(True)
-        W2 = W.detach().float().clone().requires_grad_(True)
-        logits2 = h2 @ W2.t()
-        if use_hb:
-            logits2 = logits2 + hb
-        lse2 = torch.logsumexp(logits2, dim=-1)
-        logp2 = logits2 - lse2[:, None]
-        nll_t2 = F.nll_loss(logp2, tgt, reduction="none")
-        if beta_conj > 0.0:
-            has_c = (conj >= 0) & (conj < vocab) & (conj != tgt)
-            nll_c2 = F.nll_loss(logp2, conj.clamp(min=0, max=vocab - 1), reduction="none")
-            nll2 = torch.where(has_c, (1.0 - beta_conj) * nll_t2 + beta_conj * nll_c2, nll_t2)
-        else:
-            nll2 = nll_t2
-        if z_loss > 0.0:
-            nll2 = nll2 + z_loss * lse2.square()
-        loss2 = (nll2 * w).sum() / w_mean.clamp(min=1.0)
-        loss2.backward()
+            h2 = h.detach().float().clone().requires_grad_(True)
+            W2 = W.detach().float().clone().requires_grad_(True)
+            logits2 = h2 @ W2.t()
+            if use_hb:
+                logits2 = logits2 + hb
+            lse2 = torch.logsumexp(logits2, dim=-1)
+            logp2 = logits2 - lse2[:, None]
+            nll_t2 = F.nll_loss(logp2, tgt, reduction="none")
+            if beta_conj > 0.0:
+                has_c = (conj >= 0) & (conj < vocab) & (conj != tgt)
+                nll_c2 = F.nll_loss(logp2, conj.clamp(min=0, max=vocab - 1), reduction="none")
+                nll2 = torch.where(has_c, (1.0 - beta_conj) * nll_t2 + beta_conj * nll_c2, nll_t2)
+            else:
+                nll2 = nll_t2
+            if z_loss > 0.0:
+                nll2 = nll2 + z_loss * lse2.square()
+            loss2 = (nll2 * w).sum() / w_mean.clamp(min=1.0)
+            loss2.backward()
 
-        l_err = abs(float(loss1.item()) - float(loss2.item()))
-        a_err = abs(float(stats[0].item()) - float((nll_t2 * a_mask).sum().item()))
-        gh_rel = float((h1.grad.float() - h2.grad).norm() / h2.grad.norm().clamp(min=1e-8))
-        gw_rel = float((ws.gW_fp32 - W2.grad).norm() / W2.grad.norm().clamp(min=1e-8))
-        if not (l_err < 1e-2 and a_err < 2e-1 and gh_rel < 2e-2 and gw_rel < 2e-2):
-            return False
-    return True
+            l_err = abs(float(loss1.item()) - float(loss2.item()))
+            a_err = abs(float(stats[0].item()) - float((nll_t2 * a_mask).sum().item()))
+            gh_rel = float((h1.grad.float() - h2.grad).norm() / h2.grad.norm().clamp(min=1e-8))
+            gw_rel = float((ws.gW_fp32 - W2.grad).norm() / W2.grad.norm().clamp(min=1e-8))
+            if not (l_err < 1e-2 and a_err < 2e-1 and gh_rel < 2e-2 and gw_rel < 2e-2):
+                disable_dense_bf16_ce_kernel(vocab, device)
+                return False
+        return True
+    except Exception as exc:
+        if int(os.environ.get("RANK", "0")) == 0:
+            print(f"[warn] verify_dense_bf16_ce fallback: {exc}", flush=True)
+        disable_dense_bf16_ce_kernel(vocab, device)
+        return False

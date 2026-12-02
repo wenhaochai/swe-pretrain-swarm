@@ -4,8 +4,8 @@
   "test_time_adaptation": false,
   "ensemble_mode": "auto (tri_k3 @ 6h / single_inkling_unloop @ 60m)",
   "total_params_B": 1.2743,
-  "submission_sha256": "e2c3cbe674b196ed9fc8f2f4c8a11f76df791a2ace2bbcf446ffeab7a555df5e",
-  "submission_sha256_60m": "61c14b67a97a7ec1e31d92e4ad3a4f00533c43a86f82c96dfe332fe66b8e8028",
+  "submission_sha256": "7aca8c9ae2e4db6edf7c9b00726b105c953213136adfbdf00d638438f0bf4471",
+  "submission_sha256_60m": "a601967e9f4b11be144682ea2bcfce576b69fd4fd464176e727b42a57ad2924e",
   "members": [
     {
       "tag": "m0_mhgau24L",
