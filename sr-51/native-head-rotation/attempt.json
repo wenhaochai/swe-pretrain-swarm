@@ -1,0 +1,7 @@
+{
+  "group": "A",
+  "status": "cpu-control-complete-not-submitted",
+  "job": null,
+  "dev_bpb": null,
+  "conclusion": "Partial stock head rotation alone did not reproduce the consistent scrambled-factor gain; the residual remains unexplained."
+}
