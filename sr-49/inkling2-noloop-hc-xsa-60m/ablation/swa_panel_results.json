@@ -1,0 +1,346 @@
+{
+  "metric": "train-only repo-disjoint supplemental tool_args proxy BPB; lower is better",
+  "seed_mean_bpb": {
+    "raw_final": {
+      "equal_repo": 2.1740405652161643,
+      "pooled": 2.254128094865635
+    },
+    "plain_swa": {
+      "equal_repo": 2.181193827859529,
+      "pooled": 2.2617796752583024
+    },
+    "norm_swa": {
+      "equal_repo": 2.1812177809301736,
+      "pooled": 2.261803665082861
+    }
+  },
+  "seed_paired_deltas": {
+    "plain_swa_minus_raw_final": {
+      "equal_repo": {
+        "mean": 0.0071532626433647994,
+        "improving_seeds": 0
+      },
+      "pooled": {
+        "mean": 0.007651580392667667,
+        "improving_seeds": 0
+      }
+    },
+    "norm_swa_minus_raw_final": {
+      "equal_repo": {
+        "mean": 0.007177215714009311,
+        "improving_seeds": 0
+      },
+      "pooled": {
+        "mean": 0.007675570217225758,
+        "improving_seeds": 0
+      }
+    },
+    "norm_swa_minus_plain_swa": {
+      "equal_repo": {
+        "mean": 2.3953070644511243e-05,
+        "improving_seeds": 0
+      },
+      "pooled": {
+        "mean": 2.398982455809051e-05,
+        "improving_seeds": 0
+      }
+    }
+  },
+  "runs": [
+    {
+      "seed": 101,
+      "coverage": {
+        "seed": 101,
+        "held_out": 24,
+        "original_active": 3,
+        "original_windows": 48,
+        "original_windows_by_active_repo": [
+          9,
+          36,
+          3
+        ],
+        "original_arg_bytes": 6857,
+        "balanced_active": 21,
+        "balanced_windows": 84,
+        "windows_per_balanced_repo": 4,
+        "balanced_arg_bytes": 11033,
+        "within_seed_repo_overlap": 0,
+        "panel_sha256": "e2095b18643e1f8c3bb6b83e1d34793a95ad8dd3bdcf37cfbda3c727100d6865"
+      },
+      "post_update_captures": [
+        88,
+        91,
+        94,
+        97,
+        100,
+        103,
+        106,
+        109,
+        110
+      ],
+      "updates": 110,
+      "raw_replay": {
+        "seed": 101,
+        "arm": "U0_ctrl_ink1p",
+        "step0_loss": 8.48244857788086,
+        "seen_bpb": 1.093758239735965,
+        "unseen_bpb": 2.0631293679954603,
+        "mem_gap": 0.9693711282594952,
+        "stateless_diff": 0.0,
+        "causal_diff": 0.0,
+        "phys_params": 1079040,
+        "wall_s": 142.58909955300624
+      },
+      "proxy_bpb": {
+        "raw_final": {
+          "equal_repo": 2.2062012859739517,
+          "pooled": 2.3015768729243016
+        },
+        "plain_swa": {
+          "equal_repo": 2.215303870044419,
+          "pooled": 2.310608137122537
+        },
+        "norm_swa": {
+          "equal_repo": 2.215326265334428,
+          "pooled": 2.3106305719031557
+        }
+      },
+      "paired_deltas": {
+        "plain_swa_minus_raw_final": {
+          "equal_repo": 0.00910258407046749,
+          "pooled": 0.009031264198235522
+        },
+        "norm_swa_minus_raw_final": {
+          "equal_repo": 0.009124979360476182,
+          "pooled": 0.009053698978854108
+        },
+        "norm_swa_minus_plain_swa": {
+          "equal_repo": 2.2395290008692115e-05,
+          "pooled": 2.2434780618585393e-05
+        }
+      },
+      "elapsed_s": 205.71332908600743
+    },
+    {
+      "seed": 202,
+      "coverage": {
+        "seed": 202,
+        "held_out": 24,
+        "original_active": 2,
+        "original_windows": 48,
+        "original_windows_by_active_repo": [
+          37,
+          11
+        ],
+        "original_arg_bytes": 4762,
+        "balanced_active": 22,
+        "balanced_windows": 88,
+        "windows_per_balanced_repo": 4,
+        "balanced_arg_bytes": 11752,
+        "within_seed_repo_overlap": 0,
+        "panel_sha256": "0bd98b9a5ffd7443419ccda2301287211f5485f4e46858253df6cf8756e1c9b8"
+      },
+      "post_update_captures": [
+        88,
+        91,
+        94,
+        97,
+        100,
+        103,
+        106,
+        109,
+        110
+      ],
+      "updates": 110,
+      "raw_replay": {
+        "seed": 202,
+        "arm": "U0_ctrl_ink1p",
+        "step0_loss": 8.448812484741211,
+        "seen_bpb": 3.5927895212036476,
+        "unseen_bpb": 2.288374556249533,
+        "mem_gap": -1.3044149649541148,
+        "stateless_diff": 0.0,
+        "causal_diff": 0.0,
+        "phys_params": 1079040,
+        "wall_s": 143.31468971600407
+      },
+      "proxy_bpb": {
+        "raw_final": {
+          "equal_repo": 2.0631654444896395,
+          "pooled": 2.171837278686135
+        },
+        "plain_swa": {
+          "equal_repo": 2.072724366028252,
+          "pooled": 2.1821412184660764
+        },
+        "norm_swa": {
+          "equal_repo": 2.0727405365944125,
+          "pooled": 2.182157631394456
+        }
+      },
+      "paired_deltas": {
+        "plain_swa_minus_raw_final": {
+          "equal_repo": 0.009558921538612708,
+          "pooled": 0.010303939779941373
+        },
+        "norm_swa_minus_raw_final": {
+          "equal_repo": 0.00957509210477303,
+          "pooled": 0.010320352708320879
+        },
+        "norm_swa_minus_plain_swa": {
+          "equal_repo": 1.6170566160322863e-05,
+          "pooled": 1.6412928379505587e-05
+        }
+      },
+      "elapsed_s": 207.6766827590036
+    },
+    {
+      "seed": 303,
+      "coverage": {
+        "seed": 303,
+        "held_out": 24,
+        "original_active": 2,
+        "original_windows": 48,
+        "original_windows_by_active_repo": [
+          18,
+          30
+        ],
+        "original_arg_bytes": 5859,
+        "balanced_active": 22,
+        "balanced_windows": 88,
+        "windows_per_balanced_repo": 4,
+        "balanced_arg_bytes": 10426,
+        "within_seed_repo_overlap": 0,
+        "panel_sha256": "fb3be7b23471f762b722590d6a5d82b97a9c23202133bffcdcf2236645bb8741"
+      },
+      "post_update_captures": [
+        88,
+        91,
+        94,
+        97,
+        100,
+        103,
+        106,
+        109,
+        110
+      ],
+      "updates": 110,
+      "raw_replay": {
+        "seed": 303,
+        "arm": "U0_ctrl_ink1p",
+        "step0_loss": 8.46230697631836,
+        "seen_bpb": 2.519242501692079,
+        "unseen_bpb": 1.5109392145677403,
+        "mem_gap": -1.008303287124339,
+        "stateless_diff": 0.0,
+        "causal_diff": 0.0,
+        "phys_params": 1079040,
+        "wall_s": 172.77869367999665
+      },
+      "proxy_bpb": {
+        "raw_final": {
+          "equal_repo": 2.2040937227737945,
+          "pooled": 2.293566596698911
+        },
+        "plain_swa": {
+          "equal_repo": 2.212918596772197,
+          "pooled": 2.30288397418782
+        },
+        "norm_swa": {
+          "equal_repo": 2.212949655929798,
+          "pooled": 2.3029148559772117
+        }
+      },
+      "paired_deltas": {
+        "plain_swa_minus_raw_final": {
+          "equal_repo": 0.008824873998402705,
+          "pooled": 0.009317377488909262
+        },
+        "norm_swa_minus_raw_final": {
+          "equal_repo": 0.008855933156003637,
+          "pooled": 0.009348259278300741
+        },
+        "norm_swa_minus_plain_swa": {
+          "equal_repo": 3.105915760093225e-05,
+          "pooled": 3.088178939147923e-05
+        }
+      },
+      "elapsed_s": 249.28357737099577
+    },
+    {
+      "seed": 404,
+      "coverage": {
+        "seed": 404,
+        "held_out": 24,
+        "original_active": 1,
+        "original_windows": 48,
+        "original_windows_by_active_repo": [
+          48
+        ],
+        "original_arg_bytes": 8686,
+        "balanced_active": 23,
+        "balanced_windows": 92,
+        "windows_per_balanced_repo": 4,
+        "balanced_arg_bytes": 12166,
+        "within_seed_repo_overlap": 0,
+        "panel_sha256": "2d43ba4d385f3c4ad638296b9456c614ac69afb057c8c41b7776617c7f826815"
+      },
+      "post_update_captures": [
+        88,
+        91,
+        94,
+        97,
+        100,
+        103,
+        106,
+        109,
+        110
+      ],
+      "updates": 110,
+      "raw_replay": {
+        "seed": 404,
+        "arm": "U0_ctrl_ink1p",
+        "step0_loss": 8.47964096069336,
+        "seen_bpb": 1.3881061440670361,
+        "unseen_bpb": 3.048067795020044,
+        "mem_gap": 1.659961650953008,
+        "stateless_diff": 0.0,
+        "causal_diff": 0.0,
+        "phys_params": 1079040,
+        "wall_s": 122.39829771299264
+      },
+      "proxy_bpb": {
+        "raw_final": {
+          "equal_repo": 2.2227018076272715,
+          "pooled": 2.249531631153192
+        },
+        "plain_swa": {
+          "equal_repo": 2.223828478593248,
+          "pooled": 2.2514853712567766
+        },
+        "norm_swa": {
+          "equal_repo": 2.223854665862056,
+          "pooled": 2.2515116010566194
+        }
+      },
+      "paired_deltas": {
+        "plain_swa_minus_raw_final": {
+          "equal_repo": 0.0011266709659762952,
+          "pooled": 0.0019537401035845114
+        },
+        "norm_swa_minus_raw_final": {
+          "equal_repo": 0.001152858234784393,
+          "pooled": 0.0019799699034273033
+        },
+        "norm_swa_minus_plain_swa": {
+          "equal_repo": 2.618726880809774e-05,
+          "pooled": 2.6229799842791834e-05
+        }
+      },
+      "elapsed_s": 177.2835957339994
+    }
+  ],
+  "wall_s": 469.3807594509999,
+  "workers": 2,
+  "torch_version": "2.10.0+cu128"
+}
