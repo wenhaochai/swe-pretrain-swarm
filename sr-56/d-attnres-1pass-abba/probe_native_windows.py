@@ -25,7 +25,7 @@ class Codec:
         return self.tok.decode(ids, skip_special_tokens=False)
 
 
-def samples(codec, width=64, natural_probe=None, byte_range=(256,768)):
+def samples(codec, width=64, natural_probe=None, byte_range=(256,768), natural_masks=None):
     assert width >= 2 and width % 2 == 0
     half = width // 2
     fit, probe, seen = [], [], set()
@@ -41,8 +41,8 @@ def samples(codec, width=64, natural_probe=None, byte_range=(256,768)):
             if (test and len(seen)-len(fit) == 16) or (not test and len(fit) == 24):
                 continue
             text = row['text']
-            spans = [s for s in tool_args_spans(text, tool_call_spans(text, assistant_spans(text)))
-                     if byte_range[0] <= span_bytes(text, [s]) <= byte_range[1]]
+            args = tool_args_spans(text, tool_call_spans(text, assistant_spans(text)))
+            spans = [s for s in args if byte_range[0] <= span_bytes(text, [s]) <= byte_range[1]]
             if not spans:
                 continue
             ids = codec.tok.encode(text, add_special_tokens=False).ids
@@ -62,6 +62,8 @@ def samples(codec, width=64, natural_probe=None, byte_range=(256,768)):
                         probe.append((torch.tensor(ids[i-half:min(i+half,end)]), half))
                     nbytes += span_bytes(text, [span])
                 else:
+                    if natural_masks is not None:
+                        natural_masks.append(torch.from_numpy(model_output_mask(text, offsets[natural+1:natural+width], args)))
                     interior = lo + int.from_bytes(h[1:9], 'big') % (end-lo-width+1)
                     fit.append([ (torch.tensor(ids[i:i+width]), half) for i in (natural,lo-half,interior)])
                 seen.add(repo)

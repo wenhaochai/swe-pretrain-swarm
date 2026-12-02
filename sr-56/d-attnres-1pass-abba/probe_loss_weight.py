@@ -41,7 +41,7 @@ def split_samples():
     return *groups, list(map(len, repos))
 
 
-def fit_model(data, seed, weight, shift=False, vocab=256, midpoint=None, reset=False):
+def fit_model(data, seed, weight, shift=False, vocab=256, midpoint=None, reset=False, target_masks=None):
     cfg = dict(t.M.CONFIG, loop_num_passes=1, checkpoint_loop=False, vocab=vocab, hidden=32, inter=48,
                layers=7, loop_start=3, loop_end=6, heads=2, kv_heads=1, head_dim=16, d_rel=4,
                rel_extent=64, sliding_window_size=64, seq_len=128 if midpoint is None else 2*midpoint)
@@ -51,7 +51,13 @@ def fit_model(data, seed, weight, shift=False, vocab=256, midpoint=None, reset=F
         cu = torch.tensor([0,midpoint,len(ids)] if reset else [0,len(ids)], dtype=torch.int32)
         z = model.lm_head(model.hidden(ids, cu).float())
         per_byte = F.cross_entropy(z[:-1], ids[1:], reduction='none')
-        weights = torch.ones_like(per_byte); weights[start-1:] = weight
+        weights = torch.ones_like(per_byte)
+        if target_masks is None:
+            weights[start-1:] = weight
+        else:
+            mask = target_masks[i]
+            assert mask.dtype == torch.bool and mask.shape == weights.shape
+            weights[mask] = weight
         if shift:
             weights = weights.roll(len(weights)//2)
         if midpoint is not None:
