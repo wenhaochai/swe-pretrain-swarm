@@ -1,1 +1,10 @@
-{"status":"two_seed_cpu_training_started","notes":"Two new CPU treatment fits, previously measured controls; GPU slot unresolved. Local diagnostic, not a submission.","submission_sha256":null,"run":null,"job":null,"dev_bpb":null,"dev_bpb_tool_args":null,"total_seconds":null}
+{
+  "status": "completed_train_only_do_not_advance",
+  "notes": "Mixed signs at matched steps. Retain beta_conj_max .10. No GPU submission or dev result.",
+  "submission_sha256": null,
+  "run": null,
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}

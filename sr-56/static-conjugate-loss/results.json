@@ -1,0 +1,78 @@
+[
+  {
+    "seed": 56,
+    "beta_conj_max": 0.0,
+    "mapped_vocab": 229,
+    "tokenizer": "bf15c50d0331c710f3ac231f679573c858e7c66d9687b0b1cb54e650d9e65dfd",
+    "stage": [
+      10,
+      24,
+      14
+    ],
+    "padded": 63488,
+    "vocab": 8192,
+    "source_tokens": 4941505,
+    "panels": {
+      "third": {
+        "control": 3.0211663082132634,
+        "zero": 3.0528928712283827,
+        "delta": 0.031726563015119336,
+        "wins": 12,
+        "bytes": 5177,
+        "targets": 1898,
+        "mapped_eval": 268,
+        "checks": 8,
+        "digest": "a0773ccdb5826bf67990dc9e8da205ef01f23fa8153648e3b4f9ed6b18446e20"
+      },
+      "fresh": {
+        "control": 3.021366288751798,
+        "zero": 3.040765396156815,
+        "delta": 0.019399107405016824,
+        "wins": 16,
+        "bytes": 5490,
+        "targets": 1987,
+        "mapped_eval": 291,
+        "checks": 8,
+        "digest": "35cc18444011e5d680281283140187c4568fcbc5a2cf47ff586f4179fed71c15"
+      }
+    }
+  },
+  {
+    "seed": 57,
+    "beta_conj_max": 0.0,
+    "mapped_vocab": 228,
+    "tokenizer": "ccf2e984e700dcf4f071db206f2da2c77b780521f2c6c2b2e0cd3195fd446f46",
+    "stage": [
+      10,
+      24,
+      14
+    ],
+    "padded": 63488,
+    "vocab": 8192,
+    "source_tokens": 4941505,
+    "panels": {
+      "third": {
+        "control": 3.004111264421255,
+        "zero": 2.997103952773754,
+        "delta": -0.007007311647500902,
+        "wins": 29,
+        "bytes": 5177,
+        "targets": 1866,
+        "mapped_eval": 266,
+        "checks": 8,
+        "digest": "a0773ccdb5826bf67990dc9e8da205ef01f23fa8153648e3b4f9ed6b18446e20"
+      },
+      "fresh": {
+        "control": 3.0195602130694468,
+        "zero": 3.0107720402420544,
+        "delta": -0.008788172827392415,
+        "wins": 29,
+        "bytes": 5490,
+        "targets": 1961,
+        "mapped_eval": 291,
+        "checks": 8,
+        "digest": "35cc18444011e5d680281283140187c4568fcbc5a2cf47ff586f4179fed71c15"
+      }
+    }
+  }
+]
