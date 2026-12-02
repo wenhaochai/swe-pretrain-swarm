@@ -1,6 +1,6 @@
-"""[A][15m] `Inkling2MoE` (`--moe_enable 1`) & Paired Dense `Inkling 2 Mini` (`--moe_enable 0`) Speedrun Trainer (`sr-13`).
+"""[A][equal-step 3349] `Inkling2MoE` (`--moe_enable 1`) & Paired Dense `Inkling 2 Mini` (`--moe_enable 0`) Speedrun Trainer (`sr-13`).
 
-Architecture & Training Stack (Group A — New Trunk, 100% Stateless Static Scoring, Rule 1 Compliant):
+Architecture & Training Stack (Group A — New Trunk, Equal-Step vs Static GAU `nanotb/153`, 100% Stateless Static Scoring):
   1. Official `Inkling 2 Mini` Looped Trunk (`D=1024, H=16, KV=4, hd=64`, `12` physical layers -> `24` logical visits:
      `3` prelude + `3 x 6` looped core + `3` coda; `5:1` sliding-1024 : full-32K with SM90 0-spill `InklingAttnFused`;
      4-tap causal K/V + post-attn/post-MLP short-convs; `BlockAttnRes` + rank-16 `MessageGate`).
@@ -34,6 +34,7 @@ import math
 import shutil
 import sys
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -119,18 +120,18 @@ def parse():
     ap.add_argument("--bema_gamma", type=float, default=0.22)
     ap.add_argument("--swa_every", type=int, default=15)
 
-    # Data pipeline / CopyTikTok BPE (tuned for fast 15m startup while scaling cleanly to 60m/6h)
+    # Data pipeline / CopyTikTok BPE (full 48,035-session primary corpus, PyArrow PackedBytes fast decode)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=128)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--meta_timeout_s", type=float, default=260.0)
     ap.add_argument("--target_vocab", type=int, default=32768)
-    ap.add_argument("--tok_fit_docs", type=int, default=1600)
+    ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
-    ap.add_argument("--tok_fit_max_mb", type=float, default=32.0)
+    ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
-    ap.add_argument("--retok_max_s", type=float, default=45.0)
+    ap.add_argument("--retok_max_s", type=float, default=600.0)
     ap.add_argument("--tier_a_frac", type=float, default=0.88)
     ap.add_argument("--repo_alpha", type=float, default=0.30)
     ap.add_argument("--res0_rel", type=float, default=0.33)
@@ -155,12 +156,12 @@ def parse():
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
 
-    # CE Workspace, Eval Milestones & Wall-Clock Budget (`815s` train + `~40s` dev score = `~855s <= 900s`)
+    # CE Workspace, Eval Milestones & Fixed Equal-Step (`3349` steps == `nanotb/153` static GAU control)
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--target_train_wall", type=float, default=float(os.environ.get("NANOTB_TARGET_TRAIN_WALL", "815.0")))
-    ap.add_argument("--post_reserve_s", type=float, default=20.0)
-    ap.add_argument("--max_steps", type=int, default=int(os.environ.get("MAX_STEPS", "0")))
+    ap.add_argument("--target_train_wall", type=float, default=float(os.environ.get("NANOTB_TARGET_TRAIN_WALL", "0.0")))
+    ap.add_argument("--post_reserve_s", type=float, default=90.0)
+    ap.add_argument("--max_steps", type=int, default=int(os.environ.get("MAX_STEPS", "3349")))
     ap.add_argument("--eval_every_steps", type=int, default=500)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=25)
@@ -320,58 +321,62 @@ def eval_windows_tool_args_bpb(
     """LPT-window-sharded `tool_args` BPB evaluator (`KNOWN_FAILURES.draft.md` #1 & #2 safe)."""
     was_training = model.training
     model.eval()
+    model.mark_weights_dirty()
     eos_id = int(model.c["eos_id"])
     ln2 = math.log(2.0)
     tot_bits = 0.0
     tot_bytes = 0.0
 
-    with M.uncompiled_blocks():
-        for _, a_lo, a_hi, sf in my_wins:
-            if deadline_t is not None and time.perf_counter() >= deadline_t:
-                break
-            ids_np = np.asarray(toks[a_lo:a_hi], dtype=np.int64)
-            tags_np = np.asarray(cats_mmap[a_lo:a_hi], dtype=np.uint8)
-            T_w = len(ids_np)
-            if T_w <= sf:
-                continue
-            arg_mask = (tags_np[sf:] == 6) | (tags_np[sf:] == 7)
-            if not bool(arg_mask.any()):
-                continue
-            arg_bytes = float(ctok.pb_lens[ids_np[sf:][arg_mask]].sum())
-            if arg_bytes <= 0.0:
-                continue
+    try:
+        with M.uncompiled_blocks():
+            for _, a_lo, a_hi, sf in my_wins:
+                if deadline_t is not None and time.perf_counter() >= deadline_t:
+                    break
+                ids_np = np.asarray(toks[a_lo:a_hi], dtype=np.int64)
+                tags_np = np.asarray(cats_mmap[a_lo:a_hi], dtype=np.uint8)
+                T_w = len(ids_np)
+                if T_w <= sf:
+                    continue
+                arg_mask = (tags_np[sf:] == 6) | (tags_np[sf:] == 7)
+                if not bool(arg_mask.any()):
+                    continue
+                arg_bytes = float(ctok.pb_lens[ids_np[sf:][arg_mask]].sum())
+                if arg_bytes <= 0.0:
+                    continue
 
-            ids_2d = torch.from_numpy(ids_np)[None].to(device=device, dtype=torch.long)
-            cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)
-            h = model.hidden(ids_2d.reshape(-1), cu, mx)
+                ids_2d = torch.from_numpy(ids_np)[None].to(device=device, dtype=torch.long)
+                cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)
+                h = model.hidden(ids_2d.reshape(-1), cu, mx)
 
-            # Evaluate CE only on scored positions `p in [sf-1 .. T_w-2]` where `arg_mask` is True!
-            rel_pos = np.flatnonzero(arg_mask)
-            pred_pos = torch.from_numpy(rel_pos + (sf - 1)).to(device=device, dtype=torch.long)
-            tgt_ids = torch.from_numpy(ids_np[sf:][rel_pos]).to(device=device, dtype=torch.long)
-            h_sel = h.index_select(0, pred_pos).float()
-            n_sel = h_sel.shape[0]
-            bits_w = 0.0
-            for c0 in range(0, n_sel, 2048):
-                c1 = min(c0 + 2048, n_sel)
-                logits_c = torch.mm(h_sel[c0:c1], wh_fp32.t())
-                nll_c = F.cross_entropy(logits_c, tgt_ids[c0:c1], reduction="sum")
-                bits_w += float(nll_c.double().item()) / ln2
-            tot_bits += bits_w
-            tot_bytes += arg_bytes
+                # Evaluate CE only on scored positions `p in [sf-1 .. T_w-2]` where `arg_mask` is True!
+                rel_pos = np.flatnonzero(arg_mask)
+                pred_pos = torch.from_numpy(rel_pos + (sf - 1)).to(device=device, dtype=torch.long)
+                tgt_ids = torch.from_numpy(ids_np[sf:][rel_pos]).to(device=device, dtype=torch.long)
+                h_sel = h.index_select(0, pred_pos).float()
+                n_sel = h_sel.shape[0]
+                bits_w = 0.0
+                for c0 in range(0, n_sel, 2048):
+                    c1 = min(c0 + 2048, n_sel)
+                    logits_c = torch.mm(h_sel[c0:c1], wh_fp32.t())
+                    nll_c = F.cross_entropy(logits_c, tgt_ids[c0:c1], reduction="sum")
+                    bits_w += float(nll_c.double().item()) / ln2
+                tot_bits += bits_w
+                tot_bytes += arg_bytes
+    finally:
+        if was_training:
+            model.mark_weights_dirty()
+            model.train()
 
     vec = torch.tensor([tot_bits, tot_bytes], dtype=torch.float64, device=device)
     if use_ddp and dist.is_initialized():
         dist.all_reduce(vec, op=dist.ReduceOp.SUM)
-    if was_training:
-        model.train()
     denom = float(vec[1].item())
     return float(vec[0].item() / denom) if denom > 0.0 else float("inf")
 
 
 @torch.no_grad()
 def verify_runner_causality(runner: M._M, ctok: M.CopyTikTok, seq_len: int) -> float:
-    """In-run suffix-perturbation & EOS-injection causality + statelessness check matching `nanotb.bpb` (`tol <= 1e-3`)."""
+    """In-run suffix-perturbation, EOS-injection causality & cross-length statelessness check (`nanotb/219` safe)."""
     T_full = min(int(seq_len), 1536)
     if T_full < 16:
         return 0.0
@@ -392,6 +397,12 @@ def verify_runner_causality(runner: M._M, ctok: M.CopyTikTok, seq_len: int) -> f
                 y[0, cut + 2] = int(ctok.eos_id)
             ly = runner.logits(y)
             worst = max(worst, float((lx[:, :cut + 1].float() - ly[:, :cut + 1].float()).abs().max().item()))
+        # Interleave distinct odd/short window lengths before re-scoring `x` (`nanotb/219` stateless check)
+        for T_other in (max(7, T_chk // 5 + 3), min(int(seq_len), T_chk + 131)):
+            z = torch.randint(0, max(2, V - 16), (1, T_other), generator=g, dtype=torch.long)
+            if T_other > 32:
+                z[0, T_other // 3] = int(ctok.eos_id)
+            _ = runner.logits(z)
         lx2 = runner.logits(x)
         worst = max(worst, float((lx.float() - lx2.float()).abs().max().item()))
     return worst
@@ -444,37 +455,44 @@ def _run_main():
         train_dir = resolve_train_split_dir(args.data)
         tok_src_path = M.resolve_tokenizer_path(out_dir=None, data_dir=train_dir)
         src_toks, src_offs = DP.load_source_tokens(train_dir)
+        n_src_docs = int(len(src_offs))
         src_dec = DP.SourceDecoder(tok_src_path)
 
         # 1. Launch async `-I` isolated metadata scanner on rank 0 (overlapped with setup & early steps via `[meta-hotswap]`)
-        meta_scanner = DP.AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 else None
-
-        repo_hints_src = DP.extract_fast_repo_hints(src_toks, src_offs, src_dec) if rank == 0 else []
-        k_pool_src = 16 if smoke_mode else max(128, 2 * int(args.holdout_docs_total))
-        pre_hold_src = (
-            DP.pick_pre_holdout_src_pool(src_offs, repo_hints_src, k_pool=k_pool_src, seed=args.seed, seq_len=int(args.seq_len))
-            if rank == 0
-            else set()
-        )
-
-        # 2. Fit `CopyTikTok` BPE strictly on `/data/train` and save `custom_tokenizer.pkl`
+        meta_scanner = None
+        repo_hints_src = []
+        pre_hold_src = set()
         t_tok0 = time.perf_counter()
         ctok_pkl_path = os.path.join(args.out, "custom_tokenizer.pkl")
+        tok_fit_err = [None]
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            ctok = DP.fit_copy_tokenizer(
-                src_toks, src_offs, src_dec,
-                target_vocab=args.target_vocab,
-                fit_docs=64 if smoke_mode else args.tok_fit_docs,
-                seed=args.seed,
-                exclude_src_set=pre_hold_src,
-                slice_toks=args.tok_fit_slice_toks,
-                max_mb=4.0 if smoke_mode else args.tok_fit_max_mb,
-                tc_frac=args.tok_fit_tc_frac,
-            )
-            ctok.save(ctok_pkl_path)
+            try:
+                meta_scanner = DP.AsyncMetadataScanner(train_dir, n_src_docs, timeout_s=args.meta_timeout_s)
+                repo_hints_src = DP.extract_fast_repo_hints(src_toks, src_offs, src_dec)
+                k_pool_src = 16 if smoke_mode else max(128, 2 * int(args.holdout_docs_total))
+                pre_hold_src = DP.pick_pre_holdout_src_pool(
+                    src_offs, repo_hints_src, k_pool=k_pool_src, seed=args.seed, seq_len=int(args.seq_len)
+                )
+                # 2. Fit `CopyTikTok` BPE strictly on `/data/train` and save `custom_tokenizer.pkl`
+                os.makedirs(args.out, exist_ok=True)
+                ctok = DP.fit_copy_tokenizer(
+                    src_toks, src_offs, src_dec,
+                    target_vocab=args.target_vocab,
+                    fit_docs=64 if smoke_mode else args.tok_fit_docs,
+                    seed=args.seed,
+                    exclude_src_set=pre_hold_src,
+                    slice_toks=args.tok_fit_slice_toks,
+                    max_mb=4.0 if smoke_mode else args.tok_fit_max_mb,
+                    tc_frac=args.tok_fit_tc_frac,
+                )
+                ctok.save(ctok_pkl_path)
+            except Exception as exc:
+                traceback.print_exc()
+                tok_fit_err = [repr(exc)]
         if use_ddp:
-            dist.barrier()
+            dist.broadcast_object_list(tok_fit_err, src=0)
+        if tok_fit_err[0] is not None:
+            raise RuntimeError(f"Rank-0 tokenizer setup failed: {tok_fit_err[0]}")
         if rank != 0:
             ctok = M.CopyTikTok.load_file(ctok_pkl_path)
         t_tok_fit = time.perf_counter() - t_tok0
@@ -674,7 +692,7 @@ def _run_main():
         def _slice_raw_meta(rm):
             if rm is None:
                 return None
-            if len(doc_indices) != len(src_offs):
+            if len(doc_indices) != n_src_docs:
                 res_full, repos_full, insts_full = rm
                 idx_np = np.asarray(doc_indices, dtype=np.int64)
                 return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
@@ -682,55 +700,60 @@ def _run_main():
 
         k_tot = min(8, max(4, len(offs) // 8)) if smoke_mode else min(int(args.holdout_docs_total), max(16, len(offs) // 12))
         pre_hold_retok = []
+        plan_err = None
         if rank == 0:
-            if len(doc_indices) != len(src_offs):
-                repo_hints = [repo_hints_src[int(i)] for i in doc_indices]
-                pre_hold_retok = [new_i for new_i, src_i in enumerate(doc_indices) if int(src_i) in pre_hold_src]
-            else:
-                repo_hints = repo_hints_src
-                pre_hold_retok = sorted(int(i) for i in pre_hold_src if 0 <= int(i) < len(offs))
+            try:
+                if len(doc_indices) != n_src_docs:
+                    repo_hints = [repo_hints_src[int(i)] for i in doc_indices]
+                    pre_hold_retok = [new_i for new_i, src_i in enumerate(doc_indices) if int(src_i) in pre_hold_src]
+                else:
+                    repo_hints = repo_hints_src
+                    pre_hold_retok = sorted(int(i) for i in pre_hold_src if 0 <= int(i) < len(offs))
 
-            raw_meta, meta_s, meta_err, meta_done = (
-                meta_scanner.try_join(wait_s=0.10) if meta_scanner is not None else (None, 0.0, None, True)
-            )
-            prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = DP.compute_prompt_hashes_and_shards(
-                toks, offs, tagger, args.stratify_shards, args.seed + 1000
-            )
-            if meta_done and raw_meta is not None:
-                meta = _slice_raw_meta(raw_meta)
-                cal_docs = [
-                    int(d) for d in DP.pick_unseen_holdout_docs(
-                        offs, meta, prompt_hashes, k_tot, args.seed, T_final,
-                        candidate_docs=(pre_hold_retok if pre_hold_retok else None), prefer_resolved=True,
-                    )
-                ]
-                train_excl_docs = list(cal_docs)
-                meta_pending = False
-            else:
-                meta = (
-                    (np.full(len(offs), -1, dtype=np.int8), repo_hints, [""] * len(offs))
-                    if any(repo_hints)
-                    else None
+                raw_meta, meta_s, meta_err, meta_done = (
+                    meta_scanner.try_join(wait_s=0.10) if meta_scanner is not None else (None, 0.0, None, True)
                 )
-                cal_docs = [
-                    int(d) for d in DP.pick_unseen_holdout_docs(
-                        offs, meta, prompt_hashes, k_tot, args.seed, T_final,
-                        candidate_docs=(pre_hold_retok if pre_hold_retok else None), prefer_resolved=False,
+                prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = DP.compute_prompt_hashes_and_shards(
+                    toks, offs, tagger, args.stratify_shards, args.seed + 1000
+                )
+                if meta_done and raw_meta is not None:
+                    meta = _slice_raw_meta(raw_meta)
+                    cal_docs = [
+                        int(d) for d in DP.pick_unseen_holdout_docs(
+                            offs, meta, prompt_hashes, k_tot, args.seed, T_final,
+                            candidate_docs=(pre_hold_retok if pre_hold_retok else None), prefer_resolved=True,
+                        )
+                    ]
+                    train_excl_docs = list(cal_docs)
+                    meta_pending = False
+                else:
+                    meta = (
+                        (np.full(len(offs), -1, dtype=np.int8), repo_hints, [""] * len(offs))
+                        if any(repo_hints)
+                        else None
                     )
-                ]
-                # Keep entire `pre_hold_retok` pool excluded from training & PMI until `[meta-hotswap]` narrows `cal_docs`!
-                train_excl_docs = sorted(set(pre_hold_retok) | set(cal_docs))
-                meta_pending = not bool(meta_done)
+                    cal_docs = [
+                        int(d) for d in DP.pick_unseen_holdout_docs(
+                            offs, meta, prompt_hashes, k_tot, args.seed, T_final,
+                            candidate_docs=(pre_hold_retok if pre_hold_retok else None), prefer_resolved=False,
+                        )
+                    ]
+                    # Keep entire `pre_hold_retok` pool excluded from training & PMI until `[meta-hotswap]` narrows `cal_docs`!
+                    train_excl_docs = sorted(set(pre_hold_retok) | set(cal_docs))
+                    meta_pending = not bool(meta_done)
 
-            excl_set_init = set(train_excl_docs)
-            non_hold = [i for i in range(len(offs)) if i not in excl_set_init and (int(offs[i, 1]) - int(offs[i, 0])) >= 256]
-            rng_seen = np.random.default_rng((args.seed, 77711))
-            n_seen = min(len(non_hold), 4 if smoke_mode else 16)
-            seen_docs = sorted(int(x) for x in rng_seen.choice(non_hold, size=n_seen, replace=False)) if n_seen > 0 else []
-            plan_pkg = (
-                meta, prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards,
-                cal_docs, train_excl_docs, seen_docs, meta_s, meta_err, meta_pending,
-            )
+                excl_set_init = set(train_excl_docs)
+                non_hold = [i for i in range(len(offs)) if i not in excl_set_init and (int(offs[i, 1]) - int(offs[i, 0])) >= 256]
+                rng_seen = np.random.default_rng((args.seed, 77711))
+                n_seen = min(len(non_hold), 4 if smoke_mode else 16)
+                seen_docs = sorted(int(x) for x in rng_seen.choice(non_hold, size=n_seen, replace=False)) if n_seen > 0 else []
+                plan_pkg = (
+                    meta, prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards,
+                    cal_docs, train_excl_docs, seen_docs, meta_s, meta_err, meta_pending, None,
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                plan_pkg = (None, None, None, None, 0, 1, [], [], [], 0.0, None, False, repr(exc))
         else:
             plan_pkg = None
 
@@ -740,8 +763,10 @@ def _run_main():
             plan_pkg = obj[0]
         (
             meta, prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards,
-            cal_docs, train_excl_docs, seen_docs, meta_s, meta_err, meta_pending,
+            cal_docs, train_excl_docs, seen_docs, meta_s, meta_err, meta_pending, plan_err,
         ) = plan_pkg
+        if plan_err is not None:
+            raise RuntimeError(f"Rank-0 selection plan failed: {plan_err}")
         holdout_set = set(train_excl_docs)
 
         # 5b. Zero-FLOP `Directed +1 Positive-PMI SVD` Lexical Init strictly on non-holdout `/data/train` (`sr-51`)
@@ -749,18 +774,22 @@ def _run_main():
         t_pmi0 = time.perf_counter()
         if bool(args.use_pmi_init) and len(offs) >= 4:
             if rank == 0:
-                r_pmi = int(args.pmi_rank) if int(args.pmi_rank) > 0 else max(8, min(64, int(mcfg["hidden"]) // 16))
-                n_pmi_pairs = 65536 if smoke_mode else int(args.pmi_pairs)
-                p_left, p_right = LEX.sample_non_holdout_pairs(toks, offs, holdout_set, n_pmi_pairs, args.seed)
-                if p_left.numel() >= 64:
-                    uv_pmi = LEX.fit_pmi_factors(p_left, p_right, ctok.vocab_size, r_pmi, seed=args.seed)
-                    pmi_width = LEX.install_pmi_init(
-                        model.embed.weight.data,
-                        model.lm_head.weight.data,
-                        uv_pmi,
-                        special_ids=ctok.special_tokens.values(),
-                        seed=args.seed,
-                    )
+                try:
+                    r_pmi = int(args.pmi_rank) if int(args.pmi_rank) > 0 else max(8, min(64, int(mcfg["hidden"]) // 16))
+                    n_pmi_pairs = 65536 if smoke_mode else int(args.pmi_pairs)
+                    p_left, p_right = LEX.sample_non_holdout_pairs(toks, offs, holdout_set, n_pmi_pairs, args.seed)
+                    if p_left.numel() >= 64:
+                        uv_pmi = LEX.fit_pmi_factors(p_left, p_right, ctok.vocab_size, r_pmi, seed=args.seed)
+                        pmi_width = LEX.install_pmi_init(
+                            model.embed.weight.data,
+                            model.lm_head.weight.data,
+                            uv_pmi,
+                            special_ids=ctok.special_tokens.values(),
+                            seed=args.seed,
+                        )
+                except Exception:
+                    traceback.print_exc()
+                    pmi_width = -1
             if use_ddp and world > 1:
                 pw_t = torch.tensor([pmi_width], dtype=torch.int64, device=device)
                 dist.broadcast(pw_t, src=0)
@@ -768,6 +797,8 @@ def _run_main():
                 if pmi_width > 0:
                     dist.broadcast(model.embed.weight.data, src=0)
                     dist.broadcast(model.lm_head.weight.data, src=0)
+            if pmi_width < 0:
+                raise RuntimeError("Rank-0 PMI initialization failed")
             if pmi_width > 0:
                 model.mark_weights_dirty()
                 opt.reset_from_model()
@@ -976,8 +1007,8 @@ def _run_main():
 
         # 7. Compute trunk training wall budget from `t_wall0` (leaving `post_reserve_s` for SWA gate + save)
         raw_budget_s = float(clock.budget_seconds())
-        safe_judge_cap = max(60.0, raw_budget_s - 600.0)
-        post_res = 2.0 if args.max_steps > 0 else float(args.post_reserve_s)
+        safe_judge_cap = max(60.0, raw_budget_s - 450.0)
+        post_res = 2.0 if smoke_mode else float(args.post_reserve_s)
         wall_so_far = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_so_far], dtype=torch.float64, device=device)
         if use_ddp:
@@ -1030,7 +1061,7 @@ def _run_main():
         milestone_evals = []
         curve_path = os.path.join(args.out, "train_curve.jsonl")
         curve_fp = open(curve_path, "w", encoding="utf-8") if rank == 0 else None
-        ctrl_t = torch.zeros(2, dtype=torch.float64, device=device)
+        ctrl_t = torch.zeros(3, dtype=torch.float64, device=device)
         elapsed_loop = 0.0
         avg_dt = 0.16
         last_sync_step = 0
@@ -1052,20 +1083,24 @@ def _run_main():
 
             hs_pkg = None
             if rank == 0:
-                raw_m, ms_now, merr_now, mdone_now = (
-                    meta_scanner.try_join(wait_s=wait_s) if meta_scanner is not None else (None, meta_s, meta_err, True)
-                )
-                if mdone_now and raw_m is not None:
-                    m_sliced = _slice_raw_meta(raw_m)
-                    c_new = [
-                        int(d) for d in DP.pick_unseen_holdout_docs(
-                            offs, m_sliced, prompt_hashes, k_tot, args.seed, T_final,
-                            candidate_docs=(pre_hold_retok if pre_hold_retok else None), prefer_resolved=True,
-                        )
-                    ]
-                    hs_pkg = (True, True, m_sliced, c_new, ms_now, merr_now)
-                else:
-                    hs_pkg = (bool(mdone_now), False, None, None, ms_now, merr_now)
+                try:
+                    raw_m, ms_now, merr_now, mdone_now = (
+                        meta_scanner.try_join(wait_s=wait_s) if meta_scanner is not None else (None, meta_s, meta_err, True)
+                    )
+                    if mdone_now and raw_m is not None:
+                        m_sliced = _slice_raw_meta(raw_m)
+                        c_new = [
+                            int(d) for d in DP.pick_unseen_holdout_docs(
+                                offs, m_sliced, prompt_hashes, k_tot, args.seed, T_final,
+                                candidate_docs=(pre_hold_retok if pre_hold_retok else None), prefer_resolved=True,
+                            )
+                        ]
+                        hs_pkg = (True, True, m_sliced, c_new, ms_now, merr_now)
+                    else:
+                        hs_pkg = (bool(mdone_now), False, None, None, ms_now, merr_now)
+                except Exception as exc:
+                    traceback.print_exc()
+                    hs_pkg = (True, False, None, None, meta_s, repr(exc))
             if use_ddp:
                 obj_hs = [hs_pkg]
                 dist.broadcast_object_list(obj_hs, src=0)
@@ -1156,21 +1191,32 @@ def _run_main():
 
                 go = clock.stop()
 
+                # `near_boundary` depends ONLY on deterministic step counters and previously broadcast `elapsed_loop`,
+                # never on per-rank `clock.stop()` (`sr-71/d-inkling-attnres@8f13171b` collective safety).
                 near_boundary = (
                     step <= 4
                     or (step % 8 == 0)
-                    or (not go)
+                    or (args.max_steps > 0 and step >= args.max_steps)
+                    or (args.eval_every_steps > 0 and step % int(args.eval_every_steps) == 0)
                     or (cur_stage_idx + 1 < len(stages) and abs(t_frac_sched - cur_end_frac) < 0.025)
-                    or (args.max_steps == 0 and elapsed_loop >= max(0.0, trunk_budget_s - 20.0))
+                    or (elapsed_loop >= max(0.0, trunk_budget_s - 30.0))
                 )
+                stop_now = False
                 if near_boundary:
                     if rank == 0:
-                        ctrl_t[0] = max(0.0, time.perf_counter() - t_loop0)
+                        el_r0 = max(0.0, time.perf_counter() - t_loop0)
+                        stop_r0 = (
+                            (not go)
+                            or (el_r0 >= trunk_budget_s)
+                            or (args.max_steps > 0 and step >= args.max_steps)
+                        )
+                        ctrl_t[0] = el_r0
                         ctrl_t[1] = (
                             1.0
-                            if (meta_pending and meta_scanner is not None and meta_scanner.ready() and go)
+                            if (meta_pending and meta_scanner is not None and meta_scanner.ready() and not stop_r0)
                             else 0.0
                         )
+                        ctrl_t[2] = 1.0 if stop_r0 else 0.0
                     if use_ddp:
                         dist.broadcast(ctrl_t, src=0)
                     new_s = float(ctrl_t[0].item())
@@ -1179,12 +1225,14 @@ def _run_main():
                     last_sync_s = new_s
                     last_sync_step = step
                     elapsed_loop = new_s
+                    stop_now = float(ctrl_t[2].item()) > 0.5
                     if float(ctrl_t[1].item()) > 0.5:
                         _apply_meta_hotswap(wait_s=0.05, restart_loader=True)
                 else:
                     elapsed_loop = last_sync_s + (step - last_sync_step) * avg_dt
+                    stop_now = (args.max_steps > 0 and step >= args.max_steps)
 
-                if rank == 0 and (step == 1 or step % args.log_every == 0 or not go):
+                if rank == 0 and (step == 1 or step % args.log_every == 0 or stop_now):
                     anll, acnt = args_stats_out
                     args_nll = float((anll / acnt.clamp(min=1.0)).item())
                     stg_dt = max(1e-6, elapsed_loop - stage_start_s)
@@ -1220,8 +1268,9 @@ def _run_main():
                 # Fast equal-step/token & equal-wall milestone evaluation on LPT-sharded unseen & seen windows
                 if (
                     args.eval_every_steps > 0
-                    and not smoke_mode
+                    and (not smoke_mode or int(args.eval_every_steps) < int(args.max_steps))
                     and step % int(args.eval_every_steps) == 0
+                    and not stop_now
                     and elapsed_loop < trunk_budget_s - 25.0
                 ):
                     dl_ms = t_wall0 + hard_stop_wall - post_res - 5.0
@@ -1243,8 +1292,7 @@ def _run_main():
                     if rank == 0:
                         print(f"[{arch_tag} milestone] {ms_rec}", flush=True)
 
-                stop_wall = (args.max_steps == 0 and elapsed_loop >= trunk_budget_s)
-                if (not go) or stop_wall or (args.max_steps > 0 and step >= args.max_steps):
+                if stop_now:
                     stg_dt = max(1e-6, elapsed_loop - stage_start_s)
                     stage_log.append({
                         "stage": cur_stage_idx + 1,
@@ -1263,6 +1311,7 @@ def _run_main():
                         if rank == 0:
                             ctrl_t[0] = max(0.0, time.perf_counter() - t_loop0)
                             ctrl_t[1] = 0.0
+                            ctrl_t[2] = 0.0
                         if use_ddp:
                             dist.broadcast(ctrl_t, src=0)
                         elapsed_loop = float(ctrl_t[0].item())
@@ -1326,7 +1375,7 @@ def _run_main():
             opt.update_swa(update_late=True)
         opt.sync_fp32_to_model()
 
-        post_deadline = t_wall0 + hard_stop_wall - 4.0 if args.max_steps == 0 else None
+        post_deadline = t_wall0 + hard_stop_wall - 6.0 if not smoke_mode else None
         bpb_final = eval_windows_tool_args_bpb(
             model, model.lm_head.weight.float(), ctok, toks, cats_mmap, cal_wins_my, device, use_ddp, deadline_t=post_deadline
         )
@@ -1339,20 +1388,28 @@ def _run_main():
         }
         if bool(args.use_swa) and opt.swa_n >= 2 and len(cal_docs) > 0 and math.isfinite(bpb_final):
             gm = float(args.bema_gamma)
-            swa_arms = []
+            swa_arms = [
+                ("half_late", (0.5, 0.0, 0.5, 0.0), (0.5, 0.0, 0.5, 0.0)),
+                ("half_broad", (0.5, 0.5, 0.0, 0.0), (0.5, 0.5, 0.0, 0.0)),
+                ("blend70_late", (0.3, 0.0, 0.7, 0.0), (0.3, 0.0, 0.7, 0.0)),
+            ]
             if opt.swa_late_n >= 2:
                 swa_arms.append(("swa_late", (0.0, 0.0, 1.0, 0.0), (0.0, 0.0, 1.0, 0.0)))
             if gm > 0.0:
                 swa_arms.append(("bema_broad", (0.0, 1.0 + gm, 0.0, -gm), (0.0, 1.0 + gm, 0.0, -gm)))
             swa_arms.extend([
                 ("swa_broad", (0.0, 1.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0)),
-                ("half_late", (0.5, 0.0, 0.5, 0.0), (0.5, 0.0, 0.5, 0.0)),
                 ("swa_trunk_only", (0.0, 0.0, 1.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
             ])
             arm_scores = {"final": round(bpb_final, 6)}
             best_name, best_bpb, best_spec = "final", bpb_final, None
+            arm_go = torch.ones(1, dtype=torch.int64, device=device)
             for aname, tw, hw in swa_arms:
-                if post_deadline is not None and time.perf_counter() >= post_deadline - 1.5:
+                if rank == 0:
+                    arm_go[0] = 0 if (post_deadline is not None and time.perf_counter() >= post_deadline - 3.0) else 1
+                if use_ddp:
+                    dist.broadcast(arm_go, src=0)
+                if int(arm_go.item()) == 0:
                     break
                 opt.sync_blend_to_model(trunk_w=tw, head_w=hw)
                 bpb_a = eval_windows_tool_args_bpb(
@@ -1384,46 +1441,50 @@ def _run_main():
         # Fold `SurfaceEmbedding` directly into `model.embed.weight` -> 0 inference FLOPs, 100% static `load()`!
         surf_folded = model.fold_surface_rows()
 
-        causal_diff = 0.0
+        save_err = [None]
         if rank == 0:
-            runner_chk = M._M(model, ctok, device, context=T_final)
-            causal_diff = verify_runner_causality(runner_chk, ctok, T_final)
-            assert causal_diff < 1e-3, f"In-run causality/statelessness check failed: max_diff={causal_diff}"
+            try:
+                runner_chk = M._M(model, ctok, device, context=T_final)
+                causal_diff = verify_runner_causality(runner_chk, ctok, T_final)
+                assert causal_diff < 1e-3, f"In-run causality/statelessness check failed: max_diff={causal_diff}"
 
-        total_wall_s = time.perf_counter() - t_wall0
-        summary = {
-            "arch": arch_tag,
-            "moe_enable": bool(mcfg["moe_enable"]),
-            "param_counts": pcounts,
-            "steps": step,
-            "total_tokens": int(total_tokens),
-            "setup_wall_s": round(wall_so_far, 2),
-            "loop_wall_s": round(elapsed_loop, 2),
-            "total_train_wall_s": round(total_wall_s, 2),
-            "tokens_per_s_loop": int(round(total_tokens / max(1e-6, elapsed_loop))),
-            "stages": stage_log,
-            "selection": sel_stats,
-            "swa_info": swa_info,
-            "val_unseen_tool_args_bpb": swa_info.get("bpb_best", swa_info.get("bpb_final")),
-            "train_seen_tool_args_bpb": round(seen_bpb_final, 6) if math.isfinite(seen_bpb_final) else None,
-            "milestone_evals": milestone_evals,
-            "surface_folded": bool(surf_folded),
-            "pmi_init_width": int(pmi_width),
-            "prelude_exit_full_attn": bool(mcfg["prelude_exit_full_attn"]),
-            "causal_max_diff": float(causal_diff),
-        }
-
-        if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
-                json.dump(mcfg, f, indent=2)
-            with open(os.path.join(args.out, "train_summary.json"), "w", encoding="utf-8") as f:
-                json.dump(summary, f, indent=2)
-            torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
-            print(f"[{arch_tag} done] {json.dumps(summary)}", flush=True)
+                total_wall_s = time.perf_counter() - t_wall0
+                summary = {
+                    "arch": arch_tag,
+                    "moe_enable": bool(mcfg["moe_enable"]),
+                    "param_counts": pcounts,
+                    "steps": step,
+                    "total_tokens": int(total_tokens),
+                    "setup_wall_s": round(wall_so_far, 2),
+                    "loop_wall_s": round(elapsed_loop, 2),
+                    "total_train_wall_s": round(total_wall_s, 2),
+                    "tokens_per_s_loop": int(round(total_tokens / max(1e-6, elapsed_loop))),
+                    "stages": stage_log,
+                    "selection": sel_stats,
+                    "swa_info": swa_info,
+                    "val_unseen_tool_args_bpb": swa_info.get("bpb_best", swa_info.get("bpb_final")),
+                    "train_seen_tool_args_bpb": round(seen_bpb_final, 6) if math.isfinite(seen_bpb_final) else None,
+                    "milestone_evals": milestone_evals,
+                    "surface_folded": bool(surf_folded),
+                    "pmi_init_width": int(pmi_width),
+                    "prelude_exit_full_attn": bool(mcfg["prelude_exit_full_attn"]),
+                    "causal_max_diff": float(causal_diff),
+                }
+                os.makedirs(args.out, exist_ok=True)
+                with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
+                    json.dump(mcfg, f, indent=2)
+                with open(os.path.join(args.out, "train_summary.json"), "w", encoding="utf-8") as f:
+                    json.dump(summary, f, indent=2)
+                torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+                print(f"[{arch_tag} done] {json.dumps(summary)}", flush=True)
+            except Exception as exc:
+                traceback.print_exc()
+                save_err = [repr(exc)]
 
         if use_ddp:
-            dist.barrier()
+            dist.broadcast_object_list(save_err, src=0)
+        if save_err[0] is not None:
+            raise RuntimeError(f"Rank-0 final check/save failed: {save_err[0]}")
     finally:
         if loader is not None:
             loader.stop()

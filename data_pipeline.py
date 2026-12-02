@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -668,37 +669,43 @@ def retokenize_corpus_parallel(
     use_native_np = getattr(ctok._enc, "encode_to_numpy", None) is not None
 
     if rank == 0:
-        if 0 < args.max_steps <= 16 and args.seq_len < 8192:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
-            cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            if use_native_np:
-                with ThreadPoolExecutor(max_workers=threads_per_rank) as cal_pool:
-                    list(cal_pool.map(ctok.encode_native, cal_texts))
+        try:
+            if 0 < args.max_steps <= 16 and args.seq_len < 8192:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
             else:
-                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
-            else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-        meta = [tmp_dir, int(n_use), float(cal_mb_s)]
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                if use_native_np:
+                    with ThreadPoolExecutor(max_workers=threads_per_rank) as cal_pool:
+                        list(cal_pool.map(ctok.encode_native, cal_texts))
+                else:
+                    ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
+                if est_wall_s <= args.retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
+            est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+            meta = [tmp_dir, int(n_use), float(cal_mb_s), None]
+        except Exception as exc:
+            traceback.print_exc()
+            meta = [None, 0, 0.0, repr(exc)]
     else:
-        meta = [None, 0, 0.0]
+        meta = [None, 0, 0.0, None]
 
     if use_ddp:
         dist.broadcast_object_list(meta, src=0)
+    if meta[3] is not None:
+        raise RuntimeError(f"Rank-0 retokenize calibration failed: {meta[3]}")
     tmp_dir, n_use, cal_mb_s = meta[0], int(meta[1]), float(meta[2])
 
     doc_indices = (
@@ -761,11 +768,18 @@ def retokenize_corpus_parallel(
     total_toks = sum(shard_toks)
     merged_path = os.path.join(tmp_dir, "merged.u16")
 
+    trunc_err = [None]
     if rank == 0:
-        with open(merged_path, "wb") as f_m:
-            f_m.truncate(total_toks * 2)
+        try:
+            with open(merged_path, "wb") as f_m:
+                f_m.truncate(total_toks * 2)
+        except Exception as exc:
+            traceback.print_exc()
+            trunc_err = [repr(exc)]
     if use_ddp:
-        dist.barrier()
+        dist.broadcast_object_list(trunc_err, src=0)
+    if trunc_err[0] is not None:
+        raise RuntimeError(f"Rank-0 merged.u16 truncate failed: {trunc_err[0]}")
 
     byte_off = sum(shard_toks[:rank]) * 2
     if shard_toks[rank] > 0:
@@ -1021,11 +1035,18 @@ def pretag_corpus_parallel(
     total_toks = int(len(toks))
     n_docs = len(offs)
     cats_path = os.path.join(tmp_dir, "merged_cats.u8")
+    cats_err = [None]
     if rank == 0:
-        with open(cats_path, "wb") as f_c:
-            f_c.truncate(total_toks)
+        try:
+            with open(cats_path, "wb") as f_c:
+                f_c.truncate(total_toks)
+        except Exception as exc:
+            traceback.print_exc()
+            cats_err = [repr(exc)]
     if use_ddp:
-        dist.barrier()
+        dist.broadcast_object_list(cats_err, src=0)
+    if cats_err[0] is not None:
+        raise RuntimeError(f"Rank-0 merged_cats.u8 truncate failed: {cats_err[0]}")
 
     bounds = np.linspace(0, n_docs, world + 1, dtype=np.int64)
     d0, d1 = int(bounds[rank]), int(bounds[rank + 1])

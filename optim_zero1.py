@@ -863,4 +863,5 @@ class InklingZero1MuonH:
                     seg = w_tot[pos0:pos0 + cnt]
                     wb_srcs.append(seg.transpose(-2, -1) if is_tr else seg)
         torch._foreach_copy_(wb_dsts, wb_srcs)
+        self.model.mark_weights_dirty()
         return stats
