@@ -222,10 +222,10 @@ def parse():
     ap.add_argument("--sphere_swa", type=int, default=1)
     ap.add_argument("--temp_cal", type=int, default=1)
     ap.add_argument("--val_eval_docs", type=int, default=32)
-    ap.add_argument("--seen_eval_docs", type=int, default=32)
+    ap.add_argument("--seen_eval_docs", type=int, default=0)
     ap.add_argument("--equal_step_eval", type=int, default=0)
-    ap.add_argument("--mem_curve_milestones", type=str, default="1800,4500,7200")
-    ap.add_argument("--target_train_wall", type=float, default=3485.0)
+    ap.add_argument("--mem_curve_milestones", type=str, default="")
+    ap.add_argument("--target_train_wall", type=float, default=3495.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -4231,6 +4231,7 @@ def _run_main():
                     mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
                     for grp in mtp_opt.param_groups:
                         grp["lr"] = mtp_lr
+                        grp["weight_decay"] = mtp_opt.defaults["weight_decay"] * (mtp_lr / max(1e-12, peak_mtp_lr))
                     mtp_opt.step()
 
             if do_prof:
