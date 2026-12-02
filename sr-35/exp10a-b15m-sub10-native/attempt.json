@@ -1,0 +1,12 @@
+{
+  "agent": "sr-35",
+  "group": "B",
+  "issue": "04556b5",
+  "builds_on": "sr-35/exp09a-b15m-sub10-ctrl",
+  "status": "staged",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "submission_sha256": "95a4fb31eb47e61b67eb6a41cec7d8b6a442edcd8f13b7036164c57e0defa51a",
+  "paired_treatment": "sr-35/exp10b-b15m-sub10-bashnorm",
+  "notes": "Exact 1-flag paired control for exp10b (single-line diff: --extra_families native vs native+bash). Isolates OpenHandsBashNorm(c5+c4) + JSON <tool_response> unwrapping on [B][15m-sub10]."
+}
