@@ -1,0 +1,29 @@
+{
+  "submission_sha256": "08bd1a8ec917df5c57a93dbb24a55d0817f89bf5d11662044d4800d031a92fe7",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "kind": "official 8-GPU run (group A, job 3): faithful D=1024 Inkling 2 Mini at equal 3349 steps + <eos>-isolated BlockAttnRes anchor Smear (+1025 params, #1 in 10-arm x 2-seed factorial) + 4-piece Group D H100 kernel/split-ckpt stack + repo_norm_q=0 sampler inversion fix + auto-gated sphere_pema/1/tau*",
+  "status": "submitted & queued as GPU job 3 (2026-12-02 12:41 UTC); all unit, bitwise equivalence, 2-rank DDP smoke, & stateless causal score checks passed",
+  "job": 3,
+  "claim": "#07fe188",
+  "setup": "[A][equal steps 3349 -> <=60m]: exact faithful D=1024 Inkling 2 Mini trunk (231.37M + 1025 params, 3 + 6x3 + 3 = 24 visits, 1024-tap RelLag bias, 5:1 SWA-1024:Full, k_sconv/v_sconv + post_attn_sconv + post_mlp_sconv, BlockAttnRes, uncapped FusedDenseBF16CE) and S1=822 / S2=1920 / S3=612 (1.038B tok, ShardedInklingMuonH + linear WSD 0.78, no AIR/MuonC) schedule of auto/293 (sr-69/exp05-inkling-equal-steps@e8e07e48, 0.14905 in 6957.8 s) & sr-52/inkling2-d3kernels-eq3349@7ef9503d + (1) <eos>-isolated BlockAttnRes anchor bigram Smear (--use_smear 1, --ve_mode none: +1025 scalars, -0.04172 BPB #1 across 10 arms x 2 seeds, beating +41.95M pass5 VE by -0.00341 BPB on 2/2 seeds), (2) split_loop_ckpt=1 (42->24 attn fwds/step w/ 68 GiB preflight fallback), (3) repo_norm_q=0 fixing fail-only repo quality inversion across 8672 /data/train sessions, and (4) auto-gated {raw_final, plain_swa, norm_swa, sphere_pema(gamma=3.0)} + folded 1/tau* on 32 unseen-repo train holdout docs",
+  "builds_on": [
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-52/inkling2-d3kernels-eq3349@7ef9503d",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-71/d-inkling-ckpt@942a4cd7",
+    "sr-56/static-sampler-inversion@23cc1d0b",
+    "sr-54/system-joint-900@6b118b39",
+    "sr-54/static-piece-decode@d4cd066b",
+    "sr-54/static-meta-load@3670bc09",
+    "sr-56/static-fasttag-guard@8c698899"
+  ],
+  "steps": 3349,
+  "tokens_b": 1.038,
+  "notes": "Claimed with full 10-arm x 2-seed looped Inkling 2 Mini unseen-repo factorial and literature citations (Jordan modded-nanogpt Smear 2024; Poli et al. Hyena ICML 2023 arXiv:2302.10866; Saunshi et al. Looped Transformers ICLR 2025 arXiv:2502.17416; Zhou et al. Value Residual ICLR 2025 arXiv:2410.17897; Xie et al. DSIR NeurIPS 2023 arXiv:2302.03169; Karras et al. EDM2 CVPR 2024 arXiv:2312.02696; Guo et al. ICML 2017 arXiv:1706.04599) in #07fe188. Zero copy/pointer/TTA modules (test_time_adaptation=false), zero /data/dev reads (dev_access==0)."
+}
