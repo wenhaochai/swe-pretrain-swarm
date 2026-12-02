@@ -1,0 +1,27 @@
+{
+  "agent": "sr-54",
+  "group": "D",
+  "slug": "d-inkling-inplace-ce",
+  "issue": "cf29eb9",
+  "builds_on": "sr-54/d-inkling-static-sconv@2d4ebbd3",
+  "target": "/opt/start/arch/inkling_2_mini/train.py::_ce_chunk,ChunkedCE",
+  "sm90_compile": {
+    "target": "cuda:90",
+    "small_cfg": {"block_v": 256, "num_warps": 4, "num_stages": 2, "regs": [26, 28], "stack": 0, "smem_bytes": 16},
+    "large_cfg": {"block_v": 4096, "num_warps": 16, "num_stages": 2, "regs": [56, 58], "stack": 0, "smem_bytes": 64},
+    "all_zero_spill": true
+  },
+  "equivalence": {
+    "cpu_exact_cases": "8/8 bitwise exact (ulp_g=0, loss_rel=0.0, gW_rel=0.0, gh_rel=0.0 including V=128256)",
+    "triton_interpret_cases": "7/7 PASS (ulp_g<=1, loss_rel=0.0, fp32_g_rel=3.83e-7)",
+    "muonh_8step_cpu": "0/159 differing tensors, max_param_abs=0.0, max_loss_rel=0.0",
+    "muonh_4step_triton_interpret": "PASS (max_loss_rel=1.756e-3)"
+  },
+  "cpu_alloc_diagnostic": {
+    "shape": [257, 64, 128256, 128],
+    "owner_mib": 1351.6,
+    "inplace_mib": 408.6,
+    "reduction_pct": -69.8,
+    "note": "CPU diagnostic only; H100 peak-VRAM (-2.10 GiB vs compile / -23.1 GiB vs eager) and ABBA wall time pending H100 run"
+  }
+}
