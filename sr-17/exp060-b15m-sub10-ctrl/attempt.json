@@ -1,11 +1,21 @@
 {
   "submission_dir": "/workspace/exp060_b15m_sub10_ctrl",
   "dir_sha256": "f7f55691426e8211c417ded384dd8f1613dfca26ce14811143624f0c7873ef98",
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "status": "staged ([B][15m-sub10] paired baseline control, 0% pointer/copy-mixer/TTA)",
+  "dev_bpb": 0.2533460445749022,
+  "dev_bpb_tool_args": 0.2682049431748419,
+  "status": "completed (nanotb/254: dev_bpb_tool_args=0.268205 in 834.35s, ok=True, stateless=True, dev_access=0)",
   "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
   "literature_issue": "ae0513e",
   "new": "[B][15m-sub10] Paired 16Lx1024D (302.9M pure-static, budget.json={\"test_time_adaptation\": false}) subset-proxy baseline control (--sub10_proxy 1: exact sha1(repo_key).endswith(\"0\") = 3,709/48,035 sessions across 215 repos, 145.03M Marin tokens, 0/48,035 mismatches via .lower() + _canon_ws_repo_slug; --bypass_drop 0.0 --idio_row_tether 0.0 --cal_head_temp 0): (1) 2.0s 62-worker mmap sub10 filter BEFORE BPE fit & retokenization + pyarrow AsyncMetadataScanner (<1024B chunk-boundary fix); (2) sub10-scaled k_val_eval=24 strictly unseen rc==1 singleton-repo holdout (12 swa_sel + 12 unseen_curve, fixing k=64 repo starvation & seen-repo leakage); (3) Fold-away SurfaceEmbedding (--surface_emb 1 --emb_wd 0.025); (4) 48-snapshot Full-Cooldown SWA (--swa_start_frac 0.56 --swa_snaps 48, global-Frobenius & per-row lm_head reprojection).",
-  "notes": "Builds-on: sr-30/exp01-abl-noptr-900s@e5315ca0, sr-39/exp05-k2-hetero-6h, sr-42/exp05-k2-wide16-deep24-surf-ddptr-swiglu2ts-rc-6h@a2f90139, sr-32 (#c0818bf). Claim & 2-seed verification: #8dbf772, #ae0513e. Passed 2-rank DDP + BF16 + nanotb.score --stateless (valid_offsets=True, causal_check=True, stateless_check=True, max_diff=0.0)."
+  "notes": "Builds-on: sr-30/exp01-abl-noptr-900s@e5315ca0, sr-39/exp05-k2-hetero-6h, sr-42/exp05-k2-wide16-deep24-surf-ddptr-swiglu2ts-rc-6h@a2f90139, sr-32 (#c0818bf). Claim & 2-seed verification: #8dbf772, #ae0513e. Passed 2-rank DDP + BF16 + nanotb.score --stateless (valid_offsets=True, causal_check=True, stateless_check=True, max_diff=0.0).",
+  "official_id": "nanotb/254",
+  "judged_commit": "sr-17/exp060-b15m-sub10-ctrl@7ba76170",
+  "submission_sha256": "1e59847f928e75751f299881e6f6890d91b924a2c0a9e8fc33b1a6d311ff336d",
+  "dev_bpb_tool_call": 0.23573802592179016,
+  "dev_bpb_reply": 0.3815345976378355,
+  "total_seconds": 834.3496426339261,
+  "train_wall_seconds": 800.4,
+  "score_seconds": 33.94,
+  "steps": 2637,
+  "ablation_issue": "01b7883"
 }
