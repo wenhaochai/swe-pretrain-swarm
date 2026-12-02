@@ -81,7 +81,8 @@ CONFIG = dict(
     atom_init=0.25,
     use_mlp_x0=True,
     mlp_x0_init=0.1,
-    window_schedule=(1024, 2048, 4096, 8192, 2048, -1),
+    use_k_ro_bias=True,
+    window_schedule=(1024, 2048, 4096, 2048, 8192, -1),
     window_pattern="SSSL",
     short_window=2048,
     rope_theta=1000000.0,
@@ -692,7 +693,7 @@ def _apply_holo_ref(
 def gau_pre(
     x, x0, skip, r_scale, x0_scale, skip_scale, ln,
     wu, wv, wq, wk, wve, veg, qn, kn,
-    ss_gain, rec_lin, rec_log, holo_logit, holo_scale_q, holo_scale_k, atom_q, atom_k, k_sink,
+    ss_gain, rec_lin, rec_log, holo_logit, holo_scale_q, holo_scale_k, atom_q, atom_k, k_sink, k_ro_bias,
     cos, sin, doc_keep, log_pos, sink_mask,
     H: int, KV: int, hd: int, r_dim: int, veg_dim: int,
     do_shift: bool, use_holo: bool, use_lexmix_v: bool, eps: float,
@@ -721,6 +722,8 @@ def gau_pre(
 
     qf = F.rms_norm(q_raw.view(N, H, hd).float(), (hd,), eps=eps) * qn.view(1, H, hd)
     kf = F.rms_norm(k_raw.view(N, KV, hd).float(), (hd,), eps=eps) * kn.view(1, KV, hd)
+    if k_ro_bias is not None and r_dim == 32:
+        kf = torch.cat([kf[:, :, :32] + k_ro_bias.view(1, KV, 32).float(), kf[:, :, 32:]], dim=-1)
 
     has_holo = bool(use_holo and (holo_logit is not None) and r_dim == 32 and H == KV and H >= 4)
     if ss_gain is not None and log_pos is not None:
@@ -905,6 +908,11 @@ class MHGAULayer(nn.Module):
             self.k_sink = nn.Parameter(torch.zeros(EKV))
         else:
             self.register_parameter("k_sink", None)
+        self.use_k_ro_bias = bool(c.get("use_k_ro_bias", False)) and (r_dim == 32)
+        if self.use_k_ro_bias:
+            self.k_ro_bias = nn.Parameter(torch.zeros(KV * 32))
+        else:
+            self.register_parameter("k_ro_bias", None)
         if self.use_ctw:
             self.w_ctw0 = nn.Parameter((torch.eye(H) * self.ctw0_diag_init).reshape(-1))
             self.b_ctw0 = nn.Parameter(torch.full((H,), self.ctw0_bias_init))
@@ -970,7 +978,7 @@ class MHGAULayer(nn.Module):
             self.w_u.weight, self.w_v.weight, self.w_q.weight, self.w_k.weight, self.w_ve.weight,
             self.ve_gate, self.q_norm, self.k_norm,
             self.ss_gain, self.rec_lin, self.rec_log,
-            self.holo_logit, self.holo_scale_q, self.holo_scale_k, self.atom_q, self.atom_k, self.k_sink,
+            self.holo_logit, self.holo_scale_q, self.holo_scale_k, self.atom_q, self.atom_k, self.k_sink, self.k_ro_bias,
             cos, sin, doc_keep, log_pos, sink_mask,
             self.H, self.KV, self.hd, self.r_dim, self.veg_dim,
             self.do_shift, self.use_holo, self.use_lexmix_v, self.eps,
@@ -1150,6 +1158,8 @@ class MHGAU(nn.Module):
                 wk_v[q_sz:, blk.r_dim:, :].copy_(wq_v[q_sz:, blk.r_dim:, :])
             if blk.k_sink is not None:
                 blk.k_sink.zero_()
+            if blk.k_ro_bias is not None:
+                blk.k_ro_bias.zero_()
             if blk.w_ctw0 is not None:
                 blk.w_ctw0.copy_(
                     (torch.eye(blk.H, device=blk.w_ctw0.device, dtype=blk.w_ctw0.dtype) * blk.ctw0_diag_init).reshape(-1)
@@ -1270,7 +1280,7 @@ class MHGAU(nn.Module):
                     None if direct_leaf else blk.w_k.weight,
                     blk.ve_gate, blk.q_norm, blk.k_norm,
                     blk.ss_gain, blk.rec_lin, blk.rec_log,
-                    blk.holo_logit, blk.holo_scale_q, blk.holo_scale_k, blk.atom_q, blk.atom_k, blk.k_sink,
+                    blk.holo_logit, blk.holo_scale_q, blk.holo_scale_k, blk.atom_q, blk.atom_k, blk.k_sink, blk.k_ro_bias,
                     holo_cs, cos, sin, dk_flat, lp_flat, sk_mask,
                     blk.layer_idx, blk.H, blk.KV, blk.g_u, blk.r_dim, blk.veg_dim,
                     blk.use_holo, blk.use_lexmix_v, direct_leaf, blk.eps,

@@ -98,11 +98,11 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1")
+    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,2048,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2048)
+    ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -126,10 +126,12 @@ def parse():
     ap.add_argument("--atom_init", type=float, default=0.25)
     ap.add_argument("--use_mlp_x0", type=int, default=1)
     ap.add_argument("--mlp_x0_init", type=float, default=0.1)
+    ap.add_argument("--use_k_ro_bias", type=int, default=1)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
+    ap.add_argument("--stage3_double", type=int, default=0)
     ap.add_argument("--warmup_steps", type=int, default=40)
     ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
@@ -138,7 +140,7 @@ def parse():
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
     ap.add_argument("--fball_trunk", type=float, default=1.0)
-    ap.add_argument("--fball_head", type=float, default=1.0)
+    ap.add_argument("--fball_head", type=float, default=0.85)
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD + Rotated-Prefix Orphan Copy Damping
     ap.add_argument("--sub10", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
@@ -163,6 +165,8 @@ def parse():
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
+    ap.add_argument("--wd_emb", type=float, default=0.04)
+    ap.add_argument("--head_dropout", type=float, default=0.03)
     # DSIR-Extra + Prior-Decoupled Loss Weighting (`PDLW`)
     ap.add_argument("--extra_mode", type=str, default="dsir_pdlw", choices=["none", "dsir_uniform", "dsir_pdlw"])
     ap.add_argument("--extra_target_tokens", type=int, default=1150000000)
@@ -209,11 +213,11 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--ema_enable", type=int, default=1)
-    ap.add_argument("--ema_start", type=float, default=0.78)
+    ap.add_argument("--ema_start", type=float, default=0.85)
     ap.add_argument("--ema_decay", type=float, default=0.992)
     ap.add_argument("--pema_enable", type=int, default=1)
-    ap.add_argument("--pema_start", type=float, default=0.30)
-    ap.add_argument("--pema_gamma", type=float, default=2.50)
+    ap.add_argument("--pema_start", type=float, default=0.78)
+    ap.add_argument("--pema_gamma", type=float, default=3.50)
     ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--sphere_swa", type=int, default=1)
     ap.add_argument("--temp_cal", type=int, default=1)
@@ -221,7 +225,7 @@ def parse():
     ap.add_argument("--seen_eval_docs", type=int, default=32)
     ap.add_argument("--equal_step_eval", type=int, default=0)
     ap.add_argument("--mem_curve_milestones", type=str, default="1800,4500,7200")
-    ap.add_argument("--target_train_wall", type=float, default=3442.0)
+    ap.add_argument("--target_train_wall", type=float, default=3485.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -3732,7 +3736,7 @@ def _run_main():
                 B1 = B_final * 2
                 T2 = T_final
                 B2 = B_final
-                if est_act_64k_gib > 42.0:
+                if (not bool(args.stage3_double)) or args.layers >= 20 or est_act_64k_gib >= 38.0:
                     # Deep-24L H100 VRAM guard (`RECENT_FAILURES.md N1`): cap at 32K tok/GPU (`16Kx16 -> 32Kx8`, ~46 GiB)
                     stages = [
                         (T1, B1, float(args.stage1_end)),
@@ -3832,6 +3836,7 @@ def _run_main():
             atom_init=float(args.atom_init),
             use_mlp_x0=bool(args.use_mlp_x0),
             mlp_x0_init=float(args.mlp_x0_init),
+            use_k_ro_bias=bool(args.use_k_ro_bias),
         )
         model = M.MHGAU(mcfg).to(device)
         model.reset_parameters(args.seed)
@@ -3865,6 +3870,7 @@ def _run_main():
             horizon_b2=bool(args.horizon_b2),
             mom_warm_steps=200,
             head_row_eq=float(args.head_row_eq),
+            wd_emb=float(args.wd_emb),
         )
         if args.compile and device.type == "cuda":
             opt.warmup_compiled_helpers()
@@ -4118,8 +4124,13 @@ def _run_main():
             if do_prof:
                 ev1.record()
 
+            h_ce = (
+                F.dropout(h, p=float(args.head_dropout), training=True)
+                if (float(args.head_dropout) > 0.0 and lr_cur > 0.0 and t_frac_cur < 0.90)
+                else h
+            )
             loss_main = CK.FusedDenseBF16CE.apply(
-                h, opt.head_act, tgt, w_tot, a_mask,
+                h_ce, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
                 conj_tgt, beta_conj_cur, True,
             )

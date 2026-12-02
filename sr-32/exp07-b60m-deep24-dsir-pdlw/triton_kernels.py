@@ -421,14 +421,14 @@ if _HAS_TRITON:
     @triton.jit
     def _gg_qk_rope_ssmax_fwd_kernel(
         proj_ptr, qn_ptr, kn_ptr, cos_ptr, sin_ptr,
-        logpos_ptr, ss_gain_ptr, rec_lin_ptr, rec_log_ptr, sink_ptr, ksink_ptr,
+        logpos_ptr, ss_gain_ptr, rec_lin_ptr, rec_log_ptr, sink_ptr, ksink_ptr, krob_ptr,
         ve_all_ptr, atom_q_ptr, atom_k_ptr,
         q_out_ptr, k_out_ptr, x_holo_ptr, rstd_q_ptr, rstd_k_ptr,
         stride_projn, stride_cosn, stride_ven, q_col_off, ve_col_off,
         N, eps,
         H: tl.constexpr, KV: tl.constexpr, Q_SZ: tl.constexpr, BLOCK_N: tl.constexpr,
         HAS_ROPE: tl.constexpr, USE_SSMAX: tl.constexpr, USE_RECENCY: tl.constexpr,
-        HAS_SINK: tl.constexpr, USE_HOLO: tl.constexpr,
+        HAS_SINK: tl.constexpr, HAS_K_RO_BIAS: tl.constexpr, USE_HOLO: tl.constexpr,
     ):
         offs_n = tl.program_id(0) * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
@@ -520,6 +520,11 @@ if _HAS_TRITON:
             kf0 = kr0 * rstd[:, None] * kn0
             kf1 = kr1 * rstd[:, None] * kn1
             kf2 = kr2 * rstd[:, None] * kn2
+            if HAS_K_RO_BIAS:
+                kb0 = tl.load(krob_ptr + kv * 32 + d16)[None, :].to(tl.float32)
+                kb1 = tl.load(krob_ptr + kv * 32 + 16 + d16)[None, :].to(tl.float32)
+                kf0 = kf0 + kb0
+                kf1 = kf1 + kb1
 
             if HAS_ROPE:
                 ko0_f = kf0 * c - kf1 * s
@@ -582,12 +587,12 @@ if _HAS_TRITON:
         logpos_ptr, ss_gain_ptr, atom_q_ptr, sink_ptr,
         rstd_q_ptr, rstd_k_ptr,
         dproj_ptr, dqn_part_ptr, dkn_part_ptr, dss_part_ptr,
-        drec_lin_part_ptr, drec_log_part_ptr, dksink_part_ptr,
+        drec_lin_part_ptr, drec_log_part_ptr, dksink_part_ptr, dkrob_part_ptr,
         stride_projn, stride_dprojn, stride_cosn, stride_ven, q_col_off, ve_col_off,
         N,
         H: tl.constexpr, KV: tl.constexpr, Q_SZ: tl.constexpr, BLOCK_N: tl.constexpr,
         HAS_ROPE: tl.constexpr, USE_SSMAX: tl.constexpr, USE_RECENCY: tl.constexpr,
-        HAS_SINK: tl.constexpr, USE_HOLO: tl.constexpr, NUM_BLOCKS: tl.constexpr,
+        HAS_SINK: tl.constexpr, HAS_K_RO_BIAS: tl.constexpr, USE_HOLO: tl.constexpr, NUM_BLOCKS: tl.constexpr,
     ):
         bid = tl.program_id(0)
         h_idx = tl.program_id(1)
@@ -728,6 +733,8 @@ if _HAS_TRITON:
             dks0 = tl.zeros([16], dtype=tl.float32)
             dks1 = tl.zeros([16], dtype=tl.float32)
             dks2 = tl.zeros([32], dtype=tl.float32)
+            dkb0 = tl.zeros([16], dtype=tl.float32)
+            dkb1 = tl.zeros([16], dtype=tl.float32)
 
             base_n = bid * BLOCK_N
             while base_n < N:
@@ -760,6 +767,9 @@ if _HAS_TRITON:
                 else:
                     dkf0 = dy0
                     dkf1 = dy1
+                if HAS_K_RO_BIAS:
+                    dkb0 += tl.sum(dkf0, axis=0)
+                    dkb1 += tl.sum(dkf1, axis=0)
 
                 if USE_HOLO:
                     if kv < Q_SZ:
@@ -811,6 +821,10 @@ if _HAS_TRITON:
                 tl.store(dksink_part_ptr + part_off + d16, dks0)
                 tl.store(dksink_part_ptr + part_off + 16 + d16, dks1)
                 tl.store(dksink_part_ptr + part_off + 32 + d32, dks2)
+            if HAS_K_RO_BIAS:
+                krob_off = (bid * KV + kv) * 32
+                tl.store(dkrob_part_ptr + krob_off + d16, dkb0)
+                tl.store(dkrob_part_ptr + krob_off + 16 + d16, dkb1)
 
     # -----------------------------------------------------------------------
     # 3b. Gen-10 Hopper SM90 Spill-Free O(log N) Parallel-Scan Spectral
@@ -1938,6 +1952,7 @@ class _GGPreFn(torch.autograd.Function):
         atom_q,
         atom_k,
         k_sink,
+        k_ro_bias,
         holo_cs,
         cos: torch.Tensor,
         sin: torch.Tensor,
@@ -1984,6 +1999,7 @@ class _GGPreFn(torch.autograd.Function):
         has_ssmax = (ss_gain is not None) and (log_pos_flat is not None)
         has_rec = (rec_lin is not None) and (rec_log is not None) and (log_pos_flat is not None) and has_rope
         has_sink = (k_sink is not None) and (sink_mask_flat is not None)
+        has_k_ro_bias = (k_ro_bias is not None) and has_rope
         has_holo = bool(use_holo and (holo_logit is not None) and r_dim == 32 and H == KV and H >= 4)
         has_lexmix = bool(use_lexmix_v)
 
@@ -2001,6 +2017,7 @@ class _GGPreFn(torch.autograd.Function):
         aq_p = atom_q if has_holo else dummy_f
         ak_p = atom_k if has_holo else dummy_f
         ks_p = k_sink if has_sink else dummy_f
+        krob_p = k_ro_bias if has_k_ro_bias else dummy_f
         hcs_p = (holo_cs if holo_cs is not None else get_holo_cs(h.device)) if has_holo else dummy_f
 
         y_unit = dummy_bf
@@ -2010,14 +2027,14 @@ class _GGPreFn(torch.autograd.Function):
             x_holo = torch.empty((2, H_HOLO, N, 32), dtype=torch.bfloat16, device=h.device) if has_holo else dummy_bf
             _gg_qk_rope_ssmax_fwd_kernel[(n_tiles, H + KV)](
                 proj, q_norm, k_norm, cos, sin,
-                lp_c, ss_p, rl_p, rg_p, sk_c, ks_p,
+                lp_c, ss_p, rl_p, rg_p, sk_c, ks_p, krob_p,
                 ve_all_detached, aq_p, ak_p,
                 q_out, k_out, x_holo, rstd_q, rstd_k,
                 proj.stride(0), cos.stride(0), ve_all_detached.stride(0), q_col_off, ve_col_off,
                 N, float(eps),
                 H=H, KV=KV, Q_SZ=Q_SZ, BLOCK_N=BLOCK_N,
                 HAS_ROPE=has_rope, USE_SSMAX=has_ssmax, USE_RECENCY=has_rec,
-                HAS_SINK=has_sink, USE_HOLO=has_holo,
+                HAS_SINK=has_sink, HAS_K_RO_BIAS=has_k_ro_bias, USE_HOLO=has_holo,
                 num_warps=4,
             )
             if has_holo:
@@ -2078,11 +2095,13 @@ class _GGPreFn(torch.autograd.Function):
         ctx.has_holo = has_holo
         ctx.has_lexmix = has_lexmix
         ctx.has_sink = has_sink
+        ctx.has_k_ro_bias = has_k_ro_bias
         ctx.direct_leaf = bool(direct_leaf)
         ctx.ss_none = ss_gain is None
         ctx.rec_none = (rec_lin is None) or (rec_log is None)
         ctx.holo_none = holo_logit is None
         ctx.ksink_none = k_sink is None
+        ctx.krob_none = k_ro_bias is None
         ctx.ss_dtype = ss_gain.dtype if ss_gain is not None else torch.float32
         ctx.rec_dtypes = (
             (rec_lin.dtype, rec_log.dtype)
@@ -2095,6 +2114,7 @@ class _GGPreFn(torch.autograd.Function):
             else (torch.float32,) * 5
         )
         ctx.ksink_dtype = k_sink.dtype if k_sink is not None else torch.float32
+        ctx.krob_dtype = k_ro_bias.dtype if k_ro_bias is not None else torch.float32
         ctx.w_dtypes = (
             (w_u.dtype, w_v.dtype, w_q.dtype, w_k.dtype)
             if (not direct_leaf and w_u is not None)
@@ -2135,7 +2155,7 @@ class _GGPreFn(torch.autograd.Function):
         dv_c = dv.contiguous()
         dgv = torch.empty_like(gv)
 
-        dss_gain = drec_lin = drec_log = dk_sink = None
+        dss_gain = drec_lin = drec_log = dk_sink = dk_ro_bias = None
         dholo_logit = dholo_sq = dholo_sk = datom_q = datom_k = None
 
         if N > 0:
@@ -2145,6 +2165,7 @@ class _GGPreFn(torch.autograd.Function):
             drl_part = torch.empty((NUM_BLOCKS, H), dtype=torch.float32, device=h_c.device) if ctx.has_rec else lp_c
             drg_part = torch.empty((NUM_BLOCKS, H), dtype=torch.float32, device=h_c.device) if ctx.has_rec else lp_c
             dksink_part = torch.empty((NUM_BLOCKS, EKV), dtype=torch.float32, device=h_c.device) if ctx.has_sink else lp_c
+            dkrob_part = torch.empty((NUM_BLOCKS, KV * 32), dtype=torch.float32, device=h_c.device) if ctx.has_k_ro_bias else lp_c
 
             dx_holo = torch.empty((2, H_HOLO, N, 32), dtype=torch.bfloat16, device=h_c.device) if ctx.has_holo else dq_c
             dss_holo_part = None
@@ -2202,12 +2223,12 @@ class _GGPreFn(torch.autograd.Function):
                 q_norm, k_norm, cos, sin,
                 lp_c, ss_p, aq_p, sk_c,
                 rstd_q, rstd_k,
-                dproj, dqn_part, dkn_part, dss_part, drl_part, drg_part, dksink_part,
+                dproj, dqn_part, dkn_part, dss_part, drl_part, drg_part, dksink_part, dkrob_part,
                 proj.stride(0), dproj.stride(0), cos.stride(0), ve_all_detached.stride(0), q_col_off, ve_col_off,
                 N,
                 H=H, KV=KV, Q_SZ=Q_SZ, BLOCK_N=BLOCK_N,
                 HAS_ROPE=ctx.has_rope, USE_SSMAX=ctx.has_ssmax, USE_RECENCY=ctx.has_rec,
-                HAS_SINK=ctx.has_sink, USE_HOLO=ctx.has_holo, NUM_BLOCKS=NUM_BLOCKS,
+                HAS_SINK=ctx.has_sink, HAS_K_RO_BIAS=ctx.has_k_ro_bias, USE_HOLO=ctx.has_holo, NUM_BLOCKS=NUM_BLOCKS,
                 num_warps=4,
             )
 
@@ -2244,6 +2265,8 @@ class _GGPreFn(torch.autograd.Function):
                 if ctx.has_holo:
                     dks_f.view(KV, 64)[Q_SZ:, 32:] = dks_f.view(KV, 64)[Q_SZ:, 32:] + dksink_hi_part.sum(dim=0)
                 dk_sink = dks_f.to(ctx.ksink_dtype)
+            if ctx.has_k_ro_bias:
+                dk_ro_bias = dkrob_part.sum(dim=0).to(ctx.krob_dtype)
         else:
             dqn = torch.zeros_like(q_norm)
             dkn = torch.zeros_like(k_norm)
@@ -2263,6 +2286,8 @@ class _GGPreFn(torch.autograd.Function):
             datom_k = torch.zeros(H, dtype=dak_dt, device=h_c.device)
         if dk_sink is None and not ctx.ksink_none:
             dk_sink = torch.zeros(EKV, dtype=ctx.ksink_dtype, device=h_c.device)
+        if dk_ro_bias is None and not ctx.krob_none:
+            dk_ro_bias = torch.zeros(KV * 32, dtype=ctx.krob_dtype, device=h_c.device)
 
         dh = torch.mm(dproj, W_uvqk_bf16)
         veg_2d = ve_gate.view(KV, veg_dim)
@@ -2290,7 +2315,7 @@ class _GGPreFn(torch.autograd.Function):
             dw_uvqk_ret, dw_u, dw_v, dw_q, dw_k,
             dve_gate, dqn, dkn,
             dss_gain, drec_lin, drec_log,
-            dholo_logit, dholo_sq, dholo_sk, datom_q, datom_k, dk_sink,
+            dholo_logit, dholo_sq, dholo_sk, datom_q, datom_k, dk_sink, dk_ro_bias,
             None, None, None, None, None, None,
             None, None, None, None, None, None, None, None, None, None,
         )
