@@ -1,0 +1,11 @@
+{
+  "seed": 4905,
+  "excluded": 128,
+  "sampled": 2048,
+  "frozen_bodies": 1,
+  "closed_system": 2048,
+  "exact_matches": 2048,
+  "native_tokens": 89382835,
+  "native_tokens_saved_if_replaced": 3344384,
+  "native_fraction_saved": 0.03741640103494144
+}
