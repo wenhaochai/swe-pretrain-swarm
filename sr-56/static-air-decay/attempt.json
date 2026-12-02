@@ -1,8 +1,8 @@
 {
-  "status": "preregistered",
+  "status": "completed",
   "issue": "3389062",
   "builds_on": "sr-56/static-span-pair@58c477dbc",
-  "notes": "Preregistered two-seed (56, 57) three-arm MHGAU + ShardedSplitMuonH screen comparing linear WSD, peak-matched AIR (alpha=K/8), and cumulative-LR-matched AIR at warmup_steps=2 on fixed 48-repo third and fresh panels.",
+  "notes": "Negative / falsified across seeds (56, 57) at warmup_steps=2 on 3-stage MHGAU + ShardedSplitMuonH: linear WSD beats both peak-matched AIR (+0.04560 BPB third, +0.04078 fresh) and cumulative-LR-matched AIR (+0.02492 BPB third, +0.02811 fresh) with strictly positive 95% paired bootstrap intervals. Keep linear WSD.",
   "submission_sha256": null,
   "run": null,
   "job": null,
