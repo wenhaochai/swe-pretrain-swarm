@@ -1,0 +1,128 @@
+{
+ "synthetic_only": true,
+ "known_contrasts": {
+  "scope": "rank-zero clock intervals, not rank maxima or time-to-quality",
+  "steps": 53,
+  "warmup_excluded": 16,
+  "tail_excluded": 5,
+  "complete_cycles": 2,
+  "native_counts": {
+   "d4_base": 10,
+   "d4_sconv": 10,
+   "d4_ce": 9,
+   "d4_both": 8
+  },
+  "median_within_cycle": {
+   "sconv_without_ce": 1.3333333333333333,
+   "sconv_with_ce": 2.0,
+   "ce_without_sconv": 2.0,
+   "ce_with_sconv": 3.0,
+   "combined": 4.0,
+   "interaction": 1.5
+  },
+  "cycles": [
+   {
+    "first_step": 17,
+    "last_step": 32,
+    "sconv_without_ce": 1.3333333333333333,
+    "sconv_with_ce": 2.0,
+    "ce_without_sconv": 2.0,
+    "ce_with_sconv": 3.0,
+    "combined": 4.0,
+    "interaction": 1.5
+   },
+   {
+    "first_step": 33,
+    "last_step": 48,
+    "sconv_without_ce": 1.3333333333333333,
+    "sconv_with_ce": 2.0,
+    "ce_without_sconv": 2.0,
+    "ce_with_sconv": 3.0,
+    "combined": 4.0,
+    "interaction": 1.5
+   }
+  ]
+ },
+ "tail_polluted_native_mean_ratio": 24.0,
+ "affine_null": {
+  "scope": "rank-zero clock intervals, not rank maxima or time-to-quality",
+  "steps": 48,
+  "warmup_excluded": 16,
+  "tail_excluded": 0,
+  "complete_cycles": 2,
+  "native_counts": {
+   "d4_base": 8,
+   "d4_sconv": 8,
+   "d4_ce": 8,
+   "d4_both": 8
+  },
+  "median_within_cycle": {
+   "sconv_without_ce": 0.9999998855997023,
+   "sconv_with_ce": 0.9999998855996761,
+   "ce_without_sconv": 1.00000011440035,
+   "ce_with_sconv": 1.0000001144003239,
+   "combined": 1.0,
+   "interaction": 0.9999999999999738
+  },
+  "cycles": [
+   {
+    "first_step": 17,
+    "last_step": 32,
+    "sconv_without_ce": 1.0,
+    "sconv_with_ce": 1.0,
+    "ce_without_sconv": 1.0,
+    "ce_with_sconv": 1.0,
+    "combined": 1.0,
+    "interaction": 1.0
+   },
+   {
+    "first_step": 33,
+    "last_step": 48,
+    "sconv_without_ce": 0.9999997711994048,
+    "sconv_with_ce": 0.9999997711993523,
+    "ce_without_sconv": 1.0000002288007,
+    "ce_with_sconv": 1.0000002288006475,
+    "combined": 1.0,
+    "interaction": 0.9999999999999476
+   }
+  ]
+ },
+ "short_warmup": {
+  "scope": "rank-zero clock intervals, not rank maxima or time-to-quality",
+  "steps": 15,
+  "warmup_excluded": 15,
+  "tail_excluded": 0,
+  "complete_cycles": 0,
+  "native_counts": {
+   "d4_base": 0,
+   "d4_sconv": 0,
+   "d4_ce": 0,
+   "d4_both": 0
+  },
+  "median_within_cycle": null,
+  "cycles": []
+ },
+ "short_forced": {
+  "scope": "rank-zero clock intervals, not rank maxima or time-to-quality",
+  "steps": 5,
+  "warmup_excluded": 0,
+  "tail_excluded": 5,
+  "complete_cycles": 0,
+  "native_counts": {
+   "d4_base": 2,
+   "d4_sconv": 2,
+   "d4_ce": 1,
+   "d4_both": 0
+  },
+  "median_within_cycle": null,
+  "cycles": []
+ },
+ "errors": {
+  "arm": "sparse log arm or clock mismatch",
+  "interval_mean": "sparse log interval mean mismatch",
+  "native_count": "native marginal mismatch",
+  "native_median": "native marginal mismatch",
+  "step": "invalid clock step",
+  "clock_sum": "clock accumulation mismatch"
+ }
+}

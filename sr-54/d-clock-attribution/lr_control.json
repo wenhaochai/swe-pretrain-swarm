@@ -1,0 +1,41 @@
+{
+ "scope": "source expression with hypothetical rank times; no device result",
+ "rows": [
+  {
+   "step": 100,
+   "synthetic_prior_clock_totals_s": [
+    20.0,
+    21.0
+   ],
+   "factors": [
+    1.0,
+    1.0
+   ],
+   "equal": true
+  },
+  {
+   "step": 100,
+   "synthetic_prior_clock_totals_s": [
+    160.0,
+    161.0
+   ],
+   "factors": [
+    0.6250315099571464,
+    0.6211250630199143
+   ],
+   "equal": false
+  },
+  {
+   "step": 3800,
+   "synthetic_prior_clock_totals_s": [
+    160.0,
+    161.0
+   ],
+   "factors": [
+    0.2921603226619611,
+    0.2921603226619611
+   ],
+   "equal": true
+  }
+ ]
+}
