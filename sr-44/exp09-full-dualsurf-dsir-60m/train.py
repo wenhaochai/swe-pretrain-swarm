@@ -189,9 +189,13 @@ def parse():
     ap.add_argument("--neftune_eta", type=float, default=0.05)
     ap.add_argument("--neftune_anneal_start", type=float, default=0.68)
     ap.add_argument("--neftune_anneal_end", type=float, default=0.78)
-    # Group B Exp08: Zero-Stall Async Multi-Rank Online-DSIR /data/train/extra/ + Pure-Target Cooldown Annealing
+    # Group B Exp08/09: Zero-Stall Async Multi-Rank Pass-Gated Online-DSIR /data/train/extra/ + Pure-Target Cooldown
     ap.add_argument("--use_extra", type=int, default=1)
-    ap.add_argument("--extra_p_max", type=float, default=0.65)
+    ap.add_argument("--extra_p_floor", type=float, default=0.18)
+    ap.add_argument("--extra_p_max", type=float, default=0.68)
+    ap.add_argument("--extra_pass_start", type=float, default=0.85)
+    ap.add_argument("--extra_pass_full", type=float, default=2.0)
+    ap.add_argument("--extra_dup_rel", type=float, default=0.15)
     ap.add_argument("--extra_anneal_start", type=float, default=0.72)
     ap.add_argument("--extra_anneal_end", type=float, default=0.90)
     ap.add_argument("--extra_res1_only", type=int, default=1)
@@ -2671,19 +2675,19 @@ def _run_main():
                 # AND collect ALL held-out repo keys into `val_repo_set` so 0.0% leak from `/data/train/extra/`!
                 if meta is not None:
                     _res_h, _repos_h, _ = meta
-                    train_all_repos = {r for r in _repos_h if r}
+                    train_all_repos = {r.lower() for r in _repos_h if r}
                     _train_res1_repos = {
-                        _repos_h[_j] for _j in range(len(_repos_h))
+                        _repos_h[_j].lower() for _j in range(len(_repos_h))
                         if _repos_h[_j] and int(_res_h[_j]) == 1
                     }
                     train_res0_only_repos = train_all_repos - _train_res1_repos
                     if holdout_docs:
-                        val_repo_set = {_repos_h[i] for i in holdout_docs if _repos_h[i]}
-                        _rc_h = collections.Counter(r for r in _repos_h if r)
-                        _excl_repos = {_repos_h[i] for i in holdout_docs if _repos_h[i] and _rc_h[_repos_h[i]] <= 8}
+                        val_repo_set = {_repos_h[i].lower() for i in holdout_docs if _repos_h[i]}
+                        _rc_h = collections.Counter(r.lower() for r in _repos_h if r)
+                        _excl_repos = {_repos_h[i].lower() for i in holdout_docs if _repos_h[i] and _rc_h[_repos_h[i].lower()] <= 8}
                         if _excl_repos:
                             for _j, _rk in enumerate(_repos_h):
-                                if _rk in _excl_repos:
+                                if _rk and _rk.lower() in _excl_repos:
                                     holdout_set.add(_j)
                 p_inc, repo_ids, sel_stats = compute_selection_plan(
                     offs, meta, prompt_hashes, holdout_set,
@@ -3546,12 +3550,21 @@ def _run_main():
                     opt.sync_fp32_to_model()
                 return loss_main, st
 
-            # Pre-start Zero-Stall Async Multi-Rank Online-DSIR ExtraCorpusEngine before kernel warmup
+            # Pre-start Zero-Stall Async Multi-Rank Pass-Gated Online-DSIR ExtraCorpusEngine before kernel warmup
             # so its bin ring buffer is ALREADY full before step 1 (0.0s stall!)
+            primary_corpus_tokens = float(sum(int(offs[i, 1] - offs[i, 0]) for i in train_doc_ids))
+            primary_toks_seen = 0.0
             extra_eng = None
             extra_p_ref = [0.0]
             if extra_plan is not None and float(args.extra_p_max) > 0.0:
-                extra_p_ref[0] = float(args.extra_p_max)
+                _pass_gated = float(args.extra_pass_full) > float(args.extra_pass_start)
+                extra_p_ref[0] = (
+                    min(float(args.extra_p_max), max(0.0, float(args.extra_p_floor)))
+                    if _pass_gated
+                    else float(args.extra_p_max)
+                )
+                _eff_stride = 1 if smoke_mode else (min(int(args.extra_stride), 2) if bool(args.extra_sub10_match) else int(args.extra_stride))
+                _eff_skip = 0 if smoke_mode else (min(int(args.extra_init_skip_step), 1000) if bool(args.extra_sub10_match) else int(args.extra_init_skip_step))
                 extra_eng = EX.ExtraCorpusEngine(
                     plan=extra_plan,
                     ctok=ctok,
@@ -3562,14 +3575,15 @@ def _run_main():
                     rank=rank,
                     world=world,
                     seed=m_seed + 3333,
-                    stride=1 if smoke_mode else int(args.extra_stride),
+                    stride=_eff_stride,
                     min_accept_p=float(args.extra_min_accept),
                     ctx_warmup=int(args.ctx_warmup),
                     queue_depth=8 if smoke_mode else 24,
                     train_all_repos=train_all_repos,
                     train_res0_only_repos=train_res0_only_repos,
-                    init_skip_step=0 if smoke_mode else int(args.extra_init_skip_step),
+                    init_skip_step=_eff_skip,
                     sub10_match=bool(args.extra_sub10_match),
+                    dup_prompt_rel=float(args.extra_dup_rel),
                 )
                 extra_eng.start()
                 extra_eng_active = extra_eng
@@ -3741,15 +3755,23 @@ def _run_main():
                     t_frac_sched = min(1.0, est_tot / max(1.0, m_budget_s))
 
                 if extra_eng is not None:
+                    _prim_pass_cur = primary_toks_seen / max(1.0, primary_corpus_tokens)
                     p_ex_now = EX.compute_extra_mix_prob(
                         t_frac_sched,
                         float(args.extra_p_max),
                         float(args.extra_anneal_start),
                         float(args.extra_anneal_end),
+                        primary_pass=_prim_pass_cur if float(args.extra_pass_full) > float(args.extra_pass_start) else None,
+                        p_floor=float(args.extra_p_floor),
+                        pass_start=float(args.extra_pass_start),
+                        pass_full=float(args.extra_pass_full),
                     )
                     extra_p_ref[0] = p_ex_now
                     if p_ex_now <= 0.0:
                         extra_eng.set_paused(True)
+                    primary_toks_seen += float(cur_B * cur_T) * max(0.0, 1.0 - p_ex_now)
+                else:
+                    primary_toks_seen += float(cur_B * cur_T)
 
                 lr_cur, af_cur, mom_cd_cur = clock_wsd_schedule(
                     step=step,
@@ -3970,6 +3992,8 @@ def _run_main():
             extra_stats_m = None
             if extra_eng is not None:
                 extra_stats_m = extra_eng.stats()
+                extra_stats_m["primary_pass"] = round(primary_toks_seen / max(1.0, primary_corpus_tokens), 3)
+                extra_stats_m["primary_corpus_M"] = round(primary_corpus_tokens / 1e6, 2)
                 extra_eng.stop()
                 extra_eng = None
                 extra_eng_active = None
