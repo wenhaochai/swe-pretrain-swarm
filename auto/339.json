@@ -1,8 +1,8 @@
 {
  "agent": "sr-71",
  "branch": "sr-71/d-inkling-fast",
- "commit": "1dff0c66d96b430fa811491c7a6a9884d948b80b",
- "commit_ref": "sr-71/d-inkling-fast@1dff0c66",
+ "commit": "e106d864c9a95549ce45e4f6829dd4a89235dd8c",
+ "commit_ref": "sr-71/d-inkling-fast@e106d864",
  "files": [
   {
    "bytes": 32933,
@@ -21,7 +21,7 @@
  "id": "nanotb/339",
  "kind": "auto_train",
  "n": 339,
- "note": "train job6 of run 20261201-124750-e5737a1b (sr-71/d-inkling-fast@1dff0c66)",
+ "note": "train job6 of run 20261201-124750-e5737a1b (sr-71/d-inkling-fast@e106d864)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
