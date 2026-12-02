@@ -474,6 +474,8 @@ def scaled_l2_clip(x: torch.Tensor, scale: torch.Tensor, threshold: float) -> to
 
 
 def softcap(x: torch.Tensor, cap: float) -> torch.Tensor:
+    if cap == 0.0:
+        return x
     return torch.tanh(x / cap) * cap
 
 

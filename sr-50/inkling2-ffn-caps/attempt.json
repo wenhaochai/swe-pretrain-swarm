@@ -1,0 +1,9 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "budget_seconds": 3600,
+  "notes": "CPU-only FFN gate/up cap study on the selected trunk. Neither defaults nor staged parent archive changed; no official job from this branch.",
+  "claim": "#8883518"
+}

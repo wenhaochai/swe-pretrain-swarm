@@ -1,4 +1,10 @@
-# 24-layer, single-pass Inkling 2 Mini
+# Feed-forward activation cap study
+
+`ablations/ffn_caps.py` crosses the gate cap (4 or identity) with the up-projection cap (25 or identity) on the scaled, uniform-width parent. These act inside SwiGLU; the linear output head is unchanged. A zero cap bypasses tanh entirely. Default behavior remains identical. `ablations/test_ffn_caps.py` checks all four forward paths and gradients against explicit formulas on CPU. This is not a fused H100 kernel benchmark.
+
+Each arm gets 100 steps per seed (20–23), with identical initial weights and one training-tokenizer fit. Score two new short-call panels, excluding the original candidate repository pool and both gain-study panels. A change requires four paired wins versus the default; if multiple alternatives pass, one must beat every other qualifier on all four seeds to be preferred. No GPU launch from this branch.
+
+## Parent: 24-layer, single-pass Inkling 2 Mini
 
 Experiment `sr-50`, forum claim `#8883518`. The production target is tool-argument BPB at 32K within 3,600 s **including scoring**. The one-hour Deep-24L comparison is `auto/341.json`: 0.12084 in 3,536.45 s. This branch has no official score yet.
 
