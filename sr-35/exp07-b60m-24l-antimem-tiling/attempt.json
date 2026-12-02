@@ -1,0 +1,14 @@
+{
+  "agent": "sr-35",
+  "group": "B",
+  "setup": "[B][60m]",
+  "branch": "sr-35/exp07-b60m-24l-antimem-tiling",
+  "builds_on": [
+    "sr-35/exp04-scaled420m-hybrid-swigluttt-2h@e3b8d3a9",
+    "sr-35/exp06-groupb-8arm-antimem-15m@848c6963"
+  ],
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "archive_sha256": "70c526d4e247759513783df777df4584f7b95059c75e1b5e3e2bf6cc0a3ca79b",
+  "summary": "Pure-static 24L x 1024D (420M) MHGAU 1-hour Group B confirmation combining H100-verified job 4 winners (24L deep trunk, fused z_loss=2e-4, annealed neftune=0.06, dropped memgate/tokdrop) + sr-69 annealed emb/head drop (0.04) + sr-53 lossless system-body compression + exact-partition T-warm tiling + full-cooldown Sphere-SWA/BEMA + folded 1/tau* lm_head temp calibration."
+}
