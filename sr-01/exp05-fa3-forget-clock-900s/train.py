@@ -3390,7 +3390,7 @@ def _run_main():
                 flush=True,
             )
 
-        # 8. Clocked Speedrun Training Loop + Strictly In-Clock Cooldown EMA Selection & Unseen-Repo Pointer Fit
+        # 8. Clocked Speedrun Training Loop + Strictly In-Clock Cooldown EMA Selection
         step = 0
         stage_steps = 0
         stage_start_s = 0.0

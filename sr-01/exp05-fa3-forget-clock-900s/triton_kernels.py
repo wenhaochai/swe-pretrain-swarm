@@ -416,7 +416,7 @@ if _HAS_TRITON:
     # -----------------------------------------------------------------------
     # 3. 2D-Tiled QK-RMSNorm + NeoX Partial-RoPE_32 + Global SSMax + Optional Sink
     #    (When `USE_FHRR=True`, `_gg_fhrr_sink_*` runs immediately after to apply
-    #     Orders 0/1/2/3 FHRR suffix-tree binding + Pointer-Sentinel `k_sink`.)
+    #     Orders 0/1/2/3 FHRR binding + Sentinel `k_sink`.)
     # -----------------------------------------------------------------------
     @triton.jit
     def _fg_affine_combine(a1, s1, a2, s2):
