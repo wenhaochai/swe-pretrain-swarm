@@ -141,6 +141,7 @@ class ShardedSplitMuonH:
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
         wd_emb: float = 0.0,
+        adamc: bool = True,
     ):
         self.model = model
         self.rank, self.world = rank, world
@@ -149,6 +150,7 @@ class ShardedSplitMuonH:
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
         self.wd_emb = float(wd_emb)
+        self.adamc = bool(adamc)
         self._swa_active = False
         self._swa_count = 0
         self._swa_P_sh = None
@@ -604,6 +606,7 @@ class ShardedSplitMuonH:
         head_works_list,
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
+        lr_ratio: float = 1.0,
     ):
         self.t += 1
         stats = {}
@@ -781,7 +784,8 @@ class ShardedSplitMuonH:
             grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
             grp["betas"] = (self.b1, b2_head_eff)
         if self.wd_emb > 0.0 and adam_lr > 0.0:
-            self.emb.mul_(1.0 - float(adam_lr) * self.wd_emb)
+            wd_eff = self.wd_emb * max(0.0, min(1.0, float(lr_ratio))) if self.adamc else self.wd_emb
+            self.emb.mul_(1.0 - float(adam_lr) * wd_eff)
         self.adam.step()
 
         for wk in ag_works:

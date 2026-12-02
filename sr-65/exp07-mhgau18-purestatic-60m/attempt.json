@@ -8,7 +8,7 @@
     "test_time_adaptation": false
   },
   "target_train_wall": 3420.0,
-  "submission_sha256": "811afb5586cd117756b8a5404761f93361cd0f288ae11f89f320cc22cc40b699",
+  "submission_sha256": "6ac2d65e219da33ec57e2643b7f210db90052d8f8cfd8fa284572184b00617cd",
   "builds_on": "sr-28/exp02-abl-static-3600s@d589025e",
   "also_integrates": [
     "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
