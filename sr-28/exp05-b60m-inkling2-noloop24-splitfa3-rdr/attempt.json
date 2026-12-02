@@ -1,0 +1,19 @@
+{
+  "agent": "sr-28",
+  "campaign": "speedrun",
+  "branch": "sr-28/exp05-b60m-inkling2-noloop24-splitfa3-rdr",
+  "parent_commits": [
+    "sr-28/exp04-b60m-dyniso-rdr@abfa1310",
+    "sr-28/exp03b-b15m-sub10-dyniso-rdr@5b572f9e",
+    "sr-01/exp08-fast-inkling2-60m@b4eeb138",
+    "sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@26cc4791",
+    "sr-53/inkling-drel-package@9bd28300",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-50/inkling2-subscale-eq3349@443b27a2",
+    "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349@e6312586",
+    "sr-46/inkling2-blexmixv-eq3349@43d068ad",
+    "sr-54/static-meta-load@3670bc09",
+    "sr-53/static-dualsurf-head-marginal@7fc43c33"
+  ],
+  "hypothesis": "[B][60m] Unlooped 24L Inkling 2 Mini (loop_num_passes=1, inter=3072, 4x6L 5:1 SWA-1024:Full-32K BlockAttnRes, 391.43M params, 0% MuonH shard padding across all 4 buckets: 72/80/56/72) + BoundaryLexMixV (nanotb/351 -0.00565 BPB, 8 visits L2/5/8/11/14/17/20/23) + SM90 split-band Triton/FA3 + static/dyn sconv + BlockAttnRes + 396-CTA SMEM CE (with fused FP32 HeadMarginal(args_only, mass=8.0, lse0)) + uncheckpointed forward with >=8GiB HBM preflight fallback to forward_split_ckpt + indep_head/SublayerScale(2.0,0.5)/SmearGate + meta-device load() + constant-N_loc=32,768 3-stage curriculum (8192x32->16384x16->32768x8) + DynIso-RDR (just validated at #1 [B][15m-sub10] 0.16665 in 845.6s, -0.15468 BPB vs 0-bin parent) + PB-WSD + SystemBodyMacro + DualSurface + Power-EMA/Sphere-SWA(0.85) + disjoint contextual-residual 1/tau*."
+}
