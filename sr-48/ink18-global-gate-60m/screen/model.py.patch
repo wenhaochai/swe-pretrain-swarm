@@ -1,0 +1,27 @@
+--- model.py
++++ model.py
+@@ -785,10 +785,14 @@
+     wo: torch.Tensor,
+     pa_sconv_w: torch.Tensor,
+     doc_start: torch.Tensor,
++    soften_gate: bool = False,
+ ):
+     N = q_in.shape[0]
+     w_dt = q_in.dtype
+-    gate = torch.sigmoid(F.linear(q_in, wo_gate.to(w_dt)).float())
++    gate_logits = F.linear(q_in, wo_gate.to(w_dt)).float()
++    if soften_gate:
++        gate_logits = gate_logits * 0.5
++    gate = torch.sigmoid(gate_logits)
+     gated = (attn_out.reshape(N, -1).float() * gate).to(w_dt)
+     proj = F.linear(gated, wo.to(w_dt))
+     return static_sconv_triton(proj, pa_sconv_w, doc_start).float()
+@@ -975,7 +979,7 @@
+     block_residual = hidden_states
+     a_f32 = _ATTN_POST(
+         attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+-        blk.post_attn_sconv, doc_start,
++        blk.post_attn_sconv, doc_start, getattr(blk, "soften_gate", False) and not blk.is_sliding,
+     )
+     if blk.is_block_boundary:
+         normed_br = unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
