@@ -1,0 +1,5 @@
+{
+  "group":"A", "setup":"60m", "status":"prepared-not-submitted", "job":null, "dev_bpb":null,
+  "submission_sha256":"70f2a514e492f19c8dbaade62edfbcd0916c77d9c0c39719aace13eea7457701", "bytes":11626, "files":2,
+  "notes":"Stock counterpart for job 1. Same scorer, full 32K training, optimizer, seed and update target; removes count initialization and its broadcasts. Rank-zero I/O status broadcasts added per 00:45 guidance; this is a small wall-time difference. Two-process CPU Gloo success and injected failure checked, not NCCL verification. Prepare only until directed job returns."
+}

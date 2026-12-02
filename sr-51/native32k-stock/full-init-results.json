@@ -1,0 +1,22 @@
+{
+  "seed": 0,
+  "device": "cpu",
+  "threads": 3,
+  "vocab": 128256,
+  "width": 512,
+  "rank": 128,
+  "pairs": 4194304,
+  "sample_s": 0.22797645399987232,
+  "factor_s": 8.061583056995005,
+  "install_s": 0.2696445709952968,
+  "rows_input_head": [
+    {
+      "active": 42888,
+      "max_relative_norm_error": 2.525021898236446e-07
+    },
+    {
+      "active": 42889,
+      "max_relative_norm_error": 2.337907574201381e-07
+    }
+  ]
+}
