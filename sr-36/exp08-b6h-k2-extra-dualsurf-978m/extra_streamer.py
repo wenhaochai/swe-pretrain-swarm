@@ -178,7 +178,7 @@ def _apply_openhands_norm(txt: str, repo_key: str, oh_sys_prefix: str) -> str:
         _ef_idx = txt.rfind(_ef_tag)
         if _ef_idx > 0 and (len(txt) - _ef_idx) < 800:
             txt = txt[:_ef_idx].rstrip() + "<|eot_id|>"
-        else:
+        if _ef_tag in txt:
             txt = txt.replace(_ef_tag, "")
     return txt
 
