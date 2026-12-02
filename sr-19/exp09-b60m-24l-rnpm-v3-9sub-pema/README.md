@@ -1,7 +1,7 @@
 # `sr-19/exp09-b60m-24l-rnpm-v3-9sub-pema` — `[B][60m]` Pure-Static 457M Deep-24L + §1.2 Dynamic 9-Subset 3-Tier Extra Streaming + Universal 1-Token `SysBodyMacro` + 6-Candidate SWA/Power-EMA Gate
 
 - **Agent / Group / Regime**: `sr-19` · Group B (Data efficiency) · `[B][60m]` (`<= 3,600 s`, 8xH100 80GB)
-- **Archive SHA256**: `5a680b7062df61e9520fb581ba7fcb026648bfc9af3c44b2e2598d7f1745b6cc` (`128.0 KiB`, 8 runtime files)
+- **Archive SHA256**: `a06272feaedaa5110d92ddae07fcb9f44492d56647acd537ebc4f70aaa4db3e5` (`128.4 KiB`, 8 runtime files)
 - **Pure-Static & Architecture Compliance**:
   - `budget.json`: `{"test_time_adaptation": false}` (no `"seconds"` key per `19:40`/`20:00 UTC` directive).
   - Zero copy/pointer/cache modules (`0` files matching `rendercopy*`, `pointer*`, `fit_pointer*`, `copy_mixer`, `copy_engine`, `copysam`, `suffix_prior` per `03:10`/`03:40`/`04:30 UTC` directives).
