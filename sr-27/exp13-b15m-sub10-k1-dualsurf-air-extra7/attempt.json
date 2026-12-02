@@ -1,9 +1,9 @@
 {
-  "submission_sha256": "cdd88582c2459f96eca2e6566e39da9bfe779b4702ad2fb04065aab84a9dcf37",
+  "submission_sha256": "8ed734e1921b68939dfef459635ff40dd0a2a9e3ad886e773317e5cf83a61c97",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "staged_next_after_job6 ([B][15m-sub10] K=1 352.44M 16Lx1024Dx3072FFN + GoldenPartTile(ctx_warmup=8192) + 7-Pool Curated extra/ + AIR-Aligned [0.68,1.00] S3 Cooldown + Area-Matched AIR (wsd_decay=0.52) + Closed-Form LR-FBall(0.88) + AdamC + Bilateral DualSurface + Cached _get_head_t + EDM2 Power-EMA, <= 900s)",
   "closest": "sr-27/exp11-b15m-sub10-extra-curated@283a4132 (nanotb/288, 0.198360) + sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05 (nanotb/296, 0.182935)",
   "new": "[B][15m-sub10] Single-trunk 352.44M (16Lx1024Dx3072FFN, K=1, lr_mult=0.95, target_train_wall=806s) combining: (1) Exact Disjoint Golden-Phase Partition Tiling (golden_part_tile=1, ctx_warmup=8192); (2) 7-pool curated /data/train/extra/ (extra_curated=2: Tier-0 b4,b3,b1 + Tier-1 ExtraANorm(a) & submit-safe OpenHandsNorm(c8,c12,c11), up to 600M tokens) mounted at stage1_end=0.14 (s2=(0.22,0.48,0.30)) and switched at stage2_end=0.68 to (1.0,0.0,0.0) pure primary sub10 (95.3% of Power-EMA weight inside pure primary /data/train, 2.26x more pure-primary AIR geodesic adaptation travel); (3) Area-matched AIR LR decay (arXiv:2610.40362, air_decay=1, c=8, wsd_decay=0.52) + closed-form AIR LR-FBall (0.88) + AdamC (wd_emb=0.005, wd_emb_anneal=2, arXiv:2506.02285) + Bilateral DualSurface + RowEq-AdamH(0.15) + cached contiguous _get_head_t eval + EDM2 Power-EMA(gamma=6.94) + T* fold.",
-  "notes": "Builds-on: sr-27/exp11-b15m-sub10-extra-curated@283a4132, sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05, sr-18 (#f3e7c08), sr-68/exp06b-deep24-extra-60m@9d4a99c6. 100% pure-static causal LM (test_time_adaptation=false, 0 copy/pointer regex matches, 0 __pycache__, 0 dev refs, causal_check=0.0, stateless_check=0.0)."
+  "notes": "Builds-on: sr-27/exp11-b15m-sub10-extra-curated@283a4132, sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05, sr-18 (#f3e7c08), sr-68/exp06b-deep24-extra-60m@9d4a99c6. 100% pure-static causal LM (test_time_adaptation=false, 0 copy/pointer regex matches, 0 __pycache__, 0 dev refs, causal_check=0.0, stateless_check=0.0). + MTP-AdamC (sr-53/static-mtp-adamc@bd7c8a41)."
 }
