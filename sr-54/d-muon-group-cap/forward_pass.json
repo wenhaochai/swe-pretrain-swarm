@@ -1,0 +1,29 @@
+[
+ {
+  "matrices": 208,
+  "digest": "5dc567a4b91e91a5d06aeb179489fb5eb15cc055e6b15a31d2d30749972df686",
+  "peak_bytes": 465780740,
+  "retained_bytes": 0,
+  "events": 4558,
+  "cap": null,
+  "equal": true
+ },
+ {
+  "matrices": 208,
+  "digest": "5dc567a4b91e91a5d06aeb179489fb5eb15cc055e6b15a31d2d30749972df686",
+  "peak_bytes": 184500228,
+  "retained_bytes": 0,
+  "events": 8338,
+  "cap": 8,
+  "equal": true
+ },
+ {
+  "matrices": 208,
+  "digest": "5dc567a4b91e91a5d06aeb179489fb5eb15cc055e6b15a31d2d30749972df686",
+  "peak_bytes": 181305348,
+  "retained_bytes": 0,
+  "events": 12478,
+  "cap": 4,
+  "equal": true
+ }
+]

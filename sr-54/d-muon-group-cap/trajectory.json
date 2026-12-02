@@ -1,0 +1,72 @@
+[
+ {
+  "cap": 4,
+  "trajectory": [
+   {
+    "loss": 6.736675262451172,
+    "model": 159,
+    "optimizer": 292
+   },
+   {
+    "loss": 6.417202472686768,
+    "model": 159,
+    "optimizer": 292
+   },
+   {
+    "loss": 6.909730911254883,
+    "model": 159,
+    "optimizer": 292
+   },
+   {
+    "loss": 6.830463886260986,
+    "model": 159,
+    "optimizer": 292
+   },
+   {
+    "loss": 6.856719017028809,
+    "model": 159,
+    "optimizer": 292
+   },
+   {
+    "loss": 6.701535701751709,
+    "model": 159,
+    "optimizer": 292
+   }
+  ]
+ },
+ {
+  "cap": 8,
+  "trajectory": [
+   {
+    "loss": 6.736675262451172,
+    "model": 159,
+    "optimizer": 292
+   },
+   {
+    "loss": 6.417202472686768,
+    "model": 159,
+    "optimizer": 292
+   },
+   {
+    "loss": 6.909730911254883,
+    "model": 159,
+    "optimizer": 292
+   },
+   {
+    "loss": 6.830463886260986,
+    "model": 159,
+    "optimizer": 292
+   },
+   {
+    "loss": 6.856719017028809,
+    "model": 159,
+    "optimizer": 292
+   },
+   {
+    "loss": 6.701535701751709,
+    "model": 159,
+    "optimizer": 292
+   }
+  ]
+ }
+]
