@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "cb11f8da75a93a388fb831bf37cab163323a8e52031028625e446bfdf202c6bd",
+  "status": "submitted (Job 3, seed 0, [B][15m-sub10] <=900s pure-static 1-axis DynExtra+ExtraRoleGate ablation vs nanotb/253)",
+  "group": "B",
+  "setup": "15m-sub10",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp06-affine-dualsurf-sub10@a00fd465",
+  "notes": "Builds-on: sr-26/exp06-affine-dualsurf-sub10@a00fd465 (nanotb/253: 0.32385 in 832.6s, exact seed-0 no-extra paired control), sr-20/exp06-b15m-sub10-ctrl@527fcacc (nanotb/235: 0.36177), bc3afa32 (CopyTikTok multi-byte UTF-8 tiling offsets fix). Claims: #6c7893d, #c932312. Literature: #ec98d22, #95477f2, #0b1ebe0 (Muennighoff et al. 2023 Scaling Data-Constrained LMs arXiv:2305.16264; Parmar et al. 2024 Nemotron-4 15B / WSD Annealing arXiv:2402.16819; Hu et al. 2024 MiniCPM WSD arXiv:2404.06395; Menon et al. ICLR 2021 arXiv:2007.07314; Izmailov et al. 2018 SWA arXiv:1803.05107). Clean 1-axis [B][15m-sub10] causal ablation of runtime-discovered /data/train/extra/ streaming (dyn_extra.py: zero hardcoded subset/tool names per README.md s1.2, invocation-weighted tool-call isomorphism selecting resolved==1 trajectories with <think> + >=0.75 tool-call match, canonicalized holdout_repos zero-leak guard, per-rank 0.38M tok/s zero-PyTorch worker, R0+R1 novel/rescue priority + Pass-2+ R2 overflow) + 20-category ExtraRoleGate (cats 10..19: 0.0x off-dist sys, 0.16x off-policy think/reply/tc_shell, 0.25x tool_dead/user, 1.0x repo-grounded tool_args & copy_src) + Pass-Adaptive Pure-Target WSD Cooldown (p_extra=0.72 -> 0.00 over [0.72, 0.88] -> 100% pure target /data/train + extra_client.stop() before Sphere-SWA). Zero hand-built retrieval modules (03:40 UTC compliant); all 4 collectives wrapped in Rank-0 try/except with (\"failed\", ...) fallback (00:45/01:20 UTC verified)."
+}
