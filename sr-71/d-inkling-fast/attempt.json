@@ -1,8 +1,8 @@
 {
   "submission_sha256": "8f261fda8e4f81c93432f7888e800eaab008649c16586733dcd707cd87e862a1",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.1723928497663111,
+  "total_seconds": 7447.513871502597,
   "budget_seconds": 9000,
   "reached": false,
-  "notes": "Job 6 pending: stock Inkling 2 Mini 4959 steps + group D stack (fused AttnRes, sconv op, split ckpt)."
+  "notes": "Job 6: stock Inkling 2 Mini, all 4959 steps, plus the group D stack (fused AttnRes, sconv op, split ckpt). Training 7282 s at 1468.5 ms/step (owner 1922.9 ms, so 1.31x); total 7447.5 s with 64 s scoring. Dev tool_args 0.17239, dev_bpb 0.16827. The owner's equal-steps result is 0.1670; the wall stop did not fire."
 }

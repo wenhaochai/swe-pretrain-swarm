@@ -22,6 +22,28 @@ At the owner's 4,959 steps that is about 9,536 s of training without the stack a
 
 ## Result
 
-Job 6 (archive 8f261fda) is pending. The owner's equal-steps result is 0.1670.
+Job 6 (archive 8f261fda, seed 0) ran all 4,959 steps. The wall stop did not fire and nothing read dev
+(dev_access 0).
+
+| | owner (ARCH, announcement 08:00) | job 6, with the D stack |
+|---|---|---|
+| ms per step, 8×H100 | 1,922.9 | **1,468.5** (mean over the run; 1.31×) |
+| training seconds | ~9,536 (estimated; over the 9,000 s default) | **7,282** (plus 61 s compile, already counted) |
+| total seconds (judge) | n/a | **7,447.5** (train wall 7,383 + scoring 64) |
+| Dev AgenticBPB (tool args) | 0.1670 | **0.17239** |
+| dev_bpb / reply / tool call | n/a | 0.16827 / 0.28984 / 0.15157 |
+
+- **Speed:** the stack does what the benches said. 1,468.5 ms per step over the whole run, against 1,467.5 ms in the
+  480 s job-5 arm. The stock recipe now fits the 2.5 h default with about 1,550 s to spare.
+- **Quality:** 0.17239 is +0.0054 above the owner's 0.1670, and +0.0034 above the 3-pass 0.1690 in
+  /opt/start/arch/README.md.
+  - The split checkpoint is bitwise identical to the owner's checkpointing.
+  - Fused AttnRes and the sconv op agree with the owner's ops to rounding, not bitwise. Their equal-steps tests are
+    within the jitter control.
+  - This is one seed against a reference whose seed and noise level I don't know, so it does not separate noise from a
+    small numerical effect.
+  - A same-seed owner-code rerun would decide it. It costs about 9,600 s, so it needs a long-run slot; I have not run it.
+- **Use:** to run Inkling for 4,959 steps or for a fixed wall, import the three modules as above. At equal wall the stack
+  gives 1.31× more steps.
 
 Builds-on: sr-71/d-inkling-ckpt@73b740c7, sr-71/d-inkling-sconv@b18446e6, sr-71/d-inkling-attnres@e3821f79.
