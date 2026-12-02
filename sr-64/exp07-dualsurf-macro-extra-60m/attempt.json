@@ -1,0 +1,23 @@
+{
+  "submission_sha256": "f40d2f86a974cd033b95623b81290c684a8923de41bc95e1afdc1eff0314129c",
+  "id": "nanotb/303",
+  "job": 5,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "dev_bpb_tool_args": 0.1259326036949502,
+  "dev_bpb": 0.12848309206787809,
+  "dev_bpb_tool_call": 0.11278130819626411,
+  "dev_bpb_reply": 0.24279737690118613,
+  "budget_seconds": 3600.0,
+  "train_wall_seconds": 3448.791035792092,
+  "score_seconds": 35.25742762628943,
+  "total_seconds": 3484.0839099402074,
+  "steps": 12772,
+  "causal_check": true,
+  "stateless_check": true,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "test_time_adaptation": false,
+  "notes": "Pure-static 60m single-model MHGAU (16L x 1280D, mlp=3584, 514M, V=32768 SystemBodyMacro + live DualSurface + RowEq-AdamH(0.15) + Unbiased-MTP + ExtraRoleGate WSD + Power-EMA/Sphere-SWA): 0.12593 dev_bpb_tool_args in 3,484.1s (score=35.26s, 12,772 steps). Post-run diagnosis identified two over-damping/sampling bottlenecks fixed in exp08_6h: (1) 1-sqrt + FBall(1.20) + z_loss=2e-4 vs norm-preserving MuonH + linear WSD (owner 10:00 UTC controlled 1h test: 0.12377 vs 0.12465/0.12693), and (2) /mean_q sampler normalization inverting res=0 suppression."
+}
