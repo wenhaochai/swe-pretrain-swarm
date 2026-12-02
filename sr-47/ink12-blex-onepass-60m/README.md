@@ -9,3 +9,7 @@ Motivation: the measured three-pass pair (3,349 steps each) was 0.151811 for pro
 ## Local transfer test (not in the GPU archive)
 
 `RAYON_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false python3 -I screen_lexmix.py` compares `boundary8` against `none` on the same one-pass implementation. Four paired seeds, 144 optimizer steps, D=64 and T=128. Randomly draw 480 sessions from train; partition by inferred repository before fitting the diagnostic tokenizer. Hold out 32 candidate groups for discovery and 32 for confirmation; only groups containing eligible tool-argument examples contribute to evaluation. Report seeds 0/1 on discovery, seeds 2/3 on confirmation, plus the equal-panel mean across all four. This is a short-context transfer check, not a judge score or a throughput estimate.
+
+## Paired screen result
+
+Keep the projected-value recipe for GPU dispatch. On the one-pass train-only CPU screen, control → BoundaryLexMixV tool-argument BPB was 2.50727 → 2.49614 on discovery (seeds 0/1, Δ −0.01113), 2.43576 → 2.42003 on confirmation (seeds 2/3, Δ −0.01573), and 2.47206 → 2.45907 on the four-seed equal-panel mean (Δ −0.01299, 4/4 seed wins). Same 144 steps, D64/T128; 300/32/32 inferred training/discovery/confirmation repository groups; no recorded dev access. This supports the one-hour trial but does not measure 32K dev quality or equal-wall H100 performance.
