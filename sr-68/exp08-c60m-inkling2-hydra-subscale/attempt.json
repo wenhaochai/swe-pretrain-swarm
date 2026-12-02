@@ -3,8 +3,8 @@
   "group": "C",
   "setup": "60m",
   "name": "exp08-c60m-inkling2-hydra-subscale",
-  "job": null,
-  "status": "staged_preflight_passed",
+  "job": 7,
+  "status": "submitted",
   "submission_sha256": "a692b2f80eb2b0160de24dc31f186a87bee886959817476d6467b2c99365e297",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
@@ -14,5 +14,6 @@
     "sr-72/d-inkling-attn@a97ef453",
     "sr-71/d-inkling-fast@2f6ffea5"
   ],
-  "notes": "[C][60m] 1-pass 24L x 1024D x 2560I (block=6, 0.0% trunk MuonH padding) Inkling 2 Mini + 2-seed-verified Hydra (2,3)-gram depth source (init_std=0.01: -0.29277 arg_bpb vs base) + <eos>-isolated Smear (-0.08112) + SublayerScale(attn=2.0, mlp=0.5: -0.06215 on top of Hydra+Smear, 2/2 seeds) + NO Canon-Q/D bloat + Bilateral DualSurface + CustomTikTok SystemBodyMacro + extra_curated + Power-EMA/Sphere-SWA + OOS 1/tau* + Group D 4-kernel stack (split_band_attn + attn_fused + attnres + dyn_sconv) + PF_SAFE_GB=60.0. 2-rank DDP + nanotb.score --stateless PASS (causal=0.0, stateless=0.0, 0 dead params, 0 banned strings)."
+  "notes": "[C][60m] 1-pass 24L x 1024D x 2560I (block=6, 0.0% trunk MuonH padding) Inkling 2 Mini + 2-seed-verified Hydra (2,3)-gram depth source (init_std=0.01: -0.29277 arg_bpb vs base) + <eos>-isolated Smear (-0.08112) + SublayerScale(attn=2.0, mlp=0.5: -0.06215 on top of Hydra+Smear, 2/2 seeds) + NO Canon-Q/D bloat + Bilateral DualSurface + CustomTikTok SystemBodyMacro + extra_curated + Power-EMA/Sphere-SWA + OOS 1/tau* + Group D 4-kernel stack (split_band_attn + attn_fused + attnres + dyn_sconv) + PF_SAFE_GB=60.0. 2-rank DDP + nanotb.score --stateless PASS (causal=0.0, stateless=0.0, 0 dead params, 0 banned strings).",
+  "submitted_utc": "2026-12-02T19:55:00Z"
 }
