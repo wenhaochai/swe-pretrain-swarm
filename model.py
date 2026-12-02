@@ -1,6 +1,6 @@
 """Speedrun Group B Pure-Static Hopper SM90 Multi-Scale MHGAU + SwiGLU + Compile-Away SurfaceEmbedding.
 
-Implements Group B (`sr-18`) MHGAU anti-memorization regularizers (`0.000s` eval overhead, zero TTA/pointer/copy-mixer):
+Implements Group B (`sr-18`) MHGAU anti-memorization regularizers (`0.000s` eval overhead, pure-static trunk):
   - `B18-1` (`v_diag_mode` in `{0/"coupled", 1/"raw", 2/"g_vr_raw"}`): Attention-Only Value Embeddings (`AttnOnlyVE`),
     routing `x_0 @ W_ve^T` exclusively through causal Q-K attention `A V_attn` while keeping the zero-attention
     GAU self-diagonal `diag_beta * V_diag` purely contextual (`V_raw` or `g_vr * V_raw`).
@@ -151,12 +151,16 @@ class CopyTikTok:
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
+        ps = [None] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
-                char_len[idx] = len(b.decode("utf-8"))
+                s = b.decode("utf-8")
+                ps[idx] = s
+                char_len[idx] = len(s)
             except UnicodeDecodeError:
                 char_len[idx] = -1
         self.char_len = char_len
+        self.ps = ps
 
     def _split_system(self, text: str):
         if self.system_bodies:
@@ -188,6 +192,27 @@ class CopyTikTok:
         return [p + t for p, t in zip(pref, tails)]
 
     def decode(self, ids) -> str:
+        if type(ids) is list or type(ids) is tuple:
+            n = len(ids)
+            if n == 0:
+                return ""
+            if n == 1:
+                i0 = int(ids[0])
+                if 0 <= i0 < self.vocab_size:
+                    s0 = self.ps[i0]
+                    if s0 is not None:
+                        return s0
+                return self.pb[i0].decode("utf-8", errors="replace")
+            if n == 2:
+                i0 = int(ids[0])
+                i1 = int(ids[1])
+                if 0 <= i0 < self.vocab_size and 0 <= i1 < self.vocab_size:
+                    s0 = self.ps[i0]
+                    if s0 is not None:
+                        s1 = self.ps[i1]
+                        if s1 is not None:
+                            return s0 + s1
+                return (self.pb[i0] + self.pb[i1]).decode("utf-8", errors="replace")
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
@@ -1697,6 +1722,8 @@ class _M:
         role_tbl = build_vocab_role_tables(tok, V, model.c.get("bos_id", BOS_ID), self.eos_id)
         cfg_eot = int(model.c.get("eot_id", -1))
         self.eot_id = cfg_eot if cfg_eot >= 0 else int(role_tbl.get("eot_id", -1))
+        self._head_cast = None
+        self._head_cast_key = None
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1732,9 +1759,15 @@ class _M:
             log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
             sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
             h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
-            W_f = self.model.lm_head.weight.detach().float()
-            if abs(self.logit_temp - 1.0) > 1e-6:
-                W_f = W_f * (1.0 / self.logit_temp)
+            w_src = self.model.lm_head.weight
+            w_key = (w_src._version, w_src.data_ptr(), w_src.device, self.logit_temp)
+            if self._head_cast is None or self._head_cast_key != w_key:
+                W_tmp = w_src.detach().float()
+                if abs(self.logit_temp - 1.0) > 1e-6:
+                    W_tmp = W_tmp * (1.0 / self.logit_temp)
+                self._head_cast = W_tmp
+                self._head_cast_key = w_key
+            W_f = self._head_cast
             out = torch.empty(B * T, W_f.shape[0], dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
                 out[i:i + 4096] = F.linear(h[i:i + 4096].float(), W_f)

@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "cece33a002437ec6b9cc1d4789c72259738a1d8c27710c4dca3f95f86ae5dbe0",
+  "submission_sha256": "a8f254b0110cc460756d85714425c1b35ced54dacf70e363a12e4d73c1cb8412",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "staged_after_exp06",
-  "builds_on": "sr-57/exp06-24l-hybrid-attnres-bimorph-extra-wsd-2h30@977d05c5",
-  "notes": "Group C [C][6h] K=2 Heterogeneous Pure-Static Flagship (Deep-24L 3072M + Deep-20L 3584M, ~955M total, budget=21600s, target_train_wall=21100s, test_time_adaptation=false) with BlockAttnRes(bs=4), BiMorph (SurfaceEmb + SpellingHead), SysBodyMacro(8), CtxHomoConj + Unbiased-MTP (@sr-26 #ec98d22), Dual-Window sph07 SWA + OOS TempCal, Multi-Window fix, and \u00a71.2-compliant multilingual-first + repo-deficit 3-tier async extra WSD cooldown (disjoint extra-stream continuation across member_0 and member_1). Staged for launch after exp06 validates."
+  "builds_on": "sr-57/exp06-24l-hybrid-attnres-bimorph-extra-wsd-2h30@436bb5a2",
+  "notes": "Group C [C][6h] K=2 Heterogeneous Pure-Static Flagship exp07v4 (Deep-24L 3072M + Deep-20L 3584M, ~955M total, budget=21600s, target_train_wall=21100s, test_time_adaptation=false, 0 scanner hits): full 24-doc unseen-repo log-mixture ensemble calibration + Stage-3 32K/GPU VRAM guard + CPU init_sd clones + BlockAttnRes(bs=4) + static-late-wide + BiMorph + SysBodyMacro(8) + CtxHomoConj + Unbiased-MTP + MTP-AdamC + Dual-Window/EDM2-PowerEMA Partial-Sphere SWA + OOS TempCal + PyArrow _PackedBytes + PieceDecode + HeadCast + \u00a71.2-compliant 3-tier async /data/train/extra/ WSD cooldown."
 }
