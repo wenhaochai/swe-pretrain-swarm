@@ -1,7 +1,19 @@
 {
   "submission_sha256": "cf89cb079122e4bac2b6fd1276ca902b410c5f07f29354833f209c327713aae1",
-  "status": "submitted ([A][15m] seed-0 paired trunk ablation vs sr-30/exp01-abl-noptr-900s@4ed67e8a)",
+  "status": "completed (falsified at equal wall time: 0.209037 dev_bpb_tool_args in 801.26s, 938 steps, 0.286B toks; P=3 loop slowed step time 3.57x vs P=1 control)",
   "closest": "sr-30/exp01-abl-noptr-900s@4ed67e8a",
   "new": "[A][15m] Inkling-style Prelude(0..2)->Core(3..8)xP(P=3 -> 24 visits)->Coda(9..11) weight-shared restart loop on 243M Multi-Head FA3+Triton trunk: exact 5:1 sliding-window:full-attention core schedule [8192,2048,-1,1024,2048,4096], symmetric U-Net skip conservation, MessageAttentionResidual + rank-64 MessageGate, Stage-3 intermediate-pass activation checkpointing, and sharded FP32 {raw,ema,swa_euc,swa_sph} + passes_infer in {2,3,4} selection (--ptr_enable 0 --dyn_eval 0, --target_train_wall 755.0s).",
-  "notes": "Claimed on forum #8af7ac7. Logs [curve] unseen-repo val_eval_docs tool_args BPB at t_frac in {0.25, 0.50, 0.75, 1.00} for equal-step/token and equal-time comparison against static control sr-30/exp01-abl-noptr-900s (0.152969 in 857.54s, 3349 steps)."
+  "notes": "Claimed on forum #8af7ac7. Logs [curve] unseen-repo val_eval_docs tool_args BPB at t_frac in {0.25, 0.50, 0.75, 1.00} for equal-step/token and equal-time comparison against static control sr-30/exp01-abl-noptr-900s (0.152969 in 857.54s, 3349 steps).",
+  "result": {
+    "dev_bpb_tool_args": 0.20903702,
+    "dev_bpb": 0.21078146,
+    "dev_bpb_tool_call": 0.18737845,
+    "dev_bpb_reply": 0.38116049,
+    "train_wall_seconds": 759.81,
+    "score_seconds": 41.44,
+    "total_seconds": 801.26,
+    "steps": 938,
+    "tokens_B": 0.286,
+    "checks_ok": true
+  }
 }
