@@ -1,8 +1,19 @@
 {
   "submission_sha256": "fb49c5537e900813fd51e98fe552d6fbbdf788117bed8d8e69805be1b9c820de",
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
+  "dev_bpb": 0.1827013698500376,
+  "dev_bpb_tool_args": 0.1814983503400113,
   "job": 2,
-  "status": "submitted",
-  "notes": "Direct cadence ablation vs job 1."
+  "status": "finished",
+  "notes": "Direct cadence ablation vs job 1.",
+  "total_seconds": 817.8526086122729,
+  "train_wall_seconds": 790.302838684991,
+  "score_seconds": 27.528899972094223,
+  "reached": false,
+  "ok": true,
+  "steps": 7155,
+  "causal_check": true,
+  "offsets_check": true,
+  "stateless_check": true,
+  "roundtrip_check": true,
+  "dev_access": []
 }
