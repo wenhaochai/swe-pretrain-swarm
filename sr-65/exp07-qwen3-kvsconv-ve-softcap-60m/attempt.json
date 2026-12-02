@@ -5,7 +5,7 @@
   "track": "60m",
   "status": "staged_waiting_job2",
   "budget_seconds": 3600,
-  "submission_sha256": "716adf84ecb41aab008d7b01de51a3314e318a9d1663331a6a40a7346dfb82fd",
+  "submission_sha256": "b2ea0e9fdddb350148b9b8d47ac5925b2e2cad6005ec9608492e285c48af00b9",
   "builds_on": "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
   "also_integrates": [
     "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
@@ -19,14 +19,25 @@
   "params_non_embed": 241301504,
   "target_train_wall": 3460.0,
   "extra_stream": {
-    "subsets": ["b3", "c8", "a", "c12", "c11", "b4"],
+    "subsets": [
+      "b3",
+      "c8",
+      "a",
+      "c12",
+      "c11",
+      "b4"
+    ],
     "resolved_only": true,
     "tier_r0_r1_priority": true,
     "zero_leak_holdout_exclude": true,
-    "openhands_norm_subsets": ["c8", "c11", "c12"],
+    "openhands_norm_subsets": [
+      "c8",
+      "c11",
+      "c12"
+    ],
     "extra_role_gate": true,
     "p_extra": 0.35,
-    "anneal_start": 0.50,
+    "anneal_start": 0.5,
     "anneal_end": 0.78
   }
 }
