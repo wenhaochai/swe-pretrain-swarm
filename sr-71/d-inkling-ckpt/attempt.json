@@ -1,8 +1,8 @@
 {
   "submission_sha256": "cb1b681107e720d73a115ba1477d78f66180841a07f646c6ce49c52f19fce624",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.54983,
+  "total_seconds": 817.22,
   "budget_seconds": 9000,
   "reached": false,
-  "notes": "Group D kernel benchmark (job 5, pending), not a speedrun attempt: 480 s owner-Inkling training with ABBA owner / split loop checkpointing (fused AttnRes + sconv op in both arms) + parallel H100 bench."
+  "notes": "Group D kernel benchmark (job 5), not a speedrun attempt: 480 s owner-Inkling training with ABBA owner / split loop checkpointing (fused AttnRes + sconv op in both arms) -> 8xH100 step 1.0635x (1560.7 vs 1467.5 ms median); trunk fwd+bwd 1.066x D512 / 1.065x D1024 (3 GPUs each), peak +3.7 / +7.3 GiB; CUDA equal steps bitwise identical (D512 20 steps, D1024 10 steps); attention fwd 42 -> 24 per step; no-ckpt OOMs. dev_access=0."
 }

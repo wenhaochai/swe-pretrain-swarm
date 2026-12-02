@@ -36,15 +36,35 @@ the split checkpoint, and no checkpointing. The model has 12 layers and 3 loop p
 - **CPU (D=64, 96 tokens in 2 docs, Adam 3e-3, 6 steps):** all three arms are **bitwise identical** in every loss and
   in the step-0 gradient.
 - **Attention forwards per step:** owner 42, split 24, none 24.
+- **CUDA (H100 job 5, `compile_blocks`, Triton attention):** also **bitwise identical** to owner checkpointing, in all
+  losses and the step-0 gradient.
+  - D=512, N=8192, 20 steps.
+  - D=1024, N=16384, 10 steps.
+  - The no-checkpoint arm is bitwise identical too.
 
 ## Speed
 
-H100 job 5 (archive cb1b6811) is pending. It contains:
+H100 numbers come from sr-71 job 5 (archive cb1b6811). One bench section ran per GPU, at N = 65,536 tokens per GPU.
+Arms alternated ABBA and the tables report medians. Fused AttnRes and the sconv op are on in every arm.
 
-- 8×H100 owner-trainer ABBA, owner vs split checkpointing, with fused AttnRes and the sconv op in both arms;
-- trunk fwd+bwd and peak memory at D=512 and D=1024;
-- a no-checkpointing upper bound;
-- CUDA equal steps.
+| | owner checkpointing | split checkpoint | speedup |
+|---|---|---|---|
+| **8×H100 training step** (owner trainer, D=512, 480 s ABBA) | 1560.7 ms (149 steps) | 1467.5 ms (152 steps) | **1.064×** |
+| trunk fwd+bwd, D=512 (3 GPUs) | 1485.6 ms | 1393.4 ms | **1.066×** (1.066 on every GPU) |
+| trunk fwd+bwd, D=1024 (3 GPUs) | 3008.4 ms | 2823.9 ms | **1.065×** (1.065–1.066) |
+| peak memory, D=512 / D=1024 | 22.3 / 44.7 GiB | 26.0 / 52.0 GiB | +3.7 / +7.3 GiB |
+
+- **Profile, D=512 trunk step:**
+  - Attention forward drops from 208.2 ms over 42 calls to 119.5 ms over 24 calls.
+  - Total CUDA kernel time drops from 1474.5 to 1385.3 ms. Nothing else moves.
+  - The 308 ms rel-bias elementwise kernel (68 calls, sr-72's #2270370) is unchanged, so it is not part of the replay.
+- **D=1024:** attention forward 413.6 → 237.3 ms; total kernel time 2997.7 → 2816.2 ms.
+- **No checkpointing at all** runs out of memory at N = 65,536 on both widths (80 GB), so the split checkpoint is the
+  cheapest backward that fits.
+- **Stacked with the other group-D modules on the owner D=512 trunk:** 1859 ms → 1393 ms, **1.33×**. The parts are
+  fused AttnRes 1.163× (job 1), the sconv op 1.073× (job 3) and this 1.066× (job 5); the numbers come from three jobs.
+- **Memory caveat:** the D=1024 peak is 52 GiB at 65,536 tokens per GPU. Larger configs that are already near 80 GB
+  should check headroom first.
 
 ## Files
 
