@@ -13,14 +13,14 @@ Provides zero-architecture-change data-only upgrades on top of stock Inkling 2 M
      `tokens.bin`, ~6-20 ms per `32K` window on background prefetch thread).
   4. Exact `tool_args` category loss weighting (`cat=0..7` -> per-token weights `w_cat`) with `EOS -> BOS`
      boundary masking and `w[:, -1] = 0` matching stock `inkling_2_mini` `ChunkedCE`.
-  5. Verified Phase-3 Round-6/7 `W3` zero-cross-session-bias sampling (`sampling_mode="intra_deck"`):
+  5. Verified Phase-3 Rounds 6–9 `W3 -> Y3 -> Z2` zero-cross-session-bias sampling (`sampling_mode="intra_deck"`):
      global DDP-sharded Efraimidis–Spirakis weighted without-replacement epoch deck (`perm[rank::world_size]`,
      100% session coverage across all 8 GPUs with zero within-epoch repeats) paired with intra-session
      `best-of-K` (`primary_argdense_k=3`, `extra_argdense_k=3`) window selection inside long sessions
-     (`dlen >= T + 2048`) during the body phase (`frac < cool_start_frac=0.70`), automatically reverting
-     to `K=1` uniform sampling during the final WSD cooldown (`frac >= cool_start_frac`).
-     (2.75x faster real `32K` CPU batching — `11.7 ms/win` vs `32.2 ms/win` — and `-0.03945` BPB `3/3` wins
-     over cross-doc `best-of-3`, `-0.24608` BPB over stock unweighted CE.)
+     (`dlen >= T + 2048`) up to `argdense_off_frac=0.88` (decoupled from `cool_start_frac=0.70` `p_cool`
+     switch, leaving a clean final uniform-phase polish; set `argdense_off_frac=1.0` for pure `Z2`).
+     (2.75x faster real `32K` CPU batching — `11.7 ms/win` vs `32.2 ms/win` — and `-0.072` to `-0.084` BPB
+     `3/3` wins over cross-doc `best-of-3`, `-0.279` to `-0.291` BPB over stock unweighted CE.)
   6. Asynchronous `/data/train/extra/` shard streaming via `extra_stream_v6` (`ExtraShardStreamer` +
      `ExtraShardPool`, `Gold-7` `allow_split_tool=False`, cosine WSD cooldown to `0.0`).
   7. Exact `128 KiB` `uint8` `compute_global_uniq_bitmap` (`dist.all_reduce(MAX)`) so stock Inkling's
@@ -147,6 +147,7 @@ class InklingRefDataBridge:
         extra_argdense_k: int = 3,
         sampling_mode: str = "intra_deck",
         cool_start_frac: float = 0.70,
+        argdense_off_frac: float = 0.88,
         extra_root: str = "/data/train/extra",
         extra_subsets: Optional[Sequence[str]] = None,
         extra_base_prob: float = 0.35,
@@ -169,6 +170,7 @@ class InklingRefDataBridge:
         self.world_size = max(1, int(world_size))
         self.seed = int(seed)
         self.cool_start_frac = float(cool_start_frac)
+        self.argdense_off_frac = float(argdense_off_frac)
         self.primary_argdense_k = max(1, int(primary_argdense_k))
         self.extra_argdense_k = max(1, int(extra_argdense_k))
         if sampling_mode not in ("intra_deck", "cross_wr"):
@@ -523,8 +525,9 @@ class InklingRefDataBridge:
         use_early = (self.early_cat_w_np is not None) and (tf < self.early_cat_end_frac)
         cat_w = self.early_cat_w_np if use_early else self.cat_w_np
         want_copy = self._need_copy_split_early if use_early else self._need_copy_split
-        p_k = 1 if in_cool else self.primary_argdense_k
-        e_k = 1 if in_cool else self.extra_argdense_k
+        in_argdense = tf < self.argdense_off_frac
+        p_k = self.primary_argdense_k if in_argdense else 1
+        e_k = self.extra_argdense_k if in_argdense else 1
 
         self._poll_mount_shards()
         p_ex = 0.0
