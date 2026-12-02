@@ -9,7 +9,7 @@
     "test_time_adaptation": false
   },
   "target_train_wall": 20700.0,
-  "submission_sha256": "ce012ba71e8ebda8f778231e6357620f1b4dfd77726c204182e74a3f34ec8f54",
+  "submission_sha256": "a1b5bbff472735a0333053662b7d068e168e0ca0cf83d94857934c384d68db7a",
   "builds_on": "sr-65/exp07-mhgau18-purestatic-60m",
   "architecture": "Pure-Static K=2 Heterogeneous SM90 MHGAU (744.76M total): m0_wide16 (16Lx1024D mlp=3072, 352.44M, ~53 GiB) + m1_deep20 (20Lx1024D mlp=2560, 392.32M, 4x5 window cycles, 10+10 U-Net skips, ~64 GiB) + DualSurface(in+head) + NEFTune(0.06) + Dual-Window Sphere-SWA + Joint Member Temp/Weight Calibration",
   "extra_stream": {
@@ -41,5 +41,8 @@
     "tight",
     "pema_broad(gamma=1.94)",
     "pema_sharp(gamma=6.94)"
-  ]
+  ],
+  "m0_window_schedule": "1024,2048,4096,-1",
+  "m1_window_schedule": "1024,2048,4096,8192,-1",
+  "adamc": true
 }

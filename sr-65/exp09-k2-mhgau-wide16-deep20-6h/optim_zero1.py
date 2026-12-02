@@ -751,7 +751,7 @@ class ShardedSplitMuonH:
             self.head_act_pad[:self.head_vocab].copy_(head_bf16_sh[:self.head_vocab])
 
         # 7. ONLY 2 compiled zero-padding PolarExpress True-Axis NorMuonH kernels + async BF16 `all_gather`
-        # Track factored raw training E[g^2] (`g2_row_sh`, `g2_col_sh`) BEFORE PolarExpress for Krause TTT!
+        # Track factored raw training E[g^2] (`g2_row_sh`, `g2_col_sh`) BEFORE PolarExpress!
         b2_raw_eff = 0.98 ** eff_pow
         self.cum_b2_raw *= b2_raw_eff
         alpha_raw = 1.0 - b2_raw_eff

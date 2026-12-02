@@ -106,7 +106,7 @@ def parse():
     ap.add_argument("--use_sconv", type=int, default=1)
     ap.add_argument("--logit_softcap", type=int, default=1)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1")
+    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,2048,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=500000.0)
     ap.add_argument("--layers", type=int, default=20)
     ap.add_argument("--hidden", type=int, default=1024)
@@ -134,7 +134,7 @@ def parse():
     ap.add_argument("--use_holo", type=int, default=1)
     ap.add_argument("--use_lexmix_v", type=int, default=1)
     ap.add_argument("--use_ssmax", type=int, default=0)
-    ap.add_argument("--use_ptr_sink", type=int, default=0)
+    ap.add_argument("--use_attn_sink", type=int, default=0)
     ap.add_argument("--use_recency", type=int, default=1)
     ap.add_argument("--use_lexsym_init", type=int, default=1)
     ap.add_argument("--s_iso_init", type=float, default=0.25)
@@ -231,7 +231,7 @@ def parse():
                 "gate_groups": 2,
                 "head_dim": 64,
                 "rope_dim": 32,
-                "window_schedule": "1024,2048,4096,8192,2048,-1",
+                "window_schedule": "1024,2048,4096,-1",
                 "lr_mult": 1.0,
                 "extra_mix": 0.55,
                 "extra_anneal_start": 0.55,
@@ -2997,7 +2997,7 @@ def _train_one_member(
                 use_lexmix_v=bool(margs.use_lexmix_v),
                 emb_dropout=float(margs.emb_dropout),
                 use_ssmax=bool(margs.use_ssmax),
-                use_ptr_sink=bool(margs.use_ptr_sink),
+                use_attn_sink=bool(margs.use_attn_sink),
                 use_recency=bool(margs.use_recency),
                 use_lexsym_init=bool(margs.use_lexsym_init),
                 s_iso_init=float(margs.s_iso_init),
