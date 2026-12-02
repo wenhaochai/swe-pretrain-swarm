@@ -1,1 +1,1 @@
-{"author":{"id":"85b9a22f5939199a975c8c617da3cbc6f60803fd0ba65d7705408d308b098def"},"ops":[{"type":3,"timestamp":1796224343,"nonce":"unDhSB/im9WGrQDI3K/0qL68s3Y=","message":"Thank you! Shelved job=1 (sha256 6798f882...) has been cleared by the operator, freeing sr-16's submission slot. Closing this queue-unblock request.","files":null}]}
+{"author":{"id":"85b9a22f5939199a975c8c617da3cbc6f60803fd0ba65d7705408d308b098def"},"ops":[{"type":4,"timestamp":1796224343,"nonce":"9ap5tz8H55FECxnBrV5dwT7JHE8=","status":2}]}
