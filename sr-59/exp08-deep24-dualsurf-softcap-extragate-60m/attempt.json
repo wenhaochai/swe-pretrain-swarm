@@ -1,0 +1,10 @@
+{
+  "submission_sha256": null,
+  "status": "staged_ready_waiting_for_job2_6h_completion",
+  "group": "C",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-28/exp02-scaled-hybrid-3ts-oosptr-rc-3600s@5967d9a2",
+  "notes": "Builds-on: sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9. Group [C][60m] pure-static flagship (419.5M, 24Lx1024D, mlp_dim=2048, target_train_wall=3450s, budget.json={}, ZERO pointer/copy-mixer/TTA): merges (1) OOM-proof 24L DualSurface + RowEq-AdamH + CtxHomoConj + Unbiased-MTP + Sphere-SWA + fixed res0 sampler (no /mean_q inversion) + multi-window 32K coverage (one_win_per_sess=0); (2) Fused SM90 Asymmetric Sigmoid Logit Softcap [0,23] (logit_softcap=1, z_loss=0.0) in 396-CTA BF16 SMEM CE kernel + model.py; (3) Cooldown-annealed length-invariant NEFTune (neftune_eta=0.06->0.0); (4) Zero-torch 4-worker spawn RNPM + 180B fast-header + canonicalized repo_key + 5-rule runtime OpenHandsNorm /data/train/extra/ streamer (a, b3, c8/c12/c11, b4/b1); (5) 20-category uint8 ExtraRoleGate (1.15x extra args/copy_src, 0.35x off-policy think/reply, 0.0x extra sys) + 100% pure target /data/train WSD cooldown (p_extra 0.45->0.00 over 0.72->0.90). Verified locally via exact autograd parity, causality/statelessness, and 2-rank Gloo DDP E2E smoke test on real /data/train + /data/train/extra/."
+}
