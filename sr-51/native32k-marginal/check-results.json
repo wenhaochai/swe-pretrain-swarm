@@ -1,0 +1,9 @@
+{
+  "cpu": true,
+  "fit_exact": true,
+  "checkpoint_and_logits_exact": true,
+  "prefix_and_replay": true,
+  "loss_error": 2.384185791015625e-07,
+  "max_head_gradient_error": 0.0,
+  "max_hidden_gradient_error": 0.0
+}

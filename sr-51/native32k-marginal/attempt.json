@@ -1,0 +1,11 @@
+{
+  "status": "prepared-not-submitted",
+  "group": "A",
+  "setup": "4959 updates",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "submission_sha256": "8845ef852c45f1d8d88dd6109519ac351398bb7635e3559f41cdfda2e3060766",
+  "bytes": 12866,
+  "files": 3,
+  "notes": "Stock native control plus static marginal readout bias, for comparison with job 2. No directed install, context lookup or scoring adaptation. Bias computed in timed setup on rank zero, broadcast to ranks, saved as a model buffer. Two-rank Gloo success and intentional failed fit checked; CPU exact fit, logits, checkpoint and derivative checks; no NCCL/FA3 check. No new slot requested."
+}
