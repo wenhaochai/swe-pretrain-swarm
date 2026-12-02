@@ -1,0 +1,97 @@
+{
+  "pema": {
+    "comparisons": [
+      {
+        "seed": 303,
+        "stock": 3.0722639493962234,
+        "scaled": 3.032035699907173,
+        "delta": -0.04022824948905024,
+        "bytes": 7430,
+        "targets": 2781,
+        "repos_improved": 25,
+        "stock_s": 104.89322866732255,
+        "scaled_s": 107.38147443556227
+      },
+      {
+        "seed": 404,
+        "stock": 3.125955370268175,
+        "scaled": 3.1320565779151686,
+        "delta": 0.006101207646993512,
+        "bytes": 7430,
+        "targets": 2760,
+        "repos_improved": 15,
+        "stock_s": 116.24970723316073,
+        "scaled_s": 114.38311671977863
+      }
+    ],
+    "mean_delta": -0.017063520921028363,
+    "descriptive_repo_bootstrap95": [
+      -0.029750666503352476,
+      -0.0031510341653509296
+    ]
+  },
+  "live": {
+    "comparisons": [
+      {
+        "seed": 303,
+        "stock": 3.0579189688213764,
+        "scaled": 3.0132230042689043,
+        "delta": -0.044695964552472045,
+        "bytes": 7430,
+        "targets": 2781,
+        "repos_improved": 26,
+        "stock_s": 104.89322866732255,
+        "scaled_s": 107.38147443556227
+      },
+      {
+        "seed": 404,
+        "stock": 3.123733457377148,
+        "scaled": 3.111978600914737,
+        "delta": -0.01175485646241059,
+        "bytes": 7430,
+        "targets": 2760,
+        "repos_improved": 21,
+        "stock_s": 116.24970723316073,
+        "scaled_s": 114.38311671977863
+      }
+    ],
+    "mean_delta": -0.028225410507441318,
+    "descriptive_repo_bootstrap95": [
+      -0.04012895069177135,
+      -0.015131654397925763
+    ]
+  },
+  "train_time_change_pct": 0.2811101572502306,
+  "retain": false,
+  "retention_rule": "Both seed PEMA deltas < 0 and arithmetic mean delta <= -0.005 bits/byte (scaled minus stock).",
+  "scan_function": "select_confirmation_rows(base, dec) in run.py; single forward train-only pass. Exclude all keyed repos in first 256 rows. Take first 256 later keyed nonexcluded roundtrip-valid sessions within 4096 total rows, 512 MiB inflated total and 16 MiB/line; fail closed. Shuffle sorted new repos with Random(4711); reserve first 32. Score up to two complete short argument spans from first eligible session per held repo, per original screen.",
+  "panel": {
+    "scan": {
+      "rows_read": 746,
+      "inflated_bytes": 135270224,
+      "skipped": {
+        "old_or_unkeyed": 234
+      }
+    },
+    "excluded_repos": 168,
+    "excluded_hash": "ec335ffe741eace3ea8aad69162568b1d97905ce1d0c97264b4a42a0ec0f550c",
+    "fit_pool_docs": 220,
+    "fit_pool_repos": 142,
+    "fit_pool_hash": "cd75d172d3adff75e2f82db6eb935f450393d9829af06549b06a8b4a17656ca8",
+    "fit_repo_hash": "c4aa2000c71d9ea6c2f01bfbcced5a090c6f1b3460dca672fe23412a8b1ee1e3",
+    "heldout_repos": 32,
+    "split_hash": "4ac1a98f8762a2706175d7dc6171788a117edf407ace8dc350fede0961f3c480",
+    "scored_repos": 32,
+    "scored_calls": 64,
+    "eval_call_hash": "e03625cbd73d5d445bc3f7e70e1da26474539bc6d13c22307bf65f8dcea6c75f",
+    "overlaps": {
+      "old_fit": 0,
+      "old_held": 0,
+      "fit_held": 0
+    }
+  },
+  "worker_seconds": {
+    "303": 421.500024701003,
+    "404": 479.98443245491944
+  }
+}

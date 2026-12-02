@@ -1,0 +1,208 @@
+--- a/run.py
++++ b/run.py
+@@ -1,9 +1,9 @@
+ """Two independent fresh tokenizer fits, shared fixed repository test set. No data persisted."""
+ import os,sys
+ from pathlib import Path
+-ROOT=Path(__file__).resolve().parent
+-seed=int(sys.argv[1]); out=Path(sys.argv[2]); assert seed in (101,202)
+-allowed={'/data/train/'+x for x in ['sessions.jsonl.gz','offsets.npy','tokens.bin']}|{'/data/tokenizer/tokenizer.json'}
++ROOT=Path(os.environ['PAIR_BASE'])
++seed=int(sys.argv[1]); out=Path(sys.argv[2]); assert seed in (303,404)
++allowed={'/data/train/sessions.jsonl.gz','/data/tokenizer/tokenizer.json'}
+ opened=set()
+ def audit(event,args):
+     if event in ('socket.connect','socket.getaddrinfo','socket.bind'): raise RuntimeError(event)
+@@ -28,23 +28,42 @@
+ def digest(x):return hashlib.sha256(x).hexdigest()
+ def hashed(items):return digest(json.dumps(items,sort_keys=True).encode())
+ 
++def select_confirmation_rows(base, dec):
++    """Runtime only. Single forward gzip pass; zero-based source row IDs.
++    Ban every nonempty repo_key in rows [0,256), before any validity filter.
++    Take first 256 later keyed, non-banned, byte-round-tripping sessions. Stop
++    or fail: 4096 total rows, 512 MiB inflated, 16 MiB per physical line.
++    Never defer or replace rows based on model scores, seed or call length.
++    """
++    excluded=set(); rows=[]; pieces=[]; ends=[0]; counts=collections.Counter(); total=0
++    with gzip.open('/data/train/sessions.jsonl.gz','rb') as f:
++        for index in range(4096):
++            limit=min(16<<20,(512<<20)-total); assert limit>0
++            line=f.readline(limit); assert line.endswith(b'\n'), 'scan cap, EOF or truncated row'
++            total+=len(line); row=json.loads(line); repo=row['repo_key']
++            if index<256:
++                if repo: excluded.add(repo)
++                continue
++            if not repo or repo in excluded:
++                counts['old_or_unkeyed']+=1; continue
++            text=row.pop('text'); ids=np.asarray(base.encode(text,add_special_tokens=False).ids,np.uint32)
++            body,b,e=dec.decode_body(ids,0,len(ids))
++            if text!=('<|begin_of_text|>' if b else '')+body+('<|end_of_text|>' if e else ''):
++                counts['roundtrip_reject']+=1; continue
++            row['_source_row']=index; rows.append((len(pieces),row)); pieces.append(ids); ends.append(ends[-1]+len(ids))
++            if len(rows)==256: break
++    assert len(rows)==256 and len(excluded)==168, 'scan exhausted or unexpected original prefix'
++    return rows,pieces,ends,excluded,dict(rows_read=index+1,inflated_bytes=total,skipped=counts)
++
+ def prepare():
+-    # Re-encode canonical session rows rather than assuming tokens.bin row order matches JSONL.
+     from tokenizers import Tokenizer
+     decoder_path='/data/tokenizer/tokenizer.json'
+     base=Tokenizer.from_file(decoder_path); dec=tr.SourceDecoder(decoder_path)
+-    rows=[]; pieces=[];ends=[0];splitrng=random.Random(4711)
+-    with gzip.open('/data/train/sessions.jsonl.gz','rt') as f:
+-        for _,line in enumerate(itertools.islice(f,256)):
+-            row=json.loads(line); text=row.pop('text')
+-            if not row['repo_key']:continue
+-            ids=np.asarray(base.encode(text,add_special_tokens=False).ids,np.uint32)
+-            body,b,e=dec.decode_body(ids,0,len(ids))
+-            if text!=('<|begin_of_text|>' if b else '')+body+('<|end_of_text|>' if e else ''): continue
+-            rows.append((len(pieces),row));pieces.append(ids);ends.append(ends[-1]+len(ids))
++    rows,pieces,ends,excluded,scan=select_confirmation_rows(base, dec); splitrng=random.Random(4711)
+     src=np.concatenate(pieces);offs=np.array([ends[:-1],ends[1:]]).T;del pieces,base
+     repos=sorted({r['repo_key'] for i,r in rows}); splitrng.shuffle(repos); held=set(repos[:32]); fit=[(i,r) for i,r in rows if r['repo_key'] not in held]; fi=[i for i,r in fit]; test=[(i,r) for i,r in rows if r['repo_key'] in held]; assert set(fi).isdisjoint(i for i,r in test) and set(repos[32:]).isdisjoint(held)
+     assert len(fi)>=64 and len(held)==32
++    fitkeys={r['repo_key'] for _,r in fit}; assert not (excluded & (fitkeys|held) or fitkeys & held)
+     tok=tr.fit_copy_tokenizer(src,offs[fi].copy(),dec,a.target_vocab,a.tok_fit_docs,seed,slice_toks=4096,max_mb=4);tag=tr.ToolArgsTokenTagger(tok);assert tag.enabled
+     tl=[];cl=[];end=[0]
+     for i,r in fit:
+@@ -63,7 +82,7 @@
+             batches.append((torch.from_numpy(ids),torch.from_numpy(cu),mx,None,None,torch.from_numpy(y),torch.from_numpy(c),torch.from_numpy(v)))
+             if len(batches)==STEPS:break
+         ep+=1
+-    assert not train_repos & held
++    assert train_repos <= fitkeys and not train_repos & (excluded|held)
+     # Select complete calls by metadata and UTF-8 byte length alone; identical call choices across tokenizers.
+     # At most two short arguments per repo, each with a fixed right-aligned 256-token context ending at the last target.
+     panel=[];manifest=[];done=set();
+@@ -75,11 +94,11 @@
+         ids=tok.encode(text);ofx=np.array(tok.token_offsets(text)); assert tok.decode(ids)==text
+         for j,span in random.Random(901+i).sample(elig,min(2,len(elig))):
+             ix=np.flatnonzero(score.model_output_mask(text,ofx,[span]));assert len(ix);hi=int(ix[-1])+1;lo=max(0,hi-T);assert ix[0]>lo
+-            panel.append((repo,torch.tensor(ids[lo:hi]),torch.tensor(ix-lo-1),score.span_bytes(text,[span])));manifest.append([i,j,span]);
++            panel.append((repo,torch.tensor(ids[lo:hi]),torch.tensor(ix-lo-1),score.span_bytes(text,[span])));manifest.append([r['_source_row'],repo,j,span,digest(text.encode()),score.span_bytes(text,[span])]);
+         done.add(repo)
+-    assert len(done)>=24
++    assert len(done)>=24 and done<=held and not done & (excluded|fitkeys)
+     _,wt,wr,am=tr.probe_corpus_adaptation(cs,of,a)
+-    info=dict(source_docs=256,verified_keyed_docs=len(rows),fit_pool_docs=len(fi),fit_pool_repos=len(repos)-len(held),train_batch_repos=len(train_repos),heldout_repos=len(held),scored_repos=len(done),scored_calls=len(panel),split_hash=hashed(sorted(held)),eval_call_hash=hashed(manifest),fit_pool_hash=hashed(fi),tokenizer_hash=hashed([p.hex() for p in tok.pb]),vocab=tok.vocab_size,system_macros=len(tok.system_bodies),batch_hash=h.hexdigest(),valid_targets=sum(int(batch[-1].sum()) for batch in batches),selection=sel,dispersion=gs)
++    info=dict(scan=scan,excluded_repos=len(excluded),excluded_hash=hashed(sorted(excluded)),fit_repo_hash=hashed(sorted(fitkeys)),overlaps=dict(old_fit=len(excluded & fitkeys),old_held=len(excluded & held),fit_held=len(fitkeys & held)),source_docs=256,verified_keyed_docs=len(rows),fit_pool_docs=len(fi),fit_pool_repos=len(repos)-len(held),train_batch_repos=len(train_repos),heldout_repos=len(held),scored_repos=len(done),scored_calls=len(panel),split_hash=hashed(sorted(held)),eval_call_hash=hashed(manifest),fit_pool_hash=hashed([r['_source_row'] for _,r in fit]),tokenizer_hash=hashed([p.hex() for p in tok.pb]),vocab=tok.vocab_size,system_macros=len(tok.system_bodies),batch_hash=h.hexdigest(),valid_targets=sum(int(batch[-1].sum()) for batch in batches),selection=sel,dispersion=gs)
+     return tok,tag,gate,batches,panel,info,(wr,wt,am)
+ 
+ @torch.no_grad()
+@@ -97,26 +116,56 @@
+     t=time.monotonic();tok,tag,gate,batches,panel,info,wt=prepare();print(seed,'prepared',time.monotonic()-t,flush=True)
+     cfg=tr._build_inkling_cfg(a,tok.vocab_size,tok.bos_id,tok.eos_id,T);cfg['log_scaling_n_floor']=64
+     rows=lex.surface_rows(tok.pb,tag.canon_lut,specials=(*tok.special_tokens.values(),*tok.system_bodies.values(),tok.bos_id,tok.eos_id));arms={};initial=None
+-    for name in ('stock','canon'):
++    scale=1/math.sqrt(6); ratios={}; batch_hashes={}; scale_names=set()
++    def check_radii(k):
++        assert len(os.listdir("/proc/self/task")) == 1, "unexpected helper thread"
++        with torch.no_grad():
++            s,t=(arms[n][0] for n in ('stock','scaled'))
++            v=[float(b.down_proj.weight.double().norm()/a.down_proj.weight.double().norm()) for a,b in zip(s.layers,t.layers)]
++            assert max(abs(x-scale) for x in v)<2e-5, (k,v)
++            ratios[k]=v
++    def batch_digest(batch):
++        h=hashlib.sha256()
++        for x in batch:
++            h.update(x.numpy().tobytes() if torch.is_tensor(x) else repr(x).encode())
++        return h.digest()
++    for name in ('stock','scaled'):
+         m=M.Inkling2Mini(cfg);m.reset_parameters(seed);m.surface_rows=rows.clone();m.head_surface_rows=rows.clone();m.disp_gate=gate;lex.zero_non_owner_(m.embed.weight.data,rows);lex.zero_non_owner_(m.lm_head.weight.data,rows)
+-        if name=='canon':
+-            for blk in m.layers:
+-                if not blk.is_sliding:blk.register_parameter('query_canon',torch.nn.Parameter(torch.zeros(4,1,D)))
++        assert all(not hasattr(blk,'query_canon') for blk in m.layers)
++        params=dict(m.named_parameters())
++        if name=='stock':
++            reference={k:p.detach().clone() for k,p in params.items()}
++        else:
++            assert params.keys()==reference.keys() and all(torch.equal(p,reference[k]) for k,p in params.items())
++            scale_names={f'layers.{i}.down_proj.weight' for i in range(len(m.layers))}
++            with torch.no_grad():
++                for i,blk in enumerate(m.layers):
++                    assert blk.down_proj.weight is params[f'layers.{i}.down_proj.weight']
++                    blk.down_proj.weight.mul_(scale)
++                for k,p in params.items():
++                    assert torch.equal(p, reference[k]*scale if k in scale_names else reference[k]), k
++                    if k in scale_names: assert not torch.equal(p,reference[k])
++            del reference
+         opt=OZ.ShardedInklingMuonH(m,world=1,head_row_eq=a.head_row_eq,head_bias_lr_scale=a.head_bias_lr_scale,head_bias_wd=a.head_bias_wd,wd_emb=a.wd_emb)
+         run=step.build_step(a,m,opt,tok,tag,cfg,T,*wt); init=logits(m,opt,batches[0][0]);assert torch.isfinite(init).all()
+         if initial is None:initial=init
+-        else:assert torch.equal(initial,init)
++        else:
++            logit_delta=float((initial-init).abs().max());assert logit_delta>0
+         arms[name]=(m,opt,run)
++    assert len(scale_names)==18 and cfg['hidden']==96 and cfg['seq_len']==256
++    check_radii(0)
+     results={};timings={n:[] for n in arms};losses={n:[] for n in arms};peak=.02*math.sqrt(512/D)*a.lr_mult
+     for k,batch in enumerate(batches,1):
+         frac=k/STEPS;lr,af,cd=tr.clock_wsd_schedule(k,frac,peak,warmup_steps=a.warmup_steps,anneal_min=wt[2]);order=list(arms) if (k+seed)%2==0 else list(reversed(arms))
+         for n in order:
++            batch_hashes.setdefault(n,[]).append(batch_digest(batch))
+             m,opt,run=arms[n];torch.manual_seed(seed*1000+k); start=time.perf_counter();loss,_=run(batch,lr,lr*.4,af,cd,frac,do_pema_snap=(k%4==0),do_swa_snap=(k%8==0));elapsed=time.perf_counter()-start;timings[n].append(elapsed);losses[n].append(float(loss.detach()));assert math.isfinite(losses[n][-1]);
++        assert batch_hashes[order[0]][-1]==batch_hashes[order[1]][-1]
++        check_radii(k)
+         if k%16==0:print(seed,'steps',k,flush=True)
+     for n,(m,opt,_) in arms.items():
+         assert opt.t==STEPS
+-        norm=[float(b.query_canon.detach().norm()) for b in m.layers if hasattr(b,'query_canon')];assert n=='stock' or (len(norm)==3 and min(norm)>0)
+         live=evaluate(m,opt,panel);opt.sync_avg_to_model('pema',1.);avg=evaluate(m,opt,panel)
+-        results[n]=dict(params=sum(p.numel() for p in m.parameters()),live=live,pema=avg,pema_count=opt.pema_count,canon_live_norms=norm,train_seconds=sum(timings[n]),step_seconds=timings[n],loss=losses[n])
+-    record=dict(seed=seed,initial_logits_sha256=digest(initial.numpy().tobytes()),initial_logit_max_abs_delta=0.,cpu=sorted(os.sched_getaffinity(0)),torch=str(torch.__version__),threads=[torch.get_num_threads(),torch.get_num_interop_threads()],steps=STEPS,model=cfg,settings=vars(a),prep=info,arms=results,opened=sorted(opened));out.write_text(json.dumps(record,indent=2,allow_nan=False)+'\n')
++        results[n]=dict(params=sum(p.numel() for p in m.parameters()),live=live,pema=avg,pema_count=opt.pema_count,train_seconds=sum(timings[n]),step_seconds=timings[n],loss=losses[n])
++    record=dict(seed=seed,initial_logits_sha256=digest(initial.numpy().tobytes()),scaled_initial_logits_sha256=digest(init.numpy().tobytes()),initial_logit_max_abs_delta=logit_delta,initial_param_tensors=len(params),scaled_names=sorted(scale_names),norm_ratios_by_step=ratios,batch_stream_sha256={n:digest(b''.join(h)) for n,h in batch_hashes.items()},wall_seconds=time.monotonic()-t,cpu=sorted(os.sched_getaffinity(0)),torch=str(torch.__version__),threads=[torch.get_num_threads(),torch.get_num_interop_threads()],steps=STEPS,model=cfg,settings=vars(a),prep=info,arms=results,opened=sorted(opened));out.write_text(json.dumps(record,indent=2,allow_nan=False)+'\n')
+ if __name__=='__main__':main()
+--- a/summarize.py
++++ b/summarize.py
+@@ -3,14 +3,20 @@
+ from pathlib import Path
+ 
+ records = [json.loads(Path(p).read_text()) for p in sys.argv[1:]]
+-assert len(records) == 2 and {r['seed'] for r in records} == {101, 202}
++assert len(records) == 2 and {r['seed'] for r in records} == {303, 404}
+ assert len({r['prep']['eval_call_hash'] for r in records}) == 1
+ assert len({r['prep']['split_hash'] for r in records}) == 1
++assert len({r['prep']['tokenizer_hash'] for r in records}) == 2
++for key in ('scan','excluded_hash','fit_repo_hash','fit_pool_hash','scored_repos','scored_calls'):
++    assert records[0]['prep'][key]==records[1]['prep'][key]
++for r in records:
++    assert r['steps']==64 and r['prep']['scored_repos']>=24 and not any(r['prep']['overlaps'].values())
++    assert len(set(r['batch_stream_sha256'].values()))==1 and all(a['pema_count']==4 for a in r['arms'].values())
+ summary = {}
+ for endpoint in ('pema', 'live'):
+     comparisons, rows = [], []
+     for r in records:
+-        a, b = (r['arms'][n] for n in ('stock', 'canon'))
++        a, b = (r['arms'][n] for n in ('stock', 'scaled'))
+         left, right = a[endpoint], b[endpoint]
+         assert left['bytes'] == right['bytes'] and left['targets'] == right['targets']
+         per = {}
+@@ -19,10 +25,10 @@
+             assert (size, count) == (csize, ccount)
+             per[repo] = (cbits-bits, size)
+         rows.append(per)
+-        comparisons.append(dict(seed=r['seed'], stock=left['bpb'], canon=right['bpb'],
++        comparisons.append(dict(seed=r['seed'], stock=left['bpb'], scaled=right['bpb'],
+                                 delta=right['bpb']-left['bpb'], bytes=left['bytes'],
+                                 targets=left['targets'], repos_improved=sum(x[0]<0 for x in per.values()),
+-                                stock_s=a['train_seconds'], canon_s=b['train_seconds']))
++                                stock_s=a['train_seconds'], scaled_s=b['train_seconds']))
+     keys = sorted(rows[0]); assert keys == sorted(rows[1]); rng = random.Random(81462)
+     ratios = []
+     for _ in range(10000):
+@@ -32,6 +38,11 @@
+     summary[endpoint] = dict(comparisons=comparisons, mean_delta=statistics.mean(c['delta'] for c in comparisons),
+                              descriptive_repo_bootstrap95=[ratios[249],ratios[9749]])
+ a = sum(r['arms']['stock']['train_seconds'] for r in records)
+-b = sum(r['arms']['canon']['train_seconds'] for r in records)
++b = sum(r['arms']['scaled']['train_seconds'] for r in records)
+ summary['train_time_change_pct'] = (b/a-1)*100
++summary['retain'] = all(c['delta']<0 for c in summary['pema']['comparisons']) and summary['pema']['mean_delta']<=-.005
++summary['retention_rule']='Both seed PEMA deltas < 0 and arithmetic mean delta <= -0.005 bits/byte (scaled minus stock).'
++summary['scan_function']='select_confirmation_rows(base, dec) in run.py; single forward train-only pass. Exclude all keyed repos in first 256 rows. Take first 256 later keyed nonexcluded roundtrip-valid sessions within 4096 total rows, 512 MiB inflated total and 16 MiB/line; fail closed. Shuffle sorted new repos with Random(4711); reserve first 32. Score up to two complete short argument spans from first eligible session per held repo, per original screen.'
++summary['panel']={k:records[0]['prep'][k] for k in ('scan','excluded_repos','excluded_hash','fit_pool_docs','fit_pool_repos','fit_pool_hash','fit_repo_hash','heldout_repos','split_hash','scored_repos','scored_calls','eval_call_hash','overlaps')}
++summary['worker_seconds']={r['seed']:r['wall_seconds'] for r in records}
+ print(json.dumps(summary, indent=2))
