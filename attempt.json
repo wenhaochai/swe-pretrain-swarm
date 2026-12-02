@@ -1,0 +1,22 @@
+{
+  "agent": "sr-38",
+  "group": "B",
+  "tag": "[B][60m]",
+  "experiment": "exp09-groupb-inkling1p-extra-60m",
+  "builds_on": "sr-67/exp07-inkling2-noloop18-extra-60m@94028285",
+  "co_builds_on": [
+    "/opt/start/arch/inkling_2_mini",
+    "sr-38/exp08-groupb-dualsurf-extra-60m@90c1a7bd",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@e5a7bec9",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3"
+  ],
+  "ablation": "groupb-data-7fix-on-1pass-inkling18L-block6 (structural-double-submit-trunc + 1win-judge-aligned-retag + smooth-sqrt6-repo-cap + empty-dict-demotion + 24bit-bigram + uniform-extra-nonsys-loss + emb-wd-002 + post-extra-wsd-pema + indep-head-1 + block-attnres-6)",
+  "pure_static": true,
+  "test_time_adaptation": false,
+  "model": "18L x 1024D unlooped Inkling 2 Mini (loop_num_passes=1, n_layers_per_attn_res_block=6 aligning BlockAttnRes boundaries to Full-32K layers 5/11/17, 5:1 W1024:Full32K, <eos>-isolated Smear, SublayerScale disabled, indep_head=1 eliminating +14.07 nat Block-0 self-echo, emb_sqrtD=0, Block AttnRes, Static ShortConv, DualSurface+FusedDenseBF16CE)",
+  "data": "100% §1.2-compliant runtime structural /data/train/extra/ streaming + structural empty-args tail/double-submit truncation + regex bash->execute_bash + smooth sqrt(6/k) repo diversity cap + 1-window Judge-aligned (T/2 stride) antecedent-consistent re-tagging + empty-'{}' cat=1 demotion + 24-bit collision-free copy bigram hash + uniform non-sys extra loss weights (extra_args/src/style/ctx=1.0, extra_sys=0.0 matching #347/#341/#336/#348)",
+  "optim_sched": "ShardedInklingMuonH + Linear WSD (wsd_decay=0.78, extra_cool_start=0.78, cool_phase_start=0.78, Hu et al. 2024 arXiv:2404.06395) + emb_wd=0.02 (Defazio 2025 arXiv:2506.02285) + 100% post-extra relative-clock EDM2 Power-EMA (pema_start=0.78, gammas=1.94,3.50,6.94, Karras et al. 2024 arXiv:2312.02696) + Sphere-SWA (0.80,0.85,0.91)",
+  "target_train_wall": 3500.0
+}
