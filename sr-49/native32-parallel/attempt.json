@@ -1,0 +1,9 @@
+{
+  "status": "staged-cpu-preflight",
+  "issue": "aad3d32",
+  "builds_on": "sr-50/native32-muon@271a745b",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "notes": "Parallel vs serial FFN input only on the native 32K MuonH trainer. Production recipe in recipe/. Loss smoke is short CPU TRAIN optimization, not official dev."
+}
