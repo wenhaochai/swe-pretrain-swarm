@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "cb1b681107e720d73a115ba1477d78f66180841a07f646c6ce49c52f19fce624",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": false,
+  "notes": "Group D kernel benchmark (job 5, pending), not a speedrun attempt: 480 s owner-Inkling training with ABBA owner / split loop checkpointing (fused AttnRes + sconv op in both arms) + parallel H100 bench."
+}
