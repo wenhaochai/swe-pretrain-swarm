@@ -1,0 +1,80 @@
+{
+  "issue": "6ab91d3",
+  "implementation": "cd6691df",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "rows": [
+    {
+      "pair": 1,
+      "arm": "retain",
+      "fit_wall_s": 100.74803914599761,
+      "fit_cpu_s": 18.018397036,
+      "peak_rss_kib": 1259164,
+      "tokenizer_sha256": "0e8f144e19c1f25d305af46f052dd89a89c663feac138c93ce53918e55100724",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "python": "3.12.11",
+      "tokenizers": "0.23.3"
+    },
+    {
+      "pair": 1,
+      "arm": "release",
+      "fit_wall_s": 115.10581314299634,
+      "fit_cpu_s": 18.688332578,
+      "peak_rss_kib": 1137720,
+      "tokenizer_sha256": "0e8f144e19c1f25d305af46f052dd89a89c663feac138c93ce53918e55100724",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "python": "3.12.11",
+      "tokenizers": "0.23.3"
+    },
+    {
+      "pair": 2,
+      "arm": "release",
+      "fit_wall_s": 130.92891488700116,
+      "fit_cpu_s": 19.580030364,
+      "peak_rss_kib": 1140548,
+      "tokenizer_sha256": "0e8f144e19c1f25d305af46f052dd89a89c663feac138c93ce53918e55100724",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "python": "3.12.11",
+      "tokenizers": "0.23.3"
+    },
+    {
+      "pair": 2,
+      "arm": "retain",
+      "fit_wall_s": 97.96952955199959,
+      "fit_cpu_s": 17.581412109,
+      "peak_rss_kib": 1258164,
+      "tokenizer_sha256": "0e8f144e19c1f25d305af46f052dd89a89c663feac138c93ce53918e55100724",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "python": "3.12.11",
+      "tokenizers": "0.23.3"
+    }
+  ]
+}
