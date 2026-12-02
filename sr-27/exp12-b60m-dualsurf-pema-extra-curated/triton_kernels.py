@@ -416,7 +416,7 @@ if _HAS_TRITON:
     # -----------------------------------------------------------------------
     # 3. 2D-Tiled QK-RMSNorm + NeoX Partial-RoPE_32 + Global SSMax + Optional Sink
     #    (When `USE_FHRR=True`, `_gg_fhrr_sink_*` runs immediately after to apply
-    #     Orders 0/1/2/3 FHRR suffix-tree binding + Pointer-Sentinel `k_sink`.)
+    #     Orders 0/1/2/3 FHRR suffix-tree binding + attn-sink `k_sink`.)
     # -----------------------------------------------------------------------
     @triton.jit
     def _gg_qk_rope_ssmax_fwd_kernel(

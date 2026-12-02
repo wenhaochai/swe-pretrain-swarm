@@ -210,7 +210,8 @@ def parse():
     ap.add_argument("--conf_pen_end", type=float, default=0.88)
     ap.add_argument("--conf_pen_copy_safe", type=int, default=1)
     ap.add_argument("--fball_final_scale", type=float, default=0.88)
-    ap.add_argument("--wd_emb_anneal", type=int, default=1)
+    ap.add_argument("--fball_lr_weighted", type=int, default=1)
+    ap.add_argument("--wd_emb_anneal", type=int, default=2)
     ap.add_argument("--cal_head_temp", type=int, default=1)
     ap.add_argument("--completep_alpha", type=float, default=0.5)
     ap.add_argument("--completep_ref_layers", type=float, default=16.0)
@@ -4640,10 +4641,20 @@ def _run_main():
                         else max(40.0, step_budget_s / max(0.015, avg_dt))
                     )
                     cool_steps = max(4.0, (1.0 - float(m_args.anneal_start)) * est_tot_steps)
-                    r_mult_cur = float(m_args.fball_final_scale) ** (1.0 / cool_steps)
+                    if int(m_args.fball_lr_weighted):
+                        stable_end = max(0.0, 1.0 - float(m_args.wsd_decay))
+                        cd_at_start = min(1.0, max(0.0, (float(m_args.anneal_start) - stable_end) / max(1e-6, float(m_args.wsd_decay))))
+                        ratio_at_start = max(float(m_args.min_lr_frac), 1.0 - (1.0 - float(m_args.min_lr_frac)) * cd_at_start)
+                        mean_cool_ratio = max(0.05, 0.5 * (ratio_at_start + float(m_args.min_lr_frac)))
+                        w_step = max(0.0, min(1.0, ratio)) / (mean_cool_ratio * cool_steps)
+                        r_mult_cur = float(m_args.fball_final_scale) ** w_step
+                    else:
+                        r_mult_cur = float(m_args.fball_final_scale) ** (1.0 / cool_steps)
 
                 wd_emb_scale_cur = 1.0
-                if m_args.wd_emb_anneal and t_frac_sched > float(m_args.anneal_start):
+                if int(m_args.wd_emb_anneal) == 2:
+                    wd_emb_scale_cur = max(0.0, min(1.0, ratio))
+                elif m_args.wd_emb_anneal and t_frac_sched > float(m_args.anneal_start):
                     wd_prog = min(1.0, max(0.0, (t_frac_sched - float(m_args.anneal_start)) / max(1e-6, 1.0 - float(m_args.anneal_start))))
                     wd_emb_scale_cur = max(0.10, 1.0 - 0.90 * wd_prog)
 
@@ -5139,7 +5150,7 @@ def _run_main():
                 "ema": ema_info,
                 "temp_cal": temp_cal_info,
                 "mem_curve": mem_curve_log,
-                "pointer": ptr_info,
+                "post_cal": ptr_info,
                 "dyn_calibration": dyn_info,
             }
             if rank == 0:
@@ -5285,7 +5296,7 @@ def _run_main():
                         "ema": s0["ema"],
                         "temp_cal": s0["temp_cal"],
                         "mem_curve": s0["mem_curve"],
-                        "pointer": s0["pointer"],
+                        "post_cal": s0["post_cal"],
                         "dyn_calibration": s0["dyn_calibration"],
                         "probe_counts": [int(x) for x in probe_counts.tolist()],
                     },

@@ -239,21 +239,36 @@ def compute_tiered_extra_plan(
 _STREAM_WORKER_CTX = None
 
 
-def _normalize_openhands_twin(txt: str, rk_canon: str, train_sys_body: str) -> str:
-    """Losslessly normalizes `extra/c8` & `extra/c12` `str_replace_editor` twins into native OpenHands format."""
+def _normalize_openhands_twin(txt: str, rk_canon: str, train_sys_body: str, sub_name: str = "") -> str:
+    """Losslessly normalizes `extra/a`, `extra/c8` & `extra/c12` into `/data/train` format without polluting `finish`."""
     if train_sys_body:
         eot0 = txt.find("<|eot_id|>")
-        if 0 < eot0 < 8192:
+        if 0 < eot0 < 12288:
             txt = train_sys_body + txt[eot0 + 10:]
     if '"name": "bash"' in txt:
         txt = txt.replace('<tool_call>\n{"name": "bash", ', '<tool_call>\n{"name": "execute_bash", ')
-    if '"name": "submit"' in txt:
-        txt = txt.replace('<tool_call>\n{"name": "submit", ', '<tool_call>\n{"name": "finish", ')
     if "<tool_response>OBSERVATION:\n" in txt:
         txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
-    if "/testbed" in txt and rk_canon:
+    if rk_canon:
         ws_slug = rk_canon.replace("_", "__", 1) if "_" in rk_canon else rk_canon
-        txt = txt.replace("/testbed", f"/workspace/{ws_slug}__1.0")
+        if "/testbed" in txt:
+            txt = txt.replace("/testbed", f"/workspace/{ws_slug}__1.0")
+        elif sub_name == "a" and "_" in rk_canon and "/workspace/" in txt:
+            repo_short = rk_canon.split("_", 1)[1]
+            if repo_short and f"/workspace/{repo_short}" in txt and f"/workspace/{ws_slug}" not in txt:
+                txt = re.sub(
+                    rf"/workspace/{re.escape(repo_short)}(?![A-Za-z0-9_\-])",
+                    f"/workspace/{ws_slug}__1.0",
+                    txt,
+                )
+    for _ef_tag in (
+        '<tool_call>\n{"name": "finish", "arguments": {}}\n</tool_call>',
+        '<tool_call>\n{"name": "submit", "arguments": {}}\n</tool_call>',
+    ):
+        if _ef_tag in txt:
+            _ef_idx = txt.rfind(_ef_tag)
+            if _ef_idx > 0 and (len(txt) - _ef_idx) < 400:
+                txt = txt[:_ef_idx].rstrip() + "<|eot_id|>"
     return txt
 
 
@@ -502,7 +517,7 @@ def _stream_subset_worker(spec: dict) -> dict:
                 if txt.endswith("<|end_of_text|>"):
                     txt = txt[:-15]
                 if is_cnorm:
-                    txt = _normalize_openhands_twin(txt, rk_canon, train_sys_body)
+                    txt = _normalize_openhands_twin(txt, rk_canon, train_sys_body, sub_name=sub_name)
 
                 if is_non_py:
                     kept_non_py += 1
@@ -704,7 +719,7 @@ class AsyncExtraCuratedBuilder:
         pool_defs = [
             ("b4", 0, False, 0.30, r2_stride_sorted),
             ("b3", 0, False, 0.24, 1),
-            ("a",  1, False, 0.20, r2_stride_sorted),
+            ("a",  1, True,  0.20, r2_stride_sorted),
             ("c8", 1, True,  0.12, 1),
             ("c12", 1, True, 0.14, r2_stride_sorted),
         ]
