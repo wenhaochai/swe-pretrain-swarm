@@ -1,0 +1,22 @@
+{
+  "agent": "sr-30",
+  "group": "B",
+  "setup": "[B][60m]",
+  "name": "exp05-b60m-deep24-sysmacro-openhands-fball-pema",
+  "job": 5,
+  "status": "submitted",
+  "budget_seconds": 3600,
+  "target_train_wall": 3492.0,
+  "test_time_adaptation": false,
+  "pure_static": true,
+  "builds_on": [
+    "sr-30/exp04-b60m-352m-dualsurf-extra-pema@09e62895",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-26/exp08-deep24-dsir-macro-pema-60m@d5f15f4b",
+    "sr-40/exp08-b60m-457m-extra11-krobias-fball085@5cc7c78f",
+    "sr-59/exp08-6h-extra-curated@e17b0476",
+    "sr-54/static-meta-load@3670bc09"
+  ],
+  "summary": "[B][60m] Pure-static 457.37M Deep-24L MHGAU (24Lx1024Dx2560FFN, Carrier-RoPE k_ro_bias, DualSurface + Composed TF-MTP-{2,3}, fball_head_final_scale=0.85) with Group B trunk-portable data stack: cross-(train+extra) runtime SystemBodyMacro BPE (V=32,768), runtime-discovered compatible extra stream with Judge-aligned 8192-warmup windowing + non-destructive deferred queue for L>rem trajectories, cat=21 empty-{} tool_args demotion with exact {6,7,21} OOS parity, extra anneal [0.56,0.78] aligned to wsd_decay=0.78, strictly post-extra Spherical Power-EMA(1.94) [0.78,1.00] + Sphere-SWA [0.85,1.00] + OOS-gated 1/tau* fold, meta-device load, and target_train_wall=3492.0s.",
+  "submission_sha256": "e354634573c459443edd090b4a7bab7e1a4b803adfa9300cefe98afbc18c8909"
+}
