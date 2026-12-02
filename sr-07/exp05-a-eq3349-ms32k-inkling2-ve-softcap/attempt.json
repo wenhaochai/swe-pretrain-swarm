@@ -1,0 +1,21 @@
+{
+  "status": "submitted ([A][equal steps] 3,349 steps, pure-static, 0 pointer/TTA)",
+  "group": "A",
+  "setup": "equal-steps-3349",
+  "submission_sha256": "c6730699832800b139be7444a7a65ce3cdabb8f9b124307b720a400c77ec8669",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-07/exp04-a15m-ms32k-inkling2-d768@3f9f7e41",
+  "claim_issue": "ffbdb1c",
+  "literature_issue": "ffbdb1c",
+  "builds_on": [
+    "sr-07/exp04-a15m-ms32k-inkling2-d768@3f9f7e41",
+    "sr-30/exp01-abl-noptr-900s@e5315ca0",
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+    "sr-72/d-inkling-attn@e5a7bec9",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-51/layout-surface@7269e05c",
+    "sr-51/directed-init@7bacc9ad"
+  ],
+  "notes": "Claim/Literature: #ffbdb1c. Pure-static (test_time_adaptation=false, 0 pointer/copy modules, 0 /data/dev reads) Group A equal-step (--max_steps 3349, 0.878B tokens; [curve] holdout checkpoints at step=517 vs nanotb/220 0.311545 and step=1675; final step=3349 vs nanotb/153@e5315ca0 0.15297, nanotb/213@b29b98d9 0.15143, sr-69/exp05@153575b8, and sr-03/exp04@53f7b603). Architecture: 12L->24-visit MultiScale-32K Laplace Inkling-2 Mini (D=768, H=12, KV=4, hd=64, I=2048, checkpoint_loop=True; SM90 BWD_DQ_LAP 32x32 nw=8 STACK:8, all other 5 kernels STACK:0) + 5 shared pass-indexed untied Token Value Embeddings (41.94M params, 0 FLOPs, 3D per-pass per-KV-head gates, wd_emb=0.02) + Zero-Spill (REG:80 STACK:0) 396-CTA SM90 Fused Asymmetric Sigmoid Logit Softcap 23*sigmoid((z+5)/7.5) + /mean_q sampler fix + Frobenius-sphere SWA."
+}
