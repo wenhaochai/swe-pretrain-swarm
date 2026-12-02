@@ -122,6 +122,7 @@ def parse():
     ap.add_argument("--inkling_hydra_dim", type=int, default=64)
     ap.add_argument("--inkling_hydra_drop", type=float, default=0.10)
     ap.add_argument("--inkling_asym23", type=int, default=1)
+    ap.add_argument("--inkling_readout", type=str, default="tanh30", choices=("tanh30", "asym23", "linear_mb", "linear"))
     ap.add_argument("--inkling_indep_head", type=int, default=1)
     ap.add_argument("--head_marginal", type=str, default="args_only", choices=("none", "flat_mean0", "args_only"))
     ap.add_argument("--head_marginal_center", type=str, default="lse0", choices=("lse0", "mean0"))
@@ -2441,7 +2442,8 @@ def calibrate_lm_head_temperature(
     model.eval()
     try:
         _is_ink = isinstance(model, M.Inkling2Mini)
-        if _is_ink and model.use_asym23:
+        _ink_has_ro = _is_ink and (str(getattr(model, "readout_mode", "linear")) != "linear")
+        if _ink_has_ro:
             model.logit_scale.fill_(1.0)
         device = model.embed.weight.device
         T = int(model.c["seq_len"])
@@ -2533,7 +2535,7 @@ def calibrate_lm_head_temperature(
         best_bpb = float(bpbs[best_i])
         applied = (best_bpb < base_bpb - 5e-5) and (abs(best_tau - 1.0) > 1e-4)
         if applied:
-            if _is_ink and model.use_asym23:
+            if _ink_has_ro:
                 model.logit_scale.fill_(1.0 / best_tau)
             else:
                 model.lm_head.weight.data.mul_(1.0 / best_tau)
@@ -3240,6 +3242,7 @@ def _run_main():
                 hydra_dim=int(args.inkling_hydra_dim),
                 hydra_drop=float(args.inkling_hydra_drop),
                 use_asym23=bool(args.inkling_asym23),
+                readout_mode=("linear" if not bool(args.inkling_asym23) else str(args.inkling_readout)),
                 indep_head=bool(args.inkling_indep_head),
                 emb_drop=float(args.emb_drop),
                 neftune_noise=float(args.neftune_noise),
@@ -3298,9 +3301,9 @@ def _run_main():
         #     (`cat % 10 in {6, 7, 9}`), Laplace-smoothed with `ref_mass = mass * V`, exact `logsumexp(b) == 0.0`.
         #   - `flat_mean0`: `exp09` baseline (`log(count_all + 1) - mean`).
         #   - `none`: zero bias.
-        softcap_mode = 1 if (is_inkling and model.use_asym23) else 0
-        hm_info = {"mode": str(args.head_marginal)}
-        if softcap_mode == 1:
+        softcap_mode = M.inkling_softcap_mode(model) if is_inkling else 0
+        hm_info = {"mode": str(args.head_marginal), "softcap_mode": int(softcap_mode)}
+        if softcap_mode > 0:
             mb_gpu = torch.zeros(ctok.vocab_size, dtype=torch.float32, device=device)
             if rank == 0 and str(args.head_marginal) != "none":
                 try:
@@ -4312,6 +4315,7 @@ def _run_main():
                     "inkling_subscale": bool(args.inkling_subscale) if is_inkling else False,
                     "inkling_smear": bool(args.inkling_smear) if is_inkling else False,
                     "inkling_asym23": bool(args.inkling_asym23) if is_inkling else False,
+                    "inkling_readout": (str(model.readout_mode) if is_inkling else "linear"),
                     "inkling_indep_head": bool(args.inkling_indep_head) if is_inkling else False,
                     "inkling_ckpt_loop": bool(model.c.get("checkpoint_loop", False)) if is_inkling else False,
                     "inkling_split_ckpt": bool(M._inkling_ckpt.ENABLED) if is_inkling else False,

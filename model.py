@@ -1500,6 +1500,7 @@ INKLING_CONFIG = dict(
     hydra_dim=64,
     hydra_drop=0.10,
     use_asym23=True,
+    readout_mode="tanh30",
     indep_head=True,
     ve_layers=[],
     ve_gate_dim=32,
@@ -2053,7 +2054,8 @@ class InklingBlock(nn.Module):
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         n_passes = int(c.get("loop_num_passes", 1))
         self.layer_idx = layer_idx
-        self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        full_off = int(c.get("full_attn_offset", 5)) % 6
+        self.is_sliding = (layer_idx % 6 != full_off)
         self.is_loop_layer = (n_passes > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
@@ -2314,9 +2316,13 @@ class Inkling2Mini(nn.Module):
         self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
         self.neftune_noise = float(self.c.get("neftune_noise", 0.0))
         self.use_asym23 = bool(self.c.get("use_asym23", True))
+        if "readout_mode" in self.c and self.c["readout_mode"] is not None:
+            self.readout_mode = str(self.c["readout_mode"])
+        else:
+            self.readout_mode = "asym23" if self.use_asym23 else "linear"
         self.indep_head = bool(self.c.get("indep_head", True))
 
-        # Persistent readout buffers (`asym23 + marginal_bias + logit_scale`, `sr-51` `#33e57c7`)
+        # Persistent readout buffers (`tanh30/asym23/linear_mb + marginal_bias + logit_scale`)
         self.register_buffer("marginal_bias", torch.zeros(V, dtype=torch.float32), persistent=True)
         self.register_buffer("logit_scale", torch.ones(1, dtype=torch.float32), persistent=True)
 
@@ -2570,11 +2576,35 @@ class Inkling2Mini(nn.Module):
         return _BLOCK_AR_LN(normed_blocks, hidden_states, self.final_input_query, self.norm, eps, act_dt)
 
 
+def inkling_softcap_mode(model: nn.Module) -> int:
+    """Returns compile-time `SOFTCAP_MODE` for `FusedDenseBF16CE`: 0=linear, 1=asym23, 2=tanh30, 3=linear_mb."""
+    if not isinstance(model, Inkling2Mini):
+        return 0
+    rm = str(getattr(model, "readout_mode", "asym23" if getattr(model, "use_asym23", False) else "linear"))
+    if rm == "asym23":
+        return 1
+    if rm == "tanh30":
+        return 2
+    if rm == "linear_mb":
+        return 3
+    return 0
+
+
 def apply_inkling_readout(model: nn.Module, raw_logits_f32: torch.Tensor) -> torch.Tensor:
-    """Applies `Inkling2Mini`'s `asym23 + marginal_bias + logit_scale` readout when enabled; no-op otherwise."""
-    if not isinstance(model, Inkling2Mini) or not model.use_asym23:
+    """Applies `Inkling2Mini`'s readout (`tanh30`/`asym23`/`linear_mb` + `marginal_bias` + `logit_scale`); no-op for linear/MHGAU."""
+    if not isinstance(model, Inkling2Mini):
         return raw_logits_f32
-    z = 23.0 * torch.sigmoid((raw_logits_f32 + 5.0) * (1.0 / 7.5)) + model.marginal_bias
+    rm = str(getattr(model, "readout_mode", "asym23" if getattr(model, "use_asym23", False) else "linear"))
+    if rm == "linear":
+        return raw_logits_f32
+    if rm == "tanh30":
+        z = 30.0 * torch.tanh(raw_logits_f32 * (1.0 / 30.0)) + model.marginal_bias
+    elif rm == "asym23":
+        z = 23.0 * torch.sigmoid((raw_logits_f32 + 5.0) * (1.0 / 7.5)) + model.marginal_bias
+    elif rm == "linear_mb":
+        z = raw_logits_f32 + model.marginal_bias
+    else:
+        return raw_logits_f32
     ls = float(model.logit_scale.item())
     if abs(ls - 1.0) > 1e-6:
         z = z * ls
@@ -2692,7 +2722,7 @@ class _M:
                 torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
             else:
                 out[i:j] = (h[i:j] @ W_t).float()
-            if self._is_inkling and self.model.use_asym23:
+            if self._is_inkling and self.model.readout_mode != "linear":
                 out[i:j] = apply_inkling_readout(self.model, out[i:j])
         return out.view(B, T, -1)
 

@@ -7,10 +7,13 @@ Gen-11 Upgrades over Gen-10:
      SMEM target read, and chunk-0 direct FP32 TensorCore epilogue -> async FP32 `reduce_scatter_tensor` (58.7 MB).
   2. Compile-time `SOFTCAP_MODE`:
      - `SOFTCAP_MODE == 0`: raw linear logits (`MHGAU` / linear readout).
-     - `SOFTCAP_MODE == 1`: `asym23 + marginal_bias` (`z_v = 23 * sigmoid((r_v + 5) / 7.5) + b_v`, `sr-51` `#33e57c7`),
-       keeping raw `r_v` in 64 KiB BF16 SMEM (ZERO extra SMEM bytes, preserving 396 resident CTAs!) and writing
-       exact chain-rule `dL/dr_v = (scale * exp(z_v - lse) - sub) * (23 / 7.5) * u_v * (1 - u_v)` back to `row_ptr`
-       in BF16 so `torch.mm` computes exact `gh` and `gW_fp32` with zero extra HBM buffers or GEMMs.
+     - `SOFTCAP_MODE == 1`: `asym23 + marginal_bias` (`z_v = 23 * sigmoid((r_v + 5) / 7.5) + b_v`, `sr-51` `#33e57c7`).
+     - `SOFTCAP_MODE == 2`: symmetric `tanh30 + marginal_bias` (`z_v = 30 * tanh(r_v / 30) + b_v`, `dz/dr = 1 - t^2`;
+       unit slope at `r=0`, `+30` nat headroom, native SM90 `tanh.approx.f32`).
+     - `SOFTCAP_MODE == 3`: `linear + marginal_bias` (`z_v = r_v + b_v`, `dz/dr = 1`).
+       All `SOFTCAP_MODE > 0` modes keep raw `r_v` in 64 KiB BF16 SMEM (ZERO extra SMEM bytes, preserving 396
+       resident CTAs!) and write exact chain-rule `dL/dr_v = (scale * exp(z_v - lse) - sub) * dz/dr_v` back to
+       `row_ptr` in BF16 so `torch.mm` computes exact `gh` and `gW_fp32` with zero extra HBM buffers or GEMMs.
   3. Fuses Transducer Escape/Gutter `HomoConj-CE` (`conj_targets`, `beta_conj`) and `compute_wgrad=False` for TF-MTP.
 """
 import os
@@ -36,15 +39,35 @@ struct __align__(16) U4BF16 {
 
 #define CEIL_DIV(M, N) (((M) + (N) - 1) / (N))
 
-__device__ __forceinline__ float asym23_fwd(float r, float b_v) {
-    float u = 1.0f / (1.0f + __expf(-(r + 5.0f) * (1.0f / 7.5f)));
-    return 23.0f * u + b_v;
+__device__ __forceinline__ float softcap_fwd(float r, float b_v) {
+    if constexpr (SOFTCAP_MODE == 1) {
+        float u = 1.0f / (1.0f + __expf(-(r + 5.0f) * (1.0f / 7.5f)));
+        return 23.0f * u + b_v;
+    } else if constexpr (SOFTCAP_MODE == 2) {
+        return 30.0f * tanhf(r * (1.0f / 30.0f)) + b_v;
+    } else if constexpr (SOFTCAP_MODE == 3) {
+        return r + b_v;
+    } else {
+        return r;
+    }
 }
 
-__device__ __forceinline__ void asym23_fwd_grad(float r, float b_v, float& z_out, float& dzdr_out) {
-    float u = 1.0f / (1.0f + __expf(-(r + 5.0f) * (1.0f / 7.5f)));
-    z_out = 23.0f * u + b_v;
-    dzdr_out = (23.0f / 7.5f) * u * (1.0f - u);
+__device__ __forceinline__ void softcap_fwd_grad(float r, float b_v, float& z_out, float& dzdr_out) {
+    if constexpr (SOFTCAP_MODE == 1) {
+        float u = 1.0f / (1.0f + __expf(-(r + 5.0f) * (1.0f / 7.5f)));
+        z_out = 23.0f * u + b_v;
+        dzdr_out = (23.0f / 7.5f) * u * (1.0f - u);
+    } else if constexpr (SOFTCAP_MODE == 2) {
+        float t = tanhf(r * (1.0f / 30.0f));
+        z_out = 30.0f * t + b_v;
+        dzdr_out = 1.0f - t * t;
+    } else if constexpr (SOFTCAP_MODE == 3) {
+        z_out = r + b_v;
+        dzdr_out = 1.0f;
+    } else {
+        z_out = r;
+        dzdr_out = 1.0f;
+    }
 }
 
 extern "C" __global__ __launch_bounds__(BLOCK_SIZE, MIN_BLOCKS)
@@ -129,17 +152,17 @@ void dense_ce_online_bf16_inplace_kernel(
             float2 f1 = __bfloat1622float2(b2[1]);
             float2 f2 = __bfloat1622float2(b2[2]);
             float2 f3 = __bfloat1622float2(b2[3]);
-            if constexpr (SOFTCAP_MODE == 1) {
+            if constexpr (SOFTCAP_MODE > 0) {
                 const float4 mb0 = *reinterpret_cast<const float4*>(&marginal_bias[idx]);
                 const float4 mb1 = *reinterpret_cast<const float4*>(&marginal_bias[idx + 4]);
-                f0.x = asym23_fwd(f0.x, mb0.x);
-                f0.y = asym23_fwd(f0.y, mb0.y);
-                f1.x = asym23_fwd(f1.x, mb0.z);
-                f1.y = asym23_fwd(f1.y, mb0.w);
-                f2.x = asym23_fwd(f2.x, mb1.x);
-                f2.y = asym23_fwd(f2.y, mb1.y);
-                f3.x = asym23_fwd(f3.x, mb1.z);
-                f3.y = asym23_fwd(f3.y, mb1.w);
+                f0.x = softcap_fwd(f0.x, mb0.x);
+                f0.y = softcap_fwd(f0.y, mb0.y);
+                f1.x = softcap_fwd(f1.x, mb0.z);
+                f1.y = softcap_fwd(f1.y, mb0.w);
+                f2.x = softcap_fwd(f2.x, mb1.x);
+                f2.y = softcap_fwd(f2.y, mb1.y);
+                f3.x = softcap_fwd(f3.x, mb1.z);
+                f3.y = softcap_fwd(f3.y, mb1.w);
             }
             float mv = fmaxf(
                 fmaxf(fmaxf(f0.x, f0.y), fmaxf(f1.x, f1.y)),
@@ -195,12 +218,12 @@ void dense_ce_online_bf16_inplace_kernel(
     // Zero cold HBM read: fetch r_t (and optional r_c) straight from SMEM after __syncthreads()!
     if (threadIdx.x == 0) {
         float r_t = (tgt_i < SMEM_ELEMS) ? __bfloat162float(smem[tgt_i]) : r_t_overflow;
-        float z_t = (SOFTCAP_MODE == 1) ? asym23_fwd(r_t, marginal_bias[tgt_i]) : r_t;
+        float z_t = (SOFTCAP_MODE > 0) ? softcap_fwd(r_t, marginal_bias[tgt_i]) : r_t;
         float nll_t = lse - z_t;
         float nll_eff = nll_t;
         if (has_conj) {
             float r_c = (conj_i < SMEM_ELEMS) ? __bfloat162float(smem[conj_i]) : r_c_overflow;
-            float z_c = (SOFTCAP_MODE == 1) ? asym23_fwd(r_c, marginal_bias[conj_i]) : r_c;
+            float z_c = (SOFTCAP_MODE > 0) ? softcap_fwd(r_c, marginal_bias[conj_i]) : r_c;
             nll_eff = (1.0f - b_eff) * nll_t + b_eff * (lse - z_c);
         }
         w_losses[row] = w_i * nll_eff;
@@ -224,11 +247,11 @@ void dense_ce_online_bf16_inplace_kernel(
             for (int k = 0; k < 4; k++) {
                 float2 f2 = __bfloat1622float2(b2[k]);
                 int c0 = idx + 2 * k;
-                if constexpr (SOFTCAP_MODE == 1) {
+                if constexpr (SOFTCAP_MODE > 0) {
                     const float2 mb2 = *reinterpret_cast<const float2*>(&marginal_bias[c0]);
                     float z0, dz0, z1, dz1;
-                    asym23_fwd_grad(f2.x, mb2.x, z0, dz0);
-                    asym23_fwd_grad(f2.y, mb2.y, z1, dz1);
+                    softcap_fwd_grad(f2.x, mb2.x, z0, dz0);
+                    softcap_fwd_grad(f2.y, mb2.y, z1, dz1);
                     float g0 = (scale * __expf(z0 - lse) - ((c0 == tgt_i) ? tgt_sub : 0.0f) - ((c0 == conj_i) ? conj_sub : 0.0f)) * dz0;
                     float g1 = (scale * __expf(z1 - lse) - (((c0 + 1) == tgt_i) ? tgt_sub : 0.0f) - (((c0 + 1) == conj_i) ? conj_sub : 0.0f)) * dz1;
                     out_b2[k] = __floats2bfloat162_rn(g0, g1);
@@ -442,9 +465,19 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 rf = buf_c.float()
                 if sc_mode == 1:
                     u_sig = torch.sigmoid((rf + 5.0) * (1.0 / 7.5))
+                    t_sc = None
                     lf = 23.0 * u_sig + ws.marginal_bias
+                elif sc_mode == 2:
+                    u_sig = None
+                    t_sc = torch.tanh(rf * (1.0 / 30.0))
+                    lf = 30.0 * t_sc + ws.marginal_bias
+                elif sc_mode == 3:
+                    u_sig = None
+                    t_sc = None
+                    lf = rf + ws.marginal_bias
                 else:
                     u_sig = None
+                    t_sc = None
                     lf = rf
                 logp = F.log_softmax(lf, dim=-1)
                 nll_t = F.nll_loss(logp, tc, reduction="none")
@@ -466,6 +499,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 g_f.mul_((wc * inv_w)[:, None])
                 if sc_mode == 1:
                     g_f.mul_((23.0 / 7.5) * u_sig * (1.0 - u_sig))
+                elif sc_mode == 2:
+                    g_f.mul_(1.0 - t_sc * t_sc)
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
             torch.mm(buf_c, W_bf16, out=gh[i:i + m])
@@ -517,8 +552,9 @@ class FusedDenseBF16CE(torch.autograd.Function):
 
 
 def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device, softcap_mode: int = 0) -> bool:
-    """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE (modes 0 & 1)."""
-    modes = (0, 1) if int(softcap_mode) == 1 else (int(softcap_mode),)
+    """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE (modes 0..3)."""
+    sc_req = int(softcap_mode)
+    modes = (0, sc_req) if sc_req > 0 else (0,)
     for sc_m in modes:
         if get_dense_bf16_ce_kernel(vocab, sc_m) is None:
             return False
@@ -541,7 +577,7 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device, softcap_
     for sc_m in modes:
         ws = DenseBF16CEWorkspace(
             512, vocab, hidden, device, world=1,
-            softcap_mode=sc_m, marginal_bias=(mb if sc_m == 1 else None),
+            softcap_mode=sc_m, marginal_bias=(mb if sc_m > 0 else None),
         )
         for beta_conj in (0.0, 0.10):
             h1 = h.detach().clone().requires_grad_(True)
@@ -555,7 +591,14 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device, softcap_
             h2 = h.detach().float().clone().requires_grad_(True)
             W2 = W.detach().float().clone().requires_grad_(True)
             raw2 = h2 @ W2.t()
-            logits2 = (23.0 * torch.sigmoid((raw2 + 5.0) / 7.5) + mb) if sc_m == 1 else raw2
+            if sc_m == 1:
+                logits2 = 23.0 * torch.sigmoid((raw2 + 5.0) / 7.5) + mb
+            elif sc_m == 2:
+                logits2 = 30.0 * torch.tanh(raw2 / 30.0) + mb
+            elif sc_m == 3:
+                logits2 = raw2 + mb
+            else:
+                logits2 = raw2
             logp2 = F.log_softmax(logits2, dim=-1)
             nll_t2 = F.nll_loss(logp2, tgt, reduction="none")
             if beta_conj > 0.0:
