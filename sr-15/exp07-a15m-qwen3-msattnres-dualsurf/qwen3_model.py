@@ -370,7 +370,7 @@ class Qwen3KVsconvVESoftcap(nn.Module):
                 self.c["ve_layer_map"] = [-1] * L
 
         self.use_block_attn_res = bool(self.c["use_block_attn_res"])
-        self.logit_softcap = bool(c.get("logit_softcap", True))
+        self.logit_softcap = bool(c.get("logit_softcap", False))
         self.checkpoint_layers = bool(c.get("checkpoint_layers", False))
         self.emb_dropout = float(c.get("emb_dropout", 0.0))
         self.neftune_eta = float(c.get("neftune_eta", 0.0))
@@ -394,6 +394,7 @@ class Qwen3KVsconvVESoftcap(nn.Module):
         # Train-only compile-away DualSurface lookup tables (`None` after `fold_surfaces_()`)
         self.embed_surface_rows = None
         self.head_surface_rows = None
+        self._eval_W_cache = None
 
     def compile_blocks(self, **kw):
         compile_qwen3_blocks(**kw)
@@ -408,6 +409,7 @@ class Qwen3KVsconvVESoftcap(nn.Module):
             head_rows = embed_rows
         self.embed_surface_rows = embed_rows.to(device=dev, dtype=torch.long) if embed_rows is not None else None
         self.head_surface_rows = head_rows.to(device=dev, dtype=torch.long) if head_rows is not None else None
+        self._eval_W_cache = None
         if self.embed_surface_rows is not None:
             LEX.zero_non_owner_(self.embed.weight, self.embed_surface_rows)
         if self.head_surface_rows is not None:
@@ -421,6 +423,7 @@ class Qwen3KVsconvVESoftcap(nn.Module):
         if self.head_surface_rows is not None:
             LEX.fold_surface_rows_(self.lm_head.weight, self.head_surface_rows)
             self.head_surface_rows = None
+        self._eval_W_cache = None
 
     @torch.no_grad()
     def embed_tokens_detached(self, ids: torch.Tensor) -> torch.Tensor:
@@ -566,15 +569,29 @@ class Qwen3KVsconvVESoftcap(nn.Module):
 
     def forward_logits(self, h: torch.Tensor, chunk: int = 4096) -> torch.Tensor:
         if self.head_surface_rows is not None:
-            W = LEX.compose_vocab(self.lm_head.weight, self.head_surface_rows).to(h.dtype)
+            W_t = LEX.compose_vocab(self.lm_head.weight, self.head_surface_rows).to(h.dtype).t()
+            V = W_t.shape[1]
         else:
-            W = self.lm_head.weight.to(h.dtype)
+            w_p = self.lm_head.weight
+            V = w_p.shape[0]
+            if not self.training:
+                ck = (w_p.data_ptr(), w_p._version, h.dtype, w_p.device)
+                if self._eval_W_cache is not None and self._eval_W_cache[0] == ck:
+                    W_t = self._eval_W_cache[1]
+                else:
+                    W_t = w_p.to(h.dtype).t()
+                    self._eval_W_cache = (ck, W_t)
+            else:
+                W_t = w_p.to(h.dtype).t()
         N = h.shape[0]
         if N == 0:
-            return torch.empty((0, W.shape[0]), dtype=torch.float32, device=h.device)
-        out = torch.empty((N, W.shape[0]), dtype=torch.float32, device=h.device)
+            return torch.empty((0, V), dtype=torch.float32, device=h.device)
+        if N <= chunk:
+            raw = (h @ W_t).float()
+            return apply_logit_softcap(raw) if self.logit_softcap else raw
+        out = torch.empty((N, V), dtype=torch.float32, device=h.device)
         for i in range(0, N, chunk):
-            raw = (h[i:i + chunk] @ W.t()).float()
+            raw = (h[i:i + chunk] @ W_t).float()
             out[i:i + chunk] = apply_logit_softcap(raw) if self.logit_softcap else raw
         return out
 

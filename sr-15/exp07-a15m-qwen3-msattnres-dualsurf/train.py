@@ -3,10 +3,10 @@
 Combines:
   1. `Qwen3KVsconvVESoftcap` (`12L–16L x 1024D`, `inter=3072`, `H=16`, `KV=4`, `hd=64`, `RoPE-500K`, `num_ve_tables=5`,
      `<eos>`-isolated 4-tap K/V ShortConv, Per-Head Identity-Init Attention Output Gate, Token-Adaptive `Block AttnRes`,
-     Multi-Scale Descending SWA `(2048, 1024, 512, -1)`, Asymmetric Sigmoid Softcap).
+     Multi-Scale Monotonic Ascending SWA `(512, 1024, 2048, -1)`, Uncapped Sphere-Retracted `RowEq-AdamH` Readout).
   2. Compile-Away 4-Channel `DualSurface` (`lexical.py`) + `RowEq-AdamH` (`head_row_eq=0.15`), folding bit-exactly
      (`max_diff = 0.0`) into `embed.weight` and `lm_head.weight` after the in-clock `Sphere-EMA` tournament.
-  3. Constant-`N_local=32,768` 3-Stage Critical-Batch Schedule, 396-CTA SM90 Softcap CE, Context-Only `HomoConj-CE`
+  3. Constant-`N_local=32,768` 3-Stage Critical-Batch Schedule, 396-CTA SM90 Online-Softmax SMEM CE, Context-Only `HomoConj-CE`
      (`conj_end=0.92`), Unbiased Teacher-Forced `<tool_call>` MTP-{2,3}, and Fast Pre-CUDA `PackedBytes` + `bpe_buffer`
      + `token_bounds` + `AtomicThinkMixin` CPU Setup.
 """
@@ -102,7 +102,7 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--swa_window", type=int, default=2048)
     ap.add_argument("--full_attn_every", type=int, default=4)
-    ap.add_argument("--window_cycle", type=str, default="2048,1024,512,-1")
+    ap.add_argument("--window_cycle", type=str, default="512,1024,2048,-1")
     ap.add_argument("--rope_theta", type=float, default=500000.0)
     ap.add_argument("--layers", type=int, default=12)
     ap.add_argument("--hidden", type=int, default=1024)
@@ -122,7 +122,7 @@ def parse():
     ap.add_argument("--pmi_sample_limit", type=int, default=4194304)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--o_init_scale", type=float, default=0.5)
-    ap.add_argument("--logit_softcap", type=int, default=1)
+    ap.add_argument("--logit_softcap", type=int, default=0)
     ap.add_argument("--embed_wd", type=float, default=0.01)
     ap.add_argument("--checkpoint_layers", type=int, default=0)
     # 3-Stage Constant-N_local=32,768 Critical-Batch Schedule + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown

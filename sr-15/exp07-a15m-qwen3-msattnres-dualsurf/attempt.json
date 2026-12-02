@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "caafd31b1e7d958008973df3f0a4dc3b5a9ea04b1050019937dfd45a1c3dd19c",
+  "submission_sha256": "68276a5a8efe6da85c34943d5d43cad0eb37a00d3aa8c7702b7f730aef5288dd",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "ready",
@@ -11,8 +11,8 @@
     "Yang et al. (2025) Qwen3 Technical Report (/opt/start/arch/qwen3: GQA + QK-RMSNorm + hybrid pre/post RMSNorm + SwiGLU + RoPE-500K)",
     "Kimi Team (2026) Attention Residuals / Block AttnRes (Hopper SM90 zero-spill fused_block_attn_res_norm across 4-layer blocks)",
     "Qiu et al. (2025) Gated Attention for LLMs (NeurIPS 2025 Best Paper: per-head identity-init post-SDPA sigmoid gate)",
-    "DIGEST_01 \u00a74.2-4.3 Multi-Scale Sliding-Window (2048, 1024, 512, Full-32K) + Asymmetric Sigmoid Logit Softcap (arXiv:2408.00118)",
+    "Multi-Scale Monotonic Ascending SWA (512, 1024, 2048, Full-32K) inside NB=4 Block AttnRes + Uncapped Sphere-Retracted RowEq-AdamH Readout (#166899d)",
     "Primer / Modded-NanoGPT <eos>-isolated 4-tap K/V ShortConv + 5 Untied Gated Token Value Embeddings + Compile-Away DualSurface + RowEq-AdamH"
   ],
-  "notes": "[A][15m] Pure-static Group A Qwen3+ trunk swap on nanotb/213 (sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, 0.15143 in 834.9s; test_time_adaptation=False, 0 copy/pointer files per 03:40 UTC rule, gated at 15m per GROUP_A.md:60 & DEAD_ENDS.md:13). Replaces MHGAU with 12L x 1024D Qwen3KVsconvVESoftcap (inter=3072, H=16, KV=4, hd=64, rope=64@500K, 144.8M non-embed params) + Multi-Scale Descending SWA (2048,1024,512,-1) + Hopper SM90 zero-spill Block AttnRes (block_size=4) + Identity-Init Per-Head AttnGate + 4-tap K/V ShortConv + 5 Untied VE + Asymmetric Sigmoid Softcap + Compile-Away 4-channel DualSurface (pmi_svd_rank=0) + RowEq-AdamH (head_row_eq=0.15) + source_bytes/bpe_buffer fast setup + ctx_only_conj (conj_end=0.92) + unbiased_mtp + short_decode + Sphere-EMA tournament (target_train_wall=798.0). Validated locally on 17/17 unseen repos (-0.20912 tool_args BPB vs C0) + 2-rank DDP + fault-injection + nanotb.score --stateless (max_diff=0.0)."
+  "notes": "[A][15m] Pure-static Group A Qwen3+ trunk swap on nanotb/213 (sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, 0.15143 in 834.9s; test_time_adaptation=False, 0 copy/pointer files per 03:40/04:30 UTC rule, gated at 15m per GROUP_A.md:59 & DEAD_ENDS.md:22). Replaces MHGAU with 12L x 1024D Qwen3KVsconvVESoftcap (inter=3072, H=16, KV=4, hd=64, rope=64@500K, 144.8M non-embed params) + Monotonic Ascending SWA (512,1024,2048,-1) inside NB=4 Hopper SM90 Block AttnRes + Uncapped Sphere-Retracted RowEq-AdamH Readout (--logit_softcap 0, removing the 7.8026 < ln V = 10.3972 nats asymmetric-softcap margin ceiling under Frobenius sphere retraction) + Identity-Init Per-Head AttnGate + 4-tap K/V ShortConv + 5 Untied VE + Compile-Away 4-channel DualSurface + linear WSD + Sphere-EMA tournament + bit-exact fast static scorer (target_train_wall=798.0). Validated on 2-seed paired unseen-repo ablation (#166899d: -0.22990 tool_args BPB vs descending+softcap control, 32/32 repo wins) + 2-rank DDP + nanotb.score --stateless (max_diff=0.0)."
 }

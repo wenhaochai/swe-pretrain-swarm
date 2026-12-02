@@ -78,6 +78,7 @@ class CopyTikTok:
         for s, idx in self.special_tokens.items():
             pb[idx] = s.encode("utf-8")
         self.pb = pb
+        self._pb_str = [b.decode("utf-8", errors="replace") for b in pb]
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
         for idx, b in enumerate(pb):
@@ -98,7 +99,7 @@ class CopyTikTok:
         if n == 0:
             return ""
         if n == 1:
-            return self.pb[int(ids[0])].decode("utf-8", errors="replace")
+            return self._pb_str[int(ids[0])]
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
@@ -551,9 +552,10 @@ def load(out_dir, device):
     m_cfg = cfg["model"]
     import qwen3_model as QM
 
-    model = QM.Qwen3KVsconvVESoftcap(m_cfg).to(device)
+    with torch.device("meta"):
+        model = QM.Qwen3KVsconvVESoftcap(m_cfg)
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
-    model.load_state_dict(sd)
+    model.load_state_dict(sd, assign=True)
     model.eval()
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
