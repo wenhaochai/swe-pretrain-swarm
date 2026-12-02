@@ -205,7 +205,7 @@ def parse():
     ap.add_argument("--val_docs", type=int, default=48)
     ap.add_argument("--seen_eval_docs", type=int, default=16)
     ap.add_argument("--eval_milestones", type=str, default="3000,6000,9000,12000")
-    ap.add_argument("--target_train_wall", type=float, default=21220.0)
+    ap.add_argument("--target_train_wall", type=float, default=20850.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=100)
@@ -218,6 +218,7 @@ def parse():
     ap.add_argument("--leg2_mlp_dim", type=int, default=4096)
     ap.add_argument("--leg2_lr_mult", type=float, default=1.0)
     ap.add_argument("--leg2_window_schedule", type=str, default="512,1024,2048,4096,8192,-1")
+    ap.add_argument("--leg2_rope_theta", type=float, default=500000.0)
     ap.add_argument("--leg2_seed_delta", type=int, default=7919)
     ap.add_argument("--leg3_seed_delta", type=int, default=16127)
     # Fast 5-Kernel-Fused True-RelLag Unlooped 18Lx1p Inkling 2 Mini Leg Controls (Owner 08:00, 10:00, 15:40 UTC Directives)
@@ -3379,9 +3380,9 @@ def _run_main():
                 })
             else:
                 if mhgau_seen == 0:
-                    L_m, mlp_m, ws_m, lrm_m, tag_m = int(args.layers), int(args.mlp_dim), str(args.window_schedule), float(args.lr_mult), "deep"
+                    L_m, mlp_m, ws_m, lrm_m, rt_m, tag_m = int(args.layers), int(args.mlp_dim), str(args.window_schedule), float(args.lr_mult), float(args.rope_theta), "deep"
                 else:
-                    L_m, mlp_m, ws_m, lrm_m, tag_m = int(args.leg2_layers), int(args.leg2_mlp_dim), str(args.leg2_window_schedule), float(args.leg2_lr_mult), "widemlp"
+                    L_m, mlp_m, ws_m, lrm_m, rt_m, tag_m = int(args.leg2_layers), int(args.leg2_mlp_dim), str(args.leg2_window_schedule), float(args.leg2_lr_mult), float(args.leg2_rope_theta), "widemlp"
                 mhgau_seen += 1
                 leg_specs.append({
                     "arch": "mhgau",
@@ -3390,6 +3391,7 @@ def _run_main():
                     "mlp_dim": mlp_m,
                     "lr_mult": lrm_m,
                     "window_schedule": ws_m,
+                    "rope_theta": rt_m,
                     "seed": seed_i,
                     "frac": frac_i,
                 })
@@ -3531,7 +3533,7 @@ def _run_main():
                 short_window=args.short_window,
                 window_pattern=args.window_pattern,
                 window_schedule=win_sched,
-                rope_theta=args.rope_theta,
+                rope_theta=float(leg_spec.get("rope_theta", args.rope_theta)),
                 unet_skips=bool(args.unet_skips),
                 global_shift_nope=bool(args.global_shift_nope),
                 diag_beta_low=args.diag_beta_low,
@@ -3582,7 +3584,7 @@ def _run_main():
             )
             if args.compile and device.type == "cuda":
                 opt.warmup_compiled_helpers()
-            rope_cos, rope_sin = M.rope_tables(T_final, args.rope_dim, args.rope_theta, device)
+            rope_cos, rope_sin = M.rope_tables(T_final, args.rope_dim, float(mcfg["rope_theta"]), device)
 
             # Training-only Detached-Head `<tool_call>` TF-MTP-{2,3} with ZERO-COPY flat grad buffer!
             use_mtp = (args.mtp2_weight > 0.0 or args.mtp3_weight > 0.0) and int(args.mtp_cap) > 0
