@@ -68,7 +68,10 @@ def parse():
     ap.add_argument("--batch", type=int, default=8)  # Global batch at Stage 3 (world=8 -> 1 seq/GPU = 262,144 tok/step)
     ap.add_argument("--window_schedule", type=str, default="1024,2048,2048,4096,8192,-1")  # Monotonic ascending (Deep24: 4 global layers @5,11,17,23)
     ap.add_argument("--m1_window_schedule", type=str, default="1024,2048,8192,-1")  # Monotonic ascending 4-cycle (Wide16: 4 global layers @3,7,11,15)
+    ap.add_argument("--holo_gammas", type=str, default="0.35,0.65,0.82")
+    ap.add_argument("--m1_holo_gammas", type=str, default="0.38,0.68,0.88")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
+    ap.add_argument("--m1_rope_theta", type=float, default=500000.0)
     ap.add_argument("--lr_mult", type=float, default=0.85)
     # Budget: [B][6h] <= 21580s (train_budget_s=20850s -> ~20745s train_wall + ~80s 8xH100 K=2 score = ~20825s, ~13m safety margin!)
     ap.add_argument("--train_budget_s", type=float, default=20850.0)
@@ -215,6 +218,11 @@ def _build_model_cfg(args, ctok: M.CopyTikTok, eot_id: int, spec: dict = None, m
     m1_ws = str(getattr(args, "m1_window_schedule", "") or "").strip()
     ws_str = m1_ws if (member_idx == 1 and m1_ws) else str(args.window_schedule)
     w_sched = tuple(int(x) for x in ws_str.split(",") if x.strip())
+    m1_hg = str(getattr(args, "m1_holo_gammas", "") or "").strip()
+    hg_str = m1_hg if (member_idx == 1 and m1_hg) else str(getattr(args, "holo_gammas", "0.35,0.65,0.82"))
+    h_gammas = tuple(float(x) for x in hg_str.split(",") if x.strip())
+    m1_rt = float(getattr(args, "m1_rope_theta", 0.0) or 0.0)
+    r_theta = m1_rt if (member_idx == 1 and m1_rt > 0.0) else float(args.rope_theta)
     L = int(spec["layers"]) if spec is not None else int(args.layers)
     D = int(spec["hidden"]) if spec is not None else int(args.hidden)
     M_d = int(spec["mlp_dim"]) if spec is not None else int(args.mlp_dim)
@@ -254,12 +262,12 @@ def _build_model_cfg(args, ctok: M.CopyTikTok, eot_id: int, spec: dict = None, m
         s_iso_init=0.25,
         ctw0_diag_init=0.5,
         ctw0_bias_init=-2.0,
-        holo_gammas=(0.35, 0.65, 0.82),
+        holo_gammas=h_gammas,
         atom_init=0.25,
         window_schedule=w_sched,
         window_pattern="SSSL",
         short_window=2048,
-        rope_theta=float(args.rope_theta),
+        rope_theta=r_theta,
         eps=1e-5,
         seq_len=int(args.seq_len),
     )
@@ -390,10 +398,10 @@ def eval_ens_weights_ddp(
     models: list, eval_docs: list, ctok: M.CopyTikTok, seq_len: int,
     device: torch.device, rank: int, world: int, use_ddp: bool,
 ):
-    """Window-sharded 2-fold OOS-gated static (w0, beta_geo) Hybrid Linear+PoE calibration on unseen-repo holdout."""
+    """Window-sharded 2-fold OOS-gated static (w0, beta_geo, alpha_poe) Hybrid Linear+PoE calibration on unseen-repo holdout."""
     k_m = len(models)
     if k_m <= 1 or not eval_docs:
-        return [1.0 / max(1, k_m)] * max(1, k_m), 0.0, 0.0, 0.0, "single_or_empty"
+        return [1.0 / max(1, k_m)] * max(1, k_m), 0.0, 1.0, 0.0, 0.0, "single_or_empty"
 
     for m in models:
         m.eval()
@@ -402,10 +410,18 @@ def eval_ens_weights_ddp(
 
     if k_m == 2:
         w0_grid = (0.35, 0.40, 0.45, 0.48, 0.50, 0.52, 0.55, 0.60, 0.65)
-        bg_grid = (0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.0)
-        n_w = len(w0_grid)
-        n_bg = len(bg_grid)
-        n_cand = n_w * n_bg
+        bg_pos_grid = (0.20, 0.35, 0.50, 0.65, 0.80, 1.0)
+        ap_grid = (1.00, 1.03, 1.06, 1.10)
+        cands = []
+        cand_map = {}
+        for wi, w0 in enumerate(w0_grid):
+            cand_map[(wi, 0.0, 1.00)] = len(cands)
+            cands.append((w0, 0.0, 1.00))
+            for ap in ap_grid:
+                for bg in bg_pos_grid:
+                    cand_map[(wi, bg, ap)] = len(cands)
+                    cands.append((w0, bg, ap))
+        n_cand = len(cands)
         docs_sorted = sorted(eval_docs, key=lambda d: len(d["ids"]))
         fit_docs = docs_sorted[0::2]
         ver_docs = docs_sorted[1::2]
@@ -444,26 +460,33 @@ def eval_ens_weights_ddp(
                     y_c = y_sel[s:e].unsqueeze(1)
                     lp0_y = lp0.gather(1, y_c).squeeze(1).double()
                     lp1_y = lp1.gather(1, y_c).squeeze(1).double()
-                    buf_v = torch.empty_like(lp0)
+                    buf_base = torch.empty_like(lp0)
+                    buf_ap = torch.empty_like(lp0)
                     for wi, w0 in enumerate(w0_grid):
                         w1 = 1.0 - w0
                         lp_lin_y = torch.logaddexp(lp0_y + math.log(w0), lp1_y + math.log(w1))
-                        torch.mul(lp0, w0, out=buf_v)
-                        buf_v.add_(lp1, alpha=w1)
-                        lse_poe = torch.logsumexp(buf_v, dim=-1).double()
-                        lp_poe_y = (w0 * lp0_y + w1 * lp1_y) - lse_poe
-                        row_off = base_off + wi * n_bg
-                        for bi, bg in enumerate(bg_grid):
-                            if bg <= 1e-7:
-                                lp_c = lp_lin_y
-                            elif bg >= 1.0 - 1e-7:
-                                lp_c = lp_poe_y
+                        acc[base_off + cand_map[(wi, 0.0, 1.00)]] += (-lp_lin_y.sum() / ln2)
+                        torch.mul(lp0, w0, out=buf_base)
+                        buf_base.add_(lp1, alpha=w1)
+                        lp_base_y = w0 * lp0_y + w1 * lp1_y
+                        for ap in ap_grid:
+                            if abs(ap - 1.0) <= 1e-8:
+                                lse_poe = torch.logsumexp(buf_base, dim=-1).double()
+                                lp_poe_y = lp_base_y - lse_poe
                             else:
-                                lp_c = torch.logaddexp(
-                                    lp_lin_y + math.log(1.0 - bg),
-                                    lp_poe_y + math.log(bg),
-                                )
-                            acc[row_off + bi] += (-lp_c.sum() / ln2)
+                                torch.mul(buf_base, ap, out=buf_ap)
+                                lse_poe = torch.logsumexp(buf_ap, dim=-1).double()
+                                lp_poe_y = ap * lp_base_y - lse_poe
+                            for bg in bg_pos_grid:
+                                ci = cand_map[(wi, bg, ap)]
+                                if bg >= 1.0 - 1e-7:
+                                    lp_c = lp_poe_y
+                                else:
+                                    lp_c = torch.logaddexp(
+                                        lp_lin_y + math.log(1.0 - bg),
+                                        lp_poe_y + math.log(bg),
+                                    )
+                                acc[base_off + ci] += (-lp_c.sum() / ln2)
             if use_ddp:
                 dist.all_reduce(acc, op=dist.ReduceOp.SUM)
             v = acc.cpu().tolist()
@@ -474,11 +497,10 @@ def eval_ens_weights_ddp(
                 fit_bpb = [v[i] / tot_fit for i in range(n_cand)]
                 ver_bpb = [v[n_cand + i] / tot_ver for i in range(n_cand)]
                 all_bpb = [(v[i] + v[n_cand + i]) / tot_all for i in range(n_cand)]
-                w50_i = min(range(n_w), key=lambda i: abs(w0_grid[i] - 0.50))
-                bg0_i = min(range(n_bg), key=lambda i: abs(bg_grid[i] - 0.0))
-                bg50_i = min(range(n_bg), key=lambda i: abs(bg_grid[i] - 0.50))
-                unif_ci = w50_i * n_bg + bg0_i
-                hyb50_ci = w50_i * n_bg + bg50_i
+                w50_i = min(range(len(w0_grid)), key=lambda i: abs(w0_grid[i] - 0.50))
+                unif_ci = cand_map[(w50_i, 0.0, 1.00)]
+                hyb50_sh_ci = cand_map[(w50_i, 0.50, 1.03)]
+                hyb50_ci = cand_map[(w50_i, 0.50, 1.00)]
                 best_fit_ci = int(min(range(n_cand), key=lambda i: fit_bpb[i]))
                 oos_margin = 1e-4
                 if (
@@ -488,6 +510,12 @@ def eval_ens_weights_ddp(
                     chosen_ci = best_fit_ci
                     mode = f"oos_grid(fit_d={fit_bpb[best_fit_ci]-fit_bpb[unif_ci]:+.5f},ver_d={ver_bpb[best_fit_ci]-ver_bpb[unif_ci]:+.5f})"
                 elif (
+                    (fit_bpb[unif_ci] - fit_bpb[hyb50_sh_ci]) >= oos_margin
+                    and (ver_bpb[unif_ci] - ver_bpb[hyb50_sh_ci]) >= oos_margin
+                ):
+                    chosen_ci = hyb50_sh_ci
+                    mode = f"oos_hyb50_ap103(fit_d={fit_bpb[hyb50_sh_ci]-fit_bpb[unif_ci]:+.5f},ver_d={ver_bpb[hyb50_sh_ci]-ver_bpb[unif_ci]:+.5f})"
+                elif (
                     (fit_bpb[unif_ci] - fit_bpb[hyb50_ci]) >= oos_margin
                     and (ver_bpb[unif_ci] - ver_bpb[hyb50_ci]) >= oos_margin
                 ):
@@ -496,9 +524,8 @@ def eval_ens_weights_ddp(
                 else:
                     chosen_ci = unif_ci
                     mode = f"unif_lin_fallback(cand_ver_d={ver_bpb[best_fit_ci]-ver_bpb[unif_ci]:+.5f})"
-                c_w0 = float(w0_grid[chosen_ci // n_bg])
-                c_bg = float(bg_grid[chosen_ci % n_bg])
-                return [c_w0, round(1.0 - c_w0, 6)], c_bg, float(all_bpb[chosen_ci]), float(all_bpb[unif_ci]), mode
+                c_w0, c_bg, c_ap = cands[chosen_ci]
+                return [float(c_w0), round(1.0 - float(c_w0), 6)], float(c_bg), float(c_ap), float(all_bpb[chosen_ci]), float(all_bpb[unif_ci]), mode
 
     if k_m == 3:
         grid = []
@@ -540,11 +567,11 @@ def eval_ens_weights_ddp(
     v = acc.cpu().tolist()
     tot_b = v[n_g]
     if tot_b <= 0.0:
-        return [1.0 / k_m] * k_m, 0.0, 0.0, 0.0, "empty_fallback"
+        return [1.0 / k_m] * k_m, 0.0, 1.0, 0.0, 0.0, "empty_fallback"
     bpbs = [v[i] / tot_b for i in range(n_g)]
     unif_i = min(range(n_g), key=lambda i: sum((x - 1.0 / k_m) ** 2 for x in grid[i]))
     best_i = int(min(range(n_g), key=lambda i: bpbs[i]))
-    return [float(x) for x in grid[best_i]], 0.0, float(bpbs[best_i]), float(bpbs[unif_i]), "lin_grid"
+    return [float(x) for x in grid[best_i]], 0.0, 1.0, float(bpbs[best_i]), float(bpbs[unif_i]), "lin_grid"
 
 
 def _clone_state_dict_cpu_bf16(model: M.MHGAU) -> dict:
@@ -688,7 +715,7 @@ def train_member(
         torch.zeros((), dtype=torch.float32, device=device),
         torch.zeros((), dtype=torch.float32, device=device),
     ]
-    rope_cos, rope_sin = M.rope_tables(T3, m_rope_dim, float(args.rope_theta), device)
+    rope_cos, rope_sin = M.rope_tables(T3, m_rope_dim, float(m_cfg["rope_theta"]), device)
 
     is_ctx_floor = bool(args.ctx_reg_floor)
     use_golden_tile = bool(int(getattr(args, "golden_part_tile", 1)))
@@ -1734,7 +1761,14 @@ def main():
                     fn = f"model_{m_i}.pt"
                     torch.save(r["sd_cpu"], os.path.join(args.out, fn))
                     ens_files.append(fn)
-                torch.save(member_results[0]["sd_cpu"], os.path.join(args.out, "model.pt"))
+                m0_src = os.path.join(args.out, "model_0.pt")
+                m_dst = os.path.join(args.out, "model.pt")
+                if os.path.exists(m_dst):
+                    os.unlink(m_dst)
+                try:
+                    os.link(m0_src, m_dst)
+                except OSError:
+                    shutil.copyfile(m0_src, m_dst)
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
             save_ok[0] = False
@@ -1746,6 +1780,7 @@ def main():
 
     ens_weights = [1.0 / k_mem] * k_mem
     ens_beta_geo = 0.0
+    ens_alpha_poe = 1.0
     ens_cal_bpb = None
     ens_cal_mode = "default"
     if k_mem >= 2 and eval_unseen_docs:
@@ -1753,16 +1788,17 @@ def main():
         for m_i, r in enumerate(member_results):
             m_tmp = M._load_mhgau_fast(r["m_cfg"], os.path.join(args.out, f"model_{m_i}.pt"), device)
             ens_models.append(m_tmp)
-        w_best, bg_best, ens_bpb_best, ens_bpb_unif, ens_cal_mode = eval_ens_weights_ddp(
+        w_best, bg_best, ap_best, ens_bpb_best, ens_bpb_unif, ens_cal_mode = eval_ens_weights_ddp(
             ens_models, eval_unseen_docs, ctok, int(args.seq_len), device, rank, world, use_ddp
         )
         ens_weights = w_best
         ens_beta_geo = float(bg_best)
+        ens_alpha_poe = float(ap_best)
         ens_cal_bpb = round(ens_bpb_best, 5)
         if rank == 0:
             print(
                 f"[ens] K={k_mem} unseen holdout ({ens_cal_mode}): unif_lin={ens_bpb_unif:.5f} -> cal={ens_bpb_best:.5f} "
-                f"weights={[round(x, 4) for x in ens_weights]} beta_geo={ens_beta_geo:.3f}",
+                f"weights={[round(x, 4) for x in ens_weights]} beta_geo={ens_beta_geo:.3f} alpha_poe={ens_alpha_poe:.3f}",
                 flush=True,
             )
         del ens_models
@@ -1797,6 +1833,7 @@ def main():
                 cfg_out["ensemble_ckpts"] = ens_files
                 cfg_out["ensemble_weights"] = ens_weights
                 cfg_out["ensemble_beta_geo"] = ens_beta_geo
+                cfg_out["ensemble_alpha_poe"] = ens_alpha_poe
                 cfg_out["ensemble_cal_mode"] = ens_cal_mode
                 cfg_out["ensemble_model_cfgs"] = [r["m_cfg"] for r in member_results]
                 if ens_cal_bpb is not None:

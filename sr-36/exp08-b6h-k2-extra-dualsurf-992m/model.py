@@ -1390,7 +1390,7 @@ class _M:
     Supports K=1 single trunk or K>=2 pure-static Hybrid Linear + PoE log-probability ensemble.
     """
 
-    def __init__(self, models, weights, tok, device, context: int, beta_geo: float = 0.0):
+    def __init__(self, models, weights, tok, device, context: int, beta_geo: float = 0.0, alpha_poe: float = 1.0):
         if isinstance(models, MHGAU):
             models = [models]
         self.models = list(models)
@@ -1400,6 +1400,8 @@ class _M:
         self.weights = [x / s for x in w]
         self.log_weights = [math.log(max(1e-12, x)) for x in self.weights]
         self.beta_geo = min(max(float(beta_geo), 0.0), 1.0)
+        self.alpha_poe = min(max(float(alpha_poe), 0.5), 2.0)
+        self.poe_weights = [self.alpha_poe * x for x in self.weights]
         self.tok = tok
         self.device = device
         self.bos_id = None
@@ -1530,20 +1532,20 @@ class _M:
                     sc.add_(self.log_weights[k])
                     torch.logaddexp(acc, sc, out=acc)
             elif bg >= 1.0 - 1e-7:
-                acc.mul_(self.weights[0])
+                acc.mul_(self.poe_weights[0])
                 for k in range(1, len(self.models)):
                     self._proj_chunk(hs[k][i:j], W_ts[k], sc)
                     sc.copy_(F.log_softmax(sc, dim=-1))
-                    acc.add_(sc, alpha=self.weights[k])
+                    acc.add_(sc, alpha=self.poe_weights[k])
                 acc.copy_(F.log_softmax(acc, dim=-1))
             else:
                 gb = geo_buf[:sz]
-                gb.copy_(acc).mul_(self.weights[0])
+                gb.copy_(acc).mul_(self.poe_weights[0])
                 acc.add_(self.log_weights[0])
                 for k in range(1, len(self.models)):
                     self._proj_chunk(hs[k][i:j], W_ts[k], sc)
                     sc.copy_(F.log_softmax(sc, dim=-1))
-                    gb.add_(sc, alpha=self.weights[k])
+                    gb.add_(sc, alpha=self.poe_weights[k])
                     sc.add_(self.log_weights[k])
                     torch.logaddexp(acc, sc, out=acc)
                 gb.copy_(F.log_softmax(gb, dim=-1))
@@ -1577,6 +1579,7 @@ def load(out_dir, device):
     ens_ckpts = cfg.get("ensemble_ckpts")
     ens_weights = cfg.get("ensemble_weights")
     beta_geo = float(cfg.get("ensemble_beta_geo", 0.0))
+    alpha_poe = float(cfg.get("ensemble_alpha_poe", 1.0))
     models = []
     if isinstance(ens_ckpts, list) and len(ens_ckpts) >= 2:
         ens_cfgs = cfg.get("ensemble_model_cfgs") or [cfg["model"]] * len(ens_ckpts)
@@ -1593,4 +1596,4 @@ def load(out_dir, device):
         tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
         tok = Tokenizer.from_file(tok_path)
 
-    return _M(models, ens_weights, tok, device, cfg["model"]["seq_len"], beta_geo=beta_geo)
+    return _M(models, ens_weights, tok, device, cfg["model"]["seq_len"], beta_geo=beta_geo, alpha_poe=alpha_poe)
