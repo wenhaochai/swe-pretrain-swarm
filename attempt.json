@@ -3,13 +3,14 @@
   "group": "B",
   "tag": "[B][60m]",
   "experiment": "exp08-groupb-dualsurf-extra-60m",
-  "builds_on": "sr-38/exp07b-b15m-sub10-extra-dualsurf-clean@e2e63cfc",
-  "ablation": "scale-to-60m-20L-361M-full-data-extra-wsd-pure-static",
+  "builds_on": "sr-38/exp08-groupb-dualsurf-extra-60m@6b6d8a04",
+  "ablation": "air-area-matched-lr-decay + extra-a-openhands-norm-7subset",
   "pure_static": true,
-  "model": "20L x 1024D x 2048 mlp (360.86M), SSSL progressive windows, DualSurface+RowEq-AdamH(0.15)+ZLoss(1e-4)+CtxHomoConj",
-  "data": "full /data/train + curated /data/train/extra (b4:3,b1:3,a:1,b3:2 res1_only, valid_frac=0.9575) WSD 0.50->0.0 over t=0.55..0.72",
-  "post": "Unified OOS-gated Sharded GPU Sphere-SWA (t=0.72..1.0, 48 snaps) + Dual-Profile EDM2 Power-EMA (gamma=1.94 & 6.94, chord & sphere, Karras et al. CVPR 2024) + bit-exact DualSurface fold + post-SWA lm_head temp folding",
-  "submission_sha256": "06f515615338eb980ee6130bbf5471650c87469f3dd3e6f0b938124614193dce",
+  "model": "20L x 1024D x 2048 mlp (~360.7M), 4x(1024,2048,4096,-1)+(2048,4096,8192,-1), DualSurface+RowEq-AdamH(0.15)+ZLoss(1e-4)+CtxHomoConj",
+  "data": "full /data/train (res0_rel=0.16, repo_alpha=0.25) + 7-subset normalized /data/train/extra (b4:3,b1:3,b3:2,a:2,c11:2,c12:2,c8:1 res1_only + ExtraANorm + OpenHandsNorm + empty-args demote + canon_repo_key holdout exclusion) 0.50->0.0 over t=0.55..0.72",
+  "optim_sched": "ZeRO-1 ShardedSplitMuonH + area-matched AIR LR decay (arXiv:2610.40362, c=8, d_air=2/3*d=0.48, -0.1921 unseen BPB 3/3 seeds) + const wd_emb=0.02 (adamc=0; verified +0.0131 hurt from AdamC arXiv:2506.02285 on unconstrained embed)",
+  "post": "Unified OOS-gated Sharded GPU Sphere-SWA + Dual-Profile EDM2 Power-EMA (g=1.94,6.94 chord+sphere) + DualSurface fold + lm_head temp fold",
   "target_total_train_s": 3380.0,
-  "status": "staged_after_exp07b"
+  "status": "ready_to_submit",
+  "submission_sha256": "3b35a95d9cf4f694a2d51cd9a7503d510cdfc83cfb4a024808915c208f84d757"
 }

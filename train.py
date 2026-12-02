@@ -159,7 +159,7 @@ def parse():
 
     # Zero-stall `/data/train/extra/*` streaming + Two-Phase WSD Curriculum (`extra -> core`)
     ap.add_argument("--extra_dir", type=str, default="")  # empty -> `<train_dir>/extra`
-    ap.add_argument("--extra_subsets", type=str, default="b4:3,b1:3,a:1,b3:2")
+    ap.add_argument("--extra_subsets", type=str, default="b4:3,b1:3,b3:2,a:2,c11:2,c12:2,c8:1")
     ap.add_argument("--extra_res_mode", type=str, default="res1_only")  # res1_only | curated | all
     ap.add_argument("--extra_res0_keep", type=float, default=0.16)
     ap.add_argument("--extra_frac_start", type=float, default=0.50)
@@ -180,11 +180,14 @@ def parse():
 
     # Schedule, tokenizer, curation, and loss weighting flags
     ap.add_argument("--warmup_steps", type=int, default=40)
+    ap.add_argument("--lr_sched", type=str, default="air")  # air (arXiv:2610.40362, area-matched) | wsd
+    ap.add_argument("--air_c", type=float, default=8.0)
     ap.add_argument("--wsd_decay", type=float, default=0.72)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--horizon_b2", type=int, default=1)
     ap.add_argument("--wd_emb", type=float, default=0.02)
+    ap.add_argument("--adamc", type=int, default=0)  # keep const wd_emb=0.02 by default (tail slug anti-memorization)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--orphan_scale", type=float, default=0.42)
@@ -296,7 +299,10 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
     src_dec = DU.SourceDecoder(tok_json_path)
 
     sub10_repo_keys = None
-    meta_scanner = None
+    sub10_idx = None
+    orig_n_docs = len(src_offs)
+    meta_timeout_eff = min(35.0, float(args.meta_timeout_s)) if bool(args.sub10_mode) else float(args.meta_timeout_s)
+    meta_scanner = DU.AsyncMetadataScanner(train_dir, orig_n_docs, timeout_s=meta_timeout_eff) if rank == 0 else None
     if bool(args.sub10_mode):
         t_sub = time.perf_counter()
         if rank == 0:
@@ -327,8 +333,6 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             raise RuntimeError(f"rank-0 sub10 extract failed: {payload[1]}")
         sub10_idx, sub10_repo_keys = payload[1], payload[2]
         src_offs = src_offs[sub10_idx]
-    else:
-        meta_scanner = DU.AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=float(args.meta_timeout_s)) if rank == 0 else None
 
     tok_status = "ok"
     if rank == 0:
@@ -373,13 +377,33 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             cur_rks = [sub10_repo_keys[int(i)] for i in doc_indices]
         else:
             cur_rks = list(sub10_repo_keys[:N_cur])
-        meta_obj = (np.full(N_cur, -1, dtype=np.int8), cur_rks, [""] * N_cur)
+        r_sub_bcast = None
         if rank == 0:
+            r_sub = np.full(N_cur, -1, dtype=np.int8)
+            ms, merr = 0.0, None
+            try:
+                if meta_scanner is not None:
+                    meta_raw, ms, merr = meta_scanner.join()
+                    if meta_raw is not None:
+                        r_full = meta_raw[0][sub10_idx]
+                        r_sub = r_full[doc_indices] if len(doc_indices) < len(r_full) else r_full[:N_cur]
+            except BaseException as exc:
+                traceback.print_exc()
+                merr = repr(exc)
+            r_sub_bcast = np.asarray(r_sub, dtype=np.int8)
+            n_res1 = int(np.sum(r_sub_bcast == 1))
+            n_res0 = int(np.sum(r_sub_bcast == 0))
             print(
-                f"[sub10] setup ready: {N_cur} docs, {int(offs[-1, 1]) if N_cur else 0:,} ctok toks, "
+                f"[sub10] setup ready: {N_cur} docs (res1={n_res1} res0={n_res0} meta={ms:.1f}s err={merr}), "
+                f"{int(offs[-1, 1]) if N_cur else 0:,} ctok toks, "
                 f"retok={retok_info['retok_s']:.1f}s pretag={pretag_s:.1f}s total_setup={time.perf_counter()-t0_all:.1f}s",
                 flush=True,
             )
+        if use_ddp:
+            rbox = [r_sub_bcast]
+            dist.broadcast_object_list(rbox, src=0)
+            r_sub_bcast = rbox[0]
+        meta_obj = (r_sub_bcast, cur_rks, [""] * N_cur)
     else:
         if rank == 0:
             try:
@@ -462,7 +486,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                 holdout_repo_keys = set()
                 if meta_obj is not None:
                     for s_i in holdout_set:
-                        rk = meta_obj[1][s_i]
+                        rk = ES.canon_repo_key(meta_obj[1][s_i])
                         if rk:
                             holdout_repo_keys.add(rk)
                 extra_loader = ES.ExtraStreamLoader(
@@ -530,7 +554,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             model, rank=rank, world=world,
             momentum=0.95, beta1=0.9, beta2=0.98, muon_beta2=0.95,
             horizon_b2=bool(args.horizon_b2), max_grad_norm=1.0, mom_warm_steps=200,
-            wd_emb=float(args.wd_emb), zclip_z=float(args.zclip_z),
+            wd_emb=float(args.wd_emb), adamc=bool(args.adamc), zclip_z=float(args.zclip_z),
             zclip_alpha=float(args.zclip_alpha), zclip_warmup=int(args.zclip_warmup),
             head_row_eq=float(args.head_row_eq),
         )
@@ -736,8 +760,10 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                     wsd_decay=float(args.wsd_decay), min_lr_frac=float(args.min_lr_frac),
                     anneal_start=float(args.anneal_start), anneal_min=float(args.anneal_min),
                     mom_cooldown=bool(args.mom_cooldown),
+                    lr_sched=str(args.lr_sched), air_c=float(args.air_c),
                 )
-                adam_lr_cur = peak_adam_lr * (lr_cur / max(1e-12, peak_lr))
+                lr_frac_cur = lr_cur / max(1e-12, peak_lr)
+                adam_lr_cur = peak_adam_lr * lr_frac_cur
 
                 if float(args.dropval_p) > 0.0:
                     a0, a1 = float(args.dropval_anneal_start), float(args.dropval_anneal_end)
@@ -833,7 +859,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                         opt.w_ve_all_leaf.grad = torch.cat([blk.w_ve.weight.grad for blk in model.layers], dim=0)
                     for p in opt.muon_params:
                         p.grad = None
-                opt.step(lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works, mom_cd_frac=mom_cd_cur, batch_mult=1.0)
+                opt.step(lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works, mom_cd_frac=mom_cd_cur, batch_mult=1.0, lr_frac=lr_frac_cur)
                 step += 1
 
                 if t_frac >= swa_start_t and (last_swa_t < 0.0 or (t_frac - last_swa_t) >= swa_interval):
@@ -875,6 +901,10 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             "epochs_est": round(float(core_steps) / float(ep_steps_est), 3),
             "tokens_B": round(float(step * B * T) / 1e9, 4),
             "extra_subsets": str(args.extra_subsets),
+            "extra_excluded_holdout": int(extra_loader.docs_excluded_holdout) if extra_loader is not None else 0,
+            "extra_empty_args_demoted": int(extra_loader.empty_args_demoted) if extra_loader is not None else 0,
+            "lr_sched": str(args.lr_sched),
+            "adamc": bool(args.adamc),
             "use_dual_surface": bool(args.use_dual_surface),
             "head_row_eq": float(args.head_row_eq),
             "z_loss": float(z_loss_coeff),

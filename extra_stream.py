@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import threading
 import time
 
@@ -20,6 +21,86 @@ import torch
 
 import data_utils as DU
 import model as M
+
+_VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
+_ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
+_EXTRA_A_FIN_TOOL = "<|start_header_id|>tool<|end_header_id|>\n<tool_response>The task is complete.</tool_response><|eot_id|>"
+
+
+def canon_repo_key(s: str) -> str:
+    """Canonicalizes repo identifiers across `/data/train` and `/data/train/extra/*` (`owner/repo`, `owner__repo__1.2`, `owner_repo`)."""
+    if not s:
+        return ""
+    out = _VER_SUFFIX_RE.sub("", str(s).strip().lower())
+    out = out.replace("/", "_").replace("__", "_")
+    while "__" in out:
+        out = out.replace("__", "_")
+    return out.strip("_")
+
+
+def normalize_extra_text(txt: str, sub_name: str) -> str:
+    """Schema-aligns `/data/train/extra/*` trajectories to `/data/train` conventions:
+    - `ExtraANorm` (`a`): strips terminal empty-dict `finish{}` + `'The task is complete.'` stub so `<tool_args>` never trains `p('}' | 'finish', '{') -> 1`.
+    - `OpenHandsNorm` (`c*`, e.g. `c8, c11, c12`): maps `\"name\": \"bash\"` -> `\"execute_bash\"`, strips `<tool_response>OBSERVATION:\\n` prefix,
+      keeps `\"submit\"` distinct from `\"finish\"`, and strips terminal empty-dict `submit{}` turn if no assistant reply follows.
+    """
+    if not txt:
+        return txt
+    sub = (sub_name or "").strip().lower()
+    if sub == "a":
+        if txt.endswith(_EXTRA_A_FIN_TOOL):
+            txt = txt[: -len(_EXTRA_A_FIN_TOOL)]
+        last_asst = txt.rfind(_ASST_HDR)
+        if last_asst > 0 and (len(txt) - last_asst) <= 2800:
+            tail = txt[last_asst:]
+            if '"name": "finish"' in tail and ('"arguments": {}' in tail or '"arguments":{}' in tail):
+                after_tc = tail.rfind("</tool_call>")
+                rem = tail[after_tc + len("</tool_call>") :] if after_tc >= 0 else ""
+                rem_clean = rem.replace("<|eot_id|>", "").strip()
+                if not rem_clean:
+                    txt = txt[:last_asst]
+        return txt
+
+    if sub.startswith("c"):
+        if "<tool_response>OBSERVATION:\n" in txt:
+            txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
+        if '"name": "bash", "arguments":' in txt:
+            txt = txt.replace('"name": "bash", "arguments":', '"name": "execute_bash", "arguments":')
+        if '"name":"bash","arguments":' in txt:
+            txt = txt.replace('"name":"bash","arguments":', '"name":"execute_bash","arguments":')
+        last_asst = txt.rfind(_ASST_HDR)
+        if last_asst > 0 and (len(txt) - last_asst) <= 2800:
+            tail = txt[last_asst:]
+            if '"name": "submit"' in tail and ('"arguments": {}' in tail or '"arguments":{}' in tail):
+                after_tc = tail.rfind("</tool_call>")
+                rem = tail[after_tc + len("</tool_call>") :] if after_tc >= 0 else ""
+                rem_clean = rem.replace("<|eot_id|>", "").strip()
+                if not rem_clean:
+                    txt = txt[:last_asst]
+        return txt
+
+    return txt
+
+
+def _demote_empty_args_cats_(arr: np.ndarray, cats: np.ndarray, ctok) -> int:
+    """Demotes any `<= 2`-token empty-dict `\"{}\"` `<tool_args>` span (`cat 6/7`) to `cat 5` (`tc_shell`)."""
+    is_arg = (cats == 6) | (cats == 7)
+    if not np.any(is_arg):
+        return 0
+    padded = np.empty(len(is_arg) + 2, dtype=np.bool_)
+    padded[0] = False
+    padded[-1] = False
+    padded[1:-1] = is_arg
+    diff = np.flatnonzero(padded[1:] != padded[:-1])
+    demoted = 0
+    for k in range(0, len(diff), 2):
+        r0, r1 = int(diff[k]), int(diff[k + 1])
+        if (r1 - r0) <= 2:
+            s = ctok.decode(arr[r0:r1].tolist()).strip()
+            if s == "{}":
+                cats[r0:r1] = 5
+                demoted += 1
+    return demoted
 
 
 def parse_extra_subsets(spec: str):
@@ -171,11 +252,13 @@ class ExtraStreamLoader:
         self.res0_keep_prob = float(res0_keep_prob)
         self.orphan_damp = bool(orphan_damp)
         self.orphan_prefix = int(orphan_prefix)
-        self.exclude_repos = set(exclude_repos) if exclude_repos else set()
+        self.exclude_repos = {canon_repo_key(r) for r in (exclude_repos or ()) if canon_repo_key(r)}
         self.max_docs_per_repo = int(max_docs_per_repo)
 
         self.docs_scanned = 0
         self.docs_kept = 0
+        self.docs_excluded_holdout = 0
+        self.empty_args_demoted = 0
         self.toks_produced = 0
         self.batches_served = 0
 
@@ -371,16 +454,18 @@ class ExtraStreamLoader:
                         continue
                     if self.res_mode == "res1_only" and d.get("resolved") != 1:
                         continue
-                    rk = str(d.get("repo_key") or "")
+                    rk = canon_repo_key(d.get("repo_key") or d.get("repo") or "")
                     if rk:
                         if self.exclude_repos and rk in self.exclude_repos:
+                            self.docs_excluded_holdout += 1
                             continue
                         if self.max_docs_per_repo > 0:
                             cnt = repo_hits[s_idx].get(rk, 0)
                             if cnt >= self.max_docs_per_repo:
                                 continue
                             repo_hits[s_idx][rk] = cnt + 1
-                    txt = d.get("text")
+                    sub_name = self.subset_paths[s_idx][0]
+                    txt = normalize_extra_text(d.get("text"), sub_name)
                     if not txt:
                         continue
                     ids = self.ctok.encode(txt)
@@ -392,6 +477,7 @@ class ExtraStreamLoader:
                         ids.append(self.eos_id)
                     arr = np.asarray(ids, dtype=np.uint16)
                     cats = self.tagger.tag_session_slice(arr, 0, len(arr))
+                    self.empty_args_demoted += _demote_empty_args_cats_(arr, cats, self.ctok)
                     self.docs_kept += 1
                     self.toks_produced += len(arr)
                     self._emit_doc_windows(arr, cats, win_buf, open_bins)

@@ -156,6 +156,7 @@ class ShardedSplitMuonH:
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
         wd_emb: float = 0.0,
+        adamc: bool = False,
         zclip_z: float = 0.0,
         zclip_alpha: float = 0.97,
         zclip_warmup: int = 20,
@@ -168,6 +169,7 @@ class ShardedSplitMuonH:
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
         self.wd_emb = float(wd_emb)
+        self.adamc = bool(adamc)
         self.zclip_z = float(zclip_z)
         self.zclip_alpha = float(zclip_alpha)
         self.zclip_warmup = max(1, int(zclip_warmup))
@@ -938,6 +940,7 @@ class ShardedSplitMuonH:
         head_works_list,
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
+        lr_frac: float = 1.0,
     ):
         self.t += 1
         self._zc_steps += 1
@@ -1108,10 +1111,13 @@ class ShardedSplitMuonH:
         stats["gnorm_emb"] = clip_norms[0]
         stats["gnorm_adam"] = clip_norms[1]
 
+        wd_scale = max(0.0, min(1.0, float(lr_frac))) if self.adamc else 1.0
         for g_idx, grp in enumerate(self.adam.param_groups):
             mul = self._embed_lr_mul if g_idx == 0 else 1.0
             grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0)) * mul
             grp["betas"] = (self.b1, b2_head_eff)
+            if g_idx == 0:
+                grp["weight_decay"] = self.wd_emb * wd_scale
         self.adam.step()
 
         for wk in ag_works:
