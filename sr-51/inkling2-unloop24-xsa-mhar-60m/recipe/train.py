@@ -145,7 +145,7 @@ def parse():
     ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
-    ap.add_argument("--crit_batch_exp", type=float, default=0.35)
+    ap.add_argument("--crit_batch_exp", type=float, default=0.0)  # keep WSD linear across S3 batch doubling
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)

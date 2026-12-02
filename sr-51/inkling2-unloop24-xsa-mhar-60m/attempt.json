@@ -6,9 +6,9 @@
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": 3600,
-  "submission_sha256": "22d07a319f7031a55cc00b01eacc24dd2e1da5706996cdc07b45f547d7b22a86",
+  "submission_sha256": "59dfd4bb2f7d323bb773e3239cc39b5f3c3f9ed68f278c48c64b160b220797c6",
   "archive": "sr51-inkling2-unloop24-xsa-mhar-60m.tar.gz",
-  "bytes": 74162,
+  "bytes": 74179,
   "files": 11,
   "builds_on": [
     "sr-52/inkling2-unloop24-60m@71b4122f9eca36dd4408cf0dd1993c53ca5e38e1",
@@ -24,7 +24,8 @@
     "Two-rank loopback Gloo, real train-only fixture: reduced 6L/D32, T64/V512; 3 timed steps, 384 tokens, finite losses, optimizer/prior broadcast and saved checkpoint. Holdout proxy had no scored args in sampled short windows; 99 sentinel is not a BPB result.",
     "Official CPU nanotb.score on reloaded checkpoint and synthetic 308-token tool session: offsets/roundtrip/causal/stateless passed, causal/stateless max diff 0, TTA false. No dev access.",
     "Official pack.py and byte comparison of every regular archive member against recipe source. No weights, data, reports or benchmark package included.",
-    "Two-rank wall-mode negative test with a deliberately tight setup allowance: both ranks stopped before updating when setup used the loop budget."
+    "Two-rank wall-mode negative test with a deliberately tight setup allowance: both ranks stopped before updating when setup used the loop budget.",
+    "Two-rank wall-mode smoke (6L/D32/V512): six updates, S1=256x4 -> S2=512x2 -> S3=512x4, SWA and checkpoint. Setup 66.2s, optimizer 47.4s, whole train.py 116.2s. Short 33s loop allocation crossed by last step. This smoke used inherited S3 LR multiplier; final control disables that multiplier to keep WSD linear, separately checked at batch multipliers 1 and 2."
   ],
   "pending": [
     "No GPU available here: execute fused CE loss/statistics/dH/dW parity gate on H100; run model kernels and test 8-rank NCCL optimizer/MTP on real staged 16K/32K batches.",

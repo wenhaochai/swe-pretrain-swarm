@@ -26,6 +26,8 @@ def check():
     assert (cfg['sliding_window_size'],cfg['sconv_kernel_size'],cfg['d_rel'],cfg['n_layers_per_attn_res_block']) == (1024,4,16,3)
     n = sum(p.numel() for p in m.parameters()); print('production parameters', n)
     def lr(t): return T.clock_wsd_schedule(100,t,1.,wsd_decay=a.wsd_decay,min_lr_frac=a.min_lr_frac)[0]
+    assert a.crit_batch_exp == 0
+    assert T.clock_wsd_schedule(100,.83,1.,batch_mult=2,stage_steps=32,crit_batch_exp=a.crit_batch_exp)[0] == lr(.83)
     assert abs(lr(.61) - (lr(.22)+lr(1.))/2) < 1e-7
     tok = T.np.array([0,1,1,2,2,2,2]); offsets = T.np.array([[0,3],[3,7]])
     b = T.fit_bias(tok, offsets, 3, 0, {1}); counts = torch.tensor([0.,2.,0.]).log1p(); torch.testing.assert_close(b,counts-counts.mean())
