@@ -3,7 +3,7 @@
 Group B (Data efficiency & anti-memorization, `sr-26/exp04-dualsurf-roweq-static-900s`):
   - Builds on `sr-30/exp01-abl-noptr-900s@e5315ca0` (pure-static 243.4M Hybrid Copy-GAU + SwiGLU at native 32K)
     + `sr-54/codec-short-decode` (`short_decode`).
-  - Zero pointer, zero copy-mixer, zero test-time adaptation (`Rule 1` pure-static).
+  - Strictly pure-static (`Rule 1`: zero external cache or test-time adaptation).
   - Supports compile-away `DualSurface` (`InSurface` + `SurfHead`) during training that folds bit-exactly
     (`diff = 0.0`) into `embed.weight` and `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead).
 """
@@ -1396,7 +1396,7 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
 
 
 class _M:
-    """Stateless pure-static causal scorer wrapper (`Rule 1`: zero pointer / copy-mixer / TTA)."""
+    """Stateless pure-static causal scorer wrapper (`Rule 1`: zero external cache or TTA)."""
 
     def __init__(self, model: MHGAU, tok, device, context: int):
         self.model, self.tok, self.device = model, tok, device
