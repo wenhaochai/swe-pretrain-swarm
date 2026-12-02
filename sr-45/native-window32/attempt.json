@@ -1,0 +1,12 @@
+{
+  "group": "A",
+  "registration": "c38e9c2",
+  "status": "submitted_queued",
+  "observed_queued_utc": "2026-12-02T01:58:25Z",
+  "job": 9,
+  "payload_commit": "d5bfbede",
+  "submission_sha256": "d6aaae7d07081f96c89b98dfc222b77fccc8d0f023a6751dcbba2fcfc793d76f",
+  "submission_bytes": 68244,
+  "dev_bpb_tool_args": null,
+  "notes": "Seven source files only. Native 24L/D1024, 356593664 parameters, progressive 16K to 32K. Repeat widths 2048,1536,768,512,256,full. CPU confirmation: -0.050932 on independent TRAIN. Eight Gloo fault cases passed. GPU utilization and Dev unmeasured at submission; see step 16/64 activity snapshots if available."
+}
