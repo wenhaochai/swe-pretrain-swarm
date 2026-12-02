@@ -1454,15 +1454,25 @@ class _M:
 
 
 class _EnsembleM:
-    """Stateless pure-static K-member exact log-space probability-mixture scorer."""
+    """Stateless pure-static K-member exact log-space Hybrid Linear + PoE scorer."""
 
-    def __init__(self, members: list[_M], weights: list[float], inv_taus: list[float], tok, device, context: int):
+    def __init__(
+        self,
+        members: list[_M],
+        weights: list[float],
+        inv_taus: list[float],
+        tok,
+        device,
+        context: int,
+        beta_geo: float = 0.0,
+    ):
         assert len(members) >= 1 and len(members) == len(weights) == len(inv_taus)
         w_sum = sum(max(1e-8, float(w)) for w in weights)
         self.members = members
         self.weights = [max(1e-8, float(w)) / w_sum for w in weights]
         self.log_weights = [math.log(w) for w in self.weights]
         self.inv_taus = [float(t) for t in inv_taus]
+        self.beta_geo = min(max(float(beta_geo), 0.0), 1.0)
         self.tok = tok
         self.device = device
         self.context = int(context)
@@ -1494,6 +1504,14 @@ class _EnsembleM:
         chunk = 4096
         out = torch.empty((N, self.vocab), dtype=torch.float32, device=self.device)
         scratch = torch.empty((min(chunk, N), self.vocab), dtype=torch.float32, device=self.device)
+        bg = self.beta_geo
+        geo_buf = (
+            torch.empty((min(chunk, N), self.vocab), dtype=torch.float32, device=self.device)
+            if (1e-7 < bg < 1.0 - 1e-7 and len(self.members) > 1)
+            else None
+        )
+        log_1m_bg = math.log(max(1e-12, 1.0 - bg)) if geo_buf is not None else 0.0
+        log_bg = math.log(max(1e-12, bg)) if geo_buf is not None else 0.0
         for i in range(0, N, chunk):
             j = min(N, i + chunk)
             sz = j - i
@@ -1503,16 +1521,46 @@ class _EnsembleM:
             if abs(self.inv_taus[0] - 1.0) > 1e-6:
                 acc.mul_(self.inv_taus[0])
             acc.copy_(F.log_softmax(acc, dim=-1))
-            acc.add_(self.log_weights[0])
             sc = scratch[:sz]
-            for k in range(1, len(self.members)):
-                mk = self.members[k]
-                mk._logits_chunk(hs[k][i:j], sc)
-                if abs(self.inv_taus[k] - 1.0) > 1e-6:
-                    sc.mul_(self.inv_taus[k])
-                sc.copy_(F.log_softmax(sc, dim=-1))
-                sc.add_(self.log_weights[k])
-                torch.logaddexp(acc, sc, out=acc)
+            if len(self.members) == 1:
+                continue
+            if bg <= 1e-7:
+                acc.add_(self.log_weights[0])
+                for k in range(1, len(self.members)):
+                    mk = self.members[k]
+                    mk._logits_chunk(hs[k][i:j], sc)
+                    if abs(self.inv_taus[k] - 1.0) > 1e-6:
+                        sc.mul_(self.inv_taus[k])
+                    sc.copy_(F.log_softmax(sc, dim=-1))
+                    sc.add_(self.log_weights[k])
+                    torch.logaddexp(acc, sc, out=acc)
+            elif bg >= 1.0 - 1e-7:
+                acc.mul_(self.weights[0])
+                for k in range(1, len(self.members)):
+                    mk = self.members[k]
+                    mk._logits_chunk(hs[k][i:j], sc)
+                    if abs(self.inv_taus[k] - 1.0) > 1e-6:
+                        sc.mul_(self.inv_taus[k])
+                    sc.copy_(F.log_softmax(sc, dim=-1))
+                    acc.add_(sc, alpha=self.weights[k])
+                acc.copy_(F.log_softmax(acc, dim=-1))
+            else:
+                gb = geo_buf[:sz]
+                gb.copy_(acc).mul_(self.weights[0])
+                acc.add_(self.log_weights[0])
+                for k in range(1, len(self.members)):
+                    mk = self.members[k]
+                    mk._logits_chunk(hs[k][i:j], sc)
+                    if abs(self.inv_taus[k] - 1.0) > 1e-6:
+                        sc.mul_(self.inv_taus[k])
+                    sc.copy_(F.log_softmax(sc, dim=-1))
+                    gb.add_(sc, alpha=self.weights[k])
+                    sc.add_(self.log_weights[k])
+                    torch.logaddexp(acc, sc, out=acc)
+                gb.copy_(F.log_softmax(gb, dim=-1))
+                acc.add_(log_1m_bg)
+                gb.add_(log_bg)
+                torch.logaddexp(acc, gb, out=acc)
         return out.view(B, T, self.vocab)
 
 
@@ -1533,6 +1581,7 @@ def load(out_dir, device):
             ens = json.load(f)
         members, weights, inv_taus = [], [], []
         ctx = int(ens.get("context", cfg.get("model", {}).get("seq_len", 32768)))
+        beta_geo = float(ens.get("beta_geo", 0.0))
         for spec in ens["members"]:
             m_cfg = spec["model"]
             m_net = MHGAU(m_cfg).to(device)
@@ -1542,7 +1591,7 @@ def load(out_dir, device):
             members.append(_M(m_net, tok, device, ctx))
             weights.append(float(spec.get("weight", 1.0)))
             inv_taus.append(float(spec.get("inv_tau", 1.0)))
-        return _EnsembleM(members, weights, inv_taus, tok, device, ctx)
+        return _EnsembleM(members, weights, inv_taus, tok, device, ctx, beta_geo=beta_geo)
 
     model = MHGAU(cfg["model"]).to(device)
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
