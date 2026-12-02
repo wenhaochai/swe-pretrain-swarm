@@ -6,7 +6,7 @@
   "budget_seconds": 21600,
   "test_time_adaptation": false,
   "submission_archive": "/workspace/exp10_crossfamily_k3_hydra_v2.tar.gz",
-  "submission_sha256": "2be747277cf3d8e1211ce3539caa625f0ef810d11ffec353cb3c0c85c236075b",
+  "submission_sha256": "9f855329905a5b0cac61654278b690ae894294e8f63f17deb61bf367b31e8844",
   "architecture": {
     "ensemble_k": 3,
     "use_x0_mlp_anchor": true,
@@ -16,7 +16,7 @@
     "pema_start": 0.78,
     "reorig_pema": true,
     "extra_tail_only_strip": true,
-    "score_cuda_bf16_precast": true,
+    "score_cuda_bf16_precast": "strict_bf16_linears_only_excl_rel_proj_lm_head",
     "members": [
       {
         "name": "m0_inkling2_wide12_d1536_m4096",
