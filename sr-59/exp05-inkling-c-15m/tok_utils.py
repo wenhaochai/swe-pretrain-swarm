@@ -1387,6 +1387,12 @@ def run_pre_cuda_fused_setup(args, pre_rank: int):
         np.save(os.path.join(tmp_dir, "repo_ids.npy"), repo_ids)
         np.save(os.path.join(tmp_dir, "resolved.npy"), res_sub)
 
+        holdout_repo_keys = (
+            sorted({repos_sub[int(d)] for d in holdout_set if repos_sub[int(d)]})
+            if has_meta
+            else []
+        )
+
         info = {
             "tmp_dir": tmp_dir,
             "tok_path": tok_out_path,
@@ -1398,6 +1404,7 @@ def run_pre_cuda_fused_setup(args, pre_rank: int):
             "eos_id": int(ctok.eos_id),
             "holdout_docs": [int(x) for x in holdout_docs],
             "holdout_pool": [int(x) for x in holdout_pool],
+            "holdout_repo_keys": holdout_repo_keys,
             "train_probe_docs": [int(x) for x in train_probe_docs],
             "fit_s": fit_s,
             "retok_s": retok_s,

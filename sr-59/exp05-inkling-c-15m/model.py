@@ -989,6 +989,7 @@ class Inkling2Mini(nn.Module):
         self.eos_id = int(self.c.get("eos_id", EOS_ID))
         self.emb_drop = 0.0
         self.surface_rows = None
+        self.head_surface_rows = None
 
         self.embed = nn.Embedding(self.c["vocab"], D)
         self.embed_norm = nn.Parameter(torch.ones(D))
@@ -998,15 +999,29 @@ class Inkling2Mini(nn.Module):
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, self.c["vocab"], bias=False)
 
-    def attach_surface_rows(self, rows: torch.Tensor):
+    def attach_surface_rows(self, rows: torch.Tensor, zero_dead: bool = True):
         self.surface_rows = rows.to(device=self.embed.weight.device, dtype=torch.long)
+        if zero_dead:
+            lexical.zero_non_owner_(self.embed.weight.data, self.surface_rows)
+
+    def attach_head_surface_rows(self, rows: torch.Tensor, zero_dead: bool = True):
+        self.head_surface_rows = rows.to(device=self.lm_head.weight.device, dtype=torch.long)
+        if zero_dead:
+            lexical.zero_non_owner_(self.lm_head.weight.data, self.head_surface_rows)
+
+    def effective_lm_head_weight(self) -> torch.Tensor:
+        if self.head_surface_rows is None:
+            return self.lm_head.weight
+        return lexical.compose_vocab(self.lm_head.weight, self.head_surface_rows)
 
     @torch.no_grad()
     def fold_surface_rows(self):
-        if self.surface_rows is None:
-            return
-        lexical.fold_surface_into_embed(self.embed.weight, self.surface_rows)
-        self.surface_rows = None
+        if self.surface_rows is not None:
+            lexical.fold_surface_into_embed(self.embed.weight, self.surface_rows)
+            self.surface_rows = None
+        if self.head_surface_rows is not None:
+            lexical.fold_surface_into_embed(self.lm_head.weight, self.head_surface_rows)
+            self.head_surface_rows = None
 
     def set_drop_rates(self, emb_drop: float = 0.0, mlp_drop: float = 0.0, loop_drop_path: float = 0.0):
         self.emb_drop = float(emb_drop)
