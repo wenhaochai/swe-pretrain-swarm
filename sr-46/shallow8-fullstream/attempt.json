@@ -1,8 +1,19 @@
 {
   "submission_sha256": "ea7623f4545d4f2f5706f11ad9b389c0415e4ca26a8a22003649e495d8b58550",
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
+  "dev_bpb": 0.18458998520748843,
+  "dev_bpb_tool_args": 0.18375571431918758,
   "job": 1,
-  "status": "submitted",
-  "notes": "8L depth-only full-stream Qwen, no pointer or adaptation."
+  "status": "finished",
+  "notes": "8L depth-only full-stream Qwen, no pointer or adaptation.",
+  "total_seconds": 816.1451991042122,
+  "train_wall_seconds": 790.3356126341969,
+  "score_seconds": 25.78525121603161,
+  "reached": false,
+  "ok": true,
+  "steps": 7843,
+  "causal_check": true,
+  "offsets_check": true,
+  "stateless_check": true,
+  "roundtrip_check": true,
+  "dev_access": []
 }
