@@ -30,7 +30,7 @@ def _col(m, cols, j):
 
 @triton.jit
 def _pick(T, k):
-    """T[k] for a runtime k over a tuple of same-dtype pointers (a scalar select; keeps the depth loop rolled)."""
+    """T[k] for a runtime k over a tuple of same-dtype addresses (a scalar select; keeps the depth loop rolled)."""
     base = T[0]
     for j in tl.static_range(1, len(T)):
         base = tl.where(k == j, T[j], base)

@@ -1049,8 +1049,10 @@ def _run_main():
                     mtp_norm = mtp_flat_buf.norm()
                     mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
                     mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
+                    mtp_wd = mtp_opt.defaults["weight_decay"] * (mtp_lr / max(1e-12, peak_mtp_lr))
                     for grp in mtp_opt.param_groups:
                         grp["lr"] = mtp_lr
+                        grp["weight_decay"] = mtp_wd
                     mtp_opt.step()
 
             if bool(mcfg["moe_enable"]):

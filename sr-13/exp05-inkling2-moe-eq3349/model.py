@@ -144,14 +144,20 @@ class CopyTikTok:
 
         ascii_len = np.full(max_id + 1, -1, dtype=np.int16)
         byte_len = np.zeros(max_id + 1, dtype=np.int16)
+        ps = [None] * (max_id + 1)
         for tid, b in enumerate(pb):
             bl = len(b)
             byte_len[tid] = bl
             if bl > 0 and max(b) < 128:
                 ascii_len[tid] = bl
+            try:
+                ps[tid] = b.decode("utf-8")
+            except UnicodeDecodeError:
+                pass
         self._ascii_len = ascii_len
         self._byte_len = byte_len
         self.pb_lens = byte_len
+        self.ps = ps
 
     def __getstate__(self):
         return {
@@ -208,7 +214,31 @@ class CopyTikTok:
         return self._enc.encode_batch(texts, num_threads=num_threads, allowed_special="all")
 
     def decode(self, ids) -> str:
-        raw = b"".join(self.pb[int(i)] for i in ids)
+        if type(ids) is list or type(ids) is tuple:
+            n = len(ids)
+            if n == 0:
+                return ""
+            ps = self.ps
+            n_ps = len(ps)
+            if n == 1:
+                i0 = int(ids[0])
+                if 0 <= i0 < n_ps:
+                    s0 = ps[i0]
+                    if s0 is not None:
+                        return s0
+                return self.pb[i0].decode("utf-8", errors="replace")
+            if n == 2:
+                i0 = int(ids[0])
+                i1 = int(ids[1])
+                if 0 <= i0 < n_ps and 0 <= i1 < n_ps:
+                    s0 = ps[i0]
+                    if s0 is not None:
+                        s1 = ps[i1]
+                        if s1 is not None:
+                            return s0 + s1
+                return (self.pb[i0] + self.pb[i1]).decode("utf-8", errors="replace")
+        pb = self.pb
+        raw = b"".join(pb[int(i)] for i in ids)
         return raw.decode("utf-8", errors="replace")
 
     def token_offsets(self, text: str) -> np.ndarray:
