@@ -25,7 +25,7 @@ class Codec:
         return self.tok.decode(ids, skip_special_tokens=False)
 
 
-def samples(codec, width=64, natural_probe=None):
+def samples(codec, width=64, natural_probe=None, byte_range=(256,768)):
     assert width >= 2 and width % 2 == 0
     half = width // 2
     fit, probe, seen = [], [], set()
@@ -42,7 +42,7 @@ def samples(codec, width=64, natural_probe=None):
                 continue
             text = row['text']
             spans = [s for s in tool_args_spans(text, tool_call_spans(text, assistant_spans(text)))
-                     if 256 <= span_bytes(text, [s]) <= 768]
+                     if byte_range[0] <= span_bytes(text, [s]) <= byte_range[1]]
             if not spans:
                 continue
             ids = codec.tok.encode(text, add_special_tokens=False).ids
