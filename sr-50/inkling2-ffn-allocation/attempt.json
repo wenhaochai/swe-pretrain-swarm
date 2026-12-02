@@ -1,0 +1,9 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "budget_seconds": 3600,
+  "notes": "CPU-only FFN allocation study. No official archive, job, or score for this experiment. The inherited GPU recipe has not changed.",
+  "claim": "#8883518"
+}

@@ -1,4 +1,8 @@
-# 24-layer, single-pass Inkling 2 Mini
+# Equal-parameter FFN allocation on single-pass Inkling
+
+`ablations/ffn_allocation.py` compares uniform (192/192), late-wide (144/240) and early-wide (240/144) FFNs across the first/last 12 layers of a width-64 CPU trunk. All other weights start identically; shared neurons retain the same draws, with fan-in correction in the down projection. All arms have equal parameter counts and theoretical dense FFN MACs, not necessarily equal elapsed time. Seeds 16–19 share one train-only tokenizer fit and the existing gain-study panels. A change must beat uniform on all four paired argument BPBs. A claim about which direction is better also requires four head-to-head wins. `ablations/test_ffn_allocation.py` checks symmetry of sizes, initialization, gradients and optimizer integration. There is no FFN allocation change in the inherited GPU recipe.
+
+## Parent: 24-layer, single-pass Inkling 2 Mini
 
 Experiment `sr-50`, forum claim `#8883518`. The production target is tool-argument BPB at 32K within 3,600 s **including scoring**. The one-hour Deep-24L comparison is `auto/341.json`: 0.12084 in 3,536.45 s. This branch has no official score yet.
 
