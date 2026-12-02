@@ -195,7 +195,7 @@ def parse():
     ap.add_argument("--mtp_end", type=float, default=0.94)
     ap.add_argument("--repo_disp_order", type=int, default=1)
     ap.add_argument("--word_drop", type=float, default=0.0)
-    ap.add_argument("--var_drop", type=float, default=0.015)
+    ap.add_argument("--var_drop", type=float, default=0.02)
     ap.add_argument("--drop_end", type=float, default=0.96)
     ap.add_argument("--conf_pen_beta", type=float, default=0.02)
     ap.add_argument("--conf_pen_start", type=float, default=0.65)
@@ -211,17 +211,17 @@ def parse():
     ap.add_argument("--ptr_val_docs", type=int, default=24)
     ap.add_argument("--ptr_steps", type=int, default=160)
     ap.add_argument("--ptr_force_save", type=int, default=0)
-    ap.add_argument("--k2_ensemble", type=int, default=0)
-    ap.add_argument("--ensemble_preset", type=str, default="b6h_k2_1344m")
+    ap.add_argument("--k2_ensemble", type=int, default=1)
+    ap.add_argument("--ensemble_preset", type=str, default="sub10_k2_772m")
     ap.add_argument("--extra_curated", type=int, default=1)
-    ap.add_argument("--extra_max_toks", type=int, default=650000000)
+    ap.add_argument("--extra_max_toks", type=int, default=500000000)
     ap.add_argument("--extra_s2_f_base", type=float, default=0.24)
     ap.add_argument("--extra_s2_f_t0", type=float, default=0.46)
     ap.add_argument("--extra_s2_f_t1", type=float, default=0.3)
     ap.add_argument("--extra_s3_f_base", type=float, default=1.0)
     ap.add_argument("--extra_s3_f_t0", type=float, default=0.0)
     ap.add_argument("--extra_s3_f_t1", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=808.0)
+    ap.add_argument("--target_train_wall", type=float, default=785.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -3614,6 +3614,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
                 args.target_train_wall,
                 args.extra_max_toks,
                 smoke_small=smoke_extra,
+                is_k2=bool(args.k2_ensemble),
             )
         ready_info = {
             "ts": time.time(),
@@ -3895,7 +3896,7 @@ def _run_main():
             if use_ddp:
                 dist.broadcast(tw_t, src=0)
             wall_so_far = float(tw_t.item())
-            unclocked_overhead_s = (11.0 * n_members + 8.0) if n_members >= 2 else 7.5
+            unclocked_overhead_s = (49.0 * n_members + 4.0) if n_members >= 2 else 44.0
             max_safe_clock_s = (
                 raw_budget_s - (25.0 if n_members >= 2 else 0.0)
                 if (math.isfinite(raw_budget_s) and raw_budget_s > 60.0)

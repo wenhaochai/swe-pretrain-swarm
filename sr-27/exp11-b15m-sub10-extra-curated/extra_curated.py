@@ -661,6 +661,7 @@ class AsyncExtraCuratedBuilder:
         target_train_wall: float,
         max_toks: int,
         smoke_small: bool = False,
+        is_k2: bool = False,
     ):
         self.result = None
         self.elapsed_s = 0.0
@@ -686,7 +687,7 @@ class AsyncExtraCuratedBuilder:
             r2_stride_sorted = 1
         else:
             wall_ref = float(target_train_wall) if float(target_train_wall) > 60.0 else 900.0
-            budget_s = min(260.0, max(25.0, 0.125 * wall_ref))
+            budget_s = min(260.0, max(25.0, (0.085 if is_k2 else 0.125) * wall_ref))
             max_toks_eff = max(64_000_000, int(max_toks))
             max_docs_per = 0
             n_workers = min(5, max(1, n_cpu // 4))

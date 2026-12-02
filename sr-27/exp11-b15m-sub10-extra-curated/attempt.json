@@ -1,9 +1,9 @@
 {
-  "submission_sha256": "7c35ddaaa8065b7e93c06fc7533c5cf84916338a4faa5939941f190f39abd7cf",
+  "submission_sha256": "db834bb0de548d4442dc40a43aa4bb83bb2665ed9571fc58cd2ddefb4561c164",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "staged_for_job5 ([B][15m-sub10] Two-Stage Zero-Idle Curated Extra {b4,b3,a,OpenHandsNorm(c8,c12)} -> Pure Target Cooldown, <= 900s)",
-  "closest": "sr-27/exp10b-b15m-sub10-antimem, sr-25/exp04-b15m-sub10-repocpe-selfrho@9f1388e4, sr-39 (#6d2cd84), sr-19 (#b8b3501), sr-42 (#b925eaf), sr-37 (#3dde421)",
-  "new": "[B][15m-sub10] Zero-idle async background builder (`AsyncExtraCuratedBuilder`, 180-byte JSON header fast pre-filter + canonical `org_repo` holdout exclusion + R0/R1/non-Py 100% keep vs R2 Python stride) mounting `DualCorpusView` at Stage 1->2 (`0.24 sub10 + 0.46 Tier-0 {b4,b3} + 0.30 Tier-1 {a, OpenHandsNorm(c8,c12)}`), then annealing Stage-3 WSD cooldown + Frobenius-Sphere SWA to `(1.0, 0.0, 0.0)` (100% pure `/data/train` target-agent distribution).",
+  "status": "submitting_job5 ([B][15m-sub10+extra] 1-var controlled addition of 5-pool curated /data/train/extra/ + pure-primary Stage-3 WSD cooldown on top of nanotb/251 0.237283 K=2 771M, <= 900s)",
+  "closest": "sr-27/exp10c-b15m-sub10-k2-isoflop (nanotb/251, 0.237283)",
+  "new": "[B][15m-sub10+extra] Strict 1-variable controlled experiment over nanotb/251 (0.237283): holds K=2 771M Deep-24L+Wide-16L architecture, anti-memorization stack, and 4-DoF hybrid log-linear/linear calibrator fixed while mounting zero-idle 5-pool curated /data/train/extra/ (Tier-0 b4+b3 + Tier-1 a + OpenHandsNorm(c8,c12), 180B header filter rescuing 100% R0/R1 + non-Python repos) in S1/S2 (0.24, 0.46, 0.30) and annealing to 100% pure target-agent primary /data/train (1.0, 0.0, 0.0) in Stage-3 WSD cooldown; calibrated unclocked_overhead_s from nanotb/251 telemetry so total_seconds ~839s <= 900s.",
   "notes": "Pure-static causal LM (ptr_enable=0, dyn_eval=0, test_time_adaptation=false, 0 /data/dev refs, causal_check=0.0, stateless_check=0.0). Literature: Blakeney et al. 2024 (Cooldown Distribution Annealing), Muennighoff et al. 2023 (Data-Constrained LMs), Xie et al. 2023 (DoReMi), Dey et al. 2025 (CompleteP), Izmailov et al. 2018 & Loshchilov et al. 2024 (Sphere WSD-SWA)."
 }
