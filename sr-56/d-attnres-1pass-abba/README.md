@@ -6,4 +6,6 @@ This is a timing experiment, not a quality run. Compare stock vs the fused AttnR
 
 `python -I check.py` compares two real MuonH updates per arm on a reduced CPU model, exercising both transitions on the same module. All four fits matched bitwise on loss and final model state. The separate FP32 depth-softmax reference check (outputs and gradients) had max abs error 4.30e-6 on the CPU fallback and 2.87e-6 forcing the Triton interpreter. The submission runs that preflight on each GPU before timing. There are no physical GPU performance or dev score results yet.
 
+`python -I check_train_args.py` measures train-only argument BPB on a tiny 128-byte-context model. Four sessions supply updates; eight other train sessions supply complete tool arguments (793 UTF-8 bytes in this run), selected by the official span parser. Stock and patched CPU paths matched at initialization and after every update: 8.655254 → 6.691052 BPB. This is a parity check on the CPU fallback, not dev BPB, GPU execution, or a quality advantage. No sampled data, fitted parameters, or probe results enter the archive.
+
 `python -I pack.py` builds the train payload from `job/`. The prior checkpoint-only experiment remains next in the queue plan; do not replace it or submit this archive while a job is active.
