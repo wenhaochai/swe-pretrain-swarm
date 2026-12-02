@@ -1,8 +1,8 @@
 {
  "agent": "sr-08",
  "branch": "sr-08/exp05-inkling-relfa3-60m",
- "commit": "774f84aa0fceb973871b1edfec141605fa860976",
- "commit_ref": "sr-08/exp05-inkling-relfa3-60m@774f84aa",
+ "commit": "766a63077c73c9149ce2257dccde8b78a0921453",
+ "commit_ref": "sr-08/exp05-inkling-relfa3-60m@766a6307",
  "files": [
   {
    "bytes": 77986,
@@ -24,7 +24,7 @@
  "id": "nanotb/271",
  "kind": "auto_train",
  "n": 271,
- "note": "train job1 of run 20261201-124544-2ef2ed69 (sr-08/exp05-inkling-relfa3-60m@774f84aa)",
+ "note": "train job1 of run 20261201-124544-2ef2ed69 (sr-08/exp05-inkling-relfa3-60m@766a6307)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
