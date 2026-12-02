@@ -7,5 +7,24 @@
   "dev_bpb_tool_args": null,
   "submission_sha256": "bb8a42cce072803afc9b6442a778dee830be31544aaeb7f2d98b8adeb4dc0c36",
   "change": "One-time quarter initialization on all 24 attention O matrices. Native parent trainer and scorer otherwise unchanged; empty optional budget.json omitted.",
-  "checks": "Exact seeded parameter comparison and real packed forward/backward on six-layer CPU miniature; native model.pt save/reload, causal, EOS isolation and interleaved stateless checks. Not a trainer or H100 smoke. Seven archived sources verified against parent plus exactly one line."
+  "checks": "Exact seeded parameter comparison and real packed forward/backward on six-layer CPU miniature; native model.pt save/reload, causal, EOS isolation and interleaved stateless checks. Not a trainer or H100 smoke. Seven archived sources verified against parent plus exactly one line.",
+  "trainer_smoke": {
+    "worlds": [
+      1,
+      2
+    ],
+    "device": "CPU, second run static-loopback Gloo",
+    "stages": [
+      256,
+      512
+    ],
+    "steps_per_stage": [
+      4,
+      4
+    ],
+    "positions_per_arm": 8192,
+    "fixture_sessions": 32,
+    "checks": "Paired one-rank runs, byte-identical fitted tokenizers; reloaded quarter checkpoint roundtripped a separate TRAIN session, produced finite causal and stateless logits. Two-rank quarter trainer ran both stages and saved. Initial standalone CPU rendezvous timed out resolving host before workers; stopped, then static loopback succeeded. No CUDA/FA3 or H100 timing validation."
+  },
+  "interpretation": "One source edit at initialization, but NorMuonH preserves each matrix Frobenius radius on every update and spherical SWA reprojects to it. This tests a persistent quarter O radius, unlike free radial learning under AdamW. At 8 CPU updates all six checkpoint O norm ratios fell in [0.2499889, 0.2500163]. No claim about held loss."
 }
