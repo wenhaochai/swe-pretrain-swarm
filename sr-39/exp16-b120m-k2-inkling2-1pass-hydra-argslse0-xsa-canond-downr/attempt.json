@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "08b5a04eceb1be9119228be9faf542100fe1390679cab579546f5c6a016bb33d",
+  "claim_issue": "3e42bd1",
+  "builds_on": "sr-39/exp15-b120m-k2-inkling2-1pass-deep24-wide18-extra@b3f1ab6b",
+  "lane": "Group B: Data Efficiency",
+  "target_bucket": "<= 7200s (2h)",
+  "notes": "Pure 1-Pass Inkling 2 Mini Depth-x-Width K=2 (Deep-24Lx1024D 391.0M + Wide-18Lx1280D 452.9M = 843.9M total) with 5 2-seed ablation-confirmed upgrades: Canonical-Surface (s_rows[:,0]) Hydra {2,3}-gram depth memory (-0.07602 solo), exact ArgsOnly-LSE0 fixed head_bias fused in addmm (-0.05900 solo), Full-Attn XSA (-0.01330 solo), BF16 fused Canon-D MLP gate/up conv (-0.01059 solo), and synergistic mlp_down_radius_scale=1/sqrt(6) + SublayerScale(2.0,0.5) (C7_combo_all -0.14620 vs exp15 control, beating C8 nosub by -0.02107 2/2 seeds). Retains SPLIT_FAR FP32-acc attention, BoundaryLexMixV, Smear, DualSurface, IsoHomoCopyTikTok, 9-Subset Extra9 Cooldown, Split-A/B OOS calibration, dynamo cache>=64, target_train_wall=6840s. Pure-static (test_time_adaptation=false)."
+}
