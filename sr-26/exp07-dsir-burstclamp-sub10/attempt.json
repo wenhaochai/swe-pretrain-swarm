@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "dbd65a31af51c44be07341e54d0c5c2861d13af1be83ac84e6d4a8eabb36909e",
+  "submission_sha256": "4acad59447451a74d33c27396c53a655e52a32d8980c93192be0b098c253f780",
   "status": "submitted (Job 4, seed 0, [B][15m-sub10] <=900s pure-static multi-epoch proxy with Trajectory-DSIR extra + BurstClamp-Affine)",
   "group": "B",
   "setup": "15m-sub10",
