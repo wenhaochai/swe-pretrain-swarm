@@ -1,18 +1,30 @@
 {
-  "status": "running",
+  "status": "done",
+  "outcome": "negative",
   "issue": "6163cfa",
   "builds_on": "sr-49/static-late-wide@328f4f27",
   "control": "auto/284.json",
+  "result": "auto/335.json",
+  "result_commit": "97dc6c0f",
   "submission_sha256": "d7efc133112926535c8c74a8a8ff64471c2902a129e028c46ea9d85d6be64e0f",
   "budget_seconds": 900,
   "job": 4,
-  "launch_receipt": {
-    "kind": "call",
-    "job": 4,
-    "remaining": {
-      "calls": null,
-      "seconds": null
-    }
+  "numbers": {
+    "dev_bpb_tool_args": 0.1551901564204804,
+    "control_dev_bpb_tool_args": 0.15101843235087272,
+    "delta_dev_bpb_tool_args": 0.00417172406960768,
+    "dev_bpb": 0.15782474153048737,
+    "dev_bpb_reply": 0.2909096297139501,
+    "dev_bpb_tool_call": 0.13954469758075894,
+    "total_seconds": 837.1041903649457,
+    "train_wall_seconds": 805.442109687021,
+    "score_seconds": 31.646666778018698,
+    "steps": 3065,
+    "seen_train_bpb": 0.12243,
+    "unseen_val_bpb": 0.177381,
+    "mem_gap_bpb": 0.054951,
+    "causal_check": true,
+    "stateless_check": true
   },
-  "notes": "Single-factor Group A pure-static trunk experiment adding K_ve=6 Horizon-Paired Untied Value Embeddings (model.ve_tok [32768, 6144] BF16, zero-initialized for bit-exact step-0 parity with sr-49/static-late-wide@328f4f27 auto/284 0.15102349) + per-layer fast scalar ve_tok_scale + Quarter-Head 4-channel DualSurface (exact/stem/prefix-3/suffix-3 per [V, 1024] table, folded in-place before save for 0.000s eval overhead) + 8x ZeRO-1 sharded FP32 Adam (ve_lr_scale=1.5, wd=0.0, global Frobenius clip 1.0, per-table Frobenius-radius rescaling in SWA). Zero copy/pointer modules, zero TTA, explicit 900s budget. Verified bit-exact step-0 parity, _VEAllProjFn FP32/BF16 autograd parity, DualSurface adjoint & 0.0 fold diff, 2-rank CPU Gloo DDP 3-stage E2E preflight, and nanotb.score --stateless (max_diff=0.0)."
+  "notes": "Completed Official Job 4 (nanotb/335, commit 97dc6c0f): 0.155190 dev_bpb_tool_args in 837.10s (3,065 steps, 0.952B tokens) vs control nanotb/284 0.151018 (+0.004172 worse). Even when strictly zero-initialized and additive on top of shared MuonH W_ve(x0) with 4-channel DualSurface row-sharing, K_ve=6 untied per-token [32768, 1024] value tables overfit seen repositories (seen_train_bpb=0.12243 vs unseen_val_bpb=0.177381, mem_gap=+0.05495 BPB) under sub-epoch (0.46x) token exposure and steal 8.1% step throughput (3,065 vs 3,337 steps). Combined with sr-02/exp05 (nanotb/313, +0.00340 when replacing W_ve), this closes sub-epoch per-token [V, d_v] Untied VE in both replacement and additive+DualSurface regimes."
 }
