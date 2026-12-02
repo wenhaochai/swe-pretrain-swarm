@@ -1,22 +1,247 @@
-"""Zero-idle-GPU async streaming tokenizer + pre-tagger for `/data/train/extra/{a,b1..b5}`.
+"""Zero-idle-GPU §1.2-compliant dynamic 3-tier async streamer for `<data>/train/extra/`.
 
-Spawns lightweight per-rank background subprocesses (no GIL contention, no `/tmp` disk bloat,
-automatic pipe backpressure) that decompress, `val_holdout_repos`-filter, `CopyTikTok`-encode,
-and `ToolArgsTokenTagger`-tag sessions into exact `(ids_u16, cats_u8)` frames bit-identical to
-`/data/train` preprocessing.
+Zero hardcoded subset names, prompt sizes/hashes, tool names, or filesystem paths:
+  1. `discover_extra_subsets(...)` runs once on rank 0 (<2 s) inside the `try/except`-guarded
+     `plan_pkg` block: fits a lightweight target profile from `/data/train` (system bodies, `<think>`
+     rate, tool-call name histogram, leading path root, `<tool_response>` header prefix), probes each
+     runtime subdirectory under `<train_dir>/extra/`, dynamically rejects incompatible regimes
+     (non-thinking or disjoint tool schema), and classifies compatible subsets into 3 tiers:
+       - `tier_native` (`oh`): exact tool schema match + native system prompt match.
+       - `tier_novel`  (`a`):  exact tool schema match + different system prompt (auto-normalizes
+                               system prompt to `canonical_sys_body` for 1-token `SysBodyMacro`
+                               compression; prioritizes unseen/rescued repos over `train_res1_repos`).
+       - `tier_adapt`  (`c`):  shared core tool(s) + runtime-derived tool-alias / path-root /
+                               observation-prefix normalization to align with target harness schema.
+  2. Spawns lightweight per-rank background subprocesses (no GIL contention, no `/tmp` disk bloat,
+     automatic pipe backpressure, rank-disjoint `line_idx % world == rank`, rank-rotated file order
+     for byte-0 language balance, hard `val_holdout_repos` exclusion).
+  3. Smooth cosine WSD pure in-distribution cooldown (`a, c -> 0` over `[cd_start, cd_ac_end]`,
+     `oh -> 0` over `[cd_start, cd_oh_end]`, `100.0%` pure `/data/train` for `t >= cd_oh_end`).
 """
 import collections
+import gzip
 import json
+import math
 import os
 import queue
+import re
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 
 import numpy as np
+
+
+_RE_TOOL_NAME = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
+_RE_PATH_ROOT = re.compile(r'"path"\s*:\s*"(/[^/"\s]+)')
+_RE_OBS_PFX = re.compile(r'<tool_response>([A-Z][A-Z0-9_]{2,24}:\n)')
+_TERMINAL_TOOL_HINTS = frozenset({"finish", "submit", "done", "complete", "final_answer", "end"})
+
+
+def discover_extra_subsets(
+    train_dir: str,
+    src_toks: np.ndarray,
+    src_offs: np.ndarray,
+    src_dec,
+    system_bodies: dict,
+    seed: int = 0,
+    target_sample_n: int = 64,
+    probe_per_sub: int = 40,
+) -> dict:
+    """Runtime §1.2-compliant auto-discovery & schema alignment for `<train_dir>/extra/`."""
+    extra_root = os.path.join(train_dir, "extra")
+    empty_plan = {
+        "enabled": False,
+        "require_think": True,
+        "target_think_rate": 0.0,
+        "target_tools": [],
+        "target_root": "",
+        "tier_native": [],
+        "tier_novel": [],
+        "tier_adapt": [],
+        "rejected": [],
+    }
+    if not os.path.isdir(extra_root):
+        return empty_plan
+
+    sub_names = sorted(
+        d for d in os.listdir(extra_root)
+        if os.path.isfile(os.path.join(extra_root, d, "sessions.jsonl.gz"))
+    )
+    if not sub_names or len(src_offs) == 0:
+        return empty_plan
+
+    import model as M
+    sys_hdr = M.SYSTEM_HEADER
+
+    # 1. Fit target fingerprint strictly from runtime `/data/train` sessions
+    rng = np.random.default_rng((int(seed), 314159))
+    k_samp = min(int(target_sample_n), len(src_offs))
+    samp_idx = rng.choice(len(src_offs), size=k_samp, replace=False)
+    target_sys = set(system_bodies.keys()) if system_bodies else set()
+    target_sys_counts = collections.Counter()
+    target_tools = collections.Counter()
+    target_roots = collections.Counter()
+    target_obs = collections.Counter()
+    target_think = 0
+    for idx in samp_idx:
+        i = int(idx)
+        txt, _, _ = src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))
+        if not txt:
+            continue
+        if "<think>" in txt:
+            target_think += 1
+        if txt.startswith(sys_hdr):
+            sb = len(sys_hdr)
+            se = txt.find("<|eot_id|>", sb, sb + 32780)
+            if se > sb:
+                target_sys_counts[txt[sb:se]] += 1
+        for m in _RE_TOOL_NAME.finditer(txt):
+            target_tools[m.group(1)] += 1
+        for m in _RE_PATH_ROOT.finditer(txt):
+            target_roots[m.group(1)] += 1
+        for m in _RE_OBS_PFX.finditer(txt):
+            target_obs[m.group(1)] += 1
+
+    if not target_sys and target_sys_counts:
+        target_sys = {k for k, _ in target_sys_counts.most_common(8)}
+    t_think_rate = float(target_think) / float(max(1, k_samp))
+    require_think = bool(t_think_rate >= 0.50)
+    t_tool_tot = max(1, sum(target_tools.values()))
+    t_tool_set = {k for k, c in target_tools.items() if (c / float(t_tool_tot)) >= 0.02}
+    t_top_root = target_roots.most_common(1)[0][0] if target_roots else ""
+    t_obs_set = {k for k, c in target_obs.items() if c >= max(3, k_samp // 8)}
+    t_terminal = [t for t in t_tool_set if t.lower() in _TERMINAL_TOOL_HINTS]
+
+    # 2. Probe every runtime subdirectory under `<train_dir>/extra/`
+    tier_native = []
+    tier_novel = []
+    tier_adapt = []
+    rejected = []
+
+    for sub in sub_names:
+        gz_path = os.path.join(extra_root, sub, "sessions.jsonl.gz")
+        n = n_think = n_sys = n_res1 = 0
+        s_tools = collections.Counter()
+        s_roots = collections.Counter()
+        s_obs = collections.Counter()
+        s_langs = collections.Counter()
+        try:
+            with gzip.open(gz_path, "rt", encoding="utf-8", errors="ignore") as fp:
+                for line in fp:
+                    if n >= int(probe_per_sub):
+                        break
+                    obj = json.loads(line)
+                    txt = obj.get("text", "")
+                    if not txt:
+                        continue
+                    n += 1
+                    res = obj.get("resolved")
+                    if (res is True) or (res == 1):
+                        n_res1 += 1
+                    if "<think>" in txt:
+                        n_think += 1
+                    if txt.startswith("<|begin_of_text|>"):
+                        txt = txt[17:]
+                    if txt.startswith(sys_hdr):
+                        sb = len(sys_hdr)
+                        se = txt.find("<|eot_id|>", sb, sb + 32780)
+                        if se > sb and txt[sb:se] in target_sys:
+                            n_sys += 1
+                    for m in _RE_TOOL_NAME.finditer(txt):
+                        s_tools[m.group(1)] += 1
+                    for m in _RE_PATH_ROOT.finditer(txt):
+                        s_roots[m.group(1)] += 1
+                    for m in _RE_OBS_PFX.finditer(txt):
+                        s_obs[m.group(1)] += 1
+                    lang = str(obj.get("language") or "")
+                    if lang:
+                        s_langs[lang] += 1
+        except Exception as exc:
+            rejected.append({"sub": sub, "reason": f"probe_err:{type(exc).__name__}"})
+            continue
+
+        if n == 0:
+            rejected.append({"sub": sub, "reason": "empty"})
+            continue
+
+        think_r = n_think / float(n)
+        sys_r = n_sys / float(n)
+        res1_r = n_res1 / float(n)
+        n_langs = len(s_langs)
+        tot_t = max(1, sum(s_tools.values()))
+        exact_ov = sum(c for k, c in s_tools.items() if k in t_tool_set) / float(tot_t)
+
+        # Runtime tool-alias matching (zero hardcoded target/source tool names)
+        alias_map = {}
+        for sk, sc in s_tools.items():
+            if sk in t_tool_set or (sc / float(tot_t)) < 0.02:
+                continue
+            sk_l = sk.lower()
+            matches = [tk for tk in t_tool_set if len(sk_l) >= 3 and (sk_l in tk.lower() or tk.lower() in sk_l)]
+            if len(matches) == 1:
+                alias_map[sk] = matches[0]
+            elif len(t_terminal) == 1 and sk_l in _TERMINAL_TOOL_HINTS:
+                alias_map[sk] = t_terminal[0]
+        norm_ov = sum(c for k, c in s_tools.items() if (k in t_tool_set or k in alias_map)) / float(tot_t)
+
+        # Runtime path-root mapping (e.g. different sandbox mount root -> target workspace root)
+        root_map = None
+        if s_roots and t_top_root:
+            sub_root, sub_root_c = s_roots.most_common(1)[0]
+            if sub_root != t_top_root and sub_root_c >= max(5, n // 4):
+                root_map = [sub_root, t_top_root]
+
+        # Runtime repeated observation-header stripping (only prefixes absent in target)
+        strip_obs = []
+        for pfx, cnt in s_obs.most_common(2):
+            if pfx not in t_obs_set and cnt >= max(4, n // 3):
+                strip_obs.append(pfx)
+
+        entry = {
+            "sub": sub,
+            "path": gz_path,
+            "res1_rate": round(res1_r, 3),
+            "think_rate": round(think_r, 3),
+            "sys_match_rate": round(sys_r, 3),
+            "exact_tool_ov": round(exact_ov, 3),
+            "norm_tool_ov": round(norm_ov, 3),
+            "n_langs": int(n_langs),
+            "only_resolved": bool(res1_r >= 0.05),
+            "alias_map": alias_map,
+            "root_map": root_map,
+            "strip_obs": strip_obs,
+        }
+
+        if require_think and think_r < 0.50 * t_think_rate:
+            rejected.append({"sub": sub, "reason": f"low_think({think_r:.2f})"})
+        elif exact_ov >= 0.80 and sys_r >= 0.50:
+            tier_native.append(entry)
+        elif exact_ov >= 0.80:
+            tier_novel.append(entry)
+        elif exact_ov >= 0.15 and norm_ov >= 0.80:
+            tier_adapt.append(entry)
+        else:
+            rejected.append({"sub": sub, "reason": f"tool_ov({exact_ov:.2f}/{norm_ov:.2f})"})
+
+    # Order multi-file tiers so high-res1 and multilingual-shuffled files interleave cleanly across ranks
+    tier_native.sort(key=lambda e: (-e["res1_rate"], -e["n_langs"], e["sub"]))
+    tier_novel.sort(key=lambda e: (-e["res1_rate"], -e["n_langs"], e["sub"]))
+    tier_adapt.sort(key=lambda e: (-e["res1_rate"], -e["n_langs"], e["sub"]))
+
+    return {
+        "enabled": bool(tier_native or tier_novel or tier_adapt),
+        "require_think": require_think,
+        "target_think_rate": round(t_think_rate, 3),
+        "target_tools": sorted(t_tool_set),
+        "target_root": t_top_root,
+        "tier_native": tier_native,
+        "tier_novel": tier_novel,
+        "tier_adapt": tier_adapt,
+        "rejected": rejected,
+    }
 
 
 _WORKER_CODE = r"""
@@ -43,20 +268,26 @@ import train as TR
 with open(cfg_path, "r", encoding="utf-8") as f:
     cfg = json.load(f)
 
-files = list(cfg["files"])
+specs = list(cfg["specs"])
 rank = int(cfg["rank"])
 world = max(1, int(cfg["world"]))
 seed = int(cfg["seed"])
-only_resolved = bool(cfg.get("only_resolved", False))
-res0_prob = float(cfg.get("res0_prob", 0.0))
+require_think = bool(cfg.get("require_think", True))
+normalize_sys_prompt = bool(cfg.get("normalize_sys_prompt", True))
+adapt_schema = bool(cfg.get("adapt_schema", False))
 use_atomic = bool(cfg.get("use_atomic_tagger", True))
 excluded_repos = set(cfg.get("excluded_repos", []))
+train_res1_repos = set(cfg.get("train_res1_repos", []))
+overlap_keep_prob = float(cfg.get("overlap_keep_prob", 1.0))
 max_sessions = int(cfg.get("max_sessions", 0))
 
 ctok = M.CopyTikTok.load(tok_path)
 tagger = TR.FastToolArgsTokenTagger(ctok) if use_atomic else TR.ToolArgsTokenTagger(ctok)
 bos_id = int(ctok.bos_id)
 eos_id = int(ctok.eos_id)
+sys_hdr = M.SYSTEM_HEADER
+sys_bodies = getattr(ctok, "system_bodies", {}) or {}
+canonical_sys_body = next(iter(sys_bodies.keys()), "")
 out_fp = sys.stdout.buffer
 
 def iter_raw_lines(gz_path):
@@ -93,19 +324,34 @@ emitted = 0
 epoch = 0
 try:
     while True:
-        order = list(files)
+        order = list(specs)
         if len(order) > 1:
             rot = (rank + epoch) % len(order)
             order = order[rot:] + order[:rot]
-        for gz_path in order:
+        for sp in order:
+            gz_path = sp["path"]
             if not os.path.exists(gz_path):
                 continue
+            only_resolved = bool(sp.get("only_resolved", False))
+            alias_pairs = []
+            if adapt_schema:
+                for src_t, dst_t in (sp.get("alias_map") or {}).items():
+                    alias_pairs.append((
+                        '<tool_call>\n{"name": "' + src_t + '", ',
+                        '<tool_call>\n{"name": "' + dst_t + '", ',
+                    ))
+            root_map = sp.get("root_map") if adapt_schema else None
+            strip_obs = list(sp.get("strip_obs") or []) if adapt_schema else []
+
             for line_idx, raw_line in enumerate(iter_raw_lines(gz_path)):
                 if (line_idx % world) != rank:
                     continue
-                if only_resolved and res0_prob <= 0.0:
-                    if b'"resolved": 0' in raw_line[:512] or b'"resolved": false' in raw_line[:512] or b'"resolved": null' in raw_line[:512]:
+                if only_resolved:
+                    head = raw_line[:512]
+                    if b'"resolved": 0' in head or b'"resolved": false' in head or b'"resolved": null' in head:
                         continue
+                if require_think and b"<think>" not in raw_line:
+                    continue
                 try:
                     obj = json.loads(raw_line)
                 except Exception:
@@ -116,15 +362,36 @@ try:
                 res = obj.get("resolved")
                 is_res = (res is True) or (res == 1)
                 if only_resolved and not is_res:
-                    if res0_prob <= 0.0 or rng.random() >= res0_prob:
+                    continue
+                if overlap_keep_prob < 0.999 and rk and (rk in train_res1_repos):
+                    if rng.random() >= overlap_keep_prob:
                         continue
                 text = obj.get("text")
                 if not text:
+                    continue
+                if require_think and "<think>" not in text:
                     continue
                 if text.startswith("<|begin_of_text|>"):
                     text = text[17:]
                 if text.endswith("<|end_of_text|>"):
                     text = text[:-15]
+                if normalize_sys_prompt and canonical_sys_body:
+                    if text.startswith(sys_hdr):
+                        sb = len(sys_hdr)
+                        se = text.find("<|eot_id|>", sb, sb + 32780)
+                        if se >= 0 and text[sb:se] not in sys_bodies:
+                            text = sys_hdr + canonical_sys_body + text[se:]
+                if adapt_schema:
+                    for old_s, new_s in alias_pairs:
+                        if old_s in text:
+                            text = text.replace(old_s, new_s)
+                    for obs_p in strip_obs:
+                        needle = "<tool_response>" + obs_p
+                        if needle in text:
+                            text = text.replace(needle, "<tool_response>")
+                    if root_map and rk and root_map[0] in text:
+                        src_r, dst_r = root_map[0], root_map[1]
+                        text = text.replace(src_r, dst_r + "/" + rk.replace("_", "__", 1) + "__1.0")
                 ids_body = ctok.encode(text)
                 if not ids_body:
                     continue
@@ -145,9 +412,8 @@ try:
                 if max_sessions > 0 and emitted >= max_sessions:
                     sys.exit(0)
         epoch += 1
-        if epoch >= 1 and only_resolved and res0_prob <= 0.0:
-            # Allow modest unresolved diversity only if we ever wrap >1 full resolved pass
-            res0_prob = 0.20
+        if epoch >= 1 and overlap_keep_prob < 0.999:
+            overlap_keep_prob = min(1.0, overlap_keep_prob + 0.35)
 except (BrokenPipeError, KeyboardInterrupt, SystemExit):
     pass
 """
@@ -172,6 +438,15 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
             ids[pos + 2047:T:2048] = eos_id
 
 
+def _cosine_decay(t: float, t0: float, t1: float) -> float:
+    if t <= t0:
+        return 1.0
+    if t >= t1 or t1 <= t0:
+        return 0.0
+    u = (t - t0) / (t1 - t0)
+    return 0.5 * (1.0 + math.cos(math.pi * u))
+
+
 class _SingleExtraStream:
     """Single bounded async session stream backed by 1 subprocess + 1 tiny reader thread."""
 
@@ -180,20 +455,24 @@ class _SingleExtraStream:
         name: str,
         here: str,
         tok_path: str,
-        files: list,
+        specs: list,
         rank: int,
         world: int,
         seed: int,
         excluded_repos: set,
-        only_resolved: bool = False,
-        res0_prob: float = 0.0,
+        require_think: bool = True,
+        normalize_sys_prompt: bool = True,
+        adapt_schema: bool = False,
+        train_res1_repos: set = None,
+        overlap_keep_prob: float = 1.0,
         use_atomic_tagger: bool = True,
-        queue_size: int = 24,
+        queue_size: int = 20,
         max_sessions: int = 0,
     ):
         self.name = str(name)
-        self.files = [f for f in files if os.path.exists(f)]
-        self.enabled = len(self.files) > 0
+        self.specs = [sp for sp in (specs or []) if os.path.exists(sp["path"])]
+        self.subsets = [sp["sub"] for sp in self.specs]
+        self.enabled = len(self.specs) > 0
         self._stop_evt = threading.Event()
         self._q = queue.Queue(maxsize=max(4, int(queue_size)))
         self._pending = collections.deque()  # (ids_u16, cats_u8, lo, hi, sf)
@@ -212,14 +491,17 @@ class _SingleExtraStream:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(
                 {
-                    "files": self.files,
+                    "specs": self.specs,
                     "rank": int(rank),
                     "world": int(world),
                     "seed": int(seed),
-                    "only_resolved": bool(only_resolved),
-                    "res0_prob": float(res0_prob),
+                    "require_think": bool(require_think),
+                    "normalize_sys_prompt": bool(normalize_sys_prompt),
+                    "adapt_schema": bool(adapt_schema),
                     "use_atomic_tagger": bool(use_atomic_tagger),
-                    "excluded_repos": sorted(str(r) for r in excluded_repos if r),
+                    "excluded_repos": sorted(str(r) for r in (excluded_repos or ()) if r),
+                    "train_res1_repos": sorted(str(r) for r in (train_res1_repos or ()) if r),
+                    "overlap_keep_prob": float(overlap_keep_prob),
                     "max_sessions": int(max_sessions),
                 },
                 f,
@@ -320,7 +602,6 @@ class _SingleExtraStream:
                 if not self._refill_pending(T, max_pull=6):
                     break
             rem = T - pos
-            # First-Fit search across pending segments (keeps bin utilization >90%)
             pick_idx = -1
             reslice_idx = -1
             for k, (_, _, lo_k, hi_k, _) in enumerate(self._pending):
@@ -337,7 +618,6 @@ class _SingleExtraStream:
                 self._enqueue_session_as_segments(arr_ids[lo:hi], arr_cats[lo:hi], T)
                 continue
             if pick_idx < 0:
-                # Try pulling a few more queued sessions before closing the bin
                 if len(self._pending) < 16 and self._refill_pending(T, max_pull=4):
                     continue
                 break
@@ -395,108 +675,154 @@ class _SingleExtraStream:
 
 
 class ExtraCorpusStreamer:
-    """Two-Phase WSD In-Distribution Cooldown async streamer for `/data/train/extra/{a,b1..b5}`."""
+    """§1.2-Compliant Dynamic 3-Tier (`native`, `novel`, `adapt`) Smooth-Cosine WSD Streamer."""
 
     def __init__(
         self,
-        data_dir: str,
+        discovery_plan: dict,
         here: str,
         tok_path: str,
         rank: int,
         world: int,
         seed: int,
         excluded_repos: set,
+        train_res1_repos: set = None,
         use_atomic_tagger: bool = True,
-        b_subsets: tuple = ("b1", "b4", "b5", "b2", "b3"),
-        b_only_resolved: bool = True,
-        p1_b: float = 0.50,
-        p1_a: float = 0.25,
-        p2_b: float = 0.00,
-        p2_a: float = 0.25,
-        cooldown_start: float = 0.68,
-        queue_size: int = 24,
+        novel_overlap_keep_prob: float = 0.35,
+        p1_oh: float = 0.35,
+        p1_a: float = 0.20,
+        p1_c: float = 0.20,
+        cooldown_start: float = 0.62,
+        cooldown_ac_end: float = 0.72,
+        cooldown_oh_end: float = 0.78,
+        queue_size: int = 20,
         max_sessions: int = 0,
     ):
-        self.extra_root = os.path.join(data_dir, "extra")
-        self.p1_b = float(p1_b)
+        self.discovery_plan = discovery_plan or {}
+        self.p1_oh = float(p1_oh)
         self.p1_a = float(p1_a)
-        self.p2_b = float(p2_b)
-        self.p2_a = float(p2_a)
+        self.p1_c = float(p1_c)
         self.cooldown_start = float(cooldown_start)
+        self.cooldown_ac_end = float(cooldown_ac_end)
+        self.cooldown_oh_end = float(cooldown_oh_end)
         self._tok_path = tok_path
 
-        a_files = [os.path.join(self.extra_root, "a", "sessions.jsonl.gz")]
-        b_files = [os.path.join(self.extra_root, sub, "sessions.jsonl.gz") for sub in b_subsets]
+        req_think = bool(self.discovery_plan.get("require_think", True))
+        native_specs = list(self.discovery_plan.get("tier_native") or []) if self.p1_oh > 0.0 else []
+        novel_specs = list(self.discovery_plan.get("tier_novel") or []) if self.p1_a > 0.0 else []
+        adapt_specs = list(self.discovery_plan.get("tier_adapt") or []) if self.p1_c > 0.0 else []
 
-        self.stream_a = _SingleExtraStream(
-            name="a",
+        self.stream_oh = _SingleExtraStream(
+            name="native",
             here=here,
             tok_path=tok_path,
-            files=a_files,
-            rank=rank,
-            world=world,
-            seed=seed + 131,
-            excluded_repos=excluded_repos,
-            only_resolved=False,  # extra/a is already 100% resolved
-            res0_prob=0.0,
-            use_atomic_tagger=use_atomic_tagger,
-            queue_size=queue_size,
-            max_sessions=max_sessions,
-        )
-        self.stream_b = _SingleExtraStream(
-            name="b",
-            here=here,
-            tok_path=tok_path,
-            files=b_files,
+            specs=native_specs,
             rank=rank,
             world=world,
             seed=seed + 277,
             excluded_repos=excluded_repos,
-            only_resolved=b_only_resolved,
-            res0_prob=0.0,
+            require_think=req_think,
+            normalize_sys_prompt=True,
+            adapt_schema=False,
             use_atomic_tagger=use_atomic_tagger,
             queue_size=queue_size,
             max_sessions=max_sessions,
         )
-        self.enabled = self.stream_a.enabled or self.stream_b.enabled
+        self.stream_a = _SingleExtraStream(
+            name="novel",
+            here=here,
+            tok_path=tok_path,
+            specs=novel_specs,
+            rank=rank,
+            world=world,
+            seed=seed + 131,
+            excluded_repos=excluded_repos,
+            require_think=req_think,
+            normalize_sys_prompt=True,
+            adapt_schema=False,
+            train_res1_repos=train_res1_repos,
+            overlap_keep_prob=novel_overlap_keep_prob,
+            use_atomic_tagger=use_atomic_tagger,
+            queue_size=queue_size,
+            max_sessions=max_sessions,
+        )
+        self.stream_c = _SingleExtraStream(
+            name="adapt",
+            here=here,
+            tok_path=tok_path,
+            specs=adapt_specs,
+            rank=rank,
+            world=world,
+            seed=seed + 419,
+            excluded_repos=excluded_repos,
+            require_think=req_think,
+            normalize_sys_prompt=True,
+            adapt_schema=True,
+            use_atomic_tagger=use_atomic_tagger,
+            queue_size=queue_size,
+            max_sessions=max_sessions,
+        )
+        self.oh_subsets = tuple(self.stream_oh.subsets)
+        self.a_subsets = tuple(self.stream_a.subsets)
+        self.c_subsets = tuple(self.stream_c.subsets)
+        self.enabled = self.stream_oh.enabled or self.stream_a.enabled or self.stream_c.enabled
         self.train_bins_served = 0
 
     def probs_at(self, t_frac: float):
-        if float(t_frac) < self.cooldown_start:
-            pb = self.p1_b if self.stream_b.enabled else 0.0
-            pa = self.p1_a if self.stream_a.enabled else 0.0
-        else:
-            pb = self.p2_b if self.stream_b.enabled else 0.0
-            pa = self.p2_a if self.stream_a.enabled else 0.0
-        return pb, pa
+        tf = float(t_frac)
+        dec_oh = _cosine_decay(tf, self.cooldown_start, self.cooldown_oh_end)
+        dec_ac = _cosine_decay(tf, self.cooldown_start, self.cooldown_ac_end)
+        p_oh = (self.p1_oh * dec_oh) if self.stream_oh.enabled else 0.0
+        p_a = (self.p1_a * dec_ac) if self.stream_a.enabled else 0.0
+        p_c = (self.p1_c * dec_ac) if self.stream_c.enabled else 0.0
+        return p_oh, p_a, p_c
 
     def try_pop_bin(self, source: str, T: int, bos_id: int, eos_id: int):
-        if source == "b":
-            return self.stream_b.try_pop_bin(T, bos_id, eos_id)
+        if source == "oh":
+            return self.stream_oh.try_pop_bin(T, bos_id, eos_id)
         if source == "a":
             return self.stream_a.try_pop_bin(T, bos_id, eos_id)
+        if source == "c":
+            return self.stream_c.try_pop_bin(T, bos_id, eos_id)
         return None
 
     def stats(self) -> dict:
         return {
             "enabled": bool(self.enabled),
+            "native_subsets": list(self.oh_subsets),
+            "novel_subsets": list(self.a_subsets),
+            "adapt_subsets": list(self.c_subsets),
+            "rejected_subsets": list(self.discovery_plan.get("rejected") or []),
+            "oh_enabled": bool(self.stream_oh.enabled),
             "a_enabled": bool(self.stream_a.enabled),
-            "b_enabled": bool(self.stream_b.enabled),
+            "c_enabled": bool(self.stream_c.enabled),
+            "oh_sessions_read": int(self.stream_oh.sessions_read),
             "a_sessions_read": int(self.stream_a.sessions_read),
-            "b_sessions_read": int(self.stream_b.sessions_read),
+            "c_sessions_read": int(self.stream_c.sessions_read),
+            "oh_bins_served": int(self.stream_oh.bins_served),
             "a_bins_served": int(self.stream_a.bins_served),
-            "b_bins_served": int(self.stream_b.bins_served),
+            "c_bins_served": int(self.stream_c.bins_served),
             "train_bins_served": int(self.train_bins_served),
+            "oh_fallbacks": int(self.stream_oh.fallbacks),
             "a_fallbacks": int(self.stream_a.fallbacks),
-            "b_fallbacks": int(self.stream_b.fallbacks),
-            "p1": [self.p1_b, self.p1_a, round(1.0 - self.p1_b - self.p1_a, 4)],
-            "p2": [self.p2_b, self.p2_a, round(1.0 - self.p2_b - self.p2_a, 4)],
-            "cooldown_start": self.cooldown_start,
+            "c_fallbacks": int(self.stream_c.fallbacks),
+            "p1": {
+                "oh": self.p1_oh,
+                "a": self.p1_a,
+                "c": self.p1_c,
+                "train": round(1.0 - self.p1_oh - self.p1_a - self.p1_c, 4),
+            },
+            "cooldown": {
+                "start": self.cooldown_start,
+                "ac_end": self.cooldown_ac_end,
+                "oh_end": self.cooldown_oh_end,
+            },
         }
 
     def stop(self):
+        self.stream_oh.stop()
         self.stream_a.stop()
-        self.stream_b.stop()
+        self.stream_c.stop()
         if self._tok_path and os.path.exists(self._tok_path) and self._tok_path.startswith("/tmp/nanotb_extra_tok_"):
             try:
                 os.unlink(self._tok_path)

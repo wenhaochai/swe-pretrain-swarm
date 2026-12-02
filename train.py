@@ -150,16 +150,16 @@ def parse():
     ap.add_argument("--sub10_proxy", type=int, default=0)
     ap.add_argument("--mem_gap_probe", type=int, default=1)
     ap.add_argument("--mem_curve_probes", type=int, default=0)
-    # Zero-Idle Async `/data/train/extra/{a,b1..b5}` Two-Phase WSD In-Distribution Cooldown Streamer
+    # Zero-Idle §1.2-Compliant Dynamic 3-Tier Smooth-Cosine WSD Pure-In-Domain Cooldown Streamer
     ap.add_argument("--use_extra_data", type=int, default=1)
-    ap.add_argument("--extra_b_subsets", type=str, default="b1,b4,b5,b2,b3")
-    ap.add_argument("--extra_b_only_resolved", type=int, default=1)
-    ap.add_argument("--extra_p1_b", type=float, default=0.50)
-    ap.add_argument("--extra_p1_a", type=float, default=0.25)
-    ap.add_argument("--extra_p2_b", type=float, default=0.00)
-    ap.add_argument("--extra_p2_a", type=float, default=0.25)
-    ap.add_argument("--extra_cooldown_start", type=float, default=0.68)
-    ap.add_argument("--extra_queue_size", type=int, default=24)
+    ap.add_argument("--extra_a_overlap_keep", type=float, default=0.35)
+    ap.add_argument("--extra_p1_oh", type=float, default=0.35)
+    ap.add_argument("--extra_p1_a", type=float, default=0.20)
+    ap.add_argument("--extra_p1_c", type=float, default=0.20)
+    ap.add_argument("--extra_cooldown_start", type=float, default=0.62)
+    ap.add_argument("--extra_cooldown_ac_end", type=float, default=0.72)
+    ap.add_argument("--extra_cooldown_oh_end", type=float, default=0.78)
+    ap.add_argument("--extra_queue_size", type=int, default=20)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`) + SysBodyMacro
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -199,7 +199,7 @@ def parse():
     ap.add_argument("--pointer_steps", type=int, default=180)
     ap.add_argument("--use_rendercopy", type=int, default=0)
     ap.add_argument("--use_swa", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.70)
+    ap.add_argument("--swa_start", type=float, default=0.74)
     ap.add_argument("--swa_tight_start", type=float, default=0.86)
     ap.add_argument("--swa_every", type=int, default=8)
     ap.add_argument("--train_dropout", type=float, default=0.03)
@@ -802,37 +802,45 @@ def retokenize_corpus_parallel(
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
 
     if rank == 0:
-        if 0 < args.max_steps <= 16 and args.seq_len < 8192:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
-            cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            if bool(getattr(args, "use_fast_encoder", 1)):
-                TE.encode_array_batch(ctok, cal_texts, num_threads=threads_per_rank)
+        try:
+            if 0 < args.max_steps <= 16 and args.seq_len < 8192:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
             else:
-                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
-            else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-        meta = [tmp_dir, int(n_use), float(cal_mb_s)]
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                if bool(getattr(args, "use_fast_encoder", 1)):
+                    TE.encode_array_batch(ctok, cal_texts, num_threads=threads_per_rank)
+                else:
+                    ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
+                if est_wall_s <= args.retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
+            est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+            meta = ["OK", tmp_dir, int(n_use), float(cal_mb_s)]
+        except BaseException:
+            import traceback
+            tb_str = traceback.format_exc()
+            print(f"[rank0 retok_cal ERROR]\n{tb_str}", flush=True)
+            meta = ["ERR", tb_str, 0, 0.0]
     else:
-        meta = [None, 0, 0.0]
+        meta = [None, None, 0, 0.0]
 
     if use_ddp:
         dist.broadcast_object_list(meta, src=0)
-    tmp_dir, n_use, cal_mb_s = meta[0], int(meta[1]), float(meta[2])
+    if meta[0] != "OK":
+        raise RuntimeError(f"rank 0 retok_cal failed: {meta[1]}")
+    tmp_dir, n_use, cal_mb_s = meta[1], int(meta[2]), float(meta[3])
 
     doc_indices = (
         np.linspace(0, n_total - 1, n_use, dtype=np.int64)
@@ -1934,12 +1942,14 @@ class StageLoader:
 
                 src = "train"
                 if self.extra_streamer is not None and self.extra_streamer.enabled:
-                    pb, pa = self.extra_streamer.probs_at(self._t_frac)
+                    p_oh, p_a, p_c = self.extra_streamer.probs_at(self._t_frac)
                     u = float(src_rng.random())
-                    if u < pb:
-                        src = "b"
-                    elif u < pb + pa:
+                    if u < p_oh:
+                        src = "oh"
+                    elif u < p_oh + p_a:
                         src = "a"
+                    elif u < p_oh + p_a + p_c:
+                        src = "c"
 
                 used_train = False
                 train_ready = False
@@ -2916,23 +2926,32 @@ def _run_main():
 
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768` + optional `SysBodyMacro`) strictly on eligible `/data/train` docs
         t_tok0 = time.perf_counter()
+        tok_status = ["OK", ""]
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            tok_out_tmp = os.path.join(args.out, "custom_tok.json")
-            ctok = fit_copy_tokenizer(
-                src_toks, src_offs, src_dec,
-                target_vocab=args.target_vocab,
-                fit_docs=args.tok_fit_docs,
-                seed=args.seed,
-                exclude_src_set=pre_hold_src,
-                slice_toks=args.tok_fit_slice_toks,
-                max_mb=args.tok_fit_max_mb,
-                tc_frac=args.tok_fit_tc_frac,
-                system_body_tokens=int(args.system_body_tokens),
-            )
-            ctok.save(tok_out_tmp)
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                tok_out_tmp = os.path.join(args.out, "custom_tok.json")
+                ctok = fit_copy_tokenizer(
+                    src_toks, src_offs, src_dec,
+                    target_vocab=args.target_vocab,
+                    fit_docs=args.tok_fit_docs,
+                    seed=args.seed,
+                    exclude_src_set=pre_hold_src,
+                    slice_toks=args.tok_fit_slice_toks,
+                    max_mb=args.tok_fit_max_mb,
+                    tc_frac=args.tok_fit_tc_frac,
+                    system_body_tokens=int(args.system_body_tokens),
+                )
+                ctok.save(tok_out_tmp)
+            except BaseException:
+                import traceback
+                tb_str = traceback.format_exc()
+                print(f"[rank0 tok_fit ERROR]\n{tb_str}", flush=True)
+                tok_status = ["ERR", tb_str]
         if use_ddp:
-            dist.barrier()
+            dist.broadcast_object_list(tok_status, src=0)
+        if tok_status[0] != "OK":
+            raise RuntimeError(f"rank 0 tok_fit failed: {tok_status[1]}")
         if rank != 0:
             ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0
@@ -2977,6 +2996,18 @@ def _run_main():
                     for d_i in holdout_docs
                     if (meta is not None and int(d_i) < len(meta[1]) and meta[1][int(d_i)])
                 })
+                train_res1_repos = sorted({
+                    str(meta[1][i])
+                    for i in range(len(offs))
+                    if (
+                        meta is not None
+                        and i not in holdout_set
+                        and i < len(meta[0])
+                        and i < len(meta[1])
+                        and int(meta[0][i]) == 1
+                        and meta[1][i]
+                    )
+                })
                 p_inc, repo_ids, sel_stats = compute_selection_plan(
                     offs, meta, prompt_hashes, holdout_set,
                     T=args.seq_len,
@@ -3003,11 +3034,25 @@ def _run_main():
                         rng_sp = np.random.default_rng((args.seed, 424218))
                         k_sp = min(4 if (0 < args.max_steps <= 16) else 16, len(cand_seen))
                         seen_probe_docs = sorted(int(x) for x in rng_sp.choice(cand_seen, size=k_sp, replace=False))
+                extra_disc = (
+                    ES.discover_extra_subsets(
+                        train_dir=train_dir,
+                        src_toks=src_toks,
+                        src_offs=src_offs,
+                        src_dec=src_dec,
+                        system_bodies=getattr(ctok, "system_bodies", {}),
+                        seed=args.seed,
+                        target_sample_n=(16 if (0 < args.max_steps <= 16) else 64),
+                        probe_per_sub=(16 if (0 < args.max_steps <= 16) else 40),
+                    )
+                    if bool(args.use_extra_data)
+                    else {"enabled": False}
+                )
                 plan_pkg = (
                     "OK",
                     (
-                        sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, holdout_repos, seen_probe_docs,
-                        p_inc, repo_ids, sel_stats, meta_s, meta_err,
+                        sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, holdout_repos,
+                        train_res1_repos, extra_disc, seen_probe_docs, p_inc, repo_ids, sel_stats, meta_s, meta_err,
                     ),
                 )
             except BaseException:
@@ -3025,39 +3070,42 @@ def _run_main():
         if not isinstance(plan_pkg, tuple) or plan_pkg[0] != "OK":
             raise RuntimeError(f"rank 0 plan_pkg failed: {plan_pkg[1] if isinstance(plan_pkg, tuple) else plan_pkg}")
         (
-            sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, holdout_repos, seen_probe_docs,
-            p_inc, repo_ids, sel_stats, meta_s, meta_err,
+            sess_hashes, shard_of, n_prompts, eff_shards, holdout_docs, holdout_repos,
+            train_res1_repos, extra_disc, seen_probe_docs, p_inc, repo_ids, sel_stats, meta_s, meta_err,
         ) = plan_pkg[1]
         holdout_set = set(holdout_docs)
 
-        if bool(args.use_extra_data):
-            b_subs = tuple(s.strip() for s in str(args.extra_b_subsets).split(",") if s.strip())
+        if bool(args.use_extra_data) and bool(extra_disc.get("enabled", False)):
             tok_disk_path = os.path.join(args.out, "custom_tok.json")
             extra_streamer = ES.ExtraCorpusStreamer(
-                data_dir=train_dir,
+                discovery_plan=extra_disc,
                 here=HERE,
                 tok_path=tok_disk_path,
                 rank=rank,
                 world=world,
                 seed=args.seed + 5555,
                 excluded_repos=set(holdout_repos),
+                train_res1_repos=set(train_res1_repos),
                 use_atomic_tagger=bool(args.use_atomic_tagger),
-                b_subsets=b_subs,
-                b_only_resolved=bool(args.extra_b_only_resolved),
-                p1_b=float(args.extra_p1_b),
+                novel_overlap_keep_prob=float(args.extra_a_overlap_keep),
+                p1_oh=float(args.extra_p1_oh),
                 p1_a=float(args.extra_p1_a),
-                p2_b=float(args.extra_p2_b),
-                p2_a=float(args.extra_p2_a),
+                p1_c=float(args.extra_p1_c),
                 cooldown_start=float(args.extra_cooldown_start),
+                cooldown_ac_end=float(args.extra_cooldown_ac_end),
+                cooldown_oh_end=float(args.extra_cooldown_oh_end),
                 queue_size=int(args.extra_queue_size),
-                max_sessions=(64 if (0 < args.max_steps <= 32) else 0),
+                max_sessions=(48 if (0 < args.max_steps <= 32) else 0),
             )
             if rank == 0:
                 print(
-                    f"[extra_stream] enabled={extra_streamer.enabled} a={extra_streamer.stream_a.enabled} "
-                    f"b={extra_streamer.stream_b.enabled}({list(b_subs)}) excluded_holdout_repos={len(holdout_repos)} "
-                    f"p1=(b={args.extra_p1_b:.2f},a={args.extra_p1_a:.2f}) "
-                    f"p2=(b={args.extra_p2_b:.2f},a={args.extra_p2_a:.2f}) cd_start={args.extra_cooldown_start:.2f}",
+                    f"[extra_stream] enabled={extra_streamer.enabled} "
+                    f"native={list(extra_streamer.oh_subsets)} "
+                    f"novel={list(extra_streamer.a_subsets)}(ovlp={args.extra_a_overlap_keep:.2f},tr_res1={len(train_res1_repos)}) "
+                    f"adapt={list(extra_streamer.c_subsets)} "
+                    f"rejected={len(extra_disc.get('rejected', []))} excl_holdout_repos={len(holdout_repos)} "
+                    f"p1=(oh={args.extra_p1_oh:.2f},a={args.extra_p1_a:.2f},c={args.extra_p1_c:.2f}) "
+                    f"cd=({args.extra_cooldown_start:.2f}->{args.extra_cooldown_ac_end:.2f}/{args.extra_cooldown_oh_end:.2f}->pure_train)",
                     flush=True,
                 )
 
@@ -3836,7 +3884,10 @@ def _run_main():
                     es_tag = ""
                     if extra_streamer is not None and extra_streamer.enabled:
                         es_s = extra_streamer.stats()
-                        es_tag = f" ext(b={es_s['b_bins_served']},a={es_s['a_bins_served']},tr={es_s['train_bins_served']})"
+                        es_tag = (
+                            f" ext(oh={es_s['oh_bins_served']},a={es_s['a_bins_served']},"
+                            f"c={es_s['c_bins_served']},tr={es_s['train_bins_served']})"
+                        )
                     print(
                         f"[{m_name}] step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}x{cur_B}) "
                         f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
