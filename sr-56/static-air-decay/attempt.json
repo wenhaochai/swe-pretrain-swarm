@@ -1,0 +1,12 @@
+{
+  "status": "preregistered",
+  "issue": "3389062",
+  "builds_on": "sr-56/static-span-pair@58c477dbc",
+  "notes": "Preregistered two-seed (56, 57) three-arm MHGAU + ShardedSplitMuonH screen comparing linear WSD, peak-matched AIR (alpha=K/8), and cumulative-LR-matched AIR at warmup_steps=2 on fixed 48-repo third and fresh panels.",
+  "submission_sha256": null,
+  "run": null,
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}

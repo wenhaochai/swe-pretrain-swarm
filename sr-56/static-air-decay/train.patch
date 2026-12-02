@@ -1,0 +1,39 @@
+--- a/train.py
++++ b/train.py
+@@ -125,6 +125,7 @@
+     ap.add_argument("--warmup_steps", type=int, default=30)
+     ap.add_argument("--wsd_decay", type=float, default=0.78)
+     ap.add_argument("--min_lr_frac", type=float, default=0.015)
++    ap.add_argument("--lr_decay_shape", type=str, default="linear", choices=("linear", "air"))
+     ap.add_argument("--mom_cooldown", type=int, default=1)
+     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
+     ap.add_argument("--sde_ramp_steps", type=int, default=32)
+@@ -2116,6 +2117,7 @@
+     stage_steps: int = 1,
+     crit_batch_exp: float = 0.35,
+     sde_ramp_steps: int = 32,
++    lr_decay_shape: str = "linear",
+ ):
+     """Continuous clock-fraction WSD (`stable_end = 1 - wsd_decay`) + smooth SDE critical-batch compensation
+     (`R_B ** crit_batch_exp` across the `262K -> 524K` Stage-3 batch-token doubling) + target annealing + MomCooldown.
+@@ -2127,7 +2129,11 @@
+         cd_prog = 0.0
+     else:
+         cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
+-        wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
++        if lr_decay_shape == "air":
++            q = (1.0 + 8.0 * cd_prog) ** -0.5
++            wsd_f = min_lr_frac + (1.0 - min_lr_frac) * ((q - (1.0 / 3.0)) / (2.0 / 3.0))
++        else:
++            wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
+ 
+     if batch_mult > 1.001 and crit_batch_exp > 0.0:
+         ramp = min(1.0, float(max(1, stage_steps)) / float(max(1, sde_ramp_steps)))
+@@ -3535,6 +3541,7 @@
+                 stage_steps=stage_steps,
+                 crit_batch_exp=args.crit_batch_exp,
+                 sde_ramp_steps=args.sde_ramp_steps,
++                lr_decay_shape=args.lr_decay_shape,
+             )
+             ratio = lr_cur / max(1e-12, peak_lr)
+             adam_lr_cur = peak_adam_lr * ratio
