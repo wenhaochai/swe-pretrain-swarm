@@ -38,9 +38,17 @@ _TR_RE = re.compile(r"<tool_response>(.*?)</tool_response>", re.DOTALL)
 _WS_ROOT_RE = re.compile(r'"(/(?:workspace|testbed|repo|app|src|code|work|projects?))(?:/|")')
 _ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
 
+_ALIEN_CAT_LUT = np.arange(256, dtype=np.uint8)
+_ALIEN_CAT_LUT[1] = 18
+_ALIEN_CAT_LUT[4] = 19
+_ALIEN_CAT_LUT[5] = 20
+_ALIEN_CAT_LUT[6] = 21
+
 
 def canon_repo_key(rk: str) -> str:
     s = str(rk or "").strip().lower()
+    if s.startswith("path:"):
+        s = s[5:]
     if not s:
         return ""
     s = _VERSION_SUF_RE.sub("", s)
@@ -797,6 +805,8 @@ def _stream_subset_worker(spec: dict) -> dict:
 
             ids_no_eos = arr[:-1].astype(np.int64)
             c_arr = tagger.tag_session_slice(ids_no_eos, 0, n_i)
+            if tier >= 1:
+                c_arr = _ALIEN_CAT_LUT[c_arr]
 
             head = arr[:min(n_i, 4096)]
             end_u = _find_first_asst_pos(head, tagger)

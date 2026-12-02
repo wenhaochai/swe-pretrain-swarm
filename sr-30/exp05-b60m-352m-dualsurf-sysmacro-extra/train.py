@@ -203,7 +203,7 @@ def parse():
     ap.add_argument("--swa_start", type=float, default=0.68)
     ap.add_argument("--swa_every", type=int, default=6)
     ap.add_argument("--pema_enable", type=int, default=1)
-    ap.add_argument("--pema_gamma", type=float, default=2.2)
+    ap.add_argument("--pema_gamma", type=float, default=6.94)
     ap.add_argument("--pema_start", type=float, default=0.18)
     ap.add_argument("--pema_every", type=int, default=10)
     ap.add_argument("--cal_head_temp", type=int, default=1)
@@ -3185,6 +3185,7 @@ def _run_main():
                 wt * d2, wt * d3, 0.0, 0.0,
                 (1.0 - spur_s) * wt, (1.0 - spur_s) * wt * d2, (1.0 - spur_s) * wt * d3,
                 (1.0 - spur_s) * wth,
+                0.0, 0.0, 0.0, 0.0,
             ],
             dtype=torch.float32, device=device,
         )
@@ -3192,6 +3193,7 @@ def _run_main():
             [
                 0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0,
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                0.0, 0.30 * w_reply, 0.30 * w_tc_shell, 0.0,
             ],
             dtype=torch.float32, device=device,
         )
@@ -3201,6 +3203,7 @@ def _run_main():
                 0.0, 0.0, wcs * d2, wcs * d3,
                 spur_s * wcs, spur_s * wcs * d2, spur_s * wcs * d3,
                 spur_s * wcs * 0.5,
+                0.0, 0.0, 0.0, 0.0,
             ],
             dtype=torch.float32, device=device,
         )
@@ -3208,6 +3211,7 @@ def _run_main():
             [
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.55,
             ],
             dtype=torch.float32, device=device,
         )
@@ -3215,6 +3219,7 @@ def _run_main():
             [
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, orphan_w,
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0,
             ],
             dtype=torch.float32, device=device,
         )
@@ -3222,6 +3227,7 @@ def _run_main():
             [
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, orphan_w,
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.50,
             ],
             dtype=torch.float32, device=device,
         )
@@ -3230,6 +3236,7 @@ def _run_main():
                 [
                     True, False, True, True, False, False, False, False, True, False,
                     True, True, True, True, True, True, True, True,
+                    False, False, False, False,
                 ],
                 dtype=torch.bool, device=device,
             )
@@ -3238,6 +3245,7 @@ def _run_main():
                 [
                     True, False, True, True, False, False, True, True, True, True,
                     True, True, True, True, True, True, True, True,
+                    False, False, False, True,
                 ],
                 dtype=torch.bool, device=device,
             )
@@ -3343,7 +3351,7 @@ def _run_main():
                 + w7_cur * w_copy_lut
             )
             w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-            a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 9)).to(torch.float32) * vf
+            a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 9) | (cat_tgt == 21)).to(torch.float32) * vf
 
             beta_eff = max(beta_conj_cur, lex_beta_cur)
             if beta_eff > 0.0:
@@ -3358,7 +3366,7 @@ def _run_main():
                 if lex_beta_cur > 0.0 and lex_tbl_gpu is not None:
                     col = torch.randint(0, lex_k, tgt.shape, device=device)
                     lex_cand = lex_tbl_gpu[tgt, col]
-                    use_lex = (cat_tgt == 6) & valid & (lex_cand >= 0)
+                    use_lex = ((cat_tgt == 6) | (cat_tgt == 21)) & valid & (lex_cand >= 0)
                     if lex_beta_cur + 1e-9 < beta_eff:
                         use_lex = use_lex & (torch.rand(tgt.shape, device=device) < (lex_beta_cur / beta_eff))
                     conj_tgt = torch.where(use_lex, lex_cand, conj_tgt)

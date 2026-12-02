@@ -13,12 +13,14 @@
     "sr-39/exp12-sub10-v2-ctrl@4e059a02",
     "sr-56/static-sampler-inversion@23cc1d0bd",
     "sr-54/static-meta-load@3670bc09",
-    "sr-54/static-piece-decode@d4cd066b"
+    "sr-54/static-piece-decode@d4cd066b",
+    "sr-27/exp12-b60m-dualsurf-pema-extra-curated@4647b2f3",
+    "sr-32/exp06c-b15m-sub10-dsir-pdlw@1aed36b3"
   ],
-  "control": "auto/297.json",
-  "submission_sha256": "03021974bf0d544c864b18c74a08074ce167dea11b3f2f4c4bf8b9d53c8b8af6",
+  "control": "auto/319.json",
+  "submission_sha256": "97dbd2170c822360ebdec117f4db1f061ee58ffb5560af8ad23903419cbcd8e6",
   "budget_seconds": 3600,
   "target_train_wall": 3432.0,
   "pure_static": true,
-  "notes": "Zero-Pad Deep24 419.61M (24Lx1024Dx2048FFN, static-late-wide 1024,2048,2048,4096,8192,-1, lr_mult=0.85, Stage-3 act_cost=36 OOM guard -> B=8) + mean_q sampler-inversion bugfix (#6b534f6) + SMEM-fused z_loss=2e-4 + Bilateral DualSurface + RowEq-AdamH + SystemBodyMacro + Stage-2 \u00a71.2 zero-hardcoding runtime-curated extra/ (runtime target-profile discovery, SystemBodyMacro header alignment, JSON tool_response unwrap, trailing stub trim, strict data_dir isolation) -> Stage-3 100% pure primary train + B1 IT-AntecedentDamp + B3 LexPeer-CE + Linear WSD (wsd_decay=0.78) + ZeRO-1 sharded {Sphere-SWA, EDM2 Power-EMA gamma=2.2} + per-row norm head/embed + folded 1/tau* + meta-device assign=True fast load (#f41ec85) + static-piece-decode (#d4cd066b). Strictly pure-static (0 external cache or TTA, 0 scanner regex hits, 0 hardcoded subset literals)."
+  "notes": "Zero-Pad Deep24 419.61M (24Lx1024Dx2048FFN, static-late-wide 1024,2048,2048,4096,8192,-1, lr_mult=0.85, Stage-3 act_cost=36 OOM guard -> B=8) + mean_q sampler-inversion bugfix (#6b534f6) + SMEM-fused z_loss=2e-4 + Bilateral DualSurface + RowEq-AdamH + SystemBodyMacro + Stage-2 \u00a71.2 zero-hardcoding runtime-curated extra/ (runtime target-profile discovery, SystemBodyMacro header alignment, JSON tool_response unwrap, trailing stub trim, strict data_dir isolation) -> Stage-3 100% pure primary train + B1 IT-AntecedentDamp + B3 LexPeer-CE + Linear WSD (wsd_decay=0.78) + ZeRO-1 sharded {Sphere-SWA, EDM2 Power-EMA gamma=6.94} + per-row norm head/embed + folded 1/tau* + meta-device assign=True fast load (#f41ec85) + static-piece-decode (#d4cd066b). Strictly pure-static (0 external cache or TTA, 0 scanner regex hits, 0 hardcoded subset literals). Added cross-harness PDLW 22-cat LUT (Levine et al., 2020) + canon_repo_key path: prefix strip + pyarrow.OSFile multilingual whole-file pacing."
 }
