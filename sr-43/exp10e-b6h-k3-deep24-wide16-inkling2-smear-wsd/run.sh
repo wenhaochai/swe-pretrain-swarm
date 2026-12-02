@@ -20,7 +20,7 @@ if [ "$NGPU" -gt 1 ]; then
     --m1_seed_delta 1337 --m1_frac 0.310 \
     --m2_arch inkling_2_mini --m2_layers 24 --m2_hidden 1024 --m2_mlp_dim 3072 \
     --m2_heads 16 --m2_kv_heads 4 --m2_head_dim 64 --m2_num_passes 1 \
-    --m2_attn_res_block 6 --m2_core_start 6 --m2_core_end 12 --m2_checkpoint_loop 1 \
+    --m2_attn_res_block 6 --m2_core_start 6 --m2_core_end 24 --m2_checkpoint_loop 1 \
     --m2_lr_mult 0.90 --m2_seed_delta 2777 --m2_frac 0.345 \
     --batch 8 --seq_len 32768 --prog_3stage 1 --stage3_double_batch 0 \
     --stage1_end 0.16 --stage2_end 0.65 \
