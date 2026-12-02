@@ -12,7 +12,8 @@ import torch.nn.functional as F
 sys.path.insert(0, '/task')
 from nanotb.score import load_model, assistant_spans, tool_call_spans, tool_args_spans, model_output_mask
 
-p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.add_argument('--fit',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('arms',nargs='+',type=Path);p.add_argument('--fresh-middle',action='store_true');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.add_argument('--fit',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('arms',nargs='+',type=Path);p.add_argument('--fresh-middle',action='store_true');p.add_argument('--compare-context', type=int);a=p.parse_args()
+assert a.compare_context is None or 64 <= a.compare_context < 256
 assert len({hashlib.sha256((d/'custom_tok.json').read_bytes()).digest() for d in a.arms})==1
 models=[load_model(str(a.code),str(d),'cpu').eval() for d in a.arms]; n=len(models)
 with gzip.open(a.fit/'train/sessions.jsonl.gz','rt') as f: excluded={json.loads(line)['repo_key'] for line in f}
@@ -51,6 +52,7 @@ if a.fresh_middle:
     excluded |= prior
 panel=hashlib.sha256()
 results=[]
+short_totals=[]
 with torch.inference_mode(),gzip.open('/data/train/sessions.jsonl.gz','rt') as f:
     for line in f:
         row=json.loads(line);key=row['repo_key']; text=row['text']
@@ -63,14 +65,29 @@ with torch.inference_mode(),gzip.open('/data/train/sessions.jsonl.gz','rt') as f
         sizes,targets=selected;ids=models[0].tokenize(text)
         panel.update(json.dumps([key,hashlib.sha256(text.encode()).hexdigest(),chosen]).encode()+b'\n')
         bits=np.zeros((len(chosen),n))
+        short_bits=np.zeros_like(bits)
         for j,ix in enumerate(targets):
             # Up to 256 causal context tokens, score each target exactly once in all arms.
             while len(ix):
                 i=ix[ix<ix[0]+64];ix=ix[len(i):];end=int(i[-1]);start=max(0,end-256);x=torch.tensor([ids[start:end]]);pos=torch.tensor(i-start-1);y=torch.tensor([ids[int(t)] for t in i]);assert pos.min()>=0
                 for k,m in enumerate(models):bits[j,k]+=F.cross_entropy(m.logits(x)[0,pos].float(),y,reduction='sum').item()/math.log(2)
+                if a.compare_context is not None:
+                    short_start=max(0,end-a.compare_context)
+                    sx=torch.tensor([ids[short_start:end]]); sp=torch.tensor(i-short_start-1)
+                    assert sp.min()>=0
+                    for k,m in enumerate(models):
+                        short_bits[j,k]+=F.cross_entropy(m.logits(sx)[0,sp].float(),y,reduction='sum').item()/math.log(2)
+        if a.compare_context is not None:short_totals.append(short_bits.sum(0))
         results.append((sizes,bits));excluded.add(key)
         if len(results)==32:break
 assert len(results)==32
 sizes=np.asarray([x[0] for x in results]);bits=np.asarray([x[1] for x in results]);rng=np.random.default_rng(45);reps=rng.integers(0,len(sizes),(10000,len(sizes)));bs=sizes.sum(1);bt=bits.sum(1);ratio=bt.sum(0)/bs.sum();delta=bt-bt[:,0:1];boots=delta[reps].sum(1)/bs[reps].sum(1)[:,None];o=dict(arms=[str(x) for x in a.arms],repos=len(results),arg_bytes=int(bs.sum()),slice_bytes=sizes.sum(0).tolist(),bpb=ratio.tolist(),first_last_bpb=(bits.sum(0)/sizes.sum(0)[:,None]).tolist(),delta_vs_first=(ratio-ratio[0]).tolist(),wins=(delta<0).sum(0).tolist(),paired_repo_bootstrap_95=np.quantile(boots,[.025,.975],axis=0).T.tolist())
 if a.fresh_middle:o['middle_bpb']=o.pop('first_last_bpb')[0]
+if a.compare_context is not None:
+    short=np.asarray(short_totals); cost=short-bt
+    def paired(d):
+        draws=d[reps].sum(1)/bs[reps].sum(1)[:,None]
+        return dict(bpb=(d.sum(0)/bs.sum()).tolist(),interval95=np.quantile(draws,[.025,.975],axis=0).T.tolist())
+    o.update(short_context=a.compare_context, short_bpb=(short.sum(0)/bs.sum()).tolist(),
+             short_minus_long=paired(cost), interaction_vs_first=paired(cost-cost[:,0:1]))
 o['panel_sha256']=panel.hexdigest();a.out.write_text(json.dumps(o,indent=2)+'\n');print(json.dumps(o),flush=True)
