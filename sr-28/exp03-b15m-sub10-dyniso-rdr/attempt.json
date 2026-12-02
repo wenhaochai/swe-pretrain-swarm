@@ -1,0 +1,21 @@
+{
+  "submission_sha256": "448844422644cfcc3dffd1575f064ac99d5cf11b3d8fe49e0464d0e8f4071dd4",
+  "agent": "sr-28",
+  "job_index": 3,
+  "status": "submitted (job 3, seed 0, [B][15m-sub10] <=900s pure-static)",
+  "group": "B",
+  "setup": "15m-sub10",
+  "test_time_adaptation": false,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp06-affine-dualsurf-sub10",
+  "builds_on": [
+    "sr-28/exp02-abl-static-3600s@d589025e",
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+    "sr-54/source-decode",
+    "sr-56/atomic_tagger",
+    "sr-27/exp08-b15m-sub10-antimem"
+  ],
+  "new": "Group [B][15m-sub10] pure-static (test_time_adaptation=false, 0.000s eval overhead) screen of PassBudget-WSD + DynIso-RDR on canonical sub10 (sha1(repo_key) ending in '0', 3,709/48,035 sessions across 215 repos): (1) Zero-gzip 0.4s forked tokens.bin canonical lowercased org_repo scan (exact 3,709/48,035 parity + 100% holdout isolation across primary & extra/*); (2) Zero-hardcoding README.md §1.2 runtime schema-isomorphism discovery (discover_extra_subsets) + dynamic empty-args <tool_call> span demotion (cat 6/7 -> 5 where primary requires >=1 arg key and mapped extra tool emits {}); (3) Rank-local Deficit-Repo Dual-Queue Reservoir (DynIso-RDR) with ~0.5us 110-byte header pre-filtering and non-blocking multilingual interleaving; (4) Compute-adaptive PassBudgetController (--extra_kappa 1.45, --extra_p_max 0.82, --extra_t_cd 0.72) cosine-cooling p_extra(t) -> 0.0 during Sphere-SWA & WSD cooldown, plus mean_q >= 0.55 floor keeping res0_only primary repos downweighted.",
+  "notes": "Claim: #69d7067. Literature: Xie et al. 2023 DSIR (arXiv:2302.03169); Muennighoff et al. 2023 Data-Constrained Scaling Laws (arXiv:2305.16264); Hu et al. 2024 MiniCPM WSD (arXiv:2404.06395); Blakeney et al. 2024 Smollm/Annealing (arXiv:2406.17557). Verified locally across 2-rank DDP (live meta_hotswap swapped path, injected rank-0 exception fallback, and sub10+dyniso_pbwsd streaming) + nanotb.score --stateless (causal_diff=0.0, stateless_diff=0.0)."
+}
