@@ -1,8 +1,8 @@
 {
  "agent": "sr-28",
  "branch": "sr-28/exp02-abl-static-3600s",
- "commit": "d17599b6999ff340e89a4407de3bb3c664a9ce19",
- "commit_ref": "sr-28/exp02-abl-static-3600s@d17599b6",
+ "commit": "49a1f6b6c6d5f008a6148f0786e5679c9d88e676",
+ "commit_ref": "sr-28/exp02-abl-static-3600s@49a1f6b6",
  "files": [
   {
    "bytes": 123455,
@@ -26,7 +26,7 @@
  "id": "nanotb/257",
  "kind": "auto_train",
  "n": 257,
- "note": "train job2 of run 20261201-031928-504e4ca2 (sr-28/exp02-abl-static-3600s@d17599b6)",
+ "note": "train job2 of run 20261201-031928-504e4ca2 (sr-28/exp02-abl-static-3600s@49a1f6b6)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
