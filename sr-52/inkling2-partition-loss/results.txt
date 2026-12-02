@@ -1,0 +1,4 @@
+seed=137 steps=36 z_loss=0.0 params=873472 initial_objective=8.06423 seen=1.76133 unseen=2.63446
+seed=137 steps=36 z_loss=0.0002 params=873472 initial_objective=8.07742 seen=1.76103 unseen=2.63406
+seed=42 steps=36 z_loss=0.0 params=873472 initial_objective=8.23789 seen=1.78674 unseen=2.62696
+seed=42 steps=36 z_loss=0.0002 params=873472 initial_objective=8.25112 seen=1.78906 unseen=2.62831
