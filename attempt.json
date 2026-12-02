@@ -3,14 +3,19 @@
   "group": "B",
   "tag": "[B][60m]",
   "experiment": "exp08-groupb-dualsurf-extra-60m",
-  "builds_on": "sr-38/exp08-groupb-dualsurf-extra-60m@6b6d8a04",
-  "ablation": "air-area-matched-lr-decay + extra-a-openhands-norm-7subset",
+  "builds_on": "sr-38/exp08-groupb-dualsurf-extra-60m@039240bf",
+  "co_builds_on": [
+    "sr-53/system-body-token@d0609844",
+    "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
+    "sr-68/exp06b-deep24-extra-60m@9d4a99c6"
+  ],
+  "ablation": "deep24l-2560m-457m + 3family-system-body-macro + golden-part-tile-ctx8192 + zero-legacy-tta-purge",
   "pure_static": true,
-  "model": "20L x 1024D x 2048 mlp (~360.7M), 4x(1024,2048,4096,-1)+(2048,4096,8192,-1), DualSurface+RowEq-AdamH(0.15)+ZLoss(1e-4)+CtxHomoConj",
-  "data": "full /data/train (res0_rel=0.16, repo_alpha=0.25) + 7-subset normalized /data/train/extra (b4:3,b1:3,b3:2,a:2,c11:2,c12:2,c8:1 res1_only + ExtraANorm + OpenHandsNorm + empty-args demote + canon_repo_key holdout exclusion) 0.50->0.0 over t=0.55..0.72",
-  "optim_sched": "ZeRO-1 ShardedSplitMuonH + area-matched AIR LR decay (arXiv:2610.40362, c=8, d_air=2/3*d=0.48, -0.1921 unseen BPB 3/3 seeds) + const wd_emb=0.02 (adamc=0; verified +0.0131 hurt from AdamC arXiv:2506.02285 on unconstrained embed)",
+  "model": "24L x 1024D x 2560 mlp (~457.4M, 32K tok/GPU VRAM-safe ~49 GiB peak), window_schedule=1024,2048,4096,8192,2048,-1, lr_mult=0.85, DualSurface+RowEq-AdamH(0.15)+ZLoss(1e-4)+CtxHomoConj, cached-W_t batched B x T logits",
+  "data": "3-Family Lossless SystemBodyMacro (collapses 8050/9505/3244-char system prompts across /data/train, extra/a, extra/c11,c12,c8 to 1 token) + Exact Disjoint Golden-Phase Partition Tiling (ctx_warmup=8192, 0 loss overlap) + full /data/train (res0_rel=0.16, repo_alpha=0.25) + 7-subset normalized /data/train/extra (b4:3,b1:3,b3:2,a:2,c11:2,c12:2,c8:1 res1_only) 0.55->0.0 over t=0.58..0.78",
+  "optim_sched": "ZeRO-1 ShardedSplitMuonH + area-matched AIR LR decay (arXiv:2610.40362, c=8, d_air=2/3*d=0.48) + const wd_emb=0.02 (adamc=0; arXiv:2506.02285)",
   "post": "Unified OOS-gated Sharded GPU Sphere-SWA + Dual-Profile EDM2 Power-EMA (g=1.94,6.94 chord+sphere) + DualSurface fold + lm_head temp fold",
-  "target_total_train_s": 3380.0,
+  "target_total_train_s": 3410.0,
   "status": "ready_to_submit",
-  "submission_sha256": "3b35a95d9cf4f694a2d51cd9a7503d510cdfc83cfb4a024808915c208f84d757"
+  "submission_sha256": "05ee20c9b72583132ff4f569d6ba753e626f4325469922273b098ddb44cd5d1b"
 }

@@ -77,19 +77,19 @@ def parse():
     ap.add_argument("--data", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=1337)
-    ap.add_argument("--lr_mult", type=float, default=1.0)
+    ap.add_argument("--lr_mult", type=float, default=0.85)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
 
     # `[B][60m]` (default) vs `[B][15m-sub10]` switch
     ap.add_argument("--sub10_mode", type=int, default=0)
-    ap.add_argument("--target_total_train_s", type=float, default=3380.0)
+    ap.add_argument("--target_total_train_s", type=float, default=3410.0)
     ap.add_argument("--post_eval_reserve_s", type=float, default=25.0)
     ap.add_argument("--k_holdout", type=int, default=0)  # 0 = auto (24 on sub10, 64 on full)
     ap.add_argument("--mem_curve_eps", type=str, default="1,2,3")
 
-    # Architecture (default: 20L x 1024D ~360.7M pure-static Hybrid GAU+SwiGLU for [B][60m])
+    # Architecture (default: 24L x 1024D x 2560M ~457M pure-static Deep-24L Hybrid GAU+SwiGLU for [B][60m], 32K/GPU VRAM-safe)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
@@ -97,12 +97,12 @@ def parse():
     ap.add_argument(
         "--window_schedule",
         type=str,
-        default="1024,2048,4096,-1,1024,2048,4096,-1,1024,2048,4096,-1,1024,2048,4096,-1,2048,4096,8192,-1",
+        default="1024,2048,4096,8192,2048,-1",
     )
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    ap.add_argument("--layers", type=int, default=20)
+    ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2048)
+    ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -149,6 +149,8 @@ def parse():
     ap.add_argument("--head_drop", type=float, default=0.02)
     ap.add_argument("--drop_p", type=float, default=0.0)
     ap.add_argument("--golden_tile", type=int, default=1)
+    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--use_system_macros", type=int, default=1)
 
     # Gen-10 H100-verified pure-static wins (DualSurface + RowEq-AdamH + SMEM Z-Loss + CtxHomoConj)
     ap.add_argument("--use_dual_surface", type=int, default=1)
@@ -160,12 +162,13 @@ def parse():
     # Zero-stall `/data/train/extra/*` streaming + Two-Phase WSD Curriculum (`extra -> core`)
     ap.add_argument("--extra_dir", type=str, default="")  # empty -> `<train_dir>/extra`
     ap.add_argument("--extra_subsets", type=str, default="b4:3,b1:3,b3:2,a:2,c11:2,c12:2,c8:1")
+    ap.add_argument("--extra_excl_nonsub10", type=int, default=1)
     ap.add_argument("--extra_res_mode", type=str, default="res1_only")  # res1_only | curated | all
     ap.add_argument("--extra_res0_keep", type=float, default=0.16)
-    ap.add_argument("--extra_frac_start", type=float, default=0.50)
+    ap.add_argument("--extra_frac_start", type=float, default=0.55)
     ap.add_argument("--extra_frac_end", type=float, default=0.0)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.55)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.72)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.58)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
 
     # Sharded FP32 Validation-Gated Partial Frobenius Sphere-SWA + EDM2 Power-EMA + Post-SWA Zero-FLOP lm_head Temp Folding
     ap.add_argument("--swa_start", type=float, default=0.72)
@@ -234,8 +237,9 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
 
     # Step 0: Synthetic 1-step peak `(T, bl)` OOM/kernel smoke BEFORE CPU setup (KNOWN_FAILURES #7)
     if device.type == "cuda":
+        s_V = int(args.target_vocab)
         smoke_cfg = {
-            "vocab": int(args.target_vocab), "hidden": int(args.hidden), "layers": int(args.layers),
+            "vocab": s_V, "hidden": int(args.hidden), "layers": int(args.layers),
             "heads": int(args.heads), "kv_heads": int(args.kv_heads), "gate_groups": int(args.gate_groups),
             "head_dim": int(args.head_dim), "rope_dim": int(args.rope_dim), "rope_theta": float(args.rope_theta),
             "mlp_dim": int(args.mlp_dim), "eps": 1e-6, "seq_len": T, "eos_id": 0, "bos_id": 1, "eot_id": -1,
@@ -254,19 +258,19 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
         sm = M.MHGAU(smoke_cfg).to(device)
         s_surf = None
         if bool(args.use_dual_surface):
-            s_surf = torch.arange(int(args.target_vocab), device=device, dtype=torch.long).unsqueeze(1).expand(-1, 3).contiguous()
+            s_surf = torch.arange(s_V, device=device, dtype=torch.long).unsqueeze(1).expand(-1, 3).contiguous()
             sm.surface_rows = s_surf
             sm.head_surface_rows = s_surf
         sopt = OZ.ShardedSplitMuonH(
             sm, rank=rank, world=world, zclip_z=float(args.zclip_z), head_row_eq=float(args.head_row_eq),
         )
         sws = CK.DenseBF16CEWorkspace(
-            min(int(args.ce_chunk), N_loc), int(args.target_vocab), int(args.hidden), device,
+            min(int(args.ce_chunk), N_loc), s_V, int(args.hidden), device,
             world=world, surf_rows=s_surf,
         )
         rc, rs = M.rope_tables(T, int(args.rope_dim), float(args.rope_theta), device)
-        s_ids = torch.randint(2, int(args.target_vocab), (N_loc,), device=device)
-        s_tgt = torch.randint(2, int(args.target_vocab), (N_loc,), device=device)
+        s_ids = torch.randint(2, s_V, (N_loc,), device=device)
+        s_tgt = torch.randint(2, s_V, (N_loc,), device=device)
         s_cu = torch.arange(0, N_loc + 1, T, dtype=torch.int32, device=device)
         s_dk = torch.ones(N_loc, dtype=torch.bool, device=device); s_dk[::T] = False
         s_pos = torch.arange(T, device=device).repeat(bl)
@@ -300,7 +304,12 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
 
     sub10_repo_keys = None
     sub10_idx = None
+    nonsub10_repo_keys = set()
     orig_n_docs = len(src_offs)
+    extra_root_resolved = str(args.extra_dir).strip()
+    if not extra_root_resolved:
+        cand_ex = os.path.join(train_dir, "extra")
+        extra_root_resolved = cand_ex if os.path.isdir(cand_ex) else ""
     meta_timeout_eff = min(35.0, float(args.meta_timeout_s)) if bool(args.sub10_mode) else float(args.meta_timeout_s)
     meta_scanner = DU.AsyncMetadataScanner(train_dir, orig_n_docs, timeout_s=meta_timeout_eff) if rank == 0 else None
     if bool(args.sub10_mode):
@@ -312,17 +321,20 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                     # Tiny synthetic smoke fallback (when repo slugs are scarce)
                     sub10_idx = np.arange(len(src_offs), dtype=np.int64)
                 sub_rks = [all_rks[int(i)] for i in sub10_idx]
+                sub_canon = {ES.canon_repo_key(r) for r in sub_rks if r and ES.canon_repo_key(r)}
+                all_canon = {ES.canon_repo_key(r) for r in all_rks if r and ES.canon_repo_key(r)}
+                nonsub_set = all_canon - sub_canon
                 n_sub_repos = len({r for r in sub_rks if r})
                 sub_src_toks = int(np.sum(src_offs[sub10_idx, 1] - src_offs[sub10_idx, 0]))
                 print(
                     f"[sub10] exact tokens.bin extract: {len(sub10_idx)}/{len(src_offs)} docs, "
-                    f"{n_sub_repos} repos, {sub_src_toks:,} Marin toks in {time.perf_counter()-t_sub:.2f}s",
+                    f"{n_sub_repos} repos, nonsub10_excl={len(nonsub_set)}, {sub_src_toks:,} Marin toks in {time.perf_counter()-t_sub:.2f}s",
                     flush=True,
                 )
-                payload = ("ok", sub10_idx, sub_rks)
+                payload = ("ok", sub10_idx, sub_rks, nonsub_set)
             except BaseException as exc:
                 traceback.print_exc()
-                payload = ("err", repr(exc), None)
+                payload = ("err", repr(exc), None, set())
         else:
             payload = None
         if use_ddp:
@@ -331,7 +343,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             payload = box[0]
         if payload[0] != "ok":
             raise RuntimeError(f"rank-0 sub10 extract failed: {payload[1]}")
-        sub10_idx, sub10_repo_keys = payload[1], payload[2]
+        sub10_idx, sub10_repo_keys, nonsub10_repo_keys = payload[1], payload[2], payload[3]
         src_offs = src_offs[sub10_idx]
 
     tok_status = "ok"
@@ -345,9 +357,17 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                 slice_toks=int(args.tok_fit_slice_toks),
                 max_mb=float(args.tok_fit_max_mb),
                 tc_frac=float(args.tok_fit_tc_frac),
+                use_system_macros=bool(args.use_system_macros),
+                extra_root=extra_root_resolved if str(args.extra_subsets).strip() else None,
+                extra_subsets=str(args.extra_subsets),
             )
             os.makedirs(args.out, exist_ok=True)
             ctok.save(os.path.join(args.out, "custom_tok.json"))
+            print(
+                f"[tok] fitted CopyTikTok vocab={ctok.vocab_size} specials={len(ctok.special_tokens)} "
+                f"sys_macros={len(ctok.system_bodies)} lens={[len(k) for k in ctok.system_bodies]}",
+                flush=True,
+            )
         except BaseException as exc:
             traceback.print_exc()
             tok_status = repr(exc)
@@ -459,11 +479,21 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             if repo_slug_equiv is not None:
                 print(f"[ddp] {repo_slug_equiv.summary()}", flush=True)
 
+        layer_windows = []
+        for l_i in range(int(args.layers)):
+            if w_sched:
+                w_raw = int(w_sched[l_i % len(w_sched)])
+                layer_windows.append(-1 if (w_raw < 0 or l_i == int(args.layers) - 1) else w_raw)
+            else:
+                pat = args.window_pattern.upper()
+                is_long = (pat[l_i % len(pat)] == "L") or (l_i == int(args.layers) - 1)
+                layer_windows.append(-1 if is_long else int(args.short_window))
+
         epoch_cache = {}
         def _pack_fn(cur_T: int, ep: int):
             return DU.pack_epoch_sharded_bins(
                 offs, cur_T, shard_ids, eff_shards, resampler, sess_hashes,
-                one_win_per_sess=eff_one_win, ctx_warmup=0, epoch=ep, layer_windows=w_sched,
+                one_win_per_sess=eff_one_win, ctx_warmup=int(args.ctx_warmup), epoch=ep, layer_windows=layer_windows,
                 golden_tile=bool(args.golden_tile),
             )
 
@@ -478,17 +508,16 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
 
         extra_loader = None
         if str(args.extra_subsets).strip():
-            extra_root = str(args.extra_dir).strip()
-            if not extra_root:
-                cand_ex = os.path.join(train_dir, "extra")
-                extra_root = cand_ex if os.path.isdir(cand_ex) else "/data/train/extra"
-            if os.path.isdir(extra_root):
-                holdout_repo_keys = set()
+            extra_root = extra_root_resolved
+            if extra_root and os.path.isdir(extra_root):
+                excl_repo_keys = set()
                 if meta_obj is not None:
                     for s_i in holdout_set:
                         rk = ES.canon_repo_key(meta_obj[1][s_i])
                         if rk:
-                            holdout_repo_keys.add(rk)
+                            excl_repo_keys.add(rk)
+                if bool(args.sub10_mode) and bool(args.extra_excl_nonsub10) and nonsub10_repo_keys:
+                    excl_repo_keys |= set(nonsub10_repo_keys)
                 extra_loader = ES.ExtraStreamLoader(
                     extra_root=extra_root,
                     subset_spec=str(args.extra_subsets),
@@ -504,7 +533,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                     res0_keep_prob=float(args.extra_res0_keep),
                     orphan_damp=bool(args.orphan_damp),
                     orphan_prefix=int(args.orphan_prefix),
-                    exclude_repos=holdout_repo_keys,
+                    exclude_repos=excl_repo_keys,
                     autostart=True,
                 )
                 if rank == 0:
@@ -512,7 +541,7 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
                         f"[ddp] {extra_loader.summary()} root={extra_root} "
                         f"sched=[{args.extra_frac_start:.2f}->{args.extra_frac_end:.2f} "
                         f"over t={args.extra_anneal_start:.2f}..{args.extra_anneal_end:.2f}] "
-                        f"exclude_holdout_repos={len(holdout_repo_keys)}",
+                        f"exclude_repos={len(excl_repo_keys)}",
                         flush=True,
                     )
             elif rank == 0:
@@ -542,7 +571,11 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
         model = M.MHGAU(model_cfg).to(device)
         surf_rows = None
         if bool(args.use_dual_surface):
-            sp_ids = tuple(getattr(ctok, "special_tokens", {}).values()) + (bos_id, eos_id)
+            sp_ids = (
+                tuple(getattr(ctok, "special_tokens", {}).values())
+                + tuple(getattr(ctok, "system_bodies", {}).values())
+                + (bos_id, eos_id)
+            )
             surf_rows = LEX.surface_rows(
                 ctok.pb, tagger_local.canon_lut, specials=sp_ids
             ).to(device=device, dtype=torch.long)
@@ -903,6 +936,8 @@ def _run_ddp(args, rank: int, world: int, device: torch.device):
             "extra_subsets": str(args.extra_subsets),
             "extra_excluded_holdout": int(extra_loader.docs_excluded_holdout) if extra_loader is not None else 0,
             "extra_empty_args_demoted": int(extra_loader.empty_args_demoted) if extra_loader is not None else 0,
+            "n_sys_macros": len(ctok.system_bodies),
+            "ctx_warmup": int(args.ctx_warmup),
             "lr_sched": str(args.lr_sched),
             "adamc": bool(args.adamc),
             "use_dual_surface": bool(args.use_dual_surface),
