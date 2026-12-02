@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "75c380bcdb3f3ae271fe9d9abc6a8c4ef7b4c118fba2c406a149bea7b51feb87",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "target_total_seconds": 3510.0,
+  "reached": false,
+  "status": "staged",
+  "literature_issue": "7e48d0d",
+  "closest": "sr-22/exp06-b60m-completep-24l@05a74596",
+  "new": "[B][60m] 100% pure-static 457M (24L x 1024D x 2560M, CompleteP alpha=0.5) full-data + runtime Trajectory-DSIR /data/train/extra/ streaming + SystemBodyMacro + Full-Depth Holo-PPM* + Pre-SwiGLU x0 Highway (mlp_x0_mode=1) + meta-device M.load(): (1) zero-hardcoding runtime SystemBodyMacro compressing recurring >=128B system prompts (~8,050B -> 1 lossless token across train, extra, and Marin <|begin_of_text|> eval sessions, saving ~2,535 tokens/session), (2) 8-rank parallel runtime /data/train/extra/ discovery (~73.7% native SWE-agent + ~26.3% OpenHands BashNorm/JSON-tool_response unwrap + empty-arg stub masking, adaptive p_extra_peak ~0.514 -> 0.0 over [0.60, 0.80] before 100% primary WSD cooldown), (3) Full-Depth Parallel-Scan Holo-PPM* across all 24 layers + zero-FLOP Pre-SwiGLU x0 highway + DualSurface (SurfaceEmb + SurfHeadResidual) + norm-preserving ShardedSplitMuonH + Power-EMA / RowGeo-LAWA-SWA + folded shrunk inv_tau, targeting <= 3,510s total wall.",
+  "notes": "[B][60m] Official judged sr-22 baselines: nanotb/204 (sr-22/exp04-b15m-rdrop-deadcut-rowgeoswa-16l@85c73510) = 0.16005 Dev AgenticBPB in 816.7s (2,292 steps); nanotb/244 (sr-22/exp07-b15m-sub10-b22-24l@7e36c0aa) = 0.27676 in 815.8s (2,005 steps). Combines the 60m frontier winners (nanotb/319 0.12256 curated extra + DualSurface + Power-EMA + 1/tau*, nanotb/297 0.12293 24L x 1024D x 2560M Stage-3 32K/GPU VRAM cap + cached lm_head, nanotb/309 0.12309 SystemBodyMacro, nanotb/289 vs nanotb/316 -0.00718 isolated OpenHandsBashNorm gain, #9cc7e6e mlp_x0_mode=1, #f41ec85 meta-device load). Verified locally on real /data/train + /data/train/extra/ and 2-rank DDP + official nanotb.score --stateless (roundtrip=True, offsets=True, causal=True, stateless=True, AUDIT_HITS=0).",
+  "job": null
+}
