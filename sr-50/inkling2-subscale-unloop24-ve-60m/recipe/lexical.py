@@ -96,11 +96,12 @@ def scatter_surface_grad_(gW: torch.Tensor, rows: torch.Tensor, tmp: torch.Tenso
     d = gW.shape[1]
     s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
     r = rows.to(device=gW.device)
-    if tmp is None or tmp.shape[0] < gW.shape[0] or tmp.shape[1] < (s2 - s1):
-        tmp = torch.empty((gW.shape[0], s2 - s1), dtype=gW.dtype, device=gW.device)
+    width = max(s2 - s1, s3 - s2, d - s3)
+    if tmp is None or tmp.shape[0] < gW.shape[0] or tmp.shape[1] < width:
+        tmp = gW.new_empty((gW.shape[0], width))
     for col, lo, hi in ((0, s1, s2), (1, s2, s3), (2, s3, d)):
         w = hi - lo
-        buf = tmp[:, :w]
+        buf = tmp[:gW.shape[0], :w]
         buf.zero_()
         buf.index_add_(0, r[:, col], gW[:, lo:hi])
         gW[:, lo:hi].copy_(buf)

@@ -30,9 +30,9 @@ with gzip.open(source / 'sessions.jsonl.gz', 'rb') as src, gzip.open(train / 'se
 judge.check_submission(str(recipe))
 assert json.loads((recipe / 'budget.json').read_text()) == {'test_time_adaptation': False}
 flags = '''--hidden 32 --heads 2 --head_dim 16 --kv_heads 1 --mlp_dim 96
---d_rel 4 --rel_extent 16 --sliding_window 16 --seq_len 128 --batch 4
+--d_rel 4 --rel_extent 16 --sliding_window 16 --seq_len 512 --batch 2 --stage3_double_batch 1
 --target_vocab 1024 --tok_fit_docs 24 --tok_fit_slice_toks 512 --max_steps 10
---swa_every 2 --swa_start 0.50 --pema_every 2 --holdout_docs 4 --compile 0 --log_every 2
+--swa_every 2 --swa_start 0.50 --pema_every 2 --val_docs 4 --compile 0 --log_every 2
 --sublayer_scale 1 --k_rms_norm 1 --dense_ve 1 --use_smear 1'''.split()
 import socket
 with socket.socket() as sock:

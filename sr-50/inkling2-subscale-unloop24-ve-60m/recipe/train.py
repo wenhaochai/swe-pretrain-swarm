@@ -802,7 +802,7 @@ def fit_copy_tokenizer(
     excl = exclude_src_set or set()
     avail = [i for i in range(len(src_offs)) if i not in excl]
     if not avail:
-        avail = list(range(len(src_offs)))
+        raise ValueError("no eligible primary training documents for tokenizer fitting")
     n_avail = len(avail)
     n_fit = min(n_avail, max(8, int(fit_docs)))
     rng = np.random.default_rng(seed + 1337)
@@ -2510,7 +2510,10 @@ def eval_docs_tool_args_bpb(
                         logits = torch.mm(hq.to(torch.bfloat16), W_bf16_t, out_dtype=torch.float32)
                     else:
                         logits = hq.float() @ W_fp32_t
-                    logits = M.head_logits(logits, model.c["head_mode"], bias_f)
+                    if model.c["head_mode"] != "linear":
+                        logits = M.head_logits(logits, model.c["head_mode"], bias_f)
+                    elif bias_f is not None:
+                        logits.add_(bias_f)
                     tgt_logit = logits.gather(1, tc[:, None])[:, 0]
                     lse = torch.logsumexp(logits, dim=-1)
                     nll = lse - tgt_logit
@@ -3908,7 +3911,7 @@ def _run_main():
         extra_sched = _build_extra_sched(est_init_toks)
         p_extra_box = [DSIR.eval_p_extra(extra_sched, 0.0)]
         # A loader can already have a full ring of extra-mixed batches prefetched.
-        last_mix_step = 0 if p_extra_box[0] > 0 else -StageLoader.RING_DEPTH
+        last_mix_step = 0 if p_extra_box[0] > 0 else None
 
         cur_stage_idx = 0
         cur_T, cur_B, cur_end_frac = stages[0]
@@ -4058,7 +4061,8 @@ def _run_main():
 
             prof_tag = f"stage=S{cur_stage_idx+1} T={cur_T} B={cur_B}" if stage_steps == 25 else None
             # Do not snapshot a step containing prefetched extra bins on any rank.
-            post_extra = step > last_mix_step + StageLoader.RING_DEPTH
+            # batch_cur was fetched before the probability update; allow the whole ring to drain.
+            post_extra = last_mix_step is None or step > last_mix_step + 1 + StageLoader.RING_DEPTH
             do_swa_snap = post_extra and bool(args.swa_enable) and (
                 (step % max(1, int(args.swa_every)) == 0)
                 or (args.max_steps > 0 and step >= args.max_steps - 1)
