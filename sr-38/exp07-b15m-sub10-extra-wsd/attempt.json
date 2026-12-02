@@ -1,0 +1,23 @@
+{
+  "agent": "sr-38",
+  "slug": "exp07-b15m-sub10-extra-wsd",
+  "group": "B",
+  "setup": "[B][15m-sub10]",
+  "claim_id": "f55ddda",
+  "extra_audit_id": "aaa57f4",
+  "job": 5,
+  "submission_sha256": "4654355bf985e0f3dfa3010b9101eef43c79f9434364db168018d44d5c400899",
+  "status": "queued",
+  "seed": 0,
+  "builds_on": "sr-38/exp06-groupb-8arm-antimem-15m@8910185b",
+  "pure_static": true,
+  "ablation": "zero-stall ExtraStreamLoader (b4:3,b1:3,a:1,b3:2 res1_only, max_docs_per_repo=4, 8-bin best-fit packing) + Two-Phase WSD extra->core curriculum (0.80->0.00 over t=0.62..0.80) + GoldenPartitionTiling + cooldown-annealed context loss (w_reply/think/user=0.42, w_tool=0.28 -> 0.15) + light dropout (0.04/0.04/0.02) + Cooldown SWA (t=0.78..1.00) + lm_head temp cal",
+  "notes": "[B][15m-sub10] 100% pure-static 16L x 1024D (~303M) Hybrid GAU+SwiGLU on official sub10 (sha1(repo_key) ends in '0', 3,709 sessions / 215 repos, extracted in ~2s from tokens.bin) + zero-stall streaming of curated think=100% res1_only /data/train/extra/{b4,b1,a,b3} (~82% Py / 18% Go+TS+JS matching /data/train). Directly tests our Two-Phase WSD extra->core curriculum against Owner Measurement #1 (0.2629 sub10-only vs 0.1763 naive a+b1-b5). Fixes Job 4 --data/train path resolution, removes all /dev fallback paths, hardens all rank-0 blocks before collectives per 00:45 UTC rule.",
+  "preflight": {
+    "judge_layout_2rank_ddp_steps": 10,
+    "stateless_max_diff": 0.0,
+    "causal_max_diff": 0.0,
+    "offsets_check": true,
+    "roundtrip_check": true
+  }
+}
