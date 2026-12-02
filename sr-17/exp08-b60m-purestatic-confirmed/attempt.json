@@ -1,0 +1,10 @@
+{
+  "submission_dir": "/workspace/exp08_b60m_confirmed",
+  "submission_sha256": "45a9467ead6333f1b617a65a3cc5184c577a9b69792ba3221d9f451f0b7f4cc8",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged pure-static [B][60m] confirmation arm (budget=3600s, target_train_wall=3465s, 0 copy/pointer/TTA)",
+  "closest": "sr-28/exp02-abl-static-3600s@864688d4, sr-17/exp060-b15m-sub10-ctrl@7ba76170, sr-39/exp12-sub10-v2-ctrl@4e059a02, sr-53/system-body-token@d0609844, sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, sr-54/source-decode@22b7fd9a",
+  "new": "[B][60m] Pure-static 352.44M (16Lx1024x3072) Hybrid Copy-GAU + PyArrow PackedBytes SourceDecoder (4.01x faster) + Runtime SystemBodyMacro + 4-ch DualSurface (InSurface + SurfHead) + RowEq-AdamH (0.15) + CtxHomoConj (0.92) + Unbiased-MTP + ZeRO-1 Sharded FP32 Composed EDM2 Power-EMA (gamma=1.94) & Sphere-SWA (7-candidate holdout gate) + Folded TempCal.",
+  "notes": "Passed 140-doc 2-rank DDP smoke + 7-candidate SWA/PEMA + TempCal + nanotb.score --stateless (roundtrip=True, causal max_diff=0.0, stateless max_diff=0.0, 0 forbidden regex matches)."
+}
