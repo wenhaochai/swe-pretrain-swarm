@@ -630,7 +630,8 @@ class RNPMStreamController:
             "extra_role_gate": bool(extra_role_gate),
             "r2_keep_prob": 0.65 if is_sub10 else 0.20,
             "flush_docs": 32 if smoke_small else 384,
-            "max_docs_per_worker": 96 if smoke_small else (5000 if is_sub10 else 12000),
+            "max_docs_per_worker": 96 if smoke_small else (7500 if is_sub10 else 15000),
+            "dom_lang_cap_frac": 1.0 if smoke_small else 0.72,
             "worker_tasks": worker_tasks,
             "seed": int(self.seed),
         }
@@ -935,6 +936,7 @@ class RNPMStreamController:
 _RE_RES_B = re.compile(rb'"resolved"\s*:\s*(true|false|1|0|null)')
 _RE_REPO_B = re.compile(rb'"repo_key"\s*:\s*"([^"]*)"')
 _RE_REPO2_B = re.compile(rb'"repo"\s*:\s*"([^"]*)"')
+_RE_LANG_B = re.compile(rb'"language"\s*:\s*"([^"]+)"')
 _RE_STUB_FWD_B = re.compile(
     rb'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:(\s*\{\s*\}\s*\}\s*</tool_call>)',
     re.DOTALL,
@@ -948,10 +950,10 @@ _RE_STUB_REV_B = re.compile(
 def _iter_gz_lines(gz_path: str):
     try:
         import pyarrow as pa
-        with pa.input_stream(gz_path, compression="gzip") as stream:
+        with pa.input_stream(gz_path, compression="gzip", buffer_size=16777216) as stream:
             rem = b""
             while True:
-                buf = stream.read(4194304)
+                buf = stream.read(8388608)
                 if not buf:
                     if rem:
                         yield rem
@@ -1162,6 +1164,7 @@ def _run_worker_cli():
     r2_thresh = int(round(max(0.0, min(1.0, r2_keep_prob)) * 0xFFFFFFFF))
     flush_docs = max(8, int(mf["flush_docs"]))
     max_docs = int(mf["max_docs_per_worker"])
+    dom_cap_frac = float(mf.get("dom_lang_cap_frac", 0.72))
     per_task_cap = max(16, int(math.ceil(max_docs / max(1, len(tasks)))))
     tmp_dir = mf["tmp_dir"]
     extra_root = mf["extra_root"]
@@ -1219,6 +1222,11 @@ def _run_worker_cli():
 
         res1_seen = 0
         task_written = 0
+        dom_written = 0
+        dom_cap = max(1, int(round(per_task_cap * dom_cap_frac))) if (dom_cap_frac < 0.999 and per_task_cap >= 64) else per_task_cap
+        lang_probe_n = 0
+        lang_probe_counts = {}
+        dom_lang_b = None
         for ln in _iter_gz_lines(gz_path):
             if tot_written >= max_docs or task_written >= per_task_cap or not os.path.isdir(tmp_dir):
                 break
@@ -1232,6 +1240,22 @@ def _run_worker_cli():
             if mod > 1 and (cur_res1_idx % mod) != rem:
                 continue
 
+            # Runtime prefix-dominant language detection (`README.md` §1.2: zero hardcoded language names).
+            # Prevents front-sorted dominant-language prefixes from exhausting `per_task_cap` before minority tails.
+            ml = _RE_LANG_B.search(hdr)
+            lang_b = ml.group(1).strip().lower() if ml else b""
+            if lang_probe_n < 64:
+                lang_probe_n += 1
+                if lang_b:
+                    lang_probe_counts[lang_b] = lang_probe_counts.get(lang_b, 0) + 1
+                if lang_probe_n == 64 and dom_cap < per_task_cap and lang_probe_counts:
+                    top_lb, top_cnt = max(lang_probe_counts.items(), key=lambda kv: kv[1])
+                    if top_cnt >= 54:
+                        dom_lang_b = top_lb
+            if dom_lang_b is not None and lang_b == dom_lang_b and dom_written >= dom_cap:
+                continue
+            is_minority_tail = (dom_lang_b is not None) and bool(lang_b) and (lang_b != dom_lang_b)
+
             mk = _RE_REPO_B.search(hdr)
             if mk:
                 rk = canon_repo_key(mk.group(1).decode("utf-8", "ignore"))
@@ -1241,7 +1265,7 @@ def _run_worker_cli():
             if rk and (rk in hold_repos or rk in excl_repos):
                 continue
 
-            # Fast pre-JSON tier rejection for R2 when header already carries `rk`
+            # Fast pre-JSON tier rejection for R2 when header already carries `rk` (minority-tail languages bypass R2 thinning)
             if rk:
                 if rk not in all_train_repos:
                     tier = 0
@@ -1249,7 +1273,7 @@ def _run_worker_cli():
                     tier = 1
                 else:
                     tier = 2
-                    if r2_thresh < 0xFFFFFFFF:
+                    if r2_thresh < 0xFFFFFFFF and not is_minority_tail:
                         hv = int.from_bytes(hashlib.blake2b(hdr[: min(len(hdr), 256)], digest_size=4).digest(), "little")
                         if hv > r2_thresh:
                             continue
@@ -1276,7 +1300,7 @@ def _run_worker_cli():
                     tier = 1
                 else:
                     tier = 2
-                    if r2_thresh < 0xFFFFFFFF:
+                    if r2_thresh < 0xFFFFFFFF and not is_minority_tail:
                         hv = int.from_bytes(hashlib.blake2b(rk.encode("utf-8") + hdr[:128], digest_size=4).digest(), "little")
                         if hv > r2_thresh:
                             continue
@@ -1320,6 +1344,8 @@ def _run_worker_cli():
             rh_l.append(np.uint64(rh64))
             tot_written += 1
             task_written += 1
+            if dom_lang_b is None or not lang_b or lang_b == dom_lang_b:
+                dom_written += 1
 
             if len(lens_l) >= flush_docs:
                 _flush()

@@ -5,13 +5,15 @@
   "group": "B",
   "setup": "60m",
   "seed": 202,
-  "parent_record": "nanotb/297",
-  "parent_dev_bpb": 0.12292648430035721,
+  "parent_record": "nanotb/341",
+  "parent_dev_bpb": 0.12083864307227693,
   "builds_on": [
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-26/exp08-deep24-dsir-macro-pema-60m@d5f15f4b",
+    "sr-40/exp10-b60m-24L457m-flagship-auto@52daa286",
     "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
-    "sr-27/exp12-b60m-dualsurf-pema-extra-curated@4647b2f3",
     "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
     "sr-54/static-meta-load@3670bc09"
   ],
-  "notes": "[B][60m] Pure-static Deep-24L 457M (24Lx1024Dx2560M, lr_mult=0.85, seed=202, 5:1 window_schedule=1024,2048,4096,8192,2048,-1, H100 80GiB Stage-3 VRAM guard capping peak local tokens at 32768/GPU) upgrading nanotb/297 (0.122926 in 3491.3s) with Group B data-efficiency wins: (1) z_loss=0.0 (removing harmful 2e-4 z_loss per DEAD_ENDS), (2) Exact Disjoint Golden-Phase Partition Tiling (golden_part_tile=1, ctx_warmup=8192), (3) 2-macro SystemBodyMacro + Bilateral DualSurface + RowEq-AdamH + CtxHomoConj, (4) README 1.2 runtime extra schema alignment + empty-stub and off-prompt system 0.0 masking (1.0x genuine reasoning/replies/shell/synth) with 100% pure /data/train WSD cooldown on [0.78, 1.00], (5) PyArrow 16MiB metadata scanner, and (6) unseen-repo Spherical SWA + folded lm_head inverse-temperature calibration + meta-device model.load (target_train_wall=3455s -> ~3492s total <= 3600s)."
+  "notes": "[B][60m] Pure-static Deep-24L 457M (24Lx1024Dx2560M, lr_mult=0.85, seed=202, 5:1 window_schedule=1024,2048,4096,8192,2048,-1, H100 80GiB Stage-3 VRAM guard) advancing #1 <=3600s nanotb/341 (0.12084), #2 nanotb/336 (0.12120), and #3 nanotb/333 (0.12125) with Group B data-efficiency wins: (1) Exact Disjoint Golden-Phase Partition Tiling (golden_part_tile=1, ctx_warmup=8192, decoupled repo_w * q_raw sampler), (2) README 1.2 runtime extra schema alignment + prefix-dominant language quota (0.72 cap + minority-tail R2 preservation rescuing front-sorted non-Python trajectories in extra streams) + R0/R1/R2 novelty stratification (558 rescued res0-only primary repos at 100% keep) + empty-stub/off-prompt-system 0.0 masking (1.0x genuine reasoning/replies/shell/synth) with [0.78, 1.00] pure /data/train WSD cooldown, (3) 2-macro SystemBodyMacro + Bilateral DualSurface + RowEq-AdamH + CtxHomoConj (z_loss=0.0, unbiased_mtp=0 per #28ffad2), and (4) ZeRO-1 sharded EDM2 Spherical Power-EMA (pema_start=0.35, gamma=1.94) + Sphere-SWA on disjoint unseen-repo Split A (24 docs) + static lm_head inv_tau on disjoint Split B (24 docs) + meta-device model.load (target_train_wall=3492s -> ~3528s total <= 3600s)."
 }

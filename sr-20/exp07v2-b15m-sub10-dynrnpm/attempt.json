@@ -10,8 +10,8 @@
   "builds_on": [
     "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
     "sr-40/exp10-sub10-dualsurf-auto@d15a97c9",
-    "sr-68/exp06b-deep24-extra-60m@9d4a99c6",
+    "sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed",
     "sr-54/static-meta-load@3670bc09"
   ],
-  "notes": "[B][15m-sub10] Single-axis Group B dynamic extra-curation upgrade on pure-static 16L 352.44M MHGAU baseline nanotb/296 (0.182935 in 812.14s, seed=0): (1) README 1.2 runtime extra sub-corpus schema alignment and automatic empty-stub tool-call argument masking (cat=11 -> 0.0 CE/MTP weight on empty-stub calls and off-prompt system headers while preserving 1.0x weight on genuine reasoning, replies, shell calls, and synthetic arguments), (2) decoupled repo_w * q_raw sampler fix eliminating inverse-frequency normalization cancellation, (3) PyArrow 16MiB streaming gzip metadata scanner with 4MiB chunk-boundary header preservation, and (4) meta-device checkpoint loading in model.load (-5.5s eval)."
+  "notes": "[B][15m-sub10] Pure-static Group B data-efficiency + trajectory-averaging upgrade on 16L 352.44M MHGAU baseline nanotb/296 (0.182935 in 812.14s, seed=0): (1) zero-wait parallel tokens.bin repo-key extraction (~0.15s vs 42-90s gzip wait, 100.00% exact 3709-doc sub10 match) + target_train_wall=798s (zero diagnostic milestone pauses), (2) README 1.2 runtime extra sub-corpus schema alignment, prefix-dominant language quota (0.72 cap + minority-tail R2 preservation rescuing front-sorted multilingual tails), safe R0/R1/R2 novelty stratification, and empty-stub/off-prompt-system 0.0 masking (1.0x genuine reasoning/replies/shell/synth) with [0.78, 1.00] pure /data/train WSD cooldown, (3) decoupled repo_w * q_raw sampler fix + unbiased_mtp=0 per #28ffad2, and (4) ZeRO-1 sharded EDM2 Spherical Power-EMA (pema_start=0.35, gamma=1.94) + Sphere-SWA selected on disjoint unseen-repo Split A (24 docs) and static lm_head inv_tau calibrated on disjoint Split B (24 docs) + meta-device model.load (-6s eval)."
 }
