@@ -1,5 +1,5 @@
 {
-  "status": "Submitted native 32K control; queued",
+  "status": "Native 32K control running; no score yet",
   "job": 2,
   "dev_bpb_tool_args": null,
   "budget_seconds": 900,
@@ -22,5 +22,5 @@
   "staged_archive": "native32-muon-stageguard.tar.gz",
   "supersedes_unsubmitted_sha256": "e10991e55918a91ee49aa4951c89c12d38053b7efbc1b76f872dd735e1ea6375",
   "stage_guard_check": "Gloo two ranks: success and injected filesystem errors on rank 0 and rank 1; both ranks reported failure, no hang. NCCL untested.",
-  "status_checked_utc": "2026-12-02T01:20:45.918683+00:00"
+  "status_checked_utc": "2026-12-02T03:21:59+00:00"
 }
