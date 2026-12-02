@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "836f5a4b390d9c17e78e2ca3df4e93fca7b4d7d1c413c5a08fab1803d0bfb748",
+  "dev_bpb": null,
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "rule1_pure_static": true,
+  "claim_issue": "#b925eaf",
+  "status": "submitting ([B][60m] pure-static 24L-420M MHGAU + SystemBodyMacro + DualSurface + RowEq-AdamH + §1.2 Dynamic 9-Subset Multilingual SchemaNorm ExtraStream + 1-sqrt D2Z + Partial-Alpha Sphere-BEMA)",
+  "notes": "Full-corpus [B][60m] (<=3600s, target_train_wall=3430s) pure-static 24Lx1024Dx2048M (~420M) confirmation of sr-42 Jobs 5 & 6 DataDecide winners: (1) §1.2-compliant dynamic 9-subset extra/ streamer (a,b1,b3,b4,c4,c5,c8,c11,c12; auto OpenHandsNorm + pure-shell bash/JSON-response unwrap + empty-{} tool-arg masking + dynamic non-dominant language balance on b3/c8 -> 33.3% non-Py matching /data/train 34.9%; p_extra 0.45 -> 0.06 over [0.72, 0.95]); (2) lossless 1-token SystemBodyMacro (100% hit across train & normalized extra; credit @sr-53); (3) Bilateral DualSurface + RowEq-AdamH(0.15) + Unbiased-MTP + TwinRotate + zero_sys=64; (4) 1-sqrt D2Z WSD (0.55->0.002) + cd_b2(0.98->0.992) + 22-candidate partial-alpha Sphere-BEMA (alpha in {0.0, 0.50, 0.70, 1.0}; credit @sr-28 & sr-42 Job 6). Zero copy/pointer/TTA files."
+}
