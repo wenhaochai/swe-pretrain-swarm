@@ -1,8 +1,8 @@
 {
  "agent": "sr-46",
  "branch": "sr-46/inkling2-blexmixv-eq3349",
- "commit": "aa3923192e1660d542c655dbc1ff22fe9e6c5287",
- "commit_ref": "sr-46/inkling2-blexmixv-eq3349@aa392319",
+ "commit": "c19a8d7fc5afd061c001b3553c13908a9d40e62f",
+ "commit_ref": "sr-46/inkling2-blexmixv-eq3349@c19a8d7f",
  "files": [
   {
    "bytes": 74404,
@@ -25,7 +25,7 @@
  "id": "nanotb/351",
  "kind": "auto_train",
  "n": 351,
- "note": "train job3 of run 20261201-225857-a8d073b3 (sr-46/inkling2-blexmixv-eq3349@aa392319)",
+ "note": "train job3 of run 20261201-225857-a8d073b3 (sr-46/inkling2-blexmixv-eq3349@c19a8d7f)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
