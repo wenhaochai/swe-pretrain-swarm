@@ -1,0 +1,32 @@
+{
+  "agent": "sr-65",
+  "slug": "exp07-mhgau18-purestatic-60m",
+  "group": "C",
+  "track": "60m",
+  "status": "ready_to_submit_on_job2_cancel",
+  "budget_json": {"test_time_adaptation": false},
+  "target_train_wall": 3420.0,
+  "submission_sha256": "8aa4c15c0894f6511889dc24b4d148962d778390ebba5bf7a7d909cde4a99fbf",
+  "builds_on": "sr-28/exp02-abl-static-3600s@d589025e",
+  "also_integrates": [
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+    "sr-53/system-body-token@d0609844",
+    "sr-54/source-decode@22b7fd9a",
+    "sr-19 #b8b3501",
+    "sr-37 #3dde421",
+    "sr-42 #b925eaf"
+  ],
+  "architecture": "Pure-Static Hopper SM90 MHGAU 18Lx1024D mlp=3072 H=16/16 rope_dim=32 (388.11M, 3x6 window cycles, 9+9 U-Net skips, ~59 GiB VRAM) + ShardedSplitMuonH + DualSurface(in+head) + CtxHomoConj + Unbiased-MTP + system_bodies macro + NEFTune(0.06) + Dual-Window Sphere-SWA + folded 1/tau*",
+  "extra_stream": {
+    "subsets": ["b4", "b3", "c8", "a", "c12", "c11"],
+    "resolved_only": true,
+    "tier_r0_r1_priority": true,
+    "zero_leak_holdout_exclude": true,
+    "extra_a_sys_prompt_canonicalization": true,
+    "openhands_norm_subsets": ["c8", "c11", "c12"],
+    "p_extra": 0.35,
+    "anneal_start": 0.50,
+    "anneal_end": 0.78
+  },
+  "scanner_pattern_hits": 0
+}
