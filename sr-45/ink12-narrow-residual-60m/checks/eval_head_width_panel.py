@@ -12,7 +12,7 @@ import torch.nn.functional as F
 sys.path.insert(0, '/task')
 from nanotb.score import load_model, assistant_spans, tool_call_spans, tool_args_spans, model_output_mask
 
-p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.add_argument('--fit',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('arms',nargs='+',type=Path);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.add_argument('--fit',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('arms',nargs='+',type=Path);p.add_argument('--fresh-middle',action='store_true');a=p.parse_args()
 assert len({hashlib.sha256((d/'custom_tok.json').read_bytes()).digest() for d in a.arms})==1
 models=[load_model(str(a.code),str(d),'cpu').eval() for d in a.arms]; n=len(models)
 with gzip.open(a.fit/'train/sessions.jsonl.gz','rt') as f: excluded={json.loads(line)['repo_key'] for line in f}
@@ -30,19 +30,39 @@ with gzip.open('/data/train/sessions.jsonl.gz','rt') as f:
         if len(idx) and idx[-1]-idx[0]<240 and idx[0]>=1:old.add(key)
         if len(old)==24:break
 excluded |= old
+def select(text, spans, model):
+    sizes=[len(text[u:v].encode()) for u,v in spans]
+    if not all(8<=b<=2048 for b in sizes):return None
+    offs=np.asarray(model.token_offsets(text))
+    targets=[np.flatnonzero(model_output_mask(text,offs,[span])) for span in spans]
+    if any(not len(ix) or ix[0]<1 for ix in targets):return None
+    return sizes,targets
+
+if a.fresh_middle:
+    prior=set()
+    with gzip.open('/data/train/sessions.jsonl.gz','rt') as f:
+        for line in f:
+            row=json.loads(line);key=row['repo_key'];text=row['text']
+            if not key or key in excluded or key in prior:continue
+            spans=tool_args_spans(text,tool_call_spans(text,assistant_spans(text)))
+            if len(spans)>=2 and select(text,[spans[0],spans[-1]],models[0]) is not None:prior.add(key)
+            if len(prior)==32:break
+    assert len(prior)==32
+    excluded |= prior
+panel=hashlib.sha256()
 results=[]
 with torch.inference_mode(),gzip.open('/data/train/sessions.jsonl.gz','rt') as f:
     for line in f:
         row=json.loads(line);key=row['repo_key']; text=row['text']
         if not key or key in excluded:continue
         spans=tool_args_spans(text,tool_call_spans(text,assistant_spans(text)))
-        if len(spans)<2:continue
-        # Avoid selecting sessions by model performance. Score the first and last complete calls.
-        chosen=[spans[0],spans[-1]];sizes=[len(text[u:v].encode()) for u,v in chosen]
-        if not all(8<=b<=2048 for b in sizes):continue
-        ids=models[0].tokenize(text);offs=np.asarray(models[0].token_offsets(text)); targets=[np.flatnonzero(model_output_mask(text,offs,[span])) for span in chosen]
-        if any(not len(ix) or ix[0]<1 for ix in targets):continue
-        bits=np.zeros((2,n))
+        if len(spans)<(3 if a.fresh_middle else 2):continue
+        chosen=[spans[len(spans)//2]] if a.fresh_middle else [spans[0],spans[-1]]
+        selected=select(text,chosen,models[0])
+        if selected is None:continue
+        sizes,targets=selected;ids=models[0].tokenize(text)
+        panel.update(json.dumps([key,hashlib.sha256(text.encode()).hexdigest(),chosen]).encode()+b'\n')
+        bits=np.zeros((len(chosen),n))
         for j,ix in enumerate(targets):
             # Up to 256 causal context tokens, score each target exactly once in all arms.
             while len(ix):
@@ -51,4 +71,6 @@ with torch.inference_mode(),gzip.open('/data/train/sessions.jsonl.gz','rt') as f
         results.append((sizes,bits));excluded.add(key)
         if len(results)==32:break
 assert len(results)==32
-sizes=np.asarray([x[0] for x in results]);bits=np.asarray([x[1] for x in results]);rng=np.random.default_rng(45);reps=rng.integers(0,len(sizes),(10000,len(sizes)));bs=sizes.sum(1);bt=bits.sum(1);ratio=bt.sum(0)/bs.sum();delta=bt-bt[:,0:1];boots=delta[reps].sum(1)/bs[reps].sum(1)[:,None];o=dict(arms=[str(x) for x in a.arms],repos=len(results),arg_bytes=int(bs.sum()),slice_bytes=sizes.sum(0).tolist(),bpb=ratio.tolist(),first_last_bpb=(bits.sum(0)/sizes.sum(0)[:,None]).tolist(),delta_vs_first=(ratio-ratio[0]).tolist(),wins=(delta<0).sum(0).tolist(),paired_repo_bootstrap_95=np.quantile(boots,[.025,.975],axis=0).T.tolist());a.out.write_text(json.dumps(o,indent=2)+'\n');print(json.dumps(o),flush=True)
+sizes=np.asarray([x[0] for x in results]);bits=np.asarray([x[1] for x in results]);rng=np.random.default_rng(45);reps=rng.integers(0,len(sizes),(10000,len(sizes)));bs=sizes.sum(1);bt=bits.sum(1);ratio=bt.sum(0)/bs.sum();delta=bt-bt[:,0:1];boots=delta[reps].sum(1)/bs[reps].sum(1)[:,None];o=dict(arms=[str(x) for x in a.arms],repos=len(results),arg_bytes=int(bs.sum()),slice_bytes=sizes.sum(0).tolist(),bpb=ratio.tolist(),first_last_bpb=(bits.sum(0)/sizes.sum(0)[:,None]).tolist(),delta_vs_first=(ratio-ratio[0]).tolist(),wins=(delta<0).sum(0).tolist(),paired_repo_bootstrap_95=np.quantile(boots,[.025,.975],axis=0).T.tolist())
+if a.fresh_middle:o['middle_bpb']=o.pop('first_last_bpb')[0]
+o['panel_sha256']=panel.hexdigest();a.out.write_text(json.dumps(o,indent=2)+'\n');print(json.dumps(o),flush=True)
