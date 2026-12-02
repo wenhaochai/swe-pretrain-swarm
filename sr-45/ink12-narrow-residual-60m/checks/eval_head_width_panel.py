@@ -12,7 +12,8 @@ import torch.nn.functional as F
 sys.path.insert(0, '/task')
 from nanotb.score import load_model, assistant_spans, tool_call_spans, tool_args_spans, model_output_mask
 
-p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.add_argument('--fit',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('arms',nargs='+',type=Path);p.add_argument('--fresh-middle',action='store_true');p.add_argument('--compare-context', type=int);p.add_argument('--repeat-loss',action='store_true');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.add_argument('--fit',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('arms',nargs='+',type=Path);p.add_argument('--fresh-middle',action='store_true');p.add_argument('--compare-context', type=int);p.add_argument('--repeat-loss',action='store_true');p.add_argument('--skip-middle-sha256', help='exclude the first 32 eligible middle-call repos after checking their panel digest');a=p.parse_args()
+assert not a.skip_middle_sha256 or a.fresh_middle
 assert a.compare_context is None or 64 <= a.compare_context < 256
 assert len({hashlib.sha256((d/'custom_tok.json').read_bytes()).digest() for d in a.arms})==1
 models=[load_model(str(a.code),str(d),'cpu').eval() for d in a.arms]; n=len(models)
@@ -50,6 +51,7 @@ if a.fresh_middle:
             if len(prior)==32:break
     assert len(prior)==32
     excluded |= prior
+skipped=set(); discovery=hashlib.sha256()
 panel=hashlib.sha256()
 results=[]
 short_totals=[]
@@ -63,8 +65,13 @@ with torch.inference_mode(),gzip.open('/data/train/sessions.jsonl.gz','rt') as f
         chosen=[spans[len(spans)//2]] if a.fresh_middle else [spans[0],spans[-1]]
         selected=select(text,chosen,models[0])
         if selected is None:continue
+        signature=json.dumps([key,hashlib.sha256(text.encode()).hexdigest(),chosen]).encode()+b'\n'
+        if a.skip_middle_sha256 and len(skipped)<32:
+            skipped.add(key);excluded.add(key);discovery.update(signature)
+            if len(skipped)==32:assert discovery.hexdigest()==a.skip_middle_sha256
+            continue
         sizes,targets=selected;ids=models[0].tokenize(text)
-        panel.update(json.dumps([key,hashlib.sha256(text.encode()).hexdigest(),chosen]).encode()+b'\n')
+        panel.update(signature)
         bits=np.zeros((len(chosen),n))
         short_bits=np.zeros_like(bits)
         if a.repeat_loss:
@@ -114,4 +121,5 @@ if a.repeat_loss:
     ci=np.quantile(d[reps].sum(1)/sizes[reps].sum(1)[:,:,None,None], [.025,.975], axis=0)
     o.update(parts=['repeat_event','identity_given_nonrepeat'],repeat_total_counts=counts.sum(0).tolist(),
              part_bpb=(parts.sum(0)/denom[:,None,None]).tolist(),part_delta_95=ci.tolist())
+if a.skip_middle_sha256:o.update(skipped_repos=len(skipped),skipped_panel_sha256=discovery.hexdigest())
 o['panel_sha256']=panel.hexdigest();a.out.write_text(json.dumps(o,indent=2)+'\n');print(json.dumps(o),flush=True)

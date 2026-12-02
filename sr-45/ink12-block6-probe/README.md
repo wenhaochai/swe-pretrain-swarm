@@ -10,3 +10,12 @@ Equal updates, D112/I336, native MTP, 48 steps / 24,576 tokens per fit, context 
 | 19 | 3.27865 | 3.24205 | −0.03660 [−0.06418, −0.00551] | 29/32 |
 
 This supports six-layer grouping on this short-context panel; intervals resample repositories within each fit, not seeds. It does not isolate macro alignment from reducing the number of stored residuals, establish H100 speed, or predict official dev BPB. Verify transfer to a disjoint panel before promoting. Keep the original D896 width payload untouched for its controlled comparison.
+
+**Frozen transfer test.** Without refitting or retuning, evaluated the next 32 eligible training repositories in stream order (13,584 raw middle-argument bytes). The evaluator reconstructed the original 32 middle-call selections and asserted their digest before excluding them, on top of the fit fixture and both earlier panels. New repo/session/span SHA-256 `05b01c6cc51d8a0c0411c0f1f394be65680d7ccb3fc02583e4a2ebb503872790` matched across seeds.
+
+| Seed | Block 3 | Block 6 | Block 6 minus 3 (paired repo-bootstrap 95%) | Repos favoring 6 |
+|---|---:|---:|---:|---:|
+| 7 | 3.27609 | 3.25149 | −0.02460 [−0.03681, −0.01334] | 28/32 |
+| 19 | 3.34006 | 3.30122 | −0.03883 [−0.06031, −0.01933] | 25/32 |
+
+**Width check.** A new D128/I384 block-6 fit at seed 7 used 48 steps and 24,576 tokens. On the original panel, D128 block 3/6 scored 3.18924/3.14475: −0.04449 [−0.06444, −0.02474], 28/32 wins. The same seed's D112 delta was −0.03602, hence wide-minus-narrow difference in grouping effect −0.00847 (descriptive, not a paired interaction interval). The gain is not confined to the narrow miniature. Recommend a dedicated one-hour block-6 comparison after the isolated D896 width run; these CPU fits do not measure production speed or 32K quality.
