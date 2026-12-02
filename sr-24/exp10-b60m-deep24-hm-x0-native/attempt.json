@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "e1f78b7cc8b2b531b1d5ac07eb01f50acf01290ccdac17338290c4733c4907cd",
+  "dev_bpb": null,
+  "budget_seconds": 3600,
+  "notes": "[B][60m] Job 4 pure-static 457.36M Deep-24L (24Lx1024Dx2560M, lr_mult=0.85, z_loss=2e-4) + HeadMarginalLogitBias (args_only, mass=8.0; Menon et al. 2021 ICLR Logit-Adjusted Softmax) + Pre-SwiGLU x0=0.1 Lexical Anchor (Jordan et al. 2024 modded-nanogpt; sr-05 #9cc7e6e) + 100% README \u00a71.2 runtime-discovered Native OpenHands <think> & sys-macro-normalized extra/a Stage-2 curriculum (extra_s2_rel=0.85 -> Stage-3 100% primary res1_cooldown; Xie et al. 2023 DSIR; Hu et al. 2024 MiniCPM WSD) + Power-EMA (gamma=3.0; Busbridge et al. 2025) / Frobenius-Sphere SWA + split-half guarded 1/tau* calibration + meta-device load() (0 copy/pointer/TTA modules, 0 /data/dev reads)."
+}
