@@ -13,3 +13,7 @@ Motivation: the measured three-pass pair (3,349 steps each) was 0.151811 for pro
 ## Paired screen result
 
 Keep the projected-value recipe for GPU dispatch. On the one-pass train-only CPU screen, control → BoundaryLexMixV tool-argument BPB was 2.50727 → 2.49614 on discovery (seeds 0/1, Δ −0.01113), 2.43576 → 2.42003 on confirmation (seeds 2/3, Δ −0.01573), and 2.47206 → 2.45907 on the four-seed equal-panel mean (Δ −0.01299, 4/4 seed wins). Same 144 steps, D64/T128; 300/32/32 inferred training/discovery/confirmation repository groups; no recorded dev access. This supports the one-hour trial but does not measure 32K dev quality or equal-wall H100 performance.
+
+## Two-rank export smoke
+
+`python3 -I smoke_ddp.py` uses two single-thread CPU ranks and a temporary fixture from the first 32 train sessions. Nine clocked steps crossed all three stages. Strict reload retained all four value projections; UTF-8 roundtrip, finite logits, exact repeated logits, and unchanged prefix logits after suffix replacement passed. The temporary checkpoint is discarded. This tests integration, not GPU speed or 32K quality.
