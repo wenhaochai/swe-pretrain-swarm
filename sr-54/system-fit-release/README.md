@@ -1,0 +1,5 @@
+# Peak memory of the system-body fit after releasing consumed inputs
+
+Issue `6ab91d3`. Relative to the joint worker trainer at `985e99e5`, drop the overflow list after selecting samples, source texts/span list and sample join after chunks are populated, and the materialized chunk list after BPE training. No generator, forced garbage collection, changed sample order or changed native trainer call. Remaining local references may keep some objects alive. The intended effect is to reduce overlap of Python strings and native BPE storage, not to reduce training exposure.
+
+`python3 -IB bench.py` (adapted from `sr-54/fit-chunk-stream@3332e5e8`). Two opposing-order pairs in fresh Linux processes; independent seed-0 V32768 fits using the production pre-fit exclusion. Compare serialized tokenizer hashes including the learned system dictionary. Measure wall and process CPU inside fit, absolute Linux process peak RSS up to fit return before serialization. This includes allocations before entry; it is not incremental fit RSS, full node memory, setup elapsed or judged time. No changes to either staged or queued payload.

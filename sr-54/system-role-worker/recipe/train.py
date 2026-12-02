@@ -663,6 +663,8 @@ def fit_copy_tokenizer(
             if len(texts) >= n_fit or raw_bytes >= raw_budget:
                 break
 
+    del overflow
+
     tc_spans = []
     tc_bytes = 0
     if tc_budget > 0:
@@ -703,6 +705,8 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
+    del texts, tc_spans, sample_join
+
     # Compress only repeatedly observed complete system bodies, never a scored field.
     # The header/EOT stay literal, and inference uses this fixed dictionary, not a cache.
     counts = collections.Counter()
@@ -732,6 +736,7 @@ def fit_copy_tokenizer(
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
     )
     tok.train_from_iterator(chunks, trainer=trainer)
+    del chunks
 
     u2b = _bytes_to_unicode()
     rt = json.loads(tok.to_str())
