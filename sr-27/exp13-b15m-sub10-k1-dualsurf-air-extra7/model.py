@@ -1864,16 +1864,36 @@ class _M:
         self.dyn_cfg = dict(dyn_cfg) if dyn_cfg else {"enabled": False, "lr_head": 0.0}
         self.head_fisher = head_fisher.to(device=device, dtype=torch.float32) if head_fisher is not None else None
         V = int(model.c["vocab"])
-        self._role_tbl = build_vocab_role_tables(
-            tok, V, model.c.get("bos_id", BOS_ID), self.eos_id
-        )
         cfg_eot = int(model.c.get("eot_id", -1))
-        self.eot_id = cfg_eot if cfg_eot >= 0 else int(self._role_tbl.get("eot_id", -1))
-        _, bij_np, _, _ = build_transducer_conjugate_tables(tok, V)
-        if bool((bij_np >= 0).any()):
-            self._bij_lut = torch.from_numpy(bij_np).to(device=device, dtype=torch.long)
+        if bool(self.dyn_cfg.get("enabled", False)):
+            self._role_tbl = build_vocab_role_tables(
+                tok, V, model.c.get("bos_id", BOS_ID), self.eos_id
+            )
+            self.eot_id = cfg_eot if cfg_eot >= 0 else int(self._role_tbl.get("eot_id", -1))
+            _, bij_np, _, _ = build_transducer_conjugate_tables(tok, V)
+            if bool((bij_np >= 0).any()):
+                self._bij_lut = torch.from_numpy(bij_np).to(device=device, dtype=torch.long)
+            else:
+                self._bij_lut = None
         else:
+            self._role_tbl = None
             self._bij_lut = None
+            if cfg_eot >= 0:
+                self.eot_id = cfg_eot
+            elif hasattr(tok, "token_to_id"):
+                tid = tok.token_to_id("<|eot_id|>")
+                self.eot_id = -1 if tid is None else int(tid)
+            else:
+                self.eot_id = -1
+        self._w_t_cache = None
+        self._mm_fp32_out = None
+
+    def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
+        W_src = self.model.lm_head.weight
+        if self._w_t_cache is None or self._w_t_cache.dtype != dtype or self._w_t_cache.device != W_src.device:
+            W = self.model.effective_lm_head_weight()
+            self._w_t_cache = W.detach().to(dtype).t().contiguous()
+        return self._w_t_cache
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1907,10 +1927,23 @@ class _M:
             ids_flat, cos, sin, doc_keep, cu, max(1, T),
             log_pos=log_pos, sink_local=sink_local,
         )
-        W = self.model.effective_lm_head_weight().to(h.dtype)
-        out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
+        W_t = self._get_head_t(h.dtype)
+        out = torch.empty((B * T, W_t.shape[1]), dtype=torch.float32, device=self.device)
+        if self._mm_fp32_out is None:
+            if h.is_cuda and h.dtype == torch.bfloat16:
+                try:
+                    torch.mm(h[:1], W_t, out=out[:1], out_dtype=torch.float32)
+                    self._mm_fp32_out = True
+                except Exception:
+                    self._mm_fp32_out = False
+            else:
+                self._mm_fp32_out = False
         for i in range(0, B * T, 4096):
-            out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
+            j = min(B * T, i + 4096)
+            if self._mm_fp32_out:
+                torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
+            else:
+                out[i:j] = (h[i:j] @ W_t).float()
         return out.view(B, T, -1)
 
 
@@ -1964,9 +1997,22 @@ class _EnsembleM:
         cfg_eot = int(model_a.c.get("eot_id", -1))
         if cfg_eot >= 0:
             self.eot_id = cfg_eot
+        elif hasattr(tok, "token_to_id"):
+            tid = tok.token_to_id("<|eot_id|>")
+            self.eot_id = -1 if tid is None else int(tid)
         else:
-            role_tbl = build_vocab_role_tables(tok, self.vocab, model_a.c.get("bos_id", BOS_ID), self.eos_id)
-            self.eot_id = int(role_tbl.get("eot_id", -1))
+            self.eot_id = -1
+        self._wa_t_cache = None
+        self._wb_t_cache = None
+
+    def _get_heads_t(self, dt_a: torch.dtype, dt_b: torch.dtype):
+        Wa_src = self.model_a.lm_head.weight
+        Wb_src = self.model_b.lm_head.weight
+        if self._wa_t_cache is None or self._wa_t_cache.dtype != dt_a or self._wa_t_cache.device != Wa_src.device:
+            self._wa_t_cache = self.model_a.effective_lm_head_weight().detach().to(dt_a).t().contiguous()
+        if self._wb_t_cache is None or self._wb_t_cache.dtype != dt_b or self._wb_t_cache.device != Wb_src.device:
+            self._wb_t_cache = self.model_b.effective_lm_head_weight().detach().to(dt_b).t().contiguous()
+        return self._wa_t_cache, self._wb_t_cache
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -2011,8 +2057,7 @@ class _EnsembleM:
             ids_flat, cos_b, sin_b, doc_keep, cu, max(1, T),
             log_pos=log_pos, sink_local=sink_local,
         )
-        Wa_t = self.model_a.lm_head.weight.to(h_a.dtype).t()
-        Wb_t = self.model_b.lm_head.weight.to(h_b.dtype).t()
+        Wa_t, Wb_t = self._get_heads_t(h_a.dtype, h_b.dtype)
         out = torch.empty(B * T, self.vocab, dtype=torch.float32, device=self.device)
         chk = max(256, self.logits_chunk)
         inv_ta = self.inv_tau_a
