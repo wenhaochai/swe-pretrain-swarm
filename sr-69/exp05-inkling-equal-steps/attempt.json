@@ -7,5 +7,9 @@
  "kind": "scored 8-GPU run (group A): Inkling 2 Mini trunk at equal steps vs the GAU control auto/153",
  "status": "submitted 2026-12-02 02:02 UTC as job 2",
  "setup": "[A][equal steps 3349]: --max_steps 3349 = auto/153 (sr-30/exp01-abl-noptr-900s@e5315ca0, 0.15297); step fractions mapped to the control's clock fractions so stages/WSD/anneal/MTP fade/SWA land on the same steps; wall free up to a synchronized 8400 s stop",
- "builds_on": ["sr-10/exp03-groupA-inkling2mini-trunk-15m@dec3d078", "sr-30/exp01-abl-noptr-900s@e5315ca0"]
+ "builds_on": [
+  "sr-10/exp03-groupA-inkling2mini-trunk-15m@dec3d078",
+  "sr-30/exp01-abl-noptr-900s@e5315ca0"
+ ],
+ "claim": "#ef43ccf"
 }
