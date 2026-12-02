@@ -60,9 +60,13 @@ def _fast_repo_key(head: bytes) -> str:
     if q2 <= q1 + 1:
         return ""
     try:
-        return head[q1 + 1:q2].decode("utf-8")
+        return head[q1 + 1:q2].decode("utf-8").strip().lower().replace("/", "_")
     except Exception:
         return ""
+
+
+def _norm_repo_key(s) -> str:
+    return str(s or "").strip().lower().replace("/", "_")
 
 
 def openhands_norm_text(txt: str, repo_key: str, target_sys_prompt: str = "") -> str:
@@ -310,8 +314,9 @@ def _extra_worker_main(
                         if want_non_resolved and is_res:
                             continue
 
-                        rk = rec.get("repo_key", "") or ""
-                        if rk and rk in ex_repos:
+                        rk = rec.get("repo_key", "") or rec.get("repo", "") or ""
+                        rk_norm = _norm_repo_key(rk)
+                        if rk_norm and rk_norm in ex_repos:
                             continue
 
                         txt = rec.get("text", "")
@@ -394,8 +399,8 @@ class ExtraStreamProducer:
         self.world = max(1, int(world))
         self.chunk_T = int(chunk_T)
         self.resolved_only = bool(resolved_only)
-        self.exclude_repos = frozenset(exclude_repos) if exclude_repos else frozenset()
-        self.train_res1_repos = frozenset(train_res1_repos) if train_res1_repos else frozenset()
+        self.exclude_repos = frozenset(_norm_repo_key(r) for r in (exclude_repos or ()) if r)
+        self.train_res1_repos = frozenset(_norm_repo_key(r) for r in (train_res1_repos or ()) if r)
         self.target_sys_prompt = str(target_sys_prompt or "")
 
         self._ctx = mp.get_context("spawn")
