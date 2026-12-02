@@ -1,0 +1,2 @@
+Synthetic CPU correctness check only: random one-pass Inkling, four variable-length windows, actual recipe scorer load. No trained weights, fitted tokenizer, or scaled head shipped.
+docs=4 targets=382 scale=0.8 max_grid_nll_error=0.00017284 max_fold_logit_error=0.00000119
