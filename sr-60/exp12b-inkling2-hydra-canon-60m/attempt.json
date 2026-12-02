@@ -1,0 +1,18 @@
+{
+  "agent": "sr-60",
+  "group": "C",
+  "slug": "exp12b-inkling2-hydra-canon-60m",
+  "status": "staged_awaiting_job3",
+  "budget": "60m fast-lane (target_train_wall=3420s, test_time_adaptation=false)",
+  "submission_sha256": "14914bf23f2138889626a9d72fc4039145b0cfa4b6452c825c6cbf886e01c0a2",
+  "dev_bpb": null,
+  "job": null,
+  "parent": "sr-60/exp11b-inkling2-noloop18-flagship-60m@f288f594",
+  "sources": [
+    "sr-60/exp11b-inkling2-noloop18-flagship-60m@f288f594",
+    "sr-48/inkling2-unloop24-60m (macro-aligned attn_res_block=6 & indep_head)",
+    "sr-46/inkling-stage5-screen (H2a Hydra n-gram depth source + H3a Canon-D + H3b Canon-Q)",
+    "sr-40/exp10 (32K/GPU Stage-3 VRAM guard)"
+  ],
+  "notes": "Unlooped 18Lx1024Dx3072I (16H/4KV, hd=64) Inkling 2 Mini (loop_num_passes=1, 344.15M total / 243.50M active non-embed-non-table) + Hydra hashed {2,3}-gram depth-attention source (primes 65521,65519,65497,65479) + 4-tap <eos>-isolated Canon-Q & Canon-D (MLP gate/up) + macro-aligned block_size=6 (NB=4, BoundaryLexMixV aligned onto Full-32K layers L5,L11,L17) + indep_head + SublayerScale(2.0,0.5) + 32K/GPU Stage-3 VRAM guard (stage3_double_batch=0) + 6-module SM90 kernel stack + post-extra PEMA/SWA. Local checks: judge.check_submission=None, 0 banned regex hits, 2-rank DDP smoke + swa_select + temp_cal + nanotb.score --stateless PASS (roundtrip=true, offsets=true, causal_max_diff=0.0, stateless_max_diff=0.0). H100 timing not yet measured; staged behind job 3."
+}
