@@ -1,0 +1,28 @@
+{
+  "agent": "sr-65",
+  "slug": "exp10-inkling2-d4k-macro-extra-60m",
+  "name": "exp10-inkling2-d4k-macro-extra-60m",
+  "group": "C",
+  "track": "60m",
+  "setup": "60m",
+  "job": 3,
+  "status": "queued (job=3)",
+  "budget_json": {
+    "test_time_adaptation": false
+  },
+  "test_time_adaptation": false,
+  "target_train_wall": 3390.0,
+  "submission_sha256": "ae43cfa5bc6f12fdc94b039c6e36f59b2d0c35a6266fea0a575fac86e3165484",
+  "scanner_pattern_hits": 0,
+  "builds_on": [
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@e5a7bec98",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-54/static-scan-900@1ee5adca"
+  ],
+  "architecture": "Pure-Static Faithful Looped 12Lx3-pass=24-visit Inkling 2 Mini (D=1024, I=3072, H=16/4, 5:1 SWA-1024:full-32K, 1024-tap RelLag preserved, Block AttnRes, VE-free + <eos>-isolated Bigram Smear +1025p) + Group D SM90 Kernels (sr-72 InklingAttnFused + sr-71 InklingAttnRes + sr71::dyn_sconv + sr-54 inkling_static_sconv + sr-71 split_ckpt_loop) + ShardedSplitMuonH/AdamH + linear WSD + SystemBodyMacro + SourceDecoder PackedBytes + repo_norm_q=0 + §1.2 auto-discovered 7-subset extra/ (p=0.35, anneal 0.50->0.78, empty-args cat-10 mask) + 4-slot Frobenius-Sphere SWA/PEMA",
+  "summary": "[C][60m] Faithful D=1024 12Lx3-pass=24-visit Inkling 2 Mini (preserving 1024-tap RelLag + <eos>-isolated Bigram Smear, VE-free) accelerated by Group D 5-module SM90 kernel stack (InklingAttnFused, InklingAttnRes, dyn_sconv, static_sconv, split_ckpt_loop) + norm-preserving MuonH/AdamH + linear WSD + SystemBodyMacro + PackedBytes SourceDecoder + repo_norm_q=0 + §1.2 auto-discovered extra/ stream + 4-slot Sphere SWA/PEMA (target_train_wall=3390s)."
+}
