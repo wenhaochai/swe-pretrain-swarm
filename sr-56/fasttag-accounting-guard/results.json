@@ -1,0 +1,101 @@
+{
+  "clock_sha256": "c50fd98c8def86fa3a8ad0754ab8a06f60ac19368349851fb419dc6eb3d4fd25",
+  "patched_train_sha256": "b2c06c794c83ffa14276f8330b36c0fee746eed00c0804fefa9b44a20172aba9",
+  "cases": [
+    {
+      "case": "normal",
+      "exits": [
+        0,
+        0
+      ],
+      "decision_bits": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "step_records": 6,
+      "end_record": false,
+      "final_artifacts": [
+        "config.json",
+        "head_fisher.pt",
+        "model.pt",
+        "pointer.pt"
+      ],
+      "root_io_traceback_before_error_status": null
+    },
+    {
+      "case": "init",
+      "exits": [
+        1,
+        1
+      ],
+      "decision_bits": [],
+      "step_records": 0,
+      "end_record": false,
+      "final_artifacts": [],
+      "root_io_traceback_before_error_status": true
+    },
+    {
+      "case": "step",
+      "exits": [
+        1,
+        1
+      ],
+      "decision_bits": [
+        1,
+        1
+      ],
+      "step_records": 1,
+      "end_record": false,
+      "final_artifacts": [],
+      "root_io_traceback_before_error_status": true
+    },
+    {
+      "case": "spent",
+      "exits": [
+        0,
+        0
+      ],
+      "decision_bits": [
+        0
+      ],
+      "step_records": 1,
+      "end_record": true,
+      "final_artifacts": [
+        "config.json",
+        "head_fisher.pt",
+        "model.pt"
+      ],
+      "root_io_traceback_before_error_status": null
+    },
+    {
+      "case": "end",
+      "exits": [
+        1,
+        1
+      ],
+      "decision_bits": [
+        0
+      ],
+      "step_records": 1,
+      "end_record": false,
+      "final_artifacts": [],
+      "root_io_traceback_before_error_status": true
+    },
+    {
+      "case": "decision_error",
+      "exits": [
+        1,
+        1
+      ],
+      "decision_bits": [],
+      "step_records": 0,
+      "end_record": false,
+      "final_artifacts": [],
+      "root_io_traceback_before_error_status": null
+    }
+  ]
+}

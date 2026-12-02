@@ -1,0 +1,73 @@
+--- a/train.py
++++ b/train.py
+@@ -2707,6 +2707,51 @@
+             pass
+
+
++def _stop_write_status(status, failed, rank, use_ddp):
++    if use_ddp:
++        if rank == 0:
++            status.fill_(int(failed))
++        dist.broadcast(status, src=0)
++        failed = bool(status.item())
++    if failed:
++        raise RuntimeError("rank 0 clock.stop accounting failed")
++
++
++def _init_accounting(out, status, rank, use_ddp):
++    failure_rank_plus_one = 0
++    try:
++        clock.init(out)  # pinned init has no collective
++    except Exception:
++        import traceback
++        traceback.print_exc(file=sys.stderr)
++        failure_rank_plus_one = rank + 1
++    if use_ddp:
++        status.fill_(failure_rank_plus_one)
++        dist.all_reduce(status, op=dist.ReduceOp.MAX)
++        failure_rank_plus_one = int(status.item())
++    if failure_rank_plus_one:
++        raise RuntimeError(f"rank {failure_rank_plus_one - 1} clock.init accounting failed")
++
++
++def _stop_accounting(status, rank, use_ddp):
++    failed = False
++    try:
++        go = clock.stop()  # every rank participates in the official decision
++    except Exception as exc:
++        # Only a direct stop -> _write call proves we are past the decision.
++        # Do not issue a status collective from a failed decision collective
++        # or from a call path we cannot classify.
++        tb = exc.__traceback__.tb_next
++        if not (rank == 0 and tb and tb.tb_frame.f_code is clock.stop.__code__
++                and tb.tb_next and tb.tb_next.tb_frame.f_code is clock._State._write.__code__):
++            raise
++        import traceback
++        traceback.print_exc(file=sys.stderr)
++        failed = True
++    _stop_write_status(status, failed, rank, use_ddp)
++    return go  # reached only after successful accounting
++
++
+ def _sync_clock_total(ctrl_t, rank, use_ddp):
+     if rank == 0:
+         try:
+@@ -3313,7 +3358,8 @@
+         if use_ddp:
+             dist.barrier()
+
+-        clock.init(args.out)
++        accounting_status = torch.empty(1, dtype=torch.int32, device=device) if use_ddp else None
++        _init_accounting(args.out, accounting_status, rank, use_ddp)
+         raw_budget_s = float(clock.budget_seconds())
+         if args.target_train_wall > 0.0:
+             wall_so_far = time.perf_counter() - t_wall0
+@@ -3450,7 +3496,7 @@
+                     )
+                 finalized_in_clock = True
+
+-            go = clock.stop()
++            go = _stop_accounting(accounting_status, rank, use_ddp)
+
+             near_boundary = (
+                 step <= 4

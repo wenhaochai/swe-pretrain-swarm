@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Preregistered diagnostic 52ac2fa, pinned trainer-boundary accounting guard. Reduced two-rank CPU/Gloo only; no timing, score, or submission."}
