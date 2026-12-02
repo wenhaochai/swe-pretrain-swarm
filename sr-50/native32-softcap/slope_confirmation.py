@@ -14,6 +14,12 @@ def main(out):
     n=64; seed=4; updates=512; torch.set_num_threads(1); torch.manual_seed(seed)
     ds=Path('/data/train'); src=T.load_tokens(ds); bounds=np.load(ds/'offsets.npy')
     model=M.Qwen3(dict(M.CONFIG,hidden=32,inter=64,layers=2,heads=4,kv_heads=4,head_dim=8)); model.init_weights(seed)
+    hotter='--query-gain' in sys.argv[3:]
+    if hotter:
+        assert '--swa' not in sys.argv[3:]; initial={k:v.clone() for k,v in model.state_dict().items()}
+        with torch.no_grad():
+            for block in model.layers: block.q_norm.fill_(2**.5)
+        changed=[k for k,v in model.state_dict().items() if not torch.equal(v,initial[k])]; assert changed==[f'layers.{i}.q_norm' for i in range(len(model.layers))]; del initial
     tok=Tokenizer.from_file('/data/tokenizer/tokenizer.json'); scorer=M._M(model,tok,torch.device('cpu'),n)
     data=enumerate(rows(ds/'sessions.jsonl.gz')); excluded={r.get('repo_key') for _,r in islice(data,8192)}
     panel={}; fit=[]; rng=np.random.default_rng(904); fit_rng=np.random.default_rng(905)
@@ -60,6 +66,9 @@ def main(out):
         assert tuple(members)==take; last={k:t.clone() for k,t in model.state_dict().items()}
         model.load_state_dict({k:t/len(take) for k,t in summed.items()}); averaged=evaluate()['raw']; model.load_state_dict(last); assert evaluate()['raw']==members[512]
         d=np.subtract(averaged,members[512]); interval=np.quantile(np.random.default_rng(907).choice(d,(10000,len(d))).mean(1),[.025,.975]); report={k:report[k] for k in ('seed','context','updates','targets_per_repo','panel_digest','fit_digest')}; report.update(snapshots=members,averaged=averaged,delta=float(d.mean()),wins=int((d<0).sum()),interval=interval.tolist(),gate=bool(interval[1]<0))
+    if hotter:
+        ref=json.loads((Path(__file__).parent/'slope_confirmation.json').read_text()); assert all(report[k]==ref[k] for k in ('seed','panel_digest','fit_digest','updates','context','targets_per_repo'))
+        raw={s:c['raw'] for s,c in checkpoints.items()}; d=np.subtract(raw[updates],ref['checkpoints'][str(updates)]['raw']); interval=np.quantile(np.random.default_rng(908).choice(d,(10000,len(d))).mean(1),[.025,.975]); report={k:report[k] for k in ('seed','context','updates','targets_per_repo','panel_digest','fit_digest')}; report.update(raw=raw,changed_init=changed,start_gain=2**.5,end_gains=[float(b.q_norm.detach().mean()) for b in model.layers],delta=float(d.mean()),wins=int((d<0).sum()),interval=interval.tolist(),gate=bool(interval[1]<0))
     with out.open('x') as fp: json.dump(report,fp,indent=2); fp.write('\n')
     print('endpoint',report['delta'],report['wins'],report['interval'],report['gate'],flush=True)
 
