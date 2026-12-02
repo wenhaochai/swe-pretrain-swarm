@@ -22,7 +22,11 @@ from torch.utils.checkpoint import checkpoint as grad_ckpt
 
 import inkling_attn_fused as IAF
 import inkling_attnres as IAR
+import inkling_dyn_sconv as IDS
+import inkling_msg_gate as IMG
 import inkling_sconv as ISC
+import inkling_split_band_attn as SBA
+import inkling_static_sconv as ISS
 import lexical as LEX
 from short_decode import decode as _short_decode
 import triton_kernels as TK
@@ -1374,7 +1378,10 @@ INKLING_CONFIG = dict(
     loop_num_passes=3,
     loop_gate_rank=32,
     checkpoint_loop=True,
-    logit_softcap=True,
+    sublayer_scale=True,
+    post_attn_scale_init=2.0,
+    post_mlp_scale_init=0.5,
+    logit_softcap=False,
     logit_scale=1.0,
     eps=1e-6,
     seq_len=32768,
@@ -1427,22 +1434,14 @@ def build_inkling_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int
     same1 = (seg[1:] == seg[:-1]).float().unsqueeze(-1) if n_tokens > 1 else idx.new_zeros((0, 1), dtype=torch.float32)
     same2 = (seg[2:] == seg[:-2]).float().unsqueeze(-1) if n_tokens > 2 else idx.new_zeros((0, 1), dtype=torch.float32)
     same3 = (seg[3:] == seg[:-3]).float().unsqueeze(-1) if n_tokens > 3 else idx.new_zeros((0, 1), dtype=torch.float32)
+    doc_start._sr48_pack = {}
     return doc_start, doc_end, log_scale, same1, same2, same3
 
 
 def _ink_static_sconv(
     x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor
 ) -> torch.Tensor:
-    xf = x.float()
-    wf = w3.squeeze(1).float()
-    y = xf * wf[0]
-    if xf.shape[0] > 1:
-        y = y + F.pad(xf[:-1] * same1, (0, 0, 1, 0)) * wf[1]
-    if xf.shape[0] > 2:
-        y = y + F.pad(xf[:-2] * same2, (0, 0, 2, 0)) * wf[2]
-    if xf.shape[0] > 3:
-        y = y + F.pad(xf[:-3] * same3, (0, 0, 3, 0)) * wf[3]
-    return ((y + xf) * (1.0 / math.sqrt(5.0))).to(x.dtype)
+    return ISS.static_sconv(x, w3, same1, same2, same3)
 
 
 def inkling_attn_ref(
@@ -1536,6 +1535,10 @@ class InklingMessageGate(nn.Module):
         self.message_gate_proj = nn.Linear(gate_rank, hidden, bias=False)
 
     def forward(self, h: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+        if IMG._use_triton(h):
+            return IMG.msg_gate_fused(
+                h, m, self.down_proj.weight, self.forget_gate_proj.weight, self.message_gate_proj.weight, self.eps
+            )
         return _INK_MSG_GATE(
             h, m, self.down_proj.weight, self.forget_gate_proj.weight, self.message_gate_proj.weight, self.eps
         )
@@ -1618,11 +1621,11 @@ def _ink_full_attn_pre(
     q = (_ink_scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip).float() * ls).to(act_dt)
 
     k_raw = F.linear(k_in, wk.to(act_dt))
-    k_conv = ISC.dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
+    k_conv = IDS.dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
     k = _ink_l2_clip(k_conv, qk_clip)
 
     v_raw = F.linear(v_in, wv.to(act_dt))
-    v_conv = ISC.dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
+    v_conv = IDS.dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
     v = _ink_unweighted_rms_norm_f32(v_conv, eps).to(act_dt)
 
     sinks = F.linear(q_in, wsink.to(act_dt)).float()
@@ -1640,13 +1643,15 @@ def _ink_attn_out_and_sconv(
     same1: torch.Tensor,
     same2: torch.Tensor,
     same3: torch.Tensor,
+    pa_scale: torch.Tensor | None = None,
 ):
     N = q_in.shape[0]
     act_dt = q_in.dtype
     gate = torch.sigmoid(F.linear(q_in, wo_gate.to(act_dt)).float())
     gated = (attn_out.reshape(N, -1).float() * gate).to(act_dt)
     proj = F.linear(gated, wo.to(act_dt))
-    return _ink_static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
+    res = _ink_static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
+    return res * pa_scale.float() if pa_scale is not None else res
 
 
 def _ink_mlp_and_sconv(
@@ -1662,6 +1667,7 @@ def _ink_mlp_and_sconv(
     gate_cap: float,
     up_cap: float,
     eps: float,
+    pm_scale: torch.Tensor | None = None,
 ):
     act_dt = _ink_act_dtype(mlp_in_f32)
     h = _ink_rms_norm_f32(mlp_in_f32, ln_w, eps).to(act_dt)
@@ -1669,7 +1675,8 @@ def _ink_mlp_and_sconv(
     up = F.linear(h, wu.to(act_dt)).float()
     act = (_ink_softcap(gate, gate_cap) * torch.sigmoid(gate) * _ink_softcap(up, up_cap)).to(act_dt)
     out = F.linear(act, wd.to(act_dt))
-    return _ink_static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+    res = _ink_static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+    return res * pm_scale.float() if pm_scale is not None else res
 
 
 _INK_SLIDE_PRE = _ink_sliding_attn_pre
@@ -1702,7 +1709,7 @@ class InklingBlock(nn.Module):
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
         self.is_sliding = ((layer_idx + 1) % 6 != 0)
-        self.is_loop_layer = (c["loop_start"] <= layer_idx < c["loop_end"])
+        self.is_loop_layer = (c["loop_start"] <= layer_idx < c["loop_end"]) and (int(c["loop_num_passes"]) > 1)
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
@@ -1712,6 +1719,7 @@ class InklingBlock(nn.Module):
         self.gate_cap = c["mlp_gate_softcap"]
         self.up_cap = c["mlp_up_softcap"]
         self.eps = c["eps"]
+        self.use_sublayer_scale = bool(c.get("sublayer_scale", True))
 
         if layer_idx > 0:
             if self.is_sliding:
@@ -1751,6 +1759,12 @@ class InklingBlock(nn.Module):
 
         self.post_attn_sconv = nn.Parameter(torch.zeros(sconv, 1, D))
         self.post_mlp_sconv = nn.Parameter(torch.zeros(sconv, 1, D))
+        if self.use_sublayer_scale:
+            self.post_attn_scale = nn.Parameter(torch.full((D,), float(c.get("post_attn_scale_init", 2.0))))
+            self.post_mlp_scale = nn.Parameter(torch.full((D,), float(c.get("post_mlp_scale_init", 0.5))))
+        else:
+            self.register_parameter("post_attn_scale", None)
+            self.register_parameter("post_mlp_scale", None)
 
         self.gate_proj = nn.Linear(D, I, bias=False)
         self.up_proj = nn.Linear(D, I, bias=False)
@@ -1771,8 +1785,14 @@ class InklingBlock(nn.Module):
             )
             if messages is None:
                 q_in = k_in = v_in = _ink_rms_norm_f32(h_in, self.input_layernorm, self.eps).to(dtype)
+            elif IMG._use_triton(h_in):
+                qm, km, vm, _mm = messages
+                q_in, k_in, v_in = IMG.sliding_qkv_msg_gate_norm(
+                    h_in, qm, km, vm, self.q_msg_gate, self.k_msg_gate, self.v_msg_gate,
+                    self.input_layernorm, self.eps, dtype,
+                )
             else:
-                qm, km, vm, mm = messages
+                qm, km, vm, _mm = messages
                 q_in = _ink_rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
                 k_in = _ink_rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
                 v_in = _ink_rms_norm_f32(self.v_msg_gate(h_in, vm), self.input_layernorm, self.eps).to(dtype)
@@ -1790,14 +1810,20 @@ class InklingBlock(nn.Module):
                 qh = kh = vh = hidden_states
             else:
                 qh, kh, vh = _ink_block_attn_res(normed_blocks, hidden_states, self.attn_res_query, self.eps)
-            if messages is not None:
-                qm, km, vm, mm = messages
-                qh = self.q_msg_gate(qh, qm)
-                kh = self.k_msg_gate(kh, km)
-                vh = self.v_msg_gate(vh, vm)
-            q_in = _ink_rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
-            k_in = _ink_rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
-            v_in = _ink_rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
+            if messages is None:
+                q_in = _ink_rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
+                k_in = _ink_rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
+                v_in = _ink_rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
+            elif IMG._use_triton(qh):
+                qm, km, vm, _mm = messages
+                q_in = IMG.msg_gate_rms_norm(qh, qm, self.q_msg_gate, self.q_input_layernorm, self.eps, dtype)
+                k_in = IMG.msg_gate_rms_norm(kh, km, self.k_msg_gate, self.k_input_layernorm, self.eps, dtype)
+                v_in = IMG.msg_gate_rms_norm(vh, vm, self.v_msg_gate, self.v_input_layernorm, self.eps, dtype)
+            else:
+                qm, km, vm, _mm = messages
+                q_in = _ink_rms_norm_f32(self.q_msg_gate(qh, qm), self.q_input_layernorm, self.eps).to(dtype)
+                k_in = _ink_rms_norm_f32(self.k_msg_gate(kh, km), self.k_input_layernorm, self.eps).to(dtype)
+                v_in = _ink_rms_norm_f32(self.v_msg_gate(vh, vm), self.v_input_layernorm, self.eps).to(dtype)
             q, k, v, rel_states, sinks = _INK_FULL_PRE(
                 q_in, k_in, v_in,
                 self.q_proj.weight, self.q_scale,
@@ -1813,7 +1839,7 @@ class InklingBlock(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
         use_triton_attn = q.is_cuda or (os.environ.get("NANOTB_INKLING_TRITON_TEST", "0") == "1")
         if use_triton_attn and q.shape[0] > 0:
-            return IAF.inkling_attn_fused(
+            return SBA.inkling_split_band_attn(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
             )
@@ -1828,7 +1854,7 @@ class InklingBlock(nn.Module):
         block_residual = hidden_states
         a_f32 = _INK_ATTN_POST(
             attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
-            self.post_attn_sconv, same1, same2, same3,
+            self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
         )
         if self.is_block_boundary:
             normed_br = _ink_unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
@@ -1845,7 +1871,7 @@ class InklingBlock(nn.Module):
         m_f32 = _INK_MLP_POST(
             m_in, self.post_attention_layernorm,
             self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
+            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, self.post_mlp_scale,
         )
         return (residual + m_f32).to(dtype), normed_br
 
@@ -1873,7 +1899,7 @@ class InklingBlock(nn.Module):
 class Inkling2Mini(nn.Module):
     """Fast Inkling 2 Mini (dense Softcapped SwiGLU + 3x looped core + 5:1 sliding/full + DualSurface)."""
 
-    def __init__(self, c=INKLING_CONFIG):
+    def __init__(self, c=INKLING_CONFIG, _skip_init: bool = False):
         super().__init__()
         merged = dict(INKLING_CONFIG)
         merged.update(c)
@@ -1889,7 +1915,10 @@ class Inkling2Mini(nn.Module):
         self.embed = nn.Embedding(self.c["vocab"], D)
         self.embed_norm = nn.Parameter(torch.ones(D))
         self.layers = nn.ModuleList([InklingBlock(self.c, i) for i in range(self.c["layers"])])
-        self.message_queries = nn.Parameter(torch.zeros(num_loop, 4, D))
+        if int(self.c["loop_num_passes"]) > 1:
+            self.message_queries = nn.Parameter(torch.zeros(num_loop, 4, D))
+        else:
+            self.register_parameter("message_queries", None)
         self.final_input_query = nn.Parameter(torch.zeros(D))
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, self.c["vocab"], bias=False)
@@ -1897,7 +1926,8 @@ class Inkling2Mini(nn.Module):
         self.register_buffer("head_surface_rows", None, persistent=False)
         self._ws_dirty = True
         self._compile_disabled = False
-        self.reset_parameters()
+        if not _skip_init:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1917,14 +1947,17 @@ class Inkling2Mini(nn.Module):
 
         D = self.c["hidden"]
         sconv_std = float(self.c.get("sconv_init_std", 0.02))
-        z = tn(self.embed.weight.shape)
-        self.embed.weight.copy_(z / D)
-        self.lm_head.weight.copy_(z / math.sqrt(D))
+        a_scale_init = float(self.c.get("post_attn_scale_init", 2.0))
+        m_scale_init = float(self.c.get("post_mlp_scale_init", 0.5))
+        # Independent draws (`sr-51/inkling2-head-init`, #33e57c7): eliminates +14.07 nats t=0 self-repeat spike at D=1024.
+        self.embed.weight.copy_(tn(self.embed.weight.shape) / D)
+        self.lm_head.weight.copy_(tn(self.lm_head.weight.shape) / math.sqrt(D))
 
         self.embed_norm.fill_(1.0)
         self.norm.fill_(1.0)
         self.final_input_query.zero_()
-        self.message_queries.zero_()
+        if self.message_queries is not None:
+            self.message_queries.zero_()
 
         for blk in self.layers:
             for m in blk.modules():
@@ -1948,6 +1981,10 @@ class Inkling2Mini(nn.Module):
             blk.rel_scale.fill_(1.0)
             blk.post_attn_sconv.copy_(tn(blk.post_attn_sconv.shape) * sconv_std)
             blk.post_mlp_sconv.copy_(tn(blk.post_mlp_sconv.shape) * sconv_std)
+            if blk.post_attn_scale is not None:
+                blk.post_attn_scale.fill_(a_scale_init)
+            if blk.post_mlp_scale is not None:
+                blk.post_mlp_scale.fill_(m_scale_init)
         self._ws_dirty = True
 
     init_weights = reset_parameters
@@ -1957,17 +1994,23 @@ class Inkling2Mini(nn.Module):
         emb = self.embed.weight.numel()
         head = self.lm_head.weight.numel()
         non_emb = total - emb - head
-        loop_s, loop_e, n_passes = self.c["loop_start"], self.c["loop_end"], self.c["loop_num_passes"]
+        loop_s, loop_e, n_passes = self.c["loop_start"], self.c["loop_end"], int(self.c["loop_num_passes"])
         loop_layer_params = sum(p.numel() for blk in self.layers[loop_s:loop_e] for p in blk.parameters())
-        msg_gate_params = sum(
-            p.numel()
-            for blk in self.layers[loop_s:loop_e]
-            for g in (blk.q_msg_gate, blk.k_msg_gate, blk.v_msg_gate, blk.mlp_msg_gate)
-            for p in g.parameters()
+        msg_gate_params = (
+            sum(
+                p.numel()
+                for blk in self.layers[loop_s:loop_e]
+                if blk.is_loop_layer
+                for g in (blk.q_msg_gate, blk.k_msg_gate, blk.v_msg_gate, blk.mlp_msg_gate)
+                for p in g.parameters()
+            )
+            if n_passes > 1
+            else 0
         )
+        mq_numel = self.message_queries.numel() if self.message_queries is not None else 0
         logical_non_emb = (
-            (non_emb - msg_gate_params - self.message_queries.numel())
-            + max(0, n_passes - 1) * (loop_layer_params + self.message_queries.numel())
+            (non_emb - msg_gate_params - mq_numel)
+            + max(0, n_passes - 1) * (loop_layer_params + mq_numel)
         )
         return dict(
             total_params=total,
@@ -2259,7 +2302,7 @@ _CrossFamilyK3M = _HeteroK2M
 def _load_member_runner(mcfg: dict, weights_path: str, tok, device):
     sd = torch.load(weights_path, map_location=device, weights_only=True)
     if mcfg.get("arch") == "inkling_2_mini":
-        model = Inkling2Mini(mcfg).to(device)
+        model = Inkling2Mini(mcfg, _skip_init=True).to(device)
     else:
         model = MHGAU(mcfg).to(device)
     model.load_state_dict(sd, strict=True)

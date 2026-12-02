@@ -1,10 +1,10 @@
 {
   "agent": "sr-62",
   "slug": "exp08a-inkling2-fast-60m",
-  "submission_sha256": "b5c8507d732c44582561f922728f3b50c1e07c1aebb1b7a374b5aeac8a078df6",
+  "submission_sha256": "c1bf5f6e7eb8a3191c2a06acef43ac30c44de7c0b531b4979822b5edca4b570c",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "ready",
   "budget_seconds": 3600,
-  "notes": "[C][60m] Single-member ablation companion to exp08b: Pure-static Fast-Inkling-2-Mini D=1024 (12 physical layers -> 24 logical visits via 3x looped core 3..8, 5:1 sliding-1024 : full-32K attention, K/V 4-tap dynamic short conv, input-conditioned rel-lag bias, Block AttnRes, 231.38M physical / 328.53M logical non-emb params) with full 4-module Group D stack (inkling_attnres + inkling_sconv + inkling_attn_fused + split-loop ckpt 42->24 attn fwds/step), ShardedInklingMuonH, DualSurface, RowEq-AdamH, CtxHomoConj, Unbiased-MTP (AdamC), --repo_norm_q 0, Frobenius Sphere-SWA, and OpenHandsNorm + empty-finish-stripped /data/train/extra/{b4,b3,b1,a,c8,c12} -> 100% /data/train WSD cooldown (0 copy/pointer regex matches, test_time_adaptation=false)."
+  "notes": "[C][60m] Fast-lane Inkling 2 Mini D=1024 trunk validation (12L -> 24 visits via 3x looped core 3..8, 231.39M physical / 328.56M logical non-emb params): full 6-module Group D stack (inkling_split_band_attn sr-48/sr-72 + inkling_attnres sr-71 + inkling_dyn_sconv sr-56 + inkling_msg_gate sr-56 + inkling_static_sconv sr-54 + split-loop ckpt 42->24 attn fwds/step) + indep_head (#33e57c7) + SublayerScale(2.0,0.5) (#5888509) + ShardedInklingMuonH + DualSurface + RowEq-AdamH (logit_softcap=0) + CtxHomoConj + Unbiased-MTP + Sphere-SWA + --repo_norm_q 0 + \u00a71.2 auto-discovered /data/train/extra -> 100% /data/train linear WSD cooldown."
 }
