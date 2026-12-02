@@ -6,6 +6,30 @@ import torch.distributed as dist
 import model as M
 
 
+def balanced_docs(docs, offs, T, world):
+    docs = list(docs)
+    base = [docs[i::world] for i in range(world)]
+    if len(docs) <= world or world == 1:
+        return base
+    # Potential rows in overlapping windows. No scan of token/category arrays.
+    stride = max(1, T // 2)
+    costs = []
+    for d in docs:
+        n = int(offs[d, 1]) - int(offs[d, 0])
+        extra = (max(0, n - T) + stride - 1) // stride
+        costs.append(n + extra * (T - stride))
+    old_max = max(sum(costs[i::world]) for i in range(world))
+    loads = [0] * world
+    owners = [[] for _ in loads]
+    for j in sorted(range(len(docs)), key=costs.__getitem__, reverse=True):
+        i = min(range(world), key=loads.__getitem__)
+        owners[i].append(j)
+        loads[i] += costs[j]
+    if max(loads) >= old_max:
+        return base
+    return [[docs[j] for j in sorted(group)] for group in owners]
+
+
 @torch.no_grad()
 def eval_trunk_bpb(model, ctok, toks, cats, offs, val_docs, rank: int, world: int) -> tuple[float, int]:
     """Exact distributed unseen-repo `tool_args` BPB (`cats in {6, 7}`)."""
@@ -18,7 +42,7 @@ def eval_trunk_bpb(model, ctok, toks, cats, offs, val_docs, rank: int, world: in
     pb_lens = ctok.pb_lens
     W = model.lm_head.weight
 
-    my_docs = list(val_docs)[rank::world]
+    my_docs = balanced_docs(val_docs, offs, T, world)[rank]
     W_dt = None
     tot_nll = torch.zeros((), device=device, dtype=torch.float64)
     tot_bytes = 0

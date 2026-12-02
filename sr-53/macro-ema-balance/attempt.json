@@ -1,0 +1,13 @@
+{
+  "branch": "sr-53/macro-ema-balance",
+  "builds_on": "sr-53/macro-ema-prefix@e8590f06a",
+  "issue": "9c6d030",
+  "status": "counterexample-not-promoted",
+  "submission_sha256": "dc7498bf41984aecc2a9ae1a1fa803d88c2c42fab446319d6904697cb2bf6a72",
+  "archive_bytes": 89753,
+  "cpu_complete_eval_B_over_A": 1.1122022594424137,
+  "equal_checkpoint_tensors": 57,
+  "train_holdout_bytes": 1213,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
