@@ -208,9 +208,9 @@ def parse():
     ap.add_argument("--fball_mode", type=str, default="none")
     ap.add_argument("--fball_final", type=float, default=1.0)
     ap.add_argument("--fold_temp_cal", type=int, default=1)
-    ap.add_argument("--ensemble_mode", type=int, default=1)
-    ap.add_argument("--target_train_wall", type=float, default=8650.0)
-    ap.add_argument("--post_reserve_s", type=float, default=75.0)
+    ap.add_argument("--ensemble_mode", type=int, default=2)
+    ap.add_argument("--target_train_wall", type=float, default=21100.0)
+    ap.add_argument("--post_reserve_s", type=float, default=120.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--smoke_max_docs", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -3189,7 +3189,20 @@ def _run_main():
                      "holo_gammas": (0.25, 0.55, 0.85), "seed": args.seed + 202},
                 ]
         elif args.ensemble_mode == 2:
-            if args.layers >= 8:
+            if args.layers >= 24:
+                # Heterogeneous Deep-24L (3072M, 6 AttnRes blocks) + Deep-20L Wide-MLP (3584M, 5 AttnRes blocks):
+                # both >=20L deep, exact multiples of attn_res_block_size=4, 0% Muon padding, distinct window/RoPE/seed
+                m1_mlp = ((max(2048, int(round(args.mlp_dim * 7 / 6))) + 255) // 256) * 256
+                member_specs = [
+                    {"name": "member_0", "layers": args.layers, "hidden": args.hidden, "mlp_dim": args.mlp_dim,
+                     "window_schedule": args.window_schedule, "rope_theta": args.rope_theta,
+                     "holo_gammas": holo_gammas, "seed": args.seed},
+                    {"name": "member_1", "layers": args.layers - 4, "hidden": args.hidden,
+                     "mlp_dim": m1_mlp,
+                     "window_schedule": "512,1024,2048,4096,8192,-1", "rope_theta": args.rope_theta * 0.5,
+                     "holo_gammas": (0.30, 0.60, 0.80), "seed": args.seed + 101},
+                ]
+            elif args.layers >= 8:
                 member_specs = [
                     {"name": "member_0", "layers": args.layers, "hidden": args.hidden, "mlp_dim": args.mlp_dim,
                      "window_schedule": args.window_schedule, "rope_theta": args.rope_theta,
