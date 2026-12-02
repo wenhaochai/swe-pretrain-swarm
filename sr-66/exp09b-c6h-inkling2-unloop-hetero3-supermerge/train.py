@@ -92,6 +92,7 @@ def parse():
     ap.add_argument("--sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
+    ap.add_argument("--use_boundary_msar", type=int, default=1)
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=0)
@@ -1399,6 +1400,7 @@ def main():
             "sublayer_scale": bool(args.sublayer_scale),
             "attn_scale_init": float(args.attn_scale_init),
             "mlp_scale_init": float(args.mlp_scale_init),
+            "use_boundary_msar": bool(args.use_boundary_msar),
             "indep_head": bool(args.indep_head),
             "emb_sqrtD": bool(args.emb_sqrtD),
             "use_pve6": bool(args.use_pve6),

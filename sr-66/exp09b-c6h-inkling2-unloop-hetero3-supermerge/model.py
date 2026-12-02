@@ -23,6 +23,7 @@ from torch.utils.checkpoint import checkpoint as _torch_ckpt
 
 import docmeta as _docmeta_mod
 import inkling_attnres as _attnres_mod
+import inkling_msar12 as _msar12_mod
 import inkling_sconv as _sconv_mod
 import inkling_split_band_attn as _split_attn_mod
 import inkling_static_sconv as _static_sconv_mod
@@ -81,6 +82,7 @@ CONFIG = dict(
     sublayer_scale=True,
     attn_scale_init=2.0,
     mlp_scale_init=0.5,
+    use_boundary_msar=False,
     indep_head=True,
     emb_sqrtD=False,
     use_pve6=False,
@@ -856,6 +858,12 @@ class Block(nn.Module):
             self.register_parameter("post_attn_scale", None)
             self.register_parameter("post_mlp_scale", None)
 
+        self.use_boundary_msar = bool(c.get("use_boundary_msar", False)) and self.is_block_boundary
+        if self.use_boundary_msar:
+            self.msar_w12 = nn.Parameter(torch.zeros(12, 1, D))
+        else:
+            self.register_parameter("msar_w12", None)
+
         self.gate_proj = nn.Linear(D, I, bias=False)
         self.up_proj = nn.Linear(D, I, bias=False)
         self.down_proj = nn.Linear(I, D, bias=False)
@@ -959,7 +967,7 @@ class Block(nn.Module):
         )
 
     def forward_post(self, attn_out, q_in, hidden_states, normed_blocks: list[torch.Tensor], messages, meta):
-        _, _, _, same1, same2, same3, _, _, _ = meta
+        doc_start, _, _, same1, same2, same3, _, _, _ = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
         pa_sc = self.post_attn_scale if self.use_sublayer_scale else None
@@ -970,10 +978,17 @@ class Block(nn.Module):
         )
         if self.is_block_boundary:
             normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
-            mlp_blocks = [*normed_blocks, normed_br]
+            if self.use_boundary_msar:
+                u_msar = _msar12_mod.msar12_conv(normed_br, self.msar_w12, doc_start)
+                normed_br_msar = unweighted_rms_norm_f32(u_msar, self.eps).to(dtype)
+                mlp_blocks = [*normed_blocks, normed_br, normed_br_msar]
+            else:
+                normed_br_msar = None
+                mlp_blocks = [*normed_blocks, normed_br]
             residual = a_f32
         else:
             normed_br = None
+            normed_br_msar = None
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
@@ -985,7 +1000,7 @@ class Block(nn.Module):
             self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
             self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype, pm_sc,
         )
-        return (residual + m_f32).to(dtype), normed_br
+        return (residual + m_f32).to(dtype), normed_br, normed_br_msar
 
     def forward(
         self,
@@ -1191,6 +1206,10 @@ class Inkling2Mini(nn.Module):
             if blk.use_sublayer_scale:
                 blk.post_attn_scale.fill_(float(self.c.get("attn_scale_init", 2.0)))
                 blk.post_mlp_scale.fill_(float(self.c.get("mlp_scale_init", 0.5)))
+            if blk.use_boundary_msar:
+                blk.msar_w12.zero_()
+                for r in range(1, blk.msar_w12.shape[0]):
+                    blk.msar_w12[r].fill_(0.5 ** r)
             if blk.has_pve:
                 blk.ve_embed.weight.zero_()
                 blk.ve_gates.zero_()
@@ -1307,9 +1326,9 @@ class Inkling2Mini(nn.Module):
         # Prelude layers (executed once)
         for li in range(0, loop_start):
             blk = self.layers[li]
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0)
+            new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0)
             if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+                normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
 
         pre_loop_hidden = hidden_states
@@ -1327,9 +1346,9 @@ class Inkling2Mini(nn.Module):
         # First pass over looped core layers
         for li in range(loop_start, loop_end):
             blk = self.layers[li]
-            new_h, nbr = _run_loop_blk(blk, hidden_states, normed_blocks, None, ve_cache[li], 0)
+            new_h, nbr, nbr_msar = _run_loop_blk(blk, hidden_states, normed_blocks, None, ve_cache[li], 0)
             if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+                normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
 
         # Subsequent passes restart from prelude output and receive cross-pass messages from previous pass
@@ -1342,17 +1361,17 @@ class Inkling2Mini(nn.Module):
             for off_l, li in enumerate(range(loop_start, loop_end)):
                 blk = self.layers[li]
                 msgs_i = all_msgs[off_l].unbind(0)
-                new_h, nbr = _run_loop_blk(blk, hidden_states, normed_blocks, msgs_i, ve_cache[li], p_idx)
+                new_h, nbr, nbr_msar = _run_loop_blk(blk, hidden_states, normed_blocks, msgs_i, ve_cache[li], p_idx)
                 if nbr is not None:
-                    normed_blocks = [*normed_blocks, nbr]
+                    normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
                 hidden_states = new_h
 
         # Post-loop layers (executed once)
         for li in range(loop_end, len(self.layers)):
             blk = self.layers[li]
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0)
+            new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0)
             if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+                normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
 
         final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
