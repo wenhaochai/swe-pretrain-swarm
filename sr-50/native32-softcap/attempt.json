@@ -1,0 +1,10 @@
+{
+  "status": "Staged treatment after native control; not submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 900,
+  "submission_sha256": "de10fdfaf93159ff48054d94dfb78470f0cbb788bd885cc26074e508640e82a6",
+  "notes": "Issue 0779b50. Builds-on: sr-50/native32-muon@1297d5a5. Only behavior change is 23*sigmoid((z+5)/7.5) at training and inference, including the analytical derivative in chunked CE. Group A digest reports historical 4959-step gain, not an official result for this short recipe. No fitted bias, VE, or TTA.",
+  "preflight": {"device":"cpu", "reference_tokens":32, "hidden":16, "head_grad_max_abs_error":1.1920928955078125e-7, "scorer_matches_reference":true, "roundtrip":true, "offsets":true, "causal":true, "reset":true, "gpu_tested":false},
+  "distributed_check": "distributed_results.json"
+}

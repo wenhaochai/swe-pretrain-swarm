@@ -1,0 +1,476 @@
+"""Qwen3 130M + MuonH, a PyTorch port of our Levanter recipe (cluster_muonh_qwen3_scaling.py, SIZE=130m, SEQ_LEN=32768,
+BATCH=16, ROPE_THETA=500000, LR_MULT, z-loss off), conforming to nanotb spec 8.2:
+
+    torchrun --standalone --nproc_per_node=8 train.py --data <dir> --out <dir> --seed <int>
+
+Recipe (transcribed from Levanter, see README.md for the source of each item):
+  data       32768-token windows cut from the concatenated train stream (BOS + ids + EOS per session); one linear
+             permutation of the windows (Levanter permutation_type="linear"), read again in the same order once
+             exhausted (Levanter's mixture restart strategy); 16 windows per step (2 per GPU). Attention is causal
+             within a document (new document after each EOS); loss on every position but the last of each window.
+  optimizer  MuonH on the block matrices (Newton-Schulz 5 steps, "simple" coefficients, momentum 0.95 Nesterov, eps
+             1e-5; update scaled to the parameter's Frobenius norm, norm kept fixed), AdamH on lm_head (Adam direction,
+             same norm-preserving step, lr = the Muon lr), Adam on the embedding and the norm weights (beta 0.9/0.98,
+             eps 1e-20, no weight decay). Gradients clipped to global norm 1 within each of the three groups.
+  schedule   peak lr 0.02 (MuonH, AdamH) and 0.008 (Adam) x lr_mult; constant for the first 20% of the steps, then
+             linear to 0 (Levanter linear, decay 0.8, warmup 0, min_lr_ratio 0). 4959 steps.
+  precision  f32 master weights and optimizer state, bf16 compute, f32 softmax cross-entropy.
+Time-aware schedule (default on): the schedule position is max(step, steps x clocked_time / budget), so the decay
+always completes inside the training budget; when the 4959 steps fit, it equals the step schedule.
+"""
+import time
+_PROC_T0 = time.perf_counter()
+
+import argparse
+import json
+import math
+import os
+import shutil
+import sys
+import threading
+import queue
+
+import numpy as np
+import torch
+import torch.distributed as dist
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, '/task']
+for _p in (os.environ.get("NANOTB_ROOT"), os.path.dirname(os.path.dirname(HERE))):
+    if _p and os.path.isdir(os.path.join(_p, "nanotb")) and _p not in sys.path:
+        sys.path.append(_p)
+from nanotb import clock  # noqa: E402
+
+import model as M  # noqa: E402
+
+def parse():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--lr_mult", type=float, default=0.5)   # best of the Levanter 32K sweep w5409; x1 ties it (README)
+    ap.add_argument("--steps", type=int, default=4959)
+    ap.add_argument("--batch", type=int, default=16)        # windows per step (global)
+    ap.add_argument("--seq_len", type=int, default=32768)
+    ap.add_argument("--time_schedule", type=int, default=1)
+    ap.add_argument("--max_steps", type=int, default=0)     # stop early (smoke); schedule still spans --steps
+    ap.add_argument("--compile", type=int, default=1)
+    ap.add_argument("--ce_chunk", type=int, default=8192)
+    ap.add_argument("--log_every", type=int, default=50)
+    ap.add_argument("--sparse_embed_reduce", type=int, default=1)   # all-reduce only the embedding rows in the batch
+    ap.add_argument("--profile", type=int, default=0)       # >0: profile 3 steps from this step on, print, exit
+    ap.add_argument("--wandb", default="")                  # run name; empty = off
+    return ap.parse_args()
+
+
+# ----------------------------------------------------------------------------------------------------------- data
+def load_tokens(split_dir):
+    toks = np.memmap(os.path.join(split_dir, "tokens.bin"), dtype=np.uint32, mode="r")
+    off = np.load(os.path.join(split_dir, "offsets.npy"))
+    k = min(len(off), 64)
+    assert (toks[off[:k, 0]] == M.BOS_ID).all() and (toks[off[:k, 1] - 1] == M.EOS_ID).all(), "expected BOS..EOS sessions"
+    return toks
+
+
+class Loader:
+    """Background thread: for step s, this rank's windows perm[(s*B + j) % n], j in its slice of the global batch."""
+
+    def __init__(self, toks, T, B, rank, world, data_seed, start_step=0):
+        self.toks, self.T = toks, T
+        self.n = len(toks) // T
+        rng = np.random.default_rng(data_seed)
+        while True:   # Levanter LinearPermutation: i -> (a i + b) mod n, a coprime with n
+            a = int(rng.integers(1, self.n))
+            if math.gcd(a, self.n) == 1:
+                break
+        self.a, self.b = a, int(rng.integers(0, self.n))
+        self.B, self.bl = B, B // world
+        self.lo = rank * self.bl
+        self.q = queue.Queue(maxsize=4)
+        self.step = start_step
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def window(self, i):
+        w = (self.a * (i % self.n) + self.b) % self.n
+        return np.asarray(self.toks[w * self.T:(w + 1) * self.T], dtype=np.int64)
+
+    def _run(self):
+        s = self.step
+        while True:
+            allw = [self.window(s * self.B + j) for j in range(self.B)]
+            ids = np.stack(allw[self.lo:self.lo + self.bl])
+            uniq = torch.from_numpy(np.unique(np.concatenate(allw)))   # rows of the embedding with a gradient this step
+            t = torch.from_numpy(ids)
+            cu, mx = M.doc_boundaries(t)
+            self.q.put((t.flatten().pin_memory(), cu.pin_memory(), mx, uniq.pin_memory()))
+            s += 1
+
+    def next(self, device):
+        ids, cu, mx, uniq = self.q.get()
+        self.uniq = uniq.to(device, non_blocking=True)
+        return ids.to(device, non_blocking=True), cu.to(device, non_blocking=True), mx
+
+
+# --------------------------------------------------------------------------------------------- loss (chunked CE)
+def _ce_chunk(h, W, tgt, w, inv_n, out):
+    """Loss sum of one chunk of rows; writes d(loss)/d(logits) (bf16) into out."""
+    unit = M.softcap_unit(h @ W.t())
+    logits = 23. * unit
+    lse = torch.logsumexp(logits, -1)
+    tl = logits.gather(1, tgt[:, None]).squeeze(1)
+    loss = ((lse - tl) * w).sum()
+    p = torch.exp(logits - lse[:, None])
+    p[torch.arange(len(tgt), device=tgt.device), tgt] -= 1
+    p *= (23. / 7.5) * unit * (1. - unit)
+    out.copy_((p * (w * inv_n)[:, None]).to(torch.bfloat16))
+    return loss
+
+
+_ce_chunk_c = None
+
+
+class ChunkedCE(torch.autograd.Function):
+    """Mean next-token cross-entropy over weighted positions with the lm_head matmul fused in chunks: the f32 logits are
+    never stored whole; the bf16 logit gradient is (N x V, 16.8 GB at 65536 x 128256), so the lm_head and hidden-state
+    gradients are one matmul each. The lm_head gradient is returned through a side buffer (its all-reduce starts before
+    the rest of the backward pass), the hidden-state gradient through autograd."""
+
+    @staticmethod
+    def forward(ctx, h, W32, tgt, w, chunk, gW_out):
+        W = W32.to(torch.bfloat16)
+        inv_n = 1.0 / w.sum().clamp(min=1.0)
+        f = _ce_chunk_c or _ce_chunk
+        g = torch.empty(h.shape[0], W.shape[0], dtype=torch.bfloat16, device=h.device)
+        loss = torch.zeros((), device=h.device, dtype=torch.float32)
+        for i in range(0, h.shape[0], chunk):
+            loss += f(h[i:i + chunk], W, tgt[i:i + chunk], w[i:i + chunk], inv_n, g[i:i + chunk])
+        gW_out.copy_(g.t() @ h)
+        gh = g @ W
+        del g
+        ctx.save_for_backward(gh)
+        return loss * inv_n
+
+    @staticmethod
+    def backward(ctx, go):
+        (gh,) = ctx.saved_tensors
+        return gh * go.to(gh.dtype), None, None, None, None, None
+
+
+# ------------------------------------------------------------------------------------------------------ optimizer
+NS_COEFFS = (3.4445, -4.7750, 2.0315)   # "simple"
+
+
+def newton_schulz(G, steps=5, eps=1e-5):
+    """Batched zeropower_via_newtonschulz5 (levanter.optim.util), G [n, r, c] f32 with r <= c."""
+    X = G / (torch.linalg.matrix_norm(G, keepdim=True) + eps)
+    a, b, c = NS_COEFFS
+    for _ in range(steps):
+        A = X @ X.mT
+        B = b * A + c * (A @ A)
+        X = a * X + B @ X
+    return X
+
+
+def norm_preserving(P, U, lr):
+    """levanter.optim.util.norm_preserving_update, per matrix of the stack P [n, r, c] (returns the new P)."""
+    pn = torch.linalg.matrix_norm(P, keepdim=True)
+    un = torch.linalg.matrix_norm(U, keepdim=True).clamp(min=1e-10)
+    newp = P - lr * U * pn / un
+    return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * pn
+
+
+def clip_(grads, max_norm):
+    norm = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads)))
+    torch._foreach_mul_(grads, torch.clamp(max_norm / norm, max=1.0))
+    return norm
+
+
+def _adamh(W, g, mu, nu, lr, b1, b2, bc1, bc2, eps):
+    mu.lerp_(g, 1 - b1)
+    nu.mul_(b2).addcmul_(g, g, value=1 - b2)
+    u = (mu / bc1) / ((nu / bc2).sqrt() + eps)
+    W.copy_(norm_preserving(W[None], u[None], lr)[0])
+
+
+_adamh_c = _adamh
+
+
+class MuonH:
+    def __init__(self, model, momentum=0.95, beta1=0.9, beta2=0.98, eps=1e-20, max_grad_norm=1.0):
+        self.m, self.b1, self.b2, self.eps, self.mgn = momentum, beta1, beta2, eps, max_grad_norm
+        mats = [p for blk in model.layers for n, p in blk.named_parameters() if p.ndim == 2]
+        self.muon = mats
+        self.buf = [torch.zeros_like(p) for p in mats]
+        # batch matrices by orientation-normalized shape [r <= c]
+        self.groups = {}
+        for i, p in enumerate(mats):
+            key = tuple(sorted(p.shape))
+            self.groups.setdefault(key, []).append(i)
+        self.head = model.lm_head.weight
+        self.h_mu, self.h_nu, self.t = torch.zeros_like(self.head), torch.zeros_like(self.head), 0
+        self.adam_params = [model.embed.weight] + [p for p in model.parameters() if p.ndim == 1]
+        n_all = sum(p.numel() for p in model.parameters())
+        assert sum(p.numel() for p in self.muon + [self.head] + self.adam_params) == n_all
+        self.adam = torch.optim.Adam(self.adam_params, lr=0.0, betas=(beta1, beta2), eps=eps, weight_decay=0.0,
+                                     fused=True)
+
+    def state_dict(self):
+        return {"buf": self.buf, "h_mu": self.h_mu, "h_nu": self.h_nu, "t": self.t, "adam": self.adam.state_dict()}
+
+    def load_state_dict(self, sd):
+        torch._foreach_copy_(self.buf, sd["buf"])
+        self.h_mu.copy_(sd["h_mu"]), self.h_nu.copy_(sd["h_nu"])
+        self.t = sd["t"]
+        self.adam.load_state_dict(sd["adam"])
+
+    @torch.no_grad()
+    def step(self, lr, adam_lr, wait=lambda group: None):
+        """wait(group) blocks until the gradients of that group ("muon", "head", "adam") are all-reduced."""
+        self.t += 1
+        stats = {}
+        # MuonH
+        wait("muon")
+        g = [p.grad for p in self.muon]
+        stats["gnorm_muon"] = clip_(g, self.mgn)
+        torch._foreach_mul_(self.buf, self.m)
+        torch._foreach_add_(self.buf, g)
+        upd = torch._foreach_add(g, torch._foreach_mul(self.buf, self.m))   # nesterov: m * buf + g
+        for key, idx in self.groups.items():
+            ps = [self.muon[i] for i in idx]
+            tr = [p.shape[0] > p.shape[1] for p in ps]
+            U = torch.stack([upd[i].mT if t else upd[i] for i, t in zip(idx, tr)])
+            P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
+            newP = norm_preserving(P, newton_schulz(U), lr)
+            for p, t, q in zip(ps, tr, newP.unbind(0)):
+                p.copy_(q.mT if t else q)
+        # AdamH on lm_head
+        wait("head")
+        gh = self.head.grad
+        stats["gnorm_head"] = clip_([gh], self.mgn)
+        _adamh_c(self.head, gh, self.h_mu, self.h_nu, torch.tensor(lr, device=gh.device), self.b1, self.b2,
+                 torch.tensor(1 - self.b1 ** self.t, device=gh.device), torch.tensor(1 - self.b2 ** self.t, device=gh.device),
+                 self.eps)
+        # Adam on embedding + norms
+        wait("adam")
+        stats["gnorm_adam"] = clip_([p.grad for p in self.adam_params], self.mgn)
+        for grp in self.adam.param_groups:
+            grp["lr"] = adam_lr
+        self.adam.step()
+        return stats
+
+
+def lr_factor(t, total, decay=0.8):
+    """Levanter linear schedule, warmup 0, decay = int(0.8 * total) steps at the end, min_lr_ratio 0."""
+    decay_steps = int(decay * total)
+    stable = total - decay_steps
+    if t < stable:
+        return 1.0
+    return max(0.0, 1.0 - (t - stable) / decay_steps)
+
+
+# ----------------------------------------------------------------------------------------------------------- main
+def flops_per_token(c, T):
+    """levanter.utils.flop_utils.lm_flops_per_token (forward; attention counted over the full T x T map) and the
+    causal count (half the attention map)."""
+    D, I, L, H, V = c["hidden"], c["inter"], c["layers"], c["heads"], c["vocab"]
+    hd = D / H
+    mlp = 2 * 3 * D * I
+    qkv = 2 * D * (H * hd + 2 * c["kv_heads"] * hd)
+    attn_full = (2 * T * T * H * hd + 3 * T * T * H + 2 * T * T * hd * H) / T
+    dense = 2 * D * D
+    lev = L * (mlp + dense) + L * (qkv + attn_full) + 2 * D * V
+    causal = L * (mlp + dense + qkv) + L * (4 * (T / 2) * D) + 2 * D * V
+    return lev, causal
+
+
+def main():
+    args = parse()
+    dist.init_process_group("nccl")
+    rank, world = dist.get_rank(), dist.get_world_size()
+    local = int(os.environ.get("LOCAL_RANK", 0))
+    torch.cuda.set_device(local)
+    device = torch.device("cuda", local)
+    torch.backends.cuda.matmul.allow_tf32 = True   # f32 matmuls are only the Newton-Schulz iterations
+    clock.init(args.out)
+    T, B = args.seq_len, args.batch
+    assert B % world == 0
+    bl = B // world
+    if rank == 0:
+        os.makedirs(args.out, exist_ok=True)
+
+    model = M.Qwen3(dict(M.CONFIG, seq_len=T)).to(device)
+    model.init_weights(args.seed)
+    opt = MuonH(model)
+    c = model.c
+    n_params = sum(p.numel() for p in model.parameters())
+    rope = M.rope_tables(T, c["head_dim"], c["rope_theta"], device)
+    cos, sin = rope[0].repeat(bl, 1), rope[1].repeat(bl, 1)
+
+    global _ce_chunk_c
+    global _adamh_c
+    if args.compile:
+        M.compile_blocks()
+        _ce_chunk_c = torch.compile(_ce_chunk)
+        _adamh_c = torch.compile(_adamh)
+
+    train_toks = load_tokens(os.path.join(args.data, "train"))
+    loader = Loader(train_toks, T, B, rank, world, data_seed=42 + args.seed)
+    gW = torch.zeros_like(model.lm_head.weight)
+    group_of = {}
+    for p in opt.muon:
+        group_of[p] = "muon"
+    for p in opt.adam_params:
+        group_of[p] = "adam"
+    works = {"muon": [], "head": [], "adam": []}
+
+    emb = model.embed.weight
+    emb_rows = {}
+
+    def _reduce_hook(p):   # all-reduce each gradient as soon as autograd has it (overlaps the rest of the backward)
+        if p is emb and args.sparse_embed_reduce:   # exact: rows absent from the global batch are zero on every rank
+            idx = loader.uniq
+            rows = p.grad.index_select(0, idx)
+            emb_rows["v"] = (idx, rows)
+            works["adam"].append(dist.all_reduce(rows, op=dist.ReduceOp.AVG, async_op=True))
+            return
+        works[group_of[p]].append(dist.all_reduce(p.grad, op=dist.ReduceOp.AVG, async_op=True))
+
+    for p in group_of:
+        p.register_post_accumulate_grad_hook(_reduce_hook)
+
+    def wait(group):
+        for wk in works[group]:
+            wk.wait()
+        works[group] = []
+        if group == "adam" and emb_rows:
+            idx, rows = emb_rows.pop("v")
+            emb.grad.index_copy_(0, idx, rows)
+
+    w_mask = torch.ones(bl, T, device=device)
+    w_mask[:, -1] = 0
+    w_mask = w_mask.flatten()
+
+    def fwd_bwd(ids, cu, mx):
+        h = model.hidden(ids, cos, sin, cu, T)   # max_seqlen: the window length (an upper bound)
+        tgt = torch.roll(ids, -1)   # the last position of each window is masked, so the roll's wrap is unused
+        loss = ChunkedCE.apply(h, model.lm_head.weight, tgt, w_mask, args.ce_chunk, gW)
+        works["head"].append(dist.all_reduce(gW, op=dist.ReduceOp.AVG, async_op=True))
+        loss.backward()
+        model.lm_head.weight.grad = gW
+        return loss
+
+    # warm-up (compilation): two steps, then restore the initial weights and optimizer state (not clocked)
+    t_c = time.time()
+    init_model = {k: v.clone() for k, v in model.state_dict().items()}
+    for _ in range(2):
+        ids, cu, mx = loader.next(device)
+        fwd_bwd(ids, cu, mx)
+        opt.step(0.0, 0.0, wait)
+    torch.cuda.synchronize()
+    model.load_state_dict(init_model)
+    opt.buf = [b.zero_() for b in opt.buf]
+    opt.h_mu.zero_(), opt.h_nu.zero_()
+    opt.t = 0
+    opt.adam = torch.optim.Adam(opt.adam_params, lr=0.0, betas=(opt.b1, opt.b2), eps=opt.eps, weight_decay=0.0,
+                                fused=True)
+    for p in model.parameters():
+        p.grad = None
+    del init_model
+    loader = Loader(train_toks, T, B, rank, world, data_seed=42 + args.seed)   # restart the data order
+    compile_s = time.time() - t_c
+
+    lev_fpt, causal_fpt = flops_per_token(c, T)
+    peak = 989e12
+    wb = None
+    if rank == 0:
+        print(f"params {n_params/1e6:.1f}M, compile+warmup {compile_s:.0f}s, {B}x{T} tokens/step, steps {args.steps}",
+              flush=True)
+        if args.wandb:
+            try:
+                import wandb
+                # offline by default: an upload through the proxy once hung wandb.finish for > 10 min (w5480)
+                wb = wandb.init(project="nanotb", name=args.wandb, config=vars(args),
+                                mode=os.environ.get("NANOTB_WANDB_MODE", "offline"))
+            except Exception as e:   # logging must never kill a run
+                print("wandb off:", e, flush=True)
+        logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1)
+
+    # Reserve 180s for launcher, checkpoint and native-vocabulary 32K scoring.
+    deadline = _PROC_T0 + min(900., float(os.environ.get('NANOTB_BUDGET_SECONDS', 900))) - 180.
+    loop_start = time.perf_counter()
+    budget = deadline - loop_start
+    if budget <= 0: raise RuntimeError('native 32K setup exhausted training time')
+    peak_lr, peak_alr = 0.02 * args.lr_mult, 0.008 * args.lr_mult
+    step, losses, t_log = 0, [], time.time()
+    last_t = 0.0
+    prof = None
+    while True:
+        if args.profile and step == args.profile:
+            prof = torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA])
+            prof.__enter__()
+        if prof is not None and step == args.profile + 3:
+            prof.__exit__(None, None, None)
+            if rank == 0:
+                print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=45, max_name_column_width=90), flush=True)
+                prof.export_chrome_trace(os.path.join(args.out, "trace.json"))
+            break
+        ids, cu, mx = loader.next(device)
+        clock.start()
+        t_eff = step
+        if args.time_schedule and math.isfinite(budget) and budget > 0:
+            t_eff = max(step, args.steps * (time.perf_counter() - loop_start) / budget)
+        schedule = torch.tensor(t_eff, dtype=torch.float64, device=device)
+        dist.broadcast(schedule, src=0)  # all replicas must use identical learning rates
+        t_eff = schedule.item()
+        f = lr_factor(t_eff, args.steps)
+        loss = fwd_bwd(ids, cu, mx)
+        st = opt.step(peak_lr * f, peak_alr * f, wait)
+        for p in model.parameters():
+            p.grad = None
+        step += 1
+        go = clock.stop()
+        stop_flag = torch.tensor(int(not go or time.perf_counter() >= deadline),device=device)
+        dist.broadcast(stop_flag, src=0)
+        go = not stop_flag.item()
+        losses.append(loss.detach())
+        if rank == 0 and (step % args.log_every == 0 or step <= 3):
+            ls = torch.stack(losses).float()
+            dist_t = clock.total() - last_t
+            n_steps = len(losses)
+            last_t = clock.total()
+            dt = dist_t / n_steps
+            rec = {"step": step, "loss": ls.mean().item(), "lr_factor": f, "t_eff": t_eff, "step_s": dt,
+                   "clock_s": clock.total(), "tok_s": B * T / dt,
+                   "mfu_levanter": lev_fpt * 3 * B * T / dt / (world * peak),
+                   "mfu_causal": causal_fpt * 3 * B * T / dt / (world * peak),
+                   **{k: v.item() for k, v in st.items()}}
+            losses = []
+            print(json.dumps(rec), flush=True)
+            logf.write(json.dumps(rec) + "\n")
+            if wb:
+                wb.log({f"train/{k}": v for k, v in rec.items()}, step=step)
+        elif rank != 0 and step % args.log_every == 0:
+            losses = []
+        if not go or step >= args.steps or (args.max_steps and step >= args.max_steps):
+            break
+
+    train_s = clock.total()
+    if rank == 0:
+        torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+        json.dump({"model": c, "args": vars(args)}, open(os.path.join(args.out, "config.json"), "w"), indent=1)
+        shutil.copy(os.path.join(args.data, "tokenizer", "tokenizer.json"), os.path.join(args.out, "tokenizer.json"))
+        summ = {"steps": step, "train_seconds": train_s, "step_s_mean": train_s / max(step, 1),
+                "compile_s": compile_s, "lr_mult": args.lr_mult}
+        json.dump(summ, open(os.path.join(args.out, "summary.json"), "w"), indent=1)
+        print("SUMMARY", json.dumps(summ), flush=True)
+    # leave the process group before W&B finishes: rank 0's upload can outlast the NCCL watchdog while the other ranks
+    # wait in a barrier (w5445, w5446 died with collective timeouts after SUMMARY); W&B runs offline under the judge anyway
+    dist.barrier()
+    dist.destroy_process_group()
+    if rank == 0 and wb:
+        wb.summary.update(summ)
+        wb.finish()
+
+
+if __name__ == "__main__":
+    main()
