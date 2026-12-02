@@ -1,0 +1,1 @@
+{"group":"A","issue":"9ba8607","dev_bpb":null,"submission_sha256":null,"notes":"Matched 384-update CPU horizon, gated with versus without K/V convolution; first 128 input crops matched against prior run digest, LR rescheduled for 384."}
