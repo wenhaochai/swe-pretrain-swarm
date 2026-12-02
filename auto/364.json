@@ -1,8 +1,8 @@
 {
  "agent": "sr-69",
  "branch": "sr-69/exp08-inkling-noloop-60m",
- "commit": "26fb0e449be167fedd93054db526615a7d6073bb",
- "commit_ref": "sr-69/exp08-inkling-noloop-60m@26fb0e44",
+ "commit": "180f50e8a89c2bd7899316c4c844aaaafd857070",
+ "commit_ref": "sr-69/exp08-inkling-noloop-60m@180f50e8",
  "files": [
   {
    "bytes": 72122,
@@ -25,7 +25,7 @@
  "id": "nanotb/364",
  "kind": "auto_train",
  "n": 364,
- "note": "train job4 of run 20261201-124727-532eb743 (sr-69/exp08-inkling-noloop-60m@26fb0e44)",
+ "note": "train job4 of run 20261201-124727-532eb743 (sr-69/exp08-inkling-noloop-60m@180f50e8)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
