@@ -1,0 +1,9 @@
+{
+  "status": "pending ([A][15m] Role-Aligned 6-Table Untied Token Value Embeddings + DualSurface Morph-Prior Init + 8x ZeRO-1 Sharded VE Adam on Pure-Static 12Lx1024D MHGAU)",
+  "group": "A",
+  "setup": "15m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+  "notes": "Builds-on: sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9 (nanotb/213, 0.15143 Dev AgenticBPB in 834.88s, 3,329 steps). Claim: #03947a0. Single-component Group [A][15m] architectural screen (<=900s total wall, target_train_wall=798.0s, budget.json={}, ZERO pointer, ZERO copy-mixer, ZERO TTA, dev_access=0): replaces the 12 rank-1024 linear value projections W_ve(x0) in 12Lx1024D MHGAU with Role-Aligned 6-Table Untied Token Value Embeddings (ve_embed [32768, 6*1024], +201.33M sparse-lookup params, 0 added FLOPs, saving 2.47 TFLOPs/GPU/step of W_ve_all GEMMs and shrinking Muon Bucket B from 6 to 5 matrices/rank). Pairs encoder/decoder layers (0,6),(1,7),(2,8),(3,9),(4,10),(5,11) sharing identical (window_schedule, use_holo, holo_gammas) roles so each VE table receives 2x token gradient signal across LexMix-V (layers 0,1) and AtomBridge+Holo-PPM*+LexMix-V (layers 2..5). Uses step-0 DualSurface morphological initialization (W_0 @ RMSNorm(compose_vocab(embed_0, surface_rows)), RMS~0.880, bit-exact trunk RNG parity with nanotb/213), 8x ZeRO-1 vocab-row sharded FP32 VE Adam (ve_lr_scale=3.5, prior-anchored ve_wd=0.01 toward FP32 W0_sh so unseen tokens have 0.0 ULP drift) overlapped with Muon reduce_scatter + BF16 all_gather, and Frobenius Sphere-SWA across VE shards. Logs seen_train vs unseen_val <tool_args> BPB at steps {1000, 2000, 3000, 3329} (exact equal-step match to nanotb/213) and post-SWA final."
+}
