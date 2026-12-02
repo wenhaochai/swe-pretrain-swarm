@@ -1,11 +1,11 @@
 {
-  "submission_sha256": "5f12da35587a19e58e73f9f08ba9902642bf8d016f07e1fb43c164293702144b",
+  "submission_sha256": "7da0433229894b3ffd2d0646515a6eb172526aeed0af903456d8fb7762915411",
   "seed": 0,
   "status": "staged",
   "group": "B",
   "budget_tier": "60m",
   "closest": "sr-44/exp10-full-pema-dualsurf-dsir-60m",
-  "builds_on": "sr-44/exp11-sub10-schema-dsir-15m, sr-53/system-body-token@d0609844, sr-68/exp06b-deep24-extra-60m",
-  "new": "[B][60m] Pure-static 24L x 1024D x 2048M (stage3_double_batch=0 VRAM guard, target_train_wall=3465s, K=1, swa_k=64, tta=False) with zero-hardcoding Structural Twin-Schema Alignment + Online-DSIR over /data/train/extra/* (7 active subsets: b4, c11, c12, b1, a, b3, c8 = ~8.5B+ resolved=1 <think> multilingual tokens across >3,800 repos) + zero-hardcoding SystemBodyMacro + unnormalized cross-repo PPS q_raw.",
+  "builds_on": "sr-44/exp11-sub10-schema-dsir-15m, sr-32/exp06c-b15m-sub10-dsir-pdlw@1aed36b3, sr-54/static-meta-load@3670bc09, sr-53/system-body-token@d0609844",
+  "new": "[B][60m] Pure-static 24L x 1024D x 2048M (stage3_double_batch=0, target_train_wall=3470s, swa_k=64, tta=False) combining zero-hardcoding Structural Twin-Schema Alignment + Online-DSIR over /data/train/extra/* (7 active subsets) + Policy-Decoupled Loss Weighting (PDLW: 1.0x grounded copy/src, 0.30x off-policy reply/tc_shell, 0.72x native / 0.45x aligned ungrounded synth) + zero-hardcoding SystemBodyMacro + meta-device M.load (-5.5s judge load).",
   "notes": "Verified on real /data/train + all 20 /data/train/extra/* subsets, 2-rank loopback DDP smoke, and M.load checks (roundtrip=True, offsets=True, causal=0.0, stateless=0.0)."
 }

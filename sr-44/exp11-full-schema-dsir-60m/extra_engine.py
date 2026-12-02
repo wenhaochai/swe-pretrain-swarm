@@ -981,6 +981,18 @@ def _pad_tail_2048_local(ids: np.ndarray, pos: int, T: int, eos_id: int):
             ids[pos + 2047:T:2048] = eos_id
 
 
+# Policy-Decoupled Loss Weighting (PDLW; Levine et al., 2020) uint8 category remap LUTs (`0.000 ms` GPU overhead):
+#   0:tool_dead, 1:sys, 2:user, 3:think_dead, 7:args_copy, 8:copy_src -> unchanged (`1.0x` grounded state/copy dynamics)
+#   4:reply, 5:tc_shell -> 9 (`extra_tc_reply`: damped off-policy controller/reply prior, MTP=0)
+#   6:args_synth -> 10 (`extra_synth_native` on native-schema subsets) or 11 (`extra_synth_aligned` on aligned subsets)
+_PDLW_LUT_NATIVE = np.array(
+    [0, 1, 2, 3, 9, 9, 10, 7, 8, 9, 10, 11, 0, 0, 0, 0], dtype=np.uint8
+)
+_PDLW_LUT_ALIGNED = np.array(
+    [0, 1, 2, 3, 9, 9, 11, 7, 8, 9, 10, 11, 0, 0, 0, 0], dtype=np.uint8
+)
+
+
 class ExtraCorpusEngine:
     """Async per-rank background streamer delivering pre-tokenized, pre-tagged T-length bins."""
 
@@ -1004,6 +1016,7 @@ class ExtraCorpusEngine:
         init_skip_step: int = 2500,
         sub10_match: bool = False,
         dup_prompt_rel: float = 0.15,
+        use_pdlw: bool = True,
     ):
         self.plan = plan
         self.ctok = ctok
@@ -1011,6 +1024,7 @@ class ExtraCorpusEngine:
         self.encode_fn = encode_fn
         self.bos_id = int(ctok.bos_id)
         self.eos_id = int(ctok.eos_id)
+        self.use_pdlw = bool(use_pdlw)
         self.excl_repos = {canon_repo_key(r) for r in excl_repos if r} if excl_repos else set()
         self.train_all_repos = {canon_repo_key(r) for r in train_all_repos if r} if train_all_repos else set()
         self.train_res0_only_repos = {canon_repo_key(r) for r in train_res0_only_repos if r} if train_res0_only_repos else set()
@@ -1239,6 +1253,9 @@ class ExtraCorpusEngine:
             full_ids[-1] = self.eos_id
 
             full_cats = self.tagger.tag_session_slice(full_ids[:-1], 0, L_full)
+            if self.use_pdlw:
+                lut = _PDLW_LUT_ALIGNED if cur.align_rt is not None else _PDLW_LUT_NATIVE
+                full_cats = lut[np.minimum(full_cats, 15)]
             doc_elig = None
             if cur.mask_empty_args and self._is_args_key_tok is not None and _RE_EMPTY_ARGS.search(txt) is not None:
                 pb = self._pb
