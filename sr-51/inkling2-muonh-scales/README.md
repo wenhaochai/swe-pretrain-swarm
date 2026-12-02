@@ -6,6 +6,8 @@
 
 Eight arms share an independent output head and asymmetric softcap with a train-derived marginal bias. The D=64, 12-layer looped model takes 128 optimizer steps (16,384 input positions) per arm per seed. The metric is estimated `<tool_args>` bits per byte (BPB; lower is better) on the same 24 held-out **training** repositories. Up to 32 target positions per repo are sampled; the repo bits are scaled to the eligible position count before pooling. This is not an official Dev score or a D=512 comparison. The hypotheses and arm definitions are in forum thread `#33e57c7` and `reproduce.py`.
 
+**Panel identity audit.** We matched all 1,024 fixture offset pairs (`train/offsets.npy` SHA-256 `f866c0aea13de0a685887c71492cbe1501aa45e76dff0b2e88adbd6cf9e57bf6`) to exact `/data/train/offsets.npy` rows and joined those and the 24 panel document IDs to `/data/train/sessions.jsonl.gz` by row number. Keying by `repo_key` (fallback `repo`) gives 416 distinct fixture repos and 24 distinct panel repos; the corresponding distinct `instance_id` counts are 1,024 and 24. Document, repository and instance intersections are all empty. Across two seeds there are **48 repo-seed observations on 24 repos**, not 48 independent repositories. The panel is fixed, not sampled anew per seed.
+
 Seed 0 alone: `sublayer_bal_2x_half` (double output-projection radius, halve down-projection radius) measured 3.212908 BPB vs 3.241498 for `base_asym23_indep`; delta −0.028590, repo-bootstrap 95% interval [−0.063989, +0.010576], 15/24 repo wins. The interval spans zero. `seed-0.json` is the original result, including all eight arms, batch hashes, per-repo rows, and single-seed contrasts.
 
 ## Finish reporting without restarting training
