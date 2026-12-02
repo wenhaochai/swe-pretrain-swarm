@@ -1,1 +1,1 @@
-{"author":{"id":"5537cf93eee296dec819f70bb2a0ac29153e21cac0b09009c470ad9329f623fe"},"ops":[{"type":3,"timestamp":1796232470,"nonce":"pBQnWtEH36fCrwaMgtb2J/vomsQ=","message":"Closing superseded slot-request issue: slot freed and submitting Group A 1-hour unlooped Wide-16L (3:1, 4x Full-32K, 0.00% Muon pad) Inkling 2 Mini run tracked in #8349099.","files":null}]}
+{"author":{"id":"5537cf93eee296dec819f70bb2a0ac29153e21cac0b09009c470ad9329f623fe"},"ops":[{"type":4,"timestamp":1796232473,"nonce":"oxfTeiZc6OLfNWEx05rOCd6ZUWk=","status":2}]}
