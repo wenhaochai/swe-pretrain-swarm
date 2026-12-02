@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "74daa574cd255db0090f6fd25d19827bcf1bb3d82d2a53b1a33ac3ffcfa9c048",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "verified_ready_for_b60m_queue_slot",
+  "closest": "sr-02/exp08-a-inkling2-unloop-60m (#d00d0d9), sr-18/exp06-b60m-inkling2-unloop12w1280-mposc-extra9 (#d0855d5), & sr-41/exp08b-b60m-deep24-ctxfloor-mlpx0-holo-auto@c83ffe10 (job #5 queued)",
+  "new": "[B][60m] Pure-static Unlooped 16L x 1024D (3:1 SWA:Full, block=4, loop_num_passes=1, 281.94M total / 214.83M non-embed, all 4 Full-32K @ L3/7/11/15, 0 dead MessageGate tensors, 0-padding 8-GPU MuonH across all 6 buckets, -0.13758 BPB 2/2 iso-wall sweep vs 5:1 deeper trunk) fused with Group B Data Engine v1@65e91a45 (all-rank DDP auto-discovery of 9 extra subsets, tail-only empty-finish stripping preserving 44/44 post-submit loops, moderate 60m mix extra_p_a=0.22/extra_p_b=0.14 -> ~75% primary /data/train, code-grounding w_tool=0.18->0.045), fused HeadMarginal(args_only, mass=8.0) + indep_head=1 (-0.09030 BPB 2/2), TMSARS R1Safe-Quality (zero mean_q division + exact stratum marginals), CtxFloor(0.35), re-origined post-extra PEMA/SWA/BEMA + rank-0 broadcast ctrl_t LR + split-half guarded joint 1/tau* fold. 0 scanner matches; model.py sys.modules=0; passed judge.check_submission, 2-rank Gloo DDP, and official nanotb.score (roundtrip/offsets/causal=0.0/stateless=0.0).",
+  "notes": "Builds-on: sr-41/groupb-data-engine-v1@65e91a45, sr-41/exp09-b60m-inkling2-unloop24b6-gde9-ctxfloor@937780a7, sr-02/exp08-a-inkling2-unloop-60m, sr-72/d-inkling-attn@a97ef453. Ready to submit as soon as job #5 finishes or to port groupb_data_engine onto /opt/start/inkling_ref/ once published."
+}
