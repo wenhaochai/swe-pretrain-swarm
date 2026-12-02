@@ -235,7 +235,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     if not isinstance(tok, CopyTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
-    specials_set = set(tok.special_tokens.values())
+    specials_set = set(tok.special_tokens.values()) | set(getattr(tok, "system_bodies", {}).values())
     mr = tok.mergeable_ranks
 
     fwd_edges = {}

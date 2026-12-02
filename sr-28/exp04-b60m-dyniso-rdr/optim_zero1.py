@@ -346,6 +346,8 @@ class ShardedSplitMuonH:
                 fast_p.append(blk.ss_gain)
             if blk.rec_lin is not None:
                 fast_p.extend([blk.rec_lin, blk.rec_log])
+            if getattr(blk, "k_ro_bias", None) is not None:
+                fast_p.append(blk.k_ro_bias)
             if getattr(blk, "holo_logit", None) is not None:
                 fast_p.extend([blk.holo_logit, blk.atom_q, blk.atom_k])
             if blk.s_iso is not None:
@@ -690,7 +692,7 @@ class ShardedSplitMuonH:
         return live_adam_backup
 
     @torch.no_grad()
-    def pema_update(self, gamma: float = 6.94):
+    def pema_update(self, gamma: float = 1.94):
         """Accumulates online EDM2 Power-EMA (`w_t = (gamma + 1) / (t + gamma)`) over ZeRO-1 sharded FP32 weights."""
         self.pema_steps += 1
         if self._pema_P_sh is None:

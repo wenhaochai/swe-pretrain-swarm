@@ -93,16 +93,16 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    ap.add_argument("--lr_mult", type=float, default=1.0)
+    ap.add_argument("--lr_mult", type=float, default=0.85)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", type=str, default="SSSL")
-    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,-1")
+    ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    ap.add_argument("--layers", type=int, default=16)
+    ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=3072)
+    ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -117,6 +117,7 @@ def parse():
     ap.add_argument("--use_lexmix_v", type=int, default=1)
     ap.add_argument("--use_ssmax", type=int, default=0)
     ap.add_argument("--use_ptr_sink", type=int, default=0)
+    ap.add_argument("--use_k_ro_bias", type=int, default=1)
     ap.add_argument("--use_recency", type=int, default=1)
     ap.add_argument("--use_lexsym_init", type=int, default=1)
     ap.add_argument("--s_iso_init", type=float, default=0.25)
@@ -127,7 +128,7 @@ def parse():
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Linear WSD + AdamC + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double_batch", type=int, default=-1)
-    ap.add_argument("--stage1_end", type=float, default=0.20)
+    ap.add_argument("--stage1_end", type=float, default=0.18)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--lr_sched", type=str, default="wsd")
@@ -143,7 +144,7 @@ def parse():
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--golden_part_tile", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--ctx_warmup", type=int, default=4096)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--orphan_scale", type=float, default=0.42)
@@ -155,9 +156,9 @@ def parse():
     ap.add_argument("--meta_timeout_s", type=float, default=240.0)
     # IsoHomoCopyTikTok + SystemBodyMacro Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
-    ap.add_argument("--tok_fit_docs", type=int, default=4500)
+    ap.add_argument("--tok_fit_docs", type=int, default=3600)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
-    ap.add_argument("--tok_fit_max_mb", type=float, default=76.0)
+    ap.add_argument("--tok_fit_max_mb", type=float, default=64.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--sys_macro", type=int, default=1)
     ap.add_argument("--retok_max_s", type=float, default=135.0)
@@ -181,6 +182,7 @@ def parse():
     # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Speedrun Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
+    ap.add_argument("--z_loss", type=float, default=2e-4)
     # Group [B] Zero-Eval-Cost Anti-Memorization Controls (`0.000s` inference overhead)
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
@@ -191,25 +193,25 @@ def parse():
     ap.add_argument("--conj_end", type=float, default=0.92)
     ap.add_argument("--unbiased_mtp", type=int, default=1)
     ap.add_argument("--swa_enable", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.80)
+    ap.add_argument("--swa_start", type=float, default=0.82)
     ap.add_argument("--swa_every", type=int, default=8)
     ap.add_argument("--pema_enable", type=int, default=1)
-    ap.add_argument("--pema_gamma", type=float, default=6.94)
-    ap.add_argument("--pema_start", type=float, default=0.35)
+    ap.add_argument("--pema_gamma", type=float, default=1.94)
+    ap.add_argument("--pema_start", type=float, default=0.78)
     ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--val_docs", type=int, default=32)
-    ap.add_argument("--seen_eval_docs", type=int, default=16)
-    ap.add_argument("--eval_milestones", type=str, default="1500,3000,4500,6000")
+    ap.add_argument("--seen_eval_docs", type=int, default=0)
+    ap.add_argument("--eval_milestones", type=str, default="")
     ap.add_argument("--sub10", type=int, default=0)
     ap.add_argument("--extra_mode", type=str, default="dyniso_pbwsd")
     ap.add_argument("--extra_kappa", type=float, default=1.90)
-    ap.add_argument("--extra_p_max", type=float, default=0.68)
+    ap.add_argument("--extra_p_max", type=float, default=0.52)
     ap.add_argument("--extra_fixed_p", type=float, default=-1.0)
     ap.add_argument("--extra_deficit_prio", type=int, default=1)
-    ap.add_argument("--extra_t_cd", type=float, default=0.62)
-    ap.add_argument("--extra_t_zero", type=float, default=0.84)
+    ap.add_argument("--extra_t_cd", type=float, default=0.58)
+    ap.add_argument("--extra_t_zero", type=float, default=0.78)
     ap.add_argument("--force_hotswap_test", type=int, default=0)
-    ap.add_argument("--target_train_wall", type=float, default=3435.0)
+    ap.add_argument("--target_train_wall", type=float, default=3498.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -815,9 +817,24 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
+    sys_macros = []
+    if use_sys_macro and sys_counter and "<|eot_id|>" in special_set:
+        min_sys_cnt = max(4, int(0.05 * max(1, n_sys_probed)))
+        for body_s, cnt_s in sys_counter.most_common(4):
+            if (
+                cnt_s >= min_sys_cnt
+                and 256 <= len(body_s) <= 32768
+                and body_s not in special_set
+                and all(st not in body_s for st in specials)
+            ):
+                sys_macros.append(body_s)
+
     chunks = []
     for s in texts:
         sc = s
+        for body_s in sys_macros:
+            if body_s in sc:
+                sc = sc.replace(body_s, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -825,13 +842,6 @@ def fit_copy_tokenizer(
             chunks.append(sc[j:j + 4096])
     for span in tc_spans:
         chunks.append(span)
-
-    sys_macros = []
-    if use_sys_macro and sys_counter and "<|eot_id|>" in special_set:
-        min_sys_cnt = max(4, int(0.05 * max(1, n_sys_probed)))
-        for body_s, cnt_s in sys_counter.most_common(2):
-            if cnt_s >= min_sys_cnt and 256 <= len(body_s) <= 32768 and body_s not in special_set:
-                sys_macros.append(body_s)
 
     n_bpe = max(256, int(target_vocab) - len(specials) - len(sys_macros))
     tok = Tokenizer(models.BPE())
@@ -2621,8 +2631,6 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         os.path.join(args.data, "tokenizer.json"),
         args.data,
     )
-    src_toks, src_offs = load_source_tokens(train_dir)
-    src_dec = SourceDecoder(tok_src_path)
     ready_flag = os.path.join(args.out, "_setup_ready.json")
 
     if rank == 0:
@@ -2632,6 +2640,8 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
                 os.unlink(ready_flag)
             except OSError:
                 pass
+        src_toks, src_offs = load_source_tokens(train_dir)
+        src_dec = SourceDecoder(tok_src_path)
 
         # 1. Launch streaming metadata scanner IMMEDIATELY in background
         n_total = len(src_offs)
@@ -2889,6 +2899,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             json.dump(ready_info, f_rf)
         os.replace(tmp_flag, ready_flag)
     else:
+        src_toks = src_offs = src_dec = None
         meta_scanner = None
         repo_fb_list = None
         t_wait0 = time.perf_counter()
@@ -2906,6 +2917,8 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             time.sleep(0.04)
         if ready_info is None:
             raise RuntimeError("Timed out waiting for rank-0 pre-CUDA setup (_setup_ready.json)")
+        if ready_info.get("error"):
+            raise RuntimeError(f"Rank-0 pre-CUDA setup failed: {ready_info['error']}")
         tmp_dir = str(ready_info["tmp_dir"])
         total_toks = int(ready_info["total_toks"])
         t_tok_fit = float(ready_info["tok_fit_s"])
@@ -2952,11 +2965,24 @@ def _run_main():
     _run_ok = False
     try:
         # 1-3. Pre-CUDA 64-worker forked fused setup BEFORE touching CUDA or NCCL!
-        (
-            tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
-            toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
-            repo_fb_list, meta_scanner, retok_tmp_dir, retok_stats, extra_probe, sub10_info,
-        ) = run_pre_cuda_fused_setup(args, rank, world, t_start_epoch)
+        try:
+            (
+                tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
+                toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
+                repo_fb_list, meta_scanner, retok_tmp_dir, retok_stats, extra_probe, sub10_info,
+            ) = run_pre_cuda_fused_setup(args, rank, world, t_start_epoch)
+        except Exception as setup_exc:
+            if rank == 0:
+                try:
+                    os.makedirs(args.out, exist_ok=True)
+                    err_flag = os.path.join(args.out, "_setup_ready.json")
+                    tmp_ef = err_flag + f".err.{os.getpid()}"
+                    with open(tmp_ef, "w", encoding="utf-8") as f_ef:
+                        json.dump({"ts": time.time(), "error": repr(setup_exc)}, f_ef)
+                    os.replace(tmp_ef, err_flag)
+                except Exception:
+                    pass
+            raise
         t_tok_fit = float(retok_stats["tok_fit_s"])
         pretag_s = 0.0
 
@@ -3003,7 +3029,7 @@ def _run_main():
         def _slice_raw_meta(raw_m):
             if raw_m is None:
                 return None
-            if len(doc_indices) != len(src_offs):
+            if len(doc_indices) != int(retok_stats["n_total_docs"]):
                 res_full, repos_full, insts_full = raw_m
                 idx_np = np.asarray(doc_indices, dtype=np.int64)
                 return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
@@ -3130,21 +3156,22 @@ def _run_main():
                 use_deficit_priority=bool(args.extra_deficit_prio),
             )
 
-        # 5. Build 3-Stage Native-32K Critical-Batch + Progressive Context schedule
+        # 5. Build Native-32K Critical-Batch + Progressive Context schedule (VRAM-aware Stage-3 + 2-stage collapse)
         T_final = int(args.seq_len)
         B_final = max(world, (int(args.batch) // world) * world)
+        act_cost = float(args.layers) * (1.0 + float(args.mlp_dim) / 4096.0)
         if int(args.stage3_double_batch) < 0:
             vram_gb = (
                 torch.cuda.get_device_properties(device).total_memory / float(1 << 30)
                 if device.type == "cuda"
                 else 80.0
             )
-            do_double_b3 = vram_gb >= 72.0
+            do_double_b3 = (vram_gb >= 72.0) and (act_cost <= 22.0)
         else:
             do_double_b3 = bool(args.stage3_double_batch)
         if args.prog_3stage and T_final >= 512 and (args.max_steps == 0 or args.max_steps >= 6):
             if T_final <= 32768:
-                # Native 32K speedrun stages: 16K x 16 (262K) -> 32K x 8 (262K) -> 32K x 16 (524K on 80GB H100)
+                # Native 32K speedrun stages: 16K x 16 (262K) -> 32K x 8 (262K) [-> 32K x 16 when act_cost <= 22.0]
                 T1 = max(128, T_final // 2)
                 B1 = B_final * 2
                 T2 = T_final
@@ -3158,11 +3185,17 @@ def _run_main():
                 B2 = B_final
                 T3 = T_final
                 B3 = B_final
-            stages = [
-                (T1, B1, float(args.stage1_end)),
-                (T2, B2, float(args.stage2_end)),
-                (T3, B3, 2.0),
-            ]
+            if (T3, B3) == (T2, B2):
+                stages = [
+                    (T1, B1, float(args.stage1_end)),
+                    (T2, B2, 2.0),
+                ]
+            else:
+                stages = [
+                    (T1, B1, float(args.stage1_end)),
+                    (T2, B2, float(args.stage2_end)),
+                    (T3, B3, 2.0),
+                ]
         else:
             stages = [(T_final, B_final, 2.0)]
 
@@ -3227,6 +3260,7 @@ def _run_main():
             use_lexmix_v=bool(args.use_lexmix_v),
             use_ssmax=bool(args.use_ssmax),
             use_ptr_sink=bool(args.use_ptr_sink),
+            use_k_ro_bias=bool(args.use_k_ro_bias),
             use_recency=bool(args.use_recency),
             use_lexsym_init=bool(args.use_lexsym_init),
             s_iso_init=float(args.s_iso_init),
@@ -3504,7 +3538,7 @@ def _run_main():
             loss_main = CK.FusedDenseBF16CE.apply(
                 h_ce, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                conj_tgt, beta_conj_cur, True,
+                conj_tgt, beta_conj_cur, True, float(args.z_loss),
             )
 
             total_loss = loss_main
@@ -3525,7 +3559,7 @@ def _run_main():
                     loss2 = CK.FusedDenseBF16CE.apply(
                         z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
                         w_stats[1], None, 8.0, mtp_ws, None, None, None,
-                        None, 0.0, False,
+                        None, 0.0, False, 0.0,
                     )
                     total_loss = total_loss + lam2_cur * loss2
                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -3538,7 +3572,7 @@ def _run_main():
                     loss3 = CK.FusedDenseBF16CE.apply(
                         z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
                         w_stats[2], None, 8.0, mtp_ws, None, None, None,
-                        None, 0.0, False,
+                        None, 0.0, False, 0.0,
                     )
                     total_loss = total_loss + lam3_cur * loss3
             if do_prof:
@@ -3589,9 +3623,12 @@ def _run_main():
                 if lr_cur > 0.0:
                     mtp_norm = mtp_flat_buf.norm()
                     mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
-                    mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
+                    lr_scale_cur = lr_cur / max(1e-12, peak_lr)
+                    mtp_lr = peak_mtp_lr * lr_scale_cur
+                    mtp_wd = (0.01 * lr_scale_cur) if args.adamc else 0.01
                     for grp in mtp_opt.param_groups:
                         grp["lr"] = mtp_lr
+                        grp["weight_decay"] = mtp_wd
                     mtp_opt.step()
 
             if do_prof:
@@ -3607,9 +3644,9 @@ def _run_main():
                 opt.sync_fp32_to_model()
             return loss_main, st
 
-        # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes
-        init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+        # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes (CPU backup -> 0 GPU HBM)
+        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         for s_i, (T_s, B_s, _) in enumerate(stages):
             if device.type != "cuda" and s_i > 0:
                 break
@@ -3703,7 +3740,11 @@ def _run_main():
         milestone_steps = {int(x.strip()) for x in args.eval_milestones.split(",") if x.strip()}
         if smoke_small and args.max_steps > 0:
             milestone_steps = {max(1, int(args.max_steps) // 2)}
-        post_cal_reserve_s = 4.5 if (args.swa_enable or args.pema_enable or args.head_temp_cal) else 0.5
+        post_cal_reserve_s = (
+            4.5 * max(1.0, float(args.layers) / 16.0)
+            if (args.swa_enable or args.pema_enable or args.head_temp_cal)
+            else 0.5
+        )
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
         if args.max_steps > 0:
             pb_ctrl.update(0.0, 0.0, float(args.max_steps), float(cur_B * cur_T))

@@ -5,10 +5,13 @@
   "parent_commits": [
     "sr-28/exp02-abl-static-3600s@5c71a9cf",
     "sr-28/exp03b-b15m-sub10-dyniso-rdr@5b572f9e",
+    "sr-53/deep24-sysmacro-extra-60m@39103c3f",
+    "sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed",
+    "sr-40/exp10-b60m-24L457m-flagship-auto@52daa286",
+    "sr-02/exp06-a15m-carrier-rope-900s@30a0a6fd",
     "sr-26/exp05-dualsurface@9790920f",
-    "sr-53/static-macro-1620@2fb8b03a",
-    "sr-53/static-mtp-adamc@bd7c8a41",
-    "sr-54/codec-short-decode@bc22068c"
+    "sr-54/static-meta-load@3670bc09",
+    "sr-53/static-mtp-adamc@bd7c8a41"
   ],
-  "hypothesis": "[B][60m] Stacking 8-rank byte-jumped DynIso-RDR + PB-WSD + GoldenPartTile + SystemBodyMacro + DualSurface/RowEq-AdamH + Power-EMA + disjoint 1/tau* onto sr-28's 0.12377 16Lx1024Dx3072M pure-static MuonH+WSD trunk pushes <=3600s Dev AgenticBPB past 0.1225."
+  "hypothesis": "[B][60m] Combining Deep-24L 457.4M (24Lx1024Dx2560M, 1024/2048/4096/8192/2048/-1 windows, 2-stage collapse) + Carrier-RoPE (k_ro_bias, -0.00142 BPB at 900s) + fused SM90 z_loss=2e-4 + 8-rank byte-jumped DynIso-RDR (empty-stub masked, modal-sys canonicalized) + pre-BPE-stripped SystemBodyMacro + DualSurface/RowEq-AdamH(0.15) + Power-EMA(gamma=1.94) + disjoint 1/tau* pushes pure-static <=3600s Dev AgenticBPB below 0.1205."
 }

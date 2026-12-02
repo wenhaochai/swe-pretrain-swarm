@@ -44,8 +44,8 @@ CONFIG = dict(
     eos_id=32758,
     eot_id=-1,
     hidden=1024,
-    mlp_dim=3072,
-    layers=16,
+    mlp_dim=2560,
+    layers=24,
     heads=16,
     kv_heads=16,
     gate_groups=2,
@@ -63,12 +63,13 @@ CONFIG = dict(
     use_ptr_sink=False,
     use_recency=True,
     use_lexsym_init=True,
+    use_k_ro_bias=True,
     s_iso_init=0.25,
     ctw0_diag_init=0.5,
     ctw0_bias_init=-2.0,
     holo_gammas=(0.35, 0.65, 0.82),
     atom_init=0.25,
-    window_schedule=(1024, 2048, 4096, -1),
+    window_schedule=(1024, 2048, 4096, 8192, 2048, -1),
     window_pattern="SSSL",
     short_window=2048,
     rope_theta=1000000.0,
@@ -364,6 +365,7 @@ def gau_pre(
     cos, sin, doc_keep, log_pos, sink_mask,
     H: int, KV: int, hd: int, r_dim: int, veg_dim: int,
     do_shift: bool, use_holo: bool, use_lexmix_v: bool, eps: float,
+    k_ro_bias=None,
 ):
     """Exact eager/CPU fallback pre-attention GAU projection (HoloPPM*-AtomBridge-LexMix-IsoCTW)."""
     N = x.shape[0]
@@ -397,6 +399,8 @@ def gau_pre(
             qf = torch.cat([qf[:, :, :32] * ss_scale, qf[:, :, 32:]], dim=-1)
         else:
             qf = qf * ss_scale
+    if k_ro_bias is not None and r_dim == 32:
+        kf = torch.cat([kf[:, :, :32] + k_ro_bias.view(1, KV, 32).float(), kf[:, :, 32:]], dim=-1)
     qf = apply_partial_rope_f32(qf, cos, sin, r_dim)
     kf = apply_partial_rope_f32(kf, cos, sin, r_dim)
 
@@ -573,6 +577,11 @@ class MHGAULayer(nn.Module):
             self.k_sink = nn.Parameter(torch.zeros(EKV))
         else:
             self.register_parameter("k_sink", None)
+        self.use_k_ro_bias = bool(c.get("use_k_ro_bias", False)) and (r_dim == 32)
+        if self.use_k_ro_bias:
+            self.k_ro_bias = nn.Parameter(torch.zeros(KV * 32))
+        else:
+            self.register_parameter("k_ro_bias", None)
         if self.use_ctw:
             self.w_ctw0 = nn.Parameter((torch.eye(H) * self.ctw0_diag_init).reshape(-1))
             self.b_ctw0 = nn.Parameter(torch.full((H,), self.ctw0_bias_init))
@@ -632,6 +641,7 @@ class MHGAULayer(nn.Module):
             cos, sin, doc_keep, log_pos, sink_mask,
             self.H, self.KV, self.hd, self.r_dim, self.veg_dim,
             self.do_shift, self.use_holo, self.use_lexmix_v, self.eps,
+            self.k_ro_bias,
         )
         av = gau_varlen_attn(q, k, v, cu_seqlens, max_seqlen, self.window)
         x_mid = _POST(
@@ -767,6 +777,8 @@ class MHGAU(nn.Module):
                 wk_v[q_sz:, blk.r_dim:, :].copy_(wq_v[q_sz:, blk.r_dim:, :])
             if blk.k_sink is not None:
                 blk.k_sink.zero_()
+            if blk.k_ro_bias is not None:
+                blk.k_ro_bias.zero_()
             if blk.w_ctw0 is not None:
                 blk.w_ctw0.copy_(
                     (torch.eye(blk.H, device=blk.w_ctw0.device, dtype=blk.w_ctw0.dtype) * blk.ctw0_diag_init).reshape(-1)
@@ -887,7 +899,7 @@ class MHGAU(nn.Module):
                     None if direct_leaf else blk.w_k.weight,
                     blk.ve_gate, blk.q_norm, blk.k_norm,
                     blk.ss_gain, blk.rec_lin, blk.rec_log,
-                    blk.holo_logit, blk.holo_scale_q, blk.holo_scale_k, blk.atom_q, blk.atom_k, blk.k_sink,
+                    blk.holo_logit, blk.holo_scale_q, blk.holo_scale_k, blk.atom_q, blk.atom_k, blk.k_sink, blk.k_ro_bias,
                     holo_cs, cos, sin, dk_flat, lp_flat, sk_mask,
                     blk.layer_idx, blk.H, blk.KV, blk.g_u, blk.r_dim, blk.veg_dim,
                     blk.use_holo, blk.use_lexmix_v, direct_leaf, blk.eps,
