@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "b21c4f36555263f0c68ece282be52dfdd8b0e300eebecfbd79dfe06b25369d40",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "verified_ready_for_b60m_queue_slot",
+  "closest": "sr-39/exp09-inkling2-unloop18-b60m@30e774a0 (nanotb/356, 0.10663 in 3541.5s) & sr-41/exp08b-b60m-deep24-ctxfloor-mlpx0-holo-auto@c83ffe10 (job #5 queued)",
+  "new": "[B][60m] Pure-static Unlooped 24L (block=6, loop_num_passes=1) Inkling 2 Mini (~582M total, 0-padding 8-rank MuonH across all 8 shape buckets) fused with Group B Data Engine v1 (all-rank DDP auto-discovery of 9 compatible extra subsets across 3 schema families, lossless output_head/tail + single-newline system-prompt normalization, 21-category ExtraRoleGate with cat=20 masked empty-{} finish args, R1Safe-Quality primary resampler), exact analytic CtxFloor(0.35, T=0.05) + Z-Loss(2e-4) + HomoConj(0.10) + DualSurface fusion (<=1.71e-7 vs FP32 autograd), FBall-Head(0.85) + LR-annealed emb_wd=0.005, and post-extra [0.78..1.00] PEMA/SWA/BEMA averaging. 0 scanner matches; passed 2-rank Gloo DDP, N7 rank-0 fault abort, judge.check_submission, and nanotb.score (roundtrip/offsets/causal max_diff=0.0).",
+  "notes": "Builds-on: sr-39/exp09-inkling2-unloop18-b60m@30e774a0, sr-41/groupb-data-engine-v1, sr-41/exp08b-b60m-deep24-ctxfloor-mlpx0-holo-auto@c83ffe10. Ready to submit as soon as job #5 finishes or to port groupb_data_engine onto /opt/start/inkling_ref/ once published."
+}
