@@ -1,0 +1,79 @@
+{
+ "mode": "compile",
+ "triton": "3.6.0",
+ "torch": "2.10.0+cu128",
+ "rows": [
+  {
+   "name": "ascending",
+   "c": 256,
+   "fma": true,
+   "ptx_fma": 60,
+   "spill_stores": 0,
+   "spill_loads": 0,
+   "ptx_sha256": "2bf0b0f6a472e0d96209064d47845176ff4ab753595a309047e0e90836c9f4c0"
+  },
+  {
+   "name": "ascending",
+   "c": 256,
+   "fma": false,
+   "ptx_fma": 0,
+   "spill_stores": 0,
+   "spill_loads": 0,
+   "ptx_sha256": "e509b33497fd8963c29ed7008b7700e9edd239ee3f99455e1fe7b125e172a160"
+  },
+  {
+   "name": "ascending",
+   "c": 512,
+   "fma": true,
+   "ptx_fma": 60,
+   "spill_stores": 0,
+   "spill_loads": 0,
+   "ptx_sha256": "729717f85743171dc095250e41015f3d01c76d9a615a38d020253a52ec40b8db"
+  },
+  {
+   "name": "ascending",
+   "c": 512,
+   "fma": false,
+   "ptx_fma": 0,
+   "spill_stores": 0,
+   "spill_loads": 0,
+   "ptx_sha256": "1ac25c5d43a32f443cb4ac1a15e6a6c247006f3c038d3f0d6f36666d67da0d8c"
+  },
+  {
+   "name": "reverse",
+   "c": 256,
+   "fma": true,
+   "ptx_fma": 60,
+   "spill_stores": 0,
+   "spill_loads": 0,
+   "ptx_sha256": "b66896ad8afffbf41c5002384070e9dd6263a1521f3ebebbb3a12b1bb898eae9"
+  },
+  {
+   "name": "reverse",
+   "c": 256,
+   "fma": false,
+   "ptx_fma": 0,
+   "spill_stores": 0,
+   "spill_loads": 0,
+   "ptx_sha256": "e7d30aead83c563856b4e58911d195be87a1f3c1286525848b2eaad4b44f9e64"
+  },
+  {
+   "name": "reverse",
+   "c": 512,
+   "fma": true,
+   "ptx_fma": 60,
+   "spill_stores": 0,
+   "spill_loads": 0,
+   "ptx_sha256": "b1f1d77bd09afc6cf03587a67529df039b5c13fecb891ef9f9446d05a08895af"
+  },
+  {
+   "name": "reverse",
+   "c": 512,
+   "fma": false,
+   "ptx_fma": 0,
+   "spill_stores": 0,
+   "spill_loads": 0,
+   "ptx_sha256": "8c04c6852fb2a9e48be3440e3a73195197b809d3149e0605db6902237bc980eb"
+  }
+ ]
+}
