@@ -1,0 +1,160 @@
+{
+  "pema": {
+    "comparisons": [
+      {
+        "seed": 505,
+        "stock": 2.8763875697331285,
+        "block9": 2.840672218135148,
+        "delta": -0.03571535159798067,
+        "bytes": 7324,
+        "targets": 2796,
+        "repos_improved": 23,
+        "stock_s": 303.5868397792801,
+        "block9_s": 307.91601980570704
+      },
+      {
+        "seed": 606,
+        "stock": 2.924061225779608,
+        "block9": 2.9229944685519866,
+        "delta": -0.0010667572276212844,
+        "bytes": 7324,
+        "targets": 2755,
+        "repos_improved": 17,
+        "stock_s": 344.6400897339918,
+        "block9_s": 356.0597418358084
+      }
+    ],
+    "mean_delta": -0.018391054412800978,
+    "descriptive_repo_bootstrap95": [
+      -0.032724343018633584,
+      -0.003327871968030892
+    ]
+  },
+  "live": {
+    "comparisons": [
+      {
+        "seed": 505,
+        "stock": 2.852898547612102,
+        "block9": 2.81303486853597,
+        "delta": -0.0398636790761322,
+        "bytes": 7324,
+        "targets": 2796,
+        "repos_improved": 24,
+        "stock_s": 303.5868397792801,
+        "block9_s": 307.91601980570704
+      },
+      {
+        "seed": 606,
+        "stock": 2.8953407132602815,
+        "block9": 2.8931534336563542,
+        "delta": -0.0021872796039272835,
+        "bytes": 7324,
+        "targets": 2755,
+        "repos_improved": 17,
+        "stock_s": 344.6400897339918,
+        "block9_s": 356.0597418358084
+      }
+    ],
+    "mean_delta": -0.02102547934002974,
+    "descriptive_repo_bootstrap95": [
+      -0.03565469108600341,
+      -0.005686310972576462
+    ]
+  },
+  "pema_short": {
+    "comparisons": [
+      {
+        "seed": 505,
+        "stock": 2.8767557248913436,
+        "block9": 2.8407258529172728,
+        "delta": -0.036029871974070815,
+        "bytes": 7324,
+        "targets": 2796,
+        "repos_improved": 24,
+        "stock_s": 303.5868397792801,
+        "block9_s": 307.91601980570704
+      },
+      {
+        "seed": 606,
+        "stock": 2.9229863054344434,
+        "block9": 2.9222194696475023,
+        "delta": -0.0007668357869410336,
+        "bytes": 7324,
+        "targets": 2755,
+        "repos_improved": 16,
+        "stock_s": 344.6400897339918,
+        "block9_s": 356.0597418358084
+      }
+    ],
+    "mean_delta": -0.018398353880505924,
+    "descriptive_repo_bootstrap95": [
+      -0.03273538115942446,
+      -0.003350844397440442
+    ]
+  },
+  "live_short": {
+    "comparisons": [
+      {
+        "seed": 505,
+        "stock": 2.8535873191494274,
+        "block9": 2.813189976202283,
+        "delta": -0.04039734294714448,
+        "bytes": 7324,
+        "targets": 2796,
+        "repos_improved": 24,
+        "stock_s": 303.5868397792801,
+        "block9_s": 307.91601980570704
+      },
+      {
+        "seed": 606,
+        "stock": 2.8942650761544075,
+        "block9": 2.892484504852193,
+        "delta": -0.0017805713022145397,
+        "bytes": 7324,
+        "targets": 2755,
+        "repos_improved": 17,
+        "stock_s": 344.6400897339918,
+        "block9_s": 356.0597418358084
+      }
+    ],
+    "mean_delta": -0.021088957124679508,
+    "descriptive_repo_bootstrap95": [
+      -0.03573615938948665,
+      -0.005680606239498186
+    ]
+  },
+  "train_time_change_pct": 2.42952450927465,
+  "retain": true,
+  "retention_rule": "Both seed PEMA deltas < 0 and arithmetic mean delta <= -0.005 bits/byte (block9 minus stock).",
+  "scan_function": "select_confirmation_rows(base, dec) in run.py; two bounded train-only scans. First replay both earlier pool-selection functions, then exclude every keyed repo through their dynamic stopping row. Take first 256 later keyed nonexcluded roundtrip-valid sessions within 4096 total rows, 1 GiB inflated in second scan and 16 MiB/line; fail closed. Shuffle sorted new repos with Random(7841); reserve first 32. Score up to two complete short argument spans from first eligible session per held repo, per original screen.",
+  "panel": {
+    "scan": {
+      "prior_rows": 746,
+      "rows_read": 1606,
+      "inflated_bytes": 293094542,
+      "skipped": {
+        "old_or_unkeyed": 604
+      }
+    },
+    "excluded_repos": 342,
+    "excluded_hash": "94a7721983095d41b85cf494631533aa0859d5fedfe427bb79d5a7c0d408648f",
+    "fit_pool_docs": 205,
+    "fit_pool_repos": 138,
+    "fit_pool_hash": "e47fe83dd8056d5c8c247b4921dac08a3addb717c402063c47b24019098b879c",
+    "fit_repo_hash": "051d47c8ef716607ed343f1fca055ae9683ce41095c2934f1c4b200916353d3a",
+    "heldout_repos": 32,
+    "split_hash": "acb125886b87c1d19adb1b4641818209097a5dc8740411e6ca9570c23a44ddd4",
+    "scored_repos": 32,
+    "scored_calls": 64,
+    "eval_call_hash": "798052e8de6860a51b90ab8a2c5963b1daeafedd96e446444eef4d80db5d79fb",
+    "overlaps": {
+      "old_fit": 0,
+      "old_held": 0,
+      "fit_held": 0
+    }
+  },
+  "worker_seconds": {
+    "505": 1631.9909323959146,
+    "606": 1729.1757094128989
+  }
+}
