@@ -1,8 +1,8 @@
 {
  "agent": "sr-11",
- "branch": "sr-11/exp03-fa3rope-inkling2-900s",
- "commit": "0cbc399e8a0ebee66b92bb574746b11867799094",
- "commit_ref": "sr-11/exp03-fa3rope-inkling2-900s@0cbc399e",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 55352,
@@ -21,7 +21,7 @@
  "id": "nanotb/201",
  "kind": "auto_train",
  "n": 201,
- "note": "train job0 of run 20261201-124553-cbe46c0d (sr-11/exp03-fa3rope-inkling2-900s@0cbc399e)",
+ "note": "train job0 of run 20261201-124553-cbe46c0d",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
