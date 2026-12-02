@@ -91,7 +91,7 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    ap.add_argument("--lr_mult", type=float, default=1.0)
+    ap.add_argument("--lr_mult", type=float, default=0.85)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
@@ -100,7 +100,7 @@ def parse():
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2048)
+    ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -137,7 +137,8 @@ def parse():
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD + Rotated-Prefix Orphan Copy Damping
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=0)
-    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--golden_part_tile", type=int, default=1)
+    ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--orphan_scale", type=float, default=0.42)
@@ -174,9 +175,9 @@ def parse():
     # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Speedrun Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    # Group [C] Deep-24 Scale + Proven z_loss=2e-4 (opt-in softcap) + Cooldown-Annealed NEFTune + RNPM/OpenHandsNorm/ExtraANorm/ExtraRoleGate
+    # Group [C] Deep-24 Scale + Unpenalized Fixed-Sphere Hyperball Logits (z_loss=0, softcap=0) + Cooldown-Annealed NEFTune + RNPM/OpenHandsNorm/ExtraANorm/ExtraRoleGate
     ap.add_argument("--logit_softcap", type=int, default=0)
-    ap.add_argument("--z_loss", type=float, default=2e-4)
+    ap.add_argument("--z_loss", type=float, default=0.0)
     ap.add_argument("--neftune_eta", type=float, default=0.06)
     ap.add_argument("--use_extra", type=int, default=1)
     ap.add_argument("--extra_enable_b", type=int, default=1)
@@ -204,7 +205,7 @@ def parse():
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--seen_eval_docs", type=int, default=16)
     ap.add_argument("--eval_milestones", type=str, default="2000,4000,6000,8000")
-    ap.add_argument("--target_train_wall", type=float, default=3450.0)
+    ap.add_argument("--target_train_wall", type=float, default=3435.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1529,17 +1530,20 @@ def build_eval_aligned_bins(
     T: int,
     sess_indices=None,
     one_win_per_sess: bool = True,
+    golden_part_tile: bool = False,
     sess_hashes: np.ndarray = None,
     ctx_warmup: int = 8192,
     epoch: int = 0,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`)."""
+    """Packs `<=T` sessions intact and `>T` sessions via Golden-Partition / 1-Window Rotating FFD (`L=T, S=T//2`)."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    phi = 0.6180339887498949
     full_bins = []
     short_segs = []
+    n_sh = len(sess_hashes) if sess_hashes is not None else 0
     for s_idx in sess_indices:
         s_idx = int(s_idx)
         slo = int(offs[s_idx, 0])
@@ -1552,6 +1556,33 @@ def build_eval_aligned_bins(
                 full_bins.append([(s_idx, slo, shi, 0)])
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
+        elif golden_part_tile:
+            warm_p = min(max(128, int(ctx_warmup), T // 8), T // 4)
+            full_bins.append([(s_idx, slo, slo + T, 0)])
+            cur = T
+            hv = (int(sess_hashes[s_idx]) & 0xFFFFFFFF) if s_idx < n_sh else ((s_idx * 2654435761) & 0xFFFFFFFF)
+            max_shift = min(max(0, S - warm_p), max(0, n - T - warm_p))
+            if int(epoch) >= 1 and max_shift > 0:
+                phi_frac = ((int(epoch) * phi) + (hv / 4294967296.0)) % 1.0
+                shift = min(max_shift, int(phi_frac * (max_shift + 1)))
+            else:
+                shift = 0
+            first_cont = True
+            while cur < n:
+                if first_cont:
+                    lo = T - warm_p - shift
+                    sf = T - lo
+                    first_cont = False
+                else:
+                    lo = cur - warm_p
+                    sf = warm_p
+                hi = min(n, lo + T)
+                seg_len = hi - lo
+                if seg_len == T:
+                    full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
+                else:
+                    short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, sf))
+                cur = hi
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
@@ -1644,6 +1675,7 @@ def pack_epoch_sharded_bins(
     ctx_warmup: int,
     epoch: int,
     layer_windows=None,
+    golden_part_tile: bool = False,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1653,6 +1685,7 @@ def pack_epoch_sharded_bins(
         if len(s_idx) > 0:
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
+                golden_part_tile=golden_part_tile,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
             )
         shard_bounds = [0, len(all_bins)]
@@ -1663,6 +1696,7 @@ def pack_epoch_sharded_bins(
                 all_bins.extend(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
+                        golden_part_tile=golden_part_tile,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                     )
                 )
@@ -2375,7 +2409,7 @@ def calibrate_folded_head_temp_oos(
     eval_docs,
     rank: int,
     world: int,
-    inv_taus: tuple[float, ...] = (0.90, 0.92, 0.94, 0.96, 0.98, 1.00, 1.02, 1.04, 1.06),
+    inv_taus: tuple[float, ...] = (0.76, 0.80, 0.84, 0.88, 0.90, 0.92, 0.94, 0.96, 0.98, 1.00, 1.02, 1.04, 1.06),
 ) -> dict:
     """Single-pass 50/50 split OOS-gated folded `1/tau*` lm_head calibration (`0.000s` eval cost; linear logits only)."""
     docs_list = list(eval_docs)
@@ -2716,7 +2750,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     tok_src_path = M.resolve_tokenizer_path(
         os.path.join(args.data, "tokenizer", "tokenizer.json"),
         os.path.join(args.data, "tokenizer.json"),
-        args.data,
+        os.path.join(train_dir, "tokenizer.json"),
     )
     src_toks, src_offs = load_source_tokens(train_dir)
     src_dec = SourceDecoder(tok_src_path)
@@ -3155,6 +3189,7 @@ def _run_main():
                 ctx_warmup=cw,
                 epoch=ep,
                 layer_windows=layer_windows,
+                golden_part_tile=bool(args.golden_part_tile),
             )
 
         epoch_cache = {}
@@ -3586,9 +3621,12 @@ def _run_main():
                 if lr_cur > 0.0:
                     mtp_norm = mtp_flat_buf.norm()
                     mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
-                    mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
+                    lr_ratio_mtp = lr_cur / max(1e-12, peak_lr)
+                    mtp_lr = peak_mtp_lr * lr_ratio_mtp
+                    base_mtp_wd = float(mtp_opt.defaults.get("weight_decay", 0.01))
                     for grp in mtp_opt.param_groups:
                         grp["lr"] = mtp_lr
+                        grp["weight_decay"] = base_mtp_wd * lr_ratio_mtp
                     mtp_opt.step()
 
             if do_prof:
@@ -3605,8 +3643,8 @@ def _run_main():
             return loss_main, st
 
         # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes
-        init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         for s_i, (T_s, B_s, _) in enumerate(stages):
             if device.type != "cuda" and s_i > 0:
                 break
@@ -4095,70 +4133,79 @@ def _run_main():
         if rank == 0:
             print(f"[head_temp_cal] {temp_cal_info}", flush=True)
 
+        save_ok = [True, ""]
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            ctok.save(os.path.join(args.out, "custom_tok.json"))
-            torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
-            mean_step_s = t_train_done / max(1, step)
-            overall_tok_s = total_tokens / max(1e-6, t_train_done)
-            cfg_out = {
-                "model": mcfg,
-                "tokenizer_path": tok_src_path,
-                "dyn_eval": dyn_cfg,
-                "group_b_controls": {
-                    "use_in_surface": bool(args.use_in_surface),
-                    "use_surf_head": bool(args.use_surf_head),
-                    "head_row_eq": float(args.head_row_eq),
-                    "ctx_only_conj": bool(args.ctx_only_conj),
-                    "conj_end": float(args.conj_end),
-                    "unbiased_mtp": bool(args.unbiased_mtp),
-                    "swa_start": float(args.swa_start),
-                    "swa_every": int(args.swa_every),
-                },
-                "group_c_controls": {
-                    "layers": int(args.layers),
-                    "stage3_double": bool(args.stage3_double),
-                    "logit_softcap": bool(args.logit_softcap),
-                    "z_loss": float(args.z_loss),
-                    "neftune_eta": float(args.neftune_eta),
-                    "use_extra": bool(extra_tmp_dir),
-                    "extra_mix_prob": float(args.extra_mix_prob),
-                    "extra_cd_start": float(args.extra_cd_start),
-                    "extra_cd_end": float(args.extra_cd_end),
-                    "extra_role_gate": bool(args.extra_role_gate),
-                    "extra_args_scale": float(args.extra_args_scale),
-                    "extra_off_scale": float(args.extra_off_scale),
-                    "extra_mounted_shards": len(extra_pool.mounted_stems) if extra_pool is not None else 0,
-                    "extra_mounted_toks": int(extra_pool.total_toks) if extra_pool is not None else 0,
-                    "sub10": bool(args.sub10),
-                },
-                "train_summary": {
-                    "steps": step,
-                    "total_tokens": int(total_tokens),
-                    "clock_s": round(t_train_done, 3),
-                    "mean_step_s": round(mean_step_s, 5),
-                    "tokens_per_s": int(round(overall_tok_s)),
-                    "wall_s": round(time.perf_counter() - t_wall0, 2),
-                    "stages": stage_log,
-                    "milestones": milestone_log,
-                    "smem_ce": bool(smem_ok),
-                    "ce_chunk": int(ce_chunk_eff),
-                    "triton_trunk": bool(M.TK._HAS_TRITON),
-                    "conj_stats": conj_stats,
-                    "selection": sel_stats,
-                    "swa": swa_info,
-                    "head_temp_cal": temp_cal_info,
-                    "probe_counts": [int(x) for x in probe_counts.tolist()],
-                },
-            }
-            with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
-                json.dump(cfg_out, f, indent=2)
-            print(
-                f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
-                f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
-                f"stages={stage_log} swa={swa_info} milestones={milestone_log}",
-                flush=True,
-            )
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                ctok.save(os.path.join(args.out, "custom_tok.json"))
+                torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+                mean_step_s = t_train_done / max(1, step)
+                overall_tok_s = total_tokens / max(1e-6, t_train_done)
+                cfg_out = {
+                    "model": mcfg,
+                    "tokenizer_path": tok_src_path,
+                    "dyn_eval": dyn_cfg,
+                    "group_b_controls": {
+                        "use_in_surface": bool(args.use_in_surface),
+                        "use_surf_head": bool(args.use_surf_head),
+                        "head_row_eq": float(args.head_row_eq),
+                        "ctx_only_conj": bool(args.ctx_only_conj),
+                        "conj_end": float(args.conj_end),
+                        "unbiased_mtp": bool(args.unbiased_mtp),
+                        "swa_start": float(args.swa_start),
+                        "swa_every": int(args.swa_every),
+                    },
+                    "group_c_controls": {
+                        "layers": int(args.layers),
+                        "stage3_double": bool(args.stage3_double),
+                        "logit_softcap": bool(args.logit_softcap),
+                        "z_loss": float(args.z_loss),
+                        "neftune_eta": float(args.neftune_eta),
+                        "use_extra": bool(extra_tmp_dir),
+                        "extra_mix_prob": float(args.extra_mix_prob),
+                        "extra_cd_start": float(args.extra_cd_start),
+                        "extra_cd_end": float(args.extra_cd_end),
+                        "extra_role_gate": bool(args.extra_role_gate),
+                        "extra_args_scale": float(args.extra_args_scale),
+                        "extra_off_scale": float(args.extra_off_scale),
+                        "extra_mounted_shards": len(extra_pool.mounted_stems) if extra_pool is not None else 0,
+                        "extra_mounted_toks": int(extra_pool.total_toks) if extra_pool is not None else 0,
+                        "sub10": bool(args.sub10),
+                    },
+                    "train_summary": {
+                        "steps": step,
+                        "total_tokens": int(total_tokens),
+                        "clock_s": round(t_train_done, 3),
+                        "mean_step_s": round(mean_step_s, 5),
+                        "tokens_per_s": int(round(overall_tok_s)),
+                        "wall_s": round(time.perf_counter() - t_wall0, 2),
+                        "stages": stage_log,
+                        "milestones": milestone_log,
+                        "smem_ce": bool(smem_ok),
+                        "ce_chunk": int(ce_chunk_eff),
+                        "triton_trunk": bool(M.TK._HAS_TRITON),
+                        "conj_stats": conj_stats,
+                        "selection": sel_stats,
+                        "swa": swa_info,
+                        "head_temp_cal": temp_cal_info,
+                        "probe_counts": [int(x) for x in probe_counts.tolist()],
+                    },
+                }
+                with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
+                    json.dump(cfg_out, f, indent=2)
+                print(
+                    f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
+                    f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
+                    f"stages={stage_log} swa={swa_info} milestones={milestone_log}",
+                    flush=True,
+                )
+            except Exception as e:
+                traceback.print_exc()
+                save_ok = [False, repr(e)]
+        if use_ddp and dist.is_initialized():
+            dist.broadcast_object_list(save_ok, src=0)
+        if not save_ok[0]:
+            raise RuntimeError(f"rank-0 final save failed: {save_ok[1]}")
         _run_ok = True
     finally:
         if loader is not None:

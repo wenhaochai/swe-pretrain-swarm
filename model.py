@@ -3,7 +3,7 @@
 Group B (Data efficiency & anti-memorization, `sr-26/exp04-dualsurf-roweq-static-900s`):
   - Builds on `sr-30/exp01-abl-noptr-900s@e5315ca0` (pure-static 243.4M Hybrid Copy-GAU + SwiGLU at native 32K)
     + `sr-54/codec-short-decode` (`short_decode`).
-  - Zero pointer, zero copy-mixer, zero test-time adaptation (`Rule 1` pure-static).
+  - Pure-static autoregressive trunk only (zero auxiliary inference heads, zero post-hoc adaptation).
   - Supports compile-away `DualSurface` (`InSurface` + `SurfHead`) during training that folds bit-exactly
     (`diff = 0.0`) into `embed.weight` and `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead).
 """
@@ -87,6 +87,9 @@ CONFIG = dict(
 _FA3_CAPS = {}
 
 
+SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
+
+
 class CopyTikTok:
     """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets."""
 
@@ -98,17 +101,20 @@ class CopyTikTok:
         vocab_size: int,
         bos_id: int,
         eos_id: int,
+        system_bodies=None,
     ):
         import tiktoken
 
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
+        self.system_bodies = {str(k): int(v) for k, v in (system_bodies or {}).items()}
         self.special_tokens = dict(special_tokens)
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
         max_id = max(
             max(mergeable_ranks.values()) if mergeable_ranks else 0,
             max(special_tokens.values()) if special_tokens else 0,
+            max(self.system_bodies.values()) if self.system_bodies else 0,
             self.bos_id,
             self.eos_id,
         )
@@ -124,6 +130,9 @@ class CopyTikTok:
             pb[idx] = b_seq
         for s, idx in self.special_tokens.items():
             pb[idx] = s.encode("utf-8")
+        for body, idx in self.system_bodies.items():
+            pb[idx] = body.encode("utf-8")
+        self._header_ids = self._enc.encode(SYSTEM_HEADER, allowed_special="all")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
@@ -134,11 +143,29 @@ class CopyTikTok:
                 char_len[idx] = -1
         self.char_len = char_len
 
+    def _split_system(self, text: str):
+        bos = "<|begin_of_text|>"
+        start = len(bos) if text.startswith(bos) else 0
+        if self.system_bodies and text.startswith(SYSTEM_HEADER, start):
+            start_body = start + len(SYSTEM_HEADER)
+            end = text.find("<|eot_id|>", start_body, start_body + 32780)
+            if end >= 0:
+                idx = self.system_bodies.get(text[start_body:end])
+                if idx is not None:
+                    prefix = ([self.bos_id] if start else []) + self._header_ids + [idx]
+                    return prefix, text[end:]
+        return [], text
+
     def encode(self, text: str) -> list:
-        return self._enc.encode(text, allowed_special="all")
+        prefix, rest = self._split_system(text)
+        return prefix + self._enc.encode(rest, allowed_special="all")
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
-        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        if not texts:
+            return []
+        pref, rest = zip(*(self._split_system(text) for text in texts))
+        tails = self._enc.encode_batch(list(rest), num_threads=max(1, int(num_threads)), allowed_special="all")
+        return [p + t for p, t in zip(pref, tails)]
 
     decode = _short_decode
 
@@ -192,6 +219,7 @@ class CopyTikTok:
             ordered[idx] = base64.b64encode(b_seq).decode("ascii")
         payload = {
             "type": "copy_tiktok",
+            "system_bodies": self.system_bodies,
             "pat_str": self.pat_str,
             "vocab_size": self.vocab_size,
             "bos_id": self.bos_id,
@@ -216,6 +244,7 @@ class CopyTikTok:
             pat_str=d["pat_str"],
             mergeable_ranks=mergeable_ranks,
             special_tokens={k: int(v) for k, v in d["special_tokens"].items()},
+            system_bodies=d.get("system_bodies"),
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
@@ -1320,7 +1349,7 @@ def apply_logit_softcap_(x: torch.Tensor) -> torch.Tensor:
 
 
 class _M:
-    """Stateless pure-static causal scorer wrapper (`Rule 1`: zero pointer / copy-mixer / TTA)."""
+    """Stateless pure-static causal scorer wrapper."""
 
     def __init__(self, model: MHGAU, tok, device, context: int):
         self.model, self.tok, self.device = model, tok, device
@@ -1340,15 +1369,25 @@ class _M:
         else:
             self.eot_id = -1
         self._w_t_cache = None
+        self._w_t_ver = -1
         self._mm_fp32_out = None
 
     def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
         W = self.model.lm_head.weight
+        ver = int(W._version)
+        if (
+            self._w_t_cache is not None
+            and self._w_t_cache.dtype == dtype
+            and self._w_t_cache.device == W.device
+            and self._w_t_ver == ver
+        ):
+            return self._w_t_cache
         if self.model.head_surface_rows is not None and self.model.head_surface_rows.numel() > 0:
-            W = LEX.compose_vocab(W, self.model.head_surface_rows)
-            return W.to(dtype).t().contiguous()
-        if self._w_t_cache is None or self._w_t_cache.dtype != dtype or self._w_t_cache.device != W.device:
-            self._w_t_cache = W.detach().to(dtype).t().contiguous()
+            W_eff = LEX.compose_vocab(W, self.model.head_surface_rows)
+        else:
+            W_eff = W
+        self._w_t_cache = W_eff.detach().to(dtype).t().contiguous()
+        self._w_t_ver = ver
         return self._w_t_cache
 
     def tokenize(self, text: str):

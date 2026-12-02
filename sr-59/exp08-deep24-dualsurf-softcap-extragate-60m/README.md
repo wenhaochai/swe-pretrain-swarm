@@ -1,8 +1,8 @@
 # `[C][60m]` `sr-59/exp08-deep24-dualsurf-softcap-extragate-60m`
 
-**Group:** `C` (Scale & Merge) | **Setup:** `60m` (`<= 3600 s`, `target_train_wall = 3450.0 s`, `budget.json = {}`)
-**Builds-on:** `sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9` (`0.15143` pure-static `<=900s`, `29.9 s` score)
-**Target to Beat (`<= 3600 s`):** `sr-28/exp02-abl-static-3600s` (`auto/257`, `0.12494` pure-static in `3,413.1 s`) & `auto/193` (`0.12405` in `3,485.0 s`)
+**Group:** `C` (Scale & Merge) | **Setup:** `60m` (`<= 3600 s`, `target_train_wall = 3435.0 s`, `budget.json = {"test_time_adaptation": false}`)
+**Builds-on:** `sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9`, `sr-68/exp06b-deep24-extra-60m@9d4a99c6` (`0.12293`), `sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05` (`0.18293` `#1 sub10`), `sr-53/system-body-token@d0609844`, `sr-53/static-mtp-adamc@bd7c8a41`
+**Target to Beat (`<= 3600 s`):** `sr-68/exp06b-deep24-extra-60m` (`auto/297`, `0.12293` pure-static in `3,491.3 s`) & `auto/193` (`0.12405` in `3,485.0 s`)
 
 ## Compliance & Pure-Static Design (`ASSIGNMENTS.md`)
 - **Pure-Static Zero-Overhead Inference (Rule 1):** Pure-static autoregressive trunk only (`0.000 s` auxiliary inference overhead; scored statelessly at `32,768` window / `16,384` stride, `~40 s` total scoring wall for `24L`).
@@ -10,11 +10,11 @@
 - **Collective-Hang Guard (`00:45 UTC` rule) & `/dev/shm` Cap (`N8`):** Rank-0 stop/sync decisions use synchronized `ctrl_t` (size 3) + exception-guarded broadcasts; retok files respect `/dev/shm` free-space cap (`<= 512 MiB` threshold) and all extra shards live on `/tmp`.
 
 ## Five Orthogonal Group `[C]` Ingredients Merged
-1. **OOM-Proof Scaled `24L x 1024D` (`mlp_dim=2048`, `419.5M` params) + Pure-Static Group B/D Base (`sr-26/exp04`)**:
-   - `24L` divides cleanly across `world=8` (zero Muon bucket padding), `--stage3_double 0` keeps constant `32K` local tokens/GPU across Stages 1->2->3 (`16K x 16 -> 32K x 8 -> 32K x 8`, OOM-proof on H100), `--one_win_per_sess 0` unlocks full multi-window 32K coverage in 60m, and removes the `/ mean_q[repo_ids]` `res0` sampler inversion bug (`sr-43 #0c937d7`).
+1. **OOM-Proof Scaled `24L x 1024D` (`mlp_dim=2560`, `457.3M` params, `lr_mult=0.85`) + `GoldenPartTile` + `AdamC` (`sr-26/exp04` + `sr-68/exp06b` + `sr-19/exp07a` + `sr-53/static-mtp-adamc`)**:
+   - `24L` divides cleanly across `world=8` (zero Muon bucket padding), `--stage3_double 0` + CPU `init_sd` keeps constant `32K` local tokens/GPU across Stages 1->2->3 (`16K x 16 -> 32K x 8 -> 32K x 8`, `~49 GiB` peak VRAM on H100), `--golden_part_tile 1` (`ctx_warmup=8192`) partitions `>32K` sessions into exact disjoint loss tiles (`0` loss overlap, `100%` session yield, `75%` supervised yield on continuation windows, golden-ratio boundary shift across epochs), removes the `/ mean_q[repo_ids]` `res0` sampler inversion bug (`sr-43 #0c937d7`), and applies schedule-scaled `AdamC` weight decay on `mtp_opt`.
    - Preserves compile-away 4-channel `DualSurface` (`InSurface` + `SurfHead` + composed MTP, `0.000 s` eval), `RowEq-AdamH`, `CtxHomoConj`, `Unbiased-MTP`, Frobenius `Sphere-SWA`, OOS-gated folded `1/tau*` output-head calibration, runtime `SystemBodyMacro` (`auto/171`, `auto/278`, saves `~1,579` tokens/doc across `/data/train`, `extra/*`, and `dev`), and Group D `AtomicThinkMixin` / `bpe_buffer` / `source_bytes` / `work_split`.
-2. **Proven `z_loss=2e-4` Logit Regularization (`--z_loss 2e-4`, `--logit_softcap 0`)**:
-   - Uses proven `z_loss=2e-4` with spherical `RowEq-AdamH(0.15)` (matched high-convergence stress testing showed sigmoid softcap inflated `||norm||` `+58%` and degraded converged loss `1.53x` vs `z_loss=2e-4`, matching `sr-12 #5279173`; fused SM90 softcap stays available behind `--logit_softcap 1` if needed).
+2. **Unpenalized Fixed-Sphere Hyperball Logits (`--z_loss 0.0`, `--logit_softcap 0`) + Widened Folded `1/tau*` Calibration (`inv_tau` `0.76..1.06`)**:
+   - Under spherical `RowEq-AdamH(0.15)`, `||lm_head||_F` is projected onto a fixed Frobenius sphere every step; setting `z_loss=0.0` (matching `auto/213` `0.15143`, `auto/284` `0.15102`, `auto/257` `0.12494`, `auto/282` `0.19859`, and `auto/288` `0.19836`) avoids shrinking `||norm.weight||` / compressing logit dynamic range on deterministic `<tool_args>` tokens (`auto/272` regressed `+0.00425 BPB` at `z_loss=2e-4`), while single-pass 50/50 OOS-gated `1/tau*` folds exact post-hoc temperature scaling into `lm_head.weight` at `0.000 s` eval cost.
 3. **Cooldown-Annealed Length-Invariant `NEFTune` (`--neftune_eta 0.06 -> 0.0`)**:
    - Adds RMS-scaled uniform embedding noise during training only (`model.py` `MHGAU.hidden`), linearly annealed to `0.0` over `[wsd_decay, 1.0]` for zero-eval-cost multi-epoch anti-memorization.
 4. **Zero-Torch Async RNPM + `OpenHandsNorm` + `ExtraANorm` + 180B Fast-Header `/data/train/extra/` Streamer (`extra_streamer.py`)**:
