@@ -1,0 +1,9 @@
+{
+  "status": "cpu-factorial-completed-not-submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "steps_per_fit": 128,
+  "input_positions_per_fit": 16384,
+  "hardware": "CPU, causal SDPA",
+  "decision": "Keep the uncapped directed recipe. At matched short horizon the cap attenuated the directed gain, not an estimate of its 32K interaction."
+}
