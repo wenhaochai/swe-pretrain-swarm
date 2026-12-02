@@ -109,6 +109,10 @@ def parse():
     ap.add_argument("--hydra_embed_dim", type=int, default=128)
     ap.add_argument("--hydra_canon_ids", type=int, default=1)
     ap.add_argument("--use_split_band_attn", type=int, default=1)
+    ap.add_argument("--use_lexmix_v", type=int, default=1)
+    ap.add_argument("--lexmix_every", type=int, default=6)
+    ap.add_argument("--lexmix_gate_dim", type=int, default=32)
+    ap.add_argument("--lexmix_gate_bias", type=float, default=-1.5)
     ap.add_argument("--use_args_head_bias", type=int, default=1)
     ap.add_argument("--args_bias_mpt", type=float, default=8.0)
     # Optimizer & Linear WSD schedule (matching 10:00 UTC owner confirmation & sr-69 equal-steps winner)
@@ -962,6 +966,10 @@ def main():
         "hydra_embed_dim": int(args.hydra_embed_dim),
         "hydra_canon_ids": bool(args.hydra_canon_ids),
         "use_split_band_attn": bool(args.use_split_band_attn),
+        "use_lexmix_v": bool(args.use_lexmix_v),
+        "lexmix_every": int(args.lexmix_every),
+        "lexmix_gate_dim": int(args.lexmix_gate_dim),
+        "lexmix_gate_bias": float(args.lexmix_gate_bias),
         "eps": 1e-6,
         "seq_len": int(args.seq_len),
     }
@@ -1037,7 +1045,8 @@ def main():
             f"non_emb={pcounts['non_embed_params'] / 1e6:.2f}M logical={pcounts['logical_non_embed_activations'] / 1e6:.2f}M "
             f"full_layers={full_idxs} blk_sz={args.n_layers_per_attn_res_block} "
             f"indep_head={bool(args.indep_head)} q_canon={bool(args.use_q_canon)} mlp_canon={bool(args.use_mlp_canon)} "
-            f"hydra={bool(args.use_hydra_mem)} split_band={bool(args.use_split_band_attn)} args_bias={use_args_head_bias}",
+            f"hydra={bool(args.use_hydra_mem)} split_band={bool(args.use_split_band_attn)} "
+            f"lexmix_v={bool(args.use_lexmix_v)}(every={args.lexmix_every}) args_bias={use_args_head_bias}",
             flush=True,
         )
 
