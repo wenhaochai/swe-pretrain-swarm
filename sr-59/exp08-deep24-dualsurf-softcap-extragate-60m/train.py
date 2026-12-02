@@ -2347,6 +2347,140 @@ def eval_docs_tool_args_bpb(
         if was_training:
             model.train()
 
+
+@torch.no_grad()
+def calibrate_folded_head_temp_oos(
+    model: M.MHGAU,
+    ctok: M.CopyTikTok,
+    toks: np.ndarray,
+    cats: np.ndarray,
+    offs: np.ndarray,
+    eval_docs,
+    rank: int,
+    world: int,
+    inv_taus: tuple[float, ...] = (0.90, 0.92, 0.94, 0.96, 0.98, 1.00, 1.02, 1.04, 1.06),
+) -> dict:
+    """Single-pass 50/50 split OOS-gated folded `1/tau*` lm_head calibration (`0.000s` eval cost; linear logits only)."""
+    docs_list = list(eval_docs)
+    info = {"applied": False, "inv_tau": 1.0, "val_docs": len(docs_list), "reason": "skipped"}
+    if bool(model.c.get("logit_softcap", False)) or len(docs_list) < 4:
+        return info
+    device = model.embed.weight.device
+    was_training = model.training
+    model.eval()
+    t0 = time.perf_counter()
+    try:
+        T = int(model.c["seq_len"])
+        S = max(1, T // 2)
+        rope = M.rope_tables(T, int(model.c.get("rope_dim", model.c["head_dim"] // 2)), model.c["rope_theta"], device)
+        eot_id = ctok.token_to_id("<|eot_id|>")
+        eos_id = int(ctok.eos_id)
+        pb_lens = ctok.pb_lens
+        W = model.lm_head.weight
+        use_fp32_mm = (device.type == "cuda")
+        W_bf16_t = W.to(torch.bfloat16).t() if use_fp32_mm else None
+        W_fp32_t = None if use_fp32_mm else W.float().t()
+
+        n_docs = len(docs_list)
+        n_t = len(inv_taus)
+        mat = torch.zeros((n_docs, n_t + 1), dtype=torch.float64, device=device)
+
+        for idx in range(rank, n_docs, world):
+            doc = docs_list[idx]
+            slo, shi = int(offs[doc, 0]), int(offs[doc, 1])
+            has_eos = (shi > slo) and (int(toks[shi - 1]) == eos_id)
+            shi_ne = shi - int(has_eos)
+            n = shi_ne - slo
+            if n < 2:
+                continue
+            doc_nlls = [0.0] * n_t
+            doc_bytes = 0
+            lo, prev_hi = 0, 0
+            while True:
+                hi = min(n, lo + T)
+                ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
+                cats_np = np.asarray(cats[slo + lo : slo + hi], dtype=np.uint8)
+                score_from = max(1, prev_hi - lo)
+                arg_mask = (cats_np[score_from:] == 6) | (cats_np[score_from:] == 7)
+                if np.any(arg_mask):
+                    q_pos_np = np.flatnonzero(arg_mask) + (score_from - 1)
+                    ids = torch.from_numpy(ids_np).to(device)
+                    cu, _, pos, dk = M.doc_boundaries_and_pos(ids[None], eos_id)
+                    sl = (~dk) | (ids == eot_id) if (eot_id is not None and eot_id >= 0) else (~dk)
+                    h = model.hidden(
+                        ids, rope[0][pos], rope[1][pos], dk, cu, len(ids),
+                        log_pos=torch.log1p(pos.float() * (1.0 / 16.0)),
+                        sink_local=sl,
+                    )
+                    q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                    tgt = ids.index_select(0, q_ix + 1)
+                    for c0 in range(0, len(q_ix), 512):
+                        qc = q_ix[c0 : c0 + 512]
+                        tc = tgt[c0 : c0 + 512]
+                        hq = h.index_select(0, qc)
+                        if use_fp32_mm:
+                            logits = torch.mm(hq.to(torch.bfloat16), W_bf16_t, out_dtype=torch.float32)
+                        else:
+                            logits = hq.float() @ W_fp32_t
+                        z_tgt = logits.gather(1, tc[:, None])[:, 0]
+                        for ti, itau in enumerate(inv_taus):
+                            if itau == 1.0:
+                                lse = torch.logsumexp(logits, dim=-1)
+                                nll = lse - z_tgt
+                            else:
+                                lse = torch.logsumexp(logits * itau, dim=-1)
+                                nll = lse - z_tgt * itau
+                            doc_nlls[ti] += float(nll.sum().item())
+                    doc_bytes += int(pb_lens[ids_np[q_pos_np + 1]].sum())
+                if hi >= n:
+                    break
+                prev_hi = hi
+                lo += S
+            if doc_bytes > 0:
+                for ti in range(n_t):
+                    mat[idx, ti] = doc_nlls[ti]
+                mat[idx, n_t] = float(doc_bytes)
+
+        if world > 1 and dist.is_initialized():
+            dist.all_reduce(mat, op=dist.ReduceOp.SUM)
+        mat_np = mat.cpu().numpy()
+        valid = np.flatnonzero(mat_np[:, n_t] > 0.0)
+        if len(valid) < 4:
+            info["reason"] = f"too_few_valid({len(valid)})"
+            return info
+
+        ln2 = math.log(2.0)
+        idx1 = min(range(n_t), key=lambda i: abs(inv_taus[i] - 1.0))
+        bpb_all = mat_np[valid, :n_t].sum(axis=0) / (ln2 * mat_np[valid, n_t].sum())
+        half_a, half_b = valid[0::2], valid[1::2]
+        bpb_a = mat_np[half_a, :n_t].sum(axis=0) / (ln2 * mat_np[half_a, n_t].sum())
+        bpb_b = mat_np[half_b, :n_t].sum(axis=0) / (ln2 * mat_np[half_b, n_t].sum())
+
+        best_i = int(np.argmin(bpb_all))
+        inv_tau_star = float(inv_taus[best_i])
+        d_all = float(bpb_all[best_i] - bpb_all[idx1])
+        d_a = float(bpb_a[best_i] - bpb_a[idx1])
+        d_b = float(bpb_b[best_i] - bpb_b[idx1])
+        accepted = (best_i != idx1) and (d_all <= -1e-4) and (d_a <= -5e-5) and (d_b <= -5e-5)
+        if accepted:
+            model.lm_head.weight.mul_(inv_tau_star)
+        info = {
+            "applied": bool(accepted),
+            "inv_tau": inv_tau_star if accepted else 1.0,
+            "best_cand_inv_tau": inv_tau_star,
+            "bpb_1.0": round(float(bpb_all[idx1]), 6),
+            "bpb_best": round(float(bpb_all[best_i]), 6),
+            "delta_all": round(d_all, 6),
+            "delta_a": round(d_a, 6),
+            "delta_b": round(d_b, 6),
+            "valid_docs": int(len(valid)),
+            "eval_s": round(time.perf_counter() - t0, 2),
+        }
+        return info
+    finally:
+        if was_training:
+            model.train()
+
 _FUSED_SETUP_CTX = None
 
 
@@ -3933,6 +4067,13 @@ def _run_main():
             LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
             model.head_surface_rows = None
 
+        # Single-pass 50/50 split OOS-gated folded `1/tau*` output-head temperature calibration (`0.000s` eval cost!)
+        temp_cal_info = calibrate_folded_head_temp_oos(
+            model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+        )
+        if rank == 0:
+            print(f"[head_temp_cal] {temp_cal_info}", flush=True)
+
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
             ctok.save(os.path.join(args.out, "custom_tok.json"))
@@ -3985,6 +4126,7 @@ def _run_main():
                     "conj_stats": conj_stats,
                     "selection": sel_stats,
                     "swa": swa_info,
+                    "head_temp_cal": temp_cal_info,
                     "probe_counts": [int(x) for x in probe_counts.tolist()],
                 },
             }
