@@ -3,7 +3,7 @@
   "group": "B",
   "issue": "04556b5",
   "builds_on": "sr-35/exp09a-b15m-sub10-ctrl",
-  "status": "submitted",
+  "status": "completed",
   "budget_seconds": 900,
   "test_time_adaptation": false,
   "submission_sha256": "95a4fb31eb47e61b67eb6a41cec7d8b6a442edcd8f13b7036164c57e0defa51a",
@@ -11,5 +11,28 @@
   "notes": "Exact 1-flag paired control for exp10b (single-line diff: --extra_families native vs native+bash). Isolates OpenHandsBashNorm(c5+c4) + JSON <tool_response> unwrapping on [B][15m-sub10].",
   "job": 8,
   "paired_treatment_nanotb_id": 289,
-  "paired_treatment_dev_bpb_tool_args": 0.21206216327911145
+  "paired_treatment_dev_bpb_tool_args": 0.21206216327911145,
+  "ok": true,
+  "dev_bpb_tool_args": 0.21923717841458631,
+  "dev_bpb": 0.21865981523636152,
+  "dev_bpb_tool_call": 0.19421718596029935,
+  "dev_bpb_reply": 0.39661040403474873,
+  "total_seconds": 831.64163738559,
+  "train_wall_seconds": 797.2830771810841,
+  "score_seconds": 34.34514696942642,
+  "steps": 2888,
+  "causal_check": true,
+  "stateless_check": true,
+  "dev_access": [],
+  "final_seen_bpb": 0.1173,
+  "final_unseen_bpb": 0.39174,
+  "final_mem_gap": 0.27443,
+  "ablation_summary": {
+    "none_nanotb_268": 0.263205,
+    "native_job8": 0.219237,
+    "native_bash_nanotb_289": 0.212062,
+    "delta_native_vs_none": -0.043968,
+    "delta_bashnorm_vs_native": -0.007175,
+    "delta_total_vs_none": -0.051143
+  }
 }
