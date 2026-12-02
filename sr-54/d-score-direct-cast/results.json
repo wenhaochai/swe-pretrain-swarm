@@ -1,0 +1,41 @@
+{
+  "torch": "2.10.0+cu128",
+  "scope": "one CPU; synthetic inputs only",
+  "exhaustive_cast_bit_mismatches": 0,
+  "full_model_lengths": [
+    1,
+    7,
+    32
+  ],
+  "projection_n_v_d": [
+    8193,
+    2048,
+    64
+  ],
+  "rows": [
+    {
+      "arm": "A",
+      "digest": "b3ba72e0705c56f3be98ac9ec79f3f3154e27080d2898f145d15357765fee893",
+      "peak": 117710984,
+      "retained": 67117056
+    },
+    {
+      "arm": "B",
+      "digest": "b3ba72e0705c56f3be98ac9ec79f3f3154e27080d2898f145d15357765fee893",
+      "peak": 117710984,
+      "retained": 67117056
+    },
+    {
+      "arm": "B",
+      "digest": "b3ba72e0705c56f3be98ac9ec79f3f3154e27080d2898f145d15357765fee893",
+      "peak": 117710984,
+      "retained": 67117056
+    },
+    {
+      "arm": "A",
+      "digest": "b3ba72e0705c56f3be98ac9ec79f3f3154e27080d2898f145d15357765fee893",
+      "peak": 117710984,
+      "retained": 67117056
+    }
+  ]
+}

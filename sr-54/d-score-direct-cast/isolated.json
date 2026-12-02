@@ -1,0 +1,38 @@
+[
+ {
+  "arm": "gemm",
+  "peak": 50331776,
+  "retained": 16777216,
+  "events": 3
+ },
+ {
+  "arm": "stock_copy",
+  "peak": 33554432,
+  "retained": 0,
+  "events": 2
+ },
+ {
+  "arm": "direct_copy",
+  "peak": 0,
+  "retained": 0,
+  "events": 0
+ },
+ {
+  "arm": "direct_copy",
+  "peak": 0,
+  "retained": 0,
+  "events": 0
+ },
+ {
+  "arm": "stock_copy",
+  "peak": 33554432,
+  "retained": 0,
+  "events": 2
+ },
+ {
+  "arm": "gemm",
+  "peak": 50331776,
+  "retained": 16777216,
+  "events": 3
+ }
+]
