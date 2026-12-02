@@ -700,9 +700,53 @@ def _sliding_attn_pre(
     lex_gate_1d: torch.Tensor | None = None,
     lex_bias_1d: torch.Tensor | None = None,
     lex_gd: int = 32,
+    same_qkv_in: bool = False,
+    w_qkvrs_packed: torch.Tensor | None = None,
+    kv_sconv_packed: torch.Tensor | None = None,
 ):
     N = q_in.shape[0]
     dt = q_in.dtype
+    dq = H * hd
+    dkv = KV * hd
+    ds = H
+    if same_qkv_in:
+        if w_qkvrs_packed is not None and w_qkvrs_packed.dtype == dt:
+            w_all = w_qkvrs_packed
+        else:
+            w_all = torch.cat((wq.to(dt), wk.to(dt), wv.to(dt), wsink.to(dt), wrel.to(dt)), dim=0)
+        all_out = F.linear(q_in, w_all)
+        q_raw = all_out[:, :dq]
+        kv_raw = all_out[:, dq : dq + 2 * dkv]
+        sinks = all_out[:, dq + 2 * dkv : dq + 2 * dkv + ds].float()
+        rel_raw = all_out[:, dq + 2 * dkv + ds :].view(N, H, d_rel)
+        if q_canon_w is not None:
+            q_raw = canon_sconv(q_raw, q_canon_w, same1, same2, same3)
+        q = scaled_l2_clip(q_raw.view(N, H, hd), q_scale.view(H, hd), qk_clip)
+        if x0 is not None and w_lex is not None:
+            k_raw = kv_raw[:, :dkv]
+            v_raw = kv_raw[:, dkv:]
+            k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
+            ve = F.linear(x0, w_lex.to(dt)).view(N, KV, hd)
+            sig = torch.sigmoid(
+                F.linear(v_in[:, :lex_gd].float(), lex_gate_1d.view(KV, lex_gd).float(), lex_bias_1d.float())
+            )
+            v_raw = (
+                (2.0 * (1.0 - sig)).to(dt).unsqueeze(-1) * v_raw.view(N, KV, hd)
+                + (2.0 * sig).to(dt).unsqueeze(-1) * ve
+            ).reshape(N, dkv)
+            v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
+        else:
+            w_kv_sc = kv_sconv_packed if kv_sconv_packed is not None else torch.cat((k_sconv_w, v_sconv_w), dim=-1)
+            kv_conv = static_sconv(kv_raw, w_kv_sc, same1, same2, same3)
+            k_conv = kv_conv[:, :dkv].view(N, KV, hd)
+            v_conv = kv_conv[:, dkv:].view(N, KV, hd)
+        k = l2_clip(k_conv, qk_clip)
+        if ve_add is not None:
+            v_conv = v_conv.float() + ve_add
+        v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
+        rel_states = scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip)
+        return q, k, v, rel_states, sinks
+
     q_raw = F.linear(q_in, wq.to(dt))
     if q_canon_w is not None:
         q_raw = canon_sconv(q_raw, q_canon_w, same1, same2, same3)
@@ -766,11 +810,21 @@ def _full_attn_pre(
     lex_gate_1d: torch.Tensor | None = None,
     lex_bias_1d: torch.Tensor | None = None,
     lex_gd: int = 32,
+    w_qrs_packed: torch.Tensor | None = None,
 ):
     N = q_in.shape[0]
     dt = q_in.dtype
     ls = log_scale[:, None, None]
-    q_raw = F.linear(q_in, wq.to(dt))
+    dq = H * hd
+    ds = H
+    if w_qrs_packed is not None and w_qrs_packed.dtype == dt:
+        w_qrs = w_qrs_packed
+    else:
+        w_qrs = torch.cat((wq.to(dt), wsink.to(dt), wrel.to(dt)), dim=0)
+    qrs_out = F.linear(q_in, w_qrs)
+    q_raw = qrs_out[:, :dq]
+    sinks = qrs_out[:, dq : dq + ds].float()
+    rel_raw = qrs_out[:, dq + ds :].view(N, H, d_rel)
     if q_canon_w is not None:
         q_raw = canon_sconv(q_raw, q_canon_w, same1, same2, same3)
     q = (scaled_l2_clip(q_raw.view(N, H, hd), q_scale.view(H, hd), qk_clip).float() * ls).to(dt)
@@ -794,8 +848,6 @@ def _full_attn_pre(
         v_conv = v_conv.float() + ve_add
     v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
 
-    sinks = F.linear(q_in, wsink.to(dt)).float()
-    rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
     rel_states = (scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip).float() * ls).to(dt)
     return q, k, v, rel_states, sinks
 
@@ -954,6 +1006,9 @@ class Block(nn.Module):
         else:
             self.register_parameter("mlp_in_canon_sconv", None)
         self._w_gu_bf16 = None
+        self._w_slide_pack_bf16 = None
+        self._kv_sconv_pair = None
+        self._w_full_qrs_bf16 = None
 
         if self.is_loop_layer:
             self.q_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
@@ -1042,6 +1097,7 @@ class Block(nn.Module):
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
                 ve_add, self.q_canon_sconv,
                 lex_x0, w_lex, self.lexmix_gate_1d, self.lexmix_bias_1d, self.lexmix_gate_dim,
+                messages is None, self._w_slide_pack_bf16, self._kv_sconv_pair,
             )
         else:
             if self.attn_res_query is None:
@@ -1067,6 +1123,7 @@ class Block(nn.Module):
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
                 ve_add, self.q_canon_sconv,
                 lex_x0, w_lex, self.lexmix_gate_1d, self.lexmix_bias_1d, self.lexmix_gate_dim,
+                self._w_full_qrs_bf16,
             )
         return q, k, v, rel_states, sinks, q_in
 
@@ -1645,6 +1702,16 @@ class Inkling2Mini(nn.Module):
                         gm.w_down.weight.data = gm.w_down.weight.data.to(torch.bfloat16).contiguous()
             if blk.mlp_in_canon_sconv is not None:
                 blk._w_gu_bf16 = torch.cat((blk.gate_proj.weight.data, blk.up_proj.weight.data), dim=0).contiguous()
+            if blk.is_sliding:
+                blk._w_slide_pack_bf16 = torch.cat((
+                    blk.q_proj.weight.data, blk.k_proj.weight.data, blk.v_proj.weight.data,
+                    blk.sink_proj.weight.data, blk.rel_linear.weight.data,
+                ), dim=0).contiguous()
+                blk._kv_sconv_pair = torch.cat((blk.k_sconv.data, blk.v_sconv.data), dim=-1).contiguous()
+            else:
+                blk._w_full_qrs_bf16 = torch.cat((
+                    blk.q_proj.weight.data, blk.sink_proj.weight.data, blk.rel_linear.weight.data,
+                ), dim=0).contiguous()
         return self
 
 
