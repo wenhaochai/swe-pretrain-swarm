@@ -87,6 +87,7 @@ def prepare(skip_panels=0, include_span_bytes=False):
                     if rec is None:
                         continue
                     w, nb = rec; panels[i].append(w); counts[i][repo] += 1; byte_counts[i] += nb
+                    span_bytes[i].append(nb)
                     if len(panels[i]) >= 60 or counts[i][repo] >= 3:
                         break
                 if min(map(len, panels)) >= 60:
