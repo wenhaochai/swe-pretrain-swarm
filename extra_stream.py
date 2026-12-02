@@ -372,48 +372,53 @@ class ExtraStreamLoader:
             open_bins.append([ids_1d, cats_1d, elig_1d, n])
             return
 
-        # Long document (`n > T`): avoid wasting 32K GPU passes on tiny `<62.5%`-valid remainder tails!
-        # When `0 < n % T < 0.625 * T`, alternate start-aligned (`lo=0`) vs tail-aligned (`lo=n % T`)
-        # full 100%-valid `T` tiles so both early problem setup and final `<tool_call>` tails get full 32K context.
-        rem = n % T
-        min_tail = (5 * T) // 8
-        if 0 < rem < min_tail:
-            use_tail = (self._long_doc_toggle & 1) == 1
-            self._long_doc_toggle += 1
-            lo = rem if use_tail else 0
-            end_lim = n if use_tail else (n - rem)
-        else:
-            lo = 0
-            end_lim = n
-
-        while lo < end_lim:
-            hi = min(end_lim, lo + T)
-            if hi - lo == T:
+        # Long document (`n > T`): disjoint warm-prefix tiling (`warm_p = T // 4` causal context, `0` loss overlap).
+        warm_p = max(16, T // 4)
+        ids0 = arr[:T].astype(np.int64, copy=True)
+        cats0 = cats[:T].copy()
+        win_buf.append((ids0, cats0, np.ones(T, dtype=bool)))
+        cur = T
+        step_new = max(1, T - warm_p)
+        while cur < n:
+            rem = n - cur
+            if rem >= step_new:
+                lo = cur - warm_p
+                hi = lo + T
+                sf = warm_p
                 ids_1d = arr[lo:hi].astype(np.int64, copy=True)
-                cats_1d = cats[lo:hi].copy()
-                elig_1d = np.ones(T, dtype=bool)
-                if self.orphan_damp and lo > 0 and self.orphan_prefix > 0:
-                    d_end = min(T, self.orphan_prefix)
-                    pre = cats_1d[:d_end]
-                    pre[pre == 7] = 9
-                win_buf.append((ids_1d, cats_1d, elig_1d))
-                lo = hi
-            else:
-                # Back-align substantial tail (`>= 62.5%` valid) to `[n - T, n)` with context-only prefix
-                a_lo = n - T
-                sf = lo - a_lo
-                ids_1d = arr[a_lo:n].astype(np.int64, copy=True)
                 cats_1d = np.zeros(T, dtype=np.uint8)
                 elig_1d = np.zeros(T, dtype=bool)
                 elig_1d[sf:T] = True
-                c_seg = cats[lo:n].copy()
-                if self.orphan_damp and sf > 0 and self.orphan_prefix > sf:
+                c_seg = cats[cur:hi].copy()
+                if self.orphan_damp and self.orphan_prefix > sf:
                     d_end = min(len(c_seg), self.orphan_prefix - sf)
                     if d_end > 0:
                         pre = c_seg[:d_end]
                         pre[pre == 7] = 9
                 cats_1d[sf:T] = c_seg
                 win_buf.append((ids_1d, cats_1d, elig_1d))
+                cur = hi
+            else:
+                # Final remainder `< T - warm_p`: always keep if `>= T // 2` new tokens, else 50% toggle to avoid low-density waste
+                take_tail = rem >= (T // 2)
+                if not take_tail:
+                    take_tail = (self._long_doc_toggle & 1) == 1
+                    self._long_doc_toggle += 1
+                if take_tail:
+                    a_lo = n - T
+                    sf = cur - a_lo
+                    ids_1d = arr[a_lo:n].astype(np.int64, copy=True)
+                    cats_1d = np.zeros(T, dtype=np.uint8)
+                    elig_1d = np.zeros(T, dtype=bool)
+                    elig_1d[sf:T] = True
+                    c_seg = cats[cur:n].copy()
+                    if self.orphan_damp and sf > 0 and self.orphan_prefix > sf:
+                        d_end = min(len(c_seg), self.orphan_prefix - sf)
+                        if d_end > 0:
+                            pre = c_seg[:d_end]
+                            pre[pre == 7] = 9
+                    cats_1d[sf:T] = c_seg
+                    win_buf.append((ids_1d, cats_1d, elig_1d))
                 break
 
     def _run(self):

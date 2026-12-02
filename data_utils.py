@@ -375,6 +375,75 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     return _hash64_nonzero(c.most_common(1)[0][0].encode("utf-8"))
 
 
+def _discover_system_bodies(
+    src_toks,
+    src_offs: np.ndarray,
+    src_dec: SourceDecoder,
+    cand_idxs,
+    extra_root: str = None,
+    extra_subsets: str = "",
+) -> list:
+    """Discovers recurring lossless `<|start_header_id|>system<|end_header_id|>...<|eot_id|>` bodies (`128..32768` chars)
+    across `--data/train` plus active `extra` subsets (normalized via `extra_stream.normalize_extra_text`, `<30ms`, train-only).
+    """
+    import gzip
+
+    body_counts = collections.Counter()
+    sh = M.SYSTEM_HEADER
+    bos = "<|begin_of_text|>"
+    for idx in cand_idxs[: min(128, len(cand_idxs))]:
+        slo, shi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+        head, _, _ = src_dec.decode_body(src_toks, slo, min(shi, slo + 4096))
+        st = len(bos) if head.startswith(bos) else 0
+        if head.startswith(sh, st):
+            st_body = st + len(sh)
+            end = head.find("<|eot_id|>", st_body, st_body + 32780)
+            if end >= 0:
+                body = head[st_body:end]
+                if 128 <= len(body) <= 32768:
+                    body_counts[body] += 1
+
+    if extra_root and os.path.isdir(extra_root) and str(extra_subsets).strip():
+        try:
+            import extra_stream as ES
+
+            sub_specs = ES.parse_extra_subsets(str(extra_subsets))
+        except Exception:
+            sub_specs = []
+        for sub, _ in sub_specs:
+            gz_p = os.path.join(extra_root, sub, "sessions.jsonl.gz")
+            if not os.path.isfile(gz_p):
+                continue
+            seen = 0
+            try:
+                with gzip.open(gz_p, "rt", encoding="utf-8", errors="replace") as gf:
+                    for ln in gf:
+                        try:
+                            obj = json.loads(ln)
+                        except Exception:
+                            continue
+                        raw_txt = obj.get("text", "")
+                        if not raw_txt:
+                            continue
+                        norm_txt = ES.normalize_extra_text(raw_txt, sub)
+                        st = len(bos) if norm_txt.startswith(bos) else 0
+                        if norm_txt.startswith(sh, st):
+                            st_body = st + len(sh)
+                            end = norm_txt.find("<|eot_id|>", st_body, st_body + 32780)
+                            if end >= 0:
+                                body = norm_txt[st_body:end]
+                                if 128 <= len(body) <= 32768:
+                                    body_counts[body] += 1
+                        seen += 1
+                        if seen >= 16:
+                            break
+            except Exception:
+                continue
+
+    out = [body for body, cnt in body_counts.most_common(8) if cnt >= 2]
+    return out
+
+
 def fit_copy_tokenizer(
     src_toks,
     src_offs: np.ndarray,
@@ -387,6 +456,9 @@ def fit_copy_tokenizer(
     slice_toks: int = 4096,
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
+    use_system_macros: bool = True,
+    extra_root: str = None,
+    extra_subsets: str = "",
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -489,9 +561,20 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
+    system_bodies = (
+        _discover_system_bodies(
+            src_toks, src_offs, src_dec, cand_idxs, extra_root=extra_root, extra_subsets=extra_subsets
+        )
+        if use_system_macros
+        else []
+    )
+
     chunks = []
     for s in texts:
         sc = s
+        for body in system_bodies:
+            if body in sc:
+                sc = sc.replace(body, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -500,7 +583,7 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(system_bodies))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -533,6 +616,11 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    body_map = {}
+    for body in system_bodies:
+        body_map[body] = nxt
+        nxt += 1
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -546,9 +634,13 @@ def fit_copy_tokenizer(
         vocab_size=vocab_size,
         bos_id=bos_id,
         eos_id=eos_id,
+        system_bodies=body_map,
     )
 
-    for s in texts[:min(8, len(texts))]:
+    verify_samples = list(texts[: min(8, len(texts))])
+    for body in system_bodies:
+        verify_samples.append(f"<|begin_of_text|>{M.SYSTEM_HEADER}{body}<|eot_id|>user_check")
+    for s in verify_samples:
         ids = ctok.encode(s)
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
         offs = ctok.token_offsets(s)
@@ -740,6 +832,7 @@ class ToolArgsTokenTagger:
         self.asst_ids = tok.encode("assistant")
         self.user_ids = tok.encode("user")
         self.sys_ids = tok.encode("system")
+        self.sys_macro_ids = tuple(int(v) for v in getattr(tok, "system_bodies", {}).values())
         phi_train, bij_lut, canon_lut, conj_stats = M.build_transducer_conjugate_tables(tok, tok.vocab_size)
         self.phi_arr = phi_train
         self.bij_lut = bij_lut
@@ -780,6 +873,10 @@ class ToolArgsTokenTagger:
 
         full_len = max(n_ids, c_hi)
         full_cat = np.zeros(full_len, dtype=np.uint8)
+        if self.sys_macro_ids:
+            for k_m in range(min(2, n_ids)):
+                if int(ids_no_eos[k_m]) in self.sys_macro_ids:
+                    full_cat[k_m] = 1
         pb = self.pb
         pb_lens = self.pb_lens
         eh = self.eh_id
@@ -1440,24 +1537,38 @@ def build_eval_aligned_bins(
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
         elif golden_tile:
-            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            phase = int(((float(epoch + 1) * phi) + (float(hv % 9973) / 9973.0)) % 1.0 * float(T))
-            if phase < 256 or (n - phase) < 256:
-                phase = 0
-            lo = 0
-            if phase > 0:
-                short_segs.append((-phase, s_idx, slo, slo + phase, 0))
-                lo = phase
-            while lo < n:
+            # Exact Disjoint Golden-Phase Partition Tiling (`sr-19@295c9a05`: `0` loss overlap,
+            # `1.0x` uniform exposure across all session lengths, `>= warm_p` causal context on continuations)
+            warm_p = min(max(32, int(ctx_warmup), T // 8), max(32, T // 4))
+            full_bins.append([(s_idx, slo, slo + T, 0)])
+            cur = T
+            hv = (
+                (int(sess_hashes[s_idx]) & 0xFFFFFFFF)
+                if (sess_hashes is not None and s_idx < len(sess_hashes))
+                else ((s_idx * 2654435761) & 0xFFFFFFFF)
+            )
+            max_shift = min(max(0, S - warm_p), max(0, n - T - warm_p))
+            if int(epoch) >= 1 and max_shift > 0:
+                phi_frac = ((int(epoch) * phi) + (float(hv) / 4294967296.0)) % 1.0
+                shift = min(max_shift, int(phi_frac * (max_shift + 1)))
+            else:
+                shift = 0
+            first_cont = True
+            while cur < n:
+                if first_cont:
+                    lo = T - warm_p - shift
+                    sf = T - lo
+                    first_cont = False
+                else:
+                    lo = cur - warm_p
+                    sf = warm_p
                 hi = min(n, lo + T)
                 seg_len = hi - lo
                 if seg_len == T:
-                    full_bins.append([(s_idx, slo + lo, slo + hi, 0)])
-                elif seg_len < 256 and n >= T:
-                    full_bins.append([(s_idx, slo + n - T, slo + n, lo - (n - T))])
+                    full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
                 else:
-                    short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, 0))
-                lo = hi
+                    short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, sf))
+                cur = hi
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
