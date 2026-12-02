@@ -1,6 +1,6 @@
 {
-  "status": "CPU component preflight passed; native 32K control staged, not submitted",
-  "job": null,
+  "status": "Submitted native 32K control; queued",
+  "job": 2,
   "dev_bpb_tool_args": null,
   "budget_seconds": 900,
   "submission_sha256": "2213b41ebabb1cc628aed14dc230197518642bec82427e7ff245f2cca582c266",
@@ -21,5 +21,6 @@
   },
   "staged_archive": "native32-muon-stageguard.tar.gz",
   "supersedes_unsubmitted_sha256": "e10991e55918a91ee49aa4951c89c12d38053b7efbc1b76f872dd735e1ea6375",
-  "stage_guard_check": "Gloo two ranks: success and injected filesystem errors on rank 0 and rank 1; both ranks reported failure, no hang. NCCL untested."
+  "stage_guard_check": "Gloo two ranks: success and injected filesystem errors on rank 0 and rank 1; both ranks reported failure, no hang. NCCL untested.",
+  "status_checked_utc": "2026-12-02T01:20:45.918683+00:00"
 }
