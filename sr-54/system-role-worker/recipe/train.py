@@ -2357,7 +2357,8 @@ def _compute_doc_hashes_arr(arr_u16: np.ndarray, tagger):
 def _fused_worker_pass1(task):
     w_id, d0, d1 = task
     src_toks, src_offs, src_dec, ctok, tagger, doc_indices, tmp_dir = _FUSED_SETUP_CTX
-    bos_id, eos_id = int(ctok.bos_id), int(ctok.eos_id)
+    from tail_buffer import row_encoder
+    encode_row = row_encoder(ctok)
     tok_sh_path = os.path.join(tmp_dir, f"tok_{w_id}.u16")
     cat_sh_path = os.path.join(tmp_dir, f"cat_{w_id}.u8")
     n_slice = max(0, d1 - d0)
@@ -2375,18 +2376,8 @@ def _fused_worker_pass1(task):
             slo, shi = int(src_offs[src_idx, 0]), int(src_offs[src_idx, 1])
             s, hb, he = src_dec.decode_body(src_toks, slo, shi)
             repo_fbs[k_loc] = _extract_repo_name_str(s) if s else ""
-            ids_body = ctok.encode(s) if s else []
-            n_i = len(ids_body) + int(hb) + int(he)
-            arr = np.empty(n_i, dtype=np.uint16)
-            p_w = 0
-            if hb:
-                arr[0] = bos_id
-                p_w = 1
-            if ids_body:
-                arr[p_w:p_w + len(ids_body)] = ids_body
-                p_w += len(ids_body)
-            if he:
-                arr[p_w] = eos_id
+            arr = encode_row(s, hb, he)
+            n_i = len(arr)
 
             ids_no_eos = np.asarray(arr[:n_i - int(he)], dtype=np.int64)
             c_arr = tagger.tag_session_slice(ids_no_eos, 0, n_i)
