@@ -57,7 +57,7 @@ def pack(tok, text, call, span, n=96):
     return (arr, 1+len(ids)-keep, pos), score.span_bytes(snip, [(a, b)])
 
 
-def prepare(skip_panels=0):
+def prepare(skip_panels=0, include_span_bytes=False):
     saved = []
     fit = R.fit_tiktok_from_texts
     def capture(*args, **kw):
@@ -69,6 +69,7 @@ def prepare(skip_panels=0):
         old = old_pool(stream)
         for round_idx in range(skip_panels + 1):
             panels = [[], []]; counts = [Counter(), Counter()]; byte_counts = [0, 0]
+            span_bytes = [[], []]
             for line in stream:
                 obj = json.loads(line)
                 repo = str(obj.get('repo_key') or obj.get('repo') or 'unknown')
@@ -98,6 +99,8 @@ def prepare(skip_panels=0):
     scales = [sum(int(lens[arr[pos]].sum()) for arr, _, pos in panel) / nb for panel, nb in zip(panels, byte_counts)]
     audit = dict(excluded_repositories=len(old), panel_repositories=list(map(len,counts)), argument_bytes=byte_counts,
                  denominator_correction=scales, panel_tokens=[sum(len(pos) for _,_,pos in panel) for panel in panels])
+    if include_span_bytes:
+        audit['span_bytes'] = span_bytes
     return spec, lens, train, panels, scales, audit
 
 

@@ -1,4 +1,8 @@
-# Late-checkpoint averaging: absolute vs local clock
+# Checkpoint selection before vs after temperature calibration
+
+`ablations/joint_calibration.py` tests two selection orders on the same four 100-step trajectories (seeds 28–31). Both get the same live, SWA, and absolute-clock PEMA weights and 21 temperatures. The baseline chooses a checkpoint at temperature 1, then applies its gated calibration. The alternative ranks checkpoints at their individual gated temperatures. Panel A makes both choices; only the chosen pairs are measured on disjoint panel B. Promotion requires strictly lower B tool-argument BPB on every seed. These are short train-only windows with exact argument-span byte counts, not the production validation documents. This is not scoring-time adaptation. `recipe/` is unchanged.
+
+## Parent: Late-checkpoint averaging: absolute vs local clock
 
 CPU follow-up to sr-06 `#ae6499e`. `ablations/pema_origin.py` trains the scaled 24L parent once per seed (24–27) and feeds identical snapshots to two accumulator banks using the production optimizer. The only difference in PEMA is the time coordinate: `s/100` or `max(1e-4,(s-80)/100)`, gamma 3.5, steps 80:4:100. Each checkpoint-selection menu includes live final, spherical SWA (steps 88 and 96), and its own PEMA, with blend factors 0.75 and 1 for both averages. Each menu picks on panel A and is assessed on disjoint panel B. Both panels exclude the original pool, gain and cap panels. Before considering a port, both pure PEMA and the selected menu must beat their absolute-clock counterparts on B on all four seeds. Ties count as non-wins. No temperature calibration, extra mixture, GPU timing or official dev in this proxy. `recipe/` is unchanged from the staged parent.
 
