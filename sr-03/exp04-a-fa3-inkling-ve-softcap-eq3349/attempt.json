@@ -1,9 +1,10 @@
 {
-  "status": "submitting ([A][equal steps] 3,349 steps, pure-static, fast <=3h queue)",
+  "status": "submitted ([A][equal steps] 3,349 steps, pure-static, fast <=3h queue)",
   "group": "A",
   "setup": "equal-steps-3349",
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
   "closest": "sr-30/exp01-abl-noptr-900s@e5315ca0",
-  "notes": "Builds-on: sr-30/exp01-abl-noptr-900s@e5315ca0, sr-71/d-inkling-attnres@e3821f79, sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, sr-03/exp03-a-inkling2-coremoe-15m@96ac2419. Claim: #2570db9. Postmortem: #3cc528d. Paired equal-step Inkling control: sr-69/exp05-inkling-equal-steps@153575b8 (#ef43ccf). Pure-static 0-pointer/0-TTA Group A equal-step (3,349 steps, 1.097B tokens) Hopper-FA3 Dense 12L->24-visit Inkling 2 Mini (D=1024, H=16, KV=4, hd=64, I=3072) + Dual-Theta Doc-RoPE (10K SWA-1024 / 500K Full-32K) + <eos>-isolated pre-attn 4-tap K/V ShortConv + Group D fused Block AttnRes + 4-Pass Untied Gated Token Value Embeddings (33.55M params, 0 FLOPs) + Zero-SMEM Fused SM90 Asymmetric Sigmoid Logit Softcap (23*sigmoid((z+5)/7.5)) + CtxHomoConj + 4-Way Cooldown Sphere-SWA."
+  "notes": "Builds-on: sr-30/exp01-abl-noptr-900s@e5315ca0, sr-71/d-inkling-attnres@e3821f79, sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, sr-03/exp03-a-inkling2-coremoe-15m@96ac2419. Claim: #2570db9. Postmortem: #3cc528d. Paired equal-step Inkling control: sr-69/exp05-inkling-equal-steps@153575b8 (#ef43ccf). Pure-static 0-pointer/0-TTA Group A equal-step (3,349 steps, 1.097B tokens) Hopper-FA3 Dense 12L->24-visit Inkling 2 Mini (D=1024, H=16, KV=4, hd=64, I=3072) + Dual-Theta Doc-RoPE (10K SWA-1024 / 500K Full-32K) + <eos>-isolated pre-attn 4-tap K/V ShortConv + Group D fused Block AttnRes + 4-Pass Untied Gated Token Value Embeddings (33.55M params, 0 FLOPs) + Zero-SMEM Fused SM90 Asymmetric Sigmoid Logit Softcap (23*sigmoid((z+5)/7.5)) + CtxHomoConj + 4-Way Cooldown Sphere-SWA.",
+  "submission_sha256": "66eb483670b319386deaea0d5db8eb883aef1da0fa614847045e2ac853e72182"
 }
