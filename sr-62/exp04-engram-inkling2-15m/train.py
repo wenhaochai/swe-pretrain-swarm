@@ -110,7 +110,7 @@ def parse():
     ap.add_argument("--lr_adam", type=float, default=0.004)
     ap.add_argument("--engram_lr_mult", type=float, default=1.5)
     ap.add_argument("--lr_mult", type=float, default=1.0)
-    ap.add_argument("--wd_emb", type=float, default=0.05)
+    ap.add_argument("--wd_emb", type=float, default=0.0)
     ap.add_argument("--wd_engram", type=float, default=0.16)
     ap.add_argument("--pmi_rank", type=int, default=192, help="Directed +1 Positive-PMI SVD init rank (<= D//4)")
     ap.add_argument("--fball_final_scale", type=float, default=0.85, help="LR-integral Frobenius-Ball Muon final scale (1.0=off)")
@@ -144,7 +144,7 @@ def parse():
     # SWA / BEMA / wall-clock / debug
     ap.add_argument("--swa_every", type=int, default=12)
     ap.add_argument("--score_reserve_s", type=float, default=95.0)
-    ap.add_argument("--val_reserve_s", type=float, default=20.0)
+    ap.add_argument("--val_reserve_s", type=float, default=28.0)
     ap.add_argument("--target_total_wall", type=float, default=880.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -295,7 +295,7 @@ class EngramMuonH:
         beta2: float = 0.95,
         eps: float = 1e-12,
         max_grad_norm: float = 1.0,
-        wd_emb: float = 0.05,
+        wd_emb: float = 0.0,
         wd_engram: float = 0.16,
         engram_lr_mult: float = 1.5,
     ):
@@ -432,9 +432,9 @@ class EngramMuonH:
 
 # --------------------------------------------------------------- Multi-Horizon Frobenius-Spherical SWA + BEMA
 class FrobeniusBEMA:
-    """Rank-0 CPU Multi-Horizon Frobenius-Spherical SWA + BEMA tracker (`anchor`, `wide`, `tight`, `bema_0.15/0.25`)."""
+    """Rank-0 CPU Multi-Horizon Frobenius-Spherical SWA + BEMA + EDM2 Power-EMA tracker."""
 
-    def __init__(self, model: M.EngramInkling2):
+    def __init__(self, model: M.EngramInkling2, pema_gamma: float = 5.0):
         # Record exact Frobenius sphere norms of 2D MuonH/AdamH matrices at init (excluding Engram tables!)
         self.sphere_norms = {}
         with torch.no_grad():
@@ -450,6 +450,9 @@ class FrobeniusBEMA:
         self.tight_n = 0
         self.ema = None
         self.ema_w = 0.0
+        self.pema_gamma = float(pema_gamma)
+        self.pema = None
+        self.pema_prev_step = 0
 
     @staticmethod
     def _extract_cpu_sd(model: M.EngramInkling2) -> dict:
@@ -474,10 +477,21 @@ class FrobeniusBEMA:
                 out[k] = v
         return out
 
-    def update(self, model: M.EngramInkling2, frac: float, decay_start: float):
+    def update(self, model: M.EngramInkling2, frac: float, decay_start: float, step: int = 0):
+        cur = self._extract_cpu_sd(model)
+        # Cadence-invariant continuous-time EDM2 Power-EMA: beta = (t_prev / t)^(gamma + 1)
+        t = max(1, int(step)) if int(step) > 0 else (self.pema_prev_step + 1)
+        if self.pema is None or self.pema_prev_step <= 0:
+            self.pema = {k: v.clone() for k, v in cur.items()}
+        elif t > self.pema_prev_step:
+            beta = (float(self.pema_prev_step) / float(t)) ** (self.pema_gamma + 1.0)
+            alpha = 1.0 - beta
+            for k, v in cur.items():
+                self.pema[k].mul_(beta).add_(v, alpha=alpha)
+        self.pema_prev_step = max(self.pema_prev_step, t)
+
         if frac < decay_start:
             return
-        cur = self._extract_cpu_sd(model)
         if self.anchor is None:
             self.anchor = {k: v.clone() for k, v in cur.items()}
             self.wide_sum = {k: v.clone() for k, v in cur.items()}
@@ -509,17 +523,21 @@ class FrobeniusBEMA:
             if k in final_sd and final_sd[k].ndim == 2
         }
         cands = {"final": final_sd}
+        # Priority order (strongest OOS candidates first in case eval_deadline_s triggers)
+        if self.ema is not None and self.anchor is not None and self.wide_n >= 3:
+            for alpha in (0.40, 0.55, 0.25):
+                bema = {k: (1.0 - alpha) * self.ema[k] + alpha * self.anchor[k] for k in self.ema}
+                cands[f"bema_{alpha:.2f}"] = self._project_sphere(bema, target_norms)
+        if self.pema is not None and self.pema_prev_step > 0:
+            cands["sph_pema5"] = self._project_sphere(self.pema, target_norms)
         if self.wide_n >= 2:
             cands["wide"] = self._project_sphere({k: v / float(self.wide_n) for k, v in self.wide_sum.items()}, target_norms)
+        if self.ema is not None and self.anchor is not None and self.wide_n >= 3:
+            alpha = 0.15
+            bema = {k: (1.0 - alpha) * self.ema[k] + alpha * self.anchor[k] for k in self.ema}
+            cands["bema_0.15"] = self._project_sphere(bema, target_norms)
         if self.tight_n >= 2:
             cands["tight"] = self._project_sphere({k: v / float(self.tight_n) for k, v in self.tight_sum.items()}, target_norms)
-        if self.ema is not None and self.anchor is not None and self.wide_n >= 3:
-            for alpha in (0.15, 0.25):
-                bema = {
-                    k: (1.0 - alpha) * self.ema[k] + alpha * self.anchor[k]
-                    for k in self.ema
-                }
-                cands[f"bema_{alpha:.2f}"] = self._project_sphere(bema, target_norms)
         return cands
 
 
@@ -1181,8 +1199,10 @@ def train_single_model(
             last_loss = float(loss_ce.detach().item())
             last_mtp = float(loss_mtp.detach().item()) if loss_mtp is not None else 0.0
 
-            if rank == 0 and bema is not None and frac >= decay_start and (step % max(1, args.swa_every) == 0):
-                bema.update(model, frac, decay_start)
+            if rank == 0 and bema is not None:
+                sw = max(1, int(args.swa_every))
+                if (frac >= decay_start and step % sw == 0) or (frac >= 0.15 and step % (sw * 4) == 0):
+                    bema.update(model, frac, decay_start, step=step)
 
             if rank == 0 and (step == 1 or step % max(1, args.log_every) == 0):
                 med_dt = float(np.median(step_times[-20:])) if step_times else dt

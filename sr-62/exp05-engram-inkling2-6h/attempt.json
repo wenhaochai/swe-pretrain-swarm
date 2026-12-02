@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "668c788a8f6ee45d0e80579f37deec34e4d4b7435d96ddb998db7d329a30a8d3",
+  "submission_sha256": "b81fbe6f0a87a328812cf63cee0677ee1f720655a87a4f67ae382fab6c811e92",
   "dev_bpb": null,
   "status": "staged_group_c_6h_flagship",
   "notes": "[C][unlimited] K=2 Pure-Trunk Engram-Inkling-2 D=1280 flagship (12L+15L, 854.6M phys / 1.35B log, test_time_adaptation=false) with PMI-SVD rank=D//4 (320), engram_drop=0.16, wd_engram=0.16, meta_timeout_s=240.0, CopyTikTok._single_str."
