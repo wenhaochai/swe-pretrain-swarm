@@ -12,7 +12,7 @@ import torch.nn.functional as F
 sys.path.insert(0, '/task')
 from nanotb.score import load_model, assistant_spans, tool_call_spans, tool_args_spans, model_output_mask
 
-p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.add_argument('--fit',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('arms',nargs='+',type=Path);p.add_argument('--fresh-middle',action='store_true');p.add_argument('--compare-context', type=int);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.add_argument('--fit',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('arms',nargs='+',type=Path);p.add_argument('--fresh-middle',action='store_true');p.add_argument('--compare-context', type=int);p.add_argument('--repeat-loss',action='store_true');a=p.parse_args()
 assert a.compare_context is None or 64 <= a.compare_context < 256
 assert len({hashlib.sha256((d/'custom_tok.json').read_bytes()).digest() for d in a.arms})==1
 models=[load_model(str(a.code),str(d),'cpu').eval() for d in a.arms]; n=len(models)
@@ -53,6 +53,7 @@ if a.fresh_middle:
 panel=hashlib.sha256()
 results=[]
 short_totals=[]
+repeat_rows=[]
 with torch.inference_mode(),gzip.open('/data/train/sessions.jsonl.gz','rt') as f:
     for line in f:
         row=json.loads(line);key=row['repo_key']; text=row['text']
@@ -66,17 +67,34 @@ with torch.inference_mode(),gzip.open('/data/train/sessions.jsonl.gz','rt') as f
         panel.update(json.dumps([key,hashlib.sha256(text.encode()).hexdigest(),chosen]).encode()+b'\n')
         bits=np.zeros((len(chosen),n))
         short_bits=np.zeros_like(bits)
+        if a.repeat_loss:
+            parts=np.zeros((*bits.shape,2)); counts=np.zeros((len(chosen),2),dtype=int)
         for j,ix in enumerate(targets):
             # Up to 256 causal context tokens, score each target exactly once in all arms.
             while len(ix):
                 i=ix[ix<ix[0]+64];ix=ix[len(i):];end=int(i[-1]);start=max(0,end-256);x=torch.tensor([ids[start:end]]);pos=torch.tensor(i-start-1);y=torch.tensor([ids[int(t)] for t in i]);assert pos.min()>=0
-                for k,m in enumerate(models):bits[j,k]+=F.cross_entropy(m.logits(x)[0,pos].float(),y,reduction='sum').item()/math.log(2)
+                if a.repeat_loss:
+                    prev=x[0,pos]; repeat=(prev==y)
+                    counts[j]+=[int(repeat.sum()),len(y)]
+                for k,m in enumerate(models):
+                    logits=m.logits(x)[0,pos].float()
+                    bits[j,k]+=F.cross_entropy(logits,y,reduction='sum').item()/math.log(2)
+                    if a.repeat_loss:
+                        z=logits.double(); prev_z=z.gather(1,prev[:,None]).flatten()
+                        target_z=z.gather(1,y[:,None]).flatten(); all_lse=z.logsumexp(1)
+                        z.scatter_(1,prev[:,None],-torch.inf); other_lse=z.logsumexp(1)
+                        event=all_lse-torch.where(repeat,prev_z,other_lse)
+                        identity=(other_lse-target_z)[~repeat]
+                        parts[j,k]+=[event.sum().item()/math.log(2),identity.sum().item()/math.log(2)]
                 if a.compare_context is not None:
                     short_start=max(0,end-a.compare_context)
                     sx=torch.tensor([ids[short_start:end]]); sp=torch.tensor(i-short_start-1)
                     assert sp.min()>=0
                     for k,m in enumerate(models):
                         short_bits[j,k]+=F.cross_entropy(m.logits(sx)[0,sp].float(),y,reduction='sum').item()/math.log(2)
+        if a.repeat_loss:
+            np.testing.assert_allclose(parts.sum(-1),bits,rtol=2e-6,atol=1e-5)
+            repeat_rows.append((counts,parts))
         if a.compare_context is not None:short_totals.append(short_bits.sum(0))
         results.append((sizes,bits));excluded.add(key)
         if len(results)==32:break
@@ -90,4 +108,10 @@ if a.compare_context is not None:
         return dict(bpb=(d.sum(0)/bs.sum()).tolist(),interval95=np.quantile(draws,[.025,.975],axis=0).T.tolist())
     o.update(short_context=a.compare_context, short_bpb=(short.sum(0)/bs.sum()).tolist(),
              short_minus_long=paired(cost), interaction_vs_first=paired(cost-cost[:,0:1]))
+if a.repeat_loss:
+    counts,parts=map(np.stack,zip(*repeat_rows))
+    d=parts-parts[:,:,:1,:]; denom=sizes.sum(0)
+    ci=np.quantile(d[reps].sum(1)/sizes[reps].sum(1)[:,:,None,None], [.025,.975], axis=0)
+    o.update(parts=['repeat_event','identity_given_nonrepeat'],repeat_total_counts=counts.sum(0).tolist(),
+             part_bpb=(parts.sum(0)/denom[:,None,None]).tolist(),part_delta_95=ci.tolist())
 o['panel_sha256']=panel.hexdigest();a.out.write_text(json.dumps(o,indent=2)+'\n');print(json.dumps(o),flush=True)
