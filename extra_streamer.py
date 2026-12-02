@@ -70,11 +70,13 @@ class _LiteTikTok:
             if b64 is not None:
                 mergeable_ranks[base64.b64decode(b64)] = idx
         special_tokens = {k: int(v) for k, v in d["special_tokens"].items()}
+        system_bodies = {str(k): int(v) for k, v in (d.get("system_bodies") or {}).items()}
         self.vocab_size = int(d["vocab_size"])
         self.bos_id = int(d["bos_id"])
         self.eos_id = int(d["eos_id"])
         self.mergeable_ranks = mergeable_ranks
         self.special_tokens = special_tokens
+        self.system_bodies = system_bodies
         self._enc = tiktoken.Encoding(
             name="copy_tiktok_lite",
             pat_str=d["pat_str"],
@@ -86,14 +88,35 @@ class _LiteTikTok:
             pb[idx] = b_seq
         for s, idx in special_tokens.items():
             pb[idx] = s.encode("utf-8")
+        for body, idx in system_bodies.items():
+            pb[idx] = body.encode("utf-8")
+        self._header_ids = self._enc.encode(_SYS_HDR, allowed_special="all")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
 
+    def _split_system(self, text: str):
+        bos = "<|begin_of_text|>"
+        start = len(bos) if text.startswith(bos) else 0
+        if self.system_bodies and text.startswith(_SYS_HDR, start):
+            start_body = start + len(_SYS_HDR)
+            end = text.find(_EOT_MARK, start_body, start_body + 32780)
+            if end >= 0:
+                idx = self.system_bodies.get(text[start_body:end])
+                if idx is not None:
+                    prefix = ([self.bos_id] if start else []) + self._header_ids + [idx]
+                    return prefix, text[end:]
+        return [], text
+
     def encode(self, text: str) -> list[int]:
-        return self._enc.encode(text, allowed_special="all")
+        prefix, rest = self._split_system(text)
+        return prefix + self._enc.encode(rest, allowed_special="all")
 
     def encode_batch(self, texts: list[str], num_threads: int = 2) -> list[list[int]]:
-        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        if not texts:
+            return []
+        pref, rest = zip(*(self._split_system(text) for text in texts))
+        tails = self._enc.encode_batch(list(rest), num_threads=max(1, int(num_threads)), allowed_special="all")
+        return [p + t for p, t in zip(pref, tails)]
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:

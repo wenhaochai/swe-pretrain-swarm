@@ -19,7 +19,7 @@ All expensive data preparation runs **once** per submission (`CopyTikTok` V=32,7
    - `p_extra = 0.40 -> 0.00` over `t_frac = 0.68 -> 0.88`, `neftune_eta = 0.04 -> 0.0`.
    - Decorrelated depth/width/window/seed/extra-mix dynamics; `~1.35x` faster per step than `24L` so it trains through more total tokens while maximizing FFN factual/API/identifier capacity.
 3. **Shared `exp08` Merged Innovations (Both Members):**
-   - Pure-static `DualSurface` (`InSurface` + `SurfHead` + composed MTP, compiled away to `0.000 s` eval overhead), `RowEq-AdamH`, `CtxHomoConj`, `Unbiased-MTP`, Frobenius `Sphere-SWA`, fixed `res0` sampler (`score = repo_w * q_raw`), `--stage3_double 0`, `--one_win_per_sess 0`.
+   - Pure-static `DualSurface` (`InSurface` + `SurfHead` + composed MTP, compiled away to `0.000 s` eval overhead), `RowEq-AdamH`, `CtxHomoConj`, `Unbiased-MTP`, Frobenius `Sphere-SWA`, runtime `SystemBodyMacro` (`auto/171`, `auto/278`, saves `~1,579` tok/doc across `/data/train`, `extra/*`, and `dev`), fixed `res0` sampler (`score = repo_w * q_raw`), `--stage3_double 0`, `--one_win_per_sess 0`.
    - Proven `z_loss=2e-4` logit regularization (`--z_loss 2e-4`, `--logit_softcap 0` default).
    - 20-category `uint8` `ExtraRoleGate` (`1.15x` extra args/copy_src, `0.35x` off-policy think/reply, `0.0x` extra sys) + 180B fast-header + canonicalized `repo_key` RNPM + 5-rule runtime `OpenHandsNorm` + `ExtraANorm` (`extra/{a, b3, c8->c12->c11, b4->b1}`).
 4. **Exact Log-Space Linear Probability Mixture (`_EnsembleM`) + OOS-Gated Calibration:**
