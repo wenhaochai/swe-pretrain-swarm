@@ -19,6 +19,7 @@ def prepare(cpu,w,device):
     kw=dict(GQA_GROUPS=h//kv,HD=d,REL_EXTENT=r.shape[-1],WINDOW=w or 1024,IS_SLIDING=bool(w),BLOCK_M=64,BLOCK_N=64,num_stages=2)
     M._inkling_attn_fwd_kernel[((n+63)//64,h)](q,k,v,r,s,ds,out,lse,*args,H=h,num_warps=4,**kw)
     delta=(do.float()*out.float()).sum(-1).contiguous()
+    kw=dict(kw,BLOCK_M=32,num_stages=1)
     def launch(dk,dv,warps):
         M._inkling_attn_bwd_dkv_kernel[((n+63)//64,kv)](q,k,v,r,do,lse,delta,de,dk,dv,*args,num_warps=warps,**kw)
     return launch,k,do

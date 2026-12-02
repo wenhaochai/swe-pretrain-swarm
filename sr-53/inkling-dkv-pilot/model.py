@@ -409,7 +409,7 @@ if _HAS_TRITON:
                 valid = valid & (dist < WINDOW)
             has_rel = start_m < k_max_idx + REL_EXTENT
 
-            for g in tl.static_range(0, GQA_GROUPS):
+            for g in range(0, GQA_GROUPS):
                 h = pid_kv * GQA_GROUPS + g
                 q_ptrs = Q_ptr + offs_m[:, None].to(tl.int64) * stride_qn + h * stride_qh + offs_d[None, :]
                 do_ptrs = DO_ptr + offs_m[:, None].to(tl.int64) * stride_qn + h * stride_qh + offs_d[None, :]
@@ -531,8 +531,8 @@ class _InklingTritonAttn(torch.autograd.Function):
             sm_scale,
             GQA_GROUPS=gqa_groups, HD=HD,
             REL_EXTENT=ctx.rel_ext, WINDOW=ctx.window, IS_SLIDING=ctx.is_sliding,
-            BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N,
-            num_warps=DKV_WARPS, num_stages=2,
+            BLOCK_M=32, BLOCK_N=BLOCK_N,
+            num_warps=DKV_WARPS, num_stages=1,
         )
         del rel_logits
         d_rel_states = (d_rel_logits @ rel_proj_w.float()).to(rel_states.dtype)
