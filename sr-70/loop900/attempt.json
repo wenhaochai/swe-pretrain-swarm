@@ -1,9 +1,17 @@
 {
   "submission_sha256": "b2652cc52cfaaae6e6b74268fd353b0654365f4dac41fae3bac04fb69337d760",
-  "status": "submitted as job 1 (2026-12-01 21:42 UTC)",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "status": "completed (job 1)",
+  "dev_bpb_tool_args": 0.16312275711740837,
+  "total_seconds": 810.6396758628543,
   "budget_seconds": 9000,
   "reached": false,
-  "notes": "[A][15m] one component on the static control sr-30/exp01-abl-noptr-900s@e5315ca0 (auto/153: 0.15297 @ 857.5 s, 3349 steps; ptr off, dyn-eval off): weight-shared looped core, physical layers 0-2 once, 3-8 x2 (sequential, no restart), 9-11 once (18 visits, 243M params unchanged); U-net skips pair prelude<->coda; per-visit value-embedding slices. --target_train_wall 770 (was 784) for the heavier scoring forward. Claim issue 0ac1149."
+  "notes": "Equal-time vs auto/153 (0.15297 @ 857.5 s, 3349 steps, 1.04B tok): +0.01015 worse. Looped trunk 18 visits runs 1.49x slower per step (S3 0.515 s vs ~0.345 s; fwd_trunk 133.5 vs ~89 ms, bwd 325 vs ~214 ms), 2227 steps / 0.689B tokens. Holdout raw_bpb 0.16036. No OOM at 64K tok/GPU without checkpointing. Equal-step arm: sr-70/loop1150 (wall 1115).",
+  "dev_bpb": 0.16553479761844928,
+  "train_wall_seconds": 777.7952100068796,
+  "score_seconds": 32.83514822507277,
+  "clock_seconds": 677.09,
+  "steps": 2227,
+  "tokens_trained": 689000000,
+  "causal_check": true,
+  "stateless_check": true
 }
