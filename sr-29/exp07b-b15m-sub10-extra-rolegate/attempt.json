@@ -1,7 +1,7 @@
 {
-  "submission_sha256": "e9d624c5bbcbd67c94fd8ab95a1d86d9a37789b159470890065b071f569b7d53",
+  "submission_sha256": "320aa3070c04fa5e0c1e505d5267c01ce1a1c9aad726748d689e7ed37564b70f",
   "dev_bpb": null,
-  "status": "staged ([B][15m-sub10] <=900s ExtraStreamPool + ExtraRoleGate=1 treatment arm; Forum #b7d098f)",
+  "status": "submitted ([B][15m-sub10] <=900s pure-static ExtraStreamPool + ExtraRoleGate=1; Forum #b7d098f, de-shelved pure trunk)",
   "target_bucket": "900s",
   "builds_on": [
     "sr-29/exp05-b15m-sub10-b29abc@322d88a4",
