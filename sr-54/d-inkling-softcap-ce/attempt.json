@@ -1,0 +1,5 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Group D standalone drop-in SM90 Triton kernel module (#11c8876): zero-scratch in-place softcap + pre-bias ChunkedCE supporting 6-arg stock linear, 8-arg sr-51 tanh30/asym23 + head_bias, and optional z_loss + deterministic zero-atomic dbias at V=128,256 & V=32,768. Verified offline across 63/63 sm_90 cubins (REG 29-80, STACK:0, LOCAL:0, smem <= 64 B) and 26/26 unit + multi-step Inkling2Mini+MuonH equivalence tests (CPU + TRITON_INTERPRET=1). Official 8xH100 Job 6 (#2d405af) currently queued."
+}
