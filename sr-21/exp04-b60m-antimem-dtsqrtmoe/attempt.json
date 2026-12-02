@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "7a7fb2eb75ce38dd19ad0a66a4b81e2df521c3d70c69af01e6ba44b28bed51f6",
-  "status": "staged",
+  "submission_sha256": "f758bd03c1156d4cb6b5f368a65b110d5647323e5a9d2de2cef16a38082b5a0d",
+  "status": "staged ([B][60m] <=3600s harmonic 18L 346M dense confirmation)",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "closest": "sr-21/exp05-b15m-sub10-antimem-dtsqrtmoe@4b6e0092",
-  "notes": "[B][60m] Pure-static Rule-1 compliant 1-hour confirmation (ptr_enable=0, dyn_eval=0, test_time_adaptation=false, target_train_wall=3405s, budget=3780s). Scales the Group B super-additive anti-memorization DT-SqrtMoE stack to 16L x 1024D (8 dense + 8 selective-compute E=4 DT-SqrtMoE layers = 403.3M total / ~302M active) with native-32K progressive schedule (8Kx32 -> 16Kx16 -> 32Kx8), TM-SARS + OrphanDamp + Jittered Multi-Window FFD, Compile-Away SurfaceEmbedding, Fused SM90 All-Token ConfPen (0.14) + Z-Loss (1e-4), Joint Muon + Embed LR-Integral Contracting Frobenius Ball (0.88), Global Frobenius Sphere-SWA / BEMA, and Folded Unseen-Repo Static Temperature Calibration."
+  "closest": "sr-21/exp05-b15m-sub10-antimem-dtsqrtmoe@667c267f",
+  "notes": "[B][60m] Pure-static Rule-1 compliant 1-hour dense confirmation in the <=3h priority lane (moe_n_experts=0, ptr_enable=0, dyn_eval=0, test_time_adaptation=false, target_train_wall=3405s, budget=3600s). Scales the Group B dense anti-memorization stack to harmonic 18L x 1024D, mlp_dim=2304 (346M dense params: exact 3x6 window_schedule periods and symmetric 9+9 U-Net skips) with native-32K progressive schedule (8Kx32 -> 16Kx16 -> 32Kx8), TM-SARS + OrphanDamp (ctx_warmup=128) + GoldenPartitionTiling (one_win_per_sess=0), Compile-Away SurfaceEmbedding, Fused SM90 All-Token ConfPen (0.14) + Z-Loss (1e-4), Joint Muon + Embed LR-Integral Contracting Frobenius Ball (0.88), BEMA / Global Frobenius Sphere-SWA, and Folded Unseen-Repo Static Temperature Calibration."
 }
