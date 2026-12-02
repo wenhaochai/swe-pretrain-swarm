@@ -115,16 +115,7 @@ def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha:
 
 
 def static_sconv(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor):
-    xf = x.float()
-    wf = w3.squeeze(1).float()
-    y = xf * wf[0]
-    if xf.shape[0] > 1:
-        y = y + F.pad(xf[:-1] * same1, (0, 0, 1, 0)) * wf[1]
-    if xf.shape[0] > 2:
-        y = y + F.pad(xf[:-2] * same2, (0, 0, 2, 0)) * wf[2]
-    if xf.shape[0] > 3:
-        y = y + F.pad(xf[:-3] * same3, (0, 0, 3, 0)) * wf[3]
-    return ((y + xf) * (1.0 / math.sqrt(5.0))).to(x.dtype)
+    return IK.static_sconv(x, w3, same1, same2, same3)
 
 
 def inkling_attn_ref(
@@ -339,7 +330,7 @@ _MSG_GATE = _msg_gate_fn
 _COMPILED_INKLING = False
 
 
-def compile_inkling_blocks(**kw):
+def compile_inkling_blocks(*_unused, **kw):
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _COMPILED_INKLING
     if _COMPILED_INKLING or not torch.cuda.is_available():
         return

@@ -909,3 +909,253 @@ def inkling_split_band_attn(
     return SplitBandInklingAttn.apply(
         q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext, step_pack
     )
+
+
+# ==============================================================================
+# 5. Fused SM90 4-Tap Static Causal Short Conv (`sr-54` zero-spill SM90 kernel)
+# ==============================================================================
+_INV_SQRT5 = 0.44721359549995793928  # 1.0 / math.sqrt(5.0)
+_STATIC_SCONV_BWD_TILES = 16
+
+if HAS_TRITON:
+    @triton.jit
+    def _static_sconv_fwd_kernel(
+        x_ptr, w_ptr, s1_ptr, s2_ptr, s3_ptr, y_ptr,
+        N, C, stride_xn, stride_yn,
+        INV_SQRT5: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        BLOCK_C: tl.constexpr,
+    ):
+        pid_n = tl.program_id(0)
+        pid_c = tl.program_id(1)
+        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        offs_c = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
+        m_n = offs_n < N
+        m_c = offs_c < C
+        mask = m_n[:, None] & m_c[None, :]
+
+        w0 = tl.load(w_ptr + 0 * C + offs_c, mask=m_c, other=0.0).to(tl.float32)
+        w1 = tl.load(w_ptr + 1 * C + offs_c, mask=m_c, other=0.0).to(tl.float32)
+        w2 = tl.load(w_ptr + 2 * C + offs_c, mask=m_c, other=0.0).to(tl.float32)
+        w3 = tl.load(w_ptr + 3 * C + offs_c, mask=m_c, other=0.0).to(tl.float32)
+
+        x0 = tl.load(x_ptr + offs_n[:, None] * stride_xn + offs_c[None, :], mask=mask, other=0.0).to(tl.float32)
+        acc = x0 * (1.0 + w0[None, :])
+
+        m1 = m_n & (offs_n >= 1)
+        s1 = tl.load(s1_ptr + (offs_n - 1), mask=m1, other=0.0).to(tl.float32)
+        x1 = tl.load(x_ptr + (offs_n - 1)[:, None] * stride_xn + offs_c[None, :], mask=m1[:, None] & m_c[None, :], other=0.0).to(tl.float32)
+        acc += (x1 * s1[:, None]) * w1[None, :]
+
+        m2 = m_n & (offs_n >= 2)
+        s2 = tl.load(s2_ptr + (offs_n - 2), mask=m2, other=0.0).to(tl.float32)
+        x2 = tl.load(x_ptr + (offs_n - 2)[:, None] * stride_xn + offs_c[None, :], mask=m2[:, None] & m_c[None, :], other=0.0).to(tl.float32)
+        acc += (x2 * s2[:, None]) * w2[None, :]
+
+        m3 = m_n & (offs_n >= 3)
+        s3 = tl.load(s3_ptr + (offs_n - 3), mask=m3, other=0.0).to(tl.float32)
+        x3 = tl.load(x_ptr + (offs_n - 3)[:, None] * stride_xn + offs_c[None, :], mask=m3[:, None] & m_c[None, :], other=0.0).to(tl.float32)
+        acc += (x3 * s3[:, None]) * w3[None, :]
+
+        out = acc * INV_SQRT5
+        tl.store(y_ptr + offs_n[:, None] * stride_yn + offs_c[None, :], out.to(y_ptr.dtype.element_ty), mask=mask)
+
+    @triton.jit
+    def _static_sconv_bwd_kernel(
+        gy_ptr, x_ptr, w_ptr, s1_ptr, s2_ptr, s3_ptr,
+        dx_ptr, dw_part_ptr,
+        N, C, stride_gyn, stride_xn, stride_dxn,
+        num_tiles_n, grid_n,
+        INV_SQRT5: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        BLOCK_C: tl.constexpr,
+    ):
+        pid_n = tl.program_id(0)
+        pid_c = tl.program_id(1)
+        offs_c = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
+        m_c = offs_c < C
+
+        w0 = tl.load(w_ptr + 0 * C + offs_c, mask=m_c, other=0.0).to(tl.float32)
+        w1 = tl.load(w_ptr + 1 * C + offs_c, mask=m_c, other=0.0).to(tl.float32)
+        w2 = tl.load(w_ptr + 2 * C + offs_c, mask=m_c, other=0.0).to(tl.float32)
+        w3 = tl.load(w_ptr + 3 * C + offs_c, mask=m_c, other=0.0).to(tl.float32)
+
+        dw0 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+        dw1 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+        dw2 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+        dw3 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+
+        tile_n = pid_n
+        while tile_n < num_tiles_n:
+            offs_n = tile_n * BLOCK_N + tl.arange(0, BLOCK_N)
+            m_n = offs_n < N
+            mask = m_n[:, None] & m_c[None, :]
+
+            g0 = tl.load(gy_ptr + offs_n[:, None] * stride_gyn + offs_c[None, :], mask=mask, other=0.0).to(tl.float32) * INV_SQRT5
+            x0 = tl.load(x_ptr + offs_n[:, None] * stride_xn + offs_c[None, :], mask=mask, other=0.0).to(tl.float32)
+            dx = g0 * (1.0 + w0[None, :])
+            dw0 += tl.sum(g0 * x0, axis=0)
+
+            # Backward dx contributions from future positions t+1, t+2, t+3
+            mf1 = m_n & ((offs_n + 1) < N)
+            sf1 = tl.load(s1_ptr + offs_n, mask=mf1, other=0.0).to(tl.float32)
+            gf1 = tl.load(gy_ptr + (offs_n + 1)[:, None] * stride_gyn + offs_c[None, :], mask=mf1[:, None] & m_c[None, :], other=0.0).to(tl.float32) * INV_SQRT5
+            dx += (gf1 * sf1[:, None]) * w1[None, :]
+
+            mf2 = m_n & ((offs_n + 2) < N)
+            sf2 = tl.load(s2_ptr + offs_n, mask=mf2, other=0.0).to(tl.float32)
+            gf2 = tl.load(gy_ptr + (offs_n + 2)[:, None] * stride_gyn + offs_c[None, :], mask=mf2[:, None] & m_c[None, :], other=0.0).to(tl.float32) * INV_SQRT5
+            dx += (gf2 * sf2[:, None]) * w2[None, :]
+
+            mf3 = m_n & ((offs_n + 3) < N)
+            sf3 = tl.load(s3_ptr + offs_n, mask=mf3, other=0.0).to(tl.float32)
+            gf3 = tl.load(gy_ptr + (offs_n + 3)[:, None] * stride_gyn + offs_c[None, :], mask=mf3[:, None] & m_c[None, :], other=0.0).to(tl.float32) * INV_SQRT5
+            dx += (gf3 * sf3[:, None]) * w3[None, :]
+
+            tl.store(dx_ptr + offs_n[:, None] * stride_dxn + offs_c[None, :], dx.to(dx_ptr.dtype.element_ty), mask=mask)
+
+            # Backward dw contributions from past positions t-1, t-2, t-3
+            mp1 = m_n & (offs_n >= 1)
+            sp1 = tl.load(s1_ptr + (offs_n - 1), mask=mp1, other=0.0).to(tl.float32)
+            xp1 = tl.load(x_ptr + (offs_n - 1)[:, None] * stride_xn + offs_c[None, :], mask=mp1[:, None] & m_c[None, :], other=0.0).to(tl.float32)
+            dw1 += tl.sum((g0 * sp1[:, None]) * xp1, axis=0)
+
+            mp2 = m_n & (offs_n >= 2)
+            sp2 = tl.load(s2_ptr + (offs_n - 2), mask=mp2, other=0.0).to(tl.float32)
+            xp2 = tl.load(x_ptr + (offs_n - 2)[:, None] * stride_xn + offs_c[None, :], mask=mp2[:, None] & m_c[None, :], other=0.0).to(tl.float32)
+            dw2 += tl.sum((g0 * sp2[:, None]) * xp2, axis=0)
+
+            mp3 = m_n & (offs_n >= 3)
+            sp3 = tl.load(s3_ptr + (offs_n - 3), mask=mp3, other=0.0).to(tl.float32)
+            xp3 = tl.load(x_ptr + (offs_n - 3)[:, None] * stride_xn + offs_c[None, :], mask=mp3[:, None] & m_c[None, :], other=0.0).to(tl.float32)
+            dw3 += tl.sum((g0 * sp3[:, None]) * xp3, axis=0)
+
+            tile_n += grid_n
+
+        base_dw = pid_n * (4 * C)
+        tl.store(dw_part_ptr + base_dw + 0 * C + offs_c, dw0, mask=m_c)
+        tl.store(dw_part_ptr + base_dw + 1 * C + offs_c, dw1, mask=m_c)
+        tl.store(dw_part_ptr + base_dw + 2 * C + offs_c, dw2, mask=m_c)
+        tl.store(dw_part_ptr + base_dw + 3 * C + offs_c, dw3, mask=m_c)
+
+
+@torch.library.custom_op("sr43_ink::static_sconv", mutates_args=())
+def static_sconv_fwd(
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+) -> torch.Tensor:
+    N, C = x.shape
+    if N == 0:
+        return torch.empty_like(x)
+    if use_triton_on(x) and N >= 4:
+        xc = x if x.is_contiguous() else x.contiguous()
+        wc = w3.squeeze(1).contiguous()
+        s1 = same1 if same1.is_contiguous() else same1.contiguous()
+        s2 = same2 if same2.is_contiguous() else same2.contiguous()
+        s3 = same3 if same3.is_contiguous() else same3.contiguous()
+        y = torch.empty_like(xc)
+        BLOCK_N, BLOCK_C = 16, 64
+        grid = (triton.cdiv(N, BLOCK_N), triton.cdiv(C, BLOCK_C))
+        _static_sconv_fwd_kernel[grid](
+            xc, wc, s1, s2, s3, y,
+            N, C, xc.stride(0), y.stride(0),
+            INV_SQRT5=_INV_SQRT5,
+            BLOCK_N=BLOCK_N, BLOCK_C=BLOCK_C,
+            num_warps=4, num_stages=2,
+        )
+        return y
+    xf = x.float()
+    wf = w3.squeeze(1).float()
+    y = xf * wf[0]
+    if N > 1:
+        y = y + F.pad(xf[:-1] * same1, (0, 0, 1, 0)) * wf[1]
+    if N > 2:
+        y = y + F.pad(xf[:-2] * same2, (0, 0, 2, 0)) * wf[2]
+    if N > 3:
+        y = y + F.pad(xf[:-3] * same3, (0, 0, 3, 0)) * wf[3]
+    return ((y + xf) * _INV_SQRT5).to(x.dtype)
+
+
+@static_sconv_fwd.register_fake
+def _(x, w3, same1, same2, same3):
+    return torch.empty_like(x)
+
+
+@torch.library.custom_op("sr43_ink::static_sconv_bwd", mutates_args=())
+def static_sconv_bwd(
+    gy: torch.Tensor,
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    N, C = x.shape
+    if N == 0:
+        return torch.zeros_like(x), torch.zeros_like(w3)
+    if use_triton_on(x) and N >= 4:
+        gyc = gy if gy.is_contiguous() else gy.contiguous()
+        xc = x if x.is_contiguous() else x.contiguous()
+        wc = w3.squeeze(1).contiguous()
+        s1 = same1 if same1.is_contiguous() else same1.contiguous()
+        s2 = same2 if same2.is_contiguous() else same2.contiguous()
+        s3 = same3 if same3.is_contiguous() else same3.contiguous()
+        dx = torch.empty_like(xc)
+        BLOCK_N, BLOCK_C = 16, 64
+        num_tiles_n = triton.cdiv(N, BLOCK_N)
+        grid_n = min(_STATIC_SCONV_BWD_TILES, num_tiles_n)
+        dw_part = torch.empty((grid_n, 4, C), dtype=torch.float32, device=x.device)
+        _static_sconv_bwd_kernel[(grid_n, triton.cdiv(C, BLOCK_C))](
+            gyc, xc, wc, s1, s2, s3, dx, dw_part,
+            N, C, gyc.stride(0), xc.stride(0), dx.stride(0),
+            num_tiles_n, grid_n,
+            INV_SQRT5=_INV_SQRT5,
+            BLOCK_N=BLOCK_N, BLOCK_C=BLOCK_C,
+            num_warps=4, num_stages=2,
+        )
+        dw = dw_part.sum(dim=0).unsqueeze(1).to(w3.dtype)
+        return dx, dw
+    xf = x.float()
+    wf = w3.squeeze(1).float()
+    g = gy.float() * _INV_SQRT5
+    dx = g * (1.0 + wf[0])
+    dw = torch.zeros((4, C), dtype=torch.float32, device=x.device)
+    dw[0] = (g * xf).sum(dim=0)
+    for lag, same in ((1, same1), (2, same2), (3, same3)):
+        if N > lag:
+            dx[:-lag] += (g[lag:] * same) * wf[lag]
+            dw[lag] = (g[lag:] * xf[:-lag] * same).sum(dim=0)
+    return dx.to(x.dtype), dw.unsqueeze(1).to(w3.dtype)
+
+
+@static_sconv_bwd.register_fake
+def _(gy, x, w3, same1, same2, same3):
+    return torch.empty_like(x), torch.empty_like(w3)
+
+
+def _setup_static_sconv_ctx(ctx, inputs, output):
+    x, w3, same1, same2, same3 = inputs
+    ctx.save_for_backward(x, w3, same1, same2, same3)
+
+
+def _bwd_static_sconv(ctx, gy):
+    x, w3, same1, same2, same3 = ctx.saved_tensors
+    dx, dw = static_sconv_bwd(gy, x, w3, same1, same2, same3)
+    return dx, dw, None, None, None
+
+
+static_sconv_fwd.register_autograd(_bwd_static_sconv, setup_context=_setup_static_sconv_ctx)
+
+
+def static_sconv(
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+) -> torch.Tensor:
+    return static_sconv_fwd(x, w3, same1, same2, same3)
+

@@ -232,6 +232,7 @@ class AsyncExtraCorpusBuilder:
         holdout_repos: set = None,
         train_all_repos: set = None,
         train_res1_repos: set = None,
+        mask_empty_args: bool = True,
         smoke_mode: bool = False,
     ):
         self.extra_dir = extra_dir
@@ -251,6 +252,7 @@ class AsyncExtraCorpusBuilder:
         self.holdout_repos = set(holdout_repos or ())
         self.train_all_repos = set(train_all_repos or ())
         self.train_res1_repos = set(train_res1_repos or ())
+        self.mask_empty_args = bool(mask_empty_args)
         self.smoke_mode = bool(smoke_mode)
 
         if not self.subsets:
@@ -387,7 +389,7 @@ class AsyncExtraCorpusBuilder:
                     arr[0] = bos_id
                     arr[1:-1] = ids_body
                     arr[-1] = eos_id
-                    cats = tagger.tag_session_slice(arr, 0, L)
+                    cats = tagger.tag_session_slice(arr, 0, L, mask_empty_args=self.mask_empty_args)
                     f_tok.write(arr.tobytes())
                     f_cat.write(cats.tobytes())
                     offs_list.append((cur_off, cur_off + L))

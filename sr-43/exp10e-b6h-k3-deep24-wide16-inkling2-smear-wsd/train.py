@@ -95,6 +95,13 @@ def parse():
     ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1,1024,2048,4096,8192,-1,1024,2048,4096,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=16)
+    ap.add_argument("--arch", type=str, default="mhgau", choices=["inkling_2_mini", "mhgau"])
+    ap.add_argument("--num_passes", type=int, default=3)
+    ap.add_argument("--core_start", type=int, default=3)
+    ap.add_argument("--core_end", type=int, default=9)
+    ap.add_argument("--attn_res_block", type=int, default=3)
+    ap.add_argument("--checkpoint_loop", type=int, default=1)
+    ap.add_argument("--sliding_window", type=int, default=1024)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
@@ -207,6 +214,7 @@ def parse():
     ap.add_argument("--air_alpha", type=float, default=0.125)
     ap.add_argument("--adamc", type=int, default=1)
     ap.add_argument("--extra_excl_nonsub10", type=int, default=1)
+    ap.add_argument("--extra_mask_empty_args", type=int, default=1)
     ap.add_argument("--temp_cal", type=int, default=1)
     ap.add_argument("--swa_k", type=int, default=64)
     ap.add_argument("--swa_start", type=float, default=0.72)
@@ -237,6 +245,8 @@ def parse():
     ap.add_argument("--m2_num_passes", type=int, default=3)
     ap.add_argument("--m2_core_start", type=int, default=3)
     ap.add_argument("--m2_core_end", type=int, default=9)
+    ap.add_argument("--m2_attn_res_block", type=int, default=3)
+    ap.add_argument("--m2_checkpoint_loop", type=int, default=1)
     ap.add_argument("--m2_sliding_window", type=int, default=1024)
     ap.add_argument("--m2_window_schedule", type=str, default="")
     ap.add_argument("--m2_seed_delta", type=int, default=2777)
@@ -1004,7 +1014,7 @@ class ToolArgsTokenTagger:
                     return False
         return True
 
-    def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int) -> np.ndarray:
+    def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int, mask_empty_args: bool = False) -> np.ndarray:
         out_len = max(0, c_hi - c_lo)
         if out_len == 0:
             return np.zeros(0, dtype=np.uint8)
@@ -1065,7 +1075,14 @@ class ToolArgsTokenTagger:
                     body_cat[is_think] = 3
 
                     tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
+                    if mask_empty_args:
+                        arg_spans = [
+                            (m.start(1), m.end(1))
+                            for m in ARGS_B.finditer(b_raw, pos)
+                            if b_raw[m.start(1):m.end(1)].strip() != b"{}"
+                        ]
+                    else:
+                        arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
                     is_sc = valid_tok & (last_b >= pos)
                     if tc_spans:
                         ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
@@ -2790,6 +2807,7 @@ def _run_main():
                     holdout_repos=holdout_repo_set,
                     train_all_repos=train_all_repo_set,
                     train_res1_repos=train_res1_repo_set,
+                    mask_empty_args=bool(args.extra_mask_empty_args),
                     smoke_mode=smoke_mode,
                 )
                 if rank == 0:
@@ -2948,13 +2966,19 @@ def _run_main():
         member_specs = [
             {
                 "idx": 0,
-                "arch": "mhgau",
+                "arch": str(args.arch),
                 "layers": int(args.layers),
                 "hidden": int(args.hidden),
                 "mlp_dim": int(args.mlp_dim),
                 "heads": int(args.heads),
                 "kv_heads": int(args.kv_heads),
                 "head_dim": int(args.head_dim),
+                "num_passes": int(args.num_passes),
+                "core_start": int(args.core_start),
+                "core_end": int(args.core_end),
+                "attn_res_block": int(args.attn_res_block),
+                "checkpoint_loop": bool(args.checkpoint_loop),
+                "sliding_window": int(args.sliding_window),
                 "window_schedule": m0_win_sched,
                 "seed": int(args.seed),
                 "lr_mult": float(args.lr_mult),
@@ -2998,6 +3022,8 @@ def _run_main():
                     "num_passes": int(args.m2_num_passes),
                     "core_start": int(args.m2_core_start),
                     "core_end": int(args.m2_core_end),
+                    "attn_res_block": int(args.m2_attn_res_block),
+                    "checkpoint_loop": bool(args.m2_checkpoint_loop),
                     "sliding_window": int(args.m2_sliding_window),
                     "window_schedule": m2_ws,
                     "seed": int(args.seed) + int(args.m2_seed_delta),
@@ -3229,6 +3255,12 @@ def _run_main():
 
             if is_inkling:
                 import inkling_trunk as IT
+                n_passes_m = int(spec.get("num_passes", 3))
+                c_start_m = int(spec.get("core_start", 3))
+                c_end_m = int(spec.get("core_end", 9))
+                ar_blk_m = int(spec.get("attn_res_block", 3))
+                ckpt_loop_m = bool(spec.get("checkpoint_loop", True))
+                sw_m = int(spec.get("sliding_window", 1024))
                 mcfg = dict(
                     IT.CONFIG_INKLING,
                     arch="inkling_2_mini",
@@ -3238,15 +3270,22 @@ def _run_main():
                     eot_id=eot_id,
                     layers=m_layers,
                     hidden=m_hidden,
+                    inter=m_mlp_dim,
                     intermediate=m_mlp_dim,
                     heads=m_heads,
                     kv_heads=m_kv_heads,
                     head_dim=m_head_dim,
                     seq_len=T_final,
-                    num_passes=int(spec.get("num_passes", 3)),
-                    core_start=int(spec.get("core_start", 3)),
-                    core_end=int(spec.get("core_end", 9)),
-                    sliding_window=int(spec.get("sliding_window", 1024)),
+                    loop_num_passes=n_passes_m,
+                    num_passes=n_passes_m,
+                    loop_start=c_start_m,
+                    core_start=c_start_m,
+                    loop_end=c_end_m,
+                    core_end=c_end_m,
+                    n_layers_per_attn_res_block=ar_blk_m,
+                    checkpoint_loop=ckpt_loop_m,
+                    sliding_window_size=sw_m,
+                    sliding_window=sw_m,
                     emb_drop=float(args.emb_drop),
                     split_ckpt_core=True,
                 )
@@ -3317,7 +3356,7 @@ def _run_main():
 
             if is_inkling:
                 if args.compile and device.type == "cuda":
-                    IT.compile_inkling_blocks(model)
+                    IT.compile_inkling_blocks()
                 opt = OZ.ShardedInklingMuonH(
                     model, rank=rank, world=world,
                     horizon_b2=bool(args.horizon_b2),
