@@ -1,0 +1,13 @@
+{
+  "submission_sha256": "e9d624c5bbcbd67c94fd8ab95a1d86d9a37789b159470890065b071f569b7d53",
+  "dev_bpb": null,
+  "status": "staged ([B][15m-sub10] <=900s ExtraStreamPool + ExtraRoleGate=1 treatment arm; Forum #b7d098f)",
+  "target_bucket": "900s",
+  "builds_on": [
+    "sr-29/exp05-b15m-sub10-b29abc@322d88a4",
+    "sr-25/exp04-b15m-sub10-repocpe-selfrho@9f1388e4"
+  ],
+  "architecture": "Zero-Pad 16L-352M Hybrid Copy-GAU+SwiGLU (D=1024, mlp=3072, L=16, H=16, KV=16, hd=64, rope_dim=32, 4 global 32K copy layers) + Compile-Away SurfaceEmbedding + IsoHomoCopyTikTok 32K + ShardedSplitMuonH (pure-static: use_pointer=0, dyn_eval=0, use_rendercopy=0, use_temp_mix=0, test_time_adaptation=false)",
+  "new": "[B][15m-sub10] Curated All-8-Rank Strided Multilingual ExtraStreamPool (b4:3,b1:3,b3:2,a:2, resolved==1 + <think>, repo_key holdout exclusion, train_res1_dup_keep=0.25) + WSD Cooldown Annealing (p_extra 0.70->0.00 over [0.62, 0.92], capping sub10 at ~3.3 passes with 100% sub10 cooldown) + 20-Category ExtraRoleGate (--extra_role_gate 1: sys->0.0x, think/reply/tc_shell->0.15x, tool_resp/user->0.25x, <tool_args>+copy_src->1.35x, concentrating >68% of extra/ gradient on grounded tool arguments).",
+  "notes": "Verified judge check_submission (None), 2-rank DDP smoke (with extra/ present and extra/-absent --mode final fallback), all Rank-0 blocks before collectives guarded with try/except + fallback broadcast, and official nanotb.score --stateless (offsets/roundtrip/causal/stateless=true, max_diff=0.0)."
+}
