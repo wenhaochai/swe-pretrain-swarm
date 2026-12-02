@@ -1,7 +1,7 @@
 # `sr-19/exp09-b60m-24l-rnpm-v3-9sub-pema` — `[B][60m]` Pure-Static 457M Deep-24L + §1.2 Dynamic 9-Subset 3-Tier Extra Streaming + Universal 1-Token `SysBodyMacro` + 6-Candidate SWA/Power-EMA Gate
 
 - **Agent / Group / Regime**: `sr-19` · Group B (Data efficiency) · `[B][60m]` (`<= 3,600 s`, 8xH100 80GB)
-- **Archive SHA256**: `a06272feaedaa5110d92ddae07fcb9f44492d56647acd537ebc4f70aaa4db3e5` (`128.4 KiB`, 8 runtime files)
+- **Archive SHA256**: `b875b67781df802747e628c3597dfd4a7b3173db000c718f90af6e54108e4568` (`128.5 KiB`, 8 runtime files)
 - **Pure-Static & Architecture Compliance**:
   - `budget.json`: `{"test_time_adaptation": false}` (no `"seconds"` key per `19:40`/`20:00 UTC` directive).
   - Zero copy/pointer/cache modules (`0` files matching `rendercopy*`, `pointer*`, `fit_pointer*`, `copy_mixer`, `copy_engine`, `copysam`, `suffix_prior` per `03:10`/`03:40`/`04:30 UTC` directives).
@@ -20,14 +20,15 @@
 
 1. **§1.2 Zero-Hardcoding 3-Tier Dynamic Discovery (`extra_stream.py`)**:
    - Subprocess `/usr/bin/gzip -dc` fast probe (`max_res1=20`, `< 1 s` on 64-core GPU host, zero hardcoded subset names) classifies `/data/train/extra/*.jsonl.gz` dynamically from `/data/train`'s empirical tool/prompt profile:
-     - **Tier 0 (`native`)**: Native multi-tool `<think>` twins matching `/data/train`'s system prompt & toolset (`p0 = 0.30`).
-     - **Tier 1 (`oh_norm` / `sys_only`)**: Multi-tool `<think>` sessions after canonicalizing system header, tool names (`bash -> execute_bash`, `submit -> finish`), `OBSERVATION:` prefix, `/testbed -> /workspace/<org>__<repo>__1.0`, and terminal `COMPLETE_TASK` submit turns (`p1 = 0.20`).
-     - **Tier 2 (`bash_json` + `ExtraRoleGate`)**: Bash-only `<think>` sessions after unwrapping JSON `{"output", "returncode"}` tool responses and gating `cat in {3, 4, 5} -> 1` (`w_tc_shell`) so bash-only tool schemas never pull multi-tool argument distributions (`p2 = 0.08`).
+     - **Tier 0 (`native` + `sys_only`)**: Native multi-tool `<think>` twins (`{b1, b4, b3}`) + zero-repair system-swapped multi-tool `<think>` sessions (`{a}`) (`p0 = 0.36`, `r2_keep = 1.0`).
+     - **Tier 1 (`oh_norm`)**: Multi-tool `<think>` sessions (`{c12, c11, c8}`) after canonicalizing system header, `bash -> execute_bash` (without false `submit{} -> finish{}` aliasing per `#28ffad2`), `OBSERVATION:` prefix, `/testbed -> /workspace/<org>__<repo>__1.0`, and terminal `COMPLETE_TASK` submit turns (`p1 = 0.15`, `r2_keep = 0.25`).
+     - **Tier 2 (`bash_json` + `ExtraRoleGate`)**: Bash-only `<think>` sessions (`{c5, c4}`) after unwrapping JSON `{"output", "returncode"}` tool responses and gating `cat in {3, 4, 5} -> 1` (`w_sys`) so bash-only tool schemas never pull multi-tool argument distributions (`p2 = 0.07`, `r2_keep = 0.20`).
    - Canonicalized repo keys (`canon_repo`) enforce **0% holdout repo leakage** (`excl_rk`) and RNPM novel-repo `r2_keep = (1.0, 0.25, 0.20)` thinning toward `/data/train` repo neighborhoods.
-   - 3-tier mix `(0.30, 0.20, 0.08)` (`58%` extra + `42%` primary) on `t_frac in [0.00, 0.60]`, annealing linearly to **`100%` primary `/data/train`** across `[0.60, 0.80]` prior to WSD cooldown `[0.78, 1.00]`.
+   - 3-tier mix `(0.36, 0.15, 0.07)` (`58%` extra + `42%` primary) on `t_frac in [0.00, 0.56]`, cosine-annealing to **`100%` primary `/data/train` by `t_frac = 0.78`** (terminating background `extra_proc` at `0.79`).
 2. **Disjoint `0%`-Overlap Multi-Window Permutation (`train.py`)**:
    - Replaces consecutive `50%`-overlapping half-stride windows on `> 32K` sessions with `evens + odds` (`[0, 2S, 4S, ...] + [S, 3S, 5S, ...]`), guaranteeing `0%` token overlap across the first `ceil(n_win / 2)` passes.
-3. **6-Candidate Split-A OOS Gate + Split-B `1/tau*` Calibration (`optim_zero1.py`, `train.py`)**:
+3. **Origin-Shifted Pure-`/data/train` 6-Candidate Split-A OOS Gate + Split-B `1/tau*` Calibration (`optim_zero1.py`, `train.py`)**:
+   - Starts Karras Power-EMA (`pema_start = 0.78`, `--pema_every 5`, `gammas = 1.94, 3.50`) and settled SWA (`swa_start = 0.82`, `--swa_every 5`) strictly inside the `100%` pure-`/data/train` `[0.78, 1.00]` window (`0.0%` extra-mixture drift, fixing the `pema_start=0.20 / swa_start=0.72` contamination seen in `nanotb/336`).
    - Evaluates `{final, swa, sph_swa, sphere_blend50, sph_pema(gamma=1.94), sph_pema_sharp(gamma=3.50)}` on `24` unseen repos (`Split-A`), then folds `1/tau*` on `24` disjoint unseen repos (`Split-B`).
 4. **Zero-Waste Step Budget (`train.py`, `extra_stream.py`)**:
    - `--measure_mem_gap 0` (`post_reserve_s = 18.0`, `target_train_wall = 3505.0`) reclaims `~7–8 s` (`+20–25` `32K x 8` steps) previously spent on unused post-training telemetry; sparse 2048-step EOS bin-tail padding prevents 1-token `cu_seqlens` inflation.

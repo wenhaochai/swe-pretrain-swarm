@@ -95,7 +95,7 @@ DEFAULT_FBALL_HEAD_FINAL_SCALE = 0.85
 DEFAULT_BPE_UNMERGE_P = 0.0
 DEFAULT_NEFTUNE_REL = 0.0
 DEFAULT_USE_PEMA = 1
-DEFAULT_PEMA_START = 0.30
+DEFAULT_PEMA_START = 0.78
 DEFAULT_PEMA_GAMMA = 1.94
 DEFAULT_PEMA_GAMMA2 = 3.50
 DEFAULT_TEMP_CAL = 1
@@ -106,7 +106,7 @@ DEFAULT_LR_MULT = 0.85
 DEFAULT_WINDOW_SCHEDULE = "1024,2048,4096,2048,8192,-1"
 DEFAULT_STAGE3_DOUBLE = 0
 DEFAULT_WSD_DECAY = 0.78
-DEFAULT_SWA_START = 0.78
+DEFAULT_SWA_START = 0.82
 DEFAULT_POST_RESERVE_S = 18.0
 DEFAULT_Z_LOSS = 2e-4
 DEFAULT_USE_IN_SURFACE = 1
@@ -167,12 +167,12 @@ def parse():
     ap.add_argument("--horizon_b2", type=int, default=1)
     ap.add_argument("--use_swa", type=int, default=1)
     ap.add_argument("--swa_start", type=float, default=DEFAULT_SWA_START)
-    ap.add_argument("--swa_every", type=int, default=10)
+    ap.add_argument("--swa_every", type=int, default=5)
     ap.add_argument("--use_pema", type=int, default=DEFAULT_USE_PEMA)
     ap.add_argument("--pema_start", type=float, default=DEFAULT_PEMA_START)
     ap.add_argument("--pema_gamma", type=float, default=DEFAULT_PEMA_GAMMA)
     ap.add_argument("--pema_gamma2", type=float, default=DEFAULT_PEMA_GAMMA2)
-    ap.add_argument("--pema_every", type=int, default=10)
+    ap.add_argument("--pema_every", type=int, default=5)
     ap.add_argument("--temp_cal", type=int, default=DEFAULT_TEMP_CAL)
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)
     ap.add_argument("--stratify_shards", type=int, default=16)
@@ -2234,43 +2234,44 @@ def _apply_window_consistent_unmerge_1d(
 def compute_extra_probs(extra_mode: str, t_frac: float):
     """Pure progress-fraction `(p_t0, p_t1, p_t2)` curriculum over dynamically discovered `extra/` tiers.
 
-    Finishes cooldown at `p_extra = 0.00` over `[0.80, 1.00]` (`100%` pure primary `/data/train` across SWA tail).
-    - `auto_sub10`: `t0=0.42, t1=0.20, t2=0.08` plateau -> cosine `0.00` over `[0.58, 0.80]`.
-    - `auto_t0_sub10`: `t0=0.70, t1=0.00, t2=0.00` plateau -> cosine `0.00` over `[0.58, 0.80]`.
-    - `auto_full60m`: `t0=0.30, t1=0.20, t2=0.08` plateau -> cosine `0.00` over `[0.60, 0.80]`.
-    - `auto_t0_full60m`: `t0=0.50, t1=0.00, t2=0.00` plateau -> cosine `0.00` over `[0.60, 0.80]`.
+    Finishes extra cosine-anneal at `p_extra = 0.00` by `t_frac = 0.78` (`100%` pure primary `/data/train`
+    across the entire `[0.78, 1.00]` origin-shifted Power-EMA / SWA cooldown window).
+    - `auto_sub10`: `t0=0.46, t1=0.16, t2=0.08` plateau -> cosine `0.00` over `[0.56, 0.78]`.
+    - `auto_t0_sub10`: `t0=0.70, t1=0.00, t2=0.00` plateau -> cosine `0.00` over `[0.56, 0.78]`.
+    - `auto_full60m`: `t0=0.36, t1=0.15, t2=0.07` plateau -> cosine `0.00` over `[0.56, 0.78]`.
+    - `auto_t0_full60m`: `t0=0.50, t1=0.00, t2=0.00` plateau -> cosine `0.00` over `[0.56, 0.78]`.
     """
     m = str(extra_mode or "none").lower()
     if m == "none":
         return 0.0, 0.0, 0.0
     tf = max(0.0, min(1.0, float(t_frac)))
     if m == "auto_sub10":
-        if tf <= 0.58:
-            return 0.42, 0.20, 0.08
-        if tf >= 0.80:
+        if tf <= 0.56:
+            return 0.46, 0.16, 0.08
+        if tf >= 0.78:
             return 0.0, 0.0, 0.0
-        c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.58) / 0.22))
-        return 0.42 * c, 0.20 * c, 0.08 * c
+        c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.56) / 0.22))
+        return 0.46 * c, 0.16 * c, 0.08 * c
     if m == "auto_t0_sub10":
-        if tf <= 0.58:
+        if tf <= 0.56:
             return 0.70, 0.0, 0.0
-        if tf >= 0.80:
+        if tf >= 0.78:
             return 0.0, 0.0, 0.0
-        c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.58) / 0.22))
+        c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.56) / 0.22))
         return 0.70 * c, 0.0, 0.0
     if m == "auto_full60m":
-        if tf <= 0.60:
-            return 0.30, 0.20, 0.08
-        if tf >= 0.80:
+        if tf <= 0.56:
+            return 0.36, 0.15, 0.07
+        if tf >= 0.78:
             return 0.0, 0.0, 0.0
-        c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.60) / 0.20))
-        return 0.30 * c, 0.20 * c, 0.08 * c
+        c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.56) / 0.22))
+        return 0.36 * c, 0.15 * c, 0.07 * c
     if m == "auto_t0_full60m":
-        if tf <= 0.60:
+        if tf <= 0.56:
             return 0.50, 0.0, 0.0
-        if tf >= 0.80:
+        if tf >= 0.78:
             return 0.0, 0.0, 0.0
-        c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.60) / 0.20))
+        c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.56) / 0.22))
         return 0.50 * c, 0.0, 0.0
     return 0.0, 0.0, 0.0
 
@@ -3772,10 +3773,10 @@ def _run_main():
                         stream_script = os.path.join(HERE, "extra_stream.py")
                         is_full60 = ("full60m" in extra_mode)
                         docs_per_sh = 16 if (0 < args.max_steps <= 16) else 192
-                        max_sh_t0 = 4 if (0 < args.max_steps <= 16) else (360 if is_full60 else 160)
+                        max_sh_t0 = 4 if (0 < args.max_steps <= 16) else (420 if is_full60 else 180)
                         max_sh_t1 = (
                             0 if ("_t0_" in extra_mode)
-                            else (4 if (0 < args.max_steps <= 16) else (280 if is_full60 else 120))
+                            else (4 if (0 < args.max_steps <= 16) else (240 if is_full60 else 100))
                         )
                         max_sh_t2 = (
                             0 if ("_t0_" in extra_mode)
@@ -4485,6 +4486,12 @@ def _run_main():
                 loader.bpe_unmerge_p = float(args.bpe_unmerge_p) if t_frac_sched < float(args.bpe_unmerge_end_frac) else 0.0
             if extra_pool is not None:
                 loader.p_t0, loader.p_t1, loader.p_t2 = compute_extra_probs(extra_mode, t_frac_sched)
+                if rank == 0 and (not smoke_mode) and t_frac_sched >= 0.79 and extra_proc is not None:
+                    try:
+                        if extra_proc.poll() is None:
+                            extra_proc.terminate()
+                    except Exception:
+                        pass
 
             lr_cur, af_cur, mom_cd_cur = clock_wsd_schedule(
                 step=step,
@@ -4531,11 +4538,13 @@ def _run_main():
             )
 
             # Zero-comm ZeRO-1 Shard-Local Cooldown SWA (`t_frac >= swa_start`) + Spherical Power-EMA (`t_frac >= pema_start`)
-            if bool(args.use_swa) and t_frac_sched >= float(args.swa_start):
+            swa_start_eff = min(float(args.swa_start), 0.50) if smoke_mode else float(args.swa_start)
+            if bool(args.use_swa) and t_frac_sched >= swa_start_eff:
                 swa_int = 1 if smoke_mode else max(1, int(args.swa_every))
                 if (opt.swa_n == 0) or (step % swa_int == 0):
                     opt.update_swa()
-            if bool(args.use_pema) and t_frac_sched >= float(args.pema_start):
+            pema_start_eff = min(float(args.pema_start), 0.50) if smoke_mode else float(args.pema_start)
+            if bool(args.use_pema) and t_frac_sched >= pema_start_eff:
                 pema_int = 1 if smoke_mode else max(1, int(args.pema_every))
                 if (opt.pema_n == 0) or (step % pema_int == 0):
                     opt.update_pema(gamma=float(args.pema_gamma))

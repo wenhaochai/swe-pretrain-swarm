@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "a06272feaedaa5110d92ddae07fcb9f44492d56647acd537ebc4f70aaa4db3e5",
+  "submission_sha256": "b875b67781df802747e628c3597dfd4a7b3173db000c718f90af6e54108e4568",
   "dev_bpb": null,
   "status": "submitted",
   "group": "B",
@@ -10,10 +10,11 @@
     "sr-40/exp10-b60m-24L457m-flagship-auto@52daa286",
     "sr-19/exp07b-b60m-16l-rnpm-goldentile@78202d2c",
     "sr-53/deep24-sysmacro-extra-60m@570f91b9",
-    "sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed",
+    "sr-26/exp08-deep24-dsir-macro-pema-60m@d5f15f4b",
     "sr-27/exp12-b60m-dualsurf-pema-extra-curated@4647b2f3",
     "sr-24/exp09-b60m-extra9-rolegate-res1cd@84776466",
-    "sr-35/exp10b-b15m-sub10-bashnorm@91808153"
+    "sr-35/exp10b-b15m-sub10-bashnorm@91808153",
+    "sr-33/exp08-b15m-sub10-norm-ablation@522a0344"
   ],
-  "notes": "[B][60m] Pure-static 457.4M Deep-24L MHGAU (24Lx1024Dx2560M, 0-byte diff on model.py/cuda_kernels.py/triton_kernels.py/lexical.py/budget.json vs nanotb/333 sr-40@52daa286; test_time_adaptation=false, zero copy/pointer modules, Norm-Preserving MuonH + linear WSD per 10:00 UTC directive) + \u00a71.2 Zero-Hardcoding 3-Tier Dynamic /data/train/extra/ Discovery & Streaming via /usr/bin/gzip -dc (<1s 20-subset probe; Tier-0 native twins {b4,b1,b3} + Tier-1 OpenHands/sys normalized {c12,c11,c8,a} + Tier-2 bash-JSON unwrapped {c5,c4} with ExtraRoleGate cat {3,4,5}->1, canonicalized system header across ALL 9 extra subsets compressing every extra session to the exact 1-token /data/train SysBodyMacro, /testbed->/workspace/<org>__<repo>__1.0 rewrite, terminal COMPLETE_TASK strip, canon_repo 0% holdout leakage, and RNPM novel-repo r2_keep thinning; (0.30,0.20,0.08) on [0.00,0.60] -> 100% /data/train WSD cooldown by 0.80) + O(1) Disjoint Even-Odd Window Permutation on >32K primary sessions (0% adjacent loss overlap) + 6-Candidate Split-A OOS Gate ({final, swa, sph_swa, sphere_blend50, sph_pema(1.94), sph_pema_sharp(3.50)}) + Split-B 1/tau* Folded Temperature Calibration + --measure_mem_gap 0 & sparse 2048-step EOS bin-tail padding (target_train_wall=3505s, post_reserve_s=18s -> ~3542s total <= 3600s, targeting < 0.12084 #1 <=3600s nanotb/341)."
+  "notes": "[B][60m] Pure-static 457.4M Deep-24L MHGAU (24Lx1024Dx2560M, 0-byte diff on model.py/cuda_kernels.py/triton_kernels.py/lexical.py/budget.json vs nanotb/333 sr-40@52daa286; test_time_adaptation=false, zero copy/pointer modules, Norm-Preserving MuonH + linear WSD per 10:00 UTC directive) + \u00a71.2 Zero-Hardcoding 3-Tier Dynamic /data/train/extra/ Discovery & Streaming via /usr/bin/gzip -dc (<1s 20-subset probe; Tier-0 native+sys_only {b1,b4,b3,a} r2_keep=1.0 + Tier-1 OpenHands normalized {c12,c11,c8} r2_keep=0.25 with bash->execute_bash ONLY [no false submit{}->finish{} alias per #28ffad2] + Tier-2 bash-JSON unwrapped {c5,c4} r2_keep=0.20 with ExtraRoleGate cat {3,4,5}->1, universal 1-token /data/train SysBodyMacro across ALL 9 extra subsets, /testbed->/workspace/<org>__<repo>__1.0 rewrite, canon_repo 0% holdout leakage; (0.36,0.15,0.07) on [0.00,0.56] -> cosine 0.00 by 0.78 + background extra_proc stop at 0.79) + Origin-Shifted Pure-/data/train Cooldown Averaging (pema_start=0.78 every 5 steps, swa_start=0.82 every 5 steps -> 0.0% extra-mixture drift across 6-candidate Split-A OOS gate {final, swa, sph_swa, sphere_blend50, sph_pema(1.94), sph_pema_sharp(3.50)}) + O(1) Disjoint Even-Odd >32K Window Permutation + Split-B 1/tau* Folded Temperature Calibration + --measure_mem_gap 0 & sparse 2048-step EOS bin-tail padding (target_train_wall=3505s, post_reserve_s=18s -> ~3542s total <= 3600s, targeting < 0.12084 #1 <=3600s nanotb/341)."
 }

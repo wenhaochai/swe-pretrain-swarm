@@ -275,8 +275,6 @@ def _build_alias_map(target_tools: set) -> dict:
     amap = {}
     if "execute_bash" in target_tools and "bash" not in target_tools:
         amap["bash"] = "execute_bash"
-    if "finish" in target_tools and "submit" not in target_tools:
-        amap["submit"] = "finish"
     return amap
 
 
@@ -597,9 +595,13 @@ def discover_extra_tiers(extra_root: str, profile: dict, max_workers: int = 8):
             st["tier"] = "t0"
             st["norm_mode"] = "native"
             t0_list.append(st)
+        elif st["tool_overlap"] >= 0.95 and st["obs_rate"] < 0.05:
+            st["tier"] = "t0"
+            st["norm_mode"] = "sys_only"
+            t0_list.append(st)
         elif (not target_has_multi_tools) or st["editor_share"] >= 0.05:
             st["tier"] = "t1"
-            st["norm_mode"] = "sys_only" if (st["tool_overlap"] >= 0.95 and st["obs_rate"] < 0.05) else "oh_norm"
+            st["norm_mode"] = "oh_norm"
             t1_list.append(st)
         else:
             st["tier"] = "t2"
@@ -963,8 +965,8 @@ def main():
     ap.add_argument("--auto_discover_dir", type=str, default="")
     ap.add_argument("--target_profile_json", type=str, default="")
     ap.add_argument("--docs_per_shard", type=int, default=192)
-    ap.add_argument("--max_shards_t0", type=int, default=360)
-    ap.add_argument("--max_shards_t1", type=int, default=280)
+    ap.add_argument("--max_shards_t0", type=int, default=420)
+    ap.add_argument("--max_shards_t1", type=int, default=240)
     ap.add_argument("--max_shards_t2", type=int, default=120)
     ap.add_argument("--t0_r2_keep", type=float, default=1.0)
     ap.add_argument("--t1_r2_keep", type=float, default=0.25)
