@@ -1,0 +1,12 @@
+{
+  "branch": "sr-53/inkling-empty-start",
+  "builds_on": ["sr-53/inkling-dkv-rolled@03a1fddc8", "sr-56/inkling-direct-init@59d1b8779"],
+  "issue": "53b289c",
+  "status": "cpu-only-reject-for-speed",
+  "full_cpu_constructor_init_seconds": {"5395": {"baseline": 3.47705, "empty": 3.70503}, "5396": {"empty": 4.88020, "baseline": 3.00357}},
+  "reduced_update_count": 4,
+  "matched_checkpoint_tensors": 337,
+  "global_rng_equal": false,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
