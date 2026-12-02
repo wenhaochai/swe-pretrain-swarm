@@ -149,6 +149,9 @@ def parse():
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.75)
     ap.add_argument("--min_lr_frac", type=float, default=0.01)
+    ap.add_argument("--lr_schedule", type=str, default="linear", choices=["linear", "air"])
+    ap.add_argument("--air_k", type=float, default=8.0)
+    ap.add_argument("--adamc", type=int, default=1)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
@@ -2232,9 +2235,12 @@ def clock_wsd_schedule(
     stage_steps: int = 1,
     crit_batch_exp: float = 0.35,
     sde_ramp_steps: int = 32,
+    lr_schedule: str = "linear",
+    air_k: float = 8.0,
 ):
-    """Continuous clock-fraction WSD (`stable_end = 1 - wsd_decay`) + smooth SDE critical-batch compensation
-    (`R_B ** crit_batch_exp` across the `262K -> 524K` Stage-3 batch-token doubling) + target annealing + MomCooldown.
+    """Continuous clock-fraction WSD (`stable_end = 1 - wsd_decay`) with optional AIR
+    (Affine Inverse-square-Root, arXiv 2610.40362, `alpha = K / air_k`) + smooth SDE critical-batch
+    compensation (`R_B ** crit_batch_exp` across Stage-3 batch-token doubling) + target annealing + MomCooldown.
     """
     warm = min(1.0, float(step) / max(1, warmup_steps))
     stable_end = max(0.0, 1.0 - wsd_decay)
@@ -2243,7 +2249,14 @@ def clock_wsd_schedule(
         cd_prog = 0.0
     else:
         cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
-        wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
+        if lr_schedule == "air":
+            k_a = max(1e-3, float(air_k))
+            q_cur = (1.0 + k_a * cd_prog) ** -0.5
+            q_end = (1.0 + k_a) ** -0.5
+            air_f = (q_cur - q_end) / max(1e-12, 1.0 - q_end)
+            wsd_f = max(min_lr_frac, min_lr_frac + (1.0 - min_lr_frac) * air_f)
+        else:
+            wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
 
     if batch_mult > 1.001 and crit_batch_exp > 0.0:
         ramp = min(1.0, float(max(1, stage_steps)) / float(max(1, sde_ramp_steps)))
@@ -3002,6 +3015,7 @@ def _train_one_member(
                 model, rank=rank, world=world,
                 mom_warm_steps=200,
                 wd_emb=float(margs.wd_emb),
+                adamc=bool(margs.adamc),
             )
             rope_cos, rope_sin = M.rope_tables(T_final, int(mcfg["rope_dim"]), float(mcfg["rope_theta"]), device)
         elif is_inkling:
@@ -3009,6 +3023,7 @@ def _train_one_member(
                 model, rank=rank, world=world,
                 mom_warm_steps=200,
                 wd_emb=float(margs.wd_emb),
+                adamc=bool(margs.adamc),
             )
             rope_cos = rope_sin = None
         else:
@@ -3017,6 +3032,7 @@ def _train_one_member(
                 horizon_b2=bool(margs.horizon_b2),
                 mom_warm_steps=200,
                 wd_emb=float(margs.wd_emb),
+                adamc=bool(margs.adamc),
             )
             if margs.compile and device.type == "cuda":
                 opt.warmup_compiled_helpers()
@@ -3167,7 +3183,7 @@ def _train_one_member(
 
         def run_step(
             batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
-            t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None,
+            t_frac_cur: float = 0.0, batch_mult: float = 1.0, lr_ratio: float = 1.0, prof_tag=None,
         ):
             ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
             do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
@@ -3348,7 +3364,7 @@ def _train_one_member(
 
             st = opt.step(
                 lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
-                mom_cd_frac=mom_cd_cur, batch_mult=batch_mult,
+                mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, lr_ratio=lr_ratio,
             )
 
             if mtp_active:
@@ -3519,9 +3535,11 @@ def _train_one_member(
                 stage_steps=stage_steps,
                 crit_batch_exp=margs.crit_batch_exp,
                 sde_ramp_steps=margs.sde_ramp_steps,
+                lr_schedule=str(getattr(margs, "lr_schedule", "linear")),
+                air_k=float(getattr(margs, "air_k", 8.0)),
             )
-            ratio = lr_cur / max(1e-12, peak_lr)
-            adam_lr_cur = peak_adam_lr * ratio
+            lr_ratio = lr_cur / max(1e-12, peak_lr)
+            adam_lr_cur = peak_adam_lr * lr_ratio
 
             # Two-Phase Pretrain -> In-Domain Anneal curriculum for `/data/train/extra/`
             if extra_stream is not None and extra_mix_cfg > 0.0:
@@ -3539,7 +3557,7 @@ def _train_one_member(
             prof_tag = f"stage=S{cur_stage_idx+1} T={cur_T} B={cur_B}" if stage_steps == 25 else None
             loss, st = run_step(
                 batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
-                t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
+                t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, lr_ratio=lr_ratio, prof_tag=prof_tag,
             )
 
             # Multi-Slot Sharded FP32 Hyperball SWA + EDM2 Continuous-Time Power-EMA
