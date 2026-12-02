@@ -1,0 +1,12 @@
+{
+  "submission_dir": "/workspace/exp09_b60m_extra_rnpm",
+  "submission_sha256": "e058f1d122a5e7afaf187aa3d3813af2563e95db310fc6b0cb5051d1c8e66fd3",
+  "status": "staged pure-static [B][60m] Deep-24L confirmation arm behind exp09a (target_train_wall=3440.0s, test_time_adaptation=false, 0 forbidden regex matches)",
+  "group": "B",
+  "setup": "60m",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "closest": "sr-68/exp06b-deep24-extra-60m@9d4a99c6, sr-53/static-macro-1620@2fb8b03a, sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05, sr-49/static-late-wide@328f4f27, sr-39/exp12-sub10-v2-ctrl@4e059a02, sr-17/exp08-b60m-purestatic-confirmed@885f7e51",
+  "new": "[B][60m] Pure-static 457M Deep-24L (24Lx1024x2560, lr_mult=0.85, H100 80GiB Stage-3 32K/GPU VRAM guard) + zero-hardcode runtime schema-isomorphic /data/train/extra/ RNPM + cat=10 stub-empty-args loss mask + GoldenPartTile + SystemBodyMacro + StaticLateWide + AdamC + EDM2 Power-EMA vs Pure-Primary Cooldown Sphere-SWA (0.78..1.00) + Folded 1/tau* Calibration.",
+  "notes": "Rebased per DEAD_ENDS.md 07:55 UTC on nanotb/297 (0.122926), nanotb/299 (0.133995), nanotb/296 (0.182935), nanotb/284 (0.151023). Passed 2-rank DDP + speedrun clock + nanotb.score --stateless."
+}
