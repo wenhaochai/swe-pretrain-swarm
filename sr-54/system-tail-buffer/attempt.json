@@ -1,0 +1,124 @@
+{
+  "issue": "3ff5f6e",
+  "implementation": "209f9376",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "macro_probe": {
+    "real_macro_docs": 48,
+    "checked": 48
+  },
+  "rows": [
+    {
+      "pair": 0,
+      "arm": 0,
+      "wall": 11.387456507000024,
+      "child_cpu": 7.788553,
+      "tokens": 15877527,
+      "hashes": [
+        "f1ae736a8ba14a5cd676a73fc69dfccfde327f883385e6cc90c1994a95d9f50b",
+        "30550dc7955e6ff2be3cd45fc25ae272562e23522cece4eb6b793cd9876fbed3",
+        "50ee3f2e25b092e2ea30da2ca9eafbca3442e1a56b7470b406922a91b39835b2",
+        "5431da56df23c0cc8fa3446009540955925d6fc008e7fdaf19e7975f50a8111c",
+        "91b99c7d1625f77e44b1b0e74a48f1ae8e728c67102a76e05ae76b10b7bf69a6"
+      ]
+    },
+    {
+      "pair": 0,
+      "arm": 1,
+      "wall": 13.239888775999134,
+      "child_cpu": 6.791853,
+      "tokens": 15877527,
+      "hashes": [
+        "f1ae736a8ba14a5cd676a73fc69dfccfde327f883385e6cc90c1994a95d9f50b",
+        "30550dc7955e6ff2be3cd45fc25ae272562e23522cece4eb6b793cd9876fbed3",
+        "50ee3f2e25b092e2ea30da2ca9eafbca3442e1a56b7470b406922a91b39835b2",
+        "5431da56df23c0cc8fa3446009540955925d6fc008e7fdaf19e7975f50a8111c",
+        "91b99c7d1625f77e44b1b0e74a48f1ae8e728c67102a76e05ae76b10b7bf69a6"
+      ]
+    },
+    {
+      "pair": 1,
+      "arm": 1,
+      "wall": 18.80129278199456,
+      "child_cpu": 6.908825,
+      "tokens": 15877527,
+      "hashes": [
+        "f1ae736a8ba14a5cd676a73fc69dfccfde327f883385e6cc90c1994a95d9f50b",
+        "30550dc7955e6ff2be3cd45fc25ae272562e23522cece4eb6b793cd9876fbed3",
+        "50ee3f2e25b092e2ea30da2ca9eafbca3442e1a56b7470b406922a91b39835b2",
+        "5431da56df23c0cc8fa3446009540955925d6fc008e7fdaf19e7975f50a8111c",
+        "91b99c7d1625f77e44b1b0e74a48f1ae8e728c67102a76e05ae76b10b7bf69a6"
+      ]
+    },
+    {
+      "pair": 1,
+      "arm": 0,
+      "wall": 17.928934198003844,
+      "child_cpu": 8.009854,
+      "tokens": 15877527,
+      "hashes": [
+        "f1ae736a8ba14a5cd676a73fc69dfccfde327f883385e6cc90c1994a95d9f50b",
+        "30550dc7955e6ff2be3cd45fc25ae272562e23522cece4eb6b793cd9876fbed3",
+        "50ee3f2e25b092e2ea30da2ca9eafbca3442e1a56b7470b406922a91b39835b2",
+        "5431da56df23c0cc8fa3446009540955925d6fc008e7fdaf19e7975f50a8111c",
+        "91b99c7d1625f77e44b1b0e74a48f1ae8e728c67102a76e05ae76b10b7bf69a6"
+      ]
+    },
+    {
+      "pair": 2,
+      "arm": 0,
+      "wall": 22.275074514000153,
+      "child_cpu": 8.728355999999994,
+      "tokens": 15877527,
+      "hashes": [
+        "f1ae736a8ba14a5cd676a73fc69dfccfde327f883385e6cc90c1994a95d9f50b",
+        "30550dc7955e6ff2be3cd45fc25ae272562e23522cece4eb6b793cd9876fbed3",
+        "50ee3f2e25b092e2ea30da2ca9eafbca3442e1a56b7470b406922a91b39835b2",
+        "5431da56df23c0cc8fa3446009540955925d6fc008e7fdaf19e7975f50a8111c",
+        "91b99c7d1625f77e44b1b0e74a48f1ae8e728c67102a76e05ae76b10b7bf69a6"
+      ]
+    },
+    {
+      "pair": 2,
+      "arm": 1,
+      "wall": 22.02399652799795,
+      "child_cpu": 7.440300000000008,
+      "tokens": 15877527,
+      "hashes": [
+        "f1ae736a8ba14a5cd676a73fc69dfccfde327f883385e6cc90c1994a95d9f50b",
+        "30550dc7955e6ff2be3cd45fc25ae272562e23522cece4eb6b793cd9876fbed3",
+        "50ee3f2e25b092e2ea30da2ca9eafbca3442e1a56b7470b406922a91b39835b2",
+        "5431da56df23c0cc8fa3446009540955925d6fc008e7fdaf19e7975f50a8111c",
+        "91b99c7d1625f77e44b1b0e74a48f1ae8e728c67102a76e05ae76b10b7bf69a6"
+      ]
+    },
+    {
+      "pair": 3,
+      "arm": 1,
+      "wall": 18.69300267899962,
+      "child_cpu": 7.366726999999997,
+      "tokens": 15877527,
+      "hashes": [
+        "f1ae736a8ba14a5cd676a73fc69dfccfde327f883385e6cc90c1994a95d9f50b",
+        "30550dc7955e6ff2be3cd45fc25ae272562e23522cece4eb6b793cd9876fbed3",
+        "50ee3f2e25b092e2ea30da2ca9eafbca3442e1a56b7470b406922a91b39835b2",
+        "5431da56df23c0cc8fa3446009540955925d6fc008e7fdaf19e7975f50a8111c",
+        "91b99c7d1625f77e44b1b0e74a48f1ae8e728c67102a76e05ae76b10b7bf69a6"
+      ]
+    },
+    {
+      "pair": 3,
+      "arm": 0,
+      "wall": 21.887557560003188,
+      "child_cpu": 8.296425999999997,
+      "tokens": 15877527,
+      "hashes": [
+        "f1ae736a8ba14a5cd676a73fc69dfccfde327f883385e6cc90c1994a95d9f50b",
+        "30550dc7955e6ff2be3cd45fc25ae272562e23522cece4eb6b793cd9876fbed3",
+        "50ee3f2e25b092e2ea30da2ca9eafbca3442e1a56b7470b406922a91b39835b2",
+        "5431da56df23c0cc8fa3446009540955925d6fc008e7fdaf19e7975f50a8111c",
+        "91b99c7d1625f77e44b1b0e74a48f1ae8e728c67102a76e05ae76b10b7bf69a6"
+      ]
+    }
+  ]
+}
