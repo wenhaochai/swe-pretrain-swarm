@@ -1,0 +1,1 @@
+{"group":"A","issue":"399efac","submission_sha256":null,"dev_bpb":null,"notes":"Research only: complete two missing init-by-window cells on held TRAIN. Reuse pinned diagonal aggregates and local per-repo controls; no checkpoint reuse in fitting."}
