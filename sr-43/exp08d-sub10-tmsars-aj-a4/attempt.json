@@ -1,0 +1,6 @@
+{
+  "status": "staged",
+  "submission_sha256": "4dbeb755d1a7e41199333e309c8916a9c60f7e012a7306f20c512d06b9d9af6c",
+  "dev_bpb": null,
+  "notes": "[B][15m-sub10] Arm D (+TM-SARS + Adaptive-Jitter + a4 Cooldown-Annealed Context Loss); 100% pure-static (test_time_adaptation=false, ptr=0, cmix=0, dyn=0); exact sha1(repo_key) ends in '0' sub10 proxy (<=900s)."
+}

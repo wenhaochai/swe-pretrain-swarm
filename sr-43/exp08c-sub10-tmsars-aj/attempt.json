@@ -1,6 +1,0 @@
-{
-  "status": "staged",
-  "submission_sha256": "285aae23c43a362d6675d056623f544097bb3eb4793ca9ec6edb5b81fb9157c8",
-  "dev_bpb": null,
-  "notes": "[B][15m-sub10] Arm C (+TM-SARS + Adaptive-Jitter) \u2014 bump meta_timeout_s=300.0 per GROUP_B digest hygiene; 100% pure-static (test_time_adaptation=false, ptr=0, cmix=0, dyn=0); exact sha1(repo_key) ends in '0' sub10 proxy (<=900s)."
-}
