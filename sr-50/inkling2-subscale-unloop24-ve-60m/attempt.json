@@ -1,0 +1,9 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "budget_seconds": 3600,
+  "notes": "Staging only: two-stage train-split CPU feature screen in progress. Not submitted or officially scored. Single queued/running GPU slot occupied by job 6.",
+  "claim": "#8883518"
+}

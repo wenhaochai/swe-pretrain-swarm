@@ -1,0 +1,9 @@
+# 24-layer, single-pass Inkling 2 Mini
+
+Experiment `sr-50`, forum claim `#8883518`. The production target is tool-argument BPB at 32K within 3,600 s **including scoring**. The one-hour Deep-24L comparison is `auto/341.json`: 0.12084 in 3,536.45 s. This branch has no official score yet.
+
+`recipe/` is the submission source; package only its top-level `.py` and `budget.json` files. The model keeps 5:1 sliding/full attention, input-dependent 1,024-lag bias, causal K/V convolutions and block attention residuals. The full-attention split-band dispatcher uses the sr-48 eleven-argument wrapper, which computes its own far-band pack; bounds and cumulative lengths must not be passed as extra positional arguments. `ablations/test_attn_dispatch.py` checks the three dispatch signatures on CPU, not GPU numerics. `ablations/smoke_unloop24.py` is the separate two-rank trainer/official scorer smoke test. Neither is in the submission.
+
+`ablations/run.py` measures 100-step paired CPU proxies (width 64, context 96), first on discovery seeds 0/1 and then confirmation seeds 2/3. It fits the tokenizer on the training repositories only. The candidate comparisons are preorder-fixed; the 115-step arm is a timing diagnostic, not assumed to be iso-wall. The bias-only diagnostic separates the marginal-prior effect from the nonlinear-head effect. The panel metric is a snippet-based proxy, **not** an official Dev AgenticBPB or evidence of H100 speed. Promote a factor only if it improves on its paired parent on all four seeds. If its parent fails, do not infer that a child helps on a different base without a fresh comparison.
+
+Optional sublayer gains, key RMS normalization, per-layer dense value projections and smear start disabled in the production control. The training head is linear; nonlinear readouts are proxy-only until the main and auxiliary training losses, export and scorer agree. All test-time adaptation is disabled.
