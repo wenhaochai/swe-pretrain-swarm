@@ -1,12 +1,84 @@
 {
   "group": "A",
   "registration": "c38e9c2",
-  "status": "submitted_queued",
+  "status": "completed",
   "observed_queued_utc": "2026-12-02T01:58:25Z",
   "job": 9,
   "payload_commit": "d5bfbede",
   "submission_sha256": "d6aaae7d07081f96c89b98dfc222b77fccc8d0f023a6751dcbba2fcfc793d76f",
   "submission_bytes": 68244,
-  "dev_bpb_tool_args": null,
-  "notes": "Seven source files only. Native 24L/D1024, 356593664 parameters, progressive 16K to 32K. Repeat widths 2048,1536,768,512,256,full. CPU confirmation: -0.050932 on independent TRAIN. Eight Gloo fault cases passed. GPU utilization and Dev unmeasured at submission; see step 16/64 activity snapshots if available."
+  "dev_bpb_tool_args": 0.19927716279310648,
+  "notes": "Seven source files only. Native 24L/D1024, 356593664 parameters, progressive 16K to 32K. Repeat widths 2048,1536,768,512,256,full. CPU confirmation: -0.050932 on independent TRAIN. Eight Gloo fault cases passed. GPU utilization and Dev unmeasured at submission; see step 16/64 activity snapshots if available.",
+  "collector": "auto/269.json",
+  "official_seed0": {
+    "causal_check": true,
+    "causal_max_diff": 0.0,
+    "clock_ended": false,
+    "clock_seconds": 685.96016,
+    "dev_access": [],
+    "dev_bpb": 0.19946508448293357,
+    "dev_bpb_all": 0.36501525302752075,
+    "dev_bpb_reply": 0.3513525446682688,
+    "dev_bpb_tool_args": 0.19927716279310648,
+    "dev_bpb_tool_call": 0.1786023893603061,
+    "exit_code": 0,
+    "killed": false,
+    "offsets_check": true,
+    "over_budget": false,
+    "roundtrip_check": true,
+    "score_seconds": 38.305866664042696,
+    "seed": 0,
+    "stateless_check": true,
+    "stateless_max_diff": 0.0,
+    "steps": 2918,
+    "test_time_adaptation": false,
+    "total_seconds": 828.1937769330107,
+    "train_wall_seconds": 789.873192433035,
+    "tta_mode": "none",
+    "wall_seconds": 789.873192433035
+  },
+  "gpu_activity_step64": [
+    {
+      "index": 0,
+      "util_pct": 55,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 1,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 2,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 3,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 4,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 5,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 6,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 7,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    }
+  ],
+  "gpu_activity_step16": "not in returned log tail",
+  "train_summary": "1380 updates at 16K + 1538 at 32K; 0.765B tokens; raw checkpoint selected. No official fixed-window control."
 }
