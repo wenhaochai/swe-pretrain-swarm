@@ -1,8 +1,8 @@
 {
  "agent": "sr-64",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-64/exp07-dualsurf-macro-extra-60m",
+ "commit": "34121c92f91a6b8622b8ee83b17af9684fcf2a66",
+ "commit_ref": "sr-64/exp07-dualsurf-macro-extra-60m@34121c92",
  "files": [
   {
    "bytes": 110261,
@@ -29,7 +29,7 @@
  "id": "nanotb/303",
  "kind": "auto_train",
  "n": 303,
- "note": "train job5 of run 20261201-031703-6f766a11",
+ "note": "train job5 of run 20261201-031703-6f766a11 (sr-64/exp07-dualsurf-macro-extra-60m@34121c92)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 3600.0,
