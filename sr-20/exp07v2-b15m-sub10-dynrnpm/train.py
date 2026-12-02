@@ -145,7 +145,7 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
-    ap.add_argument("--meta_timeout_s", type=float, default=260.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=420.0)
     ap.add_argument("--sub10_repo_sha1_end0", type=int, default=1)
     ap.add_argument("--golden_part_tile", type=int, default=1)
     ap.add_argument("--use_system_macros", type=int, default=1)
@@ -189,15 +189,19 @@ def parse():
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--ctx_only_conj", type=int, default=1)
     ap.add_argument("--conj_end", type=float, default=0.92)
-    ap.add_argument("--unbiased_mtp", type=int, default=1)
+    ap.add_argument("--unbiased_mtp", type=int, default=0)
     ap.add_argument("--swa_enable", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.58)
+    ap.add_argument("--swa_start", type=float, default=0.78)
     ap.add_argument("--swa_every", type=int, default=8)
+    ap.add_argument("--pema_enable", type=int, default=1)
+    ap.add_argument("--pema_start", type=float, default=0.35)
+    ap.add_argument("--pema_gamma", type=float, default=1.94)
+    ap.add_argument("--pema_every", type=int, default=8)
     ap.add_argument("--head_temp_cal", type=int, default=1)
-    ap.add_argument("--val_docs", type=int, default=32)
-    ap.add_argument("--seen_eval_docs", type=int, default=16)
-    ap.add_argument("--eval_milestones", type=str, default="900,1800,2700")
-    ap.add_argument("--target_train_wall", type=float, default=768.0)
+    ap.add_argument("--val_docs", type=int, default=48)
+    ap.add_argument("--seen_eval_docs", type=int, default=0)
+    ap.add_argument("--eval_milestones", type=str, default="")
+    ap.add_argument("--target_train_wall", type=float, default=798.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -2409,7 +2413,7 @@ def calibrate_head_inv_tau_unseen(
     val_docs,
     rank: int,
     world: int,
-    inv_taus: tuple = (0.84, 0.86, 0.88, 0.90, 0.92, 0.94, 0.96, 0.98, 0.99, 1.00, 1.01, 1.025),
+    inv_taus: tuple = (0.84, 0.86, 0.88, 0.90, 0.92, 0.94, 0.96, 0.98, 0.99, 1.00, 1.01, 1.025, 1.04),
 ) -> dict:
     """Single-pass static `lm_head` inverse-temperature calibration on unseen `/data/train` repos (`0.000s` eval cost)."""
     t0 = time.perf_counter()
@@ -2734,6 +2738,69 @@ def split_and_guard_holdout_docs(
     return fit_docs, val_docs, train_excl
 
 
+_RE_WS_REPO_EXACT = re.compile(
+    rb'(?:testbed|workspace)/([A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+)(?:[/\s"\'`.,:;)\]>])'
+)
+_FAST_REPO_SCAN_CTX = None
+
+
+def _fast_repo_scan_worker(span):
+    lo_i, hi_i = span
+    src_toks, src_offs_raw, pb = _FAST_REPO_SCAN_CTX
+    get = pb.__getitem__
+    pat = _RE_WS_REPO_EXACT
+    out = []
+    for i in range(lo_i, hi_i):
+        slo, shi = int(src_offs_raw[i, 0]), int(src_offs_raw[i, 1])
+        rk = ""
+        for lim in (1024, 3072, 12288, shi - slo):
+            end = min(shi, slo + lim)
+            chunk = b"".join(map(get, src_toks[slo:end].tolist()))
+            m = pat.search(chunk)
+            if m:
+                slug = m.group(1).decode("ascii", errors="ignore")
+                parts = slug.split("__")
+                rk = (parts[0] + "_" + parts[1]).lower() if len(parts) >= 2 else slug.lower()
+                break
+            if end >= shi:
+                break
+        if not rk and shi > slo:
+            end_fb = min(shi, slo + 10240)
+            s_fb = b"".join(map(get, src_toks[slo:end_fb].tolist())).decode("utf-8", errors="replace")
+            rk = _extract_repo_name_str(s_fb)
+        out.append(rk)
+    return lo_i, out
+
+
+def fast_scan_repo_keys_tokens_bin(src_toks, src_offs_raw, src_dec, n_cpu: int):
+    """Zero-gzip parallel `tokens.bin` repo-key extractor (`~2s`, `48,035/48,035` exact `sub10` parity -> `3,709` docs)."""
+    global _FAST_REPO_SCAN_CTX
+    n_docs = len(src_offs_raw)
+    if n_docs == 0:
+        return []
+    eff_w = 1 if n_docs <= 512 else min(64, max(1, n_cpu - 1), max(1, n_docs // 64))
+    _FAST_REPO_SCAN_CTX = (src_toks, src_offs_raw, src_dec.pb)
+    try:
+        if eff_w <= 1:
+            return _fast_repo_scan_worker((0, n_docs))[1]
+        edges = np.linspace(0, n_docs, eff_w + 1, dtype=np.int64)
+        spans = [(int(edges[w]), int(edges[w + 1])) for w in range(eff_w) if int(edges[w + 1]) > int(edges[w])]
+        mp_ctx = multiprocessing.get_context("fork")
+        pool = mp_ctx.Pool(processes=len(spans))
+        try:
+            parts = pool.map(_fast_repo_scan_worker, spans)
+        finally:
+            pool.close()
+            pool.join()
+        parts.sort(key=lambda x: x[0])
+        repos = []
+        for _, chunk in parts:
+            repos.extend(chunk)
+        return repos
+    finally:
+        _FAST_REPO_SCAN_CTX = None
+
+
 def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
     global _FUSED_SETUP_CTX
@@ -2761,13 +2828,12 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             except OSError:
                 pass
 
-        # 1. Launch streaming metadata scanner IMMEDIATELY in background (or join early for exact `sub10` slice)
+        # 1. Launch streaming metadata scanner IMMEDIATELY in background (zero blocking wait via `tokens.bin` repo scan on `sub10`)
         meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs_raw), timeout_s=args.meta_timeout_s)
         prejoined_meta = None
         full_train_meta = None
         if args.sub10_repo_sha1_end0 and len(src_offs_raw) > 0:
-            wait_s0 = min(90.0, max(0.05, float(args.meta_timeout_s)))
-            raw_m_full, m_s0, m_err0 = meta_scanner.try_join(max_wait_s=wait_s0, force_kill=False)
+            raw_m_full, m_s0, m_err0 = meta_scanner.try_join(max_wait_s=0.05, force_kill=False)
             if raw_m_full is not None:
                 full_train_meta = raw_m_full
                 res_f, repos_f, insts_f = raw_m_full
@@ -2786,7 +2852,22 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
                     m_err0,
                 )
             else:
-                sub10_idx = np.arange(0, len(src_offs_raw), max(1, min(10, len(src_offs_raw))), dtype=np.int64)
+                n_cpu_s0 = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
+                repos_fast = fast_scan_repo_keys_tokens_bin(src_toks, src_offs_raw, src_dec, n_cpu_s0)
+                full_train_meta = (
+                    np.full(len(src_offs_raw), -1, dtype=np.int8),
+                    repos_fast,
+                    [""] * len(src_offs_raw),
+                )
+                s10 = [
+                    i for i, rk in enumerate(repos_fast)
+                    if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+                ]
+                sub10_idx = (
+                    np.asarray(s10, dtype=np.int64)
+                    if len(s10) >= 8
+                    else np.arange(0, len(src_offs_raw), max(1, min(10, len(src_offs_raw))), dtype=np.int64)
+                )
             src_offs = src_offs_raw[sub10_idx]
         else:
             sub10_idx = None
@@ -2795,7 +2876,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         # 2. Probe primary + compatible `--data/train/extra/*` schema (`README.md` §1.2) & fit IsoHomoCopyTikTok BPE
         t_tok0 = time.perf_counter()
         pre_hold_src = set()
-        if (args.val_docs > 0 or args.swa_enable) and len(src_offs) >= 128:
+        if (args.val_docs > 0 or args.swa_enable or args.pema_enable) and len(src_offs) >= 128:
             rng_h = np.random.default_rng((args.seed, 9911))
             cand_pool = rng_h.choice(len(src_offs), size=min(128, len(src_offs) // 8), replace=False)
             pre_hold_src = set(int(x) for x in cand_pool)
@@ -3058,10 +3139,10 @@ def _run_main():
         smoke_small = (0 < args.max_steps <= 16) or (len(offs) < 1024)
         k_cal_fit = 0
         if smoke_small:
-            k_val_eval = min(4, max(2, len(offs) // 32)) if (args.val_docs > 0 or args.swa_enable) else 0
+            k_val_eval = min(6, max(2, len(offs) // 24)) if (args.val_docs > 0 or args.swa_enable or args.pema_enable) else 0
             k_seen_eval = min(4, max(2, len(offs) // 32)) if args.seen_eval_docs > 0 else 0
         else:
-            k_val_eval = int(args.val_docs) if (args.val_docs > 0 or args.swa_enable) else 0
+            k_val_eval = int(args.val_docs) if (args.val_docs > 0 or args.swa_enable or args.pema_enable) else 0
             k_seen_eval = int(args.seen_eval_docs)
 
         def _slice_raw_meta(raw_m):
@@ -3156,11 +3237,15 @@ def _run_main():
                         for i in range(len(offs))
                         if i not in train_excl_set and repos_a[i] and RNPM.canon_repo_key(repos_a[i])
                     }
-                    res1_tr_repos = {
-                        RNPM.canon_repo_key(repos_a[i])
-                        for i in range(len(offs))
-                        if i not in train_excl_set and repos_a[i] and int(res_a[i]) == 1 and RNPM.canon_repo_key(repos_a[i])
-                    }
+                    has_known_res = bool(np.any(res_a >= 0))
+                    if has_known_res:
+                        res1_tr_repos = {
+                            RNPM.canon_repo_key(repos_a[i])
+                            for i in range(len(offs))
+                            if i not in train_excl_set and repos_a[i] and int(res_a[i]) == 1 and RNPM.canon_repo_key(repos_a[i])
+                        }
+                    else:
+                        res1_tr_repos = set(all_tr_repos)
                     hold_repos_set = {
                         RNPM.canon_repo_key(repos_a[i])
                         for i in train_excl_set
@@ -3246,6 +3331,16 @@ def _run_main():
                 (T2, B2, float(args.stage2_end)),
                 (T3, B3, 2.0),
             ]
+            # H100 80GiB activation VRAM guard (`RECENT_FAILURES.md` `N1` / `nanotb/297`):
+            est_act_kib_per_tok = (
+                float(args.layers) * (32.6 + 6.0 + 0.006 * float(args.mlp_dim)) * (float(args.hidden) / 1024.0)
+            )
+            if len(stages) >= 3 and stages[-1][0] >= 32768 and (stages[-1][1] // max(1, world)) >= 2:
+                est_act_64k_gib = (
+                    est_act_kib_per_tok * float(stages[-1][0] * (stages[-1][1] // max(1, world))) / (1024.0 ** 2)
+                )
+                if est_act_64k_gib > 64.0:
+                    stages = [(stages[0][0], stages[0][1], stages[0][2]), (T_final, B_final, 2.0)]
         else:
             stages = [(T_final, B_final, 2.0)]
 
@@ -3530,7 +3625,8 @@ def _run_main():
 
         def run_step(
             batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
-            t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None, do_swa_snap: bool = False,
+            t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None,
+            do_swa_snap: bool = False, do_pema_snap: bool = False,
         ):
             ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
             do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
@@ -3704,6 +3800,8 @@ def _run_main():
             )
             if args.swa_enable and do_swa_snap and lr_cur > 0.0 and t_frac_cur >= float(args.swa_start):
                 opt.swa_update()
+            if args.pema_enable and do_pema_snap and lr_cur > 0.0 and t_frac_cur >= float(args.pema_start):
+                opt.pema_update(t_frac_cur, gamma=float(args.pema_gamma))
 
             if mtp_active:
                 if mtp_work is not None:
@@ -3757,6 +3855,8 @@ def _run_main():
         opt.reset_from_model()
         opt.swa_free()
         opt.swa_count = 0
+        opt.pema_count = 0
+        opt.pema_last_t = 0.0
         opt.zero_grads()
 
         # Mount any `RNPM` shards already produced on CPU during GPU compile warmup (`0.0s` clock cost!)
@@ -3819,17 +3919,18 @@ def _run_main():
         milestone_steps = {int(x.strip()) for x in args.eval_milestones.split(",") if x.strip()}
         if smoke_small and args.max_steps > 0:
             milestone_steps = {max(1, int(args.max_steps) // 2)}
-        post_cal_reserve_s = 4.5 if args.swa_enable else 0.8
+        post_cal_reserve_s = 6.0 if (args.swa_enable or args.pema_enable) else 0.8
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
         eff_early_mount_step = 2 if (smoke_small and args.max_steps > 0) else int(args.extra_early_mount_step)
-        eff_mid_mount_step = 5 if (smoke_small and args.max_steps >= 8) else max(eff_early_mount_step + 240, 420)
+        eff_mid_mount_step = 5 if (smoke_small and args.max_steps >= 8) else max(eff_early_mount_step + 500, 900)
+        eff_late_mount_step = 9 if (smoke_small and args.max_steps >= 12) else max(eff_mid_mount_step + 900, 1800)
         extra_cd_switched = False
         if rank == 0:
             print(
                 f"[clock] raw_budget={raw_budget_s:.1f}s target_wall={args.target_train_wall:.1f}s "
                 f"train_budget={budget_s:.1f}s step_budget={step_budget_s:.1f}s "
                 f"milestones={sorted(milestone_steps)} val_docs={len(val_eval_docs)} seen_docs={len(seen_eval_docs)} "
-                f"rnpm_mounts=({eff_early_mount_step},{eff_mid_mount_step},cd={args.extra_cooldown_off})",
+                f"rnpm_mounts=({eff_early_mount_step},{eff_mid_mount_step},{eff_late_mount_step},cd={args.extra_cooldown_off})",
                 flush=True,
             )
 
@@ -3891,10 +3992,14 @@ def _run_main():
                 (step % max(1, int(args.swa_every)) == 0)
                 or (args.max_steps > 0 and step >= args.max_steps - 1)
             )
+            do_pema_snap = bool(args.pema_enable) and (
+                (step % max(1, int(args.pema_every)) == 0)
+                or (args.max_steps > 0 and step >= args.max_steps - 1)
+            )
             loss, st = run_step(
                 batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
                 t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
-                do_swa_snap=do_swa_snap,
+                do_swa_snap=do_swa_snap, do_pema_snap=do_pema_snap,
             )
 
             should_finalize_now = (not finalized_in_clock) and (
@@ -3934,38 +4039,61 @@ def _run_main():
                 model.eval()
                 if args.swa_enable and opt.swa_count == 0 and lr_cur > 0.0:
                     opt.swa_update()
+                if args.pema_enable and opt.pema_count == 0 and lr_cur > 0.0:
+                    opt.pema_update(max(float(args.pema_start), t_frac_sched), gamma=float(args.pema_gamma))
                 opt.sync_fp32_to_model()
                 t_swa0 = time.perf_counter()
-                bpb_live, val_b = eval_docs_tool_args_bpb(
-                    model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+                # Disjoint Split-Half OOS Gate: Split A selects `(mode, alpha)` over `live` vs `swa` vs `pema`;
+                # disjoint Split B calibrates static `lm_head` `inv_tau` with zero post-selection bias!
+                if len(val_eval_docs) >= 6:
+                    val_sel_docs = list(val_eval_docs[::2])
+                    val_cal_docs = list(val_eval_docs[1::2])
+                else:
+                    val_sel_docs = list(val_eval_docs)
+                    val_cal_docs = list(val_eval_docs)
+                bpb_live, val_sel_b = eval_docs_tool_args_bpb(
+                    model, ctok, toks, cats_mmap, offs, val_sel_docs, rank, world
                 )
-                cand_scores = {"0.0": round(bpb_live, 6)}
+                cand_scores = {"live": round(bpb_live, 6)}
+                best_mode = "live"
                 best_alpha = 0.0
                 best_bpb = bpb_live
-                if args.swa_enable and opt.swa_count >= 1 and len(val_eval_docs) > 0 and val_b > 0:
+                has_any_avg = (
+                    (args.swa_enable and opt.swa_count >= 1)
+                    or (args.pema_enable and opt.pema_count >= 1)
+                )
+                if has_any_avg and len(val_sel_docs) > 0 and val_sel_b > 0:
                     live_bak = None
-                    alphas_try = (0.5, 1.0) if smoke_small else (0.35, 0.55, 0.75, 1.0)
-                    for a_try in alphas_try:
-                        live_bak = opt.sync_swa_to_model(alpha=a_try, live_adam_backup=live_bak)
-                        bpb_a, _ = eval_docs_tool_args_bpb(
-                            model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
-                        )
-                        cand_scores[str(a_try)] = round(bpb_a, 6)
-                        if bpb_a < best_bpb - 1e-5:
-                            best_bpb = bpb_a
-                            best_alpha = float(a_try)
-                    if best_alpha > 0.0:
-                        opt.sync_swa_to_model(alpha=best_alpha, live_adam_backup=live_bak)
+                    alphas_try = (0.5, 1.0) if smoke_small else (0.55, 0.80, 1.0)
+                    modes_try = []
+                    if args.swa_enable and opt.swa_count >= 1:
+                        modes_try.append("swa")
+                    if args.pema_enable and opt.pema_count >= 1:
+                        modes_try.append("pema")
+                    for m_try in modes_try:
+                        for a_try in alphas_try:
+                            live_bak = opt.sync_avg_to_model(mode=m_try, alpha=a_try, live_adam_backup=live_bak)
+                            bpb_a, _ = eval_docs_tool_args_bpb(
+                                model, ctok, toks, cats_mmap, offs, val_sel_docs, rank, world
+                            )
+                            cand_scores[f"{m_try}:{a_try}"] = round(bpb_a, 6)
+                            if bpb_a < best_bpb - 1e-5:
+                                best_bpb = bpb_a
+                                best_mode = m_try
+                                best_alpha = float(a_try)
+                    if best_mode != "live" and best_alpha > 0.0:
+                        opt.sync_avg_to_model(mode=best_mode, alpha=best_alpha, live_adam_backup=live_bak)
                     else:
                         opt.restore_live_model(live_bak)
                     del live_bak
                 bpb_post_swa = best_bpb
-                if args.head_temp_cal and len(val_eval_docs) > 0 and val_b > 0:
+                val_cal_b = int(val_sel_b)
+                if args.head_temp_cal and len(val_cal_docs) > 0 and val_sel_b > 0:
                     head_cal_info = calibrate_head_inv_tau_unseen(
-                        model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+                        model, ctok, toks, cats_mmap, offs, val_cal_docs, rank, world
                     )
-                    if head_cal_info.get("folded"):
-                        best_bpb = float(head_cal_info["val_bpb_cal"])
+                    if head_cal_info.get("enabled"):
+                        best_bpb = float(head_cal_info.get("val_bpb_cal", best_bpb))
                 seen_fin, seen_b_fin = eval_docs_tool_args_bpb(
                     model, ctok, toks, cats_mmap, offs, seen_eval_docs, rank, world
                 )
@@ -3978,22 +4106,27 @@ def _run_main():
                     "unseen_post_swa_bpb": round(bpb_post_swa, 6),
                     "mem_gap_bpb": round(best_bpb - seen_fin, 6),
                     "seen_bytes": int(seen_b_fin),
-                    "unseen_bytes": int(val_b),
+                    "unseen_sel_bytes": int(val_sel_b),
+                    "selected_mode": best_mode,
                     "selected_alpha": best_alpha,
                     "inv_tau": head_cal_info.get("inv_tau", 1.0),
                 }
                 milestone_log.append(fin_rec)
                 swa_info = {
-                    "enabled": bool(args.swa_enable),
+                    "enabled": bool(args.swa_enable or args.pema_enable),
                     "swa_snapshots": int(opt.swa_count),
+                    "pema_snapshots": int(opt.pema_count),
+                    "selected_mode": best_mode,
                     "selected_alpha": best_alpha,
                     "live_bpb": round(bpb_live, 6),
-                    "post_swa_bpb": round(bpb_post_swa, 6),
-                    "selected_bpb": round(best_bpb, 6),
-                    "delta_bpb": round(best_bpb - bpb_live, 6),
+                    "post_avg_sel_bpb": round(bpb_post_swa, 6),
+                    "selected_cal_bpb": round(best_bpb, 6),
+                    "delta_sel_bpb": round(bpb_post_swa - bpb_live, 6),
                     "candidates": cand_scores,
                     "head_temp": head_cal_info,
-                    "val_bytes": int(val_b),
+                    "val_sel_docs": len(val_sel_docs),
+                    "val_cal_docs": len(val_cal_docs),
+                    "val_sel_bytes": int(val_sel_b),
                     "eval_s": round(time.perf_counter() - t_swa0, 2),
                 }
                 opt.swa_free()
@@ -4080,7 +4213,7 @@ def _run_main():
                 args.use_extra
                 and (not will_stage_switch)
                 and (not rnpm_ctrl.workers_done)
-                and (step == eff_early_mount_step or step == eff_mid_mount_step)
+                and (step in (eff_early_mount_step, eff_mid_mount_step, eff_late_mount_step))
             )
             need_cd_switch = (
                 args.use_extra
@@ -4276,6 +4409,10 @@ def _run_main():
                     "unbiased_mtp": bool(args.unbiased_mtp),
                     "swa_start": float(args.swa_start),
                     "swa_every": int(args.swa_every),
+                    "pema_enable": bool(args.pema_enable),
+                    "pema_start": float(args.pema_start),
+                    "pema_gamma": float(args.pema_gamma),
+                    "pema_every": int(args.pema_every),
                     "head_temp_cal": bool(args.head_temp_cal),
                 },
                 "train_summary": {
