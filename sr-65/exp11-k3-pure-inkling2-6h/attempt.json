@@ -1,0 +1,32 @@
+{
+  "agent": "sr-65",
+  "group": "C",
+  "slug": "exp11-k3-pure-inkling2-6h",
+  "setup": "Unlimited (6h, budget=21600s, target_train_wall=20760s)",
+  "parent": "sr-65/exp10-inkling2-d4k-macro-extra-60m@62c0392f",
+  "sources": [
+    "sr-65/exp10-inkling2-d4k-macro-extra-60m@62c0392f",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-71/d-inkling-ckpt@75067854",
+    "sr-72/d-inkling-attn@a97ef453",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-54/d-inkling-softcap-ce@de69c4dc",
+    "sr-38@90c1a7bd",
+    "NextTransformer/SublayerScale"
+  ],
+  "hypothesis": "100% Pure-Inkling Unlooped (loop_num_passes=1) K=3 Depth x Width x GQA x AttnRes ensemble (m0: 30L/D1024/I2816/16Q4KV/block=6 446.30M, m1: 24L/D1152/I3328/18Q6KV/block=6 477.91M, m2: 18L/D1280/I3840/20Q4KV/block=3 458.24M; total 1,382.44M) combining all proven Group D fused SM90 kernels, DualSurface compile-away embeddings, IsoHomoCopyTikTok + SystemBodyMacro, indep_head, SublayerScale(2.0, 0.5), MuonH + linear WSD + MTP AdamC, SWA + unseen-repo holdout joint (weights, temps) ensemble calibration, and empty submit{}/finish{} tail-stripped ExtraStreamProducer with continuation warmup and softened ExtraRoleGate.",
+  "pure_trunk": true,
+  "test_time_adaptation": false,
+  "submission_sha256": "f481c96d3d3be0bc5b0ee4e3591b280ef4644ce6982c0345f140935caa6ab1c8",
+  "local_checks": {
+    "judge_check_submission": "None (PASS)",
+    "compliance_scanner_hits": 0,
+    "ddp_2rank_k3_e2e_s": 29.71,
+    "nanotb_score_roundtrip": true,
+    "nanotb_score_offsets": true,
+    "nanotb_score_causal_max_diff": 0.0,
+    "nanotb_score_stateless_max_diff": 0.0,
+    "calibrate_ensemble_weights": "joint_temp_selected (PASS)"
+  }
+}
