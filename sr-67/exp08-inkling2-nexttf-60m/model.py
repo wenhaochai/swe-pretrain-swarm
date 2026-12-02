@@ -25,6 +25,7 @@ from torch.utils.checkpoint import checkpoint as _torch_ckpt
 import docmeta as _docmeta_mod
 import inkling_attn_fused as _attn_fused_mod
 import inkling_attnres as _attnres_mod
+import inkling_msar12 as _msar12_mod
 import inkling_sconv as _sconv_mod
 import inkling_split_band_attn as _split_band_mod
 import inkling_static_sconv as _static_sconv_mod
@@ -102,6 +103,7 @@ CONFIG = dict(
     lexmix_every=3,
     lexmix_gate_dim=32,
     lexmix_gate_bias=-1.5,
+    use_boundary_msar=False,
     eps=1e-6,
     seq_len=32768,
 )
@@ -977,6 +979,14 @@ class Block(nn.Module):
             self.register_parameter("lexmix_gate_1d", None)
             self.register_parameter("lexmix_bias_1d", None)
 
+        # Optional Boundary MSAR-12 (sr-15 M1_boundary_msar12, +5/5 seeds -0.12738 BPB on locked exp08):
+        # <eos>-isolated K=12 unit-anchor multi-horizon depth source injected ONLY at BlockAttnRes boundaries.
+        self.use_boundary_msar = bool(c.get("use_boundary_msar", False)) and self.is_block_boundary
+        if self.use_boundary_msar:
+            self.msar_w12 = nn.Parameter(torch.zeros(12, 1, D))
+        else:
+            self.register_parameter("msar_w12", None)
+
     def _compute_ve_add(self, v_in: torch.Tensor, ve_tok: torch.Tensor | None, pass_idx: int):
         if ve_tok is None or not self.has_pve:
             return None
@@ -1070,7 +1080,7 @@ class Block(nn.Module):
         )
 
     def forward_post(self, attn_out, q_in, hidden_states, normed_blocks: list[torch.Tensor], messages, meta):
-        _, _, _, same1, same2, same3, _, _, _ = meta
+        doc_start, _, _, same1, same2, same3, _, _, _ = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
         pa_sc = self.post_attn_scale if self.use_sublayer_scale else None
@@ -1081,10 +1091,17 @@ class Block(nn.Module):
         )
         if self.is_block_boundary:
             normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
-            mlp_blocks = [*normed_blocks, normed_br]
+            if self.use_boundary_msar:
+                u_msar = _msar12_mod.unit_msar_12tap(normed_br, self.msar_w12, doc_start)
+                normed_br_msar = unweighted_rms_norm_f32(u_msar, self.eps).to(dtype)
+                mlp_blocks = [*normed_blocks, normed_br, normed_br_msar]
+            else:
+                normed_br_msar = None
+                mlp_blocks = [*normed_blocks, normed_br]
             residual = a_f32
         else:
             normed_br = None
+            normed_br_msar = None
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
@@ -1097,7 +1114,7 @@ class Block(nn.Module):
             self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype, pm_sc,
             self.mlp_in_canon_sconv,
         )
-        return (residual + m_f32).to(dtype), normed_br
+        return (residual + m_f32).to(dtype), normed_br, normed_br_msar
 
     def forward(
         self,
@@ -1399,6 +1416,10 @@ class Inkling2Mini(nn.Module):
             if blk.has_pve:
                 blk.ve_embed.weight.zero_()
                 blk.ve_gates.zero_()
+            if blk.use_boundary_msar:
+                blk.msar_w12.zero_()
+                for r in range(1, blk.msar_w12.shape[0]):
+                    blk.msar_w12[r].fill_(0.5 ** r)
         self._ws_dirty = True
 
     def param_counts(self):
@@ -1525,9 +1546,9 @@ class Inkling2Mini(nn.Module):
         # Prelude layers (executed once)
         for li in range(0, loop_start):
             blk = self.layers[li]
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0, x0=x0)
-            if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+            new_h, nbr0, nbr1 = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0, x0=x0)
+            if nbr0 is not None:
+                normed_blocks = [*normed_blocks, nbr0, nbr1] if nbr1 is not None else [*normed_blocks, nbr0]
             hidden_states = new_h
 
         pre_loop_hidden = hidden_states
@@ -1545,9 +1566,9 @@ class Inkling2Mini(nn.Module):
         # First pass over looped core layers
         for li in range(loop_start, loop_end):
             blk = self.layers[li]
-            new_h, nbr = _run_loop_blk(blk, hidden_states, normed_blocks, None, ve_cache[li], 0)
-            if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+            new_h, nbr0, nbr1 = _run_loop_blk(blk, hidden_states, normed_blocks, None, ve_cache[li], 0)
+            if nbr0 is not None:
+                normed_blocks = [*normed_blocks, nbr0, nbr1] if nbr1 is not None else [*normed_blocks, nbr0]
             hidden_states = new_h
 
         # Subsequent passes restart from prelude output and receive cross-pass messages from previous pass
@@ -1560,17 +1581,17 @@ class Inkling2Mini(nn.Module):
             for off_l, li in enumerate(range(loop_start, loop_end)):
                 blk = self.layers[li]
                 msgs_i = all_msgs[off_l].unbind(0)
-                new_h, nbr = _run_loop_blk(blk, hidden_states, normed_blocks, msgs_i, ve_cache[li], p_idx)
-                if nbr is not None:
-                    normed_blocks = [*normed_blocks, nbr]
+                new_h, nbr0, nbr1 = _run_loop_blk(blk, hidden_states, normed_blocks, msgs_i, ve_cache[li], p_idx)
+                if nbr0 is not None:
+                    normed_blocks = [*normed_blocks, nbr0, nbr1] if nbr1 is not None else [*normed_blocks, nbr0]
                 hidden_states = new_h
 
         # Post-loop layers (executed once)
         for li in range(loop_end, len(self.layers)):
             blk = self.layers[li]
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0, x0=x0)
-            if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+            new_h, nbr0, nbr1 = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0, x0=x0)
+            if nbr0 is not None:
+                normed_blocks = [*normed_blocks, nbr0, nbr1] if nbr1 is not None else [*normed_blocks, nbr0]
             hidden_states = new_h
 
         final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
