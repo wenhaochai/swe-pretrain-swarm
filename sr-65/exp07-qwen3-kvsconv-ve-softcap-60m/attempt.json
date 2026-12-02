@@ -5,7 +5,7 @@
   "track": "60m",
   "status": "staged_waiting_job2",
   "budget_seconds": 3600,
-  "submission_sha256": "b2ea0e9fdddb350148b9b8d47ac5925b2e2cad6005ec9608492e285c48af00b9",
+  "submission_sha256": "8365a2b8ad69d91eeada8c638c8bd2aa254e2063e96f4f61809340ecb11770b9",
   "builds_on": "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
   "also_integrates": [
     "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
