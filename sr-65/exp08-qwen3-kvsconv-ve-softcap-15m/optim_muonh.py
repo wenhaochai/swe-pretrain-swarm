@@ -133,10 +133,16 @@ class MuonH:
             fused=model.embed.weight.is_cuda,
         )
 
-        # Compatibility fields for `FusedDenseBF16CE` & `train.py`
+        # Compatibility fields for `FusedDenseBF16CE` & `train.py` (supports compile-away DualSurface `SurfHead`)
         dev = self.head.device
+        self.head_surface_rows = getattr(model, "head_surface_rows", None)
         self._use_bf16_head = (dev.type == "cuda")
-        self.head_act = self.head.detach().to(torch.bfloat16) if self._use_bf16_head else self.head.detach().clone()
+        self.head_act = torch.empty(
+            self.head.shape,
+            dtype=torch.bfloat16 if self._use_bf16_head else self.head.dtype,
+            device=dev,
+        )
+        self._refresh_head_act()
         self.g_head_sh = None
 
         # Pre-allocate coalesced DDP gradient buffers for zero-fragmentation all-reduce
@@ -172,10 +178,12 @@ class MuonH:
 
     @torch.no_grad()
     def _refresh_head_act(self):
-        if self._use_bf16_head:
-            self.head_act.copy_(self.head)
+        if self.head_surface_rows is not None:
+            import lexical as LEX
+            W_eff = LEX.compose_vocab(self.head, self.head_surface_rows)
         else:
-            self.head_act.copy_(self.head)
+            W_eff = self.head
+        self.head_act.copy_(W_eff)
 
     @torch.no_grad()
     def sync_fp32_to_model(self) -> torch.Tensor:

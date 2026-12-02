@@ -5,10 +5,8 @@
   "track": "15m",
   "status": "staged_waiting_job2",
   "budget_seconds": 900,
-  "submission_sha256": "375436772f746d90a3c0686f113740a35ed053c63b9e904c4dde2c778b9c9f1c",
-  "builds_on": "sr-65/exp07-qwen3-kvsconv-ve-softcap-60m@0a83fa43",
-  "architecture": "Qwen3-KVsconv-VE-Softcap + NEFTune (16L x 1024D, I=3072, H=16, KV=4, hd=64, 3:1 SWA-2048:Full-32K, 5 VE, pure-static)",
-  "params_total": 302088192,
-  "params_non_embed": 193036288,
+  "submission_sha256": "2f2866d18c73cfecdc18fa623ba10169044cc99d4487d968938c40eb9e8bc271",
+  "builds_on": "sr-65/exp07-qwen3-kvsconv-ve-softcap-60m",
+  "architecture": "Qwen3-KVsconv-VE-Softcap + DualSurface(in+head) (16L x 1024D, I=3072, H=16, KV=4, hd=64, 3:1 SWA-2048:Full-32K, 5 VE, pure-static, pure /data/train)",
   "target_train_wall": 820.0
 }

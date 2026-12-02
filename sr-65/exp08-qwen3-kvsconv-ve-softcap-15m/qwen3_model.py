@@ -228,6 +228,7 @@ class Qwen3KVsconvVESoftcap(nn.Module):
 
         self.embed = nn.Embedding(V, D)
         self.surface_rows = None
+        self.head_surface_rows = None
 
         # Untied Token Value Embedding tables on top-level module (routed to AdamW `wd_emb`, NOT MuonH!)
         if num_ve_tables > 0:
@@ -255,12 +256,14 @@ class Qwen3KVsconvVESoftcap(nn.Module):
 
     @torch.no_grad()
     def fold_surface_rows(self):
-        """Fold factorized SurfaceEmbedding directly into `embed.weight` for 0-overhead inference."""
-        if getattr(self, "surface_rows", None) is None:
-            return
-        ids = torch.arange(self.embed.weight.shape[0], device=self.embed.weight.device)
-        self.embed.weight.copy_(self.embed_tokens(ids))
-        self.surface_rows = None
+        """Fold factorized DualSurface (`embed.weight` + `lm_head.weight`) for 0-overhead inference."""
+        import lexical as LEX
+        if getattr(self, "surface_rows", None) is not None:
+            LEX.fold_surface_rows_(self.embed.weight, self.surface_rows)
+            self.surface_rows = None
+        if getattr(self, "head_surface_rows", None) is not None:
+            LEX.fold_surface_rows_(self.lm_head.weight, self.head_surface_rows)
+            self.head_surface_rows = None
 
     @torch.no_grad()
     def reset_parameters(self, seed: int):
@@ -365,7 +368,11 @@ class Qwen3KVsconvVESoftcap(nn.Module):
         return h
 
     def forward_logits(self, h: torch.Tensor, chunk: int = 4096) -> torch.Tensor:
-        W = self.lm_head.weight.to(h.dtype)
+        W_raw = self.lm_head.weight
+        if getattr(self, "head_surface_rows", None) is not None:
+            import lexical as LEX
+            W_raw = LEX.compose_vocab(W_raw, self.head_surface_rows)
+        W = W_raw.to(h.dtype)
         N = h.shape[0]
         out = torch.empty((N, W.shape[0]), dtype=torch.float32, device=h.device)
         for i in range(0, N, chunk):

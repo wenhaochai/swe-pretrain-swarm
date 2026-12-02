@@ -306,7 +306,7 @@ class DenseBF16CEWorkspace:
 
     def __init__(
         self, chunk: int, vocab: int, hidden: int, device: torch.device,
-        world: int = 1, alloc_wgrad: bool = True,
+        world: int = 1, alloc_wgrad: bool = True, surf_rows: torch.Tensor = None,
     ):
         self.chunk = int(chunk)
         self.vocab = int(vocab)
@@ -315,6 +315,13 @@ class DenseBF16CEWorkspace:
         self.world = max(1, int(world))
         self.head_per_rank = (self.vocab + self.world - 1) // self.world
         self.vocab_pad = self.head_per_rank * self.world
+        self.surf_rows = surf_rows.to(device=device) if surf_rows is not None else None
+        if alloc_wgrad and self.surf_rows is not None:
+            s1 = self.hidden // 2
+            s2 = (3 * self.hidden) // 4
+            self.surf_tmp = torch.empty((self.vocab, s2 - s1), dtype=torch.float32, device=device)
+        else:
+            self.surf_tmp = None
         act_dt = torch.bfloat16 if device.type == "cuda" else torch.float32
         self.buf_bf16 = torch.empty((chunk, vocab), dtype=act_dt, device=device)
         self.w_losses = torch.empty((chunk,), dtype=torch.float32, device=device)
@@ -478,6 +485,9 @@ class FusedDenseBF16CE(torch.autograd.Function):
                     ws.gW_fp32.add_(torch.mm(buf_c.t(), hc).float())
 
         if compute_wgrad:
+            if ws.surf_rows is not None:
+                import lexical as LEX
+                LEX.scatter_surface_grad_(ws.gW_fp32, ws.surf_rows, ws.surf_tmp)
             if ws.vocab_pad > V:
                 ws.gW_fp32_pad[V:].zero_()
 
