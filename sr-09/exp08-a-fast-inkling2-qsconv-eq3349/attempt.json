@@ -1,0 +1,23 @@
+{
+  "submission_sha256": "9e3c07059375b9e616b631c911627dbe2bc33d62044b64e6ed4637beff1ffeff",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "kind": "official 8-GPU run (group A): faithful D=1024 Inkling 2 Mini at equal 3349 steps + 4-module Group D H100 exact-equivalence stack + single architectural factor use_q_sconv=1 (+49,152 zero-init unit-gain <eos>-isolated 4-tap Q-SConv scalars, 0.000e+00 Step-0 parity)",
+  "status": "submitting to 8xH100 queue (pure-static fast lane priority=31); all 6 pre-submission parity, sm_90a CUBIN, DDP fault-injection, and stateless scorer checks passed",
+  "setup": "[A][equal steps 3349 -> <=60m]: exact architecture, optimizer (ShardedInklingMuonH + linear WSD), data selection, and S1=822 / S2=1920 / S3=612 (1.038B tok) schedule of nanotb/293 (sr-69/exp05-inkling-equal-steps@e8e07e48, 0.14905 in 6957.8 s) + Group D verified H100 exact-equivalence stack (sr-52/inkling2-d3kernels-eq3349@18c8d726: d-inkling-attn@43e02d31, d-inkling-attnres@e3821f79, d-inkling-sconv@b18446e6, d-inkling-ckpt@942a4cd7 split loop checkpointing 42->24 attn fwds/step, sr-55/inkling-message-mix, fast setup/scorer) + ONLY use_q_sconv=1 (12 * 4 * 1024 = 49,152 zero-init unit-gain <eos>-isolated 4-tap Q-SConv taps; 22-run local repo-disjoint train ablation: -0.03429 unseen BPB, 2/2 seeds, -0.01852 tighter mem_gap)",
+  "builds_on": [
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-52/inkling2-d3kernels-eq3349@18c8d726",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-71/d-inkling-ckpt@942a4cd7",
+    "sr-55/inkling-message-mix",
+    "sr-54/static-meta-load@3670bc09"
+  ],
+  "claim": "#4afdfbf",
+  "steps": 3349,
+  "tokens_b": 1.038
+}
