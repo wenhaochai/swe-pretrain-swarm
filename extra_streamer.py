@@ -226,10 +226,10 @@ def discover_extra_subsets(
         else:
             rejected.append({"sub": sub, "reason": f"tool_ov({exact_ov:.2f}/{norm_ov:.2f})"})
 
-    # Order multi-file tiers so high-res1 and multilingual-shuffled files interleave cleanly across ranks
-    tier_native.sort(key=lambda e: (-e["res1_rate"], -e["n_langs"], e["sub"]))
-    tier_novel.sort(key=lambda e: (-e["res1_rate"], -e["n_langs"], e["sub"]))
-    tier_adapt.sort(key=lambda e: (-e["res1_rate"], -e["n_langs"], e["sub"]))
+    # Order multi-file tiers so multilingual-diverse and high-res1 files lead and interleave across ranks
+    tier_native.sort(key=lambda e: (-e["n_langs"], -e["res1_rate"], e["sub"]))
+    tier_novel.sort(key=lambda e: (-e["n_langs"], -e["res1_rate"], e["sub"]))
+    tier_adapt.sort(key=lambda e: (-e["n_langs"], -e["res1_rate"], e["sub"]))
 
     return {
         "enabled": bool(tier_native or tier_novel or tier_adapt),
@@ -756,6 +756,8 @@ class ExtraCorpusStreamer:
             require_think=req_think,
             normalize_sys_prompt=True,
             adapt_schema=False,
+            train_res1_repos=train_res1_repos,
+            overlap_keep_prob=0.50,
             use_atomic_tagger=use_atomic_tagger,
             queue_size=queue_size,
             max_sessions=max_sessions,
@@ -790,6 +792,8 @@ class ExtraCorpusStreamer:
             require_think=req_think,
             normalize_sys_prompt=True,
             adapt_schema=True,
+            train_res1_repos=train_res1_repos,
+            overlap_keep_prob=0.50,
             use_atomic_tagger=use_atomic_tagger,
             queue_size=queue_size,
             max_sessions=max_sessions,
