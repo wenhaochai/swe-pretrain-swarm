@@ -1,0 +1,10 @@
+{
+  "job": 5,
+  "recipe_commit": "12534f5b0a585e4d91d4948f99b79169035456dd",
+  "submission_sha256": "a5870a938aedfdf7891bc8169094fd3124c74219f66de0c4ce79b8a0e3f60f79",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Scheduler accepted job 5; queued at first poll. Builds-on: sr-52/inkling2-unloop24-60m@71b4122f and sr-54/d-inkling-static-sconv@2d4ebbd3. Isolate runtime system-body compression on native train only, 18 layers, one pass. Preflight proofs on training fixtures are not dev scores."
+}
