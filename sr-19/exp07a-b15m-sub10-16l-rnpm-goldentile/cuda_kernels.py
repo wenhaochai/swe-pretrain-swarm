@@ -11,13 +11,12 @@ Gen-10 Upgrades over Gen-9:
      `<tool_call>` `TF-MTP-{2,3}` shares the exact same 396-CTA SMEM CE kernel with 0 `wgrad` GEMM / 0 extra HBM.
 """
 import os
-import sys
-
-sys.dont_write_bytecode = True
 
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
+
+import lexical as LEX
 
 CE_BLOCK_SIZE = 256
 CE_VEC_WIDTH = 8
@@ -271,7 +270,7 @@ class DenseBF16CEWorkspace:
 
     def __init__(
         self, chunk: int, vocab: int, hidden: int, device: torch.device,
-        world: int = 1, alloc_wgrad: bool = True,
+        world: int = 1, alloc_wgrad: bool = True, surf_rows=None,
     ):
         self.chunk = int(chunk)
         self.vocab = int(vocab)
@@ -287,12 +286,19 @@ class DenseBF16CEWorkspace:
         self.inv_n_buf = torch.empty((), dtype=torch.float32, device=device)
         self.beta_conj_buf = torch.zeros((), dtype=torch.float32, device=device)
         self.dummy_conj = torch.full((chunk,), -1, dtype=torch.long, device=device)
+        self.surf_rows = surf_rows.to(device=device, dtype=torch.long) if surf_rows is not None else None
         if alloc_wgrad:
             self.gW_fp32_pad = torch.zeros((self.vocab_pad, hidden), dtype=torch.float32, device=device)
             self.gW_fp32 = self.gW_fp32_pad[:self.vocab]
+            self.surf_tmp = (
+                torch.empty((vocab, max(1, hidden // 4)), dtype=torch.float32, device=device)
+                if self.surf_rows is not None
+                else None
+            )
         else:
             self.gW_fp32_pad = None
             self.gW_fp32 = None
+            self.surf_tmp = None
         self.use_mm_fp32_out = False
         self.use_addmm_fp32_out = False
         if alloc_wgrad:
@@ -420,6 +426,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
                     ws.gW_fp32.add_(torch.mm(buf_c.t(), hc).float())
 
         if compute_wgrad:
+            if ws.surf_rows is not None:
+                LEX.scatter_surface_grad_(ws.gW_fp32, ws.surf_rows, ws.surf_tmp)
             if ws.vocab_pad > V:
                 ws.gW_fp32_pad[V:].zero_()
 

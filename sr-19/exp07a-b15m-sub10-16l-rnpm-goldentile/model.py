@@ -1,15 +1,11 @@
-"""Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW UGAU (`MHGAU`)
-+ `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
-+ Bidirectional/Gutter-Transducer Conjugate Tables + Unified Bijective-Conjugate / Cache-Tilted Multi-Rate 3TS DynEval.
+"""Pure-Static Hopper SM90 Hybrid Copy-GAU + SwiGLU (`MHGAU`) + `IsoHomoCopyTikTok` + `DualSurface`.
 
-Lane: Infra / throughput (MFU) (`nanotb-16/exp10`).
-Builds-on:
-  - `nanotb-16/exp09-gen9-sm90-isoctw-ordfhrr-396ce-zero1-2ts` (Gen-9 inter-layer fused trunk, 396-CTA BF16 CE, ZeRO-1 MuonH)
-  - `nanotb-13/exp09-holoppmstar-atombridge-lexmix-isoctw-ugau` (Holo-PPM* + AtomBridge + LexMix-V GAU architecture)
-  - `nanotb-30/exp04-isohomocopy-transducerce-syncfreetfmtp-conj3tsdyneval` (IsoHomoCopyTikTok, HomoConj-CE, TF-MTP-{2,3}, Conj-3TS DynEval)
-
-Every layer in `MHGAU.layers` is strictly a single GAU-class block (`Spec §4`, `O = W_o(U * (A V))`),
-with zero standalone FFN/MLP sublayers and zero external match/copy/cache predictors.
+Group B (Data efficiency & anti-memorization, `sr-26/exp04-dualsurf-roweq-static-900s`):
+  - Builds on `sr-30/exp01-abl-noptr-900s@e5315ca0` (pure-static 243.4M Hybrid Copy-GAU + SwiGLU at native 32K)
+    + `sr-54/codec-short-decode` (`short_decode`).
+  - Pure-static causal trunk (`Rule 1`: zero test-time adaptation).
+  - Supports compile-away `DualSurface` (`InSurface` + `SurfHead`) during training that folds bit-exactly
+    (`diff = 0.0`) into `embed.weight` and `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead).
 """
 import base64
 import inspect
@@ -17,15 +13,14 @@ import json
 import math
 import os
 import re
-import sys
-
-sys.dont_write_bytecode = True
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+import lexical as LEX
+from short_decode import decode as _short_decode
 import triton_kernels as TK
 
 BOS_ID, EOS_ID = 128000, 128001
@@ -48,7 +43,6 @@ COPY_BPE_PAT = ISO_HOMO_COPY_BPE_PAT
 
 DEFAULT_TOKENIZER_PATHS = (
     "/data/tokenizer/tokenizer.json",
-    "/task/tokenizer/tokenizer.json",
 )
 
 CONFIG = dict(
@@ -92,6 +86,9 @@ CONFIG = dict(
 _FA3_CAPS = {}
 
 
+SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
+
+
 class CopyTikTok:
     """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets."""
 
@@ -103,17 +100,20 @@ class CopyTikTok:
         vocab_size: int,
         bos_id: int,
         eos_id: int,
+        system_bodies=None,
     ):
         import tiktoken
 
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
+        self.system_bodies = dict(system_bodies or {})
         self.special_tokens = dict(special_tokens)
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
         max_id = max(
             max(mergeable_ranks.values()) if mergeable_ranks else 0,
             max(special_tokens.values()) if special_tokens else 0,
+            max(self.system_bodies.values()) if self.system_bodies else 0,
             self.bos_id,
             self.eos_id,
         )
@@ -129,6 +129,9 @@ class CopyTikTok:
             pb[idx] = b_seq
         for s, idx in self.special_tokens.items():
             pb[idx] = s.encode("utf-8")
+        for body, idx in self.system_bodies.items():
+            pb[idx] = body.encode("utf-8")
+        self._header_ids = self._enc.encode(SYSTEM_HEADER, allowed_special="all")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
@@ -139,15 +142,31 @@ class CopyTikTok:
                 char_len[idx] = -1
         self.char_len = char_len
 
+    def _split_system(self, text: str):
+        bos = "<|begin_of_text|>"
+        start = len(bos) if text.startswith(bos) else 0
+        if self.system_bodies and text.startswith(SYSTEM_HEADER, start):
+            start_body = start + len(SYSTEM_HEADER)
+            end = text.find("<|eot_id|>", start_body, start_body + 32780)
+            if end >= 0:
+                idx = self.system_bodies.get(text[start_body:end])
+                if idx is not None:
+                    prefix = ([self.bos_id] if start else []) + self._header_ids + [idx]
+                    return prefix, text[end:]
+        return [], text
+
     def encode(self, text: str) -> list:
-        return self._enc.encode(text, allowed_special="all")
+        prefix, rest = self._split_system(text)
+        return prefix + self._enc.encode(rest, allowed_special="all")
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
-        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        if not texts:
+            return []
+        pref, rest = zip(*(self._split_system(text) for text in texts))
+        tails = self._enc.encode_batch(list(rest), num_threads=max(1, int(num_threads)), allowed_special="all")
+        return [p + t for p, t in zip(pref, tails)]
 
-    def decode(self, ids) -> str:
-        pb = self.pb
-        return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
+    decode = _short_decode
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
@@ -198,6 +217,7 @@ class CopyTikTok:
             ordered[idx] = base64.b64encode(b_seq).decode("ascii")
         payload = {
             "type": "copy_tiktok",
+            "system_bodies": self.system_bodies,
             "pat_str": self.pat_str,
             "vocab_size": self.vocab_size,
             "bos_id": self.bos_id,
@@ -225,6 +245,7 @@ class CopyTikTok:
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
+            system_bodies={k: int(v) for k, v in d.get("system_bodies", {}).items()},
         )
 
 
@@ -271,7 +292,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     if not isinstance(tok, CopyTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
-    specials_set = set(tok.special_tokens.values())
+    specials_set = set(tok.special_tokens.values()) | set(getattr(tok, "system_bodies", {}).values())
     mr = tok.mergeable_ranks
 
     # Pass 1: find all single-token RFC-8259 escape edges `u -> esc(u)`
@@ -899,69 +920,6 @@ class MHGAULayer(nn.Module):
         return x_mid
 
 
-def build_surface_rows(pieces, canonical, specials=()):
-    """Compile-away factorized sub-lexical input embedding row map (Bojanowski et al. 2017 TACL;
-    Kim et al. 2016; sr-51/surface-embedding@67f5c8c; sr-65/exp02@a8c7e64d).
-    Shares 1/4 normalized spelling + 1/8 digit-masked 3-char prefix + 1/8 digit-masked 3-char suffix
-    channels across case/space/escape variants while keeping 1/2 private per-token channels.
-    Folds linearly into `embed.weight` via `fold_surface_rows()` before saving (0.0s inference cost).
-    """
-    V = len(pieces)
-    out = np.repeat(np.arange(V, dtype=np.int64)[:, None], 3, axis=1)
-    dicts = [{}, {}, {}]
-    special = set(int(s) for s in specials)
-    for i, raw in enumerate(pieces):
-        if not raw or i in special:
-            continue
-        c = pieces[int(canonical[i])]
-        norm = c.strip(b" ").lower()
-        if norm and re.fullmatch(rb"[a-z0-9_]+", norm):
-            num = re.sub(rb"[0-9]", b"#", norm)
-            keys = ((0, norm), (1, num[:3]), (2, num[-3:]))
-        else:
-            keys = ((0, c), (1, c), (2, c))
-        for j, (k, d) in enumerate(zip(keys, dicts)):
-            out[i, j] = d.setdefault(k, i)
-    return torch.from_numpy(out)
-
-
-def build_blankable_vocab(tok, vocab_size: int) -> torch.Tensor:
-    """Boolean mask `[vocab_size]`: True on regular lexical/code BPE tokens, False on special tokens,
-    chat/tool/think boundary markers, and newline/gutter structural tokens (never blanked during noising).
-    """
-    mask = np.ones(vocab_size, dtype=bool)
-    special_ids = set()
-    if hasattr(tok, "special_tokens") and isinstance(tok.special_tokens, dict):
-        special_ids.update(int(v) for v in tok.special_tokens.values())
-    for attr in ("bos_id", "eos_id"):
-        v = getattr(tok, attr, None)
-        if v is not None and 0 <= int(v) < vocab_size:
-            special_ids.add(int(v))
-    for tag in (
-        "<|begin_of_text|>", "<|end_of_text|>", "<|start_header_id|>", "<|end_header_id|>",
-        "<|eot_id|>", "<|eom_id|>", "<|im_start|>", "<|im_end|>",
-        "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>",
-    ):
-        if hasattr(tok, "token_to_id"):
-            tid = tok.token_to_id(tag)
-            if tid is not None and 0 <= int(tid) < vocab_size:
-                special_ids.add(int(tid))
-    for sid in special_ids:
-        if 0 <= sid < vocab_size:
-            mask[sid] = False
-    pb = getattr(tok, "pb", None)
-    if pb is not None:
-        for i in range(min(vocab_size, len(pb))):
-            if not mask[i]:
-                continue
-            b = pb[i]
-            if not b or b.startswith(b"<|") or b.startswith(b"<tool") or b.startswith(b"</tool") or b in (b"<think>", b"</think>"):
-                mask[i] = False
-            elif b"\n" in b or b"\r" in b or _RE_GUTTER_BYTES.match(b) is not None:
-                mask[i] = False
-    return torch.from_numpy(mask)
-
-
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
@@ -976,16 +934,11 @@ class MHGAU(nn.Module):
         self.lm_head = nn.Linear(D, V, bias=False)
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
-        self.register_buffer("_blank_dir", torch.ones(1, D, dtype=torch.float32), persistent=False)
+        self.register_buffer("surface_rows", None, persistent=False)
+        self.register_buffer("head_surface_rows", None, persistent=False)
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self.tok_blank_p = float(c.get("tok_blank_p", 0.0))
-        self.priv_blank_p = float(c.get("priv_blank_p", 0.0))
-        self.emb_drop = float(c.get("emb_drop", 0.0))
-        self._noise_scale = 1.0
-        self.surface_rows = None
-        self._blankable_vocab = None
         self.reset_parameters()
 
     def mark_weights_dirty(self):
@@ -1098,36 +1051,7 @@ class MHGAU(nn.Module):
                     lin.weight.copy_(tn(lin.weight.shape) / math.sqrt(lin.weight.shape[1]))
                 blk.mlp_layernorm.fill_(1.0)
                 blk.post_mlp_layernorm.fill_(1.0)
-        g_blk = torch.Generator(device="cpu").manual_seed(int(seed) + 424242)
-        b_dir = torch.randint(0, 2, (1, D), generator=g_blk, dtype=torch.int64).to(torch.float32) * 2.0 - 1.0
-        self._blank_dir.copy_(b_dir.to(self.embed.weight.device))
         self._ws_dirty = True
-
-    def set_surface_and_blank(self, surface_rows, blankable_vocab):
-        dev = self.embed.weight.device
-        self.surface_rows = surface_rows.to(device=dev, dtype=torch.long) if surface_rows is not None else None
-        self._blankable_vocab = blankable_vocab.to(device=dev, dtype=torch.bool) if blankable_vocab is not None else None
-
-    def set_noise_scale(self, scale: float):
-        self._noise_scale = max(0.0, min(1.0, float(scale)))
-
-    def embed_tokens(self, ids):
-        rows = self.surface_rows
-        if rows is None:
-            return self.embed(ids)
-        w = self.embed.weight
-        d = w.shape[1]
-        cuts = (0, d // 2, (3 * d) // 4, (7 * d) // 8, d)
-        maps = (ids, *rows.index_select(0, ids).unbind(-1))
-        return torch.cat([F.embedding(x, w[:, a:b]) for x, a, b in zip(maps, cuts, cuts[1:])], dim=-1)
-
-    @torch.no_grad()
-    def fold_surface_rows(self):
-        if self.surface_rows is None:
-            return
-        ids = torch.arange(self.embed.weight.shape[0], device=self.embed.weight.device)
-        self.embed.weight.copy_(self.embed_tokens(ids))
-        self.surface_rows = None
 
     def _resolve_aux_masks(self, ids_flat, doc_keep, log_pos, sink_local):
         dk_flat = doc_keep.reshape(-1)
@@ -1164,30 +1088,10 @@ class MHGAU(nn.Module):
             or (TK._TRITON_CPU and TK._HAS_TRITON)
         )
         dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw = self.embed_tokens(ids_flat).to(dt)
-        if self.training and self._noise_scale > 0.0 and ids_flat.numel() > 0:
-            s = self._noise_scale
-            p_priv = self.priv_blank_p * s
-            p_tok = self.tok_blank_p * s
-            p_emb = self.emb_drop * s
-            if p_priv > 0.0 or p_tok > 0.0:
-                can_b = (
-                    self._blankable_vocab.index_select(0, ids_flat)
-                    if self._blankable_vocab is not None
-                    else torch.ones_like(ids_flat, dtype=torch.bool)
-                )
-                if p_priv > 0.0 and self.surface_rows is not None:
-                    d_half = raw.shape[1] // 2
-                    m_priv = can_b & (torch.rand(ids_flat.shape, device=ids_flat.device) < p_priv)
-                    keep_priv = (~m_priv).to(dt).unsqueeze(-1) * (1.0 / max(1e-4, 1.0 - p_priv))
-                    raw = torch.cat([raw[:, :d_half] * keep_priv, raw[:, d_half:]], dim=-1)
-                if p_tok > 0.0:
-                    m_tok = can_b & (torch.rand(ids_flat.shape, device=ids_flat.device) < p_tok)
-                    raw_rms = raw.detach().float().square().mean().clamp(min=1e-12).sqrt().to(dt)
-                    blank_vec = self._blank_dir.to(device=raw.device, dtype=dt) * raw_rms
-                    raw = torch.where(m_tok.unsqueeze(-1), blank_vec, raw)
-            if p_emb > 0.0:
-                raw = F.dropout(raw, p=p_emb, training=True)
+        if self.surface_rows is not None and self.surface_rows.numel() > 0:
+            raw = LEX.embed(ids_flat, self.embed.weight, self.surface_rows).to(dt)
+        else:
+            raw = self.embed(ids_flat).to(dt)
         dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
 
         L = len(self.layers)
@@ -1432,451 +1336,37 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
     return cu, max_len, pos_ids, doc_keep
 
 
-def build_vocab_role_tables(tok, vocab_size: int, bos_id, eos_id: int):
-    """Precomputes token-byte metadata for the strictly causal left-to-right prefix turn scanner."""
-    is_ident = np.zeros(vocab_size, dtype=bool)
-    has_lt_gt = np.zeros(vocab_size, dtype=bool)
-    pb = [b""] * vocab_size
-    specials_set = set()
-    if isinstance(tok, CopyTikTok):
-        pb = list(tok.pb[:vocab_size])
-        specials_set = set(tok.special_tokens.values())
-        eh_id = tok.token_to_id("<|end_header_id|>")
-        eot_id = tok.token_to_id("<|eot_id|>")
-    else:
-        eh_id = tok.token_to_id("<|end_header_id|>")
-        eot_id = tok.token_to_id("<|eot_id|>")
-        for tid in range(vocab_size):
-            s = tok.id_to_token(tid)
-            if s is not None:
-                pb[tid] = s.encode("utf-8", errors="ignore")
-    if bos_id is not None and 0 <= int(bos_id) < vocab_size:
-        specials_set.add(int(bos_id))
-    if eos_id is not None and 0 <= int(eos_id) < vocab_size:
-        specials_set.add(int(eos_id))
-    if eh_id is not None:
-        specials_set.add(int(eh_id))
-    if eot_id is not None:
-        specials_set.add(int(eot_id))
-
-    for tid in range(vocab_size):
-        if tid in specials_set:
-            has_lt_gt[tid] = True
-            continue
-        b = pb[tid]
-        if not b:
-            continue
-        if b"<" in b or b">" in b:
-            has_lt_gt[tid] = True
-        for ch in b:
-            if (65 <= ch <= 90) or (97 <= ch <= 122) or ch == 95:
-                is_ident[tid] = True
-                break
-    return {
-        "pb": pb,
-        "is_ident": is_ident,
-        "has_lt_gt": has_lt_gt,
-        "eh_id": -1 if eh_id is None else int(eh_id),
-        "eot_id": -1 if eot_id is None else int(eot_id),
-        "bos_id": -1 if bos_id is None else int(bos_id),
-        "eos_id": int(eos_id),
-    }
-
-
-
-def compute_causal_role_and_reset(
-    ids_list,
-    role_tbl: dict,
-    w_think_ident: float = 0.12,
-    w_tool_ident: float = 0.90,
-    w_tool_other: float = 0.50,
-):
-    """Pure left-to-right causal finite-state scanner (`0` lookahead).
-    Returns `(w, reset_on_tgt)`:
-      - `w[i]` (`float32`): adaptation weight when `ids_list[i]` is predicted as target; depends ONLY on `ids_list[:i+1]`.
-      - `reset_on_tgt[i]` (`bool`): True when `ids_list[i]` is `<eos>` / `<bos>`, resetting fast-weight traces across
-        packed document boundaries (`causal_max_diff == 0.0` across multi-doc inputs).
-    Separates `system` (`0.0`, freezing boilerplate drift) from `tool` / `<tool_response>` (`0.90`/`0.50`, capturing
-    verbatim `str_replace` `old_str` copy sources) and freezes `<think>` (`0.12`/`0.0`), while remaining template-agnostic
-    if `--mode final` uses ChatML or raw XML tags without `<|start_header_id|>`.
-    """
-    n = len(ids_list)
-    w = np.zeros(n, dtype=np.float32)
-    reset_on_tgt = np.zeros(n, dtype=np.bool_)
-    if n <= 1:
-        return w, reset_on_tgt
-    pb = role_tbl["pb"]
-    is_ident = role_tbl["is_ident"]
-    has_lt_gt = role_tbl["has_lt_gt"]
-    eh_id = role_tbl["eh_id"]
-    eot_id = role_tbl["eot_id"]
-    bos_id = role_tbl["bos_id"]
-    eos_id = role_tbl["eos_id"]
-    V = len(pb)
-
-    role = 0
-    sub = 0
-    in_hdr = False
-    tag_win = 0
-    tail = b""
-    prev_id = int(ids_list[0])
-    if prev_id == eos_id or prev_id == bos_id:
-        reset_on_tgt[0] = True
-    elif 0 <= prev_id < V and has_lt_gt[prev_id]:
-        b0 = pb[prev_id]
-        tag_win = 10
-        tail = b0[-64:]
-        if tail.endswith(b"<|start_header_id|>"):
-            in_hdr = True
-
-    for i in range(1, n):
-        tid = int(ids_list[i])
-        if tid < 0 or tid >= V or tid == eos_id or tid == bos_id:
-            if tid == eos_id or tid == bos_id:
-                reset_on_tgt[i] = True
-                role = 0
-                sub = 0
-                in_hdr = False
-                tag_win = 0
-                tail = b""
-            prev_id = tid
-            continue
-
-        is_ctrl = False
-        if has_lt_gt[tid] or in_hdr:
-            if has_lt_gt[tid]:
-                tag_win = 10
-            else:
-                tag_win = max(tag_win, 4)
-        if tag_win > 0:
-            b_tok = pb[tid]
-            tail = (tail + b_tok)[-64:]
-            tag_win -= 1
-            if tail.endswith(b"<|start_header_id|>"):
-                in_hdr = True
-                is_ctrl = True
-            elif tid == eot_id or tail.endswith(b"<|im_end|>"):
-                role = 0
-                sub = 0
-                in_hdr = False
-                is_ctrl = True
-            elif tid == eh_id:
-                in_hdr = False
-                is_ctrl = True
-                if tail.endswith(b"<|start_header_id|>assistant<|end_header_id|>") or tail.endswith(b"assistant<|end_header_id|>"):
-                    role = 1
-                    sub = 0
-                elif tail.endswith(b"<|start_header_id|>user<|end_header_id|>") or tail.endswith(b"user<|end_header_id|>"):
-                    role = 2
-                    sub = 0
-                elif tail.endswith(b"<|start_header_id|>system<|end_header_id|>") or tail.endswith(b"system<|end_header_id|>"):
-                    role = 3
-                    sub = 0
-                else:
-                    role = 4
-                    sub = 0
-            elif not in_hdr:
-                chk_len = len(b_tok) + 16
-                recent = tail[-chk_len:]
-                if b"<|im_start|>system" in recent:
-                    role = 3
-                    sub = 0
-                elif b"<|im_start|>assistant" in recent:
-                    role = 1
-                    sub = 0
-                elif b"<|im_start|>user" in recent:
-                    role = 2
-                    sub = 0
-                elif b"<|im_start|>tool" in recent:
-                    role = 4
-                    sub = 0
-                elif b"<think>" in recent:
-                    sub = 1
-                elif sub == 1 and b"</think>" in recent:
-                    sub = 0
-                    is_ctrl = True
-                elif b"<tool_call>" in recent:
-                    sub = 2
-                elif sub == 2 and b"</tool_call>" in recent:
-                    sub = 0
-                    is_ctrl = True
-                elif b"<tool_response>" in recent:
-                    sub = 3
-                elif sub == 3 and b"</tool_response>" in recent:
-                    sub = 0
-                    is_ctrl = True
-
-        if prev_id == eos_id or in_hdr or is_ctrl:
-            w[i] = 0.0
-            prev_id = tid
-            continue
-
-        ident = bool(is_ident[tid])
-        if sub == 2:
-            w[i] = 1.0
-        elif sub == 1:
-            w[i] = w_think_ident if ident else 0.0
-        elif sub == 3 or role == 4:
-            w[i] = w_tool_ident if ident else w_tool_other
-        elif role == 3:
-            w[i] = 0.0
-        elif role == 1:
-            w[i] = 0.65 if ident else 0.20
-        elif role == 2:
-            w[i] = 0.75 if ident else 0.30
-        else:
-            w[i] = 0.65 if ident else 0.25
-        prev_id = tid
-    return w, reset_on_tgt
-
-
-def compute_causal_target_weights(ids_list, role_tbl: dict, w_ctx_ident: float = 0.25) -> np.ndarray:
-    w, _ = compute_causal_role_and_reset(ids_list, role_tbl)
-    return w
-
-
-def _damped_hyperball_step(W_cur, W0, pn_ref, g, lr: float, decay: float, gn_floor: float = 0.04):
-    """Contractive Hyperball geodesic step anchored to prior `W0` with soft-damped gradient norm."""
-    W_base = W0 + (1.0 - decay) * (W_cur - W0)
-    gn = torch.linalg.matrix_norm(g, keepdim=True)
-    step_dir = g / (gn + gn_floor)
-    W_new = W_base - (lr * pn_ref) * step_dir
-    return W_new * (pn_ref / torch.linalg.matrix_norm(W_new, keepdim=True).clamp(min=1e-8))
-
-
-def _precompute_chunk_sched(w_np: np.ndarray, reset_np: np.ndarray, T: int, chunk: int):
-    """Pure-CPU O(T/chunk) precomputation of per-chunk `<eos>` reset offsets and `<think>`/`system` activity gates.
-    Eliminates ALL GPU->CPU `.item()` syncs inside the dynamic-eval chunk loop while preserving exact causality:
-    chunk `[a, b)` (`b < T`) inspects ONLY `w_np[a+1 : b+1]` and `reset_np[a+1 : b+1]` (`max_idx == b`).
-    """
-    sched = []
-    for a in range(0, T, chunk):
-        b = min(a + chunk, T)
-        if b >= T:
-            sched.append((a, b, False, 0, 0.0, False))
-            continue
-        r_sl = reset_np[a + 1:b + 1]
-        has_rst = bool(r_sl.any())
-        if has_rst:
-            rst_pos = int(np.flatnonzero(r_sl)[-1]) + 1
-        else:
-            rst_pos = 0
-        w_sl = w_np[a + 1 + rst_pos:b + 1]
-        m = b - a
-        w_sum = float(w_sl.sum()) if len(w_sl) > 0 else 0.0
-        eff_gate = w_sum / float(max(1, m))
-        do_upd = w_sum > 1e-6
-        sched.append((a, b, has_rst, rst_pos, eff_gate, do_upd))
-    return sched
-
-
-def dyn_logits_from_h_static(
-    Wh0: torch.Tensor,
-    h_static: torch.Tensor,
-    ids_1d: torch.Tensor,
-    w_tgt: torch.Tensor,
-    w_np: np.ndarray,
-    reset_np: np.ndarray,
-    head_fisher: torch.Tensor,
-    dyn_cfg: dict,
-    bij_lut: torch.Tensor = None,
-) -> torch.Tensor:
-    """Zero-autograd, zero-GPU-sync chunked causal dynamic evaluation on cached `h_static` (`[T, D]` BF16),
-    unifying Bijective Escape-Conjugate Margin Coupling (`gamma_conj`, `bij_lut`) and Cache-Tilted Spherical
-    Retraction (`gamma_neg`, `r0_pow`) over Multi-Rate 3TS Krause-RMS traces.
-
-    Guaranteed `causal_max_diff == 0.0`: chunk `[a, b)` emits `out[a:b]` strictly before updating local cloned state
-    from `ids_1d[a+1 : b+1]` (`max_idx == b`). `model` parameters are never mutated.
-    """
-    T, D = h_static.shape
-    dt = h_static.dtype
-    V = Wh0.shape[0]
-    dev = h_static.device
-    out = torch.empty((T, V), dtype=torch.float32, device=dev)
-    if T == 0:
-        return out
-
-    head_mode = str(dyn_cfg.get("head_mode", "sph_multits"))
-    chunk = max(64, int(dyn_cfg.get("chunk", 128)))
-    eta_u = float(dyn_cfg.get("eta_ultra", 0.0))
-    eta_f = float(dyn_cfg.get("eta_fast", 0.0))
-    eta_s = float(dyn_cfg.get("eta_slow", 0.0))
-    lr_head = float(dyn_cfg.get("lr_head", 0.0))
-    gamma_conj = float(dyn_cfg.get("gamma_conj", 0.0))
-    gamma_neg = float(dyn_cfg.get("gamma_neg", 1.0))
-    r0_pow = float(dyn_cfg.get("r0_pow", 1.0))
-
-    active_sph = (head_mode == "sph_multits") and ((eta_u + eta_f + eta_s) > 0.0)
-    active_frob = (head_mode == "frob") and (lr_head > 0.0)
-
-    if (not active_sph and not active_frob) or T <= chunk:
-        W_dt = Wh0.to(dt)
-        for i in range(0, T, 4096):
-            out[i:i + 4096] = (h_static[i:i + 4096] @ W_dt.t()).float()
-        return out
-
-    sched = _precompute_chunk_sched(w_np, reset_np, T, chunk)
-    neg_ones = torch.full((chunk, 1), -1.0, dtype=torch.float32, device=dev)
-
-    if active_frob:
-        decay = float(dyn_cfg.get("decay", 0.05))
-        min_w_denom = float(dyn_cfg.get("min_w_denom", 8.0))
-        Wh = Wh0.clone()
-        pn_Wh = torch.linalg.matrix_norm(Wh0, keepdim=True).clamp(min=1e-8)
-        frob_fsh = (head_fisher * 2.236068).clamp(0.40, 2.00) if head_fisher is not None else None
-        for a, b, has_rst, rst_pos, _, do_upd in sched:
-            m = b - a
-            Wh_dt = Wh.to(dt)
-            h_c = h_static[a:b]
-            logits_c = (h_c @ Wh_dt.t()).float()
-            out[a:b] = logits_c
-            if b < T:
-                if has_rst:
-                    Wh.copy_(Wh0)
-                if do_upd:
-                    tgt_c = ids_1d[a + 1:b + 1]
-                    wc = w_tgt[a + 1:b + 1]
-                    if rst_pos > 0:
-                        wc = wc.clone()
-                        wc[:rst_pos] = 0.0
-                    w_sum = wc.sum().clamp(min=min_w_denom)
-                    dl = torch.softmax(logits_c, dim=-1)
-                    dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
-                    dl.mul_((wc / w_sum)[:, None])
-                    g_Wh = torch.mm(dl.to(dt).t(), h_c).float()
-                    if frob_fsh is not None:
-                        g_Wh.mul_(frob_fsh[:, None])
-                    Wh = _damped_hyperball_step(Wh, Wh0, pn_Wh, g_Wh, lr_head, decay)
-        return out
-
-    dec_u = float(dyn_cfg.get("dec_ultra", 0.28))
-    dec_f = float(dyn_cfg.get("dec_fast", 0.065))
-    dec_s = float(dyn_cfg.get("dec_slow", 0.005))
-    max_rel_tan = float(dyn_cfg.get("max_rel_tan", 0.28))
-    step_clip_rel = float(dyn_cfg.get("step_clip_rel", 0.35))
-    sat_scale = 0.5 * float(D)
-    inv_D = 1.0 / float(D)
-    use_conj = (gamma_conj > 0.0) and (bij_lut is not None)
-
-    r0_head = torch.linalg.vector_norm(Wh0, dim=-1, keepdim=True).clamp(min=1e-10)
-    r0_step = r0_head if abs(r0_pow - 1.0) < 1e-6 else r0_head.pow(r0_pow)
-    w0_unit = Wh0 / r0_head
-    W_cur = Wh0.clone()
-
-    use_u = eta_u > 0.0
-    use_f = eta_f > 0.0
-    use_s = eta_s > 0.0
-    delta_u = torch.zeros_like(Wh0) if use_u else None
-    delta_f = torch.zeros_like(Wh0) if use_f else None
-    delta_s = torch.zeros_like(Wh0) if use_s else None
-    acc_g2 = torch.zeros(V, dtype=torch.float32, device=dev)
-    phi_prior = head_fisher if head_fisher is not None else torch.ones(V, dtype=torch.float32, device=dev)
-
-    for a, b, has_rst, rst_pos, eff_gate, do_upd in sched:
-        m = b - a
-        h_c = h_static[a:b]
-        logits_c = (h_c @ W_cur.to(dt).t()).float()
-        out[a:b] = logits_c
-        if b >= T:
-            break
-
-        if has_rst:
-            if delta_u is not None:
-                delta_u.zero_()
-            if delta_f is not None:
-                delta_f.zero_()
-            if delta_s is not None:
-                delta_s.zero_()
-            acc_g2.zero_()
-            if not do_upd:
-                W_cur.copy_(Wh0)
-                continue
-
-        if not do_upd:
-            continue
-
-        tgt_c = ids_1d[a + 1:b + 1]
-        wc = w_tgt[a + 1:b + 1]
-        if rst_pos > 0:
-            wc = wc.clone()
-            wc[:rst_pos] = 0.0
-
-        inv_m = 1.0 / float(max(1, m))
-        probs_c = torch.softmax(logits_c, dim=-1)
-        if abs(gamma_neg - 1.0) > 1e-6:
-            probs_c.mul_(gamma_neg)
-        if use_conj:
-            ct_c = bij_lut.index_select(0, tgt_c)
-            has_c = ct_c >= 0
-            tgt_sub = torch.where(has_c, -(1.0 - gamma_conj), -1.0).unsqueeze(1)
-            conj_sub = torch.where(has_c, -gamma_conj, 0.0).unsqueeze(1)
-            dl = probs_c
-            dl.scatter_add_(1, tgt_c[:, None], tgt_sub)
-            dl.scatter_add_(1, ct_c.clamp(min=0)[:, None], conj_sub)
-        else:
-            dl = probs_c
-            dl.scatter_add_(1, tgt_c[:, None], neg_ones[:m])
-        dl.mul_((wc * inv_m)[:, None])
-
-        g_raw = torch.mm(dl.to(dt).t(), h_c).float()
-        h_rms = h_c.float().square().mean().sqrt().clamp(min=1e-6)
-        g = g_raw / h_rms
-
-        acc_g2.add_(g.square().sum(dim=-1), alpha=inv_D)
-        row_pre = phi_prior * torch.rsqrt(1.0 + sat_scale * acc_g2)
-        u = (g * row_pre[:, None]) * r0_step
-
-        u_perp = u - (u * w0_unit).sum(dim=-1, keepdim=True) * w0_unit
-        u_norm = torch.linalg.vector_norm(u_perp, dim=-1, keepdim=True)
-        u_perp.mul_(torch.clamp((step_clip_rel * r0_head) / u_norm.clamp(min=1e-12), max=1.0))
-
-        delta_tot = None
-        if delta_u is not None:
-            delta_u.mul_(max(0.0, 1.0 - dec_u * eff_gate)).add_(u_perp, alpha=-eta_u)
-            delta_tot = delta_u.clone()
-        if delta_f is not None:
-            delta_f.mul_(max(0.0, 1.0 - dec_f * eff_gate)).add_(u_perp, alpha=-eta_f)
-            delta_tot = delta_f.clone() if delta_tot is None else delta_tot.add_(delta_f)
-        if delta_s is not None:
-            delta_s.mul_(max(0.0, 1.0 - dec_s * eff_gate)).add_(u_perp, alpha=-eta_s)
-            delta_tot = delta_s.clone() if delta_tot is None else delta_tot.add_(delta_s)
-
-        delta_tot.sub_((delta_tot * w0_unit).sum(dim=-1, keepdim=True) * w0_unit)
-        d_norm = torch.linalg.vector_norm(delta_tot, dim=-1, keepdim=True)
-        delta_tot.mul_(torch.clamp((max_rel_tan * r0_head) / d_norm.clamp(min=1e-12), max=1.0))
-        W_new = Wh0 + delta_tot
-        W_cur = W_new * (r0_head / torch.linalg.vector_norm(W_new, dim=-1, keepdim=True).clamp(min=1e-10))
-
-    return out
-
 
 class _M:
-    """Spec §6 model wrapper supporting IsoHomoCopyTikTok / HuggingFace Tokenizer + Multi-Rate 3TS Causal Dynamic Eval."""
+    """Stateless pure-static causal scorer wrapper (`Rule 1`: zero TTA)."""
 
-    def __init__(self, model: MHGAU, tok, device, context: int, dyn_cfg=None, head_fisher=None):
+    def __init__(self, model: MHGAU, tok, device, context: int):
         self.model, self.tok, self.device = model, tok, device
         self.bos_id = None
         self.eos_id = int(model.c.get("eos_id", EOS_ID))
-        self.context = context
+        self.context = int(context)
         self._is_custom = isinstance(tok, CopyTikTok)
         r_dim = int(model.c.get("rope_dim", model.c["head_dim"] // 2))
-        self._rope = rope_tables(context, r_dim, model.c["rope_theta"], device)
-        self.dyn_cfg = dict(dyn_cfg) if dyn_cfg else {"enabled": False, "lr_head": 0.0}
-        self.head_fisher = head_fisher.to(device=device, dtype=torch.float32) if head_fisher is not None else None
-        V = int(model.c["vocab"])
-        self._role_tbl = build_vocab_role_tables(
-            tok, V, model.c.get("bos_id", BOS_ID), self.eos_id
-        )
+        self._rope = rope_tables(self.context, r_dim, model.c["rope_theta"], device)
         cfg_eot = int(model.c.get("eot_id", -1))
-        self.eot_id = cfg_eot if cfg_eot >= 0 else int(self._role_tbl.get("eot_id", -1))
-        _, bij_np, _, _ = build_transducer_conjugate_tables(tok, V)
-        if bool((bij_np >= 0).any()):
-            self._bij_lut = torch.from_numpy(bij_np).to(device=device, dtype=torch.long)
+        if cfg_eot >= 0:
+            self.eot_id = cfg_eot
+        elif hasattr(tok, "token_to_id"):
+            tid = tok.token_to_id("<|eot_id|>")
+            self.eot_id = -1 if tid is None else int(tid)
         else:
-            self._bij_lut = None
-        self.pointer = None
-        self._tc_enter_id = tok.token_to_id("<tool_call>") if hasattr(tok, "token_to_id") else None
-        self._tc_leave_id = tok.token_to_id("</tool_call>") if hasattr(tok, "token_to_id") else None
+            self.eot_id = -1
+        self._w_t_cache = None
+        self._mm_fp32_out = None
+
+    def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
+        W = self.model.lm_head.weight
+        if self.model.head_surface_rows is not None and self.model.head_surface_rows.numel() > 0:
+            W = LEX.compose_vocab(W, self.model.head_surface_rows)
+            return W.to(dtype).t().contiguous()
+        if self._w_t_cache is None or self._w_t_cache.dtype != dtype or self._w_t_cache.device != W.device:
+            self._w_t_cache = W.detach().to(dtype).t().contiguous()
+        return self._w_t_cache
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1894,74 +1384,48 @@ class _M:
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
     @torch.no_grad()
-    def logits(self, ids):
-        ids_cpu = ids if not ids.is_cuda else ids.cpu()
+    def logits(self, ids: torch.Tensor) -> torch.Tensor:
         ids = ids.to(self.device)
         B, T = ids.shape
         assert T <= self.context
-
-        eta_sum = (
-            float(self.dyn_cfg.get("eta_ultra", 0.0))
-            + float(self.dyn_cfg.get("eta_fast", 0.0))
-            + float(self.dyn_cfg.get("eta_slow", 0.0))
-            + float(self.dyn_cfg.get("lr_head", 0.0))
+        if B * T == 0:
+            return torch.empty((B, T, int(self.model.c["vocab"])), dtype=torch.float32, device=self.device)
+        cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
+        cos = self._rope[0].index_select(0, pos_ids)
+        sin = self._rope[1].index_select(0, pos_ids)
+        ids_flat = ids.reshape(-1)
+        log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+        sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
+        h = self.model.hidden(
+            ids_flat, cos, sin, doc_keep, cu, max(1, T),
+            log_pos=log_pos, sink_local=sink_local,
         )
-        use_dyn = (
-            bool(self.dyn_cfg.get("enabled", False))
-            and eta_sum > 0.0
-            and T > int(self.dyn_cfg.get("chunk", 128))
-        )
-        if not use_dyn:
-            cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
-            cos = self._rope[0].index_select(0, pos_ids)
-            sin = self._rope[1].index_select(0, pos_ids)
-            ids_flat = ids.reshape(-1)
-            log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-            sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
-            h = self.model.hidden(
-                ids_flat, cos, sin, doc_keep, cu, max(1, T),
-                log_pos=log_pos, sink_local=sink_local,
-            )
-            W = self.model.lm_head.weight.to(h.dtype)
-            out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
-            for i in range(0, B * T, 4096):
-                out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
-            return out.view(B, T, -1)
-
-        V = self.model.lm_head.weight.shape[0]
-        Wh0 = self.model.lm_head.weight.detach().float()
-        w_think_ident = float(self.dyn_cfg.get("w_think_ident", 0.12))
-        outs = []
-        for r in range(B):
-            ids_r_2d = ids[r:r + 1]
-            cu_r, _, pos_r, dk_r = doc_boundaries_and_pos(ids_r_2d, eos_id=self.eos_id)
-            cos_r = self._rope[0].index_select(0, pos_r)
-            sin_r = self._rope[1].index_select(0, pos_r)
-            ids_r_1d = ids_r_2d.reshape(-1)
-            lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
-            sl_r = (~dk_r) | (ids_r_1d == self.eot_id) if self.eot_id >= 0 else (~dk_r)
-            h_static = self.model.hidden(
-                ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, T),
-                log_pos=lp_r, sink_local=sl_r,
-            )
-            w_np, reset_np = compute_causal_role_and_reset(
-                ids_cpu[r].tolist(), self._role_tbl, w_think_ident=w_think_ident
-            )
-            w_tgt = torch.from_numpy(w_np).to(device=self.device, dtype=torch.float32)
-            out_r = dyn_logits_from_h_static(
-                Wh0, h_static, ids_r_1d, w_tgt, w_np, reset_np, self.head_fisher, self.dyn_cfg,
-                bij_lut=self._bij_lut,
-            )
-            outs.append(out_r.view(1, T, V))
-        return torch.cat(outs, dim=0)
+        W_t = self._get_head_t(h.dtype)
+        out = torch.empty((B * T, W_t.shape[1]), dtype=torch.float32, device=self.device)
+        if self._mm_fp32_out is None:
+            if h.is_cuda and h.dtype == torch.bfloat16:
+                try:
+                    torch.mm(h[:1], W_t, out=out[:1], out_dtype=torch.float32)
+                    self._mm_fp32_out = True
+                except Exception:
+                    self._mm_fp32_out = False
+            else:
+                self._mm_fp32_out = False
+        for i in range(0, B * T, 4096):
+            j = min(B * T, i + 4096)
+            if self._mm_fp32_out:
+                torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
+            else:
+                out[i:j] = (h[i:j] @ W_t).float()
+        return out.view(B, T, -1)
 
 
 def load(out_dir, device):
-    cfg = json.load(open(os.path.join(out_dir, "config.json")))
+    with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
+        cfg = json.load(f)
     model = MHGAU(cfg["model"]).to(device)
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
     model.load_state_dict(sd)
-    model.set_noise_scale(0.0)
     model.eval()
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
@@ -1970,7 +1434,4 @@ def load(out_dir, device):
         from tokenizers import Tokenizer
         tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
         tok = Tokenizer.from_file(tok_path)
-    dyn_cfg = cfg.get("dyn_eval", {"enabled": False, "lr_head": 0.0})
-    fisher_path = os.path.join(out_dir, "head_fisher.pt")
-    head_fisher = torch.load(fisher_path, map_location=device) if os.path.isfile(fisher_path) else None
-    return _M(model, tok, device, cfg["model"]["seq_len"], dyn_cfg=dyn_cfg, head_fisher=head_fisher)
+    return _M(model, tok, device, cfg["model"]["seq_len"])

@@ -1,0 +1,19 @@
+{
+  "submission_sha256": "e1488d964a738617597a68c6d372cdbc823f6779910797e45011d328654a0479",
+  "dev_bpb": null,
+  "status": "submitted",
+  "group": "B",
+  "setup": "15m-sub10",
+  "seed": 0,
+  "literature_issue": "#30a4279",
+  "builds_on": [
+    "sr-19/exp06c-b15m-sub10-onewin-antimem@8e7f5d4e",
+    "sr-39/exp12-sub10-v2-ctrl@e5fd9e93",
+    "sr-28/exp02-abl-static-3600s@b6b84122",
+    "sr-26/exp04-dualsurf-roweq-static-900s@c7120e31",
+    "sr-17/exp060-b15m-sub10-ctrl@852716f2",
+    "sr-68/exp05-mhgau20-extra-sub10-900s@369f2ef5",
+    "sr-53/system-body-token@d0609844"
+  ],
+  "notes": "[B][15m-sub10] Pure-static 352.44M 16L x 1024D x 3072M MHGAU (lr_mult=0.90, test_time_adaptation=false, zero copy/pointer modules per 03:10/03:40 UTC) + Exact Disjoint Golden-Phase Partition Tiling (golden_part_tile=1, ctx_warmup=sf, 0 loss overlap, 100% session token yield) + Pass-Capped Repo-Neighborhood-Matched /data/train/extra/ Streaming (RNPM a,b3,b4,b1, strict excl_nonsub10 non-leakage, 1.35x R0+R1+R2 on t_frac<0.80 -> 100% primary sub10 cooldown on [0.80,1.00], ~2.36 primary passes < 3.0-pass memorization wall) + 2-Macro SystemBodyMacro + Compile-Away DualSurface (InSurface + SurfHead) + RowEq-AdamH + CtxHomoConj + Unbiased-MTP + Window-Balanced Spherical SWA + Folded lm_head Inverse-Temperature Calibration (target_train_wall=768s -> ~824s total <= 835s)."
+}

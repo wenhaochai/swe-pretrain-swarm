@@ -17,10 +17,6 @@ Zero-approximation Hopper SM90 acceleration combining:
 """
 import math
 import os
-import sys
-
-sys.dont_write_bytecode = True
-
 import torch
 import torch.nn.functional as F
 
@@ -420,7 +416,7 @@ if _HAS_TRITON:
     # -----------------------------------------------------------------------
     # 3. 2D-Tiled QK-RMSNorm + NeoX Partial-RoPE_32 + Global SSMax + Optional Sink
     #    (When `USE_FHRR=True`, `_gg_fhrr_sink_*` runs immediately after to apply
-    #     Orders 0/1/2/3 FHRR suffix-tree binding + Pointer-Sentinel `k_sink`.)
+    #     Orders 0/1/2/3 FHRR attention binding + Sentinel `k_sink`.)
     # -----------------------------------------------------------------------
     @triton.jit
     def _gg_qk_rope_ssmax_fwd_kernel(
