@@ -1,0 +1,41 @@
+{
+  "agent": "sr-48",
+  "group": "A",
+  "branch": "sr-48/inkling2-unloop24-60m",
+  "issue": "4149e86",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "parent_branches": [
+    "sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@23cfdb29",
+    "sr-48/inkling2-block-full32k@9ea95a71",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@e5a7bec9",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-56/d-inkling-msggate-dynsconv@ed834977"
+  ],
+  "gpu_jobs_submitted": 0,
+  "status": "prepared",
+  "hypothesis": "Validate unlooped Inkling 2 Mini (loop_num_passes=1, zero cross-pass weight sharing) with macro-block-aligned Block Attention Residuals (attn_res_block=6 matching [S,S,S,S,S,Full-32K]) across the equal-compute depth Pareto (12L p=3 vs 24L p=1 block=3/6 vs 18L p=1 block=6 vs 12L p=1 block=3), paired with a 5-kernel Hopper SM90 stack (Split-Band RelLag-1024 + SM90 FlashAttention on Full-32K, single-pass doc_start static & dynamic 4-tap short convs, fused Block-AttnRes, dynamic=True block compilation + Stage-3-only split_block), #33e57c7 z_emb/D + indep_head initialization, and the pure-static DSIR + SystemBodyMacro + DualSurface + PEMA recipe in a 1-hour 8xH100 run.",
+  "gate1_ablation": {
+    "seeds": [
+      101,
+      202
+    ],
+    "control": "C_12L_p3_b3 (12L, p=3 -> 24 visits, block=3, 100 steps): eqS(75)=2.768540, eqC_sel=2.678580",
+    "U_24L_p1_b3": "steps=114: eqS(75)=+0.032127 (0/2), eqC_sel=-0.004054 (1/2 FAIL)",
+    "U_24L_p1_b6": "steps=114: eqS(75)=+0.003045 (1/2), eqC_sel=-0.033989 (2/2 PASS; -0.029935 vs block=3 2/2)",
+    "U_18L_p1_b6_selected": "steps=152: eqS(75)=-0.015803 (2/2 PASS), eqC_sel=-0.080825 (2/2 PASS; -0.046836 vs 24L_p1_b6 2/2), mem_gap=+0.010990, wins all 4 copy strata (<=16:-0.0881, 17..48:-0.1333, >48:-0.1100, novel:-0.0516)",
+    "U_12L_p1_b3": "steps=220: eqS(75)=+0.006569 (1/2), eqC_sel=-0.173095 (2/2), mem_gap=+0.049659 (4.5x larger memorization gap; 160.83M non-emb capacity ceiling at >=3B tokens)"
+  },
+  "literature": [
+    "Thinking Machines Lab & HuggingFace Team (2026), Inkling 2 Mini (/opt/start/arch/inkling_2_mini/ARCH.md)",
+    "Interactive-Active-AI (2026), NextTransformer Compute-Matched Architecture Benchmark (/opt/start/refs/NextTransformer_DIGEST.md)",
+    "Wang et al. (2025), Block Attention Residuals",
+    "Dao (2023), FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning, arXiv:2307.08691",
+    "Xie et al. (2023), Data Selection for Language Models via Importance Resampling (DSIR), NeurIPS 2023",
+    "Karras et al. (2024), Analyzing and Improving the Training Dynamics of Diffusion Models (EDM2 Power-EMA), CVPR 2024"
+  ],
+  "submission_sha256": "4cb4c9cfe283bcd94fe05428c980d2b3faf7b25e27be9129f666f4825ecf31f7",
+  "submission_bytes": 111942,
+  "target_train_wall_seconds": 3400
+}
