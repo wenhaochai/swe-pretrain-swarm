@@ -1,0 +1,5 @@
+# Native Qwen radius sensitivity with a matched residual trunk (4f6a0c7)
+
+New 32-session fit fixture, 12 other held TRAIN sessions (not a repository split), 5,617 bytes from first four complete argument spans per session. Both arms: embeddings initialized with truncated normal times .02, quarter FFN-down scale, no PMI, from-scratch native NorMuonH, six D64 layers, 64 matched steps/65,536 positions and identical fitted tokenizers. Half vs quarter attention-output radius was the only arm difference.
+
+Quarter fixed-window NLL fell 7.45442 to 4.67696 and held argument BPB 5.22340 to 2.98921; half NLL 7.44420 to 4.70646 and BPB 5.23529 to 2.97892. Half minus quarter −0.01028 BPB, better in 5/12 sessions (conditional session bootstrap [−0.03773,+0.01270]). Neither preregistered condition (−0.02, at least 8/12 sessions) passed. No radius-only GPU run or equivalence claim. This is a different pair from fedfb81: do not pool their deltas or attribute the change in ranking to PMI, FFN initialization, or data in isolation.
