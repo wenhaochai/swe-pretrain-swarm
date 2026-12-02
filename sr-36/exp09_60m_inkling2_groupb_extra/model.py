@@ -1398,16 +1398,33 @@ class _M:
         return out.view(B, T, V)
 
 
+_BF16_PRECAST_SUFFIXES = (
+    ".q_proj.weight",
+    ".k_proj.weight",
+    ".v_proj.weight",
+    ".sink_proj.weight",
+    ".rel_linear.weight",
+    ".o_gate_proj.weight",
+    ".o_proj.weight",
+    ".gate_proj.weight",
+    ".up_proj.weight",
+    ".down_proj.weight",
+)
+
+
 def _load_inkling_fast(m_cfg: dict, ckpt_path: str, device) -> Inkling2Mini:
-    """Zero-RNG meta-device Inkling2Mini loader (`assign=True`, FP32-normalized)."""
+    """Zero-RNG meta-device Inkling2Mini loader (`assign=True`, CUDA-only bf16 trunk linear precast)."""
     dev = torch.device(device)
+    precast_bf16 = (dev.type == "cuda") or (os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1")
     with torch.device("meta"):
         m = Inkling2Mini(m_cfg, init_weights=False)
     sd = torch.load(ckpt_path, map_location=dev)
     for k, v in list(sd.items()):
         if torch.is_tensor(v):
-            if v.is_floating_point() and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
-                sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+            if v.is_floating_point():
+                tgt_dt = torch.bfloat16 if (precast_bf16 and k.endswith(_BF16_PRECAST_SUFFIXES)) else torch.float32
+                if v.device != dev or v.dtype != tgt_dt or not v.is_contiguous():
+                    sd[k] = v.to(device=dev, dtype=tgt_dt).contiguous()
             elif not v.is_floating_point() and (v.device != dev or not v.is_contiguous()):
                 sd[k] = v.to(device=dev).contiguous()
     m.load_state_dict(sd, assign=True)
