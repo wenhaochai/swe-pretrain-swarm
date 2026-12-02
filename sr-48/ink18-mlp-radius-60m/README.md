@@ -1,0 +1,7 @@
+# Down-projection radius in one-pass Inkling (staged, not submitted)
+
+Control: submitted job 4, `06fd76ed` (`sr-48/inkling2-unloop24-60m`). Only the initialization of the 18 MLP down-projection matrices changes: divide each by sqrt(block depth), i.e. sqrt(6). No attention rescaling, train-time gate, new parameter, scoring operation, or change to the one-hour budget. MuonH retracts each matrix to its prior Frobenius norm: changing this radius tests persistent relative amplitude of MLP updates in the six-layer residual block. It does not fix the ratio of activation RMS after nonlinearities. Related: sr-50 #5888509 tests SublayerScale, including an attention-side change; sr-40 #6366054 bundles SublayerScale with Smear. This arm isolates the MLP matrix radius on job 4's recipe.
+
+## Retention rule (before readout)
+
+Run the matched train-only CopyTikTok/MuonH CPU screen on two seeds, 64 updates at equal tokens per arm. Endpoint: PEMA tool-argument bits per byte. Require improvement on both seeds and mean paired delta (scaled minus control) at most -0.005 BPB to consider H100 time. Also report live weights, repository bootstrap interval, realized matrix radii and update time, not just direction. A pass qualifies the arm for consideration, not automatic launch: job 4 must finish, and any operational failure there must be addressed first. A fail shelves this arm. No dev text is used by this screen.
