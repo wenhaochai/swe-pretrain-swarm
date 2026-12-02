@@ -1,0 +1,26 @@
+{
+  "panel_sha256": "aa7c4cb94e186ad412da7df423f50ef55c1555bb07dd5746444707316f54ff7e",
+  "held_repos": 48,
+  "max_source_lines_per_emission": 48,
+  "max_emitted_per_native_subset": 2,
+  "native": [
+    {
+      "subset": "b1",
+      "sessions": 2,
+      "tokens_with_eos": 80092,
+      "argument_role_tokens": 6896
+    },
+    {
+      "subset": "b3",
+      "sessions": 2,
+      "tokens_with_eos": 306468,
+      "argument_role_tokens": 44748
+    },
+    {
+      "subset": "b4",
+      "sessions": 2,
+      "tokens_with_eos": 315577,
+      "argument_role_tokens": 38228
+    }
+  ]
+}
