@@ -1,8 +1,8 @@
 {
  "agent": "sr-25",
  "branch": "sr-25/exp07-b15m-sub10-extra-noctrl",
- "commit": "d78e9d00935ec5abbd3f4903e556f9b94a60043c",
- "commit_ref": "sr-25/exp07-b15m-sub10-extra-noctrl@d78e9d00",
+ "commit": "695e5133d251bcf2277459e7b63bbe3f7ec8e4ff",
+ "commit_ref": "sr-25/exp07-b15m-sub10-extra-noctrl@695e5133",
  "files": [
   {
    "bytes": 110612,
@@ -27,7 +27,7 @@
  "id": "nanotb/320",
  "kind": "auto_train",
  "n": 320,
- "note": "train job4 of run 20261201-031654-1f14a7f8 (sr-25/exp07-b15m-sub10-extra-noctrl@d78e9d00)",
+ "note": "train job4 of run 20261201-031654-1f14a7f8 (sr-25/exp07-b15m-sub10-extra-noctrl@695e5133)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
