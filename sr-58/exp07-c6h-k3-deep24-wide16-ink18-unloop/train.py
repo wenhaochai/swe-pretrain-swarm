@@ -1135,7 +1135,13 @@ class _BaseToolArgsTokenTagger:
                     body_cat[is_think] = 3
 
                     tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
+                    arg_spans = []
+                    empty_tc_spans = []
+                    for m in ARGS_B.finditer(b_raw, pos):
+                        if m.group(1).strip() == b"{}":
+                            empty_tc_spans.append((m.start(), m.end()))
+                        else:
+                            arg_spans.append((m.start(1), m.end(1)))
                     is_sc = valid_tok & (last_b >= pos)
                     if tc_spans:
                         ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
@@ -1143,6 +1149,12 @@ class _BaseToolArgsTokenTagger:
                         jt = np.searchsorted(ts_arr, last_b, side="right") - 1
                         is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
                         body_cat[is_tc] = 5
+                    if empty_tc_spans:
+                        es_arr = np.array([x[0] for x in empty_tc_spans], dtype=np.int64)
+                        ee_arr = np.array([x[1] for x in empty_tc_spans], dtype=np.int64)
+                        je = np.searchsorted(es_arr, last_b, side="right") - 1
+                        is_emp = is_sc & (je >= 0) & (last_b < ee_arr[np.clip(je, 0, None)])
+                        body_cat[is_emp] = 1
                     if arg_spans:
                         s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
                         e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)

@@ -1519,6 +1519,11 @@ def _instantiate_member(arch: str, mcfg: dict, sd_path: str, device):
         import inkling_model as IM
         if dev_obj.type == "cuda":
             try:
+                import inkling_attn_fused as _IAF_M
+                _IAF_M.InklingAttnFused.SPLIT_FAR = True
+            except Exception:
+                pass
+            try:
                 import inkling_attnres as _IAR
                 IM._BLOCK_AR = _IAR.block_attn_res
             except Exception:

@@ -56,30 +56,40 @@ _RE_EMPTY_TERM_TC = re.compile(
 _RE_ECHO_SUBMIT = re.compile(r"<tool_call>[^<]*COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")
 
 
-def _strip_empty_term_and_review_loop(txt: str, search_lo: int = 0) -> str:
-    """Bug #5 fix (#277e9a4): forward-scan AFTER the system turn for the FIRST empty-dict
-    `finish{}` / `submit{}` call (or `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`) and truncate right before
-    its enclosing assistant header, removing both empty terminal calls and off-policy SWE-agent review loops.
+def _strip_empty_tail_term(txt: str, search_lo: int = 0) -> str:
+    """Tail-only empty-stub stripper (`sr-38@44416406` + `sr-37@56b8c2fe` 3/3-seed finding):
+    Strips the trailing empty-dict `finish{}` / `submit{}` call (or `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`)
+    ONLY when there is NO subsequent `<tool_call>` after it — removing 100% of trailing empty stubs while
+    preserving 100% of real post-submit review-loop `execute_bash`/`str_replace_editor` calls in `c8/c11/c12`.
+    (Any remaining mid-session empty `{}` args are demoted to `cat=1` by `ToolArgsTokenTagger`.)
     """
     if search_lo <= 0:
         eot0 = txt.find(_EOT_STR)
         if 0 < eot0 < 20000:
             search_lo = eot0 + len(_EOT_STR)
     if ('"finish"' in txt[search_lo:]) or ('"submit"' in txt[search_lo:]):
-        m_ef = _RE_EMPTY_TERM_TC.search(txt, search_lo)
-        if m_ef is not None:
-            cut = txt.rfind(_ASST_HDR_STR, search_lo, m_ef.start())
-            if cut < search_lo:
-                cut = m_ef.start()
+        while True:
+            last_m = None
+            for last_m in _RE_EMPTY_TERM_TC.finditer(txt, search_lo):
+                pass
+            if last_m is None or "<tool_call>" in txt[last_m.end() :]:
+                break
+            cut = txt.rfind(_ASST_HDR_STR, search_lo, last_m.start())
+            if cut < search_lo or "<tool_call>" in txt[cut : last_m.start()]:
+                cut = last_m.start()
             txt = txt[:cut].rstrip()
             if txt and not txt.endswith(_EOT_STR):
                 txt = txt + _EOT_STR
     if "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" in txt[search_lo:]:
-        m_ec = _RE_ECHO_SUBMIT.search(txt, search_lo)
-        if m_ec is not None:
-            cut = txt.rfind(_ASST_HDR_STR, search_lo, m_ec.start())
-            if cut < search_lo:
-                cut = m_ec.start()
+        while True:
+            last_ec = None
+            for last_ec in _RE_ECHO_SUBMIT.finditer(txt, search_lo):
+                pass
+            if last_ec is None or "<tool_call>" in txt[last_ec.end() :]:
+                break
+            cut = txt.rfind(_ASST_HDR_STR, search_lo, last_ec.start())
+            if cut < search_lo or "<tool_call>" in txt[cut : last_ec.start()]:
+                cut = last_ec.start()
             txt = txt[:cut].rstrip()
             if txt and not txt.endswith(_EOT_STR):
                 txt = txt + _EOT_STR
@@ -146,7 +156,7 @@ def normalize_a_to_openhands(txt: str, repo_key_raw: str, oh_sys_block: str = ""
         new_ws = _workspace_from_repo_key(repo_key_raw)
         if old_ws and old_ws != new_ws and old_ws.startswith("/workspace/") and len(old_ws) > len("/workspace/"):
             txt = txt.replace(old_ws, new_ws)
-    txt = _strip_empty_term_and_review_loop(txt, search_lo=search_lo)
+    txt = _strip_empty_tail_term(txt, search_lo=search_lo)
     return txt
 
 
@@ -168,7 +178,7 @@ def normalize_c_to_openhands(txt: str, repo_key_raw: str, oh_sys_block: str = ""
         txt = _RE_OBS_PREFIX.sub("<tool_response>", txt)
     ws = _workspace_from_repo_key(repo_key_raw)
     txt = txt.replace("/testbed", ws)
-    txt = _strip_empty_term_and_review_loop(txt, search_lo=search_lo)
+    txt = _strip_empty_tail_term(txt, search_lo=search_lo)
     return txt
 
 

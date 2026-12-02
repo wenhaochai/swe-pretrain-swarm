@@ -310,16 +310,54 @@ def run_inkling_leg(
         mtp_head.reset_parameters(leg_seed)
     extra_adam = list(mtp_head.parameters()) if mtp_head is not None else []
 
-    # Patch Group D fused kernels & compile blocks + optimizer helpers
+    # Patch Group D fused kernels & enable SPLIT_FAR (FA3 on lags >= 1024 for Full-32K layers)
     if use_cuda:
+        import inkling_attn_fused
         import inkling_attnres
         import inkling_sconv
         import inkling_static_sconv
+        inkling_attn_fused.InklingAttnFused.SPLIT_FAR = True
         IM._BLOCK_AR = inkling_attnres.block_attn_res
         inkling_sconv.patch(IM)
         inkling_static_sconv.patch(IM)
     import inkling_ckpt
     inkling_ckpt.patch(IM)
+
+    # Collective-safe pre-compile HBM probe for uncheckpointed 1-pass Inkling (18 fwds/step vs 30):
+    # ZERO NCCL collectives inside try/except; decision synced across all ranks via MAX all_reduce.
+    if use_cuda and (not smoke_small) and int(icfg.get("loop_num_passes", 1)) == 1:
+        model.c["checkpoint_loop"] = False
+        need_ckpt_local = 0
+        peak_gb = 0.0
+        try:
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
+            model.train()
+            ids_p = torch.zeros((1, int(T_final)), dtype=torch.long, device=device)
+            cu_p = torch.tensor([0, int(T_final)], dtype=torch.int32, device=device)
+            h_p = model.hidden(ids_p, cu_p, int(T_final))
+            h_p.float().sum().backward()
+            peak_gb = float(torch.cuda.max_memory_allocated(device)) / (1024.0 ** 3)
+            if peak_gb > 64.0:
+                need_ckpt_local = 1
+            del h_p, ids_p, cu_p
+        except RuntimeError:
+            need_ckpt_local = 1
+            peak_gb = -1.0
+        for p in model.parameters():
+            p.grad = None
+        torch.cuda.empty_cache()
+        flag_ckpt = torch.tensor([need_ckpt_local], dtype=torch.int32, device=device)
+        if use_ddp and world > 1:
+            dist.all_reduce(flag_ckpt, op=dist.ReduceOp.MAX)
+        use_ckpt_final = bool(int(flag_ckpt.item()) > 0)
+        model.c["checkpoint_loop"] = use_ckpt_final
+        icfg["checkpoint_loop"] = use_ckpt_final
+        if is_master:
+            print(
+                f"[leg{leg_idx}/ink] SPLIT_FAR=True | unckpt HBM probe: peak={peak_gb:.2f}GiB -> checkpoint_loop={use_ckpt_final}",
+                flush=True,
+            )
 
     if args.compile and use_cuda:
         IM.compile_blocks()
