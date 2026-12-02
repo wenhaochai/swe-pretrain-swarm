@@ -30,6 +30,20 @@ def test_placement():
             with torch.no_grad():
                 blk.ve_gate_b.fill_(0.125 * (blk.ve_slot+1))
                 ref.layers[i].load_state_dict(blk.state_dict())
+        # Construct the eight optimizer shards locally. This checks ownership and
+        # padding, not collective communication or H100 performance.
+        owned = []
+        for rank in range(8):
+            opt = R.O.ShardedInklingMuonH(m, rank=rank, world=8)
+            for key, idx in opt.groups.items():
+                per = len(opt.padded_idx[key]) // 8
+                for j, valid in enumerate(opt.valid_mask_sh[key].flatten().tolist()):
+                    pos = rank * per + j
+                    assert bool(valid) == (pos < len(idx))
+                    if valid:
+                        owned.append(id(opt.muon_params[idx[pos]]))
+        assert sorted(owned) == sorted(id(p) for p in opt.muon_params)
+        assert all(id(m.layers[i].w_ve.weight) in owned for i in indices)
         out = m.hidden(ids, cu, 12); expected = ref.hidden(ids, cu, 12)
         assert not torch.equal(out, h0)
         torch.testing.assert_close(out, expected)
