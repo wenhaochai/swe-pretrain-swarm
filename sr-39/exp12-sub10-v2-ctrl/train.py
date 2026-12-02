@@ -140,7 +140,7 @@ def parse():
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--fix_sampler_inversion", type=int, default=1)
-    ap.add_argument("--meta_timeout_s", type=float, default=240.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=280.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -176,7 +176,7 @@ def parse():
     ap.add_argument("--emb_drop", type=float, default=0.03)
     ap.add_argument("--head_drop", type=float, default=0.03)
     ap.add_argument("--emb_wd", type=float, default=0.03)
-    ap.add_argument("--fball_final_scale", type=float, default=1.00)
+    ap.add_argument("--fball_final_scale", type=float, default=1.0)
     ap.add_argument("--swa_k", type=int, default=16)
     ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--swa_geom", type=str, default="auto", choices=["auto", "chord", "sphere", "rowgeo"])
@@ -197,6 +197,7 @@ def parse():
     ap.add_argument("--subdedup_renorm", type=int, default=0)
     ap.add_argument("--subdedup_min_toks", type=int, default=4)
     ap.add_argument("--subdedup_cms_bits", type=int, default=24)
+    ap.add_argument("--subdedup_start_frac", type=float, default=0.15)
     ap.add_argument("--rare_head_floor", type=float, default=0.0)
     ap.add_argument("--rare_head_p0", type=float, default=4e-5)
     ap.add_argument("--rare_head_beta", type=float, default=0.5)
@@ -332,7 +333,7 @@ if fast_ok:
             if need_hdr:
                 nl = chunk.find(b"\n", pos)
                 if nl >= 0:
-                    rem = 1024 - len(hdr_buf)
+                    rem = 2048 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(nl, pos + rem)])
                     if hdr_buf:
@@ -341,10 +342,10 @@ if fast_ok:
                     pos = nl + 1
                     need_hdr = True
                 else:
-                    rem = 1024 - len(hdr_buf)
+                    rem = 2048 - len(hdr_buf)
                     if rem > 0:
                         hdr_buf.extend(chunk[pos:min(clen, pos + rem)])
-                    if len(hdr_buf) >= 1024:
+                    if len(hdr_buf) >= 2048:
                         need_hdr = False
                     break
             else:
@@ -1719,7 +1720,7 @@ def apply_groupb_metadata_parallel(
                         line_q = np.zeros(len(starts), dtype=np.uint8)
                         line_q[valid_l] = q_valid
                         tok_q = np.repeat(line_q, ends - starts)
-                        ctx_m = (d_cats <= 4) | (d_cats == 8)
+                        ctx_m = (d_cats <= 4)
                         hi_nib[ctx_m] = tok_q[ctx_m]
                         if bool(ctx_m.any()):
                             q_sub = tok_q[ctx_m]
@@ -1850,7 +1851,7 @@ def compute_prompt_hashes_and_shards(toks, offs: np.ndarray, tagger, n_shards: i
 
 
 def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, k_holdout: int, seed: int, seq_len: int):
-    """Picks up to `k_holdout` singleton-repo (or singleton-prompt) sessions strictly from `--data/train`."""
+    """Picks up to `k_holdout` strictly repo-disjoint sessions (1 per small repo, rc==1 first then rc<=2..8) from `--data/train`."""
     n = len(offs)
     if k_holdout <= 0 or n < 8:
         return []
@@ -1860,26 +1861,50 @@ def pick_unseen_holdout_docs(offs: np.ndarray, meta, prompt_hashes: np.ndarray, 
     min_l = int(max(64 if n < 96 else 512, min(seq_len // 2, float(np.quantile(lens, 0.15)))))
     max_l = int(max(seq_len, float(np.quantile(lens, 0.90))))
 
-    if meta is not None:
-        _, repos, _ = meta
-        rc = collections.Counter(r for r in repos if r)
-        singletons = [i for i in range(n) if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l]
-    else:
-        singletons = []
-
-    if len(singletons) < k_holdout:
-        pc = collections.Counter(int(x) for x in prompt_hashes)
-        extra = [i for i in range(n) if pc[int(prompt_hashes[i])] == 1 and min_l <= lens[i] <= max_l and i not in set(singletons)]
-        singletons.extend(extra)
-    if len(singletons) < k_holdout:
-        extra2 = [i for i in range(n) if lens[i] >= min_l and i not in set(singletons)]
-        singletons.extend(extra2)
-    if not singletons:
-        return []
-
     rng = np.random.default_rng((seed, 271828))
-    rng.shuffle(singletons)
-    return sorted(int(x) for x in singletons[:k_holdout])
+    picked = []
+    picked_repos = set()
+
+    if meta is not None:
+        res_arr, repos, _ = meta
+        rc = collections.Counter(r for r in repos if r)
+        by_repo = collections.defaultdict(list)
+        for i in range(n):
+            if repos[i] and min_l <= lens[i] <= max_l:
+                by_repo[repos[i]].append(i)
+        # Prefer rc==1 first, then rc<=2, rc<=4, rc<=8 (1 doc per repo; siblings excluded from training plan!)
+        for max_rc in (1, 2, 4, 8):
+            if len(picked) >= k_holdout:
+                break
+            cands_r = sorted(r for r, docs in by_repo.items() if rc[r] <= max_rc and r not in picked_repos)
+            if not cands_r:
+                continue
+            rng.shuffle(cands_r)
+            for r in cands_r:
+                docs = by_repo[r]
+                res1_docs = [d for d in docs if int(res_arr[d]) == 1]
+                pool = res1_docs if res1_docs else docs
+                picked.append(int(pool[int(rng.integers(0, len(pool)))]))
+                picked_repos.add(r)
+                if len(picked) >= k_holdout:
+                    break
+
+    if len(picked) < k_holdout:
+        picked_set = set(picked)
+        pc = collections.Counter(int(x) for x in prompt_hashes)
+        extra = [i for i in range(n) if pc[int(prompt_hashes[i])] == 1 and min_l <= lens[i] <= max_l and i not in picked_set]
+        rng.shuffle(extra)
+        need = k_holdout - len(picked)
+        picked.extend(int(x) for x in extra[:need])
+    if len(picked) < k_holdout:
+        picked_set = set(picked)
+        extra2 = [i for i in range(n) if lens[i] >= min_l and i not in picked_set]
+        rng.shuffle(extra2)
+        need = k_holdout - len(picked)
+        picked.extend(int(x) for x in extra2[:need])
+    if not picked:
+        return []
+    return sorted(int(x) for x in picked[:k_holdout])
 
 
 def compute_selection_plan(
@@ -3112,6 +3137,8 @@ def _run_main():
                 k_hold = int(args.holdout_docs) if (
                     args.hybrid_dyn_eval or args.use_pointer or args.use_copy_mixer or args.swa_k > 0 or args.ensemble > 1 or args.mem_gap_probe
                 ) else int(args.dyn_holdout_docs)
+                if bool(args.sub10_proxy) and not smoke_mode:
+                    k_hold = min(k_hold, 24)
                 if smoke_mode:
                     k_hold = min(10, max(4, len(offs) // 12))
             else:
@@ -3121,6 +3148,23 @@ def _run_main():
             # Optional DataDecide multi-epoch proxy: restrict training to a deterministic fraction of non-holdout repos
             # while keeping `holdout_docs` / `val_doc_ids` 100% identical across `train_repo_frac` settings!
             exclude_for_plan = set(holdout_set)
+            if meta is not None and holdout_docs:
+                _, repos_m_h, _ = meta
+                rc_h = collections.Counter(r for r in repos_m_h if r)
+                h_repos = {repos_m_h[i] for i in holdout_docs if repos_m_h[i]}
+                max_extra_sib = max(128, len(offs) // 20)
+                sib_added = 0
+                for i in range(len(offs)):
+                    if i not in exclude_for_plan and repos_m_h[i] in h_repos and rc_h[repos_m_h[i]] <= 8:
+                        if sib_added < max_extra_sib:
+                            exclude_for_plan.add(i)
+                            sib_added += 1
+                tr_repos_chk = {repos_m_h[i] for i in range(len(offs)) if i not in exclude_for_plan and repos_m_h[i]}
+                n_ov = len(h_repos & tr_repos_chk)
+                print(
+                    f"[holdout] docs={len(holdout_docs)} repos={len(h_repos)} excl_sib={sib_added} overlap_repos={n_ov}",
+                    flush=True,
+                )
             if 0.0 < float(args.train_repo_frac) < 0.9999:
                 rng_rf = np.random.default_rng((args.seed, 424242))
                 if meta is not None:
@@ -3823,8 +3867,8 @@ def _run_main():
                     + w7_cur * w_copy_lut
                 )
                 w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-                if bool(args.subdedup):
-                    is_dedup_ctx = (cat_lo <= 4) | (cat_lo == 8)
+                if bool(args.subdedup) and t_frac_cur >= float(args.subdedup_start_frac):
+                    is_dedup_ctx = (cat_lo <= 4)
                     w_dedup = dedup_w_lut_gpu.index_select(0, code_hi)
                     w_tot = torch.where(is_dedup_ctx, w_tot * w_dedup, w_tot)
                 if rare_floor_lut_gpu is not None:
