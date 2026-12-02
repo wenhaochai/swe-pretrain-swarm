@@ -2067,7 +2067,8 @@ def clock_wsd_schedule(
         cd_prog = 0.0
     else:
         cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
-        wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
+        air_f = ((1.0 + 8.0 * cd_prog) ** -0.5 - (1.0 / 3.0)) * 1.5
+        wsd_f = max(min_lr_frac, min_lr_frac + (1.0 - min_lr_frac) * air_f)
 
     if batch_mult > 1.001 and crit_batch_exp > 0.0:
         ramp = min(1.0, float(max(1, stage_steps)) / float(max(1, sde_ramp_steps)))

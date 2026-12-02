@@ -1,0 +1,103 @@
+{
+  "schedule_unit": {
+    "grid_points": 1001,
+    "endpoints_exact": true,
+    "interior_strictly_lower": true
+  },
+  "fixture": {
+    "fit_repos": 64,
+    "fit_source_positions": 142191,
+    "held_repos": 24,
+    "held_source_positions": 52639,
+    "repo_overlap": 0
+  },
+  "pairs": {
+    "5397": {
+      "delta_bpb_args_B_minus_A": 0.10786949526932221,
+      "delta_bits_args_B_minus_A": 310.8798853661865,
+      "repo_wins_B_over_24": 2,
+      "ci95_B_minus_A": [
+        0.06756675467394259,
+        0.1500049035625495
+      ],
+      "arms": {
+        "A": {
+          "arm": "A",
+          "seed": 5397,
+          "bpb_args": 1.5151752319470007,
+          "bits_args": 4366.735018471256,
+          "bytes_args": 2882,
+          "bpb_model": 0.9012338909920938,
+          "scored_tokens": 27363,
+          "train_tokens": 98304,
+          "steps": 96,
+          "mean_lr": 0.032775397926347316,
+          "final_lr": 0.001220590199105888
+        },
+        "B": {
+          "arm": "B",
+          "seed": 5397,
+          "bpb_args": 1.6230447272163229,
+          "bits_args": 4677.614903837442,
+          "bytes_args": 2882,
+          "bpb_model": 1.0104515448922338,
+          "scored_tokens": 27363,
+          "train_tokens": 98304,
+          "steps": 96,
+          "mean_lr": 0.021908374930664786,
+          "final_lr": 0.0009315784831570487
+        },
+        "A2": {
+          "arm": "A2",
+          "seed": 5397,
+          "bpb_args": 1.5151752319470007,
+          "bits_args": 4366.735018471256,
+          "bytes_args": 2882,
+          "bpb_model": 0.9012338909920938,
+          "scored_tokens": 27363,
+          "train_tokens": 98304,
+          "steps": 96,
+          "mean_lr": 0.032775397926347316,
+          "final_lr": 0.001220590199105888
+        }
+      }
+    },
+    "5398": {
+      "delta_bpb_args_B_minus_A": 0.0963365395978677,
+      "delta_bits_args_B_minus_A": 277.6419071210548,
+      "repo_wins_B_over_24": 2,
+      "ci95_B_minus_A": [
+        0.06170816480333152,
+        0.12400214099215219
+      ],
+      "arms": {
+        "B": {
+          "arm": "B",
+          "seed": 5398,
+          "bpb_args": 1.5034468656827196,
+          "bits_args": 4332.933866897598,
+          "bytes_args": 2882,
+          "bpb_model": 0.8936927609340671,
+          "scored_tokens": 25039,
+          "train_tokens": 98304,
+          "steps": 96,
+          "mean_lr": 0.021908374930664786,
+          "final_lr": 0.0009315784831570487
+        },
+        "A": {
+          "arm": "A",
+          "seed": 5398,
+          "bpb_args": 1.4071103260848519,
+          "bits_args": 4055.291959776543,
+          "bytes_args": 2882,
+          "bpb_model": 0.8337491009107338,
+          "scored_tokens": 25039,
+          "train_tokens": 98304,
+          "steps": 96,
+          "mean_lr": 0.032775397926347316,
+          "final_lr": 0.001220590199105888
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "e3563d4e321eea219dd48f13ef336d84618786a023390b7b8754186e56ee6ad7",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "status": "completed_train_only_negative",
+  "builds_on": "sr-53/static-root-source@f6adc728e",
+  "issue": "9c6d030",
+  "notes": "Two-seed equal-update CPU screen on /data/train (64 sha1(repo_key)-ending-'0' fit repos / 142,191 source positions vs 24 unseen resolved=1 held-out repos / 2,882 arg bytes; D64/2L/V1024, B4/T256, 96 updates = 98,304 custom tokens, warmup_steps=8, ema_enable=0). Peak-matched AIR LR decay (arXiv 2610.40362, alpha=K/8) over the existing wide wsd_decay=0.78 window reduced mean_lr by 33.16% (0.032775 -> 0.021908) and regressed held-out tool-argument BPB on both seeds: seed 5397 A=1.515175 -> B=1.623045 (+0.107869 BPB, 2/24 repo wins, 95% paired repo CI [+0.067567, +0.150005], A2 sham exact 1.515175); seed 5398 (reversed B/A) A=1.407110 -> B=1.503447 (+0.096337 BPB, 2/24 repo wins, CI [+0.061708, +0.124002]). Do not adopt peak-matched AIR over wide wsd_decay=0.78; retain linear WSD decay."
+}
