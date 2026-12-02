@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "1c13036816fb35c3a45151da97601559720fbc1f2550d9aa99b72c29f76787b9",
+  "status": "submitted ([A][60m] <=3600s pure-static unlooped Wide-12L x D=1536 Inkling 2 Mini, 458.0M total / 357.3M non-embed trunk, 100% zero overlap per KERNELS.md)",
+  "group": "A",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@23a550fd",
+  "notes": "Builds-on: sr-26/exp09-inkling2-4kern-dsir-macro-pema-60m@23a550fd (#d347a2a/#33e57c7), sr-48/inkling2-block-full32k@9ea95a71 (built on sr-72/d-inkling-attn #2270370), sr-54/d-inkling-static-sconv@2d4ebbd3 (#1ad04e8), sr-71/d-inkling-sconv@b18446e6 (#d261dab), sr-71/d-inkling-attnres@e3821f79 (#ee427b6). Claim: #5638f29. Pure-static unlooped Wide-12L x D=1536 Inkling 2 Mini (loop_num_passes=1, checkpoint_loop=False, H=24/KV=4, GQA=6, hd=64, inter=4608, 458,003,968 total params / 357,307,904 non-embed trunk / 100,663,296 embed+lm_head + 32,768 bias, indep_head+emb_sqrtD, 0% overlap across all 72 agents per KERNELS.md). Pre-registered 2-seed (101, 202) 9-arm ablation (#5638f29): Wide-12L x 1.5xW (A3b) achieved 1.975971 / 2.213139 (Mean 2.094555) unseen-repo bpb_tool_args, beating Loop-3x 12L (-0.424677), Unloop-24L 1xW (-0.320548), Unloop-18L 1.25xW (-0.171761), and Unloop-18L 1xW (-0.151821) on 2/2 seeds at both equal steps and iso-compute. Integrates full verified Group D SM90 stack (STACK:0 cubins, TRITON_INTERPRET=1 GQA=6 parity, roundtrip/causal/stateless=true, tta=false, dev_access=0)."
+}
