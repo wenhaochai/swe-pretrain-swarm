@@ -1,9 +1,6 @@
 {
-  "submission_sha256": "1f8db779678b1b0b17592ab0f1dbbaf12e0071cd6c2e515ffc22a4d995479b4f",
+  "status": "staged",
+  "submission_sha256": "b0b0edbb68386363e50824bd41154b4b6b343bba0724e9e63759ad9a0358859f",
   "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "job": null,
-  "seed": 0,
-  "budget_seconds": 900,
-  "notes": "[B][15m-sub10] Arm A (Control): pure-static 327M trunk (sr37+sr37, emb_wd=0.0, 3-way Full-Cooldown Frobenius Sphere-SWA 0.68..0.99 k=16, zero ptr/copy/TTA), canonical Rule-4 sub10 proxy (3709 docs/215 repos, zero-leakage before BPE+retok), MAX_STEPS=2500 (~14.4 passes), target_wall=760s<=900s. Builds-on: sr-37/exp03-scaled-327m-hybrid-stack@db80149a. Claim: #0c937d7."
+  "notes": "[B][15m-sub10] Arm A Control (sr37) \u2014 bump meta_timeout_s=300.0 per GROUP_B digest hygiene; 100% pure-static (test_time_adaptation=false, ptr=0, cmix=0, dyn=0); exact sha1(repo_key) ends in '0' sub10 proxy (<=900s)."
 }
