@@ -1,0 +1,17 @@
+# [D] Production one-pass Inkling: paired AttnRes × checkpoint policy
+
+Builds-on: sr-69/exp08-inkling-noloop-60m@89eb75f5; sr-56/d-inkling-1pass-kernels@7fbfe4b2; sr-56/d-attnres-smoke-v2@7518185ac.
+
+For D1024 group-A integrations use `job/inkling_attnres_patch.py` + `job/inkling_attnres_v2.py` with the pinned model. `WIRING.md` explains installation. Inference and multiple passes are unchanged. This is not the legacy D512 installer. The experiment is staged behind D512 job 0, **not measured on GPU yet**.
+
+* `stock`: sr-69's fused Block AttnRes followed by separate RMSNorm.
+* `tiled`: read the mixture in registers for weighted RMSNorm, reconstruct it for backward. Independent Q/K/V outputs (retaining Q no longer pins K/V). Tile the per-query FP32 backward contributions and parameter reductions under a 128 MiB target.
+* `direct`: same forward, but at three-query nodes with ≤4 completed states one CTA combines all three branches before writing each state VJP. No FP32 per-query state-gradient workspace or atomics. Local blocks of 2 rows × 16 iterations give 32 input rows per set of six parameter partial vectors, 24 MiB scratch at N=32768 D=1024. At production's two full-attention calls (2/4 completed states), eliminating the state contribution store+load avoids 2.25/3.75 GiB logical traffic per backward; **not** a measured bandwidth or peak-memory gain. The fused CTA uses 242/255 registers per thread (SM90 compile, no stack/local allocation), so H100 time may still lose.
+
+## Measurement
+
+Compare those three paths crossed with split activations on/off at S2 shape (8×32K globally). Reinitialize the full model, optimizer including master shards and MTP, and RNG before each of 12 palindromic blocks. Eleven real training batches per block, same ranks/data/weights/active MTP. First three updates excluded from throughput but included in parity metrics. Report max-rank per-update wall, median steady ms/tokens/s, max peak allocated HBM, paired weighted training loss, unweighted argument cross entropy divided by predictable train argument-piece bytes. These bytes are from the trainer, **not** the official dev mask or a dev quality comparison. Loader transfer and replay reporting outside timing; all work counts toward total judge time. All six configurations see the same preloaded batches; the no-ckpt peak-shape preflight uses S2 rather than S3. The scored short fit resets the replays and uses `tiled`, not the best-looking replay arm. Save `replay.json`, plus compact report at end of train log. No fitted values ship.
+
+## Local reproducibility
+
+`python -IB check_parity.py` checks a 12-layer D64, 3-document model on all core checkpoint policies, including undo before backward. `--interpreter` tests stock and fused Triton VJPs via CPU interpreter (explicit RNE emulation for fp32→bf16 store). `--interpreter --direct3` tests direct VJP. All 263 active parameter gradients, hidden, loss and embedding activation gradient checked; unused parameter sets must agree. `python -IB check_direct.py` compares direct against tiled VJPs over 8 FP32/mixed cases at D=67/128/1024 and 0/1/2/4 history states. Absolute max FP32 error 2.86e-6; max mixed relative gradient L2 1.87e-5. `python -IB compile_direct.py` prints SM90 register/stack/local fields for the offline cubins. No CUDA timings are inferred from those checks. Production trainer reduced CPU two-step smoke saved/reloaded a checkpoint, passed roundtrip and causal prefix (max abs 0). No D1024 training data, checkpoints, or test fixtures exported.
