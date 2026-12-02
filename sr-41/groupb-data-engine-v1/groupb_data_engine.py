@@ -60,6 +60,11 @@ _TOOL_CALL_STR_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOT
 _TOOL_RESP_STR_RE = re.compile(r"<tool_response>(.*?)</tool_response>", re.DOTALL)
 _TRUNC_MARKER_RE = re.compile(r"(\[\.\.\.[^\n\]]*truncated[^\n\]]*\.\.\.\])")
 _SUBMIT_SENTINEL = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+_EMPTY_TERM_CALL_RE = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"(?:finish|submit)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>',
+    re.DOTALL,
+)
+_INSTR_BLOCK_RE = re.compile(r"\n*<instructions>.*?</instructions>\n*", re.DOTALL)
 
 _RESOLVED_1_RE = re.compile(rb'"resolved"\s*:\s*(?:1|true)\b')
 _RESOLVED_ANY_RE = re.compile(rb'"resolved"\s*:\s*(1|0|true|false|null)\b')
@@ -510,13 +515,16 @@ class UniversalToolArgsTagger:
                     full_cat[c_start : q + 1] = 1
 
         # 24-bit shift in int64: collision-free for BOTH 32,768 (`CopyTikTok`) and 128,256 (`Marin/Llama-3`)!
-        arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
-        arg_pos = arg_pos[arg_pos >= 1]
-        if len(arg_pos) > 0 and n_ids >= 2:
-            ids64 = np.asarray(ids_no_eos, dtype=np.int64)
+        # Scope antecedent search strictly to `[c_lo, c_hi)` so `pos > 0` slices never tag out-of-window copies as `cat=7`.
+        w_lo = max(0, int(c_lo))
+        w_hi = min(n_ids, int(c_hi))
+        arg_pos = np.flatnonzero(full_cat[w_lo:w_hi] == 6) + w_lo
+        arg_pos = arg_pos[arg_pos >= (w_lo + 1)]
+        if len(arg_pos) > 0 and (w_hi - w_lo) >= 2:
+            ids64 = np.asarray(ids_no_eos[w_lo:w_hi], dtype=np.int64)
             canon_ids = self.canon_lut[ids64]
             bg_canon = (canon_ids[:-1] << 24) | canon_ids[1:]
-            i_arg = arg_pos - 1
+            i_arg = (arg_pos - w_lo) - 1
 
             arg_keys = bg_canon[i_arg]
             uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
@@ -530,7 +538,7 @@ class UniversalToolArgsTagger:
             q_c = np.flatnonzero(hit_c)
             u_c = idx_c[q_c]
 
-            first_q = np.full(U, n_ids + 1, dtype=np.int64)
+            first_q = np.full(U, (w_hi - w_lo) + 1, dtype=np.int64)
             if len(q_c) > 0:
                 np.minimum.at(first_q, u_c, q_c)
 
@@ -539,12 +547,12 @@ class UniversalToolArgsTagger:
 
             occ_u = np.bincount(u_c, minlength=U)
             rare_u = occ_u <= 24
-            src_tok_mask = np.zeros(n_ids, dtype=bool)
+            src_tok_mask = np.zeros(w_hi - w_lo, dtype=bool)
             if len(q_c) > 0:
                 valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
                 src_tok_mask[valid_qc] = True
                 src_tok_mask[valid_qc + 1] = True
-            cat_slice = full_cat[:n_ids]
+            cat_slice = full_cat[w_lo:w_hi]
             cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
 
         return full_cat[c_lo:c_hi].copy()
@@ -967,6 +975,39 @@ def _strip_terminal_submit_turn(text: str) -> str:
     return text[:asst_start]
 
 
+def _strip_first_empty_terminal_turn(text: str) -> str:
+    """Truncates at the first empty-args `finish{}` / `submit{}` assistant turn (drops SWE-agent review loops)."""
+    first_asst = text.find(ASST_HDR)
+    if first_asst < 0:
+        return text
+    m = _EMPTY_TERM_CALL_RE.search(text, first_asst)
+    if m is None:
+        return text
+    asst_start = text.rfind(ASST_HDR, first_asst, m.start())
+    if asst_start <= first_asst:
+        return text
+    return text[:asst_start]
+
+
+def _strip_user_sentinel_instructions(text: str) -> str:
+    """Excises off-policy `<instructions>...</instructions>` harness boilerplate containing the bash submit sentinel."""
+    u = text.find(USER_HDR)
+    if u < 0:
+        return text
+    u_end = text.find(EOT, u)
+    if u_end <= u:
+        return text
+    u_body = text[u:u_end]
+    if "<instructions>" not in u_body or _SUBMIT_SENTINEL not in u_body:
+        return text
+
+    def _drop_if_sentinel(m: re.Match) -> str:
+        return "\n" if _SUBMIT_SENTINEL in m.group(0) else m.group(0)
+
+    cleaned = _INSTR_BLOCK_RE.sub(_drop_if_sentinel, u_body)
+    return text[:u] + cleaned + text[u_end:]
+
+
 def normalize_extra_session(
     text: str,
     repo: str,
@@ -1004,6 +1045,8 @@ def normalize_extra_session(
                 if old_ws in text and new_ws not in text:
                     for suf in ("/", '"', "'", " ", "\n", "\\", ")", ":", ";"):
                         text = text.replace(old_ws + suf, new_ws + suf)
+        if prof.finish_has_args and info.has_empty_finish_args:
+            text = _strip_first_empty_terminal_turn(text)
         return text
 
     # 3. Align tool names (`"bash" -> "execute_bash"`, `"submit" -> "finish"`)
@@ -1025,9 +1068,14 @@ def normalize_extra_session(
     elif info.obs_prefix_rate >= 0.30:
         text = _TOOL_RESP_STR_RE.sub(_strip_obs_tool_response, text)
 
-    # 6. Strip synthetic terminal `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` turn
+    # 6. Strip synthetic terminal `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` turn + user-turn sentinel `<instructions>`
     if _SUBMIT_SENTINEL in text:
         text = _strip_terminal_submit_turn(text)
+        text = _strip_user_sentinel_instructions(text)
+
+    # 7. Strip first empty-args `finish{}` / `submit{}` + any trailing SWE-agent review loops
+    if prof.finish_has_args:
+        text = _strip_first_empty_terminal_turn(text)
 
     return text
 
