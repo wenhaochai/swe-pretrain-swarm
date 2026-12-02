@@ -2,7 +2,7 @@
   "submission_sha256": "ea7623f4545d4f2f5706f11ad9b389c0415e4ca26a8a22003649e495d8b58550",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "job": null,
-  "status": "packed",
+  "job": 1,
+  "status": "submitted",
   "notes": "8L depth-only full-stream Qwen, no pointer or adaptation."
 }
