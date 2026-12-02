@@ -50,6 +50,7 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
+import extra_curated as EC
 import fit_pointer as FP
 import model as M
 import optim_zero1 as OZ
@@ -89,7 +90,7 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    ap.add_argument("--lr_mult", type=float, default=1.0)
+    ap.add_argument("--lr_mult", type=float, default=0.94)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
@@ -97,10 +98,10 @@ def parse():
     ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=16)
-    ap.add_argument("--hidden", type=int, default=1024)
+    ap.add_argument("--hidden", type=int, default=1280)
     ap.add_argument("--mlp_dim", type=int, default=3072)
-    ap.add_argument("--heads", type=int, default=16)
-    ap.add_argument("--kv_heads", type=int, default=16)
+    ap.add_argument("--heads", type=int, default=20)
+    ap.add_argument("--kv_heads", type=int, default=20)
     ap.add_argument("--gate_groups", type=int, default=2)
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--rope_dim", type=int, default=32)
@@ -146,7 +147,7 @@ def parse():
     ap.add_argument("--fix_sampler_q", type=int, default=1)
     ap.add_argument("--meta_timeout_s", type=float, default=300.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`) + Optional System-Body Macro (`sr-53`)
-    ap.add_argument("--sub10", type=int, default=1)
+    ap.add_argument("--sub10", type=int, default=0)
     ap.add_argument("--sys_macro", type=int, default=1)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -188,13 +189,13 @@ def parse():
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--wd_emb", type=float, default=0.0)
     ap.add_argument("--stage3_double", type=int, default=0)
-    ap.add_argument("--mem_curve_toks", type=int, default=220000000)
+    ap.add_argument("--mem_curve_toks", type=int, default=750000000)
     ap.add_argument("--synth_mtp", type=int, default=1)
     ap.add_argument("--mtp_flat_end", type=float, default=0.78)
     ap.add_argument("--mtp_end", type=float, default=0.94)
     ap.add_argument("--repo_disp_order", type=int, default=1)
     ap.add_argument("--word_drop", type=float, default=0.0)
-    ap.add_argument("--var_drop", type=float, default=0.03)
+    ap.add_argument("--var_drop", type=float, default=0.01)
     ap.add_argument("--drop_end", type=float, default=0.96)
     ap.add_argument("--conf_pen_beta", type=float, default=0.02)
     ap.add_argument("--conf_pen_start", type=float, default=0.65)
@@ -207,12 +208,20 @@ def parse():
     ap.add_argument("--completep_ref_layers", type=float, default=16.0)
     ap.add_argument("--ptr_enable", type=int, default=0)
     ap.add_argument("--ptr_fit_docs", type=int, default=96)
-    ap.add_argument("--ptr_val_docs", type=int, default=24)
+    ap.add_argument("--ptr_val_docs", type=int, default=32)
     ap.add_argument("--ptr_steps", type=int, default=160)
     ap.add_argument("--ptr_force_save", type=int, default=0)
-    ap.add_argument("--k2_ensemble", type=int, default=1)
-    ap.add_argument("--ensemble_preset", type=str, default="sub10_k2_772m")
-    ap.add_argument("--target_train_wall", type=float, default=785.0)
+    ap.add_argument("--k2_ensemble", type=int, default=0)
+    ap.add_argument("--ensemble_preset", type=str, default="b6h_k2_1344m")
+    ap.add_argument("--extra_curated", type=int, default=1)
+    ap.add_argument("--extra_max_toks", type=int, default=2200000000)
+    ap.add_argument("--extra_s2_f_base", type=float, default=0.45)
+    ap.add_argument("--extra_s2_f_t0", type=float, default=0.33)
+    ap.add_argument("--extra_s2_f_t1", type=float, default=0.22)
+    ap.add_argument("--extra_s3_f_base", type=float, default=1.0)
+    ap.add_argument("--extra_s3_f_t0", type=float, default=0.0)
+    ap.add_argument("--extra_s3_f_t1", type=float, default=0.0)
+    ap.add_argument("--target_train_wall", type=float, default=3460.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -3594,6 +3603,18 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         np.save(os.path.join(tmp_dir, "sess_hashes.npy"), sess_hashes)
 
         retok_s = round(time.perf_counter() - t_retok0, 2)
+        extra_builder = None
+        if int(args.extra_curated) >= 1:
+            smoke_extra = (0 < args.max_steps <= 16) or (len(offs) < 1024)
+            extra_builder = EC.AsyncExtraCuratedBuilder(
+                args.data,
+                os.path.join(args.out, "custom_tok.json"),
+                tmp_dir,
+                args.out,
+                args.target_train_wall,
+                args.extra_max_toks,
+                smoke_small=smoke_extra,
+            )
         ready_info = {
             "ts": time.time(),
             "tmp_dir": tmp_dir,
@@ -3611,6 +3632,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         os.replace(tmp_flag, ready_flag)
     else:
         meta_scanner = None
+        extra_builder = None
         repo_fb_list = None
         t_wait0 = time.perf_counter()
         ready_info = None
@@ -3642,7 +3664,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     return (
         tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
         toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
-        repo_fb_list, meta_scanner, tmp_dir, ready_info,
+        repo_fb_list, meta_scanner, extra_builder, tmp_dir, ready_info,
     )
 
 
@@ -3664,6 +3686,7 @@ def _run_main():
 
     retok_tmp_dir = None
     meta_scanner = None
+    extra_builder = None
     loader = None
     _run_ok = False
     try:
@@ -3671,7 +3694,7 @@ def _run_main():
         (
             tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
             toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
-            repo_fb_list, meta_scanner, retok_tmp_dir, retok_stats,
+            repo_fb_list, meta_scanner, extra_builder, retok_tmp_dir, retok_stats,
         ) = run_pre_cuda_fused_setup(args, rank, world, t_start_epoch)
         t_tok_fit = float(retok_stats["tok_fit_s"])
         pretag_s = 0.0
@@ -3760,9 +3783,14 @@ def _run_main():
             sel_stats["meta_pending_s1"] = bool(meta_pending)
             sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
             sel_stats["n_val_eval"] = len(val_eval_docs)
+            holdout_repo_hashes = sorted({
+                EC.hash_repo_key(active_meta[1][int(i)])
+                for i in train_excl_set
+                if 0 <= int(i) < len(active_meta[1]) and active_meta[1][int(i)]
+            })
             plan_pkg = (
                 shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
-                p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
+                p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending), holdout_repo_hashes,
             )
         else:
             plan_pkg = None
@@ -3773,16 +3801,67 @@ def _run_main():
             plan_pkg = obj_list[0]
         (
             shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, train_excl_list,
-            p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
+            p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending, holdout_repo_hashes_l,
         ) = plan_pkg
         train_excl_set = set(train_excl_list)
+        holdout_repo_hashes = set(holdout_repo_hashes_l)
         holdout_docs = val_eval_docs
         seen_train_eval_docs = sample_seen_train_eval_docs(
             offs, repo_ids, p_inc, train_excl_set, max(len(val_eval_docs), 4 if smoke_small else 16), args.seed
         )
 
+        # Primary-corpus anchors (`[0 .. N_base)`) preserved across zero-copy `extra/` hot-mount & WSD cooldown anneal
+        base_toks, base_cats, base_offs = toks, cats_mmap, offs
+        base_prompt_hashes, base_sess_hashes, base_shard_of = prompt_hashes, sess_hashes, shard_of
+        base_p_inc, base_repo_ids = p_inc, repo_ids
+        N_base = len(base_offs)
+        extra_pending = bool(int(args.extra_curated) >= 1)
+        extra_mounted = False
+        extra_tiers_arr = None
+        extra_rh_arr = None
+        extra_summary_log = {"enabled": bool(extra_pending), "mounted": False}
+
         resampler_box = [GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)]
         repo_ids_box = [repo_ids]
+
+        def _apply_extra_stage_plan(stg_idx: int, tag_prefix: str = "") -> bool:
+            nonlocal p_inc, repo_ids
+            if not extra_mounted or extra_tiers_arr is None:
+                return False
+            if stg_idx >= 2:
+                fb_t, f0_t, f1_t = float(args.extra_s3_f_base), float(args.extra_s3_f_t0), float(args.extra_s3_f_t1)
+                phase_lbl = "s3_cooldown_exact_gen"
+            else:
+                fb_t, f0_t, f1_t = float(args.extra_s2_f_base), float(args.extra_s2_f_t0), float(args.extra_s2_f_t1)
+                phase_lbl = f"s{stg_idx+1}_curated_mix"
+            if rank == 0:
+                try:
+                    p_mix, r_mix, st_mix = EC.compute_tiered_extra_plan(
+                        offs, N_base, base_p_inc, base_repo_ids, extra_tiers_arr, extra_rh_arr,
+                        train_excl_set, T=args.seq_len, one_win_per_sess=bool(args.one_win_per_sess),
+                        f_base=fb_t, f_t0=f0_t, f_t1=f1_t, holdout_repo_hashes=holdout_repo_hashes,
+                    )
+                    st_mix["phase"] = phase_lbl
+                    mix_pkg = ("ok", p_mix, r_mix, st_mix)
+                except Exception as _mx_exc:
+                    mix_pkg = ("err", None, None, {"phase": phase_lbl, "err": f"{type(_mx_exc).__name__}:{_mx_exc}"})
+            else:
+                mix_pkg = None
+            if use_ddp:
+                mx_list = [mix_pkg]
+                dist.broadcast_object_list(mx_list, src=0)
+                mix_pkg = mx_list[0]
+            if mix_pkg[0] == "ok":
+                _, p_inc, repo_ids, st_mix = mix_pkg
+                resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
+                repo_ids_box[0] = repo_ids
+                extra_summary_log[phase_lbl] = st_mix
+                if rank == 0:
+                    print(f"{tag_prefix}[extra_plan] {st_mix}", flush=True)
+                return True
+            if rank == 0:
+                print(f"{tag_prefix}[extra_plan_err] {mix_pkg[3]}", flush=True)
+            return False
 
         holdout_texts = []
         if args.dyn_eval:
@@ -3912,6 +3991,8 @@ def _run_main():
                     seed=m_args.seed + 1000,
                 )
 
+            if extra_mounted:
+                _apply_extra_stage_plan(0, tag_prefix=m_tag)
             epoch_cache = {}
             for (T_s, _, _) in stages:
                 if (T_s, m_start_ep) not in epoch_cache:
@@ -4800,6 +4881,7 @@ def _run_main():
                         loader.stop()
 
                         # Hot-swap completed background `AsyncMetadataScanner` plan at stage boundary (`~2ms`)!
+                        _plan_changed = False
                         if meta_pending:
                             if rank == 0:
                                 try:
@@ -4808,11 +4890,11 @@ def _run_main():
                                     if raw_m2 is not None:
                                         act_m2 = _slice_raw_meta(raw_m2)
                                         fit2, val2, excl2 = split_and_guard_holdout_docs(
-                                            offs, act_m2, prompt_hashes, k_ptr_fit, k_val_eval,
+                                            base_offs, act_m2, base_prompt_hashes, k_ptr_fit, k_val_eval,
                                             args.seed, args.seq_len, prev_fit=ptr_fit_docs, prev_val=val_eval_docs,
                                         )
                                         p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
-                                            offs, act_m2, prompt_hashes, excl2,
+                                            base_offs, act_m2, base_prompt_hashes, excl2,
                                             T=args.seq_len,
                                             one_win_per_sess=bool(args.one_win_per_sess),
                                             tier_a_frac=args.tier_a_frac,
@@ -4821,16 +4903,21 @@ def _run_main():
                                             dup_rel=args.dup_rel,
                                             fix_sampler_q=bool(args.fix_sampler_q),
                                         )
+                                        hrh2 = sorted({
+                                            EC.hash_repo_key(act_m2[1][int(i)])
+                                            for i in excl2
+                                            if 0 <= int(i) < len(act_m2[1]) and act_m2[1][int(i)]
+                                        })
                                         sel_stats2["meta_hotswapped"] = True
                                         sel_stats2["n_ptr_fit"] = len(fit2)
                                         sel_stats2["n_val_eval"] = len(val2)
-                                        hs_pkg = ("swapped", fit2, val2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
+                                        hs_pkg = ("swapped", fit2, val2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2, hrh2)
                                     elif still_running:
-                                        hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                                        hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2, None)
                                     else:
-                                        hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                                        hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2, None)
                                 except Exception as _hs_exc:
-                                    hs_pkg = ("failed", None, None, None, None, None, None, 0.0, f"hotswap_exc:{type(_hs_exc).__name__}")
+                                    hs_pkg = ("failed", None, None, None, None, None, None, 0.0, f"hotswap_exc:{type(_hs_exc).__name__}", None)
                             else:
                                 hs_pkg = None
                             if use_ddp:
@@ -4839,13 +4926,17 @@ def _run_main():
                                 hs_pkg = hs_list[0]
                             if hs_pkg[0] == "swapped":
                                 meta_pending = False
-                                _, ptr_fit_docs, val_eval_docs, excl2_l, p_inc, repo_ids, sel_stats, meta_s, meta_err = hs_pkg
+                                _, ptr_fit_docs, val_eval_docs, excl2_l, base_p_inc, base_repo_ids, sel_stats, meta_s, meta_err, hrh2_l = hs_pkg
                                 train_excl_set = set(excl2_l)
-                                resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
-                                repo_ids_box[0] = repo_ids
+                                holdout_repo_hashes = set(hrh2_l or ())
                                 seen_train_eval_docs = sample_seen_train_eval_docs(
-                                    offs, repo_ids, p_inc, train_excl_set, max(len(val_eval_docs), 4 if smoke_small else 16), args.seed
+                                    base_offs, base_repo_ids, base_p_inc, train_excl_set, max(len(val_eval_docs), 4 if smoke_small else 16), args.seed
                                 )
+                                if not extra_mounted:
+                                    p_inc, repo_ids = base_p_inc, base_repo_ids
+                                    resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
+                                    repo_ids_box[0] = repo_ids
+                                _plan_changed = True
                                 epoch_cache.clear()
                                 if args.dyn_eval:
                                     holdout_texts = [
@@ -4863,21 +4954,99 @@ def _run_main():
                                 if rank == 0:
                                     print(f"{m_tag}[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
 
-                        cur_stage_idx += 1
+                        # Zero-copy hot-mount of curated `/data/train/extra/` (`Stage 1 -> 2`) + Exact-Generator Cooldown Anneal (`Stage 2 -> 3`)!
+                        next_stage_idx = cur_stage_idx + 1
+                        if extra_pending and not extra_mounted:
+                            if rank == 0:
+                                try:
+                                    if extra_builder is None:
+                                        ext_pkg = ("failed", "no_builder")
+                                    else:
+                                        ext_res, ext_s, ext_err = extra_builder.try_join(
+                                            max_wait_s=(8.0 if smoke_small else 1.5), force_kill=False
+                                        )
+                                        if ext_res is not None and int(ext_res.get("total_docs", 0)) > 0 and int(ext_res.get("total_toks", 0)) > 0:
+                                            em = np.load(ext_res["meta_path"])
+                                            ext_pkg = (
+                                                "mounted",
+                                                str(ext_res["u16_path"]),
+                                                str(ext_res["u8_path"]),
+                                                int(ext_res["total_toks"]),
+                                                em["rel_offs"],
+                                                em["prompt_hashes"],
+                                                em["sess_hashes"],
+                                                em["repo_hashes"],
+                                                em["tiers"],
+                                                ext_res,
+                                            )
+                                        elif ext_err == "running":
+                                            ext_pkg = ("running", round(ext_s, 2))
+                                        else:
+                                            ext_pkg = ("failed", f"{ext_err or 'empty_extra'}@{ext_s:.1f}s")
+                                except Exception as _ex_exc:
+                                    ext_pkg = ("failed", f"mount_exc:{type(_ex_exc).__name__}:{_ex_exc}")
+                            else:
+                                ext_pkg = None
+                            if use_ddp:
+                                ex_list = [ext_pkg]
+                                dist.broadcast_object_list(ex_list, src=0)
+                                ext_pkg = ex_list[0]
+                            if ext_pkg[0] == "mounted":
+                                _, ex_u16_p, ex_u8_p, ex_tot_toks, ex_rel_offs, ex_ph, ex_sh, ex_rh, ex_tiers, ex_info = ext_pkg
+                                ext_toks_mm = np.memmap(ex_u16_p, dtype=np.uint16, mode="r", shape=(int(ex_tot_toks),))
+                                ext_cats_mm = np.memmap(ex_u8_p, dtype=np.uint8, mode="r", shape=(int(ex_tot_toks),))
+                                toks = EC.DualCorpusView(base_toks, ext_toks_mm)
+                                cats_mmap = EC.DualCorpusView(base_cats, ext_cats_mm)
+                                offs = np.concatenate([base_offs, ex_rel_offs + len(base_toks)], axis=0)
+                                prompt_hashes = np.concatenate([base_prompt_hashes, ex_ph])
+                                sess_hashes = np.concatenate([base_sess_hashes, ex_sh])
+                                ext_shard_of, _, _ = assign_shards_from_prompt_hashes(ex_ph, eff_shards, args.seed + 2027)
+                                shard_of = np.concatenate([base_shard_of, ext_shard_of])
+                                extra_tiers_arr = ex_tiers
+                                extra_rh_arr = ex_rh
+                                extra_mounted = True
+                                extra_pending = False
+                                extra_summary_log["mounted"] = True
+                                extra_summary_log["builder"] = {
+                                    k: v for k, v in ex_info.items() if k not in ("u16_path", "u8_path", "meta_path", "out_dir")
+                                }
+                                if rank == 0:
+                                    print(f"{m_tag}[extra_mount] {extra_summary_log['builder']}", flush=True)
+                            elif ext_pkg[0] == "running":
+                                if rank == 0:
+                                    print(f"{m_tag}[extra_mount] still_running elapsed={ext_pkg[1]}s", flush=True)
+                            else:
+                                extra_pending = False
+                                extra_summary_log["error"] = ext_pkg[1]
+                                if rank == 0:
+                                    print(f"{m_tag}[extra_mount] fallback_primary reason={ext_pkg[1]}", flush=True)
+
+                        if extra_mounted:
+                            if _apply_extra_stage_plan(next_stage_idx, tag_prefix=m_tag):
+                                _plan_changed = True
+                                epoch_cache.clear()
+
+                        cur_stage_idx = next_stage_idx
                         cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
                         cur_batch_mult = float(cur_T * cur_B) / base_bt
                         stage_steps = 0
                         stage_start_s = elapsed_s
+                        if _plan_changed:
+                            ep_handoff = ep_next + (1 if frac_next > 0.25 else 0)
+                            frac_handoff = 0.0
+                        else:
+                            ep_handoff = ep_next
+                            frac_handoff = frac_next
                         loader = StageLoader(
                             toks, cats_mmap, cur_T, cur_B, rank, world, m_args.seed + 1000,
                             ctok.bos_id, ctok.eos_id, m_args.work_match_block, epoch_cache, pack_fn,
-                            start_ep=ep_next, start_frac=frac_next,
+                            start_ep=ep_handoff, start_frac=frac_handoff,
                             orphan_damp=bool(m_args.orphan_damp), orphan_prefix=int(m_args.orphan_prefix),
                         )
                         if rank == 0:
                             print(
                                 f"{m_tag}[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
-                                f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
+                                f"bm={cur_batch_mult:.2f} (cursor ep={ep_handoff}, frac={frac_handoff:.3f})",
                                 flush=True,
                             )
 
@@ -5027,6 +5196,9 @@ def _run_main():
             dist.destroy_process_group()
         _cleanup_retok_dir(retok_tmp_dir, rank)
         retok_tmp_dir = None
+        if extra_builder is not None:
+            extra_builder.close(rank=rank)
+            extra_builder = None
 
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
@@ -5058,6 +5230,7 @@ def _run_main():
                         "surface_emb": s0["surface_emb"],
                         "conj_stats": conj_stats,
                         "selection": sel_stats,
+                        "extra_curated": extra_summary_log,
                         "ema": s0["ema"],
                         "temp_cal": s0["temp_cal"],
                         "mem_curve": s0["mem_curve"],
@@ -5090,6 +5263,7 @@ def _run_main():
                         "wall_s": round(time.perf_counter() - t_wall0, 2),
                         "conj_stats": conj_stats,
                         "selection": sel_stats,
+                        "extra_curated": extra_summary_log,
                         "members": [r["summary"] for r in member_records],
                         "ensemble_calibration": ens_cal_info,
                         "probe_counts": [int(x) for x in probe_counts.tolist()],
@@ -5115,6 +5289,8 @@ def _run_main():
             except Exception:
                 pass
         _cleanup_retok_dir(retok_tmp_dir, rank)
+        if extra_builder is not None:
+            extra_builder.close(rank=rank)
         if use_ddp and dist.is_initialized():
             try:
                 dist.destroy_process_group()

@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "69c69d1c17cff1527ad51200451373d3f7d31a8d5c6d8a7151e093cb2c040651",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged ([B][60m] 482.5M 16Lx1280D + Zero-Idle R0/R1 + OpenHandsNorm(c8,c12) Curated Extra -> Pure Target Cooldown, <= 3600s)",
+  "closest": "sr-26/exp02@nanotb/160, sr-28/exp02@5967d9a2, sr-27/exp11-b15m-sub10-extra-curated",
+  "new": "[B][60m] Scales `exp11` to 482.5M (`16L x 1280D, mlp=3072, 20H`, `2.2B` async curated extra slab) at `<= 3600s`: Stage-2 `(0.45 base + 0.33 Tier-0 {b4,b3} + 0.22 Tier-1 {a, OpenHandsNorm(c8,c12)})` rescuing `/data/train` `RES0_ONLY` multilingual repos and adding `<private>` unseen repos, followed by Stage-3 `(1.0, 0.0, 0.0)` pure `/data/train` cooldown + OOS-gated Sphere/Blend50 SWA.",
+  "notes": "Pure-static causal LM (ptr_enable=0, dyn_eval=0, test_time_adaptation=false, 0 /data/dev refs, causal_check=0.0, stateless_check=0.0). Literature: Blakeney et al. 2024 (Cooldown Distribution Annealing), Muennighoff et al. 2023 (Data-Constrained LMs), Xie et al. 2023 (DoReMi), Dey et al. 2025 (CompleteP), Izmailov et al. 2018 & Loshchilov et al. 2024 (Sphere WSD-SWA)."
+}
