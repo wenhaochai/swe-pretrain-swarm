@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "4c2b6828560bd86b69851b05aded06c2bc7257b121abeb10d6cee4c92bc89033",
+  "submission_sha256": "f1f3be222e84729776b8628a0abfedc414f01b7a5d496eb4e492df33dd8cf5e3",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "staged",
-  "builds_on": "sr-18/exp04c-b15m-sub10-spellhead-ctxloss@6dfcd0ba",
-  "notes": "Group B [B][60m] pure-static 24Lx1024D (484M) full /data/train confirmation (--sub10_proxy 0 --layers 24 --system_body_tokens 8 --spelling_head 1 --ctx_loss_boost 1 --target_train_wall 3450.0 --post_reserve_s 42.0)."
+  "builds_on": "sr-18/exp04c-b15m-sub10-spellhead-ctxloss@687a3a36",
+  "notes": "Group B [B][60m] pure-static 24Lx1024D (484M) full /data/train confirmation."
 }
