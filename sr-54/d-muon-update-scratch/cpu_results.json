@@ -1,0 +1,42 @@
+{
+ "torch": "2.10.0+cu128",
+ "scratch_differences": 0,
+ "alpha_differences": 5920,
+ "probe_elements": 20608,
+ "matrix_count": 208,
+ "production_hidden": 512,
+ "production_layers": 12,
+ "one_list_bytes": 90652672,
+ "trajectory": [
+  {
+   "loss": 6.989287853240967,
+   "model": 159,
+   "optimizer": 292
+  },
+  {
+   "loss": 6.606778621673584,
+   "model": 159,
+   "optimizer": 292
+  },
+  {
+   "loss": 6.645639896392822,
+   "model": 159,
+   "optimizer": 292
+  },
+  {
+   "loss": 6.79015588760376,
+   "model": 159,
+   "optimizer": 292
+  },
+  {
+   "loss": 6.982426643371582,
+   "model": 159,
+   "optimizer": 292
+  },
+  {
+   "loss": 6.865604400634766,
+   "model": 159,
+   "optimizer": 292
+  }
+ ]
+}
