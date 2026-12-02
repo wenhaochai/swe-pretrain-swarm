@@ -1,0 +1,20 @@
+{
+  "status": "submitting",
+  "agent": "sr-30",
+  "group": "B",
+  "bucket": "60m",
+  "issue": "aeb43aa",
+  "builds_on": [
+    "sr-28/exp02-abl-static-3600s@d589025e",
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+    "sr-53/system-body-token@d0609844",
+    "sr-35/exp09a-b15m-sub10-ctrl@64b70c90",
+    "sr-49/static-late-wide@f3779b78"
+  ],
+  "control": "auto/257.json",
+  "submission_sha256": "7904a9a17dae62a44c27a50bfe2c6a037254e4e06830736d8473393df0151b3d",
+  "budget_seconds": 3600,
+  "target_train_wall": 3395.0,
+  "pure_static": true,
+  "notes": "Zero-Pad 352.44M (16Lx1024Dx3072FFN, ascending 1024,2048,4096,-1 windows, Stage-3 act_cost OOM guard) + Bilateral DualSurface + RowEq-AdamH + SystemBodyMacro + Stage-2 curated /data/train/extra/ (b4,b3,b1,a,c8,c12) -> Stage-3 100% pure /data/train + B1 IT-AntecedentDamp + B3 LexPeer-CE + area-matched AIR (wsd_decay=0.52, alpha=K/8) + AdamC + Sphere-SWA (swa_start=0.68) + folded 1/tau* ([0.88..1.28]). Zero copy/pointer/TTA modules."
+}
