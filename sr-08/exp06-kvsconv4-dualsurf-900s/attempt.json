@@ -1,0 +1,14 @@
+{
+  "submission_sha256": "cbc091d9d82e7f89fd51b9e2b00e555b6d053f99b252ef1b3b2c96b7229d9d7c",
+  "status": "submitted (job 2, seed 0, [A][15m] <=900s pure-static single-component trunk test)",
+  "job": 2,
+  "group": "A",
+  "setup": "15m",
+  "claim_issue": "d116b49",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "test_time_adaptation": false,
+  "closest_branch": "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+  "whats_new": "[A][15m] Single-component pure-static trunk test on nanotb/213 (sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, 0.151432 Dev AgenticBPB in 834.88s, 3329 steps): adds fused Hopper SM90 zero-spill document-masked RoPE-equivariant & recency-safe pre-FA3 4-tap causal depthwise K/V ShortConv (use_kv_sconv=1, +73,728 FP32 params = +0.03% across 12 MHGAU layers, zero-init w_l=0 in fast_p for bit-exact step-0 equivalence, ZERO pointer/copy-mixer/TTA).",
+  "notes": "Builds-on: sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, sr-72/a-kvsconv-transplant@f68ba723, sr-30/exp01-abl-noptr-900s@e5315ca0, sr-08/exp05-inkling-relfa3-60m@75c8cd70. Claim: #d116b49. Literature: #37f3b2c, #69a716d, #ec98d22 (Gu & Dao 2023 Mamba arXiv:2312.00752; Poli et al. 2023 Hyena arXiv:2302.10866; Allen-Zhu & Li 2024 Physics of LMs 4.1 Canon Layers arXiv:2404.05405; Su et al. 2021 RoFormer arXiv:2104.09864). Fixes the RoPE translation-equivariance bug in sr-72/a-kvsconv-transplant@f68ba723 (where post-RoPE diagonal ShortConv caused 14.71 max attention logit drift between pos=0 and pos=25000) via complex 2D inverse phase advance (cos(l*theta) - i*sin(l*theta)) on RoPE pairs [0:32] (7.63e-6 FP64 translation error across 25,000 positions), preserves K recency channels (15, 31) untouched, guards causal taps l in {1,2,3} across <eos> via seg_start[t], and retains native SM90 FA3 WGMMA throughput (~1.0M tok/s vs 238.5k tok/s in exp05). Reports equal-step milestone 3329 vs nanotb/213 and equal-time <=900s final."
+}
