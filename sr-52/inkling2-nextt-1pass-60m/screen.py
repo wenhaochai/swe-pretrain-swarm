@@ -553,7 +553,7 @@ def eval_tool_args_bpb(wrapper: ScreenedNextTInkling, wins, pb_lens: np.ndarray)
     return tot_nll / (tot_bytes * math.log(2.0))
 
 
-def run_arm(arm: ArmCfg, seed: int, payload: dict):
+def run_arm(arm: ArmCfg, seed: int, payload: dict, head_drop: float = 0.0):
     train_wins = payload["train_wins"]
     val_wins = payload["val_wins"]
     pb_lens = payload["pb_lens"]
@@ -610,6 +610,8 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict):
 
         opt.zero_grads()
         h = wrapper.hidden(torch.from_numpy(ids_2d))
+        if head_drop:
+            h = F.dropout(h, p=head_drop, training=True)
         W_act = opt.head_act.detach().float().requires_grad_(True)
         logits = F.linear(h, W_act)
         loss = (F.cross_entropy(logits, torch.from_numpy(tgt_flat), reduction="none") * torch.from_numpy(w_np)).sum() / w_sum

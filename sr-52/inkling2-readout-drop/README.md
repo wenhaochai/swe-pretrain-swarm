@@ -1,0 +1,5 @@
+# Output-feature dropout without inference changes
+
+The existing full-scale trainer exposes `--head_drop` (default zero): inverted elementwise dropout on the final normalized hidden states immediately before the output projection, only during training. Test 0.10 vs 0.00, no change to trunk, tokenizer, sampling, loss or inference. This is distinct from attention-head dropout. Question: does a lightweight regularizer improve unscaled held-out argument BPB after repeated exposure to the same small training set? Run the existing train-only 12-layer screen at 108 steps (432 sampled windows from 144). Both arms use the same initialized model, NumPy batch sequence and linear WSD; score the same 48 windows on disjoint repositories, with no dropout or fitting at evaluation. Neither official dev nor 32K timing is measured. Require wins on both seeds (42, 137) before further scale tests, and do not sweep the rate on a split. No GPU archive changes.
+
+`RAYON_NUM_THREADS=2 python3 -IB probe.py --seed 42` (repeat for 137).
