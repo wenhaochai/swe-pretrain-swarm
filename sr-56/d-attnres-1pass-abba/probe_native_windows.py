@@ -1,0 +1,89 @@
+"""Matched natural vs argument-directed token windows, train only. Saves no fit or data."""
+import gzip
+import hashlib
+import json
+import math
+from pathlib import Path
+import sys
+
+import numpy as np
+import torch
+from tokenizers import Tokenizer
+
+sys.path.insert(0, str(Path(__file__).parent))
+from check_train_args import assistant_spans, tool_args_spans, tool_call_spans, measure
+from probe_loss_weight import fit_model
+from nanotb.appl import decode_offsets
+from nanotb.score import model_output_mask, span_bytes
+
+
+class Codec:
+    def __init__(self):
+        self.tok = Tokenizer.from_file('/data/tokenizer/tokenizer.json')
+
+    def detokenize(self, ids):
+        return self.tok.decode(ids, skip_special_tokens=False)
+
+
+def samples(codec):
+    fit, probe, seen = [], [], set()
+    nbytes = 0
+    with gzip.open('/data/train/sessions.jsonl.gz', 'rt') as f:
+        for line in f:
+            row = json.loads(line)
+            repo = row.get('repo_key') or row.get('repo')
+            if not repo or repo in seen:
+                continue
+            h = hashlib.sha256(repo.encode()).digest()
+            test = h[0] % 4 == 0
+            if (test and len(seen)-len(fit) == 16) or (not test and len(fit) == 24):
+                continue
+            text = row['text']
+            spans = [s for s in tool_args_spans(text, tool_call_spans(text, assistant_spans(text)))
+                     if 256 <= span_bytes(text, [s]) <= 768]
+            if not spans:
+                continue
+            ids = codec.tok.encode(text, add_special_tokens=False).ids
+            offsets = decode_offsets(codec, ids, text)
+            assert offsets is not None
+            for span in spans:
+                idx = np.flatnonzero(model_output_mask(text, offsets, [span]))
+                if len(idx) < 96 or idx[0] < 32:
+                    continue
+                lo, end = int(idx[0]), int(idx[-1])+1
+                assert end-lo == len(idx)
+                if test:
+                    for i in range(lo, end, 32):
+                        probe.append((torch.tensor(ids[i-32:min(i+32,end)]), 32))
+                    nbytes += span_bytes(text, [span])
+                else:
+                    natural = int.from_bytes(h[9:17], 'big') % (len(ids)-63)
+                    interior = lo + int.from_bytes(h[1:9], 'big') % (end-lo-63)
+                    fit.append([ (torch.tensor(ids[i:i+64]), 32) for i in (natural,lo-32,interior)])
+                seen.add(repo)
+                break
+            if len(seen) == 40:
+                return fit, probe, nbytes
+    raise RuntimeError('insufficient complete calls')
+
+
+def main():
+    torch.set_num_threads(1)
+    codec = Codec()
+    fit, probe, size = samples(codec)
+    ntok = sum(len(ids)-s for ids,s in probe)
+    print(json.dumps(dict(fit_repos=len(fit), probe_repos=16, tokens=ntok, bytes=size)), flush=True)
+    for seed in (5605,5606,5607):
+        order = torch.randperm(len(fit), generator=torch.Generator().manual_seed(seed)).tolist()
+        scores = {}
+        for arm in ('natural','mixed'):
+            data = [fit[j][0 if arm=='natural' else 1+i%2] for i,j in enumerate(order)]
+            model = fit_model(data, seed, 1., vocab=codec.tok.get_vocab_size())
+            scores[arm] = measure(model, probe) * ntok / size
+            del model
+        assert all(math.isfinite(v) for v in scores.values())
+        print(json.dumps(dict(seed=seed, **scores)), flush=True)
+
+
+if __name__ == '__main__':
+    main()

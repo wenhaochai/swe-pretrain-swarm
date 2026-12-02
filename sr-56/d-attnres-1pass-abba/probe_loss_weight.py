@@ -41,8 +41,8 @@ def split_samples():
     return *groups, list(map(len, repos))
 
 
-def fit_model(data, seed, weight, shift=False):
-    cfg = dict(t.M.CONFIG, loop_num_passes=1, checkpoint_loop=False, vocab=256, hidden=32, inter=48,
+def fit_model(data, seed, weight, shift=False, vocab=256):
+    cfg = dict(t.M.CONFIG, loop_num_passes=1, checkpoint_loop=False, vocab=vocab, hidden=32, inter=48,
                layers=7, loop_start=3, loop_end=6, heads=2, kv_heads=1, head_dim=16, d_rel=4,
                rel_extent=64, sliding_window_size=64, seq_len=128)
     model = t.M.Inkling2Mini(cfg); model.init_weights(seed); t.freeze_unused(model)
