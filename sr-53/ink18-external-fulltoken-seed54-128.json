@@ -1,0 +1,19 @@
+{
+  "repos": 12,
+  "arg_bytes": 55416,
+  "full_bpb": 2.8666965775779323,
+  "comparisons": {
+    "fitted": {
+      "bpb": 2.8464391300968597,
+      "full_minus_control": 0.02025744748107261,
+      "full_wins": 1,
+      "baseline_replay_max_abs_bits": 3.814697265625e-06
+    },
+    "uniform": {
+      "bpb": 2.8612066396930627,
+      "full_minus_control": 0.005489937884869622,
+      "full_wins": 5,
+      "baseline_replay_max_abs_bits": 0.0
+    }
+  }
+}
