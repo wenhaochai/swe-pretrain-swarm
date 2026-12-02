@@ -2197,6 +2197,7 @@ class ExtraShardPool:
         extra_cat_offset: int = 0,
         canon_lut: Optional[np.ndarray] = None,
         argdense_k: int = 1,
+        intra_doc_argdense: bool = True,
     ):
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
@@ -2204,6 +2205,7 @@ class ExtraShardPool:
         self.extra_cat_offset = int(extra_cat_offset)
         self.canon_lut = np.asarray(canon_lut, dtype=np.int64) if canon_lut is not None else None
         self.argdense_k = max(1, int(argdense_k))
+        self.intra_doc_argdense = bool(intra_doc_argdense)
         self.subset_weights = dict(subset_weights or {})
         self._rng = np.random.default_rng(int(seed))
         self._lock = threading.Lock()
@@ -2304,10 +2306,18 @@ class ExtraShardPool:
             }
 
     @staticmethod
-    def _retag_window_copy_to_synth(win_ids: np.ndarray, c_seg: np.ndarray, sf: int, canon_lut: Optional[np.ndarray]) -> None:
-        """Antecedent-consistent `cat=7 -> cat=6` re-tagging on `sf > 0` continuation windows (24-bit hash)."""
-        if sf <= 0 or len(win_ids) < 2:
+    def _retag_window_copy_to_synth(
+        win_ids: np.ndarray,
+        c_seg: np.ndarray,
+        sf: int,
+        canon_lut: Optional[np.ndarray],
+        force: bool = False,
+    ) -> None:
+        """Antecedent-consistent `cat=7 -> cat=6` re-tagging on mid-document windows (24-bit hash)."""
+        if (sf <= 0 and not force) or len(win_ids) < 2:
             return
+        if sf == 0 and len(c_seg) > 0 and c_seg[0] == 7:
+            c_seg[0] = 6
         rel7 = np.flatnonzero(c_seg == 7)
         if len(rel7) == 0:
             return
@@ -2351,16 +2361,19 @@ class ExtraShardPool:
         orphan_prefix: int,
         extra_cat_offset: int = 0,
         canon_lut: Optional[np.ndarray] = None,
+        is_mid_doc: bool = False,
     ) -> int:
         L = a_hi - a_lo
         ids[pos : pos + L] = sh["toks"][a_lo:a_hi]
         if sf < L:
             elig[pos + sf : pos + L] = True
-            need_retag = sf > 0
+            need_retag = (sf > 0) or is_mid_doc
             if need_retag or (orphan_damp and sf > 0 and orphan_prefix > sf) or extra_cat_offset > 0:
                 c_seg = np.array(sh["cats"][a_lo + sf : a_hi], dtype=np.uint8, copy=True)
                 if need_retag:
-                    ExtraShardPool._retag_window_copy_to_synth(ids[pos : pos + L], c_seg, sf, canon_lut)
+                    ExtraShardPool._retag_window_copy_to_synth(
+                        ids[pos : pos + L], c_seg, sf, canon_lut, force=is_mid_doc
+                    )
                 if orphan_damp and sf > 0 and orphan_prefix > sf:
                     damp_end = min(len(c_seg), orphan_prefix - sf)
                     if damp_end > 0:
@@ -2373,18 +2386,36 @@ class ExtraShardPool:
                 cats[pos + sf : pos + L] = sh["cats"][a_lo + sf : a_hi]
         return pos + L
 
+    def _pop_shard_doc(self, shards: List[dict]) -> Tuple[dict, int, int]:
+        """Draw one document from a randomly chosen mounted shard via per-shard without-replacement deck."""
+        sh = shards[int(self._rng.integers(0, len(shards)))]
+        dk = sh.get("_deck")
+        if not dk:
+            dk = self._rng.permutation(sh["n_docs"]).tolist()
+            sh["_deck"] = dk
+        d_idx = dk.pop()
+        return sh, int(sh["offs"][d_idx]), int(sh["offs"][d_idx + 1])
+
     def sample_bin_arrays(
         self,
         T: int,
         orphan_damp: bool = True,
         orphan_prefix: int = 4096,
         argdense_k: Optional[int] = None,
+        intra_doc_argdense: Optional[bool] = None,
     ) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
-        """Assemble one packed length-`T` `(ids, cats, elig)` bin with disjoint `>T` tiling."""
+        """Assemble one packed length-`T` `(ids, cats, elig)` bin.
+
+        When `intra_doc_argdense=True` (default, Phase-3 Round-6/7 verified `W3`): draws each session
+        unbiased from a per-shard without-replacement deck first (zero cross-doc/cross-repo bias),
+        then selects the densest of `K` random phase windows inside long (`>= T + 2048`) sessions in
+        O(1) via `arg_cs`. When `False`, uses legacy cross-doc `best-of-K` + disjoint `>T` tiling.
+        """
         with self._lock:
             if not self._by_sub:
                 return None
             eff_k = max(1, int(self.argdense_k if argdense_k is None else argdense_k))
+            use_intra = self.intra_doc_argdense if intra_doc_argdense is None else bool(intra_doc_argdense)
             subs = list(self._by_sub.keys())
             if len(subs) == 1:
                 sub = subs[0]
@@ -2403,6 +2434,60 @@ class ExtraShardPool:
             pos = 0
             off = self.extra_cat_offset
             clut = self.canon_lut
+
+            if use_intra:
+                n_tries = 0
+                while pos < T and n_tries < 64:
+                    n_tries += 1
+                    rem = T - pos
+                    sh, a, b = self._pop_shard_doc(shards)
+                    dlen = b - a
+                    if dlen < 32:
+                        continue
+                    if dlen <= rem:
+                        pos = self._copy_seg_into(
+                            ids, cats, elig, pos, sh, a, b, 0, orphan_damp, orphan_prefix, off, clut
+                        )
+                    elif pos == 0:
+                        if eff_k > 1 and dlen >= T + 2048:
+                            best_lo = a
+                            best_dens = -1.0
+                            slack = dlen - T + 1
+                            for _ in range(eff_k):
+                                lo_c = a + int(self._rng.integers(0, slack))
+                                dens = self._seg_arg_density(sh, lo_c, lo_c + T)
+                                if dens > best_dens:
+                                    best_dens = dens
+                                    best_lo = lo_c
+                            lo = best_lo
+                        else:
+                            lo = a + int(self._rng.integers(0, dlen - T + 1))
+                        pos = self._copy_seg_into(
+                            ids,
+                            cats,
+                            elig,
+                            0,
+                            sh,
+                            lo,
+                            lo + T,
+                            0,
+                            orphan_damp,
+                            orphan_prefix,
+                            off,
+                            clut,
+                            is_mid_doc=(lo > a),
+                        )
+                        break
+                    else:
+                        if rem >= 1024:
+                            pos = self._copy_seg_into(
+                                ids, cats, elig, pos, sh, a, a + rem, 0, orphan_damp, orphan_prefix, off, clut
+                            )
+                        break
+                _pad_tail_2048(ids, pos, T, self.eos_id)
+                self.bins_sampled += 1
+                self.bins_by_sub[sub] = self.bins_by_sub.get(sub, 0) + 1
+                return ids, cats, elig
 
             if pend:
                 sh0, a0, b0, sf0 = pend[0]
