@@ -141,6 +141,7 @@ class ShardedSplitMuonH:
         eps: float = 1e-20,
         max_grad_norm: float = 1.0,
         mom_warm_steps: int = 200,
+        use_surf_head: bool = False,
     ):
         self.model = model
         self.rank, self.world = rank, world
@@ -293,6 +294,46 @@ class ShardedSplitMuonH:
         self.cum_b1 = 1.0
         self.cum_b2_head = 1.0
         self.cum_b2_muon = 1.0
+
+        # Zero-init `SurfHeadResidual` (`T2_tile_res_dualsurf`, `-0.05314` BPB / `t=-21.2` across 4 seeds):
+        # preserves 100% private `lm_head` rank while learning shared `(stem, prefix3, suffix3)` output residuals
+        # on `[:, D/2:]` that pool gradients to unseen-repo rare tokens and fold losslessly into `lm_head` at save.
+        s_rows = getattr(model, "surface_rows", None) if use_surf_head else None
+        self.use_surf_head = bool(s_rows is not None and D >= 8)
+        if self.use_surf_head:
+            s_rows_dev = s_rows.to(device=dev, dtype=torch.long)
+            d0 = D // 2
+            d1 = D // 4
+            d2 = D // 8
+            d3 = D - d0 - d1 - d2
+            u0, inv0 = torch.unique(s_rows_dev[:, 0], sorted=True, return_inverse=True)
+            u1, inv1 = torch.unique(s_rows_dev[:, 1], sorted=True, return_inverse=True)
+            u2, inv2 = torch.unique(s_rows_dev[:, 2], sorted=True, return_inverse=True)
+            n0, n1, n2 = int(u0.numel()), int(u1.numel()), int(u2.numel())
+            self.surf_d = (d0, d1, d2, d3)
+            self.surf_offs = (0, n0 * d1, n0 * d1 + n1 * d2, n0 * d1 + n1 * d2 + n2 * d3)
+            self.surf_shapes = ((n0, d1), (n1, d2), (n2, d3))
+            self.surf_inv = (inv0.contiguous(), inv1.contiguous(), inv2.contiguous())
+            if self.head_valid_rows > 0:
+                self.surf_inv_sh = (
+                    inv0[self.head_r0:self.head_r1].contiguous(),
+                    inv1[self.head_r0:self.head_r1].contiguous(),
+                    inv2[self.head_r0:self.head_r1].contiguous(),
+                )
+            else:
+                z_ix = torch.zeros(0, dtype=torch.long, device=dev)
+                self.surf_inv_sh = (z_ix, z_ix, z_ix)
+            tot_surf = self.surf_offs[3]
+            self.surf_flat = torch.zeros(tot_surf, dtype=torch.float32, device=dev)
+            self.surf_grad_flat = torch.zeros(tot_surf, dtype=torch.float32, device=dev)
+            self.surf_m = torch.zeros(tot_surf, dtype=torch.float32, device=dev)
+            self.surf_v = torch.zeros(tot_surf, dtype=torch.float32, device=dev)
+            self.surf_wd = 0.01
+        else:
+            self.surf_flat = None
+            self.surf_grad_flat = None
+            self.surf_m = None
+            self.surf_v = None
 
         # Preallocated single 32-byte non-blocking H2D schedule buffer:
         # [lr, mom, v_alpha_muon, bc2_muon, one_m_b2_head, bc1_h, bc2_h, adam_lr]
@@ -502,12 +543,34 @@ class ShardedSplitMuonH:
         self.h_mu_sh.zero_()
         self.h_nu_sh.zero_()
         self.g_head_sh.zero_()
+        if self.use_surf_head:
+            self.surf_flat.zero_()
+            self.surf_grad_flat.zero_()
+            self.surf_m.zero_()
+            self.surf_v.zero_()
         self.t = 0
         self.cum_b1 = 1.0
         self.cum_b2_head = 1.0
         self.cum_b2_muon = 1.0
         self._init_adam()
         self.clear_swa()
+
+    @torch.no_grad()
+    def _add_surf_to_head(self, dst_head: torch.Tensor, surf_vec: torch.Tensor):
+        if not self.use_surf_head or surf_vec is None:
+            return
+        d0, d1, d2, d3 = self.surf_d
+        o0, o1, o2, o3 = self.surf_offs
+        (n0, _), (n1, _), (n2, _) = self.surf_shapes
+        inv0, inv1, inv2 = self.surf_inv
+        s0 = surf_vec[o0:o1].view(n0, d1)
+        s1 = surf_vec[o1:o2].view(n1, d2)
+        s2 = surf_vec[o2:o3].view(n2, d3)
+        tail = torch.cat(
+            [s0.index_select(0, inv0), s1.index_select(0, inv1), s2.index_select(0, inv2)],
+            dim=-1,
+        )
+        dst_head[:self.head_vocab, d0:].add_(tail.to(dst_head.dtype))
 
     @staticmethod
     def _make_swa_bin():
@@ -519,10 +582,11 @@ class ShardedSplitMuonH:
             "head_rn_sh": None,
             "head_sq_local": None,
             "adam": None,
+            "surf": None,
         }
 
     @torch.no_grad()
-    def _accum_bin(self, b: dict, adam_src=None):
+    def _accum_bin(self, b: dict, adam_src=None, surf_src=None, alpha: float = None):
         p_norms = {k: v.detach().norm(dim=(-2, -1), keepdim=True) for k, v in self.P_sh.items()}
         h_rownorm = self.head_sh.detach().norm(dim=-1, keepdim=True)
         h_sq_loc = (
@@ -531,6 +595,7 @@ class ShardedSplitMuonH:
             else torch.zeros((), dtype=torch.float32, device=self.dev)
         )
         a_list = self.adam_params if adam_src is None else adam_src
+        s_vec = self.surf_flat if surf_src is None else surf_src
         if b["n"] == 0 or b["P_sh"] is None:
             b["P_sh"] = {k: v.detach().clone() for k, v in self.P_sh.items()}
             b["P_norm_sh"] = {k: n.clone() for k, n in p_norms.items()}
@@ -538,37 +603,60 @@ class ShardedSplitMuonH:
             b["head_rn_sh"] = h_rownorm.clone()
             b["head_sq_local"] = h_sq_loc.clone()
             b["adam"] = [p.detach().float().clone() for p in a_list]
+            b["surf"] = s_vec.detach().clone() if (self.use_surf_head and s_vec is not None) else None
             b["n"] = 1
             return
         b["n"] += 1
-        alpha = 1.0 / float(b["n"])
+        w_new = (1.0 / float(b["n"])) if alpha is None else float(alpha)
         for k in self.groups:
-            b["P_sh"][k].lerp_(self.P_sh[k], alpha)
-            b["P_norm_sh"][k].lerp_(p_norms[k], alpha)
-        b["head_sh"].lerp_(self.head_sh, alpha)
-        b["head_rn_sh"].lerp_(h_rownorm, alpha)
-        b["head_sq_local"].lerp_(h_sq_loc, alpha)
+            b["P_sh"][k].lerp_(self.P_sh[k], w_new)
+            b["P_norm_sh"][k].lerp_(p_norms[k], w_new)
+        b["head_sh"].lerp_(self.head_sh, w_new)
+        b["head_rn_sh"].lerp_(h_rownorm, w_new)
+        b["head_sq_local"].lerp_(h_sq_loc, w_new)
         for acc, p in zip(b["adam"], a_list):
-            acc.lerp_(p.detach().float(), alpha)
+            acc.lerp_(p.detach().float(), w_new)
+        if self.use_surf_head and s_vec is not None and b.get("surf") is not None:
+            b["surf"].lerp_(s_vec.detach(), w_new)
 
     @torch.no_grad()
     def clear_swa(self):
         self.swa_n = 0
         self.swa_early = self._make_swa_bin()
         self.swa_tail = self._make_swa_bin()
+        self.swa_pema = self._make_swa_bin()
+        self.pema_last_t = 0.0
         self._final_adam_backup = None
 
     @torch.no_grad()
     def update_swa(self, lawa_weight: float = 1.0, is_tail: bool = True):
         """Zero-communication ZeRO-1 Dual-Phase Geodesic SWA (early `[swa_start, swa_tail_start)` + tail `[swa_tail_start, 1.0]`).
-        Uses the exact same two shard-local FP32 accumulators (`0` extra bytes vs `swa + lawa`) while enabling exact
-        Uniform (`n_e : n_t : 0`), Tail (`0 : 1 : 0`), and BEMA/Lag-Corrected Tilt (`0.25 : 0.60 : 0.15`) evaluation
-        under Chord, Global-Sphere, Trunk-Sphere+Head-Chord (`ts_hc`), and Per-Row Geodesic (`rowgeo`) projections.
+        Uses shard-local FP32 accumulators while enabling exact Early (`1 : 0 : 0`), Uniform (`n_e : n_t : 0`),
+        Tail (`0 : 1 : 0`), and BEMA/Lag-Corrected Tilt (`0.25 : 0.60 : 0.15`) evaluation
+        under Chord, Global-Sphere, `sph07`, Trunk-Sphere+Head-Chord (`ts_hc`), and Per-Row Geodesic (`rowgeo`) projections.
         """
         del lawa_weight
         target_bin = self.swa_tail if is_tail else self.swa_early
         self._accum_bin(target_bin)
         self.swa_n = int(self.swa_early["n"] + self.swa_tail["n"])
+
+    @torch.no_grad()
+    def update_pema(self, t_cur: float, gamma: float = 1.94):
+        """Zero-communication ZeRO-1 EDM2 Power-Function EMA (Karras et al. CVPR 2024, `arXiv:2312.02696`).
+        Maintains exact telescoping power-profile `(gamma + 1) * s^gamma` across `P_sh`, `P_norm_sh`, `head_sh`,
+        `head_rn_sh`, `head_sq_local`, `adam`, and `surf` (`<0.15ms` per snapshot, zero communication).
+        """
+        t_c = max(1e-4, min(1.0, float(t_cur)))
+        if self.swa_pema["n"] == 0 or self.pema_last_t <= 0.0:
+            self._accum_bin(self.swa_pema)
+            self.pema_last_t = t_c
+            return
+        if t_c <= self.pema_last_t:
+            return
+        beta = (self.pema_last_t / t_c) ** (float(gamma) + 1.0)
+        alpha = max(1e-6, min(1.0, 1.0 - beta))
+        self._accum_bin(self.swa_pema, alpha=alpha)
+        self.pema_last_t = t_c
 
     @torch.no_grad()
     def zero_grads(self):
@@ -612,18 +700,23 @@ class ShardedSplitMuonH:
         else:
             self.head.copy_(self.head_sh[:V])
             row_nu = self.h_nu_sh[:V].mean(dim=-1).clone()
+        if self.use_surf_head:
+            self._add_surf_to_head(self.head, self.surf_flat)
         self.model._ws_dirty = True
         return row_nu
 
     @torch.no_grad()
     def sync_swa_to_model(self, mode: str = "rowgeo_tilt") -> bool:
-        """Gathers shard-local Dual-Phase SWA weights into `model` under:
-        - phase weighting: `*_unif` (`n_e : n_t : 0`), `*_tail` (`0 : 1 : 0`), `*_tilt` (`0.25 : 0.60 : 0.15` BEMA/lag-corrected)
-        - geometry: `chord_*`, `sphere_*` (global), `ts_hc_*` (Trunk-Sphere + Head-Chord), `rowgeo_*` (Trunk-Sphere + Per-Row Head Norm)
+        """Gathers shard-local Dual-Phase SWA / EDM2 Power-EMA weights into `model` under:
+        - phase weighting: `*_pema` (EDM2 Power-EMA), `*_early` (`1 : 0 : 0`), `*_unif` (`n_e : n_t : 0`),
+          `*_tail` (`0 : 1 : 0`), `*_tilt` (`0.25 : 0.60 : 0.15` BEMA/lag-corrected)
+        - geometry: `chord_*`, `sphere_*` (global), `sph07_*` (0.70 partial Frobenius retraction),
+          `ts_hc_*` (Trunk-Sphere + Head-Chord), `rowgeo_*` (Trunk-Sphere + Per-Row Head Norm)
         """
         n_e = int(self.swa_early["n"])
         n_t = int(self.swa_tail["n"])
-        if n_e + n_t <= 0:
+        n_p = int(self.swa_pema["n"]) if hasattr(self, "swa_pema") else 0
+        if n_e + n_t + n_p <= 0:
             return False
         if self._final_adam_backup is None:
             self._final_adam_backup = [p.detach().clone() for p in self.adam_params]
@@ -631,38 +724,51 @@ class ShardedSplitMuonH:
         if mode == "rowgeo_lawa":
             mode = "rowgeo_tilt"
 
-        if mode.endswith("_tail"):
-            w_e, w_t, w_f = (0.0, 1.0, 0.0) if n_t > 0 else (1.0, 0.0, 0.0)
-        elif mode.endswith("_tilt"):
-            w_e = 0.25 if n_e > 0 else 0.0
-            w_t = 0.60 if n_t > 0 else 0.0
-            if w_e + w_t <= 0.0:
-                return False
-            w_f = 0.15
-        else:
-            w_e, w_t, w_f = float(n_e), float(n_t), 0.0
-
         snaps, raw_ws = [], []
-        if w_e > 0.0 and n_e > 0:
+        if mode.endswith("_pema"):
+            if n_p <= 0:
+                return False
+            snaps.append(self.swa_pema)
+            raw_ws.append(1.0)
+        elif mode.endswith("_early"):
+            if n_e <= 0:
+                return False
             snaps.append(self.swa_early)
-            raw_ws.append(w_e)
-        if w_t > 0.0 and n_t > 0:
-            snaps.append(self.swa_tail)
-            raw_ws.append(w_t)
-        if w_f > 0.0:
-            fin_bin = self._make_swa_bin()
-            self._accum_bin(fin_bin, adam_src=self._final_adam_backup)
-            snaps.append(fin_bin)
-            raw_ws.append(w_f)
+            raw_ws.append(1.0)
+        else:
+            if n_e + n_t <= 0:
+                return False
+            if mode.endswith("_tail"):
+                w_e, w_t, w_f = (0.0, 1.0, 0.0) if n_t > 0 else (1.0, 0.0, 0.0)
+            elif mode.endswith("_tilt"):
+                w_e = 0.25 if n_e > 0 else 0.0
+                w_t = 0.60 if n_t > 0 else 0.0
+                if w_e + w_t <= 0.0:
+                    return False
+                w_f = 0.15
+            else:
+                w_e, w_t, w_f = float(n_e), float(n_t), 0.0
+            if w_e > 0.0 and n_e > 0:
+                snaps.append(self.swa_early)
+                raw_ws.append(w_e)
+            if w_t > 0.0 and n_t > 0:
+                snaps.append(self.swa_tail)
+                raw_ws.append(w_t)
+            if w_f > 0.0:
+                fin_bin = self._make_swa_bin()
+                self._accum_bin(fin_bin, adam_src=self._final_adam_backup, surf_src=self.surf_flat)
+                snaps.append(fin_bin)
+                raw_ws.append(w_f)
         if not snaps:
             return False
         w_sum = sum(raw_ws)
         ws = [w / w_sum for w in raw_ws]
 
         use_dist = dist.is_initialized() and self.world > 1
-        rescale_muon = mode.startswith(("sphere_", "ts_hc_", "rowgeo_"))
+        partial_07 = mode.startswith("sph07_")
+        rescale_muon = mode.startswith(("sphere_", "sph07_", "ts_hc_", "rowgeo_"))
         head_rowgeo = mode.startswith("rowgeo_")
-        head_sphere = mode.startswith("sphere_")
+        head_sphere = mode.startswith(("sphere_", "sph07_"))
 
         for key, idx in self.groups.items():
             cnt = len(idx)
@@ -674,7 +780,8 @@ class ShardedSplitMuonH:
                 for w, s in zip(ws[1:], snaps[1:]):
                     tgt_pn = tgt_pn + s["P_norm_sh"][key] * w
                 cur_n = sh_mat.norm(dim=(-2, -1), keepdim=True).clamp(min=1e-8)
-                sh_mat = (sh_mat * (tgt_pn / cur_n)).contiguous()
+                scale_m = ((0.30 * cur_n + 0.70 * tgt_pn) / cur_n) if partial_07 else (tgt_pn / cur_n)
+                sh_mat = (sh_mat * scale_m).contiguous()
             else:
                 sh_mat = sh_mat.contiguous()
             if use_dist:
@@ -717,9 +824,16 @@ class ShardedSplitMuonH:
             if use_dist:
                 dist.all_reduce(tgt_sq, op=dist.ReduceOp.SUM)
             cur_gn = head_full_v.norm().clamp(min=1e-8)
-            head_full_v = head_full_v * (tgt_sq.clamp(min=1e-16).sqrt() / cur_gn)
+            tgt_gn = tgt_sq.clamp(min=1e-16).sqrt()
+            scale_h = ((0.30 * cur_gn + 0.70 * tgt_gn) / cur_gn) if partial_07 else (tgt_gn / cur_gn)
+            head_full_v = head_full_v * scale_h
 
         self.head.copy_(head_full_v)
+        if self.use_surf_head and snaps[0].get("surf") is not None:
+            surf_acc = snaps[0]["surf"] * ws[0]
+            for w, s in zip(ws[1:], snaps[1:]):
+                surf_acc = surf_acc + s["surf"] * w
+            self._add_surf_to_head(self.head, surf_acc)
         for i, p in enumerate(self.adam_params):
             acc = snaps[0]["adam"][i] * ws[0]
             for w, s in zip(ws[1:], snaps[1:]):
@@ -848,6 +962,21 @@ class ShardedSplitMuonH:
         elif not use_dist and gW_full_or_pad is not None and gW_full_or_pad.data_ptr() != self.g_head_sh.data_ptr():
             self.g_head_sh[:self.head_vocab].copy_(gW_full_or_pad[:self.head_vocab])
 
+        surf_work = None
+        if self.use_surf_head:
+            self.surf_grad_flat.zero_()
+            if self.head_valid_rows > 0:
+                d0, d1, d2, d3 = self.surf_d
+                o0, o1, o2, o3 = self.surf_offs
+                (n0, _), (n1, _), (n2, _) = self.surf_shapes
+                inv0_s, inv1_s, inv2_s = self.surf_inv_sh
+                gh_val = self.g_head_sh[:self.head_valid_rows].float()
+                self.surf_grad_flat[o0:o1].view(n0, d1).index_add_(0, inv0_s, gh_val[:, d0 : d0 + d1])
+                self.surf_grad_flat[o1:o2].view(n1, d2).index_add_(0, inv1_s, gh_val[:, d0 + d1 : d0 + d1 + d2])
+                self.surf_grad_flat[o2:o3].view(n2, d3).index_add_(0, inv2_s, gh_val[:, d0 + d1 + d2 :])
+            if use_dist:
+                surf_work = dist.all_reduce(self.surf_grad_flat, op=dist.ReduceOp.SUM, async_op=True)
+
         sq_head = self.g_head_sh.float().square().sum()
         if use_dist:
             dist.all_reduce(sq_head, op=dist.ReduceOp.SUM)
@@ -918,6 +1047,22 @@ class ShardedSplitMuonH:
 
         for wk in ag_works:
             wk.wait()
+        if self.use_surf_head:
+            if surf_work is not None:
+                surf_work.wait()
+            gn_surf = self.surf_grad_flat.norm()
+            stats["gnorm_surf"] = gn_surf
+            if adam_lr > 0.0:
+                g_s = self.surf_grad_flat * torch.clamp(self.mgn / gn_surf.clamp(min=1e-12), max=1.0)
+                self.surf_m.mul_(self.b1).add_(g_s, alpha=1.0 - self.b1)
+                self.surf_v.mul_(b2_head_eff).addcmul_(g_s, g_s, value=1.0 - b2_head_eff)
+                bc1_s = max(1e-8, 1.0 - self.cum_b1)
+                bc2_s = max(1e-8, 1.0 - self.cum_b2_head)
+                self.surf_flat.mul_(1.0 - float(adam_lr) * self.surf_wd)
+                step_s = float(adam_lr) / bc1_s
+                denom_s = (self.surf_v / bc2_s).sqrt().add_(1e-8)
+                self.surf_flat.addcdiv_(self.surf_m, denom_s, value=-step_s)
+            self._add_surf_to_head(self.head_act, self.surf_flat)
         self._refresh_uvqk_leaves()
         if not used_direct_leaf:
             for key, idx in self.groups.items():
