@@ -1,7 +1,15 @@
 {
   "submission_sha256": "a92f16921e10a447add97cd369c4de9e49af3b11cb7e1c07c32628ca0f6b568f",
-  "dev_bpb": null,
-  "status": "submitted",
+  "auto_id": "nanotb/329",
+  "dev_bpb": 0.12615848488019815,
+  "dev_bpb_tool_args": 0.12280166435657487,
+  "dev_bpb_tool_call": 0.11100074649655721,
+  "dev_bpb_reply": 0.23651193498396592,
+  "total_seconds": 3500.9891671070363,
+  "train_wall_seconds": 3464.3296474348754,
+  "score_seconds": 36.629669221816584,
+  "steps": 11125,
+  "status": "completed",
   "group": "B",
   "setup": "60m",
   "seed": 0,
@@ -13,5 +21,5 @@
     "sr-26/exp04-dualsurf-roweq-static-900s@c7120e31",
     "sr-53/system-body-token@d0609844"
   ],
-  "notes": "[B][60m] Exact 1-diff 60m confirmation of #1 [B][15m-sub10] winner nanotb/296 (sr-19/exp07a@b0851065, 0.18293 in 812.1s) on 100% full /data/train + Pass-Capped RNPM /data/train/extra/ (a,b3,b4,b1: Epoch 0 100% R0+R1 novel/rescued repos, Epoch 1 R0+R1+non-dup R2 -> 100% primary /data/train cooldown at t_frac>=0.78) + Pure-static 352.44M 16Lx1024x3072 MHGAU (test_time_adaptation=false, zero copy/pointer modules) + Exact Disjoint Golden-Phase Partition Tiling + 2-Macro SystemBodyMacro + Compile-Away DualSurface + RowEq-AdamH + Window-Balanced Spherical SWA + Folded lm_head Inverse-Temperature Calibration (target_train_wall=3448s -> ~3493s total <= 3600s, targeting < 0.12494 pure-static #1 nanotb/257)."
+  "notes": "[B][60m] Scored 0.12280166 Dev AgenticBPB in 3500.99s (11,125 steps, 3.446B tokens; #2 overall in <=3600s, beating nanotb/297 0.12293, nanotb/309 0.12309, nanotb/193 0.12404, and nanotb/257 0.12494 by -0.00214). Exact 1-diff 60m confirmation of nanotb/296 (sr-19/exp07a@295c9a05) on 100% full /data/train + Pass-Capped RNPM /data/train/extra/ (1,177.75M streamed tokens: R0=13,294, R1=2,930, R2=15,461 -> 100% primary /data/train cooldown at t_frac>=0.78) + Pure-static 352.44M 16Lx1024x3072 MHGAU (test_time_adaptation=false, zero copy/pointer modules). Telemetry showed uniform Sphere-SWA (swa_start=0.80, 443 snapshots) degraded live unseen_val_bpb (0.126712 -> 0.127813 at alpha=0.35), shipping raw live iterate (selected_alpha=0.0, inv_tau=1.0) and motivating late-weighted Power-EMA + C gzip pre-scan in exp08."
 }
