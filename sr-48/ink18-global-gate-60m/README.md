@@ -1,5 +1,7 @@
 # Softer output gating for full attention only
 
+**Shelved.** Full PEMA stock → softer gate: 3.072264 → 3.082074 (303), 3.125955 → 3.127759 (404); mean delta +0.005807 BPB, descriptive repository-bootstrap interval [−0.002472,+0.014255]. Live 3.057919 → 3.062469 and 3.123733 → 3.120564. CPU update seconds 192.0 → 192.5 and 208.1 → 211.6; whole pair 968 s. Scored 7,430 argument bytes from 32 held-out train repositories, with no fit overlap. Both primary deltas miss the rule. Keep stock; no GPU submission. Only the completed restart counts; the first shell timed out before evaluation.
+
 Start at job 4 (`06fd76ed`). In full layers 6/12/18 only, replace sigmoid(g) with sigmoid(g/2) before the output projection. This preserves the midpoint and complement symmetry, reduces channel selection strength and halves the slope at zero. Hypothesis: during early learning the rare full attention updates suppress useful global features through initially random gates. Cost: one pointwise scale (no speed claim), no added parameters. No final-read change, extra route, explicit copy or adaptation.
 
 Preregistered discovery screen: width 96, T256, 64 paired actual MuonH updates, seeds 303/404 on the existing 32-repository held-out train panel. Require both candidate-minus-stock full PEMA BPBs negative and mean ≤ −0.005 for an independent panel confirmation; otherwise shelve. Report live, CPU timings and absolute endpoints. No GPU dispatch on discovery alone. The reduced screen cannot test 32K retrieval or official speed.
