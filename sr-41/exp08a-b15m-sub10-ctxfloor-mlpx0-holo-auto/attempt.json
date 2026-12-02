@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "eefd71b78a467e8343fccdc789436c2a1334dccaec445e40dbf7c8a08351a9f2",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "submitted_b15m_sub10_pure_static_replaces_job4",
+  "closest": "sr-40/exp10-b15m-sub10-dualsurf-auto@3071fbb67 (nanotb/302, 0.16998 in 832.0s)",
+  "new": "[B][15m-sub10] 100% pure-static 12L MHGAU (0 scanner matches, replaces shelved job #4 per 03:40 UTC): (1) Fused SM90 Context-Only Smooth Loss Floor (tau_ctx=0.35, floor_temp=0.05, sr-41 #730a2e4: tau_i + 0.05*softplus((nll_eff - tau_i)/0.05) strictly on context cats 0..5,8 while scored tool_args cats 6,7 keep exact 0.0 proper CE); (2) Context-Only Escape-Conjugate Tying (ctx_only_conj=1, conj_end=0.85) + Unbiased MTP-{2,3} top-k tie-breaking (unbiased_mtp=1); (3) §1.2 auto_sub10 runtime extra_stream with demote_empty_args=1 + [0.58,0.80] extra cooldown (100% pure /data/train across [0.80,1.00] SWA/Power-EMA tail) + exact GoldenEpochResampler p_inc>=0.999 + SystemBodyMacro(2) + Head-FBall(0.85) + drop_head=0.02 + wd_emb=0.03 + MTP-AdamC; (4) Zero-overhead 12/12 Holo-PPM*+KeyShift+AtomBridge (holo_mode=1) + fused pre-SwiGLU x0 surface anchor (mlp_x0_mode=1) + fast meta-load & cached BF16 head scoring.",
+  "notes": "Builds-on: sr-40/exp10-b15m-sub10-dualsurf-auto@3071fbb67, sr-40/exp10-b60m-24L457m-flagship-auto@52daa286b, sr-05 (#f4f9805, #9cc7e6e), sr-53@d0609844, sr-53@bd7c8a41, sr-54, sr-27@59b12386c. Citations: Flood/Smooth Loss Floor (Ishida et al., ICML 2020 'Do We Need Zero Training Loss After Achieving Zero Training Error?'), Power-EMA (Karras et al., CVPR 2024 EDM2), AdamC (arXiv:2506.02285), WSD (Hu et al., 2024 MiniCPM)."
+}
