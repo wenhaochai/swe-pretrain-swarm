@@ -12,5 +12,69 @@
   "target_train_wall": 3420,
   "comparison": "Only head initialization changes on the success path; additional distributed failure guards. Compare equal-wall dev BPB and steps to the parent once scored.",
   "initial_state": "queued",
-  "payload_commit": "135bfbec"
+  "payload_commit": "135bfbec",
+  "train_only_disjoint_repo_panel": {
+    "arms": [
+      "aligned_D128_12",
+      "independent_D128_12",
+      "aligned_D112_12",
+      "aligned_D112_15"
+    ],
+    "repos": 32,
+    "arg_bytes": 38878,
+    "slice_bytes": [
+      3403,
+      35475
+    ],
+    "bpb": [
+      4.265476022406625,
+      4.396768397370596,
+      4.271774611463033,
+      4.083093852098977
+    ],
+    "first_last_bpb": [
+      [
+        4.0713210454838835,
+        4.30711103028292,
+        4.203564564898907,
+        4.044622911184949
+      ],
+      [
+        4.284100670369078,
+        4.405368933528435,
+        4.278317776747254,
+        4.08678424285107
+      ]
+    ],
+    "delta_vs_first": [
+      0.0,
+      0.13129237496397117,
+      0.0062985890564082325,
+      -0.18238217030764758
+    ],
+    "wins": [
+      0,
+      0,
+      13,
+      32
+    ],
+    "paired_repo_bootstrap_95": [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        0.11546646339519825,
+        0.14767560764763915
+      ],
+      [
+        -0.008297244072193306,
+        0.02146371445384823
+      ],
+      [
+        -0.20143338003291542,
+        -0.16414917965026088
+      ]
+    ]
+  }
 }
