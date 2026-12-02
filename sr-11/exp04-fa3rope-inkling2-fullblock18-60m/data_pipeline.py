@@ -1057,9 +1057,8 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    # Do NOT divide by within-repo mean_q (which cancelled res0_rel on all-res0 repos and penalized all-res1 repos).
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())

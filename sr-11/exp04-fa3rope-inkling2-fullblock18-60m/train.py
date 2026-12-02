@@ -19,6 +19,7 @@ _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
@@ -76,7 +77,7 @@ def parse():
     ap.add_argument("--loop_end", type=int, default=M.CONFIG["loop_end"])
     ap.add_argument("--num_passes", type=int, default=M.CONFIG["loop_num_passes"])
     ap.add_argument("--loop_gate_rank", type=int, default=M.CONFIG["loop_gate_rank"])
-    ap.add_argument("--checkpoint_loop", type=int, default=-1)
+    ap.add_argument("--checkpoint_loop", type=int, default=1)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--emb_drop", type=float, default=0.03)
     # Batch & constant-N_local (32,768) 3-stage length curriculum: (8K,32) -> (16K,16) -> (32K,8)
@@ -104,7 +105,7 @@ def parse():
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--work_match_block", type=int, default=32)
-    ap.add_argument("--meta_timeout_s", type=float, default=110.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=240.0)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--orphan_scale", type=float, default=0.72)
@@ -1083,8 +1084,8 @@ def _run_main():
             return loss_main, st
 
         # 7. Unclocked compile/kernel/allocator warmup at peak Stage-3 `max_seqlen` + Stage-1 shape (`lr=0.0`)
-        init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         n_warm = 2 if (args.compile and device.type == "cuda") else (1 if device.type == "cuda" else 0)
         if n_warm > 0:
             warm_loader = DP.StageLoader(

@@ -50,8 +50,6 @@ COPY_BPE_PAT = ISO_HOMO_COPY_BPE_PAT
 DEFAULT_TOKENIZER_PATHS = (
     "/data/tokenizer/tokenizer.json",
     "/task/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb_public/dev/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb/tokenizer/tokenizer.json",
 )
 
 CONFIG = dict(
@@ -1123,9 +1121,16 @@ class Inkling2Mini(nn.Module):
         normed_blocks: list[torch.Tensor] = []
 
         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
+        use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
 
         for blk in self.layers[:loop_start]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            if use_ckpt:
+                new_h, nbr = grad_ckpt(
+                    blk, hidden_states, normed_blocks, None, meta,
+                    use_reentrant=False, preserve_rng_state=False,
+                )
+            else:
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1133,7 +1138,6 @@ class Inkling2Mini(nn.Module):
         pre_loop_hidden = hidden_states
         pre_loop_blocks = list(normed_blocks)
         num_pre_loop_blocks = len(pre_loop_blocks)
-        use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
 
         for blk in self.layers[loop_start:loop_end]:
             if use_ckpt:
@@ -1166,8 +1170,16 @@ class Inkling2Mini(nn.Module):
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
 
-        for blk in self.layers[loop_end:]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+        coda_layers = self.layers[loop_end:]
+        n_coda_ckpt = max(0, len(coda_layers) - 2)
+        for ci, blk in enumerate(coda_layers):
+            if use_ckpt and ci < n_coda_ckpt:
+                new_h, nbr = grad_ckpt(
+                    blk, hidden_states, normed_blocks, None, meta,
+                    use_reentrant=False, preserve_rng_state=False,
+                )
+            else:
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
