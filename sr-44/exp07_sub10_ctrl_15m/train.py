@@ -149,7 +149,7 @@ def parse():
     ap.add_argument("--p2_dup_rel", type=float, default=0.50)
     ap.add_argument("--gap_probe_docs", type=int, default=16)
     ap.add_argument("--meta_timeout_s", type=float, default=240.0)
-    ap.add_argument("--sub10_proxy", type=int, default=0)
+    ap.add_argument("--sub10_proxy", type=int, default=1)
     ap.add_argument("--within_repo_norm", type=int, default=0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
@@ -174,7 +174,7 @@ def parse():
     ap.add_argument("--anneal_min_dead", type=float, default=0.40)
     ap.add_argument("--anneal_min_src", type=float, default=0.65)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
-    ap.add_argument("--ls_eps_max", type=float, default=0.08)
+    ap.add_argument("--ls_eps_max", type=float, default=0.0)
     ap.add_argument("--ls_anneal_start", type=float, default=0.72)
     ap.add_argument("--ls_anneal_end", type=float, default=0.80)
     ap.add_argument("--ls_all_tokens", type=int, default=1)
@@ -183,6 +183,9 @@ def parse():
     ap.add_argument("--conf_anneal_end", type=float, default=0.80)
     ap.add_argument("--conf_copy_safe", type=int, default=0)
     ap.add_argument("--z_loss_c", type=float, default=0.0)
+    ap.add_argument("--neftune_eta", type=float, default=0.0)
+    ap.add_argument("--neftune_anneal_start", type=float, default=0.68)
+    ap.add_argument("--neftune_anneal_end", type=float, default=0.78)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
@@ -217,12 +220,12 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=0.0)
+    ap.add_argument("--target_train_wall", type=float, default=800.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument(
         "--curve_steps",
         type=str,
-        default="",
+        default="400,800,1200,1600,2000",
         help="Optional comma-separated exact step milestones for equal-step [curve] probes (e.g. '350,700,1050,1400').",
     )
     ap.add_argument("--compile", type=int, default=1)
@@ -514,6 +517,36 @@ class SourceDecoder:
         self.eos_id = spec_s.get("<|end_of_text|>", M.EOS_ID)
         self.eot_id = spec_s.get("<|eot_id|>", None)
         self.added_contents = [t["content"] for t in added]
+        self._pa = None
+        self._pc = None
+        self._pa_table = None
+        try:
+            from itertools import accumulate
+            import pyarrow as _pa
+            import pyarrow.compute as _pc
+            _offs = np.fromiter(accumulate(map(len, pb), initial=0), dtype=np.int64)
+            self._pa_table = _pa.Array.from_buffers(
+                _pa.large_binary(), len(pb),
+                [None, _pa.py_buffer(_offs), _pa.py_buffer(b"".join(pb))],
+            )
+            self._pa = _pa
+            self._pc = _pc
+        except Exception:
+            self._pa_table = None
+
+    def decode_slice(self, toks, lo: int, hi: int) -> str:
+        if hi <= lo:
+            return ""
+        if self._pa_table is not None:
+            idx = np.ascontiguousarray(toks[lo:hi], dtype=np.uint32)
+            keys = self._pa.Array.from_buffers(self._pa.uint32(), len(idx), [None, self._pa.py_buffer(idx)])
+            vals = self._pc.take(self._pa_table, keys, boundscheck=True)
+            _, offs_b, data_b = vals.buffers()
+            end = np.frombuffer(offs_b, dtype=np.int64, count=len(idx) + 1)[-1]
+            return str(memoryview(data_b)[:end], "utf-8", "replace")
+        pb = self.pb
+        raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
+        return raw_b.decode("utf-8", errors="replace")
 
     def decode_body(self, toks, slo: int, shi: int):
         has_bos = (shi > slo) and (int(toks[slo]) == self.bos_id)
@@ -522,9 +555,70 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
-        pb = self.pb
-        raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
-        return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
+        return self.decode_slice(toks, lo, hi), has_bos, has_eos
+
+
+_RE_WS_SLUG_SUB10 = re.compile(r"/workspace/([A-Za-z0-9_.\-]+)")
+
+
+def _extract_exact_repo_key_fast(src_toks, src_offs, src_dec: SourceDecoder, doc_idx: int) -> str:
+    """Random-access `<owner>_<repo>` extractor from `tokens.bin` without gzip I/O."""
+    slo, shi = int(src_offs[doc_idx, 0]), int(src_offs[doc_idx, 1])
+    if shi <= slo:
+        return ""
+    eot = src_dec.eot_id
+    u_lo = slo
+    if eot is not None:
+        eots = np.flatnonzero(src_toks[slo:min(shi, slo + 8192)] == eot)
+        if len(eots) > 0:
+            u_lo = slo + int(eots[0])
+    spans = [(u_lo, min(shi, u_lo + 1800))]
+    if shi > u_lo + 1800:
+        spans.append((u_lo + 1800, min(shi, u_lo + 8192)))
+    if u_lo > slo:
+        spans.append((slo, u_lo))
+    for a, b in spans:
+        if b <= a:
+            continue
+        txt = src_dec.decode_slice(src_toks, a, b)
+        for m in _RE_WS_SLUG_SUB10.finditer(txt):
+            slug = m.group(1)
+            if "__" in slug:
+                parts = slug.split("__")
+                if len(parts) >= 2 and parts[0] and parts[1]:
+                    return f"{parts[0]}_{parts[1]}".lower()
+    return ""
+
+
+def _scan_sub10_parallel(src_toks, src_offs, src_dec: SourceDecoder, rank: int, world: int, use_ddp: bool):
+    """Multi-rank GIL-free PyArrow parallel scan for fixed 10% repo proxy (`sha1(rk).endswith('0')`)."""
+    n_docs = len(src_offs)
+    my_indices = list(range(rank, n_docs, max(1, world)))
+    nw = min(16, max(4, (os.cpu_count() or 8) // max(1, world)))
+    chunk_sz = max(64, (len(my_indices) + nw * 4 - 1) // (nw * 4))
+    chunks = [my_indices[i:i + chunk_sz] for i in range(0, len(my_indices), chunk_sz)]
+
+    def _work(idx_chunk):
+        out = []
+        for i in idx_chunk:
+            rk = _extract_exact_repo_key_fast(src_toks, src_offs, src_dec, i)
+            if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0"):
+                out.append((i, rk))
+        return out
+
+    local_hits = []
+    if chunks:
+        with ThreadPoolExecutor(max_workers=nw) as ex:
+            for part in ex.map(_work, chunks):
+                local_hits.extend(part)
+    if use_ddp and world > 1:
+        gathered = [None] * world
+        dist.all_gather_object(gathered, local_hits)
+        all_hits = [item for part in gathered for item in part]
+    else:
+        all_hits = local_hits
+    all_hits.sort(key=lambda x: x[0])
+    return [i for i, _ in all_hits], [rk for _, rk in all_hits]
 
 
 _RE_REPO_PATH_STR = re.compile(
@@ -2391,35 +2485,55 @@ def _run_main():
         src_toks, src_offs = load_source_tokens(train_dir)
         src_dec = SourceDecoder(tok_src_path)
 
-        # 1. Start async streaming metadata scan on rank 0 BEFORE BPE fit + parallel retok
-        meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 else None
+        # 1. Isolate sub10 proxy via fast parallel tokens.bin scan (~2s) OR overlap gzip metadata scan for full data
+        meta_scanner = None
         raw_meta_pre = None
         meta_s_pre, meta_err_pre = 0.0, None
         if int(getattr(args, "sub10_proxy", 0)) == 1:
-            sub10_idx_list = None
-            if rank == 0:
-                rm, meta_s_pre, meta_err_pre = meta_scanner.join()
-                if rm is not None:
-                    res_f, repos_f, insts_f = rm
-                    sub10_idx_list = [
-                        i for i, rk in enumerate(repos_f)
-                        if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
-                    ]
-                    idx_s10 = np.asarray(sub10_idx_list, dtype=np.int64)
-                    raw_meta_pre = (res_f[idx_s10], [repos_f[int(i)] for i in idx_s10], [insts_f[int(i)] for i in idx_s10])
+            t_s10 = time.perf_counter()
+            sub10_idx_list, sub10_repos = _scan_sub10_parallel(src_toks, src_offs, src_dec, rank, world, use_ddp)
+            s10_dt = time.perf_counter() - t_s10
+            if sub10_idx_list:
+                if rank == 0:
+                    raw_meta_pre = (
+                        np.ones(len(sub10_idx_list), dtype=np.int8),
+                        sub10_repos,
+                        [""] * len(sub10_idx_list),
+                    )
+                    meta_s_pre = s10_dt
                     print(
-                        f"[sub10_proxy] isolated {len(sub10_idx_list)}/{len(src_offs)} docs "
-                        f"({len(set(raw_meta_pre[1]))} repos) in {meta_s_pre:.2f}s",
+                        f"[sub10_proxy] fast-isolated {len(sub10_idx_list)}/{len(src_offs)} docs "
+                        f"({len(set(sub10_repos))} repos) in {s10_dt:.2f}s (zero gzip)",
                         flush=True,
                     )
-                else:
-                    raise RuntimeError(f"sub10_proxy requires metadata scan (err={meta_err_pre})")
-            if use_ddp:
-                obj_s10 = [sub10_idx_list]
-                dist.broadcast_object_list(obj_s10, src=0)
-                sub10_idx_list = obj_s10[0]
+            else:
+                # Dataset-agnostic fallback if tokens.bin lacks `<owner>__<repo>` headers
+                meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 else None
+                if rank == 0:
+                    rm, meta_s_pre, meta_err_pre = meta_scanner.join()
+                    if rm is not None:
+                        res_f, repos_f, insts_f = rm
+                        sub10_idx_list = [
+                            i for i, rk in enumerate(repos_f)
+                            if rk and hashlib.sha1(rk.encode("utf-8")).hexdigest().endswith("0")
+                        ]
+                        idx_s10 = np.asarray(sub10_idx_list, dtype=np.int64)
+                        raw_meta_pre = (res_f[idx_s10], [repos_f[int(i)] for i in idx_s10], [insts_f[int(i)] for i in idx_s10])
+                        print(
+                            f"[sub10_proxy] gzip-isolated {len(sub10_idx_list)}/{len(src_offs)} docs "
+                            f"({len(set(raw_meta_pre[1]))} repos) in {meta_s_pre:.2f}s",
+                            flush=True,
+                        )
+                    else:
+                        raise RuntimeError(f"sub10_proxy requires metadata scan (err={meta_err_pre})")
+                if use_ddp:
+                    obj_s10 = [sub10_idx_list]
+                    dist.broadcast_object_list(obj_s10, src=0)
+                    sub10_idx_list = obj_s10[0]
+                meta_scanner = None
             src_offs = src_offs[np.asarray(sub10_idx_list, dtype=np.int64)]
-            meta_scanner = None
+        else:
+            meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 else None
 
         pre_hold_src = set()
         if args.dyn_eval and args.dyn_holdout_docs > 0 and len(src_offs) >= 128:
@@ -2489,7 +2603,7 @@ def _run_main():
                     args.hybrid_dyn_eval or args.use_pointer or args.use_copy_mixer or args.swa_k > 0 or args.ensemble > 1
                 ) else int(args.dyn_holdout_docs)
                 if pure_static_hold and int(getattr(args, "sub10_proxy", 0)) == 1:
-                    k_hold = min(k_hold, 32)
+                    k_hold = min(k_hold, 24)
                 if smoke_mode:
                     k_hold = min(10, max(4, len(offs) // 12))
             else:
@@ -2497,6 +2611,15 @@ def _run_main():
                 k_hold = 0
             holdout_docs = pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_hold, args.seed, args.seq_len)
             holdout_set = set(holdout_docs)
+            # Zero-leakage sibling exclusion: drop all sessions sharing any held-out repo (rc <= 8) from training
+            if meta is not None and holdout_docs:
+                _, _repos_h, _ = meta
+                _rc_h = collections.Counter(r for r in _repos_h if r)
+                _excl_repos = {_repos_h[i] for i in holdout_docs if _repos_h[i] and _rc_h[_repos_h[i]] <= 8}
+                if _excl_repos:
+                    for _j, _rk in enumerate(_repos_h):
+                        if _rk in _excl_repos:
+                            holdout_set.add(_j)
             p_inc, repo_ids, sel_stats = compute_selection_plan(
                 offs, meta, prompt_hashes, holdout_set,
                 T=args.seq_len,
@@ -2790,7 +2913,7 @@ def _run_main():
         def _eval_static_val_bpb(mdl, rope_cos, rope_sin, doc_ids_eval):
             return _eval_static_val_bpb_split(mdl, rope_cos, rope_sin, doc_ids_eval)[0]
 
-        def _calibrate_head_temp_static(mdl, rope_cos, rope_sin, doc_ids_eval):
+        def _calibrate_head_temp_static(mdl, rope_cos, rope_sin, doc_ids_eval, apply_scale: bool = True):
             """Zero-inference-cost unseen-repo temperature calibration folded directly into lm_head.weight."""
             tau_grid = [
                 0.92, 0.94, 0.96, 0.98, 1.00, 1.02, 1.04, 1.06, 1.08, 1.10,
@@ -2856,7 +2979,7 @@ def _run_main():
             best_tau = float(tau_grid[best_i])
             best_bpb = float(bpbs[best_i])
             gain = bpb_1 - best_bpb
-            applied = (best_tau != 1.00) and (gain >= 1e-4)
+            applied = bool(apply_scale) and (best_tau != 1.00) and (gain >= 1e-4)
             if applied:
                 with torch.no_grad():
                     mdl.lm_head.weight.data.mul_(1.0 / best_tau)
@@ -2868,6 +2991,7 @@ def _run_main():
                 "bpb_t1": round(bpb_1, 6),
                 "bpb_best": round(best_bpb, 6),
                 "gain": round(gain if applied else 0.0, 6),
+                "gain_raw": round(gain, 6),
                 "toks": tok_all,
                 "bytes": int(b_all),
             }
@@ -3062,9 +3186,20 @@ def _run_main():
                         )
                 else:
                     conf_beta_cur = 0.0
+                if args.neftune_eta > 0.0:
+                    if t_frac <= args.neftune_anneal_start:
+                        neftune_eta_cur = float(args.neftune_eta)
+                    elif t_frac >= args.neftune_anneal_end:
+                        neftune_eta_cur = 0.0
+                    else:
+                        neftune_eta_cur = float(args.neftune_eta) * (
+                            1.0 - (t_frac - args.neftune_anneal_start) / max(1e-6, args.neftune_anneal_end - args.neftune_anneal_start)
+                        )
+                else:
+                    neftune_eta_cur = 0.0
                 lam2_cur = (args.mtp2_weight * stg12_scale) if use_mtp else 0.0
                 lam3_cur = (args.mtp3_weight * stg12_scale) if use_mtp else 0.0
-                return af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, ls_eps_cur, conf_beta_cur, lam2_cur, lam3_cur
+                return af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, ls_eps_cur, conf_beta_cur, neftune_eta_cur, lam2_cur, lam3_cur
 
             def run_step(
                 batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
@@ -3082,7 +3217,7 @@ def _run_main():
 
                 vf = valid.to(torch.float32)
                 cat_idx = cat_tgt.long()
-                af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, ls_eps_cur, conf_beta_cur, lam2_cur, lam3_cur = compute_aux_schedules(t_frac_cur, af_cur)
+                af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, ls_eps_cur, conf_beta_cur, neftune_eta_cur, lam2_cur, lam3_cur = compute_aux_schedules(t_frac_cur, af_cur)
 
                 w_lut_cur = (
                     af_dead * w_dead_lut
@@ -3145,9 +3280,14 @@ def _run_main():
                         log_pos=log_pos, sink_local=sink_local,
                         bf16_layer_views=opt.bf16_layer_views,
                         w_ve_all_leaf=opt.w_ve_all_leaf,
+                        neftune_eta=neftune_eta_cur,
                     )
                 else:
-                    h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
+                    h = model.hidden(
+                        ids, cos, sin, doc_keep, cu, mx,
+                        log_pos=log_pos, sink_local=sink_local,
+                        neftune_eta=neftune_eta_cur,
+                    )
                 if args.head_drop > 0.0 and model.training:
                     h = F.dropout(h, p=float(args.head_drop), training=True)
                 if do_prof:
@@ -3752,7 +3892,7 @@ def _run_main():
             swa_acc = None
 
             temp_cal_info = {"enabled": False, "tau": 1.0, "gain": 0.0}
-            if int(args.cal_head_temp) and val_doc_ids:
+            if val_doc_ids:
                 val_cal_sub = PS._filter_docs_with_args(
                     val_doc_ids, cats_mmap, offs,
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
@@ -3760,7 +3900,9 @@ def _run_main():
                 )[: (4 if smoke_mode else 48)]
                 if not val_cal_sub:
                     val_cal_sub = val_doc_ids[:8]
-                temp_cal_info = _calibrate_head_temp_static(model, rope_cos, rope_sin, val_cal_sub)
+                temp_cal_info = _calibrate_head_temp_static(
+                    model, rope_cos, rope_sin, val_cal_sub, apply_scale=bool(int(args.cal_head_temp))
+                )
                 swa_info["temp_cal"] = temp_cal_info
                 if rank == 0:
                     print(f"[temp-cal m{m_idx}] {temp_cal_info}", flush=True)
@@ -3967,6 +4109,9 @@ def _run_main():
                         "conf_anneal_end": float(args.conf_anneal_end),
                         "conf_copy_safe": int(args.conf_copy_safe),
                         "z_loss_c": float(args.z_loss_c),
+                        "neftune_eta": float(args.neftune_eta),
+                        "neftune_anneal_start": float(args.neftune_anneal_start),
+                        "neftune_anneal_end": float(args.neftune_anneal_end),
                         "sub10_proxy": int(args.sub10_proxy),
                         "within_repo_norm": int(args.within_repo_norm),
                     },

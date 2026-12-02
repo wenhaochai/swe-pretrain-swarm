@@ -131,12 +131,16 @@ class CopyTikTok:
             pb[idx] = s.encode("utf-8")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
+        ps = [None] * self.vocab_size
         char_len = [-1] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
-                char_len[idx] = len(b.decode("utf-8"))
+                s = b.decode("utf-8")
+                ps[idx] = s
+                char_len[idx] = len(s)
             except UnicodeDecodeError:
                 char_len[idx] = -1
+        self.ps = tuple(ps)
         self.char_len = char_len
 
     def encode(self, text: str) -> list:
@@ -146,6 +150,19 @@ class CopyTikTok:
         return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
 
     def decode(self, ids) -> str:
+        if isinstance(ids, (list, tuple, np.ndarray)):
+            n = len(ids)
+            if n == 1:
+                s = self.ps[int(ids[0])]
+                if s is not None:
+                    return s
+            elif n == 2:
+                ps = self.ps
+                s0 = ps[int(ids[0])]
+                if s0 is not None:
+                    s1 = ps[int(ids[1])]
+                    if s1 is not None:
+                        return s0 + s1
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
@@ -181,8 +198,9 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            for j in range(read, i):
+                out[j] = (pos, pos)
+            out[i] = (pos, end)
             pos = end
             buf = b""
             read = i + 1
@@ -1063,6 +1081,7 @@ class MHGAU(nn.Module):
         bf16_layer_views=None, w_ve_all_leaf=None,
         return_last_xmid: bool = False,
         return_pre_final_norm: bool = False,
+        neftune_eta: float = 0.0,
     ):
         use_bf16 = (
             ids_flat.is_cuda
@@ -1071,8 +1090,13 @@ class MHGAU(nn.Module):
         )
         dt = torch.bfloat16 if use_bf16 else torch.float32
         raw = self.embed(ids_flat).to(dt)
-        if self.training and self.emb_drop > 0.0:
-            raw = F.dropout(raw, p=self.emb_drop, training=True)
+        if self.training:
+            if self.emb_drop > 0.0:
+                raw = F.dropout(raw, p=self.emb_drop, training=True)
+            if neftune_eta > 0.0:
+                rms = raw.detach().float().pow(2).mean().add(1e-6).sqrt()
+                noise = (torch.rand_like(raw) * 2.0 - 1.0) * (float(neftune_eta) * rms).to(dt)
+                raw = raw + noise
         dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
 
         L = len(self.layers)
