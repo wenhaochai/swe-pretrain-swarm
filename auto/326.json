@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-52/native32-seq-softcap-ve",
+ "commit": "31f0e7a1222ca1db437ae5dfba8bd21b19056a44",
+ "commit_ref": "sr-52/native32-seq-softcap-ve@31f0e7a1",
  "files": [
   {
    "bytes": 10884,
@@ -18,7 +18,7 @@
  "id": "nanotb/326",
  "kind": "auto_train",
  "n": 326,
- "note": "train job4 of run 20261201-124701-1d154f27",
+ "note": "train job4 of run 20261201-124701-1d154f27 (sr-52/native32-seq-softcap-ve@31f0e7a1)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
