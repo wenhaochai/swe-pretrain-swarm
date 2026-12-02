@@ -1,8 +1,13 @@
 {
   "submission_sha256": "e4df246bc29784a9e502eb44a87db378a3060cd8be3f6126c41e78518132a36c",
-  "dev_bpb": null,
+  "dev_bpb": 0.15272037438734848,
   "job": 4,
+  "auto_id": "nanotb/305",
   "archive_bytes": 88731,
-  "notes": "Dispatched unchanged preregistered static control after job 3 completed and was published; no score known at dispatch.",
-  "status": "queued"
+  "status": "completed",
+  "steps": 3207,
+  "train_wall_seconds": 792.4405968561769,
+  "score_seconds": 31.732002846198156,
+  "total_seconds": 824.1835309842136,
+  "notes": "Completed and validated official static control (job 4, auto/305.json): 0.15272037438734848 dev_bpb_tool_args (0.155383610095806 dev_bpb) in 824.183531 s total (792.440597 s train + 31.732003 s score), 3207 steps (S1=787, S2=1835, S3=585; 994,050,048 nominal slots), raw selected over EMA on train holdout (0.124050 vs 0.124099, eval_s=4.07 s), dev_access=[], causal/stateless/roundtrip/offsets all true (max_diff=0.0)."
 }
