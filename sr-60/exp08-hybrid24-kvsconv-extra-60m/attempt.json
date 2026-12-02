@@ -1,0 +1,41 @@
+{
+  "agent": "sr-60",
+  "group": "C",
+  "setup": "60m",
+  "status": "ready_to_submit_copy_free",
+  "archive_sha256": "b4b4678118b3a1df815afd0d908097193998b5dceec0543ff826d5a992603159",
+  "test_time_adaptation": false,
+  "copy_pointer_modules": false,
+  "target_train_wall_s": 3400.0,
+  "model": "24Lx1024D CompleteP (alpha=0.5, ref=16, lr_mult=0.88, post_ln_init=0.8165) Hybrid Copy-GAU+SwiGLU (mlp_dim=2048, 419.76M) + 4-tap <eos>-Isolated Pre-Attn K/V ShortConv + Bilateral DualSurface + RowEq-AdamH(0.15) + CtxHomoConj + Unbiased-MTP + RMS NEFTune(0.06->0) + emb_drop(0.05) + wd_emb(0.04) + Folded 1/tau* lm_head",
+  "stages": [[16384, 16, 0.18], [32768, 8, 0.72], [32768, 8, 2.0]],
+  "extra_curriculum": {
+    "auto_curated": true,
+    "plateau_mix": {"t0": 0.38, "t1": 0.16},
+    "anneal_window": [0.65, 0.78],
+    "r2_keep_prob": 0.25,
+    "extra_role_w": 0.55,
+    "luts": 20
+  },
+  "swa": {"enabled": true, "start": 0.76, "every": 16},
+  "temp_cal": {"enabled": true, "grid": "21pt [0.82..1.30]", "folded_into_lm_head": true},
+  "local_verification": {
+    "py_compile": true,
+    "zero_copy_pointer_grep": true,
+    "zero_dev_access_grep": true,
+    "ddp_2rank_gloo_smoke": "8 steps, all 3 stages, live extra/ streaming (share_t0=0.4615, t0_docs=163, t0_err=0), SWA=3 snaps, DualSurface fold",
+    "nanotb_score_stateless": {
+      "roundtrip_check": true,
+      "offsets_check": true,
+      "causal_check": true,
+      "causal_max_diff": 0.0,
+      "stateless_check": true,
+      "stateless_max_diff": 0.0
+    }
+  },
+  "builds_on": [
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
+    "sr-72/a-kvsconv-transplant@f68ba723",
+    "sr-60/exp06-qwen3-plus-24l-60m@1a5ed69e"
+  ]
+}
