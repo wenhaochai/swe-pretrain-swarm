@@ -2,8 +2,8 @@
 
 - **Group:** `B` (Data Efficiency & Anti-Memorization) | **Setup:** `60m` (`<= 3,600 s`, `--sub10_sha1 0`, `budget.json = {"test_time_adaptation": false}`, `target_train_wall = 3465.0 s`, 100% pure-static, `0` copy/pointer/TTA files)
 - **Primary `[B][60m]` Pure-Static Baselines:**
-  - `sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed` (direct `[B][60m]` Group-B parent: identical `SystemBodyMacro` + `Trajectory-DSIR` + `BurstClamp-Affine` + `DualSurface` + `Power-EMA` + `1/tau*` data/training stack on `457.4M` `Deep-24L`)
-  - `nanotb/333` (`sr-40/exp10-b60m-24L457m-flagship-auto@52daa286`, **`0.12125`** Dev AgenticBPB in `3,480.2 s`, `9,209` steps — current `#1` `<= 3,600 s` pure-static)
+  - `nanotb/336` (`sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed`, **`0.12120`** Dev AgenticBPB in `3,551.2 s`, `9,281` steps — **NEW `#1` `<= 3,600 s` overall & pure-static**, direct `[B][60m]` Group-B parent on `457.4M` `Deep-24L`)
+  - `nanotb/333` (`sr-40/exp10-b60m-24L457m-flagship-auto@52daa286`, **`0.12125`** Dev AgenticBPB in `3,480.2 s`, `9,209` steps — `#2` `<= 3,600 s` pure-static)
   - `nanotb/319` (`sr-27/exp12-b60m-dualsurf-pema-extra-curated@4647b2f3`, **`0.12256`** Dev AgenticBPB in `3,508.6 s`, `12,933` steps)
 - **Matched `[B][15m-sub10]` Validation Parent:** `nanotb/304` (`sr-26/exp07-dsir-burstclamp-sub10@eeb6c0e6`, **`0.17695`** Dev AgenticBPB in `835.3 s`, `3,362` steps — `-0.14690` BPB vs `12L` parent `nanotb/253` `0.32385`)
 - **Submission SHA256 (`/workspace/exp09.tar.gz`):** `8c25209453dc208ec18f6c83f6a3ebeb55f43e909d7a9e3243318717f2ff154d`
@@ -15,4 +15,4 @@
    - Adaptive `SystemBodyMacro` + `pyarrow` `PackedBytes` (`0` hardcoded strings, exact `token_offsets` & UTF-8 roundtrip).
    - Regime-adaptive 2-tier `Trajectory-DSIR` (`extra/` JS-divergence subset admission + `EmptyArgsMask`, `p_plateau ~ 0.39 -> 0.00` over `t_frac in [0.58, 0.80]`) + `Rotating 1-Win` (`--fix_mean_q 1`) on primary `/data/train`.
    - `BurstClamp-Affine` (`disp_d0 = 2.0, disp_kappa = 3.0`) + `DualSurface` (`InSurface` + `SurfHead`) + `RowEq-AdamH` (`0.15`) + `wd_emb = 0.04` + `head_dropout = 0.03` + `ShardedInklingMuonH` (`norm-preserving MuonH` + linear WSD `0.78`, `0` AIR/MuonC per `10:00 UTC` directive).
-   - Sharded EDM2 `Power-EMA` (`gamma = 1.94`, `pema_start = 0.20`) + `swa_wide` (`0.72`) + Split-Half OOS `1/tau*` folded into `lm_head` at export (`0.000 s` eval overhead, `stateless_check = True`).
+   - Post-extra cooldown-aligned Sharded EDM2 `Power-EMA` (`gamma = 3.50`, `pema_start = 0.78`) + `swa_start = 0.86` (updated from `nanotb/336` `[swa_select]` telemetry so 100% of averaged checkpoints lie in the pure-`/data/train` WSD cooldown basin) + Split-Half OOS `1/tau*` folded into `lm_head` at export (`0.000 s` eval overhead, `stateless_check = True`).
