@@ -64,11 +64,23 @@ def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
     return newP.to(act_dtype)
 
 
-def _adamh_sharded_part1(W_sh, g_sh, mu_sh, nu_sh, clip_coef, b1: float, one_m_b2_t, bc1, bc2, eps: float):
+def _adamh_sharded_part1(
+    W_sh, g_sh, mu_sh, nu_sh, clip_coef, b1: float, one_m_b2_t, bc1, bc2, eps: float, row_eq: float = 0.0
+):
     gf = g_sh.float() * clip_coef
     mu_sh.lerp_(gf, 1.0 - b1)
     nu_sh.lerp_(gf * gf, one_m_b2_t)
     u_sh = (mu_sh / bc1) / ((nu_sh / bc2).sqrt() + eps)
+    if row_eq > 0.0:
+        priv_d = W_sh.shape[1] // 2
+        w_p = W_sh[:, :priv_d]
+        rn = w_p.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+        n_nz = (rn > 1e-7).to(rn.dtype).sum().clamp_min(1.0)
+        r_bar = (rn.sum() / n_nz).clamp_min(1e-8)
+        u_sh = torch.cat(
+            [u_sh[:, :priv_d] + float(row_eq) * ((rn - r_bar) / r_bar) * w_p, u_sh[:, priv_d:]],
+            dim=-1,
+        )
     wf = W_sh.double()
     uf = u_sh.double()
     scalars = torch.stack((uf.square().sum(), (wf * uf).sum(), wf.square().sum()))
@@ -126,6 +138,7 @@ class ShardedSplitMuonH:
         emb_wd: float = 0.0,
         adamc: bool = True,
         pema_gammas=(1.94, 6.94),
+        head_row_eq: float = 0.0,
     ):
         self.model = model
         self.rank, self.world = rank, world
@@ -136,6 +149,9 @@ class ShardedSplitMuonH:
         self.emb_wd = max(0.0, float(emb_wd))
         self.adamc = bool(adamc)
         self.pema_gammas = tuple(float(g) for g in pema_gammas)
+        self.head_row_eq = max(0.0, float(head_row_eq))
+        self.head_surface_rows = getattr(model, "_head_surface_rows", None)
+        self.head_surface_variant = int(getattr(model, "_surface_variant", 0))
         dev = model.embed.weight.device
         self.dev = dev
         self.act_dtype = (
@@ -266,6 +282,9 @@ class ShardedSplitMuonH:
         self.head_act_pad = torch.zeros((self.head_vocab_pad, D), dtype=self.act_dtype, device=dev)
         self.head_act_pad[:V].copy_(self.head.detach().to(self.act_dtype))
         self.head_act = self.head_act_pad[:V]
+        if self.head_surface_rows is not None:
+            import lexical as LEX
+            LEX.fold_surface_rows_(self.head_act, self.head_surface_rows, variant=self.head_surface_variant)
 
         self.head_sh = torch.zeros((self.head_per_rank, D), dtype=torch.float32, device=dev)
         if self.head_valid_rows > 0:
@@ -471,7 +490,9 @@ class ShardedSplitMuonH:
         gh_tmp = torch.zeros_like(self.g_head_sh)
         hm_tmp = torch.zeros_like(self.h_mu_sh)
         hn_tmp = torch.zeros_like(self.h_nu_sh)
-        u_tmp, sc_tmp = _adamh_sh1_c(h_tmp, gh_tmp, hm_tmp, hn_tmp, one, self.b1, omb2, one, one, self.eps)
+        u_tmp, sc_tmp = _adamh_sh1_c(
+            h_tmp, gh_tmp, hm_tmp, hn_tmp, one, self.b1, omb2, one, one, self.eps, self.head_row_eq
+        )
         _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
 
     @torch.no_grad()
@@ -492,6 +513,9 @@ class ShardedSplitMuonH:
         self._refresh_uvqk_leaves()
         self.head_act_pad.zero_()
         self.head_act_pad[:self.head_vocab].copy_(self.head.detach().to(self.act_dtype))
+        if self.head_surface_rows is not None:
+            import lexical as LEX
+            LEX.fold_surface_rows_(self.head_act, self.head_surface_rows, variant=self.head_surface_variant)
         self.head_sh.zero_()
         if self.head_valid_rows > 0:
             self.head_sh[:self.head_valid_rows].copy_(self.head.detach()[self.head_r0:self.head_r1].float())
@@ -793,7 +817,7 @@ class ShardedSplitMuonH:
 
         u_head_sh, head_scalars = _adamh_sh1_c(
             self.head_sh, self.g_head_sh, self.h_mu_sh, self.h_nu_sh,
-            clip_head, self.b1, one_m_b2_h, bc1_h, bc2_h, self.eps,
+            clip_head, self.b1, one_m_b2_h, bc1_h, bc2_h, self.eps, self.head_row_eq,
         )
         head_sc_work = dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM, async_op=True) if use_dist else None
 
@@ -860,4 +884,7 @@ class ShardedSplitMuonH:
                     w = self.w_act_tot[key][pos]
                     self.muon_params[oi].copy_(w.t() if self.is_transposed[oi] else w)
             self.head.copy_(self.head_act[:self.head_vocab])
+        if self.head_surface_rows is not None:
+            import lexical as LEX
+            LEX.fold_surface_rows_(self.head_act, self.head_surface_rows, variant=self.head_surface_variant)
         return stats

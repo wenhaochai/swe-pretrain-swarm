@@ -57,12 +57,12 @@ def parse_args():
     ap.add_argument("--mode", default="dev")
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--seed_offset", type=int, default=0)
-    # Pure-Static Trunk (`L=16, D=1024, mlp_dim=3072` `352M` for `[B][15m-sub10] <= 900s` & `[B][60m] <= 3600s`)
+    # Pure-Static Trunk (`Deep-24L`: `L=24, D=1024, mlp_dim=2560` `457M` zero-pad SM90 sharding for `[B][60m] <= 3600s`)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--batch", type=int, default=8)
-    ap.add_argument("--layers", type=int, default=16)
+    ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=3072)
+    ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -70,7 +70,7 @@ def parse_args():
     ap.add_argument("--rope_dim", type=int, default=32)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", default="SSSL")
-    ap.add_argument("--window_schedule", default="1024,2048,4096,-1")
+    ap.add_argument("--window_schedule", default="1024,2048,4096,8192,2048,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--unet_skips", type=int, default=1)
     ap.add_argument("--global_shift_nope", type=int, default=1)
@@ -89,7 +89,7 @@ def parse_args():
     ap.add_argument("--holo_gammas", default="0.35,0.65,0.82")
     ap.add_argument("--atom_init", type=float, default=0.25)
     # Schedule & Optimizer
-    ap.add_argument("--lr_mult", type=float, default=1.0)
+    ap.add_argument("--lr_mult", type=float, default=0.85)
     ap.add_argument("--lr_schedule", default="linear", choices=("linear", "air"))
     ap.add_argument("--air_k", type=float, default=8.0)
     ap.add_argument("--warmup", type=int, default=30)
@@ -139,9 +139,12 @@ def parse_args():
     ap.add_argument("--anneal_start", type=float, default=0.68)
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
+    ap.add_argument("--ctx_only_conj", type=int, default=1)
+    ap.add_argument("--z_loss", type=float, default=2e-4)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
+    ap.add_argument("--unbiased_mtp", type=int, default=1)
     # Group B Anti-Memorization + `AgentBOS-CTRL` + Dynamic `ExtraStream` Stack
     ap.add_argument("--extra_stream", type=int, default=1)
     ap.add_argument("--extra_p_max", type=float, default=-1.0)
@@ -166,22 +169,24 @@ def parse_args():
     ap.add_argument("--orphan_scale", type=float, default=0.42)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--surface_embed", type=int, default=1)
+    ap.add_argument("--use_surf_head", type=int, default=1)
+    ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--surface_variant", type=int, default=0)
     ap.add_argument("--emb_drop", type=float, default=0.04)
     ap.add_argument("--emb_drop_off", type=float, default=1.0)
     ap.add_argument("--emb_wd", type=float, default=0.015)
     ap.add_argument("--adamc", type=int, default=1)
     ap.add_argument("--cal_head_temp", type=int, default=1)
-    # Memorization-Gap Probes, `[B][60m]` Full-Corpus Default (`--sub10_proxy 0`), & Wall-Clock Controller (`3460s` + `~35s` score)
+    # Memorization-Gap Probes, `[B][60m]` Full-Corpus Default (`--sub10_proxy 0`), & Wall-Clock Controller (`3440s` + `~42s` score)
     ap.add_argument("--sub10_proxy", type=int, default=0)
     ap.add_argument("--meta_timeout_s", type=float, default=260.0)
     ap.add_argument("--holdout_docs", type=int, default=48)
     ap.add_argument("--seen_probe_docs", type=int, default=24)
-    ap.add_argument("--eval_at_mtoks", default="500,1000,1600,2200,2800,3200")
+    ap.add_argument("--eval_at_mtoks", default="500,1000,1500,2000,2350")
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--target_train_wall", type=float, default=3460.0)
-    ap.add_argument("--post_reserve_s", type=float, default=22.0)
+    ap.add_argument("--target_train_wall", type=float, default=3440.0)
+    ap.add_argument("--post_reserve_s", type=float, default=26.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=250)
@@ -483,7 +488,7 @@ def main():
         _d_sc = float(args.hidden) / 1024.0
         _m_sc = float(args.mlp_dim) / 1024.0
         _flop_ratio = max(0.15, (float(args.layers) * (10.0 * _d_sc * _d_sc + 3.0 * _d_sc * _m_sc)) / 192.0)
-        est_tok_s_depth = 1.38e6 / _flop_ratio
+        est_tok_s_depth = 1.52e6 / _flop_ratio
         if bool(extra_cfg.get("enabled", False)):
             p_extra_peak = ES.choose_adaptive_p_extra_peak(
                 primary_res1_toks, eff_target_wall,
@@ -642,17 +647,23 @@ def main():
         )
         model = M.MHGAU(mcfg).to(device)
         model.reset_parameters(args.seed)
-        if bool(args.surface_embed):
+        surf_rows = None
+        if bool(args.surface_embed) or bool(args.use_surf_head):
             lex_specials = tuple(ctok.special_tokens.values()) + tuple(ctok.system_bodies.values())
             surf_rows = lexical.surface_rows(
                 ctok.pb, tagger.canon_lut, lex_specials, variant=args.surface_variant
             )
+        if bool(args.surface_embed) and surf_rows is not None:
             model.attach_surface_rows(surf_rows, variant=args.surface_variant)
+            lexical.zero_non_owner_(model.embed.weight, model._surface_rows, variant=args.surface_variant)
+        if bool(args.use_surf_head) and surf_rows is not None:
+            lexical.zero_non_owner_(model.lm_head.weight, surf_rows, variant=args.surface_variant)
+            model.attach_head_surface_rows(surf_rows, variant=args.surface_variant)
         model.set_emb_drop(float(args.emb_drop))
 
         _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
         if not args.smem_ce and device.type == "cuda":
-            CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size)] = None
+            CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size, "groupb_v2")] = None
         smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, args.hidden, device) if args.smem_ce else False
 
         pema_gammas = tuple(float(x.strip()) for x in args.pema_gammas.split(",") if x.strip())
@@ -662,6 +673,7 @@ def main():
             model, rank=rank, world=world, horizon_b2=bool(args.horizon_b2),
             mom_warm_steps=200, emb_wd=float(args.emb_wd),
             adamc=bool(args.adamc), pema_gammas=pema_gammas,
+            head_row_eq=float(args.head_row_eq),
         )
         if args.compile and device.type == "cuda":
             opt.warmup_compiled_helpers()
@@ -723,7 +735,9 @@ def main():
             dtype=torch.float32, device=device,
         )
         conj_cat_lut = torch.tensor(
-            [True, False, True, True, False, False, True, True, True, True],
+            [True, False, True, True, False, False, False, False, True, False]
+            if bool(args.ctx_only_conj)
+            else [True, False, True, True, False, False, True, True, True, True],
             dtype=torch.bool, device=device,
         )
         phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
@@ -732,7 +746,9 @@ def main():
 
         ce_chunk_eff = min(int(args.ce_chunk), max_local_toks)
         ce_ws = CK.DenseBF16CEWorkspace(
-            chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=args.hidden, device=device, world=world
+            chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=args.hidden, device=device, world=world,
+            surf_rows=(model._head_surface_rows if bool(args.use_surf_head) else None),
+            surf_variant=args.surface_variant,
         )
         args_stats_out = [
             torch.zeros((), dtype=torch.float32, device=device),
@@ -855,13 +871,23 @@ def main():
                     valid2 = valid[:-1] & valid[1:]
                     w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
                     k2 = min(mtp_cap, N_loc - 1)
-                    w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
+                    if bool(args.unbiased_mtp):
+                        w2_score = torch.where(w2_cand > 0.0, w2_cand + 1e-4 * torch.rand_like(w2_cand), w2_cand)
+                        _, idx2 = torch.topk(w2_score, k=k2, largest=True, sorted=False)
+                        w2_sel = w2_cand.index_select(0, idx2)
+                    else:
+                        w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
                     w2_sum = w2_sel.sum()
                 if lam3_cur > 0.0 and N_loc >= 3:
                     valid3 = valid[:-2] & valid[1:-1] & valid[2:]
                     w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
                     k3 = min(mtp_cap, N_loc - 2)
-                    w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
+                    if bool(args.unbiased_mtp):
+                        w3_score = torch.where(w3_cand > 0.0, w3_cand + 1e-4 * torch.rand_like(w3_cand), w3_cand)
+                        _, idx3 = torch.topk(w3_score, k=k3, largest=True, sorted=False)
+                        w3_sel = w3_cand.index_select(0, idx3)
+                    else:
+                        w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
                     w3_sum = w3_sel.sum()
 
             w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum])
@@ -899,6 +925,7 @@ def main():
                 beta_cp_cur,
                 bool(selfrho_active),
                 nq_slice,
+                float(args.z_loss),
             )
             if selfrho_active and srho_slot >= 0 and srho_obj is not None:
                 flush_srho_slot(srho_slot)
@@ -910,7 +937,12 @@ def main():
             total_loss = loss_main
             if mtp_active:
                 W_det = opt.head_act.detach()
-                emb_det = model.embed.weight.detach()
+                emb_raw = model.embed.weight.detach()
+                emb_det = (
+                    lexical.compose_vocab(emb_raw, model._surface_rows, variant=model._surface_variant)
+                    if model._surface_rows is not None
+                    else emb_raw
+                )
                 if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
                     m2 = idx2.numel()
                     h2_in = h.index_select(0, idx2)
@@ -1028,7 +1060,7 @@ def main():
         base_btoks = stages[0][0] * stages[0][1]
         setup_s_pre = time.perf_counter() - t_wall0
         est_loop_s = max(10.0, eff_target_wall - float(args.post_reserve_s) - setup_s_pre)
-        est_loop_tok_s = 1.50e6 / _flop_ratio
+        est_loop_tok_s = 1.58e6 / _flop_ratio
         est_total_steps = (
             float(args.max_steps)
             if args.max_steps > 0
@@ -1360,6 +1392,11 @@ def main():
                         "lr_schedule": str(args.lr_schedule),
                         "adamc": bool(args.adamc),
                         "emb_wd": round(float(args.emb_wd), 5),
+                        "use_surf_head": bool(args.use_surf_head),
+                        "head_row_eq": round(float(args.head_row_eq), 4),
+                        "z_loss": float(args.z_loss),
+                        "ctx_only_conj": bool(args.ctx_only_conj),
+                        "unbiased_mtp": bool(args.unbiased_mtp),
                         "p_extra_peak": round(float(p_extra_peak), 4),
                         "extra_rank0": extra_final_stats,
                         "chosen": chosen_tag,

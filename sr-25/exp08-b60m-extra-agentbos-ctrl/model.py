@@ -43,8 +43,8 @@ CONFIG = dict(
     eos_id=32758,
     eot_id=-1,
     hidden=1024,
-    mlp_dim=2048,
-    layers=12,
+    mlp_dim=2560,
+    layers=24,
     heads=16,
     kv_heads=16,
     gate_groups=2,
@@ -1017,6 +1017,7 @@ class MHGAU(nn.Module):
         self._ws_dirty = True
         self._compile_disabled = False
         self._surface_rows = None
+        self._head_surface_rows = None
         self._surface_variant = 0
         self._emb_drop_p = float(c.get("emb_drop_p", 0.0))
         self.reset_parameters()
@@ -1031,21 +1032,31 @@ class MHGAU(nn.Module):
         self._surface_rows = r_dev
         self._surface_variant = int(variant)
 
+    def attach_head_surface_rows(self, rows: torch.Tensor, variant: int = 0):
+        """Attach compile-away factorized lexical surface rows (`[V, 3]`) to `lm_head` (`SurfHead`)."""
+        V_h = self.lm_head.weight.shape[0]
+        r_dev = rows[:V_h].to(device=self.lm_head.weight.device, dtype=torch.long).contiguous()
+        self._head_surface_rows = r_dev
+        self._surface_variant = int(variant)
+
     def set_emb_drop(self, p: float):
         self._emb_drop_p = max(0.0, float(p))
 
     @torch.no_grad()
     def fold_surface_rows(self):
-        """Materialize factorized lexical channels into `self.embed.weight` once at export (`0.0 s` inference cost)."""
-        if self._surface_rows is None:
-            return
-        dev = self.embed.weight.device
-        V = self.embed.weight.shape[0]
-        all_ids = torch.arange(V, device=dev, dtype=torch.long)
-        folded = lexical.embed(all_ids, self.embed.weight, self._surface_rows.to(dev), variant=self._surface_variant)
-        self.embed.weight.copy_(folded)
-        self._surface_rows = None
-        self._ws_dirty = True
+        """Materialize factorized lexical channels into `embed` & `lm_head` once at export (`0.0 s` inference cost)."""
+        if self._surface_rows is not None:
+            dev = self.embed.weight.device
+            V = self.embed.weight.shape[0]
+            all_ids = torch.arange(V, device=dev, dtype=torch.long)
+            folded = lexical.embed(all_ids, self.embed.weight, self._surface_rows.to(dev), variant=self._surface_variant)
+            self.embed.weight.copy_(folded)
+            self._surface_rows = None
+            self._ws_dirty = True
+        if self._head_surface_rows is not None:
+            lexical.fold_surface_rows_(self.lm_head.weight, self._head_surface_rows, variant=self._surface_variant)
+            self._head_surface_rows = None
+            self._ws_dirty = True
 
     @torch.no_grad()
     def strip_ctrl_embed_rows(self):
@@ -1494,7 +1505,12 @@ class _M:
             or (TK._TRITON_CPU and TK._HAS_TRITON)
         )
         head_dt = torch.bfloat16 if use_bf16 else torch.float32
-        self._W_head = model.lm_head.weight.detach().to(device=device, dtype=head_dt).contiguous()
+        w_src = (
+            lexical.compose_vocab(model.lm_head.weight.detach(), model._head_surface_rows, variant=model._surface_variant)
+            if getattr(model, "_head_surface_rows", None) is not None
+            else model.lm_head.weight.detach()
+        )
+        self._W_head = w_src.to(device=device, dtype=head_dt).contiguous()
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1525,7 +1541,7 @@ class _M:
         log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
         sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
         h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
-        W = self._W_head if self._W_head.dtype == h.dtype else self.model.lm_head.weight.to(h.dtype)
+        W = self._W_head if self._W_head.dtype == h.dtype else self._W_head.to(h.dtype)
         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
             out[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()

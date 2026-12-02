@@ -490,8 +490,8 @@ def choose_adaptive_p_extra_peak(
     est_passes = est_tot / float(max(1, primary_res1_toks))
     if est_passes >= 4.2:
         return min(0.68, max(0.30, 1.0 - 2.85 / est_passes))
-    if est_passes >= 1.8:
-        return min(0.26, max(0.16, 1.0 - 1.95 / est_passes))
+    if est_passes >= 1.6:
+        return min(0.28, max(0.22, 1.0 - 1.58 / est_passes))
     return 0.12
 
 

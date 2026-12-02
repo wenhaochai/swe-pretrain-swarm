@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "2b6885bc9a5b4434871ba32eb671f8a3975b719797f0491bde05c4de5d9c2479",
+  "submission_sha256": "8001a79a64433ca8d8fadd49cb691b421099ca0af02e4d82074d74da1b9d2c59",
   "dev_bpb": null,
-  "status": "staged ([B][60m] full-corpus confirmation --sub10_proxy 0 --target_train_wall 3420.0, <= 3600s)",
+  "status": "staged ([B][60m] full-corpus confirmation --sub10_proxy 0 --target_train_wall 3440.0, <= 3600s)",
   "closest": "sr-25/exp07-b15m-sub10-extra-agentbos-ctrl@77525ffe",
-  "new": "Group B [B][60m] full-corpus confirmation of sr-25/exp07-b15m-sub10-extra-agentbos-ctrl (--sub10_proxy 0, --target_train_wall 3420.0, --post_reserve_s 16.0): pure-static 352.44M (16Lx1024x3072) MHGAU + Semantic 8-Slot AgentBOS-CTRL + Dynamic ExtraStream.",
-  "notes": "Full-corpus [B][60m] confirmation rung of the Group B [B][15m-sub10] -> [B][60m] ladder."
+  "new": "Group B [B][60m] full-corpus confirmation (--sub10_proxy 0, budget.json seconds=3600, TTA=false): pure-static Deep-24L 457.37M (L=24, D=1024, M=2560 zero-pad SM90 sharding) MHGAU + Semantic 8-Slot AgentBOS-CTRL + Dynamic 1-pass ExtraStream + Bilateral DualSurface (InSurface + SurfHead + zero_non_owner_ + RowEq-AdamH=0.15) + AdamC emb_wd=0.015 + z_loss=2e-4 + ctx_only_conj=1 + Unbiased-MTP + 11-arm SphereSWA/Power-EMA(1.94,6.94) + TempCal.",
+  "notes": "Full-corpus [B][60m] confirmation rung of the Group B [B][15m-sub10] -> [B][60m] ladder (zero copy/pointer/TTA add-ons)."
 }
