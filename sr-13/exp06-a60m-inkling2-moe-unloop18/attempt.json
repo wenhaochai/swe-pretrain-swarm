@@ -1,0 +1,14 @@
+{
+  "submission_sha256": "c9cfa22bba87359a27b9b9fc0b6000e37fa6fa6b8f77a475aae6b7f55ec3f00b",
+  "archive_bytes": 115665,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "tier": "[A][60m]",
+  "arch": "Inkling2MoE (Unlooped 18L x 1024D x 1p, 521.20M total / 308.86M active = 1.0004x Dense 18L)",
+  "target_train_wall": 3435.0,
+  "undeclared_wall_cap": 3480.0,
+  "budget": {
+    "test_time_adaptation": false
+  },
+  "notes": "[A][60m] Pure-static Unlooped 18L x 1024D x 1p Inkling2MoE (521.20M physical / 308.86M active == 1.0004x Dense 18L active FLOPs/params; superseding looped exp05 per 13:30/15:40/17:00 UTC owner directives where L1 0.15291 beat L3 0.19464 by -0.04173 BPB in 1h). Unique MoE arm against 8 swarm Dense 18L x 1p controls (KERNELS.md 18:48 UTC): first_k_dense=3 SoftcappedSwiGLU(1024,2752) + layers 3..17 Shared SoftcappedSwiGLU(1024,1536) + Top-2/8 Routed SoftcappedSwiGLU(1024,768) via torch._grouped_mm, Sigmoid-SqrtGate (1.000x MuonH variance lock), Krajewski (K/E)**0.30 expert LR scaling, Borkar 1.25/sqrt(D) router LR, Loss-Free Router Bias frozen at swa_start=0.80, SplitBandInklingAttn (near <1024 Triton rel_bias + runtime-parity-gated Hopper FA3 / aten FA2 far >=1024 LSE merge), BlockAttnRes (-27% HBM), dynamic+static 4-tap causal sconv, FusedDenseBF16CE (0 B scratch) + DualSurface + ToolCallMTPAdapter, IsoHomoCopyTikTok V=32768, runtime \u00a71.2-compliant /data/train/extra pool (extra_end_frac=0.78), progressive 16Kx16 -> 32Kx8 -> 32Kx8x2, PEMA + Sphere-SWA + unseen-repo tau fold + fold_surface_rows(). Verified 2-rank DDP MoE & Dense (--moe_enable {1,0}), dev_access=0, and official nanotb.score --stateless with NANOTB_MIN_WINDOW=32768 (causal=0.0, stateless=0.0, roundtrip=True, offsets=True, TTA=False)."
+}
