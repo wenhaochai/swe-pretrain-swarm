@@ -6,7 +6,7 @@
   "budget_seconds": 3600,
   "test_time_adaptation": false,
   "submission_archive": "/workspace/exp09_inkling_hydra_v2.tar.gz",
-  "submission_sha256": "5bebda65531e6b12aa636a222fed54125a294a7bae448a3dbc54245c2981712d",
+  "submission_sha256": "d2b24883e4d1e11e9a895835e03729d20966c833b56b385532c739c398818535",
   "architecture": {
     "family": "inkling_2_mini",
     "loop_num_passes": 1,
@@ -26,15 +26,19 @@
     "use_canon_d": true,
     "use_q_sconv": true,
     "indep_head": true,
+    "head_bias_mode": "argsonly_lse0_mass8",
+    "extra_anneal_end": 0.76,
+    "pema_start": 0.78,
     "reorig_pema": true,
-    "extra_tail_only_strip": true
+    "extra_tail_only_strip": true,
+    "score_cuda_bf16_precast": true
   },
   "preflight": {
-    "judge_check_submission": "PASS",
     "forbidden_strings": 0,
-    "split_ckpt_parity": "0.00e+00 fwd & bwd",
-    "reorig_pema_snap0_weight": 6.252e-10,
-    "ddp_2rank_smoke": "PASS (steps=3, val_bpb 4.3300 -> 4.2868 -> cal 4.2404)",
+    "sys_modules_hits": 0,
+    "spec_from_file_location": "PASS",
+    "ddp_8rank_teardown_smoke": "PASS (all 8 ranks exited 0 cleanly through barrier + destroy_process_group)",
+    "ddp_2rank_smoke": "PASS (argsonly_lse0 lse=0.000000, anneal=[0.58,0.76], swa/pema/single_cal)",
     "roundtrip_check": true,
     "offsets_check": true,
     "causal_check": true,

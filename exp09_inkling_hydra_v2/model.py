@@ -2636,23 +2636,28 @@ def _load_mhgau_ckpt(mcfg: dict, wpath: str, device) -> MHGAU:
 
 
 def _load_inkling_ckpt(mcfg: dict, wpath: str, device) -> Inkling2Mini:
+    dev = torch.device(device)
     try:
         with torch.device("meta"):
             m = Inkling2Mini(mcfg, init_weights=False)
-        sd = torch.load(wpath, map_location=device, weights_only=True)
+        sd = torch.load(wpath, map_location=dev, weights_only=True)
         if "head_bias" not in sd:
-            sd["head_bias"] = torch.zeros(int(mcfg["vocab"]), dtype=torch.float32, device=device)
+            sd["head_bias"] = torch.zeros(int(mcfg["vocab"]), dtype=torch.float32, device=dev)
         m.load_state_dict(sd, assign=True)
-        m.eval()
-        return m
     except Exception:
-        m = Inkling2Mini(mcfg, init_weights=False).to(device)
-        sd = torch.load(wpath, map_location=device)
+        m = Inkling2Mini(mcfg, init_weights=False).to(dev)
+        sd = torch.load(wpath, map_location=dev)
         if "head_bias" not in sd:
-            sd["head_bias"] = torch.zeros(int(mcfg["vocab"]), dtype=torch.float32, device=device)
+            sd["head_bias"] = torch.zeros(int(mcfg["vocab"]), dtype=torch.float32, device=dev)
         m.load_state_dict(sd)
-        m.eval()
-        return m
+    m.eval()
+    if dev.type == "cuda":
+        # Score-time CUDA-only trunk Linear BF16 precast: bit-exact with inline .to(bfloat16), avoids per-call copies.
+        for blk in m.layers:
+            for sub in blk.modules():
+                if isinstance(sub, nn.Linear):
+                    sub.weight.data = sub.weight.data.to(torch.bfloat16)
+    return m
 
 
 def _load_member_ckpt(mcfg: dict, wpath: str, device):
