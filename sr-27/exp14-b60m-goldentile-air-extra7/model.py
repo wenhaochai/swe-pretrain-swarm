@@ -982,7 +982,7 @@ class MHGAULayer(nn.Module):
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -998,7 +998,8 @@ class MHGAU(nn.Module):
         self._compile_disabled = False
         self.surface_rows = None
         self.head_surface_rows = None
-        self.reset_parameters()
+        if init_weights:
+            self.reset_parameters()
 
     def embed_tokens(self, ids: torch.Tensor) -> torch.Tensor:
         rows = getattr(self, "surface_rows", None)
@@ -2075,6 +2076,17 @@ class _EnsembleM:
         return out.view(B, T, self.vocab)
 
 
+def _fast_load_mhgau(cfg_m: dict, pt_path: str, device) -> MHGAU:
+    with torch.device("meta"):
+        m = MHGAU(cfg_m, init_weights=False)
+    sd = torch.load(pt_path, map_location=device, weights_only=True)
+    m.load_state_dict(sd, assign=True)
+    m._const_one = torch.ones(1, dtype=torch.float32, device=device)
+    m._const_zero = torch.zeros(1, dtype=torch.float32, device=device)
+    m.eval()
+    return m
+
+
 def load(out_dir, device):
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f_cfg:
         cfg = json.load(f_cfg)
@@ -2088,23 +2100,12 @@ def load(out_dir, device):
 
     ens_cfg = cfg.get("ensemble", {})
     if isinstance(ens_cfg, dict) and bool(ens_cfg.get("enabled", False)):
-        model_a = MHGAU(cfg["model_a"]).to(device)
-        sd_a = torch.load(os.path.join(out_dir, "model_a.pt"), map_location=device)
-        model_a.load_state_dict(sd_a)
-        model_a.eval()
-
-        model_b = MHGAU(cfg["model_b"]).to(device)
-        sd_b = torch.load(os.path.join(out_dir, "model_b.pt"), map_location=device)
-        model_b.load_state_dict(sd_b)
-        model_b.eval()
-
+        model_a = _fast_load_mhgau(cfg["model_a"], os.path.join(out_dir, "model_a.pt"), device)
+        model_b = _fast_load_mhgau(cfg["model_b"], os.path.join(out_dir, "model_b.pt"), device)
         ctx_len = int(cfg["model_a"]["seq_len"])
         return _EnsembleM(model_a, model_b, tok, device, ctx_len, ens_cfg)
 
-    model = MHGAU(cfg["model"]).to(device)
-    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
-    model.load_state_dict(sd)
-    model.eval()
+    model = _fast_load_mhgau(cfg["model"], os.path.join(out_dir, "model.pt"), device)
     dyn_cfg = cfg.get("dyn_eval", {"enabled": False, "lr_head": 0.0})
     fisher_path = os.path.join(out_dir, "head_fisher.pt")
     head_fisher = torch.load(fisher_path, map_location=device) if os.path.isfile(fisher_path) else None
