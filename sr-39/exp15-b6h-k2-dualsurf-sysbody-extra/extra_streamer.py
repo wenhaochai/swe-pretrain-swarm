@@ -32,9 +32,12 @@ import numpy as np
 
 DEFAULT_TIER_WEIGHTS = {
     ("b4", 1): 2.00,
+    ("b3", 1): 1.30,
+    ("c8", 1): 1.20,
     ("b1", 1): 1.20,
-    ("b3", 1): 0.90,
-    ("a", 1): 0.60,
+    ("c11", 1): 1.00,
+    ("c12", 1): 1.00,
+    ("a", 1): 0.75,
     ("b4", 0): 0.40,
     ("b1", 0): 0.35,
     ("b3", 0): 0.25,
@@ -43,6 +46,16 @@ DEFAULT_TIER_WEIGHTS = {
     ("b3", 2): 0.70,
     ("a", 2): 0.60,
 }
+
+
+def normalize_extra_text(text: str, subset: str) -> str:
+    """Losslessly aligns OpenHands-twin c8/c11/c12 tool names (`bash`->`execute_bash`, `submit`->`finish`) to /data/train schema."""
+    if subset in ("c8", "c11", "c12"):
+        if '<tool_call>\n{"name": "bash",' in text:
+            text = text.replace('<tool_call>\n{"name": "bash",', '<tool_call>\n{"name": "execute_bash",')
+        if '<tool_call>\n{"name": "submit",' in text:
+            text = text.replace('<tool_call>\n{"name": "submit",', '<tool_call>\n{"name": "finish",')
+    return text
 
 
 def norm_repo_key(repo: str) -> str:
@@ -484,6 +497,7 @@ class ExtraShardStreamer:
                             if not txt or "<think>" not in txt:
                                 src_skip_nothink += 1
                                 continue
+                            txt = normalize_extra_text(txt, sub)
                             lg = str(d.get("language") or "unk").lower()
                             pending_texts.append(txt)
                             pending_langs.append(lg)
@@ -518,7 +532,7 @@ class ExtraShardStreamer:
                                         and (res_mode == 2 or (res_mode == 1 and r_val == 1) or (res_mode == 0 and r_val != 1))
                                         and (not rk or rk not in self.holdout_repos_norm)
                                     ):
-                                        pending_texts.append(txt)
+                                        pending_texts.append(normalize_extra_text(txt, sub))
                                         pending_langs.append(str(d.get("language") or "unk").lower())
                                 except Exception:
                                     pass
