@@ -1,0 +1,11 @@
+{
+  "branch": "sr-53/macro-trunk-eval",
+  "builds_on": "sr-53/macro-area-cache@d88e63ec0",
+  "issue": "9c6d030",
+  "status": "two-cpu-rank-equivalence-only",
+  "rank0_scalar_reads_dense_case": [7, 4],
+  "cpu_full_eval_B_over_A": [1.008175927, 3.771200825],
+  "cpu_full_eval_A2_over_A": [0.534225795, 1.034286443],
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
