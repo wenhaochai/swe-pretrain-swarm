@@ -34,6 +34,13 @@ def export(archive, src):
                     dst.write(tar.extractfile(m).read())
     subprocess.run(['git', '-C', str(src), 'apply', str(HERE/'fit_pointer.patch')], check=True)
 
+    # Replay-only marker directly before the real outcome broadcast.
+    path = src/'fit_pointer.py'
+    text = path.read_text()
+    send = '        dist.broadcast(outcome, src=0)'
+    assert text.count(send) == 1
+    path.write_text(text.replace(send, '        if rank == 0: print("[pointer_send]", int(outcome.item()), flush=True)\n' + send))
+
 
 def worker(src, root, case, rank):
     sys.path.append(str(src))  # isolated, allowlisted source only
@@ -99,7 +106,12 @@ def run_case(src, root, case):
     else:
         err = 'RuntimeError: rank 0 pointer save/log failed'
         assert codes == [1,1] and all(log.rstrip().endswith(err) for log in logs), logs
-        assert f'Parent directory {root/case} does not exist' in logs[0], logs[0]
+        log = logs[0]
+        assert (log.index('Traceback (most recent call last):')
+                < log.index('torch.save(head.state_dict()')
+                < log.index(f'Parent directory {root/case} does not exist')
+                < log.index('[pointer_send] -1') < log.index(err)), log
+        row['rank0_traceback_before_failed_broadcast'] = True
         assert all('saved=True' not in log and 'VERIFIED ' not in log for log in logs)
         assert not (root/case/'pointer.pt').exists()
         row.update(error_both=err, saved_true_reports=0, pointer_file=False)

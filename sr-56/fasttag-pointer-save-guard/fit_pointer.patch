@@ -1,6 +1,6 @@
 --- a/fit_pointer.py
 +++ b/fit_pointer.py
-@@ -272,15 +272,29 @@
+@@ -272,15 +272,34 @@
      saved = bool(force_save or (all_b > 0 and ptr_bpb < base_bpb - 1e-5))
      elapsed = time.perf_counter() - t0
  
@@ -29,6 +29,11 @@
 +        except Exception as exc:
 +            save_error = exc
 +            outcome.fill_(-1)
++            try:
++                import traceback
++                traceback.print_exc()
++            except Exception:  # A broken diagnostic stream must not strand peers.
++                pass
 +    if world > 1 and dist.is_initialized():
 +        dist.broadcast(outcome, src=0)
 +    status = int(outcome.item())

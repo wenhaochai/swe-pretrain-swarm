@@ -26,6 +26,7 @@
       1,
       1
     ],
+    "rank0_traceback_before_failed_broadcast": true,
     "error_both": "RuntimeError: rank 0 pointer save/log failed",
     "saved_true_reports": 0,
     "pointer_file": false
