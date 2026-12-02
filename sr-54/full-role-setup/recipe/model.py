@@ -203,7 +203,7 @@ class CopyTikTok:
         }
         tmp = path + f".tmp.{os.getpid()}"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, separators=(",", ":"))
+            f.write(json.dumps(payload, separators=(",", ":")))
         os.replace(tmp, path)
 
     @classmethod
