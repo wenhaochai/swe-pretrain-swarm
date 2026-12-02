@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "4dd5b8813c08c21429c88269a503fe30c5845fe1928b8bddf5fedc9e34d1f91b",
+  "seed": 0,
+  "status": "staged",
+  "group": "B",
+  "budget_tier": "60m",
+  "closest": "sr-24/exp06-b60m-extra-think-res1-curric@c2bdac05",
+  "builds_on": "sr-24/exp06-b60m-extra-think-res1-curric@c2bdac05, sr-24/exp04-b15m-sub10-postadamh-surf@b726abe6, sr-28/exp02-abl-static-3600s@d589025e, sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, sr-19/exp06b-b15m-sub10-golden-parttile, sr-51/surface-emb, sr-53/system-body-token@d0609844",
+  "literature_issue": "8895dd4, 1c14763",
+  "new": "[B][60m] Strict 1-flag paired treatment (--lex_dmsnr 0 vs exp06_b60m@c2bdac05 --lex_dmsnr 1) on 327.28M (16L x 1024D x 2560M) pure-static trunk (target_train_wall=3460.0s, tta=False, zero external logit modules): preserves repo_disjoint_halves=1 (identical batch packing and data stream) and sharded_emb_active=True (identical ZeRO-1 sharded embed.weight AdamW path and wd_emb=0.05) while disabling solely the PG_A/PG_B cross-half cosine gate that starved embed.weight LR by 20x (w_e=0.055 in nanotb/242) and rare lm_head rows by 17x (w_h=0.091..0.125) and removing 4 half-world all_reduces + 2 P2P swaps per step.",
+  "notes": "Verified on 2-rank loopback DDP smoke (happy-path Stage 1->2->3 + forced-failure --extra_timeout_s -1 fallback) + official nanotb.score --gpus 0 --stateless (offsets_check=True, roundtrip_check=True, causal max_diff=0.0, stateless max_diff=0.0, tta=False, zero dev-split access). Citations: Parascandolo et al. 2020 (arXiv:2009.00329); Kosson et al. 2023 (arXiv:2305.17212); Hu et al. 2024 (arXiv:2404.06395); Muennighoff et al. 2023 (arXiv:2305.16264); Guo et al. 2017 (arXiv:1706.04599)."
+}
