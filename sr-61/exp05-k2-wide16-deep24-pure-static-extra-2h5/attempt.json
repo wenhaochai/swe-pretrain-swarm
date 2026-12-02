@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "19501344714364ea40448cc57834b405ff22b9f8c72c03e967ecb71ee3430a17",
+  "dev_bpb": null,
+  "status": "staged_fastlane_backup",
+  "notes": "[C][2.5h] 977.6M Pure-Static K=2 Heterogeneous MHGAU (m0: 16L D=1280 482.5M + m1: 24L D=1024 495.1M) with uncapped RowEq-AdamH(0.15) + SM90 fused z-loss, Scale-Invariant Target Log-Marginal lm_head Bias (Menon et al. ICLR 2021; sr-56/static-head-marginal), Bilateral DualSurface + [D//4:D//2] PMI SVD init, SystemBodyMacro + PyArrow SourceDecoder, curated full-EOF /data/train/extra/ ({b4,b1,b3} Tier-0 + {a} csys=1 Tier-1 + ExtraRoleGate) WSD-annealed to 100% /data/train over [0.66, 0.76] (Muennighoff et al. NeurIPS 2023), /mean_q sampler fix, LR-integral FBall(0.91) + AdamC (Kosson et al. 2026; arXiv:2506.02285), shard-local EDM2 Power-EMA + Sphere-SWA OOS gate (Karras et al. CVPR 2024), and meta-device checkpoint loading (0 scanner hits, test_time_adaptation=false)."
+}
