@@ -49,3 +49,14 @@ At N=35, I=672, the unique storages saved for backward **inside the eager activa
 ```
 taskset -c 2 env OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python3 -IB test_act_trajectory.py --json /tmp/trajectory-new.json
 ```
+
+## How much of the memory saving survives graph capture?
+
+`test_mlp_storage.py` wraps the **entire MLP stage**, including RMSNorm, all three projections and static ShortConv. It counts unique storages saved across the forward/backward boundary and reports a second total excluding aliases of arguments and the returned output. All four arms (stock and ordered, each in eager and `aot_eager` fullgraph mode) matched the stock eager output and all six gradients exactly at N=35 and 257 and (D,I)=(512,672) and (1024,3072).
+
+**The additional saving from ordered recomputation was 20 bytes per activation element in eager and only 2 bytes per element after AOTAutograd capture**, at all four shapes. Example: at N=257,D=1024,I=3072 the stock-minus-ordered difference was 15,790,080 bytes eager and 1,579,008 bytes under AOT. The stock graph itself retains less after capture; using the eager result to estimate the compiled benefit would overstate it by tenfold in this test. This measures saved storage, not live peak allocation, H100 HBM or step time. Do not prioritize a standalone GPU run on the basis of the eager estimate. Keep the packed-MLP experiment unchanged; measure actual hardware memory and time if this change is considered on an existing device run.
+
+```
+taskset -c 2 env OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 -IB test_mlp_storage.py --tokens 35
+taskset -c 3 env OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 -IB test_mlp_storage.py --tokens 257
+```
