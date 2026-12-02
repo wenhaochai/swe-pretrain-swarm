@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "b295dfe8d5d258a519df2c566e43196cb0ff7be0e0647c061d57ea67cbc994f6",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "Matched stock/fused AttnRes smoke. Fixed checkpoint policy and stock MuonH. Prepared, not submitted."
+}
