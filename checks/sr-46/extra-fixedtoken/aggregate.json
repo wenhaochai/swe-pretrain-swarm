@@ -1,0 +1,326 @@
+{
+  "data": {
+    "main_read": 112,
+    "main_held_unique_texts": 22,
+    "main_fit": {
+      "rows": 90,
+      "repos": 70,
+      "bytes": 16828041,
+      "ordered_hash": "ffd5d8440e820c9af35a3e286443654ca19f0a5ee13b84f34d324344b6cbfe37"
+    },
+    "main_eval": {
+      "rows": 12,
+      "repos": 12,
+      "bytes": 1479260,
+      "ordered_hash": "43574fdf890a66c8207e5cf7eae3c84f7017bc76bfb39ed8407787dc1e6f8561"
+    },
+    "extra_fit": {
+      "b2": {
+        "rows": 40,
+        "repos": 40,
+        "bytes": 10166140,
+        "ordered_hash": "40954a1ce7a8265aaf5d0f790092a503a4f5cc1ac3ac03bef8c1219e37a7065f"
+      },
+      "b5": {
+        "rows": 40,
+        "repos": 36,
+        "bytes": 11492565,
+        "ordered_hash": "ee8eb29c5b9202bfdf75469c505bf96c4ef84aabf06f1d68b7994bfe5ace91f1"
+      },
+      "c10": {
+        "rows": 40,
+        "repos": 40,
+        "bytes": 9439947,
+        "ordered_hash": "d6888a89820585a7649b3e64ac5a230c95f204a0901439da2a3de0188561ff77"
+      }
+    },
+    "sources": {
+      "a": {
+        "read": 80,
+        "held_fold": 40,
+        "actual_eval_repo": 0,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 5447725,
+        "aligned_bytes": 509268,
+        "aligned_density": 0.09348269231651744
+      },
+      "b1": {
+        "read": 61,
+        "held_fold": 21,
+        "actual_eval_repo": 5,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 5473639,
+        "aligned_bytes": 615794,
+        "aligned_density": 0.11250175614431276
+      },
+      "b2": {
+        "read": 53,
+        "held_fold": 13,
+        "actual_eval_repo": 0,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 10166140,
+        "aligned_bytes": 2569196,
+        "aligned_density": 0.2527208950496452
+      },
+      "b3": {
+        "read": 55,
+        "held_fold": 15,
+        "actual_eval_repo": 0,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 7845337,
+        "aligned_bytes": 998843,
+        "aligned_density": 0.1273167742826089
+      },
+      "b4": {
+        "read": 59,
+        "held_fold": 19,
+        "actual_eval_repo": 4,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 9686063,
+        "aligned_bytes": 1251736,
+        "aligned_density": 0.12923062755218503
+      },
+      "b5": {
+        "read": 53,
+        "held_fold": 13,
+        "actual_eval_repo": 5,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 11492565,
+        "aligned_bytes": 2774199,
+        "aligned_density": 0.24139076002615603
+      },
+      "c1": {
+        "read": 55,
+        "held_fold": 15,
+        "actual_eval_repo": 4,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 9541682,
+        "aligned_bytes": 0,
+        "aligned_density": 0.0
+      },
+      "c10": {
+        "read": 54,
+        "held_fold": 14,
+        "actual_eval_repo": 6,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 9439947,
+        "aligned_bytes": 1929366,
+        "aligned_density": 0.20438313901550506
+      },
+      "c11": {
+        "read": 54,
+        "held_fold": 14,
+        "actual_eval_repo": 8,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 8523305,
+        "aligned_bytes": 351710,
+        "aligned_density": 0.04126450948311717
+      },
+      "c12": {
+        "read": 68,
+        "held_fold": 28,
+        "actual_eval_repo": 6,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 4112115,
+        "aligned_bytes": 192076,
+        "aligned_density": 0.046709783165110895
+      },
+      "c2": {
+        "read": 54,
+        "held_fold": 14,
+        "actual_eval_repo": 1,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 3704090,
+        "aligned_bytes": 0,
+        "aligned_density": 0.0
+      },
+      "c3": {
+        "read": 49,
+        "held_fold": 9,
+        "actual_eval_repo": 1,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 4713210,
+        "aligned_bytes": 0,
+        "aligned_density": 0.0
+      },
+      "c4": {
+        "read": 49,
+        "held_fold": 9,
+        "actual_eval_repo": 3,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 8612793,
+        "aligned_bytes": 0,
+        "aligned_density": 0.0
+      },
+      "c5": {
+        "read": 60,
+        "held_fold": 20,
+        "actual_eval_repo": 4,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 3521108,
+        "aligned_bytes": 0,
+        "aligned_density": 0.0
+      },
+      "c6": {
+        "read": 47,
+        "held_fold": 7,
+        "actual_eval_repo": 1,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 8904387,
+        "aligned_bytes": 0,
+        "aligned_density": 0.0
+      },
+      "c7": {
+        "read": 56,
+        "held_fold": 16,
+        "actual_eval_repo": 6,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 5186889,
+        "aligned_bytes": 0,
+        "aligned_density": 0.0
+      },
+      "c8": {
+        "read": 53,
+        "held_fold": 13,
+        "actual_eval_repo": 0,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 8998871,
+        "aligned_bytes": 477421,
+        "aligned_density": 0.05305343303621088
+      },
+      "c9": {
+        "read": 48,
+        "held_fold": 8,
+        "actual_eval_repo": 0,
+        "fit": 40,
+        "positive": 40,
+        "bytes": 12768852,
+        "aligned_bytes": 948992,
+        "aligned_density": 0.0743208551559686
+      },
+      "d1": {
+        "read": 80,
+        "missing_repo": 80,
+        "fit": 0,
+        "positive": 0,
+        "bytes": 0,
+        "aligned_bytes": 0,
+        "aligned_density": 0.0
+      },
+      "d2": {
+        "read": 80,
+        "missing_repo": 80,
+        "fit": 0,
+        "positive": 0,
+        "bytes": 0,
+        "aligned_bytes": 0,
+        "aligned_density": 0.0
+      }
+    },
+    "selected": [
+      "b2",
+      "b5",
+      "c10"
+    ],
+    "main_tool_types": 4,
+    "vocab_size": 513,
+    "vocab_hash": "9dfd76664f4b618441f3e3648ce8637a3616e9c9429ce2543757ed32770d53c9",
+    "main_fit_tokens": 12517766,
+    "extra_fit_tokens": {
+      "b2": 7847833,
+      "b5": 8213506,
+      "c10": 7192856
+    }
+  },
+  "eval": {
+    "tokens": 1091226,
+    "arg_tokens": 130577,
+    "arg_bytes": 165953,
+    "arg_spans": 313,
+    "windows_with_args": 2366
+  },
+  "steps": 96,
+  "T": 128,
+  "batch": 4,
+  "train_targets_per_arm": 49152,
+  "seeds": {
+    "4601": {
+      "extra_windows": {
+        "b2": 37,
+        "b5": 32,
+        "c10": 27
+      },
+      "target_bytes": {
+        "main_only": 66167,
+        "mixed": 66169,
+        "common_main": 49829,
+        "mixed_extra": 16340
+      },
+      "main_only": {
+        "bits": 670329.6794438385,
+        "bpb": 4.039274248997238
+      },
+      "mixed": {
+        "bits": 667931.8136474146,
+        "bpb": 4.024825183319462
+      },
+      "delta": -0.01444906567777604
+    },
+    "4602": {
+      "extra_windows": {
+        "c10": 32,
+        "b5": 37,
+        "b2": 27
+      },
+      "target_bytes": {
+        "main_only": 65539,
+        "mixed": 65533,
+        "common_main": 49092,
+        "mixed_extra": 16441
+      },
+      "main_only": {
+        "bits": 667583.0298114277,
+        "bpb": 4.02272348081341
+      },
+      "mixed": {
+        "bits": 669424.1648414423,
+        "bpb": 4.033817796854786
+      },
+      "delta": 0.011094316041376118
+    }
+  },
+  "versions": {
+    "torch": "2.10.0+cu128",
+    "numpy": "2.5.5",
+    "python": "3.12.11 (main, Aug 14 2025, 16:21:23) [Clang 20.1.4 ]"
+  },
+  "script_sha256": "411b8dc7cdf70b867c35ec0255a2956fd700e4bb22c5a10ec67282077e446816",
+  "judge_sha256": {
+    "score.py": "818a91e8cc39be1da9935b0c72911442623cc14e46e7c56ead5b69ca885c0409",
+    "bpb.py": "59a3976ed22f5df8839bb932986cf31724342754b158f6a76f1bca0679fb6c10"
+  },
+  "parameters": 141441,
+  "mean": {
+    "main_only": 4.030998864905324,
+    "mixed": 4.029321490087124
+  },
+  "mean_delta": -0.0016773748181995174,
+  "seconds": 168.80699052009732
+}
