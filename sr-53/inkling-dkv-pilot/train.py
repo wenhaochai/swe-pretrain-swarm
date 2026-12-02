@@ -8,6 +8,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 sys.path.append(os.environ.get('NANOTB_ROOT','/task'))
 from nanotb import clock
 import model as M
+from rank_guard import root_status
 from optim import MuonH
 from paired_ce import ExplicitCE,reference
 
@@ -29,7 +30,11 @@ def main():
     if a.cpu_smoke: torch.set_num_threads(1)
     else: torch.cuda.set_device(device)
     if world>1: dist.init_process_group('gloo' if a.cpu_smoke else 'nccl')
-    a.out.mkdir(parents=True,exist_ok=True);clock.init(str(a.out));torch.manual_seed(a.seed)
+    def init_clock():
+        a.out.mkdir(parents=True,exist_ok=True);clock.init(str(a.out))
+    root_status(device,'clock init',init_clock)
+    if rank!=0:clock.init(str(a.out))
+    torch.manual_seed(a.seed)
     if not a.cpu_smoke:
         from dkv_gpu_gate import gate
         gate()
@@ -46,20 +51,31 @@ def main():
         arm=('four','eight')[step%2] if step<2 else ('four','eight','eight','four')[((step-2)//4)%4]
         M.DKV_WARPS=8 if arm=='eight' and not a.reference_only else 4
         wrap.zero_grad(set_to_none=True);clock.start();t=time.monotonic();loss=run(ids,cu,mx);loss.backward();opt.step(.006,.002)
-        go=clock.stop();dt=time.monotonic()-t
+        try:
+            go=clock.stop();dt=time.monotonic()-t
+        except OSError:
+            # clock.jsonl writes follow the clock's own broadcast. Propagate via MAX.
+            import traceback
+            try:traceback.print_exc()
+            except Exception:pass
+            go=False;dt=float('inf')
         metric=torch.tensor(dt,device=device,dtype=torch.float64)
         if world>1: dist.all_reduce(metric,op=dist.ReduceOp.MAX)
-        rec=dict(step=step,arm=arm,dkv_warps=M.DKV_WARPS,step_s=metric.item(),loss=loss.item());rows.append(rec)
-        if rank==0: print(json.dumps(rec),flush=True)
-        step+=1
-        stop=torch.tensor(int(not go or (step>=18 if a.cpu_smoke else time.monotonic()-start>=540)),device=device)
-        if world>1: dist.broadcast(stop,src=0)
-        if stop.item():break
-    if rank==0:
+        elapsed=metric.item()
+        if elapsed==float('inf'):raise RuntimeError('clock stop I/O failed')
+        def record():
+            rec=dict(step=step,arm=arm,dkv_warps=M.DKV_WARPS,step_s=elapsed,loss=loss.item());rows.append(rec);print(json.dumps(rec),flush=True)
+            return not go or (step+1>=18 if a.cpu_smoke else time.monotonic()-start>=540)
+        stop=root_status(device,'step report',record);step+=1
+        if stop:break
+    def save():
         torch.save(wrap.net.state_dict(),a.out/'model.pt');(a.out/'config.json').write_text(json.dumps(dict(model=c)))
         shutil.copyfile(a.data/'tokenizer'/'tokenizer.json',a.out/'tokenizer.json')
         used=rows[2:2+(max(0,len(rows)-2)//16)*16];speeds={k:1/statistics.median(r['step_s'] for r in used if r['arm']==k) for k in ('four','eight')} if used else {}
         (a.out/'dkv_timing.json').write_text(json.dumps(dict(steps=rows,complete_cycles=len(used)//16,steps_per_second=speeds)))
-    if world>1:dist.barrier();dist.destroy_process_group()
+    root_status(device,'save',save)
 
-if __name__=='__main__':main()
+if __name__=='__main__':
+    try:main()
+    finally:
+        if dist.is_initialized():dist.destroy_process_group()

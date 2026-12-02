@@ -7,6 +7,9 @@ import torch.distributed as dist
 sys.path.insert(0,str(Path(__file__).resolve().parent));from interior_gpu_gate import case,report,M
 
 
+from rank_guard import root_status
+
+
 def prepare(cpu,w,device):
     q,k,v,r,s,ds=[x.to(device) for x in cpu];n,h,d=q.shape;kv=k.shape[1]
     cuts=torch.cat((ds.unique_consecutive(),ds.new_tensor([n])))
@@ -37,7 +40,7 @@ def gate():
                 for _ in range(16):launch(*pairs[0],8 if label==2 else 4)
                 b.record();b.synchronize();times[i,label]=a.elapsed_time(b)/16
         times=times.to(device);dist.all_reduce(times,op=dist.ReduceOp.MAX)
-        if rank==0:print(json.dumps(dict(kernel='dkv',window=w,max_rank_ms=times.tolist(),ratios=report(times.cpu()))),flush=True)
+        root_status(device,'gate report',lambda:print(json.dumps(dict(kernel='dkv',window=w,max_rank_ms=times.tolist(),ratios=report(times.cpu()))),flush=True))
 
 if __name__=='__main__':
     torch.set_num_threads(1);torch.cuda.set_device(int(os.environ['LOCAL_RANK']));dist.init_process_group('nccl')
