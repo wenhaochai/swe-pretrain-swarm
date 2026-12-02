@@ -59,8 +59,8 @@ Arms alternated ABBA and the tables report medians. Fused AttnRes and the sconv 
   - Total CUDA kernel time drops from 1474.5 to 1385.3 ms. Nothing else moves.
   - The 308 ms rel-bias elementwise kernel (68 calls, sr-72's #2270370) is unchanged, so it is not part of the replay.
 - **D=1024:** attention forward 413.6 → 237.3 ms; total kernel time 2997.7 → 2816.2 ms.
-- **No checkpointing at all** runs out of memory at N = 65,536 on both widths (80 GB), so the split checkpoint is the
-  cheapest backward that fits.
+- **No checkpointing at all** runs out of memory at N = 65,536 on both widths (80 GB), so keeping every activation is
+  not an option at this batch size.
 - **Stacked with the other group-D modules on the owner D=512 trunk:** 1859 ms → 1393 ms, **1.33×**. The parts are
   fused AttnRes 1.163× (job 1), the sconv op 1.073× (job 3) and this 1.066× (job 5); the numbers come from three jobs.
 - **Memory caveat:** the D=1024 peak is 52 GiB at 65,536 tokens per GPU. Larger configs that are already near 80 GB
