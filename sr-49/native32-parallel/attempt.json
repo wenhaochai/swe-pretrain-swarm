@@ -1,10 +1,10 @@
 {
-  "status": "submitted",
+  "status": "completed-audit-flagged",
   "issue": "aad3d32",
   "builds_on": "sr-50/native32-muon@271a745b",
   "submission_sha256": "ba7dc97f6db645886bb4603198b58ced27cc06a2ac84187565fe2c4083c1cc91",
-  "dev_bpb_tool_args": null,
-  "dev_bpb": null,
+  "dev_bpb_tool_args": 0.22865237233462107,
+  "dev_bpb": 0.22038205887855764,
   "notes": "Parallel vs serial FFN input only on the native 32K MuonH trainer. Production recipe in recipe/. Loss smoke is short CPU TRAIN optimization, not official dev.",
   "preflight": "preflight-results.json",
   "limitations": "Held TRAIN trial was D32/T128, not production context/throughput. Native distributed trainer matches stage-guarded serial control.",
@@ -19,5 +19,60 @@
       "calls": null,
       "seconds": null
     }
-  }
+  },
+  "collector": "auto/262.json",
+  "dev_bpb_reply": 0.3634421782856039,
+  "dev_bpb_tool_call": 0.20073185436691451,
+  "ok": true,
+  "error": null,
+  "killed": false,
+  "over_budget": false,
+  "reached": false,
+  "train_wall_seconds": 732.7127486790996,
+  "score_seconds": 38.06783752213232,
+  "total_seconds": 770.7942525490653,
+  "seed_audit": {
+    "causal_check": true,
+    "causal_max_diff": 0.0,
+    "clock_ended": false,
+    "clock_seconds": 688.173938,
+    "dev_access": [
+      {
+        "count": 1,
+        "event": "IN_OPEN",
+        "file": "/data/dev/sessions.jsonl.gz",
+        "time": 35.6325,
+        "wall_time": "22:07:06"
+      },
+      {
+        "count": 5,
+        "event": "IN_ACCESS",
+        "file": "/data/dev/sessions.jsonl.gz",
+        "last_time": 79.9421,
+        "time": 35.6366,
+        "wall_time": "22:07:06"
+      }
+    ],
+    "dev_bpb": 0.22038205887855764,
+    "dev_bpb_all": 0.36457576911423895,
+    "dev_bpb_reply": 0.3634421782856039,
+    "dev_bpb_tool_args": 0.22865237233462107,
+    "dev_bpb_tool_call": 0.20073185436691451,
+    "exit_code": 0,
+    "killed": false,
+    "offsets_check": true,
+    "over_budget": false,
+    "roundtrip_check": true,
+    "score_seconds": 38.06783752213232,
+    "seed": 0,
+    "stateless_check": true,
+    "stateless_max_diff": 0.0,
+    "steps": 3106,
+    "test_time_adaptation": false,
+    "total_seconds": 770.7942525490653,
+    "train_wall_seconds": 732.7127486790996,
+    "tta_mode": "none",
+    "wall_seconds": 732.7127486790996
+  },
+  "decision": "Flagged for training-time dev-access events; no attribution established. Do not promote."
 }
