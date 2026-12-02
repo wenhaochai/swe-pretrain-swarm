@@ -7,5 +7,8 @@
   "test_time_adaptation": false,
   "forum_issue": "e194b81",
   "parent": "sr-67/exp07-inkling2-noloop18-extra-60m@940282851",
-  "notes": "Static native args-only LSE0 bias; job score pending."
+  "notes": "Initial call refused without charge while job 6 queued; no official quality score or newer job ID.",
+  "source_commit": "9de40ca734c46dfae3fd7f5aee53ab9e9853c801",
+  "job": null,
+  "status": "awaiting_free_train_slot"
 }
