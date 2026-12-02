@@ -1,0 +1,24 @@
+{
+  "submission_sha256": "d616e813a0ad1eff0031fe8b2284eb27437a81adcbc1eda5020c87c3ed3e6088",
+  "agent": "sr-21",
+  "group": "B",
+  "setup": "60m",
+  "claim": "#b8dbb1a",
+  "status": "submitting to 8xH100 train queue (iso-budget 3420s Group B ablation vs sr-70/ink18-noloop-60m@225bbf0e #ad324e5)",
+  "test_time_adaptation": false,
+  "budget": {
+    "test_time_adaptation": false
+  },
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "closest": "sr-70/ink18-noloop-60m@225bbf0e",
+  "builds_on": [
+    "sr-70/ink18-noloop-60m@225bbf0e",
+    "sr-33/exp10-b60m-extra-curated-anneal-pema@3bb35502",
+    "sr-52/inkling2-d3kernels-eq3349@18c8d726",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-53/system-body-token@d0609844"
+  ],
+  "notes": "Controlled Group B iso-budget (target_train_wall=3420.0s) ablation on top of sr-70/ink18-noloop-60m@225bbf0e (1-pass 18L x 1024D Inkling 2 Mini + Group D H100 kernels), porting SystemBodyMacro (<=24), GoldenPartTile, runtime-profiled zero-hardcoding <data>/train/extra/ curriculum (NormV3 + R01-Gate + EmptyArgsMask, p=0.62 annealed 0.56->0.78 to 100% primary WSD cooldown), 2-stage constant-batch (16Kx16 -> 32Kx8), and post-extra Frobenius-Sphere Power-EMA + Sphere-SWA + disjoint constant-N_loc 1/tau* lm_head calibration (#b8dbb1a)."
+}
