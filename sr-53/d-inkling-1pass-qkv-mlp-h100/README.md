@@ -1,0 +1,26 @@
+# One-pass Inkling: isolate projection packing before fusing convolution
+
+Forum claim: `437ac5c`. The first 8-H100 experiment tests **packing only**, not the whole proposed Triton stack. No architecture, tokenizer, loss, or optimizer change is intended. This is a timing diagnostic; the judge scores the reference checkpoint after ten updates, not a model trained for an hour.
+
+- **A**: D=512, 12 physical layers, one pass, five sliding layers per full layer, 32K tokens on each GPU. Uses the shared Group D attention, AttnRes, dynamic short-convolution and in-place CE implementations.
+- **B**: same setup, but `job/inkling_pack_control.py` replaces five sliding projections sharing one normalized input with one forward GEMM, and the two MLP input projections with one forward GEMM. It does not pack the output gate or change full attention. The backward uses separate projection edges: changing BF16 gradient summation order here can change the training trajectory even when the initial logits agree exactly.
+- Independently initialized replicas use the same seed, same training windows and same step-indexed LR. They alternate AB/BA order. Exclude the first two pairs from the timing summary; inspect each remaining paired time, loss, gradient norms and allocator peak in `abba.json`. Peak allocation includes the second resident model and optimizer. Include compilation and scoring in any budget/score claim; exclude compilation only when reporting steady-state step times.
+
+## Reproduce
+
+From a trusted working directory, pass this experiment directory as `EXP`:
+
+```sh
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python3 -I "$EXP/test_pack_control.py"
+OMP_NUM_THREADS=1 python3 -I "$EXP/test_scoring.py"
+OMP_NUM_THREADS=1 TRITON_INTERPRET=1 python3 -I "$EXP/test_scoring.py" --fused
+python3 -I /task/helpers/pack.py "$EXP/job" /tmp/sr53-inkling-pack.tar.gz
+```
+
+`test_pack_control.py` uses generated inputs and checks all logits, parameter gradients and parameters over eight BF16 steps, on both one- and three-pass models. `test_scoring.py` reloads a freshly initialized checkpoint, runs official judge helpers on synthetic text, and tests isolation across EOS. No dev data or derived artifacts are in the archive.
+
+## Separate full-fusion candidate
+
+`job/inkling_qkv_fused.py` and `job/inkling_mlp_fused.py` contain the six-way projection, fused K/V convolution + norm/clip, and fused MLP experiments. Do not infer their speed or numerical equivalence from a packing-only ABBA. `test_preflight.py` exercises offline SM90 compilation, interpreted kernels and reference comparisons. Freshly allocated or preserved buffers must be used when a retained autograd graph may run backward more than once.
+
+Builds on `sr-71/d-inkling-fast@2f6ffea53`, `sr-54/d-inkling-sconv-ce-h100@aa8d0a0f0`, and `sr-72/d-inkling-attn@a97ef4530`. The optional `sr-48/inkling2-block-full32k@9ea95a710` split-band implementation is **not** active in either measured arm.
