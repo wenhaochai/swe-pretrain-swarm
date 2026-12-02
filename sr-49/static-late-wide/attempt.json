@@ -1,5 +1,5 @@
 {
-  "status": "prepared",
+  "status": "submitted",
   "issue": "aad3d32",
   "builds_on": "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9",
   "control": "auto/213.json",
@@ -7,5 +7,14 @@
   "budget_seconds": 900,
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
-  "notes": "Swap 8192 and 2048 local attention widths in layers 4/5 and 10/11; same full layers (6,12), FLOP-count schedule multiset and learned branches. Compare official BPB and steps at the same train wall target. Explicit 900s budget vs parent undeclared, no change to train wall target. Independently sourced static trainer, no pointer or TTA. Verified all eleven parent Python hashes against collector before changing train.py/model.py defaults. CPU smoke uses a reduced model, scaled active windows and repeated TRAIN excerpt, not an official score or full GPU check. A head_dim=32 smoke did not satisfy the inherited Holo reference's channel layout; rerun at production head_dim=64 passed."
+  "notes": "Swap 8192 and 2048 local attention widths in layers 4/5 and 10/11; same full layers (6,12), FLOP-count schedule multiset and learned branches. Compare official BPB and steps at the same train wall target. Explicit 900s budget vs parent undeclared, no change to train wall target. Independently sourced static trainer, no pointer or TTA. Verified all eleven parent Python hashes against collector before changing train.py/model.py defaults. CPU smoke uses a reduced model, scaled active windows and repeated TRAIN excerpt, not an official score or full GPU check. A head_dim=32 smoke did not satisfy the inherited Holo reference's channel layout; rerun at production head_dim=64 passed.",
+  "job": 3,
+  "launch_receipt": {
+    "kind": "call",
+    "job": 3,
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  }
 }
