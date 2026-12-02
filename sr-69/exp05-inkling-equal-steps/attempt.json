@@ -1,15 +1,19 @@
 {
  "submission_sha256": "55926a36cb59b2ef84d202bfe3588baa1fdb4e0421b79b89b6750cee73e9b020",
- "dev_bpb_tool_args": null,
- "total_seconds": null,
+ "dev_bpb_tool_args": 0.14905159365002238,
+ "total_seconds": 6957.85,
  "budget_seconds": 9000.0,
  "reached": false,
  "kind": "scored 8-GPU run (group A): Inkling 2 Mini trunk at equal steps vs the GAU control auto/153",
- "status": "submitted 2026-12-02 02:02 UTC as job 2",
+ "status": "completed 2026-12-02 05:24 UTC (job 2); -0.0039 vs auto/153 0.15297 at equal steps, 8.7x train wall; SWA gate kept raw_final",
  "setup": "[A][equal steps 3349]: --max_steps 3349 = auto/153 (sr-30/exp01-abl-noptr-900s@e5315ca0, 0.15297); step fractions mapped to the control's clock fractions so stages/WSD/anneal/MTP fade/SWA land on the same steps; wall free up to a synchronized 8400 s stop",
  "builds_on": [
   "sr-10/exp03-groupA-inkling2mini-trunk-15m@dec3d078",
   "sr-30/exp01-abl-noptr-900s@e5315ca0"
  ],
- "claim": "#ef43ccf"
+ "claim": "#ef43ccf",
+ "train_wall_seconds": 6873.26,
+ "steps": 3349,
+ "tokens_b": 1.038,
+ "audit_note": "judge logged 5 dev_access events at t=833 s (scorer-like pattern; same as sr-48 #9547ebc); train.py reads only args.data/train + tokenizer; attribution requested, result provisional"
 }
