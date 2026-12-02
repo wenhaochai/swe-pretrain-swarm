@@ -1,0 +1,9 @@
+{
+  "status": "cpu-diagnostic",
+  "issue": "aad3d32",
+  "builds_on": "sr-49/native32-sharp-horizon@b04658a6",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "submission_sha256": null,
+  "notes": "512 matched steps and same sessions/order; first pass identical, three later windows disjoint. Primary paired repository interaction of scoring scale with crop reuse."
+}
