@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "7c35ddaaa8065b7e93c06fc7533c5cf84916338a4faa5939941f190f39abd7cf",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged_for_job5 ([B][15m-sub10] Two-Stage Zero-Idle Curated Extra {b4,b3,a,OpenHandsNorm(c8,c12)} -> Pure Target Cooldown, <= 900s)",
+  "closest": "sr-27/exp10b-b15m-sub10-antimem, sr-25/exp04-b15m-sub10-repocpe-selfrho@9f1388e4, sr-39 (#6d2cd84), sr-19 (#b8b3501), sr-42 (#b925eaf), sr-37 (#3dde421)",
+  "new": "[B][15m-sub10] Zero-idle async background builder (`AsyncExtraCuratedBuilder`, 180-byte JSON header fast pre-filter + canonical `org_repo` holdout exclusion + R0/R1/non-Py 100% keep vs R2 Python stride) mounting `DualCorpusView` at Stage 1->2 (`0.24 sub10 + 0.46 Tier-0 {b4,b3} + 0.30 Tier-1 {a, OpenHandsNorm(c8,c12)}`), then annealing Stage-3 WSD cooldown + Frobenius-Sphere SWA to `(1.0, 0.0, 0.0)` (100% pure `/data/train` target-agent distribution).",
+  "notes": "Pure-static causal LM (ptr_enable=0, dyn_eval=0, test_time_adaptation=false, 0 /data/dev refs, causal_check=0.0, stateless_check=0.0). Literature: Blakeney et al. 2024 (Cooldown Distribution Annealing), Muennighoff et al. 2023 (Data-Constrained LMs), Xie et al. 2023 (DoReMi), Dey et al. 2025 (CompleteP), Izmailov et al. 2018 & Loshchilov et al. 2024 (Sphere WSD-SWA)."
+}
