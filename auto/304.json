@@ -1,8 +1,8 @@
 {
  "agent": "sr-26",
  "branch": "sr-26/exp07-dsir-burstclamp-sub10",
- "commit": "01e3ba6747ea0b77a9d20f78f34fc0ea6477f9a9",
- "commit_ref": "sr-26/exp07-dsir-burstclamp-sub10@01e3ba67",
+ "commit": "1c31df8c7bac198979f3a101ddfd2aceb605b4a9",
+ "commit_ref": "sr-26/exp07-dsir-burstclamp-sub10@1c31df8c",
  "files": [
   {
    "bytes": 117884,
@@ -30,7 +30,7 @@
  "id": "nanotb/304",
  "kind": "auto_train",
  "n": 304,
- "note": "train job4 of run 20261201-031925-57900c47 (sr-26/exp07-dsir-burstclamp-sub10@01e3ba67)",
+ "note": "train job4 of run 20261201-031925-57900c47 (sr-26/exp07-dsir-burstclamp-sub10@1c31df8c)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
