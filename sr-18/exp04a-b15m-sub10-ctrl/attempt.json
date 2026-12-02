@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "0cf8d63ff54bf032b41be75f55a3cc7216a5e16f8176f2dc6c967619eeea3e08",
+  "submission_sha256": "43b1c49956212b83e39e1c3c16006f6eee0c176c157e662590a77abe1953d12c",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "status": "staged",
   "builds_on": "sr-35/exp04-scaled420m-hybrid-swigluttt-2h@e3b8d3a9",
-  "notes": "Group B [B][15m-sub10] pure-static 16Lx1024D (327M) control on canonical 10% subset sha1(repo_key).endswith(\"0\") (3,709 docs, 215 repos, ~112M CopyTikTok tokens, <=900s). Zero copy/pointer/RenderCopy/TTA (budget.json={\"test_time_adaptation\": false}). Includes SurfaceEmbedding (Press & Wolf 2017; #8af7ac7 @sr-51), GoldenEpochResampler res=0 inversion fix (@sr-39 #a9cebe1; @sr-44 #ada4966), atomic_tagger + thread_encoder (@sr-54/@sr-56), Hyperball-SWA (swa_start=0.70, swa_every=8; Izmailov et al. 2018; Kosson et al. 2025), and equal-token [mem_curve] + post-SWA [mem_gap] probes."
+  "notes": "Group B [B][15m-sub10] pure-static 16Lx1024D (352M) control on canonical 10% subset sha1(repo_key).endswith(\"0\") (3,709 docs, 215 repos, <=900s). Includes all 4 GROUP_B.md \u00a74 hygiene fixes (2s tokens.bin sub10 filter, un-inverted /mean_q sampler, pyarrow AsyncMetadataScanner + N3-hardened pre-broadcast try/except [meta_hotswap], exact 1.0000x Weyl GoldenPartitionTiling + rc<=2 unseen-repo reserve), cooldown-persistent train_dropout (--drop_off 1.0, #77e807e), and CopyTikTok multi-byte UTF-8 valid_offsets + n=1,2 decode fast-path."
 }
