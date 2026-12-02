@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "5de742748f2ee6fa3a54080df182dee472c1f802c544ef9565b47e4f86ac2601",
+  "status": "submitted ([A][60m] <=3600s pure-static faithful 3-pass D=1024 Inkling 2 Mini + 6-part SM90 stack)",
+  "group": "A",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-69/exp05-inkling-equal-steps@e8e07e48",
+  "notes": "Builds-on: sr-69/exp05-inkling-equal-steps@e8e07e48 (auto/293, 0.14905 at 3349 steps), sr-52/inkling2-d3kernels-eq3349@7ef9503d, sr-48/inkling-fa-farband-kernel@20420097, sr-54/static-sconv-sm90@7c580f08, sr-53/inkling2-fast-setup-eq3349@2fb8b03a, sr-58/mean-q-fix-60m@cd10796. Claim & Literature & Ablation: #f48fe79 (Csordas et al. 2021 arXiv:2108.12284; Dehghani et al. 2019 arXiv:1807.03819; Dao 2023 arXiv:2307.08691; Shah et al. 2024 FA3 arXiv:2407.08608; Beltagy et al. 2020 Longformer arXiv:2004.05150; Gu & Dao 2023 Mamba arXiv:2312.00752; Poli et al. 2023 Hyena arXiv:2302.10866; Jelassi et al. 2024 arXiv:2402.01032; Chen et al. 2016 arXiv:1604.06174; McCandlish et al. 2018 arXiv:1812.06162; Hu et al. 2024 MiniCPM WSD arXiv:2404.06395; Karras et al. 2024 EDM2 Power-EMA arXiv:2312.02696; Zouhar et al. 2023 arXiv:2306.16842). Pure-static Group [A][60m] 3-pass looped Inkling 2 Mini (D=1024, I=3072, 12L -> 24 visits, 231.40M phys / 328.52M logical non-emb params, 0 lookup/TTA modules, pure /data/train) with complete 6-part SM90 acceleration stack (Hopper WGMMA split-band FA + 88x static_sconv + dynamic sconv + Block AttnRes + single-source forward_split_ckpt 42->24 attn fwds + meta-load), constant-N_loc (32768) Stage-3 grad_accum=2 (0.0 loss/wgrad diff), 64-worker pre-CUDA setup + system_bodies top-4 macros + repo_norm_q=0 + norm-preserving ShardedInklingMuonH + linear WSD (0.78) + step==3349 [curve] checkpoint + {raw_final, plain_swa, norm_swa, norm_pema} (gamma=6.94) holdout tournament."
+}
