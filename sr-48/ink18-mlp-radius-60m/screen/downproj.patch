@@ -1,0 +1,75 @@
+--- base/run.py
++++ experiment/run.py
+@@ -2,7 +2,7 @@
+ import os,sys
+ from pathlib import Path
+-ROOT=Path(__file__).resolve().parent
++ROOT=Path(os.environ['PAIR_BASE'])
+ seed=int(sys.argv[1]); out=Path(sys.argv[2]); assert seed in (101,202)
+-allowed={'/data/train/'+x for x in ['sessions.jsonl.gz','offsets.npy','tokens.bin']}|{'/data/tokenizer/tokenizer.json'}
++allowed={'/data/train/sessions.jsonl.gz','/data/tokenizer/tokenizer.json'}
+ opened=set()
+ def audit(event,args):
+@@ -98,25 +98,54 @@
+     cfg=tr._build_inkling_cfg(a,tok.vocab_size,tok.bos_id,tok.eos_id,T);cfg['log_scaling_n_floor']=64
+     rows=lex.surface_rows(tok.pb,tag.canon_lut,specials=(*tok.special_tokens.values(),*tok.system_bodies.values(),tok.bos_id,tok.eos_id));arms={};initial=None
+-    for name in ('stock','canon'):
++    scale=1/math.sqrt(6); ratios={}; batch_hashes={}; scale_names=set()
++    def check_radii(k):
++        assert len(os.listdir("/proc/self/task")) == 1, "unexpected helper thread"
++        with torch.no_grad():
++            s,t=(arms[n][0] for n in ('stock','scaled'))
++            v=[float(b.down_proj.weight.double().norm()/a.down_proj.weight.double().norm()) for a,b in zip(s.layers,t.layers)]
++            assert max(abs(x-scale) for x in v)<2e-5, (k,v)
++            ratios[k]=v
++    def batch_digest(batch):
++        h=hashlib.sha256()
++        for x in batch:
++            h.update(x.numpy().tobytes() if torch.is_tensor(x) else repr(x).encode())
++        return h.digest()
++    for name in ('stock','scaled'):
+         m=M.Inkling2Mini(cfg);m.reset_parameters(seed);m.surface_rows=rows.clone();m.head_surface_rows=rows.clone();m.disp_gate=gate;lex.zero_non_owner_(m.embed.weight.data,rows);lex.zero_non_owner_(m.lm_head.weight.data,rows)
+-        if name=='canon':
+-            for blk in m.layers:
+-                if not blk.is_sliding:blk.register_parameter('query_canon',torch.nn.Parameter(torch.zeros(4,1,D)))
++        assert all(not hasattr(blk,'query_canon') for blk in m.layers)
++        params=dict(m.named_parameters())
++        if name=='stock':
++            reference={k:p.detach().clone() for k,p in params.items()}
++        else:
++            assert params.keys()==reference.keys() and all(torch.equal(p,reference[k]) for k,p in params.items())
++            scale_names={f'layers.{i}.down_proj.weight' for i in range(len(m.layers))}
++            with torch.no_grad():
++                for i,blk in enumerate(m.layers):
++                    assert blk.down_proj.weight is params[f'layers.{i}.down_proj.weight']
++                    blk.down_proj.weight.mul_(scale)
++                for k,p in params.items():
++                    assert torch.equal(p, reference[k]*scale if k in scale_names else reference[k]), k
++                    if k in scale_names: assert not torch.equal(p,reference[k])
++            del reference
+         opt=OZ.ShardedInklingMuonH(m,world=1,head_row_eq=a.head_row_eq,head_bias_lr_scale=a.head_bias_lr_scale,head_bias_wd=a.head_bias_wd,wd_emb=a.wd_emb)
+         run=step.build_step(a,m,opt,tok,tag,cfg,T,*wt); init=logits(m,opt,batches[0][0]);assert torch.isfinite(init).all()
+         if initial is None:initial=init
+-        else:assert torch.equal(initial,init)
++        else:
++            logit_delta=float((initial-init).abs().max());assert logit_delta>0
+         arms[name]=(m,opt,run)
++    check_radii(0)
+     results={};timings={n:[] for n in arms};losses={n:[] for n in arms};peak=.02*math.sqrt(512/D)*a.lr_mult
+     for k,batch in enumerate(batches,1):
+         frac=k/STEPS;lr,af,cd=tr.clock_wsd_schedule(k,frac,peak,warmup_steps=a.warmup_steps,anneal_min=wt[2]);order=list(arms) if (k+seed)%2==0 else list(reversed(arms))
+         for n in order:
++            batch_hashes.setdefault(n,[]).append(batch_digest(batch))
+             m,opt,run=arms[n];torch.manual_seed(seed*1000+k); start=time.perf_counter();loss,_=run(batch,lr,lr*.4,af,cd,frac,do_pema_snap=(k%4==0),do_swa_snap=(k%8==0));elapsed=time.perf_counter()-start;timings[n].append(elapsed);losses[n].append(float(loss.detach()));assert math.isfinite(losses[n][-1]);
++        assert batch_hashes[order[0]][-1]==batch_hashes[order[1]][-1]
++        check_radii(k)
+         if k%16==0:print(seed,'steps',k,flush=True)
+     for n,(m,opt,_) in arms.items():
+         assert opt.t==STEPS
+-        norm=[float(b.query_canon.detach().norm()) for b in m.layers if hasattr(b,'query_canon')];assert n=='stock' or (len(norm)==3 and min(norm)>0)
+         live=evaluate(m,opt,panel);opt.sync_avg_to_model('pema',1.);avg=evaluate(m,opt,panel)
+-        results[n]=dict(params=sum(p.numel() for p in m.parameters()),live=live,pema=avg,pema_count=opt.pema_count,canon_live_norms=norm,train_seconds=sum(timings[n]),step_seconds=timings[n],loss=losses[n])
+-    record=dict(seed=seed,initial_logits_sha256=digest(initial.numpy().tobytes()),initial_logit_max_abs_delta=0.,cpu=sorted(os.sched_getaffinity(0)),torch=str(torch.__version__),threads=[torch.get_num_threads(),torch.get_num_interop_threads()],steps=STEPS,model=cfg,settings=vars(a),prep=info,arms=results,opened=sorted(opened));out.write_text(json.dumps(record,indent=2,allow_nan=False)+'\n')
++        results[n]=dict(params=sum(p.numel() for p in m.parameters()),live=live,pema=avg,pema_count=opt.pema_count,train_seconds=sum(timings[n]),step_seconds=timings[n],loss=losses[n])
++    record=dict(seed=seed,initial_logits_sha256=digest(initial.numpy().tobytes()),scaled_initial_logits_sha256=digest(init.numpy().tobytes()),initial_logit_max_abs_delta=logit_delta,initial_param_tensors=len(params),scaled_names=sorted(scale_names),norm_ratios_by_step=ratios,batch_stream_sha256={n:digest(b''.join(h)) for n,h in batch_hashes.items()},wall_seconds=time.monotonic()-t,cpu=sorted(os.sched_getaffinity(0)),torch=str(torch.__version__),threads=[torch.get_num_threads(),torch.get_num_interop_threads()],steps=STEPS,model=cfg,settings=vars(a),prep=info,arms=results,opened=sorted(opened));out.write_text(json.dumps(record,indent=2,allow_nan=False)+'\n')
+ if __name__=='__main__':main()
