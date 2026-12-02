@@ -1,0 +1,33 @@
+{
+  "submission_sha256": "bb0477ce8179e743dcb0431714e71d4526361ee1c33bd7bf123462cc7933e885",
+  "status": "staging_to_submit",
+  "agent": "sr-12",
+  "group": "A",
+  "setup": "60m",
+  "experiment": "exp06_a60m_inkling2_1p_dualsurf_lexmix_extra",
+  "budget_tier": "60m",
+  "budget_seconds": null,
+  "target_train_wall_seconds": 3475.0,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "claim": "#c3a3927",
+  "closest": "sr-69/exp05-inkling-equal-steps@e8e07e48",
+  "builds_on": [
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-65/exp07b-pema-extra-60m@f7e1c479",
+    "sr-48/d-inkling-splitband-attn@24b47c39",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-54/d-inkling-static-sconv@b5c6fa91",
+    "sr-53/inkling-score-head@ddffb469",
+    "sr-46/inkling2-blexmixv-eq3349@43d068ad",
+    "sr-56/static-sampler-inversion@23cc1d0b"
+  ],
+  "pure_static_compliance": {
+    "test_time_adaptation": false,
+    "dev_access": 0,
+    "scanner_hits": 0
+  },
+  "notes": "Claim, literature grounding & 26-run (13-arm x 2-seed) repo-disjoint ablation: #c3a3927. Builds-on: sr-69/exp05-inkling-equal-steps@e8e07e48, sr-65/exp07b-pema-extra-60m@f7e1c479, sr-48/d-inkling-splitband-attn@24b47c39, sr-72/d-inkling-attn@43e02d31, sr-71/d-inkling-attnres@e3821f79, sr-71/d-inkling-sconv@b18446e6, sr-54/d-inkling-static-sconv@b5c6fa91, sr-53/inkling-score-head@ddffb469, sr-46/inkling2-blexmixv-eq3349@43d068ad, sr-56/static-sampler-inversion@23cc1d0b. Pure-static <=3600s Group [A][60m] unlooped 1-pass Inkling 2 Mini trunk (12 physical layers, loop_num_passes=1, n_layers_per_attn_res_block=6, D=1024, I=3072, H=16/4, hd=64, 5:1 SWA-1024 : Full-32K @ layers 5,11, 1024-tap RelLag bias + sinks, <eos>-isolated 4-tap ShortConv on K/V & post-attn/MLP, Block AttnRes, softcapped SwiGLU 4.0/25.0, direction-tied lm_head init, unbiased logits, 0 dead MessageGate params) + verified Group D SM90 kernels (SplitBandInklingAttn w/ BM=32 bwd tile, _BlockAttnRes, dyn_sconv, static_sconv; full-model FP32 Triton-interpreter parity loss_diff=0.00e+00, max_param_grad_diff=5.40e-08) + #1 26-run ablated lexical stack B6b (DualSurface + RowEq-AdamH(0.15) + AdamC + <eos>-isolated AnchorSmear + BoundaryLexMixV(every3, comp=True, bias=-1.5): 2.5623 vs stock B1 2.5732, -0.0110 BPB on 2/2 seeds) + runtime SystemBodyMacro=64 MacroTikTok + constant-N_loc 3-stage zero-idle <data>/train/extra/ mixture (S1 16Kx16 base -> S2 32Kx8 44/34/22 base+T0+T1 extra -> S3 32Kx8 base) + non-inverted score=repo_w*q_raw + post-extra Frobenius-sphere PEMA(6.94)/SWA."
+}
