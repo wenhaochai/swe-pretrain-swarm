@@ -1,0 +1,26 @@
+{
+ "mode": "production_reuse",
+ "torch": "2.10.0+cu128",
+ "rows": [
+  {
+   "arm": "A",
+   "peak": 525336588,
+   "state": "7658d539daa2b0e8bbb33c7ab04a66acca918a9566d48c85ff244fac458c1f5f"
+  },
+  {
+   "arm": "B",
+   "peak": 2752524,
+   "state": "7658d539daa2b0e8bbb33c7ab04a66acca918a9566d48c85ff244fac458c1f5f"
+  },
+  {
+   "arm": "B",
+   "peak": 2752524,
+   "state": "7658d539daa2b0e8bbb33c7ab04a66acca918a9566d48c85ff244fac458c1f5f"
+  },
+  {
+   "arm": "A",
+   "peak": 525336588,
+   "state": "7658d539daa2b0e8bbb33c7ab04a66acca918a9566d48c85ff244fac458c1f5f"
+  }
+ ]
+}

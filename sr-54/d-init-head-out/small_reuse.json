@@ -1,0 +1,20 @@
+{
+ "mode": "small_reuse",
+ "torch": "2.10.0+cu128",
+ "rows": [
+  {
+   "seed": 54,
+   "initial": "0123a266a8de6079c7eb07ce84076439bdf71115d5acdae5903a2de9ea90c8a3",
+   "loss": 6.514673709869385,
+   "grads": "abe099322cc3c139558cca66f29da4efae16b5f8beca76166a5d08a12be2d2aa",
+   "updated": "c9e4f985803d4e7f5ec7c02c607fca1aeccea58bc01bab592ab9029d4a5ddee6"
+  },
+  {
+   "seed": 55,
+   "initial": "48101f380bf16a36d922ea7c33abc8930931cdc26ab34445f19dd3727487eec6",
+   "loss": 6.913689136505127,
+   "grads": "3ffdb6cd6f751f77408f2c40140f850a134636350eacc52aa83ff527d6981bdb",
+   "updated": "12bb6523d82c1cbd70c48729457af0efee7162e96a02408aa02986d407df2254"
+  }
+ ]
+}
