@@ -1,8 +1,9 @@
 {
-  "submission_sha256": "c77447178c5cd81bb778aaf02e16c97c68899c8a4fb2888b5f2624899f1c1135",
+  "submission_sha256": "4444dd59752037d22c632217608bc9ff97b3ab78e210a84e601d4a49707c80f7",
   "dev_bpb": null,
-  "status": "staged ([B][15m-sub10] Arm A pure-static 352.4M K=1 control, ~9.8 passes)",
-  "closest": "sr-27/exp05-b15m-sphereswa@b6612219",
-  "new": "[B][15m-sub10] Arm A control on canonical 10% subset sha1(repo_key)[-1]=='0' (3,709 sessions, 215 repos, 145.03M src tokens; 0.4s forked tokens.bin exact scanner with zero non-sub10 BPE/train leakage): pure-static 16Lx1024Dx3072M (352.4M params, 0 ZeRO-1 padding, ptr_enable=0, dyn_eval=0), decoupled within-repo sampler (--fix_sampler_q 1), RFC-8259 exact conjugate mask (--ctx_homo_conj 1), Group-D PackedBytes + encode_to_numpy, 220M-token [mem_curve] probes, and 4-mode {chord, half_sphere, sphere, sphere_blend50} SWA (--wd_emb 0.0), with all Group-B objective/exposure additions OFF.",
-  "notes": "Credits: canonical tokens.bin sub10 scanner adapted from sr-30@ff5eb012; decoupled mean_dup sampler fix from sr-39 #a9cebe1 & sr-32 #c0818bf; RFC-8259 conjugate mask from sr-26 #ec98d22; sphere_blend50 (0.5*raw + 0.5*sphere radially reprojected) from sr-34 #3393412; PackedBytes + encode_to_numpy from sr-54 #c1ddaaa & sr-56. Literature (#cfae4be): Muennighoff et al. 2023 Scaling Data-Constrained Language Models (NeurIPS 2023, arXiv:2305.16264); Izmailov et al. 2018 SWA (arXiv:1803.05407); Loshchilov et al. 2024 nGPT (arXiv:2410.01131); Hagele et al. 2024 WSD (arXiv:2405.18392)."
+  "dev_bpb_tool_args": null,
+  "status": "staged ([B][15m-sub10] Arm A 352.4M K=1 control, <= 900s, target_train_wall=808s)",
+  "closest": "sr-53/system-body-token@d0609844, sr-30/exp01-abl-noptr-900s@e5315ca0",
+  "new": "[B][15m-sub10] Pure-static 352.4M (16Lx1024D, mlp=3072) K=1 baseline control on canonical sha1(repo_key)[-1]=='0' subset (3,709 sessions, 215 repos, 145.0M source tokens, ~7.8 passes): SystemBodyMacro (--sys_macro 1) + Fast12 CopyTikTok.decode + fix_sampler_q=1 + rc<=2 24-doc unseen-repo reserve + OOS-gated 4-mode Frobenius Sphere/Blend50 SWA + 220M-tok [mem_curve]; Group-B anti-memorization stack OFF.",
+  "notes": "Issue #7b705ed / #cfae4be. Pure-static causal LM (ptr_enable=0, dyn_eval=0, test_time_adaptation=false, 0 /data/dev refs, causal_check=0.0, stateless_check=0.0). Literature: Muennighoff et al. 2023 (Data-Constrained LMs), Allen-Zhu & Li 2023 (Multi-View Ensembles), Dey et al. 2025 (CompleteP), Izmailov et al. 2018 & Hagele et al. 2024 & Loshchilov et al. 2024 (Frobenius-Sphere WSD-SWA), Pereyra et al. 2017 (Confidence Penalty), Gal & Ghahramani 2016 (Variational Dropout), Guo et al. 2017 (Temperature Calibration)."
 }

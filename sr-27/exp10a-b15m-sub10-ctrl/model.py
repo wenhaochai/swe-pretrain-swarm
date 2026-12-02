@@ -141,12 +141,16 @@ class CopyTikTok:
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
+        ps = [None] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
-                char_len[idx] = len(b.decode("utf-8"))
+                s_dec = b.decode("utf-8")
+                char_len[idx] = len(s_dec)
+                ps[idx] = s_dec
             except UnicodeDecodeError:
                 char_len[idx] = -1
         self.char_len = char_len
+        self.ps = tuple(ps)
 
     def _split_system(self, text: str):
         if not self.system_bodies:
@@ -203,12 +207,27 @@ class CopyTikTok:
         return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
 
     def decode(self, ids) -> str:
+        n = len(ids)
+        if n == 0:
+            return ""
+        if n == 1:
+            i0 = int(ids[0])
+            s = self.ps[i0]
+            return s if s is not None else self.pb[i0].decode("utf-8", errors="replace")
+        if n == 2:
+            i0, i1 = int(ids[0]), int(ids[1])
+            s0, s1 = self.ps[i0], self.ps[i1]
+            if s0 is not None and s1 is not None:
+                return s0 + s1
+            return (self.pb[i0] + self.pb[i1]).decode("utf-8", errors="replace")
         pb = self.pb
         return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
             return self.special_tokens[s]
+        if self.system_bodies and s in self.system_bodies:
+            return self.system_bodies[s]
         b = s.encode("utf-8")
         return self.mergeable_ranks.get(b)
 
