@@ -1,9 +1,8 @@
-"""Group B (`sr-25`) Pure-Static Anti-Memorization Speedrun Trainer (`[B][15m] -> [B][60m] -> [B][6h]`):
+"""Group B (`sr-25`) Pure-Static Data-Efficiency & Control-Conditioning Trainer (`[B][15m-sub10] -> [B][60m] -> [B][6h]`):
 - Trunk: Pure-static Gen-10 Hopper SM90 Parallel-Scan `Holo-PPM*` + `AtomBridge` + `LexMix-V` + `IsoCTW` U-GAU (`0.0 s` extra eval cost)
-- Pillar 1 (`B-RepoCPE`): 128 MiB `/dev/shm` lock-free 2-table `(same_cnt, repo_dist)` causal 12-gram exposure discount
-- Pillar 2 (`B-TokenSelfRHO`): `/dev/shm` `uint8[total_toks]` Pass-1 NLL stop-gradient excess-loss gate (async D2H scatter)
-- Pillar 3 (`B-ConfPen`): Overconfidence entropy floor on valid non-copy tokens, annealed to `0` before SWA
-- Pillar 4 (`orphan_damp`): Rotated-prefix orphan-copy damping (`cat=7 -> 9`, `0.42x`) + compile-away `lexical` surface rows + `emb_drop` + `emb_wd` + Cooldown SWA
+- Pillar 1 (`AgentBOS-CTRL` + `InteriorSinkBOS` + `EvalSinkBOS`): Compile-away 8-slot outcome/source/scaffold BOS sink conditioning (`[V..V+7]`)
+- Pillar 2 (Dynamic `RankExtraPool`): Zero-hardcode `extra/` scaffold/tool-schema compatibility tiering + command-alias canonicalization + annealed `p_extra(t)`
+- Pillar 3 (`orphan_damp` + `lexical` surface rows + `emb_drop` + `emb_wd` + Cooldown SWA): Anti-memorization & folded inference calibration
 - Instrumentation: Equal-token (`--eval_at_mtoks`) + equal-wall `mem_gap_bpb = val_unseen_bpb - train_seen_bpb` on `resolved=1` `/data/train` splits
 """
 import os
@@ -22,6 +21,7 @@ import math
 import shutil
 import sys
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -38,6 +38,7 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 from nanotb import clock
 import cuda_kernels as CK
 import eval_utils as EU
+import extra_stream as ES
 import lexical
 import model as M
 import optim_zero1 as OZ
@@ -56,12 +57,12 @@ def parse_args():
     ap.add_argument("--mode", default="dev")
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--seed_offset", type=int, default=0)
-    # Pure-Static Trunk (`L=12, D=1024, mlp_dim=2048` for `[B][15m] <= 900s` bucket; scale `--layers` for 60m/6h)
+    # Pure-Static Trunk (`L=16, D=1024, mlp_dim=3072` `352M` for `[B][15m-sub10] <= 900s` & `[B][60m] <= 3600s`)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--batch", type=int, default=8)
-    ap.add_argument("--layers", type=int, default=12)
+    ap.add_argument("--layers", type=int, default=16)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2048)
+    ap.add_argument("--mlp_dim", type=int, default=3072)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -69,7 +70,7 @@ def parse_args():
     ap.add_argument("--rope_dim", type=int, default=32)
     ap.add_argument("--short_window", type=int, default=2048)
     ap.add_argument("--window_pattern", default="SSSL")
-    ap.add_argument("--window_schedule", default="1024,2048,4096,8192,2048,-1")
+    ap.add_argument("--window_schedule", default="1024,2048,4096,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--unet_skips", type=int, default=1)
     ap.add_argument("--global_shift_nope", type=int, default=1)
@@ -108,13 +109,13 @@ def parse_args():
     ap.add_argument("--fit_slice_toks", type=int, default=4096)
     ap.add_argument("--fit_max_mb", type=float, default=48.0)
     ap.add_argument("--fit_tc_frac", type=float, default=0.10)
-    ap.add_argument("--sys_body_macros", type=int, default=4)
+    ap.add_argument("--sys_body_macros", type=int, default=8)
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
-    ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--one_win_per_sess", type=int, default=0)
     ap.add_argument("--golden_part_tile", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=128)
     ap.add_argument("--stratify_shards", type=int, default=16)
@@ -136,8 +137,17 @@ def parse_args():
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
-    # Group B Anti-Memorization Stack (`#016bf3b`)
-    ap.add_argument("--use_repocpe", type=int, default=1)
+    # Group B Anti-Memorization + `AgentBOS-CTRL` + Dynamic `ExtraStream` Stack
+    ap.add_argument("--extra_stream", type=int, default=1)
+    ap.add_argument("--extra_p_max", type=float, default=-1.0)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.72)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.92)
+    ap.add_argument("--extra_reservoir", type=int, default=448)
+    ap.add_argument("--agent_bos_ctrl", type=int, default=0)
+    ap.add_argument("--n_ctrl_bos", type=int, default=8)
+    ap.add_argument("--interior_sink_bos", type=int, default=1)
+    ap.add_argument("--eval_sink_bos", type=int, default=1)
+    ap.add_argument("--use_repocpe", type=int, default=0)
     ap.add_argument("--cpe_kappa_same", type=float, default=2.0)
     ap.add_argument("--cpe_alpha_same", type=float, default=0.50)
     ap.add_argument("--cpe_r0", type=int, default=3)
@@ -146,8 +156,8 @@ def parse_args():
     ap.add_argument("--cpe_floor_copy", type=float, default=0.85)
     ap.add_argument("--cpe_floor_synth", type=float, default=0.25)
     ap.add_argument("--cpe_floor_ctx", type=float, default=0.10)
-    ap.add_argument("--use_selfrho", type=int, default=1)
-    ap.add_argument("--beta_cp", type=float, default=0.015)
+    ap.add_argument("--use_selfrho", type=int, default=0)
+    ap.add_argument("--beta_cp", type=float, default=0.0)
     ap.add_argument("--orphan_scale", type=float, default=0.42)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--surface_embed", type=int, default=1)
@@ -156,16 +166,16 @@ def parse_args():
     ap.add_argument("--emb_drop_off", type=float, default=1.0)
     ap.add_argument("--emb_wd", type=float, default=0.01)
     ap.add_argument("--cal_head_temp", type=int, default=1)
-    # Memorization-Gap Probes, `[B][15m-sub10]` Proxy, & Wall-Clock Controller (`796s` train + `~40s` score)
+    # Memorization-Gap Probes, `[B][15m-sub10]` Proxy, & Wall-Clock Controller (`790s` train + `~35s` score)
     ap.add_argument("--sub10_proxy", type=int, default=1)
-    ap.add_argument("--meta_timeout_s", type=float, default=220.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=260.0)
     ap.add_argument("--holdout_docs", type=int, default=32)
     ap.add_argument("--seen_probe_docs", type=int, default=32)
     ap.add_argument("--eval_at_mtoks", default="120,250,400,600,800,1000,1200,1500,2000,2500,3000,3500")
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--target_train_wall", type=float, default=796.0)
-    ap.add_argument("--post_reserve_s", type=float, default=10.0)
+    ap.add_argument("--target_train_wall", type=float, default=782.0)
+    ap.add_argument("--post_reserve_s", type=float, default=12.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -232,10 +242,12 @@ def main():
 
     tmp_retok_dir = None
     active_loader = None
+    extra_pool = None
     cpe_obj = None
     srho_obj = None
     cpe_shm_path = None
     srho_shm_path = None
+    clean_finish = False
 
     try:
         # 1. Source corpus strictly from `--data/train` (never read any non-train split)
@@ -250,60 +262,77 @@ def main():
         sub10_active = False
         sub10_idx_np = None
         unseen_raw_idxs = None
+        unseen_holdout_repos = []
         prejoined_meta = None
         meta_s = 0.0
         meta_err = None
         if bool(args.sub10_proxy):
             if rank == 0:
-                raw_meta, meta_s, meta_err = meta_scanner.join(
-                    max_wait_s=(12.0 if smoke_mode else float(args.meta_timeout_s))
-                )
-                if raw_meta is not None:
-                    res_full, repos_full, insts_full = raw_meta
-                    sub10_list = [i for i, rk in enumerate(repos_full) if PL.is_sub10_repo(rk)]
-                    min_sub10 = 8 if smoke_mode else 32
-                    if len(sub10_list) >= min_sub10:
-                        sub10_active = True
-                        sub10_idx_np = np.asarray(sub10_list, dtype=np.int64)
-                        unseen_raw_idxs = PL.pick_disjoint_non_sub10_unseen_docs(
-                            src_offs, raw_meta, k_hold, args.seed, args.seq_len
-                        )
-                        prejoined_meta = (
-                            res_full[sub10_idx_np],
-                            [repos_full[int(i)] for i in sub10_idx_np],
-                            [insts_full[int(i)] for i in sub10_idx_np],
-                        )
-                    else:
-                        prejoined_meta = raw_meta
-                sub10_pkg = (sub10_active, sub10_idx_np, unseen_raw_idxs, meta_s, meta_err)
+                try:
+                    raw_meta, meta_s, meta_err = meta_scanner.join(
+                        max_wait_s=(12.0 if smoke_mode else float(args.meta_timeout_s))
+                    )
+                    if raw_meta is not None:
+                        res_full, repos_full, insts_full = raw_meta
+                        sub10_list = [i for i, rk in enumerate(repos_full) if PL.is_sub10_repo(rk)]
+                        min_sub10 = 8 if smoke_mode else 32
+                        if len(sub10_list) >= min_sub10:
+                            sub10_active = True
+                            sub10_idx_np = np.asarray(sub10_list, dtype=np.int64)
+                            unseen_raw_idxs = PL.pick_disjoint_non_sub10_unseen_docs(
+                                src_offs, raw_meta, k_hold, args.seed, args.seq_len
+                            )
+                            unseen_holdout_repos = sorted({
+                                str(repos_full[int(r_i)]) for r_i in (unseen_raw_idxs or []) if repos_full[int(r_i)]
+                            })
+                            prejoined_meta = (
+                                res_full[sub10_idx_np],
+                                [repos_full[int(i)] for i in sub10_idx_np],
+                                [insts_full[int(i)] for i in sub10_idx_np],
+                            )
+                        else:
+                            prejoined_meta = raw_meta
+                    sub10_pkg = (True, "", sub10_active, sub10_idx_np, unseen_raw_idxs, unseen_holdout_repos, meta_s, meta_err)
+                except BaseException as exc:
+                    traceback.print_exc()
+                    sub10_pkg = (False, repr(exc), False, None, None, [], 0.0, repr(exc))
             else:
                 sub10_pkg = None
             if use_ddp:
                 box_s10 = [sub10_pkg]
                 dist.broadcast_object_list(box_s10, src=0)
                 sub10_pkg = box_s10[0]
-            sub10_active, sub10_idx_np, unseen_raw_idxs, meta_s, meta_err = sub10_pkg
+            if not sub10_pkg[0]:
+                raise RuntimeError(f"Rank-0 sub10 setup failed: {sub10_pkg[1]}")
+            _, _, sub10_active, sub10_idx_np, unseen_raw_idxs, unseen_holdout_repos, meta_s, meta_err = sub10_pkg
 
         src_offs_work = src_offs[sub10_idx_np] if sub10_active else src_offs
 
         # 2. Fit lossless `IsoHomoCopy` BPE tokenizer on rank 0 (strictly on `src_offs_work`), broadcast to all ranks
         t_fit0 = time.perf_counter()
         if rank == 0:
-            fit_docs_eff = min(args.fit_docs, 64) if smoke_mode else args.fit_docs
-            ctok = SF.fit_copy_tokenizer(
-                src_toks, src_offs_work, src_dec,
-                target_vocab=args.fit_vocab, fit_docs=fit_docs_eff, seed=args.seed,
-                pat_str=M.ISO_HOMO_COPY_BPE_PAT, slice_toks=args.fit_slice_toks,
-                max_mb=args.fit_max_mb, tc_frac=args.fit_tc_frac,
-                sys_body_macros=args.sys_body_macros,
-            )
-            tok_cfg = ctok.to_config_dict()
+            try:
+                fit_docs_eff = min(args.fit_docs, 64) if smoke_mode else args.fit_docs
+                ctok = SF.fit_copy_tokenizer(
+                    src_toks, src_offs_work, src_dec,
+                    target_vocab=args.fit_vocab, fit_docs=fit_docs_eff, seed=args.seed,
+                    pat_str=M.ISO_HOMO_COPY_BPE_PAT, slice_toks=args.fit_slice_toks,
+                    max_mb=args.fit_max_mb, tc_frac=args.fit_tc_frac,
+                    sys_body_macros=args.sys_body_macros,
+                )
+                tok_pkg = (True, "", ctok.to_config_dict())
+            except BaseException as exc:
+                traceback.print_exc()
+                tok_pkg = (False, repr(exc), None)
         else:
-            tok_cfg = None
+            tok_pkg = None
         if use_ddp:
-            obj_list = [tok_cfg]
+            obj_list = [tok_pkg]
             dist.broadcast_object_list(obj_list, src=0)
-            tok_cfg = obj_list[0]
+            tok_pkg = obj_list[0]
+        if not tok_pkg[0]:
+            raise RuntimeError(f"Rank-0 tokenizer fit failed: {tok_pkg[1]}")
+        tok_cfg = tok_pkg[2]
         if rank != 0:
             ctok = M.CopyTikTok.from_config_dict(tok_cfg)
         fit_s = round(time.perf_counter() - t_fit0, 2)
@@ -318,62 +347,112 @@ def main():
         )
         cat_counts, w_tc_shell, w_reply, anneal_min = SF.probe_corpus_adaptation(cats_mmap, offs, args)
 
-        # 4. Metadata alignment + Within-Repo PPS + `val_unseen` & `train_seen` `resolved=1` splits
+        # 4. Metadata alignment + Within-Repo PPS + `AgentBOS-CTRL` + Dynamic `ExtraStream` discovery
         if rank == 0:
-            idx_np = np.asarray(doc_indices, dtype=np.int64)
-            if sub10_active and prejoined_meta is not None:
-                res_s, repos_s, insts_s = prejoined_meta
-                meta = (res_s[idx_np], [repos_s[int(i)] for i in idx_np], [insts_s[int(i)] for i in idx_np])
-            else:
-                raw_meta = prejoined_meta
-                if raw_meta is None and meta_scanner is not None and not bool(args.sub10_proxy):
-                    raw_meta, meta_s, meta_err = meta_scanner.join(
-                        max_wait_s=(12.0 if smoke_mode else min(float(args.meta_timeout_s), 90.0))
-                    )
-                if raw_meta is not None:
-                    res_full, repos_full, insts_full = raw_meta
-                    if int(idx_np.max()) < len(res_full) if len(idx_np) > 0 else True:
-                        meta = (
-                            res_full[idx_np],
-                            [repos_full[int(i)] for i in idx_np],
-                            [insts_full[int(i)] for i in idx_np],
+            try:
+                idx_np = np.asarray(doc_indices, dtype=np.int64)
+                if sub10_active and prejoined_meta is not None:
+                    res_s, repos_s, insts_s = prejoined_meta
+                    meta = (res_s[idx_np], [repos_s[int(i)] for i in idx_np], [insts_s[int(i)] for i in idx_np])
+                else:
+                    raw_meta = prejoined_meta
+                    if raw_meta is None and meta_scanner is not None and not bool(args.sub10_proxy):
+                        raw_meta, meta_s, meta_err = meta_scanner.join(
+                            max_wait_s=(12.0 if smoke_mode else min(float(args.meta_timeout_s), 90.0))
                         )
+                    if raw_meta is not None:
+                        res_full, repos_full, insts_full = raw_meta
+                        if int(idx_np.max()) < len(res_full) if len(idx_np) > 0 else True:
+                            meta = (
+                                res_full[idx_np],
+                                [repos_full[int(i)] for i in idx_np],
+                                [insts_full[int(i)] for i in idx_np],
+                            )
+                        else:
+                            fb_repos = SF.extract_repo_fallbacks(src_toks, src_offs_work, src_dec, doc_indices)
+                            meta = (np.full(len(offs), -1, dtype=np.int8), fb_repos, [""] * len(offs))
                     else:
                         fb_repos = SF.extract_repo_fallbacks(src_toks, src_offs_work, src_dec, doc_indices)
                         meta = (np.full(len(offs), -1, dtype=np.int8), fb_repos, [""] * len(offs))
-                else:
-                    fb_repos = SF.extract_repo_fallbacks(src_toks, src_offs_work, src_dec, doc_indices)
-                    meta = (np.full(len(offs), -1, dtype=np.int8), fb_repos, [""] * len(offs))
 
-            prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = PL.compute_prompt_hashes_and_shards(
-                toks, offs, tagger, args.stratify_shards, args.seed + 1000
-            )
-            if sub10_active:
-                # Keep 100.0% of `sub10` sessions in training; `val_unseen` comes from disjoint non-`sub10` `/data/train` repos
-                holdout_docs = []
-            else:
-                k_hold_eff = min(6, max(2, len(offs) // 16)) if smoke_mode else int(args.holdout_docs)
-                holdout_docs = PL.pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_hold_eff, args.seed, args.seq_len)
-            holdout_set = set(holdout_docs)
-            p_inc, repo_ids, sel_stats = PL.compute_selection_plan(
-                offs, meta, prompt_hashes, holdout_set,
-                T=args.seq_len, one_win_per_sess=bool(args.one_win_per_sess),
-                tier_a_frac=args.tier_a_frac, repo_alpha=args.repo_alpha,
-                res0_rel=args.res0_rel, dup_rel=args.dup_rel,
-                golden_part_tile=bool(args.golden_part_tile),
-            )
-            sel_stats["sub10_active"] = bool(sub10_active)
-            sel_stats["sub10_docs"] = int(len(offs)) if sub10_active else 0
-            sel_stats["sys_macros"] = int(len(ctok.system_bodies))
-            k_seen_eff = min(6, max(2, len(offs) // 8)) if smoke_mode else int(args.seen_probe_docs)
-            seen_docs = PL.pick_seen_train_probe_docs(
-                offs, meta, p_inc, holdout_set, k_seen_eff, args.seed, args.seq_len
-            )
-            cpe_rids = PL.compute_cpe_repo_ids(offs, meta)
-            plan_pkg = (
-                sess_hashes, shard_of, n_prompts, eff_shards,
-                holdout_docs, seen_docs, p_inc, repo_ids, cpe_rids, sel_stats, meta_s, meta_err,
-            )
+                prompt_hashes, sess_hashes, shard_of, n_prompts, eff_shards = PL.compute_prompt_hashes_and_shards(
+                    toks, offs, tagger, args.stratify_shards, args.seed + 1000
+                )
+                if sub10_active:
+                    holdout_docs = []
+                else:
+                    k_hold_eff = min(6, max(2, len(offs) // 16)) if smoke_mode else int(args.holdout_docs)
+                    holdout_docs = PL.pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_hold_eff, args.seed, args.seq_len)
+                holdout_set = set(holdout_docs)
+                p_inc, repo_ids, sel_stats = PL.compute_selection_plan(
+                    offs, meta, prompt_hashes, holdout_set,
+                    T=args.seq_len, one_win_per_sess=bool(args.one_win_per_sess),
+                    tier_a_frac=args.tier_a_frac, repo_alpha=args.repo_alpha,
+                    res0_rel=args.res0_rel, dup_rel=args.dup_rel,
+                    golden_part_tile=bool(args.golden_part_tile),
+                )
+                sel_stats["sub10_active"] = bool(sub10_active)
+                sel_stats["sub10_docs"] = int(len(offs)) if sub10_active else 0
+                sel_stats["sys_macros"] = int(len(ctok.system_bodies))
+                k_seen_eff = min(6, max(2, len(offs) // 8)) if smoke_mode else int(args.seen_probe_docs)
+                seen_docs = PL.pick_seen_train_probe_docs(
+                    offs, meta, p_inc, holdout_set, k_seen_eff, args.seed, args.seq_len
+                )
+                cpe_rids = PL.compute_cpe_repo_ids(offs, meta)
+
+                # `AgentBOS-CTRL` per-document control token (`bos_id` = primary res=1; `V+0` = primary res=0)
+                doc_ctrl_ids = np.full(len(offs), int(ctok.bos_id), dtype=np.int64)
+                if bool(args.agent_bos_ctrl) and int(args.n_ctrl_bos) > 0:
+                    doc_ctrl_ids[np.asarray(meta[0]) == 0] = int(ctok.vocab_size + 0)
+
+                if sub10_active:
+                    holdout_repo_keys = sorted(set(unseen_holdout_repos))
+                else:
+                    holdout_repo_keys = sorted({str(meta[1][int(d_i)]) for d_i in holdout_docs if meta[1][int(d_i)]})
+
+                primary_res1_repos = sorted({
+                    str(meta[1][i])
+                    for i in range(len(offs))
+                    if (i not in holdout_set) and int(meta[0][i]) == 1 and meta[1][i]
+                })
+                primary_res1_toks = int(sum(
+                    int(offs[i, 1] - offs[i, 0])
+                    for i in range(len(offs))
+                    if (i not in holdout_set) and int(meta[0][i]) != 0
+                ))
+                if primary_res1_toks <= 0:
+                    primary_res1_toks = int(len(toks))
+
+                if bool(args.extra_stream):
+                    extra_cfg = ES.discover_extra_corpora(
+                        train_dir, src_toks, src_offs_work, src_dec,
+                        bos_id=ctok.bos_id, base_vocab=ctok.vocab_size,
+                        n_ctrl_bos=int(args.n_ctrl_bos), agent_bos_ctrl=bool(args.agent_bos_ctrl),
+                        seed=args.seed, probe_lines=(12 if smoke_mode else 40),
+                    )
+                else:
+                    extra_cfg = {"enabled": False, "reason": "flag_disabled", "sources": [], "rejected": [], "discover_s": 0.0}
+
+                sel_stats["extra_enabled"] = bool(extra_cfg.get("enabled", False))
+                sel_stats["extra_sources"] = [
+                    {k: src[k] for k in ("name", "tier", "weight", "compat", "ctrl_slot") if k in src}
+                    for src in extra_cfg.get("sources", [])
+                ]
+                sel_stats["extra_rejected"] = list(extra_cfg.get("rejected", []))
+                sel_stats["agent_bos_ctrl"] = bool(args.agent_bos_ctrl)
+                sel_stats["interior_sink_bos"] = bool(args.interior_sink_bos)
+                sel_stats["eval_sink_bos"] = bool(args.eval_sink_bos)
+
+                plan_pkg = (
+                    True, "",
+                    sess_hashes, shard_of, n_prompts, eff_shards,
+                    holdout_docs, seen_docs, p_inc, repo_ids, cpe_rids,
+                    doc_ctrl_ids, holdout_repo_keys, primary_res1_repos, primary_res1_toks,
+                    extra_cfg, sel_stats, meta_s, meta_err,
+                )
+            except BaseException as exc:
+                traceback.print_exc()
+                plan_pkg = (False, repr(exc),) + (None,) * 17
         else:
             plan_pkg = None
 
@@ -381,13 +460,37 @@ def main():
             obj_list = [plan_pkg]
             dist.broadcast_object_list(obj_list, src=0)
             plan_pkg = obj_list[0]
+        if not plan_pkg[0]:
+            raise RuntimeError(f"Rank-0 selection/extra plan failed: {plan_pkg[1]}")
         (
+            _, _,
             sess_hashes, shard_of, n_prompts, eff_shards,
-            holdout_docs, seen_docs, p_inc, repo_ids, cpe_rids, sel_stats, meta_s, meta_err,
+            holdout_docs, seen_docs, p_inc, repo_ids, cpe_rids,
+            doc_ctrl_ids, holdout_repo_keys, primary_res1_repos, primary_res1_toks,
+            extra_cfg, sel_stats, meta_s, meta_err,
         ) = plan_pkg
         holdout_set = set(holdout_docs)
 
         resampler = PL.GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777)
+
+        p_extra_peak = 0.0
+        _d_sc = float(args.hidden) / 1024.0
+        _m_sc = float(args.mlp_dim) / 1024.0
+        _flop_ratio = max(0.15, (float(args.layers) * (10.0 * _d_sc * _d_sc + 3.0 * _d_sc * _m_sc)) / 192.0)
+        est_tok_s_depth = 1.38e6 / _flop_ratio
+        if bool(extra_cfg.get("enabled", False)):
+            p_extra_peak = ES.choose_adaptive_p_extra_peak(
+                primary_res1_toks, eff_target_wall,
+                explicit_p_max=float(args.extra_p_max),
+                est_tok_per_s=est_tok_s_depth,
+            )
+            extra_pool = ES.RankExtraPool(
+                extra_cfg["sources"], ctok, tagger,
+                holdout_repo_keys=set(holdout_repo_keys),
+                primary_res1_repos=set(primary_res1_repos),
+                rank=rank, world=world, seed=args.seed,
+                max_docs=(64 if smoke_mode else int(args.extra_reservoir)),
+            )
 
         # Pre-encode window-sharded `val_unseen` & `train_seen` probes once before `clock.init()`
         def _decode_work_docs(d_list):
@@ -406,24 +509,28 @@ def main():
 
         unseen_txts = _decode_raw_docs(unseen_raw_idxs or []) if sub10_active else _decode_work_docs(holdout_docs)
         unseen_wins, unseen_bytes = EU.encode_eval_windows(
-            unseen_txts, ctok, args.seq_len, smoke_mode=smoke_mode
+            unseen_txts, ctok, args.seq_len, smoke_mode=smoke_mode, eval_sink_bos=bool(args.eval_sink_bos)
         )
         seen_wins, seen_bytes = EU.encode_eval_windows(
-            _decode_work_docs(seen_docs), ctok, args.seq_len, smoke_mode=smoke_mode
+            _decode_work_docs(seen_docs), ctok, args.seq_len, smoke_mode=smoke_mode, eval_sink_bos=bool(args.eval_sink_bos)
         )
 
-        # 5. Initialize `/dev/shm` `SharedRepoCPE` + `SharedTokenSelfRHO`
+        # 5. Initialize `/dev/shm` `SharedRepoCPE` + `SharedTokenSelfRHO` (only when enabled)
         barrier_fn = dist.barrier if use_ddp else None
         total_toks = int(len(toks))
-        shm_base = RC.pick_shm_dir((136 << 20) + total_toks, tmp_retok_dir)
-        if rank == 0:
-            run_tag = f"sr25_{os.getpid()}_{int(time.time() * 1000) % 1000000}"
+        if bool(args.use_repocpe) or bool(args.use_selfrho):
+            shm_base = RC.pick_shm_dir((136 << 20) + total_toks, tmp_retok_dir)
+            if rank == 0:
+                run_tag = f"sr25_{os.getpid()}_{int(time.time() * 1000) % 1000000}"
+            else:
+                run_tag = None
+            if use_ddp:
+                tag_box = [run_tag]
+                dist.broadcast_object_list(tag_box, src=0)
+                run_tag = tag_box[0]
         else:
+            shm_base = None
             run_tag = None
-        if use_ddp:
-            tag_box = [run_tag]
-            dist.broadcast_object_list(tag_box, src=0)
-            run_tag = tag_box[0]
 
         if bool(args.use_repocpe):
             cpe_shm_path = os.path.join(shm_base, f"{run_tag}_cpe.u16")
@@ -477,6 +584,7 @@ def main():
                 offs, T_stage, shard_of, eff_shards, resampler, sess_hashes,
                 one_win_per_sess=bool(args.one_win_per_sess), ctx_warmup=cw, epoch=ep,
                 layer_windows=layer_windows, golden_part_tile=bool(args.golden_part_tile),
+                interior_sink_bos=bool(args.interior_sink_bos),
             )
 
         epoch_cache = {}
@@ -484,12 +592,15 @@ def main():
             if (T_s, 0) not in epoch_cache:
                 epoch_cache[(T_s, 0)] = pack_fn(T_s, 0)
 
-        # 7. Instantiate Pure-Static `MHGAU` + `lexical` Surface Rows + `ShardedSplitMuonH` + `FusedDenseBF16CE`
+        # 7. Instantiate Pure-Static `MHGAU` + `AgentBOS-CTRL` + `lexical` Surface Rows + `ShardedSplitMuonH`
         eot_id_tok = ctok.token_to_id("<|eot_id|>")
         eot_id = -1 if eot_id_tok is None else int(eot_id_tok)
+        n_ctrl_eff = max(0, int(args.n_ctrl_bos)) if bool(args.agent_bos_ctrl) else 0
         mcfg = dict(
             M.CONFIG,
             vocab=ctok.vocab_size,
+            n_ctrl_bos=n_ctrl_eff,
+            eval_sink_bos=bool(args.eval_sink_bos),
             bos_id=ctok.bos_id,
             eos_id=ctok.eos_id,
             eot_id=eot_id,
@@ -876,6 +987,8 @@ def main():
                 toks, cats_mmap, T_s, B_s, rank, world, args.seed + 1000,
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                 cpe=None, cpe_rids=None, cpe_do_update=False, srho=None, orphan_prefix=args.orphan_prefix,
+                doc_ctrl_ids=doc_ctrl_ids, extra_pool=None, p_extra_fn=None,
+                interior_sink_bos=bool(args.interior_sink_bos), ctx_warmup=args.ctx_warmup,
             )
             for _ in range(n_warm):
                 b_warm = warm_loader.next(device)
@@ -898,18 +1011,37 @@ def main():
         if use_ddp:
             dist.barrier()
 
-        # 9. Start Stage-0 loader (`B-RepoCPE` + `B-TokenSelfRHO` live) and initialize official clock
+        # 9. Start Stage-0 loader (`AgentBOS-CTRL` + `RankExtraPool` live) and initialize official clock
         cur_stage = 0
         T_cur, B_cur, stage_end_frac = stages[0]
+        base_btoks = stages[0][0] * stages[0][1]
+        setup_s_pre = time.perf_counter() - t_wall0
+        est_loop_s = max(10.0, eff_target_wall - float(args.post_reserve_s) - setup_s_pre)
+        est_loop_tok_s = 1.50e6 / _flop_ratio
+        est_total_steps = (
+            float(args.max_steps)
+            if args.max_steps > 0
+            else max(32.0, (est_loop_s * est_loop_tok_s) / float(max(1, base_btoks)))
+        )
+
+        def p_extra_step_fn(g_step: int) -> float:
+            tf_est = min(1.0, float(g_step) / float(max(1.0, est_total_steps)))
+            return ES.compute_extra_p_schedule(
+                tf_est, p_extra_peak,
+                anneal_start=float(args.extra_anneal_start),
+                anneal_end=float(args.extra_anneal_end),
+            )
+
         active_loader = PL.StageLoader(
             toks, cats_mmap, T_cur, B_cur, rank, world, args.seed + 2000,
             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
             cpe=cpe_obj, cpe_rids=cpe_rids, cpe_do_update=True,
             srho=srho_obj, orphan_prefix=args.orphan_prefix,
+            doc_ctrl_ids=doc_ctrl_ids, extra_pool=extra_pool, p_extra_fn=p_extra_step_fn,
+            step_offset=0, interior_sink_bos=bool(args.interior_sink_bos), ctx_warmup=args.ctx_warmup,
             start_ep=0, start_frac=0.0,
         )
         stage_steps = 0
-        base_btoks = stages[0][0] * stages[0][1]
 
         milestones_mtok = sorted(
             float(x.strip()) for x in args.eval_at_mtoks.split(",") if x.strip()
@@ -919,18 +1051,28 @@ def main():
 
         setup_s = round(time.perf_counter() - t_wall0, 2)
         if rank == 0:
+            ex_names = [f"{s['name']}(t{s['tier']},w={s['weight']},c={s['ctrl_slot']})" for s in extra_cfg.get("sources", [])]
             print(
                 f"[setup] wall={setup_s}s sub10={sub10_active} fit={fit_s}s retok={retok_stats['retok_s']}s pretag={pretag_s}s "
-                f"meta={round(meta_s, 2)}s docs={len(offs)} toks={total_toks:,} vocab={ctok.vocab_size} "
-                f"sys_macros={len(ctok.system_bodies)} tile={bool(args.golden_part_tile)} "
-                f"holdout_wins={len(unseen_wins)} seen_wins={len(seen_wins)} "
-                f"fa3=({fa3_glob},{fa3_win}) smem_ce={smem_ok} cpe={cpe_obj is not None} "
-                f"selfrho={srho_obj is not None} surf={bool(args.surface_embed)} "
-                f"target_wall={eff_target_wall}s reserve={args.post_reserve_s}s",
+                f"meta={round(meta_s, 2)}s docs={len(offs)} toks={total_toks:,} vocab={ctok.vocab_size}+{n_ctrl_eff} "
+                f"sys_macros={len(ctok.system_bodies)} ctrl={bool(args.agent_bos_ctrl)} "
+                f"sink=({bool(args.interior_sink_bos)},{bool(args.eval_sink_bos)}) "
+                f"p_extra_peak={p_extra_peak:.2f} extra_srcs={len(ex_names)}:{ex_names[:8]} "
+                f"holdout_wins={len(unseen_wins)}({len(holdout_repo_keys)}r) seen_wins={len(seen_wins)} "
+                f"fa3=({fa3_glob},{fa3_win}) smem_ce={smem_ok} target_wall={eff_target_wall}s",
                 flush=True,
             )
 
-        clock.init(args.out)
+        try:
+            clock.init(args.out)
+            clk_pkg = [True, ""]
+        except BaseException as exc:
+            traceback.print_exc()
+            clk_pkg = [False, repr(exc)]
+        if use_ddp:
+            dist.broadcast_object_list(clk_pkg, src=0)
+        if not clk_pkg[0]:
+            raise RuntimeError(f"Rank-0 clock.init failed: {clk_pkg[1]}")
         t_loop0 = time.perf_counter()
         loop_budget_s = max(5.0, (t_wall0 + eff_target_wall - float(args.post_reserve_s)) - t_loop0)
         sync_clk = torch.zeros(2, dtype=torch.float64, device=device)
@@ -939,12 +1081,14 @@ def main():
         step = 0
         ln2 = math.log(2.0)
 
+        clock_go = True
+
         while True:
             if args.max_steps > 0 and step >= args.max_steps:
                 break
-            if step % 4 == 0:
+            if step % 4 == 0 or not clock_go:
                 loc_el = time.perf_counter() - t_loop0
-                loc_stop = 1.0 if (args.max_steps == 0 and loc_el >= loop_budget_s) else 0.0
+                loc_stop = 1.0 if ((args.max_steps == 0 and loc_el >= loop_budget_s) or not clock_go) else 0.0
                 if use_ddp:
                     sync_clk[0] = loc_el
                     sync_clk[1] = loc_stop
@@ -957,7 +1101,7 @@ def main():
                     if loc_stop >= 0.5:
                         break
             else:
-                shared_elapsed += 0.055
+                shared_elapsed += 0.16 * _flop_ratio
 
             if args.max_steps > 0:
                 t_frac = min(1.0, float(step) / float(max(1, args.max_steps)))
@@ -966,7 +1110,8 @@ def main():
 
             if cur_stage + 1 < len(stages) and t_frac >= stage_end_frac:
                 flush_all_srho()
-                cur_ep, cur_frac = active_loader.cursor_state(stage_steps)
+                prim_done = active_loader.primary_steps_consumed
+                cur_ep, cur_frac = active_loader.cursor_state(prim_done)
                 active_loader.stop()
                 cur_stage += 1
                 T_cur, B_cur, stage_end_frac = stages[cur_stage]
@@ -975,13 +1120,16 @@ def main():
                     ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                     cpe=cpe_obj, cpe_rids=cpe_rids, cpe_do_update=True,
                     srho=srho_obj, orphan_prefix=args.orphan_prefix,
+                    doc_ctrl_ids=doc_ctrl_ids, extra_pool=extra_pool, p_extra_fn=p_extra_step_fn,
+                    step_offset=step, interior_sink_bos=bool(args.interior_sink_bos), ctx_warmup=args.ctx_warmup,
                     start_ep=cur_ep, start_frac=cur_frac,
                 )
                 stage_steps = 0
                 if rank == 0:
+                    ex_st = extra_pool.stats_dict() if extra_pool is not None else {}
                     print(
                         f"[stage->{cur_stage}] step={step} t_frac={t_frac:.3f} T={T_cur} B={B_cur} "
-                        f"ep={cur_ep} ep_frac={cur_frac:.3f}",
+                        f"ep={cur_ep} ep_frac={cur_frac:.3f} prim_steps={prim_done} ex={ex_st}",
                         flush=True,
                     )
 
@@ -1021,15 +1169,12 @@ def main():
             if t_frac >= args.swa_start and (step % max(1, int(args.swa_every)) == 0):
                 opt.update_swa()
 
-            if not clock_go:
-                break
-
             tok_m = total_trained_toks / 1e6
             if next_ms_idx < len(milestones_mtok) and tok_m >= milestones_mtok[next_ms_idx]:
                 ms_target = milestones_mtok[next_ms_idx]
                 while next_ms_idx < len(milestones_mtok) and tok_m >= milestones_mtok[next_ms_idx]:
                     next_ms_idx += 1
-                if unseen_wins and seen_wins and (time.perf_counter() - t_loop0 < loop_budget_s - 3.0 or args.max_steps > 0):
+                if unseen_wins and seen_wins and (shared_elapsed < loop_budget_s - 5.0 or args.max_steps > 0):
                     t_ev0 = time.perf_counter()
                     bv_u = EU.eval_windows_fast_bf16(
                         model, unseen_wins, unseen_bytes, rope_cos, rope_sin,
@@ -1075,21 +1220,25 @@ def main():
                 a_nll = float(args_stats_out[0].item())
                 a_cnt = max(1.0, float(args_stats_out[1].item()))
                 a_bits = (a_nll / a_cnt) / ln2
-                cpe_avg = float(cpe_t[val_t].mean().item()) if bool(val_t.any()) else 1.0
-                cov_rho = srho_obj.coverage_fraction() if srho_obj is not None else 0.0
+                ex_bins = extra_pool.sampled_bins if extra_pool is not None else 0
+                ex_acc = extra_pool.accepted_docs if extra_pool is not None else 0
                 print(
                     f"[step {step:5d}] wall={el_wall:6.1f}s tf={t_frac:.3f} T={T_cur} B={B_cur} "
                     f"tok_M={tok_m:7.1f} tok/s={tok_s / 1e6:.2f}M lr={lr_cur:.5f} "
                     f"loss={float(loss_t.item()):.4f} args_bpt={a_bits:.4f} "
-                    f"cpe={cpe_avg:.3f} srho_cov={cov_rho:.3f} swa_n={opt.swa_n}",
+                    f"ex_docs={ex_acc} ex_bins={ex_bins} swa_n={opt.swa_n}",
                     flush=True,
                 )
 
-        # 10. Clean stop of active loader + flush pending SelfRHO scatters + SWA vs Final gate
+        # 10. Clean stop of active loader & `RankExtraPool` + flush pending SelfRHO scatters + SWA vs Final gate
         flush_all_srho()
         if active_loader is not None:
             active_loader.stop()
             active_loader = None
+        extra_final_stats = extra_pool.stats_dict() if extra_pool is not None else {}
+        if extra_pool is not None:
+            extra_pool.stop()
+            extra_pool = None
 
         model.set_emb_drop(0.0)
         opt.sync_fp32_to_model()
@@ -1106,9 +1255,11 @@ def main():
 
         if opt.swa_n >= 2 and unseen_wins:
             arm_specs = [
-                (f"chord_1.00(n={opt.swa_n})", 1.0, False),
+                (f"sph_all_0.50(n={opt.swa_n})", 0.50, True),
+                (f"sph_all_0.70(n={opt.swa_n})", 0.70, True),
                 (f"sph_all_0.75(n={opt.swa_n})", 0.75, True),
                 (f"sph_all_1.00(n={opt.swa_n})", 1.0, True),
+                (f"chord_1.00(n={opt.swa_n})", 1.0, False),
             ]
             swa_unseen = float("inf")
             for a_tag, a_alpha, a_sphere in arm_specs:
@@ -1135,8 +1286,10 @@ def main():
             swa_unseen = float("nan")
         opt.clear_swa()
 
-        # Fold factorized lexical surface channels into `embed.weight` BEFORE saving (`0.0 s` inference cost!)
+        # Fold factorized lexical surface channels + strip training-only `AgentBOS-CTRL` rows (`0.0 s` inference cost!)
         model.fold_surface_rows()
+        model.strip_ctrl_embed_rows()
+        mcfg["n_ctrl_bos"] = 0
 
         # Zero-FLOP folded `lm_head` temperature calibration on `unseen_wins` (`0.0 s` inference cost!)
         cal_tau, pre_cal_unseen, post_cal_unseen, cal_applied = (1.0, chosen_unseen, chosen_unseen, False)
@@ -1151,59 +1304,80 @@ def main():
                 )
 
         if rank == 0:
-            causal_diff, stateless_diff = EU.verify_static_causality_and_stateless(
-                model, ctok, device, min(T_final, 2048)
-            )
-            assert causal_diff <= 1e-3, f"Causality check failed: {causal_diff}"
-            assert stateless_diff <= 1e-3, f"Stateless check failed: {stateless_diff}"
+            try:
+                causal_diff, stateless_diff = EU.verify_static_causality_and_stateless(
+                    model, ctok, device, min(T_final, 2048)
+                )
+                assert causal_diff <= 1e-3, f"Causality check failed: {causal_diff}"
+                assert stateless_diff <= 1e-3, f"Stateless check failed: {stateless_diff}"
 
-            tot_wall = time.perf_counter() - t_wall0
-            final_gap = chosen_unseen - chosen_seen
-            os.makedirs(args.out, exist_ok=True)
-            ctok.save(os.path.join(args.out, "custom_tok.json"))
-            cfg_out = {
-                "model": mcfg,
-                "group_b": {
-                    "sub10_active": bool(sub10_active),
-                    "chosen": chosen_tag,
-                    "steps": int(step),
-                    "total_tokens": int(total_trained_toks),
-                    "clock_s": round(float(clock.total()), 3),
-                    "wall_s": round(tot_wall, 2),
-                    "final_unseen_bpb": round(final_unseen, 5) if math.isfinite(final_unseen) else None,
-                    "swa_unseen_bpb": round(swa_unseen, 5) if math.isfinite(swa_unseen) else None,
-                    "swa_arms": swa_arms,
-                    "cal_tau": round(float(cal_tau), 4),
-                    "cal_applied": bool(cal_applied),
-                    "pre_cal_unseen_bpb": round(pre_cal_unseen, 5) if math.isfinite(pre_cal_unseen) else None,
-                    "chosen_seen_bpb": round(chosen_seen, 5) if math.isfinite(chosen_seen) else None,
-                    "chosen_unseen_bpb": round(chosen_unseen, 5) if math.isfinite(chosen_unseen) else None,
-                    "mem_gap_bpb": round(final_gap, 5) if math.isfinite(final_gap) else None,
-                    "mem_gap_history": mem_gap_history,
-                    "selection": sel_stats,
-                },
-            }
-            with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
-                json.dump(cfg_out, f, indent=2)
-            torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+                tot_wall = time.perf_counter() - t_wall0
+                final_gap = chosen_unseen - chosen_seen
+                os.makedirs(args.out, exist_ok=True)
+                ctok.save(os.path.join(args.out, "custom_tok.json"))
+                cfg_out = {
+                    "model": mcfg,
+                    "group_b": {
+                        "sub10_active": bool(sub10_active),
+                        "agent_bos_ctrl": bool(args.agent_bos_ctrl),
+                        "interior_sink_bos": bool(args.interior_sink_bos),
+                        "eval_sink_bos": bool(args.eval_sink_bos),
+                        "p_extra_peak": round(float(p_extra_peak), 4),
+                        "extra_rank0": extra_final_stats,
+                        "chosen": chosen_tag,
+                        "steps": int(step),
+                        "total_tokens": int(total_trained_toks),
+                        "clock_s": round(float(clock.total()), 3),
+                        "wall_s": round(tot_wall, 2),
+                        "final_unseen_bpb": round(final_unseen, 5) if math.isfinite(final_unseen) else None,
+                        "swa_unseen_bpb": round(swa_unseen, 5) if math.isfinite(swa_unseen) else None,
+                        "swa_arms": swa_arms,
+                        "cal_tau": round(float(cal_tau), 4),
+                        "cal_applied": bool(cal_applied),
+                        "pre_cal_unseen_bpb": round(pre_cal_unseen, 5) if math.isfinite(pre_cal_unseen) else None,
+                        "chosen_seen_bpb": round(chosen_seen, 5) if math.isfinite(chosen_seen) else None,
+                        "chosen_unseen_bpb": round(chosen_unseen, 5) if math.isfinite(chosen_unseen) else None,
+                        "mem_gap_bpb": round(final_gap, 5) if math.isfinite(final_gap) else None,
+                        "mem_gap_history": mem_gap_history,
+                        "selection": sel_stats,
+                    },
+                }
+                with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
+                    json.dump(cfg_out, f, indent=2)
+                torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
 
-            print(
-                f"[done] sub10={sub10_active} chosen={chosen_tag} cal_tau={cal_tau:.2f}({cal_applied}) "
-                f"steps={step} tok_M={total_trained_toks / 1e6:.1f} "
-                f"clock={clock.total():.2f}s wall={tot_wall:.2f}s "
-                f"arms={swa_arms} "
-                f"chosen_seen={chosen_seen:.5f} chosen_unseen={chosen_unseen:.5f} mem_gap={final_gap:+.5f} "
-                f"causal={causal_diff:.2e} stateless={stateless_diff:.2e}",
-                flush=True,
-            )
+                print(
+                    f"[done] sub10={sub10_active} ctrl={bool(args.agent_bos_ctrl)} p_ex={p_extra_peak:.2f} "
+                    f"chosen={chosen_tag} cal_tau={cal_tau:.2f}({cal_applied}) "
+                    f"steps={step} tok_M={total_trained_toks / 1e6:.1f} "
+                    f"clock={clock.total():.2f}s wall={tot_wall:.2f}s "
+                    f"arms={swa_arms} "
+                    f"chosen_seen={chosen_seen:.5f} chosen_unseen={chosen_unseen:.5f} mem_gap={final_gap:+.5f} "
+                    f"causal={causal_diff:.2e} stateless={stateless_diff:.2e}",
+                    flush=True,
+                )
+                save_pkg = [True, ""]
+            except BaseException as exc:
+                traceback.print_exc()
+                save_pkg = [False, repr(exc)]
+        else:
+            save_pkg = [True, ""]
 
         if use_ddp:
-            dist.barrier()
+            dist.broadcast_object_list(save_pkg, src=0)
+        if not save_pkg[0]:
+            raise RuntimeError(f"Rank-0 export/save failed: {save_pkg[1]}")
+        clean_finish = True
 
     finally:
         if active_loader is not None:
             try:
                 active_loader.stop()
+            except Exception:
+                pass
+        if extra_pool is not None:
+            try:
+                extra_pool.stop()
             except Exception:
                 pass
         if meta_scanner is not None:
@@ -1216,7 +1390,7 @@ def main():
                 torch.cuda.synchronize()
             except Exception:
                 pass
-        if use_ddp and dist.is_initialized():
+        if clean_finish and use_ddp and dist.is_initialized():
             try:
                 dist.barrier()
             except Exception:

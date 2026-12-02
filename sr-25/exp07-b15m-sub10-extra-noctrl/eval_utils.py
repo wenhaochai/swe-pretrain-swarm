@@ -107,14 +107,24 @@ def clock_wsd_schedule(
     return lr, af, mom_cd_frac
 
 
-def encode_eval_windows(texts: list, ctok: M.CopyTikTok, seq_len: int, smoke_mode: bool = False):
+def encode_eval_windows(
+    texts: list,
+    ctok: M.CopyTikTok,
+    seq_len: int,
+    smoke_mode: bool = False,
+    eval_sink_bos: bool = False,
+):
     """Pre-encodes `/data/train` probe sessions into longest-first `(win_ids_i64, sf, sel_idx_i64)` windows + `total_bytes`.
 
     Sharding by window index after sorting longest-first prevents NCCL collective imbalance (`KNOWN_FAILURES` #2).
+    When `eval_sink_bos=True`, matches `/task/nanotb/bpb.py` (`M.bos_id != None`) bit-for-bit (`L = seq_len - 1`,
+    prepending `bos_id` to every continuation window `lo > 0`).
     """
     windows = []
     total_bytes = 0.0
-    S = max(1, int(seq_len) // 2)
+    L = max(2, int(seq_len) - (1 if eval_sink_bos else 0))
+    S = max(1, L // 2)
+    bos_id = int(ctok.bos_id)
     for text in texts:
         if not text:
             continue
@@ -134,11 +144,24 @@ def encode_eval_windows(texts: list, ctok: M.CopyTikTok, seq_len: int, smoke_mod
         a_mask = model_output_mask(text, offs_np, a_spans)
         total_bytes += float(a_bytes)
         lo, prev, n_tok = 0, 0, len(ids_list)
+        first_id = int(ids_list[0])
         while lo < n_tok:
-            hi = min(lo + seq_len, n_tok)
-            sf = max(1, prev - lo)
-            win_ids = np.asarray(ids_list[lo:hi], dtype=np.int64)
-            win_mask = a_mask[lo:hi]
+            hi = min(lo + L, n_tok)
+            prepend = bool(eval_sink_bos) and not (lo == 0 and first_id == bos_id)
+            if prepend:
+                seg_len = hi - lo
+                win_ids = np.empty(1 + seg_len, dtype=np.int64)
+                win_ids[0] = bos_id
+                win_ids[1:] = ids_list[lo:hi]
+                win_mask = np.empty(1 + seg_len, dtype=bool)
+                win_mask[0] = False
+                win_mask[1:] = a_mask[lo:hi]
+                s_eff = max(prev, lo)
+                sf = (s_eff - lo) + 1
+            else:
+                sf = max(1, prev - lo)
+                win_ids = np.asarray(ids_list[lo:hi], dtype=np.int64)
+                win_mask = a_mask[lo:hi]
             if len(win_ids) > sf and bool(win_mask[sf:].any()):
                 sel_rel = np.flatnonzero(win_mask[sf:len(win_ids)]).astype(np.int64)
                 windows.append((win_ids, int(sf), sel_rel))
