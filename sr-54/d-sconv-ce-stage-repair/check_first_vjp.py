@@ -37,6 +37,14 @@ def worker(smoke,root,mode,rank):
                 xx=x.detach().requires_grad_();ww=w.detach().requires_grad_()
                 c,d=torch.autograd.grad(tr.M.static_sconv(xx,ww,*m),(xx,ww),g)
             ctx.row.update(dx=int((a!=c).sum()),dw=int((b!=d).sum()))
+            if mode=='padded_dw':
+                # Keep the stock token axis, including the zero contribution at its start.
+                gg=g.float()*sc._INV_SQRT5;xf=x.float();dw=b.clone()
+                for lag,mask in enumerate(m,1):
+                    if len(x)>lag:
+                        padded=torch.nn.functional.pad(xf[:-lag]*mask,(0,0,lag,0))
+                        dw[lag,0]=(gg*padded).sum(dim=0)
+                ctx.row['padded_dw']=int((dw!=d).sum());b=dw
             return (c if mode in ('stock_dx','stock_both') else a,d if mode in ('stock_dw','stock_both') else b,None,None,None)
     sc.static_sconv=Split.apply
     init,step,get=tr.MuonH.__init__,tr.MuonH.step,tr.Loader.next
@@ -57,7 +65,7 @@ def worker(smoke,root,mode,rank):
 def parent(smoke,smoke_dir,out):
     root=Path(tempfile.mkdtemp(prefix='sr54-vjp-'));print('artifacts',root,flush=True);smoke.fixture(root/'data')
     fixed=json.loads((HERE/'fixed_arms.json').read_text())['rows']; reset=json.loads((HERE/'reset.json').read_text());rows=[]
-    for mode in MODES:
+    for mode in (('padded_dw',) if os.environ.get('SR54_PAD_DW')=='1' else MODES):
         with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
         ps=[]
         for rank in range(2):
