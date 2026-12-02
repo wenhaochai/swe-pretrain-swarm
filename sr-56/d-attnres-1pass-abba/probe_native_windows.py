@@ -63,14 +63,14 @@ def samples(codec):
                 seen.add(repo)
                 break
             if len(seen) == 40:
-                return fit, probe, nbytes
+                return fit, probe, nbytes, seen
     raise RuntimeError('insufficient complete calls')
 
 
 def main():
     torch.set_num_threads(1)
     codec = Codec()
-    fit, probe, size = samples(codec)
+    fit, probe, size, _ = samples(codec)
     ntok = sum(len(ids)-s for ids,s in probe)
     print(json.dumps(dict(fit_repos=len(fit), probe_repos=16, tokens=ntok, bytes=size)), flush=True)
     for seed in (5605,5606,5607):
