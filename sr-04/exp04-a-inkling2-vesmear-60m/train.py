@@ -1,18 +1,20 @@
-"""Group A [A][15m] Inkling-2-VESmear Pure-Trunk Trainer (`sr-04/exp03-a-inkling2-vesmear-15m`, Claim #9816d4b).
+"""Group A [A][60m] Inkling-2-VESmear Pure-Trunk Trainer (`sr-04/exp04-a-inkling2-vesmear-60m`, Claims #9816d4b, #2c7fad6).
 
-Zero copy / pointer / copy-mixer / test-time-adaptation modules (`test_time_adaptation = false`, `budget.json = {}`).
-  - Trunk: `Inkling2VESmear` (`D=768, I=2048, L=12` = 3 prelude + 3x6 looped core + 3 coda = 24 visits,
-    `H=12, KV=4, hd=64`, `5:1` SWA-1024 : Full-32K, `<eos>`-isolated 4-tap dynamic short-convs, Softcapped SwiGLU)
+Zero copy / pointer / copy-mixer / test-time-adaptation modules (`budget.json = {"test_time_adaptation": false}`).
+  - Trunk: `Inkling2VESmear` (`D=1024, I=2816, L=12` = 3 prelude + 3x6 looped core + 3 coda = 24 visits,
+    `H=16, KV=4, hd=64`, `5:1` SWA-1024 : Full-32K, `<eos>`-isolated 4-tap dynamic short-convs, Softcapped SwiGLU)
     + Pass-Cached `LexMix-VE` (`--use_ve 1`, zero core-loop matmul recompute across passes 2..3)
     + `<eos>`-Isolated Bigram Input `Smear` (`--use_smear 1`, zero-init step-0 identity)
+    + Half-Scale Attention Output Radius (`--attn_out_init_scale 0.5`, `-0.04180` BPB with PMI on 2/2 seeds)
+    + Directed `+1` Positive-PMI SVD Init (`--pmi_rank -1` -> `D // 4 = 256` inside private `SurfaceEmbedding` slice `0 : D // 2`)
     + Compile-away `SurfaceEmbedding` (`--use_surface_embed 1`, folded in-place into `embed.weight` at save)
     + Training-only detached-head `TF-MTP-{2,3}` (`--mtp_enable 1`, stripped at save).
-  - Group D Validated Speedups: `sr-72/d-inkling-attn`, `sr-56/inkling-tap-major`, `sr-56/inkling-packed-msggate`,
-    `sr-56/packed-source-decode`, `sr-56/span-role-tagger`, `sr-54/batch-bpe`, 396-CTA Hopper SM90 `FusedDenseBF16CE`,
-    ZeRO-1 `ShardedInklingMuonH`, Constant-`N_local=32,768` 3-stage curriculum (`8Kx4 -> 16Kx2 -> 32Kx1` per GPU,
-    zero `torch.compile` recompiles), and Step-0 `checkpoint_loop` auto-VRAM check.
-  - Logging & Selection: 4-point (`25%, 50%, 75%, 100%`) judge-aligned unseen-repo vs matched seen-train
-    `tool_args` AgenticBPB memorization-gap curve + Frobenius-sphere-reprojected SWA vs Final selection.
+  - Group D Validated Speedups: `sr-72/d-inkling-attn`, `sr-71/d-inkling-attnres`, `sr-56/inkling-tap-major`,
+    `sr-56/inkling-packed-msggate`, `sr-56/packed-source-decode`, `sr-56/span-role-tagger`, `sr-54/bpe-buffer`,
+    396-CTA Hopper SM90 `FusedDenseBF16CE`, ZeRO-1 `ShardedInklingMuonH`, Constant-`N_local=32,768` 3-stage
+    curriculum (`8Kx4 -> 16Kx2 -> 32Kx1` per GPU, zero `torch.compile` recompiles), and Step-0 `checkpoint_loop` auto-VRAM check.
+  - Logging & Selection: 4-point (`25%, 50%, 75%, 100%`) + `@784s` `15m_wall` judge-aligned unseen-repo vs matched seen-train
+    `tool_args` AgenticBPB memorization-gap curve + Multi-Candidate Frobenius-sphere SWA (`{final, swa_broad, swa_tail, swa_blend50}`).
 """
 import os
 
@@ -21,13 +23,16 @@ _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
+import gc
 import json
 import math
 import sys
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -62,7 +67,7 @@ W_CAT_COOL = (0.01, 0.01, 0.03, 0.22, 0.40, 1.05, 3.10, 2.65, 0.12, 0.60)
 
 
 def parse_args():
-    ap = argparse.ArgumentParser(description="Group A [A][15m] Inkling-2-VESmear Trainer")
+    ap = argparse.ArgumentParser(description="Group A [A][60m] Inkling-2-VESmear Trainer")
     ap.add_argument("--data", type=str, required=True)
     ap.add_argument("--out", type=str, required=True)
     ap.add_argument("--seed", type=int, default=0)
@@ -91,6 +96,11 @@ def parse_args():
     ap.add_argument("--use_smear", type=int, default=1, choices=[0, 1])
     ap.add_argument("--smear_dim", type=int, default=32)
     ap.add_argument("--use_surface_embed", type=int, default=1, choices=[0, 1])
+    ap.add_argument("--attn_out_init_scale", type=float, default=0.5)
+    ap.add_argument("--pmi_rank", type=int, default=-1)
+    ap.add_argument("--pmi_pairs", type=int, default=2097152)
+    ap.add_argument("--fball_final_scale", type=float, default=1.0)
+    ap.add_argument("--wd_emb_anneal_swa", type=int, default=1, choices=[0, 1])
     ap.add_argument("--mtp_enable", type=int, default=1, choices=[0, 1])
     ap.add_argument("--mtp_weight", type=float, default=0.14)
     ap.add_argument("--conj_beta", type=float, default=0.08)
@@ -124,7 +134,7 @@ def parse_args():
     ap.add_argument("--tok_fit_max_mb", type=float, default=56.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--retok_max_s", type=float, default=180.0)
-    ap.add_argument("--meta_timeout_s", type=float, default=180.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=260.0)
     ap.add_argument("--max_docs", type=int, default=0)
     ap.add_argument("--tier_a_frac", type=float, default=0.78)
     ap.add_argument("--repo_alpha", type=float, default=0.45)
@@ -245,6 +255,36 @@ def clock_wsd_schedule(
     return lr, ratio, aux_f, cd_prog
 
 
+def fball_wsd_scale(
+    t_frac: float,
+    final_scale: float = 1.0,
+    warmup_frac: float = 0.02,
+    wsd_decay: float = 0.32,
+    min_lr_frac: float = 0.02,
+) -> float:
+    """Exact analytical LR-integral of `clock_wsd_schedule` contracting Frobenius radius `1.0 -> final_scale`."""
+    if final_scale >= 0.999999:
+        return 1.0
+    p = max(0.0, min(1.0, float(t_frac)))
+    d = max(0.0, min(0.95, float(wsd_decay)))
+    s = max(0.0, 1.0 - d)
+    w = max(0.0, min(s, float(warmup_frac)))
+    m = max(0.0, min(1.0, float(min_lr_frac)))
+    tot_area = 0.5 * w + (s - w) + 0.5 * (1.0 + m) * d
+    if tot_area <= 1e-9:
+        return float(final_scale)
+    if p <= w and w > 0.0:
+        cur_area = 0.5 * (p * p) / w
+    elif p <= s or d <= 1e-9:
+        cur_area = 0.5 * w + (p - w)
+    else:
+        u = min(1.0, max(0.0, (p - s) / d))
+        cd_int = 0.5 * (1.0 + m) * u + 0.5 * (1.0 - m) * math.sin(math.pi * u) / math.pi
+        cur_area = 0.5 * w + (s - w) + d * cd_int
+    frac = max(0.0, min(1.0, cur_area / tot_area))
+    return 1.0 - (1.0 - float(final_scale)) * frac
+
+
 def auto_check_checkpoint_loop(
     model: M.Inkling2VESmear,
     mtp_mod: ToolCallMTPAdapter | None,
@@ -256,17 +296,16 @@ def auto_check_checkpoint_loop(
     device: torch.device,
     rank: int,
     use_ddp: bool,
-    vram_cap_gb: float = 64.0,
+    vram_cap_gb: float = 52.0,
 ) -> bool:
-    """Step-0 synthetic worst-case `1 x N_local` VRAM check to safely disable `checkpoint_loop` on 80GB H100."""
+    """Step-0 synthetic worst-case `1 x N_local` VRAM check (post-compile) to safely set `checkpoint_loop` on 80GB H100."""
     if device.type != "cuda":
         model.c["checkpoint_loop"] = False
         return False
     orig_ckpt = bool(model.c.get("checkpoint_loop", True))
     model.c["checkpoint_loop"] = False
-    ok_local = 0
-    peak_gb = 999.0
-    try:
+
+    def _probe() -> tuple[int, float]:
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
         V = model.c["vocab"]
@@ -302,14 +341,24 @@ def auto_check_checkpoint_loop(
             loss = loss + 0.10 * (l2 + 0.5 * l3)
         loss.backward()
         torch.cuda.synchronize(device)
-        peak_gb = torch.cuda.max_memory_allocated(device) / (1024.0 ** 3)
-        ok_local = 1 if peak_gb <= vram_cap_gb else 0
-    except torch.cuda.OutOfMemoryError:
-        ok_local = 0
+        p_gb = torch.cuda.max_memory_allocated(device) / (1024.0 ** 3)
+        return (1 if p_gb <= vram_cap_gb else 0), p_gb
+
+    ok_local = 0
+    peak_gb = 999.0
+    try:
+        ok_local, peak_gb = _probe()
+    except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
+        if "out of memory" in str(exc).lower() or isinstance(exc, torch.cuda.OutOfMemoryError):
+            traceback.clear_frames(exc.__traceback__)
+            ok_local = 0
+        else:
+            raise
     finally:
         opt.zero_grads()
         if ce_ws.gW_fp32_pad is not None:
             ce_ws.gW_fp32_pad.zero_()
+        gc.collect()
         torch.cuda.empty_cache()
 
     ok_t = torch.tensor([ok_local], dtype=torch.int32, device=device)
@@ -597,11 +646,13 @@ def _run_main():
             smear_dim=int(args.smear_dim),
             use_surface_embed=bool(args.use_surface_embed),
             surface_folded=False,
+            attn_out_init_scale=float(args.attn_out_init_scale),
         )
         torch.manual_seed(args.seed)
         model = M.Inkling2VESmear(cfg).to(device)
         model.init_weights(seed=args.seed)
 
+        special_tok_ids = (ctok.bos_id, ctok.eos_id, tagger.sh_id, tagger.eh_id, tagger.eot_id)
         if args.use_surface_embed:
             pb_pad = list(ctok.pb) + [b""] * max(0, V_model - len(ctok.pb))
             canon_pad = np.arange(V_model, dtype=np.int64)
@@ -609,9 +660,38 @@ def _run_main():
             surf_rows = M.build_surface_rows(
                 pb_pad[:V_model],
                 canon_pad[:V_model],
-                specials=(ctok.bos_id, ctok.eos_id, tagger.sh_id, tagger.eh_id, tagger.eot_id),
+                specials=special_tok_ids,
             )
             model.set_surface_rows(surf_rows.to(device))
+
+        pmi_stats = None
+        eff_pmi_rank = (
+            max(1, int(args.hidden) // 4)
+            if int(args.pmi_rank) < 0
+            else min(int(args.pmi_rank), int(args.hidden) // 2)
+        )
+        if eff_pmi_rank > 0:
+            r_pmi = eff_pmi_rank
+            if rank == 0:
+                holdout_all = set(int(x) for x in val_docs) | set(int(x) for x in train_excl)
+                pmi_pairs_arr = M.sample_directed_pairs_from_corpus(
+                    toks, offs, holdout_all, V_tok, int(ctok.eos_id),
+                    seed=int(args.seed) + 8301, limit=int(args.pmi_pairs),
+                )
+                fitted_pmi, pmi_stats = M.compute_pmi_svd_factors(
+                    pmi_pairs_arr, V_model, r_pmi, seed=int(args.seed) + 8301, device=device,
+                )
+                ni, no = M.install_pmi_init(
+                    model.embed.weight.data, model.lm_head.weight.data,
+                    fitted_pmi, special_ids=special_tok_ids,
+                )
+                pmi_stats["installed_in"] = int(ni)
+                pmi_stats["installed_out"] = int(no)
+                del pmi_pairs_arr, fitted_pmi
+                print(f"[pmi-init] {pmi_stats}", flush=True)
+            if use_ddp:
+                dist.broadcast(model.embed.weight.data, src=0)
+                dist.broadcast(model.lm_head.weight.data, src=0)
 
         mtp_mod = None
         if args.mtp_enable:
@@ -652,14 +732,14 @@ def _run_main():
             else None
         )
 
+        if args.compile and device.type == "cuda":
+            M.compile_blocks()
+            opt.warmup_compiled_helpers()
+
         if args.checkpoint_loop == "auto":
             auto_check_checkpoint_loop(
                 model, mtp_mod, opt, ce_ws, mtp_ce_ws, N_local, int(ctok.eos_id), device, rank, use_ddp
             )
-
-        if args.compile and device.type == "cuda":
-            M.compile_blocks()
-            opt.warmup_compiled_helpers()
 
         visit_windows = _build_visit_windows(cfg)
         epoch_cache = {}
@@ -690,25 +770,58 @@ def _run_main():
         # Warmup 1 synthetic forward+backward on CUDA so Triton/Inductor JIT happens before clock.start()
         if args.compile and device.type == "cuda":
             t_jit0 = time.perf_counter()
-            w_ids = torch.randint(0, max(1, V_tok - 16), (N_local,), dtype=torch.long, device=device)
-            w_cu = torch.arange(0, N_local + 1, cur_T, dtype=torch.int32, device=device)
-            if int(w_cu[-1].item()) != N_local:
-                w_cu = torch.tensor([0, N_local], dtype=torch.int32, device=device)
-            w_tgt = torch.randint(0, max(1, V_tok - 16), (N_local,), dtype=torch.long, device=device)
-            w_w = torch.ones((N_local,), dtype=torch.float32, device=device)
-            w_sum = w_w.sum()
-            opt.zero_grads()
-            h_w = model.hidden(w_ids, w_cu, int(w_cu[1].item() - w_cu[0].item()))
-            l_w = CK.FusedDenseBF16CE.apply(
-                h_w, opt.head_act[:V_model].detach(), w_tgt, w_w, w_w, w_sum, None, 1.0, ce_ws,
-                None, None, None, None, 0.0, True,
-            )
-            l_w.backward()
-            opt.zero_grads()
-            ce_ws.gW_fp32_pad.zero_()
+
+            def _jit_warmup_once() -> None:
+                w_ids = torch.randint(0, max(1, V_tok - 16), (N_local,), dtype=torch.long, device=device)
+                w_cu = torch.arange(0, N_local + 1, cur_T, dtype=torch.int32, device=device)
+                if int(w_cu[-1].item()) != N_local:
+                    w_cu = torch.tensor([0, N_local], dtype=torch.int32, device=device)
+                w_tgt = torch.randint(0, max(1, V_tok - 16), (N_local,), dtype=torch.long, device=device)
+                w_w = torch.ones((N_local,), dtype=torch.float32, device=device)
+                w_sum = w_w.sum()
+                opt.zero_grads()
+                h_w = model.hidden(w_ids, w_cu, int(w_cu[1].item() - w_cu[0].item()))
+                l_w = CK.FusedDenseBF16CE.apply(
+                    h_w, opt.head_act[:V_model].detach(), w_tgt, w_w, w_w, w_sum, None, 1.0, ce_ws,
+                    None, None, None, None, 0.0, True,
+                )
+                l_w.backward()
+
+            jit_ok = 1
+            try:
+                _jit_warmup_once()
+            except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
+                if "out of memory" in str(exc).lower() or isinstance(exc, torch.cuda.OutOfMemoryError):
+                    traceback.clear_frames(exc.__traceback__)
+                    jit_ok = 0
+                else:
+                    raise
+            finally:
+                opt.zero_grads()
+                if ce_ws.gW_fp32_pad is not None:
+                    ce_ws.gW_fp32_pad.zero_()
+                gc.collect()
+                torch.cuda.empty_cache()
+
+            jit_t = torch.tensor([jit_ok], dtype=torch.int32, device=device)
+            if use_ddp:
+                dist.all_reduce(jit_t, op=dist.ReduceOp.MIN)
+            if not bool(jit_t.item()):
+                model.c["checkpoint_loop"] = True
+                _jit_warmup_once()
+                opt.zero_grads()
+                if ce_ws.gW_fp32_pad is not None:
+                    ce_ws.gW_fp32_pad.zero_()
+                gc.collect()
+                torch.cuda.empty_cache()
+
             torch.cuda.synchronize(device)
             if rank == 0:
-                print(f"[jit] compiled forward+backward warmup in {time.perf_counter() - t_jit0:.2f}s", flush=True)
+                print(
+                    f"[jit] compiled forward+backward warmup in {time.perf_counter() - t_jit0:.2f}s "
+                    f"(checkpoint_loop={model.c['checkpoint_loop']})",
+                    flush=True,
+                )
 
         phi_lut_gpu = torch.full((V_model,), -1, dtype=torch.long, device=device)
         phi_lut_gpu[:len(tagger.phi_arr)] = torch.from_numpy(np.asarray(tagger.phi_arr, dtype=np.int64)).to(device)
@@ -733,7 +846,11 @@ def _run_main():
 
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
-        post_cal_reserve_s = 3.5 if (args.swa_enable or len(val_docs) > 0) else 0.5
+        post_cal_reserve_s = (
+            (25.0 if args.target_train_wall >= 1800.0 else 4.0)
+            if (args.swa_enable or len(val_docs) > 0)
+            else 0.5
+        )
         wall_loop_start = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_loop_start], dtype=torch.float32, device=device)
         if use_ddp:
@@ -786,7 +903,10 @@ def _run_main():
                 p = max(p, (clock_now_s + extra_dt) / clock_stop_s)
             return max(0.0, min(1.0, p))
 
-        def run_step(batch_tuple, lr_cur: float, adam_lr_cur: float, aux_f: float, cd_prog: float):
+        def run_step(
+            batch_tuple, lr_cur: float, adam_lr_cur: float, aux_f: float, cd_prog: float,
+            fball_cur: float = 1.0, wd_emb_cur: float = 1.0,
+        ):
             ids_b, cu_b, tgt_b, cat_b, val_b = batch_tuple
             opt.zero_grads()
 
@@ -862,7 +982,10 @@ def _run_main():
                     total_loss = total_loss + mtp_w_eff * (loss_m2 + 0.5 * loss_m3)
 
             total_loss.backward()
-            gnorms = opt.step(lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works, mom_cd_frac=cd_prog)
+            gnorms = opt.step(
+                lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
+                mom_cd_frac=cd_prog, fball_scale=fball_cur, wd_emb_scale=wd_emb_cur,
+            )
             return float(loss_main.detach().item()), args_stats, gnorms
 
         while True:
@@ -922,10 +1045,30 @@ def _run_main():
                 anneal_min=args.anneal_min,
             )
             adam_lr_cur = peak_adam_lr * ratio
+            est_tot_steps = (
+                float(max(1, args.max_steps))
+                if args.max_steps > 0
+                else max(float(step), wall_span_s / max(1e-3, avg_dt) if math.isfinite(wall_span_s) else 2500.0)
+            )
+            warm_frac_est = min(0.25, float(args.warmup_steps) / max(1.0, est_tot_steps))
+            fball_cur = fball_wsd_scale(
+                t_frac_sched,
+                final_scale=args.fball_final_scale,
+                warmup_frac=warm_frac_est,
+                wsd_decay=args.wsd_decay,
+                min_lr_frac=args.min_lr_frac,
+            )
+            if args.wd_emb_anneal_swa and t_frac_sched >= args.swa_start:
+                wd_emb_cur = max(0.0, 1.0 - (t_frac_sched - args.swa_start) / max(1e-6, 1.0 - args.swa_start))
+            else:
+                wd_emb_cur = 1.0
 
             # All weight updates (optimizer step + SWA accumulation) run strictly inside clock.start()..clock.stop()
             clock.start()
-            loss_val, a_stats, gnorms = run_step(batch_cur, lr_cur, adam_lr_cur, aux_f, cd_prog)
+            loss_val, a_stats, gnorms = run_step(
+                batch_cur, lr_cur, adam_lr_cur, aux_f, cd_prog,
+                fball_cur=fball_cur, wd_emb_cur=wd_emb_cur,
+            )
             is_last_pred = (
                 (args.max_steps > 0 and step >= args.max_steps)
                 or (args.max_steps == 0 and t_frac_sched >= 0.998)
@@ -1051,6 +1194,7 @@ def _run_main():
                 or (args.max_steps == 0 and (el_after + avg_dt) >= clock_stop_s)
             )
             if should_stop_now:
+                clock.start()
                 opt.sync_fp32_to_model()
 
                 ev_raw_val = eval_docs_agentic_bpb(model, model.lm_head.weight, val_rank_docs, device, use_ddp)
@@ -1090,6 +1234,10 @@ def _run_main():
                     else:
                         opt.swa_restore_final()
 
+                # Compile-away SurfaceEmbedding fold: materialize slices directly into `embed.weight`!
+                model.fold_surface_rows()
+                clock.stop()
+
                 gap_final = best_val_bpb - best_seen_bpb
                 pt_final = {
                     "milestone": 1.0,
@@ -1105,15 +1253,16 @@ def _run_main():
                 }
                 mem_curve.append(pt_final)
 
-                # Compile-away SurfaceEmbedding fold: materialize slices directly into `embed.weight`!
-                model.fold_surface_rows()
-
                 if rank == 0:
                     summary_payload = {
                         "arch": "Inkling2VESmear",
                         "use_ve": int(args.use_ve),
                         "use_smear": int(args.use_smear),
                         "use_surface_embed": int(args.use_surface_embed),
+                        "attn_out_init_scale": float(args.attn_out_init_scale),
+                        "pmi_rank": int(eff_pmi_rank),
+                        "pmi_stats": pmi_stats,
+                        "fball_final_scale": float(args.fball_final_scale),
                         "mtp_enable": int(args.mtp_enable),
                         "checkpoint_loop": bool(model.c.get("checkpoint_loop")),
                         "surface_folded": bool(model.c.get("surface_folded")),

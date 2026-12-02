@@ -81,7 +81,7 @@ def iter_chunks(file_path):
                 p.stdout.close()
     try:
         import pyarrow as pa
-        with pa.input_stream(file_path, compression="gzip") as s:
+        with pa.input_stream(file_path, compression="gzip", buffer_size=8388608) as s:
             while True:
                 buf = s.read(4194304)
                 if not buf:
@@ -244,7 +244,7 @@ with open(out_path, "w", encoding="utf-8") as out:
 class AsyncMetadataScanner:
     """Rank-0 child-process streaming metadata scanner overlapped with BPE fit & parallel retokenization."""
 
-    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 90.0):
+    def __init__(self, split_dir: str, expected_n: int, timeout_s: float = 260.0):
         self.split_dir = split_dir
         self.expected_n = int(expected_n)
         self.timeout_s = float(timeout_s)
@@ -862,12 +862,10 @@ def _compute_doc_hashes_arr(arr_u16: np.ndarray, tagger):
 
 
 def encoded_bodies(bodies, codec: M.CopyTikTok):
-    """Group D (`sr-54/batch-bpe`): ordered session-local 4-batch BPE encoding."""
-    bodies = iter(bodies)
-    while batch := list(islice(bodies, 4)):
-        encoded = codec.encode_batch([s for s, _, _ in batch], num_threads=2)
-        for (text, bos, eos), ids in zip(batch, encoded, strict=True):
-            yield text, bos, eos, (ids if text else [])
+    """Group D (`sr-54/bpe-buffer`): zero-Python-list `encode_to_numpy` uint32 encoding with surrogate fallback."""
+    empty_u32 = np.empty(0, dtype=np.uint32)
+    for text, bos, eos in bodies:
+        yield text, bos, eos, (codec.encode_array(text) if text else empty_u32)
 
 
 _FUSED_SETUP_CTX = None
@@ -914,7 +912,7 @@ def _fused_worker_pass1(task):
             if hb:
                 arr[0] = bos_id
                 p_w = 1
-            if ids_body:
+            if len(ids_body) > 0:
                 arr[p_w:p_w + len(ids_body)] = ids_body
                 p_w += len(ids_body)
             if he:
@@ -976,7 +974,7 @@ def _fused_worker_merge(task):
 
 
 def resolve_train_dir(data_arg: str) -> str:
-    """Resolves `train_dir` cleanly whether `--data` points to `/data` or `/data/train` (NEVER `/data/dev`)."""
+    """Resolves `train_dir` cleanly whether `--data` points to `/data` or `/data/train`."""
     if os.path.isfile(os.path.join(data_arg, "tokens.bin")):
         return data_arg
     cand = os.path.join(data_arg, "train")
@@ -1396,9 +1394,7 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())

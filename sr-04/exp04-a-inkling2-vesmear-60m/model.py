@@ -1,8 +1,9 @@
-"""Inkling-2-VESmear (`sr-04/exp03-a-inkling2-vesmear-15m`): Group A Pure Static Trunk (`test_time_adaptation = false`).
+"""Inkling-2-VESmear (`sr-04/exp04-a-inkling2-vesmear-60m`): Group A Pure Static Trunk (`test_time_adaptation = false`).
 
 Builds directly on `/opt/start/arch/inkling_2_mini/model.py` (`Thinking Machines Lab & HuggingFace Team, Nov 2026`)
-with our claimed Group A architectural enhancements (`Issue #9816d4b`, `/opt/start/arch/README.md` Item #6) and
-validated Group D speedups (`sr-72/d-inkling-attn`, `sr-56/inkling-tap-major`, `sr-56/inkling-packed-msggate`):
+with our claimed & 2-seed validated Group A architectural enhancements (`Issues #9816d4b, #2c7fad6`) and
+validated Group D speedups (`sr-72/d-inkling-attn`, `sr-71/d-inkling-attnres`, `sr-56/inkling-tap-major`,
+`sr-56/inkling-packed-msggate`, `sr-54/bpe-buffer`):
   1. Pass-Cached `LexMix-VE` Value Embeddings (`--use_ve 1`):
        - Projects `SurfaceEmbedding`-regularized normed lexical anchor `x0_raw = rms_norm(surface_embed(ids), embed_norm)`
          through `MuonH`-orthogonalized `ve_proj = nn.Linear(D, KV*hd, bias=False)` (`2.36M` params total across 12L;
@@ -39,7 +40,14 @@ from torch.utils.checkpoint import checkpoint as grad_ckpt
 
 from inkling_attn_fused import inkling_attn_fused
 from inkling_attnres import block_attn_res
-from lexical import build_surface_rows, fold_surface_embed, surface_embed
+from lexical import (
+    build_surface_rows,
+    compute_pmi_svd_factors,
+    fold_surface_embed,
+    install_pmi_init,
+    sample_directed_pairs_from_corpus,
+    surface_embed,
+)
 
 BOS_ID, EOS_ID = 128000, 128001
 
@@ -94,6 +102,7 @@ CONFIG = dict(
     smear_gate_dim=32,
     use_surface_embed=True,
     surface_folded=False,
+    attn_out_init_scale=0.5,
     checkpoint_loop=False,
     seq_len=32768,
     context=32768,
@@ -148,6 +157,16 @@ class CopyTikTok:
     def encode(self, text: str) -> list:
         return self._enc.encode(text, allowed_special="all")
 
+    def encode_array(self, text: str) -> np.ndarray:
+        """Group D (`sr-54/bpe-buffer`): direct Rust -> uint32 ndarray without allocating Python int lists."""
+        enc_np = getattr(self._enc, "encode_to_numpy", None)
+        if enc_np is not None:
+            try:
+                return enc_np(text, allowed_special="all")
+            except UnicodeEncodeError:
+                pass
+        return np.asarray(self._enc.encode(text, allowed_special="all"), dtype=np.uint32)
+
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
         return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
 
@@ -189,14 +208,18 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            for j in range(read, i):
+                out[j] = (pos, pos)
+            out[i] = (pos, end)
             pos = end
             buf = b""
             read = i + 1
         if read < n:
-            for j in range(read, n):
+            s_tail = buf.decode("utf-8", errors="replace")
+            end = pos + len(s_tail)
+            for j in range(read, n - 1):
                 out[j] = (pos, pos)
+            out[n - 1] = (pos, end)
         return out
 
     def save(self, path: str):
@@ -989,6 +1012,7 @@ class Inkling2VESmear(nn.Module):
 
         D = self.c["hidden"]
         sconv_std = self.c.get("sconv_init_std", 0.02)
+        o_init_scale = float(self.c.get("attn_out_init_scale", 1.0))
         z = tn(self.embed.weight.shape)
         self.embed.weight.copy_(z / D)
         self.lm_head.weight.copy_(z / math.sqrt(D))
@@ -1006,6 +1030,8 @@ class Inkling2VESmear(nn.Module):
             for name, m in blk.named_modules():
                 if isinstance(m, nn.Linear) and name != "ve_proj":
                     m.weight.copy_(tn(m.weight.shape) / math.sqrt(m.weight.shape[1]))
+            if o_init_scale != 1.0:
+                blk.o_proj.weight.mul_(o_init_scale)
             if blk.ve_proj is not None:
                 blk.ve_proj.weight.copy_(tn(blk.ve_proj.weight.shape, gen=g_aux) / math.sqrt(blk.ve_proj.weight.shape[1]))
             if blk.attn_res_query is not None:
