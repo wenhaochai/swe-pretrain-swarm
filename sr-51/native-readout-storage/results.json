@@ -1,0 +1,37 @@
+{
+  "device": "cpu",
+  "cases": [
+    {
+      "vocab": 128256,
+      "context": 192,
+      "batch": 2,
+      "input_length": 150,
+      "bytes_fp32_bf16": [
+        153907200,
+        76953600
+      ],
+      "exact_logits": true,
+      "exact_bits": 149,
+      "causal_max_diff": 0.0,
+      "stateless_max_diff": 0.0
+    },
+    {
+      "vocab": 256,
+      "context": 2113,
+      "batch": 2,
+      "input_length": 2113,
+      "bytes_fp32_bf16": [
+        4327424,
+        2163712
+      ],
+      "exact_logits": true,
+      "exact_bits": 2112,
+      "causal_max_diff": 0.0,
+      "stateless_max_diff": 0.0
+    }
+  ],
+  "full_window_output_bytes": [
+    16810770432,
+    8405385216
+  ]
+}
