@@ -1,0 +1,32 @@
+{
+ "torch": "2.10.0+cu128",
+ "matrices": 208,
+ "list_bytes": 90652672,
+ "combined_hash": "9511df1e54d7d8da62039abb958b8e4050fa79fea96698ec1fddbc3dba943d5f",
+ "rows": [
+  {
+   "arm": "A",
+   "peak_bytes": 181305344,
+   "retained_bytes": 90652672,
+   "events": 1456
+  },
+  {
+   "arm": "B",
+   "peak_bytes": 90652684,
+   "retained_bytes": 90652672,
+   "events": 1040
+  },
+  {
+   "arm": "B",
+   "peak_bytes": 90652684,
+   "retained_bytes": 90652672,
+   "events": 1040
+  },
+  {
+   "arm": "A",
+   "peak_bytes": 181305344,
+   "retained_bytes": 90652672,
+   "events": 1456
+  }
+ ]
+}
