@@ -1,5 +1,5 @@
 {
   "submission_sha256": "71b686e0943c04ad04ca7898aba661a639cbb780875f8743a89025cfe4942c73",
   "dev_bpb": null,
-  "notes": "H2a only: hashed 2/3-gram depth source, 4096-row ceiling and 160-wide total projection input. Train-only held-out repo panels at two seeds each: 4/4 vs matched H0 and vs embed injection. No Canon/MSAR/TTA. H100 execution not measured; awaiting slot."
+  "notes": "H2a only: hashed 2/3-gram depth source, 4096-row ceiling and 160-wide total projection input. Train-only held-out repo panels at two seeds each: 4/4 vs matched H0; 3/4 vs embed injection. No Canon/MSAR/TTA. H100 execution not measured; awaiting slot."
 }
