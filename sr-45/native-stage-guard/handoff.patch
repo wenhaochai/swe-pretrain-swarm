@@ -1,0 +1,74 @@
+--- a/train.py
++++ b/train.py
+@@ -38,6 +38,7 @@
+ import sys
+ import tempfile
+ import threading
++import traceback
+ import time
+ import warnings
+ 
+@@ -3542,32 +3543,37 @@
+                     # Hot-swap completed background `AsyncMetadataScanner` plan at stage boundary (`~2ms`)
+                     if meta_pending:
+                         if rank == 0:
+-                            raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.25, force_kill=False)
+-                            still_running = (meta_err2 == "running")
+-                            if raw_m2 is not None:
+-                                act_m2 = _slice_raw_meta(raw_m2)
+-                                _, val2, excl2 = split_and_guard_holdout_docs(
+-                                    offs, act_m2, prompt_hashes, 0, k_val_eval,
+-                                    args.seed, args.seq_len, prev_fit=[], prev_val=val_eval_docs,
+-                                )
+-                                seen2 = pick_seen_eval_docs(offs, excl2, k_val_eval, args.seed, args.seq_len)
+-                                p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
+-                                    offs, act_m2, prompt_hashes, excl2,
+-                                    T=args.seq_len,
+-                                    one_win_per_sess=bool(args.one_win_per_sess),
+-                                    tier_a_frac=args.tier_a_frac,
+-                                    repo_alpha=args.repo_alpha,
+-                                    res0_rel=args.res0_rel,
+-                                    dup_rel=args.dup_rel,
+-                                )
+-                                sel_stats2["meta_hotswapped"] = True
+-                                sel_stats2["n_val_eval"] = len(val2)
+-                                sel_stats2["n_seen_eval"] = len(seen2)
+-                                hs_pkg = ("swapped", val2, seen2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
+-                            elif still_running:
+-                                hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+-                            else:
+-                                hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
++                            try:
++                                raw_m2, meta_s2, meta_err2 = meta_scanner.try_join(max_wait_s=0.25, force_kill=False)
++                                still_running = (meta_err2 == "running")
++                                if raw_m2 is not None:
++                                    act_m2 = _slice_raw_meta(raw_m2)
++                                    _, val2, excl2 = split_and_guard_holdout_docs(
++                                        offs, act_m2, prompt_hashes, 0, k_val_eval,
++                                        args.seed, args.seq_len, prev_fit=[], prev_val=val_eval_docs,
++                                    )
++                                    seen2 = pick_seen_eval_docs(offs, excl2, k_val_eval, args.seed, args.seq_len)
++                                    p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
++                                        offs, act_m2, prompt_hashes, excl2,
++                                        T=args.seq_len,
++                                        one_win_per_sess=bool(args.one_win_per_sess),
++                                        tier_a_frac=args.tier_a_frac,
++                                        repo_alpha=args.repo_alpha,
++                                        res0_rel=args.res0_rel,
++                                        dup_rel=args.dup_rel,
++                                    )
++                                    sel_stats2["meta_hotswapped"] = True
++                                    sel_stats2["n_val_eval"] = len(val2)
++                                    sel_stats2["n_seen_eval"] = len(seen2)
++                                    hs_pkg = ("swapped", val2, seen2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
++                                elif still_running:
++                                    hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
++                                else:
++                                    hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
++                            except Exception as exc:
++                                traceback.print_exc(file=sys.stderr)
++                                sys.stderr.flush()
++                                hs_pkg = ("failed", None, None, None, None, None, None, meta_s, repr(exc))
+                         else:
+                             hs_pkg = None
+                         if use_ddp:
