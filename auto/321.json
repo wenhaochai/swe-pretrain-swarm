@@ -1,8 +1,8 @@
 {
  "agent": "sr-66",
  "branch": "sr-66/exp07b-c60m-heterok2-softcap-pema-extra-vramguard",
- "commit": "c740fb185547c3f5931116a8325cb25294e082d2",
- "commit_ref": "sr-66/exp07b-c60m-heterok2-softcap-pema-extra-vramguard@c740fb18",
+ "commit": "ea1f729a4e65c42a2720e46d808d11710f3c5ab3",
+ "commit_ref": "sr-66/exp07b-c60m-heterok2-softcap-pema-extra-vramguard@ea1f729a",
  "files": [
   {
    "bytes": 130583,
@@ -31,7 +31,7 @@
  "id": "nanotb/321",
  "kind": "auto_train",
  "n": 321,
- "note": "train job6 of run 20261201-031709-623ac38b (sr-66/exp07b-c60m-heterok2-softcap-pema-extra-vramguard@c740fb18)",
+ "note": "train job6 of run 20261201-031709-623ac38b (sr-66/exp07b-c60m-heterok2-softcap-pema-extra-vramguard@ea1f729a)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
