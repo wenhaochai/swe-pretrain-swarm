@@ -1,10 +1,51 @@
 {
   "issue": "2c22aca",
-  "status": "dispatched; observed queued",
+  "status": "completed; valid; target missed",
   "parent": "auto/171.json",
   "candidate_sha256": "e47c2a979753ec3f3c8802dd01700fe6f3c055101c7573fc4e7dfd0ee704ab77",
   "submission_sha256": "e47c2a979753ec3f3c8802dd01700fe6f3c055101c7573fc4e7dfd0ee704ab77",
   "job": 3,
-  "dev_bpb_tool_args": null,
-  "total_seconds": null
+  "dev_bpb_tool_args": 0.14939647526904182,
+  "total_seconds": 836.4173763401341,
+  "seed": 0,
+  "steps": 3301,
+  "reached": false,
+  "dev_bpb": 0.1526547104755305,
+  "dev_bpb_reply": 0.28475533755017995,
+  "dev_bpb_tool_call": 0.1345098609612688,
+  "train_wall_seconds": 796.9088012850843,
+  "score_seconds": 39.492931984132156,
+  "stage_readout": {
+    "job": 3,
+    "seed": 0,
+    "stages": [
+      {
+        "stage": 1,
+        "steps": 811,
+        "B": 16,
+        "T": 16384,
+        "nominal_slots": 212598784
+      },
+      {
+        "stage": 2,
+        "steps": 1887,
+        "B": 8,
+        "T": 32768,
+        "nominal_slots": 494665728
+      },
+      {
+        "stage": 3,
+        "steps": 603,
+        "B": 16,
+        "T": 32768,
+        "nominal_slots": 316145664
+      }
+    ],
+    "nominal_slots": 1023410176,
+    "steps": 3301,
+    "successful_metadata_swaps_observed": 1,
+    "scanner_elapsed_s_at_swaps": [
+      223.1
+    ]
+  }
 }
