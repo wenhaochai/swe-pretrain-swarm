@@ -1,1 +1,1 @@
-{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"total_seconds":null,"run":null,"job":null,"notes":"Preregistered train-only equal-step MTP3 objective ablation. No GPU submission; results pending."}
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"total_seconds":null,"run":null,"job":null,"notes":"Preregistered train-only equal-step MTP3 objective ablation. Opposite quality and timing directions across seeds; do not advance. No GPU submission."}

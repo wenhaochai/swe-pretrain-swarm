@@ -1,0 +1,70 @@
+{
+  "fixture": {
+    "digest": "a9105d6105ce697cbc597b56c4df048acf5a9444f413d873926abb124f6ae151",
+    "arg_bytes": 5343,
+    "held": 48,
+    "fit": [
+      87,
+      87
+    ],
+    "scanned": 646
+  },
+  "pairs": [
+    {
+      "seed": 56,
+      "control": 2.653069529951528,
+      "mtp2_only": 2.7230089724736,
+      "median_clock_dt": {
+        "stage1": {
+          "control": 1.309204,
+          "mtp2_only": 4.1135075
+        },
+        "stage3": {
+          "control": 2.7094065,
+          "mtp2_only": 5.156194
+        },
+        "stage3_no_final": {
+          "control": 2.704457,
+          "mtp2_only": 5.104008
+        }
+      },
+      "delta": 0.06993944252207207,
+      "repo_wins": 16,
+      "repos": 48,
+      "stage": [
+        10,
+        24,
+        14
+      ],
+      "padded": 63488
+    },
+    {
+      "seed": 57,
+      "control": 2.590380648081666,
+      "mtp2_only": 2.5297716092851674,
+      "median_clock_dt": {
+        "stage1": {
+          "control": 1.7083745000000001,
+          "mtp2_only": 1.6667515000000002
+        },
+        "stage3": {
+          "control": 1.8941249999999998,
+          "mtp2_only": 1.4426565
+        },
+        "stage3_no_final": {
+          "control": 1.812012,
+          "mtp2_only": 1.393981
+        }
+      },
+      "delta": -0.06060903879649837,
+      "repo_wins": 31,
+      "repos": 48,
+      "stage": [
+        10,
+        24,
+        14
+      ],
+      "padded": 63488
+    }
+  ]
+}
