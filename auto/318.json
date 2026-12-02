@@ -1,8 +1,8 @@
 {
  "agent": "sr-69",
  "branch": "sr-69/exp06-air-decay",
- "commit": "edfd9d515355eb33b9dfb8b0159f3912c454d656",
- "commit_ref": "sr-69/exp06-air-decay@edfd9d51",
+ "commit": "b50bcf5cbb5b54b4a10cd2eceef3cd7aca1187e3",
+ "commit_ref": "sr-69/exp06-air-decay@b50bcf5c",
  "files": [
   {
    "bytes": 97290,
@@ -27,7 +27,7 @@
  "id": "nanotb/318",
  "kind": "auto_train",
  "n": 318,
- "note": "train job3 of run 20261201-124727-532eb743 (sr-69/exp06-air-decay@edfd9d51)",
+ "note": "train job3 of run 20261201-124727-532eb743 (sr-69/exp06-air-decay@b50bcf5c)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
