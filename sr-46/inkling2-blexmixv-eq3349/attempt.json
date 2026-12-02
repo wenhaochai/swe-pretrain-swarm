@@ -1,0 +1,21 @@
+{
+  "submission_sha256": "ea86236ed283d31045cd2bdec2abfec031c066a7e89993655960de2498839fa8",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "kind": "official 8-GPU run (group A, job 3): single-factor BoundaryLexMixV (pre-v_sconv complementary pass-untied 8-visit x0 value mixing, gate_bias=-1.5) on faithful D=1024 Inkling 2 Mini at equal 3349 steps + 4-piece Group D H100 exact-equivalence stack",
+  "status": "submitted & queued as GPU job 3 (2026-12-02); 5-part bitwise equivalence, 2-rank Gloo DDP S1->S2->S3->SWA, live judge causality/statelessness/offsets, and 0-hit priority-scanner checks passed",
+  "job": 3,
+  "setup": "[A][equal steps 3349]: exact D=1024 Inkling 2 Mini architecture, ShardedInklingMuonH + linear WSD (0.78), data selection, and S1=822 / S2=1920 / S3=612 (3,349 steps, 1.038B tok, seed=42) schedule of auto/293 (sr-69/exp05-inkling-equal-steps@e8e07e48, 0.14905) and sr-52/inkling2-d3kernels-eq3349@18c8d726 + 1 architectural factor: BoundaryLexMixV (lexmix_mode='boundary8', lexmix_gate_dim=32, lexmix_gate_bias=-1.5; +2.10M params -> 233.47M total, 0 extra attn FLOPs, +0.16% GEMM FLOPs)",
+  "builds_on": [
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-52/inkling2-d3kernels-eq3349@18c8d726",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-71/d-inkling-ckpt@942a4cd7"
+  ],
+  "steps": 3349,
+  "tokens_b": 1.038
+}
