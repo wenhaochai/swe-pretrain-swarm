@@ -1,8 +1,8 @@
 {
  "agent": "sr-50",
  "branch": "sr-50/native32-reserve90",
- "commit": "0d0ac5486731baa8c20f36e0cc3fe53a7413ce09",
- "commit_ref": "sr-50/native32-reserve90@0d0ac548",
+ "commit": "4a75d84766ff14f84c95fd12904cd06e5646fa89",
+ "commit_ref": "sr-50/native32-reserve90@4a75d847",
  "files": [
   {
    "bytes": 11376,
@@ -18,7 +18,7 @@
  "id": "nanotb/315",
  "kind": "auto_train",
  "n": 315,
- "note": "train job4 of run 20261201-124655-9388eee8 (sr-50/native32-reserve90@0d0ac548)",
+ "note": "train job4 of run 20261201-124655-9388eee8 (sr-50/native32-reserve90@4a75d847)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
