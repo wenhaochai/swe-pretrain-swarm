@@ -1,0 +1,200 @@
+[
+ {
+  "cap": null,
+  "group_calls": 8,
+  "matrix_products": 120,
+  "scalar_macs": 127995108000,
+  "batches": [
+   {
+    "n": 6,
+    "k": 512,
+    "batch": 12,
+    "count": 1
+   },
+   {
+    "n": 8,
+    "k": 512,
+    "batch": 4,
+    "count": 1
+   },
+   {
+    "n": 16,
+    "k": 512,
+    "batch": 48,
+    "count": 1
+   },
+   {
+    "n": 16,
+    "k": 1024,
+    "batch": 36,
+    "count": 1
+   },
+   {
+    "n": 96,
+    "k": 512,
+    "batch": 12,
+    "count": 1
+   },
+   {
+    "n": 128,
+    "k": 512,
+    "batch": 24,
+    "count": 1
+   },
+   {
+    "n": 384,
+    "k": 512,
+    "batch": 36,
+    "count": 1
+   },
+   {
+    "n": 512,
+    "k": 672,
+    "batch": 36,
+    "count": 1
+   }
+  ]
+ },
+ {
+  "cap": 8,
+  "group_calls": 29,
+  "matrix_products": 435,
+  "scalar_macs": 127995108000,
+  "batches": [
+   {
+    "n": 6,
+    "k": 512,
+    "batch": 4,
+    "count": 1
+   },
+   {
+    "n": 6,
+    "k": 512,
+    "batch": 8,
+    "count": 1
+   },
+   {
+    "n": 8,
+    "k": 512,
+    "batch": 4,
+    "count": 1
+   },
+   {
+    "n": 16,
+    "k": 512,
+    "batch": 8,
+    "count": 6
+   },
+   {
+    "n": 16,
+    "k": 1024,
+    "batch": 4,
+    "count": 1
+   },
+   {
+    "n": 16,
+    "k": 1024,
+    "batch": 8,
+    "count": 4
+   },
+   {
+    "n": 96,
+    "k": 512,
+    "batch": 4,
+    "count": 1
+   },
+   {
+    "n": 96,
+    "k": 512,
+    "batch": 8,
+    "count": 1
+   },
+   {
+    "n": 128,
+    "k": 512,
+    "batch": 8,
+    "count": 3
+   },
+   {
+    "n": 384,
+    "k": 512,
+    "batch": 4,
+    "count": 1
+   },
+   {
+    "n": 384,
+    "k": 512,
+    "batch": 8,
+    "count": 4
+   },
+   {
+    "n": 512,
+    "k": 672,
+    "batch": 4,
+    "count": 1
+   },
+   {
+    "n": 512,
+    "k": 672,
+    "batch": 8,
+    "count": 4
+   }
+  ]
+ },
+ {
+  "cap": 4,
+  "group_calls": 52,
+  "matrix_products": 780,
+  "scalar_macs": 127995108000,
+  "batches": [
+   {
+    "n": 6,
+    "k": 512,
+    "batch": 4,
+    "count": 3
+   },
+   {
+    "n": 8,
+    "k": 512,
+    "batch": 4,
+    "count": 1
+   },
+   {
+    "n": 16,
+    "k": 512,
+    "batch": 4,
+    "count": 12
+   },
+   {
+    "n": 16,
+    "k": 1024,
+    "batch": 4,
+    "count": 9
+   },
+   {
+    "n": 96,
+    "k": 512,
+    "batch": 4,
+    "count": 3
+   },
+   {
+    "n": 128,
+    "k": 512,
+    "batch": 4,
+    "count": 6
+   },
+   {
+    "n": 384,
+    "k": 512,
+    "batch": 4,
+    "count": 9
+   },
+   {
+    "n": 512,
+    "k": 672,
+    "batch": 4,
+    "count": 9
+   }
+  ]
+ }
+]
