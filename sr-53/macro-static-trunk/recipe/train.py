@@ -2301,7 +2301,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     train_dir = os.path.join(args.data, "train")
     tok_src_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"), args.data)
     src_toks, src_offs = load_source_tokens(train_dir)
-    src_dec = SourceDecoder(tok_src_path)
+    src_dec = SourceDecoder(tok_src_path) if rank == 0 else None
     ready_flag = os.path.join(args.out, "_setup_ready.json")
 
     if rank == 0:
