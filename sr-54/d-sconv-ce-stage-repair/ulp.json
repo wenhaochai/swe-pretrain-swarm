@@ -1,0 +1,85 @@
+{
+ "finite_encodings": 65280,
+ "nonfinite_encodings": 256,
+ "cases": [
+  {
+   "encodings": [
+    0,
+    32768
+   ],
+   "submitted": 65536,
+   "checked": 0
+  },
+  {
+   "encodings": [
+    32769,
+    0
+   ],
+   "submitted": 65535,
+   "checked": 1
+  },
+  {
+   "encodings": [
+    32769,
+    1
+   ],
+   "submitted": 65534,
+   "checked": 2
+  },
+  {
+   "encodings": [
+    32639,
+    65407
+   ],
+   "submitted": 258,
+   "checked": 65278
+  },
+  {
+   "encodings": [
+    32640,
+    32640
+   ],
+   "submitted": 0,
+   "checked": null
+  },
+  {
+   "encodings": [
+    32705,
+    32705
+   ],
+   "submitted": 0,
+   "checked": null
+  },
+  {
+   "encodings": [
+    32768,
+    32769
+   ],
+   "submitted": 1,
+   "checked": 1
+  }
+ ],
+ "shape": [
+  2049,
+  2048
+ ],
+ "chunk": 65536,
+ "rows": [
+  {
+   "tag": "submitted",
+   "peak": 71337984
+  },
+  {
+   "tag": "checked",
+   "peak": 1441796
+  },
+  {
+   "tag": "checked",
+   "peak": 1441796
+  },
+  {
+   "tag": "submitted",
+   "peak": 71337984
+  }
+ ]
+}
