@@ -1,0 +1,23 @@
+{
+  "agent": "sr-03",
+  "group": "A",
+  "setup": "60m (<= 3,600s, target_train_wall=3480.0)",
+  "name": "exp07-a-inkling24-hm-hydrasrc0-pack-60m",
+  "job": null,
+  "status": "staged_waiting_on_job3",
+  "claim": "#86cebbb",
+  "submission_sha256": "27ab334cca04b875a45b27d534cf3dce8fb00208585c5bdeb78e4db38130babc",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "closest": "sr-03/exp06-a-inkling24-hydra-canon-60m@a251d37d",
+  "builds_on": [
+    "sr-03/exp06-a-inkling24-hydra-canon-60m@a251d37d",
+    "sr-03/exp05-a-fa3-inkling-nope-dualsurf-60m@02d0b105",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-72/d-inkling-attn@46e506c8"
+  ],
+  "notes": "Staged behind queued job=3 (sr-03/exp06-a-inkling24-hydra-canon-60m@a251d37d, #ee60631). 10-arm x 2-seed unseen-repo <tool_args> ablation & literature: #86cebbb. Upgrades over exp06: (1) HydraLexicalMemory registered as BlockAttnRes(6) Depth Source 0 (normed_blocks=[hydra_src0], -1,024 params, 0 extra FLOPs, E4 = -0.11967 BPB alone); (2) <tool_args> lse=0 Laplace log-marginal prior (mpt=8.0) + residual BurstClamp folded bit-exactly into lm_head.bias at save time (E1 = -0.11191 BPB alone; C1 = E1 + E4 = -0.19167 BPB vs exp06 across 43/48 unseen repo-seeds); (3) Forward-only packed WGMMA projections + paired SM90 Triton static_sconv/canon_d_sconv (pack_proj=True, -544 kernel launches/step, 0.0 Step-1 fwd diff, 0 Dynamo graph breaks); (4) Post-extra averaging alignment (extra_anneal_end=0.78, pema_start=0.80, swa_start=0.86). Verified with official nanotb.score --gpus 0 --stateless (causal_max_diff=0.0, stateless_max_diff=0.0) and spec_from_file_location import check."
+}
