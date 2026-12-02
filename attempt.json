@@ -3,13 +3,14 @@
   "group": "B",
   "tag": "[B][15m-sub10]",
   "experiment": "exp07b-b15m-sub10-extra-dualsurf-clean",
-  "builds_on": "sr-38/exp07-b15m-sub10-extra-wsd@7b32b4e4",
-  "ablation": "remove-dead-copy-pointer-code + gen10-dualsurf-roweq-zloss-ctxconj + tail-aligned-extra-stream",
+  "builds_on": "sr-38/exp07b-b15m-sub10-extra-dualsurf-clean@d601d5e3",
+  "ablation": "air-area-matched-lr-decay + extra-a-openhands-norm-7subset + sub10-async-meta-join",
   "pure_static": true,
   "model": "16L x 1024D x 2048 mlp (~303M), SSSL 1024/2048/4096/-1, DualSurface+RowEq-AdamH(0.15)+ZLoss(1e-4)+CtxHomoConj",
-  "data": "sub10 (sha1(repo_key) ends in 0, 3709 docs, 215 repos) + curated /data/train/extra (b4:3,b1:3,a:1,b3:2 res1_only, valid_frac=0.9575) WSD 0.80->0.0 over t=0.62..0.80",
+  "data": "sub10 (sha1(repo_key) ends in 0, 3709 docs, 215 repos, overlapped metadata resolved join) + 7-subset normalized /data/train/extra (b4:3,b1:3,b3:2,a:2,c11:2,c12:2,c8:1 res1_only + ExtraANorm + OpenHandsNorm + empty-args demote + canon_repo_key holdout exclusion) 0.80->0.0 over t=0.62..0.80",
+  "optim_sched": "ZeRO-1 ShardedSplitMuonH + area-matched AIR LR decay (arXiv:2610.40362, c=8, d_air=2/3*d=0.48, -0.1921 unseen BPB 3/3 seeds) + const wd_emb=0.02 (adamc=0; verified +0.0131 hurt from AdamC arXiv:2506.02285 on unconstrained embed)",
   "post": "Unified OOS-gated Sharded GPU Sphere-SWA + Dual-Profile EDM2 Power-EMA (g=1.94,6.94 chord+sphere) + DualSurface fold + lm_head temp fold",
   "target_total_train_s": 755.0,
-  "status": "submitted",
-  "submission_sha256": "b08f898ee1717764b73fbb5262113180b20507c79989f451efc05bea3e0551f5"
+  "status": "ready_to_submit",
+  "submission_sha256": "2cd1f05f17277831a74275e3c819e96b64702ff349d97b40134f6ef40f7bc670"
 }

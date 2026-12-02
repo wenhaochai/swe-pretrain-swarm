@@ -25,7 +25,7 @@ LN2 = math.log(2.0)
 class RepoSlugEquiv:
     """Session-consistent exact-length chimeric `/workspace/<orgA>__<repoB>` BPE aliaser.
 
-    Built exclusively from `/data/train` tokens and `CopyTikTok` vocab (zero `/data/dev` access).
+    Built exclusively from `/data/train` tokens and `CopyTikTok` vocab (strictly train-only).
     """
 
     def __init__(self, ctok, train_tokens: np.ndarray, eos_id: int, max_scan_tokens: int = 25_000_000):

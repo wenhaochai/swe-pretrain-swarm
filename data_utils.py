@@ -2022,18 +2022,27 @@ def clock_wsd_schedule(
     stage_steps: int = 1,
     crit_batch_exp: float = 0.35,
     sde_ramp_steps: int = 32,
+    lr_sched: str = "wsd",
+    air_c: float = 8.0,
 ):
-    """Continuous clock-fraction WSD (`stable_end = 1 - wsd_decay`) + smooth SDE critical-batch compensation
-    (`R_B ** crit_batch_exp` across the `262K -> 524K` Stage-3 batch-token doubling) + target annealing + MomCooldown.
+    """Continuous clock-fraction WSD or area-matched AIR (`arXiv:2610.40362`, `c = K/alpha = 8.0`, `d_air = 2/3 * d`)
+    + smooth SDE critical-batch compensation + target annealing + MomCooldown.
     """
     warm = min(1.0, float(step) / max(1, warmup_steps))
-    stable_end = max(0.0, 1.0 - wsd_decay)
+    eff_decay = (2.0 / 3.0) * float(wsd_decay) if (lr_sched == "air" and float(air_c) == 8.0) else float(wsd_decay)
+    stable_end = max(0.0, 1.0 - eff_decay)
     if t_frac <= stable_end:
         wsd_f = 1.0
         cd_prog = 0.0
     else:
-        cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
-        wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
+        cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, eff_decay)))
+        if lr_sched == "air":
+            q1 = (1.0 + float(air_c)) ** (-0.5)
+            qu = (1.0 + float(air_c) * cd_prog) ** (-0.5)
+            f_air = (qu - q1) / max(1e-12, 1.0 - q1)
+            wsd_f = max(min_lr_frac, min_lr_frac + (1.0 - min_lr_frac) * f_air)
+        else:
+            wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
 
     if batch_mult > 1.001 and crit_batch_exp > 0.0:
         ramp = min(1.0, float(max(1, stage_steps)) / float(max(1, sde_ramp_steps)))
