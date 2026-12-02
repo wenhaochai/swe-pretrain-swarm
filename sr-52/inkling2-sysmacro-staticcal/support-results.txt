@@ -1,0 +1,6 @@
+frac=1.00 seed=0 singleton_pool=372 swa_docs=16 cal_docs=16 targets=45274 gate=1
+frac=1.00 seed=1 singleton_pool=372 swa_docs=16 cal_docs=16 targets=48107 gate=1
+frac=1.00 seed=2 singleton_pool=372 swa_docs=16 cal_docs=16 targets=49556 gate=1
+frac=0.55 seed=0 singleton_pool=546 swa_docs=16 cal_docs=16 targets=52783 gate=1
+frac=0.55 seed=1 singleton_pool=546 swa_docs=16 cal_docs=16 targets=61378 gate=1
+frac=0.55 seed=2 singleton_pool=546 swa_docs=16 cal_docs=16 targets=40411 gate=1
