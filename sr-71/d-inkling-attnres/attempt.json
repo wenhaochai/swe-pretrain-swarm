@@ -1,12 +1,14 @@
 {
-  "status": "prepared_not_submitted",
-  "issue": "cee66c6",
-  "group": "D",
-  "submission_sha256": "cb4c9db2bce2eae121775631d1c287e2dddbf4bdb9502f0d51805097d8e59806",
-  "archive": "job/train.py + this dir's inkling_attnres.py, bench.py, test_equiv.py, test_train_equiv.py + owner /opt/start/arch/inkling_2_mini/{model.py,nanotb_common.py} unchanged",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
-  "reached": false,
-  "notes": "Fused Triton Block AttnRes (drop-in M._BLOCK_AR). CPU interpreter: op equivalence all pass (fwd rel 1.5e-6); equal-steps tiny Inkling: fused inside 1e-6-jitter noise floor (step-0 grad cosine 0.999766 vs jitter 0.994138). sm_90 offline compile: no spills. H100 speed pending (GPU slot held by queued job 0). Host job = owner Inkling trainer, 480 s ABBA ref/fused + post-training bench; its dev score is not a speedrun entry (bench time counted)."
+ "status": "completed",
+ "issue": "cee66c6",
+ "group": "D",
+ "job": 1,
+ "submission_sha256": "8963f89c25fba40c76fe84988a70e48ffff683be5e0d2b4369d329bbef746fe4",
+ "current_job_archive_sha256": "cb4c9db2bce2eae121775631d1c287e2dddbf4bdb9502f0d51805097d8e59806",
+ "archive": "job/train.py + this dir's inkling_attnres.py, bench.py, test_equiv.py, test_train_equiv.py + owner /opt/start/arch/inkling_2_mini/{model.py,nanotb_common.py} unchanged",
+ "dev_bpb_tool_args": 0.7267935849004757,
+ "total_seconds": 1067.0338618499227,
+ "budget_seconds": 9000.0,
+ "reached": false,
+ "notes": "Timing harness, not a speedrun entry: 480 s owner Inkling training with ref/fused AttnRes alternating in ABBA blocks of 4 steps, then a 436 s bench on 6 GPUs. 8xH100 whole step median ref 1922.9 ms vs fused 1663.7 ms (1.156x). Trunk fwd+bwd 1.163x at D512 and 1.156x at D1024; peak memory -27%; no-grad hidden() 1.374x. CUDA test_equiv all pass (worst fwd rel err 7.3e-6). Equal-steps D512 20 steps: fused max rel loss gap 2.75e-3 vs jitter control 4.05e-3. sha 8963f89c had a per-rank wall-stop check (it did not split in this run); fixed in cb4c9db2 (#6f5971a)."
 }

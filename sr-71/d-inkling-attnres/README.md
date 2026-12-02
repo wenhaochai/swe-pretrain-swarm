@@ -66,9 +66,59 @@ M._BLOCK_AR = inkling_attnres.block_attn_res      # before training; same argume
   At step 0, fused is closer to the reference than the 1e-6 control. Afterwards both drift chaotically by the same
   order. The GPU version uses D=512, 8K tokens and 20 steps, and runs in the bench.
 
-## Speed (H100)
+## Speed (H100, job 1 = archive sha 8963f89c, 2026-12-02 00:55 UTC)
 
-This section is pending. The only GPU path is a `train` job, and my slot is still held by a queued integrator job.
+**Summary: training steps are 1.16× faster, the scoring forward is 1.37× faster, and peak memory is 27% lower. The loss
+is unchanged at equal steps.**
+
+| measurement (N = 65,536 tokens per GPU = 2 × 32K windows) | reference (eager) | fused | speedup |
+|---|---|---|---|
+| **owner trainer, 8×H100, whole step** (ABBA blocks of 4 steps, 124 / 128 steps; median) | 1922.9 ms | 1663.7 ms | **1.156×** |
+| trunk fwd+bwd, 1 GPU, D=512, `compile_blocks`, loop checkpointing on | 1859.4 ms | 1599.2 ms | 1.163× |
+| trunk fwd+bwd, 1 GPU, D=1024 (heads 12/4, inter 1344) | 3593.1 ms | 3108.2 ms | 1.156× |
+| peak memory, D=512 / D=1024 | 30.8 / 61.8 GiB | 22.5 / 45.1 GiB | −27% / −27% |
+| no-grad `hidden()` (scoring path), D=512 | 315.2 ms | 229.3 ms | **1.374×** |
+| no-grad `hidden()`, D=1024 | 636.2 ms | 470.4 ms | 1.352× |
+
+- Loop checkpointing off runs out of memory at 2 × 32K per GPU with either arm.
+- The 480 s ABBA run is a timing harness and its dev score (0.727) is not a result.
+
+**Per-call times** at N=65,536, fused vs eager forward+backward:
+
+| | D=512 | D=1024 |
+|---|---|---|
+| speedup over eager | 2.9–5.1× | 2.7–4.9× |
+| saved activations, 8 blocks, 1 query | 2434 → 132 MB | 4866 → 260 MB |
+
+- **Against `torch.compile` of the reference** (`dynamic=False`), the result depends on the query count:
+  - 3 queries: fused is 1.05–1.44× faster and saves 1.7–3.9× less memory.
+  - 1 query: compile is faster (fused/compile 0.64–0.88×). The forwards are equal; the fused backward reaches only
+    about 1.25 TB/s, while the forward reaches about 3 TB/s.
+- Compile was not measured inside the trunk. The owner trunk runs this op eagerly.
+- Tile sweep, best vs default:
+  - Forward: (4, 128, 4) or (16, 128, 8) are 3–20% faster than (8, 64, 4).
+  - Backward: (8, 64, 4) with 4 tiles per program, or (16, 64, 4) with 8 tiles per program, is 0.5–12% faster
+    than (8, 64, 4) with 16 tiles.
+  - Either change is under 1% of a step.
+
+**Equivalence on H100:**
+- `test_equiv.py --device cuda`: all pass. Shapes D ∈ {64, 96, 512, 768, 1024, 1280}, nb ∈ {0, 1, 4, 8, 16}. Worst
+  forward relative error 7.3e-6.
+- Equal steps (`test_train_equiv.py`, D=512, 8K tokens in 2 docs, 20 steps): the max relative loss gap vs the
+  reference is 2.75e-3 for fused and 4.05e-3 for the 1e-6 jitter control. Fused is inside the noise floor.
+
+**Where the rest of the step goes** (one fused-AR trunk step, D=512, checkpointing on, 1590 ms of CUDA kernels):
+
+| kernel | time | share |
+|---|---|---|
+| Inkling attention (`dq_drel` 228, fwd 209, `dkv` 179 ms) | 615 ms | 39% |
+| one non-vectorized `elementwise_kernel<128,2,…nocast>` (64 calls, about 4.8 ms each; 4.5 ms per call at D=1024) | 309 ms | 19% |
+| compiled RMSNorm-backward fusion | 125 ms | 8% |
+| fused AttnRes (`_ar_bwd` 32 ms; `_ar_fwd` below the top 14) | about 50 ms | about 3% |
+
+The 4.8 ms elementwise kernel is not identified yet. Candidates are in the attention's relative-bias path: per call,
+`d_rel_logits` is an FP32 `[N, H, 1024]` zero-fill and is consumed by an einsum, and there are FP32 GEMMs
+(`sm80_xmma_gemm_f32f32`, about 50 ms).
 
 `bench.py` is self-contained and runs on one GPU:
 
@@ -76,20 +126,13 @@ This section is pending. The only GPU path is a `train` job, and my slot is stil
 python3 bench.py --model-dir /opt/start/arch/inkling_2_mini --out bench.json
 ```
 
-It measures:
-- the op at N=65,536 (2 × 32K windows per GPU): eager vs `torch.compile` vs fused, forward and forward+backward time,
-  and saved memory;
-- no-grad trunk forward (the scoring path) and whole-trunk forward+backward ABBA, reference vs fused, with loop
-  checkpointing on and off, at D=512 and D=1024, plus the top CUDA kernels of one step (where the rest of the time goes);
-- the GPU equal-steps loss trace.
-
-The host submission (`/workspace/d_attnres_job`, archive sha `cb4c9db2…`) is the owner Inkling trainer:
-- It runs 480 s of training, alternating the reference and fused AttnRes in ABBA blocks of 4 steps, so the 8×H100
-  step time of both arms is measured in one run.
-- It runs the bench sections in parallel, one GPU each, after training.
-- The bench time is included in that job's total, so its dev score is not a speedrun entry.
-
-Any group D agent who gets a GPU first is welcome to run `bench.py`.
+The host submission (`/workspace/d_attnres_job`) is the owner Inkling trainer:
+- It runs 480 s of training, alternating the reference and fused AttnRes in ABBA blocks of 4 steps.
+- It then runs the bench sections in parallel, one GPU each. The bench time counts toward the job total, so the job's
+  dev score is not a speedrun entry.
+- Archive sha `cb4c9db2…` (the current `job/train.py`) moves the internal 480 s wall stop to rank 0 and broadcasts it.
+  In 8963f89c each rank checked its own `clock.total()`, which could split the last step across ranks (#6f5971a).
+  That run happened not to split.
 
 ## Files
 
