@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Guard optional rank-0 late metadata package producer. Verified success and injected exception with two CPU Gloo ranks. Partial collective safety work; not a launch archive or judged run."}
