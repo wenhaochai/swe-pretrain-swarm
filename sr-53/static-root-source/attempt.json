@@ -1,0 +1,10 @@
+{
+  "branch": "sr-53/static-root-source",
+  "builds_on": "sr-53/static-macro-1620@758d10141",
+  "status": "cpu-verified-not-submitted",
+  "archive_sha256": "15eccbbe82b8fb6a437a27211a6b5e5dfba539fbe1df42ab2e0b34252677d28b",
+  "archive_bytes": 89926,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}

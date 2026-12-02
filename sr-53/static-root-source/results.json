@@ -1,0 +1,122 @@
+{
+  "peer_pairs": [
+    {
+      "A": {
+        "wall": 4.50207407099515,
+        "cpu": 0.37741232300000016,
+        "peak_growth_KiB": 114116,
+        "loads": [
+          1,
+          1
+        ]
+      },
+      "B": {
+        "wall": 0.10394677500153193,
+        "cpu": 0.009252924999999967,
+        "peak_growth_KiB": 1280,
+        "loads": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "B": {
+        "wall": 0.09897869999986142,
+        "cpu": 0.009175367999999962,
+        "peak_growth_KiB": 1280,
+        "loads": [
+          0,
+          0
+        ]
+      },
+      "A": {
+        "wall": 1.6944122350032558,
+        "cpu": 0.37452562700000014,
+        "peak_growth_KiB": 116660,
+        "loads": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "B": {
+        "wall": 0.008868220000294968,
+        "cpu": 0.00877247900000011,
+        "peak_growth_KiB": 1920,
+        "loads": [
+          0,
+          0
+        ]
+      },
+      "A": {
+        "wall": 1.2043180399996345,
+        "cpu": 0.36817229900000004,
+        "peak_growth_KiB": 114896,
+        "loads": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "A": {
+        "wall": 0.8912851880013477,
+        "cpu": 0.36531388500000017,
+        "peak_growth_KiB": 114568,
+        "loads": [
+          1,
+          1
+        ]
+      },
+      "B": {
+        "wall": 0.008903533998818602,
+        "cpu": 0.008816981000000057,
+        "peak_growth_KiB": 1920,
+        "loads": [
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "medians": {
+    "A": {
+      "wall": 1.4493651375014451,
+      "cpu": 0.3713489630000001,
+      "peak_growth_KiB": 114732.0
+    },
+    "B": {
+      "wall": 0.05394111699934001,
+      "cpu": 0.00899617450000001,
+      "peak_growth_KiB": 1600.0
+    }
+  },
+  "replay": {
+    "steps": 6,
+    "tokens": 7168,
+    "weights": 57,
+    "matched_score_lengths": [
+      289,
+      289,
+      289
+    ],
+    "ema": {
+      "enabled": true,
+      "used_ema": false,
+      "raw_bpb": 4.290682,
+      "ema_bpb": 4.47448,
+      "delta_bpb": 0.183798,
+      "val_bytes": 1213,
+      "eval_s": 1.71
+    },
+    "causal": true,
+    "stateless": true
+  },
+  "rank0_source_failure_exit": [
+    1,
+    1
+  ],
+  "metadata_cases": 9
+}

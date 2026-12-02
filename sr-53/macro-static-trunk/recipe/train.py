@@ -2366,12 +2366,12 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
 
 def _pre_cuda_setup(args, rank, ready_info, resources):
     global _FUSED_SETUP_CTX
-    train_dir = os.path.join(args.data, "train")
-    tok_src_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"), args.data)
-    src_toks, src_offs = load_source_tokens(train_dir)
-    src_dec = SourceDecoder(tok_src_path)
-
     if rank == 0:
+        train_dir = os.path.join(args.data, "train")
+        tok_src_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"), args.data)
+        src_toks, src_offs = load_source_tokens(train_dir)
+        src_dec = SourceDecoder(tok_src_path)
+
         # 1. Launch `/usr/bin/gzip -dc` streaming metadata scanner IMMEDIATELY in background
         meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
         resources.callback(meta_scanner.close)
@@ -2489,6 +2489,7 @@ def _pre_cuda_setup(args, rank, ready_info, resources):
         retok_s = round(time.perf_counter() - t_retok0, 2)
         ready_info = {
             "tmp_dir": tmp_dir,
+            "tokenizer_path": tok_src_path,
             "total_toks": int(total_toks),
             "n_docs": int(len(offs)),
             "n_total_docs": int(n_total),
@@ -2498,6 +2499,7 @@ def _pre_cuda_setup(args, rank, ready_info, resources):
             "cal_mb_s_1c": round(cal_mb_s, 2),
         }
     else:
+        tok_src_path = ready_info["tokenizer_path"]
         meta_scanner = None
         repo_fb_list = None
         tmp_dir = str(ready_info["tmp_dir"])
@@ -2513,7 +2515,7 @@ def _pre_cuda_setup(args, rank, ready_info, resources):
     toks = np.memmap(os.path.join(tmp_dir, "merged.u16"), dtype=np.uint16, mode="r", shape=(total_toks,))
     cats_mmap = np.memmap(os.path.join(tmp_dir, "merged_cats.u8"), dtype=np.uint8, mode="r", shape=(total_toks,))
     return (
-        tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
+        tok_src_path, ctok, tagger,
         toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
         repo_fb_list, meta_scanner, tmp_dir, ready_info,
     )
@@ -2602,7 +2604,7 @@ def _run_main():
     try:
         # 1-3. Pre-CUDA 64-worker forked fused setup BEFORE touching CUDA or NCCL!
         (
-            tok_src_path, src_toks, src_offs, src_dec, ctok, tagger,
+            tok_src_path, ctok, tagger,
             toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
             repo_fb_list, meta_scanner, retok_tmp_dir, retok_stats,
         ) = run_pre_cuda_fused_setup(args, rank, world, t_start_epoch)
@@ -2651,7 +2653,7 @@ def _run_main():
         def _slice_raw_meta(raw_m):
             if raw_m is None:
                 return None
-            if len(doc_indices) != len(src_offs):
+            if len(doc_indices) != retok_stats["n_total_docs"]:
                 res_full, repos_full, insts_full = raw_m
                 idx_np = np.asarray(doc_indices, dtype=np.int64)
                 return (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
