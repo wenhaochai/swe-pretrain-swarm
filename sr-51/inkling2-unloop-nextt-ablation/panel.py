@@ -15,18 +15,21 @@ OLD_PANEL = '51caf28b8d17e6a43bde76ca268b173efd68861d5627f90ef1846991d2fdf1b3'
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
-def audit(fixture, panel):
+def audit(fixture, panel, *, inspect=None):
     fp, pp = fixture / 'train/offsets.npy', panel / 'eval_ids.npy'
     assert digest(fp) == FIT and digest(pp) == OLD_PANEL
     off, alloff = np.load(fp), np.load(ROOT / 'offsets.npy')
     train = np.searchsorted(alloff[:, 0], off[:, 0])
     assert np.array_equal(alloff[train], off) and len(set(train)) == 1024
     legacy = np.load(pp).tolist()
+    fit_ids = set(train)
     keys = []
     with gzip.open(ROOT / 'sessions.jsonl.gz', 'rt') as f:
-        for line in f:
+        for i, line in enumerate(f):
             row = json.loads(line)
             keys.append(row['repo_key'])
+            if inspect is not None:
+                inspect(i, row, i in fit_ids)
     assert len(keys) == len(alloff) and all(keys)
     counts, fit = Counter(keys), {keys[i] for i in train}
     eligible = [i for i, key in enumerate(keys) if counts[key] == 1 and key not in fit]

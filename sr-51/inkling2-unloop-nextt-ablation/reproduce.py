@@ -354,7 +354,7 @@ def fit_args(codec, src, off, vocab):
                       mass_per_token=8., observed_ids=int((counts > 0).sum()))
 
 
-def _train_arm_worker(task):
+def _train_arm_worker(task, *, replacement_rows=None):
     seed, arm_name, starts, bias_np, repo_windows = task
     torch.set_num_threads(1)
     root = Path('/data/train')
@@ -382,6 +382,9 @@ def _train_arm_worker(task):
 
     for step, start in enumerate(starts):
         row = np.asarray(src[start:start + 128], dtype=np.int64)
+        if replacement_rows is not None and step in replacement_rows:
+            row = replacement_rows[step]
+            assert row.dtype == np.int64 and row.shape == (128,)
         assert IM.EOS_ID not in row[:-1]
         sha.update(row.tobytes())
         x = torch.from_numpy(row)
@@ -439,8 +442,8 @@ def _train_arm_worker(task):
     return arm_name, repo_scaled_bits, stats
 
 
-def prepare(fixture, panel, out):
-    manifest = audit(fixture, panel)
+def prepare(fixture, panel, out, *, inspect=None, need_args_prior=True):
+    manifest = audit(fixture, panel, inspect=inspect)
     pinned = HERE / 'panel.json'
     if pinned.exists():
         assert manifest == json.loads(pinned.read_text())
@@ -495,7 +498,7 @@ def prepare(fixture, panel, out):
             for arr in window:
                 eval_hash.update(np.int64(arr.size).tobytes()); eval_hash.update(arr.tobytes())
     print('EVAL_OK', eval_hash.hexdigest(), flush=True)
-    args_bias, args_meta = fit_args(codec, src, off, vocab)
+    args_bias, args_meta = fit_args(codec, src, off, vocab) if need_args_prior else (None, None)
     print('MARGINAL_OK', args_meta, flush=True)
     return seed_starts, repo_windows, panel_sha, eval_hash.hexdigest(), args_bias, args_meta, src, off
 
