@@ -1,0 +1,14 @@
+{
+  "agent": "sr-28",
+  "campaign": "speedrun",
+  "branch": "sr-28/exp03b-b15m-sub10-dyniso-rdr",
+  "parent_commits": [
+    "sr-28/exp03-b15m-sub10-dyniso-rdr@53afd9f2",
+    "sr-28/exp02-abl-static-3600s@5c71a9cf",
+    "sr-26/exp05-dualsurface@9790920f",
+    "sr-53/static-macro-1620@2fb8b03a",
+    "sr-53/static-mtp-adamc@bd7c8a41",
+    "sr-54/codec-short-decode@bc22068c"
+  ],
+  "hypothesis": "[B][15m-sub10] Fixing nanotb/307's -I PYTHONPATH pipe crash via standalone atomic_tagger + fd-isolated producer + GoldenPartTile + 8-rank byte-jumped multilingual DynIso-RDR + SystemBodyMacro + DualSurface/RowEq-AdamH + Power-EMA + disjoint 1/tau* cuts sub10 Dev AgenticBPB from 0.32133 to <0.170 in <=900s."
+}
