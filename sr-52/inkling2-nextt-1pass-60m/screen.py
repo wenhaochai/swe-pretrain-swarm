@@ -553,7 +553,7 @@ def eval_tool_args_bpb(wrapper: ScreenedNextTInkling, wins, pb_lens: np.ndarray)
     return tot_nll / (tot_bytes * math.log(2.0))
 
 
-def run_arm(arm: ArmCfg, seed: int, payload: dict):
+def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
     train_wins = payload["train_wins"]
     val_wins = payload["val_wins"]
     pb_lens = payload["pb_lens"]
@@ -626,10 +626,12 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict):
     seen_bpb = eval_tool_args_bpb(wrapper, train_wins[:32], pb_lens)
     unseen_bpb = eval_tool_args_bpb(wrapper, val_wins, pb_lens)
     n_params = sum(p.numel() for p in wrapper.parameters())
+    if after_train is not None:
+        after_train(wrapper, payload)
     return step0_loss, seen_bpb, unseen_bpb, n_params
 
 
-def build_windows( T: int = 96, V: int = 2048):
+def build_windows(T: int = 96, V: int = 2048, separate_calibration=False):
     train_dir = "/data/train"
     assert os.path.abspath(train_dir) == "/data/train"
     tok_src_path = M.resolve_tokenizer_path(
@@ -721,6 +723,13 @@ def build_windows( T: int = 96, V: int = 2048):
         "n_seen_repos": len(seen_repos),
         "n_unseen_repos": len(unseen_repos),
     }
+    if separate_calibration:
+        # Alternate repositories rather than windows, so no trajectory spans the split.
+        keys = sorted(unseen_repos)
+        for name, group in [('cal', keys[::2]), ('test', keys[1::2])]:
+            docs = [idx for rk in group for idx in by_repo[rk][:2]]
+            payload[name] = extract_windows(docs, max_wins=24)
+            assert payload[name]
     return payload
 
 
