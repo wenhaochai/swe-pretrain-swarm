@@ -1,0 +1,481 @@
+{
+ "torch": "2.10.0+cu128",
+ "rows": [
+  {
+   "backend": "eager",
+   "mode": "unchanged",
+   "order": "0110",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "eager",
+   "mode": "unchanged",
+   "order": "1001",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "eager",
+   "mode": "changed",
+   "order": "0110",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "eager",
+   "mode": "changed",
+   "order": "1001",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "eager",
+   "mode": "fresh_code",
+   "order": "0110",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "eager",
+   "mode": "fresh_code",
+   "order": "1001",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "eager",
+   "mode": "fresh_code_changed",
+   "order": "0110",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "eager",
+   "mode": "fresh_code_changed",
+   "order": "1001",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "eager",
+   "mode": "module",
+   "order": "0110",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "eager",
+   "mode": "module",
+   "order": "1001",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "aot_eager",
+   "mode": "unchanged",
+   "order": "0110",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "aot_eager",
+   "mode": "unchanged",
+   "order": "1001",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "aot_eager",
+   "mode": "changed",
+   "order": "0110",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "aot_eager",
+   "mode": "changed",
+   "order": "1001",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "missing_generated_global": true,
+     "in_called_globals": false,
+     "in_other_globals": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "aot_eager",
+   "mode": "fresh_code",
+   "order": "0110",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "aot_eager",
+   "mode": "fresh_code",
+   "order": "1001",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "aot_eager",
+   "mode": "fresh_code_changed",
+   "order": "0110",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "aot_eager",
+   "mode": "fresh_code_changed",
+   "order": "1001",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "aot_eager",
+   "mode": "module",
+   "order": "0110",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  },
+  {
+   "backend": "aot_eager",
+   "mode": "module",
+   "order": "1001",
+   "rows": [
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    },
+    {
+     "output_equal": true,
+     "grad_equal": true
+    }
+   ]
+  }
+ ]
+}

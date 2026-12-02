@@ -1,0 +1,247 @@
+{
+ "torch": "2.10.0+cu128",
+ "outputs": 5,
+ "gradients": 10,
+ "rows": [
+  {
+   "backend": "eager",
+   "fresh_code": false,
+   "order": "0110",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "eager",
+   "fresh_code": false,
+   "order": "0110",
+   "arm": 1,
+   "missing_global": true,
+   "in_called": false,
+   "in_other": true
+  },
+  {
+   "backend": "eager",
+   "fresh_code": false,
+   "order": "0110",
+   "arm": 1,
+   "missing_global": true,
+   "in_called": false,
+   "in_other": true
+  },
+  {
+   "backend": "eager",
+   "fresh_code": false,
+   "order": "0110",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "eager",
+   "fresh_code": false,
+   "order": "1001",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "eager",
+   "fresh_code": false,
+   "order": "1001",
+   "arm": 0,
+   "missing_global": true,
+   "in_called": false,
+   "in_other": true
+  },
+  {
+   "backend": "eager",
+   "fresh_code": false,
+   "order": "1001",
+   "arm": 0,
+   "missing_global": true,
+   "in_called": false,
+   "in_other": true
+  },
+  {
+   "backend": "eager",
+   "fresh_code": false,
+   "order": "1001",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "eager",
+   "fresh_code": true,
+   "order": "0110",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "eager",
+   "fresh_code": true,
+   "order": "0110",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "eager",
+   "fresh_code": true,
+   "order": "0110",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "eager",
+   "fresh_code": true,
+   "order": "0110",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "eager",
+   "fresh_code": true,
+   "order": "1001",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "eager",
+   "fresh_code": true,
+   "order": "1001",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "eager",
+   "fresh_code": true,
+   "order": "1001",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "eager",
+   "fresh_code": true,
+   "order": "1001",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": false,
+   "order": "0110",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": false,
+   "order": "0110",
+   "arm": 1,
+   "missing_global": true,
+   "in_called": false,
+   "in_other": true
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": false,
+   "order": "0110",
+   "arm": 1,
+   "missing_global": true,
+   "in_called": false,
+   "in_other": true
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": false,
+   "order": "0110",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": false,
+   "order": "1001",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": false,
+   "order": "1001",
+   "arm": 0,
+   "missing_global": true,
+   "in_called": false,
+   "in_other": true
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": false,
+   "order": "1001",
+   "arm": 0,
+   "missing_global": true,
+   "in_called": false,
+   "in_other": true
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": false,
+   "order": "1001",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": true,
+   "order": "0110",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": true,
+   "order": "0110",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": true,
+   "order": "0110",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": true,
+   "order": "0110",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": true,
+   "order": "1001",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": true,
+   "order": "1001",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": true,
+   "order": "1001",
+   "arm": 0,
+   "mismatches_vs_own_eager": []
+  },
+  {
+   "backend": "aot_eager",
+   "fresh_code": true,
+   "order": "1001",
+   "arm": 1,
+   "mismatches_vs_own_eager": []
+  }
+ ]
+}
