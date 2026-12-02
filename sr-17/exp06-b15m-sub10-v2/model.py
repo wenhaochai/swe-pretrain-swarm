@@ -1,12 +1,12 @@
 """Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW UGAU (`MHGAU`)
-+ `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
-+ Bidirectional/Gutter-Transducer Conjugate Tables + Unified Bijective-Conjugate / Cache-Tilted Multi-Rate 3TS DynEval.
++ `IsoHomoTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
++ Bidirectional/Gutter-Transducer Conjugate Tables + Unified Bijective-Conjugate / Cache-Tilted Multi-Rate 3TS StaticEval.
 
 Lane: Infra / throughput (MFU) (`nanotb-16/exp10`).
 Builds-on:
   - `nanotb-16/exp09-gen9-sm90-isoctw-ordfhrr-396ce-zero1-2ts` (Gen-9 inter-layer fused trunk, 396-CTA BF16 CE, ZeRO-1 MuonH)
   - `nanotb-13/exp09-holoppmstar-atombridge-lexmix-isoctw-ugau` (Holo-PPM* + AtomBridge + LexMix-V GAU architecture)
-  - `nanotb-30/exp04-isohomocopy-transducerce-syncfreetfmtp-conj3tsdyneval` (IsoHomoCopyTikTok, HomoConj-CE, TF-MTP-{2,3}, Conj-3TS DynEval)
+  - `nanotb-30/exp04-isohomocopy-transducerce-syncfreetfmtp-purestatic` (IsoHomoTikTok, HomoConj-CE, TF-MTP-{2,3}, Conj-3TS StaticEval)
 
 Every layer in `MHGAU.layers` is strictly a single GAU-class block (`Spec §4`, `O = W_o(U * (A V))`),
 with zero standalone FFN/MLP sublayers and zero external match/copy/cache predictors.
@@ -28,12 +28,12 @@ import triton_kernels as TK
 BOS_ID, EOS_ID = 128000, 128001
 test_time_adaptation = False
 
-# Quote-Symmetric Homomorphic CopyTikTok (`PAT_QUOTE_SYM`):
+# Quote-Symmetric Homomorphic IsoTikTok (`PAT_QUOTE_SYM`):
 #   1. `[\r\n]+ *\p{N}{1,6}\t` isolates `cat -n` / `nl` line-number gutters (`\n    43\t`) as single tokens.
 #   2. Keeps newline+indent merged identically in raw (`[\r\n]+[\t ]*`) and JSON-escaped (`(?:\\[nrt])+[\t ]*`) forms
 #      so line-break + indentation tokens form exact 1-to-1 escape conjugates without line-split token inflation.
 #   3. Makes `"`, `\"`, and `\\"` symmetric with optional leading space + trailing punctuation, maximizing
-#      escape-conjugate pairs (~240+) and RenderCopy-V3 exact suffix matches while preserving tight compression.
+#      escape-conjugate pairs (~240+) and escape-invariant exact token matches while preserving tight compression.
 PAT_QUOTE_SYM = (
     r'[\r\n]+ *\p{N}{1,6}\t|'
     r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
@@ -42,9 +42,9 @@ PAT_QUOTE_SYM = (
     r'[^\r\n\t"\p{L}\p{N}\\]?\p{L}+|\p{N}{1,3}|'
     r' ?[^\s\\\p{L}\p{N}"]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
 )
-ISO_HOMO_COPY_BPE_PAT = PAT_QUOTE_SYM
-HOMO_COPY_BPE_PAT = PAT_QUOTE_SYM
-COPY_BPE_PAT = PAT_QUOTE_SYM
+ISO_HOMO_BPE_PAT = PAT_QUOTE_SYM
+HOMO_BPE_PAT = PAT_QUOTE_SYM
+ISO_BPE_PAT = PAT_QUOTE_SYM
 
 DEFAULT_TOKENIZER_PATHS = (
     "/data/tokenizer/tokenizer.json",
@@ -74,7 +74,7 @@ CONFIG = dict(
     use_holo=True,
     use_lexmix_v=True,
     use_ssmax=False,
-    use_ptr_sink=False,
+    use_attn_sink=False,
     use_recency=True,
     use_lexsym_init=True,
     s_iso_init=0.25,
@@ -93,7 +93,7 @@ CONFIG = dict(
 _FA3_CAPS = {}
 
 
-class CopyTikTok:
+class IsoTikTok:
     """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets."""
 
     def __init__(
@@ -120,7 +120,7 @@ class CopyTikTok:
         )
         self.vocab_size = max(int(vocab_size), max_id + 1)
         self._enc = tiktoken.Encoding(
-            name="copy_tiktok",
+            name="iso_tiktok",
             pat_str=pat_str,
             mergeable_ranks=mergeable_ranks,
             special_tokens=self.special_tokens,
@@ -199,7 +199,7 @@ class CopyTikTok:
         for b_seq, idx in self.mergeable_ranks.items():
             ordered[idx] = base64.b64encode(b_seq).decode("ascii")
         payload = {
-            "type": "copy_tiktok",
+            "type": "iso_tiktok",
             "pat_str": self.pat_str,
             "vocab_size": self.vocab_size,
             "bos_id": self.bos_id,
@@ -254,7 +254,7 @@ def rfc8259_escape_bytes(b: bytes) -> bytes:
 
 
 def build_transducer_conjugate_tables(tok, vocab_size: int):
-    """Constructs FST-inspired conjugate & canonicalization tables over `CopyTikTok` (`Mohri 2002` / `Knight & Graehl 1998`
+    """Constructs FST-inspired conjugate & canonicalization tables over `IsoTikTok` (`Mohri 2002` / `Knight & Graehl 1998`
     [unverified — offline recall]):
       - `phi_train[V]` (`int64`): SMEM HomoConj-CE auxiliary target (`-1` if none):
           * primary bidirectional RFC-8259 escape pairs (`raw <-> single-escaped`),
@@ -263,14 +263,14 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
       - `bij_lut[V]` (`int64`): strictly 1-to-1 bijective `raw <-> single-escaped` lookup (excluding many-to-one
         `cat -n` gutters so `w_{\\n}` never receives multi-row drift) for causal Dynamic Evaluation.
       - `canon_lut[V]` (`int64`): canonical surface collapse (`escaped -> raw` AND `cat -n` gutter `-> \n`)
-        for `ToolArgsTokenTagger` prequential `args_copy` & IDF-gated hindsight `copy_src`.
+        for `ToolArgsTokenTagger` prequential `args_grounded` & IDF-gated hindsight `antecedent_src`.
       - `stats` (`dict`): diagnostic counts (`n_bij_pairs`, `n_sec_escape`, `n_gutter_trans`).
     """
     phi_train = np.full(vocab_size, -1, dtype=np.int64)
     bij_lut = np.full(vocab_size, -1, dtype=np.int64)
     canon_lut = np.arange(vocab_size, dtype=np.int64)
     stats = {"n_bij_pairs": 0, "n_sec_escape": 0, "n_gutter_trans": 0}
-    if not isinstance(tok, CopyTikTok):
+    if not isinstance(tok, IsoTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
     specials_set = set(tok.special_tokens.values())
@@ -774,7 +774,7 @@ class MHGAULayer(nn.Module):
         self.use_ssmax = bool(c.get("use_ssmax", False)) and (self.window < 0)
         self.use_recency = bool(c.get("use_recency", False)) and (r_dim == 32)
         self.use_lexsym_init = bool(c.get("use_lexsym_init", False))
-        self.use_ptr_sink = bool(c.get("use_ptr_sink", False))
+        self.use_attn_sink = bool(c.get("use_attn_sink", False))
         self.use_ctw = bool(c.get("use_ctw_isocopy", False)) and (g_u == 2) and (H == KV)
         self.holo_gammas = tuple(float(x) for x in c.get("holo_gammas", (0.35, 0.65, 0.82)))
         self.atom_init = float(c.get("atom_init", 0.25))
@@ -821,7 +821,7 @@ class MHGAULayer(nn.Module):
             self.register_parameter("holo_scale_k", None)
             self.register_parameter("atom_q", None)
             self.register_parameter("atom_k", None)
-        if self.use_ptr_sink:
+        if self.use_attn_sink:
             self.k_sink = nn.Parameter(torch.zeros(EKV))
         else:
             self.register_parameter("k_sink", None)
@@ -1946,7 +1946,7 @@ def build_vocab_role_tables(tok, vocab_size: int, bos_id, eos_id: int):
     has_lt_gt = np.zeros(vocab_size, dtype=bool)
     pb = [b""] * vocab_size
     specials_set = set()
-    if isinstance(tok, CopyTikTok):
+    if isinstance(tok, IsoTikTok):
         pb = list(tok.pb[:vocab_size])
         specials_set = set(tok.special_tokens.values())
         eh_id = tok.token_to_id("<|end_header_id|>")
@@ -2002,7 +2002,7 @@ class _M:
         self.test_time_adaptation = False
         self.eos_id = int(model.c.get("eos_id", EOS_ID))
         self.context = int(context)
-        self._is_custom = isinstance(tok, CopyTikTok)
+        self._is_custom = isinstance(tok, IsoTikTok)
         r_dim = int(model.c.get("rope_dim", model.c["head_dim"] // 2))
         self._rope = rope_tables(self.context, r_dim, float(model.c["rope_theta"]), device)
         V = int(model.c["vocab"])
@@ -2059,7 +2059,7 @@ def load(out_dir, device):
     cfg = json.load(open(os.path.join(out_dir, "config.json")))
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
-        tok = CopyTikTok.load(custom_path)
+        tok = IsoTikTok.load(custom_path)
     else:
         from tokenizers import Tokenizer
         tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
