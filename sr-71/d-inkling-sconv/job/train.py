@@ -663,6 +663,8 @@ BENCH_JOBS = [   # one section per GPU, run in parallel after training (no colle
     ["--sections", "trunk", "--variants", "D512"],
     ["--sections", "trunk", "--variants", "D1024"],
     ["--sections", "train"],
+    ["--sections", "pre", "--variants", "D512"],     # replicates on other GPUs: no idle GPU, GPU-to-GPU spread
+    ["--sections", "trunk", "--variants", "D512"],
 ]
 
 
