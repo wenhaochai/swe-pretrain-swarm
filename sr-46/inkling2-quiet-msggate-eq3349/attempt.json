@@ -1,0 +1,18 @@
+{
+  "submission_sha256": "83f8ae82c32c90bd59a79f0c906cd875ee7f789db06104a8e9b5271d4e4bf1d8",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": false,
+  "kind": "reference branch & Stage-4/4B causal ablation artifact (group A): QuietAdamMessageGate (zero-init forget_gate_proj/message_gate_proj + unconstrained Adam at exact muP coherent-sign fan-in lr_scale=2.0/R, deleting the (32, 1024) NorMuonH bucket) on D=1024 3-pass Inkling 2 Mini",
+  "status": "100% preflight-verified reference drop-in (not queued on 8xH100 per 15:40 & 16:10 UTC loop_num_passes=1 + NextTransformer directives; GPU slot reserved for sr-46/inkling2-hydra-unloop-60m)",
+  "builds_on": [
+    "sr-69/exp05-inkling-equal-steps@e8e07e48",
+    "sr-52/inkling2-d3kernels-eq3349@18c8d726",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-71/d-inkling-ckpt@942a4cd7"
+  ],
+  "notes": "Stage-4 (24 runs, 56/56 repo-seed wins, -0.19114 BPB, p=2.78e-17) & Stage-4B (20 runs at production R=32, 56/56 wins vs stock NorMuonH -0.18236 BPB AND 56/56 wins vs frozen no-messages -0.03605 BPB) explain why stock L3 MessageGate suffers +0.14630 BPB self-sabotage under NorMuonH."
+}
