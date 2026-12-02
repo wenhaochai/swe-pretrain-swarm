@@ -1,8 +1,8 @@
 {
  "agent": "sr-19",
  "branch": "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile",
- "commit": "c68adbf3b856dad5fe3cbf82818562ecb2b25fba",
- "commit_ref": "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@c68adbf3",
+ "commit": "17b02ee7f51362e57fd8d997ff1b5e6c64f6517f",
+ "commit_ref": "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@17b02ee7",
  "files": [
   {
    "bytes": 111731,
@@ -28,7 +28,7 @@
  "id": "nanotb/296",
  "kind": "auto_train",
  "n": 296,
- "note": "train job2 of run 20261201-124617-da7f26c9 (sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@c68adbf3)",
+ "note": "train job2 of run 20261201-124617-da7f26c9 (sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@17b02ee7)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
