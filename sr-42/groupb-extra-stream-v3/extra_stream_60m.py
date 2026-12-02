@@ -298,7 +298,11 @@ def probe_corpus_profile(
                     tr_tot += 1
                     try:
                         tobj = json.loads(mtr)
-                        if isinstance(tobj, dict) and isinstance(tobj.get("output"), str):
+                        if isinstance(tobj, dict) and (
+                            isinstance(tobj.get("output"), str)
+                            or isinstance(tobj.get("output_head"), str)
+                            or isinstance(tobj.get("output_tail"), str)
+                        ):
                             tr_json_out += 1
                     except Exception:
                         pass
@@ -650,6 +654,25 @@ def normalize_extra_text(txt: str, repo_key: str = "", norm_rules: dict = None) 
             dst_ws = f"{short_ws_root.rstrip('/')}/{org}__{short_repo}__1.0"
             if (src_ws in txt) and (dst_ws not in txt):
                 txt = txt.replace(src_ws, dst_ws)
+    mask_empty_tools = norm_rules.get("mask_empty_arg_tools")
+    if mask_empty_tools:
+        # Dynamically truncate right before the FIRST assistant turn invoking a schema-mismatched
+        # empty-`{}` terminal tool (works identically for both CopyTikTok and MarinTok `tagger=None`,
+        # and also eliminates double-submit review loops without hardcoding any tool names).
+        sys_end = txt.find("<|eot_id|>", 0, 32780)
+        search_lo = (sys_end + 10) if sys_end >= 0 else 0
+        pat_names = "|".join(re.escape(str(t)) for t in mask_empty_tools if t)
+        if pat_names:
+            m_emp = re.search(
+                r'<tool_call>\s*\{\s*"name"\s*:\s*"(?:' + pat_names + r')"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>',
+                txt[search_lo:],
+            )
+            if m_emp is not None:
+                hit_pos = search_lo + m_emp.start()
+                asst_hdr = "<|start_header_id|>assistant<|end_header_id|>"
+                asst_pos = txt.rfind(asst_hdr, search_lo, hit_pos)
+                if asst_pos >= search_lo:
+                    txt = txt[:asst_pos]
     return txt
 
 
