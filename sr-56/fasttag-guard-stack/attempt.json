@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Merged six pinned source patches through a two-rank trainer, existing pointer fit/save and one loaded scoring call; train-only smoke, not a judged run or launch archive."}

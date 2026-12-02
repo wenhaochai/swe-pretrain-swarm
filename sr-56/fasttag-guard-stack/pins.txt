@@ -1,0 +1,6 @@
+744c6d92c sr-56/fasttag-handoff-guard/train.patch
+038e60ead sr-56/fasttag-plan-guard/train.patch
+750002a17 sr-56/fasttag-log-guard/train.patch
+427757a1b sr-56/fasttag-clock-guard/train.patch
+399a15cc0 sr-56/fasttag-save-guard/train.patch
+fc0f311be sr-56/fasttag-pointer-save-guard/fit_pointer.patch

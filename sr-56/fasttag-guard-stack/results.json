@@ -1,0 +1,25 @@
+{
+  "exits": [
+    0,
+    0
+  ],
+  "stages": [
+    2,
+    3,
+    1
+  ],
+  "exposure": 7168,
+  "model_tensors": 110,
+  "pointer_tensors": 13,
+  "finite_fisher": true,
+  "logits_shape": [
+    1,
+    15,
+    2048
+  ],
+  "pointer_positions": 14,
+  "source_sha256": {
+    "train.py": "dca956403016dda726f9e6b7d66d070e17588c9d2649128947d9999b24c23982",
+    "fit_pointer.py": "f0232e31455773450f53b87392e66dbe417ed2f201b9f4cb06ec9fe6b4b3b773"
+  }
+}
