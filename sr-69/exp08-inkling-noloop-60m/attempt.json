@@ -1,12 +1,45 @@
 {
  "submission_sha256": "6389e8b49c48ff0c8e3242fe3e91c804e22b39c355d1c710abe823050e285c16",
  "kind": "scored 8-GPU 60m run (group A): Inkling 2 Mini without the loop (loop_num_passes 1, same 12 physical layers)",
- "status": "submitted",
+ "status": "completed",
  "setup": "sr-52/inkling2-d3kernels-eq3349@18c8d726 with --loop_passes 1, time mode target_train_wall 3420; no-ckpt preflight (exact)",
  "builds_on": [
   "sr-52/inkling2-d3kernels-eq3349@18c8d726",
   "sr-69/exp05-inkling-equal-steps@e8e07e48"
  ],
  "claim": "#9e567d6",
- "budget_seconds": 9000.0
+ "budget_seconds": 9000.0,
+ "result": {
+  "job": 4,
+  "dev_bpb_tool_args": 0.1490046798588285,
+  "dev_bpb": 0.1512821216946188,
+  "dev_bpb_tool_call": 0.13408146264674048,
+  "dev_bpb_reply": 0.27650872357610723,
+  "total_seconds": 3495.39,
+  "train_wall_seconds": 3446.27,
+  "score_seconds": 49.1,
+  "steps": 4578,
+  "tokens_b": 1.414,
+  "train_clock_s": 3214.4,
+  "s_per_step": {
+   "S1_16Kx16": 0.54,
+   "S2_32Kx8": 0.625,
+   "S3_32Kx16": 1.184
+  },
+  "stage_switch_steps": [
+   1191,
+   3763
+  ],
+  "holdout_val_bpb": {
+   "0.25": 0.284976,
+   "0.50": 0.226533,
+   "0.75": 0.176138,
+   "final": 0.151176
+  },
+  "swa_winner": "raw_final",
+  "dev_access": [],
+  "causal_check": true,
+  "roundtrip_check": true,
+  "plan_fallback": false
+ }
 }
