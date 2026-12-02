@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "69913a0c58f5818c1e9e8fa7768184e5af008ba0b0d3001728285c3000984fa7",
+  "budget_seconds": 3600,
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "status": "CPU preflight only; not submitted. Does not replace staged macro trial.",
+  "builds_on": ["sr-52/inkling2-unloop24-sysmacro-60m@b1bf9c4d", "sr-52/inkling2-static-temperature@8ba5ef82"],
+  "change": "After unchanged checkpoint selection, evaluate up to 16 unused singleton-repository train holdout sessions, first window only. Sum nine fixed-scale cross-entropies in chunks of 128 argument targets, all-reduce, then fold the selected scale into the untied output weight before saving. Identity for fewer than four eligible sessions, fewer than 256 targets, nonfinite totals or tied minima including identity. No scorer change.",
+  "checks": "Two-rank Gloo CPU oracle passed with one empty rank and 399 shifted synthetic targets. GPU wall cost and BF16 folded-weight rounding unmeasured. No learned artifacts included."
+}
