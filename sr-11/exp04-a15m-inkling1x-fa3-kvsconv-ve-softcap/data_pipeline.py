@@ -57,7 +57,7 @@ re_repo2 = re.compile(rb'"repo"\s*:\s*"([^"]*)"')
 re_inst = re.compile(rb'"instance_id"\s*:\s*"([^"]*)"')
 
 def iter_chunks(file_path):
-    gz_bin = shutil.which("pigz") or shutil.which("gzip")
+    gz_bin = shutil.which("pigz") or shutil.which("igzip")
     if gz_bin:
         p = subprocess.Popen([gz_bin, "-dc", file_path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
@@ -473,6 +473,7 @@ def fit_copy_tokenizer(
     slice_toks: int = 4096,
     max_mb: float = 48.0,
     tc_frac: float = 0.10,
+    use_sys_body_tokens: bool = True,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer strictly on `--data/train`."""
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
@@ -581,7 +582,27 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    # Compress only repeatedly observed complete system bodies (`count >= 4` in `cand_idxs[:128]`), never scored fields.
+    bodies = []
+    sys_verify_samples = []
+    if use_sys_body_tokens and src_dec.eot_id is not None:
+        counts = collections.Counter()
+        for idx in cand_idxs[:min(128, len(cand_idxs))]:
+            lo_s, hi_s = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            ends = np.flatnonzero(src_toks[lo_s:min(hi_s, lo_s + 16384)] == src_dec.eot_id)
+            if len(ends) > 0:
+                pref, _, _ = src_dec.decode_body(src_toks, lo_s, lo_s + int(ends[0]))
+                if pref.startswith(M.SYSTEM_HEADER):
+                    body = pref[len(M.SYSTEM_HEADER):]
+                    if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                        counts[body] += 1
+                        if len(sys_verify_samples) < 4:
+                            full_pref, _, _ = src_dec.decode_body(src_toks, lo_s, min(hi_s, lo_s + int(ends[0]) + 64))
+                            if full_pref:
+                                sys_verify_samples.append(full_pref)
+        bodies = [body for body, n in counts.most_common(4) if n >= 4]
+
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -614,6 +635,8 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_bodies = {body: nxt + j for j, body in enumerate(bodies)}
+    nxt += len(bodies)
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -624,13 +647,15 @@ def fit_copy_tokenizer(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
+        system_bodies=system_bodies,
         vocab_size=vocab_size,
         bos_id=bos_id,
         eos_id=eos_id,
     )
 
-    for s in texts[:min(8, len(texts))]:
+    for s in list(texts[:min(8, len(texts))]) + sys_verify_samples:
         ids = ctok.encode(s)
+        assert list(ctok.encode_native(s)) == ids, "CopyTikTok encode_native vs encode mismatch!"
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
         offs = ctok.token_offsets(s)
         assert len(offs) == len(ids), "CopyTikTok token_offsets length mismatch!"
@@ -1228,11 +1253,14 @@ def build_eval_aligned_bins(
 
 def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
     """Exact L-layer causal FA3 attention-area cost (accounting for sliding-window vs global layers)."""
+    from functools import cache
+
     if not layer_windows:
         layer_windows = [-1]
     n_layers = float(len(layer_windows))
     inv_norm = 1.0 / max(1.0, 0.5 * float(T) * float(T) * n_layers)
 
+    @cache
     def _seg_area(L: int) -> float:
         lf = float(L)
         a = 0.0
@@ -1919,6 +1947,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             slice_toks=args.tok_fit_slice_toks,
             max_mb=args.tok_fit_max_mb,
             tc_frac=args.tok_fit_tc_frac,
+            use_sys_body_tokens=bool(getattr(args, "use_sys_body_tokens", 1)),
         )
         ctok.save(custom_tok_out)
         fallback_tok_out = os.path.join(args.out, "tokenizer.json")
@@ -2025,6 +2054,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             "retok_s": retok_s,
             "workers": int(eff_workers),
             "cal_mb_s_1c": round(cal_mb_s, 2),
+            "n_sys_bodies": len(ctok.system_bodies),
         }
         tmp_flag = ready_flag + f".tmp.{os.getpid()}"
         with open(tmp_flag, "w", encoding="utf-8") as f_rf:

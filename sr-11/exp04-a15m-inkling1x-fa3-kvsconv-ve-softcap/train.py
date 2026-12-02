@@ -1,16 +1,19 @@
-"""[A][15m/60m/6h] FA3-RoPE Inkling 2 Mini pure trunk training pipeline (`sr-11/exp03`, `[A][15m]`).
+"""[A][15m] Right-Sized Unlooped `12L x 1024D` `Qwen3-Plus / Inkling-1x` pure-static trainer (`sr-11/exp04`, `<= 900 s`).
 
-Single-component Group A isolation against `sr-08/exp04` (`20x RelLag-1024 + 4x FA3`) and `sr-10/exp03` (`24x TritonAttn`):
-  - Exact `Inkling2Mini` trunk (`D=768, I=1792, H=12, KV=4, hd=64, 3 + 3x6 + 3 = 24` visits) with all 24 visits
-    running Hopper SM90 FlashAttention-3 (`window_size=(1023, 0)` on 20 sliding visits, `(-1, 0)` on 4 full-32K
-    visits) + document-relative RoPE, `<eos>`-isolated static & dynamic 4-tap K/V short convolutions,
-    zero-spill SM90 fused Triton `_BlockAttnRes` (`inkling_attnres.py`), cross-pass `MessageGate`, and Softcapped SwiGLU.
-  - Pre-CUDA 64-worker `IsoHomoCopyTikTok` 32K BPE fit + `0`-mismatch atomic-`<think>` 9-category pre-tagger
-  - Zero-inference-cost `SurfaceEmbedding` (`lexical.py`, folded into `embed.weight` pre-save)
-  - 396-CTA Hopper SM90 pure-BF16 SMEM `HomoConj-CE` + detached `<tool_call>` `ToolCallMTPAdapter` (`k=2, 3`)
-  - Race-free single-collective `HybridMuonH` (`MuonH` + `AdamH` + decoupled `AdamW`) on looped parameters
-  - `(1 - tau)^1.5` cooldown + Multi-Horizon Frobenius-Sphere SWA/BEMA selection on unseen-repo `/data/train` holdout
-  - Zero pointer, zero copy-mixer, zero TTA (Group A Rule 1).
+Group A (`GROUP_A.md` §4.1) pure-static (`0` hand-built copy modules, `0` TTA) `15m` screen:
+  - Unlooped `12L x 1024D` `Inkling2Mini` trunk (`I=2816, H=16, KV=4, hd=64`, `loop_num_passes=1`, `checkpoint_loop=0`,
+    `147.9M` active non-emb params, `257.0M` total with `5` Untied VE tables):
+      * `3:1` SWA-2048 : Full-32K schedule (`full_attn_every=4`; layers `3, 7, 11` Full-32K) on Hopper SM90 FA3
+      * Dual-Theta DocRoPE (`10K` sliding / `500K` full + `log_scale`)
+      * `<eos>`-isolated Pre-Attn 4-tap K/V ShortConv (`static_sconv` sliding + `sr-71` custom-op `dynamic_sconv` full;
+        `use_post_sconv=0` per `nanotb/240`)
+      * `5` Untied Gated `PerHead-Surface` Token Value Embeddings (`ve_mode="cycle5"`, `2 * sigmoid` gate)
+      * Fused 396-CTA Hopper SM90 Asymmetric Sigmoid Logit Softcap (`23 * sigmoid((logits + 5) / 7.5)`)
+      * Zero-spill SM90 fused Triton `_BlockAttnRes` (`4` layers/block) + `scaled_l2_clip`/`l2_clip` + Softcapped SwiGLU
+  - Pre-CUDA 64-worker `IsoHomoCopyTikTok` 32K BPE + `SysBodyMacro` (`system_bodies`) + `pyarrow` `AsyncMetadataScanner`
+  - Bilateral `DualSurface` (`embed` + `PerHead-VE` + `lm_head`, folded bit-exactly pre-save) + `RowEq-AdamH(4.5)`
+  - 396-CTA Hopper SM90 pure-BF16 SMEM `CtxHomoConj-CE` (`cat in {0,2,3,8}`) + Unbiased `<tool_call>` MTP (`k=2, 3`)
+  - Race-free single-collective `HybridMuonH` + `(16K,16)->(32K,8)` curriculum + `(1 - tau)^1.5` cooldown + Sphere-SWA.
 """
 import os
 
@@ -63,7 +66,7 @@ def parse():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
     ap.add_argument("--lr_mult", type=float, default=1.0)
-    # Trunk geometry (`[A][15m]` default: D=768, I=1792, H=12, KV=4, hd=64, L=12 x P=3 = 24 visits)
+    # Trunk geometry (`[A][15m]` default: 12L x 1024D, I=2816, H=16, KV=4, hd=64, unlooped 1x, 3:1 SWA-2048:Full-32K)
     ap.add_argument("--hidden", type=int, default=M.CONFIG["hidden"])
     ap.add_argument("--inter", type=int, default=M.CONFIG["inter"])
     ap.add_argument("--layers", type=int, default=M.CONFIG["layers"])
@@ -71,36 +74,46 @@ def parse():
     ap.add_argument("--kv_heads", type=int, default=M.CONFIG["kv_heads"])
     ap.add_argument("--head_dim", type=int, default=M.CONFIG["head_dim"])
     ap.add_argument("--rope_theta", type=float, default=M.CONFIG["rope_theta"])
+    ap.add_argument("--rope_theta_local", type=float, default=M.CONFIG["rope_theta_local"])
     ap.add_argument("--sliding_window_size", type=int, default=M.CONFIG["sliding_window_size"])
+    ap.add_argument("--full_attn_every", type=int, default=M.CONFIG["full_attn_every"])
+    ap.add_argument("--use_post_sconv", type=int, default=int(M.CONFIG["use_post_sconv"]))
     ap.add_argument("--n_layers_per_attn_res_block", type=int, default=M.CONFIG["n_layers_per_attn_res_block"])
     ap.add_argument("--loop_start", type=int, default=M.CONFIG["loop_start"])
     ap.add_argument("--loop_end", type=int, default=M.CONFIG["loop_end"])
     ap.add_argument("--num_passes", type=int, default=M.CONFIG["loop_num_passes"])
     ap.add_argument("--loop_gate_rank", type=int, default=M.CONFIG["loop_gate_rank"])
-    ap.add_argument("--checkpoint_loop", type=int, default=1)
+    ap.add_argument("--checkpoint_loop", type=int, default=int(M.CONFIG["checkpoint_loop"]))
     ap.add_argument("--use_surface_emb", type=int, default=1)
+    ap.add_argument("--use_head_surface", type=int, default=1)
+    ap.add_argument("--head_row_eq", type=float, default=4.5)
+    ap.add_argument("--use_pass_ve", type=int, default=1)
+    ap.add_argument("--ve_mode", type=str, default="cycle5", choices=("cycle5", "pass", "shared", "single"))
+    ap.add_argument("--use_ve_surface", type=int, default=1)
+    ap.add_argument("--logit_softcap", type=int, default=1)
+    ap.add_argument("--use_sys_body_tokens", type=int, default=1)
     ap.add_argument("--emb_drop", type=float, default=0.0)
     # Batch & constant-N_local (32,768) two-stage length curriculum: (16K,16) -> (32K,8)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--stage_curriculum", type=int, default=1)
-    ap.add_argument("--stage0_end", type=float, default=0.22)
-    ap.add_argument("--stage1_end", type=float, default=0.45)
-    ap.add_argument("--stage2_end", type=float, default=0.75)
+    ap.add_argument("--stage0_end", type=float, default=0.20)
+    ap.add_argument("--stage1_end", type=float, default=0.35)
+    ap.add_argument("--stage2_end", type=float, default=0.72)
     # Optimizer & `(1 - tau)^1.5` cooldown schedule
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.45)
     ap.add_argument("--cd_power", type=float, default=1.5)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
-    ap.add_argument("--wd_emb", type=float, default=0.03)
+    ap.add_argument("--wd_emb", type=float, default=0.01)
     ap.add_argument("--max_grad_norm", type=float, default=1.0)
     ap.add_argument("--aurora_mlp", type=int, default=0)
     ap.add_argument("--radial_brake", type=float, default=0.0)
-    # Within-Repo PPS & Sharded Packing
-    ap.add_argument("--tier_a_frac", type=float, default=0.80)
-    ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.55)
-    ap.add_argument("--dup_rel", type=float, default=0.30)
+    # Within-Repo PPS & Sharded Packing (`15m` resolved-weighted stratification)
+    ap.add_argument("--tier_a_frac", type=float, default=0.78)
+    ap.add_argument("--repo_alpha", type=float, default=0.45)
+    ap.add_argument("--res0_rel", type=float, default=0.20)
+    ap.add_argument("--dup_rel", type=float, default=0.25)
     ap.add_argument("--stratify_shards", type=int, default=8)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=8192)
@@ -111,12 +124,12 @@ def parse():
     ap.add_argument("--orphan_scale", type=float, default=0.72)
     # Tokenizer fit & retok
     ap.add_argument("--target_vocab", type=int, default=32768)
-    ap.add_argument("--tok_fit_docs", type=int, default=4200)
+    ap.add_argument("--tok_fit_docs", type=int, default=3200)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
-    ap.add_argument("--retok_max_s", type=float, default=135.0)
-    # Proper-scoring role weights + HomoConj-CE + Detached `<tool_call>` MTP
+    ap.add_argument("--retok_max_s", type=float, default=110.0)
+    # Proper-scoring role weights + CtxHomoConj-CE + Detached `<tool_call>` MTP
     ap.add_argument("--w_args", type=float, default=1.00)
     ap.add_argument("--w_args_synth", type=float, default=1.18)
     ap.add_argument("--w_args_copy", type=float, default=0.98)
@@ -133,18 +146,18 @@ def parse():
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
-    # CE kernel + Holdout / SWA / BEMA + Wall-clock target (`[A][15m]` total <= 900s: ~770s train + ~70s score)
+    # CE kernel + Holdout / SWA / BEMA + Wall-clock target (`[A][15m]` total <= 900s: ~792s train + ~38s score)
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--holdout_docs", type=int, default=32)
     ap.add_argument("--swa_enable", type=int, default=1)
     ap.add_argument("--swa_every", type=int, default=4)
-    ap.add_argument("--swa_wide_start", type=float, default=0.72)
-    ap.add_argument("--bema_start", type=float, default=0.76)
+    ap.add_argument("--swa_wide_start", type=float, default=0.75)
+    ap.add_argument("--bema_start", type=float, default=0.78)
     ap.add_argument("--swa_tight_start", type=float, default=0.88)
     ap.add_argument("--bema_decay", type=float, default=0.96)
     ap.add_argument("--bema_beta", type=float, default=0.25)
-    ap.add_argument("--target_train_wall", type=float, default=770.0)
+    ap.add_argument("--target_train_wall", type=float, default=792.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=25)
@@ -215,6 +228,7 @@ class HybridMuonH:
         max_grad_norm: float = 1.0,
         aurora_mlp: bool = False,
         radial_brake: float = 0.0,
+        head_row_eq: float = 0.0,
     ):
         self.model = model
         self.base_m = float(momentum)
@@ -224,8 +238,11 @@ class HybridMuonH:
         self.mgn = float(max_grad_norm)
         self.aurora_mlp = bool(aurora_mlp)
         self.radial_brake = float(radial_brake)
+        self.head_row_eq = float(head_row_eq)
 
         self.head = model.lm_head.weight
+        s1_priv = max(1, self.head.shape[1] // 2)
+        self.h_priv_r0 = float(self.head[:, :s1_priv].detach().float().norm(dim=1).mean().item())
         self.muon = []
         self.muon_is_mlp = []
         for blk in model.layers:
@@ -234,12 +251,15 @@ class HybridMuonH:
                     self.muon.append(p)
                     self.muon_is_mlp.append(("gate_proj" in name) or ("up_proj" in name) or ("down_proj" in name))
         muon_ids = {id(p) for p in self.muon}
-        self.emb_param = model.embed.weight
+        self.emb_params = [model.embed.weight]
+        if getattr(model, "ve_embeds", None) is not None:
+            self.emb_params.extend([e.weight for e in model.ve_embeds])
+        emb_ids = {id(p) for p in self.emb_params}
         self.other_adam = [
             p for p in model.parameters()
-            if (id(p) != id(self.head)) and (id(p) != id(self.emb_param)) and (id(p) not in muon_ids)
+            if (id(p) != id(self.head)) and (id(p) not in emb_ids) and (id(p) not in muon_ids)
         ]
-        self.adam_params = [self.emb_param] + self.other_adam
+        self.adam_params = self.emb_params + self.other_adam
 
         all_p = list(model.parameters())
         assert sum(p.numel() for p in self.muon + [self.head] + self.adam_params) == sum(p.numel() for p in all_p)
@@ -271,12 +291,12 @@ class HybridMuonH:
         use_fused = self.head.is_cuda
         self.adam = torch.optim.AdamW(
             [
-                {"params": [self.emb_param], "weight_decay": float(wd_emb)},
+                {"params": self.emb_params, "weight_decay": float(wd_emb)},
                 {"params": self.other_adam, "weight_decay": 0.0},
             ],
             lr=0.0,
             betas=(self.b1, self.b2),
-            eps=1e-12,
+            eps=1e-16,
             fused=use_fused,
         )
 
@@ -360,6 +380,12 @@ class HybridMuonH:
         self.h_mu.lerp_(gh, 1.0 - self.b1)
         self.h_nu.mul_(b2_cur).addcmul_(gh, gh, value=1.0 - b2_cur)
         u_h = (self.h_mu / bc1) / ((self.h_nu / bc2).sqrt() + self.eps)
+        if self.head_row_eq > 0.0:
+            s1_priv = max(1, self.head.shape[1] // 2)
+            w_priv = self.head[:, :s1_priv].float()
+            r_row = w_priv.norm(dim=1, keepdim=True).clamp(min=1e-8)
+            row_eq_scale = self.head_row_eq * (1.0 - 0.5 * float(mom_cd_frac))
+            u_h[:, :s1_priv].add_(w_priv * (row_eq_scale * (1.0 - self.h_priv_r0 / r_row)))
         self.head.copy_(norm_preserving(self.head[None], u_h[None], lr)[0])
 
         if trunk_work is not None:
@@ -446,7 +472,7 @@ class HybridMuonH:
                 p.copy_(f)
             return True
 
-        if name in ("swa_tight", "blend_50_tight"):
+        if name in ("swa_tight", "blend_50_tight", "blend_75_tight"):
             if self.swa_tight_sum is None or self.swa_tight_n < 2:
                 return False
             inv_n = 1.0 / float(self.swa_tight_n)
@@ -454,6 +480,8 @@ class HybridMuonH:
                 cand = s * inv_n
                 if name == "blend_50_tight":
                     cand = 0.5 * f + 0.5 * cand
+                elif name == "blend_75_tight":
+                    cand = 0.25 * f + 0.75 * cand
                 if is_sph:
                     fn = torch.linalg.matrix_norm(f)
                     cn = torch.linalg.matrix_norm(cand).clamp(min=1e-10)
@@ -613,7 +641,8 @@ def eval_holdout_bpb(
     t_list = list(temps) if temps else [1.0]
     bits_acc = torch.zeros(len(t_list), dtype=torch.float64, device=device)
     act_dt = torch.bfloat16 if device.type == "cuda" else torch.float32
-    W_h = model.lm_head.weight.to(act_dt)
+    W_h = model.lm_head_weight().to(act_dt)
+    use_sc = bool(model.c.get("logit_softcap", False))
     with M.eager_blocks():
         for sf_w, L_orig, ids_gpu, cu_gpu, mx, sm_gpu in my_wins:
             h_w = model.hidden(ids_gpu, cu_gpu, mx, num_passes=num_passes)
@@ -621,6 +650,8 @@ def eval_holdout_bpb(
             tgt_sel = ids_gpu[sf_w:L_orig][sm_gpu]
             if h_sel.shape[0] > 0:
                 lg = (h_sel.to(act_dt) @ W_h.t()).float()
+                if use_sc:
+                    lg = 23.0 * torch.sigmoid((lg + 5.0) * (1.0 / 7.5))
                 for ti, tmp in enumerate(t_list):
                     lg_t = lg if tmp == 1.0 else (lg * (1.0 / float(tmp)))
                     bits_acc[ti] += (F.cross_entropy(lg_t, tgt_sel, reduction="sum") / ln2).double()
@@ -707,7 +738,9 @@ def _run_main():
             shard_of, _, eff_shards = DP.assign_shards_from_prompt_hashes(
                 prompt_hashes, args.stratify_shards, args.seed + 1000
             )
-            raw_meta, meta_s, meta_err = meta_scanner.try_join(max_wait_s=2.0, force_kill=True)
+            raw_meta, meta_s, meta_err = meta_scanner.try_join(
+                max_wait_s=(2.0 if smoke_mode else 12.0), force_kill=True
+            )
             meta_scanner = None
             if raw_meta is not None:
                 if len(doc_indices) != len(src_offs):
@@ -779,8 +812,9 @@ def _run_main():
 
         max_local_toks = max(max(1, B_s // world) * T_s for (T_s, B_s, _) in stages)
 
+        full_every = max(1, int(args.full_attn_every))
         layer_windows = [
-            -1 if (i + 1) % 6 == 0 else int(args.sliding_window_size)
+            -1 if (i + 1) % full_every == 0 else int(args.sliding_window_size)
             for i in range(int(args.layers))
         ]
 
@@ -796,9 +830,13 @@ def _run_main():
 
         epoch_cache = {}
 
-        # 5. Instantiate FA3-RoPE Inkling2Mini + SurfaceEmbedding + HybridMuonH + Detached MTP + SMEM CE
+        # 5. Instantiate Unlooped/Looped Inkling2Mini + DualSurface + Untied VE + Softcap + HybridMuonH + MTP + SMEM CE
         ckpt_loop = (int(args.hidden) >= 1024) if int(args.checkpoint_loop) < 0 else bool(args.checkpoint_loop)
         use_surf = int(args.use_surface_emb) > 0
+        use_head_surf = int(args.use_head_surface) > 0
+        use_pass_ve = int(args.use_pass_ve) > 0
+        use_ve_surf = (int(args.use_ve_surface) > 0) and use_surf
+        use_softcap = int(args.logit_softcap) > 0
         mcfg = dict(
             M.CONFIG,
             vocab=ctok.vocab_size,
@@ -811,25 +849,53 @@ def _run_main():
             kv_heads=int(args.kv_heads),
             head_dim=int(args.head_dim),
             rope_theta=float(args.rope_theta),
+            rope_theta_local=float(args.rope_theta_local),
             sliding_window_size=int(args.sliding_window_size),
+            full_attn_every=full_every,
+            use_post_sconv=bool(int(args.use_post_sconv)),
             n_layers_per_attn_res_block=int(args.n_layers_per_attn_res_block),
             loop_start=int(args.loop_start),
             loop_end=int(args.loop_end),
             loop_num_passes=int(args.num_passes),
             loop_gate_rank=int(args.loop_gate_rank),
             use_surface=use_surf,
+            use_head_surface=use_head_surf,
+            use_pass_ve=use_pass_ve,
+            ve_mode=str(args.ve_mode),
+            use_ve_surface=use_ve_surf,
+            logit_softcap=use_softcap,
             checkpoint_loop=bool(ckpt_loop),
             seq_len=T_final,
         )
         model = M.Inkling2Mini(mcfg).to(device)
         model.init_weights(args.seed)
         model.emb_drop_p = float(args.emb_drop)
-        if use_surf:
-            srows = lexical.surface_rows(ctok.pb, tagger.canon_lut, ctok.special_tokens.values())
+        if use_surf or use_head_surf or (use_pass_ve and use_ve_surf):
+            surf_specials = (
+                *ctok.special_tokens.values(),
+                *ctok.system_bodies.values(),
+                ctok.bos_id,
+                ctok.eos_id,
+            )
+            srows = lexical.surface_rows(ctok.pb, tagger.canon_lut, surf_specials)
             model.surface_rows = srows.to(device)
+            if use_surf:
+                lexical.zero_non_owner_(model.embed.weight, model.surface_rows)
+            if use_head_surf:
+                lexical.zero_non_owner_(model.lm_head.weight, model.surface_rows)
+            if use_pass_ve and use_ve_surf and model.ve_embeds is not None:
+                for ve_tab in model.ve_embeds:
+                    lexical.zero_non_owner_per_head_(
+                        ve_tab.weight, model.surface_rows, mcfg["kv_heads"], mcfg["head_dim"]
+                    )
             if rank == 0:
                 cards = [int(torch.unique(srows[:, i]).numel()) for i in range(3)]
-                print(f"[lexical] surface_rows active cardinalities={cards}", flush=True)
+                print(
+                    f"[lexical] surface_rows active cardinalities={cards} "
+                    f"(in={use_surf}, head={use_head_surf}, row_eq={args.head_row_eq}, "
+                    f"ve={use_pass_ve and use_ve_surf}, ve_mode={args.ve_mode}, sys_bodies={len(ctok.system_bodies)})",
+                    flush=True,
+                )
 
         if device.type == "cuda":
             _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
@@ -837,8 +903,10 @@ def _run_main():
             fa3_glob, fa3_win = False, False
 
         if not args.smem_ce and device.type == "cuda":
-            CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size)] = None
-        smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, mcfg["hidden"], device) if args.smem_ce else False
+            CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size, use_softcap)] = None
+        smem_ok = CK.verify_dense_bf16_ce(
+            ctok.vocab_size, mcfg["hidden"], device, use_softcap=use_softcap
+        ) if args.smem_ce else False
 
         if args.compile and device.type == "cuda":
             torch._dynamo.config.recompile_limit = max(64, int(torch._dynamo.config.recompile_limit))
@@ -850,6 +918,7 @@ def _run_main():
             max_grad_norm=float(args.max_grad_norm),
             aurora_mlp=bool(args.aurora_mlp),
             radial_brake=float(args.radial_brake),
+            head_row_eq=(float(args.head_row_eq) if use_head_surf else 0.0),
         )
 
         ce_chunk_eff = min(int(args.ce_chunk), max_local_toks)
@@ -920,8 +989,10 @@ def _run_main():
             [0.0, 0.0, 0.0, 0.0, 0.20, 0.50, 1.15, 0.95, 0.25, 0.70],
             dtype=torch.float32, device=device,
         )
+        # Context-only HomoConj-CE (`cat in {0, 2, 3, 8}`): teaches raw<->JSON-escaped lexical equivalence on unscored
+        # context without corrupting Bayes-optimal probability calibration on `<tool_args>` (`cat in {6, 7, 9}`).
         conj_cat_lut = torch.tensor(
-            [False, False, False, False, False, False, True, True, False, True],
+            [True, False, True, True, False, False, False, False, True, False],
             dtype=torch.bool, device=device,
         )
         phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
@@ -950,7 +1021,12 @@ def _run_main():
             w7_cur = (1.0 - p_cal) * args.w_args_copy + p_cal * args.w_args
             stg12_scale = 1.0 - p_cal
 
-            beta_conj_cur = (args.beta_conj_max * stg12_scale) if has_conj_vocab else 0.0
+            conj_scale = (
+                1.0
+                if t_frac <= args.anneal_start
+                else max(0.0, min(1.0, (0.92 - t_frac) / max(1e-6, 0.92 - args.anneal_start)))
+            )
+            beta_conj_cur = (args.beta_conj_max * conj_scale) if (has_conj_vocab and t_frac < 0.92) else 0.0
             lam2_cur = (args.mtp2_weight * stg12_scale) if use_mtp else 0.0
             lam3_cur = (args.mtp3_weight * stg12_scale) if use_mtp else 0.0
             emb_drop_cur = float(args.emb_drop) * stg12_scale
@@ -992,13 +1068,17 @@ def _run_main():
                     valid2 = valid[:-1] & valid[1:]
                     w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
                     k2 = min(mtp_cap, N_loc - 1)
-                    w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
+                    key2 = torch.where(w2_cand > 0.0, w2_cand + 1e-4 * torch.rand_like(w2_cand), w2_cand)
+                    idx2 = torch.topk(key2, k=k2, largest=True, sorted=False).indices
+                    w2_sel = w2_cand.index_select(0, idx2)
                     w2_sum = w2_sel.sum()
                 if lam3_cur > 0.0 and N_loc >= 3:
                     valid3 = valid[:-2] & valid[1:-1] & valid[2:]
                     w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
                     k3 = min(mtp_cap, N_loc - 2)
-                    w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
+                    key3 = torch.where(w3_cand > 0.0, w3_cand + 1e-4 * torch.rand_like(w3_cand), w3_cand)
+                    idx3 = torch.topk(key3, k=k3, largest=True, sorted=False).indices
+                    w3_sel = w3_cand.index_select(0, idx3)
                     w3_sum = w3_sel.sum()
 
             w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum])
@@ -1019,12 +1099,13 @@ def _run_main():
             h = model.hidden(ids, cu, mx)
             if h.dtype != act_dt:
                 h = h.to(act_dt)
-            W_act = model.lm_head.weight.detach().to(act_dt)
+            W_act = model.lm_head_weight().detach().to(act_dt)
+            head_srows = model.surface_rows if model.use_head_surface else None
 
             loss_main = CK.FusedDenseBF16CE.apply(
                 h, W_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, None, head_works, args_stats_out,
-                conj_tgt, beta_conj_cur, True,
+                conj_tgt, beta_conj_cur, True, use_softcap, head_srows,
             )
 
             total_loss = loss_main
@@ -1039,7 +1120,7 @@ def _run_main():
                     loss2 = CK.FusedDenseBF16CE.apply(
                         z2, W_act, tgt2, w2_sel, mtp_zero_amask[:m2],
                         w_stats[1], None, 8.0, mtp_ws, None, None, None,
-                        None, 0.0, False,
+                        None, 0.0, False, use_softcap, None,
                     )
                     total_loss = total_loss + lam2_cur * loss2
                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -1052,7 +1133,7 @@ def _run_main():
                     loss3 = CK.FusedDenseBF16CE.apply(
                         z3, W_act, tgt3, w3_sel, mtp_zero_amask[:m3],
                         w_stats[2], None, 8.0, mtp_ws, None, None, None,
-                        None, 0.0, False,
+                        None, 0.0, False, use_softcap, None,
                     )
                     total_loss = total_loss + lam3_cur * loss3
 
@@ -1250,7 +1331,12 @@ def _run_main():
                         "tokens": int(total_tokens_seen),
                     })
 
-            if next_ms_idx < len(milestones_tok) and total_tokens_seen >= milestones_tok[next_ms_idx] and holdout_arg_bytes > 0:
+            hit_ms = (
+                next_ms_idx < len(milestones_tok) and total_tokens_seen >= milestones_tok[next_ms_idx]
+            )
+            hit_eq_step = (not smoke_mode) and (step == 3349)
+            if (hit_ms or hit_eq_step) and holdout_arg_bytes > 0:
+                ms_target = int(total_tokens_seen)
                 while next_ms_idx < len(milestones_tok) and total_tokens_seen >= milestones_tok[next_ms_idx]:
                     ms_target = milestones_tok[next_ms_idx]
                     next_ms_idx += 1
@@ -1361,7 +1447,7 @@ def _run_main():
         if args.swa_enable and holdout_arg_bytes > 0:
             t_swa0 = time.perf_counter()
             opt.snapshot_final()
-            cand_names = ("final", "blend_50_tight", "swa_tight", "swa_wide", "bema_tight")
+            cand_names = ("final", "blend_50_tight", "blend_75_tight", "swa_tight", "swa_wide", "bema_tight")
             best_name = "final"
             best_bpb = float("inf")
             final_bpb = float("inf")
@@ -1407,12 +1493,12 @@ def _run_main():
                     })
         opt.free_tail_buffers()
 
-        # 10. Looped-Depth Diagnostic Curve (`num_passes in {1, 2, 3, 4}`) on Unseen-Repo Holdout
+        # 10. Looped-Depth Diagnostic Curve (`num_passes in {1, 2, 3, 4}`) when `loop_num_passes > 1`
         loop_pass_curve = {}
         rem_lp = torch.tensor([post_deadline - time.perf_counter()], dtype=torch.float32, device=device)
         if use_ddp and world > 1:
             dist.broadcast(rem_lp, src=0)
-        if holdout_arg_bytes > 0 and (smoke_mode or float(rem_lp.item()) >= 6.0):
+        if int(mcfg["loop_num_passes"]) > 1 and holdout_arg_bytes > 0 and (smoke_mode or float(rem_lp.item()) >= 6.0):
             t_lp0 = time.perf_counter()
             pass_grid = (1, int(mcfg["loop_num_passes"])) if smoke_mode else (1, 2, 3, 4)
             for np_i in pass_grid:
@@ -1439,6 +1525,8 @@ def _run_main():
             torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
             saved_mcfg = dict(model.c)
             saved_mcfg["use_surface"] = False
+            saved_mcfg["use_ve_surface"] = False
+            saved_mcfg["use_head_surface"] = False
             cfg_out = {
                 "model": saved_mcfg,
                 "eval": {
@@ -1451,7 +1539,7 @@ def _run_main():
             with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
                 json.dump(cfg_out, f, indent=2)
             train_meta = {
-                "arch": "FA3RoPEInkling2Mini",
+                "arch": "Inkling1x_12Lx1024D_FA3_KVsconv_VE5_Softcap_DualSurface",
                 "seed": int(args.seed),
                 "steps": int(step),
                 "tokens_seen": int(total_tokens_seen),

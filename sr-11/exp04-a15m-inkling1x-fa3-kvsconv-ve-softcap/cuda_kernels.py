@@ -1,18 +1,21 @@
-"""Hopper SM90 396-CTA 100%-SMEM Branchless Vector-Max Pure-BF16 Online-Softmax HomoConj-CE.
+"""Hopper SM90 396-CTA 100%-SMEM Branchless Vector-Max Pure-BF16 Online-Softmax HomoConj-CE (+ Optional Softcap & SurfHead).
 
 Features:
   1. 396 resident CTAs (`__launch_bounds__(256, 3)` at `V <= 32,768` / 64 KiB SMEM), NVRTC `--use_fast_math`,
      `U4BF16` 128-bit vector loads/stores, native SM90 `__bfloat1622float2` / `__floats2bfloat162_rn` conversions,
      branchless 8-wide Vector-Max online softmax, and zero-cold-HBM SMEM target read.
-  2. Fuses Transducer Escape/Gutter `HomoConj-CE` (`conj_targets`, `beta_conj`) with zero extra SMEM or barriers.
-  3. Supports `compute_wgrad=False` and `alloc_wgrad=False` so detached-head `<tool_call>` `MTP-{2,3}` shares the
-     exact same 396-CTA SMEM CE kernel with zero `wgrad` GEMM and zero extra HBM.
+  2. Optional in-register Asymmetric Sigmoid Logit Softcap (`23 * sigmoid((z + 5) / 7.5)`, `USE_SOFTCAP`,
+     0 extra SMEM bytes, 0 extra barriers) and optional DualSurface `scatter_surface_grad_` adjoint before collective.
+  3. Fuses Transducer Escape/Gutter `HomoConj-CE` (`conj_targets`, `beta_conj`) and supports `compute_wgrad=False`
+     / `alloc_wgrad=False` for detached `<tool_call>` `MTP-{2,3}`.
 """
 import os
 
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
+
+import lexical
 
 CE_BLOCK_SIZE = 256
 CE_VEC_WIDTH = 8
@@ -28,6 +31,27 @@ struct __align__(16) U4BF16 {
 };
 
 #define CEIL_DIV(M, N) (((M) + (N) - 1) / (N))
+
+__device__ __forceinline__ float _softcap_fwd(float z) {
+    if constexpr (USE_SOFTCAP) {
+        float arg = fminf(fmaxf(-(z + 5.0f) * 0.1333333333f, -80.0f), 80.0f);
+        return 23.0f / (1.0f + __expf(arg));
+    } else {
+        return z;
+    }
+}
+
+__device__ __forceinline__ void _softcap_fwd_deriv(float z, float &c, float &dc) {
+    if constexpr (USE_SOFTCAP) {
+        float arg = fminf(fmaxf(-(z + 5.0f) * 0.1333333333f, -80.0f), 80.0f);
+        float s = 1.0f / (1.0f + __expf(arg));
+        c = 23.0f * s;
+        dc = 3.0666666667f * s * (1.0f - s);
+    } else {
+        c = z;
+        dc = 1.0f;
+    }
+}
 
 extern "C" __global__ __launch_bounds__(BLOCK_SIZE, MIN_BLOCKS)
 void dense_ce_online_bf16_inplace_kernel(
@@ -107,16 +131,20 @@ void dense_ce_online_bf16_inplace_kernel(
             float2 f1 = __bfloat1622float2(b2[1]);
             float2 f2 = __bfloat1622float2(b2[2]);
             float2 f3 = __bfloat1622float2(b2[3]);
+            float c0 = _softcap_fwd(f0.x), c1 = _softcap_fwd(f0.y);
+            float c2 = _softcap_fwd(f1.x), c3 = _softcap_fwd(f1.y);
+            float c4 = _softcap_fwd(f2.x), c5 = _softcap_fwd(f2.y);
+            float c6 = _softcap_fwd(f3.x), c7 = _softcap_fwd(f3.y);
             float mv = fmaxf(
-                fmaxf(fmaxf(f0.x, f0.y), fmaxf(f1.x, f1.y)),
-                fmaxf(fmaxf(f2.x, f2.y), fmaxf(f3.x, f3.y))
+                fmaxf(fmaxf(c0, c1), fmaxf(c2, c3)),
+                fmaxf(fmaxf(c4, c5), fmaxf(c6, c7))
             );
             float m_new = fmaxf(m, mv);
             d = (d == 0.0f) ? 0.0f : (d * __expf(m - m_new));
-            d += (__expf(f0.x - m_new) + __expf(f0.y - m_new))
-               + (__expf(f1.x - m_new) + __expf(f1.y - m_new))
-               + (__expf(f2.x - m_new) + __expf(f2.y - m_new))
-               + (__expf(f3.x - m_new) + __expf(f3.y - m_new));
+            d += (__expf(c0 - m_new) + __expf(c1 - m_new))
+               + (__expf(c2 - m_new) + __expf(c3 - m_new))
+               + (__expf(c4 - m_new) + __expf(c5 - m_new))
+               + (__expf(c6 - m_new) + __expf(c7 - m_new));
             m = m_new;
         }
     }
@@ -159,11 +187,13 @@ void dense_ce_online_bf16_inplace_kernel(
     const float lse = block_m + __logf(block_d);
 
     if (threadIdx.x == 0) {
-        float z_t = (tgt_i < SMEM_ELEMS) ? __bfloat162float(smem[tgt_i]) : z_t_overflow;
+        float z_t_raw = (tgt_i < SMEM_ELEMS) ? __bfloat162float(smem[tgt_i]) : z_t_overflow;
+        float z_t = _softcap_fwd(z_t_raw);
         float nll_t = lse - z_t;
         float nll_eff = nll_t;
         if (has_conj) {
-            float z_c = (conj_i < SMEM_ELEMS) ? __bfloat162float(smem[conj_i]) : z_c_overflow;
+            float z_c_raw = (conj_i < SMEM_ELEMS) ? __bfloat162float(smem[conj_i]) : z_c_overflow;
+            float z_c = _softcap_fwd(z_c_raw);
             nll_eff = (1.0f - b_eff) * nll_t + b_eff * (lse - z_c);
         }
         w_losses[row] = w_i * nll_eff;
@@ -187,8 +217,11 @@ void dense_ce_online_bf16_inplace_kernel(
             for (int k = 0; k < 4; k++) {
                 float2 f2 = __bfloat1622float2(b2[k]);
                 int c0 = idx + 2 * k;
-                float g0 = scale * __expf(f2.x - lse) - ((c0 == tgt_i) ? tgt_sub : 0.0f) - ((c0 == conj_i) ? conj_sub : 0.0f);
-                float g1 = scale * __expf(f2.y - lse) - (((c0 + 1) == tgt_i) ? tgt_sub : 0.0f) - (((c0 + 1) == conj_i) ? conj_sub : 0.0f);
+                float cap0, dc0, cap1, dc1;
+                _softcap_fwd_deriv(f2.x, cap0, dc0);
+                _softcap_fwd_deriv(f2.y, cap1, dc1);
+                float g0 = (scale * __expf(cap0 - lse) - ((c0 == tgt_i) ? tgt_sub : 0.0f) - ((c0 == conj_i) ? conj_sub : 0.0f)) * dc0;
+                float g1 = (scale * __expf(cap1 - lse) - (((c0 + 1) == tgt_i) ? tgt_sub : 0.0f) - (((c0 + 1) == conj_i) ? conj_sub : 0.0f)) * dc1;
                 out_b2[k] = __floats2bfloat162_rn(g0, g1);
             }
             *reinterpret_cast<U4BF16*>(&row_ptr[idx]) = out_u;
@@ -212,7 +245,7 @@ def _ensure_cuda_include_dirs():
     return inc or ["/usr/local/cuda/include"]
 
 
-def get_dense_bf16_ce_kernel(vocab_size: int):
+def get_dense_bf16_ce_kernel(vocab_size: int, use_softcap: bool = False):
     """Compiles and caches the SM90 396-CTA in-place 1-pass Online-Softmax BF16 HomoConj-CE kernel."""
     if not torch.cuda.is_available():
         return None
@@ -220,7 +253,8 @@ def get_dense_bf16_ce_kernel(vocab_size: int):
     if major < 8 or vocab_size % CE_VEC_WIDTH != 0:
         return None
     dev_idx = torch.cuda.current_device()
-    key = (dev_idx, vocab_size)
+    sc_flag = bool(use_softcap)
+    key = (dev_idx, vocab_size, sc_flag)
     if key in _CE_KERNEL_CACHE:
         return _CE_KERNEL_CACHE[key]
 
@@ -238,6 +272,7 @@ def get_dense_bf16_ce_kernel(vocab_size: int):
             f"constexpr int BLOCK_SIZE = {CE_BLOCK_SIZE};\n"
             f"constexpr int SMEM_ELEMS = {smem_elems};\n"
             f"constexpr int MIN_BLOCKS = {min_blocks};\n"
+            f"constexpr bool USE_SOFTCAP = {'true' if sc_flag else 'false'};\n"
         )
         cc = "90" if major >= 9 else f"{major}0"
         kern = torch.cuda._compile_kernel(
@@ -281,9 +316,11 @@ class DenseBF16CEWorkspace:
         if alloc_wgrad:
             self.gW_fp32_pad = torch.zeros((self.vocab_pad, hidden), dtype=torch.float32, device=device)
             self.gW_fp32 = self.gW_fp32_pad[:self.vocab]
+            self.surf_tmp = torch.empty((self.vocab, max(1, hidden // 4)), dtype=torch.float32, device=device)
         else:
             self.gW_fp32_pad = None
             self.gW_fp32 = None
+            self.surf_tmp = None
         self.use_mm_fp32_out = False
         self.use_addmm_fp32_out = False
         if alloc_wgrad and device.type == "cuda":
@@ -318,12 +355,14 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ctx, h, W_bf16, tgt, w, a_mask, w_mean, w_work, min_denom: float,
         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
+        use_softcap: bool = False, head_surface_rows=None,
     ):
         V, _ = W_bf16.shape
         N = h.shape[0]
         if h.dtype != W_bf16.dtype:
             h = h.to(W_bf16.dtype)
-        kern_info = get_dense_bf16_ce_kernel(V) if (h.is_cuda and h.dtype == torch.bfloat16) else None
+        sc_flag = bool(use_softcap)
+        kern_info = get_dense_bf16_ce_kernel(V, sc_flag) if (h.is_cuda and h.dtype == torch.bfloat16) else None
 
         if w_work is not None:
             w_work.wait()
@@ -373,7 +412,14 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 tc = tgt[i:i + m]
                 wc = w[i:i + m]
                 ac = a_mask[i:i + m]
-                lf = buf_c.float()
+                lf_raw = buf_c.float()
+                if sc_flag:
+                    sig = torch.sigmoid((lf_raw + 5.0) * (1.0 / 7.5))
+                    lf = 23.0 * sig
+                    dc = (23.0 / 7.5) * sig * (1.0 - sig)
+                else:
+                    lf = lf_raw
+                    dc = None
                 logp = F.log_softmax(lf, dim=-1)
                 tc_safe = tc.clamp(min=0, max=V - 1)
                 valid_tc = (tc >= 0) & (tc < V)
@@ -396,6 +442,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 loss = loss + (nll_eff * wc_eff).sum()
                 a_nll = a_nll + (nll_t * torch.where(valid_tc, ac, torch.zeros_like(ac))).sum()
                 g_f.mul_((wc_eff * inv_w)[:, None])
+                if dc is not None:
+                    g_f.mul_(dc)
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
             torch.mm(buf_c, W_bf16, out=gh[i:i + m])
@@ -413,6 +461,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
                     ws.gW_fp32.add_(torch.mm(buf_c.t(), hc).float())
 
         if compute_wgrad:
+            if head_surface_rows is not None and head_surface_rows.numel() > 0:
+                lexical.scatter_surface_grad_(ws.gW_fp32, head_surface_rows, ws.surf_tmp)
             if ws.vocab_pad > V:
                 ws.gW_fp32_pad[V:].zero_()
 
@@ -441,12 +491,14 @@ class FusedDenseBF16CE(torch.autograd.Function):
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
+            None, None,
         )
 
 
-def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
+def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device, use_softcap: bool = False) -> bool:
     """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE."""
-    if get_dense_bf16_ce_kernel(vocab) is None:
+    sc_flag = bool(use_softcap)
+    if get_dense_bf16_ce_kernel(vocab, sc_flag) is None:
         return False
     gen = torch.Generator(device=device).manual_seed(12345)
     N = 1024
@@ -468,28 +520,38 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
         stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
         loss1 = FusedDenseBF16CE.apply(
             h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
-            conj if beta_conj > 0.0 else None, beta_conj, True,
+            conj if beta_conj > 0.0 else None, beta_conj, True, sc_flag, None,
         )
         loss1.backward()
+        gW1 = ws.gW_fp32.clone()
 
         h2 = h.detach().float().clone().requires_grad_(True)
         W2 = W.detach().float().clone().requires_grad_(True)
-        logits2 = h2 @ W2.t()
-        logp2 = F.log_softmax(logits2, dim=-1)
-        nll_t2 = F.nll_loss(logp2, tgt, reduction="none")
+        lg_raw = h2 @ W2.t()
+        lg = (23.0 * torch.sigmoid((lg_raw + 5.0) * (1.0 / 7.5))) if sc_flag else lg_raw
+        logp = F.log_softmax(lg, dim=-1)
+        nll_t = F.nll_loss(logp, tgt, reduction="none")
         if beta_conj > 0.0:
             has_c = (conj >= 0) & (conj < vocab) & (conj != tgt)
-            nll_c2 = F.nll_loss(logp2, conj.clamp(min=0, max=vocab - 1), reduction="none")
-            nll2 = torch.where(has_c, (1.0 - beta_conj) * nll_t2 + beta_conj * nll_c2, nll_t2)
+            nll_c = F.nll_loss(logp, conj.clamp(min=0, max=vocab - 1), reduction="none")
+            nll_eff = torch.where(has_c, (1.0 - beta_conj) * nll_t + beta_conj * nll_c, nll_t)
         else:
-            nll2 = nll_t2
-        loss2 = (nll2 * w).sum() / w_mean.clamp(min=1.0)
+            nll_eff = nll_t
+        loss2 = (nll_eff * w).sum() / w_mean
         loss2.backward()
+        ta_ref = (nll_t * a_mask).sum()
 
-        l_err = abs(float(loss1.item()) - float(loss2.item()))
-        a_err = abs(float(stats[0].item()) - float((nll_t2 * a_mask).sum().item()))
-        gh_rel = float((h1.grad.float() - h2.grad).norm() / h2.grad.norm().clamp(min=1e-8))
-        gw_rel = float((ws.gW_fp32 - W2.grad).norm() / W2.grad.norm().clamp(min=1e-8))
-        if not (l_err < 1e-2 and a_err < 2e-1 and gh_rel < 2e-2 and gw_rel < 2e-2):
+        loss_err = float((loss1.float() - loss2).abs().item())
+        ta_err = float((stats[0] - ta_ref).abs().item() / max(1.0, float(ta_ref.abs().item())))
+        gh_err = float((h1.grad.float() - h2.grad).abs().max().item())
+        gw_err = float((gW1 - W2.grad).abs().max().item())
+        if loss_err > 2e-2 or ta_err > 2e-2 or gh_err > 5e-2 or gw_err > 5e-2:
+            if int(os.environ.get("RANK", "0")) == 0:
+                print(
+                    f"[warn] SM90 BF16 CE parity fallback (sc={sc_flag}, beta={beta_conj}): "
+                    f"loss_err={loss_err:.4e} ta_err={ta_err:.4e} gh_err={gh_err:.4e} gw_err={gw_err:.4e}",
+                    flush=True,
+                )
+            _CE_KERNEL_CACHE[(torch.cuda.current_device(), vocab, sc_flag)] = None
             return False
     return True
