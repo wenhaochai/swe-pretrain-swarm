@@ -14,11 +14,16 @@ import json
 import math
 import os
 import re
+import sys
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 import lexical as LEX
 import triton_kernels as TK
@@ -1018,6 +1023,8 @@ class MHGAU(nn.Module):
         self.layers = nn.ModuleList([MHGAULayer(c, i) for i in range(c["layers"])])
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
+        self.register_buffer("head_bias_buf", torch.zeros(V, dtype=torch.float32), persistent=True)
+        self._has_head_bias_buf = False
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
         self.register_buffer("surface_rows", None, persistent=False)
@@ -1025,8 +1032,34 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        if not skip_init:
+        if not skip_init and self.embed.weight.device.type != "meta":
             self.reset_parameters()
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs):
+        hb_key = prefix + "head_bias_buf"
+        if hb_key not in state_dict:
+            dev = self.embed.weight.device if not self.embed.weight.is_meta else torch.device("cpu")
+            state_dict[hb_key] = torch.zeros(int(self.c["vocab"]), dtype=torch.float32, device=dev)
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+        if self.head_bias_buf is not None and not self.head_bias_buf.is_meta:
+            self._has_head_bias_buf = bool(float(self.head_bias_buf.detach().abs().max().item()) > 0.0)
+
+    @torch.no_grad()
+    def set_head_bias_buf(self, bias_1d: torch.Tensor | None):
+        if bias_1d is None or bias_1d.numel() == 0:
+            self.head_bias_buf.zero_()
+            self._has_head_bias_buf = False
+            return
+        self.head_bias_buf.copy_(bias_1d.to(device=self.head_bias_buf.device, dtype=torch.float32))
+        self._has_head_bias_buf = bool(float(self.head_bias_buf.detach().abs().max().item()) > 0.0)
+
+    def effective_bias(self):
+        b = self.lm_head.bias
+        if getattr(self, "_has_head_bias_buf", False) and self.head_bias_buf is not None:
+            return self.head_bias_buf if b is None else (b.float() + self.head_bias_buf)
+        return b
 
     def embed_tokens(self, ids: torch.Tensor) -> torch.Tensor:
         rows = getattr(self, "surface_rows", None)
@@ -1127,6 +1160,9 @@ class MHGAU(nn.Module):
         z = tn(self.embed.weight.shape)
         self.embed.weight.copy_(z / D)
         self.lm_head.weight.copy_(z / math.sqrt(D))
+        if self.head_bias_buf is not None:
+            self.head_bias_buf.zero_()
+        self._has_head_bias_buf = False
         self.emb_norm.fill_(1.0)
         self.norm.fill_(1.0)
 
@@ -1780,12 +1816,26 @@ class _EnsembleM:
 
 
 def _instantiate_loaded_member(model_cfg: dict, pt_path: str, tok, device, context: int):
-    sd = torch.load(pt_path, map_location=device, weights_only=True)
+    dev_t = torch.device(device)
+    sd = torch.load(pt_path, map_location=dev_t, weights_only=True)
+    if "head_bias_buf" not in sd:
+        sd["head_bias_buf"] = torch.zeros(int(model_cfg["vocab"]), dtype=torch.float32, device=dev_t)
     arch = str(model_cfg.get("arch", "mhgau")).lower()
     if arch in ("inkling_2_mini", "inkling", "inkling2"):
         with torch.device("meta"):
             model = Inkling2Mini(model_cfg, skip_init=True)
         model.load_state_dict(sd, assign=True)
+        model._has_head_bias_buf = bool(float(model.head_bias_buf.detach().abs().max().item()) > 0.0)
+        if dev_t.type == "cuda":
+            _bf16_proj_names = (
+                "q_proj", "k_proj", "v_proj", "o_gate_proj", "o_proj",
+                "sink_proj", "rel_linear", "gate_proj", "up_proj", "down_proj",
+            )
+            for blk in model.layers:
+                for pn in _bf16_proj_names:
+                    mod = getattr(blk, pn, None)
+                    if mod is not None and mod.weight.dtype == torch.float32:
+                        mod.weight = nn.Parameter(mod.weight.to(torch.bfloat16), requires_grad=False)
         model.surface_rows = None
         model.head_surface_rows = None
         model.disp_gate = None
@@ -1793,13 +1843,14 @@ def _instantiate_loaded_member(model_cfg: dict, pt_path: str, tok, device, conte
         assert not any(p.is_meta for p in model.parameters()), "Meta parameter remained after Inkling2Mini load!"
         assert not any(b.is_meta for b in model.buffers() if b is not None), "Meta buffer remained after Inkling2Mini load!"
         model.eval()
-        return _InklingM(model, tok, device, context)
+        return _InklingM(model, tok, dev_t, context)
 
     with torch.device("meta"):
         model = MHGAU(model_cfg, skip_init=True)
     model.load_state_dict(sd, assign=True)
-    model._const_one = torch.ones(1, dtype=torch.float32, device=device)
-    model._const_zero = torch.zeros(1, dtype=torch.float32, device=device)
+    model._has_head_bias_buf = bool(float(model.head_bias_buf.detach().abs().max().item()) > 0.0)
+    model._const_one = torch.ones(1, dtype=torch.float32, device=dev_t)
+    model._const_zero = torch.zeros(1, dtype=torch.float32, device=dev_t)
     model.surface_rows = None
     model.head_surface_rows = None
     model._packed_ws = None
@@ -1807,7 +1858,7 @@ def _instantiate_loaded_member(model_cfg: dict, pt_path: str, tok, device, conte
     assert not any(p.is_meta for p in model.parameters()), "Meta parameter remained after MHGAU load!"
     assert not any(b.is_meta for b in model.buffers() if b is not None), "Meta buffer remained after MHGAU load!"
     model.eval()
-    return _M(model, tok, device, context)
+    return _M(model, tok, dev_t, context)
 
 
 def load(out_dir, device):

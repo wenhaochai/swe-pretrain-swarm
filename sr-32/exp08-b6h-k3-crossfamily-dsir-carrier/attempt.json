@@ -5,16 +5,15 @@
   "tier": "[B][6h]",
   "branch": "sr-32/exp08-b6h-k3-crossfamily-dsir-carrier",
   "job": 6,
-  "status": "staged (6h K=3 Cross-Family Pure-Static Ensemble: 16L 1-Pass Inkling 2 Mini + 24L Deep MHGAU + 16Lx1280D Wide MHGAU + 2.5B DSIR-Extra uniform)",
-  "closest": "sr-32/exp08a-b60m-ink16-dsir-sysmacro + sr-32/exp06b-b15m-sub10-dsir-uniform@7958b326 (nanotb/347, 0.17195) + /opt/start/arch/inkling_2_mini + sr-28/exp08-6h-ensemble (nanotb/298, 0.10670)",
-  "new": "[B][6h] Pure-static K=3 cross-family ensemble combining 1-pass Inkling 2 Mini (inkling16_1024, 0.36 budget, SplitBandInklingAttn + BlockAttnRes + causal K/V short conv), Deep 24Lx1024Dx2560M MHGAU (deep24_mhgau, 0.33 budget), and Wide 16Lx1280Dx3072M MHGAU (wide16_mhgau, 0.31 budget), sharing a 2.5B-token dsir_uniform /data/train/extra pool across independent seeds/streams, incremental member_{k}.pt + config.json saves, per-member Sphere-SWA/PEMA + TempCal, and in-clock unseen-repo OOS geo/arith logit-mixture + 1/tau* calibration (target_train_wall=21000s, budget_seconds=21600).",
-  "notes": "Cites Xie et al. (2023) DSIR, DIGEST_01 (#2-#8), Dietterich (2000) cross-family ensemble diversity, and Inkling 2 Mini / NextTransformer Block AttnRes + causal short convolutions.",
+  "status": "staged (6h K=3 Cross-Family Pure-Static Ensemble: 24L 1-Pass Inkling 2 Mini + 24L Deep MHGAU + 20L Wide-MLP MHGAU + 3.2B Canonicalized DSIR-Extra + ArgsOnly-LSE0)",
+  "closest": "sr-32/exp08a-b60m-ink16-dsir-sysmacro (job5) + sr-32/exp06b-b15m-sub10-dsir-uniform@27bcb892 (nanotb/347, 0.17195) + /opt/start/arch/inkling_2_mini + sr-68/exp07-k3-mhgau-extra-6h@69ac8875 (nanotb/355, 0.10518) + sr-38/exp10@0cc94f10 + sr-39/groupb-data-v2@77e9b6e3 + sr-40/exp11@37fe6a07",
+  "new": "[B][6h] Pure-static K=3 cross-family ensemble combining 24L 1-pass Inkling 2 Mini (inkling24_1024, 0.36 budget, rel_extent=2048, Smear + Full-Attn XSA + SublayerScale(2.0,0.5) paired with MuonH down_proj radius 1/sqrt(6) + use_x0_mlp=False + sr-72@a3f0ccec SPLIT_FAR/hyb + sr-56@16ccdfc7 fused BlockAttnRes+RMSNorm), Deep 24Lx1024Dx2560M MHGAU (deep24_mhgau, 0.33 budget), and Staggered-Global 20Lx1024Dx3072M MHGAU (mid20_mhgau, 0.31 budget), sharing a 3.2B-token runtime-canonicalized dsir_uniform /data/train/extra pool (sys-prompt macro canonicalization + verbatim duplicate tool_call anti-loop truncation + post-last-tool_call tail strip + zero-tool filter), DualSurface system_macros owner protection, in-clock ArgsOnly-LSE0 prior (alpha=0.50, logsumexp=0) + z_loss=2e-4 in FusedDenseBF16CE, cooldown-reorigined EDM2 PEMA (t0=0.78, gamma=2.50), and bpb_plan-aligned 2-fold document-level OOS ensemble (weights, beta_geo, inv_tau) calibration (target_train_wall=21000s, budget_seconds=21600).",
+  "notes": "Cites Xie et al. (2023) DSIR, Li et al. (2022) output-prior margins, XSA (arXiv:2603.09078), Karras et al. (2024) EDM2 PEMA, Dietterich (2000) cross-family ensemble diversity, and Inkling 2 Mini / NextTransformer Block AttnRes + causal short convolutions.",
   "num_members": 3,
-  "member_specs": "inkling16_1024,deep24_mhgau,wide16_mhgau",
+  "member_specs": "inkling24_1024,deep24_mhgau,mid20_mhgau",
   "extra_mode": "dsir_uniform",
-  "extra_target_tokens": 2500000000,
+  "extra_target_tokens": 3200000000,
   "target_train_wall": 21000.0,
   "budget_seconds": 21600,
-  "test_time_adaptation": false,
-  "submission_sha256": "ae9b24e99ce4c1e7ecf2cdfc3bc11f4b13d387758e4dc932053a59427faabb37"
+  "test_time_adaptation": false
 }

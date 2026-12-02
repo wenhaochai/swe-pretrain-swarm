@@ -53,6 +53,7 @@ _TC_ARGS_RE = re.compile(
 _EMPTY_ANY_TC_RE = re.compile(
     r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
 )
+_FULL_TC_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 _ASST_HDR_STR = "<|start_header_id|>assistant<|end_header_id|>"
 _RES1_BYTES_RE = re.compile(rb'"resolved"\s*:\s*(?:1|true)\b')
 _GZIP_MAGIC = b"\x1f\x8b\x08"
@@ -164,6 +165,8 @@ def _accumulate_text_stats(text: str, st: dict):
         if norm_sys:
             h = hashlib.sha1(norm_sys.encode("utf-8", errors="ignore")).hexdigest()[:12]
             st["sys_hashes"][h] = st["sys_hashes"].get(h, 0) + 1
+            if "sys_spans" in st and h not in st["sys_spans"] and len(ms.group(0)) <= 32768:
+                st["sys_spans"][h] = ms.group(0)
     asst_turns = _ASST_RE.findall(text)
     if asst_turns:
         st["n_with_asst"] += 1
@@ -183,8 +186,8 @@ def _accumulate_text_stats(text: str, st: dict):
                 st["arg_bytes"] += np.bincount(arr_u8, minlength=256)
 
 
-def _new_stats_acc() -> dict:
-    return {
+def _new_stats_acc(track_spans: bool = False) -> dict:
+    acc = {
         "n_docs": 0,
         "total_chars": 0,
         "n_with_asst": 0,
@@ -196,6 +199,9 @@ def _new_stats_acc() -> dict:
         "tools": {},
         "arg_bytes": np.zeros(256, dtype=np.int64),
     }
+    if track_spans:
+        acc["sys_spans"] = {}
+    return acc
 
 
 def _finalize_profile(st: dict) -> dict:
@@ -210,7 +216,13 @@ def _finalize_profile(st: dict) -> dict:
     tool_dist = {k: float(v) / tot_t for k, v in st["tools"].items()} if tot_t > 0 else {}
     n_tc = int(st.get("n_tc", 0))
     empty_rate = float(st.get("n_empty_tc", 0)) / float(max(1, n_tc)) if n_tc > 0 else 0.0
-    return {
+    dom_sys_span = ""
+    if "sys_spans" in st and st["sys_hashes"] and int(st["n_docs"]) >= 8:
+        top_h, top_cnt = max(st["sys_hashes"].items(), key=lambda kv: kv[1])
+        sys_tot = max(1, sum(st["sys_hashes"].values()))
+        if float(top_cnt) / float(sys_tot) >= 0.75:
+            dom_sys_span = str(st["sys_spans"].get(top_h, ""))
+    out = {
         "n_docs": int(st["n_docs"]),
         "avg_chars": float(st["total_chars"]) / float(n_docs),
         "asst_rate": float(st["n_with_asst"]) / float(n_docs),
@@ -220,10 +232,13 @@ def _finalize_profile(st: dict) -> dict:
         "tool_dist": tool_dist,
         "arg_byte_dist": arg_b.tolist(),
     }
+    if dom_sys_span:
+        out["dominant_sys_span"] = dom_sys_span
+    return out
 
 
 def build_target_profile(primary_texts: list) -> dict:
-    st = _new_stats_acc()
+    st = _new_stats_acc(track_spans=True)
     for txt in primary_texts:
         if txt:
             _accumulate_text_stats(txt, st)
@@ -517,6 +532,7 @@ def _prepare_encode_state(
     exclude_repos: set,
     demote_empty_args: bool = False,
     target_tools: set | None = None,
+    dominant_sys_span: str = "",
 ):
     import sys
     code_dir = os.path.dirname(os.path.abspath(__file__))
@@ -533,6 +549,7 @@ def _prepare_encode_state(
     _ENC_STATE["exclude_repos"] = exclude_repos
     _ENC_STATE["demote_empty_args"] = bool(demote_empty_args)
     _ENC_STATE["target_tools"] = set(target_tools) if target_tools else set()
+    _ENC_STATE["dominant_sys_span"] = str(dominant_sys_span or "")
 
 
 def _iter_spec_lines(fp_path: str, raw_lo: int, raw_hi: int, is_gz_range: bool, t0: float, max_s: float):
@@ -633,6 +650,7 @@ def _scan_and_encode_task(args_tup):
     exclude_repos = _ENC_STATE["exclude_repos"]
     demote_empty_args = bool(_ENC_STATE.get("demote_empty_args", False))
     target_tools = _ENC_STATE.get("target_tools") or set()
+    dominant_sys_span = _ENC_STATE.get("dominant_sys_span") or ""
     bos_id = int(ctok.bos_id)
     eos_id = int(ctok.eos_id)
     do_pdlw = (extra_mode == "dsir_pdlw")
@@ -673,6 +691,34 @@ def _scan_and_encode_task(args_tup):
                         break
                 if not txt:
                     continue
+            if "<tool_call>" in txt:
+                sys_end_lp = txt.find("<|eot_id|>", 0, 32768)
+                lp_lo = (sys_end_lp + 10) if sys_end_lp > 0 else 0
+                tc_seen_counts = {}
+                for m_tc in _FULL_TC_RE.finditer(txt, lp_lo):
+                    tc_key = " ".join(m_tc.group(1).split())
+                    cnt_prev = tc_seen_counts.get(tc_key, 0)
+                    if cnt_prev >= 2:
+                        cut_asst = txt.rfind(_ASST_HDR_STR, lp_lo, m_tc.start())
+                        if cut_asst > lp_lo and "</tool_call>" in txt[lp_lo:cut_asst]:
+                            txt = txt[:cut_asst]
+                        break
+                    tc_seen_counts[tc_key] = cnt_prev + 1
+            last_tc_end = txt.rfind("</tool_call>")
+            if last_tc_end >= 0:
+                eot_after_tc = txt.find("<|eot_id|>", last_tc_end + 12)
+                if eot_after_tc > 0:
+                    txt = txt[: eot_after_tc + 10]
+            elif target_tools and tok_quota >= 1000000:
+                continue
+            sess_exact_sys = bool(exact_sys)
+            if (not sess_exact_sys) and dominant_sys_span and target_tools and last_tc_end >= 0:
+                ms_lead = _SYS_RE.search(txt, 0, 32768)
+                if ms_lead is not None and ms_lead.start() <= 32:
+                    tc_names = _TC_NAME_RE.findall(txt)
+                    if tc_names and all((tn in target_tools) for tn in tc_names):
+                        txt = txt[: ms_lead.start()] + dominant_sys_span + txt[ms_lead.end() :]
+                        sess_exact_sys = True
             ids = ctok.encode_np(txt)
             n_ids = int(len(ids))
             if n_ids == 0:
@@ -690,7 +736,7 @@ def _scan_and_encode_task(args_tup):
             ids_no_eos = np.asarray(arr[:-1], dtype=np.int64)
             c_arr = tagger.tag_session_slice(ids_no_eos, 0, n_tot, demote_empty_args=demote_empty_args)
             if do_pdlw:
-                c_arr = remap_pdlw_cats(c_arr, exact_sys=exact_sys)
+                c_arr = remap_pdlw_cats(c_arr, exact_sys=sess_exact_sys)
 
             lens.append(n_tot)
             tok_parts.append(arr)
@@ -861,6 +907,7 @@ def run_dsir_extra_worker(
         excl_set.discard("")
         tgt_empty_rate = float(tgt_profile.get("empty_args_rate", 1.0)) if isinstance(tgt_profile, dict) else 1.0
         tgt_tools_set = set((tgt_profile.get("tool_dist") or {}).keys()) if isinstance(tgt_profile, dict) else set()
+        dom_sys_span = str(tgt_profile.get("dominant_sys_span", "")) if isinstance(tgt_profile, dict) else ""
         demote_empty = (tgt_empty_rate < 0.005)
         _prepare_encode_state(
             ctok_json_path,
@@ -868,6 +915,7 @@ def run_dsir_extra_worker(
             excl_set,
             demote_empty_args=demote_empty,
             target_tools=tgt_tools_set,
+            dominant_sys_span=dom_sys_span,
         )
         ctx = mp.get_context("fork")
         try:

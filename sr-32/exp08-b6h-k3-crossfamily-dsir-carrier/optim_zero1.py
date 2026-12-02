@@ -662,6 +662,7 @@ class ShardedSplitMuonH:
         self._swa_adam = None
         self._pema_steps = 0
         self._pema_last_t = 0.0
+        self._pema_origin_t = None
         self._pema_P_sh = None
         self._pema_head_sh = None
         self._pema_adam = None
@@ -700,17 +701,23 @@ class ShardedSplitMuonH:
 
     @torch.no_grad()
     def update_pema(self, t_frac: float, gamma: float = 2.50):
-        """Continuous-time EDM2 Power-EMA (`Karras et al. 2024`) on ZeRO-1 FP32 shards (`0` comm)."""
+        """Cooldown-reorigined EDM2 Power-EMA (`Karras et al. 2024`) on ZeRO-1 FP32 shards (`0` comm)."""
         t_cur = max(1e-5, float(t_frac))
         if getattr(self, "_pema_steps", 0) == 0 or self._pema_P_sh is None:
             self._pema_P_sh = {k: v.detach().clone() for k, v in self.P_sh.items()}
             self._pema_head_sh = self.head_sh.detach().clone()
             self._pema_adam = [p.detach().float().clone() for p in self.adam_params]
             self._pema_steps = 1
+            self._pema_origin_t = t_cur - 2e-3
             self._pema_last_t = t_cur
             return
+        t_orig = float(
+            self._pema_origin_t if getattr(self, "_pema_origin_t", None) is not None else (t_cur - 2e-3)
+        )
         t_prev = min(float(self._pema_last_t), t_cur)
-        beta = (t_prev / t_cur) ** (float(gamma) + 1.0)
+        u_prev = max(1e-4, t_prev - t_orig)
+        u_cur = max(u_prev, t_cur - t_orig)
+        beta = (u_prev / u_cur) ** (float(gamma) + 1.0)
         alpha = max(0.0, min(1.0, 1.0 - beta))
         self._pema_steps += 1
         self._pema_last_t = t_cur
@@ -744,6 +751,15 @@ class ShardedSplitMuonH:
             mode = "ema_fast" if use_ema else "raw"
         if mode == "pema":
             has_avg = getattr(self, "_pema_steps", 0) > 0 and self._pema_P_sh is not None
+        elif mode.startswith("swa_"):
+            has_avg = getattr(self, "_swa_steps", 0) > 0 and self._swa_P_sh is not None
+        elif mode == "blend_50":
+            has_avg = (
+                getattr(self, "_ema_steps", 0) > 0
+                and self._ema_P_sh is not None
+                and getattr(self, "_swa_steps", 0) > 0
+                and self._swa_P_sh is not None
+            )
         else:
             has_avg = getattr(self, "_ema_steps", 0) > 0 and self._ema_P_sh is not None
         if mode != "raw" and not has_avg:
