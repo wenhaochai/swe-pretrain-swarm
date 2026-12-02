@@ -2857,6 +2857,11 @@ def _cleanup_retok_dir(path: str, rank: int):
             pass
 
 
+def _schedule_elapsed(wall_start):
+    # The judge includes loader waits and stage handoffs outside clock.start/stop.
+    return float(clock.total()) if wall_start is None else time.perf_counter() - wall_start
+
+
 def _run_main():
     torch.set_num_threads(1)
     t_wall0 = time.perf_counter()
@@ -3705,11 +3710,10 @@ def _run_main():
 
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
+        wall_sample = time.perf_counter()
+        loop_wall0 = wall_sample if args.max_steps == 0 and args.target_train_wall > 0.0 else None
         if args.target_train_wall > 0.0:
-            try:
-                wall_so_far = time.perf_counter() - t_wall0
-            except Exception:
-                wall_so_far = 30.0
+            wall_so_far = wall_sample - t_wall0
             tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
             if use_ddp:
                 dist.broadcast(tw_t, src=0)
@@ -3997,7 +4001,7 @@ def _run_main():
             if near_boundary:
                 if rank == 0:
                     try:
-                        ctrl_t[0] = float(clock.total())
+                        ctrl_t[0] = _schedule_elapsed(loop_wall0)
                     except Exception:
                         traceback.print_exc(file=sys.stderr)
                         ctrl_t[0] = float(elapsed_s + avg_dt)
@@ -4025,7 +4029,7 @@ def _run_main():
                 try:
                     anll, acnt = args_stats_out
                     args_nll = float((anll / acnt.clamp(min=1.0)).item())
-                    tot_r0 = clock.total()
+                    tot_r0 = _schedule_elapsed(loop_wall0)
                     stg_dt = max(1e-6, tot_r0 - stage_start_s)
                     stg_step_s = stg_dt / max(1, stage_steps)
                     stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
@@ -4061,7 +4065,7 @@ def _run_main():
                 if args.max_steps == 0 and not near_boundary:
                     if rank == 0:
                         try:
-                            ctrl_t[0] = float(clock.total())
+                            ctrl_t[0] = _schedule_elapsed(loop_wall0)
                         except Exception:
                             traceback.print_exc(file=sys.stderr)
                             ctrl_t[0] = float(elapsed_s)
@@ -4261,6 +4265,8 @@ def _run_main():
                     "steps": step,
                     "total_tokens": int(total_tokens),
                     "clock_s": round(t_train_done, 3),
+                    "schedule_basis": "loop_wall" if loop_wall0 is not None else "train_clock",
+                    "schedule_elapsed_s": round(elapsed_s, 3),
                     "mean_step_s": round(mean_step_s, 5),
                     "tokens_per_s": int(round(overall_tok_s)),
                     "wall_s": round(time.perf_counter() - t_wall0, 2),
