@@ -48,13 +48,13 @@ class PrimarySplit:
         return inverse, inverse[fit], inverse[held], meta
 
 
-def freeze(train_dir, toks, offs, decoder, seed, target_docs):
+def freeze(train_dir, toks, offs, decoder, seed, target_docs, min_repos=0):
     """Stream one canonical sessions file once; compare every row with its packed source span."""
     train = Path(train_dir).absolute()
     if train.name != 'train' or any((train / f).resolve() != train / f for f in
                                     ('sessions.jsonl.gz', 'tokens.bin', 'offsets.npy')):
         raise ValueError('strict input must be canonical primary train files')
-    if (target_docs <= 0 or not len(offs) or offs.dtype.kind not in 'iu' or offs.shape != (len(offs), 2)
+    if (target_docs <= 0 or min_repos < 0 or not len(offs) or offs.dtype.kind not in 'iu' or offs.shape != (len(offs), 2)
             or offs[0, 0] != 0 or offs[-1, 1] != len(toks) or np.any(offs[:, 1] <= offs[:, 0])
             or not np.array_equal(offs[:-1, 1], offs[1:, 0])):
         raise ValueError('invalid source offsets or holdout target')
@@ -84,11 +84,19 @@ def freeze(train_dir, toks, offs, decoder, seed, target_docs):
     for repo in ordered[:-1]:  # never consume the last fit repo
         held.add(repo)
         n += counts[repo]
-        if n >= target_docs:
+        if n >= target_docs and len(held) >= min_repos:
             break
-    if n < target_docs:
+    if n < target_docs or len(held) < min_repos:
         raise ValueError('insufficient disjoint repositories for requested holdout')
     return PrimarySplit(tuple(ids), tuple(repos), tuple(instances), tuple(resolved), frozenset(held))
+
+
+def coverage(ids, cats, byte_lens, extent):
+    if cats[-1] != 0:  # reject the legacy headerless fallback
+        return 0, 0
+    sl = slice(1, extent)
+    mask = (cats[sl] == 6) | (cats[sl] == 7)
+    return int(mask.sum()), int(byte_lens[ids[sl][mask]].sum())
 
 
 def eval_panel(split, held_retok, doc_indices, offs, toks, cats, byte_lens, seq_len, windows):
@@ -105,11 +113,8 @@ def eval_panel(split, held_retok, doc_indices, offs, toks, cats, byte_lens, seq_
         if repo in panel:
             continue
         lo, hi = map(int, offs[d])
-        sl = slice(lo + 1, min(hi, lo + extent))
-        mask = (cats[sl] == 6) | (cats[sl] == 7)
-        # The legacy tagger marks headerless documents entirely category 6,
-        # including EOS. Reject that synthetic fallback, not just a zero denominator.
-        if cats[hi - 1] == 0 and mask.sum() >= 8 and lengths[toks[sl][mask]].sum() > 0:
+        n, b = coverage(toks[lo:hi], cats[lo:hi], lengths, extent)
+        if n >= 8 and b > 0:
             panel[repo] = int(d)
     if panel.keys() != split.held_repos:
         raise ValueError('missing scored argument coverage for frozen holdout repositories')

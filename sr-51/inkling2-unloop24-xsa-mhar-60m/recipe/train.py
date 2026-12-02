@@ -197,6 +197,10 @@ def parse():
                     help="Freeze a verified primary repo split before fitting; retokenize all primary rows")
     ap.add_argument("--native_extra", action="store_true",
                     help="Replace eligible primary windows with native extra sessions (requires --strict_primary_split)")
+    ap.add_argument("--strict_min_repos", type=int, default=0,
+                    help="Minimum number of distinct held repositories in strict mode")
+    ap.add_argument("--strict_split_seed", type=int, default=None,
+                    help="Pin strict holdout across model seeds (default: model seed)")
     ap.add_argument("--holdout_docs", type=int, default=48)
     ap.add_argument("--post_reserve_s", type=float, default=60.0)
     ap.add_argument("--target_train_wall", type=float, default=3420.0)
@@ -206,6 +210,9 @@ def parse():
     ap.add_argument("--preflight", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()
+    if args.strict_min_repos < 0 or (not args.strict_primary_split and
+            (args.strict_min_repos or args.strict_split_seed is not None)):
+        ap.error("strict split options require --strict_primary_split and a nonnegative repository floor")
     if args.native_extra and not args.strict_primary_split:
         ap.error("--native_extra requires --strict_primary_split")
     args.seed = int(args.seed) + int(args.seed_offset)
@@ -1374,7 +1381,8 @@ def strict_plan(split, doc_indices, toks, offs, cats, tagger, ctok, args, smoke_
     stats.update(strict_primary_split=True, n_fit=len(fit), n_holdout=len(held), n_eval=len(panel), n_prompts=n_prompts)
     # Runtime audit output, never read back as an input. Arrays indexed by original source row.
     with open(os.path.join(args.out, "primary_split.json"), "w", encoding="utf-8") as f:
-        json.dump(dict(version=1, seed=args.seed, target_docs=args.holdout_docs, session_ids=split.ids,
+        json.dump(dict(version=1, seed=(args.seed if args.strict_split_seed is None else args.strict_split_seed),
+                       min_repos=args.strict_min_repos, target_docs=args.holdout_docs, session_ids=split.ids,
                        repos=split.repos, held_repos=sorted(split.held_repos), source_to_retok=inverse.tolist(),
                        fit_retok=fit.tolist(), eval_retok=panel), f)
     return fit, panel, sh, shards, n_prompts, n_shards, p_inc, repo_ids, stats
@@ -2387,7 +2395,8 @@ def _run_main():
                 if args.strict_primary_split:
                     from primary_split import freeze
                     meta_start = time.perf_counter()
-                    split = freeze(train_dir, src_toks, src_offs, src_dec, args.seed, args.holdout_docs)
+                    split = freeze(train_dir, src_toks, src_offs, src_dec, (args.seed if args.strict_split_seed is None else args.strict_split_seed),
+                                   args.holdout_docs, min_repos=args.strict_min_repos)
                     meta_s = time.perf_counter() - meta_start
                     fit_src_offs = src_offs[split.fit]
                 ctok = fit_copy_tokenizer(

@@ -89,6 +89,15 @@ class Contract(unittest.TestCase):
         (self.train/'sessions.jsonl.gz').unlink()
         with self.assertRaises(FileNotFoundError): self.freeze()
 
+    def test_repo_floor(self):
+        freeze = lambda floor: P.freeze(self.train,self.toks,self.offs,self.dec,0,3,min_repos=floor)
+        self.assertEqual(freeze(0),self.freeze())
+        split = freeze(4)
+        self.assertEqual((len(split.held_repos),len(split.fit)), (4,4))
+        self.assertTrue(self.freeze().held_repos < split.held_repos)
+        self.assertTrue(set(split.repos[i] for i in split.fit).isdisjoint(split.held_repos))
+        with self.assertRaisesRegex(ValueError, 'insufficient disjoint'): freeze(6)
+
     def test_no_fake_evaluation_or_empty_pack(self):
         split = self.freeze()
         perm = np.arange(12)
@@ -168,7 +177,7 @@ class Contract(unittest.TestCase):
         self.assertIn('--strict_primary_split', err.getvalue())
 
     def test_paired_native_extra(self):
-        split = self.freeze()
+        split = P.freeze(self.train, self.toks, self.offs, self.dec, 1, 3, min_repos=3)
         # Long arguments make full, boundary-free rows. Distinct repeated bytes
         # identify the actual source even when the loader picks an interior window.
         def text(marker):
@@ -190,7 +199,7 @@ class Contract(unittest.TestCase):
         def run(enabled):
             out = self.root / ('enabled' if enabled else 'control')
             out.mkdir()
-            cli = self.tiny_cli(out=out, steps=steps, batch=batch) + ['--strict_primary_split']
+            cli = self.tiny_cli(out=out, steps=steps, batch=batch) + ['--strict_primary_split','--strict_split_seed','1','--strict_min_repos','3']
             if enabled:
                 cli.append('--native_extra')
             consumed, rates, digests = [], [], []
@@ -248,6 +257,9 @@ class Contract(unittest.TestCase):
         mixed, cfg, treatment, rates = run(True)
         for name in ('primary_split.json', 'custom_tok.json'):
             self.assertEqual((base/name).read_bytes(), (mixed/name).read_bytes(), name)
+        audit = json.loads((base/'primary_split.json').read_text())
+        self.assertEqual((audit['seed'], audit['min_repos'], audit['held_repos']), (1,3,sorted(split.held_repos)))
+        self.assertEqual(len(audit['eval_retok']),3)
         self.assertEqual(base_rates, rates)
         tok = T.M.CopyTikTok.load(str(base/'custom_tok.json'))
         rows = synth = copy = 0
