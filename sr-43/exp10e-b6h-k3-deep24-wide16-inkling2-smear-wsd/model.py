@@ -941,7 +941,7 @@ class MHGAULayer(nn.Module):
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -958,7 +958,8 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self.reset_parameters()
+        if init_weights:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1402,12 +1403,28 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
 
 
 
+def build_member_model(mcfg: dict, device: torch.device, state_dict=None) -> nn.Module:
+    import inkling_trunk as IT
+    is_ink = str(mcfg.get("arch", "")) == "inkling_2_mini"
+    cls = IT.Inkling2Mini if is_ink else MHGAU
+    if state_dict is not None:
+        with torch.device("meta"):
+            m = cls(mcfg, init_weights=False)
+        m.load_state_dict(state_dict, assign=True)
+        if not is_ink:
+            m._const_one = torch.ones(1, dtype=torch.float32, device=device)
+            m._const_zero = torch.zeros(1, dtype=torch.float32, device=device)
+        m.eval()
+        return m
+    return cls(mcfg).to(device)
+
+
 class _M:
-    """Strictly causal, stateless pure-static wrapper for 1 or more shared-tokenizer `MHGAU` trunks."""
+    """Strictly causal, stateless pure-static wrapper for 1 or more shared-tokenizer trunks (`MHGAU` + `Inkling2Mini`)."""
 
     def __init__(
         self,
-        model: MHGAU,
+        model: nn.Module,
         tok,
         device: torch.device,
         context: int,
@@ -1427,10 +1444,14 @@ class _M:
         self.rope_tables = []
         self.eot_ids = []
         for m in self.models:
-            r_dim = int(m.c.get("rope_dim", m.c["head_dim"] // 2))
-            rc, rs = rope_tables(max(context, int(m.c["seq_len"])), r_dim, m.c["rope_theta"], device)
-            self.rope_tables.append((rc, rs))
-            self.eot_ids.append(int(m.c.get("eot_id", -1)))
+            if getattr(m, "is_inkling", False):
+                self.rope_tables.append((None, None))
+                self.eot_ids.append(int(m.c.get("eot_id", -1)))
+            else:
+                r_dim = int(m.c.get("rope_dim", m.c["head_dim"] // 2))
+                rc, rs = rope_tables(max(context, int(m.c["seq_len"])), r_dim, m.c["rope_theta"], device)
+                self.rope_tables.append((rc, rs))
+                self.eot_ids.append(int(m.c.get("eot_id", -1)))
 
         if ens_weights is not None and len(ens_weights) == n_m:
             w_sum = sum(float(x) for x in ens_weights)
@@ -1466,7 +1487,7 @@ class _M:
             return self.tok.token_offsets(text)
         return self.tok.encode(text, add_special_tokens=False).offsets
 
-    def _head_weight_t(self, m: MHGAU, dtype: torch.dtype) -> torch.Tensor:
+    def _head_weight_t(self, m: nn.Module, dtype: torch.dtype) -> torch.Tensor:
         h_rows = getattr(m, "head_surface_rows", None)
         if h_rows is not None and h_rows.numel() > 0:
             import lexical
@@ -1477,6 +1498,22 @@ class _M:
             m._cached_wt = cache
         return cache
 
+    def _member_hidden(self, m_idx: int, ids_2d: torch.Tensor) -> torch.Tensor:
+        m = self.models[m_idx]
+        if getattr(m, "is_inkling", False):
+            import inkling_trunk as IT
+            cu, mx = IT.inkling_doc_boundaries(ids_2d, eos_id=int(m.c.get("eos_id", EOS_ID)))
+            return m.hidden(ids_2d.reshape(-1), cu, max(1, mx))
+        ids_flat = ids_2d.reshape(-1)
+        rc, rs = self.rope_tables[m_idx]
+        eot_m = self.eot_ids[m_idx]
+        cu, mx, pos_ids, dk = doc_boundaries_and_pos(ids_2d, eos_id=int(m.c["eos_id"]))
+        cos = rc.index_select(0, pos_ids)
+        sin = rs.index_select(0, pos_ids)
+        lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+        sloc = (~dk) | (ids_flat == eot_m) if eot_m >= 0 else (~dk)
+        return m.hidden(ids_flat, cos, sin, dk, cu, max(1, mx), log_pos=lp, sink_local=sloc)
+
     @torch.no_grad()
     def _run_one_seq(self, m_idx: int, ids_1d: torch.Tensor) -> torch.Tensor:
         T = int(ids_1d.numel())
@@ -1484,15 +1521,7 @@ class _M:
         V = int(m.c["vocab"])
         if T == 0:
             return torch.empty((0, V), dtype=torch.float32, device=self.device)
-        rc, rs = self.rope_tables[m_idx]
-        eot_m = self.eot_ids[m_idx]
-        ids_2d = ids_1d.unsqueeze(0)
-        cu, mx, pos_ids, dk = doc_boundaries_and_pos(ids_2d, eos_id=int(m.c["eos_id"]))
-        cos = rc.index_select(0, pos_ids)
-        sin = rs.index_select(0, pos_ids)
-        lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-        sloc = (~dk) | (ids_1d == eot_m) if eot_m >= 0 else (~dk)
-        h = m.hidden(ids_1d, cos, sin, dk, cu, max(1, mx), log_pos=lp, sink_local=sloc)
+        h = self._member_hidden(m_idx, ids_1d.unsqueeze(0))
         Wt = self._head_weight_t(m, h.dtype)
         out = torch.empty((T, V), dtype=torch.float32, device=self.device)
         for i in range(0, T, 4096):
@@ -1509,17 +1538,10 @@ class _M:
             return torch.empty((B, T, V), dtype=torch.float32, device=self.device)
 
         n_m = len(self.models)
-        ids_flat = ids.reshape(-1)
 
         if n_m == 1:
             m0 = self.models[0]
-            rc, rs = self.rope_tables[0]
-            cu, mx, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
-            cos = rc.index_select(0, pos_ids)
-            sin = rs.index_select(0, pos_ids)
-            log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-            sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
-            h_flat = m0.hidden(ids_flat, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
+            h_flat = self._member_hidden(0, ids)
             Wt0 = self._head_weight_t(m0, h_flat.dtype)
             inv_t0 = 1.0 / self.ens_temps[0]
             out = torch.empty((N, V), dtype=torch.float32, device=self.device)
@@ -1538,14 +1560,7 @@ class _M:
             if w_i <= 0.0:
                 continue
             m = self.models[m_i]
-            rc, rs = self.rope_tables[m_i]
-            eot_m = self.eot_ids[m_i]
-            cu, mx, pos_ids, dk = doc_boundaries_and_pos(ids, eos_id=int(m.c["eos_id"]))
-            cos = rc.index_select(0, pos_ids)
-            sin = rs.index_select(0, pos_ids)
-            lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-            sloc = (~dk) | (ids_flat == eot_m) if eot_m >= 0 else (~dk)
-            h_m = m.hidden(ids_flat, cos, sin, dk, cu, mx, log_pos=lp, sink_local=sloc)
+            h_m = self._member_hidden(m_i, ids)
             hs.append(h_m)
             Ws.append(self._head_weight_t(m, h_m.dtype))
             active_members.append((len(hs) - 1, math.log(w_i), 1.0 / self.ens_temps[m_i]))
@@ -1582,18 +1597,16 @@ def load(out_dir: str, device=None) -> _M:
     if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
         models = []
         for idx, mem in enumerate(ens_cfg["members"]):
-            m_i = MHGAU(mem["model"]).to(device)
             wf = mem.get("weights_file", f"model_{idx}.pt")
-            m_i.load_state_dict(torch.load(os.path.join(out_dir, wf), map_location=device))
-            m_i.eval()
+            sd = torch.load(os.path.join(out_dir, wf), map_location=device)
+            m_i = build_member_model(mem["model"], device, state_dict=sd)
             models.append(m_i)
         ens_weights = ens_cfg.get("weights", [1.0 / len(models)] * len(models))
         ens_temps = ens_cfg.get("temps", [1.0] * len(models))
         context = max(int(m.c["seq_len"]) for m in models)
     else:
-        model = MHGAU(cfg["model"]).to(device)
-        model.load_state_dict(torch.load(os.path.join(out_dir, "model.pt"), map_location=device))
-        model.eval()
+        sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
+        model = build_member_model(cfg["model"], device, state_dict=sd)
         models = [model]
         ens_weights = [1.0]
         ens_temps = [1.0]

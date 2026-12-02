@@ -176,5 +176,51 @@ def calibrate_ensemble_weights(
             print(f"[ensemble-cal] {report}", flush=True)
         return weights, [1.0, 1.0], report
 
+    if n_m == 3:
+        grid3 = []
+        for i in range(21):
+            for j in range(21 - i):
+                k = 20 - i - j
+                grid3.append((i / 20.0, j / 20.0, k / 20.0))
+        scores3 = torch.zeros((len(grid3), 2), dtype=torch.float64, device=device)
+        corner_idx = [grid3.index((1.0, 0.0, 0.0)), grid3.index((0.0, 1.0, 0.0)), grid3.index((0.0, 0.0, 1.0))]
+        eq_idx = min(range(len(grid3)), key=lambda gi: sum((grid3[gi][m] - (1.0 / 3.0)) ** 2 for m in range(3)))
+        if len(per_m_lps[0]) > 0:
+            lps = [torch.cat(per_m_lps[m], dim=0) for m in range(3)]
+            for gi, wv in enumerate(grid3):
+                mix_lp = None
+                for m in range(3):
+                    if wv[m] > 0.0:
+                        term = lps[m] + math.log(wv[m])
+                        mix_lp = term if mix_lp is None else torch.logaddexp(mix_lp, term)
+                scores3[gi, 0] = float((-mix_lp).sum().item())
+                scores3[gi, 1] = float(tot_bytes)
+        if world > 1 and dist.is_initialized():
+            dist.all_reduce(scores3, op=dist.ReduceOp.SUM)
+        denom_b = max(1.0, float(scores3[0, 1].item()))
+        single_bpbs = [float(scores3[ci, 0].item()) / denom_b * inv_ln2 for ci in corner_idx]
+        best_gi = int(torch.argmin(scores3[:, 0]).item())
+        best_bpb = float(scores3[best_gi, 0].item()) / denom_b * inv_ln2
+        weights = list(grid3[best_gi])
+        if max(weights) >= 0.999:
+            eq_bpb = float(scores3[eq_idx, 0].item()) / denom_b * inv_ln2
+            if eq_bpb <= best_bpb + 0.0005:
+                weights = list(grid3[eq_idx])
+                best_bpb = eq_bpb
+        report = {
+            "enabled": True,
+            "m0_bpb": round(single_bpbs[0], 6),
+            "m1_bpb": round(single_bpbs[1], 6),
+            "m2_bpb": round(single_bpbs[2], 6),
+            "ens_bpb": round(best_bpb, 6),
+            "gain_vs_best_single": round(min(single_bpbs) - best_bpb, 6),
+            "weights": [round(w, 4) for w in weights],
+            "val_bytes": int(scores3[0, 1].item()),
+            "cal_s": round(time.perf_counter() - t0, 2),
+        }
+        if rank == 0:
+            print(f"[ensemble-cal] {report}", flush=True)
+        return weights, [1.0, 1.0, 1.0], report
+
     weights = [1.0 / n_m] * n_m
     return weights, [1.0] * n_m, {"enabled": True, "weights": weights}

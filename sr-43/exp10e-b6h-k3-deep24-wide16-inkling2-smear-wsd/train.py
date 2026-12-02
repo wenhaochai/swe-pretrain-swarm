@@ -203,7 +203,7 @@ def parse():
     ap.add_argument("--surface_emb", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
-    ap.add_argument("--lr_sched", type=str, default="air", choices=["wsd", "air"])
+    ap.add_argument("--lr_sched", type=str, default="wsd", choices=["wsd", "air"])
     ap.add_argument("--air_alpha", type=float, default=0.125)
     ap.add_argument("--adamc", type=int, default=1)
     ap.add_argument("--extra_excl_nonsub10", type=int, default=1)
@@ -227,6 +227,21 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
+    ap.add_argument("--m2_arch", type=str, default="inkling_2_mini", choices=["inkling_2_mini", "mhgau"])
+    ap.add_argument("--m2_layers", type=int, default=12)
+    ap.add_argument("--m2_hidden", type=int, default=1024)
+    ap.add_argument("--m2_mlp_dim", type=int, default=3072)
+    ap.add_argument("--m2_heads", type=int, default=16)
+    ap.add_argument("--m2_kv_heads", type=int, default=4)
+    ap.add_argument("--m2_head_dim", type=int, default=64)
+    ap.add_argument("--m2_num_passes", type=int, default=3)
+    ap.add_argument("--m2_core_start", type=int, default=3)
+    ap.add_argument("--m2_core_end", type=int, default=9)
+    ap.add_argument("--m2_sliding_window", type=int, default=1024)
+    ap.add_argument("--m2_window_schedule", type=str, default="")
+    ap.add_argument("--m2_seed_delta", type=int, default=2777)
+    ap.add_argument("--m2_frac", type=float, default=0.345)
+    ap.add_argument("--m2_lr_mult", type=float, default=1.0)
     ap.add_argument("--target_train_wall", type=float, default=6850.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -2915,12 +2930,25 @@ def _run_main():
                 flush=True,
             )
 
-        # Build member specifications (`1` for single model, `2` for shared-tokenizer diverse ensemble)
-        n_ens = max(1, min(2, int(args.ensemble)))
+        # Build member specifications (`1` single model, `2` diverse MHGAU ensemble, `3` cross-family MHGAU + Inkling2Mini ensemble)
+        n_ens = max(1, min(3, int(args.ensemble)))
+        if n_ens == 1:
+            ens_fracs = [1.0]
+        elif n_ens == 2:
+            f1 = min(0.85, max(0.15, float(args.m1_frac)))
+            ens_fracs = [1.0 - f1, f1]
+        else:
+            f1 = max(0.10, float(args.m1_frac))
+            f2 = max(0.10, float(args.m2_frac))
+            f0 = max(0.10, 1.0 - f1 - f2)
+            f_sum = f0 + f1 + f2
+            ens_fracs = [f0 / f_sum, f1 / f_sum, f2 / f_sum]
+
         m0_win_sched = [int(x.strip()) for x in args.window_schedule.split(",") if x.strip()] if args.window_schedule else None
         member_specs = [
             {
                 "idx": 0,
+                "arch": "mhgau",
                 "layers": int(args.layers),
                 "hidden": int(args.hidden),
                 "mlp_dim": int(args.mlp_dim),
@@ -2930,15 +2958,17 @@ def _run_main():
                 "window_schedule": m0_win_sched,
                 "seed": int(args.seed),
                 "lr_mult": float(args.lr_mult),
-                "budget_s": total_train_budget_s * (1.0 - float(args.m1_frac)) if n_ens == 2 else total_train_budget_s,
+                "frac": ens_fracs[0],
+                "budget_s": total_train_budget_s * ens_fracs[0],
                 "max_steps": int(args.max_steps),
             }
         ]
-        if n_ens == 2:
+        if n_ens >= 2:
             m1_ws = [int(x.strip()) for x in args.m1_window_schedule.split(",") if x.strip()] if args.m1_window_schedule else m0_win_sched
             member_specs.append(
                 {
                     "idx": 1,
+                    "arch": "mhgau",
                     "layers": int(args.m1_layers),
                     "hidden": int(args.m1_hidden) if int(args.m1_hidden) > 0 else int(args.hidden),
                     "mlp_dim": int(args.m1_mlp_dim),
@@ -2948,7 +2978,32 @@ def _run_main():
                     "window_schedule": m1_ws,
                     "seed": int(args.seed) + int(args.m1_seed_delta),
                     "lr_mult": float(args.m1_lr_mult) if float(args.m1_lr_mult) > 0.0 else float(args.lr_mult),
-                    "budget_s": total_train_budget_s * float(args.m1_frac),
+                    "frac": ens_fracs[1],
+                    "budget_s": total_train_budget_s * ens_fracs[1],
+                    "max_steps": int(args.max_steps),
+                }
+            )
+        if n_ens >= 3:
+            m2_ws = [int(x.strip()) for x in args.m2_window_schedule.split(",") if x.strip()] if args.m2_window_schedule else m0_win_sched
+            member_specs.append(
+                {
+                    "idx": 2,
+                    "arch": str(args.m2_arch),
+                    "layers": int(args.m2_layers),
+                    "hidden": int(args.m2_hidden) if int(args.m2_hidden) > 0 else int(args.hidden),
+                    "mlp_dim": int(args.m2_mlp_dim),
+                    "heads": int(args.m2_heads) if int(args.m2_heads) > 0 else int(args.heads),
+                    "kv_heads": int(args.m2_kv_heads) if int(args.m2_kv_heads) > 0 else int(args.kv_heads),
+                    "head_dim": int(args.m2_head_dim) if int(args.m2_head_dim) > 0 else int(args.head_dim),
+                    "num_passes": int(args.m2_num_passes),
+                    "core_start": int(args.m2_core_start),
+                    "core_end": int(args.m2_core_end),
+                    "sliding_window": int(args.m2_sliding_window),
+                    "window_schedule": m2_ws,
+                    "seed": int(args.seed) + int(args.m2_seed_delta),
+                    "lr_mult": float(args.m2_lr_mult) if float(args.m2_lr_mult) > 0.0 else float(args.lr_mult),
+                    "frac": ens_fracs[2],
+                    "budget_s": total_train_budget_s * ens_fracs[2],
                     "max_steps": int(args.max_steps),
                 }
             )
@@ -2964,12 +3019,17 @@ def _run_main():
 
             def _run_st(ids_1d):
                 with torch.no_grad():
-                    cu, _, pos_ids, dk = M.doc_boundaries_and_pos(ids_1d.unsqueeze(0), eos_id=ctok.eos_id)
-                    cos = rope_cos.index_select(0, pos_ids)
-                    sin = rope_sin.index_select(0, pos_ids)
-                    lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-                    sloc = (~dk) | (ids_1d == eot_id) if eot_id >= 0 else (~dk)
-                    h = mdl.hidden(ids_1d, cos, sin, dk, cu, max(1, int(ids_1d.numel())), log_pos=lp, sink_local=sloc)
+                    if getattr(mdl, "is_inkling", False):
+                        import inkling_trunk as _it_ev
+                        cu, mx = _it_ev.inkling_doc_boundaries(ids_1d.unsqueeze(0), eos_id=ctok.eos_id)
+                        h = mdl.hidden(ids_1d, cu, max(1, mx))
+                    else:
+                        cu, _, pos_ids, dk = M.doc_boundaries_and_pos(ids_1d.unsqueeze(0), eos_id=ctok.eos_id)
+                        cos = rope_cos.index_select(0, pos_ids)
+                        sin = rope_sin.index_select(0, pos_ids)
+                        lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+                        sloc = (~dk) | (ids_1d == eot_id) if eot_id >= 0 else (~dk)
+                        h = mdl.hidden(ids_1d, cos, sin, dk, cu, max(1, int(ids_1d.numel())), log_pos=lp, sink_local=sloc)
                     W_raw = mdl.lm_head.weight
                     h_sr = getattr(mdl, "head_surface_rows", None)
                     if h_sr is not None and h_sr.numel() > 0:
@@ -3027,12 +3087,17 @@ def _run_main():
                     if sc_start > 0:
                         mask_np[: max(0, sc_start - 1)] = False
                     if bool(mask_np.any()):
-                        cu, _, pos_ids, dk = M.doc_boundaries_and_pos(ids_1d.unsqueeze(0), eos_id=ctok.eos_id)
-                        cos = rope_cos.index_select(0, pos_ids)
-                        sin = rope_sin.index_select(0, pos_ids)
-                        lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-                        sloc = (~dk) | (ids_1d == eot_id) if eot_id >= 0 else (~dk)
-                        h = mdl.hidden(ids_1d, cos, sin, dk, cu, max(1, T), log_pos=lp, sink_local=sloc)
+                        if getattr(mdl, "is_inkling", False):
+                            import inkling_trunk as _it_tg
+                            cu, mx = _it_tg.inkling_doc_boundaries(ids_1d.unsqueeze(0), eos_id=ctok.eos_id)
+                            h = mdl.hidden(ids_1d, cu, max(1, mx))
+                        else:
+                            cu, _, pos_ids, dk = M.doc_boundaries_and_pos(ids_1d.unsqueeze(0), eos_id=ctok.eos_id)
+                            cos = rope_cos.index_select(0, pos_ids)
+                            sin = rope_sin.index_select(0, pos_ids)
+                            lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+                            sloc = (~dk) | (ids_1d == eot_id) if eot_id >= 0 else (~dk)
+                            h = mdl.hidden(ids_1d, cos, sin, dk, cu, max(1, T), log_pos=lp, sink_local=sloc)
                         W = W_head.to(h.dtype)
                         pos = torch.from_numpy(np.flatnonzero(mask_np)).to(device=device, dtype=torch.long)
                         tgt = ids_1d[pos + 1]
@@ -3062,6 +3127,8 @@ def _run_main():
         def train_one_member(spec: dict):
             nonlocal loader
             m_idx = spec["idx"]
+            m_arch = str(spec.get("arch", "mhgau"))
+            is_inkling = (m_arch == "inkling_2_mini")
             m_layers = spec["layers"]
             m_hidden = spec["hidden"]
             m_mlp_dim = spec["mlp_dim"]
@@ -3075,14 +3142,19 @@ def _run_main():
             m_max_steps = spec["max_steps"]
 
             m_layer_windows = []
-            for l_i in range(m_layers):
-                if m_win_sched:
-                    w_raw = int(m_win_sched[l_i % len(m_win_sched)])
-                    m_layer_windows.append(-1 if (w_raw < 0 or l_i == m_layers - 1) else w_raw)
-                else:
-                    pat = args.window_pattern.upper()
-                    is_long = (pat[l_i % len(pat)] == "L") or (l_i == m_layers - 1)
-                    m_layer_windows.append(-1 if is_long else int(args.short_window))
+            if is_inkling:
+                sw_ink = int(spec.get("sliding_window", 1024))
+                for l_i in range(m_layers):
+                    m_layer_windows.append(-1 if (l_i % 6 == 5 or l_i == m_layers - 1) else sw_ink)
+            else:
+                for l_i in range(m_layers):
+                    if m_win_sched:
+                        w_raw = int(m_win_sched[l_i % len(m_win_sched)])
+                        m_layer_windows.append(-1 if (w_raw < 0 or l_i == m_layers - 1) else w_raw)
+                    else:
+                        pat = args.window_pattern.upper()
+                        is_long = (pat[l_i % len(pat)] == "L") or (l_i == m_layers - 1)
+                        m_layer_windows.append(-1 if is_long else int(args.short_window))
 
             m_resampler = GoldenEpochResampler(
                 p_inc, repo_ids, holdout_set, seed=m_seed + 777, force_one_per_repo=force_one_per_repo
@@ -3155,45 +3227,72 @@ def _run_main():
                 if (T_s, 0) not in epoch_cache:
                     epoch_cache[(T_s, 0)] = pack_fn(T_s, 0)
 
-            mcfg = dict(
-                M.CONFIG,
-                vocab=ctok.vocab_size,
-                bos_id=ctok.bos_id,
-                eos_id=ctok.eos_id,
-                eot_id=eot_id,
-                layers=m_layers,
-                hidden=m_hidden,
-                mlp_dim=m_mlp_dim,
-                heads=m_heads,
-                kv_heads=m_kv_heads,
-                gate_groups=args.gate_groups,
-                head_dim=m_head_dim,
-                rope_dim=args.rope_dim,
-                seq_len=T_final,
-                short_window=args.short_window,
-                window_pattern=args.window_pattern,
-                window_schedule=m_win_sched,
-                rope_theta=args.rope_theta,
-                unet_skips=bool(args.unet_skips),
-                global_shift_nope=bool(args.global_shift_nope),
-                diag_beta_low=args.diag_beta_low,
-                diag_beta_high=args.diag_beta_high,
-                use_ctw_isocopy=bool(args.use_ctw_isocopy),
-                use_holo=bool(args.use_holo),
-                use_lexmix_v=bool(args.use_lexmix_v),
-                use_ssmax=bool(args.use_ssmax),
-                use_ptr_sink=bool(args.use_ptr_sink),
-                use_recency=bool(args.use_recency),
-                use_lexsym_init=bool(args.use_lexsym_init),
-                s_iso_init=float(args.s_iso_init),
-                ctw0_diag_init=float(args.ctw0_diag_init),
-                ctw0_bias_init=float(args.ctw0_bias_init),
-                holo_gammas=holo_gammas,
-                atom_init=float(args.atom_init),
-                emb_drop=float(args.emb_drop),
-            )
-            model = M.MHGAU(mcfg).to(device)
-            model.reset_parameters(m_seed)
+            if is_inkling:
+                import inkling_trunk as IT
+                mcfg = dict(
+                    IT.CONFIG_INKLING,
+                    arch="inkling_2_mini",
+                    vocab=ctok.vocab_size,
+                    bos_id=ctok.bos_id,
+                    eos_id=ctok.eos_id,
+                    eot_id=eot_id,
+                    layers=m_layers,
+                    hidden=m_hidden,
+                    intermediate=m_mlp_dim,
+                    heads=m_heads,
+                    kv_heads=m_kv_heads,
+                    head_dim=m_head_dim,
+                    seq_len=T_final,
+                    num_passes=int(spec.get("num_passes", 3)),
+                    core_start=int(spec.get("core_start", 3)),
+                    core_end=int(spec.get("core_end", 9)),
+                    sliding_window=int(spec.get("sliding_window", 1024)),
+                    emb_drop=float(args.emb_drop),
+                    split_ckpt_core=True,
+                )
+                model = IT.Inkling2Mini(mcfg).to(device)
+                model.reset_parameters(m_seed)
+            else:
+                mcfg = dict(
+                    M.CONFIG,
+                    arch="mhgau",
+                    vocab=ctok.vocab_size,
+                    bos_id=ctok.bos_id,
+                    eos_id=ctok.eos_id,
+                    eot_id=eot_id,
+                    layers=m_layers,
+                    hidden=m_hidden,
+                    mlp_dim=m_mlp_dim,
+                    heads=m_heads,
+                    kv_heads=m_kv_heads,
+                    gate_groups=args.gate_groups,
+                    head_dim=m_head_dim,
+                    rope_dim=args.rope_dim,
+                    seq_len=T_final,
+                    short_window=args.short_window,
+                    window_pattern=args.window_pattern,
+                    window_schedule=m_win_sched,
+                    rope_theta=args.rope_theta,
+                    unet_skips=bool(args.unet_skips),
+                    global_shift_nope=bool(args.global_shift_nope),
+                    diag_beta_low=args.diag_beta_low,
+                    diag_beta_high=args.diag_beta_high,
+                    use_ctw_isocopy=bool(args.use_ctw_isocopy),
+                    use_holo=bool(args.use_holo),
+                    use_lexmix_v=bool(args.use_lexmix_v),
+                    use_ssmax=bool(args.use_ssmax),
+                    use_ptr_sink=bool(args.use_ptr_sink),
+                    use_recency=bool(args.use_recency),
+                    use_lexsym_init=bool(args.use_lexsym_init),
+                    s_iso_init=float(args.s_iso_init),
+                    ctw0_diag_init=float(args.ctw0_diag_init),
+                    ctw0_bias_init=float(args.ctw0_bias_init),
+                    holo_gammas=holo_gammas,
+                    atom_init=float(args.atom_init),
+                    emb_drop=float(args.emb_drop),
+                )
+                model = M.MHGAU(mcfg).to(device)
+                model.reset_parameters(m_seed)
             surf_rows_head = None
             if bool(args.surface_emb) or bool(args.use_surf_head):
                 import lexical
@@ -3216,16 +3315,28 @@ def _run_main():
             _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
             smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, m_hidden, device) if args.smem_ce else False
 
-            opt = OZ.ShardedSplitMuonH(
-                model, rank=rank, world=world,
-                horizon_b2=bool(args.horizon_b2),
-                mom_warm_steps=200,
-                emb_wd=float(args.emb_wd),
-                head_row_eq=float(args.head_row_eq),
-            )
+            if is_inkling:
+                if args.compile and device.type == "cuda":
+                    IT.compile_inkling_blocks(model)
+                opt = OZ.ShardedInklingMuonH(
+                    model, rank=rank, world=world,
+                    horizon_b2=bool(args.horizon_b2),
+                    mom_warm_steps=200,
+                    emb_wd=float(args.emb_wd),
+                    head_row_eq=float(args.head_row_eq),
+                )
+                rope_cos, rope_sin = None, None
+            else:
+                opt = OZ.ShardedSplitMuonH(
+                    model, rank=rank, world=world,
+                    horizon_b2=bool(args.horizon_b2),
+                    mom_warm_steps=200,
+                    emb_wd=float(args.emb_wd),
+                    head_row_eq=float(args.head_row_eq),
+                )
+                rope_cos, rope_sin = M.rope_tables(T_final, args.rope_dim, args.rope_theta, device)
             if args.compile and device.type == "cuda":
                 opt.warmup_compiled_helpers()
-            rope_cos, rope_sin = M.rope_tables(T_final, args.rope_dim, args.rope_theta, device)
 
             use_mtp = (args.mtp2_weight > 0.0 or args.mtp3_weight > 0.0) and int(args.mtp_cap) > 0
             mtp_cap = min(int(args.mtp_cap), max_local_toks)
@@ -3361,10 +3472,6 @@ def _run_main():
                     else None
                 )
 
-                cos = rope_cos.index_select(0, pos_ids)
-                sin = rope_sin.index_select(0, pos_ids)
-                log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
-                sink_local = (~doc_keep) | (ids == eot_id) if eot_id >= 0 else (~doc_keep)
                 opt.zero_grads()
                 if mtp_flat_buf is not None:
                     mtp_flat_buf.zero_()
@@ -3373,15 +3480,22 @@ def _run_main():
                             p.grad = fv
                 head_works.clear()
 
-                if use_direct_leaf:
-                    h = model.hidden(
-                        ids, cos, sin, doc_keep, cu, mx,
-                        log_pos=log_pos, sink_local=sink_local,
-                        bf16_layer_views=opt.bf16_layer_views,
-                        w_ve_all_leaf=opt.w_ve_all_leaf,
-                    )
+                if is_inkling:
+                    h = model.hidden(ids, cu, mx)
                 else:
-                    h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
+                    cos = rope_cos.index_select(0, pos_ids)
+                    sin = rope_sin.index_select(0, pos_ids)
+                    log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
+                    sink_local = (~doc_keep) | (ids == eot_id) if eot_id >= 0 else (~doc_keep)
+                    if use_direct_leaf:
+                        h = model.hidden(
+                            ids, cos, sin, doc_keep, cu, mx,
+                            log_pos=log_pos, sink_local=sink_local,
+                            bf16_layer_views=opt.bf16_layer_views,
+                            w_ve_all_leaf=opt.w_ve_all_leaf,
+                        )
+                    else:
+                        h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
                 if args.head_drop > 0.0 and model.training:
                     h = F.dropout(h, p=float(args.head_drop), training=True)
                 if do_prof:
@@ -3442,7 +3556,7 @@ def _run_main():
                             p.grad = fv
                     mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
 
-                if not use_direct_leaf:
+                if not is_inkling and not use_direct_leaf:
                     for l_idx, blk in enumerate(model.layers):
                         w_uvqk_leaf, wo_leaf, w_gu_leaf, w_down_leaf = opt.bf16_layer_views[l_idx]
                         g_uvqk = torch.cat(
@@ -3487,7 +3601,7 @@ def _run_main():
                         f"opt={ev3.elapsed_time(ev4):.2f}ms total={ev0.elapsed_time(ev4):.2f}ms",
                         flush=True,
                     )
-                if not use_direct_leaf:
+                if not is_inkling and not use_direct_leaf:
                     opt.sync_fp32_to_model()
                 return loss_main, st
 
@@ -3546,18 +3660,16 @@ def _run_main():
             hard_wall_s = (float(args.target_train_wall) - reserve_s) if (args.target_train_wall > 0.0 and not smoke_mode) else 0.0
             if hard_wall_s > 0.0:
                 rem_wall_s = max(20.0, hard_wall_s - wall_post_compile)
-                if n_ens == 1:
-                    m_budget_s = min(m_budget_s, rem_wall_s)
-                elif m_idx == 0:
-                    m_budget_s = min(m_budget_s, rem_wall_s * (1.0 - float(args.m1_frac)))
-                else:
-                    m_budget_s = min(m_budget_s, rem_wall_s)
+                subseq_overhead_s = max(0.0, float(n_ens - 1 - m_idx) * 40.0) if not smoke_mode else 0.0
+                avail_s = max(20.0, rem_wall_s - subseq_overhead_s)
+                rem_frac_sum = max(1e-6, sum(float(s["frac"]) for s in member_specs[m_idx:]))
+                m_budget_s = min(m_budget_s, avail_s * (float(spec["frac"]) / rem_frac_sum))
 
             if rank == 0:
                 n_params = sum(p.numel() for p in model.parameters())
                 n_mtp_p = sum(p.numel() for p in mtp_params)
                 print(
-                    f"[setup m{m_idx}] wall={wall_post_compile:.1f}s "
+                    f"[setup m{m_idx}] arch={m_arch} wall={wall_post_compile:.1f}s "
                     f"L={m_layers} D={m_hidden} mlp={m_mlp_dim} H={m_heads}/{m_kv_heads} "
                     f"params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
                     f"drop=(emb={args.emb_drop},head={args.head_drop}) emb_wd={args.emb_wd} swa_k={args.swa_k} "
@@ -4242,9 +4354,8 @@ def _run_main():
                 print(f"[post] calibrating K={n_ens} pure-static ensemble weights (wall={time.perf_counter()-t_wall0:.1f}s)...", flush=True)
             models_inf = []
             for mr in member_results:
-                m_i = M.MHGAU(mr["model"]).to(device)
-                m_i.load_state_dict(torch.load(os.path.join(args.out, mr["weights_file"]), map_location=device))
-                m_i.eval()
+                sd_mr = torch.load(os.path.join(args.out, mr["weights_file"]), map_location=device)
+                m_i = M.build_member_model(mr["model"], device, state_dict=sd_mr)
                 models_inf.append(m_i)
             runner = M._M(
                 models_inf[0], ctok, device, T_final,
