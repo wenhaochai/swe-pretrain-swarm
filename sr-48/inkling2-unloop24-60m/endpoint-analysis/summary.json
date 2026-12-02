@@ -1,0 +1,54 @@
+{
+  "rows": [
+    {
+      "seed": 101,
+      "pema_minus_live": 0.010365136796399645,
+      "fold_deltas": [
+        0.012632792602938016,
+        0.00792596731459635
+      ],
+      "repos_live_better": 28,
+      "live_bpb": 3.3466578587124345,
+      "pema_bpb": 3.3570229955088347,
+      "bytes": 7684
+    },
+    {
+      "seed": 202,
+      "pema_minus_live": 0.022653527577619986,
+      "fold_deltas": [
+        0.02162413527411772,
+        0.023760777753888494
+      ],
+      "repos_live_better": 32,
+      "live_bpb": 3.1651107407383194,
+      "pema_bpb": 3.1877642683159393,
+      "bytes": 7684
+    },
+    {
+      "seed": 303,
+      "pema_minus_live": 0.014344980574847144,
+      "fold_deltas": [
+        0.013885942365160489,
+        0.014885547845222578
+      ],
+      "repos_live_better": 31,
+      "live_bpb": 3.0579189688213764,
+      "pema_bpb": 3.0722639493962234,
+      "bytes": 7430
+    },
+    {
+      "seed": 404,
+      "pema_minus_live": 0.002221912891027515,
+      "fold_deltas": [
+        0.0013105506882295473,
+        0.003295140713665919
+      ],
+      "repos_live_better": 22,
+      "live_bpb": 3.123733457377148,
+      "pema_bpb": 3.125955370268175,
+      "bytes": 7430
+    }
+  ],
+  "mean_delta": 0.012396389459973572,
+  "scope": "Post-hoc, two repository panels, four seeds, T256/D96; full PEMA only. No checkpoint selection change."
+}
