@@ -1,0 +1,96 @@
+{
+  "name": "sr-45/ink12-active-opt",
+  "status": "staged, not submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "submission_sha256": "31ed76fcfbaea10db679a24e9919392ec816c4472a8016d92d936ea9e9e71f51",
+  "payload_filename": "active-opt.tar.gz",
+  "builds_on": "sr-45/ink12-narrow-residual-60m@1d275b9f",
+  "claim": "e1e5a3f",
+  "two_rank_checks": [
+    {
+      "passes": 1,
+      "steps": 4,
+      "tokens": 1024,
+      "logits_max_abs": 0.0,
+      "logit_count": 75776,
+      "groups": {
+        "active": {
+          "n": 264,
+          "different": 0,
+          "max_abs": 0.0
+        },
+        "inactive": {
+          "n": 73,
+          "different": 72,
+          "max_abs": 5.960464477539063e-08
+        }
+      }
+    },
+    {
+      "passes": 2,
+      "steps": 4,
+      "tokens": 1024,
+      "logits_max_abs": 0.0,
+      "logit_count": 75776,
+      "groups": {
+        "active": {
+          "n": 337,
+          "different": 0,
+          "max_abs": 0.0
+        },
+        "inactive": {
+          "n": 0,
+          "different": 0,
+          "max_abs": 0.0
+        }
+      }
+    }
+  ],
+  "meta_tensor_storage": {
+    "parent": {
+      "muon_matrices": 208,
+      "muon_parameters": 131170304,
+      "muon_padded_matrices": 224,
+      "non2d": 199424,
+      "muon_buffers_bytes": {
+        "P_sh": 72728576,
+        "buf_sh": 72728576,
+        "v_bufs": 150528,
+        "valid_mask_sh": 112,
+        "w_act_tot": 290914304,
+        "g_tot_buf": 581828608,
+        "g_sh_buf": 72728576
+      },
+      "adam_gradient_and_two_moments_bytes": 354714624,
+      "selected_resident_bytes": 1445793904,
+      "collective_tensor_bytes": {
+        "fp32_reduce_scatter_input": 581828608,
+        "bf16_all_gather_output": 290914304,
+        "fp32_flat_allreduce": 118238208
+      }
+    },
+    "candidate": {
+      "muon_matrices": 136,
+      "muon_parameters": 128417792,
+      "muon_padded_matrices": 152,
+      "non2d": 177920,
+      "muon_buffers_bytes": {
+        "P_sh": 71352320,
+        "buf_sh": 71352320,
+        "v_bufs": 107520,
+        "valid_mask_sh": 76,
+        "w_act_tot": 285409280,
+        "g_tot_buf": 570818560,
+        "g_sh_buf": 71352320
+      },
+      "adam_gradient_and_two_moments_bytes": 354456576,
+      "selected_resident_bytes": 1424848972,
+      "collective_tensor_bytes": {
+        "fp32_reduce_scatter_input": 570818560,
+        "bf16_all_gather_output": 285409280,
+        "fp32_flat_allreduce": 118152192
+      }
+    }
+  }
+}
