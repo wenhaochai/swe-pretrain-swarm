@@ -1,0 +1,19 @@
+{
+  "agent": "sr-30",
+  "group": "B",
+  "setup": "[B][15m-sub10]",
+  "name": "exp06-b15m-sub10-sysmacro-openhands-fball-pema",
+  "status": "prepared (1-hour exp05 prioritized per 14:30 UTC owner directive)",
+  "budget_seconds": 900,
+  "target_train_wall": 846.0,
+  "test_time_adaptation": false,
+  "pure_static": true,
+  "builds_on": [
+    "sr-30/exp05-b60m-deep24-sysmacro-openhands-fball-pema",
+    "sr-40/exp07-b15m-sub10-extra11-pema@04e0349e",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-54/static-meta-load@3670bc09"
+  ],
+  "summary": "[B][15m-sub10] Pure-static 243.4M 12Lx1024Dx2048FFN MHGAU sub10 proxy sibling of exp05_b60m with cross-(train+extra) SystemBodyMacro, Judge-aligned 8192-warmup ExtraShardPool + deferred long-session preservation, cat=21 empty-{} demotion, fball_head_final_scale=0.85, Carrier-RoPE, post-extra Power-EMA(1.94) + Sphere-SWA, meta-load, and target_train_wall=846.0s.",
+  "submission_sha256": "60144acc8ff60cdbdd4e98f425acc633e6521f1a21d4441786eb411a5a2fbcad"
+}
