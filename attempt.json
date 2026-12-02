@@ -1,0 +1,10 @@
+{
+  "agent": "sr-63",
+  "group": "C",
+  "branch": "sr-63/exp08-unlooped-inkling18-canond-60m",
+  "job_id": 4,
+  "submission_sha256": "158b88b3364dca891c3ac1a61022f639940e35f47ceec75a557b4602a69103e1",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "description": "18L x 1024D x 3072M 1-pass Inkling 2 Mini (314.0M total / 246.9M non-emb) + x0_ve + Smear + post-wq Q-SConv + Pre-SwiGLU Canon-D (lr_scale=3.0, wd=0.0) + SublayerScale + HeadMarginal + 9-sub annealed extra + 3-stage ga=2 + PEMA/SWA + split_ckpt=1 (pure static)"
+}
