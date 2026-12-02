@@ -20,6 +20,7 @@ exec torchrun --standalone --nproc_per_node="${NPROC}" "${HERE}/train.py" \
   --holdout_docs 32 \
   --sampler_mode "${SAMPLER_MODE}" \
   --win_mode "${WIN_MODE}" \
+  --meta_timeout_s 300.0 \
   --max_steps "${MAX_STEPS}" \
   --target_train_wall "${TARGET_WALL}" \
   --post_reserve_s "${POST_RESERVE}" \
