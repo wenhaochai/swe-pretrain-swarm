@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "f91e1783c006846cf626343d0cbfa1f83ba81a2eb0ea5df6bb01b157ce38a9c2",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "notes": "Group D profile: sr-52/inkling2-d3kernels-eq3349@18c8d726 (D=1024 Inkling 2 Mini + attn/attnres/sconv/split-ckpt) at loop_num_passes=1, time-based 770 s schedule, kprof per-step GPU timing + one kernel profile per stage. Auto-submitted when sr-71 job 7 leaves the queue."
+}
