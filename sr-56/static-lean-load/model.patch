@@ -1,0 +1,36 @@
+--- a/model.py
++++ b/model.py
+@@ -1734,19 +1734,11 @@
+         self._is_custom = isinstance(tok, CopyTikTok)
+         r_dim = int(model.c.get("rope_dim", model.c["head_dim"] // 2))
+         self._rope = rope_tables(context, r_dim, model.c["rope_theta"], device)
+-        self.dyn_cfg = dict(dyn_cfg) if dyn_cfg else {"enabled": False, "lr_head": 0.0}
+-        self.head_fisher = head_fisher.to(device=device, dtype=torch.float32) if head_fisher is not None else None
+-        V = int(model.c["vocab"])
+-        self._role_tbl = build_vocab_role_tables(
+-            tok, V, model.c.get("bos_id", BOS_ID), self.eos_id
+-        )
+         cfg_eot = int(model.c.get("eot_id", -1))
+-        self.eot_id = cfg_eot if cfg_eot >= 0 else int(self._role_tbl.get("eot_id", -1))
+-        _, bij_np, _, _ = build_transducer_conjugate_tables(tok, V)
+-        if bool((bij_np >= 0).any()):
+-            self._bij_lut = torch.from_numpy(bij_np).to(device=device, dtype=torch.long)
+-        else:
+-            self._bij_lut = None
++        if cfg_eot < 0:
++            tok_eot = tok.token_to_id("<|eot_id|>")
++            cfg_eot = -1 if tok_eot is None else int(tok_eot)
++        self.eot_id = cfg_eot
+ 
+     def tokenize(self, text: str):
+         if self._is_custom:
+@@ -1799,8 +1791,4 @@
+         from tokenizers import Tokenizer
+         tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
+         tok = Tokenizer.from_file(tok_path)
+-    dyn_cfg = cfg.get("dyn_eval", {"enabled": False, "lr_head": 0.0})
+-    fisher_path = os.path.join(out_dir, "head_fisher.pt")
+-    head_fisher = torch.load(fisher_path, map_location=device) if os.path.isfile(fisher_path) else None
+-    runner = _M(model, tok, device, cfg["model"]["seq_len"], dyn_cfg=dyn_cfg, head_fisher=head_fisher)
+-    return runner
++    return _M(model, tok, device, cfg["model"]["seq_len"])
