@@ -1,0 +1,5 @@
+# Per-window role-loss normalization on one-pass Inkling
+
+Question: does reducing the influence of high-role-weight windows improve held-out tool-argument BPB at equal steps? On each training batch, start with the usual role weights on eligible next-token targets. Multiply all weights in window i by `sum(weights_i)**(-power)`, then normalize over the batch. At power 0 the aggregate loss is unchanged; at power 1 all nonempty windows carry equal loss mass. Power 0.5 is the geometric midpoint. Evaluation always uses the ordinary summed argument NLL divided by argument bytes, with **no** normalization by window.
+
+Run `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=2 python3 -IB probe.py --seed 42` (and 137). Shares the published train-only screen's 12-layer/width-64 control, 144 training and 48 repo-disjoint validation windows, and 36-step schedule. All initial weights and draws paired within a seed. For each alternative, require lower unseen BPB on both seeds before a deeper check; no GPU promotion from this tiny screen alone. These short, argument-containing windows are not the production 16K/32K batches. No weights, data, or tokenizers saved.
