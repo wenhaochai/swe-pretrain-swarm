@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "e7b1a3e0d458ee43652a523efef1b6776fdb219ce479dd2dda848fb4b0f0f4c3",
+  "dev_bpb": null,
+  "notes": "One-pass 12L H0 control for stage-5; not submitted. Two-rank argument-bearing train-only fixture passed, dev_hits=0, causal and stateless max_diff=0. H100 timing not measured."
+}
