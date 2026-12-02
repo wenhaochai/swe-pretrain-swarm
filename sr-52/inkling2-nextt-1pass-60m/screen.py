@@ -320,7 +320,10 @@ class ScreenedNextTInkling(nn.Module):
                 rd.alpha_pre.fill_(0.01)
                 rd.bias_pre.zero_()
 
-    def _attn_sublayer(self, blk: M.Block, h_in_or_triple, B: int, T: int, log_scale, same1, same2, same3) -> torch.Tensor:
+    def _value_input(self, blk, v_in, x0):
+        return F.linear(v_in, blk.v_proj.weight)
+
+    def _attn_sublayer(self, blk: M.Block, h_in_or_triple, B: int, T: int, log_scale, same1, same2, same3, x0=None) -> torch.Tensor:
         N = B * T
         if blk.is_sliding:
             h_in = h_in_or_triple
@@ -329,7 +332,7 @@ class ScreenedNextTInkling(nn.Module):
             q = M.scaled_l2_clip(q_raw, blk.q_scale.view(blk.H, blk.hd), blk.qk_clip).float()
             k_conv = _sconv_static_fp32(F.linear(k_in, blk.k_proj.weight), blk.k_sconv, same1, same2, same3).view(N, blk.KV, blk.hd)
             k = M.l2_clip(k_conv, blk.qk_clip).float()
-            v_conv = _sconv_static_fp32(F.linear(v_in, blk.v_proj.weight), blk.v_sconv, same1, same2, same3).view(N, blk.KV, blk.hd)
+            v_conv = _sconv_static_fp32(self._value_input(blk, v_in, x0), blk.v_sconv, same1, same2, same3).view(N, blk.KV, blk.hd)
             v = M.unweighted_rms_norm_f32(v_conv, blk.eps)
             sinks = F.linear(q_in, blk.sink_proj.weight)
             rel_raw = F.linear(q_in, blk.rel_linear.weight).view(N, blk.H, blk.d_rel)
@@ -351,7 +354,7 @@ class ScreenedNextTInkling(nn.Module):
             )
             k = M.l2_clip(k_conv, blk.qk_clip).float()
             v_conv = _sconv_dyn_fp32(
-                F.linear(v_in, blk.v_proj.weight), v_in, blk.v_sconv_static, blk.v_sconv_proj.weight,
+                self._value_input(blk, v_in, x0), v_in, blk.v_sconv_static, blk.v_sconv_proj.weight,
                 same1, same2, same3, blk.KV, blk.hd
             )
             v = M.unweighted_rms_norm_f32(v_conv, blk.eps)
@@ -455,7 +458,7 @@ class ScreenedNextTInkling(nn.Module):
                 if blk.attn_res_query is None
                 else M._block_attn_res_impl(normed_blocks, hidden_states, blk.attn_res_query, blk.eps)
             )
-            a_f32 = self._attn_sublayer(blk, h_in, B, T, log_scale, s1f, s2f, s3f)
+            a_f32 = self._attn_sublayer(blk, h_in, B, T, log_scale, s1f, s2f, s3f, h0)
             if blk.is_block_boundary:
                 normed_br = M.unweighted_rms_norm_f32(hidden_states, blk.eps)
                 if self.mode == "msar_block_src":
@@ -553,7 +556,7 @@ def eval_tool_args_bpb(wrapper: ScreenedNextTInkling, wins, pb_lens: np.ndarray)
     return tot_nll / (tot_bytes * math.log(2.0))
 
 
-def run_arm(arm: ArmCfg, seed: int, payload: dict):
+def run_arm(arm: ArmCfg, seed: int, payload: dict, model_cls=ScreenedNextTInkling):
     train_wins = payload["train_wins"]
     val_wins = payload["val_wins"]
     pb_lens = payload["pb_lens"]
@@ -586,7 +589,7 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict):
         emb_drop=0.0,
     )
     torch.manual_seed(seed)
-    wrapper = ScreenedNextTInkling(cfg, arm.mode)
+    wrapper = model_cls(cfg, arm.mode)
     wrapper.init_weights(seed)
     opt = ExtendedMuonHOptimizer(wrapper)
 
