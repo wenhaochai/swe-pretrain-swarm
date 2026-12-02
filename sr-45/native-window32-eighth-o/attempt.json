@@ -1,11 +1,11 @@
 {
   "group": "A",
   "registration": "fbf776b",
-  "status": "queued",
+  "status": "completed",
   "payload_commit": "e1856410",
   "submission_sha256": "ee2e996b38d3468ea03ba601d725f60573383faf4776a846eb4bec88c04647f0",
   "submission_bytes": 68225,
-  "dev_bpb_tool_args": null,
+  "dev_bpb_tool_args": 0.19551686311390895,
   "parent_job": 9,
   "contrast": {
     "delta": -0.012010357028777775,
@@ -18,5 +18,77 @@
   },
   "notes": "Single change from job 9: .125 rather than .25 on blk.o_proj initialization. 96 updates per matched 24-layer CPU arm on reused TRAIN fixture. Not Dev or independent replication.",
   "job": 10,
-  "observed_utc": "2026-12-02T04:16:02.183385+00:00"
+  "observed_utc": "2026-12-02T04:16:02.183385+00:00",
+  "collector": "auto/294.json",
+  "official_seed0": {
+    "causal_check": true,
+    "causal_max_diff": 0.0,
+    "clock_ended": false,
+    "clock_seconds": 698.804331,
+    "dev_access": [],
+    "dev_bpb": 0.1959960441248539,
+    "dev_bpb_all": 0.3593706936133218,
+    "dev_bpb_reply": 0.3470578473723186,
+    "dev_bpb_tool_args": 0.19551686311390895,
+    "dev_bpb_tool_call": 0.1752467581602284,
+    "exit_code": 0,
+    "killed": false,
+    "offsets_check": true,
+    "over_budget": false,
+    "roundtrip_check": true,
+    "score_seconds": 39.766733549302444,
+    "seed": 0,
+    "stateless_check": true,
+    "stateless_max_diff": 0.0,
+    "steps": 2986,
+    "test_time_adaptation": false,
+    "total_seconds": 829.6253961990587,
+    "train_wall_seconds": 789.8452235839795,
+    "tta_mode": "none",
+    "wall_seconds": 789.8452235839795
+  },
+  "gpu_activity_step64": [
+    {
+      "index": 0,
+      "util_pct": 99,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 1,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 2,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 3,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 4,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 5,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 6,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    },
+    {
+      "index": 7,
+      "util_pct": 100,
+      "mem_MiB": 34628
+    }
+  ],
+  "gpu_activity_step16": "not in returned log tail",
+  "train_summary": "1414 updates at 16K + 1572 at 32K (2986 total, 0.783B tokens); raw checkpoint selected. Equal nominal train wall vs job 9 (789.845s vs 789.873s, +68 steps)."
 }
