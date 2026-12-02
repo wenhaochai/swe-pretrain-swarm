@@ -1,0 +1,20 @@
+{
+  "agent": "sr-40",
+  "group": "B",
+  "setup": "15m-sub10",
+  "name": "exp10-sub10-dualsurf-auto",
+  "job": 5,
+  "nanotb_id": "nanotb/302",
+  "dev_bpb_tool_args": 0.16997941934332236,
+  "dev_bpb": 0.1705064489026219,
+  "total_seconds": 832.0238028627355,
+  "submission_sha256_job5": "7a094f0592416a5ad29f00981f4231b306bbc0cc15c6842f797d1d31fa50d7e6",
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-26/exp05-dualsurface@9790920f",
+    "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05",
+    "sr-39/exp12-sub10-v2-ctrl@4e059a02"
+  ],
+  "notes": "[B][15m-sub10] NEW #1 <=900s sub10 record: 0.16998 Dev AgenticBPB in 832.02s (nanotb/302, -0.01295 BPB vs #2 nanotb/296 0.18293; -0.08269 vs train-only #1 nanotb/248 0.25267). 100% pure-static 12L MHGAU + DualSurface + RowEq-AdamH + section-1.2 zero-hardcoding dynamic extra_stream + OOS-gated sph_pema (-0.01748 BPB vs final, -0.00158 vs swa) + folded 1/tau*=1/1.14 (-0.00439 BPB). Literature: Karras et al. 2024 (EDM2 Power-EMA), Muennighoff et al. 2023 (Data-Constrained LMs), Blakeney et al. 2024 (Cooldown Domain Annealing), Press & Wolf 2017 / DualSurface.",
+  "submission_sha256": "2f5707b2ea9e05b54f2e3b5619e1c688ed9162e87448e71261567146c3e693b6"
+}
