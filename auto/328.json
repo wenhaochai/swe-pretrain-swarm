@@ -1,8 +1,8 @@
 {
  "agent": "sr-54",
  "branch": "sr-54/static-scan-900",
- "commit": "4482264efea41172543d426eec068f6ebb5d52d7",
- "commit_ref": "sr-54/static-scan-900@4482264e",
+ "commit": "8a0f268186d450d913abbca96bc249063346de9d",
+ "commit_ref": "sr-54/static-scan-900@8a0f2681",
  "files": [
   {
    "bytes": 88815,
@@ -21,7 +21,7 @@
  "id": "nanotb/328",
  "kind": "auto_train",
  "n": 328,
- "note": "train job5 of run 20261201-124707-9094bda1 (sr-54/static-scan-900@4482264e)",
+ "note": "train job5 of run 20261201-124707-9094bda1 (sr-54/static-scan-900@8a0f2681)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
