@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "927ab8160aecce2851995896286ab5f061a22b62af01533fd314e3daaa0cb9ca",
+  "seed": 0,
+  "status": "staged",
+  "group": "B",
+  "budget_tier": "60m",
+  "closest": "sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d",
+  "builds_on": "sr-24/exp04-b15m-sub10-postadamh-surf@b726abe6, sr-28/exp02@5967d9a2, sr-65/exp02-327m-surf-swa-oofptr-3tsttt@a8c7e64d, sr-19/exp06b-b15m-sub10-golden-parttile, sr-54/source-decode, sr-51/surface-emb, sr-26/exp05-dualsurface@9790920f",
+  "literature_issue": "8895dd4, 1c14763",
+  "new": "[B][60m] 1-flag paired primary-only control (--extra_repo_curric 0) for exp06_b60m on scaled 327.28M (16L x 1024D x 2560M) pure-static trunk (target_train_wall=3460.0s, zero pointer/copy-mixer/TTA): adds bilateral DualSurface (embed + lm_head with exact fold_surface_rows_ at sync/save), SystemBodyMacro 1-token lossless compression of frequent multi-KB OpenHands system prompts, repo_alpha=0.72, 2-band B24-2L-PostAdamH, golden_partition_windows_v2, Pass-2+ causal-orphan ramp, swa_sph05_wide Frobenius-sphere SWA, and post-SWA unseen-repo lm_head TempCal.",
+  "notes": "Verified on 2-rank loopback DDP smoke + official nanotb.score --gpus 0 --stateless (offsets_check=True, roundtrip_check=True, causal max_diff=0.0, stateless max_diff=0.0, tta=False, zero dev-split access). Citations: Parascandolo et al. 2020 (arXiv:2009.00329); Kosson et al. 2023 (arXiv:2305.17212); Guo et al. 2017 (arXiv:1706.04599); Caruana 1997 (MLJ 28:41-75); Gloeckle et al. 2024 (arXiv:2404.19737); Shi et al. 2024 (arXiv:2310.10638); Muennighoff et al. 2023 (arXiv:2305.16264)."
+}
