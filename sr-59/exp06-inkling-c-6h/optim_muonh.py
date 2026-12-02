@@ -65,10 +65,31 @@ def clip_(grads: list[torch.Tensor], max_norm: float) -> torch.Tensor:
     return norm
 
 
-def _adamh(W, g, mu, nu, lr, b1, b2, bc1, bc2, eps, target_pn):
+def _adamh(
+    W,
+    g,
+    mu,
+    nu,
+    lr,
+    b1,
+    b2,
+    bc1,
+    bc2,
+    eps,
+    target_pn,
+    row_eq_scale: float = 0.0,
+    r0_priv: float = 1.0,
+    s_eq: int = 0,
+):
     mu.lerp_(g, 1.0 - b1)
     nu.mul_(b2).addcmul_(g, g, value=1.0 - b2)
     u = (mu / bc1) / ((nu / bc2).sqrt() + eps)
+    if row_eq_scale > 0.0 and s_eq > 0:
+        # RowEq-AdamH (sr-26/exp04): radial row-norm equalization on token-private slice before Frobenius projection
+        w_priv = W[:, :s_eq]
+        r_row = w_priv.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+        u = u.clone()
+        u[:, :s_eq].add_(w_priv * (row_eq_scale * (1.0 - (r0_priv / r_row))))
     W.copy_(norm_preserving(W[None], u[None], lr, target_pn=target_pn)[0])
 
 
@@ -98,6 +119,7 @@ class ShardedMuonH:
         eps: float = 1e-20,
         max_grad_norm: float = 1.0,
         wd_emb: float = 0.05,
+        head_row_eq: float = 0.0,
         rank: int = 0,
         world: int = 1,
         use_ddp: bool = False,
@@ -107,6 +129,7 @@ class ShardedMuonH:
         self.b2 = float(beta2)
         self.eps = float(eps)
         self.mgn = float(max_grad_norm)
+        self.head_row_eq = max(0.0, float(head_row_eq))
         self.rank = int(rank)
         self.world = int(world)
         self.use_ddp = bool(use_ddp and world > 1)
@@ -138,6 +161,18 @@ class ShardedMuonH:
 
         self.head = model.lm_head.weight
         self.head_init_norm = torch.linalg.matrix_norm(self.head.data.float()).clamp(min=1e-10).view(1, 1, 1)
+        V_h, D_h = int(self.head.shape[0]), int(self.head.shape[1])
+        has_head_surf = getattr(model, "head_surface_rows", None) is not None
+        self.head_priv_dim = (D_h // 2) if has_head_surf else D_h
+        self.head_r0_priv = max(
+            1e-8,
+            float(self.head.data[:, :self.head_priv_dim].float().norm().item()) / math.sqrt(max(1, V_h)),
+        )
+        self.head_row_eq_scale = (
+            self.head_row_eq * math.sqrt(float(max(1, self.head_priv_dim))) / self.head_r0_priv
+            if self.head_row_eq > 0.0
+            else 0.0
+        )
         self.embed = model.embed.weight
         self.embed_init_norm = torch.linalg.matrix_norm(self.embed.data.float()).clamp(min=1e-10)
         self.h_mu = torch.zeros_like(self.head)
@@ -255,6 +290,9 @@ class ShardedMuonH:
             torch.tensor(1.0 - self.b2 ** self.t, device=gh.device),
             self.eps,
             head_tpn,
+            self.head_row_eq_scale,
+            self.head_r0_priv,
+            self.head_priv_dim,
         )
 
         # 3. AdamW on embed (with wd_emb) + 1D/3D norms/scales/queries/sconvs + optional MTP params
@@ -282,18 +320,22 @@ class SphereSWATracker:
 
     @torch.no_grad()
     def add_snapshot(self, model):
-        """Captures an inference-ready snapshot (with `surface_rows` algebraically folded on the copy)."""
+        """Captures an inference-ready snapshot (with `surface_rows` and `head_surface_rows` algebraically folded)."""
         snap = {}
         rows = getattr(model, "surface_rows", None)
+        h_rows = getattr(model, "head_surface_rows", None)
         for k, v in model.state_dict().items():
             t = v.detach().clone()
             if k == "embed.weight" and rows is not None:
                 import lexical
                 lexical.fold_surface_into_embed(t, rows)
+            elif k == "lm_head.weight" and h_rows is not None:
+                import lexical
+                lexical.fold_surface_into_embed(t, h_rows)
             snap[k] = t.to(device="cpu", dtype=torch.bfloat16 if v.ndim == 2 else torch.float32)
-            # Track latest Frobenius norm of all MuonH/AdamH 2-D matrices (matches final contracted FBall radius)
+            # Track latest Frobenius norm of all MuonH/AdamH 2-D matrices on the folded tensor
             if v.ndim == 2 and k != "embed.weight":
-                self.target_norms[k] = float(torch.linalg.matrix_norm(v.detach().float()).item())
+                self.target_norms[k] = float(torch.linalg.matrix_norm(t.float()).item())
         self.snaps.append(snap)
         if len(self.snaps) > self.max_snaps:
             self.snaps.pop(0)
@@ -355,18 +397,22 @@ class PowerEMATracker:
 
     @torch.no_grad()
     def update(self, model, step_t: float):
-        """Updates FP32 CPU Power-EMA with `surface_rows` algebraically folded on the copy."""
+        """Updates FP32 CPU Power-EMA with `surface_rows` and `head_surface_rows` algebraically folded on the copy."""
         step_t = max(1.0, float(step_t))
         rows = getattr(model, "surface_rows", None)
+        h_rows = getattr(model, "head_surface_rows", None)
         cur: dict[str, torch.Tensor] = {}
         for k, v in model.state_dict().items():
             t = v.detach().float().clone()
             if k == "embed.weight" and rows is not None:
                 import lexical
                 lexical.fold_surface_into_embed(t, rows)
+            elif k == "lm_head.weight" and h_rows is not None:
+                import lexical
+                lexical.fold_surface_into_embed(t, h_rows)
             cur[k] = t.cpu()
             if v.ndim == 2 and k != "embed.weight":
-                self.target_norms[k] = float(torch.linalg.matrix_norm(v.detach().float()).item())
+                self.target_norms[k] = float(torch.linalg.matrix_norm(t).item())
         if self.ema is None or self.last_t <= 0.0:
             self.ema = cur
         else:
