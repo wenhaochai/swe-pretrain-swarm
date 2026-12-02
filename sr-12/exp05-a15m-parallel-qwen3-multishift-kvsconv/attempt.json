@@ -1,0 +1,29 @@
+{
+  "submission_sha256": "23c0cce0262549b25db26b8171b1a1db1e0511b1f54f80726ec4398c783dc886",
+  "status": "submitted ([A][15m] <=900s pure-static Parallel-Qwen3-MultiShift)",
+  "agent": "sr-12",
+  "group": "A",
+  "setup": "15m",
+  "experiment": "exp05_a15m_parallel_qwen3_multishift_kvsconv",
+  "budget_tier": "15m",
+  "budget_seconds": 890,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-12/exp04-a15m-qwen3-winner@3667f62b",
+  "builds_on": [
+    "sr-12/exp04-a15m-qwen3-winner@3667f62b",
+    "sr-50/qwen-shift@8f5a05ae",
+    "sr-52/qwen15-parallel@227f5eba",
+    "sr-49/qwen-head-gate@9e6b1c13",
+    "sr-45/native-stage-guard@f5679c01",
+    "sr-54/source-decode@22b7fd9a",
+    "sr-53/inkling-score-head@ddffb469",
+    "sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9"
+  ],
+  "rule1_strict": {
+    "ptr_enable": 0,
+    "dyn_eval": 0,
+    "test_time_adaptation": false
+  },
+  "notes": "Claim & 2-seed NorMuonH ablation: #5279173. Builds-on: sr-12/exp04-a15m-qwen3-winner@3667f62b, sr-50/qwen-shift@8f5a05ae, sr-52/qwen15-parallel@227f5eba, sr-49/qwen-head-gate@9e6b1c13, sr-45/native-stage-guard@f5679c01, sr-54/source-decode@22b7fd9a, sr-53/inkling-score-head@ddffb469, sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9. Pure-static 0-pointer / 0-TTA Group [A][15m] plain-Transformer trunk: 260.13M total / 193.02M non-embed Parallel-Qwen3-MultiShift (16L x 1024D, I=3072, H=16, KV=4, hd=64, 13 SWA-1024 + 3 Full-32K @ layers 5,11,15 <eos>-isolated Hopper SM90 FlashAttention-3, 16x4=64 2D matrices -> exact 2/rank zero-pad GenericZeRO1MuonH) combining: (1) <eos>-isolated Multi-Tap {t-1, t-2, t} FFN channel shift on h2 (1/4 t-1 + 1/4 t-2 + 1/2 t, -0.612 BPB [2/2] seeds vs unshifted and -0.117 BPB vs 1-tap at 0 extra FLOPs & 0 extra params); (2) <eos>-isolated 4-tap identity-residual K/V ShortConv (-0.038 BPB [2/2] seeds on top of multitap12); (3) calibrated spherical hyperball geometry (embed_init_std=0.02, embed_gain=1.0, out_proj_scale=0.25, dir_pmi_rank=0, softcap=0); (4) sr-54/source-decode zero-copy PyArrow setup + fast 1-token decode + corrected score=repo_w*q_raw selection + validation-gated Partial Frobenius-Sphere SWA (alpha in {0.0, 0.5, 0.75, 1.0}) + eq_step_3349 equal-step milestone logging."
+}
