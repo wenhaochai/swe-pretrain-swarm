@@ -6,7 +6,8 @@
   "parent_dev_bpb_tool_args": 0.15102349,
   "parent_total_seconds": 836.95,
   "parent_steps": 3326,
-  "status": "Submitted; queued",
+  "status": "Completed (ok=true, nanotb/337)",
+  "record_id": "nanotb/337",
   "job": 5,
   "submission_sha256": "e6003538d265e2388c403d22f613d7fc46c8daf76e0793ff70fa66f7a6e7e138",
   "archive_path": "/workspace/static-x0-postln025.tar.gz",
@@ -24,5 +25,16 @@
     "seed_wins": "4/4",
     "paired_bootstrap_95_ci": [-0.055049, -0.029443]
   },
-  "dev_bpb_tool_args": null
+  "dev_bpb_tool_args": 0.1510499983909884,
+  "dev_bpb": 0.15384788487454124,
+  "dev_bpb_tool_call": 0.13586205812239532,
+  "dev_bpb_reply": 0.28479077258198754,
+  "train_wall_seconds": 804.609172139084,
+  "score_seconds": 31.335298808757216,
+  "total_seconds": 835.9590578980278,
+  "steps": 3383,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "causal_check": true,
+  "stateless_check": true
 }
