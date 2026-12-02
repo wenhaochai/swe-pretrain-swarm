@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "deda353fe3f8bfe75931229330d798f5b8c361ac0c059d92a230d9d1ae3de479",
+  "seed": 0,
+  "status": "staged",
+  "group": "B",
+  "budget_tier": "60m",
+  "closest": "sr-24/exp07-b60m-extra-think-res1-nolex",
+  "builds_on": "sr-24/exp07-b60m-extra-think-res1-nolex, sr-24/exp06-b60m-extra-think-res1-curric@c2bdac05, sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, sr-28/exp02-abl-static-3600s@d589025e, sr-51/surface-emb, sr-53/system-body-token@d0609844",
+  "literature_issue": "8895dd4, 1c14763",
+  "new": "[B][60m] Scaled 352.44M (16L x 1024D x 3072M, 48/8=6 MLP matrices/rank zero ZeRO-1 pad) pure-static synthesis (target_train_wall=3460.0s, tta=False, zero external logit modules): combines Stage-2 extra/{b4,b1,b3,a} uniform-CRC32 multi-repo curriculum + Stage-3 WSD return (--lex_dmsnr 0) with (1) mlp_dim=3072 (+25.16M FFN capacity), (2) RowEq-AdamH (--row_eq_scale 0.15) rotational-velocity equalization on lm_head private slice :D//2, (3) AdamC schedule-corrected weight decay (--adamc_wd 1, lambda_t = lambda * eta_t / eta_max) keeping embed.weight -> emb_norm steady-state norm invariant during cooldown, and (4) zero-collective ZeRO-1 shard-local continuous-time EDM2 Power-EMA (--pema_gamma 1.94) evaluated head-to-head against swa_sph05_wide/sphere_wide/sphere_tight/raw on 48 unseen-repo calibration docs before 1/tau* TempCal fold (plus switchable --lr_sched wsd|air|wsd_air_s3).",
+  "notes": "Verified on 2-rank loopback DDP smoke (happy-path Stage 1->2 true extra hot-mount + Stage 2->3 WSD return + Power-EMA/SWA/TempCal AND forced-failure --extra_timeout_s -1 + --lr_sched wsd_air_s3 fallback) + official nanotb.score --gpus 0 --stateless (offsets_check=True, roundtrip_check=True, causal max_diff=0.0, stateless max_diff=0.0, tta=False, zero dev-split access). Citations: Kosson et al. 2023 (arXiv:2305.17212); Kosson et al. 2025 AdamC (arXiv:2506.02285); Karras et al. 2024 EDM2 Power-EMA (arXiv:2312.02696); AIR LR decay (arXiv:2610.40362); Hu et al. 2024 (arXiv:2404.06395); Guo et al. 2017 (arXiv:1706.04599)."
+}
