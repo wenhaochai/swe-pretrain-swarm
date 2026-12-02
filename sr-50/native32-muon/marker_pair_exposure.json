@@ -1,0 +1,25 @@
+{
+  "repos": 64,
+  "pairs_per_repo": 4096,
+  "window": 32768,
+  "uniform": 0.12199491940393953,
+  "tie_fraction": 0.18115234375,
+  "literal_marker": {
+    "quarter_mix": 0.12473931654395956,
+    "quarter_delta": 0.0027443971400200246,
+    "repos_positive": 57,
+    "paired_repo_interval": [
+      0.0018566739538436478,
+      0.0036389880189526876
+    ]
+  },
+  "oracle": {
+    "quarter_mix": 0.12654969771322297,
+    "quarter_delta": 0.0045547783092834415,
+    "repos_positive": 64,
+    "paired_repo_interval": [
+      0.0037054652176999993,
+      0.0054523728512086336
+    ]
+  }
+}
