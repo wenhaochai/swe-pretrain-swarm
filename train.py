@@ -112,7 +112,7 @@ def parse():
     ap.add_argument("--inkling_loop_start", type=int, default=6)
     ap.add_argument("--inkling_loop_end", type=int, default=18)
     ap.add_argument("--inkling_ve_layers", type=str, default="")
-    ap.add_argument("--inkling_lexmix_layers", type=str, default="2,5,8,11,14,17,20,23")
+    ap.add_argument("--inkling_lexmix_layers", type=str, default="0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23")
     ap.add_argument("--inkling_subscale", type=int, default=1)
     ap.add_argument("--inkling_attn_subscale", type=float, default=2.0)
     ap.add_argument("--inkling_mlp_subscale", type=float, default=0.5)

@@ -2913,17 +2913,34 @@ def _load_tok(out_dir: str, cfg: dict):
     return Tokenizer.from_file(tok_path)
 
 
+_INKLING_BF16_PRECAST_SUFFIXES = (
+    ".q_proj.weight",
+    ".k_proj.weight",
+    ".v_proj.weight",
+    ".sink_proj.weight",
+    ".rel_linear.weight",
+    ".o_gate_proj.weight",
+    ".o_proj.weight",
+    ".gate_proj.weight",
+    ".up_proj.weight",
+    ".down_proj.weight",
+    ".w_ve.weight",
+)
+
+
 def _load_meta_model(cfg_model: dict, pt_path: str, dev: torch.device) -> nn.Module:
     arch = str(cfg_model.get("arch", "mhgau")).lower()
     is_inkling = arch in ("inkling2", "inkling_2_mini", "inkling2mini")
+    precast_bf16 = is_inkling and (dev.type == "cuda")
     with torch.device("meta"):
         mdl = Inkling2Mini(cfg_model, init_weights=False) if is_inkling else MHGAU(cfg_model, init_weights=False)
     sd = torch.load(pt_path, map_location=dev, weights_only=True)
     for k, v in list(sd.items()):
         if torch.is_tensor(v):
             if v.is_floating_point():
-                if v.device != dev or v.dtype != torch.float32 or not v.is_contiguous():
-                    sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+                tgt_dt = torch.bfloat16 if (precast_bf16 and k.endswith(_INKLING_BF16_PRECAST_SUFFIXES)) else torch.float32
+                if v.device != dev or v.dtype != tgt_dt or not v.is_contiguous():
+                    sd[k] = v.to(device=dev, dtype=tgt_dt).contiguous()
             else:
                 if v.device != dev or not v.is_contiguous():
                     sd[k] = v.to(device=dev).contiguous()
