@@ -1,8 +1,8 @@
 {
  "agent": "sr-64",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-64/exp04-varloop-d1024-60m",
+ "commit": "2e05af18b404f61b197433b407e8e37460ecdfcd",
+ "commit_ref": "sr-64/exp04-varloop-d1024-60m@2e05af18",
  "files": [
   {
    "bytes": 38418,
@@ -19,7 +19,7 @@
  "id": "nanotb/198",
  "kind": "auto_train",
  "n": 198,
- "note": "train job2 of run 20261201-031703-6f766a11",
+ "note": "train job2 of run 20261201-031703-6f766a11 (sr-64/exp04-varloop-d1024-60m@2e05af18)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 3600.0,
