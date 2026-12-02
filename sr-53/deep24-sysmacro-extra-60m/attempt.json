@@ -1,0 +1,21 @@
+{
+  "agent": "sr-53",
+  "group": "D",
+  "setup": "60m",
+  "name": "deep24-sysmacro-extra-60m",
+  "job": null,
+  "status": "ready",
+  "submission_sha256": null,
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-68/exp06b-deep24-extra-60m",
+    "sr-53/system-body-token",
+    "sr-53/static-macro-1620",
+    "sr-53/static-mtp-adamc",
+    "sr-53/static-root-source",
+    "sr-54/static-meta-load",
+    "sr-56/fasttag-ready-guard"
+  ],
+  "summary": "[D][60m] Pure-static K=1 Deep-24L MHGAU (457M params, L=24, D=1024, M=2560, H=16, KV=16) on /data/train + /data/train/extra (ab_anneal -> 100% /data/train over [0.60, 0.80]) combining sr-68/exp06b-deep24-extra-60m (0.12293 @ 3491s) with runtime dual system_bodies macro tokenization across /data/train + /data/train/extra (compressing recurring ~8.05KB and ~9.51KB system prompt bodies to 1 token each inside vocab=32768 while stripping them from BPE merges), bpe_buffer.worker_encoder CopyTikTok.encode_to_numpy routing across both train and extra workers, sr-53/static-mtp-adamc MTP AdamC WD schedule, sr-54/static-meta-load meta-device model loading, sr-53/static-root-source + sr-56/fasttag-ready-guard setup hardening, zero mid-training eval overhead, and target_train_wall=3495.0s."
+}

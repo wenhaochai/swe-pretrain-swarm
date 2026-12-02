@@ -69,6 +69,15 @@ SPECS_AB_ANNEAL = [
 ]
 
 
+def active_extra_subdirs(mode: str) -> List[str]:
+    specs = SPECS_AB_ANNEAL if str(mode) == "ab_anneal" else SPECS_A_ONLY
+    seen: List[str] = []
+    for sp in specs:
+        if sp[1] not in seen:
+            seen.append(sp[1])
+    return seen
+
+
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
     if pos < T:
         ids[pos] = eos_id
@@ -97,10 +106,12 @@ try:
 except Exception:
     pass
 
+from bpe_buffer import worker_encoder
 import model as M
 import train as TR
 
 ctok = M.CopyTikTok.load(ctok_json)
+enc_fn = worker_encoder(ctok)
 tagger = TR.ToolArgsTokenTagger(ctok)
 bos_id = int(ctok.bos_id)
 eos_id = int(ctok.eos_id)
@@ -170,15 +181,15 @@ def _encode_and_tag(tx: str):
         tx = tx[17:]
     if tx.endswith("<|end_of_text|>"):
         tx = tx[:-15]
-    ids_list = ctok.encode(tx)
-    if len(ids_list) < 64:
+    ids_arr = enc_fn(tx)
+    if len(ids_arr) < 64:
         return None
-    n = len(ids_list) + 2
+    n = len(ids_arr) + 2
     ids_i32 = np.empty(n, dtype=np.int32)
     ids_i32[0] = bos_id
-    ids_i32[1:-1] = ids_list
+    ids_i32[1:-1] = ids_arr
     ids_i32[-1] = eos_id
-    cats_u8 = tagger.tag_session_slice(ids_i32, 0, n)
+    cats_u8 = tagger.tag_session_slice(ids_i32[:-1], 0, n)
     return ids_i32.astype(np.uint16), cats_u8
 
 

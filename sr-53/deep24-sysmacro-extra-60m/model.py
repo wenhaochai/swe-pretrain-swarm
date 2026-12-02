@@ -86,6 +86,9 @@ CONFIG = dict(
 _FA3_CAPS = {}
 
 
+SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
+
+
 class CopyTikTok:
     """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets."""
 
@@ -97,17 +100,20 @@ class CopyTikTok:
         vocab_size: int,
         bos_id: int,
         eos_id: int,
+        system_bodies=None,
     ):
         import tiktoken
 
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
+        self.system_bodies = dict(system_bodies or {})
         self.special_tokens = dict(special_tokens)
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
         max_id = max(
             max(mergeable_ranks.values()) if mergeable_ranks else 0,
             max(special_tokens.values()) if special_tokens else 0,
+            max(self.system_bodies.values()) if self.system_bodies else 0,
             self.bos_id,
             self.eos_id,
         )
@@ -123,6 +129,9 @@ class CopyTikTok:
             pb[idx] = b_seq
         for s, idx in self.special_tokens.items():
             pb[idx] = s.encode("utf-8")
+        for body, idx in self.system_bodies.items():
+            pb[idx] = body.encode("utf-8")
+        self._header_ids = self._enc.encode(SYSTEM_HEADER, allowed_special="all")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
@@ -133,11 +142,45 @@ class CopyTikTok:
                 char_len[idx] = -1
         self.char_len = char_len
 
+    def _split_system(self, text: str):
+        bos = "<|begin_of_text|>"
+        start = len(bos) if text.startswith(bos) else 0
+        if self.system_bodies and text.startswith(SYSTEM_HEADER, start):
+            start_body = start + len(SYSTEM_HEADER)
+            end = text.find("<|eot_id|>", start_body, start_body + 32780)
+            if end >= 0:
+                idx = self.system_bodies.get(text[start_body:end])
+                if idx is not None:
+                    prefix = ([self.bos_id] if start else []) + self._header_ids + [idx]
+                    return prefix, text[end:]
+        return [], text
+
     def encode(self, text: str) -> list:
-        return self._enc.encode(text, allowed_special="all")
+        prefix, rest = self._split_system(text)
+        return prefix + self._enc.encode(rest, allowed_special="all")
+
+    def encode_to_numpy(self, text: str, allowed_special="all") -> np.ndarray:
+        prefix, rest = self._split_system(text)
+        enc_np = getattr(self._enc, "encode_to_numpy", None)
+        if enc_np is not None:
+            try:
+                tail = enc_np(rest, allowed_special=allowed_special)
+                if not prefix:
+                    return tail
+                out = np.empty(len(prefix) + len(tail), dtype=tail.dtype)
+                out[:len(prefix)] = prefix
+                out[len(prefix):] = tail
+                return out
+            except UnicodeEncodeError:
+                pass
+        return np.asarray(prefix + self._enc.encode(rest, allowed_special=allowed_special), dtype=np.uint32)
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
-        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        if not texts:
+            return []
+        pref, rest = zip(*(self._split_system(text) for text in texts))
+        tails = self._enc.encode_batch(list(rest), num_threads=max(1, int(num_threads)), allowed_special="all")
+        return [p + t for p, t in zip(pref, tails)]
 
     decode = _short_decode
 
@@ -190,6 +233,7 @@ class CopyTikTok:
             ordered[idx] = base64.b64encode(b_seq).decode("ascii")
         payload = {
             "type": "copy_tiktok",
+            "system_bodies": self.system_bodies,
             "pat_str": self.pat_str,
             "vocab_size": self.vocab_size,
             "bos_id": self.bos_id,
@@ -214,6 +258,7 @@ class CopyTikTok:
             pat_str=d["pat_str"],
             mergeable_ranks=mergeable_ranks,
             special_tokens={k: int(v) for k, v in d["special_tokens"].items()},
+            system_bodies={k: int(v) for k, v in (d.get("system_bodies") or {}).items()},
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
@@ -263,7 +308,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     if not isinstance(tok, CopyTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
-    specials_set = set(tok.special_tokens.values())
+    specials_set = set(tok.special_tokens.values()) | set(tok.system_bodies.values())
     mr = tok.mergeable_ranks
 
     # Pass 1: find all single-token RFC-8259 escape edges `u -> esc(u)`
@@ -894,7 +939,7 @@ class MHGAULayer(nn.Module):
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -910,7 +955,8 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self.reset_parameters()
+        if init_weights:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1476,7 +1522,22 @@ class _EnsembleM:
         return acc.view(B, T, -1)
 
 
+def _load_mhgau_state(model_cfg: dict, weights_path: str, dev: torch.device) -> MHGAU:
+    with torch.device("meta"):
+        m = MHGAU(model_cfg, init_weights=False)
+    sd = torch.load(weights_path, map_location=dev)
+    for k, v in list(sd.items()):
+        if torch.is_tensor(v) and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
+            sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+    m.load_state_dict(sd, assign=True)
+    m._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+    m._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
+    m.eval()
+    return m
+
+
 def load(out_dir, device):
+    dev = torch.device(device)
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
         cfg = json.load(f)
     custom_path = os.path.join(out_dir, "custom_tok.json")
@@ -1491,18 +1552,12 @@ def load(out_dir, device):
     if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
         members = []
         for mem in ens_cfg["members"]:
-            m_i = MHGAU(mem["model"]).to(device)
-            sd_i = torch.load(os.path.join(out_dir, mem["weights_file"]), map_location=device)
-            m_i.load_state_dict(sd_i)
-            m_i.eval()
-            members.append(_M(m_i, tok, device, mem["model"]["seq_len"]))
+            m_i = _load_mhgau_state(mem["model"], os.path.join(out_dir, mem["weights_file"]), dev)
+            members.append(_M(m_i, tok, dev, mem["model"]["seq_len"]))
         weights = ens_cfg.get("weights", [1.0 / len(members)] * len(members))
         inv_temps = ens_cfg.get("inv_temps", [1.0] * len(members))
         ctx = int(ens_cfg.get("seq_len", members[0].context))
-        return _EnsembleM(members, weights, inv_temps, tok, device, ctx)
+        return _EnsembleM(members, weights, inv_temps, tok, dev, ctx)
 
-    model = MHGAU(cfg["model"]).to(device)
-    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
-    model.load_state_dict(sd)
-    model.eval()
-    return _M(model, tok, device, cfg["model"]["seq_len"])
+    model = _load_mhgau_state(cfg["model"], os.path.join(out_dir, "model.pt"), dev)
+    return _M(model, tok, dev, cfg["model"]["seq_len"])

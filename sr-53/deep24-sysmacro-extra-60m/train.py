@@ -193,9 +193,9 @@ def parse():
     ap.add_argument("--swa_start", type=float, default=0.78)
     ap.add_argument("--swa_every", type=int, default=8)
     ap.add_argument("--val_docs", type=int, default=32)
-    ap.add_argument("--seen_eval_docs", type=int, default=16)
-    ap.add_argument("--eval_milestones", type=str, default="2500,5000,7500")
-    ap.add_argument("--target_train_wall", type=float, default=3440.0)
+    ap.add_argument("--seen_eval_docs", type=int, default=0)
+    ap.add_argument("--eval_milestones", type=str, default="")
+    ap.add_argument("--target_train_wall", type=float, default=3495.0)
     ap.add_argument("--members_json", type=str, default="")
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -616,6 +616,8 @@ def fit_copy_tokenizer(
     slice_toks: int = 4096,
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
+    extra_root: str = "",
+    extra_subdirs=(),
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -718,9 +720,58 @@ def fit_copy_tokenizer(
             if len(specials) >= 64:
                 break
 
+    # Discover recurring complete system bodies at runtime across train + active extra subsets
+    # (never a scored field; header/EOT stay literal; inference uses this fixed dictionary, no cache).
+    sys_counts = collections.Counter()
+    for idx in cand_idxs[:128]:
+        lo, hi = map(int, src_offs[idx])
+        if src_dec.eot_id is None:
+            continue
+        ends = np.flatnonzero(src_toks[lo:min(hi, lo + 16384)] == src_dec.eot_id)
+        if len(ends):
+            pref, _, _ = src_dec.decode_body(src_toks, lo, lo + int(ends[0]))
+            if pref.startswith(M.SYSTEM_HEADER):
+                body = pref[len(M.SYSTEM_HEADER):]
+                if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                    sys_counts[body] += 1
+
+    if extra_root and os.path.isdir(extra_root) and extra_subdirs:
+        import gzip
+        bos_lit = "<|begin_of_text|>"
+        eot_lit = "<|eot_id|>"
+        hdr_len = len(M.SYSTEM_HEADER)
+        for sub in extra_subdirs:
+            gz_path = os.path.join(extra_root, str(sub), "sessions.jsonl.gz")
+            if not os.path.isfile(gz_path):
+                continue
+            try:
+                with gzip.open(gz_path, "rt", encoding="utf-8", errors="replace") as f_gz:
+                    for l_i, line in enumerate(f_gz):
+                        if l_i >= 24:
+                            break
+                        try:
+                            tx = json.loads(line).get("text") or ""
+                        except Exception:
+                            continue
+                        st_off = len(bos_lit) if tx.startswith(bos_lit) else 0
+                        if tx.startswith(M.SYSTEM_HEADER, st_off):
+                            b0 = st_off + hdr_len
+                            b1 = tx.find(eot_lit, b0, b0 + 32780)
+                            if b1 >= 0:
+                                body = tx[b0:b1]
+                                if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                                    sys_counts[body] += 1
+            except Exception:
+                pass
+
+    bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
+
     chunks = []
     for s in texts:
         sc = s
+        for body in bodies:
+            if body in sc:
+                sc = sc.replace(body, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -729,7 +780,7 @@ def fit_copy_tokenizer(
     for span in tc_spans:
         chunks.append(span)
 
-    n_bpe = max(256, int(target_vocab) - len(specials))
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -762,6 +813,9 @@ def fit_copy_tokenizer(
         special_map[s] = nxt
         nxt += 1
 
+    system_bodies = {body: nxt + j for j, body in enumerate(bodies)}
+    nxt += len(bodies)
+
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
         vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
@@ -772,12 +826,16 @@ def fit_copy_tokenizer(
         pat_str=pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
+        system_bodies=system_bodies,
         vocab_size=vocab_size,
         bos_id=bos_id,
         eos_id=eos_id,
     )
 
-    for s in texts[:min(8, len(texts))]:
+    verify_samples = list(texts[:min(8, len(texts))]) + [
+        f"<|begin_of_text|>{M.SYSTEM_HEADER}{b}<|eot_id|>ok" for b in bodies
+    ]
+    for s in verify_samples:
         ids = ctok.encode(s)
         assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
         offs = ctok.token_offsets(s)
@@ -2678,145 +2736,163 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         args.data,
     )
     src_toks, src_offs = load_source_tokens(train_dir)
-    src_dec = SourceDecoder(tok_src_path)
+    src_dec = SourceDecoder(tok_src_path) if rank == 0 else None
     ready_flag = os.path.join(args.out, "_setup_ready.json")
 
     if rank == 0:
-        os.makedirs(args.out, exist_ok=True)
-        if os.path.exists(ready_flag):
-            try:
-                os.unlink(ready_flag)
-            except OSError:
-                pass
-
-        # 1. Launch `/usr/bin/gzip -dc` streaming metadata scanner IMMEDIATELY in background
-        meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
-
-        # 2. Fit IsoHomoCopyTikTok BPE across all 96 CPU cores
-        t_tok0 = time.perf_counter()
-        pre_hold_src = set()
-        if (args.val_docs > 0 or args.swa_enable) and len(src_offs) >= 128:
-            rng_h = np.random.default_rng((args.seed, 9911))
-            cand_pool = rng_h.choice(len(src_offs), size=min(128, len(src_offs) // 8), replace=False)
-            pre_hold_src = set(int(x) for x in cand_pool)
-        ctok = fit_copy_tokenizer(
-            src_toks, src_offs, src_dec,
-            target_vocab=args.target_vocab,
-            fit_docs=args.tok_fit_docs,
-            seed=args.seed,
-            exclude_src_set=pre_hold_src,
-            slice_toks=args.tok_fit_slice_toks,
-            max_mb=args.tok_fit_max_mb,
-            tc_frac=args.tok_fit_tc_frac,
-        )
-        ctok.save(os.path.join(args.out, "custom_tok.json"))
-        t_tok_fit = time.perf_counter() - t_tok0
-
-        # 3. Calibrate & run 64-worker forked fused `decode + repo_fb + encode + 9-cat pretag + hashes`
-        t_retok0 = time.perf_counter()
-        tagger = ToolArgsTokenTagger(ctok)
-        n_total = len(src_offs)
-        n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
-        n_workers = min(64, max(1, n_cpu - 2))
-
-        if 0 < args.max_steps <= 16 and args.seq_len < 8192:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
-            cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            for s_cal in cal_texts:
-                ctok.encode(s_cal)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * n_workers * 0.72)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
-            else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
-
-        doc_indices = (
-            np.linspace(0, n_total - 1, n_use, dtype=np.int64)
-            if n_use < n_total
-            else np.arange(n_total, dtype=np.int64)
-        )
-        eff_workers = min(n_workers, max(1, len(doc_indices)))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-
-        bounds = token_bounds(src_offs, doc_indices, eff_workers)
-        tasks_p1 = [(w_i, int(bounds[w_i]), int(bounds[w_i + 1])) for w_i in range(eff_workers)]
-        _FUSED_SETUP_CTX = (src_toks, src_offs, src_dec, ctok, tagger, doc_indices, tmp_dir)
         try:
-            if eff_workers > 1:
-                mp_ctx = multiprocessing.get_context("fork")
-                pool = mp_ctx.Pool(processes=eff_workers)
+            os.makedirs(args.out, exist_ok=True)
+            if os.path.exists(ready_flag):
                 try:
-                    res_p1 = pool.map(_fused_worker_pass1, tasks_p1)
-                    res_p1.sort(key=lambda x: x[0])
-                    sh_lens = [int(r[1].sum()) for r in res_p1]
-                    total_toks = int(sum(sh_lens))
+                    os.unlink(ready_flag)
+                except OSError:
+                    pass
+
+            # 1. Launch `/usr/bin/gzip -dc` streaming metadata scanner IMMEDIATELY in background
+            meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
+
+            # 2. Fit IsoHomoCopyTikTok BPE across all 96 CPU cores
+            t_tok0 = time.perf_counter()
+            pre_hold_src = set()
+            if (args.val_docs > 0 or args.swa_enable) and len(src_offs) >= 128:
+                rng_h = np.random.default_rng((args.seed, 9911))
+                cand_pool = rng_h.choice(len(src_offs), size=min(128, len(src_offs) // 8), replace=False)
+                pre_hold_src = set(int(x) for x in cand_pool)
+            ex_root_fit = os.path.join(train_dir, "extra")
+            if not os.path.isdir(ex_root_fit):
+                ex_root_fit = os.path.join(args.data, "extra")
+            ctok = fit_copy_tokenizer(
+                src_toks, src_offs, src_dec,
+                target_vocab=args.target_vocab,
+                fit_docs=args.tok_fit_docs,
+                seed=args.seed,
+                exclude_src_set=pre_hold_src,
+                slice_toks=args.tok_fit_slice_toks,
+                max_mb=args.tok_fit_max_mb,
+                tc_frac=args.tok_fit_tc_frac,
+                extra_root=(ex_root_fit if args.use_extra else ""),
+                extra_subdirs=(ED.active_extra_subdirs(args.extra_mode) if args.use_extra else ()),
+            )
+            ctok.save(os.path.join(args.out, "custom_tok.json"))
+            t_tok_fit = time.perf_counter() - t_tok0
+
+            # 3. Calibrate & run 64-worker forked fused `decode + repo_fb + encode + 9-cat pretag + hashes`
+            t_retok0 = time.perf_counter()
+            tagger = ToolArgsTokenTagger(ctok)
+            n_total = len(src_offs)
+            n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
+            n_workers = min(64, max(1, n_cpu - 2))
+
+            if 0 < args.max_steps <= 16 and args.seq_len < 8192:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
+            else:
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                for s_cal in cal_texts:
+                    ctok.encode(s_cal)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * n_workers * 0.72)
+                if est_wall_s <= args.retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
+
+            doc_indices = (
+                np.linspace(0, n_total - 1, n_use, dtype=np.int64)
+                if n_use < n_total
+                else np.arange(n_total, dtype=np.int64)
+            )
+            eff_workers = min(n_workers, max(1, len(doc_indices)))
+            est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+
+            bounds = token_bounds(src_offs, doc_indices, eff_workers)
+            tasks_p1 = [(w_i, int(bounds[w_i]), int(bounds[w_i + 1])) for w_i in range(eff_workers)]
+            _FUSED_SETUP_CTX = (src_toks, src_offs, src_dec, ctok, tagger, doc_indices, tmp_dir)
+            try:
+                if eff_workers > 1:
+                    mp_ctx = multiprocessing.get_context("fork")
+                    pool = mp_ctx.Pool(processes=eff_workers)
+                    try:
+                        res_p1 = pool.map(_fused_worker_pass1, tasks_p1)
+                        res_p1.sort(key=lambda x: x[0])
+                        sh_lens = [int(r[1].sum()) for r in res_p1]
+                        total_toks = int(sum(sh_lens))
+                        with open(os.path.join(tmp_dir, "merged.u16"), "wb") as f_m16:
+                            f_m16.truncate(total_toks * 2)
+                        with open(os.path.join(tmp_dir, "merged_cats.u8"), "wb") as f_m8:
+                            f_m8.truncate(total_toks)
+                        sh_offs = np.cumsum([0] + sh_lens[:-1])
+                        tasks_p2 = [(w_i, int(sh_offs[w_i]), sh_lens[w_i], tmp_dir) for w_i in range(eff_workers)]
+                        pool.map(_fused_worker_merge, tasks_p2)
+                    finally:
+                        pool.close()
+                        pool.join()
+                else:
+                    res_p1 = [_fused_worker_pass1(tasks_p1[0])]
+                    total_toks = int(res_p1[0][1].sum())
                     with open(os.path.join(tmp_dir, "merged.u16"), "wb") as f_m16:
                         f_m16.truncate(total_toks * 2)
                     with open(os.path.join(tmp_dir, "merged_cats.u8"), "wb") as f_m8:
                         f_m8.truncate(total_toks)
-                    sh_offs = np.cumsum([0] + sh_lens[:-1])
-                    tasks_p2 = [(w_i, int(sh_offs[w_i]), sh_lens[w_i], tmp_dir) for w_i in range(eff_workers)]
-                    pool.map(_fused_worker_merge, tasks_p2)
-                finally:
-                    pool.close()
-                    pool.join()
-            else:
-                res_p1 = [_fused_worker_pass1(tasks_p1[0])]
-                total_toks = int(res_p1[0][1].sum())
-                with open(os.path.join(tmp_dir, "merged.u16"), "wb") as f_m16:
-                    f_m16.truncate(total_toks * 2)
-                with open(os.path.join(tmp_dir, "merged_cats.u8"), "wb") as f_m8:
-                    f_m8.truncate(total_toks)
-                _fused_worker_merge((0, 0, total_toks, tmp_dir))
-        finally:
-            _FUSED_SETUP_CTX = None
+                    _fused_worker_merge((0, 0, total_toks, tmp_dir))
+            finally:
+                _FUSED_SETUP_CTX = None
 
-        flat_lens = np.concatenate([r[1] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.int64)
-        prompt_hashes = np.concatenate([r[2] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.uint64)
-        sess_hashes = np.concatenate([r[3] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.uint64)
-        repo_fb_list = []
-        for r in res_p1:
-            repo_fb_list.extend(r[4])
+            flat_lens = np.concatenate([r[1] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.int64)
+            prompt_hashes = np.concatenate([r[2] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.uint64)
+            sess_hashes = np.concatenate([r[3] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.uint64)
+            repo_fb_list = []
+            for r in res_p1:
+                repo_fb_list.extend(r[4])
 
-        ends = np.cumsum(flat_lens)
-        starts = np.empty_like(ends)
-        if len(ends) > 0:
-            starts[0] = 0
-            if len(ends) > 1:
-                starts[1:] = ends[:-1]
-        offs = np.stack([starts, ends], axis=1) if len(ends) > 0 else np.zeros((0, 2), dtype=np.int64)
-        np.save(os.path.join(tmp_dir, "offs.npy"), offs)
-        np.save(os.path.join(tmp_dir, "doc_indices.npy"), doc_indices)
-        np.save(os.path.join(tmp_dir, "prompt_hashes.npy"), prompt_hashes)
-        np.save(os.path.join(tmp_dir, "sess_hashes.npy"), sess_hashes)
+            ends = np.cumsum(flat_lens)
+            starts = np.empty_like(ends)
+            if len(ends) > 0:
+                starts[0] = 0
+                if len(ends) > 1:
+                    starts[1:] = ends[:-1]
+            offs = np.stack([starts, ends], axis=1) if len(ends) > 0 else np.zeros((0, 2), dtype=np.int64)
+            np.save(os.path.join(tmp_dir, "offs.npy"), offs)
+            np.save(os.path.join(tmp_dir, "doc_indices.npy"), doc_indices)
+            np.save(os.path.join(tmp_dir, "prompt_hashes.npy"), prompt_hashes)
+            np.save(os.path.join(tmp_dir, "sess_hashes.npy"), sess_hashes)
 
-        retok_s = round(time.perf_counter() - t_retok0, 2)
-        ready_info = {
-            "ts": time.time(),
-            "tmp_dir": tmp_dir,
-            "total_toks": int(total_toks),
-            "n_docs": int(len(offs)),
-            "n_total_docs": int(n_total),
-            "tok_fit_s": round(t_tok_fit, 2),
-            "retok_s": retok_s,
-            "workers": int(eff_workers),
-            "cal_mb_s_1c": round(cal_mb_s, 2),
-        }
-        tmp_flag = ready_flag + f".tmp.{os.getpid()}"
-        with open(tmp_flag, "w", encoding="utf-8") as f_rf:
-            json.dump(ready_info, f_rf)
-        os.replace(tmp_flag, ready_flag)
+            retok_s = round(time.perf_counter() - t_retok0, 2)
+            ready_info = {
+                "ts": time.time(),
+                "tmp_dir": tmp_dir,
+                "total_toks": int(total_toks),
+                "n_docs": int(len(offs)),
+                "n_total_docs": int(n_total),
+                "n_sys_bodies": int(len(ctok.system_bodies)),
+                "tok_fit_s": round(t_tok_fit, 2),
+                "retok_s": retok_s,
+                "workers": int(eff_workers),
+                "cal_mb_s_1c": round(cal_mb_s, 2),
+            }
+            tmp_flag = ready_flag + f".tmp.{os.getpid()}"
+            with open(tmp_flag, "w", encoding="utf-8") as f_rf:
+                json.dump(ready_info, f_rf)
+            os.replace(tmp_flag, ready_flag)
+        except BaseException as exc:
+            traceback.print_exc()
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                tmp_flag = ready_flag + f".err.{os.getpid()}"
+                with open(tmp_flag, "w", encoding="utf-8") as f_rf:
+                    json.dump({"ts": time.time(), "error": f"{type(exc).__name__}: {exc}"}, f_rf)
+                os.replace(tmp_flag, ready_flag)
+            except OSError:
+                pass
+            raise
     else:
         meta_scanner = None
         repo_fb_list = None
@@ -2835,6 +2911,8 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             time.sleep(0.04)
         if ready_info is None:
             raise RuntimeError("Timed out waiting for rank-0 pre-CUDA setup (_setup_ready.json)")
+        if "error" in ready_info:
+            raise RuntimeError(f"rank-0 pre-CUDA setup failed: {ready_info['error']}")
         tmp_dir = str(ready_info["tmp_dir"])
         total_toks = int(ready_info["total_toks"])
         t_tok_fit = float(ready_info["tok_fit_s"])
@@ -3182,7 +3260,7 @@ def _run_main():
                 surf_rows_all = LEX.surface_rows(
                     ctok.pb,
                     tagger.canon_lut,
-                    specials=(*ctok.special_tokens.values(), ctok.bos_id, ctok.eos_id),
+                    specials=(*ctok.special_tokens.values(), *ctok.system_bodies.values(), ctok.bos_id, ctok.eos_id),
                 ).to(device=device, dtype=torch.long)
             if args.use_in_surface:
                 model.surface_rows = surf_rows_all.clone()
@@ -3517,8 +3595,10 @@ def _run_main():
                         mtp_norm = mtp_flat_buf.norm()
                         mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
                         mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
+                        mtp_wd = 0.01 * (mtp_lr / max(1e-12, peak_mtp_lr))
                         for grp in mtp_opt.param_groups:
                             grp["lr"] = mtp_lr
+                            grp["weight_decay"] = mtp_wd
                         mtp_opt.step()
 
                 if do_prof:
@@ -3973,16 +4053,20 @@ def _run_main():
                 model.head_surface_rows = None
 
             # Distributed exact holdout `<tool_args>` log-prob collection for K-member calibration (`<1s`, zero `/data/dev`)
-            try:
-                lp_k, v_bytes_k = collect_member_val_logprobs(
-                    model, ctok, toks, cats_mmap, offs, val_eval_docs, CAL_INV_TEMPS, rank, world
-                )
-            except Exception as exc:
-                traceback.print_exc()
+            if len(member_specs) > 1:
+                try:
+                    lp_k, v_bytes_k = collect_member_val_logprobs(
+                        model, ctok, toks, cats_mmap, offs, val_eval_docs, CAL_INV_TEMPS, rank, world
+                    )
+                except Exception as exc:
+                    traceback.print_exc()
+                    lp_k = np.zeros((0, len(CAL_INV_TEMPS)), dtype=np.float32)
+                    v_bytes_k = 0
+                    if rank == 0:
+                        print(f"[m{m_idx}:{m_name}][cal] logprob collect failed: {exc}", flush=True)
+            else:
                 lp_k = np.zeros((0, len(CAL_INV_TEMPS)), dtype=np.float32)
                 v_bytes_k = 0
-                if rank == 0:
-                    print(f"[m{m_idx}:{m_name}][cal] logprob collect failed: {exc}", flush=True)
 
             weights_file = f"member_{m_idx}.pt" if len(member_specs) > 1 else "model.pt"
             save_err = None
