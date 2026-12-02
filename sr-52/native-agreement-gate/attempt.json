@@ -1,0 +1,1 @@
+{"group":"A","issue":"18f587e","submission_sha256":null,"dev_bpb":null,"notes":"Change only the gate input to the coordinatewise product of normalized entering residual and normalized attention output. Primary comparator query-only; same train windows, steps, panel and gate parameters. CPU only pending GPU receipt."}
