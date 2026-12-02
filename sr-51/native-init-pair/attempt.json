@@ -1,8 +1,9 @@
 {
   "group": "A",
-  "status": "cpu-native-initializer-screen-running",
+  "status": "positive-cpu-native-screen-not-submitted",
   "submission_sha256": null,
   "dev_bpb": null,
   "job": null,
-  "notes": "TRAIN-only matched diagnostic of a029756. Supplied Marin IDs and native Qwen3 initialization, MuonH and chunked all-position CE. CPU SDPA instead of FA3, d64/L2/T128; from scratch at two seeds, stock vs directed. Each training window stays inside one fixture session. No changes to official job 1."
+  "notes": "TRAIN-only matched diagnostic of a029756. Supplied Marin IDs and native Qwen3 initialization, MuonH and chunked all-position CE. CPU SDPA instead of FA3, d64/L2/T128; from scratch at two seeds, stock vs directed. Each training window stays inside one fixture session. No changes to official job 1.",
+  "decision": "Directed init won on the sampled argument targets of all 24 held TRAIN repos at both seeds. This is an early low-width CPU result, not official dev or equal-time evidence. A stock-init comparison at production scale would isolate its contribution to job 1."
 }
