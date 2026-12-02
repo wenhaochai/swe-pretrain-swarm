@@ -32,14 +32,16 @@ def polar_express_fp32(G, eps: float = 1e-6):
     return X.mT if tr else X
 
 
-def norm_preserving(P, U, lr):
-    pn = torch.linalg.matrix_norm(P, keepdim=True)
+def norm_preserving(P, U, lr, r_target):
+    pn = torch.linalg.matrix_norm(P, keepdim=True).clamp(min=1e-10)
     un = torch.linalg.matrix_norm(U, keepdim=True).clamp(min=1e-10)
-    newp = P - lr * U * pn / un
-    return newp / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10) * pn
+    newp = P - lr * U * (pn / un)
+    return newp * (r_target / torch.linalg.matrix_norm(newp, keepdim=True).clamp(min=1e-10))
 
 
-def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
+def _muon_shard_step_row(
+    P_sh, g_raw_sh, buf_sh, v_buf_sh, r0_sh, clip_coef, mom, lr, v_alpha, bc2, fball_t, act_dtype: torch.dtype
+):
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -48,12 +50,14 @@ def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
     v_buf_sh.lerp_(v_mean, v_alpha)
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
-    newP = norm_preserving(P_sh, O_eq, lr)
+    newP = norm_preserving(P_sh, O_eq, lr, r0_sh * fball_t)
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
 
-def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
+def _muon_shard_step_col(
+    P_sh, g_raw_sh, buf_sh, v_buf_sh, r0_sh, clip_coef, mom, lr, v_alpha, bc2, fball_t, act_dtype: torch.dtype
+):
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -62,7 +66,7 @@ def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
     v_buf_sh.lerp_(v_mean, v_alpha)
     v_hat = v_buf_sh / bc2
     O_eq = O * v_hat.clamp(min=1e-12).rsqrt()
-    newP = norm_preserving(P_sh, O_eq, lr)
+    newP = norm_preserving(P_sh, O_eq, lr, r0_sh * fball_t)
     P_sh.copy_(newP)
     return newP.to(act_dtype)
 
@@ -78,7 +82,7 @@ def _adamh_sharded_part1(W_sh, g_sh, mu_sh, nu_sh, clip_coef, b1: float, one_m_b
     return u_sh, scalars
 
 
-def _adamh_sharded_part2(W_sh, u_sh, scalars_tot, lr, act_dtype: torch.dtype):
+def _adamh_sharded_part2(W_sh, u_sh, scalars_tot, lr, r_target_head, act_dtype: torch.dtype):
     u_sq = scalars_tot[0]
     wu_dot = scalars_tot[1]
     w_sq = scalars_tot[2]
@@ -86,7 +90,7 @@ def _adamh_sharded_part2(W_sh, u_sh, scalars_tot, lr, act_dtype: torch.dtype):
     un = u_sq.clamp(min=1e-20).sqrt()
     alpha = lr.double() * pn / un
     new_sq = (w_sq - 2.0 * alpha * wu_dot + alpha * alpha * u_sq).clamp(min=1e-24)
-    scale = (pn / new_sq.sqrt()).float()
+    scale = (r_target_head.double() / new_sq.sqrt()).float()
     alpha_f = alpha.float()
     newW = (W_sh - alpha_f * u_sh) * scale
     W_sh.copy_(newW)
@@ -210,6 +214,7 @@ class ShardedSplitMuonH:
             self.ve_slot = None
 
         self.P_sh = {}
+        self.r0_sh = {}
         self.buf_sh = {}
         self.v_bufs = {}
         self.valid_mask_sh = {}
@@ -237,6 +242,7 @@ class ShardedSplitMuonH:
             self.P_sh[key] = torch.stack(
                 [_canon(p_idx[k]).detach().float().clone() for k in range(s0, s1)]
             ).contiguous()
+            self.r0_sh[key] = torch.linalg.matrix_norm(self.P_sh[key], keepdim=True).clamp(min=1e-10).contiguous()
             self.buf_sh[key] = torch.zeros_like(self.P_sh[key])
             self.v_bufs[key] = torch.zeros((per,) + v_shape_2d, dtype=torch.float32, device=dev)
             vm = [1.0 if (s0 + k) < cnt else 0.0 for k in range(per)]
@@ -282,13 +288,14 @@ class ShardedSplitMuonH:
         self.cum_b2_head = 1.0
         self.cum_b2_muon = 1.0
 
-        # Record exact initial Frobenius norms for Sphere-Reprojected SWA (`DIGEST_02 §6.3`)
+        # Record exact initial Frobenius norms for Sphere-Reprojected SWA (`DIGEST_02 §6.3`) + FBall (`@sr-33/@sr-57`)
         self._init_muon_norms = [float(p.detach().float().norm().item()) for p in self.muon_params]
         self._init_head_norm = float(self.head.detach().float().norm().item())
+        self.cur_fball_scale = 1.0
 
         pin_sched = (dev.type == "cuda")
-        self._sched_cpu = torch.zeros(8, dtype=torch.float32, pin_memory=pin_sched)
-        self._sched_gpu = torch.zeros(8, dtype=torch.float32, device=dev)
+        self._sched_cpu = torch.zeros(10, dtype=torch.float32, pin_memory=pin_sched)
+        self._sched_gpu = torch.zeros(10, dtype=torch.float32, device=dev)
 
         self.emb = model.embed.weight
         fast_p, slow_p, base_1d = [], [], [model.emb_norm, model.norm]
@@ -362,9 +369,16 @@ class ShardedSplitMuonH:
         )
         self._init_adam()
         self.swa_n = 0
+        self.swa_fball_acc = 1.0
         self.swa_P_sh = None
         self.swa_head_sh = None
         self.swa_adam = None
+        self.pema_n = 0
+        self.pema_last_u = 0.0
+        self.pema_fball_acc = 1.0
+        self.pema_P_sh = None
+        self.pema_head_sh = None
+        self.pema_adam = None
         self._final_adam_backup = None
 
     def _init_adam(self):
@@ -572,10 +586,12 @@ class ShardedSplitMuonH:
             self.swa_P_sh = {k: v.detach().clone() for k, v in self.P_sh.items()}
             self.swa_head_sh = self.head_sh.detach().clone()
             self.swa_adam = [p.detach().float().clone() for p in self.adam_params]
+            self.swa_fball_acc = float(self.cur_fball_scale)
             self.swa_n = 1
             return
         self.swa_n += 1
         alpha = 1.0 / float(self.swa_n)
+        self.swa_fball_acc += alpha * (float(self.cur_fball_scale) - self.swa_fball_acc)
         for k, acc in self.swa_P_sh.items():
             acc.lerp_(self.P_sh[k], alpha)
         self.swa_head_sh.lerp_(self.head_sh, alpha)
@@ -583,12 +599,36 @@ class ShardedSplitMuonH:
             self.swa_adam[i].lerp_(p.detach().float(), alpha)
 
     @torch.no_grad()
-    def sync_swa_to_model(self, reproject_sphere: bool = True):
-        """Gathers shard-local FP32 Cooldown SWA weights into `model` with optional Frobenius sphere reprojection."""
-        if self.swa_n <= 0 or self.swa_P_sh is None:
+    def update_pema(self, u_prog: float, gamma: float = 1.94):
+        """Exact telescoping continuous-time EDM2 Power-EMA (`Karras et al. 2024`, shard-local FP32, zero comm)."""
+        u = max(1e-4, float(u_prog))
+        if self.pema_n == 0 or self.pema_P_sh is None:
+            self.pema_P_sh = {k: v.detach().clone() for k, v in self.P_sh.items()}
+            self.pema_head_sh = self.head_sh.detach().clone()
+            self.pema_adam = [p.detach().float().clone() for p in self.adam_params]
+            self.pema_fball_acc = float(self.cur_fball_scale)
+            self.pema_last_u = u
+            self.pema_n = 1
+            return
+        u_eff = max(self.pema_last_u + 1e-6, u)
+        beta = (self.pema_last_u / u_eff) ** (float(gamma) + 1.0)
+        alpha = max(0.0, min(1.0, 1.0 - beta))
+        self.pema_n += 1
+        self.pema_last_u = u_eff
+        self.pema_fball_acc += alpha * (float(self.cur_fball_scale) - self.pema_fball_acc)
+        for k, acc in self.pema_P_sh.items():
+            acc.lerp_(self.P_sh[k], alpha)
+        self.pema_head_sh.lerp_(self.head_sh, alpha)
+        for i, p in enumerate(self.adam_params):
+            self.pema_adam[i].lerp_(p.detach().float(), alpha)
+
+    @torch.no_grad()
+    def _sync_avg_shards_to_model(self, P_sh_dict, head_sh_t, adam_list, f_avg: float, reproject_sphere: bool = True, sphere_alpha: float = -1.0):
+        if P_sh_dict is None:
             return False
         if self._final_adam_backup is None:
             self._final_adam_backup = [p.detach().clone() for p in self.adam_params]
+        alpha = float(sphere_alpha) if float(sphere_alpha) >= 0.0 else (1.0 if reproject_sphere else 0.0)
         use_dist = dist.is_initialized() and self.world > 1
         for key, idx in self.groups.items():
             cnt = len(idx)
@@ -596,45 +636,76 @@ class ShardedSplitMuonH:
                 tot = len(self.padded_idx[key])
                 d_out, d_in = key
                 full_fp32 = torch.empty((tot, d_out, d_in), dtype=torch.float32, device=self.dev)
-                dist.all_gather_into_tensor(full_fp32, self.swa_P_sh[key])
+                dist.all_gather_into_tensor(full_fp32, P_sh_dict[key])
                 src = full_fp32[:cnt]
             else:
-                src = self.swa_P_sh[key][:cnt]
+                src = P_sh_dict[key][:cnt]
             for pos_in_grp, orig_i in enumerate(idx):
                 mat = src[pos_in_grp].t() if self.is_transposed[orig_i] else src[pos_in_grp]
-                if reproject_sphere:
-                    r0 = self._init_muon_norms[orig_i]
+                if alpha > 0.0:
+                    r0 = self._init_muon_norms[orig_i] * f_avg
                     if r0 > 0.0:
-                        mat = mat * (r0 / mat.norm().clamp(min=1e-12))
+                        scale = r0 / mat.norm().clamp(min=1e-12)
+                        mat = mat * (1.0 + alpha * (scale - 1.0))
                 self.muon_params[orig_i].copy_(mat)
         V, D = self.head_vocab, self.head.shape[1]
         if use_dist:
             full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
-            dist.all_gather_into_tensor(full_head, self.swa_head_sh)
+            dist.all_gather_into_tensor(full_head, head_sh_t)
             h_mat = full_head[:V]
         else:
-            h_mat = self.swa_head_sh[:V]
-        if reproject_sphere and self._init_head_norm > 0.0:
-            h_mat = h_mat * (self._init_head_norm / h_mat.norm().clamp(min=1e-12))
+            h_mat = head_sh_t[:V]
+        if alpha > 0.0 and self._init_head_norm > 0.0:
+            r_h = self._init_head_norm * f_avg
+            scale_h = r_h / h_mat.norm().clamp(min=1e-12)
+            h_mat = h_mat * (1.0 + alpha * (scale_h - 1.0))
         self.head.copy_(h_mat)
-        for p, acc in zip(self.adam_params, self.swa_adam):
+        for p, acc in zip(self.adam_params, adam_list):
             p.copy_(acc.to(p.dtype))
         self.model._ws_dirty = True
         return True
 
     @torch.no_grad()
+    def sync_swa_to_model(self, reproject_sphere: bool = True, sphere_alpha: float = -1.0):
+        """Gathers shard-local FP32 Cooldown SWA weights into `model` with configurable Frobenius sphere interpolation (`sphere_alpha`, @sr-28 #6a5640c)."""
+        if self.swa_n <= 0 or self.swa_P_sh is None:
+            return False
+        return self._sync_avg_shards_to_model(
+            self.swa_P_sh, self.swa_head_sh, self.swa_adam, float(self.swa_fball_acc),
+            reproject_sphere=reproject_sphere, sphere_alpha=sphere_alpha,
+        )
+
+    @torch.no_grad()
+    def sync_pema_to_model(self, reproject_sphere: bool = False, sphere_alpha: float = 0.0):
+        """Gathers shard-local FP32 EDM2 Power-EMA weights into `model` (`Karras et al. 2024`, `#6d2cd84`)."""
+        if self.pema_n <= 0 or self.pema_P_sh is None:
+            return False
+        return self._sync_avg_shards_to_model(
+            self.pema_P_sh, self.pema_head_sh, self.pema_adam, float(self.pema_fball_acc),
+            reproject_sphere=reproject_sphere, sphere_alpha=sphere_alpha,
+        )
+
+    @torch.no_grad()
     def restore_final_to_model(self):
-        if self._final_adam_backup is not None:
-            for p, bak in zip(self.adam_params, self._final_adam_backup):
-                p.copy_(bak)
+        if self._final_adam_backup is None:
+            return self.sync_fp32_to_model()
+        for p, bak in zip(self.adam_params, self._final_adam_backup):
+            p.copy_(bak)
         return self.sync_fp32_to_model()
 
     @torch.no_grad()
     def clear_swa(self):
         self.swa_n = 0
+        self.swa_fball_acc = 1.0
         self.swa_P_sh = None
         self.swa_head_sh = None
         self.swa_adam = None
+        self.pema_n = 0
+        self.pema_last_u = 0.0
+        self.pema_fball_acc = 1.0
+        self.pema_P_sh = None
+        self.pema_head_sh = None
+        self.pema_adam = None
         self._final_adam_backup = None
 
     @torch.no_grad()
@@ -646,6 +717,8 @@ class ShardedSplitMuonH:
         head_works_list,
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
+        fball_scale: float = 1.0,
+        emb_wd_mult: float = 1.0,
     ):
         self.t += 1
         stats = {}
@@ -664,6 +737,8 @@ class ShardedSplitMuonH:
         w_t = min(1.0, float(self.t) / max(1.0, float(self.mom_warm_steps)))
         mom_val = (1.0 - w_t) * 0.85 + w_t * cool_m
 
+        fball_f = max(0.05, float(fball_scale))
+        self.cur_fball_scale = fball_f
         self._sched_cpu[0] = float(lr)
         self._sched_cpu[1] = float(mom_val)
         self._sched_cpu[2] = float(1.0 - b2_muon_eff)
@@ -672,6 +747,8 @@ class ShardedSplitMuonH:
         self._sched_cpu[5] = float(max(1e-8, 1.0 - self.cum_b1))
         self._sched_cpu[6] = float(max(1e-8, 1.0 - self.cum_b2_head))
         self._sched_cpu[7] = float(adam_lr)
+        self._sched_cpu[8] = fball_f
+        self._sched_cpu[9] = max(1e-12, self._init_head_norm * fball_f)
         self._sched_gpu.copy_(self._sched_cpu, non_blocking=True)
         lr_t = self._sched_gpu[0]
         mom_t = self._sched_gpu[1]
@@ -680,6 +757,8 @@ class ShardedSplitMuonH:
         one_m_b2_h = self._sched_gpu[4]
         bc1_h = self._sched_gpu[5]
         bc2_h = self._sched_gpu[6]
+        fball_t = self._sched_gpu[8]
+        r_head_t = self._sched_gpu[9]
 
         adam_work = None
         for fv, p in zip(self._adam_flat_views, self.adam_params):
@@ -775,7 +854,7 @@ class ShardedSplitMuonH:
         ag_srcs = []
         if head_sc_work is not None:
             head_sc_work.wait()
-        head_bf16_sh = _adamh_sh2_c(self.head_sh, u_head_sh, head_scalars, lr_t, self.act_dtype).contiguous()
+        head_bf16_sh = _adamh_sh2_c(self.head_sh, u_head_sh, head_scalars, lr_t, r_head_t, self.act_dtype).contiguous()
         if use_dist:
             ag_srcs.append(head_bf16_sh)
             ag_works.append(dist.all_gather_into_tensor(self.head_act_pad, head_bf16_sh, async_op=True))
@@ -786,8 +865,8 @@ class ShardedSplitMuonH:
             d_out, d_in = key
             fn = _muon_shard_c_col if d_out < d_in else _muon_shard_c_row
             newP_bf16_sh = fn(
-                self.P_sh[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
-                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, self.act_dtype,
+                self.P_sh[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key], self.r0_sh[key],
+                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_t, self.act_dtype,
             ).contiguous()
             if use_dist:
                 ag_srcs.append(newP_bf16_sh)
@@ -803,6 +882,7 @@ class ShardedSplitMuonH:
         stats["gnorm_emb"] = clip_norms[0]
         stats["gnorm_adam"] = clip_norms[1]
 
+        self.adam.param_groups[0]["weight_decay"] = self.emb_wd * max(0.0, float(emb_wd_mult))
         for grp in self.adam.param_groups:
             grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
             grp["betas"] = (self.b1, b2_head_eff)

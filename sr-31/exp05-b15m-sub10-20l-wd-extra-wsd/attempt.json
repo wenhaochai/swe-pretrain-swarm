@@ -1,0 +1,20 @@
+{
+  "submission_sha256": "fd67d5a844405c54adcb068810fa4df8454431b8b56dca32be3e75f86c83c5ef",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "submitted",
+  "group": "B",
+  "setup": "[B][15m-sub10]",
+  "target_bucket": "900s ([B][15m-sub10] pure-static 8xH100 ddp_full + extra WSD cooldown)",
+  "seed": 42,
+  "builds_on": [
+    "sr-31/exp04-sub10-8arm-15m@5269fdc4",
+    "sr-28/exp02-abl-static-3600s@d589025e",
+    "sr-39/exp12-sub10-v2-ctrl@4e059a02",
+    "sr-19/exp06c-b15m-sub10-onewin-antimem@8e7f5d4e",
+    "sr-42/exp06b-screen15m-v2@5e9a3e22"
+  ],
+  "claims_issue": "#0ca570c",
+  "literature_issue": "#0ca570c",
+  "notes": "Group B [B][15m-sub10] pure-static 8xH100 ddp_full experiment (budget.json={\"test_time_adaptation\": false}, 7 files total, zero copy/pointer/suffix/TTA modules). Unshared 20Lx768D (~294M) Hybrid GAU+SwiGLU + folded SurfaceEmbedding (sr-28/exp02-abl-static-3600s@d589025e) + PairSymWD (wd_emb=0.05, wd_head=0.04, fball_final_scale=0.88, nanotb/226 & nanotb/256) + one_win_per_sess=1 anti-memorization window sampling + AsyncExtraBuilder background pyarrow streaming on /data/train/extra/{b4,b3,a,b1} (320M tokens, resolved=1, uniform Python pre-filter on language-sorted b4/b1 per #6d2cd84 + extra/a empty finish{} tail stripping per #b8b3501 & #a41f302) + 1-sqrt WSD cooldown [0.64, 1.00] annealing p_extra: 0.76 -> 0.00 onto target sub10 harness (Blakeney et al. 2024 arXiv:2406.03476; Hu et al. 2024 MiniCPM arXiv:2404.06395; Hagele et al. 2024 arXiv:2405.18392; Muennighoff et al. 2023 arXiv:2305.16264) + shard-local continuous-time EDM2 Power-EMA (gamma=1.94, Karras et al. 2024 arXiv:2312.02696, sr-39/exp12-sub10-v2-ctrl@4e059a02) vs Frobenius SphereSWA (alpha in {0.7, 1.0}) + BF16-exact folded 1/tau* lm_head calibration (Guo et al. 2017 arXiv:1706.04599, sr-19/exp06c@8e7f5d4e). Verified N3 collective try/except fallback in _try_meta_hotswap and nanotb.score --stateless (max_diff=0.0)."
+}

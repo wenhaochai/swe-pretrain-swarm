@@ -21,9 +21,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+import lexical as LEX
 import triton_kernels as TK
 
 BOS_ID, EOS_ID = 128000, 128001
+SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
 
 ISO_HOMO_COPY_BPE_PAT = (
     r'[\r\n]+ *\p{N}{1,6}\t|'
@@ -73,6 +75,7 @@ CONFIG = dict(
     ctw0_bias_init=-2.0,
     holo_gammas=(0.35, 0.65, 0.82),
     atom_init=0.25,
+    attn_out_init_scale=1.0,
     window_schedule=(1024, 2048, 4096, 8192, 2048, -1),
     window_pattern="SSSL",
     short_window=2048,
@@ -127,17 +130,21 @@ class CopyTikTok:
         vocab_size: int,
         bos_id: int,
         eos_id: int,
+        system_bodies: dict = None,
     ):
         import tiktoken
 
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
         self.special_tokens = dict(special_tokens)
+        self.system_bodies = {str(k): int(v) for k, v in (system_bodies or {}).items()}
+        self._sys_hdr_id = self.special_tokens.get(SYSTEM_HEADER)
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
         max_id = max(
             max(mergeable_ranks.values()) if mergeable_ranks else 0,
-            max(special_tokens.values()) if special_tokens else 0,
+            max(self.special_tokens.values()) if self.special_tokens else 0,
+            max(self.system_bodies.values()) if self.system_bodies else 0,
             self.bos_id,
             self.eos_id,
         )
@@ -148,13 +155,18 @@ class CopyTikTok:
             mergeable_ranks=mergeable_ranks,
             special_tokens=self.special_tokens,
         )
+        self._has_enc_np = hasattr(self._enc, "encode_to_numpy")
         pb = [b""] * self.vocab_size
         for b_seq, idx in mergeable_ranks.items():
             pb[idx] = b_seq
         for s, idx in self.special_tokens.items():
             pb[idx] = s.encode("utf-8")
+        for s, idx in self.system_bodies.items():
+            pb[idx] = s.encode("utf-8")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
+        # Group D @sr-56 (sr-56/singleton-offsets@8c649d3c): O(1) singleton decode table for nanotb.score
+        self.single_text = tuple(b.decode("utf-8", errors="replace") for b in pb)
         char_len = [-1] * self.vocab_size
         for idx, b in enumerate(pb):
             try:
@@ -162,46 +174,111 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 char_len[idx] = -1
         self.char_len = char_len
+        self.char_len_np = np.asarray(char_len, dtype=np.int32)
+
+    def _split_system(self, text: str):
+        # Group D @sr-53 (sr-53/system-body-token@d0609844): lossless frequent system-prompt body macro token
+        if not self.system_bodies or self._sys_hdr_id is None or not text.startswith(SYSTEM_HEADER):
+            return (), text
+        end = text.find("<|eot_id|>", len(SYSTEM_HEADER))
+        if end < 0:
+            return (), text
+        body_id = self.system_bodies.get(text[len(SYSTEM_HEADER) : end])
+        if body_id is None:
+            return (), text
+        return (self._sys_hdr_id, body_id), text[end:]
 
     def encode(self, text: str) -> list:
-        return self._enc.encode(text, allowed_special="all")
+        prefix, rest = self._split_system(text)
+        tail = self._enc.encode(rest, allowed_special="all")
+        return [*prefix, *tail] if prefix else tail
+
+    def encode_array(self, text: str) -> np.ndarray:
+        # Group D @sr-56 (sr-56/fasttag-array-encode@352074a9): zero-Python-list numpy BPE encode
+        prefix, rest = self._split_system(text)
+        if self._has_enc_np:
+            try:
+                arr = self._enc.encode_to_numpy(rest, allowed_special="all")
+            except UnicodeEncodeError:
+                safe = rest.encode("utf-8", errors="surrogatepass").decode("utf-8", errors="replace")
+                arr = self._enc.encode_to_numpy(safe, allowed_special="all")
+        else:
+            try:
+                arr = np.asarray(self._enc.encode(rest, allowed_special="all"), dtype=np.uint32)
+            except UnicodeEncodeError:
+                safe = rest.encode("utf-8", errors="surrogatepass").decode("utf-8", errors="replace")
+                arr = np.asarray(self._enc.encode(safe, allowed_special="all"), dtype=np.uint32)
+        if not prefix:
+            return arr
+        out = np.empty(len(prefix) + len(arr), dtype=arr.dtype)
+        out[: len(prefix)] = prefix
+        out[len(prefix) :] = arr
+        return out
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
-        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        if not self.system_bodies:
+            return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        parts = [self._split_system(t) for t in texts]
+        tails = self._enc.encode_batch([r for _, r in parts], num_threads=max(1, int(num_threads)), allowed_special="all")
+        return [[*p, *t] if p else t for (p, _), t in zip(parts, tails)]
 
     def decode(self, ids) -> str:
-        # Group D sr-54 #12306ca: fast small-sequence detokenization branch for nanotb.score boundary checks
+        # Group D @sr-54 (#12306ca) + @sr-56 (8c649d3c): O(1) n=1/n=2 fast path + Rust multi-token decode
         n = len(ids)
         if n == 0:
             return ""
-        pb = self.pb
         if n == 1:
-            return pb[int(ids[0])].decode("utf-8", errors="replace")
-        return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
+            return self.single_text[int(ids[0])]
+        if n == 2:
+            i0, i1 = int(ids[0]), int(ids[1])
+            cl = self.char_len
+            if cl[i0] >= 0 and cl[i1] >= 0:
+                st = self.single_text
+                return st[i0] + st[i1]
+            pb = self.pb
+            return (pb[i0] + pb[i1]).decode("utf-8", errors="replace")
+        ids_l = ids if isinstance(ids, list) else [int(i) for i in ids]
+        try:
+            return self._enc.decode(ids_l, errors="replace")
+        except KeyError:
+            pb = self.pb
+            return b"".join(pb[int(i)] for i in ids_l).decode("utf-8", errors="replace")
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
             return self.special_tokens[s]
+        if s in self.system_bodies:
+            return self.system_bodies[s]
         b = s.encode("utf-8")
         return self.mergeable_ranks.get(b)
 
-    def token_offsets(self, text: str) -> list:
-        ids = self.encode(text)
-        n = len(ids)
+    def token_offsets(self, text: str):
+        # Group D @sr-56 (8c649d3c): zero-Python-loop vectorized (n, 2) int64 offsets for nanotb.score
+        if not text:
+            return np.zeros((0, 2), dtype=np.int64)
+        ids_arr = self.encode_array(text)
+        n = int(ids_arr.shape[0])
         if n == 0:
-            return []
-        clen = self.char_len
+            return np.zeros((0, 2), dtype=np.int64)
+        cl = self.char_len_np[ids_arr]
+        out = np.empty((n, 2), dtype=np.int64)
+        if int(cl.min()) >= 0:
+            np.cumsum(cl, dtype=np.int64, out=out[:, 1])
+            out[0, 0] = 0
+            if n > 1:
+                out[1:, 0] = out[:-1, 1]
+            return out
         pb = self.pb
-        out = [None] * n
         pos = 0
         buf = b""
         read = 0
-        for i, tid in enumerate(ids):
+        for i, tid in enumerate(ids_arr.tolist()):
             if not buf:
-                cl = clen[tid]
-                if cl >= 0:
-                    end = pos + cl
-                    out[i] = (pos, end)
+                c = int(cl[i])
+                if c >= 0:
+                    end = pos + c
+                    out[i, 0] = pos
+                    out[i, 1] = end
                     pos = end
                     read = i + 1
                     continue
@@ -211,14 +288,14 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            out[read : i + 1, 0] = pos
+            out[read : i + 1, 1] = end
             pos = end
             buf = b""
             read = i + 1
         if read < n:
-            for j in range(read, n):
-                out[j] = (pos, pos)
+            out[read:n, 0] = pos
+            out[read:n, 1] = pos
         return out
 
     def save(self, path: str):
@@ -233,6 +310,7 @@ class CopyTikTok:
             "bos_id": self.bos_id,
             "eos_id": self.eos_id,
             "special_tokens": self.special_tokens,
+            "system_bodies": self.system_bodies,
             "tokens_b64": ordered,
         }
         tmp = path + f".tmp.{os.getpid()}"
@@ -255,6 +333,7 @@ class CopyTikTok:
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
+            system_bodies={k: int(v) for k, v in d.get("system_bodies", {}).items()},
         )
 
 
@@ -959,11 +1038,35 @@ class MHGAU(nn.Module):
         self.lm_head = nn.Linear(D, V, bias=False)
         # (B31-1b) Static folded cross-repo specificity prior logit bias (`0.0 s` inference cost!)
         self.register_buffer("logit_bias", torch.zeros(V, dtype=torch.float32))
+        # Compile-away SurfaceEmbedding row lookup (`@sr-51`); folded into `embed.weight` after training/SWA
+        self.register_buffer("surface_rows", None, persistent=False)
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
         self._packed_ws = None
         self._ws_dirty = True
         self.reset_parameters()
+
+    def set_surface_rows(self, rows):
+        if rows is None:
+            self.surface_rows = None
+        else:
+            self.surface_rows = rows.to(device=self.embed.weight.device, dtype=torch.long).contiguous()
+
+    def embed_tokens(self, ids: torch.Tensor) -> torch.Tensor:
+        if self.surface_rows is not None:
+            return LEX.embed(ids, self.embed.weight, self.surface_rows)
+        return self.embed(ids)
+
+    @torch.no_grad()
+    def fold_surface_rows(self) -> bool:
+        if self.surface_rows is None:
+            return False
+        V = int(self.embed.weight.shape[0])
+        ids = torch.arange(V, device=self.embed.weight.device, dtype=torch.long)
+        folded = LEX.embed(ids, self.embed.weight, self.surface_rows)
+        self.embed.weight.copy_(folded)
+        self.surface_rows = None
+        return True
 
     def get_visit_provider(self, v_idx: int):
         ex_i = self._visit_extra_idx[v_idx]
@@ -1051,6 +1154,7 @@ class MHGAU(nn.Module):
         else:
             res_post_init = 1.0
 
+        attn_out_scale = float(self.c.get("attn_out_init_scale", 1.0))
         for blk in self.layers:
             for lin in (blk.w_u, blk.w_v, blk.w_q, blk.w_k, blk.w_o, blk.w_ve):
                 lin.weight.copy_(tn(lin.weight.shape) / math.sqrt(lin.weight.shape[1]))
@@ -1089,7 +1193,7 @@ class MHGAU(nn.Module):
                 blk.b_ctw1.zero_()
                 blk.s_iso.fill_(blk.s_iso_init)
             blk.input_layernorm.fill_(1.0)
-            blk.post_gau_layernorm.fill_(res_post_init)
+            blk.post_gau_layernorm.fill_(res_post_init * attn_out_scale)
             if blk.mlp_dim > 0:
                 for lin in (blk.w_gate, blk.w_up, blk.w_down):
                     lin.weight.copy_(tn(lin.weight.shape) / math.sqrt(lin.weight.shape[1]))
@@ -1103,7 +1207,7 @@ class MHGAU(nn.Module):
             if vp.skip_scale is not None:
                 vp.skip_scale.fill_(1.0)
             vp.input_layernorm.fill_(1.0)
-            vp.post_gau_layernorm.fill_(res_post_init)
+            vp.post_gau_layernorm.fill_(res_post_init * attn_out_scale)
             if vp.mlp_layernorm is not None:
                 vp.mlp_layernorm.fill_(1.0)
                 vp.post_mlp_layernorm.fill_(res_post_init)
@@ -1144,7 +1248,7 @@ class MHGAU(nn.Module):
             or (TK._TRITON_CPU and TK._HAS_TRITON)
         )
         dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw = self.embed(ids_flat).to(dt)
+        raw = self.embed_tokens(ids_flat).to(dt)
         dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
 
         V_log = self.n_visits
