@@ -1,10 +1,10 @@
 {
-  "status": "queued",
+  "status": "completed",
   "job": 2,
   "budget_seconds": 9000,
-  "reached": null,
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "reached": false,
+  "dev_bpb_tool_args": 0.20924064112636942,
+  "total_seconds": 776.1842893431894,
   "submission_sha256": "6b5531e9898d2c7f7742737a8acac5b30a8803d932f8f6a3d0c29a196b1d01c3",
   "archive_bytes": 13160,
   "builds_on": "sr-50/native32-muon@0e90aed7",
@@ -14,6 +14,21 @@
   "gate": "at least 3 of 4 lower at 96 updates: passed",
   "checks": "CPU reference passed four routed CE loss/gradient regimes, normalization, checkpoint reload, roundtrip, causality and interleaved repeatability.",
   "two_rank_check": "CPU Gloo, 3 synthetic MuonH updates. Broadcast ordinal/bias, averaged gradients (including sparse embedding), and updated weights matched serial two-shard reference. Replicas were bitwise identical after each update. No NCCL/FA3 check.",
-  "held_repos_improved_after_seed_average": [7, 7],
-  "notes": "Two independent TRAIN repo panels, not dev. Stock official parent is unbiased so comparison tests both hierarchy and prior. TRAIN top-4096 coverage 83.4243%; 4805.94 expected rows per target vs 128256, not measured speed. No TTA; scoring returns the full vocabulary."
+  "held_repos_improved_after_seed_average": [
+    7,
+    7
+  ],
+  "notes": "Two independent TRAIN repo panels, not dev. Stock official parent is unbiased so comparison tests both hierarchy and prior. TRAIN top-4096 coverage 83.4243%; 4805.94 expected rows per target vs 128256, not measured speed. No TTA; scoring returns the full vocabulary.",
+  "ok": true,
+  "dev_bpb": 0.2024257548665888,
+  "train_wall_seconds": 729.5642335969023,
+  "score_seconds": 46.60495762922801,
+  "over_budget": false,
+  "steps": 4630,
+  "dev_access": [],
+  "causal_check": true,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "stateless_check": true,
+  "official_comparison": "Against sr-50/native32-muon@187d1b275: -0.01197627 tool-args BPB at 4630 vs 3094 updates (+49.64%) in 776.18 vs 772.07 s. Same training deadline; prior, hierarchy and updates jointly differ."
 }
