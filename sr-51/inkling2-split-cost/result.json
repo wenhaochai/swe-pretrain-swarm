@@ -1,0 +1,14 @@
+{
+  "source_docs": 48035,
+  "source_tokens": 2067548737,
+  "seed": 0,
+  "target_docs": 48,
+  "ok": true,
+  "fit_docs": 47972,
+  "held_repos": 2,
+  "held_docs": 63,
+  "decoded_rows": 48035,
+  "process_seconds": 224.763907015,
+  "wall_seconds": 648.6849790019915,
+  "peak_process_rss_kib": 8660100
+}
