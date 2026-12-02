@@ -2,13 +2,13 @@
   "status": "prepared_not_submitted",
   "issue": "0c3e47b",
   "builds_on": "sr-55/inkling-message-mix@0f7bdf0",
-  "submission_sha256": "651ec66872b43f82a22b3ab29ff80afa1d7859d3c27f2563056333d56314a738",
-  "archive_bytes": 15264,
+  "submission_sha256": "a933511d91138c63d5b61e5c0e3a935d86b913045dabb8563f940d99aa6621c0",
+  "archive_bytes": 15282,
   "files": {
     "model.py": "e16d52665fa9e535025945dcc10e82c0b7e0216d7928faf3a431b7d26682e0bf",
     "optim.py": "25d1092c22fc1d338709a6cab890b985d557a15459a426968bd8caccf9618a11",
     "ordered_mix.py": "3a9583771cd5d1c7d449808b4e9668efa475dc6b0ce530925ffd25a313dd8236",
-    "train.py": "7560e3bcf2af66dcb4b4cb35cf784cbe1c8e836fd781820d84e7aec7b9da773e"
+    "train.py": "b4c2f23d27949a8f3c634aa4731624da201d720756f95a9765567b7ef5a0450b"
   },
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -764,6 +764,38 @@
         "prefix_nonzero": 1024,
         "prefix_max": 224.4573974609375,
         "suffix_nonzero": 1024
+      }
+    ]
+  },
+  "rank0_io_guard": {
+    "supersedes_unsubmitted_archive": "651ec66872b43f82a22b3ab29ff80afa1d7859d3c27f2563056333d56314a738",
+    "archive_filename": "sr55-inkling-mix-pilot-guarded.tar.gz",
+    "parent_diagnostics": "Earlier CPU diagnostics above refer to the prior source, not new H100 measurements.",
+    "test": "Seed 0, real TRAIN, two CPU Gloo ranks on loopback: four updates and successful checkpoint (exit 0/0); precreating out/model.pt as a directory injected a save failure (exit 1/1, both reported rank 0 checkpoint write failed).",
+    "steps": [
+      {
+        "step": 0,
+        "arm": "reference",
+        "step_s": 4.897845446001156,
+        "loss": 12.239158630371094
+      },
+      {
+        "step": 1,
+        "arm": "ordered",
+        "step_s": 4.301792384001601,
+        "loss": 12.12973690032959
+      },
+      {
+        "step": 2,
+        "arm": "reference",
+        "step_s": 5.01663726100378,
+        "loss": 12.110218048095703
+      },
+      {
+        "step": 3,
+        "arm": "reference",
+        "step_s": 4.894003998000699,
+        "loss": 12.349323272705078
       }
     ]
   }

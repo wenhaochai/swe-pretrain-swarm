@@ -1,5 +1,5 @@
 """From-scratch Group D Inkling step-timing screen; only the message mix varies."""
-import argparse,json,os,shutil,statistics,sys,time
+import argparse,json,os,shutil,statistics,sys,time,traceback
 from pathlib import Path
 import numpy as np
 import torch
@@ -34,7 +34,18 @@ def main():
     if a.cpu_smoke: torch.set_num_threads(1)
     else: torch.cuda.set_device(device)
     if world>1: dist.init_process_group('gloo' if a.cpu_smoke else 'nccl')
-    a.out.mkdir(parents=True,exist_ok=True);clock.init(str(a.out));torch.manual_seed(a.seed)
+    def agree(flag):
+        value=torch.tensor(flag,device=device)
+        if world>1: dist.broadcast(value,src=0)
+        return value.item()
+
+    a.out.mkdir(parents=True,exist_ok=True)
+    failed=0
+    try: clock.init(str(a.out))
+    except OSError:
+        traceback.print_exc();failed=1
+    if agree(failed): raise RuntimeError('rank 0 clock init failed')
+    torch.manual_seed(a.seed)
     T=32 if a.cpu_smoke else 2048
     c=dict(M.CONFIG);c.update(dict(hidden=32,inter=64,heads=2,kv_heads=1,head_dim=32,d_rel=8,rel_extent=16,sliding_window_size=32,checkpoint_loop=False) if a.cpu_smoke else {})
     wrap=TrainNet(c).to(device);wrap.net.init_weights(a.seed);opt=MuonH(wrap.net)
@@ -48,20 +59,31 @@ def main():
         arm=('reference','ordered')[step%2] if step<2 else ('reference','ordered','ordered','reference')[((step-2)//4)%4]
         M.message_attn_res_all=reference if arm=='reference' else ordered
         wrap.zero_grad(set_to_none=True);clock.start();t=time.monotonic();loss=run(ids,cu,mx);loss.backward();opt.step(.006,.002)
-        go=clock.stop();dt=time.monotonic()-t
+        try: go=clock.stop()
+        except OSError:  # rank 0 clock-file write follows the internal broadcast
+            traceback.print_exc();failed=1;go=False
+        dt=time.monotonic()-t
         metric=torch.tensor(dt,device=device,dtype=torch.float64)
         if world>1: dist.all_reduce(metric,op=dist.ReduceOp.MAX)
         rec=dict(step=step,arm=arm,step_s=metric.item(),loss=loss.item());rows.append(rec)
-        if rank==0: print(json.dumps(rec),flush=True)
+        if rank==0:
+            try: print(json.dumps(rec),flush=True)
+            except Exception:
+                traceback.print_exc();failed=1
         step+=1
-        stop=torch.tensor(int(not go or (step>=4 if a.cpu_smoke else time.monotonic()-start>=540)),device=device)
-        if world>1: dist.broadcast(stop,src=0)
-        if stop.item():break
+        stop=agree(-1 if failed else int(not go or (step>=4 if a.cpu_smoke else time.monotonic()-start>=540)))
+        if stop<0: raise RuntimeError('rank 0 step reporting failed')
+        if stop: break
     if rank==0:
-        torch.save(wrap.net.state_dict(),a.out/'model.pt');(a.out/'config.json').write_text(json.dumps(dict(model=c)))
-        shutil.copyfile(a.data/'tokenizer'/'tokenizer.json',a.out/'tokenizer.json')
-        used=rows[2:2+(max(0,len(rows)-2)//16)*16];speeds={k:1/statistics.median(r['step_s'] for r in used if r['arm']==k) for k in ('reference','ordered')} if used else {}
-        (a.out/'mix_timing.json').write_text(json.dumps(dict(steps=rows,complete_cycles=len(used)//16,steps_per_second=speeds)))
-    if world>1:dist.barrier();dist.destroy_process_group()
+        try:
+            torch.save(wrap.net.state_dict(),a.out/'model.pt');(a.out/'config.json').write_text(json.dumps(dict(model=c)))
+            shutil.copyfile(a.data/'tokenizer'/'tokenizer.json',a.out/'tokenizer.json')
+            used=rows[2:2+(max(0,len(rows)-2)//16)*16];speeds={k:1/statistics.median(r['step_s'] for r in used if r['arm']==k) for k in ('reference','ordered')} if used else {}
+            (a.out/'mix_timing.json').write_text(json.dumps(dict(steps=rows,complete_cycles=len(used)//16,steps_per_second=speeds)))
+        except Exception:
+            traceback.print_exc();failed=1
+    failed=agree(failed)
+    if world>1: dist.destroy_process_group()
+    if failed: raise RuntimeError('rank 0 checkpoint write failed')
 
 if __name__=='__main__':main()
