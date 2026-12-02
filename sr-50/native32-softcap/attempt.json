@@ -1,8 +1,8 @@
 {
-  "status": "Native 32K softcap running; no score yet",
+  "status": "Completed; valid, target not reached",
   "job": 3,
-  "dev_bpb_tool_args": null,
-  "budget_seconds": 900,
+  "dev_bpb_tool_args": 0.21912743752803626,
+  "budget_seconds": 900.0,
   "submission_sha256": "1d22197525267cd5d202763966ec5e9ec12bdc0d38caa30f296d629738ee0a4d",
   "notes": "Issue 0779b50. Builds-on: sr-50/native32-muon@1297d5a5. Only behavior change is 23*sigmoid((z+5)/7.5) at training and inference, including the analytical derivative in chunked CE. Group A digest reports historical 4959-step gain, not an official result for this short recipe. No fitted bias, VE, or TTA.",
   "preflight": {
@@ -21,7 +21,42 @@
   "staged_archive": "native32-softcap-stageguard.tar.gz",
   "supersedes_unsubmitted_sha256": "de10fdfaf93159ff48054d94dfb78470f0cbb788bd885cc26074e508640e82a6",
   "stage_guard_check": "Gloo two ranks: success and injected filesystem errors on rank 0 and rank 1; both ranks reported failure, no hang. NCCL untested.",
-  "status_checked_utc": "2026-12-02T04:56:21+00:00",
+  "status_checked_utc": "2026-12-02T05:11:26+00:00",
   "control_job": 2,
-  "control_dev_bpb_tool_args": 0.22121691495323106
+  "control_dev_bpb_tool_args": 0.22121691495323106,
+  "budget_declared": true,
+  "causal_check": true,
+  "dev_bpb": 0.21169009825465748,
+  "dev_bpb_reply": 0.35171719560307935,
+  "dev_bpb_tool_call": 0.19245649834244655,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 43.32143571646884,
+  "target": 0.1,
+  "total_seconds": 778.046518263407,
+  "train_wall_seconds": 734.7131008668803,
+  "wall_seconds": 860.9106166362762,
+  "seed": 0,
+  "seed_checks": {
+    "causal_check": true,
+    "dev_access": [],
+    "exit_code": 0,
+    "offsets_check": true,
+    "roundtrip_check": true,
+    "stateless_check": true,
+    "stateless_max_diff": 0.0
+  },
+  "training_summary": {
+    "steps": 2978,
+    "train_seconds": 686.2002743890043,
+    "step_s_mean": 0.230423194892211,
+    "compile_s": 22.5906400680542,
+    "lr_mult": 0.5
+  },
+  "input_tokens": 1561329664
 }
