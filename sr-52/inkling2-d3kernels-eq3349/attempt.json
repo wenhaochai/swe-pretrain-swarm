@@ -4,8 +4,9 @@
   "total_seconds": null,
   "budget_seconds": 9000.0,
   "reached": false,
-  "kind": "staged 8-GPU run (group A): faithful D=1024 Inkling 2 Mini at equal 3349 steps + full 4-piece Group D H100 exact-equivalence kernel/ckpt stack & fast setup/scorer",
-  "status": "staged behind queued GPU job 4 (sr-52/native32-seq-softcap-ve); all preflight, bitwise equivalence, & sm_90a CUBIN checks passed",
+  "kind": "official 8-GPU run (group A, job 5): faithful D=1024 Inkling 2 Mini at equal 3349 steps + full 4-piece Group D H100 exact-equivalence kernel/ckpt stack & fast setup/scorer",
+  "status": "submitted & queued as GPU job 5 (2026-12-02 11:14 UTC); all preflight, bitwise equivalence, & sm_90a CUBIN checks passed",
+  "job": 5,
   "setup": "[A][equal steps 3349]: exact architecture, optimizer, data selection, and S1=822 / S2=1920 / S3=612 (1.038B tok) schedule of auto/293 (sr-69/exp05-inkling-equal-steps@e8e07e48, 0.14905 in 6957.8 s) + all 4 Group D verified exact-equivalence modules (d-inkling-attn@43e02d31 w/ precomputed step tile bounds, d-inkling-attnres@e3821f79, d-inkling-sconv@b18446e6, d-inkling-ckpt@942a4cd7 split loop checkpointing 42->24 attn fwds/step w/ preflight VRAM fallback guard) + bit-exact fast setup/scorer (source_bytes, atomic_tagger, CopyTikTok.ps, meta-device load, cached _head_cast, data/tokenizer symlink fix)",
   "builds_on": [
     "sr-69/exp05-inkling-equal-steps@e8e07e48",
