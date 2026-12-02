@@ -1,0 +1,64 @@
+[
+  {
+    "seed": 0,
+    "updates": 128,
+    "input_tokens": 16384,
+    "argument_bytes": 151097,
+    "argument_targets": 43260,
+    "repos": 24,
+    "bpb": {
+      "ungated": 3.761137761598662,
+      "attention_only": 3.757755261723173,
+      "gated_kvconv": 3.7551091326249764
+    },
+    "gated_kvconv_minus": {
+      "ungated": {
+        "delta": -0.006028628973686098,
+        "wins": 23,
+        "interval": [
+          -0.007252743651011658,
+          -0.0048618203213461695
+        ]
+      },
+      "attention_only": {
+        "delta": -0.002646129098196653,
+        "wins": 22,
+        "interval": [
+          -0.0034835540209323048,
+          -0.0018197920579377008
+        ]
+      }
+    }
+  },
+  {
+    "seed": 1,
+    "updates": 128,
+    "input_tokens": 16384,
+    "argument_bytes": 151097,
+    "argument_targets": 43260,
+    "repos": 24,
+    "bpb": {
+      "ungated": 3.71488154282804,
+      "attention_only": 3.7143734617290143,
+      "gated_kvconv": 3.715405837567571
+    },
+    "gated_kvconv_minus": {
+      "ungated": {
+        "delta": 0.0005242947395309711,
+        "wins": 8,
+        "interval": [
+          -0.0002230350601450432,
+          0.001203492231446609
+        ]
+      },
+      "attention_only": {
+        "delta": 0.0010323758385566864,
+        "wins": 5,
+        "interval": [
+          0.00036821006957989496,
+          0.0016250423024909272
+        ]
+      }
+    }
+  }
+]
