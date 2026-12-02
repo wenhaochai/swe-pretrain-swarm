@@ -45,6 +45,45 @@ _RE_LANG = re.compile(rb'"language"\s*:\s*"([^"]*)"')
 _RE_RES = re.compile(rb'"resolved"\s*:\s*(-?\d+)')
 _RE_VER_TAIL = re.compile(r"__\d+(?:\.\d+)*$")
 _RE_UPLOADED_WS = re.compile(r"<uploaded_files>\s*(/workspace/[^\s<]+)\s*</uploaded_files>")
+_RE_BASH_TOOL = re.compile(r'(<tool_call>\s*\{\s*"name"\s*:\s*)"bash"(\s*,)')
+_RE_SUBMIT_TOOL = re.compile(r'(<tool_call>\s*\{\s*"name"\s*:\s*)"submit"(\s*,)')
+_RE_OBS_PREFIX = re.compile(r"<tool_response>\s*OBSERVATION:\s*")
+_ASST_HDR_STR = "<|start_header_id|>assistant<|end_header_id|>"
+_EOT_STR = "<|eot_id|>"
+_RE_EMPTY_TERM_TC = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"(?:finish|submit)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
+)
+_RE_ECHO_SUBMIT = re.compile(r"<tool_call>[^<]*COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")
+
+
+def _strip_empty_term_and_review_loop(txt: str, search_lo: int = 0) -> str:
+    """Bug #5 fix (#277e9a4): forward-scan AFTER the system turn for the FIRST empty-dict
+    `finish{}` / `submit{}` call (or `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`) and truncate right before
+    its enclosing assistant header, removing both empty terminal calls and off-policy SWE-agent review loops.
+    """
+    if search_lo <= 0:
+        eot0 = txt.find(_EOT_STR)
+        if 0 < eot0 < 20000:
+            search_lo = eot0 + len(_EOT_STR)
+    if ('"finish"' in txt[search_lo:]) or ('"submit"' in txt[search_lo:]):
+        m_ef = _RE_EMPTY_TERM_TC.search(txt, search_lo)
+        if m_ef is not None:
+            cut = txt.rfind(_ASST_HDR_STR, search_lo, m_ef.start())
+            if cut < search_lo:
+                cut = m_ef.start()
+            txt = txt[:cut].rstrip()
+            if txt and not txt.endswith(_EOT_STR):
+                txt = txt + _EOT_STR
+    if "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" in txt[search_lo:]:
+        m_ec = _RE_ECHO_SUBMIT.search(txt, search_lo)
+        if m_ec is not None:
+            cut = txt.rfind(_ASST_HDR_STR, search_lo, m_ec.start())
+            if cut < search_lo:
+                cut = m_ec.start()
+            txt = txt[:cut].rstrip()
+            if txt and not txt.endswith(_EOT_STR):
+                txt = txt + _EOT_STR
+    return txt
 
 
 def canon_repo_key(s: str) -> str:
@@ -94,33 +133,42 @@ def _workspace_from_repo_key(repo_key_raw: str) -> str:
 def normalize_a_to_openhands(txt: str, repo_key_raw: str, oh_sys_block: str = "") -> str:
     """Align extra/a 9,564B prompt and `/workspace/<repo>` paths with `/data/train`'s OpenHands schema."""
     txt = strip_bos_eos_markers(txt)
+    search_lo = 0
     if oh_sys_block:
         oh_sys = strip_bos_eos_markers(oh_sys_block)
         eot = txt.find("<|eot_id|>")
         if 0 < eot < 14000 and txt.startswith("<|start_header_id|>system<|end_header_id|>\n"):
             txt = oh_sys + txt[eot + len("<|eot_id|>") :]
+            search_lo = len(oh_sys)
     m_ws = _RE_UPLOADED_WS.search(txt[:20000])
     if m_ws:
         old_ws = m_ws.group(1).rstrip("/")
         new_ws = _workspace_from_repo_key(repo_key_raw)
         if old_ws and old_ws != new_ws and old_ws.startswith("/workspace/") and len(old_ws) > len("/workspace/"):
             txt = txt.replace(old_ws, new_ws)
+    txt = _strip_empty_term_and_review_loop(txt, search_lo=search_lo)
     return txt
 
 
 def normalize_c_to_openhands(txt: str, repo_key_raw: str, oh_sys_block: str = "") -> str:
     """Deterministic OpenHands schema normalizer for str_replace_editor+bash c-subsets (`c8, c11, c12`)."""
     txt = strip_bos_eos_markers(txt)
+    search_lo = 0
     if oh_sys_block:
         oh_sys = strip_bos_eos_markers(oh_sys_block)
         eot = txt.find("<|eot_id|>")
         if 0 < eot < 14000 and txt.startswith("<|start_header_id|>system<|end_header_id|>\n"):
             txt = oh_sys + txt[eot + len("<|eot_id|>") :]
-    txt = txt.replace('{"name": "bash", ', '{"name": "execute_bash", ')
-    txt = txt.replace('{"name": "submit", ', '{"name": "finish", ')
-    txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
+            search_lo = len(oh_sys)
+    if '"bash"' in txt:
+        txt = _RE_BASH_TOOL.sub(r'\1"execute_bash"\2', txt)
+    if '"submit"' in txt:
+        txt = _RE_SUBMIT_TOOL.sub(r'\1"finish"\2', txt)
+    if "OBSERVATION:" in txt:
+        txt = _RE_OBS_PREFIX.sub("<tool_response>", txt)
     ws = _workspace_from_repo_key(repo_key_raw)
     txt = txt.replace("/testbed", ws)
+    txt = _strip_empty_term_and_review_loop(txt, search_lo=search_lo)
     return txt
 
 
@@ -294,7 +342,7 @@ def _extra_worker_main(cfg: dict):
             nonlocal py_seen
             if not raw_line:
                 return True
-            hdr = raw_line[:768]
+            hdr = raw_line[:1024] + (raw_line[-1024:] if len(raw_line) > 1024 else b"")
             if only_res1:
                 m_res = _RE_RES.search(hdr)
                 if m_res is None or int(m_res.group(1)) != 1:
@@ -315,7 +363,8 @@ def _extra_worker_main(cfg: dict):
                 obj = json.loads(raw_line)
             except Exception:
                 return True
-            if only_res1 and obj.get("resolved") != 1:
+            rv = obj.get("resolved")
+            if only_res1 and (rv is None or int(rv) != 1):
                 return True
             rk_raw = str(obj.get("repo_key") or obj.get("repo") or "")
             rk_can = canon_repo_key(rk_raw)
