@@ -2937,6 +2937,8 @@ def _run_main():
             lam3_cur = (args.mtp3_weight * stg12_scale) if use_mtp else 0.0
             return af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur
 
+        mtp_zero_sum = torch.zeros((), dtype=torch.float32, device=device)
+
         def run_step(
             batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
             t_frac_cur: float = 0.0, batch_mult: float = 1.0,
@@ -2966,19 +2968,19 @@ def _run_main():
 
             mtp_active = use_mtp and (lam2_cur > 0.0 or lam3_cur > 0.0)
             idx2 = idx3 = w2_sel = w3_sel = None
-            w2_sum = torch.zeros((), dtype=torch.float32, device=device)
-            w3_sum = torch.zeros((), dtype=torch.float32, device=device)
+            w2_sum = w3_sum = mtp_zero_sum
             if mtp_active:
                 N_loc = valid.shape[0]
+                mtp_weights = mtp_cat_lut.index_select(0, cat_idx[1:])
                 if lam2_cur > 0.0 and N_loc >= 2:
                     valid2 = valid[:-1] & valid[1:]
-                    w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
+                    w2_cand = mtp_weights * valid2.to(torch.float32)
                     k2 = min(mtp_cap, N_loc - 1)
                     w2_sel, idx2 = torch.topk(w2_cand, k=k2, largest=True, sorted=False)
                     w2_sum = w2_sel.sum()
                 if lam3_cur > 0.0 and N_loc >= 3:
                     valid3 = valid[:-2] & valid[1:-1] & valid[2:]
-                    w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
+                    w3_cand = mtp_weights[1:] * valid3.to(torch.float32)
                     k3 = min(mtp_cap, N_loc - 2)
                     w3_sel, idx3 = torch.topk(w3_cand, k=k3, largest=True, sorted=False)
                     w3_sum = w3_sel.sum()
