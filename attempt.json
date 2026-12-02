@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "dfef6ce673646b56e05e54873da5780884d349aeb3310bc33cde791cedbade52",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "submitted",
+  "builds_on": "sr-18/exp04d-b60m-bimorph-purestatic@03f2bafd",
+  "notes": "Group C [C][2.3h] fast-lane flagship merge (<=2.5h, target_train_wall=8650s, pure-static test_time_adaptation=false): 24Lx1024D (458M) Hybrid Copy-GAU+SwiGLU + Group A fused Block AttnRes (block_size=4, 6 blocks, SM90 zero-spill Triton) + Group B BiMorph (SurfaceEmbedding + SpellingHead) + SysBodyMacro(8) + Dual-Window Partial-Sphere SWA (swa_sph07, wide+tight x alpha in {0,0.7,1}) + OOS TempCal + Multi-Window fix (one_win_per_sess=0, ctx_warmup=128) + Group C Zero-Idle Async /data/train/extra/{a,b1..b5} Two-Phase WSD In-Distribution Cooldown (P1: 50% b + 25% a + 25% train -> P2 prog>=0.68: 0% b + 25% a + 75% train; val_holdout_repos excluded; ~7.6B tokens)."
+}
