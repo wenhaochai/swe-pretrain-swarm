@@ -1,0 +1,6 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "issue": "1162ff4",
+  "notes": "Research only; no job submitted. Packed-forward-only MLP control bitwise matches 6 synthetic CPU updates at loop counts 1 and 3. Initial four-stage patch failed strict equal-update parity. No H100 speed or peak-memory result."
+}
