@@ -31,6 +31,9 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --core_end 24 \
   --checkpoint_loop 1 \
   --sliding_window 1024 \
+  --lexmix_mode boundary8 \
+  --lexmix_gate_dim 32 \
+  --lexmix_gate_bias -1.5 \
   --ngram_rows 65521 \
   --ngram_dim 128 \
   --ngram_heads 2 \
