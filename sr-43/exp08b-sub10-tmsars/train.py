@@ -151,7 +151,7 @@ def parse():
     ap.add_argument("--tmsars_cooldown_scale", type=float, default=0.58)
     ap.add_argument("--holdout_res1_only", type=int, default=1)
     ap.add_argument("--sub10_repo_filter", type=int, default=0)
-    ap.add_argument("--meta_timeout_s", type=float, default=180.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=300.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)

@@ -1,9 +1,6 @@
 {
-  "submission_sha256": "989dac637a8d00063206c4c64be5642ae395324849183a9566d31890d3ceae34",
+  "status": "staged",
+  "submission_sha256": "81a110563c236f9e06eb855c0d870e8c3c8c9fca7e8969ff000cc09fa60c27df",
   "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "job": null,
-  "seed": 0,
-  "budget_seconds": 900,
-  "notes": "[B][15m-sub10] Arm B (+TM-SARS, 1-line diff vs exp08a): SAMPLER_MODE=tmsars, WIN_MODE=sr37 (emb_wd=0.0, 3-way Sphere-SWA k=16). Isolates TM-SARS target-matched stratification (py 56.1%->77.0%, rust+java 13.5%->2.2%) on canonical sub10 at MAX_STEPS=2500. Builds-on: sr-43/exp08a-sub10-sr37. Claim: #0c937d7."
+  "notes": "[B][15m-sub10] Arm B (+TM-SARS) \u2014 bump meta_timeout_s=300.0 per GROUP_B digest hygiene; 100% pure-static (test_time_adaptation=false, ptr=0, cmix=0, dyn=0); exact sha1(repo_key) ends in '0' sub10 proxy (<=900s)."
 }
