@@ -1,0 +1,30 @@
+{
+  "archive": "9b7703201f10ca33f9b249454f6a63522b6a5168ddce7a2adf116cc21b5b2482",
+  "seed": 56,
+  "steps": 6,
+  "inspected": 93,
+  "sessions": 48,
+  "matched_pairs": 24,
+  "arg_bytes": 9487,
+  "arg_tokens": 4067,
+  "arms": {
+    "bare": {
+      "bits": 34418.60711622238,
+      "bpb": 3.6279758739561907,
+      "tokens": 6961,
+      "causal_checks": 8
+    },
+    "natural": {
+      "bits": 28961.46052491665,
+      "bpb": 3.0527522425336406,
+      "tokens": 10831,
+      "causal_checks": 8
+    },
+    "rotated": {
+      "bits": 33980.817979216576,
+      "bpb": 3.5818296594515204,
+      "tokens": 10831,
+      "causal_checks": 8
+    }
+  }
+}
