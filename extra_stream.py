@@ -28,15 +28,22 @@ except Exception:
     _pa = None
     _HAS_PA = False
 
+_VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
 _PAD_STRIDE = 2048
 _GOLDEN = 0.6180339887498949
+_STUB_FINISH_TC = '<tool_call>\n{"name": "finish", "arguments": {}}\n</tool_call>'
+_ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
 
 
 def canon_repo_key(s: str) -> str:
     if not s:
         return ""
-    return _CANON_RE.sub("_", str(s).strip().lower()).strip("_")
+    s = str(s).strip().lower()
+    if s.endswith(".git"):
+        s = s[:-4]
+    s = _VER_SUFFIX_RE.sub("", s)
+    return _CANON_RE.sub("_", s).strip("_")
 
 
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
@@ -273,6 +280,12 @@ class ExtraWindowStream:
                 txt = obj.get("text")
                 if not txt or len(txt) < 256:
                     continue
+                if _STUB_FINISH_TC in txt:
+                    j_stub = txt.rfind(_STUB_FINISH_TC)
+                    if j_stub >= 0:
+                        k_asst = txt.rfind(_ASST_HDR, 0, j_stub)
+                        if k_asst > 256 and txt[:k_asst].endswith("<|eot_id|>"):
+                            txt = txt[:k_asst]
                 if self.require_think and "<think>" not in txt:
                     continue
                 if "<tool_call>" not in txt:

@@ -49,7 +49,7 @@ import cuda_kernels as CK
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
-import post_stack as PS
+import eval_utils as PS
 import source_bytes as SB
 try:
     import extra_stream as ES
@@ -206,18 +206,18 @@ def parse():
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     # Group B Anti-Memorization Regularization + Shard-Local Dense SWA/Dual-EMA (pure Hyperball trunk)
-    ap.add_argument("--emb_drop", type=float, default=0.03)
-    ap.add_argument("--head_drop", type=float, default=0.03)
+    ap.add_argument("--emb_drop", type=float, default=0.0)
+    ap.add_argument("--head_drop", type=float, default=0.0)
     ap.add_argument("--h_drop", type=float, default=0.0)
     ap.add_argument("--mlp_drop", type=float, default=0.0)
     ap.add_argument("--drop_path", type=float, default=0.0)
     ap.add_argument("--drop_anneal_start", type=float, default=1.0)
-    ap.add_argument("--z_loss", type=float, default=2e-4,
-                    help="Fused SM90 CE Logit Z-Loss coefficient (e.g. 2e-4; 0% overhead, verified -0.00496 in nanotb/192)")
+    ap.add_argument("--z_loss", type=float, default=0.0,
+                    help="Fused SM90 CE Logit Z-Loss coefficient (0.0 for <=1-epoch 60m runs per DEAD_ENDS)")
     ap.add_argument("--neftune_eta", type=float, default=0.0,
                     help="Length-invariant RMS NEFTune noise scale annealed linearly to 0 at --neftune_anneal_end")
     ap.add_argument("--neftune_anneal_end", type=float, default=0.56)
-    ap.add_argument("--emb_wd", type=float, default=0.03)
+    ap.add_argument("--emb_wd", type=float, default=0.01)
     ap.add_argument("--muon_wd", type=float, default=0.0)
     ap.add_argument("--head_wd", type=float, default=0.0)
     ap.add_argument("--wd_efolds_per_epoch", type=float, default=0.0)
