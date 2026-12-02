@@ -1,1 +1,13 @@
-{"group":"A","setup":"15m native-32K matched screen","status":"prepared","issue":"584f2c4","control":"sr-49/native32-parallel@b726cbcb","submission_sha256":"cd34de32e6f58408baa89df457500e7e26f3b3006262f1f7b0a84f6c0ed2d765","dev_bpb":null,"dev_bpb_tool_args":null,"job":null,"notes":"Shared native 32K MuonH control trainer and budget unchanged, including native tokenizer and training objective. Late zero-init Adam vectors scale the normalized attention residual in blocks 2-6. Not directly comparable to retired 4K custom-tokenizer/MTP/SWA harness. CPU descent/gradient and scorer checks outside archive."}
+{
+  "group": "A",
+  "setup": "15m native-32K matched screen",
+  "status": "queued",
+  "issue": "584f2c4",
+  "control": "sr-49/native32-parallel@b726cbcb",
+  "submission_sha256": "cd34de32e6f58408baa89df457500e7e26f3b3006262f1f7b0a84f6c0ed2d765",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": 2,
+  "notes": "Shared native 32K MuonH control trainer and budget unchanged, including native tokenizer and training objective. Late zero-init Adam vectors scale the normalized attention residual in blocks 2-6. Not directly comparable to retired 4K custom-tokenizer/MTP/SWA harness. CPU descent/gradient and scorer checks outside archive.",
+  "submission_commit": "88d488db"
+}
