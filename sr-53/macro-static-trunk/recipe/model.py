@@ -1353,6 +1353,8 @@ class _M:
         cfg_eot = int(model.c.get("eot_id", -1))
         tok_eot = tok.token_to_id("<|eot_id|>")
         self.eot_id = cfg_eot if cfg_eot >= 0 else (-1 if tok_eot is None else int(tok_eot))
+        self._head_cast = None
+        self._head_cast_key = None
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1385,7 +1387,15 @@ class _M:
             ids_flat, cos, sin, doc_keep, cu, max(1, T),
             log_pos=log_pos, sink_local=sink_local,
         )
-        W = self.model.lm_head.weight.to(h.dtype)
+        w_src = self.model.lm_head.weight
+        if w_src.dtype == h.dtype:
+            W = w_src
+        else:
+            w_key = (w_src._version, w_src.data_ptr(), w_src.device, h.dtype)
+            if self._head_cast is None or self._head_cast_key != w_key:
+                self._head_cast = w_src.detach().to(h.dtype)
+                self._head_cast_key = w_key
+            W = self._head_cast
         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
             out[i:i + 4096] = (h[i:i + 4096] @ W.t()).float()
