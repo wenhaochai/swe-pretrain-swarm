@@ -160,6 +160,7 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--target_train_wall", type=float, default=float(os.environ.get("NANOTB_TARGET_TRAIN_WALL", "0.0")))
+    ap.add_argument("--undeclared_wall_cap", type=float, default=8550.0)
     ap.add_argument("--post_reserve_s", type=float, default=65.0)
     ap.add_argument("--max_steps", type=int, default=int(os.environ.get("MAX_STEPS", "3349")))
     ap.add_argument("--eval_every_steps", type=int, default=730)
@@ -1007,8 +1008,13 @@ def _run_main():
 
         # 7. Compute trunk training wall budget from `t_wall0` (leaving `post_reserve_s` for SWA gate + save)
         raw_budget_s = float(clock.budget_seconds())
-        safe_judge_cap = max(60.0, raw_budget_s - 220.0)
-        post_res = 2.0 if smoke_mode else float(args.post_reserve_s)
+        if math.isfinite(raw_budget_s):
+            safe_judge_cap = max(60.0, raw_budget_s - 220.0)
+        else:
+            # In `--mode speedrun` without `"seconds"` in `budget.json`, `clock.budget_seconds()` returns `inf`
+            # while the judge kills the job at 9,000 s (`train_wall + score`). Cap `train.py` wall at `8,550 s`.
+            safe_judge_cap = max(0.5 if smoke_mode else 60.0, float(args.undeclared_wall_cap))
+        post_res = 0.2 if smoke_mode else float(args.post_reserve_s)
         wall_so_far = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_so_far], dtype=torch.float64, device=device)
         if use_ddp:
@@ -1019,7 +1025,7 @@ def _run_main():
             hard_stop_wall = min(safe_judge_cap, float(args.target_train_wall))
         else:
             hard_stop_wall = safe_judge_cap
-        trunk_budget_s = max(15.0, hard_stop_wall - wall_so_far - post_res)
+        trunk_budget_s = max(0.05 if smoke_mode else 15.0, hard_stop_wall - wall_so_far - post_res)
 
         cur_stage_idx = 0
         cur_T, cur_B, cur_end_frac = stages[0]
@@ -1151,11 +1157,13 @@ def _run_main():
                     first_batch = None
 
                 clock.start()
+                est_s = last_sync_s + (step - 1 - last_sync_step) * avg_dt
+                wall_frac_sched = min(1.0, est_s / max(1.0, trunk_budget_s))
                 if args.max_steps > 0:
-                    t_frac_sched = (step - 0.5) / float(max(1, args.max_steps))
+                    step_frac_sched = (step - 0.5) / float(max(1, args.max_steps))
+                    t_frac_sched = min(1.0, max(step_frac_sched, wall_frac_sched))
                 else:
-                    est_s = last_sync_s + (step - 1 - last_sync_step) * avg_dt
-                    t_frac_sched = min(1.0, est_s / max(1.0, trunk_budget_s))
+                    t_frac_sched = wall_frac_sched
 
                 lr_cur, af_cur, mom_cd_cur, b2_cd_cur, cd_prog = clock_wsd_schedule(
                     step=step,
@@ -1205,9 +1213,16 @@ def _run_main():
                 if near_boundary:
                     if rank == 0:
                         el_r0 = max(0.0, time.perf_counter() - t_loop0)
+                        cap_hit_r0 = el_r0 >= trunk_budget_s
+                        if cap_hit_r0 and args.max_steps > 0 and step < args.max_steps:
+                            print(
+                                f"[{arch_tag} warn] trunk_budget_s={trunk_budget_s:.1f}s reached at step={step}/{args.max_steps} "
+                                f"(el_r0={el_r0:.1f}s); stopping cleanly before 9000s judge cap",
+                                flush=True,
+                            )
                         stop_r0 = (
                             (not go)
-                            or (el_r0 >= trunk_budget_s)
+                            or cap_hit_r0
                             or (args.max_steps > 0 and step >= args.max_steps)
                         )
                         ctrl_t[0] = el_r0
@@ -1305,7 +1320,12 @@ def _run_main():
                     })
                     break
 
-                t_frac_next = (step / float(max(1, args.max_steps))) if args.max_steps > 0 else (elapsed_loop / max(1.0, trunk_budget_s))
+                wall_frac_next = elapsed_loop / max(1.0, trunk_budget_s)
+                t_frac_next = (
+                    max(step / float(max(1, args.max_steps)), wall_frac_next)
+                    if args.max_steps > 0
+                    else wall_frac_next
+                )
                 if cur_stage_idx + 1 < len(stages) and t_frac_next >= cur_end_frac:
                     if args.max_steps == 0 and not near_boundary:
                         if rank == 0:

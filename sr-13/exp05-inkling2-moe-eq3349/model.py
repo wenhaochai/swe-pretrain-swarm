@@ -533,7 +533,10 @@ def static_sconv(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: 
     return ((y + xf) * (1.0 / math.sqrt(5.0))).to(x.dtype)
 
 
-def dynamic_sconv(
+from inkling_sconv import dynamic_sconv
+
+
+def dynamic_sconv_ref(
     x: torch.Tensor,
     dyn_in: torch.Tensor,
     static_w3: torch.Tensor,
@@ -543,7 +546,7 @@ def dynamic_sconv(
     same3: torch.Tensor,
     num_heads: int,
 ):
-    """4-tap input-conditioned causal depthwise conv + scaled residual `(conv(x) + x) / 3`."""
+    """Reference 4-tap input-conditioned causal depthwise conv + scaled residual `(conv(x) + x) / 3`."""
     N, C = x.shape
     hd = C // num_heads
     xf = x.float()
