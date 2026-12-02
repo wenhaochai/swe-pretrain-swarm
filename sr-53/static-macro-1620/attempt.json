@@ -1,0 +1,46 @@
+{
+  "branch": "sr-53/static-macro-1620",
+  "builds_on": "sr-53/macro-clock-agreement@2f1f5fe81",
+  "guard_ports": [
+    "7c8f3a9ca",
+    "750002a17",
+    "e2eabbf2e"
+  ],
+  "submission_sha256": "eabb9f37e6904943332242fa26a3d4fe9a968a15aea3741924e1198ca898aec3",
+  "archive_bytes": 89961,
+  "archive_files": 6,
+  "status": "verified-before-dispatch",
+  "job": null,
+  "train_target_wall": 1620,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "matched_tensors": 57,
+  "local_fault_tests": [
+    {
+      "arm": "ready",
+      "rank_exit": [
+        1,
+        1
+      ],
+      "shared_error": "rank-0 pre-CUDA setup failed: OSError"
+    },
+    {
+      "arm": "log",
+      "rank_exit": [
+        0,
+        0
+      ],
+      "shared_error": null
+    },
+    {
+      "arm": "write",
+      "rank_exit": [
+        1,
+        1
+      ],
+      "shared_error": "rank 0 clock.stop accounting failed"
+    }
+  ],
+  "notes": "Train-only six-update replay; no official result yet."
+}

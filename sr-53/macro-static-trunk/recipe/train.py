@@ -1,8 +1,4 @@
-"""Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW U-GAU
-+ `IsoHomoCopyTikTok` + 396-CTA Branchless BF16 SMEM `HomoConj-CE` + Sync-Free `TF-MTP-{2,3}`
-+ Zero-Padding 2-Bucket ZeRO-1 `ShardedSplitMuonH` + Horizon-b2 SDE Critical-Batch
-+ Strictly In-Clock Unified Bijective-Conjugate / Cache-Tilted 3TS Krause-RMS DynEval (`nanotb-16/exp10`).
-"""
+"""Train a static packed GAU trunk with a train-fit lossless tokenizer and raw/EMA selection."""
 import os
 
 # Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
@@ -31,6 +27,7 @@ import threading
 import traceback
 import time
 import warnings
+from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -172,7 +169,7 @@ def parse():
     ap.add_argument("--ema_start", type=float, default=0.80)
     ap.add_argument("--ema_decay", type=float, default=0.985)
     ap.add_argument("--ema_val_docs", type=int, default=16)
-    ap.add_argument("--target_train_wall", type=float, default=784.0)
+    ap.add_argument("--target_train_wall", type=float, default=1620.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -368,12 +365,16 @@ class AsyncMetadataScanner:
         path = self._find_source()
         if path is not None and self.expected_n > 0:
             fd, self._tmp_path = tempfile.mkstemp(prefix="nanotb_meta_", suffix=".tsv")
-            os.close(fd)
-            self._proc = subprocess.Popen(
-                [sys.executable, "-I", "-c", _META_WORKER_CODE, path, self._tmp_path, str(self.timeout_s)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-            )
+            try:
+                os.close(fd)
+                self._proc = subprocess.Popen(
+                    [sys.executable, "-I", "-c", _META_WORKER_CODE, path, self._tmp_path, str(self.timeout_s)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
+            except Exception:
+                self.cleanup_tmp()
+                raise
 
     def _find_source(self):
         for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
@@ -2295,25 +2296,85 @@ def split_and_guard_holdout_docs(
     return fit_docs, val_docs, train_excl
 
 
+def _report_exception():
+    try:
+        traceback.print_exc(file=sys.stderr)
+    except Exception:
+        pass  # Diagnostics must not interrupt error agreement.
+
+
+def _publish_setup_packet(path, packet):
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(path),
+                                         prefix=".setup-ready-", delete=False) as f:
+            tmp = f.name
+            json.dump(packet, f)
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            os.unlink(tmp)
+
+
+def _wait_setup_packet(path, token, t_start_epoch):
+    deadline = time.monotonic() + 420.0
+    while time.monotonic() < deadline:
+        try:
+            with open(path, encoding="utf-8") as f:
+                packet = json.load(f)
+        except FileNotFoundError:
+            pass
+        else:
+            if packet.get("token") == token and (
+                token[0] not in (None, "", "none") or packet["ts"] >= t_start_epoch - 5.0
+            ):
+                if packet["status"] == "failed":
+                    raise RuntimeError(packet["error"])
+                if packet["status"] != "ready":
+                    raise ValueError("unknown rank-0 setup packet status")
+                return packet
+        time.sleep(0.04)
+    raise RuntimeError("Timed out waiting for rank-0 pre-CUDA setup (_setup_ready.json)")
+
+
 def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
-    """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
+    path = os.path.join(args.out, "_setup_ready.json")
+    token = [os.environ.get("TORCHELASTIC_RUN_ID"), os.environ.get("TORCHELASTIC_RESTART_COUNT")]
+    if rank != 0:
+        ready = _wait_setup_packet(path, token, t_start_epoch)
+        return _pre_cuda_setup(args, rank, ready, None)
+
+    # Keep ownership until rank zero has mapped both outputs AND committed success.
+    with ExitStack() as resources:
+        try:
+            os.makedirs(args.out, exist_ok=True)
+            result = _pre_cuda_setup(args, rank, None, resources)
+            ready = result[-1]
+            ready.update(status="ready", token=token, ts=time.time())
+            _publish_setup_packet(path, ready)
+        except Exception as exc:
+            tb = traceback.format_exc()
+            _report_exception()
+            error = f"rank-0 pre-CUDA setup failed: {type(exc).__name__}: {exc}"
+            _publish_setup_packet(path, dict(status="failed", token=token, ts=time.time(),
+                                             error=error, traceback=tb))
+            raise RuntimeError(error) from exc
+        resources.pop_all()  # the normal trainer finally now owns scanner and retok directory
+        return result
+
+
+def _pre_cuda_setup(args, rank, ready_info, resources):
     global _FUSED_SETUP_CTX
     train_dir = os.path.join(args.data, "train")
     tok_src_path = M.resolve_tokenizer_path(os.path.join(args.data, "tokenizer.json"), args.data)
     src_toks, src_offs = load_source_tokens(train_dir)
     src_dec = SourceDecoder(tok_src_path)
-    ready_flag = os.path.join(args.out, "_setup_ready.json")
 
     if rank == 0:
-        os.makedirs(args.out, exist_ok=True)
-        if os.path.exists(ready_flag):
-            try:
-                os.unlink(ready_flag)
-            except OSError:
-                pass
-
         # 1. Launch `/usr/bin/gzip -dc` streaming metadata scanner IMMEDIATELY in background
         meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
+        resources.callback(meta_scanner.close)
 
         # 2. Fit IsoHomoCopyTikTok BPE across all 96 CPU cores
         t_tok0 = time.perf_counter()
@@ -2371,6 +2432,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         eff_workers = min(n_workers, max(1, len(doc_indices)))
         est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
         tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+        resources.callback(_cleanup_retok_dir, tmp_dir, rank)
 
         bounds = np.linspace(0, len(doc_indices), eff_workers + 1, dtype=np.int64)
         tasks_p1 = [(w_i, int(bounds[w_i]), int(bounds[w_i + 1])) for w_i in range(eff_workers)]
@@ -2426,7 +2488,6 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
 
         retok_s = round(time.perf_counter() - t_retok0, 2)
         ready_info = {
-            "ts": time.time(),
             "tmp_dir": tmp_dir,
             "total_toks": int(total_toks),
             "n_docs": int(len(offs)),
@@ -2436,28 +2497,9 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             "workers": int(eff_workers),
             "cal_mb_s_1c": round(cal_mb_s, 2),
         }
-        tmp_flag = ready_flag + f".tmp.{os.getpid()}"
-        with open(tmp_flag, "w", encoding="utf-8") as f_rf:
-            json.dump(ready_info, f_rf)
-        os.replace(tmp_flag, ready_flag)
     else:
         meta_scanner = None
         repo_fb_list = None
-        t_wait0 = time.perf_counter()
-        ready_info = None
-        while time.perf_counter() - t_wait0 < 420.0:
-            if os.path.isfile(ready_flag):
-                try:
-                    with open(ready_flag, "r", encoding="utf-8") as f_rf:
-                        cand_info = json.load(f_rf)
-                    if float(cand_info.get("ts", 0.0)) >= t_start_epoch - 5.0:
-                        ready_info = cand_info
-                        break
-                except Exception:
-                    pass
-            time.sleep(0.04)
-        if ready_info is None:
-            raise RuntimeError("Timed out waiting for rank-0 pre-CUDA setup (_setup_ready.json)")
         tmp_dir = str(ready_info["tmp_dir"])
         total_toks = int(ready_info["total_toks"])
         t_tok_fit = float(ready_info["tok_fit_s"])
@@ -2485,6 +2527,49 @@ def _cleanup_retok_dir(path: str, rank: int):
             pass
 
 
+def _stop_write_status(status, failed, rank, use_ddp):
+    if use_ddp:
+        if rank == 0:
+            status.fill_(int(failed))
+        dist.broadcast(status, src=0)
+        failed = bool(status.item())
+    if failed:
+        raise RuntimeError("rank 0 clock.stop accounting failed")
+
+
+def _init_accounting(out, status, rank, use_ddp):
+    failure_rank_plus_one = 0
+    try:
+        clock.init(out)  # pinned init has no collective
+    except Exception:
+        _report_exception()
+        failure_rank_plus_one = rank + 1
+    if use_ddp:
+        status.fill_(failure_rank_plus_one)
+        dist.all_reduce(status, op=dist.ReduceOp.MAX)
+        failure_rank_plus_one = int(status.item())
+    if failure_rank_plus_one:
+        raise RuntimeError(f"rank {failure_rank_plus_one - 1} clock.init accounting failed")
+
+
+def _stop_accounting(status, rank, use_ddp):
+    failed = False
+    try:
+        go = clock.stop()  # every rank participates in the official decision
+    except Exception as exc:
+        # Only a direct stop -> _write call proves we are past the decision.
+        # Do not issue a status collective from a failed decision collective
+        # or from a call path we cannot classify.
+        tb = exc.__traceback__.tb_next
+        if not (rank == 0 and tb and tb.tb_frame.f_code is clock.stop.__code__
+                and tb.tb_next and tb.tb_next.tb_frame.f_code is clock._State._write.__code__):
+            raise
+        _report_exception()
+        failed = True
+    _stop_write_status(status, failed, rank, use_ddp)
+    return go  # reached only after successful accounting
+
+
 def _sync_clock_total(ctrl_t, rank, use_ddp):
     if rank == 0:
         try:
@@ -2494,10 +2579,7 @@ def _sync_clock_total(ctrl_t, rank, use_ddp):
             ctrl_t[0] = value
         except Exception:
             ctrl_t[0] = -1.0
-            try:
-                traceback.print_exc(file=sys.stderr)
-            except Exception:
-                pass  # A broken diagnostic stream must not strand peers.
+            _report_exception()
     if use_ddp:
         dist.broadcast(ctrl_t, src=0)
     value = float(ctrl_t.item())
@@ -2530,6 +2612,8 @@ def _run_main():
         # Initialize CUDA + NCCL AFTER forked CPU workers have cleanly exited
         if use_ddp:
             if torch.cuda.is_available():
+                if world != 8:
+                    raise RuntimeError("expected eight CUDA training ranks")
                 local_rank = int(os.environ["LOCAL_RANK"])
                 torch.cuda.set_device(local_rank)
                 device = torch.device("cuda", local_rank)
@@ -2539,15 +2623,18 @@ def _run_main():
                 device = torch.device("cpu")
             rank, world = dist.get_rank(), dist.get_world_size()
         else:
-            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            if torch.cuda.is_available():
+                raise RuntimeError("expected distributed CUDA training")
+            device = torch.device("cpu")
 
         if rank == 0:
-            ready_flag = os.path.join(args.out, "_setup_ready.json")
-            if os.path.exists(ready_flag):
-                try:
-                    os.unlink(ready_flag)
-                except OSError:
-                    pass
+            try:
+                os.unlink(os.path.join(args.out, "_setup_ready.json"))
+            except FileNotFoundError:
+                pass
+            except Exception:
+                # Optional after rendezvous: report but do not split the ranks.
+                _report_exception()
 
         torch.manual_seed(args.seed)
         if device.type == "cuda":
@@ -2603,7 +2690,7 @@ def _run_main():
                 )
                 plan_pkg = ("ok", plan_pkg)
             except Exception as exc:
-                traceback.print_exc(file=sys.stderr)
+                _report_exception()
                 plan_pkg = ("failed", type(exc).__name__)
         else:
             plan_pkg = None
@@ -2852,17 +2939,9 @@ def _run_main():
 
         def run_step(
             batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
-            t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None,
+            t_frac_cur: float = 0.0, batch_mult: float = 1.0,
         ):
             ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
-            do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
-            if do_prof:
-                ev0 = torch.cuda.Event(enable_timing=True)
-                ev1 = torch.cuda.Event(enable_timing=True)
-                ev2 = torch.cuda.Event(enable_timing=True)
-                ev3 = torch.cuda.Event(enable_timing=True)
-                ev4 = torch.cuda.Event(enable_timing=True)
-                ev0.record()
 
             vf = valid.to(torch.float32)
             cat_idx = cat_tgt.long()
@@ -2932,8 +3011,6 @@ def _run_main():
                 )
             else:
                 h = model.hidden(ids, cos, sin, doc_keep, cu, mx, log_pos=log_pos, sink_local=sink_local)
-            if do_prof:
-                ev1.record()
 
             loss_main = CK.FusedDenseBF16CE.apply(
                 h, opt.head_act, tgt, w_tot, a_mask,
@@ -2970,12 +3047,8 @@ def _run_main():
                         None, 0.0, False,
                     )
                     total_loss = total_loss + lam3_cur * loss3
-            if do_prof:
-                ev2.record()
 
             total_loss.backward()
-            if do_prof:
-                ev3.record()
 
             # Overlap zero-copy `mtp_flat_buf` async `all_reduce` under `opt.step()`!
             mtp_work = None
@@ -3021,15 +3094,6 @@ def _run_main():
                         grp["lr"] = mtp_lr
                     mtp_opt.step()
 
-            if do_prof:
-                ev4.record()
-                ev4.synchronize()
-                print(
-                    f"[prof_cuda_events {prof_tag}] fwd_trunk={ev0.elapsed_time(ev1):.2f}ms "
-                    f"ce_mtp={ev1.elapsed_time(ev2):.2f}ms bwd={ev2.elapsed_time(ev3):.2f}ms "
-                    f"opt={ev3.elapsed_time(ev4):.2f}ms total={ev0.elapsed_time(ev4):.2f}ms",
-                    flush=True,
-                )
             if not use_direct_leaf:
                 opt.sync_fp32_to_model()
             return loss_main, st
@@ -3075,27 +3139,31 @@ def _run_main():
         first_batch = loader.next(device)
 
         if rank == 0:
-            n_params = sum(p.numel() for p in model.parameters())
-            n_mtp_p = sum(p.numel() for p in mtp_params)
-            print(
-                f"[setup] wall={time.perf_counter()-t_wall0:.1f}s tok_fit={t_tok_fit:.1f}s "
-                f"retok={retok_stats['retok_s']:.1f}s pretag={pretag_s:.1f}s "
-                f"({retok_stats['n_docs']}/{retok_stats['n_total_docs']} docs, {retok_stats['total_toks']/1e9:.3f}B toks) "
-                f"meta={meta_s:.1f}s(err={meta_err}) V={ctok.vocab_size} conj={conj_stats} "
-                f"params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
-                f"FA3=(glob={fa3_glob},win={fa3_win}) triton_trunk={M.TK._HAS_TRITON} "
-                f"smem_ce={smem_ok}(chunk={ce_chunk_eff},fp32_mm={ce_ws.use_mm_fp32_out},addmm={ce_ws.use_addmm_fp32_out}) "
-                f"probe9={[int(x) for x in probe_counts.tolist()]} "
-                f"stages={[(t, b, e) for (t, b, e) in stages]} sel={sel_stats}",
-                flush=True,
-            )
+            try:
+                n_params = sum(p.numel() for p in model.parameters())
+                n_mtp_p = sum(p.numel() for p in mtp_params)
+                print(
+                    f"[setup] wall={time.perf_counter()-t_wall0:.1f}s tok_fit={t_tok_fit:.1f}s "
+                    f"retok={retok_stats['retok_s']:.1f}s pretag={pretag_s:.1f}s "
+                    f"({retok_stats['n_docs']}/{retok_stats['n_total_docs']} docs, {retok_stats['total_toks']/1e9:.3f}B toks) "
+                    f"meta={meta_s:.1f}s(err={meta_err}) V={ctok.vocab_size} conj={conj_stats} "
+                    f"params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
+                    f"FA3=(glob={fa3_glob},win={fa3_win}) triton_trunk={M.TK._HAS_TRITON} "
+                    f"smem_ce={smem_ok}(chunk={ce_chunk_eff},fp32_mm={ce_ws.use_mm_fp32_out},addmm={ce_ws.use_addmm_fp32_out}) "
+                    f"probe9={[int(x) for x in probe_counts.tolist()]} "
+                    f"stages={[(t, b, e) for (t, b, e) in stages]} sel={sel_stats}",
+                    flush=True,
+                )
+            except Exception:
+                _report_exception()
 
         if device.type == "cuda":
             torch.cuda.synchronize()
         if use_ddp:
             dist.barrier()
 
-        clock.init(args.out)
+        accounting_status = torch.empty(1, dtype=torch.int32, device=device) if use_ddp else None
+        _init_accounting(args.out, accounting_status, rank, use_ddp)
         raw_budget_s = float(clock.budget_seconds())
         if args.target_train_wall > 0.0:
             wall_so_far = time.perf_counter() - t_wall0
@@ -3109,11 +3177,14 @@ def _run_main():
         post_cal_reserve_s = 4.0 if args.ema_enable else 0.0
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
         if rank == 0:
-            print(
-                f"[clock] raw_budget={raw_budget_s:.1f}s target_wall={args.target_train_wall:.1f}s "
-                f"train_budget={budget_s:.1f}s step_budget={step_budget_s:.1f}s",
-                flush=True,
-            )
+            try:
+                print(
+                    f"[clock] raw_budget={raw_budget_s:.1f}s target_wall={args.target_train_wall:.1f}s "
+                    f"train_budget={budget_s:.1f}s step_budget={step_budget_s:.1f}s",
+                    flush=True,
+                )
+            except Exception:
+                _report_exception()
 
         # 8. Clocked Speedrun Training Loop + Strictly In-Clock Cooldown EMA Selection
         step = 0
@@ -3164,10 +3235,9 @@ def _run_main():
             ratio = lr_cur / max(1e-12, peak_lr)
             adam_lr_cur = peak_adam_lr * ratio
 
-            prof_tag = f"stage=S{cur_stage_idx+1} T={cur_T} B={cur_B}" if stage_steps == 25 else None
             loss, st = run_step(
                 batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
-                t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
+                t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult,
             )
 
             should_finalize_now = (not finalized_in_clock) and (
@@ -3195,11 +3265,14 @@ def _run_main():
                         "eval_s": round(time.perf_counter() - t_ema0, 2),
                     }
                     if rank == 0:
-                        print(f"[ema_select] {ema_info}", flush=True)
+                        try:
+                            print(f"[ema_select] {ema_info}", flush=True)
+                        except Exception:
+                            _report_exception()
 
                 finalized_in_clock = True
 
-            go = clock.stop()
+            go = _stop_accounting(accounting_status, rank, use_ddp)
 
             near_boundary = (
                 step <= 4
@@ -3219,21 +3292,24 @@ def _run_main():
             else:
                 elapsed_s = last_sync_tot + (step - last_sync_step) * avg_dt
 
-            if rank == 0 and (step == 1 or step % args.log_every == 0 or finalized_in_clock or not go):
-                anll, acnt = args_stats_out
-                args_nll = float((anll / acnt.clamp(min=1.0)).item())
-                tot_r0 = clock.total()
-                stg_dt = max(1e-6, tot_r0 - stage_start_s)
-                stg_step_s = stg_dt / max(1, stage_steps)
-                stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
-                print(
-                    f"step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}x{cur_B}) "
-                    f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
-                    f"loss={float(loss.item()):.4f} args_nll={args_nll:.4f} "
-                    f"lr={lr_cur:.5f} bm={cur_batch_mult:.1f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} "
-                    f"gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f})",
-                    flush=True,
-                )
+            if rank == 0 and (step == 1 or (args.log_every > 0 and step % args.log_every == 0) or finalized_in_clock or not go):
+                try:
+                    anll, acnt = args_stats_out
+                    args_nll = float((anll / acnt.clamp(min=1.0)).item())
+                    tot_r0 = clock.total()
+                    stg_dt = max(1e-6, tot_r0 - stage_start_s)
+                    stg_step_s = stg_dt / max(1, stage_steps)
+                    stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
+                    print(
+                        f"step={step:4d} stg={cur_stage_idx+1}({cur_T//1024 if cur_T>=1024 else cur_T}x{cur_B}) "
+                        f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
+                        f"loss={float(loss.item()):.4f} args_nll={args_nll:.4f} "
+                        f"lr={lr_cur:.5f} bm={cur_batch_mult:.1f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} "
+                        f"gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f})",
+                        flush=True,
+                    )
+                except Exception:
+                    _report_exception()
 
             stop_wall = (args.max_steps == 0 and elapsed_s >= budget_s)
             if finalized_in_clock or not go or stop_wall or (args.max_steps > 0 and step >= args.max_steps):
@@ -3319,15 +3395,21 @@ def _run_main():
                             resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
                             epoch_cache.clear()
                             if rank == 0:
-                                print(
-                                    f"[meta_hotswap] meta_s={meta_s:.1f}s err={meta_err} sel={sel_stats}",
-                                    flush=True,
-                                )
+                                try:
+                                    print(
+                                        f"[meta_hotswap] meta_s={meta_s:.1f}s err={meta_err} sel={sel_stats}",
+                                        flush=True,
+                                    )
+                                except Exception:
+                                    _report_exception()
                         elif hs_pkg[0] == "failed":
                             meta_pending = False
                             meta_s, meta_err = hs_pkg[7], hs_pkg[8]
                             if rank == 0:
-                                print(f"[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
+                                try:
+                                    print(f"[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
+                                except Exception:
+                                    _report_exception()
 
                     cur_stage_idx += 1
                     cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
@@ -3341,11 +3423,14 @@ def _run_main():
                         orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
                     )
                     if rank == 0:
-                        print(
-                            f"[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
-                            f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
-                            flush=True,
-                        )
+                        try:
+                            print(
+                                f"[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
+                                f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
+                                flush=True,
+                            )
+                        except Exception:
+                            _report_exception()
 
         loader.stop()
         loader = None
@@ -3398,7 +3483,7 @@ def _run_main():
                     json.dump(cfg_out, f, indent=2)
                 os.replace(config_tmp, os.path.join(args.out, "config.json"))
             except Exception as exc:
-                traceback.print_exc(file=sys.stderr)
+                _report_exception()
                 save_error = type(exc).__name__
                 if config_tmp is not None:
                     try:
@@ -3414,12 +3499,15 @@ def _run_main():
         if use_ddp:
             dist.barrier()
         if rank == 0:
-            print(
-                f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
-                f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
-                f"stages={stage_log} ema={ema_info}",
-                flush=True,
-            )
+            try:
+                print(
+                    f"[done] steps={step} toks={total_tokens/1e9:.3f}B clock={t_train_done:.2f}s "
+                    f"mean_step_s={mean_step_s:.4f}s tok/s={overall_tok_s/1e6:.2f}M wall={time.perf_counter()-t_wall0:.1f}s "
+                    f"stages={stage_log} ema={ema_info}",
+                    flush=True,
+                )
+            except Exception:
+                _report_exception()
     finally:
         if loader is not None:
             loader.stop()
