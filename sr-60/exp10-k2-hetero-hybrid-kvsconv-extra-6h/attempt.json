@@ -5,7 +5,9 @@
   "setup": "unlimited",
   "budget_seconds": 21600,
   "test_time_adaptation": false,
-  "builds_on": "sr-60/exp08-hybrid24-kvsconv-extra-60m@2bef1367",
-  "tarball_sha256": "b735f973b217ab9419e11fe4976f04defa9ee53ae2b8cecab9cc7941ec21f4d7",
-  "description": "Pure-static K=2 Heterogeneous Deep-24L (419.76M) + Wide-16L (451.16M) Hybrid Copy-GAU + Pre-Attn 4-tap K/V ShortConv + dynamic lossless system_bodies + DualSurface + RowEq-AdamH + CompleteP + Unbiased-MTP + CtxHomoConj + NEFTune + Auto-Curated ExtraRoleGate (per-member disjoint extra/ streams + full WSD cooldown) + Sphere-SWA + 1/tau_k* + aligned unseen-repo 21-point w0* calibration"
+  "builds_on": "sr-60/exp08-hybrid24-kvsconv-extra-60m@73116d5a",
+  "tarball_sha256": "1df259a2b54b19b6bb19647eac31af04f7be827a43e2c85169a811592ea410be",
+  "description": "Pure-static K=3 Heterogeneous 1.333B Ensemble (m0_deep 24Lx1024Dx2560M 457.50M + m1_wide 16Lx1280Dx3200M 451.16M + m2_bal 20Lx1024Dx2816M 423.90M) + 4-tap <eos>-Isolated K/V ShortConv + GoldenPartTile + SystemBodyMacro + Uncapped DualSurface + RowEq-AdamH(0.15) + Z-Loss(2e-4) + /mean_q Sampler Fix + Disjoint 9-Subset Curated Extra WSD Cooldown + AdamC + Unbiased TF-MTP-{2,3} + Sphere-SWA + 1/tau_k* + 231-pt 3-Simplex Calibration + FP32-Accum Scoring + meta-device assign=True Load",
+  "k_members": 3,
+  "total_params_M": 1332.56
 }

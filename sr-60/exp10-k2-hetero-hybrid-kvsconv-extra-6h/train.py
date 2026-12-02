@@ -93,7 +93,7 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    ap.add_argument("--lr_mult", type=float, default=0.88)
+    ap.add_argument("--lr_mult", type=float, default=0.86)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
@@ -102,7 +102,7 @@ def parse():
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=24)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2048)
+    ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=16)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -130,7 +130,7 @@ def parse():
     ap.add_argument("--completep_alpha", type=float, default=0.5)
     ap.add_argument("--completep_ref_layers", type=float, default=16.0)
     ap.add_argument("--emb_drop", type=float, default=0.05)
-    ap.add_argument("--wd_emb", type=float, default=0.04)
+    ap.add_argument("--wd_emb", type=float, default=0.02)
     ap.add_argument("--neftune_noise", type=float, default=0.06)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
@@ -144,10 +144,11 @@ def parse():
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
-    # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD + Rotated-Prefix Orphan Copy Damping
+    # Within-Repo PPS + Exact Disjoint Golden-Phase Partition Tiling (`nanotb/296`) + Rotated-Prefix Orphan Damping
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--golden_part_tile", type=int, default=1)
+    ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--orphan_scale", type=float, default=0.42)
@@ -159,12 +160,13 @@ def parse():
     ap.add_argument("--meta_timeout_s", type=float, default=180.0)
     # Auto-Curated Dynamic Zero-Stall `/data/train/extra/` Curriculum + 20-Cat ExtraRoleGate
     ap.add_argument("--extra_enable", type=int, default=1)
-    ap.add_argument("--extra_p_t0", type=float, default=0.38)
-    ap.add_argument("--extra_p_t1", type=float, default=0.16)
-    ap.add_argument("--extra_mid_start", type=float, default=0.65)
+    ap.add_argument("--extra_p_t0", type=float, default=0.34)
+    ap.add_argument("--extra_p_t1", type=float, default=0.22)
+    ap.add_argument("--extra_mid_start", type=float, default=0.62)
     ap.add_argument("--extra_cool_start", type=float, default=0.78)
     ap.add_argument("--extra_r2_keep", type=float, default=0.25)
     ap.add_argument("--extra_role_w", type=float, default=0.55)
+    ap.add_argument("--extra_norm_twins", type=int, default=1)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -206,8 +208,8 @@ def parse():
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--seen_eval_docs", type=int, default=16)
     ap.add_argument("--eval_milestones", type=str, default="2000,5000,8000")
-    ap.add_argument("--target_train_wall", type=float, default=20000.0)
-    ap.add_argument("--k_members", type=int, default=2)
+    ap.add_argument("--target_train_wall", type=float, default=20600.0)
+    ap.add_argument("--k_members", type=int, default=3)
     ap.add_argument("--m0_frac", type=float, default=0.50)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=1280)
@@ -216,8 +218,21 @@ def parse():
     ap.add_argument("--m1_kv_heads", type=int, default=20)
     ap.add_argument("--m1_window_schedule", type=str, default="2048,4096,8192,-1")
     ap.add_argument("--m1_short_window", type=int, default=2048)
+    ap.add_argument("--m1_rope_theta", type=float, default=500000.0)
+    ap.add_argument("--m1_holo_gammas", type=str, default="0.32,0.62,0.80")
     ap.add_argument("--m1_seed_delta", type=int, default=10007)
     ap.add_argument("--m1_lr_mult", type=float, default=0.88)
+    ap.add_argument("--m2_layers", type=int, default=20)
+    ap.add_argument("--m2_hidden", type=int, default=1024)
+    ap.add_argument("--m2_mlp_dim", type=int, default=3072)
+    ap.add_argument("--m2_heads", type=int, default=16)
+    ap.add_argument("--m2_kv_heads", type=int, default=16)
+    ap.add_argument("--m2_window_schedule", type=str, default="1024,2048,4096,8192,-1")
+    ap.add_argument("--m2_short_window", type=int, default=2048)
+    ap.add_argument("--m2_rope_theta", type=float, default=1000000.0)
+    ap.add_argument("--m2_holo_gammas", type=str, default="0.38,0.68,0.86")
+    ap.add_argument("--m2_seed_delta", type=int, default=20011)
+    ap.add_argument("--m2_lr_mult", type=float, default=0.87)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=100)
@@ -1546,12 +1561,16 @@ def build_eval_aligned_bins(
     sess_hashes: np.ndarray = None,
     ctx_warmup: int = 8192,
     epoch: int = 0,
+    golden_part_tile: bool = False,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`)."""
+    """Packs `<=T` sessions intact and `>T` sessions via Golden-Phase Disjoint Partition Tiling or 1-Win FFD."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    warm_p = min(max(128, int(ctx_warmup), T // 8), max(1, T // 4))
+    step_p = max(1, T - warm_p)
+    PHI = 0.6180339887498949
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1566,6 +1585,44 @@ def build_eval_aligned_bins(
                 full_bins.append([(s_idx, slo, shi, 0)])
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
+        elif golden_part_tile:
+            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+            u_ph = (((hv * 2654435761) & 0xFFFFFFFF) / 4294967296.0 + float(epoch) * PHI) % 1.0
+            if n <= T + step_p:
+                split1 = int(
+                    round((n - warm_p) * 0.5 + warm_p * 0.5 + (u_ph - 0.5) * min(warm_p, max(0, 2 * T - n)))
+                )
+                split1 = max(warm_p + 1, n - step_p, min(T, split1))
+                split1 = min(T, split1)
+                if split1 == T:
+                    full_bins.append([(s_idx, slo, slo + T, 0)])
+                else:
+                    short_segs.append((-split1, s_idx, slo, slo + split1, 0))
+                lo1 = max(0, split1 - warm_p)
+                sf1 = split1 - lo1
+                seg1 = n - lo1
+                if seg1 == T:
+                    full_bins.append([(s_idx, slo + lo1, slo + n, sf1)])
+                else:
+                    short_segs.append((-seg1, s_idx, slo + lo1, slo + n, sf1))
+            else:
+                first_sup = max(warm_p + 1, T - int(u_ph * min(warm_p, n - T)))
+                first_sup = min(T, first_sup)
+                if first_sup == T:
+                    full_bins.append([(s_idx, slo, slo + T, 0)])
+                else:
+                    short_segs.append((-first_sup, s_idx, slo, slo + first_sup, 0))
+                cur_sup = first_sup
+                while cur_sup < n:
+                    lo_k = max(0, cur_sup - warm_p)
+                    sf_k = cur_sup - lo_k
+                    hi_k = min(n, lo_k + T)
+                    seg_k = hi_k - lo_k
+                    if seg_k == T:
+                        full_bins.append([(s_idx, slo + lo_k, slo + hi_k, sf_k)])
+                    else:
+                        short_segs.append((-seg_k, s_idx, slo + lo_k, slo + hi_k, sf_k))
+                    cur_sup = hi_k
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
@@ -1658,6 +1715,7 @@ def pack_epoch_sharded_bins(
     ctx_warmup: int,
     epoch: int,
     layer_windows=None,
+    golden_part_tile: bool = False,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1668,6 +1726,7 @@ def pack_epoch_sharded_bins(
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                golden_part_tile=golden_part_tile,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1678,6 +1737,7 @@ def pack_epoch_sharded_bins(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                        golden_part_tile=golden_part_tile,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2975,7 +3035,7 @@ def _run_main():
             for i_doc, rk_raw in enumerate(r_list):
                 if not rk_raw:
                     continue
-                rk = str(rk_raw).strip().lower().replace("/", "_")
+                rk = ES.canon_repo_key(rk_raw)
                 if not rk:
                     continue
                 if i_doc in excl_set:
@@ -3002,7 +3062,7 @@ def _run_main():
                 p_inc, repo_ids, sel_stats = compute_selection_plan(
                     offs, active_meta, prompt_hashes, train_excl_set,
                     T=args.seq_len,
-                    one_win_per_sess=bool(args.one_win_per_sess),
+                    one_win_per_sess=bool(args.one_win_per_sess) and (not bool(args.golden_part_tile)),
                     tier_a_frac=args.tier_a_frac,
                     repo_alpha=args.repo_alpha,
                     res0_rel=args.res0_rel,
@@ -3105,7 +3165,7 @@ def _run_main():
         if use_ddp:
             dist.barrier()
 
-        k_members = max(1, min(2, int(args.k_members)))
+        k_members = max(1, min(3, int(args.k_members)))
         member_specs = [
             dict(
                 name="m0_deep",
@@ -3117,6 +3177,8 @@ def _run_main():
                 kv_heads=int(args.kv_heads),
                 window_schedule=str(args.window_schedule),
                 short_window=int(args.short_window),
+                rope_theta=float(args.rope_theta),
+                holo_gammas=str(args.holo_gammas),
                 seed=int(args.seed),
                 lr_mult=float(args.lr_mult),
             )
@@ -3133,8 +3195,28 @@ def _run_main():
                     kv_heads=int(args.m1_kv_heads),
                     window_schedule=str(args.m1_window_schedule),
                     short_window=int(args.m1_short_window),
+                    rope_theta=float(args.m1_rope_theta),
+                    holo_gammas=str(args.m1_holo_gammas),
                     seed=int(args.seed) + int(args.m1_seed_delta),
                     lr_mult=float(args.m1_lr_mult),
+                )
+            )
+        if k_members >= 3:
+            member_specs.append(
+                dict(
+                    name="m2_bal",
+                    dir="m2",
+                    layers=int(args.m2_layers),
+                    hidden=int(args.m2_hidden),
+                    mlp_dim=int(args.m2_mlp_dim),
+                    heads=int(args.m2_heads),
+                    kv_heads=int(args.m2_kv_heads),
+                    window_schedule=str(args.m2_window_schedule),
+                    short_window=int(args.m2_short_window),
+                    rope_theta=float(args.m2_rope_theta),
+                    holo_gammas=str(args.m2_holo_gammas),
+                    seed=int(args.seed) + int(args.m2_seed_delta),
+                    lr_mult=float(args.m2_lr_mult),
                 )
             )
 
@@ -3153,6 +3235,8 @@ def _run_main():
             m_kv_heads = mspec["kv_heads"]
             m_window_schedule = mspec["window_schedule"]
             m_short_window = mspec["short_window"]
+            m_rope_theta = mspec["rope_theta"]
+            m_holo_str = mspec["holo_gammas"]
             m_seed = mspec["seed"]
             m_lr_mult = mspec["lr_mult"]
 
@@ -3179,6 +3263,7 @@ def _run_main():
                     cool_start=float(args.extra_cool_start),
                     t0_r2_keep=float(args.extra_r2_keep),
                     t1_r2_keep=float(args.extra_r2_keep) * 0.8,
+                    include_norm_twins=bool(args.extra_norm_twins),
                 )
                 if extra_mgr.has_candidates:
                     extra_mgr.start()
@@ -3188,7 +3273,7 @@ def _run_main():
                 extra_mgr = None
 
             win_sched = [int(x.strip()) for x in m_window_schedule.split(",") if x.strip()] if m_window_schedule else None
-            holo_gammas = tuple(float(x.strip()) for x in args.holo_gammas.split(",") if x.strip())
+            holo_gammas = tuple(float(x.strip()) for x in m_holo_str.split(",") if x.strip())
             layer_windows = []
             for l_i in range(m_layers):
                 if win_sched:
@@ -3207,6 +3292,7 @@ def _run_main():
                     ctx_warmup=cw,
                     epoch=ep,
                     layer_windows=layer_windows,
+                    golden_part_tile=bool(args.golden_part_tile),
                 )
 
             epoch_cache = {}
@@ -3235,7 +3321,7 @@ def _run_main():
                 short_window=m_short_window,
                 window_pattern=args.window_pattern,
                 window_schedule=win_sched,
-                rope_theta=args.rope_theta,
+                rope_theta=m_rope_theta,
                 unet_skips=bool(args.unet_skips),
                 global_shift_nope=bool(args.global_shift_nope),
                 diag_beta_low=args.diag_beta_low,
@@ -3259,7 +3345,7 @@ def _run_main():
                 emb_drop=float(args.emb_drop),
                 neftune_noise=float(args.neftune_noise),
             )
-            model = M.MHGAU(mcfg).to(device)
+            model = M.MHGAU(mcfg, init_weights=False).to(device)
             model.reset_parameters(m_seed)
             surf_rows_all = None
             if args.use_in_surface or args.use_surf_head:
@@ -3292,7 +3378,7 @@ def _run_main():
             )
             if args.compile and device.type == "cuda":
                 opt.warmup_compiled_helpers()
-            rope_cos, rope_sin = M.rope_tables(T_final, args.rope_dim, args.rope_theta, device)
+            rope_cos, rope_sin = M.rope_tables(T_final, args.rope_dim, m_rope_theta, device)
 
             # Training-only Detached-Head `<tool_call>` TF-MTP-{2,3} with ZERO-COPY flat grad buffer!
             use_mtp = (args.mtp2_weight > 0.0 or args.mtp3_weight > 0.0) and int(args.mtp_cap) > 0
@@ -3549,9 +3635,10 @@ def _run_main():
                     for p in opt.muon_params:
                         p.grad = None
 
+                lr_ratio_cur = lr_cur / max(1e-12, peak_lr)
                 st = opt.step(
                     lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
-                    mom_cd_frac=mom_cd_cur, batch_mult=batch_mult,
+                    mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, wd_mult=lr_ratio_cur,
                 )
                 if args.swa_enable and do_swa_snap and lr_cur > 0.0 and t_frac_cur >= float(args.swa_start):
                     opt.swa_update()
@@ -3562,9 +3649,10 @@ def _run_main():
                     if lr_cur > 0.0:
                         mtp_norm = mtp_flat_buf.norm()
                         mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
-                        mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
+                        mtp_lr = peak_mtp_lr * lr_ratio_cur
                         for grp in mtp_opt.param_groups:
                             grp["lr"] = mtp_lr
+                            grp["weight_decay"] = 0.01 * lr_ratio_cur
                         mtp_opt.step()
 
                 if do_prof:
@@ -3664,8 +3752,12 @@ def _run_main():
                 rem_s = min(rem_wall, rem_raw)
             else:
                 rem_s = max(30.0, raw_budget_s - member_clock0 - 20.0) if math.isfinite(raw_budget_s) else raw_budget_s
-            if m_idx < len(member_specs) - 1 and math.isfinite(rem_s):
-                budget_s = max(30.0, rem_s * float(args.m0_frac))
+            n_rem_m = len(member_specs) - m_idx
+            if n_rem_m > 1 and math.isfinite(rem_s):
+                if len(member_specs) == 2 and m_idx == 0:
+                    budget_s = max(30.0, rem_s * float(args.m0_frac))
+                else:
+                    budget_s = max(30.0, rem_s / float(n_rem_m))
             else:
                 budget_s = rem_s
 
@@ -3719,12 +3811,14 @@ def _run_main():
 
                 if extra_mgr is not None:
                     extra_mgr.set_t_frac(t_frac_sched)
-                if args.neftune_noise > 0.0:
+                if args.neftune_noise > 0.0 or args.emb_drop > 0.0:
                     if t_frac_sched <= args.wsd_decay:
                         model.neftune_noise = float(args.neftune_noise)
+                        model.emb_drop = float(args.emb_drop)
                     else:
                         n_prog = min(1.0, max(0.0, (t_frac_sched - args.wsd_decay) / max(1e-6, 1.0 - args.wsd_decay)))
                         model.neftune_noise = float(args.neftune_noise) * (1.0 - n_prog)
+                        model.emb_drop = float(args.emb_drop) * (1.0 - n_prog)
 
                 lr_cur, af_cur, mom_cd_cur = clock_wsd_schedule(
                     step=step,
@@ -3942,7 +4036,7 @@ def _run_main():
                                         p_inc2, repo_ids2, sel_stats2 = compute_selection_plan(
                                             offs, act_m2, prompt_hashes, excl2,
                                             T=args.seq_len,
-                                            one_win_per_sess=bool(args.one_win_per_sess),
+                                            one_win_per_sess=bool(args.one_win_per_sess) and (not bool(args.golden_part_tile)),
                                             tier_a_frac=args.tier_a_frac,
                                             repo_alpha=args.repo_alpha,
                                             res0_rel=args.res0_rel,
@@ -4037,6 +4131,7 @@ def _run_main():
                 LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
                 model.head_surface_rows = None
             model.neftune_noise = 0.0
+            model.emb_drop = 0.0
 
             # Zero-FLOP Folded `1/tau*` `lm_head` Temperature Calibration on unseen-repo holdout (`nanotb/241`)
             temp_cal_info = {"applied": False, "tau": 1.0}
@@ -4152,54 +4247,61 @@ def _run_main():
             if use_ddp:
                 dist.barrier()
 
-        # Fit K=2 pure-static mixture weights on aligned unseen-repo `cal_val_docs` and write `ensemble.json`
+        # Fit K-member pure-static simplex mixture weights on aligned unseen-repo `cal_val_docs` and write `ensemble.json`
         if rank == 0 and len(member_specs) > 1:
             try:
-                weights = [1.0 / len(member_specs)] * len(member_specs)
+                n_k = len(member_specs)
+                weights = [round(1.0 / n_k, 4)] * n_k
+                weights[-1] = round(1.0 - sum(weights[:-1]), 4)
                 val_cal = {"calibrated": False, "reason": "no_val_lps"}
                 if (
-                    len(member_val_lps) == 2
+                    len(member_val_lps) == n_k
                     and len(member_val_lps[0]) > 0
-                    and len(member_val_lps[0]) == len(member_val_lps[1])
-                    and np.array_equal(member_val_bytes[0], member_val_bytes[1])
+                    and all(len(lp) == len(member_val_lps[0]) for lp in member_val_lps)
+                    and all(np.array_equal(b, member_val_bytes[0]) for b in member_val_bytes)
                 ):
-                    lp0 = member_val_lps[0].astype(np.float64)
-                    lp1 = member_val_lps[1].astype(np.float64)
+                    L_mat = np.stack([lp.astype(np.float64) for lp in member_val_lps], axis=0)
                     tot_b = float(np.sum(member_val_bytes[0], dtype=np.int64))
                     if tot_b > 0:
-                        bpb_m0 = float(-np.sum(lp0) / math.log(2.0) / tot_b)
-                        bpb_m1 = float(-np.sum(lp1) / math.log(2.0) / tot_b)
-                        best_w0 = 0.5
+                        bpb_each = [float(-np.sum(L_mat[i]) / math.log(2.0) / tot_b) for i in range(n_k)]
+                        if n_k == 2:
+                            cand_grid = [(i / 20.0, (20 - i) / 20.0) for i in range(21)]
+                        elif n_k == 3:
+                            cand_grid = [
+                                (i / 20.0, j / 20.0, (20 - i - j) / 20.0)
+                                for i in range(21)
+                                for j in range(21 - i)
+                            ]
+                        else:
+                            cand_grid = [tuple([1.0 / n_k] * n_k)]
+                        best_w = cand_grid[0]
                         best_bpb = 1e9
-                        grid_scores = {}
-                        for wi in range(21):
-                            w0 = wi * 0.05
-                            w1 = 1.0 - w0
-                            if w0 <= 0.0:
-                                lp_mix = lp1
-                            elif w1 <= 0.0:
-                                lp_mix = lp0
+                        for w_vec in cand_grid:
+                            nz = [idx for idx, wk in enumerate(w_vec) if wk > 0.0]
+                            if len(nz) == 1:
+                                lp_mix = L_mat[nz[0]]
                             else:
-                                lp_mix = np.logaddexp(lp0 + math.log(w0), lp1 + math.log(w1))
+                                lw = np.log(np.asarray([w_vec[idx] for idx in nz], dtype=np.float64))[:, None]
+                                sub = L_mat[nz] + lw
+                                m_max = np.max(sub, axis=0)
+                                lp_mix = m_max + np.log(np.sum(np.exp(sub - m_max), axis=0))
                             bpb_w = float(-np.sum(lp_mix) / math.log(2.0) / tot_b)
-                            grid_scores[f"{w0:.2f}"] = round(bpb_w, 6)
                             if bpb_w < best_bpb:
                                 best_bpb = bpb_w
-                                best_w0 = w0
-                        weights = [round(best_w0, 4), round(1.0 - best_w0, 4)]
+                                best_w = w_vec
+                        weights = [round(float(x), 4) for x in best_w]
                         val_cal = {
                             "calibrated": True,
-                            "val_tokens": int(len(lp0)),
+                            "k_members": n_k,
+                            "val_tokens": int(L_mat.shape[1]),
                             "val_bytes": int(tot_b),
-                            "bpb_m0": round(bpb_m0, 6),
-                            "bpb_m1": round(bpb_m1, 6),
+                            "bpb_members": {member_specs[i]["name"]: round(bpb_each[i], 6) for i in range(n_k)},
                             "bpb_ens": round(best_bpb, 6),
-                            "gain_vs_best_single": round(best_bpb - min(bpb_m0, bpb_m1), 6),
-                            "best_w0": round(best_w0, 4),
-                            "grid": grid_scores,
+                            "gain_vs_best_single": round(best_bpb - min(bpb_each), 6),
+                            "best_weights": weights,
                         }
                 ens_cfg = {
-                    "type": "k2_hetero_hybrid_pure_static",
+                    "type": f"k{len(member_specs)}_hetero_hybrid_pure_static",
                     "tau_ens": 1.0,
                     "members": [
                         {"name": ms["name"], "dir": ms["dir"], "weight": float(w)}
@@ -4218,7 +4320,7 @@ def _run_main():
             except Exception as _ens_exc:
                 traceback.print_exc()
                 fallback_ens = {
-                    "type": "k2_hetero_hybrid_pure_static",
+                    "type": f"k{len(member_specs)}_hetero_hybrid_pure_static",
                     "tau_ens": 1.0,
                     "members": [
                         {"name": ms["name"], "dir": ms["dir"], "weight": 1.0 / len(member_specs)}

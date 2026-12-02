@@ -979,7 +979,7 @@ class MHGAULayer(nn.Module):
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -997,7 +997,8 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self.reset_parameters()
+        if init_weights:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1524,6 +1525,7 @@ class _EnsembleM:
         self.eos_id = members[0].eos_id
         self._is_custom = isinstance(tok, CopyTikTok)
         self.tau_ens = float(tau_ens) if float(tau_ens) > 0 else 1.0
+        self._mm_fp32_out = None
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1562,12 +1564,27 @@ class _EnsembleM:
             lw_list.append(lw)
         out = torch.empty((N, V), dtype=torch.float32, device=self.device)
         inv_tau = 1.0 / self.tau_ens
-        chunk = 2048
+        chunk = 4096
+        if self._mm_fp32_out is None:
+            h0 = h_list[0]
+            if h0.is_cuda and h0.dtype == torch.bfloat16:
+                try:
+                    torch.mm(h0[:1], wt_list[0], out=out[:1], out_dtype=torch.float32)
+                    self._mm_fp32_out = True
+                except Exception:
+                    self._mm_fp32_out = False
+            else:
+                self._mm_fp32_out = False
+        lg_buf = torch.empty((min(N, chunk), V), dtype=torch.float32, device=self.device) if self._mm_fp32_out else None
         for i in range(0, N, chunk):
             j = min(N, i + chunk)
             acc = None
             for h_k, wt_k, lw in zip(h_list, wt_list, lw_list):
-                lg = (h_k[i:j] @ wt_k).float()
+                if self._mm_fp32_out:
+                    lg = lg_buf[: j - i]
+                    torch.mm(h_k[i:j], wt_k, out=lg, out_dtype=torch.float32)
+                else:
+                    lg = (h_k[i:j] @ wt_k).float()
                 lp = F.log_softmax(lg, dim=-1) + lw
                 acc = lp if acc is None else torch.logaddexp(acc, lp)
             if abs(inv_tau - 1.0) > 1e-6:
@@ -1585,7 +1602,22 @@ def _load_tok(out_dir: str, cfg: dict):
     return Tokenizer.from_file(tok_path)
 
 
+def _load_meta_mhgau(cfg_model: dict, pt_path: str, dev: torch.device) -> MHGAU:
+    with torch.device("meta"):
+        mdl = MHGAU(cfg_model, init_weights=False)
+    sd = torch.load(pt_path, map_location=dev)
+    for k, v in list(sd.items()):
+        if torch.is_tensor(v) and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
+            sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+    mdl.load_state_dict(sd, assign=True)
+    mdl._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+    mdl._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
+    mdl.eval()
+    return mdl
+
+
 def load(out_dir, device):
+    dev = torch.device(device)
     ens_path = os.path.join(out_dir, "ensemble.json")
     if os.path.isfile(ens_path):
         with open(ens_path, "r", encoding="utf-8") as f:
@@ -1597,20 +1629,14 @@ def load(out_dir, device):
             sub_dir = os.path.join(out_dir, entry["dir"])
             with open(os.path.join(sub_dir, "config.json"), "r", encoding="utf-8") as f:
                 mcfg_full = json.load(f)
-            mdl = MHGAU(mcfg_full["model"]).to(device)
-            sd = torch.load(os.path.join(sub_dir, "model.pt"), map_location=device)
-            mdl.load_state_dict(sd)
-            mdl.eval()
-            members.append(_M(mdl, tok, device, mcfg_full["model"]["seq_len"]))
+            mdl = _load_meta_mhgau(mcfg_full["model"], os.path.join(sub_dir, "model.pt"), dev)
+            members.append(_M(mdl, tok, dev, mcfg_full["model"]["seq_len"]))
             weights.append(float(entry.get("weight", 1.0)))
         ctx = min(m.context for m in members)
-        return _EnsembleM(members, weights, tok, device, ctx, tau_ens=float(ecfg.get("tau_ens", 1.0)))
+        return _EnsembleM(members, weights, tok, dev, ctx, tau_ens=float(ecfg.get("tau_ens", 1.0)))
 
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
         cfg = json.load(f)
-    model = MHGAU(cfg["model"]).to(device)
-    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
-    model.load_state_dict(sd)
-    model.eval()
+    model = _load_meta_mhgau(cfg["model"], os.path.join(out_dir, "model.pt"), dev)
     tok = _load_tok(out_dir, cfg)
-    return _M(model, tok, device, cfg["model"]["seq_len"])
+    return _M(model, tok, dev, cfg["model"]["seq_len"])
