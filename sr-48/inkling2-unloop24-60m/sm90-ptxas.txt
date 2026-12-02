@@ -1,0 +1,223 @@
+ptxas: NVIDIA (R) Ptx optimizing assembler
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:21:21_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+
+START _fwd_kernel
+DONE _fwd_kernel byte_identical True ptxas info    : (C7515) Potential Performance Loss: wgmma.mma_async instructions are serialized due to non wgmma instructions defining accumulator registers of a wgmma between start and end of the pipeline stage in the function '_fwd_kernel'
+ptxas info    : 11 bytes gmem
+ptxas info    : Compiling entry function '_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 240 registers, used 1 barriers
+ptxas info    : Compile time = 679.696 ms
+
+START _bwd_dq_kernel
+DONE _bwd_dq_kernel byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_bwd_dq_kernel' for 'sm_90a'
+ptxas info    : Function properties for _bwd_dq_kernel
+    16 bytes stack frame, 20 bytes spill stores, 16 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 16 bytes cumulative stack size
+ptxas info    : Compile time = 380.488 ms
+
+START _bwd_dkv_kernel
+DONE _bwd_dkv_kernel byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_bwd_dkv_kernel' for 'sm_90a'
+ptxas info    : Function properties for _bwd_dkv_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 276.056 ms
+
+START static_C256_fwd
+DONE static_C256_fwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_static_sconv_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _static_sconv_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 0 barriers
+ptxas info    : Compile time = 24.591 ms
+
+START static_C256_bwd
+DONE static_C256_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_static_sconv_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _static_sconv_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers
+ptxas info    : Compile time = 163.082 ms
+
+START static_C1024_fwd
+DONE static_C1024_fwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_static_sconv_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _static_sconv_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 0 barriers
+ptxas info    : Compile time = 24.587 ms
+
+START static_C1024_bwd
+DONE static_C1024_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_static_sconv_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _static_sconv_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers
+ptxas info    : Compile time = 163.239 ms
+
+START dyn_fwd
+DONE dyn_fwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_dyn_sconv_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _dyn_sconv_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 0 barriers
+ptxas info    : Compile time = 24.886 ms
+
+START dyn_bwd
+DONE dyn_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_dyn_sconv_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _dyn_sconv_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers
+ptxas info    : Compile time = 178.007 ms
+
+START ar_nb1_nq1_pb_fwd
+DONE ar_nb1_nq1_pb_fwd byte_identical True ptxas info    : 11 bytes gmem
+ptxas info    : Compiling entry function '_ar_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers
+ptxas info    : Compile time = 87.605 ms
+
+START ar_nb1_nq1_pb_bwd
+DONE ar_nb1_nq1_pb_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ar_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers
+ptxas info    : Compile time = 103.330 ms
+
+START ar_nb1_nq1_pf_fwd
+DONE ar_nb1_nq1_pf_fwd byte_identical True ptxas info    : 11 bytes gmem
+ptxas info    : Compiling entry function '_ar_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers
+ptxas info    : Compile time = 188.225 ms
+
+START ar_nb1_nq1_pf_bwd
+DONE ar_nb1_nq1_pf_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ar_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers
+ptxas info    : Compile time = 92.979 ms
+
+START ar_nb1_nq3_pb_fwd
+DONE ar_nb1_nq3_pb_fwd byte_identical True ptxas info    : 11 bytes gmem
+ptxas info    : Compiling entry function '_ar_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers
+ptxas info    : Compile time = 101.731 ms
+
+START ar_nb1_nq3_pb_bwd
+DONE ar_nb1_nq3_pb_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ar_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers
+ptxas info    : Compile time = 269.780 ms
+
+START ar_nb2_nq1_pb_fwd
+DONE ar_nb2_nq1_pb_fwd byte_identical True ptxas info    : 11 bytes gmem
+ptxas info    : Compiling entry function '_ar_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 182.792 ms
+
+START ar_nb2_nq1_pb_bwd
+DONE ar_nb2_nq1_pb_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ar_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers
+ptxas info    : Compile time = 179.151 ms
+
+START ar_nb2_nq1_pf_fwd
+DONE ar_nb2_nq1_pf_fwd byte_identical True ptxas info    : 11 bytes gmem
+ptxas info    : Compiling entry function '_ar_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 124.305 ms
+
+START ar_nb2_nq1_pf_bwd
+DONE ar_nb2_nq1_pf_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ar_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers
+ptxas info    : Compile time = 111.143 ms
+
+START ar_nb2_nq3_pb_fwd
+DONE ar_nb2_nq3_pb_fwd byte_identical True ptxas info    : 11 bytes gmem
+ptxas info    : Compiling entry function '_ar_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers
+ptxas info    : Compile time = 179.231 ms
+
+START ar_nb2_nq3_pb_bwd
+DONE ar_nb2_nq3_pb_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ar_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers
+ptxas info    : Compile time = 194.729 ms
+
+START ar_nb3_nq1_pb_fwd
+DONE ar_nb3_nq1_pb_fwd byte_identical True ptxas info    : 11 bytes gmem
+ptxas info    : Compiling entry function '_ar_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 218.593 ms
+
+START ar_nb3_nq1_pb_bwd
+DONE ar_nb3_nq1_pb_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ar_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers
+ptxas info    : Compile time = 170.714 ms
+
+START ar_nb3_nq1_pf_fwd
+DONE ar_nb3_nq1_pf_fwd byte_identical True ptxas info    : 11 bytes gmem
+ptxas info    : Compiling entry function '_ar_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 277.998 ms
+
+START ar_nb3_nq1_pf_bwd
+DONE ar_nb3_nq1_pf_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ar_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers
+ptxas info    : Compile time = 192.785 ms
+
+START ar_nb3_nq3_pb_fwd
+DONE ar_nb3_nq3_pb_fwd byte_identical True ptxas info    : 11 bytes gmem
+ptxas info    : Compiling entry function '_ar_fwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_fwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers
+ptxas info    : Compile time = 408.686 ms
+
+START ar_nb3_nq3_pb_bwd
+DONE ar_nb3_nq3_pb_bwd byte_identical True ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ar_bwd_kernel' for 'sm_90a'
+ptxas info    : Function properties for _ar_bwd_kernel
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 117 registers, used 1 barriers
+ptxas info    : Compile time = 312.870 ms
+
