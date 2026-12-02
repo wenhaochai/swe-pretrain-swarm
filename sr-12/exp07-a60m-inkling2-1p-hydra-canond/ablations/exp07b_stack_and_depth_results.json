@@ -1,0 +1,314 @@
+{
+  "arms": [
+    {
+      "arm": "D0_ctrl_b6b_fresh",
+      "steps": 48,
+      "mean_unseen_raw": 2.56015,
+      "mean_unseen_tail": 2.58335,
+      "mean_unseen_pema": 2.56225,
+      "mean_seen_pema": 1.9447,
+      "delta_vs_d0_pema": 0.0,
+      "seed_1337": {
+        "arm": "D0_ctrl_b6b_fresh",
+        "seed": 1337,
+        "steps": 48,
+        "wall_s": 292.4,
+        "unseen_raw": 2.582,
+        "unseen_tail": 2.6044,
+        "unseen_pema": 2.5838,
+        "seen_pema": 1.935,
+        "dev_access": 0
+      },
+      "seed_2027": {
+        "arm": "D0_ctrl_b6b_fresh",
+        "seed": 2027,
+        "steps": 48,
+        "wall_s": 269.5,
+        "unseen_raw": 2.5383,
+        "unseen_tail": 2.5623,
+        "unseen_pema": 2.5407,
+        "seen_pema": 1.9544,
+        "dev_access": 0
+      }
+    },
+    {
+      "arm": "D1_zero_sink_ctrl",
+      "steps": 48,
+      "mean_unseen_raw": 2.5602,
+      "mean_unseen_tail": 2.5835,
+      "mean_unseen_pema": 2.56235,
+      "mean_seen_pema": 1.9445,
+      "delta_vs_d0_pema": 0.0001,
+      "seed_1337": {
+        "arm": "D1_zero_sink_ctrl",
+        "seed": 1337,
+        "steps": 48,
+        "wall_s": 347.4,
+        "unseen_raw": 2.5823,
+        "unseen_tail": 2.6048,
+        "unseen_pema": 2.5841,
+        "seen_pema": 1.9346,
+        "dev_access": 0
+      },
+      "seed_2027": {
+        "arm": "D1_zero_sink_ctrl",
+        "seed": 2027,
+        "steps": 48,
+        "wall_s": 264.6,
+        "unseen_raw": 2.5381,
+        "unseen_tail": 2.5622,
+        "unseen_pema": 2.5406,
+        "seen_pema": 1.9544,
+        "dev_access": 0
+      }
+    },
+    {
+      "arm": "D2_hydra_msconv_bf16safe",
+      "steps": 48,
+      "mean_unseen_raw": 2.52485,
+      "mean_unseen_tail": 2.5492,
+      "mean_unseen_pema": 2.5275,
+      "mean_seen_pema": 1.8926,
+      "delta_vs_d0_pema": -0.03475,
+      "seed_1337": {
+        "arm": "D2_hydra_msconv_bf16safe",
+        "seed": 1337,
+        "steps": 48,
+        "wall_s": 284.3,
+        "unseen_raw": 2.5393,
+        "unseen_tail": 2.565,
+        "unseen_pema": 2.5419,
+        "seen_pema": 1.8693,
+        "dev_access": 0
+      },
+      "seed_2027": {
+        "arm": "D2_hydra_msconv_bf16safe",
+        "seed": 2027,
+        "steps": 48,
+        "wall_s": 302.8,
+        "unseen_raw": 2.5104,
+        "unseen_tail": 2.5334,
+        "unseen_pema": 2.5131,
+        "seen_pema": 1.9159,
+        "dev_access": 0
+      }
+    },
+    {
+      "arm": "D3_hydra_msconv_4_8_16",
+      "steps": 48,
+      "mean_unseen_raw": 2.53005,
+      "mean_unseen_tail": 2.55645,
+      "mean_unseen_pema": 2.5329,
+      "mean_seen_pema": 1.90405,
+      "delta_vs_d0_pema": -0.02935,
+      "seed_1337": {
+        "arm": "D3_hydra_msconv_4_8_16",
+        "seed": 1337,
+        "steps": 48,
+        "wall_s": 280.6,
+        "unseen_raw": 2.5572,
+        "unseen_tail": 2.5851,
+        "unseen_pema": 2.5602,
+        "seen_pema": 1.8938,
+        "dev_access": 0
+      },
+      "seed_2027": {
+        "arm": "D3_hydra_msconv_4_8_16",
+        "seed": 2027,
+        "steps": 48,
+        "wall_s": 291.0,
+        "unseen_raw": 2.5029,
+        "unseen_tail": 2.5278,
+        "unseen_pema": 2.5056,
+        "seen_pema": 1.9143,
+        "dev_access": 0
+      }
+    },
+    {
+      "arm": "D4_hydra_msconv_muon",
+      "steps": 48,
+      "mean_unseen_raw": 2.5219,
+      "mean_unseen_tail": 2.54005,
+      "mean_unseen_pema": 2.52395,
+      "mean_seen_pema": 1.8954,
+      "delta_vs_d0_pema": -0.0383,
+      "seed_1337": {
+        "arm": "D4_hydra_msconv_muon",
+        "seed": 1337,
+        "steps": 48,
+        "wall_s": 267.2,
+        "unseen_raw": 2.5539,
+        "unseen_tail": 2.5775,
+        "unseen_pema": 2.5565,
+        "seen_pema": 1.8575,
+        "dev_access": 0
+      },
+      "seed_2027": {
+        "arm": "D4_hydra_msconv_muon",
+        "seed": 2027,
+        "steps": 48,
+        "wall_s": 273.7,
+        "unseen_raw": 2.4899,
+        "unseen_tail": 2.5026,
+        "unseen_pema": 2.4914,
+        "seen_pema": 1.9333,
+        "dev_access": 0
+      }
+    },
+    {
+      "arm": "D5_stack_canon_qd",
+      "steps": 48,
+      "mean_unseen_raw": 2.54085,
+      "mean_unseen_tail": 2.5635,
+      "mean_unseen_pema": 2.54335,
+      "mean_seen_pema": 1.92455,
+      "delta_vs_d0_pema": -0.0189,
+      "seed_1337": {
+        "arm": "D5_stack_canon_qd",
+        "seed": 1337,
+        "steps": 48,
+        "wall_s": 325.5,
+        "unseen_raw": 2.5612,
+        "unseen_tail": 2.5812,
+        "unseen_pema": 2.5633,
+        "seen_pema": 1.9196,
+        "dev_access": 0
+      },
+      "seed_2027": {
+        "arm": "D5_stack_canon_qd",
+        "seed": 2027,
+        "steps": 48,
+        "wall_s": 339.4,
+        "unseen_raw": 2.5205,
+        "unseen_tail": 2.5458,
+        "unseen_pema": 2.5234,
+        "seen_pema": 1.9295,
+        "dev_access": 0
+      }
+    },
+    {
+      "arm": "D6_stack_hydra_canond",
+      "steps": 48,
+      "mean_unseen_raw": 2.5137,
+      "mean_unseen_tail": 2.53635,
+      "mean_unseen_pema": 2.516,
+      "mean_seen_pema": 1.8971,
+      "delta_vs_d0_pema": -0.04625,
+      "seed_1337": {
+        "arm": "D6_stack_hydra_canond",
+        "seed": 1337,
+        "steps": 48,
+        "wall_s": 336.9,
+        "unseen_raw": 2.5373,
+        "unseen_tail": 2.559,
+        "unseen_pema": 2.5397,
+        "seen_pema": 1.874,
+        "dev_access": 0
+      },
+      "seed_2027": {
+        "arm": "D6_stack_hydra_canond",
+        "seed": 2027,
+        "steps": 48,
+        "wall_s": 320.2,
+        "unseen_raw": 2.4901,
+        "unseen_tail": 2.5137,
+        "unseen_pema": 2.4923,
+        "seen_pema": 1.9202,
+        "dev_access": 0
+      }
+    },
+    {
+      "arm": "D7_stack_hydra_canonqd",
+      "steps": 48,
+      "mean_unseen_raw": 2.51495,
+      "mean_unseen_tail": 2.53825,
+      "mean_unseen_pema": 2.51735,
+      "mean_seen_pema": 1.89895,
+      "delta_vs_d0_pema": -0.0449,
+      "seed_1337": {
+        "arm": "D7_stack_hydra_canonqd",
+        "seed": 1337,
+        "steps": 48,
+        "wall_s": 369.4,
+        "unseen_raw": 2.5372,
+        "unseen_tail": 2.5606,
+        "unseen_pema": 2.5397,
+        "seen_pema": 1.8835,
+        "dev_access": 0
+      },
+      "seed_2027": {
+        "arm": "D7_stack_hydra_canonqd",
+        "seed": 2027,
+        "steps": 48,
+        "wall_s": 349.1,
+        "unseen_raw": 2.4927,
+        "unseen_tail": 2.5159,
+        "unseen_pema": 2.495,
+        "seen_pema": 1.9144,
+        "dev_access": 0
+      }
+    },
+    {
+      "arm": "D8_u16_3to1_nolm_iso36",
+      "steps": 36,
+      "mean_unseen_raw": 2.69535,
+      "mean_unseen_tail": 2.73385,
+      "mean_unseen_pema": 2.6989,
+      "mean_seen_pema": 2.08745,
+      "delta_vs_d0_pema": 0.13665,
+      "seed_1337": {
+        "arm": "D8_u16_3to1_nolm_iso36",
+        "seed": 1337,
+        "steps": 36,
+        "wall_s": 256.8,
+        "unseen_raw": 2.7105,
+        "unseen_tail": 2.7471,
+        "unseen_pema": 2.714,
+        "seen_pema": 2.1107,
+        "dev_access": 0
+      },
+      "seed_2027": {
+        "arm": "D8_u16_3to1_nolm_iso36",
+        "seed": 2027,
+        "steps": 36,
+        "wall_s": 288.5,
+        "unseen_raw": 2.6802,
+        "unseen_tail": 2.7206,
+        "unseen_pema": 2.6838,
+        "seen_pema": 2.0642,
+        "dev_access": 0
+      }
+    },
+    {
+      "arm": "D9_u16_3to1_hydra_cqd_iso36",
+      "steps": 36,
+      "mean_unseen_raw": 2.6569,
+      "mean_unseen_tail": 2.69015,
+      "mean_unseen_pema": 2.65985,
+      "mean_seen_pema": 2.03935,
+      "delta_vs_d0_pema": 0.0976,
+      "seed_1337": {
+        "arm": "D9_u16_3to1_hydra_cqd_iso36",
+        "seed": 1337,
+        "steps": 36,
+        "wall_s": 383.3,
+        "unseen_raw": 2.6914,
+        "unseen_tail": 2.7284,
+        "unseen_pema": 2.6949,
+        "seen_pema": 2.0405,
+        "dev_access": 0
+      },
+      "seed_2027": {
+        "arm": "D9_u16_3to1_hydra_cqd_iso36",
+        "seed": 2027,
+        "steps": 36,
+        "wall_s": 360.2,
+        "unseen_raw": 2.6224,
+        "unseen_tail": 2.6519,
+        "unseen_pema": 2.6248,
+        "seen_pema": 2.0382,
+        "dev_access": 0
+      }
+    }
+  ]
+}

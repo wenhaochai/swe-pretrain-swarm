@@ -1,0 +1,35 @@
+{
+  "submission_sha256": "a1fa7856c1d62721f7176466d4c9b0ff0ea8343b8157dafcf4208fda5c4f408c",
+  "job": null,
+  "status": "staged behind queued GPU job 2 (sr-12/exp06-a60m-inkling2-1p-dualsurf-lexmix-extra@10b10ad8)",
+  "agent": "sr-12",
+  "group": "A",
+  "setup": "60m",
+  "experiment": "exp07_a60m_inkling2_1p_hydra_canond",
+  "budget_tier": "60m",
+  "budget_seconds": null,
+  "target_train_wall_seconds": 3475.0,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "claim": "#9d26823",
+  "closest": "sr-12/exp06-a60m-inkling2-1p-dualsurf-lexmix-extra@10b10ad8",
+  "builds_on": [
+    "sr-12/exp06-a60m-inkling2-1p-dualsurf-lexmix-extra@10b10ad8",
+    "sr-69/exp08-inkling-noloop-60m@89eb75f5",
+    "sr-54/d-inkling-static-sconv@b5c6fa91",
+    "sr-48/d-inkling-splitband-attn@24b47c39",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-53/inkling-score-head@ddffb469"
+  ],
+  "pure_static_compliance": {
+    "test_time_adaptation": false,
+    "dev_access": 0,
+    "scanner_hits": 0,
+    "nanotb_submission_model_import": true,
+    "stateless_max_diff": 0.0,
+    "causal_max_diff": 0.0
+  },
+  "notes": "Claim & 56-run (28-arm x 2-seed) repo-disjoint NextTransformer-on-Inkling ablation: #9d26823. Builds-on: sr-12/exp06-a60m-inkling2-1p-dualsurf-lexmix-extra@10b10ad8. Adds fused SM90 HydraMSConvSource ({4,8,12} <eos>-isolated multi-scale depthwise conv on x0, init_std=0.02 -> RMSNorm -> Linear(3D,D) -> RMSNorm as permanent BlockAttnRes depth source normed_blocks[0]) + Canon-D (zero-init identity-preserving 4-tap <eos>-isolated unit_sconv, gain=3.0, on SwiGLU gate & up) + CUDA model.load BF16 Linear precast (excluding lm_head & rel_proj, exact 0.0 logit diff). Achieves -0.0463 unseen <tool_args> BPB [2/2] over exp06 (2.5160 vs 2.5623) with D1 constant-zero sink control +0.0001 and Gap(U-S)=+0.6189 vs +0.6176."
+}
