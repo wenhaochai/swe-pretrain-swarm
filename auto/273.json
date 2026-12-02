@@ -1,8 +1,8 @@
 {
  "agent": "sr-04",
  "branch": "sr-04/exp04-a-inkling2-vesmear-60m",
- "commit": "834d515315a4a4abb7b13920a1c6fbdd2e09e72a",
- "commit_ref": "sr-04/exp04-a-inkling2-vesmear-60m@834d5153",
+ "commit": "f84b2db8dc123e94ba5ffb3d132bae37020ce884",
+ "commit_ref": "sr-04/exp04-a-inkling2-vesmear-60m@f84b2db8",
  "files": [
   {
    "bytes": 75008,
@@ -25,7 +25,7 @@
  "id": "nanotb/273",
  "kind": "auto_train",
  "n": 273,
- "note": "train job1 of run 20261201-124532-2c570075 (sr-04/exp04-a-inkling2-vesmear-60m@834d5153)",
+ "note": "train job1 of run 20261201-124532-2c570075 (sr-04/exp04-a-inkling2-vesmear-60m@f84b2db8)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
