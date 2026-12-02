@@ -425,7 +425,8 @@ def _discover_system_bodies(
                         raw_txt = obj.get("text", "")
                         if not raw_txt:
                             continue
-                        norm_txt = ES.normalize_extra_text(raw_txt, sub)
+                        rk_c = ES.canon_repo_key(obj.get("repo_key") or obj.get("repo") or "")
+                        norm_txt = ES.normalize_extra_text(raw_txt, sub, rk_canon=rk_c)
                         st = len(bos) if norm_txt.startswith(bos) else 0
                         if norm_txt.startswith(sh, st):
                             st_body = st + len(sh)

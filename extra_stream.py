@@ -7,8 +7,10 @@ filters `resolved` BEFORE full JSON parse/tokenization, encodes with the run's
 packs into full `T`-token windows, and fills an event-synchronized pre-pinned CPU
 ring buffer (`RING_DEPTH = 8`) completely overlapped with 8xH100 training (`0.0s` stall).
 """
+import collections
 import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -23,8 +25,10 @@ import data_utils as DU
 import model as M
 
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
+_TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
+_BOS_TAG = "<|begin_of_text|>"
 _ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
-_EXTRA_A_FIN_TOOL = "<|start_header_id|>tool<|end_header_id|>\n<tool_response>The task is complete.</tool_response><|eot_id|>"
+_EXTRA_FIN_TOOL = "<|start_header_id|>tool<|end_header_id|>\n<tool_response>The task is complete.</tool_response><|eot_id|>"
 
 
 def canon_repo_key(s: str) -> str:
@@ -38,48 +42,199 @@ def canon_repo_key(s: str) -> str:
     return out.strip("_")
 
 
-def normalize_extra_text(txt: str, sub_name: str) -> str:
-    """Schema-aligns `/data/train/extra/*` trajectories to `/data/train` conventions:
-    - `ExtraANorm` (`a`): strips terminal empty-dict `finish{}` + `'The task is complete.'` stub so `<tool_args>` never trains `p('}' | 'finish', '{') -> 1`.
-    - `OpenHandsNorm` (`c*`, e.g. `c8, c11, c12`): maps `\"name\": \"bash\"` -> `\"execute_bash\"`, strips `<tool_response>OBSERVATION:\\n` prefix,
-      keeps `\"submit\"` distinct from `\"finish\"`, and strips terminal empty-dict `submit{}` turn if no assistant reply follows.
+def normalize_extra_text(txt: str, sub_name: str = "", rk_canon: str = "", train_sys_prefix: str = "") -> str:
+    """Zero-hardcoded-subset-name structural schema alignment to primary `--data` conventions (§1.2 compliant):
+    1. Swaps off-target system turns (`<|start_header_id|>system...<|eot_id|>`) to `train_sys_prefix` so `CopyTikTok`
+       collapses every system prompt to 1 macro token and zero off-policy system tokens enter context/loss.
+    2. Maps `\"name\": \"bash\"` -> `\"execute_bash\"` and strips `<tool_response>OBSERVATION:\\n` prefix.
+    3. Normalizes `/testbed` and `/workspace/<short_repo>` paths to `/workspace/<org>__<repo>__1.0`.
+    4. Strips terminal empty-dict `finish{}` / `submit{}` turns so `<tool_args>` never trains `p('}' | '{') -> 1`.
     """
     if not txt:
         return txt
-    sub = (sub_name or "").strip().lower()
-    if sub == "a":
-        if txt.endswith(_EXTRA_A_FIN_TOOL):
-            txt = txt[: -len(_EXTRA_A_FIN_TOOL)]
-        last_asst = txt.rfind(_ASST_HDR)
-        if last_asst > 0 and (len(txt) - last_asst) <= 2800:
-            tail = txt[last_asst:]
-            if '"name": "finish"' in tail and ('"arguments": {}' in tail or '"arguments":{}' in tail):
-                after_tc = tail.rfind("</tool_call>")
-                rem = tail[after_tc + len("</tool_call>") :] if after_tc >= 0 else ""
-                rem_clean = rem.replace("<|eot_id|>", "").strip()
-                if not rem_clean:
-                    txt = txt[:last_asst]
-        return txt
+    _ = sub_name  # retained for call-site compatibility; zero subset-name branching
 
-    if sub.startswith("c"):
-        if "<tool_response>OBSERVATION:\n" in txt:
-            txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
-        if '"name": "bash", "arguments":' in txt:
-            txt = txt.replace('"name": "bash", "arguments":', '"name": "execute_bash", "arguments":')
-        if '"name":"bash","arguments":' in txt:
-            txt = txt.replace('"name":"bash","arguments":', '"name":"execute_bash","arguments":')
-        last_asst = txt.rfind(_ASST_HDR)
-        if last_asst > 0 and (len(txt) - last_asst) <= 2800:
-            tail = txt[last_asst:]
-            if '"name": "submit"' in tail and ('"arguments": {}' in tail or '"arguments":{}' in tail):
-                after_tc = tail.rfind("</tool_call>")
-                rem = tail[after_tc + len("</tool_call>") :] if after_tc >= 0 else ""
-                rem_clean = rem.replace("<|eot_id|>", "").strip()
-                if not rem_clean:
-                    txt = txt[:last_asst]
-        return txt
+    if train_sys_prefix:
+        has_bos = txt.startswith(_BOS_TAG)
+        st = len(_BOS_TAG) if has_bos else 0
+        if txt.startswith(M.SYSTEM_HEADER, st):
+            eot0 = txt.find("<|eot_id|>", st, st + 24576)
+            if eot0 > st:
+                cur_sys = txt[st : eot0 + 10]
+                if cur_sys != train_sys_prefix:
+                    txt = (_BOS_TAG if has_bos else "") + train_sys_prefix + txt[eot0 + 10 :]
 
+    if "<tool_response>OBSERVATION:\n" in txt:
+        txt = txt.replace("<tool_response>OBSERVATION:\n", "<tool_response>")
+    if '"name": "bash", "arguments":' in txt:
+        txt = txt.replace('"name": "bash", "arguments":', '"name": "execute_bash", "arguments":')
+    if '"name":"bash","arguments":' in txt:
+        txt = txt.replace('"name":"bash","arguments":', '"name":"execute_bash","arguments":')
+
+    if rk_canon:
+        ws_slug = rk_canon.replace("_", "__", 1) if "_" in rk_canon else rk_canon
+        if "/testbed" in txt:
+            txt = txt.replace("/testbed", f"/workspace/{ws_slug}__1.0")
+        elif "_" in rk_canon and "/workspace/" in txt:
+            repo_short = rk_canon.split("_", 1)[1]
+            if repo_short and f"/workspace/{repo_short}" in txt and f"/workspace/{ws_slug}" not in txt:
+                txt = re.sub(
+                    rf"/workspace/{re.escape(repo_short)}(?![A-Za-z0-9_\-])",
+                    f"/workspace/{ws_slug}__1.0",
+                    txt,
+                )
+
+    if txt.endswith(_EXTRA_FIN_TOOL):
+        txt = txt[: -len(_EXTRA_FIN_TOOL)]
+    last_asst = txt.rfind(_ASST_HDR)
+    if last_asst > 0 and (len(txt) - last_asst) <= 2800:
+        tail = txt[last_asst:]
+        if ('"name": "finish"' in tail or '"name": "submit"' in tail) and (
+            '"arguments": {}' in tail or '"arguments":{}' in tail
+        ):
+            after_tc = tail.rfind("</tool_call>")
+            rem = tail[after_tc + len("</tool_call>") :] if after_tc >= 0 else ""
+            if not rem.replace("<|eot_id|>", "").strip():
+                txt = txt[:last_asst]
     return txt
+
+
+def _sample_subset_gz(gz_path: str, max_keep: int = 40, max_scan: int = 200):
+    docs = []
+    scanned = 0
+    r1_cnt = 0
+    fh = None
+    try:
+        fh = pa.input_stream(gz_path, compression="gzip")
+        buf = b""
+        while len(docs) < max_keep and scanned < max_scan:
+            ch = fh.read(1 << 19)
+            if not ch:
+                break
+            buf += ch
+            lines = buf.split(b"\n")
+            buf = lines.pop()
+            for raw in lines:
+                if not raw:
+                    continue
+                scanned += 1
+                hdr = raw[:512]
+                is_r1 = (b'"resolved": 1' in hdr) or (b'"resolved":1' in hdr) or (b'"resolved": true' in hdr)
+                if is_r1:
+                    r1_cnt += 1
+                if (not is_r1) and scanned < (max_scan // 2):
+                    continue
+                try:
+                    obj = json.loads(raw)
+                except Exception:
+                    continue
+                if obj.get("resolved") == 1 or scanned >= (max_scan // 2):
+                    t = obj.get("text") or ""
+                    if t:
+                        docs.append(t)
+                        if len(docs) >= max_keep:
+                            break
+    except Exception:
+        pass
+    finally:
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                pass
+    return docs, scanned, r1_cnt
+
+
+def resolve_extra_subsets_spec(extra_root: str, spec: str, src_toks, src_offs: np.ndarray, src_dec) -> tuple:
+    """§1.2-compliant runtime target profiling + dynamic `extra/*` tier discovery (`spec == 'auto'`).
+    Returns `(resolved_spec_str, train_sys_prefix, summary_str)` with zero hardcoded subset names.
+    """
+    sys_cnt = collections.Counter()
+    tool_cnt = collections.Counter()
+    think_hits = 0
+    n_probe = min(64, len(src_offs))
+    for i in range(n_probe):
+        slo, shi = int(src_offs[i, 0]), int(src_offs[i, 1])
+        if shi <= slo:
+            continue
+        txt, _, _ = src_dec.decode_body(src_toks, slo, min(shi, slo + 8192))
+        s = txt[len(_BOS_TAG) :] if txt.startswith(_BOS_TAG) else txt
+        if s.startswith(M.SYSTEM_HEADER):
+            e = s.find("<|eot_id|>", 0, 24576)
+            if e > 0:
+                sys_cnt[s[: e + 10]] += 1
+        if "<think>" in txt:
+            think_hits += 1
+        for nm in _TOOL_NAME_RE.findall(txt):
+            tool_cnt[nm] += 1
+
+    train_sys_prefix = sys_cnt.most_common(1)[0][0] if (sys_cnt and sys_cnt.most_common(1)[0][1] >= 2) else ""
+    target_think_rate = (float(think_hits) / float(max(1, n_probe))) if n_probe > 0 else 0.0
+    target_tools = {k for k, v in tool_cnt.items() if v >= 2} or set(tool_cnt.keys())
+
+    clean_spec = (spec or "").strip()
+    if not clean_spec or clean_spec.lower() != "auto":
+        return clean_spec, train_sys_prefix, f"explicit({clean_spec})"
+    if not extra_root or not os.path.isdir(extra_root):
+        return "", train_sys_prefix, "no_extra_root"
+
+    req_think = target_think_rate >= 0.50
+    req_tools = len(target_tools) > 0
+    norm_allowed_tools = target_tools | {"submit"}
+
+    t0_subs, t1a_subs, t1b_subs, fallback_subs = [], [], [], []
+    for sub in sorted(os.listdir(extra_root)):
+        gz_p = os.path.join(extra_root, sub, "sessions.jsonl.gz")
+        if not os.path.isfile(gz_p):
+            continue
+        docs, _, r1_cnt = _sample_subset_gz(gz_p, max_keep=40, max_scan=200)
+        if not docs:
+            continue
+        fallback_subs.append(sub)
+        if r1_cnt <= 0:
+            continue
+        sys_m = 0
+        th_m = 0
+        sys_len_sum = 0
+        raw_tc_tot, raw_tc_hit, norm_tc_hit = 0, 0, 0
+        for txt in docs:
+            s = txt[len(_BOS_TAG) :] if txt.startswith(_BOS_TAG) else txt
+            if train_sys_prefix and s.startswith(train_sys_prefix):
+                sys_m += 1
+            eot0 = s.find("<|eot_id|>", 0, 24576)
+            if eot0 > 0:
+                sys_len_sum += eot0
+            if "<think>" in txt:
+                th_m += 1
+            for nm in _TOOL_NAME_RE.findall(txt):
+                raw_tc_tot += 1
+                if nm in target_tools:
+                    raw_tc_hit += 1
+                nm_norm = "execute_bash" if nm == "bash" else nm
+                if nm_norm in norm_allowed_tools:
+                    norm_tc_hit += 1
+        n_d = float(len(docs))
+        sys_r = sys_m / n_d
+        th_r = th_m / n_d
+        avg_sys_len = sys_len_sum / n_d
+        raw_tc_r = (raw_tc_hit / float(raw_tc_tot)) if raw_tc_tot > 0 else (0.0 if req_tools else 1.0)
+        norm_tc_r = (norm_tc_hit / float(raw_tc_tot)) if raw_tc_tot > 0 else (0.0 if req_tools else 1.0)
+
+        if req_think and th_r < 0.80:
+            continue
+        if sys_r >= 0.80 and ((not req_tools) or raw_tc_r >= 0.90):
+            t0_subs.append(sub)
+        elif sys_r < 0.80 and ((not req_tools) or raw_tc_r >= 0.90):
+            t1a_subs.append(sub)
+        elif sys_r < 0.80 and ((not req_tools) or norm_tc_r >= 0.90) and avg_sys_len >= 1500.0:
+            t1b_subs.append(sub)
+
+    weighted = [(s, 3) for s in t0_subs] + [(s, 3) for s in t1a_subs] + [(s, 1) for s in t1b_subs]
+    if not weighted and fallback_subs:
+        weighted = [(s, 1) for s in fallback_subs]
+    resolved = ",".join(f"{s}:{w}" for s, w in weighted)
+    info = f"auto(T0={t0_subs},T1a={t1a_subs},T1b={t1b_subs},sys_len={len(train_sys_prefix)})"
+    return resolved, train_sys_prefix, info
 
 
 def _demote_empty_args_cats_(arr: np.ndarray, cats: np.ndarray, ctok) -> int:
@@ -119,14 +274,15 @@ def parse_extra_subsets(spec: str):
 
 
 def extra_frac_at(t_frac: float, frac_start: float, frac_end: float, anneal_start: float, anneal_end: float) -> float:
-    """Two-phase WSD curriculum fraction: high `extra` in stable phase -> anneal to core in cooldown."""
+    """Two-phase smooth cosine WSD curriculum fraction: high `extra` in stable phase -> smooth cosine to `0.0` in cooldown."""
     t = float(t_frac)
     if t <= float(anneal_start):
         return float(frac_start)
     if t >= float(anneal_end):
         return float(frac_end)
     alpha = (t - float(anneal_start)) / max(1e-6, float(anneal_end) - float(anneal_start))
-    return float(frac_start) + alpha * (float(frac_end) - float(frac_start))
+    c = 0.5 * (1.0 + math.cos(math.pi * alpha))
+    return float(frac_end) + c * (float(frac_start) - float(frac_end))
 
 
 def deterministic_step_use_extra(step: int, seed: int, p_extra: float) -> bool:
@@ -227,6 +383,7 @@ class ExtraStreamLoader:
         orphan_prefix: int = 4096,
         exclude_repos=None,
         max_docs_per_repo: int = 4,
+        train_sys_prefix: str = "",
         autostart: bool = True,
     ):
         self.extra_root = extra_root
@@ -254,6 +411,7 @@ class ExtraStreamLoader:
         self.orphan_prefix = int(orphan_prefix)
         self.exclude_repos = {canon_repo_key(r) for r in (exclude_repos or ()) if canon_repo_key(r)}
         self.max_docs_per_repo = int(max_docs_per_repo)
+        self.train_sys_prefix = str(train_sys_prefix or "")
 
         self.docs_scanned = 0
         self.docs_kept = 0
@@ -470,7 +628,9 @@ class ExtraStreamLoader:
                                 continue
                             repo_hits[s_idx][rk] = cnt + 1
                     sub_name = self.subset_paths[s_idx][0]
-                    txt = normalize_extra_text(d.get("text"), sub_name)
+                    txt = normalize_extra_text(
+                        d.get("text"), sub_name, rk_canon=rk, train_sys_prefix=self.train_sys_prefix
+                    )
                     if not txt:
                         continue
                     ids = self.ctok.encode(txt)
