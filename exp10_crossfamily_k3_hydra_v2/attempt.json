@@ -14,15 +14,49 @@
     "reorig_pema": true,
     "extra_tail_only_strip": true,
     "members": [
-      {"name": "m0_inkling2_wide18_d1280_m3584", "arch": "inkling_2_mini", "layers": 18, "hidden": 1280, "mlp_dim": 3584, "heads": 20, "kv_heads": 4, "attn_res_block": 6, "use_x0_mlp_anchor": true, "hydra_hash_mode": "none", "budget_frac": 0.36},
-      {"name": "m1_inkling2_24L_d1024_m2560", "arch": "inkling_2_mini", "layers": 24, "hidden": 1024, "mlp_dim": 2560, "heads": 16, "kv_heads": 4, "attn_res_block": 6, "use_x0_mlp_anchor": true, "hydra_hash_mode": "none", "budget_frac": 0.36},
-      {"name": "m2_mhgau_deep24_d1024_m2560", "arch": "mhgau", "layers": 24, "hidden": 1024, "mlp_dim": 2560, "heads": 16, "kv_heads": 16, "budget_frac": 0.28}
+      {
+        "name": "m0_inkling2_wide18_d1280_m3584",
+        "arch": "inkling_2_mini",
+        "layers": 18,
+        "hidden": 1280,
+        "mlp_dim": 3584,
+        "heads": 20,
+        "kv_heads": 4,
+        "attn_res_block": 6,
+        "use_x0_mlp_anchor": true,
+        "hydra_hash_mode": "none",
+        "budget_frac": 0.36
+      },
+      {
+        "name": "m1_inkling2_24L_d1024_m2560",
+        "arch": "inkling_2_mini",
+        "layers": 24,
+        "hidden": 1024,
+        "mlp_dim": 2560,
+        "heads": 16,
+        "kv_heads": 4,
+        "attn_res_block": 6,
+        "use_x0_mlp_anchor": true,
+        "hydra_hash_mode": "none",
+        "budget_frac": 0.36
+      },
+      {
+        "name": "m2_mhgau_deep24_d1024_m2560",
+        "arch": "mhgau",
+        "layers": 24,
+        "hidden": 1024,
+        "mlp_dim": 2560,
+        "heads": 16,
+        "kv_heads": 16,
+        "budget_frac": 0.28
+      }
     ]
   },
   "preflight": {
     "judge_check_submission": "PASS",
-    "forbidden_strings": 0,
-    "split_ckpt_parity": "0.00e+00 fwd & bwd",
-    "reorig_pema_snap0_weight": 6.252e-10
+    "spec_from_file_location": "PASS",
+    "sys_modules_hits": 0,
+    "ddp_2rank_k3_smoke": "PASS (m0_ink_w + m1_ink_d + m2_mhgau, extra_mounted=6 shards, full_2fold_oos ens_cal weights=[0.34,0.3,0.36])",
+    "nanotb_score_stateless": "PASS (causal_max_diff=0.0, stateless_max_diff=0.0, roundtrip=true, offsets=true)"
   }
 }
