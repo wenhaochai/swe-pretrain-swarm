@@ -1,0 +1,5 @@
+# Half-channel value lag (5d8259f)
+
+On the seed-1 native-window-confirm TRAIN fixture, freshly fit both descending-window arms. The experimental arm shifts the last half of each value head back one token only in local layers, falling back to the current value at each document start. The six-block control uses current values throughout. Initial parameters, runtime tokenizer and all 128 packed training batches matched exactly (262,144 positions per arm). The freshly trained control reproduced the archived final score including all session bits. The isolated operation passed document-boundary, identity and gradient tests.
+
+On 298,695 tool-argument bytes across 12 held repositories, the lag worsened pooled BPB from 2.913439 to 2.928232 (+0.014793; 3/12 improved; paired-session 95% interval [+0.009045,+0.019589] conditional on these fits). The first four calls barely changed (2.062951 to 2.063347); later calls worsened (2.929343 to 2.944406). No promotion or GPU replacement. This tests a fixed delay, not a learned convolution, on a reused miniature fixture; it is not a 32K Dev or speed comparison.
