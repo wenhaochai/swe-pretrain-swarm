@@ -12,7 +12,9 @@ from extra_replication import M,T,rows,Tokenizer,score,decode_offsets
 
 def main(out):
     replicate='--budget-replication' in sys.argv[3:]; extended='--extend-budget' in sys.argv[3:]; n=64; seed=5 if replicate else 4; updates=579 if extended else 512; torch.set_num_threads(1); torch.manual_seed(seed)
-    if replicate: assert set(sys.argv[3:]) <= {'--budget-replication','--extend-budget'}
+    shuffled='--shuffle-order' in sys.argv[3:]; fit_keys=[]
+    if shuffled: assert replicate and not extended
+    if replicate: assert set(sys.argv[3:]) <= {'--budget-replication','--extend-budget','--shuffle-order'}
     excluded_count=12288 if replicate else 8192
     ds=Path('/data/train'); src=T.load_tokens(ds); bounds=np.load(ds/'offsets.npy')
     model=M.Qwen3(dict(M.CONFIG,hidden=32,inter=64,layers=2,heads=4,kv_heads=4,head_dim=8)); model.init_weights(seed)
@@ -47,7 +49,11 @@ def main(out):
             lo,hi=map(int,bounds[i]);
             if hi-lo<n: continue
             j=int(fit_rng.integers(lo,hi-n+1)); fit.append(torch.tensor(src[j:j+n].astype(np.int64)))
+            if shuffled: fit_keys.append(key)
             if len(fit)==updates: break
+    if shuffled:
+        original=list(fit); order=np.random.default_rng(917).permutation(len(fit)); assert np.array_equal(np.sort(order),np.arange(updates)); fit=[original[i] for i in order]
+        keys=np.array(fit_keys); adjacent=lambda a:int((a[1:]==a[:-1]).sum()); same_repo=[adjacent(keys),adjacent(keys[order])]
     assert len(panel)==16 and not panel.keys() & excluded and len(fit)==updates
     co,si=M.rope_tables(n,8,model.c['rope_theta'],'cpu'); head=model.lm_head.weight; p0=1/(1+np.exp(-5/7.5)); slope=23/7.5*p0*(1-p0)
     @torch.no_grad()
@@ -107,6 +113,8 @@ def main(out):
     elif extended:
         ref=json.loads((Path(__file__).parent/'slope_confirmation.json').read_text()); prefix=digest(fit[:512]); assert prefix==ref['fit_digest'] and report['panel_digest']==ref['panel_digest'] and checkpoints[0]==ref['checkpoints']['0']
         baseline=ref['checkpoints']['512']['raw']; raw={s:v['raw'] for s,v in checkpoints.items()}; d=np.subtract(raw[updates],baseline); interval=np.quantile(np.random.default_rng(914).choice(d,(10000,len(d))).mean(1),[.025,.975]); report={k:report[k] for k in ('seed','context','updates','targets_per_repo','panel_digest','fit_digest')}; report.update(prefix_digest=prefix,baseline=baseline,raw=raw,delta=float(d.mean()),wins=int((d<0).sum()),interval=interval.tolist(),gate=bool(interval[1]<0))
+    if shuffled:
+        ref=json.loads((Path(__file__).parent/'budget_replication_512.json').read_text()); assert digest(original)==ref['fit_digest'] and report['panel_digest']==ref['panel_digest'] and report['raw'][0]==ref['raw']['0']; d=np.subtract(report['raw'][updates],ref['raw'][str(updates)]); interval=np.quantile(np.random.default_rng(918).choice(d,(10000,len(d))).mean(1),[.025,.975]); report.update(original_digest=digest(original),adjacent_same_repo=same_repo,shuffle_seed=917,delta=float(d.mean()),wins=int((d<0).sum()),interval=interval.tolist())
     with out.open('x') as fp: json.dump(report,fp,indent=2); fp.write('\n')
     print('endpoint',np.mean(report['raw'][updates]) if replicate else report['pooled'] if whole else (report['delta'],report['wins'],report['interval'],report['gate']),flush=True)
 
