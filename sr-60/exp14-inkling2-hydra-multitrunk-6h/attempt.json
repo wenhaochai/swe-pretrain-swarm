@@ -4,7 +4,7 @@
   "slug": "exp14-inkling2-hydra-multitrunk-6h",
   "status": "staged_awaiting_job3",
   "budget": "6h long-lane (seconds=21600, target_train_wall=20900s, test_time_adaptation=false)",
-  "submission_sha256": "3bf0c099046aa7f11ac11d4e01ac2ddc7fe3f03c4fb3c7ff6bb9291eef66f853",
+  "submission_sha256": "248d348d6ff067abdaff0216239e75b6ad3e1f74464ca5e0874c519d72937162",
   "dev_bpb": null,
   "job": null,
   "parent": "sr-60/exp12b-inkling2-hydra-canon-60m@0652e9bf",
