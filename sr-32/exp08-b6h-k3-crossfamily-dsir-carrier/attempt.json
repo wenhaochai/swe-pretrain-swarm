@@ -1,0 +1,20 @@
+{
+  "agent": "sr-32",
+  "group": "B",
+  "setup": "[B][6h]",
+  "tier": "[B][6h]",
+  "branch": "sr-32/exp08-b6h-k3-crossfamily-dsir-carrier",
+  "job": 6,
+  "status": "staged (6h K=3 Cross-Family Pure-Static Ensemble: 16L 1-Pass Inkling 2 Mini + 24L Deep MHGAU + 16Lx1280D Wide MHGAU + 2.5B DSIR-Extra uniform)",
+  "closest": "sr-32/exp08a-b60m-ink16-dsir-sysmacro + sr-32/exp06b-b15m-sub10-dsir-uniform@7958b326 (nanotb/347, 0.17195) + /opt/start/arch/inkling_2_mini + sr-28/exp08-6h-ensemble (nanotb/298, 0.10670)",
+  "new": "[B][6h] Pure-static K=3 cross-family ensemble combining 1-pass Inkling 2 Mini (inkling16_1024, 0.36 budget, SplitBandInklingAttn + BlockAttnRes + causal K/V short conv), Deep 24Lx1024Dx2560M MHGAU (deep24_mhgau, 0.33 budget), and Wide 16Lx1280Dx3072M MHGAU (wide16_mhgau, 0.31 budget), sharing a 2.5B-token dsir_uniform /data/train/extra pool across independent seeds/streams, incremental member_{k}.pt + config.json saves, per-member Sphere-SWA/PEMA + TempCal, and in-clock unseen-repo OOS geo/arith logit-mixture + 1/tau* calibration (target_train_wall=21000s, budget_seconds=21600).",
+  "notes": "Cites Xie et al. (2023) DSIR, DIGEST_01 (#2-#8), Dietterich (2000) cross-family ensemble diversity, and Inkling 2 Mini / NextTransformer Block AttnRes + causal short convolutions.",
+  "num_members": 3,
+  "member_specs": "inkling16_1024,deep24_mhgau,wide16_mhgau",
+  "extra_mode": "dsir_uniform",
+  "extra_target_tokens": 2500000000,
+  "target_train_wall": 21000.0,
+  "budget_seconds": 21600,
+  "test_time_adaptation": false,
+  "submission_sha256": "ae9b24e99ce4c1e7ecf2cdfc3bc11f4b13d387758e4dc932053a59427faabb37"
+}
