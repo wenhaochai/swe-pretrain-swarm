@@ -1,0 +1,189 @@
+[
+  {
+    "arm": "U18_p1_blk3_iso62",
+    "steps": 62,
+    "n_params": 1246080,
+    "s0_bpb": 2.67781,
+    "s1_bpb": 2.77798,
+    "mean_bpb": 2.72789,
+    "delta_vs_loop12x3": -0.08252,
+    "delta_vs_u18_blk3": 0.0,
+    "s0_delta_u18": 0.0,
+    "s1_delta_u18": 0.0,
+    "ci95_vs_u18": [
+      0.0,
+      0.0
+    ],
+    "p_win_vs_u18": 0.0
+  },
+  {
+    "arm": "U18_clone_head_iso62",
+    "steps": 62,
+    "n_params": 1246080,
+    "s0_bpb": 2.89581,
+    "s1_bpb": 2.65749,
+    "mean_bpb": 2.77665,
+    "delta_vs_loop12x3": -0.03377,
+    "delta_vs_u18_blk3": 0.04876,
+    "s0_delta_u18": 0.218,
+    "s1_delta_u18": -0.12049,
+    "ci95_vs_u18": [
+      0.00146,
+      0.09611
+    ],
+    "p_win_vs_u18": 0.022
+  },
+  {
+    "arm": "U18_bound_f3_iso62",
+    "steps": 62,
+    "n_params": 1246080,
+    "s0_bpb": 2.75768,
+    "s1_bpb": 2.76228,
+    "mean_bpb": 2.75998,
+    "delta_vs_loop12x3": -0.05044,
+    "delta_vs_u18_blk3": 0.03209,
+    "s0_delta_u18": 0.07987,
+    "s1_delta_u18": -0.0157,
+    "ci95_vs_u18": [
+      0.01127,
+      0.05296
+    ],
+    "p_win_vs_u18": 0.0018
+  },
+  {
+    "arm": "U16_4full_blk4_f3_iso70",
+    "steps": 70,
+    "n_params": 1137792,
+    "s0_bpb": 2.7076,
+    "s1_bpb": 2.59396,
+    "mean_bpb": 2.65078,
+    "delta_vs_loop12x3": -0.15964,
+    "delta_vs_u18_blk3": -0.07711,
+    "s0_delta_u18": 0.02979,
+    "s1_delta_u18": -0.18401,
+    "ci95_vs_u18": [
+      -0.11134,
+      -0.0423
+    ],
+    "p_win_vs_u18": 1.0
+  },
+  {
+    "arm": "U16_4full_b2mod4_f2_iso70",
+    "steps": 70,
+    "n_params": 1137792,
+    "s0_bpb": 2.64214,
+    "s1_bpb": 2.6965,
+    "mean_bpb": 2.66932,
+    "delta_vs_loop12x3": -0.14109,
+    "delta_vs_u18_blk3": -0.05857,
+    "s0_delta_u18": -0.03567,
+    "s1_delta_u18": -0.08147,
+    "ci95_vs_u18": [
+      -0.08188,
+      -0.03573
+    ],
+    "p_win_vs_u18": 1.0
+  },
+  {
+    "arm": "U15_3full_blk3_f4_iso74",
+    "steps": 74,
+    "n_params": 1082496,
+    "s0_bpb": 2.69301,
+    "s1_bpb": 2.73195,
+    "mean_bpb": 2.71248,
+    "delta_vs_loop12x3": -0.09794,
+    "delta_vs_u18_blk3": -0.01542,
+    "s0_delta_u18": 0.01519,
+    "s1_delta_u18": -0.04602,
+    "ci95_vs_u18": [
+      -0.04851,
+      0.01652
+    ],
+    "p_win_vs_u18": 0.8218
+  },
+  {
+    "arm": "U12_2full_blk3_f5_iso88",
+    "steps": 88,
+    "n_params": 918144,
+    "s0_bpb": 2.57655,
+    "s1_bpb": 2.70335,
+    "mean_bpb": 2.63995,
+    "delta_vs_loop12x3": -0.17046,
+    "delta_vs_u18_blk3": -0.08794,
+    "s0_delta_u18": -0.10126,
+    "s1_delta_u18": -0.07462,
+    "ci95_vs_u18": [
+      -0.12866,
+      -0.04612
+    ],
+    "p_win_vs_u18": 1.0
+  },
+  {
+    "arm": "U18_canond3_iso62",
+    "steps": 62,
+    "n_params": 1266816,
+    "s0_bpb": 2.79714,
+    "s1_bpb": 2.76322,
+    "mean_bpb": 2.78018,
+    "delta_vs_loop12x3": -0.03024,
+    "delta_vs_u18_blk3": 0.05229,
+    "s0_delta_u18": 0.11933,
+    "s1_delta_u18": -0.01475,
+    "ci95_vs_u18": [
+      0.02467,
+      0.08056
+    ],
+    "p_win_vs_u18": 0.0002
+  },
+  {
+    "arm": "U18_smear_iso62",
+    "steps": 62,
+    "n_params": 1246145,
+    "s0_bpb": 2.79793,
+    "s1_bpb": 2.74766,
+    "mean_bpb": 2.7728,
+    "delta_vs_loop12x3": -0.03762,
+    "delta_vs_u18_blk3": 0.0449,
+    "s0_delta_u18": 0.12012,
+    "s1_delta_u18": -0.03031,
+    "ci95_vs_u18": [
+      0.01795,
+      0.07244
+    ],
+    "p_win_vs_u18": 0.0007
+  },
+  {
+    "arm": "U18_head_marg_iso62",
+    "steps": 62,
+    "n_params": 1246080,
+    "s0_bpb": 2.78487,
+    "s1_bpb": 2.73337,
+    "mean_bpb": 2.75912,
+    "delta_vs_loop12x3": -0.0513,
+    "delta_vs_u18_blk3": 0.03122,
+    "s0_delta_u18": 0.10706,
+    "s1_delta_u18": -0.04461,
+    "ci95_vs_u18": [
+      -0.00263,
+      0.0659
+    ],
+    "p_win_vs_u18": 0.0362
+  },
+  {
+    "arm": "U16_b2mod4_canond3_hm_iso70",
+    "steps": 70,
+    "n_params": 1156224,
+    "s0_bpb": 2.68279,
+    "s1_bpb": 2.76423,
+    "mean_bpb": 2.72351,
+    "delta_vs_loop12x3": -0.08691,
+    "delta_vs_u18_blk3": -0.00439,
+    "s0_delta_u18": 0.00497,
+    "s1_delta_u18": -0.01375,
+    "ci95_vs_u18": [
+      -0.03814,
+      0.02863
+    ],
+    "p_win_vs_u18": 0.5945
+  }
+]
