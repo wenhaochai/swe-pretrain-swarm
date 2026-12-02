@@ -1,5 +1,6 @@
 {
-  "status": "submitted",
+  "status": "failed_scoring",
+  "official_entry": "nanotb/359",
   "group": "A",
   "setup": "4959 updates (Inkling 2 Mini D=512, 12L 3-pass = 24 visits, ~154.10M params, equal-step control vs 0.1670 owner reference)",
   "job": 3,

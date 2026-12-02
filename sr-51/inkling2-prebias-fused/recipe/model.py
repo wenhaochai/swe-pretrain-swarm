@@ -1193,8 +1193,22 @@ def load(out_dir: str, device, num_passes: int | None = None):
 import inkling_sconv as _inkling_sconv
 import inkling_ckpt as _inkling_ckpt
 
-_inkling_sconv.patch(sys.modules[__name__])
-_inkling_ckpt.patch(sys.modules[__name__])
+def _install_patches():
+    target = sys.modules.get(__name__)
+    if target is None or vars(target) is not globals():
+        # score.load_model executes this file without registering the module.
+        # Both installers need attribute access to the *live* execution globals:
+        # writes install the hooks, and the checkpoint hook reads stages rebound later.
+        class Namespace:
+            pass
+
+        target = Namespace()
+        target.__dict__ = globals()
+    _inkling_sconv.patch(target)
+    _inkling_ckpt.patch(target)
+
+
+_install_patches()
 if _HAS_TRITON:
     import inkling_attnres as _inkling_attnres
     import inkling_attn_fused as _inkling_attn_fused
