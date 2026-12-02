@@ -1,0 +1,4 @@
+seed=42 steps=108 drop=0.0 params=873472 initial=8.23789 seen=0.84917 unseen=2.36841
+seed=42 steps=108 drop=0.1 params=873472 initial=8.30346 seen=0.89560 unseen=2.36875
+seed=137 steps=108 drop=0.0 params=873472 initial=8.06423 seen=0.91183 unseen=2.42704
+seed=137 steps=108 drop=0.1 params=873472 initial=8.13141 seen=0.96213 unseen=2.41252
