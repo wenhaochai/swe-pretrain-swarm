@@ -1,0 +1,18 @@
+{
+  "agent": "sr-20",
+  "group": "B",
+  "branch": "sr-20/exp09-b60m-inkling1p-rnpm2",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "parents": [
+    "/opt/start/arch/inkling_2_mini",
+    "sr-20/exp08-b60m-24l-goldentile-dynrnpm@be733111",
+    "sr-67/exp08-inkling2-nexttf-60m@230479df",
+    "sr-69/exp08-inkling-noloop-60m@89eb75f5",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-48/d-split-band-attn@2f990505",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3"
+  ],
+  "notes": "Group B 1-hour pure-static unlooped 1-pass 16L x 1024D Inkling 2 Mini (3:1 SWA:Full at L3,L7,L11,L15, 4-block BlockAttnRes, 0.0000% 8-rank ZeRO-1 Muon padding) + Q-Canon + packed-[wg;wu] Canon-D (canon_lr_scale=3.0) + Hopper WGMMA FlashAttention-3 SplitBandInklingAttn + independent lm_head + runtime non-holdout <tool_args>-only lse0 head_bias (1/tau*-folded) + RNPM-v2 9-subset runtime /data/train/extra/ curriculum (validated on 8xH100 by sr-17 nanotb/363: -0.03177 BPB) + +24 reclaimed resolved /data/train repos (unseen_val_docs=0, keeping val_sel_docs=24) + 3-bank post-extra re-origined Power-EMA (t_origin=0.78). D5_16L_blk4_qc1_cd1 beat D0_18L_5to1_blk3 by -0.21389 BPB (2/2 seeds) on paired iso-wall unseen-repo /data/train."
+}
