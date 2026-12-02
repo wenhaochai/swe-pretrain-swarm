@@ -1,0 +1,11 @@
+--- model.py
++++ model.py
+@@ -1243,6 +1243,8 @@
+                 hidden_states = new_h
+ 
+         final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
++        if getattr(self, "partial_readout", False):
++            final_h = torch.lerp(final_h, unweighted_rms_norm_f32(hidden_states, eps), 0.25)
+         out_dt = torch.bfloat16 if hidden_states.is_cuda else torch.float32
+         return rms_norm_f32(final_h, self.norm, eps).to(out_dt)
+ 
