@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "c93ab561bd46a0961d52886b433ed0cf6ee6db2e71a71dd977a547c067486bf7",
+  "builds_on": "sr-46/inkling2-blexmixv-eq3349@83ffa107",
+  "claim": "#70499e3",
+  "status": "ready",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "Verified one-pass transfer, waiting for Job 10 to release the slot."
+}

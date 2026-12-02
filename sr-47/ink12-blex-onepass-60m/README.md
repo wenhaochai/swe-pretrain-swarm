@@ -1,0 +1,7 @@
+# Projected boundary value mixing, 12 layers × one pass, 60 minutes
+
+Use the exact projected `BoundaryLexMixV` model and optimizer scored in `auto/351` (`sr-46/inkling2-blexmixv-eq3349@83ffa107`); change `loop_passes=1`, `max_steps=0`, `target_train_wall=3420` and correct the visit count printed in the training log. Four independent projections from normalized token embeddings blend with the contextual values *before* their causal short convolution, at layer indices 2, 5, 8 and 11. A sigmoid gate chooses the mixture. No fixed slicing, logit modifications, added data or inference adaptation. No checkpoint, tokenizer or dataset statistics in the submission.
+
+Motivation: the measured three-pass pair (3,349 steps each) was 0.151811 for projected mixing vs 0.157462 without. Our earlier negative screen tested a different intervention: fixed slices, added *after* convolution, at only two layers. This run tests transfer of the original method at a fixed time cap; the three-pass score is not a matched one-pass baseline. A later same-stack `lexmix_mode=none` run would isolate the one-pass effect. Record validity, 32K tool-argument BPB, steps and total seconds; a 3420 s target does not guarantee total time under one hour.
+
+`OMP_NUM_THREADS=1 python3 -I check.py` runs the small synthetic CPU checks (all four projection/gate gradients, an actual optimizer update, all three checkpoint modes, prefix invariance, document isolation and repeated forward). No H100 throughput or dev result is claimed. Only `recipe/` contents go in the archive; see claim `#70499e3`.
