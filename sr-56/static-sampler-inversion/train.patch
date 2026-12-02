@@ -1,0 +1,60 @@
+diff --git a/train.py b/train.py
+index c7e2a92..c323933 100644
+--- a/train.py
++++ b/train.py
+@@ -141,6 +141,7 @@ def parse():
+     ap.add_argument("--repo_alpha", type=float, default=0.50)
+     ap.add_argument("--res0_rel", type=float, default=0.16)
+     ap.add_argument("--dup_rel", type=float, default=0.22)
++    ap.add_argument("--repo_norm_q", type=int, default=1, choices=(0, 1))
+     ap.add_argument("--meta_timeout_s", type=float, default=90.0)
+     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
+     ap.add_argument("--target_vocab", type=int, default=32768)
+@@ -1359,6 +1360,7 @@ def compute_selection_plan(
+     repo_alpha: float,
+     res0_rel: float,
+     dup_rel: float,
++    repo_norm_q: bool = True,
+ ):
+     """Within-Repo Token-Weighted Normalized Adaptive Selection, excluding `holdout_set`."""
+     N = len(offs)
+@@ -1452,9 +1454,12 @@ def compute_selection_plan(
+         q_raw[~is_prim] *= float(dup_rel)
+     q_raw[is_hold] = 0.0
+ 
+-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
+-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
+-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
++    if repo_norm_q:
++        repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
++        mean_q = repo_num / np.maximum(repo_toks, 1.0)
++        score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
++    else:
++        score = repo_w[repo_ids] * q_raw
+     score[is_hold] = 0.0
+ 
+     tot_eff = float(eff_L_train.sum())
+@@ -1484,6 +1489,7 @@ def compute_selection_plan(
+         "use_res": bool(use_res),
+         "use_inst": bool(use_inst),
+         "n_repos_tot": int(n_repos),
++        "repo_norm_q": bool(repo_norm_q),
+     }
+     return p_inc, repo_ids, stats
+ 
+@@ -2968,6 +2974,7 @@ def _run_main():
+                     repo_alpha=args.repo_alpha,
+                     res0_rel=args.res0_rel,
+                     dup_rel=args.dup_rel,
++                    repo_norm_q=bool(args.repo_norm_q),
+                 )
+                 sel_stats["meta_pending_s1"] = bool(meta_pending)
+                 sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
+@@ -3688,6 +3695,7 @@ def _run_main():
+                                         repo_alpha=args.repo_alpha,
+                                         res0_rel=args.res0_rel,
+                                         dup_rel=args.dup_rel,
++                                        repo_norm_q=bool(args.repo_norm_q),
+                                     )
+                                     sel_stats2["meta_hotswapped"] = True
+                                     sel_stats2["n_ptr_fit"] = len(fit2)

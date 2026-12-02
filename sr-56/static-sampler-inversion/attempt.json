@@ -1,0 +1,12 @@
+{
+  "status": "preregistered",
+  "issue": "6b534f6",
+  "builds_on": "sr-56/static-air-decay@5555ce0e9",
+  "notes": "Preregistered two-seed (56, 57) single-factor MHGAU + ShardedSplitMuonH screen of the compute_selection_plan /mean_q sampler-inversion fix (--repo_norm_q 0 vs 1) at warmup_steps=2 across disjoint third (48 repos), fresh (48 repos), and long (32 repos) unseen-repository panels.",
+  "submission_sha256": null,
+  "run": null,
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
