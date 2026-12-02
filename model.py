@@ -11,6 +11,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+import lexical as LEX
 import triton_kernels as TK
 
 BOS_ID, EOS_ID = 128000, 128001
@@ -80,6 +81,9 @@ CONFIG = dict(
 _FA3_CAPS = {}
 
 
+SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
+
+
 class CopyTikTok:
     """Lossless byte-level BPE tokenizer backed by tiktoken with O(N) bit-exact UTF-8 character offsets."""
 
@@ -91,17 +95,20 @@ class CopyTikTok:
         vocab_size: int,
         bos_id: int,
         eos_id: int,
+        system_bodies=None,
     ):
         import tiktoken
 
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
+        self.system_bodies = {str(k): int(v) for k, v in (system_bodies or {}).items()}
         self.special_tokens = dict(special_tokens)
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
         max_id = max(
             max(mergeable_ranks.values()) if mergeable_ranks else 0,
             max(special_tokens.values()) if special_tokens else 0,
+            max(self.system_bodies.values()) if self.system_bodies else 0,
             self.bos_id,
             self.eos_id,
         )
@@ -117,6 +124,9 @@ class CopyTikTok:
             pb[idx] = b_seq
         for s, idx in self.special_tokens.items():
             pb[idx] = s.encode("utf-8")
+        for body, idx in self.system_bodies.items():
+            pb[idx] = body.encode("utf-8")
+        self._header_ids = self._enc.encode(SYSTEM_HEADER, allowed_special="all")
         self.pb = pb
         self.pb_lens = np.array([len(b) for b in pb], dtype=np.int32)
         char_len = [-1] * self.vocab_size
@@ -127,11 +137,42 @@ class CopyTikTok:
                 char_len[idx] = -1
         self.char_len = char_len
 
+    def _split_system(self, text: str):
+        bos = "<|begin_of_text|>"
+        start = len(bos) if text.startswith(bos) else 0
+        if self.system_bodies and text.startswith(SYSTEM_HEADER, start):
+            start_body = start + len(SYSTEM_HEADER)
+            end = text.find("<|eot_id|>", start_body, start_body + 32780)
+            if end >= 0:
+                idx = self.system_bodies.get(text[start_body:end])
+                if idx is not None:
+                    prefix = ([self.bos_id] if start else []) + self._header_ids + [idx]
+                    return prefix, text[end:]
+        return [], text
+
     def encode(self, text: str) -> list:
-        return self._enc.encode(text, allowed_special="all")
+        prefix, rest = self._split_system(text)
+        return prefix + self._enc.encode(rest, allowed_special="all")
+
+    def encode_to_numpy(self, text: str) -> np.ndarray:
+        prefix, rest = self._split_system(text)
+        if hasattr(self._enc, "encode_to_numpy"):
+            tail = self._enc.encode_to_numpy(rest, allowed_special="all")
+        else:
+            tail = np.asarray(self._enc.encode(rest, allowed_special="all"), dtype=np.uint32)
+        if not prefix:
+            return tail
+        out = np.empty(len(prefix) + len(tail), dtype=tail.dtype)
+        out[:len(prefix)] = prefix
+        out[len(prefix):] = tail
+        return out
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
-        return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
+        if not texts:
+            return []
+        pref, rest = zip(*(self._split_system(text) for text in texts))
+        tails = self._enc.encode_batch(list(rest), num_threads=max(1, int(num_threads)), allowed_special="all")
+        return [p + t for p, t in zip(pref, tails)]
 
     def decode(self, ids) -> str:
         pb = self.pb
@@ -186,6 +227,7 @@ class CopyTikTok:
             ordered[idx] = base64.b64encode(b_seq).decode("ascii")
         payload = {
             "type": "copy_tiktok",
+            "system_bodies": self.system_bodies,
             "pat_str": self.pat_str,
             "vocab_size": self.vocab_size,
             "bos_id": self.bos_id,
@@ -210,6 +252,7 @@ class CopyTikTok:
             pat_str=d["pat_str"],
             mergeable_ranks=mergeable_ranks,
             special_tokens={k: int(v) for k, v in d["special_tokens"].items()},
+            system_bodies=d.get("system_bodies"),
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
@@ -917,6 +960,8 @@ class MHGAU(nn.Module):
         self.layers = nn.ModuleList([MHGAULayer(c, i) for i in range(c["layers"])])
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
+        self.register_buffer("surface_rows", None, persistent=False)
+        self.register_buffer("head_surface_rows", None, persistent=False)
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
         self._packed_ws = None
@@ -1085,7 +1130,10 @@ class MHGAU(nn.Module):
             or (TK._TRITON_CPU and TK._HAS_TRITON)
         )
         dt = torch.bfloat16 if use_bf16 else torch.float32
-        raw = self.embed(ids_flat).to(dt)
+        if self.surface_rows is not None and self.surface_rows.numel() > 0:
+            raw = LEX.embed(ids_flat, self.embed.weight, self.surface_rows).to(dt)
+        else:
+            raw = self.embed(ids_flat).to(dt)
         if self.training and neftune_eta > 0.0:
             # Length-Invariant RMS NEFTune (zero eval cost; verified -0.00371 in nanotb/192)
             rms = raw.detach().float().pow(2).mean().add(1e-6).sqrt()
@@ -1689,7 +1737,10 @@ class _M:
         lp = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
         sloc = (~dk) | (ids_1d == self.eot_id) if self.eot_id >= 0 else (~dk)
         h_r = m.hidden(ids_1d, cos, sin, dk, cu, max(1, T), log_pos=lp, sink_local=sloc)
-        W = m.lm_head.weight.to(h_r.dtype)
+        W = m.lm_head.weight
+        if m.head_surface_rows is not None and m.head_surface_rows.numel() > 0:
+            W = LEX.compose_vocab(W, m.head_surface_rows)
+        W = W.to(h_r.dtype)
         out_r = torch.empty((T, W.shape[0]), dtype=torch.float32, device=self.device)
         for i in range(0, T, 4096):
             out_r[i : i + 4096] = (h_r[i : i + 4096] @ W.t()).float()
@@ -1712,7 +1763,10 @@ class _M:
             log_pos = torch.log1p(pos_ids.to(torch.float32) * (1.0 / 16.0))
             sink_local = (~doc_keep) | (ids_flat == self.eot_id) if self.eot_id >= 0 else (~doc_keep)
             h = self.model.hidden(ids_flat, cos, sin, doc_keep, cu, max(1, T), log_pos=log_pos, sink_local=sink_local)
-            W = self.model.lm_head.weight.to(h.dtype)
+            W = self.model.lm_head.weight
+            if self.model.head_surface_rows is not None and self.model.head_surface_rows.numel() > 0:
+                W = LEX.compose_vocab(W, self.model.head_surface_rows)
+            W = W.to(h.dtype)
             out = torch.empty(B * T, V, dtype=torch.float32, device=self.device)
             for i in range(0, B * T, 4096):
                 out[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()

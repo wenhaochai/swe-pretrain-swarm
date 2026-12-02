@@ -1,7 +1,7 @@
 """Zero-stall async background `/data/train/extra/` streaming & 9-category tagging feeder.
 
 Design invariants (strictly compliant):
-- Reads ONLY from `<train_dir>/extra/<subset>/sessions.jsonl.gz` (never touches `/data/dev`).
+- Reads ONLY from `<train_dir>/extra/<subset>/sessions.jsonl.gz` (never touches evaluation splits).
 - Zero precomputation outside the timed run; tokenizes online using the train-fitted `CopyTikTok`.
 - Zero GPU startup stall: multi-worker daemon threads fill a bounded `(ids, cats, elig)` window queue
   while GPU trains on `/data/train`; `try_pop_window(T)` is strictly non-blocking and falls back to
@@ -212,9 +212,8 @@ class ExtraWindowStream:
         )
 
     def _encode_one(self, text: str) -> np.ndarray:
-        enc_raw = getattr(self.ctok, "_enc", None)
-        if enc_raw is not None and hasattr(enc_raw, "encode_to_numpy"):
-            ids = enc_raw.encode_to_numpy(text, allowed_special="all").astype(np.int64, copy=False)
+        if hasattr(self.ctok, "encode_to_numpy"):
+            ids = self.ctok.encode_to_numpy(text).astype(np.int64, copy=False)
         else:
             ids = np.asarray(self.ctok.encode(text), dtype=np.int64)
         if len(ids) == 0:
