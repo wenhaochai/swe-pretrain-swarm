@@ -1,11 +1,11 @@
-"""[A][15m/60m/6h] FA3-RoPE Inkling 2 Mini pure trunk training pipeline (`sr-11/exp03`).
+"""[A][15m/60m/6h] FA3-RoPE Inkling 2 Mini pure trunk training pipeline (`sr-11/exp03`, `[A][15m]`).
 
-Single-component Group A isolation against `sr-08/exp04` (`20x RelLag-1024 + 4x FA3`) and `sr-15` (`24x RelLag-1024`):
+Single-component Group A isolation against `sr-08/exp04` (`20x RelLag-1024 + 4x FA3`) and `sr-10/exp03` (`24x TritonAttn`):
   - Exact `Inkling2Mini` trunk (`D=768, I=1792, H=12, KV=4, hd=64, 3 + 3x6 + 3 = 24` visits) with all 24 visits
     running Hopper SM90 FlashAttention-3 (`window_size=(1023, 0)` on 20 sliding visits, `(-1, 0)` on 4 full-32K
     visits) + document-relative RoPE, `<eos>`-isolated static & dynamic 4-tap K/V short convolutions,
-    `Inkling2LoopBlockAttentionResidual`, cross-pass `MessageGate`, and Softcapped SwiGLU (`4.0` / `25.0`).
-  - Pre-CUDA 64-worker `IsoHomoCopyTikTok` 32K BPE fit + 9-category transducer-canonicalized pre-tagger
+    zero-spill SM90 fused Triton `_BlockAttnRes` (`inkling_attnres.py`), cross-pass `MessageGate`, and Softcapped SwiGLU.
+  - Pre-CUDA 64-worker `IsoHomoCopyTikTok` 32K BPE fit + `0`-mismatch atomic-`<think>` 9-category pre-tagger
   - Zero-inference-cost `SurfaceEmbedding` (`lexical.py`, folded into `embed.weight` pre-save)
   - 396-CTA Hopper SM90 pure-BF16 SMEM `HomoConj-CE` + detached `<tool_call>` `ToolCallMTPAdapter` (`k=2, 3`)
   - Race-free single-collective `HybridMuonH` (`MuonH` + `AdamH` + decoupled `AdamW`) on looped parameters
@@ -19,6 +19,7 @@ _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
@@ -71,17 +72,19 @@ def parse():
     ap.add_argument("--head_dim", type=int, default=M.CONFIG["head_dim"])
     ap.add_argument("--rope_theta", type=float, default=M.CONFIG["rope_theta"])
     ap.add_argument("--sliding_window_size", type=int, default=M.CONFIG["sliding_window_size"])
+    ap.add_argument("--n_layers_per_attn_res_block", type=int, default=M.CONFIG["n_layers_per_attn_res_block"])
     ap.add_argument("--loop_start", type=int, default=M.CONFIG["loop_start"])
     ap.add_argument("--loop_end", type=int, default=M.CONFIG["loop_end"])
     ap.add_argument("--num_passes", type=int, default=M.CONFIG["loop_num_passes"])
     ap.add_argument("--loop_gate_rank", type=int, default=M.CONFIG["loop_gate_rank"])
-    ap.add_argument("--checkpoint_loop", type=int, default=-1)
+    ap.add_argument("--checkpoint_loop", type=int, default=1)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--emb_drop", type=float, default=0.0)
-    # Batch & constant-N_local (32,768) two-stage length curriculum
+    # Batch & constant-N_local (32,768) two-stage length curriculum: (16K,16) -> (32K,8)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--stage_curriculum", type=int, default=1)
+    ap.add_argument("--stage0_end", type=float, default=0.22)
     ap.add_argument("--stage1_end", type=float, default=0.45)
     ap.add_argument("--stage2_end", type=float, default=0.75)
     # Optimizer & `(1 - tau)^1.5` cooldown schedule
@@ -91,6 +94,8 @@ def parse():
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--wd_emb", type=float, default=0.03)
     ap.add_argument("--max_grad_norm", type=float, default=1.0)
+    ap.add_argument("--aurora_mlp", type=int, default=0)
+    ap.add_argument("--radial_brake", type=float, default=0.0)
     # Within-Repo PPS & Sharded Packing
     ap.add_argument("--tier_a_frac", type=float, default=0.80)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -100,7 +105,7 @@ def parse():
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--work_match_block", type=int, default=32)
-    ap.add_argument("--meta_timeout_s", type=float, default=110.0)
+    ap.add_argument("--meta_timeout_s", type=float, default=240.0)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--orphan_scale", type=float, default=0.72)
@@ -161,6 +166,22 @@ def newton_schulz(G: torch.Tensor, steps: int = 5, eps: float = 1e-5) -> torch.T
     return X.float()
 
 
+def aurora_polar_update(G: torch.Tensor, is_mlp_group: bool = False) -> torch.Tensor:
+    """Aurora (`Dewulf et al. 2026`): Stiefel -> Oblique neuron-column balance (`dim=-2`) -> 1-step Stiefel retraction."""
+    O = newton_schulz(G, steps=5)
+    if not is_mlp_group:
+        return O
+    col_rms = O.pow(2).mean(dim=-2, keepdim=True).sqrt().clamp(min=1e-8)
+    X = O / col_rms
+    X = X / torch.linalg.matrix_norm(X, keepdim=True).clamp(min=1e-7)
+    if G.is_cuda:
+        X = X.to(torch.bfloat16)
+    a, b, c = NS_COEFFS
+    A = X @ X.mT
+    X = a * X + (b * A + c * (A @ A)) @ X
+    return X.float()
+
+
 def norm_preserving(P: torch.Tensor, U: torch.Tensor, lr: float) -> torch.Tensor:
     """Frobenius-sphere norm-preserving update per matrix (`P: [n, r, c]`)."""
     pn = torch.linalg.matrix_norm(P, keepdim=True)
@@ -192,6 +213,8 @@ class HybridMuonH:
         beta2: float = 0.98,
         eps: float = 1e-20,
         max_grad_norm: float = 1.0,
+        aurora_mlp: bool = False,
+        radial_brake: float = 0.0,
     ):
         self.model = model
         self.base_m = float(momentum)
@@ -199,9 +222,17 @@ class HybridMuonH:
         self.b2 = float(beta2)
         self.eps = float(eps)
         self.mgn = float(max_grad_norm)
+        self.aurora_mlp = bool(aurora_mlp)
+        self.radial_brake = float(radial_brake)
 
         self.head = model.lm_head.weight
-        self.muon = [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
+        self.muon = []
+        self.muon_is_mlp = []
+        for blk in model.layers:
+            for name, p in blk.named_parameters():
+                if p.ndim == 2:
+                    self.muon.append(p)
+                    self.muon_is_mlp.append(("gate_proj" in name) or ("up_proj" in name) or ("down_proj" in name))
         muon_ids = {id(p) for p in self.muon}
         self.emb_param = model.embed.weight
         self.other_adam = [
@@ -228,7 +259,7 @@ class HybridMuonH:
         self.buf = [torch.zeros_like(p) for p in self.muon]
         self.groups = {}
         for i, p in enumerate(self.muon):
-            key = tuple(sorted(p.shape))
+            key = (tuple(sorted(p.shape)), bool(self.muon_is_mlp[i]) if self.aurora_mlp else False)
             self.groups.setdefault(key, []).append(i)
 
         self.h_mu = torch.zeros_like(self.head)
@@ -340,16 +371,23 @@ class HybridMuonH:
 
         g_m = [p.grad for p in self.muon]
         stats["gnorm_muon"] = clip_grads_(g_m, self.mgn)
+        if self.radial_brake > 0.0:
+            rb = self.radial_brake
+            for p, g, b in zip(self.muon, g_m, self.buf):
+                pn2 = p.pow(2).sum().clamp(min=1e-12)
+                g.sub_(p, alpha=float((g * p).sum() / pn2))
+                b.sub_(p, alpha=float(rb * (b * p).sum() / pn2))
         torch._foreach_mul_(self.buf, m_cur)
         torch._foreach_add_(self.buf, g_m)
         upd = torch._foreach_mul(self.buf, m_cur)
         torch._foreach_add_(upd, g_m)
-        for _, idx in self.groups.items():
+        for (_, is_mlp_grp), idx in self.groups.items():
             ps = [self.muon[i] for i in idx]
             tr = [p.shape[0] > p.shape[1] for p in ps]
             U = torch.stack([upd[i].mT if t else upd[i] for i, t in zip(idx, tr)])
             P = torch.stack([p.mT if t else p for p, t in zip(ps, tr)])
-            newP = norm_preserving(P, newton_schulz(U), lr)
+            O = aurora_polar_update(U, is_mlp_group=is_mlp_grp) if is_mlp_grp else newton_schulz(U)
+            newP = norm_preserving(P, O, lr)
             for p, t, q in zip(ps, tr, newP.unbind(0)):
                 p.copy_(q.mT if t else q)
 
@@ -716,10 +754,20 @@ def _run_main():
             if s_txt:
                 holdout_texts.append(s_txt)
 
-        # 4. Constant-N_local two-stage curriculum: `16K x 16` (`N_local=32768`) -> `32K x 8` (`N_local=32768`)
+        # 4. Constant-N_local length curriculum (`N_local=32768`: `(8K,32) -> (16K,16) -> (32K,8)` at `stage_curriculum=2`)
         T_final = int(args.seq_len)
         B_final = max(world, (int(args.batch) // world) * world) if world > 1 else max(1, int(args.batch))
-        if args.stage_curriculum and T_final >= 256 and not smoke_mode:
+        if int(args.stage_curriculum) >= 2 and T_final >= 512 and not smoke_mode:
+            T0 = max(128, T_final // 4)
+            B0 = B_final * 4
+            T1 = max(256, T_final // 2)
+            B1 = B_final * 2
+            stages = [
+                (T0, B0, float(args.stage0_end)),
+                (T1, B1, float(args.stage1_end)),
+                (T_final, B_final, 2.0),
+            ]
+        elif int(args.stage_curriculum) == 1 and T_final >= 256 and not smoke_mode:
             T1 = max(128, T_final // 2)
             B1 = B_final * 2
             stages = [
@@ -764,6 +812,7 @@ def _run_main():
             head_dim=int(args.head_dim),
             rope_theta=float(args.rope_theta),
             sliding_window_size=int(args.sliding_window_size),
+            n_layers_per_attn_res_block=int(args.n_layers_per_attn_res_block),
             loop_start=int(args.loop_start),
             loop_end=int(args.loop_end),
             loop_num_passes=int(args.num_passes),
@@ -799,6 +848,8 @@ def _run_main():
             model,
             wd_emb=float(args.wd_emb),
             max_grad_norm=float(args.max_grad_norm),
+            aurora_mlp=bool(args.aurora_mlp),
+            radial_brake=float(args.radial_brake),
         )
 
         ce_chunk_eff = min(int(args.ce_chunk), max_local_toks)
@@ -902,13 +953,17 @@ def _run_main():
             beta_conj_cur = (args.beta_conj_max * stg12_scale) if has_conj_vocab else 0.0
             lam2_cur = (args.mtp2_weight * stg12_scale) if use_mtp else 0.0
             lam3_cur = (args.mtp3_weight * stg12_scale) if use_mtp else 0.0
-            return af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur
+            emb_drop_cur = float(args.emb_drop) * stg12_scale
+            return af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur, emb_drop_cur
 
         def run_step(batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float, t_frac_cur: float):
             ids, cu, mx, tgt, cat_tgt, valid = batch_tuple
             vf = valid.to(torch.float32)
             cat_idx = cat_tgt.long()
-            af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur = compute_aux_schedules(t_frac_cur, af_cur)
+            af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur, emb_drop_cur = compute_aux_schedules(
+                t_frac_cur, af_cur
+            )
+            model.emb_drop_p = emb_drop_cur
 
             w_lut_cur = (
                 af_dead * w_dead_lut
@@ -1029,8 +1084,8 @@ def _run_main():
             return loss_main, st
 
         # 7. Unclocked compile/kernel/allocator warmup at peak Stage-3 `max_seqlen` + Stage-1 shape (`lr=0.0`)
-        init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         n_warm = 2 if (args.compile and device.type == "cuda") else (1 if device.type == "cuda" else 0)
         if n_warm > 0:
             warm_loader = DP.StageLoader(
@@ -1069,6 +1124,7 @@ def _run_main():
         next_batch = loader.next(device)
 
         pcounts = model.param_counts()
+        peak_vram_gb = (torch.cuda.max_memory_allocated(device) / (1024.0 ** 3)) if device.type == "cuda" else 0.0
         if rank == 0:
             n_mtp_p = sum(p.numel() for p in mtp_params)
             print(
@@ -1078,7 +1134,7 @@ def _run_main():
                 f"V={ctok.vocab_size} params={pcounts['total_params']/1e6:.2f}M "
                 f"(non_emb={pcounts['non_embed_params']/1e6:.2f}M, logical_non_emb={pcounts['logical_non_embed_activations']/1e6:.2f}M, "
                 f"+mtp={n_mtp_p/1e6:.2f}M) FA3=(glob={fa3_glob},win={fa3_win}) smem_ce={smem_ok} "
-                f"conj_n={tagger.conj_stats.get('n_train_conj', 0)} ckpt_loop={ckpt_loop} "
+                f"conj_n={tagger.conj_stats.get('n_train_conj', 0)} ckpt_loop={ckpt_loop} peak_vram={peak_vram_gb:.2f}GB "
                 f"holdout=(docs={n_holdout_valid},wins={n_holdout_wins},bytes={int(holdout_arg_bytes)}) "
                 f"stages={stages} sel={sel_stats}",
                 flush=True,
@@ -1119,7 +1175,10 @@ def _run_main():
         total_tokens_seen = 0
         stage_log = []
         curve_log = []
-        milestones_tok = [1, 200_000_000, 400_000_000, 600_000_000, 900_000_000, 1_300_000_000]
+        milestones_tok = [
+            1, 200_000_000, 400_000_000, 600_000_000, 900_000_000,
+            1_300_000_000, 1_800_000_000, 2_400_000_000, 3_200_000_000,
+        ]
         if smoke_mode:
             milestones_tok = [1]
         next_ms_idx = 0
@@ -1288,6 +1347,7 @@ def _run_main():
 
         # 9. Multi-Horizon Frobenius-Sphere SWA / BEMA Selection on Unseen-Repo Holdout
         M.uncompile_blocks()
+        model.emb_drop_p = 0.0
         model.eval()
         swa_info = {
             "enabled": bool(args.swa_enable),
@@ -1397,6 +1457,9 @@ def _run_main():
                 "tokens_seen": int(total_tokens_seen),
                 "clock_seconds": round(elapsed_s, 3),
                 "train_wall_seconds": round(total_wall_s, 3),
+                "peak_vram_gb": round(peak_vram_gb, 3),
+                "aurora_mlp": bool(args.aurora_mlp),
+                "radial_brake": float(args.radial_brake),
                 "param_counts": pcounts,
                 "fa3_global": bool(fa3_glob),
                 "fa3_window": bool(fa3_win),

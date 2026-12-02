@@ -386,6 +386,20 @@ class SourceDecoder:
         self.eos_id = spec_s.get("<|end_of_text|>", M.EOS_ID)
         self.eot_id = spec_s.get("<|eot_id|>", None)
         self.added_contents = [t["content"] for t in added]
+        self._packed_table = None
+        try:
+            import itertools
+            import pyarrow as pa
+            import pyarrow.compute as pc
+
+            offs_b = np.fromiter(itertools.accumulate(map(len, pb), initial=0), dtype=np.int64)
+            self._packed_pa = pa
+            self._packed_pc = pc
+            self._packed_table = pa.Array.from_buffers(
+                pa.large_binary(), len(pb), [None, pa.py_buffer(offs_b), pa.py_buffer(b"".join(pb))]
+            )
+        except Exception:
+            self._packed_table = None
 
     def decode_body(self, toks, slo: int, shi: int):
         has_bos = (shi > slo) and (int(toks[slo]) == self.bos_id)
@@ -394,6 +408,14 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
+        if self._packed_table is not None:
+            idx = np.ascontiguousarray(toks[lo:hi], dtype=np.uint32)
+            pa = self._packed_pa
+            keys = pa.Array.from_buffers(pa.uint32(), len(idx), [None, pa.py_buffer(idx)])
+            values = self._packed_pc.take(self._packed_table, keys, boundscheck=True)
+            _, offsets, data = values.buffers()
+            end = int(np.frombuffer(offsets, dtype=np.int64, count=len(idx) + 1)[-1])
+            return str(memoryview(data)[:end], "utf-8", "replace"), has_bos, has_eos
         pb = self.pb
         raw_b = b"".join(map(pb.__getitem__, toks[lo:hi].tolist()))
         return raw_b.decode("utf-8", errors="replace"), has_bos, has_eos
@@ -642,6 +664,11 @@ class ToolArgsTokenTagger:
         self.asst_ids = tok.encode("assistant")
         self.user_ids = tok.encode("user")
         self.sys_ids = tok.encode("system")
+        nl_enc = tok.encode("\n")
+        self._nl_id = int(nl_enc[0]) if (len(nl_enc) == 1 and self.pb[nl_enc[0]] == b"\n") else -1
+        self._open_id = tok.special_tokens.get("<think>")
+        self._close_id = tok.special_tokens.get("</think>")
+        self._fast_ok = (self._open_id is not None) and (self._close_id is not None)
         phi_train, bij_lut, canon_lut, conj_stats = M.build_transducer_conjugate_tables(tok, tok.vocab_size)
         conj_stats["n_train_conj"] = int((phi_train >= 0).sum())
         self.phi_arr = phi_train
@@ -667,6 +694,34 @@ class ToolArgsTokenTagger:
                 if ids[p + 1 + k] != role_ids[k]:
                     return False
         return True
+
+    def _think_end_tok(self, body_ids: np.ndarray) -> int:
+        """Exact atomic `<think>...</think>` prefix skipper (`0` mismatches vs byte regex; `-1` falls back)."""
+        if not self._fast_ok:
+            return -1
+        n = len(body_ids)
+        if n == 0:
+            return 0
+        b0 = int(body_ids[0])
+        if b0 == self._open_id:
+            t0 = 0
+        elif b0 == self._nl_id:
+            if n < 2:
+                return 1
+            if int(body_ids[1]) == self._open_id:
+                t0 = 1
+            else:
+                p1 = self.pb[int(body_ids[1])]
+                return -1 if (len(p1) == 0 or p1.startswith(b"<")) else 1
+        else:
+            p0 = self.pb[b0]
+            if len(p0) == 0 or p0.startswith(b"\n") or p0.startswith(b"<"):
+                return -1
+            return 0
+        hits = np.flatnonzero(body_ids[t0 + 1:] == self._close_id)
+        if len(hits) == 0:
+            return n
+        return int(t0 + 1 + hits[0] + 1)
 
     def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int) -> np.ndarray:
         out_len = max(0, c_hi - c_lo)
@@ -711,38 +766,62 @@ class ToolArgsTokenTagger:
 
                 if body_end > c_start:
                     body_ids = ids_no_eos[c_start:body_end]
-                    b_raw = b"".join(pb[int(t)] for t in body_ids)
-                    lens = pb_lens[body_ids]
-                    ends = np.cumsum(lens, dtype=np.int64)
-                    last_b = ends - 1
-                    valid_tok = lens > 0
+                    t_skip = self._think_end_tok(body_ids)
+                    if t_skip >= 0:
+                        body_cat = loc_cat[:len(body_ids)]
+                        if t_skip > 0:
+                            body_cat[:t_skip][pb_lens[body_ids[:t_skip]] > 0] = 3
+                        rem_ids = body_ids[t_skip:]
+                        if len(rem_ids) > 0:
+                            b_raw = b"".join(pb[int(t)] for t in rem_ids)
+                            if b"<tool_call>" in b_raw:
+                                lens = pb_lens[rem_ids]
+                                ends = np.cumsum(lens, dtype=np.int64)
+                                rem_cat = body_cat[t_skip:]
+                                valid_rem = lens > 0
+                                for m in TOOL_B.finditer(b_raw):
+                                    ti, tj = ends.searchsorted((m.start(), m.end()), side="right")
+                                    if tj > ti:
+                                        sl = rem_cat[ti:tj]
+                                        sl[valid_rem[ti:tj]] = 5
+                                for m in ARGS_B.finditer(b_raw):
+                                    ai, aj = ends.searchsorted((m.start(1), m.end(1)), side="right")
+                                    if aj > ai:
+                                        sl = rem_cat[ai:aj]
+                                        sl[valid_rem[ai:aj]] = 6
+                    else:
+                        b_raw = b"".join(pb[int(t)] for t in body_ids)
+                        lens = pb_lens[body_ids]
+                        ends = np.cumsum(lens, dtype=np.int64)
+                        last_b = ends - 1
+                        valid_tok = lens > 0
 
-                    pos = 0
-                    if b_raw.startswith(b"\n"):
-                        pos = 1
-                    if b_raw.startswith(b"<think>", pos):
-                        mt = THINK_B.match(b_raw, pos)
-                        pos = mt.end() if mt else len(b_raw)
+                        pos = 0
+                        if b_raw.startswith(b"\n"):
+                            pos = 1
+                        if b_raw.startswith(b"<think>", pos):
+                            mt = THINK_B.match(b_raw, pos)
+                            pos = mt.end() if mt else len(b_raw)
 
-                    body_cat = loc_cat[:len(body_ids)]
-                    is_think = valid_tok & (last_b < pos)
-                    body_cat[is_think] = 3
+                        body_cat = loc_cat[:len(body_ids)]
+                        is_think = valid_tok & (last_b < pos)
+                        body_cat[is_think] = 3
 
-                    tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
-                    is_sc = valid_tok & (last_b >= pos)
-                    if tc_spans:
-                        ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
-                        te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
-                        jt = np.searchsorted(ts_arr, last_b, side="right") - 1
-                        is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
-                        body_cat[is_tc] = 5
-                    if arg_spans:
-                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
-                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                        j = np.searchsorted(s_arr, last_b, side="right") - 1
-                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
-                        body_cat[is_arg] = 6
+                        tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
+                        arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
+                        is_sc = valid_tok & (last_b >= pos)
+                        if tc_spans:
+                            ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
+                            te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
+                            jt = np.searchsorted(ts_arr, last_b, side="right") - 1
+                            is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
+                            body_cat[is_tc] = 5
+                        if arg_spans:
+                            s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
+                            e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
+                            j = np.searchsorted(s_arr, last_b, side="right") - 1
+                            is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
+                            body_cat[is_arg] = 6
 
                 full_cat[c_start:q + 1] = loc_cat
 
@@ -978,9 +1057,8 @@ def compute_selection_plan(
         q_raw[~is_prim] *= float(dup_rel)
     q_raw[is_hold] = 0.0
 
-    repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
-    mean_q = repo_num / np.maximum(repo_toks, 1.0)
-    score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+    # Do NOT divide by within-repo mean_q (which cancelled res0_rel on all-res0 repos and penalized all-res1 repos).
+    score = repo_w[repo_ids] * q_raw
     score[is_hold] = 0.0
 
     tot_eff = float(eff_L_train.sum())
@@ -1660,16 +1738,17 @@ def _fused_worker_pass1(task):
             slo, shi = int(src_offs[src_idx, 0]), int(src_offs[src_idx, 1])
             s, hb, he = src_dec.decode_body(src_toks, slo, shi)
             repo_fbs[k_loc] = _extract_repo_name_str(s) if s else ""
-            ids_body = ctok.encode(s) if s else []
-            n_i = len(ids_body) + int(hb) + int(he)
+            ids_body = ctok.encode_native(s) if s else ()
+            n_body = len(ids_body)
+            n_i = n_body + int(hb) + int(he)
             arr = np.empty(n_i, dtype=np.uint16)
             p_w = 0
             if hb:
                 arr[0] = bos_id
                 p_w = 1
-            if ids_body:
-                arr[p_w:p_w + len(ids_body)] = ids_body
-                p_w += len(ids_body)
+            if n_body:
+                arr[p_w:p_w + n_body] = ids_body
+                p_w += n_body
             if he:
                 arr[p_w] = eos_id
 
@@ -1863,7 +1942,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
             tc0 = time.perf_counter()
             for s_cal in cal_texts:
-                ctok.encode(s_cal)
+                ctok.encode_native(s_cal)
             tc = max(1e-3, time.perf_counter() - tc0)
             cal_mb_s = (cal_bytes / 1e6) / tc
             est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6

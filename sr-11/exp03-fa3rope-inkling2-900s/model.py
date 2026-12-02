@@ -9,11 +9,8 @@ orthogonal document-relative RoPE, while preserving every other Inkling 2 Mini m
   - Document-isolated 4-tap `static_sconv` (`(conv(x)+x)/sqrt(5)`) on sliding K/V + post-attn + post-MLP,
     and 4-tap `dynamic_sconv` (`(dyn_conv(x, k_in)+x)/3`) on full-attention K/V
   - `scaled_l2_clip` on Q (`16.0`), `l2_clip` on K (`16.0`), full-layer `log_scale` on Q, FP32 unweighted
-    V-RMSNorm, and post-SDPA sigmoid gate `o_proj((attn_out * sigmoid(o_gate_proj(q_in))))`
-  - Exact `Inkling2LoopBlockAttentionResidual` (`is_block_boundary` between attn and MLP, 1-D / 3-D queries
-    so `MuonH` routes all zero-init queries to `Adam`) + 4-query `message_attn_res_all` + `[nh, nm]`
-    `MessageGate(D, rank, eps)`
-  - Softcapped SwiGLU (`softcap(gate, 4.0) * sigmoid(gate) * softcap(up, 25.0)`) + `compile_blocks()`
+    V-RMSNorm, post-SDPA sigmoid gate `o_proj((attn_out * sigmoid(o_gate_proj(q_in))))`, and Softcapped SwiGLU
+  - Zero-spill SM90 fused Triton `_BlockAttnRes` (`inkling_attnres.py`) + `[N, LQ, K] @ [N, K, D]` `MessageAttnRes`
   - `CopyTikTok` custom 32K BPE + zero-inference-cost `SurfaceEmbedding` (`lexical.py`) folded before SWA/save.
 
 Spec 8.2 interface: `load(out_dir, device)` -> `M` with `tokenize` / `detokenize` / `token_offsets` /
@@ -32,6 +29,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
 
+import inkling_attnres
 import lexical
 
 BOS_ID, EOS_ID = 128000, 128001
@@ -49,8 +47,6 @@ COPY_BPE_PAT = ISO_HOMO_COPY_BPE_PAT
 DEFAULT_TOKENIZER_PATHS = (
     "/data/tokenizer/tokenizer.json",
     "/task/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb_public/dev/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb/tokenizer/tokenizer.json",
 )
 
 CONFIG = dict(
@@ -133,6 +129,15 @@ class CopyTikTok:
         self.char_len = char_len
 
     def encode(self, text: str) -> list:
+        return self._enc.encode(text, allowed_special="all")
+
+    def encode_native(self, text: str):
+        enc_np = getattr(self._enc, "encode_to_numpy", None)
+        if enc_np is not None:
+            try:
+                return enc_np(text, allowed_special="all")
+            except UnicodeEncodeError:
+                pass
         return self._enc.encode(text, allowed_special="all")
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
@@ -634,18 +639,16 @@ def _block_attn_res_impl(normed_blocks: list[torch.Tensor], partial: torch.Tenso
 
 
 def message_attn_res_all(prev_normed_blocks: list[torch.Tensor], prev_hidden: torch.Tensor, queries: torch.Tensor, eps: float):
-    """`Inkling2LoopMessageAttentionResidual` across all loop layers for one pass (computed once per pass)."""
+    """`Inkling2LoopMessageAttentionResidual` across all loop layers for one pass via `[N, LQ, K] @ [N, K, D]` bmm."""
     p_norm = unweighted_rms_norm_f32(prev_hidden, eps)
-    states = [*prev_normed_blocks, p_norm]
+    stack_states = torch.stack([*(s.float() for s in prev_normed_blocks), p_norm], dim=1)
     D = p_norm.shape[-1]
     L_loop, Q_num, _ = queries.shape
     qf = queries.float().reshape(L_loop * Q_num, D) * (D ** -0.5)
-    scores = torch.stack([F.linear(s.float(), qf) for s in states], dim=-1)
+    scores = torch.matmul(stack_states, qf.t()).transpose(1, 2)
     probs = F.softmax(scores, dim=-1)
-    out = probs[:, :, 0:1] * states[0].float().unsqueeze(1)
-    for k in range(1, len(states)):
-        out = out + probs[:, :, k:k + 1] * states[k].float().unsqueeze(1)
-    return out.to(torch.bfloat16).permute(1, 0, 2).reshape(L_loop, Q_num, -1, D)
+    out = torch.bmm(probs, stack_states).to(torch.bfloat16)
+    return out.permute(1, 0, 2).reshape(L_loop, Q_num, -1, D)
 
 
 def _msg_gate_fn(
@@ -665,7 +668,7 @@ def _msg_gate_fn(
     return (1.0 - fg) * hf + mg * mf
 
 
-_BLOCK_AR = _block_attn_res_impl
+_BLOCK_AR = inkling_attnres.block_attn_res
 _MSG_GATE = _msg_gate_fn
 
 
@@ -1115,9 +1118,16 @@ class Inkling2Mini(nn.Module):
         normed_blocks: list[torch.Tensor] = []
 
         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
+        use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
 
         for blk in self.layers[:loop_start]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            if use_ckpt:
+                new_h, nbr = grad_ckpt(
+                    blk, hidden_states, normed_blocks, None, meta,
+                    use_reentrant=False, preserve_rng_state=False,
+                )
+            else:
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1125,7 +1135,6 @@ class Inkling2Mini(nn.Module):
         pre_loop_hidden = hidden_states
         pre_loop_blocks = list(normed_blocks)
         num_pre_loop_blocks = len(pre_loop_blocks)
-        use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
 
         for blk in self.layers[loop_start:loop_end]:
             if use_ckpt:
@@ -1158,8 +1167,16 @@ class Inkling2Mini(nn.Module):
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
 
-        for blk in self.layers[loop_end:]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+        coda_layers = self.layers[loop_end:]
+        n_coda_ckpt = max(0, len(coda_layers) - 2)
+        for ci, blk in enumerate(coda_layers):
+            if use_ckpt and ci < n_coda_ckpt:
+                new_h, nbr = grad_ckpt(
+                    blk, hidden_states, normed_blocks, None, meta,
+                    use_reentrant=False, preserve_rng_state=False,
+                )
+            else:
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1190,6 +1207,7 @@ class _M:
         self.inv_temp = 1.0 / max(1e-4, float(temperature))
         self.eos_id = int(model.c.get("eos_id", EOS_ID))
         self._is_copy_tok = isinstance(tok, CopyTikTok)
+        self._score_w = model.lm_head.weight.detach().to(device=device, dtype=torch.bfloat16).contiguous()
 
     def eval(self):
         self.model.eval()
@@ -1217,7 +1235,7 @@ class _M:
         assert T <= self.context
         cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
         h = self.model.hidden(ids.flatten(), cu, mx, num_passes=self.num_passes)
-        W = self.model.lm_head.weight.to(torch.bfloat16)
+        W = self._score_w
         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
         inv_t = self.inv_temp
         for i in range(0, B * T, 4096):
