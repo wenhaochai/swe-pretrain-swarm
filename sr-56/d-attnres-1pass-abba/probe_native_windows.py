@@ -25,7 +25,9 @@ class Codec:
         return self.tok.decode(ids, skip_special_tokens=False)
 
 
-def samples(codec):
+def samples(codec, width=64, natural_probe=None):
+    assert width >= 2 and width % 2 == 0
+    half = width // 2
     fit, probe, seen = [], [], set()
     nbytes = 0
     with gzip.open('/data/train/sessions.jsonl.gz', 'rt') as f:
@@ -48,18 +50,20 @@ def samples(codec):
             assert offsets is not None
             for span in spans:
                 idx = np.flatnonzero(model_output_mask(text, offsets, [span]))
-                if len(idx) < 96 or idx[0] < 32:
+                if len(idx) < width+half or idx[0] < half:
                     continue
                 lo, end = int(idx[0]), int(idx[-1])+1
                 assert end-lo == len(idx)
+                natural = int.from_bytes(h[9:17], 'big') % (len(ids)-width+1)
                 if test:
-                    for i in range(lo, end, 32):
-                        probe.append((torch.tensor(ids[i-32:min(i+32,end)]), 32))
+                    if natural_probe is not None:
+                        natural_probe.append((torch.tensor(ids[natural:natural+width]), half))
+                    for i in range(lo, end, half):
+                        probe.append((torch.tensor(ids[i-half:min(i+half,end)]), half))
                     nbytes += span_bytes(text, [span])
                 else:
-                    natural = int.from_bytes(h[9:17], 'big') % (len(ids)-63)
-                    interior = lo + int.from_bytes(h[1:9], 'big') % (end-lo-63)
-                    fit.append([ (torch.tensor(ids[i:i+64]), 32) for i in (natural,lo-32,interior)])
+                    interior = lo + int.from_bytes(h[1:9], 'big') % (end-lo-width+1)
+                    fit.append([ (torch.tensor(ids[i:i+width]), half) for i in (natural,lo-half,interior)])
                 seen.add(repo)
                 break
             if len(seen) == 40:
