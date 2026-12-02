@@ -1,0 +1,88 @@
+[
+  {
+    "seed": 0,
+    "steps": 128,
+    "order": [
+      "directed",
+      "directed_shared_value"
+    ],
+    "stats": [
+      {
+        "value_audit": {},
+        "batch_sha256": "f1d5180ec3fc14be079d47535a3e09177bfc59e3efce85ae6d4edd62914019b0",
+        "seconds": 75.48174590100098,
+        "first16": 11.720061600208282,
+        "last16": 7.951363295316696
+      },
+      {
+        "value_audit": {
+          "parameters": 2052096,
+          "trained_rows": 3789,
+          "seen_ids": 3801,
+          "max_abs_value": 0.13042472302913666,
+          "prefix_and_replay": true
+        },
+        "batch_sha256": "f1d5180ec3fc14be079d47535a3e09177bfc59e3efce85ae6d4edd62914019b0",
+        "seconds": 102.97368319999805,
+        "first16": 11.71743392944336,
+        "last16": 7.949483782052994
+      }
+    ],
+    "bpb": [
+      3.48625469024385,
+      3.48762031393657
+    ],
+    "delta": 0.001365623692719975,
+    "wins": 12,
+    "interval": [
+      -0.0020058148786268252,
+      0.003961357631100795
+    ],
+    "bytes": 619368,
+    "repos": 24,
+    "targets": 768
+  },
+  {
+    "seed": 1,
+    "steps": 128,
+    "order": [
+      "directed",
+      "directed_shared_value"
+    ],
+    "stats": [
+      {
+        "value_audit": {},
+        "batch_sha256": "74398c659244efdcf6284e9360847241b53549ea784f1a9b9172bf96973c161a",
+        "seconds": 84.6917726709944,
+        "first16": 11.571884274482727,
+        "last16": 7.981270790100098
+      },
+      {
+        "value_audit": {
+          "parameters": 2052096,
+          "trained_rows": 3848,
+          "seen_ids": 3866,
+          "max_abs_value": 0.12456085532903671,
+          "prefix_and_replay": true
+        },
+        "batch_sha256": "74398c659244efdcf6284e9360847241b53549ea784f1a9b9172bf96973c161a",
+        "seconds": 66.94667939100327,
+        "first16": 11.570398151874542,
+        "last16": 7.979819983243942
+      }
+    ],
+    "bpb": [
+      3.417760297124435,
+      3.4151250914158933
+    ],
+    "delta": -0.002635205708541921,
+    "wins": 15,
+    "interval": [
+      -0.005211185704602912,
+      0.0005585830051783535
+    ],
+    "bytes": 619368,
+    "repos": 24,
+    "targets": 768
+  }
+]

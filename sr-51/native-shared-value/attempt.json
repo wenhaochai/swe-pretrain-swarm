@@ -1,0 +1,7 @@
+{
+  "status": "completed-cpu-screen-not-submitted",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "setup": "Native d64 L2 T128 CPU SDPA. Last block has zero-initialized V x head_dim lookup shared by heads; fixed unit coefficient.",
+  "decision": "Mixed signs, both paired repository intervals include zero. No standalone GPU promotion. Only about 3% of rows learned on this short exposure. This does not test full-width gated value tables at production exposure."
+}
