@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "f0443d13ab09af0eefa120b8435dc494e59a4fb7278fbd4b9aea3476adacd13f",
+  "archive": "exp16_inkling1p_24l_ust14_xsa_packed.tar.gz",
+  "archive_bytes": 129426,
+  "budget_mode": "pure_static_60m",
+  "test_time_adaptation": false,
+  "target_train_wall": 3465.0,
+  "status": "staged_for_job5_awaiting_job4",
+  "notes": "Group B pure-static 24L x 1p Inkling 2 Mini (block=6, 0% MuonH pad, 4-kernel Group D Triton stack without inkling_static_sconv) + Zero-Hardcoding UST v4 (all 13/13 verified thinking extra subsets active including 4 foreign-schema UST subsets c1 1.000, c2 1.000, c6 0.987, c7 0.983; 2/2-seed -0.02733 BPB on c6+c7) + Full-Attn XSA on global layers [5,11,17,23] (0.000e+00 ckpt_loop 0/1/2 parity) + Sqrt-Repo-Balanced ArgsOnly-LSE0 head_bias + Packed gate+up MLP GEMM + CUDA-only BF16 eval precast + Spec 8.2 _THIS_DIR import guard. Verified 2-rank Gloo DDP E2E + Spec 8.2 isolated scorer roundtrip/offsets/stateless(0.0)/causal(0.0)."
+}

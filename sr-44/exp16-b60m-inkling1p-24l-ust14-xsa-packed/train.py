@@ -1,10 +1,12 @@
-"""Group [B] Pure-Static Data-Efficiency Trainer (`sr-44/exp15-b60m-inkling1p-24l-ust11-subscale`):
+"""Group [B] Pure-Static Data-Efficiency Trainer (`sr-44/exp16-b60m-inkling1p-24l-ust14-xsa-packed`):
 Unlooped `24L x 1-pass` `D=1024` `Inkling 2 Mini` (`~322.3M` unique physical non-emb / `~389.4M` total, `4x` 5:1 cycles, `block=6` BlockAttnRes aligned to Full-32K `[5,11,17,23]`, `0.00%` 8-GPU MuonH bucket padding)
-+ `SublayerScale(2.0, 0.5)` (48 learnable scalars, AdamW `wd=0.0`, 2/2-seed verified on 4-block depth; `Q-Canon` / `Canon-D` kept CLI-selectable, default OFF after 4-block ablation)
++ Zero-Param Full-Attn Exclusive Self-Attention (`XSA`, `arXiv:2603.09078`, global layers `[5,11,17,23]`, mirrored in `inkling_ckpt.py` for bit-exact split-checkpoint parity)
++ Packed `gate_proj + up_proj` GEMM + CUDA BF16 Trunk Precast in `model.load()` + Isolated Scorer `_THIS_DIR` Import Guard
++ `SublayerScale(2.0, 0.5)` (48 learnable scalars, AdamW `wd=0.0`, 2/2-seed verified)
 + Uncheckpointed Default (`checkpoint_loop=0`) with Collective-Safe 3-Level Warmup HBM Preflight Guard (`0 -> 1 -> 2`)
-+ Scale-Decoupled `LexSym` Init (`embed=z/D, lm_head=z/sqrt(D)`) + Static `<tool_args>`-only `lse=0` Laplace Readout Intercept (`head_bias`, GEMM-epilogue fused)
-+ All 5 Verified Group D SM90 Kernels (`inkling_attn_fused` + `SPLIT_FAR` + cached `_block_bounds` + `inkling_attnres` + `inkling_sconv` + `inkling_static_sconv` + `inkling_ckpt`)
-+ Zero-Hardcoding Universal Schema Transduction (UST v3, `README.md §1.2` compliant): learns target/subset semantic tool roles (command-exec, file-view, file-edit, file-create), JSON key orders, wrapper whitespace, line-numbered output headers/gutters, dynamic system prompts, and parallel multi-tool FIFO response pairing purely from data -> expands active extra corpus from 9 -> 11 subsets (`+6.06 GB` resolved-verified trajectories, `0/60` marker leaks)
++ Scale-Decoupled `LexSym` Init (`embed=z/D, lm_head=z/sqrt(D)`) + Sqrt-Repo-Balanced Static `<tool_args>`-only `lse=0` Laplace Readout Intercept (`head_bias`, GEMM-epilogue fused)
++ Proven 4-Kernel Group D SM90 Stack (`inkling_attn_fused` + `SPLIT_FAR` + cached `_block_bounds` + `inkling_attnres` + `inkling_sconv` + `inkling_ckpt`; `inkling_static_sconv` removed per `KERNELS.md` / `#1c2c5de`)
++ Zero-Hardcoding Universal Schema Transduction (UST v4, `README.md §1.2` compliant): shape-inferred command-exec, file-view, file-edit, file-create, file-search/file-glob lowering to POSIX shell, workdir folding, parenthetical footer stripping, alternate XML envelope fallback, and metadata-free `root_fmt` recovery -> activates all 13/13 verified thinking subsets (4 foreign-schema UST subsets at 98.3%-100% mapped share)
 + `SystemBodyMacro` + `EmptyArgsMask` (`cat=10`) + Disjoint `GoldenPartTile` (`ctx_warmup=4096`) + `MTP-AdamC` WD scaling
 + Compile-Away `DualSurface` + `RowEq-AdamH` + Post-Extra `Power-EMA`/`Sphere-SWA` OOS Gate (`0.78+`) + Folded `1/tau*`.
 """
@@ -123,6 +125,7 @@ def parse():
     ap.add_argument("--use_q_canon", type=int, default=0)
     ap.add_argument("--use_canon_d", type=int, default=0)
     ap.add_argument("--use_dense_ve", type=int, default=0)
+    ap.add_argument("--use_xsa_full", type=int, default=1)
     ap.add_argument("--indep_head", type=int, default=0)
     ap.add_argument("--emb_wd", type=float, default=0.04)
     ap.add_argument("--emb_drop", type=float, default=0.0)
@@ -194,6 +197,7 @@ def parse():
     )
     ap.add_argument("--head_marginal_mass", type=float, default=8.0)
     ap.add_argument("--head_marginal_center", type=str, default="lse0", choices=("lse0", "mean0"))
+    ap.add_argument("--head_marginal_repo_balance", type=int, default=1)
     ap.add_argument("--ctx_only_conj", type=int, default=1)
     ap.add_argument("--conj_end", type=float, default=0.92)
     ap.add_argument("--unbiased_mtp", type=int, default=1)
@@ -2552,8 +2556,11 @@ def compute_head_marginal_bias(
     mass_per_tok: float,
     center_mode: str,
     orphan_scale: float = 0.42,
+    repo_ids: np.ndarray = None,
+    repo_balance: bool = True,
 ) -> tuple[np.ndarray, dict]:
-    """Scale-invariant non-holdout `/data/train` log-marginal bias (`args_only + lse0`, `sr-53/static-dualsurf-head-marginal`).
+    """Scale-invariant non-holdout `/data/train` log-marginal bias (`args_only + lse0`, `sr-53/static-dualsurf-head-marginal`,
+    with optional `1 / sqrt(repo_mass)` balancing across repositories per `sr-51/args8-repo-balance`).
     Strict zero holdout / zero eval-set leakage; `logsumexp(b) == 0.0` so zero `z_loss` conflict.
     """
     t0 = time.perf_counter()
@@ -2592,6 +2599,49 @@ def compute_head_marginal_bias(
     if cur < n_docs:
         intervals.append((cur, n_docs))
 
+    use_rb = bool(repo_balance) and (repo_ids is not None) and (len(repo_ids) >= n_docs)
+    doc_scale = None
+    n_rb_repos = 0
+    if use_rb:
+        rids = np.asarray(repo_ids[:n_docs], dtype=np.int64)
+        max_rid = int(rids.max()) if n_docs > 0 else -1
+        # Assign unique singleton repo IDs for any unlabeled (< 0) docs
+        eff_rid = np.where(rids >= 0, rids, np.arange(max(0, max_rid + 1), max(0, max_rid + 1) + n_docs, dtype=np.int64))
+        repo_mass = {}
+        chunk_toks = 8_000_000
+        for da, db in intervals:
+            d_lo = da
+            while d_lo < db:
+                p0 = int(offs[d_lo, 0])
+                d_hi = d_lo + 1
+                while d_hi < db and (int(offs[d_hi - 1, 1]) - p0) < chunk_toks:
+                    d_hi += 1
+                p1 = int(offs[d_hi - 1, 1])
+                if p1 > p0:
+                    t_sl = np.asarray(toks[p0:p1], dtype=np.int64)
+                    c_sl = np.asarray(cats[p0:p1], dtype=np.uint8)
+                    w_sl = cw[c_sl].copy()
+                    starts = np.asarray(offs[d_lo:d_hi, 0], dtype=np.int64) - p0
+                    w_sl[starts] = 0.0
+                    w_sl[t_sl == int(eos_id)] = 0.0
+                    ends = np.asarray(offs[d_lo:d_hi, 1], dtype=np.int64) - p0
+                    csum = np.empty(len(w_sl) + 1, dtype=np.float64)
+                    csum[0] = 0.0
+                    np.cumsum(w_sl, out=csum[1:])
+                    dmasses = csum[ends] - csum[starts]
+                    for di_loc, dm in enumerate(dmasses):
+                        if dm > 0.0:
+                            r = int(eff_rid[d_lo + di_loc])
+                            repo_mass[r] = repo_mass.get(r, 0.0) + float(dm)
+                d_lo = d_hi
+        n_rb_repos = len(repo_mass)
+        doc_scale = np.zeros(n_docs, dtype=np.float64)
+        for da, db in intervals:
+            for d in range(da, db):
+                rm = repo_mass.get(int(eff_rid[d]), 0.0)
+                if rm > 0.0:
+                    doc_scale[d] = 1.0 / math.sqrt(rm)
+
     n_used_docs = 0
     chunk_toks = 8_000_000
     for da, db in intervals:
@@ -2605,10 +2655,19 @@ def compute_head_marginal_bias(
             if p1 > p0:
                 t_sl = np.asarray(toks[p0:p1], dtype=np.int64)
                 c_sl = np.asarray(cats[p0:p1], dtype=np.uint8)
-                w_sl = cw[c_sl].copy()
+                w_sl = cw[c_sl].astype(np.float64, copy=True)
                 starts = np.asarray(offs[d_lo:d_hi, 0], dtype=np.int64) - p0
                 w_sl[starts] = 0.0
                 w_sl[t_sl == int(eos_id)] = 0.0
+                if doc_scale is not None:
+                    ends = np.asarray(offs[d_lo:d_hi, 1], dtype=np.int64) - p0
+                    lens = ends - starts
+                    # Only apply repeat when spans tile [p0, p1) contiguously (always true for packed memmap)
+                    if int(lens.sum()) == len(w_sl) and int(starts[0]) == 0:
+                        w_sl *= np.repeat(doc_scale[d_lo:d_hi], lens)
+                    else:
+                        for di_loc in range(d_hi - d_lo):
+                            w_sl[int(starts[di_loc]):int(ends[di_loc])] *= doc_scale[d_lo + di_loc]
                 cnt += np.bincount(t_sl, weights=w_sl, minlength=V)
             n_used_docs += (d_hi - d_lo)
             d_lo = d_hi
@@ -2631,6 +2690,8 @@ def compute_head_marginal_bias(
     info = {
         "mode": mode,
         "center": center_mode,
+        "repo_balance": bool(use_rb),
+        "rb_repos": int(n_rb_repos),
         "mass_per_tok": mpt,
         "docs": int(n_used_docs),
         "tot_mass": round(tot_mass, 1),
@@ -3257,6 +3318,8 @@ def _run_main():
                         mass_per_tok=float(args.head_marginal_mass),
                         center_mode=str(args.head_marginal_center),
                         orphan_scale=float(args.orphan_scale if args.orphan_damp else 1.0),
+                        repo_ids=repo_ids,
+                        repo_balance=bool(args.head_marginal_repo_balance),
                     )
                     print(f"[head_marginal] {head_marg_info}", flush=True)
                 except Exception as exc:
@@ -3440,6 +3503,7 @@ def _run_main():
             use_q_canon=bool(args.use_q_canon),
             use_canon_d=bool(args.use_canon_d),
             use_dense_ve=bool(args.use_dense_ve),
+            use_xsa_full=bool(args.use_xsa_full),
             indep_head=bool(args.indep_head),
             emb_drop=float(args.emb_drop),
         )
@@ -4433,6 +4497,7 @@ def _run_main():
                         "use_q_canon": bool(args.use_q_canon),
                         "use_canon_d": bool(args.use_canon_d),
                         "use_dense_ve": bool(args.use_dense_ve),
+                        "use_xsa_full": bool(args.use_xsa_full),
                         "indep_head": bool(args.indep_head),
                         "use_in_surface": bool(args.use_in_surface),
                         "use_surf_head": bool(args.use_surf_head),

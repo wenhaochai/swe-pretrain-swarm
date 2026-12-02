@@ -1,24 +1,31 @@
-"""Pure-Static Unlooped `18L x 1-pass` Inkling 2 Mini (`D=1024`, 18 unique physical layers, 3x 5:1 cycles) + SM90 Fused Kernels + `IsoHomoCopyTikTok` + `DualSurface`.
+"""Pure-Static Unlooped `24L x 1-pass` Inkling 2 Mini (`D=1024`, 24 unique physical layers, 4x 5:1 cycles) + Full-Attn XSA + Packed MLP + SM90 Fused Kernels + `DualSurface`.
 
-Group B (`sr-37/exp11u-b60m-inkling2-unlooped18l-extra-clean`, per `08:00 UTC`, `13:30 UTC` & `14:30 UTC` owner directives):
+Group B (`sr-44/exp16-b60m-inkling1p-24l-ust14-xsa-packed`):
   - Architecture: Official Thinking Machines Lab Inkling 2 Mini unlooped trunk (`/opt/start/arch/inkling_2_mini`,
-    Apache-2.0) at `D=1024, I=3072, layers=18, H=16, KV=4, hd=64, d_rel=16, rel_ext=1024, sconv=4, loop_num_passes=1`
-    (`~309.2M` unique physical params / `~242.1M` unique physical non-emb across `18` unique physical layers; `3` full 5:1 cycles; VE-free).
+    Apache-2.0) at `D=1024, I=3072, layers=24, H=16, KV=4, hd=64, d_rel=16, rel_ext=1024, sconv=4, loop_num_passes=1`
+    (`~389.4M` total / `~322.3M` unique physical non-emb across `24` unique physical layers; `4` full 5:1 cycles; VE-free)
+    + `SublayerScale(2.0, 0.5)` + Zero-Param Full-Attn XSA (`use_xsa_full=True` on global layers `[5,11,17,23]`)
+    + Packed `gate_proj + up_proj` GEMM (`F.linear(h, w_gu).chunk(2, dim=-1)`).
   - SM90 Kernel Integration (Group D, `sr-71/d-inkling-fast` + `sr-72/d-inkling-attn`):
-      1. `inkling_attn_fused.InklingAttnFused` (`FWD_TILE=(64,64,8,2)`, `BWD_TILE=(32,64,8,2)`, `N_SLOTS=64`)
+      1. `inkling_attn_fused.InklingAttnFused` (`FWD_TILE=(64,64,8,2)`, `BWD_TILE=(32,64,8,2)`, `N_SLOTS=64`, `SPLIT_FAR=True`)
       2. `inkling_attnres.block_attn_res` (`FWD_CFG=(8,64,4)`, `BWD_CFG=(8,64,4)`, `BWD_TILES=16`)
       3. `inkling_sconv.dynamic_sconv` (`sr71::dyn_sconv` custom-op preventing Inductor V-RMSNorm x static-tap blowup)
-      4. `inkling_ckpt.patch(M)` (wired in `train.py`: split loop checkpointing that never replays Triton attention)
+      4. `inkling_ckpt.patch(M)` (split checkpointing mirroring Full-Attn XSA bit-identically; proven 4-kernel Group D stack)
   - Pure-static trunk only (`Rule 1`: zero copy/pointer/suffix/cache/TTA heads; `budget.json = {"test_time_adaptation": false}`).
   - Compile-away `DualSurface` (`InSurface` + `SurfHead`) folds bit-exactly (`diff = 0.0`) into `embed.weight` and
-    `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead), with meta-device `M.load(..., assign=True)`
-    and FP32 Tensor-Core `torch.mm(..., out_dtype=torch.float32)` scoring logits.
+    `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead), with meta-device `M.load(..., assign=True)`,
+    CUDA-only BF16 trunk precast, isolated `_THIS_DIR` import guard, and FP32 Tensor-Core `torch.mm(..., out_dtype=torch.float32)` scoring logits.
 """
 import base64
 import json
 import math
 import os
 import re
+import sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 import numpy as np
 import torch
@@ -29,7 +36,6 @@ from torch.utils.checkpoint import checkpoint as grad_ckpt
 import lexical as LEX
 from short_decode import decode as _short_decode
 import inkling_sconv as _INK_SCONV
-import inkling_static_sconv as _INK_STATIC_SCONV
 
 try:
     import triton  # noqa: F401
@@ -105,6 +111,7 @@ CONFIG = dict(
     use_dense_ve=False,
     use_q_canon=False,
     use_canon_d=False,
+    use_xsa_full=False,
 )
 
 
@@ -542,10 +549,26 @@ def static_sconv(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: 
     return ((y + xf) * (1.0 / math.sqrt(5.0))).to(x.dtype)
 
 
-# Group D (`sr-54/d-inkling-static-sconv` + `sr-71/d-inkling-fast`): opaque SM90 custom-ops for both `static_sconv`
-# (`sr54::static_sconv`, 66 calls/step) and `dynamic_sconv` (`sr71::dyn_sconv`) prevent Inductor multi-lag blowup.
-static_sconv = _INK_STATIC_SCONV.static_sconv
-unit_sconv = _INK_STATIC_SCONV.unit_sconv
+def unit_sconv(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor):
+    """4-tap causal depthwise conv + unscaled unit residual `x + conv(x)`, isolated at document boundaries."""
+    xf = x.float()
+    wf = w3.squeeze(1).float()
+    y = xf * wf[0]
+    if xf.shape[0] > 1:
+        y1 = F.pad(xf[:-1] * same1, (0, 0, 1, 0))
+        y = y + y1 * wf[1]
+    if xf.shape[0] > 2:
+        y2 = F.pad(xf[:-2] * same2, (0, 0, 2, 0))
+        y = y + y2 * wf[2]
+    if xf.shape[0] > 3:
+        y3 = F.pad(xf[:-3] * same3, (0, 0, 3, 0))
+        y = y + y3 * wf[3]
+    return (y + xf).to(x.dtype)
+
+
+# Group D (`sr-71/d-inkling-fast`): opaque SM90 custom-op for `dynamic_sconv` (`sr71::dyn_sconv`) prevents
+# Inductor V-RMSNorm x static-tap blowup; `static_sconv` stays pure PyTorch inside compiled dense stages
+# (per `KERNELS.md` / `@sr-54 #1c2c5de`).
 dynamic_sconv = _INK_SCONV.dynamic_sconv
 
 
@@ -827,8 +850,8 @@ def _mlp_and_sconv(
     cu_w: torch.Tensor = None,
 ):
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(torch.bfloat16)
-    gate_lin = F.linear(h, wg.to(torch.bfloat16))
-    up_lin = F.linear(h, wu.to(torch.bfloat16))
+    w_gu = torch.cat((wg.to(torch.bfloat16), wu.to(torch.bfloat16)), dim=0)
+    gate_lin, up_lin = F.linear(h, w_gu).chunk(2, dim=-1)
     if cg_w is not None and cu_w is not None:
         gate = unit_sconv(gate_lin, cg_w, same1, same2, same3).float()
         up = unit_sconv(up_lin, cu_w, same1, same2, same3).float()
@@ -867,6 +890,7 @@ class Block(nn.Module):
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
         self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        self.use_xsa = bool(c.get("use_xsa_full", False)) and (not self.is_sliding)
         self.is_loop_layer = (int(c.get("loop_num_passes", 1)) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
@@ -1031,6 +1055,12 @@ class Block(nn.Module):
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 cu_seqlens, self.is_sliding, self.window, self.rel_ext,
             )
+
+        if self.use_xsa:
+            g = self.H // self.KV
+            y_g = attn_out.float().view(-1, self.KV, g, self.hd)
+            vn = F.normalize(v.float(), dim=-1, eps=1e-6).unsqueeze(2)
+            attn_out = (y_g - (y_g * vn).sum(dim=-1, keepdim=True) * vn).view_as(attn_out).to(attn_out.dtype)
 
         a_f32 = _ATTN_POST(
             attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
@@ -1417,6 +1447,18 @@ def load(out_dir: str, device, num_passes=None):
         model = Inkling2Mini(cfg["model"]).to(dev)
         model.load_state_dict(sd, strict=True)
     model.eval()
+    # Zero-diff CUDA inference optimization: pre-cast trunk nn.Linear weights that unconditionally
+    # run `.to(torch.bfloat16)` in forward so scoring avoids 240 fp32->bf16 copies per window.
+    if dev.type == "cuda":
+        _BF16_TRUNK_PROJS = (
+            "q_proj", "k_proj", "v_proj", "o_gate_proj", "o_proj",
+            "sink_proj", "rel_linear", "gate_proj", "up_proj", "down_proj", "ve_proj",
+        )
+        for blk in model.layers:
+            for pname in _BF16_TRUNK_PROJS:
+                mod = getattr(blk, pname, None)
+                if mod is not None and isinstance(mod, nn.Linear) and mod.weight.dtype != torch.bfloat16:
+                    mod.weight.data = mod.weight.data.to(torch.bfloat16)
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
         tok = CopyTikTok.load(custom_path)

@@ -22,6 +22,7 @@ import math
 import os
 import queue
 import re
+import shlex
 import statistics
 import threading
 import time
@@ -138,6 +139,7 @@ _RE_IDENT_DISC = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
 _RE_PATH_LIKE = re.compile(r"^/[A-Za-z0-9_./~-]+$")
 _RE_NUM_LINE = re.compile(r"^(\s*)(\d+)(\t|: )(.*)$")
 _RE_XML_CLOSE = re.compile(r"</([a-zA-Z_][a-zA-Z0-9_-]*)>\s*$")
+_RE_PAREN_FOOTER = re.compile(r"^\([^)\n]{8,180}\)$")
 _RE_THINK = re.compile(r"<think>[\s\S]*?</think>")
 _RE_TR_FULL = re.compile(r"<tool_response>([\s\S]*?)</tool_response>")
 _RE_TC_SPAN = re.compile(r"<tool_call>(\s*)(\{[\s\S]*?\})(\s*)</tool_call>")
@@ -150,6 +152,12 @@ def _is_path_val(v) -> bool:
     if not isinstance(v, str) or len(v) < 2 or len(v) > 512 or "\n" in v or " " in v:
         return False
     return bool(_RE_PATH_LIKE.match(v))
+
+
+def _is_glob_val(v) -> bool:
+    if not isinstance(v, str) or not (1 <= len(v) <= 200) or "\n" in v or " " in v or "\t" in v:
+        return False
+    return ("*" in v) or ("?" in v)
 
 
 def _is_range_pair(v) -> bool:
@@ -349,7 +357,7 @@ def _profile_role_ops(docs_txt_rk: list, turn_end: Optional[str]) -> dict:
         nm, disc_key, disc_val = op_id
         n = len(clist)
         kstats: dict = collections.defaultdict(lambda: {
-            "n": 0, "path": 0, "range_pair": 0, "int": 0, "int_vals": [],
+            "n": 0, "path": 0, "glob": 0, "range_pair": 0, "int": 0, "int_vals": [],
             "bool": 0, "str": 0, "lens": [], "multi": 0, "shell": 0,
             "ln0_elig": 0, "ln0_hit": 0,
         })
@@ -358,6 +366,7 @@ def _profile_role_ops(docs_txt_rk: list, turn_end: Optional[str]) -> dict:
         resp_hdr_cands: collections.Counter = collections.Counter()
         resp_xml_cands: collections.Counter = collections.Counter()
         resp_suffix_cands: collections.Counter = collections.Counter()
+        paren_footer_n = 0
         resp_total = 0
 
         for args, resp, _prior_blob in clist:
@@ -367,11 +376,21 @@ def _profile_role_ops(docs_txt_rk: list, turn_end: Optional[str]) -> dict:
                 resp_total += 1
                 if parsed_r:
                     num_resps.append(parsed_r)
+                    body_check = resp
                     m_xc = _RE_XML_CLOSE.search(resp)
                     if m_xc and parsed_r["pre_lines"]:
                         tag = m_xc.group(1)
                         if any(f"<{tag}>" in pl for pl in parsed_r["pre_lines"]):
                             resp_xml_cands[tag] += 1
+                            i0_x = resp.find(f"<{tag}>")
+                            i1_x = resp.rfind(f"</{tag}>")
+                            if i0_x >= 0 and i1_x > i0_x:
+                                body_check = resp[i0_x + len(tag) + 2:i1_x]
+                    bc_s = body_check.rstrip()
+                    if bc_s:
+                        last_ln = bc_s.rsplit("\n", 1)[-1].strip()
+                        if _RE_PAREN_FOOTER.match(last_ln) and not _RE_NUM_LINE.match(last_ln):
+                            paren_footer_n += 1
                 rs = resp.rstrip()
                 if rs.endswith(")"):
                     lp = rs.rfind(" (")
@@ -407,6 +426,8 @@ def _profile_role_ops(docs_txt_rk: list, turn_end: Optional[str]) -> dict:
                     st["lens"].append(len(v))
                     if "\n" in v:
                         st["multi"] += 1
+                    if _is_glob_val(v):
+                        st["glob"] += 1
                     if _is_path_val(v):
                         st["path"] += 1
                     elif _is_shell_cmd(v):
@@ -418,6 +439,7 @@ def _profile_role_ops(docs_txt_rk: list, turn_end: Optional[str]) -> dict:
             keys_info[k] = {
                 "pres": st["n"] / n,
                 "path_r": st["path"] / kn,
+                "glob_r": st["glob"] / kn,
                 "range_r": st["range_pair"] / kn,
                 "int_r": st["int"] / kn,
                 "int_med": float(statistics.median(st["int_vals"])) if st["int_vals"] else 0.0,
@@ -491,6 +513,47 @@ def _profile_role_ops(docs_txt_rk: list, turn_end: Optional[str]) -> dict:
                     "workdir_k": wd_ks[0] if wd_ks else None,
                 }
 
+        # Auxiliary shell-lowerable roles (file_glob, file_search) inferred strictly from value shapes
+        if not role and disc_key is None:
+            glob_ks = [
+                k for k, ki in keys_info.items()
+                if ki["pres"] >= 0.70 and ki["str_r"] >= 0.85 and ki["glob_r"] >= 0.60 and ki["multi_r"] < 0.05
+            ]
+            if len(glob_ks) == 1:
+                gk = glob_ks[0]
+                opt_pks = [k for k, ki in keys_info.items() if k != gk and ki["path_r"] >= 0.70]
+                other_req = [k for k, ki in keys_info.items() if k != gk and k not in opt_pks and ki["pres"] >= 0.70]
+                if not other_req:
+                    role = "file_glob"
+                    role_meta = {"pat_k": gk, "path_k": opt_pks[0] if opt_pks else None}
+            if not role:
+                pat_ks = [
+                    k for k, ki in keys_info.items()
+                    if ki["pres"] >= 0.80 and ki["str_r"] >= 0.85 and ki["path_r"] < 0.30
+                    and ki["multi_r"] < 0.10 and 1.0 <= ki["med_len"] <= 120.0
+                ]
+                opt_pks = [
+                    k for k, ki in keys_info.items()
+                    if k not in pat_ks and ki["path_r"] >= 0.70 and ki["pres"] >= 0.20
+                ]
+                if len(pat_ks) == 1 and len(opt_pks) >= 1:
+                    pk = pat_ks[0]
+                    opt_inc = [
+                        k for k, ki in keys_info.items()
+                        if k != pk and k not in opt_pks and ki["glob_r"] >= 0.50
+                    ]
+                    other_req = [
+                        k for k, ki in keys_info.items()
+                        if k != pk and k not in opt_pks and k not in opt_inc and ki["pres"] >= 0.70
+                    ]
+                    if not other_req:
+                        role = "file_search"
+                        role_meta = {
+                            "pat_k": pk,
+                            "path_k": opt_pks[0],
+                            "inc_k": opt_inc[0] if opt_inc else None,
+                        }
+
         if not role:
             continue
 
@@ -523,6 +586,7 @@ def _profile_role_ops(docs_txt_rk: list, turn_end: Optional[str]) -> dict:
             sf, sc = resp_suffix_cands.most_common(1)[0]
             if sc >= 0.40 * max(1, resp_total):
                 strip_suf = sf
+        strip_paren_footer = bool(num_resps and paren_footer_n >= 0.30 * len(num_resps))
 
         prof = {
             "op_id": [nm, disc_key, disc_val],
@@ -535,6 +599,7 @@ def _profile_role_ops(docs_txt_rk: list, turn_end: Optional[str]) -> dict:
             "gutter_w": int(gutter_w),
             "xml_tag": xml_tag,
             "strip_suf": strip_suf,
+            "strip_paren_footer": strip_paren_footer,
         }
         if role not in role_ops or n > role_ops[role]["n_calls"]:
             role_ops[role] = prof
@@ -555,16 +620,30 @@ def _reformat_file_view_resp(resp: str, path_val: str, rule: dict) -> str:
         return resp
     xml_tag = rule.get("src_xml_tag")
     body = resp
+    is_numbered_body = True
     if xml_tag:
         o_tag = f"<{xml_tag}>"
         c_tag = f"</{xml_tag}>"
         i0 = resp.find(o_tag)
         if i0 < 0:
-            return resp
-        i1 = resp.rfind(c_tag)
-        if i1 <= i0:
-            return resp
-        body = resp[i0 + len(o_tag):i1]
+            # Generic fallback for alternate XML envelope (e.g. directory listing) when primary XML tag is absent
+            m_alt = _RE_XML_CLOSE.search(resp)
+            if m_alt:
+                alt_tag = m_alt.group(1)
+                a0 = resp.find(f"<{alt_tag}>")
+                a1 = resp.rfind(f"</{alt_tag}>")
+                if a0 >= 0 and a1 > a0:
+                    body = resp[a0 + len(alt_tag) + 2:a1]
+                    is_numbered_body = False
+                else:
+                    return resp
+            else:
+                return resp
+        else:
+            i1 = resp.rfind(c_tag)
+            if i1 <= i0:
+                return resp
+            body = resp[i0 + len(o_tag):i1]
     elif rule.get("tgt_hdr_tpl") is not None or rule.get("src_gutter_rx") is not None:
         pr = _parse_numbered_resp(resp)
         if pr is None:
@@ -584,11 +663,20 @@ def _reformat_file_view_resp(resp: str, path_val: str, rule: dict) -> str:
                 return f"{m.group(2)}{_s}{m.group(3)}"
         body = g_rx.sub(_sub_ln, body)
 
+    # Strip trailing structural parenthetical footer inside numbered views (e.g. EOF notice)
+    if rule.get("src_strip_paren_footer"):
+        bs = body.rstrip()
+        if bs:
+            nl_i = bs.rfind("\n")
+            last_ln = (bs[nl_i + 1:] if nl_i >= 0 else bs).strip()
+            if _RE_PAREN_FOOTER.match(last_ln) and not _RE_NUM_LINE.match(last_ln):
+                body = (bs[:nl_i].rstrip("\n") + "\n") if nl_i >= 0 else ""
+
     # Trim single leading/trailing newline inside XML content wrapper so header joins cleanly
     if body.startswith("\n"):
         body = body[1:]
     hdr = rule.get("tgt_hdr_tpl")
-    if hdr and path_val:
+    if is_numbered_body and hdr and path_val:
         return f"{hdr[0]}{path_val}{hdr[1]}{body}"
     return body
 
@@ -720,14 +808,43 @@ def _transduce_role_turns(body: str, turn_end: str, rt_role: dict) -> str:
                 if not isinstance(cmd_v, str):
                     ok_map = False
                 else:
+                    if sm.get("workdir_k") and isinstance(args.get(sm["workdir_k"]), str):
+                        wd_v = args[sm["workdir_k"]].strip()
+                        if wd_v:
+                            if tm.get("workdir_k"):
+                                new_args[tm["workdir_k"]] = wd_v
+                            else:
+                                cmd_v = f"cd {shlex.quote(wd_v)} && {cmd_v}"
                     new_args[tm["cmd_k"]] = cmd_v
                     if tm.get("timeout_k") and sm.get("timeout_k") and sm["timeout_k"] in args:
                         tv = args[sm["timeout_k"]]
                         if isinstance(tv, (int, float)) and not isinstance(tv, bool):
                             scale = float(rule.get("timeout_scale", 1.0))
                             new_args[tm["timeout_k"]] = max(1, int(round(tv * scale)))
-                    if tm.get("workdir_k") and sm.get("workdir_k") and isinstance(args.get(sm["workdir_k"]), str):
-                        new_args[tm["workdir_k"]] = args[sm["workdir_k"]]
+            elif role == "file_search":
+                pat_v = args.get(sm["pat_k"])
+                if not isinstance(pat_v, str) or not pat_v:
+                    ok_map = False
+                else:
+                    pv = args.get(sm["path_k"]) if sm.get("path_k") else None
+                    inc_v = args.get(sm["inc_k"]) if sm.get("inc_k") else None
+                    parts = ["grep", "-rn"]
+                    if isinstance(inc_v, str) and inc_v.strip():
+                        parts.append(f"--include={shlex.quote(inc_v.strip())}")
+                    parts.append("--")
+                    parts.append(shlex.quote(pat_v))
+                    parts.append(shlex.quote(pv.strip() if (isinstance(pv, str) and pv.strip()) else "."))
+                    new_args[tm["cmd_k"]] = " ".join(parts)
+            elif role == "file_glob":
+                pat_v = args.get(sm["pat_k"])
+                if not isinstance(pat_v, str) or not pat_v:
+                    ok_map = False
+                else:
+                    pv = args.get(sm["path_k"]) if sm.get("path_k") else None
+                    root_arg = shlex.quote(pv.strip() if (isinstance(pv, str) and pv.strip()) else ".")
+                    flag = "-path" if "/" in pat_v else "-name"
+                    p_arg = pat_v if (flag == "-name" or pat_v.startswith("*")) else f"*{pat_v}"
+                    new_args[tm["cmd_k"]] = f"find {root_arg} {flag} {shlex.quote(p_arg)}"
             elif role == "file_view":
                 pv = args.get(sm["path_k"])
                 if not isinstance(pv, str):
@@ -1032,18 +1149,31 @@ def build_target_schema_profile(docs_txt_rk: list) -> dict:
     """Learn target dataset's structural schema directly from `/data/train` at runtime (zero hardcoding)."""
     prof = _analyze_schema_sample(docs_txt_rk, turn_end_tok=None)
     fmt_ctr: collections.Counter = collections.Counter()
+    shape_ctr: collections.Counter = collections.Counter()
     n_rk_paths = 0
+    n_non_sys_paths = 0
     for rk, val in prof["path_samples"]:
-        if rk and "_" in rk:
-            org, repo = rk.split("_", 1)
-            sp = val.split("/")
-            if len(sp) >= 3 and sp[1] and sp[1] not in _SYS_IGNORE_DIRS:
+        sp = val.split("/")
+        if len(sp) >= 3 and sp[1] and sp[1] not in _SYS_IGNORE_DIRS:
+            n_non_sys_paths += 1
+            if rk and "_" in rk:
+                org, repo = rk.split("_", 1)
                 n_rk_paths += 1
                 pref = f"{org}__{repo}"
-                if sp[2].startswith(pref):
+                if sp[2].lower().startswith(pref.lower()):
                     fmt_ctr[(sp[1], sp[2][len(pref):])] += 1
+            # Metadata-free shape fallback: detect `/<root>/<org>__<repo>[__<ver>]/...` even if repo_key metadata is pending
+            m_ver = _RE_VER_SUFFIX.search(sp[2])
+            suf = m_ver.group(0) if m_ver else ""
+            stem = sp[2][:m_ver.start()] if m_ver else sp[2]
+            if "__" in stem:
+                shape_ctr[(sp[1], suf)] += 1
     top_fmt, top_fmt_n = fmt_ctr.most_common(1)[0] if fmt_ctr else (None, 0)
-    root_fmt = top_fmt if (n_rk_paths >= 20 and top_fmt_n >= 0.75 * n_rk_paths) else None
+    if n_rk_paths >= 20 and top_fmt_n >= 0.75 * n_rk_paths:
+        root_fmt = top_fmt
+    else:
+        top_sh, top_sh_n = shape_ctr.most_common(1)[0] if shape_ctr else (None, 0)
+        root_fmt = top_sh if (n_non_sys_paths >= 20 and top_sh_n >= 0.75 * n_non_sys_paths) else None
     has_resp_lbl = (sum(prof["resp_lbl_ctr"].values()) >= 0.05 * max(1, prof["resp_tot"]))
     has_json_resp = (prof["resp_json_n"] >= 0.05 * max(1, prof["resp_json_sampled"]))
     uses_think = (sum(1 for t, _ in docs_txt_rk if "<think>" in t) >= 0.80 * max(1, len(docs_txt_rk)))
@@ -1132,16 +1262,20 @@ def fit_subset_alignment_spec(target_prof: Optional[dict], sub_docs_txt_rk: list
         s_rprof = _profile_role_ops(sub_docs_txt_rk, turn_end=turn_end)
         s_ops = s_rprof.get("role_ops") or {}
         tot_c = int(s_rprof.get("total_calls", 0))
-        matched_roles = [r for r in sorted(s_ops.keys()) if r in t_ops]
-        mapped_calls = sum(int(s_ops[r]["n_calls"]) for r in matched_roles)
-        if tot_c < 20 or len(matched_roles) < 2 or mapped_calls < 0.95 * tot_c:
+        matched_pairs = [(r, r) for r in sorted(s_ops.keys()) if r in t_ops]
+        if "shell_exec" in t_ops:
+            for aux_r in ("file_search", "file_glob"):
+                if aux_r in s_ops and aux_r not in t_ops:
+                    matched_pairs.append((aux_r, "shell_exec"))
+        mapped_calls = sum(int(s_ops[sr]["n_calls"]) for sr, _tr in matched_pairs)
+        if tot_c < 20 or len(matched_pairs) < 2 or mapped_calls < 0.95 * tot_c:
             return None
         rules = []
-        for r in matched_roles:
-            sp_r = s_ops[r]
-            tp_r = t_ops[r]
+        for sr, tr in matched_pairs:
+            sp_r = s_ops[sr]
+            tp_r = t_ops[tr]
             t_scale = 1.0
-            if r == "shell_exec":
+            if sr == "shell_exec":
                 s_tm = float(sp_r["role_meta"].get("timeout_med", 0.0))
                 t_tm = float(tp_r["role_meta"].get("timeout_med", 0.0))
                 if s_tm > 0.0 and t_tm > 0.0:
@@ -1154,7 +1288,7 @@ def fit_subset_alignment_spec(target_prof: Optional[dict], sub_docs_txt_rk: list
             if s_suf and s_suf == tp_r.get("strip_suf"):
                 s_suf = None
             rules.append({
-                "role": r,
+                "role": sr,
                 "src_op": sp_r["op_id"],
                 "tgt_name": tp_r["op_id"][0],
                 "tgt_disc_key": tp_r["op_id"][1],
@@ -1169,6 +1303,9 @@ def fit_subset_alignment_spec(target_prof: Optional[dict], sub_docs_txt_rk: list
                 "tgt_gutter_sep": tp_r.get("gutter_sep"),
                 "tgt_gutter_w": int(tp_r.get("gutter_w", 0)),
                 "src_strip_suf": s_suf,
+                "src_strip_paren_footer": bool(
+                    sp_r.get("strip_paren_footer", False) and not tp_r.get("strip_paren_footer", False)
+                ),
             })
         role_trans = {
             "tc_wrap": target_prof.get("tc_wrap") or ["\n", "\n"],

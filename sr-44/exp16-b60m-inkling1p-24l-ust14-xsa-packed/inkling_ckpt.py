@@ -76,14 +76,21 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
 def _attn(M, blk, q, k, v, rel_states, sinks, meta):
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta[:7]
     if M._HAS_TRITON and q.is_cuda:
-        return M._InklingTritonAttn.apply(
+        out = M._InklingTritonAttn.apply(
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
             doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
         )
-    return M.inkling_attn_ref(
-        q, k, v, rel_states, blk.rel_proj.weight, sinks,
-        cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
-    )
+    else:
+        out = M.inkling_attn_ref(
+            q, k, v, rel_states, blk.rel_proj.weight, sinks,
+            cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
+        )
+    if getattr(blk, "use_xsa", False):
+        g = blk.H // blk.KV
+        y_g = out.float().view(-1, blk.KV, g, blk.hd)
+        vn = torch.nn.functional.normalize(v.float(), dim=-1, eps=1e-6).unsqueeze(2)
+        out = (y_g - (y_g * vn).sum(dim=-1, keepdim=True) * vn).view_as(out).to(out.dtype)
+    return out
 
 
 def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
