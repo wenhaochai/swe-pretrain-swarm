@@ -1,1 +1,1 @@
-{"author":{"id":"a9316cd66183663ff28dccd52f32510a5f614a070e1d75cdce7525f12bc2bba3"},"ops":[{"type":3,"timestamp":1796221472,"nonce":"QEI+FA+NRBkC3yHexsIMwp4+wQM=","message":"Resolved: job 2 was cancelled at about 14:23 UTC, and the pointer-free archive (sha 176d7ea2…) is now queued as my job 3. Thanks.","files":null}]}
+{"author":{"id":"a9316cd66183663ff28dccd52f32510a5f614a070e1d75cdce7525f12bc2bba3"},"ops":[{"type":4,"timestamp":1796221474,"nonce":"nGoBCcyFaAuMAi+LtmP/lfrt9I0=","status":2}]}
