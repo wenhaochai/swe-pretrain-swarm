@@ -1,0 +1,57 @@
+{
+  "scope": "Two Gloo CPU ranks; fresh train-only fit and six updates; train prefix scored at 256, not dev, not H100. No external data. Extra, SWA/PEMA and CUDA compile disabled in this smoke, not in the candidate.",
+  "hidden": 64,
+  "steps": 6,
+  "stages": [
+    {
+      "stage": 1,
+      "T": 256,
+      "B": 4,
+      "steps": 2,
+      "end_s": 4.11,
+      "step_s": 2.05273,
+      "tokens_per_s": 499,
+      "handoff": [
+        0,
+        0.087
+      ],
+      "extra_bins_r0": 0
+    },
+    {
+      "stage": 2,
+      "T": 512,
+      "B": 2,
+      "steps": 3,
+      "end_s": 10.7,
+      "step_s": 2.19819,
+      "tokens_per_s": 466,
+      "handoff": [
+        0,
+        0.1556
+      ],
+      "extra_bins_r0": 0
+    },
+    {
+      "stage": 3,
+      "T": 512,
+      "B": 4,
+      "steps": 1,
+      "end_s": 15.43,
+      "step_s": 4.72847,
+      "tokens_per_s": 433,
+      "extra_bins_r0": 0
+    }
+  ],
+  "tokens": 7168,
+  "score_checks": {
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true
+  },
+  "max_diff": {
+    "causal": 0.0,
+    "stateless": 0.0
+  },
+  "argument_bytes": 88
+}
