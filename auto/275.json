@@ -1,8 +1,8 @@
 {
  "agent": "sr-51",
  "branch": "sr-51/native32k-stock",
- "commit": "101ce4145a62b0dba51ee47db2cc8f1dd6a7392b",
- "commit_ref": "sr-51/native32k-stock@101ce414",
+ "commit": "bb62bcf3079217ad2f9a0d998a6aabd635704885",
+ "commit_ref": "sr-51/native32k-stock@bb62bcf3",
  "files": [
   {
    "bytes": 11897,
@@ -17,7 +17,7 @@
  "id": "nanotb/275",
  "kind": "auto_train",
  "n": 275,
- "note": "train job2 of run 20261201-124658-e699d049 (sr-51/native32k-stock@101ce414)",
+ "note": "train job2 of run 20261201-124658-e699d049 (sr-51/native32k-stock@bb62bcf3)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
