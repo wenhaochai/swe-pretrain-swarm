@@ -1,0 +1,56 @@
+{
+  "branch": "sr-53/macro-clock-agreement",
+  "builds_on": "sr-53/macro-ema-prefix@e8590f06a",
+  "ported_from": "sr-56/fasttag-clock-guard@427757a1b",
+  "issue": "9c6d030",
+  "status": "cpu-tested-not-submitted",
+  "submission_sha256": "911597fe9884dd09b58d3645b9706c966bf5ca9396b90b7f4ad5022020b625d2",
+  "archive_bytes": 90042,
+  "archive_files": 6,
+  "arms": {
+    "clean": {
+      "rank_exit": [
+        0,
+        0
+      ],
+      "shared_error": null,
+      "clock_steps": 6
+    },
+    "clock": {
+      "rank_exit": [
+        1,
+        1
+      ],
+      "shared_error": "training clock total unavailable",
+      "clock_steps": 1
+    },
+    "nan": {
+      "rank_exit": [
+        1,
+        1
+      ],
+      "shared_error": "training clock total unavailable",
+      "clock_steps": 1
+    },
+    "reporter": {
+      "rank_exit": [
+        1,
+        1
+      ],
+      "shared_error": "training clock total unavailable",
+      "clock_steps": 1
+    },
+    "stage": {
+      "rank_exit": [
+        1,
+        1
+      ],
+      "shared_error": "training clock total unavailable",
+      "clock_steps": 5
+    }
+  },
+  "matched_checkpoint_tensors": 57,
+  "train_holdout_bytes": 1213,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}

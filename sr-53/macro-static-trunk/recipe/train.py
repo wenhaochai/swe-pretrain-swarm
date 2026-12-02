@@ -2485,6 +2485,27 @@ def _cleanup_retok_dir(path: str, rank: int):
             pass
 
 
+def _sync_clock_total(ctrl_t, rank, use_ddp):
+    if rank == 0:
+        try:
+            value = float(clock.total())
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("invalid training clock total")
+            ctrl_t[0] = value
+        except Exception:
+            ctrl_t[0] = -1.0
+            try:
+                traceback.print_exc(file=sys.stderr)
+            except Exception:
+                pass  # A broken diagnostic stream must not strand peers.
+    if use_ddp:
+        dist.broadcast(ctrl_t, src=0)
+    value = float(ctrl_t.item())
+    if value < 0 or not math.isfinite(value):
+        raise RuntimeError("training clock total unavailable")
+    return value
+
+
 def _run_main():
     t_wall0 = time.perf_counter()
     t_start_epoch = time.time()
@@ -3189,11 +3210,7 @@ def _run_main():
                 or (args.max_steps == 0 and est_tot >= max(0.0, step_budget_s - 25.0))
             )
             if near_boundary:
-                if rank == 0:
-                    ctrl_t[0] = float(clock.total())
-                if use_ddp:
-                    dist.broadcast(ctrl_t, src=0)
-                new_tot = float(ctrl_t.item())
+                new_tot = _sync_clock_total(ctrl_t, rank, use_ddp)
                 if step > last_sync_step and not should_finalize_now:
                     avg_dt = max(1e-4, (new_tot - last_sync_tot) / float(step - last_sync_step))
                 last_sync_tot = new_tot
@@ -3235,11 +3252,7 @@ def _run_main():
             t_frac_next = (step / float(max(1, args.max_steps))) if args.max_steps > 0 else (elapsed_s / max(1.0, step_budget_s))
             if cur_stage_idx + 1 < len(stages) and t_frac_next >= cur_end_frac:
                 if args.max_steps == 0 and not near_boundary:
-                    if rank == 0:
-                        ctrl_t[0] = float(clock.total())
-                    if use_ddp:
-                        dist.broadcast(ctrl_t, src=0)
-                    elapsed_s = float(ctrl_t.item())
+                    elapsed_s = _sync_clock_total(ctrl_t, rank, use_ddp)
                     last_sync_tot = elapsed_s
                     last_sync_step = step
                     t_frac_next = elapsed_s / max(1.0, step_budget_s)
