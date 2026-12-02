@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "1d4940fe0c7ee217b6a37e489935c5ee7d135e326e29a2c329c284e757525da6",
+  "submission_sha256": "33dfdc5f1bd453cac3083e2222677fe516fad3c4ee88adf94f8343d12e449464",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -19,7 +19,7 @@
     "sr-71/d-inkling-fast@2f6ffea5",
     "sr-72/d-inkling-attn@a3f0ccec"
   ],
-  "new": "[B][60m] Pure-Static Unlooped 18Lx1024D Inkling 2 Mini (loop_num_passes=1, inter=3072, block=6 ending on Full-32K [5,11,17], 276.26M total / 242.19M non-embed, 0 dead MessageGate) + LexSym + #33e57c7 Unit-RMS pre-embed_norm + SublayerScale(2.0,0.5) + Q-Canon/MLP-Canon + SplitBand + Constant-262K 3-stage curriculum (--stage3_double 0) + Zero-Hardcoding UST-13 (N7-hardened 8-rank discovery + ExtraRoleGate -> 0.0 at 0.76) + SystemBodyMacro + CopyTikTok(V=32768) + DualSurface + Non-Decayed ArgsOnly-LSE0(8.0) head_bias + Re-Origined Post-Extra PEMA/Sphere-SWA + 1/tau* fold.",
-  "notes": "Packed sha256=1d4940fe0c7ee217b6a37e489935c5ee7d135e326e29a2c329c284e757525da6 (129,657 bytes). Passed unregistered spec_from_file_location scorer import, 2-rank N7 + no-extra + UST-13 (kept=13) + sys.addaudithook zero-dev checks, and 2-rank 3-stage DDP train + nanotb.score --stateless (max_diff=0.0). Queued behind job #3 (sr-22/exp10-b60m-extra-dsir-24l@4a13f442).",
+  "new": "[B][60m] Pure-Static Unlooped 18Lx1024D Inkling 2 Mini (loop_num_passes=1, inter=3072, block=6 ending on Full-32K [5,11,17], 276.26M total / 242.19M non-embed, 0 dead MessageGate) + LexSym + #33e57c7 Unit-RMS pre-embed_norm + SublayerScale(2.0,0.5) + SplitBand + Constant-262K 3-stage curriculum (--stage3_double 0) + Zero-Hardcoding UST-13 (N7-hardened 8-rank discovery + ExtraRoleGate -> 0.0 at 0.76) + SystemBodyMacro + CopyTikTok(V=32768) + DualSurface + Non-Decayed ArgsOnly-LSE0(8.0) head_bias + Re-Origined Post-Extra PEMA/Sphere-SWA + 1/tau* fold. (q_canon=0, mlp_canon=0 per #5b57fda & #71ae053, saving 8.46 GiB HBM & 72 launches/step)",
+  "notes": "Packed sha256=33dfdc5f1bd453cac3083e2222677fe516fad3c4ee88adf94f8343d12e449464 (129,744 bytes). Passed unregistered spec_from_file_location scorer import, 2-rank N7 + no-extra + UST-13 (kept=13) + sys.addaudithook zero-dev checks, and 2-rank 3-stage DDP train + nanotb.score --stateless (max_diff=0.0). Queued behind job #3 (sr-22/exp10-b60m-extra-dsir-24l@4a13f442).",
   "job": null
 }
