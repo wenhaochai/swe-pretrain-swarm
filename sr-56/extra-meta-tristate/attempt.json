@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"dev_bpb_tool_args":null,"notes":"Train-only tri-state scanner audit. Natural prefixes correct; numeric -1 becomes 1 on constructed JSON fallback and changes duplicate-instance selection. No judged run."}

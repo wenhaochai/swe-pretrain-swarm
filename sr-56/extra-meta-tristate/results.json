@@ -1,0 +1,247 @@
+{
+  "rows": [
+    {
+      "subset": ".",
+      "records": 32,
+      "labels": {
+        "1": 17,
+        "0": 15
+      },
+      "cases": {
+        "native": [
+          {
+            "mode": "header",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "header",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ],
+        "text_first": [
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ],
+        "text_first_no_final_lf": [
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ]
+      }
+    },
+    {
+      "subset": "extra/a",
+      "records": 32,
+      "labels": {
+        "1": 32
+      },
+      "cases": {
+        "native": [
+          {
+            "mode": "header",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "header",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ],
+        "text_first": [
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ],
+        "text_first_no_final_lf": [
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ]
+      }
+    },
+    {
+      "subset": "extra/b2",
+      "records": 32,
+      "labels": {
+        "0": 15,
+        "None": 12,
+        "1": 5
+      },
+      "cases": {
+        "native": [
+          {
+            "mode": "header",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "header",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ],
+        "text_first": [
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ],
+        "text_first_no_final_lf": [
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ]
+      }
+    },
+    {
+      "subset": "extra/d1",
+      "records": 32,
+      "labels": {
+        "None": 32
+      },
+      "cases": {
+        "native": [
+          {
+            "mode": "header",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "header",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ],
+        "text_first": [
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ],
+        "text_first_no_final_lf": [
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ]
+      }
+    },
+    {
+      "subset": "constructed",
+      "records": 8,
+      "labels": {
+        "-1": 2,
+        "1": 3,
+        "0": 3
+      },
+      "cases": {
+        "native": [
+          {
+            "mode": "header",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          },
+          {
+            "mode": "header",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ],
+        "text_first": [
+          {
+            "mode": "json",
+            "label_errors": 2,
+            "unknown_as_success": 2
+          },
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ],
+        "text_first_no_final_lf": [
+          {
+            "mode": "json",
+            "label_errors": 2,
+            "unknown_as_success": 2
+          },
+          {
+            "mode": "json",
+            "label_errors": 0,
+            "unknown_as_success": 0
+          }
+        ]
+      }
+    }
+  ],
+  "constructed_plan": {
+    "changed": 2,
+    "first_pair": [
+      [
+        1.0,
+        0.6285714507102966
+      ],
+      [
+        0.6285714507102966,
+        1.0
+      ]
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+--- a/train.py
++++ b/train.py
+@@ -342,7 +342,7 @@
+             if line_buf:
+                 d = json.loads(line_buf)
+                 rv = d.get("resolved")
+-                rvi = -1 if rv is None else int(bool(rv))
++                rvi = -1 if rv is None or rv == -1 else int(bool(rv))
+                 rk = str(d.get("repo_key") or d.get("repo") or "").replace("\t", " ").replace("\n", " ")
+                 ik = str(d.get("instance_id") or "").replace("\t", " ").replace("\n", " ")
+                 rows.append(f"{rvi}\t{rk}\t{ik}\n")
+@@ -351,7 +351,7 @@
+     if line_buf:
+         d = json.loads(line_buf)
+         rv = d.get("resolved")
+-        rvi = -1 if rv is None else int(bool(rv))
++        rvi = -1 if rv is None or rv == -1 else int(bool(rv))
+         rk = str(d.get("repo_key") or d.get("repo") or "").replace("\t", " ").replace("\n", " ")
+         ik = str(d.get("instance_id") or "").replace("\t", " ").replace("\n", " ")
+         rows.append(f"{rvi}\t{rk}\t{ik}\n")
