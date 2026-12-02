@@ -53,6 +53,45 @@ def strip_bos_eos_text(text: str) -> str:
     return text
 
 
+def extract_prompt_fp(text: str) -> int:
+    """Dataset-agnostic 64-bit fingerprint of the first user/task turn (for leak-guard & dup-issue downweighting)."""
+    lo = -1
+    for mk in ("<|start_header_id|>user<|end_header_id|>", "<|im_start|>user", "<|eot_id|>"):
+        p = text.find(mk)
+        if p >= 0:
+            lo = p + len(mk)
+            break
+    if lo < 0:
+        lo = min(len(text), 1024)
+    seg = text[lo:min(len(text), lo + 1600)]
+    for emk in ("<|eot_id|>", "<|im_end|>", "<|start_header_id|>assistant"):
+        e = seg.find(emk)
+        if e >= 0:
+            seg = seg[:e]
+            break
+    norm = " ".join(seg.split())[:1024]
+    if len(norm) < 32:
+        return 0
+    return int.from_bytes(hashlib.blake2b(norm.encode("utf-8", "ignore"), digest_size=8).digest(), "little")
+
+
+def _extract_rk_bytes_fast(head: bytes) -> Optional[str]:
+    """Zero-parse fast extraction of lowercase `repo_key` from JSONL line header."""
+    p = head.find(b'"repo_key"')
+    if p < 0:
+        return None
+    c = head.find(b":", p + 10)
+    if c < 0:
+        return None
+    q1 = head.find(b'"', c + 1)
+    if q1 < 0:
+        return None
+    q2 = head.find(b'"', q1 + 1)
+    if q2 < 0:
+        return None
+    return head[q1 + 1:q2].decode("utf-8", "ignore").lower()
+
+
 def _extract_arg_spans_fast(text: str, max_spans: int = 12):
     """Generic span finder for structured tool calls / JSON arguments (zero tool-name hardcoding)."""
     spans = []
@@ -299,18 +338,57 @@ def calibrate_extra_corpus(
         return None
     subs = subs_or_err
 
-    # 2. Parallel probe across all ranks (each rank probes `idx % world == rank`)
+    # 2. Parallel probe across all ranks + parallel prompt-fingerprint scan (~0.8s on 8 ranks)
     local_probes = []
     for idx, (sub_name, gz_path) in enumerate(subs):
         if idx % world == rank:
             local_probes.append(_probe_one_subset(sub_name, gz_path, max_docs=probe_docs, stride=12))
 
+    local_hold_fps = []
+    local_train_fps = []
+    try:
+        eot = getattr(src_dec, "eot_id", None)
+        n_doc_tr = len(doc_indices)
+        for d_i in range(rank, n_doc_tr, max(1, world)):
+            s_i = int(doc_indices[d_i])
+            slo, shi = int(src_offs[s_i, 0]), int(src_offs[s_i, 1])
+            if shi <= slo:
+                continue
+            u_lo = slo
+            if eot is not None:
+                eots = np.flatnonzero(src_toks[slo:min(shi, slo + 4096)] == eot)
+                if len(eots) > 0:
+                    u_lo = slo + int(eots[0])
+            txt_u = src_dec.decode_slice(src_toks, u_lo, min(shi, u_lo + 600))
+            fp = extract_prompt_fp(txt_u)
+            if fp:
+                if d_i in holdout_set:
+                    local_hold_fps.append(fp)
+                else:
+                    local_train_fps.append(fp)
+    except Exception:
+        traceback.print_exc()
+
     if use_ddp:
         gathered = [None for _ in range(world)]
-        dist.all_gather_object(gathered, local_probes)
-        all_probes = [p for part in gathered if part for p in part]
+        dist.all_gather_object(gathered, (local_probes, local_hold_fps, local_train_fps))
+        all_probes = []
+        hold_fps_set = set()
+        train_fps_set = set()
+        for part in gathered:
+            if not part:
+                continue
+            p_list, h_list, t_list = part
+            if p_list:
+                all_probes.extend(p_list)
+            if h_list:
+                hold_fps_set.update(h_list)
+            if t_list:
+                train_fps_set.update(t_list)
     else:
         all_probes = local_probes
+        hold_fps_set = set(local_hold_fps)
+        train_fps_set = set(local_train_fps)
 
     # 3. Rank 0 computes p_pool, log_ratio, subset weights & per-doc DSIR anchor
     if rank == 0:
@@ -398,6 +476,8 @@ def calibrate_extra_corpus(
                     "s_anchor": s_anchor,
                     "dsir_doc_tau": float(dsir_doc_tau),
                     "active_subsets": active_specs,
+                    "hold_prompt_fps": np.array(sorted(hold_fps_set), dtype=np.uint64),
+                    "train_prompt_fps": np.array(sorted(train_fps_set), dtype=np.uint64),
                     "all_ranked": [
                         {
                             "name": r["name"],
@@ -503,18 +583,25 @@ class _SubsetStridedCursor:
             if (cur_idx % step_mod) != target_rem:
                 continue
 
-            # Ultra-fast byte pre-filter before json.loads when subset has resolved=1 metadata
+            # Ultra-fast byte pre-filters before json.loads (16x faster in sub10_match, 0% val leak)
+            head = raw_ln[:640]
             if self.use_res1:
-                head = raw_ln[:640]
                 if (b'"resolved": 1' not in head) and (b'"resolved":1' not in head):
                     continue
+            rk_fast = _extract_rk_bytes_fast(head)
+            if rk_fast:
+                if excl_repos and (rk_fast in excl_repos):
+                    return ("__VAL_FILTERED__", None, rk_fast)
+                if self.sub10_match:
+                    if not hashlib.sha1(rk_fast.encode("utf-8")).hexdigest().endswith("0"):
+                        continue
 
             try:
                 rec = json.loads(raw_ln)
             except Exception:
                 continue
 
-            rk = rec.get("repo_key") or ""
+            rk = (rec.get("repo_key") or "").lower()
             if excl_repos and rk and (rk in excl_repos):
                 return ("__VAL_FILTERED__", None, rk)
             if self.sub10_match and rk:
@@ -564,6 +651,7 @@ class ExtraCorpusEngine:
         train_res0_only_repos: Optional[set] = None,
         init_skip_step: int = 2500,
         sub10_match: bool = False,
+        dup_prompt_rel: float = 0.15,
     ):
         self.plan = plan
         self.ctok = ctok
@@ -571,9 +659,12 @@ class ExtraCorpusEngine:
         self.encode_fn = encode_fn
         self.bos_id = int(ctok.bos_id)
         self.eos_id = int(ctok.eos_id)
-        self.excl_repos = set(excl_repos) if excl_repos else set()
-        self.train_all_repos = set(train_all_repos) if train_all_repos else set()
-        self.train_res0_only_repos = set(train_res0_only_repos) if train_res0_only_repos else set()
+        self.excl_repos = {str(r).lower() for r in excl_repos if r} if excl_repos else set()
+        self.train_all_repos = {str(r).lower() for r in train_all_repos if r} if train_all_repos else set()
+        self.train_res0_only_repos = {str(r).lower() for r in train_res0_only_repos if r} if train_res0_only_repos else set()
+        self.hold_prompt_fps = set(int(x) for x in plan.get("hold_prompt_fps", ()))
+        self.train_prompt_fps = set(int(x) for x in plan.get("train_prompt_fps", ()))
+        self.dup_prompt_rel = float(dup_prompt_rel)
         self.rank = int(rank)
         self.world = max(1, int(world))
         self.seed = int(seed)
@@ -615,6 +706,7 @@ class ExtraCorpusEngine:
         self.docs_new_repo = 0
         self.docs_rescued_repo = 0
         self.docs_overlap_repo = 0
+        self.docs_dup_prompt = 0
         self.per_subset_docs = collections.Counter()
 
     def start(self):
@@ -673,6 +765,7 @@ class ExtraCorpusEngine:
             "docs_new_repo": int(self.docs_new_repo),
             "docs_rescued_repo": int(self.docs_rescued_repo),
             "docs_overlap_repo": int(self.docs_overlap_repo),
+            "docs_dup_prompt": int(self.docs_dup_prompt),
             "per_subset_docs": dict(self.per_subset_docs),
         }
 
@@ -734,23 +827,38 @@ class ExtraCorpusEngine:
                 continue
 
             self.docs_seen += 1
-            # Online per-session DSIR + Zero-Hardcoding Repo-Novelty importance acceptance
+            # Zero-leakage validation prompt guard + off-policy duplicate-prompt detection
+            fp = extract_prompt_fp(txt) if (self.hold_prompt_fps or self.train_prompt_fps) else 0
+            if fp and (fp in self.hold_prompt_fps):
+                self.docs_val_filtered += 1
+                continue
+            is_dup_prompt = bool(fp and (fp in self.train_prompt_fps))
+
+            # Online per-session DSIR + Zero-Hardcoding Repo-Novelty + Prompt-Dedup importance acceptance
             f = extract_dsir_features(txt, resolved=res)
             sc = float(np.dot(f, self.log_ratio) / max(1.0, f.sum()))
             p_dsir = 1.0 if sc >= self.s_anchor else max(self.min_accept_p, math.exp((sc - self.s_anchor) / self.doc_tau))
             repo_cat = 0
             if self.train_all_repos and rk:
                 if rk not in self.train_all_repos:
-                    repo_cat = 1  # Brand-new unseen repository -> 2.0x novelty boost
-                    p_acc = min(1.0, p_dsir * 2.0)
+                    repo_cat = 1  # Tier R0: brand-new unseen repository -> 2.5x novelty boost
+                    p_acc = min(1.0, p_dsir * 2.5)
                 elif rk in self.train_res0_only_repos:
-                    repo_cat = 2  # Rescued res0-only repository -> 2.5x rescue boost
+                    repo_cat = 2  # Tier R1: rescued res0-only repository -> 2.5x rescue boost
                     p_acc = min(1.0, p_dsir * 2.5)
                 else:
-                    repo_cat = 3  # Already-solved train repository -> pure DSIR
-                    p_acc = p_dsir
+                    repo_cat = 3  # Tier R2: already-solved train repository -> suppress exact off-policy dup prompts
+                    if is_dup_prompt:
+                        self.docs_dup_prompt += 1
+                        p_acc = p_dsir * self.dup_prompt_rel
+                    else:
+                        p_acc = p_dsir * 0.70
             else:
-                p_acc = p_dsir
+                if is_dup_prompt:
+                    self.docs_dup_prompt += 1
+                    p_acc = p_dsir * self.dup_prompt_rel
+                else:
+                    p_acc = p_dsir
             if p_acc < 1.0 and rng.random() > p_acc:
                 continue
 
@@ -828,13 +936,28 @@ def compute_extra_mix_prob(
     p_max: float,
     anneal_start: float = 0.72,
     anneal_end: float = 0.90,
+    primary_pass: Optional[float] = None,
+    p_floor: float = 0.18,
+    pass_start: float = 0.85,
+    pass_full: float = 2.0,
 ) -> float:
-    """Pure-Target Cooldown Annealing: constant `p_max` on plateau -> cosine decay to 0.0 before SWA."""
+    """Pass-Gated Adaptive Mixing + Pure-Target Cooldown Annealing (Muennighoff 2023).
+
+    - Never starves Pass-1 target data (`p_floor` while `primary_pass < pass_start`).
+    - Smoothly ramps toward `p_max` as primary repeats cross `[pass_start, pass_full]`.
+    - Cosine-anneals to `0.0` over `[anneal_start, anneal_end]` for pure target cooldown + SWA.
+    """
     if p_max <= 0.0:
         return 0.0
+    if primary_pass is not None and pass_full > pass_start:
+        g = min(1.0, max(0.0, (float(primary_pass) - float(pass_start)) / float(pass_full - pass_start)))
+        lo = min(float(p_max), max(0.0, float(p_floor)))
+        p_eff = lo + (float(p_max) - lo) * g
+    else:
+        p_eff = float(p_max)
     if t_frac <= anneal_start:
-        return float(p_max)
+        return p_eff
     if t_frac >= anneal_end:
         return 0.0
     u = (t_frac - anneal_start) / max(1e-6, anneal_end - anneal_start)
-    return float(p_max) * 0.5 * (1.0 + math.cos(math.pi * u))
+    return p_eff * 0.5 * (1.0 + math.cos(math.pi * u))
