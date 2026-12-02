@@ -207,6 +207,10 @@ def parse():
     ap.add_argument("--extra_sub10_match", type=int, default=1)
     ap.add_argument("--extra_probe_docs", type=int, default=48)
     ap.add_argument("--extra_min_accept", type=float, default=0.12)
+    ap.add_argument("--use_pdlw", type=int, default=1)
+    ap.add_argument("--pdlw_tc_scale", type=float, default=0.30)
+    ap.add_argument("--pdlw_synth_native", type=float, default=0.72)
+    ap.add_argument("--pdlw_synth_aligned", type=float, default=0.45)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
@@ -233,7 +237,7 @@ def parse():
     ap.add_argument("--pema_gamma_wide", type=float, default=6.94)
     ap.add_argument("--cal_head_temp", type=int, default=1)
     ap.add_argument("--holdout_docs", type=int, default=96)
-    ap.add_argument("--post_reserve_s", type=float, default=32.0)
+    ap.add_argument("--post_reserve_s", type=float, default=28.0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -245,7 +249,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=792.0)
+    ap.add_argument("--target_train_wall", type=float, default=796.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument(
         "--curve_steps",
@@ -2682,39 +2686,42 @@ def _run_main():
         if args.compile and device.type == "cuda":
             OZ.compile_optim_helpers()
 
-        # Shared 9-Category LUTs (`0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src`)
+        # Shared 12-Category LUTs (`0..8` primary + PDLW `9:extra_tc_reply, 10:extra_synth_native, 11:extra_synth_aligned`)
+        ex_tc_w = float(args.pdlw_tc_scale) * w_tc_shell
+        ex_sn_w = float(args.pdlw_synth_native)
+        ex_sa_w = float(args.pdlw_synth_aligned)
         w_dead_lut = torch.tensor(
-            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_ctx_lut = torch.tensor(
-            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0],
+            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, ex_tc_w, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_src_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_synth_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, ex_sn_w, ex_sa_w],
             dtype=torch.float32, device=device,
         )
         w_copy_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         mtp_cat_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, 0.0, 0.60, 0.35],
             dtype=torch.float32, device=device,
         )
         if args.ctx_only_conj:
             conj_cat_lut = torch.tensor(
-                [True, False, True, True, False, False, False, False, True],
+                [True, False, True, True, False, False, False, False, True, False, False, False],
                 dtype=torch.bool, device=device,
             )
         else:
             conj_cat_lut = torch.tensor(
-                [True, False, True, True, False, False, True, True, True],
+                [True, False, True, True, False, False, True, True, True, False, True, True],
                 dtype=torch.bool, device=device,
             )
         phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
@@ -3197,7 +3204,7 @@ def _run_main():
                     + w7_cur * w_copy_lut
                 )
                 w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-                a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
+                a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 10) | (cat_tgt == 11)).to(torch.float32) * vf
 
                 if beta_conj_cur > 0.0:
                     raw_phi = phi_lut_gpu.index_select(0, tgt)
@@ -3411,6 +3418,7 @@ def _run_main():
                     init_skip_step=_eff_skip,
                     sub10_match=bool(args.extra_sub10_match),
                     dup_prompt_rel=float(args.extra_dup_rel),
+                    use_pdlw=bool(args.use_pdlw),
                 )
                 extra_eng.start()
                 extra_eng_active = extra_eng

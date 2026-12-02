@@ -1,11 +1,11 @@
 {
-  "submission_sha256": "6a15e4c9e1f1b190ebe352e62a768b85a387e066d513914226a8c7a3397a7d4c",
+  "submission_sha256": "01de93c6dab80b209d714cdb3b7f53629b2a5aa8f8819105188408ff814ca78c",
   "seed": 0,
   "status": "staged",
   "group": "B",
   "budget_tier": "15m-sub10",
   "closest": "sr-44/exp10-sub10-pema-dualsurf-dsir-15m@54446dc3",
-  "builds_on": "sr-44/exp10-sub10-pema-dualsurf-dsir-15m@54446dc3, sr-53/system-body-token@d0609844, sr-26/exp07-dsir-burstclamp-sub10@eeb6c0e6",
-  "new": "[B][15m-sub10] Pure-static 16L x 1024D x 2048M (target_train_wall=792s, K=1, tta=False) with zero-hardcoding Structural Twin-Schema Alignment + Online-DSIR over /data/train/extra/* (unlocking c11, c12, c8 + structurally aligned extra/a alongside native b4, b1, b3 -> 7 active subsets, 0.24 DSIR gap above 13 rejected subsets, 0.0% primary-90% repo leak) + zero-hardcoding SystemBodyMacro (compressing recurring 8.1KB system body to 1 token across /data/train, all 7 aligned extra subsets, and eval) + unnormalized cross-repo PPS q_raw + _get_head_t eval cache.",
+  "builds_on": "sr-44/exp10-sub10-pema-dualsurf-dsir-15m, sr-32/exp06c-b15m-sub10-dsir-pdlw@1aed36b3, sr-54/static-meta-load@3670bc09, sr-53/system-body-token@d0609844",
+  "new": "[B][15m-sub10] Pure-static 16L x 1024D x 2048M (sub10_proxy=1, extra_sub10_match=1, target_train_wall=796s, tta=False) combining zero-hardcoding Structural Twin-Schema Alignment + Online-DSIR over /data/train/extra/* (7 active subsets) + Policy-Decoupled Loss Weighting (PDLW: 1.0x grounded copy/src, 0.30x off-policy reply/tc_shell, 0.72x native / 0.45x aligned ungrounded synth) + zero-hardcoding SystemBodyMacro + meta-device M.load (-5.5s judge load).",
   "notes": "Verified on real /data/train + all 20 /data/train/extra/* subsets (0 banned literals, 100% cursor invariants on active subsets), 2-rank loopback DDP smoke with use_extra=1, and M.load checks (roundtrip=True, offsets=True, causal=0.0, stateless=0.0)."
 }
