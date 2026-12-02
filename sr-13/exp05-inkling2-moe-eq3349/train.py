@@ -84,7 +84,7 @@ def parse():
     ap.add_argument("--loop_num_passes", type=int, default=3)
     ap.add_argument("--loop_gate_rank", type=int, default=16)
     ap.add_argument("--checkpoint_loop", type=int, default=1)
-    ap.add_argument("--prelude_exit_full_attn", type=int, default=1)
+    ap.add_argument("--prelude_exit_full_attn", type=int, default=0)
 
     ap.add_argument("--first_k_dense", type=int, default=3)
     ap.add_argument("--moe_num_experts", type=int, default=8)
@@ -160,9 +160,9 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--target_train_wall", type=float, default=float(os.environ.get("NANOTB_TARGET_TRAIN_WALL", "0.0")))
-    ap.add_argument("--post_reserve_s", type=float, default=90.0)
+    ap.add_argument("--post_reserve_s", type=float, default=65.0)
     ap.add_argument("--max_steps", type=int, default=int(os.environ.get("MAX_STEPS", "3349")))
-    ap.add_argument("--eval_every_steps", type=int, default=500)
+    ap.add_argument("--eval_every_steps", type=int, default=730)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=25)
     return ap.parse_args()
@@ -1007,7 +1007,7 @@ def _run_main():
 
         # 7. Compute trunk training wall budget from `t_wall0` (leaving `post_reserve_s` for SWA gate + save)
         raw_budget_s = float(clock.budget_seconds())
-        safe_judge_cap = max(60.0, raw_budget_s - 450.0)
+        safe_judge_cap = max(60.0, raw_budget_s - 220.0)
         post_res = 2.0 if smoke_mode else float(args.post_reserve_s)
         wall_so_far = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_so_far], dtype=torch.float64, device=device)

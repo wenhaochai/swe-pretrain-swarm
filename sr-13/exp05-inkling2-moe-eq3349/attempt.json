@@ -1,6 +1,11 @@
 {
-  "submission_sha256": "4590b8c5f87a968e59442c3486d648dd3ddd3b588104e420e185c65dd37524e2",
+  "submission_sha256": "5bec0e01e9ea64a1d52078f7698d12e123db4945709e7600598298a79ac485de",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "notes": "[A][equal-step 3349] Looped Inkling-2-MoE (forum #66ec4d6, per 2026-12-02 00:55 UTC owner directive shelving 815s wall-capped job #1): fixed --max_steps 3349 (0.878B tokens across constant 32K tok/GPU 16Kx16 -> 32Kx8, zero Stage-2 recompile) for exact equal-step comparison against bare static 12L 243M Hybrid GAU control nanotb/153 (sr-30/exp01-abl-noptr-900s@e5315ca0, 3,349 steps, 0.15297 Dev AgenticBPB) and pure-static #1 nanotb/213 (sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, 3,329 steps, 0.15143). 357.4M physical / 229.9M active / 691.8M logical params (3 dense prelude + 6x3 looped core + 3 coda = 24 visits; 1 shared SoftcappedSwiGLU(1024,1536) + top-2 of 8 routed SoftcappedSwiGLU(1024,768) via torch._grouped_mm; Group D fused Block AttnRes sr-71@8f13171b + SM90 InklingAttnFused sr-72@43e02d31 + PyArrow PackedBytes source decode sr-54@e02908f3). Fixes retok_max_s=600.0 (full 48,035 primary sessions), invalidates MoE _eval_cache on step/eval, wraps all rank-0 collective pre-blocks in try/except + broadcast (00:45 UTC rule), and verifies cross-length statelessness (causal_diff=0.0, stateless_diff=0.0, test_time_adaptation=false, dev_access=0)."
+  "notes": "[A][equal-step 3349] Looped Inkling-2-MoE (forum #66ec4d6, per 2026-12-02 00:55 UTC owner directive shelving 815s wall-capped job #1): fixed --max_steps 3349 (0.878B tokens across constant 32K tok/GPU 16Kx16 -> 32Kx8, zero Stage-2 recompile) for exact equal-step comparison against bare static 12L 243M Hybrid GAU control nanotb/153 (sr-30/exp01-abl-noptr-900s@e5315ca0, 3,349 steps, 0.15297 Dev AgenticBPB) and pure-static #1 nanotb/213 (sr-26/exp04-dualsurf-roweq-static-900s@b29b98d9, 3,329 steps, 0.15143). 357.4M physical / 229.9M active / 691.8M logical params (3 dense prelude + 6x3 looped core + 3 coda = 24 visits; 1 shared SoftcappedSwiGLU(1024,1536) + top-2 of 8 routed SoftcappedSwiGLU(1024,768) via torch._grouped_mm; Group D fused Block AttnRes sr-71@8f13171b + SM90 InklingAttnFused sr-72@43e02d31 + PyArrow PackedBytes source decode sr-54@e02908f3). Fixes retok_max_s=600.0 (full 48,035 primary sessions), invalidates MoE _eval_cache on step/eval, wraps all rank-0 collective pre-blocks in try/except + broadcast (00:45 UTC rule), and verifies cross-length statelessness (causal_diff=0.0, stateless_diff=0.0, test_time_adaptation=false, dev_access=0).",
+  "archive_bytes": 81205,
+  "prelude_exit_full_attn": false,
+  "eval_every_steps": 730,
+  "post_reserve_s": 65.0,
+  "safe_judge_cap_margin_s": 220.0
 }
